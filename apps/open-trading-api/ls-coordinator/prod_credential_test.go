@@ -478,7 +478,7 @@ func TestMK1QuarantineAfterTokenPreparationReselectsBeforePhysicalSend(t *testin
 	checks := 0
 	e.now = func() time.Time {
 		checks++
-		if checks == 2 {
+		if checks == 1 { // send_started clock, after token preparation
 			e.coordinator.quarantine(keyFingerprint(e.appKey))
 		}
 		return time.Now()

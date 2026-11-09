@@ -1596,26 +1596,21 @@ func (c *indexObservationCollector) RecordFrame(generation uint64, header, body 
 	if !registrationConfirmed {
 		reasons = addReason(reasons, "registration_unconfirmed")
 	}
-	var tradingDate *string
-	if session.CalendarState == "KnownOpen" && session.IsTradingDay && len(session.MarketTradingDate) == 8 {
-		date := session.MarketTradingDate
-		tradingDate = &date
-		if target.lastTradingDate != "" && target.lastTradingDate != date {
-			target.lastProviderAtMS = 0
-			target.lastVolume = 0
-			target.hasLastVolume = false
-		}
-		target.lastTradingDate = date
-	} else {
-		reasons = addReason(reasons, "trading_date_unavailable")
+	// IJ_ supplies a time but no date. Use its receipt's KST date, as in
+	// auctionSourceTime; calendar status is not evidence about the received value.
+	date := receivedAt.In(kstZone).Format("20060102")
+	tradingDate := &date
+	if target.lastTradingDate != "" && target.lastTradingDate != date {
+		target.lastProviderAtMS = 0
+		target.lastVolume = 0
+		target.hasLastVolume = false
 	}
+	target.lastTradingDate = date
 	var sessionSegment *string
 	if supportedIndexSession(session.KrxPhase) {
 		segment := session.KrxPhase
 		sessionSegment = &segment
-	} else {
-		reasons = addReason(reasons, "session_unconfirmed")
-	}
+	} // Unknown session metadata does not contaminate the received observation.
 	var providerMS, distanceMS *int64
 	if tradingDate != nil {
 		if value, ok := providerAtKST(*tradingDate, providerTime); ok {
@@ -1657,7 +1652,7 @@ func (c *indexObservationCollector) RecordFrame(generation uint64, header, body 
 		target.firstFrameAfterRegistrationMS = receivedAtMS
 		c.closeGapLocked(target, receivedAtMS)
 	}
-	eligible := registrationConfirmed && tradingDate != nil && sessionSegment != nil && parsePositiveDecimal(toStr(body["jisu"])) && len(reasons) == 0
+	eligible := registrationConfirmed && parsePositiveDecimal(toStr(body["jisu"])) && len(reasons) == 0
 	firstEligible := eligible && target.firstEligibleAfterActivationMS == 0
 	if firstEligible {
 		target.firstEligibleAfterActivationMS = receivedAtMS

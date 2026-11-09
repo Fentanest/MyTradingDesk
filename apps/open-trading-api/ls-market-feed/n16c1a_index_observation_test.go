@@ -998,3 +998,19 @@ func TestN16C1A_KeylessAckFromAnOldGenerationIsNotAttributed(t *testing.T) {
 		t.Fatal("an ACK for another generation confirmed the current registration")
 	}
 }
+
+func TestIndexObservationUsesReceiptDateWithoutCalendar(t *testing.T) {
+	now := time.Date(2026, 9, 22, 0, 0, 0, 0, kstZone)
+	for _, calendar := range []string{"Unknown", "KnownClosed"} {
+		c := n16c1aCollector(t, now)
+		c.MarkSubscriptionResult(1, "001", registerOK, "", now)
+		h, b := n16c1aFrame("001", "000000", "2600.10", "10")
+		if !c.RecordFrame(1, h, b, SessionState{CalendarState: calendar, MarketTradingDate: "20260921"}, now) {
+			t.Fatal("received frame hidden")
+		}
+		r := n16c1aTicks(t, c)[0]
+		if r.Jisu != "2600.10" || r.Volume != "10" || r.TradingDate == nil || *r.TradingDate != "20260922" || r.Contaminated || !r.FirstEligibleAfterJobActivation {
+			t.Fatalf("calendar changed observation: %#v", r)
+		}
+	}
+}
