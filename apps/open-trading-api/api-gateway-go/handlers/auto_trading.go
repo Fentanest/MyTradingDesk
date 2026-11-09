@@ -67,6 +67,12 @@ func autoTradingJSONProxy(d *Deps, upstreamPath string, workspaceKind string, mu
 		if mutate != nil {
 			mutate(payload)
 		}
+		kind, _ := payload["workspace_kind"].(string)
+		live := strings.EqualFold(kind, "live-order") || strings.EqualFold(kind, "live")
+		activates := strings.HasSuffix(upstreamPath, "/start") || strings.HasSuffix(upstreamPath, "/run-now") || (strings.HasSuffix(upstreamPath, "/jobs") && auditBool(payload["enabled"]))
+		if live && activates && rejectDisabledLiveOrder(c, false) {
+			return nil
+		}
 		body, err := json.Marshal(payload)
 		if err != nil {
 			return errJSON(c, fiber.StatusInternalServerError, err.Error())

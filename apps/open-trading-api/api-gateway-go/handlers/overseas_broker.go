@@ -119,6 +119,9 @@ func RegisterOverseasBrokerCapabilities(g fiber.Router, d *Deps) {
 }
 
 func handleOverseasBrokerOrder(c *fiber.Ctx, d *Deps, broker AccountBroker, route string) error {
+	if rejectDisabledLiveOrder(c, liveOrderDryRun(c, true)) {
+		return nil
+	}
 	operation := map[string]string{"order": "order", "daytime-order": "daytime-order", "order-rvsecncl": "revise-cancel", "daytime-order-rvsecncl": "revise-cancel", "order-resv": "reservation", "order-resv-ccnl": "reservation-cancel"}[route]
 	if operation == "" {
 		return errJSON(c, fiber.StatusNotImplemented, "selected broker does not implement this overseas order route")

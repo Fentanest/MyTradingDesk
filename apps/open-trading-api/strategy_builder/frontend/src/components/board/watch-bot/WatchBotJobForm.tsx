@@ -1,4 +1,5 @@
 "use client";
+import { useLiveOrders } from "@/hooks/useLiveOrders";
 
 import { watchBotErrorMessage, watchBotStrategyName, watchBotFormMessage } from "./workspace-display";
 
@@ -454,6 +455,7 @@ export function WatchBotJobForm({
   effectivePolicy = null,
   dailyBarObservation,
 }: WatchBotJobFormProps) {
+  const liveOrders = useLiveOrders();
   const [step, setStep] = useState(0);
   const [strategyId, setStrategyId] = useState(config?.strategy_id ?? "");
   const [params, setParams] = useState<Record<string, number | string>>(() =>
@@ -708,6 +710,10 @@ export function WatchBotJobForm({
     }
   };
   const submit = async () => {
+    if (kind === "live-order" && (runAfterSave || config?.enabled) && !liveOrders.enabled) {
+      setLocalError(liveOrders.message ?? "실전 주문 설정 확인 중");
+      return;
+    }
     const messages = [...Object.values(validation), ...periodErrors];
     if (messages.length > 0 || !strategy) {
       setLocalError(messages[0] ?? "전략을 선택하세요");
@@ -1839,8 +1845,9 @@ export function WatchBotJobForm({
             checked={runAfterSave}
             onChange={setRunAfterSave}
             label="저장 후 즉시 시작·실행"
-            disabled={!runAfterSave && runtimeBlockReasons.length > 0}
+            disabled={(kind === "live-order" && !liveOrders.enabled) || (!runAfterSave && runtimeBlockReasons.length > 0)}
           />
+          {kind === "live-order" && liveOrders.message ? <p className="ds-hint" role="status">{liveOrders.message}</p> : null}
           {kind === "live-order" ? (
             <div
               className="ds-card"
@@ -1917,6 +1924,7 @@ export function WatchBotJobForm({
               className="ds-btn ds-btn--primary"
               disabled={
                 busy ||
+                (kind === "live-order" && Boolean(runAfterSave || config?.enabled) && !liveOrders.enabled) ||
                 (runAfterSave && runtimeBlockReasons.length > 0)
               }
               onClick={() => void submit()}

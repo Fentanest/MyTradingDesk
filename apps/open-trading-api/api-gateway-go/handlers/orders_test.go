@@ -43,7 +43,7 @@ func fixedOrderTestAuthority() *OrderAuthority {
 }
 
 func TestRegisterOrdersExecuteReturnsStructuredAuthError(t *testing.T) {
-	t.Parallel()
+	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
 
 	app := fiber.New()
 	RegisterOrders(app.Group("/api/domestic-stock/order"), &Deps{Auth: authpkg.NewManager(nil), RustEngine: "http://core-engine:2998", OrderAuthority: fixedOrderTestAuthority()})
@@ -68,7 +68,7 @@ func TestRegisterOrdersExecuteReturnsStructuredAuthError(t *testing.T) {
 }
 
 func TestRegisterOrdersLiveMutationsStopAt403WithoutConfirmation(t *testing.T) {
-	t.Parallel()
+	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
 
 	app := fiber.New()
 	RegisterOrders(
@@ -100,7 +100,7 @@ func TestRegisterOrdersLiveMutationsStopAt403WithoutConfirmation(t *testing.T) {
 }
 
 func TestRegisterOrdersCancelReturnsStructuredAuthError(t *testing.T) {
-	t.Parallel()
+	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
 
 	app := fiber.New()
 	RegisterOrders(app.Group("/api/domestic-stock/order"), &Deps{Auth: authpkg.NewManager(nil), RustEngine: "http://core-engine:2998", OrderAuthority: fixedOrderTestAuthority()})
@@ -125,7 +125,7 @@ func TestRegisterOrdersCancelReturnsStructuredAuthError(t *testing.T) {
 }
 
 func TestRegisterOrdersExecuteWritesAuditEvent(t *testing.T) {
-	t.Parallel()
+	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
 
 	tmp := t.TempDir()
 	app := fiber.New()
@@ -277,7 +277,7 @@ func TestLSResultIndeterminateIsStructuredAndForbidsRetry(t *testing.T) {
 }
 
 func TestProxyPostTRReturnsStructuredAuthErrorAndAudit(t *testing.T) {
-	t.Parallel()
+	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
 
 	tmp := t.TempDir()
 	app := fiber.New()
@@ -322,7 +322,7 @@ func TestProxyPostTRReturnsStructuredAuthErrorAndAudit(t *testing.T) {
 }
 
 func TestProxyPostTRStopsAt403WithoutConfirmation(t *testing.T) {
-	t.Parallel()
+	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
 
 	app := fiber.New()
 	app.Post(

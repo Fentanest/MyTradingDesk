@@ -178,6 +178,7 @@ func TestBrokerProductContract(t *testing.T) {
 // Exact LS upstream request/response equivalence between the previous two-step
 // client flow and gateway-owned preparation, using the existing loopback only.
 func TestPreparedExecutionPreservesLSCallAndRevisionRecheck(t *testing.T) {
+	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
 	_, app, transport, _ := n6Harness(t)
 	req := n6Snapshot()
 	preview := n6Preview(t, app, req)

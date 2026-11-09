@@ -26,6 +26,7 @@ func (c n18OrderTestClock) Wall() time.Time   { return c.now }
 func (n18OrderTestClock) Mono() time.Duration { return 0 }
 
 func TestN18GTPBrokerStopConflictTypedBeforeBrokerAccess(t *testing.T) {
+	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
 	now := time.Date(2026, 9, 14, 8, 35, 0, 0, time.FixedZone("KST", 9*60*60))
 	app := fiber.New()
 	RegisterOrders(app.Group("/orders"), &Deps{OrderAuthority: &OrderAuthority{Now: func() time.Time { return now }}})
@@ -225,6 +226,7 @@ func TestN18AftermarketETPClassificationRejectsWithoutTransport(t *testing.T) {
 }
 
 func TestN18AftermarketETPExecutePreAndRegularReachMockUpstreamWithoutRevision(t *testing.T) {
+	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
 	kst, err := time.LoadLocation("Asia/Seoul")
 	if err != nil {
 		t.Fatal(err)
@@ -299,6 +301,7 @@ func TestN18AftermarketETPExecutePreAndRegularReachMockUpstreamWithoutRevision(t
 }
 
 func TestN18AftermarketETPExecuteA0MakesNoOAuthAccountOrOrderCall(t *testing.T) {
+	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
 	var upstreamCalls atomic.Int64
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		upstreamCalls.Add(1)
@@ -333,6 +336,7 @@ func TestN18AftermarketETPExecuteA0MakesNoOAuthAccountOrOrderCall(t *testing.T) 
 }
 
 func TestN18AftermarketETPExecuteBoundaryRejectsIndependentlyBeforeTransport(t *testing.T) {
+	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
 	root := t.TempDir()
 	path := filepath.Join(root, "shared", "catalog", "kr", "symbols.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

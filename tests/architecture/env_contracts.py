@@ -108,3 +108,12 @@ def test_web_public_origin_is_one_operator_setting(verifier):
     assert documents[verifier.ROOT_EXAMPLE][1]["WTS_PUBLIC_ORIGIN"] == ""
     documents[verifier.ROOT_ENV][1]["WTS_PUBLIC_ORIGIN"] = "https://wts.example:8443"
     verifier.verify_inventories(documents)
+
+
+def test_live_order_operator_opt_in(verifier):
+    documents = documents_with_f2_values(verifier, "socket", "legacy")
+    assert documents[verifier.ROOT_EXAMPLE][1]["WTS_LIVE_ORDERS_ENABLED"] == "false"
+    documents[verifier.ROOT_ENV][1]["WTS_LIVE_ORDERS_ENABLED"] = "true"
+    verifier.verify_inventories(documents)
+    compose = verifier.COMPOSE_PATH.read_text()
+    assert compose.count("WTS_LIVE_ORDERS_ENABLED: ${WTS_LIVE_ORDERS_ENABLED:-false}") == 2

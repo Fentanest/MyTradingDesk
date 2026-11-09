@@ -13,6 +13,7 @@ import (
 )
 
 func TestN18A1FConfirmedCatalogCodesCannotBypassA0(t *testing.T) {
+	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
 	now := time.Date(2026, 9, 14, 18, 0, 0, 0, time.FixedZone("KST", 9*60*60))
 	app := fiber.New()
 	RegisterOrders(app.Group("/orders"), &Deps{OrderAuthority: &OrderAuthority{Now: func() time.Time { return now }}})

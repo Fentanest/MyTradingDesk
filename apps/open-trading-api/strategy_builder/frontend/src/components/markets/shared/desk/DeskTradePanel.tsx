@@ -18,6 +18,7 @@ import {
   useRef,
   useSyncExternalStore,
 } from "react";
+import { useLiveOrders } from "@/hooks/useLiveOrders";
 import { useAuth, useExecutionBroker } from "@/hooks";
 import { getBuyableAmount } from "@/lib/api/account";
 import {
@@ -377,6 +378,7 @@ export function useDeskOrderController({
   onCheckOrders?: () => Promise<DeskOrderCheckResult>;
 }): DeskOrderController {
   const { authenticated, mode } = useAuth();
+  const liveOrders = useLiveOrders();
   const { provider, profile, providerLabel, setProvider, hydrated, selectionRevision } = useExecutionBroker();
   const [storedState, dispatch] = useReducer(reducer, INITIAL_STATE);
   const lockKey = orderResultLockKey(provider, profile, market, code);
@@ -824,6 +826,7 @@ export function useDeskOrderController({
   }, [lockKey, unlockCheck]);
 
   const validate = useCallback((): string | null => {
+    if (!state.dryRun && !liveOrders.enabled) return liveOrders.message;
     if (readOrderResultLock(lockKey)) return ORDER_RESULT_LOCK_MESSAGE;
     if (!hydrated) return "실행 계좌 설정 복원 중";
     if (orderTypeInvalid) return "현재 주문유형을 사용할 수 없습니다. 다시 선택해 주세요";
@@ -849,7 +852,7 @@ export function useDeskOrderController({
       return "실전 주문 동의 또는 주문 점검을 선택해 주세요";
     }
     return null;
-  }, [lockKey, orderTypeInvalid, venueTypeInvalid, hydrated, market, brokerCapabilities, venue, state.orderCapability, state.venueInvalid, disabledReason, effectivePrice, lastPrice, maxQuantity, sellQuantityKnown, mode, quantity, currentBuyable, state.confirmLive, state.dryRun, state.priceType, state.side]);
+  }, [liveOrders.enabled, liveOrders.message, lockKey, orderTypeInvalid, venueTypeInvalid, hydrated, market, brokerCapabilities, venue, state.orderCapability, state.venueInvalid, disabledReason, effectivePrice, lastPrice, maxQuantity, sellQuantityKnown, mode, quantity, currentBuyable, state.confirmLive, state.dryRun, state.priceType, state.side]);
   const submitDisabledReason = validate();
 
   const refreshAfterMutation = useCallback(async () => {
@@ -1028,6 +1031,7 @@ export function useDeskOrderController({
   }, [provider, profile, resolveAndConfirm, cano, capabilitySession, code, effectivePrice, exchange, market, mutationOptions, name, productCode, brokerCapabilities?.overseas_session_field, quantity, refreshAfterMutation, setError, state.dryRun, state.priceType, state.side, usRoute.route, validate, venue]);
 
   const requireMutationSafety = useCallback((label: string): boolean => {
+    if (!state.dryRun && !liveOrders.enabled) { setError(liveOrders.message); return false; }
     if (disabledReason) {
       setError(disabledReason);
       return false;
@@ -1037,7 +1041,7 @@ export function useDeskOrderController({
       return false;
     }
     return true;
-  }, [disabledReason, mode, setError, state.confirmLive, state.dryRun]);
+  }, [liveOrders.enabled, liveOrders.message, disabledReason, mode, setError, state.confirmLive, state.dryRun]);
 
   const cancel = useCallback(async (order: DeskOrder) => {
     if (!order.orderNo || !requireMutationSafety("취소")) return;

@@ -7,6 +7,8 @@
  */
 import { expect, test, type Page } from "../support/authenticated";
 
+test.use({ launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } });
+
 const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:8080";
 const dryUrl = `${gateway}/trading/watch-bot`;
 
@@ -194,4 +196,45 @@ test.describe("워치봇 모바일 조작 안전 UX", () => {
     await sheet.getByRole("button", { name: "킬스위치 켜기", exact: true }).click();
     await expect.poll(() => killRequests).toBe(1);
   });
+});
+
+// The same live-order lock applies to desktop and mobile; all APIs stay local mocks.
+test("실전 잠금 워치봇 안내와 시작 버튼", async ({ page }, info) => {
+  const before = process.env.LIVE_ORDERS_SCREENSHOT_BEFORE === "1";
+  const origin = new URL(gateway).origin;
+  let writes = 0;
+  await page.routeWebSocket("**/*", socket => socket.close());
+  await page.route("**/api/**", route => {
+    const request = route.request();
+    expect(new URL(request.url()).origin).toBe(origin);
+    if (request.method() !== "GET") writes += 1;
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === "/api/execution/live-orders") return route.fulfill({ json: { enabled: false } });
+    if (pathname.endsWith("/dashboard")) {
+      const body = dashboard();
+      Object.assign(body.data, { workspace_kind: "live-order", mode: "prod" });
+      Object.assign(body.data.jobs[0], { name: "실전 잠금 확인", dry_run: false, market_session: "UN", currency: "KRW" });
+      return route.fulfill({ json: body });
+    }
+    if (pathname.includes("stream")) return route.abort();
+    return route.fulfill({ json: { status: "success", data: {}, items: [], providers: [] } });
+  });
+  await page.goto(`${gateway}/watch-live/watch-bot`, { waitUntil: "domcontentloaded" });
+  const start = page.getByRole("button", { name: "실전 잠금 확인 시작", exact: true });
+  const message = page.getByRole("status").filter({ hasText: "실전 주문이 꺼져 있습니다" });
+  await page.getByLabel("실계좌 확인", { exact: true }).check();
+  if (before) {
+    await expect(start).toBeEnabled();
+    await expect(message).toHaveCount(0);
+  } else {
+    await expect(message).toBeVisible();
+    await expect(page.getByText("주문 실행: 차단 중", { exact: true })).toBeVisible();
+    await expect(start).toBeDisabled();
+    await expect(page.getByRole("button", { name: "실전 잠금 확인 즉시 실행", exact: true })).toBeDisabled();
+    await message.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath("watch-live-lock-message.png") });
+    await start.scrollIntoViewIfNeeded();
+  }
+  await page.screenshot({ path: info.outputPath(`watch-live-${before ? "before" : "after"}.png`), fullPage: true });
+  expect(writes, "실전 시작·전송 0건").toBe(0);
 });

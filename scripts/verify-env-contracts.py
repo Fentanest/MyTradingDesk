@@ -34,8 +34,8 @@ ENV_PATHS = (
     TRADINGAGENTS_EXAMPLE,
 )
 EXPECTED_KEY_COUNTS = {
-    ROOT_ENV: 130,
-    ROOT_EXAMPLE: 130,
+    ROOT_ENV: 131,
+    ROOT_EXAMPLE: 131,
     TRADINGAGENTS_EXAMPLE: 45,
 }
 
@@ -181,6 +181,7 @@ OPERATOR_VALUE_EXCEPTIONS = (
         "LS_FEED_SUBSCRIBE",
         "WTS_PUBLIC_ORIGIN",
         "WTS_AUTH_DISABLED",
+        "WTS_LIVE_ORDERS_ENABLED",
         "NEXT_PUBLIC_BACKTEST_URL",
     }
     | F2_OPERATOR_VALUE_CHOICES.keys()
@@ -358,6 +359,8 @@ def verify_inventories(
         if root_values[key] not in choices or example_values[key] not in choices
     )
     require(not invalid_f2_keys, f"F2 전환 스위치 허용 값 밖: {invalid_f2_keys}")
+    require(example_values["WTS_LIVE_ORDERS_ENABLED"] == "false", "실전 주문 예제 기본값은 false여야 합니다")
+    require(root_values["WTS_LIVE_ORDERS_ENABLED"] in {"false", "true"}, "실전 주문 스위치 허용 값 밖: WTS_LIVE_ORDERS_ENABLED")
     mismatches = {key for key in root_keys if root_values[key] != example_values[key]}
     unexpected = sorted(mismatches - value_exceptions)
     require(not unexpected, f"루트 값 드리프트 키: {unexpected}")

@@ -134,7 +134,8 @@ async function stubDomesticOrders(page: Page, orders: object[]) {
 }
 
 test.describe("정식 데스크 모바일 전용 셸", () => {
-  test.beforeEach(async ({ isMobile }) => {
+  test.beforeEach(async ({ isMobile, page }) => {
+    await page.route("**/api/execution/live-orders", route => route.fulfill({ json: { enabled: true } }));
     test.skip(!isMobile, "모바일 데스크 계약은 모바일 프로젝트에서만 검증한다.");
   });
 

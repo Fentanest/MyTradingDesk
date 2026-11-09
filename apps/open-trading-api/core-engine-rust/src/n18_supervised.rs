@@ -642,6 +642,13 @@ pub(crate) async fn prepare(
     response(s, "prepare", &body, result)
 }
 pub(crate) async fn submit(headers: HeaderMap, body: Bytes) -> Response {
+    if !crate::live_orders::enabled() {
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(crate::live_orders::error_json()),
+        )
+            .into_response();
+    }
     let Some(s) = authorized(&headers, &body, "submit") else {
         return StatusCode::FORBIDDEN.into_response();
     };

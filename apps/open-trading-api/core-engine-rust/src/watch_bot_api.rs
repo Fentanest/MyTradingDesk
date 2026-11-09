@@ -157,6 +157,9 @@ pub(crate) async fn auto_trading_upsert_job(
     if request.workspace_kind.trim().is_empty() {
         request.workspace_kind = "dry-run".to_string();
     }
+    if request.enabled && crate::live_orders::require_workspace(&request.workspace_kind).is_err() {
+        return Json(crate::live_orders::error_json());
+    }
     match state.watch_bot.upsert_job(state.clone(), request).await {
         Ok(job) => Json(json!({"status": "success", "data": job})),
         Err(message) => Json(json!({"status": "error", "message": message})),
@@ -213,6 +216,9 @@ pub(crate) async fn auto_trading_start_job(
     }
     if request.workspace_kind.trim().is_empty() {
         request.workspace_kind = "dry-run".to_string();
+    }
+    if crate::live_orders::require_workspace(&request.workspace_kind).is_err() {
+        return Json(crate::live_orders::error_json());
     }
     match state
         .watch_bot
@@ -276,6 +282,9 @@ pub(crate) async fn auto_trading_run_job_now(
     }
     if request.workspace_kind.trim().is_empty() {
         request.workspace_kind = "dry-run".to_string();
+    }
+    if crate::live_orders::require_workspace(&request.workspace_kind).is_err() {
+        return Json(crate::live_orders::error_json());
     }
     match state
         .watch_bot

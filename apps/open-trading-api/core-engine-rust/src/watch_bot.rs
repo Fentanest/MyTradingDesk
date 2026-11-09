@@ -161,10 +161,11 @@ use self::sizing::{
     build_virtual_position_sizing_snapshot, effective_buy_unit_amount,
     normalize_position_limit_basis, resolve_runtime_price,
 };
+pub(crate) use self::workspace::normalize_workspace_kind;
 use self::workspace::{
     available_workspace_mut, empty_workspace, effective_policy_view, infer_stock_exchange_name, job_summary,
     lookup_stock_name, lookup_watch_stock, merge_stock_runtime_rows,
-    migrate_legacy_job_execution_settings, normalize_mode_str, normalize_workspace_kind,
+    migrate_legacy_job_execution_settings, normalize_mode_str,
     replace_workspace_job_if_revision_matches, runtime_key, sanitize_user_id,
     touch_all_workspace_jobs, touch_workspace_job, upsert_workspace_job, workspace_key,
     workspace_unavailable_reason, RuntimeKey,

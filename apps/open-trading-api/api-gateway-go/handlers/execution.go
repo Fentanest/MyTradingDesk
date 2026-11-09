@@ -7,6 +7,10 @@ import "github.com/gofiber/fiber/v2"
 // brokers/profiles actually configured via env.
 func RegisterExecution(g fiber.Router, d *Deps) {
 	g.Get("/providers", executionProviders(d))
+	g.Get("/live-orders", func(c *fiber.Ctx) error {
+		c.Set("Cache-Control", "no-store")
+		return c.JSON(fiber.Map{"enabled": liveOrdersEnabled()})
+	})
 }
 
 func executionProviders(d *Deps) fiber.Handler {

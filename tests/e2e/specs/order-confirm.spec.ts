@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { brokerCapabilities } from "../support/broker-capabilities.generated";
 import { test, expect, type Page } from "../support/authenticated";
+test.use({ launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } });
 const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:8080";
 const artifactDir = process.env.N13_ARTIFACT_DIR ?? "/tmp/n13-step1-artifacts";
 const json = (body: unknown) => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
@@ -16,6 +17,7 @@ async function fixture(page: Page, provider = "ls", market = "kr"): Promise<Fixt
   page.on("requestfinished", (r) => { if (r.url().includes("/api/") && !f.mocked.has(r.url())) f.real += 1; });
   await page.route("**/api/**", async (route) => {
     const request = route.request(); const url = new URL(request.url()); const path = url.pathname; f.mocked.add(request.url());
+    if (path === "/api/execution/live-orders") return route.fulfill(json({ enabled: true }));
     const broker = request.headers()["x-execution-broker"] ?? provider;
     const cap = { supported_order_types: f.orderTypes, broker, broker_capabilities: brokerCapabilities(broker), profile: "prod", stock_code: market === "us" ? "AAPL" : "005930", action: url.searchParams.get("action") || "BUY", routing_mode: broker === "ls" ? "explicit_exchange" : broker === "toss" ? "account_level" : "sor_supported", allowed_venues: f.allowed, venue_order_types: f.types, default_venue: f.membership === "Unknown" ? "" : f.allowed[0] || "", nxt_membership: f.membership, market_trading_date: f.tradingDate, confirmation_scope_id: f.scope, calendar_state: f.calendar, basis: "rule_projected", capability_revision: `${broker}:${f.revision}` };
     if (path.endsWith("/capability")) { f.capBrokers.push(broker); return route.fulfill(json(cap)); }
@@ -229,5 +231,34 @@ test("R3 미국 지원 시장가와 변경된 주문유형을 같은 제출 경�
     await expect(page.getByRole("button", { name: "시장가", exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "주문 전송", exact: true })).toBeDisabled();
     expect(f.sends).toHaveLength(1);
+  } finally { zeroSends(f); }
+});
+
+
+for (const market of ["kr", "us"]) test(`실전 기본 잠금 안내 ${market}`, async ({ page, isMobile }, info) => {
+  const f = await fixture(page, "ls", market);
+  try {
+    await page.route("**/api/execution/live-orders", route => { f.mocked.add(route.request().url()); return route.fulfill(json({ enabled: false })); });
+    await page.goto(`${gateway}/trading/markets${market === "us" ? "/overseas-stock" : ""}`, { waitUntil: "domcontentloaded" });
+    if (isMobile) {
+      await page.locator("button[data-desk-symbol]").first().click();
+      await page.getByTestId("desk-mobile-cta").getByRole("button", { name: /매수/ }).click();
+    }
+    await expect(page.getByTestId("desk-submit-reason")).toContainText("실전 주문이 꺼져 있습니다");
+    await expect(page.getByRole("button", { name: "주문 전송", exact: true })).toBeDisabled();
+    await page.screenshot({ path: info.outputPath(`live-orders-off-${market}.png`) });
+    await page.getByLabel("주문 점검 (전송 안 함)", { exact: false }).check();
+    await expect(page.getByRole("button", { name: "주문 점검", exact: true })).toBeEnabled();
+    expect(f.sends).toHaveLength(0);
+  } finally { zeroSends(f); }
+});
+
+
+test("실전 잠금 전 주문 패널", async ({ page, isMobile }, info) => {
+  const f = await fixture(page);
+  try {
+    await openTicket(page, isMobile);
+    await page.screenshot({ path: info.outputPath("live-orders-before.png") });
+    expect(f.sends).toHaveLength(0);
   } finally { zeroSends(f); }
 });

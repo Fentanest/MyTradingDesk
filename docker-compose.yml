@@ -361,6 +361,7 @@ services:
         VCS_REF: ${IMAGE_REVISION:-unversioned}
     environment:
       PORT: 2997
+      WTS_LIVE_ORDERS_ENABLED: ${WTS_LIVE_ORDERS_ENABLED:-false}
       RUST_ENGINE_URL: http://core-engine:2998
       # tradingagents-web API는 WEB_BASE_PATH=/agents 로 내부 마운트한다.
       # 접두사 없는 URL 로 포워딩하면 /api/trading-agents/* 가 전부 404 가 된다.
@@ -453,6 +454,7 @@ services:
       # glibc 시작 시 적용. 정본 고정값으로 env_file/셸의 미설정·과대값을 덮는다.
       MALLOC_ARENA_MAX: "2"
       DATA_ROOT: /app/data
+      WTS_LIVE_ORDERS_ENABLED: ${WTS_LIVE_ORDERS_ENABLED:-false}
       API_GATEWAY_INTERNAL_URL: http://api-gateway:2997
       CONTEXT_SERVICE_URL: http://context-service:8003
       # WTS live/daily merge settlement boundaries (KST HH:MM). KRX D price is the
