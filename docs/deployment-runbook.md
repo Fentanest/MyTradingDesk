@@ -191,29 +191,20 @@ publisher를 정지하고, 전환 직전 보존한 **이전 gateway/core/feed �
 
 ## NXT 달력 게이트
 
-현재 실행 중인 reader의 새 응답을 파일로 수집한다. 아래 주소는 기존 호스트 기록이므로 현재 포트 매핑도 대조한다.
+NXT 달력은 외부 달력 가져오기로 `shared/wts-calendar.json`에 발행된다.
+위 CALIMP P3 절차와 같은 데이터 루트·현재 reader 리비전의 응답으로 확인한다.
 
-- Rust: `GET http://127.0.0.1:2998/health/ready`
-- Go: `GET http://127.0.0.1:2997/api/health`
-- 두 응답의 `calendar_reader` 아래 상태·reader_revision·계약 정보, `nxt_calendar.status`를 확인한다.
+- Go `GET /api/system/status`의 `official_calendar`에서 `last_success`·`last_error`와
+  `sources["nxt/<대상 연도>"]`의 `state: "verified"`·`last_success`를 확인한다.
+  `held`·`stale`·실패 상태를 성공으로 판정하지 않는다.
+- Go `GET /api/health`와 Rust `GET /health/ready`의 `calendar_reader`에서
+  현재 reader의 건강·계약 정보와 `official_calendar.status: "ready"`를 확인한다.
+  외부 가져오기 응답의 `stale`도 확인한다.
+- 대상 거래일은 `GET /api/market-calendar?market=kr&venue=nxt&date=YYYYMMDD`로
+  실제 판독 상태와 `official_schedule.schedule_admissible`을 확인한다.
 
-현재 승인 watermark C는 기존 `data/shared/market-calendar/nxt-cutover.json`에서 확인한다. 필요 시 허용된 운영 도구로 같은 컨테이너 경로 `/app/data/shared/market-calendar/nxt-cutover.json`을 읽는다. 오늘 날짜나 과거 기록의 값을 C로 추측하지 않는다. 새 reader 배포 전에 현재 C와 파일의 필요한 식별값을 보존한다.
-
-확인한 데이터 루트·새 readiness 파일·승인 C·계약 파일을 아래 변수에 넣는다. 이 명령은 **쓰기 없는 검증**이다. 존재하지 않는 `--verify-only` 옵션을 붙이지 않는다.
-
-```bash
-python3 scripts/nxt-calendar-cutover.py \
-  --data-root "$DEPLOY_DATA_ROOT" \
-  --rust-readiness "$RUST_READINESS_FILE" \
-  --go-readiness "$GO_READINESS_FILE" \
-  --watermark "$APPROVED_WATERMARK" \
-  --contract "$SLOT_CONTRACT_FILE"
-```
-
-계약 파일의 저장소 경로는 `apps/open-trading-api/contracts/candle-slot-contract.json`이다. 입력 파일은 배포 소스와 실제 운영 root에 연결돼 있어야 한다. 데이터 접근 권한 오류는 게이트 통과가 아니다. **스크립트와 계약 파일은 실행 중 리더와 같은 리비전의 것**을 쓴다(2026-09-20 실측: main의 새 검증기·바뀐 계약 파일로 구 리더를 검증하면 `boundary proof writer mismatch`·`candidate differs from raw evidence replay`로 실패하지만 배포 리비전 `git archive`의 스크립트·계약으로는 통과). 배포 리비전이 다르면 그 리비전의 `scripts/`와 `contracts/candle-slot-contract.json`을 임시 경로에 꺼내 실행한다. 실행에는 운영 data root 읽기 권한(root)이 필요하다.
-reader revision이 불변이면 쓰기 없는 검증으로 확인한다. revision이 바뀌면 기존 cutover의 reader 결속 때문에 NXT가 unready일 수 있다. 그때는 양 reader 자체의 건강·동일 revision·계약/원문 증거를 먼저 확인하고, 승인된 재배포 범위에서 **기존 C를 유지한 재결속**으로 동일 명령 끝에 `--write`를 붙인다. 아직 재결속 전인데 최종 NXT ready를 먼저 요구하는 순환 조건을 만들지 않는다.
-**W-N18S(2026-09-21, 브랜치 w-n18s 32864e35+) 배포 시 추가 게이트** — 국내 세션 계약 정본에 시행일 selector(2026-09-14 KRX 애프터마켓 16:00~20:00)가 들어가며 `candle-slot-contract.json`의 참조 SHA가 바뀐다. 따라서 그 리비전을 배포할 때는 reader revision 변경과 같게 취급해 **운영 cutover artifact를 새 계약으로 재생성·재검증**(위 명령을 배포 리비전의 스크립트·계약으로 실행, 기존 C 유지 재결속)한 뒤 NXT ready를 확인한다. 기존 artifact와의 호환은 브랜치 검수(Astra, 읽기 전용)에서 확인하지 않았으므로 배포 담당의 실측이 필요하다. 모바일 세션 라벨은 W-N15 소유로 별도 배포 단위.
-쓰기 성공 뒤 양 readiness를 새로 수집해 NXT ready·reader revision·C를 확인하고 쓰기 없는 명령을 다시 실행한다. `written=true/false`, 종료 코드, 확인한 실제 C를 기록한다. C 전진은 별도 데이터 승격 판단이며 reader 재배포만으로 승인되지 않는다.
+폐기된 `nxt-cutover.json`·cutover 스크립트·watermark 재결속은 사용하지 않는다.
+실제 응답·확인 시각·reader 리비전·대상 연도/거래일을 기록한다.
 
 ## W-A1 ④ writer receipt 공유 디렉터리 준비 (2026-09-21, 브랜치 w-a1-4 967d15a4 배포 전 필수)
 

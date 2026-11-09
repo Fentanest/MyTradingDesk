@@ -3,11 +3,16 @@ package handlers
 // Cross-language fixtures bind the proof format and reader-first transition.
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
+	"github.com/gofiber/fiber/v2"
 )
 
 func boundaryFixtures(t *testing.T) []marketCalendarLedgerEntry {
@@ -297,43 +302,50 @@ func TestRuleProjectedCalendarIsLiveOnlyAndBasisIsBound(t *testing.T) {
 	}
 }
 
-// Preserve the surviving reader assertions from the removed archive-publisher
-// rollback harness. The input is fixed; no publisher or archived crate is run.
-func TestWf2PinnedCutoverReader(t *testing.T) {
+// Readiness uses the current WTS calendar and omits the retired cutover probe.
+func TestCalendarReadinessOmitsRetiredNxtCutover(t *testing.T) {
 	contract, err := loadSlotContract()
 	if err != nil {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	t.Setenv("DATA_ROOT", root)
 	t.Setenv("IMAGE_REVISION", "wts-reader-fixture")
-	for _, test := range []struct {
-		name, goRevision, status string
-		schema                   int
-	}{
-		{"current_schema", "wts-reader-fixture", "ready", 3},
-		{"retired_schema", "wts-reader-fixture", "unavailable", 2},
-		{"revision_mismatch", "different-revision", "unavailable", 3},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			cutover := nxtCutover{
-				SchemaVersion: test.schema, Watermark: "20250307",
-				VerifiedAt: "2025-03-07T12:00:00Z", WalkIDs: []string{"fixed-walk"},
-				ContractSHA256: contract.hash,
-			}
-			cutover.ReaderRevisions.Rust = "wts-reader-fixture"
-			cutover.ReaderRevisions.Go = test.goRevision
-			if err := writeCalendarAtomic(filepath.Join(root, "shared/market-calendar/nxt-cutover.json"), cutover); err != nil {
-				t.Fatal(err)
-			}
-			readiness := calendarReaderReadiness(&Deps{DataRoot: root})
-			if readiness["status"] != "healthy" || readiness["candle_slot_contract_sha256"] != contract.hash {
-				t.Fatalf("reader/contract mismatch: %#v", readiness)
-			}
-			nxt, ok := readiness["nxt_calendar"].(map[string]any)
-			if !ok || nxt["status"] != test.status {
-				t.Fatalf("NXT readiness mismatch: want=%s readiness=%#v", test.status, readiness)
-			}
-		})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "ready", "temporary_order_policy": orderguard.DefaultPolicy().Readiness()})
+	}))
+	defer upstream.Close()
+	app := fiber.New()
+	RegisterHealth(app, &Deps{DataRoot: root, RustEngine: upstream.URL, TradingAgents: upstream.URL, ContextService: upstream.URL, LSCoordinator: upstream.URL}, true)
+	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/health", nil), -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var body struct {
+		Status         string         `json:"status"`
+		CalendarReader map[string]any `json:"calendar_reader"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("GET /api/health HTTP %d: %s", response.StatusCode, raw)
+	readiness := body.CalendarReader
+	if response.StatusCode != http.StatusOK || body.Status != "healthy" || readiness["status"] != "healthy" || readiness["candle_slot_contract_sha256"] != contract.hash {
+		t.Fatalf("reader/contract mismatch: %#v", readiness)
+	}
+	official, ok := readiness["official_calendar"].(map[string]any)
+	if !ok || official["status"] != "unavailable" {
+		t.Fatalf("missing calendar must remain unavailable: %#v", readiness)
+	}
+	if _, ok := readiness["wts_history"]; !ok {
+		t.Fatal("missing history readiness")
+	}
+	if _, ok := readiness["nxt_calendar"]; ok {
+		t.Fatalf("retired NXT cutover probe remains: %#v", readiness)
 	}
 }
