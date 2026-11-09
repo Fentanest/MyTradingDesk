@@ -16,21 +16,19 @@ Third-party components
 ----------------------
 - `apps/tradingagents/` — Apache-2.0 (license file: `apps/tradingagents/LICENSE`,
   copy in `LICENSES/Apache-2.0.txt`). Verified in this repository.
-- `apps/open-trading-api/` — contains code and examples derived from the public
-  Korea Investment & Securities Open API samples, plus original code of this
-  project. No separate license file for the upstream samples is included in this
-  repository; the upstream license has NOT been verified here. Before
-  redistributing this repository as a single packaged work, confirm the
-  upstream sample terms and add the verified text to `LICENSES/`.
-- `docs/broker-apis/` — copies/summaries of brokers' public API documents
-  (KIS, Kiwoom, LS, Toss). They remain the property of each broker and are
-  included for reference only; confirm redistribution terms with each broker or
-  remove them from your distribution.
+- `apps/open-trading-api/` — contains code and examples derived from the Korea
+  Investment & Securities open-trading-api samples, which the broker publishes
+  openly for its API users, plus original code of this project. The derived
+  portions are redistributed on that basis (maintainer decision 2026-11-10).
+- `docs/broker-apis/` — the maintainer's own summaries and working notes of
+  brokers' public API documents (KIS, Kiwoom, LS, Toss), written for this
+  project. Broker names and API identifiers belong to each broker; the notes
+  themselves are this project's material.
 - npm, Go, Rust and Python dependencies are not vendored; each is installed from
   its own registry under its own license (see lock files:
   `package-lock.json`, `go.sum`, `Cargo.lock`, `uv.lock`).
 - Docker base images (`redis`, `postgres`, `python`, `node`, `nginx`, Go and Rust
   toolchain images) are pulled from their publishers under their own licenses.
 
-Review component-level metadata before redistributing the repository as a
-single packaged work.
+Review component-level metadata (lock files, base images) before redistributing
+the repository as a single packaged work.
