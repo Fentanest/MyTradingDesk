@@ -299,5 +299,7 @@ test("AI registration requires a found symbol regardless of market or explicit s
 test("report summaries remove Markdown before applying the excerpt limit", () => {
   assert.equal(reportSummary("### 결론\n**Action**: `매수`\n- [근거](https://example.invalid)"), "결론 Action: 매수 근거");
   assert.equal(reportSummary("## US\n**Reasoning**: _Hold_"), "US Reasoning: Hold");
+  assert.equal(reportSummary("__Buy__ now"), "Buy now");
+  assert.equal(reportSummary("지표 rsi_14_value 와 max_drawdown 유지"), "지표 rsi_14_value 와 max_drawdown 유지");
   assert.equal(reportSummary("**" + "가".repeat(241) + "**"), "가".repeat(240) + "…");
 });

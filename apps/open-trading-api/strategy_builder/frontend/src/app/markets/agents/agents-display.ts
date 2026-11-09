@@ -269,8 +269,9 @@ export function reportSummary(markdown: string): string {
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/gm, "")
-    .replace(/(\*\*|__)(.*?)\1/g, "$2")
-    .replace(/([*_~`])([^\n]*?)\1/g, "$2")
+    .replace(/(\*\*|(?<![A-Za-z0-9_])__)(.*?)\1(?![A-Za-z0-9_])/g, "$2")
+    .replace(/(?<![A-Za-z0-9_])_([^\n]*?)_(?![A-Za-z0-9_])/g, "$1")
+    .replace(/([*~`])([^\n]*?)\1/g, "$2")
     .replace(/\s+/g, " ")
     .trim();
   return text.length > 240 ? `${text.slice(0, 240)}…` : text;
