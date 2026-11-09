@@ -111,7 +111,7 @@ async fn live2_kis_opening_cursor_repeat_ends_without_hiding_conflicts() {
         let result = p.fetch(&r, &mut calls).await;
         assert_eq!(calls, 2);
         if conflict {
-            assert_eq!(result.err().unwrap().reason, "provider_response_invalid");
+            assert_eq!(result.unwrap().failure.unwrap().reason, "provider_response_invalid");
         } else {
             let batch = result.unwrap();
             assert_eq!(batch.bars.len(), 1);
@@ -199,7 +199,7 @@ async fn sw_p14_expired_index_window_starts_fresh_without_invented_days() {
 }
 
 #[tokio::test]
-async fn sw_p14_index_overlap_still_rejects_missing_or_changed_anchor() {
+async fn sw_p14_index_overlap_failure_preserves_received_rows() {
     let root = FixtureRoot::new();
     let mut r = request("5m");
     r.key.symbol = "0001".into();
@@ -210,7 +210,6 @@ async fn sw_p14_index_overlap_still_rejects_missing_or_changed_anchor() {
     r.min_bars = 1;
     let mut p = Fixture::new(vec![Ok(sw_p14_index_minutes("20", 0))]);
     assert_eq!(read(root.root(), &r, &mut p).await.unwrap().health, Health::Healthy);
-    let raw = std::fs::read(root.path(&r.key)).unwrap();
     let saved = load(&root.path(&r.key), &r.key).unwrap().unwrap();
     let last = saved.bars.last().unwrap().ts;
     let mut missing = sw_p14_index_minutes("20", 0);
@@ -218,8 +217,9 @@ async fn sw_p14_index_overlap_still_rejects_missing_or_changed_anchor() {
     let mut p = Fixture::new(vec![Ok(missing)]);
     let rejected = read(root.root(), &r, &mut p).await.unwrap();
     assert_eq!(rejected.reason.as_deref(), Some("overlap_verification_unavailable"));
-    assert!(!rejected.verified && rejected.block_new_buy && rejected.bars.is_empty());
-    assert_eq!(std::fs::read(root.path(&r.key)).unwrap(), raw);
+    assert!(!rejected.verified && rejected.block_new_buy);
+    assert_eq!(rejected.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), saved.bars);
+    assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars, saved.bars);
     let mut changed = sw_p14_index_minutes("20", 0);
     changed.bars.insert(last, candle(last, 200.0));
     // Preserve mismatch discard + fresh refetch, including its failure semantics.
@@ -228,9 +228,10 @@ async fn sw_p14_index_overlap_still_rejects_missing_or_changed_anchor() {
     })]);
     let rejected = read(root.root(), &r, &mut p).await.unwrap();
     assert!(rejected.discarded && !rejected.verified && rejected.block_new_buy);
-    assert!(rejected.bars.is_empty() && rejected.display_bars.is_empty());
+    assert_eq!(rejected.bars.last().unwrap().candle.close, 200.0);
+    assert_eq!(rejected.display_bars.iter().map(|b| b.candle).collect::<Vec<_>>(), rejected.bars.iter().map(|b| b.candle).collect::<Vec<_>>());
     assert_eq!(rejected.provider_calls, 2);
-    assert!(!root.path(&r.key).exists());
+    assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars, rejected.bars.iter().map(|b| b.candle).collect::<Vec<_>>());
 }
 
 #[test]
@@ -263,7 +264,8 @@ async fn sw_p14_closed_index_display_survives_overlap_failure_without_entry_elig
         let mut p = Fixture::new(vec![Ok(Batch::default())]);
         let last = read(root.root(), &r, &mut p).await.unwrap();
         assert_eq!(last.reason.as_deref(), Some("overlap_verification_unavailable"));
-        assert!(last.bars.is_empty() && !last.verified && last.block_new_buy && last.block_additional_entry);
+        assert_eq!(last.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), healthy.bars.iter().map(|b| b.candle).collect::<Vec<_>>());
+        assert!(!last.verified && last.block_new_buy && last.block_additional_entry);
         assert_eq!(last.display_bars.len(), healthy.bars.len());
         assert_eq!(last.display_bars.last().unwrap().candle.ts, expected);
     }
@@ -723,7 +725,7 @@ async fn overlap_discard_refetch_and_rights_detection() {
     assert_eq!(response.bars.len(), 5);
     assert!(response.bars.iter().all(|bar| bar.candle.close == 100.0));
     // Once coverage is complete the next query is tail-only. Rights still
-    // require a full refetch; its failure must discard the saved snapshot.
+    // require a full refetch; its failure preserves the newly received rows.
     let anchors = full(root.root(), &r);
     let mut rights = anchors;
     rights.rights_changed = true;
@@ -735,8 +737,10 @@ async fn overlap_discard_refetch_and_rights_detection() {
         }),
     ]);
     let response = read(root.root(), &r, &mut p).await.unwrap();
-    assert!(response.discarded && !response.verified && response.bars.is_empty());
-    assert!(!root.path(&r.key).exists());
+    assert!(response.discarded && !response.verified);
+    assert_eq!(response.bars.len(), 5);
+    assert!(response.bars.iter().all(|b| b.candle.close == 100.0));
+    assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars, response.bars.iter().map(|b| b.candle).collect::<Vec<_>>());
 }
 
 #[tokio::test]
@@ -808,7 +812,8 @@ async fn continuity_distinguishes_gaps_no_trade_not_provided_and_query_failure_t
     let mut empty = Fixture::new(vec![Ok(Batch::default())]);
     let response = read(root.root(), &r, &mut empty).await.unwrap();
     assert_eq!(response.health, Health::Unverified);
-    assert!(response.bars.is_empty());
+    assert_eq!(response.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), full(root.root(), &r).bars.into_values().collect::<Vec<_>>());
+    assert!(!response.verified);
     // Missing calendar data still queries the broker; its actual failure is reported.
     let mut unsupported = r.clone();
     unsupported.from = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
@@ -970,7 +975,7 @@ async fn loopback_ls_and_kis_raw_sources_lane_and_one_attempt() {
     // Hard bound applies across overlap and refetch, not per page/walk.
     let mut exhausted = provider::MAX_CALLS;
     assert_eq!(
-        p.fetch(&r, &mut exhausted).await.err().unwrap().health,
+        p.fetch(&r, &mut exhausted).await.unwrap().failure.unwrap().health,
         Health::QueryFailed
     );
     server.abort();
@@ -1945,7 +1950,7 @@ async fn wts_minute_kis_repeated_pages_stay_invalid() {
         let mut r = request("1m"); r.key.axis = "UN".into(); r.key.session = "UN".into();
         r.from = "2026-11-04".parse().unwrap(); r.to = r.from;
         let mut calls=0;
-        assert_eq!(p.fetch(&r,&mut calls).await.err().map(|e| e.reason),
+        assert_eq!(p.fetch(&r,&mut calls).await.unwrap().failure.map(|e| e.reason),
             Some("provider_response_invalid"), "full={full}");
         assert_eq!(calls, 2);
         server.abort();
@@ -2061,15 +2066,17 @@ async fn live4_krx_provider_values_survive_legacy_finality_version() {
     let mut p = Fixture::new(vec![Err(Failure { health: Health::QueryFailed, reason: "fixture_failure" })]);
     let failure = read(root.root(), &r, &mut p).await.unwrap();
     assert!(!failure.discarded);
-    assert!(failure.bars.is_empty());
+    assert_eq!(failure.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), legacy.bars);
     assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars, legacy.bars);
     // Pre-launch history is archived even before admitted calendar coverage.
     r.from = "2015-12-30".parse().unwrap();
     let mut older = full(root.root(), &r);
     let ts = r.from.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
     older.bars.insert(ts, candle(ts, 90.));
-    let mut p = Fixture::new(vec![Ok(older)]);
+    // The failed read left a pending range; the next read checks the tail, then resumes it.
+    let mut p = Fixture::new(vec![Ok(older.clone()), Ok(older)]);
     let result = read(root.root(), &r, &mut p).await.unwrap();
+    assert_eq!(p.requests.len(), 2);
     assert_eq!(result.bars[0].state, PeriodState::Closed);
     assert_eq!(result.bars[0].candle.ts, ts);
     assert!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars.iter().any(|b| b.ts == ts));
@@ -2158,7 +2165,10 @@ async fn wts_minute_control_midday_cancel_fences_pages_storage_and_owner() {
     assert!(result.is_err());assert!(ack.unwrap().0["cancelled"].as_bool().unwrap());
     release.notify_one();tokio::task::yield_now().await;
     assert_eq!(calls.load(Ordering::SeqCst),2,"no page after cancellation ACK");
-    assert!(!root.path(&r.key).exists(),"partial date cannot be saved or promoted to no-trade");
+    let partial = load(&root.path(&r.key), &r.key).unwrap().unwrap();
+    assert_eq!(partial.bars.len(), 1);
+    assert_eq!((partial.bars[0].close, partial.bars[0].volume), (100.0, 10.0));
+    assert!(partial.pending_before.is_some(), "cancelled acquisition cannot certify completion");
     let mut source=r.clone();source.key.timeframe="1m".into();
     let mut full_provider=Fixture::new(vec![Ok(full(root.root(),&source))]);
     let next=control::controlled(wire("independent"),read(root.root(),&r,&mut full_provider)).await.unwrap();

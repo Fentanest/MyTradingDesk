@@ -23,7 +23,7 @@ pub(super) fn input(root: &str, r: &Request, batch: &provider::Batch) -> Result<
     }
     let engine = expectation_engine(root)?;
     let mut output = MinuteDisplayInput { minutes: vec![], sessions: vec![], api_authority_before: r.as_of.timestamp().div_euclid(60) * 60 };
-    let mut date = r.from.max(continuity_start(root, r)?);
+    let mut date = r.from;
     while date <= r.to {
         if !batch.completed_minute_days.contains(&date) { return Ok(None); }
         if let SlotOutcome::Available { slots, .. } = engine.expected_slots(&r.key.session, date, "1m")? {

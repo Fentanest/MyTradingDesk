@@ -460,3 +460,28 @@ architecture 기준은 일반 파일 43개/14,107줄(Python 41개). 아래는 AS
 - W1 직접 행동 검사: 달력 없는 broker mock 저장·응답, 정상 V0/OHLC 범위 면제, 불량 1행 격리, partial 5행 실패 보존, 월봉 기간 끝 사용 시각. W2/W3 연결 전 부분 자료 사용 완료로 보고하지 않는다.
 
 서명: Codx
+
+## W1 종료 회수 — W1D (기준 50e2e36e 이후, 구현·검수 대기)
+
+아래는 W1의 자료 조회·저장 소비 범위다. A-01~06의 공용 reader를 전역 완화하지 않는다. `candle_expectations::{calendar,mod,periods}` 및 `wts_calendar::{import,frozen}`은 일정 표시·주문·아래 W4 소비자에 남고, history_cache의 정상 행 조회·저장·시각 계산에서는 전제가 아니다. `expected`/`continuity_start`/`watch_bot_minute_window`는 history_cache 시험 입력용(`cfg(test)`); 표시 보조 `minute_display::input` 실패는 진단만 남긴다.
+
+| ID/계약 | W1 처분과 직접 증거(함수명, 후보의 행 좌표는 REPORT-d) |
+|---|---|
+| A-01·02·03 | import 7일·frozen SHA·첫 달력 날짜는 자료 수용에 연결하지 않음. `degate_calendar_import_failure_does_not_propagate_to_history`, `degate_kis_keeps_zero_volume_and_quarantines_only_bad_rows`, `degate_ls_keeps_normal_rows_when_one_wire_number_is_invalid` |
+| A-04·05·06 | 공용 engine은 표시·보호/가시성 소유로 유지, 자료 경로는 `observed_bar`·`provider::normalize`의 실제 행/비달력 시각만 사용. `degate_month_end_visibility_keeps_the_provider_label`, `degate_us_periods_use_period_end_daily_clock` |
+| A-07·08·09·10 | 공급자 mock 조회·저장·응답은 달력 없음/손상에도 진행. A-09의 외부 watch_bot 깊이·보호 해석은 W4 소유. |
+| A-11·12·13·14 | 실제 수신 행 정규화→병합→저장→bars, 달력 슬롯/세대 변화로 삭제 없음. `review_r2_week_and_day_keep_provider_rows_with_unknown_calendar`, `live4_krx_provider_values_survive_legacy_finality_version` |
+| E-03·B-01·E-04(W1) | 불량 행 격리·정상 V0 원문 보존. 소비용 집계는 V>0 OHLC, 전량 V0이면 마지막 원문 종가. `degate_cache_load_quarantines_invalid_row_with_coordinate_diagnostic`, `degate_minute_aggregate_uses_only_positive_volume_prices`, `degate_minute_aggregate_all_zero_uses_last_source_close` |
+| §2.4(W1) | display와 일반 조회 모두 기존 부분 저장 함수 재사용. 다음 페이지 송신 전 저장, 일반 실패/만료에도 실제 bars+실패 사유+verified=false. `degate_normal_second_page_failure_keeps_first_page_in_response_and_disk`, `minute_resume_kis_budget_resumes_received_prices_then_refreshes`, `w9_consumer_bound_daily_expiry_saves_progress_and_resumes` |
+| §2.5(W1)·§7.3 | `observed_bar`의 epoch 종료/일봉 규약/기간 마지막 날 시각과 current_bar, 20:10 재-forming 제거. `forming_is_saved_and_replaced_once_after_session_close`, 위 KR/US 기간 시각 시험 |
+| §2.6 | W1 변경 없음. 저장된 manual/automatic/부재=manual·버전 게이트 제거는 W4의 `approval.rs`·`model.rs`·`evaluation.rs` 및 기존 `approval.rs::tests::legacy_live_policy_requires_operator_admission_and_is_versioned_once` 소유. |
+| F(W1) | `historical_source_boundary.py` 10함수, `n13_f1_raw_consumer_contracts.py` 9함수, `split_core_removal.py` 5함수, `split_gateway_removal.py` 2함수 삭제. `split_core_removal.py::test_wts_main_keeps_removed_broker_owner_boundaries` 유지. `wts_calendar_consumers.py` 3함수·빈 파일은 앞선 후보에서 삭제 완료. |
+
+### W2/W3/W4/W5 인계 — 코드/시험을 소유 단위로 고정
+
+- W2: `history_cache/mod.rs::read_owned`의 all-sessions 분기, `display_acquisition.rs::binding/api/drive`·`control.rs::controlled`의 실패/만료 전달·calendar hash, `revalidation.rs::acquire`, `us_session_authority.rs`·`ls_overseas_chart.rs`의 응답 가림, GW `market_chart_series.go`의 partial/!verified 두 거절. 기존 시험 `history_cache::tests::minute_resume::minute_resume_ls_keeps_transport_cursor_and_received_prices`(all-sessions), `history_cache::tests::first_minute::degate_partial_five_rows_survive_followup_failure`, `history_cache::tests::wts_minute_control_midday_cancel_fences_pages_storage_and_owner`. 일반 페이지 수신 행 보존을 이 연결 완료로 확대하지 않음.
+- W3: `history_cache/minute_display.rs::input`의 일정 표시 보조, FE `chart-projection.test.ts::partial projection suppresses 3m synthesis and panel history cannot re-enable indicators; finished restores mixed display`. 부분 자료 MA5/N분·추정999 분리는 기존 PLAN §2.4의 양시장 인수로 회수.
+- W4: `watch_bot/history.rs::preview_visibility/closed_daily_prefix_len`, `evaluation.rs`의 `history_cache::expectation_engine` 호출, `protect_ledger.rs::expected_slots/calendar_slots`, `history_cache/mod.rs::expectation_engine/WtsCalendar` 공유 어댑터. 시험 `watch_bot::history_tests::split_p3b_f3_minute_signal_tolerance`, `sw_p17_daily_context_actual_count_warmup_and_session_close`, `watch_bot::protect_ledger_tests::harness_b_calendar_gap_and_fill_order`, `f1_no_trade_and_calendar_entry_cursor`, `f1_operator_tracking_starts_at_adjustment_without_replay`. 달력 슬롯→실제 수신 봉 종료/커서, 보호 상태·승인 방식은 W4에서만 변경.
+- W5: `session.rs` 전송 직전·Go `order_authority.go`/`kis_entry_gate.go` 및 달력 import의 주문 reader 적격성. 자료 조회 시험 통과를 실주문 안전 검수로 쓰지 않음.
+
+삭제된 F 함수의 공유 토크나이저(`n13_f1_raw_consumer_contracts.py::_rust_tokens`)는 다른 architecture lint 소비자가 있어 유지한다. 더 이상 시험 함수가 없는 역사 allowlist·스캐너의 비활성 도구 정리는 W11에서 남은 소비자를 확인한 뒤 제거한다. 자료 수용을 막는 실행 단언은 남기지 않았다.

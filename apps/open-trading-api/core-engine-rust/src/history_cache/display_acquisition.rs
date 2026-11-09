@@ -61,8 +61,9 @@ pub(super) async fn checkpoint(batch: &provider::Batch, calls: usize) -> std::re
     Ok(())
 }
 // The provider future already owns this coordinate's existing owner permit.
-fn persist_partial(root: &str, request: &Request, batch: &provider::Batch) -> Result<()> {
+pub(super) fn persist_partial(root: &str, request: &Request, batch: &provider::Batch) -> Result<()> {
     let mut normalized = batch.clone();
+    normalized.pending_before = Some(request.to);
     provider::normalize(root, request, &mut normalized)?;
     let dir = Path::new(root).join("history-cache");
     let path = dir.join(format!("{}.json", request.key.file_id()?));

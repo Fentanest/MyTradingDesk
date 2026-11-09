@@ -18,8 +18,9 @@ use crate::candle::Candle;
 use crate::candle_expectations::{
     Calendar, ExpectationEngine, MarketCalendarEntry, PeriodState,
 };
+use crate::candle_expectations::SlotOutcome;
 #[cfg(test)]
-use crate::candle_expectations::{DateRange, PeriodOutcome, SlotOutcome};
+use crate::candle_expectations::{DateRange, PeriodOutcome};
 use anyhow::{bail, Context, Result};
 use axum::{
     extract::{Json, State},
@@ -325,6 +326,7 @@ pub(crate) async fn fetch_period_observation(
     };
     let batch = provider.ls(request, &mut 0, None, max_pages as usize).await
         .map_err(|e| anyhow::anyhow!(e.reason))?;
+    if let Some(failure) = batch.failure { bail!(failure.reason); }
     batch.observation.context("provider observation missing")
 }
 
@@ -648,7 +650,8 @@ async fn read_with_intent<P: provider::Provider>(
     };
     let owner_wait = started.elapsed();
     let mut timed = ownership::TimedProvider::new(p);
-    let result = Box::pin(read_owned(root, request, &mut timed, watch_bot, periodic)).await;
+    let result = ownership::CACHE_ROOT.scope(root.to_owned(),
+        Box::pin(read_owned(root, request, &mut timed, watch_bot, periodic))).await;
     let total = started.elapsed();
     if total >= std::time::Duration::from_secs(1) {
     tracing::info!(symbol = %request.key.symbol, axis = %request.key.axis,
@@ -745,10 +748,7 @@ async fn read_owned<P: provider::Provider>(
     let mut calls = 0;
     let mut batch = match p.fetch(&query, &mut calls).await {
         Ok(b) => b,
-        Err(e) => {
-            response.provider_calls = calls;
-            return Ok(response.fail(e.health, e.reason));
-        }
+        Err(e) => provider::Batch { failure: Some(e), pending_before: Some(query.to), ..Default::default() },
     };
     response.provider_calls = calls;
     // KIS index minutes have no historical cursor. Once the entire saved
@@ -764,7 +764,7 @@ async fn read_owned<P: provider::Provider>(
     if provider::normalize(root, &query, &mut batch).is_err() {
         return Ok(response.fail(Health::Unverified, "provider_response_invalid"));
     }
-    if !anchors.is_empty() {
+    if !anchors.is_empty() && batch.failure.is_none() {
         let mismatch = anchors
             .iter()
             .any(|old| batch.bars.get(&old.ts).is_some_and(|new| old != new));
@@ -781,34 +781,32 @@ async fn read_owned<P: provider::Provider>(
             let kr_daily = request.key.market == "kr" && request.key.timeframe == "D";
             if !(kr_daily && query.from <= request.from && query.to >= request.to
                 && batch.pending_before.is_none()) {
-                batch = match p.fetch(request, &mut calls).await {
+                let mut fresh = match p.fetch(request, &mut calls).await {
                     Ok(b) => b,
-                    Err(e) => {
-                        response.provider_calls = calls;
-                        return Ok(response.fail(e.health, e.reason));
-                    }
+                    Err(e) => provider::Batch { failure: Some(e), pending_before: Some(request.to), ..Default::default() },
                 };
+                batch.bars.extend(fresh.bars);
+                fresh.bars = std::mem::take(&mut batch.bars);
+                batch = fresh;
                 if provider::normalize(root, request, &mut batch).is_err() {
                     return Ok(response.fail(Health::Unverified, "provider_response_invalid"));
                 }
             }
         } else if absent {
             // A bounded minute walk can stop before reaching its overlap.
-            // Keep the saved copy untouched and unverified until the next
-            // complete read; do not turn ordinary backfill into a hard error.
+            // Preserve received and saved rows while leaving the unfinished
+            // overlap unverified until a complete read.
             if request.key.timeframe.ends_with('m') && !request.key.index()
                 && batch.pending_before.is_some() {
-                return Ok(response.fail(Health::Unverified, "history_backfill_in_progress"));
-            }
-            if starts_new_segment && !batch.bars.is_empty() {
+                batch.failure = Some(provider::Failure { health: Health::Unverified, reason: "history_backfill_in_progress" });
+            } else if starts_new_segment && !batch.bars.is_empty() {
                 // No old row is verified or merged. Atomically replace only
-                // after calendar/finality checks below; missing dates retain
-                // provider_not_provided continuity, never fabricated candles.
+                // through the normal save below, without fabricating missing rows.
                 saved = None;
                 response.display_bars.clear();
                 response.discarded = true;
             } else {
-                return Ok(response.fail(Health::Unverified, "overlap_verification_unavailable"));
+                batch.failure = Some(provider::Failure { health: Health::Unverified, reason: "overlap_verification_unavailable" });
             }
         }
     }
@@ -817,18 +815,12 @@ async fn read_owned<P: provider::Provider>(
     // to resume older whole days. No saved bar bypasses overlap validation.
     // With no saved anchors the first query already covers the full request.
     if !response.discarded && !anchors.is_empty() {
-        if pending_before.is_some() && batch.pending_before.is_some() {
-            return Ok(response.fail(Health::Unverified, "history_backfill_in_progress"));
-        }
-        if let Some(before) = pending_before.filter(|d| *d >= request.from) {
+        if let Some(before) = pending_before.filter(|d| *d >= request.from && batch.pending_before.is_none() && batch.failure.is_none()) {
             let mut older = request.clone();
             older.to = before;
             let mut backfill = match p.fetch(&older, &mut calls).await {
                 Ok(b) => b,
-                Err(e) => {
-                    response.provider_calls = calls;
-                    return Ok(response.fail(e.health, e.reason));
-                }
+                Err(e) => provider::Batch { failure: Some(e), pending_before: Some(before), ..Default::default() },
             };
             if provider::normalize(root, &older, &mut backfill).is_err() {
                 return Ok(response.fail(Health::Unverified, "provider_response_invalid"));
@@ -836,17 +828,19 @@ async fn read_owned<P: provider::Provider>(
             if backfill.rights_changed {
                 discard(&path)?;
                 response.discarded = true;
-                return Ok(response.fail(Health::Unverified, "backfill_rights_changed"));
+                saved = None;
+                backfill.failure = Some(provider::Failure { health: Health::Unverified, reason: "backfill_rights_changed" });
             }
             batch.bars.extend(backfill.bars);
             batch.absences.extend(backfill.absences);
             batch.received_at = batch.received_at.zip(backfill.received_at).map(|(a, b)| a.min(b));
             batch.pending_before = backfill.pending_before;
+            batch.failure = backfill.failure;
         }
     }
     response.provider_calls = calls;
     let pending_before = batch.pending_before;
-    let covered_from = if stock_daily && pending_before.is_none()
+    let covered_from = if stock_daily && pending_before.is_none() && batch.failure.is_none()
     {
         Some(saved.as_ref().and_then(|s| s.covered_from).map_or(if response.discarded { request.from } else { query.from }, |old| old.min(query.from)))
     } else {
@@ -890,7 +884,11 @@ async fn read_owned<P: provider::Provider>(
         response.health = Health::Unverified;
         response.reason = Some("history_backfill_in_progress".into());
     }
-    response.verified = pending_before.is_none();
+    if let Some(failure) = &batch.failure {
+        response.health = failure.health;
+        response.reason = Some(failure.reason.into());
+    }
+    response.verified = pending_before.is_none() && batch.failure.is_none();
     if !watch_bot && response.verified {
         response.minute_display = batch.minute_display;
     }
@@ -903,6 +901,7 @@ async fn read_owned<P: provider::Provider>(
     if bars.len() > MAX_BARS {
         bars.drain(..bars.len() - MAX_BARS);
     }
+    if !bars.is_empty() || batch.failure.is_none() {
     save(
         &dir,
         &path,
@@ -915,6 +914,7 @@ async fn read_owned<P: provider::Provider>(
             krx_finality_version: if finality::applies(&request.key) { 1 } else { 0 },
         },
     )?;
+    }
     Ok(response)
 }
 

@@ -48,7 +48,7 @@ async fn first502_bound_minute_page_expiry_is_pending() {
         let out: serde_json::Value = response.json().await.unwrap();
         println!("FIRST502_HTTP {}", json!({"symbol":symbol,"period":tf,
             "elapsed_ms":started.elapsed().as_millis(), "response":out}));
-        assert_eq!(out["reason"], if pending { "history_backfill_in_progress" } else { "provider_query_failed" });
+        assert_eq!(out["reason"], if pending { "history_consumer_expired" } else { "provider_query_failed" });
         assert_eq!(out["verified"], false);
         assert_eq!(out["block_new_buy"], true);
         assert_eq!(out["block_additional_entry"], true);
@@ -61,7 +61,7 @@ async fn first502_bound_minute_page_expiry_is_pending() {
 }
 
 // The shared reader must not mistake an interrupted overlap check for a
-// completed page that genuinely omitted the anchors. Neither may expose data.
+// completed page that genuinely omitted the anchors. Received values survive.
 #[tokio::test]
 async fn first502_interrupted_overlap_is_pending_in_both_markets() {
     let root = FixtureRoot::new();
@@ -78,16 +78,17 @@ async fn first502_interrupted_overlap_is_pending_in_both_markets() {
         let source = full(root.root(), &source_request);
         let seeded = read(root.root(), &r, &mut Fixture::new(vec![Ok(source.clone())])).await.unwrap();
         assert!(seeded.verified && !seeded.bars.is_empty(), "{market}: {:?}", seeded.reason);
-        let saved = std::fs::read(root.path(&r.key)).unwrap();
+        let saved = load(&root.path(&r.key), &r.key).unwrap().unwrap().bars;
         let pending = Batch { pending_before: Some(r.to), ..Batch::default() };
         let out = read(root.root(), &r, &mut Fixture::new(vec![Ok(pending)])).await.unwrap();
         println!("FIRST502 {market}/{} interrupted health={:?} reason={:?} bars={}", r.key.symbol, out.health, out.reason, out.bars.len());
         assert_eq!(out.reason.as_deref(), Some("history_backfill_in_progress"));
-        assert!(!out.verified && out.block_new_buy && out.block_additional_entry && out.bars.is_empty());
-        assert_eq!(std::fs::read(root.path(&r.key)).unwrap(), saved, "unverified overlap cannot write");
+        assert!(!out.verified && out.block_new_buy && out.block_additional_entry);
+        assert_eq!(out.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), saved);
+        assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars, saved);
         let absent = read(root.root(), &r, &mut Fixture::new(vec![Ok(Batch::default())])).await.unwrap();
         assert_eq!(absent.reason.as_deref(), Some("overlap_verification_unavailable"));
-        assert_eq!(std::fs::read(root.path(&r.key)).unwrap(), saved);
+        assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars, saved);
         let resumed = read(root.root(), &r, &mut Fixture::new(vec![Ok(source)])).await.unwrap();
         assert!(resumed.verified && !resumed.bars.is_empty());
     }

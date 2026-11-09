@@ -35,6 +35,7 @@ pub(super) static PAGE_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
 #[derive(Clone, Default)]
 pub(super) struct Batch {
     pub received_at: Option<DateTime<Utc>>,
+    pub failure: Option<Failure>,
     pub completed_minute_days: std::collections::BTreeSet<NaiveDate>,
     pub minute_display: Option<MinuteDisplayInput>,
     pub observation: Option<crate::ls_rest::OverseasChartFetch>,
@@ -47,8 +48,7 @@ pub(super) struct Batch {
     pub confirmed_index_months: Option<(Key, Vec<Candle>)>,
 }
 
-// Disposable, unverified source rows only. Both transports use this same
-// bounded memory store; nothing here is serialized or passed to normalize.
+// Resume cursors are disposable; received rows also enter the normal cache.
 enum MinuteCursor {
     Kis { at: String, boundary: Option<Value> },
     Ls { date: String, tail: String, key: String, from: NaiveDate, to: NaiveDate },
@@ -107,15 +107,14 @@ impl BrokerProvider {
         store.insert(id, MinuteProgress { day, batch, cursor, updated: std::time::Instant::now() });
     }
 }
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Failure {
     pub health: Health,
     pub reason: &'static str,
 }
 
-// Only the gateway's bound budget expiry may preserve a partial batch. For
-// screen minutes this includes its page cap before the consumer deadline.
-// An unbound 408 or a local page timeout still remains a query failure.
+// Distinguish bound consumer expiry from an ordinary provider failure.
+// Both preserve rows already received; neither certifies completion.
 enum PageFailure {
     Failed(Failure),
     ConsumerExpired,
@@ -243,6 +242,24 @@ fn insert(batch: &mut Batch, c: Candle, key: &Key) -> std::result::Result<(), Fa
     Ok(())
 }
 
+// Share the existing partial writer; no new lock, file format or admission proof.
+async fn checkpoint(r: &Request, batch: &Batch, calls: usize) -> std::result::Result<(), Failure> {
+    if !super::display_acquisition::active() && !r.key.all_sessions() && !batch.bars.is_empty() {
+        if let Ok(result) = super::ownership::CACHE_ROOT.try_with(|root|
+            super::display_acquisition::persist_partial(root, r, batch)) {
+            result.map_err(|error| {
+                tracing::warn!(%error, "partial history save failed");
+                Failure::query()
+            })?;
+        }
+    }
+    super::display_acquisition::checkpoint(batch, calls).await
+}
+
+fn end_of_received(r: &Request, batch: &Batch) -> NaiveDate {
+    batch.bars.keys().next().and_then(|ts| bar_date(&r.key, *ts).ok()).unwrap_or(r.to)
+}
+
 impl BrokerProvider {
     async fn within_budget<T>(&self, work: impl Future<Output = T>) -> Result<T, ()> {
         match self.deadline {
@@ -342,6 +359,7 @@ impl BrokerProvider {
     }
     async fn kis(&self, r: &Request, calls: &mut usize) -> std::result::Result<Batch, Failure> {
         let mut batch = Batch::default();
+        let result = async {
         let minute = r.key.timeframe.ends_with('m');
         let index = r.key.index();
         let stock_daily = !index && r.key.timeframe == "D";
@@ -408,18 +426,11 @@ impl BrokerProvider {
                         self.keep_progress(r, end, &batch, recheck.take().unwrap_or_else(||
                             MinuteCursor::Kis { at: at.clone(), boundary: boundary.clone() }));
                     }
-                    // Persist only completely visited days. The in-memory
-                    // source prefix is never a bar/completeness certificate.
-                    batch
-                        .bars
-                        .retain(|ts, _| bar_date(&r.key, *ts).is_ok_and(|d| d > end));
-                    batch
-                        .absences
-                        .retain(|ts, _| bar_date(&r.key, *ts).is_ok_and(|d| d > end));
                     batch.pending_before = Some(end);
-                    return Ok(batch);
+                    batch.failure = Some(Failure { health: Health::QueryFailed, reason: "history_consumer_expired" });
+                    return Ok(());
                 }
-                super::display_acquisition::checkpoint(&batch, *calls).await?;
+                checkpoint(r, &batch, *calls).await?;
                 let payload = match self
                     .within_budget(self.kis_page(r, supply_start, end, &at, calls))
                     .await
@@ -431,14 +442,9 @@ impl BrokerProvider {
                             self.keep_progress(r, end, &batch, recheck.take().unwrap_or_else(||
                                 MinuteCursor::Kis { at: at.clone(), boundary: boundary.clone() }));
                         }
-                        batch
-                            .bars
-                            .retain(|ts, _| bar_date(&r.key, *ts).is_ok_and(|d| d > end));
-                        batch
-                            .absences
-                            .retain(|ts, _| bar_date(&r.key, *ts).is_ok_and(|d| d > end));
                         batch.pending_before = Some(end);
-                        return Ok(batch);
+                        batch.failure = Some(Failure { health: Health::QueryFailed, reason: "history_consumer_expired" });
+                    return Ok(());
                     }
                 };
                 let received = Utc::now();
@@ -588,9 +594,17 @@ impl BrokerProvider {
                 end = start.pred_opt().ok_or_else(Failure::invalid)?;
             }
         }
+        Ok(())
+        }.await;
+        if let Err(failure) = result {
+            batch.pending_before = Some(end_of_received(r, &batch));
+            batch.failure = Some(failure);
+        }
         Ok(batch)
     }
     pub(super) async fn ls(&self, r: &Request, calls: &mut usize, tail_since: Option<i64>, page_limit: usize) -> std::result::Result<Batch, Failure> {
+        let mut batch = Batch::default();
+        let result = async {
         let coordinator = self.coordinator.as_ref().ok_or_else(Failure::query)?;
         let minute = r.key.timeframe.ends_with('m');
         let source_start = if minute && matches!(r.key.session.as_str(), "daytime" | "all") {
@@ -606,7 +620,6 @@ impl BrokerProvider {
             "g3204"
         };
         let exchange = crate::ls_overseas_chart::normalize_exchcd(Some(&r.key.axis));
-        let mut batch = Batch::default();
         if !r.key.index() {
             batch.observation = Some(crate::ls_rest::OverseasChartFetch {
                 tr: tr.into(), request_generation: crate::us_chart_observation::next_generation(),
@@ -634,7 +647,7 @@ impl BrokerProvider {
         let mut index_months = Vec::new();
         let mut index_month_keys = std::collections::BTreeSet::new();
         loop {
-            super::display_acquisition::checkpoint(&batch, *calls).await?;
+            checkpoint(r, &batch, *calls).await?;
             reserve(calls)?;
             let mut block = json!({"delaygb":"R", "keysymbol":format!("{exchange}{}",r.key.symbol), "exchcd":exchange,
                 "symbol":r.key.symbol, "qrycnt":500, "comp_yn":"N", "sdate":wire_from.format("%Y%m%d").to_string(),
@@ -706,14 +719,9 @@ impl BrokerProvider {
                             MinuteCursor::Ls { date: cts_date.clone(), tail: cts_tail.clone(),
                                 key: continuation_key.clone(), from: wire_from, to: wire_to }));
                     }
-                    batch
-                        .bars
-                        .retain(|ts, _| bar_date(&r.key, *ts).is_ok_and(|d| d > before));
-                    batch
-                        .absences
-                        .retain(|ts, _| bar_date(&r.key, *ts).is_ok_and(|d| d > before));
                     batch.pending_before = Some(before);
-                    return Ok(batch);
+                    batch.failure = Some(Failure { health: Health::QueryFailed, reason: "history_consumer_expired" });
+                    return Ok(());
                 }
             };
             if !(200..300).contains(&wire.status) || wire.outcome_unknown {
@@ -866,6 +874,10 @@ impl BrokerProvider {
                 }
                 if *calls - initial_calls >= page_limit {
                     observation.truncated = true;
+                    if !r.key.all_sessions() && tail_since.is_none() {
+                        batch.pending_before = Some(end_of_received(r, &batch));
+                        batch.failure = Some(Failure { health: Health::QueryFailed, reason: "history_call_budget_exhausted" });
+                    }
                     break;
                 }
             }
@@ -887,6 +899,14 @@ impl BrokerProvider {
         }
         if tr == "t3518" && r.key.timeframe == "M" {
             batch.confirmed_index_months = Some((r.key.clone(), index_months));
+        }
+        Ok(())
+        }.await;
+        if let Err(failure) = result {
+            // Observation/tail consumers retain their existing error contract (W2).
+            if r.key.all_sessions() || tail_since.is_some() { return Err(failure); }
+            batch.pending_before = Some(end_of_received(r, &batch));
+            batch.failure = Some(failure);
         }
         Ok(batch)
     }

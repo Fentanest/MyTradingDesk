@@ -3,7 +3,7 @@ use axum::{extract::Query, routing::{get, post}, Router};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Mutex, time::Duration};
 
-// Three real pages within one day, with a fourth request hitting the consumer
+// Two received pages are preserved when the third request hits the consumer
 // deadline. A new BrokerProvider models the next HTTP request, not a retry on
 // an accidentally surviving provider instance.
 #[tokio::test]
@@ -45,11 +45,12 @@ async fn minute_resume_kis_budget_resumes_received_prices_then_refreshes() {
     p.deadline = Some(tokio::time::Instant::now() + Duration::from_millis(300));
     let partial = p.fetch(&r, &mut 0).await.unwrap();
     assert_eq!(partial.pending_before, Some(r.to));
-    assert!(partial.bars.is_empty() && partial.absences.is_empty(), "unfinished day must not leave provider");
+    assert_eq!(partial.bars.len(), 3, "received rows survive the unfinished day");
     let response = read(root.root(), &r, &mut Fixture::new(vec![Ok(partial)])).await.unwrap();
-    assert!(!response.verified && response.block_new_buy && response.bars.is_empty());
+    assert!(!response.verified && response.block_new_buy);
+    assert_eq!(response.bars.len(), 3);
     let saved = load(&root.path(&r.key), &r.key).unwrap().unwrap();
-    assert!(saved.bars.is_empty(), "no unfinished rows on disk");
+    assert_eq!(saved.bars, response.bars.iter().map(|b| b.candle).collect::<Vec<_>>());
     assert_eq!(saved.pending_before, Some(r.to));
     let mut next = make();
     let complete = next.fetch(&r, &mut 0).await.unwrap();
@@ -107,7 +108,8 @@ async fn minute_resume_ls_keeps_transport_cursor_and_received_prices() {
     r.key.market="us".into(); r.key.axis="NAS".into(); r.key.symbol="AAPL".into(); r.key.session="all".into();
     let mut p = make(); p.deadline=Some(tokio::time::Instant::now()+Duration::from_millis(300));
     let partial = p.fetch(&r,&mut 0).await.unwrap();
-    assert!(partial.bars.is_empty() && partial.pending_before == Some(r.to));
+    assert_eq!(partial.bars.len(), 2);
+    assert_eq!(partial.pending_before, Some(r.to));
     let pending = read(root.root(), &r, &mut Fixture::new(vec![Ok(partial)])).await.unwrap();
     assert_eq!(pending.reason.as_deref(), Some("history_backfill_in_progress"));
     assert!(!pending.verified && pending.block_new_buy && pending.bars.is_empty() && pending.observation.is_none());

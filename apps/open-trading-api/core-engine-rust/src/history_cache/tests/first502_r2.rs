@@ -60,12 +60,14 @@ async fn first502_r2_forming_prefix_resumes_through_candidate_http() {
             let out:Value=res.json().await.unwrap();
             println!("R2_HTTP {}",json!({"symbol":symbol,"period":tf,"window":window,"cycle":cycle,"response":out}));
             if cycle==0 {
-                assert_eq!(out["reason"],"history_backfill_in_progress");
+                assert_eq!(out["reason"],"history_consumer_expired");
                 assert_eq!(out["verified"],false);
-                assert!(out["bars"].as_array().unwrap().is_empty());
+                assert_eq!(out["bars"].as_array().unwrap().len(), 1);
                 assert_eq!(out["block_new_buy"],true);
                 let saved=load(&root.path(&r.key),&r.key).unwrap().unwrap();
-                assert!(saved.bars.is_empty(),"unfinished prefix must never persist");
+                assert_eq!(saved.bars.len(), 1);
+                assert_eq!(saved.bars[0].close, 246000.0);
+                assert_eq!(saved.bars[0].volume, 108.0);
             } else {
                 assert_ne!(out["reason"],"provider_response_invalid");
                 assert_eq!(out["verified"],true);

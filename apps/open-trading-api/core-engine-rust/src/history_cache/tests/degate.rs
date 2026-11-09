@@ -175,3 +175,58 @@ fn degate_us_periods_use_period_end_daily_clock() {
         assert_eq!(closed.candle,c);
     }
 }
+
+#[tokio::test]
+async fn degate_normal_second_page_failure_keeps_first_page_in_response_and_disk() {
+    let root = FixtureRoot::new();
+    let mut r = request("1m"); r.from = r.to; r.min_bars = 1;
+    let path = root.path(&r.key);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let app = Router::new().route("/internal/candle-ingestion/history-cache/:symbol", get(move || {
+        let n = seen.fetch_add(1, Ordering::SeqCst);
+        let path = path.clone();
+        async move {
+            if n > 0 {
+                let saved: Saved = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                assert_eq!(saved.bars.len(), 1);
+                assert_eq!((saved.bars[0].close, saved.bars[0].volume), (11.0, 3.0));
+                return (axum::http::StatusCode::BAD_GATEWAY, Json(json!({"error":"down"}))); }
+            (axum::http::StatusCode::OK, Json(json!({"rt_cd":"0","output2":[
+                {"stck_bsop_date":"20261002","stck_cntg_hour":"090000",
+                 "stck_oprc":10,"stck_hgpr":12,"stck_lwpr":9,"stck_prpr":11,"cntg_vol":3}
+            ]})))
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut p = BrokerProvider { http: provider::PAGE_HTTP.clone(),
+        gateway: format!("http://{}", listener.local_addr().unwrap()), coordinator: None, deadline: None };
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let response = read(root.root(), &r, &mut p).await.unwrap();
+    server.abort();
+    let wanted = vec![Candle::new("2026-10-02T00:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp(),10.0,12.0,9.0,11.0,3.0)];
+    assert_eq!(response.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), wanted);
+    assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars, wanted);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(response.provider_calls, 2);
+    assert!(!response.verified);
+    assert_eq!(response.health, Health::QueryFailed);
+    assert_eq!(response.reason.as_deref(), Some("provider_query_failed"));
+}
+
+#[tokio::test]
+async fn degate_calendar_import_failure_does_not_propagate_to_history() {
+    let root = FixtureRoot::new();
+    // A malformed import publication fails the real calendar reader.
+    std::fs::write(root.root.join("shared/wts-calendar.json"), b"{broken-import").unwrap();
+    assert!(crate::wts_calendar::load(root.root()).is_err());
+    let mut r = request("M"); r.from = "2026-09-01".parse().unwrap(); r.min_bars = 1;
+    let candle = Candle::new("2026-09-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp(),20.0,31.0,19.0,30.0,3.0);
+    let mut p = Fixture::new(vec![Ok(Batch { bars: [(candle.ts,candle)].into(), ..Default::default() })]);
+    let response = read(root.root(), &r, &mut p).await.unwrap();
+    assert_eq!(response.provider_calls, 1);
+    assert!(response.verified);
+    assert_eq!(response.reason, None);
+    assert_eq!(response.bars[0].candle, candle);
+    assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars, vec![candle]);
+}
