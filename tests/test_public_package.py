@@ -37,7 +37,7 @@ def test_excluded_paths_absent_and_product_files_kept():
 def test_public_text_has_no_personal_traces_in_readme_and_links_resolve():
     public = _public_files()
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert "10.20.10.229" not in readme and "/home/better0101" not in readme
+    assert not re.search(r"10\.20\.10\.\d+|/home/[a-z]", readme)
     broken = []
     for target in re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)", readme):
         if "://" in target or target.startswith("mailto:"):
