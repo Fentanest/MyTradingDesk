@@ -2,9 +2,14 @@
 package handlers
 
 import (
+	"context"
 	"math"
 	"time"
 )
+
+// Optional display enrichment must not consume the official daily response's
+// 30s transport budget. This also bounds waiting behind an in-flight minute read.
+const dailyU9LookupBudget = time.Second
 
 type dailyU9 struct {
 	RegularClose *float64 `json:"regular_close"`
@@ -84,7 +89,9 @@ func applyDailyU9(d *Deps, code string, bars []dailyLiveCandle, now time.Time) {
 	}
 	// KRX aftermarket is a separate market from NXT. If the J cache cannot
 	// supply its after minutes, leave regular volume unavailable; never use NX.
-	r, fetchError := fetchChartCache(d, code, "krx", "30m", bars[0].Date, bars[len(bars)-1].Date, false, asof)
+	ctx, cancel := context.WithTimeout(context.Background(), dailyU9LookupBudget)
+	defer cancel()
+	r, fetchError := fetchChartCacheContext(ctx, d, code, "krx", "30m", bars[0].Date, bars[len(bars)-1].Date, false, asof)
 	for i := range bars {
 		bars[i].DailyDisplay = dailyU9FromMinutes(bars[i], r, fetchError)
 	}

@@ -1,3 +1,7 @@
+## 미출고
+
+- 2026-11-09 Codx: **WTS-DAILY-RANGE-30M — 국장 일봉 범위 조회 지연 수리(검수 대기).** 선택적 애프터 표시용 30분봉 조회를 1초로 제한해 공식 일봉 응답이 보강 조회의 30초 상한까지 기다리지 않게 했다. 미확보 시 기존 표식을 유지하고 공식 봉·당일 봉 상태는 보존한다. 프록시 제한은 변경하지 않았다.
+
 - 2026-11-09 Claude: **BT-01 W6 — WTS 전략 작성 화면 제거, 가져오기 전용(개인 환경 반영).** 전략 작성·편집은 백테스트 편집기가 맡고(사용자 11/06 결정) WTS `/trading/builder` 는 「전략 가져오기」(YAML 파일/붙여넣기 → 검사 → 보관)만 한다. 공통 문서 모듈을 백테스트와 바이트 동일 사본으로 이식하고 계약 `contracts/strategy` 를 동일 묶음으로 정렬(WTS 실행 정책 무변경). 가져오기 저장은 서버 현재 목록에 단건 추가/명시 교체만(조회 실패 부분 목록으로 원격 교체 금지, 50개 초과 시 기존 보존·신규 실패 안내). 워치봇·미리보기·기존 저장 전략·job 복원 유지. 정식 검수 통과(RV-WTS-STRAT-CONTRACT-W1·RV-WTS-STRAT-IMPORT-W6), 통합 범위 검사 통과(낡은 시험 참조 정비 2회차). 인수: 편집기 YAML 붙여넣기 → 검사 통과 → 가져오기 1건, 새로고침 후 유지. 같은 날 NXT readiness 폐기 프로브 제거(`/api/health`)와 DEPLOY-FIX1(백테스트 링크 `NEXT_PUBLIC_BACKTEST_URL`·SSR 일치·LLM 기본 URL·env 계약 130키) 반영.
 - 2026-10-27 Claude: **저장소 위치 정리.** mytradingdesk 계열을 `~/projects/mytradingdesk/` 아래로 모았다(이 저장소는 `mytradingdesk/mytradingdesk`). 문서·`.codex/config.toml`의 절대경로를 상대경로로 바꾸고, `ops/systemd` unit은 `@PROJECT_ROOT@` 자리표시자로 두어 `scripts/install-systemd-units.sh`가 설치 시점 checkout 경로로 채운다. worktree 연결은 상대경로(`worktree.useRelativePaths`)다. 제품 코드·이미지는 바꾸지 않았다.
 

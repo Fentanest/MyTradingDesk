@@ -1,6 +1,9 @@
 package handlers
 
 import (
+	"context"
+	"encoding/json"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -10,8 +13,79 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 )
+
+func TestDailyLiveRangeReturnsOfficialBarsWhenAftermarketStalls(t *testing.T) {
+	now := time.Date(2026, 11, 9, 21, 0, 0, 0, kstZone)
+	day, _ := time.Parse("20060102", "20261109")
+	first, _ := time.Parse("20060102", "20260513")
+	original := httpClientFactory
+	t.Cleanup(func() { httpClientFactory = original })
+	var calls []string
+	httpClientFactory = func(timeout time.Duration) *http.Client {
+		return &http.Client{Timeout: timeout, Transport: webTransport(func(r *http.Request) (*http.Response, error) {
+			var in chartSeriesRequest
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+				t.Fatal(err)
+			}
+			calls = append(calls, in.Key.Timeframe)
+			if in.From != "2026-05-13" || in.To != "2026-11-09" || in.Key.Axis != "J" {
+				t.Fatalf("changed request coordinate: %+v", in)
+			}
+			if in.Key.Timeframe == "30m" {
+				// Block until cancellation, with no sleep or provider call.
+				deadline, ok := r.Context().Deadline()
+				if !ok || time.Until(deadline) > time.Second {
+					t.Error("optional aftermarket request has no independent <=1s budget")
+					return nil, context.DeadlineExceeded
+				}
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			}
+			bar := p3cBar(day.Unix(), 12345, "Forming")
+			bar.CurrentBar = true
+			body, _ := json.Marshal(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS",
+				Health: "healthy", Verified: true, Bars: []chartCacheBar{p3cBar(first.Unix(), 100, "Closed"), bar}})
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
+				Body: io.NopCloser(strings.NewReader(string(body)))}, nil
+		})}
+	}
+	app := fiber.New()
+	app.Get("/daily-candles/:code", marketDailyLiveCandles(&Deps{RustEngine: "http://mock-core",
+		OrderAuthority: &OrderAuthority{Now: func() time.Time { return now }}}))
+	started := time.Now()
+	response, err := app.Test(httptest.NewRequest(http.MethodGet,
+		"/daily-candles/005930?market=J&period=D&from=2026-05-13&to=2026-11-09&limit=2000", nil), 2000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var out struct {
+		Candles         []dailyLiveCandle          `json:"candles"`
+		Error           string                     `json:"error"`
+		CurrentBarState string                     `json:"current_bar_state"`
+		Support         DomesticAftermarketSupport `json:"aftermarket_support"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(started); elapsed >= 2*time.Second {
+		t.Fatalf("optional lookup delayed daily response: %s", elapsed)
+	}
+	if response.StatusCode != http.StatusOK || out.Error != "" || out.CurrentBarState != "present" ||
+		len(out.Candles) != 2 || out.Candles[1].C != 70500 || out.Candles[1].V != 12345 || !out.Candles[1].Unsettled || out.Candles[0].Unsettled {
+		t.Fatalf("lost official daily data or current-bar authority: status=%d body=%+v", response.StatusCode, out)
+	}
+	if display := out.Candles[0].DailyDisplay; display == nil || display.Reason == "" || display.AfterClose != nil ||
+		out.Support.State != "unavailable" || out.Support.Reason != "data_unavailable" {
+		t.Fatalf("unavailable overlay was promoted: %+v", out)
+	}
+	if strings.Join(calls, ",") != "D,30m" {
+		t.Fatalf("unexpected source requests: %v", calls)
+	}
+}
 
 // 확정봉 경로(/api/domestic-stock/quote/daily → fetchDailyChartFromStore)는 절대
 // include_today 를 붙이지 않는다. 코어엔진 기본값이 0(확정봉만)이므로, 이 테스트가
