@@ -3404,10 +3404,8 @@ fn n15_receipt_projection(
     })
 }
 
-/// Attach the N15 desk-only all-session contract without changing the legacy
-/// candle array. Raw provider observations stay visible through
-/// `observed_rows`; only receipt-proved one-minute atoms may mint projected
-/// prices. Native widths remain unavailable without a native receipt.
+/// Attach desk coordinates without suppressing received provider OHLCV.
+/// The receipt-backed display fallback applies only when no provider rows exist.
 fn with_desk_chart_at(
     mut body: Value,
     data_root: &str,
@@ -3558,13 +3556,6 @@ fn with_desk_chart_at(
             "native_verified": false,
             "price_basis": Value::Null,
         }));
-        let reason = if !confirmed {
-            "attribution_unconfirmed"
-        } else if dispatch == DeskMinuteDispatch::Native {
-            "native_unverified"
-        } else {
-            "evidence_unavailable"
-        };
         projected_rows.push(json!({
             "ts": ts,
             "ts_end": ts_end,
@@ -3572,14 +3563,14 @@ fn with_desk_chart_at(
             "market_session": market_session,
             "attribution": attribution,
             "kind": if dispatch == DeskMinuteDispatch::Own { "own_minute" } else { "native" },
-            "state": "unavailable",
-            "reason": reason,
-            "price_basis": Value::Null,
-            "o": Value::Null,
-            "h": Value::Null,
-            "l": Value::Null,
-            "c": Value::Null,
-            "v": Value::Null,
+            "state": if ts_end.is_some_and(|end| end > as_of) { "forming" } else { "final" },
+            "reason": "raw_source_observation",
+            "price_basis": "raw",
+            "o": row.get("open"),
+            "h": row.get("high"),
+            "l": row.get("low"),
+            "c": row.get("close"),
+            "v": row.get("volume"),
             "data_as_of": Value::Null,
             "required_count": Value::Null,
             "verified_trade_count": Value::Null,
@@ -3632,7 +3623,7 @@ fn with_desk_chart_at(
         request_range_identity
     ]))
     .expect("normalized desk request is hashable");
-    let projection = if !stale && calendar_error.is_none() && dispatch == DeskMinuteDispatch::Own {
+    let projection = if base_rows.is_empty() && !stale && dispatch == DeskMinuteDispatch::Own {
         receipt.and_then(|receipt| {
             n15_receipt_projection(
                 receipt,
@@ -3670,7 +3661,10 @@ fn with_desk_chart_at(
             .and_then(Value::as_str)
             .is_some_and(|state| matches!(state, "final" | "forming" | "no_trade"))
     });
-    let intrinsic_reason = calendar_error.as_deref().unwrap_or_else(|| {
+    let intrinsic_reason = if !base_rows.is_empty() {
+        "raw_source_observation"
+    } else {
+        calendar_error.as_deref().unwrap_or_else(|| {
         if let Some(projection) = projection.as_ref() {
             projection.reason
         } else if base_rows.is_empty() {
@@ -3680,7 +3674,8 @@ fn with_desk_chart_at(
         } else {
             "evidence_unavailable"
         }
-    });
+    })
+    };
     let content_generation = projection
         .as_ref()
         .map(|projection| json!(projection.content_generation))
@@ -4225,6 +4220,7 @@ mod tests {
         Arc::get_mut(&mut engine).unwrap().data_root = data_root.to_string_lossy().into_owned();
         let before = n7s9_2f_h_tree_bytes(&data_root);
         assert!(before.is_empty(), "fixture DATA_ROOT must start empty");
+        let mut received = Vec::new();
         for period in ["D", "1m"] {
             let mut query = uc4_query();
             query.period = Some(period.into());
@@ -4248,6 +4244,9 @@ mod tests {
             assert_eq!(body["exchange_source"], exchange_basis::QUERY);
             assert!(body["count"].as_u64().unwrap() > 0, "{body:#}");
             if period == "1m" {
+                received = body["candles"].as_array().unwrap().iter().map(|row|
+                    json!({"ts": row["ts"], "open": row["open"], "high": row["high"],
+                        "low": row["low"], "close": row["close"], "volume": row["volume"]})).collect();
                 assert!(
                     body["desk_chart"].is_object(),
                     "UC display envelope survives"
@@ -4268,11 +4267,13 @@ mod tests {
             }
         }
         assert_eq!(calls.lock().unwrap().len(), 3);
-        assert_eq!(
-            n7s9_2f_h_tree_bytes(&data_root),
-            before,
-            "no store, miss request or journal writes"
-        );
+        let files = n7s9_2f_h_tree_bytes(&data_root);
+        assert_eq!(files.len(), 1, "only the received history cache is written");
+        let (path, bytes) = files.iter().next().unwrap();
+        assert!(path.starts_with("history-cache/"));
+        let saved: Value = serde_json::from_slice(bytes).unwrap();
+        assert_eq!(received.len(), 4);
+        assert_eq!(saved["bars"], json!(received));
         server.abort();
         reset_cache_for_test();
         std::fs::remove_dir_all(root).unwrap();
@@ -4373,7 +4374,7 @@ mod tests {
 
     /// N15-R3-2 actual handler: the F block rides on a cached D body only when
     /// requested, is computed per response (never stored in `CHART_CACHE`), and
-    /// an unavailable calendar yields an identity-less discard, not old F.
+    /// calendar absence preserves request identity without inventing daily prices.
     #[tokio::test]
     // The std guard only serializes tests sharing CHART_CACHE; the
     // current-thread test runtime has no other task that could take it.
@@ -4447,10 +4448,10 @@ mod tests {
         let first = call(Some(crate::us_forming_response::REQUEST_TOKEN), true).await;
         let block = &first["session_forming"];
         assert_eq!(block["contract"], crate::us_forming_response::CONTRACT);
-        assert!(block["identity"].is_null(), "{block}");
+        assert_eq!(block["identity"]["symbol"], "AAPL");
         assert!(block["forming_bar"].is_null());
         assert_eq!(block["discard_previous"], true);
-        assert_eq!(block["reason"], "calendar_snapshot_unavailable");
+        assert_eq!(block["reason"], "session_not_eligible");
         // The route selects t0 during daytime/premarket and t1 otherwise.
         // Both cache keys contain the same base; F never changes its candles.
         assert_eq!(legacy["candles"].as_array().unwrap().len(), 1);
@@ -4481,7 +4482,7 @@ mod tests {
         assert_eq!(no_today_first["candles"], legacy["candles"]);
         assert_eq!(
             no_today_first["session_forming"]["reason"],
-            "calendar_snapshot_unavailable"
+            "session_not_eligible"
         );
         let unsupported = call(Some("n15_f3_v0"), true).await;
         assert_eq!(
@@ -6651,7 +6652,7 @@ mod label_boundary_tests {
     }
 
     #[test]
-    fn n15_desk_unavailable_envelope_does_not_mint_content_authority() {
+    fn n15_desk_missing_calendar_keeps_provider_ohlcv_without_fabricating_proof() {
         let body = json!({
             "candles": [{
                 "ts": 100,
@@ -6697,13 +6698,17 @@ mod label_boundary_tests {
         let desk = &out["desk_chart"];
         assert_eq!(desk["schema_version"], 1);
         assert_eq!(desk["view"], "desk_all_sessions_v1");
-        assert_eq!(desk["state"], "unavailable");
+        assert_eq!(desk["state"], "available");
         assert_eq!(desk["content_generation"], Value::Null);
         assert_eq!(desk["dispatch"], "own");
         assert_eq!(desk["request"]["exchange"], "NAS");
         assert_eq!(desk["request"]["session"], "all");
-        assert_eq!(desk["rows"][0]["state"], "unavailable");
-        assert_eq!(desk["rows"][0]["o"], Value::Null);
+        assert_eq!(desk["rows"][0]["state"], "forming");
+        assert_eq!(desk["rows"].as_array().unwrap().len(), 1);
+        for (field, expected) in [("o", 100.0), ("h", 101.0), ("l", 99.0), ("c", 100.5), ("v", 10.0)] {
+            assert_eq!(desk["rows"][0][field], expected);
+        }
+        assert_eq!(desk["rows"][0]["source_generation"], Value::Null);
         assert_eq!(desk["observed_rows"][0]["base_index"], 0);
         assert_eq!(out["candles"][0]["close"], 100.5);
     }

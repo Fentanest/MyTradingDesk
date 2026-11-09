@@ -145,9 +145,13 @@ func addIndexFreshness(payload fiber.Map, rows []any, boundary indexCalendarBoun
 			dataAsOf = date
 		}
 	}
+	payload["data_as_of"] = dataAsOf
+	if boundary.Date == "" {
+		payload["freshness"] = "unknown"
+		return payload
+	}
 	payload["calendar_source"] = boundary.Source
 	payload["expected_data_as_of"] = boundary.Date
-	payload["data_as_of"] = dataAsOf
 	if dataAsOf >= boundary.Date {
 		payload["freshness"] = "fresh"
 		delete(payload, "stale_reason")

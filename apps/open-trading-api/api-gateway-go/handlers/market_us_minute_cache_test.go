@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 )
@@ -12,22 +11,7 @@ import (
 // Adopted from the fixed P3K2 review reproduction; the calendar fixture is the
 // gateway's existing official WTS artifact, with no service or broker calls.
 func TestReviewP3K2WeekendKeepsLatestTradingDay(t *testing.T) {
-	root := t.TempDir()
-	c, err := loadSlotContract()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var table wtsOfficialTable
-	if err := json.Unmarshal(wtsOfficialJSON, &table); err != nil {
-		t.Fatal(err)
-	}
-	doc, err := buildWTSCalendar(c, table, nil, nil, atET(2026, 8, 9, 12, 0))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := writeCalendarAtomic(NewWTSCalendar(root).path(), doc); err != nil {
-		t.Fatal(err)
-	}
+	root := t.TempDir() // no calendar artifact
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
 			Key  chartCacheKey `json:"key"`
@@ -47,7 +31,7 @@ func TestReviewP3K2WeekendKeepsLatestTradingDay(t *testing.T) {
 				bars = append(bars, map[string]any{"candle": map[string]any{"ts": at.Unix(), "open": 10, "high": 11, "low": 9, "close": 10, "volume": 1}, "state": "Closed"})
 			}
 		}
-		json.NewEncoder(w).Encode(map[string]any{"key": input.Key, "source": "LS", "as_of": input.AsOf, "verified": true, "health": "healthy", "bars": bars})
+		json.NewEncoder(w).Encode(map[string]any{"key": input.Key, "source": "LS", "as_of": input.AsOf, "verified": false, "health": "unverified", "bars": bars})
 	}))
 	defer server.Close()
 	d := &Deps{DataRoot: root, RustEngine: server.URL}
@@ -63,9 +47,9 @@ func TestReviewP3K2WeekendKeepsLatestTradingDay(t *testing.T) {
 	if !available || len(bars) != 1 || bars[0].Ts != atET(2026, 9, 4, 10, 0).Unix() {
 		t.Fatalf("holiday lost preceding Friday: rows=%d note=%q", len(bars), note)
 	}
-	_, note, _ = readUSCacheMinuteCandles(d, "AAPL", "NAS", "regular", "", "", "10", atET(2026, 8, 9, 12, 0))
-	if !strings.Contains(note, "최근") || !strings.Contains(note, "거래일만 조회") { // SW-INT2: short fact
-		t.Fatalf("capacity truncation not explained: %q", note)
+	bars, note, available = readUSCacheMinuteCandles(d, "AAPL", "NAS", "regular", "", "", "10", atET(2026, 8, 9, 12, 0))
+	if !available || len(bars) != 3 || bars[2].C != 10 || bars[2].V != 1 {
+		t.Fatalf("received values lost without calendar: rows=%v note=%q", bars, note)
 	}
 }
 
@@ -93,7 +77,7 @@ func TestReviewP3K2DaytimeKeepsInRangeBars(t *testing.T) {
 				bars = append(bars, map[string]any{"candle": map[string]any{"ts": at.Unix(), "open": 10, "high": 11, "low": 9, "close": 10, "volume": 1}, "state": "Closed"})
 			}
 		}
-		json.NewEncoder(w).Encode(map[string]any{"key": input.Key, "source": "LS", "as_of": input.AsOf, "verified": true, "health": "healthy", "bars": bars})
+		json.NewEncoder(w).Encode(map[string]any{"key": input.Key, "source": "LS", "as_of": input.AsOf, "verified": false, "health": "unverified", "bars": bars})
 	}))
 	defer server.Close()
 	d := &Deps{RustEngine: server.URL}
@@ -107,80 +91,10 @@ func TestReviewP3K2DaytimeKeepsInRangeBars(t *testing.T) {
 	}
 }
 
-// r2: use the checked-in WTS early-close authority and the actual query selector.
-// Enumerate only its requested after-session minute grid (no HTTP/provider calls).
-func TestReviewP3K2R2EarlyCloseWindowFitsCoreCapacity(t *testing.T) {
-	root := t.TempDir()
+func TestUSMinuteWindowDoesNotRequireCalendarOrCutExplicitDates(t *testing.T) {
 	now := atET(2026, 11, 27, 15, 30)
-	c, err := loadSlotContract()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var table wtsOfficialTable
-	if err := json.Unmarshal(wtsOfficialJSON, &table); err != nil {
-		t.Fatal(err)
-	}
-	doc, err := buildWTSCalendar(c, table, nil, nil, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	calendar := NewWTSCalendar(root)
-	if err := writeCalendarAtomic(calendar.path(), doc); err != nil {
-		t.Fatal(err)
-	}
-	start, end, note, err := usMinuteCacheWindow(&Deps{DataRoot: root}, "after", "", "", "", now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reader, err := calendar.sessionSnapshot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	slots, dates := 0, 0
-	for day := start; !day.After(end); day = day.AddDate(0, 0, 1) {
-		e, err := reader.MarketLiveEntry("us", "regular", day.Format("20060102"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if e.State != calendarConfirmedOpen && e.State != calendarRuleOpen {
-			continue
-		}
-		windows := []boundaryWindow{{WindowCode: "after", Start: "16:00:00", End: "20:00:00"}}
-		if e.BoundaryOverrides != nil {
-			windows = e.BoundaryOverrides.Windows
-		}
-		n := 0
-		for _, w := range windows {
-			if w.WindowCode != "after" {
-				continue
-			}
-			a, err := time.ParseInLocation("2006-01-02 15:04:05", day.Format("2006-01-02")+" "+w.Start, now.Location())
-			if err != nil {
-				t.Fatal(err)
-			}
-			b, err := time.ParseInLocation("2006-01-02 15:04:05", day.Format("2006-01-02")+" "+w.End, now.Location())
-			if err != nil {
-				t.Fatal(err)
-			}
-			// core expected(): half-open slots, retaining timestamp <= as_of.
-			for ts := a; ts.Before(b) && !ts.After(now); ts = ts.Add(time.Minute) {
-				n++
-			}
-		}
-		slots += n
-		if n > 0 {
-			dates++
-		}
-		t.Logf("date=%s expected_after_slots=%d", day.Format("2006-01-02"), n)
-	}
-	t.Logf("window=%s..%s active_dates=%d expected_slots=%d note=%q", start.Format("2006-01-02"), end.Format("2006-01-02"), dates, slots, note)
-	if slots > 2048 {
-		t.Fatalf("core rejects this query: expected slots=%d > MAX_BARS=2048", slots)
-	}
-	if dates != 8 || start.Format("2006-01-02") != "2026-11-17" || end.Format("2006-01-02") != "2026-11-27" {
-		t.Fatalf("early-close date not counted in selected window: %s..%s active_dates=%d", start.Format("2006-01-02"), end.Format("2006-01-02"), dates)
-	}
-	if !strings.Contains(note, "최근 8거래일만 조회") { // SW-INT2: short fact
-		t.Fatalf("truncation reason does not match actual range: %q", note)
+	start, end, note, err := usMinuteCacheWindow(&Deps{DataRoot: t.TempDir()}, "after", "20260801", "20260930", "", now)
+	if err != nil || start.Format("20060102") != "20260801" || end.Format("20060102") != "20260930" || note != "" {
+		t.Fatalf("requested window changed: %s..%s note=%q err=%v", start, end, note, err)
 	}
 }

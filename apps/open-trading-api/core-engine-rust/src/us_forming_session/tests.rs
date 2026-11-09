@@ -239,42 +239,20 @@ fn n15_f_historical_to_opt_out_and_non_daily() {
     }
 }
 #[test]
-fn n15_f_weekend_holiday_closed_and_unknown_do_not_invent_windows() {
-    let f = Fixture::new(vec![
-        open("2026-09-04"),
-        entry("2026-09-05", CalendarState::RuleProjectedClosed),
-        entry("2026-09-07", CalendarState::ConfirmedClosed),
-    ]);
-    let friday = f.at("2026-09-04T19:59:59-04:00");
-    for at in [
-        "2026-09-04T20:00:00-04:00",
-        "2026-09-05T10:00:00-04:00",
-        "2026-09-06T20:00:00-04:00",
-        "2026-09-07T10:00:00-04:00",
-    ] {
-        let s = f.at(at);
-        assert_eq!(s.identity.session_code, SessionCode::Closed);
-        assert_ne!(s.identity, friday.identity);
-        assert!(
-            s.prefix_window.is_none() && s.preservation_key.is_none() && s.display_time.is_none()
-        );
-        assert_eq!(s.identity.session_start_ts, None);
-        assert!(s.minute_queries.is_empty());
-        assert_eq!(
-            attachment_decision(&s, request(None), &[]),
-            AttachmentDecision::InactiveAuthority
-        );
-    }
-    f.publish(vec![entry("2026-09-07", CalendarState::Unverified)]);
+fn n15_f_calendar_absence_closed_and_unverified_do_not_hide_observations() {
+    let f = Fixture::new(vec![]);
     let at = epoch("2026-09-07T10:00:00-04:00");
-    assert!(f.context(at).is_err()); // requested unknown date cannot mint windows
-    let unknown = desk_context(f.0.to_str().unwrap(), "NAS", at, &[]).unwrap();
-    let s = from_context("AAPL", &unknown).unwrap();
-    assert_eq!(s.identity.session_code, SessionCode::Unknown);
-    assert_ne!(s.identity, friday.identity);
-    assert!(s.preservation_key.is_none());
-    f.publish(vec![]);
-    assert!(f.context(at).is_err());
+    let original = from_context("AAPL", &f.context(at).unwrap()).unwrap();
+    assert_eq!(original.identity.session_code, SessionCode::Regular);
+    assert_eq!(original.session_window.unwrap().window_start, epoch("2026-09-07T09:30:00-04:00"));
+    for state in [CalendarState::ConfirmedClosed, CalendarState::Unverified] {
+        f.publish(vec![entry("2026-09-07", state)]);
+        let received = from_context("AAPL", &f.context(at).unwrap()).unwrap();
+        assert_eq!(received.identity, original.identity);
+        assert_eq!(received.prefix_window, original.prefix_window);
+        assert_eq!(received.preservation_key, original.preservation_key);
+        assert_eq!(attachment_decision(&received, request(None), &[]), AttachmentDecision::Eligible);
+    }
 }
 #[test]
 fn n15_f_early_close_uses_complete_override_and_new_identity() {
@@ -333,10 +311,8 @@ fn n15_f_dst_transition_dates_use_absolute_windows_and_calendar() {
             hours * 3600 - 1
         );
         f.publish(vec![entry(day, CalendarState::RuleProjectedClosed)]);
-        assert!(from_context("AAPL", &f.context(epoch(end) - 1).unwrap())
-            .unwrap()
-            .prefix_window
-            .is_none());
+        assert_eq!(from_context("AAPL", &f.context(epoch(end) - 1).unwrap())
+            .unwrap().session_window, s.session_window);
     }
     for (day, edge, start) in [
         (
@@ -355,7 +331,7 @@ fn n15_f_dst_transition_dates_use_absolute_windows_and_calendar() {
     }
 }
 #[test]
-fn n15_f_revisions_range_independence_and_mixed_snapshot_rejected() {
+fn n15_f_calendar_revisions_preserve_identity_and_invalid_request_windows_rejected() {
     let mut e = open("2026-09-15");
     let f = Fixture::new(vec![open("2026-09-14"), e.clone()]);
     let at = epoch("2026-09-15T10:00:00-04:00");
@@ -373,7 +349,7 @@ fn n15_f_revisions_range_independence_and_mixed_snapshot_rejected() {
         original.preservation_key,
         from_context("AAPL", &wide).unwrap().preservation_key
     );
-    for mutation in 0..5 {
+    for mutation in 0..3 {
         let mut bad = c.clone();
         match mutation {
             0 => bad.windows.clear(),
@@ -384,13 +360,6 @@ fn n15_f_revisions_range_independence_and_mixed_snapshot_rejected() {
                     .unwrap()
                     .clone(),
             ),
-            2 => bad.slot_generation.push('x'),
-            3 => bad
-                .authority
-                .calendar_generation
-                .as_mut()
-                .unwrap()
-                .push('x'),
             _ => bad.authority.valid_until = at,
         }
         assert!(from_context("AAPL", &bad).is_err(), "{mutation}");
@@ -398,11 +367,11 @@ fn n15_f_revisions_range_independence_and_mixed_snapshot_rejected() {
     e.proof.proof_id.push_str("-revision");
     f.publish(vec![e]);
     let revised = from_context("AAPL", &f.context(at).unwrap()).unwrap();
-    assert_ne!(original.identity, revised.identity);
-    assert_ne!(original.preservation_key, revised.preservation_key);
+    assert_eq!(original.identity, revised.identity);
+    assert_eq!(original.preservation_key, revised.preservation_key);
 }
 #[test]
-fn n15_f_invalid_override_hash_and_dst_boundary_fail_closed() {
+fn n15_f_invalid_calendar_override_does_not_block_declared_windows() {
     for (day, at, boundary) in [
         ("2026-03-08", "2026-03-08T03:00:00-04:00", "02:30:00"),
         ("2026-11-01", "2026-11-01T03:00:00-05:00", "01:30:00"),
@@ -411,7 +380,8 @@ fn n15_f_invalid_override_hash_and_dst_boundary_fail_closed() {
             day,
             &[("daytime_current", boundary, "04:00:00")],
         )]);
-        assert!(f.context(epoch(at)).is_err());
+        let c = f.context(epoch(at)).unwrap();
+        assert_eq!(from_context("AAPL", &c).unwrap().session_window.unwrap().window_end, epoch(&format!("{day}T04:00:00{}", &at[at.len()-6..])));
     }
     let mut e = override_entry("2026-09-15", &[("regular", "09:30:00", "13:00:00")]);
     e.boundary_overrides
@@ -419,5 +389,6 @@ fn n15_f_invalid_override_hash_and_dst_boundary_fail_closed() {
         .unwrap()
         .candle_slot_contract_sha256 = "0".repeat(64);
     let f = Fixture::new(vec![e]);
-    assert!(f.context(epoch("2026-09-15T10:00:00-04:00")).is_err());
+    let c = f.context(epoch("2026-09-15T10:00:00-04:00")).unwrap();
+    assert_eq!(from_context("AAPL", &c).unwrap().session_window.unwrap().window_end, epoch("2026-09-15T16:00:00-04:00"));
 }

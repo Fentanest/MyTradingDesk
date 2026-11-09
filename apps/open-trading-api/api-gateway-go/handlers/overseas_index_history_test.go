@@ -61,9 +61,11 @@ func TestSWP14OverseasHistoryRangeAndAnnualContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var partial map[string]any
+	json.NewDecoder(response.Body).Decode(&partial)
 	response.Body.Close()
-	if response.StatusCode != 503 {
-		t.Fatal("unverified year must remain HTTP 503")
+	if response.StatusCode != 200 || partial["cache_verified"] != false || len(asArray(partial["candles"])) != 1 || parseFloat64Loose(asMap(asArray(partial["candles"])[0])["close"]) != 105 {
+		t.Fatalf("unverified year lost received values: %v", partial)
 	}
 	response, err = app.Test(httptest.NewRequest("GET", "/index/SPX?timeframe=1d&from=bad&to=20250101", nil), testWaitLimitMS(t))
 	if err != nil {

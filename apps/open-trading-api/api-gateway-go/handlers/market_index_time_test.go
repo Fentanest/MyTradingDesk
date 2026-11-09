@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -119,6 +118,8 @@ func TestMarketIndexTimepriceUsesCoreCacheWithoutStoreFallback(t *testing.T) {
 		{"0001", "001", "unverified", "overlap_verification_unavailable", false},
 	} {
 		t.Run(tc.symbol, func(t *testing.T) {
+			observed := time.Now().Add(-10 * time.Minute)
+			date := observed.In(kstZone).Format("20060102")
 			var calls, storeCalls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
@@ -139,7 +140,7 @@ func TestMarketIndexTimepriceUsesCoreCacheWithoutStoreFallback(t *testing.T) {
 					if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 						t.Fatal(err)
 					}
-					if r.Method != http.MethodPost || input.Key != (chartCacheKey{"kr", "J", tc.symbol, "5m", true, "J"}) || input.To != "2026-08-24" || input.From != "2026-08-24" || input.MinBars != 1 || input.AsOf == "" {
+					if r.Method != http.MethodPost || input.Key != (chartCacheKey{"kr", "J", tc.symbol, "5m", true, "J"}) || input.To != time.Now().In(kstZone).Format("2006-01-02") || input.From != input.To || input.MinBars != 1 || input.AsOf == "" {
 						t.Errorf("unexpected cache request: %s %#v", r.Method, input)
 					}
 					// Even abnormal replies contain a real bar: it must not be
@@ -148,8 +149,8 @@ func TestMarketIndexTimepriceUsesCoreCacheWithoutStoreFallback(t *testing.T) {
 						"key": input.Key, "as_of": input.AsOf, "source": "KIS",
 						"health": tc.health, "verified": tc.verified, "reason": tc.reason,
 						"bars": []any{map[string]any{
-							"candle": map[string]any{"ts": indexMinuteTestTS(2026, 8, 24, 9, 5), "open": 104, "high": 106, "low": 103, "close": 105, "volume": 10},
-							"state":  "Closed", "settlement_at": indexMinuteTestTS(2026, 8, 24, 9, 6),
+							"candle": map[string]any{"ts": observed.Unix(), "open": 104, "high": 106, "low": 103, "close": 105, "volume": 10},
+							"state":  "Closed", "settlement_at": observed.Add(time.Minute).Unix(),
 						}},
 					}
 					if tc.reason == "overlap_verification_unavailable" || tc.health == "query_failed" {
@@ -164,8 +165,7 @@ func TestMarketIndexTimepriceUsesCoreCacheWithoutStoreFallback(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			deps, closeCalendar := indexCalendarTestDeps(t, server.URL, "20260824")
-			defer closeCalendar()
+			deps := &Deps{RustEngine: server.URL, DataRoot: t.TempDir()}
 			cacheKey := marketCacheKey("index-root-live", tc.upcode, "5")
 			marketDataCache.mu.Lock()
 			delete(marketDataCache.items, cacheKey)
@@ -193,17 +193,14 @@ func TestMarketIndexTimepriceUsesCoreCacheWithoutStoreFallback(t *testing.T) {
 				}
 				if tc.health == "healthy" {
 					expectedOutput := 1
-					if attempt == 1 {
-						expectedOutput = 0
-					} // Old-day fresh GW cache is display-only after date transition.
-					if len(asArray(body["output"])) != expectedOutput || body["chart_freshness"] != "fresh" || body["chart_data_as_of"] != "20260824" {
+					if len(asArray(body["output"])) != expectedOutput || body["chart_freshness"] != "fresh" || body["chart_data_as_of"] != date {
 						t.Fatalf("healthy chart: %#v", body)
 					}
 				} else if tc.reason == "overlap_verification_unavailable" || tc.health == "query_failed" {
-					if len(asArray(body["output"])) != 0 || len(asArray(body["display_bars"])) != 1 || body["chart_freshness"] != "stale" || body["chart_intraday_verified"] != false || body["chart_cache_verified"] != false || body["chart_data_as_of"] != "20260824" {
+					if len(asArray(body["output"])) != 0 || len(asArray(body["display_bars"])) != 1 || body["chart_freshness"] != "stale" || body["chart_intraday_verified"] != false || body["chart_cache_verified"] != false || body["chart_data_as_of"] != date {
 						t.Fatalf("display must retain source date without verification: %#v", body)
 					}
-				} else if len(asArray(body["output"])) != 0 || body["chart_freshness"] != "unavailable" || !strings.Contains(asString(body["chart_stale_reason"]), tc.reason) {
+				} else if len(asArray(body["output"])) != 1 || parseFloat64Loose(asMap(asArray(body["output"])[0])["bstp_nmix_prpr"]) != 105 || body["chart_cache_health"] != tc.health {
 					t.Fatalf("abnormal cache must expose reason without filling: %#v", body)
 				}
 			}

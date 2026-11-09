@@ -200,7 +200,7 @@ func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count i
 		return errJSON(c, fiber.StatusBadRequest, "from/to must be YYYYMMDD")
 	}
 	cached, note := fetchIndexChartCache(d, symbol, period, from, to, now)
-	if note != "" || !cached.Verified || cached.Health == "query_failed" || cached.Health == "unverified" || len(cached.Bars) == 0 {
+	if note != "" || len(cached.Bars) == 0 {
 		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
 			"source": "history-cache:LS", "unavailable": true, "candles": []any{},
 			"cache_health": cached.Health, "diagnostic": note, "cache_reason": cached.Reason,
@@ -219,7 +219,7 @@ func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count i
 		"source": "history-cache:LS", "code": code, "timeframe": timeframe,
 		"from": from, "to": to, "candles": candles, "count": len(candles),
 		"truncated": truncated, "cache_health": cached.Health, "cache_verified": cached.Verified,
-		"display_only": true,
+		"display_only": true, "cache_reason": cached.Reason, "cache_note": chartCacheDisplayNote(cached.chartCacheResponse),
 	})
 }
 

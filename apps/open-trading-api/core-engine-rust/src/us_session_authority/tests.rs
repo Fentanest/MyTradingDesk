@@ -183,21 +183,16 @@ fn n15_b1_closed_snapshot_fields_and_generation_at_clock_edges() {
             entries.push(e);
         }
         t.publish(entries);
-        let snapshot = live_snapshot::load(t.0.to_str().unwrap()).unwrap();
         let mut generation = None;
         for edge in ["04:00:00", "09:30:00", "16:00:00"] {
             let at = epoch(&format!("{day}T{edge}-04:00"));
             for delta in [-1, 0, 1] {
-                let a = evaluate_snapshot(&snapshot, "NAS", at + delta).unwrap();
+                let a = evaluate(t.0.to_str().unwrap(), "NAS", at + delta, || {});
                 assert_eq!(a.state, "closed", "{day} {edge} {delta}");
                 assert_eq!(a.trading_date.as_deref(), Some(day));
                 assert_eq!(a.active_session, None);
                 assert_eq!(a.session_start_ts, None);
                 assert_eq!(a.reason, "calendar_closed");
-                assert_eq!(
-                    a.authority_generation,
-                    evaluate(t.0.to_str().unwrap(), "NAS", at + delta, || {}).authority_generation
-                );
                 assert!(a.authority_generation.is_some());
                 if let Some(previous) = &generation {
                     assert_eq!(&a.authority_generation, previous, "{day} {edge} {delta}");
@@ -209,9 +204,9 @@ fn n15_b1_closed_snapshot_fields_and_generation_at_clock_edges() {
         // 20:00 ET starts the next trading date. Its new generation must
         // remain stable after that rollover, while retaining date identity.
         let rollover = epoch(&format!("{day}T20:00:00-04:00"));
-        let before = evaluate_snapshot(&snapshot, "NAS", rollover - 1).unwrap();
-        let at = evaluate_snapshot(&snapshot, "NAS", rollover).unwrap();
-        let after = evaluate_snapshot(&snapshot, "NAS", rollover + 1).unwrap();
+        let before = evaluate(t.0.to_str().unwrap(), "NAS", rollover - 1, || {});
+        let at = evaluate(t.0.to_str().unwrap(), "NAS", rollover, || {});
+        let after = evaluate(t.0.to_str().unwrap(), "NAS", rollover + 1, || {});
         assert_eq!(before.trading_date.as_deref(), Some(day));
         assert_eq!(at.trading_date.as_deref(), Some(next_day));
         assert_ne!(before.authority_generation, at.authority_generation);
@@ -228,7 +223,6 @@ fn n15_b1_closed_snapshot_fields_and_generation_at_clock_edges() {
 fn n15_b1_open_snapshot_keeps_session_transitions() {
     let t = Temp::new();
     t.publish(vec![entry("2026-09-14"), entry("2026-09-15")]);
-    let snapshot = live_snapshot::load(t.0.to_str().unwrap()).unwrap();
     for (edge, before, after) in [
         ("04:00:00", "daytime", "premarket"),
         ("09:30:00", "premarket", "regular"),
@@ -236,18 +230,14 @@ fn n15_b1_open_snapshot_keeps_session_transitions() {
         ("20:00:00", "after", "daytime"),
     ] {
         let at = epoch(&format!("2026-09-14T{edge}-04:00"));
-        let previous = evaluate_snapshot(&snapshot, "NAS", at - 1).unwrap();
-        let current = evaluate_snapshot(&snapshot, "NAS", at).unwrap();
+        let previous = evaluate(t.0.to_str().unwrap(), "NAS", at - 1, || {});
+        let current = evaluate(t.0.to_str().unwrap(), "NAS", at, || {});
         assert_eq!(previous.state, "open");
         assert_eq!(current.state, "open");
         assert_eq!(previous.active_session.as_deref(), Some(before));
         assert_eq!(current.active_session.as_deref(), Some(after));
         assert_eq!(current.session_start_ts, Some(at));
         assert_ne!(previous.authority_generation, current.authority_generation);
-        assert_eq!(
-            current.authority_generation,
-            evaluate(t.0.to_str().unwrap(), "NAS", at, || {}).authority_generation
-        );
     }
 }
 #[test]
@@ -475,14 +465,6 @@ fn p2b_gateway_early_close_does_not_restore_other_sessions() {
             let answer = t.at(&at);
             assert_eq!(answer.state, state, "{at}");
             assert_eq!(answer.active_session.as_deref(), session, "{at}");
-            let snapshot = live_snapshot::load(t.0.to_str().unwrap()).unwrap();
-            assert_eq!(
-                evaluate_snapshot(&snapshot, "NAS", epoch(&at))
-                    .unwrap()
-                    .state,
-                state,
-                "desk {at}"
-            );
         }
     }
     assert_eq!(t.at("2026-11-26T21:00:00-05:00").state, "unknown");
