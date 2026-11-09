@@ -12,12 +12,23 @@ const original = { id: "existing", name: state.metadata.name, state, createdAt: 
 test("GET failure after cached read cannot import or write a fallback list", async () => {
  const requests: string[] = [];
  const realFetch = globalThis.fetch;
+ const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+ const cache = new Map([["kis2_custom_strategies", JSON.stringify([original])]]);
+ Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+  getItem: (key: string) => cache.get(key) ?? null,
+  setItem: (key: string, value: string) => cache.set(key, value),
+ } });
  try {
   globalThis.fetch = async (_url, init) => { requests.push(init?.method || "GET"); return new Response("unavailable", { status: 503 }); };
-  await loadAllStrategies();
+  assert.deepEqual(await loadAllStrategies(), [JSON.parse(JSON.stringify(original))]);
   await assert.rejects(saveStrategy(state));
   assert.deepEqual(requests, ["GET", "GET"]);
- } finally { globalThis.fetch = realFetch; }
+  assert.equal(cache.get("kis2_custom_strategies"), JSON.stringify([original]));
+ } finally {
+  globalThis.fetch = realFetch;
+  if (previousStorage) Object.defineProperty(globalThis, "localStorage", previousStorage);
+  else Reflect.deleteProperty(globalThis, "localStorage");
+ }
 });
 test("50 stored strategies reject addition before any mutation; no record removed", async () => {
  const realFetch = globalThis.fetch; const records = Array.from({ length: 50 }, (_, i) => ({ ...original, id: `old_${i}` }));

@@ -5,7 +5,7 @@ import { parseYamlToBuilderState } from "../../../apps/open-trading-api/strategy
 import { buildYamlStrategy } from "../../../apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/yamlSerializer";
 import type { StoredStrategy } from "../../../apps/open-trading-api/strategy_builder/frontend/src/types/builder";
 
-test.use({ launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH }, video: "off" });
+test.use({ baseURL: process.env.WEB_GATEWAY_URL, launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH }, video: "off" });
 const root = path.resolve(__dirname, "../../..");
 const fixtureDir = path.join(root, "apps/open-trading-api/strategy_builder/frontend/src/lib/builder/fixtures");
 const artifact = process.env.N13_ARTIFACT_DIR!;
@@ -60,8 +60,8 @@ test("W6: file and clipboard import, confirmed reload, watchbot selection and mo
   await page.getByRole("link", { name: "워치봇에서 실행 설정" }).click();
   await page.getByRole("button", { name: "새 작업", exact: true }).click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByLabel("전략", { exact: true }).selectOption(`local_${stored[0].id}`);
-  await expect(dialog.getByLabel("전략", { exact: true })).toHaveValue(`local_${stored[0].id}`);
+  await dialog.getByRole("combobox", { name: /^전략 기본 전략/ }).selectOption(`local_${stored[0].id}`);
+  await expect(dialog.getByRole("combobox", { name: /^전략 기본 전략/ })).toHaveValue(`local_${stored[0].id}`);
   const preview: unknown[] = [];
   await page.route("**/api/strategies/execute", async route => { preview.push(route.request().postDataJSON()); await route.fulfill({ json: { status: "success", results: [], logs: [] } }); });
   await dialog.getByLabel("작업 이름").fill("W6 imported mock");
