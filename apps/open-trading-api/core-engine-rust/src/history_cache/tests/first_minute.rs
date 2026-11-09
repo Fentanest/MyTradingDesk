@@ -260,6 +260,11 @@ async fn degate_partial_five_rows_survive_followup_failure() {
         ((i+1)*10) as f64, ((i+1)*10) as f64, ((i+1)*10) as f64, ((i+1)*10) as f64, (i+1) as f64)).collect::<Vec<_>>();
     assert_eq!(partial.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), wanted);
     assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars, wanted);
+    // Check the failure transition itself before a later disk read can restore rows.
+    let rejected = partial.clone().fail(Health::QueryFailed, "provider_query_failed");
+    assert!(!rejected.verified);
+    assert_eq!(rejected.bars.len(), 5);
+    assert_eq!(rejected.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), wanted);
     continuation(&mut wire, &partial);
     let failed = provider::TEST_COORDINATOR.scope(coordinator.clone(), call(state.clone(), wire)).await;
     assert_eq!(failed.chart_acquisition.as_ref().unwrap().state, "failed");

@@ -275,7 +275,7 @@ func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now t
 		}
 		previous = c.Ts
 	}
-	if minute && (out.Reason == "history_backfill_in_progress" || out.Reason == "history_consumer_expired" || out.Reason == "history_call_budget_exhausted") {
+	if minute && out.Reason == "history_backfill_in_progress" {
 		count := len(out.Bars)
 		out.BackfillBars = &count
 	}

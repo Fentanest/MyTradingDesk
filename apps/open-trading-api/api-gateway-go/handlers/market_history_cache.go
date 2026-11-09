@@ -281,7 +281,7 @@ func chartCacheFacts(r chartCacheResponse) engineSeriesFacts {
 		if r.Health == "query_failed" || r.Health == "unverified" {
 			f.EmptyKind = "query_failed"
 		}
-		if r.BackfillBars != nil && r.Reason == "history_backfill_in_progress" {
+		if r.BackfillBars != nil {
 			f.EmptyKind = "history_backfill"
 			f.BackfillBars = r.BackfillBars
 		}
