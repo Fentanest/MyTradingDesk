@@ -284,4 +284,55 @@ func TestIndexMinuteBoundaryUsesReceivedDateWithoutCalendar(t *testing.T) {
 	if err != nil || boundary.Date != "20261016" {
 		t.Fatalf("Monday before open: %+v %v", boundary, err)
 	}
+
+	var failQuote atomic.Bool
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/ls/index-quote/101" {
+			if failQuote.Load() {
+				w.WriteHeader(503)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"upcode": "101", "index_value": 110, "prev_index": 100})
+			return
+		}
+		var in chartSeriesRequest
+		json.NewDecoder(r.Body).Decode(&in)
+		day, _ := time.ParseInLocation("2006-01-02", in.From, kstZone)
+		bar := p3cBar(day.Add(8*time.Hour+55*time.Minute).Unix(), 3, "Closed")
+		bar.Candle.Open, bar.Candle.High, bar.Candle.Low, bar.Candle.Close = 105, 105, 105, 105
+		json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Health: "healthy", Verified: true, Bars: []chartCacheBar{bar}})
+	}))
+	defer core.Close()
+	key := marketCacheKey("index-root-live", "101", "1")
+	marketDataCache.mu.Lock()
+	delete(marketDataCache.items, key)
+	marketDataCache.mu.Unlock()
+	defer func() { marketDataCache.mu.Lock(); delete(marketDataCache.items, key); marketDataCache.mu.Unlock() }()
+	app := fiber.New()
+	app.Get("/index", marketIndexTimeprice(&Deps{RustEngine: core.URL, DataRoot: t.TempDir()}))
+	for _, stale := range []bool{false, true} {
+		if stale {
+			failQuote.Store(true)
+			marketDataCache.mu.Lock()
+			e := marketDataCache.items[key]
+			e.expiresAt = time.Now().Add(-time.Second)
+			marketDataCache.items[key] = e
+			marketDataCache.mu.Unlock()
+		}
+		resp, err := app.Test(httptest.NewRequest("GET", "/index?FID_INPUT_HOUR_1=60&FID_INPUT_ISCD=2001&FID_COND_MRKT_DIV_CODE=U", nil), testWaitLimitMS(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]any
+		json.NewDecoder(resp.Body).Decode(&out)
+		resp.Body.Close()
+		field, other := "output", "display_bars"
+		if stale {
+			field, other = other, field
+		}
+		rows := asArray(out[field])
+		if resp.StatusCode != 200 || len(rows) != 1 || parseFloat64Loose(asMap(rows[0])["bstp_nmix_prpr"]) != 105 || len(asArray(out[other])) != 0 {
+			t.Fatal("C105 position changed", stale, out)
+		}
+	}
 }

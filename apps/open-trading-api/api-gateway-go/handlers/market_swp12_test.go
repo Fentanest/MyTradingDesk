@@ -249,6 +249,10 @@ func TestSWP12ChartIdentityAndHTTPFailure(t *testing.T) {
 			if resp.StatusCode != 200 || out.StockCode != "009150" || len(out.Candles) != 1 || out.Candles[0].C != 1125000 || out.Candles[0].Date != "20261020" {
 				t.Fatal(out, resp.StatusCode)
 			}
+		} else if mode == "query_failed" {
+			if resp.StatusCode != 502 || out.StockCode != "009150" || len(out.Candles) != 1 || out.Candles[0].C != 1125000 || out.Candles[0].V != 720965 || out.Candles[0].Date != "20261020" {
+				t.Fatal("received rows lost on failure", out, resp.StatusCode)
+			}
 		} else if resp.StatusCode != 502 || len(out.Candles) != 0 {
 			t.Fatal("failure hidden", out, resp.StatusCode)
 		}

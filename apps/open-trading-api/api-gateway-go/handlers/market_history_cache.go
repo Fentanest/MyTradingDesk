@@ -113,7 +113,7 @@ func fetchChartCacheUncached(ctx context.Context, d *Deps, code, venue, period, 
 		return out, "조회 종료일 오류"
 	}
 	// About 400 trading days: 239 MA240 warmup bars + about 160 visible bars.
-	// Bound this further by each axis's verified calendar below.
+	// The request range is independent of calendar admission.
 	days := 600
 	if strings.HasSuffix(period, "m") {
 		days = 1
@@ -129,66 +129,6 @@ func fetchChartCacheUncached(ctx context.Context, d *Deps, code, venue, period, 
 	start, err := chartDate(from, end.AddDate(0, 0, -days))
 	if err != nil {
 		return out, "조회 시작일 오류"
-	}
-	if from == "" && !strings.HasSuffix(period, "m") {
-		if reader, readErr := wtsCalendarForDeps(d).sessionSnapshot(); readErr == nil {
-			start = chartVerifiedStart(reader, venue, period, start, end)
-			if start.After(end) {
-				return chartCacheResponse{Bars: []chartCacheBar{}, Health: "unverified", Reason: "calendar_unverified"}, ""
-			}
-		}
-	}
-
-	// A weekend/holiday must retain recent trading history. Use the existing
-	// WTS artifact, never a weekday guess; its open dates bound the source minute grid.
-	if from == "" && strings.HasSuffix(period, "m") {
-		if reader, readErr := wtsCalendarForDeps(d).sessionSnapshot(); readErr == nil {
-			openDates := 2
-			// First 60m paint needs only the latest open date (at most 12
-			// unified bars). Explicit-to drag pages retain the two-date window.
-			// Before today's first complete hour, show only the previous open
-			// date. Asking KIS for the empty current date repeats yesterday's
-			// last page; earlier dates remain available through explicit-to drag.
-			if period == "60m" && to == "" {
-				openDates = 1
-				windows, status := cacheTodayWindows(d, chartAxis(venue), now)
-				if status != "available" && status != "closed_day" {
-					openDates = 2
-				}
-				if status == "available" {
-					first := now.Unix()
-					for _, window := range windows {
-						if window.Start < first {
-							first = window.Start
-						}
-					}
-					if now.Unix() < first+3600 {
-						end = end.AddDate(0, 0, -1)
-					}
-				}
-			}
-			v := venue
-			if v == "unified" {
-				v = "nxt"
-			}
-			lower := end.AddDate(0, 0, -29)
-			window, _ := planChartWindow(&lower, end, openDates, 0, func(day time.Time) (int, error) {
-				entry, err := reader.MarketLiveEntry("kr", v, day.Format("20060102"))
-				if err != nil {
-					return 0, err
-				}
-				if entry.State == calendarConfirmedOpen || entry.State == calendarRuleOpen {
-					return 1, nil
-				}
-				return 0, nil
-			})
-			if window.count > 0 {
-				start = window.oldest
-				if openDates == 1 {
-					end = window.newest
-				}
-			}
-		}
 	}
 	key := chartCacheKey{"kr", chartAxis(venue), code, period, adjusted, chartAxis(venue)}
 	input := planChartRequest(ctx, key, start, end, now)
@@ -239,52 +179,25 @@ func chartCacheDisplayNote(r chartCacheResponse) string {
 	return "데이터 없음"
 }
 
-// Cut only explicitly unverified entries, not dates before calendar coverage.
-// Before NXT launched, UN uses KRX alone (same boundary as core expectations).
-// period bars must not include an unverified prefix of their week/month/year.
-func chartVerifiedStart(reader LiveCalendarReader, venue, period string, start, end time.Time) time.Time {
-	// Admission readers deliberately hide unverified rows. The WTS snapshot
-	// retains the distinction between an absent date and an explicit rejection.
-	snapshot, ok := reader.(wtsCalendarSnapshot)
-	if !ok {
-		return start
-	}
-	venues := []string{venue}
-	if venue == "unified" {
-		venues = []string{"krx", "nxt"}
-	}
-	for day := end; !day.Before(start); day = day.AddDate(0, 0, -1) {
-		for _, v := range venues {
-			if venue == "unified" && v == "nxt" && day.Before(time.Date(2025, 3, 4, 0, 0, 0, 0, time.UTC)) {
-				continue
-			}
-			if entry, exists := snapshot[[3]string{"kr", v, day.Format("20060102")}]; exists && entry.State == calendarUnverified {
-				start = day.AddDate(0, 0, 1)
-				// Advance to a whole period only when the calendar cut the window.
-				for !start.After(end) && ((period == "W" && start.Weekday() != time.Monday) ||
-					(period == "M" && start.Day() != 1) ||
-					(period == "Y" && (start.Month() != time.January || start.Day() != 1))) {
-					start = start.AddDate(0, 0, 1)
-				}
-				return start
-			}
-		}
-	}
-	return start
-}
 func chartCacheFacts(r chartCacheResponse) engineSeriesFacts {
 	f := engineSeriesFacts{CurrentBarState: "not_expected", StateAsOf: r.AsOf, CurrentBarSource: "history-cache:KIS", ProviderFinality: "unknown", ExpectedSourceAxis: expectedDomesticAxis(venueForMarket(r.Key.Axis))}
 	if note := chartCacheNote(r); note != "" {
-		f.EmptyReason = chartCacheDisplayNote(r)
+		if len(r.Bars) == 0 {
+			f.EmptyReason = chartCacheDisplayNote(r)
+		}
 		f.EmptyKind = "cache_unavailable"
 		f.ProviderErrorClass, f.ProviderErrorMessage = r.Health, r.Reason
-		if r.Health == "query_failed" || r.Health == "unverified" {
+		if r.Health == "query_failed" {
 			f.EmptyKind = "query_failed"
 		}
 		if r.BackfillBars != nil {
 			f.EmptyKind = "history_backfill"
 			f.BackfillBars = r.BackfillBars
 		}
+	}
+	if r.Health == "gap" {
+		note := "일부 구간을 받지 못했습니다"
+		f.ProviderFailureReason = &note
 	}
 	for _, b := range r.Bars {
 		if b.State == "Forming" && b.CurrentBar {
@@ -313,6 +226,9 @@ func chartCachePayload(r chartCacheResponse, fetchError, venue, period string, b
 	if fetchError != "" {
 		out["empty_reason"] = fetchError
 		out["empty_kind"] = "fetch_failed"
+	}
+	if len(bars) > 0 {
+		out["empty_reason"] = ""
 	}
 	return out
 }

@@ -1,7 +1,7 @@
 package handlers
 
-// Today display bounds come from the WTS calendar and the existing candle
-// emissions. Observed cache rows cannot establish the full trading window.
+// Existing session declarations describe today's display coordinates.
+// Calendar evidence is optional and never permits or refuses a data lookup.
 import (
 	"encoding/json"
 	"os"
@@ -10,11 +10,6 @@ import (
 )
 
 func cacheTodayWindows(d *Deps, session string, now time.Time) ([]todayWindow, string) {
-	reader, err := wtsCalendarForDeps(d).sessionSnapshot()
-	if err != nil {
-		return nil, "calendar_unavailable"
-	}
-	projection := ProjectMarketSession(reader, "kr", now)
 	contract, err := loadSlotContract()
 	if err != nil {
 		return nil, "calendar_unavailable"
@@ -32,16 +27,9 @@ func cacheTodayWindows(d *Deps, session string, now time.Time) ([]todayWindow, s
 	}
 	windows := []todayWindow{}
 	for _, axis := range axes {
-		state := projection.Venues[axis].State
-		if state == "KnownClosed" {
-			continue
-		}
-		if state != "KnownOpen" {
-			return nil, "calendar_unavailable"
-		}
-		entry, err := reader.MarketLiveEntry("kr", axis, date)
-		if err != nil {
-			return nil, "calendar_unavailable"
+		var entry marketCalendarLedgerEntry
+		if d != nil {
+			entry, _ = wtsCalendarForDeps(d).MarketLiveEntry("kr", axis, date)
 		}
 		for _, w := range contract.Windows[axis] {
 			if w.Emission == "None" {
@@ -95,10 +83,10 @@ func cacheTodayDisplayWindows(windows []todayWindow, status string, now time.Tim
 		coverage = "complete"
 	}
 	if status == "available" {
-		if now.Unix() < *start {
-			status = "before_open"
-		} else if fetchError != "" {
+		if fetchError != "" {
 			status = "fetch_failed"
+		} else if len(r.Bars) == 0 && now.Unix() < *start {
+			status = "before_open"
 		} else if coverage != "complete" {
 			status = "partial"
 		} else if len(r.Bars) == 0 {

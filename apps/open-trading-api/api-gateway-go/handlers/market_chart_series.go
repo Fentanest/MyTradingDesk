@@ -41,41 +41,6 @@ type chartSeriesRequest struct {
 	DisplayAcquisition *minuteAcquisitionRequest `json:"display_acquisition,omitempty"`
 }
 
-type chartWindowPlan struct {
-	oldest, newest time.Time
-	count          int
-	truncated      bool
-}
-
-// Calendar/session readers supply the number of started slots for each date.
-// Zero means no eligible input; neither market invents weekday/open-day rules.
-func planChartWindow(start *time.Time, end time.Time, wanted, capacity int, slotsFor func(time.Time) (int, error)) (plan chartWindowPlan, err error) {
-	slots := 0
-	for day := end; start == nil || !day.Before(*start); day = day.AddDate(0, 0, -1) {
-		n, readErr := slotsFor(day)
-		if readErr != nil {
-			return plan, readErr
-		}
-		if n == 0 {
-			continue
-		}
-		if capacity > 0 && slots+n > capacity {
-			plan.truncated = true
-			break
-		}
-		if plan.count == 0 {
-			plan.newest = day
-		}
-		plan.oldest = day
-		plan.count++
-		slots += n
-		if wanted > 0 && plan.count == wanted {
-			break
-		}
-	}
-	return plan, nil
-}
-
 func planChartRequest(ctx context.Context, key chartCacheKey, start, end, now time.Time) chartSeriesRequest {
 	in := chartSeriesRequest{Key: key, From: start.Format("2006-01-02"), To: end.Format("2006-01-02"), AsOf: now.UTC().Format(time.RFC3339), MinBars: 1}
 	if entry, ok := ctx.Value(minuteContextKey{}).(*minuteEntry); ok {

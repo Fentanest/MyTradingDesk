@@ -133,8 +133,33 @@ func TestCacheGapIsVisibleEvenWhenRowsExist(t *testing.T) {
 	app := seriesApp(server.URL)
 	for _, path := range []string{"/api/markets/realtime/daily-candles/000050?market=NX&period=D", "/api/markets/realtime/minute-candles/000050?market=NX&period=3m"} {
 		got := seriesGet(t, app, path)
-		if len(got["candles"].([]any)) != 1 || got["empty_reason"] != "일부 데이터 없음" || got["provider_error_class"] != "gap" || got["source"] != "history-cache:KIS" {
+		if len(got["candles"].([]any)) != 1 || got["empty_reason"] != "" || got["provider_failure_reason"] != "일부 구간을 받지 못했습니다" || got["provider_error_class"] != "gap" || got["source"] != "history-cache:KIS" {
 			t.Fatal(path, got)
+		}
+		row := asMap(asArray(got["candles"])[0])
+		if parseFloat64Loose(row["c"]) != 70500 || parseFloat64Loose(row["v"]) != 3 {
+			t.Fatal("received values changed", row)
+		}
+	}
+}
+
+func TestUnverifiedRowsStayAvailableOnBothChartRoutes(t *testing.T) {
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p3cCacheWire(t, w, r, []chartCacheBar{p3cBar(time.Now().Add(-time.Minute).Unix(), 3, "Forming")}, "unverified")
+	}))
+	defer core.Close()
+	app := seriesApp(core.URL)
+	for _, path := range []string{"/api/markets/realtime/daily-candles/000050?market=NX&period=D", "/api/markets/realtime/minute-candles/000050?market=NX&period=3m"} {
+		resp, err := app.Test(httptest.NewRequest("GET", path, nil), testWaitLimitMS(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]any
+		json.NewDecoder(resp.Body).Decode(&out)
+		resp.Body.Close()
+		rows := asArray(out["candles"])
+		if resp.StatusCode != 200 || len(rows) != 1 || parseFloat64Loose(asMap(rows[0])["c"]) != 70500 || parseFloat64Loose(asMap(rows[0])["v"]) != 3 || out["provider_error_class"] != "unverified" || out["empty_reason"] != "" {
+			t.Fatal(path, resp.StatusCode, out)
 		}
 	}
 }
