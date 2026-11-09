@@ -19,6 +19,7 @@ import { DsConfirmSheet } from "@/components/ui";
 import { useSheetHistory } from "@/hooks/useSheetHistory";
 import { useViewportMode } from "@/hooks/useViewportMode";
 import { computeJobRiskMetrics, type RiskSeverity } from "@/lib/watch-bot/risk";
+import { watchBotTotalReturnPct } from "@/lib/watch-bot/analytics";
 import {
   formatCount,
   formatMoney,
@@ -110,7 +111,7 @@ function Overview({ job }: { job: WatchBotPersistedJob }) {
         />
         <Metric
           label="누적 수익률"
-          value={formatSignedPercent(job.performance.total_return_pct)}
+          value={formatSignedPercent(watchBotTotalReturnPct(job))}
         />
         <Metric
           label="실현 / 미실현"

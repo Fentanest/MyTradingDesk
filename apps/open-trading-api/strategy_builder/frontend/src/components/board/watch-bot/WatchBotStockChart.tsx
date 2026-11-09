@@ -20,6 +20,7 @@ import {
   directionColors,
 } from "@/generated/frontend-shared/design/tokens";
 import { getDeskHistorySeries } from "@/lib/api/desk-history";
+import { US_CHART_HTTP_TIMEOUT_MS, withDeskRequestTimeout } from "@/components/markets/shared/desk/live/request-timeout";
 import type { DeskCandle } from "@/components/markets/shared/desk/types";
 import { WATCH_BOT_CHART_INPUTS, watchBotFillMarkers } from "@/lib/watch-bot/stock-chart";
 import type { WatchBotFill } from "@/types/watch-bot";
@@ -116,14 +117,15 @@ export function WatchBotStockChart({
 
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
     const load = async () => {
       setLoading(true);
       setError(null);
       try {
-        const { candles } = await getDeskHistorySeries({
+        const { candles } = await withDeskRequestTimeout(controller.signal, signal => getDeskHistorySeries({
           code, market, exchange, session: venue, timeframe: period,
           before: Math.floor(Date.now() / 86_400_000 + 1) * 86_400,
-        });
+        }, { signal }), US_CHART_HTTP_TIMEOUT_MS);
         if (!active) return;
         candlesRef.current = candles;
         const colors = directionColors(theme, market);
@@ -148,6 +150,7 @@ export function WatchBotStockChart({
     void load();
     return () => {
       active = false;
+      controller.abort();
     };
   }, [applyMarkers, code, market, exchange, period, venue, theme]);
 
@@ -180,7 +183,10 @@ export function WatchBotStockChart({
           </button>
         ))}
         {loading ? (
-          <Loader2 className="ds-icon ds-icon--sm" aria-label="차트 조회 중" />
+          <span role="status" className="ds-row ds-caption">
+            <Loader2 className="ds-icon ds-icon--sm" aria-label="차트 조회 중" />
+            가격 차트를 불러오는 중입니다.
+          </span>
         ) : null}
       </div>
       <div style={{ position: "relative", height: 390 }}>

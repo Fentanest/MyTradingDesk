@@ -39,7 +39,7 @@ export interface WatchBotAnalyticsReport {
   benchmarkSeries: WatchBotAnalyticsBenchmarkSeries[];
   metrics: {
     basic: {
-      totalReturnPct: number;
+      totalReturnPct: number | null;
       annualReturnPct: number | null;
       maxDrawdownPct: number;
       currentEquity: number;
@@ -169,6 +169,20 @@ function percentChange(
   return previous == null || current == null || previous === 0
     ? null
     : (current - previous) / previous;
+}
+
+/** 저장된 측정값(0 포함)은 보존하고, 표본 없는 자산 대체값으로 수익률을 만들지 않는다. */
+export function watchBotTotalReturnPct(
+  job: Pick<WatchBotPersistedJob, "performance" | "equity_curve">,
+): number | null {
+  if (job.performance.total_return_pct != null) return job.performance.total_return_pct;
+  if (!job.equity_curve.length) return null;
+  const curve = [...job.equity_curve].sort(
+    (left, right) => (parseTime(left.timestamp) || 0) - (parseTime(right.timestamp) || 0),
+  );
+  const initialCapital = Math.max(job.performance.initial_capital || curve[0]?.equity || 0, 1);
+  const currentEquity = curve.at(-1)?.equity || job.performance.current_equity || initialCapital;
+  return ((currentEquity - initialCapital) / initialCapital) * 100;
 }
 
 /** 기존 WatchBotAnalytics의 계산식을 UI와 분리한 순수 리포트 빌더. */
@@ -355,10 +369,7 @@ export function buildWatchBotAnalyticsReport(
     orderedCurve.at(-1)?.equity ||
     job.performance.current_equity ||
     initialCapital;
-  const totalReturnPct =
-    job.performance.total_return_pct != null
-      ? job.performance.total_return_pct
-      : ((currentEquity - initialCapital) / initialCapital) * 100;
+  const totalReturnPct = watchBotTotalReturnPct(job);
   const maxDrawdownPct = Math.abs(
     job.performance.max_drawdown_pct != null
       ? job.performance.max_drawdown_pct
