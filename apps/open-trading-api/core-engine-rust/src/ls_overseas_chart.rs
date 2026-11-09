@@ -3284,24 +3284,6 @@ fn with_desk_chart_at(
         .filter(|date| chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok())
         .map(str::to_string)
         .collect();
-    if request.period == "1m" {
-        let candidate = request
-            .to
-            .as_deref()
-            .and_then(|to| chrono::NaiveDate::parse_from_str(to, "%Y%m%d").ok())
-            .map(|date| date.format("%Y-%m-%d").to_string())
-            .or_else(|| {
-                request
-                    .include_today
-                    .then(|| us_session::at(as_of).trading_date)
-            });
-        if let Some(date) = candidate.filter(|date| {
-            !crate::provider_minute_cache::supply_windows("LS", "g3203", symbol, "1m", date)
-                .is_empty()
-        }) {
-            trading_dates.push(date);
-        }
-    }
     if let Some(receipt) = receipt {
         let active = us_session::at(as_of);
         if active.code == receipt.session {
@@ -3497,20 +3479,6 @@ fn with_desk_chart_at(
         // come exclusively from the receipt-backed one-minute grid.
         projected_rows = projection.rows.clone();
     }
-    // Supply policy describes missing *windows*, never a request outcome. A
-    // real provider row wins immediately (including the observed 19:59 edge).
-    // Calendar windows fence projection; an unknown date/axis stays unknown.
-    let supply_windows: Vec<Value> = if calendar_error.is_none() {
-        n15_e_supply_windows(
-            symbol,
-            &request.period,
-            &trading_dates,
-            &windows,
-            &base_rows,
-        )
-    } else {
-        Vec::new()
-    };
     let has_available_projection = projected_rows.iter().any(|row| {
         row.get("state")
             .and_then(Value::as_str)
@@ -3573,58 +3541,16 @@ fn with_desk_chart_at(
             "slot": slot_generation,
             "source": projection.as_ref().map(|projection| projection.source_generation.clone()),
             "evidence": projection.as_ref().map(|projection| projection.evidence_generation.clone()),
-            "policy": if supply_windows.is_empty() { Value::Null } else { json!(crate::provider_minute_cache::supply_revision()) },
+            "policy": Value::Null,
         },
         "rows": projected_rows,
         "observed_rows": observed_rows,
-        "supply_windows": supply_windows,
+        "supply_windows": [],
         "forming": projection.as_ref().and_then(|projection| projection.forming.clone()),
         "confirmed_session_counts": Value::Object(confirmed_session_counts),
         "unconfirmed_count": unconfirmed_count,
     });
     body
-}
-
-fn n15_e_supply_windows(
-    symbol: &str,
-    period: &str,
-    trading_dates: &[String],
-    windows: &[crate::us_session_authority::DeskSessionWindow],
-    base_rows: &[Value],
-) -> Vec<Value> {
-    if period != "1m" {
-        return Vec::new();
-    }
-    trading_dates
-        .iter()
-        .flat_map(|date| {
-            crate::provider_minute_cache::supply_windows("LS", "g3203", symbol, "1m", date)
-        })
-        .filter(|policy| {
-            windows.iter().any(|session| {
-                session.trading_date == policy.trading_date
-                    && session.session_start_ts <= policy.start_ts
-                    && policy.end_ts_exclusive <= session.end_ts
-            }) && !base_rows.iter().any(|row| {
-                row.get("ts")
-                    .and_then(Value::as_i64)
-                    .is_some_and(|ts| policy.start_ts <= ts && ts < policy.end_ts_exclusive)
-            })
-        })
-        .map(|policy| {
-            json!({
-                "id": policy.id,
-                "trading_date": policy.trading_date,
-                "start_ts": policy.start_ts,
-                "end_ts_exclusive": policy.end_ts_exclusive,
-                "state": "supply_unavailable",
-                "reason": policy.reason,
-                "expected_slots": (policy.end_ts_exclusive - policy.start_ts) / 60,
-                "policy_revision": crate::provider_minute_cache::supply_revision(),
-                "evidence_sha256": crate::provider_minute_cache::supply_evidence_sha256(),
-            })
-        })
-        .collect()
 }
 
 /// A row ending exactly on a session edge is deliberately unconfirmed.  The
@@ -6349,43 +6275,6 @@ mod label_boundary_tests {
             );
             assert_eq!(DeskMinuteDispatch::for_period(period).wire(), "native");
         }
-    }
-
-    #[test]
-    fn n15_e_two_dated_supply_gaps_keep_expected_slots_and_real_1959_row() {
-        let windows = [
-            crate::us_session_authority::DeskSessionWindow {
-                trading_date: "2026-08-06".into(),
-                session: "after".into(),
-                session_start_ts: 1786046400,
-                end_ts: 1786060800,
-                calendar_generation: "a".repeat(64),
-                slot_generation: "b".repeat(64),
-            },
-            crate::us_session_authority::DeskSessionWindow {
-                trading_date: "2026-08-07".into(),
-                session: "daytime".into(),
-                session_start_ts: 1786060800,
-                end_ts: 1786089600,
-                calendar_generation: "a".repeat(64),
-                slot_generation: "b".repeat(64),
-            },
-        ];
-        let observed = vec![json!({"ts":1786060740,"close":462.85})];
-        let dates = vec!["2026-08-06".into(), "2026-08-07".into()];
-        let gaps = n15_e_supply_windows("NFLX", "1m", &dates, &windows, &observed);
-        assert_eq!(gaps.len(), 2);
-        assert_eq!(gaps[0]["state"], "supply_unavailable");
-        assert_eq!(gaps[0]["expected_slots"], 119);
-        assert_eq!(gaps[0]["end_ts_exclusive"], observed[0]["ts"]);
-        assert_eq!(gaps[1]["expected_slots"], 40);
-        assert_eq!(observed[0]["close"], 462.85);
-        assert!(n15_e_supply_windows("NFLX", "3m", &dates, &windows, &observed).is_empty());
-        assert!(n15_e_supply_windows("AAPL", "1m", &dates, &windows, &observed).is_empty());
-        let newly_observed = vec![json!({"ts":1786053600,"close":100.0})];
-        let released = n15_e_supply_windows("NFLX", "1m", &dates, &windows, &newly_observed);
-        assert_eq!(released.len(), 1);
-        assert_eq!(released[0]["id"], "nflx-20260807-daytime");
     }
 
     #[test]

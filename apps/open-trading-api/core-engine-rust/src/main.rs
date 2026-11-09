@@ -84,7 +84,6 @@ mod parser;
 mod param_resolution;
 mod persistence_coverage;
 mod provider_finality;
-mod provider_minute_cache;
 mod series_fetch;
 mod session;
 mod session_evaluation;
