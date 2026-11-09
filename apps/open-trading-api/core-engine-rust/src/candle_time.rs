@@ -75,6 +75,8 @@ pub(crate) fn calendar_bucket_key(ts: i64, signal_timeframe: &str) -> Option<(i3
 /// Aggregate 1-minute bars into `minutes`-minute bars, bucketing by the bar `ts`
 /// using epoch-aligned buckets, exactly as the pre-split store reader did.
 /// Input must be sorted ascending by `ts`. `minutes<=1` returns a copy unchanged.
+/// Prices use only positive-volume rows. An all-zero bucket is flat at its last
+/// source close; original 1-minute rows remain unchanged.
 pub fn aggregate_minute_bars(
     bars: &[crate::candle::Candle],
     minutes: u32,
@@ -88,16 +90,29 @@ pub fn aggregate_minute_bars(
         let bucket = c.ts.div_euclid(width) * width;
         match out.last_mut() {
             Some(b) if b.ts == bucket => {
-                b.high = b.high.max(c.high);
-                b.low = b.low.min(c.low);
-                b.close = c.close;
+                if c.volume > 0.0 {
+                    if b.volume == 0.0 {
+                        b.open = c.open;
+                        b.high = c.high;
+                        b.low = c.low;
+                    } else {
+                        b.high = b.high.max(c.high);
+                        b.low = b.low.min(c.low);
+                    }
+                    b.close = c.close;
+                } else if b.volume == 0.0 {
+                    b.open = c.close;
+                    b.high = c.close;
+                    b.low = c.close;
+                    b.close = c.close;
+                }
                 b.volume += c.volume;
             }
             _ => out.push(crate::candle::Candle {
                 ts: bucket,
-                open: c.open,
-                high: c.high,
-                low: c.low,
+                open: if c.volume > 0.0 { c.open } else { c.close },
+                high: if c.volume > 0.0 { c.high } else { c.close },
+                low: if c.volume > 0.0 { c.low } else { c.close },
                 close: c.close,
                 volume: c.volume,
             }),

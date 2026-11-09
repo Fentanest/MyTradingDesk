@@ -123,6 +123,17 @@ async fn f14_cache_years_and_required_errors() {
         println!("{}: {reason}", case["id"]);
     }
     assert!(!root.exists(), "synthetic Y must not be stored");
+    // Monthly source rows retain V0 prices; only the consumed yearly prices
+    // exclude them, including the first and last month of the year.
+    let zero_months: Vec<_> = rows.iter().take(12).enumerate().map(|(i, c)|
+        Candle::new(c.ts, 20.0, 19.0, 21.0, 22.0 + i as f64, 0.0)).collect();
+    let mut mixed = zero_months.clone();
+    mixed[5] = Candle::new(mixed[5].ts, 30.0, 31.0, 29.0, 30.0, 3.0);
+    let year_ts = expected[0].ts;
+    assert_eq!(closed_years(&mixed, r.as_of.timestamp()).unwrap(),
+        vec![Candle::new(year_ts, 30.0, 31.0, 29.0, 30.0, 3.0)]);
+    assert_eq!(closed_years(&zero_months, r.as_of.timestamp()).unwrap(),
+        vec![Candle::new(year_ts, 33.0, 33.0, 33.0, 33.0, 0.0)]);
 }
 
 #[tokio::test]

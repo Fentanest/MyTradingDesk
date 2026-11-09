@@ -566,14 +566,28 @@ fn load(path: &Path, key: &Key) -> Result<Option<Saved>> {
     if std::fs::metadata(path)?.len() > MAX_BYTES {
         bail!("cache byte limit");
     }
-    let saved: Saved = serde_json::from_slice(&std::fs::read(path)?)?;
-    if saved.key != *key
-        || saved.bars.len() > MAX_BARS
-        || saved.bars.iter().any(|c| !valid_bar(c))
-        || saved.bars.windows(2).any(|pair| pair[0].ts >= pair[1].ts)
-    {
+    let mut saved: Saved = serde_json::from_slice(&std::fs::read(path)?)?;
+    if saved.key != *key || saved.bars.len() > MAX_BARS {
         bail!("invalid cache snapshot");
     }
+    let mut previous_ts = None;
+    saved.bars.retain(|c| {
+        let reason = if !valid_bar(c) {
+            Some("invalid_ohlcv")
+        } else if previous_ts.is_some_and(|ts| ts >= c.ts) {
+            Some("non_increasing_timestamp")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            tracing::warn!(market = %key.market, axis = %key.axis, symbol = %key.symbol,
+                timeframe = %key.timeframe, adjusted = key.adjusted, session = %key.session,
+                ts = c.ts, reason, "history cache row quarantined");
+            return false;
+        }
+        previous_ts = Some(c.ts);
+        true
+    });
     Ok(Some(saved))
 }
 fn save(dir: &Path, path: &Path, saved: &Saved) -> Result<()> {

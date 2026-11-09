@@ -2,6 +2,76 @@ use super::*;
 use axum::{routing::{get, post}, Router};
 use serde_json::json;
 
+#[test]
+fn degate_minute_aggregate_uses_only_positive_volume_prices() {
+    let root = FixtureRoot::new();
+    let ts = "2026-10-02T00:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp();
+    let rows = vec![Candle::new(ts, 20.0, 19.0, 21.0, 22.0, 0.0),
+        Candle::new(ts + 60, 30.0, 31.0, 29.0, 30.0, 3.0)];
+    let mut batch = Batch { bars: rows.iter().map(|c| (c.ts, *c)).collect(), ..Batch::default() };
+    provider::normalize(root.root(), &request("1m"), &mut batch).unwrap();
+    assert_eq!(batch.bars.values().copied().collect::<Vec<_>>(), rows);
+    provider::normalize(root.root(), &request("3m"), &mut batch).unwrap();
+    let wanted = Candle::new(ts, 30.0, 31.0, 29.0, 30.0, 3.0);
+    assert_eq!(batch.bars.values().copied().collect::<Vec<_>>(), vec![wanted]);
+    assert!(valid_bar(&wanted));
+    // A zero-volume tail must not replace the last traded close either.
+    let mut with_tail = rows;
+    with_tail.push(Candle::new(ts + 120, 90.0, 80.0, 100.0, 99.0, 0.0));
+    assert_eq!(crate::candle_time::aggregate_minute_bars(&with_tail, 3), vec![wanted]);
+}
+
+#[test]
+fn degate_minute_aggregate_all_zero_uses_last_source_close() {
+    let ts = "2026-10-02T00:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp();
+    let rows = [Candle::new(ts, 20.0, 19.0, 21.0, 22.0, 0.0),
+        Candle::new(ts + 60, 40.0, 39.0, 41.0, 42.0, 0.0)];
+    let wanted = Candle::new(ts, 42.0, 42.0, 42.0, 42.0, 0.0);
+    assert_eq!(crate::candle_time::aggregate_minute_bars(&rows, 3), vec![wanted]);
+    assert_eq!(crate::candle_time::aggregate_minute_bars(&rows, 1), rows);
+    assert!(valid_bar(&wanted));
+}
+
+#[test]
+fn degate_cache_load_quarantines_invalid_row_with_coordinate_diagnostic() {
+    #[derive(Clone)]
+    struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Capture {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    let root = FixtureRoot::new();
+    let key = request("3m").key;
+    let path = root.path(&key);
+    let ts = "2026-10-02T00:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp();
+    let first = candle(ts, 10.0);
+    let invalid = Candle::new(ts + 180, 20.0, 31.0, 21.0, 30.0, 3.0);
+    let last = candle(ts + 360, 40.0);
+    let saved = Saved { key: key.clone(), bars: vec![first, invalid, last],
+        pending_before: None, covered_from: None, first_supplied_ts: Some(ts), krx_finality_version: 0 };
+    save(path.parent().unwrap(), &path, &saved).unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let capture = Capture(Arc::new(std::sync::Mutex::new(Vec::new())));
+    let writer = capture.clone();
+    let _logging = tracing::subscriber::set_default(tracing_subscriber::fmt()
+        .with_ansi(false).without_time().with_max_level(tracing::Level::WARN)
+        .with_writer(move || writer.clone()).finish());
+    let loaded = load(&path, &key).unwrap().unwrap();
+    assert_eq!(loaded.bars, vec![first, last]);
+    assert_eq!(loaded.first_supplied_ts, Some(ts));
+    assert_eq!(std::fs::read(&path).unwrap(), original, "reader preserves the source snapshot");
+    let diagnostic = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(diagnostic.matches("history cache row quarantined").count(), 1);
+    for field in ["market=kr", "axis=J", "symbol=005930", "timeframe=3m",
+        "adjusted=false", "session=J", "reason=\"invalid_ohlcv\""] {
+        assert!(diagnostic.contains(field), "missing {field}: {diagnostic}");
+    }
+    assert!(diagnostic.contains(&format!("ts={}", invalid.ts)), "{diagnostic}");
+}
+
 #[tokio::test]
 async fn degate_kis_keeps_zero_volume_and_quarantines_only_bad_rows() {
     let root = FixtureRoot::new();

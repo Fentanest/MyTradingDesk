@@ -7,7 +7,7 @@ use std::{collections::HashMap, sync::Mutex, time::Duration};
 // deadline. A new BrokerProvider models the next HTTP request, not a retry on
 // an accidentally surviving provider instance.
 #[tokio::test]
-async fn minute_resume_kis_budget_conflict_and_unverified_prefix() {
+async fn minute_resume_kis_budget_resumes_received_prices_then_refreshes() {
     let root = FixtureRoot::new();
     let requests = Arc::new(Mutex::new(Vec::new()));
     let seen = requests.clone();
@@ -69,12 +69,12 @@ async fn minute_resume_kis_budget_conflict_and_unverified_prefix() {
     let fresh = make().fetch(&r, &mut 0).await.unwrap();
     assert_eq!(fresh.bars.len(), 4);
     assert!(fresh.bars.values().all(|c| c.close == 101.0));
-    assert_eq!(*requests.lock().unwrap(), ["235959", "142959", "092959", "085959"], "conflict must discard the old cursor and rows");
+    assert_eq!(*requests.lock().unwrap(), ["235959", "142959", "092959", "085959"], "completed resume starts the next fetch with a fresh cursor");
     server.abort();
 }
 
 #[tokio::test]
-async fn minute_resume_ls_keeps_transport_cursor_and_rejects_conflict() {
+async fn minute_resume_ls_keeps_transport_cursor_and_received_prices() {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let seen = requests.clone();
     let changed = Arc::new(AtomicUsize::new(0));

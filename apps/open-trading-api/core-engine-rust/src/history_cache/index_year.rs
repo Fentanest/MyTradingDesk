@@ -65,18 +65,17 @@ fn closed_years(rows: &[Candle], as_of: i64) -> Result<Vec<Candle>, String> {
         if months.values().any(|c| !valid_bar(c)) {
             return Err(format!("YEAR_SOURCE_UNVERIFIED: {year}: monthly OHLCV"));
         }
+        let traded: Vec<_> = months.values().filter(|c| c.volume > 0.0).collect();
+        let last_close = months[&12].close;
         result.push(Candle::new(
             Utc.with_ymd_and_hms(year, 1, 1, 0, 0, 0)
                 .single()
                 .unwrap()
                 .timestamp(),
-            months[&1].open,
-            months
-                .values()
-                .map(|c| c.high)
-                .fold(f64::NEG_INFINITY, f64::max),
-            months.values().map(|c| c.low).fold(f64::INFINITY, f64::min),
-            months[&12].close,
+            traded.first().map_or(last_close, |c| c.open),
+            traded.iter().map(|c| c.high).reduce(f64::max).unwrap_or(last_close),
+            traded.iter().map(|c| c.low).reduce(f64::min).unwrap_or(last_close),
+            traded.last().map_or(last_close, |c| c.close),
             months.values().map(|c| c.volume).sum(),
         ));
     }
