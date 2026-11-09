@@ -177,7 +177,12 @@ F2_OPERATOR_VALUE_CHOICES = {
 }
 OPERATOR_VALUE_EXCEPTIONS = (
     LS_FEED_TUNING_PRESENCE_ONLY_KEYS
-    | {"LS_FEED_SUBSCRIBE", "WTS_PUBLIC_ORIGIN", "WTS_AUTH_DISABLED"}
+    | {
+        "LS_FEED_SUBSCRIBE",
+        "WTS_PUBLIC_ORIGIN",
+        "WTS_AUTH_DISABLED",
+        "NEXT_PUBLIC_BACKTEST_URL",
+    }
     | F2_OPERATOR_VALUE_CHOICES.keys()
 )
 # V4 routes the Reddit credentials through the TradingAgents owner-file
