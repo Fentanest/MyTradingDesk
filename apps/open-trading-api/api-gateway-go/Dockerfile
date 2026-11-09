@@ -1,5 +1,7 @@
 # syntax=docker/dockerfile:1.7
 FROM golang:1.22-alpine AS builder
+# buildx 다중 아키텍처 빌드가 채우는 값(단일 빌드·구 빌더는 비어 amd64)
+ARG TARGETARCH
 
 RUN apk add --no-cache git ca-certificates tzdata
 
@@ -16,7 +18,7 @@ RUN go mod download
 COPY api-gateway-go/ ./
 
 # 정적 바이너리 빌드
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH:-amd64} \
     go build -mod=readonly -ldflags="-w -s" -o api-gateway .
 
 # 런타임 이미지

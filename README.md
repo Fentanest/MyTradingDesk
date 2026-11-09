@@ -135,7 +135,7 @@ sudo chmod 0640 "${LS_COORDINATOR_SECRETS_DIR:-./data/secrets/ls-coordinator}/ls
 ./scripts/deploy-compose.sh --build-only
 ```
 
-[scripts/build-images.sh](scripts/build-images.sh)는 빌드 직후 [scripts/push-images.sh](scripts/push-images.sh)를 호출하는 **원격 이미지 저장소 push 권한이 있는 관리자용**입니다. 일반 설치 순서에 포함하지 않습니다. `--dev`도 개발 태그로 push하므로 로컬 빌드 전용 옵션이 아닙니다.
+[scripts/build-images.sh](scripts/build-images.sh)는 빌드 직후 [scripts/push-images.sh](scripts/push-images.sh)를 호출하는 **원격 이미지 저장소 push 권한이 있는 관리자용**입니다. 일반 설치 순서에 포함하지 않습니다. `--dev`도 개발 태그로 push하므로 로컬 빌드 전용 옵션이 아닙니다. 버전 태그·`latest`·다중 아키텍처 게시 절차는 [배포 런북](docs/deployment-runbook.md)의 「이미지 게시 절차」를 따르고, 설치하는 쪽은 `.env` 의 `IMAGE_TAG` 로 버전을 고정할 수 있습니다(기본 `latest`).
 
 키 변경 시에는 `.env`를 편집하고 `deploy-compose.sh`를 다시 실행합니다. 변경된 owner 파일의 값 없는 지문으로 해당 서비스를 재생성합니다. 빈 `.env` 값은 기존 키 파일을 보존하므로 키 삭제가 아닙니다. `$`가 들어 있는 키는 작은따옴표로 감싸세요. 직접 `docker compose up`하면 키 이관이 생략됩니다. 서비스 재생성이 수반되므로 실제 사용 중에는 [배포 런북](docs/deployment-runbook.md)의 절차를 따르세요.
 

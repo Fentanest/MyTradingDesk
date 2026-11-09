@@ -85,7 +85,7 @@ def test_source_build_allowlist_matches_compose_and_has_one_builder_per_image():
         ]
         assert roles.count("build") == 1, image
     assert allowlist["tradingagents-cli"] == ("tradingagents-web", "shared")
-    assert all("${IMAGE_" not in image for image in images)
+    assert all(image.startswith("fentanest/mytradingdesk-") and image.endswith(":${IMAGE_TAG:-latest}") for image in images)
     assert {service.get("pull_policy") for service in built.values()} == {"missing"}
 
 
@@ -146,7 +146,7 @@ def test_manual_image_build_path_always_passes_the_actual_revision():
                and not re.search(r"'[^']*\$\{EXPECTED_REVISION\}[^']*'", line))
     assert "source-build-images.tsv" in deploy_source
     compose_source = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-    for legacy in ("IMAGE_NAMESPACE", "IMAGE_TAG", "IMAGE_PULL_POLICY", "NO_CACHE"):
+    for legacy in ("IMAGE_NAMESPACE", "IMAGE_PULL_POLICY", "NO_CACHE"):
         assert f"${{{legacy}" not in compose_source
     for script_source in (source, push_source):
         assert "mytradingdesk-kis-api-gateway" not in script_source
@@ -982,6 +982,17 @@ def test_tokens_keys_and_local_artifacts_are_outside_every_build_context(tmp_pat
     result, records = _run_script(tmp_path, deploy.env, "deploy-compose.sh", "--build-only")
     assert result.returncode == 0, result.stderr
     assert len(_compose_tail(records, "build")) == 1
+
+
+def test_push_with_latest_pushes_version_and_latest_only_for_a_version_tag(tmp_path):
+    deploy = _deploy_harness(tmp_path)
+    result, records = _run_script(tmp_path, deploy.env, "push-images.sh", "--tag", "v1.2.3", "--with-latest")
+    assert result.returncode == 0, result.stderr
+    pushes = [r[1] for r in records if r[0] == "push"]
+    assert len(pushes) == 18 and sum(image.endswith(":latest") for image in pushes) == 9
+    for extra in (("--with-latest",), ("--tag", "latest", "--with-latest"), ("--dev", "--with-latest")):
+        result, records = _run_script(tmp_path, deploy.env, "push-images.sh", *extra)
+        assert result.returncode == 2 and not [r for r in records if r[0] == "push"], extra
 
 
 def test_push_accepts_the_nine_image_contract_and_pushes_nothing_on_bad_input(tmp_path):

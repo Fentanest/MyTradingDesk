@@ -218,7 +218,7 @@ INTERNAL_WIRING_KEYS = frozenset(
     }
 )
 IMAGE_ENV_KEYS = frozenset(
-    {"IMAGE_NAMESPACE", "IMAGE_TAG", "IMAGE_PULL_POLICY", "NO_CACHE"}
+    {"IMAGE_NAMESPACE", "IMAGE_PULL_POLICY", "NO_CACHE"}
 )
 
 FIXED_COMPOSE_WIRING = (
@@ -449,6 +449,8 @@ def verify_documented_exceptions(*, examples_only: bool = False) -> None:
     )
     for key in INTERNAL_WIRING_KEYS | IMAGE_ENV_KEYS:
         require(f"${{{key}" not in compose, f"Compose env 보간 재유입: {key}")
+    # IMAGE_TAG 는 소스 이미지 tag 보간에만 허용한다(기본 latest, .env 에는 주석 예시만).
+    require("${IMAGE_TAG:-latest}" in compose, "Compose IMAGE_TAG 보간 누락")
     for wiring in FIXED_COMPOSE_WIRING:
         require(wiring in compose, f"Compose 고정 배선 누락: {wiring}")
 

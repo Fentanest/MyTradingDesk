@@ -86,18 +86,19 @@ x-healthcheck-core: &healthcheck-core
   start_period: 300s
 
 # 소스 빌드 이미지 이름의 유일한 정본. 서비스는 anchor로만 참조하고,
-# scripts/source-build-images.tsv는 이 맵의 key만 공유한다. 다른 namespace/tag가
-# 필요한 일회성 작업은 배포 스크립트의 명시적 CLI 인자로만 override한다.
+# scripts/source-build-images.tsv는 이 맵의 key만 공유한다. tag는 .env 의 IMAGE_TAG(기본
+# latest)로만 고르고(배포받는 쪽의 docker compose pull), namespace/일회성 tag 는 배포
+# 스크립트의 명시적 CLI 인자로만 override한다.
 x-source-images:
-  context-service: &source-image-context-service fentanest/mytradingdesk-context-service:latest
-  tradingagents-web: &source-image-tradingagents-web fentanest/mytradingdesk-tradingagents-web:latest
-  workspace-ui: &source-image-workspace-ui fentanest/mytradingdesk-kis-workspace-ui:latest
-  watch-bot-live-ui: &source-image-watch-bot-live-ui fentanest/mytradingdesk-kis-watch-bot-live-ui:latest
-  ls-coordinator: &source-image-ls-coordinator fentanest/mytradingdesk-ls-coordinator:latest
-  api-gateway: &source-image-api-gateway fentanest/mytradingdesk-kis-api-gateway:latest
-  core-engine: &source-image-core-engine fentanest/mytradingdesk-kis-core-engine:latest
-  ls-market-feed: &source-image-ls-market-feed fentanest/mytradingdesk-ls-market-feed:latest
-  web-gateway: &source-image-web-gateway fentanest/mytradingdesk-web-gateway:latest
+  context-service: &source-image-context-service fentanest/mytradingdesk-context-service:${IMAGE_TAG:-latest}
+  tradingagents-web: &source-image-tradingagents-web fentanest/mytradingdesk-tradingagents-web:${IMAGE_TAG:-latest}
+  workspace-ui: &source-image-workspace-ui fentanest/mytradingdesk-kis-workspace-ui:${IMAGE_TAG:-latest}
+  watch-bot-live-ui: &source-image-watch-bot-live-ui fentanest/mytradingdesk-kis-watch-bot-live-ui:${IMAGE_TAG:-latest}
+  ls-coordinator: &source-image-ls-coordinator fentanest/mytradingdesk-ls-coordinator:${IMAGE_TAG:-latest}
+  api-gateway: &source-image-api-gateway fentanest/mytradingdesk-kis-api-gateway:${IMAGE_TAG:-latest}
+  core-engine: &source-image-core-engine fentanest/mytradingdesk-kis-core-engine:${IMAGE_TAG:-latest}
+  ls-market-feed: &source-image-ls-market-feed fentanest/mytradingdesk-ls-market-feed:${IMAGE_TAG:-latest}
+  web-gateway: &source-image-web-gateway fentanest/mytradingdesk-web-gateway:${IMAGE_TAG:-latest}
 
 services:
   context-service:

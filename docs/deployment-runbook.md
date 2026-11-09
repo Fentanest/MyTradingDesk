@@ -32,6 +32,14 @@ WTS default bridge 이름은 `mtd-wts-ls`다. 배포 전 실제 default 네트�
 
 현재 `--verify`는 전체 source 이미지·실행 컨테이너의 revision이 실행 디렉터리 HEAD와 같은지 확인한다. NXT 게이트·전체 readiness·운영 설정 무오염까지 증명하지 않는다. 부분 배포에는 그대로 적합하지 않을 수 있다. 승인된 부분 배포를 전량 배포로 조용히 넓히지 말고, 고정 지시서에 서비스별 이미지 식별·실행 revision·설정·readiness·NXT 검사로 된 대체 기준을 적는다. 전체 `--verify` 실패는 실패 그대로 기록한다.
 
+## 이미지 게시 절차 (관리자용, 2026-11-10)
+
+- 공개 이미지 네임스페이스는 `fentanest/`(사용자 결정 2026-11-10), 이름은 `docker-compose.yml` 의 `x-source-images`(9개)가 정본이다. 태그는 `${IMAGE_TAG:-latest}`: 설치하는 쪽은 `.env` 의 `IMAGE_TAG`(주석 예시)로 버전을 고정하고 `docker compose pull` 한다. 비우면 `latest`.
+- 게시 전 `git tag vX.Y.Z` 로 릴리스 커밋을 정한다(스크립트는 HEAD 의 revision 라벨과 이미지를 대조한다). 단일 아키텍처(현재 호스트)·push: `scripts/build-images.sh --tag vX.Y.Z --with-latest` — 빌드→revision 라벨 대조→`vX.Y.Z` 와 `latest` 둘 다 push. `--with-latest` 는 버전 태그(latest·dev 제외)에서만 허용.
+- 다중 아키텍처: `scripts/build-images.sh --multi-arch --tag vX.Y.Z --with-latest` — `docker buildx bake --push --platform linux/amd64,linux/arm64` 로 레지스트리에 바로 올린다(buildx 다중 플랫폼은 로컬 적재 불가라 로컬 revision 라벨 대조·`push-images.sh` 는 건너뛴다). 기본은 단일 빌드이고 `--multi-arch` 는 명시할 때만. 사전에 `docker login`·buildx 빌더(QEMU 또는 arm64 노드)가 필요하다.
+- 게시 뒤 확인: `docker buildx imagetools inspect fentanest/mytradingdesk-<이름>:vX.Y.Z` 에서 두 플랫폼과 같은 digest 를 `latest` 와 대조한다.
+- 이 절은 절차만 정한다. 실제 push·게시는 별도 승인 창에서 수행한다.
+
 ## AUTH 출고 — 첫 로그인 인수
 
 AUTH는 AUTH-01~06의 고정 통합 후보·유효한 정식 검수·Claude 감사·최종 필수 검사를 갖춘 뒤 지정 통합 담당이 출고한다. AUTH-03만으로는 로그인 자산·세션 소비자·열린 연결 수명이 완성되지 않는다. **운영 `.env`의 `WTS_PUBLIC_ORIGIN` 추가, 운영자 비밀 파일 준비/회전, web-gateway 바인드의 `127.0.0.1` 전환(Compose 재생성 뒤 같은 망 다른 기기의 `:8080` 직접 접속이 끊김 — 외부 프록시의 공개 HTTPS 주소로만 접속), 외부 프록시 연결과 재기동은 구체적인 변경안을 제시해 사용자 승인을 받은 뒤** 수행한다. 이 절 추가는 운영 실행 승인이 아니다.
