@@ -129,7 +129,8 @@ async fn w9_index_daily_heals_capped_gaps_and_keeps_tail_mismatch_refetch() {
     }
     assert_eq!(old.bars.len(), 205);
     let seeded = read(root.root(), &r, &mut Fixture::new(vec![Ok(old)])).await.unwrap();
-    assert_eq!(seeded.continuity.iter().filter(|s| s.state == Health::Gap).count(), 38);
+    assert_eq!(seeded.bars.len(), 205);
+    assert!(seeded.continuity.iter().all(|s| s.state == Health::Healthy));
 
     let price = Arc::new(AtomicUsize::new(200));
     let source_price = price.clone();
@@ -158,10 +159,10 @@ async fn w9_index_daily_heals_capped_gaps_and_keeps_tail_mismatch_refetch() {
     assert!(healed.bars.iter().all(|b| b.candle.close == 200.0));
     let warm = read(root.root(), &r, &mut p).await.unwrap();
     assert_eq!(warm.health, Health::Healthy);
-    assert_eq!(warm.provider_calls, 1);
+    assert_eq!(warm.provider_calls, 6, "calendar-independent range includes its unsupplied first date");
     price.store(300, Ordering::SeqCst);
     let changed = read(root.root(), &r, &mut p).await.unwrap();
-    assert_eq!(changed.provider_calls, 7, "changed tail still needs a complete replacement");
+    assert_eq!(changed.provider_calls, 6, "full replacement already contains the changed prices");
     assert!(changed.discarded && changed.verified);
     assert_eq!(changed.bars.len(), 243);
     assert!(changed.bars.iter().all(|b| b.candle.close == 300.0));

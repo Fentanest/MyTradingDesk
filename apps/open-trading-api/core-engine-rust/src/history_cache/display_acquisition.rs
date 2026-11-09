@@ -20,6 +20,8 @@ const PAGE_ROWS: usize = 500; // LS non-compressed qrycnt; also above KIS page s
 // existing MAX_BARS Saved state per slot. Slots reserve this whole allowance.
 const MAX_SOURCE_ROWS: usize = provider::MAX_CALLS * PAGE_ROWS;
 struct Gate {
+    root: String,
+    request: Request,
     first: Mutex<Option<oneshot::Sender<provider::Batch>>>,
     resume: Notify,
     calls: AtomicUsize,
@@ -44,6 +46,12 @@ pub(super) async fn checkpoint(batch: &provider::Batch, calls: usize) -> std::re
         return Err(capacity());
     }
     if calls > 0 {
+        if !gate.request.key.all_sessions() && !batch.bars.is_empty() {
+            persist_partial(&gate.root, &gate.request, batch).map_err(|error| {
+                tracing::warn!(%error, "partial history save failed");
+                provider::Failure::query()
+            })?;
+        }
         let first = gate.first.lock().unwrap().take();
         if let Some(first) = first {
             let _ = first.send(batch.clone());
@@ -51,6 +59,23 @@ pub(super) async fn checkpoint(batch: &provider::Batch, calls: usize) -> std::re
         }
     }
     Ok(())
+}
+// The provider future already owns this coordinate's existing owner permit.
+fn persist_partial(root: &str, request: &Request, batch: &provider::Batch) -> Result<()> {
+    let mut normalized = batch.clone();
+    provider::normalize(root, request, &mut normalized)?;
+    let dir = Path::new(root).join("history-cache");
+    let path = dir.join(format!("{}.json", request.key.file_id()?));
+    let previous = load(&path, &request.key)?;
+    let first_supplied_ts = previous.as_ref().and_then(|s| s.first_supplied_ts);
+    let mut bars = previous.map(|s| s.bars.into_iter().map(|c| (c.ts, c)).collect::<BTreeMap<_, _>>())
+        .unwrap_or_default();
+    bars.extend(normalized.bars);
+    let first_supplied_ts = first_supplied_ts.into_iter().chain(bars.keys().next().copied()).min();
+    let mut bars = bars.into_values().collect::<Vec<_>>();
+    if bars.len() > MAX_BARS { bars.drain(..bars.len() - MAX_BARS); }
+    save(&dir, &path, &Saved { key: request.key.clone(), bars,
+        pending_before: Some(request.to), covered_from: None, first_supplied_ts, krx_finality_version: 0 })
 }
 // Both adapters cap the response stream before JSON expansion. The LS RPC
 // envelope allowance is separate from the 2 MiB provider payload allowance.
@@ -129,6 +154,12 @@ impl Acquisition {
             let mut base = self.request.clone(); base.key.timeframe = "1m".into();
             provider::normalize(&self.root, &base, &mut batch)?;
         }
+        if !self.request.key.all_sessions() {
+            let mut official = batch.clone();
+            provider::normalize(&self.root, &self.request, &mut official)?;
+            response.bars = official.bars.into_values()
+                .map(|c| observed_bar(&self.request, c)).collect::<Result<_>>()?;
+        }
         let us_windows = if self.request.key.market == "us" {
             let dates = batch.bars.keys().map(|ts| crate::us_session::at(*ts).trading_date)
                 .collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
@@ -136,7 +167,7 @@ impl Acquisition {
                 self.request.as_of.timestamp(), &dates).ok().map(|c| c.windows)
         } else { None };
         let rows = if self.request.key.timeframe == "1m" {
-            batch.bars.into_values().filter(|c| valid_bar(c) && c.volume > 0.0 && c.ts < before
+            batch.bars.into_values().filter(|c| valid_bar(c) && c.ts < before
                 && (self.request.key.market != "us" || {
                     let session = crate::us_session::at(c.ts);
                     us_windows.as_ref().is_some_and(|windows| windows.iter().any(|w|
@@ -183,6 +214,24 @@ impl Acquisition {
                 let mut r = other.map(|(r, _)| r).unwrap_or_else(|_| Response::new(&self.request).fail(Health::QueryFailed, "display_acquisition_stopped"));
                 r.provider_calls = r.provider_calls.max(self.gate.calls.load(Ordering::SeqCst));
                 if !r.verified {
+                    let mut bars = run.responses.iter().flat_map(|r| &r.bars)
+                        .map(|b| (b.candle.ts, b.clone())).collect::<BTreeMap<_, _>>();
+                    if !self.request.key.all_sessions() {
+                        let path = Path::new(&self.root).join("history-cache")
+                            .join(format!("{}.json", self.request.key.file_id().expect("validated key")));
+                        match load(&path, &self.request.key) {
+                            Ok(Some(saved)) => for c in saved.bars {
+                                if provider::bar_date(&self.request.key, c.ts).is_ok_and(|d|
+                                    (self.request.from..=self.request.to).contains(&d)) {
+                                    if let Ok(bar) = observed_bar(&self.request, c) { bars.insert(c.ts, bar); }
+                                }
+                            },
+                            Err(error) => tracing::warn!(%error, "partial history reload failed"),
+                            _ => (),
+                        }
+                    }
+                    bars.extend(r.bars.into_iter().map(|b| (b.candle.ts, b)));
+                    r.bars = bars.into_values().collect();
                     let mut e = run.responses.first().and_then(|r| r.chart_acquisition.clone())
                         .unwrap_or_else(|| self.partial(provider::Batch::default()).expect("empty partial").chart_acquisition.unwrap());
                     e.state = if tokio::time::Instant::now() >= self.end { "expired" } else { "failed" };
@@ -275,7 +324,7 @@ async fn execute(state: Arc<crate::state::EngineState>, r: Request, input: contr
     if option.continuation.is_some() && found.is_none() { bail!("acquisition expired"); }
     let a = if let Some(a) = found { a } else {
         let (tx, rx) = oneshot::channel();
-        let gate = Arc::new(Gate { first: Mutex::new(Some(tx)), resume: Notify::new(), calls: AtomicUsize::new(0) });
+        let gate = Arc::new(Gate { root: state.data_root.clone(), request: r.clone(), first: Mutex::new(Some(tx)), resume: Notify::new(), calls: AtomicUsize::new(0) });
         let (stop, _) = watch::channel(false); let (changed, _) = watch::channel(0);
         let server = option.acquisition_control.clone();
         anyhow::ensure!(server.deadline_ms <= consumer.deadline_ms, "acquisition may not extend original deadline");

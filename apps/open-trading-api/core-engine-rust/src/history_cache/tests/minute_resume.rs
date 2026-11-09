@@ -62,7 +62,9 @@ async fn minute_resume_kis_budget_conflict_and_unverified_prefix() {
     p.deadline = Some(tokio::time::Instant::now() + Duration::from_millis(300));
     assert!(p.fetch(&r, &mut 0).await.unwrap().pending_before.is_some());
     changed.store(1, Ordering::SeqCst);
-    assert_eq!(make().fetch(&r, &mut 0).await.err().unwrap().reason, "provider_response_invalid");
+    let mixed=make().fetch(&r, &mut 0).await.unwrap();
+    assert_eq!(mixed.bars.len(),4);
+    assert_eq!(mixed.bars.values().filter(|c| c.close==100.0).count(),3);
     requests.lock().unwrap().clear();
     let fresh = make().fetch(&r, &mut 0).await.unwrap();
     assert_eq!(fresh.bars.len(), 4);
@@ -124,7 +126,9 @@ async fn minute_resume_ls_keeps_transport_cursor_and_rejects_conflict() {
     let mut p=make(); p.deadline=Some(tokio::time::Instant::now()+Duration::from_millis(300));
     assert!(p.fetch(&r,&mut 0).await.unwrap().pending_before.is_some());
     changed.store(1,Ordering::SeqCst);
-    assert_eq!(make().fetch(&r,&mut 0).await.err().unwrap().reason,"provider_response_invalid");
+    let mixed=make().fetch(&r,&mut 0).await.unwrap();
+    assert_eq!(mixed.bars.len(),3);
+    assert_eq!(mixed.bars.values().filter(|c| c.close==100.0).count(),2);
     let fresh=make().fetch(&r,&mut 0).await.unwrap();
     assert!(fresh.bars.values().all(|c| c.close==101.0));
     // Exercise the actual common HTTP decoder and the US-format projection.

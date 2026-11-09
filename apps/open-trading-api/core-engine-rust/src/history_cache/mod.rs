@@ -16,9 +16,10 @@ mod tests;
 
 use crate::candle::Candle;
 use crate::candle_expectations::{
-    Calendar, DateRange, ExpectationEngine, MarketCalendarEntry, PeriodOutcome, PeriodState,
-    SlotOutcome,
+    Calendar, ExpectationEngine, MarketCalendarEntry, PeriodState,
 };
+#[cfg(test)]
+use crate::candle_expectations::{DateRange, PeriodOutcome, SlotOutcome};
 use anyhow::{bail, Context, Result};
 use axum::{
     extract::{Json, State},
@@ -253,13 +254,13 @@ struct Saved {
     #[serde(default)]
     krx_finality_version: u8,
 }
+#[cfg(test)]
 #[derive(Clone, Debug)]
 struct Expected {
     ts: i64,
     settled_at: i64,
     state: PeriodState,
     date: NaiveDate,
-    current_bar: bool,
 }
 pub(crate) struct WtsCalendar(Arc<crate::wts_calendar::LiveSnapshot>);
 impl Calendar for WtsCalendar {
@@ -342,6 +343,7 @@ pub(crate) async fn fetch_for_watch_bot(
     read_for_consumer(&state.data_root, request, &mut provider, true).await
 }
 
+#[cfg(test)]
 fn continuity_start(root: &str, request: &Request) -> Result<NaiveDate> {
     let snapshot = crate::wts_calendar::load(root)?;
     let mut start = if request.key.axis == "UN" {
@@ -361,6 +363,7 @@ fn continuity_start(root: &str, request: &Request) -> Result<NaiveDate> {
     Ok(start)
 }
 
+#[cfg(test)]
 fn expected(root: &str, request: &Request) -> Result<Vec<Expected>> {
     let snapshot = crate::wts_calendar::load(root)?;
     let engine = ExpectationEngine::with_calendar(
@@ -386,7 +389,6 @@ fn expected(root: &str, request: &Request) -> Result<Vec<Expected>> {
                                 ts: s.ts,
                                 settled_at: s.settled_at,
                                 date,
-                                current_bar: s.settled_at > request.as_of.timestamp(),
                                 state: if s.settled_at <= request.as_of.timestamp() {
                                     PeriodState::Closed
                                 } else {
@@ -422,23 +424,12 @@ fn expected(root: &str, request: &Request) -> Result<Vec<Expected>> {
         };
         match outcome {
             PeriodOutcome::Available { periods, .. } => {
-                for mut p in periods {
-                    // Capture the ordinary period clock before KC adds a next-day
-                    // confirmation wait. A past bucket is never today's live bar.
-                    let today = request.as_of.with_timezone(&if request.key.market == "kr" {
-                        chrono_tz::Asia::Seoul
-                    } else { chrono_tz::America::New_York }).date_naive();
-                    let (start, end) = p.timeframe.bounds(p.last_trading_date)?;
-                    let current_bar = p.state == PeriodState::Forming && (start..=end).contains(&today);
-                    if finality::applies(&request.key) {
-                        finality::apply(&engine, &mut p, request.as_of);
-                    }
+                for p in periods {
                     out.push(Expected {
                         ts: p.physical_ts,
                         settled_at: p.settlement_at,
                         state: p.state,
                         date: p.last_trading_date,
-                        current_bar,
                     });
                 }
             }
@@ -458,6 +449,7 @@ fn expected(root: &str, request: &Request) -> Result<Vec<Expected>> {
 // F3: the watch-bot minute window ends at the newest settled calendar slot.
 // Count slots, not supplied bars: missing data must never extend the window.
 // Transport still queries whole dates; continuity below uses the exact slots.
+#[cfg(test)]
 fn watch_bot_minute_window(root: &str, request: &mut Request) -> Result<Vec<Expected>> {
     let first_calendar_date = continuity_start(root, request)?;
     let mut day = request.clone();
@@ -703,6 +695,12 @@ async fn read_owned<P: provider::Provider>(
             None
         }
     };
+    if request.key.index() {
+        response.display_bars = saved.as_ref().into_iter().flat_map(|s| &s.bars)
+            .filter(|c| provider::bar_date(&request.key, c.ts).is_ok_and(|d|
+                (request.from..=request.to).contains(&d)))
+            .map(|c| observed_bar(request, *c)).collect::<Result<_>>()?;
+    }
     let anchors = saved
         .as_ref()
         .map(|s| s.bars.iter().rev()

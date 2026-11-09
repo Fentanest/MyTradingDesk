@@ -88,3 +88,20 @@ fn degate_month_end_visibility_keeps_the_provider_label() {
     assert!(!failed.verified);
     assert_eq!(failed.reason.as_deref(), Some("provider_query_failed"));
 }
+
+#[test]
+fn degate_us_periods_use_period_end_daily_clock() {
+    for (tf, end) in [("W", "2026-09-06T20:00:00Z"),
+        ("M", "2026-09-30T20:00:00Z"), ("Y", "2026-12-31T21:00:00Z")] {
+        let mut r=request(tf); r.key.market="us".into();
+        r.key.axis="NAS".into(); r.key.symbol="AAPL".into(); r.key.session="regular".into();
+        let c=candle("2026-09-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp(), 100.0);
+        let end=end.parse::<DateTime<Utc>>().unwrap();
+        r.as_of=end-chrono::Duration::seconds(1);
+        assert_eq!(observed_bar(&r,c).unwrap().state, PeriodState::Forming);
+        r.as_of=end; let closed=observed_bar(&r,c).unwrap();
+        assert_eq!(closed.state, PeriodState::Closed);
+        assert_eq!(closed.settlement_at,end.timestamp());
+        assert_eq!(closed.candle,c);
+    }
+}

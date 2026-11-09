@@ -892,102 +892,29 @@ impl BrokerProvider {
     }
 }
 
-// Reuse the official-period label/calendar keys rather than trusting the
-// provider's first-day versus last-day convention for W/M/Y.
+// Keep provider labels and aggregate only rows actually received, without
+// requiring calendar slots or dropping zero-volume source rows.
 pub(super) fn normalize(root: &str, r: &Request, batch: &mut Batch) -> Result<()> {
-    let mut bounded = r.clone();
-    if let Some(before) = batch.pending_before {
-        bounded.from = before.succ_opt().context("date overflow")?;
-    }
-    let r = &bounded;
-    batch.minute_display = minute_display::input(root, r, batch).ok().flatten();
-    if !r.key.timeframe.ends_with('m') {
-        // D/W/M/Y labels belong to the supplier, including first-day labels.
-    // UI-059: KIS native 5m index rows already carry their own OHLCV.
-    // Keep their timestamps and validate against the same calendar grid;
-    // aggregating the last 102 source minutes loses the session prefix.
-    } else if r.key.timeframe != "1m"
-        && !(r.key.market == "kr" && r.key.index() && r.key.timeframe == "5m")
-    {
-        let ex = expected(root, r)?;
-        let mut base = r.clone();
-        base.key.timeframe = "1m".into();
-        let interval =
-            crate::candle_time::minute_ncnt(&r.key.timeframe).context("minute interval")?;
-        let first = continuity_start(root, r)?;
-        // P3-b (아): older provider minutes warm up the strategy using the
-        // pre-split epoch buckets; only this prefix is outside continuity.
-        let prefix = batch
-            .bars
-            .values()
-            .copied()
-            .filter(|c| {
-                bar_date(&r.key, c.ts).is_ok_and(|d| d >= r.from && d < first)
-                // LS supplies all sessions. Reuse its existing ET session
-                // classifier; a regular prefix must not include extended hours.
-                && (r.key.market != "us" || crate::us_session::at(c.ts).code == r.key.session)
-            })
-            .collect::<Vec<_>>();
-        let mut bars = crate::candle_time::aggregate_minute_bars(&prefix, interval)
-            .into_iter()
-            .map(|c| (c.ts, c))
-            .collect::<BTreeMap<_, _>>();
-        let mut absences = BTreeMap::new();
-        let step = i64::from(interval) * 60;
-        let mut minutes = Vec::new();
-        let mut minute_date = None;
-        for e in &ex {
-            // Materialize one calendar day at a time: a valid long higher-
-            // minute window can exceed the thin-cache limit in source 1m rows.
-            if minute_date != Some(e.date) {
-                base.from = e.date;
-                base.to = e.date;
-                minutes = expected(root, &base)?;
-                minute_date = Some(e.date);
-            }
-            let required = minutes
-                .iter()
-                .filter(|m| m.ts.div_euclid(step) * step == e.ts)
-                .collect::<Vec<_>>();
-            let rows = required
-                .iter()
-                .filter_map(|m| batch.bars.get(&m.ts))
-                .filter(|c| r.key.index() || c.volume > 0.0)
-                .collect::<Vec<_>>();
-            if required.is_empty()
-                || required.iter().any(|m| {
-                    !batch.bars.contains_key(&m.ts)
-                        && batch.absences.get(&m.ts) != Some(&Health::NoTrade)
-                })
-            {
-                absences.insert(e.ts, Health::Gap);
-                continue;
-            }
-            if rows.is_empty() {
-                absences.insert(e.ts, Health::NoTrade);
-                continue;
-            }
-            let first = rows[0];
-            let last = rows[rows.len() - 1];
-            bars.insert(
-                e.ts,
-                Candle::new(
-                    e.ts,
-                    first.open,
-                    rows.iter()
-                        .map(|c| c.high)
-                        .fold(f64::NEG_INFINITY, f64::max),
-                    rows.iter().map(|c| c.low).fold(f64::INFINITY, f64::min),
-                    last.close,
-                    rows.iter().map(|c| c.volume).sum(),
-                ),
-            );
+    batch.minute_display = match minute_display::input(root, r, batch) {
+        Ok(input) => input,
+        Err(error) => {
+            tracing::warn!(symbol = %r.key.symbol, timeframe = %r.key.timeframe,
+                %error, "minute display unavailable");
+            None
         }
-        batch.bars = bars;
-        batch.absences = absences;
-    } else {
+    };
+    if r.key.timeframe.ends_with('m') {
         batch.bars.retain(|ts, _| bar_date(&r.key, *ts).is_ok_and(|d| (r.from..=r.to).contains(&d))
             && (r.key.market != "us" || crate::us_session::at(*ts).code == r.key.session));
+        if r.key.timeframe != "1m"
+            && !(r.key.market == "kr" && r.key.index() && r.key.timeframe == "5m")
+        {
+            let interval = crate::candle_time::minute_ncnt(&r.key.timeframe).context("minute interval")?;
+            let rows = batch.bars.values().copied().collect::<Vec<_>>();
+            batch.bars = crate::candle_time::aggregate_minute_bars(&rows, interval)
+                .into_iter().map(|c| (c.ts, c)).collect();
+            batch.absences.clear();
+        }
     }
     Ok(())
 }

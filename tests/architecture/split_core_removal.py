@@ -81,3 +81,9 @@ def test_p4b_wts_startup_keeps_state_admission_and_catalog_refresh():
     assert main.index("EngineState::new_with_state_owner()") < main.index("state.watch_bot.bootstrap")
     assert "master::refresh_kis_domestic" in main
     assert "Extension(Arc::new(wts_owner))" in main
+
+
+def test_wts_main_keeps_removed_broker_owner_boundaries():
+    main = (RUST / "main.rs").read_text()
+    assert "mod us_chart_reconcile;" not in main
+    assert "us_ticker_identity::migration" not in main

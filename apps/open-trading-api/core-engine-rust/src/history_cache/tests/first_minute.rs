@@ -84,8 +84,11 @@ async fn first_minute_exact_kis_ls_and_saved_same_execution() {
         let envelope=partial.chart_acquisition.as_ref().unwrap();
         assert_eq!(envelope.state,"partial");assert_eq!(envelope.revision,1);
         assert!(!envelope.complete && !envelope.pagination_complete);
-        assert!(!envelope.display_rows.is_empty());assert!(!partial.verified && partial.bars.is_empty() && partial.minute_display.is_none());
-        assert!(!root.path(&r.key).exists(),"first partial saves nothing");
+        assert!(!envelope.display_rows.is_empty());assert!(!partial.verified && partial.minute_display.is_none());
+        if market == "kr" {
+            assert_eq!(partial.bars.len(), 2);
+            assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars.len(), 2);
+        } else { assert!(partial.bars.is_empty()); } // All-session observation is W2.
         continuation(&mut wire,&partial);
         let (a,b)=tokio::join!(call(state.clone(),wire.clone()),call(state.clone(),wire.clone()));
         assert_eq!(a.chart_acquisition.as_ref().unwrap().state,"finished");
@@ -122,7 +125,8 @@ async fn first_minute_exact_kis_ls_and_saved_same_execution() {
     std::fs::write(root.path(&r.key),&saved).unwrap();seen.lock().unwrap().clear();
     let c=control("saved");let mut wire=input(&r,&control("server-saved"),&c);
     let partial=call(state.clone(),wire.clone()).await;
-    assert_eq!(std::fs::read(root.path(&r.key)).unwrap(),saved,"Saved untouched while partial");
+    assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars.len(),
+        serde_json::from_slice::<Saved>(&saved).unwrap().bars.len());
     continuation(&mut wire,&partial);let new=call(state,wire).await;
     rows_equal(&old,&new);assert_eq!(*seen.lock().unwrap(),old_query);
     assert_eq!(old_query.len(),2);assert!(old_query.iter().all(|q|q.0=="20261002"));
@@ -195,4 +199,48 @@ fn first_minute_floor_keeps_real_rows_and_indicator_eligibility() {
     // Official/MA array selection is W3's existing frontend function; core
     // neither nulls these five source rows nor grants UC-5 authority here.
     assert_eq!(fetch.candles.len(),5);
+}
+
+#[tokio::test]
+async fn degate_partial_five_rows_survive_followup_failure() {
+    let root = FixtureRoot::new();
+    let app = Router::new().route("/internal/candle-ingestion/history-cache/:symbol", get(
+        |Query(q): Query<HashMap<String, String>>| async move {
+            if q["time"] != "235959" { return (StatusCode::BAD_GATEWAY, Json(json!({}))); }
+            (StatusCode::OK, Json(json!({"rt_cd":"0", "output2":(0..5).rev().map(|i| {
+                let price = (i+1)*10;
+                json!({"stck_bsop_date":"20261002", "stck_cntg_hour":format!("090{i}00"),
+                    "stck_oprc":price, "stck_hgpr":price, "stck_lwpr":price,
+                    "stck_prpr":price, "cntg_vol":i+1})
+            }).collect::<Vec<_>>()})))
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let state = Arc::new(crate::state::EngineState {data_root:root.root().into(),
+        gateway_internal_url:format!("http://{}",listener.local_addr().unwrap()), ..Default::default()});
+    let server = tokio::spawn(async move {axum::serve(listener, app).await.unwrap()});
+    let mut r = request("1m"); r.from=r.to; r.min_bars=1;
+    r.as_of="2026-10-02T00:05:30Z".parse().unwrap();
+    let c = control("five-rows"); let mut wire=input(&r, &control("five-rows-server"), &c);
+    let partial = call(state.clone(), wire.clone()).await;
+    assert_eq!(partial.chart_acquisition.as_ref().unwrap().state, "partial");
+    let wanted = (0..5).map(|i| Candle::new(1790899200+i*60,
+        ((i+1)*10) as f64, ((i+1)*10) as f64, ((i+1)*10) as f64, ((i+1)*10) as f64, (i+1) as f64)).collect::<Vec<_>>();
+    assert_eq!(partial.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), wanted);
+    assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars, wanted);
+    continuation(&mut wire, &partial);
+    let failed = call(state, wire).await;
+    assert_eq!(failed.chart_acquisition.as_ref().unwrap().state, "failed");
+    assert_eq!(failed.reason.as_deref(), Some("provider_query_failed"));
+    assert!(!failed.verified);
+    assert_eq!(failed.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), wanted);
+    assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars, wanted);
+    let prices = failed.bars.iter().map(|b| b.candle.close).collect::<Vec<_>>();
+    assert_eq!(crate::indicators::sma(&prices, 5)[4], 30.0);
+    let mut batch = Batch {bars:wanted.iter().map(|c| (c.ts,*c)).collect(), ..Default::default()};
+    r.key.timeframe="3m".into(); provider::normalize(root.root(), &r, &mut batch).unwrap();
+    assert_eq!(batch.bars.values().copied().collect::<Vec<_>>(), vec![
+        Candle::new(wanted[0].ts,10.0,30.0,10.0,30.0,6.0),
+        Candle::new(wanted[3].ts,40.0,50.0,40.0,50.0,9.0)]);
+    assert_eq!(observed_bar(&r, batch.bars[&wanted[3].ts]).unwrap().state, PeriodState::Forming);
+    control::cancel(Json(c)).await.unwrap(); server.abort();
 }
