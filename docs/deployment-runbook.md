@@ -379,3 +379,7 @@ inspect/복구·재기동으로 경계를 재확인하기 전 임의로 해제�
 Compose default 네트워크와 bridge `mtd-wts-ls`는 유지한다. table 제거를 이유로 network prune·네트워크 재생성·Docker 재시작을 하지 않는다. 구 버전으로 롤백할 때는 보존한 구 스크립트·unit·정책·refresh를 먼저 복원하고, **현재 컨테이너 identity로 새 검증 상태를 만든 뒤** 구 coordinator를 기동한다. 남은 오래된 상태 파일을 ready 증거로 재사용하지 않는다. 일반 healthy 대기는 배포 스크립트에 계속 남아 있다.
 
 — Codx
+
+## 실전 주문 설정
+
+`WTS_LIVE_ORDERS_ENABLED=false`가 기본입니다. 키를 등록해도 실전 계좌의 신규·예약 주문, 정정·취소와 워치봇 실전 시작은 차단됩니다. 조회·주문 점검·워치봇 모의실행은 사용할 수 있습니다. 실제 계좌로 주문하려면 실행 환경의 `.env`에서 `WTS_LIVE_ORDERS_ENABLED=true`로 명시하고 api-gateway와 core-engine에 같은 값을 전달해 다시 기동하세요. **켜면 실제 주문이 가능합니다.** 주문 패널의 건별 실전 주문 동의도 필요합니다. 끄면 취소도 차단되므로 미체결 주문을 먼저 확인하세요.

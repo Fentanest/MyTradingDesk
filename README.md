@@ -256,3 +256,7 @@ python3 -m venv .venv-toss-web
 mkdir -p .sol-logs/TOSSWEB/tmp
 TMPDIR="$PWD/.sol-logs/TOSSWEB/tmp" python3 -m unittest discover -s tests/toss_web -v
 ```
+
+## 실전 주문 설정
+
+`WTS_LIVE_ORDERS_ENABLED=false`가 기본입니다. 키를 등록해도 실전 계좌의 신규·예약 주문, 정정·취소와 워치봇 실전 시작은 차단됩니다. 조회·주문 점검·워치봇 모의실행은 사용할 수 있습니다. 실제 계좌로 주문하려면 실행 환경의 `.env`에서 `WTS_LIVE_ORDERS_ENABLED=true`로 명시하고 api-gateway와 core-engine에 같은 값을 전달해 다시 기동하세요. **켜면 실제 주문이 가능합니다.** 주문 패널의 건별 실전 주문 동의도 필요합니다. 끄면 취소도 차단되므로 미체결 주문을 먼저 확인하세요.

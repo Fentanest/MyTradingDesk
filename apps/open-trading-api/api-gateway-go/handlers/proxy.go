@@ -115,6 +115,9 @@ func callJSONWithAuthMutate(
 
 func proxyPostTR(d *Deps, apiURL string, trID TRID) fiber.Handler {
 	return func(c *fiber.Ctx) error {
+		if rejectDisabledLiveOrder(c, liveOrderDryRun(c, false)) {
+			return nil
+		}
 		traceID := ensureMutationTraceID(c)
 		preparedPayload, realTRID, paperTRID, err := prepareOrderProxyPayload(c.Body(), apiURL, mode(c), trID)
 		if err != nil {

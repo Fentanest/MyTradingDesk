@@ -84,6 +84,9 @@ pub(crate) async fn order_execute(
     State(state): State<Arc<EngineState>>,
     Json(req): Json<UiOrderRequest>,
 ) -> Json<Value> {
+    if !crate::live_orders::enabled() {
+        return Json(crate::live_orders::error_json());
+    }
     if let Err(e) = n18::check(Operation::New) {
         return Json(n18::error_json(&e));
     }
@@ -226,6 +229,9 @@ pub(crate) async fn order_cancel(
     headers: axum::http::HeaderMap,
     raw: axum::body::Bytes,
 ) -> Json<Value> {
+    if !crate::live_orders::enabled() {
+        return Json(crate::live_orders::error_json());
+    }
     let req: UiCancelRequest = match n18::strict_json(&raw).and_then(|value| {
         let fields = value.as_object().ok_or_else(n18::invalid)?;
         if fields.iter().any(|(key, v)| {
@@ -330,6 +336,9 @@ pub(crate) async fn order_proxy(
     State(state): State<Arc<EngineState>>,
     raw: axum::body::Bytes,
 ) -> Json<Value> {
+    if !crate::live_orders::enabled() {
+        return Json(crate::live_orders::error_json());
+    }
     let req: GenericOrderProxyRequest =
         match n18::strict_json(&raw).and_then(|v| Ok(serde_json::from_value(v)?)) {
             Ok(v) => v,

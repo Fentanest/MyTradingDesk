@@ -1,4 +1,5 @@
 "use client";
+import { useLiveOrders } from "@/hooks/useLiveOrders";
 
 import Link from "next/link";
 import { Dialog } from "./WatchBotDialog";
@@ -204,6 +205,7 @@ export function WatchBotWorkspacePage({
   const [theme, toggleTheme] = useDsTheme();
   const viewportMode = useViewportMode();
   const controller = useWatchBotWorkspaceController(kind);
+  const liveOrders = useLiveOrders();
   const [createOpen, setCreateOpen] = useState(false);
   const [confirmedJobId, setConfirmedJobId] = useState<string | null>(null);
   const [pendingDryAction, setPendingDryAction] = useState<PendingDryAction | null>(null);
@@ -460,6 +462,7 @@ export function WatchBotWorkspacePage({
     action?.();
   };
   const requestJobAction = (jobId: string, action: "start" | "stop" | "run-now") => {
+    if (isLive && action !== "stop" && !liveOrders.enabled) { setActionError(liveOrders.message); return; }
     if (viewportMode === "mobile" && !isLive && (action === "start" || action === "run-now")) {
       setPendingDryAction({
         jobId,
@@ -504,6 +507,7 @@ export function WatchBotWorkspacePage({
         <span className="ds-caption ds-board-status-inline" role="status">{status}</span>
         {!dashboard || actionError ? <button type="button" className="ds-btn ds-btn--sm ds-btn--utility" onClick={() => { setActionError(null); void controller.refresh(false); }}>재조회</button> : null}
       </div>
+      {isLive && liveOrders.message ? <p className="ds-hint" role="status">{liveOrders.message}</p> : null}
       {actionError ? <div className="ds-card" role="alert" style={{ overflowWrap: "anywhere" }}>{actionError}</div> : null}
       {controller.state.error ? (
         <div
@@ -939,6 +943,7 @@ export function WatchBotWorkspacePage({
                                 disabled={
                                   busy ||
                                   Boolean(sessionBlockReason) ||
+                                  (isLive && !liveOrders.enabled) ||
                                   (requireConfirm && !rowConfirmed)
                                 }
                                 onClick={() => requestJobAction(job.id, "start")}
@@ -966,6 +971,7 @@ export function WatchBotWorkspacePage({
                               disabled={
                                 busy ||
                                 Boolean(sessionBlockReason) ||
+                                  (isLive && !liveOrders.enabled) ||
                                 (isLive && !rowConfirmed)
                               }
                               onClick={() => requestJobAction(job.id, "run-now")}

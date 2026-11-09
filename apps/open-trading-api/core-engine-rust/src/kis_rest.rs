@@ -429,6 +429,7 @@ pub async fn submit_raw_post(
     tr_id: &str,
     body: &serde_json::Value,
 ) -> Result<serde_json::Value> {
+    crate::live_orders::require().map_err(anyhow::Error::msg)?;
     OrderTransport::production()
         .submit(client, creds, api_url, tr_id, body, 3)
         .await
@@ -482,6 +483,7 @@ pub async fn submit_order(
     creds: &Credentials,
     req: &OrderRequest,
 ) -> Result<serde_json::Value> {
+    crate::live_orders::require().map_err(anyhow::Error::msg)?;
     OrderTransport::production()
         .submit(
             client,
@@ -502,6 +504,7 @@ pub async fn submit_cancel(
     creds: &Credentials,
     req: &CancelRequest,
 ) -> Result<serde_json::Value> {
+    crate::live_orders::require().map_err(anyhow::Error::msg)?;
     OrderTransport::production()
         .submit(
             client,

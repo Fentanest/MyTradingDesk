@@ -1,4 +1,5 @@
 "use client";
+import { useLiveOrders } from "@/hooks/useLiveOrders";
 
 import { watchBotAccountMoney, formatWatchBotTime as formatDateTime, watchBotSyncLabel, watchBotErrorMessage, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
 
@@ -550,6 +551,7 @@ export function WatchBotJobPage({ jobId }: { jobId: string }) {
 }
 
 function JobDetail({ jobId }: { jobId: string }) {
+  const liveOrders = useLiveOrders();
   const [theme, toggleTheme] = useDsTheme();
   const viewportMode = useViewportMode();
   const router = useRouter();
@@ -621,6 +623,7 @@ function JobDetail({ jobId }: { jobId: string }) {
       }
     >
       <p className="ds-caption ds-board-status-inline" role="status">{status}</p>
+      {isLive && liveOrders.message ? <p className="ds-hint" role="status">{liveOrders.message}</p> : null}
       <div className="ds-card">
         <div className="ds-card-head ds-watchbot-job-head">
           <div>
@@ -678,6 +681,7 @@ function JobDetail({ jobId }: { jobId: string }) {
                     className="ds-btn ds-btn--sm ds-btn--primary"
                     disabled={
                       Boolean(sessionBlockReason) ||
+                      (isLive && !liveOrders.enabled) ||
                       (isLive && !controller.liveConfirmed)
                     }
                     onClick={() => requestJobAction("start")}
@@ -690,6 +694,7 @@ function JobDetail({ jobId }: { jobId: string }) {
                   className="ds-btn ds-btn--sm ds-btn--utility"
                   disabled={
                     Boolean(sessionBlockReason) ||
+                      (isLive && !liveOrders.enabled) ||
                     (isLive && !controller.liveConfirmed)
                   }
                   onClick={() => requestJobAction("run-now")}

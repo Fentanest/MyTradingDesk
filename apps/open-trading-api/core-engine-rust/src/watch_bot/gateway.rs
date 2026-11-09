@@ -794,6 +794,7 @@ pub(super) async fn submit_gateway_overseas_order(
     quantity: u64,
     submission: super::execution_policy::OrderSubmission,
 ) -> Result<Value, String> {
+    crate::live_orders::require()?;
     let _metrics_stage = super::cycle_metrics::enter(super::cycle_metrics::Stage::OrderTransport);
     let session = overseas_session_now(true)?;
     let exchange = overseas_order_exchange(stock)?;
@@ -1081,6 +1082,7 @@ pub(super) async fn submit_gateway_live_order(
     ls_config: Option<&WatchBotJobConfig>,
     ls_fee_bps: Option<(f64, f64)>,
 ) -> Result<Value, String> {
+    crate::live_orders::require()?;
     let _metrics_stage = super::cycle_metrics::enter(super::cycle_metrics::Stage::OrderTransport);
     let url = format!(
         "{}/api/domestic-stock/order/execute-prepared?execution_provider={}&execution_profile={}",
@@ -1171,6 +1173,7 @@ pub(super) async fn cancel_gateway_broker_stop(
     quantity: u64,
     broker_org_no: &str,
 ) -> Result<(), String> {
+    crate::live_orders::require()?;
     let _metrics_stage = super::cycle_metrics::enter(super::cycle_metrics::Stage::OrderTransport);
     let url = format!(
         "{}/api/domestic-stock/order/cancel?execution_provider={}&execution_profile={}",

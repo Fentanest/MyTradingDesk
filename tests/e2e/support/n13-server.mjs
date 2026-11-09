@@ -24,7 +24,10 @@ import {
   verifyRuntimeSources,
 } from "./n13-source-proof.mjs";
 
-const PORTS = { gateway: 18080, workspace: 13000, watchLive: 13002 };
+// Concurrent candidates must not reuse another job's local servers.
+const portOffset = Number(process.env.N13_PORT_OFFSET ?? "0");
+if (!Number.isInteger(portOffset) || portOffset < 0 || portOffset > 47000) throw new Error("invalid N13_PORT_OFFSET");
+const PORTS = { gateway: 18080 + portOffset, workspace: 13000 + portOffset, watchLive: 13002 + portOffset };
 const args = process.argv.slice(2);
 const valueAfter = (flag) => {
   const index = args.indexOf(flag);

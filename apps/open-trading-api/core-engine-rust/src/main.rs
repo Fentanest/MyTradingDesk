@@ -79,6 +79,7 @@ mod n18_order_guard;
 mod n18_supervised;
 mod observability;
 mod order_api;
+mod live_orders;
 mod parser;
 mod param_resolution;
 mod persistence_coverage;

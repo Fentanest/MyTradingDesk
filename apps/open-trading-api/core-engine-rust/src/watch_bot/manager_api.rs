@@ -908,6 +908,9 @@ impl WatchBotManager {
             return Err("사용자 식별자가 필요합니다".to_string());
         }
         normalize_upsert_request(&mut request, &mode, &workspace_kind)?;
+        if request.enabled {
+            crate::live_orders::require_workspace(&workspace_kind)?;
+        }
 
         let now = now_rfc3339();
         let key = workspace_key(&user_id, &mode, &workspace_kind);
@@ -947,6 +950,7 @@ impl WatchBotManager {
             existing.runtime.max_daily_buys_per_symbol = super::protect_ledger::settings(&resolve_job_runtime(&state, &existing.config)?).1;
             super::fingerprint::validate_duplicate(&state, &existing, &peers)?;
             if existing.config.enabled {
+                crate::live_orders::require_workspace(&workspace_kind)?;
                 super::fingerprint::validate_combination(&state, &existing.config)?;
                 super::decision::validate_session_activation(&state, &existing.config)?;
                 super::decision::validate_dry_run_live_only_activation(&state, &existing.config)?;
@@ -1082,6 +1086,7 @@ impl WatchBotManager {
         execution_provider: &str,
         execution_profile: &str,
     ) -> Result<WatchBotPersistedJob, String> {
+        crate::live_orders::require_workspace(workspace_kind)?;
         if normalize_execution_provider(execution_provider).is_empty() {
             return Err(
                 "주문 증권사를 선택해야 합니다".to_string(),
@@ -1285,6 +1290,7 @@ impl WatchBotManager {
         execution_provider: &str,
         execution_profile: &str,
     ) -> Result<WatchBotPersistedJob, String> {
+        crate::live_orders::require_workspace(workspace_kind)?;
         if normalize_execution_provider(execution_provider).is_empty() {
             return Err(
                 "주문 증권사를 선택해야 합니다".to_string(),
@@ -1422,6 +1428,7 @@ impl WatchBotManager {
         workspace_kind: &str,
         job_id: &str,
     ) -> Result<(), String> {
+        crate::live_orders::require_workspace(workspace_kind)?;
         let key = runtime_key(user_id, mode, workspace_kind, job_id);
         let mut tasks = self.tasks.lock().await;
         if tasks.contains_key(&key) {

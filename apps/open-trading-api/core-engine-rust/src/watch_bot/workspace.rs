@@ -520,7 +520,7 @@ pub(super) fn normalize_mode_str(value: &str) -> String {
     }
 }
 
-pub(super) fn normalize_workspace_kind(value: &str) -> String {
+pub(crate) fn normalize_workspace_kind(value: &str) -> String {
     if value.eq_ignore_ascii_case("live-order") || value.eq_ignore_ascii_case("live") {
         WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER.to_string()
     } else {

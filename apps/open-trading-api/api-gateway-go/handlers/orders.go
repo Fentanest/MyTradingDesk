@@ -26,6 +26,9 @@ func RegisterOrders(g fiber.Router, d *Deps) {
 	g.Use("/order-resv", domesticReservationGuard(d))
 	g.Use("/order-resv-rvsecncl", domesticReservationGuard(d))
 	execute := func(c *fiber.Ctx) error {
+		if rejectDisabledLiveOrder(c, liveOrderDryRun(c, false)) {
+			return nil
+		}
 		if err := orderguard.StrictJSON(c.Body()); err != nil {
 			return n18Error(c, err)
 		}
@@ -155,6 +158,9 @@ func RegisterOrders(g fiber.Router, d *Deps) {
 	})
 
 	g.Post("/cancel", func(c *fiber.Ctx) error {
+		if rejectDisabledLiveOrder(c, liveOrderDryRun(c, false)) {
+			return nil
+		}
 		if err := orderguard.StrictJSON(c.Body()); err != nil {
 			return n18Error(c, err)
 		}

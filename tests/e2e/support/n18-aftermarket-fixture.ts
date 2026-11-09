@@ -247,6 +247,7 @@ async function fulfillOwnedRoute(route: Route, fixture: N18AftermarketFixture) {
   if (pathname === "/api/auth/status" && method === "GET") {
     return route.fulfill(json({ authenticated: true, mode: "prod", mode_display: "실전투자", hts_id: "n18-offline", can_switch_mode: false, cooldown_remaining: 0 }));
   }
+  if (pathname === "/api/execution/live-orders" && method === "GET") return route.fulfill(json({ enabled: true }));
   if (pathname === "/api/execution/providers" && method === "GET") {
     return route.fulfill(json({ providers: ["kis", "kiwoom", "ls", "toss"].map((provider) => ({ provider, label: provider.toUpperCase(), profiles: ["prod"], fill_kind: "native" })), default_provider: "kis", default_profile: "prod" }));
   }
