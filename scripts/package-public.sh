@@ -37,7 +37,7 @@ fi
 
 git -C "${SOURCE_ROOT}" archive --format=tar HEAD | tar -x -C "${OUT}"
 
-git -C "${OUT}" add -A
+git -C "${OUT}" add -A -f   # 미러 쪽 .gitignore 에 걸리는 파일도 archive 내용 그대로 포함
 if git -C "${OUT}" diff --cached --quiet; then
   echo "변경 없음: 기존 미러와 같은 내용입니다."
 else
