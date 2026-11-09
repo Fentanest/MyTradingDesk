@@ -682,12 +682,6 @@ impl BrokerProvider {
                 r.key.file_id().map_err(|_| Failure::invalid())?
             );
             let send = async {
-                crate::us_chart_lane::physical_attempt(tr).await.map_err(|e| Failure {
-                    health: Health::QueryFailed,
-                    reason: if e.to_string().contains("chart_validation_budget_exhausted") {
-                        "chart_validation_budget_exhausted"
-                    } else { "provider_query_failed" },
-                })?;
                 coordinator.execute(ExecuteInput {
                 tr,
                 lane: LS_LANE,

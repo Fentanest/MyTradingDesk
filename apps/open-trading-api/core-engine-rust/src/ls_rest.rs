@@ -867,8 +867,8 @@ impl LsAuth {
             execution_window,
             max_physical_attempts,
         } = request;
-        // UC-2: admission precedes EVERY send, including same-cursor retries.
-        let validation_cap = crate::us_chart_lane::physical_attempt(tr_cd).await?;
+        // Keep retry ownership explicit; pacing belongs to the shared coordinator.
+        let validation_cap = crate::us_chart_lane::validation().then_some(1);
         let max_physical_attempts = validation_cap.or(max_physical_attempts);
         let cursor = request_cursor(body);
         let response = self
@@ -1923,46 +1923,6 @@ pub fn parse_g3204_candles(payload: &Value) -> Vec<OverseasCandle> {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn uc2_retry_reenters_physical_budget_and_forwards_one_attempt() {
-        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let captured = seen.clone();
-        let app = axum::Router::new().route("/v2/execute", axum::routing::post(move |axum::Json(v): axum::Json<Value>| {
-            captured.lock().unwrap().push(v.clone());
-            async move { axum::Json(json!({"status":503,"headers":{},"payload":{"rsp_cd":"IGW00201"},"attempts":1,"result":"throttle","outcome_unknown":false})) }
-        }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let client = LsAuth::test_fixture_at(&format!("http://{address}"));
-        // UC-4: task-scoped burst-2 lane keeps this retry arithmetic independent
-        // of the production default (burst 4) and of other tests' consumption.
-        let lane = crate::us_chart_lane::test_lane(0.2, 2, std::time::Duration::from_millis(15));
-        let result = crate::us_chart_lane::TEST_LANE
-            .scope(
-                lane,
-                crate::us_chart_lane::VALIDATION.scope(
-                    true,
-                    client.fetch_overseas_minute_chart(
-                        "82", "UC2", 1, "20260909", "20260909", 4, None, None,
-                    ),
-                ),
-            )
-            .await;
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("chart_validation_budget_exhausted"));
-        let calls = seen.lock().unwrap();
-        assert_eq!(
-            calls.len(),
-            2,
-            "initial + retry consume burst; the third physical send is refused"
-        );
-        assert!(calls.iter().all(|v| v["max_physical_attempts"] == 1));
-        drop(calls);
-        server.abort();
-    }
     /// UC-4 모의 coordinator: 페이지 `i`(0부터)는 `pages[i]` 의 (ET 날짜, 끝 라벨 HHMMSS)
     /// 행을 싣고, 마지막 페이지만 `tr_cont=N`. 커서는 페이지 번호를 적는다.
     async fn uc4_paged_mock(
@@ -2007,60 +1967,24 @@ mod tests {
         (format!("http://{address}"), seen, server)
     }
 
-    /// N-1: a 4-page daytime D re-completion (the `us_forming_response` page cap)
-    /// finishes inside the production default budget (burst 4); the old burst
-    /// 2 refuses the third page.
     #[tokio::test]
-    async fn uc4_four_page_daytime_d_recompletion_fits_default_budget() {
+    async fn chart_refresh_follows_six_pages_without_private_rate_bucket() {
         let pages = vec![
-            vec![("20260909", "000300"), ("20260909", "000400")],
-            vec![("20260908", "230100"), ("20260908", "230200")],
-            vec![("20260908", "220100"), ("20260908", "220200")],
-            vec![("20260908", "200100"), ("20260908", "200200")],
+            vec![("20260909", "000300")], vec![("20260909", "000200")],
+            vec![("20260908", "230100")], vec![("20260908", "220100")],
+            vec![("20260908", "210100")], vec![("20260908", "200100")],
         ];
-        let (base, seen, server) = uc4_paged_mock(pages.clone()).await;
-        let client = LsAuth::test_fixture_at(&base);
-        let fetch = crate::us_chart_lane::TEST_LANE
-            .scope(
-                crate::us_chart_lane::default_test_lane(),
-                crate::us_chart_lane::VALIDATION.scope(
-                    true,
-                    client.fetch_overseas_minute_chart(
-                        "82", "UC4", 1, "20260908", "20260909", 4, None, None,
-                    ),
-                ),
-            )
-            .await
-            .expect("4 pages inside burst 4");
-        assert_eq!(fetch.pages, 4);
-        assert_eq!(fetch.end_signal, Some(EndSignal::TrContN));
-        assert!(!fetch.truncated);
-        assert_eq!(fetch.candles.len(), 8);
-        {
-            let calls = seen.lock().unwrap();
-            assert_eq!(calls.len(), 4);
-            assert!(calls.iter().all(|v| v["max_physical_attempts"] == 1));
-        }
-        server.abort();
-
         let (base, seen, server) = uc4_paged_mock(pages).await;
         let client = LsAuth::test_fixture_at(&base);
-        let refused = crate::us_chart_lane::TEST_LANE
-            .scope(
-                crate::us_chart_lane::test_lane(0.2, 2, std::time::Duration::from_millis(15)),
-                crate::us_chart_lane::VALIDATION.scope(
-                    true,
-                    client.fetch_overseas_minute_chart(
-                        "82", "UC4", 1, "20260908", "20260909", 4, None, None,
-                    ),
-                ),
-            )
-            .await;
-        assert!(refused
-            .unwrap_err()
-            .to_string()
-            .contains("chart_validation_budget_exhausted"));
-        assert_eq!(seen.lock().unwrap().len(), 2);
+        let fetch = crate::us_chart_lane::VALIDATION.scope(true,
+            client.fetch_overseas_minute_chart("82", "UC4", 1, "20260908", "20260909", 6, None, None)
+        ).await.unwrap();
+        assert_eq!(fetch.end_signal, Some(EndSignal::TrContN));
+        assert!(!fetch.truncated);
+        assert_eq!(fetch.candles.iter().map(|r| r.close).collect::<Vec<_>>(), vec![10.5; 6]);
+        let calls = seen.lock().unwrap();
+        assert_eq!(calls.len(), 6);
+        assert!(calls.iter().all(|v| v["max_physical_attempts"] == 1));
         server.abort();
     }
 

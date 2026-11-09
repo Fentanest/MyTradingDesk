@@ -763,7 +763,7 @@ mod tests {
         r.listing_exchange = Some("NYS".into());
         let c = context(start, before, "daytime");
         let slots = tokio::sync::Semaphore::new(2);
-        for (round, failure) in ["api_error", "budget", "incomplete"].into_iter().enumerate() {
+        for (round, failure) in ["api_error", "incomplete"].into_iter().enumerate() {
             let generation = 300 + round as u64 * 10;
             cache(&r, &c, 0);
             let first = attach_context(&json!({}), Ok(c.clone()), None, &slots, &r, false, before, generation).await;
@@ -775,22 +775,12 @@ mod tests {
                         .scope(true, attach_context(&json!({}), Ok(c.clone()), None, &slots, &r, false, before, generation + 1))
                         .await
                 }
-                "budget" => {
-                    let lane = crate::us_chart_lane::test_lane(0.2, 0, std::time::Duration::ZERO);
-                    let client = crate::ls_rest::LsAuth::test_fixture_at("http://127.0.0.1:1");
-                    crate::us_chart_lane::TEST_LANE
-                        .scope(lane, crate::us_chart_lane::VALIDATION.scope(true, attach_context(&json!({}), Ok(c.clone()), Some(&client), &slots, &r, false, before, generation + 1)))
-                        .await
-                }
                 _ => {
                     cache(&r, &c, 1); // parsing error → incomplete
                     attach_context(&json!({}), Ok(c.clone()), None, &slots, &r, false, before, generation + 1).await
                 }
             };
             assert!(failed["forming_bar"].is_null(), "{failure}: {failed:#}");
-            if failure == "budget" {
-                assert_eq!(failed["reason"], "chart_validation_budget_exhausted");
-            }
             let paused = attach_context(
                 &json!({}),
                 Ok(context(start, after, "daytime")),
