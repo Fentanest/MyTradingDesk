@@ -183,14 +183,18 @@ async fn degate_normal_second_page_failure_keeps_first_page_in_response_and_disk
     let path = root.path(&r.key);
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
+    let checkpoint_seen = Arc::new(AtomicUsize::new(0));
+    let checked = checkpoint_seen.clone();
     let app = Router::new().route("/internal/candle-ingestion/history-cache/:symbol", get(move || {
         let n = seen.fetch_add(1, Ordering::SeqCst);
         let path = path.clone();
+        let checked = checked.clone();
         async move {
             if n > 0 {
                 let saved: Saved = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
                 assert_eq!(saved.bars.len(), 1);
                 assert_eq!((saved.bars[0].close, saved.bars[0].volume), (11.0, 3.0));
+                checked.store(1, Ordering::SeqCst);
                 return (axum::http::StatusCode::BAD_GATEWAY, Json(json!({"error":"down"}))); }
             (axum::http::StatusCode::OK, Json(json!({"rt_cd":"0","output2":[
                 {"stck_bsop_date":"20261002","stck_cntg_hour":"090000",
@@ -207,6 +211,7 @@ async fn degate_normal_second_page_failure_keeps_first_page_in_response_and_disk
     let wanted = vec![Candle::new("2026-10-02T00:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp(),10.0,12.0,9.0,11.0,3.0)];
     assert_eq!(response.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), wanted);
     assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars, wanted);
+    assert_eq!(checkpoint_seen.load(Ordering::SeqCst), 1, "second handler verified the prior checkpoint");
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert_eq!(response.provider_calls, 2);
     assert!(!response.verified);
