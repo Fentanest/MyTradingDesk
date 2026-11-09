@@ -69,7 +69,7 @@ chmod 600 .env
 
 | 입력 | 사용하는 기능 |
 | --- | --- |
-| `OPENAI_API_KEY` | 복사된 `.env`의 OpenAI 분석용. 공급자 `openai`, quick 모델 `gpt-5.4-mini`, deep 모델 `gpt-5.4`. 아래 backend URL 보정도 필요 |
+| `OPENAI_API_KEY` | 복사된 `.env`의 OpenAI 분석용. 공급자 `openai`, quick 모델 `gpt-5.4-mini`, deep 모델 `gpt-5.4`, backend URL 기본값 `https://api.openai.com/v1`(별도 설정 불필요) |
 | `DEEPSEEK_API_KEY` | DeepSeek을 선택했을 때 사용. 공급자 `deepseek`, quick 모델 `deepseek-chat`, deep 모델 `deepseek-reasoner`, backend URL `https://api.deepseek.com`을 함께 설정 |
 | `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY` 등 | 선택한 다른 LLM 공급자 분석. `.env`의 `TRADINGAGENTS_LLM_PROVIDER`·두 모델·`TRADINGAGENTS_LLM_BACKEND_URL`을 공급자에 맞춤 |
 | `OPENDART_API_KEY`, `KRX_OPENAPI_KEY`, `BOK_ECOS_API_KEY` | 각각 국내 공시·KRX 데이터·한국은행 통계 |
@@ -79,7 +79,7 @@ chmod 600 .env
 | `KIWOOM_PROD_APP_KEY`, `KIWOOM_PROD_SECRET_KEY`, `KIWOOM_PROD_ACCOUNT` | 키움 브로커 기능 |
 | `TOSSINVEST_PROD_APP_KEY`, `TOSSINVEST_PROD_SECRET_KEY` | 토스증권 브로커 기능 |
 
-**현재 LLM 설정 불일치**: `.env.example`를 그대로 복사하면 공급자·모델은 OpenAI인데, 비어 있는 `TRADINGAGENTS_LLM_BACKEND_URL`은 Compose의 `:-` 보간으로 `https://api.deepseek.com`이 됩니다. OpenAI로 분석하려면 `.env`에 `TRADINGAGENTS_LLM_BACKEND_URL=https://api.openai.com/v1`을 명시하고 `OPENAI_API_KEY`를 채우세요. DeepSeek을 쓰려면 위 표의 공급자·두 모델·URL과 `DEEPSEEK_API_KEY`를 함께 맞추세요. LLM 키는 웹 런타임 ready의 필수 조건은 아니지만 분석 실행에는 필요합니다.
+**LLM 기본값**: `.env.example`의 공급자·모델과 Compose의 backend URL 기본값(`https://api.openai.com/v1`)은 모두 OpenAI이므로 `OPENAI_API_KEY`만 채우면 됩니다. DeepSeek 등 다른 공급자를 쓰려면 위 표의 공급자·두 모델·`TRADINGAGENTS_LLM_BACKEND_URL`과 해당 키를 함께 `.env`에 맞추세요. LLM 키는 웹 런타임 ready의 필수 조건은 아니지만 분석 실행에는 필요합니다.
 
 전체 입력 이름과 기본값은 [.env.example](.env.example)을 참고하세요. 내부 서비스 인증용 파일은 다음 초기화 단계의 [scripts/provision-runtime-secrets.sh](scripts/provision-runtime-secrets.sh)가 생성하므로 직접 값을 만들 필요가 없습니다.
 

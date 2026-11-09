@@ -67,6 +67,19 @@ export type GlobalNavigationIcon =
   | "radar"
   | "shield";
 
+/**
+ * 백테스트는 별도 프로젝트라 게이트웨이 밖 주소다. `NEXT_PUBLIC_BACKTEST_URL` 이
+ * 있으면 그 값, 없으면 지금 접속한 호스트명 + 8081 + `/backtest/` 로 유도한다.
+ * 서버 렌더·hydration 첫 렌더는 `derive=false` 로 호출해 `/backtest/` 상대 경로를 쓰고,
+ * 마운트 뒤 `derive=true`(기본: 브라우저면 true)로 호스트 유도 주소를 반영한다.
+ */
+export function backtestUrl(derive: boolean = typeof window !== "undefined"): string {
+  const configured = process.env.NEXT_PUBLIC_BACKTEST_URL;
+  if (configured) return configured;
+  if (!derive || typeof window === "undefined") return "/backtest/";
+  return `${window.location.protocol}//${window.location.hostname}:8081/backtest/`;
+}
+
 export type GlobalNavigationEntry = {
   id: GlobalNavigationId;
   /** web-gateway 기준 공개 경로. 레일은 basePath 경계를 넘어가므로 이 값을 쓴다. */
@@ -218,7 +231,9 @@ export const GLOBAL_NAVIGATION: GlobalNavigationEntry[] = [
   },
   {
     id: "backtest",
-    path: "http://10.20.10.229:8081/backtest/",
+    get path() {
+      return backtestUrl();
+    },
     appPath: "/backtest",
     service: "trading",
     label: "백테스트",

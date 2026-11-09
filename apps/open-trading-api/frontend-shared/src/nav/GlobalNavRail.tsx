@@ -16,7 +16,7 @@
  * 모듈 상수로 넘기는 고정 요소(로그아웃 메뉴)라 memo 경계를 깨지 않는다.
  */
 
-import { memo, type MouseEvent, type ReactNode } from "react";
+import { memo, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
 import {
   Activity,
   BarChart3,
@@ -36,6 +36,7 @@ import {
 import type { MarketId, ThemeName } from "../design/tokens";
 import {
   GLOBAL_NAVIGATION,
+  backtestUrl,
   type GlobalNavigationIcon,
   type GlobalNavigationId,
 } from "./services";
@@ -57,6 +58,8 @@ const ICONS = {
   shield: ShieldAlert,
 } satisfies Record<GlobalNavigationIcon, typeof BarChart3>;
 
+const subscribeNone = () => () => {};
+
 export const GlobalNavRail = memo(function GlobalNavRail({
   current,
   onNavigate,
@@ -68,6 +71,7 @@ export const GlobalNavRail = memo(function GlobalNavRail({
   /** 레일 끝 고정 영역. 셸이 모듈 상수로 넘긴다. */
   footer?: ReactNode;
 }) {
+  const mounted = useSyncExternalStore(subscribeNone, () => true, () => false);
   const observeOverflow = (items: HTMLDivElement | null) => {
     if (!items) return;
     const rail = items.parentElement;
@@ -131,12 +135,14 @@ export const GlobalNavRail = memo(function GlobalNavRail({
         {GLOBAL_NAVIGATION.map((item) => {
           const Icon = ICONS[item.icon];
           const active = item.id === current;
+          // 백테스트 주소는 브라우저 호스트에서 유도하므로 hydration 전엔 서버와 같은 값을 쓴다.
+          const href = item.id === "backtest" ? backtestUrl(mounted) : item.path;
           return (
             <a
               key={item.id}
-              href={item.path}
+              href={href}
               ref={active ? revealActiveOnMobile : undefined}
-              onClick={(event) => handleNavigation(event, item.path)}
+              onClick={(event) => handleNavigation(event, href)}
               className={`ds-global-rail-link${active ? " is-active" : ""}${item.danger ? " is-danger" : ""}`}
               aria-label={item.label}
               aria-current={active ? "page" : undefined}
