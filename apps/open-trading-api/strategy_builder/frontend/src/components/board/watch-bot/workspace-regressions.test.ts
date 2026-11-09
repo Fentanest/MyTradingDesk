@@ -6,6 +6,7 @@ import test from "node:test";
 import ts from "typescript";
 import { watchBotDailyBarContext } from "./daily-bar-context";
 import { watchBotErrorMessage } from "./workspace-display";
+import { US_CHART_HTTP_TIMEOUT_MS, withDeskRequestTimeout } from "@/components/markets/shared/desk/live/request-timeout";
 
 // Execute real request closures with deferred reads; no DOM, network or order calls.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -34,6 +35,42 @@ function deferred() {
   return { promise, resolve };
 }
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
+test("종목 차트의 끝나지 않는 요청은 실패 표시로 끝나고 화면 이탈 시 취소된다", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const tree = source("WatchBotStockChart.tsx");
+  let effect = "";
+  function visit(node: ts.Node) {
+    if (ts.isCallExpression(node) && node.expression.getText(tree) === "useEffect"
+      && node.arguments[0]?.getText(tree).includes("setLoading(true)")) effect = node.arguments[0].getText(tree);
+    ts.forEachChild(node, visit);
+  }
+  visit(tree);
+  assert.ok(effect);
+  let loading = false, error: string | null = null, signal: AbortSignal | undefined;
+  const pending = deferred();
+  const run = compile(`return ${effect};`, {
+    AbortController, withDeskRequestTimeout, US_CHART_HTTP_TIMEOUT_MS,
+    code: "005930", market: "kr", exchange: undefined, venue: "J", period: "D", theme: "light",
+    setLoading: (value: boolean) => { loading = value; }, setError: (value: string | null) => { error = value; },
+    getDeskHistorySeries: (_args: Value, options: { signal: AbortSignal }) => { signal = options.signal; return pending.promise; },
+    candlesRef: { current: [] }, candleRef: { current: null }, volumeRef: { current: null }, chartRef: { current: null },
+    directionColors: () => ({}), applyMarkers() {},
+  });
+  const cleanup = run();
+  assert.equal(loading, true);
+  t.mock.timers.tick(US_CHART_HTTP_TIMEOUT_MS);
+  await flush();
+  assert.equal(signal?.aborted, true);
+  assert.equal(loading, false);
+  assert.equal(error, "차트를 불러오지 못했습니다.");
+  cleanup();
+  const leave = run();
+  leave();
+  assert.equal(signal?.aborted, true);
+  pending.resolve({ candles: [] });
+  await flush();
+  assert.equal(error, null, "이전 요청과 화면 이탈 뒤 응답은 상태를 바꾸지 않는다");
+});
 function controller(initialJobId: string, read: () => Promise<Value>) {
   const tree = source("useWatchBotWorkspaceController.ts");
   const reducer = tree.statements.filter((node) => ts.isFunctionDeclaration(node) && ["reducer", "initialState"].includes(node.name?.text ?? "")).map(node => node.getText(tree)).join("\n");
