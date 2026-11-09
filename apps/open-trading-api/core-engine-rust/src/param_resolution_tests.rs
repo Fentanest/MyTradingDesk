@@ -28,7 +28,7 @@ fn param_nested_state_and_location_contract() {
 #[test]
 fn builder_f9_shared_reference_table() {
     let rows: Vec<Json> = serde_json::from_str(include_str!(
-        "../../strategy_builder/frontend/src/lib/builder/param-ref-cases.json"
+        "../../frontend-shared/src/strategy/param-ref-cases.json"
     )).unwrap();
     for row in rows {
         let id = row["id"].as_str().unwrap();

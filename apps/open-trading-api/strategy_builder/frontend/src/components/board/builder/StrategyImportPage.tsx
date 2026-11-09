@@ -1,0 +1,93 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useState } from "react";
+import { BoardShell } from "@/components/board/BoardShell";
+import { useDsTheme } from "@/components/board/use-ds-theme";
+import { backtestUrl } from "@/generated/frontend-shared/nav/services";
+import { parseYamlToBuilderState, builderYamlErrorText } from "@/lib/builder/yamlImporter";
+import { screenText } from "@/lib/api/client";
+import { loadConfirmedStrategies, saveStrategy } from "@/lib/builder/storage";
+import type { BuilderState, StoredStrategy } from "@/types/builder";
+
+export function StrategyImportPage() {
+  const [theme, toggleTheme] = useDsTheme();
+  const [source, setSource] = useState("");
+  const [checked, setChecked] = useState<{ state: BuilderState; warnings: string[] } | null>(null);
+  const [items, setItems] = useState<StoredStrategy[]>([]);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [replacement, setReplacement] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const editorUrl = process.env.NEXT_PUBLIC_BACKTEST_URL ? backtestUrl(false) : undefined;
+  useEffect(() => {
+    let cancelled = false;
+    loadConfirmedStrategies().then(value => {
+      if (!cancelled) { setItems(value); setConfirmed(true); }
+    }).catch(() => { if (!cancelled) setError("보관된 전략을 확인하지 못했습니다. 새로고침 후 다시 확인해주세요."); });
+    return () => { cancelled = true; };
+  }, []);
+  function changeSource(value: string) {
+    setSource(value); setChecked(null); setError(""); setNotice("");
+  }
+  function check() {
+    setChecked(null); setError(""); setNotice("");
+    try {
+      const result = parseYamlToBuilderState(source);
+      if (result.validationErrors.length) throw new Error(result.validationErrors.join("\n"));
+      setChecked(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "";
+      // Contract errors retain their stable code/path; syntax errors retain line.
+      setError(/^[A-Z][A-Z_]+:/.test(message) ? message : builderYamlErrorText(err, "전략 YAML을 확인해주세요."));
+    }
+  }
+  async function receive() {
+    if (!checked || busy) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await saveStrategy(checked.state, replacement || undefined);
+      // Completion requires a fresh authoritative read, not cache success.
+      const stored = await loadConfirmedStrategies();
+      setItems(stored); setConfirmed(true);
+      setNotice("가져오기 완료 · 보관된 전략을 확인했습니다.");
+      setChecked(null); setReplacement("");
+    } catch (err) {
+      setError(screenText(err instanceof Error ? err.message : "", "전략을 가져오지 못했습니다. 보관 상태를 새로고침 후 확인해주세요."));
+    } finally { setBusy(false); }
+  }
+  return <BoardShell title="전략 가져오기" subtitle="백테스트에서 만든 YAML 가져오기" active="/builder" theme={theme} onToggleTheme={toggleTheme}>
+    <section className="ds-card ds-stack" style={{ padding: 24, gap: 16 }}>
+      <h1 className="ds-prose-h2">전략 가져오기</h1>
+      <p>전략 작성과 수정은 백테스트에서 합니다. 완성한 YAML을 가져온 뒤 워치봇에서 실행값을 설정해주세요.</p>
+      {editorUrl ? <a className="ds-btn ds-btn--secondary" href={editorUrl} target="_blank" rel="noreferrer">백테스트 전략 편집기 열기</a> : <p>백테스트 주소를 설정하면 전략 편집기로 연결할 수 있습니다.</p>}
+      <label className="ds-stack">YAML 파일<input type="file" accept=".yaml,.yml" disabled={busy} onChange={async event => {
+        const file = event.target.files?.[0];
+        if (file) { try { changeSource(await file.text()); } catch { setError("파일을 읽지 못했습니다."); } }
+        event.target.value = "";
+      }} /></label>
+      <label className="ds-stack" style={{ gap: 8 }}>YAML 붙여넣기<textarea className="ds-input" aria-label="YAML 붙여넣기" value={source} disabled={busy} onChange={event => changeSource(event.target.value)} rows={10} spellCheck={false} style={{ width: "100%", minWidth: 0, padding: 12, fontFamily: "monospace", background: "var(--ds-surface)", color: "var(--ds-ink)", border: "1px solid var(--ds-hairline-strong)", borderRadius: 8 }} /></label>
+      <button className="ds-btn ds-btn--primary" disabled={!source.trim() || busy} onClick={check}>YAML 검사</button>
+      {error && <div role="alert" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{error}</div>}
+      {checked && <section aria-label="검사 결과" className="ds-stack" style={{ gap: 12 }}>
+        <h2 className="ds-prose-title">검사 통과 · {checked.state.metadata.name}</h2>
+        <p>지표 {checked.state.indicators.length}개 · {checked.state.signalTimeframe || "1d"}</p>
+        {checked.warnings.map((warning, i) => <p key={i}>{warning}</p>)}
+        <label>보관 방식 <select className="ds-select" aria-label="보관 방식" value={replacement} onChange={e => setReplacement(e.target.value)} disabled={busy}>
+          <option value="">새 전략으로 추가</option>
+          {items.map(item => <option key={item.id} value={item.id}>{item.name} 교체</option>)}
+        </select></label>
+        {replacement && <p>선택한 기존 전략의 정의를 이 YAML로 교체합니다. 기존 워치봇의 저장된 설정은 별도로 유지됩니다.</p>}
+        <button className="ds-btn ds-btn--primary" disabled={busy} onClick={receive}>{busy ? "가져오는 중…" : replacement ? "선택한 전략 교체 확인" : "전략 가져오기"}</button>
+      </section>}
+      {notice && <p role="status">{notice}</p>}
+    </section>
+    <section className="ds-card ds-stack" style={{ padding: 24, gap: 16 }} aria-label="가져온 전략 목록">
+      <h2 className="ds-prose-title">가져온 전략 {confirmed ? `(${items.length})` : "· 보관 상태 미확인"}</h2>
+      {confirmed && items.length === 0 && <p>아직 가져온 전략이 없습니다.</p>}
+      {items.map(item => <div key={item.id} style={{ borderBottom: "1px solid var(--ds-hairline-strong)", paddingBottom: 12 }}><strong>{item.name}</strong><p>{item.state.metadata.description}</p></div>)}
+      <Link className="ds-btn ds-btn--secondary" href="/watch-bot">워치봇에서 실행 설정</Link>
+    </section>
+  </BoardShell>;
+}

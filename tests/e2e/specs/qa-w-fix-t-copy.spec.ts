@@ -2,7 +2,7 @@ import path from "node:path";
 import { mkdirSync } from "node:fs";
 import { expect, test } from "../support/n13-offline";
 const screens = [
-  ["builder", "/trading/builder", "전략 빌더"],
+  ["builder", "/trading/builder", "전략 가져오기"],
   ["kr-desk", "/trading/markets", "국내 주식 데스크"],
   ["us-desk", "/trading/markets/overseas-stock", "미국 주식 데스크"],
   ["portfolio", "/trading/portfolio", "포트폴리오"],
@@ -27,10 +27,14 @@ for (const [name, url, text] of screens) {
     // The mobile rail shows a short label; the full desk name stays the link's accessible name.
     await expect(page.getByText(text, { exact: false }).or(page.getByRole("link", { name: text })).filter({ visible: true }).first()).toBeVisible();
     if (name === "builder") {
-      await expect(page.getByRole("button", { name: "전략 설정 내용 보기" })).toBeVisible();
-      await page.getByRole("tab", { name: /리스크 관리/ }).click();
-      await expect(page.getByText(/끄면 워치봇 실행 수량 설정을 따릅니다/)).toBeVisible();
-      await page.getByText(/끄면 워치봇 실행 수량 설정을 따릅니다/).scrollIntoViewIfNeeded();
+      await expect(page.getByText("전략 작성과 수정은 백테스트에서 합니다.", { exact: false })).toBeVisible();
+      await expect(page.getByLabel("YAML 파일", { exact: true })).toBeVisible();
+      await expect(page.getByLabel("YAML 붙여넣기", { exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "YAML 검사", exact: true })).toBeDisabled();
+      await expect(page.getByRole("region", { name: "가져온 전략 목록" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "전략 설정 내용 보기", exact: true })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "새 전략", exact: true })).toHaveCount(0);
+      await expect(page.getByRole("tab")).toHaveCount(0);
     }
     await page.screenshot({ path: path.join(shots, `${name}.png`), fullPage: true });
   });

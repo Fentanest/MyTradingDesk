@@ -4,7 +4,7 @@ import json
 
 BACKTESTER_ROOT = Path(__file__).resolve().parents[1]
 OPEN_TRADING_API_ROOT = BACKTESTER_ROOT.parent
-FRONTEND_ROOT = OPEN_TRADING_API_ROOT / "strategy_builder" / "frontend" / "src"
+STRATEGY_ROOT = OPEN_TRADING_API_ROOT / "frontend-shared" / "src" / "strategy"
 
 DOC_CORE_PRESET_IDS = {
     "bb_volume_breakout_3m",
@@ -36,7 +36,7 @@ def test_document_core_indicator_ids_exist_across_engine_builder_and_backtester(
     combined = "\n".join(
         [
             _read_text(OPEN_TRADING_API_ROOT / "core-engine-rust" / "src" / "strategy.rs"),
-            _read_text(FRONTEND_ROOT / "lib" / "builder" / "constants.ts"),
+            _read_text(STRATEGY_ROOT / "constants.ts"),
         ]
     )
     missing = sorted(indicator_id for indicator_id in DOC_CORE_INDICATOR_IDS if indicator_id not in combined)
@@ -46,17 +46,10 @@ def test_document_core_indicator_ids_exist_across_engine_builder_and_backtester(
 def test_document_core_risk_fields_exist_in_builder_edit_and_round_trip_paths():
     combined = "\n".join(
         [
-            _read_text(FRONTEND_ROOT / "types" / "builder.ts"),
-            _read_text(
-                FRONTEND_ROOT
-                / "components"
-                / "board"
-                / "builder"
-                / "editors"
-                / "RiskManager.tsx"
-            ),
-            _read_text(FRONTEND_ROOT / "lib" / "builder" / "yamlImporter.ts"),
-            _read_text(FRONTEND_ROOT / "lib" / "builder" / "yamlSerializer.ts"),
+            _read_text(STRATEGY_ROOT / "builder-types.ts"),
+            _read_text(STRATEGY_ROOT / "riskValidation.ts"),
+            _read_text(STRATEGY_ROOT / "yamlImporter.ts"),
+            _read_text(STRATEGY_ROOT / "yamlSerializer.ts"),
         ]
     )
     required_tokens = [

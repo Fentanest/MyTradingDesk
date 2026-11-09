@@ -1,11 +1,13 @@
 package handlers
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -16,6 +18,8 @@ const (
 	workspaceExecuteStocksTRID     = "WORKSPACE-EXECUTE-STOCKS"
 	workspaceCustomStrategiesMax   = 50
 )
+
+var workspaceStrategyMu sync.Mutex
 
 type workspaceStoredStrategy struct {
 	ID        string          `json:"id"`
@@ -60,6 +64,8 @@ func RegisterWorkspaceState(g fiber.Router, d *Deps) {
 	})
 
 	g.Post("/strategy-builder/custom-strategies", func(c *fiber.Ctx) error {
+		workspaceStrategyMu.Lock()
+		defer workspaceStrategyMu.Unlock()
 		var body struct {
 			Strategies []workspaceStoredStrategy `json:"strategies"`
 		}
@@ -69,6 +75,29 @@ func RegisterWorkspaceState(g fiber.Router, d *Deps) {
 				return errJSON(c, fiber.StatusBadRequest, "invalid custom strategies payload")
 			}
 			body.Strategies = strategies
+		}
+
+		// Legacy list writers may only append: partial/fallback lists cannot
+		// remove or replace current records. Explicit changes use /import.
+		current, err := loadWorkspaceStrategyFile(builderCustomStrategiesPath(d, user(c), mode(c)))
+		if err != nil {
+			return errJSON(c, 500, "전략 목록을 확인하지 못했습니다")
+		}
+		incoming := normalizeWorkspaceStrategies(body.Strategies)
+		if len(incoming) > workspaceCustomStrategiesMax {
+			return errJSON(c, 409, "전략은 50개까지 보관할 수 있습니다")
+		}
+		for _, prior := range current.Strategies {
+			found := false
+			for _, next := range incoming {
+				if sameWorkspaceStrategy(prior, next) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return errJSON(c, 409, "현재 전략 목록이 변경되었습니다. 새로고침해주세요")
+			}
 		}
 
 		file := workspaceStrategyFile{
@@ -87,6 +116,62 @@ func RegisterWorkspaceState(g fiber.Router, d *Deps) {
 			"updated_at": file.UpdatedAt,
 			"strategies": file.Strategies,
 		}))
+	})
+
+	g.Post("/strategy-builder/custom-strategies/import", func(c *fiber.Ctx) error {
+		workspaceStrategyMu.Lock()
+		defer workspaceStrategyMu.Unlock()
+		var body struct {
+			Strategy *workspaceStoredStrategy `json:"strategy"`
+			DeleteID string                   `json:"delete_id"`
+			Expected *workspaceStoredStrategy `json:"expected"`
+		}
+		if err := json.Unmarshal(c.Body(), &body); err != nil || (body.Strategy == nil) == (body.DeleteID == "") {
+			return errJSON(c, 400, "가져올 전략을 확인해주세요")
+		}
+		path := builderCustomStrategiesPath(d, user(c), mode(c))
+		file, err := loadWorkspaceStrategyFile(path)
+		if err != nil {
+			return errJSON(c, 500, "전략 목록을 확인하지 못했습니다")
+		}
+		id := body.DeleteID
+		if body.Strategy != nil {
+			normalized := normalizeWorkspaceStrategies([]workspaceStoredStrategy{*body.Strategy})
+			if len(normalized) != 1 {
+				return errJSON(c, 400, "가져올 전략을 확인해주세요")
+			}
+			body.Strategy = &normalized[0]
+			id = body.Strategy.ID
+		}
+		index := -1
+		for i, item := range file.Strategies {
+			if item.ID == id {
+				index = i
+				break
+			}
+		}
+		if body.Expected != nil {
+			if index < 0 || !sameWorkspaceStrategy(file.Strategies[index], *body.Expected) {
+				return errJSON(c, 409, "전략이 변경되었습니다. 새로고침 후 다시 확인해주세요")
+			}
+		} else if index >= 0 || body.DeleteID != "" {
+			return errJSON(c, 409, "기존 전략 교체를 확인해주세요")
+		}
+		if body.DeleteID != "" {
+			file.Strategies = append(file.Strategies[:index], file.Strategies[index+1:]...)
+		} else if index >= 0 {
+			file.Strategies[index] = *body.Strategy
+		} else {
+			if len(file.Strategies) >= workspaceCustomStrategiesMax {
+				return errJSON(c, 409, "전략은 50개까지 보관할 수 있습니다. 기존 전략을 확인해주세요")
+			}
+			file.Strategies = append(file.Strategies, *body.Strategy)
+		}
+		file.User, file.Mode, file.UpdatedAt = user(c), mode(c), time.Now().UTC().Format(time.RFC3339Nano)
+		if err := saveWorkspaceStrategyFile(path, file); err != nil {
+			return errJSON(c, 500, "전략을 보관하지 못했습니다")
+		}
+		return c.JSON(successEnvelope(workspaceBuilderStrategiesTRID, fiber.Map{"user": file.User, "mode": file.Mode, "count": len(file.Strategies), "updated_at": file.UpdatedAt, "strategies": file.Strategies}))
 	})
 
 	registerWorkspaceStockRoutes(g, d, "/strategy-builder/execute-stocks", workspaceExecuteStocksTRID, "invalid execute stocks payload", builderExecuteStocksPath)
@@ -191,9 +276,6 @@ func normalizeWorkspaceStrategies(strategies []workspaceStoredStrategy) []worksp
 		}
 		return leftTime > rightTime
 	})
-	if len(out) > workspaceCustomStrategiesMax {
-		out = out[:workspaceCustomStrategiesMax]
-	}
 	return out
 }
 
@@ -234,7 +316,9 @@ func loadWorkspaceStrategyFile(path string) (workspaceStrategyFile, error) {
 	if err := json.Unmarshal(raw, &file); err != nil {
 		return workspaceStrategyFile{}, err
 	}
-	file.Strategies = normalizeWorkspaceStrategies(file.Strategies)
+	if file.Strategies == nil {
+		file.Strategies = []workspaceStoredStrategy{}
+	}
 	return file, nil
 }
 
@@ -288,4 +372,10 @@ func builderExecuteStocksPath(d *Deps, userID, tradeMode string) string {
 		sanitizeTrendPathSegment(userID),
 		sanitizeTrendPathSegment(tradeMode)+".json",
 	)
+}
+
+func sameWorkspaceStrategy(a, b workspaceStoredStrategy) bool {
+	left, _ := json.Marshal(a)
+	right, _ := json.Marshal(b)
+	return bytes.Equal(left, right)
 }

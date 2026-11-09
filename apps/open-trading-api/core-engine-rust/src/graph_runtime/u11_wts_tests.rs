@@ -17,7 +17,7 @@ fn fixture(name: &str) -> String {
 /// F06: params/overrides and auxiliary daily scope use the actual eligible bars.
 #[test]
 fn u11_wts_f06_daily_ma_limit() {
-    let yaml = fixture("F06-daily-ma-limit.kis.yaml");
+    let yaml = fixture("F06-daily-ma-limit.wts.kis.yaml");
     let strategy = parser::parse_yaml_str(&yaml).unwrap();
     let document: Value = serde_yaml::from_str(&yaml).unwrap();
     let defaults = build_plan_from_strategy(&strategy, &BTreeMap::new()).unwrap().unwrap();
@@ -45,7 +45,7 @@ fn u11_wts_f06_daily_ma_limit() {
 /// (`watch_bot::protect_ledger_tests`); sizing/job-policy cases are the job layer, not this graph.
 #[test]
 fn u11_wts_f12_risk_exits() {
-    let spec: Value = serde_json::from_str(&fixture("F12-risk-policy.json")).unwrap();
+    let spec: Value = serde_json::from_str(&fixture("F12-risk-policy.wts.json")).unwrap();
     let mut checked = 0;
     for case in spec["cases"].as_array().unwrap() {
         let id = case["id"].as_str().unwrap();

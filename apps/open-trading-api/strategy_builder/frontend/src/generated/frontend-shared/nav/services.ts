@@ -98,8 +98,8 @@ export const SERVICES: ServiceEntry[] = [
   {
     id: "builder",
     path: "/trading/builder",
-    label: "전략 빌더",
-    description: "스테이지 기반 전략 작성과 지표 조합",
+    label: "전략 가져오기",
+    description: "백테스트에서 만든 전략 YAML 가져오기",
   },
   {
     id: "trading",
@@ -224,9 +224,9 @@ export const GLOBAL_NAVIGATION: GlobalNavigationEntry[] = [
     path: "/trading/builder",
     appPath: "/builder",
     service: "builder",
-    label: "전략 빌더",
-    shortLabel: "빌더",
-    description: "전략 작성과 지표 조합",
+    label: "전략 가져오기",
+    shortLabel: "가져오기",
+    description: "전략 YAML 가져오기와 실행",
     icon: "sparkles",
   },
   {

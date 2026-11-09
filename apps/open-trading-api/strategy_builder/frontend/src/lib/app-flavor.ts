@@ -56,16 +56,16 @@ export const APP_TITLE =
         ? WATCH_BOT_WORKSPACE_KIND === "live-order"
           ? "MyTradingDesk Auto Trading Live Bot"
           : "MyTradingDesk Auto Trading Dry-Run Bot"
-        : "MyTradingDesk Strategy Builder";
+        : "MyTradingDesk Strategy Import";
 
 export const APP_DESCRIPTION =
   APP_FLAVOR === "workspace"
-    ? "시세·전략 설계·모의 자동매매를 한곳에서 운영하는 통합 워크스페이스"
+    ? "시세·전략 가져오기·모의 자동매매를 한곳에서 운영하는 통합 워크스페이스"
     : APP_FLAVOR === "trading"
       ? "멀티 브로커 거래·실시간 시세·포지션 운영 허브"
       : APP_FLAVOR === "watchbot"
         ? `${WATCH_BOT_WORKSPACE_DESCRIPTION} 대시보드`
-        : "전략 빌드·검증·실행 허브";
+        : "전략 가져오기·검사·실행 허브";
 
 export function isFlavorRouteAllowed(pathname: string) {
   if (pathname === "/") return true;

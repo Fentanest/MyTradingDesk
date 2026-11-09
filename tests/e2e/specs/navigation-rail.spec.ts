@@ -16,7 +16,7 @@ const routes = [
   { id: "system-status", path: "/trading/system/status", label: "시스템 현황" },
   { id: "portfolio", path: "/trading/portfolio", label: "보유종목·수익률" },
   { id: "settings", path: "/trading/settings", label: "수수료·세금 설정" },
-  { id: "builder", path: "/trading/builder", label: "전략 빌더" },
+  { id: "builder", path: "/trading/builder", label: "전략 가져오기" },
   { id: "agents", path: "/trading/markets/agents", label: "AI 분석" },
   { id: "watch-dry", path: "/trading/watch-bot", label: "워치봇 모의" },
   { id: "watch-live", path: "/watch-live/watch-bot", label: "워치봇 실전" },

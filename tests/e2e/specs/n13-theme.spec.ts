@@ -20,6 +20,8 @@ import type { BrowserContext, Locator, Page, TestInfo } from "@playwright/test";
 import { expect, test } from "../support/n13-offline";
 import { assertMatchingSourceTrees, assertSourceSelection } from "../support/n13-source-proof.mjs";
 
+test.use({ launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } });
+
 const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:18080";
 const artifacts = process.env.N13_ARTIFACT_DIR ?? "/tmp/n13-step1-artifacts";
 const repoRoot = path.resolve(__dirname, "../../..");
@@ -432,91 +434,44 @@ test("U2/U3 KRW·USD 네 열은 표시 의미와 정확한 제세금 라벨을 �
   saveArtifact(testInfo, "portfolio-projection-bodies", projectionBodies);
 });
 
-test("U5 빌더의 hero·YAML·조건 패널과 열린 menu·toast가 저장 테마×OS 행렬을 따른다", async ({ page, context, isMobile }, testInfo) => {
-  test.setTimeout(180_000);
+test("U5 가져오기 화면의 입력·목록은 저장 테마와 OS 행렬을 따른다", async ({ page, context, isMobile }, testInfo) => {
   await page.close();
-  const hydrationErrors: string[] = [];
   const matrix = isMobile
     ? [["dark", "light"]] as const
     : [["dark", "light"], ["dark", "dark"], ["light", "light"], ["light", "dark"]] as const;
   const measurements: Record<string, unknown> = {};
-
+  const hydrationErrors: string[] = [];
   for (const [theme, osTheme] of matrix) {
     const probe = await context.newPage();
-    probe.on("console", (message) => { if (message.type() === "error" && /hydrat/i.test(message.text())) hydrationErrors.push(message.text()); });
-    probe.on("pageerror", (error) => { if (/hydrat/i.test(error.message)) hydrationErrors.push(error.message); });
+    probe.on("pageerror", error => { if (/hydrat/i.test(error.message)) hydrationErrors.push(error.message); });
     await probe.emulateMedia({ colorScheme: osTheme });
-    await probe.addInitScript((storedTheme) => localStorage.setItem("ds-theme", storedTheme), theme);
+    await probe.addInitScript(storedTheme => localStorage.setItem("ds-theme", storedTheme), theme);
     await probe.goto(`${gateway}/trading/builder`, { waitUntil: "networkidle" });
     await expectTheme(probe, theme);
-    await probe.getByRole("button", { name: "새 전략", exact: true }).click();
-    await probe.getByRole("button", { name: /단순 이동평균/ }).first().click();
-    await probe.getByRole("tab", { name: /진입 조건/ }).click();
-    await probe.getByRole("button", { name: "빠른 추가 패널 토글" }).click();
-    await probe.getByRole("button", { name: isMobile ? "전략 설정 내용 보기" : /^YAML (펼치기|접기)$/ }).click();
-
-    const hero = probe.getByTestId("builder-theme-hero");
-    const yaml = probe.getByTestId("builder-yaml-surface");
-    const condition = probe.getByTestId("builder-condition-surface");
+    const tokens = await resolvedThemeTokens(probe.getByRole("region", { name: "가져온 전략 목록" }));
     const surfaces: Record<string, unknown> = {};
-    for (const [name, surface] of [["hero", hero], ["yaml", yaml], ["condition", condition]] as const) {
+    for (const [name, surface] of [
+      ["input", probe.getByLabel("YAML 붙여넣기")],
+      ["list", probe.getByRole("region", { name: "가져온 전략 목록" })],
+    ] as const) {
       await expect(surface).toBeVisible();
       const metrics = await surfaceMetrics(surface);
       expect(metrics.color).not.toBe("rgba(0, 0, 0, 0)");
       expect(metrics.borderColor).not.toBe("rgba(0, 0, 0, 0)");
+      expect(metrics.backgroundColor).toBe(tokens.surface);
       if (theme === "dark") expect(metrics.backgroundColor).not.toBe("rgb(255, 255, 255)");
       surfaces[name] = metrics;
     }
-    expect((await surfaceMetrics(hero)).backgroundImage).not.toContain("255, 255, 255");
-
-    const strategyName = `N13 ${theme} ${osTheme} ${Date.now().toString(36)}`;
-    await probe.getByRole("tab", { name: /전략 정보/ }).click();
-    await probe.getByLabel("전략 이름 *").fill(strategyName);
-    await probe.getByRole("button", { name: "저장", exact: true }).click();
-    const toastText = probe.getByText(`"${strategyName}" 전략이 저장되었습니다.`, { exact: true });
-    await expect(toastText).toBeVisible();
-    const toast = toastText.locator("..");
-    const tokens = await resolvedThemeTokens(toast);
-    const toastSurface = await surfaceMetrics(toast);
-    const toastTextColor = await toast.locator("p").evaluate((node) => getComputedStyle(node).color);
-    const closeColor = await toast.getByRole("button", { name: "알림 닫기" }).evaluate((node) => getComputedStyle(node).color);
-    const iconMetrics = await surfaceMetrics(toast.locator("div").first());
-    await expect(probe.getByTestId("ds-toast-container")).toHaveAttribute("data-theme", theme);
-    expect(toastSurface.backgroundColor).toBe(tokens.surface);
-    expect(toastSurface.borderColor).toBe(tokens.hairline);
-    expect(toastTextColor).toBe(tokens.ink);
-    expect(closeColor).toBe(tokens.inkMuted);
-    expect(iconMetrics.backgroundColor).toBe(tokens.success);
-    expect(iconMetrics.color).toBe(tokens.surface);
-
-    let popover: unknown = null;
-    if (!isMobile) {
-      const entry = probe.locator("aside").getByText(strategyName, { exact: true }).last();
-      await expect(entry).toBeVisible();
-      await entry.locator("../../..").locator("button").last().click();
-      const menu = probe.getByRole("button", { name: "삭제", exact: true }).locator("..");
-      await expect(menu).toBeVisible();
-      popover = await surfaceMetrics(menu);
-      expect(popover.backgroundColor).toBe(tokens.surface);
-      expect(popover.borderColor).toBe(tokens.hairline);
-      expect(popover.color).toBe(tokens.ink);
-    }
-    await probe.screenshot({ path: path.join(artifacts, `n13-u5-${testInfo.project.name}-${theme}-os-${osTheme}.png`), fullPage: false });
-    measurements[`${theme}-os-${osTheme}`] = { surfaces, toast: toastSurface, toastTextColor, closeColor, iconMetrics, tokens, popover };
+    await expect(probe.getByRole("tab")).toHaveCount(0);
+    measurements[`${theme}-os-${osTheme}`] = surfaces;
+    await probe.screenshot({ path: path.join(artifacts, `n13-u5-${testInfo.project.name}-${theme}-os-${osTheme}.png`) });
     await probe.close();
   }
-
-  if (!isMobile) {
-    for (const theme of ["light", "dark"] as const) {
-      const osLight = measurements[`${theme}-os-light`] as Record<string, unknown>;
-      const osDark = measurements[`${theme}-os-dark`] as Record<string, unknown>;
-      for (const key of ["toast", "toastTextColor", "closeColor", "iconMetrics", "tokens", "popover"]) {
-        expect(osDark[key], `${theme} 저장 테마의 ${key}는 OS와 무관해야 한다`).toEqual(osLight[key]);
-      }
-    }
+  if (!isMobile) for (const theme of ["light", "dark"]) {
+    expect(measurements[`${theme}-os-light`]).toEqual(measurements[`${theme}-os-dark`]);
   }
   expect(hydrationErrors).toEqual([]);
-  saveArtifact(testInfo, "builder-theme-surfaces", { matrix: measurements, hydrationErrors });
+  saveArtifact(testInfo, "import-theme-surfaces", { matrix: measurements, hydrationErrors });
 });
 
 test("U6 get-only·set-only·전체 Storage 차단에도 현재 문서와 미인증 UI가 유지된다", async ({ page, context, isMobile }, testInfo) => {

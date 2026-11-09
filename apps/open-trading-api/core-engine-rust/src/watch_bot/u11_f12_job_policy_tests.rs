@@ -97,7 +97,7 @@ fn expected(case: &Value) -> Vec<Trade> {
 }
 
 fn results() -> Vec<(String, Vec<Trade>, Vec<Trade>)> {
-    let spec: Value = serde_json::from_str(include_str!("../../../../../contracts/strategy/fixtures/F12-risk-policy.json")).unwrap();
+    let spec: Value = serde_json::from_str(include_str!("../../../../../contracts/strategy/fixtures/F12-risk-policy.wts.json")).unwrap();
     spec["cases"].as_array().unwrap().iter()
         .filter(|c| matches!(c["id"].as_str(), Some("risk_percent" | "fixed_cash_cap" | "request_false_zero" | "entry_window" | "time_stop")))
         .map(|c| (c["id"].as_str().unwrap().to_string(), run_case(&spec, c), expected(c)))
