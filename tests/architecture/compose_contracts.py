@@ -85,7 +85,7 @@ def test_source_build_allowlist_matches_compose_and_has_one_builder_per_image():
         ]
         assert roles.count("build") == 1, image
     assert allowlist["tradingagents-cli"] == ("tradingagents-web", "shared")
-    assert all("${IMAGE_" not in image for image in images)
+    assert all(image.startswith("fentanest/mytradingdesk-") and image.endswith(":${IMAGE_TAG:-latest}") for image in images)
     assert {service.get("pull_policy") for service in built.values()} == {"missing"}
 
 
@@ -146,7 +146,7 @@ def test_manual_image_build_path_always_passes_the_actual_revision():
                and not re.search(r"'[^']*\$\{EXPECTED_REVISION\}[^']*'", line))
     assert "source-build-images.tsv" in deploy_source
     compose_source = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-    for legacy in ("IMAGE_NAMESPACE", "IMAGE_TAG", "IMAGE_PULL_POLICY", "NO_CACHE"):
+    for legacy in ("IMAGE_NAMESPACE", "IMAGE_PULL_POLICY", "NO_CACHE"):
         assert f"${{{legacy}" not in compose_source
     for script_source in (source, push_source):
         assert "mytradingdesk-kis-api-gateway" not in script_source
@@ -780,6 +780,8 @@ if args[0] == "compose":
     elif tail[:3] == ["ps", "--all", "--quiet"]:
         print("cid-" + tail[3])
     sys.exit(0)
+if args[:2] == ["buildx", "bake"] and "--push" not in args and os.environ.get("MOCK_EDIT_DURING_BUILD"):
+    open(os.environ["MOCK_EDIT_DURING_BUILD"], "a").close()  # source changes while baking
 if args[:2] == ["image", "inspect"]:
     print("stale-revision" if args[-1] == os.environ.get("MOCK_STALE_IMAGE") else revision)
 elif args[0] == "inspect":
@@ -799,7 +801,8 @@ def _deploy_harness(tmp_path):
     The fixtures are a committed synthetic Git checkout, so the build-input cleanliness gate
     sees only the fixture tree, never the developer's worktree.
     """
-    for relative in ("scripts/deploy-compose.sh", "scripts/push-images.sh", "scripts/source-build-images.tsv",
+    for relative in ("scripts/deploy-compose.sh", "scripts/push-images.sh", "scripts/build-images.sh",
+                     "scripts/source-build-images.tsv",
                      "scripts/materialize-owner-secret-files.py", "docker-compose.yml"):
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -982,6 +985,51 @@ def test_tokens_keys_and_local_artifacts_are_outside_every_build_context(tmp_pat
     result, records = _run_script(tmp_path, deploy.env, "deploy-compose.sh", "--build-only")
     assert result.returncode == 0, result.stderr
     assert len(_compose_tail(records, "build")) == 1
+
+
+def test_push_with_latest_pushes_version_and_latest_only_for_a_version_tag(tmp_path):
+    deploy = _deploy_harness(tmp_path)
+    result, records = _run_script(tmp_path, deploy.env, "push-images.sh", "--tag", "v1.2.3", "--with-latest")
+    assert result.returncode == 0, result.stderr
+    pushes = [r[1] for r in records if r[0] == "push"]
+    assert len(pushes) == 18 and sum(image.endswith(":latest") for image in pushes) == 9
+    for extra in (("--with-latest",), ("--tag", "latest", "--with-latest"), ("--dev", "--with-latest")):
+        result, records = _run_script(tmp_path, deploy.env, "push-images.sh", *extra)
+        assert result.returncode == 2 and not [r for r in records if r[0] == "push"], extra
+
+
+def test_build_images_entrypoint_single_arch_builds_verifies_then_pushes_version_and_latest(tmp_path):
+    deploy = _deploy_harness(tmp_path)
+    result, records = _run_script(tmp_path, deploy.env, "build-images.sh", "--tag", "v1.2.3", "--with-latest")
+    assert result.returncode == 0, result.stderr
+    assert [r for r in records if r[0] == "compose" and "build" in r]
+    assert len([r for r in records if r[:2] == ["image", "inspect"]]) >= 9
+    pushes = [r[1] for r in records if r[0] == "push"]
+    assert len(pushes) == 18 and sum(i.endswith(":latest") for i in pushes) == 9
+    assert not [r for r in records if r[:2] == ["buildx", "bake"]]
+
+
+def test_build_images_multi_arch_bakes_without_push_then_checks_inputs_then_pushes(tmp_path):
+    deploy = _deploy_harness(tmp_path)
+    result, records = _run_script(tmp_path, deploy.env, "build-images.sh", "--multi-arch", "--tag", "v1.2.3")
+    assert result.returncode == 0, result.stderr
+    bakes = [r for r in records if r[:2] == ["buildx", "bake"]]
+    assert len(bakes) == 2 and "--push" not in bakes[0] and "--push" in bakes[1]
+    for bake in bakes:  # the resolved (mock: ":t") image reaches every target; no latest without --with-latest
+        tags = [a for a in bake if ".tags=" in a]
+        assert len(tags) == 9 and all(a.endswith(":t") for a in tags)
+    result, records = _run_script(tmp_path, deploy.env, "build-images.sh", "--multi-arch", "--tag", "v1.2.3", "--with-latest")
+    assert result.returncode == 0, result.stderr
+    assert sum(a.endswith(":latest") for a in [r for r in records if r[:2] == ["buildx", "bake"]][1]) == 9
+
+
+def test_build_images_multi_arch_publishes_nothing_when_inputs_change_during_bake(tmp_path):
+    deploy = _deploy_harness(tmp_path)
+    env = dict(deploy.env, MOCK_EDIT_DURING_BUILD=str(tmp_path / "apps/open-trading-api/api-gateway-go/stray.go"))
+    result, records = _run_script(tmp_path, env, "build-images.sh", "--multi-arch", "--tag", "v1.2.3")
+    assert result.returncode != 0
+    bakes = [r for r in records if r[:2] == ["buildx", "bake"]]
+    assert len(bakes) == 1 and "--push" not in bakes[0]
 
 
 def test_push_accepts_the_nine_image_contract_and_pushes_nothing_on_bad_input(tmp_path):

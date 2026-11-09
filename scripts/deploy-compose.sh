@@ -11,10 +11,12 @@ MODE_WAS_SET=0
 IMAGE_NAMESPACE_OVERRIDE=""
 IMAGE_TAG_OVERRIDE=""
 NO_CACHE_REQUESTED=0
+MULTI_ARCH=0
+WITH_LATEST=0
 OVERRIDE_FILE=""
 
 usage() {
-  echo "사용법: $0 [--check|--build-only|--verify|--list-images] [--namespace NAME] [--tag TAG|--dev] [--no-cache]" >&2
+  echo "사용법: $0 [--check|--build-only|--verify|--list-images] [--namespace NAME] [--tag TAG|--dev] [--no-cache] [--multi-arch [--with-latest]]" >&2
 }
 
 set_mode() {
@@ -50,6 +52,8 @@ while [[ "$#" -gt 0 ]]; do
       shift
       ;;
     --no-cache) NO_CACHE_REQUESTED=1; shift ;;
+    --multi-arch) MULTI_ARCH=1; shift ;;
+    --with-latest) WITH_LATEST=1; shift ;;
     *) usage; exit 2 ;;
   esac
 done
@@ -67,6 +71,17 @@ fi
 if [[ "${NO_CACHE_REQUESTED}" == "1" && "${MODE}" != "build" && "${MODE}" != "deploy" ]]; then
   echo "--no-cache는 build/deploy 모드에서만 쓸 수 있습니다" >&2
   exit 2
+fi
+
+if [[ "${MULTI_ARCH}" == "1" && "${MODE}" != "build" ]]; then
+  echo "--multi-arch는 --build-only와 함께만 쓸 수 있습니다(레지스트리로 바로 올립니다)" >&2
+  exit 2
+fi
+if [[ "${WITH_LATEST}" == "1" ]]; then
+  if [[ "${MULTI_ARCH}" != "1" || -z "${IMAGE_TAG_OVERRIDE}" || "${IMAGE_TAG_OVERRIDE}" == "latest" || "${IMAGE_TAG_OVERRIDE}" == "dev" ]]; then
+    echo "--with-latest는 --multi-arch와 버전 --tag(latest·dev 제외)가 함께 필요합니다" >&2
+    exit 2
+  fi
 fi
 
 for legacy_key in IMAGE_NAMESPACE IMAGE_TAG IMAGE_PULL_POLICY NO_CACHE; do
@@ -424,10 +439,30 @@ case "${MODE}" in
     build_args=(build)
     [[ "${NO_CACHE_REQUESTED}" == "0" ]] || build_args+=(--no-cache)
     require_clean_build_inputs "빌드 전"
-    compose "${build_args[@]}" "${BUILD_SERVICES[@]}"
-    require_clean_build_inputs "빌드 뒤"
-    verify_images
-    echo "source image 빌드 확인 완료: revision=${EXPECTED_REVISION} images=9"
+    if [[ "${MULTI_ARCH}" == "1" ]]; then
+      # buildx 는 다중 아키텍처 결과를 로컬 이미지로 적재하지 못하므로 레지스트리로 바로 올린다.
+      # 그래서 로컬 revision 라벨 대조·push-images.sh 는 거치지 않는다(라벨은 Dockerfile 의 VCS_REF).
+      bake_args=(buildx bake)
+      for bake_file in "${COMPOSE_FILES[@]}"; do [[ "${bake_file}" == "-f" ]] || bake_args+=(-f "${bake_file}"); done
+      bake_args+=(--set "*.platform=linux/amd64" --set "*.platform=linux/arm64")
+      [[ "${NO_CACHE_REQUESTED}" == "0" ]] || bake_args+=(--no-cache)
+      # bake 는 임시 Compose override 의 이미지 이름을 받지 않으므로 최종 태그를 항상 직접 지정한다.
+      for service in "${BUILD_SERVICES[@]}"; do
+        bake_args+=(--set "${service}.tags=${RESOLVED_IMAGES[${service}]}")
+        [[ "${WITH_LATEST}" == "0" ]] || bake_args+=(--set "${service}.tags=${RESOLVED_IMAGES[${service}]%:*}:latest")
+      done
+      # 1단계: 게시 없이 빌드(빌더 캐시에만) → 입력 검사 → 2단계: 같은 인자로 --push(캐시 적중).
+      docker "${bake_args[@]}" "${BUILD_SERVICES[@]}"
+      require_clean_build_inputs "빌드 뒤(게시 전)"
+      docker "${bake_args[@]}" --push "${BUILD_SERVICES[@]}"
+      require_clean_build_inputs "빌드 뒤"
+      echo "다중 아키텍처(amd64,arm64) 빌드·게시 완료: revision=${EXPECTED_REVISION} images=9"
+    else
+      compose "${build_args[@]}" "${BUILD_SERVICES[@]}"
+      require_clean_build_inputs "빌드 뒤"
+      verify_images
+      echo "source image 빌드 확인 완료: revision=${EXPECTED_REVISION} images=9"
+    fi
     ;;
   verify)
     verify_images

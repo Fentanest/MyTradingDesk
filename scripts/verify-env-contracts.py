@@ -218,7 +218,7 @@ INTERNAL_WIRING_KEYS = frozenset(
     }
 )
 IMAGE_ENV_KEYS = frozenset(
-    {"IMAGE_NAMESPACE", "IMAGE_TAG", "IMAGE_PULL_POLICY", "NO_CACHE"}
+    {"IMAGE_NAMESPACE", "IMAGE_PULL_POLICY", "NO_CACHE"}
 )
 
 FIXED_COMPOSE_WIRING = (
@@ -288,8 +288,9 @@ def load_env(path: Path) -> tuple[tuple[str, ...], dict[str, str]]:
 
 
 def operator_only_optional(key: str) -> bool:
-    """Retained candle-ingestion REST budgets until P4; never in the example."""
-    return key in {"KIS_COLLECTION_RPS", "KIS_PROD_COLLECTION_PERCENT"}
+    """Optional operator keys: retained candle REST budgets until P4, and the
+    release IMAGE_TAG pin. Allowed (any value) in .env, never a value line in the example."""
+    return key in {"KIS_COLLECTION_RPS", "KIS_PROD_COLLECTION_PERCENT", "IMAGE_TAG"}
 
 
 def verify_inventories(
@@ -310,7 +311,7 @@ def verify_inventories(
     example_keys, example_values = documents[ROOT_EXAMPLE]
     require(
         not any(operator_only_optional(key) for key in example_keys),
-        "임시 수집 예산은 .env.example 에 값 줄로 넣지 않는다",
+        "선택 운영 키(수집 예산·IMAGE_TAG)는 .env.example 에 값 줄로 넣지 않는다",
     )
     root_keys = tuple(key for key in root_keys if not operator_only_optional(key))
     require(root_keys == example_keys, "루트 .env/.env.example 키 순서 불일치")
@@ -449,6 +450,8 @@ def verify_documented_exceptions(*, examples_only: bool = False) -> None:
     )
     for key in INTERNAL_WIRING_KEYS | IMAGE_ENV_KEYS:
         require(f"${{{key}" not in compose, f"Compose env 보간 재유입: {key}")
+    # IMAGE_TAG 는 소스 이미지 tag 보간에만 허용한다(기본 latest, .env 에는 주석 예시만).
+    require("${IMAGE_TAG:-latest}" in compose, "Compose IMAGE_TAG 보간 누락")
     for wiring in FIXED_COMPOSE_WIRING:
         require(wiring in compose, f"Compose 고정 배선 누락: {wiring}")
 

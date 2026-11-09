@@ -5,24 +5,37 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 declare -a LIST_ARGS=(--list-images)
+WITH_LATEST=0
+TAG_GIVEN=""
 
 while [[ "$#" -gt 0 ]]; do
   case "$1" in
     --namespace|--tag)
-      [[ "$#" -ge 2 ]] || { echo "사용법: $0 [--namespace NAME] [--tag TAG|--dev]" >&2; exit 2; }
+      [[ "$#" -ge 2 ]] || { echo "사용법: $0 [--namespace NAME] [--tag TAG|--dev] [--with-latest]" >&2; exit 2; }
       LIST_ARGS+=("$1" "$2")
+      [[ "$1" != "--tag" ]] || TAG_GIVEN="$2"
       shift 2
       ;;
     --dev)
       LIST_ARGS+=(--dev)
+      TAG_GIVEN="dev"
+      shift
+      ;;
+    --with-latest)
+      WITH_LATEST=1
       shift
       ;;
     *)
-      echo "사용법: $0 [--namespace NAME] [--tag TAG|--dev]" >&2
+      echo "사용법: $0 [--namespace NAME] [--tag TAG|--dev] [--with-latest]" >&2
       exit 2
       ;;
   esac
 done
+
+if [[ "${WITH_LATEST}" == "1" && ( -z "${TAG_GIVEN}" || "${TAG_GIVEN}" == "latest" || "${TAG_GIVEN}" == "dev" ) ]]; then
+  echo "--with-latest는 버전 --tag(latest·dev 제외)와 함께만 쓸 수 있습니다" >&2
+  exit 2
+fi
 
 EXPECTED_REVISION="$(git -C "${ROOT_DIR}" rev-parse --verify HEAD)"
 # deploy-compose.sh의 고유 source image 수(images=9)와 같아야 한다.
@@ -50,6 +63,13 @@ for image in "${images[@]}"; do
   if ! docker push "${image}"; then
     echo "이미지 푸시 실패: ${image} (완료 ${pushed}/${#images[@]})" >&2
     exit 1
+  fi
+  if [[ "${WITH_LATEST}" == "1" ]]; then
+    latest_image="${image%:*}:latest"
+    if ! docker tag "${image}" "${latest_image}" || ! docker push "${latest_image}"; then
+      echo "latest 푸시 실패: ${latest_image} (완료 ${pushed}/${#images[@]})" >&2
+      exit 1
+    fi
   fi
   pushed=$((pushed + 1))
 done
