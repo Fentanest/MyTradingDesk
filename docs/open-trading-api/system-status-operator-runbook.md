@@ -4,7 +4,7 @@
 
 ## Docker 첫 기동 전 — 운영자 비밀·공개 주소·프록시
 
-Docker Engine·Compose 플러그인과 Python 3를 준비한 뒤 **컨테이너를 시작하기 전에** 아래를 수행한다. 운영 `.env` 변경·비밀 파일 준비·프록시 연결·기동은 [출고 런북](../deployment-runbook.md#auth-출고--첫-로그인-인수)의 사용자 승인 범위에서만 한다. 이 문서는 운영 설정 완료 증거가 아니다.
+Docker Engine·Compose 플러그인과 Python 3를 준비한 뒤 **컨테이너를 시작하기 전에** 아래를 수행한다. 운영 `.env` 변경·비밀 파일 준비·프록시 연결·기동은 [공개 배포 안내](../public-deploy.md#웹-입구와-첫-로그인)의 절차에 따라 운영자가 직접 판단해 한다. 이 문서는 운영 설정 완료 증거가 아니다.
 
 1. **비밀 파일 준비.** 프로젝트 루트에서 아래 helper를 실행한다. CSPRNG 32바이트를 64자리 소문자 hex로 생성하며 stdout·stderr·argv에 비밀을 넣지 않는다. 별도 비밀번호 인자나 원격 초기 설정 API는 없다.
 
@@ -46,7 +46,7 @@ python3 scripts/setup-web-operator.py --reset
 
 `--reset`은 기존 **일반 파일**이 있어야 하며 symlink를 거부한다. 새 비밀을 `0600` 임시 파일에 기록·동기화한 뒤 원자 교체하고 기존 파일 소유권을 유지한다. 생성은 배타 발행하며 같은 helper의 생성/재설정은 디렉터리 잠금으로 직렬화한다. 쓰기·발행 전 실패는 기존 비밀을 유지하고 임시 파일을 정리한다. 발행 후 동기화 실패라면 교체가 이미 됐을 수 있으므로 오류 뒤 `--reset`을 자동 반복하지 말고 로컬 파일 상태와 실패 단계를 확인한다.
 
-다음으로 [출고 런북](../deployment-runbook.md#auth-출고--첫-로그인-인수)의 승인된 절차로 `api-gateway`를 재기동한다. **파일만 교체한 동안에는 실행 중 Gateway가 옛 비밀과 옛 세션을 보유한다.** 비밀만 바꾼 복구라면 승인된 같은 이미지/Compose 입력의 `docker compose restart api-gateway`를 사용한다. `WTS_PUBLIC_ORIGIN`도 바꿨다면 restart는 환경변수를 갱신하지 않으므로 출고 절차로 재생성한다. 새 프로세스에서 모든 옛 세션이 무효인지와 새 비밀의 HTTPS 로그인을 확인한다. 이 복구는 broker 키·계좌 설정·원장을 건드리지 않는다. 실패 시 웹 입구를 닫고 인증을 끄지 않는다.
+다음으로 [공개 배포 안내](../public-deploy.md#웹-입구와-첫-로그인)의 절차로 `api-gateway`를 재기동한다. **파일만 교체한 동안에는 실행 중 Gateway가 옛 비밀과 옛 세션을 보유한다.** 비밀만 바꾼 복구라면 승인된 같은 이미지/Compose 입력의 `docker compose restart api-gateway`를 사용한다. `WTS_PUBLIC_ORIGIN`도 바꿨다면 restart는 환경변수를 갱신하지 않으므로 출고 절차로 재생성한다. 새 프로세스에서 모든 옛 세션이 무효인지와 새 비밀의 HTTPS 로그인을 확인한다. 이 복구는 broker 키·계좌 설정·원장을 건드리지 않는다. 실패 시 웹 입구를 닫고 인증을 끄지 않는다.
 
 ## 운영 보조 스크립트의 로그인 세션
 
@@ -116,6 +116,6 @@ mutation 한도는 operation class별 분당 6회, 자격증명 수동 검증은
 
 국장 과거 봉은 게이트웨이→코어 `POST /api/history-cache`의 공급자 API 캐시다. 캔들 저장소의 일일 수집기·CSV 원장·백필/재시도 스위치를 WTS에서 실행하지 않는다. 이전 KR-1~KR-6 복구 절차의 `CANDLE_INDEX_CALENDAR_EVIDENCE_AT`, `CANDLE_UPDATE_CALENDAR_RETRY_*`, `CANDLE_UPDATE_CALENDAR_WAIT_CRITICAL_DAYS`, `CANDLE_UPDATE_WINDOW_DAYS_D`는 현재 WTS 런타임 설정이 아니다.
 
-KRX 종목 D/W/M/Y는 가격 정규장·거래량 하루 전체이며 20:10(KST) 뒤 확정한다. `CANDLE_UPDATE_AT`·`CANDLE_UPDATE_AT_KRX`가 그보다 이르면 20:10으로 올려 쓰고 기동 때 경고한다. 국장 지수는 자체 정규장 종료+40분(평상일 16:10)으로 확정한다. 국장 공식 달력·선택 축을 확인할 수 없으면 캐시를 정상으로 승격하지 않는다. 옛 16:10 규칙으로 저장된 캐시와 출고 시 설정 확인은 [출고 런북](../deployment-runbook.md#이번-wts-묶음-출고-시-확인-2026-10-25)을 따른다.
+KRX 종목 D/W/M/Y는 가격 정규장·거래량 하루 전체이며 20:10(KST) 뒤 확정한다. `CANDLE_UPDATE_AT`·`CANDLE_UPDATE_AT_KRX`가 그보다 이르면 20:10으로 올려 쓰고 기동 때 경고한다. 국장 지수는 자체 정규장 종료+40분(평상일 16:10)으로 확정한다. 국장 공식 달력·선택 축을 확인할 수 없으면 캐시를 정상으로 승격하지 않는다. 옛 16:10 규칙으로 저장된 캐시와 출고 시 설정 확인은 [공개 배포 안내](../public-deploy.md)을 따른다.
 
 서명: Codx

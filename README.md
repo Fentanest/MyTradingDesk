@@ -32,7 +32,7 @@
 
 ## 빠른 시작
 
-모든 명령은 **클론한 저장소 루트**에서 실행합니다. 일반 사용자는 초기화 후 `deploy-compose.sh` 하나로 로컬 이미지 빌드와 기동을 수행합니다.
+먼저 공개 Git 저장소를 클론합니다(`git clone <공개 저장소 주소> mytradingdesk && cd mytradingdesk`). 압축 파일로 풀면 안 됩니다 — 배포 스크립트가 Git HEAD 와 이미지 revision 을 대조합니다. 모든 명령은 **클론한 저장소 루트**에서 실행합니다. 일반 사용자는 초기화 후 `deploy-compose.sh` 하나로 로컬 이미지 빌드와 기동을 수행합니다.
 
 ### 1. 사전 요구사항
 
@@ -45,7 +45,7 @@
 
 호스트의 Node.js·Go·Rust는 Docker로 스택만 실행할 때 필요하지 않습니다. 로컬 검사에는 아래 검사 환경 절의 도구가 필요하며, KIS Python 샘플을 직접 실행할 때만 `uv`가 추가로 필요합니다.
 
-증권사 직접 호출은 [허용 서비스](docs/project-contracts.md#증권사-api-직접-호출-허용-목록)에만 둡니다. 키 파일 소유 범위와 저장소 계약 시험이 이 경계를 검사하며, coordinator 준비 상태는 호스트 방화벽 상태 파일을 요구하지 않습니다. 기존 호스트의 방화벽 해제 순서는 [배포 런북](docs/deployment-runbook.md)을 따르세요.
+증권사 직접 호출은 [허용 서비스](docs/project-contracts.md#증권사-api-직접-호출-허용-목록)에만 둡니다. 키 파일 소유 범위와 저장소 계약 시험이 이 경계를 검사하며, coordinator 준비 상태는 호스트 방화벽 상태 파일을 요구하지 않습니다. 예전 버전이 호스트 방화벽을 설치했던 호스트의 정리 순서는 [공개 배포 안내](docs/public-deploy.md)에 있습니다.
 
 ### 2. 환경 변수와 키 준비
 
@@ -101,7 +101,7 @@ Compose에 선언된 로컬 bind 디렉터리와 런타임 인증 파일을 준�
 
 ### 4. 피드 최초 초기화 (일반 기동 전 1회)
 
-3단계로 디렉터리·인증 파일을 만든 뒤, [배포 런북의 UID 65532 준비 절차](docs/deployment-runbook.md)를 다음 순서로 수행합니다. 먼저 현재 소스의 이미지만 빌드합니다. 이 단계는 컨테이너를 기동하지 않습니다.
+3단계로 디렉터리·인증 파일을 만든 뒤, [공개 배포 안내의 UID 65532 준비 절차](docs/public-deploy.md)를 다음 순서로 수행합니다. 먼저 현재 소스의 이미지만 빌드합니다. 이 단계는 컨테이너를 기동하지 않습니다.
 
 ```bash
 ./scripts/deploy-compose.sh --build-only
@@ -141,7 +141,7 @@ sudo chmod 0640 "${LS_COORDINATOR_SECRETS_DIR:-./data/secrets/ls-coordinator}/ls
 
 [scripts/build-images.sh](scripts/build-images.sh)는 빌드 직후 [scripts/push-images.sh](scripts/push-images.sh)를 호출하는 **원격 이미지 저장소 push 권한이 있는 관리자용**입니다. 일반 설치 순서에 포함하지 않습니다. `--dev`도 개발 태그로 push하므로 로컬 빌드 전용 옵션이 아닙니다.
 
-키 변경 시에는 `.env`를 편집하고 `deploy-compose.sh`를 다시 실행합니다. 변경된 owner 파일의 값 없는 지문으로 해당 서비스를 재생성합니다. 빈 `.env` 값은 기존 키 파일을 보존하므로 키 삭제가 아닙니다. `$`가 들어 있는 키는 작은따옴표로 감싸세요. 직접 `docker compose up`하면 키 이관이 생략됩니다. 서비스 재생성이 수반되므로 실제 사용 중에는 [배포 런북](docs/deployment-runbook.md)의 절차를 따르세요.
+키 변경 시에는 `.env`를 편집하고 `deploy-compose.sh`를 다시 실행합니다. 변경된 owner 파일의 값 없는 지문으로 해당 서비스를 재생성합니다. 빈 `.env` 값은 기존 키 파일을 보존하므로 키 삭제가 아닙니다. `$`가 들어 있는 키는 작은따옴표로 감싸세요. 직접 `docker compose up`하면 키 이관이 생략됩니다. 서비스 재생성이 수반되므로 실제 사용 중에는 [공개 배포 안내](docs/public-deploy.md)의 절차를 따르세요.
 
 ### 6. 브라우저와 CLI
 
@@ -170,10 +170,10 @@ docker compose -p mytradingdesk --profile cli run --rm -e TRADINGAGENTS_UID="$(i
 
 ## 업데이트
 
-이 저장소는 소스에서 이미지를 빌드합니다(레지스트리 이미지는 제공하지 않습니다. `redis`·`postgres`만 공개 이미지를 내려받음).
+이 저장소는 소스에서 이미지를 빌드합니다(`redis`·`postgres`만 공개 이미지를 내려받음).
 
 1. **먼저 백업**합니다(아래 [백업·복원](#백업복원)).
-2. 새 소스를 받습니다: `git pull` (또는 새 릴리스를 받아 덮어씀). `.env`·`data/`는 저장소 밖 추적 대상이 아니므로 그대로 남습니다.
+2. 새 소스를 받습니다: 클론한 공개 저장소에서 `git pull`. `.env`·`data/`는 추적 대상이 아니므로 그대로 남습니다. 파일을 덮어쓰지 말고 반드시 `git pull`로 HEAD 를 갱신하세요(배포 스크립트가 HEAD 와 이미지 revision 을 대조합니다).
 3. `.env.example`에 새로 생긴 항목이 있는지 비교해 `.env`에 반영합니다.
 4. `./scripts/deploy-compose.sh`를 다시 실행하면 새 소스로 이미지를 빌드하고 서비스를 재생성합니다. `redis`·`postgres` 기본 이미지만 새로 받으려면 `docker compose pull redis postgres`를 먼저 실행하세요.
 5. 접속해 `/health/ready`가 정상인지 확인합니다.
@@ -193,11 +193,26 @@ docker compose -p mytradingdesk --profile cli run --rm -e TRADINGAGENTS_UID="$(i
 | 피드 authority | `data/ls-feed-authority` | 시세 피드 단일 기록자 상태 |
 | 설정 | `.env` | 저장소에 포함되지 않음. 반드시 따로 보관 |
 
+`data/` 안에는 UID 65532 소유 0700 디렉터리(`data/ls-feed-authority` 등)가 있어 일반 계정의 `tar`는 읽기 오류로 실패하거나 백업이 불완전해집니다. 관리자 권한으로 만드세요.
+
 ```bash
 docker compose stop
-tar --numeric-owner -czpf "mtd-backup-$(date +%Y%m%d).tar.gz" data .env   # 비밀이 들어 있으니 접근 권한을 제한
+sudo tar --numeric-owner -czpf "mtd-backup-$(date +%Y%m%d).tar.gz" data .env   # 비밀이 들어 있으니 접근 권한을 제한
+echo "tar exit=$?"                                   # 0 이어야 합니다
+sudo tar -tzf "mtd-backup-$(date +%Y%m%d).tar.gz" | grep -c 'ls-feed-authority/'   # 1 이상이어야 합니다
 docker compose up -d --wait   # 또는 ./scripts/deploy-compose.sh
 ```
+
+`sudo`를 쓰고 싶지 않다면 Docker 로도 같은 결과를 얻습니다(저장소 루트에서, `docker compose stop` 이후).
+
+```bash
+docker run --rm -v "$PWD":/src:ro -v "$PWD":/out alpine \
+  tar --numeric-owner -czpf "/out/mtd-backup-$(date +%Y%m%d).tar.gz" -C /src data .env
+```
+
+**성공 확인**: 명령의 종료 코드가 0 이고, 목록 검증(`tar -tzf ... | grep -c 'ls-feed-authority/'`)이 1 이상이며 `data/secrets/`와 `.env`가 목록에 보이는지 확인합니다. 읽기 거부 메시지(`Permission denied`)가 한 줄이라도 나오면 백업은 불완전합니다.
+
+**`.env`로 데이터 경로를 바꾼 경우**: 위 `data`는 기본 경로입니다. `SHARED_DATA_DIR`·`LS_FEED_AUTHORITY_DATA_DIR`·`LS_COORDINATOR_SECRETS_DIR` 등 데이터 경로 변수를 바꿨다면 바뀐 디렉터리도 `tar` 대상에 함께 넣으세요(경로 정본은 [docker-compose.yml](docker-compose.yml)과 `.env`).
 
 복원은 스택을 멈추고 `data/`·`.env`를 비운 뒤 같은 경로에 압축을 풀고(`tar -xzpf`, 소유자 정보 유지를 위해 필요하면 `sudo`), 4단계의 `sudo` 권한 준비가 유지되는지 확인한 뒤 `./scripts/deploy-compose.sh`로 기동합니다. `postgres`는 정지 상태 복사가 일관성을 보장합니다. 값을 로그에 출력하지 마세요.
 
@@ -279,8 +294,8 @@ python3 -m venv .venv-toss-web
    브라우저 프로필·QR은 `.toss-web-login/`의 격리 실행 폴더에만 만들고 종료 시 정리합니다.
    쿠키·storage-state를 복사하거나 로그에 출력하지 마세요.
 4. 세션은 **startup-only**입니다. 저장만으로 실행 중인 게이트웨이에 반영되지 않습니다.
-   기존 [배포 절차](docs/deployment-runbook.md)의 owner-secret fingerprint와 Compose 재생성
-   절차로 api-gateway를 재생성해야 합니다. 다른 사용자/호스트는 자신의 파일과 로그인을 사용합니다.
+   `./scripts/deploy-compose.sh`로 owner-secret 지문 비교와 Compose 재생성을 거쳐
+   api-gateway를 재생성해야 합니다([공개 배포 안내](docs/public-deploy.md)). 다른 사용자/호스트는 자신의 파일과 로그인을 사용합니다.
 5. 인증된 상세 화면의 세션 만료 시각을 확인합니다. 24시간 미만이면 경고합니다. 연장은 사용자가
    브라우저에서 승인하거나 위 스크립트로 다시 로그인·반입하고 게이트웨이를 재생성합니다.
    게이트웨이는 로그인·연장·웹 주문을 수행하지 않습니다.

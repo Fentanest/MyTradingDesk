@@ -3,7 +3,8 @@ import { brokerCapabilities } from "../support/broker-capabilities.generated";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../support/n13-offline";
 
-const BACKTEST_URL = process.env.WTS_E2E_BACKTEST_URL ?? "http://localhost:8081/backtest/";
+// 제품은 현재 접속 호스트명 + :8081/backtest/ 로 링크를 만든다(frontend-shared nav/services.ts). 기본 시험 게이트웨이가 127.0.0.1 이므로 기본 기대값도 127.0.0.1.
+const BACKTEST_URL = process.env.WTS_E2E_BACKTEST_URL ?? "http://127.0.0.1:8081/backtest/";
 
 test.use({ serviceWorkers: "block", video: "off", launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } });
 
