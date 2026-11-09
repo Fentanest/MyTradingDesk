@@ -100,8 +100,23 @@ test("W6: unsupported YAML and failed GET never report import success or activat
   await page.goto("/trading/builder", { waitUntil: "networkidle" });
   await page.getByLabel("YAML 붙여넣기").fill('version: "9.0"');
   await page.getByRole("button", { name: "YAML 검사" }).click();
-  await expect(page.getByRole("alert").filter({ hasText: /.+/ })).toContainText("SCHEMA_VERSION_UNSUPPORTED: version=");
-  await page.getByRole("alert").filter({ hasText: /.+/ }).screenshot({ path: path.join(artifact, `${info.project.name}-unsupported.png`) });
+  const alert = page.getByRole("alert").filter({ hasText: /.+/ });
+  await expect(alert).toContainText("이 파일의 형식 버전(9.0)은 지원하지 않습니다. 백테스트 편집기에서 다시 내보내 주세요.");
+  await expect(alert.locator("pre")).toHaveText('SCHEMA_VERSION_UNSUPPORTED: version="9.0"');
+  await expect(alert.locator("pre")).toBeHidden();
+  await expect(page.getByRole("button", { name: "전략 가져오기", exact: true })).toHaveCount(0);
+  await alert.screenshot({ path: path.join(artifact, `${info.project.name}-unsupported.png`) });
+  await page.screenshot({ path: path.join(artifact, `${info.project.name}-unsupported-page.png`), fullPage: true });
+  await alert.getByText("기술 정보", { exact: true }).click();
+  await expect(alert.locator("pre")).toBeVisible();
+  await alert.screenshot({ path: path.join(artifact, `${info.project.name}-unsupported-details.png`) });
+  // An unmapped contract code uses the common guidance and keeps its full path.
+  await page.getByLabel("YAML 붙여넣기").fill(readFileSync(yamlFile(false), "utf8").replace("series_timeframe: 15m", "series_timeframe: 2w"));
+  await expect(alert).toHaveCount(0);
+  await page.getByRole("button", { name: "YAML 검사" }).click();
+  await expect(alert).toContainText("가져올 수 없는 전략입니다. 백테스트 편집기에서 확인해 주세요.");
+  await expect(alert.locator("pre")).toContainText('TIMEFRAME_UNSUPPORTED: strategy.entry.conditions[0].series_timeframe="2w"');
+  await expect(alert.locator("pre")).toBeHidden();
   await page.getByLabel("YAML 붙여넣기").fill(readFileSync(yamlFile(false), "utf8"));
   await page.getByRole("button", { name: "YAML 검사" }).click();
   await page.getByRole("button", { name: "전략 가져오기", exact: true }).click();
