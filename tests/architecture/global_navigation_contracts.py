@@ -57,7 +57,9 @@ def test_global_navigation_registry_lists_every_top_level_page_once():
     for removed in ("/markets/nps", "/markets/candle-store"):
         assert f'"{removed}"' not in _read(WORKSPACE / "lib" / "app-flavor.ts")
     assert navigation.count('id: "backtest"') == 1
-    assert 'path: "http://10.20.10.229:8081/backtest/"' in navigation
+    assert "10.20.10.229" not in navigation
+    assert "NEXT_PUBLIC_BACKTEST_URL" in source and ":8081/backtest/" in source
+    assert "get path() {\n      return backtestUrl();" in navigation
     gateway = ROOT / "apps" / "web-gateway"
     assert "location /backtest" not in _read(gateway / "nginx.conf")
     assert "backtester-ui" not in _read(gateway / "nginx.conf")

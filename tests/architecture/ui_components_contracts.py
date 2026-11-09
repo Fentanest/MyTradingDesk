@@ -1053,7 +1053,13 @@ def test_browser_only_audit_items_now_use_workspace_volume_endpoints():
     assert "strategy-builder/custom-strategies" in workspace_handler
     assert "strategy-builder/execute-stocks" in workspace_handler
     assert "listBuilderCustomStrategies" in builder_storage
-    assert "syncBuilderCustomStrategies" in builder_storage
+    assert "mutateBuilderCustomStrategy" in builder_storage
+    assert normalize_source('const current = await loadConfirmedStrategies();', language="ts") in normalize_source(builder_storage, language="ts")
+    assert normalize_source('mutateBuilderCustomStrategy({ strategy, ...(previous ? { expected: previous } : {}) })', language="ts") in normalize_source(builder_storage, language="ts")
+    workspace_api = (
+        ROOT / "apps/open-trading-api/strategy_builder/frontend/src/lib/api/workspace-state.ts"
+    ).read_text(encoding="utf-8")
+    assert normalize_source('apiPost<WorkspaceEnvelope<BuilderCustomStrategiesPayload>>("/api/workspace/strategy-builder/custom-strategies/import", mutation,)', language="ts") in normalize_source(workspace_api, language="ts")
 
 
 def test_indices_route_uses_the_ds_workbench_and_legacy_surface_is_removed():
@@ -1142,13 +1148,12 @@ def test_m2_mobile_builder_and_watchbot_keep_existing_domain_controllers():
         / "frontend"
         / "src"
     )
-    conditions = (
+    importer = (
         frontend
         / "components"
         / "board"
         / "builder"
-        / "editors"
-        / "ConditionBuilder.tsx"
+        / "StrategyImportPage.tsx"
     ).read_text(encoding="utf-8")
     workspace = (
         frontend
@@ -1180,17 +1185,14 @@ def test_m2_mobile_builder_and_watchbot_keep_existing_domain_controllers():
     ).read_text(encoding="utf-8")
     css = (frontend / "app" / "globals.css").read_text(encoding="utf-8")
 
-    assert "handleMoveCondition" in conditions
-    assert "onReorderConditions(newConditions)" in conditions
-    assert conditions.count("ds-builder-mobile-order") >= 2
-    assert any(template["head"] == '조건 ' and len(template["spans"]) == 1
-               and normalize_source(template["spans"][0]["expression"], language="ts") == normalize_source('index + 1', language="ts")
-               and template["spans"][0]["literal"] == ' 위로 이동'
-               for template in extract_ts_functions(conditions, templates=True))
-    assert any(template["head"] == '캔들스틱 조건 ' and len(template["spans"]) == 1
-               and normalize_source(template["spans"][0]["expression"], language="ts") == normalize_source('index + 1', language="ts")
-               and template["spans"][0]["literal"] == ' 위로 이동'
-               for template in extract_ts_functions(conditions, templates=True))
+    assert "StrategyImportPage" in (frontend / "app/builder/page.tsx").read_text(encoding="utf-8")
+    assert 'type="file" accept=".yaml,.yml"' in importer
+    assert 'aria-label="YAML 붙여넣기"' in importer
+    assert 'aria-label="가져온 전략 목록"' in importer
+    assert normalize_source('parseYamlToBuilderState(source)', language="ts") in normalize_source(importer, language="ts")
+    assert normalize_source('await saveStrategy(checked.state, replacement || undefined)', language="ts") in normalize_source(importer, language="ts")
+    assert not (frontend / "components/board/builder/editors/ConditionBuilder.tsx").exists()
+    assert "onReorderConditions" not in importer
     assert "useViewportMode" in workspace
     assert "useViewportMode" in job
     assert "DsConfirmSheet" in workspace
@@ -1217,7 +1219,6 @@ def test_m2_mobile_builder_and_watchbot_keep_existing_domain_controllers():
     assert "ds-watchbot-event-card-table" in stock
     assert "useViewportMode" in stock
     assert "useViewportMode" not in controller
-    assert "ds-builder-mobile-order button" in css
     assert "ds-watchbot-live-confirm" in css
     assert "ds-watchbot-card-table thead" in css
 

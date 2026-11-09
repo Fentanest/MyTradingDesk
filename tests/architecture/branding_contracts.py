@@ -124,7 +124,7 @@ def test_canonical_product_branding_covers_titles_headers_and_manifest():
         "MyTradingDesk Trading Desk",
         "MyTradingDesk Auto Trading Live Bot",
         "MyTradingDesk Auto Trading Dry-Run Bot",
-        "MyTradingDesk Strategy Builder",
+        "MyTradingDesk Strategy Import",
     ):
         assert title in flavor
     assert "한국투자증권 API 기반" not in flavor

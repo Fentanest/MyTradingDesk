@@ -95,10 +95,24 @@ def test_mutating_e2e_paths_are_opt_in_and_live_writes_are_absent():
     builder_mobile = _read("builder.mobile.spec.ts")
     watch_bot_mobile = _read("watch-bot.mobile.spec.ts")
     desks_mobile = _read("desks.mobile.spec.ts")
-    assert 'BUILDER_MUTATION_E2E !== "1"' in builder
+    # W6 imports run in both projects through the offline suite. Its fixture
+    # rejects every mutation not explicitly fulfilled by the spec.
+    offline = (ROOT / "tests/e2e/support/n13-offline.ts").read_text(encoding="utf-8")
+    assert 'from "../support/n13-offline"' in builder
+    assert "builder.desktop.spec.ts" in builder_mobile
+    assert "route.continue(" not in builder
+    for route in (
+        '**/api/workspace/strategy-builder/custom-strategies**',
+        '**/custom-strategies/import',
+        '**/api/strategies/execute',
+        '**/dry-run/jobs',
+    ):
+        assert normalize_source(f'page.route("{route}",', language="ts") in normalize_source(builder, language="ts")
+    assert normalize_source('if (method !== "GET") return { kind: "mutation" as const, pathname };', language="ts") in normalize_source(offline, language="ts")
+    assert normalize_source('return route.fulfill(json({ error: "n13_mutation_not_owned_by_spec", path: match.pathname }, 451));', language="ts") in normalize_source(offline, language="ts")
+    assert normalize_source('expect(counters.deniedMutations, "spec이 소유하지 않은 mutation").toBe(0);', language="ts") in normalize_source(offline, language="ts")
     assert 'AGENTS_MUTATION_E2E !== "1"' in agents
     assert 'WATCHBOT_DRY_MUTATION_E2E !== "1"' in watch_bot
-    assert 'BUILDER_MUTATION_E2E !== "1"' in builder_mobile
     assert 'WATCHBOT_DRY_MUTATION_E2E !== "1"' in watch_bot_mobile
     assert 'DESK_ORDER_DRY_E2E !== "1"' in desks_mobile
     assert normalize_source('route("**/api/domestic-stock/order/execute"', language="ts") in normalize_source(desks_mobile, language="ts")
@@ -167,7 +181,10 @@ def test_mobile_specs_cover_navigation_layout_and_overflow_contracts():
     assert 'name: "취소", exact: true' in watch_bot
     assert 'name: "실행", exact: true' in watch_bot
 
-    assert 'name: "조건 2 위로 이동"' in builder
-    assert 'name: "조건 1 아래로 이동"' in builder
-    assert "toBeGreaterThanOrEqual(44)" in builder
-    assert 'toHaveValue("777")' in builder
+    assert "builder.desktop.spec.ts" in builder
+    builder = _read("builder.desktop.spec.ts")
+    assert "yamlFile(isMobile)" in builder
+    assert normalize_source('getByLabel("YAML 파일", { exact: true }).setInputFiles(yamlFile(isMobile))', language="ts") in normalize_source(builder, language="ts")
+    assert 'getByLabel("YAML 붙여넣기")' in builder
+    assert normalize_source('getByRole("button", { name: "새 전략", exact: true })).toHaveCount(0)', language="ts") in normalize_source(builder, language="ts")
+    assert normalize_source('getByRole("tab")).toHaveCount(0)', language="ts") in normalize_source(builder, language="ts")
