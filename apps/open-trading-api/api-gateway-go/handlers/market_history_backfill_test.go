@@ -53,8 +53,11 @@ func TestMinuteHistoryBackfillIsPendingThenCompletesWithoutCachingUnverifiedBars
 			t.Fatalf("cycle %d: HTTP %d want %d: %+v", i, res.StatusCode, wantStatus, body)
 		}
 		rows := body["candles"].([]any)
+		if len(rows) != 1 || parseFloat64Loose(asMap(rows[0])["c"]) != 70500 || parseFloat64Loose(asMap(rows[0])["v"]) != 10 || int64(parseFloat64Loose(asMap(rows[0])["ts"])) != p3cPinnedNow.Add(-time.Hour).Unix() || body["empty_reason"] != "" {
+			t.Fatal("received values or empty-only reason changed", body)
+		}
 		if i == 0 {
-			if len(rows) != 1 || body["empty_kind"] != "history_backfill" || body["backfill_bars"] != float64(1) || body["empty_reason"] != "과거 봉 채우는 중" || body["provider_error_message"] != "history_backfill_in_progress" {
+			if len(rows) != 1 || body["empty_kind"] != "history_backfill" || body["backfill_bars"] != float64(1) || body["empty_reason"] != "" || body["provider_error_message"] != "history_backfill_in_progress" {
 				t.Fatalf("pending state/bars lost: %+v", body)
 			}
 		} else if i == 1 {

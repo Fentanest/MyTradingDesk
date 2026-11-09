@@ -122,6 +122,9 @@ func renderChartSeries[T any](rows []T, fields fiber.Map, view chartSeriesView) 
 		fields["error"] = *view.Failure
 		chartSeriesEmptyFailure(fields, len(rows), *view.Failure)
 	}
+	if reason, ok := fields["empty_reason"].(string); len(rows) > 0 && ok && reason != "" {
+		fields["empty_reason"] = ""
+	}
 	return fields
 }
 

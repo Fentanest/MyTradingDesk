@@ -63,6 +63,9 @@ func TestChartViewEmptyPartialAndWireShape(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			facts := ChartSeriesFacts{CurrentBarState: "not_expected", CurrentBarFinality: "provisional"}
+			if len(test.rows) > 0 {
+				facts.EmptyReason = "공급사 데이터 없음"
+			}
 			kr := renderChartSeries(test.rows, fiber.Map{"venue": "unified"}, chartSeriesView{Facts: &facts, FactsJSON: seriesFactsJSON, Failure: &test.failure})
 			us := renderChartSeries(test.rows, fiber.Map{"venue": "us"}, chartSeriesView{Facts: &facts, FactsJSON: chartSeriesFactsJSON, Count: true})
 			if kr["candles"] == nil || us["count"] != len(test.rows) {
@@ -80,6 +83,9 @@ func TestChartViewEmptyPartialAndWireShape(t *testing.T) {
 				}
 			} else if kr["empty_kind"] != "" {
 				t.Fatal("partial rows became empty failure", kr)
+			}
+			if len(test.rows) > 0 && (kr["empty_reason"] != "" || us["empty_reason"] != "" || kr["error"] != test.failure) {
+				t.Fatal("empty-only reason or failure changed", kr, us)
 			}
 			if us["empty_kind"] != "" {
 				t.Fatal("overseas original facts changed", us)
