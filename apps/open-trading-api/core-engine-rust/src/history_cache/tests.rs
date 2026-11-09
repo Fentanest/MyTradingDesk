@@ -10,6 +10,7 @@ mod minute_resume;
 mod first_minute;
 mod first502;
 mod first502_r2;
+mod degate;
 
 #[tokio::test]
 async fn live2_f3_period_window_keeps_two_anchors_and_real_gaps() {
@@ -696,20 +697,23 @@ async fn overlap_discard_refetch_and_rights_detection() {
     replacement.bars.insert(last, candle(last, 200.0));
     let mut p = Fixture::new(vec![Ok(changed), Ok(replacement)]);
     let response = read(root.root(), &r, &mut p).await.unwrap();
-    assert!(response.discarded && response.block_new_buy && response.block_additional_entry);
+    assert!(response.discarded && !response.block_new_buy && !response.block_additional_entry);
+    assert_eq!(response.health, Health::Healthy);
+    assert_eq!(response.bars.len(), 4);
+    assert_eq!(response.bars.last().unwrap().candle.close, 200.0);
     assert_eq!(p.requests.len(), 2);
     assert_eq!(p.requests[1].from, r.from);
     let saved = load(&root.path(&r.key), &r.key).unwrap().unwrap();
     assert_eq!(saved.bars.len(), 4); // oldest saved row was discarded, never merged back
-    // The missing oldest row makes this next query a full replacement. Its
-    // fresh rights-adjusted rows already cover the request: no second fetch.
+    // The completed sparse range can use a warm tail. A rights change still
+    // replaces the snapshot using a full provider read.
     let mut rights = full(root.root(), &r);
     rights.rights_changed = true;
-    let mut p = Fixture::new(vec![Ok(rights)]);
+    let mut p = Fixture::new(vec![Ok(rights.clone()), Ok(rights)]);
     let response = read(root.root(), &r, &mut p).await.unwrap();
     assert!(response.discarded && response.verified);
-    assert_eq!(p.requests.len(), 1);
-    assert_eq!(p.requests[0].from, r.from);
+    assert_eq!(p.requests.len(), 2);
+    assert_eq!(p.requests[1].from, r.from);
     assert_eq!(response.bars.len(), 5);
     assert!(response.bars.iter().all(|bar| bar.candle.close == 100.0));
     // Once coverage is complete the next query is tail-only. Rights still

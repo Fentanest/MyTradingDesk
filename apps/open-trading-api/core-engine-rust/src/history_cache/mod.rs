@@ -1,8 +1,6 @@
 //! SPLIT-P3A: core-owned, disposable broker history; no candle ledger/WAL.
-//! Identity includes adjustment and selected session. Only calendar-settled
-//! provider bars persist. Every read validates the last two settled bars before
-//! admitting history; failure never promotes the saved copy to verified data.
-pub(crate) mod query_window;
+//! Identity includes adjustment and selected session. Provider rows retain their
+//! original labels and values; calendar evidence does not admit history rows.
 mod index_year;
 pub(crate) use index_year::visible_at as index_year_visible_at;
 mod provider;
@@ -26,7 +24,7 @@ use axum::{
     extract::{Json, State},
     http::StatusCode,
 };
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -457,46 +455,6 @@ fn expected(root: &str, request: &Request) -> Result<Vec<Expected>> {
     Ok(out)
 }
 
-fn last_required_closed(root: &str, request: &Request) -> Result<i64> {
-    let zone = if request.key.market == "kr" {
-        chrono_tz::Asia::Seoul
-    } else {
-        chrono_tz::America::New_York
-    };
-    let mut end = request.clone();
-    end.to = request.as_of.with_timezone(&zone).date_naive();
-    loop {
-        if end.to < continuity_start(root, request)? {
-            bail!("calendar_unverified");
-        }
-        end.from = end.to;
-        // Evaluate complete periods using the existing Forming/Closed contract,
-        // independently of the caller's requested history range.
-        let periods = match expected(root, &end) {
-            Ok(periods) => periods,
-            // No session has started in this period yet. Keep looking back;
-            // missing or unverified calendar authority must still stop us.
-            Err(e) if e.to_string() == "period_not_started" => vec![],
-            Err(e) => return Err(e),
-        };
-        if let Some(e) = periods
-            .iter()
-            .rev()
-            .find(|e| e.state == PeriodState::Closed)
-        {
-            return Ok(e.ts);
-        }
-        let start = if request.key.timeframe.ends_with('m') {
-            end.to
-        } else {
-            crate::candle_expectations::Timeframe::parse(&request.key.timeframe)?
-                .bounds(end.to)?
-                .0
-        };
-        end.to = start.pred_opt().context("date overflow")?;
-    }
-}
-
 // F3: the watch-bot minute window ends at the newest settled calendar slot.
 // Count slots, not supplied bars: missing data must never extend the window.
 // Transport still queries whole dates; continuity below uses the exact slots.
@@ -564,18 +522,48 @@ impl Response {
     fn fail(mut self, health: Health, reason: &str) -> Self {
         self.health = health;
         self.reason = Some(reason.into());
-        self.bars.clear();
+        self.verified = false;
         self
     }
 }
+fn observed_bar(request: &Request, candle: Candle) -> Result<Bar> {
+    let at = request.as_of.timestamp();
+    let (start, settlement_at) = if request.key.timeframe.ends_with('m') {
+        let minutes = crate::candle_time::minute_ncnt(&request.key.timeframe).context("minute interval")?;
+        (candle.ts, candle.ts + i64::from(minutes) * 60)
+    } else {
+        let date = provider::bar_date(&request.key, candle.ts)?;
+        let (start, end) = crate::candle_expectations::Timeframe::parse(&request.key.timeframe)?.bounds(date)?;
+        let midnight = |d: NaiveDate| d.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
+        let end_at = if request.key.market == "kr" {
+            midnight(end) + 16 * 3600
+        } else {
+            use chrono::Datelike;
+            chrono_tz::America::New_York.with_ymd_and_hms(end.year(), end.month(), end.day(), 16, 0, 0)
+                .single().context("period close")?.timestamp()
+        };
+        let start_at = if request.key.market == "kr" {
+            midnight(start) - 9 * 3600
+        } else {
+            use chrono::Datelike;
+            chrono_tz::America::New_York.with_ymd_and_hms(start.year(), start.month(), start.day(), 0, 0, 0)
+                .single().context("period start")?.timestamp()
+        };
+        (start_at, end_at)
+    };
+    Ok(Bar { candle, settlement_at,
+        state: if at >= settlement_at { PeriodState::Closed } else { PeriodState::Forming },
+        current_bar: at >= start && at < settlement_at })
+}
+
 fn valid_bar(c: &Candle) -> bool {
     [c.open, c.high, c.low, c.close, c.volume]
         .iter()
         .all(|n| n.is_finite())
         && c.ts > 0
-        && c.low > 0.0
-        && c.high >= c.open.max(c.close)
-        && c.low <= c.open.min(c.close)
+        && [c.open, c.high, c.low, c.close].iter().all(|price| *price > 0.0)
+        && (c.volume == 0.0
+            || (c.high >= c.open.max(c.close) && c.low <= c.open.min(c.close)))
         && c.volume >= 0.0
 }
 fn load(path: &Path, key: &Key) -> Result<Option<Saved>> {
@@ -587,9 +575,6 @@ fn load(path: &Path, key: &Key) -> Result<Option<Saved>> {
         bail!("cache byte limit");
     }
     let saved: Saved = serde_json::from_slice(&std::fs::read(path)?)?;
-    if finality::applies(key) && saved.krx_finality_version != 1 {
-        bail!("KRX cache needs next-trading-day response evidence");
-    }
     if saved.key != *key
         || saved.bars.len() > MAX_BARS
         || saved.bars.iter().any(|c| !valid_bar(c))
@@ -708,25 +693,6 @@ async fn read_owned<P: provider::Provider>(
         return index_year::read(request, p).await;
     }
     let mut response = Response::new(request);
-    let authority = crate::wts_calendar::load(root).ok();
-    let mut bounded = request.clone();
-    let calendar = match if watch_bot && request.key.timeframe.ends_with('m') {
-        watch_bot_minute_window(root, &mut bounded)
-    } else {
-        expected(root, request)
-    } {
-        Ok(e) => e,
-        Err(_) => return Ok(response.fail(Health::Unverified, "calendar_unverified")),
-    };
-    let request = &bounded;
-    if calendar.len() > MAX_BARS {
-        bail!("request exceeds thin cache bar limit");
-    }
-    response.last_required_closed_ts = match last_required_closed(root, request) {
-        Ok(ts) => Some(ts),
-        Err(_) => return Ok(response.fail(Health::Unverified, "calendar_unverified")),
-    };
-    response.continuity_from = Some(continuity_start(root, request)?);
     let dir = Path::new(root).join("history-cache");
     let path = dir.join(format!("{}.json", request.key.file_id()?));
     let mut saved = match load(&path, &request.key) {
@@ -743,17 +709,6 @@ async fn read_owned<P: provider::Provider>(
             .filter(|c| provider::bar_date(&request.key, c.ts).is_ok_and(|d| d <= request.to))
             .take(2).copied().collect::<Vec<_>>())
         .unwrap_or_default();
-    if request.key.index() {
-        // Saved rows have already passed schema and settlement validation.
-        // Recheck this request's calendar before exposing their original dates.
-        if let Some(s) = &saved {
-            response.display_bars = calendar.iter()
-                .filter(|e| e.state == PeriodState::Closed)
-                .filter_map(|e| s.bars.iter().find(|c| c.ts == e.ts).map(|c| Bar {
-                    candle: *c, state: e.state, settlement_at: e.settled_at, current_bar: false,
-                })).collect();
-        }
-    }
     let known_first = saved.as_ref().and_then(|s| s.first_supplied_ts.or_else(|| s.bars.first().map(|c| c.ts)));
     let pending_before = saved.as_ref().and_then(|s| s.pending_before);
     let stock_daily = request.key.market == "kr" && !request.key.index() && request.key.timeframe == "D";
@@ -763,22 +718,9 @@ async fn read_owned<P: provider::Provider>(
         // On a warm covered range fetch only the tail plus its two overlap bars.
         let first_date = provider::bar_date(&request.key, first.ts)?;
         if pending_before.is_some()
-            || saved.as_ref().is_some_and(|s| {
-                // Calendar coverage alone cannot prove the older provider-only
-                // prefix of a newly enlarged warmup request. Re-read that range.
-                (prefix_covered(s) || request.from >= response.continuity_from.expect("calendar start")
-                    || (watch_bot
-                        && request.key.timeframe.ends_with('m')
-                        && s.bars.len() == MAX_BARS)
-                    || s.bars.first().is_some_and(|c| {
-                        provider::bar_date(&request.key, c.ts).is_ok_and(|d| d <= request.from)
-                    }))
-                    && calendar
-                        .iter()
-                        .filter(|e| e.state == PeriodState::Closed)
-                        .all(|e| s.bars.iter().any(|c| c.ts == e.ts)
-                            || (prefix_covered(s) && known_first.is_some_and(|first| e.ts < first)))
-            })
+            || saved.as_ref().is_some_and(|s| prefix_covered(s)
+                || (watch_bot && request.key.timeframe.ends_with('m') && s.bars.len() == MAX_BARS)
+                || s.bars.first().is_some_and(|c| provider::bar_date(&request.key, c.ts).is_ok_and(|d| d <= request.from)))
         {
             query.from = first_date.min(request.to);
         } else {
@@ -893,8 +835,6 @@ async fn read_owned<P: provider::Provider>(
     response.provider_calls = calls;
     let pending_before = batch.pending_before;
     let covered_from = if stock_daily && pending_before.is_none()
-        && (!finality::applies(&request.key) || request.from >= response.continuity_from.expect("calendar start")
-            || finality::archived(&request.key.timeframe, response.continuity_from.expect("calendar start").pred_opt().context("date overflow")?)?)
     {
         Some(saved.as_ref().and_then(|s| s.covered_from).map_or(if response.discarded { request.from } else { query.from }, |old| old.min(query.from)))
     } else {
@@ -903,109 +843,18 @@ async fn read_owned<P: provider::Provider>(
     let mut merged: BTreeMap<i64, Candle> = saved
         .map(|s| s.bars.into_iter().map(|c| (c.ts, c)).collect())
         .unwrap_or_default();
-    // Re-evaluate finality for the fetched tail using this exact calendar and
-    // as_of. Saved history outside this requested range is never returned here.
-    let mut query_expectation = request.clone();
-    query_expectation.from = query.from.min(request.from);
-    query_expectation.to = query.to.max(request.to);
-    let mut fetched_expected = match expected(root, &query_expectation) {
-        Ok(e) => e,
-        Err(_) => return Ok(response.fail(Health::Unverified, "calendar_unverified")),
-    };
-    // Time passing cannot promote an earlier response. Missing receipt evidence
-    // stays provisional, including after a retry or partial backfill.
-    if finality::applies(&request.key) {
-        for e in &mut fetched_expected {
-            if !finality::archived(&request.key.timeframe, e.date)?
-                && batch.received_at.is_none_or(|at| at.timestamp() < e.settled_at) {
-                e.state = PeriodState::Forming;
-            }
-        }
-    }
-    for e in &fetched_expected {
-        if e.state == PeriodState::Closed {
-            if let Some(c) = batch.bars.get(&e.ts) {
-                merged.insert(e.ts, *c);
-            }
-        } else {
-            merged.remove(&e.ts);
-        }
-    }
-    let continuity_from = response.continuity_from.expect("validated calendar start");
-    for c in batch.bars.values() {
-        let date = provider::bar_date(&request.key, c.ts)?;
-        if date >= request.from && date < continuity_from {
-            if finality::applies(&request.key) && !finality::archived(&request.key.timeframe, date)? {
-                // Post-launch provider-only history has no admitted next-day calendar
-                // proof. Return the observation, but never persist it as Closed.
-                merged.remove(&c.ts);
-                response.bars.push(Bar { candle: *c, state: PeriodState::Forming, settlement_at: 0, current_bar: false });
-            } else {
-                merged.insert(c.ts, *c);
-            }
-        }
-    }
-    for c in merged.values() {
-        let date = provider::bar_date(&request.key, c.ts)?;
-        if date >= request.from && date <= request.to && date < continuity_from {
-            response.bars.push(Bar {
-                candle: *c,
-                state: PeriodState::Closed,
-                settlement_at: c.ts,
-                current_bar: false,
-            });
-        }
-    }
-    // Explicit evidence of no trade/restricted supply replaces an older bar.
-    for ts in batch.absences.keys() {
-        merged.remove(ts);
-    }
+    merged.extend(batch.bars.iter().map(|(ts, c)| (*ts, *c)));
     let first_supplied = merged.keys().next().copied();
     let first_supplied_ts = match (known_first, first_supplied) {
         (Some(old), Some(new)) => Some(old.min(new)),
         (old, new) => old.or(new),
     };
-    for expected in &calendar {
-        let e = if finality::applies(&request.key) {
-            fetched_expected.iter().find(|e| e.ts == expected.ts).unwrap_or(expected)
-        } else { expected };
-        if (watch_bot || (stock_daily && covered_from.is_some_and(|from| from <= request.from)))
-            && !request.key.index() && pending_before.is_none()
-            && first_supplied_ts.is_some_and(|first| e.ts < first)
-        {
-            continue; // stock pre-listing; an index's expired supply window is missing history
+    for c in merged.values() {
+        let date = provider::bar_date(&request.key, c.ts)?;
+        if (request.from..=request.to).contains(&date) {
+            response.bars.push(observed_bar(request, *c)?);
+            response.continuity.push(Continuity { ts: c.ts, state: Health::Healthy });
         }
-        if e.state == PeriodState::Forming {
-            if let Some(c) = batch.bars.get(&e.ts) {
-                response.bars.push(Bar {
-                    candle: *c,
-                    state: e.state,
-                    settlement_at: e.settled_at,
-                    current_bar: e.current_bar,
-                });
-            }
-            continue;
-        }
-        let state = if let Some(h) = batch.absences.get(&e.ts) {
-            *h
-        } else if let Some(c) = merged.get(&e.ts) {
-            response.bars.push(Bar {
-                candle: *c,
-                state: e.state,
-                settlement_at: e.settled_at,
-                current_bar: false,
-            });
-            Health::Healthy
-        } else if batch
-            .bars
-            .first_key_value()
-            .is_none_or(|(first, _)| e.ts < *first)
-        {
-            Health::ProviderNotProvided
-        } else {
-            Health::Gap
-        };
-        response.continuity.push(Continuity { ts: e.ts, state });
     }
     if watch_bot && request.key.timeframe.ends_with('m') && response.bars.len() > MAX_BARS {
         response.bars.drain(..response.bars.len() - MAX_BARS);
@@ -1017,32 +866,17 @@ async fn read_owned<P: provider::Provider>(
         } else {
             pending_before
         };
-    response.health = response
-        .continuity
-        .iter()
-        .find(|s| s.state != Health::Healthy)
-        .map_or(Health::Healthy, |s| s.state);
-    let closed_view = crate::chart_view::project(&response.bars,
-        |b| b.state == PeriodState::Closed,
-        |b| b.state == PeriodState::Closed && Some(b.candle.ts) == response.last_required_closed_ts,
-        usize::MAX);
-    if response.health == Health::Healthy
-        && ((!watch_bot || request.key.timeframe.ends_with('m')) && closed_view.matched < request.min_bars
-            || closed_view.current.is_none())
-    {
+    response.last_required_closed_ts = response.bars.iter().rev()
+        .find(|b| b.state == PeriodState::Closed).map(|b| b.candle.ts);
+    response.health = Health::Healthy;
+    let closed_count = response.bars.iter().filter(|b| b.state == PeriodState::Closed).count();
+    if closed_count < request.min_bars {
         response.health = Health::Gap;
         response.reason = Some("insufficient_closed_history".into());
     }
     if pending_before.is_some() {
         response.health = Health::Unverified;
         response.reason = Some("history_backfill_in_progress".into());
-    }
-    if authority
-        .as_ref()
-        .is_none_or(|s| !s.is_current().unwrap_or(false))
-    {
-        response.display_bars.clear();
-        return Ok(response.fail(Health::Unverified, "calendar_changed_during_fetch"));
     }
     response.verified = pending_before.is_none();
     if !watch_bot && response.verified {

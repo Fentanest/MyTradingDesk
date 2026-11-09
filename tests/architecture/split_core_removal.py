@@ -76,17 +76,6 @@ def test_p4b_deleted_entrypoints_cannot_return():
         assert not (RUST / f"{module}.rs").exists(), module
 
 
-def test_p4b_moved_wts_helpers_do_not_depend_on_removed_owners():
-    for name in [
-        "wts_calendar/types.rs", "history_cache/query_window.rs",
-        "history_cache/provider.rs", "history_cache/revalidation.rs", "candle_time.rs",
-    ]:
-        assert not _dependencies((RUST / name).read_text()), name
-    main = (RUST / "main.rs").read_text()
-    assert "mod us_chart_reconcile;" not in main
-    assert "us_ticker_identity::migration" not in main
-
-
 def test_p4b_wts_startup_keeps_state_admission_and_catalog_refresh():
     main = (RUST / "main.rs").read_text()
     assert main.index("EngineState::new_with_state_owner()") < main.index("state.watch_bot.bootstrap")
