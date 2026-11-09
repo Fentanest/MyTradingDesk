@@ -118,8 +118,12 @@ func TestMarketIndexTimepriceUsesCoreCacheWithoutStoreFallback(t *testing.T) {
 		{"0001", "001", "unverified", "overlap_verification_unavailable", false},
 	} {
 		t.Run(tc.symbol, func(t *testing.T) {
-			observed := time.Now().Add(-10 * time.Minute)
-			date := observed.In(kstZone).Format("20060102")
+			now := time.Now()
+			boundary, _ := indexMinuteBoundary(nil, nil, now)
+			observed, _ := time.ParseInLocation("20060102", boundary.Date, kstZone)
+			observed = observed.Add(8*time.Hour + 55*time.Minute)
+			date := boundary.Date
+			currentDate := now.In(kstZone).Format("20060102")
 			var calls, storeCalls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
@@ -140,7 +144,7 @@ func TestMarketIndexTimepriceUsesCoreCacheWithoutStoreFallback(t *testing.T) {
 					if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 						t.Fatal(err)
 					}
-					if r.Method != http.MethodPost || input.Key != (chartCacheKey{"kr", "J", tc.symbol, "5m", true, "J"}) || input.To != time.Now().In(kstZone).Format("2006-01-02") || input.From != input.To || input.MinBars != 1 || input.AsOf == "" {
+					if r.Method != http.MethodPost || input.Key != (chartCacheKey{"kr", "J", tc.symbol, "5m", true, "J"}) || input.To != observed.Format("2006-01-02") || input.From != input.To || input.MinBars != 1 || input.AsOf == "" {
 						t.Errorf("unexpected cache request: %s %#v", r.Method, input)
 					}
 					// Even abnormal replies contain a real bar: it must not be
@@ -191,8 +195,11 @@ func TestMarketIndexTimepriceUsesCoreCacheWithoutStoreFallback(t *testing.T) {
 				if response.StatusCode != 200 || body["chart_source"] != "history-cache:KIS" || body["freshness"] != "fresh" || parseFloat64Loose(asMap(body["live_quote"])["bstp_nmix_prpr"]) != 110 {
 					t.Fatalf("unexpected quote/owner: %#v", body)
 				}
+				expectedOutput := 1
+				if attempt == 1 && date != currentDate {
+					expectedOutput = 0
+				}
 				if tc.health == "healthy" {
-					expectedOutput := 1
 					if len(asArray(body["output"])) != expectedOutput || body["chart_freshness"] != "fresh" || body["chart_data_as_of"] != date {
 						t.Fatalf("healthy chart: %#v", body)
 					}
@@ -200,8 +207,15 @@ func TestMarketIndexTimepriceUsesCoreCacheWithoutStoreFallback(t *testing.T) {
 					if len(asArray(body["output"])) != 0 || len(asArray(body["display_bars"])) != 1 || body["chart_freshness"] != "stale" || body["chart_intraday_verified"] != false || body["chart_cache_verified"] != false || body["chart_data_as_of"] != date {
 						t.Fatalf("display must retain source date without verification: %#v", body)
 					}
-				} else if len(asArray(body["output"])) != 1 || parseFloat64Loose(asMap(asArray(body["output"])[0])["bstp_nmix_prpr"]) != 105 || body["chart_cache_health"] != tc.health {
+				} else if len(asArray(body["output"])) != expectedOutput || body["chart_cache_health"] != tc.health {
 					t.Fatalf("abnormal cache must expose reason without filling: %#v", body)
+				}
+				rows := asArray(body["output"])
+				if len(rows) == 0 {
+					rows = asArray(body["display_bars"])
+				}
+				if len(rows) != 1 || parseFloat64Loose(asMap(rows[0])["bstp_nmix_prpr"]) != 105 {
+					t.Fatalf("received price lost: %#v", body)
 				}
 			}
 			if calls.Load() != 2 || storeCalls.Load() != 0 {
@@ -255,5 +269,19 @@ func TestSWP14IndexStaleQuoteCacheDoesNotFeedBenchmark(t *testing.T) {
 	}
 	if resp.StatusCode != 200 || len(asArray(body["output"])) != 0 || len(asArray(body["display_bars"])) != 1 || body["chart_intraday_verified"] != false || body["freshness"] != "stale" {
 		t.Fatalf("cached observation leaked to current benchmark input: %#v", body)
+	}
+}
+
+func TestIndexMinuteBoundaryUsesReceivedDateWithoutCalendar(t *testing.T) {
+	now := time.Date(2026, 10, 20, 11, 0, 0, 0, kstZone)
+	boundary, err := indexMinuteBoundary(nil, &Deps{DataRoot: t.TempDir()}, now,
+		p3cBar(indexMinuteTestTS(2026, 10, 19, 15, 30), 1, "Closed"),
+		p3cBar(indexMinuteTestTS(2026, 10, 16, 15, 30), 1, "Closed"))
+	if err != nil || boundary.Date != "20261019" {
+		t.Fatalf("received date changed: %+v %v", boundary, err)
+	}
+	boundary, err = indexMinuteBoundary(nil, nil, time.Date(2026, 10, 19, 8, 59, 0, 0, kstZone))
+	if err != nil || boundary.Date != "20261016" {
+		t.Fatalf("Monday before open: %+v %v", boundary, err)
 	}
 }

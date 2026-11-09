@@ -48,6 +48,7 @@ func marketIndexTimeprice(d *Deps) fiber.Handler {
 		if entry, ok := loadFreshMarketCache(cacheKey); ok {
 			payload := cloneMarketPayload(entry.payload)
 			if payload["chart_data_as_of"] != time.Now().In(kstZone).Format("20060102") {
+				isolateIndexDisplayBars(payload)
 				payload["chart_intraday_verified"] = false
 			}
 			return c.JSON(payload)
@@ -59,6 +60,7 @@ func marketIndexTimeprice(d *Deps) fiber.Handler {
 		if quoteErr != nil || liveRow == nil {
 			if entry, ok := loadStaleMarketCache(cacheKey); ok {
 				stale := cloneMarketPayload(entry.payload)
+				isolateIndexDisplayBars(stale)
 				stale["chart_freshness"] = "stale"
 				stale["freshness"] = "stale"
 				stale["chart_intraday_verified"] = false
@@ -112,6 +114,7 @@ func marketIndexTimeprice(d *Deps) fiber.Handler {
 					c := bar.Candle
 					candles = append(candles, fiber.Map{"ts": c.Ts, "open": c.Open, "high": c.High, "low": c.Low, "close": c.Close, "volume": c.Volume})
 				}
+				boundary, _ = indexMinuteBoundary(c, d, now, bars...)
 				rows := indexMinuteCandlesToKISOutput(candles)
 				chartMeta := addIndexFreshness(fiber.Map{}, rows, boundary)
 				if len(cache.Bars) > 0 {
@@ -139,10 +142,40 @@ func marketIndexTimeprice(d *Deps) fiber.Handler {
 }
 
 // The benchmark reader consumes output without inspecting freshness metadata.
-// Minute charts may use today's confirmed open day before daily finality.
-// The core still owns session windows, settlement and complete-prefix checks.
-func indexMinuteBoundary(c *fiber.Ctx, d *Deps, now time.Time) (indexCalendarBoundary, error) {
-	return indexCalendarBoundary{Date: now.In(kstZone).Format("20060102"), CheckedAt: now}, nil
+// Keep prior observations available for display without treating them as current.
+func isolateIndexDisplayBars(payload fiber.Map) {
+	if rows := asArray(payload["output"]); len(rows) > 0 {
+		payload["display_bars"] = rows
+	}
+	payload["output"] = []any{}
+}
+
+// Actual observations own their market date. Before any rows arrive, use the
+// regular opening clock and weekdays; calendar entries are diagnostic only.
+func indexMinuteBoundary(c *fiber.Ctx, d *Deps, now time.Time, received ...chartCacheBar) (indexCalendarBoundary, error) {
+	local := now.In(kstZone)
+	day := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, kstZone)
+	if len(received) > 0 {
+		latest := received[0].Candle.Ts
+		for _, bar := range received[1:] {
+			if bar.Candle.Ts > latest {
+				latest = bar.Candle.Ts
+			}
+		}
+		day = time.Unix(latest, 0).In(kstZone)
+	} else if local.Hour() < 9 {
+		day = day.AddDate(0, 0, -1)
+		for day.Weekday() == time.Saturday || day.Weekday() == time.Sunday {
+			day = day.AddDate(0, 0, -1)
+		}
+	}
+	boundary := indexCalendarBoundary{Date: day.Format("20060102"), CheckedAt: now}
+	if d != nil {
+		if entry, err := wtsCalendarForDeps(d).MarketLiveEntry("kr", "krx", boundary.Date); err == nil {
+			boundary.Source = entry.Source
+		}
+	}
+	return boundary, nil
 }
 
 // indexRootQuoteToKISOutput maps the official KIS root quote to the existing
