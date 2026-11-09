@@ -131,7 +131,7 @@ test.describe("정식 보드 모바일 재설계", () => {
   });
 
   for (const [path, title] of [
-    ["/trading/builder", "전략 빌더"],
+    ["/trading/builder", "전략 가져오기"],
     ["/trading/watch-bot", "워치봇 모의"],
     ["/trading/markets/agents", "AI 분석"],
     ["/trading/markets/watchlist", "구독 설정"],

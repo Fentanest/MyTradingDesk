@@ -2,7 +2,7 @@ import path from "node:path";
 import { mkdirSync } from "node:fs";
 import { expect, test } from "../support/n13-offline";
 const screens = [
-  ["builder", "/trading/builder", "전략 빌더"],
+  ["builder", "/trading/builder", "전략 가져오기"],
   ["kr-desk", "/trading/markets", "국내 주식 데스크"],
   ["us-desk", "/trading/markets/overseas-stock", "미국 주식 데스크"],
   ["portfolio", "/trading/portfolio", "포트폴리오"],

@@ -88,6 +88,8 @@ test("W6: file and clipboard import, confirmed reload, watchbot selection and mo
   expect(saves[0].builder_state).toEqual(stored[0].state);
   expect(saves[0].params.threshold).toBe(30);
   expect(saves[0].enabled).toBe(false);
+  await expect(dialog.getByText("모의 저장 요청 확인", { exact: true })).toBeVisible();
+  await dialog.screenshot({ path: path.join(shots, `${info.project.name}-watchbot-save-error.png`) });
   writeFileSync(path.join(artifact, `${info.project.name}-w6-import.json`), JSON.stringify({ writes, stored, preview, saves }, null, 2));
 });
 
