@@ -1,5 +1,15 @@
 # WTS-DEGATE — 달력·완전성 차단 제거 계획 r2
 
+## 정본화 보정 (총괄 Claude, 2026-11-10 00:5x KST)
+
+- 요청 모드 **plan-and-implement**(사용자 11/09 결정: 달력 = 실주문 안전뿐, 증권사 응답 봉 전부 저장·사용, 무거래 `-`, 결정 없는 제한 제거, 값 변화 못 잡는 시험 정리). 계획 상태 **정본** — Astra 1차 보완 필요(B1~B3) → r2 `186240cb` **승인**(`.team/reviews/RV-PLAN-DEGATE/REPORT-r3.md`, 남은 차단 0).
+- 구현 허가: **W0+W1 즉시**(Sol, 이 worktree 이어서 사용; 저장/시간 고위험 → 안정화 직후 Sonnet 검수) → W2~W6 순차(각 회수 뒤 발주) → W7~W10 공통화는 W2~W4 검수 뒤 별도 판정 → W11 시험 잔여 → W12 통합·격리 인수·개인 환경 반영. 실주문 안전(W5 KEEP1~5)은 유지.
+- 공동 계약 `contracts/strategy/semantics.md`: 공동 문안 원본 = 이 계획 §7.3. 백테스트는 W3 소유자가 같은 바이트 사본 반영, 두 통합 담당이 SHA-256 대조.
+- 총괄 확정 의미(계산 시각 표·부분 수신·forming·되돌림·구 승인값)는 `.team/decisions.md` 맨 끝 두 절이 정본이며 본문과 다르면 결정이 우선.
+
+---
+
+
 - 작업 ID: WTS-DEGATE-PLAN / 작성: Sol 배정, 서명 Codx / 2026-11-09.
 - 요청: `!계획!`. **현재 수행 모드 `plan-only`, 상태 `r2 보완·Astra 재검토 대기`, 제품 구현 허가 없음.** 전체 절차의 구현 의향과 이 작업자의 계획 작성 권한을 구분한다. Astra 검토·총괄 정본화·명시적 구현 배정 전에는 아래 구현을 시작하지 않는다.
 - 기준: 브랜치 `wts-degate-plan`, HEAD `6edd31ed4d987aa94c5b8e3206a9079347c9a9d3`, worktree `/home/better0101/projects/mytradingdesk/mytradingdesk/.worktrees/wts-degate-plan`. 착수 시 staged/unstaged/untracked 변경 없음.
