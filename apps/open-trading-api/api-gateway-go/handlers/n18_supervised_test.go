@@ -19,6 +19,7 @@ import (
 )
 
 func TestN18OperatorActualPrepareChallengeSubmitReplayAndRestart(t *testing.T) {
+	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
 	control, tokenPath := newTestOperatorControl(t)
 	keyPath := filepath.Join(t.TempDir(), "internal-fixture-key")
 	if e := os.WriteFile(keyPath, bytes.Repeat([]byte("k"), 64), 0600); e != nil {
@@ -103,6 +104,17 @@ func TestN18OperatorActualPrepareChallengeSubmitReplayAndRestart(t *testing.T) {
 		t.Fatal("duplicate challenge")
 	}
 	submit.ChallengeID = challenge["challenge_id"].(string)
+	// A command prepared and approved while enabled cannot send after locking.
+	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "false")
+	for _, route := range []string{"prepare", "submit"} {
+		status, raw := call(route, submit, true)
+		var blocked map[string]any
+		_ = json.Unmarshal(raw, &blocked)
+		if status != 403 || blocked["reason_code"] != liveOrdersDisabledCode || blocked["sent"] != false || blocked["message"] != liveOrdersDisabledMessage || oauth.Load() != 1 || accounts.Load() != 1 || sends.Load() != 0 {
+			t.Fatalf("locked %s reached credentials or sender: %d %s", route, status, raw)
+		}
+	}
+	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
 	var wg sync.WaitGroup
 	for n := 0; n < 16; n++ {
 		wg.Add(1)

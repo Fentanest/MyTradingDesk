@@ -119,6 +119,9 @@ func n18Preview(command orderguard.Command) map[string]any {
 
 func RegisterN18Supervised(g fiber.Router, d *Deps) {
 	g.Post("/n18/orders/prepare", func(ctx *fiber.Ctx) error {
+		if rejectDisabledLiveOrder(ctx, false) {
+			return nil
+		}
 		c := d.N18
 		if !c.available() {
 			return n18Unavailable(ctx)
@@ -231,6 +234,9 @@ func RegisterN18Supervised(g fiber.Router, d *Deps) {
 		return ctx.Status(201).JSON(challenge)
 	})
 	g.Post("/n18/orders/submit", func(ctx *fiber.Ctx) error {
+		if rejectDisabledLiveOrder(ctx, false) {
+			return nil
+		}
 		c := d.N18
 		if c == nil || c.bindings == nil {
 			return n18Unavailable(ctx)

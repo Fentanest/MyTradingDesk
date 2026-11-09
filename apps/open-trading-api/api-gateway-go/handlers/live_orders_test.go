@@ -15,9 +15,12 @@ func TestLiveOrdersDefaultLockBeforeCredentials(t *testing.T) {
 	// Nil deps are deliberate: the consent check must precede credentials, reads,
 	// pending-order lookups, and any transport in all mutation entry points.
 	RegisterOrders(app.Group("/api/domestic-stock/order"), nil)
+	RegisterN18Supervised(app.Group("/api"), nil)
 	RegisterOverseasStockOrderGenerated(app.Group("/api/overseas-stock/order"), nil)
 	RegisterAutoTrading(app.Group("/api/auto-trading"), nil)
 	for _, tc := range []struct{ path, body string }{
+		{"/api/n18/orders/prepare", `{}`},
+		{"/api/n18/orders/submit", `{}`},
 		{"/api/domestic-stock/order/execute", `{}`},
 		{"/api/domestic-stock/order/cancel", `{"rvse_cncl_dvsn_cd":"01"}`},
 		{"/api/domestic-stock/order/cancel", `{"rvse_cncl_dvsn_cd":"02"}`},

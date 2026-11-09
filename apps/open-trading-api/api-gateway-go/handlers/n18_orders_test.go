@@ -15,6 +15,7 @@ import (
 // Deliberately absent Auth/broker objects are a tripwire: these actual HTTP
 // handlers must return the policy denial before dereferencing any of them.
 func TestN18DomesticHTTPBeforeAuthAccountOriginalAndDryRun(t *testing.T) {
+	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
 	now, _ := time.Parse(time.RFC3339, "2026-09-14T07:00:00Z")
 	d := &Deps{OrderAuthority: &OrderAuthority{Now: func() time.Time { return now }}}
 	app := fiber.New()

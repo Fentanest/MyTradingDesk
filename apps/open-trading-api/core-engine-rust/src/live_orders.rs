@@ -73,6 +73,15 @@ mod endpoint_tests {
             CODE
         );
         let raw = axum::body::Bytes::from_static(b"{}");
+        let supervised = crate::n18_supervised::submit(Default::default(), raw.clone()).await;
+        assert_eq!(supervised.status(), axum::http::StatusCode::FORBIDDEN);
+        let body = axum::body::to_bytes(supervised.into_body(), 4096)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["code"], CODE);
+        assert_eq!(body["sent"], false);
+        assert_eq!(body["message"], MESSAGE);
         assert_eq!(
             crate::order_api::order_cancel(State(state.clone()), Default::default(), raw.clone())
                 .await

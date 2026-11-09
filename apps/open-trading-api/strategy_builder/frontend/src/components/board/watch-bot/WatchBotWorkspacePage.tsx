@@ -558,7 +558,7 @@ export function WatchBotWorkspacePage({
                   {isLive ? "실전" : "모의"}
                 </span>
                 <span className="ds-badge ds-badge--muted">
-                  주문 실행: {dashboard.kill_switch ? "차단 중" : "허용"}
+                  주문 실행: {dashboard.kill_switch || (isLive && !liveOrders.enabled) ? "차단 중" : "허용"}
                 </span>
                 {isLive ? (
                   <span

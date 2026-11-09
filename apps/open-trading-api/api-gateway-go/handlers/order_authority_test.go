@@ -121,6 +121,7 @@ func n6Preview(t *testing.T, app *fiber.App, req OrderResolutionRequest) OrderRe
 	return r
 }
 func TestN6InvalidVenueHTTPAuditAndZeroCalls(t *testing.T) {
+	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
 	for _, venue := range []string{"", "SOR", "bogus", "nxt", " KRX"} {
 		for _, dry := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/%t", venue, dry), func(t *testing.T) {
@@ -143,6 +144,7 @@ func TestN6InvalidVenueHTTPAuditAndZeroCalls(t *testing.T) {
 	}
 }
 func TestN6ResolutionRevisionAndSerialization(t *testing.T) {
+	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
 	for _, kind := range []string{"missing", "mismatch", "boundary", "dry-run", "submit", "offhours"} {
 		t.Run(kind, func(t *testing.T) {
 			_, app, transport, now := n6Harness(t)
@@ -338,6 +340,7 @@ func TestN6MembershipCompleteSnapshotAndFailureIsolation(t *testing.T) {
 }
 
 func TestN6ModifyFreshPaginationProvenanceAndRevision(t *testing.T) {
+	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
 	for _, kind := range []string{"modify", "duplicate", "missing", "wrong-side", "wrong-code", "unknown-venue", "fresh-failure", "revision", "requested-venue"} {
 		t.Run(kind, func(t *testing.T) {
 			d, app, transport, _ := n6Harness(t)
@@ -446,6 +449,7 @@ func TestN6RoutingCapabilityHTTPMatrix(t *testing.T) {
 }
 
 func TestN6KnownNxtRuleAuthoritySurvivesMissingKrxRaw(t *testing.T) {
+	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
 	d, app, transport, _ := n6Harness(t)
 	d.OrderAuthority.Calendar = n6Calendar{state: map[string]string{"krx": "Unknown"}}
 	cap := d.OrderAuthority.Capability("ls", "prod", "kr", "005930", "BUY", "")
