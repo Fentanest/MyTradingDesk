@@ -650,7 +650,7 @@ async fn read_with_intent<P: provider::Provider>(
     };
     let owner_wait = started.elapsed();
     let mut timed = ownership::TimedProvider::new(p);
-    let result = ownership::CACHE_ROOT.scope(root.to_owned(),
+    let result = ownership::CACHE_ROOT.scope((root.to_owned(), request.key.clone()),
         Box::pin(read_owned(root, request, &mut timed, watch_bot, periodic))).await;
     let total = started.elapsed();
     if total >= std::time::Duration::from_secs(1) {
@@ -761,6 +761,7 @@ async fn read_owned<P: provider::Provider>(
         && saved.as_ref().and_then(|s| s.bars.last()).is_some_and(|last| {
             batch.bars.first_key_value().is_some_and(|(first, _)| last.ts < *first)
         });
+    let received_source_bars = batch.bars.clone();
     if provider::normalize(root, &query, &mut batch).is_err() {
         return Ok(response.fail(Health::Unverified, "provider_response_invalid"));
     }
@@ -785,8 +786,9 @@ async fn read_owned<P: provider::Provider>(
                     Ok(b) => b,
                     Err(e) => provider::Batch { failure: Some(e), pending_before: Some(request.to), ..Default::default() },
                 };
-                batch.bars.extend(fresh.bars);
-                fresh.bars = std::mem::take(&mut batch.bars);
+                let mut received = received_source_bars;
+                received.extend(fresh.bars);
+                fresh.bars = received;
                 batch = fresh;
                 if provider::normalize(root, request, &mut batch).is_err() {
                     return Ok(response.fail(Health::Unverified, "provider_response_invalid"));

@@ -245,8 +245,9 @@ fn insert(batch: &mut Batch, c: Candle, key: &Key) -> std::result::Result<(), Fa
 // Share the existing partial writer; no new lock, file format or admission proof.
 async fn checkpoint(r: &Request, batch: &Batch, calls: usize) -> std::result::Result<(), Failure> {
     if !super::display_acquisition::active() && !r.key.all_sessions() && !batch.bars.is_empty() {
-        if let Ok(result) = super::ownership::CACHE_ROOT.try_with(|root|
-            super::display_acquisition::persist_partial(root, r, batch)) {
+        if let Ok(result) = super::ownership::CACHE_ROOT.try_with(|(root, owned_key)|
+            if *owned_key == r.key { super::display_acquisition::persist_partial(root, r, batch) }
+            else { Ok(()) }) {
             result.map_err(|error| {
                 tracing::warn!(%error, "partial history save failed");
                 Failure::query()

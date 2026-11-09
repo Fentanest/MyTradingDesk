@@ -72,6 +72,7 @@ async fn first502_r2_forming_prefix_resumes_through_candidate_http() {
             } else {
                 assert_ne!(out["reason"],"provider_response_invalid");
                 assert_eq!(out["verified"],true);
+                assert_eq!(out["bars"].as_array().unwrap().last().unwrap()["candle"]["volume"], 108.0);
                 assert_ne!(out["health"],"unverified");
             }
         }
