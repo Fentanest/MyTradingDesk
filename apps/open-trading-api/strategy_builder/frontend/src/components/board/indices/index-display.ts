@@ -47,7 +47,7 @@ export function retainIndexChart(next: TileSnapshot, previous?: TileSnapshot | n
   if (next.points.length || !previous?.points.length) return next;
   return {
     ...next, points: previous.points, spark: previous.spark,
-    chartDataAsOf: previous.chartDataAsOf, chartIntradayVerified: false,
+    chartDataAsOf: previous.chartDataAsOf, chartCurrent: false,
     chartFreshness: "stale", chartError: undefined,
     chartStaleReason: next.chartError ?? next.chartStaleReason ?? "chart_unavailable",
   };

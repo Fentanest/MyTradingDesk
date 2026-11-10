@@ -49,7 +49,6 @@ func marketIndexTimeprice(d *Deps) fiber.Handler {
 			payload := cloneMarketPayload(entry.payload)
 			if payload["chart_data_as_of"] != time.Now().In(kstZone).Format("20060102") {
 				isolateIndexDisplayBars(payload)
-				payload["chart_intraday_verified"] = false
 			}
 			return c.JSON(payload)
 		}
@@ -63,7 +62,6 @@ func marketIndexTimeprice(d *Deps) fiber.Handler {
 				isolateIndexDisplayBars(stale)
 				stale["chart_freshness"] = "stale"
 				stale["freshness"] = "stale"
-				stale["chart_intraday_verified"] = false
 				stale["stale"] = true
 				stale["stale_reason"] = "KIS index representative index quote is unavailable"
 				return c.JSON(stale)
@@ -128,9 +126,6 @@ func marketIndexTimeprice(d *Deps) fiber.Handler {
 				if reason != "" {
 					result["chart_freshness"] = "stale"
 				}
-				// Core healthy covers every elapsed calendar slot in this one day.
-				// A holiday/previous-day cache is never promoted to today.
-				result["chart_intraday_verified"] = cache.Verified && reason == "" && boundary.Date == now.In(kstZone).Format("20060102") && chartMeta["data_as_of"] == boundary.Date
 				if reason, ok := chartMeta["stale_reason"]; ok {
 					result["chart_stale_reason"] = reason
 				}

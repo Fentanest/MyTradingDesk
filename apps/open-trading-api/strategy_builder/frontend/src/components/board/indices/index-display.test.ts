@@ -32,13 +32,13 @@ test("UI-059 missing source minutes explain incomplete coverage without claiming
 
 test("SW-P14 quote refresh failure retains last chart; recovery replaces it", () => {
   const point = { timestamp: 1792463400, label: "15:30", value: 100, open: 100, high: 100, low: 100, close: 100, volume: 0 };
-  const previous = { price: 100, change: 1, changePct: 1, points: [point], spark: [100], chartDataAsOf: "20261020", chartIntradayVerified: true };
+  const previous = { price: 100, change: 1, changePct: 1, points: [point], spark: [100], chartDataAsOf: "20261020", chartCurrent: true };
   const failed = { price: 101, change: 2, changePct: 2, points: [], spark: [], chartError: "Failed to fetch" };
   const retained = retainIndexChart(failed, previous);
   assert.equal(retained.price, 101);
   assert.equal(retained.chartDataAsOf, "20261020");
   assert.deepEqual(retained.points, previous.points);
-  assert.equal(retained.chartIntradayVerified, false);
+  assert.equal(retained.chartCurrent, false);
   assert.equal(retained.chartFreshness, "stale");
   assert.equal(indexDataNotice(retained.chartStaleReason, true), "조회 실패");
   assert.equal(retainIndexChart(previous, retained), previous);

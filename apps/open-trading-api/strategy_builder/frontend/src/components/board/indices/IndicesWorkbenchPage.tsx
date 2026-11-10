@@ -499,7 +499,7 @@ export function IndicesWorkbenchPage() {
   // Retain U9 absence + reason + CTA unless the server proves today's prefix.
   const intradayTile = timeframe === "intraday" && activeMajor ? currentTiles[activeMajor.id] : undefined;
   const intradayCurrent = timeframe === "intraday"
-    && intradayTile?.snap?.chartIntradayVerified === true && !intradayTile.requestError;
+    && intradayTile?.snap?.chartCurrent === true && !intradayTile.requestError;
   const intradayEmpty = timeframe === "intraday" && activeMajor != null
     && tileSeries(activeMajor, intradayTile).points.length === 0;
   const intradayEmptyReason = intradayTile?.requestError ?? intradayTile?.snap?.chartError ?? intradayTile?.snap?.chartStaleReason;
@@ -526,8 +526,7 @@ export function IndicesWorkbenchPage() {
   const calculationAllowed = timeframe !== "intraday"
     ? visibleKeys.every(key => currentSeries[key]?.source === "stored")
     : visibleKeys.every(key =>
-    key.startsWith("major:") && currentTiles[key.slice(6)]?.snap?.chartIntradayVerified === true
-      && !currentTiles[key.slice(6)]?.requestError);
+    key.startsWith("major:") && !currentTiles[key.slice(6)]?.requestError);
   const effectiveIndicators = effectiveIndexIndicators(indicators, calculationAllowed);
   const activeRangeReturn =
     calculationAllowed && activeFirst && activeLast && activeFirst.value !== 0

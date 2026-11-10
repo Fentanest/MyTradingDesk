@@ -204,7 +204,7 @@ func TestMarketIndexTimepriceUsesCoreCacheWithoutStoreFallback(t *testing.T) {
 						t.Fatalf("healthy chart: %#v", body)
 					}
 				} else if tc.reason == "overlap_verification_unavailable" || tc.health == "query_failed" {
-					if len(asArray(body["output"])) != 0 || len(asArray(body["display_bars"])) != 1 || body["chart_freshness"] != "stale" || body["chart_intraday_verified"] != false || body["chart_cache_verified"] != false || body["chart_data_as_of"] != date {
+					if len(asArray(body["output"])) != 0 || len(asArray(body["display_bars"])) != 1 || body["chart_freshness"] != "stale" || body["chart_cache_verified"] != false || body["chart_data_as_of"] != date {
 						t.Fatalf("display must retain source date without verification: %#v", body)
 					}
 				} else if len(asArray(body["output"])) != expectedOutput || body["chart_cache_health"] != tc.health {
@@ -254,7 +254,7 @@ func TestSWP14IndexStaleQuoteCacheDoesNotFeedBenchmark(t *testing.T) {
 	defer server.Close()
 	key := marketCacheKey("index-root-live", "001", "1")
 	row := fiber.Map{"bstp_nmix_prpr": 100, "stck_bsop_date": "20261020", "bsop_hour": "153000"}
-	storeMarketCache(key, domesticIndexTimepriceTRID, fiber.Map{"output": []any{row}, "live_quote": row, "chart_data_as_of": "20261020", "chart_intraday_verified": true}, -time.Second, time.Hour)
+	storeMarketCache(key, domesticIndexTimepriceTRID, fiber.Map{"output": []any{row}, "live_quote": row, "chart_data_as_of": "20261020"}, -time.Second, time.Hour)
 	defer func() { marketDataCache.mu.Lock(); delete(marketDataCache.items, key); marketDataCache.mu.Unlock() }()
 	app := fiber.New()
 	app.Get("/index", marketIndexTimeprice(&Deps{RustEngine: server.URL}))
@@ -267,7 +267,7 @@ func TestSWP14IndexStaleQuoteCacheDoesNotFeedBenchmark(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
-	if resp.StatusCode != 200 || len(asArray(body["output"])) != 0 || len(asArray(body["display_bars"])) != 1 || body["chart_intraday_verified"] != false || body["freshness"] != "stale" {
+	if resp.StatusCode != 200 || len(asArray(body["output"])) != 0 || len(asArray(body["display_bars"])) != 1 || body["freshness"] != "stale" {
 		t.Fatalf("cached observation leaked to current benchmark input: %#v", body)
 	}
 }

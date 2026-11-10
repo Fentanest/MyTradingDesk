@@ -104,13 +104,13 @@ test("U9 preserves actual overseas stale_reason independently from unavailable",
 });
 
 
-test("SW-P14-F2 domestic display rows never claim current authority; verified output still works", async () => {
+test("domestic display rows keep their points; only the server freshness decides the current label", async () => {
  const metadata={...krResponse([]).data,output2:undefined,output:[],display_bars:[kr],chart_cache_verified:false,chart_cache_health:"unverified",chart_intraday_verified:false,chart_freshness:"stale"};
  await mock(()=>({data:metadata}),async()=>{
-  const p=await fetchDomesticTile(MAJOR_INDICES[0]);assert.equal(p.points.length,1);assert.equal(p.chartIntradayVerified,false);assert.equal(p.chartDataAsOf,"20260903");
+  const p=await fetchDomesticTile(MAJOR_INDICES[0]);assert.equal(p.points.length,1);assert.equal(p.chartCurrent,false);assert.equal(p.chartDataAsOf,"20260903");
  });
  await mock(()=>({data:{...metadata,display_bars:[],output:[kr],chart_cache_verified:true,chart_cache_health:"healthy",chart_intraday_verified:true,chart_freshness:"fresh",chart_expected_data_as_of:"20260903"}}),async()=>{
-  const p=await fetchDomesticTile(MAJOR_INDICES[0]);assert.equal(p.points.length,1);assert.equal(p.chartIntradayVerified,true);
+  const p=await fetchDomesticTile(MAJOR_INDICES[0]);assert.equal(p.points.length,1);assert.equal(p.chartCurrent,true);
  });
 });
 
