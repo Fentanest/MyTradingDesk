@@ -1,17 +1,11 @@
 /** Bounded, user-requested chart history. No writes or background backfill. */
-import { apiGet, ApiError, type ApiRequestOptions } from "./client";
+import { apiGet, type ApiRequestOptions } from "./client";
 import { getOverseasLsChart } from "./overseas-market";
 import type { DailyLiveCandlesResponse, MinuteCandlesResponse } from "./market";
 import type { DeskCandle } from "@/components/markets/shared/desk/types";
 import { normalizeChartCandles, projectChartView, projectChartSeries } from "@/components/markets/shared/desk/live/chart-projection";
 import { planChartRequest } from "@/components/markets/shared/desk/live/chart-request";
 import { toDeskCandles, usMinuteGridExact } from "@/components/markets/shared/desk/live/us";
-
-export const DESK_HISTORY_CALENDAR_NOTICE = "장 달력 확인 전이라 이전 기간을 표시할 수 없습니다";
-
-function calendarUnverified(response: DailyLiveCandlesResponse | MinuteCandlesResponse | ApiError["payload"]) {
-  return response?.cache_reason === "calendar_unverified" || response?.provider_error_message === "calendar_unverified";
-}
 
 export function deskHistoryRange(before: number, timeframe: string, market: "kr" | "us", tradingDate?: string) {
   return planChartRequest({ market, timeframe, before, tradingDate, limit: 2000 }).range!;
@@ -50,18 +44,8 @@ export async function getDeskHistorySeries(args: DeskHistoryRequest, options?: A
   const params = new URLSearchParams({ market: args.session, period: args.timeframe, ...(!minute ? { from: range.from } : {}), to: range.to, limit: String(limit) });
   // With no from, the gateway selects its two preceding open dates from the
   // server calendar. A fixed calendar-day page can be entirely a holiday.
-  let response: DailyLiveCandlesResponse | MinuteCandlesResponse;
-  try {
-    response = await apiGet<DailyLiveCandlesResponse | MinuteCandlesResponse>(
-      `/api/markets/realtime/${minute ? "minute" : "daily"}-candles/${encodeURIComponent(args.code)}?${params}`, options);
-  } catch (error) {
-    // apiGet preserves normalized error-envelope details even on HTTP 502.
-    if (error instanceof ApiError && calendarUnverified(error.payload)) throw new Error(DESK_HISTORY_CALENDAR_NOTICE);
-    throw error;
-  }
-  if (calendarUnverified(response)) {
-    throw new Error(DESK_HISTORY_CALENDAR_NOTICE);
-  }
+  const response = await apiGet<DailyLiveCandlesResponse | MinuteCandlesResponse>(
+    `/api/markets/realtime/${minute ? "minute" : "daily"}-candles/${encodeURIComponent(args.code)}?${params}`, options);
   if (response.empty_kind === "history_backfill") throw new Error("과거 봉 채우는 중 — 다시 조회해 주세요");
   const input = minute && "minute_display" in response ? response.minute_display : undefined;
   const expected = ({ J: "krx", NX: "nxt", UN: "unified" } as Record<string, string>)[args.session];

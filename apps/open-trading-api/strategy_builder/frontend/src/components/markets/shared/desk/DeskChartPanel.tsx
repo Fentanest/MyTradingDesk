@@ -1,7 +1,7 @@
 "use client";
 
 import { usExchangeLabel } from "@/components/markets/shared/desk/presentation";
-import { getDeskHistorySeries, DESK_HISTORY_CALENDAR_NOTICE } from "@/lib/api/desk-history";
+import { getDeskHistorySeries } from "@/lib/api/desk-history";
 import { normalizeCandleSeries } from "./live/candles";
 
 /**
@@ -384,7 +384,7 @@ function DeskChartPanelImpl({
           rows: normalizeCandleSeries([...older.candles, ...prev.rows]),
           officialRows: normalizeCandleSeries([...older.officialCandles, ...prev.officialRows]), state: older.candles.length ? "" : "end" })); })
         .catch(error => { if (!abort.signal.aborted) setHistory(prev => prev.key !== historyKey ? prev : ({ ...prev,
-          state: error instanceof Error && error.message === DESK_HISTORY_CALENDAR_NOTICE ? "calendar" : "failed" })); })
+          state: "failed" })); })
         .finally(() => { if (historyRequest.current === abort) historyRequest.current = null; });
     };
   }, [acquisitionSettled, combined, history.state, historyKey, instrument.code, instrument.exchange, presentation.id, selectedSession, timeframe]);
@@ -1270,7 +1270,7 @@ function DeskChartPanelImpl({
       </div>
 
       {history.key === historyKey && history.state && <div className="ds-caption" role="status">
-        {history.state === "loading" ? "과거 시세 불러오는 중" : history.state === "end" ? "이전 자료 없음" : history.state === "calendar" ? DESK_HISTORY_CALENDAR_NOTICE : "과거 시세 조회 실패"}
+        {history.state === "loading" ? "과거 시세 불러오는 중" : history.state === "end" ? "이전 자료 없음" : "과거 시세 조회 실패"}
         {history.state === "failed" && <button onClick={() => requestOlderRef.current()}>다시 조회</button>}
       </div>}
       <div
