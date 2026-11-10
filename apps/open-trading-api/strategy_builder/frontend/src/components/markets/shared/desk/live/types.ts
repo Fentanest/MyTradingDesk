@@ -117,7 +117,6 @@ export type DeskCurrentBarState =
 export type DeskCandleAuthority = {
   acquisition?: import("@/lib/api/chart-observation").MinuteAcquisition;
   timeSlots?: { time: number }[];
-  displayComplete?: boolean;
   state: DeskCurrentBarState;
   currentBarTs: number | null;
   expectedBucket: string;

@@ -92,7 +92,6 @@ import { fetchContextCommunity } from "./community";
 import { fetchContextFinancials } from "./financials";
 import { fetchContextHeadlines } from "./headlines";
 import { fetchContextStockInfo } from "./stock-info";
-import { minuteDisplayGridExact } from "./minute-display-candles";
 // 국장과 **같은 문형**을 쓴다 — 같은 사실을 시장마다 다른 문장으로 말하지 않는다.
 import { emptySeriesNote, seriesAxisLabel } from "./series-empty";
 import {
@@ -296,6 +295,9 @@ const CHART_DAILY_TTL_MS = 300_000;
 // 캐시 상한 — 종목·주기 조합이 늘어도 맵이 무한히 자라지 않게 한다.
 const CHART_CACHE_MAX = 24;
 
+/** Whether N-minute buckets can be built from 1m rows on the shared UTC grid. */
+export const usMinuteGridExact = (minutes: number) => Number.isSafeInteger(minutes) && minutes > 0 && 60 % minutes === 0;
+
 async function loadUsChart(
   symbol: string,
   timeframe: string,
@@ -309,9 +311,9 @@ async function loadUsChart(
 ): Promise<OverseasLsChartSeries> {
   const requestedPeriod = overseasLsChartPeriod(timeframe);
   const minute = /m$/.test(requestedPeriod);
-  // Completion metadata is attached to 1m. Keep the native N path when its
-  // ET grid can differ from the server's UTC minute aggregation grid.
-  const exactGrid = minute && minuteDisplayGridExact(Number.parseInt(requestedPeriod, 10));
+  // Observation metadata is attached to 1m. A period that does not divide the hour
+  // keeps the provider's native N bars (their ET grid differs from the UTC grid).
+  const exactGrid = minute && usMinuteGridExact(Number.parseInt(requestedPeriod, 10));
   const period = exactGrid ? "1m" : requestedPeriod;
   const actualExchange = await actualExchangeOf(symbol, exchange);
   if (!actualExchange) {
@@ -567,7 +569,7 @@ export function toDeskCandles(
       // minute before its G3 boundary. A stale receipt cannot replace a
       // corrected API price or turn a real API row into "no trade".
       const apiOwned = deskChart?.apiObservation != null;
-      if (!apiOwned && projection?.state === "no_trade") return null;
+      // A received provider row stays official input even if a receipt calls it no-trade.
       const priceBearing = !apiOwned && (projection?.state === "final" || projection?.state === "forming");
       const open = priceBearing ? projection.open : bar.open;
       const high = priceBearing ? projection.high : bar.high;
@@ -592,7 +594,7 @@ export function toDeskCandles(
               marketSession: projection?.marketSession ?? binding?.marketSession ?? null,
               attribution: projection?.attribution ?? binding?.attribution ?? "unconfirmed",
               attributionReason: projection?.reason ?? binding?.reason ?? deskChartReason,
-              evidenceState: apiOwned ? bar.finality : projection?.state ?? "unavailable",
+              evidenceState: apiOwned || projection?.state === "no_trade" ? bar.finality : projection?.state ?? "unavailable",
               evidenceReason: projection?.reason ?? deskChartReason,
             }
           : {}),
@@ -750,7 +752,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     ctx.exchange,
     ctx.minuteAcquisition,
   );
-  if (series.chart_acquisition?.state === "partial") return partialMinutePatch(series.chart_acquisition, Number.parseInt(ctx.timeframe,10), null, time => {
+  if (series.chart_acquisition?.state === "partial" && !series.bars.length) return partialMinutePatch(series.chart_acquisition, Number.parseInt(ctx.timeframe,10), null, time => {
     const s = usSessionAt(new Date(time*1000));
     return s.code === "closed" ? null : `${s.tradingDate}:${s.code}`;
   });
@@ -791,7 +793,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       true,
     );
     const view = projectChartSeries({
-      rows: realMinutes, observation: series.deskChart?.apiObservation, minutes,
+      rows: realMinutes, observation: series.deskChart?.apiObservation, minutes, native: !usMinuteGridExact(minutes),
       facts: candleAuthority(series), error: series.error, liveError: series.liveError,
       liveLegOutcome: series.liveLegFailed ? "error" : undefined, emptyKind: series.emptyKind, retain: periodic.retain,
       notes: periodic.retain ? [periodic.note] : notes, emptyNotes: [emptySeriesNote({axisLabel: seriesAxisLabel(axis), unitLabel: `${ctx.timeframe}봉`, detail: series.emptyReason})],

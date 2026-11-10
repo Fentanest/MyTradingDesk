@@ -383,7 +383,7 @@ test("N15-R3-5 the panel passes the render data itself to the chart (not a text-
   // Both markets now use official rows and the same gap policy after paging.
   assert.match(panel, /selectIndicatorBars\(historyOfficialRows\)/);
   assert.match(panel, /selectIndicatorBars\(officialCandles \?\? rows\)/);
-  assert.match(panel, /const ind = useMemo\(\(\) => !indicatorsReady \|\| hasKrDailyView \|\| historyRows\.length[\s\S]*?projectChartIndicators\(indicatorInput, rows, deskIntervalMinutes\(timeframe\), indicatorsReady\)[\s\S]*?: indicators \?\? NO_INDICATORS,/);
+  assert.match(panel, /const ind = useMemo\(\(\) => hasKrDailyView \|\| historyRows\.length[\s\S]*?projectChartIndicators\(indicatorInput, rows, deskIntervalMinutes\(timeframe\)\)[\s\S]*?: indicators \?\? NO_INDICATORS,/);
   assert.equal(panel.match(/projectChartIndicators\(/g)?.length, 1);
   assert.match(panel, /deskFormingRender\(\{\s*rows,\s*forming: sessionFormingBar,\s*timeframe,\s*theme,\s*market: presentation\.id,\s*indicators: ind,/);
 });

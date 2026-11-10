@@ -106,10 +106,10 @@ import {
   planLiveBar,
   type LiveBarPlan,
 } from "./live/chart-bar";
-import { supplyWindowReasonLabel, type OverseasDeskChart } from "@/lib/api/overseas-market";
+import { type OverseasDeskChart } from "@/lib/api/overseas-market";
 import { planFirstChartWindow } from "./live/chart-request";
 import { deskIndicatorSegments } from "./live/indicators";
-import { minuteEstimateTooltip } from "./live/minute-display-candles";
+import { isNoTradeRow, minuteEstimateTooltip } from "./live/minute-display-candles";
 import {
   DESK_SLOT_PENDING,
   DeskSkeleton,
@@ -363,17 +363,18 @@ function DeskChartPanelImpl({
   const [krDailyView, setKrDailyView] = useState<"regular" | "after">("regular");
   const hasKrDailyView = presentation.id === "kr" && timeframe === "D" && candleAxis === "J";
   const rows = useMemo(() => hasKrDailyView ? krDailyDisplay(combined, krDailyView) : combined, [combined,hasKrDailyView,krDailyView]);
-  const indicatorsReady = !candleAuthority?.acquisition || candleAuthority.acquisition.state === "finished";
+  // Received rows compute official indicators even while the acquisition is partial or failed.
+  const acquisitionSettled = candleAuthority?.acquisition?.state !== "partial";
   const indicatorInput = useMemo(() => normalizeCandleSeries([
     ...selectIndicatorBars(historyOfficialRows),
     ...selectIndicatorBars(officialCandles ?? rows),
   ]), [historyOfficialRows, officialCandles, rows]);
-  const ind = useMemo(() => !indicatorsReady || hasKrDailyView || historyRows.length
-    ? projectChartIndicators(indicatorInput, rows, deskIntervalMinutes(timeframe), indicatorsReady)
-    : indicators ?? NO_INDICATORS, [indicatorsReady, hasKrDailyView, historyRows.length, indicatorInput, rows, indicators, timeframe]);
+  const ind = useMemo(() => hasKrDailyView || historyRows.length
+    ? projectChartIndicators(indicatorInput, rows, deskIntervalMinutes(timeframe))
+    : indicators ?? NO_INDICATORS, [hasKrDailyView, historyRows.length, indicatorInput, rows, indicators, timeframe]);
   useEffect(() => {
     requestOlderRef.current = () => {
-      if (!indicatorsReady || historyRequest.current || history.state === "end" || !combined.length) return;
+      if (!acquisitionSettled || historyRequest.current || history.state === "end" || !combined.length) return;
       const abort = new AbortController();
       historyRequest.current = abort;
       setHistory(prev => ({ ...prev, state: "loading" }));
@@ -386,7 +387,7 @@ function DeskChartPanelImpl({
           state: error instanceof Error && error.message === DESK_HISTORY_CALENDAR_NOTICE ? "calendar" : "failed" })); })
         .finally(() => { if (historyRequest.current === abort) historyRequest.current = null; });
     };
-  }, [indicatorsReady, combined, history.state, historyKey, instrument.code, instrument.exchange, presentation.id, selectedSession, timeframe]);
+  }, [acquisitionSettled, combined, history.state, historyKey, instrument.code, instrument.exchange, presentation.id, selectedSession, timeframe]);
   const rs = rsSeries ?? NO_RS;
   // N15-R3-5: per-candle render data of the D today cell (design tokens). The
   // official rows stay the indicator and live-tick input; an own-feed/paused
@@ -666,7 +667,7 @@ function DeskChartPanelImpl({
       const seg = (text: string, color?: string) =>
         `<span style="white-space:nowrap;${color ? `color:${color}` : ""}">${text}</span>`;
       const attributed = attributionByTimeRef.current.get(t);
-      const candlePrice = (value: number) => attributed?.estimate === "no_trade_display" ? "-" : price(value);
+      const candlePrice = (value: number) => isNoTradeRow(attributed) ? "-" : price(value);
       const parts: string[] = [
         seg(chartTimeFormatterRef.current.formatLabel(t)),
         seg(`시 ${candlePrice(bar.open)}`),
@@ -1170,7 +1171,7 @@ function DeskChartPanelImpl({
   const chg = last?.close != null && prev ? last.close - prev.close : null;
   const readoutColor = chg == null ? TV.muted : chg >= 0 ? dirC.up : dirC.down;
   const readoutSource = rows.find(row => row.time === last?.time);
-  const num = (v: number | undefined) => readoutSource?.estimate === "no_trade_display" ? "-" : (v == null ? "―" : presentation.price(v));
+  const num = (v: number | undefined) => isNoTradeRow(readoutSource) ? "-" : (v == null ? "―" : presentation.price(v));
   // U2: 일·주·월·년봉의 시/고/저/종은 공식 기간봉 그대로 두고(틱으로 덧칠하지 않는다),
   // 주기와 무관한 「현재가」를 별도 항목으로 함께 보여 준다 — 어느 주기에서도 같은 값.
   const periodPrice =
@@ -1184,7 +1185,6 @@ function DeskChartPanelImpl({
   const chartEmpty = staticChartEmpty && socketTailRender !== formingRender;
   const displayed = displayedCandleFacts(rows);
   const unconfirmedRows = rows.filter((row) => row.attribution === "unconfirmed");
-  const supplyWindows = deskChart?.supplyWindows ?? [];
   const unavailableRows = rows.filter((row) => row.evidenceState === "unavailable" || row.evidenceState === "conflict");
   const expectedSpan = (deskIntervalMinutes(timeframe) ?? 0) * 60;
   const gapIndexes = rows.flatMap((row, index) => {
@@ -1335,7 +1335,7 @@ function DeskChartPanelImpl({
           ) : null}
           {candleAuthority?.acquisition && candleAuthority.acquisition.state !== "finished" && (
             <span role="status" className="ds-caption">
-              {candleAuthority.acquisition.state === "partial" ? "불러오는 중 · 지표 계산 중" : "일부 구간 자료 없음 · 지표 확인 필요"}
+              {candleAuthority.acquisition.state === "partial" ? "불러오는 중 · 부분 자료 기준" : "통신 오류 · 부분 자료 기준"}
             </span>
           )}
           {/* 적재 범위 — 실 데스크는 DB 캔들스토어에서 과거 전체를 받아 온다.
@@ -1372,11 +1372,6 @@ function DeskChartPanelImpl({
               잠정 봉 포함{formingRender.indicatorBasis.includesUnsettled ? " · 지표 잠정" : ""}
             </span>
           ) : null}
-          {intraday && candleAuthority?.providerErrorClass === "gap" && !candleAuthority.displayComplete && rows.length > 0 ? (
-            <span data-desk-chart-partial="" className="ds-badge ds-badge--warning">
-              일부 구간 자료 없음
-            </span>
-          ) : null}
           {candleAuthority?.state === "missing_retryable" ? (
             <span data-desk-chart-degraded="" className="ds-badge ds-badge--warning">
               차트 데이터 다시 확인 중
@@ -1399,28 +1394,6 @@ function DeskChartPanelImpl({
               style={{ background: withAlpha(TV.muted, 0.18) }}
             >
               참고용 {unconfirmedRows.length}봉
-            </span>
-          ) : null}
-          {supplyWindows.map((window) => {
-            const label = supplyWindowReasonLabel(window.reason);
-            return (
-              <span
-                key={window.id}
-                data-desk-supply-window={window.id}
-                className="ds-badge ds-badge--warning"
-                title={`${window.tradingDate} · ${chartTimeFormatter.formatLabel(window.startTs)}~${chartTimeFormatter.formatLabel(window.endTsExclusive)} · ${window.expectedSlots}개 구간 · 자료 없음`}
-              >
-                공급 없음 · {label}
-              </span>
-            );
-          })}
-          {supplyWindows.length > 0 ? (
-            <span
-              data-desk-unobserved-unknown=""
-              className="ds-badge ds-badge--muted"
-              title="일부 구간의 거래 자료를 확인하지 못했습니다."
-            >
-              일부 구간 자료 없음
             </span>
           ) : null}
           {unavailableRows.length > 0 ? (

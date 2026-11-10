@@ -376,9 +376,7 @@ test("UC-5 KR provider format uses the shared projection without minting officia
       assert.equal(patch.overlay.officialCandles?.length,0);
       assert.equal(patch.overlay.candles?.filter(c=>c.estimate==='no_trade_display').length,complete?3:0);
       assert.ok(patch.overlay.indicators?.ma5.every(v=>v==null));
-      assert.equal(patch.overlay.candleAuthority?.displayComplete,complete);
-      if(complete)assert.doesNotMatch(patch.partialNote??'',/일부 데이터 없음/);
-      else assert.match(patch.partialNote??'',/일부 데이터 없음/);
+      assert.match(patch.partialNote??'',/일부 데이터 없음/);
     }
   } finally {globalThis.fetch=previous;}
 });

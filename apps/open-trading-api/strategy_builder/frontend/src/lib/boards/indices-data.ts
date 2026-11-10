@@ -536,11 +536,8 @@ async function fetchDomesticDailyWindow(
       typeof metadata.stale_reason === "string"
         ? metadata.stale_reason
         : "국내 지수 기간봉이 최신 확정 거래일을 충족하지 못했습니다.",
-      metadata.cache_verified === true ? points : [],
+      points,
     );
-  }
-  if (metadata?.cache_verified === true && metadata.cache_health === "provider_not_provided") {
-    throw new IndexSeriesUnavailable("일부 과거 자료 없음", points, metadata.freshness === "fresh" && metadata.history_partial === true);
   }
   return points;
 }

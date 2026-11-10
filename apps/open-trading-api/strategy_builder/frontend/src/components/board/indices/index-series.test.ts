@@ -145,12 +145,16 @@ test("SW-P14-F2 KIS category responses retain four-digit rows in the requested m
 });
 
 
-test("LIVE4 domestic weekly missing prefix retains verified chart with an explicit partial notice", async () => {
- for (const [verified, freshness] of [[true, "fresh"], [true, "stale"], [false, "stale"]] as const) {
+test("domestic weekly: received points are never hidden by a missing-prefix or unverified cache", async () => {
+ for (const [verified, freshness] of [[true, "fresh"], [false, "fresh"], [true, "stale"], [false, "stale"]] as const) {
   await mock(() => ({status:"success", data:{output2:[kr], freshness, cache_verified:verified, cache_health:"provider_not_provided",history_partial:verified}}), async () => {
+   if (freshness === "fresh") {
+    assert.equal((await fetchDomesticDailySeries("0001",undefined,"W")).length, 1);
+    return;
+   }
    await assert.rejects(fetchDomesticDailySeries("0001",undefined,"W"), e =>
-    e instanceof IndexSeriesUnavailable && e.displayPoints.length === (verified ? 1 : 0)
-      && e.latestFresh === (verified && freshness === "fresh") && e.message === (freshness === "fresh" ? "일부 과거 자료 없음" : "국내 지수 기간봉이 최신 확정 거래일을 충족하지 못했습니다."));
+    e instanceof IndexSeriesUnavailable && e.displayPoints.length === 1
+      && e.message === "국내 지수 기간봉이 최신 확정 거래일을 충족하지 못했습니다.");
   });
  }
 });
