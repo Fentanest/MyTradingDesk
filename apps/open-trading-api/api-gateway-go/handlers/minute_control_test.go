@@ -26,8 +26,9 @@ func TestMinuteControlServerLimitOwnerAndCancelRace(t *testing.T) {
 	if e.wire.Started != now.UnixMilli() || e.wire.Deadline != now.UnixMilli()+20000 {
 		t.Fatal("the server did not own the start and the 20 s limit", e.wire)
 	}
+	originalDeadline := e.wire.Deadline
 	now = now.Add(2 * time.Second)
-	if got, err := minuteRegister(s, session, q, true); err != nil || got != e || got.wire.Deadline != e.wire.Deadline {
+	if got, err := minuteRegister(s, session, q, true); err != nil || got != e || got.wire.Deadline != originalDeadline {
 		t.Fatal("registered cancel moved or lost the original request", err)
 	}
 	if _, err := minuteRegister(s, session, q, false); err == nil {
@@ -434,5 +435,143 @@ func TestMinuteAcquisitionIngressRejectsOtherConsumers(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatal("unsupported acquisition reached consumer")
+	}
+}
+
+func TestMinuteExpiredRequestIDCannotRestart(t *testing.T) {
+	for _, state := range []string{"completed", "cancel-first", "expired"} {
+		t.Run(state, func(t *testing.T) {
+			now := time.Now()
+			s := &WebSessions{now: func() time.Time { return now }}
+			session := &WebSession{}
+			q := minuteInput{RequestID: minuteID()}
+			e, err := minuteRegister(s, session, q, state == "cancel-first")
+			if err != nil {
+				t.Fatal(err)
+			}
+			deadline := e.wire.Deadline
+			if state != "expired" {
+				e.stop()
+			}
+			now = now.Add(21 * time.Second)
+			if late, err := minuteRegister(s, session, q, false); err == nil {
+				t.Cleanup(late.stop)
+				t.Fatalf("same request restarted: deadline delta=%d ms, context error=%v", late.wire.Deadline-deadline, late.ctx.Err())
+			}
+			fresh, err := minuteRegister(s, session, minuteInput{RequestID: minuteID()}, false)
+			if err != nil {
+				t.Fatal("new ID rejected:", err)
+			}
+			fresh.stop()
+			// A new registration prunes expired control records after one extra limit.
+			now = now.Add(minuteLimit)
+			pruner, err := minuteRegister(s, session, minuteInput{RequestID: minuteID()}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pruner.stop()
+			minuteRegistry.Lock()
+			retained := minuteRegistry.entries[minuteKey(e.wire)] != nil
+			minuteRegistry.Unlock()
+			if retained {
+				t.Fatal("ended ID retained beyond the short retention window")
+			}
+		})
+	}
+}
+
+func TestMinuteLazyOwnerConcurrentContinuation(t *testing.T) {
+	for i := 0; i < 300; i++ {
+		app, s, now := webSessionFixture(t)
+		*now = time.Now().UTC()
+		cookie := webLogin(t, app, "")
+		var session *WebSession
+		s.mu.Lock()
+		for _, v := range s.sessions {
+			session = v
+		}
+		s.mu.Unlock()
+		app.Get("/probe", controlledMinute(&Deps{WebSessions: s}, func(c *fiber.Ctx) error { return c.SendStatus(204) }))
+		gate := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-gate
+			e, err := minuteRegister(s, session, minuteInput{RequestID: minuteID()}, false)
+			if err != nil {
+				t.Error(err)
+			} else {
+				e.stop()
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			<-gate
+			req := webRequest("GET", "/probe?period=1m&acquisition=first_page_v1&request_generation=1&request_id=unknown&continuation="+strings.Repeat("a", 64), "", cookie)
+			res, err := app.Test(req, -1)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			res.Body.Close()
+			if res.StatusCode != 410 {
+				t.Errorf("unknown continuation status=%d", res.StatusCode)
+			}
+		}()
+		close(gate)
+		wg.Wait()
+	}
+}
+
+func TestMinuteCancelSameIDOtherSessionSurvives(t *testing.T) {
+	app, s, now := webSessionFixture(t)
+	*now = time.Now().UTC()
+	firstCookie, secondCookie := webLogin(t, app, ""), webLogin(t, app, "")
+	var first, second *WebSession
+	app.Get("/owner", func(c *fiber.Ctx) error {
+		session, err := s.Validate(c, c.Method(), "")
+		if session == nil {
+			return err
+		}
+		if first == nil {
+			first = session
+		} else {
+			second = session
+		}
+		return c.SendStatus(204)
+	})
+	webDo(t, app, webRequest("GET", "/owner", "", firstCookie), 204).Body.Close()
+	webDo(t, app, webRequest("GET", "/owner", "", secondCookie), 204).Body.Close()
+	if first == second {
+		t.Fatal("fixture did not create two sessions")
+	}
+	q := minuteInput{RequestID: minuteID()}
+	a, err := minuteRegister(s, first, q, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.stop()
+	b, err := minuteRegister(s, second, q, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.stop()
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var wire minuteWire
+		if json.NewDecoder(r.Body).Decode(&wire) != nil || wire != a.wire {
+			t.Error("wrong cancel wire")
+		}
+		fmt.Fprint(w, `{"cancelled":true}`)
+	}))
+	defer core.Close()
+	app.Post("/cancel", cancelMinute(&Deps{WebSessions: s, RustEngine: core.URL}))
+	raw, _ := json.Marshal(q)
+	webDo(t, app, webRequest("POST", "/cancel", string(raw), firstCookie), 200).Body.Close()
+	if a.ctx.Err() == nil {
+		t.Fatal("owner was not cancelled")
+	}
+	if b.ctx.Err() != nil {
+		t.Fatal("another session with the same request id was cancelled")
 	}
 }

@@ -439,6 +439,8 @@ export type DeskLiveTick = {
   code: string;
   /** 배치 마지막 체결가 = 봉 close. */
   price: number;
+  /** 같은 버킷에서 처음 받은 체결가. 당일 시가와 구분한다. */
+  batchOpen?: number;
   /** 배치 내 최고/최저 — 봉 high/low 누적용(마지막 값만 쓰면 꼬리가 잘린다). */
   batchHigh: number;
   batchLow: number;

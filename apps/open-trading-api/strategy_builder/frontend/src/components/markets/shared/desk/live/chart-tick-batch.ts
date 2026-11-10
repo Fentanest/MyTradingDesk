@@ -6,10 +6,11 @@ function foldTick(frames: DeskLiveQuoteFrame[], timeframe: string, requestGenera
   const last = frames[frames.length - 1];
   const minutes = /^(\d+)m$/.exec(timeframe)?.[1];
   const span = minutes ? Number(minutes) * 60 : 0;
-  const bucket = span > 0 && last.tradeTs != null ? Math.floor(last.tradeTs / span) : null;
+  const tickSecond = (frame: DeskLiveQuoteFrame) => frame.tradeTs ?? Math.floor(frame.ts / 1000);
+  const bucket = span > 0 ? Math.floor(tickSecond(last) / span) : null;
   const compatible = frames.filter(frame =>
     frame.code === last.code && frame.axis === last.axis && frame.priceBasis === last.priceBasis &&
-    (bucket == null || (frame.tradeTs != null && Math.floor(frame.tradeTs / span) === bucket)),
+    (bucket == null || Math.floor(tickSecond(frame) / span) === bucket),
   );
   if (compatible.length === 0) return null;
   let batchHigh = compatible[0].price;
@@ -21,7 +22,7 @@ function foldTick(frames: DeskLiveQuoteFrame[], timeframe: string, requestGenera
     tradeVolume += frame.tradeVolume > 0 ? frame.tradeVolume : 0;
   }
   return {
-    code: last.code, price: last.price, batchHigh, batchLow, tradeVolume,
+    code: last.code, price: last.price, batchOpen: compatible[0].price, batchHigh, batchLow, tradeVolume,
     accVolume: last.accVolume, open: last.open, ts: last.ts, axis: last.axis,
     tradeTs: last.tradeTs, priceBasis: last.priceBasis, requestGeneration,
   };

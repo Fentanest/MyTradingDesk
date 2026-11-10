@@ -1,7 +1,7 @@
 /**
  * 서버 권위 당일 봉 조립 회귀.
- * 결론: 브라우저 날짜와 첫 틱은 새 봉을 만들 수 없고, 공식 기간봉 overlay 정책은
- * 시장별로 명시돼야 한다. 기각: 로컬 `today`/N개 일봉 재집계/첫 틱 시드.
+ * 실제 수신 틱은 새 분봉을 열되 공식 기간봉은 서버 정책을 따른다.
+ * 로컬 날짜나 접속 전 일 단위 값으로 분봉 OHLCV를 꾸미지 않는다.
  */
 
 import assert from "node:assert/strict";
@@ -56,8 +56,8 @@ test("E-13: 마지막 서버 봉 뒤 새 버킷의 실제 틱은 HTTP 폴을 기
   assert.deepEqual(planLiveBar(cur, "1m", 1_119), { kind: "open", time: 1_060 });
   assert.deepEqual(planLiveBar(cur, "1m", 1_181), { kind: "open", time: 1_180 });
   // 새 봉은 그 틱의 값뿐이다 — 접속 전 구간 OHLC·이전 봉 값을 꾸미지 않는다.
-  const opened = newLiveBar(cur, 1_060, { price: 107, high: 109, low: 106, tradeVolume: 12 });
-  assert.deepEqual([opened.time, opened.open, opened.high, opened.low, opened.close, opened.volume], [1_060, 107, 109, 106, 107, 12]);
+  const opened = newLiveBar(cur, 1_060, { price: 107, tradeVolume: 12 });
+  assert.deepEqual([opened.time, opened.open, opened.high, opened.low, opened.close, opened.volume], [1_060, 107, 107, 107, 107, 12]);
   assert.equal(opened.finality, "forming");
   assert.equal(newLiveBar(cur, 1_060, { price: 107 }).volume, 0);
 });
@@ -89,12 +89,53 @@ test("E-13: a live tick in a new minute bucket is drawn at once, then merged by 
   const render = deskFormingRender({ rows, forming: null, timeframe: "1m", theme: "light", market: "kr" });
   const base = { rows, render, policy: "server_authority" as const, candleAxis: "J" as const, deskChart: null, code: "005930",
     timeframe: "1m", theme: "light" as const, market: "kr" as const };
-  const first = deskLiveTickUpdate({ ...base, held: null, sample: { price: 108, high: 109, low: 107, tsSec: 6_065, tradeVolume: 7, axis: "J" } });
+  const first = deskLiveTickUpdate({ ...base, held: null, sample: { price: 108, tsSec: 6_065, tradeVolume: 7, axis: "J" } });
   assert.equal(first.kind, "update");
   if (first.kind !== "update") return;
-  assert.deepEqual([first.bar.time, first.bar.open, first.bar.high, first.bar.low, first.bar.close, first.bar.volume], [6_060, 108, 109, 107, 108, 7]);
+  assert.deepEqual([first.bar.time, first.bar.open, first.bar.high, first.bar.low, first.bar.close, first.bar.volume], [6_060, 108, 108, 108, 108, 7]);
   assert.equal(rows[0].close, 105, "the previous server bar is not rewritten");
   const second = deskLiveTickUpdate({ ...base, held: first.bar, sample: { price: 111, tsSec: 6_070, axis: "J" } });
   assert.equal(second.kind, "update");
   if (second.kind === "update") assert.deepEqual([second.bar.time, second.bar.open, second.bar.high, second.bar.close], [6_060, 108, 111, 111]);
+});
+
+test('E-13: new buckets use only received batch trades for OHLCV', async () => {
+  const { chartTicksForBatch } = await import('./chart-tick-batch');
+  const { deskFormingRender, deskLiveTickUpdate } = await import('./forming-render');
+  const frame = (price: number, tradeVolume: number, tradeTs: number) => ({
+    code: '005930', price, tradeVolume, tradeTs, ts: (tradeTs + 180) * 1000,
+    change: 0, changeRate: 0, accVolume: 99999, open: 777, high: 999, low: 1,
+    strength: null, tradeTime: '', axis: 'J' as const, tradingDate: null, priceBasis: 'raw',
+  });
+  const rows = [bar({time: 5940, finality: 'final'})];
+  const render = deskFormingRender({rows, forming: null, timeframe: '3m', theme: 'light', market: 'kr'});
+  const base = {rows, render, policy: 'server_authority' as const, candleAxis: 'J' as const,
+    deskChart: null, code: '005930', timeframe: '3m', theme: 'light' as const, market: 'kr' as const};
+  const apply = (frames: ReturnType<typeof frame>[], held: DeskCandle | null) => {
+    const [tick] = chartTicksForBatch(frames, '3m', null, false);
+    const result = deskLiveTickUpdate({...base, held, sample: {
+      price: tick.price, batchOpen: tick.batchOpen, high: tick.batchHigh, low: tick.batchLow,
+      tsSec: tick.ts / 1000, tradeTs: tick.tradeTs, tradeVolume: tick.tradeVolume, accVolume: tick.accVolume, axis: tick.axis,
+    }});
+    assert.equal(result.kind, 'update');
+    if (result.kind !== 'update') throw new Error('missing live bar');
+    return result.bar;
+  };
+  const values = (row: DeskCandle) => [row.time, row.open, row.high, row.low, row.close, row.volume];
+  // The pre-bucket trade and daily OHLC/cumulative volume cannot enter this bucket.
+  const first = apply([frame(900, 100, 6100), frame(107, 2, 6121), frame(109, 3, 6122), frame(108, 2, 6123)], null);
+  assert.deepEqual(values(first), [6120, 107, 109, 107, 108, 7]);
+  const second = apply([frame(106, 4, 6124)], first);
+  assert.deepEqual(values(second), [6120, 107, 109, 106, 106, 11]);
+  const next = apply([frame(113, 5, 6301)], second);
+  assert.deepEqual(values(next), [6300, 113, 113, 113, 113, 5]);
+  assert.equal(deskLiveTickUpdate({...base, held: next, sample: {
+    price: 500, tsSec: 6302, tradeTs: 6125, tradeVolume: 99, axis: 'J',
+  }}).kind, 'none', 'a late tick from the previous bucket cannot enter the new live bar');
+  const [receiptOnly] = chartTicksForBatch([
+    {...frame(900, 100, 6100), tradeTs: null, ts: 6100_000},
+    {...frame(107, 2, 6121), tradeTs: null, ts: 6121_000},
+  ], '3m', null, false);
+  assert.deepEqual([receiptOnly.batchOpen, receiptOnly.batchHigh, receiptOnly.batchLow, receiptOnly.tradeVolume], [107,107,107,2]);
+  assert.deepEqual(values(rows[0]), [5940, 100, 110, 90, 105, 1000]);
 });

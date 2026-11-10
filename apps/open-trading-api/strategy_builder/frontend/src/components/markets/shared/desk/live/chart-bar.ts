@@ -126,7 +126,7 @@ export function isoDay(sec: number): string {
  *         내보낸다. `captureCoverage`는 별도 축이며 partial이어도 서버 행 위에서만
  *         틱을 갱신한다. `finality=final`인 행은 같은 버킷의 늦은 틱으로 덧칠하지 않는다.
  *   3순위 구버전 서버 호환 버킷 산술 — finality 필드가 없을 때만 마지막 서버 봉의
- *         위상을 사용한다. 다음 버킷을 클라이언트가 새로 여는 금지는 그대로다.
+ *         위상을 사용한다. 다음 버킷은 실제 수신 틱만으로 새 봉을 연다.
  *
  * 어느 근거도 없으면 `skip` 이다. **없는 봉보다 틀린 봉이 나쁘다.**
  */
@@ -145,11 +145,11 @@ export function planLiveBar(
     // 시각을 모르면(폴 폴백 입력) 버킷을 정할 수 없다 — 덧칠하지 않는다.
     if (!Number.isFinite(nowSec)) return { kind: "skip" };
     const bucketSec = minutes * 60;
-    // 서버 분봉 ts 와 스트림 recv_ts 는 같은 epoch 기준이다(실측 2026-08-03:
-    // 봉 ts 1785741960 = 16:26 KST, 틱 recv_ts 1785742036203ms = 16:27:16 KST).
+    // 배치 접기와 같은 체결 epoch(없으면 수신 epoch)로 버킷을 정한다.
     const n = Math.floor((nowSec - cur.time) / bucketSec);
     if (!Number.isFinite(n)) return { kind: "skip" };
-    if (cur.finality === "forming") return { kind: "update" };
+    if (cur.origin === "live" && n < 0) return { kind: "skip" };
+    if (cur.finality === "forming" && n <= 0) return { kind: "update" };
     if (cur.finality === "final" && n <= 0) return { kind: "skip" };
     // n<=0 — 틱이 마지막 봉과 같은 버킷이다(서버가 아직 안 굴렸거나 이 봉이
     // 진행 중). 그 봉을 갱신한다.
@@ -175,6 +175,7 @@ export function mergeLiveSample(
     high?: number;
     low?: number;
     accVolume?: number | null;
+    tradeVolume?: number | null;
   },
 ): DeskCandle {
   const price = sample.price;
@@ -191,20 +192,24 @@ export function mergeLiveSample(
     high: Math.max(cur.high, high),
     low: Math.min(cur.low, low),
     close: price,
-    volume: validDailyVolume ? sample.accVolume! : cur.volume,
+    // Only a newly opened live minute accumulates the received trade sizes.
+    volume: validDailyVolume ? sample.accVolume! :
+      chartIntervalMinutes(timeframe) != null && cur.origin === "live" && gate === "full" &&
+      sample.tradeVolume != null && Number.isFinite(sample.tradeVolume) && sample.tradeVolume > 0
+        ? cur.volume + sample.tradeVolume : cur.volume,
   };
 }
 
-/** 새 분봉 버킷의 첫 실제 틱 — 이 틱의 가격·거래량만으로 만든 진행 중 봉. */
+/** 새 분봉 버킷의 실제 수신 배치 — 첫 가격·받은 범위·마지막 가격·체결량 합. */
 export function newLiveBar(
   cur: DeskCandle,
   time: number,
-  sample: { price: number; high?: number; low?: number; tradeVolume?: number | null },
+  sample: { price: number; batchOpen?: number; high?: number; low?: number; tradeVolume?: number | null },
 ): DeskCandle {
   const high = Number.isFinite(sample.high) ? Math.max(sample.high!, sample.price) : sample.price;
   const low = Number.isFinite(sample.low) ? Math.min(sample.low!, sample.price) : sample.price;
   return {
-    time, open: sample.price, high, low, close: sample.price,
+    time, open: sample.batchOpen ?? sample.price, high, low, close: sample.price,
     volume: sample.tradeVolume != null && Number.isFinite(sample.tradeVolume) && sample.tradeVolume > 0 ? sample.tradeVolume : 0,
     finality: "forming", unsettled: true, origin: "live",
     tradingDate: cur.tradingDate, marketSession: cur.marketSession, displaySession: cur.displaySession,

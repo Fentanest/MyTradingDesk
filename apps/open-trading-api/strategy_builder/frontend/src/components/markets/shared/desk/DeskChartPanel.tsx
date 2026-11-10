@@ -887,7 +887,7 @@ function DeskChartPanelImpl({
    *
    * `liveBarRef.src` 로 "어느 캔들 배열 위에 얹은 봉인가"를 기억한다. 폴이
    * 새 배열을 주면 누적 고/저를 **서버 봉에서 다시 시작**해 라이브 누적이
-   * 서버 값을 영구히 덮어쓰지 않게 한다. 새 봉은 이 경로에서 만들지 않는다.
+   * 서버 값을 영구히 덮어쓰지 않게 한다. 새 분봉은 해당 버킷의 실제 수신 틱만으로 연다.
    */
   const liveBarRef = useRef<{ src: DeskCandle[]; bar: DeskCandle } | null>(null);
 
@@ -1011,6 +1011,7 @@ function DeskChartPanelImpl({
     return ticks.subscribe((tick) => {
       applyLiveSample({
         price: tick.price,
+        batchOpen: tick.batchOpen,
         high: tick.batchHigh,
         low: tick.batchLow,
         tsSec: Math.floor(tick.ts / 1000),

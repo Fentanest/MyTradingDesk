@@ -344,6 +344,8 @@ export function deskLiveBarRender(
 /** One live sample (tick bus or poll fallback) as the panel receives it. */
 export type DeskLiveSample = {
   price: number;
+  /** First received price of this bucket batch, never the daily open. */
+  batchOpen?: number;
   high?: number;
   low?: number;
   tsSec: number;
@@ -431,7 +433,7 @@ export function deskLiveTickUpdate(input: {
   const cur = input.held ?? base;
   const plan: LiveBarPlan = deskPlan?.kind === "update"
     ? { kind: "update" }
-    : planLiveBar(cur, timeframe, sample.tsSec);
+    : planLiveBar(cur, timeframe, sample.tradeTs ?? sample.tsSec);
   if (plan.kind === "skip") return { kind: "none" };
   const bar = plan.kind === "open" ? newLiveBar(cur, plan.time, gate === "full" ? sample : { ...sample, tradeVolume: undefined }) : mergeLiveSample(cur, timeframe, gate, sample);
   // Time never runs backwards (lightweight-charts asserts on it).

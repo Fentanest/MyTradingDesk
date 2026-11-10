@@ -101,7 +101,11 @@ func minuteRegister(s *WebSessions, session *WebSession, q minuteInput, cancel b
 	for k, e := range minuteRegistry.entries {
 		if e.wire.Deadline <= now.UnixMilli() {
 			e.cancel()
-			delete(minuteRegistry.entries, k)
+			// Keep the original session/request key for one more server limit.
+			// Late reads cannot acquire a new deadline; records remain bounded.
+			if e.wire.Deadline+minuteLimit.Milliseconds() <= now.UnixMilli() {
+				delete(minuteRegistry.entries, k)
+			}
 		}
 	}
 	if e := minuteRegistry.entries[key]; e != nil {
@@ -167,8 +171,11 @@ func controlledMinute(d *Deps, next fiber.Handler) fiber.Handler {
 		}
 		var e *minuteEntry
 		if option != nil && option.Continuation != "" {
+			d.WebSessions.mu.Lock()
+			owner := session.minuteOwner
+			d.WebSessions.mu.Unlock()
 			minuteRegistry.Lock()
-			e = minuteRegistry.entries[minuteKey(minuteWire{OwnerID: session.minuteOwner, RequestID: q.RequestID})]
+			e = minuteRegistry.entries[minuteKey(minuteWire{OwnerID: owner, RequestID: q.RequestID})]
 			minuteRegistry.Unlock()
 			if e == nil || e.wire.Deadline <= d.WebSessions.now().UnixMilli() {
 				return errJSON(c, 410, "acquisition_expired")

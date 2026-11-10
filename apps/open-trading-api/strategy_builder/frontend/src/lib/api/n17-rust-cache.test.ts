@@ -31,3 +31,17 @@ test('N17 detailed minute adapter keeps accepting live ticks after cache expiry 
   const patch=await krDeskLiveAdapter.fetchCandles({code:'005930',session:'J',timeframe:'3m'});assert.equal(patch.overlay.candles?.[0].close,102);assert.equal(patch.overlay.candles?.[0].finality,'forming');assert.equal(patch.overlay.liveBarPolicy,'server_authority');assert.equal(liveSampleGateForPolicy(patch.overlay.liveBarPolicy!,'J','J'),'full');
  }}finally{globalThis.fetch=previous;}
 });
+
+test('today DTO rejects malformed numeric rows without coercion', () => {
+ assert.doesNotThrow(()=>decodeTodayMinute(original(),'005930','J'));
+ for(const [field,value] of [['o','priceOops'],['o',String(original().candles[0].o)+'oops'],['h',String(original().candles[0].h)+'oops'],['v',-1],['ts',String(original().candles[0].ts)],['ts',original().candles[0].ts+0.5]] as const){
+  const p=original();p.candles[0][field]=value;
+  assert.throws(()=>decodeTodayMinute(p,'005930','J'),`${field}=${value}`);
+ }
+});
+
+test('N160a malformed outer syntax preserves the legacy parse failure',async()=>{
+ const previous=globalThis.fetch;
+ globalThis.fetch=(async()=>new Response('{"candles":[}',{status:200,headers:{'content-type':'application/json'}})) as typeof fetch;
+ try{await assert.rejects(apiGetIntraday('/api/x'),SyntaxError);}finally{globalThis.fetch=previous;}
+});
