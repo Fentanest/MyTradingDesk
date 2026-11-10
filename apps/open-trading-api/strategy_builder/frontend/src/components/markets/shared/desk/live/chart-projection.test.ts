@@ -339,3 +339,25 @@ test('older-history series keep a provider zero-volume row for the desk and the 
     assert.deepEqual(history.officialCandles.map(r => r.volume), [0, 5]);
   } finally { globalThis.fetch = previous; }
 });
+
+test('a failed acquisition keeps the bars it already received; an empty failure is still an error', async () => {
+  const {createMinuteAcquisition}=await import('@/lib/api/minute-control');
+  const {endWebSession}=await import('@/lib/api/web-session');
+  const previous=globalThis.fetch;
+  try {
+    for (const rows of [[{ts:6000,o:1,h:1,l:1,c:1,v:1}], []]) {
+      endWebSession('logout');
+      globalThis.fetch=async input=>new URL(String(input),'http://fixture').pathname==='/auth/status'
+        ?Response.json({authenticated:true,configured:true,expires_at:new Date(Date.now()+60000).toISOString(),time_anchor:{anchor_id:'c'.repeat(32),server_ms:Date.now()}})
+        :Response.json({});
+      const parent=new AbortController();
+      const acquisition=createMinuteAcquisition(parent.signal,performance.now(),7);
+      const failed={contract:'minute_first_page_v1',state:'failed',acquisition_id:'x',revision:1,continuation:null,request_generation:7,
+        api_authority_before:6660,deadline_ms:20000,provider_calls_total:2,complete:false,pagination_complete:false,display_rows:[]};
+      const read=acquisition.read('/api/markets/realtime/minute-candles/005930?period=1m',undefined,async()=>({candles:rows,chart_acquisition:failed}));
+      if (rows.length) assert.equal(((await read) as {candles:unknown[]}).candles.length,1);
+      else await assert.rejects(read,/조회 실패/);
+      acquisition.cancel();
+    }
+  } finally {globalThis.fetch=previous;}
+});

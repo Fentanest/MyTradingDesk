@@ -92,7 +92,9 @@ export function createMinuteAcquisition(parent: AbortSignal | undefined, mq: num
               next.deadline_ms !== prior.deadline_ms || next.api_authority_before !== prior.api_authority_before)))) throw Error('분봉 응답 확인 실패');
         if (!next && prior) throw Error('분봉 응답 확인 실패');
         prior = next;
-        if (next?.state === 'failed' || next?.state === 'expired') throw Error('조회 실패');
+        // Bars received before the failure stay usable; only an empty failure is an error.
+        const candles = (response as {candles?: unknown}).candles;
+        if ((next?.state === 'failed' || next?.state === 'expired') && !(Array.isArray(candles) && candles.length)) throw Error('조회 실패');
         if (next?.state !== 'partial') clean();
         return response;
       } catch (error) { cancel(); throw error; }
