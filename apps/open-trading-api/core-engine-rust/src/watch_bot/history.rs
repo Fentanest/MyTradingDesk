@@ -23,6 +23,10 @@ pub(crate) fn entry_health(response: &Response) -> Result<(), String> {
         || !response.protection_requires_fresh_realtime_quote
     {
         tracing::warn!(health = ?response.health, reason = ?response.reason, "history_cache entry blocked");
+        if response.health == Health::Gap && response.reason.as_deref() == Some("insufficient_closed_history") {
+            let count = response.bars.iter().filter(|b| b.state == PeriodState::Closed).count();
+            return Err(format!("봉 부족(확보 {count}봉)"));
+        }
         return Err("과거 봉 확인 안 됨".to_string());
     }
     Ok(())
@@ -102,8 +106,8 @@ pub(super) fn coordinate(
     })
 }
 
-/// Preview-only settlement axes. OHLCV and original calculation labels stay intact.
-/// Both the base decision and every auxiliary read use the history-cache authority.
+/// Project replay copies onto the same non-calendar end times as history bars.
+/// Stored labels and OHLCV remain intact; final period values never appear early.
 pub(crate) fn preview_visibility(
     root: &str,
     symbol: &str,
@@ -113,75 +117,13 @@ pub(crate) fn preview_visibility(
     candles: &[Candle],
     context: &RuntimeSeriesContext,
 ) -> Result<(Vec<Candle>, RuntimeSeriesContext), String> {
-    use crate::candle_expectations::{DateRange, FormingReason, PeriodOutcome, SlotOutcome};
     let mut visible = context.clone();
     let mut decisions = candles.to_vec();
-    if context.series.is_empty() && context.benchmarks.is_empty() {
-        return Ok((decisions, visible));
-    }
-    // Keep the public warning short; retain the authority's reason in tracing.
-    let unavailable = |message: &str, cause: &dyn std::fmt::Debug| {
-        tracing::warn!(reason = ?cause, "preview visibility: {message}");
-        message.to_string()
-    };
-    let engine = crate::history_cache::expectation_engine(root)
-        .map_err(|error| unavailable("봉 확정 달력 미확인", &error))?;
     let shift = |target: &str, timeframe: &str, rows: &mut Vec<Candle>| -> Result<(), String> {
-        if rows.is_empty() { return Ok(()); }
-        // Preserve the separate U35 year authority, already used by history_cache.
-        if timeframe == "1y" && matches!(target, "spx" | "comp" | "dji") {
-            for row in rows { row.ts = crate::history_cache::index_year_visible_at(row.ts); }
-            return Ok(());
-        }
-        let key = coordinate(root, symbol, target, timeframe, session)
-            .map_err(|error| unavailable("봉 시장 미확인", &error))?;
-        let date = |ts| chrono::DateTime::from_timestamp(ts, 0)
-            .ok_or_else(|| unavailable("봉 시각 미확인", &ts));
-        let mut settlements = std::collections::BTreeMap::new();
-        if minute_ncnt(timeframe).is_some() {
-            let dates = rows.iter().map(|row| {
-                series::freshness::trading_date(&key.session, date(row.ts)?, true)
-                    .map_err(|error| unavailable("봉 거래일 미확인", &error))
-            }).collect::<Result<std::collections::BTreeSet<_>, String>>()?;
-            for day in dates {
-                let outcome = engine.expected_slots(&key.session, day, timeframe)
-                    .map_err(|error| unavailable("봉 확정 달력 미확인", &error))?;
-                let slots = match outcome {
-                    SlotOutcome::Available { slots, .. } => slots,
-                    // Log the reason only; the calendar proof can be very long.
-                    SlotOutcome::Unavailable { reason, .. } => return Err(unavailable("봉 확정 달력 미확인", &reason)),
-                    SlotOutcome::KnownClosed { .. } => return Err(unavailable("봉 확정 달력 미확인", &"known_closed")),
-                };
-                settlements.extend(slots.into_iter().map(|slot| (slot.ts, slot.settled_at)));
-            }
-        } else {
-            let venue = series::freshness::session_venue(&key.session)
-                .map_err(|error| unavailable("봉 시장 미확인", &error))?;
-            let range = DateRange { start: date(rows[0].ts)?.date_naive(),
-                end: date(rows.last().unwrap().ts)?.date_naive(), as_of: now };
-            let outcome = if key.market == "kr" && key.index() {
-                engine.expected_kr_index_periods(&key.timeframe, range)
-            } else {
-                engine.expected_periods(
-                    &key.session, if venue == "us" { "regular" } else { venue }, &key.timeframe, range)
-            }.map_err(|error| unavailable("봉 확정 달력 미확인", &error))?;
-            let periods = match outcome {
-                PeriodOutcome::Available { periods, .. } => periods,
-                PeriodOutcome::Unavailable { reason, .. } => return Err(unavailable("봉 확정 달력 미확인", &reason)),
-                PeriodOutcome::KnownClosed { .. } => return Err(unavailable("봉 확정 달력 미확인", &"known_closed")),
-            };
-            for period in periods {
-                let at = match period.forming_reason {
-                    Some(ref reason @ FormingReason::RemainingDatesUnverified { .. }) =>
-                        return Err(unavailable("봉 확정 달력 미확인", reason)),
-                    Some(FormingReason::NotYetEnded) => i64::MAX,
-                    _ => period.settlement_at,
-                };
-                settlements.insert(period.physical_ts, at);
-            }
-        }
+        let key = coordinate(root, symbol, target, timeframe, session)?;
         for row in rows {
-            row.ts = *settlements.get(&row.ts).ok_or_else(|| unavailable("봉 확정 시각 미확인", &row.ts))?;
+            row.ts = crate::history_cache::bar_timing(&key, row.ts)
+                .map_err(|error| error.to_string())?.1;
         }
         Ok(())
     };
@@ -730,34 +672,23 @@ pub(super) async fn healthy_candles(
         .collect())
 }
 
-/// The base input was admitted by fetch, but a quote event may append today's
-/// forming bar. Reuse the calendar authority for its last date, not a wall-clock
-/// or 16-hour approximation. Earlier bars retain their admitted closed status.
+/// Quote-appended daily bars use the same end time as fetched history.
 fn closed_daily_prefix_len(
-    state: &EngineState,
+    _state: &EngineState,
     session: &str,
     now: chrono::DateTime<Utc>,
     candles: &[Candle],
 ) -> Result<usize, String> {
-    use crate::candle_expectations::{DateRange, PeriodOutcome};
-    let Some(last) = candles.last() else { return Ok(0) };
-    let date = chrono::DateTime::from_timestamp(last.ts, 0)
-        .ok_or("확보 봉 수 미확인")?.date_naive();
-    let engine = crate::history_cache::expectation_engine(&state.data_root)
-        .map_err(|e| e.to_string())?;
-    let venue = match series::freshness::session_venue(session)? {
-        "us" => "regular",
-        venue => venue,
-    };
-    match engine.expected_periods(session, venue, "D",
-        DateRange { start: date, end: date, as_of: now }).map_err(|e| e.to_string())? {
-        PeriodOutcome::Available { periods, .. } => {
-            let period = periods.iter().find(|p| p.physical_ts == last.ts)
-                .ok_or("확보 봉 수 미확인")?;
-            Ok(if period.state == PeriodState::Closed { candles.len() } else { candles.len() - 1 })
+    let market = if series::freshness::session_venue(session)? == "us" { "us" } else { "kr" };
+    let key = Key { market: market.into(), axis: session.into(), symbol: String::new(),
+        adjusted: true, timeframe: "D".into(), session: session.into() };
+    for (i, bar) in candles.iter().enumerate() {
+        if crate::history_cache::bar_timing(&key, bar.ts)
+            .map_err(|e| e.to_string())?.1 > now.timestamp() {
+            return Ok(i);
         }
-        _ => Err("확보 봉 수 미확인".into()),
     }
+    Ok(candles.len())
 }
 
 pub(crate) async fn context(
@@ -834,11 +765,8 @@ pub(crate) async fn context(
                 .cloned()
                 .ok_or("현재 봉 시세 확인 안 됨")??;
             let raw = feed.clone().into_checked_bars()?;
-            let engine = crate::history_cache::expectation_engine(&state.data_root)
-                .map_err(|e| e.to_string())?;
             let date = series::freshness::trading_date(session, now, true)?;
             let checked = series::validate_auxiliary_feed_minutes(
-                &engine,
                 symbol,
                 session,
                 date,
@@ -849,7 +777,6 @@ pub(crate) async fn context(
             candles = crate::merge_store_and_live_minute(candles, &checked, &series_ref.timeframe);
             if !forming {
                 candles = series::retain_settled_auxiliary_minutes(
-                    &engine,
                     symbol,
                     session,
                     date,

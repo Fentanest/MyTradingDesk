@@ -13,12 +13,10 @@ fn probe(after_settlement: bool) {
     }).collect());
     let now: DateTime<Utc> = "2026-10-03T01:00:00Z".parse().unwrap();
     for (target, session, before, after) in [
-        // KRX D volume includes the after-market, so it settles at 20:10 KST;
-        // the KOSPI index is a regular-session value on its own 16:10 clock.
-        ("self", "J", "2026-10-02T16:11:00+09:00", "2026-10-02T20:10:00+09:00"),
-        ("kospi", "J", "2026-10-02T16:09:59+09:00", "2026-10-02T16:10:00+09:00"),
-        // Existing WTS US daily finality waits through after-hours, not 16:00 ET.
-        ("spx", "regular", "2026-10-02T16:10:00-04:00", "2026-10-02T20:00:00-04:00"),
+        // Shared calculation boundaries: KR UTC date +16h, US ET16:00.
+        ("self", "J", "2026-10-02T15:59:59Z", "2026-10-02T16:00:00Z"),
+        ("kospi", "J", "2026-10-02T15:59:59Z", "2026-10-02T16:00:00Z"),
+        ("spx", "regular", "2026-10-02T15:59:59-04:00", "2026-10-02T16:00:00-04:00"),
     ] {
         let as_of: DateTime<Utc> = if after_settlement {after} else {before}.parse().unwrap();
         let candles = vec![Candle::new(as_of.timestamp(), 50., 50., 50., 50., 1000.)];
@@ -39,7 +37,7 @@ fn probe(after_settlement: bool) {
         assert_eq!(visible.series[&key][1].ts, after.parse::<DateTime<Utc>>().unwrap().timestamp());
         assert_eq!(original.series[&key][1].ts, today.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp());
         // The production preview entrypoint consumes the original calculation
-        // context and the calendar-aligned visibility copy together.
+        // context and the calculation-time visibility copy together.
         for direct_price in [false, true] {
             let mut plan = plan.clone();
             if direct_price {

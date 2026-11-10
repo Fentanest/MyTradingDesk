@@ -132,7 +132,7 @@ fn daily_base_cannot_see_same_date_us_daily_s1() {
             println!("S1 direct={direct} base={date} orders={orders}");
             assert_eq!(orders, expected);
         }
-        let error = run(
+        let orders = run(
             &root.join("missing"),
             "J",
             "1d",
@@ -141,8 +141,8 @@ fn daily_base_cannot_see_same_date_us_daily_s1() {
             rows,
             &plan,
         )
-        .unwrap_err();
-        assert_eq!(error, "봉 확정 달력 미확인");
+        .unwrap();
+        assert_eq!(orders, 0, "missing calendar keeps the same price visibility");
     }
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -207,24 +207,23 @@ fn longer_auxiliary_minutes_wait_for_end_s2() {
 fn period_and_divergence_visibility_table_s3_s4() {
     let root = fixture("table");
     // One table covers weekly/monthly completion and a pivot confirmed by a future bar.
-    // KRX index periods settle on the index clock (16:10 KST, 2026-10-22): the
-    // 15:45 NX bar (settled 16:00) cannot see them, the 16:15 bar can.
+    // Period values use the last calendar date +16h UTC, shared with history_cache.
     for (tf, target, previous, current, before, after) in [
         (
             "1w",
             "kospi",
             "2026-09-25",
             "2026-10-02",
-            "2026-10-02T15:45:00+09:00",
-            "2026-10-02T16:15:00+09:00",
+            "2026-10-04T15:44:59Z",
+            "2026-10-04T15:45:00Z",
         ),
         (
             "1mo",
             "kospi",
             "2026-08-31",
             "2026-09-30",
-            "2026-09-30T15:45:00+09:00",
-            "2026-09-30T16:15:00+09:00",
+            "2026-09-30T15:44:59Z",
+            "2026-09-30T15:45:00Z",
         ),
         (
             "15m",
@@ -473,4 +472,41 @@ fn preview_keeps_original_evaluation_time_b2() {
         Some(&Value::from(candles[0].ts))
     );
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn degate_weekly_closed_value_appears_at_shared_period_end() {
+    // No calendar files. A provider final weekly close is unavailable until
+    // Sunday (the ISO week's last date) 16:00 UTC, not Friday or next Monday.
+    let root = std::env::temp_dir().join(format!("w4-weekly-no-calendar-{}", std::process::id()));
+    let close = ts("2026-10-04T16:00:00Z");
+    let rows = vec![bar(day("2026-10-02"), 200.)];
+    let source = RuntimeSeriesRef::new("kospi", "1w");
+    let mut plan = plan("kospi", "1w", false, 0);
+    let original = RuntimeSeriesContext {
+        base_timeframe: "1m".into(),
+        series: HashMap::from([(source.clone(), rows.clone())]),
+        benchmarks: HashMap::from([("benchmark".into(), crate::graph_runtime::model::RuntimeBenchmarkSeries {
+            requested_target: "kospi".into(), resolved_target: "kospi".into(),
+            timeframe: "1w".into(), candles: rows.clone(),
+        })]), ..Default::default()
+    };
+    for (end, expected) in [(close - 1, 0), (close, 1)] {
+        let base = vec![bar(end - 60, 50.)];
+        let (decisions, visible) = crate::watch_bot::history::preview_visibility(
+            root.to_str().unwrap(), "005930", "J", DateTime::from_timestamp(close, 0).unwrap(),
+            &plan, &base, &original).unwrap();
+        assert_eq!(decisions[0].ts, end);
+        assert_eq!(visible.series[&source][0], bar(close, 200.));
+        assert_eq!(visible.benchmarks["benchmark"].candles, vec![bar(close, 200.)]);
+        let outcome = replay_execute_preview_with_visibility(&plan, "005930", &base,
+            Some(&original), Some((&decisions, &visible))).unwrap();
+        assert_eq!(outcome.simulated_orders, expected, "end={end}");
+        assert_eq!(outcome.replayed_bars, 1);
+    }
+    assert_eq!(original.series[&source], rows, "provider labels and prices stay intact");
+    // A historical forming reference still cannot take this later final value.
+    plan.nodes.get_mut("legacy_entry_condition_1").unwrap().data
+        .insert("candle_reference".into(), serde_json::json!("forming"));
+    assert_eq!(run(&root, "J", "1m", close - 61, source, rows, &plan).unwrap(), 0);
 }

@@ -1156,51 +1156,16 @@ impl WatchBotManager {
         let candle_now = super::history::TEST_CANDLE_NOW
             .try_with(|now| *now)
             .unwrap_or(candle_now);
-        let candle_expectation_snapshot =
-            crate::history_cache::expectation_engine(&state.data_root).map_err(|e| e.to_string());
-        let primary_minute_grid = crate::candle_time::minute_ncnt(&updated.config.signal_timeframe)
-            .map(|_| {
-                candle_expectation_snapshot
-                    .as_ref()
-                    .map_err(Clone::clone)
-                    .and_then(|engine| {
-                        let trading_date = crate::series_fetch::freshness::trading_date(
-                            candle_session,
-                            candle_now,
-                            true,
-                        )?;
-                        let grid = crate::series_fetch::prepare_auxiliary_minute_grid(
-                            engine,
-                            candle_session,
-                            trading_date,
-                            &updated.config.signal_timeframe,
-                        )?;
-                        Ok((trading_date, grid))
-                    })
-            });
-        let boundary_minute_grid = if has_session_boundary_entrypoint {
-            Some(
-                candle_expectation_snapshot
-                    .as_ref()
-                    .map_err(Clone::clone)
-                    .and_then(|engine| {
-                        let trading_date = crate::series_fetch::freshness::trading_date(
-                            candle_session,
-                            candle_now,
-                            true,
-                        )?;
-                        let grid = crate::series_fetch::prepare_auxiliary_minute_grid(
-                            engine,
-                            candle_session,
-                            trading_date,
-                            "1m",
-                        )?;
-                        Ok((trading_date, grid))
-                    }),
-            )
-        } else {
-            None
+        let minute_grid = |timeframe: &str| {
+            let trading_date = crate::series_fetch::freshness::trading_date(
+                candle_session, candle_now, true)?;
+            let grid = crate::series_fetch::prepare_auxiliary_minute_grid(
+                candle_session, trading_date, timeframe)?;
+            Ok::<_, String>((trading_date, grid))
         };
+        let primary_minute_grid = crate::candle_time::minute_ncnt(&updated.config.signal_timeframe)
+            .map(|_| minute_grid(&updated.config.signal_timeframe));
+        let boundary_minute_grid = has_session_boundary_entrypoint.then(|| minute_grid("1m"));
         let graph_needs_minute_self = match &strategy_runtime {
             ResolvedJobRuntime::Graph(plan) => {
                 crate::graph_runtime::model::collect_indicator_series_refs(

@@ -1573,10 +1573,6 @@ async fn split_p3b_f4_b1_calendar_prefix_and_progress() {
             r.key.session = "regular".into();
         }
         r.from = r.to - chrono::Duration::days(400);
-        let mut bounded = r.clone();
-        let slots = watch_bot_minute_window(root.root(), &mut bounded).unwrap();
-        assert_eq!(bounded.from, r.from);
-        assert!(!slots.is_empty() && slots.len() < MAX_BARS);
         // Prove progressive loading starts, without forging pre-calendar aggregates.
         let mut p = Fixture::new(vec![Ok(Batch {
             pending_before: Some(r.to),
@@ -1586,14 +1582,14 @@ async fn split_p3b_f4_b1_calendar_prefix_and_progress() {
             .await
             .unwrap();
         assert_eq!(p.requests.len(), 1);
+        assert_eq!(p.requests[0].from, r.from, "calendar coverage cannot shorten the request");
         assert_eq!(
             response.reason.as_deref(),
             Some("history_backfill_in_progress")
         );
         println!(
-            "F4 B1 {market}/{tf}: slots={} from={} continuity_from={:?} progressive=true",
-            slots.len(),
-            bounded.from,
+            "F4 B1 {market}/{tf}: from={} continuity_from={:?} progressive=true",
+            r.from,
             response.continuity_from
         );
     }

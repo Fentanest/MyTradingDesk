@@ -1661,65 +1661,24 @@ fn auxiliary_minute_error(
     )
 }
 
-/// Select the global realtime 1m stream onto one N2 session axis and prove the
-/// represented target buckets before aggregation. A row outside the selected
-/// session is intentionally discarded: the gateway owns one integrated stream,
-/// and overlapping J/NX clocks cannot identify an execution venue. A row inside
-/// a declared slot but carrying a different label is corruption, not another
-/// session, and therefore fails closed with its coordinate.
-pub(crate) enum AuxiliaryMinuteGrid {
-    Available {
-        source_slots: Vec<crate::candle_expectations::Slot>,
-        source_labels: std::collections::BTreeSet<i64>,
-        target_by_ts: std::collections::BTreeMap<i64, crate::candle_expectations::Slot>,
-    },
-    KnownClosed,
-    Unavailable(String),
+/// Session scope selects rows from the integrated feed; calendar gaps do not
+/// discard observations or demand missing constituent minutes.
+pub(crate) struct AuxiliaryMinuteGrid {
+    windows: Vec<crate::candle_expectations::ExecutionWindow>,
 }
 
-pub(crate) fn prepare_auxiliary_minute_grid<C: crate::candle_expectations::Calendar>(
-    engine: &crate::candle_expectations::ExpectationEngine<C>,
+pub(crate) fn prepare_auxiliary_minute_grid(
     market_session: &str,
     trading_date: chrono::NaiveDate,
-    signal_timeframe: &str,
+    _signal_timeframe: &str,
 ) -> Result<AuxiliaryMinuteGrid, String> {
-    use crate::candle_expectations::SlotOutcome;
-    let source_slots = match engine
-        .expected_slots(market_session, trading_date, "1m")
-        .map_err(|error| error.to_string())?
-    {
-        SlotOutcome::Available { slots, .. } => slots,
-        SlotOutcome::KnownClosed { .. } => return Ok(AuxiliaryMinuteGrid::KnownClosed),
-        SlotOutcome::Unavailable { reason, .. } => {
-            return Ok(AuxiliaryMinuteGrid::Unavailable(reason));
-        }
-    };
-    let target_slots = match engine
-        .expected_slots(
-            market_session,
-            trading_date,
-            &normalize_signal_timeframe(signal_timeframe),
-        )
-        .map_err(|error| error.to_string())?
-    {
-        SlotOutcome::Available { slots, .. } => slots,
-        SlotOutcome::KnownClosed { .. } => return Ok(AuxiliaryMinuteGrid::KnownClosed),
-        SlotOutcome::Unavailable { reason, .. } => {
-            return Ok(AuxiliaryMinuteGrid::Unavailable(reason));
-        }
-    };
-    Ok(AuxiliaryMinuteGrid::Available {
-        source_labels: source_slots.iter().map(|slot| slot.ts).collect(),
-        target_by_ts: target_slots
-            .into_iter()
-            .map(|slot| (slot.ts, slot))
-            .collect(),
-        source_slots,
+    Ok(AuxiliaryMinuteGrid {
+        windows: crate::candle_expectations::declared_session_windows(market_session, trading_date)
+            .map_err(|e| e.to_string())?,
     })
 }
 
-pub(crate) fn validate_auxiliary_feed_minutes<C: crate::candle_expectations::Calendar>(
-    engine: &crate::candle_expectations::ExpectationEngine<C>,
+pub(crate) fn validate_auxiliary_feed_minutes(
     symbol: &str,
     market_session: &str,
     trading_date: chrono::NaiveDate,
@@ -1727,17 +1686,9 @@ pub(crate) fn validate_auxiliary_feed_minutes<C: crate::candle_expectations::Cal
     signal_timeframe: &str,
     now_ts: i64,
 ) -> Result<Vec<candle::Candle>, String> {
-    let grid =
-        prepare_auxiliary_minute_grid(engine, market_session, trading_date, signal_timeframe)?;
-    validate_auxiliary_feed_minutes_with_grid(
-        &grid,
-        symbol,
-        market_session,
-        trading_date,
-        feed_1m,
-        signal_timeframe,
-        now_ts,
-    )
+    let grid = prepare_auxiliary_minute_grid(market_session, trading_date, signal_timeframe)?;
+    validate_auxiliary_feed_minutes_with_grid(&grid, symbol, market_session, trading_date,
+        feed_1m, signal_timeframe, now_ts)
 }
 
 pub(crate) fn validate_auxiliary_feed_minutes_with_grid(
@@ -1749,188 +1700,36 @@ pub(crate) fn validate_auxiliary_feed_minutes_with_grid(
     signal_timeframe: &str,
     now_ts: i64,
 ) -> Result<Vec<candle::Candle>, String> {
-    use std::collections::{BTreeMap, BTreeSet};
-
-    let outcome_error = |reason: String| {
-        auxiliary_minute_error(
-            symbol,
-            market_session,
-            trading_date,
-            signal_timeframe,
-            "slot_grid_unavailable",
-            reason,
-        )
-    };
-    let (source_slots, source_labels, target_by_ts) = match grid {
-        AuxiliaryMinuteGrid::Available {
-            source_slots,
-            source_labels,
-            target_by_ts,
-        } => (source_slots, source_labels, target_by_ts),
-        AuxiliaryMinuteGrid::KnownClosed => return Ok(Vec::new()),
-        AuxiliaryMinuteGrid::Unavailable(reason) => {
-            return Err(outcome_error(reason.clone()));
-        }
-    };
-
-    let mut selected = BTreeMap::new();
+    let mut selected = std::collections::BTreeMap::new();
     for bar in feed_1m {
-        if source_labels.contains(&bar.ts) {
-            if selected.insert(bar.ts, *bar).is_some() {
-                return Err(auxiliary_minute_error(
-                    symbol,
-                    market_session,
-                    trading_date,
-                    signal_timeframe,
-                    "duplicate_minute_label",
-                    format_args!("ts={}", bar.ts),
-                ));
-            }
-            continue;
+        if bar.ts > now_ts || !grid.windows.iter().any(|w| {
+            bar.ts >= w.start_ts && (bar.ts < w.end_ts || bar.ts == w.start_ts)
+        }) { continue; }
+        if bar.ts.rem_euclid(60) != 0 {
+            return Err(auxiliary_minute_error(symbol, market_session, trading_date,
+                signal_timeframe, "unexpected_minute_label", format_args!("ts={}", bar.ts)));
         }
-        if source_slots
-            .iter()
-            .any(|slot| bar.ts > slot.ts && bar.ts < slot.ts_end)
-        {
-            return Err(auxiliary_minute_error(
-                symbol,
-                market_session,
-                trading_date,
-                signal_timeframe,
-                "unexpected_minute_label",
-                format_args!("ts={}", bar.ts),
-            ));
-        }
-        // The realtime Redis series is integrated. Rows wholly outside this
-        // session (including J's NXT-only premarket) are not candidates.
-    }
-    if selected.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let selected_labels: BTreeSet<i64> = selected.keys().copied().collect();
-    let first = *selected_labels.first().expect("selected is non-empty");
-    let last = *selected_labels.last().expect("selected is non-empty");
-    if let Some(missing) = source_slots
-        .iter()
-        .filter(|slot| slot.ts >= first && slot.ts <= last)
-        .find(|slot| !selected_labels.contains(&slot.ts))
-    {
-        return Err(auxiliary_minute_error(
-            symbol,
-            market_session,
-            trading_date,
-            signal_timeframe,
-            "minute_gap",
-            format_args!(
-                "missing_ts={} observed_start={} observed_end={}",
-                missing.ts, first, last
-            ),
-        ));
-    }
-
-    let width = i64::from(crate::candle_time::minute_ncnt(signal_timeframe).unwrap_or(1)) * 60;
-    let mut observed_buckets: BTreeMap<i64, i64> = BTreeMap::new();
-    for ts in selected_labels.iter().copied() {
-        let bucket_ts = ts.div_euclid(width) * width;
-        if !target_by_ts.contains_key(&bucket_ts) {
-            return Err(auxiliary_minute_error(
-                symbol,
-                market_session,
-                trading_date,
-                signal_timeframe,
-                "unexpected_target_label",
-                format_args!("source_ts={ts} target_ts={bucket_ts}"),
-            ));
-        }
-        observed_buckets
-            .entry(bucket_ts)
-            .and_modify(|end| *end = (*end).max(ts))
-            .or_insert(ts);
-    }
-    for (bucket_ts, observed_end) in observed_buckets {
-        let target = &target_by_ts[&bucket_ts];
-        let completed = target.settled_at <= now_ts;
-        if let Some(missing) = source_slots
-            .iter()
-            .filter(|slot| slot.ts.div_euclid(width) * width == bucket_ts)
-            .filter(|slot| completed || slot.ts <= observed_end)
-            .find(|slot| !selected_labels.contains(&slot.ts))
-        {
-            return Err(auxiliary_minute_error(
-                symbol,
-                market_session,
-                trading_date,
-                signal_timeframe,
-                "minute_gap",
-                format_args!(
-                    "target_ts={bucket_ts} target_kind={:?} missing_ts={} observed_end={observed_end}",
-                    target.kind, missing.ts
-                ),
-            ));
+        if selected.insert(bar.ts, *bar).is_some() {
+            return Err(auxiliary_minute_error(symbol, market_session, trading_date,
+                signal_timeframe, "duplicate_minute_label", format_args!("ts={}", bar.ts)));
         }
     }
-
     Ok(selected.into_values().collect())
 }
 
-/// Keep completed bars for a session-aware auxiliary minute series using N2's
-/// actual slot settlement boundary. Historical bars precede today's first slot;
-/// today's rows must be declared slot labels and must have settled. This helper
-/// is intentionally minute-only so the shared D/W/M/Y visibility contract and
-/// the still-separate native 60m design remain unchanged.
-pub(crate) fn retain_settled_auxiliary_minutes<C: crate::candle_expectations::Calendar>(
-    engine: &crate::candle_expectations::ExpectationEngine<C>,
-    symbol: &str,
-    market_session: &str,
-    trading_date: chrono::NaiveDate,
+/// Completed means epoch bucket end, for every received minute bar.
+pub(crate) fn retain_settled_auxiliary_minutes(
+    _symbol: &str,
+    _market_session: &str,
+    _trading_date: chrono::NaiveDate,
     candles: Vec<candle::Candle>,
     signal_timeframe: &str,
     now_ts: i64,
 ) -> Result<Vec<candle::Candle>, String> {
-    use crate::candle_expectations::SlotOutcome;
-    use std::collections::BTreeMap;
-
-    let outcome_error = |reason: String| {
-        auxiliary_minute_error(
-            symbol,
-            market_session,
-            trading_date,
-            signal_timeframe,
-            "slot_grid_unavailable",
-            reason,
-        )
-    };
-    let slots = match engine
-        .expected_slots(
-            market_session,
-            trading_date,
-            &normalize_signal_timeframe(signal_timeframe),
-        )
-        .map_err(|error| outcome_error(error.to_string()))?
-    {
-        SlotOutcome::Available { slots, .. } => slots,
-        SlotOutcome::KnownClosed { .. } => return Ok(candles),
-        SlotOutcome::Unavailable { reason, .. } => return Err(outcome_error(reason)),
-    };
-    let Some(first_ts) = slots.first().map(|slot| slot.ts) else {
-        return Ok(candles);
-    };
-    let slots_by_ts: BTreeMap<_, _> = slots.iter().map(|slot| (slot.ts, slot)).collect();
-    Ok(candles
-        .into_iter()
-        .filter(|bar| {
-            bar.ts < first_ts
-                || slots_by_ts
-                    .get(&bar.ts)
-                    .is_some_and(|slot| slot.settled_at <= now_ts)
-        })
-        .collect())
+    let width = i64::from(crate::candle_time::minute_ncnt(signal_timeframe)
+        .ok_or("minute interval required")?) * 60;
+    Ok(candles.into_iter().filter(|bar| bar.ts + width <= now_ts).collect())
 }
-
-
-
-
 
 
 pub(crate) fn benchmark_market_for_symbol(
@@ -2162,7 +1961,6 @@ pub(super) mod tests {
         ] {
             let inside_ts = auxiliary_slots(&domestic, session, domestic_date, "1m")[0].ts;
             let selected = validate_auxiliary_feed_minutes(
-                &domestic,
                 "005930",
                 session,
                 domestic_date,
@@ -2190,7 +1988,6 @@ pub(super) mod tests {
         ] {
             let inside_ts = first(session);
             let selected = validate_auxiliary_feed_minutes(
-                &us,
                 "AAPL",
                 session,
                 us_date,
@@ -2207,60 +2004,18 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn astra_auxiliary_rejects_zero_to_four_source_rows_for_completed_five_minute_bar() {
-        let trading_date = chrono::NaiveDate::from_ymd_opt(2026, 9, 4).unwrap();
-        let engine = auxiliary_grid_engine(trading_date);
-        let target_ts = epoch("2026-09-04T10:00:00+09:00");
-        let source: Vec<_> = auxiliary_slots(&engine, "J", trading_date, "1m")
-            .into_iter()
-            .filter(|slot| slot.ts.div_euclid(300) * 300 == target_ts)
-            .map(|slot| auxiliary_bar(slot.ts, 123.0))
-            .collect();
-        assert_eq!(source.len(), 5);
-        assert!(
-            validate_auxiliary_feed_minutes(
-                &engine,
-                "005930",
-                "J",
-                trading_date,
-                &[],
-                "5m",
-                target_ts + 300,
-            )
-            .unwrap()
-            .is_empty(),
-            "0행은 상위 freshness가 stale로 분류하도록 빈 선택 결과여야 한다"
-        );
-        for count in 1..5 {
-            let error = validate_auxiliary_feed_minutes(
-                &engine,
-                "005930",
-                "J",
-                trading_date,
-                &source[..count],
-                "5m",
-                target_ts + 300,
-            )
-            .expect_err("완성 버킷의 1~4행은 결손이어야 한다");
-            assert!(
-                error.contains("reason=minute_gap"),
-                "count={count}: {error}"
-            );
-            assert!(error.contains("symbol=005930 session=J"), "{error}");
-        }
-        assert_eq!(
-            validate_auxiliary_feed_minutes(
-                &engine,
-                "005930",
-                "J",
-                trading_date,
-                &source,
-                "5m",
-                target_ts + 300,
-            )
-            .unwrap(),
-            source
-        );
+    fn degate_auxiliary_keeps_partial_and_zero_volume_without_calendar() {
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 9, 4).unwrap();
+        let ts = epoch("2026-09-04T10:00:00+09:00");
+        let rows = vec![auxiliary_bar(ts, 10.0),
+            candle::Candle::new(ts + 120, 999.0, 999.0, 999.0, 20.0, 0.0),
+            auxiliary_bar(ts + 180, 30.0)];
+        let selected = validate_auxiliary_feed_minutes("005930", "J", date, &rows, "5m", ts + 300).unwrap();
+        assert_eq!(selected, rows);
+        let bars = crate::candle_time::aggregate_minute_bars(&selected, 5);
+        assert_eq!(bars, vec![candle::Candle::new(ts, 10.0, 30.0, 10.0, 30.0, 2.0)]);
+        assert!(retain_settled_auxiliary_minutes("005930", "J", date, bars.clone(), "5m", ts + 299).unwrap().is_empty());
+        assert_eq!(retain_settled_auxiliary_minutes("005930", "J", date, bars.clone(), "5m", ts + 300).unwrap(), bars);
     }
 
     #[test]
@@ -2299,7 +2054,6 @@ pub(super) mod tests {
             .collect();
         assert_eq!(feed.len(), 3, "2분 부분봉 + 단일가 한 행");
         let selected = validate_auxiliary_feed_minutes(
-            &engine,
             "005930",
             "J",
             trading_date,
@@ -2317,12 +2071,10 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn astra_auxiliary_duplicate_unexpected_closed_unknown_and_daytime_wrap() {
+    fn auxiliary_duplicate_unexpected_and_daytime_wrap() {
         let trading_date = chrono::NaiveDate::from_ymd_opt(2026, 9, 4).unwrap();
-        let engine = auxiliary_grid_engine(trading_date);
         let ts = epoch("2026-09-04T10:00:00+09:00");
         let duplicate = validate_auxiliary_feed_minutes(
-            &engine,
             "005930",
             "J",
             trading_date,
@@ -2333,7 +2085,6 @@ pub(super) mod tests {
         .unwrap_err();
         assert!(duplicate.contains("reason=duplicate_minute_label"));
         let unexpected = validate_auxiliary_feed_minutes(
-            &engine,
             "005930",
             "J",
             trading_date,
@@ -2343,52 +2094,6 @@ pub(super) mod tests {
         )
         .unwrap_err();
         assert!(unexpected.contains("reason=unexpected_minute_label"));
-
-        let mut closed_calendar = crate::candle_expectations::tests::MemoryCalendar::default();
-        closed_calendar.0.insert(
-            ("kr".into(), "krx".into(), trading_date),
-            crate::candle_expectations::tests::entry(
-                "kr",
-                "krx",
-                trading_date,
-                crate::candle_expectations::CalendarState::ConfirmedClosed,
-            ),
-        );
-        let closed = crate::candle_expectations::ExpectationEngine::with_calendar(
-            closed_calendar,
-            &crate::calendar_contract::contract_dir(),
-            0,
-        )
-        .unwrap();
-        assert!(validate_auxiliary_feed_minutes(
-            &closed,
-            "005930",
-            "J",
-            trading_date,
-            &[auxiliary_bar(ts, 1.0)],
-            "1m",
-            i64::MAX / 4,
-        )
-        .unwrap()
-        .is_empty());
-
-        let unknown = crate::candle_expectations::ExpectationEngine::with_calendar(
-            crate::candle_expectations::tests::MemoryCalendar::default(),
-            &crate::calendar_contract::contract_dir(),
-            0,
-        )
-        .unwrap();
-        let error = validate_auxiliary_feed_minutes(
-            &unknown,
-            "005930",
-            "J",
-            trading_date,
-            &[auxiliary_bar(ts, 1.0)],
-            "1m",
-            i64::MAX / 4,
-        )
-        .unwrap_err();
-        assert!(error.contains("reason=slot_grid_unavailable"));
 
         let sunday_daytime = chrono::DateTime::parse_from_rfc3339("2026-03-08T21:00:00-04:00")
             .unwrap()
@@ -2597,7 +2302,6 @@ pub(super) mod tests {
             assert!(slots.windows(2).all(|w| w[1].ts - w[0].ts == 60));
             let feed: Vec<_> = slots.iter().map(|s| auxiliary_bar(s.ts, 123.0)).collect();
             let selected = validate_auxiliary_feed_minutes(
-                &engine,
                 "AAPL",
                 "daytime",
                 day,
@@ -2643,7 +2347,6 @@ pub(super) mod tests {
                     .unwrap();
                 let historical = auxiliary_bar(settled.ts - 86_400, 100.0);
                 let visible = retain_settled_auxiliary_minutes(
-                    &engine,
                     "fixture",
                     session,
                     day,

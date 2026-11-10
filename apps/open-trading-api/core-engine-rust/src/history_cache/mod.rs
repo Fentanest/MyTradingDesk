@@ -448,39 +448,6 @@ fn expected(root: &str, request: &Request) -> Result<Vec<Expected>> {
     Ok(out)
 }
 
-// F3: the watch-bot minute window ends at the newest settled calendar slot.
-// Count slots, not supplied bars: missing data must never extend the window.
-// Transport still queries whole dates; continuity below uses the exact slots.
-#[cfg(test)]
-fn watch_bot_minute_window(root: &str, request: &mut Request) -> Result<Vec<Expected>> {
-    let first_calendar_date = continuity_start(root, request)?;
-    let mut day = request.clone();
-    let mut slots = Vec::new();
-    loop {
-        if day.to < first_calendar_date {
-            // F4: retain the original provider range; only calendar-backed
-            // slots participate in continuity. Never invent older slots.
-            slots.reverse();
-            return Ok(slots);
-        }
-        day.from = day.to;
-        for slot in expected(root, &day)?.into_iter().rev() {
-            if slot.state == PeriodState::Closed {
-                slots.push(slot);
-                if slots.len() == MAX_BARS {
-                    request.from = slots.last().expect("nonempty window").date;
-                    slots.reverse();
-                    return Ok(slots);
-                }
-            }
-        }
-        if day.to == request.from {
-            slots.reverse();
-            return Ok(slots);
-        }
-        day.to = day.to.pred_opt().context("date overflow")?;
-    }
-}
 
 impl Response {
     fn new(r: &Request) -> Self {
@@ -520,23 +487,22 @@ impl Response {
         self
     }
 }
-fn observed_bar(request: &Request, candle: Candle) -> Result<Bar> {
-    let at = request.as_of.timestamp();
-    let (start, settlement_at) = if request.key.timeframe.ends_with('m') {
-        let minutes = crate::candle_time::minute_ncnt(&request.key.timeframe).context("minute interval")?;
-        (candle.ts, candle.ts + i64::from(minutes) * 60)
+pub(crate) fn bar_timing(key: &Key, ts: i64) -> Result<(i64, i64)> {
+    let (start, settlement_at) = if key.timeframe.ends_with('m') {
+        let minutes = crate::candle_time::minute_ncnt(&key.timeframe).context("minute interval")?;
+        (ts, ts + i64::from(minutes) * 60)
     } else {
-        let date = provider::bar_date(&request.key, candle.ts)?;
-        let (start, end) = crate::candle_expectations::Timeframe::parse(&request.key.timeframe)?.bounds(date)?;
+        let date = provider::bar_date(key, ts)?;
+        let (start, end) = crate::candle_expectations::Timeframe::parse(&key.timeframe)?.bounds(date)?;
         let midnight = |d: NaiveDate| d.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
-        let end_at = if request.key.market == "kr" {
+        let end_at = if key.market == "kr" {
             midnight(end) + 16 * 3600
         } else {
             use chrono::Datelike;
             chrono_tz::America::New_York.with_ymd_and_hms(end.year(), end.month(), end.day(), 16, 0, 0)
                 .single().context("period close")?.timestamp()
         };
-        let start_at = if request.key.market == "kr" {
+        let start_at = if key.market == "kr" {
             midnight(start) - 9 * 3600
         } else {
             use chrono::Datelike;
@@ -545,6 +511,12 @@ fn observed_bar(request: &Request, candle: Candle) -> Result<Bar> {
         };
         (start_at, end_at)
     };
+    Ok((start, settlement_at))
+}
+
+fn observed_bar(request: &Request, candle: Candle) -> Result<Bar> {
+    let at = request.as_of.timestamp();
+    let (start, settlement_at) = bar_timing(&request.key, candle.ts)?;
     Ok(Bar { candle, settlement_at,
         state: if at >= settlement_at { PeriodState::Closed } else { PeriodState::Forming },
         current_bar: at >= start && at < settlement_at })

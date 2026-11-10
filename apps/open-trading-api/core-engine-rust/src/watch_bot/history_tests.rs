@@ -106,12 +106,12 @@ async fn split_p3b_store_cache_signals_health_recovery_and_all_series() {
     entry_health(&response).unwrap();
     let cached: Vec<_> = response.bars.iter().map(|b| b.candle).collect();
     assert_eq!(baseline, cached);
-    // LIVE4-KC: the Friday observation is still provisional on Saturday;
-    // preview's closed-only input must exclude it without changing raw OHLCV.
+    // Friday 2026-10-02 is closed at UTC date +16h, before Saturday 00:00Z.
     let closed_candles: Vec<_> = response.bars.iter().filter(|bar| bar.state == PeriodState::Closed).map(|bar| bar.candle).collect();
     let closed_count = closed_candles.len();
-    assert_eq!(closed_count + 1, cached.len());
-    assert_eq!(response.bars.last().unwrap().state, PeriodState::Forming);
+    assert_eq!(closed_count, 286);
+    assert_eq!(closed_count, cached.len());
+    assert_eq!(response.bars.last().unwrap().state, PeriodState::Closed);
     // Consume health and each entry flag independently; never derive health
     // from row count (all these responses still contain the full fixture).
     response.block_new_buy = true;
@@ -683,10 +683,7 @@ async fn split_p3b_f2_b1_recursive_warmup_matches_store() {
             .await
             .unwrap();
         entry_health(&response).unwrap();
-        assert_eq!(
-            response.continuity_from.unwrap(),
-            NaiveDate::from_ymd_opt(2026, 1, 1).unwrap()
-        );
+        assert_eq!(response.continuity_from, None);
         let cached: Vec<_> = response.bars.iter().map(|b| b.candle).collect();
         assert_eq!(cached, baseline);
         let short_from = now.date_naive()
@@ -876,7 +873,7 @@ async fn split_p3b_f3_minute_signal_tolerance() {
         .date_naive();
     assert_eq!(
         queried_dates.lock().unwrap().iter().min(),
-        Some(&cutoff_date)
+        Some(&request_start(&key, now.date_naive()))
     );
     let ema = |input: &[Candle]| {
         *crate::indicators::ema(&input.iter().map(|c| c.close).collect::<Vec<_>>(), 200)
@@ -1410,7 +1407,7 @@ async fn sw_p17_daily_context_actual_count_warmup_and_session_close() {
         plan, symbol: "005930", base_timeframe: "1d", base_candles: candles,
         market_session: Some("J"), feed_batch: None, now,
     }, None);
-    let closed = "2026-10-02T14:30:00Z".parse().unwrap(); // 23:30 KST, before midnight
+    let closed = "2026-10-02T16:00:00Z".parse().unwrap(); // UTC date +16h, exact non-calendar close
     run(&plan, &bars, closed).await.unwrap();
     let error = run(&plan, &bars[25..], closed).await.unwrap_err();
     assert_eq!(error, "봉 부족(확보 240봉)");
@@ -1419,7 +1416,7 @@ async fn sw_p17_daily_context_actual_count_warmup_and_session_close() {
     run(&plan, &bars[24..], closed).await.unwrap();
     let forming = "2026-10-02T01:00:00Z".parse().unwrap();
     assert_eq!(run(&plan, &bars[24..], forming).await.unwrap_err(), "봉 부족(확보 240봉)");
-    run(&plan, &bars[24..], "2026-10-02T15:30:00Z".parse().unwrap()).await.unwrap();
+    assert_eq!(run(&plan, &bars[24..], "2026-10-02T15:59:59Z".parse().unwrap()).await.unwrap_err(), "봉 부족(확보 240봉)");
     // US D uses the official regular venue even when the selected session is after.
     assert_eq!(closed_daily_prefix_len(&state, "after", "2026-10-03T01:00:00Z".parse().unwrap(), &bars).unwrap(), 265);
     assert_eq!(closed_daily_prefix_len(&state, "regular", "2026-10-02T15:00:00Z".parse().unwrap(), &bars).unwrap(), 264);
