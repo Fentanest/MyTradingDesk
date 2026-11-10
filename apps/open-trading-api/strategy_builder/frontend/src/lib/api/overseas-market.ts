@@ -650,6 +650,7 @@ interface OverseasLsChartRawResponse extends IntradayCarrier {
   stale?: boolean;
   error?: string;
   empty_reason?: string;
+  provider_failure_reason?: string | null;
   empty_kind?: string;
   /**
    * **과거는 스토어에서 나왔는데 오늘 봉 LS 조회만 실패**했을 때의 사유.
@@ -842,6 +843,7 @@ export interface OverseasLsChartSeries extends IntradayCarrier {
   liveError: string;
   /** 봉이 0인 사유. */
   emptyReason: string;
+  providerFailureReason?: string;
   emptyKind?: string;
   /** Explicit wire failure, separate from a missing authority field. */
   liveLegFailed?: boolean;
@@ -1703,6 +1705,7 @@ async function fetchOverseasLsChart(args: {
     error: String(response?.error ?? ""),
     liveError: String(response?.live_error ?? ""),
     emptyReason: String(response?.empty_reason ?? ""),
+    providerFailureReason: typeof response?.provider_failure_reason === "string" ? response.provider_failure_reason : "",
     emptyKind: String(response?.empty_kind ?? ""),
     liveLegFailed: response?.live_leg_outcome === "error",
     // 게이트웨이는 스토어를 안 썼을 때 **빈 객체**를 보낸다(null 이 아니다).

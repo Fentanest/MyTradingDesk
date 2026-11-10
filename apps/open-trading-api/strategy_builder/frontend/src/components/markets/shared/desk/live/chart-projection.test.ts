@@ -237,11 +237,11 @@ test('KIS/LS two-page adapters paint partial rows without inputs, then restore t
 const FIVE_BARS = [10, 20, 30, 40, 50];
 
 /** The same fixture for both markets: 5 received 1m bars, then a page that fails. */
-async function failedAfterFiveBars(market: 'kr' | 'us', timeframe: '1m' | '3m') {
+async function failedAfterFiveBars(market: 'kr' | 'us', timeframe: '1m' | '3m', gapNotice = false) {
   const {endWebSession,checkWebSession}=await import('@/lib/api/web-session');
   const aligned=Math.ceil(Date.parse(market==='kr'?'2026-11-06T00:00:00Z':'2026-11-06T14:30:00Z')/1000/180)*180;
   const bars=FIVE_BARS.map((p,i)=>({time:aligned+i*60,open:p,high:p,low:p,close:p,volume:i+1,
-    displaySession:'regular',tradingDate:'2026-11-06',attribution:'confirmed' as const,evidenceState:(i===4?'forming':'final') as 'final'|'forming'}));
+    displaySession:'regular',tradingDate:'2026-11-06',attribution:'confirmed' as const,evidenceState:'final' as const, finality:'final' as const}));
   const before=aligned+330; // the next page failed at 09:05:30
   const hash='a'.repeat(64);
   const win={session:'regular',trading_date:'2026-11-06',window_start:aligned,window_end:aligned+6*60,first_trade_ts:aligned,api_authority_before:before,
@@ -257,7 +257,7 @@ async function failedAfterFiveBars(market: 'kr' | 'us', timeframe: '1m' | '3m') 
     confirmed_session_counts:{regular:5},unconfirmed_count:0,api_observation:completed};
   const server3=[[0,2],[3,4]].map(([a,b])=>({ts:aligned+a*60,o:bars[a].open,h:bars[b].high,l:bars[a].low,c:bars[b].close,
     v:bars.slice(a,b+1).reduce((t,r)=>t+r.volume,0),finality:b===4?'forming':'final',trading_date:'2026-11-06'}));
-  const response={symbol:'W3PART',period:timeframe,bar_labeling:'interval_start',candles:timeframe==='1m'?wire:server3,current_bar_state:'not_expected',live_leg_outcome:'no_row',
+  const response={symbol:'W3PART',period:market==='us'?'1m':timeframe,bar_labeling:'interval_start',candles:market==='us'||timeframe==='1m'?wire:server3,current_bar_state:'not_expected',live_leg_outcome:'no_row',
     verified:false,
     minute_display:{api_authority_before:before,sessions:[win],minutes:bars.map(r=>({candle:{ts:r.time,open:r.open,high:r.high,low:r.low,close:r.close,volume:r.volume},session:'regular',trading_date:r.tradingDate,finality:r.evidenceState}))},
     desk_chart:desk,
@@ -266,7 +266,8 @@ async function failedAfterFiveBars(market: 'kr' | 'us', timeframe: '1m' | '3m') 
   globalThis.fetch=async input=>{
     const url=new URL(String(input),'http://fixture');
     if(url.pathname==='/auth/status')return Response.json({authenticated:true,configured:true,expires_at:new Date(Date.now()+60000).toISOString(),time_anchor:{anchor_id:'c'.repeat(32),server_ms:Date.now()}});
-    return Response.json(response);
+    if(market==='us') assert.equal(url.searchParams.get('period'),'1m','US adapter requests raw minutes');
+    return Response.json(gapNotice ? {...response,chart_acquisition:undefined,provider_error_class:'gap',provider_failure_reason:'일부 구간을 받지 못했습니다',empty_reason:''} : response);
   };
   try {
     endWebSession('logout');await checkWebSession();
@@ -275,8 +276,8 @@ async function failedAfterFiveBars(market: 'kr' | 'us', timeframe: '1m' | '3m') 
   } finally {globalThis.fetch=oldFetch;}
 }
 
-test('§2.4 acceptance: 5 received bars then a failed page keep the official bars, MA5, 3m values and the failure state (KR and US)', async () => {
-  for (const market of ['kr','us'] as const) {
+for (const market of ['kr','us'] as const) {
+  test(`§2.4 acceptance: received bars, MA5 and open 3m bucket after a failed page (${market})`, async () => {
     const one=await failedAfterFiveBars(market,'1m');
     assert.equal(one.patch.overlay.officialCandles?.length,5,`${market}: official bars`);
     assert.deepEqual(one.patch.overlay.officialCandles?.map(r=>[r.open,r.high,r.low,r.close,r.volume]),FIVE_BARS.map((p,i)=>[p,p,p,p,i+1]));
@@ -289,8 +290,8 @@ test('§2.4 acceptance: 5 received bars then a failed page keep the official bar
     assert.equal(three.patch.overlay.candles![0].finality,'final');
     assert.equal(three.patch.overlay.candles![1].finality,'forming');
     assert.equal(three.patch.overlay.candleAuthority?.acquisition?.state,'failed');
-  }
-});
+  });
+}
 
 test('a display estimate of 999 never enters official bars, MA5 or the 3m official aggregation', () => {
   const base=Math.ceil(Date.parse('2026-11-06T00:00:00Z')/1000/180)*180;
@@ -364,3 +365,13 @@ test('a failed acquisition keeps the bars it already received; an empty failure 
     }
   } finally {globalThis.fetch=previous;}
 });
+
+for (const market of ['kr','us'] as const) {
+  test(`gap notice reaches the shared chart model with five received bars (${market})`, async () => {
+    const {patch}=await failedAfterFiveBars(market,'1m',true);
+    assert.equal(patch.overlay.officialCandles?.length,5);
+    assert.equal(patch.overlay.candleAuthority?.acquisition,undefined);
+    assert.match(patch.partialNote??'',/일부 구간을 받지 못했습니다/);
+    assert.equal(patch.overlay.candleAuthority?.providerFailureReason,'일부 구간을 받지 못했습니다');
+  });
+}

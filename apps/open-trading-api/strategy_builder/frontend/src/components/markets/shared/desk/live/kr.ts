@@ -490,6 +490,7 @@ function krCandleAuthority(facts: {
   skipped_reason?: string | null;
   provider_error_class?: string | null;
   provider_error_message?: string | null;
+  provider_failure_reason?: string | null;
   current_bar_finality?: "forming" | "provisional" | "final" | null;
 }) {
   return normalizeCandleAuthority({
@@ -506,6 +507,7 @@ function krCandleAuthority(facts: {
     skippedReason: facts.skipped_reason,
     providerErrorClass: facts.provider_error_class,
     providerErrorMessage: facts.provider_error_message,
+    providerFailureReason: facts.provider_failure_reason,
     finality: facts.current_bar_finality,
   });
 }
@@ -568,6 +570,7 @@ function krChartSeries(
     displaySession: session, tradingDate: trading_date, attribution: "confirmed", evidenceState: finality,
     finality, ...(finality === "forming" ? { unsettled: true } : {}),
   })) : official, minutes, observation: input, officialRows: official, limit,
+    asOf: response.state_as_of ? Date.parse(response.state_as_of) / 1000 : undefined,
     facts: krCandleAuthority(response), error: response.error, liveLegOutcome: response.live_leg_outcome,
     emptyKind: response.empty_kind,
     empty: {confirmed: !!input || axisConfirmedEmpty(response.empty_kind), fallback: {

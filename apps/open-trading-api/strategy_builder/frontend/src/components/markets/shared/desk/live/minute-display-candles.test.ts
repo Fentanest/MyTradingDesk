@@ -150,3 +150,26 @@ test("120/240 minute buckets use the same aggregation as the other periods", () 
     assert.deepEqual([bucket.open, bucket.high, bucket.low, bucket.close, bucket.volume], [10, 14, 10, 14, 4]);
   }
 });
+
+test("provider zero-volume forming rows show '-' while actual tick bars keep their numbers", async () => {
+  const provider={...row(6000,100,0),finality:'forming' as const,origin:'history-cache:KIS'};
+  assert.equal(isNoTradeRow(provider),true);
+  assert.equal(minuteEstimateTooltip(provider),'무거래');
+  const {newLiveBar}=await import('./chart-bar');
+  const live=newLiveBar(row(5940,90),6000,{price:107,tradeVolume:2});
+  assert.equal(isNoTradeRow(live),false);
+  assert.equal(minuteEstimateTooltip(live),null);
+  assert.equal(live.close,107);
+  assert.equal(live.volume,2);
+});
+
+test('N-minute finality uses bucket end and keeps a forming constituent', () => {
+  const base=7200;
+  const rows=Array.from({length:5},(_,i)=>({...flat(base+i*60,10+i,i+1),finality:'final' as 'final'|'forming'}));
+  const obs=observation(base,base+330,false);
+  obs.sessions[0].window_start=base;
+  assert.deepEqual(minuteDisplayArrays(rows,obs,3).official.map(r=>r.finality),['final','forming']);
+  assert.deepEqual(minuteDisplayArrays(rows,obs,3,undefined,undefined,base+360).official.map(r=>r.finality),['final','final']);
+  rows[4].finality='forming';
+  assert.deepEqual(minuteDisplayArrays(rows,obs,3,undefined,undefined,base+360).official.map(r=>r.finality),['final','forming']);
+});

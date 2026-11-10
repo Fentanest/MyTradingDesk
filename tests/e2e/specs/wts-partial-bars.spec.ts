@@ -31,7 +31,7 @@ async function readTooltips(page: import("@playwright/test").Page, name: string)
   return [...seen].join("\n");
 }
 
-test("KR failed acquisition keeps received bars, MA5 and '-' for zero-volume and omitted minutes", async ({ page }) => {
+test("KR gap notice without acquisition keeps received bars, MA5 and '-' for zero-volume and omitted minutes", async ({ page }) => {
   test.setTimeout(120_000);
   const start = Date.parse("2026-11-04T00:00:00Z") / 1000, end = start + 600;
   await page.route("**/auth/status", r => r.fulfill({ json: { configured: true, authenticated: true } }));
@@ -42,7 +42,7 @@ test("KR failed acquisition keeps received bars, MA5 and '-' for zero-volume and
     const row = (i: number) => ({ ts: start + i * 60, open: 70000 + i * 100, high: 70000 + i * 100, low: 70000 + i * 100, close: 70000 + i * 100, volume: volume(i) });
     return r.fulfill({ json: { source: "history-cache:KIS", venue: "unified", period: "1m", error: "", current_bar_state: "not_expected", verified: false,
       candles: idx.map(i => { const c = row(i); return { ts: c.ts, o: c.open, h: c.high, l: c.low, c: c.close, v: c.volume, finality: "final" }; }),
-      chart_acquisition: failedAcquisition(end),
+      provider_error_class: "gap", provider_failure_reason: "일부 구간을 받지 못했습니다", empty_reason: "",
       minute_display: { api_authority_before: end, minutes: idx.map(i => ({ candle: row(i), session: "UN:regular", trading_date: "2026-11-04", finality: "final" })),
         sessions: [{ session: "UN:regular", trading_date: "2026-11-04", window_start: start, window_end: end, first_trade_ts: start, api_authority_before: end,
           complete: false, pagination_complete: false, session_start_reached: false, supply_policy_clear: true, parsing_ok: true }] } } });
@@ -52,7 +52,8 @@ test("KR failed acquisition keeps received bars, MA5 and '-' for zero-volume and
   await page.locator('[data-desk-timeframe-option="1m"]').click();
   const chart = page.locator('[data-desk-chart-code="005930"][data-desk-chart-timeframe="1m"]');
   await expect.poll(async () => Number(await chart.getAttribute("data-desk-chart-count"))).toBe(8);
-  await expect(page.getByText("통신 오류 · 부분 자료 기준")).toBeVisible();
+  await expect(chart.locator("[data-desk-provider-failure]")).toHaveText("일부 구간을 받지 못했습니다");
+  await expect(chart.locator("[data-desk-provider-failure]")).toBeVisible();
   await expect(page.getByText("일부 구간 자료 없음")).toHaveCount(0);
   const all = await readTooltips(page, "kr-partial");
   expect(all).toMatch(/09:04시 70,400원[\s\S]*MA5 70,200원/);

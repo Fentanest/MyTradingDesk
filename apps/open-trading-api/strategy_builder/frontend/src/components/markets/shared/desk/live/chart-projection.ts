@@ -28,6 +28,8 @@ export function projectChartIndicators(official: DeskCandle[], display: DeskCand
 export function projectMinuteDisplay(input: {
   rows: DeskCandle[];
   observation?: MinuteDisplayObservation | null;
+  /** Server response time; never a browser wall-clock guess. */
+  asOf?: number | null;
   minutes: number;
   officialRows?: DeskCandle[];
   limit?: number;
@@ -38,7 +40,7 @@ export function projectMinuteDisplay(input: {
     const rows = normalizeChartCandles(input.rows);
     return { official: rows, display: rows, indicators: projectChartIndicators(rows, rows, input.minutes) };
   }
-  return minuteDisplayArrays(normalizeChartCandles(input.rows), input.observation, input.minutes, input.officialRows, input.limit);
+  return minuteDisplayArrays(normalizeChartCandles(input.rows), input.observation, input.minutes, input.officialRows, input.limit, input.asOf);
 }
 
 /** Shared authority defaults after each adapter decodes its wire field names. */
@@ -50,6 +52,7 @@ export function normalizeCandleAuthority(facts: { [K in keyof DeskCandleAuthorit
     expectedSourceAxis: facts.expectedSourceAxis ?? "", liveLegOutcome: facts.liveLegOutcome ?? "error",
     liveLegRows: facts.liveLegRows ?? 0, skippedReason: facts.skippedReason ?? "",
     providerErrorClass: facts.providerErrorClass ?? "", providerErrorMessage: facts.providerErrorMessage ?? "",
+    providerFailureReason: facts.providerFailureReason ?? "",
     finality: facts.finality ?? "",
   };
 }
@@ -87,7 +90,8 @@ export function buildChartSeriesPatch(
     retainOverlay?: boolean;
   },
 ): DeskDomainPatch {
-  const state = chartViewState({ count: series.candles.length, retain: input.retainOverlay, notes: [input.partialNote] });
+  const partialNote = [input.partialNote, series.candles.length ? series.authority?.providerFailureReason : undefined].filter(Boolean).join(" · ") || undefined;
+  const state = chartViewState({ count: series.candles.length, retain: input.retainOverlay, notes: [partialNote] });
   if (state.retainOverlay) return { overlay: {}, ...state };
   return {
     ...(input.retainOverlay == null ? {} : { retainOverlay: input.retainOverlay }),
@@ -100,7 +104,7 @@ export function buildChartSeriesPatch(
       persistenceCoverage: series.persistenceCoverage ?? null,
       liveBarPolicy: input.liveBarPolicy,
     },
-    partialNote: input.partialNote,
+    partialNote,
   };
 }
 
@@ -110,6 +114,8 @@ export function projectChartView(input: {
   rows: DeskCandle[];
   minutes?: number | null;
   observation?: MinuteDisplayObservation | null;
+  /** Server response time; never a browser wall-clock guess. */
+  asOf?: number | null;
   officialRows?: DeskCandle[];
   limit?: number;
   native?: boolean;

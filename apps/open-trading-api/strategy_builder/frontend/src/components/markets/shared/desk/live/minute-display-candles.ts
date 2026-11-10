@@ -9,17 +9,17 @@ export type MinuteDisplayArrays = {
 };
 
 /** 공급자 0거래량 원문 행과 표시용 빈 칸은 숫자 대신 `-` 로 보인다(거래량은 0). */
-export function isNoTradeRow(row: Pick<Partial<DeskCandle>, "estimate" | "volume" | "finality"> | undefined): boolean {
-  // A live (forming) bar is built from received ticks; it is never "no trade".
-  return row != null && (row.estimate === "no_trade_display" || (row.volume === 0 && row.finality !== "forming"));
+export function isNoTradeRow(row: Pick<Partial<DeskCandle>, "estimate" | "volume" | "finality" | "origin"> | undefined): boolean {
+  // Source distinguishes actual received ticks from provider V0 forming rows.
+  return row != null && (row.estimate === "no_trade_display" || (row.volume === 0 && row.origin !== "live" && row.origin !== "socket_partial"));
 }
 
-export function minuteEstimateTooltip(row: Pick<Partial<DeskCandle>, "estimate" | "estimatedMinuteCount" | "volume" | "finality"> | undefined): string | null {
+export function minuteEstimateTooltip(row: Pick<Partial<DeskCandle>, "estimate" | "estimatedMinuteCount" | "volume" | "finality" | "origin"> | undefined): string | null {
   if (row?.estimate === "no_trade_display") return "무거래 · 표시용 분봉 · 지표에서 제외";
   if (row?.estimate === "contains_estimated_minutes") {
     return `표시용 분봉 포함 ${row.estimatedMinuteCount ?? 0}분 · 실거래 기준`;
   }
-  if (row?.volume === 0 && row.finality !== "forming") return "무거래";
+  if (isNoTradeRow(row)) return "무거래";
   return null;
 }
 
@@ -38,9 +38,11 @@ export function minuteDisplayArrays(
   minutes: number,
   officialRows?: readonly DeskCandle[],
   limit?: number,
+  asOf?: number | null,
 ): MinuteDisplayArrays {
   if (!Number.isSafeInteger(minutes) || minutes <= 0) throw new Error("invalid minute interval");
   const span = minutes * MINUTE;
+  const referenceTime = Number.isFinite(asOf) ? asOf! : observation?.api_authority_before;
   const real = [...realMinutes].sort((a, b) => a.time - b.time);
   const byTime = new Set(real.map(row => row.time));
   const projected: DeskCandle[] = [];
@@ -109,7 +111,7 @@ export function minuteDisplayArrays(
         attributionReason: unconfirmed?.attributionReason ?? (!sameSession ? "mixed_session_bucket" : first.attributionReason),
         evidenceState: weak ? weak.evidenceState ?? "unavailable" : first.evidenceState,
         evidenceReason: weak?.evidenceReason ?? first.evidenceReason,
-        finality: trades.some(row => row.finality !== "final") ? "forming" : first.finality,
+        finality: (referenceTime != null && time + span > referenceTime) || trades.some(row => row.finality !== "final") ? "forming" : "final",
         marketSession: sameSession ? first.marketSession : null,
         tradingDate: sameSession ? first.tradingDate : undefined,
         ...(display && estimatedCount ? {

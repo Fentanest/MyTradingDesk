@@ -1327,6 +1327,9 @@ function DeskChartPanelImpl({
               현재가 {presentation.price(periodPrice)}
             </span>
           ) : null}
+          {!officialHistoryEmpty && candleAuthority?.providerFailureReason && (
+            <span role="status" data-desk-provider-failure="" className="ds-caption">{candleAuthority.providerFailureReason}</span>
+          )}
           {candleAuthority?.acquisition && candleAuthority.acquisition.state !== "finished" && (
             <span role="status" className="ds-caption">
               {candleAuthority.acquisition.state === "partial" ? "불러오는 중 · 부분 자료 기준" : "통신 오류 · 부분 자료 기준"}

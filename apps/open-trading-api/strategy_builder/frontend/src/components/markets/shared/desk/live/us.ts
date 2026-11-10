@@ -790,7 +790,8 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       true,
     );
     const view = projectChartSeries({
-      rows: realMinutes, observation: series.deskChart?.apiObservation, minutes, native: !usMinuteGridExact(minutes),
+      rows: realMinutes, observation: series.deskChart?.apiObservation, minutes,
+      asOf: series.deskChart?.asOf ?? (series.stateAsOf ? Date.parse(series.stateAsOf) / 1000 : undefined), native: !usMinuteGridExact(minutes),
       facts: candleAuthority(series), error: series.error, liveError: series.liveError,
       liveLegOutcome: series.liveLegFailed ? "error" : undefined, emptyKind: series.emptyKind, retain: periodic.retain,
       notes: periodic.retain ? [periodic.note] : notes, emptyNotes: [emptySeriesNote({axisLabel: seriesAxisLabel(axis), unitLabel: `${ctx.timeframe}봉`, detail: series.emptyReason})],

@@ -129,6 +129,8 @@ export type DeskCandleAuthority = {
   skippedReason: string;
   providerErrorClass: string;
   providerErrorMessage: string;
+  /** User-facing missing-range notice from the provider response. */
+  providerFailureReason?: string;
   finality: "forming" | "provisional" | "final" | "";
 };
 

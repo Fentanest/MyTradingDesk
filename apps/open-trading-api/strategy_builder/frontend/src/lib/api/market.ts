@@ -924,6 +924,7 @@ export interface SeriesEmptyFacts extends IntradayCarrier {
   skipped_reason?: string | null;
   provider_error_class?: string | null;
   provider_error_message?: string | null;
+  provider_failure_reason?: string | null;
   current_bar_finality?: "forming" | "provisional" | "final" | null;
   current_bar_capture_coverage?: "complete" | "partial" | null;
 }
