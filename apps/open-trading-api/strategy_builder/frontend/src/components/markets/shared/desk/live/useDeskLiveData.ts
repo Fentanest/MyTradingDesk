@@ -1385,8 +1385,8 @@ export function useDeskLiveData({
     [tapeStore],
   );
 
-  // Chart input branches before the current-session quote filter. The server
-  // forming binding remains the gate; raw frames never become new bars here.
+  // Chart input branches before the current-session quote filter. Minute
+  // batches retain received OHLCV; the renderer applies each chart's policy.
   const applyRawQuoteFrames = useCallback((frames: DeskLiveQuoteFrame[]) => {
     if (quoteDisconnectedRef.current && frames.length) {
       quoteDisconnectedRef.current = false;

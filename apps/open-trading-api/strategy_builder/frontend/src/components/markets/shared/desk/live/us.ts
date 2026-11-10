@@ -758,9 +758,8 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
 
   // 조회 자체가 실패했으면 도메인 실패로 올려 직전 표시를 유지한다(사유는 status 칩).
   // 성공했는데 봉이 0 이면 그건 **실제 상태**라 빈 계열 + 사유로 남긴다(아래).
-  // 부분 분봉을 그리면 직후 실시간 틱이 지표를 다시 계산하면서 과거 공백 양쪽을
-  // 같은 MA/볼린저 창으로 잇는다. 서버가 미완을 증명한 계열은 아예 적용하지 않아
-  // 직전 완전 계열을 유지한다. 추가 provider 호출이나 다른 축 폴백은 만들지 않는다.
+  // 받은 부분 봉도 공식 계산에 사용하고 표시 추정은 별도 배열로 둔다.
+  // 추가 provider 호출이나 다른 축 폴백은 만들지 않는다.
   if (series.minute) {
     const axis: DeskLiveAxis | null = null;
     const minutes = Number.parseInt(ctx.timeframe, 10);
