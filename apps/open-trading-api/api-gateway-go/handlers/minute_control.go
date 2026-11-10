@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -27,16 +26,15 @@ type minuteWire struct {
 	Started   int64  `json:"started_at_ms"`
 	Deadline  int64  `json:"deadline_ms"`
 }
+
+// The client names its request; the server owns the owner id and the 20 s limit.
 type minuteInput struct {
-	RequestID string  `json:"request_id"`
-	Started   int64   `json:"started_at_ms"`
-	Deadline  int64   `json:"deadline_ms"`
-	AnchorID  string  `json:"anchor_id"`
-	Elapsed   float64 `json:"elapsed_ms"`
-	RTT       float64 `json:"rtt_ms"`
+	RequestID string `json:"request_id"`
 }
 
-var minuteFields = []string{"request_id", "started_at_ms", "deadline_ms", "anchor_id", "elapsed_ms", "rtt_ms"}
+const minuteLimit = 20 * time.Second
+
+var minuteFields = []string{"request_id"}
 
 type minuteEntry struct {
 	wire         minuteWire
@@ -87,13 +85,16 @@ func minuteContext(c *fiber.Ctx) context.Context {
 func minuteRegister(s *WebSessions, session *WebSession, q minuteInput, cancel bool) (*minuteEntry, error) {
 	now := s.now()
 	s.mu.Lock()
-	owner := session.minuteOwner
-	stamp, anchorOK := session.minuteAnchors[q.AnchorID]
-	s.mu.Unlock()
-	if owner == "" || q.RequestID == "" || len(q.RequestID) > 64 || q.Deadline <= now.UnixMilli() {
-		return nil, fmt.Errorf("minute control expired or invalid")
+	if session.minuteOwner == "" {
+		session.minuteOwner = minuteID()
 	}
-	wire := minuteWire{q.RequestID, owner, q.Started, q.Deadline}
+	owner := session.minuteOwner
+	s.mu.Unlock()
+	if owner == "" || q.RequestID == "" || len(q.RequestID) > 64 {
+		return nil, fmt.Errorf("minute control invalid")
+	}
+	started := now.UnixMilli()
+	wire := minuteWire{q.RequestID, owner, started, started + minuteLimit.Milliseconds()}
 	key := minuteKey(wire)
 	minuteRegistry.Lock()
 	defer minuteRegistry.Unlock()
@@ -104,20 +105,12 @@ func minuteRegister(s *WebSessions, session *WebSession, q minuteInput, cancel b
 		}
 	}
 	if e := minuteRegistry.entries[key]; e != nil {
-		if e.input != q {
-			return nil, fmt.Errorf("minute control mismatch")
-		}
 		if !cancel {
 			return nil, fmt.Errorf("minute request already registered")
 		}
 		return e, nil
 	}
-	start := float64(stamp.UnixMilli()) + q.Elapsed - q.RTT
-	if !anchorOK || now.Sub(stamp) < 0 || now.Sub(stamp) > 20*time.Second || math.IsNaN(start) || math.IsInf(start, 0) || q.RTT < 0 || math.IsNaN(q.RTT) || math.IsInf(q.RTT, 0) ||
-		q.Started != int64(math.Floor(start)) || q.Deadline-q.Started != 20000 || q.Started > now.UnixMilli() || q.Deadline-now.UnixMilli() > 20000 {
-		return nil, fmt.Errorf("clock_unverified")
-	}
-	ctx, done := context.WithDeadline(context.Background(), time.UnixMilli(q.Deadline))
+	ctx, done := context.WithDeadline(context.Background(), time.UnixMilli(wire.Deadline))
 	e := &minuteEntry{wire: wire, input: q, ctx: ctx, cancel: done, closed: cancel}
 	if cancel {
 		done()
@@ -147,18 +140,7 @@ func minuteQuery(raw string) (minuteInput, bool, error) {
 			return minuteInput{}, true, fmt.Errorf("partial minute control")
 		}
 	}
-	q := minuteInput{RequestID: values.Get("request_id"), AnchorID: values.Get("anchor_id")}
-	if q.Started, err = strconv.ParseInt(values.Get("started_at_ms"), 10, 64); err != nil {
-		return q, true, err
-	}
-	if q.Deadline, err = strconv.ParseInt(values.Get("deadline_ms"), 10, 64); err != nil {
-		return q, true, err
-	}
-	if q.Elapsed, err = strconv.ParseFloat(values.Get("elapsed_ms"), 64); err != nil {
-		return q, true, err
-	}
-	q.RTT, err = strconv.ParseFloat(values.Get("rtt_ms"), 64)
-	return q, true, err
+	return minuteInput{RequestID: values.Get("request_id")}, true, nil
 }
 func controlledMinute(d *Deps, next fiber.Handler) fiber.Handler {
 	return func(c *fiber.Ctx) error {
@@ -188,7 +170,7 @@ func controlledMinute(d *Deps, next fiber.Handler) fiber.Handler {
 			minuteRegistry.Lock()
 			e = minuteRegistry.entries[minuteKey(minuteWire{OwnerID: session.minuteOwner, RequestID: q.RequestID})]
 			minuteRegistry.Unlock()
-			if e == nil || q.Deadline <= d.WebSessions.now().UnixMilli() {
+			if e == nil || e.wire.Deadline <= d.WebSessions.now().UnixMilli() {
 				return errJSON(c, 410, "acquisition_expired")
 			}
 			e.mu.Lock()

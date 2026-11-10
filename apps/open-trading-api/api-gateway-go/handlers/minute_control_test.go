@@ -14,32 +14,30 @@ import (
 	"time"
 )
 
-func TestMinuteControlAnchorLifetimeOwnerAndCancelRace(t *testing.T) {
+func TestMinuteControlServerLimitOwnerAndCancelRace(t *testing.T) {
 	now := time.Now()
 	s := &WebSessions{now: func() time.Time { return now }}
-	session := &WebSession{minuteOwner: minuteID(), minuteAnchors: map[string]time.Time{"anchor": now.Add(-19 * time.Second)}}
-	stamp := session.minuteAnchors["anchor"].UnixMilli()
-	q := minuteInput{RequestID: minuteID(), AnchorID: "anchor", Elapsed: 18000, RTT: 100, Started: stamp + 17900, Deadline: stamp + 37900}
+	session := &WebSession{minuteOwner: minuteID()}
+	q := minuteInput{RequestID: minuteID()}
 	e, err := minuteRegister(s, session, q, false)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if e.wire.Started != now.UnixMilli() || e.wire.Deadline != now.UnixMilli()+20000 {
+		t.Fatal("the server did not own the start and the 20 s limit", e.wire)
+	}
 	now = now.Add(2 * time.Second)
-	delete(session.minuteAnchors, "anchor")
-	if got, err := minuteRegister(s, session, q, true); err != nil || got != e {
-		t.Fatal("registered cancel depended on expired anchor", err)
+	if got, err := minuteRegister(s, session, q, true); err != nil || got != e || got.wire.Deadline != e.wire.Deadline {
+		t.Fatal("registered cancel moved or lost the original request", err)
 	}
-	altered := q
-	altered.Deadline++
-	if _, err := minuteRegister(s, session, altered, true); err == nil {
-		t.Fatal("deadline extension accepted")
+	if _, err := minuteRegister(s, session, q, false); err == nil {
+		t.Fatal("a second read reused a registered request id")
 	}
-	other := &WebSession{minuteOwner: minuteID(), minuteAnchors: map[string]time.Time{}}
-	if _, err := minuteRegister(s, other, q, true); err == nil {
-		t.Fatal("other session cancelled owner")
+	other := &WebSession{minuteOwner: minuteID()}
+	if o, err := minuteRegister(s, other, q, true); err != nil || o == e {
+		t.Fatal("another session reached the owner's request", err)
 	}
-	session.minuteAnchors["fresh"] = now
-	q = minuteInput{RequestID: minuteID(), AnchorID: "fresh", RTT: 100, Elapsed: -100, Started: now.UnixMilli() - 200, Deadline: now.UnixMilli() + 19800}
+	q = minuteInput{RequestID: minuteID()}
 	first, err := minuteRegister(s, session, q, true)
 	if err != nil {
 		t.Fatal(err)
@@ -50,11 +48,8 @@ func TestMinuteControlAnchorLifetimeOwnerAndCancelRace(t *testing.T) {
 	if _, err := minuteRegister(s, session, q, false); err == nil {
 		t.Fatal("late read restarted cancelled key")
 	}
-	q.RequestID = minuteID()
-	q.Started = now.Add(-21 * time.Second).UnixMilli()
-	q.Deadline = q.Started + 20000
-	if _, err := minuteRegister(s, session, q, true); err == nil {
-		t.Fatal("expired input registered")
+	if _, err := minuteRegister(s, session, minuteInput{}, true); err == nil {
+		t.Fatal("empty request id registered")
 	}
 	if _, present, err := minuteQuery("request_id=x&request_id=y"); !present || err == nil {
 		t.Fatal("partial/duplicate query became legacy")
@@ -82,18 +77,7 @@ func TestMinuteAuthenticatedHTTPWireAndConfirmedAck(t *testing.T) {
 	app, s, now := webSessionFixture(t)
 	*now = time.Now().UTC()
 	cookie := webLogin(t, app, "")
-	response := webDo(t, app, webRequest("GET", "/auth/status", "", cookie), 200)
-	var status struct {
-		Anchor struct {
-			ID    string `json:"anchor_id"`
-			Stamp int64  `json:"server_ms"`
-		} `json:"time_anchor"`
-	}
-	if json.NewDecoder(response.Body).Decode(&status) != nil {
-		t.Fatal("status anchor")
-	}
-	response.Body.Close()
-	q := minuteInput{RequestID: minuteID(), AnchorID: status.Anchor.ID, Started: status.Anchor.Stamp, Deadline: status.Anchor.Stamp + 20000}
+	q := minuteInput{RequestID: minuteID()}
 	var wire minuteWire
 	reads, cancels := 0, 0
 	var coreMu sync.Mutex
@@ -121,7 +105,7 @@ func TestMinuteAuthenticatedHTTPWireAndConfirmedAck(t *testing.T) {
 			t.Error("read wire")
 		}
 		wire = body.Control
-		if wire.RequestID != q.RequestID || wire.OwnerID == "" || wire.Started != q.Started || wire.Deadline != q.Deadline {
+		if wire.RequestID != q.RequestID || wire.OwnerID == "" || wire.Deadline-wire.Started != 20000 {
 			t.Error("control was not propagated")
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"key": body.Key, "as_of": body.AsOf, "source": "KIS", "health": "healthy", "verified": true, "bars": []any{}})
@@ -146,16 +130,11 @@ func TestMinuteAuthenticatedHTTPWireAndConfirmedAck(t *testing.T) {
 	if count, _ := counts(); count != 0 {
 		t.Fatal("unauthenticated control reached core")
 	}
-	response = webDo(t, app, webRequest("GET", path, "", cookie), 200)
+	response := webDo(t, app, webRequest("GET", path, "", cookie), 200)
 	response.Body.Close()
 	if count, _ := counts(); count != 1 {
 		t.Fatal("today allowlist rejected validated control")
 	}
-	s.mu.Lock()
-	for _, session := range s.sessions {
-		session.minuteAnchors = nil
-	}
-	s.mu.Unlock()
 	response = webDo(t, app, webRequest("POST", "/api/markets/realtime/minute-candles/cancel", string(raw), cookie), 200)
 	defer response.Body.Close()
 	var ack map[string]any
@@ -179,15 +158,6 @@ func TestMinuteFirstPageSharedLifetimeAndReplay(t *testing.T) {
 			app, sessions, now := webSessionFixture(t)
 			*now = time.Now().UTC()
 			cookie := webLogin(t, app, "")
-			r := webDo(t, app, webRequest("GET", "/auth/status", "", cookie), 200)
-			var auth struct {
-				Anchor struct {
-					ID    string `json:"anchor_id"`
-					Stamp int64  `json:"server_ms"`
-				} `json:"time_anchor"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&auth)
-			r.Body.Close()
 			var mu sync.Mutex
 			var server minuteWire
 			var originalAsOf string
@@ -297,7 +267,7 @@ func TestMinuteFirstPageSharedLifetimeAndReplay(t *testing.T) {
 				}
 				minuteAcquisitions.Unlock()
 			}()
-			q := minuteInput{RequestID: minuteID(), AnchorID: auth.Anchor.ID, Started: auth.Anchor.Stamp, Deadline: auth.Anchor.Stamp + 20000}
+			q := minuteInput{RequestID: minuteID()}
 			base := "/api/markets/realtime/minute-candles/005930"
 			params := url.Values{"market": {"J"}, "period": {"1m"}, "acquisition": {"first_page_v1"}, "request_generation": {"7"}}
 			if market == "us" {

@@ -172,11 +172,10 @@ test("failed periodic checks retain only the existing overlay; unconfirmed empty
 
 test('KIS/LS two-page adapters paint partial rows without inputs, then restore the exact full-path arrays and seeded RSI', async () => {
   const {createMinuteAcquisition}=await import('@/lib/api/minute-control');
-  const {endWebSession}=await import('@/lib/api/web-session');
+  const {endWebSession,checkWebSession}=await import('@/lib/api/web-session');
   const {deskFormingRender}=await import('./forming-render');
   const oldFetch=globalThis.fetch;
   try { for (const market of ['kr','us'] as const) {
-    endWebSession('logout');
     const start=Date.parse(market==='kr'?'2026-11-06T01:00:00Z':'2026-11-06T15:00:00Z')/1000;
     const real=Array.from({length:40},(_,i)=>({...row(start+i*60,100+i%7),displaySession:'regular',tradingDate:'2026-11-06',attribution:'confirmed' as const,evidenceState:'final' as const}));
     // A gap followed by a long contiguous seed: RSI must recover identically.
@@ -210,6 +209,7 @@ test('KIS/LS two-page adapters paint partial rows without inputs, then restore t
       assert.equal(url.searchParams.get('continuation'),'d'.repeat(64));await deferred;
       return Response.json({...full,chart_acquisition:a});
     };
+    endWebSession('logout');await checkWebSession();
     const adapter=market==='kr'?krDeskLiveAdapter:usDeskLiveAdapter;
     const parent=new AbortController();
     const ctx={code:market==='kr'?'005930':'W3TEST',exchange:'NAS',session:'UN',timeframe:'1m',candleLimit:40,minuteStartedAt:performance.now(),signal:parent.signal};
@@ -238,8 +238,7 @@ const FIVE_BARS = [10, 20, 30, 40, 50];
 
 /** The same fixture for both markets: 5 received 1m bars, then a page that fails. */
 async function failedAfterFiveBars(market: 'kr' | 'us', timeframe: '1m' | '3m') {
-  const {endWebSession}=await import('@/lib/api/web-session');
-  endWebSession('logout');
+  const {endWebSession,checkWebSession}=await import('@/lib/api/web-session');
   const aligned=Math.ceil(Date.parse(market==='kr'?'2026-11-06T00:00:00Z':'2026-11-06T14:30:00Z')/1000/180)*180;
   const bars=FIVE_BARS.map((p,i)=>({time:aligned+i*60,open:p,high:p,low:p,close:p,volume:i+1,
     displaySession:'regular',tradingDate:'2026-11-06',attribution:'confirmed' as const,evidenceState:(i===4?'forming':'final') as 'final'|'forming'}));
@@ -270,6 +269,7 @@ async function failedAfterFiveBars(market: 'kr' | 'us', timeframe: '1m' | '3m') 
     return Response.json(response);
   };
   try {
+    endWebSession('logout');await checkWebSession();
     const adapter=market==='kr'?krDeskLiveAdapter:usDeskLiveAdapter;
     return {bars,patch:await adapter.fetchCandles({code:market==='kr'?'005930':'W3PART',exchange:'NAS',session:'UN',timeframe,candleLimit:40,minuteStartedAt:performance.now()})};
   } finally {globalThis.fetch=oldFetch;}
@@ -329,10 +329,14 @@ test('US receipt no_trade state no longer drops a received provider row', () => 
 test('older-history series keep a provider zero-volume row for the desk and the watch-bot chart alike', async () => {
   const previous = globalThis.fetch;
   const candles = [1786060800, 1786147200].map((ts, i) => ({ts, o: 100, h: 100, l: 100, c: 100, v: i === 0 ? 0 : 5, finality: 'final'}));
-  globalThis.fetch = (async input => String(input).includes('candles')
+  const {endWebSession, checkWebSession} = await import('@/lib/api/web-session');
+  globalThis.fetch = (async input => String(input).includes('/auth/status')
+    ? Response.json({authenticated: true, configured: true, expires_at: new Date(Date.now() + 60000).toISOString()})
+    : String(input).includes('candles')
     ? Response.json({symbol: '005930', period: 'D', venue: 'unified', candles, current_bar_state: 'not_expected', current_bar_ts: null, live_leg_outcome: 'no_row'})
     : Response.json({status: 'success', data: {entries: []}})) as typeof fetch;
   try {
+    endWebSession('logout'); await checkWebSession();
     const history = await getDeskHistorySeries({code: '005930', market: 'kr', session: 'UN', timeframe: 'D', before: 1786233600});
     assert.deepEqual(history.candles.map(r => r.volume), [0, 5]);
     assert.deepEqual(history.officialCandles.map(r => r.volume), [0, 5]);
@@ -341,14 +345,14 @@ test('older-history series keep a provider zero-volume row for the desk and the 
 
 test('a failed acquisition keeps the bars it already received; an empty failure is still an error', async () => {
   const {createMinuteAcquisition}=await import('@/lib/api/minute-control');
-  const {endWebSession}=await import('@/lib/api/web-session');
+  const {endWebSession,checkWebSession}=await import('@/lib/api/web-session');
   const previous=globalThis.fetch;
   try {
     for (const rows of [[{ts:6000,o:1,h:1,l:1,c:1,v:1}], []]) {
-      endWebSession('logout');
       globalThis.fetch=async input=>new URL(String(input),'http://fixture').pathname==='/auth/status'
         ?Response.json({authenticated:true,configured:true,expires_at:new Date(Date.now()+60000).toISOString(),time_anchor:{anchor_id:'c'.repeat(32),server_ms:Date.now()}})
         :Response.json({});
+      endWebSession('logout');await checkWebSession();
       const parent=new AbortController();
       const acquisition=createMinuteAcquisition(parent.signal,performance.now(),7);
       const failed={contract:'minute_first_page_v1',state:'failed',acquisition_id:'x',revision:1,continuation:null,request_generation:7,
