@@ -125,6 +125,7 @@ const deniedReadOwners: Array<[RegExp, string]> = [
   [/^\/api\/backtest(\/|$)/, "backtester inactive job read"],
   [/^\/api\/auto-trading\/(dry-run|live-order)(\/|$)/, "workspace inactive job read"],
   [/^\/api\/execution\/providers(\/|$)/, "desk execution provider read"],
+  [/^\/api\/execution\/live-orders(\/|$)/, "desk execution live-order read (read-only GET)"],
   [/^\/api\/trading-agents\/reports\/lookup(\/|$)/, "desk analysis report read"],
 ];
 
