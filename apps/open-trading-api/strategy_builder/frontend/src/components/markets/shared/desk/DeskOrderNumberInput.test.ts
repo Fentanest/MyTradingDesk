@@ -85,6 +85,54 @@ function controller(market: "kr" | "us" = "kr"): DeskOrderController {
   };
 }
 
+test("order guidance: background buyable states preserve messages; input changes still update them", () => {
+  for (const market of ["kr", "us"] as const) {
+    const ticket = controller(market);
+    ticket.disabledReason = null;
+    ticket.state.quantityTouched = true;
+    ticket.displayBuyable = { amount: 10000, quantity: 100 };
+    const render = () => renderToStaticMarkup(createElement(DeskTradePanel, { controller: ticket, presentation: market === "kr" ? KR_PRESENTATION : US_PRESENTATION }));
+    const reason = () => render().match(/data-testid="desk-submit-reason"[^>]*>(.*?)<\/div>/)?.[1].replace(/<[^>]*>/g, "");
+    for (const choice of ["none", "confirm", "check"]) for (const excess of [false, true]) {
+      ticket.state.confirmLive = choice === "confirm";
+      ticket.state.dryRun = choice === "check";
+      ticket.liveConsentRequired = choice === "none";
+      ticket.state.quantity = excess ? "101" : "1";
+      ticket.state.buyable = ticket.displayBuyable;
+      ticket.state.buyableLoading = false;
+      ticket.submitDisabledReason = excess ? "매수 가능 수량을 초과했습니다" : choice === "none" ? "실전 주문 동의 또는 주문 점검을 선택해 주세요" : null;
+      const expected = reason();
+      for (const error of [null, "매수 가능 조회 지연", "매수 가능 수량 조회 실패"]) {
+        ticket.state.buyable = null;
+        ticket.state.buyableLoading = error === null;
+        ticket.state.buyableError = error;
+        ticket.submitDisabledReason = "매수 가능 수량 확인 중";
+        assert.equal(reason(), expected, `${market}/${choice}/${excess}/${error}`);
+        assert.match(render(), /class="ds-btn ds-btn--primary"[^>]*disabled=""/, "display retention never enables submission");
+        assert.equal(ticket.submitDisabledReason, "매수 가능 수량 확인 중");
+        if (error) assert.ok(render().includes(error), "an independent read warning remains visible");
+      }
+    }
+    ticket.displayBuyable = null;
+    ticket.state.buyable = null;
+    ticket.state.buyableLoading = true;
+    assert.match(reason()!, /매수 가능 수량 확인 중/, "a never-confirmed value is not invented");
+    ticket.state.buyableLoading = false;
+    ticket.submitDisabledReason = null;
+    ticket.state.confirmLive = true;
+    assert.equal(reason(), "");
+    assert.doesNotMatch(render(), /class="ds-btn ds-btn--primary"[^>]*disabled=""/);
+    ticket.liveConsentRequired = true;
+    for (const backgroundReason of ["주문 거래소 정책 확인 중", "보유 수량 확인 중", "실시간 현재가 동기화 후 주문할 수 있습니다", "실전 주문 설정 확인 중"]) {
+      ticket.submitDisabledReason = backgroundReason;
+      const html = render();
+      assert.match(html, /data-testid="desk-live-consent">실전 주문 동의 또는 주문 점검을 선택해 주세요/);
+      assert.ok(html.includes(backgroundReason));
+      assert.match(html, /class="ds-btn ds-btn--primary"[^>]*disabled=""/);
+    }
+  }
+});
+
 test("order ticket component: price, quantity, available and total amounts group digits; market price stays disabled", () => {
   const ticket = controller();
   const render = () => renderToStaticMarkup(createElement(DeskTradePanel, { controller: ticket, presentation: KR_PRESENTATION, availableCash: 2000000000 }));
