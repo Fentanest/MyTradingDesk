@@ -143,3 +143,42 @@ test("older history keeps loading when the server still reports calendar_unverif
   await expect.poll(async () => Number(await chart.getAttribute("data-desk-chart-count"))).toBeGreaterThan(40);
   await page.screenshot({ path: path.join(output, "older-history.png") });
 });
+
+test("a late response for a previous symbol never replaces the selected symbol's chart", async ({ page }) => {
+  test.setTimeout(120_000);
+  const start = Date.parse("2026-11-04T00:00:00Z") / 1000, end = start + 600;
+  let release!: () => void;
+  const gate = new Promise<void>(r => { release = r; });
+  const served: string[] = [];
+  await page.route("**/auth/status", r => r.fulfill({ json: { configured: true, authenticated: true } }));
+  await page.route("**/api/markets/watchlists/domestic", r => r.fulfill({ json: { data: { configured: true, entries: [
+    { code: "005930", name: "삼성전자", exchange: "kospi" }, { code: "000660", name: "SK하이닉스", exchange: "kospi" }] } } }));
+  await page.route("**/api/markets/realtime/minute-candles/cancel", r => r.fulfill({ json: { state: "cancelled", gate_closed: true, core_ack: true } }));
+  await page.route("**/api/markets/realtime/minute-candles/*", async r => {
+    const u = new URL(r.request().url());
+    if (u.searchParams.get("window") === "today") return r.fallback();
+    const code = u.pathname.split("/").at(-1)!;
+    if (code === "005930") await gate; // the first symbol answers only after the user switched away
+    served.push(code);
+    const base = code === "005930" ? 70000 : 200000;
+    const rows = [0, 1, 2].map(i => ({ ts: start + i * 60, o: base + i, h: base + i, l: base + i, c: base + i, v: i + 1, finality: "final" }));
+    return r.fulfill({ json: { source: "history-cache:KIS", venue: "unified", period: "1m", error: "", current_bar_state: "not_expected", candles: rows,
+      minute_display: { api_authority_before: end, minutes: rows.map(c => ({ candle: { ts: c.ts, open: c.o, high: c.h, low: c.l, close: c.c, volume: c.v }, session: "UN:regular", trading_date: "2026-11-04", finality: "final" })),
+        sessions: [{ session: "UN:regular", trading_date: "2026-11-04", window_start: start, window_end: end, first_trade_ts: start, api_authority_before: end,
+          complete: true, pagination_complete: true, session_start_reached: true, supply_policy_clear: true, parsing_ok: true }] } } });
+  });
+  await page.goto(base + krPath);
+  await page.locator('[data-desk-symbol="005930"]').click();
+  await page.locator('[data-desk-timeframe-option="1m"]').click();
+  await page.locator('[data-desk-symbol="000660"]').click();
+  const second = page.locator('[data-desk-chart-code="000660"][data-desk-chart-timeframe="1m"]');
+  await expect.poll(async () => Number(await second.getAttribute("data-desk-chart-count"))).toBeGreaterThan(0);
+  release();
+  await expect.poll(() => served.includes("005930")).toBe(true);
+  await page.waitForTimeout(800);
+  await expect(page.locator('[data-desk-chart-code="000660"][data-desk-chart-timeframe="1m"]')).toBeAttached();
+  await expect(page.locator('[data-desk-chart-code="005930"]')).toHaveCount(0);
+  const all = await readTooltips(page, "late-response");
+  expect(all).toMatch(/200,00\d원/);
+  expect(all).not.toMatch(/70,00\d원/);
+});

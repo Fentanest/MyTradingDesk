@@ -1008,32 +1008,10 @@ export type OverseasDeskChart = {
     slotGeneration: string;
   }> | null;
   observedRows: OverseasDeskObservedRow[];
-  supplyWindows: Array<{
-    id: string;
-    tradingDate: string;
-    startTs: number;
-    endTsExclusive: number;
-    state: "supply_unavailable";
-    reason: string;
-    expectedSlots: number;
-    policyRevision: string;
-    evidenceSha256: string;
-  }>;
   confirmedSessionCounts: Record<string, number>;
   unconfirmedCount: number;
   forming: OverseasDeskFormingBinding | null;
 };
-
-export function supplyWindowReasonLabel(reason: string): string {
-  switch (reason) {
-    case "g3203_preserved_sample_daytime_supply_gap":
-      return "주간거래 종료 뒤 미관측";
-    case "g3203_preserved_sample_after_supply_gap":
-      return "애프터 공급 종료 뒤 미관측";
-    default:
-      return "미관측(사유 미확인)";
-  }
-}
 
 export type OverseasDeskFormingBinding = {
   rowIndex: number;
@@ -1287,38 +1265,6 @@ export function decodeDeskChart(
       priceBasis: row.price_basis,
     });
   }
-  const supplyWindows: OverseasDeskChart["supplyWindows"] = [];
-  if (v.supply_windows !== undefined) {
-    if (!Array.isArray(v.supply_windows)) return { chart: null, reason: "desk_chart_invalid" };
-    for (const rawWindow of v.supply_windows) {
-      if (!rawWindow || typeof rawWindow !== "object" || Array.isArray(rawWindow)) {
-        return { chart: null, reason: "desk_chart_invalid" };
-      }
-      const window = rawWindow as Record<string, unknown>;
-      if (
-        typeof window.id !== "string" || !window.id || !validDate(window.trading_date) ||
-        !integer(window.start_ts) || !integer(window.end_ts_exclusive) || window.end_ts_exclusive <= window.start_ts ||
-        window.state !== "supply_unavailable" ||
-        (window.reason !== "g3203_preserved_sample_after_supply_gap" &&
-          window.reason !== "g3203_preserved_sample_daytime_supply_gap") ||
-        !integer(window.expected_slots) || window.expected_slots !== (window.end_ts_exclusive - window.start_ts) / 60 ||
-        typeof window.policy_revision !== "string" || !window.policy_revision ||
-        generations.policy !== window.policy_revision || !hash(window.evidence_sha256) ||
-        observedRows.some(row => (window.start_ts as number) <= row.ts && row.ts < (window.end_ts_exclusive as number))
-      ) return { chart: null, reason: "desk_chart_invalid" };
-      supplyWindows.push({
-        id: window.id,
-        tradingDate: window.trading_date,
-        startTs: window.start_ts,
-        endTsExclusive: window.end_ts_exclusive,
-        state: "supply_unavailable",
-        reason: window.reason,
-        expectedSlots: window.expected_slots,
-        policyRevision: window.policy_revision,
-        evidenceSha256: window.evidence_sha256,
-      });
-    }
-  }
   const counts: Record<string, number> = {};
   if (!v.confirmed_session_counts || typeof v.confirmed_session_counts !== "object" || Array.isArray(v.confirmed_session_counts)) {
     return { chart: null, reason: "desk_chart_invalid" };
@@ -1410,7 +1356,6 @@ export function decodeDeskChart(
       range,
       windows,
       observedRows,
-      supplyWindows,
       confirmedSessionCounts: counts,
       unconfirmedCount: v.unconfirmed_count,
       forming,

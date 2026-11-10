@@ -1123,6 +1123,8 @@ export interface AuctionIndication {
   expected_bid: string | null;
   expected_ask_qty: string | null;
   expected_bid_qty: string | null;
+  /** Server time-rule notes (`ended`/`stale` rows may carry the last value and source_time). Display-only. */
+  calendar_diagnostics?: string[];
 }
 export interface AuctionIndicationResponse {
   schema_version: 1;
