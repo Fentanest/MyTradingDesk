@@ -695,7 +695,7 @@ mod tests {
             let r = request(symbol);
             let c = context(start, at, "daytime");
             cache(&r, &c, 0);
-            let b = attach_context(&json!({}), Ok(c), None, &slots, &r, false, at, 200).await;
+            let b = attach_context(&json!({}), Ok(c), None, &slots, &r, false, at, crate::us_chart_observation::next_generation()).await;
             assert_eq!(b["state"], "forming", "{symbol}: {b}");
             assert_eq!(b["forming_bar"]["open"], 100.0);
             assert_eq!(b["forming_bar"]["close"], 104.0);
