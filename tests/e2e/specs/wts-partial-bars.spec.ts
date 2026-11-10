@@ -183,3 +183,78 @@ test("a late response for a previous symbol never replaces the selected symbol's
   expect(all).toMatch(/200,00\d원/);
   expect(all).not.toMatch(/70,00\d원/);
 });
+
+test("E-13 received ticks open a new minute and HTTP replaces it without rewriting earlier bars", async ({ page }) => {
+  test.setTimeout(120_000);
+  const first = Date.parse("2026-11-04T00:00:00Z") / 1000;
+  await page.clock.setFixedTime(new Date((first + 130) * 1000));
+  await page.addInitScript(() => {
+    const Native = window.EventSource;
+    const sources: QuoteSource[] = [];
+    class QuoteSource extends EventTarget {
+      static CONNECTING = 0; static OPEN = 1; static CLOSED = 2;
+      readonly CONNECTING = 0; readonly OPEN = 1; readonly CLOSED = 2;
+      readyState = 1;
+      onopen: ((event: Event) => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      constructor(url: string | URL, init?: EventSourceInit) {
+        super();
+        if (!String(url).includes("/api/markets/realtime/stream")) return new Native(url, init) as unknown as QuoteSource;
+        sources.push(this);
+      }
+      close() { this.readyState = 2; }
+      emit(frame: unknown) { this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(frame) })); }
+    }
+    Object.defineProperty(window, "EventSource", { value: QuoteSource });
+    (window as Window & { __w3QuoteMock?: { count: () => number; emit: (frame: unknown) => void } }).__w3QuoteMock = {
+      count: () => sources.filter(source => source.readyState === 1).length,
+      emit: frame => sources.filter(source => source.readyState === 1).forEach(source => source.emit(frame)),
+    };
+  });
+  let authoritative = false, reads = 0;
+  const original = [0, 1].map(i => ({ ts: first + i * 60, o: 100 + i, h: 103 + i, l: 99 + i, c: 102 + i, v: 5 + i, finality: "final" }));
+  await page.route("**/auth/status", r => r.fulfill({ json: { configured: true, authenticated: true } }));
+  await page.route("**/api/markets/watchlists/domestic", r => r.fulfill({ json: { data: { configured: true, entries: [{ code: "005930", name: "삼성전자", exchange: "kospi" }] } } }));
+  await page.route("**/api/markets/realtime/minute-candles/cancel", r => r.fulfill({ json: { state: "cancelled", gate_closed: true, core_ack: true } }));
+  await page.route("**/api/markets/realtime/minute-candles/*", r => {
+    const u = new URL(r.request().url());
+    if (u.searchParams.get("window") === "today") return r.fallback();
+    reads++;
+    return r.fulfill({ json: { source: "history-cache:KIS", venue: "unified", period: "1m", current_bar_state: "not_expected", error: "",
+      candles: authoritative ? [...original, { ts: first + 120, o: 104, h: 112, l: 103, c: 110, v: 19, finality: "forming" }] : original } });
+  });
+  await page.goto(base + krPath);
+  await page.locator('[data-desk-symbol="005930"]').click();
+  await page.locator('[data-desk-timeframe-option="1m"]').click();
+  const chart = page.locator('[data-desk-chart-code="005930"][data-desk-chart-timeframe="1m"]');
+  const header = chart.locator('[data-desk-chart-close]');
+  await expect(chart).toHaveAttribute("data-desk-official-count", "2");
+  await expect.poll(() => page.evaluate(() => (window as Window & { __w3QuoteMock?: { count: () => number } }).__w3QuoteMock?.count() ?? 0)).toBeGreaterThan(0);
+  mkdirSync(output, { recursive: true });
+  await page.screenshot({ path: path.join(output, "before-live-minute.png") });
+  await page.evaluate(({ first }) => {
+    for (const [i, price, trade_volume] of [[0, 107, 2], [1, 109, 3], [2, 108, 2]]) {
+      const frame = { code: "005930", market: "kospi", feed_mode: "unified", price, trade_volume,
+        change: 1, change_pct: 1, acc_volume: 99999, open: 777, high: 999, low: 1,
+        date: "20261104", trade_time: `09021${i}`, tz: "Asia/Seoul", price_basis: "raw",
+        recv_ts: (first + 130 + i) * 1000, present: true };
+      (window as Window & { __w3QuoteMock?: { emit: (frame: unknown) => void } }).__w3QuoteMock?.emit(frame);
+    }
+  }, { first });
+  await expect(header).toHaveText("시 107원 · 고 109원 · 저 107원 · 종 108원");
+  // The official array stays at the two HTTP bars until the next response.
+  await expect(chart).toHaveAttribute("data-desk-official-count", "2");
+  const tooltips = await readTooltips(page, "after-live-minute");
+  expect(tooltips).toMatch(/09:02시 107원고 109원저 107원종 108원[\s\S]*량 7주/);
+  expect(tooltips).toMatch(/09:01시 101원고 104원저 100원종 103원[\s\S]*량 6주/);
+  const previousReads = reads;
+  authoritative = true;
+  await page.getByRole("button", { name: "다시 불러오기", exact: true }).click();
+  await expect.poll(() => reads).toBeGreaterThan(previousReads);
+  await expect(chart).toHaveAttribute("data-desk-official-count", "3");
+  await expect(header).toHaveText("시 104원 · 고 112원 · 저 103원 · 종 110원");
+  const replaced = await readTooltips(page, "after-http-minute");
+  expect(replaced).toMatch(/09:02시 104원고 112원저 103원종 110원[\s\S]*량 19주/);
+  expect(replaced).toMatch(/09:01시 101원고 104원저 100원종 103원[\s\S]*량 6주/);
+});
