@@ -90,7 +90,7 @@ func TestN13U10NoFrameEndUnknownAndOverride(t *testing.T) {
 	if got := auctionWakeDelay(session, "krx", end.Add(-100*time.Millisecond)); got != 100*time.Millisecond {
 		t.Fatal(got)
 	}
-	if out := resolveAuction("005930", "krx", true, snap, session, end); out.State != "available" || out.ExpectedPrice == nil || *out.ExpectedPrice != "72400" {
+	if out := resolveAuction("005930", "krx", true, snap, session, end); out.State != "ended" || out.ExpectedPrice == nil || *out.ExpectedPrice != "72400" {
 		t.Fatal(out)
 	}
 	if out := resolveAuction("005930", "krx", true, snap, nil, now); out.State != "available" {
@@ -98,8 +98,8 @@ func TestN13U10NoFrameEndUnknownAndOverride(t *testing.T) {
 	}
 	session["ts_kst"] = now.Format(time.RFC3339)
 	session["auction_windows"] = map[string][]AuctionWindow{"krx": {{"opening_auction", auctionTestTime("09:30:00"), auctionTestTime("10:00:00")}}}
-	if out := resolveAuction("005930", "krx", true, snap, session, now); out.State != "available" {
-		t.Fatal("fixed schedule fallback", out)
+	if out := resolveAuction("005930", "krx", true, snap, session, now); out.State != "ended" {
+		t.Fatal("known override outside window", out)
 	}
 }
 func TestN13U10PollOffCapabilityAndNoDemand(t *testing.T) {
@@ -254,7 +254,11 @@ func TestN13U10SSESnapshotAndNoFrameTransitionsMatchPoll(t *testing.T) {
 			t.Fatal(kind)
 		}
 		if kind == "unknown" || kind == "ended" {
-			if item.State != "available" || item.ExpectedPrice == nil || *item.ExpectedPrice != "72400" || item.Phase == nil || *item.Phase != "opening_auction" || len(item.CalendarDiagnostics) == 0 {
+			want := "available"
+			if kind == "ended" {
+				want = "ended"
+			}
+			if item.State != want || item.ExpectedPrice == nil || *item.ExpectedPrice != "72400" || item.Phase == nil || *item.Phase != "opening_auction" || len(item.CalendarDiagnostics) == 0 {
 				t.Fatal("calendar hid received value", kind, item)
 			}
 		} else if item.ExpectedPrice != nil {

@@ -1596,42 +1596,45 @@ func (c *indexObservationCollector) RecordFrame(generation uint64, header, body 
 	if !registrationConfirmed {
 		reasons = addReason(reasons, "registration_unconfirmed")
 	}
-	// IJ_ supplies a time but no date. Use its receipt's KST date, as in
-	// auctionSourceTime; calendar status is not evidence about the received value.
-	date := receivedAt.In(kstZone).Format("20060102")
-	tradingDate := &date
-	if target.lastTradingDate != "" && target.lastTradingDate != date {
-		target.lastProviderAtMS = 0
-		target.lastVolume = 0
-		target.hasLastVolume = false
+	var tradingDate *string
+	var providerMS, distanceMS *int64
+	if source, err := undatedKSTSourceTime(providerTime, receivedAt); err == nil {
+		date := source.In(kstZone).Format("20060102")
+		tradingDate = &date
+		// A late previous-day frame must not roll the current-day state back.
+		if target.lastTradingDate == "" || date > target.lastTradingDate {
+			target.lastProviderAtMS = 0
+			target.lastVolume = 0
+			target.hasLastVolume = false
+			target.lastTradingDate = date
+		}
+		value := source.UnixMilli()
+		providerMS = &value
+		distance := receivedAtMS - value
+		distanceMS = &distance
+		if target.lastProviderAtMS > 0 && value < target.lastProviderAtMS {
+			reasons = addReason(reasons, "provider_time_regressed")
+		}
+		if date >= target.lastTradingDate {
+			target.lastProviderAtMS = value
+		}
+	} else {
+		reasons = addReason(reasons, "provider_time_invalid")
 	}
-	target.lastTradingDate = date
 	var sessionSegment *string
 	if supportedIndexSession(session.KrxPhase) {
 		segment := session.KrxPhase
 		sessionSegment = &segment
 	} // Unknown session metadata does not contaminate the received observation.
-	var providerMS, distanceMS *int64
-	if tradingDate != nil {
-		if value, ok := providerAtKST(*tradingDate, providerTime); ok {
-			providerMS = &value
-			distance := receivedAtMS - value
-			distanceMS = &distance
-			if target.lastProviderAtMS > 0 && value < target.lastProviderAtMS {
-				reasons = addReason(reasons, "provider_time_regressed")
-			}
-			target.lastProviderAtMS = value
-		} else {
-			reasons = addReason(reasons, "provider_time_invalid")
-		}
-	}
 	volume, volumeOK := parseNonNegativeInt(toStr(body["volume"]))
 	if volumeOK {
 		if target.hasLastVolume && volume < target.lastVolume {
 			reasons = addReason(reasons, "volume_decreased")
 		}
-		target.lastVolume = volume
-		target.hasLastVolume = true
+		if tradingDate == nil || *tradingDate >= target.lastTradingDate {
+			target.lastVolume = volume
+			target.hasLastVolume = true
+		}
 	}
 	if !parsePositiveDecimal(toStr(body["jisu"])) {
 		reasons = addReason(reasons, "jisu_invalid")

@@ -15,13 +15,15 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 )
 
 const auctionSlots = 5
 const auctionFutureSkew = 2 * time.Second
 const auctionMaxDelay = 10 * time.Second
 const auctionNoFrameTimeout = 15 * time.Second
-const auctionTTL = 40 * time.Minute
+const auctionTTL = marketdata.AuctionTTL
 
 var auctionBootID = newProcessBootID()
 var auctionActivationSequence atomic.Uint64
@@ -393,7 +395,10 @@ func validAuctionDecimal(value string, positive bool) bool {
 	n, ok := new(big.Rat).SetString(value)
 	return ok && (n.Sign() > 0 || (!positive && n.Sign() == 0))
 }
-func auctionSourceTime(raw string, now time.Time) (time.Time, error) {
+
+// LS clock fields carry no date. Attach the nearest KST date that is not
+// beyond the receipt's existing future-skew allowance.
+func undatedKSTSourceTime(raw string, receivedAt time.Time) (time.Time, error) {
 	if len(raw) != 6 {
 		return time.Time{}, fmt.Errorf("invalid_time")
 	}
@@ -402,9 +407,14 @@ func auctionSourceTime(raw string, now time.Time) (time.Time, error) {
 			return time.Time{}, fmt.Errorf("invalid_time")
 		}
 	}
-	kst := time.FixedZone("KST", 9*3600)
-	// LS supplies no date; this cannot identify a next-day replay of the same hotime.
-	return time.ParseInLocation("20060102150405", now.In(kst).Format("20060102")+raw, kst)
+	source, err := time.ParseInLocation("20060102150405", receivedAt.In(kstZone).Format("20060102")+raw, kstZone)
+	if err == nil && source.After(receivedAt.Add(auctionFutureSkew)) {
+		source = source.AddDate(0, 0, -1)
+	}
+	return source, err
+}
+func auctionSourceTime(raw string, now time.Time) (time.Time, error) {
+	return undatedKSTSourceTime(raw, now)
 }
 func (s *Shard) auctionFrame(ctx context.Context, generation uint64, tr string, header, body map[string]any, now time.Time) (accepted bool) {
 	a := &s.auction

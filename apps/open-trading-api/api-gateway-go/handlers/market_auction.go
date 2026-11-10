@@ -101,7 +101,8 @@ func resolveAuction(code, venue string, enabled bool, snap marketdata.AuctionSna
 	raw, _ := json.Marshal(session)
 	_ = json.Unmarshal(raw, &authority)
 	windows, known := authority.Windows[venue]
-	if !known || (authority.State != "KnownOpen" && authority.State != "KnownClosed") || authority.Date != now.In(kstZone).Format("20060102") || authority.Ts.IsZero() || now.Sub(authority.Ts) > 15*time.Second || authority.Ts.After(now.Add(2*time.Second)) {
+	calendarKnown := known && (authority.State == "KnownOpen" || authority.State == "KnownClosed") && authority.Date == now.In(kstZone).Format("20060102") && !authority.Ts.IsZero() && now.Sub(authority.Ts) <= 15*time.Second && !authority.Ts.After(now.Add(2*time.Second))
+	if !calendarKnown {
 		out.CalendarDiagnostics = append(out.CalendarDiagnostics, "session_unknown")
 	}
 	out.CalendarState = auctionString(authority.State)
@@ -177,6 +178,14 @@ func resolveAuction(code, venue string, enabled bool, snap marketdata.AuctionSna
 	out.ExpectedBid = auctionDecimal(f["expected_bid"], true)
 	out.ExpectedAskQty = auctionDecimal(f["expected_ask_qty"], true)
 	out.ExpectedBidQty = auctionDecimal(f["expected_bid_qty"], true)
+	// Heartbeats may retain the hash, but cannot refresh the received value.
+	if now.Sub(time.UnixMilli(recv)) > marketdata.AuctionTTL {
+		out.State, out.Reason = "stale", auctionString("expired")
+	}
+	// A known schedule describes display state, never deletes observed values.
+	if calendarKnown && current == nil {
+		return fail("ended", "outside_auction")
+	}
 	return out
 }
 func readAuctions(ctx context.Context, d *Deps, codes []string, venue string, now time.Time) []AuctionDTO {

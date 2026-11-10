@@ -1014,3 +1014,37 @@ func TestIndexObservationUsesReceiptDateWithoutCalendar(t *testing.T) {
 		}
 	}
 }
+
+func TestIndexObservationMidnightUsesNearestNonFutureDate(t *testing.T) {
+	now := time.Date(2026, 9, 22, 0, 0, 3, 0, kstZone)
+	c := n16c1aCollector(t, now)
+	c.MarkSubscriptionResult(1, "001", registerOK, "", now)
+	h, b := n16c1aFrame("001", "235958", "2600.10", "10")
+	if !c.RecordFrame(1, h, b, SessionState{CalendarState: "Unknown"}, now) {
+		t.Fatal("received frame rejected")
+	}
+	r := n16c1aTicks(t, c)[0]
+	want := time.Date(2026, 9, 21, 23, 59, 58, 0, kstZone).UnixMilli()
+	if r.TradingDate == nil || *r.TradingDate != "20260921" || r.ProviderAtKSTMS == nil || *r.ProviderAtKSTMS != want || r.ProviderTimeDistanceMS == nil || *r.ProviderTimeDistanceMS != 5000 || r.Jisu != "2600.10" || r.Volume != "10" {
+		t.Fatalf("previous-day observation mislabeled: %#v", r)
+	}
+}
+
+func TestIndexObservationLatePreviousDayDoesNotResetCurrentDay(t *testing.T) {
+	now := time.Date(2026, 9, 22, 0, 0, 3, 0, kstZone)
+	c := n16c1aCollector(t, now)
+	c.MarkSubscriptionResult(1, "001", registerOK, "", now)
+	for i, frame := range []struct{ clock, volume string }{{"000001", "20"}, {"235958", "900"}, {"000005", "21"}} {
+		h, b := n16c1aFrame("001", frame.clock, "2600.10", frame.volume)
+		if !c.RecordFrame(1, h, b, SessionState{CalendarState: "Unknown"}, now.Add(time.Duration(i*2)*time.Second)) {
+			t.Fatal("received frame rejected")
+		}
+	}
+	r := n16c1aTicks(t, c)
+	if r[1].TradingDate == nil || *r[1].TradingDate != "20260921" || !r[1].Contaminated || !strings.Contains(strings.Join(r[1].ContaminationReasons, ","), "provider_time_regressed") || r[1].FirstEligibleAfterJobActivation {
+		t.Fatalf("late frame was not diagnosed: %#v", r[1])
+	}
+	if r[2].TradingDate == nil || *r[2].TradingDate != "20260922" || r[2].Contaminated || r[2].Volume != "21" || c.targets["001"].lastTradingDate != "20260922" {
+		t.Fatalf("late frame reset current-day state: %#v", r[2])
+	}
+}

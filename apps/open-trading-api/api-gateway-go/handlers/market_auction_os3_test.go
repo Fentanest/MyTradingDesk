@@ -196,7 +196,9 @@ func TestOS3M12ReadAuctionsRequeriesAuthorityAfterBoundary(t *testing.T) {
 		sc := os3OverrideLeak(boundary, boundary.Add(-time.Second))
 		os3Load(t, rdb, sc)
 		got := readAuctions(context.Background(), os3Deps(t, bus, sc), []string{os3Code}, "krx", now)[0]
-		os3Available(t, "received after calendar end", got, "71000", "opening_auction")
+		if got.State != "ended" || got.Reason == nil || *got.Reason != "outside_auction" || got.ExpectedPrice == nil || *got.ExpectedPrice != "71000" || got.Phase == nil || *got.Phase != "opening_auction" || got.SourceTime == nil || *got.SourceTime != sc.fields["source_time"] {
+			t.Fatalf("known end lost received observation: %+v", got)
+		}
 		if len(got.CalendarDiagnostics) == 0 {
 			t.Fatal("missing calendar mismatch diagnostic")
 		}
@@ -327,7 +329,9 @@ func TestOS3M12SSEBoundaryTimerConsumesRequery(t *testing.T) {
 	if !first.at.Before(boundary) {
 		t.Skipf("initial snapshot not observed before the boundary (slow start): %+v", first)
 	}
-	os3Available(t, "received before calendar boundary", first.dto, "71000", "closing_auction")
+	if first.dto.State != "ended" || first.dto.ExpectedPrice == nil || *first.dto.ExpectedPrice != "71000" || first.dto.Phase == nil || *first.dto.Phase != "closing_auction" {
+		t.Fatalf("before known window: %+v", first.dto)
+	}
 	e := os3Next(t, events, testWaitLimit(t), "boundary timer")
 	if e.at.Before(boundary) {
 		t.Fatalf("event before the boundary: %+v", e)
