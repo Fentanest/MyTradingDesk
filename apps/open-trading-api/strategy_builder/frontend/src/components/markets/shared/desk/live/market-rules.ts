@@ -2,7 +2,6 @@ import { parseUsSessionCode } from "@/components/markets/shared/us-session";
 import { formatRoundedKrwNumber } from "@/lib/markets/shared/desk-format";
 import type { SessionAuthority } from "@/lib/api/session-authority";
 import type { MarketId } from "../types";
-import { clearSessionEvidence } from "./intraday-evidence";
 import type {
   DeskLiveAxis,
   DeskLiveDomain,
@@ -31,7 +30,7 @@ function resetKrOverlay(overlay: DeskLiveOverlay): DeskLiveOverlay {
   const next = resetCommonOverlay(overlay);
   delete next.intraday;
   delete next.intradayHistory;
-  return clearSessionEvidence(next);
+  return next;
 }
 
 function resetUsOverlay(overlay: DeskLiveOverlay): DeskLiveOverlay {

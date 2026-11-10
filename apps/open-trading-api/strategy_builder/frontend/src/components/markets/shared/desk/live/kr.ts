@@ -5,7 +5,6 @@ import type { DailyLiveCandlesResponse, MinuteCandlesResponse } from "@/lib/api/
 import { fetchLastDeskOrderbook, bookObservationLabel } from "./orderbook";
 import { registerWebSessionCache, webSessionChain } from "@/lib/api/web-session";
 import { AUCTION_CAPABILITY, createAuctionReceiver, decodeAuction } from "./auction";
-import type { IntradayDelivery } from "@/lib/api/intraday-http";
 /**
  * 국장 라이브 어댑터 — LS 실시간 버스와 candle store만 사용.
  *
@@ -472,7 +471,6 @@ type KrAxisSeries = {
   usedMarket: SessionQuoteMarket;
   note?: string;
   authority: ReturnType<typeof krCandleAuthority>;
-  evidence?: IntradayDelivery;
   aftermarketSupport: AftermarketSupport | null;
   persistenceCoverage?: PersistenceCoverage;
   acquisition?: import("@/lib/api/chart-observation").MinuteAcquisition;
@@ -589,7 +587,6 @@ function krChartSeries(
     ...(minutes == null ? {} : {officialCandles: projected.official, indicators: projected.indicators}),
     usedMarket: market, note,
     authority: {...projected.authority, acquisition: "chart_acquisition" in response ? response.chart_acquisition : undefined},
-    evidence: answered ? response.intradayEvidence : undefined,
     aftermarketSupport: answered ? response.aftermarket_support : null,
     persistenceCoverage: answered ? response.persistenceCoverage : undefined,
   };
@@ -618,7 +615,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const minuteMatch = /^(\d+)m$/.exec(ctx.timeframe);
 
   if (minuteMatch) {
-    const { candles, officialCandles, indicators, usedMarket, note, authority, evidence, aftermarketSupport, persistenceCoverage, acquisition } = await fetchMinuteCandleSeries(
+    const { candles, officialCandles, indicators, usedMarket, note, authority, aftermarketSupport, persistenceCoverage, acquisition } = await fetchMinuteCandleSeries(
       code,
       ctx.session,
       Number(minuteMatch[1]),
@@ -632,12 +629,11 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       if (!(usedMarket === "J" ? state.regularOpen : usedMarket === "NX" ? state.nxtOpen : state.executionOpen)) return null;
       return `${formatKstYmd(date)}:${state.label}`;
     });
-    return buildChartSeriesPatch({ candles, authority, evidence, persistenceCoverage }, {
+    return buildChartSeriesPatch({ candles, authority, persistenceCoverage }, {
       axis: usedMarket,
       indicators: indicators ?? projectChartIndicators(candles, candles, Number(minuteMatch[1])),
       overlay: { officialCandles, rsSeries: [], rsNote: "분봉 RS 미지원", aftermarketSupport },
-      // Expired authority retains OHLCV/finality but cannot accept new ticks.
-      liveBarPolicy: evidence?.verdict.status === "unavailable" && evidence.verdict.reason === "cache_authority_expired" && evidence.producerReason === "cache_authority_expired" ? "off" : "server_authority",
+      liveBarPolicy: "server_authority",
       partialNote: [note, fallbackNote(ctx.session, usedMarket)]
         .filter(Boolean).join(" · ") || undefined,
     });
@@ -787,7 +783,7 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       metadata: {stale:bar.stale === true, sourceAcquiredAt:bar.source_acquired_at ?? null},
     };
   }));
-  return buildTodaySeriesPatch({points, aftermarketSupport: response.aftermarket_support, evidence: response.intradayEvidence,
+  return buildTodaySeriesPatch({points, aftermarketSupport: response.aftermarket_support,
     today:{startTs:hasWindow?window.start_ts:null,endTs:hasWindow?window.end_ts:null,asOf:response.as_of,tradingDate:response.trading_date,
       coverage:closedDay?"unavailable":hasWindow?response.coverage_status??"partial":"partial",status:closedDay?"closed_day":hasWindow?response.window_status??"partial":"calendar_unavailable"},
     partialNote:[response.empty_reason,!hasWindow&&!closedDay?"거래일·거래 창 확인 불가":undefined].filter(Boolean).join(" · ")||undefined});

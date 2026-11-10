@@ -1254,6 +1254,5 @@ test("period candles return without index reads; RS failure stays in the common 
     primary.overlay.candles!, 1000, () => true);
   assert.equal(patch?.rsNote, "지수 조회 실패");
   assert.equal(mergeDeskRelativeStrength(primary.overlay, patch).candles, primary.overlay.candles);
-  assert.equal(mergeDeskRelativeStrength(primary.overlay, patch).candleEvidence, primary.overlay.candleEvidence);
   assert.ok(calls.some(c => c.url.includes("index-series")));
 });

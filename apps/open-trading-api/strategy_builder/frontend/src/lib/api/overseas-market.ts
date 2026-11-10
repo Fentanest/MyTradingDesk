@@ -1663,7 +1663,7 @@ async function fetchOverseasLsChart(args: {
   const requestStartMono = sessionFormingNow();
   const url = `/api/markets/overseas/candles/${encodeURIComponent(symbol)}?${params.toString()}`;
   const read = (target: string, requestOptions?: ApiRequestOptions) => apiGetIntraday<OverseasLsChartRawResponse & { empty_kind?: string; backfill_bars?: number }>(
-    target, {symbol,market:"US",source_period:period}, requestOptions);
+    target, requestOptions);
   const response = periodSeconds > 0 && args.view
     ? await readMinuteHistory(url, options, args.startedAt, read, args.acquisition)
     : await read(url, options);
@@ -1848,7 +1848,6 @@ async function fetchOverseasLsChart(args: {
         ? response.cache.expires_at * 1000
         : null,
     syncedAt: Date.now(),
-    intradayEvidence: response.intradayEvidence,
     deskChart: decodedDesk.chart,
     deskChartReason: decodedDesk.reason,
     sessionForming: decodeSessionForming(response?.session_forming, {

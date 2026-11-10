@@ -25,10 +25,6 @@ test("N17 actual Go expired response withdraws both authority layers and cache",
   assert.equal(first.persistenceCoverage.observed_at,null);
   assert.equal(first.providerFinality,"unknown");
   assert.equal(first.providerCapturedAt,null);
-  assert.equal(first.intradayEvidence?.verdict.status,"unavailable");
-  assert.equal(first.intradayEvidence?.verdict.reason,"cache_authority_expired");
-  assert.equal(first.intradayEvidence?.verdict.window_complete,false);
-  assert.equal(first.intradayEvidence?.verdict.wire_json,null);
   assert.equal(first.liveLegOutcome,"bars");
   assert.equal(first.liveLegRows,1);
   assert.equal(first.bars.length,2);

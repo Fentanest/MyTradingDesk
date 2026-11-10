@@ -76,7 +76,6 @@ export function buildChartSeriesPatch(
   series: {
     candles: DeskCandle[];
     authority?: DeskCandleAuthority;
-    evidence?: DeskLiveOverlay["candleEvidence"];
     persistenceCoverage?: DeskLiveOverlay["persistenceCoverage"];
   },
   input: {
@@ -98,7 +97,6 @@ export function buildChartSeriesPatch(
       indicators: input.indicators ?? buildDeskIndicators(series.candles),
       candleAxis: input.axis,
       candleAuthority: series.authority,
-      candleEvidence: series.evidence ?? null,
       persistenceCoverage: series.persistenceCoverage ?? null,
       liveBarPolicy: input.liveBarPolicy,
     },

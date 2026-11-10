@@ -101,7 +101,6 @@ test("normalized patches keep scope, incomplete authority and explicit clearing 
     });
     assert.equal(patch.overlay.candleAxis, axis);
     assert.equal(patch.overlay.candleAuthority, authority);
-    assert.equal(patch.overlay.candleEvidence, null);
     assert.equal(patch.overlay.persistenceCoverage, null);
     assert.equal(patch.overlay.sessionFormingBar, null);
     assert.equal(patch.overlay.indicators, indicators);

@@ -72,7 +72,7 @@ test("세션 변경 삭제·보존 필드와 입력 불변성을 유지한다", 
     orderbookMeta: {} as DeskLiveOverlay["orderbookMeta"],
     watchlist: [{ code: "005930", price: 100, rate: 2 }],
     intraday: { points: [] }, intradayHistory: { phase: "live" },
-    candleEvidence: null, intradayEvidence: null, sessionFormingBar: null,
+    sessionFormingBar: null,
     auction: { expected_price: "72400" },
     candles: [], indicators: {} as DeskLiveOverlay["indicators"],
     aftermarketSupport: {} as DeskLiveOverlay["aftermarketSupport"],
@@ -88,9 +88,8 @@ test("세션 변경 삭제·보존 필드와 입력 불변성을 유지한다", 
     assert.equal(out.candles, input.candles);
     assert.equal(out.indicators, input.indicators);
   }
-  for (const key of ["intraday", "intradayHistory", "candleEvidence", "intradayEvidence"]) assert.equal(key in kr, false);
+  for (const key of ["intraday", "intradayHistory"]) assert.equal(key in kr, false);
   assert.equal("sessionFormingBar" in us, false);
   assert.equal(us.intraday, input.intraday);
   assert.equal(us.intradayHistory, input.intradayHistory);
-  assert.equal(us.candleEvidence, input.candleEvidence);
 });

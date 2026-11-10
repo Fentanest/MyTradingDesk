@@ -3,7 +3,6 @@ import { fetchLastDeskOrderbook } from "./orderbook";
 import { registerWebSessionCache } from "@/lib/api/web-session";
 import { getOverseasOrderbookSnapshot } from "@/lib/api/overseas-market";
 import { receiveSessionAuthority } from "@/lib/api/session-authority";
-import type { IntradayDelivery } from "@/lib/api/intraday-http";
 import { US_RULES } from "./market-rules";
 import {
   createAgentFetcher,
@@ -665,11 +664,10 @@ function emptyCandlePatch(
   reason: string,
   axis: DeskLiveAxis | null,
   authority?: ReturnType<typeof candleAuthority>,
-  evidence?: IntradayDelivery,
   persistenceCoverage?: PersistenceCoverage,
 ): DeskDomainPatch {
   const candles: DeskCandle[] = [];
-  return buildChartSeriesPatch({ candles, authority, evidence, persistenceCoverage }, {
+  return buildChartSeriesPatch({ candles, authority, persistenceCoverage }, {
     axis,
     overlay: { rsSeries: [], rsNote: "분봉 RS 미지원", sessionFormingBar: null },
     liveBarPolicy: axis == null ? "off" : "server_authority",
@@ -689,7 +687,6 @@ async function loadUsPeriodCandles(
   candles: DeskCandle[];
   note: string;
   authority: ReturnType<typeof candleAuthority>;
-  evidence?: IntradayDelivery;
   persistenceCoverage: PersistenceCoverage;
   forming: SessionForming | null;
   periodicCheck: PeriodicCheck | null;
@@ -715,7 +712,7 @@ async function loadUsPeriodCandles(
   const candles = normalizedSeries.candles;
   return {
     candles, note: [normalizedSeries.partialNote, dailyNote].filter(Boolean).join(" · "),
-    authority: normalizedSeries.authority, evidence: series.intradayEvidence,
+    authority: normalizedSeries.authority,
     persistenceCoverage: series.persistenceCoverage, forming: series.sessionForming,
     periodicCheck: series.deskChart?.periodicCheck ?? null,
   };
@@ -803,7 +800,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     const mixed = display.filter(row => row.estimate === "contains_estimated_minutes").length;
     if (inferred || mixed) notes.push(`표시용 ${inferred}봉 · 표시용 분봉 포함 ${mixed}봉 · 계산값`);
     return buildChartSeriesPatch({ candles: display, authority: {...view.authority, acquisition:series.chart_acquisition},
-      evidence: series.intradayEvidence, persistenceCoverage: series.persistenceCoverage }, {
+      persistenceCoverage: series.persistenceCoverage }, {
       axis,
       retainOverlay: view.retainOverlay,
       indicators,
@@ -924,7 +921,7 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   if (recent.length > 0 && !(typeof prevClose === "number" && prevClose > 0)) {
     notes.push("전일종가 미수신 — 기준선 표시 안 함");
   }
-  return buildTodaySeriesPatch({points, evidence: minuteSeries.intradayEvidence, prevClose, vwapDigits: 2,
+  return buildTodaySeriesPatch({points, prevClose, vwapDigits: 2,
     today: recent.length > 0 && minuteSeries.deskChart?.range
       ? {startTs: minuteSeries.deskChart.range.fromTs, endTs: minuteSeries.deskChart.range.toTs,
           asOf: new Date(minuteSeries.deskChart.asOf * 1_000).toISOString(), tradingDate,

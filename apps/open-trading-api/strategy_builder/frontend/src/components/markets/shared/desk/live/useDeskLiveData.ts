@@ -53,7 +53,6 @@ import {
   useSyncExternalStore,
 } from "react";
 import { newDeskEntry, deskEntryReady, settleDeskEntry, acceptDeskEntryDisplay, type DeskEntryState, type DeskEntryDisplay } from "./entry-load";
-import { domainEvidencePatch } from "./intraday-evidence";
 import { TodayResponseFence, resetTodayIntraday } from "./today-intraday";
 import { useAuth, useExecutionBroker } from "@/hooks";
 import { chartTicksForBatch } from "./chart-tick-batch";
@@ -560,7 +559,7 @@ export function useDeskLiveData({
     setLastChartIdentity(chartIdentity);
     setOverlay((prev) => ({ ...prev, candles: undefined, officialCandles: undefined,
       indicators: undefined, rsSeries: undefined, rsNote: undefined, candleAxis: undefined,
-      candleAuthority: undefined, candleEvidence: undefined, persistenceCoverage: undefined,
+      candleAuthority: undefined, persistenceCoverage: undefined,
       deskChart: undefined, sessionFormingBar: undefined, liveBarPolicy: undefined }));
     setStatus((prev) => ({ ...prev, candles: { origin: "sample" } }));
   }
@@ -735,7 +734,6 @@ export function useDeskLiveData({
       } : {}),
       ...(domain === "candles" && !("officialCandles" in overlayPatch)
         ? { officialCandles: undefined } : {}),
-      ...domainEvidencePatch(domain, overlayPatch),
 
       // 오늘 3분봉 폴과 저장 기록 lazy 조회는 같은 `intraday` 객체의 서로 다른
       // 필드를 채운다. 폴 응답으로 객체를 통째로 교체하면 60초마다 날짜 캐시가
@@ -785,7 +783,7 @@ export function useDeskLiveData({
       account: prev.account ? { ...prev.account, stale: true, staleReason: errorMessage(error, "조회 실패") } : undefined,
       myPosition: prev.myPosition ? { ...prev.myPosition, stale: true } : prev.myPosition,
     }));
-    if (domain === "intraday" && rules.intradayTodayMode) setOverlay((prev)=>({...prev,intraday:resetTodayIntraday(prev.intraday),intradayEvidence:null}));
+    if (domain === "intraday" && rules.intradayTodayMode) setOverlay((prev)=>({...prev,intraday:resetTodayIntraday(prev.intraday)}));
     // N15-R3-2: a failed D poll leaves the F state unknown — show the lost
     // connection and drop the value instead of keeping the last one.
     if (domain === "candles") {

@@ -1,5 +1,4 @@
 import type { AuctionIndication } from "@/lib/api/market";
-import type { IntradayDelivery } from "@/lib/api/intraday-http";
 import type { AftermarketSupport } from "@/lib/api/aftermarket-support";
 import type { OverseasDeskChart } from "@/lib/api/overseas-market";
 import type { AuthorityExchange, SessionAuthority } from "@/lib/api/session-authority";
@@ -234,8 +233,6 @@ export type DeskLiveOverlay = {
   /** H authority for the exact chart response currently rendered. */
   persistenceCoverage?: PersistenceCoverage | null;
   /** Optional evidence follows its domain snapshot, never candle authority. */
-  candleEvidence?: IntradayDelivery | null;
-  intradayEvidence?: IntradayDelivery | null;
   /** N15 server-bound all-session minute capability. */
   deskChart?: OverseasDeskChart | null;
   /** N15-F display-only D object. This type is not accepted by any writer API. */

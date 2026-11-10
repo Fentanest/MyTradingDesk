@@ -136,8 +136,7 @@ function todayContractConsistent(v: TodayMinuteResponse): boolean {
   if(v.day_final&&(v.coverage_status!=="complete"||v.window.end_ts===null||v.window.end_ts>asOf||v.expected_slots.some(s=>s.settled_at>asOf)))return false;
   if(["before_open","closed_day","calendar_unavailable"].includes(v.window_status)&&(v.coverage_status!=="unavailable"||v.day_final||v.candles.length))return false;
   // N17 only withdraws current authority; the structural proof above still applies.
-  const delivery=v.intradayEvidence;
-  if(delivery?.verdict.status==="unavailable" && delivery.verdict.reason==="cache_authority_expired" && delivery.producerReason==="cache_authority_expired") {
+  if(v.cacheAuthorityExpired) {
     return v.current_bar_state==="missing_retryable" && v.current_bar_ts===null && v.expected_bucket===null && !v.day_final && (v.candles.length>0 ? v.coverage_status==="partial"&&v.window_status==="partial" : v.coverage_status==="unavailable"&&["no_data","fetch_failed"].includes(v.window_status));
   }
   const current=v.expected_slots.find(s=>todayActualStart(s,v.execution_windows)<=asOf&&asOf<s.ts_end);
