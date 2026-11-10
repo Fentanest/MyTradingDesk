@@ -3,6 +3,54 @@ use axum::{routing::{get, post}, Router};
 use serde_json::json;
 
 #[test]
+fn degate_display_input_keeps_partial_zero_volume_and_unmapped_rows() {
+    let root = FixtureRoot::new();
+    let ts = "2026-10-02T00:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp();
+    // The absent second minute stays absent. A received V=0 row is still raw input.
+    let rows = vec![Candle::new(ts, 10.0, 11.0, 9.0, 10.0, 1.0),
+        Candle::new(ts + 120, 999.0, 900.0, 1000.0, 998.0, 0.0),
+        Candle::new(ts + 180, 40.0, 41.0, 39.0, 40.0, 4.0)];
+    for publication in [None, Some("{broken-import")] {
+        let path = root.root.join("shared/wts-calendar.json");
+        if let Some(raw) = publication { std::fs::write(&path, raw).unwrap(); }
+        else { std::fs::remove_file(&path).unwrap(); }
+        for tf in ["1m", "3m", "120m", "240m"] {
+            let mut r = request(tf); r.from = r.to;
+            r.as_of = "2026-10-02T00:03:30Z".parse().unwrap();
+            let mut batch = Batch { bars: rows.iter().map(|c| (c.ts, *c)).collect(),
+                pending_before: Some(r.from), ..Batch::default() };
+            provider::normalize(root.root(), &r, &mut batch).unwrap();
+            let input = batch.minute_display.unwrap();
+            assert_eq!(input.minutes.iter().map(|m| m.candle).collect::<Vec<_>>(), rows);
+            assert_eq!(input.minutes[2].finality, "forming");
+            assert_eq!(input.minutes[1].finality, "final");
+            assert!(input.sessions.iter().all(|s| !s.complete && !s.pagination_complete));
+            assert_eq!(input.sessions[0].window_start, ts);
+            assert_eq!(input.sessions[0].first_trade_ts, Some(ts));
+            let want = if tf == "1m" { rows.clone() }
+                else if tf == "3m" { vec![rows[0], rows[2]] }
+                else { vec![Candle::new(ts, 10.0, 41.0, 9.0, 40.0, 5.0)] };
+            assert_eq!(batch.bars.values().copied().collect::<Vec<_>>(), want);
+        }
+    }
+}
+
+#[test]
+fn degate_display_rows_survive_known_closed_calendar_and_empty_days() {
+    let root = FixtureRoot::new();
+    let mut r = request("3m"); r.from = "2026-10-03".parse().unwrap(); r.to = r.from;
+    r.as_of = "2026-10-03T00:05:00Z".parse().unwrap();
+    let ts = r.as_of.timestamp() - 300;
+    let row = Candle::new(ts, 999.0, 900.0, 1000.0, 998.0, 0.0);
+    let mut batch = Batch { bars: [(ts, row)].into(), ..Batch::default() };
+    provider::normalize(root.root(), &r, &mut batch).unwrap();
+    assert_eq!(batch.minute_display.unwrap().minutes[0].candle, row);
+    assert_eq!(batch.bars[&ts], Candle::new(ts, 998.0, 998.0, 998.0, 998.0, 0.0));
+    let input = minute_display::input(root.root(), &r, &Batch::default()).unwrap().unwrap();
+    assert!(input.minutes.is_empty() && input.sessions.is_empty());
+}
+
+#[test]
 fn degate_minute_aggregate_uses_only_positive_volume_prices() {
     let root = FixtureRoot::new();
     let ts = "2026-10-02T00:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp();

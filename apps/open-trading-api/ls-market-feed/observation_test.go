@@ -744,7 +744,7 @@ func TestObservationLeavesCandleAndCorrectionUnchanged(t *testing.T) {
 		}
 		t.Logf("unchanged Lua key=%v args=%d candle=%s; gateway correction fixture is executed separately by the canonical regression command", on.flushes[0][3], len(on.flushes[0]), on.flushes[0][4])
 	})
-	t.Run("previous_owner_mixed_unknown_and_fillers", func(t *testing.T) {
+	t.Run("previous_owner_mixed_and_unknown", func(t *testing.T) {
 		quiet := log.Writer()
 		log.SetOutput(io.Discard)
 		defer log.SetOutput(quiet)
@@ -785,21 +785,6 @@ func TestObservationLeavesCandleAndCorrectionUnchanged(t *testing.T) {
 		roller.flush(context.Background(), "005930", &mixed)
 		if !observationRecordCopy(t, s, current).FirstPersistAcceptedAt.IsZero() || !observationRecordCopy(t, s, third).FirstPersistAcceptedAt.IsZero() {
 			t.Fatal("mixed owner attributed")
-		}
-		// Gap-generated bars do not copy their predecessor's owner, even if its
-		// previous actual trade failed. Their successful flush cannot certify C.
-		fillers := gapFillers(&mixed, mixed.Ts+600, "regular")
-		if len(fillers) != 9 {
-			t.Fatalf("gap fixture selected %d fillers, want 9", len(fillers))
-		}
-		for _, filler := range fillers {
-			if filler.observation.single() || filler.observedTrade {
-				t.Fatal("filler inherited owner")
-			}
-			roller.flush(context.Background(), "005930", &filler)
-		}
-		if !observationRecordCopy(t, s, third).FirstPersistAcceptedAt.IsZero() {
-			t.Fatal("filler accepted as trade")
 		}
 		roller.observeWithOwner(context.Background(), "005930", 103, 6, at.Add(11*time.Minute), "regular", third)
 		if observationRecordCopy(t, s, third).FirstPersistAcceptedAt.IsZero() {

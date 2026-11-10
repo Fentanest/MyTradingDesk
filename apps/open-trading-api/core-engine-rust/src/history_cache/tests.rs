@@ -2200,9 +2200,9 @@ async fn wts_notrade_provider_input_never_repairs_official_gaps_or_storage() {
     let first = expected(root.root(), &base).unwrap()[0].ts;
     let make = || Batch { bars: [candle(first + 120, 100.0), candle(first + 360, 110.0)].into_iter().map(|c| (c.ts,c)).collect(), completed_minute_days: [r.from].into_iter().collect(), ..Batch::default() };
     let mut incomplete = make(); incomplete.completed_minute_days.clear();
-    assert!(minute_display::input(root.root(), &r, &incomplete).unwrap().is_none());
+    assert_eq!(minute_display::input(root.root(), &r, &incomplete).unwrap().unwrap().minutes.len(), 2);
     incomplete = make(); incomplete.pending_before = Some(r.from);
-    assert!(minute_display::input(root.root(), &r, &incomplete).unwrap().is_none());
+    assert_eq!(minute_display::input(root.root(), &r, &incomplete).unwrap().unwrap().minutes.len(), 2);
     let mut p = Fixture::new(vec![Ok(make())]);
     let response = read(root.root(), &r, &mut p).await.unwrap();
     assert!(response.verified && !response.block_new_buy);
@@ -2210,7 +2210,7 @@ async fn wts_notrade_provider_input_never_repairs_official_gaps_or_storage() {
     assert_eq!(response.bars.iter().map(|b| b.candle).collect::<Vec<_>>(),
         vec![candle(first,100.0),candle(first+360,110.0)]);
     let input = response.minute_display.unwrap();
-    assert_eq!(input.minutes.len(), 2, "provider input contains real trades only");
+    assert_eq!(input.minutes.len(), 2, "provider input contains received rows only");
     assert_eq!(input.sessions[0].first_trade_ts, Some(first + 120));
     assert_eq!(input.sessions[0].window_start, first);
     assert!(input.sessions[0].pagination_complete);
