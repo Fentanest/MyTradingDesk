@@ -28,12 +28,14 @@ func auctionCapabilities() []string {
 }
 
 type AuctionDTO struct {
-	SchemaVersion int     `json:"schema_version"`
-	Symbol        string  `json:"symbol"`
-	Venue         string  `json:"venue"`
-	State         string  `json:"state"`
-	Reason        *string `json:"reason"`
-	Phase         *string `json:"phase"`
+	SchemaVersion       int      `json:"schema_version"`
+	Symbol              string   `json:"symbol"`
+	Venue               string   `json:"venue"`
+	State               string   `json:"state"`
+	Reason              *string  `json:"reason"`
+	Phase               *string  `json:"phase"`
+	CalendarState       *string  `json:"calendar_state"`
+	CalendarDiagnostics []string `json:"calendar_diagnostics,omitempty"`
 	// LS hotime has no trading date: the feed attaches the receive date in KST.
 	SourceTime     *string `json:"source_time"`
 	RecvTs         *int64  `json:"recv_ts"`
@@ -100,8 +102,9 @@ func resolveAuction(code, venue string, enabled bool, snap marketdata.AuctionSna
 	_ = json.Unmarshal(raw, &authority)
 	windows, known := authority.Windows[venue]
 	if !known || (authority.State != "KnownOpen" && authority.State != "KnownClosed") || authority.Date != now.In(kstZone).Format("20060102") || authority.Ts.IsZero() || now.Sub(authority.Ts) > 15*time.Second || authority.Ts.After(now.Add(2*time.Second)) {
-		return fail("unavailable", "session_unknown")
+		out.CalendarDiagnostics = append(out.CalendarDiagnostics, "session_unknown")
 	}
+	out.CalendarState = auctionString(authority.State)
 	var current *AuctionWindow
 	for _, w := range windows {
 		if !now.Before(w.Start) && now.Before(w.End) {
@@ -111,12 +114,10 @@ func resolveAuction(code, venue string, enabled bool, snap marketdata.AuctionSna
 		}
 	}
 	if current == nil {
-		return fail("ended", "outside_auction")
+		out.CalendarDiagnostics = append(out.CalendarDiagnostics, "outside_auction")
+	} else if (authority.State != "KnownOpen" || authority.Phase != current.Phase) && len(out.CalendarDiagnostics) == 0 {
+		out.CalendarDiagnostics = append(out.CalendarDiagnostics, "session_unknown")
 	}
-	if authority.State != "KnownOpen" || authority.Phase != current.Phase {
-		return fail("unavailable", "session_unknown")
-	}
-	out.Phase = auctionString(current.Phase)
 	if snap.Active == "" {
 		return fail("invalidated", "no_activation")
 	}
@@ -131,6 +132,7 @@ func resolveAuction(code, venue string, enabled bool, snap marketdata.AuctionSna
 	if f["symbol"] != code || f["venue"] != venue {
 		return fail("unavailable", "axis_mismatch")
 	}
+	out.Phase = auctionString(f["phase"])
 	if f["state"] != "available" {
 		switch f["state"] {
 		case "pending", "unconfirmed", "unavailable", "stale", "ended", "invalidated":
@@ -141,8 +143,12 @@ func resolveAuction(code, venue string, enabled bool, snap marketdata.AuctionSna
 	}
 	source, err := time.Parse(time.RFC3339, f["source_time"])
 	recv, recvErr := strconv.ParseInt(f["recv_ts"], 10, 64)
-	if err != nil || recvErr != nil || source.After(time.UnixMilli(recv).Add(2*time.Second)) || source.Before(current.Start) || !source.Before(current.End) || f["phase"] != current.Phase || f["window_start"] != current.Start.Format(time.RFC3339) || f["window_end"] != current.End.Format(time.RFC3339) || f["trading_date"] != authority.Date {
+	if err != nil || recvErr != nil || source.After(time.UnixMilli(recv).Add(2*time.Second)) {
 		return fail("unavailable", "source_window_mismatch")
+	}
+	// Calendar coordinates describe the observation; they never authorize it.
+	if current == nil || source.Before(current.Start) || !source.Before(current.End) || f["phase"] != current.Phase || f["window_start"] != current.Start.Format(time.RFC3339) || f["window_end"] != current.End.Format(time.RFC3339) || f["trading_date"] != authority.Date {
+		out.CalendarDiagnostics = append(out.CalendarDiagnostics, "source_window_mismatch")
 	}
 	if time.UnixMilli(recv).Sub(source) > 10*time.Second {
 		return fail("stale", "delayed")

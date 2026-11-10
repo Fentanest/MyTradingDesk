@@ -50,13 +50,13 @@ func TestN13U10PublicDTOStatesClearAllValues(t *testing.T) {
 		{"new_owner", "invalidated", "activation_mismatch", func(s *marketdata.AuctionSnapshot, _ map[string]any) { s.Active = "B" }},
 		{"expired", "stale", "expired", func(s *marketdata.AuctionSnapshot, _ map[string]any) { s.Fields = nil }},
 		{"axis", "unavailable", "axis_mismatch", func(s *marketdata.AuctionSnapshot, _ map[string]any) { s.Fields["venue"] = "unified" }},
-		{"unknown", "unavailable", "session_unknown", func(_ *marketdata.AuctionSnapshot, s map[string]any) { s["calendar_state"] = "Unknown" }},
-		{"missing_authority", "unavailable", "session_unknown", func(_ *marketdata.AuctionSnapshot, s map[string]any) { delete(s, "auction_windows") }},
+		{"unknown", "available", "", func(_ *marketdata.AuctionSnapshot, s map[string]any) { s["calendar_state"] = "Unknown" }},
+		{"missing_authority", "available", "", func(_ *marketdata.AuctionSnapshot, s map[string]any) { delete(s, "auction_windows") }},
 		{"sentinel", "unavailable", "sentinel", func(s *marketdata.AuctionSnapshot, _ map[string]any) { s.Fields["expected_price"] = "0" }},
 		{"bad_quantity", "unavailable", "invalid_quantity", func(s *marketdata.AuctionSnapshot, _ map[string]any) { s.Fields["expected_volume"] = "NaN" }},
 		{"negative_quantity", "unavailable", "invalid_quantity", func(s *marketdata.AuctionSnapshot, _ map[string]any) { s.Fields["expected_volume"] = "-1" }},
 		{"missing_quantity", "unavailable", "invalid_quantity", func(s *marketdata.AuctionSnapshot, _ map[string]any) { delete(s.Fields, "expected_volume") }},
-		{"old_date", "unavailable", "source_window_mismatch", func(s *marketdata.AuctionSnapshot, _ map[string]any) { s.Fields["trading_date"] = "20260924" }},
+		{"old_date", "available", "", func(s *marketdata.AuctionSnapshot, _ map[string]any) { s.Fields["trading_date"] = "20260924" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			snap, session, now := auctionGatewayFixture()
@@ -90,15 +90,15 @@ func TestN13U10NoFrameEndUnknownAndOverride(t *testing.T) {
 	if got := auctionWakeDelay(session, "krx", end.Add(-100*time.Millisecond)); got != 100*time.Millisecond {
 		t.Fatal(got)
 	}
-	if out := resolveAuction("005930", "krx", true, snap, session, end); out.State != "ended" || out.ExpectedPrice != nil {
+	if out := resolveAuction("005930", "krx", true, snap, session, end); out.State != "available" || out.ExpectedPrice == nil || *out.ExpectedPrice != "72400" {
 		t.Fatal(out)
 	}
-	if out := resolveAuction("005930", "krx", true, snap, nil, now); out.State != "unavailable" {
+	if out := resolveAuction("005930", "krx", true, snap, nil, now); out.State != "available" {
 		t.Fatal(out)
 	}
 	session["ts_kst"] = now.Format(time.RFC3339)
 	session["auction_windows"] = map[string][]AuctionWindow{"krx": {{"opening_auction", auctionTestTime("09:30:00"), auctionTestTime("10:00:00")}}}
-	if out := resolveAuction("005930", "krx", true, snap, session, now); out.State != "ended" {
+	if out := resolveAuction("005930", "krx", true, snap, session, now); out.State != "available" {
 		t.Fatal("fixed schedule fallback", out)
 	}
 }
@@ -175,7 +175,7 @@ func TestN13U10PollDemandRefreshAndSelectedAxis(t *testing.T) {
 	}
 	items := readAuctions(context.Background(), d, []string{"005930", "000660"}, "krx", now)
 	for _, v := range items {
-		if v.State != "unavailable" || *v.Reason != "session_unknown" {
+		if v.State != "invalidated" || v.Reason == nil || *v.Reason != "no_activation" || v.ExpectedPrice != nil || len(v.CalendarDiagnostics) == 0 {
 			t.Fatal(v)
 		}
 	}
@@ -253,8 +253,12 @@ func TestN13U10SSESnapshotAndNoFrameTransitionsMatchPoll(t *testing.T) {
 		if !emitter.emit(stream, []AuctionDTO{item}) {
 			t.Fatal(kind)
 		}
-		if item.ExpectedPrice != nil {
-			t.Fatal("old value", kind)
+		if kind == "unknown" || kind == "ended" {
+			if item.State != "available" || item.ExpectedPrice == nil || *item.ExpectedPrice != "72400" || item.Phase == nil || *item.Phase != "opening_auction" || len(item.CalendarDiagnostics) == 0 {
+				t.Fatal("calendar hid received value", kind, item)
+			}
+		} else if item.ExpectedPrice != nil {
+			t.Fatal("invalidated observation leaked value", kind)
 		}
 	}
 	if strings.Count(wire.String(), "event: auction") != 5 {
@@ -313,4 +317,33 @@ func TestN13U10PreviewExecuteHTTPRevisionDryRunOffline(t *testing.T) {
 		t.Fatalf("wrong revision %d %s", status, raw)
 	}
 	t.Log("preview + execute dry-run share stable revision; no live confirmation, sockets denied by offline runner")
+}
+
+func TestAuctionCalendarDiagnosticsKeepReceivedValues(t *testing.T) {
+	for _, state := range []string{"Unknown", "KnownClosed"} {
+		snap, session, now := auctionGatewayFixture()
+		session["calendar_state"] = state
+		session["market_trading_date"] = "20260924"
+		session["auction_windows"] = map[string][]AuctionWindow{"krx": {{"closing_auction", auctionTestTime("15:20:00"), auctionTestTime("15:30:00")}}}
+		// The feed's phase and time are observations, independent of the calendar.
+		out := resolveAuction("005930", "krx", true, snap, session, now)
+		if out.State != "available" || out.ExpectedPrice == nil || *out.ExpectedPrice != "72400" || out.ExpectedVolume == nil || *out.ExpectedVolume != "0" || out.SourceTime == nil || *out.SourceTime != snap.Fields["source_time"] || out.Phase == nil || *out.Phase != "opening_auction" || out.CalendarState == nil || *out.CalendarState != state || len(out.CalendarDiagnostics) == 0 {
+			t.Fatalf("calendar hid or rewrote observation: %+v", out)
+		}
+	}
+}
+
+func TestAuctionIntegrityStillRejectsMismatchedObservations(t *testing.T) {
+	for _, field := range []string{"activation_id", "symbol", "venue"} {
+		snap, _, now := auctionGatewayFixture()
+		snap.Fields[field] = "other"
+		out := resolveAuction("005930", "krx", true, snap, nil, now)
+		want := "axis_mismatch"
+		if field == "activation_id" {
+			want = "activation_mismatch"
+		}
+		if out.Reason == nil || *out.Reason != want || out.ExpectedPrice != nil || out.ExpectedVolume != nil || out.Phase != nil {
+			t.Fatalf("mismatch leaked values: %s %+v", field, out)
+		}
+	}
 }

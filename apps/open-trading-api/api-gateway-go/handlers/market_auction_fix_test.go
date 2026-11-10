@@ -41,7 +41,8 @@ func TestN13R6FixGatewayRefreshesAtAuthorityBoundary(t *testing.T) {
 			}
 			unknown := refreshAuctionAuthority(&OrderAuthority{}, old, tc.venue, tc.edge)
 			snap, _, _ := auctionGatewayFixture()
-			if got := resolveAuction("005930", tc.venue, true, snap, unknown, tc.edge); got.State != "unavailable" || *got.Reason != "session_unknown" {
+			snap.Fields["venue"] = tc.venue
+			if got := resolveAuction("005930", tc.venue, true, snap, unknown, tc.edge); got.State != "available" || got.ExpectedPrice == nil || *got.ExpectedPrice != "72400" || len(got.CalendarDiagnostics) == 0 {
 				t.Fatal(got)
 			}
 		})
