@@ -1048,3 +1048,58 @@ func TestIndexObservationLatePreviousDayDoesNotResetCurrentDay(t *testing.T) {
 		t.Fatalf("late frame reset current-day state: %#v", r[2])
 	}
 }
+
+func TestUndatedKSTSourceTimeChoosesNearestDate(t *testing.T) {
+	for _, tc := range []struct{ name, received, clock, want string }{
+		{"after_midnight", "2026-09-22T00:00:03+09:00", "235958", "2026-09-21T23:59:58+09:00"},
+		{"daytime_ahead", "2026-09-21T10:00:00+09:00", "100005", "2026-09-21T10:00:05+09:00"},
+		{"before_midnight", "2026-09-21T23:59:59+09:00", "000001", "2026-09-22T00:00:01+09:00"},
+		{"daytime_behind", "2026-09-21T10:00:00+09:00", "095955", "2026-09-21T09:59:55+09:00"},
+		{"near_noon", "2026-09-21T12:00:00+09:00", "115959", "2026-09-21T11:59:59+09:00"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			received, _ := time.Parse(time.RFC3339, tc.received)
+			want, _ := time.Parse(time.RFC3339, tc.want)
+			got, err := undatedKSTSourceTime(tc.clock, received)
+			if err != nil || !got.Equal(want) {
+				t.Fatalf("source=%v want=%v err=%v", got, want, err)
+			}
+		})
+	}
+}
+
+func TestIndexObservationDaytimeAheadKeepsSameDate(t *testing.T) {
+	now := time.Date(2026, 9, 21, 10, 0, 0, 0, kstZone)
+	c := n16c1aCollector(t, now)
+	c.MarkSubscriptionResult(1, "001", registerOK, "", now)
+	h, b := n16c1aFrame("001", "100005", "2600.10", "10")
+	if !c.RecordFrame(1, h, b, SessionState{CalendarState: "Unknown"}, now) {
+		t.Fatal("received frame rejected")
+	}
+	r := n16c1aTicks(t, c)[0]
+	if r.TradingDate == nil || *r.TradingDate != "20260921" || r.ProviderAtKSTMS == nil || *r.ProviderAtKSTMS != now.Add(5*time.Second).UnixMilli() || r.ProviderTimeDistanceMS == nil || *r.ProviderTimeDistanceMS != -5000 || r.Contaminated || !r.FirstEligibleAfterJobActivation || r.Jisu != "2600.10" || r.Volume != "10" {
+		raw, _ := json.Marshal(r)
+		t.Fatalf("daytime observation date changed: %s", raw)
+	}
+}
+
+func TestIndexObservationBeforeMidnightAdvancesToNearestNextDate(t *testing.T) {
+	now := time.Date(2026, 9, 21, 23, 59, 59, 0, kstZone)
+	c := n16c1aCollector(t, now)
+	c.MarkSubscriptionResult(1, "001", registerOK, "", now)
+	for i, frame := range []struct{ clock, volume string }{{"235958", "900"}, {"000001", "1"}, {"000002", "2"}} {
+		h, b := n16c1aFrame("001", frame.clock, "2600.10", frame.volume)
+		if !c.RecordFrame(1, h, b, SessionState{CalendarState: "Unknown"}, now.Add(time.Duration(i*2-2)*time.Second)) {
+			t.Fatal("received frame rejected")
+		}
+	}
+	r := n16c1aTicks(t, c)
+	want := time.Date(2026, 9, 22, 0, 0, 1, 0, kstZone).UnixMilli()
+	if r[1].TradingDate == nil || *r[1].TradingDate != "20260922" || r[1].ProviderAtKSTMS == nil || *r[1].ProviderAtKSTMS != want || r[1].ProviderTimeDistanceMS == nil || *r[1].ProviderTimeDistanceMS != -2000 || r[1].Contaminated || r[1].Volume != "1" || r[1].Jisu != "2600.10" {
+		raw, _ := json.Marshal(r[1])
+		t.Fatalf("next-day observation mislabeled: %s", raw)
+	}
+	if r[2].TradingDate == nil || *r[2].TradingDate != "20260922" || r[2].Contaminated || r[2].Volume != "2" || c.targets["001"].lastTradingDate != "20260922" || c.targets["001"].lastVolume != 2 {
+		t.Fatalf("next-day state did not advance: %#v", r[2])
+	}
+}

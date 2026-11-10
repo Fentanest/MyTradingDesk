@@ -396,8 +396,8 @@ func validAuctionDecimal(value string, positive bool) bool {
 	return ok && (n.Sign() > 0 || (!positive && n.Sign() == 0))
 }
 
-// LS clock fields carry no date. Attach the nearest KST date that is not
-// beyond the receipt's existing future-skew allowance.
+// LS clock fields carry no date. Choose the closest KST instant among the
+// receipt date and its adjacent dates; skew/delay checks belong to the caller.
 func undatedKSTSourceTime(raw string, receivedAt time.Time) (time.Time, error) {
 	if len(raw) != 6 {
 		return time.Time{}, fmt.Errorf("invalid_time")
@@ -408,10 +408,17 @@ func undatedKSTSourceTime(raw string, receivedAt time.Time) (time.Time, error) {
 		}
 	}
 	source, err := time.ParseInLocation("20060102150405", receivedAt.In(kstZone).Format("20060102")+raw, kstZone)
-	if err == nil && source.After(receivedAt.Add(auctionFutureSkew)) {
-		source = source.AddDate(0, 0, -1)
+	if err != nil {
+		return source, err
 	}
-	return source, err
+	nearest := source
+	for _, offset := range []int{-1, 1} {
+		candidate := source.AddDate(0, 0, offset)
+		if candidate.Sub(receivedAt).Abs() < nearest.Sub(receivedAt).Abs() {
+			nearest = candidate
+		}
+	}
+	return nearest, nil
 }
 func auctionSourceTime(raw string, now time.Time) (time.Time, error) {
 	return undatedKSTSourceTime(raw, now)
