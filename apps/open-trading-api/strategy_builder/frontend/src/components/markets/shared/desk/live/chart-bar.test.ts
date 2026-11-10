@@ -8,13 +8,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { DeskCandle } from "../types";
 import {
-  candleAuthorityBlockKey,
   displayedCandleFacts,
   liveSampleGateForPolicy,
   mergeLiveSample,
   planLiveBar,
-  reconcileCandleAuthorityBlocks,
-  registerCandleAuthorityBlock,
+  newLiveBar,
 } from "./chart-bar";
 
 const bar = (overrides: Partial<DeskCandle> = {}): DeskCandle => ({
@@ -52,16 +50,16 @@ test("A2: D의 유효 정규장 누적 거래량만 교체하고 W/M/Y는 보존
   }
 });
 
-test("A7: 오래된 present 분봉 뒤 첫 틱은 append 대신 동일 버킷 block을 반환한다", () => {
+test("E-13: 마지막 서버 봉 뒤 새 버킷의 실제 틱은 HTTP 폴을 기다리지 않고 새 봉을 연다", () => {
   const cur = bar({ time: 1_000 });
-  assert.deepEqual(planLiveBar(cur, "1m", 1_061), {
-    kind: "blocked_missing_authority",
-    expectedBucket: 1_060,
-  });
-  assert.deepEqual(planLiveBar(cur, "1m", 1_119), {
-    kind: "blocked_missing_authority",
-    expectedBucket: 1_060,
-  });
+  assert.deepEqual(planLiveBar(cur, "1m", 1_061), { kind: "open", time: 1_060 });
+  assert.deepEqual(planLiveBar(cur, "1m", 1_119), { kind: "open", time: 1_060 });
+  assert.deepEqual(planLiveBar(cur, "1m", 1_181), { kind: "open", time: 1_180 });
+  // 새 봉은 그 틱의 값뿐이다 — 접속 전 구간 OHLC·이전 봉 값을 꾸미지 않는다.
+  const opened = newLiveBar(cur, 1_060, { price: 107, high: 109, low: 106, tradeVolume: 12 });
+  assert.deepEqual([opened.time, opened.open, opened.high, opened.low, opened.close, opened.volume], [1_060, 107, 109, 106, 107, 12]);
+  assert.equal(opened.finality, "forming");
+  assert.equal(newLiveBar(cur, 1_060, { price: 107 }).volume, 0);
 });
 
 test("N9-1: 서버 forming 분봉만 갱신하고 finality와 coverage를 섞지 않는다", () => {
@@ -71,29 +69,7 @@ test("N9-1: 서버 forming 분봉만 갱신하고 finality와 coverage를 섞지
 
   const closed = bar({ time: 1_060, finality: "final", captureCoverage: "complete" });
   assert.deepEqual(planLiveBar(closed, "1m", 1_075), { kind: "skip" });
-  assert.deepEqual(planLiveBar(closed, "1m", 1_121), {
-    kind: "blocked_missing_authority",
-    expectedBucket: 1_120,
-  });
-});
-
-test("A7: degraded는 버킷당 1회이며 같은 HTTP 권위 봉 뒤에만 복구한다", () => {
-  const blocked = new Set<string>();
-  const key = candleAuthorityBlockKey("005930", "1m", 1_060);
-  assert.equal(registerCandleAuthorityBlock(blocked, key), true);
-  assert.equal(registerCandleAuthorityBlock(blocked, key), false);
-  assert.equal(blocked.size, 1, "degraded 통지는 한 번뿐이다");
-
-  assert.equal(
-    reconcileCandleAuthorityBlocks(blocked, "005930", "1m", new Set([1_000])),
-    1_060,
-  );
-  assert.equal(blocked.size, 1, "다른 버킷 응답으로 해제하면 안 된다");
-  assert.equal(
-    reconcileCandleAuthorityBlocks(blocked, "005930", "1m", new Set([1_060])),
-    null,
-  );
-  assert.equal(blocked.size, 0, "동일 버킷 권위 봉 수신 후 복구한다");
+  assert.deepEqual(planLiveBar(closed, "1m", 1_121), { kind: "open", time: 1_120 });
 });
 
 test("A5: caption 네 사실은 한 표시 배열만 읽는다", () => {
@@ -104,4 +80,21 @@ test("A5: caption 네 사실은 한 표시 배열만 읽는다", () => {
     to: 30,
     latest: 30,
   });
+});
+
+test("E-13: a live tick in a new minute bucket is drawn at once, then merged by later ticks of that bucket", async () => {
+  const { deskFormingRender, deskLiveTickUpdate } = await import("./forming-render");
+  const last = bar({ time: 6_000, finality: "final", volume: 50 });
+  const rows = [last];
+  const render = deskFormingRender({ rows, forming: null, timeframe: "1m", theme: "light", market: "kr" });
+  const base = { rows, render, policy: "server_authority" as const, candleAxis: "J" as const, deskChart: null, code: "005930",
+    timeframe: "1m", theme: "light" as const, market: "kr" as const };
+  const first = deskLiveTickUpdate({ ...base, held: null, sample: { price: 108, high: 109, low: 107, tsSec: 6_065, tradeVolume: 7, axis: "J" } });
+  assert.equal(first.kind, "update");
+  if (first.kind !== "update") return;
+  assert.deepEqual([first.bar.time, first.bar.open, first.bar.high, first.bar.low, first.bar.close, first.bar.volume], [6_060, 108, 109, 107, 108, 7]);
+  assert.equal(rows[0].close, 105, "the previous server bar is not rewritten");
+  const second = deskLiveTickUpdate({ ...base, held: first.bar, sample: { price: 111, tsSec: 6_070, axis: "J" } });
+  assert.equal(second.kind, "update");
+  if (second.kind === "update") assert.deepEqual([second.bar.time, second.bar.open, second.bar.high, second.bar.close], [6_060, 108, 111, 111]);
 });

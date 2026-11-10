@@ -278,7 +278,7 @@ function DeskChartPanelImpl({
   presentation, instrument, theme, candles, officialCandles, indicators, rsSeries, rsNote,
   timeframe = "D", onTimeframeChange, livePrice = null, liveTs = null, liveAxis = null,
   ticks, candleAxis, candleAuthority, persistenceCoverage, deskChart, sessionFormingBar, liveBarPolicy = "server_authority",
-  onAuthorityBlocked, selectedSession = "",
+  selectedSession = "",
   status = DESK_SLOT_PENDING, onRetry,
 }: {
   selectedSession?: string;
@@ -342,7 +342,6 @@ function DeskChartPanelImpl({
   /** 틱 overlay 허용 범위(분봉/미장 D/그 외). */
   liveBarPolicy?: DeskLiveBarPolicy;
   /** 새 분봉 버킷을 틱으로 열지 못했음을 훅/status 소유자에게 알린다. */
-  onAuthorityBlocked?: (expectedBucket: number) => void;
   status?: DeskSlotStatus;
   onRetry?: () => void;
 }) {
@@ -903,7 +902,6 @@ function DeskChartPanelImpl({
   const deskChartRef = useRef(deskChart);
   const indicatorForTailRef = useRef(ind);
   const formingForTailRef = useRef(sessionFormingBar);
-  const authorityBlockedRef = useRef(onAuthorityBlocked);
   useEffect(() => {
     rowsRef.current = officialCandles ?? rows;
     formingRenderRef.current = formingRender;
@@ -914,10 +912,9 @@ function DeskChartPanelImpl({
     indicatorForTailRef.current = ind;
     formingTailHeldRef.current = rebaseFormingSocketTail(sessionFormingBar, formingTailHeldRef.current);
     formingForTailRef.current = sessionFormingBar;
-    authorityBlockedRef.current = onAuthorityBlocked;
     intradayRef.current = intraday;
     themeRef.current = theme;
-  }, [rows, officialCandles, formingRender, timeframe, candleAxis, deskChart, sessionFormingBar, liveBarPolicy, onAuthorityBlocked, intraday, theme, ind]);
+  }, [rows, officialCandles, formingRender, timeframe, candleAxis, deskChart, sessionFormingBar, liveBarPolicy, intraday, theme, ind]);
 
   const applyLiveSample = useCallback(
     (sample: DeskLiveSample) => {
@@ -973,10 +970,6 @@ function DeskChartPanelImpl({
         theme: themeRef.current,
         market: presentation.id,
       });
-      if (result.kind === "blocked") {
-        authorityBlockedRef.current?.(result.expectedBucket);
-        return;
-      }
       if (result.kind !== "update") return;
       const { bar } = result;
       liveBarRef.current = { src: rowsNow, bar };

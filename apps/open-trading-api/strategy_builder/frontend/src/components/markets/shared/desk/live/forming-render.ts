@@ -37,6 +37,7 @@ import {
   isoDay,
   liveSampleGateForPolicy,
   mergeLiveSample,
+  newLiveBar,
   planDeskAllSessionTick,
   planLiveBar,
   type LiveBarPlan,
@@ -357,7 +358,6 @@ export type DeskLiveSample = {
 
 export type DeskLiveTickResult =
   | { kind: "none" }
-  | { kind: "blocked"; expectedBucket: number }
   | {
       kind: "update";
       /** Unstyled official value (kept as the next merge base). */
@@ -432,11 +432,8 @@ export function deskLiveTickUpdate(input: {
   const plan: LiveBarPlan = deskPlan?.kind === "update"
     ? { kind: "update" }
     : planLiveBar(cur, timeframe, sample.tsSec);
-  if (plan.kind === "blocked_missing_authority") {
-    return { kind: "blocked", expectedBucket: plan.expectedBucket };
-  }
   if (plan.kind === "skip") return { kind: "none" };
-  const bar = mergeLiveSample(cur, timeframe, gate, sample);
+  const bar = plan.kind === "open" ? newLiveBar(cur, plan.time, gate === "full" ? sample : { ...sample, tradeVolume: undefined }) : mergeLiveSample(cur, timeframe, gate, sample);
   // Time never runs backwards (lightweight-charts asserts on it).
   if (bar.time < base.time) return { kind: "none" };
   const styled = deskLiveBarRender(bar, input.render.candles[baseIndex], input.theme, input.market);

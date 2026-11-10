@@ -80,11 +80,6 @@ import { loadDeskRelativeStrength, mergeDeskRelativeStrength } from "./relative-
 import { DESK_HTTP_TIMEOUT_MS, STOCK_INFO_HTTP_TIMEOUT_MS, US_CHART_HTTP_TIMEOUT_MS, deskDomainTimeoutMs, withDeskRequestTimeout } from "./request-timeout";
 import type { SessionAuthority } from "@/lib/api/session-authority";
 import {
-  candleAuthorityBlockKey,
-  reconcileCandleAuthorityBlocks,
-  registerCandleAuthorityBlock,
-} from "./chart-bar";
-import {
   applySparkSeed,
   emptySparkEntry,
   sparkSeedSignature,
@@ -428,7 +423,6 @@ export function useDeskLiveData({
   retryStockInfo: () => void;
   retryCandles: () => void;
   selectIntradayHistoryDate: (date: string) => void;
-  reportCandleAuthorityBlocked: (expectedBucket: number) => void;
 } {
   const adapter = deskLiveAdapterFor(market);
   const rules = adapter.rules;
@@ -655,28 +649,12 @@ export function useDeskLiveData({
    * orderMeta 스탬프) 상태로만 두면 콜백 identity 가 연결 상태에 묶인다.
    */
   const noticeConnectedRef = useRef(false);
-  /** A7: 틱으로 열 수 없었던 분봉 버킷. HTTP 동기 봉이 올 때까지 유지한다. */
-  const blockedCandleBucketsRef = useRef(new Set<string>());
   const deskRequestGenerationRef = useRef<string | null>(null);
   const formingForRenewRef = useRef(overlay.sessionFormingBar);
   useEffect(() => {
     deskRequestGenerationRef.current = overlay.deskChart?.requestGeneration ?? null;
     formingForRenewRef.current = overlay.sessionFormingBar;
   }, [overlay.deskChart, overlay.sessionFormingBar]);
-
-  const reportCandleAuthorityBlocked = useCallback((expectedBucket: number) => {
-    if (!Number.isFinite(expectedBucket) || expectedBucket <= 0) return;
-    const key = candleAuthorityBlockKey(code, timeframeRef.current, expectedBucket);
-    if (!registerCandleAuthorityBlock(blockedCandleBucketsRef.current, key)) return;
-    // 버킷당 최초 1회만 상태 소유자인 훅이 degraded를 올린다. 재조회는 하지 않는다.
-    setStatus((prev) => ({
-      ...prev,
-      candles: {
-        ...prev.candles,
-        error: `현재 분봉 ${expectedBucket} 차트 다시 조회 중`,
-      },
-    }));
-  }, [code]);
 
   const apply = useCallback((domain: DeskLiveDomain, patch: DeskDomainPatch) => {
     if (domain === "candles" || domain === "quote")
@@ -706,17 +684,6 @@ export function useDeskLiveData({
           noticeConnected: noticeConnectedRef.current,
         },
       };
-    }
-    let authorityBlockedNote: string | undefined;
-    if (domain === "candles") {
-      const received = new Set((overlayPatch.officialCandles ?? overlayPatch.candles ?? []).map((bar) => bar.time));
-      const pending = reconcileCandleAuthorityBlocks(
-        blockedCandleBucketsRef.current,
-        code,
-        timeframeRef.current,
-        received,
-      );
-      if (pending != null) authorityBlockedNote = `현재 분봉 ${pending} 차트 다시 조회 중`;
     }
     // N15-R3-2: the D forming object is replaced wholesale (never merged),
     // late snapshots are rejected by server as_of, other symbols/periods drop.
@@ -762,7 +729,7 @@ export function useDeskLiveData({
         } : {}),
         origin: patch.quoteError || flowError ? "sample" : "live",
         syncedAt: nowTimeLabel(),
-        error: patch.quoteError ?? flowError ?? authorityBlockedNote ?? patch.partialNote,
+        error: patch.quoteError ?? flowError ?? patch.partialNote,
       },
     }));
   }, [code, adapter.market]);
@@ -2009,7 +1976,6 @@ export function useDeskLiveData({
     status: displayedStatus,
     live,
     selectIntradayHistoryDate,
-    reportCandleAuthorityBlocked,
     checkOrders,
     retryStockInfo,
     retryCandles,

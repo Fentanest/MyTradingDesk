@@ -114,11 +114,11 @@ const flat = (time: number, close: number, volume: number): DeskCandle =>
 test("a provider zero-volume row and an omitted-minute estimate differ in 3m aggregation, indicators and tooltip", () => {
   const base = 7200; // multiple of 180 and 300
   const real: DeskCandle[] = [
-    { time: base, open: 10, high: 11, low: 9, close: 10, volume: 1, marketSession: "regular", tradingDate: date, attribution: "confirmed", evidenceState: "final" },
+    { time: base, open: 10, high: 11, low: 9, close: 10, volume: 1, marketSession: "regular", tradingDate: date, attribution: "confirmed", evidenceState: "final", finality: "final" },
     { ...flat(base + 60, 999, 0), marketSession: "regular", tradingDate: date, attribution: "confirmed", evidenceState: "final" }, // provider zero-volume row
     // base+120 omitted -> display estimate at the previous real close (999)
-    { ...flat(base + 180, 40, 0), marketSession: "regular", tradingDate: date, attribution: "confirmed", evidenceState: "final" },
-    { ...flat(base + 240, 41, 0), marketSession: "regular", tradingDate: date, attribution: "confirmed", evidenceState: "final" },
+    { ...flat(base + 180, 40, 0), marketSession: "regular", tradingDate: date, attribution: "confirmed", evidenceState: "final", finality: "final" },
+    { ...flat(base + 240, 41, 0), marketSession: "regular", tradingDate: date, attribution: "confirmed", evidenceState: "final", finality: "final" },
   ];
   const obs = observation(base, base + 300);
   obs.sessions[0].window_start = base;

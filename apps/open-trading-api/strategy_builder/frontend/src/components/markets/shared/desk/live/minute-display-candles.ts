@@ -9,16 +9,17 @@ export type MinuteDisplayArrays = {
 };
 
 /** 공급자 0거래량 원문 행과 표시용 빈 칸은 숫자 대신 `-` 로 보인다(거래량은 0). */
-export function isNoTradeRow(row: Pick<Partial<DeskCandle>, "estimate" | "volume"> | undefined): boolean {
-  return row != null && (row.estimate === "no_trade_display" || row.volume === 0);
+export function isNoTradeRow(row: Pick<Partial<DeskCandle>, "estimate" | "volume" | "finality"> | undefined): boolean {
+  // A live (forming) bar is built from received ticks; it is never "no trade".
+  return row != null && (row.estimate === "no_trade_display" || (row.volume === 0 && row.finality !== "forming"));
 }
 
-export function minuteEstimateTooltip(row: Pick<Partial<DeskCandle>, "estimate" | "estimatedMinuteCount" | "volume"> | undefined): string | null {
+export function minuteEstimateTooltip(row: Pick<Partial<DeskCandle>, "estimate" | "estimatedMinuteCount" | "volume" | "finality"> | undefined): string | null {
   if (row?.estimate === "no_trade_display") return "무거래 · 표시용 분봉 · 지표에서 제외";
   if (row?.estimate === "contains_estimated_minutes") {
     return `표시용 분봉 포함 ${row.estimatedMinuteCount ?? 0}분 · 실거래 기준`;
   }
-  if (row?.volume === 0) return "무거래";
+  if (row?.volume === 0 && row.finality !== "forming") return "무거래";
   return null;
 }
 
