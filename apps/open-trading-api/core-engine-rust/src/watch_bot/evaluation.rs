@@ -1156,16 +1156,16 @@ impl WatchBotManager {
         let candle_now = super::history::TEST_CANDLE_NOW
             .try_with(|now| *now)
             .unwrap_or(candle_now);
-        let minute_grid = |timeframe: &str| {
+        let minute_grid = || {
             let trading_date = crate::series_fetch::freshness::trading_date(
                 candle_session, candle_now, true)?;
             let grid = crate::series_fetch::prepare_auxiliary_minute_grid(
-                candle_session, trading_date, timeframe)?;
+                candle_session, trading_date)?;
             Ok::<_, String>((trading_date, grid))
         };
         let primary_minute_grid = crate::candle_time::minute_ncnt(&updated.config.signal_timeframe)
-            .map(|_| minute_grid(&updated.config.signal_timeframe));
-        let boundary_minute_grid = has_session_boundary_entrypoint.then(|| minute_grid("1m"));
+            .map(|_| minute_grid());
+        let boundary_minute_grid = has_session_boundary_entrypoint.then(minute_grid);
         let graph_needs_minute_self = match &strategy_runtime {
             ResolvedJobRuntime::Graph(plan) => {
                 crate::graph_runtime::model::collect_indicator_series_refs(

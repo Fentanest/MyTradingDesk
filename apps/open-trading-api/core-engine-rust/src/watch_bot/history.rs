@@ -674,7 +674,6 @@ pub(super) async fn healthy_candles(
 
 /// Quote-appended daily bars use the same end time as fetched history.
 fn closed_daily_prefix_len(
-    _state: &EngineState,
     session: &str,
     now: chrono::DateTime<Utc>,
     candles: &[Candle],
@@ -716,7 +715,7 @@ pub(crate) async fn context(
     };
     let base_count = if plan.nodes.values().any(|node| model::is_daily_moving_average_node(node, &base)
         && model::node_series_ref(node, &base) == model::RuntimeSeriesRef::new("self", &base)) {
-        closed_daily_prefix_len(state, session, now, base_candles)?
+        closed_daily_prefix_len(session, now, base_candles)?
     } else { base_candles.len() };
     let mut available_bars = HashMap::from([
         (model::RuntimeSeriesRef::new("self", &base), base_count),
@@ -777,9 +776,6 @@ pub(crate) async fn context(
             candles = crate::merge_store_and_live_minute(candles, &checked, &series_ref.timeframe);
             if !forming {
                 candles = series::retain_settled_auxiliary_minutes(
-                    symbol,
-                    session,
-                    date,
                     candles,
                     &series_ref.timeframe,
                     now.timestamp(),

@@ -59,13 +59,11 @@ async fn input(state: &EngineState, config: &WatchBotJobConfig, row: &WatchBotSt
     }
     let response = super::history::fetch_from(state, &row.code, "self", &config.signal_timeframe, config.market_session.as_deref().unwrap_or_default(), now, 1,
         Some(tokio::time::Instant::now() + super::history::CYCLE_HISTORY_BUDGET), row.protect.cursor_ts).await?;
-    if !response.verified || response.discarded { return Err("재기준 봉의 달력·공급원 검증을 확인할 수 없습니다".into()); }
-    // The operator is skipping the unavailable prefix. Calendar validation
-    // starts at the first available candidate, not inside the discarded gap.
-    let first = response.bars.iter().filter(|b| b.candle.ts >= gap.from_ts
+    let (bars, received) = super::protect_ledger::received_history(response)?;
+    if !bars.iter().any(|b| b.candle.ts >= gap.from_ts
         && row.protect.cursor_ts.is_none_or(|cursor| b.candle.ts > cursor)
-        && b.state == crate::candle_expectations::PeriodState::Closed && b.settlement_at <= now.timestamp())
-        .min_by_key(|b| b.candle.ts).ok_or("재기준할 확보된 완성봉이 없습니다")?;
-    let expected = super::protect_ledger::expected_slots(&state.data_root, &response.key, first.candle.ts, first.settlement_at)?;
-    Ok((response.bars, expected))
+        && b.state == crate::candle_expectations::PeriodState::Closed && b.settlement_at <= now.timestamp()) {
+        return Err("재기준할 확보된 완성봉이 없습니다".into());
+    }
+    Ok((bars, received))
 }

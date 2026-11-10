@@ -1670,7 +1670,6 @@ pub(crate) struct AuxiliaryMinuteGrid {
 pub(crate) fn prepare_auxiliary_minute_grid(
     market_session: &str,
     trading_date: chrono::NaiveDate,
-    _signal_timeframe: &str,
 ) -> Result<AuxiliaryMinuteGrid, String> {
     Ok(AuxiliaryMinuteGrid {
         windows: crate::candle_expectations::declared_session_windows(market_session, trading_date)
@@ -1686,7 +1685,7 @@ pub(crate) fn validate_auxiliary_feed_minutes(
     signal_timeframe: &str,
     now_ts: i64,
 ) -> Result<Vec<candle::Candle>, String> {
-    let grid = prepare_auxiliary_minute_grid(market_session, trading_date, signal_timeframe)?;
+    let grid = prepare_auxiliary_minute_grid(market_session, trading_date)?;
     validate_auxiliary_feed_minutes_with_grid(&grid, symbol, market_session, trading_date,
         feed_1m, signal_timeframe, now_ts)
 }
@@ -1719,9 +1718,6 @@ pub(crate) fn validate_auxiliary_feed_minutes_with_grid(
 
 /// Completed means epoch bucket end, for every received minute bar.
 pub(crate) fn retain_settled_auxiliary_minutes(
-    _symbol: &str,
-    _market_session: &str,
-    _trading_date: chrono::NaiveDate,
     candles: Vec<candle::Candle>,
     signal_timeframe: &str,
     now_ts: i64,
@@ -2014,8 +2010,8 @@ pub(super) mod tests {
         assert_eq!(selected, rows);
         let bars = crate::candle_time::aggregate_minute_bars(&selected, 5);
         assert_eq!(bars, vec![candle::Candle::new(ts, 10.0, 30.0, 10.0, 30.0, 2.0)]);
-        assert!(retain_settled_auxiliary_minutes("005930", "J", date, bars.clone(), "5m", ts + 299).unwrap().is_empty());
-        assert_eq!(retain_settled_auxiliary_minutes("005930", "J", date, bars.clone(), "5m", ts + 300).unwrap(), bars);
+        assert!(retain_settled_auxiliary_minutes(bars.clone(), "5m", ts + 299).unwrap().is_empty());
+        assert_eq!(retain_settled_auxiliary_minutes(bars.clone(), "5m", ts + 300).unwrap(), bars);
     }
 
     #[test]
@@ -2347,9 +2343,6 @@ pub(super) mod tests {
                     .unwrap();
                 let historical = auxiliary_bar(settled.ts - 86_400, 100.0);
                 let visible = retain_settled_auxiliary_minutes(
-                    "fixture",
-                    session,
-                    day,
                     vec![
                         historical,
                         auxiliary_bar(settled.ts, 123.0),
