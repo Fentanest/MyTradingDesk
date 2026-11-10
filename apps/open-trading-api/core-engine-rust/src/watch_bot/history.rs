@@ -781,19 +781,7 @@ pub(crate) async fn context(
                     now.timestamp(),
                 )?;
             }
-            if series::entry_receipt_store_failure_for_series(
-                plan,
-                &base,
-                &series_ref,
-                base_candles,
-                &candles,
-                &feed,
-            )
-            .unwrap_or(false)
-            {
-                tracing::warn!("forming_candle_source_error: writer_receipt_store_failure_in_required_slots");
-                return Err("필요한 구간의 실시간 분봉 저장에 실패했습니다".into());
-            }
+
         }
         series::freshness::check(&candles, &Ok(required))?;
         let eligible = if series_ref.timeframe == "1d" { &candles[..closed_count] } else { &candles };

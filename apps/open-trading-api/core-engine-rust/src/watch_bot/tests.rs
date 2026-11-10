@@ -977,48 +977,6 @@ fn candle_refresh_uses_unix_seconds_epoch() {
 }
 
 #[test]
-fn stale_us_minute_store_blocks_entry_only_when_feed_is_completely_missing() {
-    let stale = crate::candle::Candle::new(
-        (Utc::now() - chrono::Duration::minutes(30)).timestamp(),
-        1.0,
-        1.0,
-        1.0,
-        1.0,
-        1.0,
-    );
-    let feed = crate::candle::Candle::new(
-        (Utc::now() - chrono::Duration::minutes(20)).timestamp(),
-        1.0,
-        1.0,
-        1.0,
-        1.0,
-        1.0,
-    );
-    assert!(us_minute_store_stale_without_feed(
-        true,
-        "1m",
-        &[stale.clone()],
-        &[]
-    ));
-    assert!(
-        !us_minute_store_stale_without_feed(true, "1m", &[stale.clone()], &[feed]),
-        "피드가 있으면 저유동 종목의 체결 간격을 임의로 stale 처리하지 않는다"
-    );
-    assert!(!us_minute_store_stale_without_feed(
-        false,
-        "1m",
-        &[stale.clone()],
-        &[]
-    ));
-    assert!(!us_minute_store_stale_without_feed(
-        true,
-        "1d",
-        &[stale],
-        &[]
-    ));
-}
-
-#[test]
 fn gateway_price_freshness_uses_ten_second_receive_window() {
     let now = 1_800_000_000_000_i64;
     assert!(gateway::gateway_price_is_fresh_at(now - 10_000, now));

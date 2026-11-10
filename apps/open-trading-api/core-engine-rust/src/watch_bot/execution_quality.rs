@@ -132,6 +132,14 @@ pub(super) fn stale_quote_block_reason(
     Some("시세 지연 · 실전 지정가 주문 건너뜀")
 }
 
+/// Classify the user's requested order, not an adapter's marketable-limit wire
+/// encoding. Only an explicitly selected live limit needs the quote boundary.
+pub(super) fn order_quote_block_reason(
+    config: &super::WatchBotJobConfig, price_is_live: bool,
+) -> Option<&'static str> {
+    stale_quote_block_reason(config.dry_run, price_is_live, config.order_price_type.as_deref() == Some("limit"))
+}
+
 /// B4 — active volatility interruption / market halt gate. Only new BUYs are
 /// blocked: exits must remain available to reduce risk. The Redis-backed safety
 /// snapshot is mandatory for live entries, while dry-run remains deterministic
@@ -334,6 +342,26 @@ mod tests {
         assert!(stale_quote_block_reason(false, false, false).is_none());
         // Dry-run never blocks (no real money).
         assert!(stale_quote_block_reason(true, false, true).is_none());
+    }
+
+    #[test]
+    fn degate_requested_order_kind_keeps_only_live_limit_quote_boundary() {
+        use super::super::{execution_policy,WatchBotMoney};
+        for (dry,requested,live,blocked) in [
+            (false,Some("limit"),false,true),(true,Some("limit"),false,false),
+            (false,None,false,false),(false,Some("limit"),true,false),
+        ] {
+            let config:super::super::WatchBotJobConfig=serde_json::from_value(serde_json::json!({
+                "id":"boundary","name":"boundary","strategy_name":"fixture",
+                "dry_run":dry,"order_price_type":requested
+            })).unwrap();
+            // US market requests retain the existing marketable-limit wire plan.
+            let submission=execution_policy::OrderSubmission::build(
+                execution_policy::execution_capabilities("ls",WatchBotMoney::USD),requested,10.0,true,0.5).unwrap();
+            assert!(submission.is_limit());
+            assert!((submission.price-10.05).abs()<1e-9);
+            assert_eq!(order_quote_block_reason(&config,live),if blocked {Some("시세 지연 · 실전 지정가 주문 건너뜀")} else {None});
+        }
     }
 
     #[test]

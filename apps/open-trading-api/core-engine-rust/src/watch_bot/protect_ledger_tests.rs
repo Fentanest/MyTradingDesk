@@ -814,11 +814,20 @@ async fn degate_unverified_received_price_and_real_failure_preserve_protection()
     response.verified=false;
     response.health=crate::history_cache::Health::Unverified;
     response.reason=Some("calendar_unverified".into());
+    let delayed_end=response.bars[0].settlement_at+60;
+    response.bars[0].settlement_at=delayed_end;
     let (bars,received)=received_history(response).unwrap();
+    assert_eq!(received[0].1,bars[0].settlement_at);
+    assert_eq!(received[0].1,delayed_end);
     let config=f1_config();
     let mut job=job("failure",&["005930".into()],10); job.config.signal_timeframe="1d".into();
     let row=&mut job.stocks[0];row.strategy_qty=Some(10);row.strategy_cost_amount=Some(1000);row.protect.peak=Some(100.0);
-    apply_history(row,&config,WatchBotMoney::KRW,&bars,&received,now.timestamp(),None);
+    let (_,before_cursor)=apply_history(row,&config,WatchBotMoney::KRW,&bars,&received,delayed_end-1,None);
+    assert_eq!(before_cursor,None);
+    assert_eq!(row.protect.cursor_ts,None);
+    assert_eq!(row.protect.peak,Some(100.0));
+    let (_,at_cursor)=apply_history(row,&config,WatchBotMoney::KRW,&bars,&received,delayed_end,None);
+    assert_eq!(at_cursor,Some(bars[0].candle.ts));
     assert_eq!(row.protect.peak,Some(120.0));
     assert!(row.protect.gap.is_none());
     let cursor=row.protect.cursor_ts;
@@ -834,4 +843,20 @@ async fn degate_unverified_received_price_and_real_failure_preserve_protection()
     let sell=super::super::evaluation::protection_order_decision(row,&[],OrderDecision::None,"",&config,None,10,true,false,None,None);
     assert!(matches!(sell,OrderDecision::Ready{side:Side::Sell,quantity:10,..}));
     server.abort();let _=server.await;std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn degate_duplicate_received_label_processes_first_price_once() {
+    let config=f1_config();
+    let mut row=WatchBotStockRuntime{strategy_qty:Some(10),strategy_cost_amount:Some(1000),..Default::default()};
+    row.protect.peak=Some(100.0);row.protect.cursor_ts=Some(0);
+    let bars=vec![f1_bar(60,110.0),f1_bar(60,999.0),f1_bar(180,100.0)];
+    TEST_BAR_VISITS.scope(std::cell::RefCell::new(Vec::new()),async {
+        consume_bars(&mut row,&config,WatchBotMoney::KRW,&bars,240);
+        assert_eq!(TEST_BAR_VISITS.with(|v|v.borrow().clone()),vec![60,180]);
+        assert_eq!(row.protect.peak,Some(110.0));
+        assert_eq!(row.protect.exit_level,Some(104.5));
+        assert_eq!(row.protect.latch_bar_ts,Some(180));
+        assert_eq!(row.protect.cursor_ts,Some(180));
+    }).await;
 }

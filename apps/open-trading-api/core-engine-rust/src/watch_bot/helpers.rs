@@ -57,25 +57,6 @@ pub(super) fn candles_need_refresh(candles: &[crate::candle::Candle]) -> bool {
     Utc::now() - dt > chrono::Duration::minutes(10)
 }
 
-/// 미장 분봉에서 **낡은 로컬 스토어만 남은 신규 BUY**를 가른다.
-///
-/// 피드가 한 봉이라도 있으면 저유동 종목의 체결 간격을 여기서 임의로 실패 처리하지
-/// 않는다. 반대로 피드가 완전히 비었고 마지막 스토어 봉이 10분보다 오래됐으면,
-/// 어제 신호를 오늘 가격으로 주문하는 조합이므로 진입만 fail-closed한다. SELL과
-/// 보호 청산은 호출부가 그대로 통과시킨다. 이 판정은 로컬 데이터만 보며 LS/KIS
-/// fallback을 만들지 않는다.
-pub(super) fn us_minute_store_stale_without_feed(
-    is_us: bool,
-    signal_timeframe: &str,
-    candles: &[crate::candle::Candle],
-    feed_1m: &[crate::candle::Candle],
-) -> bool {
-    is_us
-        && crate::candle_time::minute_ncnt(signal_timeframe).is_some()
-        && feed_1m.is_empty()
-        && candles_need_refresh(candles)
-}
-
 pub(super) fn is_within_cooldown(last_attempt: &str, cooldown_seconds: u64) -> bool {
     let Ok(parsed) = DateTime::parse_from_rfc3339(last_attempt) else {
         return false;

@@ -286,6 +286,7 @@ pub(super) fn consume_bars(
         b.state == crate::candle_expectations::PeriodState::Closed && b.settlement_at <= through
     }).collect::<Vec<_>>();
     closed.sort_by_key(|b| b.candle.ts);
+    closed.dedup_by_key(|b| b.candle.ts);
     let closes = closed.iter().map(|b| b.candle.close).collect::<Vec<_>>();
     let regimes = config.regime.as_ref().map(|r| protection::bull_regime(r, &closes));
     let bull = regimes.as_ref().and_then(|r| r.last()).and_then(|r| r.bull);
@@ -315,10 +316,10 @@ pub(super) fn received_history(response: crate::history_cache::Response)
     }
     let mut bars = response.bars;
     bars.sort_by_key(|bar| bar.candle.ts);
-    let slots = bars.iter().map(|bar| {
-        crate::history_cache::bar_timing(&response.key, bar.candle.ts)
-            .map(|(_, end)| (bar.candle.ts, end)).map_err(|e| e.to_string())
-    }).collect::<Result<Vec<_>, _>>()?;
+    bars.dedup_by_key(|bar| bar.candle.ts);
+    // observed_bar derives this field from bar_timing; consume and readiness
+    // must use this exact same end, including any producer settlement delay.
+    let slots = bars.iter().map(|bar| (bar.candle.ts, bar.settlement_at)).collect();
     Ok((bars, slots))
 }
 

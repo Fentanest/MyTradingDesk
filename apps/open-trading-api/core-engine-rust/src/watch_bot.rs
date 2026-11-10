@@ -104,7 +104,7 @@ use self::gateway_types::{
 use self::helpers::{
     capture_runtime_state, completed_signal_candles, format_krw,
     is_within_cooldown,
-    refresh_runtime_context, runtime_state_transition_messages, us_minute_store_stale_without_feed,
+    refresh_runtime_context, runtime_state_transition_messages,
 };
 #[cfg(test)]
 use self::helpers::{candles_need_refresh, should_skip_duplicate_signal, signal_dedup_key,
