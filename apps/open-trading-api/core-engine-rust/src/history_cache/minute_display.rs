@@ -23,11 +23,23 @@ pub(super) fn input(root: &str, r: &Request, batch: &provider::Batch) -> Result<
     // Schedule slots describe display positions, never permission to expose rows.
     let engine = expectation_engine(root).ok();
     let mut output = MinuteDisplayInput { minutes: vec![], sessions: vec![], api_authority_before: r.as_of.timestamp().div_euclid(60) * 60 };
+    // Classify every received row by date once (rows stay in ts order).
+    let mut rows_by_date: std::collections::BTreeMap<NaiveDate, Vec<Candle>> = std::collections::BTreeMap::new();
+    for candle in batch.bars.values() {
+        if let Ok(day) = provider::bar_date(&r.key, candle.ts) {
+            if day >= r.from && day <= r.to { rows_by_date.entry(day).or_default().push(*candle); }
+        }
+    }
     let mut date = r.from;
     while date <= r.to {
+        let first_session = output.sessions.len();
         let completed = batch.completed_minute_days.contains(&date);
-        if let Some(SlotOutcome::Available { slots, .. }) = engine.as_ref()
-            .and_then(|engine| engine.expected_slots(&r.key.session, date, "1m").ok()) {
+        let rows = rows_by_date.remove(&date).unwrap_or_default();
+        // A date that was neither received nor completed has no display positions to give.
+        let slots_outcome = if rows.is_empty() && !completed { None } else {
+            engine.as_ref().and_then(|engine| engine.expected_slots(&r.key.session, date, "1m").ok())
+        };
+        if let Some(SlotOutcome::Available { slots, .. }) = slots_outcome {
             let mut previous_end = None;
             let mut previous_windows = std::collections::BTreeSet::new();
             for slot in slots.into_iter().filter(|s| s.ts <= r.as_of.timestamp()) {
@@ -53,12 +65,13 @@ pub(super) fn input(root: &str, r: &Request, batch: &provider::Batch) -> Result<
         }
         // Include every received source row, even when the calendar is missing,
         // the day is incomplete, or a provider label falls outside its slots.
-        let rows = batch.bars.values().filter(|c| provider::bar_date(&r.key, c.ts).ok() == Some(date))
-            .copied().collect::<Vec<_>>();
+        let slot_sessions_end = output.sessions.len();
+        let mut cursor = first_session;
         let mut observed_session = None;
         for candle in &rows {
-            let index = output.sessions.iter().position(|s| s.trading_date == date.to_string()
-                && s.window_start <= candle.ts && candle.ts < s.window_end);
+            // Slot sessions of this date are ordered and disjoint; rows are ordered too.
+            while cursor < slot_sessions_end && output.sessions[cursor].window_end <= candle.ts { cursor += 1; }
+            let index = (cursor < slot_sessions_end && output.sessions[cursor].window_start <= candle.ts).then_some(cursor);
             let index = index.unwrap_or_else(|| *observed_session.get_or_insert_with(|| {
                 output.sessions.push(DisplaySession {
                     session: format!("{}:{}:observed", r.key.axis, date), trading_date: date.to_string(),

@@ -597,10 +597,9 @@ func (r *MinuteRoller) flush(ctx context.Context, shcode string, bar *minuteBar)
 			switch {
 			case strings.Contains(strings.ToLower(bar.Source), "seed"):
 				bar.Origin = "seed"
-			case bar.observedTrade:
-				bar.Origin = "observed"
 			default:
-				bar.Origin = "filler"
+				// Every rolled bar is a received trade; the feed no longer creates filler bars.
+				bar.Origin = "observed"
 			}
 		}
 	}
