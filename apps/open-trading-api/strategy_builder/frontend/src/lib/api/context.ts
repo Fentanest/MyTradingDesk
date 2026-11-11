@@ -82,12 +82,19 @@ export interface ContextPanelMeta {
     granularity?: string | null;
     status?: string;
     failed_periods?: string[];
+    ratio_basis?: {
+      source?: string; currency?: string; basis?: string; accounting?: string;
+      period_start?: string | null; period_end?: string | null; period_kind?: string;
+      business_year?: number | null; report_kind?: string;
+    };
     unit_label?: string;
     periods: string[];
     note?: string;
     series: Array<{
       label: string;
       source_metric?: string;
+      formula?: string;
+      denominator?: string;
       unit_label?: string;
       value_format?: "number" | "percent" | "multiple" | string;
       values: Array<number | null>;
@@ -95,6 +102,8 @@ export interface ContextPanelMeta {
     rows?: Array<{
       label: string;
       source_metric?: string;
+      formula?: string;
+      denominator?: string;
       unit_label?: string;
       value_format?: "number" | "percent" | "multiple" | string;
       values: Array<number | null>;

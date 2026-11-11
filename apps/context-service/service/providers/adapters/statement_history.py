@@ -7,6 +7,7 @@ import pandas as pd
 import yfinance as yf
 
 from .common_yfinance import yf_retry
+from .disclosure_ratios import calculate_disclosure_ratios
 from .statement_history_us_sec import get_us_sec_dataframes
 from .statement_history_kr_dart import get_kr_dart_dataframes
 
@@ -853,6 +854,9 @@ def build_statement_history_groups(
     if any(periods for by_kind in kr_failed.values() for periods in by_kind.values()):
         fetch_failed = True
 
+    # 공식 원천의 관측치만 보존: 아래 Yahoo fallback은 공시 비율에 사용하지 않는다.
+    ratio_observations = annual_sets.get("income", pd.DataFrame()).attrs.get("disclosure_observations", {})
+
     # Source permission is input. Empty/error handling never branches on market,
     # and one missing granularity must not erase another's official observations.
     missing = {
@@ -997,6 +1001,10 @@ def build_statement_history_groups(
                     **source_diagnostics[source_key],
                 }
             rendered_groups.append(rendered)
+
+    disclosure_ratios = calculate_disclosure_ratios(ratio_observations, curr_date=curr_date)
+    if disclosure_ratios:
+        rendered_groups.append(disclosure_ratios)
 
     unrepresented_failure = any(
         any(periods for periods in by_kind.values())

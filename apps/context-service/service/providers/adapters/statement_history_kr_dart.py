@@ -8,6 +8,7 @@ from typing import Any
 import pandas as pd
 
 from ._clock import kst_now
+from .disclosure_ratios import ACCOUNTS, STOCK_KEYS
 from .kr_official import _api_key, _request_json, _resolve_corp_meta_or_raise
 
 _REPORT_CODES = {
@@ -120,6 +121,33 @@ def _process_dart_records(records: list[dict]) -> dict[str, dict[str, float]]:
                 parsed[sj][acc] = val
     return parsed
 
+def _disclosure_observations(records: list[dict], year: str) -> dict[str, dict[str, dict]]:
+    """같은 사업보고서의 당기·전기를 사용. 사업연도를 날짜로 바꾸지 않는다."""
+    observations: dict[str, dict[str, dict]] = {year: {}}
+    for key, (aliases, _) in ACCOUNTS.items():
+        for alias in aliases:
+            matches = []
+            for row in records:
+                if _normalize_account_name(row.get("account_nm", "").strip()) != alias:
+                    continue
+                section = row.get("sj_nm", "")
+                if (key in STOCK_KEYS and "재무상태" not in section) or (key not in STOCK_KEYS and "손익" not in section):
+                    continue
+                if row.get("fs_div", "CFS") != "CFS" or row.get("account_detail", "-") not in ("", "-"):
+                    continue
+                if str(row.get("bsns_year", year)) != year or str(row.get("reprt_code", "11011")) != "11011":
+                    continue
+                context = {"start": None, "end": None, "currency": row.get("currency"), "source": "OpenDART", "basis": "연결", "accounting": "공시 원문 기준", "report_id": row.get("rcept_no"), "report_kind": "사업보고서", "period_kind": "annual"}
+                current = {**context, "value": _get_value(row), "period_id": year, "business_year": int(year)}
+                current["previous"] = {**context, "value": _get_value(row, "frmtrm_amount"), "period_id": str(int(year) - 1), "business_year": int(year) - 1}
+                matches.append(current)
+            if matches:
+                if all(item == matches[0] for item in matches):
+                    observations[year][key] = matches[0]
+                break
+    return observations
+
+
 def get_kr_dart_dataframes(
     ticker: str, curr_date: str | None = None
 ) -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame], dict[str, dict[str, set[str]]]]:
@@ -147,6 +175,7 @@ def get_kr_dart_dataframes(
                     (year, code, executor.submit(_fetch_dart_period, corp_code, year, code))
                 )
 
+    ratio_observations = {}
     results_by_period = {}
     failed_reports: set[str] = set()
     for year, code, future in tasks:
@@ -155,6 +184,8 @@ def get_kr_dart_dataframes(
         if records is None:
             failed_reports.add(period_key)
         elif records:
+            if code == "11011":
+                ratio_observations.update(_disclosure_observations(records, year))
             results_by_period[period_key] = _process_dart_records(records)
 
     # 손익·현금흐름 분기 단독치는 직전 누적을 빼서 만들므로, 보고서는 받았어도 직전
@@ -227,4 +258,5 @@ def get_kr_dart_dataframes(
         k: pd.DataFrame(v).fillna(value=pd.NA) for k, v in quarterly_data.items() if v
     }
     
+    annual_sets.setdefault("income", pd.DataFrame()).attrs["disclosure_observations"] = ratio_observations
     return annual_sets, quarterly_sets, failed_periods

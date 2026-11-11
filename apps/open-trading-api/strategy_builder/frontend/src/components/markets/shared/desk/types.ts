@@ -348,7 +348,8 @@ export type DeskOrderMeta = {
 export type DeskStockInfo = {
   facts: { label: string; value: string }[];
   /** `yoy` 는 소스가 전년 값을 함께 줄 때만. 없으면 표에 `―` 로 남는다. */
-  financials: { label: string; value: string; yoy?: number }[];
+  financials: { label: string; value: string; yoy?: number; detail?: string }[];
+  financialRatioBasis?: string;
   /** `href` 는 원본(DART/SEC) 링크. 피드에 원문 URL 이 없는 건은 생략한다. */
   filings: { date: string; title: string; source: string; href?: string }[];
   /**
