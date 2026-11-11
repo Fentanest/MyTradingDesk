@@ -306,6 +306,18 @@ test('a display estimate of 999 never enters official bars, MA5 or the 3m offici
   }
 });
 
+test('older history slots shift the user range without changing pan or zoom', async () => {
+  const ts=await import('typescript');const {readFileSync}=await import('node:fs');
+  const panel=readFileSync(new URL('../DeskChartPanel.tsx',import.meta.url),'utf8');
+  const rangeStart=panel.indexOf('    if (firstMinuteWindow != null) {');
+  const rangeBlock=ts.transpile(panel.slice(rangeStart,panel.indexOf('    // E2E reads',rangeStart)),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None});
+  let moved:unknown;
+  const preserve=new Function('firstMinuteWindow','visibleBarsRef','applyVisibleBars','formingRender','oldRange','added','previousTotal','candleAuthority','chartRef',rangeBlock);
+  preserve(null,{},()=>assert.fail('must preserve the user range'),{total:10},{from:1.25,to:3.75},2,6,
+    {acquisition:{state:'finished'}},{current:{timeScale:()=>({setVisibleLogicalRange:(range:unknown)=>{moved=range;}})}});
+  assert.deepEqual(moved,{from:3.25,to:5.75},'new older slots shift the range without changing pan/zoom');
+});
+
 test('US receipt no_trade state no longer drops a received provider row', () => {
   const bar = {startTs: 7200, open: 10, high: 10, low: 10, close: 10, volume: 0, finality: 'final' as const, captureCoverage: 'complete' as const, tradingDate: '2026-11-06', origin: 'ls'};
   const deskChart = {observedRows: [], apiObservation: null, rows: [{ts: 7200, state: 'no_trade', tradingDate: '2026-11-06', marketSession: 'regular',

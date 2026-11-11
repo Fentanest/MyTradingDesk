@@ -88,3 +88,33 @@ test("operator errors replace English server text and browser errors with user w
   assert.equal(formatOperatorError(new ApiError(503, "Service Unavailable", { message: "upstream timeout" })), "서버가 요청을 처리하지 못했습니다.");
   assert.equal(formatOperatorError(new TypeError("Failed to fetch")), "서버에 연결하지 못했습니다.");
 });
+
+
+test("system status refresh preserves last facts on failure and recovers on success", async () => {
+  const source = fs.readFileSync(new URL("../../components/system/SystemStatusPanel.tsx", import.meta.url), "utf8");
+  const anchor = "const refresh = useCallback(";
+  const start = source.indexOf(anchor) + anchor.length;
+  const end = source.indexOf("}, []);", start) + 1;
+  assert.ok(start >= anchor.length && end > start, "actual system refresh selected");
+  const js = ts.transpile(`const extracted = ${source.slice(start, end)};`, { target: ts.ScriptTarget.ES2022 }).replace(/^const extracted = /, "return ");
+  const fixture = { status: "ok", checked_at: "2026-09-04T00:00:00Z", services: [] };
+  let status: unknown;
+  let error = "";
+  let failure = false;
+  const refresh = new Function("getSystemStatus", "setStatus", "setReadError", "messageOf", js)(
+    async () => { if (failure) throw Error("transport outage"); return fixture; },
+    (value: unknown) => { status = value; },
+    (value: string) => { error = value; },
+    (cause: Error) => cause.message,
+  );
+  await refresh();
+  assert.deepEqual(status, fixture);
+  failure = true;
+  await refresh();
+  assert.deepEqual(status, fixture, "last facts remain unchanged on read failure");
+  assert.equal(error, "transport outage");
+  failure = false;
+  await refresh();
+  assert.deepEqual(status, fixture);
+  assert.equal(error, "");
+});

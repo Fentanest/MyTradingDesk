@@ -542,3 +542,305 @@ def test_push_accepts_the_nine_image_contract_and_pushes_nothing_on_bad_input(tm
         lister.write_text(f"#!/usr/bin/env bash\n{stub}\n")
         result, records = _run_script(tmp_path, deploy.env, "push-images.sh")
         assert result.returncode != 0 and not [r for r in records if r[0] == "push"], stub
+
+
+def test_compose_keeps_wts_go_rust_boundaries_without_backtest_services():
+    compose = _load_compose()
+    services = compose["services"]
+
+    assert "lean-backtester" not in services
+    assert "backtester-ui" not in services
+    assert "api-gateway" in services
+    assert "core-engine" in services
+    assert "context-service" in services
+    assert "tradingagents-web" in services
+    assert "workspace-ui" in services
+    assert "watch-bot-live-ui" in services
+    assert "strategy-builder-ui" not in services
+    assert "trading-ui" not in services
+    assert "watch-bot-dry-ui" not in services
+
+    gateway_env = services["api-gateway"]["environment"]
+    tradingagents_env = services["tradingagents-web"]["environment"]
+    workspace_build_args = services["workspace-ui"]["build"]["args"]
+    workspace_env = services["workspace-ui"]["environment"]
+    watchbot_live_build_args = services["watch-bot-live-ui"]["build"]["args"]
+    watchbot_live_env = services["watch-bot-live-ui"]["environment"]
+    core_engine_env = services["core-engine"]["environment"]
+
+    assert gateway_env["RUST_ENGINE_URL"] == "http://core-engine:2998"
+    assert "LEAN_BACKTESTER_URL" not in gateway_env
+    assert gateway_env["CONTEXT_SERVICE_URL"] == "http://context-service:8003"
+    assert (
+        gateway_env["TRADINGAGENTS_WEB_URL"] == "http://tradingagents-web:2999/agents"
+    )
+    assert gateway_env["LS_COORDINATOR_URL"] == "http://ls-coordinator:2996"
+    assert gateway_env["REDIS_URL"] == "redis://redis:6379/0"
+    assert (
+        gateway_env["PORTFOLIO_ACCOUNT_HMAC_KEY_FILE"]
+        == "/run/secrets/api-gateway/portfolio-account-hmac-key"
+    )
+    assert "env_file" not in services["api-gateway"]
+    assert "env_file" not in services["tradingagents-web"]
+    assert "env_file" not in services["tradingagents-cli"]
+    assert "env_file" not in services["context-service"]
+    assert gateway_env["API_GATEWAY_CREDENTIALS_DIR"] == "/run/secrets/api-gateway"
+    # REST collection budgets remain until P4; WTS uses only PROD credentials.
+    assert gateway_env["KIS_COLLECTION_RPS"] == "${KIS_COLLECTION_RPS:-10}"
+    assert gateway_env["KIS_PROD_COLLECTION_PERCENT"] == "${KIS_PROD_COLLECTION_PERCENT:-50}"
+    assert "KIS_WS_APP_2" not in gateway_env and "KIS_WS_SEC_2" not in gateway_env
+    assert (
+        tradingagents_env["TRADINGAGENTS_CREDENTIALS_DIR"]
+        == "/run/secrets/tradingagents-web"
+    )
+    cli_env = services["tradingagents-cli"]["environment"]
+    assert cli_env["TRADINGAGENTS_CREDENTIALS_DIR"] == "/run/secrets/tradingagents-cli"
+    assert (
+        cli_env["TRADINGAGENTS_REQUIRED_CREDENTIAL_FILES"]
+        == "${TRADINGAGENTS_REQUIRED_CREDENTIAL_FILES:-}"
+    )
+    context_env = services["context-service"]["environment"]
+    assert context_env["CONTEXT_SERVICE_CREDENTIALS_DIR"] == "/run/secrets/context-service"
+    assert (
+        context_env["CONTEXT_SERVICE_REQUIRED_CREDENTIAL_FILES"]
+        == "${CONTEXT_SERVICE_REQUIRED_CREDENTIAL_FILES:-}"
+    )
+    forbidden_gateway_env = {
+        "KIS_PROD_APP",
+        "KIS_PROD_SEC",
+        "KIS_HTS_ID",
+        "KIS_PROD_ACCOUNT",
+        "KIWOOM_PROD_APP_KEY",
+        "KIWOOM_PROD_SECRET_KEY",
+        "KIWOOM_PROD_ACCOUNT",
+        "LS_PROD_ACCOUNT",
+        "LS_PROD_ACCOUNT_PASSWORD",
+        "TOSSINVEST_PROD_APP_KEY",
+        "TOSSINVEST_PROD_SECRET_KEY",
+    }
+    assert forbidden_gateway_env.isdisjoint(gateway_env)
+    assert not any(
+        key.endswith(("_API_KEY", "_SECRET", "_PASSWORD", "_ACCOUNT"))
+        for key in tradingagents_env
+    )
+    context_credential_names = {
+        "BOK_ECOS_API_KEY",
+        "FINNHUB_API_KEY",
+        "FRED_API_KEY",
+        "KRX_OPENAPI_KEY",
+        "OPENDART_API_KEY",
+        "SEC_API_USER_AGENT",
+    }
+    assert context_credential_names.isdisjoint(context_env)
+    assert tradingagents_env["CONTEXT_SERVICE_URL"] == "http://context-service:8003"
+    assert tradingagents_env["OPEN_TRADING_API_BASE_URL"] == "http://api-gateway:2997"
+    assert workspace_build_args["NEXT_PUBLIC_APP_FLAVOR"] == "workspace"
+    assert workspace_build_args["NEXT_PUBLIC_BASE_PATH"] == "/trading"
+    assert workspace_build_args["NEXT_PUBLIC_WATCH_BOT_WORKSPACE_KIND"] == "dry-run"
+    assert (
+        workspace_build_args["NEXT_PUBLIC_WATCH_BOT_API_PREFIX"]
+        == "/api/auto-trading/dry-run"
+    )
+    assert (
+        workspace_build_args["NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_BASIS"]
+        == "${WATCH_BOT_DEFAULT_LIMIT_BASIS:-evaluation}"
+    )
+    assert (
+        workspace_build_args["NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_AMOUNT"]
+        == "${WATCH_BOT_DEFAULT_LIMIT_AMOUNT:-0}"
+    )
+    assert (
+        workspace_build_args["NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_RATIO_PCT"]
+        == "${WATCH_BOT_DEFAULT_LIMIT_RATIO_PCT:-0}"
+    )
+    assert workspace_env["NEXT_PUBLIC_WATCH_BOT_WORKSPACE_KIND"] == "dry-run"
+    assert (
+        workspace_env["NEXT_PUBLIC_WATCH_BOT_API_PREFIX"] == "/api/auto-trading/dry-run"
+    )
+    assert (
+        workspace_env["NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_BASIS"]
+        == "${WATCH_BOT_DEFAULT_LIMIT_BASIS:-evaluation}"
+    )
+    assert (
+        workspace_env["NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_AMOUNT"]
+        == "${WATCH_BOT_DEFAULT_LIMIT_AMOUNT:-0}"
+    )
+    assert (
+        workspace_env["NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_RATIO_PCT"]
+        == "${WATCH_BOT_DEFAULT_LIMIT_RATIO_PCT:-0}"
+    )
+    assert watchbot_live_build_args["NEXT_PUBLIC_APP_FLAVOR"] == "watchbot"
+    assert (
+        watchbot_live_build_args["NEXT_PUBLIC_WATCH_BOT_WORKSPACE_KIND"] == "live-order"
+    )
+    assert (
+        watchbot_live_build_args["NEXT_PUBLIC_WATCH_BOT_API_PREFIX"]
+        == "/api/auto-trading/live-order"
+    )
+    assert (
+        watchbot_live_build_args["NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_BASIS"]
+        == "${WATCH_BOT_DEFAULT_LIMIT_BASIS:-evaluation}"
+    )
+    assert (
+        watchbot_live_build_args["NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_AMOUNT"]
+        == "${WATCH_BOT_DEFAULT_LIMIT_AMOUNT:-0}"
+    )
+    assert (
+        watchbot_live_build_args["NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_RATIO_PCT"]
+        == "${WATCH_BOT_DEFAULT_LIMIT_RATIO_PCT:-0}"
+    )
+    assert watchbot_live_env["NEXT_PUBLIC_WATCH_BOT_WORKSPACE_KIND"] == "live-order"
+    assert (
+        watchbot_live_env["NEXT_PUBLIC_WATCH_BOT_API_PREFIX"]
+        == "/api/auto-trading/live-order"
+    )
+    assert (
+        watchbot_live_env["NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_BASIS"]
+        == "${WATCH_BOT_DEFAULT_LIMIT_BASIS:-evaluation}"
+    )
+    assert (
+        watchbot_live_env["NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_AMOUNT"]
+        == "${WATCH_BOT_DEFAULT_LIMIT_AMOUNT:-0}"
+    )
+    assert (
+        watchbot_live_env["NEXT_PUBLIC_WATCH_BOT_DEFAULT_LIMIT_RATIO_PCT"]
+        == "${WATCH_BOT_DEFAULT_LIMIT_RATIO_PCT:-0}"
+    )
+    assert core_engine_env["API_GATEWAY_INTERNAL_URL"] == "http://api-gateway:2997"
+    assert core_engine_env["CONTEXT_SERVICE_URL"] == "http://context-service:8003"
+    assert core_engine_env["LS_COORDINATOR_URL"] == "http://ls-coordinator:2996"
+    # 단일 진입 계약: 웹 트래픽은 web-gateway(8080) 하위 경로만 쓴다. UI·피드·
+    # 스크리너의 host publish는 폐기됐고, 게이트웨이/엔진/저장소는 호스트 진단
+    # 전용 127.0.0.1 바인딩으로만 남는다(LAN 노출 금지).
+    for retired in [
+        "workspace-ui",
+        "watch-bot-live-ui",
+        "tradingagents-web",
+        "ls-market-feed",
+    ]:
+        assert "ports" not in services[retired], retired
+    assert services["api-gateway"]["ports"] == ["127.0.0.1:2997:2997"]
+    assert services["core-engine"]["ports"] == ["127.0.0.1:2998:2998"]
+    assert services["redis"]["ports"] == ["127.0.0.1:${REDIS_PORT:-6379}:6379"]
+    assert services["postgres"]["ports"] == ["127.0.0.1:${POSTGRES_PORT:-5432}:5432"]
+    assert services["web-gateway"]["ports"] == ["127.0.0.1:${WEB_GATEWAY_PORT:-8080}:8080"]
+    web_deps = services["web-gateway"]["depends_on"]
+    assert "workspace-ui" in web_deps
+    assert "watch-bot-live-ui" in web_deps
+    assert "strategy-builder-ui" not in web_deps
+    assert "trading-ui" not in web_deps
+    assert "watch-bot-dry-ui" not in web_deps
+
+    gateway_deps = services["api-gateway"]["depends_on"]
+    assert gateway_deps["core-engine"]["condition"] == "service_healthy"
+    assert "lean-backtester" not in gateway_deps
+    assert "backtester-ui" not in web_deps
+    assert gateway_deps["tradingagents-web"]["condition"] == "service_healthy"
+    assert gateway_deps["context-service"]["condition"] == "service_healthy"
+
+
+def test_track_d_volume_cutover_uses_app_roots_and_exact_domain_mounts():
+    compose = _load_compose()
+    services = compose["services"]
+
+    # SPLIT P3-f: context/TradingAgents consume the core cache API; neither
+    # equity nor index store mounts belong to these three consumers anymore.
+    # W-U27 removes candle/backtest mounts; WTS exact mounts remain.
+    expected = {
+        "context-service": {
+            "./data/secrets/context-service/credentials:/run/secrets/context-service:ro",
+            "${CONTEXT_SERVICE_DATA_DIR:-./data/context-service}:/app/data",
+            "${DIAGNOSTICS_DATA_DIR:-./data/diagnostics}/context-service:/app/data/diagnostics",
+            "${TRADINGAGENTS_TOSS_EXPORTS_DIR:-./data/tradingagents/toss-exports}:/app/data/toss-exports:ro",
+        },
+        "tradingagents-web": {
+            "${TRADINGAGENTS_DATA_DIR:-./data/tradingagents}:/app/data",
+            "${TRADINGAGENTS_TOSS_EXPORTS_DIR:-./data/tradingagents/toss-exports}:/app/data/toss-exports:ro",
+            "./data/secrets/tradingagents-web:/run/secrets/tradingagents-web:ro",
+        },
+        "tradingagents-cli": {
+            "${TRADINGAGENTS_DATA_DIR:-./data/tradingagents}:/app/data",
+            "${TRADINGAGENTS_TOSS_EXPORTS_DIR:-./data/tradingagents/toss-exports}:/app/data/toss-exports:ro",
+            "./data/secrets/tradingagents-cli:/run/secrets/tradingagents-cli:ro",
+        },
+        "ls-coordinator": {
+            "${OPERATIONS_DATA_DIR:-./data/operations}:/app/data",
+            "./data/secrets/ls-coordinator/credentials:/run/secrets/ls-coordinator-credentials:ro",
+        },
+        "api-gateway": {
+            "${API_GATEWAY_DATA_DIR:-./data/api-gateway}:/app/data",
+            "${SHARED_DATA_DIR:-./data/shared}:/app/data/shared",
+            "${SHARED_DATA_DIR:-./data/shared}/last-known-quotes:/app/data/shared/last-known-quotes:ro",
+            "${DIAGNOSTICS_DATA_DIR:-./data/diagnostics}:/app/data/diagnostics",
+            "${STRATEGY_BUILDER_DATA_DIR:-./data/strategy-builder}:/app/data/strategy-builder",
+            "./data/secrets/api-gateway:/run/secrets/api-gateway:ro",
+        },
+        "core-engine": {
+            "${CORE_ENGINE_DATA_DIR:-./data/core-engine}:/app/data",
+            "${SHARED_DATA_DIR:-./data/shared}:/app/data/shared",
+            "${SHARED_DATA_DIR:-./data/shared}/writer-authority:/app/data/shared/writer-authority:ro",
+            "${OPERATIONS_DATA_DIR:-./data/operations}:/app/data/operations:ro",
+            "./data/secrets/core-engine:/run/secrets/core-engine:ro",
+        },
+        "postgres": {
+            "${POSTGRES_DATA_DIR:-./data/postgres}:/app/data",
+        },
+        "ls-market-feed": {
+            "${SHARED_DATA_DIR:-./data/shared}:/app/data/shared:ro",
+            "${SHARED_DATA_DIR:-./data/shared}/last-known-quotes:/app/data/shared/last-known-quotes:rw",
+            "${SHARED_DATA_DIR:-./data/shared}/writer-authority:/app/data/shared/writer-authority:rw",
+            # N16-C1A: feed-owned IJ_ index observation journal (sole writer).
+            "${SHARED_DATA_DIR:-./data/shared}/index-observations:/app/data/shared/index-observations:rw",
+            "${LS_FEED_AUTHORITY_DATA_DIR:-./data/ls-feed-authority}:/app/data/authority:rw",
+        },
+    }
+    for service, mounts in expected.items():
+        assert set(services[service].get("volumes", [])) == mounts, service
+
+    compose_text = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    for service in services.values():
+        assert all(
+            "data/open-trading-api" not in mount for mount in service.get("volumes", [])
+        )
+    assert services["postgres"]["environment"]["PGDATA"] == "/app/data"
+    assert "volumes" not in services["redis"]
+    assert "anonymous `/data` mount" in compose_text
+
+    context_env = services["context-service"]["environment"]
+    assert context_env["TOSSINVEST_COMMUNITY_EXPORT_DIR"] == "/app/data/toss-exports"
+    assert context_env["TOSSINVEST_COMMUNITY_EXPORT_PATH"] == ""
+    assert context_env["CORE_ENGINE_URL"] == "http://core-engine:2998"
+    assert (
+        services["tradingagents-web"]["environment"]["CORE_ENGINE_URL"]
+        == "http://core-engine:2998"
+    )
+
+    feed_env = services["ls-market-feed"]["environment"]
+    assert feed_env["KIS_HTS_ID"] == "${KIS_HTS_ID:-}"
+    assert "KIS_HTS_ID" not in services["api-gateway"]["environment"]
+    assert feed_env["LS_FEED_DATA_ROOT"] == "/app/data/shared/catalog/us"
+    assert (
+        feed_env["LS_FEED_WATCHLIST_ROOT"]
+        == "/app/data/shared/market-trends/watchlists"
+    )
+
+
+def test_web_gateway_denies_core_direct_access():
+    # No current UI/WS/SSE consumer needs a direct core route: the read allowlist
+    # is empty. Both the bare path and all descendants must stop at nginx.
+    nginx = (ROOT / "apps/web-gateway/nginx.conf").read_text(encoding="utf-8")
+    lexer = shlex.shlex(nginx, posix=True, punctuation_chars="{};")
+    lexer.whitespace_split = True
+    tokens = list(lexer)
+    core_locations = []
+    for start, token in enumerate(tokens):
+        if token != "location":
+            continue
+        opening = tokens.index("{", start + 1)
+        selector = tokens[start + 1:opening]
+        if any("/core" in word for word in selector):
+            core_locations.append(selector)
+            assert tokens[opening + 1:opening + 5] == ["return", "404", ";", "}"]
+    # ^~ keeps regex locations from taking over; disallow exact child exceptions.
+    assert core_locations == [["=", "/core"], ["^~", "/core/"]]
+    assert not any("core-engine" in token or ":2998" in token for token in tokens)
