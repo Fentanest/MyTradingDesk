@@ -10,16 +10,22 @@ const cases=[
  {name:'kr-nxt',market:'kr',session:'NX',at:'2026-11-11T17:42:00Z',active:null,price:1290000},
  {name:'kr-unified',market:'kr',session:'UN',at:'2026-11-11T17:42:00Z',active:null,price:1290500},
  {name:'us-daytime',market:'us',session:'daytime',at:'2026-11-12T06:00:00Z',active:'daytime',price:350.81},
- {name:'us-pre',market:'us',session:'premarket',at:'2026-11-12T10:00:01Z',active:'premarket',price:350.82},
+ {name:'us-pre',market:'us',session:'premarket',at:'2026-11-12T09:00:01Z',active:'premarket',price:350.82},
  {name:'us-regular',market:'us',session:'regular',at:'2026-11-12T15:30:00Z',active:'regular',price:350.83},
  {name:'us-after',market:'us',session:'after',at:'2026-11-12T22:10:00Z',active:'after',price:350.84},
+ {name:'kr-weekend',market:'kr',session:'UN',at:'2026-11-14T01:00:00Z',active:null,price:1290500},
+ {name:'us-after-end',market:'us',session:'after',at:'2026-11-12T02:00:00Z',active:null,price:350.84},
+ {name:'us-kst-midnight',market:'us',session:'regular',at:'2026-11-11T15:00:01Z',active:'regular',price:350.83},
+ {name:'us-et-midnight',market:'us',session:'after',at:'2026-11-12T05:00:01Z',active:null,price:350.84},
+ {name:'us-weekend',market:'us',session:'after',at:'2026-11-14T15:00:00Z',active:null,price:350.84},
+ {name:'us-holiday',market:'us',session:'after',at:'2026-11-26T16:00:00Z',active:null,price:350.84},
 ];
-test('selected KR and US axes restore last values before stalled reads and retain their own basis',async({page})=>{
- test.setTimeout(480_000);mkdirSync(out,{recursive:true});
+test('selected KR and US axes restore last values before stalled reads and retain their own basis',async({context})=>{
+ test.setTimeout(600_000);mkdirSync(out,{recursive:true});
  for(const c of cases){
-  await page.unrouteAll({behavior:'wait'});
+  const page=await context.newPage();
   await page.clock.setFixedTime(new Date(c.at));
-  const kr=c.market==='kr', date='2026-11-11', axis=kr?({J:'krx',NX:'nxt',UN:'unified'} as any)[c.session]:c.active, curveSession=kr?({J:'regular',NX:'nxt',UN:'integrated'} as any)[c.session]:c.active, quoted=kr?(axis==='krx'?'2026-11-11T06:29:59Z':'2026-11-11T10:59:59Z'):'2026-11-12T00:59:59Z';
+  const kr=c.market==='kr', date=c.name==='us-kst-midnight'?'2026-11-10':'2026-11-11', axis=kr?({J:'krx',NX:'nxt',UN:'unified'} as any)[c.session]:c.session, curveSession=kr?({J:'regular',NX:'nxt',UN:'integrated'} as any)[c.session]:c.session, quoted=kr?(axis==='krx'?'2026-11-11T06:29:59Z':'2026-11-11T10:59:59Z'):c.name==='us-kst-midnight'?'2026-11-10T20:59:59Z':'2026-11-12T00:59:59Z';
   const entries=kr?[
    {code:'000660',name:'SK하이닉스',price:c.price,rate:6.44},{code:'005930',name:'삼성전자',price:208000,rate:4.58},
    {code:'009150',name:'삼성전기',price:944000,rate:7.03},{code:'035420',name:'NAVER',price:195500,rate:1.30},
@@ -52,7 +58,7 @@ test('selected KR and US axes restore last values before stalled reads and retai
   await page.route('**/api/markets/overseas/candles/*',r=>{
    const u=new URL(r.request().url()),period=u.searchParams.get('period')??'D',ts=Date.parse(quoted)/1000-540;
    const available=period==='D'||u.searchParams.has('to')||u.searchParams.has('limit');
-   return r.fulfill({json:{source:'history-cache:LS',symbol:'AAPL',exchange:'NAS',exchcd:'82',period,bar_labeling:'interval_start',timezone:'America/New_York',error:'',current_bar_state:'not_expected',empty_kind:available?'':'cache_unavailable',cache_reason:'insufficient_closed_history',candles:!available?[]:[0,1,2].map(i=>({ts:period==='D'?Date.parse(date+'T00:00:00Z')/1000-(2-i)*86400:ts+i*180,o:346,h:352,l:345,c:c.price,v:100+i,local_date:date.replaceAll('-',''),local_time:'195000',trading_date:date,session:c.active,finality:'final'}))}});
+   return r.fulfill({json:{source:'history-cache:LS',symbol:'AAPL',exchange:'NAS',exchcd:'82',period,bar_labeling:'interval_start',timezone:'America/New_York',error:'',current_bar_state:'not_expected',empty_kind:available?'':'cache_unavailable',cache_reason:'insufficient_closed_history',candles:!available?[]:[0,1,2].map(i=>({ts:period==='D'?Date.parse(date+'T00:00:00Z')/1000-(2-i)*86400:ts+i*180,o:346,h:352,l:345,c:c.price,v:100+i,local_date:date.replaceAll('-',''),local_time:'195000',trading_date:date,session:c.session,finality:'final'}))}});
   });
   await page.route('**/api/markets/realtime/orderbook?*',async r=>{const u=new URL(r.request().url());if(u.searchParams.get('include_stale')!=='true'){await new Promise(resolve=>setTimeout(resolve,8000));return r.fulfill({status:503,json:{error:'fixture delayed registration'}}).catch(()=>{})}const a=u.searchParams.get('venue')??u.searchParams.get('session');return r.fulfill({json:{market:c.market,quote_axis:a,query_failed:true,orderbooks:[{stock_code:entries[0].code,quote_axis:a,present:true,price_date:date,quoted_at:quoted,source:'feed_snapshot',recv_ts:1,ask_prices:[c.price+1],ask_volumes:[10],bid_prices:[c.price],bid_volumes:[20]}]}})});
   await page.goto(gateway+(kr?'/trading/markets':'/trading/markets/overseas-stock'));
@@ -62,6 +68,7 @@ test('selected KR and US axes restore last values before stalled reads and retai
   await page.locator(`[data-desk-symbol="${entries[0].code}"]`).click();
   await expect(page.locator('[data-desk-current-price]')).toContainText(kr?c.price.toLocaleString('en-US'):c.price.toFixed(2));
   await expect(page.locator('[data-desk-price-source]').first()).toContainText('2026');
+  if(!kr&&!c.active)await expect(page.locator('[data-desk-price-source]').first()).toContainText('애프터 기록');
   expect(canonicalCompleted).toBe(0); // Stored values paint before the stalled optional lookup.
   await expect(page.getByText('114.7% · 마지막',{exact:true}).first()).toBeVisible();
   for(const label of ['시가','고가','저가','거래량'])await expect(page.getByText(`${label} · ${date}`,{exact:true})).toBeVisible();
@@ -85,11 +92,12 @@ test('selected KR and US axes restore last values before stalled reads and retai
    const check=()=>{const text=document.body.innerText;if(/시세 추이 없음|등락률 없음|시세 조회 실패|호가 조회 실패/.test(text))missing.push(text);const state=Array.from(document.querySelectorAll('[data-desk-symbol]')).map(e=>e.textContent).join('|');if(states.at(-1)!==state)states.push(state);};
    const observer=new MutationObserver(check);observer.observe(document.body,{subtree:true,childList:true,characterData:true});Object.assign(window,{__trendMissing:missing,__trendStates:states,__trendObserver:observer});check();
   });
-  if(c.name==='kr-regular'||c.name==='us-after'){empty=true;await page.waitForTimeout(30_000);}
+  empty=true;await page.waitForTimeout(c.name==='kr-regular'||c.name==='us-after'?30_000:8500);
   const observations=await page.evaluate(()=>({missing:(window as any).__trendMissing.length,states:(window as any).__trendStates.length}));
   expect(observations.missing).toBe(0);expect(observations.states).toBe(1);expect(orderSends).toBe(0);
   await expect(page.getByPlaceholder('호가를 클릭하거나 입력')).toHaveValue('');
   await page.screenshot({path:path.join(out,`after-${c.name}.png`),fullPage:true});
   writeFileSync(path.join(out,`after-${c.name}.json`),JSON.stringify({...c,prices,trends,orderSends,canonicalCompleted,observations,rows:await rows.allTextContents()},null,2));
+  await page.close();
  }
 });
