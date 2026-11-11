@@ -1915,6 +1915,7 @@ mod tests {
                     None,
                     &std::collections::BTreeMap::new(),
                     &context,
+                    false,
                 )
                 .expect("periodic dispatch"),
                 Action::Buy,
@@ -1964,6 +1965,7 @@ mod tests {
                     &std::collections::BTreeMap::new(),
                     &super::super::event_runtime::to_graph_event(event),
                     &context,
+                    false,
                 )
                 .expect("exact live-event dispatch"),
                 action,
@@ -1983,6 +1985,7 @@ mod tests {
                 &std::collections::BTreeMap::new(),
                 &super::super::event_runtime::to_graph_event(&closed),
                 &context,
+                false,
             )
             .expect("derived close dispatch"),
             Action::Buy,

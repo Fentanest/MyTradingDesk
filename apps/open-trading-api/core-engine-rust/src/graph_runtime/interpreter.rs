@@ -1858,6 +1858,7 @@ pub fn evaluate_graph_plan_with_context(
         true,
         None,
         None,
+        false,
     )
 }
 
@@ -1868,6 +1869,7 @@ pub fn evaluate_graph_plan_with_session_context(
     series_context: Option<&RuntimeSeriesContext>,
     fundamentals: &BTreeMap<String, f64>,
     session_context: &crate::session_evaluation::SessionEvaluationContext,
+    dry_run: bool,
 ) -> Result<RuntimeGraphSignal, String> {
     let indicator_cache = build_indicator_cache(plan, candles, series_context);
     let active_entrypoints = legacy_bar_cycle_entrypoints(plan);
@@ -1883,6 +1885,7 @@ pub fn evaluate_graph_plan_with_session_context(
         true,
         Some(session_context),
         None,
+        dry_run,
     )
 }
 
@@ -1909,6 +1912,7 @@ fn evaluate_graph_plan_for_event_with_context(
         false,
         None,
         None,
+        false,
     )
 }
 
@@ -1920,6 +1924,7 @@ pub fn evaluate_graph_plan_for_event_with_session_context(
     fundamentals: &BTreeMap<String, f64>,
     event: &RuntimeGraphEvent,
     session_context: &crate::session_evaluation::SessionEvaluationContext,
+    dry_run: bool,
 ) -> Result<RuntimeGraphSignal, String> {
     let indicator_cache = build_indicator_cache(plan, candles, series_context);
     let active_entrypoints = exact_event_entrypoints(plan, event)?;
@@ -1935,6 +1940,7 @@ pub fn evaluate_graph_plan_for_event_with_session_context(
         false,
         Some(session_context),
         None,
+        dry_run,
     )
 }
 
@@ -1983,6 +1989,7 @@ pub(crate) fn evaluate_graph_plan_with_prepared_cache(
         true,
         None,
         None,
+        false,
     )
 }
 
@@ -2001,6 +2008,7 @@ pub(crate) fn evaluate_graph_plan_with_visibility(
         plan, row, original.0, Some(visible), &BTreeMap::new(), cache,
         &legacy_bar_cycle_entrypoints(plan), &BTreeMap::new(), true, None,
         Some((decisions, original.1)),
+        false,
     )
 }
 
@@ -2016,6 +2024,7 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
     legacy_bar_cycle: bool,
     session_context: Option<&crate::session_evaluation::SessionEvaluationContext>,
     replay_alignment: Option<(&[Candle], &RuntimeSeriesContext)>,
+    dry_run: bool,
 ) -> Result<RuntimeGraphSignal, String> {
     if active_entrypoints.is_empty() {
         return Ok(RuntimeGraphSignal {
@@ -2108,7 +2117,7 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
         }
         match kind.as_str() {
             "buy" | "scale_in" => {
-                let calendar_allows = match session_context.map(|context| context.entry_allowed()) {
+                let calendar_allows = match session_context.map(|context| context.entry_allowed_for_evaluation(dry_run)) {
                     Some(Err(reason)) => {
                         entry_block_reason = Some(reason);
                         false

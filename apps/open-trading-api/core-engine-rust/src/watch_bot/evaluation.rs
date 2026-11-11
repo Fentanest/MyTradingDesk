@@ -1764,6 +1764,7 @@ impl WatchBotManager {
                                                 &fundamentals,
                                                 &graph_event,
                                                 &session_context,
+                                                updated.config.dry_run,
                                             )?
                                         } else {
                                             evaluate_graph_plan_with_session_context(
@@ -1773,6 +1774,7 @@ impl WatchBotManager {
                                                 Some(&series_context),
                                                 &fundamentals,
                                                 &session_context,
+                                                updated.config.dry_run,
                                             )?
                                         };
                                         if !graph_signal.immediate_state_updates.is_empty() {
@@ -1861,7 +1863,7 @@ impl WatchBotManager {
                 let price_is_live = quote_still_fresh;
                 let signal = super::freshness::entry_signal(signal, &candle_health, price_is_live);
                 let signal = if matches!(signal.action, Action::Buy) {
-                    match session_context.entry_allowed() {
+                    match session_context.entry_allowed_for_evaluation(updated.config.dry_run) {
                         Ok(()) => signal,
                         Err(reason) => strategy::SignalResult {
                             code: signal.code,
