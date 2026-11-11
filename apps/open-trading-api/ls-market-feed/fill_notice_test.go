@@ -542,9 +542,10 @@ func TestLSAccountACKProductionSequenceRegistersEveryTR(t *testing.T) {
 
 // An explicit failure rsp_cd (tr_cd still null) belongs to the outstanding TR
 // only and keeps the existing retry backoff; every other TR registers.
+// Token rejection (IGW00121) ends the whole socket and has separate recovery tests.
 func TestLSAccountACKExplicitFailureMapsToOutstandingTR(t *testing.T) {
 	shard := newAccountTestShard()
-	broker := &fakeLSAccountBroker{respond: productionResponder(map[string]string{"SC0": "IGW00121", "TC3": "fixture-no-futures"}, nil)}
+	broker := &fakeLSAccountBroker{respond: productionResponder(map[string]string{"SC0": "fixture-denied", "TC3": "fixture-no-futures"}, nil)}
 	startAccountSession(t, shard, broker)
 	status := waitNoticeStatus(t, shard, "all account ACKs", func(s map[string]string) bool {
 		return s["tc3_state"] == "unavailable" && s["tc2_state"] == "registered"
@@ -553,7 +554,7 @@ func TestLSAccountACKExplicitFailureMapsToOutstandingTR(t *testing.T) {
 		prefix := strings.ToLower(trCd)
 		switch trCd {
 		case "SC0":
-			if status[prefix+"_state"] != "unavailable" || status[prefix+"_rsp_cd"] != "IGW00121" {
+			if status[prefix+"_state"] != "unavailable" || status[prefix+"_rsp_cd"] != "fixture-denied" {
 				t.Fatalf("SC0 failure not mapped: %v", status)
 			}
 		case "TC3":

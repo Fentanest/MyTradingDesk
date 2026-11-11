@@ -58,13 +58,25 @@ export function receiveSessionAuthority(raw: unknown, exchange: AuthorityExchang
   if (remaining <= 0) return { state: "unavailable", reason: "authority_expired" };
   return { state: "available", authority: Object.freeze(a), expiresMono: end + remaining };
 }
+/** Display context uses only the server lifetime minus the whole monotonic RTT.
+ * Order/current-price consumers keep receiveSessionAuthority's wall-clock fence. */
+export function receiveDisplaySessionAuthority(raw: unknown, exchange: AuthorityExchange, start: number, end: number): AuthorityResult {
+  const a = decodeSessionAuthority(raw, exchange);
+  if (!a) return { state: "unavailable", reason: "authority_response_invalid" };
+  if (![start, end].every(Number.isFinite) || start < 0 || end < start) return { state: "unavailable", reason: "authority_clock_anomaly" };
+  const remaining = (a.valid_until - a.as_of) * 1000 - (end - start);
+  if (remaining <= 0) return { state: "unavailable", reason: "authority_expired" };
+  return { state: "available", authority: Object.freeze(a), expiresMono: end + remaining };
+}
 export class SessionAuthorityLifetime {
   private sequence = 0;
   private lastMono = 0;
   private current: AuthorityResult = { state: "unavailable", reason: "not_requested" };
+  private orderCurrent: AuthorityResult = { state: "unavailable", reason: "not_requested" };
   constructor(private readonly mono: () => number = () => performance.now(), private readonly wall: () => number = () => Date.now(),
-    private readonly request: (exchange: AuthorityExchange) => Promise<unknown> = exchange => apiGet(`/api/markets/overseas/session-authority?exchange=${encodeURIComponent(exchange)}`)) {}
-  reset(): void { this.sequence++; this.current = { state: "unavailable", reason: "reset" }; }
+    private readonly request: (exchange: AuthorityExchange) => Promise<unknown> = exchange => apiGet(`/api/markets/overseas/session-authority?exchange=${encodeURIComponent(exchange)}`),
+    private readonly receive: typeof receiveSessionAuthority = receiveSessionAuthority) {}
+  reset(): void { this.sequence++; this.current = this.orderCurrent = { state: "unavailable", reason: "reset" }; }
   private observeMono(now: number): boolean {
     if (!Number.isFinite(now) || now < this.lastMono) return false;
     this.lastMono = now;
@@ -72,29 +84,48 @@ export class SessionAuthorityLifetime {
   }
   value(): AuthorityResult {
     const now = this.mono();
-    if (!this.observeMono(now) || this.current.state === "available" && now >= this.current.expiresMono) {
-      this.current = { state: "unavailable", reason: "authority_expired_or_clock_anomaly" };
+    if (!this.observeMono(now)) {
+      this.current = this.orderCurrent = { state: "unavailable", reason: "authority_expired_or_clock_anomaly" };
+    } else {
+      if (this.current.state === "available" && now >= this.current.expiresMono) {
+        this.current = { state: "unavailable", reason: "authority_expired_or_clock_anomaly" };
+      }
+      if (this.orderCurrent.state === "available" && now >= this.orderCurrent.expiresMono) {
+        this.orderCurrent = { state: "unavailable", reason: "authority_expired_or_clock_anomaly" };
+      }
     }
     return Object.freeze({ ...this.current });
+  }
+  /** Same response and receive-time clocks as display; a rejected order result
+   * cannot become available merely because the browser wall clock catches up. */
+  orderValue(): AuthorityResult {
+    this.value();
+    return Object.freeze({ ...this.orderCurrent });
   }
   async refresh(exchange: AuthorityExchange): Promise<AuthorityResult> {
     const sequence = ++this.sequence, start = this.mono();
     if (!this.observeMono(start)) {
-      this.current = { state: "unavailable", reason: "authority_clock_anomaly" }; return this.current;
+      this.current = this.orderCurrent = { state: "unavailable", reason: "authority_clock_anomaly" }; return this.current;
     }
-    this.current = { state: "unavailable", reason: "loading" };
+    this.current = this.orderCurrent = { state: "unavailable", reason: "loading" };
     let result: AuthorityResult;
+    let orderResult: AuthorityResult;
     try {
       const raw = await this.request(exchange);
       if (sequence !== this.sequence) return { state: "unavailable", reason: "superseded_response" };
       const end = this.mono();
-      result = this.observeMono(end)
-        ? receiveSessionAuthority(raw, exchange, start, end, this.wall())
-        : { state: "unavailable", reason: "authority_clock_anomaly" };
+      if (this.observeMono(end)) {
+        const wallAtEnd = this.wall();
+        orderResult = receiveSessionAuthority(raw, exchange, start, end, wallAtEnd);
+        result = this.receive(raw, exchange, start, end, wallAtEnd);
+      } else {
+        result = orderResult = { state: "unavailable", reason: "authority_clock_anomaly" };
+      }
     }
-    catch { result = { state: "unavailable", reason: "authority_request_failed" }; }
+    catch { result = orderResult = { state: "unavailable", reason: "authority_request_failed" }; }
     if (sequence !== this.sequence) return { state: "unavailable", reason: "superseded_response" };
     this.current = result;
+    this.orderCurrent = orderResult;
     return Object.freeze({ ...this.current });
   }
 }

@@ -993,18 +993,19 @@ test("fetchSparkSeed: 세션 계열이 비어도 세션 미분리 레거시로 �
   assert.equal(result.note, "현재 세션의 가격 흐름을 기다리고 있습니다.");
 });
 
-test("fetchSparkSeed: 세션 권위가 없으면 조회 없이 unavailable", async () => {
+test("fetchSparkSeed: 세션 권위가 없어도 마지막 기록을 조회한다", async () => {
   const calls = installFetch(
-    chartRoute({ trends: () => ({ status: "success", data: { date: "2026-08-07", series: [] } }) }),
+    chartRoute({ trends: () => ({ status: "success", data: { date: "2026-08-07", series: [{ symbol: "AAPL", date: "2026-08-07", session: "regular", points: [{timestamp:1786138200000,price:100},{timestamp:1786138230000,price:101}] }] } }) }),
   );
   const result = await usDeskLiveAdapter.fetchSparkSeed!({
     ...ctx("AAPL", ""),
     codes: ["AAPL"],
   });
   const trendCalls = calls.filter((call) => call.url.includes("/api/markets/trends/today"));
-  assert.equal(trendCalls.length, 0);
-  assert.deepEqual(result.seeds, {});
-  assert.ok(result.note?.includes("현재 거래 시간 확인 필요"), result.note);
+  assert.equal(trendCalls.length, 1);
+  assert.deepEqual(result.seeds.AAPL.values, [100,101]);
+  assert.equal(result.seeds.AAPL.date, "2026-08-07");
+  assert.equal(result.note, undefined);
 });
 
 /* ── N15-R3-2 D forming envelope ──────────────────────────────────────── */

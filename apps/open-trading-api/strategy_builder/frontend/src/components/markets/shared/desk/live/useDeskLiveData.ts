@@ -573,7 +573,8 @@ export function useDeskLiveData({
   const [lastSession, setLastSession] = useState(session);
   if (lastSession !== session) {
     setLastSession(session);
-    setLiveState(EMPTY_LIVE_STATE);
+    setLiveState(prev => market === "us" ? { ...EMPTY_LIVE_STATE,
+      sparkByCode: prev.sparkByCode, sparkTimesByCode: prev.sparkTimesByCode } : EMPTY_LIVE_STATE);
     // 스파크라인 시드는 **세션별 레코더 파일**에서 오므로 세션 경계에서 끊는다
     // (규칙 12). 유지했다면 J 탭에 직전 통합 곡선이 그대로 남는다. 비운 뒤 아래
     // 백필 effect 가 새 세션 계열을 다시 받아 복구한다.
@@ -1524,14 +1525,16 @@ export function useDeskLiveData({
             sparkTimesByCode: snap.times,
           }));
         }
-        const note = result.note ?? null;
+        const retained = market === "us" && codes.every(code => (sparkStore.get(code)?.seed.length ?? 0) >= 2);
+        const note = retained ? null : result.note ?? null;
         setSparkNote((prev) => (prev === note ? prev : note));
       } catch (error) {
         if (cancelled) return;
         // 백필 실패는 곡선만 짧아질 뿐이라 quote 도메인 status 를 실패로 내리지
         // 않는다(가격/등락은 폴·스트림이 따로 채운다). 사유만 남기고 물러선다.
         poll.delayMs = Math.min(poll.delayMs * 2, SPARK_SEED_POLL_MAX_MS);
-        const message = errorMessage(error, "추세선 조회 실패");
+        const message = market === "us" && codes.every(code => (sparkStore.get(code)?.seed.length ?? 0) >= 2)
+          ? null : errorMessage(error, "추세선 조회 실패");
         setSparkNote((prev) => (prev === message ? prev : message));
       } finally {
         poll.at = Date.now();

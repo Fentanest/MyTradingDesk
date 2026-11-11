@@ -2,7 +2,7 @@ import { buildTodaySeriesPatch, projectTodayPoints } from "./today-intraday";
 import { fetchLastDeskOrderbook } from "./orderbook";
 import { registerWebSessionCache } from "@/lib/api/web-session";
 import { getOverseasOrderbookSnapshot } from "@/lib/api/overseas-market";
-import { receiveSessionAuthority } from "@/lib/api/session-authority";
+import { receiveDisplaySessionAuthority } from "@/lib/api/session-authority";
 import { US_RULES } from "./market-rules";
 import {
   createAgentFetcher,
@@ -439,23 +439,6 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   ctx.signal?.throwIfAborted();
   const symbols = Array.from(new Set([...entries.map(e => e.symbol), selected].filter(Boolean)));
   let authority = currentUsAuthority(ctx);
-  if (!authority) {
-    return {
-      overlay: {
-        watchlistStatus: list.status,
-        watchlist: entries.map(entry => ({
-          code: entry.symbol,
-          name: entry.name,
-          exchange: entry.exchange,
-          orderExchange: entry.symbol === selected && entry.exchange === selectedExchange ? verifiedExchange : undefined,
-          price: null,
-          rate: null,
-        })),
-        tiles: [],
-      },
-      partialNote: "현재 거래 시간 확인 필요",
-    };
-  }
   let quotes: Record<string, OverseasQuote> = {};
   let quoteError: string | undefined;
   try {
@@ -468,14 +451,14 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   // A quote can arrive after the controller's last authority sample. Recheck
   // against a fresh server sample, never extend as_of or relax the source clock
   // guard. A changed session/generation cannot authorize this old request.
-  if (Object.values(quotes).some(q => q.quoteFrame && !usCurrentQuoteAxis(q.quoteFrame, ctx.session, authority ?? undefined))) {
+  if (authority && Object.values(quotes).some(q => q.quoteFrame && !usCurrentQuoteAxis(q.quoteFrame, ctx.session, authority ?? undefined))) {
     const previous = authority;
     try {
       const start = performance.now();
       const raw = await withDeskRequestTimeout(ctx.signal, signal => apiGet(
         `/api/markets/overseas/session-authority?exchange=${previous.exchange}`, { signal },
       ));
-      const refreshed = receiveSessionAuthority(raw, previous.exchange, start, performance.now(), Date.now());
+      const refreshed = receiveDisplaySessionAuthority(raw, previous.exchange, start, performance.now());
       authority = refreshed.state === "available" &&
         refreshed.authority.authority_generation === previous.authority_generation &&
         refreshed.authority.active_session === previous.active_session &&
@@ -1274,21 +1257,17 @@ const openUsQuoteStream = createDeskQuoteStream({
 });
 
 
-/** Recorder scope comes from the current server authority; no legacy/session fallback. */
+/** Display recorder: the server returns the last recorded session/date when empty. */
 async function fetchSparkSeed(ctx: DeskLiveStreamContext): Promise<SparkSeedResult> {
   const codes = Array.from(new Set([...ctx.codes, ctx.code].map(normalizeSymbol).filter(Boolean)));
-  const session = activeUsSession(ctx.session);
-  const authority = currentUsAuthority(ctx);
-  if (!session || !authority || session !== authority.active_session || codes.length === 0) {
-    return { seeds: {}, note: "현재 거래 시간 확인 필요" };
-  }
+  const session = currentUsAuthority(ctx)?.active_session ?? undefined;
+  if (codes.length === 0) return { seeds: {} };
   return fetchSparkSeeds({
     codes,
     normalizeCode: normalizeSymbol,
-    expectedDate: authority.trading_date as string,
     load: points => getOverseasTrendToday({ session: session as OverseasTrendSession, symbols: codes, points }),
     missingNote: (missing, available) => available
-      ? `${usSessionLabel(session)} 가격 흐름 대기 ${missing}종목`
+      ? `가격 흐름 대기 ${missing}종목`
       : "현재 세션의 가격 흐름을 기다리고 있습니다.",
   });
 }
@@ -1339,10 +1318,9 @@ export const usDeskLiveAdapter: DeskLiveAdapter = {
   // 현재가가 뒤로 튄다(kr.ts 와 같은 근거). 훅도 두 필드를 배타적으로 다룬다.
   openQuoteStream: openUsQuoteStream,
   fetchSparkSeed,
-  // 미장 시드는 **세션별로 다른 계열**이다 — 레코더가 세션이 열린 구간에만
-  // `sessions/{session}/{date}.json` 을 따로 쓰기 때문이다(fetchSparkSeed 주석).
-  // 이게 false 면 탭을 바꿔도 직전 세션 곡선이 그대로 남는다(규칙 12).
-  sparkSeedSessionScoped: true,
+  // 서버가 실제 세션/날짜를 보존한 마지막 기록을 돌려준다. 새 기록이 올
+  // 때까지 표시 곡선을 유지하므로 권위 만료·세션 변경으로 비우지 않는다.
+  sparkSeedSessionScoped: false,
   fetchIntraday,
   fetchIntradayHistory,
   fetchTechnical,

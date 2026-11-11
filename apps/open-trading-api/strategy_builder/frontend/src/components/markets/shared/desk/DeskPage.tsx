@@ -188,7 +188,7 @@ export default function DeskPage({
     livePrice,
     liveRate,
     livePriceLabel,
-    eventPrice,
+    displayEventPrice,
     orderController,
     quoteSlot,
     listSlot,
@@ -569,7 +569,7 @@ export default function DeskPage({
             indicators={indicators}
             rsSeries={rsSeries}
             rsNote={overlay.rsNote}
-            livePrice={eventPrice}
+            livePrice={displayEventPrice}
             /* 프레임 시각 — 분봉 버킷 판정 근거. 렌더에서 시계를 읽지 않는다.
                **스트림이 신선할 때만** 넘긴다: 죽은 스트림의 오래된 recv_ts 로
                버킷을 계산하면 이미 마감된 분봉을 "진행 중"으로 오판한다. */

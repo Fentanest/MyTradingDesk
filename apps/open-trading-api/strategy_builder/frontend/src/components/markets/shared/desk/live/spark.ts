@@ -247,7 +247,7 @@ export function trendSessionOf(session: string): RecordedTrendSession {
 export async function fetchSparkSeeds(args: {
   codes: string[];
   normalizeCode: (raw: string) => string;
-  load: (points: number) => Promise<{ date: string; series: { symbol: string; points: { timestamp: number; price: number }[] }[] }>;
+  load: (points: number) => Promise<{ date: string; series: { symbol: string; date?: string; points: { timestamp: number; price: number }[] }[] }>;
   expectedDate?: string;
   budget?: number;
   axisNote?: string;
@@ -263,7 +263,7 @@ export async function fetchSparkSeeds(args: {
   for (const series of dateMatches ? response.series : []) {
     const code = args.normalizeCode(series.symbol ?? "");
     if (!code) continue;
-    const seed = sparkSeedFromPoints(series.points ?? [], date, budget);
+    const seed = sparkSeedFromPoints(series.points ?? [], series.date?.trim() || date, budget);
     if (seed) seeds[code] = seed;
   }
   const missing = args.codes.filter(code => !seeds[code]).length;

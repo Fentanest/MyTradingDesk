@@ -162,19 +162,21 @@ func (e *Egress) serveWSToken(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		Caller  string `json:"caller"`
 		Profile string `json:"profile"`
+		// Secret feedback, covered by the same signature as the caller.
+		RejectedToken string `json:"rejected_token"`
 		// Key selects a realtime subscription key (F1); 0 is the order key. It
 		// is part of the signed body, never a query parameter.
 		Key int `json:"key"`
 	}
 	if err := json.Unmarshal(body, &request); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid LS WS token request"})
 		return
 	}
 	if !e.Authenticate(body, r.Header.Get("X-LS-Signature"), request.Caller) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "invalid LS caller signature"})
 		return
 	}
-	response, err := e.WSTokenForKey(r.Context(), request.Caller, request.Profile, request.Key)
+	response, err := e.wsTokenForKey(r.Context(), request.Caller, request.Profile, request.Key, request.RejectedToken)
 	if err != nil {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
 		return

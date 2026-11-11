@@ -736,6 +736,22 @@ func (e *Egress) tokenFor(ctx context.Context, cacheID, appKey, appSecret, logic
 	entry, err := e.tokenLease(ctx, appKey, appSecret, logical, false)
 	return entry.value, err
 }
+
+// LS expires tokens at the first 07:00 KST after issuance, regardless of an
+// overlong expires_in. Explicit market time keeps host TZ out of this contract.
+func lsDailyTokenExpiry(now time.Time) (time.Time, error) {
+	location, err := time.LoadLocation("Asia/Seoul")
+	if err != nil {
+		return time.Time{}, err
+	}
+	local := now.In(location)
+	cutoff := time.Date(local.Year(), local.Month(), local.Day(), 7, 0, 0, 0, location)
+	if !now.Before(cutoff) {
+		cutoff = cutoff.AddDate(0, 0, 1)
+	}
+	return cutoff, nil
+}
+
 func (e *Egress) tokenLease(ctx context.Context, appKey, appSecret, logical string, probe bool) (tokenEntry, error) {
 	id := keyFingerprint(appKey)
 	credential, ok := e.pool.credential(id)
@@ -744,13 +760,23 @@ func (e *Egress) tokenLease(ctx context.Context, appKey, appSecret, logical stri
 	}
 	appKey, appSecret = credential.App, credential.Sec
 	for {
+		now := e.nowUTC()
+		cutoff, err := lsDailyTokenExpiry(now)
+		if err != nil {
+			return tokenEntry{}, err
+		}
 		e.mu.Lock()
 		if !probe && !e.pool.healthy(id) {
 			e.mu.Unlock()
 			return tokenEntry{}, errCredentialUnavailable
 		}
 		cached := e.tokens[id]
-		if !probe && cached.value != "" && time.Now().Add(5*time.Minute).Before(cached.expires) {
+		// A daily-capped token stays usable until 07:00, including tokens
+		// issued at 06:55-07:00. Applying the five-minute margin there would
+		// mint again on every request. Other expiries keep the usual margin.
+		usable := now.Add(5*time.Minute).Before(cached.expires) ||
+			(cached.expires.Equal(cutoff) && now.Before(cached.expires))
+		if !probe && cached.value != "" && usable {
 			e.mu.Unlock()
 			return cached, nil
 		}
@@ -847,6 +873,7 @@ func (e *Egress) issueToken(ctx context.Context, profile, appKey, appSecret, log
 	}
 	client := *e.http
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	issuedAt := e.nowUTC()
 	response, transportErr := client.Do(request)
 	status := 0
 	payload := []byte(nil)
@@ -892,7 +919,15 @@ func (e *Egress) issueToken(ctx context.Context, profile, appKey, appSecret, log
 	if parsed.ExpiresIn <= 0 {
 		parsed.ExpiresIn = 12 * 60 * 60
 	}
-	return parsed.AccessToken, time.Now().Add(time.Duration(parsed.ExpiresIn) * time.Second), nil
+	cutoff, err := lsDailyTokenExpiry(issuedAt)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	expires := issuedAt.Add(time.Duration(parsed.ExpiresIn) * time.Second)
+	if cutoff.Before(expires) {
+		expires = cutoff
+	}
+	return parsed.AccessToken, expires, nil
 }
 
 func (e *Egress) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResponse, error) {
@@ -1188,6 +1223,10 @@ func (e *Egress) WSToken(ctx context.Context, caller, profile string) (map[strin
 
 // WSTokenForKey issues a websocket token for the single PROD key (0).
 func (e *Egress) WSTokenForKey(ctx context.Context, caller, profile string, key int) (map[string]any, error) {
+	return e.wsTokenForKey(ctx, caller, profile, key, "")
+}
+
+func (e *Egress) wsTokenForKey(ctx context.Context, caller, profile string, key int, rejectedToken string) (map[string]any, error) {
 	if caller != "ls-market-feed" && caller != "core-engine" && caller != "ls-socket-probe" && caller != "ls-investor-trkey-verify" {
 		return nil, errors.New("caller is not authorized for an LS WS token")
 	}
@@ -1199,6 +1238,21 @@ func (e *Egress) WSTokenForKey(ctx context.Context, caller, profile string, key 
 	}
 	if err := e.Ready(); err != nil {
 		return nil, err
+	}
+	profile = strings.TrimSpace(profile)
+	if profile != "" && profile != "prod" {
+		return nil, errors.New("LS coordinator supports only the configured prod profile")
+	}
+	if rejectedToken != "" {
+		// The signed body is secret input: never log, journal or label it.
+		// Snapshot the matching lease, then use REST's generation+value CAS
+		// so a concurrent refresh cannot invalidate the replacement token.
+		e.mu.Lock()
+		rejected := e.tokens[keyFingerprint(e.appKey)]
+		e.mu.Unlock()
+		if rejected.value == rejectedToken {
+			e.invalidateGeneration(rejected)
+		}
 	}
 	token, err := e.token(ctx, profile)
 	if err != nil {
