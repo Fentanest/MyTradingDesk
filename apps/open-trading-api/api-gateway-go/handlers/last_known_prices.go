@@ -1,6 +1,6 @@
 package handlers
 
-// include_stale=true is an explicit, exact-axis display contract. The legacy
+// include_stale=true is display-only; US selects the latest observation across sessions. The legacy
 // Redis response remains untouched when the option is absent or false.
 
 import (
@@ -318,6 +318,11 @@ func lastKnownDTOAfter(candidate, current lastKnownPriceDTO) bool {
 	if candidate.PriceDate != current.PriceDate {
 		return candidate.PriceDate > current.PriceDate
 	}
+	// On the same US trading date, an actual timed trade (including after-hours)
+	// wins over a date-only daily close. Do not discard the last observed price.
+	if candidate.Market == "us" && current.Market == "us" && (candidate.QuotedAt == nil) != (current.QuotedAt == nil) {
+		return candidate.QuotedAt != nil
+	}
 	if candidate.Source == "daily_close" || current.Source == "daily_close" {
 		return candidate.Source == "daily_close" && current.Source != "daily_close"
 	}
@@ -593,6 +598,11 @@ func bootstrapDailyCloseAfter(candidate, current lastKnownPriceDTO) bool {
 
 func selectLastKnownPrice(ctx context.Context, d *Deps, market, axis, code string, live marketdata.Quote, now time.Time) lastKnownPriceDTO {
 	dailyCloseEligible, requireDate, policyKnown := lastKnownDailyClosePolicy(d, market, axis, now)
+	dailyAxis := axis
+	if market == "us" {
+		// A confirmed historical close is a display observation, never current authority.
+		dailyCloseEligible, requireDate, policyKnown, dailyAxis = true, "", true, "regular"
+	}
 	if !policyKnown {
 		dailyCloseEligible = false
 	}
@@ -600,7 +610,7 @@ func selectLastKnownPrice(ctx context.Context, d *Deps, market, axis, code strin
 	after := lastKnownDTOAfter
 	dailyCloseReason := ""
 	if dailyCloseEligible {
-		value, ok, reason := lastKnownDailyCloseDTOContext(ctx, d, market, axis, code, "", requireDate, now)
+		value, ok, reason := lastKnownDailyCloseDTOContext(ctx, d, market, dailyAxis, code, "", requireDate, now)
 		dailyCloseReason = reason
 		if ok {
 			selected = &value
@@ -609,8 +619,12 @@ func selectLastKnownPrice(ctx context.Context, d *Deps, market, axis, code strin
 			}
 		}
 	}
-	if live.Code == code && live.Present && finiteQuoteNumber(live.Price) && live.Price > 0 && formatLastKnownDate(live.Date) != "" && lastKnownQuoteMatches(live, market, axis) {
-		value := lastKnownLiveDTO(live, market, axis)
+	if live.Code == code && live.Present && finiteQuoteNumber(live.Price) && live.Price > 0 && formatLastKnownDate(live.Date) != "" && (lastKnownQuoteMatches(live, market, axis) || market == "us" && strings.HasPrefix(live.Market, "us") && (live.SessionCode == "daytime" || live.SessionCode == "premarket" || live.SessionCode == "regular" || live.SessionCode == "after")) {
+		liveAxis := axis
+		if market == "us" {
+			liveAxis = live.SessionCode
+		}
+		value := lastKnownLiveDTO(live, market, liveAxis)
 		if !live.FromTradingDay(now) || live.RecvTs <= 0 || now.Sub(time.UnixMilli(live.RecvTs)) > domesticFeedStatusFreshness || time.UnixMilli(live.RecvTs).After(now.Add(5*time.Second)) {
 			value.Kind = "snapshot"
 			value.Source = "feed_snapshot"
@@ -623,12 +637,16 @@ func selectLastKnownPrice(ctx context.Context, d *Deps, market, axis, code strin
 	storeUnavailable := d == nil || d.LastKnownQuotes == nil
 	readFailed := false
 	if !storeUnavailable {
-		record, found, readErr := d.LastKnownQuotes.Read("equity", market, code, axis, "trade")
-		readFailed = readErr != nil
-		if found {
-			durable, valid := lastKnownRecordDTO(record)
-			if valid {
-				if selected == nil || after(durable, *selected) {
+		axes := []string{axis}
+		if market == "us" {
+			axes = []string{"daytime", "premarket", "regular", "after"}
+		}
+		for _, storedAxis := range axes {
+			record, found, readErr := d.LastKnownQuotes.Read("equity", market, code, storedAxis, "trade")
+			readFailed = readFailed || readErr != nil
+			if found {
+				durable, valid := lastKnownRecordDTO(record)
+				if valid && (selected == nil || after(durable, *selected)) {
 					selected = &durable
 				}
 			}

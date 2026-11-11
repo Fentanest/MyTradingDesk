@@ -3,6 +3,11 @@ import path from "node:path";
 
 import { expect, test } from "../support/n13-offline";
 
+test.use({ video: "off", launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } });
+test.beforeEach(async ({ page }) => {
+  await page.route("**/api/execution/live-orders", route => route.fulfill({ json: { enabled: false } }));
+});
+
 const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:18080";
 const artifactDir = process.env.N13_ARTIFACT_DIR ?? "/tmp/n13-step1-artifacts";
 

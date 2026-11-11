@@ -5,8 +5,9 @@
  *
  * 새 프로토콜이나 새 SSE endpoint를 만들지 않고 각 시장 어댑터의 기존
  * `openQuoteStream`만 받는다. store는 보유 수량·평균단가를 전혀 모르며 가격
- * snapshot만 소유한다. 프레임 자기서술 축이 현재 세션과 정확히 같은 경우만
- * 반영하므로 요청 세션을 프레임에 덧씌우는 우회는 기각한다.
+ * snapshot만 소유한다. 실시간 프레임은 현재 축과 정확히 같아야 한다.
+ * 표시용 US snapshot은 원래 축/날짜를 유지한 마지막 관측을 받으며,
+ * 요청 세션을 과거 프레임에 덧씌우지 않는다.
  *
  * 연결 정책은 page-level owner다. 데스크는 이 훅을 한 번, 포트폴리오는 시장별
  * 한 번(KR/US 합계 최대 두 번) 호출한다. 같은 화면 안에서 시장·세션·코드 집합이
@@ -99,8 +100,8 @@ export function expectedQuoteAxis(
 
 /**
  * 미장은 화면 탭이 아니라 서버 권위가 현재 quote 축을 정한다. 휴장에는 선택 UI를
- * 되살리지 않고 정규장 공식 종가를 표시하는 좁은 예외만 적용한다. unknown 또는
- * 만료 권위에서 브라우저 시계로 축을 추측하지 않는다.
+ * 되살리지 않는다. 이 현재 축과 독립적으로 마지막 snapshot을 표시할 수 있다.
+ * unknown 또는 만료 권위에서 브라우저 시계로 현재 축을 추측하지 않는다.
  */
 export function quoteAxisContext(
   market: MarketId,
@@ -200,7 +201,9 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
     },
     getSnapshot: () => snapshot,
     reset(connectionKey) {
-      const sameScope = snapshot.connectionKey.split(":").slice(0, 4).join(":") === connectionKey.split(":").slice(0, 4).join(":");
+      const sameScope = connectionKey.startsWith("us:")
+        ? snapshot.connectionKey.startsWith("us:")
+        : snapshot.connectionKey.split(":").slice(0, 4).join(":") === connectionKey.split(":").slice(0, 4).join(":");
       const codes = new Set(connectionKey.split(":").slice(4).join(":").split(","));
       snapshot = { ...EMPTY_QUOTE_ONLY_SNAPSHOT, connectionKey,
         byCode: sameScope ? Object.fromEntries(Object.entries(snapshot.byCode).filter(([code]) => codes.has(code))) : {},
@@ -230,7 +233,7 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
       let accepted = 0;
       for (const candidate of quotes) {
         if (
-          candidate.axis !== axis || candidate.code.length === 0 ||
+          (!connectionKey.startsWith("us:") && candidate.axis !== axis) || candidate.code.length === 0 ||
           !Number.isFinite(candidate.price) || !(candidate.price > 0)
         ) continue;
         const current = latest[candidate.code];
@@ -310,7 +313,11 @@ export function useQuoteOnlyStream({
   onDown?: (error: string) => void;
 }): QuoteOnlySnapshot {
   const codesKey = Array.from(new Set(codes.filter(Boolean))).sort().join(",");
-  const quoteContext = quoteAxisContext(market, session, usAuthority);
+  const currentContext = quoteAxisContext(market, session, usAuthority);
+  // A regular request can bootstrap the latest display observation even when
+  // session authority is unavailable. It never authorizes live/order frames.
+  const quoteContext = market === "us" && !currentContext.axis
+    ? { ...currentContext, axis: "regular" as const } : currentContext;
   const connectionKey = `${market}:${quoteContext.axis ?? session}:${quoteContext.state ?? "bootstrap"}:${quoteContext.tradingDate ?? ""}:${codesKey}`;
   const [store] = useState(createQuoteOnlyStore);
   const snapshot = useSyncExternalStore(
@@ -350,13 +357,12 @@ export function useQuoteOnlyStream({
         });
         if (stopped) return;
         const quotes = response.quotes
-          .filter(quote => market !== "us" || quoteContext.state !== "closed" || (quote.source === "daily_close" || quote.source === "daily_close_full"))
           .map((quote) => toLastKnownQuoteSnapshot(quote, market))
           .filter((quote): quote is DeskLiveQuoteSnapshot => quote != null);
         inferredAxisState = quoteContext.state ?? (
           quotes.some((quote) => (quote.source === "daily_close" || quote.source === "daily_close_full")) ? "closed" : "open"
         );
-        store.applySnapshots(quotes, axis, inferredAxisState, connectionKey);
+        store.applySnapshots(quotes, axis, market === "us" ? "open" : inferredAxisState, connectionKey);
         if (response.query_failed || response.status === "error") store.fail("시세 조회 지연");
         else store.settleBootstrap(connectionKey);
       } catch (error) {
@@ -376,9 +382,9 @@ export function useQuoteOnlyStream({
         const scoped = marketRulesFor(market).frameScope === "trading-date"
           ? frames.filter((frame) => quoteContext.tradingDate != null && frame.tradingDate === quoteContext.tradingDate)
           : frames;
-        const tapeFrames = quoteFramesForCurrentAxis(scoped, axis);
+        const tapeFrames = quoteFramesForCurrentAxis(scoped, currentContext.axis);
         const before = store.getSnapshot().byCode;
-        const accepted = store.apply(tapeFrames, axis, inferredAxisState, Date.now());
+        const accepted = store.apply(tapeFrames, currentContext.axis, market === "us" ? "open" : inferredAxisState, Date.now());
         if (
           marketRulesFor(market).reopenClosedAxisOnNewDay && inferredAxisState === "closed" &&
           accepted.some((frame) => {
@@ -424,10 +430,11 @@ export function useQuoteOnlyStream({
     session,
     store,
     timeframe,
+    currentContext.axis,
     quoteContext.axis,
     quoteContext.state,
     quoteContext.tradingDate,
   ]);
 
-  return enabled && snapshot.connectionKey === connectionKey ? snapshot : EMPTY_QUOTE_ONLY_SNAPSHOT;
+  return enabled && (snapshot.connectionKey === connectionKey || market === "us" && snapshot.connectionKey.startsWith("us:")) ? snapshot : EMPTY_QUOTE_ONLY_SNAPSHOT;
 }

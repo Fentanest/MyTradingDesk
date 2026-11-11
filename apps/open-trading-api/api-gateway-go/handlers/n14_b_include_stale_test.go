@@ -232,33 +232,23 @@ func TestN14BOpenDomesticAxisKeepsFeedBehavior(t *testing.T) {
 	}
 }
 
-func TestN14BUSNonRegularCardsNeverReceiveRegularDailyClose(t *testing.T) {
-	var coreHits atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		coreHits.Add(1)
-		_, _ = w.Write([]byte(`{"symbol":"AAPL","period":"D","candles":[{"local_date":"20260918","close":251}]}`))
-	}))
-	defer server.Close()
+func TestUSLastQuoteDisplayKeepsActualAxisAcrossRequests(t *testing.T) {
 	quoted := "2026-09-18T20:59:00Z"
 	records := []marketdata.LastKnownRecord{
 		n14BRecord("us", "AAPL", "daytime", "2026-09-18", quoted, 248),
 		n14BRecord("us", "AAPL", "premarket", "2026-09-18", quoted, 249),
-		n14BRecord("us", "AAPL", "after", "2026-09-18", quoted, 250),
+		n14BRecord("us", "AAPL", "after", "2026-09-18", "2026-09-18T21:00:00Z", 250),
 	}
 	now := time.Date(2026, 9, 18, 17, 0, 0, 0, ussession.Location())
 	deps := &Deps{
-		RustEngine:      server.URL,
 		LastKnownQuotes: n14BWriteRecords(t, records...),
 		OrderAuthority:  &OrderAuthority{Calendar: n6Calendar{state: map[string]string{"regular": "KnownOpen"}}, Now: func() time.Time { return now }},
 	}
 	for _, session := range []string{"daytime", "premarket", "after"} {
 		quote := n14BQuote(t, n14BRequest(t, deps, "/api/markets/realtime/prices?codes=AAPL&market=us&session="+session+"&include_stale=true"))
-		if quote["source"] == "daily_close" || quote["quote_axis"] != session {
-			t.Fatalf("regular daily close leaked into %s: %#v", session, quote)
+		if quote["source"] != "feed_snapshot" || quote["quote_axis"] != "after" || quote["price"] != float64(250) || quote["display_only"] != true {
+			t.Fatalf("last observation lost its actual axis in %s: %#v", session, quote)
 		}
-	}
-	if coreHits.Load() != 0 {
-		t.Fatalf("non-regular cards queried regular daily close %d times", coreHits.Load())
 	}
 }
 
@@ -298,7 +288,7 @@ func TestN14BClosedUSRegularAxisUsesConfirmedDailyClose(t *testing.T) {
 			Now:      func() time.Time { return now },
 		},
 	}
-	quote := n14BQuote(t, n14BRequest(t, deps, "/api/markets/realtime/prices?codes=AAPL&market=us&session=regular&include_stale=true"))
+	quote := n14BQuote(t, n14BRequest(t, deps, "/api/markets/realtime/prices?codes=AAPL&market=us&session=after&include_stale=true"))
 	if quote["source"] != "daily_close" || quote["quote_axis"] != "regular" || quote["price_date"] != "2026-09-18" || quote["price"] != float64(251) {
 		t.Fatalf("US regular daily close mismatch: %#v", quote)
 	}

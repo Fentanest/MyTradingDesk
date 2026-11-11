@@ -336,11 +336,43 @@ func (r *MarketTrendRecorder) TodaySnapshot(userID, tradeMode, market, session s
 				continue
 			}
 		}
-		if file, ok := r.loadSeriesFile(userID, tradeMode, market, session, entry.exchange, entry.symbol, date); ok {
+		file, ok := r.loadSeriesFile(userID, tradeMode, market, session, entry.exchange, entry.symbol, date)
+		if market == "overseas" && (!ok || len(file.Points) == 0) {
+			// Display the last recorded session when today's requested window is empty.
+			// Each series retains its actual session/date; never relabel old points as today.
+			for _, recordedSession := range []string{"", "daytime", "premarket", "regular", "after"} {
+				dates, err := r.availableDates(userID, tradeMode, market, recordedSession, entry.exchange, entry.symbol)
+				if err != nil {
+					return marketTrendSnapshot{}, err
+				}
+				for _, recordedDate := range dates {
+					candidate, found := r.loadSeriesFile(userID, tradeMode, market, recordedSession, entry.exchange, entry.symbol, recordedDate)
+					if !found || len(candidate.Points) == 0 {
+						continue
+					}
+					if !ok || len(file.Points) == 0 || candidate.Points[len(candidate.Points)-1].Timestamp > file.Points[len(file.Points)-1].Timestamp {
+						file, ok = candidate, true
+					}
+					break
+				}
+			}
+		}
+		if ok && len(file.Points) > 0 {
 			series = append(series, file)
 		}
 	}
 	sort.Slice(series, func(i, j int) bool { return series[i].Symbol < series[j].Symbol })
+	if market == "overseas" && len(series) > 0 {
+		date, session = series[0].Date, series[0].Session
+		for _, file := range series[1:] {
+			if file.Date != date {
+				date = ""
+			}
+			if file.Session != session {
+				session = ""
+			}
+		}
+	}
 	return marketTrendSnapshot{Market: market, Session: session, Date: date, Series: series}, nil
 }
 

@@ -87,7 +87,7 @@ test("F1 WMT master overrides saved exchange and partial order read keeps failur
   });
 });
 
-test("F1 prices: success HTTP failure flags survive; membership changes retain same-scope rate, session/date changes clear it", () => {
+test("F1 prices: success HTTP failure flags survive; membership/session changes retain the last US display rate", () => {
   const base = { source: "fixture", market: "us", quote_axis: "regular", quotes: [] };
   assert.equal(decodeLastKnownPrices({ ...base, query_failed: true }).query_failed, true);
   assert.equal(decodeLastKnownPrices({ ...base, status: "error" }).status, "error");
@@ -99,7 +99,7 @@ test("F1 prices: success HTTP failure flags survive; membership changes retain s
   store.reset(key + ",IBM"); assert.equal(store.getSnapshot().byCode.AAPL.changeRate, 1);
   store.applySnapshots([{ ...q, changeRate: null, change: null, quotedAt: 2 }], "regular", "open", key + ",IBM");
   assert.equal(store.getSnapshot().byCode.AAPL.changeRate, 1);
-  store.reset("us:after:open:2026-10-20:AAPL"); assert.deepEqual(store.getSnapshot().byCode, {});
+  store.reset("us:after:open:2026-10-20:AAPL"); assert.equal(store.getSnapshot().byCode.AAPL.changeRate, 1);
 });
 
 

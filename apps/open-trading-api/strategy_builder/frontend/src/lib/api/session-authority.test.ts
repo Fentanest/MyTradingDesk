@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { decodeSessionAuthority, receiveSessionAuthority, SessionAuthorityLifetime, sessionAuthorityRefreshDue } from "./session-authority";
+import { receiveDisplaySessionAuthority, decodeSessionAuthority, receiveSessionAuthority, SessionAuthorityLifetime, sessionAuthorityRefreshDue } from "./session-authority";
 const fixtures = JSON.parse(readFileSync("../../contracts/fixtures/session-authority-v1/wire.json", "utf8")).cases as { id: string; response: Record<string, unknown> }[];
 const base = fixtures[0].response;
 test("N15 B1 shared nullable states and strict field combinations", () => {
@@ -68,4 +68,18 @@ test("UC-4 authority refresh starts before expiry and keeps the 3-minute chart c
  assert.equal(sessionAuthorityRefreshDue(available,25_000,0),true);
  assert.equal(sessionAuthorityRefreshDue(available,26_000,24_000),false);
  assert.equal(sessionAuthorityRefreshDue({state:"unavailable",reason:"expired"},31_000,25_000),true);
+});
+
+test("US display lifetime ignores wall skew while current/order authority retains the fence", async () => {
+ for (const skew of [-5000, 40000]) {
+  const wall = (base.as_of as number)*1000 + skew;
+  const display = new SessionAuthorityLifetime(()=>100,()=>wall,async()=>base,receiveDisplaySessionAuthority);
+  assert.equal((await display.refresh("NAS")).state,"available");
+  assert.equal(receiveSessionAuthority(base,"NAS",100,100,wall).state,"unavailable");
+ }
+ assert.equal(receiveDisplaySessionAuthority(base,"NAS",0,30000).state,"unavailable");
+ assert.equal(receiveDisplaySessionAuthority(base,"NAS",1,0).state,"unavailable");
+ assert.equal(receiveDisplaySessionAuthority(base,"NAS",0,NaN).state,"unavailable");
+ const closed = fixtures.find(c=>c.id==="closed")!.response;
+ assert.equal(receiveDisplaySessionAuthority({...closed,active_session:null,session_start_ts:null},"NAS",0,1).state,"available");
 });
