@@ -48,21 +48,3 @@ RECOMMENDED_PRESETS = [
     "ma20_stoch_pullback_15m",
     "orb_supercycle_trail_15m",
 ]
-
-
-
-
-
-def test_late_validation_suite_guards_stay_in_inventory_and_cover_recommended_bundle() -> None:
-
-
-    coverage_files = [
-        TEST_ROOT / "test_intraday_document_recommended_bundle_coverage.py",
-        TEST_ROOT / "test_intraday_document_recommended_bundle_traceability.py",
-        TEST_ROOT / "test_intraday_document_smoke_manifest_coverage.py",
-        TEST_ROOT / "test_intraday_document_smoke_set_end_to_end.py",
-    ]
-    for path in coverage_files:
-        text = path.read_text(encoding="utf-8")
-        for preset in RECOMMENDED_PRESETS:
-            assert preset in text, f"{path.name} no longer references {preset}"

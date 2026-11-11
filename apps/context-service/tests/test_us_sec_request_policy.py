@@ -861,7 +861,9 @@ def test_sec_audit_rotation_preserves_latest_actual_anchor(monkeypatch, tmp_path
     verdict = us_sec.sec_recovery_preflight(second.isoformat(), tmp_path)
     assert verdict["ok"] is True
     assert verdict["last_sent_at_utc"] == second.isoformat()
-    for path in diagnostics.glob("sec-outbound-*"):
+    outbound_files = list(diagnostics.glob("sec-outbound-*"))
+    assert outbound_files, "SEC outbound rotation must leave actual diagnostic files"
+    for path in outbound_files:
         assert path.stat().st_mode & 0o777 == 0o640
 
 

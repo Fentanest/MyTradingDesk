@@ -55,3 +55,5 @@ def test_unrelated_errors_still_propagate(monkeypatch):
     monkeypatch.setattr(m, "run_analysis", _boom)
     result = CliRunner().invoke(m.app, [])
     assert isinstance(result.exception, ValueError)
+    assert str(result.exception) == "unrelated"
+    assert result.exit_code == 1

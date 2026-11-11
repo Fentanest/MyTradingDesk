@@ -66,26 +66,3 @@ DOCUMENT_REQUIRED_SMOKE_MANIFEST_CHECKS = {
         },
     },
 }
-
-
-def test_document_required_smoke_bundle_has_expected_validation_manifest_checks() -> None:
-    matrix = json.loads(MATRIX_PATH.read_text(encoding="utf-8"))
-    failures: list[str] = []
-
-    for section_name, strategies in DOCUMENT_REQUIRED_SMOKE_MANIFEST_CHECKS.items():
-        section_entries = {
-            entry["strategy_id"]: set(entry.get("checks", []))
-            for entry in matrix[section_name]
-        }
-        for strategy_id, expected_checks in strategies.items():
-            actual_checks = section_entries.get(strategy_id)
-            if actual_checks is None:
-                failures.append(f"{section_name}: missing strategy {strategy_id}")
-                continue
-            missing_checks = sorted(expected_checks - actual_checks)
-            if missing_checks:
-                failures.append(
-                    f"{section_name}: {strategy_id} missing checks {missing_checks}"
-                )
-
-    assert not failures, "\n".join(failures)

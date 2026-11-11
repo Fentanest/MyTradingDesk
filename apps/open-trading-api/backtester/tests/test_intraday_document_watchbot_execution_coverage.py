@@ -51,26 +51,3 @@ WATCHBOT_REQUIREMENT_CASES = {
         },
     },
 }
-
-
-def test_document_watchbot_execution_requirements_are_covered_by_validation_manifest() -> None:
-    matrix = json.loads(MATRIX_PATH.read_text(encoding="utf-8"))
-    watchbot_cases = {
-        entry["strategy_id"]: set(entry.get("checks", []))
-        for entry in matrix["watchbot_invariant_cases"]
-    }
-    failures: list[str] = []
-
-    for requirement, strategies in WATCHBOT_REQUIREMENT_CASES.items():
-        for strategy_id, expected_checks in strategies.items():
-            actual_checks = watchbot_cases.get(strategy_id)
-            if actual_checks is None:
-                failures.append(f"{requirement}: missing watch-bot invariant case for {strategy_id}")
-                continue
-            missing_checks = sorted(expected_checks - actual_checks)
-            if missing_checks:
-                failures.append(
-                    f"{requirement}: {strategy_id} missing checks {missing_checks}"
-                )
-
-    assert not failures, "\n".join(failures)

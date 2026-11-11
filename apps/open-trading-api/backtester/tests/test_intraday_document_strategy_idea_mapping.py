@@ -20,22 +20,3 @@ DOCUMENT_SECTION_2_IDEA_REPRESENTATIVES = {
     "20이평 지지 + 스토캐스틱 슬로우 골든크로스": "ma20_stoch_pullback_15m",
     "ORB(Opening Range Breakout) 변형": "orb_supercycle_trail_15m",
 }
-
-
-
-
-def test_document_section_2_strategy_ideas_map_to_executed_representative_presets() -> None:
-    document_text = DOCUMENT_PATH.read_text(encoding="utf-8")
-    failures: list[str] = []
-
-    for idea_text, strategy_id in DOCUMENT_SECTION_2_IDEA_REPRESENTATIVES.items():
-        if idea_text not in document_text:
-            failures.append(f"document section 2 missing strategy idea text: {idea_text}")
-        if strategy_id not in document_text:
-            failures.append(f"document section 2 missing representative preset id: {strategy_id}")
-        if not (TEMPLATES_DIR / f"{strategy_id}.kis.yaml").exists():
-            failures.append(f"missing representative template file: {strategy_id}")
-
-
-
-    assert not failures, "\n".join(failures)

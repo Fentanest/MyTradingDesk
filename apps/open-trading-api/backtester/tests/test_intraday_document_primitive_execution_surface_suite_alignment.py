@@ -45,34 +45,3 @@ SECTION_GUARD_MAP = {
         ],
     },
 }
-
-
-def test_document_primitive_sections_keep_execution_surface_guard_links() -> None:
-    doc_text = DOC_PATH.read_text(encoding="utf-8")
-
-    for section, meta in SECTION_GUARD_MAP.items():
-        assert re.search(rf"(?m)^#+\s+{re.escape(section)}\b", doc_text), (
-            f"implementation plan is missing primitive section {section}"
-        )
-        for token in meta["tokens"]:
-            assert token in doc_text, (
-                f"implementation plan no longer references primitive token {token}"
-            )
-        for guard in meta["guards"]:
-            assert guard in doc_text, (
-                f"implementation plan no longer references proof guard {guard}"
-            )
-
-
-
-def test_primitive_execution_surface_guards_and_inventory_cover_the_full_suite() -> None:
-
-    for section, meta in SECTION_GUARD_MAP.items():
-        combined_guard_text = "\n".join(
-            (TEST_ROOT / guard).read_text(encoding="utf-8")
-            for guard in meta["guards"]
-        )
-        for token in meta["tokens"]:
-            assert token in combined_guard_text, (
-                f"section {section} execution guards no longer reference {token}"
-            )

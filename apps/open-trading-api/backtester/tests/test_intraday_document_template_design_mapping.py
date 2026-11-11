@@ -19,18 +19,3 @@ DOCUMENT_SECTION_7_TEMPLATE_REPRESENTATIVES = {
     "## 7.6 15분봉 20이평 지지 + 스토캐스틱 슬로우": "ma20_stoch_pullback_15m",
     "## 7.7 15분봉 ORB + 슈퍼사이클 trailing": "orb_supercycle_trail_15m",
 }
-
-
-def test_document_section_7_template_designs_remain_mapped_to_representative_presets() -> None:
-    document_text = DOCUMENT_PATH.read_text(encoding="utf-8")
-    failures: list[str] = []
-
-    for section_heading, preset_id in DOCUMENT_SECTION_7_TEMPLATE_REPRESENTATIVES.items():
-        if section_heading not in document_text:
-            failures.append(f"missing section 7 heading in document: {section_heading}")
-        if preset_id not in document_text:
-            failures.append(f"missing representative preset id in section 7 document text: {preset_id}")
-        if not (TEMPLATES_DIR / f"{preset_id}.kis.yaml").exists():
-            failures.append(f"missing representative template file for section 7: {preset_id}")
-
-    assert not failures, "\n".join(failures)

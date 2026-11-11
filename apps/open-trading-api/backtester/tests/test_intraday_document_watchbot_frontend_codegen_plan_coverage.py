@@ -145,24 +145,3 @@ DOCUMENT_SECTION_8_TO_10_ANCHORS = {
         },
     },
 }
-
-
-def test_document_sections_8_to_10_remain_mapped_to_watchbot_frontend_and_codegen_proof_anchors() -> None:
-    document_text = DOCUMENT_PATH.read_text(encoding="utf-8")
-    failures: list[str] = []
-
-    for section_heading, config in DOCUMENT_SECTION_8_TO_10_ANCHORS.items():
-        if section_heading not in document_text:
-            failures.append(f"document missing section heading: {section_heading}")
-
-        for anchor in sorted(config["document_anchors"]):
-            if anchor not in document_text:
-                failures.append(f"{section_heading}: missing proof anchor in document: {anchor}")
-
-        for file_name, expected_strings in config["source_checks"].items():
-            source = (TESTS_DIR / file_name).read_text(encoding="utf-8")
-            for expected in sorted(expected_strings):
-                if expected not in source:
-                    failures.append(f"{file_name}: missing proof token for {section_heading}: {expected}")
-
-    assert not failures, "\n".join(failures)

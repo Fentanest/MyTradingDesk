@@ -3,6 +3,7 @@
 from unittest.mock import MagicMock
 
 from tradingagents.graph.trading_graph import TradingAgentsGraph
+from tradingagents.agents.utils.memory import TradingMemoryLog
 
 
 def test_resolve_benchmark_us_ticker_defaults_to_spy():
@@ -25,21 +26,25 @@ def test_resolve_benchmark_bare_korean_code_is_unconfirmed_not_spy():
     assert TradingAgentsGraph._resolve_benchmark(mock_graph, "247540.KS") == "^KS11"
 
 
-def test_unconfirmed_benchmark_still_records_watch_bot_fill_result():
+def test_unconfirmed_benchmark_still_records_watch_bot_fill_result(tmp_path):
     mock_graph = MagicMock(spec=TradingAgentsGraph)
-    mock_graph.memory_log = MagicMock()
+    mock_graph.memory_log = TradingMemoryLog({"memory_log_path": str(tmp_path / "memory.md")})
+    mock_graph.memory_log.store_decision("247540", "2026-07-01", "Rating: Buy", research_run_id="r1")
     mock_graph.config = {}
-    mock_graph.memory_log.get_pending_entries.return_value = [
-        {"ticker": "247540", "date": "2026-07-01", "run_id": "r1", "decision": "BUY"}
-    ]
     mock_graph._resolve_benchmark.return_value = None
     mock_graph._fetch_watch_bot_outcome.return_value = {
         "raw_return_pct": 2.0, "holding_seconds": 86400, "realized_pnl": 10,
         "currency": "KRW", "source": "fill",
     }
-    mock_graph.memory_log.update_with_realized_execution.return_value = True
 
     TradingAgentsGraph._resolve_pending_entries(mock_graph, "247540")
 
-    mock_graph.memory_log.update_with_realized_execution.assert_called_once()
+    restored = TradingMemoryLog({"memory_log_path": str(tmp_path / "memory.md")})
+    [entry] = restored.load_entries()
+    assert entry["ticker"] == "247540" and entry["run_id"] == "r1"
+    assert entry["pending"] is False
+    assert entry["raw"] == "+2.0%"
+    assert entry["alpha"] == "n/a"
+    assert entry["holding"] == "1d"
+    assert "realized P&L +10 KRW, return +2.0%, source fill" in entry["reflection"]
     mock_graph._fetch_returns.assert_not_called()

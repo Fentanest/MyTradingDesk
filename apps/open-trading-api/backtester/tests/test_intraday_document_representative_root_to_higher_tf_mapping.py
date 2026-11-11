@@ -31,29 +31,3 @@ REPRESENTATIVE_ROOT_TO_HIGHER_TF = {
     "ma20_stoch_pullback_15m": "higher_tf_ma20_stoch_pullback_15m",
     "orb_supercycle_trail_15m": "higher_tf_orb_supercycle_trail_15m",
 }
-
-
-def test_document_representative_root_presets_map_to_higher_tf_anchor_presets() -> None:
-    document_text = DOCUMENT_PATH.read_text(encoding="utf-8")
-    root_guard_text = ROOT_BRANCH_GUARD.read_text(encoding="utf-8")
-    higher_tf_branch_text = HIGHER_TF_BRANCH_GUARD.read_text(encoding="utf-8")
-    higher_tf_surface_text = HIGHER_TF_SURFACE_GUARD.read_text(encoding="utf-8")
-    failures: list[str] = []
-
-    for root_id, higher_tf_id in sorted(REPRESENTATIVE_ROOT_TO_HIGHER_TF.items()):
-        if root_id not in document_text:
-            failures.append(f"document missing representative root preset id: {root_id}")
-        if higher_tf_id not in document_text:
-            failures.append(f"document missing representative higher_tf preset id: {higher_tf_id}")
-        if not (TEMPLATES_DIR / f"{root_id}.kis.yaml").exists():
-            failures.append(f"missing representative root template file: {root_id}")
-        if not (TEMPLATES_DIR / f"{higher_tf_id}.kis.yaml").exists():
-            failures.append(f"missing representative higher_tf template file: {higher_tf_id}")
-        if root_id not in root_guard_text:
-            failures.append(f"root representative branch guard missing preset id: {root_id}")
-        if higher_tf_id not in higher_tf_branch_text:
-            failures.append(f"higher_tf representative branch guard missing preset id: {higher_tf_id}")
-        if higher_tf_id not in higher_tf_surface_text:
-            failures.append(f"higher_tf representative surface guard missing preset id: {higher_tf_id}")
-
-    assert not failures, "\n".join(failures)

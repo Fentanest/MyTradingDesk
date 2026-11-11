@@ -66,7 +66,9 @@ def test_alpha_vantage_insider_filings_after_the_date_are_dropped():
 def test_polymarket_withholds_live_odds_from_a_historical_run():
     with mock.patch.object(polymarket, "_request", side_effect=AssertionError("must not fetch")):
         out = polymarket.get_prediction_markets("Fed rate cut", curr_date="2025-06-01")
-    assert "withheld" in out
+    assert out == ("Prediction-market odds are withheld for 2025-06-01. Polymarket serves "
+                   "only live odds on open markets, with no historical vintage, so serving "
+                   "them would put post-decision information into a 2025-06-01 analysis.")
 
 
 @pytest.mark.unit

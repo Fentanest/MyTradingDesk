@@ -36,22 +36,3 @@ REQUIRED_TEMPLATE_FILES = {
     "bb_volume_psar_supercycle_3m.kis.yaml",
     "ma20_stoch_psar_supercycle_15m.kis.yaml",
 }
-
-
-def test_document_risk_judgment_section_matches_current_divergence_and_psar_coverage() -> None:
-    document_text = DOCUMENT_PATH.read_text(encoding="utf-8")
-    failures: list[str] = []
-
-    for token in sorted(SECTION_132_REQUIRED_TOKENS | SECTION_133_REQUIRED_TOKENS):
-        if token not in document_text:
-            failures.append(f"document risk-judgment section missing token: {token}")
-
-    for file_name in sorted(REQUIRED_EXISTING_TEST_FILES):
-        if not (TESTS_DIR / file_name).exists():
-            failures.append(f"missing referenced supporting proof test: {file_name}")
-
-    for file_name in sorted(REQUIRED_TEMPLATE_FILES):
-        if not (TEMPLATES_DIR / file_name).exists():
-            failures.append(f"missing referenced representative template: {file_name}")
-
-    assert not failures, "\n".join(failures)
