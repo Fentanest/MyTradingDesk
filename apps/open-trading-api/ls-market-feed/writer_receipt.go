@@ -259,6 +259,12 @@ type n17ReceiptLogEntry struct {
 	At        time.Time
 	Raw       json.RawMessage
 	Published bool
+	// Raw is the immutable append/restore snapshot and still accounts for the
+	// backlog limit. Decode it once, then reuse the same values in later
+	// publications and size-limit trials (all under publisher.mu).
+	change  *n17ReceiptChange
+	flush   *n17ReceiptFlush
+	failure *n17ReceiptFailure
 }
 
 type n17ReceiptPublisher struct {
@@ -801,26 +807,36 @@ func (p *n17ReceiptPublisher) bodyLocked(now time.Time) ([]byte, []n17ReceiptLog
 			Owners: owners, Changes: []n17ReceiptChange{}, Flushes: []n17ReceiptFlush{}, Failures: []n17ReceiptFailure{},
 			TruncatedRanges: append([]n17TruncatedRange{}, ranges...),
 		}
-		for _, entry := range entries {
+		for index := range entries {
+			entry := &entries[index]
 			switch entry.Kind {
 			case "change":
-				var value n17ReceiptChange
-				if err := json.Unmarshal(entry.Raw, &value); err != nil {
-					return nil, err
+				if entry.change == nil {
+					var value n17ReceiptChange
+					if err := json.Unmarshal(entry.Raw, &value); err != nil {
+						return nil, err
+					}
+					entry.change = &value
 				}
-				body.Changes = append(body.Changes, value)
+				body.Changes = append(body.Changes, *entry.change)
 			case "flush":
-				var value n17ReceiptFlush
-				if err := json.Unmarshal(entry.Raw, &value); err != nil {
-					return nil, err
+				if entry.flush == nil {
+					var value n17ReceiptFlush
+					if err := json.Unmarshal(entry.Raw, &value); err != nil {
+						return nil, err
+					}
+					entry.flush = &value
 				}
-				body.Flushes = append(body.Flushes, value)
+				body.Flushes = append(body.Flushes, *entry.flush)
 			case "failure":
-				var value n17ReceiptFailure
-				if err := json.Unmarshal(entry.Raw, &value); err != nil {
-					return nil, err
+				if entry.failure == nil {
+					var value n17ReceiptFailure
+					if err := json.Unmarshal(entry.Raw, &value); err != nil {
+						return nil, err
+					}
+					entry.failure = &value
 				}
-				body.Failures = append(body.Failures, value)
+				body.Failures = append(body.Failures, *entry.failure)
 			}
 		}
 		body.RetainedFromRevision = retainedFromRevision(entries, ranges, p.publicationRevision)
