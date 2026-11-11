@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -262,9 +263,10 @@ type n17ReceiptLogEntry struct {
 	// Raw is the immutable append/restore snapshot and still accounts for the
 	// backlog limit. Decode it once, then reuse the same values in later
 	// publications and size-limit trials (all under publisher.mu).
-	change  *n17ReceiptChange
-	flush   *n17ReceiptFlush
-	failure *n17ReceiptFailure
+	change     *n17ReceiptChange
+	flush      *n17ReceiptFlush
+	failure    *n17ReceiptFailure
+	encodedLen int // canonical typed JSON length; Raw may use different escaping/number spelling.
 }
 
 type n17ReceiptPublisher struct {
@@ -782,6 +784,23 @@ func (p *n17ReceiptPublisher) pruneRetentionLocked(now time.Time) {
 	p.truncatedRanges = keptRanges
 }
 
+// baseSize is a metadata-only body with retained_from_revision=0 and empty
+// event/marker arrays. This computes the exact standard-JSON length, including
+// the newline, without serializing the full event arrays for size trials.
+func n17ReceiptBodySize(baseSize, eventBytes int, counts [3]int, retained uint64, ranges []n17TruncatedRange) (int, error) {
+	markers, err := json.Marshal(append([]n17TruncatedRange{}, ranges...))
+	if err != nil {
+		return 0, err
+	}
+	commas := 0
+	for _, count := range counts {
+		if count > 0 {
+			commas += count - 1
+		}
+	}
+	return baseSize + eventBytes + commas + len(strconv.FormatUint(retained, 10)) - 1 + len(markers) - 2 + 1, nil
+}
+
 func (p *n17ReceiptPublisher) bodyLocked(now time.Time) ([]byte, []n17ReceiptLogEntry, []n17TruncatedRange, error) {
 	p.pruneRetentionLocked(now)
 	owners := make([]n17ReceiptOwner, 0, len(p.owners))
@@ -798,59 +817,90 @@ func (p *n17ReceiptPublisher) bodyLocked(now time.Time) ([]byte, []n17ReceiptLog
 	sort.Slice(owners, func(i, j int) bool { return owners[i].OwnerID < owners[j].OwnerID })
 	events := append([]n17ReceiptLogEntry(nil), p.events...)
 	baseRanges := append([]n17TruncatedRange(nil), p.truncatedRanges...)
-	build := func(entries []n17ReceiptLogEntry, ranges []n17TruncatedRange) ([]byte, error) {
-		body := n17ReceiptBody{
-			SchemaVersion: 1, ProducerRevision: p.producerRevision,
-			AuthorityEpochID: p.authorityEpochID, PreviousEpochID: p.previousEpochID,
-			PublicationRevision: p.publicationRevision, PublishedAt: now.Format(time.RFC3339Nano),
-			BootTransition: p.bootTransition, EpochHistory: append([]writerEpochRecord(nil), p.epochHistory...),
-			Owners: owners, Changes: []n17ReceiptChange{}, Flushes: []n17ReceiptFlush{}, Failures: []n17ReceiptFailure{},
-			TruncatedRanges: append([]n17TruncatedRange{}, ranges...),
-		}
-		for index := range entries {
-			entry := &entries[index]
-			switch entry.Kind {
-			case "change":
-				if entry.change == nil {
-					var value n17ReceiptChange
-					if err := json.Unmarshal(entry.Raw, &value); err != nil {
-						return nil, err
-					}
-					entry.change = &value
-				}
-				body.Changes = append(body.Changes, *entry.change)
-			case "flush":
-				if entry.flush == nil {
-					var value n17ReceiptFlush
-					if err := json.Unmarshal(entry.Raw, &value); err != nil {
-						return nil, err
-					}
-					entry.flush = &value
-				}
-				body.Flushes = append(body.Flushes, *entry.flush)
-			case "failure":
-				if entry.failure == nil {
-					var value n17ReceiptFailure
-					if err := json.Unmarshal(entry.Raw, &value); err != nil {
-						return nil, err
-					}
-					entry.failure = &value
-				}
-				body.Failures = append(body.Failures, *entry.failure)
-			}
-		}
-		body.RetainedFromRevision = retainedFromRevision(entries, ranges, p.publicationRevision)
-		raw, err := json.Marshal(body)
-		if err != nil {
-			return nil, err
-		}
-		return append(raw, '\n'), nil
+	body := n17ReceiptBody{
+		SchemaVersion: 1, ProducerRevision: p.producerRevision, AuthorityEpochID: p.authorityEpochID, PreviousEpochID: p.previousEpochID,
+		PublicationRevision: p.publicationRevision, PublishedAt: now.Format(time.RFC3339Nano), BootTransition: p.bootTransition,
+		EpochHistory: append([]writerEpochRecord(nil), p.epochHistory...), Owners: owners,
+		Changes: []n17ReceiptChange{}, Flushes: []n17ReceiptFlush{}, Failures: []n17ReceiptFailure{}, TruncatedRanges: []n17TruncatedRange{},
 	}
-	raw, err := build(events, baseRanges)
+	baseRaw, err := json.Marshal(body) // metadata/owners only; never a trial event body.
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if len(raw) > writerReceiptBodyLimit && len(events) > 0 {
+	baseSize := len(baseRaw)
+	type eventSize struct {
+		bytes  int
+		counts [3]int
+	}
+	prefix := make([]eventSize, len(events)+1)
+	for index := range events {
+		entry := &events[index]
+		prefix[index+1] = prefix[index]
+		kind := -1
+		var value any
+		switch entry.Kind {
+		case "change":
+			if entry.change == nil {
+				var decoded n17ReceiptChange
+				if err := json.Unmarshal(entry.Raw, &decoded); err != nil {
+					return nil, nil, nil, err
+				}
+				entry.change = &decoded
+			}
+			body.Changes = append(body.Changes, *entry.change)
+			kind = 0
+			value = entry.change
+		case "flush":
+			if entry.flush == nil {
+				var decoded n17ReceiptFlush
+				if err := json.Unmarshal(entry.Raw, &decoded); err != nil {
+					return nil, nil, nil, err
+				}
+				entry.flush = &decoded
+			}
+			body.Flushes = append(body.Flushes, *entry.flush)
+			kind = 1
+			value = entry.flush
+		case "failure":
+			if entry.failure == nil {
+				var decoded n17ReceiptFailure
+				if err := json.Unmarshal(entry.Raw, &decoded); err != nil {
+					return nil, nil, nil, err
+				}
+				entry.failure = &decoded
+			}
+			body.Failures = append(body.Failures, *entry.failure)
+			kind = 2
+			value = entry.failure
+		}
+		if kind < 0 {
+			continue
+		}
+		if entry.encodedLen == 0 {
+			encoded, err := json.Marshal(value)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			entry.encodedLen = len(encoded)
+		}
+		prefix[index+1].bytes += entry.encodedLen
+		prefix[index+1].counts[kind]++
+	}
+	sizeForDrop := func(drop int, ranges []n17TruncatedRange) (int, error) {
+		total, removed := prefix[len(events)], prefix[drop]
+		counts := [3]int{}
+		for kind := range counts {
+			counts[kind] = total.counts[kind] - removed.counts[kind]
+		}
+		retained := retainedFromRevision(events[drop:], ranges, p.publicationRevision)
+		return n17ReceiptBodySize(baseSize, total.bytes-removed.bytes, counts, retained, ranges)
+	}
+	size, err := sizeForDrop(0, baseRanges)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	drop := 0
+	if size > writerReceiptBodyLimit && len(events) > 0 {
 		rangesForDrop := func(count int) []n17TruncatedRange {
 			ranges := append([]n17TruncatedRange(nil), baseRanges...)
 			for _, dropped := range events[:count] {
@@ -865,39 +915,48 @@ func (p *n17ReceiptPublisher) bodyLocked(now time.Time) ([]byte, []n17ReceiptLog
 		low, high := 1, len(events)
 		for low < high {
 			mid := low + (high-low)/2
-			trial, buildErr := build(events[mid:], rangesForDrop(mid))
-			if buildErr != nil {
-				return nil, nil, nil, buildErr
+			trialSize, sizeErr := sizeForDrop(mid, rangesForDrop(mid))
+			if sizeErr != nil {
+				return nil, nil, nil, sizeErr
 			}
-			if len(trial) <= writerReceiptBodyLimit {
+			if trialSize <= writerReceiptBodyLimit {
 				high = mid
 			} else {
 				low = mid + 1
 			}
 		}
-		baseRanges = rangesForDrop(low)
-		events = events[low:]
-		raw, err = build(events, baseRanges)
+		drop = low
+		baseRanges = rangesForDrop(drop)
+		size, err = sizeForDrop(drop, baseRanges)
 		if err != nil {
 			return nil, nil, nil, err
 		}
 	}
-	if len(raw) > writerReceiptBodyLimit {
+	if size > writerReceiptBodyLimit {
 		return nil, nil, nil, errors.New("writer receipt owner snapshot exceeds 4 MiB")
 	}
-	// About 530 bytes per owner: ~7,900 activated owners fit in 26h. Warn well
-	// before publishing starts to fail (F1 §3.8). The change log is trimmed to
-	// whatever room is left, so a full body alone says nothing — measure the
-	// part that cannot be trimmed: owners and truncation markers.
+	removed := prefix[drop]
+	body.Changes = body.Changes[removed.counts[0]:]
+	body.Flushes = body.Flushes[removed.counts[1]:]
+	body.Failures = body.Failures[removed.counts[2]:]
+	body.TruncatedRanges = append([]n17TruncatedRange{}, baseRanges...)
+	body.RetainedFromRevision = retainedFromRevision(events[drop:], baseRanges, p.publicationRevision)
+	raw, err := json.Marshal(body) // exactly one full, final body; same encoder and field order.
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	raw = append(raw, '\n')
+	if len(raw) != size {
+		return nil, nil, nil, errors.New("writer receipt serialized length mismatch")
+	}
 	if len(raw) > writerReceiptBodyLimit*3/4 && now.Sub(p.lastSizeWarning) >= time.Hour {
-		fixed, fixedErr := build(nil, baseRanges)
-		if fixedErr == nil && len(fixed) > writerReceiptBodyLimit*3/4 {
+		fixedSize, fixedErr := sizeForDrop(len(events), baseRanges)
+		if fixedErr == nil && fixedSize > writerReceiptBodyLimit*3/4 {
 			p.lastSizeWarning = now
-			log.Printf("TERMINAL WARNING: writer receipt owners take %d bytes (%d owners), over 75%% of the 4 MiB limit; frequent reconnects keep activated owners for 26h",
-				len(fixed), len(owners))
+			log.Printf("TERMINAL WARNING: writer receipt owners take %d bytes (%d owners), over 75%% of the 4 MiB limit; frequent reconnects keep activated owners for 26h", fixedSize, len(owners))
 		}
 	}
-	return raw, events, baseRanges, nil
+	return raw, events[drop:], baseRanges, nil
 }
 
 func (p *n17ReceiptPublisher) step(name string) error {
