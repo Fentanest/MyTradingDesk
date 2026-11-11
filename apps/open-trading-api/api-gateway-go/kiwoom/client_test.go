@@ -197,3 +197,56 @@ func TestKiwoomReturnCodeIsMandatoryAndTyped(t *testing.T) {
 		}
 	}
 }
+
+func TestDomesticAccountGroupOneRequestPerSecond(t *testing.T) {
+	var mu sync.Mutex
+	starts := []time.Time{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth2/token" {
+			_, _ = w.Write([]byte(`{"token":"fixture","expires_in":3600,"return_code":0}`))
+			return
+		}
+		mu.Lock()
+		starts = append(starts, time.Now())
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"return_code":0}`))
+	}))
+	defer server.Close()
+	client := NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: server.URL})
+	if _, _, err := client.Call(context.Background(), "prod", "/api/dostk/acnt", "kt00001", nil); err != nil {
+		t.Fatal(err)
+	}
+	errs := make(chan error, 2)
+	go func() {
+		_, _, _, err := client.CallWithContinuation(context.Background(), "prod", "/api/dostk/acnt", "kt00018", nil, "page-2")
+		errs <- err
+	}()
+	go func() {
+		_, _, err := client.Call(context.Background(), "prod", "/api/dostk/acnt", "kt50032", nil)
+		errs <- err
+	}()
+	for i := 0; i < 2; i++ {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A quote immediately following the limited group must retain its old policy.
+	if _, _, err := client.Call(context.Background(), "prod", "/api/dostk/stkinfo", "ka10001", nil); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(starts) != 4 {
+		t.Fatalf("requests=%d", len(starts))
+	}
+	for i := 1; i < 3; i++ {
+		gap := starts[i].Sub(starts[i-1])
+		t.Logf("account interval %d: %s", i, gap)
+		if gap < time.Second {
+			t.Fatalf("account interval=%s", gap)
+		}
+	}
+	if gap := starts[3].Sub(starts[2]); gap >= time.Second {
+		t.Fatalf("quote inherited account delay: %s", gap)
+	}
+}

@@ -232,6 +232,9 @@ func (c *Client) callWithHeadersLimit(
 func (c *Client) callWithHeadersLimitHook(ctx context.Context, user, mode, method, path, trID string,
 	query map[string]string, body any, extraHeaders map[string]string, maxAttempts int, beforeSend func() error,
 ) ([]byte, http.Header, error) {
+	if RetiredFinancialTR(trID) {
+		return nil, nil, fmt.Errorf("한국투자증권 재무분석 API 서비스 종료 (2026-11-11)")
+	}
 	origin := auth.KISOrigin(ctx)
 	haltStatus := ctx.Value(haltStatusContextKey{}) == true && haltStatusTuple(origin, method, path, trID)
 	history := historyCollectionTuple(origin, method, path, trID)
@@ -558,4 +561,15 @@ type historySendControl struct {
 
 func WithHistorySendGate(ctx context.Context, id string, guard func(func() (*http.Response, error)) (*http.Response, error)) context.Context {
 	return context.WithValue(ctx, historySendKey{}, historySendControl{id, historySendGuard(guard)})
+}
+
+// RetiredFinancialTR identifies the seven issuer-finance APIs discontinued on
+// 2026-11-11. Keep the registry for route compatibility; never authenticate/send.
+func RetiredFinancialTR(trID string) bool {
+	switch trID {
+	case "FHKST66430100", "FHKST66430200", "FHKST66430300", "FHKST66430400", "FHKST66430500", "FHKST66430600", "FHKST66430800":
+		return true
+	default:
+		return false
+	}
 }

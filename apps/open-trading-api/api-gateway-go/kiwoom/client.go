@@ -37,6 +37,7 @@ type Client struct {
 	cache      map[string]cachedToken
 	observerMu sync.RWMutex
 	observer   func(logicalCredential, operationClass, resultClass string)
+	accountMu  sync.Mutex // Serialize the notice-68 account group, including retries/pages.
 	rateMu     sync.Mutex
 	globalNext time.Time
 	groupNext  map[string]time.Time
@@ -362,6 +363,11 @@ func (c *Client) waitRateCooldown(ctx context.Context, resourceURL, apiID string
 		if group := c.groupNext[resourceURL]; group.After(until) {
 			until = group
 		}
+		if domesticAccountTR(resourceURL, apiID) {
+			if account := c.groupNext["domestic-account"]; account.After(until) {
+				until = account
+			}
+		}
 		if backoff := c.groupNext[key]; backoff.After(until) {
 			until = backoff
 		}
@@ -401,6 +407,25 @@ func (c *Client) callOnce(
 	tokenValue, err := c.token(ctx, profile)
 	if err != nil {
 		return nil, nil, Continuation{}, err
+	}
+	// Notice 68 (2026-11-12 18:00): these 19 TRs share one request/second.
+	// Acquire after token preparation so token waits cannot consume a send slot.
+	// Start the next interval after this response, avoiding concurrent/paged bursts
+	// and reserving no future slot for a cancelled waiter. Other TRs are unchanged.
+	if domesticAccountTR(resourceURL, apiID) {
+		c.accountMu.Lock()
+		defer c.accountMu.Unlock()
+		if err := c.waitRateCooldown(ctx, resourceURL, apiID); err != nil {
+			return nil, nil, Continuation{}, err
+		}
+		defer func() {
+			c.rateMu.Lock()
+			next := time.Now().Add(time.Second)
+			if next.After(c.groupNext["domestic-account"]) {
+				c.groupNext["domestic-account"] = next
+			}
+			c.rateMu.Unlock()
+		}()
 	}
 	baseURL := strings.TrimRight(c.cfg.KiwoomBaseURLFor(profile), "/")
 
@@ -509,4 +534,17 @@ func (c *Client) n18Gate(path, tr string, body map[string]any) error {
 		return orderguard.Invalid()
 	}
 	return nil
+}
+
+// Exact target list read from notice_68_target_tr_261109115800727LSKE.png.
+func domesticAccountTR(path, apiID string) bool {
+	if path != "/api/dostk/acnt" {
+		return false
+	}
+	switch apiID {
+	case "kt00001", "kt00002", "kt00003", "kt00004", "kt00005", "kt00007", "kt00008", "kt00009", "kt00013", "kt00015", "kt00016", "kt00017", "kt00018", "kt50020", "kt50021", "kt50030", "kt50031", "kt50032", "kt50075":
+		return true
+	default:
+		return false
+	}
 }
