@@ -610,17 +610,10 @@ pub(super) async fn fetch_from(
         };
         series::validate_benchmark_session(market, timeframe, Some(session))?;
     }
-    let mut to = series::freshness::trading_date(&key.session, now, minute_ncnt(timeframe).is_some())?;
+    let to = series::freshness::trading_date(&key.session, now, minute_ncnt(timeframe).is_some())?;
     let from = cursor.and_then(|ts| chrono::DateTime::from_timestamp(ts, 0))
         .map(|at| at.with_timezone(&if key.market == "us" { chrono_tz::America::New_York } else { chrono_tz::Asia::Seoul }).date_naive())
         .map_or_else(|| request_start(&key, to), |date| date.min(request_start(&key, to)));
-    if key.consumed_index_year() {
-        use chrono::Datelike;
-        // U35: the live window requests closed years only. The cache itself
-        // rejects an explicit forming-year request with YEAR_NOT_CLOSED.
-        let year = now.with_timezone(&chrono_tz::America::New_York).year();
-        to = chrono::NaiveDate::from_ymd_opt(year - 1, 12, 31).ok_or("연도 확인 안 됨")?;
-    }
     crate::history_cache::fetch_for_watch_bot(
         state,
         &Request {

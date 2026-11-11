@@ -194,7 +194,7 @@ func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count i
 			return errJSON(c, fiber.StatusServiceUnavailable, "index timezone unavailable")
 		}
 		year := now.In(zone).Year()
-		from, to = strconv.Itoa(year-20)+"0101", strconv.Itoa(year-1)+"1231"
+		from, to = strconv.Itoa(year-19)+"0101", strconv.Itoa(year)+"1231"
 	}
 	if !validYYYYMMDD(from) || !validYYYYMMDD(to) || from > to {
 		return errJSON(c, fiber.StatusBadRequest, "from/to must be YYYYMMDD")

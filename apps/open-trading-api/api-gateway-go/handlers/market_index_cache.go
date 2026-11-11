@@ -59,8 +59,12 @@ func fetchIndexChartCache(d *Deps, code, period, from, to string, now time.Time)
 	if resp.StatusCode != http.StatusOK {
 		return out, fmt.Sprintf("index cache HTTP %d", resp.StatusCode)
 	}
-	if json.NewDecoder(resp.Body).Decode(&out) != nil || out.Key != key || out.Source != source || out.AsOf != asOf || out.Bars == nil || out.Health == "" {
+	if json.NewDecoder(resp.Body).Decode(&out) != nil || out.Key != key || out.AsOf != asOf || out.Bars == nil || out.Health == "" {
 		return indexDisplayCache{}, "invalid index cache response"
+	}
+	// Unattributed received months still produce displayable overseas index Y.
+	if out.Source != source && !(key.Market == "us" && period == "Y" && out.Source == "legacy_unattributed") {
+		return indexDisplayCache{}, "invalid index cache source"
 	}
 	firstPeriod, lastPeriod := chartPeriodDate(start, period), chartPeriodDate(end, period)
 	for _, bars := range [][]chartCacheBar{out.Bars, out.DisplayBars} {
