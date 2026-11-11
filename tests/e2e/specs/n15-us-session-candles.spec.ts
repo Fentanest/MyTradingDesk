@@ -401,7 +401,7 @@ async function installFixtures(page: Page, periods: string[], state: MissingStat
       paths.set(this, points);
       return originalLineTo.call(this, x, y);
     };
-    CanvasRenderingContext2D.prototype.stroke = function n15Stroke(path) {
+    CanvasRenderingContext2D.prototype.stroke = function n15Stroke(path?: Path2D) {
       const points = paths.get(this) ?? [];
       if (points.length >= 2) strokes.push({ color: String(this.strokeStyle), frame: renderFrame, points: points.slice() });
       return path === undefined ? originalStroke.call(this) : originalStroke.call(this, path);
