@@ -2,20 +2,24 @@ use super::*;
 use chrono::TimeZone;
 use std::collections::BTreeMap;
 
-// These loopback-only tests run with --test-threads=1. Restore consent even
-// when an assertion panics; the disabled-endpoint tests keep the default off.
-pub(super) struct MockLiveConsent(Option<std::ffi::OsString>);
+// Share the existing process-wide fixture lock with disabled endpoint readers
+// and order_api_tests. Restore consent before releasing it, including on panic.
+pub(super) struct MockLiveConsent {
+    previous: Option<std::ffi::OsString>,
+    _fixture_guard: std::sync::MutexGuard<'static, ()>,
+}
 impl MockLiveConsent {
     pub(super) fn enable() -> Self {
+        let guard = crate::history_cache::lock_owner_tests();
         let previous = std::env::var_os("WTS_LIVE_ORDERS_ENABLED");
         unsafe { std::env::set_var("WTS_LIVE_ORDERS_ENABLED", "true"); }
-        Self(previous)
+        Self { previous, _fixture_guard: guard }
     }
 }
 impl Drop for MockLiveConsent {
     fn drop(&mut self) {
         unsafe {
-            if let Some(value) = &self.0 {
+            if let Some(value) = &self.previous {
                 std::env::set_var("WTS_LIVE_ORDERS_ENABLED", value);
             } else {
                 std::env::remove_var("WTS_LIVE_ORDERS_ENABLED");

@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[tokio::test]
 async fn degate_execute_calendar_and_evening_mock_sends() {
+    let _fixture_guard = crate::history_cache::lock_owner_tests();
     use crate::calendar_contract::{
         boundary_proof_id, BoundaryOverrides, BoundaryWindow, Contract,
     };

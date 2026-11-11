@@ -53,6 +53,7 @@ mod endpoint_tests {
     use std::sync::Arc;
     #[tokio::test]
     async fn disabled_endpoints_stop_before_credentials_or_workspace() {
+        let _fixture_guard = crate::history_cache::lock_owner_tests();
         assert!(
             !enabled(),
             "run disabled endpoint test with WTS_LIVE_ORDERS_ENABLED=false"
