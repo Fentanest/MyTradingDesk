@@ -200,7 +200,7 @@ type SnapshotHolding struct {
 	Currency         string   `json:"currency"`
 	Quantity         *float64 `json:"quantity"`
 	Price            *float64 `json:"price"`
-	EvaluationAmount *float64 `json:"evaluation_amount"`
+	EvaluationAmount *string  `json:"evaluation_amount"`
 }
 
 type Snapshot struct {

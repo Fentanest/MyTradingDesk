@@ -32,3 +32,10 @@ func TestDegateW6NativeMissingPriceIsNotZero(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestDegateW6ManualRecordUsesExistingDecimalArithmetic(t *testing.T) {
+	rows, errs := BuildSnapshots(Overview{Accounts: []Account{{Holdings: []Holding{{Market: "kr", Currency: "KRW", Quantity: 0.1, AveragePrice: 0.1, CurrentPrice: 0.1}}}}}, EvaluationPlan{LogicalDate: "2026-11-11", Status: "manual"}, ExchangeRate{})
+	if len(errs) != 0 || len(rows) != 3 || rows[0].Holdings[0].EvaluationAmount == nil || *rows[0].Holdings[0].EvaluationAmount != "0.01" {
+		t.Fatal(rows, errs)
+	}
+}

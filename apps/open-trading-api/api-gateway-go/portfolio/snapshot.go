@@ -74,10 +74,8 @@ func BuildSnapshots(overview Overview, plan EvaluationPlan, exchangeRate Exchang
 						row.Price = floatPtr(h.CurrentPrice)
 					}
 					if row.Quantity != nil && row.Price != nil && ((h.Market == "kr" && h.Currency == "KRW") || (h.Market == "us" && h.Currency == "USD")) {
-						value := *row.Quantity * *row.Price
-						if finite(value) {
-							row.EvaluationAmount = &value
-						}
+						price, _ := DecimalFromFloat(*row.Price)
+						row.EvaluationAmount = NativeHoldingValue(h, price, overview.AsOf, "balance_price_vector").EvaluationAmount.Amount
 					}
 					snapshot.Holdings = append(snapshot.Holdings, row)
 					scoped.Holdings = append(scoped.Holdings, h)

@@ -70,6 +70,10 @@ func TestDegateW6UnverifiedHistoryUsesReceivedClose(t *testing.T) {
 	if date != "2026-09-18" || close != 123 || reason != "" {
 		t.Fatal(date, close, reason)
 	}
+	price, state, reason := projectionDisplayPrice(context.Background(), &Deps{RustEngine: server.URL}, p.Account{}, p.Holding{Market: "kr", Symbol: "ONE"}, "J", projectionAxisStateRequest{Market: "kr", Axis: "J", State: "unknown"}, at)
+	if price.Price != "123" || state != "unknown" || reason != "" {
+		t.Fatal(price, state, reason)
+	}
 }
 
 func TestDegateW6ManualCapturePersistsKnownAndUnknownPrices(t *testing.T) {
@@ -105,7 +109,7 @@ func TestDegateW6ManualCapturePersistsKnownAndUnknownPrices(t *testing.T) {
 		t.Fatal(rows, err)
 	}
 	snapshot := rows[0]
-	if snapshot.NAVKRW != nil || snapshot.ExchangeRate != nil || snapshot.Holdings[0].EvaluationAmount == nil || *snapshot.Holdings[0].EvaluationAmount != 220 || snapshot.Holdings[1].EvaluationAmount == nil || *snapshot.Holdings[1].EvaluationAmount != 36 || snapshot.Holdings[2].Price != nil || snapshot.Holdings[2].EvaluationAmount != nil {
+	if snapshot.NAVKRW != nil || snapshot.ExchangeRate != nil || snapshot.Holdings[0].EvaluationAmount == nil || *snapshot.Holdings[0].EvaluationAmount != "220" || snapshot.Holdings[1].EvaluationAmount == nil || *snapshot.Holdings[1].EvaluationAmount != "36" || snapshot.Holdings[2].Price != nil || snapshot.Holdings[2].EvaluationAmount != nil {
 		t.Fatal(snapshot)
 	}
 	metric := snapshot.NativeTotals[0].EvaluationAmount

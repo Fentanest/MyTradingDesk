@@ -411,6 +411,14 @@ func projectionDisplayPrice(ctx context.Context, deps *Deps, account portfoliomo
 		}
 	}
 	if holding.CurrentPrice <= 0 || math.IsNaN(holding.CurrentPrice) || math.IsInf(holding.CurrentPrice, 0) {
+		if !known && deps != nil {
+			dto, ok, _ := cachedLastKnownDailyCloseDTO(ctx, deps, deps.projectionCloses, strings.ToLower(holding.Market), lastKnownAxis, holding.Symbol, holding.Exchange, "", at)
+			if ok {
+				if price, valid := projectionDTOPrice(dto, holding.Market, axis.Axis); valid {
+					return price, actualState, ""
+				}
+			}
+		}
 		return validatedProjectionPrice{}, actualState, "price_missing"
 	}
 	price := holdingSnapshotProjectionPrice(holding, account, venue)
