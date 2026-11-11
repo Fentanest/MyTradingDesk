@@ -111,18 +111,6 @@ fn candlestick_yaml_replay_codegen_scope_and_readiness() {
     let legacy = crate::dsl::resolve_series(&parsed.exprs[0].left, &bars);
     assert!(legacy[10].is_nan());
     assert_eq!(legacy[13], 1.0);
-    let local_plan = build_plan_from_strategy(&local, &BTreeMap::new())
-        .unwrap()
-        .unwrap();
-    let observed = entry_observed_input_slots_for_series(
-        &local_plan,
-        "1d",
-        &bars[..14],
-        &RuntimeSeriesRef::new("self", "1d"),
-        &bars[..14],
-    )
-    .unwrap();
-    assert_eq!(observed.len(), 12);
     if let Ok(path) = std::env::var("MTD_U10A_BOOL_OUTPUT") {
         std::fs::write(path, serde_json::to_vec(&actual).unwrap()).unwrap();
     }

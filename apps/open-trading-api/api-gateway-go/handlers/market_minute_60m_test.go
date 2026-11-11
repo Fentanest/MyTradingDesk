@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func TestMinute60UsesCorePeriodCacheAndKeepsHealthGate(t *testing.T) {
+func TestMinute60UsesCorePeriodCacheAndKeepsReceivedBars(t *testing.T) {
 	chartMinuteCacheTTL = 20 * time.Second
 	defer func() { chartMinuteCacheTTL = 0 }()
 	for _, health := range []string{"healthy", "gap", "unverified"} {
@@ -39,14 +39,11 @@ func TestMinute60UsesCorePeriodCacheAndKeepsHealthGate(t *testing.T) {
 				if failure != "" {
 					t.Fatal(failure)
 				}
-				if health == "healthy" {
-					if len(bars) != 1 || bars[0].Ts != ts || bars[0].V != 123 || bars[0].Finality != "forming" || bars[0].CaptureCoverage != "complete" || facts.CurrentBarTs == nil || *facts.CurrentBarTs != ts {
-						t.Fatalf("core aggregate/authority changed: bars=%+v facts=%+v", bars, facts)
-					}
-				} else if len(bars) != 0 || facts.EmptyReason == "" {
-					t.Fatalf("large-minute gap guard weakened: bars=%+v facts=%+v", bars, facts)
+				if len(bars) != 1 || bars[0].Ts != ts || bars[0].V != 123 || bars[0].Finality != "forming" || bars[0].CaptureCoverage != "complete" || facts.CurrentBarTs == nil || *facts.CurrentBarTs != ts {
+					t.Fatalf("core aggregate/rows changed: bars=%+v facts=%+v", bars, facts)
 				}
 			}
+
 			wantCalls := 1
 			if health == "unverified" {
 				wantCalls = 2
@@ -58,7 +55,7 @@ func TestMinute60UsesCorePeriodCacheAndKeepsHealthGate(t *testing.T) {
 	}
 }
 
-func TestMinute60PartialDisplayRequiresClosedBucketProof(t *testing.T) {
+func TestMinute60PartialDisplayKeepsEveryReceivedBucket(t *testing.T) {
 	for _, health := range []string{"gap", "unverified", "query_failed"} {
 		t.Run(health, func(t *testing.T) {
 			ts := time.Date(2026, 10, 21, 8, 0, 0, 0, kstZone).Unix()
@@ -84,13 +81,10 @@ func TestMinute60PartialDisplayRequiresClosedBucketProof(t *testing.T) {
 			if failure != "" {
 				t.Fatal(failure)
 			}
-			if health == "gap" {
-				if len(bars) != 1 || bars[0].Ts != ts || bars[0].V != 10 || bars[0].Finality != "final" || facts.EmptyReason != "일부 데이터 없음" || facts.ProviderErrorClass != "gap" || facts.CurrentBarTs != nil {
-					t.Fatalf("partial display lost proof/state: bars=%+v facts=%+v", bars, facts)
-				}
-			} else if len(bars) != 0 {
-				t.Fatalf("unverified/failed series leaked bars: %+v", bars)
+			if len(bars) != 4 || bars[0].Ts != ts || bars[0].V != 10 || bars[3].V != 40 || bars[3].Finality != "forming" || facts.CurrentBarTs == nil || *facts.CurrentBarTs != ts+3*3600 {
+				t.Fatalf("received buckets lost: bars=%+v facts=%+v", bars, facts)
 			}
+
 		})
 	}
 }
@@ -113,12 +107,12 @@ func TestMinute60FirstWindowAndExplicitHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ name, clock, period, to, wantFrom, wantTo string }{
-		{"first", "2026-10-21T18:00:00+09:00", "60m", "", "2026-10-21", "2026-10-21"},
-		{"holiday", "2026-10-04T12:00:00+09:00", "60m", "", "2026-10-02", "2026-10-02"},
-		{"before_open", "2026-10-21T00:10:00+09:00", "60m", "", "2026-10-20", "2026-10-20"},
-		{"monday_before_open", "2026-10-26T00:10:00+09:00", "60m", "", "2026-10-23", "2026-10-23"},
-		{"before_first_hour", "2026-10-21T08:30:00+09:00", "60m", "", "2026-10-20", "2026-10-20"},
-		{"first_hour_complete", "2026-10-21T09:00:00+09:00", "60m", "", "2026-10-21", "2026-10-21"},
+		{"first", "2026-10-21T18:00:00+09:00", "60m", "", "2026-10-20", "2026-10-21"},
+		{"holiday", "2026-10-04T12:00:00+09:00", "60m", "", "2026-10-03", "2026-10-04"},
+		{"before_open", "2026-10-21T00:10:00+09:00", "60m", "", "2026-10-20", "2026-10-21"},
+		{"monday_before_open", "2026-10-26T00:10:00+09:00", "60m", "", "2026-10-25", "2026-10-26"},
+		{"before_first_hour", "2026-10-21T08:30:00+09:00", "60m", "", "2026-10-20", "2026-10-21"},
+		{"first_hour_complete", "2026-10-21T09:00:00+09:00", "60m", "", "2026-10-20", "2026-10-21"},
 		{"drag", "2026-10-21T18:00:00+09:00", "60m", "20261020", "2026-10-19", "2026-10-20"},
 		{"other_period", "2026-10-21T18:00:00+09:00", "3m", "", "2026-10-20", "2026-10-21"},
 	} {

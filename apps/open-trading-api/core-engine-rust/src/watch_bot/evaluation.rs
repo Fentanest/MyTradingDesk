@@ -7,11 +7,10 @@
 //!
 //! SPLIT-P3B: all historical inputs use core history_cache health. Realtime
 //! feed validation and quote-only protection remain independent of cache failure.
-//! W-A1 ④-c keeps receipt failure gating entry-scoped and delegates primary and
-//! auxiliary slot selection to the graph interpreter after cursor, visibility
-//! and timestamp alignment have selected the inputs actually read.
+//! Received market rows are evaluated without writer-receipt admission. The
+//! graph interpreter retains ordinary visibility and timestamp alignment.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::cycle_metrics::{enter, Stage};
 use super::helpers::{should_skip_duplicate_signal, signal_dedup_key};
@@ -24,6 +23,24 @@ use crate::graph_runtime::{
     state::{apply_graph_state_updates, seed_graph_state_defaults},
 };
 use crate::strategy::Action;
+
+// Keep the cycle's initialization decision together: legacy ownership replay
+// and later mark-to-market updates must not stand in for this cash boundary.
+fn seed_evaluation_performance(
+    job: &mut WatchBotPersistedJob,
+    paper_starting_cash: u64,
+    balance_summary: Option<&GatewayBalanceSummary>,
+    account_has_holdings: bool,
+) {
+    if job.config.dry_run {
+        if job.performance.initial_capital == 0 {
+            seed_job_performance(paper_starting_cash, &mut job.performance, 0);
+        }
+    } else if let Some(equity) = balance_summary
+        .and_then(|summary| actual_account_total_equity(summary, account_has_holdings)) {
+        seed_job_performance(paper_starting_cash, &mut job.performance, equity);
+    }
+}
 
 /// Shared production/harness protection pass. The harness substitutes only
 /// the history response; this call still performs the real cursor advancement.
@@ -85,27 +102,6 @@ pub(super) fn protected_live_intent(
         if !super::protect_ledger::accept_stop_cancel(row, cancellation) { return None; }
     }
     Some(create(row))
-}
-
-fn entry_receipt_store_failure(
-    plan: &crate::graph_runtime::model::RuntimeGraphPlan,
-    series: &crate::series_fetch::CheckedCandleBatchSeries,
-    base_timeframe: &str,
-    candles: &[crate::candle::Candle],
-) -> bool {
-    let wanted = crate::graph_runtime::model::RuntimeSeriesRef {
-        target: "self".into(),
-        timeframe: crate::series_fetch::normalize_signal_timeframe(base_timeframe),
-    };
-    crate::series_fetch::entry_receipt_store_failure_for_series(
-        plan,
-        base_timeframe,
-        &wanted,
-        candles,
-        candles,
-        series,
-    )
-    .unwrap_or(false)
 }
 
 fn apply_sell_quantity_ceiling(
@@ -733,14 +729,10 @@ impl WatchBotManager {
         execution_settings.paper_starting_cash = money
             .config_amount_to_ledger(execution_settings.paper_starting_cash)
             .max(1);
-        if let Some(equity) = balance_summary.as_ref()
-            .and_then(|summary| actual_account_total_equity(summary, account_has_holdings)) {
-            seed_job_performance(
-                execution_settings.paper_starting_cash,
-                &mut updated.performance,
-                equity,
-            );
-        }
+        seed_evaluation_performance(
+            &mut updated, execution_settings.paper_starting_cash,
+            balance_summary.as_ref(), account_has_holdings,
+        );
         let mut close_transition = None::<(WatchBotRuntimeEventEnvelope, u64)>;
         let fills_before = updated.fills.clone();
         if !updated.config.dry_run {
@@ -1156,51 +1148,16 @@ impl WatchBotManager {
         let candle_now = super::history::TEST_CANDLE_NOW
             .try_with(|now| *now)
             .unwrap_or(candle_now);
-        let candle_expectation_snapshot =
-            crate::history_cache::expectation_engine(&state.data_root).map_err(|e| e.to_string());
-        let primary_minute_grid = crate::candle_time::minute_ncnt(&updated.config.signal_timeframe)
-            .map(|_| {
-                candle_expectation_snapshot
-                    .as_ref()
-                    .map_err(Clone::clone)
-                    .and_then(|engine| {
-                        let trading_date = crate::series_fetch::freshness::trading_date(
-                            candle_session,
-                            candle_now,
-                            true,
-                        )?;
-                        let grid = crate::series_fetch::prepare_auxiliary_minute_grid(
-                            engine,
-                            candle_session,
-                            trading_date,
-                            &updated.config.signal_timeframe,
-                        )?;
-                        Ok((trading_date, grid))
-                    })
-            });
-        let boundary_minute_grid = if has_session_boundary_entrypoint {
-            Some(
-                candle_expectation_snapshot
-                    .as_ref()
-                    .map_err(Clone::clone)
-                    .and_then(|engine| {
-                        let trading_date = crate::series_fetch::freshness::trading_date(
-                            candle_session,
-                            candle_now,
-                            true,
-                        )?;
-                        let grid = crate::series_fetch::prepare_auxiliary_minute_grid(
-                            engine,
-                            candle_session,
-                            trading_date,
-                            "1m",
-                        )?;
-                        Ok((trading_date, grid))
-                    }),
-            )
-        } else {
-            None
+        let minute_grid = || {
+            let trading_date = crate::series_fetch::freshness::trading_date(
+                candle_session, candle_now, true)?;
+            let grid = crate::series_fetch::prepare_auxiliary_minute_grid(
+                candle_session, trading_date)?;
+            Ok::<_, String>((trading_date, grid))
         };
+        let primary_minute_grid = crate::candle_time::minute_ncnt(&updated.config.signal_timeframe)
+            .map(|_| minute_grid());
+        let boundary_minute_grid = has_session_boundary_entrypoint.then(minute_grid);
         let graph_needs_minute_self = match &strategy_runtime {
             ResolvedJobRuntime::Graph(plan) => {
                 crate::graph_runtime::model::collect_indicator_series_refs(
@@ -1233,8 +1190,6 @@ impl WatchBotManager {
             candle_now,
         )
         .await;
-        let primary_receipt_timeframe =
-            crate::series_fetch::normalize_signal_timeframe(&updated.config.signal_timeframe);
         let mut protection_alerts = HashSet::new();
         // F1: finish quote-only protection AND its existing order execution before
         // any symbol, auxiliary or correlation history can wait on broker/OWNER.
@@ -1306,14 +1261,12 @@ impl WatchBotManager {
                     candles,
                     mut candle_source_error,
                     required_candle_end,
-                    stale_us_minute_without_feed,
                     boundary_evidence,
                 ) = if protection_only {
                     (
                         Vec::new(),
                         None,
                         Err("protection_only".to_string()),
-                        false,
                         None,
                     )
                 } else {
@@ -1377,7 +1330,6 @@ impl WatchBotManager {
                     drop(_history_stage);
                     let _forming_stage = enter(Stage::FormingCandles);
                     // Merge the independently validated realtime minute leg over broker history.
-                    let mut stale_us_minute_without_feed = false;
                     let raw_feed_1m = if intraday_signal || has_session_boundary_entrypoint {
                         match feed_batch
                             .get(&stock_code)
@@ -1451,12 +1403,6 @@ impl WatchBotManager {
                                 }
                             }
                         }
-                        stale_us_minute_without_feed = us_minute_store_stale_without_feed(
-                            money.is_us(),
-                            &updated.config.signal_timeframe,
-                            &candles,
-                            &feed_1m,
-                        );
                     }
                     let mut boundary_evidence = boundary_minute_grid
                         .as_ref()
@@ -1519,7 +1465,6 @@ impl WatchBotManager {
                         candles,
                         candle_source_error,
                         required_candle_end,
-                        stale_us_minute_without_feed,
                         boundary_evidence,
                     )
                 };
@@ -1543,32 +1488,6 @@ impl WatchBotManager {
                 } else {
                     completed_signal_candles(&candles)
                 };
-                let receipt_store_failure = intraday_signal
-                    && feed_batch
-                        .get(&stock_code)
-                        .and_then(|result| result.as_ref().ok())
-                        .is_some_and(|series| match &strategy_runtime {
-                            ResolvedJobRuntime::Graph(plan) => entry_receipt_store_failure(
-                                plan,
-                                series,
-                                &primary_receipt_timeframe,
-                                signal_candles,
-                            ),
-                            ResolvedJobRuntime::Legacy { .. } => signal_candles
-                                .last()
-                                .map(|candle| BTreeSet::from([candle.ts]))
-                                .is_some_and(|slots| {
-                                    series.has_store_failure_in_slots(
-                                        &slots,
-                                        &primary_receipt_timeframe,
-                                    )
-                                }),
-                        });
-                if receipt_store_failure {
-                    candle_source_error = Some(
-                    "필요한 구간의 실시간 분봉 저장에 실패했습니다".into(),
-                );
-                }
                 let candle_health = candle_source_error.map_or_else(
                     || crate::series_fetch::freshness::check(&candles, &required_candle_end),
                     Err,
@@ -1859,6 +1778,7 @@ impl WatchBotManager {
                                                 &fundamentals,
                                                 &graph_event,
                                                 &session_context,
+                                                updated.config.dry_run,
                                             )?
                                         } else {
                                             evaluate_graph_plan_with_session_context(
@@ -1868,6 +1788,7 @@ impl WatchBotManager {
                                                 Some(&series_context),
                                                 &fundamentals,
                                                 &session_context,
+                                                updated.config.dry_run,
                                             )?
                                         };
                                         if !graph_signal.immediate_state_updates.is_empty() {
@@ -1956,7 +1877,7 @@ impl WatchBotManager {
                 let price_is_live = quote_still_fresh;
                 let signal = super::freshness::entry_signal(signal, &candle_health, price_is_live);
                 let signal = if matches!(signal.action, Action::Buy) {
-                    match session_context.entry_allowed() {
+                    match session_context.entry_allowed_for_evaluation(updated.config.dry_run) {
                         Ok(()) => signal,
                         Err(reason) => strategy::SignalResult {
                             code: signal.code,
@@ -2071,15 +1992,6 @@ impl WatchBotManager {
                     force_exit_due, protective_reason, long_horizon_exit);
                 let order_decision = {
                     match order_decision {
-                        OrderDecision::Ready {
-                            side: Side::Buy,
-                            signal_label,
-                            ..
-                        } if stale_us_minute_without_feed => OrderDecision::Blocked {
-                            signal_label,
-                            message: "미장 분봉 스토어가 10분 넘게 낡았고 실시간 피드 봉도 없어 BUY를 건너뜁니다. 이 종목의 1분봉 적재·피드 구독 상태를 확인하세요."
-                                .to_string(),
-                        },
                         OrderDecision::Ready {
                             side: Side::Buy,
                             quantity: _,
@@ -3171,10 +3083,8 @@ impl WatchBotManager {
                 let limit_price = submission.price;
                 let order_is_limit = submission.is_limit();
                 // B6: refuse a live limit order priced off a stale fallback quote.
-                if let Some(reason) = super::execution_quality::stale_quote_block_reason(
-                    updated.config.dry_run,
-                    candidate.price_is_live,
-                    order_is_limit,
+                if let Some(reason) = super::execution_quality::order_quote_block_reason(
+                    &updated.config, candidate.price_is_live, order_is_limit,
                 ) {
                     record_blocked_attempt(row, candidate.signal_label, "stale_quote", reason);
                     push_event(
@@ -3329,60 +3239,37 @@ impl WatchBotManager {
                 // ordinary sizing/risk/liquidity/session/routing guard above has
                 // passed. Approval never enlarges quantity. On the next cycle all
                 // guards run again before an approved row can be consumed.
-                if super::approval::policy_status(&updated)
-                    == super::approval::APPROVAL_POLICY_ADMISSION_REQUIRED
-                {
-                    row.last_order_status = Some("approval_policy_admission_required".to_string());
-                    row.last_order_message = Some(
-                    "기존 실전 작업 승인 방식 확인 필요 · 자동 승인 유지 또는 수동 승인 선택"
-                        .to_string(),
-                );
-                    push_event(
-                        &mut updated.events,
-                        new_event(
-                            "approval_policy",
-                            "warning",
-                            Some(&row.code),
-                            Some(&row.name),
-                            "승인 정책 입장 전이라 주문 생성을 차단했습니다.".to_string(),
-                            false,
-                            None,
-                        ),
-                    );
-                    continue;
-                }
-                if updated.config.approval_mode != "automatic" {
-                    match super::approval::gate_candidate(
-                        &mut updated.approval_candidates,
-                        &candidate.signal_key,
-                        &candidate.stock_code,
-                        action,
-                        quantity,
-                    ) {
-                        super::approval::ApprovalGate::Awaiting => {
-                            row.last_order_status = Some("approval_pending".to_string());
-                            row.last_order_message = Some(
-                                "모든 자동 점검을 통과했고 주문 승인을 기다립니다."
-                                    .to_string(),
-                            );
-                            push_event(
-                                &mut updated.events,
-                                new_event(
-                                    "approval",
-                                    "info",
-                                    Some(&row.code),
-                                    Some(&row.name),
-                                    "주문 후보를 승인 큐에 저장했습니다.".to_string(),
-                                    false,
-                                    None,
-                                ),
-                            );
-                            continue;
-                        }
-                        super::approval::ApprovalGate::Rejected => continue,
-                        super::approval::ApprovalGate::Approved(approved) => {
-                            quantity = quantity.min(approved);
-                        }
+                match super::approval::gate_order(
+                    &updated.config,
+                    &mut updated.approval_candidates,
+                    &candidate.signal_key,
+                    &candidate.stock_code,
+                    action,
+                    quantity,
+                ) {
+                    super::approval::ApprovalGate::Awaiting => {
+                        row.last_order_status = Some("approval_pending".to_string());
+                        row.last_order_message = Some(
+                            "모든 자동 점검을 통과했고 주문 승인을 기다립니다."
+                                .to_string(),
+                        );
+                        push_event(
+                            &mut updated.events,
+                            new_event(
+                                "approval",
+                                "info",
+                                Some(&row.code),
+                                Some(&row.name),
+                                "주문 후보를 승인 큐에 저장했습니다.".to_string(),
+                                false,
+                                None,
+                            ),
+                        );
+                        continue;
+                    }
+                    super::approval::ApprovalGate::Rejected => continue,
+                    super::approval::ApprovalGate::Approved(approved) => {
+                        quantity = quantity.min(approved);
                     }
                 }
                 // Cancel only a candidate that passed every local/approval gate.
@@ -4265,6 +4152,32 @@ mod tests {
     use super::*;
     use crate::graph_runtime::interpreter::GraphOrderSize;
 
+    #[test]
+    fn paper_cash_seeds_only_new_jobs_and_live_still_requires_confirmed_equity() {
+        use serde_json::json;
+        let confirmed = GatewayBalanceSummary {
+            deposit: 1000, settlement_deposit: Some(1000), total_eval: Some(1180),
+            purchase_amount: 0, eval_amount: 0,
+        };
+        for (dry_run, initial, cash, summary, expected) in [
+            (true, 0, 0, None, (12_345, 12_345)),
+            (true, 5_000, 0, None, (5_000, 0)),
+            (true, 5_000, 77, None, (5_000, 77)),
+            (false, 0, 0, None, (0, 0)),
+            (false, 0, 0, Some(&confirmed), (1, 1)),
+        ] {
+            let mut job: WatchBotPersistedJob = serde_json::from_value(json!({
+                "config":{"id":"seed","name":"seed","strategy_name":"seed","dry_run":dry_run},
+                "performance":{"initial_capital":initial,"cash_balance":cash}
+            })).unwrap();
+            // Use the same normalized starting amount the live cycle passes.
+            let starting_cash = if dry_run { 12_345 } else { 1 };
+            seed_evaluation_performance(&mut job, starting_cash, summary, false);
+            assert_eq!((job.performance.initial_capital, job.performance.cash_balance), expected,
+                "dry_run={dry_run}, initial={initial}, cash={cash}, confirmed={}", summary.is_some());
+        }
+    }
+
     async fn swp4f2_cycle(confirmed: bool, fill_event: bool) -> WatchBotPersistedJob {
         use axum::{Json, Router};
         use serde_json::json;
@@ -4503,64 +4416,6 @@ mod tests {
     }
 
     #[test]
-    fn w_a1_entry_receipt_gate_uses_full_source_window_and_owner() {
-        let start = 1_758_326_400;
-        let sink = crate::n16_writer_receipt_adapter::EvidenceSink {
-            provider: "ls".into(),
-            market: "kr".into(),
-            listing_exchange: "kospi".into(),
-            symbol: "005930".into(),
-            feed_axis: "unified".into(),
-            tr: "US3".into(),
-            channel: "trade".into(),
-        };
-        let series = crate::series_fetch::CheckedCandleBatchSeries {
-            bars: vec![],
-            source: None,
-            session: None,
-            capture_coverage: None,
-            finality: None,
-            observed_at: None,
-            newest_ts: None,
-            writer_receipts: vec![crate::series_fetch::WriterReceiptBarState {
-                ts: start + 120,
-                owner_id: Some("owner-new".into()),
-                flush_seq: Some(2),
-                origin: Some("observed".into()),
-                sink: sink.clone(),
-                state: Some(crate::n16_writer_receipt_adapter::ReceiptEvidenceState::ReceiptBacked),
-                source: None,
-                session: None,
-                capture_coverage: None,
-                finality: None,
-                observed_at: None,
-                collection_generation: None,
-            }],
-            writer_failure_windows: vec![
-                crate::n16_writer_receipt_adapter::ReceiptFailureWindow {
-                    owner_id: "owner-old".into(),
-                    sink: sink.clone(),
-                    bucket_from: start + 120,
-                    bucket_to: start + 120,
-                    state: crate::n16_writer_receipt_adapter::ReceiptEvidenceState::StoreFailure,
-                },
-                crate::n16_writer_receipt_adapter::ReceiptFailureWindow {
-                    owner_id: "owner-new".into(),
-                    sink,
-                    bucket_from: start + 120,
-                    bucket_to: start + 120,
-                    state: crate::n16_writer_receipt_adapter::ReceiptEvidenceState::StoreFailure,
-                },
-            ],
-        };
-        let mut foreign_only = series.clone();
-        foreign_only.writer_failure_windows.truncate(1);
-        let slots = BTreeSet::from([start]);
-        assert!(!foreign_only.has_store_failure_in_slots(&slots, "5m"));
-        assert!(series.has_store_failure_in_slots(&slots, "5m"));
-    }
-
-    #[test]
     fn n18_bot_block_records_failure_without_acceptance_or_stop_removal() {
         let at = chrono::DateTime::parse_from_rfc3339("2026-09-14T07:00:00Z")
             .unwrap()
@@ -4569,10 +4424,16 @@ mod tests {
             let mut row = WatchBotStockRuntime::default();
             row.broker_stop_order_no = Some("fixture-stop".into());
             row.broker_stop_org_no = Some("fixture-org".into());
-            assert!(n18_block_candidate(&mut row, signal, true, at));
+            // W5 removed the evening blanket block for a supported policy.
+            assert!(crate::n18_order_guard::policy().supported);
+            assert!(!n18_block_candidate(&mut row, signal, true, at));
+            assert!(row.last_attempt_at.is_none());
+            // A real policy denial still records failure without acceptance
+            // or removal of the existing broker stop.
+            record_blocked_attempt(&mut row, signal, "n18_policy_unavailable", "fixture policy unavailable");
             assert_eq!(
                 row.last_order_status.as_deref(),
-                Some("n18_domestic_evening_blocked")
+                Some("n18_policy_unavailable")
             );
             assert!(row.last_attempt_at.is_some());
             assert!(row.last_order_at.is_none());

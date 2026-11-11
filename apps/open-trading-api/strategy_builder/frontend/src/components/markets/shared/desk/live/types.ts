@@ -1,5 +1,4 @@
 import type { AuctionIndication } from "@/lib/api/market";
-import type { IntradayDelivery } from "@/lib/api/intraday-http";
 import type { AftermarketSupport } from "@/lib/api/aftermarket-support";
 import type { OverseasDeskChart } from "@/lib/api/overseas-market";
 import type { AuthorityExchange, SessionAuthority } from "@/lib/api/session-authority";
@@ -117,7 +116,6 @@ export type DeskCurrentBarState =
 export type DeskCandleAuthority = {
   acquisition?: import("@/lib/api/chart-observation").MinuteAcquisition;
   timeSlots?: { time: number }[];
-  displayComplete?: boolean;
   state: DeskCurrentBarState;
   currentBarTs: number | null;
   expectedBucket: string;
@@ -131,6 +129,8 @@ export type DeskCandleAuthority = {
   skippedReason: string;
   providerErrorClass: string;
   providerErrorMessage: string;
+  /** User-facing missing-range notice from the provider response. */
+  providerFailureReason?: string;
   finality: "forming" | "provisional" | "final" | "";
 };
 
@@ -235,8 +235,6 @@ export type DeskLiveOverlay = {
   /** H authority for the exact chart response currently rendered. */
   persistenceCoverage?: PersistenceCoverage | null;
   /** Optional evidence follows its domain snapshot, never candle authority. */
-  candleEvidence?: IntradayDelivery | null;
-  intradayEvidence?: IntradayDelivery | null;
   /** N15 server-bound all-session minute capability. */
   deskChart?: OverseasDeskChart | null;
   /** N15-F display-only D object. This type is not accepted by any writer API. */
@@ -443,6 +441,8 @@ export type DeskLiveTick = {
   code: string;
   /** 배치 마지막 체결가 = 봉 close. */
   price: number;
+  /** 같은 버킷에서 처음 받은 체결가. 당일 시가와 구분한다. */
+  batchOpen?: number;
   /** 배치 내 최고/최저 — 봉 high/low 누적용(마지막 값만 쓰면 꼬리가 잘린다). */
   batchHigh: number;
   batchLow: number;

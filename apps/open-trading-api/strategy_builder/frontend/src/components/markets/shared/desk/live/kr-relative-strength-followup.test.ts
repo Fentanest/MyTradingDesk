@@ -41,7 +41,6 @@ test("stock candles/MA return before index; follow-up merges only RS and preserv
   assert.equal(applied.candles, primary.overlay.candles);
   assert.equal(applied.indicators, primary.overlay.indicators);
   assert.equal(applied.candleAuthority, primary.overlay.candleAuthority);
-  assert.equal(applied.candleEvidence, primary.overlay.candleEvidence);
   assert.deepEqual(Object.keys(applied).filter(key => !["rsSeries", "rsNote"].includes(key)), Object.keys(primary.overlay).filter(key => !["rsSeries", "rsNote"].includes(key)));
   assert.match(primary.partialNote!, /주식 원문 고지/);
   assert.equal(calls.filter(url => url.includes("/daily-candles/")).length, 1);

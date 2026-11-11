@@ -60,7 +60,7 @@ export function decodeMinuteAcquisition(raw: unknown): MinuteAcquisition | null 
       v.revision < 1 || !Array.isArray(v.display_rows) ||
       (v.state === "partial" ? typeof v.continuation !== "string" || !v.continuation || v.complete !== false || v.pagination_complete !== false : v.continuation !== null) ||
       !v.display_rows.every(r => r && Number.isSafeInteger(r.ts) && r.ts % 60 === 0 && r.ts < v.api_authority_before &&
-        [r.open,r.high,r.low,r.close,r.volume].every(Number.isFinite) && Math.min(r.open,r.high,r.low,r.close,r.volume) > 0 &&
-        r.high >= Math.max(r.open,r.close) && r.low <= Math.min(r.open,r.close))) throw Error("분봉 응답 확인 실패");
+        [r.open,r.high,r.low,r.close,r.volume].every(Number.isFinite) && Math.min(r.open,r.high,r.low,r.close) > 0 && r.volume >= 0 &&
+        (r.volume === 0 || (r.high >= Math.max(r.open,r.close) && r.low <= Math.min(r.open,r.close))))) throw Error("분봉 응답 확인 실패");
   return v;
 }

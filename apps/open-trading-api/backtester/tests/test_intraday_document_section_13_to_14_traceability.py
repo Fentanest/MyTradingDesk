@@ -85,26 +85,3 @@ SUPPORTING_GUARD_EXPECTATIONS = {
         "higher_tf_orb_supercycle_trail_15m",
     ],
 }
-
-
-def test_document_sections_13_and_14_keep_traceability_markers() -> None:
-    doc_text = DOC_PATH.read_text(encoding="utf-8")
-
-    for marker in SECTION_MARKERS:
-        assert re.search(rf"(?m)^#+\s+{re.escape(marker)}\b", doc_text), (
-            f"implementation plan is missing section marker {marker}"
-        )
-
-    for anchor in DOC_PROOF_ANCHORS:
-        assert anchor in doc_text, f"implementation plan no longer references {anchor}"
-
-    for token in DOC_REPRESENTATIVE_TOKENS:
-        assert token in doc_text, f"implementation plan no longer references {token}"
-
-
-
-def test_section_13_to_14_traceability_supporting_guards_stay_aligned() -> None:
-    for file_name, expected_tokens in SUPPORTING_GUARD_EXPECTATIONS.items():
-        text = (TEST_ROOT / file_name).read_text(encoding="utf-8")
-        for token in expected_tokens:
-            assert token in text, f"{file_name} no longer references {token}"

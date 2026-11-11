@@ -140,7 +140,7 @@ func TestSWP2F7KISSettlementCash(t *testing.T) {
 				t.Fatalf("complete valuation failed: status=%s snapshots=%+v errs=%+v", a.ValuationStatus, snapshots, errs)
 			}
 			for _, snapshot := range snapshots {
-				if snapshot.Scope != "us-regular" && snapshot.NAVKRW != float64(tc.nav) {
+				if snapshot.Scope != "us-regular" && *snapshot.NAVKRW != float64(tc.nav) {
 					t.Fatalf("%s NAV=%v, official total=%d", snapshot.Scope, snapshot.NAVKRW, tc.nav)
 				}
 			}

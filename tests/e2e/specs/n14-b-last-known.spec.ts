@@ -5,6 +5,7 @@ import { expect, test } from "../support/n13-offline";
 
 test.use({ video: "off", launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } });
 test.beforeEach(async ({ page }) => {
+  await page.route("**/api/markets/realtime/minute-candles/cancel", route => route.fulfill({ json: { cancelled: true } }));
   await page.route("**/api/execution/live-orders", route => route.fulfill({ json: { enabled: false } }));
 });
 
@@ -151,7 +152,7 @@ test("N14 B 공식 종가 콜드 부트스트랩과 SSE 재연결", async ({ pag
   }));
   expect(followupEmitted).toBe(true);
   await expect(page.locator("[data-desk-current-price]")).toContainText("72,100");
-  await expect(page.locator("[data-desk-price-source]")).toContainText("실시간");
+  await expect(page.locator("[data-desk-price-source]")).toHaveText("마지막 체결 · 2026. 09. 21. 10:00:00 KST");
   if (isMobile) {
     await page.getByRole("button", { name: "체결", exact: true }).click();
   }
@@ -192,7 +193,7 @@ test("N14 B 공식 종가 콜드 부트스트랩과 SSE 재연결", async ({ pag
   }));
   expect(reemitted).toBe(true);
   await expect(page.locator("[data-desk-current-price]")).toContainText("72,000");
-  await expect(page.locator("[data-desk-price-source]")).toContainText("실시간");
+  await expect(page.locator("[data-desk-price-source]")).toHaveText("마지막 체결 · 2026. 09. 21. 10:00:01 KST");
 
   const screenshotDir = path.join(artifactDir, "screenshots", testInfo.project.name);
   mkdirSync(screenshotDir, { recursive: true });

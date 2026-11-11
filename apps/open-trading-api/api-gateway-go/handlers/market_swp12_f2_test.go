@@ -62,6 +62,13 @@ func f2Bus(t *testing.T, rows map[string][]string) *marketdata.Client {
 						fmt.Fprint(conn, "-ERR unknown command\r\n")
 					case "client":
 						fmt.Fprint(conn, "+OK\r\n")
+					case "get":
+						data := rows[args[1]]
+						if len(data) == 0 {
+							fmt.Fprint(conn, "$-1\r\n")
+						} else {
+							fmt.Fprintf(conn, "$%d\r\n%s\r\n", len(data[0]), data[0])
+						}
 					case "hgetall", "lrange":
 						data, exists := rows[args[1]]
 						if exists && data == nil {

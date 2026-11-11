@@ -15,7 +15,7 @@ const authority = (asOf: number) => ({
   slot_generation: hash("c"), calendar_generation: hash("d"), authority_generation: hash("e"),
 });
 function response(period: string, limit: number, corrected: boolean, asOf: number) {
-  const boundary = first + (corrected ? 600 : 420);
+  const boundary = first + 120; // Actual observed window, exactly the two received rows.
   const bars = [first, first + 60].map((ts, index) => ({
     ts, ts_end: ts + 60, local_date: "20260909", local_time: index ? "093100" : "093000",
     local_time_end: index ? "093200" : "093100", trading_date: date, session: "regular",
@@ -65,7 +65,7 @@ function response(period: string, limit: number, corrected: boolean, asOf: numbe
       observed_rows: bars.map((bar, base_index) => ({ base_index, row_content_generation: hash("f"),
         ts: bar.ts, ts_end: bar.ts_end, market_session: "regular", attribution: "confirmed",
         reason: "raw_source_observation", native_verified: false, price_basis: "raw" })),
-      supply_windows: [], confirmed_session_counts: { regular: 2 }, unconfirmed_count: 0,
+      confirmed_session_counts: { regular: 2 }, unconfirmed_count: 0,
       forming: null, api_observation: observation,
       ...(corrected ? { periodic_check: { contract: "uc4_periodic_check_v1", state: "applied",
         reason: "corrected", prior_request_generation: 20, prior_api_authority_before: first + 420,

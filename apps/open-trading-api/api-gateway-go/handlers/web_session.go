@@ -37,7 +37,6 @@ const (
 // store-backed handle, never a Fiber Ctx. Open streams count as continuous use.
 type WebSession struct {
 	minuteOwner     string
-	minuteAnchors   map[string]time.Time
 	ExpiresAt       time.Time
 	lastUsed        time.Time
 	createdAt       time.Time
@@ -110,7 +109,7 @@ func NewWebSessions(operator *OperatorControl, origin string) *WebSessions {
 func (s *WebSessions) devSessionLocked() *WebSession {
 	if s.dev == nil {
 		now := s.now()
-		s.dev = &WebSession{createdAt: now, lastUsed: now, ExpiresAt: now.Add(webSessionAbsoluteTTL), minuteOwner: minuteID(), minuteAnchors: map[string]time.Time{}}
+		s.dev = &WebSession{createdAt: now, lastUsed: now, ExpiresAt: now.Add(webSessionAbsoluteTTL), minuteOwner: minuteID()}
 	}
 	return s.dev
 }
@@ -310,15 +309,9 @@ func (s *WebSessions) status(c *fiber.Ctx) error {
 	if s.disabled {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		session, now, anchor := s.devSessionLocked(), s.now(), minuteID()
-		for id, stamp := range session.minuteAnchors {
-			if now.Sub(stamp) > 20*time.Second {
-				delete(session.minuteAnchors, id)
-			}
-		}
-		session.minuteAnchors[anchor] = now
+		now := s.now()
+		s.devSessionLocked()
 		result["configured"], result["authenticated"] = true, true
-		result["time_anchor"] = fiber.Map{"anchor_id": anchor, "server_ms": now.UnixMilli()}
 		result["expires_at"] = now.Add(webSessionTTL).UTC().Format(time.RFC3339)
 		return c.JSON(result)
 	}
@@ -336,21 +329,9 @@ func (s *WebSessions) status(c *fiber.Ctx) error {
 			if session.minuteOwner == "" {
 				session.minuteOwner = minuteID()
 			}
-			anchor := minuteID()
-			now := s.now()
-			if session.minuteOwner == "" || anchor == "" {
+			if session.minuteOwner == "" {
 				return webSessionError(c, 503, "web_auth_unavailable")
 			}
-			if session.minuteAnchors == nil {
-				session.minuteAnchors = map[string]time.Time{}
-			}
-			for id, stamp := range session.minuteAnchors {
-				if now.Sub(stamp) > 20*time.Second {
-					delete(session.minuteAnchors, id)
-				}
-			}
-			session.minuteAnchors[anchor] = now
-			result["time_anchor"] = fiber.Map{"anchor_id": anchor, "server_ms": now.UnixMilli()}
 			result["authenticated"] = true
 			result["expires_at"] = session.expiry().UTC().Format(time.RFC3339)
 			return c.JSON(result)

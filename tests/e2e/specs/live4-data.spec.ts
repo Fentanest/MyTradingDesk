@@ -36,8 +36,9 @@ for (const theme of ['light','dark']) test(`LIVE4 data ${theme}`, async ({page,i
  if(isMobile) await page.locator('button[data-desk-symbol]').first().click();
  await page.getByRole(isMobile?'tab':'button',{name:'정규장',exact:true}).click();
  await expect(page.locator('[data-desk-chart-count="300"]')).toBeAttached();
- await expect(page.locator('[data-desk-kr-provisional]')).toHaveCount(before?0:1);
- if(!before) await expect(page.locator('[data-desk-kr-provisional]')).toContainText('지표 잠정');
+ // b3edefe7 removed internal verification badges; received values remain visible.
+ await expect(page.locator('[data-desk-kr-provisional]')).toHaveCount(0);
+ await expect(page.locator('[data-desk-chart-count="300"]')).toHaveAttribute('data-desk-chart-latest',String(Date.UTC(2025,11,31+299)/1000));
  await expect(page.locator('html')).toHaveAttribute('data-theme',theme);
  await page.screenshot({path:path.join(output,name+'-kr-D.png')});
  writeFileSync(path.join(output,name+'.json'),JSON.stringify({errors,viewport:page.viewportSize(),body:await page.locator('body').innerText(),overflow:await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)},null,2));

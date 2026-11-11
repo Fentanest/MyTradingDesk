@@ -1597,46 +1597,44 @@ func (c *indexObservationCollector) RecordFrame(generation uint64, header, body 
 		reasons = addReason(reasons, "registration_unconfirmed")
 	}
 	var tradingDate *string
-	if session.CalendarState == "KnownOpen" && session.IsTradingDay && len(session.MarketTradingDate) == 8 {
-		date := session.MarketTradingDate
+	var providerMS, distanceMS *int64
+	if source, err := undatedKSTSourceTime(providerTime, receivedAt); err == nil {
+		date := source.In(kstZone).Format("20060102")
 		tradingDate = &date
-		if target.lastTradingDate != "" && target.lastTradingDate != date {
+		// A late previous-day frame must not roll the current-day state back.
+		if target.lastTradingDate == "" || date > target.lastTradingDate {
 			target.lastProviderAtMS = 0
 			target.lastVolume = 0
 			target.hasLastVolume = false
+			target.lastTradingDate = date
 		}
-		target.lastTradingDate = date
+		value := source.UnixMilli()
+		providerMS = &value
+		distance := receivedAtMS - value
+		distanceMS = &distance
+		if target.lastProviderAtMS > 0 && value < target.lastProviderAtMS {
+			reasons = addReason(reasons, "provider_time_regressed")
+		}
+		if date >= target.lastTradingDate {
+			target.lastProviderAtMS = value
+		}
 	} else {
-		reasons = addReason(reasons, "trading_date_unavailable")
+		reasons = addReason(reasons, "provider_time_invalid")
 	}
 	var sessionSegment *string
 	if supportedIndexSession(session.KrxPhase) {
 		segment := session.KrxPhase
 		sessionSegment = &segment
-	} else {
-		reasons = addReason(reasons, "session_unconfirmed")
-	}
-	var providerMS, distanceMS *int64
-	if tradingDate != nil {
-		if value, ok := providerAtKST(*tradingDate, providerTime); ok {
-			providerMS = &value
-			distance := receivedAtMS - value
-			distanceMS = &distance
-			if target.lastProviderAtMS > 0 && value < target.lastProviderAtMS {
-				reasons = addReason(reasons, "provider_time_regressed")
-			}
-			target.lastProviderAtMS = value
-		} else {
-			reasons = addReason(reasons, "provider_time_invalid")
-		}
-	}
+	} // Unknown session metadata does not contaminate the received observation.
 	volume, volumeOK := parseNonNegativeInt(toStr(body["volume"]))
 	if volumeOK {
 		if target.hasLastVolume && volume < target.lastVolume {
 			reasons = addReason(reasons, "volume_decreased")
 		}
-		target.lastVolume = volume
-		target.hasLastVolume = true
+		if tradingDate == nil || *tradingDate >= target.lastTradingDate {
+			target.lastVolume = volume
+			target.hasLastVolume = true
+		}
 	}
 	if !parsePositiveDecimal(toStr(body["jisu"])) {
 		reasons = addReason(reasons, "jisu_invalid")
@@ -1657,7 +1655,7 @@ func (c *indexObservationCollector) RecordFrame(generation uint64, header, body 
 		target.firstFrameAfterRegistrationMS = receivedAtMS
 		c.closeGapLocked(target, receivedAtMS)
 	}
-	eligible := registrationConfirmed && tradingDate != nil && sessionSegment != nil && parsePositiveDecimal(toStr(body["jisu"])) && len(reasons) == 0
+	eligible := registrationConfirmed && parsePositiveDecimal(toStr(body["jisu"])) && len(reasons) == 0
 	firstEligible := eligible && target.firstEligibleAfterActivationMS == 0
 	if firstEligible {
 		target.firstEligibleAfterActivationMS = receivedAtMS

@@ -166,7 +166,7 @@ export type TileSnapshot = {
   dataAsOf?: string;
   quoteSource?: "live" | "observed";
   chartDataAsOf?: string;
-  chartIntradayVerified?: boolean;
+  chartCurrent?: boolean;
   chartError?: string;
   freshness?: "fresh" | "stale" | "unavailable";
   staleReason?: string;
@@ -396,12 +396,10 @@ export async function fetchDomesticTile(
     spark: points.map((point) => point.value),
     quoteSource: "live",
     chartDataAsOf,
-    // Server calendar date + complete cache coverage, never browser "today".
-    chartIntradayVerified: !chartError && points.length > 0
+    // The server's own freshness and data date, never browser "today". Received
+    // points are shown whatever the cache health/verification says.
+    chartCurrent: !chartError && points.length > 0
       && metadata?.freshness === "fresh"
-      && metadata?.chart_intraday_verified === true
-      && metadata?.chart_cache_verified === true
-      && metadata?.chart_cache_health === "healthy"
       && metadata?.chart_freshness === "fresh"
       && metadata?.chart_expected_data_as_of === chartDataAsOf
       && metadata?.chart_data_as_of === chartDataAsOf,
@@ -536,11 +534,8 @@ async function fetchDomesticDailyWindow(
       typeof metadata.stale_reason === "string"
         ? metadata.stale_reason
         : "국내 지수 기간봉이 최신 확정 거래일을 충족하지 못했습니다.",
-      metadata.cache_verified === true ? points : [],
+      points,
     );
-  }
-  if (metadata?.cache_verified === true && metadata.cache_health === "provider_not_provided") {
-    throw new IndexSeriesUnavailable("일부 과거 자료 없음", points, metadata.freshness === "fresh" && metadata.history_partial === true);
   }
   return points;
 }

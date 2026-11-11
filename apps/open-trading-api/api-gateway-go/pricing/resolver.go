@@ -582,9 +582,6 @@ func (contract *Contract) resolveCommissionVenue(input ResolveInput, venue strin
 			!axisMatches(row.AccountType, input.AccountType) || !axisMatches(row.Side, input.Side) || !activeOn(row.ChargeFields, date) {
 			continue
 		}
-		if !row.ResolverEligible {
-			return resolvedAmount{}, false
-		}
 		amount, err := calculateCharge(row.ChargeFields, notional, quantity)
 		if err != nil {
 			return resolvedAmount{}, false

@@ -34,9 +34,9 @@ export function decimalSubtract(a: string | null | undefined, b: string | null |
  return `${negative ? "-" : ""}${digits ? `${text.slice(0, -digits)}.${text.slice(-digits)}` : text}`;
 }
 /** A base amount (purchase, evaluation, cash). partial = confirmed accounts only. */
-export function nativeMetricDisplay(metric: Pick<DecimalMetric, "amount" | "status">, currency: string) {
- if (metric.amount === null) return { value: "미조회", partial: metric.status !== "available" };
- return { value: decimalMoney(metric.amount, currency), partial: metric.status === "partial" };
+export function nativeMetricDisplay(metric: Pick<DecimalMetric, "amount" | "status" | "missing_count">, currency: string) {
+ if (metric.amount === null) return { value: metric.missing_count ? `미확인 ${metric.missing_count}` : "미조회", partial: metric.status !== "available" };
+ return { value: `${decimalMoney(metric.amount, currency)}${metric.missing_count ? ` · 미확인 ${metric.missing_count}` : ""}`, partial: metric.status === "partial" };
 }
 /** Native cash status is per currency. A partial sum must never look like verified zero. */
 export function nativeCashDisplay(cash: { amount: string | null; status: "available" | "partial" | "unavailable"; basis: string }, currency: string) {
@@ -148,7 +148,7 @@ export function excludedAccounts(total: NativeTotal, field: ScopeField, valuatio
 }
 /** Short visible scope for a metric that shows a partial number: 「토스 제외」. "" for a complete or empty metric. */
 export function metricScopeLabel(total: NativeTotal, field: ScopeField, valuations: Parameters<typeof excludedAccounts>[2]): string {
- if (total[field].status === "available" || total[field].amount === null) return "";
+ if (total[field].status === "available" || total[field].amount === null || total[field].missing_count) return "";
  const names = excludedAccounts(total, field, valuations);
  return names.length ? `${names.join("·")} 제외` : "일부 계좌 제외";
 }
@@ -156,6 +156,7 @@ export function metricScopeLabel(total: NativeTotal, field: ScopeField, valuatio
 /** Card caption: whether every base amount covers every account. Per-metric scope is shown beside each number. */
 export function nativeTotalCoverageLabel(total: NativeTotal, valuations: Parameters<typeof excludedAccounts>[2]): string {
  const fields = ["purchase_amount", "evaluation_amount", "cash_amount"] as const;
+ if (total.evaluation_amount.missing_count) return "확보된 종목 기준";
  if (fields.every(field => total[field].status === "available")) return "전 계좌 반영";
  if (fields.every(field => total[field].amount === null)) {
   const names = excludedAccounts(total, "evaluation_amount", valuations);

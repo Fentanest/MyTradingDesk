@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -119,6 +118,12 @@ func TestMarketIndexTimepriceUsesCoreCacheWithoutStoreFallback(t *testing.T) {
 		{"0001", "001", "unverified", "overlap_verification_unavailable", false},
 	} {
 		t.Run(tc.symbol, func(t *testing.T) {
+			now := time.Now()
+			boundary, _ := indexMinuteBoundary(nil, nil, now)
+			observed, _ := time.ParseInLocation("20060102", boundary.Date, kstZone)
+			observed = observed.Add(8*time.Hour + 55*time.Minute)
+			date := boundary.Date
+			currentDate := now.In(kstZone).Format("20060102")
 			var calls, storeCalls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
@@ -139,7 +144,7 @@ func TestMarketIndexTimepriceUsesCoreCacheWithoutStoreFallback(t *testing.T) {
 					if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 						t.Fatal(err)
 					}
-					if r.Method != http.MethodPost || input.Key != (chartCacheKey{"kr", "J", tc.symbol, "5m", true, "J"}) || input.To != "2026-08-24" || input.From != "2026-08-24" || input.MinBars != 1 || input.AsOf == "" {
+					if r.Method != http.MethodPost || input.Key != (chartCacheKey{"kr", "J", tc.symbol, "5m", true, "J"}) || input.To != observed.Format("2006-01-02") || input.From != input.To || input.MinBars != 1 || input.AsOf == "" {
 						t.Errorf("unexpected cache request: %s %#v", r.Method, input)
 					}
 					// Even abnormal replies contain a real bar: it must not be
@@ -148,8 +153,8 @@ func TestMarketIndexTimepriceUsesCoreCacheWithoutStoreFallback(t *testing.T) {
 						"key": input.Key, "as_of": input.AsOf, "source": "KIS",
 						"health": tc.health, "verified": tc.verified, "reason": tc.reason,
 						"bars": []any{map[string]any{
-							"candle": map[string]any{"ts": indexMinuteTestTS(2026, 8, 24, 9, 5), "open": 104, "high": 106, "low": 103, "close": 105, "volume": 10},
-							"state":  "Closed", "settlement_at": indexMinuteTestTS(2026, 8, 24, 9, 6),
+							"candle": map[string]any{"ts": observed.Unix(), "open": 104, "high": 106, "low": 103, "close": 105, "volume": 10},
+							"state":  "Closed", "settlement_at": observed.Add(time.Minute).Unix(),
 						}},
 					}
 					if tc.reason == "overlap_verification_unavailable" || tc.health == "query_failed" {
@@ -164,8 +169,7 @@ func TestMarketIndexTimepriceUsesCoreCacheWithoutStoreFallback(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			deps, closeCalendar := indexCalendarTestDeps(t, server.URL, "20260824")
-			defer closeCalendar()
+			deps := &Deps{RustEngine: server.URL, DataRoot: t.TempDir()}
 			cacheKey := marketCacheKey("index-root-live", tc.upcode, "5")
 			marketDataCache.mu.Lock()
 			delete(marketDataCache.items, cacheKey)
@@ -191,20 +195,27 @@ func TestMarketIndexTimepriceUsesCoreCacheWithoutStoreFallback(t *testing.T) {
 				if response.StatusCode != 200 || body["chart_source"] != "history-cache:KIS" || body["freshness"] != "fresh" || parseFloat64Loose(asMap(body["live_quote"])["bstp_nmix_prpr"]) != 110 {
 					t.Fatalf("unexpected quote/owner: %#v", body)
 				}
+				expectedOutput := 1
+				if attempt == 1 && date != currentDate {
+					expectedOutput = 0
+				}
 				if tc.health == "healthy" {
-					expectedOutput := 1
-					if attempt == 1 {
-						expectedOutput = 0
-					} // Old-day fresh GW cache is display-only after date transition.
-					if len(asArray(body["output"])) != expectedOutput || body["chart_freshness"] != "fresh" || body["chart_data_as_of"] != "20260824" {
+					if len(asArray(body["output"])) != expectedOutput || body["chart_freshness"] != "fresh" || body["chart_data_as_of"] != date {
 						t.Fatalf("healthy chart: %#v", body)
 					}
 				} else if tc.reason == "overlap_verification_unavailable" || tc.health == "query_failed" {
-					if len(asArray(body["output"])) != 0 || len(asArray(body["display_bars"])) != 1 || body["chart_freshness"] != "stale" || body["chart_intraday_verified"] != false || body["chart_cache_verified"] != false || body["chart_data_as_of"] != "20260824" {
+					if len(asArray(body["output"])) != 0 || len(asArray(body["display_bars"])) != 1 || body["chart_freshness"] != "stale" || body["chart_cache_verified"] != false || body["chart_data_as_of"] != date {
 						t.Fatalf("display must retain source date without verification: %#v", body)
 					}
-				} else if len(asArray(body["output"])) != 0 || body["chart_freshness"] != "unavailable" || !strings.Contains(asString(body["chart_stale_reason"]), tc.reason) {
+				} else if len(asArray(body["output"])) != expectedOutput || body["chart_cache_health"] != tc.health {
 					t.Fatalf("abnormal cache must expose reason without filling: %#v", body)
+				}
+				rows := asArray(body["output"])
+				if len(rows) == 0 {
+					rows = asArray(body["display_bars"])
+				}
+				if len(rows) != 1 || parseFloat64Loose(asMap(rows[0])["bstp_nmix_prpr"]) != 105 {
+					t.Fatalf("received price lost: %#v", body)
 				}
 			}
 			if calls.Load() != 2 || storeCalls.Load() != 0 {
@@ -243,7 +254,7 @@ func TestSWP14IndexStaleQuoteCacheDoesNotFeedBenchmark(t *testing.T) {
 	defer server.Close()
 	key := marketCacheKey("index-root-live", "001", "1")
 	row := fiber.Map{"bstp_nmix_prpr": 100, "stck_bsop_date": "20261020", "bsop_hour": "153000"}
-	storeMarketCache(key, domesticIndexTimepriceTRID, fiber.Map{"output": []any{row}, "live_quote": row, "chart_data_as_of": "20261020", "chart_intraday_verified": true}, -time.Second, time.Hour)
+	storeMarketCache(key, domesticIndexTimepriceTRID, fiber.Map{"output": []any{row}, "live_quote": row, "chart_data_as_of": "20261020"}, -time.Second, time.Hour)
 	defer func() { marketDataCache.mu.Lock(); delete(marketDataCache.items, key); marketDataCache.mu.Unlock() }()
 	app := fiber.New()
 	app.Get("/index", marketIndexTimeprice(&Deps{RustEngine: server.URL}))
@@ -256,7 +267,72 @@ func TestSWP14IndexStaleQuoteCacheDoesNotFeedBenchmark(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
-	if resp.StatusCode != 200 || len(asArray(body["output"])) != 0 || len(asArray(body["display_bars"])) != 1 || body["chart_intraday_verified"] != false || body["freshness"] != "stale" {
+	if resp.StatusCode != 200 || len(asArray(body["output"])) != 0 || len(asArray(body["display_bars"])) != 1 || body["freshness"] != "stale" {
 		t.Fatalf("cached observation leaked to current benchmark input: %#v", body)
+	}
+}
+
+func TestIndexMinuteBoundaryUsesReceivedDateWithoutCalendar(t *testing.T) {
+	now := time.Date(2026, 10, 20, 11, 0, 0, 0, kstZone)
+	boundary, err := indexMinuteBoundary(nil, &Deps{DataRoot: t.TempDir()}, now,
+		p3cBar(indexMinuteTestTS(2026, 10, 19, 15, 30), 1, "Closed"),
+		p3cBar(indexMinuteTestTS(2026, 10, 16, 15, 30), 1, "Closed"))
+	if err != nil || boundary.Date != "20261019" {
+		t.Fatalf("received date changed: %+v %v", boundary, err)
+	}
+	boundary, err = indexMinuteBoundary(nil, nil, time.Date(2026, 10, 19, 8, 59, 0, 0, kstZone))
+	if err != nil || boundary.Date != "20261016" {
+		t.Fatalf("Monday before open: %+v %v", boundary, err)
+	}
+
+	var failQuote atomic.Bool
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/ls/index-quote/101" {
+			if failQuote.Load() {
+				w.WriteHeader(503)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"upcode": "101", "index_value": 110, "prev_index": 100})
+			return
+		}
+		var in chartSeriesRequest
+		json.NewDecoder(r.Body).Decode(&in)
+		day, _ := time.ParseInLocation("2006-01-02", in.From, kstZone)
+		bar := p3cBar(day.Add(8*time.Hour+55*time.Minute).Unix(), 3, "Closed")
+		bar.Candle.Open, bar.Candle.High, bar.Candle.Low, bar.Candle.Close = 105, 105, 105, 105
+		json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Health: "healthy", Verified: true, Bars: []chartCacheBar{bar}})
+	}))
+	defer core.Close()
+	key := marketCacheKey("index-root-live", "101", "1")
+	marketDataCache.mu.Lock()
+	delete(marketDataCache.items, key)
+	marketDataCache.mu.Unlock()
+	defer func() { marketDataCache.mu.Lock(); delete(marketDataCache.items, key); marketDataCache.mu.Unlock() }()
+	app := fiber.New()
+	app.Get("/index", marketIndexTimeprice(&Deps{RustEngine: core.URL, DataRoot: t.TempDir()}))
+	for _, stale := range []bool{false, true} {
+		if stale {
+			failQuote.Store(true)
+			marketDataCache.mu.Lock()
+			e := marketDataCache.items[key]
+			e.expiresAt = time.Now().Add(-time.Second)
+			marketDataCache.items[key] = e
+			marketDataCache.mu.Unlock()
+		}
+		resp, err := app.Test(httptest.NewRequest("GET", "/index?FID_INPUT_HOUR_1=60&FID_INPUT_ISCD=2001&FID_COND_MRKT_DIV_CODE=U", nil), testWaitLimitMS(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]any
+		json.NewDecoder(resp.Body).Decode(&out)
+		resp.Body.Close()
+		field, other := "output", "display_bars"
+		if stale {
+			field, other = other, field
+		}
+		rows := asArray(out[field])
+		if resp.StatusCode != 200 || len(rows) != 1 || parseFloat64Loose(asMap(rows[0])["bstp_nmix_prpr"]) != 105 || len(asArray(out[other])) != 0 {
+			t.Fatal("C105 position changed", stale, out)
+		}
 	}
 }

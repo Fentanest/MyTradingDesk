@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/redis/go-redis/v9"
+	"time"
 )
+
+// AuctionTTL is the existing lifetime of a received auction observation.
+const AuctionTTL = 40 * time.Minute
 
 // A single Redis read binds values to the current activation. Pubsub is only a
 // wakeup: always reread this snapshot, so queued old-generation events stay inert.

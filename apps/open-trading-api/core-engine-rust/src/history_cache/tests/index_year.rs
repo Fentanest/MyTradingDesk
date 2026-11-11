@@ -54,6 +54,7 @@ impl provider::Provider for MonthlyFixture {
         assert_eq!((r.to.month(), r.to.day()), (12, 31));
         *calls += 1;
         Ok(provider::Batch {
+            bars: self.rows.iter().map(|c| (c.ts, *c)).collect(),
             confirmed_index_months: self.verified.then(|| (r.key.clone(), self.rows.clone())),
             ..Default::default()
         })
@@ -101,16 +102,9 @@ async fn f14_cache_years_and_required_errors() {
             rows: rows.clone(),
             verified: true,
         };
-        let mut r = r.clone();
-        match case["id"].as_str().unwrap() {
-            "eleven_months" => {
-                p.rows.remove(0);
-            }
-            "duplicate_month" => p.rows.push(rows[0]),
-            "forming_year" => r.as_of = "2024-12-31T23:59:59Z".parse().unwrap(),
-            "unverified_source" => p.verified = false,
-            other => panic!("unknown F14 case {other}"),
-        }
+        assert_eq!(case["id"], "duplicate_month");
+        p.rows.push(rows[0]);
+        let r = r.clone();
         let response = super::super::read(root.to_str().unwrap(), &r, &mut p)
             .await
             .unwrap();
@@ -123,10 +117,21 @@ async fn f14_cache_years_and_required_errors() {
         println!("{}: {reason}", case["id"]);
     }
     assert!(!root.exists(), "synthetic Y must not be stored");
+    // Monthly source rows retain V0 prices; only the consumed yearly prices
+    // exclude them, including the first and last month of the year.
+    let zero_months: Vec<_> = rows.iter().take(12).enumerate().map(|(i, c)|
+        Candle::new(c.ts, 20.0, 19.0, 21.0, 22.0 + i as f64, 0.0)).collect();
+    let mut mixed = zero_months.clone();
+    mixed[5] = Candle::new(mixed[5].ts, 30.0, 31.0, 29.0, 30.0, 3.0);
+    let year_ts = expected[0].ts;
+    assert_eq!(received_years(&mixed).unwrap(),
+        vec![Candle::new(year_ts, 30.0, 31.0, 29.0, 30.0, 3.0)]);
+    assert_eq!(received_years(&zero_months).unwrap(),
+        vec![Candle::new(year_ts, 33.0, 33.0, 33.0, 33.0, 0.0)]);
 }
 
 #[tokio::test]
-async fn requested_coverage_is_separate_from_twelve_month_validity() {
+async fn requested_coverage_keeps_received_year_and_reports_actual_shortage() {
     let _guard = lock_owner_tests();
     let rows: Vec<_> = fixture()["months"]
         .as_array()
@@ -140,12 +145,11 @@ async fn requested_coverage_is_separate_from_twelve_month_validity() {
         verified: true,
     };
     let response = read(&request(), &mut p).await.unwrap();
-    assert_eq!(
-        response.reason.as_deref(),
-        Some("SERIES_INPUT_UNAVAILABLE: overseas index Y requested coverage")
-    );
-    assert!(response.bars.is_empty() && response.block_new_buy);
-    println!("U9-B3: valid 2022 only / request 2022..2024 => SERIES_INPUT_UNAVAILABLE");
+    assert_eq!(response.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), vec![candle(&fixture()["expected"][0])]);
+    assert_eq!(response.reason.as_deref(), Some("insufficient_closed_history"));
+    assert_eq!(response.health, Health::Gap);
+    assert!(response.block_new_buy && response.verified);
+    println!("request2022..2024: received2022 values preserved, actual closed1/required3");
 }
 
 #[tokio::test]
@@ -208,12 +212,12 @@ async fn ls_months_reach_shared_watch_bot_preview_aux_and_benchmark_only_after_c
         outgoing: Default::default(),
     };
     provider::TEST_COORDINATOR.scope(crate::ls_coordinator::Client::test_fixture(url), async {
-        for (instant, last_year) in [("2025-01-01T04:59:59Z", 2023), ("2025-01-01T05:00:00Z", 2024)] {
+        for (instant, last_year) in [("2024-12-31T20:59:59Z", 2023), ("2024-12-31T21:00:00Z", 2024)] {
             let now: DateTime<Utc> = instant.parse().unwrap();
             let available: Vec<_> = months.iter().copied().filter(|c| {
                 DateTime::from_timestamp(c.ts,0).unwrap().year() <= last_year
             }).collect();
-            let baseline = closed_years(&available, now.timestamp()).unwrap();
+            let baseline = received_years(&available).unwrap();
             let context = crate::watch_bot::history::context(&state, crate::series_fetch::RuntimeSeriesContextRequest {
                 plan:&plan, symbol:"AAPL", base_timeframe:"1y", base_candles:&baseline,
                 market_session:Some("regular"), feed_batch:None, now
@@ -241,3 +245,113 @@ async fn ls_months_reach_shared_watch_bot_preview_aux_and_benchmark_only_after_c
 
 #[path = "year_replay.rs"]
 mod year_replay;
+
+// Consume the shared received_cases explicitly; older negative_cases no longer
+// include partial/forming/unattributed source as whole-series rejections.
+async fn shared_received_case(id: &str) {
+    let _guard = lock_owner_tests();
+    let f = fixture();
+    let case = f["received_cases"].as_array().unwrap().iter()
+        .find(|case| case["id"] == id).unwrap();
+    let count = case["month_count"].as_u64().unwrap() as usize;
+    let mut rows = f["months"].as_array().unwrap().iter().take(count).map(candle).collect::<Vec<_>>();
+    let year = case["year"].as_i64().unwrap_or(2022) as i32;
+    if year != 2022 {
+        for row in &mut rows {
+            let d = DateTime::from_timestamp(row.ts, 0).unwrap().date_naive();
+            row.ts = NaiveDate::from_ymd_opt(year, d.month(), d.day()).unwrap()
+                .and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
+        }
+    }
+    struct Received { rows: Vec<Candle>, attributed: bool }
+    impl provider::Provider for Received {
+        async fn fetch(&mut self, r: &Request, calls: &mut usize) -> Result<provider::Batch, provider::Failure> {
+            *calls += 1;
+            Ok(provider::Batch {
+                bars: self.rows.iter().map(|bar| (bar.ts, *bar)).collect(),
+                confirmed_index_months: self.attributed.then(|| (r.key.clone(), self.rows.clone())),
+                ..Default::default()
+            })
+        }
+    }
+    let mut p = Received { rows, attributed: id != "unverified_source" };
+    let mut r = request();
+    r.from = NaiveDate::from_ymd_opt(year, 1, 1).unwrap();
+    r.to = NaiveDate::from_ymd_opt(year, 12, 31).unwrap();
+    r.min_bars = 1;
+    if id == "forming_year" { r.as_of = "2026-06-01T16:00:00Z".parse().unwrap(); }
+    let response = read(&r, &mut p).await.unwrap();
+    let expected = candle(&case["expected"]);
+    assert_eq!(response.bars.iter().map(|bar| bar.candle).collect::<Vec<_>>(), vec![expected],
+        "shared F14 case={id}, health={:?}, reason={:?}, provider_calls={}", response.health, response.reason, response.provider_calls);
+    if id == "unverified_source" { assert_eq!(response.source, case["source"].as_str().unwrap()); }
+    if id == "forming_year" {
+        assert_eq!(response.bars[0].state, PeriodState::Forming);
+        assert_eq!(response.bars[0].settlement_at, "2026-12-31T21:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp());
+        assert!(response.bars[0].current_bar);
+    }
+}
+
+#[tokio::test]
+async fn f14_received_eleven_months_matches_shared_value() { shared_received_case("eleven_months").await; }
+#[tokio::test]
+async fn f14_received_forming_year_matches_shared_value() { shared_received_case("forming_year").await; }
+#[tokio::test]
+async fn f14_received_unattributed_months_matches_shared_value() { shared_received_case("unverified_source").await; }
+
+#[test]
+fn f14_year_visibility_uses_shared_period_end_clock() {
+    let f = fixture();
+    let year = candle(&f["expected"][0]);
+    assert_eq!(visible_at(year.ts), "2022-12-31T21:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp());
+}
+
+#[test]
+fn received_months_quarantine_bad_rows_keep_gaps_and_zero_volume_meaning() {
+    let rows = fixture()["months"].as_array().unwrap().iter().take(4).map(candle).collect::<Vec<_>>();
+    let mut bad_price = rows[1]; bad_price.close = f64::NAN;
+    let bad_time = Candle::new(i64::MAX, 1.0, 1.0, 1.0, 1.0, 1.0);
+    let zero = Candle::new(rows[3].ts, 999.0, 1.0, 999.0, 500.0, 0.0);
+    assert_eq!(received_years(&[rows[0], bad_price, bad_time, rows[2], zero]).unwrap(),
+        vec![Candle::new(rows[0].ts, 101.0, 107.0, 99.0, 104.0, 40.0)]);
+    assert!(received_years(&[bad_price, bad_time]).unwrap().is_empty());
+    assert!(received_years(&[]).unwrap().is_empty());
+    // A missing year does not erase the two actual years.
+    let mut later = rows[2]; later.ts = "2024-03-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp();
+    let years = received_years(&[rows[0], later]).unwrap();
+    assert_eq!(years.len(), 2);
+    assert_eq!(years[0].close, 102.0);
+    assert_eq!(years[1].close, 104.0);
+}
+
+#[tokio::test]
+async fn actual_empty_fetch_failure_and_partial_failure_preserve_received_facts() {
+    let _guard = lock_owner_tests();
+    struct Input { rows: Vec<Candle>, failure: bool, transport: bool }
+    impl provider::Provider for Input {
+        async fn fetch(&mut self, _: &Request, calls: &mut usize) -> Result<provider::Batch, provider::Failure> {
+            *calls += 1;
+            if self.transport { return Err(provider::Failure { health: Health::QueryFailed, reason: "fixture_query_failed" }); }
+            Ok(provider::Batch {
+                bars: self.rows.iter().map(|c| (c.ts, *c)).collect(),
+                failure: self.failure.then_some(provider::Failure { health: Health::QueryFailed, reason: "fixture_query_failed" }),
+                ..Default::default()
+            })
+        }
+    }
+    let r = request();
+    let empty = read(&r, &mut Input { rows: vec![], failure: false, transport: false }).await.unwrap();
+    assert!(empty.bars.is_empty());
+    assert_eq!(empty.last_required_closed_ts, None);
+    assert_eq!(empty.reason.as_deref(), Some("insufficient_closed_history"));
+    let failed = read(&r, &mut Input { rows: vec![], failure: false, transport: true }).await.unwrap();
+    assert_eq!(failed.health, Health::QueryFailed);
+    assert_eq!(failed.reason.as_deref(), Some("fixture_query_failed"));
+    assert!(failed.bars.is_empty() && !failed.verified);
+    let row = candle(&fixture()["months"][0]);
+    let partial = read(&r, &mut Input { rows: vec![row], failure: true, transport: false }).await.unwrap();
+    assert_eq!(partial.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), vec![row]);
+    assert_eq!(partial.health, Health::QueryFailed);
+    assert_eq!(partial.reason.as_deref(), Some("fixture_query_failed"));
+    assert!(!partial.verified);
+}

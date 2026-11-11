@@ -49,6 +49,39 @@ mod tests {
         .scoped("fixture-job", "005930")
     }
 
+    #[test]
+    fn paper_unknown_calendar_keeps_bar_close_buy_but_live_and_closed_stay_held() {
+        use crate::session_evaluation::{BoundaryKind, SessionCalendarState};
+        let state = json!({"algorithm":{"graph":{"entryTrigger":"bar_close","nodes":[
+            {"id":"trigger","kind":"trigger","data":{"trigger":"bar_close"}},
+            {"id":"buy","kind":"action","data":{"action":"buy"}}],
+            "edges":[{"source":"trigger","target":"buy"}]}}});
+        let plan = crate::graph_runtime::model::build_plan_from_builder_state(&state, &BTreeMap::new())
+            .unwrap().unwrap();
+        let at = kst_hhmm_ts(10, 0);
+        let bars = [Candle::new(at - 60, 100.0, 100.0, 100.0, 100.0, 0.0)];
+        for (dry_run, calendar, expected) in [
+            (true, SessionCalendarState::Unknown { reason: "calendar_unverified".into() }, None),
+            (false, SessionCalendarState::Unknown { reason: "calendar_unverified".into() }, Some("calendar_unknown_no_boundary_evidence")),
+            (true, SessionCalendarState::KnownClosed, Some("calendar_known_closed")),
+        ] {
+            let mut context = session_context("J", at);
+            context.calendar_state = calendar;
+            context.evidence = None;
+            let result = evaluate_graph_plan_with_session_context(&plan,
+                &WatchBotStockRuntime::default(), &bars, None, &BTreeMap::new(), &context, dry_run).unwrap();
+            if let Some(reason) = expected {
+                assert!(matches!(result.action, Action::Hold));
+                assert_eq!(result.reason, reason);
+            } else {
+                assert!(matches!(result.action, Action::Buy));
+                // Paper mode does not manufacture a session-open boundary.
+                assert_eq!(context.boundary_due(BoundaryKind::Open, None),
+                    Err("calendar_unknown_no_boundary_evidence".into()));
+            }
+        }
+    }
+
     fn closes(values: &[(i64, f64)]) -> Vec<Candle> {
         values
             .iter()
@@ -678,6 +711,7 @@ mod tests {
             None,
             &BTreeMap::new(),
             &context(kst_hhmm_ts(10, 5), kst_hhmm_ts(10, 5)),
+            false,
         )
         .expect("s");
         assert!(
@@ -694,6 +728,7 @@ mod tests {
             None,
             &BTreeMap::new(),
             &context(open_at + 60, open_at + 60),
+            false,
         )
         .expect("s");
         assert!(
@@ -709,6 +744,7 @@ mod tests {
             None,
             &BTreeMap::new(),
             &context(open_at + 60, open_at + 60),
+            false,
         )
         .expect("duplicate");
         assert!(matches!(duplicate.action, Action::Hold));
@@ -722,6 +758,7 @@ mod tests {
             None,
             &BTreeMap::new(),
             &context(kst_hhmm_ts(10, 5), kst_hhmm_ts(10, 5)),
+            false,
         )
         .expect("s");
         assert!(
@@ -767,6 +804,7 @@ mod tests {
                         None,
                         &BTreeMap::new(),
                         &session_context("J", bars[end - 1].ts),
+                        false,
                     )
                     .expect("legacy backtest step");
                     matches!(signal.action, Action::Buy { .. })
@@ -812,6 +850,7 @@ mod tests {
                         // N2 §4: 16:01 is outside J but valid on the selected
                         // UN axis; an override never changes the session axis.
                         &session_context("UN", bars[end - 1].ts),
+                        false,
                     )
                     .expect("explicit close backtest step")
                     .action,

@@ -11,8 +11,8 @@
 //! exact previous response key when the next request sends `tr_cont=Y`.
 //! N1 additionally preserves the coordinator's exact payload token and rejects
 //! response-body read failures; a missing body is never synthesized as empty JSON.
-//! N14-D binds confirmed background W/M/Y requests to a capability-negotiated,
-//! HMAC-covered ET weekend window. Missing window fields fail before transport.
+//! Data queries use the shared coordinator limits on every day; legacy window
+//! metadata remains signed but is not required for query admission.
 
 use anyhow::{anyhow, Context, Result};
 use hmac::{Hmac, Mac};
@@ -251,11 +251,6 @@ impl Client {
             execution_window,
             max_physical_attempts,
         } = input;
-        if requires_weekend_window(tr, lane, body) && execution_window.is_none() {
-            return Err(anyhow!(
-                "confirmed W/M/Y transport requires signed execution window"
-            ));
-        }
         let request_id = format!(
             "{}-{}-{}",
             self.caller,
@@ -380,41 +375,6 @@ impl Client {
     }
 }
 
-fn requires_weekend_window(tr: &str, lane: &str, body: &Value) -> bool {
-    if tr == "g3204"
-        && us_equity_period()
-        && matches!(
-            body.pointer("/g3204InBlock/exchcd").and_then(Value::as_str),
-            Some("81" | "82")
-        )
-    {
-        return false;
-    }
-    if lane != "background-repair/backfill" {
-        return false;
-    }
-    // CAL-0h: match the coordinator's exact domestic equity exception.
-    // g3204, unified and unknown t8451 venues retain N14-D. US index t3518
-    // weeks left the weekend window (2026-10-22, same as 9/29 equities).
-    if tr == "t8451"
-        && matches!(
-            body.pointer("/t8451InBlock/exchgubun")
-                .and_then(Value::as_str),
-            Some("K" | "N")
-        )
-    {
-        return false;
-    }
-    let field = match tr {
-        "t8451" => body.pointer("/t8451InBlock/gubun"),
-        "g3204" => body.pointer("/g3204InBlock/gubun"),
-        _ => None,
-    }
-    .and_then(Value::as_str)
-    .unwrap_or_default();
-    matches!(field, "3" | "4" | "5")
-}
-
 /// Bounded exponential retry with per-process/time jitter. This only retries
 /// coordinator admission; it never resends an already-issued broker request.
 fn coordinator_retry_delay(attempt: u32) -> std::time::Duration {
@@ -431,7 +391,7 @@ fn coordinator_retry_delay(attempt: u32) -> std::time::Duration {
 #[cfg(test)]
 mod tests {
     use super::{
-        coordinator_retry_delay, requires_weekend_window, ExecuteRequest, ExecuteResponse,
+        coordinator_retry_delay, ExecuteRequest, ExecuteResponse,
         ExecuteResponseWire,
     };
     use serde_json::json;
@@ -508,29 +468,22 @@ mod tests {
         assert_eq!(encoded["continuation"], true);
     }
 
-    #[test]
-    fn n14_d_missing_window_is_detected_only_for_confirmed_background_periods() {
-        assert!(requires_weekend_window(
-            "g3204",
-            "background-repair/backfill",
-            &json!({"g3204InBlock":{"gubun":"3"}}),
-        ));
-        // US index weeks left the weekend window (2026-10-22).
-        assert!(!requires_weekend_window(
-            "t3518",
-            "background-repair/backfill",
-            &json!({"t3518InBlock":{"jgbn":"1"}}),
-        ));
-        assert!(!requires_weekend_window(
-            "g3204",
-            "background-repair/backfill",
-            &json!({"g3204InBlock":{"gubun":"2"}}),
-        ));
-        assert!(!requires_weekend_window(
-            "g3204",
-            "interactive-market-data",
-            &json!({"g3204InBlock":{"gubun":"3"}}),
-        ));
+    #[tokio::test]
+    async fn background_period_without_window_reaches_coordinator() {
+        use super::*;
+        let app = axum::Router::new().route("/v2/execute", axum::routing::post(|| async {
+            axum::Json(json!({"status":200,"headers":{},"payload":{"close":123},"attempts":1,"result":"success","outcome_unknown":false}))
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = Client::test_fixture(format!("http://{address}"));
+        let body = json!({"g3204InBlock":{"gubun":"3"}});
+        let response = client.execute(ExecuteInput { tr:"g3204", lane:"background-repair/backfill", cursor:"", work_unit:"week", body:&body,
+            continuation:Continuation::new("",false), execution_window:None, max_physical_attempts:Some(1) }).await.unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(serde_json::from_str::<Value>(&response.raw_payload).unwrap()["close"], 123);
+        server.abort();
     }
 
     #[test]

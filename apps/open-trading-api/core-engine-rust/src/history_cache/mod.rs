@@ -1,8 +1,6 @@
 //! SPLIT-P3A: core-owned, disposable broker history; no candle ledger/WAL.
-//! Identity includes adjustment and selected session. Only calendar-settled
-//! provider bars persist. Every read validates the last two settled bars before
-//! admitting history; failure never promotes the saved copy to verified data.
-pub(crate) mod query_window;
+//! Identity includes adjustment and selected session. Provider rows retain their
+//! original labels and values; calendar evidence does not admit history rows.
 mod index_year;
 pub(crate) use index_year::visible_at as index_year_visible_at;
 mod provider;
@@ -18,15 +16,17 @@ mod tests;
 
 use crate::candle::Candle;
 use crate::candle_expectations::{
-    Calendar, DateRange, ExpectationEngine, MarketCalendarEntry, PeriodOutcome, PeriodState,
-    SlotOutcome,
+    Calendar, ExpectationEngine, MarketCalendarEntry, PeriodState,
 };
+use crate::candle_expectations::SlotOutcome;
+#[cfg(test)]
+use crate::candle_expectations::{DateRange, PeriodOutcome};
 use anyhow::{bail, Context, Result};
 use axum::{
     extract::{Json, State},
     http::StatusCode,
 };
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -255,13 +255,13 @@ struct Saved {
     #[serde(default)]
     krx_finality_version: u8,
 }
+#[cfg(test)]
 #[derive(Clone, Debug)]
 struct Expected {
     ts: i64,
     settled_at: i64,
     state: PeriodState,
     date: NaiveDate,
-    current_bar: bool,
 }
 pub(crate) struct WtsCalendar(Arc<crate::wts_calendar::LiveSnapshot>);
 impl Calendar for WtsCalendar {
@@ -326,6 +326,7 @@ pub(crate) async fn fetch_period_observation(
     };
     let batch = provider.ls(request, &mut 0, None, max_pages as usize).await
         .map_err(|e| anyhow::anyhow!(e.reason))?;
+    if let Some(failure) = batch.failure { bail!(failure.reason); }
     batch.observation.context("provider observation missing")
 }
 
@@ -344,6 +345,7 @@ pub(crate) async fn fetch_for_watch_bot(
     read_for_consumer(&state.data_root, request, &mut provider, true).await
 }
 
+#[cfg(test)]
 fn continuity_start(root: &str, request: &Request) -> Result<NaiveDate> {
     let snapshot = crate::wts_calendar::load(root)?;
     let mut start = if request.key.axis == "UN" {
@@ -363,6 +365,7 @@ fn continuity_start(root: &str, request: &Request) -> Result<NaiveDate> {
     Ok(start)
 }
 
+#[cfg(test)]
 fn expected(root: &str, request: &Request) -> Result<Vec<Expected>> {
     let snapshot = crate::wts_calendar::load(root)?;
     let engine = ExpectationEngine::with_calendar(
@@ -388,7 +391,6 @@ fn expected(root: &str, request: &Request) -> Result<Vec<Expected>> {
                                 ts: s.ts,
                                 settled_at: s.settled_at,
                                 date,
-                                current_bar: s.settled_at > request.as_of.timestamp(),
                                 state: if s.settled_at <= request.as_of.timestamp() {
                                     PeriodState::Closed
                                 } else {
@@ -424,23 +426,12 @@ fn expected(root: &str, request: &Request) -> Result<Vec<Expected>> {
         };
         match outcome {
             PeriodOutcome::Available { periods, .. } => {
-                for mut p in periods {
-                    // Capture the ordinary period clock before KC adds a next-day
-                    // confirmation wait. A past bucket is never today's live bar.
-                    let today = request.as_of.with_timezone(&if request.key.market == "kr" {
-                        chrono_tz::Asia::Seoul
-                    } else { chrono_tz::America::New_York }).date_naive();
-                    let (start, end) = p.timeframe.bounds(p.last_trading_date)?;
-                    let current_bar = p.state == PeriodState::Forming && (start..=end).contains(&today);
-                    if finality::applies(&request.key) {
-                        finality::apply(&engine, &mut p, request.as_of);
-                    }
+                for p in periods {
                     out.push(Expected {
                         ts: p.physical_ts,
                         settled_at: p.settlement_at,
                         state: p.state,
                         date: p.last_trading_date,
-                        current_bar,
                     });
                 }
             }
@@ -457,78 +448,6 @@ fn expected(root: &str, request: &Request) -> Result<Vec<Expected>> {
     Ok(out)
 }
 
-fn last_required_closed(root: &str, request: &Request) -> Result<i64> {
-    let zone = if request.key.market == "kr" {
-        chrono_tz::Asia::Seoul
-    } else {
-        chrono_tz::America::New_York
-    };
-    let mut end = request.clone();
-    end.to = request.as_of.with_timezone(&zone).date_naive();
-    loop {
-        if end.to < continuity_start(root, request)? {
-            bail!("calendar_unverified");
-        }
-        end.from = end.to;
-        // Evaluate complete periods using the existing Forming/Closed contract,
-        // independently of the caller's requested history range.
-        let periods = match expected(root, &end) {
-            Ok(periods) => periods,
-            // No session has started in this period yet. Keep looking back;
-            // missing or unverified calendar authority must still stop us.
-            Err(e) if e.to_string() == "period_not_started" => vec![],
-            Err(e) => return Err(e),
-        };
-        if let Some(e) = periods
-            .iter()
-            .rev()
-            .find(|e| e.state == PeriodState::Closed)
-        {
-            return Ok(e.ts);
-        }
-        let start = if request.key.timeframe.ends_with('m') {
-            end.to
-        } else {
-            crate::candle_expectations::Timeframe::parse(&request.key.timeframe)?
-                .bounds(end.to)?
-                .0
-        };
-        end.to = start.pred_opt().context("date overflow")?;
-    }
-}
-
-// F3: the watch-bot minute window ends at the newest settled calendar slot.
-// Count slots, not supplied bars: missing data must never extend the window.
-// Transport still queries whole dates; continuity below uses the exact slots.
-fn watch_bot_minute_window(root: &str, request: &mut Request) -> Result<Vec<Expected>> {
-    let first_calendar_date = continuity_start(root, request)?;
-    let mut day = request.clone();
-    let mut slots = Vec::new();
-    loop {
-        if day.to < first_calendar_date {
-            // F4: retain the original provider range; only calendar-backed
-            // slots participate in continuity. Never invent older slots.
-            slots.reverse();
-            return Ok(slots);
-        }
-        day.from = day.to;
-        for slot in expected(root, &day)?.into_iter().rev() {
-            if slot.state == PeriodState::Closed {
-                slots.push(slot);
-                if slots.len() == MAX_BARS {
-                    request.from = slots.last().expect("nonempty window").date;
-                    slots.reverse();
-                    return Ok(slots);
-                }
-            }
-        }
-        if day.to == request.from {
-            slots.reverse();
-            return Ok(slots);
-        }
-        day.to = day.to.pred_opt().context("date overflow")?;
-    }
-}
 
 impl Response {
     fn new(r: &Request) -> Self {
@@ -564,18 +483,53 @@ impl Response {
     fn fail(mut self, health: Health, reason: &str) -> Self {
         self.health = health;
         self.reason = Some(reason.into());
-        self.bars.clear();
+        self.verified = false;
         self
     }
 }
+pub(crate) fn bar_timing(key: &Key, ts: i64) -> Result<(i64, i64)> {
+    let (start, settlement_at) = if key.timeframe.ends_with('m') {
+        let minutes = crate::candle_time::minute_ncnt(&key.timeframe).context("minute interval")?;
+        (ts, ts + i64::from(minutes) * 60)
+    } else {
+        let date = provider::bar_date(key, ts)?;
+        let (start, end) = crate::candle_expectations::Timeframe::parse(&key.timeframe)?.bounds(date)?;
+        let midnight = |d: NaiveDate| d.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
+        let end_at = if key.market == "kr" {
+            midnight(end) + 16 * 3600
+        } else {
+            use chrono::Datelike;
+            chrono_tz::America::New_York.with_ymd_and_hms(end.year(), end.month(), end.day(), 16, 0, 0)
+                .single().context("period close")?.timestamp()
+        };
+        let start_at = if key.market == "kr" {
+            midnight(start) - 9 * 3600
+        } else {
+            use chrono::Datelike;
+            chrono_tz::America::New_York.with_ymd_and_hms(start.year(), start.month(), start.day(), 0, 0, 0)
+                .single().context("period start")?.timestamp()
+        };
+        (start_at, end_at)
+    };
+    Ok((start, settlement_at))
+}
+
+fn observed_bar(request: &Request, candle: Candle) -> Result<Bar> {
+    let at = request.as_of.timestamp();
+    let (start, settlement_at) = bar_timing(&request.key, candle.ts)?;
+    Ok(Bar { candle, settlement_at,
+        state: if at >= settlement_at { PeriodState::Closed } else { PeriodState::Forming },
+        current_bar: at >= start && at < settlement_at })
+}
+
 fn valid_bar(c: &Candle) -> bool {
     [c.open, c.high, c.low, c.close, c.volume]
         .iter()
         .all(|n| n.is_finite())
         && c.ts > 0
-        && c.low > 0.0
-        && c.high >= c.open.max(c.close)
-        && c.low <= c.open.min(c.close)
+        && [c.open, c.high, c.low, c.close].iter().all(|price| *price > 0.0)
+        && (c.volume == 0.0
+            || (c.high >= c.open.max(c.close) && c.low <= c.open.min(c.close)))
         && c.volume >= 0.0
 }
 fn load(path: &Path, key: &Key) -> Result<Option<Saved>> {
@@ -586,17 +540,28 @@ fn load(path: &Path, key: &Key) -> Result<Option<Saved>> {
     if std::fs::metadata(path)?.len() > MAX_BYTES {
         bail!("cache byte limit");
     }
-    let saved: Saved = serde_json::from_slice(&std::fs::read(path)?)?;
-    if finality::applies(key) && saved.krx_finality_version != 1 {
-        bail!("KRX cache needs next-trading-day response evidence");
-    }
-    if saved.key != *key
-        || saved.bars.len() > MAX_BARS
-        || saved.bars.iter().any(|c| !valid_bar(c))
-        || saved.bars.windows(2).any(|pair| pair[0].ts >= pair[1].ts)
-    {
+    let mut saved: Saved = serde_json::from_slice(&std::fs::read(path)?)?;
+    if saved.key != *key || saved.bars.len() > MAX_BARS {
         bail!("invalid cache snapshot");
     }
+    let mut previous_ts = None;
+    saved.bars.retain(|c| {
+        let reason = if !valid_bar(c) {
+            Some("invalid_ohlcv")
+        } else if previous_ts.is_some_and(|ts| ts >= c.ts) {
+            Some("non_increasing_timestamp")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            tracing::warn!(market = %key.market, axis = %key.axis, symbol = %key.symbol,
+                timeframe = %key.timeframe, adjusted = key.adjusted, session = %key.session,
+                ts = c.ts, reason, "history cache row quarantined");
+            return false;
+        }
+        previous_ts = Some(c.ts);
+        true
+    });
     Ok(Some(saved))
 }
 fn save(dir: &Path, path: &Path, saved: &Saved) -> Result<()> {
@@ -657,7 +622,8 @@ async fn read_with_intent<P: provider::Provider>(
     };
     let owner_wait = started.elapsed();
     let mut timed = ownership::TimedProvider::new(p);
-    let result = Box::pin(read_owned(root, request, &mut timed, watch_bot, periodic)).await;
+    let result = ownership::CACHE_ROOT.scope((root.to_owned(), request.key.clone()),
+        Box::pin(read_owned(root, request, &mut timed, watch_bot, periodic))).await;
     let total = started.elapsed();
     if total >= std::time::Duration::from_secs(1) {
     tracing::info!(symbol = %request.key.symbol, axis = %request.key.axis,
@@ -677,56 +643,34 @@ async fn read_owned<P: provider::Provider>(
 ) -> Result<Response> {
     // U35 is consumption only: never load/save a synthetic Y snapshot.
     if request.key.all_sessions() {
-        // Display-only acquisition: common owner/provider/progress, followed by
-        // the existing receipt/calendar projection. Never save or mint official bars.
         let mut response = Response::new(request);
         let mut calls = 0;
-        let batch = Box::pin(revalidation::acquire(root, request, p, &mut calls, periodic)).await;
-        response.provider_calls = calls;
-        let observation = match batch {
+        let (batch, check) = match Box::pin(revalidation::acquire(root, request, p, &mut calls, periodic)).await {
+            Ok(value) => value,
             Err(e) => return Ok(response.fail(e.health, e.reason)),
-            Ok((batch, check)) if batch.pending_before.is_none() =>
-                crate::chart_view::Observation::Complete((batch.observation, check)),
-            Ok(_) => crate::chart_view::Observation::Failed,
         };
-        // The plan carries only disposable observation/check data to the HTTP
-        // renderer. It cannot enter the official bar/save path below.
-        return Ok(match crate::chart_view::observation_plan(observation, true, None) {
-            crate::chart_view::ObservationPlan::Ready((observation, check)) => {
-                response.observation = observation;
-                response.observation_check = check;
-                response.health = Health::Healthy;
-                // API query completion only: there are no admitted/saved bars
-                // on this observation path, and buy protections remain set.
-                response.verified = true;
-                response
-            },
-            _ => response.fail(Health::Unverified, "history_backfill_in_progress"),
+        response.provider_calls = calls;
+        let bars = display_acquisition::persist_received(root, request, &batch, batch.pending_before)?;
+        response.bars = bars.into_iter().filter(|c|
+            provider::bar_date(&request.key, c.ts).is_ok_and(|d| (request.from..=request.to).contains(&d)))
+            .map(|c| observed_bar(request, c)).collect::<Result<_>>()?;
+        response.observation = batch.observation;
+        response.observation_check = check;
+        return Ok(if let Some(failure) = batch.failure {
+            response.fail(failure.health, failure.reason)
+        } else if batch.pending_before.is_some() {
+            response.fail(Health::Unverified, "history_backfill_in_progress")
+        } else {
+            response.health = Health::Healthy;
+            response.verified = true;
+            response
         });
     }
+
     if request.key.consumed_index_year() {
         return index_year::read(request, p).await;
     }
     let mut response = Response::new(request);
-    let authority = crate::wts_calendar::load(root).ok();
-    let mut bounded = request.clone();
-    let calendar = match if watch_bot && request.key.timeframe.ends_with('m') {
-        watch_bot_minute_window(root, &mut bounded)
-    } else {
-        expected(root, request)
-    } {
-        Ok(e) => e,
-        Err(_) => return Ok(response.fail(Health::Unverified, "calendar_unverified")),
-    };
-    let request = &bounded;
-    if calendar.len() > MAX_BARS {
-        bail!("request exceeds thin cache bar limit");
-    }
-    response.last_required_closed_ts = match last_required_closed(root, request) {
-        Ok(ts) => Some(ts),
-        Err(_) => return Ok(response.fail(Health::Unverified, "calendar_unverified")),
-    };
-    response.continuity_from = Some(continuity_start(root, request)?);
     let dir = Path::new(root).join("history-cache");
     let path = dir.join(format!("{}.json", request.key.file_id()?));
     let mut saved = match load(&path, &request.key) {
@@ -737,23 +681,18 @@ async fn read_owned<P: provider::Provider>(
             None
         }
     };
+    if request.key.index() {
+        response.display_bars = saved.as_ref().into_iter().flat_map(|s| &s.bars)
+            .filter(|c| provider::bar_date(&request.key, c.ts).is_ok_and(|d|
+                (request.from..=request.to).contains(&d)))
+            .map(|c| observed_bar(request, *c)).collect::<Result<_>>()?;
+    }
     let anchors = saved
         .as_ref()
         .map(|s| s.bars.iter().rev()
             .filter(|c| provider::bar_date(&request.key, c.ts).is_ok_and(|d| d <= request.to))
             .take(2).copied().collect::<Vec<_>>())
         .unwrap_or_default();
-    if request.key.index() {
-        // Saved rows have already passed schema and settlement validation.
-        // Recheck this request's calendar before exposing their original dates.
-        if let Some(s) = &saved {
-            response.display_bars = calendar.iter()
-                .filter(|e| e.state == PeriodState::Closed)
-                .filter_map(|e| s.bars.iter().find(|c| c.ts == e.ts).map(|c| Bar {
-                    candle: *c, state: e.state, settlement_at: e.settled_at, current_bar: false,
-                })).collect();
-        }
-    }
     let known_first = saved.as_ref().and_then(|s| s.first_supplied_ts.or_else(|| s.bars.first().map(|c| c.ts)));
     let pending_before = saved.as_ref().and_then(|s| s.pending_before);
     let stock_daily = request.key.market == "kr" && !request.key.index() && request.key.timeframe == "D";
@@ -763,22 +702,9 @@ async fn read_owned<P: provider::Provider>(
         // On a warm covered range fetch only the tail plus its two overlap bars.
         let first_date = provider::bar_date(&request.key, first.ts)?;
         if pending_before.is_some()
-            || saved.as_ref().is_some_and(|s| {
-                // Calendar coverage alone cannot prove the older provider-only
-                // prefix of a newly enlarged warmup request. Re-read that range.
-                (prefix_covered(s) || request.from >= response.continuity_from.expect("calendar start")
-                    || (watch_bot
-                        && request.key.timeframe.ends_with('m')
-                        && s.bars.len() == MAX_BARS)
-                    || s.bars.first().is_some_and(|c| {
-                        provider::bar_date(&request.key, c.ts).is_ok_and(|d| d <= request.from)
-                    }))
-                    && calendar
-                        .iter()
-                        .filter(|e| e.state == PeriodState::Closed)
-                        .all(|e| s.bars.iter().any(|c| c.ts == e.ts)
-                            || (prefix_covered(s) && known_first.is_some_and(|first| e.ts < first)))
-            })
+            || saved.as_ref().is_some_and(|s| prefix_covered(s)
+                || (watch_bot && request.key.timeframe.ends_with('m') && s.bars.len() == MAX_BARS)
+                || s.bars.first().is_some_and(|c| provider::bar_date(&request.key, c.ts).is_ok_and(|d| d <= request.from)))
         {
             query.from = first_date.min(request.to);
         } else {
@@ -791,10 +717,7 @@ async fn read_owned<P: provider::Provider>(
     let mut calls = 0;
     let mut batch = match p.fetch(&query, &mut calls).await {
         Ok(b) => b,
-        Err(e) => {
-            response.provider_calls = calls;
-            return Ok(response.fail(e.health, e.reason));
-        }
+        Err(e) => provider::Batch { failure: Some(e), pending_before: Some(query.to), ..Default::default() },
     };
     response.provider_calls = calls;
     // KIS index minutes have no historical cursor. Once the entire saved
@@ -807,10 +730,11 @@ async fn read_owned<P: provider::Provider>(
         && saved.as_ref().and_then(|s| s.bars.last()).is_some_and(|last| {
             batch.bars.first_key_value().is_some_and(|(first, _)| last.ts < *first)
         });
+    let received_source_bars = batch.bars.clone();
     if provider::normalize(root, &query, &mut batch).is_err() {
         return Ok(response.fail(Health::Unverified, "provider_response_invalid"));
     }
-    if !anchors.is_empty() {
+    if !anchors.is_empty() && batch.failure.is_none() {
         let mismatch = anchors
             .iter()
             .any(|old| batch.bars.get(&old.ts).is_some_and(|new| old != new));
@@ -827,34 +751,33 @@ async fn read_owned<P: provider::Provider>(
             let kr_daily = request.key.market == "kr" && request.key.timeframe == "D";
             if !(kr_daily && query.from <= request.from && query.to >= request.to
                 && batch.pending_before.is_none()) {
-                batch = match p.fetch(request, &mut calls).await {
+                let mut fresh = match p.fetch(request, &mut calls).await {
                     Ok(b) => b,
-                    Err(e) => {
-                        response.provider_calls = calls;
-                        return Ok(response.fail(e.health, e.reason));
-                    }
+                    Err(e) => provider::Batch { failure: Some(e), pending_before: Some(request.to), ..Default::default() },
                 };
+                let mut received = received_source_bars;
+                received.extend(fresh.bars);
+                fresh.bars = received;
+                batch = fresh;
                 if provider::normalize(root, request, &mut batch).is_err() {
                     return Ok(response.fail(Health::Unverified, "provider_response_invalid"));
                 }
             }
         } else if absent {
             // A bounded minute walk can stop before reaching its overlap.
-            // Keep the saved copy untouched and unverified until the next
-            // complete read; do not turn ordinary backfill into a hard error.
+            // Preserve received and saved rows while leaving the unfinished
+            // overlap unverified until a complete read.
             if request.key.timeframe.ends_with('m') && !request.key.index()
                 && batch.pending_before.is_some() {
-                return Ok(response.fail(Health::Unverified, "history_backfill_in_progress"));
-            }
-            if starts_new_segment && !batch.bars.is_empty() {
+                batch.failure = Some(provider::Failure { health: Health::Unverified, reason: "history_backfill_in_progress" });
+            } else if starts_new_segment && !batch.bars.is_empty() {
                 // No old row is verified or merged. Atomically replace only
-                // after calendar/finality checks below; missing dates retain
-                // provider_not_provided continuity, never fabricated candles.
+                // through the normal save below, without fabricating missing rows.
                 saved = None;
                 response.display_bars.clear();
                 response.discarded = true;
             } else {
-                return Ok(response.fail(Health::Unverified, "overlap_verification_unavailable"));
+                batch.failure = Some(provider::Failure { health: Health::Unverified, reason: "overlap_verification_unavailable" });
             }
         }
     }
@@ -863,18 +786,12 @@ async fn read_owned<P: provider::Provider>(
     // to resume older whole days. No saved bar bypasses overlap validation.
     // With no saved anchors the first query already covers the full request.
     if !response.discarded && !anchors.is_empty() {
-        if pending_before.is_some() && batch.pending_before.is_some() {
-            return Ok(response.fail(Health::Unverified, "history_backfill_in_progress"));
-        }
-        if let Some(before) = pending_before.filter(|d| *d >= request.from) {
+        if let Some(before) = pending_before.filter(|d| *d >= request.from && batch.pending_before.is_none() && batch.failure.is_none()) {
             let mut older = request.clone();
             older.to = before;
             let mut backfill = match p.fetch(&older, &mut calls).await {
                 Ok(b) => b,
-                Err(e) => {
-                    response.provider_calls = calls;
-                    return Ok(response.fail(e.health, e.reason));
-                }
+                Err(e) => provider::Batch { failure: Some(e), pending_before: Some(before), ..Default::default() },
             };
             if provider::normalize(root, &older, &mut backfill).is_err() {
                 return Ok(response.fail(Health::Unverified, "provider_response_invalid"));
@@ -882,19 +799,19 @@ async fn read_owned<P: provider::Provider>(
             if backfill.rights_changed {
                 discard(&path)?;
                 response.discarded = true;
-                return Ok(response.fail(Health::Unverified, "backfill_rights_changed"));
+                saved = None;
+                backfill.failure = Some(provider::Failure { health: Health::Unverified, reason: "backfill_rights_changed" });
             }
             batch.bars.extend(backfill.bars);
             batch.absences.extend(backfill.absences);
             batch.received_at = batch.received_at.zip(backfill.received_at).map(|(a, b)| a.min(b));
             batch.pending_before = backfill.pending_before;
+            batch.failure = backfill.failure;
         }
     }
     response.provider_calls = calls;
     let pending_before = batch.pending_before;
-    let covered_from = if stock_daily && pending_before.is_none()
-        && (!finality::applies(&request.key) || request.from >= response.continuity_from.expect("calendar start")
-            || finality::archived(&request.key.timeframe, response.continuity_from.expect("calendar start").pred_opt().context("date overflow")?)?)
+    let covered_from = if stock_daily && pending_before.is_none() && batch.failure.is_none()
     {
         Some(saved.as_ref().and_then(|s| s.covered_from).map_or(if response.discarded { request.from } else { query.from }, |old| old.min(query.from)))
     } else {
@@ -903,109 +820,18 @@ async fn read_owned<P: provider::Provider>(
     let mut merged: BTreeMap<i64, Candle> = saved
         .map(|s| s.bars.into_iter().map(|c| (c.ts, c)).collect())
         .unwrap_or_default();
-    // Re-evaluate finality for the fetched tail using this exact calendar and
-    // as_of. Saved history outside this requested range is never returned here.
-    let mut query_expectation = request.clone();
-    query_expectation.from = query.from.min(request.from);
-    query_expectation.to = query.to.max(request.to);
-    let mut fetched_expected = match expected(root, &query_expectation) {
-        Ok(e) => e,
-        Err(_) => return Ok(response.fail(Health::Unverified, "calendar_unverified")),
-    };
-    // Time passing cannot promote an earlier response. Missing receipt evidence
-    // stays provisional, including after a retry or partial backfill.
-    if finality::applies(&request.key) {
-        for e in &mut fetched_expected {
-            if !finality::archived(&request.key.timeframe, e.date)?
-                && batch.received_at.is_none_or(|at| at.timestamp() < e.settled_at) {
-                e.state = PeriodState::Forming;
-            }
-        }
-    }
-    for e in &fetched_expected {
-        if e.state == PeriodState::Closed {
-            if let Some(c) = batch.bars.get(&e.ts) {
-                merged.insert(e.ts, *c);
-            }
-        } else {
-            merged.remove(&e.ts);
-        }
-    }
-    let continuity_from = response.continuity_from.expect("validated calendar start");
-    for c in batch.bars.values() {
-        let date = provider::bar_date(&request.key, c.ts)?;
-        if date >= request.from && date < continuity_from {
-            if finality::applies(&request.key) && !finality::archived(&request.key.timeframe, date)? {
-                // Post-launch provider-only history has no admitted next-day calendar
-                // proof. Return the observation, but never persist it as Closed.
-                merged.remove(&c.ts);
-                response.bars.push(Bar { candle: *c, state: PeriodState::Forming, settlement_at: 0, current_bar: false });
-            } else {
-                merged.insert(c.ts, *c);
-            }
-        }
-    }
-    for c in merged.values() {
-        let date = provider::bar_date(&request.key, c.ts)?;
-        if date >= request.from && date <= request.to && date < continuity_from {
-            response.bars.push(Bar {
-                candle: *c,
-                state: PeriodState::Closed,
-                settlement_at: c.ts,
-                current_bar: false,
-            });
-        }
-    }
-    // Explicit evidence of no trade/restricted supply replaces an older bar.
-    for ts in batch.absences.keys() {
-        merged.remove(ts);
-    }
+    merged.extend(batch.bars.iter().map(|(ts, c)| (*ts, *c)));
     let first_supplied = merged.keys().next().copied();
     let first_supplied_ts = match (known_first, first_supplied) {
         (Some(old), Some(new)) => Some(old.min(new)),
         (old, new) => old.or(new),
     };
-    for expected in &calendar {
-        let e = if finality::applies(&request.key) {
-            fetched_expected.iter().find(|e| e.ts == expected.ts).unwrap_or(expected)
-        } else { expected };
-        if (watch_bot || (stock_daily && covered_from.is_some_and(|from| from <= request.from)))
-            && !request.key.index() && pending_before.is_none()
-            && first_supplied_ts.is_some_and(|first| e.ts < first)
-        {
-            continue; // stock pre-listing; an index's expired supply window is missing history
+    for c in merged.values() {
+        let date = provider::bar_date(&request.key, c.ts)?;
+        if (request.from..=request.to).contains(&date) {
+            response.bars.push(observed_bar(request, *c)?);
+            response.continuity.push(Continuity { ts: c.ts, state: Health::Healthy });
         }
-        if e.state == PeriodState::Forming {
-            if let Some(c) = batch.bars.get(&e.ts) {
-                response.bars.push(Bar {
-                    candle: *c,
-                    state: e.state,
-                    settlement_at: e.settled_at,
-                    current_bar: e.current_bar,
-                });
-            }
-            continue;
-        }
-        let state = if let Some(h) = batch.absences.get(&e.ts) {
-            *h
-        } else if let Some(c) = merged.get(&e.ts) {
-            response.bars.push(Bar {
-                candle: *c,
-                state: e.state,
-                settlement_at: e.settled_at,
-                current_bar: false,
-            });
-            Health::Healthy
-        } else if batch
-            .bars
-            .first_key_value()
-            .is_none_or(|(first, _)| e.ts < *first)
-        {
-            Health::ProviderNotProvided
-        } else {
-            Health::Gap
-        };
-        response.continuity.push(Continuity { ts: e.ts, state });
     }
     if watch_bot && request.key.timeframe.ends_with('m') && response.bars.len() > MAX_BARS {
         response.bars.drain(..response.bars.len() - MAX_BARS);
@@ -1017,19 +843,11 @@ async fn read_owned<P: provider::Provider>(
         } else {
             pending_before
         };
-    response.health = response
-        .continuity
-        .iter()
-        .find(|s| s.state != Health::Healthy)
-        .map_or(Health::Healthy, |s| s.state);
-    let closed_view = crate::chart_view::project(&response.bars,
-        |b| b.state == PeriodState::Closed,
-        |b| b.state == PeriodState::Closed && Some(b.candle.ts) == response.last_required_closed_ts,
-        usize::MAX);
-    if response.health == Health::Healthy
-        && ((!watch_bot || request.key.timeframe.ends_with('m')) && closed_view.matched < request.min_bars
-            || closed_view.current.is_none())
-    {
+    response.last_required_closed_ts = response.bars.iter().rev()
+        .find(|b| b.state == PeriodState::Closed).map(|b| b.candle.ts);
+    response.health = Health::Healthy;
+    let closed_count = response.bars.iter().filter(|b| b.state == PeriodState::Closed).count();
+    if closed_count < request.min_bars {
         response.health = Health::Gap;
         response.reason = Some("insufficient_closed_history".into());
     }
@@ -1037,14 +855,11 @@ async fn read_owned<P: provider::Provider>(
         response.health = Health::Unverified;
         response.reason = Some("history_backfill_in_progress".into());
     }
-    if authority
-        .as_ref()
-        .is_none_or(|s| !s.is_current().unwrap_or(false))
-    {
-        response.display_bars.clear();
-        return Ok(response.fail(Health::Unverified, "calendar_changed_during_fetch"));
+    if let Some(failure) = &batch.failure {
+        response.health = failure.health;
+        response.reason = Some(failure.reason.into());
     }
-    response.verified = pending_before.is_none();
+    response.verified = pending_before.is_none() && batch.failure.is_none();
     if !watch_bot && response.verified {
         response.minute_display = batch.minute_display;
     }
@@ -1057,6 +872,7 @@ async fn read_owned<P: provider::Provider>(
     if bars.len() > MAX_BARS {
         bars.drain(..bars.len() - MAX_BARS);
     }
+    if !bars.is_empty() || batch.failure.is_none() {
     save(
         &dir,
         &path,
@@ -1069,6 +885,7 @@ async fn read_owned<P: provider::Provider>(
             krx_finality_version: if finality::applies(&request.key) { 1 } else { 0 },
         },
     )?;
+    }
     Ok(response)
 }
 
@@ -1090,20 +907,30 @@ pub async fn api(
         )
     })?;
     if input.display_acquisition.is_some() {
-        return display_acquisition::api(state, request, input).await;
+        let desk = input.desk.clone();
+        let mut response = display_acquisition::api(state, request, input).await?;
+        if let Some(desk) = desk { crate::ls_overseas_chart::apply_desk_days(&mut response.0, &desk); }
+        return Ok(response);
     }
     let work = async {
         if input.control.is_some() && !request.key.timeframe.ends_with('m') { bail!("control requires minute"); }
         let periodic = input.desk.as_ref().is_some_and(|d| d.validation.as_deref() == Some("periodic"));
         let validation = input.desk.as_ref().is_some_and(|d| matches!(d.validation.as_deref(), Some("periodic" | "reconnect" | "session_transition")));
         let mut response = crate::us_chart_lane::VALIDATION.scope(validation, Box::pin(fetch_chart(&state, &request, periodic))).await?;
-        if let (Some(desk), Some(acquisition)) = (input.desk, response.observation.take()) {
+        if let (Some(desk), Some(acquisition)) = (input.desk.clone(), response.observation.take()) {
             response.desk_chart_response = Some(crate::ls_overseas_chart::render_history_observation(&state, &request, desk, acquisition, response.observation_check.take()).await);
         }
         Ok(response)
     };
     let result = if let Some(c) = input.control.clone() { control::controlled(c, work).await } else { work.await };
-    result.map(Json).map_err(|_| {
+    let result = match result {
+        Err(e) if e.to_string().contains("minute expired") => display_acquisition::received_after_expiry(&state.data_root, &request),
+        other => other,
+    };
+    result.map(|mut response| {
+        if let Some(desk) = input.desk.as_ref() { crate::ls_overseas_chart::apply_desk_days(&mut response, desk); }
+        Json(response)
+    }).map_err(|_| {
         (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({"error":"history_cache_unavailable","message":"과거 시세를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요."})),

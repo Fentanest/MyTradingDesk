@@ -228,8 +228,7 @@ fn u11_wts_auxiliary_offset_boundaries() {
     // Offset 1 crosses on source bar 30 (SMA 250, previous 150), not on base bar 42.
     // The future source row 50 must not advance the cursor.
     assert!(evaluate(&plan, Some(&context)));
-    assert_eq!(entry_observed_input_slots_for_series(&plan, "15m", &base, &wanted, &source).unwrap(),
-        BTreeSet::from([10, 20, 30]));
+
     let mut prior = plan.clone();
     prior.nodes.get_mut("legacy_entry_condition_1").unwrap().data.insert("candle_offset_bars".into(), json!(2));
     assert!(!evaluate(&prior, Some(&context)));

@@ -7,6 +7,7 @@ const output = process.env.N13_ARTIFACT_DIR!;
 const start = Date.parse('2026-11-04T00:00:00Z') / 1000;
 const stocks = [['010130','고려아연',1300000],['021240','코웨이',100000],['005930','삼성전자',80000]] as const;
 test.use({ serviceWorkers: 'block', video:'off', trace:'off', launchOptions:{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH} });
+test.beforeEach(async ({ isMobile }) => { test.skip(isMobile, "데스크톱 차트 조작 fixture — 모바일 전용 스펙에서 검증"); });
 test('shared no-trade display: two sparse stocks and an active control, 1/3/60m', async ({page}) => {
  test.setTimeout(180000); mkdirSync(output,{recursive:true}); const results: object[]=[];
  await page.route('**/auth/status',r=>r.fulfill({json:{configured:true,authenticated:true,time_anchor:{anchor_id:'a'.repeat(32),server_ms:Date.now()}}}));
@@ -21,7 +22,7 @@ test('shared no-trade display: two sparse stocks and an active control, 1/3/60m'
    for(let i=0;i<240;i+=step){const rows=minutes.filter(m=>m.candle.ts>=start+i*60&&m.candle.ts<start+(i+step)*60).map(m=>m.candle);if(!rows.length || (step>1&&rows.length!==step))continue;const f=rows[0],l=rows.at(-1)!;candles.push({ts:start+i*60,o:f.open,h:Math.max(...rows.map(b=>b.high)),l:Math.min(...rows.map(b=>b.low)),c:l.close,v:rows.reduce((s,b)=>s+b.volume,0),finality:'final'});}
    return r.fulfill({json:{source:'history-cache:KIS',venue:'unified',period:step+'m',candles,error:'',empty_reason:active?'':'일부 데이터 없음',provider_error_class:active?'':'gap',current_bar_state:'not_expected',minute_display:{minutes,api_authority_before:end,sessions:[{session:'UN:regular',trading_date:'2026-11-04',window_start:start,window_end:end,first_trade_ts:minutes[0].candle.ts,api_authority_before:end,complete:true,pagination_complete:true,session_start_reached:true,supply_policy_clear:true,parsing_ok:true}]}}});
  });
- await page.goto(base+'/markets');
+ await page.goto(base+'/trading/markets');
  for(const [code,name] of stocks){
    await page.locator(`[data-desk-symbol="${code}"]`).click();
    for(const period of ['1m','3m','60m']){

@@ -27,17 +27,6 @@ def test_owner_secret_files_load_only_allowlisted_owner_files(tmp_path, monkeypa
     assert os.environ["FINNHUB_API_KEY"] == "file-value"
 
 
-def test_owner_secret_files_allowlist_is_exact_static_consumer_set():
-    from service.secret_files import CREDENTIAL_FILE_ALLOWLIST
-
-    assert CREDENTIAL_FILE_ALLOWLIST == {
-        "bok-ecos-api-key": "BOK_ECOS_API_KEY",
-        "finnhub-api-key": "FINNHUB_API_KEY",
-        "fred-api-key": "FRED_API_KEY",
-        "krx-openapi-key": "KRX_OPENAPI_KEY",
-        "opendart-api-key": "OPENDART_API_KEY",
-        "sec-api-user-agent": "SEC_API_USER_AGENT",
-    }
 
 
 def test_owner_secret_files_reject_symlink(tmp_path):

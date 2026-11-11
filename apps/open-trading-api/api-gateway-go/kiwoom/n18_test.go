@@ -40,7 +40,7 @@ func TestN18KiwoomPreAuthAndPostTokenBoundary(t *testing.T) {
 	}))
 	defer server.Close()
 	client := NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: server.URL})
-	client.OrderGuard = &orderguard.Gate{Policy: orderguard.DefaultPolicy(), Clock: clock}
+	client.OrderGuard = &orderguard.Gate{Policy: orderguard.Policy{}, Clock: clock} // unsupported policy must stop before OAuth
 	ctx := context.Background()
 	body := map[string]any{"stk_cd": "005930", "ord_qty": "1"}
 	for _, tr := range []string{"kt10000", "kt10001", "kt10002"} {
@@ -62,11 +62,13 @@ func TestN18KiwoomPreAuthAndPostTokenBoundary(t *testing.T) {
 	}
 	client.invalidateToken("prod")
 	clock.mu.Lock()
-	clock.wall = blocked.Add(-time.Second)
+	clock.wall = time.Date(2026, 9, 13, 14, 59, 59, 0, time.UTC)
 	clock.mu.Unlock()
+	client.OrderGuard.Policy = orderguard.DefaultPolicy()
+	body["trde_tp"] = "62" // abolished code: allowed before the effective date, rejected after token wait
 	jump.Store(true)
 	if _, _, e := client.Call(ctx, "prod", "/api/dostk/ordr", "kt10000", body); e == nil {
-		t.Fatal("token wait crossed boundary")
+		t.Fatal("abolished order code crossed its effective date during token wait")
 	}
 	if posts.Load() != 2 {
 		t.Fatal("late mutation sent")

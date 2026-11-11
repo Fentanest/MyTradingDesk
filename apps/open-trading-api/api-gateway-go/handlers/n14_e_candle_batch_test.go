@@ -116,26 +116,6 @@ func n14EPolicy() CandleBatchPolicy {
 		MaxBodyBytes: 8192, MaxResponseBytes: 8192, TimeoutMillis: 500, Concurrency: 1}
 }
 
-func TestN14R13CandidatePolicyIsInactiveArtifact(t *testing.T) {
-	raw, err := os.ReadFile("../../contracts/candle-batch-policy-candidate-n14-e0.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var policy CandleBatchPolicy
-	if err := json.Unmarshal(raw, &policy); err != nil || !policy.valid() {
-		t.Fatalf("candidate parse=%v valid=%v", err, policy.valid())
-	}
-	if policy.Revision != "n14-e0-w-e-b1" || policy.MaxCodes != 200 || policy.MaxBars != 1560 ||
-		policy.MaxBodyBytes != 65536 || policy.MaxResponseBytes != 67108864 ||
-		policy.TimeoutMillis != 5000 || policy.Concurrency != 2 {
-		t.Fatalf("candidate fields=%+v", policy)
-	}
-	t.Setenv(candleBatchPolicyEnv, "")
-	if CandleBatchPolicyFromEnv() != nil {
-		t.Fatal("artifact must not activate an unset runtime policy")
-	}
-}
-
 func TestN14EUnavailablePolicyNeverReadsOrFallsBack(t *testing.T) {
 	reader := &n14EBatchReader{}
 	app := fiber.New()

@@ -106,12 +106,12 @@ async fn split_p3b_store_cache_signals_health_recovery_and_all_series() {
     entry_health(&response).unwrap();
     let cached: Vec<_> = response.bars.iter().map(|b| b.candle).collect();
     assert_eq!(baseline, cached);
-    // LIVE4-KC: the Friday observation is still provisional on Saturday;
-    // preview's closed-only input must exclude it without changing raw OHLCV.
+    // Friday 2026-10-02 is closed at UTC date +16h, before Saturday 00:00Z.
     let closed_candles: Vec<_> = response.bars.iter().filter(|bar| bar.state == PeriodState::Closed).map(|bar| bar.candle).collect();
     let closed_count = closed_candles.len();
-    assert_eq!(closed_count + 1, cached.len());
-    assert_eq!(response.bars.last().unwrap().state, PeriodState::Forming);
+    assert_eq!(closed_count, 286);
+    assert_eq!(closed_count, cached.len());
+    assert_eq!(response.bars.last().unwrap().state, PeriodState::Closed);
     // Consume health and each entry flag independently; never derive health
     // from row count (all these responses still contain the full fixture).
     response.block_new_buy = true;
@@ -683,10 +683,7 @@ async fn split_p3b_f2_b1_recursive_warmup_matches_store() {
             .await
             .unwrap();
         entry_health(&response).unwrap();
-        assert_eq!(
-            response.continuity_from.unwrap(),
-            NaiveDate::from_ymd_opt(2026, 1, 1).unwrap()
-        );
+        assert_eq!(response.continuity_from, None);
         let cached: Vec<_> = response.bars.iter().map(|b| b.candle).collect();
         assert_eq!(cached, baseline);
         let short_from = now.date_naive()
@@ -876,7 +873,7 @@ async fn split_p3b_f3_minute_signal_tolerance() {
         .date_naive();
     assert_eq!(
         queried_dates.lock().unwrap().iter().min(),
-        Some(&cutoff_date)
+        Some(&request_start(&key, now.date_naive()))
     );
     let ema = |input: &[Candle]| {
         *crate::indicators::ema(&input.iter().map(|c| c.close).collect::<Vec<_>>(), 200)
@@ -1410,7 +1407,7 @@ async fn sw_p17_daily_context_actual_count_warmup_and_session_close() {
         plan, symbol: "005930", base_timeframe: "1d", base_candles: candles,
         market_session: Some("J"), feed_batch: None, now,
     }, None);
-    let closed = "2026-10-02T14:30:00Z".parse().unwrap(); // 23:30 KST, before midnight
+    let closed = "2026-10-02T16:00:00Z".parse().unwrap(); // UTC date +16h, exact non-calendar close
     run(&plan, &bars, closed).await.unwrap();
     let error = run(&plan, &bars[25..], closed).await.unwrap_err();
     assert_eq!(error, "봉 부족(확보 240봉)");
@@ -1419,10 +1416,10 @@ async fn sw_p17_daily_context_actual_count_warmup_and_session_close() {
     run(&plan, &bars[24..], closed).await.unwrap();
     let forming = "2026-10-02T01:00:00Z".parse().unwrap();
     assert_eq!(run(&plan, &bars[24..], forming).await.unwrap_err(), "봉 부족(확보 240봉)");
-    run(&plan, &bars[24..], "2026-10-02T15:30:00Z".parse().unwrap()).await.unwrap();
+    assert_eq!(run(&plan, &bars[24..], "2026-10-02T15:59:59Z".parse().unwrap()).await.unwrap_err(), "봉 부족(확보 240봉)");
     // US D uses the official regular venue even when the selected session is after.
-    assert_eq!(closed_daily_prefix_len(&state, "after", "2026-10-03T01:00:00Z".parse().unwrap(), &bars).unwrap(), 265);
-    assert_eq!(closed_daily_prefix_len(&state, "regular", "2026-10-02T15:00:00Z".parse().unwrap(), &bars).unwrap(), 264);
+    assert_eq!(closed_daily_prefix_len("after", "2026-10-03T01:00:00Z".parse().unwrap(), &bars).unwrap(), 265);
+    assert_eq!(closed_daily_prefix_len("regular", "2026-10-02T15:00:00Z".parse().unwrap(), &bars).unwrap(), 264);
     let mut no_ma = plan.clone();
     no_ma.nodes.clear();
     run(&no_ma, &[], closed).await.unwrap(); // D38 must not add an MA gate to event-only graphs.
@@ -1432,4 +1429,46 @@ async fn sw_p17_daily_context_actual_count_warmup_and_session_close() {
     assert_eq!(run(&warmup, &bars, closed).await.unwrap_err(), "봉 부족(확보 265봉)");
     drop(state);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn degate_current_period_stays_forming_for_history_consumer() {
+    let _guard=crate::history_cache::lock_owner_tests();
+    let root=std::env::temp_dir().join(format!("w4b-forming-{}",std::process::id()));
+    let app=axum::Router::new().route("/internal/candle-ingestion/history-cache/:symbol",axum::routing::get(|axum::extract::Query(q):axum::extract::Query<HashMap<String,String>>|async move {
+        let rows=vec![serde_json::json!({"stck_bsop_date":"20261002",
+            "stck_oprc":200,"stck_hgpr":200,"stck_lwpr":200,"stck_clpr":200,"acml_vol":5}),
+            serde_json::json!({"stck_bsop_date":"20261001","stck_oprc":100,"stck_hgpr":100,"stck_lwpr":100,"stck_clpr":100,"acml_vol":4})];
+        let rows=rows.into_iter().filter(|r|{let d=r["stck_bsop_date"].as_str().unwrap();q["from"].as_str()<=d && d<=q["to"].as_str()}).collect::<Vec<_>>();
+        axum::Json(serde_json::json!({"rt_cd":"0","output2":rows}))
+    }));
+    let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url=format!("http://{}",listener.local_addr().unwrap());
+    let server=tokio::spawn(async move{axum::serve(listener,app).await.unwrap();});
+    let state=crate::series_fetch::tests::n7f_test_state(&root,&url);
+    let before="2026-10-02T15:59:59Z".parse().unwrap();
+    let previous=Candle::new("2026-10-01T00:00:00Z".parse::<chrono::DateTime<Utc>>().unwrap().timestamp(),100.0,100.0,100.0,100.0,4.0);
+    assert_eq!(healthy_candles(&state,"005930","self","1d","J",before,1,None).await.unwrap(),vec![previous]);
+    let closed=healthy_candles(&state,"005930","self","1d","J","2026-10-02T16:00:00Z".parse().unwrap(),1,None).await.unwrap();
+    assert_eq!(closed,vec![previous,Candle::new("2026-10-02T00:00:00Z".parse::<chrono::DateTime<Utc>>().unwrap().timestamp(),200.0,200.0,200.0,200.0,5.0)]);
+    server.abort();let _=server.await;std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn degate_us_week_and_month_visibility_keeps_et_close_and_provider_labels() {
+    let epoch=|s:&str|s.parse::<chrono::DateTime<Utc>>().unwrap().timestamp();
+    let week=Candle::new(epoch("2026-03-02T00:00:00Z"),111.0,111.0,111.0,111.0,1.0);
+    let month=Candle::new(epoch("2026-11-01T00:00:00Z"),222.0,222.0,222.0,222.0,2.0);
+    let original=model::RuntimeSeriesContext{base_timeframe:"1m".into(),series:HashMap::from([
+        (model::RuntimeSeriesRef::new("spx","1w"),vec![week]),
+        (model::RuntimeSeriesRef::new("comp","1mo"),vec![month]),
+    ]),..Default::default()};
+    let plan=model::RuntimeGraphPlan{entrypoints:vec![],params:Default::default(),state_defaults:Default::default(),risk:Default::default(),position_sizing:None,nodes:Default::default(),incoming:Default::default(),outgoing:Default::default()};
+    let (_,visible)=preview_visibility("/nonexistent-w4b-calendar","005930","J","2026-12-01T00:00:00Z".parse().unwrap(),&plan,&[],&original).unwrap();
+    let w=&visible.series[&model::RuntimeSeriesRef::new("spx","1w")][0];
+    let m=&visible.series[&model::RuntimeSeriesRef::new("comp","1mo")][0];
+    assert_eq!(*w,Candle{ts:epoch("2026-03-08T20:00:00Z"),..week});
+    assert_eq!(*m,Candle{ts:epoch("2026-11-30T21:00:00Z"),..month});
+    assert_eq!(original.series[&model::RuntimeSeriesRef::new("spx","1w")],vec![week]);
+    assert_eq!(original.series[&model::RuntimeSeriesRef::new("comp","1mo")],vec![month]);
 }

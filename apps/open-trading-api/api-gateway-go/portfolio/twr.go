@@ -21,6 +21,12 @@ func CalculateTWR(snapshots []Snapshot) []PerformancePoint {
 			LogicalDate: snapshot.LogicalDate, TS: snapshot.TS, NAVKRW: snapshot.NAVKRW,
 			Status: "unavailable", Adjusted: snapshot.AdjustmentStatus == "adjusted",
 		}
+		if snapshot.NAVKRW == nil || index > 0 && ordered[index-1].NAVKRW == nil {
+			cumulative = 0
+			point.Reason = "valuation_unavailable"
+			points = append(points, point)
+			continue
+		}
 		if snapshot.ContinuityReason != "" {
 			cumulative = 0
 			point.Reason = snapshot.ContinuityReason
@@ -74,13 +80,13 @@ func CalculateTWR(snapshots []Snapshot) []PerformancePoint {
 			points = append(points, point)
 			continue
 		}
-		denominator := ordered[index-1].NAVKRW + deposits
+		denominator := *ordered[index-1].NAVKRW + deposits
 		if denominator <= 0 || !finite(denominator) {
 			point.Reason = "non_positive_denominator"
 			points = append(points, point)
 			continue
 		}
-		dayReturn := (snapshot.NAVKRW+withdrawals)/denominator - 1
+		dayReturn := (*snapshot.NAVKRW+withdrawals)/denominator - 1
 		if dayReturn <= -1 || !finite(dayReturn) {
 			point.Reason = "return_out_of_domain"
 			points = append(points, point)

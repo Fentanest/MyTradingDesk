@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/gofiber/fiber/v2"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -31,26 +32,26 @@ func TestF4LSOverseasContinuation(t *testing.T) {
 
 func f4OverseasCase(t *testing.T, balance bool, cont, key, mode string) {
 	d, app, transport, _ := n6Harness(t)
-	calls := 0
+	var calls atomic.Int32
 	tr, rowsKey, outputKey := "COSAQ00102", "COSAQ00102OutBlock3", "output"
 	if balance {
 		tr, rowsKey, outputKey = "COSOQ00201", "COSOQ00201OutBlock4", "output1"
 	}
 	var originalInput string
 	transport.reply = func(req map[string]any) (map[string]any, map[string]string) {
-		calls++
+		call := int(calls.Add(1))
 		if req["tr"] != tr {
 			t.Fatal("unexpected TR")
 		}
 		input, _ := json.Marshal(req["body"])
-		if calls == 1 {
+		if call == 1 {
 			originalInput = string(input)
 		} else if string(input) != originalInput {
 			t.Error("query changed across pages")
 		}
 		next, header, code := key, cont, "00000"
-		if calls > 1 {
-			if mapString(req, "continuation_key") != fmt.Sprintf("page-%d", calls) {
+		if call > 1 {
+			if mapString(req, "continuation_key") != fmt.Sprintf("page-%d", call) {
 				t.Error("wrong next key")
 			}
 			next, header = "", "N"
@@ -59,7 +60,7 @@ func f4OverseasCase(t *testing.T, balance bool, cont, key, mode string) {
 			}
 		}
 		if mode == "call-budget" {
-			next, header = fmt.Sprintf("page-%d", calls+1), "Y"
+			next, header = fmt.Sprintf("page-%d", call+1), "Y"
 		}
 		if mode == "repeat-key" {
 			next, header = "page-2", "Y"
@@ -67,11 +68,11 @@ func f4OverseasCase(t *testing.T, balance bool, cont, key, mode string) {
 		if mode == "deadline" {
 			time.Sleep(13 * time.Second)
 		}
-		raw := map[string]any{"rsp_cd": code, rowsKey: []any{map[string]any{"ShtnIsuNo": fmt.Sprintf("ROW%d", calls), "OrdNo": calls, "OrdQty": 1, "AstkBalQty": 1}}}
+		raw := map[string]any{"rsp_cd": code, rowsKey: []any{map[string]any{"ShtnIsuNo": fmt.Sprintf("ROW%d", call), "OrdNo": call, "OrdQty": 1, "AstkBalQty": 1}}}
 		if balance {
-			raw["COSOQ00201OutBlock2"] = map[string]any{"ConvEvalPnlAmt": 100 * calls}
+			raw["COSOQ00201OutBlock2"] = map[string]any{"ConvEvalPnlAmt": 100 * call}
 			raw["COSOQ00201OutBlock3"] = []any{}
-			if calls == 2 {
+			if call == 2 {
 				raw["COSOQ00201OutBlock3"] = []any{map[string]any{"CrcyCode": "USD", "FcurrBuyAmt": 10}}
 			}
 		}
@@ -119,8 +120,8 @@ func f4OverseasCase(t *testing.T, balance bool, cont, key, mode string) {
 	if mode == "deadline" {
 		wantCalls = 1
 	}
-	if (resp.StatusCode == 200) != valid || calls != wantCalls {
-		t.Fatalf("status=%d calls=%d want success=%v calls=%d", resp.StatusCode, calls, valid, wantCalls)
+	if (resp.StatusCode == 200) != valid || int(calls.Load()) != wantCalls {
+		t.Fatalf("status=%d calls=%d want success=%v calls=%d", resp.StatusCode, calls.Load(), valid, wantCalls)
 	}
 	if !valid {
 		if result[outputKey] != nil || result["rt_cd"] == "0" {

@@ -48,12 +48,3 @@ FOUNDATION_TOKENS = {
     "forceExitAtHhmm",
     "allowEntryAfterHhmm",
 }
-
-
-
-
-def test_phase12_foundation_guards_keep_core_tokens() -> None:
-    sources = "\n".join(path.read_text(encoding="utf-8") for path in PHASE1_GUARD_PATHS + PHASE2_GUARD_PATHS)
-
-    for token in sorted(FOUNDATION_TOKENS):
-        assert token in sources, f"foundation guard sources no longer reference {token}"

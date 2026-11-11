@@ -320,8 +320,9 @@ test("N15-R3-5 after an inserted slot, N bars, zoom and line indicators never jo
   assert.equal(out.total, 61);
   // N bars counts the display slot as one bar and ends on it.
   const range = deskVisibleLogicalRange(out.total, 10)!;
-  assert.deepEqual(range, { from: 51, to: 62 });
+  assert.deepEqual(range, { from: 51, to: 60 });
   assert.equal(deskVisibleBarCount(range, out.total), 10);
+  assert.ok(range.to <= out.total - 1, "including the forming slot never passes the right edge");
   assert.equal(deskVisibleBarCount({ from: -3, to: 70 }, out.total), 61, "fit = official + slot");
   assert.equal(deskVisibleLogicalRange(out.total, 61), null);
   // Lines are drawn against the official rows only: no point at the slot, the
@@ -360,34 +361,6 @@ test("N15-R3-5 provider no-row/error and quote-seed capture time are shown as au
   assert.match(tooltip, /지표 기준 2026-09-09/);
 });
 
-test("N15-R3-5 the panel passes the render data itself to the chart (not a text-only label)", () => {
-  const panel = readFileSync(new URL("./DeskChartPanel.tsx", import.meta.url), "utf8");
-  assert.match(panel, /deskFormingRender\(\{\s*rows,\s*forming: sessionFormingBar,/);
-  assert.match(panel, /candleRef\.current\.setData\(formingRender\.candles as never\);/);
-  assert.match(panel, /volumeRef\.current\.setData\(formingRender\.volumes as never\);/);
-  assert.match(panel, /deskIndicatorSegments\(formingRender\.indicatorRows, values\)/);
-  assert.match(panel, /applyVisibleBars\(formingRender\.total\);/);
-  // Ticks go through the pure deskLiveTickUpdate, which refuses while a slot is drawn.
-  assert.match(panel, /render: formingRenderRef\.current,/);
-  assert.match(panel, /title=\{sessionFormingTooltip\(sessionFormingBar, formingRender\.indicatorBasis\)\}/);
-  // R3-6b seams.
-  for (const attr of ["slot-status", "slot-kind", "slot-color", "slot-border", "slot-wick"]) {
-    assert.match(panel, new RegExp(`data-desk-forming-${attr}=`));
-  }
-  assert.match(panel, /data-desk-indicator-basis-date=/);
-  // P3-c U9 + D29: combine paged history before display/indicators; preserve
-  // the KRX toggle and use supplied indicators when no history is loaded.
-  assert.match(panel, /const hasKrDailyView = presentation\.id === "kr" && timeframe === "D" && candleAxis === "J";/);
-  assert.match(panel, /const combined = useMemo\(\(\) => normalizeCandleSeries\(\[\.\.\.historyRows, \.\.\.\(candles \?\? NO_CANDLES\)\]\)/);
-  assert.match(panel, /const rows = useMemo\(\(\) => hasKrDailyView \? krDailyDisplay\(combined, krDailyView\) : combined,/);
-  // Both markets now use official rows and the same gap policy after paging.
-  assert.match(panel, /selectIndicatorBars\(historyOfficialRows\)/);
-  assert.match(panel, /selectIndicatorBars\(officialCandles \?\? rows\)/);
-  assert.match(panel, /const ind = useMemo\(\(\) => !indicatorsReady \|\| hasKrDailyView \|\| historyRows\.length[\s\S]*?projectChartIndicators\(indicatorInput, rows, deskIntervalMinutes\(timeframe\), indicatorsReady\)[\s\S]*?: indicators \?\? NO_INDICATORS,/);
-  assert.equal(panel.match(/projectChartIndicators\(/g)?.length, 1);
-  assert.match(panel, /deskFormingRender\(\{\s*rows,\s*forming: sessionFormingBar,\s*timeframe,\s*theme,\s*market: presentation\.id,\s*indicators: ind,/);
-});
-
 test("LIVE4-F1 J next-morning tick cannot repaint a prior provisional daily bar", () => {
   const rows: DeskCandle[] = [{time: Date.parse("2026-10-23T00:00:00Z") / 1000,
     open:100, high:110, low:90, close:105, volume:1000, unsettled:false, provisional:true}];
@@ -398,4 +371,14 @@ test("LIVE4-F1 J next-morning tick cannot repaint a prior provisional daily bar"
     deskChart:null, code:"005930", timeframe:"D", theme:"light", market:"kr",
     sample:{price:120, high:125, low:115, accVolume:20, tsSec:Date.parse("2026-10-26T00:00:00Z")/1000, axis:"J"}}), {kind:"none"});
   assert.deepEqual(rows, original);
+});
+
+
+test("recent N bars ends on the last rendered slot", () => {
+  const range = deskVisibleLogicalRange(6, 5);
+  assert.deepEqual(range, { from: 1, to: 5 });
+  assert.equal(deskVisibleBarCount(range, 6), 5);
+  assert.ok(range!.to <= 6 - 1, "never passes the right edge");
+  assert.equal(deskVisibleLogicalRange(6, 6), null, "equal: fit all slots");
+  assert.equal(deskVisibleLogicalRange(6, 10), null, "shorter: fit all slots");
 });

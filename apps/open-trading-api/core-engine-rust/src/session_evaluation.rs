@@ -701,6 +701,16 @@ impl SessionEvaluationContext {
             .ok_or_else(|| "ambiguous/nonexistent effective boundary".to_string())
     }
 
+    /// Unknown calendar data cannot block paper evaluation. Live entry and
+    /// exact session-boundary triggers retain their existing safety checks.
+    pub fn entry_allowed_for_evaluation(&self, dry_run: bool) -> Result<(), String> {
+        if dry_run && matches!(self.calendar_state, SessionCalendarState::Unknown { .. }) {
+            Ok(())
+        } else {
+            self.entry_allowed()
+        }
+    }
+
     pub fn entry_allowed(&self) -> Result<(), String> {
         match &self.calendar_state {
             SessionCalendarState::KnownClosed => Err("calendar_known_closed".to_string()),

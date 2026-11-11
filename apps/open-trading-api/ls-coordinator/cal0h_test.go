@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -28,24 +27,6 @@ func TestCAL0hDomesticPeriodsSendOnWeekday(t *testing.T) {
 					t.Fatalf("weekday domestic send: result=%+v error=%v", result, err)
 				}
 			})
-		}
-	}
-}
-
-func TestCAL0hOtherTransportWindowContractUnchanged(t *testing.T) {
-	for _, venue := range []string{"U", "", "BAD"} {
-		req := executeFixture("t8451", "background", map[string]any{
-			"t8451InBlock": map[string]any{"gubun": "3", "exchgubun": venue},
-		})
-		if err := validateExecuteRequest(req, officialTRContracts()[req.TR]); err == nil {
-			t.Fatalf("unapproved venue %q escaped window", venue)
-		}
-	}
-	for _, period := range []string{"3", "4", "5"} {
-		req := n14DRequest(nil)
-		req.Body, _ = json.Marshal(map[string]any{"g3204InBlock": map[string]any{"gubun": period}})
-		if err := validateExecuteRequest(req, officialTRContracts()[req.TR]); err == nil {
-			t.Fatalf("US period %s escaped window", period)
 		}
 	}
 }

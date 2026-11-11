@@ -95,12 +95,11 @@ func TestWebSessionLifecycle(t *testing.T) {
 	resp := webDo(t, app, webRequest("GET", "/auth/status", "", first), 200)
 	var body map[string]any
 	json.NewDecoder(resp.Body).Decode(&body)
-	if body["authenticated"] != true || body["expires_at"] != firstExpiry.Format(time.RFC3339) || len(body) != 4 {
+	if body["authenticated"] != true || body["expires_at"] != firstExpiry.Format(time.RFC3339) || len(body) != 3 {
 		t.Fatal("idle status must not count as use")
 	}
-	anchor, ok := body["time_anchor"].(map[string]any)
-	if !ok || len(anchor) != 2 || len(anchor["anchor_id"].(string)) != 32 || anchor["server_ms"] != float64(now.UnixMilli()) {
-		t.Fatal("authenticated minute anchor contract")
+	if _, ok := body["time_anchor"]; ok {
+		t.Fatal("status still hands out a minute anchor")
 	}
 	webDo(t, app, webRequest("POST", "/fixture", "", first), 204)
 	replacement := webLogin(t, app, first)

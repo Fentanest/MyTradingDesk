@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { periodPercentage, portfolioDirectionClass, portfolioPurchaseAmount } from "./portfolio-display";
 import { NativeCashValue } from "./NativeCashValue";
-import { nativeCashDisplay } from "./native-display";
+import { nativeCashDisplay, nativeMetricDisplay } from "./native-display";
 import { decodePortfolioPage } from "@/lib/api/portfolio-contract";
 import { PortfolioAccountTable } from "./PortfolioAccountTable";
 import { stableAccountLabels } from "./native-display";
@@ -142,4 +142,17 @@ test("SW-INT2 원장 38: unknown account counts are not shown as 0/0", async () 
   assert.equal(label, "수익률 기록 · 기록 대기");
   const counted = performanceSummaryLabel({ performance_state: { reason: "partial", complete_accounts: 1, expected_accounts: 2 } } as unknown as Parameters<typeof performanceSummaryLabel>[0]);
   assert.equal(counted, "수익률 기록 1/2계좌 · 일부 계좌 기록 미완료");
+});
+
+test("DEGATE partial valuation names the missing holding count", () => {
+ assert.deepEqual(nativeMetricDisplay({amount:"256", status:"partial", missing_count:1}, "KRW"), {value:"256원 · 미확인 1", partial:true});
+ assert.deepEqual(nativeMetricDisplay({amount:null, status:"partial", missing_count:1}, "KRW"), {value:"미확인 1", partial:true});
+});
+
+test("DEGATE monetary fields are validated independently of the schema label", () => {
+ const page = JSON.parse(readFileSync(new URL("../../../../../../../tests/fixtures/n13-stage3/page-v3.json", import.meta.url), "utf8"));
+ page.schema_version = 99;
+ assert.equal(decodePortfolioPage(page).holdings[0].current_price, page.holdings[0].current_price);
+ page.native_currency_totals[0].evaluation_amount.amount = "not-money";
+ assert.throws(() => decodePortfolioPage(page));
 });

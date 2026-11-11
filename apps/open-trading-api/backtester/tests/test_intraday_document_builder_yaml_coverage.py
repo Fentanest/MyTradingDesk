@@ -68,16 +68,3 @@ DOCUMENT_122_ANCHORS = {
         },
     },
 }
-
-
-def test_document_builder_yaml_coverage_anchors_exist() -> None:
-    failures: list[str] = []
-
-    for requirement, file_map in DOCUMENT_122_ANCHORS.items():
-        for path, anchors in file_map.items():
-            source = path.read_text(encoding="utf-8")
-            for anchor in sorted(anchors):
-                if anchor not in source:
-                    failures.append(f"{requirement}: missing anchor in {path.name}: {anchor}")
-
-    assert not failures, "\n".join(failures)

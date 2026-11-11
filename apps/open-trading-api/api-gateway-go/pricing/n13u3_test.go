@@ -12,10 +12,13 @@ func TestN13U3SingleVenueSymmetric(t *testing.T) {
 	for _, venue := range []string{"krx", "nxt"} {
 		t.Run(venue, func(t *testing.T) {
 			c := loadFixtureContract(t)
-			for i := range c.BrokerPricing {
-				c.BrokerPricing[i].ResolverEligible = false
-			}
 			r := brokerRow(t, c, "kis.kr.stock."+venue)
+			for i := range c.BrokerPricing {
+				c.BrokerPricing[i].NotionalRate = nil
+				c.BrokerPricing[i].Rules = nil
+				c.BrokerPricing[i].Fixed = nil
+				c.BrokerPricing[i].PerShare = nil
+			}
 			r.Resolution = "user_asserted"
 			r.ResolverEligible = true
 			replaceBrokerRow(c, r)
@@ -39,7 +42,7 @@ func TestN13U3PairMaximumTieAndMissingMetadata(t *testing.T) {
 			c := loadFixtureContract(t)
 			for _, v := range []struct{ venue, rate string }{{"krx", tc.krx}, {"nxt", tc.nxt}} {
 				r := brokerRow(t, c, "kis.kr.stock."+v.venue)
-				r.ResolverEligible = v.rate != ""
+				r.NotionalRate, r.Rules, r.Fixed, r.PerShare = nil, nil, nil, nil
 				if v.rate != "" {
 					r.NotionalRate = &v.rate
 					r.Rules = nil
@@ -82,7 +85,10 @@ func TestN13U3SingleVenueDoesNotRelaxOtherComponentOrEffectiveDate(t *testing.T)
 	}
 	c = loadFixtureContract(t)
 	for i := range c.BrokerPricing {
-		c.BrokerPricing[i].ResolverEligible = false
+		c.BrokerPricing[i].NotionalRate = nil
+		c.BrokerPricing[i].Rules = nil
+		c.BrokerPricing[i].Fixed = nil
+		c.BrokerPricing[i].PerShare = nil
 	}
 	r = brokerRow(t, c, "kis.kr.stock.nxt")
 	r.ResolverEligible = true

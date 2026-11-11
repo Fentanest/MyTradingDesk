@@ -50,22 +50,13 @@ func marketIndexDailyChart(d *Deps) fiber.Handler {
 
 		from := params["FID_INPUT_DATE_1"]
 		to := params["FID_INPUT_DATE_2"]
-		boundary, err := latestConfirmedKRXTradingDay(c.UserContext(), d, time.Now())
-		if err != nil {
-			return indexCacheUnavailable(c, err.Error(), nil)
-		}
-		boundary.Date = completionDate(to, boundary)
+		// Calendar freshness is diagnostic; the requested provider range is intact.
+		boundary, _ := latestConfirmedKRXTradingDay(c.UserContext(), d, time.Now())
 		cached, note := fetchChartCache(d, code, "krx", period, from, to, true, time.Now())
 		if note != "" {
 			return indexCacheUnavailable(c, note, &boundary)
 		}
-		// Continuity contains only calendar-closed periods in this requested
-		// range. Monday's forming week must not replace Friday's expected label.
-		// Preserve cache_health: missing older supply is separate from freshness.
-		if period != "D" && len(cached.Continuity) > 0 {
-			boundary.Date = time.Unix(cached.Continuity[len(cached.Continuity)-1].Ts, 0).UTC().Format("20060102")
-		}
-		rows := indexCacheCandlesToKISOutput2(cached.Bars, period, from, boundary.Date)
+		rows := indexCacheCandlesToKISOutput2(cached.Bars, period, from, to)
 		if len(rows) == 0 {
 			reason := chartCacheNote(cached)
 			if reason == "" {
@@ -77,14 +68,14 @@ func marketIndexDailyChart(d *Deps) fiber.Handler {
 			"rt_cd": "0", "msg_cd": "CACHE000", "msg1": "KIS-index-history-cache",
 			"source": "history-cache:KIS", "output2": rows,
 			"cache_health": cached.Health, "cache_verified": cached.Verified,
-			"cache_note":      chartCacheNote(cached),
+			"cache_note":      chartCacheDisplayNote(cached),
 			"history_partial": indexHistoryPrefixMissing(cached),
 		}
 		result = addIndexFreshness(result, rows, boundary)
 		if !cached.Verified || (cached.Health != "healthy" && cached.Health != "provider_not_provided") {
 			result["freshness"] = "stale"
 			result["stale"] = true
-			result["stale_reason"] = chartCacheNote(cached)
+			result["stale_reason"] = chartCacheDisplayNote(cached)
 		}
 		// W/M/Y dates label the last trading day of a period. Core settlement/coverage,
 		// not equality with the latest daily date, determines their freshness.

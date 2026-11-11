@@ -15,13 +15,15 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 )
 
 const auctionSlots = 5
 const auctionFutureSkew = 2 * time.Second
 const auctionMaxDelay = 10 * time.Second
 const auctionNoFrameTimeout = 15 * time.Second
-const auctionTTL = 40 * time.Minute
+const auctionTTL = marketdata.AuctionTTL
 
 var auctionBootID = newProcessBootID()
 var auctionActivationSequence atomic.Uint64
@@ -195,15 +197,7 @@ func (s *Shard) auctionSubscriptions() []Sub {
 	s.auction.mu.Lock()
 	defer s.auction.mu.Unlock()
 	out := []Sub{}
-	for _, sub := range s.auction.selected {
-		if edge, paused := s.auction.suspended[sub]; paused {
-			w, ok := auctionCurrentWindow(s.auctionSession(), auctionVenue(sub.TrCd), time.Now())
-			if !ok || !w.Start.After(edge) {
-				continue
-			}
-		}
-		out = append(out, sub)
-	}
+	out = append(out, s.auction.selected...)
 	return out
 }
 func auctionCode(sub Sub) string {
@@ -401,7 +395,10 @@ func validAuctionDecimal(value string, positive bool) bool {
 	n, ok := new(big.Rat).SetString(value)
 	return ok && (n.Sign() > 0 || (!positive && n.Sign() == 0))
 }
-func auctionSourceTime(raw string, now time.Time) (time.Time, error) {
+
+// LS clock fields carry no date. Choose the closest KST instant among the
+// receipt date and its adjacent dates; skew/delay checks belong to the caller.
+func undatedKSTSourceTime(raw string, receivedAt time.Time) (time.Time, error) {
 	if len(raw) != 6 {
 		return time.Time{}, fmt.Errorf("invalid_time")
 	}
@@ -410,9 +407,21 @@ func auctionSourceTime(raw string, now time.Time) (time.Time, error) {
 			return time.Time{}, fmt.Errorf("invalid_time")
 		}
 	}
-	kst := time.FixedZone("KST", 9*3600)
-	// LS supplies no date; this cannot identify a next-day replay of the same hotime.
-	return time.ParseInLocation("20060102150405", now.In(kst).Format("20060102")+raw, kst)
+	source, err := time.ParseInLocation("20060102150405", receivedAt.In(kstZone).Format("20060102")+raw, kstZone)
+	if err != nil {
+		return source, err
+	}
+	nearest := source
+	for _, offset := range []int{-1, 1} {
+		candidate := source.AddDate(0, 0, offset)
+		if candidate.Sub(receivedAt).Abs() < nearest.Sub(receivedAt).Abs() {
+			nearest = candidate
+		}
+	}
+	return nearest, nil
+}
+func auctionSourceTime(raw string, now time.Time) (time.Time, error) {
+	return undatedKSTSourceTime(raw, now)
 }
 func (s *Shard) auctionFrame(ctx context.Context, generation uint64, tr string, header, body map[string]any, now time.Time) (accepted bool) {
 	a := &s.auction
@@ -470,15 +479,15 @@ func (s *Shard) auctionFrame(ctx context.Context, generation uint64, tr string, 
 		return false
 	}
 	w, ok := auctionCurrentWindow(s.auctionSession(), auctionVenue(tr), now)
-	if !ok || source.Before(w.Start) || !source.Before(w.End) {
-		return false
-	}
+	// Calendar windows annotate received observations; they never admit them.
 	fields := normalizeAuctionIndication(tr, auctionCode(sub), sub.TrKey, body, fmt.Sprint(generation), a.receive, now)
 	fields["activation_id"] = v.ID
-	fields["phase"] = w.Phase
+	if ok {
+		fields["phase"] = w.Phase
+		fields["window_start"] = w.Start.Format(time.RFC3339)
+		fields["window_end"] = w.End.Format(time.RFC3339)
+	}
 	fields["source_time"] = source.Format(time.RFC3339)
-	fields["window_start"] = w.Start.Format(time.RFC3339)
-	fields["window_end"] = w.End.Format(time.RFC3339)
 	if !validAuctionDecimal(fields["expected_price"], true) {
 		fields["state"] = "unavailable"
 		fields["reason"] = "sentinel"
@@ -509,62 +518,28 @@ func (s *Shard) auctionFrame(ctx context.Context, generation uint64, tr string, 
 	return true
 }
 
-// Runs even when no frames arrive. Values end at the authoritative window edge;
-// release the registration at the edge and resume only in the next window.
+// Heartbeat ownership and diagnose missing frames independently of the calendar.
 func (s *Shard) maintainAuctions(ctx context.Context, now time.Time) {
 	a := &s.auction
 	a.mu.Lock()
-	var effects []func(auctionStore)
-	defer func() {
-		a.mu.Unlock()
-		if store := s.auctionStore(); store != nil {
-			for _, effect := range effects {
-				effect(store)
-			}
-		}
-	}()
-	session := s.auctionSession()
+	var renews, writes []map[string]string
 	for _, v := range a.active {
 		if !v.Ready {
 			continue
 		}
-		state, reason := "", ""
-		current, inWindow := auctionCurrentWindow(session, auctionVenue(v.Sub.TrCd), now)
-		if inWindow && v.Window.End.IsZero() {
-			v.Window = current
+		renews = append(renews, maps.Clone(v.Fields))
+		if v.LastSource.IsZero() && now.Sub(v.SentAt) >= auctionNoFrameTimeout && v.Fields["state"] == "pending" {
+			v.Fields["state"], v.Fields["reason"] = "unconfirmed", "no_frame"
+			writes = append(writes, v.snapshot())
 		}
-		_, known := session.AuctionWindows[auctionVenue(v.Sub.TrCd)]
-		if !known || session.CalendarState == "Unknown" || session.MarketTradingDate != kstTradeDate(now) {
-			state, reason = "unavailable", "session_unknown"
-		} else if session.CalendarState == "KnownClosed" {
-			state, reason = "ended", "session_closed"
-		} else if inWindow && (!current.Start.Equal(v.Window.Start) || !current.End.Equal(v.Window.End) || current.Phase != v.Window.Phase) {
-			state, reason = "unavailable", "session_unknown"
-		} else if !v.Window.End.IsZero() && !now.Before(v.Window.End) {
-			state, reason = "ended", "auction_ended"
-		} else if v.LastSource.IsZero() && now.Sub(v.SentAt) >= auctionNoFrameTimeout && v.Fields["state"] == "pending" {
-			state, reason = "unconfirmed", "no_frame"
+	}
+	a.mu.Unlock()
+	if store := s.auctionStore(); store != nil {
+		for _, fields := range renews {
+			_ = store.renewAuction(ctx, fields)
 		}
-		if _, paused := a.suspended[v.Sub]; !paused {
-			fields := maps.Clone(v.Fields)
-			effects = append(effects, func(store auctionStore) { _ = store.renewAuction(ctx, fields) })
-		}
-		if state != "" && (v.Fields["state"] != state || v.Fields["reason"] != reason) {
-			v.Fields = map[string]string{"schema_version": "1", "symbol": auctionCode(v.Sub), "venue": auctionVenue(v.Sub.TrCd), "activation_id": v.ID, "state": state, "reason": reason}
-			fields := v.snapshot()
-			if state == "ended" || reason == "session_unknown" {
-				if a.suspended == nil {
-					a.suspended = map[Sub]time.Time{}
-				}
-				a.suspended[v.Sub] = v.Window.Start
-				if reason == "session_unknown" {
-					a.suspended[v.Sub] = time.Time{}
-				}
-				effects = append(effects, func(store auctionStore) { _ = store.retireAuction(ctx, fields, reason) })
-				s.wakeRegistrations()
-			} else {
-				effects = append(effects, func(store auctionStore) { _ = store.writeAuction(ctx, fields) })
-			}
+		for _, fields := range writes {
+			_ = store.writeAuction(ctx, fields)
 		}
 	}
 }

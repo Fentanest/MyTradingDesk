@@ -175,6 +175,8 @@ pub(super) fn on_bar(
     money: WatchBotMoney,
     bar: BarInput,
 ) -> BarOutcome {
+    #[cfg(test)]
+    let _ = TEST_BAR_VISITS.try_with(|visits| visits.borrow_mut().push(bar.ts));
     protection::on_bar(
         config,
         &mut row.protect,
@@ -271,153 +273,58 @@ pub(super) fn sell_decision(
     }
 }
 
-/// Consume verified calendar slots only. Missing slots stop at the boundary;
-/// neither a provider cap nor a later successful quote authorizes a jump.
+/// Consume only received completed bars, in label order. Empty calendar slots
+/// and continuity annotations never stand in for observed prices.
 pub(super) fn consume_bars(
     row: &mut WatchBotStockRuntime,
     config: &ProtectConfig,
     money: WatchBotMoney,
     bars: &[crate::history_cache::Bar],
-    expected: &[(i64, i64)],
-    continuity: &[crate::history_cache::Continuity],
     through: i64,
 ) -> Option<bool> {
-    let closed = bars
-        .iter()
-        .filter(|b| {
-            b.state == crate::candle_expectations::PeriodState::Closed && b.settlement_at <= through
-        })
-        .collect::<Vec<_>>();
+    let mut closed = bars.iter().filter(|b| {
+        b.state == crate::candle_expectations::PeriodState::Closed && b.settlement_at <= through
+    }).collect::<Vec<_>>();
+    closed.sort_by_key(|b| b.candle.ts);
+    closed.dedup_by_key(|b| b.candle.ts);
     let closes = closed.iter().map(|b| b.candle.close).collect::<Vec<_>>();
-    let regimes = config
-        .regime
-        .as_ref()
-        .map(|r| protection::bull_regime(r, &closes));
+    let regimes = config.regime.as_ref().map(|r| protection::bull_regime(r, &closes));
     let bull = regimes.as_ref().and_then(|r| r.last()).and_then(|r| r.bull);
-    // Flat periods do not consume holding bars, even with a retained old cursor.
-    // Entry readiness is checked separately against only its preceding slot.
     if !config.enabled() || row.strategy_qty.unwrap_or_default() == 0 {
         return bull;
     }
-    let cursor = row.protect.cursor_ts;
-    let first = cursor.or_else(|| row.graph_state.get("entry_time").and_then(|v| v.as_i64()));
+    let first = row.protect.cursor_ts
+        .or_else(|| row.graph_state.get("entry_time").and_then(|v| v.as_i64()));
     row.protect.gap = None;
-    for &(ts, settled_at) in expected {
-        if settled_at > through || first.is_some_and(|c| ts <= c) {
-            continue;
-        }
-        if continuity.iter().any(|c| c.ts == ts && c.state == crate::history_cache::Health::NoTrade) {
-            if row.strategy_qty.unwrap_or_default() > 0 {
-                row.protect.cursor_ts = Some(ts);
-            }
-            continue;
-        }
-        let Some((i, bar)) = closed.iter().enumerate().find(|(_, b)| b.candle.ts == ts) else {
-            row.protect.gap = Some(protection::ProtectGap {
-                from_ts: ts,
-                to_ts: closed.last().map(|b| b.candle.ts),
-                reason: "range_unavailable".into(),
-                since: through,
-            });
-            row.last_order_message = Some("보호 기준 확인 대기 — 시세 구간 없음".into());
-            break;
-        };
-        on_bar(
-            row,
-            config,
-            money,
-            BarInput {
-                ts,
-                settled_at,
-                close: bar.candle.close,
-                bull: regimes.as_ref().and_then(|r| r.get(i)).and_then(|r| r.bull),
-            },
-        );
+    for (i, bar) in closed.iter().enumerate() {
+        if first.is_some_and(|cursor| bar.candle.ts <= cursor) { continue; }
+        on_bar(row, config, money, BarInput {
+            ts: bar.candle.ts, settled_at: bar.settlement_at, close: bar.candle.close,
+            bull: regimes.as_ref().and_then(|r| r.get(i)).and_then(|r| r.bull),
+        });
     }
     bull
 }
 
-/// Reuse the existing calendar engine, including short end-of-session slots and
-/// period settlement. The expected range is independent of returned bar count.
-pub(super) fn expected_slots(
-    root: &str,
-    key: &crate::history_cache::Key,
-    from: i64,
-    through: i64,
-) -> Result<Vec<(i64, i64)>, String> {
-    Ok(calendar_slots(root, key, from, through)?.into_iter().filter(|(_, end)| *end <= through).collect())
-}
-
-fn calendar_slots(root: &str, key: &crate::history_cache::Key, from: i64, through: i64) -> Result<Vec<(i64, i64)>, String> {
-    use crate::candle_expectations::{DateRange, PeriodOutcome, SlotOutcome};
-    let engine = crate::history_cache::expectation_engine(root).map_err(|e| e.to_string())?;
-    let zone = if key.market == "us" {
-        chrono_tz::America::New_York
-    } else {
-        chrono_tz::Asia::Seoul
-    };
-    let end = chrono::DateTime::from_timestamp(through, 0).ok_or("보호 기준 시각을 해석하지 못했습니다")?;
-    let start = chrono::DateTime::from_timestamp(from, 0)
-        .ok_or("보호 기준 시각을 해석하지 못했습니다")?
-        .with_timezone(&zone)
-        .date_naive();
-    let last = end.with_timezone(&zone).date_naive();
-    let mut out = Vec::new();
-    if crate::candle_time::minute_ncnt(&key.timeframe).is_some() {
-        let mut date = start;
-        while date <= last {
-            match engine
-                .expected_slots(&key.session, date, &key.timeframe)
-                .map_err(|e| e.to_string())?
-            {
-                SlotOutcome::Available { slots, .. } => out.extend(
-                    slots
-                        .into_iter()
-                        .map(|s| (s.ts, s.settled_at)),
-                ),
-                SlotOutcome::KnownClosed { .. } => (),
-                SlotOutcome::Unavailable { reason, .. } => return Err(reason),
-            }
-            date = date.succ_opt().ok_or("보호 기준 날짜 범위를 넘었습니다")?;
-        }
-    } else {
-        let venue = if key.market == "us" {
-            "regular"
-        } else if key.axis == "NX" {
-            "nxt"
-        } else if key.axis == "UN" {
-            "unified"
-        } else {
-            "krx"
-        };
-        match engine
-            .expected_periods(
-                &key.session,
-                venue,
-                &key.timeframe,
-                DateRange {
-                    start,
-                    end: last,
-                    as_of: end,
-                },
-            )
-            .map_err(|e| e.to_string())?
-        {
-            PeriodOutcome::Available { periods, .. } => out.extend(
-                periods
-                    .into_iter()
-                    .map(|p| (p.physical_ts, p.settlement_at)),
-            ),
-            PeriodOutcome::KnownClosed { .. } => (),
-            PeriodOutcome::Unavailable { reason, .. } => return Err(reason),
-        }
+/// W1's calculation clock, applied to actual provider rows only. Verification
+/// flags and missing calendar entries do not grant or withhold these prices.
+pub(super) fn received_history(response: crate::history_cache::Response)
+    -> Result<(Vec<crate::history_cache::Bar>, Vec<(i64, i64)>), String> {
+    if response.health == crate::history_cache::Health::QueryFailed
+        || response.reason.as_deref() == Some("provider_response_invalid") {
+        return Err(response.reason.unwrap_or_else(|| "protection history fetch failed".into()));
     }
-    out.sort_unstable();
-    Ok(out)
+    let mut bars = response.bars;
+    bars.sort_by_key(|bar| bar.candle.ts);
+    bars.dedup_by_key(|bar| bar.candle.ts);
+    // observed_bar derives this field from bar_timing; consume and readiness
+    // must use this exact same end, including any producer settlement delay.
+    let slots = bars.iter().map(|bar| (bar.candle.ts, bar.settlement_at)).collect();
+    Ok((bars, slots))
 }
 
 /// Operator quantity changes are not fills. Keep the adjustment time durable
-/// until its calendar slot/close can be resolved, without replaying older bars.
+/// until its received baseline close can be resolved, without replaying older bars.
 pub(super) fn ownership_quantity_changed(row: &mut WatchBotStockRuntime, before: u64, at: i64, fills: &[WatchBotFill]) {
     let after = row.strategy_qty.unwrap_or_default();
     if after == 0 {
@@ -435,27 +342,23 @@ pub(super) fn ownership_quantity_changed(row: &mut WatchBotStockRuntime, before:
     }
 }
 
-fn entry_cursor(expected: &[(i64, i64)], through: i64) -> Option<i64> {
-    let index = expected.iter().position(|&(ts, end)| ts <= through && through < end)?;
-    index.checked_sub(1).map(|i| expected[i].0)
+fn entry_cursor(received: &[(i64, i64)], through: i64) -> Option<i64> {
+    received.iter().rev().find(|(_, end)| *end <= through).map(|(ts, _)| *ts)
 }
 
-fn initialize_owned_tracking(row: &mut WatchBotStockRuntime, bars: &[crate::history_cache::Bar], expected: &[(i64, i64)], continuity: &[crate::history_cache::Continuity], at: i64) -> bool {
-    let Some(index) = expected.iter().rposition(|&(_, end)| end <= at) else { return false };
-    let cursor = expected[index].0;
-    for &(ts, _) in expected[..=index].iter().rev() {
-        if continuity.iter().any(|c| c.ts == ts && c.state == crate::history_cache::Health::NoTrade) { continue; }
-        let Some(bar) = bars.iter().find(|b| b.candle.ts == ts && b.settlement_at <= at && b.state == crate::candle_expectations::PeriodState::Closed) else { return false };
-        row.protect.cursor_ts = Some(cursor);
-        row.protect.peak = Some(bar.candle.close);
-        row.protect.gap = None;
-        return true;
-    }
-    false
+fn initialize_owned_tracking(row: &mut WatchBotStockRuntime, bars: &[crate::history_cache::Bar], received: &[(i64, i64)], at: i64) -> bool {
+    let Some(cursor) = entry_cursor(received, at) else { return false };
+    let Some(bar) = bars.iter().find(|b| b.candle.ts == cursor
+        && b.settlement_at <= at && b.state == crate::candle_expectations::PeriodState::Closed) else { return false };
+    row.protect.cursor_ts = Some(cursor);
+    row.protect.peak = Some(bar.candle.close);
+    row.protect.gap = None;
+    true
 }
 
 #[cfg(test)]
 tokio::task_local! {
+    pub(super) static TEST_BAR_VISITS: std::cell::RefCell<Vec<i64>>;
     pub(super) static TEST_HISTORY: (Vec<crate::history_cache::Bar>, Vec<(i64, i64)>, Vec<crate::history_cache::Continuity>);
 }
 
@@ -482,8 +385,9 @@ pub(super) async fn advance(
     }
     let initialization_at = row.protect.gap.as_ref().filter(|_| row.strategy_qty.unwrap_or_default() > 0 && row.protect.peak.is_none()).map(|g| g.since);
     #[cfg(test)]
-    if let Ok((bars, expected, continuity)) = TEST_HISTORY.try_with(Clone::clone) {
-        return apply_history(row, config, money, &bars, &expected, &continuity, now.timestamp(), initialization_at);
+    if let Ok((bars, _, _)) = TEST_HISTORY.try_with(Clone::clone) {
+        let received = bars.iter().map(|b| (b.candle.ts, b.settlement_at)).collect::<Vec<_>>();
+        return apply_history(row, config, money, &bars, &received, now.timestamp(), initialization_at);
     }
     let result = super::history::fetch_from(
         state,
@@ -497,39 +401,24 @@ pub(super) async fn advance(
         initialization_at.or(row.protect.cursor_ts),
     )
     .await;
-    let result = result.and_then(|response| {
-        if !response.verified {
-            return Err(response
-                .reason
-                .unwrap_or_else(|| "unverified protection history".into()));
-        }
-        let from = row.protect.cursor_ts
-            .or_else(|| response.continuity.first().map(|c| c.ts))
-            .or_else(|| response.bars.first().map(|b| b.candle.ts))
-            .unwrap_or(now.timestamp());
-        // Include the active expected slot, even when the provider omits it.
-        let expected = calendar_slots(&state.data_root, &response.key, from, now.timestamp())?;
-        Ok((response, expected))
-    });
+    let result = result.and_then(received_history);
     match result {
-        Ok((response, expected)) => {
-            apply_history(row, config, money, &response.bars, &expected, &response.continuity, now.timestamp(), initialization_at)
+        Ok((bars, received)) => {
+            apply_history(row, config, money, &bars, &received, now.timestamp(), initialization_at)
         }
         Err(reason) => {
-            if initialization_at.is_none() {
-                row.protect.gap = Some(protection::ProtectGap {
-                    from_ts: row.protect.cursor_ts.unwrap_or(now.timestamp()),
-                    to_ts: None,
-                    reason: "fetch_failed".into(),
-                    since: row
-                        .protect
-                        .gap
-                        .as_ref()
-                        .map_or(now.timestamp(), |g| g.since),
-                });
-                tracing::warn!(code = %row.code, %reason, "protection history fetch failed");
-                row.last_order_message = Some("보호 기준 조회 실패".into());
-            }
+            row.protect.gap = Some(protection::ProtectGap {
+                from_ts: row.protect.cursor_ts.unwrap_or(now.timestamp()),
+                to_ts: None,
+                reason: "fetch_failed".into(),
+                since: row
+                    .protect
+                    .gap
+                    .as_ref()
+                    .map_or(now.timestamp(), |g| g.since),
+            });
+            tracing::warn!(code = %row.code, %reason, "protection history fetch failed");
+            row.last_order_message = Some("보호 기준 조회 실패".into());
             (None, None)
         }
     }
@@ -537,33 +426,31 @@ pub(super) async fn advance(
 
 #[allow(clippy::too_many_arguments)]
 fn apply_history(row: &mut WatchBotStockRuntime, config: &ProtectConfig, money: WatchBotMoney,
-    bars: &[crate::history_cache::Bar], expected: &[(i64, i64)], continuity: &[crate::history_cache::Continuity],
+    bars: &[crate::history_cache::Bar], received: &[(i64, i64)],
     through: i64, initialization_at: Option<i64>,
 ) -> (Option<bool>, Option<i64>) {
     if let Some(at) = initialization_at {
-        if !initialize_owned_tracking(row, bars, expected, continuity, at) {
+        if !initialize_owned_tracking(row, bars, received, at) {
             row.last_order_message = Some("보호 기준 확인 대기 — 소유 조정 시점 종가 확인 중".into());
             return (None, None);
         }
     }
-    let last = entry_cursor(expected, through);
-    let bull = consume_bars(row, config, money, bars, expected, continuity, through);
-    if config.enabled() && row.strategy_qty.unwrap_or_default() == 0 {
-        // S0-F6: only the slot immediately before the fill's calendar slot
-        // must be settled. Older flat-period gaps are not holding gaps.
-        let entry_ready = last.is_some_and(|ts| {
-            expected.iter().any(|&(label, end)| label == ts && end <= through)
-                && (continuity.iter().any(|c| c.ts == ts && c.state == crate::history_cache::Health::NoTrade)
-                    || bars.iter().any(|b| b.candle.ts == ts
-                        && b.state == crate::candle_expectations::PeriodState::Closed
-                        && b.settlement_at <= through))
+    let last = entry_cursor(received, through);
+    if config.enabled() && last.is_none() {
+        row.last_order_message = Some("보호 기준 확인 대기 — 시세 구간 없음".into());
+        row.protect.gap = Some(protection::ProtectGap {
+            from_ts: row.protect.cursor_ts.unwrap_or(through), to_ts: None,
+            reason: "range_unavailable".into(), since: through,
         });
-        row.protect.gap = if entry_ready {
-            None
-        } else {
-            let ts = last.unwrap_or(through);
+        return (None, None);
+    }
+    let bull = consume_bars(row, config, money, bars, through);
+    if config.enabled() && row.strategy_qty.unwrap_or_default() == 0 {
+        let entry_ready = received.last().is_some_and(|(_, end)| *end <= through);
+        row.protect.gap = if entry_ready { None } else {
             row.last_order_message = Some("보호 기준 확인 대기 — 시세 구간 없음".into());
-            Some(protection::ProtectGap { from_ts: ts, to_ts: None, reason: "range_unavailable".into(), since: through })
+            Some(protection::ProtectGap { from_ts: last.unwrap_or(through), to_ts: None,
+                reason: "range_unavailable".into(), since: through })
         };
     }
     (bull, last)

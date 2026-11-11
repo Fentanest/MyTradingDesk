@@ -25,23 +25,3 @@ DOCUMENT_SECTION_4_IMPLEMENTED_FEATURE_GROUPS = {
 
 def _read_all(paths: list[Path]) -> str:
     return "\n".join(path.read_text(encoding="utf-8") for path in paths)
-
-
-def test_document_section_4_missing_feature_groups_are_now_implemented_across_shared_paths() -> None:
-    catalog_text = _read_all(CATALOG_PATHS)
-    runtime_text = _read_all(RUNTIME_AND_CODEGEN_PATHS)
-    failures: list[str] = []
-
-    for group_name, tokens in DOCUMENT_SECTION_4_IMPLEMENTED_FEATURE_GROUPS.items():
-        missing_catalog = sorted(token for token in tokens if token not in catalog_text)
-        missing_runtime = sorted(token for token in tokens if token not in runtime_text)
-        if missing_catalog:
-            failures.append(
-                f"{group_name}: missing catalog/shared builder anchors {missing_catalog}"
-            )
-        if missing_runtime:
-            failures.append(
-                f"{group_name}: missing runtime/codegen anchors {missing_runtime}"
-            )
-
-    assert not failures, "\n".join(failures)

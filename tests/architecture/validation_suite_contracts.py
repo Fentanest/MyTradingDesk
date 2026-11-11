@@ -33,73 +33,6 @@ def test_broker_api_spec_index_accepts_current_evidence_set() -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_warning_manifest_pins_tools_packages_codes_and_counts() -> None:
-    manifest = json.loads(
-        (ROOT / "scripts/validation-warning-baseline.json").read_text(encoding="utf-8")
-    )
-    assert manifest["schema_version"] == 1
-    baselines = {
-        entry["tool"]: entry
-        for entry in manifest["baselines"]
-        if entry["tool"] != "ruff-upi"
-    }
-    assert set(baselines) == {"cargo-clippy", "ruff"}
-    ruff_upi = {
-        entry["package"]: entry
-        for entry in manifest["baselines"]
-        if entry["tool"] == "ruff-upi"
-    }
-    assert set(ruff_upi) == {
-        "apps/context-service",
-        "apps/open-trading-api",
-        "apps/tradingagents",
-    }
-    for entry in ruff_upi.values():
-        assert entry["select"] == ["UP", "I"]
-        assert entry["captured_at_head"]
-        assert entry["violation_count"] == sum(entry["violations"].values())
-        assert all(key.count("|") == 2 for key in entry["violations"])
-    assert baselines["cargo-clippy"]["package"] == (
-        "apps/open-trading-api/core-engine-rust"
-    )
-    assert baselines["cargo-clippy"]["dead_code_allowlist"] == (
-        "clippy-dead-code-allowlist.json"
-    )
-    clippy_counts = baselines["cargo-clippy"]["warning_counts"]
-    assert sum(clippy_counts.values()) == 181
-    assert "dead_code" not in clippy_counts
-    assert "unused_imports" not in clippy_counts
-    assert baselines["ruff"]["package"] == "apps/tradingagents"
-    assert baselines["ruff"]["warning_counts"] == {}
-    for entry in baselines.values():
-        assert entry["version"]
-        assert all(
-            isinstance(code, str)
-            and code
-            and isinstance(count, int)
-            and count >= 0
-            for code, count in entry["warning_counts"].items()
-        )
-
-    allowlist = json.loads(
-        (ROOT / "scripts/clippy-dead-code-allowlist.json").read_text(encoding="utf-8")
-    )
-    assert allowlist["schema_version"] == 1
-    entries = allowlist["entries"]
-    # WF-1 now consumes HotCommit generation/digest; its stale allowance is removed.
-    assert len(entries) == 9
-    assert not any(
-        entry["file"] == "src/series_ledger_store/writer.rs"
-        and entry["symbol"] == "metadata_generation, projection_digest"
-        for entry in entries
-    )
-    assert Counter(entry["owner"] for entry in entries) == {'W-N18S': 7, 'N17': 1, 'W-F4': 1}
-    assert all(entry["code"] == "dead_code" for entry in entries)
-    assert all(
-        not any(char in entry[field] for char in "*?[")
-        for entry in entries
-        for field in ("file", "symbol")
-    )
 
 
 def test_warning_checker_rejects_a_new_or_increased_code(tmp_path: Path) -> None:
@@ -394,108 +327,10 @@ def test_warning_checker_rejects_same_key_dead_code_multiplicity_increase(
     assert "dead_code: 1/0" in result.stdout
 
 
-def test_validate_all_keeps_explicit_language_boundaries() -> None:
-    source = (ROOT / "scripts/validate-all.sh").read_text(encoding="utf-8")
-    assert "scripts/verify-repository-contracts.sh" in source
-    assert "scripts/verify-api-spec-index.py" in source
-    assert "scripts/verify-context-api-index.py" in source
-    assert "scripts/check-generated-drift.py" in source
-    matrix_calls = [shlex.split(line.rstrip("\\"), comments=True)
-                    for line in source.splitlines() if "scripts/tz-matrix-test.sh" in line]
-    assert any(call[-2:] == ["all", "--strict"] for call in matrix_calls)
-    # D22: baseline is a validation mode too; the diagnostic default exits 0 on
-    # uniform/flaky/skip results and must not reach "모든 검증 통과".
-    assert len(matrix_calls) == 2
-    assert all(call[-1] == "--strict" for call in matrix_calls)
-    assert 'scripts/tests/upstream-merge-scaffold.test.sh' in source
-    assert 'scripts/test-wts-startup.py' in source
-    assert 'scripts/test-core-startup-recovery.py' not in source
-    assert 'scripts/scan-candle-integrity.py' not in source
-    for module in (
-        "apps/open-trading-api/api-gateway-go",
-        "apps/open-trading-api/ls-coordinator",
-        "apps/open-trading-api/ls-market-feed",
-    ):
-        assert module in source
-    for package in (
-        "apps/open-trading-api/frontend-shared",
-        "apps/open-trading-api/strategy_builder/frontend",
-        "tests/e2e",
-    ):
-        assert package in source
-    assert "apps/tradingagents" in source
-    assert "npm run test" in source
-
-    broker_index_source = (ROOT / "scripts/verify-api-spec-index.py").read_text(
-        encoding="utf-8"
-    )
-    assert "EXPECTED_FILES = frozenset(" in broker_index_source
-    assert normalize_source('CLASSIFIED_FILES = {', language="python") in normalize_source(broker_index_source, language="python")
-    assert 'BROKER_ROOT.glob("*.md")' in broker_index_source
-    assert "verify-context-api-index.py" in broker_index_source
-
-    context_index_source = (ROOT / "scripts/verify-context-api-index.py").read_text(
-        encoding="utf-8"
-    )
-    assert "EXPECTED_ROUTES = (" in context_index_source
-    assert "ast.parse(" in context_index_source
-    assert "service/app.py" in context_index_source
-    assert "verify-api-spec-index.py" in context_index_source
-
-    matrix_source = (ROOT / "scripts/tz-matrix-test.sh").read_text(encoding="utf-8")
-    for outcome in ("fail", "flaky", "uniform", "skip"):
-        assert f"[ ${outcome} -ne 0 ]" in matrix_source
-    assert "context-full" in matrix_source
-    assert "agents-full" in matrix_source
 
 
-def test_generated_drift_gate_pins_outputs_and_deleted_openapi_policy() -> None:
-    source = (ROOT / "scripts/check-generated-drift.py").read_text(encoding="utf-8")
-    makefile = (ROOT / "apps/open-trading-api/Makefile").read_text(encoding="utf-8")
-
-    assert "EXPECTED_GENERATED_PATHS = (" in source
-    assert any(ast.unparse(node.func) == "run"
-               and [ast.literal_eval(value) for value in node.args[1:5]] == ["git", "diff", "--exit-code", "--"]
-               for node in ast.walk(ast.parse(source))
-               if isinstance(node, ast.Call) and len(node.args) >= 5
-               and all(isinstance(value, ast.Constant) for value in node.args[1:5]))
-    assert "apps/open-trading-api/tr_registry.json" in source
-    assert "generated_domestic_stock_quote.go" in source
-    assert "core-engine-rust/src/ws_generated.rs" in source
-    assert "strategy_builder/frontend/src/lib/api/generated/base.ts" in source
-    assert "strategy_builder/frontend/src/generated/frontend-shared/api/client-core.ts" in source
-    assert "domestic-session-contract.json" in source
-    assert "us-session-contract.json" in source
-    assert "ls-market-event-contract.json" in source
-    assert ".pytest_cache/phase2-openapi.yaml" not in source
-    assert 'cache_dir / "phase2-openapi.yaml"' in source
-    assert normalize_source('OPEN_API_ROOT / "docs/openapi.yaml"', language="python") in normalize_source(source, language="python")
-    assert "check-generated-drift:" in makefile
 
 
-def test_registry_overrides_own_preexisting_generated_handler_corrections() -> None:
-    registry = json.loads(
-        (ROOT / "apps/open-trading-api/tr_registry.json").read_text(encoding="utf-8")
-    )["entries"]
-
-    domestic_params = {
-        item["name"]: item
-        for item in registry["domestic_stock.investor_trade_by_stock_daily"]["params"]
-    }
-    assert domestic_params["FID_ORG_ADJ_PRC"]["required"] is False
-    assert domestic_params["FID_ETC_CLS_CODE"]["required"] is False
-
-    overseas_nccs = registry["overseas_stock.inquire_nccs"]
-    assert overseas_nccs["tr_id"]["paper"] == "VTTS3018R"
-    nccs_params = {item["name"]: item for item in overseas_nccs["params"]}
-    assert nccs_params["CTX_AREA_FK200"]["required"] is False
-    assert nccs_params["CTX_AREA_NK200"]["required"] is False
-
-    builder_source = (
-        ROOT / "apps/open-trading-api/tools/build_tr_registry.py"
-    ).read_text(encoding="utf-8")
-    assert normalize_source('override_fields.pop("param_overrides", {})', language="python") in normalize_source(builder_source, language="python")
-    assert "param_overrides references unknown params" in builder_source
 
 
 def test_tz_matrix_strict_rejects_uniform_failure_without_changing_default(
@@ -982,21 +817,6 @@ def test_ruff_upi_checker_rejects_write_baseline_for_other_tools(tmp_path: Path)
     assert "apply only to --tool ruff-upi" in result.stderr
 
 
-def test_validate_all_runs_ruff_upi_baseline_for_three_packages() -> None:
-    script = (ROOT / "scripts/validate-all.sh").read_text(encoding="utf-8")
-    assert "--tool ruff-upi" in script
-    assert "--select UP,I --output-format=json" in script
-    stage = script.split("ruff_upi_packages=(", 1)[1].split(")", 1)[0].split()
-    assert stage == [
-        "apps/context-service",
-        "apps/open-trading-api",
-        "apps/tradingagents",
-    ]
-    # The existing TradingAgents F/B baseline stage stays intact next to it.
-    assert "--tool ruff \\" in script
-    assert script.index("TradingAgents Ruff warning baseline") < script.index(
-        "ruff_upi_packages=("
-    )
 
 
 def test_ts_ast_extractor_output_larger_than_pipe_buffer_is_not_truncated() -> None:

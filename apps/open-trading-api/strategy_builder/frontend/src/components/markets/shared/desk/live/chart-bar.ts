@@ -113,7 +113,7 @@ export function isoDay(sec: number): string {
  * 막는 유일한 관문이다.**
  *
  *  - `update` : `cur` 이 진행 중인 봉 — 그 봉의 종가/고저를 옮긴다.
- *  - `blocked_missing_authority`: 다음 분봉 버킷이지만 HTTP 권위 봉이 아직 없다.
+ *  - `open`   : 마지막 서버 봉 뒤의 새 분봉 버킷에 실제 틱이 왔다 — 그 틱만으로 새 봉을 연다.
  *  - `skip`   : 진행 중 봉을 특정할 수 없다 — **아무것도 하지 않는다.**
  *
  * 근거 우선순위는 항상 서버가 먼저다:
@@ -126,13 +126,13 @@ export function isoDay(sec: number): string {
  *         내보낸다. `captureCoverage`는 별도 축이며 partial이어도 서버 행 위에서만
  *         틱을 갱신한다. `finality=final`인 행은 같은 버킷의 늦은 틱으로 덧칠하지 않는다.
  *   3순위 구버전 서버 호환 버킷 산술 — finality 필드가 없을 때만 마지막 서버 봉의
- *         위상을 사용한다. 다음 버킷을 클라이언트가 새로 여는 금지는 그대로다.
+ *         위상을 사용한다. 다음 버킷은 실제 수신 틱만으로 새 봉을 연다.
  *
  * 어느 근거도 없으면 `skip` 이다. **없는 봉보다 틀린 봉이 나쁘다.**
  */
 export type LiveBarPlan =
   | { kind: "update" }
-  | { kind: "blocked_missing_authority"; expectedBucket: number }
+  | { kind: "open"; time: number }
   | { kind: "skip" };
 
 export function planLiveBar(
@@ -145,21 +145,18 @@ export function planLiveBar(
     // 시각을 모르면(폴 폴백 입력) 버킷을 정할 수 없다 — 덧칠하지 않는다.
     if (!Number.isFinite(nowSec)) return { kind: "skip" };
     const bucketSec = minutes * 60;
-    // 서버 분봉 ts 와 스트림 recv_ts 는 같은 epoch 기준이다(실측 2026-08-03:
-    // 봉 ts 1785741960 = 16:26 KST, 틱 recv_ts 1785742036203ms = 16:27:16 KST).
+    // 배치 접기와 같은 체결 epoch(없으면 수신 epoch)로 버킷을 정한다.
     const n = Math.floor((nowSec - cur.time) / bucketSec);
     if (!Number.isFinite(n)) return { kind: "skip" };
-    if (cur.finality === "forming") return { kind: "update" };
+    if (cur.origin === "live" && n < 0) return { kind: "skip" };
+    if (cur.finality === "forming" && n <= 0) return { kind: "update" };
     if (cur.finality === "final" && n <= 0) return { kind: "skip" };
     // n<=0 — 틱이 마지막 봉과 같은 버킷이다(서버가 아직 안 굴렸거나 이 봉이
     // 진행 중). 그 봉을 갱신한다.
     if (n <= 0) return { kind: "update" };
-    // 접속 이후 틱 한 건으로 새 봉을 열면 세션 개시부터의 OHLCV가 아니다. 기존
-    // HTTP 폴이 같은 버킷의 권위 봉을 줄 때까지 상태만 통지한다(추가 호출 0).
-    return {
-      kind: "blocked_missing_authority",
-      expectedBucket: cur.time + n * bucketSec,
-    };
+    // 실제로 받은 새 틱은 HTTP 폴을 기다리지 않고 보인다. 새 봉은 그 틱이 준
+    // 값(`newLiveBar`)뿐이며 접속 전 구간의 OHLC 를 꾸미지 않는다.
+    return { kind: "open", time: cur.time + n * bucketSec };
   }
   // 공식 일봉만 서버의 현재 기간 표식(unsettled)이 있을 때 갱신한다.
   // provisional은 확정 대기 안내일 뿐, 지난 거래일 덧칠 허가가 아니다. W/M/Y는 기간 전체의
@@ -178,6 +175,7 @@ export function mergeLiveSample(
     high?: number;
     low?: number;
     accVolume?: number | null;
+    tradeVolume?: number | null;
   },
 ): DeskCandle {
   const price = sample.price;
@@ -194,7 +192,28 @@ export function mergeLiveSample(
     high: Math.max(cur.high, high),
     low: Math.min(cur.low, low),
     close: price,
-    volume: validDailyVolume ? sample.accVolume! : cur.volume,
+    // Only a newly opened live minute accumulates the received trade sizes.
+    volume: validDailyVolume ? sample.accVolume! :
+      chartIntervalMinutes(timeframe) != null && cur.origin === "live" && gate === "full" &&
+      sample.tradeVolume != null && Number.isFinite(sample.tradeVolume) && sample.tradeVolume > 0
+        ? cur.volume + sample.tradeVolume : cur.volume,
+  };
+}
+
+/** 새 분봉 버킷의 실제 수신 배치 — 첫 가격·받은 범위·마지막 가격·체결량 합. */
+export function newLiveBar(
+  cur: DeskCandle,
+  time: number,
+  sample: { price: number; batchOpen?: number; high?: number; low?: number; tradeVolume?: number | null },
+): DeskCandle {
+  const high = Number.isFinite(sample.high) ? Math.max(sample.high!, sample.price) : sample.price;
+  const low = Number.isFinite(sample.low) ? Math.min(sample.low!, sample.price) : sample.price;
+  return {
+    time, open: sample.batchOpen ?? sample.price, high, low, close: sample.price,
+    volume: sample.tradeVolume != null && Number.isFinite(sample.tradeVolume) && sample.tradeVolume > 0 ? sample.tradeVolume : 0,
+    finality: "forming", unsettled: true, origin: "live",
+    tradingDate: cur.tradingDate, marketSession: cur.marketSession, displaySession: cur.displaySession,
+    attribution: cur.attribution, evidenceState: "forming",
   };
 }
 
@@ -208,41 +227,4 @@ export function displayedCandleFacts(rows: DeskCandle[]): {
   const first = rows[0]?.time ?? null;
   const last = rows[rows.length - 1]?.time ?? null;
   return { count: rows.length, from: first, to: last, latest: last };
-}
-
-/** A7 상태 소유자가 쓰는 버킷 키. 종목·주기가 바뀌어도 서로 해제하지 않는다. */
-export function candleAuthorityBlockKey(
-  code: string,
-  timeframe: string,
-  expectedBucket: number,
-): string {
-  return `${code}|${timeframe}|${expectedBucket}`;
-}
-
-/** 같은 버킷 degraded 통지는 최초 1회만 허용한다. */
-export function registerCandleAuthorityBlock(blocked: Set<string>, key: string): boolean {
-  if (blocked.has(key)) return false;
-  blocked.add(key);
-  return true;
-}
-
-/**
- * HTTP 권위 배열이 같은 버킷을 실제로 실었을 때만 block을 해제한다.
- * 반환값은 아직 남아 있는 첫 버킷이며, null이면 이 종목·주기는 복구됐다.
- */
-export function reconcileCandleAuthorityBlocks(
-  blocked: Set<string>,
-  code: string,
-  timeframe: string,
-  receivedTimes: ReadonlySet<number>,
-): number | null {
-  const prefix = `${code}|${timeframe}|`;
-  let pending: number | null = null;
-  for (const key of blocked) {
-    if (!key.startsWith(prefix)) continue;
-    const expected = Number(key.slice(prefix.length));
-    if (receivedTimes.has(expected)) blocked.delete(key);
-    else if (pending == null) pending = expected;
-  }
-  return pending;
 }

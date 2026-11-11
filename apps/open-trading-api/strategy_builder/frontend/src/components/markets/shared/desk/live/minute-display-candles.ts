@@ -6,72 +6,74 @@ export type MinuteDisplayArrays = {
   official: DeskCandle[];
   display: DeskCandle[];
   indicators: DeskIndicators;
-  hasGaps: boolean;
 };
 
-export function minuteEstimateTooltip(row: Pick<DeskCandle, "estimate" | "estimatedMinuteCount"> | undefined): string | null {
+/** 공급자 0거래량 원문 행과 표시용 빈 칸은 숫자 대신 `-` 로 보인다(거래량은 0). */
+export function isNoTradeRow(row: Pick<Partial<DeskCandle>, "estimate" | "volume" | "finality" | "origin"> | undefined): boolean {
+  // Source distinguishes actual received ticks from provider V0 forming rows.
+  return row != null && (row.estimate === "no_trade_display" || (row.volume === 0 && row.origin !== "live" && row.origin !== "socket_partial"));
+}
+
+export function minuteEstimateTooltip(row: Pick<Partial<DeskCandle>, "estimate" | "estimatedMinuteCount" | "volume" | "finality" | "origin"> | undefined): string | null {
   if (row?.estimate === "no_trade_display") return "무거래 · 표시용 분봉 · 지표에서 제외";
   if (row?.estimate === "contains_estimated_minutes") {
     return `표시용 분봉 포함 ${row.estimatedMinuteCount ?? 0}분 · 실거래 기준`;
   }
+  if (isNoTradeRow(row)) return "무거래";
   return null;
 }
 
 const MINUTE = 60;
 
-/** Mirrors the server's minute_aggregation_grid_exact guard. */
-export function minuteDisplayGridExact(minutes: number): boolean {
-  return Number.isSafeInteger(minutes) && minutes > 0 && 60 % minutes === 0;
-}
-
-/** UC-5 display projection. Market-common: only a complete API session can supply empty slots. */
+/**
+ * Market-common display projection. Every received row (including provider
+ * zero-volume rows) is official input. Omitted minutes inside an observed
+ * session window are drawn as flat display rows at the previous real close;
+ * without a previous real close nothing is invented. Display rows never enter
+ * official arrays or indicators.
+ */
 export function minuteDisplayArrays(
   realMinutes: readonly DeskCandle[],
   observation: MinuteDisplayObservation | null | undefined,
   minutes: number,
   officialRows?: readonly DeskCandle[],
   limit?: number,
+  asOf?: number | null,
 ): MinuteDisplayArrays {
+  if (!Number.isSafeInteger(minutes) || minutes <= 0) throw new Error("invalid minute interval");
   const span = minutes * MINUTE;
-  if (!minuteDisplayGridExact(minutes)) {
-    throw new Error("invalid minute interval");
-  }
+  const referenceTime = Number.isFinite(asOf) ? asOf! : observation?.api_authority_before;
   const real = [...realMinutes].sort((a, b) => a.time - b.time);
-  const byTime = new Map(real.map(row => [row.time, row]));
+  const byTime = new Set(real.map(row => row.time));
   const projected: DeskCandle[] = [];
-  const eligibleReal = new Set<number>();
-  let hasGaps = !observation || observation.sessions.length === 0;
   if (observation) for (const session of observation.sessions) {
-    if (!session.complete || !session.pagination_complete || !session.session_start_reached ||
-        !session.supply_policy_clear || !session.parsing_ok || session.first_trade_ts == null) { hasGaps = true; continue; }
-    const end = Math.min(session.window_end, session.api_authority_before, observation.api_authority_before);
-    const first = session.first_trade_ts;
-    if (!Number.isSafeInteger(first) || first % MINUTE !== 0 || first < session.window_start ||
-        first >= end || end - first > 24 * 60 * MINUTE) { hasGaps = true; continue; }
-    const firstRow = byTime.get(first);
-    if (!firstRow || firstRow.close <= 0 || firstRow.attribution !== "confirmed" ||
-        (firstRow.displaySession ?? firstRow.marketSession) !== session.session ||
-        firstRow.tradingDate !== session.trading_date) { hasGaps = true; continue; }
-    eligibleReal.add(first);
-    let close = firstRow.close;
-    for (let ts = first + MINUTE; ts < end; ts += MINUTE) {
-      const row = byTime.get(ts);
-      if (row) {
-        if (row.attribution !== "confirmed" || (row.displaySession ?? row.marketSession) !== session.session ||
-            row.tradingDate !== session.trading_date || row.close <= 0) { hasGaps = true; break; }
-        eligibleReal.add(ts);
-        close = row.close;
-      } else {
-        projected.push({
-          time: ts, open: close, high: close, low: close, close, volume: 0,
-          tradingDate: session.trading_date, marketSession: firstRow.marketSession,
-          displaySession: firstRow.displaySession,
-          attribution: "confirmed", estimate: "no_trade_display",
-        });
-      }
+    let end = Math.min(session.window_end, session.api_authority_before, observation.api_authority_before);
+    let start = Math.ceil(session.window_start / MINUTE) * MINUTE;
+    // Minutes that were never received (session start not reached, pagination
+    // unfinished) are a missing response, not an empty interval: slots stay
+    // between the first and last received row of the window.
+    const inWindow = real.filter(row => row.time >= start && row.time < end);
+    if (!session.session_start_reached) {
+      if (!inWindow.length) continue;
+      start = inWindow[0].time;
+    }
+    if (!session.pagination_complete) {
+      if (!inWindow.length) continue;
+      end = Math.min(end, inWindow[inWindow.length - 1].time);
+    }
+    let previous: DeskCandle | undefined;
+    let cursor = 0;
+    for (let ts = start; ts < end; ts += MINUTE) {
+      while (cursor < real.length && real[cursor].time <= ts) previous = real[cursor++];
+      if (!previous || byTime.has(ts)) continue;
+      const close = previous.close;
+      projected.push({
+        time: ts, open: close, high: close, low: close, close, volume: 0,
+        tradingDate: session.trading_date, marketSession: previous.marketSession,
+        displaySession: session.session, attribution: "confirmed", estimate: "no_trade_display",
+      });
     }
   }
-  const displayMinutes = [...(officialRows ? real.filter(row => eligibleReal.has(row.time)) : real), ...projected].sort((a, b) => a.time - b.time);
   const aggregate = (rows: readonly DeskCandle[], display: boolean): DeskCandle[] => {
     if (minutes === 1) return [...rows];
     const buckets = new Map<number, DeskCandle[]>();
@@ -82,28 +84,34 @@ export function minuteDisplayArrays(
       buckets.set(time, bucket);
     }
     return [...buckets].sort(([a], [b]) => a - b).map(([time, bucket]) => {
-      const trades = bucket.filter(row => row.estimate !== "no_trade_display");
-      const contributing = trades.length ? trades : bucket;
-      const first = contributing[0];
-      const last = contributing[contributing.length - 1];
+      const trades = bucket.filter(row => row.estimate == null);
+      const traded = trades.filter(row => row.volume > 0);
+      const priced = traded.length ? traded : trades.length ? [trades[trades.length - 1]] : bucket;
+      const first = traded[0] ?? trades[0] ?? bucket[0];
+      const last = priced[priced.length - 1];
       const estimatedCount = bucket.length - trades.length;
+      // V>0 raw rows alone give O/H/L/C; without any, the last raw close is flat.
+      const flat = traded.length === 0;
       // Display-only estimates have no evidentiary weight. A real minute with
       // weaker evidence must still break indicator windows for the whole N bar.
       const weak = trades.find(row => row.evidenceState === "conflict") ??
-        trades.find(row => row.evidenceState === "unavailable" || row.evidenceState === "no_trade") ??
+        trades.find(row => row.evidenceState === "unavailable") ??
         trades.find(row => row.evidenceState === "forming") ??
         trades.find(row => row.evidenceState !== "final");
       const unconfirmed = trades.find(row => row.attribution !== "confirmed");
       const sameSession = trades.every(row => row.marketSession === first.marketSession && row.displaySession === first.displaySession && row.tradingDate === first.tradingDate);
       return {
-        ...first, time, open: first.open, high: Math.max(...contributing.map(row => row.high)),
-        low: Math.min(...contributing.map(row => row.low)), close: last.close,
-        volume: trades.reduce((total, row) => total + row.volume, 0),
+        ...first, time,
+        open: flat ? last.close : traded[0].open,
+        high: flat ? last.close : Math.max(...priced.map(row => row.high)),
+        low: flat ? last.close : Math.min(...priced.map(row => row.low)),
+        close: last.close,
+        volume: traded.reduce((total, row) => total + row.volume, 0),
         attribution: unconfirmed || !sameSession ? "unconfirmed" : first.attribution,
         attributionReason: unconfirmed?.attributionReason ?? (!sameSession ? "mixed_session_bucket" : first.attributionReason),
         evidenceState: weak ? weak.evidenceState ?? "unavailable" : first.evidenceState,
         evidenceReason: weak?.evidenceReason ?? first.evidenceReason,
-        finality: trades.some(row => row.finality !== "final") ? "forming" : first.finality,
+        finality: (referenceTime != null && time + span > referenceTime) || trades.some(row => row.finality !== "final") ? "forming" : "final",
         marketSession: sameSession ? first.marketSession : null,
         tradingDate: sameSession ? first.tradingDate : undefined,
         ...(display && estimatedCount ? {
@@ -113,12 +121,12 @@ export function minuteDisplayArrays(
       };
     });
   };
-  const official = officialRows ? [...officialRows] : aggregate(real, false);
-  const projectedBars = aggregate(displayMinutes, true);
+  const official = officialRows ? [...officialRows] : aggregate(real.filter(row => row.estimate == null), false);
+  const projectedBars = aggregate([...real, ...projected].sort((a, b) => a.time - b.time), true);
   const aggregated = officialRows ? [...new Map([...officialRows, ...projectedBars].map(row => [row.time, row])).values()].sort((a,b) => a.time-b.time) : projectedBars;
   const display = limit && limit > 0 ? aggregated.slice(-limit) : aggregated;
   const indicators = minuteDisplayIndicators(official, display, span);
-  return { official, display, indicators, hasGaps };
+  return { official, display, indicators };
 }
 
 /** Index-align official indicator values without treating display rows as input. */

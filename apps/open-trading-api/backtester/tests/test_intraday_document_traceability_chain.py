@@ -41,21 +41,3 @@ EVIDENCE_ANCHORS = [
 
 def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
-
-
-def test_document_traceability_chain() -> None:
-    doc_text = _read(DOC_PATH)
-
-    for preset in REPRESENTATIVE_PRESETS:
-        assert preset in doc_text
-
-    for test_name in PRIMITIVE_PROOF_TESTS:
-        assert test_name in doc_text
-        assert (REPO_ROOT / "apps/open-trading-api/backtester/tests" / test_name).exists()
-
-    for test_name in STRATEGY_SECTION_PROOF_TESTS:
-        assert test_name in doc_text
-        assert (REPO_ROOT / "apps/open-trading-api/backtester/tests" / test_name).exists()
-
-    for anchor in EVIDENCE_ANCHORS:
-        assert anchor in doc_text

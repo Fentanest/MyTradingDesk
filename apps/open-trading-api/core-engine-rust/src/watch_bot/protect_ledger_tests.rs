@@ -521,131 +521,45 @@ fn harness_b_reservation_latch_b2_mismatch_restart() {
 }
 
 #[test]
-fn harness_b_calendar_gap_and_fill_order() {
-    let root = std::env::temp_dir().join(format!("spl-s4a-calendar-{}", std::process::id()));
-    let date = chrono::NaiveDate::from_ymd_opt(2026, 9, 4).unwrap();
-    crate::wts_calendar::write_fixture(
-        &root,
-        vec![crate::candle_expectations::tests::ordinary(
-            "kr", "krx", date,
-        )],
-    );
-    let epoch = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().timestamp();
-    let start = epoch("2026-09-04T15:15:00+09:00");
-    let key = crate::history_cache::Key {
-        market: "kr".into(),
-        axis: "J".into(),
-        symbol: "005930".into(),
-        timeframe: "3m".into(),
-        adjusted: false,
-        session: "J".into(),
-    };
-    let expected = expected_slots(
-        &root.to_string_lossy(),
-        &key,
-        start,
-        epoch("2026-09-04T15:21:00+09:00"),
-    )
-    .unwrap();
-    let label = epoch("2026-09-04T15:18:00+09:00");
-    // Calendar settlement may include its authoritative confirmation delay;
-    // it is never computed as label + 180 seconds by the protection caller.
-    let engine = crate::history_cache::expectation_engine(&root.to_string_lossy()).unwrap();
-    let crate::candle_expectations::SlotOutcome::Available { slots, .. } =
-        engine.expected_slots("J", date, "3m").unwrap()
-    else {
-        panic!("slots")
-    };
-    let short = slots.iter().find(|s| s.ts == label).unwrap();
-    assert_eq!(short.ts_end - label, 120);
-    assert!(expected.contains(&(label, short.settled_at)));
+fn harness_b_received_bars_and_fill_order() {
+    let start = 1_788_500_100;
     let config = ProtectConfig {
-        trail: Some(protection::TrailConfig {
-            percent: 5.0,
-            bull_percent: None,
-            activation_profit_pct: None,
-        }),
-        protect: Some(protection::ProfitConfig {
-            activation_profit_pct: 10.0,
-            protect_profit_pct: 5.0,
-        }),
+        trail: Some(protection::TrailConfig { percent: 5.0, bull_percent: None, activation_profit_pct: None }),
+        protect: Some(protection::ProfitConfig { activation_profit_pct: 10.0, protect_profit_pct: 5.0 }),
         regime: None,
     };
-    let mut row = WatchBotStockRuntime {
-        code: "005930".into(),
-        strategy_qty: Some(10),
-        strategy_cost_amount: Some(1000),
-        ..Default::default()
-    };
+    let mut row = WatchBotStockRuntime { code: "005930".into(), strategy_qty: Some(10),
+        strategy_cost_amount: Some(1000), ..Default::default() };
     on_fill(&mut row, Side::Buy, 0, 100.0);
     row.protect.cursor_ts = Some(start - 180);
     let mkbar = |ts, close| crate::history_cache::Bar { current_bar: false,
         candle: crate::candle::Candle::new(ts, close, close, close, close, 100.0),
-        state: crate::candle_expectations::PeriodState::Closed,
-        settlement_at: ts + 180,
-    };
+        state: crate::candle_expectations::PeriodState::Closed, settlement_at: ts + 180 };
     let first = mkbar(start, 111.0);
     let next = mkbar(start + 180, 104.0);
-    consume_bars(
-        &mut row,
-        &config,
-        WatchBotMoney::KRW,
-        std::slice::from_ref(&next),
-        &[(start, start + 180), (start + 180, start + 360)],
-        &[],
-        start + 360,
-    );
-    assert_eq!(row.protect.cursor_ts, Some(start - 180));
-    assert!(row.protect.gap.is_some());
-    let mut add = WatchBotFill {
-        side: "BUY".into(),
-        quantity: 10,
-        price: 120,
-        gross_amount: Some(1200),
-        ..Default::default()
-    };
-    assert!(
-        apply_fill_delta(&mut row, &mut add, &config, WatchBotMoney::KRW, Some(start)).is_err()
-    );
-    assert_eq!(row.strategy_qty, Some(10));
-    assert_eq!(row.strategy_cost_amount, Some(1000));
-    consume_bars(
-        &mut row,
-        &config,
-        WatchBotMoney::KRW,
-        &[first.clone(), next.clone()],
-        &[(start, start + 180), (start + 180, start + 360)],
-        &[],
-        start + 180,
-    );
+    // A missing calendar slot cannot invent a price or stop the actual next row.
+    let mut partial = row.clone();
+    consume_bars(&mut partial, &config, WatchBotMoney::KRW, std::slice::from_ref(&next), start + 360);
+    assert_eq!(partial.protect.cursor_ts, Some(start + 180));
+    assert_eq!(partial.protect.peak, Some(104.0));
+    assert!(partial.protect.gap.is_none());
+    let mut add = WatchBotFill { side: "BUY".into(), quantity: 10, price: 120,
+        gross_amount: Some(1200), ..Default::default() };
+    consume_bars(&mut row, &config, WatchBotMoney::KRW, &[first.clone(), next.clone()], start + 180);
     assert_eq!(row.protect.protect_line, Some(105.0));
-    // Equal settlement/fill time: the 111 close armed at the pre-scale-in average.
+    // Equal end/fill time: arm at the old average before changing quantity/cost.
     apply_fill_delta(&mut row, &mut add, &config, WatchBotMoney::KRW, Some(start)).unwrap();
-    consume_bars(
-        &mut row,
-        &config,
-        WatchBotMoney::KRW,
-        &[first, next],
-        &[(start, start + 180), (start + 180, start + 360)],
-        &[],
-        start + 360,
-    );
+    assert_eq!(row.strategy_qty, Some(20));
+    assert_eq!(row.strategy_cost_amount, Some(2200));
+    consume_bars(&mut row, &config, WatchBotMoney::KRW, &[first, next], start + 360);
     assert_eq!(row.protect.protect_line, Some(105.0));
     assert!(row.protect.latched);
+    super::super::ledger::refresh_strategy_row_metrics(&mut row, 104.0, WatchBotMoney::KRW);
+    assert_eq!(row.strategy_unrealized_pnl, Some(-120));
     let before = serde_json::to_value(&row.protect).unwrap();
-    on_bar(
-        &mut row,
-        &config,
-        WatchBotMoney::KRW,
-        protection::BarInput {
-            ts: start + 180,
-            settled_at: start + 360,
-            close: 200.0,
-            bull: None,
-        },
-    );
+    on_bar(&mut row, &config, WatchBotMoney::KRW, protection::BarInput {
+        ts: start + 180, settled_at: start + 360, close: 200.0, bull: None });
     assert_eq!(serde_json::to_value(&row.protect).unwrap(), before);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 fn f1_config() -> ProtectConfig {
@@ -664,7 +578,7 @@ async fn f2_flat_stale_cursor_entry_is_applied() {
         quantity: 10, price: 100, gross_amount: Some(1000), ..Default::default()
     });
     // Reviewer B4 input: 60/120 are outside the response, but the entry's
-    // immediately preceding calendar slot (180) is present and settled.
+    // last actual received bar (180) is present and settled.
     let result = TEST_HISTORY.scope(
         (vec![f1_bar(180, 200.0)], vec![(0, 60), (60, 120), (120, 180), (180, 240), (240, 300)], vec![]),
         apply_fill_changes(&state, &mut job, &[], &f1_config(), WatchBotMoney::KRW,
@@ -684,51 +598,53 @@ fn f1_bar(ts: i64, close: f64) -> crate::history_cache::Bar {
 }
 
 #[test]
-fn f1_no_trade_and_calendar_entry_cursor() {
-    use crate::history_cache::{Continuity, Health};
+fn f1_zero_volume_received_bar_and_entry_cursor() {
     let config = f1_config();
-    let expected = [(0, 60), (60, 120), (120, 180), (180, 240)];
     let mut row = WatchBotStockRuntime { strategy_qty: Some(10), strategy_cost_amount: Some(1000), ..Default::default() };
     on_fill(&mut row, Side::Buy, 0, 100.0);
     row.protect.cursor_ts = Some(0);
-    let no_trade = [Continuity { ts: 60, state: Health::NoTrade }];
-    let before = row.protect.clone();
-    consume_bars(&mut row, &config, WatchBotMoney::KRW, &[], &expected, &no_trade, 120);
+    let mut zero = f1_bar(60, 110.0); zero.candle.volume = 0.0;
+    consume_bars(&mut row, &config, WatchBotMoney::KRW, std::slice::from_ref(&zero), 120);
     assert_eq!(row.protect.cursor_ts, Some(60));
-    let mut unchanged = row.protect.clone(); unchanged.cursor_ts = before.cursor_ts;
-    assert_eq!(serde_json::to_value(unchanged).unwrap(), serde_json::to_value(before).unwrap());
-    consume_bars(&mut row, &config, WatchBotMoney::KRW, &[f1_bar(120, 110.0)], &expected, &no_trade, 180);
-    assert_eq!(row.protect.cursor_ts, Some(120));
     assert_eq!(row.protect.peak, Some(110.0));
+    assert_eq!(row.protect.exit_level, Some(104.5));
+    consume_bars(&mut row, &config, WatchBotMoney::KRW, &[zero, f1_bar(180, 100.0)], 240);
+    assert_eq!(row.protect.cursor_ts, Some(180));
+    assert!(row.protect.latched);
     assert!(row.protect.gap.is_none());
-    // Flat entry must not use a stale last returned bar as its cursor.
+    // The last actual received close is a valid entry baseline, with no phantom60.
     let mut flat = WatchBotStockRuntime::default();
-    let (_, cursor) = apply_history(&mut flat, &config, WatchBotMoney::KRW, &[f1_bar(0, 200.0)], &expected, &[], 130, None);
-    assert_eq!(cursor, Some(60));
+    let (_, cursor) = apply_history(&mut flat, &config, WatchBotMoney::KRW,
+        &[f1_bar(0, 200.0)], &[(0, 60)], 130, None);
+    assert_eq!(cursor, Some(0));
     let mut fill = WatchBotFill { side: "BUY".into(), quantity: 10, price: 100, gross_amount: Some(1000), ..Default::default() };
-    assert!(apply_fill_delta(&mut flat, &mut fill, &config, WatchBotMoney::KRW, cursor).is_err());
-    assert_eq!(flat.strategy_qty.unwrap_or_default(), 0);
-    let (_, cursor) = apply_history(&mut flat, &config, WatchBotMoney::KRW, &[f1_bar(0, 200.0)], &expected, &no_trade, 130, None);
     apply_fill_delta(&mut flat, &mut fill, &config, WatchBotMoney::KRW, cursor).unwrap();
-    assert_eq!(flat.protect.cursor_ts, Some(60));
+    assert_eq!(flat.protect.cursor_ts, Some(0));
     assert_eq!(flat.protect.peak, Some(100.0));
-    assert_eq!(entry_cursor(&expected, 120), Some(60)); // equal settlement belongs to next slot
-    assert_eq!(entry_cursor(&expected, 300), None);
+    assert_eq!(entry_cursor(&[(0,60),(60,120),(180,240)],120),Some(60));
+    assert_eq!(entry_cursor(&[(0,60),(60,120),(180,240)],300),Some(180));
+    let mut forming=f1_bar(120,999.0);
+    forming.state=crate::candle_expectations::PeriodState::Forming;
+    forming.current_bar=true;
+    let mut flat=WatchBotStockRuntime::default();
+    let (_,cursor)=apply_history(&mut flat,&config,WatchBotMoney::KRW,
+        &[f1_bar(0,200.0),forming],&[(0,60),(120,180)],130,None);
+    assert_eq!(cursor,Some(0));
+    assert!(flat.protect.gap.is_some(),"latest received bar is still forming");
+    assert!(apply_fill_delta(&mut flat,&mut fill,&config,WatchBotMoney::KRW,cursor).is_err());
+    assert_eq!(flat.strategy_qty.unwrap_or_default(),0);
 }
 
 #[test]
 fn f1_operator_tracking_starts_at_adjustment_without_replay() {
-    use crate::history_cache::{Continuity, Health};
     let config = f1_config();
     let mut row = WatchBotStockRuntime { strategy_qty: Some(5), strategy_cost_amount: Some(500), ..Default::default() };
     row.protect.exit_level = Some(999.0); row.protect.trail_armed = true;
     ownership_quantity_changed(&mut row, 0, 130, &[]);
     let saved: WatchBotStockRuntime = serde_json::from_value(serde_json::to_value(&row).unwrap()).unwrap();
     assert_eq!(saved.protect.gap.as_ref().unwrap().since, 130);
-    let expected = [(0, 60), (60, 120), (120, 180)];
-    let no_trade = [Continuity { ts: 60, state: Health::NoTrade }];
-    assert!(!initialize_owned_tracking(&mut row, &[], &expected, &no_trade, 130));
-    apply_history(&mut row, &config, WatchBotMoney::KRW, &[f1_bar(0, 100.0)], &expected, &no_trade, 130, Some(130));
+    assert!(!initialize_owned_tracking(&mut row, &[], &[], 130));
+    apply_history(&mut row, &config, WatchBotMoney::KRW, &[f1_bar(60, 100.0)], &[(60,120)], 130, Some(130));
     assert_eq!(row.protect.cursor_ts, Some(60));
     assert_eq!(row.protect.peak, Some(100.0));
     assert!(!row.protect.trail_armed);
@@ -765,7 +681,7 @@ async fn f1_deferred_x_does_not_block_y_fill_or_protection() {
     let first = event_runtime::next_pending_runtime_event_except(&job, &excluded).unwrap();
     assert_eq!(first.dedupe_key, "X-130");
     let mut xfill = WatchBotFill { id: "x".into(), stock_code: "X".into(), side: "BUY".into(), quantity: 10, price: 100, gross_amount: Some(1000), ..Default::default() };
-    let (_, cursor) = TEST_HISTORY.scope((vec![f1_bar(0, 100.0)], expected.clone(), vec![]), advance(&state, &job.config, &mut job.stocks[0], &config, WatchBotMoney::KRW, "J", chrono::DateTime::from_timestamp(130, 0).unwrap())).await;
+    let (_, cursor) = TEST_HISTORY.scope((vec![], expected.clone(), vec![]), advance(&state, &job.config, &mut job.stocks[0], &config, WatchBotMoney::KRW, "J", chrono::DateTime::from_timestamp(130, 0).unwrap())).await;
     assert!(apply_fill_delta(&mut job.stocks[0], &mut xfill, &config, WatchBotMoney::KRW, cursor).is_err());
     excluded.insert("X".into());
     let next = event_runtime::next_pending_runtime_event_except(&job, &excluded).unwrap();
@@ -821,4 +737,126 @@ fn f1_evaluation_sell_gates_leave_no_intent_until_confirmed() {
         }
         assert_eq!(job.fills.len(), expected_count, "{code}, latch={latched}");
     }
+}
+
+#[tokio::test]
+async fn degate_owned_received_zero_volume_restart_and_gapless_history() {
+    let root = std::env::temp_dir().join(format!("w4b-owned-{}",std::process::id()));
+    let state = crate::series_fetch::tests::n7f_test_state(&root,"http://127.0.0.1:1");
+    let mut job = job("received", &["005930".into()],10);
+    job.config.signal_timeframe="1m".into();
+    let config=f1_config();
+    let row=&mut job.stocks[0];
+    row.strategy_qty=Some(10); row.strategy_cost_amount=Some(1000);
+    ownership_quantity_changed(row,0,130,&[]);
+    let mut zero=f1_bar(180,120.0); zero.candle.volume=0.0;
+    let bars=vec![f1_bar(0,999.0),f1_bar(60,100.0),zero.clone()];
+    let calendar_only=vec![(0,60),(60,120),(120,180),(180,240),(240,300),(300,360)];
+    let no_trade=vec![crate::history_cache::Continuity{ts:180,state:crate::history_cache::Health::NoTrade}];
+    TEST_BAR_VISITS.scope(std::cell::RefCell::new(Vec::new()),async {
+        TEST_HISTORY.scope((bars,calendar_only.clone(),no_trade.clone()),
+            advance(&state,&job.config,row,&config,WatchBotMoney::KRW,"J",chrono::DateTime::from_timestamp(240,0).unwrap())).await;
+        assert_eq!(TEST_BAR_VISITS.with(|v|v.borrow().clone()),vec![180]);
+        assert_eq!(row.protect.cursor_ts,Some(180));
+        assert_eq!(row.protect.peak,Some(120.0));
+        assert_eq!(row.protect.exit_level,Some(114.0));
+        assert!(row.protect.trail_armed && !row.protect.latched);
+        assert!(row.protect.gap.is_none());
+        super::super::ledger::refresh_strategy_row_metrics(row,120.0,WatchBotMoney::KRW);
+        assert_eq!(row.strategy_unrealized_pnl,Some(200));
+        // Persist/restart the real row, including the last processed label.
+        let mut restored:WatchBotStockRuntime=serde_json::from_slice(&serde_json::to_vec(row).unwrap()).unwrap();
+        zero.candle.close=999.0;
+        let next=vec![f1_bar(60,100.0),zero,f1_bar(300,110.0)];
+        for _ in 0..2 {
+            TEST_HISTORY.scope((next.clone(),calendar_only.clone(),no_trade.clone()),
+                advance(&state,&job.config,&mut restored,&config,WatchBotMoney::KRW,"J",chrono::DateTime::from_timestamp(360,0).unwrap())).await;
+        }
+        assert_eq!(TEST_BAR_VISITS.with(|v|v.borrow().clone()),vec![180,300]);
+        assert_eq!(restored.protect.cursor_ts,Some(300));
+        assert_eq!(restored.protect.peak,Some(120.0));
+        assert_eq!(restored.protect.exit_level,Some(114.0));
+        assert!(restored.protect.latched && restored.protect.gap.is_none());
+        assert_eq!(restored.protect.latch_bar_ts,Some(300));
+        super::super::ledger::refresh_strategy_row_metrics(&mut restored,110.0,WatchBotMoney::KRW);
+        assert_eq!(restored.strategy_unrealized_pnl,Some(100));
+        let mut sell=WatchBotFill{side:"SELL".into(),quantity:10,price:110,gross_amount:Some(1100),..Default::default()};
+        apply_fill_delta(&mut restored,&mut sell,&config,WatchBotMoney::KRW,Some(300)).unwrap();
+        assert_eq!(restored.strategy_qty,Some(0));
+        assert_eq!(restored.strategy_realized_pnl,Some(100));
+        assert_eq!(sell.realized_pnl,Some(100));
+    }).await;
+}
+
+#[tokio::test]
+async fn degate_unverified_received_price_and_real_failure_preserve_protection() {
+    use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
+    let _guard=crate::history_cache::lock_owner_tests();
+    let root=std::env::temp_dir().join(format!("w4b-fetch-{}",std::process::id()));
+    let failed=Arc::new(AtomicBool::new(false));
+    let app=axum::Router::new().route("/internal/candle-ingestion/history-cache/:symbol",axum::routing::get({
+        let failed=failed.clone();move |axum::extract::Query(q):axum::extract::Query<std::collections::HashMap<String,String>>| {let failed=failed.clone();async move {
+            if failed.load(Ordering::SeqCst) {return (axum::http::StatusCode::SERVICE_UNAVAILABLE,axum::Json(json!({})));}
+            let rows=if q["from"].as_str() <= "20261002" && "20261002" <= q["to"].as_str() {
+                vec![json!({"stck_bsop_date":"20261002","stck_oprc":120,"stck_hgpr":120,"stck_lwpr":120,"stck_clpr":120,"acml_vol":0})]
+            } else { vec![] };
+            (axum::http::StatusCode::OK,axum::Json(json!({"rt_cd":"0","output2":rows})))
+        }}
+    }));
+    let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url=format!("http://{}",listener.local_addr().unwrap());
+    let server=tokio::spawn(async move{axum::serve(listener,app).await.unwrap();});
+    let state=crate::series_fetch::tests::n7f_test_state(&root,&url);
+    let now:chrono::DateTime<Utc>="2026-10-03T00:00:00Z".parse().unwrap();
+    let mut response=super::super::history::fetch(&state,"005930","self","1d","J",now,1,None).await.unwrap();
+    assert_eq!(response.health,crate::history_cache::Health::Healthy);
+    assert!(response.verified);
+    response.verified=false;
+    response.health=crate::history_cache::Health::Unverified;
+    response.reason=Some("calendar_unverified".into());
+    let delayed_end=response.bars[0].settlement_at+60;
+    response.bars[0].settlement_at=delayed_end;
+    let (bars,received)=received_history(response).unwrap();
+    assert_eq!(received[0].1,bars[0].settlement_at);
+    assert_eq!(received[0].1,delayed_end);
+    let config=f1_config();
+    let mut job=job("failure",&["005930".into()],10); job.config.signal_timeframe="1d".into();
+    let row=&mut job.stocks[0];row.strategy_qty=Some(10);row.strategy_cost_amount=Some(1000);row.protect.peak=Some(100.0);
+    let (_,before_cursor)=apply_history(row,&config,WatchBotMoney::KRW,&bars,&received,delayed_end-1,None);
+    assert_eq!(before_cursor,None);
+    assert_eq!(row.protect.cursor_ts,None);
+    assert_eq!(row.protect.peak,Some(100.0));
+    let (_,at_cursor)=apply_history(row,&config,WatchBotMoney::KRW,&bars,&received,delayed_end,None);
+    assert_eq!(at_cursor,Some(bars[0].candle.ts));
+    assert_eq!(row.protect.peak,Some(120.0));
+    assert!(row.protect.gap.is_none());
+    let cursor=row.protect.cursor_ts;
+    assert_eq!(cursor,Some("2026-10-02T00:00:00Z".parse::<chrono::DateTime<Utc>>().unwrap().timestamp()));
+    row.protect.latched=true;
+    failed.store(true,Ordering::SeqCst);
+    advance(&state,&job.config,row,&config,WatchBotMoney::KRW,"J",now).await;
+    assert_eq!(row.protect.cursor_ts,cursor);
+    assert_eq!(row.protect.peak,Some(120.0));
+    assert_eq!(row.protect.gap.as_ref().unwrap().reason,"fetch_failed");
+    assert_eq!(row.last_order_message.as_deref(),Some("보호 기준 조회 실패"));
+    assert!(row.protect.latched);
+    let sell=super::super::evaluation::protection_order_decision(row,&[],OrderDecision::None,"",&config,None,10,true,false,None,None);
+    assert!(matches!(sell,OrderDecision::Ready{side:Side::Sell,quantity:10,..}));
+    server.abort();let _=server.await;std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn degate_duplicate_received_label_processes_first_price_once() {
+    let config=f1_config();
+    let mut row=WatchBotStockRuntime{strategy_qty:Some(10),strategy_cost_amount:Some(1000),..Default::default()};
+    row.protect.peak=Some(100.0);row.protect.cursor_ts=Some(0);
+    let bars=vec![f1_bar(60,110.0),f1_bar(60,999.0),f1_bar(180,100.0)];
+    TEST_BAR_VISITS.scope(std::cell::RefCell::new(Vec::new()),async {
+        consume_bars(&mut row,&config,WatchBotMoney::KRW,&bars,240);
+        assert_eq!(TEST_BAR_VISITS.with(|v|v.borrow().clone()),vec![60,180]);
+        assert_eq!(row.protect.peak,Some(110.0));
+        assert_eq!(row.protect.exit_level,Some(104.5));
+        assert_eq!(row.protect.latch_bar_ts,Some(180));
+        assert_eq!(row.protect.cursor_ts,Some(180));
+    }).await;
 }

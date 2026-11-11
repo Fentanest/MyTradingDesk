@@ -43,7 +43,7 @@ func TestN13R6FixIOLeavesRegistrationDecisionsFree(t *testing.T) {
 			if op != "start" && op != "socket" {
 				beginTestAuction(t, s, sub, 1, now)
 			}
-			operation := map[string]string{"frame": "write", "ack": "write", "end": "retire", "no_frame": "write", "ended": "retire"}[op]
+			operation := map[string]string{"frame": "write", "ack": "write", "end": "retire", "no_frame": "write", "ended": "renew"}[op]
 			if operation == "" {
 				operation = op
 			}

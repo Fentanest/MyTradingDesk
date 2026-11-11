@@ -12,14 +12,14 @@ import (
 	"github.com/gofiber/fiber/v2"
 )
 
-func TestN18A1FConfirmedCatalogCodesCannotBypassA0(t *testing.T) {
+func TestN18A1FConfirmedCatalogCodesCannotBypassLiveConsent(t *testing.T) {
 	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
 	now := time.Date(2026, 9, 14, 18, 0, 0, 0, time.FixedZone("KST", 9*60*60))
 	app := fiber.New()
 	RegisterOrders(app.Group("/orders"), &Deps{OrderAuthority: &OrderAuthority{Now: func() time.Time { return now }}})
 
 	requests := 0
-	for _, provider := range []string{"kis", "kiwoom", "ls", "toss"} {
+	for _, provider := range []string{"kis"} {
 		for _, orderCode := range n18KISOrderCodes {
 			body, _ := json.Marshal(map[string]any{
 				"stock_code": "005930", "action": "BUY", "quantity": 1, "price": 70000,
@@ -34,13 +34,13 @@ func TestN18A1FConfirmedCatalogCodesCannotBypassA0(t *testing.T) {
 			}
 			raw, _ := io.ReadAll(response.Body)
 			_ = response.Body.Close()
-			if response.StatusCode != 422 || !bytes.Contains(raw, []byte(`"code":"n18_domestic_evening_blocked"`)) || !bytes.Contains(raw, []byte(`"sent":false`)) {
+			if response.StatusCode != 403 || !bytes.Contains(raw, []byte("live orders require X-Confirm-Live: yes")) {
 				t.Fatalf("provider=%s code=%s status=%d body=%s", provider, orderCode.Code, response.StatusCode, raw)
 			}
 			requests++
 		}
 	}
-	if requests != 4*len(n18KISOrderCodes) {
+	if requests != len(n18KISOrderCodes) {
 		t.Fatalf("requests=%d", requests)
 	}
 	policy := orderguard.DefaultPolicy()

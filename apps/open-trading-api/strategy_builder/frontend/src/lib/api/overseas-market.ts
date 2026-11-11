@@ -650,6 +650,7 @@ interface OverseasLsChartRawResponse extends IntradayCarrier {
   stale?: boolean;
   error?: string;
   empty_reason?: string;
+  provider_failure_reason?: string | null;
   empty_kind?: string;
   /**
    * **과거는 스토어에서 나왔는데 오늘 봉 LS 조회만 실패**했을 때의 사유.
@@ -842,6 +843,7 @@ export interface OverseasLsChartSeries extends IntradayCarrier {
   liveError: string;
   /** 봉이 0인 사유. */
   emptyReason: string;
+  providerFailureReason?: string;
   emptyKind?: string;
   /** Explicit wire failure, separate from a missing authority field. */
   liveLegFailed?: boolean;
@@ -1008,32 +1010,10 @@ export type OverseasDeskChart = {
     slotGeneration: string;
   }> | null;
   observedRows: OverseasDeskObservedRow[];
-  supplyWindows: Array<{
-    id: string;
-    tradingDate: string;
-    startTs: number;
-    endTsExclusive: number;
-    state: "supply_unavailable";
-    reason: string;
-    expectedSlots: number;
-    policyRevision: string;
-    evidenceSha256: string;
-  }>;
   confirmedSessionCounts: Record<string, number>;
   unconfirmedCount: number;
   forming: OverseasDeskFormingBinding | null;
 };
-
-export function supplyWindowReasonLabel(reason: string): string {
-  switch (reason) {
-    case "g3203_preserved_sample_daytime_supply_gap":
-      return "주간거래 종료 뒤 미관측";
-    case "g3203_preserved_sample_after_supply_gap":
-      return "애프터 공급 종료 뒤 미관측";
-    default:
-      return "미관측(사유 미확인)";
-  }
-}
 
 export type OverseasDeskFormingBinding = {
   rowIndex: number;
@@ -1287,38 +1267,6 @@ export function decodeDeskChart(
       priceBasis: row.price_basis,
     });
   }
-  const supplyWindows: OverseasDeskChart["supplyWindows"] = [];
-  if (v.supply_windows !== undefined) {
-    if (!Array.isArray(v.supply_windows)) return { chart: null, reason: "desk_chart_invalid" };
-    for (const rawWindow of v.supply_windows) {
-      if (!rawWindow || typeof rawWindow !== "object" || Array.isArray(rawWindow)) {
-        return { chart: null, reason: "desk_chart_invalid" };
-      }
-      const window = rawWindow as Record<string, unknown>;
-      if (
-        typeof window.id !== "string" || !window.id || !validDate(window.trading_date) ||
-        !integer(window.start_ts) || !integer(window.end_ts_exclusive) || window.end_ts_exclusive <= window.start_ts ||
-        window.state !== "supply_unavailable" ||
-        (window.reason !== "g3203_preserved_sample_after_supply_gap" &&
-          window.reason !== "g3203_preserved_sample_daytime_supply_gap") ||
-        !integer(window.expected_slots) || window.expected_slots !== (window.end_ts_exclusive - window.start_ts) / 60 ||
-        typeof window.policy_revision !== "string" || !window.policy_revision ||
-        generations.policy !== window.policy_revision || !hash(window.evidence_sha256) ||
-        observedRows.some(row => (window.start_ts as number) <= row.ts && row.ts < (window.end_ts_exclusive as number))
-      ) return { chart: null, reason: "desk_chart_invalid" };
-      supplyWindows.push({
-        id: window.id,
-        tradingDate: window.trading_date,
-        startTs: window.start_ts,
-        endTsExclusive: window.end_ts_exclusive,
-        state: "supply_unavailable",
-        reason: window.reason,
-        expectedSlots: window.expected_slots,
-        policyRevision: window.policy_revision,
-        evidenceSha256: window.evidence_sha256,
-      });
-    }
-  }
   const counts: Record<string, number> = {};
   if (!v.confirmed_session_counts || typeof v.confirmed_session_counts !== "object" || Array.isArray(v.confirmed_session_counts)) {
     return { chart: null, reason: "desk_chart_invalid" };
@@ -1410,7 +1358,6 @@ export function decodeDeskChart(
       range,
       windows,
       observedRows,
-      supplyWindows,
       confirmedSessionCounts: counts,
       unconfirmedCount: v.unconfirmed_count,
       forming,
@@ -1663,7 +1610,7 @@ async function fetchOverseasLsChart(args: {
   const requestStartMono = sessionFormingNow();
   const url = `/api/markets/overseas/candles/${encodeURIComponent(symbol)}?${params.toString()}`;
   const read = (target: string, requestOptions?: ApiRequestOptions) => apiGetIntraday<OverseasLsChartRawResponse & { empty_kind?: string; backfill_bars?: number }>(
-    target, {symbol,market:"US",source_period:period}, requestOptions);
+    target, requestOptions);
   const response = periodSeconds > 0 && args.view
     ? await readMinuteHistory(url, options, args.startedAt, read, args.acquisition)
     : await read(url, options);
@@ -1758,6 +1705,7 @@ async function fetchOverseasLsChart(args: {
     error: String(response?.error ?? ""),
     liveError: String(response?.live_error ?? ""),
     emptyReason: String(response?.empty_reason ?? ""),
+    providerFailureReason: typeof response?.provider_failure_reason === "string" ? response.provider_failure_reason : "",
     emptyKind: String(response?.empty_kind ?? ""),
     liveLegFailed: response?.live_leg_outcome === "error",
     // 게이트웨이는 스토어를 안 썼을 때 **빈 객체**를 보낸다(null 이 아니다).
@@ -1848,7 +1796,6 @@ async function fetchOverseasLsChart(args: {
         ? response.cache.expires_at * 1000
         : null,
     syncedAt: Date.now(),
-    intradayEvidence: response.intradayEvidence,
     deskChart: decodedDesk.chart,
     deskChartReason: decodedDesk.reason,
     sessionForming: decodeSessionForming(response?.session_forming, {

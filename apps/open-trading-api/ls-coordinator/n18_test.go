@@ -23,6 +23,7 @@ func TestN18LSPreAuthAndAfterQueueLedgerBoundary(t *testing.T) {
 	clock := &n18Clock{wall: blocked}
 	var oauth, posts atomic.Int64
 	var jump atomic.Bool
+	gate := &orderguard.Gate{Policy: orderguard.Policy{}, Clock: clock}
 	e, _ := testEgressWithLedgerFailure(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/oauth2/token" {
 			oauth.Add(1)
@@ -36,10 +37,11 @@ func TestN18LSPreAuthAndAfterQueueLedgerBoundary(t *testing.T) {
 			clock.mu.Lock()
 			clock.wall = blocked
 			clock.mu.Unlock()
+			gate.Policy = orderguard.Policy{} // actual policy invalidation after the ledger wait
 		}
 		return nil
 	})
-	e.orderGuard = &orderguard.Gate{Policy: orderguard.DefaultPolicy(), Clock: clock}
+	e.orderGuard = gate // invalid policy must stop before OAuth or transport
 	ctx := context.Background()
 	for _, tr := range []string{"CSPAT00601", "CSPAT00701"} {
 		req := executeFixture(tr, "execution/account-critical", map[string]any{tr + "InBlock1": map[string]any{"IsuNo": "A005930", "OrdQty": 1}})
@@ -51,14 +53,15 @@ func TestN18LSPreAuthAndAfterQueueLedgerBoundary(t *testing.T) {
 	if oauth.Load() != 0 || posts.Load() != 0 {
 		t.Fatal("blocked LS used auth")
 	}
-	for _, tr := range []string{"CSPAT00801", "COSAT00301"} {
+	gate.Policy = orderguard.DefaultPolicy()
+	for _, tr := range []string{"CSPAT00601", "CSPAT00701", "CSPAT00801", "COSAT00301"} {
 		req := executeFixture(tr, "execution/account-critical", map[string]any{tr + "InBlock1": map[string]any{"IsuNo": "A005930", "OrdQty": 1}})
 		req.RequestID = tr
 		if _, err := e.Execute(ctx, req); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if posts.Load() != 2 {
+	if posts.Load() != 4 {
 		t.Fatal("cancel/foreign positive controls missing")
 	}
 	clock.mu.Lock()
@@ -68,7 +71,7 @@ func TestN18LSPreAuthAndAfterQueueLedgerBoundary(t *testing.T) {
 	req := executeFixture("CSPAT00601", "execution/account-critical", map[string]any{"CSPAT00601InBlock1": map[string]any{"IsuNo": "A005930", "OrdQty": 1}})
 	req.RequestID = "late"
 	result, err := e.Execute(ctx, req)
-	if err != nil || result.Result != "blocked" || posts.Load() != 2 {
+	if err != nil || result.Result != "blocked" || posts.Load() != 4 {
 		t.Fatalf("after Acquire/ledger boundary err=%v sends=%d", err, posts.Load())
 	}
 	t.Logf("oauth=%d physical_mutations=%d; late Acquire/ledger crossing mutation=0", oauth.Load(), posts.Load())

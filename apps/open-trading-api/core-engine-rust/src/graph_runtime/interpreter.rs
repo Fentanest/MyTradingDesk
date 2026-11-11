@@ -1,12 +1,9 @@
 //! Runtime graph interpreter.
 //!
-//! W-A1 ④-c derives writer-receipt gating from this interpreter's concrete
-//! condition cursor and timestamp alignment. Reconstructing a window from a
-//! latest settled timestamp and a bar count was rejected because it observes
-//! slots that `closed_offset` skips and misses visible forming/auxiliary slots.
+//! Runtime evaluation uses the actual received series and its cursor alignment.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use serde_json::{Map, Value};
 
@@ -855,36 +852,9 @@ fn condition_cursor_index(data: &Map<String, Value>, candles: &[Candle]) -> Opti
     }
 }
 
-fn entry_dependency_node_ids(plan: &RuntimeGraphPlan) -> HashSet<String> {
-    let mut included = HashSet::new();
-    let mut queue = plan
-        .nodes
-        .values()
-        .filter(|node| {
-            node.kind == "action"
-                && node
-                    .data
-                    .get("action")
-                    .and_then(Value::as_str)
-                    .is_some_and(|action| matches!(action, "buy" | "scale_in"))
-        })
-        .map(|node| node.id.clone())
-        .collect::<VecDeque<_>>();
-    while let Some(node_id) = queue.pop_front() {
-        if !included.insert(node_id.clone()) {
-            continue;
-        }
-        for edge in plan.incoming.get(&node_id).into_iter().flatten() {
-            queue.push_back(edge.source.clone());
-        }
-    }
-    included
-}
 
-fn aligned_source_index(source_candles: &[Candle], base_ts: i64) -> Option<usize> {
-    let index = source_candles.partition_point(|candle| candle.ts <= base_ts);
-    index.checked_sub(1)
-}
+
+
 
 pub(crate) fn resolved_indicator_requirement_bars(
     node: &RuntimeGraphNode,
@@ -909,192 +879,11 @@ pub(crate) fn resolved_indicator_requirement_bars(
     usize::try_from(requirement.bars).map_err(|_| "writer_receipt_requirement_limit".to_string())
 }
 
-fn insert_price_slot(
-    base_index: usize,
-    base_candles: &[Candle],
-    source_candles: &[Candle],
-    slots: &mut BTreeSet<i64>,
-) {
-    let Some(base) = base_candles.get(base_index) else {
-        return;
-    };
-    if let Some(source_index) = aligned_source_index(source_candles, base.ts) {
-        slots.insert(source_candles[source_index].ts);
-    }
-}
 
-fn insert_indicator_slots(
-    base_index: usize,
-    required_bars: usize,
-    base_candles: &[Candle],
-    source_candles: &[Candle],
-    slots: &mut BTreeSet<i64>,
-) {
-    let Some(base) = base_candles.get(base_index) else {
-        return;
-    };
-    let Some(source_end) = aligned_source_index(source_candles, base.ts) else {
-        return;
-    };
-    let source_start = source_end.saturating_add(1).saturating_sub(required_bars);
-    slots.extend(
-        source_candles[source_start..=source_end]
-            .iter()
-            .map(|candle| candle.ts),
-    );
-}
 
-/// Return the exact visible candle slots that entry-reachable conditions read
-/// from one series. This deliberately shares the interpreter's cursor rules and
-/// timestamp alignment instead of approximating them as a trailing bar count.
-pub(crate) fn entry_observed_input_slots_for_series(
-    plan: &RuntimeGraphPlan,
-    base_timeframe: &str,
-    base_candles: &[Candle],
-    wanted: &RuntimeSeriesRef,
-    source_candles: &[Candle],
-) -> Result<BTreeSet<i64>, String> {
-    let included = entry_dependency_node_ids(plan);
-    if included.is_empty() || base_candles.is_empty() || source_candles.is_empty() {
-        return Ok(BTreeSet::new());
-    }
-    let base_ref = RuntimeSeriesRef {
-        target: "self".to_string(),
-        timeframe: super::model::normalize_series_timeframe("context", base_timeframe),
-    };
-    let indicator_nodes = plan
-        .nodes
-        .values()
-        .filter(|node| node.kind == "indicator")
-        .filter_map(|node| read_string(&node.data, "alias").map(|alias| (alias, node)))
-        .collect::<HashMap<_, _>>();
-    let indicator_aliases = indicator_nodes.keys().cloned().collect::<HashSet<_>>();
-    let mut slots = BTreeSet::new();
 
-    for node in plan
-        .nodes
-        .values()
-        .filter(|node| included.contains(&node.id) && node.kind == "condition")
-    {
-        let mode = read_string(&node.data, "mode").unwrap_or_else(|| "condition".to_string());
-        if mode == "expression" {
-            let Some(expression) = read_string(&node.data, "expression") else {
-                continue;
-            };
-            let dependencies = super::expression::observed_series_dependencies(
-                &expression,
-                &plan.params,
-                &indicator_aliases,
-                base_candles.len(),
-            )?;
-            if *wanted == base_ref {
-                for offset in dependencies.price_offsets {
-                    if let Some(base_index) = offset
-                        .checked_add(1)
-                        .and_then(|count| base_candles.len().checked_sub(count))
-                    {
-                        insert_price_slot(base_index, base_candles, source_candles, &mut slots);
-                    }
-                }
-            }
-            for (alias, offsets) in dependencies.indicator_offsets {
-                let Some(indicator) = indicator_nodes.get(&alias) else {
-                    continue;
-                };
-                if node_series_ref(indicator, base_timeframe) != *wanted {
-                    continue;
-                }
-                let required_bars = resolved_indicator_requirement_bars(indicator, plan)?;
-                for offset in offsets {
-                    if let Some(base_index) = offset
-                        .checked_add(1)
-                        .and_then(|count| base_candles.len().checked_sub(count))
-                    {
-                        insert_indicator_slots(
-                            base_index,
-                            required_bars,
-                            base_candles,
-                            source_candles,
-                            &mut slots,
-                        );
-                    }
-                }
-            }
-            continue;
-        }
 
-        let scoped_candles = if auxiliary_closed_offset_ref(node, base_timeframe).as_ref() == Some(wanted) {
-            let end = base_candles.last().map(|c| c.ts).unwrap_or(i64::MIN);
-            &source_candles[..source_candles.partition_point(|c| c.ts <= end)]
-        } else {
-            base_candles
-        };
-        let Some(cursor) = condition_cursor_index(&node.data, scoped_candles) else {
-            continue;
-        };
-        let mut base_indices = vec![cursor];
-        if read_string(&node.data, "operator")
-            .is_some_and(|operator| operator.to_ascii_lowercase().contains("cross"))
-        {
-            if let Some(previous) = cursor.checked_sub(1) {
-                base_indices.push(previous);
-            }
-        }
-        for side in ["left", "right"] {
-            match read_string(&node.data, &format!("{side}_type")).as_deref() {
-                Some("price")
-                    if condition_side_series_ref_for_receipt(node, side, base_timeframe)
-                        == *wanted =>
-                {
-                    for base_index in &base_indices {
-                        insert_price_slot(*base_index, scoped_candles, source_candles, &mut slots);
-                    }
-                }
-                Some("indicator") => {
-                    let Some(alias) = read_string(&node.data, &format!("{side}_indicator_alias"))
-                    else {
-                        continue;
-                    };
-                    let Some(indicator) = indicator_nodes.get(&alias) else {
-                        continue;
-                    };
-                    if node_series_ref(indicator, base_timeframe) != *wanted {
-                        continue;
-                    }
-                    let required_bars = resolved_indicator_requirement_bars(indicator, plan)?;
-                    for base_index in &base_indices {
-                        insert_indicator_slots(
-                            *base_index,
-                            required_bars,
-                            scoped_candles,
-                            source_candles,
-                            &mut slots,
-                        );
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    Ok(slots)
-}
 
-fn condition_side_series_ref_for_receipt(
-    node: &RuntimeGraphNode,
-    side: &str,
-    base_timeframe: &str,
-) -> RuntimeSeriesRef {
-    let target = read_string(&node.data, &format!("{side}_series_target"))
-        .or_else(|| read_string(&node.data, "series_target"))
-        .unwrap_or_else(|| "self".to_string());
-    let timeframe = read_string(&node.data, &format!("{side}_series_timeframe"))
-        .or_else(|| read_string(&node.data, "series_timeframe"))
-        .unwrap_or_else(|| "context".to_string());
-    RuntimeSeriesRef {
-        target: super::model::normalize_series_target(&target),
-        timeframe: super::model::normalize_series_timeframe(&timeframe, base_timeframe),
-    }
-}
 
 /// Reuse the replay evaluator's source-axis cursor for live auxiliary offsets.
 /// The loader supplies ClosedOnly rows; trim future rows before calculating indicators.
@@ -2069,6 +1858,7 @@ pub fn evaluate_graph_plan_with_context(
         true,
         None,
         None,
+        false,
     )
 }
 
@@ -2079,6 +1869,7 @@ pub fn evaluate_graph_plan_with_session_context(
     series_context: Option<&RuntimeSeriesContext>,
     fundamentals: &BTreeMap<String, f64>,
     session_context: &crate::session_evaluation::SessionEvaluationContext,
+    dry_run: bool,
 ) -> Result<RuntimeGraphSignal, String> {
     let indicator_cache = build_indicator_cache(plan, candles, series_context);
     let active_entrypoints = legacy_bar_cycle_entrypoints(plan);
@@ -2094,6 +1885,7 @@ pub fn evaluate_graph_plan_with_session_context(
         true,
         Some(session_context),
         None,
+        dry_run,
     )
 }
 
@@ -2120,6 +1912,7 @@ fn evaluate_graph_plan_for_event_with_context(
         false,
         None,
         None,
+        false,
     )
 }
 
@@ -2131,6 +1924,7 @@ pub fn evaluate_graph_plan_for_event_with_session_context(
     fundamentals: &BTreeMap<String, f64>,
     event: &RuntimeGraphEvent,
     session_context: &crate::session_evaluation::SessionEvaluationContext,
+    dry_run: bool,
 ) -> Result<RuntimeGraphSignal, String> {
     let indicator_cache = build_indicator_cache(plan, candles, series_context);
     let active_entrypoints = exact_event_entrypoints(plan, event)?;
@@ -2146,6 +1940,7 @@ pub fn evaluate_graph_plan_for_event_with_session_context(
         false,
         Some(session_context),
         None,
+        dry_run,
     )
 }
 
@@ -2194,6 +1989,7 @@ pub(crate) fn evaluate_graph_plan_with_prepared_cache(
         true,
         None,
         None,
+        false,
     )
 }
 
@@ -2212,6 +2008,7 @@ pub(crate) fn evaluate_graph_plan_with_visibility(
         plan, row, original.0, Some(visible), &BTreeMap::new(), cache,
         &legacy_bar_cycle_entrypoints(plan), &BTreeMap::new(), true, None,
         Some((decisions, original.1)),
+        false,
     )
 }
 
@@ -2227,6 +2024,7 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
     legacy_bar_cycle: bool,
     session_context: Option<&crate::session_evaluation::SessionEvaluationContext>,
     replay_alignment: Option<(&[Candle], &RuntimeSeriesContext)>,
+    dry_run: bool,
 ) -> Result<RuntimeGraphSignal, String> {
     if active_entrypoints.is_empty() {
         return Ok(RuntimeGraphSignal {
@@ -2319,7 +2117,7 @@ fn evaluate_graph_plan_with_prepared_cache_internal(
         }
         match kind.as_str() {
             "buy" | "scale_in" => {
-                let calendar_allows = match session_context.map(|context| context.entry_allowed()) {
+                let calendar_allows = match session_context.map(|context| context.entry_allowed_for_evaluation(dry_run)) {
                     Some(Err(reason)) => {
                         entry_block_reason = Some(reason);
                         false

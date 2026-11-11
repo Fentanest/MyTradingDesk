@@ -238,7 +238,7 @@ func TestN14IDisplayCompletelyUnpricedAxis(t *testing.T) {
 	price, state, reason := projectionDisplayPrice(context.Background(), deps,
 		portfoliomodel.Account{}, portfoliomodel.Holding{Market: "kr", Symbol: "005930"},
 		"J", projectionAxisStateRequest{Market: "kr", Axis: "J", State: "closed"}, at)
-	if state != "closed" || reason != "price_time_unknown" || price.TimeKnown || price.Source != "holding_snapshot" {
+	if state != "closed" || reason != "price_missing" || price.TimeKnown || price.Price != "" {
 		t.Fatalf("state=%q reason=%q price=%+v", state, reason, price)
 	}
 }
@@ -280,15 +280,17 @@ func TestN14INextTransitionSkipsKRAndUSHolidays(t *testing.T) {
 	}
 }
 
-func TestN14ICalendarAbsenceIsTypedUnknown(t *testing.T) {
+func TestN14ICalendarAbsenceKeepsActualValuation(t *testing.T) {
 	deps, _, accountRef := pricingFixtureDeps(t)
 	at := time.Date(2026, 9, 21, 1, 0, 0, 0, time.UTC)
-	result, status := n14IProjectionAt(t, deps, n14IProjectionRequest(accountRef, "J", "kr", "J", "open"), at)
+	deps.LastKnownQuotes = n14IWriteLastKnown(t, t.TempDir(), "100000", "2026-09-21", at.Format(time.RFC3339))
+	result, status := n14IProjectionAt(t, deps, n14IProjectionRequest(accountRef, "J", "kr", "J", "unknown"), at)
 	if status != http.StatusOK || result.NextRevaluationAt != nil || result.NextRevaluationState != "unknown" || result.NextRevaluationReason != "calendar_unavailable" {
 		t.Fatal(status, result)
 	}
-	if result.Projections[0].Reason != "axis_state_unknown" || result.Projections[0].Status != "unavailable" {
-		t.Fatal(result.Projections)
+	row := result.Projections[0]
+	if row.AxisState != "unknown" || row.ProjectionPrice == nil || *row.ProjectionPrice != "100000" || row.Native.EvaluationAmount.Amount == nil || *row.Native.EvaluationAmount.Amount != "1000000" {
+		t.Fatal(row)
 	}
 }
 
@@ -311,7 +313,7 @@ func TestN14IPreviousCloseWithoutPriorCandleStaysUnknown(t *testing.T) {
 }
 
 // Only the core cache endpoint is served: any store hop fails the test.
-func TestN14IPreviousCloseCacheIdentityAndFinality(t *testing.T) {
+func TestN14IPreviousCloseCacheIdentityAndReceivedValues(t *testing.T) {
 	at := time.Date(2026, 9, 20, 20, 0, 0, 0, time.UTC)
 	price := validatedProjectionPrice{Price: "33", PriceDate: "2026-09-20", Axis: "regular"}
 	holding := portfoliomodel.Holding{Market: "us", Symbol: "AAPL", Exchange: "NASD"}
@@ -370,20 +372,20 @@ func TestN14IPreviousCloseCacheIdentityAndFinality(t *testing.T) {
 	defer server.Close()
 	deps := &Deps{RustEngine: server.URL}
 	previous, direction, _ := projectionPreviousClose(context.Background(), deps, holding, price.Axis, price, at)
-	if previous == nil || *previous != "34" || direction != "down" {
+	if previous == nil || *previous != "36" || direction != "down" {
 		t.Fatalf("previous=%v direction=%s", previous, direction)
 	}
 	deps.projectionCloses = &projectionCloseCache{} // Fresh cache to test changed provider evidence.
 	verified = false
 	previous, direction, _ = projectionPreviousClose(context.Background(), deps, holding, price.Axis, price, at)
-	if previous != nil || direction != "unknown" {
+	if previous == nil || *previous != "36" || direction != "down" {
 		t.Fatal(previous, direction)
 	}
 	verified = true
 	holding = portfoliomodel.Holding{Market: "kr", Symbol: "005930"}
 	price.Axis = "NX"
 	previous, direction, _ = projectionPreviousClose(context.Background(), deps, holding, price.Axis, price, at)
-	if previous == nil || *previous != "34" || direction != "down" {
+	if previous == nil || *previous != "36" || direction != "down" {
 		t.Fatal(previous, direction)
 	}
 	deps.projectionCloses = &projectionCloseCache{} // Fresh cache to test changed provider evidence.
@@ -512,7 +514,7 @@ func TestSplitP3M1F1CurrentCloseFromCacheOnly(t *testing.T) {
 				bar.Settlement = at.Unix() + 1
 			}
 			if !available {
-				bar.State = "Forming"
+				continue
 			}
 			out.Bars = append(out.Bars, bar)
 		}
@@ -522,12 +524,12 @@ func TestSplitP3M1F1CurrentCloseFromCacheOnly(t *testing.T) {
 	deps := &Deps{RustEngine: server.URL, DataRoot: t.TempDir(), OrderAuthority: &OrderAuthority{Calendar: n6Calendar{state: map[string]string{"regular": "KnownClosed"}}}}
 	axis := projectionAxisStateRequest{Market: "us", Axis: "regular", State: "closed"}
 	price, state, reason := projectionDisplayPrice(context.Background(), deps, portfoliomodel.Account{}, holding, "J", axis, at)
-	if price.Source != "daily_close" || price.Price != "34" || price.PriceDate != "2026-09-17" || state != "closed" || reason != "" {
+	if price.Source != "daily_close" || price.Price != "36" || price.PriceDate != "2026-09-19" || state != "closed" || reason != "" {
 		t.Fatalf("latest confirmed current close: %+v %s %s", price, state, reason)
 	}
 	available = false
 	price, _, reason = projectionDisplayPrice(context.Background(), deps, portfoliomodel.Account{}, holding, "J", axis, at)
-	if price.TimeKnown || reason != "price_time_unknown" {
+	if price.TimeKnown || reason != "price_missing" {
 		t.Fatalf("invented price: %+v %s", price, reason)
 	}
 	before := calls

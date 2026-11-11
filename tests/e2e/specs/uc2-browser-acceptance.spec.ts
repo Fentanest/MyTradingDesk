@@ -235,7 +235,7 @@ test("R3-6b four boundaries, midnight, 20:00, closed, pause and empty official h
   await expect(chart).toHaveAttribute("data-desk-forming-slot-kind", "paused_prefix");
   await expect(badge).toHaveAttribute("data-desk-session-forming-tone", "muted");
   await expect(badge).toHaveAttribute("data-desk-session-forming-prefix-end", String(after20.start + 1200));
-  await expect(badge).toContainText("마지막 관측 구간까지만(현재값 아님)");
+  await expect(badge).toContainText("시세 수신 중단 · 마지막 수신값");
   await shot(page, info, "supply-paused");
   current = scene("closed", "closed", "2026-09-10", base + 31 * 3600, base + 31 * 3600, "none", 0);
   await pollD(page);
@@ -376,7 +376,7 @@ test("R3-6b D own and retained prefix slots preserve N bars, zoom and official M
   await expect.poll(async () => (await consumption()).range.from).toBe(22);
   const baseline = await consumption();
   expect(visibleCount(baseline.range, 30)).toBe(8);
-  expect(Math.round(baseline.range.to)).toBe(31);
+  expect(Math.round(baseline.range.to)).toBe(29); // UC5: no future blank margin
   assertOfficialLines(baseline);
   await shot(page, info, "D-gap-no-F-N8");
 
@@ -389,13 +389,16 @@ test("R3-6b D own and retained prefix slots preserve N bars, zoom and official M
   await expect.poll(async () => (await consumption()).range.from).toBe(23);
   const own = await consumption();
   expect(visibleCount(own.range, 31)).toBe(8);
-  expect(Math.round(own.range.to)).toBe(32);
+  expect(Math.round(own.range.to)).toBe(30);
   expect(own.ma5).toEqual(baseline.ma5);
   expect(own.rsi).toEqual(baseline.rsi);
   assertOfficialLines(own);
   await shot(page, info, "D-gap-own-F-N8");
 
   const viewport = page.locator("[data-desk-chart-viewport]");
+  // A focused N editor deliberately keeps its text while the chart is zoomed.
+  // End editing before observing the viewport's reverse synchronization.
+  await input.blur();
   if (isMobile) await viewport.scrollIntoViewIfNeeded();
   const bounds = await viewport.boundingBox();
   expect(bounds).not.toBeNull();
@@ -423,8 +426,16 @@ test("R3-6b D own and retained prefix slots preserve N bars, zoom and official M
     await cdp.detach();
   } else {
     await page.mouse.move(centerX, centerY);
+    // One clamped wheel event can shrink the fractional range without
+    // crossing an integer bar boundary. Two events make the zoom observable.
+    await page.mouse.wheel(0, -500);
+    await page.waitForTimeout(100);
     await page.mouse.wheel(0, -500);
   }
+  await page.waitForTimeout(500);
+  await info.attach("zoom-geometry", { body: JSON.stringify({ bounds, centerX, centerY, screen,
+    range: (await consumption()).range, input: await input.inputValue(),
+    target: await page.evaluate(({x,y}) => ({ hit: document.elementFromPoint(x,y)?.outerHTML.slice(0,300), active: document.activeElement?.outerHTML.slice(0,200) }), {x:centerX,y:centerY}) }), contentType:"application/json" });
   await expect.poll(async () => Number(await input.inputValue())).toBeLessThan(8);
   const zoomBars = Number(await input.inputValue());
   const zoomed = await consumption();
@@ -455,8 +466,8 @@ test("R3-6b D own and retained prefix slots preserve N bars, zoom and official M
   const removed = await consumption();
   // A zoom away from the tail keeps its viewed dates. A tail view keeps N
   // when removing the last display slot; its right margin follows that tail.
-  expect(Math.round(removed.range.from)).toBe(zoomed.range.to >= 30 ? 30 - zoomBars : Math.round(prefix.range.from));
-  expect(Math.round(removed.range.to)).toBe(zoomed.range.to >= 30 ? 31 : Math.round(prefix.range.to));
+  expect(Math.round(removed.range.from)).toBe(Math.round(zoomed.range.to) >= 30 ? 30 - zoomBars : Math.round(prefix.range.from));
+  expect(Math.round(removed.range.to)).toBe(Math.round(zoomed.range.to) >= 30 ? 29 : Math.round(prefix.range.to));
   expect(removed.ma5).toEqual(baseline.ma5);
   expect(removed.rsi).toEqual(baseline.rsi);
   assertOfficialLines(removed);

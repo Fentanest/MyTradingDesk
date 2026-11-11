@@ -18,8 +18,6 @@ const before = {
   aftermarketSupport: { supported: true },
   intraday: { points: [{ ts: 1 }] },
   intradayHistory: { phase: "live" },
-  candleEvidence: { source: "candle" },
-  intradayEvidence: { source: "intraday" },
   sessionFormingBar: { displayOnly: true },
   candles: [{ ts: 1, c: 100 }],
   indicators: { sma: [100] },
@@ -93,8 +91,6 @@ test("US session reset preserves all-session history and evidence in the complet
     ...commonAfter,
     intraday: { points: [{ ts: 1 }] },
     intradayHistory: { phase: "live" },
-    candleEvidence: { source: "candle" },
-    intradayEvidence: { source: "intraday" },
   });
   assert.deepEqual(before, original);
   assert.notEqual(after, before);

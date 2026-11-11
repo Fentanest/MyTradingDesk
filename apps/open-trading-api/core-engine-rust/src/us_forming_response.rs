@@ -3,7 +3,6 @@
 //! is fenced by identity and request generation, not response completion order.
 use crate::{
     chart_view::{Observation, ObservationPlan},
-    provider_minute_cache::SupplyWindow,
     session_display_candle::DisplayBarKind,
     us_forming_session::{
         AttachmentDecision, AttachmentRequest, DailyKey, DailyPeriod, FormingSession, SessionCode,
@@ -81,8 +80,8 @@ fn render_plan(body: Value, plan: ObservationPlan<Value>, as_of: i64) -> Value {
     crate::chart_view::observation_response(body, plan)
         .unwrap_or_else(|_| failure(as_of, "superseded_response"))
 }
-fn supply_block(source: &str, pause: Option<&SupplyWindow>) -> Value {
-    json!({"source":source,"state":if pause.is_some(){"supply_unavailable"}else{"unknown"},"reason":pause.map(|p|&p.reason),"window_id":pause.map(|p|&p.id),"window_start":pause.map(|p|p.start_ts),"window_end":pause.map(|p|p.end_ts_exclusive),"policy_revision":pause.map(|_|crate::provider_minute_cache::supply_revision()),"evidence_sha256":pause.map(|_|crate::provider_minute_cache::supply_evidence_sha256())})
+fn supply_block(source: &str) -> Value {
+    json!({"source":source,"state":"unknown","reason":null,"window_id":null,"window_start":null,"window_end":null,"policy_revision":null,"evidence_sha256":null})
 }
 
 pub(crate) async fn attach(
@@ -184,24 +183,6 @@ async fn attach_context(
     else {
         return failure(as_of, "session_window_missing");
     };
-    let policy = crate::provider_minute_cache::supply_windows(
-        "LS",
-        "g3203",
-        &r.symbol,
-        "1m",
-        &window.trading_date,
-    )
-    .into_iter()
-    .find(|p| p.start_ts < as_of && p.end_ts_exclusive > window.session_start_ts);
-    if let Some(policy) = policy {
-        block["bar_kind"] = json!("own_feed_aggregate");
-        block["price_basis"] = json!("raw");
-        block["supply"] = supply_block("g3203", Some(policy));
-        block["data_as_of_reason"] = json!("provider_asof_unknown");
-        block["verified_no_trade_count"] = json!(0);
-        let plan = response_plan(&key, &identity, generation, Observation::Paused, Some(policy.start_ts));
-        return render_plan(block, plan, as_of);
-    }
     let slot = {
         let mut map = SOURCES.lock().unwrap_or_else(|e| e.into_inner());
         if map.len() > 1024 {
@@ -248,9 +229,7 @@ async fn attach_context(
         Ok(f) => f,
         Err(e) => {
             let text = e.to_string();
-            block["reason"] = json!(if text.contains("chart_validation_budget_exhausted") {
-                "chart_validation_budget_exhausted"
-            } else if text.contains("renewal_observation_unavailable") {
+            block["reason"] = json!(if text.contains("renewal_observation_unavailable") {
                 "renewal_observation_unavailable"
             } else {
                 "api_error"
@@ -280,15 +259,15 @@ async fn attach_context(
         "verified_no_trade_count": 0,
         "required_prefix_count": (c.window.window_end - c.window.window_start) / 60,
         "reason": c.reason,
-        "supply": supply_block("g3203", None),
+        "supply": supply_block("g3203"),
         "valid_until": valid_until,
         "retry_at": valid_until,
     });
-    let block = crate::chart_view::observed_prefix(block, fields, c.window.complete,
+    let block = crate::chart_view::observed_prefix(block, fields,
         session.display_time.unwrap_or(0),
         f.candles.iter().map(|r| (r.ts, [r.open, r.high, r.low, r.close, r.volume])),
         c.window.window_start..c.window.window_end);
-    let observation = if c.window.complete { Observation::Complete(block.clone()) } else { Observation::Failed };
+    let observation = Observation::Complete(block.clone());
     let plan = response_plan(&key, &identity, generation, observation, None);
     render_plan(block, plan, as_of)
 }
@@ -413,7 +392,6 @@ fn provider_block(
         } else {
             PROVIDER_DAILY_TR
         },
-        None,
     );
     block["bar_kind"] = json!(display.bar_kind);
     block["state"] = json!(display.state);
@@ -686,7 +664,7 @@ mod tests {
         assert!(b["forming_bar"].is_null());
     }
     #[tokio::test]
-    async fn uc2_parsing_failure_and_holiday_never_publish_a_bar() {
+    async fn partial_valid_rows_remain_visible_with_parsing_diagnostic() {
         let start = epoch("2026-09-09T04:00:00-04:00");
         let r = request("UC2B");
         let c = context(start, start + 180, "premarket");
@@ -694,7 +672,9 @@ mod tests {
         let slots = tokio::sync::Semaphore::new(2);
         let b = attach_context(&json!({}), Ok(c), None, &slots, &r, false, start + 180, 102).await;
         assert_eq!(b["reason"], "parsing_failed");
-        assert!(b["forming_bar"].is_null());
+        assert_eq!(b["completion"]["complete"], false);
+        assert_eq!(b["forming_bar"]["close"], 104.0);
+        assert_eq!(b["forming_bar"]["volume"], 11.0);
         let a = Authority::empty("NAS", start + 200, "closed", "confirmed_closed");
         let c = DeskAuthorityContext {
             authority: a,
@@ -707,105 +687,47 @@ mod tests {
         assert!(b["forming_bar"].is_null());
     }
     #[tokio::test]
-    async fn uc2_supply_pause_preserves_value_window_and_unknown_provider_asof() {
+    async fn dated_symbol_sample_cannot_pause_new_observations() {
         let start = epoch("2026-08-06T20:00:00-04:00");
-        let before = epoch("2026-08-07T03:19:00-04:00");
-        let after = epoch("2026-08-07T03:30:00-04:00");
-        let r = request("NFLX");
-        let c = context(start, before, "daytime");
-        cache(&r, &c, 0);
+        let at = epoch("2026-08-07T03:30:00-04:00");
         let slots = tokio::sync::Semaphore::new(2);
-        let first = attach_context(&json!({}), Ok(c), None, &slots, &r, false, before, 200).await;
-        assert_eq!(first["state"], "forming");
-        let b = attach_context(
-            &json!({}),
-            Ok(context(start, after, "daytime")),
-            None,
-            &slots,
-            &r,
-            false,
-            after,
-            201,
-        )
-        .await;
-        assert_eq!(b["state"], "supply_paused");
-        assert_eq!(b["reason"], "last_observed_prefix");
-        for field in ["forming_bar", "window_end", "data_as_of", "observed_at"] {
-            assert_eq!(b[field], first[field], "{field}");
-        }
-        let next = epoch("2026-08-07T04:00:00-04:00");
-        let b = attach_context(
-            &json!({}),
-            Ok(context(next, next + 180, "premarket")),
-            None,
-            &slots,
-            &r,
-            false,
-            next + 180,
-            202,
-        )
-        .await;
-        assert!(b["forming_bar"].is_null());
-        assert_ne!(b["reason"], "last_observed_prefix");
-    }
-    /// UC-4 N-2: an API error, a budget refusal or an incomplete walk after a
-    /// complete prefix keeps that prefix, so a following policy gap still
-    /// shows the last observed prefix (F-4) instead of "no observed prefix".
-    #[tokio::test]
-    async fn uc4_error_budget_and_incomplete_keep_the_last_observed_prefix() {
-        let start = epoch("2026-08-06T20:00:00-04:00");
-        let before = epoch("2026-08-07T03:19:00-04:00");
-        let after = epoch("2026-08-07T03:30:00-04:00");
-        // Same dated NFLX policy, but its own preservation key (NYS/81), so the
-        // generations here never race the UC-2 test's 82/NAS key.
-        let mut r = request("NFLX");
-        r.exchcd = "81".into();
-        r.listing_exchange = Some("NYS".into());
-        let c = context(start, before, "daytime");
-        let slots = tokio::sync::Semaphore::new(2);
-        for (round, failure) in ["api_error", "budget", "incomplete"].into_iter().enumerate() {
-            let generation = 300 + round as u64 * 10;
+        for symbol in ["NFLX", "AAPL"] {
+            let r = request(symbol);
+            let c = context(start, at, "daytime");
             cache(&r, &c, 0);
-            let first = attach_context(&json!({}), Ok(c.clone()), None, &slots, &r, false, before, generation).await;
-            assert_eq!(first["state"], "forming", "{failure}");
-            let failed = match failure {
-                // No provider client + validation → the cached walk is not reused.
-                "api_error" => {
-                    crate::us_chart_lane::VALIDATION
-                        .scope(true, attach_context(&json!({}), Ok(c.clone()), None, &slots, &r, false, before, generation + 1))
-                        .await
-                }
-                "budget" => {
-                    let lane = crate::us_chart_lane::test_lane(0.2, 0, std::time::Duration::ZERO);
-                    let client = crate::ls_rest::LsAuth::test_fixture_at("http://127.0.0.1:1");
-                    crate::us_chart_lane::TEST_LANE
-                        .scope(lane, crate::us_chart_lane::VALIDATION.scope(true, attach_context(&json!({}), Ok(c.clone()), Some(&client), &slots, &r, false, before, generation + 1)))
-                        .await
-                }
-                _ => {
-                    cache(&r, &c, 1); // parsing error → incomplete
-                    attach_context(&json!({}), Ok(c.clone()), None, &slots, &r, false, before, generation + 1).await
-                }
-            };
-            assert!(failed["forming_bar"].is_null(), "{failure}: {failed:#}");
-            if failure == "budget" {
-                assert_eq!(failed["reason"], "chart_validation_budget_exhausted");
-            }
-            let paused = attach_context(
-                &json!({}),
-                Ok(context(start, after, "daytime")),
-                None,
-                &slots,
-                &r,
-                false,
-                after,
-                generation + 2,
-            )
-            .await;
-            assert_eq!(paused["state"], "supply_paused", "{failure}");
-            assert_eq!(paused["reason"], "last_observed_prefix", "{failure}: prefix kept");
-            assert_eq!(paused["forming_bar"], first["forming_bar"], "{failure}");
+            let b = attach_context(&json!({}), Ok(c), None, &slots, &r, false, at, crate::us_chart_observation::next_generation()).await;
+            assert_eq!(b["state"], "forming", "{symbol}: {b}");
+            assert_eq!(b["forming_bar"]["open"], 100.0);
+            assert_eq!(b["forming_bar"]["close"], 104.0);
+            assert_eq!(b["forming_bar"]["volume"], 11.0);
+            assert_eq!(b["completion"]["complete"], true);
         }
+    }
+
+    #[tokio::test]
+    async fn page_cap_keeps_received_prefix_without_claiming_completion() {
+        let start = epoch("2026-09-09T04:00:00-04:00");
+        let r = request("E07CAP");
+        let c = context(start, start + 180, "premarket");
+        cache(&r, &c, 0);
+        let identity = serde_json::to_string(&crate::us_forming_session::from_context(&r.symbol, &c).unwrap().preservation_key).unwrap();
+        let key = format!("{}:{}:{}:{identity}", r.exchcd, r.listing_exchange.as_deref().unwrap(), r.symbol);
+        let slot = SOURCES.lock().unwrap().get(&key).unwrap().clone();
+        {
+            let mut cached = slot.lock().await;
+            let f = cached.as_mut().unwrap();
+            f.pages = 4;
+            f.end_signal = None;
+            f.truncated = true;
+        }
+        let slots = tokio::sync::Semaphore::new(2);
+        let b = attach_context(&json!({}), Ok(c), None, &slots, &r, false, start + 180, 300).await;
+        assert_eq!(b["state"], "forming");
+        assert_eq!(b["forming_bar"]["close"], 104.0);
+        assert_eq!(b["forming_bar"]["volume"], 11.0);
+        assert_eq!(b["completion"]["complete"], false);
+        assert_eq!(b["completion"]["pagination_complete"], false);
+        assert_eq!(b["reason"], "pagination_incomplete");
     }
 
     /// UC-4 renewal: an expired F is re-issued from the last observation of
@@ -907,16 +829,10 @@ mod tests {
         let late = render_plan(json!({}), response_plan(key, "pre", 1,
             Observation::Complete(json!({"window_end":120,"forming_bar":{"close":9}})), None), 180);
         assert_eq!(late["reason"], "superseded_response");
-        let too_new = render_plan(json!({}), response_plan(key, "pre", 2, Observation::Paused, Some(119)), 180);
-        assert_eq!(too_new["reason"], "no_observed_prefix");
-        let late_pause = render_plan(json!({}), response_plan(key, "pre", 1, Observation::Paused, Some(180)), 180);
-        assert_eq!(late_pause["reason"], "superseded_response");
-        let paused = render_plan(json!({}), response_plan(key, "pre", 2, Observation::Paused, Some(180)), 180);
-        assert_eq!(paused["forming_bar"]["close"], 11);
+        let late_value = json!({"forming_bar":{"close":999}});
+        let late = render_plan(json!({}), response_plan(key, "pre", 1, Observation::Complete(late_value), None), 180);
+        assert_eq!(late["reason"], "superseded_response");
         issue(key, "regular", 3);
-        let next = render_plan(json!({}), response_plan(key, "regular", 3, Observation::Paused, Some(180)), 180);
-        assert!(next["forming_bar"].is_null());
-        assert_eq!(next["reason"], "no_observed_prefix");
         let late = render_plan(json!({}), response_plan(key, "pre", 2, Observation::Failed, None), 180);
         assert_eq!(late["reason"], "superseded_response");
     }

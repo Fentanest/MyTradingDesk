@@ -1208,15 +1208,31 @@ func serveDeskHistory(c *fiber.Ctx, d *Deps, symbol, exchange, period string) er
 	if failure != "" {
 		return c.Status(chartSeriesHTTPStatus(failure, "query_failed")).JSON(fiber.Map{"candles": []any{}, "error": failure, "empty_kind": "query_failed"})
 	}
-	if out.BackfillBars != nil {
-		return c.Status(chartSeriesHTTPStatus("", "history_backfill")).JSON(fiber.Map{"candles": []any{}, "error": "", "empty_kind": "history_backfill", "empty_reason": chartCacheDisplayNote(out), "backfill_bars": *out.BackfillBars})
+	// An interrupted response can carry real rows without a desk projection.
+	if len(out.DeskChartResponse) == 0 || string(out.DeskChartResponse) == "null" {
+		payload := fiber.Map{
+			"symbol": symbol, "period": period, "session": "all", "candles": chartCacheMinutes(out),
+			"cache_verified": out.Verified, "empty_reason": chartCacheDisplayNote(out),
+			"empty_kind": chartCacheFacts(out).EmptyKind, "error": "",
+			"provider_error_class": out.Health, "provider_error_message": out.Reason,
+		}
+		chartSeriesNotice(payload, len(out.Bars))
+		return c.Status(chartSeriesHTTPStatus("", chartCacheFacts(out).EmptyKind)).JSON(payload)
 	}
-	if !out.Verified || out.Health == "query_failed" || out.Health == "unverified" {
-		return c.Status(chartSeriesHTTPStatus("", "query_failed")).JSON(fiber.Map{"candles": []any{}, "error": "차트 조회 실패", "empty_kind": "query_failed"})
-	}
+
 	res, decodeError := decodeOverseasChart(out.DeskChartResponse, symbol, period, "all")
 	if decodeError != "" || res.Symbol != symbol || res.Period != period || res.Session != "all" || res.DeskChart == nil {
 		return c.Status(502).JSON(fiber.Map{"candles": []any{}, "error": "시세 응답 확인 실패", "empty_kind": "query_failed"})
 	}
-	return intradayJSON(c, renderOverseasChartPayload(res))
+	if out.Health == "gap" {
+		res.ProviderErrorClass = out.Health
+		res.ProviderErrorMessage = out.Reason
+	}
+	payload := renderOverseasChartPayload(res)
+	if !out.Verified || out.Health == "query_failed" {
+		payload["cache_verified"], payload["empty_reason"], payload["empty_kind"] = out.Verified, chartCacheDisplayNote(out), chartCacheFacts(out).EmptyKind
+		c.Status(chartSeriesHTTPStatus("", chartCacheFacts(out).EmptyKind))
+	}
+	chartSeriesNotice(payload, len(res.Candles))
+	return intradayJSON(c, payload)
 }

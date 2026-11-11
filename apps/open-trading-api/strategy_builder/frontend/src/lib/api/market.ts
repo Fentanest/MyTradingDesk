@@ -10,7 +10,7 @@ import { decodeAftermarketSupport, type AftermarketSupport } from "./aftermarket
 import { decodePersistenceCoverage, type PersistenceCoverage } from "./n7s9-lrh";
 export async function getTodayMinuteCandles(stockCode: string, market: "J" | "NX" | "UN", options?: ApiRequestOptions): Promise<TodayMinuteResponse> {
   const query = new URLSearchParams({market, period: "3m", window: "today"});
-  return decodeTodayMinute(await apiGetIntraday<unknown>(`/api/markets/realtime/minute-candles/${stockCode}?${query}`, {symbol:stockCode,market:"KR",venue:market==="J"?"krx":market==="NX"?"nxt":"unified",source_period:"1m"}, options), stockCode, market);
+  return decodeTodayMinute(await apiGetIntraday<unknown>(`/api/markets/realtime/minute-candles/${stockCode}?${query}`, options), stockCode, market);
 }
 
 export interface OrderbookData {
@@ -924,6 +924,7 @@ export interface SeriesEmptyFacts extends IntradayCarrier {
   skipped_reason?: string | null;
   provider_error_class?: string | null;
   provider_error_message?: string | null;
+  provider_failure_reason?: string | null;
   current_bar_finality?: "forming" | "provisional" | "final" | null;
   current_bar_capture_coverage?: "complete" | "partial" | null;
 }
@@ -963,8 +964,7 @@ export async function getMinuteCandles(
   });
   type Wire = Omit<MinuteCandlesResponse, "persistenceCoverage" | "aftermarket_support"> & { persistence_coverage?: unknown; aftermarket_support?: unknown };
   const url=`/api/markets/realtime/minute-candles/${stockCode}?${params.toString()}`;
-  const read=(target:string,requestOptions:ApiRequestOptions|undefined)=>apiGetIntraday<Wire>(target,
-    {symbol:stockCode,market:"KR",source_period:params.get("period")!},requestOptions);
+  const read=(target:string,requestOptions:ApiRequestOptions|undefined)=>apiGetIntraday<Wire>(target,requestOptions);
   const response=await readMinuteHistory(url,options,startedAt,read,acquisition);
   return {
     ...response,
@@ -1011,7 +1011,6 @@ export async function getDailyLiveCandles(
   type Wire = Omit<DailyLiveCandlesResponse, "persistenceCoverage" | "aftermarket_support"> & { persistence_coverage?: unknown; aftermarket_support?: unknown };
   const response = await apiGetIntraday<Wire>(
     `/api/markets/realtime/daily-candles/${stockCode}?${params.toString()}`,
-    {symbol:stockCode,market:"KR"},
     options,
   );
   return {
@@ -1125,6 +1124,8 @@ export interface AuctionIndication {
   expected_bid: string | null;
   expected_ask_qty: string | null;
   expected_bid_qty: string | null;
+  /** Server time-rule notes (`ended`/`stale` rows may carry the last value and source_time). Display-only. */
+  calendar_diagnostics?: string[];
 }
 export interface AuctionIndicationResponse {
   schema_version: 1;
@@ -1142,6 +1143,6 @@ export async function getTodayHistoryCacheMinutes(stockCode: string, market: Ses
   type Wire=MinuteCandlesResponse & { trading_date: string; as_of: string; continuity?: {ts: number; state: string}[] | null }
     & Partial<Pick<TodayMinuteResponse, "window" | "execution_windows" | "window_status" | "coverage_status">>;
   const url=`/api/markets/realtime/minute-candles/${stockCode}?${new URLSearchParams({market,period:"3m",window:"today"})}`;
-  const read=(target:string,requestOptions:ApiRequestOptions|undefined)=>apiGetIntraday<Wire>(target,{symbol:stockCode,market:"KR"},requestOptions);
+  const read=(target:string,requestOptions:ApiRequestOptions|undefined)=>apiGetIntraday<Wire>(target,requestOptions);
   return readMinuteHistory(url,options,startedAt,read);
 }

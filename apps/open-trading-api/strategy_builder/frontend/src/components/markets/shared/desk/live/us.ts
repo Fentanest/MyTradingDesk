@@ -3,7 +3,6 @@ import { fetchLastDeskOrderbook } from "./orderbook";
 import { registerWebSessionCache } from "@/lib/api/web-session";
 import { getOverseasOrderbookSnapshot } from "@/lib/api/overseas-market";
 import { receiveDisplaySessionAuthority } from "@/lib/api/session-authority";
-import type { IntradayDelivery } from "@/lib/api/intraday-http";
 import { US_RULES } from "./market-rules";
 import {
   createAgentFetcher,
@@ -92,7 +91,6 @@ import { fetchContextCommunity } from "./community";
 import { fetchContextFinancials } from "./financials";
 import { fetchContextHeadlines } from "./headlines";
 import { fetchContextStockInfo } from "./stock-info";
-import { minuteDisplayGridExact } from "./minute-display-candles";
 // 국장과 **같은 문형**을 쓴다 — 같은 사실을 시장마다 다른 문장으로 말하지 않는다.
 import { emptySeriesNote, seriesAxisLabel } from "./series-empty";
 import {
@@ -296,6 +294,9 @@ const CHART_DAILY_TTL_MS = 300_000;
 // 캐시 상한 — 종목·주기 조합이 늘어도 맵이 무한히 자라지 않게 한다.
 const CHART_CACHE_MAX = 24;
 
+/** Whether N-minute buckets can be built from 1m rows on the shared UTC grid. */
+export const usMinuteGridExact = (minutes: number) => Number.isSafeInteger(minutes) && minutes > 0 && 60 % minutes === 0;
+
 async function loadUsChart(
   symbol: string,
   timeframe: string,
@@ -309,9 +310,9 @@ async function loadUsChart(
 ): Promise<OverseasLsChartSeries> {
   const requestedPeriod = overseasLsChartPeriod(timeframe);
   const minute = /m$/.test(requestedPeriod);
-  // Completion metadata is attached to 1m. Keep the native N path when its
-  // ET grid can differ from the server's UTC minute aggregation grid.
-  const exactGrid = minute && minuteDisplayGridExact(Number.parseInt(requestedPeriod, 10));
+  // Observation metadata is attached to 1m. A period that does not divide the hour
+  // keeps the provider's native N bars (their ET grid differs from the UTC grid).
+  const exactGrid = minute && usMinuteGridExact(Number.parseInt(requestedPeriod, 10));
   const period = exactGrid ? "1m" : requestedPeriod;
   const actualExchange = await actualExchangeOf(symbol, exchange);
   if (!actualExchange) {
@@ -550,7 +551,7 @@ export function toDeskCandles(
       // minute before its G3 boundary. A stale receipt cannot replace a
       // corrected API price or turn a real API row into "no trade".
       const apiOwned = deskChart?.apiObservation != null;
-      if (!apiOwned && projection?.state === "no_trade") return null;
+      // A received provider row stays official input even if a receipt calls it no-trade.
       const priceBearing = !apiOwned && (projection?.state === "final" || projection?.state === "forming");
       const open = priceBearing ? projection.open : bar.open;
       const high = priceBearing ? projection.high : bar.high;
@@ -575,7 +576,7 @@ export function toDeskCandles(
               marketSession: projection?.marketSession ?? binding?.marketSession ?? null,
               attribution: projection?.attribution ?? binding?.attribution ?? "unconfirmed",
               attributionReason: projection?.reason ?? binding?.reason ?? deskChartReason,
-              evidenceState: apiOwned ? bar.finality : projection?.state ?? "unavailable",
+              evidenceState: apiOwned || projection?.state === "no_trade" ? bar.finality : projection?.state ?? "unavailable",
               evidenceReason: projection?.reason ?? deskChartReason,
             }
           : {}),
@@ -646,11 +647,10 @@ function emptyCandlePatch(
   reason: string,
   axis: DeskLiveAxis | null,
   authority?: ReturnType<typeof candleAuthority>,
-  evidence?: IntradayDelivery,
   persistenceCoverage?: PersistenceCoverage,
 ): DeskDomainPatch {
   const candles: DeskCandle[] = [];
-  return buildChartSeriesPatch({ candles, authority, evidence, persistenceCoverage }, {
+  return buildChartSeriesPatch({ candles, authority, persistenceCoverage }, {
     axis,
     overlay: { rsSeries: [], rsNote: "분봉 RS 미지원", sessionFormingBar: null },
     liveBarPolicy: axis == null ? "off" : "server_authority",
@@ -670,7 +670,6 @@ async function loadUsPeriodCandles(
   candles: DeskCandle[];
   note: string;
   authority: ReturnType<typeof candleAuthority>;
-  evidence?: IntradayDelivery;
   persistenceCoverage: PersistenceCoverage;
   forming: SessionForming | null;
   periodicCheck: PeriodicCheck | null;
@@ -696,7 +695,7 @@ async function loadUsPeriodCandles(
   const candles = normalizedSeries.candles;
   return {
     candles, note: [normalizedSeries.partialNote, dailyNote].filter(Boolean).join(" · "),
-    authority: normalizedSeries.authority, evidence: series.intradayEvidence,
+    authority: normalizedSeries.authority,
     persistenceCoverage: series.persistenceCoverage, forming: series.sessionForming,
     periodicCheck: series.deskChart?.periodicCheck ?? null,
   };
@@ -733,7 +732,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     ctx.exchange,
     ctx.minuteAcquisition,
   );
-  if (series.chart_acquisition?.state === "partial") return partialMinutePatch(series.chart_acquisition, Number.parseInt(ctx.timeframe,10), null, time => {
+  if (series.chart_acquisition?.state === "partial" && !series.bars.length) return partialMinutePatch(series.chart_acquisition, Number.parseInt(ctx.timeframe,10), null, time => {
     const s = usSessionAt(new Date(time*1000));
     return s.code === "closed" ? null : `${s.tradingDate}:${s.code}`;
   });
@@ -742,9 +741,8 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
 
   // 조회 자체가 실패했으면 도메인 실패로 올려 직전 표시를 유지한다(사유는 status 칩).
   // 성공했는데 봉이 0 이면 그건 **실제 상태**라 빈 계열 + 사유로 남긴다(아래).
-  // 부분 분봉을 그리면 직후 실시간 틱이 지표를 다시 계산하면서 과거 공백 양쪽을
-  // 같은 MA/볼린저 창으로 잇는다. 서버가 미완을 증명한 계열은 아예 적용하지 않아
-  // 직전 완전 계열을 유지한다. 추가 provider 호출이나 다른 축 폴백은 만들지 않는다.
+  // 받은 부분 봉도 공식 계산에 사용하고 표시 추정은 별도 배열로 둔다.
+  // 추가 provider 호출이나 다른 축 폴백은 만들지 않는다.
   if (series.minute) {
     const axis: DeskLiveAxis | null = null;
     const minutes = Number.parseInt(ctx.timeframe, 10);
@@ -775,6 +773,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     );
     const view = projectChartSeries({
       rows: realMinutes, observation: series.deskChart?.apiObservation, minutes,
+      asOf: series.deskChart?.asOf ?? (series.stateAsOf ? Date.parse(series.stateAsOf) / 1000 : undefined), native: !usMinuteGridExact(minutes),
       facts: candleAuthority(series), error: series.error, liveError: series.liveError,
       liveLegOutcome: series.liveLegFailed ? "error" : undefined, emptyKind: series.emptyKind, retain: periodic.retain,
       notes: periodic.retain ? [periodic.note] : notes, emptyNotes: [emptySeriesNote({axisLabel: seriesAxisLabel(axis), unitLabel: `${ctx.timeframe}봉`, detail: series.emptyReason})],
@@ -784,7 +783,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     const mixed = display.filter(row => row.estimate === "contains_estimated_minutes").length;
     if (inferred || mixed) notes.push(`표시용 ${inferred}봉 · 표시용 분봉 포함 ${mixed}봉 · 계산값`);
     return buildChartSeriesPatch({ candles: display, authority: {...view.authority, acquisition:series.chart_acquisition},
-      evidence: series.intradayEvidence, persistenceCoverage: series.persistenceCoverage }, {
+      persistenceCoverage: series.persistenceCoverage }, {
       axis,
       retainOverlay: view.retainOverlay,
       indicators,
@@ -905,7 +904,7 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   if (recent.length > 0 && !(typeof prevClose === "number" && prevClose > 0)) {
     notes.push("전일종가 미수신 — 기준선 표시 안 함");
   }
-  return buildTodaySeriesPatch({points, evidence: minuteSeries.intradayEvidence, prevClose, vwapDigits: 2,
+  return buildTodaySeriesPatch({points, prevClose, vwapDigits: 2,
     today: recent.length > 0 && minuteSeries.deskChart?.range
       ? {startTs: minuteSeries.deskChart.range.fromTs, endTs: minuteSeries.deskChart.range.toTs,
           asOf: new Date(minuteSeries.deskChart.asOf * 1_000).toISOString(), tradingDate,

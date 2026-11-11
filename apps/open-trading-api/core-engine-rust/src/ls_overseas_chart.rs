@@ -549,135 +549,41 @@ pub(crate) fn minute_max_pages(ncnt: u32, days: u32) -> u32 {
     (pages as u32).clamp(1, 5)
 }
 
-/// N15-D 분봉 요청에서 실제로 그릴 거래일과 완료 이력 범위.
-///
-/// `history_read_from`은 첫 완료 거래일의 전날이다. 미장 거래일은 ET 20:00부터
-/// 시작하므로 그 전날 밤을 포함해야 같은 거래일의 daytime 봉을 버리지 않는다.
+/// A bounded provider query, not a calendar admission list. The existing scan
+/// day count supplies a weekday lookback; received rows supply response dates.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct MinuteRangePlan {
-    requested_trading_dates: std::collections::BTreeSet<String>,
-    completed_trading_dates: Vec<String>,
-    current_trading_date: Option<String>,
-    current_requested: bool,
-    history_read_from: Option<String>,
-    history_required_to: Option<String>,
-}
+struct MinuteRangePlan { from: chrono::NaiveDate, to: chrono::NaiveDate }
 
-/// WTS 자체 달력의 확인된 휴장일. 달력 미확보 시 기존 제한 조회 동작을 유지한다.
-pub(crate) fn known_us_closed_dates(
-    data_root: &str,
-) -> std::collections::HashSet<chrono::NaiveDate> {
-    match crate::wts_calendar::load(data_root) {
-        Ok(calendar) => calendar.us_closed_dates(),
-        Err(error) => {
-            tracing::debug!("us minute calendar unavailable: {error:#}");
-            std::collections::HashSet::new()
+fn minute_range_plan(edate: &str, days: u32, include_today: bool, now_ts: i64) -> Result<MinuteRangePlan, String> {
+    let requested_end = chrono::NaiveDate::parse_from_str(edate, "%Y%m%d").map_err(|e| e.to_string())?;
+    let clock = us_session::at(now_ts);
+    let local_date = chrono::NaiveDate::parse_from_str(&clock.et_date, "%Y-%m-%d").map_err(|e| e.to_string())?;
+    let trading_date = chrono::NaiveDate::parse_from_str(&clock.trading_date, "%Y-%m-%d").map_err(|e| e.to_string())?;
+    let mut to = requested_end;
+    if requested_end == local_date {
+        if include_today && clock.open { to = trading_date; }
+        if !include_today {
+            to = trading_date.pred_opt().ok_or("date overflow")?;
+            while matches!(to.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun) {
+                to = to.pred_opt().ok_or("date overflow")?;
+            }
         }
     }
-}
-
-pub(crate) fn is_us_trading_date(
-    date: chrono::NaiveDate,
-    known_closed: &std::collections::HashSet<chrono::NaiveDate>,
-) -> bool {
-    !matches!(date.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun)
-        && !known_closed.contains(&date)
-}
-
-/// 거래일 달력으로 요청 폭을 **완료 이력 + 지금 형성 중인 거래일**로 먼저 나눈다.
-///
-/// 관측 시각 `now_ts`는 호출부가 한 번만 잡아 넘긴다. 요청 `to`가 과거인데 벽시계
-/// 현재 거래일을 붙이거나, 넉넉하게 확장한 `sdate`를 전부 필수 이력으로 보는 두
-/// 회귀를 이 순수 판정 하나로 막는다.
-fn minute_range_plan(
-    edate: &str,
-    days: u32,
-    include_today: bool,
-    now_ts: i64,
-    known_closed: &std::collections::HashSet<chrono::NaiveDate>,
-) -> Result<MinuteRangePlan, String> {
-    let requested_end = chrono::NaiveDate::parse_from_str(edate, "%Y%m%d")
-        .map_err(|_| format!("invalid minute range end: {edate}"))?;
-    let now_state = us_session::at(now_ts);
-    let now_et_date = chrono::NaiveDate::parse_from_str(&now_state.et_date, "%Y-%m-%d")
-        .map_err(|_| "invalid observed ET date".to_string())?;
-    let now_trading_date = chrono::NaiveDate::parse_from_str(&now_state.trading_date, "%Y-%m-%d")
-        .map_err(|_| "invalid observed US trading date".to_string())?;
-
-    // ET 20:00~24:00은 local date와 trading date가 다르다. 그래서 "to == 지금"은
-    // trading_date가 아니라 관측한 ET local date로 판정한다.
-    let observed_current_in_range = now_state.open
-        && requested_end == now_et_date
-        && is_us_trading_date(now_trading_date, known_closed);
-    let current_requested = include_today && observed_current_in_range;
-    let completed_needed = days.saturating_sub(u32::from(current_requested)) as usize;
-    let mut completed = Vec::with_capacity(completed_needed);
-    let mut cursor = if observed_current_in_range {
-        now_trading_date.pred_opt().unwrap_or(now_trading_date)
-    } else {
-        requested_end
-    };
-    // 정상 최대 폭은 90 거래일(240m). 주말·연휴를 포함해도 3배+32일이면 충분하고,
-    // 날짜 overflow에서 무한 루프가 되지 않게 명시 상한을 둔다.
-    let max_scan = completed_needed.saturating_mul(3).saturating_add(32);
-    for _ in 0..max_scan {
-        if completed.len() >= completed_needed {
-            break;
-        }
-        if is_us_trading_date(cursor, known_closed) {
-            completed.push(cursor.format("%Y%m%d").to_string());
-        }
-        let Some(previous) = cursor.pred_opt() else {
-            break;
-        };
-        cursor = previous;
+    let mut from=to;
+    for _ in 0..days.max(1) {
+        from=from.pred_opt().ok_or("date overflow")?;
+        while matches!(from.weekday(),chrono::Weekday::Sat|chrono::Weekday::Sun) {from=from.pred_opt().ok_or("date overflow")?;}
     }
-    if completed.len() != completed_needed {
-        return Err(format!(
-            "US trading calendar range insufficient: end={edate} days={days}"
-        ));
-    }
-    completed.reverse();
-
-    let current = current_requested.then(|| now_trading_date.format("%Y%m%d").to_string());
-    let mut requested_trading_dates = completed
-        .iter()
-        .cloned()
-        .collect::<std::collections::BTreeSet<_>>();
-    if let Some(date) = &current {
-        requested_trading_dates.insert(date.clone());
-    }
-    let history_read_from = completed.first().and_then(|date| {
-        chrono::NaiveDate::parse_from_str(date, "%Y%m%d")
-            .ok()
-            .and_then(|date| date.pred_opt())
-            .map(|date| date.format("%Y%m%d").to_string())
-    });
-    let history_required_to = completed.last().cloned();
-    Ok(MinuteRangePlan {
-        requested_trading_dates,
-        completed_trading_dates: completed,
-        current_trading_date: current,
-        current_requested,
-        history_read_from,
-        history_required_to,
-    })
+    Ok(MinuteRangePlan { from, to })
 }
-
-
-
 
 fn minute_plan_contains(plan: &MinuteRangePlan, candle: &OverseasCandle) -> bool {
-    let trading_date = minute_candle_trading_date(candle);
-    plan.requested_trading_dates.contains(&trading_date)
+    chrono::NaiveDate::parse_from_str(&minute_candle_trading_date(candle), "%Y%m%d")
+        .is_ok_and(|date| (plan.from..=plan.to).contains(&date))
 }
 
 fn minute_candle_trading_date(candle: &OverseasCandle) -> String {
-    if candle.trading_date.is_empty() {
-        candle.local_date.clone()
-    } else {
-        candle.trading_date.replace('-', "")
-    }
+    if candle.trading_date.is_empty() { candle.local_date.clone() } else { candle.trading_date.replace('-', "") }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -707,7 +613,7 @@ struct MinuteProviderAssessment {
 fn assess_minute_provider_fetch(
     plan: &MinuteRangePlan,
     mut candles: Vec<OverseasCandle>,
-    completed_history_covered: bool,
+    _completed_history_covered: bool,
     fetch_truncated: bool,
     max_pages: u32,
     days: u32,
@@ -722,75 +628,15 @@ fn assess_minute_provider_fetch(
         };
     }
 
-    let observed_dates = candles
-        .iter()
-        .map(minute_candle_trading_date)
-        .collect::<std::collections::BTreeSet<_>>();
-    let missing_completed_dates = if completed_history_covered {
-        Vec::new()
-    } else {
-        plan.completed_trading_dates
-            .iter()
-            .filter(|date| !observed_dates.contains(*date))
-            .cloned()
-            .collect::<Vec<_>>()
-    };
-    let required_floor = if completed_history_covered {
-        plan.current_trading_date.as_ref()
-    } else {
-        plan.requested_trading_dates.first()
-    };
-    let crossed_required_floor =
-        required_floor.is_none_or(|floor| observed_dates.iter().any(|date| date < floor));
-
     candles.retain(|candle| minute_plan_contains(plan, candle));
     if candles.is_empty() {
-        let requested = plan
-            .requested_trading_dates
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(",");
-        let observed = observed_dates.into_iter().collect::<Vec<_>>().join(",");
-        let reason = format!(
-            "LS g3203이 요청 거래일({requested}) 밖의 봉 {received_rows}행만 반환했다 \
-             (응답 거래일: {observed}) — provider가 요청 범위를 확보하지 못했다."
-        );
-        return MinuteProviderAssessment {
-            candles,
-            received_rows,
-            truncated: true,
-            issue: Some(MinuteProviderIssue::RangeUnavailable(reason)),
-        };
+        return MinuteProviderAssessment { candles, received_rows, truncated: true,
+            issue: Some(MinuteProviderIssue::RangeUnavailable("공급사 응답 날짜가 요청 범위와 다릅니다".into())) };
     }
-
-    if !missing_completed_dates.is_empty() {
-        let reason = format!(
-            "LS g3203 응답에 요청 완료 거래일 {}이(가) 없다 — 무체결인지 provider 공백인지 \
-             증명되지 않아 불완전 계열로 남긴다.",
-            missing_completed_dates.join(",")
-        );
-        return MinuteProviderAssessment {
-            candles,
-            received_rows,
-            truncated: true,
-            issue: Some(MinuteProviderIssue::Incomplete(reason)),
-        };
+    if fetch_truncated {
+        return MinuteProviderAssessment { candles, received_rows, truncated: true,
+            issue: Some(MinuteProviderIssue::Incomplete(minute_read_cap_reason(max_pages, days))) };
     }
-
-    if fetch_truncated && !crossed_required_floor {
-        let reason = format!(
-            "{} 요청 범위의 가장 이른 거래일 앞 경계까지 확인하지 못했다.",
-            minute_read_cap_reason(max_pages, days)
-        );
-        return MinuteProviderAssessment {
-            candles,
-            received_rows,
-            truncated: true,
-            issue: Some(MinuteProviderIssue::Incomplete(reason)),
-        };
-    }
-
     MinuteProviderAssessment {
         candles,
         received_rows,
@@ -1145,17 +991,29 @@ pub(crate) struct DeskHistoryRequest {
     pub validation: Option<String>,
 }
 
-pub(crate) fn prepare_history_request(state: &EngineState, request: &mut crate::history_cache::Request, desk: &DeskHistoryRequest) -> anyhow::Result<()> {
+pub(crate) fn prepare_history_request(_state: &EngineState, request: &mut crate::history_cache::Request, desk: &DeskHistoryRequest) -> anyhow::Result<()> {
     anyhow::ensure!(request.key.all_sessions() && (1..=200_000).contains(&desk.limit), "invalid desk request");
     let edate = desk.to.clone().unwrap_or_else(|| request.as_of.with_timezone(&chrono_tz::America::New_York).format("%Y%m%d").to_string());
     let n = crate::candle_time::minute_ncnt(&request.key.timeframe).ok_or_else(|| anyhow::anyhow!("invalid minute"))?;
     let range = minute_range_plan(&edate, normalize_minute_days(desk.days, n), desk.include_today,
-        request.as_of.timestamp(), &known_us_closed_dates(&state.data_root)).map_err(anyhow::Error::msg)?;
-    let first = range.requested_trading_dates.first().ok_or_else(|| anyhow::anyhow!("empty chart range"))?;
-    request.from = chrono::NaiveDate::parse_from_str(first, "%Y%m%d")?;
-    // Owner/provider bounds use trading dates; ET evening belongs to tomorrow.
-    request.to = chrono::NaiveDate::parse_from_str(range.requested_trading_dates.last().unwrap(), "%Y%m%d")?;
+        request.as_of.timestamp()).map_err(anyhow::Error::msg)?;
+    request.from = range.from;
+    request.to = range.to;
     Ok(())
+}
+
+pub(crate) fn apply_desk_days(response: &mut crate::history_cache::Response, desk: &DeskHistoryRequest) {
+    let Some(n) = crate::candle_time::minute_ncnt(&response.key.timeframe) else { return; };
+    let days = normalize_minute_days(desk.days, n) as usize;
+    let mut dates = response.bars.iter().map(|bar| us_session::at(bar.candle.ts).trading_date).collect::<Vec<_>>();
+    dates.sort(); dates.dedup();
+    if dates.len() > days {
+        let floor = &dates[dates.len()-days];
+        response.bars.retain(|bar| us_session::at(bar.candle.ts).trading_date >= *floor);
+        if let Some(acquisition)=response.chart_acquisition.as_mut() {
+            acquisition.display_rows.retain(|c|us_session::at(c.ts).trading_date >= *floor);
+        }
+    }
 }
 
 pub(crate) async fn render_history_observation(state: &Arc<EngineState>, request: &crate::history_cache::Request,
@@ -1275,8 +1133,19 @@ async fn ls_overseas_candles_inner(
                 include_today:parse_include_today(q.include_today.as_deref()), validation:q.validation }),
         };
         let Json(out) = crate::history_cache::api(State(state), Json(input)).await?;
-        return Ok(Json(out.desk_chart_response.unwrap_or_else(|| json!({"candles":[], "error":"", "empty_kind":
-            if out.reason.as_deref() == Some("history_backfill_in_progress") { "history_backfill" } else { "query_failed" }}))));
+        return Ok(Json(out.desk_chart_response.unwrap_or_else(|| {
+            let reason = out.reason.as_deref();
+            json!({"candles":out.bars.iter().map(|b| json!({"ts":b.candle.ts,"open":b.candle.open,
+                "high":b.candle.high,"low":b.candle.low,"close":b.candle.close,"volume":b.candle.volume})).collect::<Vec<_>>(),
+                "error":"", "empty_kind":if reason == Some("history_backfill_in_progress") {"history_backfill"} else {"query_failed"},
+                "empty_reason":match reason {
+                    Some("history_consumer_expired") => "조회 시간이 지나 일부 자료만 받았습니다",
+                    Some("history_call_budget_exhausted") => "일부 자료를 받았습니다. 다시 조회해 주세요",
+                    Some("history_backfill_in_progress") => "과거 봉 채우는 중",
+                    _ => "조회 실패",
+                }})
+        })));
+
     }
     let symbol = symbol.trim().to_ascii_uppercase();
     if symbol.is_empty() || symbol.len() > 16 {
@@ -1743,8 +1612,7 @@ async fn build_chart(
     let mut result = match ncnt {
         Some(n) => {
             let days = normalize_minute_days(days_arg, n);
-            let known_closed = known_us_closed_dates(&state.data_root);
-            let range = minute_range_plan(edate, days, include_today, now, &known_closed)?;
+            let range = minute_range_plan(edate, days, include_today, now)?;
             let max_pages = minute_max_pages(n, days);
             let mut prov = Provenance {
                 source: "ls_g3203".into(),
@@ -1756,14 +1624,11 @@ async fn build_chart(
                 (None, Some(_)) => {
                     // Legacy wire adapters use the same owner, cursor, deadline
                     // and observation-only branch as the desk/history endpoint.
-                    let first = range.requested_trading_dates.first().ok_or("empty chart range")?;
-                    let last = range.requested_trading_dates.last().ok_or("empty chart range")?;
                     let request = crate::history_cache::Request {
                         key: crate::history_cache::Key { market: "us".into(),
                             axis: exchange_label(exchcd).into(), symbol: symbol.into(),
                             timeframe: format!("{n}m"), adjusted: false, session: "all".into() },
-                        from: chrono::NaiveDate::parse_from_str(first, "%Y%m%d").map_err(|e| e.to_string())?,
-                        to: chrono::NaiveDate::parse_from_str(last, "%Y%m%d").map_err(|e| e.to_string())?,
+                        from: range.from, to: range.to,
                         as_of: chrono::DateTime::from_timestamp(now, 0).ok_or("invalid chart clock")?,
                         min_bars: 1,
                     };
@@ -2843,6 +2708,7 @@ struct N15ReceiptAtom {
 }
 
 #[derive(Clone, Debug)]
+// Display observations only. This input never supplies canonical bars/candles.
 struct N15ReceiptSnapshot {
     stream_generation: String,
     store_revision: u64,
@@ -3393,10 +3259,8 @@ fn n15_receipt_projection(
     })
 }
 
-/// Attach the N15 desk-only all-session contract without changing the legacy
-/// candle array. Raw provider observations stay visible through
-/// `observed_rows`; only receipt-proved one-minute atoms may mint projected
-/// prices. Native widths remain unavailable without a native receipt.
+/// Attach desk coordinates without suppressing received provider OHLCV.
+/// The receipt-backed display fallback applies only when no provider rows exist.
 fn with_desk_chart_at(
     mut body: Value,
     data_root: &str,
@@ -3420,24 +3284,6 @@ fn with_desk_chart_at(
         .filter(|date| chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok())
         .map(str::to_string)
         .collect();
-    if request.period == "1m" {
-        let candidate = request
-            .to
-            .as_deref()
-            .and_then(|to| chrono::NaiveDate::parse_from_str(to, "%Y%m%d").ok())
-            .map(|date| date.format("%Y-%m-%d").to_string())
-            .or_else(|| {
-                request
-                    .include_today
-                    .then(|| us_session::at(as_of).trading_date)
-            });
-        if let Some(date) = candidate.filter(|date| {
-            !crate::provider_minute_cache::supply_windows("LS", "g3203", symbol, "1m", date)
-                .is_empty()
-        }) {
-            trading_dates.push(date);
-        }
-    }
     if let Some(receipt) = receipt {
         let active = us_session::at(as_of);
         if active.code == receipt.session {
@@ -3547,13 +3393,6 @@ fn with_desk_chart_at(
             "native_verified": false,
             "price_basis": Value::Null,
         }));
-        let reason = if !confirmed {
-            "attribution_unconfirmed"
-        } else if dispatch == DeskMinuteDispatch::Native {
-            "native_unverified"
-        } else {
-            "evidence_unavailable"
-        };
         projected_rows.push(json!({
             "ts": ts,
             "ts_end": ts_end,
@@ -3561,14 +3400,14 @@ fn with_desk_chart_at(
             "market_session": market_session,
             "attribution": attribution,
             "kind": if dispatch == DeskMinuteDispatch::Own { "own_minute" } else { "native" },
-            "state": "unavailable",
-            "reason": reason,
-            "price_basis": Value::Null,
-            "o": Value::Null,
-            "h": Value::Null,
-            "l": Value::Null,
-            "c": Value::Null,
-            "v": Value::Null,
+            "state": if ts_end.is_some_and(|end| end > as_of) { "forming" } else { "final" },
+            "reason": "raw_source_observation",
+            "price_basis": "raw",
+            "o": row.get("open"),
+            "h": row.get("high"),
+            "l": row.get("low"),
+            "c": row.get("close"),
+            "v": row.get("volume"),
             "data_as_of": Value::Null,
             "required_count": Value::Null,
             "verified_trade_count": Value::Null,
@@ -3621,7 +3460,7 @@ fn with_desk_chart_at(
         request_range_identity
     ]))
     .expect("normalized desk request is hashable");
-    let projection = if !stale && calendar_error.is_none() && dispatch == DeskMinuteDispatch::Own {
+    let projection = if base_rows.is_empty() && !stale && dispatch == DeskMinuteDispatch::Own {
         receipt.and_then(|receipt| {
             n15_receipt_projection(
                 receipt,
@@ -3640,26 +3479,15 @@ fn with_desk_chart_at(
         // come exclusively from the receipt-backed one-minute grid.
         projected_rows = projection.rows.clone();
     }
-    // Supply policy describes missing *windows*, never a request outcome. A
-    // real provider row wins immediately (including the observed 19:59 edge).
-    // Calendar windows fence projection; an unknown date/axis stays unknown.
-    let supply_windows: Vec<Value> = if calendar_error.is_none() {
-        n15_e_supply_windows(
-            symbol,
-            &request.period,
-            &trading_dates,
-            &windows,
-            &base_rows,
-        )
-    } else {
-        Vec::new()
-    };
     let has_available_projection = projected_rows.iter().any(|row| {
         row.get("state")
             .and_then(Value::as_str)
             .is_some_and(|state| matches!(state, "final" | "forming" | "no_trade"))
     });
-    let intrinsic_reason = calendar_error.as_deref().unwrap_or_else(|| {
+    let intrinsic_reason = if !base_rows.is_empty() {
+        "raw_source_observation"
+    } else {
+        calendar_error.as_deref().unwrap_or_else(|| {
         if let Some(projection) = projection.as_ref() {
             projection.reason
         } else if base_rows.is_empty() {
@@ -3669,7 +3497,8 @@ fn with_desk_chart_at(
         } else {
             "evidence_unavailable"
         }
-    });
+    })
+    };
     let content_generation = projection
         .as_ref()
         .map(|projection| json!(projection.content_generation))
@@ -3712,58 +3541,15 @@ fn with_desk_chart_at(
             "slot": slot_generation,
             "source": projection.as_ref().map(|projection| projection.source_generation.clone()),
             "evidence": projection.as_ref().map(|projection| projection.evidence_generation.clone()),
-            "policy": if supply_windows.is_empty() { Value::Null } else { json!(crate::provider_minute_cache::supply_revision()) },
+            "policy": Value::Null,
         },
         "rows": projected_rows,
         "observed_rows": observed_rows,
-        "supply_windows": supply_windows,
         "forming": projection.as_ref().and_then(|projection| projection.forming.clone()),
         "confirmed_session_counts": Value::Object(confirmed_session_counts),
         "unconfirmed_count": unconfirmed_count,
     });
     body
-}
-
-fn n15_e_supply_windows(
-    symbol: &str,
-    period: &str,
-    trading_dates: &[String],
-    windows: &[crate::us_session_authority::DeskSessionWindow],
-    base_rows: &[Value],
-) -> Vec<Value> {
-    if period != "1m" {
-        return Vec::new();
-    }
-    trading_dates
-        .iter()
-        .flat_map(|date| {
-            crate::provider_minute_cache::supply_windows("LS", "g3203", symbol, "1m", date)
-        })
-        .filter(|policy| {
-            windows.iter().any(|session| {
-                session.trading_date == policy.trading_date
-                    && session.session_start_ts <= policy.start_ts
-                    && policy.end_ts_exclusive <= session.end_ts
-            }) && !base_rows.iter().any(|row| {
-                row.get("ts")
-                    .and_then(Value::as_i64)
-                    .is_some_and(|ts| policy.start_ts <= ts && ts < policy.end_ts_exclusive)
-            })
-        })
-        .map(|policy| {
-            json!({
-                "id": policy.id,
-                "trading_date": policy.trading_date,
-                "start_ts": policy.start_ts,
-                "end_ts_exclusive": policy.end_ts_exclusive,
-                "state": "supply_unavailable",
-                "reason": policy.reason,
-                "expected_slots": (policy.end_ts_exclusive - policy.start_ts) / 60,
-                "policy_revision": crate::provider_minute_cache::supply_revision(),
-                "evidence_sha256": crate::provider_minute_cache::supply_evidence_sha256(),
-            })
-        })
-        .collect()
 }
 
 /// A row ending exactly on a session edge is deliberately unconfirmed.  The
@@ -3862,8 +3648,8 @@ mod tests {
         };
         let desk = super::DeskHistoryRequest { days: Some(1), to: None, limit: 3000, include_today: true, validation: None };
         super::prepare_history_request(&state, &mut request, &desk).unwrap();
-        assert_eq!(request.from.to_string(), "2026-11-05");
-        assert_eq!(request.to, request.from);
+        assert_eq!(request.to.to_string(), "2026-11-05");
+        assert_eq!(request.from,chrono::NaiveDate::from_ymd_opt(2026,11,4).unwrap());
     }
     use super::*;
 
@@ -4214,6 +4000,7 @@ mod tests {
         Arc::get_mut(&mut engine).unwrap().data_root = data_root.to_string_lossy().into_owned();
         let before = n7s9_2f_h_tree_bytes(&data_root);
         assert!(before.is_empty(), "fixture DATA_ROOT must start empty");
+        let mut received = Vec::new();
         for period in ["D", "1m"] {
             let mut query = uc4_query();
             query.period = Some(period.into());
@@ -4237,6 +4024,9 @@ mod tests {
             assert_eq!(body["exchange_source"], exchange_basis::QUERY);
             assert!(body["count"].as_u64().unwrap() > 0, "{body:#}");
             if period == "1m" {
+                received = body["candles"].as_array().unwrap().iter().map(|row|
+                    json!({"ts": row["ts"], "open": row["open"], "high": row["high"],
+                        "low": row["low"], "close": row["close"], "volume": row["volume"]})).collect();
                 assert!(
                     body["desk_chart"].is_object(),
                     "UC display envelope survives"
@@ -4257,11 +4047,14 @@ mod tests {
             }
         }
         assert_eq!(calls.lock().unwrap().len(), 3);
-        assert_eq!(
-            n7s9_2f_h_tree_bytes(&data_root),
-            before,
-            "no store, miss request or journal writes"
-        );
+        assert!(calls.lock().unwrap().iter().filter(|r|r["tr"]=="g3203").count() <= minute_max_pages(1,1) as usize);
+        let files = n7s9_2f_h_tree_bytes(&data_root);
+        assert_eq!(files.len(), 1, "only the received history cache is written");
+        let (path, bytes) = files.iter().next().unwrap();
+        assert!(path.starts_with("history-cache/"));
+        let saved: Value = serde_json::from_slice(bytes).unwrap();
+        assert_eq!(received.len(), 4);
+        assert_eq!(saved["bars"], json!(received));
         server.abort();
         reset_cache_for_test();
         std::fs::remove_dir_all(root).unwrap();
@@ -4362,7 +4155,7 @@ mod tests {
 
     /// N15-R3-2 actual handler: the F block rides on a cached D body only when
     /// requested, is computed per response (never stored in `CHART_CACHE`), and
-    /// an unavailable calendar yields an identity-less discard, not old F.
+    /// calendar absence preserves request identity without inventing daily prices.
     #[tokio::test]
     // The std guard only serializes tests sharing CHART_CACHE; the
     // current-thread test runtime has no other task that could take it.
@@ -4436,10 +4229,10 @@ mod tests {
         let first = call(Some(crate::us_forming_response::REQUEST_TOKEN), true).await;
         let block = &first["session_forming"];
         assert_eq!(block["contract"], crate::us_forming_response::CONTRACT);
-        assert!(block["identity"].is_null(), "{block}");
+        assert_eq!(block["identity"]["symbol"], "AAPL");
         assert!(block["forming_bar"].is_null());
         assert_eq!(block["discard_previous"], true);
-        assert_eq!(block["reason"], "calendar_snapshot_unavailable");
+        assert_eq!(block["reason"], "session_not_eligible");
         // The route selects t0 during daytime/premarket and t1 otherwise.
         // Both cache keys contain the same base; F never changes its candles.
         assert_eq!(legacy["candles"].as_array().unwrap().len(), 1);
@@ -4470,7 +4263,7 @@ mod tests {
         assert_eq!(no_today_first["candles"], legacy["candles"]);
         assert_eq!(
             no_today_first["session_forming"]["reason"],
-            "calendar_snapshot_unavailable"
+            "session_not_eligible"
         );
         let unsupported = call(Some("n15_f3_v0"), true).await;
         assert_eq!(
@@ -4935,70 +4728,29 @@ mod tests {
 
 
     #[test]
-    fn n15_d_cache_cold_days_one_runs_live_before_any_store_miss() {
+    fn n15_d_query_bounds_and_received_days_do_not_require_calendar() {
         let now = us_session::local_yyyymmdd_hhmmss_to_epoch("20260908", "103000");
-        let plan =
-            minute_range_plan("20260908", 1, true, now, &std::collections::HashSet::new()).unwrap();
-        assert!(plan.current_requested);
-        assert!(plan.completed_trading_dates.is_empty());
-    }
-
-    #[test]
-    fn n15_d_explicit_historical_store_miss_uses_bounded_live_leg() {
-        let now = us_session::local_yyyymmdd_hhmmss_to_epoch("20260908", "103000");
-        let plan =
-            minute_range_plan("20260831", 3, true, now, &std::collections::HashSet::new()).unwrap();
-        assert!(!plan.current_requested);
-        assert_eq!(
-            plan.completed_trading_dates,
-            ["20260827", "20260828", "20260831"]
-        );
-        assert_eq!(plan.history_read_from.as_deref(), Some("20260826"));
+        let plan = minute_range_plan("20260831", 3, true, now).unwrap();
+        assert_eq!(plan.to.format("%Y%m%d").to_string(), "20260831");
         assert!(minute_plan_contains(&plan, &bar("20260831", "103000")));
-        assert!(
-            !minute_plan_contains(&plan, &bar("20260908", "103000")),
-            "과거 edate를 무시한 최신 응답을 섞으면 안 된다"
-        );
-        assert_eq!(minute_max_pages(1, 3), 5, "기존 페이지 상한 유지");
+        assert!(minute_plan_contains(&plan, &bar("20260829", "103000")), "actual weekend row is not calendar admission");
+        assert!(!minute_plan_contains(&plan, &bar("20260908", "103000")));
+        let mut received = vec![bar("20260827","103000"),bar("20260829","103000"),bar("20260831","103000")];
+        keep_recent_trading_days(&mut received, 2);
+        assert_eq!(received.iter().map(|c|c.local_date.as_str()).collect::<Vec<_>>(),vec!["20260829","20260831"]);
+        assert_eq!(minute_max_pages(1,3),5,"broker page cap unchanged");
     }
 
     #[test]
-    fn n15_d_closed_and_holiday_days_read_the_last_completed_session() {
-        let sunday = us_session::local_yyyymmdd_hhmmss_to_epoch("20260816", "130000");
-        let weekend = minute_range_plan(
-            "20260816",
-            1,
-            true,
-            sunday,
-            &std::collections::HashSet::new(),
-        )
-        .unwrap();
-        assert!(!weekend.current_requested);
-        assert_eq!(weekend.completed_trading_dates, ["20260814"]);
-        assert_eq!(weekend.history_read_from.as_deref(), Some("20260813"));
-
-        // 2026-09-07 Labor Day. 시각표만 보면 월요일이라 열려 있지만 정본 달력의
-        // 휴장 증거가 current를 끄고 직전 금요일 완료 이력을 요구해야 한다.
-        let holiday_now = us_session::local_yyyymmdd_hhmmss_to_epoch("20260907", "103000");
-        assert!(us_session::at(holiday_now).open, "시각표 대조군");
-        let closed = [chrono::NaiveDate::from_ymd_opt(2026, 9, 7).unwrap()]
-            .into_iter()
-            .collect();
-        let holiday = minute_range_plan("20260907", 1, true, holiday_now, &closed).unwrap();
-        assert!(!holiday.current_requested);
-        assert_eq!(holiday.completed_trading_dates, ["20260904"]);
-    }
-
-    #[test]
-    fn n15_d_true_history_gap_keeps_the_typed_store_miss_decision() {
-        let now = us_session::local_yyyymmdd_hhmmss_to_epoch("20260908", "103000");
-        let closed = [chrono::NaiveDate::from_ymd_opt(2026, 9, 7).unwrap()]
-            .into_iter()
-            .collect();
-        let plan = minute_range_plan("20260908", 1, false, now, &closed).unwrap();
-        assert!(!plan.current_requested);
-        assert_eq!(plan.completed_trading_dates, ["20260904"]);
-        assert_eq!(plan.history_read_from.as_deref(), Some("20260903"));
+    fn n15_d_empty_before_open_uses_previous_weekday_without_holiday_admission() {
+        let monday = us_session::local_yyyymmdd_hhmmss_to_epoch("20260907","080000");
+        let plan = minute_range_plan("20260907",1,false,monday).unwrap();
+        assert_eq!(plan.to.format("%Y%m%d").to_string(),"20260904");
+        let observed = minute_range_plan("20260907",1,true,monday).unwrap();
+        assert!(minute_plan_contains(&observed,&bar("20260907","073000")));
+        let sunday=us_session::local_yyyymmdd_hhmmss_to_epoch("20260816","130000");
+        let range=minute_range_plan("20260816",1,true,sunday).unwrap();
+        assert!(minute_plan_contains(&range,&bar("20260814","103000")));
     }
 
     #[test]
@@ -5047,77 +4799,24 @@ mod tests {
     }
 
 
-    /// 페이지 상한은 날짜별 한 봉으로 지울 수 없고, 중간 완료 거래일 공백도
-    /// provider 종료 신호만으로 완전 이력이 되지 않는다.
     #[test]
-    fn n15_d_provider_page_cap_and_middle_gap_stay_incomplete() {
-        let now = us_session::local_yyyymmdd_hhmmss_to_epoch("20260908", "103000");
-        let plan =
-            minute_range_plan("20260831", 3, true, now, &std::collections::HashSet::new()).unwrap();
-
-        let capped = assess_minute_provider_fetch(
-            &plan,
-            vec![
-                bar("20260827", "042000"),
-                bar("20260828", "093000"),
-                bar("20260831", "093000"),
-            ],
-            false,
-            true,
-            5,
-            3,
-        );
-        assert!(capped.truncated, "날짜별 한 봉으로 페이지 절단을 지웠다");
-        assert!(matches!(
-            capped.issue,
-            Some(MinuteProviderIssue::Incomplete(ref reason))
-                if reason.contains("앞 경계")
-        ));
-
-        let gap = assess_minute_provider_fetch(
-            &plan,
-            vec![bar("20260827", "093000"), bar("20260831", "093000")],
-            false,
-            false,
-            5,
-            3,
-        );
-        assert!(gap.truncated);
-        assert!(matches!(
-            gap.issue,
-            Some(MinuteProviderIssue::Incomplete(ref reason))
-                if reason.contains("20260828")
-        ));
-
-        // 넓힌 sdate에 못 닿았어도 최신→과거 walk가 요청 첫 거래일보다 과거로
-        // 실제 넘어갔다면 요청 범위는 완결이다. 이 증거가 있어야만 절단을 지운다.
-        let crossed = assess_minute_provider_fetch(
-            &plan,
-            vec![
-                bar("20260826", "093000"),
-                bar("20260827", "093000"),
-                bar("20260828", "093000"),
-                bar("20260831", "093000"),
-            ],
-            false,
-            true,
-            5,
-            3,
-        );
-        assert!(!crossed.truncated);
-        assert!(crossed.issue.is_none());
-        assert_eq!(
-            crossed.candles.len(),
-            3,
-            "경계 증거용 과거 봉은 응답에서 제외"
-        );
+    fn n15_d_provider_page_cap_is_fact_and_missing_dates_do_not_discard_rows() {
+        let now=us_session::local_yyyymmdd_hhmmss_to_epoch("20260908","103000");
+        let plan=minute_range_plan("20260831",3,true,now).unwrap();
+        let rows=vec![bar("20260827","093000"),bar("20260831","093000")];
+        let sparse=assess_minute_provider_fetch(&plan,rows.clone(),false,false,5,3);
+        assert_eq!(sparse.candles.len(),2);assert!(!sparse.truncated);assert!(sparse.issue.is_none());
+        assert_eq!(sparse.candles.iter().map(|c|c.close).collect::<Vec<_>>(),rows.iter().map(|c|c.close).collect::<Vec<_>>());
+        let capped=assess_minute_provider_fetch(&plan,rows,false,true,5,3);
+        assert_eq!(capped.candles.len(),2);assert!(capped.truncated);
+        assert!(matches!(capped.issue,Some(MinuteProviderIssue::Incomplete(_))));
     }
 
     #[test]
     fn n15_d_out_of_range_provider_rows_are_not_axis_empty() {
         let now = us_session::local_yyyymmdd_hhmmss_to_epoch("20260908", "103000");
         let plan =
-            minute_range_plan("20260831", 1, true, now, &std::collections::HashSet::new()).unwrap();
+            minute_range_plan("20260831", 1, true, now).unwrap();
         let outside = assess_minute_provider_fetch(
             &plan,
             vec![bar("20260908", "093000"), bar("20260908", "093100")],
@@ -5161,7 +4860,7 @@ mod tests {
         assert_eq!(body["provider_error_class"], "range_unavailable");
         assert!(body["empty_reason"]
             .as_str()
-            .is_some_and(|text| text.contains("provider가 요청 범위를 확보하지 못했다")));
+            .is_some_and(|text| text.contains("공급사 응답 날짜가 요청 범위와 다릅니다")));
     }
 
 
@@ -6578,43 +6277,6 @@ mod label_boundary_tests {
     }
 
     #[test]
-    fn n15_e_two_dated_supply_gaps_keep_expected_slots_and_real_1959_row() {
-        let windows = [
-            crate::us_session_authority::DeskSessionWindow {
-                trading_date: "2026-08-06".into(),
-                session: "after".into(),
-                session_start_ts: 1786046400,
-                end_ts: 1786060800,
-                calendar_generation: "a".repeat(64),
-                slot_generation: "b".repeat(64),
-            },
-            crate::us_session_authority::DeskSessionWindow {
-                trading_date: "2026-08-07".into(),
-                session: "daytime".into(),
-                session_start_ts: 1786060800,
-                end_ts: 1786089600,
-                calendar_generation: "a".repeat(64),
-                slot_generation: "b".repeat(64),
-            },
-        ];
-        let observed = vec![json!({"ts":1786060740,"close":462.85})];
-        let dates = vec!["2026-08-06".into(), "2026-08-07".into()];
-        let gaps = n15_e_supply_windows("NFLX", "1m", &dates, &windows, &observed);
-        assert_eq!(gaps.len(), 2);
-        assert_eq!(gaps[0]["state"], "supply_unavailable");
-        assert_eq!(gaps[0]["expected_slots"], 119);
-        assert_eq!(gaps[0]["end_ts_exclusive"], observed[0]["ts"]);
-        assert_eq!(gaps[1]["expected_slots"], 40);
-        assert_eq!(observed[0]["close"], 462.85);
-        assert!(n15_e_supply_windows("NFLX", "3m", &dates, &windows, &observed).is_empty());
-        assert!(n15_e_supply_windows("AAPL", "1m", &dates, &windows, &observed).is_empty());
-        let newly_observed = vec![json!({"ts":1786053600,"close":100.0})];
-        let released = n15_e_supply_windows("NFLX", "1m", &dates, &windows, &newly_observed);
-        assert_eq!(released.len(), 1);
-        assert_eq!(released[0]["id"], "nflx-20260807-daytime");
-    }
-
-    #[test]
     fn n15_desk_boundary_observations_stay_visible_but_unconfirmed() {
         let window = crate::us_session_authority::DeskSessionWindow {
             trading_date: "2026-09-04".into(),
@@ -6640,7 +6302,7 @@ mod label_boundary_tests {
     }
 
     #[test]
-    fn n15_desk_unavailable_envelope_does_not_mint_content_authority() {
+    fn n15_desk_missing_calendar_keeps_provider_ohlcv_without_fabricating_proof() {
         let body = json!({
             "candles": [{
                 "ts": 100,
@@ -6686,13 +6348,17 @@ mod label_boundary_tests {
         let desk = &out["desk_chart"];
         assert_eq!(desk["schema_version"], 1);
         assert_eq!(desk["view"], "desk_all_sessions_v1");
-        assert_eq!(desk["state"], "unavailable");
+        assert_eq!(desk["state"], "available");
         assert_eq!(desk["content_generation"], Value::Null);
         assert_eq!(desk["dispatch"], "own");
         assert_eq!(desk["request"]["exchange"], "NAS");
         assert_eq!(desk["request"]["session"], "all");
-        assert_eq!(desk["rows"][0]["state"], "unavailable");
-        assert_eq!(desk["rows"][0]["o"], Value::Null);
+        assert_eq!(desk["rows"][0]["state"], "forming");
+        assert_eq!(desk["rows"].as_array().unwrap().len(), 1);
+        for (field, expected) in [("o", 100.0), ("h", 101.0), ("l", 99.0), ("c", 100.5), ("v", 10.0)] {
+            assert_eq!(desk["rows"][0][field], expected);
+        }
+        assert_eq!(desk["rows"][0]["source_generation"], Value::Null);
         assert_eq!(desk["observed_rows"][0]["base_index"], 0);
         assert_eq!(out["candles"][0]["close"], 100.5);
     }
@@ -6752,6 +6418,23 @@ mod label_boundary_tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn receipt_projection_stays_display_only_when_provider_rows_are_empty() {
+        use crate::n16_writer_receipt_adapter::ReceiptEvidenceState::ReceiptBacked;
+        let start=us_session::local_yyyymmdd_hhmmss_to_epoch("20260921","093000");
+        let as_of=start+190;
+        let mut receipt=n15_receipt_fixture(&[ReceiptBacked,ReceiptBacked,ReceiptBacked,ReceiptBacked]);
+        receipt.observed_at=as_of;
+        for atom in &mut receipt.atoms {atom.bar.ts+=start-600;atom.observed_at=Some(as_of);}
+        let request=DeskChartRequest {exchange:"NAS".into(),period:"3m".into(),days:Some(1),to:None,limit:3000,include_today:true};
+        let root=std::env::temp_dir().join(format!("receipt-display-only-{}",crate::us_chart_observation::next_generation()));
+        let out=with_desk_chart_at(json!({"candles":[],"verified":false}),root.to_str().unwrap(),"AAPL",Some(&request),false,as_of,Some(&receipt));
+        assert_eq!(out["candles"],json!([]));assert_eq!(out["verified"],false);
+        assert!(!out["desk_chart"]["rows"].as_array().unwrap().is_empty());
+        assert_eq!(out["desk_chart"]["rows"][0]["o"],100.0);
+        assert!(!root.exists(),"display projection must not persist canonical rows");
     }
 
     #[test]

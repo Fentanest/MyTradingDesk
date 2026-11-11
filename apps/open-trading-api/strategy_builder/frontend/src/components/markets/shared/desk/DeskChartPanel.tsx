@@ -1,7 +1,7 @@
 "use client";
 
 import { usExchangeLabel } from "@/components/markets/shared/desk/presentation";
-import { getDeskHistorySeries, DESK_HISTORY_CALENDAR_NOTICE } from "@/lib/api/desk-history";
+import { getDeskHistorySeries } from "@/lib/api/desk-history";
 import { normalizeCandleSeries } from "./live/candles";
 
 /**
@@ -106,10 +106,10 @@ import {
   planLiveBar,
   type LiveBarPlan,
 } from "./live/chart-bar";
-import { supplyWindowReasonLabel, type OverseasDeskChart } from "@/lib/api/overseas-market";
+import { type OverseasDeskChart } from "@/lib/api/overseas-market";
 import { planFirstChartWindow } from "./live/chart-request";
 import { deskIndicatorSegments } from "./live/indicators";
-import { minuteEstimateTooltip } from "./live/minute-display-candles";
+import { isNoTradeRow, minuteEstimateTooltip } from "./live/minute-display-candles";
 import {
   DESK_SLOT_PENDING,
   DeskSkeleton,
@@ -278,7 +278,7 @@ function DeskChartPanelImpl({
   presentation, instrument, theme, candles, officialCandles, indicators, rsSeries, rsNote,
   timeframe = "D", onTimeframeChange, livePrice = null, liveTs = null, liveAxis = null,
   ticks, candleAxis, candleAuthority, persistenceCoverage, deskChart, sessionFormingBar, liveBarPolicy = "server_authority",
-  onAuthorityBlocked, selectedSession = "",
+  selectedSession = "",
   status = DESK_SLOT_PENDING, onRetry,
 }: {
   selectedSession?: string;
@@ -342,7 +342,6 @@ function DeskChartPanelImpl({
   /** 틱 overlay 허용 범위(분봉/미장 D/그 외). */
   liveBarPolicy?: DeskLiveBarPolicy;
   /** 새 분봉 버킷을 틱으로 열지 못했음을 훅/status 소유자에게 알린다. */
-  onAuthorityBlocked?: (expectedBucket: number) => void;
   status?: DeskSlotStatus;
   onRetry?: () => void;
 }) {
@@ -363,17 +362,18 @@ function DeskChartPanelImpl({
   const [krDailyView, setKrDailyView] = useState<"regular" | "after">("regular");
   const hasKrDailyView = presentation.id === "kr" && timeframe === "D" && candleAxis === "J";
   const rows = useMemo(() => hasKrDailyView ? krDailyDisplay(combined, krDailyView) : combined, [combined,hasKrDailyView,krDailyView]);
-  const indicatorsReady = !candleAuthority?.acquisition || candleAuthority.acquisition.state === "finished";
+  // Received rows compute official indicators even while the acquisition is partial or failed.
+  const acquisitionSettled = candleAuthority?.acquisition?.state !== "partial";
   const indicatorInput = useMemo(() => normalizeCandleSeries([
     ...selectIndicatorBars(historyOfficialRows),
     ...selectIndicatorBars(officialCandles ?? rows),
   ]), [historyOfficialRows, officialCandles, rows]);
-  const ind = useMemo(() => !indicatorsReady || hasKrDailyView || historyRows.length
-    ? projectChartIndicators(indicatorInput, rows, deskIntervalMinutes(timeframe), indicatorsReady)
-    : indicators ?? NO_INDICATORS, [indicatorsReady, hasKrDailyView, historyRows.length, indicatorInput, rows, indicators, timeframe]);
+  const ind = useMemo(() => hasKrDailyView || historyRows.length
+    ? projectChartIndicators(indicatorInput, rows, deskIntervalMinutes(timeframe))
+    : indicators ?? NO_INDICATORS, [hasKrDailyView, historyRows.length, indicatorInput, rows, indicators, timeframe]);
   useEffect(() => {
     requestOlderRef.current = () => {
-      if (!indicatorsReady || historyRequest.current || history.state === "end" || !combined.length) return;
+      if (!acquisitionSettled || historyRequest.current || history.state === "end" || !combined.length) return;
       const abort = new AbortController();
       historyRequest.current = abort;
       setHistory(prev => ({ ...prev, state: "loading" }));
@@ -383,10 +383,10 @@ function DeskChartPanelImpl({
           rows: normalizeCandleSeries([...older.candles, ...prev.rows]),
           officialRows: normalizeCandleSeries([...older.officialCandles, ...prev.officialRows]), state: older.candles.length ? "" : "end" })); })
         .catch(error => { if (!abort.signal.aborted) setHistory(prev => prev.key !== historyKey ? prev : ({ ...prev,
-          state: error instanceof Error && error.message === DESK_HISTORY_CALENDAR_NOTICE ? "calendar" : "failed" })); })
+          state: "failed" })); })
         .finally(() => { if (historyRequest.current === abort) historyRequest.current = null; });
     };
-  }, [indicatorsReady, combined, history.state, historyKey, instrument.code, instrument.exchange, presentation.id, selectedSession, timeframe]);
+  }, [acquisitionSettled, combined, history.state, historyKey, instrument.code, instrument.exchange, presentation.id, selectedSession, timeframe]);
   const rs = rsSeries ?? NO_RS;
   // N15-R3-5: per-candle render data of the D today cell (design tokens). The
   // official rows stay the indicator and live-tick input; an own-feed/paused
@@ -449,7 +449,7 @@ function DeskChartPanelImpl({
   //    현재 보이는 봉 수를 입력에 표시하고, visibleBarsRef(재적용 기준값)도 그
   //    값으로 갱신한다 — 봉 단위를 바꿔도 "마지막으로 보던 봉수"가 유지된다.
   const [barsInput, setBarsInput] = useState("");
-  const visibleBarsRef = useRef<number | null>(null);
+  const visibleBarsRef = useRef<{ bars: number | null; explicit: boolean }>({ bars: null, explicit: false });
   const barsInputElRef = useRef<HTMLInputElement | null>(null);
   // 구독 콜백은 차트 생성 effect 에 살고 candles 는 데이터 effect 로 갈린다 —
   // 콜백이 읽을 캔들 개수는 ref 로 넘긴다(ref 동기화는 effect 에서만).
@@ -459,31 +459,37 @@ function DeskChartPanelImpl({
     const ts = chartRef.current?.timeScale();
     if (!ts) return;
     // `total` is the rendered bar count (a D display slot counts as one bar).
-    const range = deskVisibleLogicalRange(total, visibleBarsRef.current);
+    const range = deskVisibleLogicalRange(total, visibleBarsRef.current.bars);
     if (range == null) {
+      // setData may already have fitted the same short series, emitting no
+      // later range event. Keep the automatic first-window input in sync too.
+      if (!visibleBarsRef.current.explicit && total > 0) {
+        visibleBarsRef.current.bars = total;
+        if (document.activeElement !== barsInputElRef.current) setBarsInput(String(total));
+      }
       // 미설정이거나 캔들 개수보다 크면 전체 표시.
       ts.fitContent();
       return;
     }
-    // 오른쪽 2봉 여유 — 마지막 봉이 가격축에 붙지 않게.
+    // 오른쪽 끝 고정을 유지하며 최신 N칸까지 표시한다.
     ts.setVisibleLogicalRange(range);
   }, []);
 
   const commitVisibleBars = useCallback(() => {
     const raw = barsInput.trim();
     if (raw === "") {
-      visibleBarsRef.current = null;
+      visibleBarsRef.current = { bars: null, explicit: true };
       applyVisibleBars(renderTotal);
       return;
     }
     const n = Math.floor(Number(raw));
     if (!Number.isFinite(n) || n < 5) {
       // 잘못된 값은 무시 — 입력을 직전 적용값으로 되돌린다.
-      const cur = visibleBarsRef.current;
+      const cur = visibleBarsRef.current.bars;
       setBarsInput(cur == null ? "" : String(cur));
       return;
     }
-    visibleBarsRef.current = n;
+    visibleBarsRef.current = { bars: n, explicit: true };
     setBarsInput(String(n));
     applyVisibleBars(renderTotal);
   }, [barsInput, renderTotal, applyVisibleBars]);
@@ -599,18 +605,21 @@ function DeskChartPanelImpl({
     // 우리가 applyVisibleBars 로 set 한 직후의 콜백도 여기로 오지만, 그 값은
     // 적용값과 일치해 자연 수렴한다 — 콜백에서는 다시 set 하지 않는다(표시만).
     const onVisibleRangeChange = (range: LogicalRange | null) => {
-      if (range && range.from < 5 && historyArmed.current) {
+      if (totalBarsRef.current > 0 && range && range.from < 5 && historyArmed.current) {
         historyArmed.current = false;
         requestOlderRef.current();
       }
       // E2E observes the chart's applied time scale, not a derived React prop.
       el.dataset.deskVisibleLogicalRange = range ? JSON.stringify(range) : "";
-      // 논리 범위는 데이터 밖 여백(오른쪽 2봉 여유 등)을 포함한다 — 실제 데이터
+      // Keep observing the real scale, but a setData replay is not a user zoom:
+      // its intermediate series times must not overwrite the chosen N/input.
+      if (totalBarsRef.current === 0) return;
+      // 수동 확대·이동의 논리 범위는 데이터 밖을 포함할 수 있다 — 실제 데이터
       // 범위로 클램프해 세면 fitContent(전체 표시)도 정확히 캔들 수가 된다.
       // total 은 렌더된 봉 수(D 오늘 표시 칸 포함)다.
       const bars = deskVisibleBarCount(range, totalBarsRef.current);
       if (bars == null) return;
-      visibleBarsRef.current = bars;
+      visibleBarsRef.current.bars = bars;
       // 타이핑 중(포커스)인 입력은 덮어쓰지 않는다.
       if (document.activeElement !== barsInputElRef.current) setBarsInput(String(bars));
     };
@@ -666,7 +675,7 @@ function DeskChartPanelImpl({
       const seg = (text: string, color?: string) =>
         `<span style="white-space:nowrap;${color ? `color:${color}` : ""}">${text}</span>`;
       const attributed = attributionByTimeRef.current.get(t);
-      const candlePrice = (value: number) => attributed?.estimate === "no_trade_display" ? "-" : price(value);
+      const candlePrice = (value: number) => isNoTradeRow(attributed) ? "-" : price(value);
       const parts: string[] = [
         seg(chartTimeFormatterRef.current.formatLabel(t)),
         seg(`시 ${candlePrice(bar.open)}`),
@@ -769,17 +778,23 @@ function DeskChartPanelImpl({
     const L = linesRef.current;
     if (!L || !candleRef.current || !volumeRef.current) return;
     const previous = priorData.current;
-    const firstMinuteWindow = timeframe.endsWith("m") && rows.length > 0 &&
+    // Symbol/timeframe changes reset the first window in the existing UI.
+    // Session authority may pass through unknown without changing that context.
+    const sameContext = previous.key.split(":").slice(0, 2).join(":") === historyKey.split(":").slice(0, 2).join(":") &&
+      previous.key.endsWith(`:${timeframe}`);
+    if (!sameContext) visibleBarsRef.current.explicit = false;
+    const firstMinuteWindow = !visibleBarsRef.current.explicit && timeframe.endsWith("m") && rows.length > 0 &&
       (previous.key !== historyKey || previous.times.length === 0)
       ? planFirstChartWindow({ timeframe, width: containerRef.current?.clientWidth }).visibleBars
       : null;
     const oldRange = chartRef.current?.timeScale().getVisibleLogicalRange();
     const previousTotal = totalBarsRef.current;
     const oldFirst = previous.times[0];
-    const added = previous.key === historyKey && oldFirst != null ? formingRender.candles.findIndex(row => row.time === oldFirst) : -1;
+    const added = sameContext && oldFirst != null ? formingRender.candles.findIndex(row => row.time === oldFirst) : -1;
     priorData.current = { key: historyKey, times: formingRender.candles.map(row => row.time) };
-    // setData 중 발생하는 range 콜백이 새 데이터 기준으로 클램프하도록 먼저 갱신.
-    totalBarsRef.current = formingRender.total;
+    // Suspend reverse sync until all series share the new time scale. Reuse
+    // the existing empty-data sentinel; no render state or deferred reset.
+    totalBarsRef.current = 0;
     attributionByTimeRef.current = new Map(formingRender.candles.map((row) => [row.time, row]));
     // N15-R3-5: per-candle colour/border/wick (design tokens) of every row,
     // including the D today cell, come from the one pure render function.
@@ -839,11 +854,12 @@ function DeskChartPanelImpl({
     syncSegments("bbUpper", ind.bbUpper, L.bbUpper, palette.bb, 0);
     syncSegments("bbLower", ind.bbLower, L.bbLower, palette.bb, 0);
     syncSegments("rsi", ind.rsi14, L.rsi, palette.rsi, 2);
+    totalBarsRef.current = formingRender.total;
     // N봉 표시가 설정돼 있으면 갱신 후에도 재적용, 아니면 종전대로 전체 표시.
     // Prepending history keeps the viewed dates. At the tail, a new real bar or
-    // display-only today slot must keep N rather than consume the right margin.
+    // display-only today slot must keep N visible at the right edge.
     if (firstMinuteWindow != null) {
-      visibleBarsRef.current = firstMinuteWindow;
+      visibleBarsRef.current.bars = firstMinuteWindow;
       applyVisibleBars(formingRender.total);
     } else if (oldRange && added >= 0 && (candleAuthority?.acquisition || added > 0 || previousTotal === formingRender.total || oldRange.to < previousTotal - 1)) chartRef.current?.timeScale().setVisibleLogicalRange({ from: oldRange.from + added, to: oldRange.to + added });
     else applyVisibleBars(formingRender.total);
@@ -887,7 +903,7 @@ function DeskChartPanelImpl({
    *
    * `liveBarRef.src` 로 "어느 캔들 배열 위에 얹은 봉인가"를 기억한다. 폴이
    * 새 배열을 주면 누적 고/저를 **서버 봉에서 다시 시작**해 라이브 누적이
-   * 서버 값을 영구히 덮어쓰지 않게 한다. 새 봉은 이 경로에서 만들지 않는다.
+   * 서버 값을 영구히 덮어쓰지 않게 한다. 새 분봉은 해당 버킷의 실제 수신 틱만으로 연다.
    */
   const liveBarRef = useRef<{ src: DeskCandle[]; bar: DeskCandle } | null>(null);
 
@@ -902,7 +918,6 @@ function DeskChartPanelImpl({
   const deskChartRef = useRef(deskChart);
   const indicatorForTailRef = useRef(ind);
   const formingForTailRef = useRef(sessionFormingBar);
-  const authorityBlockedRef = useRef(onAuthorityBlocked);
   useEffect(() => {
     rowsRef.current = officialCandles ?? rows;
     formingRenderRef.current = formingRender;
@@ -913,10 +928,9 @@ function DeskChartPanelImpl({
     indicatorForTailRef.current = ind;
     formingTailHeldRef.current = rebaseFormingSocketTail(sessionFormingBar, formingTailHeldRef.current);
     formingForTailRef.current = sessionFormingBar;
-    authorityBlockedRef.current = onAuthorityBlocked;
     intradayRef.current = intraday;
     themeRef.current = theme;
-  }, [rows, officialCandles, formingRender, timeframe, candleAxis, deskChart, sessionFormingBar, liveBarPolicy, onAuthorityBlocked, intraday, theme, ind]);
+  }, [rows, officialCandles, formingRender, timeframe, candleAxis, deskChart, sessionFormingBar, liveBarPolicy, intraday, theme, ind]);
 
   const applyLiveSample = useCallback(
     (sample: DeskLiveSample) => {
@@ -972,10 +986,6 @@ function DeskChartPanelImpl({
         theme: themeRef.current,
         market: presentation.id,
       });
-      if (result.kind === "blocked") {
-        authorityBlockedRef.current?.(result.expectedBucket);
-        return;
-      }
       if (result.kind !== "update") return;
       const { bar } = result;
       liveBarRef.current = { src: rowsNow, bar };
@@ -1017,6 +1027,7 @@ function DeskChartPanelImpl({
     return ticks.subscribe((tick) => {
       applyLiveSample({
         price: tick.price,
+        batchOpen: tick.batchOpen,
         high: tick.batchHigh,
         low: tick.batchLow,
         tsSec: Math.floor(tick.ts / 1000),
@@ -1170,7 +1181,7 @@ function DeskChartPanelImpl({
   const chg = last?.close != null && prev ? last.close - prev.close : null;
   const readoutColor = chg == null ? TV.muted : chg >= 0 ? dirC.up : dirC.down;
   const readoutSource = rows.find(row => row.time === last?.time);
-  const num = (v: number | undefined) => readoutSource?.estimate === "no_trade_display" ? "-" : (v == null ? "―" : presentation.price(v));
+  const num = (v: number | undefined) => isNoTradeRow(readoutSource) ? "-" : (v == null ? "―" : presentation.price(v));
   // U2: 일·주·월·년봉의 시/고/저/종은 공식 기간봉 그대로 두고(틱으로 덧칠하지 않는다),
   // 주기와 무관한 「현재가」를 별도 항목으로 함께 보여 준다 — 어느 주기에서도 같은 값.
   const periodPrice =
@@ -1184,7 +1195,6 @@ function DeskChartPanelImpl({
   const chartEmpty = staticChartEmpty && socketTailRender !== formingRender;
   const displayed = displayedCandleFacts(rows);
   const unconfirmedRows = rows.filter((row) => row.attribution === "unconfirmed");
-  const supplyWindows = deskChart?.supplyWindows ?? [];
   const unavailableRows = rows.filter((row) => row.evidenceState === "unavailable" || row.evidenceState === "conflict");
   const expectedSpan = (deskIntervalMinutes(timeframe) ?? 0) * 60;
   const gapIndexes = rows.flatMap((row, index) => {
@@ -1270,7 +1280,7 @@ function DeskChartPanelImpl({
       </div>
 
       {history.key === historyKey && history.state && <div className="ds-caption" role="status">
-        {history.state === "loading" ? "과거 시세 불러오는 중" : history.state === "end" ? "이전 자료 없음" : history.state === "calendar" ? DESK_HISTORY_CALENDAR_NOTICE : "과거 시세 조회 실패"}
+        {history.state === "loading" ? "과거 시세 불러오는 중" : history.state === "end" ? "이전 자료 없음" : "과거 시세 조회 실패"}
         {history.state === "failed" && <button onClick={() => requestOlderRef.current()}>다시 조회</button>}
       </div>}
       <div
@@ -1333,9 +1343,12 @@ function DeskChartPanelImpl({
               현재가 {presentation.price(periodPrice)}
             </span>
           ) : null}
+          {!officialHistoryEmpty && candleAuthority?.providerFailureReason && (
+            <span role="status" data-desk-provider-failure="" className="ds-caption">{candleAuthority.providerFailureReason}</span>
+          )}
           {candleAuthority?.acquisition && candleAuthority.acquisition.state !== "finished" && (
             <span role="status" className="ds-caption">
-              {candleAuthority.acquisition.state === "partial" ? "불러오는 중 · 지표 계산 중" : "일부 구간 자료 없음 · 지표 확인 필요"}
+              {candleAuthority.acquisition.state === "partial" ? "불러오는 중 · 부분 자료 기준" : "통신 오류 · 부분 자료 기준"}
             </span>
           )}
           {/* 적재 범위 — 실 데스크는 DB 캔들스토어에서 과거 전체를 받아 온다.
@@ -1372,11 +1385,6 @@ function DeskChartPanelImpl({
               잠정 봉 포함{formingRender.indicatorBasis.includesUnsettled ? " · 지표 잠정" : ""}
             </span>
           ) : null}
-          {intraday && candleAuthority?.providerErrorClass === "gap" && !candleAuthority.displayComplete && rows.length > 0 ? (
-            <span data-desk-chart-partial="" className="ds-badge ds-badge--warning">
-              일부 구간 자료 없음
-            </span>
-          ) : null}
           {candleAuthority?.state === "missing_retryable" ? (
             <span data-desk-chart-degraded="" className="ds-badge ds-badge--warning">
               차트 데이터 다시 확인 중
@@ -1399,28 +1407,6 @@ function DeskChartPanelImpl({
               style={{ background: withAlpha(TV.muted, 0.18) }}
             >
               참고용 {unconfirmedRows.length}봉
-            </span>
-          ) : null}
-          {supplyWindows.map((window) => {
-            const label = supplyWindowReasonLabel(window.reason);
-            return (
-              <span
-                key={window.id}
-                data-desk-supply-window={window.id}
-                className="ds-badge ds-badge--warning"
-                title={`${window.tradingDate} · ${chartTimeFormatter.formatLabel(window.startTs)}~${chartTimeFormatter.formatLabel(window.endTsExclusive)} · ${window.expectedSlots}개 구간 · 자료 없음`}
-              >
-                공급 없음 · {label}
-              </span>
-            );
-          })}
-          {supplyWindows.length > 0 ? (
-            <span
-              data-desk-unobserved-unknown=""
-              className="ds-badge ds-badge--muted"
-              title="일부 구간의 거래 자료를 확인하지 못했습니다."
-            >
-              일부 구간 자료 없음
             </span>
           ) : null}
           {unavailableRows.length > 0 ? (
@@ -1513,6 +1499,10 @@ function DeskChartPanelImpl({
         <div
           ref={containerRef}
           onPointerDownCapture={() => { historyArmed.current = true; }}
+          onPointerMoveCapture={(event) => {
+            if (event.buttons) visibleBarsRef.current.explicit = true;
+          }}
+          onTouchMoveCapture={() => { visibleBarsRef.current.explicit = true; }}
           onPointerUpCapture={() => {
             const range = chartRef.current?.timeScale().getVisibleLogicalRange();
             if (historyArmed.current && range && range.from < 5) {
@@ -1521,6 +1511,7 @@ function DeskChartPanelImpl({
             }
           }}
           onWheelCapture={() => {
+            visibleBarsRef.current.explicit = true;
             historyArmed.current = true;
             // An already fitted chart may not emit a range change at its fixed
             // left edge. Still honor the user's attempt to see older bars.

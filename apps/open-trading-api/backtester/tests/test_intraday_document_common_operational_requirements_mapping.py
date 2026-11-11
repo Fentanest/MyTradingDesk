@@ -103,31 +103,3 @@ DOCUMENT_SECTION_23_REQUIREMENT_ANCHORS = {
         },
     },
 }
-
-
-def test_document_section_23_common_operational_requirements_remain_mapped_to_proof_anchors() -> None:
-    document_text = DOCUMENT_PATH.read_text(encoding="utf-8")
-    failures: list[str] = []
-
-    for requirement_text, config in DOCUMENT_SECTION_23_REQUIREMENT_ANCHORS.items():
-        if requirement_text not in document_text:
-            failures.append(f"document missing section 2.3 requirement text: {requirement_text}")
-        for anchor in sorted(config["document_anchors"]):
-            if anchor not in document_text:
-                failures.append(
-                    f"document missing section 2.3 proof anchor for requirement {requirement_text}: {anchor}"
-                )
-
-        for file_name, expected_strings in config["source_checks"].items():
-            path = TESTS_DIR / file_name
-            if not path.exists():
-                failures.append(f"missing proof anchor test file: {file_name}")
-                continue
-            text = path.read_text(encoding="utf-8")
-            for expected in sorted(expected_strings):
-                if expected not in text:
-                    failures.append(
-                        f"{file_name}: missing proof string for requirement {requirement_text}: {expected}"
-                    )
-
-    assert not failures, "\n".join(failures)

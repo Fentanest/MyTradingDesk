@@ -7,7 +7,7 @@ import (
 )
 
 // 세션 라우팅 책임: KIS=core-engine(session.rs), 키움=resolveKiwoomRouting,
-// LS=resolveLsRouting, 토스=토스 서버가 세션/거래소 자체 처리. 게이트웨이 블랭킷
+// LS=resolveLsRouting, 토스=기존 주문 달력의 열린 거래소 확인 뒤 계좌 최선집행. 게이트웨이 블랭킷
 // 세션 차단은 두지 않는다(서버/어댑터가 각자 라우팅·검증).
 
 // kiwoomRouting is the session-resolved order routing for 키움 — dmst_stex_tp

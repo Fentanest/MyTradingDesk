@@ -41,9 +41,51 @@ func TestN13R6FixGatewayRefreshesAtAuthorityBoundary(t *testing.T) {
 			}
 			unknown := refreshAuctionAuthority(&OrderAuthority{}, old, tc.venue, tc.edge)
 			snap, _, _ := auctionGatewayFixture()
-			if got := resolveAuction("005930", tc.venue, true, snap, unknown, tc.edge); got.State != "unavailable" || *got.Reason != "session_unknown" {
+			snap.Fields["venue"] = tc.venue
+			snap.Fields["source_time"], snap.Fields["recv_ts"] = tc.edge.Format(time.RFC3339), jsonNumber(tc.edge.UnixMilli())
+			if got := resolveAuction("005930", tc.venue, true, snap, unknown, tc.edge); got.State != "available" || got.ExpectedPrice == nil || *got.ExpectedPrice != "72400" || len(got.CalendarDiagnostics) == 0 {
 				t.Fatal(got)
 			}
 		})
+	}
+}
+
+func TestAuctionDisplayUsesReceiptAgeAndKnownCalendar(t *testing.T) {
+	for _, tc := range []struct {
+		name, calendar, source, at, state, reason string
+	}{
+		{"unknown_six_hours", "Unknown", "08:50:00", "14:50:00", "stale", "expired"},
+		{"unknown_quiet_nine_minutes", "Unknown", "08:50:00", "08:59:00", "available", ""},
+		{"unknown_at_existing_ttl", "Unknown", "08:50:00", "09:30:00", "available", ""},
+		{"unknown_past_existing_ttl", "Unknown", "08:50:00", "09:30:01", "stale", "expired"},
+		{"known_after_window_and_old_value", "KnownOpen", "08:50:00", "14:50:00", "ended", "outside_auction"},
+		{"known_after_window", "KnownOpen", "08:59:58", "09:05:00", "ended", "outside_auction"},
+		{"known_closed_after_window", "KnownClosed", "08:59:58", "09:05:00", "ended", "outside_auction"},
+		{"known_inside_window", "KnownOpen", "08:50:00", "08:50:00", "available", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap, session, _ := auctionGatewayFixture()
+			source, at := auctionTestTime(tc.source), auctionTestTime(tc.at)
+			snap.Fields["source_time"], snap.Fields["recv_ts"] = source.Format(time.RFC3339), jsonNumber(source.UnixMilli())
+			session["calendar_state"], session["ts_kst"] = tc.calendar, at.Format(time.RFC3339)
+			out := resolveAuction("005930", "krx", true, snap, session, at)
+			if out.State != tc.state || (tc.reason != "" && (out.Reason == nil || *out.Reason != tc.reason)) {
+				t.Fatalf("state/reason: %+v", out)
+			}
+			if out.ExpectedPrice == nil || *out.ExpectedPrice != "72400" || out.ExpectedVolume == nil || *out.ExpectedVolume != "0" || out.SourceTime == nil || *out.SourceTime != snap.Fields["source_time"] || out.Phase == nil || *out.Phase != "opening_auction" {
+				t.Fatalf("received values were lost or rewritten: %+v", out)
+			}
+		})
+	}
+}
+
+func TestAuctionOutsideWindowWithStaleAuthorityKeepsObservation(t *testing.T) {
+	snap, session, _ := auctionGatewayFixture()
+	source, at := auctionTestTime("08:59:58"), auctionTestTime("09:05:00")
+	snap.Fields["source_time"], snap.Fields["recv_ts"] = source.Format(time.RFC3339), jsonNumber(source.UnixMilli())
+	session["ts_kst"] = at.Add(-16 * time.Second).Format(time.RFC3339)
+	out := resolveAuction("005930", "krx", true, snap, session, at)
+	if out.State != "available" || out.ExpectedPrice == nil || *out.ExpectedPrice != "72400" || out.SourceTime == nil || *out.SourceTime != snap.Fields["source_time"] || len(out.CalendarDiagnostics) == 0 {
+		t.Fatalf("stale authority changed display state: %+v", out)
 	}
 }

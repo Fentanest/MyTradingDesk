@@ -4,7 +4,7 @@ import { brokerCapabilities } from "./broker-capabilities.generated";
 import type { Page, Route } from "@playwright/test";
 
 export const N18_AFTERMARKET_WARNING = "KRX 장후 시간외 자료 상태 미확인";
-export const N18_A0_REASON = "국내 저녁 주문 지원을 확인 중이므로 16시부터 20시까지 신규·정정·보호·예약 주문을 전송하지 않습니다";
+export const N18_A0_REASON = "주문 차단 정책을 검증할 수 없어 국내 주문을 전송하지 않았습니다";
 
 type Axis = "J" | "NX" | "UN";
 type SupportMode = "pre_effective" | "unavailable" | "calendar_unverified" | "missing" | "invalid";
@@ -108,7 +108,7 @@ function seriesPayload(fixture: N18AftermarketFixture, axis: Axis, period: strin
     current_bar_source: fixture.seriesMode === "expired" ? "" : "n18-offline",
     trading_date: fixture.tradingDate,
     expected_source_axis: axis === "J" ? "K" : axis === "NX" ? "N" : "U",
-    live_leg_outcome: fixture.seriesMode === "expired" ? "error" : rows.length ? "bars" : "no_row",
+    live_leg_outcome: rows.length ? "bars" : "no_row", // cached-current expiry is not a failed provider query
     live_leg_rows: rows.length,
     skipped_reason: "",
     provider_error_class: fixture.seriesMode === "expired" ? "cache_authority_expired" : "",
@@ -234,10 +234,6 @@ function capability(fixture: N18AftermarketFixture, provider: string) {
   }, fixture);
 }
 
-function a0Blocked(at: string) {
-  return at.slice(0, 10) >= "2026-09-14" && at.slice(11, 19) >= "16:00:00" && at.slice(11, 19) < "20:00:00";
-}
-
 async function fulfillOwnedRoute(route: Route, fixture: N18AftermarketFixture) {
   const request = route.request();
   const url = new URL(request.url());
@@ -280,7 +276,7 @@ async function fulfillOwnedRoute(route: Route, fixture: N18AftermarketFixture) {
   }
   if (pathname === "/api/domestic-stock/order/execute" && method === "POST") {
     fixture.executeCalls += 1;
-    return route.fulfill(json({ status: "error", code: "n18_domestic_evening_blocked", sent: false, message: N18_A0_REASON }, 422));
+    return route.fulfill(json({ status: "error", code: "n18_policy_unavailable", sent: false, message: N18_A0_REASON }, 422));
   }
   if (pathname === "/api/domestic-stock/order/cancel" && method === "POST") {
     fixture.cancelCalls += 1;
@@ -310,10 +306,6 @@ async function fulfillOwnedRoute(route: Route, fixture: N18AftermarketFixture) {
     if (!["1", "2", "3"].includes(dataGB)) return route.fulfill(json({ status: "error", message: "DATA_GB must be one of 1, 2, or 3" }, 400));
     fixture.compInterestBrokerCalls += 1;
     return route.fulfill(json({ rt_cd: "0", tr_id: "HHPST070200C0", query: { DATA_GB: dataGB }, output: [], output1: [], output2: [] }));
-  }
-  if (pathname === "/api/n18/guard-preview" && method === "GET") {
-    const at = url.searchParams.get("at") ?? "";
-    return route.fulfill(json({ at, a0_blocked: a0Blocked(at), sent: false }));
   }
   return route.fallback();
 }

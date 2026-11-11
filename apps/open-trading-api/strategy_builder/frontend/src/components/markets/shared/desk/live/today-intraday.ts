@@ -34,7 +34,6 @@ export function buildTodaySeriesPatch(input: {
   today?: DeskIntraday["today"];
   prevClose?: number | null;
   vwapDigits?: number;
-  evidence?: DeskDomainPatch["overlay"]["intradayEvidence"];
   aftermarketSupport?: DeskDomainPatch["overlay"]["aftermarketSupport"];
   partialNote?: string;
 }): DeskDomainPatch {
@@ -48,7 +47,6 @@ export function buildTodaySeriesPatch(input: {
   const scale = input.vwapDigits == null ? null : 10 ** input.vwapDigits;
   return { overlay: {
     ...(input.aftermarketSupport === undefined ? {} : { aftermarketSupport: input.aftermarketSupport }),
-    intradayEvidence: input.evidence ?? null,
     intraday: { points: input.points, vwap: vwap == null || scale == null ? vwap : Math.round(vwap * scale) / scale,
       prevClose: input.prevClose ?? null, today: input.today ?? null },
   }, partialNote: input.partialNote };
@@ -69,7 +67,7 @@ export function todayIntradayPatch(response: TodayMinuteResponse): DeskDomainPat
   if(response.feed_overlay_reason)notes.push("실시간 봉 수신 세대 확인 불가");
   const stalePoints=points.filter((point)=>point.stale);
   if(stalePoints.length) notes.push(`오래된 분봉 ${stalePoints.length}개 · 새 분봉과 구분 표시`);
-  return buildTodaySeriesPatch({points, evidence: response.intradayEvidence,
+  return buildTodaySeriesPatch({points,
     today:{startTs:response.window.start_ts,endTs:response.window.end_ts,asOf:response.as_of,
       tradingDate:response.trading_date,coverage:response.coverage_status,status:response.window_status},
     partialNote:notes.join(" · ")});

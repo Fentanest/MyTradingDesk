@@ -317,10 +317,8 @@ fn evaluate(root: &str, exchange: &str, at: i64, after_decision: impl FnOnce()) 
     answer
 }
 
-/// Resolve current authority and all requested trading-date windows against
-/// exactly one calendar/slot snapshot.  This is intentionally crate-private:
-/// it is the bridge used by the additive N15 desk chart response, not a second
-/// public calendar API.
+/// Chart coordinates use the existing session declarations. Calendar evidence
+/// remains diagnostic here; the public safety authority above stays independent.
 pub(crate) fn desk_context(
     root: &str,
     exchange: &str,
@@ -330,170 +328,83 @@ pub(crate) fn desk_context(
     if !matches!(exchange, "NAS" | "NYS" | "AMS") {
         bail!("unsupported_exchange");
     }
-    let snapshot = live_snapshot::load(root).context("calendar_snapshot_unavailable")?;
-    let authority = evaluate_snapshot(&snapshot, exchange, at)?;
+    let contract = Contract::load()?;
+    let snapshot = live_snapshot::load(root).ok();
+    let mut authority = evaluate(root, exchange, at, || {});
     let mut requested = trading_dates.to_vec();
+    if requested.is_empty() {
+        use chrono::Timelike;
+        let local=DateTime::from_timestamp(at,0).context("invalid_clock")?.with_timezone(&New_York);
+        let opening=crate::us_session::WINDOWS.iter().find(|w|w.code==crate::us_session::REGULAR).context("regular_window")?.start_min;
+        let mut date=local.date_naive();
+        if (local.hour()*60+local.minute()) < opening as u32 {
+            date=date.pred_opt().context("date_overflow")?;
+            while matches!(chrono::Datelike::weekday(&date),chrono::Weekday::Sat|chrono::Weekday::Sun) {date=date.pred_opt().context("date_overflow")?;}
+        }
+        requested.push(date.to_string());
+    }
     requested.sort();
     requested.dedup();
-    let mut applied = Vec::new();
+    let mut applied: Vec<DeskSessionWindow> = Vec::new();
     let mut calendar_parts = Vec::new();
     for trading_date in requested {
-        let date =
-            NaiveDate::parse_from_str(&trading_date, "%Y-%m-%d").context("calendar_unknown")?;
-        let entry = snapshot
-            .entry("us", "regular", &date.format("%Y%m%d").to_string())
-            .context("calendar_unknown")?;
-        if entry.state == CalendarState::Unverified {
-            bail!("calendar_unknown");
-        }
-        validate_live_entry(&snapshot.contract, &entry).context("calendar_evidence_invalid")?;
-        let calendar_generation = intraday_generation::hash(&json!([
-            "n15-b1-calendar.v1",
-            "us",
-            "regular",
-            entry.date,
-            entry.state,
-            entry.state.basis(),
-            entry.source,
-            entry.proof,
-            entry.boundary_overrides,
-            entry.holiday_observation
-        ]))
-        .map_err(anyhow::Error::msg)?;
-        calendar_parts.push(json!([trading_date, calendar_generation]));
-        for window in windows(&snapshot.contract, &entry, date)? {
-            applied.push(DeskSessionWindow {
-                trading_date: trading_date.clone(),
-                session: window.code,
-                session_start_ts: window.start,
-                end_ts: window.end,
-                calendar_generation: calendar_generation.clone(),
-                slot_generation: snapshot.contract.sha256.clone(),
-            });
-        }
+        let date = NaiveDate::parse_from_str(&trading_date, "%Y-%m-%d")?;
+        let generation = snapshot.as_ref().and_then(|s| {
+            s.entry("us", "regular", &date.format("%Y%m%d").to_string()).ok()
+        }).and_then(|entry| intraday_generation::hash(&json!(entry)).ok()).unwrap_or_default();
+        if !generation.is_empty() { calendar_parts.push(json!([trading_date, generation])); }
+        // A known schedule may describe coordinates; its absence or closed/
+        // unverified state cannot prevent reading actual provider observations.
+        let declared = snapshot.as_ref().and_then(|s| {
+            let entry = s.entry("us", "regular", &date.format("%Y%m%d").to_string()).ok()?;
+            if !entry.state.is_open() || validate_live_entry(&contract, &entry).is_err() { return None; }
+            windows(&contract, &entry, date).ok()
+        }).filter(|windows| !windows.is_empty());
+        let declared = match declared {
+            Some(windows) => windows,
+            None => {
+                let mut declarations = contract.axes.get("us").context("us_session_windows")?.iter().collect::<Vec<_>>();
+                declarations.sort_by_key(|w| w.start);
+                let mut joined: Vec<Window> = Vec::new();
+                for w in declarations {
+                    let code = session(&w.code)?;
+                    let start = local_epoch(date, w.start)?;
+                    let end = local_epoch(date, w.end)?;
+                    if let Some(last) = joined.last_mut() {
+                        if last.code == code && last.end == start { last.end = end; continue; }
+                    }
+                    joined.push(Window { code: code.into(), start, end });
+                }
+                joined
+            }
+        };
+        applied.extend(declared.into_iter().map(|w| DeskSessionWindow {
+            trading_date: trading_date.clone(), session: w.code,
+            session_start_ts: w.start, end_ts: w.end,
+            calendar_generation: generation.clone(), slot_generation: contract.sha256.clone(),
+        }));
     }
-    let calendar_generation =
-        intraday_generation::hash(&json!(["n15-b-calendar-range.v1", calendar_parts]))
-            .map_err(anyhow::Error::msg)?;
-    if !snapshot.is_current().unwrap_or(false) {
-        bail!("generation_changed");
-    }
+    let selected_date = applied.iter().map(|w|w.trading_date.clone()).max().context("missing_requested_date")?;
+    let active = applied.iter().find(|w| w.trading_date == selected_date
+        && w.session_start_ts <= at && at < w.end_ts);
+    authority.state = if active.is_some() { "open" } else { "closed" }.into();
+    authority.reason = if active.is_some() { "active_session" } else { "outside_session_window" }.into();
+    authority.trading_date = Some(selected_date);
+    authority.active_session = active.map(|w| w.session.clone());
+    authority.session_start_ts = active.map(|w| w.session_start_ts);
+    authority.valid_until = active.map_or(at.saturating_add(30), |w| w.end_ts.min(at.saturating_add(30)));
+    authority.slot_generation = Some(contract.sha256.clone());
+    authority.authority_generation = Some(intraday_generation::hash(&json!([
+        exchange, authority.trading_date, authority.active_session, authority.session_start_ts,
+        active.map(|w| w.end_ts), contract.sha256
+    ])).map_err(anyhow::Error::msg)?);
+    let calendar_generation = if calendar_parts.is_empty() { String::new() } else {
+        intraday_generation::hash(&json!(calendar_parts)).map_err(anyhow::Error::msg)?
+    };
     Ok(DeskAuthorityContext {
-        authority,
-        windows: applied,
-        calendar_generation,
-        slot_generation: snapshot.contract.sha256.clone(),
+        authority, windows: applied, calendar_generation, slot_generation: contract.sha256,
     })
 }
 
-/// Current authority against a caller-owned immutable snapshot.  Keeping this
-/// calculation separate lets the desk chart bind authority and windows before
-/// the final `is_current` check without loading a second generation.
-fn evaluate_snapshot(
-    snapshot: &live_snapshot::LiveSnapshot,
-    exchange: &str,
-    at: i64,
-) -> Result<Authority> {
-    let mut answer = Authority::empty(exchange, at, "unknown", "calendar_unverified");
-    DateTime::from_timestamp(at, 0).context("invalid_clock")?;
-    let candidate = crate::us_session::at(at).trading_date;
-    let date = NaiveDate::parse_from_str(&candidate, "%Y-%m-%d")?;
-    if let Some(d) = snapshot
-        .contract
-        .axes
-        .get("us")
-        .and_then(|v| v.iter().find(|w| w.code == "daytime_previous"))
-    {
-        if let Ok(boundary) = local_epoch(date, d.start + 86400) {
-            if boundary > at {
-                answer.valid_until = answer.valid_until.min(boundary);
-            }
-        }
-    }
-    let entry = snapshot.entry("us", "regular", &date.format("%Y%m%d").to_string())?;
-    if entry.state == CalendarState::Unverified {
-        answer.calendar_state = Some(CalendarState::Unverified);
-        answer.basis = Some("unverified".into());
-        answer.slot_generation = Some(snapshot.contract.sha256.clone());
-        return Ok(answer);
-    }
-    validate_live_entry(&snapshot.contract, &entry)?;
-    let applied = windows(&snapshot.contract, &entry, date)?;
-    for window in &applied {
-        for edge in [window.start, window.end] {
-            if edge > at {
-                answer.valid_until = answer.valid_until.min(edge);
-            }
-        }
-    }
-    let active = applied
-        .iter()
-        .find(|window| window.start <= at && at < window.end);
-    if active.is_none()
-        && live_snapshot::unverified_us_session(&entry, crate::us_session::at(at).code)
-    {
-        answer.reason = "boundary_history_unverified".into();
-        answer.slot_generation = Some(snapshot.contract.sha256.clone());
-        return Ok(answer);
-    }
-    answer.state = if entry.state.is_open() && active.is_some() {
-        "open"
-    } else {
-        "closed"
-    }
-    .into();
-    answer.reason = if !entry.state.is_open() {
-        "calendar_closed"
-    } else if active.is_none() {
-        "outside_session_window"
-    } else {
-        "active_session"
-    }
-    .into();
-    answer.trading_date = Some(date.format("%Y-%m-%d").to_string());
-    answer.calendar_state = Some(entry.state);
-    answer.basis = Some(entry.state.basis().into());
-    if answer.state == "open" {
-        let window = active.context("active_window")?;
-        answer.active_session = Some(window.code.clone());
-        answer.session_start_ts = Some(window.start);
-    }
-    answer.slot_generation = Some(snapshot.contract.sha256.clone());
-    answer.calendar_generation = Some(
-        intraday_generation::hash(&json!([
-            "n15-b1-calendar.v1",
-            "us",
-            "regular",
-            entry.date,
-            entry.state,
-            entry.state.basis(),
-            entry.source,
-            entry.proof,
-            entry.boundary_overrides,
-            entry.holiday_observation
-        ]))
-        .map_err(anyhow::Error::msg)?,
-    );
-    answer.authority_generation = Some(
-        intraday_generation::hash(&json!([
-            "n15-b1-authority.v1",
-            1,
-            "us",
-            "regular",
-            answer.state,
-            answer.trading_date,
-            answer.active_session,
-            answer.session_start_ts,
-            answer.slot_generation,
-            answer.calendar_generation,
-            applied
-                .iter()
-                .map(|window| json!([window.code, window.start, window.end]))
-                .collect::<Vec<_>>()
-        ]))
-        .map_err(anyhow::Error::msg)?,
-    );
-    Ok(answer)
-}
 #[cfg(test)]
 mod tests;

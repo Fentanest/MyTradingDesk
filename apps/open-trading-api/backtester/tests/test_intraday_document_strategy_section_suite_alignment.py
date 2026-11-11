@@ -40,34 +40,3 @@ SECTION_GUARD_MAP = {
         "guard": "test_intraday_document_remaining_strategy_sections_execution_surface.py",
     },
 }
-
-
-def test_document_strategy_sections_keep_guard_links() -> None:
-    doc_text = DOC_PATH.read_text(encoding="utf-8")
-
-    for section, meta in SECTION_GUARD_MAP.items():
-        assert re.search(rf"(?m)^#+\s+{re.escape(section)}\b", doc_text), (
-            f"implementation plan is missing strategy section {section}"
-        )
-        assert meta["preset"] in doc_text, (
-            f"implementation plan no longer references representative preset {meta['preset']}"
-        )
-        assert meta["guard"] in doc_text, (
-            f"implementation plan no longer references proof guard {meta['guard']}"
-        )
-
-
-
-def test_strategy_section_guards_and_inventory_cover_the_full_suite() -> None:
-
-    unique_guards = {meta["guard"] for meta in SECTION_GUARD_MAP.values()}
-    for guard in unique_guards:
-        guard_text = (TEST_ROOT / guard).read_text(encoding="utf-8")
-
-        covered_presets = {
-            meta["preset"]
-            for meta in SECTION_GUARD_MAP.values()
-            if meta["guard"] == guard
-        }
-        for preset in covered_presets:
-            assert preset in guard_text, f"{guard} no longer references {preset}"

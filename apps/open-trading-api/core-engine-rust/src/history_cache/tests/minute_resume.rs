@@ -3,11 +3,11 @@ use axum::{extract::Query, routing::{get, post}, Router};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Mutex, time::Duration};
 
-// Three real pages within one day, with a fourth request hitting the consumer
+// Two received pages are preserved when the third request hits the consumer
 // deadline. A new BrokerProvider models the next HTTP request, not a retry on
 // an accidentally surviving provider instance.
 #[tokio::test]
-async fn minute_resume_kis_budget_conflict_and_unverified_prefix() {
+async fn minute_resume_kis_budget_resumes_received_prices_then_refreshes() {
     let root = FixtureRoot::new();
     let requests = Arc::new(Mutex::new(Vec::new()));
     let seen = requests.clone();
@@ -45,11 +45,12 @@ async fn minute_resume_kis_budget_conflict_and_unverified_prefix() {
     p.deadline = Some(tokio::time::Instant::now() + Duration::from_millis(300));
     let partial = p.fetch(&r, &mut 0).await.unwrap();
     assert_eq!(partial.pending_before, Some(r.to));
-    assert!(partial.bars.is_empty() && partial.absences.is_empty(), "unfinished day must not leave provider");
+    assert_eq!(partial.bars.len(), 3, "received rows survive the unfinished day");
     let response = read(root.root(), &r, &mut Fixture::new(vec![Ok(partial)])).await.unwrap();
-    assert!(!response.verified && response.block_new_buy && response.bars.is_empty());
+    assert!(!response.verified && response.block_new_buy);
+    assert_eq!(response.bars.len(), 3);
     let saved = load(&root.path(&r.key), &r.key).unwrap().unwrap();
-    assert!(saved.bars.is_empty(), "no unfinished rows on disk");
+    assert_eq!(saved.bars, response.bars.iter().map(|b| b.candle).collect::<Vec<_>>());
     assert_eq!(saved.pending_before, Some(r.to));
     let mut next = make();
     let complete = next.fetch(&r, &mut 0).await.unwrap();
@@ -62,17 +63,19 @@ async fn minute_resume_kis_budget_conflict_and_unverified_prefix() {
     p.deadline = Some(tokio::time::Instant::now() + Duration::from_millis(300));
     assert!(p.fetch(&r, &mut 0).await.unwrap().pending_before.is_some());
     changed.store(1, Ordering::SeqCst);
-    assert_eq!(make().fetch(&r, &mut 0).await.err().unwrap().reason, "provider_response_invalid");
+    let mixed=make().fetch(&r, &mut 0).await.unwrap();
+    assert_eq!(mixed.bars.len(),4);
+    assert_eq!(mixed.bars.values().filter(|c| c.close==100.0).count(),3);
     requests.lock().unwrap().clear();
     let fresh = make().fetch(&r, &mut 0).await.unwrap();
     assert_eq!(fresh.bars.len(), 4);
     assert!(fresh.bars.values().all(|c| c.close == 101.0));
-    assert_eq!(*requests.lock().unwrap(), ["235959", "142959", "092959", "085959"], "conflict must discard the old cursor and rows");
+    assert_eq!(*requests.lock().unwrap(), ["235959", "142959", "092959", "085959"], "completed resume starts the next fetch with a fresh cursor");
     server.abort();
 }
 
 #[tokio::test]
-async fn minute_resume_ls_keeps_transport_cursor_and_rejects_conflict() {
+async fn minute_resume_ls_keeps_transport_cursor_and_received_prices() {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let seen = requests.clone();
     let changed = Arc::new(AtomicUsize::new(0));
@@ -105,11 +108,12 @@ async fn minute_resume_ls_keeps_transport_cursor_and_rejects_conflict() {
     r.key.market="us".into(); r.key.axis="NAS".into(); r.key.symbol="AAPL".into(); r.key.session="all".into();
     let mut p = make(); p.deadline=Some(tokio::time::Instant::now()+Duration::from_millis(300));
     let partial = p.fetch(&r,&mut 0).await.unwrap();
-    assert!(partial.bars.is_empty() && partial.pending_before == Some(r.to));
+    assert_eq!(partial.bars.len(), 2);
+    assert_eq!(partial.pending_before, Some(r.to));
     let pending = read(root.root(), &r, &mut Fixture::new(vec![Ok(partial)])).await.unwrap();
-    assert_eq!(pending.reason.as_deref(), Some("history_backfill_in_progress"));
-    assert!(!pending.verified && pending.block_new_buy && pending.bars.is_empty() && pending.observation.is_none());
-    assert!(!root.path(&r.key).exists(), "display observation never saves official history");
+    assert_eq!(pending.reason.as_deref(), Some("history_consumer_expired"));
+    assert!(!pending.verified && pending.block_new_buy && pending.bars.len() == 2 && pending.observation.is_some());
+    assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars.len(), 2);
     let complete = make().fetch(&r,&mut 0).await.unwrap();
     assert_eq!(complete.bars.len(),3);
     let observation = complete.observation.as_ref().unwrap();
@@ -124,7 +128,9 @@ async fn minute_resume_ls_keeps_transport_cursor_and_rejects_conflict() {
     let mut p=make(); p.deadline=Some(tokio::time::Instant::now()+Duration::from_millis(300));
     assert!(p.fetch(&r,&mut 0).await.unwrap().pending_before.is_some());
     changed.store(1,Ordering::SeqCst);
-    assert_eq!(make().fetch(&r,&mut 0).await.err().unwrap().reason,"provider_response_invalid");
+    let mixed=make().fetch(&r,&mut 0).await.unwrap();
+    assert_eq!(mixed.bars.len(),3);
+    assert_eq!(mixed.bars.values().filter(|c| c.close==100.0).count(),2);
     let fresh=make().fetch(&r,&mut 0).await.unwrap();
     assert!(fresh.bars.values().all(|c| c.close==101.0));
     // Exercise the actual common HTTP decoder and the US-format projection.
@@ -137,7 +143,7 @@ async fn minute_resume_ls_keeps_transport_cursor_and_rejects_conflict() {
     })).unwrap();
     let Json(out) = provider::TEST_COORDINATOR.scope(make().coordinator.unwrap(), api(State(state.clone()), Json(input.clone()))).await.unwrap();
     assert_eq!(out.health, Health::Healthy);
-    assert!(out.verified && out.block_new_buy && out.bars.is_empty());
+    assert!(out.verified && out.block_new_buy && out.bars.len() == 3);
     let body = out.desk_chart_response.unwrap();
     assert_eq!(body["symbol"], "AAPL");
     assert_eq!(body["session"], "all");
@@ -151,8 +157,8 @@ async fn minute_resume_ls_keeps_transport_cursor_and_rejects_conflict() {
     let check = rechecked.desk_chart_response.unwrap();
     assert_eq!(check["desk_chart"]["periodic_check"]["state"], "applied", "{check:#}");
     assert_eq!(requests.lock().unwrap().len() - before, 1, "connected tail uses the shared provider once");
-    assert!(rechecked.bars.is_empty() && rechecked.block_new_buy);
-    assert!(!root.path(&r.key).exists());
+    assert!(rechecked.bars.len() == 3 && rechecked.block_new_buy);
+    assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars.len(), 3);
     changed.store(2,Ordering::SeqCst);
     input.control.as_mut().unwrap().request_id = "us-desk-retain".into();
     let Json(retained) = provider::TEST_COORDINATOR.scope(make().coordinator.unwrap(),
@@ -160,16 +166,16 @@ async fn minute_resume_ls_keeps_transport_cursor_and_rejects_conflict() {
     let check = retained.desk_chart_response.unwrap();
     assert_eq!(check["desk_chart"]["periodic_check"]["state"], "error", "{check:#}");
     assert_eq!(check["candles"].as_array().unwrap().len(), 3, "failed tail keeps prior observations");
-    assert!(retained.bars.is_empty() && retained.block_new_buy);
-    assert!(!root.path(&r.key).exists());
+    assert!(retained.bars.len() == 3 && !retained.verified && retained.block_new_buy);
+    assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars.len(), 3);
     let failure = read(root.root(), &r, &mut make()).await.unwrap();
     assert_eq!(failure.health, Health::QueryFailed);
     assert_eq!(failure.reason.as_deref(), Some("provider_query_failed"));
-    assert!(failure.observation.is_none() && !failure.verified && failure.bars.is_empty());
+    assert!(failure.observation.is_some() && !failure.verified && failure.bars.len() == 3);
     changed.store(3,Ordering::SeqCst);
     let empty = read(root.root(), &r, &mut make()).await.unwrap();
     assert_eq!(empty.health, Health::Healthy);
-    assert!(empty.verified && empty.block_new_buy && empty.bars.is_empty());
+    assert!(empty.verified && empty.block_new_buy && empty.bars.len() == 3);
     assert!(empty.observation.unwrap().genuine_empty);
     server.abort();
 }

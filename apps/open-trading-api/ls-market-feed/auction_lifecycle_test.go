@@ -312,13 +312,13 @@ func TestN13U10OverrideProjectionSurvivesFeedSessionPublication(t *testing.T) {
 		t.Fatal("old phase frame")
 	}
 	s.maintainAuctions(context.Background(), auctionInstant("10:00:00"))
-	if s.auction.active[sub].Fields["state"] != "ended" {
-		t.Fatal("no-frame end")
+	if s.auction.active[sub].Fields["expected_price"] != "70000" {
+		t.Fatal("calendar edge hid observation")
 	}
 	published.CalendarState = "Unknown"
 	s.maintainAuctions(context.Background(), auctionInstant("10:00:01"))
-	if s.auction.active[sub].Fields["reason"] != "session_unknown" {
-		t.Fatal("unknown")
+	if s.auction.active[sub].Fields["expected_price"] != "70000" {
+		t.Fatal("unknown calendar hid observation")
 	}
 }
 
@@ -511,5 +511,25 @@ func TestN13U10ImmediateACKSerializedWithActivation(t *testing.T) {
 	}
 	if s.auction.acks["1:UYS"].Errors != 1 || s.auction.retry["UYS"].Failures != 1 {
 		t.Fatal("first activation erased counters/backoff")
+	}
+}
+
+func TestAuctionReceivedValuesSurviveMissingAndClosedCalendar(t *testing.T) {
+	for _, calendar := range []string{"Unknown", "KnownClosed"} {
+		t.Run(calendar, func(t *testing.T) {
+			s, state := auctionTestShard()
+			*state = SessionState{CalendarState: calendar}
+			now := auctionInstant("08:50:00")
+			sub := Sub{"YS3", "005930"}
+			beginTestAuction(t, s, sub, 1, now)
+			if !testAuctionFrame(s, sub, 1, "085000", now) {
+				t.Fatal("received frame hidden")
+			}
+			s.maintainAuctions(context.Background(), now.Add(time.Minute))
+			f := s.auction.active[sub].Fields
+			if f["state"] != "available" || f["expected_price"] != "70000" || f["expected_volume"] != "0" {
+				t.Fatalf("received values lost: %v", f)
+			}
+		})
 	}
 }

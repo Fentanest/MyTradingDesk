@@ -175,7 +175,11 @@ def test_reddit_window_straddling_the_lookback_is_unavailable(monkeypatch):
         "AAPL", subreddits=("stocks",),
         start_date=str(today - timedelta(days=10)), end_date=str(today - timedelta(days=5)),
     )
-    assert "unavailable" in out
+    assert f"{today - timedelta(days=10)}..{today - timedelta(days=5)}" in out
+    assert f"coverage starts {today - timedelta(days=7)}" in out
+    assert out == (f"<Reddit search unavailable for {today - timedelta(days=10)}..{today - timedelta(days=5)}: "
+                   f"it only serves recent items (coverage starts {today - timedelta(days=7)}), "
+                   "so this is not an absence of discussion of AAPL>")
 
 
 @pytest.mark.unit

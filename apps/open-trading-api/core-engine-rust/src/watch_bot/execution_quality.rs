@@ -132,6 +132,15 @@ pub(super) fn stale_quote_block_reason(
     Some("시세 지연 · 실전 지정가 주문 건너뜀")
 }
 
+/// Match the original live-order safety boundary using the actual wire format.
+pub(super) fn order_quote_block_reason(
+    config: &super::WatchBotJobConfig,
+    price_is_live: bool,
+    order_is_limit: bool,
+) -> Option<&'static str> {
+    stale_quote_block_reason(config.dry_run, price_is_live, order_is_limit)
+}
+
 /// B4 — active volatility interruption / market halt gate. Only new BUYs are
 /// blocked: exits must remain available to reduce risk. The Redis-backed safety
 /// snapshot is mandatory for live entries, while dry-run remains deterministic
@@ -334,6 +343,33 @@ mod tests {
         assert!(stale_quote_block_reason(false, false, false).is_none());
         // Dry-run never blocks (no real money).
         assert!(stale_quote_block_reason(true, false, true).is_none());
+    }
+
+    #[test]
+    fn degate_wire_order_format_keeps_original_live_limit_quote_boundary() {
+        use super::super::{execution_policy, WatchBotMoney};
+        for (money, requested, dry, live, wire_limit, wire_price, blocked) in [
+            (WatchBotMoney::USD, None, false, false, true, 10.05, true),
+            (WatchBotMoney::KRW, None, false, false, false, 0.0, false),
+            (WatchBotMoney::USD, None, true, false, true, 10.05, false),
+            (WatchBotMoney::USD, None, false, true, true, 10.05, false),
+            (WatchBotMoney::USD, Some("limit"), false, false, true, 10.05, true),
+        ] {
+            let config: super::super::WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+                "id":"boundary", "name":"boundary", "strategy_name":"fixture",
+                "dry_run":dry, "order_price_type":requested
+            })).unwrap();
+            let submission = execution_policy::OrderSubmission::build(
+                execution_policy::execution_capabilities("ls", money), requested, 10.0, true, 0.5
+            ).unwrap();
+            assert_eq!(submission.is_limit(), wire_limit);
+            assert_eq!(submission.order_type(), if wire_limit { "limit" } else { "market" });
+            assert!((submission.price - wire_price).abs() < 1e-9);
+            assert_eq!(
+                order_quote_block_reason(&config, live, submission.is_limit()),
+                if blocked { Some("시세 지연 · 실전 지정가 주문 건너뜀") } else { None }
+            );
+        }
     }
 
     #[test]

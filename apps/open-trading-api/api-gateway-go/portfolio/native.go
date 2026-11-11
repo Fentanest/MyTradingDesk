@@ -12,10 +12,11 @@ import (
 )
 
 type DecimalMetric struct {
-	Amount *string `json:"amount"`
-	Status string  `json:"status"`
-	AsOf   *string `json:"as_of"`
-	Basis  string  `json:"basis"`
+	MissingCount int     `json:"missing_count,omitempty"`
+	Amount       *string `json:"amount"`
+	Status       string  `json:"status"`
+	AsOf         *string `json:"as_of"`
+	Basis        string  `json:"basis"`
 }
 type PercentMetric struct {
 	ValuePct *string `json:"value_pct"`
@@ -157,6 +158,7 @@ func NativeTotals(accounts []Account, unknownAccounts bool, at time.Time) []Nati
 		cashBasis := ""
 		hasPurchase, hasEvaluation, hasCash := !unknownAccounts && len(accounts) == 0, !unknownAccounts && len(accounts) == 0, false
 		sameScope := true
+		missingPrices := 0
 		if unknownAccounts {
 			ps, vs, cs = "partial", "partial", "partial"
 		}
@@ -175,6 +177,7 @@ func NativeTotals(accounts []Account, unknownAccounts bool, at time.Time) []Nati
 				}
 			}
 			purchaseComplete, evaluationComplete := holdingsComplete, holdingsComplete
+			hasAccountEvaluation, validHoldings := false, true
 			if !holdingsComplete {
 				ps, vs = "partial", "partial"
 			}
@@ -203,11 +206,13 @@ func NativeTotals(accounts []Account, unknownAccounts bool, at time.Time) []Nati
 				if (h.Market != "kr" || h.Currency != "KRW") && (h.Market != "us" || h.Currency != "USD") {
 					ps, vs = "partial", "partial"
 					purchaseComplete, evaluationComplete = false, false
+					validHoldings = false
 					continue
 				}
 				if h.Currency != "KRW" && h.Currency != "USD" {
 					ps, vs = "partial", "partial"
 					purchaseComplete, evaluationComplete = false, false
+					validHoldings = false
 					continue
 				}
 				if h.Currency != currency {
@@ -219,12 +224,14 @@ func NativeTotals(accounts []Account, unknownAccounts bool, at time.Time) []Nati
 				if seenHoldings[key] {
 					ps, vs = "partial", "partial"
 					purchaseComplete, evaluationComplete = false, false
+					validHoldings = false
 				}
 				seenHoldings[key] = true
 				qty, ok := DecimalFromFloat(h.Quantity)
 				if !ok || qty.Sign() < 0 {
 					ps, vs = "partial", "partial"
 					purchaseComplete, evaluationComplete = false, false
+					validHoldings = false
 					continue
 				}
 				if qty.Sign() == 0 {
@@ -241,7 +248,9 @@ func NativeTotals(accounts []Account, unknownAccounts bool, at time.Time) []Nati
 				if !ok || price.Sign() <= 0 {
 					vs = "partial"
 					evaluationComplete = false
+					missingPrices++
 				} else {
+					hasAccountEvaluation = true
 					accountEvaluation.Add(accountEvaluation, new(big.Rat).Mul(qty, price))
 				}
 			}
@@ -251,7 +260,7 @@ func NativeTotals(accounts []Account, unknownAccounts bool, at time.Time) []Nati
 				purchase.Add(purchase, accountPurchase)
 				hasPurchase = true
 			}
-			if evaluationComplete {
+			if validHoldings && (evaluationComplete || hasAccountEvaluation) {
 				evaluation.Add(evaluation, accountEvaluation)
 				hasEvaluation = true
 			}
@@ -259,7 +268,7 @@ func NativeTotals(accounts []Account, unknownAccounts bool, at time.Time) []Nati
 				cash.Add(cash, accountCash)
 				hasCash = true
 			}
-			if purchaseComplete != evaluationComplete {
+			if purchaseComplete != evaluationComplete || hasAccountEvaluation && !evaluationComplete {
 				sameScope = false
 			}
 		}
@@ -286,8 +295,10 @@ func NativeTotals(accounts []Account, unknownAccounts bool, at time.Time) []Nati
 		if !hasCash {
 			cash = nil
 		}
+		evaluationMetric := AmountMetric(evaluation, vs, "balance_price_vector", at)
+		evaluationMetric.MissingCount = missingPrices
 		q := AmountMetric(purchase, ps, "quantity_average", at)
-		out = append(out, NativeTotal{AmountMetric(nil, "unavailable", "projection_required", at), currency, q, q, AmountMetric(evaluation, vs, "balance_price_vector", at), AmountMetric(cash, cs, cashBasis, at), AmountMetric(g, gs, "quantity_average;balance_price_vector", at), ReturnMetric(g, purchase, gs, "quantity_average;balance_price_vector", at), ReturnMetric(nil, nil, "unavailable", "projection_required", at)})
+		out = append(out, NativeTotal{AmountMetric(nil, "unavailable", "projection_required", at), currency, q, q, evaluationMetric, AmountMetric(cash, cs, cashBasis, at), AmountMetric(g, gs, "quantity_average;balance_price_vector", at), ReturnMetric(g, purchase, gs, "quantity_average;balance_price_vector", at), ReturnMetric(nil, nil, "unavailable", "projection_required", at)})
 	}
 	return out
 }

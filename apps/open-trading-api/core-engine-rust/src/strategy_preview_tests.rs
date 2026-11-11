@@ -212,7 +212,6 @@ async fn split_p3k4_execute_all_series_zero_store_parity_and_recovery() {
         serde_json::to_value(&expected).unwrap()
     );
     assert!((actual["results"][0]["strength"].as_f64().unwrap() - expected.strength).abs() <= 1e-6);
-    assert!(actual["logs"].to_string().contains("2026-01-01"));
     assert_eq!(
         calls
             .lock()
@@ -239,14 +238,14 @@ async fn split_p3k4_execute_all_series_zero_store_parity_and_recovery() {
     ] {
         state.candles.put(&key, bars.clone()).unwrap();
     }
-    // Warmup-only base prices remain usable above. Auxiliary replay also needs
-    // settlement authority for those older rows; an unknown date must Hold.
+    // Calendar coverage cannot change base/auxiliary/benchmark evaluation.
     let unknown = preview_without_store(state.clone(), graph_request(), now).await;
-    assert_eq!(unknown["results"][0]["action"], "HOLD", "{unknown}");
-    assert!(unknown["warnings"].to_string().contains("봉 확정 달력 미확인"), "{unknown}");
+    assert_eq!(unknown["results"][0]["action"], "BUY", "{unknown}");
+    assert_eq!(unknown["warnings"], json!([]), "{unknown}");
     wts_calendar::write_fixture(&root, entries);
     let graph = preview_without_store(state.clone(), graph_request(), now).await;
     assert!(graph["warnings"].as_array().unwrap().is_empty(), "{graph}");
+    assert_eq!(unknown["results"], graph["results"]);
     for symbol in ["005930", "2001", "0001"] {
         assert!(calls.lock().unwrap().iter().any(|(s, _)| s == symbol));
         *failed.lock().unwrap() = symbol.into();
@@ -301,9 +300,8 @@ async fn split_p3k4_execute_all_series_zero_store_parity_and_recovery() {
     assert_eq!(insufficient["results"][0]["action"], "HOLD", "{insufficient}");
     assert_eq!(
         insufficient["results"][0]["reason"],
-        // The fixture ends Friday; on Saturday its last J bar still awaits
-        // Monday's 20:10 response. Preview and watch-bot both use Closed only.
-        format!("봉 부족(확보 {}봉)", bars.len() - 1),
+        // All 286 received dates ended by Saturday 00:00Z (UTC label +16h).
+        format!("봉 부족(확보 {}봉)", bars.len()),
         "{insufficient}"
     );
     // Only the shortage phase receives 239 bars; parity/recovery keep the full
@@ -330,7 +328,7 @@ async fn split_p3k4_execute_all_series_zero_store_parity_and_recovery() {
         "{capped}"
     );
     assert_eq!(calls.lock().unwrap().len(), count);
-    println!("SPLIT-P3K4 base/aux/benchmark store IO=0; same-bars signal parity <=1e-6; calendar prefix, failure/recovery, shortage and convergence cap verified");
+    println!("SPLIT-P3K4 base/aux/benchmark store IO=0; same-bars signal parity <=1e-6; request window, failure/recovery, shortage and convergence cap verified");
     server.abort();
     std::fs::remove_dir_all(root).unwrap();
 }

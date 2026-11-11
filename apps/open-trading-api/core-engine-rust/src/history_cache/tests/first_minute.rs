@@ -84,8 +84,12 @@ async fn first_minute_exact_kis_ls_and_saved_same_execution() {
         let envelope=partial.chart_acquisition.as_ref().unwrap();
         assert_eq!(envelope.state,"partial");assert_eq!(envelope.revision,1);
         assert!(!envelope.complete && !envelope.pagination_complete);
-        assert!(!envelope.display_rows.is_empty());assert!(!partial.verified && partial.bars.is_empty() && partial.minute_display.is_none());
-        assert!(!root.path(&r.key).exists(),"first partial saves nothing");
+        assert!(!envelope.display_rows.is_empty());assert!(!partial.verified && partial.minute_display.is_none());
+        assert_eq!(partial.bars.len(), 2);
+        assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars.len(), 2);
+        // Calendar updates do not revoke a request-bound continuation.
+        let calendar = std::path::Path::new(root.root()).join("shared/wts-calendar.json");
+        let mut bytes = std::fs::read(&calendar).unwrap(); bytes.push(b' ' ); std::fs::write(calendar, bytes).unwrap();
         continuation(&mut wire,&partial);
         let (a,b)=tokio::join!(call(state.clone(),wire.clone()),call(state.clone(),wire.clone()));
         assert_eq!(a.chart_acquisition.as_ref().unwrap().state,"finished");
@@ -122,7 +126,8 @@ async fn first_minute_exact_kis_ls_and_saved_same_execution() {
     std::fs::write(root.path(&r.key),&saved).unwrap();seen.lock().unwrap().clear();
     let c=control("saved");let mut wire=input(&r,&control("server-saved"),&c);
     let partial=call(state.clone(),wire.clone()).await;
-    assert_eq!(std::fs::read(root.path(&r.key)).unwrap(),saved,"Saved untouched while partial");
+    assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars.len(),
+        serde_json::from_slice::<Saved>(&saved).unwrap().bars.len());
     continuation(&mut wire,&partial);let new=call(state,wire).await;
     rows_equal(&old,&new);assert_eq!(*seen.lock().unwrap(),old_query);
     assert_eq!(old_query.len(),2);assert!(old_query.iter().all(|q|q.0=="20261002"));
@@ -165,7 +170,13 @@ async fn first_minute_shared_cancel_expiry_and_capacity() {
     let c=control("expired");let mut wire=input(&r,&control("expiry-server"),&c);
     let p=call(state.clone(),wire.clone()).await;continuation(&mut wire,&p);
     tokio::time::pause();tokio::time::advance(std::time::Duration::from_secs(21)).await;
-    assert!(api(State(state.clone()),Json(wire)).await.is_err());tokio::time::resume();
+    let expired = call(state.clone(),wire).await;
+    assert_eq!(expired.reason.as_deref(), Some("history_consumer_expired"));
+    assert!(!expired.verified);
+    assert_eq!(expired.bars.iter().map(|b| b.candle).collect::<Vec<_>>(),
+        load(&root.path(&r.key), &r.key).unwrap().unwrap().bars);
+    assert!(!expired.bars.is_empty());
+    tokio::time::resume();
     // An oversized provider page is an explicit failure, never a truncated success.
     mode.store(1,Ordering::SeqCst);r.key.symbol="000660".into();
     let c=control("capacity");let wire=input(&r,&control("capacity-server"),&c);
@@ -195,4 +206,83 @@ fn first_minute_floor_keeps_real_rows_and_indicator_eligibility() {
     // Official/MA array selection is W3's existing frontend function; core
     // neither nulls these five source rows nor grants UC-5 authority here.
     assert_eq!(fetch.candles.len(),5);
+    // The desk's October 2 range includes the previous ET evening session.
+    let root = FixtureRoot::new();
+    let mut r = request("1m"); r.from=r.to;
+    r.key.market="us".into();r.key.axis="NAS".into();r.key.symbol="FRESH".into();r.key.session="all".into();
+    let ts = "2026-10-02T00:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp();
+    let candle = Candle::new(ts, 10.0,10.0,10.0,10.0,0.0);
+    let mut batch = Batch {bars:[(ts,candle)].into(),..Default::default()};
+    provider::normalize(root.root(), &r, &mut batch).unwrap();
+    assert_eq!(batch.bars.into_values().collect::<Vec<_>>(), vec![candle]);
+}
+
+#[tokio::test]
+async fn degate_partial_five_rows_survive_followup_failure() {
+    let root = FixtureRoot::new();
+    let app = Router::new().route("/internal/candle-ingestion/history-cache/:symbol", get(
+        |Query(q): Query<HashMap<String, String>>| async move {
+            if q["time"] != "235959" { return (StatusCode::BAD_GATEWAY, Json(json!({}))); }
+            (StatusCode::OK, Json(json!({"rt_cd":"0", "output2":(0..5).rev().map(|i| {
+                let price = (i+1)*10;
+                json!({"stck_bsop_date":"20261002", "stck_cntg_hour":format!("090{i}00"),
+                    "stck_oprc":price, "stck_hgpr":price, "stck_lwpr":price,
+                    "stck_prpr":price, "cntg_vol":i+1})
+            }).collect::<Vec<_>>()})))
+        })).route("/v2/execute", post(|Json(v): Json<Value>| async move {
+            if v["body"]["g3203InBlock"]["cts_time"] != "" {
+                return (StatusCode::BAD_GATEWAY, Json(json!({})));
+            }
+            (StatusCode::OK, Json(json!({"status":200,"attempts":1,"result":"success","outcome_unknown":false,"error":null,
+                "headers":{"tr_cont":"Y","tr_cont_key":"next"},"payload":{"rsp_cd":"00000",
+                "g3203OutBlock":{"cts_date":"20261002","cts_time":"093100"},
+                "g3203OutBlock1":(0..5).rev().map(|i| { let price=(i+1)*10;
+                    json!({"date":"20261002","loctime":format!("093{}00",i+1),"open":price,
+                        "high":price,"low":price,"close":price,"exevol":i+1}) }).collect::<Vec<_>>()}})))
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let state = Arc::new(crate::state::EngineState {data_root:root.root().into(),
+        gateway_internal_url:format!("http://{}",listener.local_addr().unwrap()), ..Default::default()});
+    let server = tokio::spawn(async move {axum::serve(listener, app).await.unwrap()});
+    let coordinator = crate::ls_coordinator::Client::test_fixture(state.gateway_internal_url.clone());
+    std::fs::remove_file(std::path::Path::new(root.root()).join("shared/wts-calendar.json")).unwrap();
+    for market in ["kr", "us"] {
+    let mut r = request("1m"); r.from=r.to; r.min_bars=1;
+    if market == "us" { r.key.market="us".into(); r.key.axis="NAS".into(); r.key.symbol="FRESH".into(); r.key.session="all".into(); }
+    r.as_of="2026-10-02T00:05:30Z".parse().unwrap();
+    let c = control("five-rows");
+    if market == "us" { r.as_of="2026-10-02T13:35:30Z".parse().unwrap(); }
+    let mut wire=input(&r, &control("five-rows-server"), &c);
+    if let Some(desk) = wire.desk.as_mut() { desk.include_today = true; }
+    let partial = provider::TEST_COORDINATOR.scope(coordinator.clone(), call(state.clone(), wire.clone())).await;
+    assert_eq!(partial.chart_acquisition.as_ref().unwrap().state, "partial");
+    let wanted = (0..5).map(|i| Candle::new((if market == "kr" {1790899200} else {1790947800})+i*60,
+        ((i+1)*10) as f64, ((i+1)*10) as f64, ((i+1)*10) as f64, ((i+1)*10) as f64, (i+1) as f64)).collect::<Vec<_>>();
+    assert_eq!(partial.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), wanted);
+    assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars, wanted);
+    // Check the failure transition itself before a later disk read can restore rows.
+    let rejected = partial.clone().fail(Health::QueryFailed, "provider_query_failed");
+    assert!(!rejected.verified);
+    assert_eq!(rejected.bars.len(), 5);
+    assert_eq!(rejected.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), wanted);
+    continuation(&mut wire, &partial);
+    let failed = provider::TEST_COORDINATOR.scope(coordinator.clone(), call(state.clone(), wire)).await;
+    assert_eq!(failed.chart_acquisition.as_ref().unwrap().state, "failed");
+    assert_eq!(failed.reason.as_deref(), Some("provider_query_failed"));
+    assert!(!failed.verified);
+    assert_eq!(failed.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), wanted);
+    assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars, wanted);
+    let prices = failed.bars.iter().map(|b| b.candle.close).collect::<Vec<_>>();
+    assert_eq!(crate::indicators::sma(&prices, 5)[4], 30.0);
+    if market == "kr" {
+    let mut batch = Batch {bars:wanted.iter().map(|c| (c.ts,*c)).collect(), ..Default::default()};
+    r.key.timeframe="3m".into(); provider::normalize(root.root(), &r, &mut batch).unwrap();
+    assert_eq!(batch.bars.values().copied().collect::<Vec<_>>(), vec![
+        Candle::new(wanted[0].ts,10.0,30.0,10.0,30.0,6.0),
+        Candle::new(wanted[3].ts,40.0,50.0,40.0,50.0,9.0)]);
+    assert_eq!(observed_bar(&r, batch.bars[&wanted[3].ts]).unwrap().state, PeriodState::Forming);
+    }
+    control::cancel(Json(c)).await.unwrap();
+    }
+    server.abort();
 }

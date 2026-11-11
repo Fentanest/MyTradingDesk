@@ -12,6 +12,7 @@ const end = first + 6 * 60;
 const date = "2026-09-09";
 const json = (body: unknown) => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
 
+test.beforeEach(async ({ isMobile }) => { test.skip(isMobile, "데스크톱 차트 조작 fixture — 모바일 전용 스펙에서 검증"); });
 function completion(session: "daytime" | "premarket" | "regular" | "after") {
   const complete = session === "regular";
   return { session, trading_date: date, window_start: first, window_end: end,
@@ -60,7 +61,7 @@ function chartResponse(limit: number) {
       observed_rows: bars.map((bar, base_index) => ({ base_index, row_content_generation: hash("f"),
         ts: bar.ts, ts_end: bar.ts_end, market_session: "regular", attribution: "confirmed",
         reason: "raw_source_observation", native_verified: false, price_basis: "raw" })),
-      supply_windows: [], confirmed_session_counts: { regular: 2 }, unconfirmed_count: 0,
+      confirmed_session_counts: { regular: 2 }, unconfirmed_count: 0,
       forming: null, api_observation: observation,
     },
   };
@@ -72,6 +73,7 @@ for (const timeframe of ["1m","3m","60m"]) test(`US cold ${timeframe}: budget �
   mkdirSync(output,{recursive:true});
   let selected=false, attempts=0, release=false;
   const requests:object[]=[];
+  const auxiliaryReads:{url:string;phase:string}[]=[];
   await page.route("**/auth/status",r=>r.fulfill({json:{configured:true,authenticated:true,time_anchor:{anchor_id:"a".repeat(32),server_ms:Date.now()}}}));
   await page.route("**/api/markets/realtime/minute-candles/cancel",r=>r.fulfill({json:{state:"cancelled",gate_closed:true,core_ack:true}}));
   await page.route("**/api/markets/overseas/session-authority?*",r=>r.fulfill({json:chartResponse(3000).desk_chart.authority}));
@@ -79,7 +81,11 @@ for (const timeframe of ["1m","3m","60m"]) test(`US cold ${timeframe}: budget �
     const u=new URL(r.request().url()); const period=u.searchParams.get("period")!;
     const f=chartResponse(Number(u.searchParams.get("limit")??3000));
     if(!period.endsWith("m"))return r.fulfill({json:{...f,period,candles:[],count:0,desk_chart:null,chart_observation:null}});
-    if(selected){
+    // Only this controlled candle acquisition spends the synthetic pending response.
+    // Independent today reads and explicit older-history pages must not steal it.
+    const owned = u.searchParams.has("request_id") && !u.searchParams.has("to");
+    if(!owned) auxiliaryReads.push({ url: u.pathname + u.search, phase: selected ? "selected" : "initial" });
+    if(selected && owned){
       attempts++;requests.push({attempt:attempts,url:u.pathname+u.search});
       if(attempts===1)return r.fulfill(before ? {json:{candles:[],error:"조회 실패",empty_kind:"fetch_failed"}} : {status:202,json:{candles:[],error:"",empty_kind:"history_backfill",backfill_bars:2}});
       while(!release)await new Promise(resolve=>setTimeout(resolve,20));
@@ -107,7 +113,17 @@ for (const timeframe of ["1m","3m","60m"]) test(`US cold ${timeframe}: budget �
     await expect(chart).not.toHaveAttribute("data-desk-chart-count","0");
     await expect(empty).toHaveCount(0);
     await page.screenshot({path:path.join(output,`${timeframe}-complete.png`)});
+    writeFileSync(path.join(output,`${timeframe}-requests.json`), JSON.stringify({ requests, auxiliaryReads }, null, 2));
     expect(requests.every((q:any)=>q.url.includes("request_id=")&&q.url.includes("session=all"))).toBe(true);
+    // fetchIntraday always asks for its 3m day timeline. While the main
+    // timeframe is D its context carries the existing 20000 budget; after
+    // switching it carries this timeframe's FIRSTWIN budget. Record both
+    // phases so scheduling cannot move an initial read into an accidental allowlist.
+    const limit = { "1m": 1680, "3m": 2160, "60m": 20000 }[timeframe];
+    const expectedReads = [...new Set([20000, limit])].map(value =>
+      `/api/markets/overseas/candles/AAPL?period=1m&exchange=NAS&days=1&limit=${value}&include_today=true&view=desk_all_sessions_v1&session=all`).sort();
+    await expect.poll(() => [...new Set(auxiliaryReads.map(read => read.url))].sort()).toEqual(expectedReads);
+
   }
   writeFileSync(path.join(output,`${timeframe}.json`),JSON.stringify({timeframe,phase:before?"before":"after",attempts,requests},null,2));
 });

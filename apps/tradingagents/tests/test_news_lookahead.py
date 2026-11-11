@@ -212,7 +212,8 @@ def test_coverage_gap_future_window_is_unavailable():
     from tradingagents.dataflows.date_window import coverage_gap
     today = datetime.now(timezone.utc).date()
     out = coverage_gap([], str(today), str(today + timedelta(days=3)), "Feed", "items")
-    assert out is not None and "past today" in out
+    assert out == (f"<Feed unavailable for {today}..{today + timedelta(days=3)}: "
+                   "the window extends past today, so this is not an absence of items>")
 
 
 @pytest.mark.unit

@@ -3,14 +3,8 @@ use super::{now_rfc3339, WatchBotApprovalCandidate, WatchBotPersistedJob};
 const MAX_APPROVAL_CANDIDATES: usize = 500;
 pub(super) const CURRENT_APPROVAL_POLICY_VERSION: u32 = 1;
 pub(super) const APPROVAL_POLICY_READY: &str = "ready";
-pub(super) const APPROVAL_POLICY_ADMISSION_REQUIRED: &str = "admission_required";
-
-pub(super) fn policy_status(job: &WatchBotPersistedJob) -> &'static str {
-    if job.config.dry_run || job.config.approval_policy_version >= CURRENT_APPROVAL_POLICY_VERSION {
-        APPROVAL_POLICY_READY
-    } else {
-        APPROVAL_POLICY_ADMISSION_REQUIRED
-    }
+pub(super) fn policy_status(_job: &WatchBotPersistedJob) -> &'static str {
+    APPROVAL_POLICY_READY
 }
 
 pub(super) fn admit_legacy_policy(
@@ -37,6 +31,16 @@ pub(super) enum ApprovalGate {
     Awaiting,
     Rejected,
     Approved(u64),
+}
+
+/// Consume the saved approval mode after the ordinary order guards.
+pub(super) fn gate_order(
+    config: &super::WatchBotJobConfig,
+    rows: &mut Vec<WatchBotApprovalCandidate>,
+    signal_key: &str, stock_code: &str, side: &str, quantity: u64,
+) -> ApprovalGate {
+    if config.approval_mode == "automatic" { ApprovalGate::Approved(quantity) }
+    else { gate_candidate(rows, signal_key, stock_code, side, quantity) }
 }
 
 /// Admit an already-guarded live candidate. Repeated cycles reuse the same
@@ -135,36 +139,28 @@ pub(super) fn consume_candidate(rows: &mut [WatchBotApprovalCandidate], signal_k
 mod tests {
     use super::*;
 
-    fn legacy_job(dry_run: bool) -> WatchBotPersistedJob {
-        serde_json::from_value(serde_json::json!({
-            "config": {
-                "id": "legacy",
-                "name": "legacy",
-                "strategy_name": "legacy",
-                "approval_mode": "automatic",
-                "dry_run": dry_run
-            }
-        }))
-        .expect("legacy job fixture")
-    }
-
     #[test]
-    fn legacy_live_policy_requires_operator_admission_and_is_versioned_once() {
-        let mut job = legacy_job(false);
-        assert_eq!(job.config.approval_policy_version, 0);
-        assert_eq!(policy_status(&job), APPROVAL_POLICY_ADMISSION_REQUIRED);
-
-        admit_legacy_policy(&mut job, "manual").expect("operator admission");
-        assert_eq!(job.config.approval_mode, "manual");
-        assert_eq!(
-            job.config.approval_policy_version,
-            CURRENT_APPROVAL_POLICY_VERSION
-        );
-        assert_eq!(policy_status(&job), APPROVAL_POLICY_READY);
-        assert!(admit_legacy_policy(&mut job, "automatic").is_err());
-
-        let dry = legacy_job(true);
-        assert_eq!(policy_status(&dry), APPROVAL_POLICY_READY);
+    fn degate_saved_modes_and_user_change_drive_actual_approval_gate() {
+        use serde_json::json;
+        for (mode, manual) in [(Some("manual"), true),(Some("automatic"), false),(None, true)] {
+            let mut input=json!({"config":{"id":"legacy","name":"legacy","strategy_name":"legacy","dry_run":false,"approval_policy_version":0}});
+            if let Some(mode)=mode { input["config"]["approval_mode"]=json!(mode); }
+            let mut job:WatchBotPersistedJob=serde_json::from_value(input).unwrap();
+            assert_eq!(job.config.approval_mode,if manual {"manual"} else {"automatic"});
+            assert_eq!(policy_status(&job),APPROVAL_POLICY_READY);
+            let gate=gate_order(&job.config,&mut job.approval_candidates,"entry","005930","BUY",10);
+            if manual {
+                assert!(matches!(gate,ApprovalGate::Awaiting));
+                assert_eq!(job.approval_candidates[0].proposed_quantity,10);
+                let id=job.approval_candidates[0].id.clone();
+                decide_candidate(&mut job.approval_candidates,&id,"approve",Some(7),None).unwrap();
+                assert!(matches!(gate_order(&job.config,&mut job.approval_candidates,"entry","005930","BUY",10),ApprovalGate::Approved(7)));
+            } else { assert!(matches!(gate,ApprovalGate::Approved(10))); assert!(job.approval_candidates.is_empty()); }
+            assert_eq!(job.config.approval_policy_version,0,"reading/evaluation must not migrate stored jobs");
+            // This is the existing explicit user-setting endpoint, not startup migration.
+            admit_legacy_policy(&mut job,"automatic").unwrap();
+            assert!(matches!(gate_order(&job.config,&mut job.approval_candidates,"next","005930","BUY",9),ApprovalGate::Approved(9)));
+        }
     }
 
     #[test]

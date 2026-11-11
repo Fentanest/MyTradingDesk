@@ -205,7 +205,7 @@ func TestTokenPOutboundObserverReceivesCallerOrigin(t *testing.T) {
 	}
 }
 
-func TestTokenRejectsUnclassifiedOriginBeforeCacheOrNetwork(t *testing.T) {
+func TestTokenReusesCacheWithoutOriginAdmission(t *testing.T) {
 	t.Parallel()
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -216,14 +216,14 @@ func TestTokenRejectsUnclassifiedOriginBeforeCacheOrNetwork(t *testing.T) {
 
 	manager := NewManager(&config.Config{MyApp: "app", MySec: "secret", ProdUrl: server.URL})
 	manager.cache[cacheKey{user: "", mode: "prod"}] = TokenResponse{
-		AccessToken:             "must-not-escape",
+		AccessToken:             "fixture-cache",
 		AccessTokenTokenExpired: time.Now().In(kstZone).Add(time.Hour).Format("2006-01-02 15:04:05"),
 	}
-	if _, err := manager.Token(context.Background(), "alice", "prod"); err == nil || !strings.Contains(err.Error(), "origin \"unclassified\" is denied") {
-		t.Fatalf("unclassified Token error = %v", err)
+	if token, err := manager.Token(context.Background(), "alice", "prod"); err != nil || token != "fixture-cache" {
+		t.Fatalf("cached read token error = %v", err)
 	}
 	if requests != 0 {
-		t.Fatalf("unclassified Token made %d network requests", requests)
+		t.Fatalf("cached read token made %d network requests", requests)
 	}
 }
 

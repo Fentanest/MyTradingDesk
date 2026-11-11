@@ -2,6 +2,32 @@ use super::*;
 use chrono::TimeZone;
 use std::collections::BTreeMap;
 
+// Share the existing process-wide fixture lock with disabled endpoint readers
+// and order_api_tests. Restore consent before releasing it, including on panic.
+pub(super) struct MockLiveConsent {
+    previous: Option<std::ffi::OsString>,
+    _fixture_guard: std::sync::MutexGuard<'static, ()>,
+}
+impl MockLiveConsent {
+    pub(super) fn enable() -> Self {
+        let guard = crate::history_cache::lock_owner_tests();
+        let previous = std::env::var_os("WTS_LIVE_ORDERS_ENABLED");
+        unsafe { std::env::set_var("WTS_LIVE_ORDERS_ENABLED", "true"); }
+        Self { previous, _fixture_guard: guard }
+    }
+}
+impl Drop for MockLiveConsent {
+    fn drop(&mut self) {
+        unsafe {
+            if let Some(value) = &self.previous {
+                std::env::set_var("WTS_LIVE_ORDERS_ENABLED", value);
+            } else {
+                std::env::remove_var("WTS_LIVE_ORDERS_ENABLED");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn sw_p17_saved_daily_invalid_period_rejects_preview_start_and_run_now() {
     let root = std::env::temp_dir().join(format!(
@@ -974,48 +1000,6 @@ fn candle_refresh_uses_unix_seconds_epoch() {
     );
     assert!(!candles_need_refresh(&[fresh]));
     assert!(candles_need_refresh(&[stale]));
-}
-
-#[test]
-fn stale_us_minute_store_blocks_entry_only_when_feed_is_completely_missing() {
-    let stale = crate::candle::Candle::new(
-        (Utc::now() - chrono::Duration::minutes(30)).timestamp(),
-        1.0,
-        1.0,
-        1.0,
-        1.0,
-        1.0,
-    );
-    let feed = crate::candle::Candle::new(
-        (Utc::now() - chrono::Duration::minutes(20)).timestamp(),
-        1.0,
-        1.0,
-        1.0,
-        1.0,
-        1.0,
-    );
-    assert!(us_minute_store_stale_without_feed(
-        true,
-        "1m",
-        &[stale.clone()],
-        &[]
-    ));
-    assert!(
-        !us_minute_store_stale_without_feed(true, "1m", &[stale.clone()], &[feed]),
-        "피드가 있으면 저유동 종목의 체결 간격을 임의로 stale 처리하지 않는다"
-    );
-    assert!(!us_minute_store_stale_without_feed(
-        false,
-        "1m",
-        &[stale.clone()],
-        &[]
-    ));
-    assert!(!us_minute_store_stale_without_feed(
-        true,
-        "1d",
-        &[stale],
-        &[]
-    ));
 }
 
 #[test]

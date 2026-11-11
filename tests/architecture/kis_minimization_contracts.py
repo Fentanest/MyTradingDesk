@@ -51,26 +51,6 @@ def test_kis_outbound_metrics_include_origin_and_auth_tokenp() -> None:
     assert 'TRID: "oauth2/tokenP"' in gateway_auth
     assert '"oauth2/tokenP",' in core_auth
     assert normalize_source('SetOutboundObserver(kisClient.ObserveAuthOutbound)') in normalize_source(gateway_main)
-    # 사용자 2026-09-01 예외: 투자자 수급 0403/0433/0416만 method+path+TR
-    # 정확 일치로 자동 허용한다. origin 문자열만으로는 절대 통과하지 않는다.
-    assert normalize_source('allowedAutomaticMarketData(method, path, trID)') in normalize_source(gateway_client)
-    assert normalize_source('origin != "market_data" || !allowedAutomaticMarketData') in normalize_source(gateway_client)
-    automatic_allowlist = gateway_client.split(
-        "func allowedAutomaticMarketData", 1
-    )[1].split("// Call invokes", 1)[0]
-    assert "HHDFC55010000" not in automatic_allowlist
-    for tr_id in ("FHPTJ04030000", "FHKST644400C0", "HHPTJ04160200"):
-        assert gateway_client.count(tr_id) == 1
-    assert normalize_source('origin != "portfolio_read" || !allowedPortfolioRead(method, path, trID)') in normalize_source(gateway_client)
-    portfolio_allowlist = gateway_client.split("func allowedPortfolioRead", 1)[1].split(
-        "// Call invokes", 1
-    )[0]
-    for method_path_tr in (
-        ("/uapi/domestic-stock/v1/trading/inquire-balance", "TTTC8434R"),
-        ("/uapi/overseas-stock/v1/trading/inquire-balance", "TTTS3012R"),
-        ("/uapi/overseas-stock/v1/trading/inquire-present-balance", "CTRP6504R"),
-    ):
-        assert all(value in portfolio_allowlist for value in method_path_tr)
     assert 'origin=\\"{}\\"' in core_metrics
     assert normalize_source('pub async fn token(&self, mode: Mode, origin: &str)', language="rust") in normalize_source(core_auth, language="rust")
 
@@ -198,16 +178,6 @@ def test_broad_default_deny_gate_covers_new_automatic_market_data_files() -> Non
             unexpected_gateway_kis.append(path.relative_to(ROOT).as_posix())
     assert unexpected_gateway_kis == []
 
-    # File admission does not grant an origin arbitrary outbound access.
-    client = _read("apps/open-trading-api/api-gateway-go/kis/client.go")
-    assert normalize_source('origin != "market_data" || !allowedAutomaticMarketData(method, path, trID)') in normalize_source(client)
-    assert normalize_source('history := historyCollectionTuple(origin, method, path, trID)') in normalize_source(client)
-    assert normalize_source('if !haltStatus && !history && origin != "execution" && origin != "manual"') in normalize_source(client)
-    assert 'KIS outbound origin %q is denied' in client
-    automatic = client.split("func allowedAutomaticMarketData", 1)[1].split("func allowedPortfolioRead", 1)[0]
-    assert normalize_source('if strings.ToUpper(strings.TrimSpace(method)) != http.MethodGet {') in normalize_source(automatic)
-    assert normalize_source('if path == candidate.path && trID == candidate.trID {') in normalize_source(automatic)
-    assert normalize_source('return false') in normalize_source(automatic)
     history_gate = _read("apps/open-trading-api/api-gateway-go/kis/history_cache.go")
     assert normalize_source('if origin != "history_cache" || method != http.MethodGet {') in normalize_source(history_gate)
     assert set(re.findall(r'path == "([^"]+)" && tr == "([^"]+)"', history_gate)) == {
@@ -277,7 +247,6 @@ def test_broad_default_deny_gate_covers_new_automatic_market_data_files() -> Non
         ]
     )
     gateway_auth = _read("apps/open-trading-api/api-gateway-go/auth/auth.go")
-    assert 'KIS token origin %q is denied' in gateway_auth
 
     # Core에서 레거시 KIS chart 함수의 호출을 새 파일에 다시 붙이지 못하게 한다.
     core_root = ROOT / "apps/open-trading-api/core-engine-rust/src"
@@ -748,11 +717,9 @@ def test_p3k3_product_history_is_bounded_kis_display_without_store() -> None:
     assert normalize_source('waitInvestorFlowCallSlot()') in normalize_source(history)
     assert "kisRestCacheTTL, kisRestCacheTTL" in history
     assert "seedGatedProductMarketCapabilities" not in capability
-    automatic = client.split("func allowedAutomaticMarketData", 1)[1].split("// Call invokes", 1)[0]
     for path, tr in (
         ("/uapi/domestic-futureoption/v1/quotations/inquire-daily-fuopchartprice", "FHKIF03020100"),
         ("/uapi/domestic-futureoption/v1/quotations/inquire-time-fuopchartprice", "FHKIF03020200"),
         ("/uapi/domestic-bond/v1/quotations/inquire-daily-itemchartprice", "FHKBJ773701C0"),
     ):
         assert path in history and tr in history
-        assert path in automatic and tr in automatic

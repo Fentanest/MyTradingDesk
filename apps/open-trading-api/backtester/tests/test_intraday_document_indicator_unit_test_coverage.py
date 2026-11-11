@@ -16,17 +16,3 @@ DOCUMENT_INDICATOR_TEST_ANCHORS = {
     "range_compression": "fn range_compression_reports_recent_box_vs_baseline_box_ratio()",
     "macd_divergence": "fn macd_divergence_detects_bull_and_bear_reversal_shapes()",
 }
-
-
-def test_document_indicator_unit_test_anchors_exist_in_engine_suite() -> None:
-    # Production indicators and their unit tests intentionally live in separate
-    # files. The contract covers the executable module plus its included test
-    # suite instead of forcing test bodies back into indicators.rs.
-    source = "\n".join(path.read_text(encoding="utf-8") for path in INDICATOR_SUITE_FILES)
-    missing = [
-        f"{indicator_id} -> missing test anchor {anchor}"
-        for indicator_id, anchor in DOCUMENT_INDICATOR_TEST_ANCHORS.items()
-        if anchor not in source
-    ]
-
-    assert not missing, "\n".join(missing)

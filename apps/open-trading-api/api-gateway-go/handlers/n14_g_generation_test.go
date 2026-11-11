@@ -32,7 +32,7 @@ func TestN14GRequestBundleSeesOnlyOldOrNewProjectionSelectionAndTWRGeneration(t 
 	now := time.Date(2026, 9, 19, 21, 0, 0, 0, time.UTC)
 	snapshot := portfoliomodel.Snapshot{
 		SchemaVersion: portfoliomodel.SchemaVersion, Broker: "kiwoom", AccountRef: oldRef, Scope: "global",
-		LogicalDate: "2026-09-19", TS: now, AsOf: now, NAVKRW: 1_000,
+		LogicalDate: "2026-09-19", TS: now, AsOf: now, NAVKRW: finitePortfolioPointer(1_000),
 		NAVBasis: portfoliomodel.NAVBasisCorrectedGross, Components: []portfoliomodel.Component{}, CashFlows: []portfoliomodel.CashFlow{},
 	}
 	if _, _, err := deps.PortfolioSnapshots.Write(snapshot); err != nil {
@@ -530,7 +530,7 @@ func assertN14GHandleGeneration(t *testing.T, handle *PortfolioGenerationHandle,
 		t.Fatalf("histories=%#v err=%v", histories, err)
 	}
 	points := portfoliomodel.CalculateTWR(histories[0].Snapshots)
-	if len(points) == 0 || points[0].NAVKRW != 1_000 {
+	if len(points) == 0 || points[0].NAVKRW == nil || *points[0].NAVKRW != 1_000 {
 		t.Fatalf("TWR=%#v", points)
 	}
 }

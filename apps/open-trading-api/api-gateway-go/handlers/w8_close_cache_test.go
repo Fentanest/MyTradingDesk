@@ -60,7 +60,7 @@ func TestW8BatchAndSingleShareOfficialCloseCache(t *testing.T) {
 	}
 }
 
-func TestW8KRXCloseSettlementBoundary(t *testing.T) {
+func TestW8KRXCloseUsesReceivedRowsAcrossCacheExpiry(t *testing.T) {
 	var calls atomic.Int32
 	fail := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -101,17 +101,17 @@ func TestW8KRXCloseSettlementBoundary(t *testing.T) {
 		}
 	}
 	friday := time.Date(2026, 10, 30, 20, 9, 59, 0, kstZone)
-	lookup(friday, "J", "", "2026-10-28", 1)
-	lookup(friday.Add(500*time.Millisecond), "J", "", "2026-10-28", 1)
-	lookup(friday.Add(time.Second), "J", "", "2026-10-29", 2) // Fresh response confirms Thursday, not Friday.
+	lookup(friday, "J", "", "2026-10-30", 1)
+	lookup(friday.Add(500*time.Millisecond), "J", "", "2026-10-30", 1)
+	lookup(friday.Add(time.Second), "J", "", "2026-10-30", 2) // Cache expiry refreshes the same received Friday value.
 	monday := time.Date(2026, 11, 2, 20, 9, 59, 0, kstZone)
-	lookup(monday, "J", "", "2026-10-29", 3)
-	lookup(monday.Add(500*time.Millisecond), "J", "", "2026-10-29", 3)
-	lookup(monday, "J", "2026-10-30", "", 4) // required date never falls back to a different key.
+	lookup(monday, "J", "", "2026-10-30", 3)
+	lookup(monday.Add(500*time.Millisecond), "J", "", "2026-10-30", 3)
+	lookup(monday, "J", "2026-10-30", "2026-10-30", 4) // A required date has its own cache key.
 	lookup(monday.Add(time.Second), "J", "", "2026-10-30", 5)
 	lookup(monday.Add(2*time.Second), "J", "", "2026-10-30", 5)
 	lookup(time.Date(2026, 11, 3, 0, 0, 0, 0, kstZone), "J", "", "2026-10-30", 6)
-	lookup(monday, "UN", "", "2026-10-29", 7)
+	lookup(monday, "UN", "", "2026-10-30", 7)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, _, _, reason := deps.projectionCloses.confirmed(ctx, deps, holding, "NX", "2026-11-02", "", false, monday)
@@ -121,5 +121,5 @@ func TestW8KRXCloseSettlementBoundary(t *testing.T) {
 	fail = true
 	lookup(monday, "NX", "", "", 8)
 	fail = false
-	lookup(monday, "NX", "", "2026-10-29", 9)
+	lookup(monday, "NX", "", "2026-10-30", 9)
 }

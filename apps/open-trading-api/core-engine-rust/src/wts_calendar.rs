@@ -101,6 +101,7 @@ impl LiveSnapshot {
             .filter_map(|entry| NaiveDate::parse_from_str(&entry.date, "%Y%m%d").ok())
             .collect()
     }
+    #[cfg(test)]
     pub(crate) fn first_date(&self, market: &str, venue: &str) -> Result<NaiveDate> {
         self.entries
             .keys()

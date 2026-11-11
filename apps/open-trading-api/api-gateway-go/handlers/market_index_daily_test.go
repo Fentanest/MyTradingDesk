@@ -42,8 +42,7 @@ func TestP3K2IndexPeriodsUseKISCacheWithoutStoreOrSynthesis(t *testing.T) {
 		})
 	}))
 	defer server.Close()
-	deps, closeCalendar := indexCalendarTestDeps(t, server.URL, "20260826")
-	defer closeCalendar()
+	deps := &Deps{RustEngine: server.URL, DataRoot: t.TempDir()}
 	app := fiber.New()
 	app.Get("/index", marketIndexDailyChart(deps))
 	for _, period := range []string{"D", "W", "M", "Y", "Q"} {
@@ -94,7 +93,7 @@ func TestLive4IndexWeekFreshnessUsesClosedPeriodAndRetainsSupplyDeficit(t *testi
 		health, firstState, lastState string
 		partial                       bool
 	}{
-		{"older supply absent", true, false, "fresh", "provider_not_provided", "provider_not_provided", "healthy", true},
+		{"older supply absent", true, false, "stale", "provider_not_provided", "provider_not_provided", "healthy", true},
 		{"latest closed week absent", true, true, "stale", "provider_not_provided", "provider_not_provided", "provider_not_provided", false},
 		{"gap despite latest closed week present", true, false, "stale", "gap", "gap", "healthy", false},
 		{"unverified response", false, false, "unavailable", "provider_not_provided", "provider_not_provided", "healthy", false},
@@ -138,12 +137,12 @@ func TestLive4IndexWeekFreshnessUsesClosedPeriodAndRetainsSupplyDeficit(t *testi
 				t.Fatal(err)
 			}
 			if !tc.verified {
-				if response.StatusCode != 503 || body["freshness"] != "unavailable" || len(asArray(body["output2"])) != 0 {
-					t.Fatalf("unverified rows escaped: %#v", body)
+				if response.StatusCode != 200 || body["cache_verified"] != false || len(asArray(body["output2"])) != 2 || parseFloat64Loose(asMap(asArray(body["output2"])[0])["bstp_nmix_prpr"]) != 102 {
+					t.Fatalf("unverified provider rows lost: %#v", body)
 				}
 				return
 			}
-			if body["expected_data_as_of"] != "20261023" || body["freshness"] != tc.freshness || body["cache_health"] != tc.health || body["history_partial"] != tc.partial || len(asArray(body["output2"])) == 0 {
+			if body["expected_data_as_of"] != "20261026" || body["freshness"] != tc.freshness || body["cache_health"] != tc.health || body["history_partial"] != tc.partial || len(asArray(body["output2"])) == 0 {
 				t.Fatalf("%#v", body)
 			}
 		})

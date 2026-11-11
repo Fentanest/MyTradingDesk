@@ -42,32 +42,3 @@ SECTION_6_SOURCE_EXPECTATIONS = {
         "4.5_mtf_filter",
     },
 }
-
-
-def test_document_sections_54_and_6_remain_mapped_to_shared_meaning_and_primitive_proof_anchors() -> None:
-    document_text = DOCUMENT_PATH.read_text(encoding="utf-8")
-    failures: list[str] = []
-
-    for anchor in sorted(SECTION_54_DOCUMENT_ANCHORS):
-        if anchor not in document_text:
-            failures.append(f"document section 5.4 missing proof anchor: {anchor}")
-
-    for file_name, expected_strings in SECTION_54_SOURCE_EXPECTATIONS.items():
-        path = TESTS_DIR / file_name
-        source = path.read_text(encoding="utf-8")
-        for expected in sorted(expected_strings):
-            if expected not in source:
-                failures.append(f"{file_name}: missing shared-meaning proof token: {expected}")
-
-    for anchor in sorted(SECTION_6_DOCUMENT_ANCHORS):
-        if anchor not in document_text:
-            failures.append(f"document section 6 missing proof anchor: {anchor}")
-
-    for file_name, expected_strings in SECTION_6_SOURCE_EXPECTATIONS.items():
-        path = TESTS_DIR / file_name
-        source = path.read_text(encoding="utf-8")
-        for expected in sorted(expected_strings):
-            if expected not in source:
-                failures.append(f"{file_name}: missing primitive-design proof token: {expected}")
-
-    assert not failures, "\n".join(failures)

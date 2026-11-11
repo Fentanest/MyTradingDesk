@@ -95,7 +95,7 @@ test("비용 행 수정·행 복원·전체 복원은 sparse patch와 canonical 
   page.once("dialog", (dialog) => dialog.accept());
   await feeRow.getByRole("button", { name: "기본값으로" }).click();
   await expect(feeCurrent).toHaveText("미적용");
-  await expect(feeRow).toContainText("수수료 미확인");
+  await expect(feeRow).toContainText("수수료를 입력해 주세요");
 
   await openEditor();
   await feeInput.fill("0.025"); // percent
@@ -104,7 +104,7 @@ test("비용 행 수정·행 복원·전체 복원은 sparse patch와 canonical 
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "전체 기본값 복원" }).click();
   await expect(feeCurrent).toHaveText("미적용");
-  await expect(feeRow).toContainText("수수료 미확인");
+  await expect(feeRow).toContainText("수수료를 입력해 주세요");
 
   expect(mutations.map((item) => item.method)).toEqual(["PATCH", "DELETE", "PATCH", "DELETE"]);
   expect([mutations[0].body.patch, mutations[2].body.patch]).toEqual([{ "/notional_rate": "0.0002" }, { "/notional_rate": "0.00025" }]); // percent typed, ratio stored

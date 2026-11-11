@@ -20,7 +20,7 @@ test.describe("정식 워치봇 보드", () => {
 
     await page.goto(dryUrl, { waitUntil: "networkidle" });
     await expect(page.locator(".ds-topbar-title")).toHaveText("워치봇 모의");
-    await expect(page.getByText("모의", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("global-nav-content").getByText("모의", { exact: true })).toBeVisible();
     await expect(
       page.getByRole("status").filter({ hasText: /마지막 조회|조회 실패/ }),
     ).toBeVisible();
@@ -38,7 +38,7 @@ test.describe("정식 워치봇 보드", () => {
 
     await page.goto(liveUrl, { waitUntil: "networkidle" });
     await expect(page.locator(".ds-topbar-title")).toHaveText("워치봇 실전");
-    await expect(page.getByText("실전", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("global-nav-content").getByText("실전", { exact: true })).toBeVisible();
     await expect(
       page.getByText("실계좌 자동매매", { exact: true }),
     ).toBeVisible();
@@ -222,7 +222,7 @@ test.describe("정식 워치봇 보드", () => {
       )?.includes("해제") ?? false;
 
     await page.getByRole("button", { name: "새 작업", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "새 워치봇 작업 · 6단계 설정" });
+    const dialog = page.getByRole("dialog", { name: "새 워치봇 작업 · 모의 · 6단계 설정" });
     await expect(dialog).toBeVisible();
 
     await dialog
@@ -253,6 +253,8 @@ test.describe("정식 워치봇 보드", () => {
       .first();
     await expect(symbolResult).toBeVisible();
     await symbolResult.click();
+    // Explicit saved session is required since W-N2; dry jobs use the same form.
+    await dialog.locator("select").filter({ has: page.locator('option[value="J"]') }).selectOption("J");
 
     await dialog
       .getByRole("button", { name: "6. 검토·확인", exact: true })
@@ -293,11 +295,14 @@ test.describe("정식 워치봇 보드", () => {
 
     await page.goto(
       `${dryUrl}/jobs/${encodeURIComponent(await page.url().split("/jobs/")[1].split("/stocks/")[0])}?tab=settings`,
+      { waitUntil: "networkidle" },
     );
     await page.getByLabel("작업 이름").fill(editedName);
     await page
       .getByRole("button", { name: "6. 검토·확인", exact: true })
       .click();
+    // Editing reloads the selected strategy asynchronously. Wait for its period contract.
+    await expect(page.getByText("전략 기간을 확인하고 있습니다", { exact: false })).toHaveCount(0);
     await page.getByRole("button", { name: "저장", exact: true }).click();
     await expect(
       page.getByText(

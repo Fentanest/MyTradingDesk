@@ -86,7 +86,6 @@ function chart(): OverseasDeskChart {
       slotGeneration: hash("c"),
     }],
     observedRows: [],
-    supplyWindows: [],
     confirmedSessionCounts: { regular: 1 },
     unconfirmedCount: 0,
     forming: {

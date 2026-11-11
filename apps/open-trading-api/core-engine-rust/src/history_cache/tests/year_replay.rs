@@ -215,7 +215,7 @@ fn annual_benchmark_preview_waits_for_completion() {
         )]),
         ..Default::default()
     };
-    let base: Vec<_> = ["2024-07-01T16:00:00Z", "2025-01-01T05:00:00Z"]
+    let base: Vec<_> = ["2024-07-01T16:00:00Z", "2024-12-31T21:00:00Z"]
         .iter()
         .map(|s| {
             Candle::new(

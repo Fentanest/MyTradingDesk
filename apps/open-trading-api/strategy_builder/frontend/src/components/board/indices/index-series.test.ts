@@ -104,13 +104,13 @@ test("U9 preserves actual overseas stale_reason independently from unavailable",
 });
 
 
-test("SW-P14-F2 domestic display rows never claim current authority; verified output still works", async () => {
+test("domestic display rows keep their points; only the server freshness decides the current label", async () => {
  const metadata={...krResponse([]).data,output2:undefined,output:[],display_bars:[kr],chart_cache_verified:false,chart_cache_health:"unverified",chart_intraday_verified:false,chart_freshness:"stale"};
  await mock(()=>({data:metadata}),async()=>{
-  const p=await fetchDomesticTile(MAJOR_INDICES[0]);assert.equal(p.points.length,1);assert.equal(p.chartIntradayVerified,false);assert.equal(p.chartDataAsOf,"20260903");
+  const p=await fetchDomesticTile(MAJOR_INDICES[0]);assert.equal(p.points.length,1);assert.equal(p.chartCurrent,false);assert.equal(p.chartDataAsOf,"20260903");
  });
  await mock(()=>({data:{...metadata,display_bars:[],output:[kr],chart_cache_verified:true,chart_cache_health:"healthy",chart_intraday_verified:true,chart_freshness:"fresh",chart_expected_data_as_of:"20260903"}}),async()=>{
-  const p=await fetchDomesticTile(MAJOR_INDICES[0]);assert.equal(p.points.length,1);assert.equal(p.chartIntradayVerified,true);
+  const p=await fetchDomesticTile(MAJOR_INDICES[0]);assert.equal(p.points.length,1);assert.equal(p.chartCurrent,true);
  });
 });
 
@@ -145,12 +145,16 @@ test("SW-P14-F2 KIS category responses retain four-digit rows in the requested m
 });
 
 
-test("LIVE4 domestic weekly missing prefix retains verified chart with an explicit partial notice", async () => {
- for (const [verified, freshness] of [[true, "fresh"], [true, "stale"], [false, "stale"]] as const) {
+test("domestic weekly: received points are never hidden by a missing-prefix or unverified cache", async () => {
+ for (const [verified, freshness] of [[true, "fresh"], [false, "fresh"], [true, "stale"], [false, "stale"]] as const) {
   await mock(() => ({status:"success", data:{output2:[kr], freshness, cache_verified:verified, cache_health:"provider_not_provided",history_partial:verified}}), async () => {
+   if (freshness === "fresh") {
+    assert.equal((await fetchDomesticDailySeries("0001",undefined,"W")).length, 1);
+    return;
+   }
    await assert.rejects(fetchDomesticDailySeries("0001",undefined,"W"), e =>
-    e instanceof IndexSeriesUnavailable && e.displayPoints.length === (verified ? 1 : 0)
-      && e.latestFresh === (verified && freshness === "fresh") && e.message === (freshness === "fresh" ? "일부 과거 자료 없음" : "국내 지수 기간봉이 최신 확정 거래일을 충족하지 못했습니다."));
+    e instanceof IndexSeriesUnavailable && e.displayPoints.length === 1
+      && e.message === "국내 지수 기간봉이 최신 확정 거래일을 충족하지 못했습니다.");
   });
  }
 });

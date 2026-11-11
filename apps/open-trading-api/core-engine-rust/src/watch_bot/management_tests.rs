@@ -84,6 +84,7 @@ async fn swint2_event_source_status_keeps_transport_details_out_of_snapshot() {
 
 #[tokio::test]
 async fn f19_save_start_restart_and_halt_lifecycle() {
+    let _consent = super::tests::MockLiveConsent::enable();
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let root = std::env::temp_dir().join(format!("spl-s4b-{}-f19-{nonce}", std::process::id()));
     let f = fixture();
@@ -225,6 +226,7 @@ async fn f1_s4_persist_update_stops_finished_cleanup() {
 
 #[tokio::test]
 async fn broker_fraction_rejected_at_start_save_restart() {
+    let _consent = super::tests::MockLiveConsent::enable();
     let root = std::env::temp_dir().join(format!("spl-s4b-{}-combination", std::process::id()));
     let mut f = fixture();
     f["documents"]["D0"]["risk"]["regime_guard"] = json!({"enabled":true,"bull_floor":50,"regime_lookback":2,"rsi_period":2,"trend_period":2,"bull_sell_fraction":0.5});

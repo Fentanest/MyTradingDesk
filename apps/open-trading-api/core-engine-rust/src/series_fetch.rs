@@ -3,14 +3,11 @@ pub(crate) mod freshness;
 
 #[cfg(test)]
 use std::collections::BTreeMap;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::time::Duration;
 
-#[cfg(test)]
-use crate::graph_runtime::model::RuntimeSeriesContext;
 use crate::graph_runtime::model::{
     RuntimeBenchmarkMarket,
-    RuntimeSeriesRef,
 };
 use crate::state::EngineState;
 use crate::{candle, graph_runtime};
@@ -239,56 +236,6 @@ impl CheckedCandleBatchSeries {
         Ok(self.bars)
     }
 
-    pub(crate) fn has_store_failure_in_slots(
-        &self,
-        slots: &BTreeSet<i64>,
-        timeframe: &str,
-    ) -> bool {
-        let Some(minutes) = crate::candle_time::minute_ncnt(timeframe) else {
-            return false;
-        };
-        if slots.is_empty() {
-            return false;
-        }
-        let width = i64::from(minutes).saturating_mul(60);
-        slots.iter().any(|slot| {
-            let slot_exclusive_end = slot.saturating_add(width);
-            self.writer_failure_windows.iter().any(|failure| {
-                failure.state
-                    == crate::n16_writer_receipt_adapter::ReceiptEvidenceState::StoreFailure
-                    && failure.bucket_from < slot_exclusive_end
-                    && failure.bucket_to >= *slot
-                    && self.writer_receipts.iter().any(|bar| {
-                        bar.ts >= *slot
-                            && bar.ts < slot_exclusive_end
-                            && bar.ts >= failure.bucket_from
-                            && bar.ts <= failure.bucket_to
-                            && bar.owner_id.as_deref() == Some(failure.owner_id.as_str())
-                            && bar.flush_seq.is_some()
-                            && bar.origin.is_some()
-                            && failure.sink.accepts(&bar.sink)
-                    })
-            })
-        })
-    }
-}
-
-pub(crate) fn entry_receipt_store_failure_for_series(
-    plan: &graph_runtime::model::RuntimeGraphPlan,
-    base_timeframe: &str,
-    wanted: &RuntimeSeriesRef,
-    base_candles: &[candle::Candle],
-    source_candles: &[candle::Candle],
-    feed_series: &CheckedCandleBatchSeries,
-) -> Result<bool, String> {
-    let slots = graph_runtime::interpreter::entry_observed_input_slots_for_series(
-        plan,
-        base_timeframe,
-        base_candles,
-        wanted,
-        source_candles,
-    )?;
-    Ok(feed_series.has_store_failure_in_slots(&slots, &wanted.timeframe))
 }
 
 fn candle_batch_policy() -> Result<CandleBatchPolicy, String> {
@@ -514,456 +461,44 @@ mod n14_e_batch_tests {
         }
     }
 
-    fn entry_condition_plan(condition_data: Map<String, Value>) -> RuntimeGraphPlan {
-        let nodes = [
-            RuntimeGraphNode {
-                id: "trigger".into(),
-                kind: "trigger".into(),
-                title: "trigger".into(),
-                data: Map::new(),
-            },
-            RuntimeGraphNode {
-                id: "condition".into(),
-                kind: "condition".into(),
-                title: "condition".into(),
-                data: condition_data,
-            },
-            RuntimeGraphNode {
-                id: "buy".into(),
-                kind: "action".into(),
-                title: "buy".into(),
-                data: Map::from_iter([("action".into(), Value::String("buy".into()))]),
-            },
-        ];
-        let edges = [
-            RuntimeGraphEdge {
-                source: "trigger".into(),
-                target: "condition".into(),
-                branch: None,
-            },
-            RuntimeGraphEdge {
-                source: "condition".into(),
-                target: "buy".into(),
-                branch: None,
-            },
-        ];
-        let nodes = nodes
-            .into_iter()
-            .map(|node| (node.id.clone(), node))
-            .collect::<HashMap<_, _>>();
-        let mut incoming = HashMap::<String, Vec<RuntimeGraphEdge>>::new();
-        let mut outgoing = HashMap::<String, Vec<RuntimeGraphEdge>>::new();
-        for edge in edges {
-            incoming
-                .entry(edge.target.clone())
-                .or_default()
-                .push(edge.clone());
-            outgoing.entry(edge.source.clone()).or_default().push(edge);
-        }
-        RuntimeGraphPlan {
-            entrypoints: vec![RuntimeGraphEntrypoint {
-                id: "trigger".into(),
-                trigger: "bar_close".into(),
-            }],
-            params: BTreeMap::new(),
-            state_defaults: BTreeMap::new(),
-            risk: RuntimeRiskSettings::default(),
-            position_sizing: None,
-            nodes,
-            incoming,
-            outgoing,
-        }
-    }
-
-    fn candles_at(times: impl IntoIterator<Item = i64>) -> Vec<candle::Candle> {
-        times
-            .into_iter()
-            .map(|ts| candle::Candle::new(ts, 1.0, 2.0, 1.0, 2.0, 1.0))
-            .collect()
-    }
-
-    fn receipt_series(receipt_ts: i64, failure_ts: i64) -> CheckedCandleBatchSeries {
-        CheckedCandleBatchSeries {
-            bars: vec![],
-            source: None,
-            session: None,
-            capture_coverage: None,
-            finality: None,
-            observed_at: None,
-            newest_ts: None,
-            writer_receipts: vec![receipt_bar(receipt_ts, "owner-a")],
-            writer_failure_windows: vec![receipt_failure(failure_ts, "owner-a")],
-        }
-    }
-
     #[test]
-    fn w_a1_failure_inside_five_minute_source_slot_blocks() {
-        let start = 1_758_326_400;
-        let series = CheckedCandleBatchSeries {
-            bars: vec![],
-            source: None,
-            session: None,
-            capture_coverage: None,
-            finality: None,
-            observed_at: None,
-            newest_ts: None,
-            writer_receipts: vec![receipt_bar(start + 120, "owner-a")],
-            writer_failure_windows: vec![receipt_failure(start + 120, "owner-a")],
-        };
-        assert!(series.has_store_failure_in_slots(&BTreeSet::from([start]), "5m"));
-    }
-
-    #[test]
-    fn w_a1_4d_failure_does_not_borrow_owner_from_another_minute() {
-        let start = 1_758_326_400;
-        let series = CheckedCandleBatchSeries {
-            bars: vec![],
-            source: None,
-            session: None,
-            capture_coverage: None,
-            finality: None,
-            observed_at: None,
-            newest_ts: None,
-            writer_receipts: vec![
-                receipt_bar(start, "owner-a"),
-                receipt_bar(start + 60, "owner-a"),
-                receipt_bar(start + 120, "owner-b"),
-                receipt_bar(start + 180, "owner-b"),
-                receipt_bar(start + 240, "owner-b"),
-            ],
-            writer_failure_windows: vec![receipt_failure(start + 120, "owner-a")],
-        };
-
-        assert!(!series.has_store_failure_in_slots(&BTreeSet::from([start]), "5m"));
-    }
-
-    #[test]
-    fn w_a1_4d_failure_blocks_matching_owner_in_same_minute() {
-        let start = 1_758_326_400;
-        let series = CheckedCandleBatchSeries {
-            bars: vec![],
-            source: None,
-            session: None,
-            capture_coverage: None,
-            finality: None,
-            observed_at: None,
-            newest_ts: None,
-            writer_receipts: vec![
-                receipt_bar(start, "owner-a"),
-                receipt_bar(start + 60, "owner-a"),
-                receipt_bar(start + 120, "owner-a"),
-                receipt_bar(start + 180, "owner-b"),
-                receipt_bar(start + 240, "owner-b"),
-            ],
-            writer_failure_windows: vec![receipt_failure(start + 120, "owner-a")],
-        };
-
-        assert!(series.has_store_failure_in_slots(&BTreeSet::from([start]), "5m"));
-    }
-
-    #[test]
-    fn w_a1_sma_history_failure_honors_owner() {
-        let end = 1_758_326_400;
-        let series = CheckedCandleBatchSeries {
-            bars: vec![],
-            source: None,
-            session: None,
-            capture_coverage: None,
-            finality: None,
-            observed_at: None,
-            newest_ts: None,
-            writer_receipts: vec![
-                receipt_bar(end - 180, "owner-a"),
-                receipt_bar(end - 120, "owner-a"),
-                receipt_bar(end, "owner-new"),
-            ],
-            writer_failure_windows: vec![
-                receipt_failure(end - 180, "owner-a"),
-                receipt_failure(end - 120, "owner-a"),
-                receipt_failure(end, "owner-old"),
-            ],
-        };
-        assert!(series
-            .has_store_failure_in_slots(&BTreeSet::from([end - 180, end - 120, end - 60]), "1m"));
-        assert!(!series.has_store_failure_in_slots(&BTreeSet::from([end]), "1m"));
-    }
-
-    #[test]
-    fn w_a1_offset_outside_requirement_window_does_not_block() {
-        let end = 1_758_326_400;
-        let outside_offset_window = CheckedCandleBatchSeries {
-            bars: vec![],
-            source: None,
-            session: None,
-            capture_coverage: None,
-            finality: None,
-            observed_at: None,
-            newest_ts: None,
-            writer_receipts: vec![receipt_bar(end - 300, "owner-a")],
-            writer_failure_windows: vec![receipt_failure(end - 300, "owner-a")],
-        };
-        assert!(!outside_offset_window.has_store_failure_in_slots(
-            &BTreeSet::from([end - 240, end - 180, end - 120, end - 60, end]),
-            "1m"
-        ));
-    }
-
-    #[test]
-    fn w_a1_entry_requirement_uses_indicator_n_offset_and_auxiliary_timeframe() {
-        let primary = entry_sma_plan("1m", 3, 2);
-        let end = 1_758_326_400;
-        let candles = (0..=5)
-            .map(|index| candle::Candle::new(end - (5 - index) * 60, 1.0, 1.0, 1.0, 1.0, 1.0))
-            .collect::<Vec<_>>();
-        let primary_slots = graph_runtime::interpreter::entry_observed_input_slots_for_series(
-            &primary,
-            "1m",
-            &candles,
-            &RuntimeSeriesRef::new("self", "1m"),
-            &candles,
-        )
-        .unwrap();
-        assert_eq!(
-            primary_slots,
-            BTreeSet::from([end - 240, end - 180, end - 120])
-        );
-
-        let auxiliary = entry_sma_plan("5m", 3, 0);
-        let base = vec![candle::Candle::new(end - 60, 1.0, 1.0, 1.0, 1.0, 1.0)];
-        let auxiliary_candles = (0..=3)
-            .map(|index| candle::Candle::new(end - (3 - index) * 300, 1.0, 1.0, 1.0, 1.0, 1.0))
-            .collect::<Vec<_>>();
-        let auxiliary_slots = graph_runtime::interpreter::entry_observed_input_slots_for_series(
-            &auxiliary,
-            "1d",
-            &base,
-            &RuntimeSeriesRef::new("self", "5m"),
-            &auxiliary_candles,
-        )
-        .unwrap();
-        assert_eq!(
-            auxiliary_slots,
-            BTreeSet::from([end - 900, end - 600, end - 300])
-        );
-        let auxiliary_feed = CheckedCandleBatchSeries {
-            bars: vec![],
-            source: None,
-            session: None,
-            capture_coverage: None,
-            finality: None,
-            observed_at: None,
-            newest_ts: None,
-            writer_receipts: vec![receipt_bar(end - 480, "owner-a")],
-            writer_failure_windows: vec![receipt_failure(end - 480, "owner-a")],
-        };
-        assert!(auxiliary_feed.has_store_failure_in_slots(&auxiliary_slots, "5m"));
-        assert!(!auxiliary_feed.has_store_failure_in_slots(&auxiliary_slots, "1d"));
-    }
-
-    #[test]
-    fn w_a1_4c_actual_closed_offset_excludes_newer_slots() {
-        let end = 1_758_326_400;
-        let candles = candles_at((0..=5).map(|index| end - (5 - index) * 60));
-        let plan = entry_sma_plan("1m", 3, 2);
-        let wanted = RuntimeSeriesRef::new("self", "1m");
-
-        for failure_ts in [end - 60, end] {
-            let feed = receipt_series(failure_ts, failure_ts);
-            assert!(!entry_receipt_store_failure_for_series(
-                &plan, "1m", &wanted, &candles, &candles, &feed,
-            )
-            .unwrap());
-        }
-        let consumed_failure = receipt_series(end - 180, end - 180);
-        assert!(entry_receipt_store_failure_for_series(
-            &plan,
-            "1m",
-            &wanted,
-            &candles,
-            &candles,
-            &consumed_failure,
-        )
-        .unwrap());
-    }
-
-    #[test]
-    fn w_a1_4c_actual_forming_slot_includes_failure_after_settled_end() {
-        let settled = 1_758_326_400;
-        let forming = settled + 300;
-        let plan = entry_condition_plan(Map::from_iter([
-            ("mode".into(), Value::String("condition".into())),
-            ("left_type".into(), Value::String("price".into())),
-            ("left_price_field".into(), Value::String("close".into())),
-            ("right_type".into(), Value::String("value".into())),
-            ("right_value".into(), Value::from(0)),
-            ("operator".into(), Value::String("greater_than".into())),
-            ("candle_reference".into(), Value::String("forming".into())),
-        ]));
-        let candles = candles_at([settled, forming]);
-        let failure = receipt_series(forming + 120, forming + 120);
-        let wanted = RuntimeSeriesRef::new("self", "5m");
-        let signal = graph_runtime::interpreter::evaluate_graph_plan_with_context(
-            &plan,
-            &crate::watch_bot::WatchBotStockRuntime::default(),
-            &candles,
-            None,
-            &BTreeMap::new(),
-        )
-        .unwrap();
-        assert!(matches!(signal.action, crate::strategy::Action::Buy));
-        assert!(entry_receipt_store_failure_for_series(
-            &plan, "5m", &wanted, &candles, &candles, &failure,
-        )
-        .unwrap());
-    }
-
-    #[test]
-    fn w_a1_4c_actual_expression_close_zero_reads_latest_slot() {
-        let end = 1_758_326_400;
-        let plan = entry_condition_plan(Map::from_iter([
-            ("mode".into(), Value::String("expression".into())),
-            ("expression".into(), Value::String("close[0] > 0".into())),
-        ]));
-        let candles = candles_at([end - 60, end]);
-        let failure = receipt_series(end, end);
-        let wanted = RuntimeSeriesRef::new("self", "1m");
-        let signal = graph_runtime::interpreter::evaluate_graph_plan_with_context(
-            &plan,
-            &crate::watch_bot::WatchBotStockRuntime::default(),
-            &candles,
-            None,
-            &BTreeMap::new(),
-        )
-        .unwrap();
-        assert!(matches!(signal.action, crate::strategy::Action::Buy));
-        assert!(entry_receipt_store_failure_for_series(
-            &plan, "1m", &wanted, &candles, &candles, &failure,
-        )
-        .unwrap());
-    }
-
-    #[test]
-    fn w_a1_4d_expression_static_arithmetic_uses_evaluator_offset() {
-        let end = 1_758_326_400;
-        let wanted = RuntimeSeriesRef::new("self", "1m");
-        let candles = candles_at([end - 180, end - 120, end - 60, end]);
-        let mut plan = entry_condition_plan(Map::from_iter([
-            ("mode".into(), Value::String("expression".into())),
-            (
-                "expression".into(),
-                Value::String("close[1 + 1] > 0".into()),
-            ),
-        ]));
-
-        let signal = graph_runtime::interpreter::evaluate_graph_plan_with_context(
-            &plan,
-            &crate::watch_bot::WatchBotStockRuntime::default(),
-            &candles,
-            None,
-            &BTreeMap::new(),
-        )
-        .unwrap();
-        assert!(matches!(signal.action, crate::strategy::Action::Buy));
-        assert!(entry_receipt_store_failure_for_series(
-            &plan,
-            "1m",
-            &wanted,
-            &candles,
-            &candles,
-            &receipt_series(end - 120, end - 120),
-        )
-        .unwrap());
-        assert!(!entry_receipt_store_failure_for_series(
-            &plan,
-            "1m",
-            &wanted,
-            &candles,
-            &candles,
-            &receipt_series(end, end),
-        )
-        .unwrap());
-
-        plan.params.insert("extra".into(), Value::from(1));
-        plan.nodes.get_mut("condition").unwrap().data.insert(
-            "expression".into(),
-            Value::String("close[1 + $extra] > 0".into()),
-        );
-        assert!(entry_receipt_store_failure_for_series(
-            &plan,
-            "1m",
-            &wanted,
-            &candles,
-            &candles,
-            &receipt_series(end - 120, end - 120),
-        )
-        .unwrap());
-        assert!(!entry_receipt_store_failure_for_series(
-            &plan,
-            "1m",
-            &wanted,
-            &candles,
-            &candles,
-            &receipt_series(end, end),
-        )
-        .unwrap());
-    }
-
-    #[test]
-    fn w_a1_4c_actual_daily_primary_uses_aligned_minute_auxiliary_slot() {
-        let base_ts = 1_758_326_520;
-        let auxiliary = candles_at([base_ts - 420, base_ts - 120, base_ts + 180]);
-        let base = candles_at([base_ts]);
-        let plan = entry_sma_plan("5m", 2, 0);
-        let wanted = RuntimeSeriesRef::new("self", "5m");
-        let mut context = RuntimeSeriesContext {
-            base_timeframe: "1d".into(),
-            ..RuntimeSeriesContext::default()
-        };
-        context.series.insert(wanted.clone(), auxiliary.clone());
-        let signal = graph_runtime::interpreter::evaluate_graph_plan_with_context(
-            &plan,
-            &crate::watch_bot::WatchBotStockRuntime::default(),
-            &base,
-            Some(&context),
-            &BTreeMap::new(),
-        )
-        .unwrap();
-        assert!(matches!(signal.action, crate::strategy::Action::Buy));
-
-        let newer_failure = receipt_series(base_ts + 180, base_ts + 180);
-        assert!(!entry_receipt_store_failure_for_series(
-            &plan,
-            "1d",
-            &wanted,
-            &base,
-            &auxiliary,
-            &newer_failure,
-        )
-        .unwrap());
-        let aligned_failure = receipt_series(base_ts - 360, base_ts - 360);
-        assert!(entry_receipt_store_failure_for_series(
-            &plan,
-            "1d",
-            &wanted,
-            &base,
-            &auxiliary,
-            &aligned_failure,
-        )
-        .unwrap());
+    fn degate_received_prices_ignore_receipt_failure_metadata() {
+        let start=1_758_326_400;
+        let bars=vec![candle::Candle::new(start,10.0,10.0,10.0,10.0,1.0),
+            candle::Candle::new(start+60,20.0,20.0,20.0,20.0,0.0),
+            candle::Candle::new(start+120,30.0,30.0,30.0,30.0,1.0)];
+        let series=CheckedCandleBatchSeries {bars:bars.clone(),source:None,session:None,
+            capture_coverage:None,finality:None,observed_at:None,newest_ts:Some(start+120),
+            writer_receipts:vec![receipt_bar(start+60,"owner-a")],
+            writer_failure_windows:vec![receipt_failure(start+60,"owner-a")]};
+        let received=series.into_checked_bars().unwrap();
+        assert_eq!(received,bars);
+        let closes=received.iter().map(|c|c.close).collect::<Vec<_>>();
+        assert_eq!(*crate::indicators::sma(&closes,2).last().unwrap(),25.0);
+        let plan=entry_sma_plan("1m",2,0);
+        let signal=graph_runtime::interpreter::evaluate_graph_plan_with_context(&plan,
+            &crate::watch_bot::WatchBotStockRuntime::default(),&received,None,&BTreeMap::new()).unwrap();
+        assert!(matches!(signal.action,crate::strategy::Action::Buy));
     }
 
     #[tokio::test]
-    async fn w_a1_gateway_core_actual_http_roundtrip() {
-        let Ok(url) = std::env::var("W_A1_GATEWAY_URL") else {
-            return;
-        };
-        if url.trim().is_empty() {
-            return;
-        }
-        let root = std::path::Path::new("/tmp/mtd-w-a1-4-shared")
-            .join(format!("http-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        let state = super::tests::n7f_test_state(&root, &url);
+    async fn degate_batch_without_receipt_files_preserves_actual_prices() {
+        let app=axum::Router::new().fallback(|request:axum::extract::Request|async move {
+            let bytes=axum::body::to_bytes(request.into_body(),8192).await.unwrap();
+            let input:Value=serde_json::from_slice(&bytes).unwrap();
+            axum::Json(serde_json::json!({"schema_version":1,"capability_revision":"test",
+                "venue":input["venue"],"market_session":input["market_session"],
+                "trading_date":input["trading_date"],"as_of":input["as_of"],"results":[{
+                    "code":"AAPL","status":"ok","source":"ls_realtime_capture","session":"regular",
+                    "capture_coverage":"complete","finality":"forming","observed_at":"2026-09-18T19:03:00Z",
+                    "newest_ts":1789758120,"bars":[
+                        {"ts":1789758000,"o":10,"h":10,"l":10,"c":10,"v":1,"owner_id":"owner-old","flush_seq":16,"origin":"observed","source":"ls_realtime_capture","s":"regular","capture_coverage":"complete","finality":"final","observed_at":"2026-09-18T19:01:00Z"},
+                        {"ts":1789758060,"o":20,"h":20,"l":20,"c":20,"v":0,"owner_id":"owner-new","flush_seq":17,"origin":"observed","finality":"final"},
+                        {"ts":1789758120,"o":30,"h":30,"l":30,"c":30,"v":2,"finality":"forming","observed_at":"2026-09-18T19:03:00Z"}
+                    ]
+                }]}))
+        });
+        let (state,_,server,root)=state_for(app).await;
         let now = chrono::DateTime::parse_from_rfc3339("2026-09-18T20:00:00Z")
             .unwrap()
             .with_timezone(&chrono::Utc);
@@ -972,15 +507,7 @@ mod n14_e_batch_tests {
             &["AAPL".into()],
             "regular",
             now,
-            Ok(CandleBatchPolicy {
-                revision: "fixture-e0".into(),
-                max_codes: 200,
-                max_bars: 10,
-                max_body_bytes: 8192,
-                max_response_bytes: 8192,
-                timeout_ms: 30_000, // deadline not under test (W-INTEG-FIX)
-                concurrency: 1,
-            }),
+            Ok(policy(200,30_000,8192)),
         )
         .await;
         let series = result["AAPL"].as_ref().unwrap();
@@ -1024,6 +551,10 @@ mod n14_e_batch_tests {
             series.writer_receipts[2].observed_at.as_deref(),
             Some("2026-09-18T19:03:00Z")
         );
+        let received=series.clone().into_checked_bars().unwrap();
+        assert_eq!(received.iter().map(|c|(c.close,c.volume)).collect::<Vec<_>>(),vec![(10.0,1.0),(20.0,0.0),(30.0,2.0)]);
+        assert_eq!(*crate::indicators::sma(&received.iter().map(|c|c.close).collect::<Vec<_>>(),2).last().unwrap(),25.0);
+        server.abort();let _=server.await;
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1489,8 +1020,6 @@ async fn fetch_feed_minute_candles_batch_with_policy(
                 }
                 let mut bars = Vec::with_capacity(result.bars.len());
                 let mut writer_receipts = Vec::with_capacity(result.bars.len());
-                let mut evidence_bars = Vec::with_capacity(result.bars.len());
-                let mut evidence_indexes = Vec::with_capacity(result.bars.len());
                 for row in result.bars {
                     let bar = candle::Candle {
                         ts: row.ts,
@@ -1542,43 +1071,9 @@ async fn fetch_feed_minute_candles_batch_with_policy(
                         collection_generation: None,
                     };
                     writer_receipts.push(identity);
-                    if !row.owner_id.is_empty() && row.flush_seq > 0 && !row.origin.is_empty() {
-                        let evidence = crate::n16_writer_receipt_adapter::EvidenceBar {
-                            owner_id: row.owner_id,
-                            flush_seq: row.flush_seq,
-                            sink,
-                            bucket_ts: bar.ts,
-                            o: bar.open,
-                            h: bar.high,
-                            l: bar.low,
-                            c: bar.close,
-                            v: bar.volume,
-                            origin: row.origin,
-                        };
-                        evidence_indexes.push(writer_receipts.len() - 1);
-                        evidence_bars.push(evidence);
-                    }
                     bars.push(bar);
                 }
-                let mut writer_failure_windows = Vec::new();
-                if !evidence_bars.is_empty() {
-                    if let Ok(receipt) =
-                        crate::n16_writer_receipt_adapter::consume_runtime_writer_receipt_batch(
-                            now,
-                            &evidence_bars,
-                        )
-                    {
-                        for ((index, state), generation) in evidence_indexes
-                            .into_iter()
-                            .zip(receipt.states)
-                            .zip(receipt.collection_generations)
-                        {
-                            writer_receipts[index].state = Some(state);
-                            writer_receipts[index].collection_generation = generation;
-                        }
-                        writer_failure_windows = receipt.explicit_failures;
-                    }
-                }
+                let writer_failure_windows = Vec::new();
                 if bars.is_empty() {
                     chunk_output.insert(expected.clone(), Err("batch_result_invalid_ohlcv".into()));
                 } else {
@@ -1661,65 +1156,23 @@ fn auxiliary_minute_error(
     )
 }
 
-/// Select the global realtime 1m stream onto one N2 session axis and prove the
-/// represented target buckets before aggregation. A row outside the selected
-/// session is intentionally discarded: the gateway owns one integrated stream,
-/// and overlapping J/NX clocks cannot identify an execution venue. A row inside
-/// a declared slot but carrying a different label is corruption, not another
-/// session, and therefore fails closed with its coordinate.
-pub(crate) enum AuxiliaryMinuteGrid {
-    Available {
-        source_slots: Vec<crate::candle_expectations::Slot>,
-        source_labels: std::collections::BTreeSet<i64>,
-        target_by_ts: std::collections::BTreeMap<i64, crate::candle_expectations::Slot>,
-    },
-    KnownClosed,
-    Unavailable(String),
+/// Session scope selects rows from the integrated feed; calendar gaps do not
+/// discard observations or demand missing constituent minutes.
+pub(crate) struct AuxiliaryMinuteGrid {
+    windows: Vec<crate::candle_expectations::ExecutionWindow>,
 }
 
-pub(crate) fn prepare_auxiliary_minute_grid<C: crate::candle_expectations::Calendar>(
-    engine: &crate::candle_expectations::ExpectationEngine<C>,
+pub(crate) fn prepare_auxiliary_minute_grid(
     market_session: &str,
     trading_date: chrono::NaiveDate,
-    signal_timeframe: &str,
 ) -> Result<AuxiliaryMinuteGrid, String> {
-    use crate::candle_expectations::SlotOutcome;
-    let source_slots = match engine
-        .expected_slots(market_session, trading_date, "1m")
-        .map_err(|error| error.to_string())?
-    {
-        SlotOutcome::Available { slots, .. } => slots,
-        SlotOutcome::KnownClosed { .. } => return Ok(AuxiliaryMinuteGrid::KnownClosed),
-        SlotOutcome::Unavailable { reason, .. } => {
-            return Ok(AuxiliaryMinuteGrid::Unavailable(reason));
-        }
-    };
-    let target_slots = match engine
-        .expected_slots(
-            market_session,
-            trading_date,
-            &normalize_signal_timeframe(signal_timeframe),
-        )
-        .map_err(|error| error.to_string())?
-    {
-        SlotOutcome::Available { slots, .. } => slots,
-        SlotOutcome::KnownClosed { .. } => return Ok(AuxiliaryMinuteGrid::KnownClosed),
-        SlotOutcome::Unavailable { reason, .. } => {
-            return Ok(AuxiliaryMinuteGrid::Unavailable(reason));
-        }
-    };
-    Ok(AuxiliaryMinuteGrid::Available {
-        source_labels: source_slots.iter().map(|slot| slot.ts).collect(),
-        target_by_ts: target_slots
-            .into_iter()
-            .map(|slot| (slot.ts, slot))
-            .collect(),
-        source_slots,
+    Ok(AuxiliaryMinuteGrid {
+        windows: crate::candle_expectations::declared_session_windows(market_session, trading_date)
+            .map_err(|e| e.to_string())?,
     })
 }
 
-pub(crate) fn validate_auxiliary_feed_minutes<C: crate::candle_expectations::Calendar>(
-    engine: &crate::candle_expectations::ExpectationEngine<C>,
+pub(crate) fn validate_auxiliary_feed_minutes(
     symbol: &str,
     market_session: &str,
     trading_date: chrono::NaiveDate,
@@ -1727,17 +1180,9 @@ pub(crate) fn validate_auxiliary_feed_minutes<C: crate::candle_expectations::Cal
     signal_timeframe: &str,
     now_ts: i64,
 ) -> Result<Vec<candle::Candle>, String> {
-    let grid =
-        prepare_auxiliary_minute_grid(engine, market_session, trading_date, signal_timeframe)?;
-    validate_auxiliary_feed_minutes_with_grid(
-        &grid,
-        symbol,
-        market_session,
-        trading_date,
-        feed_1m,
-        signal_timeframe,
-        now_ts,
-    )
+    let grid = prepare_auxiliary_minute_grid(market_session, trading_date)?;
+    validate_auxiliary_feed_minutes_with_grid(&grid, symbol, market_session, trading_date,
+        feed_1m, signal_timeframe, now_ts)
 }
 
 pub(crate) fn validate_auxiliary_feed_minutes_with_grid(
@@ -1749,188 +1194,33 @@ pub(crate) fn validate_auxiliary_feed_minutes_with_grid(
     signal_timeframe: &str,
     now_ts: i64,
 ) -> Result<Vec<candle::Candle>, String> {
-    use std::collections::{BTreeMap, BTreeSet};
-
-    let outcome_error = |reason: String| {
-        auxiliary_minute_error(
-            symbol,
-            market_session,
-            trading_date,
-            signal_timeframe,
-            "slot_grid_unavailable",
-            reason,
-        )
-    };
-    let (source_slots, source_labels, target_by_ts) = match grid {
-        AuxiliaryMinuteGrid::Available {
-            source_slots,
-            source_labels,
-            target_by_ts,
-        } => (source_slots, source_labels, target_by_ts),
-        AuxiliaryMinuteGrid::KnownClosed => return Ok(Vec::new()),
-        AuxiliaryMinuteGrid::Unavailable(reason) => {
-            return Err(outcome_error(reason.clone()));
-        }
-    };
-
-    let mut selected = BTreeMap::new();
+    let mut selected = std::collections::BTreeMap::new();
     for bar in feed_1m {
-        if source_labels.contains(&bar.ts) {
-            if selected.insert(bar.ts, *bar).is_some() {
-                return Err(auxiliary_minute_error(
-                    symbol,
-                    market_session,
-                    trading_date,
-                    signal_timeframe,
-                    "duplicate_minute_label",
-                    format_args!("ts={}", bar.ts),
-                ));
-            }
-            continue;
+        if bar.ts > now_ts || !grid.windows.iter().any(|w| {
+            bar.ts >= w.start_ts && (bar.ts < w.end_ts || bar.ts == w.start_ts)
+        }) { continue; }
+        if bar.ts.rem_euclid(60) != 0 {
+            return Err(auxiliary_minute_error(symbol, market_session, trading_date,
+                signal_timeframe, "unexpected_minute_label", format_args!("ts={}", bar.ts)));
         }
-        if source_slots
-            .iter()
-            .any(|slot| bar.ts > slot.ts && bar.ts < slot.ts_end)
-        {
-            return Err(auxiliary_minute_error(
-                symbol,
-                market_session,
-                trading_date,
-                signal_timeframe,
-                "unexpected_minute_label",
-                format_args!("ts={}", bar.ts),
-            ));
-        }
-        // The realtime Redis series is integrated. Rows wholly outside this
-        // session (including J's NXT-only premarket) are not candidates.
-    }
-    if selected.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let selected_labels: BTreeSet<i64> = selected.keys().copied().collect();
-    let first = *selected_labels.first().expect("selected is non-empty");
-    let last = *selected_labels.last().expect("selected is non-empty");
-    if let Some(missing) = source_slots
-        .iter()
-        .filter(|slot| slot.ts >= first && slot.ts <= last)
-        .find(|slot| !selected_labels.contains(&slot.ts))
-    {
-        return Err(auxiliary_minute_error(
-            symbol,
-            market_session,
-            trading_date,
-            signal_timeframe,
-            "minute_gap",
-            format_args!(
-                "missing_ts={} observed_start={} observed_end={}",
-                missing.ts, first, last
-            ),
-        ));
-    }
-
-    let width = i64::from(crate::candle_time::minute_ncnt(signal_timeframe).unwrap_or(1)) * 60;
-    let mut observed_buckets: BTreeMap<i64, i64> = BTreeMap::new();
-    for ts in selected_labels.iter().copied() {
-        let bucket_ts = ts.div_euclid(width) * width;
-        if !target_by_ts.contains_key(&bucket_ts) {
-            return Err(auxiliary_minute_error(
-                symbol,
-                market_session,
-                trading_date,
-                signal_timeframe,
-                "unexpected_target_label",
-                format_args!("source_ts={ts} target_ts={bucket_ts}"),
-            ));
-        }
-        observed_buckets
-            .entry(bucket_ts)
-            .and_modify(|end| *end = (*end).max(ts))
-            .or_insert(ts);
-    }
-    for (bucket_ts, observed_end) in observed_buckets {
-        let target = &target_by_ts[&bucket_ts];
-        let completed = target.settled_at <= now_ts;
-        if let Some(missing) = source_slots
-            .iter()
-            .filter(|slot| slot.ts.div_euclid(width) * width == bucket_ts)
-            .filter(|slot| completed || slot.ts <= observed_end)
-            .find(|slot| !selected_labels.contains(&slot.ts))
-        {
-            return Err(auxiliary_minute_error(
-                symbol,
-                market_session,
-                trading_date,
-                signal_timeframe,
-                "minute_gap",
-                format_args!(
-                    "target_ts={bucket_ts} target_kind={:?} missing_ts={} observed_end={observed_end}",
-                    target.kind, missing.ts
-                ),
-            ));
+        if selected.insert(bar.ts, *bar).is_some() {
+            return Err(auxiliary_minute_error(symbol, market_session, trading_date,
+                signal_timeframe, "duplicate_minute_label", format_args!("ts={}", bar.ts)));
         }
     }
-
     Ok(selected.into_values().collect())
 }
 
-/// Keep completed bars for a session-aware auxiliary minute series using N2's
-/// actual slot settlement boundary. Historical bars precede today's first slot;
-/// today's rows must be declared slot labels and must have settled. This helper
-/// is intentionally minute-only so the shared D/W/M/Y visibility contract and
-/// the still-separate native 60m design remain unchanged.
-pub(crate) fn retain_settled_auxiliary_minutes<C: crate::candle_expectations::Calendar>(
-    engine: &crate::candle_expectations::ExpectationEngine<C>,
-    symbol: &str,
-    market_session: &str,
-    trading_date: chrono::NaiveDate,
+/// Completed means epoch bucket end, for every received minute bar.
+pub(crate) fn retain_settled_auxiliary_minutes(
     candles: Vec<candle::Candle>,
     signal_timeframe: &str,
     now_ts: i64,
 ) -> Result<Vec<candle::Candle>, String> {
-    use crate::candle_expectations::SlotOutcome;
-    use std::collections::BTreeMap;
-
-    let outcome_error = |reason: String| {
-        auxiliary_minute_error(
-            symbol,
-            market_session,
-            trading_date,
-            signal_timeframe,
-            "slot_grid_unavailable",
-            reason,
-        )
-    };
-    let slots = match engine
-        .expected_slots(
-            market_session,
-            trading_date,
-            &normalize_signal_timeframe(signal_timeframe),
-        )
-        .map_err(|error| outcome_error(error.to_string()))?
-    {
-        SlotOutcome::Available { slots, .. } => slots,
-        SlotOutcome::KnownClosed { .. } => return Ok(candles),
-        SlotOutcome::Unavailable { reason, .. } => return Err(outcome_error(reason)),
-    };
-    let Some(first_ts) = slots.first().map(|slot| slot.ts) else {
-        return Ok(candles);
-    };
-    let slots_by_ts: BTreeMap<_, _> = slots.iter().map(|slot| (slot.ts, slot)).collect();
-    Ok(candles
-        .into_iter()
-        .filter(|bar| {
-            bar.ts < first_ts
-                || slots_by_ts
-                    .get(&bar.ts)
-                    .is_some_and(|slot| slot.settled_at <= now_ts)
-        })
-        .collect())
+    let width = i64::from(crate::candle_time::minute_ncnt(signal_timeframe)
+        .ok_or("minute interval required")?) * 60;
+    Ok(candles.into_iter().filter(|bar| bar.ts + width <= now_ts).collect())
 }
-
-
-
-
 
 
 pub(crate) fn benchmark_market_for_symbol(
@@ -2162,7 +1452,6 @@ pub(super) mod tests {
         ] {
             let inside_ts = auxiliary_slots(&domestic, session, domestic_date, "1m")[0].ts;
             let selected = validate_auxiliary_feed_minutes(
-                &domestic,
                 "005930",
                 session,
                 domestic_date,
@@ -2190,7 +1479,6 @@ pub(super) mod tests {
         ] {
             let inside_ts = first(session);
             let selected = validate_auxiliary_feed_minutes(
-                &us,
                 "AAPL",
                 session,
                 us_date,
@@ -2207,60 +1495,18 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn astra_auxiliary_rejects_zero_to_four_source_rows_for_completed_five_minute_bar() {
-        let trading_date = chrono::NaiveDate::from_ymd_opt(2026, 9, 4).unwrap();
-        let engine = auxiliary_grid_engine(trading_date);
-        let target_ts = epoch("2026-09-04T10:00:00+09:00");
-        let source: Vec<_> = auxiliary_slots(&engine, "J", trading_date, "1m")
-            .into_iter()
-            .filter(|slot| slot.ts.div_euclid(300) * 300 == target_ts)
-            .map(|slot| auxiliary_bar(slot.ts, 123.0))
-            .collect();
-        assert_eq!(source.len(), 5);
-        assert!(
-            validate_auxiliary_feed_minutes(
-                &engine,
-                "005930",
-                "J",
-                trading_date,
-                &[],
-                "5m",
-                target_ts + 300,
-            )
-            .unwrap()
-            .is_empty(),
-            "0행은 상위 freshness가 stale로 분류하도록 빈 선택 결과여야 한다"
-        );
-        for count in 1..5 {
-            let error = validate_auxiliary_feed_minutes(
-                &engine,
-                "005930",
-                "J",
-                trading_date,
-                &source[..count],
-                "5m",
-                target_ts + 300,
-            )
-            .expect_err("완성 버킷의 1~4행은 결손이어야 한다");
-            assert!(
-                error.contains("reason=minute_gap"),
-                "count={count}: {error}"
-            );
-            assert!(error.contains("symbol=005930 session=J"), "{error}");
-        }
-        assert_eq!(
-            validate_auxiliary_feed_minutes(
-                &engine,
-                "005930",
-                "J",
-                trading_date,
-                &source,
-                "5m",
-                target_ts + 300,
-            )
-            .unwrap(),
-            source
-        );
+    fn degate_auxiliary_keeps_partial_and_zero_volume_without_calendar() {
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 9, 4).unwrap();
+        let ts = epoch("2026-09-04T10:00:00+09:00");
+        let rows = vec![auxiliary_bar(ts, 10.0),
+            candle::Candle::new(ts + 120, 999.0, 999.0, 999.0, 20.0, 0.0),
+            auxiliary_bar(ts + 180, 30.0)];
+        let selected = validate_auxiliary_feed_minutes("005930", "J", date, &rows, "5m", ts + 300).unwrap();
+        assert_eq!(selected, rows);
+        let bars = crate::candle_time::aggregate_minute_bars(&selected, 5);
+        assert_eq!(bars, vec![candle::Candle::new(ts, 10.0, 30.0, 10.0, 30.0, 2.0)]);
+        assert!(retain_settled_auxiliary_minutes(bars.clone(), "5m", ts + 299).unwrap().is_empty());
+        assert_eq!(retain_settled_auxiliary_minutes(bars.clone(), "5m", ts + 300).unwrap(), bars);
     }
 
     #[test]
@@ -2299,7 +1545,6 @@ pub(super) mod tests {
             .collect();
         assert_eq!(feed.len(), 3, "2분 부분봉 + 단일가 한 행");
         let selected = validate_auxiliary_feed_minutes(
-            &engine,
             "005930",
             "J",
             trading_date,
@@ -2317,12 +1562,10 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn astra_auxiliary_duplicate_unexpected_closed_unknown_and_daytime_wrap() {
+    fn auxiliary_duplicate_unexpected_and_daytime_wrap() {
         let trading_date = chrono::NaiveDate::from_ymd_opt(2026, 9, 4).unwrap();
-        let engine = auxiliary_grid_engine(trading_date);
         let ts = epoch("2026-09-04T10:00:00+09:00");
         let duplicate = validate_auxiliary_feed_minutes(
-            &engine,
             "005930",
             "J",
             trading_date,
@@ -2333,7 +1576,6 @@ pub(super) mod tests {
         .unwrap_err();
         assert!(duplicate.contains("reason=duplicate_minute_label"));
         let unexpected = validate_auxiliary_feed_minutes(
-            &engine,
             "005930",
             "J",
             trading_date,
@@ -2343,52 +1585,6 @@ pub(super) mod tests {
         )
         .unwrap_err();
         assert!(unexpected.contains("reason=unexpected_minute_label"));
-
-        let mut closed_calendar = crate::candle_expectations::tests::MemoryCalendar::default();
-        closed_calendar.0.insert(
-            ("kr".into(), "krx".into(), trading_date),
-            crate::candle_expectations::tests::entry(
-                "kr",
-                "krx",
-                trading_date,
-                crate::candle_expectations::CalendarState::ConfirmedClosed,
-            ),
-        );
-        let closed = crate::candle_expectations::ExpectationEngine::with_calendar(
-            closed_calendar,
-            &crate::calendar_contract::contract_dir(),
-            0,
-        )
-        .unwrap();
-        assert!(validate_auxiliary_feed_minutes(
-            &closed,
-            "005930",
-            "J",
-            trading_date,
-            &[auxiliary_bar(ts, 1.0)],
-            "1m",
-            i64::MAX / 4,
-        )
-        .unwrap()
-        .is_empty());
-
-        let unknown = crate::candle_expectations::ExpectationEngine::with_calendar(
-            crate::candle_expectations::tests::MemoryCalendar::default(),
-            &crate::calendar_contract::contract_dir(),
-            0,
-        )
-        .unwrap();
-        let error = validate_auxiliary_feed_minutes(
-            &unknown,
-            "005930",
-            "J",
-            trading_date,
-            &[auxiliary_bar(ts, 1.0)],
-            "1m",
-            i64::MAX / 4,
-        )
-        .unwrap_err();
-        assert!(error.contains("reason=slot_grid_unavailable"));
 
         let sunday_daytime = chrono::DateTime::parse_from_rfc3339("2026-03-08T21:00:00-04:00")
             .unwrap()
@@ -2597,7 +1793,6 @@ pub(super) mod tests {
             assert!(slots.windows(2).all(|w| w[1].ts - w[0].ts == 60));
             let feed: Vec<_> = slots.iter().map(|s| auxiliary_bar(s.ts, 123.0)).collect();
             let selected = validate_auxiliary_feed_minutes(
-                &engine,
                 "AAPL",
                 "daytime",
                 day,
@@ -2643,10 +1838,6 @@ pub(super) mod tests {
                     .unwrap();
                 let historical = auxiliary_bar(settled.ts - 86_400, 100.0);
                 let visible = retain_settled_auxiliary_minutes(
-                    &engine,
-                    "fixture",
-                    session,
-                    day,
                     vec![
                         historical,
                         auxiliary_bar(settled.ts, 123.0),

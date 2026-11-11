@@ -49,7 +49,6 @@ func marketIndexTimeprice(d *Deps) fiber.Handler {
 			payload := cloneMarketPayload(entry.payload)
 			if payload["chart_data_as_of"] != time.Now().In(kstZone).Format("20060102") {
 				isolateIndexDisplayBars(payload)
-				payload["chart_intraday_verified"] = false
 			}
 			return c.JSON(payload)
 		}
@@ -63,7 +62,6 @@ func marketIndexTimeprice(d *Deps) fiber.Handler {
 				isolateIndexDisplayBars(stale)
 				stale["chart_freshness"] = "stale"
 				stale["freshness"] = "stale"
-				stale["chart_intraday_verified"] = false
 				stale["stale"] = true
 				stale["stale_reason"] = "KIS index representative index quote is unavailable"
 				return c.JSON(stale)
@@ -95,14 +93,16 @@ func marketIndexTimeprice(d *Deps) fiber.Handler {
 			result["chart_continuity"] = cache.Continuity
 			reason := cacheErr
 			if reason == "" {
-				reason = chartCacheNote(cache.chartCacheResponse)
+				reason = chartCacheDisplayNote(cache.chartCacheResponse)
 			}
 			if reason == "" && len(cache.Bars) == 0 {
 				reason = "지수 분봉 없음"
 			}
 			bars := cache.Bars
-			if reason != "" {
+			if len(bars) == 0 {
 				bars = cache.DisplayBars
+			}
+			if reason != "" {
 				result["chart_freshness"] = "unavailable"
 				result["chart_stale_reason"] = reason
 			}
@@ -112,9 +112,10 @@ func marketIndexTimeprice(d *Deps) fiber.Handler {
 					c := bar.Candle
 					candles = append(candles, fiber.Map{"ts": c.Ts, "open": c.Open, "high": c.High, "low": c.Low, "close": c.Close, "volume": c.Volume})
 				}
+				boundary, _ = indexMinuteBoundary(c, d, now, bars...)
 				rows := indexMinuteCandlesToKISOutput(candles)
 				chartMeta := addIndexFreshness(fiber.Map{}, rows, boundary)
-				if reason == "" {
+				if len(cache.Bars) > 0 {
 					result["output"] = rows
 				} else {
 					result["display_bars"] = rows
@@ -125,9 +126,6 @@ func marketIndexTimeprice(d *Deps) fiber.Handler {
 				if reason != "" {
 					result["chart_freshness"] = "stale"
 				}
-				// Core healthy covers every elapsed calendar slot in this one day.
-				// A holiday/previous-day cache is never promoted to today.
-				result["chart_intraday_verified"] = reason == "" && boundary.Date == now.In(kstZone).Format("20060102") && chartMeta["data_as_of"] == boundary.Date
 				if reason, ok := chartMeta["stale_reason"]; ok {
 					result["chart_stale_reason"] = reason
 				}
@@ -139,7 +137,7 @@ func marketIndexTimeprice(d *Deps) fiber.Handler {
 }
 
 // The benchmark reader consumes output without inspecting freshness metadata.
-// A cached failure/day rollover therefore keeps rows exclusively for display.
+// Keep prior observations available for display without treating them as current.
 func isolateIndexDisplayBars(payload fiber.Map) {
 	if rows := asArray(payload["output"]); len(rows) > 0 {
 		payload["display_bars"] = rows
@@ -147,42 +145,21 @@ func isolateIndexDisplayBars(payload fiber.Map) {
 	payload["output"] = []any{}
 }
 
-// Minute charts may use today's confirmed open day before daily finality.
-// The core still owns session windows, settlement and complete-prefix checks.
-func indexMinuteBoundary(c *fiber.Ctx, d *Deps, now time.Time) (indexCalendarBoundary, error) {
+// Actual observations own their market date. Before any rows arrive, use the
+// regular opening clock and weekdays; calendar entries are diagnostic only.
+func indexMinuteBoundary(c *fiber.Ctx, d *Deps, now time.Time, received ...chartCacheBar) (indexCalendarBoundary, error) {
+	timestamps := make([]int64, 0, len(received))
+	for _, bar := range received {
+		timestamps = append(timestamps, bar.Candle.Ts)
+	}
+	day := chartObservedDate(now, kstZone, 9*60, timestamps...)
+	boundary := indexCalendarBoundary{Date: day.Format("20060102"), CheckedAt: now}
 	if d != nil {
-		date := now.In(kstZone).Format("20060102")
-		entry, err := wtsCalendarForDeps(d).MarketLiveEntry("kr", "krx", date)
-		if err == nil && entry.State == calendarConfirmedOpen {
-			declaration, ok := projectionDomesticDeclaration()
-			open, known := declaration.Boundaries[declaration.Projections.EvaluationSessions["J"].OpenBoundary]
-			if officialTagged(entry) {
-				known = false
-				for _, value := range oa(entry.Proof.Official.Entry["windows"]) {
-					window := oo(value)
-					if window["window_code"] == "regular" {
-						var e error
-						open, e = boundaryClock(osText(window["start"]))
-						known = e == nil && officialAdmitted(entry)
-					}
-				}
-			} else if entry.BoundaryOverrides != nil {
-				known = false
-				for _, window := range entry.BoundaryOverrides.Windows {
-					if window.WindowCode == "regular" {
-						var e error
-						open, e = boundaryClock(window.Start)
-						known = e == nil
-					}
-				}
-			}
-			local := now.In(kstZone)
-			if ok && known && local.Hour()*3600+local.Minute()*60+local.Second() >= open {
-				return indexCalendarBoundary{Date: date, Source: entry.Source, CheckedAt: now}, nil
-			}
+		if entry, err := wtsCalendarForDeps(d).MarketLiveEntry("kr", "krx", boundary.Date); err == nil {
+			boundary.Source = entry.Source
 		}
 	}
-	return latestConfirmedKRXTradingDay(c.UserContext(), d, now)
+	return boundary, nil
 }
 
 // indexRootQuoteToKISOutput maps the official KIS root quote to the existing

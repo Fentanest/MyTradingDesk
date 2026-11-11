@@ -29,8 +29,7 @@ import (
 // basis (kst_naive_to_epoch) so live and stored bars share one timeline.
 // N17 attaches the public owner/flush identity and W-N15 adds the actual receive
 // observation time to the Redis JSON. Allocator tokens remain private. Readers
-// must still reject mixed owner generations; generated gap bars are storage
-// artifacts and their receipt is never a no-trade observation proof.
+// must still reject mixed owner generations. Only observed bars are published.
 //
 // 2026-07-30 정규화 이전에는 "KST 벽시계를 UTC epoch 로 인코딩" 했다. 국장 단일
 // 시장에서는 상대적으로 맞았지만 `now()` 와 비교하면 9시간 어긋났고, 미장
@@ -44,28 +43,8 @@ import (
 // 1분봉이 세션 경계를 가로지르지 않는 근거: ET 경계 04:00/09:30/16:00/20:00 과 국장
 // 경계가 전부 분 단위라 한 봉은 항상 한 세션에 온전히 속한다.
 //
-// # 빈 분을 **채운다** — 영속 스토어와 같은 규약 (2026-08-19)
-//
-// 표준 관례는 장중 매 분에 봉이 하나이고, 체결이 없는 분은 직전 종가로
-// `O=H=L=C`·`v=0` 을 채운다. **영속 캔들 스토어는 그 관례를 따른다**(실측
-// `candle-store/krx/1m/039980.csv` 최근 600행 중 `v=0` 73행, 종목 불문 정규장
-// 10~14시가 60봉/60분).
-//
-// 종전에는 이 롤업만 채우지 않아, `market_minute_candles.go` 가 스토어(과거)와 이
-// 롤업(오늘)을 한 계열로 병합하면 **오늘 구간만 밀도가 낮았다.** 비유동 종목일수록
-// 컸다 — 실측 `GLSI` 는 미장 정규장에도 시간당 13~23봉뿐이었다(유동 종목은 60/60 이라
-// 눈에 띄지 않아 오래 숨어 있었다). 증상은 둘이었다: 차트에서 과거는 이어지고 오늘만
-// 조각나고(`spark-path.ts` 가 연속 3칸 결측부터 선을 끊는다), 1분봉 위 SMA(20) 같은
-// **봉 개수 창**이 과거 20분 / 오늘은 그 이상을 덮었다.
-//
-// 채움 규칙과 채우지 않는 경우는 [gapFillers] 주석에 있다. **읽기 쪽이 아니라 쓰기
-// 쪽에서 채운다** — Redis 를 읽는 모든 소비자(코어엔진 평가·프리뷰, 게이트웨이,
-// 프런트)가 한 규약을 보고, 읽을 때마다 채우는 중복이 없다. 대가는 Redis 사용량
-// 약 3배다(실측 166MB → 500MB 안팎 추정, `maxmemory 3gb` 대비 충분).
-//
-// 상위 시간대 집계는 이 변경과 무관하다 — `aggregateFeedBars`(Go)·
-// `aggregate_minute_bars`(Rust) 둘 다 `ts % step` 시간 버킷이라 입력 밀도와 무관하게
-// 5m/15m 경계와 OHLC 가 정확했다. 거래량은 v=0 봉이 더해져도 합이 같다.
+// Missing minutes remain absent in Redis. The shared chart projection may draw
+// display-only horizontal candles; generated prices never enter official inputs.
 
 const (
 	// 봉을 **개수가 아니라 나이**로 자른다.
@@ -183,63 +162,6 @@ type minuteBar struct {
 	observation   observationRef
 	observedTrade bool
 	authority     WriterReceipt
-}
-
-// 채움을 허용하는 최대 공백. **세션 경계·야간 공백을 넘어 채우지 않기 위한 상한**이다.
-//
-// 근거: 실제 장 사이의 최단 야간 공백이 8시간이다(미장 애프터 종료 09:00 KST →
-// 다음 프리마켓 개시 17:00 KST). 국장은 12시간(NXT 애프터 20:00 → NXT 프리 08:00).
-// 6시간은 그 아래이면서, 한 세션 안의 어떤 공백보다 넉넉하다(가장 긴 정규장이 국장
-// 6시간 20분·미장 6시간 30분인데, 그만큼 거래가 없던 종목은 애초에 봉이 두 개뿐이라
-// 채워 봐야 의미가 없다).
-const candleFillMaxGap = 6 * time.Hour
-
-// gapFillers 는 `prev` 다음 분부터 `nextTs` 직전까지의 **빈 분 봉**을 만든다.
-//
-// # 왜 채우나 — 영속 스토어와 규약을 맞추기 위해서다
-//
-// 표준 관례는 장중 매 분에 봉이 하나이고, 체결이 없는 분은 직전 종가로
-// `O=H=L=C`·`v=0` 을 채운다. **영속 캔들 스토어는 그렇게 한다**(실측
-// `candle-store/krx/1m/039980.csv` 최근 600행 중 `v=0` 73행). 그런데 이 실시간 롤업은
-// 채우지 않아서, `market_minute_candles.go` 가 과거(스토어)와 오늘(롤업)을 한 계열로
-// 병합하면 **오늘 구간만 밀도가 낮아졌다.** 비유동 종목일수록 컸다 — 실측 `GLSI` 는
-// 미장 정규장에도 시간당 13~23봉뿐이었다(유동 종목은 60/60 이라 눈에 띄지 않는다).
-//
-// 증상 둘: 차트에서 같은 종목인데 과거는 이어지고 오늘만 조각나고(프런트
-// `spark-path.ts` 가 연속 3칸 결측부터 선을 끊는다), 1분봉 위의 SMA(20) 같은 **봉 개수
-// 창**이 과거 구간에서는 20분인데 오늘 구간에서는 그보다 긴 시간을 덮었다.
-//
-// # 채우지 않는 세 경우
-//
-//   - **세션이 다르면** 채우지 않는다. 08:50(nxt_pre) → 09:01(regular) 사이를 채우면
-//     그 봉에 어느 세션 라벨을 달지가 임의가 된다. 라벨은 지어내지 않는다.
-//   - **세션 코드를 모르면**(빈 문자열) 채우지 않는다. 같은 이유다.
-//   - **공백이 `candleFillMaxGap` 을 넘으면** 채우지 않는다. 같은 세션 코드라도
-//     `regular` 는 날마다 반복되므로, 어제 종가와 오늘 시가 사이를 이어 버리면
-//     밤새 가짜 봉이 생긴다.
-//
-// # 채우는 범위
-//
-// **관측 사이만** 채운다 — 세션 시작까지 소급하지도, 마지막 체결 이후 마감까지
-// 늘리지도 않는다. 그 둘은 "체결이 있었다" 는 사실을 넘어서는 추정이고, 차트가
-// 선을 잇는 데는 관측 사이 보간이면 충분하다.
-func gapFillers(prev *minuteBar, nextTs int64, session string) []minuteBar {
-	if prev == nil || prev.Sess == "" || prev.Sess != session {
-		return nil
-	}
-	gap := nextTs - prev.Ts
-	if gap <= 60 || gap > int64(candleFillMaxGap/time.Second) {
-		return nil
-	}
-	out := make([]minuteBar, 0, gap/60-1)
-	for t := prev.Ts + 60; t < nextTs; t += 60 {
-		out = append(out, minuteBar{
-			Ts: t, Open: prev.Cls, High: prev.Cls, Low: prev.Cls, Cls: prev.Cls,
-			Vol: 0, Sess: prev.Sess, CaptureCoverage: prev.CaptureCoverage,
-			Finality: "final", Source: prev.Source, Origin: "filler", authority: prev.authority,
-		})
-	}
-	return out
 }
 
 // 봉 쓰기 판정 결과. Lua 스크립트의 첫 분기와 1:1 대응한다.
@@ -599,18 +521,8 @@ func (r *MinuteRoller) observe(ctx context.Context, shcode string, price, vol fl
 			if !observedAt.IsZero() {
 				bar.ObservedAt = observedAt.UTC().Format(time.RFC3339Nano)
 			}
-			// 직전 봉과 이번 분 사이의 **빈 분을 채운다**(gapFillers 주석).
-			var fillers []minuteBar
-			if !authorityChanged {
-				fillers = gapFillers(&bar, ts, session)
-			}
 			r.mu.Unlock()
 			r.flush(ctx, shcode, &bar)
-			// **오름차순으로 흘려보낸다.** Lua 는 꼬리 ts 보다 큰 것만 append 하고
-			// 작으면 stale 로 거부한다 — 순서가 뒤집히면 채움이 통째로 버려진다.
-			for i := range fillers {
-				r.flush(ctx, shcode, &fillers[i])
-			}
 			r.mu.Lock()
 		}
 		current := &minuteBar{
@@ -685,10 +597,9 @@ func (r *MinuteRoller) flush(ctx context.Context, shcode string, bar *minuteBar)
 			switch {
 			case strings.Contains(strings.ToLower(bar.Source), "seed"):
 				bar.Origin = "seed"
-			case bar.observedTrade:
-				bar.Origin = "observed"
 			default:
-				bar.Origin = "filler"
+				// Every rolled bar is a received trade; the feed no longer creates filler bars.
+				bar.Origin = "observed"
 			}
 		}
 	}

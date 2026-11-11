@@ -300,7 +300,7 @@ func TestN18AftermarketETPExecutePreAndRegularReachMockUpstreamWithoutRevision(t
 	}
 }
 
-func TestN18AftermarketETPExecuteA0MakesNoOAuthAccountOrOrderCall(t *testing.T) {
+func TestN18AftermarketETPExecuteWithoutConsentMakesNoUpstreamCall(t *testing.T) {
 	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
 	var upstreamCalls atomic.Int64
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -323,15 +323,12 @@ func TestN18AftermarketETPExecuteA0MakesNoOAuthAccountOrOrderCall(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer response.Body.Close()
-	var payload map[string]any
-	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
-		t.Fatal(err)
-	}
-	if response.StatusCode != fiber.StatusUnprocessableEntity || payload["sent"] != false {
-		t.Fatalf("status=%d payload=%v", response.StatusCode, payload)
+	raw, _ := io.ReadAll(response.Body)
+	if response.StatusCode != fiber.StatusForbidden || !bytes.Contains(raw, []byte("live orders require X-Confirm-Live: yes")) {
+		t.Fatalf("status=%d body=%s", response.StatusCode, raw)
 	}
 	if upstreamCalls.Load() != 0 {
-		t.Fatalf("A0 ETF execute reached OAuth/account/order upstream %d times", upstreamCalls.Load())
+		t.Fatalf("unconfirmed ETF execute reached OAuth/account/order upstream %d times", upstreamCalls.Load())
 	}
 }
 

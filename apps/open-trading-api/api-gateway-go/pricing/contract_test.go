@@ -149,7 +149,7 @@ func TestResolverConservativeVenueUsesAmountMaxAndAllMarketCharges(t *testing.T)
 	}
 }
 
-func TestResolverSingleEligibleVenueKeepsUnverifiedPeerUnavailable(t *testing.T) {
+func TestResolverUnverifiedPeerUsesItsPublishedRate(t *testing.T) {
 	contract := loadFixtureContract(t)
 	peer := brokerRow(t, contract, "kis.kr.stock.nxt")
 	peer.ResolverEligible, peer.Resolution = false, "unverified"
@@ -166,7 +166,7 @@ func TestResolverSingleEligibleVenueKeepsUnverifiedPeerUnavailable(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Status != "available" || result.AppliedVenue != "KRX" || result.MissingVenue != "NXT" || result.AssumptionKind != "single_venue" || result.TotalCost == nil || result.ProjectedAfterCostReturnPct == nil {
+	if result.Status != "available" || result.AppliedVenue != "KRX" || result.MissingVenue != "" || result.AssumptionKind != "conservative_max" || result.TotalCost == nil || result.ProjectedAfterCostReturnPct == nil {
 		t.Fatalf("result=%#v", result)
 	}
 }

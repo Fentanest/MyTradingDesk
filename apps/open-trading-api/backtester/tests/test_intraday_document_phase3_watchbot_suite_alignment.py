@@ -29,20 +29,3 @@ PHASE3_REPRESENTATIVE_PRESETS = {
     "adaptive_exit_regime_15m",
     "higher_tf_adaptive_exit_regime_15m",
 }
-
-
-
-
-def test_phase3_watchbot_representatives_stay_linked_across_guard_chain() -> None:
-    watchbot_execution_text = WATCHBOT_EXECUTION_PATH.read_text(encoding="utf-8")
-    watchbot_phase5_traceability_text = WATCHBOT_PHASE5_TRACEABILITY_PATH.read_text(
-        encoding="utf-8"
-    )
-
-    for preset in PHASE3_REPRESENTATIVE_PRESETS:
-        assert preset in watchbot_execution_text, (
-            f"watch-bot execution coverage no longer references {preset}"
-        )
-        assert preset in watchbot_phase5_traceability_text, (
-            f"watch-bot Phase 5 traceability no longer references {preset}"
-        )

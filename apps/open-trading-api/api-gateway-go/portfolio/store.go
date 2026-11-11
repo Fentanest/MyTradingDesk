@@ -237,7 +237,10 @@ func (s *Store) LatestGlobalExchangeRate(broker, accountRef string) (ExchangeRat
 		if snapshot.Broker != broker || snapshot.AccountRef != accountRef || snapshot.Scope != "global" || snapshot.LogicalDate != date {
 			return ExchangeRate{}, fmt.Errorf("snapshot identity mismatch: %s", entry.Name())
 		}
-		return snapshot.ExchangeRate, nil
+		if snapshot.ExchangeRate == nil {
+			return ExchangeRate{}, fmt.Errorf("exchange_rate_unavailable")
+		}
+		return *snapshot.ExchangeRate, nil
 	}
 	return ExchangeRate{}, os.ErrNotExist
 }

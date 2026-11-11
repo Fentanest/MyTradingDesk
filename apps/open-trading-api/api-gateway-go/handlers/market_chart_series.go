@@ -41,41 +41,6 @@ type chartSeriesRequest struct {
 	DisplayAcquisition *minuteAcquisitionRequest `json:"display_acquisition,omitempty"`
 }
 
-type chartWindowPlan struct {
-	oldest, newest time.Time
-	count          int
-	truncated      bool
-}
-
-// Calendar/session readers supply the number of started slots for each date.
-// Zero means no eligible input; neither market invents weekday/open-day rules.
-func planChartWindow(start *time.Time, end time.Time, wanted, capacity int, slotsFor func(time.Time) (int, error)) (plan chartWindowPlan, err error) {
-	slots := 0
-	for day := end; start == nil || !day.Before(*start); day = day.AddDate(0, 0, -1) {
-		n, readErr := slotsFor(day)
-		if readErr != nil {
-			return plan, readErr
-		}
-		if n == 0 {
-			continue
-		}
-		if capacity > 0 && slots+n > capacity {
-			plan.truncated = true
-			break
-		}
-		if plan.count == 0 {
-			plan.newest = day
-		}
-		plan.oldest = day
-		plan.count++
-		slots += n
-		if wanted > 0 && plan.count == wanted {
-			break
-		}
-	}
-	return plan, nil
-}
-
 func planChartRequest(ctx context.Context, key chartCacheKey, start, end, now time.Time) chartSeriesRequest {
 	in := chartSeriesRequest{Key: key, From: start.Format("2006-01-02"), To: end.Format("2006-01-02"), AsOf: now.UTC().Format(time.RFC3339), MinBars: 1}
 	if entry, ok := ctx.Value(minuteContextKey{}).(*minuteEntry); ok {
@@ -235,12 +200,12 @@ func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now t
 	if json.Unmarshal(body, &out) != nil || out.Key != in.Key || out.Source != policy.provider || out.AsOf != in.AsOf || out.Bars == nil || out.Health == "" {
 		return chartCacheResponse{}, "시세 응답 확인 실패"
 	}
-	if in.DisplayAcquisition != nil {
+	if in.DisplayAcquisition != nil && !(out.Acquisition == nil && !out.Verified && out.Reason == "history_consumer_expired") {
 		a := out.Acquisition
 		if a == nil || a.Contract != "minute_first_page_v1" || !oneOf(a.State, "partial", "finished", "failed", "expired") ||
 			a.Generation != in.DisplayAcquisition.RequestGeneration || a.Deadline != in.DisplayAcquisition.AcquisitionControl.Deadline ||
 			a.Revision < 1 || a.Revision > 2 || a.ID == "" || a.Calls != out.ProviderCalls ||
-			(a.State == "partial" && (a.Continuation == nil || out.Verified || len(out.Bars) != 0 ||
+			(a.State == "partial" && (a.Continuation == nil || out.Verified ||
 				a.Complete || a.PaginationComplete || (len(out.MinuteDisplay) > 0 && string(out.MinuteDisplay) != "null"))) {
 			return chartCacheResponse{}, "시세 응답 확인 실패"
 		}
@@ -257,10 +222,12 @@ func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now t
 		if minute {
 			date, future = policy.minuteDate(at), c.Ts > now.Unix()
 		}
-		if c.Ts <= previous || future || date < chartPeriodDate(first, in.Key.Timeframe) || date > chartPeriodDate(last, in.Key.Timeframe) ||
+		// Desk days/to are resolved by core; the transport from/to are placeholders.
+		if c.Ts <= previous || future || (in.Desk == nil && (date < chartPeriodDate(first, in.Key.Timeframe) || date > chartPeriodDate(last, in.Key.Timeframe))) ||
 			(policy.session != nil && minute && in.Key.Session != "all" && policy.session(at) != in.Key.Session) ||
 			!finiteQuoteNumber(c.Open) || !finiteQuoteNumber(c.High) || !finiteQuoteNumber(c.Low) || !finiteQuoteNumber(c.Close) || !finiteQuoteNumber(c.Volume) ||
-			c.Low <= 0 || c.High < c.Open || c.High < c.Close || c.Low > c.Open || c.Low > c.Close || c.Volume < 0 ||
+			c.Open <= 0 || c.High <= 0 || c.Low <= 0 || c.Close <= 0 || c.Volume < 0 ||
+			(c.Volume > 0 && (c.High < c.Open || c.High < c.Close || c.Low > c.Open || c.Low > c.Close)) ||
 			(bar.State != "Closed" && bar.State != "Forming") || (bar.State == "Closed" && bar.Settlement > now.Unix()) {
 			return chartCacheResponse{}, "봉 확인 실패"
 		}
@@ -273,13 +240,11 @@ func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now t
 		}
 		previous = c.Ts
 	}
-	if !out.Verified || out.Health == "query_failed" || out.Health == "unverified" {
-		if minute && out.Health == "unverified" && out.Reason == "history_backfill_in_progress" {
-			count := len(out.Bars)
-			out.BackfillBars = &count
-		}
-		out.Bars = []chartCacheBar{}
+	if minute && out.Reason == "history_backfill_in_progress" {
+		count := len(out.Bars)
+		out.BackfillBars = &count
 	}
+
 	return out, ""
 }
 
@@ -324,6 +289,27 @@ func expireChartAuthority(out map[string]any, clear map[string]any) {
 }
 
 // Shared empty/failure/pending transition after decoding provider wire facts.
+// The market supplies its clock/zone; received timestamps always win.
+func chartObservedDate(now time.Time, zone *time.Location, openingMinute int, received ...int64) time.Time {
+	day := now.In(zone)
+	if len(received) > 0 {
+		latest := received[0]
+		for _, ts := range received[1:] {
+			if ts > latest {
+				latest = ts
+			}
+		}
+		return time.Unix(latest, 0).In(zone)
+	}
+	if day.Hour()*60+day.Minute() < openingMinute {
+		day = day.AddDate(0, 0, -1)
+		for day.Weekday() == time.Saturday || day.Weekday() == time.Sunday {
+			day = day.AddDate(0, 0, -1)
+		}
+	}
+	return day
+}
+
 func chartSeriesHTTPStatus(failure, emptyKind string) int {
 	if failure != "" || emptyKind == "query_failed" {
 		return fiber.StatusBadGateway

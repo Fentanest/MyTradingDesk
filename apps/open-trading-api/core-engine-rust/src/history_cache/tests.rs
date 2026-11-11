@@ -10,6 +10,7 @@ mod minute_resume;
 mod first_minute;
 mod first502;
 mod first502_r2;
+mod degate;
 
 #[tokio::test]
 async fn live2_f3_period_window_keeps_two_anchors_and_real_gaps() {
@@ -69,8 +70,9 @@ async fn live2_f3_period_window_keeps_two_anchors_and_real_gaps() {
             *omitted.lock().unwrap() = "20260630".into();
             r.key.symbol = "000660".into(); r.from = from.parse().unwrap();
             let gap = read(root.root(), &r, &mut p).await.unwrap();
-            assert_eq!(gap.health, Health::Gap);
-            assert!(gap.continuity.iter().any(|c| c.state == Health::Gap));
+            assert_eq!(gap.health, Health::Healthy);
+            assert_eq!(gap.bars.len(), 3);
+            assert!(gap.continuity.iter().all(|c| c.state == Health::Healthy));
         }
         server.abort();
     }
@@ -109,7 +111,7 @@ async fn live2_kis_opening_cursor_repeat_ends_without_hiding_conflicts() {
         let result = p.fetch(&r, &mut calls).await;
         assert_eq!(calls, 2);
         if conflict {
-            assert_eq!(result.err().unwrap().reason, "provider_response_invalid");
+            assert_eq!(result.unwrap().failure.unwrap().reason, "provider_response_invalid");
         } else {
             let batch = result.unwrap();
             assert_eq!(batch.bars.len(), 1);
@@ -137,7 +139,7 @@ fn sw_p14_index_minutes(day: &str, first_slot: i64) -> Batch {
 }
 
 #[tokio::test]
-async fn sw_p14_expired_index_window_starts_fresh_and_keeps_missing_days_blocked() {
+async fn sw_p14_expired_index_window_starts_fresh_without_invented_days() {
     let root = FixtureRoot::new();
     let mut r = request("5m");
     r.key.symbol = "0001".into();
@@ -166,39 +168,38 @@ async fn sw_p14_expired_index_window_starts_fresh_and_keeps_missing_days_blocked
     let fresh = read(root.root(), &r, &mut p).await.unwrap();
     assert!(fresh.discarded && fresh.verified);
     assert_eq!(fresh.provider_calls, 1);
-    assert_eq!(fresh.health, Health::ProviderNotProvided);
-    assert!(fresh.block_new_buy && fresh.block_additional_entry);
-    assert_eq!(fresh.display_bars.len(), 98);
+    assert_eq!(fresh.health, Health::Healthy);
+    assert!(!fresh.block_new_buy && !fresh.block_additional_entry);
+    assert_eq!(fresh.display_bars.len(), 102);
     let saved = load(&root.path(&r.key), &r.key).unwrap().unwrap();
-    assert_eq!(saved.bars.len(), 98);
+    assert_eq!(saved.bars.len(), 102);
     assert!(saved.bars.iter().all(|c| provider::bar_date(&r.key, c.ts).unwrap() >= "2026-10-19".parse().unwrap()));
     for day in [14, 15, 16] {
         let missing: Vec<_> = fresh.continuity.iter().filter(|s|
             provider::bar_date(&r.key, s.ts).unwrap().day() == day).collect();
-        assert_eq!(missing.len(), 77);
-        assert!(missing.iter().all(|s| s.state == Health::ProviderNotProvided));
+        assert!(missing.is_empty(), "no invented calendar rows");
     }
     // 10/17 is Saturday: no invented expected slot or candle on a closed day.
     assert!(fresh.continuity.iter().all(|s| provider::bar_date(&r.key, s.ts).unwrap().day() != 17));
-    // Subsequent automated consumption must not treat these gaps as pre-listing.
+    // Subsequent consumption also uses the actual provider rows.
     let mut p = Fixture::new(vec![Ok(supply())]);
     let automated = read_for_consumer(root.root(), &r, &mut p, true).await.unwrap();
-    assert_eq!(automated.health, Health::ProviderNotProvided);
-    assert!(automated.block_new_buy && automated.block_additional_entry);
+    assert_eq!(automated.health, Health::Healthy);
+    assert!(!automated.block_new_buy && !automated.block_additional_entry);
     // Normal control: the current day now validates against newly saved anchors.
     r.from = r.to;
     let mut p = Fixture::new(vec![Ok(supply())]);
     let same_day = read(root.root(), &r, &mut p).await.unwrap();
     assert!(!same_day.discarded && same_day.verified);
     assert_eq!(same_day.health, Health::Healthy);
-    assert_eq!(same_day.bars.len(), 77);
-    assert_eq!(same_day.display_bars.len(), 77);
+    assert_eq!(same_day.bars.len(), 79);
+    assert_eq!(same_day.display_bars.len(), 79);
     assert_eq!(same_day.provider_calls, 1);
     assert!(!same_day.block_new_buy);
 }
 
 #[tokio::test]
-async fn sw_p14_index_overlap_still_rejects_missing_or_changed_anchor() {
+async fn sw_p14_index_overlap_failure_preserves_received_rows() {
     let root = FixtureRoot::new();
     let mut r = request("5m");
     r.key.symbol = "0001".into();
@@ -209,7 +210,6 @@ async fn sw_p14_index_overlap_still_rejects_missing_or_changed_anchor() {
     r.min_bars = 1;
     let mut p = Fixture::new(vec![Ok(sw_p14_index_minutes("20", 0))]);
     assert_eq!(read(root.root(), &r, &mut p).await.unwrap().health, Health::Healthy);
-    let raw = std::fs::read(root.path(&r.key)).unwrap();
     let saved = load(&root.path(&r.key), &r.key).unwrap().unwrap();
     let last = saved.bars.last().unwrap().ts;
     let mut missing = sw_p14_index_minutes("20", 0);
@@ -217,8 +217,9 @@ async fn sw_p14_index_overlap_still_rejects_missing_or_changed_anchor() {
     let mut p = Fixture::new(vec![Ok(missing)]);
     let rejected = read(root.root(), &r, &mut p).await.unwrap();
     assert_eq!(rejected.reason.as_deref(), Some("overlap_verification_unavailable"));
-    assert!(!rejected.verified && rejected.block_new_buy && rejected.bars.is_empty());
-    assert_eq!(std::fs::read(root.path(&r.key)).unwrap(), raw);
+    assert!(!rejected.verified && rejected.block_new_buy);
+    assert_eq!(rejected.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), saved.bars);
+    assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars, saved.bars);
     let mut changed = sw_p14_index_minutes("20", 0);
     changed.bars.insert(last, candle(last, 200.0));
     // Preserve mismatch discard + fresh refetch, including its failure semantics.
@@ -227,9 +228,10 @@ async fn sw_p14_index_overlap_still_rejects_missing_or_changed_anchor() {
     })]);
     let rejected = read(root.root(), &r, &mut p).await.unwrap();
     assert!(rejected.discarded && !rejected.verified && rejected.block_new_buy);
-    assert!(rejected.bars.is_empty() && rejected.display_bars.is_empty());
+    assert_eq!(rejected.bars.last().unwrap().candle.close, 200.0);
+    assert_eq!(rejected.display_bars.iter().map(|b| b.candle).collect::<Vec<_>>(), rejected.bars.iter().map(|b| b.candle).collect::<Vec<_>>());
     assert_eq!(rejected.provider_calls, 2);
-    assert!(!root.path(&r.key).exists());
+    assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars, rejected.bars.iter().map(|b| b.candle).collect::<Vec<_>>());
 }
 
 #[test]
@@ -262,7 +264,8 @@ async fn sw_p14_closed_index_display_survives_overlap_failure_without_entry_elig
         let mut p = Fixture::new(vec![Ok(Batch::default())]);
         let last = read(root.root(), &r, &mut p).await.unwrap();
         assert_eq!(last.reason.as_deref(), Some("overlap_verification_unavailable"));
-        assert!(last.bars.is_empty() && !last.verified && last.block_new_buy && last.block_additional_entry);
+        assert_eq!(last.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), healthy.bars.iter().map(|b| b.candle).collect::<Vec<_>>());
+        assert!(!last.verified && last.block_new_buy && last.block_additional_entry);
         assert_eq!(last.display_bars.len(), healthy.bars.len());
         assert_eq!(last.display_bars.last().unwrap().candle.ts, expected);
     }
@@ -284,7 +287,8 @@ async fn sw_p14_older_window_does_not_expand_to_newer_saved_anchor() {
     assert_eq!(p.requests[0].to, older.to);
     assert_eq!(response.bars.len(), 5);
     assert!(response.verified);
-    assert!(response.block_new_buy); // older display is not today's strategy input
+    assert!(!response.block_new_buy);
+    assert_eq!(response.health, Health::Healthy); // actual requested history is sufficient
     assert!(response.bars.iter().all(|b| provider::bar_date(&r.key, b.candle.ts).unwrap() <= older.to));
 }
 
@@ -459,12 +463,16 @@ async fn p8_kis_calendar_restores_daily_and_three_minute_cache() {
         assert!(result.bars.iter().any(|b| b.state == PeriodState::Closed));
         println!("P8 {axis}/{tf}: healthy, bars={}", result.bars.len());
     }
-    // A stored cache must not rescue a projected date or date-only boundary.
+    // Calendar state and proof shape do not gate the provider rows.
     let mut r = request("3m");
     r.from = NaiveDate::from_ymd_opt(2026, 10, 12).unwrap();
     r.to = NaiveDate::from_ymd_opt(2026, 10, 13).unwrap();
     r.as_of = "2026-10-13T02:33:00Z".parse().unwrap();
     r.min_bars = 1;
+    let mut base=r.clone(); base.key.timeframe="1m".into();
+    let supplied=full(root.root(), &base);
+    let mut normalized=supplied.clone(); provider::normalize(root.root(), &r, &mut normalized).unwrap();
+    let wanted=normalized.bars.into_values().collect::<Vec<_>>();
     for projected in [true, false] {
         let mut doc: Document = serde_json::from_slice(raw).unwrap();
         for row in &mut doc.entries {
@@ -476,11 +484,12 @@ async fn p8_kis_calendar_restores_daily_and_three_minute_cache() {
             }
         }
         std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
-        let mut p = Fixture::new(vec![]);
+        let mut p = Fixture::new(vec![Ok(supplied.clone())]);
         let result = read(root.root(), &r, &mut p).await.unwrap();
-        assert_eq!(result.health, Health::Unverified);
-        assert_eq!(result.reason.as_deref(), Some("calendar_unverified"));
-        assert!(result.bars.is_empty() && p.requests.is_empty());
+        assert_eq!(result.health, Health::Healthy);
+        assert_eq!(result.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), wanted);
+        assert_eq!(p.requests.len(), 1);
+        assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars, wanted);
     }
 }
 // An explicit actual-input replay: calendar dates come from the untouched
@@ -696,24 +705,28 @@ async fn overlap_discard_refetch_and_rights_detection() {
     replacement.bars.insert(last, candle(last, 200.0));
     let mut p = Fixture::new(vec![Ok(changed), Ok(replacement)]);
     let response = read(root.root(), &r, &mut p).await.unwrap();
-    assert!(response.discarded && response.block_new_buy && response.block_additional_entry);
+    assert!(response.discarded && !response.block_new_buy && !response.block_additional_entry);
+    assert_eq!(response.health, Health::Healthy);
+    assert_eq!(response.bars.len(), 5);
+    assert_eq!(response.bars.last().unwrap().candle.close, 200.0);
     assert_eq!(p.requests.len(), 2);
     assert_eq!(p.requests[1].from, r.from);
     let saved = load(&root.path(&r.key), &r.key).unwrap().unwrap();
-    assert_eq!(saved.bars.len(), 4); // oldest saved row was discarded, never merged back
-    // The missing oldest row makes this next query a full replacement. Its
-    // fresh rights-adjusted rows already cover the request: no second fetch.
+    assert_eq!(saved.bars.len(), 5); // oldest row was also received in the fresh first walk
+    assert_eq!(saved.bars[0], full(root.root(), &r).bars[&oldest]);
+    // The completed sparse range can use a warm tail. A rights change still
+    // replaces the snapshot using a full provider read.
     let mut rights = full(root.root(), &r);
     rights.rights_changed = true;
-    let mut p = Fixture::new(vec![Ok(rights)]);
+    let mut p = Fixture::new(vec![Ok(rights.clone()), Ok(rights)]);
     let response = read(root.root(), &r, &mut p).await.unwrap();
     assert!(response.discarded && response.verified);
-    assert_eq!(p.requests.len(), 1);
-    assert_eq!(p.requests[0].from, r.from);
+    assert_eq!(p.requests.len(), 2);
+    assert_eq!(p.requests[1].from, r.from);
     assert_eq!(response.bars.len(), 5);
     assert!(response.bars.iter().all(|bar| bar.candle.close == 100.0));
     // Once coverage is complete the next query is tail-only. Rights still
-    // require a full refetch; its failure must discard the saved snapshot.
+    // require a full refetch; its failure preserves the newly received rows.
     let anchors = full(root.root(), &r);
     let mut rights = anchors;
     rights.rights_changed = true;
@@ -725,41 +738,31 @@ async fn overlap_discard_refetch_and_rights_detection() {
         }),
     ]);
     let response = read(root.root(), &r, &mut p).await.unwrap();
-    assert!(response.discarded && !response.verified && response.bars.is_empty());
-    assert!(!root.path(&r.key).exists());
+    assert!(response.discarded && !response.verified);
+    assert_eq!(response.bars.len(), 5);
+    assert!(response.bars.iter().all(|b| b.candle.close == 100.0));
+    assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars, response.bars.iter().map(|b| b.candle).collect::<Vec<_>>());
 }
 
 #[tokio::test]
-async fn forming_is_observation_only_for_minutes_and_every_official_period() {
+async fn forming_is_saved_and_replaced_once_after_session_close() {
     let root = FixtureRoot::new();
-    for tf in ["1m", "D", "W", "M", "Y"] {
-        let mut r = request(tf);
-        r.as_of = "2026-10-02T00:02:30Z".parse().unwrap();
-        r.min_bars = 1;
-        r.from = if tf == "1m" {
-            r.to
-        } else {
-            NaiveDate::from_ymd_opt(2025, 1, 1).unwrap()
-        };
-        let ex = expected(root.root(), &r).unwrap();
-        assert!(ex.iter().any(|e| e.state == PeriodState::Forming), "{tf}");
-        let mut p = Fixture::new(vec![Ok(full(root.root(), &r))]);
-        let response = read(root.root(), &r, &mut p).await.unwrap();
-        let saved = load(&root.path(&r.key), &r.key).unwrap().unwrap();
-        assert!(
-            response
-                .bars
-                .iter()
-                .any(|b| b.state == PeriodState::Forming),
-            "{tf}"
-        );
-        assert!(
-            ex.iter()
-                .filter(|e| e.state == PeriodState::Forming)
-                .all(|e| !saved.bars.iter().any(|c| c.ts == e.ts)),
-            "{tf}"
-        );
-    }
+    let mut r = request("D"); r.from=r.to; r.min_bars=1;
+    r.as_of="2026-10-02T15:59:59Z".parse().unwrap();
+    let ts=r.to.and_hms_opt(0,0,0).unwrap().and_utc().timestamp();
+    let mut p=Fixture::new(vec![Ok(Batch {bars:[(ts,candle(ts,100.0))].into(), ..Default::default()})]);
+    let forming=read(root.root(),&r,&mut p).await.unwrap();
+    assert_eq!(forming.bars[0].state,PeriodState::Forming);
+    assert!(forming.bars[0].current_bar);
+    assert_eq!(load(&root.path(&r.key),&r.key).unwrap().unwrap().bars,vec![candle(ts,100.0)]);
+    r.as_of="2026-10-02T16:00:00Z".parse().unwrap();
+    let mut p=Fixture::new(vec![Ok(Batch {bars:[(ts,candle(ts,200.0))].into(), ..Default::default()})]);
+    let closed=read(root.root(),&r,&mut p).await.unwrap();
+    assert_eq!(closed.bars.len(),1);
+    assert_eq!(closed.bars[0].state,PeriodState::Closed);
+    assert!(!closed.bars[0].current_bar);
+    assert_eq!(closed.bars[0].candle,candle(ts,200.0));
+    assert_eq!(load(&root.path(&r.key),&r.key).unwrap().unwrap().bars,vec![candle(ts,200.0)]);
 }
 
 #[tokio::test]
@@ -774,9 +777,9 @@ async fn continuity_distinguishes_gaps_no_trade_not_provided_and_query_failure_t
     no_trade.absences.insert(ts, Health::NoTrade);
     no_trade.bars.remove(&ts);
     let cases = vec![
-        (Ok(gap), Health::Gap),
-        (Ok(no_trade), Health::NoTrade),
-        (Ok(Batch { received_at: Some(r.as_of), ..Batch::default() }), Health::ProviderNotProvided),
+        (Ok(gap), Health::Healthy),
+        (Ok(no_trade), Health::Healthy),
+        (Ok(Batch { received_at: Some(r.as_of), ..Batch::default() }), Health::Gap),
         (
             Err(Failure {
                 health: Health::QueryFailed,
@@ -790,14 +793,12 @@ async fn continuity_distinguishes_gaps_no_trade_not_provided_and_query_failure_t
         let mut p = Fixture::new(vec![batch]);
         let response = read(root.root(), &r, &mut p).await.unwrap();
         assert_eq!(response.health, health);
-        if health == Health::Gap {
-            assert!(response.bars.len() >= r.min_bars);
-            assert!(!response
-                .bars
-                .iter()
-                .any(|b| Some(b.candle.ts) == response.last_required_closed_ts));
-        }
-        assert!(response.block_new_buy && response.block_additional_entry);
+        if health == Health::Healthy {
+            assert_eq!(response.bars.len(), 4);
+            assert_eq!(response.last_required_closed_ts, response.bars.last().map(|b| b.candle.ts));
+        } else { assert!(response.bars.is_empty()); }
+        assert_eq!(response.block_new_buy, health != Health::Healthy);
+        assert_eq!(response.block_additional_entry, health != Health::Healthy);
         assert!(response.protection_requires_fresh_realtime_quote);
     }
     let mut p = Fixture::new(vec![Ok(full(root.root(), &r))]);
@@ -812,20 +813,21 @@ async fn continuity_distinguishes_gaps_no_trade_not_provided_and_query_failure_t
     let mut empty = Fixture::new(vec![Ok(Batch::default())]);
     let response = read(root.root(), &r, &mut empty).await.unwrap();
     assert_eq!(response.health, Health::Unverified);
-    assert!(response.bars.is_empty());
-    // Unknown authority is not a weekday fallback and does not query the broker.
+    assert_eq!(response.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), full(root.root(), &r).bars.into_values().collect::<Vec<_>>());
+    assert!(!response.verified);
+    // Missing calendar data still queries the broker; its actual failure is reported.
     let mut unsupported = r.clone();
     unsupported.from = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
     unsupported.to = unsupported.from;
-    let mut p = Fixture::new(vec![]);
+    let mut p = Fixture::new(vec![Err(Failure { health: Health::QueryFailed, reason: "fixture_failure" })]);
     assert_eq!(
         read(root.root(), &unsupported, &mut p)
             .await
             .unwrap()
             .health,
-        Health::Unverified
+        Health::QueryFailed
     );
-    assert!(p.requests.is_empty());
+    assert_eq!(p.requests.len(), 1);
 }
 
 #[tokio::test]
@@ -974,7 +976,7 @@ async fn loopback_ls_and_kis_raw_sources_lane_and_one_attempt() {
     // Hard bound applies across overlap and refetch, not per page/walk.
     let mut exhausted = provider::MAX_CALLS;
     assert_eq!(
-        p.fetch(&r, &mut exhausted).await.err().unwrap().health,
+        p.fetch(&r, &mut exhausted).await.unwrap().failure.unwrap().health,
         Health::QueryFailed
     );
     server.abort();
@@ -982,7 +984,7 @@ async fn loopback_ls_and_kis_raw_sources_lane_and_one_attempt() {
 }
 
 #[test]
-fn kr_minute_aggregation_requires_every_source_slot() {
+fn kr_minute_aggregation_uses_received_source_rows() {
     let root = FixtureRoot::new();
     let mut r = request("3m");
     r.from = r.to;
@@ -997,8 +999,8 @@ fn kr_minute_aggregation_requires_every_source_slot() {
     let mut incomplete = full(root.root(), &base);
     incomplete.bars.remove(&first);
     provider::normalize(root.root(), &r, &mut incomplete).unwrap();
-    assert!(!incomplete.bars.contains_key(&first));
-    assert_eq!(incomplete.absences[&first], Health::Gap);
+    assert_eq!(incomplete.bars[&first].volume, 20.0);
+    assert!(incomplete.absences.is_empty());
     let mut invalid = base.key.clone();
     invalid.adjusted = true;
     assert!(invalid.validate().is_err());
@@ -1116,13 +1118,15 @@ async fn review_required_end_follows_as_of_not_truncated_to() {
         "stale end: health={:?}, block_new_buy={}, declared_last={:?}, as_of_required={}",
         result.health, result.block_new_buy, result.last_required_closed_ts, required_end
     );
-    assert!(result.block_new_buy, "2026-10-03 evaluation must not certify history ending 2026-10-01 when 2026-10-02 is settled");
+    assert!(!result.block_new_buy);
+    assert_eq!(result.bars.len(), 4);
+    assert_eq!(result.last_required_closed_ts, result.bars.last().map(|b| b.candle.ts));
 }
 
 // SPLIT-P3A-F2: retain the r2 monthly counterexample without weakened assertions.
 
 #[tokio::test]
-async fn review_r2_month_waits_for_next_trading_day_after_weekend() {
+async fn review_r2_month_is_closed_after_period_end_without_new_receipt() {
     let root = FixtureRoot::new();
     let mut r = request("M");
     r.from = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
@@ -1131,7 +1135,7 @@ async fn review_r2_month_waits_for_next_trading_day_after_weekend() {
     r.min_bars = 1;
     let ex = expected(root.root(), &r).unwrap();
     assert_eq!(ex.len(), 1);
-    assert_eq!(ex[0].state, PeriodState::Forming, "Sunday response cannot close October");
+    assert_eq!(ex[0].state, PeriodState::Closed, "period end needs no next-trading-day receipt");
     r.as_of = "2026-11-02T11:10:00Z".parse().unwrap();
     let ex = expected(root.root(), &r).unwrap();
     assert_eq!(ex[0].state, PeriodState::Closed);
@@ -1163,7 +1167,7 @@ async fn review_r2_month_waits_for_next_trading_day_after_weekend() {
 }
 
 #[tokio::test]
-async fn review_r2_week_and_day_after_weekend_and_holiday_keep_unknown_blocked() {
+async fn review_r2_week_and_day_keep_provider_rows_with_unknown_calendar() {
     use crate::candle_expectations::CalendarState;
     let root = FixtureRoot::new();
     let holiday = NaiveDate::from_ymd_opt(2026, 11, 2).unwrap();
@@ -1196,7 +1200,7 @@ async fn review_r2_week_and_day_after_weekend_and_holiday_keep_unknown_blocked()
         r.min_bars = 1;
         let ex = expected(root.root(), &r).unwrap();
         let last = ex.last().unwrap();
-        assert_eq!(last.state, PeriodState::Forming, "holiday response remains provisional");
+        assert_eq!(last.state, PeriodState::Closed, "no next-trading-day gate");
         assert_eq!(last.date, NaiveDate::from_ymd_opt(2026, 10, 30).unwrap());
         r.as_of = "2026-11-03T11:10:00Z".parse().unwrap();
         let ex = expected(root.root(), &r).unwrap();
@@ -1216,8 +1220,7 @@ async fn review_r2_week_and_day_after_weekend_and_holiday_keep_unknown_blocked()
         );
         assert_eq!(result.provider_calls, 1, "{tf}");
     }
-    // The same boundary with actual unknown authority must stop the search,
-    // even though the requested previous week and its stored bar are complete.
+    // Unknown authority must not block the requested provider period.
     let unknown = entries.iter_mut().find(|e| e.date == "20261102").unwrap();
     *unknown =
         crate::candle_expectations::tests::entry("kr", "krx", holiday, CalendarState::Unverified);
@@ -1227,18 +1230,20 @@ async fn review_r2_week_and_day_after_weekend_and_holiday_keep_unknown_blocked()
     r.to = NaiveDate::from_ymd_opt(2026, 10, 31).unwrap();
     r.as_of = "2026-11-02T00:00:00Z".parse().unwrap();
     r.min_bars = 1;
-    let mut p = Fixture::new(vec![]);
+    let supplied = full(root.root(), &r);
+    let ts=*supplied.bars.last_key_value().unwrap().0;
+    let mut p = Fixture::new(vec![Ok(supplied)]);
     let result = read(root.root(), &r, &mut p).await.unwrap();
     println!(
         "unknown week boundary: health={:?}, calls={}, required={:?}",
         result.health, result.provider_calls, result.last_required_closed_ts
     );
-    assert_eq!(result.health, Health::Unverified);
-    assert_eq!(result.reason.as_deref(), Some("calendar_unverified"));
-    assert!(result.block_new_buy && result.block_additional_entry);
-    assert_eq!(result.last_required_closed_ts, None);
-    assert_eq!(result.provider_calls, 0);
-    assert!(p.requests.is_empty());
+    assert_eq!(result.health, Health::Healthy);
+    assert_eq!(result.bars.len(), 1);
+    assert_eq!(result.bars[0].candle, candle(ts, 100.0));
+    assert_eq!(result.last_required_closed_ts, Some(ts));
+    assert_eq!(result.provider_calls, 1);
+    assert_eq!(p.requests.len(), 1);
 }
 
 // SPLIT-P3B: each formerly supported large interval uses the calendar's 1m
@@ -1309,8 +1314,8 @@ fn split_p3b_large_minutes_share_complete_source_grid() {
             let mut absent = full(root.root(), &source);
             absent.bars.remove(&ts);
             provider::normalize(root.root(), &r, &mut absent).unwrap();
-            assert_eq!(absent.absences[&first], Health::Gap);
-            assert!(!absent.bars.contains_key(&first));
+            assert_eq!(absent.bars[&first].volume, (groups[&first].0 - 1) as f64 * 10.0);
+            assert!(absent.absences.is_empty());
             let mut no_trade = full(root.root(), &source);
             for m in minutes
                 .iter()
@@ -1320,7 +1325,7 @@ fn split_p3b_large_minutes_share_complete_source_grid() {
                 no_trade.absences.insert(m.ts, Health::NoTrade);
             }
             provider::normalize(root.root(), &r, &mut no_trade).unwrap();
-            assert_eq!(no_trade.absences[&first], Health::NoTrade);
+            assert!(no_trade.absences.is_empty());
             assert!(!no_trade.bars.contains_key(&first));
         }
     }
@@ -1396,9 +1401,14 @@ async fn split_p3b_f1_b4_progressive_large_minutes() {
             }
             assert_eq!(
                 response.reason.as_deref(),
-                Some("history_backfill_in_progress")
+                Some("history_call_budget_exhausted")
             );
             assert!(response.block_new_buy && !saved.bars.is_empty());
+            if saved.pending_before.is_none() {
+                assert_eq!(saved.bars.len(), MAX_BARS);
+                assert!(!response.verified);
+                continue; // next read checks the tail without pretending this capped walk finished
+            }
             let cursor = saved.pending_before.unwrap();
             if let Some(previous) = previous_cursor {
                 assert!(cursor < previous);
@@ -1451,7 +1461,7 @@ async fn split_p3b_f1_b1_calendar_horizon() {
         )
         .await
         .unwrap();
-        assert_eq!(seeded.health, Health::Healthy);
+        assert_eq!(seeded.health, Health::Gap);
         let mut b = full(root.root(), &r);
         let old_ts = NaiveDate::from_ymd_opt(2025, 12, 26)
             .unwrap()
@@ -1470,17 +1480,17 @@ async fn split_p3b_f1_b1_calendar_horizon() {
         );
         assert_eq!(
             response.health,
-            Health::Healthy,
+            Health::Gap,
             "{tf}: {:?}",
             response.reason
         );
-        assert!(!response.block_new_buy);
+        assert!(response.block_new_buy && response.bars.len() < r.min_bars);
         assert!(response
             .bars
             .iter()
             .any(|b| b.candle == candle(old_ts, 88.0)));
-        assert!(response.continuity.iter().all(|c| c.ts > old_ts));
-        assert!(response.continuity_from.unwrap() >= NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
+        assert!(response.continuity.iter().any(|c| c.ts == old_ts));
+        assert_eq!(response.continuity_from, None);
         println!(
             "B1 {tf} bars={} continuity_from={:?}",
             response.bars.len(),
@@ -1506,8 +1516,8 @@ async fn split_p3b_f1_b2_listing_and_insufficient_warmup() {
     let response = read_for_consumer(root.root(), &r, &mut Fixture::new(vec![Ok(b)]), true)
         .await
         .unwrap();
-    assert_eq!(response.health, Health::Healthy);
-    assert!(!response.block_new_buy && response.bars.len() < r.min_bars);
+    assert_eq!(response.health, Health::Gap);
+    assert!(response.block_new_buy && response.bars.len() < r.min_bars);
     assert!(response
         .continuity
         .iter()
@@ -1520,7 +1530,7 @@ async fn split_p3b_f1_b2_listing_and_insufficient_warmup() {
             .action,
         crate::strategy::Action::Hold
     ));
-    // Once listed, a missing interior bar is still an entry blocker.
+    // Actual warmup depth remains insufficient after removing an interior row.
     let mut b = full(root.root(), &r);
     b.bars.retain(|ts, _| *ts >= listed);
     let hole = *b.bars.keys().nth(2).unwrap();
@@ -1563,10 +1573,6 @@ async fn split_p3b_f4_b1_calendar_prefix_and_progress() {
             r.key.session = "regular".into();
         }
         r.from = r.to - chrono::Duration::days(400);
-        let mut bounded = r.clone();
-        let slots = watch_bot_minute_window(root.root(), &mut bounded).unwrap();
-        assert_eq!(bounded.from, r.from);
-        assert!(!slots.is_empty() && slots.len() < MAX_BARS);
         // Prove progressive loading starts, without forging pre-calendar aggregates.
         let mut p = Fixture::new(vec![Ok(Batch {
             pending_before: Some(r.to),
@@ -1576,14 +1582,14 @@ async fn split_p3b_f4_b1_calendar_prefix_and_progress() {
             .await
             .unwrap();
         assert_eq!(p.requests.len(), 1);
+        assert_eq!(p.requests[0].from, r.from, "calendar coverage cannot shorten the request");
         assert_eq!(
             response.reason.as_deref(),
             Some("history_backfill_in_progress")
         );
         println!(
-            "F4 B1 {market}/{tf}: slots={} from={} continuity_from={:?} progressive=true",
-            slots.len(),
-            bounded.from,
+            "F4 B1 {market}/{tf}: from={} continuity_from={:?} progressive=true",
+            r.from,
             response.continuity_from
         );
     }
@@ -1608,7 +1614,7 @@ async fn split_p3b_f4_b1_calendar_prefix_and_progress() {
         .await
         .unwrap();
     assert_eq!(result.health, Health::Healthy);
-    assert_eq!(result.continuity_from, Some(r.to));
+    assert_eq!(result.continuity_from, None);
     assert_eq!(
         result.bars.iter().map(|b| b.candle).collect::<Vec<_>>(),
         all
@@ -1733,11 +1739,8 @@ async fn split_p3b_f5_pre_calendar_higher_minutes() {
         );
         assert!(!response.block_new_buy && !response.block_additional_entry);
         assert_eq!(p.requests[0].from, r.from);
-        assert_eq!(response.continuity_from, Some(first));
-        assert!(response
-            .continuity
-            .iter()
-            .all(|c| provider::bar_date(&r.key, c.ts).unwrap() >= first));
+        assert_eq!(response.continuity_from, None);
+        assert!(response.continuity.iter().any(|c| provider::bar_date(&r.key, c.ts).unwrap() < first));
         let wanted = &legacy[legacy.len().saturating_sub(MAX_BARS)..];
         assert_eq!(
             response.bars.iter().map(|b| b.candle).collect::<Vec<_>>(),
@@ -1785,7 +1788,7 @@ async fn split_p3b_f5_pre_calendar_higher_minutes() {
 // UI-059 replay of the read-only KIS 2026-10-13 response (public index OHLCV).
 // A fresh isolated cache must cover today without demanding yesterday's prefix.
 #[tokio::test]
-async fn p8_r3c_native_index_five_minutes_covers_today_and_rejects_gap() {
+async fn p8_r3c_native_index_five_minutes_keeps_received_rows() {
     use axum::{extract::OriginalUri, routing::get, Router};
     let original: serde_json::Value =
         serde_json::from_str(include_str!("tests/fixtures/p8-kospi-5m.json")).unwrap();
@@ -1826,18 +1829,12 @@ async fn p8_r3c_native_index_five_minutes_covers_today_and_rejects_gap() {
         let _ = server.await;
         assert!(result.verified);
         assert_eq!(result.provider_calls, 1);
-        assert_eq!(
-            result.health,
-            if missing {
-                Health::Gap
-            } else {
-                Health::Healthy
-            }
-        );
+        assert_eq!(result.health, Health::Healthy);
         // Every expected calendar slot, including the opening and closing bar,
         // has the provider's original timestamp and unmodified OHLCV.
         let grid = expected(root.root(), &r).unwrap();
-        assert_eq!(result.bars.len(), grid.len() - usize::from(missing));
+        assert_eq!(result.bars.len(), original["output2"].as_array().unwrap().iter()
+            .filter(|row| row["stck_bsop_date"] == "20261013").count() - usize::from(missing));
         for bar in &result.bars {
             let local = DateTime::from_timestamp(bar.candle.ts, 0)
                 .unwrap()
@@ -1955,7 +1952,7 @@ async fn wts_minute_kis_repeated_pages_stay_invalid() {
         let mut r = request("1m"); r.key.axis = "UN".into(); r.key.session = "UN".into();
         r.from = "2026-11-04".parse().unwrap(); r.to = r.from;
         let mut calls=0;
-        assert_eq!(p.fetch(&r,&mut calls).await.err().map(|e| e.reason),
+        assert_eq!(p.fetch(&r,&mut calls).await.unwrap().failure.map(|e| e.reason),
             Some("provider_response_invalid"), "full={full}");
         assert_eq!(calls, 2);
         server.abort();
@@ -2040,7 +2037,7 @@ async fn live4_history_ownership_is_per_coordinate() {
 }
 
 #[tokio::test]
-async fn live4_krx_finality_requires_new_response_and_migrates_old_cache() {
+async fn live4_krx_provider_values_survive_legacy_finality_version() {
     let root = FixtureRoot::new();
     let mut r = request("D");
     r.from = "2026-10-19".parse().unwrap();
@@ -2051,16 +2048,16 @@ async fn live4_krx_finality_requires_new_response_and_migrates_old_cache() {
     let original = early.bars[&latest];
     let mut p = Fixture::new(vec![Ok(early)]);
     let provisional = read(root.root(), &r, &mut p).await.unwrap();
-    assert_eq!(provisional.bars.last().unwrap().state, PeriodState::Forming);
+    assert_eq!(provisional.bars.last().unwrap().state, PeriodState::Closed);
     assert!(!provisional.bars.last().unwrap().current_bar, "weekend is not a live Friday bar");
-    assert_eq!(provisional.bars.last().unwrap().settlement_at, 0);
-    assert!(!load(&root.path(&r.key), &r.key).unwrap().unwrap().bars.iter().any(|b| b.ts == latest));
+    assert_eq!(provisional.bars.last().unwrap().settlement_at, latest + 16*3600);
+    assert!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars.iter().any(|b| b.ts == latest));
     r.as_of = "2026-10-26T11:10:00Z".parse().unwrap();
     let mut stale = full(root.root(), &r);
     stale.received_at = Some("2026-10-26T11:09:59Z".parse().unwrap());
     let mut p = Fixture::new(vec![Ok(stale)]);
     let unchanged = read(root.root(), &r, &mut p).await.unwrap();
-    assert_eq!(unchanged.bars.last().unwrap().state, PeriodState::Forming);
+    assert_eq!(unchanged.bars.last().unwrap().state, PeriodState::Closed);
     let mut p = Fixture::new(vec![Ok(full(root.root(), &r))]);
     let confirmed = read(root.root(), &r, &mut p).await.unwrap();
     assert_eq!(confirmed.bars.last().unwrap().state, PeriodState::Closed);
@@ -2070,16 +2067,18 @@ async fn live4_krx_finality_requires_new_response_and_migrates_old_cache() {
     save(&root.root.join("history-cache"), &root.path(&r.key), &legacy).unwrap();
     let mut p = Fixture::new(vec![Err(Failure { health: Health::QueryFailed, reason: "fixture_failure" })]);
     let failure = read(root.root(), &r, &mut p).await.unwrap();
-    assert!(failure.discarded);
-    assert!(failure.bars.is_empty());
-    assert!(!root.path(&r.key).exists(), "legacy snapshot is not response evidence");
+    assert!(!failure.discarded);
+    assert_eq!(failure.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), legacy.bars);
+    assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars, legacy.bars);
     // Pre-launch history is archived even before admitted calendar coverage.
     r.from = "2015-12-30".parse().unwrap();
     let mut older = full(root.root(), &r);
     let ts = r.from.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
     older.bars.insert(ts, candle(ts, 90.));
-    let mut p = Fixture::new(vec![Ok(older)]);
+    // The failed read left a pending range; the next read checks the tail, then resumes it.
+    let mut p = Fixture::new(vec![Ok(older.clone()), Ok(older)]);
     let result = read(root.root(), &r, &mut p).await.unwrap();
+    assert_eq!(p.requests.len(), 2);
     assert_eq!(result.bars[0].state, PeriodState::Closed);
     assert_eq!(result.bars[0].candle.ts, ts);
     assert!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars.iter().any(|b| b.ts == ts));
@@ -2116,9 +2115,11 @@ async fn live4_kis_weekly_fifty_row_pages_cover_boundaries() {
     let result=read(root.root(),&r,&mut p).await.unwrap();
     server.abort();
     assert_eq!(result.health,Health::Healthy);
-    assert_eq!(result.bars.len(),ex.len());
+    let labels=ex.iter().map(|e| crate::candle_expectations::Timeframe::W.bounds(e.date).unwrap().0)
+        .filter(|d| *d >= r.from).map(|d| d.and_hms_opt(0,0,0).unwrap().and_utc().timestamp()).collect::<Vec<_>>();
+    assert_eq!(result.bars.iter().map(|b| b.candle.ts).collect::<Vec<_>>(),labels);
     assert_eq!(result.provider_calls,2);
-    assert_eq!(result.bars.first().unwrap().candle.ts,ex[0].ts);
+    assert_eq!(result.bars.first().unwrap().candle.ts,labels[0]);
     assert_eq!(result.bars.last().unwrap().state,PeriodState::Forming);
 }
 
@@ -2132,7 +2133,7 @@ async fn live4_f1_current_period_is_separate_from_confirmation() {
     let mut p = Fixture::new(vec![Ok(full(root.root(), &r))]);
     let out = read(root.root(), &r, &mut p).await.unwrap();
     let friday = out.bars.iter().find(|b| provider::bar_date(&r.key, b.candle.ts).unwrap().to_string() == "2026-10-23").unwrap();
-    assert_eq!(friday.state, PeriodState::Forming);
+    assert_eq!(friday.state, PeriodState::Closed);
     assert!(!friday.current_bar);
     let monday = out.bars.last().unwrap();
     assert_eq!(monday.state, PeriodState::Forming);
@@ -2166,9 +2167,13 @@ async fn wts_minute_control_midday_cancel_fences_pages_storage_and_owner() {
     assert!(result.is_err());assert!(ack.unwrap().0["cancelled"].as_bool().unwrap());
     release.notify_one();tokio::task::yield_now().await;
     assert_eq!(calls.load(Ordering::SeqCst),2,"no page after cancellation ACK");
-    assert!(!root.path(&r.key).exists(),"partial date cannot be saved or promoted to no-trade");
+    let partial = load(&root.path(&r.key), &r.key).unwrap().unwrap();
+    assert_eq!(partial.bars.len(), 1);
+    assert_eq!((partial.bars[0].close, partial.bars[0].volume), (100.0, 10.0));
+    assert!(partial.pending_before.is_some(), "cancelled acquisition cannot certify completion");
     let mut source=r.clone();source.key.timeframe="1m".into();
-    let mut full_provider=Fixture::new(vec![Ok(full(root.root(),&source))]);
+    let received = full(root.root(), &source);
+    let mut full_provider=Fixture::new(vec![Ok(received.clone()), Ok(received)]);
     let next=control::controlled(wire("independent"),read(root.root(),&r,&mut full_provider)).await.unwrap();
     assert!(next.verified && next.health==Health::Healthy,"cancelled owner was not released");
     // Cancel a waiter without touching the independent owner currently holding this key.
@@ -2191,16 +2196,17 @@ async fn wts_notrade_provider_input_never_repairs_official_gaps_or_storage() {
     let first = expected(root.root(), &base).unwrap()[0].ts;
     let make = || Batch { bars: [candle(first + 120, 100.0), candle(first + 360, 110.0)].into_iter().map(|c| (c.ts,c)).collect(), completed_minute_days: [r.from].into_iter().collect(), ..Batch::default() };
     let mut incomplete = make(); incomplete.completed_minute_days.clear();
-    assert!(minute_display::input(root.root(), &r, &incomplete).unwrap().is_none());
+    assert_eq!(minute_display::input(root.root(), &r, &incomplete).unwrap().unwrap().minutes.len(), 2);
     incomplete = make(); incomplete.pending_before = Some(r.from);
-    assert!(minute_display::input(root.root(), &r, &incomplete).unwrap().is_none());
+    assert_eq!(minute_display::input(root.root(), &r, &incomplete).unwrap().unwrap().minutes.len(), 2);
     let mut p = Fixture::new(vec![Ok(make())]);
     let response = read(root.root(), &r, &mut p).await.unwrap();
-    assert!(response.verified && response.block_new_buy);
-    assert_ne!(response.health, Health::Healthy);
-    assert!(response.bars.is_empty(), "missing 1m rows never become official 3m bars");
+    assert!(response.verified && !response.block_new_buy);
+    assert_eq!(response.health, Health::Healthy);
+    assert_eq!(response.bars.iter().map(|b| b.candle).collect::<Vec<_>>(),
+        vec![candle(first,100.0),candle(first+360,110.0)]);
     let input = response.minute_display.unwrap();
-    assert_eq!(input.minutes.len(), 2, "provider input contains real trades only");
+    assert_eq!(input.minutes.len(), 2, "provider input contains received rows only");
     assert_eq!(input.sessions[0].first_trade_ts, Some(first + 120));
     assert_eq!(input.sessions[0].window_start, first);
     assert!(input.sessions[0].pagination_complete);
@@ -2208,7 +2214,7 @@ async fn wts_notrade_provider_input_never_repairs_official_gaps_or_storage() {
     let shared: crate::chart_observation::ObservationWindow = serde_json::from_value(wire["sessions"][0].clone()).unwrap();
     assert_eq!(shared, input.sessions[0]);
     let saved = load(&Path::new(root.root()).join("history-cache").join(format!("{}.json",r.key.file_id().unwrap())), &r.key).unwrap().unwrap();
-    assert!(saved.bars.is_empty(), "chart input is never persisted");
+    assert_eq!(saved.bars, response.bars.iter().map(|b| b.candle).collect::<Vec<_>>());
     let mut empty = make(); empty.bars.clear();
     let input = minute_display::input(root.root(), &r, &empty).unwrap().unwrap();
     assert!(input.minutes.is_empty());

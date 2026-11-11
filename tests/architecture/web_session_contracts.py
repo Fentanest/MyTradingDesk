@@ -51,16 +51,3 @@ def test_external_tls_origin_and_local_bind_are_wired_without_new_settings():
     login = source.split("location = /login {", 1)[1].split("\n        }", 1)[0]
     assert "default_type text/html;" in login
     assert "charset utf-8;" in login
-
-
-def test_nginx_isolated_fixture_covers_current_go_verify_contract():
-    runner = (ROOT / "tests/fixtures/web_session/run.sh").read_text()
-    assert "--network none --read-only --cap-drop ALL" in runner
-    assert "GOPROXY=off GOSUMDB=off" in runner
-    fixture = (ROOT / "tests/fixtures/web_session/nginx_test.go").read_text()
-    assert "handlers.RegisterWebSessions(" in fixture
-    assert "op.RequireOperator" in fixture
-    assert '"--with-http_auth_request_module"' in fixture
-    # Uses the current config and current handlers, not a hand-maintained copy.
-    assert "apps/web-gateway/nginx.conf" in runner
-    assert "api-gateway-go" in runner

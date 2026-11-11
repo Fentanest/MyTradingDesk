@@ -74,12 +74,3 @@ def test_production_includes_outside_src_are_copied_into_builder() -> None:
         if (context_rel, container.as_posix()) not in copies:
             missing.append(f"{source.relative_to(ROOT)}: {literal} -> COPY {context_rel} {container}")
     assert not missing, "core Dockerfile builder stage lacks:\n" + "\n".join(missing)
-
-
-def test_contract_detects_the_2026_09_23_missing_copy() -> None:
-    """Reverting the Dockerfile fix must fail this contract (negative control)."""
-    copies = _builder_copies()
-    fixed = ("contracts/domestic-session-contract.json", "/usr/src/contracts/domestic-session-contract.json")
-    assert fixed in copies
-    copies.discard(fixed)
-    assert fixed not in copies

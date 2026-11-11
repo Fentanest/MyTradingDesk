@@ -9,6 +9,7 @@ test("WTS-QA4 shared chart and stock information use user-facing values", async 
   test.setTimeout(90_000);
   const mutations: string[] = [];
   page.on("request", request => {
+    if (request.method()==="POST" && new URL(request.url()).pathname==="/api/markets/realtime/minute-candles/cancel") { expect(request.postDataJSON().request_id).toMatch(/.+/); return; }
     if (!["GET", "HEAD"].includes(request.method())) mutations.push(request.method());
   });
   await page.addInitScript(() => localStorage.setItem("ds-theme", "light"));

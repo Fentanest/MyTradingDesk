@@ -41,11 +41,11 @@ for (const market of ['kr', 'us'] as const) {
 
     const requested = page.waitForRequest(request => {
       const url = new URL(request.url());
-      return (url.pathname.includes('/minute-candles/') || url.pathname.includes('/overseas/candles/')) && url.searchParams.get('period') === '1m';
+      return (url.pathname.endsWith(`/minute-candles/${code}`) || url.pathname.endsWith(`/overseas/candles/${code}`)) && url.searchParams.get('period') === '1m' && url.searchParams.has('request_id');
     });
     await page.locator('[data-desk-timeframe-option="1m"]').click();
     const url = new URL((await requested).url());
-    expect(url.searchParams.get('limit')).toBe('20000');
+    expect(url.searchParams.get('limit')).toBe('1680'); // FIRSTWIN 9188e341: 240 visible + 1440 warmup
     if (market === 'us') expect(url.searchParams.get('exchange')).toBe('NYS');
     await info.attach('canonical-request', { body: JSON.stringify({ market, mobile: isMobile, path: url.pathname, query: Object.fromEntries(url.searchParams) }), contentType: 'application/json' });
   });

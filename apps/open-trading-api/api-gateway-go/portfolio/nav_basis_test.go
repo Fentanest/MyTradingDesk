@@ -26,7 +26,7 @@ func TestNAVBasisV3StorePreservesSameDateAndBreaksNextWrite(t *testing.T) {
 		t.Fatal(current.NAVBasis)
 	}
 	saved, reused, err := s.Write(current)
-	if err != nil || !reused || saved.NAVBasis != old.NAVBasis || saved.NAVKRW != 225 || saved.BreakBefore {
+	if err != nil || !reused || saved.NAVBasis != old.NAVBasis || *saved.NAVKRW != 225 || saved.BreakBefore {
 		t.Fatal(saved, reused, err)
 	}
 	for i, nav := range []float64{125, 137.5} {

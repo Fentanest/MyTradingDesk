@@ -5,7 +5,7 @@ import type { MinuteDisplayObservation } from "@/lib/api/chart-observation";
 import { chartViewState, projectChartView, projectChartSeries, toDeskSeries, buildChartSeriesPatch, normalizeCandleAuthority, normalizeChartCandles, projectChartIndicators, projectMinuteDisplay, selectIndicatorBars } from "./chart-projection";
 import { buildDeskIndicators, buildDeskIndicatorsWithGaps } from "./indicators";
 import { krDeskLiveAdapter } from "./kr";
-import { usDeskLiveAdapter } from "./us";
+import { toDeskCandles, usDeskLiveAdapter } from "./us";
 import { getDeskHistorySeries } from "@/lib/api/desk-history";
 
 const row = (time: number, close = 100): DeskCandle => ({ time, open: close, high: close, low: close, close, volume: 2 });
@@ -63,8 +63,7 @@ test("gap resets minute windows; contiguous session/date transitions and daily w
 test("shared normalization preserves metadata, last duplicate and authority defaults", () => {
   const last = {...row(6000), origin: "provider", finality: "forming" as const};
   assert.deepEqual(normalizeChartCandles([row(6060), row(6000, 1), row(6120, 0), row(NaN), last]), [last, row(6060)]);
-  const authority = normalizeCandleAuthority({ state: "not_expected", finality: "forming", source: "provider", displayComplete: false });
-  assert.equal(authority.displayComplete, false);
+  const authority = normalizeCandleAuthority({ state: "not_expected", finality: "forming", source: "provider" });
   assert.equal(authority.source, "provider");
   assert.equal(authority.currentBarTs, null);
   const facts = {state:"not_expected" as const, finality:"provisional" as const};
@@ -92,7 +91,7 @@ test("KR fallback without completion evidence breaks a real gap and preserves it
 
 test("normalized patches keep scope, incomplete authority and explicit clearing separate from retained fields", () => {
   const candles = [row(6000)];
-  const authority = normalizeCandleAuthority({ state: "missing_retryable", displayComplete: false });
+  const authority = normalizeCandleAuthority({ state: "missing_retryable" });
   const indicators = projectChartIndicators(candles, candles, 1);
   for (const axis of ["UN", null] as const) {
     const patch = buildChartSeriesPatch({ candles, authority }, {
@@ -102,8 +101,6 @@ test("normalized patches keep scope, incomplete authority and explicit clearing 
     });
     assert.equal(patch.overlay.candleAxis, axis);
     assert.equal(patch.overlay.candleAuthority, authority);
-    assert.equal(patch.overlay.candleAuthority?.displayComplete, false);
-    assert.equal(patch.overlay.candleEvidence, null);
     assert.equal(patch.overlay.persistenceCoverage, null);
     assert.equal(patch.overlay.sessionFormingBar, null);
     assert.equal(patch.overlay.indicators, indicators);
@@ -175,11 +172,10 @@ test("failed periodic checks retain only the existing overlay; unconfirmed empty
 
 test('KIS/LS two-page adapters paint partial rows without inputs, then restore the exact full-path arrays and seeded RSI', async () => {
   const {createMinuteAcquisition}=await import('@/lib/api/minute-control');
-  const {endWebSession}=await import('@/lib/api/web-session');
+  const {endWebSession,checkWebSession}=await import('@/lib/api/web-session');
   const {deskFormingRender}=await import('./forming-render');
   const oldFetch=globalThis.fetch;
   try { for (const market of ['kr','us'] as const) {
-    endWebSession('logout');
     const start=Date.parse(market==='kr'?'2026-11-06T01:00:00Z':'2026-11-06T15:00:00Z')/1000;
     const real=Array.from({length:40},(_,i)=>({...row(start+i*60,100+i%7),displaySession:'regular',tradingDate:'2026-11-06',attribution:'confirmed' as const,evidenceState:'final' as const}));
     // A gap followed by a long contiguous seed: RSI must recover identically.
@@ -213,6 +209,7 @@ test('KIS/LS two-page adapters paint partial rows without inputs, then restore t
       assert.equal(url.searchParams.get('continuation'),'d'.repeat(64));await deferred;
       return Response.json({...full,chart_acquisition:a});
     };
+    endWebSession('logout');await checkWebSession();
     const adapter=market==='kr'?krDeskLiveAdapter:usDeskLiveAdapter;
     const parent=new AbortController();
     const ctx={code:market==='kr'?'005930':'W3TEST',exchange:'NAS',session:'UN',timeframe:'1m',candleLimit:40,minuteStartedAt:performance.now(),signal:parent.signal};
@@ -237,30 +234,81 @@ test('KIS/LS two-page adapters paint partial rows without inputs, then restore t
   }}finally{globalThis.fetch=oldFetch;}
 });
 
-test('partial projection suppresses 3m synthesis and panel history cannot re-enable indicators; finished restores mixed display', async () => {
-  const {partialMinutePatch}=await import('./chart-projection');
-  const {readFileSync}=await import('node:fs');const ts=await import('typescript');
-  const {minuteEstimateTooltip}=await import('./minute-display-candles');
-  const acquisition={contract:'minute_first_page_v1' as const,state:'partial' as const,acquisition_id:'fixture',revision:1,continuation:'c'.repeat(64),request_generation:1,
-    deadline_ms:20000,api_authority_before:6660,provider_calls_total:1,complete:false,pagination_complete:false,
-    display_rows:sessionRows('regular').map(({time,...r})=>({ts:time,...r}))};
-  const partial=partialMinutePatch(acquisition,3,null,()=>null);
-  assert.deepEqual(partial.overlay.candles,[]);assert.deepEqual(partial.overlay.officialCandles,[]);
-  const finished=projectChartView({rows:sessionRows('regular'),observation:observation('regular'),minutes:3});
-  assert.equal(finished.display[0].estimate,'contains_estimated_minutes');assert.match(minuteEstimateTooltip(finished.display[0])!,/표시용 분봉 포함/);
-  const panel=readFileSync(new URL('../DeskChartPanel.tsx',import.meta.url),'utf8');
-  const block=panel.slice(panel.indexOf('  const indicatorsReady ='),panel.indexOf('  useEffect(() => {\n    requestOlderRef'));
-  const js=ts.transpile(block,{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None});
-  const rows=Array.from({length:25},(_,i)=>row(6000+i*60,100+i));
-  const history=rows, current=rows.slice(20);
-  const calculate=new Function('candleAuthority','useMemo','normalizeCandleSeries','selectIndicatorBars','historyOfficialRows','officialCandles','rows','hasKrDailyView','historyRows','projectChartIndicators','deskIntervalMinutes','timeframe','indicators','NO_INDICATORS',js+';return ind;');
-  const {normalizeCandleSeries}=await import('./candles');
-  for(const state of ['partial','failed','finished']) {
-    const actual=calculate({acquisition:{state}},(f:()=>unknown)=>f(),normalizeCandleSeries,selectIndicatorBars,history,[],current,false,history,projectChartIndicators,()=>1,'1m',undefined,{});
-    if(state==='finished')assert.equal(actual.ma5.at(-1),122,'overlapping official history must produce MA5 once finished');
-    else assert.ok(Object.values(actual).flat().every(v=>v===null),'history must not bypass partial/failed guard');
+const FIVE_BARS = [10, 20, 30, 40, 50];
+
+/** The same fixture for both markets: 5 received 1m bars, then a page that fails. */
+async function failedAfterFiveBars(market: 'kr' | 'us', timeframe: '1m' | '3m', gapNotice = false) {
+  const {endWebSession,checkWebSession}=await import('@/lib/api/web-session');
+  const aligned=Math.ceil(Date.parse(market==='kr'?'2026-11-06T00:00:00Z':'2026-11-06T14:30:00Z')/1000/180)*180;
+  const bars=FIVE_BARS.map((p,i)=>({time:aligned+i*60,open:p,high:p,low:p,close:p,volume:i+1,
+    displaySession:'regular',tradingDate:'2026-11-06',attribution:'confirmed' as const,evidenceState:'final' as const, finality:'final' as const}));
+  const before=aligned+330; // the next page failed at 09:05:30
+  const hash='a'.repeat(64);
+  const win={session:'regular',trading_date:'2026-11-06',window_start:aligned,window_end:aligned+6*60,first_trade_ts:aligned,api_authority_before:before,
+    complete:false,pagination_complete:false,session_start_reached:false,supply_policy_clear:true,parsing_ok:true};
+  const wire=bars.map(r=>({ts:r.time,o:r.open,h:r.high,l:r.low,c:r.close,v:r.volume,finality:r.evidenceState,trading_date:r.tradingDate}));
+  const completed={contract:'uc2_api_observation_v1',request_generation:7,api_authority_before:before,provider_as_of:null,provider_as_of_reason:'provider_asof_unknown',completed_at:before,
+    sessions:[{...win,reached_start:aligned,reached_end:before,reason:'api_observed',request_generation:7,provider_as_of:null,provider_as_of_reason:'provider_asof_unknown',completed_at:before,observed_one_minute_count:5,verified_no_trade_count:0}]};
+  const desk={schema_version:1,view:'desk_all_sessions_v1',state:'available',reason:'raw_source_observation',request:{symbol:'W3PART',exchange:'NAS',period:'1m',days:1,to:null,limit:40,include_today:true,session:'all',view:'desk_all_sessions_v1'},
+    request_generation:hash,content_generation:null,as_of:before,valid_until:null,retry_at:null,dispatch:'own',range:null,windows:[],forming:null,
+    authority:{schema_version:1,market:'us',exchange:'NAS',state:'unknown',reason:'calendar_unverified',as_of:before,valid_until:before+30,active_session:null,trading_date:null,session_start_ts:null,calendar_state:'unverified',basis:'unverified',slot_generation:hash,calendar_generation:null,authority_generation:null},
+    generations:{calendar:null,slot:null,source:null,evidence:null,policy:'fixture'},rows:[],
+    observed_rows:bars.map((r,base_index)=>({base_index,row_content_generation:hash,ts:r.time,ts_end:r.time+60,market_session:'regular',attribution:'confirmed',reason:'raw_source_observation',native_verified:false,price_basis:'raw'})),
+    confirmed_session_counts:{regular:5},unconfirmed_count:0,api_observation:completed};
+  const server3=[[0,2],[3,4]].map(([a,b])=>({ts:aligned+a*60,o:bars[a].open,h:bars[b].high,l:bars[a].low,c:bars[b].close,
+    v:bars.slice(a,b+1).reduce((t,r)=>t+r.volume,0),finality:b===4?'forming':'final',trading_date:'2026-11-06'}));
+  const response={symbol:'W3PART',period:market==='us'?'1m':timeframe,bar_labeling:'interval_start',candles:market==='us'||timeframe==='1m'?wire:server3,current_bar_state:'not_expected',live_leg_outcome:'no_row',
+    verified:false,
+    minute_display:{api_authority_before:before,sessions:[win],minutes:bars.map(r=>({candle:{ts:r.time,open:r.open,high:r.high,low:r.low,close:r.close,volume:r.volume},session:'regular',trading_date:r.tradingDate,finality:r.evidenceState}))},
+    desk_chart:desk,
+    chart_acquisition:{contract:'minute_first_page_v1',state:'failed',acquisition_id:'w3',revision:2,continuation:null,request_generation:7,api_authority_before:before,deadline_ms:20000,provider_calls_total:2,complete:false,pagination_complete:false,display_rows:[]}};
+  const oldFetch=globalThis.fetch;
+  globalThis.fetch=async input=>{
+    const url=new URL(String(input),'http://fixture');
+    if(url.pathname==='/auth/status')return Response.json({authenticated:true,configured:true,expires_at:new Date(Date.now()+60000).toISOString(),time_anchor:{anchor_id:'c'.repeat(32),server_ms:Date.now()}});
+    if(market==='us') assert.equal(url.searchParams.get('period'),'1m','US adapter requests raw minutes');
+    return Response.json(gapNotice ? {...response,chart_acquisition:undefined,provider_error_class:'gap',provider_failure_reason:'일부 구간을 받지 못했습니다',empty_reason:''} : response);
+  };
+  try {
+    endWebSession('logout');await checkWebSession();
+    const adapter=market==='kr'?krDeskLiveAdapter:usDeskLiveAdapter;
+    return {bars,patch:await adapter.fetchCandles({code:market==='kr'?'005930':'W3PART',exchange:'NAS',session:'UN',timeframe,candleLimit:40,minuteStartedAt:performance.now()})};
+  } finally {globalThis.fetch=oldFetch;}
+}
+
+for (const market of ['kr','us'] as const) {
+  test(`§2.4 acceptance: received bars, MA5 and open 3m bucket after a failed page (${market})`, async () => {
+    const one=await failedAfterFiveBars(market,'1m');
+    assert.equal(one.patch.overlay.officialCandles?.length,5,`${market}: official bars`);
+    assert.deepEqual(one.patch.overlay.officialCandles?.map(r=>[r.open,r.high,r.low,r.close,r.volume]),FIVE_BARS.map((p,i)=>[p,p,p,p,i+1]));
+    assert.equal(one.patch.overlay.indicators?.ma5.at(-1),30,`${market}: MA5 from the received bars`);
+    assert.equal(one.patch.overlay.candleAuthority?.acquisition?.state,'failed');
+    assert.equal(one.patch.overlay.candles?.length,5);
+    const three=await failedAfterFiveBars(market,'3m');
+    const shown=three.patch.overlay.candles!.map(r=>[r.open,r.high,r.low,r.close,r.volume]);
+    assert.deepEqual(shown,[[10,30,10,30,6],[40,50,40,50,9]],`${market}: 3m aggregation of the received bars`);
+    assert.equal(three.patch.overlay.candles![0].finality,'final');
+    assert.equal(three.patch.overlay.candles![1].finality,'forming');
+    assert.equal(three.patch.overlay.candleAuthority?.acquisition?.state,'failed');
+  });
+}
+
+test('a display estimate of 999 never enters official bars, MA5 or the 3m official aggregation', () => {
+  const base=Math.ceil(Date.parse('2026-11-06T00:00:00Z')/1000/180)*180;
+  const real=FIVE_BARS.map((p,i)=>({time:base+i*60,open:p,high:p,low:p,close:p,volume:i+1,displaySession:'regular',tradingDate:'2026-11-06',attribution:'confirmed' as const,evidenceState:'final' as const}));
+  const estimate:DeskCandle={time:base+300,open:999,high:999,low:999,close:999,volume:0,estimate:'no_trade_display',displaySession:'regular',tradingDate:'2026-11-06',attribution:'confirmed'};
+  for (const minutes of [1,3]) {
+    const view=projectMinuteDisplay({rows:[...real,estimate],minutes});
+    assert.ok(view.official.every(r=>r.estimate==null&&r.high<999),`${minutes}m official input excludes the estimate`);
+    assert.equal(view.official.reduce((t,r)=>t+r.volume,0),15);
+    if(minutes===1)assert.equal(view.indicators.ma5[4],30);
+    assert.ok(view.display.some(r=>r.estimate),`${minutes}m: the estimate is still shown`);
   }
-  assert.match(panel,/estimate === "no_trade_display" \? "-"/);
+});
+
+test('older history slots shift the user range without changing pan or zoom', async () => {
+  const ts=await import('typescript');const {readFileSync}=await import('node:fs');
+  const panel=readFileSync(new URL('../DeskChartPanel.tsx',import.meta.url),'utf8');
   const rangeStart=panel.indexOf('    if (firstMinuteWindow != null) {');
   const rangeBlock=ts.transpile(panel.slice(rangeStart,panel.indexOf('    // E2E reads',rangeStart)),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None});
   let moved:unknown;
@@ -269,3 +317,61 @@ test('partial projection suppresses 3m synthesis and panel history cannot re-ena
     {acquisition:{state:'finished'}},{current:{timeScale:()=>({setVisibleLogicalRange:(range:unknown)=>{moved=range;}})}});
   assert.deepEqual(moved,{from:3.25,to:5.75},'new older slots shift the range without changing pan/zoom');
 });
+
+test('US receipt no_trade state no longer drops a received provider row', () => {
+  const bar = {startTs: 7200, open: 10, high: 10, low: 10, close: 10, volume: 0, finality: 'final' as const, captureCoverage: 'complete' as const, tradingDate: '2026-11-06', origin: 'ls'};
+  const deskChart = {observedRows: [], apiObservation: null, rows: [{ts: 7200, state: 'no_trade', tradingDate: '2026-11-06', marketSession: 'regular',
+    attribution: 'confirmed', reason: 'receipt', origin: null, open: null, high: null, low: null, close: null, volume: null}]};
+  const rows = toDeskCandles([bar] as never, null, deskChart as never, 'x', true);
+  assert.deepEqual(rows.map(r => [r.time, r.close, r.volume]), [[7200, 10, 0]]);
+  assert.equal(rows[0].evidenceState, 'final', 'a receipt no_trade state does not exclude the row from indicator input');
+});
+
+test('older-history series keep a provider zero-volume row for the desk and the watch-bot chart alike', async () => {
+  const previous = globalThis.fetch;
+  const candles = [1786060800, 1786147200].map((ts, i) => ({ts, o: 100, h: 100, l: 100, c: 100, v: i === 0 ? 0 : 5, finality: 'final'}));
+  const {endWebSession, checkWebSession} = await import('@/lib/api/web-session');
+  globalThis.fetch = (async input => String(input).includes('/auth/status')
+    ? Response.json({authenticated: true, configured: true, expires_at: new Date(Date.now() + 60000).toISOString()})
+    : String(input).includes('candles')
+    ? Response.json({symbol: '005930', period: 'D', venue: 'unified', candles, current_bar_state: 'not_expected', current_bar_ts: null, live_leg_outcome: 'no_row'})
+    : Response.json({status: 'success', data: {entries: []}})) as typeof fetch;
+  try {
+    endWebSession('logout'); await checkWebSession();
+    const history = await getDeskHistorySeries({code: '005930', market: 'kr', session: 'UN', timeframe: 'D', before: 1786233600});
+    assert.deepEqual(history.candles.map(r => r.volume), [0, 5]);
+    assert.deepEqual(history.officialCandles.map(r => r.volume), [0, 5]);
+  } finally { globalThis.fetch = previous; }
+});
+
+test('a failed acquisition keeps the bars it already received; an empty failure is still an error', async () => {
+  const {createMinuteAcquisition}=await import('@/lib/api/minute-control');
+  const {endWebSession,checkWebSession}=await import('@/lib/api/web-session');
+  const previous=globalThis.fetch;
+  try {
+    for (const rows of [[{ts:6000,o:1,h:1,l:1,c:1,v:1}], []]) {
+      globalThis.fetch=async input=>new URL(String(input),'http://fixture').pathname==='/auth/status'
+        ?Response.json({authenticated:true,configured:true,expires_at:new Date(Date.now()+60000).toISOString(),time_anchor:{anchor_id:'c'.repeat(32),server_ms:Date.now()}})
+        :Response.json({});
+      endWebSession('logout');await checkWebSession();
+      const parent=new AbortController();
+      const acquisition=createMinuteAcquisition(parent.signal,performance.now(),7);
+      const failed={contract:'minute_first_page_v1',state:'failed',acquisition_id:'x',revision:1,continuation:null,request_generation:7,
+        api_authority_before:6660,deadline_ms:20000,provider_calls_total:2,complete:false,pagination_complete:false,display_rows:[]};
+      const read=acquisition.read('/api/markets/realtime/minute-candles/005930?period=1m',undefined,async()=>({candles:rows,chart_acquisition:failed}));
+      if (rows.length) assert.equal(((await read) as {candles:unknown[]}).candles.length,1);
+      else await assert.rejects(read,/조회 실패/);
+      acquisition.cancel();
+    }
+  } finally {globalThis.fetch=previous;}
+});
+
+for (const market of ['kr','us'] as const) {
+  test(`gap notice reaches the shared chart model with five received bars (${market})`, async () => {
+    const {patch}=await failedAfterFiveBars(market,'1m',true);
+    assert.equal(patch.overlay.officialCandles?.length,5);
+    assert.equal(patch.overlay.candleAuthority?.acquisition,undefined);
+    assert.match(patch.partialNote??'',/일부 구간을 받지 못했습니다/);
+    assert.equal(patch.overlay.candleAuthority?.providerFailureReason,'일부 구간을 받지 못했습니다');
+  });
+}

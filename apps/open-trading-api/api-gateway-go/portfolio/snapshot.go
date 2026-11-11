@@ -12,10 +12,11 @@ var SnapshotScopes = []string{"kr-regular", "us-regular", "global"}
 func BuildSnapshots(overview Overview, plan EvaluationPlan, exchangeRate ExchangeRate) ([]Snapshot, []AccountError) {
 	snapshots := make([]Snapshot, 0, len(overview.Accounts)*len(SnapshotScopes))
 	errors := []AccountError{}
-	if !plan.Eligible || plan.Status != "final" {
+	manual := plan.Status == "manual"
+	if !manual && (!plan.Eligible || plan.Status != "final") {
 		return snapshots, []AccountError{{ErrorClass: plan.Status, Message: plan.Reason}}
 	}
-	if exchangeRate.MidRate <= 0 || !finite(exchangeRate.MidRate) {
+	if !manual && (exchangeRate.MidRate <= 0 || !finite(exchangeRate.MidRate)) {
 		return snapshots, []AccountError{{ErrorClass: "exchange_rate_unavailable", Message: "Toss midRate is unavailable"}}
 	}
 	ts, err := LogicalUTCDate(plan.LogicalDate)
@@ -23,29 +24,72 @@ func BuildSnapshots(overview Overview, plan EvaluationPlan, exchangeRate Exchang
 		return snapshots, []AccountError{{ErrorClass: "logical_date_invalid", Message: err.Error()}}
 	}
 	for _, account := range overview.Accounts {
-		if account.ValuationStatus != "complete" || incompleteNativeCashCoverage(account.NativeCoverage) {
+		if !manual && (account.ValuationStatus != "complete" || incompleteNativeCashCoverage(account.NativeCoverage)) {
 			errors = append(errors, AccountError{Broker: account.Broker, ErrorClass: "partial_valuation", Message: "partial account valuation is not snapshotted"})
 			continue
 		}
-		if reason := validateAccountValuation(account); reason != "" {
+		if reason := validateAccountValuation(account); !manual && reason != "" {
 			errors = append(errors, AccountError{Broker: account.Broker, ErrorClass: "valuation_boundary_unavailable", Message: reason})
 			continue
 		}
 		triplet := make([]Snapshot, 0, len(SnapshotScopes))
 		for _, scope := range SnapshotScopes {
 			nav := accountNAVKRW(account, scope, exchangeRate.MidRate)
-			if !finite(nav) || nav < 0 {
+			if !manual && (!finite(nav) || nav < 0) {
 				errors = append(errors, AccountError{Broker: account.Broker, ErrorClass: "nav_unavailable", Message: fmt.Sprintf("%s NAV is unavailable", scope)})
 				triplet = nil
 				break
 			}
 			flows := scopeCashFlows(account.CashFlows, scope)
-			triplet = append(triplet, Snapshot{
+			snapshot := Snapshot{
 				SchemaVersion: SchemaVersion, Broker: account.Broker, AccountRef: account.AccountRef,
 				Scope: scope, LogicalDate: plan.LogicalDate, TS: ts, AsOf: overview.AsOf,
-				NAVKRW: nav, NAVBasis: NAVBasisCorrectedGross, Components: append([]Component(nil), plan.Components...),
-				ExchangeRate: exchangeRate, CashFlows: flows, AdjustmentStatus: account.ReturnAdjustment, FlowCoverage: account.FlowCoverage,
-			})
+				NAVKRW: &nav, NAVBasis: NAVBasisCorrectedGross, Components: append([]Component(nil), plan.Components...),
+				ExchangeRate: &exchangeRate, CashFlows: flows, AdjustmentStatus: account.ReturnAdjustment, FlowCoverage: account.FlowCoverage,
+			}
+			if manual {
+				if !finite(nav) || nav < 0 {
+					snapshot.NAVKRW = nil
+				}
+				scoped := account
+				scoped.Holdings = nil
+				scoped.Cash = nil
+				for _, cash := range account.Cash {
+					if scope == "global" || scope == "kr-regular" && cash.Currency == "KRW" || scope == "us-regular" && cash.Currency == "USD" {
+						scoped.Cash = append(scoped.Cash, cash)
+					}
+				}
+				if exchangeRate.MidRate <= 0 || !finite(exchangeRate.MidRate) {
+					snapshot.ExchangeRate = nil
+				}
+				for _, h := range account.Holdings {
+					if scope != "global" && !((scope == "kr-regular" && h.Market == "kr") || (scope == "us-regular" && h.Market == "us")) {
+						continue
+					}
+					row := SnapshotHolding{Market: h.Market, Symbol: h.Symbol, Currency: h.Currency}
+					if finite(h.Quantity) && h.Quantity >= 0 {
+						row.Quantity = floatPtr(h.Quantity)
+					}
+					if finite(h.CurrentPrice) && h.CurrentPrice > 0 {
+						row.Price = floatPtr(h.CurrentPrice)
+					}
+					if row.Quantity != nil && row.Price != nil && ((h.Market == "kr" && h.Currency == "KRW") || (h.Market == "us" && h.Currency == "USD")) {
+						price, _ := DecimalFromFloat(*row.Price)
+						row.EvaluationAmount = NativeHoldingValue(h, price, overview.AsOf, "balance_price_vector").EvaluationAmount.Amount
+					}
+					snapshot.Holdings = append(snapshot.Holdings, row)
+					scoped.Holdings = append(scoped.Holdings, h)
+				}
+				snapshot.NativeTotals = NativeTotals([]Account{scoped}, false, overview.AsOf)
+				// Partial/native-only records are durable, but are not complete KRW NAVs.
+				for _, total := range snapshot.NativeTotals {
+					relevant := scope == "global" || scope == "kr-regular" && total.Currency == "KRW" || scope == "us-regular" && total.Currency == "USD"
+					if relevant && (total.EvaluationAmount.Status != "available" || total.CashAmount.Status != "available" || total.Currency == "USD" && (exchangeRate.MidRate <= 0 || !finite(exchangeRate.MidRate))) {
+						snapshot.NAVKRW = nil
+					}
+				}
+			}
+			triplet = append(triplet, snapshot)
 		}
 		if len(triplet) == len(SnapshotScopes) {
 			snapshots = append(snapshots, triplet...)
@@ -142,11 +186,14 @@ func scopeCashFlows(flows []CashFlow, scope string) []CashFlow {
 
 func finite(value float64) bool { return !math.IsNaN(value) && !math.IsInf(value, 0) }
 
-func ConvertFlowToKRW(flow CashFlow, rate ExchangeRate) (float64, bool) {
+func ConvertFlowToKRW(flow CashFlow, rate *ExchangeRate) (float64, bool) {
 	switch flow.Currency {
 	case "KRW":
 		return flow.Amount, finite(flow.Amount)
 	case "USD":
+		if rate == nil {
+			return 0, false
+		}
 		value := flow.Amount * rate.MidRate
 		return value, rate.MidRate > 0 && finite(value)
 	default:

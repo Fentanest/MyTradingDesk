@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -25,13 +26,23 @@ func TestSWP14OverseasHistoryRangeAndAnnualContract(t *testing.T) {
 			t.Errorf("key=%v", key)
 		}
 		ts := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
-		health := "healthy"
+		health, source := "healthy", "LS"
 		if !healthy {
-			health = "unverified"
+			health, source = "unverified", "legacy_unattributed"
+		}
+		state, settlement := "Closed", ts
+		if key["timeframe"] == "Y" {
+			zone, _ := time.LoadLocation("America/New_York")
+			asOf, _ := time.Parse(time.RFC3339, seen["as_of"].(string))
+			if !healthy {
+				ts = time.Date(asOf.In(zone).Year(), 1, 1, 0, 0, 0, 0, time.UTC).Unix()
+				state = "Forming"
+			}
+			settlement = time.Date(time.Unix(ts, 0).Year(), 12, 31, 16, 0, 0, 0, zone).Unix()
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"key": key, "as_of": seen["as_of"], "source": "LS", "health": health, "verified": healthy,
-			"bars": []any{map[string]any{"candle": map[string]any{"ts": ts, "open": 100, "high": 110, "low": 90, "close": 105, "volume": 0}, "state": "Closed", "settlement_at": ts}},
+			"key": key, "as_of": seen["as_of"], "source": source, "health": health, "verified": healthy,
+			"bars": []any{map[string]any{"candle": map[string]any{"ts": ts, "open": 100, "high": 110, "low": 90, "close": 105, "volume": 0}, "state": state, "settlement_at": settlement}},
 		})
 	}))
 	defer server.Close()
@@ -52,6 +63,18 @@ func TestSWP14OverseasHistoryRangeAndAnnualContract(t *testing.T) {
 			if asMap(seen["key"])["timeframe"] != "Y" {
 				t.Fatalf("annual route bypassed U35: %v", seen)
 			}
+			asOf, err := time.Parse(time.RFC3339, seen["as_of"].(string))
+			if err != nil {
+				t.Fatal(err)
+			}
+			zone, err := time.LoadLocation("America/New_York")
+			if err != nil {
+				t.Fatal(err)
+			}
+			year := asOf.In(zone).Year()
+			if seen["to"] != strconv.Itoa(year)+"-12-31" || seen["from"] != strconv.Itoa(year-19)+"-01-01" {
+				t.Fatalf("current year or existing twenty-year window lost: %v", seen)
+			}
 		} else if seen["from"] != "2025-01-01" || seen["to"] != "2025-01-31" {
 			t.Fatalf("lost range: %v", seen)
 		}
@@ -61,9 +84,11 @@ func TestSWP14OverseasHistoryRangeAndAnnualContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var partial map[string]any
+	json.NewDecoder(response.Body).Decode(&partial)
 	response.Body.Close()
-	if response.StatusCode != 503 {
-		t.Fatal("unverified year must remain HTTP 503")
+	if response.StatusCode != 200 || partial["cache_verified"] != false || len(asArray(partial["candles"])) != 1 || parseFloat64Loose(asMap(asArray(partial["candles"])[0])["close"]) != 105 {
+		t.Fatalf("unverified year lost received values: %v", partial)
 	}
 	response, err = app.Test(httptest.NewRequest("GET", "/index/SPX?timeframe=1d&from=bad&to=20250101", nil), testWaitLimitMS(t))
 	if err != nil {

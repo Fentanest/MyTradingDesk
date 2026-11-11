@@ -5,7 +5,7 @@ import type { DeskCandle } from "../types";
 import type { DeskCandleAuthority, DeskDomainPatch, DeskLiveOverlay } from "./types";
 import { normalizeCandleSeries } from "./candles";
 import { buildDeskIndicators } from "./indicators";
-import { minuteDisplayArrays, minuteDisplayGridExact, minuteDisplayIndicators } from "./minute-display-candles";
+import { minuteDisplayArrays, minuteDisplayIndicators } from "./minute-display-candles";
 
 /** Wire decoding stays in the market adapter; ordering and valid prices do not. */
 export function normalizeChartCandles(rows: DeskCandle[]): DeskCandle[] {
@@ -18,39 +18,41 @@ export function selectIndicatorBars(rows: readonly DeskCandle[]): DeskCandle[] {
 }
 
 /** Shared by initial loads, history extension and the forming renderer. */
-export function projectChartIndicators(official: DeskCandle[], display: DeskCandle[], minutes?: number | null, ready = true) {
-  if (!ready) return minuteDisplayIndicators([], display, (minutes ?? 1) * 60);
+export function projectChartIndicators(official: DeskCandle[], display: DeskCandle[], minutes?: number | null) {
   const input = selectIndicatorBars(official);
   if (minutes != null) return minuteDisplayIndicators(input, display, minutes * 60);
   return buildDeskIndicators(input);
 }
 
-/** Consume UC-5 unchanged, including its exact-grid and completion guards. */
+/** Market-common minute display: received rows are official input, estimates are display only. */
 export function projectMinuteDisplay(input: {
   rows: DeskCandle[];
   observation?: MinuteDisplayObservation | null;
+  /** Server response time; never a browser wall-clock guess. */
+  asOf?: number | null;
   minutes: number;
   officialRows?: DeskCandle[];
   limit?: number;
+  /** Rows are provider-aggregated N-minute bars that must not be re-bucketed. */
+  native?: boolean;
 }) {
-  const rows = normalizeChartCandles(input.rows);
-  if (minuteDisplayGridExact(input.minutes)) {
-    return minuteDisplayArrays(rows, input.observation, input.minutes, input.officialRows, input.limit);
+  if (input.native) {
+    const rows = normalizeChartCandles(input.rows);
+    return { official: rows, display: rows, indicators: projectChartIndicators(rows, rows, input.minutes) };
   }
-  return { official: rows, display: rows,
-    indicators: projectChartIndicators(rows, rows, input.minutes), hasGaps: true };
+  return minuteDisplayArrays(normalizeChartCandles(input.rows), input.observation, input.minutes, input.officialRows, input.limit, input.asOf);
 }
 
 /** Shared authority defaults after each adapter decodes its wire field names. */
 export function normalizeCandleAuthority(facts: { [K in keyof DeskCandleAuthority]?: DeskCandleAuthority[K] | null }): DeskCandleAuthority {
   return {
-    ...(facts.displayComplete == null ? {} : { displayComplete: facts.displayComplete }),
     state: facts.state ?? "missing_retryable", currentBarTs: facts.currentBarTs ?? null,
     expectedBucket: facts.expectedBucket ?? "", stateAsOf: facts.stateAsOf ?? "",
     retryAt: facts.retryAt ?? "", source: facts.source ?? "", tradingDate: facts.tradingDate ?? "",
     expectedSourceAxis: facts.expectedSourceAxis ?? "", liveLegOutcome: facts.liveLegOutcome ?? "error",
     liveLegRows: facts.liveLegRows ?? 0, skippedReason: facts.skippedReason ?? "",
     providerErrorClass: facts.providerErrorClass ?? "", providerErrorMessage: facts.providerErrorMessage ?? "",
+    providerFailureReason: facts.providerFailureReason ?? "",
     finality: facts.finality ?? "",
   };
 }
@@ -77,7 +79,6 @@ export function buildChartSeriesPatch(
   series: {
     candles: DeskCandle[];
     authority?: DeskCandleAuthority;
-    evidence?: DeskLiveOverlay["candleEvidence"];
     persistenceCoverage?: DeskLiveOverlay["persistenceCoverage"];
   },
   input: {
@@ -89,22 +90,21 @@ export function buildChartSeriesPatch(
     retainOverlay?: boolean;
   },
 ): DeskDomainPatch {
-  const state = chartViewState({ count: series.candles.length, retain: input.retainOverlay, notes: [input.partialNote] });
+  const partialNote = [input.partialNote, series.candles.length ? series.authority?.providerFailureReason : undefined].filter(Boolean).join(" · ") || undefined;
+  const state = chartViewState({ count: series.candles.length, retain: input.retainOverlay, notes: [partialNote] });
   if (state.retainOverlay) return { overlay: {}, ...state };
   return {
     ...(input.retainOverlay == null ? {} : { retainOverlay: input.retainOverlay }),
     overlay: {
       ...input.overlay,
       candles: series.candles,
-      indicators: series.authority?.acquisition && series.authority.acquisition.state !== "finished"
-        ? projectChartIndicators([], series.candles, 1, false) : input.indicators ?? buildDeskIndicators(series.candles),
+      indicators: input.indicators ?? buildDeskIndicators(series.candles),
       candleAxis: input.axis,
       candleAuthority: series.authority,
-      candleEvidence: series.evidence ?? null,
       persistenceCoverage: series.persistenceCoverage ?? null,
       liveBarPolicy: input.liveBarPolicy,
     },
-    partialNote: input.partialNote,
+    partialNote,
   };
 }
 
@@ -114,12 +114,15 @@ export function projectChartView(input: {
   rows: DeskCandle[];
   minutes?: number | null;
   observation?: MinuteDisplayObservation | null;
+  /** Server response time; never a browser wall-clock guess. */
+  asOf?: number | null;
   officialRows?: DeskCandle[];
   limit?: number;
+  native?: boolean;
 }) {
   if (input.minutes != null) return projectMinuteDisplay({ ...input, minutes: input.minutes });
   const rows = normalizeChartCandles(input.rows);
-  return { official: rows, display: rows, indicators: projectChartIndicators(rows, rows), hasGaps: false };
+  return { official: rows, display: rows, indicators: projectChartIndicators(rows, rows) };
 }
 
 export function projectChartSeries<T extends ChartSeriesFacts = ChartSeriesFacts>(input: Parameters<typeof projectChartView>[0] & ChartAcquisitionFacts & {
@@ -136,7 +139,9 @@ export function projectChartSeries<T extends ChartSeriesFacts = ChartSeriesFacts
   return { ...view, ...series, ...state };
 }
 
-/** Partial rows never enter UC-5, official indicators or live accumulation. */
+/** Preview-only patch: rows received before any official bars exist. They never
+ * become official input or live accumulation; official partial `bars` use the
+ * normal projection and carry only the partial-basis marker. */
 export function partialMinutePatch(acquisition: import("@/lib/api/chart-observation").MinuteAcquisition,
   minutes: number, axis: DeskLiveOverlay["candleAxis"], sessionKey: (time: number) => string | null): DeskDomainPatch {
   const rows = minutes === 1 ? normalizeChartCandles(acquisition.display_rows.map(({ts,...row}) => ({time:ts,...row}))) : [];

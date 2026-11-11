@@ -6,6 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Available only while the existing coordinate owner permit is held.
+tokio::task_local! { pub(super) static CACHE_ROOT: (String, Key); }
+
 type Owner = tokio::sync::Mutex<()>;
 static OWNERS: LazyLock<Mutex<BTreeMap<PathBuf, Weak<Owner>>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));

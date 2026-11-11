@@ -35,6 +35,7 @@ pub(super) static PAGE_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
 #[derive(Clone, Default)]
 pub(super) struct Batch {
     pub received_at: Option<DateTime<Utc>>,
+    pub failure: Option<Failure>,
     pub completed_minute_days: std::collections::BTreeSet<NaiveDate>,
     pub minute_display: Option<MinuteDisplayInput>,
     pub observation: Option<crate::ls_rest::OverseasChartFetch>,
@@ -47,8 +48,7 @@ pub(super) struct Batch {
     pub confirmed_index_months: Option<(Key, Vec<Candle>)>,
 }
 
-// Disposable, unverified source rows only. Both transports use this same
-// bounded memory store; nothing here is serialized or passed to normalize.
+// Resume cursors are disposable; received rows also enter the normal cache.
 enum MinuteCursor {
     Kis { at: String, boundary: Option<Value> },
     Ls { date: String, tail: String, key: String, from: NaiveDate, to: NaiveDate },
@@ -107,15 +107,14 @@ impl BrokerProvider {
         store.insert(id, MinuteProgress { day, batch, cursor, updated: std::time::Instant::now() });
     }
 }
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Failure {
     pub health: Health,
     pub reason: &'static str,
 }
 
-// Only the gateway's bound budget expiry may preserve a partial batch. For
-// screen minutes this includes its page cap before the consumer deadline.
-// An unbound 408 or a local page timeout still remains a query failure.
+// Distinguish bound consumer expiry from an ordinary provider failure.
+// Both preserve rows already received; neither certifies completion.
 enum PageFailure {
     Failed(Failure),
     ConsumerExpired,
@@ -212,7 +211,10 @@ fn local_ts(d: &str, t: &str, zone: chrono_tz::Tz) -> std::result::Result<i64, F
 }
 pub(super) fn bar_date(key: &Key, ts: i64) -> Result<NaiveDate> {
     let instant = DateTime::from_timestamp(ts, 0).context("invalid bar timestamp")?;
-    Ok(if key.timeframe.ends_with('m') {
+    Ok(if key.all_sessions() {
+        // Desk range bounds are trading dates; evening belongs to the next date.
+        NaiveDate::parse_from_str(&crate::us_session::at(ts).trading_date, "%Y-%m-%d")?
+    } else if key.timeframe.ends_with('m') {
         instant
             .with_timezone(&if key.market == "kr" {
                 chrono_tz::Asia::Seoul
@@ -224,20 +226,42 @@ pub(super) fn bar_date(key: &Key, ts: i64) -> Result<NaiveDate> {
         instant.date_naive()
     })
 }
-fn insert(batch: &mut Batch, c: Candle, index: bool) -> std::result::Result<(), Failure> {
-    if !valid_bar(&c) {
-        return Err(Failure::invalid());
+fn insert(batch: &mut Batch, c: Candle, key: &Key) -> std::result::Result<(), Failure> {
+    let reason = if !valid_bar(&c) {
+        Some("invalid_ohlcv")
+    } else if batch.bars.get(&c.ts).is_some_and(|old| !super::revalidation::same_anchor(old, &c)) {
+        Some("conflicting_duplicate")
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
+        tracing::warn!(market = %key.market, axis = %key.axis, symbol = %key.symbol, timeframe = %key.timeframe, ts = c.ts, reason, "history provider row quarantined");
+        return Ok(());
     }
-    if batch.bars.insert(c.ts, c).is_some_and(|old| !super::revalidation::same_anchor(&old, &c)) {
-        return Err(Failure::invalid());
-    }
-    if c.volume == 0.0 && !index {
-        batch.absences.insert(c.ts, Health::NoTrade);
-    }
+    batch.bars.insert(c.ts, c);
     if batch.bars.len() > MAX_BARS * 30 {
         return Err(Failure::invalid());
     }
     Ok(())
+}
+
+// Share the existing partial writer; no new lock, file format or admission proof.
+async fn checkpoint(r: &Request, batch: &Batch, calls: usize) -> std::result::Result<(), Failure> {
+    if !super::display_acquisition::active() && !batch.bars.is_empty() {
+        if let Ok(result) = super::ownership::CACHE_ROOT.try_with(|(root, owned_key)|
+            if *owned_key == r.key { super::display_acquisition::persist_partial(root, r, batch) }
+            else { Ok(()) }) {
+            result.map_err(|error| {
+                tracing::warn!(%error, "partial history save failed");
+                Failure::query()
+            })?;
+        }
+    }
+    super::display_acquisition::checkpoint(batch, calls).await
+}
+
+fn end_of_received(r: &Request, batch: &Batch) -> NaiveDate {
+    batch.bars.keys().next().and_then(|ts| bar_date(&r.key, *ts).ok()).unwrap_or(r.to)
 }
 
 impl BrokerProvider {
@@ -339,6 +363,7 @@ impl BrokerProvider {
     }
     async fn kis(&self, r: &Request, calls: &mut usize) -> std::result::Result<Batch, Failure> {
         let mut batch = Batch::default();
+        let result = async {
         let minute = r.key.timeframe.ends_with('m');
         let index = r.key.index();
         let stock_daily = !index && r.key.timeframe == "D";
@@ -405,18 +430,11 @@ impl BrokerProvider {
                         self.keep_progress(r, end, &batch, recheck.take().unwrap_or_else(||
                             MinuteCursor::Kis { at: at.clone(), boundary: boundary.clone() }));
                     }
-                    // Persist only completely visited days. The in-memory
-                    // source prefix is never a bar/completeness certificate.
-                    batch
-                        .bars
-                        .retain(|ts, _| bar_date(&r.key, *ts).is_ok_and(|d| d > end));
-                    batch
-                        .absences
-                        .retain(|ts, _| bar_date(&r.key, *ts).is_ok_and(|d| d > end));
                     batch.pending_before = Some(end);
-                    return Ok(batch);
+                    batch.failure = Some(Failure { health: Health::QueryFailed, reason: if *calls >= MAX_CALLS { "history_call_budget_exhausted" } else { "history_consumer_expired" } });
+                    return Ok(());
                 }
-                super::display_acquisition::checkpoint(&batch, *calls).await?;
+                checkpoint(r, &batch, *calls).await?;
                 let payload = match self
                     .within_budget(self.kis_page(r, supply_start, end, &at, calls))
                     .await
@@ -428,14 +446,9 @@ impl BrokerProvider {
                             self.keep_progress(r, end, &batch, recheck.take().unwrap_or_else(||
                                 MinuteCursor::Kis { at: at.clone(), boundary: boundary.clone() }));
                         }
-                        batch
-                            .bars
-                            .retain(|ts, _| bar_date(&r.key, *ts).is_ok_and(|d| d > end));
-                        batch
-                            .absences
-                            .retain(|ts, _| bar_date(&r.key, *ts).is_ok_and(|d| d > end));
                         batch.pending_before = Some(end);
-                        return Ok(batch);
+                        batch.failure = Some(Failure { health: Health::QueryFailed, reason: "history_consumer_expired" });
+                    return Ok(());
                     }
                 };
                 let received = Utc::now();
@@ -449,11 +462,20 @@ impl BrokerProvider {
                 let mut oldest_row = None;
                 let mut supplied = std::collections::BTreeSet::new();
                 for (i, row) in rows.iter().enumerate() {
-                    let d = date(text(row, "stck_bsop_date"))?;
+                    let Ok(d) = date(text(row, "stck_bsop_date")) else {
+                        tracing::warn!(market = %r.key.market, axis = %r.key.axis, symbol = %r.key.symbol, date = text(row, "stck_bsop_date"), reason = "invalid_date", "history provider row quarantined");
+                        continue;
+                    };
                     oldest_period = Some(oldest_period.map_or(d, |old: NaiveDate| old.min(d)));
                     let t = text(row, "stck_cntg_hour");
                     let ts = if minute {
-                        local_ts(&d.format("%Y%m%d").to_string(), t, chrono_tz::Asia::Seoul)?
+                        match local_ts(&d.format("%Y%m%d").to_string(), t, chrono_tz::Asia::Seoul) {
+                            Ok(ts) => ts,
+                            Err(_) => {
+                                tracing::warn!(market = %r.key.market, axis = %r.key.axis, symbol = %r.key.symbol, date = %d, time = t, reason = "invalid_time", "history provider row quarantined");
+                                continue;
+                            }
+                        }
                     } else {
                         d.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp()
                     };
@@ -475,24 +497,13 @@ impl BrokerProvider {
                         )
                     };
                     supplied.insert(ts);
-                    let volume = number(row, v)?;
-                    // Only stocks use explicit zero volume as no-trade evidence.
-                    // Indices require valid prices and expected source rows.
-                    if !index && volume == 0.0 && number(row, c)? == 0.0 {
-                        batch.absences.insert(ts, Health::NoTrade);
-                    } else {
-                        insert(
-                            &mut batch,
-                            Candle::new(
-                                ts,
-                                number(row, o)?,
-                                number(row, h)?,
-                                number(row, l)?,
-                                number(row, c)?,
-                                volume,
-                            ),
-                            index,
-                        )?;
+                    let parsed = (|| -> std::result::Result<Candle, Failure> {
+                        Ok(Candle::new(ts, number(row, o)?, number(row, h)?, number(row, l)?,
+                            number(row, c)?, number(row, v)?))
+                    })();
+                    match parsed {
+                        Ok(c) => insert(&mut batch, c, &r.key)?,
+                        Err(_) => tracing::warn!(market = %r.key.market, axis = %r.key.axis, symbol = %r.key.symbol, ts, reason = "invalid_number", "history provider row quarantined"),
                     }
                     let flag = text(row, "flng_cls_code");
                     batch.rights_changed |= !flag.is_empty() && flag.bytes().any(|b| b != b'0');
@@ -587,9 +598,17 @@ impl BrokerProvider {
                 end = start.pred_opt().ok_or_else(Failure::invalid)?;
             }
         }
+        Ok(())
+        }.await;
+        if let Err(failure) = result {
+            batch.pending_before = Some(end_of_received(r, &batch));
+            batch.failure = Some(failure);
+        }
         Ok(batch)
     }
     pub(super) async fn ls(&self, r: &Request, calls: &mut usize, tail_since: Option<i64>, page_limit: usize) -> std::result::Result<Batch, Failure> {
+        let mut batch = Batch::default();
+        let result = async {
         let coordinator = self.coordinator.as_ref().ok_or_else(Failure::query)?;
         let minute = r.key.timeframe.ends_with('m');
         let source_start = if minute && matches!(r.key.session.as_str(), "daytime" | "all") {
@@ -605,7 +624,6 @@ impl BrokerProvider {
             "g3204"
         };
         let exchange = crate::ls_overseas_chart::normalize_exchcd(Some(&r.key.axis));
-        let mut batch = Batch::default();
         if !r.key.index() {
             batch.observation = Some(crate::ls_rest::OverseasChartFetch {
                 tr: tr.into(), request_generation: crate::us_chart_observation::next_generation(),
@@ -632,25 +650,8 @@ impl BrokerProvider {
         let initial_calls = *calls;
         let mut index_months = Vec::new();
         let mut index_month_keys = std::collections::BTreeSet::new();
-        // US index weeks left the weekend window (2026-10-22); admission returns
-        // None before consulting the transport capability, so none is probed.
-        let window = if r.key.index() && r.key.timeframe == "W" {
-            crate::history_cache::query_window::admit_query_period_at(
-                "us",
-                "index",
-                &r.key.symbol,
-                "W",
-                &r.to.to_string(),
-                crate::history_cache::query_window::WeekendTransportCapability::default(),
-                Utc::now().timestamp(),
-            )
-            .map_err(|_| Failure::query())?
-            .map(|a| a.transport_window())
-        } else {
-            None
-        };
         loop {
-            super::display_acquisition::checkpoint(&batch, *calls).await?;
+            checkpoint(r, &batch, *calls).await?;
             reserve(calls)?;
             let mut block = json!({"delaygb":"R", "keysymbol":format!("{exchange}{}",r.key.symbol), "exchcd":exchange,
                 "symbol":r.key.symbol, "qrycnt":500, "comp_yn":"N", "sdate":wire_from.format("%Y%m%d").to_string(),
@@ -681,12 +682,6 @@ impl BrokerProvider {
                 r.key.file_id().map_err(|_| Failure::invalid())?
             );
             let send = async {
-                crate::us_chart_lane::physical_attempt(tr).await.map_err(|e| Failure {
-                    health: Health::QueryFailed,
-                    reason: if e.to_string().contains("chart_validation_budget_exhausted") {
-                        "chart_validation_budget_exhausted"
-                    } else { "provider_query_failed" },
-                })?;
                 coordinator.execute(ExecuteInput {
                 tr,
                 lane: LS_LANE,
@@ -694,7 +689,7 @@ impl BrokerProvider {
                 work_unit: &work,
                 body: &body,
                 continuation: Continuation::new(&continuation_key, !cts_date.is_empty()),
-                execution_window: window,
+                execution_window: None,
                 max_physical_attempts: Some(1),
                 }).await.map_err(|e| if e.to_string().contains("display_acquisition_capacity") { super::display_acquisition::capacity() } else { Failure::query() })
             };
@@ -722,14 +717,9 @@ impl BrokerProvider {
                             MinuteCursor::Ls { date: cts_date.clone(), tail: cts_tail.clone(),
                                 key: continuation_key.clone(), from: wire_from, to: wire_to }));
                     }
-                    batch
-                        .bars
-                        .retain(|ts, _| bar_date(&r.key, *ts).is_ok_and(|d| d > before));
-                    batch
-                        .absences
-                        .retain(|ts, _| bar_date(&r.key, *ts).is_ok_and(|d| d > before));
                     batch.pending_before = Some(before);
-                    return Ok(batch);
+                    batch.failure = Some(Failure { health: Health::QueryFailed, reason: "history_consumer_expired" });
+                    return Ok(());
                 }
             };
             if !(200..300).contains(&wire.status) || wire.outcome_unknown {
@@ -761,53 +751,51 @@ impl BrokerProvider {
                 .ok_or_else(Failure::invalid)?;
             super::display_acquisition::check_page(wire.raw_payload.len(), rows.len(), *calls)?;
             let mut supplied = std::collections::BTreeSet::new();
+            let fields: &[&str] = if tr == "t3518" {
+                &["open", "high", "low", "price", "volume"]
+            } else {
+                &["open", "high", "low", "close", if minute { "exevol" } else { "volume" }]
+            };
+            let valid_rows: Vec<Value> = rows.iter().filter(|row| {
+                let valid = fields.iter().all(|field| number(row, field).is_ok())
+                    && date(text(row, "date")).is_ok()
+                    && (!minute || local_ts(text(row, "date"), text(row, if tr == "t3518" { "time" } else { "loctime" }), chrono_tz::America::New_York).is_ok());
+                if !valid {
+                    tracing::warn!(market = %r.key.market, axis = %r.key.axis, symbol = %r.key.symbol, date = text(row, "date"), time = text(row, if tr == "t3518" { "time" } else { "loctime" }), reason = "invalid_fields", "history provider row quarantined");
+                }
+                valid
+            }).cloned().collect();
+            let mut parse_payload = payload.clone();
+            parse_payload[format!("{tr}OutBlock1")] = Value::Array(valid_rows.clone());
             if tr == "t3518" {
-                for row in rows {
-                    // The shared parser deduplicates timestamps. Reject repeated
-                    // month keys BEFORE parsing, including page-boundary repeats.
+                // Duplicate source month keys remain an actual year-computation error.
+                for row in &valid_rows {
                     if r.key.timeframe == "M"
-                        && !index_month_keys
-                            .insert(date(text(row, "date"))?.format("%Y%m").to_string())
+                        && !index_month_keys.insert(date(text(row, "date"))?.format("%Y%m").to_string())
                     {
-                        return Err(Failure {
-                            health: Health::Unverified,
-                            reason: "YEAR_MONTHS_DUPLICATE",
-                        });
-                    }
-                    for key in ["open", "high", "low", "price", "volume"] {
-                        number(row, key)?;
+                        return Err(Failure { health: Health::Unverified, reason: "YEAR_MONTHS_DUPLICATE" });
                     }
                 }
-                let parsed = crate::ls_rest::parse_t3518_candles(&payload, &r.key.timeframe);
-                if parsed.len() != rows.len() {
-                    return Err(Failure::invalid());
-                }
+                let parsed = crate::ls_rest::parse_t3518_candles(&parse_payload, &r.key.timeframe);
                 for c in parsed {
-                    if r.key.timeframe == "M" {
+                    if r.key.timeframe == "M" && valid_bar(&c) {
                         index_months.push(c);
                     }
-                    insert(&mut batch, c, r.key.index())?;
+                    insert(&mut batch, c, &r.key)?;
                 }
             } else {
                 let mut parsed = if minute {
-                    crate::ls_rest::parse_g3203_candles(&payload)
+                    crate::ls_rest::parse_g3203_candles(&parse_payload)
                 } else {
-                    crate::ls_rest::parse_g3204_candles(&payload)
+                    crate::ls_rest::parse_g3204_candles(&parse_payload)
                 };
-                if parsed.len() != rows.len() {
-                    return Err(Failure::invalid());
-                }
-                for row in rows {
-                    for key in [
-                        "open",
-                        "high",
-                        "low",
-                        "close",
-                        if minute { "exevol" } else { "volume" },
-                    ] {
-                        number(row, key)?;
+                parsed.retain(|c| {
+                    let valid = valid_bar(&Candle::new(c.ts, c.open, c.high, c.low, c.close, c.volume));
+                    if !valid {
+                        tracing::warn!(market = %r.key.market, axis = %r.key.axis, symbol = %r.key.symbol, ts = c.ts, reason = "invalid_ohlcv", "history provider row quarantined");
                     }
-                }
+                    valid
+                });
                 if minute {
                     crate::ls_overseas_chart::relabel_minute_bars_to_interval_start(&mut parsed, n);
                 }
@@ -834,7 +822,7 @@ impl BrokerProvider {
                     insert(
                         &mut batch,
                         Candle::new(ts, c.open, c.high, c.low, c.close, c.volume),
-                        r.key.index(),
+                        &r.key,
                     )?;
                 }
             }
@@ -884,6 +872,10 @@ impl BrokerProvider {
                 }
                 if *calls - initial_calls >= page_limit {
                     observation.truncated = true;
+                    {
+                        batch.pending_before = Some(end_of_received(r, &batch));
+                        batch.failure = Some(Failure { health: Health::QueryFailed, reason: "history_call_budget_exhausted" });
+                    }
                     break;
                 }
             }
@@ -906,140 +898,40 @@ impl BrokerProvider {
         if tr == "t3518" && r.key.timeframe == "M" {
             batch.confirmed_index_months = Some((r.key.clone(), index_months));
         }
+        Ok(())
+        }.await;
+        if let Err(failure) = result {
+            batch.pending_before = Some(end_of_received(r, &batch));
+            batch.failure = Some(failure);
+        }
         Ok(batch)
     }
 }
 
-// Reuse the official-period label/calendar keys rather than trusting the
-// provider's first-day versus last-day convention for W/M/Y.
+// Keep provider labels and aggregate only rows actually received, without
+// requiring calendar slots or dropping zero-volume source rows.
 pub(super) fn normalize(root: &str, r: &Request, batch: &mut Batch) -> Result<()> {
-    let mut bounded = r.clone();
-    if let Some(before) = batch.pending_before {
-        bounded.from = before.succ_opt().context("date overflow")?;
-    }
-    let r = &bounded;
-    let ex = expected(root, r)?;
-    batch.minute_display = minute_display::input(root, r, batch)?;
-    if !r.key.timeframe.ends_with('m') {
-        let tf = crate::candle_expectations::Timeframe::parse(&r.key.timeframe)?;
-        let first = continuity_start(root, r)?;
-        let map = |ts| -> Result<Option<i64>> {
-            let d = bar_date(&r.key, ts)?;
-            let bounds = tf.bounds(d)?;
-            if d < first {
-                return Ok(Some(ts));
-            }
-            Ok(ex
-                .iter()
-                .find(|e| tf.bounds(e.date).ok() == Some(bounds))
-                .map(|e| e.ts))
-        };
-        let mut bars = BTreeMap::new();
-        for mut c in batch.bars.values().copied() {
-            if let Some(ts) = map(c.ts)? {
-                c.ts = ts;
-                if bars.insert(ts, c).is_some_and(|old| !super::revalidation::same_anchor(&old, &c)) {
-                    bail!("conflicting period rows");
-                }
-            }
+    batch.minute_display = match minute_display::input(root, r, batch) {
+        Ok(input) => input,
+        Err(error) => {
+            tracing::warn!(symbol = %r.key.symbol, timeframe = %r.key.timeframe,
+                %error, "minute display unavailable");
+            None
         }
-        batch.bars = bars;
-        batch.absences = batch
-            .absences
-            .iter()
-            .filter_map(|(ts, h)| map(*ts).transpose().map(|t| t.map(|t| (t, *h))))
-            .collect::<Result<_>>()?;
-    // UI-059: KIS native 5m index rows already carry their own OHLCV.
-    // Keep their timestamps and validate against the same calendar grid;
-    // aggregating the last 102 source minutes loses the session prefix.
-    } else if r.key.timeframe != "1m"
-        && !(r.key.market == "kr" && r.key.index() && r.key.timeframe == "5m")
-    {
-        let mut base = r.clone();
-        base.key.timeframe = "1m".into();
-        let interval =
-            crate::candle_time::minute_ncnt(&r.key.timeframe).context("minute interval")?;
-        let first = continuity_start(root, r)?;
-        // P3-b (아): older provider minutes warm up the strategy using the
-        // pre-split epoch buckets; only this prefix is outside continuity.
-        let prefix = batch
-            .bars
-            .values()
-            .copied()
-            .filter(|c| {
-                bar_date(&r.key, c.ts).is_ok_and(|d| d >= r.from && d < first)
-                // LS supplies all sessions. Reuse its existing ET session
-                // classifier; a regular prefix must not include extended hours.
-                && (r.key.market != "us" || crate::us_session::at(c.ts).code == r.key.session)
-            })
-            .collect::<Vec<_>>();
-        let mut bars = crate::candle_time::aggregate_minute_bars(&prefix, interval)
-            .into_iter()
-            .map(|c| (c.ts, c))
-            .collect::<BTreeMap<_, _>>();
-        let mut absences = BTreeMap::new();
-        let step = i64::from(interval) * 60;
-        let mut minutes = Vec::new();
-        let mut minute_date = None;
-        for e in &ex {
-            // Materialize one calendar day at a time: a valid long higher-
-            // minute window can exceed the thin-cache limit in source 1m rows.
-            if minute_date != Some(e.date) {
-                base.from = e.date;
-                base.to = e.date;
-                minutes = expected(root, &base)?;
-                minute_date = Some(e.date);
-            }
-            let required = minutes
-                .iter()
-                .filter(|m| m.ts.div_euclid(step) * step == e.ts)
-                .collect::<Vec<_>>();
-            let rows = required
-                .iter()
-                .filter_map(|m| batch.bars.get(&m.ts))
-                .filter(|c| r.key.index() || c.volume > 0.0)
-                .collect::<Vec<_>>();
-            if required.is_empty()
-                || required.iter().any(|m| {
-                    !batch.bars.contains_key(&m.ts)
-                        && batch.absences.get(&m.ts) != Some(&Health::NoTrade)
-                })
-            {
-                absences.insert(e.ts, Health::Gap);
-                continue;
-            }
-            if rows.is_empty() {
-                absences.insert(e.ts, Health::NoTrade);
-                continue;
-            }
-            let first = rows[0];
-            let last = rows[rows.len() - 1];
-            bars.insert(
-                e.ts,
-                Candle::new(
-                    e.ts,
-                    first.open,
-                    rows.iter()
-                        .map(|c| c.high)
-                        .fold(f64::NEG_INFINITY, f64::max),
-                    rows.iter().map(|c| c.low).fold(f64::INFINITY, f64::min),
-                    last.close,
-                    rows.iter().map(|c| c.volume).sum(),
-                ),
-            );
+    };
+    if r.key.timeframe.ends_with('m') {
+        batch.bars.retain(|ts, _| bar_date(&r.key, *ts).is_ok_and(|d| (r.from..=r.to).contains(&d))
+            && (r.key.market != "us" || r.key.all_sessions() || (crate::us_session::at(*ts).code != "closed"
+                && crate::us_session::at(*ts).code == r.key.session)));
+        if r.key.timeframe != "1m" && !r.key.all_sessions()
+            && !(r.key.market == "kr" && r.key.index() && r.key.timeframe == "5m")
+        {
+            let interval = crate::candle_time::minute_ncnt(&r.key.timeframe).context("minute interval")?;
+            let rows = batch.bars.values().copied().collect::<Vec<_>>();
+            batch.bars = crate::candle_time::aggregate_minute_bars(&rows, interval)
+                .into_iter().map(|c| (c.ts, c)).collect();
+            batch.absences.clear();
         }
-        batch.bars = bars;
-        batch.absences = absences;
-    } else {
-        let valid = ex
-            .iter()
-            .map(|e| e.ts)
-            .collect::<std::collections::BTreeSet<_>>();
-        let first = continuity_start(root, r)?;
-        batch.bars.retain(|ts, _| {
-            valid.contains(ts) || bar_date(&r.key, *ts).is_ok_and(|d| d >= r.from && d < first)
-        });
-        batch.absences.retain(|ts, _| valid.contains(ts));
     }
     Ok(())
 }

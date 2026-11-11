@@ -15,7 +15,7 @@ test('60m backfill is visible and completes without another user selection',asyn
  await page.route('**/api/markets/watchlists/domestic',r=>r.fulfill({json:{status:'success',data:{market:'domestic',configured:true,count:4,entries:stocks.map(([code,name])=>({code,name,exchange:'kospi'}))}}}));
  await page.route('**/api/markets/realtime/minute-candles/*',async r=>{
   const url=new URL(r.request().url());if(url.searchParams.get('window')==='today'||url.searchParams.get('period')!=='60m')return r.fallback();
-  expect(url.searchParams.get('limit')).toBe('12');
+  expect(url.searchParams.get('limit')).toBe('359');
   const code=url.pathname.split('/').at(-1)!;const attempt=(attempts.get(code)??0)+1;attempts.set(code,attempt);
   if(attempt===1){starts.set(code,Date.now());return r.fulfill({status:202,json:{source:'history-cache:KIS',venue:'unified',period:'60m',candles:[],error:'',empty_kind:'history_backfill',empty_reason:'과거 봉 채우는 중',backfill_bars:12,provider_error_class:'unverified',provider_error_message:'history_backfill_in_progress'}});}
   while(!released.has(code))await new Promise(resolve=>setTimeout(resolve,20));
@@ -24,6 +24,7 @@ test('60m backfill is visible and completes without another user selection',asyn
  });
  mkdirSync(output,{recursive:true});
  await page.goto(base+'/trading/markets');
+ await page.locator('[data-desk-symbol="009150"]').click();
  await expect(page.locator('[data-desk-selected-code="009150"]')).toBeVisible();
  await page.getByRole('button',{name:'60',exact:true}).click();
  for(const [code] of stocks){
@@ -57,7 +58,7 @@ test('R4 60s backfill deadline stops reads, retry recovers, and dragging loads o
  await page.route('**/api/markets/realtime/minute-candles/*',r=>{
   const u=new URL(r.request().url());if(u.searchParams.get('period')!=='60m'||u.searchParams.get('window')==='today')return r.fallback();
   if(u.searchParams.has('to')){history.push(u.search);return r.fulfill({json:{venue:'unified',period:'60m',candles:bars('2026-11-02T23:00:00Z',24)}});}
-  attempts++;expect(u.searchParams.get('limit')).toBe('12');
+  attempts++;expect(u.searchParams.get('limit')).toBe('359');
   return pending?r.fulfill({status:202,json:{venue:'unified',period:'60m',candles:[],empty_kind:'history_backfill'}}):r.fulfill({json:{venue:'unified',period:'60m',candles:bars('2026-11-03T23:00:00Z',12)}});
  });
  await page.goto(base+'/trading/markets');

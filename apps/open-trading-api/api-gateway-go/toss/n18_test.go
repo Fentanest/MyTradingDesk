@@ -25,6 +25,7 @@ func TestN18TossIdentityAdmissionAndFinalWait(t *testing.T) {
 	clock := &n18Clock{wall: blocked}
 	var oauth, accounts, posts atomic.Int64
 	var jump atomic.Bool
+	identityChange := make(chan func(), 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/oauth2/token":
@@ -34,6 +35,7 @@ func TestN18TossIdentityAdmissionAndFinalWait(t *testing.T) {
 			accounts.Add(1)
 			if jump.Load() {
 				clock.set(blocked)
+				(<-identityChange)() // account wait cannot retain revoked foreign identity
 			}
 			w.Write([]byte(`{"result":[{"accountNo":"fixture-only","accountSeq":77,"accountType":"BROKERAGE"}]}`))
 		case "/api/v1/stocks":
@@ -50,7 +52,7 @@ func TestN18TossIdentityAdmissionAndFinalWait(t *testing.T) {
 	}))
 	defer server.Close()
 	c := testClient(server.URL)
-	c.OrderGuard = &orderguard.Gate{Policy: orderguard.DefaultPolicy(), Clock: clock}
+	c.OrderGuard = &orderguard.Gate{Policy: orderguard.Policy{}, Clock: clock}
 	ctx := context.Background()
 	body := map[string]any{"symbol": "005930", "market": "us", "exchange": "NAS", "quantity": "1"}
 	if _, _, e := c.Call(ctx, "prod", "POST", "/api/v1/orders", body, true); e == nil {
@@ -92,10 +94,15 @@ func TestN18TossIdentityAdmissionAndFinalWait(t *testing.T) {
 	c.account = cachedAccount{}
 	c.mu.Unlock()
 	clock.set(blocked.Add(-time.Second))
+	identityChange <- func() {
+		c.n18Observe("prod", "/api/v1/stocks", "", []any{map[string]any{
+			"symbol": "AAPL", "market": "KOSPI", "currency": "KRW", "status": "ACTIVE",
+		}})
+	}
 	jump.Store(true)
-	body["symbol"] = "005930"
+	body["symbol"] = "AAPL"
 	if _, _, e := c.Call(ctx, "prod", "POST", "/api/v1/orders", body, true); e == nil {
-		t.Fatal("account wait crossing 16:00 allowed")
+		t.Fatal("account wait reused revoked foreign proof to bypass unsupported policy")
 	}
 	if posts.Load() != 3 {
 		t.Fatal("late mutation sent")
@@ -105,7 +112,7 @@ func TestN18TossIdentityAdmissionAndFinalWait(t *testing.T) {
 
 func TestN18TossAmbiguousOfficialProductRevokesForeignProof(t *testing.T) {
 	clock := &n18Clock{wall: time.Date(2026, 9, 14, 7, 0, 0, 0, time.UTC)}
-	c := &Client{OrderGuard: &orderguard.Gate{Policy: orderguard.DefaultPolicy(), Clock: clock}}
+	c := &Client{OrderGuard: &orderguard.Gate{Policy: orderguard.Policy{}, Clock: clock}}
 	stock := func(m, currency string) any {
 		return map[string]any{"symbol": "fixture", "market": m, "currency": currency, "status": "ACTIVE"}
 	}

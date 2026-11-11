@@ -1,5 +1,5 @@
 //! N15-R3-4: pure F identity, prefix query and attachment contract.
-//! B owns the timetable, calendar proof, override application and snapshot fence.
+//! B supplies chart timetable coordinates; calendar evidence is diagnostic.
 //! Pass one desk_context (request its current trading date), never separately
 //! loaded authority/windows. No I/O, candle production, persistence or response
 //! wiring lives here. A window describes required evidence, not completeness.
@@ -46,8 +46,6 @@ pub(crate) struct FormingIdentity {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 pub(crate) struct PrefixPreservationKey {
     pub identity: FormingIdentity,
-    pub calendar_generation: String,
-    pub slot_generation: String,
 }
 
 /// Half-open actual UTC interval, independent of the D display date label.
@@ -117,8 +115,8 @@ fn split_prefix(window: UtcWindow) -> Result<Vec<MinuteQueryWindow>> {
     Ok(result)
 }
 
-/// Owns the F contract. Uses B's per-date calendar generation, not the range
-/// hash (which changes when unrelated historical requested dates change).
+/// Owns the F contract. Request/session identity is independent of calendar
+/// evidence and unrelated historical dates.
 pub(crate) fn from_context(symbol: &str, context: &DeskAuthorityContext) -> Result<FormingSession> {
     let a = &context.authority;
     ensure!(
@@ -173,28 +171,6 @@ pub(crate) fn from_context(symbol: &str, context: &DeskAuthorityContext) -> Resu
     if a.state != "open" {
         return Ok(output);
     }
-    ensure!(
-        a.calendar_state.is_some_and(|state| state.is_open()),
-        "calendar_not_open"
-    );
-    ensure!(
-        a.authority_generation
-            .as_ref()
-            .is_some_and(|g| !g.is_empty()),
-        "missing_authority_generation"
-    );
-    let date = trading_date.context("missing_trading_date")?;
-    let calendar = a
-        .calendar_generation
-        .as_ref()
-        .filter(|g| !g.is_empty())
-        .context("missing_calendar_generation")?;
-    let slot = a
-        .slot_generation
-        .as_ref()
-        .filter(|g| !g.is_empty())
-        .context("missing_slot_generation")?;
-    ensure!(slot == &context.slot_generation, "slot_generation_mismatch");
     let matching: Vec<_> = context
         .windows
         .iter()
@@ -207,15 +183,11 @@ pub(crate) fn from_context(symbol: &str, context: &DeskAuthorityContext) -> Resu
     ensure!(matching.len() == 1, "missing_or_duplicate_session_window");
     let w = matching[0];
     ensure!(
-        &w.calendar_generation == calendar && &w.slot_generation == slot,
-        "window_generation_mismatch"
-    );
-    ensure!(
         w.session_start_ts <= a.as_of && a.as_of < w.end_ts && a.valid_until <= w.end_ts,
         "authority_window_mismatch"
     );
     output.display_time = Some(
-        date.and_hms_opt(0, 0, 0)
+        trading_date.context("missing_trading_date")?.and_hms_opt(0, 0, 0)
             .context("invalid_date")?
             .and_utc()
             .timestamp(),
@@ -232,8 +204,6 @@ pub(crate) fn from_context(symbol: &str, context: &DeskAuthorityContext) -> Resu
     output.minute_queries = split_prefix(prefix)?;
     output.preservation_key = Some(PrefixPreservationKey {
         identity: output.identity.clone(),
-        calendar_generation: calendar.clone(),
-        slot_generation: slot.clone(),
     });
     Ok(output)
 }

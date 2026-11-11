@@ -28,7 +28,7 @@ func TestBuildSnapshotsWritesThreeScopesAndConvertsOnlyWithTossMidRate(t *testin
 	for _, snapshot := range snapshots {
 		byScope[snapshot.Scope] = snapshot
 	}
-	if byScope["kr-regular"].NAVKRW != 400 || byScope["us-regular"].NAVKRW != 8_400 || byScope["global"].NAVKRW != 8_800 {
+	if *byScope["kr-regular"].NAVKRW != 400 || *byScope["us-regular"].NAVKRW != 8_400 || *byScope["global"].NAVKRW != 8_800 {
 		t.Fatalf("scope NAVs=%#v", byScope)
 	}
 	if len(byScope["kr-regular"].CashFlows) != 1 || len(byScope["us-regular"].CashFlows) != 1 || len(byScope["global"].CashFlows) != 2 {

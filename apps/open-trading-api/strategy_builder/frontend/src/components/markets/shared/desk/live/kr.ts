@@ -5,7 +5,6 @@ import type { DailyLiveCandlesResponse, MinuteCandlesResponse } from "@/lib/api/
 import { fetchLastDeskOrderbook, bookObservationLabel } from "./orderbook";
 import { registerWebSessionCache, webSessionChain } from "@/lib/api/web-session";
 import { AUCTION_CAPABILITY, createAuctionReceiver, decodeAuction } from "./auction";
-import type { IntradayDelivery } from "@/lib/api/intraday-http";
 /**
  * 국장 라이브 어댑터 — LS 실시간 버스와 candle store만 사용.
  *
@@ -472,14 +471,12 @@ type KrAxisSeries = {
   usedMarket: SessionQuoteMarket;
   note?: string;
   authority: ReturnType<typeof krCandleAuthority>;
-  evidence?: IntradayDelivery;
   aftermarketSupport: AftermarketSupport | null;
   persistenceCoverage?: PersistenceCoverage;
   acquisition?: import("@/lib/api/chart-observation").MinuteAcquisition;
 };
 
 function krCandleAuthority(facts: {
-  displayComplete?: boolean;
   current_bar_state?: "present" | "not_expected" | "missing_retryable" | "seeded";
   current_bar_ts?: number | null;
   expected_bucket?: string | null;
@@ -493,10 +490,10 @@ function krCandleAuthority(facts: {
   skipped_reason?: string | null;
   provider_error_class?: string | null;
   provider_error_message?: string | null;
+  provider_failure_reason?: string | null;
   current_bar_finality?: "forming" | "provisional" | "final" | null;
 }) {
   return normalizeCandleAuthority({
-    displayComplete: facts.displayComplete,
     state: facts.current_bar_state,
     currentBarTs: facts.current_bar_ts,
     expectedBucket: facts.expected_bucket,
@@ -510,6 +507,7 @@ function krCandleAuthority(facts: {
     skippedReason: facts.skipped_reason,
     providerErrorClass: facts.provider_error_class,
     providerErrorMessage: facts.provider_error_message,
+    providerFailureReason: facts.provider_failure_reason,
     finality: facts.current_bar_finality,
   });
 }
@@ -560,7 +558,8 @@ function krChartSeries(
   minutes?: number,
   limit?: number,
 ): KrAxisSeries {
-  if ("chart_acquisition" in response && response.chart_acquisition?.state === "partial") {
+  // A partial response without any received bar only carries the preview rows.
+  if ("chart_acquisition" in response && response.chart_acquisition?.state === "partial" && !rows.length && !("minute_display" in response && response.minute_display?.minutes.length)) {
     return {candles:[], acquisition:response.chart_acquisition, usedMarket:market,
       authority:krCandleAuthority({}), aftermarketSupport:null};
   }
@@ -571,6 +570,7 @@ function krChartSeries(
     displaySession: session, tradingDate: trading_date, attribution: "confirmed", evidenceState: finality,
     finality, ...(finality === "forming" ? { unsettled: true } : {}),
   })) : official, minutes, observation: input, officialRows: official, limit,
+    asOf: response.state_as_of ? Date.parse(response.state_as_of) / 1000 : undefined,
     facts: krCandleAuthority(response), error: response.error, liveLegOutcome: response.live_leg_outcome,
     emptyKind: response.empty_kind,
     empty: {confirmed: !!input || axisConfirmedEmpty(response.empty_kind), fallback: {
@@ -582,15 +582,14 @@ function krChartSeries(
   const emptyNote = emptySeriesNote({axisLabel: seriesAxisLabel(market), unitLabel,
     detail: response.empty_reason, hint: axisConfirmedEmpty(response.empty_kind) ? otherAxisHint(market) : undefined});
   const note = [projected.display.length || input
-    ? minutes != null && !projected.hasGaps ? undefined : response.empty_reason || axisStaleNote(market, response)
+    ? response.empty_reason || axisStaleNote(market, response)
     : emptyNote].filter(Boolean).join(" · ") || undefined;
   return {
     acquisition: "chart_acquisition" in response ? response.chart_acquisition : undefined,
     candles: projected.display,
     ...(minutes == null ? {} : {officialCandles: projected.official, indicators: projected.indicators}),
     usedMarket: market, note,
-    authority: {...projected.authority, acquisition: "chart_acquisition" in response ? response.chart_acquisition : undefined, ...(input ? {displayComplete: !projected.hasGaps} : {})},
-    evidence: answered ? response.intradayEvidence : undefined,
+    authority: {...projected.authority, acquisition: "chart_acquisition" in response ? response.chart_acquisition : undefined},
     aftermarketSupport: answered ? response.aftermarket_support : null,
     persistenceCoverage: answered ? response.persistenceCoverage : undefined,
   };
@@ -619,7 +618,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const minuteMatch = /^(\d+)m$/.exec(ctx.timeframe);
 
   if (minuteMatch) {
-    const { candles, officialCandles, indicators, usedMarket, note, authority, evidence, aftermarketSupport, persistenceCoverage, acquisition } = await fetchMinuteCandleSeries(
+    const { candles, officialCandles, indicators, usedMarket, note, authority, aftermarketSupport, persistenceCoverage, acquisition } = await fetchMinuteCandleSeries(
       code,
       ctx.session,
       Number(minuteMatch[1]),
@@ -628,17 +627,16 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       ctx.minuteStartedAt,
       ctx.minuteAcquisition,
     );
-    if (acquisition?.state === "partial") return partialMinutePatch(acquisition, Number(minuteMatch[1]), usedMarket, time => {
+    if (acquisition?.state === "partial" && !candles.length) return partialMinutePatch(acquisition, Number(minuteMatch[1]), usedMarket, time => {
       const date = new Date(time*1000), state = describeMarketStatus(date);
       if (!(usedMarket === "J" ? state.regularOpen : usedMarket === "NX" ? state.nxtOpen : state.executionOpen)) return null;
       return `${formatKstYmd(date)}:${state.label}`;
     });
-    return buildChartSeriesPatch({ candles, authority, evidence, persistenceCoverage }, {
+    return buildChartSeriesPatch({ candles, authority, persistenceCoverage }, {
       axis: usedMarket,
       indicators: indicators ?? projectChartIndicators(candles, candles, Number(minuteMatch[1])),
       overlay: { officialCandles, rsSeries: [], rsNote: "분봉 RS 미지원", aftermarketSupport },
-      // Expired authority retains OHLCV/finality but cannot accept new ticks.
-      liveBarPolicy: evidence?.verdict.status === "unavailable" && evidence.verdict.reason === "cache_authority_expired" && evidence.producerReason === "cache_authority_expired" ? "off" : "server_authority",
+      liveBarPolicy: "server_authority",
       partialNote: [note, fallbackNote(ctx.session, usedMarket)]
         .filter(Boolean).join(" · ") || undefined,
     });
@@ -788,7 +786,7 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       metadata: {stale:bar.stale === true, sourceAcquiredAt:bar.source_acquired_at ?? null},
     };
   }));
-  return buildTodaySeriesPatch({points, aftermarketSupport: response.aftermarket_support, evidence: response.intradayEvidence,
+  return buildTodaySeriesPatch({points, aftermarketSupport: response.aftermarket_support,
     today:{startTs:hasWindow?window.start_ts:null,endTs:hasWindow?window.end_ts:null,asOf:response.as_of,tradingDate:response.trading_date,
       coverage:closedDay?"unavailable":hasWindow?response.coverage_status??"partial":"partial",status:closedDay?"closed_day":hasWindow?response.window_status??"partial":"calendar_unavailable"},
     partialNote:[response.empty_reason,!hasWindow&&!closedDay?"거래일·거래 창 확인 불가":undefined].filter(Boolean).join(" · ")||undefined});

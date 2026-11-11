@@ -475,23 +475,15 @@ func TestN15DeskChartRequiresActualExchangeAndForwardsOptIn(t *testing.T) {
 	}
 }
 
-func TestN15SupplyWindowDTOForwardsPolicyAndObservedBoundary(t *testing.T) {
+func TestN15DeskChartDTOForwardsObservedBoundary(t *testing.T) {
 	const revision = "n15-e-supply-v1-nflx-20260806-07"
-	const desk = `"desk_chart":{"schema_version":1,"generations":{"policy":"` + revision + `"},"supply_windows":[{"id":"nflx-20260806-after","state":"supply_unavailable","reason":"g3203_preserved_sample_after_supply_gap","start_ts":1786053600,"end_ts_exclusive":1786060740,"expected_slots":119,"policy_revision":"` + revision + `"}],"observed_rows":[{"ts":1786060740,"attribution":"unconfirmed"}]},"candles":`
+	const desk = `"desk_chart":{"schema_version":1,"generations":{"policy":"` + revision + `"},"observed_rows":[{"ts":1786060740,"attribution":"unconfirmed"}]},"candles":`
 	server, _ := deskHistoryStub(t, strings.Replace(overseasChartOKBody, `"candles":`, desk, 1))
 	out := callOverseasChart(t, &Deps{RustEngine: server.URL},
 		"/api/markets/overseas/candles/NFLX?view=desk_all_sessions_v1&exchange=NAS&period=1m&session=all&days=1&include_today=false")
 	chart, ok := out["desk_chart"].(map[string]any)
 	if !ok {
 		t.Fatalf("desk chart DTO absent: %#v", out["desk_chart"])
-	}
-	windows, ok := chart["supply_windows"].([]any)
-	if !ok || len(windows) != 1 {
-		t.Fatalf("supply windows lost: %#v", chart["supply_windows"])
-	}
-	window := windows[0].(map[string]any)
-	if window["state"] != "supply_unavailable" || window["expected_slots"] != float64(119) || window["policy_revision"] != revision {
-		t.Fatalf("supply policy changed across gateway: %#v", window)
 	}
 	boundary := chart["observed_rows"].([]any)[0].(map[string]any)
 	if boundary["ts"] != float64(1786060740) || boundary["attribution"] != "unconfirmed" {

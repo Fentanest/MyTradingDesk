@@ -37,6 +37,7 @@ import {
   isoDay,
   liveSampleGateForPolicy,
   mergeLiveSample,
+  newLiveBar,
   planDeskAllSessionTick,
   planLiveBar,
   type LiveBarPlan,
@@ -299,8 +300,8 @@ export function deskVisibleLogicalRange(
   bars: number | null,
 ): { from: number; to: number } | null {
   if (bars == null || total === 0 || bars >= total) return null;
-  // Two bars of right margin so the last bar does not touch the price axis.
-  return { from: total - bars, to: total - 1 + 2 };
+  // End on the last data slot, matching the chart's fixed right edge.
+  return { from: total - bars, to: total - 1 };
 }
 
 /** Bars actually visible in a logical range, clamped to the rendered data. */
@@ -343,6 +344,8 @@ export function deskLiveBarRender(
 /** One live sample (tick bus or poll fallback) as the panel receives it. */
 export type DeskLiveSample = {
   price: number;
+  /** First received price of this bucket batch, never the daily open. */
+  batchOpen?: number;
   high?: number;
   low?: number;
   tsSec: number;
@@ -357,7 +360,6 @@ export type DeskLiveSample = {
 
 export type DeskLiveTickResult =
   | { kind: "none" }
-  | { kind: "blocked"; expectedBucket: number }
   | {
       kind: "update";
       /** Unstyled official value (kept as the next merge base). */
@@ -431,12 +433,9 @@ export function deskLiveTickUpdate(input: {
   const cur = input.held ?? base;
   const plan: LiveBarPlan = deskPlan?.kind === "update"
     ? { kind: "update" }
-    : planLiveBar(cur, timeframe, sample.tsSec);
-  if (plan.kind === "blocked_missing_authority") {
-    return { kind: "blocked", expectedBucket: plan.expectedBucket };
-  }
+    : planLiveBar(cur, timeframe, sample.tradeTs ?? sample.tsSec);
   if (plan.kind === "skip") return { kind: "none" };
-  const bar = mergeLiveSample(cur, timeframe, gate, sample);
+  const bar = plan.kind === "open" ? newLiveBar(cur, plan.time, gate === "full" ? sample : { ...sample, tradeVolume: undefined }) : mergeLiveSample(cur, timeframe, gate, sample);
   // Time never runs backwards (lightweight-charts asserts on it).
   if (bar.time < base.time) return { kind: "none" };
   const styled = deskLiveBarRender(bar, input.render.candles[baseIndex], input.theme, input.market);

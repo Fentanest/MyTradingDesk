@@ -1,6 +1,7 @@
 package portfolio
 
 import (
+	"encoding/json"
 	"math"
 	"testing"
 	"time"
@@ -11,8 +12,8 @@ func twrSnapshot(date string, nav float64, flows ...CashFlow) Snapshot {
 	return Snapshot{
 		FlowCoverage:  &FlowCoverage{Status: "complete", From: ts.AddDate(0, 0, -35).Format("2006-01-02"), To: ts.AddDate(0, 0, 1).Format("2006-01-02")},
 		SchemaVersion: SchemaVersion, Broker: "kiwoom", AccountRef: "acct_123456789012345678901234",
-		Scope: "global", LogicalDate: date, TS: ts, AsOf: ts.Add(23 * time.Hour), NAVKRW: nav, NAVBasis: NAVBasisCorrectedGross, CashFlows: flows,
-		ExchangeRate: ExchangeRate{MidRate: 1400}, AdjustmentStatus: "adjusted",
+		Scope: "global", LogicalDate: date, TS: ts, AsOf: ts.Add(23 * time.Hour), NAVKRW: floatPtr(nav), NAVBasis: NAVBasisCorrectedGross, CashFlows: flows,
+		ExchangeRate: &ExchangeRate{MidRate: 1400}, AdjustmentStatus: "adjusted",
 	}
 }
 
@@ -76,5 +77,41 @@ func TestTWRDoesNotReconstructBeforeFirstSnapshot(t *testing.T) {
 	points := CalculateTWR([]Snapshot{twrSnapshot("2026-09-02", 100)})
 	if len(points) != 1 || points[0].Status != "unavailable" || points[0].Reason != "no_prior_snapshot" || points[0].DailyLogReturn != nil {
 		t.Fatalf("first point = %#v", points)
+	}
+}
+
+func TestW6TWRNullNAVBreaksThenResumesWithActualAmounts(t *testing.T) {
+	for _, withFlows := range []bool{false, true} {
+		t.Run(map[bool]string{false: "no_flows", true: "deposit_and_withdrawal"}[withFlows], func(t *testing.T) {
+			rows := []Snapshot{twrSnapshot("2026-11-02", 100), twrSnapshot("2026-11-03", 0), twrSnapshot("2026-11-04", 110), twrSnapshot("2026-11-05", 121)}
+			rows[1].NAVKRW = nil
+			if withFlows {
+				rows[3].NAVKRW = floatPtr(133)
+				rows[3].CashFlows = []CashFlow{
+					{Direction: "deposit", Currency: "KRW", Amount: 20, OccurredAt: rows[3].TS.Add(10 * time.Hour)},
+					{Direction: "withdrawal", Currency: "KRW", Amount: 10, OccurredAt: rows[3].TS.Add(12 * time.Hour)},
+				}
+			}
+			points := CalculateTWR(rows)
+			if len(points) != 4 {
+				t.Fatal(points)
+			}
+			for _, i := range []int{1, 2} {
+				if points[i].Status != "unavailable" || points[i].Reason != "valuation_unavailable" || points[i].DailyReturn != nil || points[i].DailyLogReturn != nil || points[i].CumulativeLogReturn != nil {
+					t.Fatalf("null boundary %d: %+v", i, points[i])
+				}
+			}
+			if points[3].Status != "available" || points[3].DailyReturn == nil || math.Abs(*points[3].DailyReturn-0.1) > 1e-12 || points[3].CumulativeLogReturn == nil || math.Abs(*points[3].CumulativeLogReturn-math.Log(1.1)) > 1e-12 {
+				t.Fatal(points[3])
+			}
+			raw, err := json.Marshal(points)
+			var wire []map[string]any
+			if err != nil || json.Unmarshal(raw, &wire) != nil {
+				t.Fatal(string(raw), err)
+			}
+			if wire[0]["nav_krw"] != float64(100) || wire[1]["nav_krw"] != nil || wire[2]["nav_krw"] != float64(110) || wire[3]["nav_krw"] != *rows[3].NAVKRW {
+				t.Fatalf("actual/null NAV lost: %s", raw)
+			}
+		})
 	}
 }

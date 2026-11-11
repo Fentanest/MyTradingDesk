@@ -32,7 +32,7 @@ pub(crate) struct Completion {
     pub verified_no_trade_count: u64,
 }
 pub(crate) fn completion(
-    symbol: &str,
+    _symbol: &str,
     w: &DeskSessionWindow,
     f: &OverseasChartFetch,
 ) -> Completion {
@@ -60,10 +60,6 @@ pub(crate) fn completion(
         || (pagination_complete
             && !f.requested_start_date.is_empty()
             && f.requested_start_date <= start_date);
-    let supply_policy_clear =
-        !crate::provider_minute_cache::supply_windows("LS", "g3203", symbol, "1m", &w.trading_date)
-            .iter()
-            .any(|p| p.start_ts < end && p.end_ts_exclusive > w.session_start_ts);
     let parsing_ok = f.parse_errors == 0;
     let mut window = crate::chart_observation::ObservationWindow {
         session: w.session.clone(),
@@ -75,7 +71,7 @@ pub(crate) fn completion(
         complete: false,
         pagination_complete,
         session_start_reached,
-        supply_policy_clear,
+        supply_policy_clear: true,
         parsing_ok,
     };
     window.refresh_completion(end > w.session_start_ts);
@@ -173,7 +169,7 @@ mod tests {
         assert!(!completion("AAPL", &w, &bad).window.complete);
         bad = f.clone();
         bad.first_page_requested_at = Some(w.session_start_ts + 9000);
-        assert!(!completion("NFLX", &w, &bad).window.complete);
+        assert!(completion("NFLX", &w, &bad).window.complete);
         assert!(completion("AAPL", &w, &bad).window.complete);
     }
     #[test]

@@ -38,70 +38,22 @@ func n14DRequest(window *ExecutionWindow) ExecuteRequest {
 	}
 }
 
-func TestN14DOutsideWindowSendsNothing(t *testing.T) {
-	egress, requests := testEgress(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"rsp_cd":"00000"}`))
-	})
-	response, err := egress.Execute(context.Background(), n14DRequest(n14DWindow(t, 2026, time.March, 6)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if response.Result != "queued_outside_window" || !response.Retryable {
-		t.Fatalf("unexpected typed result: %+v", response)
-	}
-	if requests.Load() != 0 {
-		t.Fatalf("window-closed request reached OAuth/broker %d times", requests.Load())
-	}
-}
-
-func TestN14DMissingWindowKeepsOldTransportInactive(t *testing.T) {
-	for _, lane := range []string{"background-repair/backfill", "background", "repair", "backfill"} {
-		req := n14DRequest(nil)
-		req.Lane = lane
-		contract := officialTRContracts()[req.TR]
-		if err := validateExecuteRequest(req, contract); err == nil {
-			t.Fatalf("lane alias %q admitted confirmed W request without a window", lane)
+func TestPeriodQueriesSendWithoutWeekendPermission(t *testing.T) {
+	for _, window := range []*ExecutionWindow{nil, n14DWindow(t, 2026, time.March, 6), {StartUTC: 1, EndUTC: 2}} {
+		var brokerCalls atomic.Int64
+		egress, _ := testEgress(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/oauth2/token" {
+				_, _ = w.Write([]byte(`{"access_token":"token","expires_in":3600}`))
+				return
+			}
+			brokerCalls.Add(1)
+			_, _ = w.Write([]byte(`{"rsp_cd":"00000","close":123}`))
+		})
+		egress.now = func() time.Time { return time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC) }
+		response, err := egress.Execute(context.Background(), n14DRequest(window))
+		if err != nil || response.Result != "success" || response.Attempts != 1 || brokerCalls.Load() != 1 {
+			t.Fatalf("weekday query: response=%+v calls=%d err=%v", response, brokerCalls.Load(), err)
 		}
-	}
-
-	req := n14DRequest(nil)
-	contract := officialTRContracts()[req.TR]
-	daily := req
-	daily.Body, _ = json.Marshal(map[string]any{"g3204InBlock": map[string]any{"gubun": "2"}})
-	if err := validateExecuteRequest(daily, contract); err != nil {
-		t.Fatalf("D path was blocked by weekend contract: %v", err)
-	}
-}
-
-func TestN14DPermitWaitExpiryStopsFinalBrokerSend(t *testing.T) {
-	var brokerCalls atomic.Int64
-	egress, _ := testEgress(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/oauth2/token" {
-			_, _ = w.Write([]byte(`{"access_token":"token","expires_in":3600}`))
-			return
-		}
-		brokerCalls.Add(1)
-		_, _ = w.Write([]byte(`{"rsp_cd":"00000"}`))
-	})
-	window := n14DWindow(t, 2026, time.March, 6)
-	inside := time.Unix(window.StartUTC+1, 0).UTC()
-	expired := time.Unix(window.EndUTC, 0).UTC()
-	var checks atomic.Int64
-	egress.now = func() time.Time {
-		if checks.Add(1) >= 3 {
-			return expired
-		}
-		return inside
-	}
-	response, err := egress.Execute(context.Background(), n14DRequest(window))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if response.Result != "queued_outside_window" || !response.Retryable {
-		t.Fatalf("unexpected expiry result: %+v", response)
-	}
-	if brokerCalls.Load() != 0 {
-		t.Fatalf("expired request reached final broker send %d times", brokerCalls.Load())
 	}
 }
 
@@ -222,15 +174,27 @@ func TestN7S92FKRPageCapCountsPhysicalEgressSends(t *testing.T) {
 
 func TestN14DPhysicalCapContractFixtureRoundTrips(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "contracts", "fixtures", "ls-execute-physical-cap.json"))
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	var req ExecuteRequest
-	if err := json.Unmarshal(raw, &req); err != nil { t.Fatal(err) }
-	if req.MaxPhysicalAttempts != 1 || req.TR != "g3204" { t.Fatalf("fixture decoded incorrectly: %+v", req) }
+	if err := json.Unmarshal(raw, &req); err != nil {
+		t.Fatal(err)
+	}
+	if req.MaxPhysicalAttempts != 1 || req.TR != "g3204" {
+		t.Fatalf("fixture decoded incorrectly: %+v", req)
+	}
 	roundTrip, err := json.Marshal(req)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	var decoded map[string]any
-	if err := json.Unmarshal(roundTrip, &decoded); err != nil { t.Fatal(err) }
-	if decoded["max_physical_attempts"] != float64(1) { t.Fatalf("cap lost in Go round trip: %s", roundTrip) }
+	if err := json.Unmarshal(roundTrip, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded["max_physical_attempts"] != float64(1) {
+		t.Fatalf("cap lost in Go round trip: %s", roundTrip)
+	}
 }
 
 func TestN14DWindowIsBoundToCallerSignature(t *testing.T) {

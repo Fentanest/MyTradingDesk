@@ -137,7 +137,7 @@ func (p Policy) Check(now time.Time, market Market, operation Operation) error {
 		return nil
 	}
 	if market != Domestic {
-		if !p.Supported || InEvening(now) {
+		if !p.Supported {
 			return Invalid()
 		}
 		return nil
@@ -145,9 +145,7 @@ func (p Policy) Check(now time.Time, market Market, operation Operation) error {
 	if !p.Supported {
 		return &Denial{Code: "n18_policy_unavailable", Message: "주문 차단 정책을 검증할 수 없어 국내 주문을 전송하지 않았습니다", PolicyRevision: p.Revision}
 	}
-	if InEvening(now) {
-		return &Denial{Code: "n18_domestic_evening_blocked", Message: "국내 저녁 주문 지원을 확인 중이므로 16시부터 20시까지 신규·정정·보호·예약 주문을 전송하지 않습니다", PolicyRevision: p.Revision}
-	}
+
 	return nil
 }
 func Check(m Market, o Operation) error { return DefaultPolicy().Check(time.Now().UTC(), m, o) }

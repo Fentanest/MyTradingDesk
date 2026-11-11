@@ -161,7 +161,7 @@ async fn consumer_daily_expiry_saves_progress_and_resumes(local_timeout: bool) {
     assert_eq!(partial.provider_calls, 2);
     assert_eq!(
         partial.reason.as_deref(),
-        Some("history_backfill_in_progress")
+        Some("history_consumer_expired")
     );
     assert!(!partial.verified && partial.block_new_buy);
     let saved = load(&root.path(&r.key), &r.key).unwrap().unwrap();
@@ -200,7 +200,7 @@ async fn consumer_daily_expiry_saves_progress_and_resumes(local_timeout: bool) {
         mode.store(failure_mode, Ordering::SeqCst);
         p.provider.deadline =
             consumer.then(|| tokio::time::Instant::now() + Duration::from_millis(700));
-        let failure = p.provider.fetch(&r, &mut 0).await.err().unwrap();
+        let failure = p.provider.fetch(&r, &mut 0).await.unwrap().failure.unwrap();
         assert_eq!(failure.health, Health::QueryFailed);
     }
     server.abort();

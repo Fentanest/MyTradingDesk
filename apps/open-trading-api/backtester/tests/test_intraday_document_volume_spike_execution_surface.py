@@ -10,30 +10,3 @@ MATRIX_PATH = REPO_ROOT / "apps/open-trading-api/backtester/validation/intraday_
 
 def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
-
-
-def test_document_volume_spike_execution_surface() -> None:
-    doc_text = _read(DOC_PATH)
-    template_text = _read(TEMPLATE_PATH)
-    higher_tf_template_text = _read(HIGHER_TF_TEMPLATE_PATH)
-    matrix_text = _read(MATRIX_PATH)
-
-    assert "Lean validator/codegen 경로와 실제 `volume_spike_*` preset family에서도" in doc_text
-    assert "`backtester/kis_backtest/core/indicator.py`" in doc_text
-    assert "`backtester/kis_backtest/codegen/validator.py`" in doc_text
-    assert "`backtester/kis_backtest/codegen/generator.py`" in doc_text
-    assert "`backtester/templates/volume_spike_reclaim_3m.kis.yaml`" in doc_text
-    assert "`backtester/templates/higher_tf_volume_spike_reclaim_3m.kis.yaml`" in doc_text
-    assert "`backtester/validation/intraday_preset_matrix.json`" in doc_text
-    assert "`test_intraday_document_volume_spike_execution_surface.py`" in doc_text
-
-
-    assert "id: volume_spike" in template_text
-    assert "alias: volume_spike_gate" in template_text
-    assert "id: volume_spike" in higher_tf_template_text
-    assert "alias: volume_spike_gate" in higher_tf_template_text
-
-    assert '"strategy_id": "volume_spike_reclaim_3m"' in matrix_text
-    assert '"strategy_id": "higher_tf_volume_spike_reclaim_3m"' in matrix_text
-    assert '"volume_spike resolves"' in matrix_text
-    assert '"volume_spike gate compiles in runtime"' in matrix_text

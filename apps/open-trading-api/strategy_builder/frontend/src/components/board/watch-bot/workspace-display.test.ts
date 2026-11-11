@@ -93,9 +93,9 @@ test("B1: Rust가 실제로 내보내는 상태·이력·이벤트 값은 한국
     }
   }
   // record_blocked_attempt 사유 코드(evaluation.rs 호출 전수 + n18_order_guard.rs 거부 코드)는 모두 라벨이 있어야 한다.
-  for (const code of ["protective_price_unavailable", "account_unconfirmed", "cash_blocked", "buy_halted", "venue_capability", "venue_quality", "orderbook_quality", "stale_quote", "us_exact_route_missing", "us_session_closed", "kis_session_blocked", "overseas_equity_unconfirmed", "limit_blocked", "n18_invalid_order_command", "n18_policy_unavailable", "n18_domestic_evening_blocked"]) values.add(code);
-  assert.deepEqual(["account_unconfirmed", "overseas_equity_unconfirmed", "n18_policy_unavailable", "n18_domestic_evening_blocked", "n18_invalid_order_command"].map(watchBotStatusLabel),
-    ["계좌 조회 실패", "해외 잔고 조회 실패", "주문 가능 여부를 확인하지 못해 전송을 중단했습니다", "국내 저녁 주문 차단", "잘못된 주문 명령 · 전송 차단"]);
+  for (const code of ["protective_price_unavailable", "account_unconfirmed", "cash_blocked", "buy_halted", "venue_capability", "venue_quality", "orderbook_quality", "stale_quote", "us_exact_route_missing", "us_session_closed", "kis_session_blocked", "overseas_equity_unconfirmed", "limit_blocked", "n18_invalid_order_command", "n18_policy_unavailable"]) values.add(code);
+  assert.deepEqual(["account_unconfirmed", "overseas_equity_unconfirmed", "n18_policy_unavailable", "n18_invalid_order_command"].map(watchBotStatusLabel),
+    ["계좌 조회 실패", "해외 잔고 조회 실패", "주문 가능 여부를 확인하지 못해 전송을 중단했습니다", "잘못된 주문 명령 · 전송 차단"]);
   assert.ok(values.has("simulated_fill") && values.has("blocked") && values.has("broker_event"));
   for (const value of values) {
     const label = watchBotStatusLabel(value);
@@ -142,6 +142,14 @@ test("P4: 계좌 미확인과 확인된 0을 구분한다", () => {
 test("SW-INT2-F2 N7: 저장된 옛 승인 방식 문구는 현재 문구로 보인다", () => {
   assert.equal(
     watchBotMessage("레거시 실주문 잡의 기존 자동 의미와 새 수동 기본을 운영자가 확정해야 합니다."),
-    "기존 실전 작업의 승인 방식을 확인하세요. 자동 승인 유지 또는 수동 승인을 선택해야 주문할 수 있습니다.",
+    "저장된 승인 방식을 사용합니다. 변경은 작업 설정에서 할 수 있습니다.",
   );
+});
+
+
+test("DEGATE: 옛 평가 달력 문구와 실제 조회·주문 안전 사유를 구분한다", () => {
+  assert.equal(watchBotMessage("봉 확정 달력 미확인"), "이전 과거 봉 시각 안내");
+  assert.equal(watchBotMessage("보호 기준 조회 실패"), "보호 기준 조회 실패");
+  assert.equal(watchBotMessage("보호 기준 확인 대기 — 시세 구간 없음"), "보호 기준 확인 대기 — 시세 구간 없음");
+  assert.equal(watchBotMessage("실주문 달력 미확인으로 전송 차단"), "실주문 달력 미확인으로 전송 차단");
 });

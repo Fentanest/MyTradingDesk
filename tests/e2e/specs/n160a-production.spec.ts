@@ -1,7 +1,6 @@
 /** N16 real Desk raw-HTTP consumption: malformed optional metadata cannot erase
  * valid base candles. All API traffic is owned by the existing offline fixture. */
 import {readFileSync} from 'node:fs';import path from 'node:path';
-import {sourceBinding} from '../../../apps/open-trading-api/strategy_builder/frontend/src/lib/api/intraday-generation';
 import type {Page} from '@playwright/test';import {test,expect} from '../support/n13-offline';
 const gateway=process.env.WEB_GATEWAY_URL??'http://127.0.0.1:18080';
 const root=path.resolve(__dirname,'../../../apps/open-trading-api');
@@ -11,7 +10,9 @@ async function wireBody(dto:ReturnType<typeof packet>,mode:string):Promise<Buffe
  if(mode==='producer'){key='intraday_evidence_result';raw='{"error":"generation_unavailable:calendar","evidence":null}'}
  else if(mode==='null')raw='null';
  else if(mode==='old')return Buffer.from(base);
- else {const e=JSON.parse(readFileSync(path.join(root,'contracts/fixtures/intraday-evidence-v1/unknown-valid.json'),'utf8'));Object.assign(e.identity,{market:'KR',symbol:dto.symbol,venue:dto.venue,source_period:'1m',trading_date:dto.trading_date,from_ts:dto.window.start_ts,to_ts:dto.window.end_ts});Object.assign(e.generation,{calendar:dto.calendar_proof.proof_id,slot_contract:dto.candle_slot_contract_sha256,source:await sourceBinding(dto.source_generation)});raw=JSON.stringify(e).slice(0,-1)+', "opaque":1e400, "opaque":1e-400}';}
+ // Optional metadata is opaque to today's reader. Use the committed wire
+ // fixture unchanged; generating fresh browser proof is no longer a contract.
+ else {const e=JSON.parse(readFileSync(path.join(root,'contracts/fixtures/intraday-evidence-v1/unknown-valid.json'),'utf8'));raw=JSON.stringify(e).slice(0,-1)+', "opaque":1e400, "opaque":1e-400}';}
  if(mode==='utf8')return Buffer.concat([Buffer.from(base.slice(0,-1)+',"intraday_evidence":{"opaque":"'),Buffer.from([255]),Buffer.from('"}}')]);
  return Buffer.from(base.slice(0,-1)+',"'+key+'":'+raw+'}');
 }

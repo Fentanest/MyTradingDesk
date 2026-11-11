@@ -588,7 +588,6 @@ export default function DeskPage({
             deskChart={feedEnabled ? overlay.deskChart : undefined}
             sessionFormingBar={feedEnabled ? overlay.sessionFormingBar : undefined}
             liveBarPolicy={feedEnabled ? overlay.liveBarPolicy : undefined}
-            onAuthorityBlocked={controller.reportCandleAuthorityBlocked}
             /* `livePrice` 를 실어 온 프레임의 축 — 헤더 readout 과 폴백 입력이
                캔버스와 같은 게이트를 타게 한다. `liveTs` 와 **같은 조건**으로
                넘긴다: 스트림이 죽었으면 그 가격은 폴 값이라 축이 없다(직전

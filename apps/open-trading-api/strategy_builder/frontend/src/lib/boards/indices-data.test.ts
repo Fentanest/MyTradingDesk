@@ -181,25 +181,24 @@ test("SW-P14 newer US observation keeps its price/date and excludes prior-day ch
   });
 });
 
-test("UI-059 only a server-verified complete domestic session enables today's chart", async () => {
+test("domestic tile: today's chart is current only for a fresh, same-date server chart; cache proof flags do not matter", async () => {
   const complete = {
-    freshness: "fresh", chart_intraday_verified: true, chart_cache_verified: true, chart_cache_health: "healthy",
-    chart_freshness: "fresh", chart_data_as_of: "20261013", chart_expected_data_as_of: "20261013",
+    freshness: "fresh", chart_freshness: "fresh", chart_data_as_of: "20261013", chart_expected_data_as_of: "20261013",
     live_quote: { bstp_nmix_prpr: "6035.35" }, output: [row("20261013", "6035.34")],
   };
   for (const [override, expected] of [
     [{}, true],
-    [{ chart_intraday_verified: undefined }, false], // Legacy stored DTO cannot assert today.
-    [{ chart_cache_health: "gap" }, false],
-    [{ chart_cache_verified: false }, false],
+    [{ chart_cache_health: "gap", chart_cache_verified: false, chart_intraday_verified: false }, true], // proof flags are ignored
     [{ freshness: "stale" }, false],
+    [{ chart_freshness: "stale" }, false],
     [{ chart_expected_data_as_of: "20261014" }, false],
     [{ output: [] }, false],
   ] as const) {
     await withFetch(() => ({ ...complete, ...override }), async () => {
       const tile = await fetchDomesticTile(MAJOR_INDICES[0]);
-      assert.equal(tile.chartIntradayVerified, expected);
+      assert.equal(tile.chartCurrent, expected);
       assert.equal(tile.price, 6035.35);
+      if (override.output === undefined) assert.equal(tile.points.length, 1, "received points are shown whatever the cache health says");
     });
   }
 });

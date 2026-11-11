@@ -418,6 +418,33 @@ impl<C: Calendar> ExpectationEngine<C> {
     }
 }
 
+/// Select an integrated feed using the declared session clocks, without calendar
+/// admission or expected-bar completeness. Order readers keep their own authority.
+pub(crate) fn declared_session_windows(session: &str, date: NaiveDate) -> Result<Vec<ExecutionWindow>> {
+    let session = MarketSession::parse(session)?;
+    let contract = Contract::from_dir(&crate::calendar_contract::contract_dir())?;
+    let axes: &[&str] = match session {
+        MarketSession::J => &["krx"],
+        MarketSession::Nx => &["nxt"],
+        MarketSession::Un => &["krx", "nxt"],
+        _ => &["us"],
+    };
+    let mut out = Vec::new();
+    for axis in axes {
+        for window in contract.axes.get(*axis).context("unknown window axis")?
+            .iter().filter(|w| w.emission != "None" && session.window_matches(&w.code)) {
+            let start_ts = local_epoch(date, window.start, session.zone())?;
+            out.push(ExecutionWindow {
+                venue: (*axis).into(), window_ref: window.code.clone(), start_ts,
+                end_ts: if window.emission == "SinglePrintAtBoundary" { start_ts }
+                    else { local_epoch(date, window.end, session.zone())? },
+                emission: window.emission.clone(),
+            });
+        }
+    }
+    Ok(out)
+}
+
 fn minute_step(interval: &str) -> Result<i64> {
     match interval {
         "1m" => Ok(60),
