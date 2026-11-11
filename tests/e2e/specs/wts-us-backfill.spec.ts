@@ -72,7 +72,7 @@ for (const timeframe of ["1m","3m","60m"]) test(`US cold ${timeframe}: budget â†
   mkdirSync(output,{recursive:true});
   let selected=false, attempts=0, release=false;
   const requests:object[]=[];
-  const auxiliaryReads:object[]=[];
+  const auxiliaryReads:{url:string}[]=[];
   await page.route("**/auth/status",r=>r.fulfill({json:{configured:true,authenticated:true,time_anchor:{anchor_id:"a".repeat(32),server_ms:Date.now()}}}));
   await page.route("**/api/markets/realtime/minute-candles/cancel",r=>r.fulfill({json:{state:"cancelled",gate_closed:true,core_ack:true}}));
   await page.route("**/api/markets/overseas/session-authority?*",r=>r.fulfill({json:chartResponse(3000).desk_chart.authority}));
@@ -114,6 +114,12 @@ for (const timeframe of ["1m","3m","60m"]) test(`US cold ${timeframe}: budget â†
     await page.screenshot({path:path.join(output,`${timeframe}-complete.png`)});
     writeFileSync(path.join(output,`${timeframe}-requests.json`), JSON.stringify({ requests, auxiliaryReads }, null, 2));
     expect(requests.every((q:any)=>q.url.includes("request_id=")&&q.url.includes("session=all"))).toBe(true);
+    // The completed acquisition can trigger the existing uncontrolled refresh.
+    // Keep its full URL set fixed: unrelated history/axis reads must still fail.
+    const limit = { "1m": 1680, "3m": 2160, "60m": 20000 }[timeframe];
+    expect([...new Set(auxiliaryReads.map(read => read.url))].sort()).toEqual([
+      `/api/markets/overseas/candles/AAPL?period=1m&exchange=NAS&days=1&limit=${limit}&include_today=true&view=desk_all_sessions_v1&session=all`,
+    ]);
   }
   writeFileSync(path.join(output,`${timeframe}.json`),JSON.stringify({timeframe,phase:before?"before":"after",attempts,requests},null,2));
 });
