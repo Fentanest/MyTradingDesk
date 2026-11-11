@@ -929,7 +929,10 @@ export interface SeriesEmptyFacts extends IntradayCarrier {
   current_bar_capture_coverage?: "complete" | "partial" | null;
 }
 
+export type TodayDisplayContext = Pick<TodayMinuteResponse, "trading_date" | "as_of" | "window" | "execution_windows" | "window_status" | "coverage_status"> & { continuity?: {ts: number; state: string}[] | null };
 export interface MinuteCandlesResponse extends SeriesEmptyFacts {
+  /** Server display coordinates for reusing this raw 1m input in the today curve. */
+  today_context?: TodayDisplayContext;
   chart_acquisition?: import("./chart-observation").MinuteAcquisition;
   minute_display?: import("./chart-observation").ProviderMinuteDisplayInput;
   source: string;

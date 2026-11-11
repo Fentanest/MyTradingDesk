@@ -593,7 +593,7 @@ test("UC-5 default window follows three live bars and preserves a manually viewe
     const total = us ? 837 : 300, firstCount = us ? 500 : 300;
     const date = us ? "2026-09-09" : "2026-11-04", boundary = start + total * 60;
     const sessionAt = (i: number) => !us ? "regular" : i < 240 ? "daytime" : i < 570 ? "premarket" : "regular";
-    let now = boundary + 10, finish!: () => void;
+    let now = boundary + 10, legacyAuxCalls = 0, finish!: () => void;
     const completed = new Promise<void>(resolve => { finish = resolve; });
     const raw = Array.from({ length: total }, (_, i) => ({ ts: start + i * 60,
       ts_end: start + (i + 1) * 60, o: 100, h: 101, l: 99, c: 100, v: 1, finality: "final" as const,
@@ -646,10 +646,11 @@ test("UC-5 default window follows three live bars and preserves a manually viewe
     await page.route(us ? "**/api/markets/overseas/candles/*" : "**/api/markets/realtime/minute-candles/*", async r => {
       const u = new URL(r.request().url());
       if (u.pathname.endsWith("/cancel")) return r.fulfill({ json: { state: "cancelled", gate_closed: true, core_ack: true } });
-      if (u.searchParams.get("window") === "today" || u.searchParams.get("period") !== "1m") return r.fallback();
+      if (u.searchParams.get("window") === "today") { legacyAuxCalls++; return r.fallback(); }
+      if (u.searchParams.get("period") !== "1m") return r.fallback();
       if (u.searchParams.has("to")) return r.fulfill({ json: { ...full(1680), candles: [], count: 0, desk_chart: null, chart_observation: null } });
       const f = full(Number(u.searchParams.get("limit") ?? 1680));
-      if (!u.searchParams.has("acquisition")) return r.fulfill({ json: f });
+      if (!u.searchParams.has("acquisition")) { if (!u.searchParams.has("validation")) legacyAuxCalls++; return r.fulfill({ json: f }); }
       const continuation = u.searchParams.has("continuation");
       if (continuation) await completed;
       const partialBars = raw.slice(-firstCount);
@@ -659,6 +660,15 @@ test("UC-5 default window follows three live bars and preserves a manually viewe
           observed_rows: desk!.observed_rows.slice(-firstCount).map((row, base_index) => ({ ...row, base_index })) } }
         : { candles: [], desk_chart: null, chart_observation: null };
       return r.fulfill({ json: { ...f, ...(continuation ? {} : partial),
+        ...(continuation && !us ? {
+          state_as_of: new Date(now * 1000).toISOString(),
+          minute_display: { api_authority_before: boundary, sessions: observation.sessions,
+            minutes: raw.map(b => ({ candle: { ts: b.ts, open: b.o, high: b.h, low: b.l, close: b.c, volume: b.v },
+              session: "UN:regular", trading_date: date, finality: "final" })) },
+          today_context: { as_of: new Date(now * 1000).toISOString(), trading_date: date,
+            window: { start_ts: null, end_ts: null }, execution_windows: [],
+            window_status: "calendar_unavailable", coverage_status: "partial", continuity: [] },
+        } : {}),
         chart_acquisition: { contract: "minute_first_page_v1", state: continuation ? "finished" : "partial",
           acquisition_id: `default-${market}`, revision: continuation ? 2 : 1, continuation: continuation ? null : "next",
           request_generation: Number(u.searchParams.get("request_generation")), api_authority_before: boundary,
@@ -713,6 +723,15 @@ test("UC-5 default window follows three live bars and preserves a manually viewe
     await expect.poll(async () => (await range()).to).toBeLessThan(total + 2);
     const past = await range(), pastN = await input.inputValue(); await record("past");
     await emit(3); await expect.poll(range).toEqual(past); await expect(input).toHaveValue(pastN); await record("past-new-bar");
+    // The initial D screen may legitimately have no minute source. Measure a
+    // new auxiliary lifecycle only after this main prefix is available.
+    legacyAuxCalls = 0;
+    await page.evaluate(() => { Object.defineProperty(document,"visibilityState",{configurable:true,value:"hidden"});document.dispatchEvent(new Event("visibilitychange")); });
+    await page.waitForTimeout(100);
+    await page.evaluate(() => { Object.defineProperty(document,"visibilityState",{configurable:true,value:"visible"});document.dispatchEvent(new Event("visibilitychange")); });
+    await page.getByRole("button", {name:"당일 3분봉", exact:true}).click();
+    await expect(page.getByTestId("today-volume")).toHaveCount(us ? 717 : 100);
+    expect(legacyAuxCalls, "the main raw prefix feeds the today curve; estimates/socket additions are excluded").toBe(0);
   }
   await info.attach("default-live-window", { body: JSON.stringify(measurements), contentType: "application/json" });
 });

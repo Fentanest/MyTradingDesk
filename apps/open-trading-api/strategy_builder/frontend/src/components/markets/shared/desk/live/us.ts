@@ -307,6 +307,7 @@ async function loadUsChart(
   startedAt?: number,
   exchange?: string,
   acquisition?: DeskLiveContext["minuteAcquisition"],
+  sourceContext?: DeskLiveContext,
 ): Promise<OverseasLsChartSeries> {
   const requestedPeriod = overseasLsChartPeriod(timeframe);
   const minute = /m$/.test(requestedPeriod);
@@ -319,8 +320,14 @@ async function loadUsChart(
     throw new Error("거래소 확인 필요");
   }
   if (minute) {
-    return getOverseasLsChart({symbol, exchange:actualExchange, period, days:1,
-      limit:candleLimit, includeToday:true, view:"desk_all_sessions_v1", validation, startedAt, acquisition}, {signal:consumerSignal});
+    const args = {symbol, exchange:actualExchange, period, days:1,
+      limit:candleLimit, includeToday:true, view:"desk_all_sessions_v1" as const};
+    const series = await getOverseasLsChart({...args, validation, startedAt, acquisition}, {signal:consumerSignal});
+    if (period === "1m" && sourceContext) sourceContext.minuteSource?.offer(sourceContext, {
+      market:"us", value:series,
+      refresh: signal => getOverseasLsChart({...args, validation:"periodic"}, {signal}),
+    });
+    return series;
   }
   const view = "legacy";
   // N15-R3-2: only D opts into the server forming envelope; the contract
@@ -731,6 +738,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     ctx.minuteStartedAt,
     ctx.exchange,
     ctx.minuteAcquisition,
+    ctx,
   );
   if (series.chart_acquisition?.state === "partial" && !series.bars.length) return partialMinutePatch(series.chart_acquisition, Number.parseInt(ctx.timeframe,10), null, time => {
     const s = usSessionAt(new Date(time*1000));
@@ -872,7 +880,8 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const symbol = normalizeSymbol(ctx.code);
   await loadWatchlistEntries().catch(() => null);
   const [minuteSeries, dailySeries] = await Promise.all([
-    loadUsChart(symbol, "3m", ctx.signal, ctx.candleLimit, undefined, false, undefined, ctx.exchange),
+    ctx.minuteSource?.read(ctx, "us").then(shared => shared ?? loadUsChart(symbol, "3m", ctx.signal, ctx.candleLimit, undefined, false, undefined, ctx.exchange))
+      ?? loadUsChart(symbol, "3m", ctx.signal, ctx.candleLimit, undefined, false, undefined, ctx.exchange),
     // 전일종가 전용 — KIS `price-detail.base` 를 대체한다. 계산 지표와 캐시를
     // 공유하므로 추가 홉이 실질적으로 0 이다.
     loadUsChart(symbol, "D", ctx.signal, undefined, undefined, false, undefined, ctx.exchange).catch(() => null),

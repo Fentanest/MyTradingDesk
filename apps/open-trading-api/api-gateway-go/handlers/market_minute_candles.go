@@ -143,7 +143,8 @@ func fetchStoreMinuteCandlesContext(ctx context.Context, d *Deps, code, venue, p
 	default:
 		sourcePeriod = "1m"
 	}
-	r, err := fetchChartCacheContext(ctx, d, code, venue, sourcePeriod, from, to, false, lastKnownNow(d))
+	now := lastKnownNow(d)
+	r, err := fetchChartCacheContext(ctx, d, code, venue, sourcePeriod, from, to, false, now)
 	out := chartCacheMinutes(r)
 	if sourcePeriod != period {
 		out = aggregateMinuteOutBars(out, parsePeriodMinutes(period))
@@ -157,6 +158,7 @@ func fetchStoreMinuteCandlesContext(ctx context.Context, d *Deps, code, venue, p
 	// the shared UI; official rows, storage and cache health stay untouched.
 	if err == "" && r.Verified && sourcePeriod == period && len(r.MinuteDisplay) > 0 && string(r.MinuteDisplay) != "null" {
 		facts.MinuteDisplay = r.MinuteDisplay
+		facts.TodayContext = chartSourceTodayContext(d, r, now, err)
 	}
 
 	if err != "" {
@@ -525,6 +527,7 @@ func marketMinuteCandles(d *Deps) fiber.Handler {
 		}, minuteSeriesResponseFacts{Chart: facts, Failure: fetchError}, minuteSeriesResponseFormats["kr"])
 		if facts.MinuteDisplay != nil {
 			payload["minute_display"] = facts.MinuteDisplay
+			payload["today_context"] = facts.TodayContext
 		}
 		c.Status(status)
 		return intradayJSON(c, payload)

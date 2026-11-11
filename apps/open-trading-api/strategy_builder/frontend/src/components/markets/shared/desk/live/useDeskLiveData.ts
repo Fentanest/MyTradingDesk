@@ -1,4 +1,5 @@
 "use client";
+import { DeskMinuteSource } from "./minute-source";
 import { createMinuteAcquisition } from "@/lib/api/minute-control";
 
 import type { DeskOrderCheckResult } from "./types";
@@ -604,11 +605,13 @@ export function useDeskLiveData({
     usAuthorityRef.current = usAuthority;
   }, [session, timeframe, usAuthority]);
   const consumedMinuteIntent=useRef<number | undefined>(undefined);
+  const minuteSource = useMemo(() => new DeskMinuteSource(market), [market]);
   const makeCtx = useCallback(
     (): DeskLiveContext => {
       return {
         code,
         exchange,
+        minuteSource,
         session: sessionRef.current,
         timeframe: timeframeRef.current,
         // First paint includes a canonical visible window and exact indicator warmup.
@@ -619,7 +622,7 @@ export function useDeskLiveData({
         ...(usAuthorityRef.current ? { usAuthority: usAuthorityRef.current } : {}),
       };
     },
-    [code, exchange, market],
+    [code, exchange, market, minuteSource],
   );
 
   // 스트림 신선도 스탬프 — 실제 데이터 프레임의 수신/적용 시각만 찍는다(onopen 아님).
@@ -863,6 +866,8 @@ export function useDeskLiveData({
           (domain !== "candles" || scope.chartIdentity === current.chartIdentity) &&
           (!(domain === "account" || domain === "orders") || scope.executionIdentity === current.executionIdentity);
       };
+      const mainSourceContext = domain === "candles" ? makeCtx() : undefined;
+      const stopMinuteSource = mainSourceContext ? mainSourceContext.minuteSource?.activate(mainSourceContext) : undefined;
       const responseSession = (context: DeskLiveContext) => domainScopeSession(adapter.rules, domain, context);
       const run = async (force = false, trigger: "initial" | "interval" | "visibility" | "renew" = "initial") => {
         if (cancelled || backfillStopped) return;
@@ -927,24 +932,27 @@ export function useDeskLiveData({
         }
         try {
           const patch = await withDeskRequestTimeout(controller.signal, async signal => {
-            if (domain === "candles" && context.minuteStartedAt != null && !context.chartValidation) {
-              context.minuteAcquisition = createMinuteAcquisition(signal, context.minuteStartedAt, generation);
-            }
-            const initial = await fetcher({...context, signal});
-            if (initial.overlay.candleAuthority?.acquisition?.state !== "partial") return initial;
-            const current = makeCtx();
-            if (!scopeCurrent() || signal.aborted || !responseStillCurrent(
-              {code:context.code,session:responseSession(context),generation},
-              {code:current.code,session:responseSession(current),generation:requestGeneration}, cancelled)) {
-              context.minuteAcquisition?.cancel(); return {overlay:{}, retainOverlay:true};
-            }
-            partialApplied = !!initial.overlay.candles?.length;
-            if (partialApplied) apply(domain, chartFailure
-              ? { ...initial, partialNote: errorMessage(chartFailure, "조회 실패") } : initial);
-            // Let the received rows paint before starting the remaining pages (also for empty/N-minute partials).
-            await new Promise<void>(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())));
-            if (!scopeCurrent() || signal.aborted) { context.minuteAcquisition?.cancel(); return {overlay:{}, retainOverlay:true}; }
-            return fetcher({...context, signal});
+            const read = async () => {
+              if (domain === "candles" && context.minuteStartedAt != null && !context.chartValidation) {
+                context.minuteAcquisition = createMinuteAcquisition(signal, context.minuteStartedAt, generation);
+              }
+              const initial = await fetcher({...context, signal});
+              if (initial.overlay.candleAuthority?.acquisition?.state !== "partial") return initial;
+              const current = makeCtx();
+              if (!scopeCurrent() || signal.aborted || !responseStillCurrent(
+                {code:context.code,session:responseSession(context),generation},
+                {code:current.code,session:responseSession(current),generation:requestGeneration}, cancelled)) {
+                context.minuteAcquisition?.cancel(); return {overlay:{}, retainOverlay:true};
+              }
+              partialApplied = !!initial.overlay.candles?.length;
+              if (partialApplied) apply(domain, chartFailure
+                ? { ...initial, partialNote: errorMessage(chartFailure, "조회 실패") } : initial);
+              // Let the received rows paint before starting the remaining pages (also for empty/N-minute partials).
+              await new Promise<void>(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())));
+              if (!scopeCurrent() || signal.aborted) { context.minuteAcquisition?.cancel(); return {overlay:{}, retainOverlay:true}; }
+              return fetcher({...context, signal});
+            };
+            return domain === "candles" && context.minuteSource ? context.minuteSource.trackMain(context, read) : read();
           }, domain === "candles" && context.minuteStartedAt != null && !context.chartValidation
             ? Math.max(0, DESK_HTTP_TIMEOUT_MS - (performance.now() - context.minuteStartedAt))
             : deskDomainTimeoutMs(adapter.market, domain));
@@ -1062,10 +1070,14 @@ export function useDeskLiveData({
       // 공백 타이머도 같은 러너를 사용하므로 진행 중인 폴은 중복되지 않는다.
       const pollOrderbook = () => { void run(true); };
       if (domain === "orderbook") orderbookPollRef.current = pollOrderbook;
+      const followedSource = domain === "intraday" && adapter.market === "kr" ? makeCtx().minuteSource : undefined;
+      const stopFollowing = followedSource?.observeMain(() => { void run(true); });
       void run();
       const intervalMs = adapter.intervals[domain];
       const intervalId =
-        intervalMs != null ? window.setInterval(() => void run(false, "interval"),
+        intervalMs != null ? window.setInterval(() => {
+          if (!followedSource?.followsMain(makeCtx())) void run(false, "interval");
+        },
           domain === "candles" && adapter.periodicChartCheck ? usChartCheckIntervalMs() : intervalMs) : null;
       const renewId = domain === "candles" && adapter.periodicChartCheck
         ? window.setInterval(() => {
@@ -1085,7 +1097,7 @@ export function useDeskLiveData({
       window.addEventListener("online", onOnline);
       document.addEventListener("visibilitychange", onVisibility);
       return () => {
-        clearBackfill(); clearChartRetry();
+        clearBackfill(); clearChartRetry(); stopMinuteSource?.(); stopFollowing?.();
         cancelled = true;
         if (domain === "orderbook" && orderbookPollRef.current === pollOrderbook) {
           orderbookPollRef.current = null;
