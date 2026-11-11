@@ -24,6 +24,24 @@ use crate::graph_runtime::{
 };
 use crate::strategy::Action;
 
+// Keep the cycle's initialization decision together: legacy ownership replay
+// and later mark-to-market updates must not stand in for this cash boundary.
+fn seed_evaluation_performance(
+    job: &mut WatchBotPersistedJob,
+    paper_starting_cash: u64,
+    balance_summary: Option<&GatewayBalanceSummary>,
+    account_has_holdings: bool,
+) {
+    if job.config.dry_run {
+        if job.performance.initial_capital == 0 {
+            seed_job_performance(paper_starting_cash, &mut job.performance, 0);
+        }
+    } else if let Some(equity) = balance_summary
+        .and_then(|summary| actual_account_total_equity(summary, account_has_holdings)) {
+        seed_job_performance(paper_starting_cash, &mut job.performance, equity);
+    }
+}
+
 /// Shared production/harness protection pass. The harness substitutes only
 /// the history response; this call still performs the real cursor advancement.
 #[allow(clippy::too_many_arguments)]
@@ -711,22 +729,10 @@ impl WatchBotManager {
         execution_settings.paper_starting_cash = money
             .config_amount_to_ledger(execution_settings.paper_starting_cash)
             .max(1);
-        if snapshot.config.dry_run {
-            if updated.performance.initial_capital == 0 {
-                seed_job_performance(
-                    execution_settings.paper_starting_cash,
-                    &mut updated.performance,
-                    0,
-                );
-            }
-        } else if let Some(equity) = balance_summary.as_ref()
-            .and_then(|summary| actual_account_total_equity(summary, account_has_holdings)) {
-            seed_job_performance(
-                execution_settings.paper_starting_cash,
-                &mut updated.performance,
-                equity,
-            );
-        }
+        seed_evaluation_performance(
+            &mut updated, execution_settings.paper_starting_cash,
+            balance_summary.as_ref(), account_has_holdings,
+        );
         let mut close_transition = None::<(WatchBotRuntimeEventEnvelope, u64)>;
         let fills_before = updated.fills.clone();
         if !updated.config.dry_run {
@@ -4145,6 +4151,32 @@ fn live_risk_holdings(holdings: &HashMap<String, GatewayHolding>) -> Option<Vec<
 mod tests {
     use super::*;
     use crate::graph_runtime::interpreter::GraphOrderSize;
+
+    #[test]
+    fn paper_cash_seeds_only_new_jobs_and_live_still_requires_confirmed_equity() {
+        use serde_json::json;
+        let confirmed = GatewayBalanceSummary {
+            deposit: 1000, settlement_deposit: Some(1000), total_eval: Some(1180),
+            purchase_amount: 0, eval_amount: 0,
+        };
+        for (dry_run, initial, cash, summary, expected) in [
+            (true, 0, 0, None, (12_345, 12_345)),
+            (true, 5_000, 0, None, (5_000, 0)),
+            (true, 5_000, 77, None, (5_000, 77)),
+            (false, 0, 0, None, (0, 0)),
+            (false, 0, 0, Some(&confirmed), (1, 1)),
+        ] {
+            let mut job: WatchBotPersistedJob = serde_json::from_value(json!({
+                "config":{"id":"seed","name":"seed","strategy_name":"seed","dry_run":dry_run},
+                "performance":{"initial_capital":initial,"cash_balance":cash}
+            })).unwrap();
+            // Use the same normalized starting amount the live cycle passes.
+            let starting_cash = if dry_run { 12_345 } else { 1 };
+            seed_evaluation_performance(&mut job, starting_cash, summary, false);
+            assert_eq!((job.performance.initial_capital, job.performance.cash_balance), expected,
+                "dry_run={dry_run}, initial={initial}, cash={cash}, confirmed={}", summary.is_some());
+        }
+    }
 
     async fn swp4f2_cycle(confirmed: bool, fill_event: bool) -> WatchBotPersistedJob {
         use axum::{Json, Router};
