@@ -179,7 +179,20 @@ func TestDegateBrokerHTTPAdmissionAndPhysicalSends(t *testing.T) {
 
 func TestDegateTossCancelAndOverseasCalendar(t *testing.T) {
 	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
-	for _, scenario := range []string{"open", "closed", "holiday", "unknown", "cancel"} {
+	for _, tc := range []struct {
+		name, at string
+		want     int64
+	}{
+		{"open", "2026-09-14T14:00:00Z", 1},
+		{"premarket", "2026-09-14T12:00:00Z", 1},
+		{"daytime", "2026-09-14T02:00:00Z", 1},
+		{"after", "2026-09-14T22:00:00Z", 1},
+		{"closed", "2026-09-19T14:00:00Z", 0},
+		{"holiday", "2026-09-14T14:00:00Z", 0},
+		{"unknown", "2026-09-14T14:00:00Z", 0},
+		{"cancel", "2026-09-14T14:00:00Z", 1},
+	} {
+		scenario := tc.name
 		t.Run(scenario, func(t *testing.T) {
 			var sends atomic.Int64
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -194,10 +207,7 @@ func TestDegateTossCancelAndOverseasCalendar(t *testing.T) {
 				}
 			}))
 			defer upstream.Close()
-			now, _ := time.Parse(time.RFC3339, "2026-09-14T14:00:00Z")
-			if scenario == "closed" {
-				now = now.Add(12 * time.Hour)
-			}
+			now, _ := time.Parse(time.RFC3339, tc.at)
 			state := "KnownOpen"
 			if scenario == "holiday" || scenario == "cancel" {
 				state = "KnownClosed"
@@ -211,15 +221,15 @@ func TestDegateTossCancelAndOverseasCalendar(t *testing.T) {
 			RegisterOverseasStockOrderGenerated(app.Group("/us"), d)
 			path := "/us/order"
 			body := map[string]any{"PDNO": "AAPL", "OVRS_EXCG_CD": "NAS", "ORD_QTY": "1", "OVRS_ORD_UNPR": "100", "ord_dv": "buy", "session": "regular"}
+			if scenario == "premarket" || scenario == "daytime" || scenario == "after" {
+				body["session"] = scenario
+			}
 			if scenario == "cancel" {
 				path = "/domestic/cancel"
 				body = map[string]any{"order_no": "mock"}
 			}
 			status, raw := n6Request(t, app, path, "toss", body)
-			want := int64(0)
-			if scenario == "open" || scenario == "cancel" {
-				want = 1
-			}
+			want := tc.want
 			if sends.Load() != want || (want == 1 && status != 200) || (want == 0 && !bytes.Contains(raw, []byte("session_unavailable"))) {
 				t.Fatalf("status=%d sends=%d body=%s", status, sends.Load(), raw)
 			}
