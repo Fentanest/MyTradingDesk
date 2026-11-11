@@ -1,0 +1,1173 @@
+{
+  "id" : "88a7c0d3-fb4f-48ef-bc9b-4c47ac72a87b",
+  "trCode" : "t1511",
+  "name" : "업종현재가",
+  "description" : "업종별 시세 및 기간별 추이를 확인할 수 있는 서비스입니다.",
+  "httpMethod" : "POST",
+  "accessUrl" : "/indtp/market-data",
+  "contentType" : "application/json; charset=UTF-8",
+  "domain" : "https://openapi.ls-sec.co.kr:8080",
+  "protocolType" : "REST",
+  "transactionPerSec" : "10",
+  "realtime" : false,
+  "request" : [ {
+    "name" : "upcode",
+    "koName" : "업종코드",
+    "type" : "String",
+    "required" : true,
+    "length" : "3",
+    "description" : "코스피@001\n코스피200@101\nKRX100@501\n코스닥@301",
+    "example" : "001"
+  } ],
+  "response" : [ {
+    "name" : "gubun",
+    "koName" : "업종구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "hname",
+    "koName" : "업종명",
+    "type" : "String",
+    "required" : null,
+    "length" : "20",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "pricejisu",
+    "koName" : "현재지수",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "jniljisu",
+    "koName" : "전일지수",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sign",
+    "koName" : "전일대비구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "change",
+    "koName" : "전일대비",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "diffjisu",
+    "koName" : "지수등락율",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "jnilvolume",
+    "koName" : "전일거래량",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "volume",
+    "koName" : "당일거래량",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "volumechange",
+    "koName" : "거래량전일대비",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "volumerate",
+    "koName" : "거래량비율",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "jnilvalue",
+    "koName" : "전일거래대금",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "value",
+    "koName" : "당일거래대금",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "valuechange",
+    "koName" : "거래대금전일대비",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "valuerate",
+    "koName" : "거래대금비율",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "openjisu",
+    "koName" : "시가지수",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "opendiff",
+    "koName" : "시가등락율",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "opentime",
+    "koName" : "시가시간",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "highjisu",
+    "koName" : "고가지수",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "highdiff",
+    "koName" : "고가등락율",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "hightime",
+    "koName" : "고가시간",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "lowjisu",
+    "koName" : "저가지수",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "lowdiff",
+    "koName" : "저가등락율",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "lowtime",
+    "koName" : "저가시간",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "whjisu",
+    "koName" : "52주최고지수",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "whchange",
+    "koName" : "52주최고현재가대비",
+    "type" : "Number",
+    "required" : null,
+    "length" : "7.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "whjday",
+    "koName" : "52주최고지수일자",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "wljisu",
+    "koName" : "52주최저지수",
+    "type" : "Number",
+    "required" : null,
+    "length" : "7.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "wlchange",
+    "koName" : "52주최저현재가대비",
+    "type" : "Number",
+    "required" : null,
+    "length" : "7.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "wljday",
+    "koName" : "52주최저지수일자",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "yhjisu",
+    "koName" : "연중최고지수",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "yhchange",
+    "koName" : "연중최고현재가대비",
+    "type" : "Number",
+    "required" : null,
+    "length" : "7.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "yhjday",
+    "koName" : "연중최고지수일자",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "yljisu",
+    "koName" : "연중최저지수",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "ylchange",
+    "koName" : "연중최저현재가대비",
+    "type" : "Number",
+    "required" : null,
+    "length" : "7.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "yljday",
+    "koName" : "연중최저지수일자",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "firstjcode",
+    "koName" : "첫번째지수코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "3",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "firstjname",
+    "koName" : "첫번째지수명",
+    "type" : "String",
+    "required" : null,
+    "length" : "20",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "firstjisu",
+    "koName" : "첫번째지수",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "firsign",
+    "koName" : "첫번째대비구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "firchange",
+    "koName" : "첫번째전일대비",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "firdiff",
+    "koName" : "첫번째등락율",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "secondjcode",
+    "koName" : "두번째지수코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "3",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "secondjname",
+    "koName" : "두번째지수명",
+    "type" : "String",
+    "required" : null,
+    "length" : "20",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "secondjisu",
+    "koName" : "두번째지수",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "secsign",
+    "koName" : "두번째대비구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "secchange",
+    "koName" : "두번째전일대비",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "secdiff",
+    "koName" : "두번째등락율",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "thirdjcode",
+    "koName" : "세번째지수코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "3",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "thirdjname",
+    "koName" : "세번째지수명",
+    "type" : "String",
+    "required" : null,
+    "length" : "20",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "thirdjisu",
+    "koName" : "세번째지수",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "thrsign",
+    "koName" : "세번째대비구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "thrchange",
+    "koName" : "세번째전일대비",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "thrdiff",
+    "koName" : "세번째등락율",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "fourthjcode",
+    "koName" : "네번째지수코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "3",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "fourthjname",
+    "koName" : "네번째지수명",
+    "type" : "String",
+    "required" : null,
+    "length" : "20",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "fourthjisu",
+    "koName" : "네번째지수",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "forsign",
+    "koName" : "네번째대비구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "forchange",
+    "koName" : "네번째전일대비",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "fordiff",
+    "koName" : "네번째등락율",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "highjo",
+    "koName" : "상승종목수",
+    "type" : "Number",
+    "required" : null,
+    "length" : "4",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "upjo",
+    "koName" : "상한종목수",
+    "type" : "Number",
+    "required" : null,
+    "length" : "4",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "unchgjo",
+    "koName" : "보합종목수",
+    "type" : "Number",
+    "required" : null,
+    "length" : "4",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "lowjo",
+    "koName" : "하락종목수",
+    "type" : "Number",
+    "required" : null,
+    "length" : "4",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "downjo",
+    "koName" : "하한종목수",
+    "type" : "Number",
+    "required" : null,
+    "length" : "4",
+    "description" : null,
+    "example" : ""
+  } ],
+  "requestHeaderFields" : [ {
+    "name" : "content-type",
+    "koName" : "컨텐츠타입",
+    "type" : "String",
+    "required" : true,
+    "length" : "100",
+    "description" : "LS증권 제공 API를 호출하기 위한 Request Body 데이터 포맷으로 \"application/json; charset=utf-8 설정\"",
+    "example" : ""
+  }, {
+    "name" : "authorization",
+    "koName" : "접근토큰",
+    "type" : "String",
+    "required" : true,
+    "length" : "1000",
+    "description" : "OAuth 토큰이 필요한 API 경우 발급한 Access Token을 설정하기 위한 Request Heaeder Parameter",
+    "example" : ""
+  }, {
+    "name" : "tr_cd",
+    "koName" : "거래 CD",
+    "type" : "String",
+    "required" : true,
+    "length" : "10",
+    "description" : "LS증권 거래코드",
+    "example" : ""
+  }, {
+    "name" : "tr_cont",
+    "koName" : "연속 거래 여부",
+    "type" : "String",
+    "required" : true,
+    "length" : "1",
+    "description" : "연속거래 여부\nY:연속○\nN:연속×",
+    "example" : ""
+  }, {
+    "name" : "tr_cont_key",
+    "koName" : "연속 거래 Key",
+    "type" : "String",
+    "required" : true,
+    "length" : "18",
+    "description" : "연속일 경우 그전에 내려온 연속키 값 올림",
+    "example" : ""
+  }, {
+    "name" : "mac_address",
+    "koName" : "MAC 주소",
+    "type" : "String",
+    "required" : true,
+    "length" : "12",
+    "description" : "법인인 경우 필수 세팅",
+    "example" : ""
+  } ],
+  "responseHeaderFields" : [ {
+    "name" : "content-type",
+    "koName" : "컨텐츠타입",
+    "type" : "String",
+    "required" : null,
+    "length" : "100",
+    "description" : "LS증권 제공 API를 호출하기 위한 Request Body 데이터 포맷으로 \"application/json; charset=utf-8 설정\"",
+    "example" : ""
+  }, {
+    "name" : "tr_cd",
+    "koName" : "거래 CD",
+    "type" : "String",
+    "required" : null,
+    "length" : "10",
+    "description" : "LS증권 거래코드",
+    "example" : ""
+  }, {
+    "name" : "tr_cont",
+    "koName" : "연속 거래 여부",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : "연속거래 여부\nY:연속○\nN:연속×",
+    "example" : ""
+  }, {
+    "name" : "tr_cont_key",
+    "koName" : "연속 거래 Key",
+    "type" : "String",
+    "required" : null,
+    "length" : "18",
+    "description" : "연속일 경우 그전에 내려온 연속키 값 올림",
+    "example" : ""
+  } ],
+  "requestBlocks" : [ {
+    "name" : "t1511InBlock",
+    "koName" : null,
+    "fields" : [ {
+      "name" : "upcode",
+      "koName" : "업종코드",
+      "type" : "String",
+      "required" : true,
+      "length" : "3",
+      "description" : "코스피@001\n코스피200@101\nKRX100@501\n코스닥@301",
+      "example" : "001"
+    } ]
+  } ],
+  "responseBlocks" : [ {
+    "name" : "t1511OutBlock",
+    "koName" : null,
+    "fields" : [ {
+      "name" : "gubun",
+      "koName" : "업종구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "hname",
+      "koName" : "업종명",
+      "type" : "String",
+      "required" : null,
+      "length" : "20",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "pricejisu",
+      "koName" : "현재지수",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "jniljisu",
+      "koName" : "전일지수",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sign",
+      "koName" : "전일대비구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "change",
+      "koName" : "전일대비",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "diffjisu",
+      "koName" : "지수등락율",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "jnilvolume",
+      "koName" : "전일거래량",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "volume",
+      "koName" : "당일거래량",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "volumechange",
+      "koName" : "거래량전일대비",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "volumerate",
+      "koName" : "거래량비율",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "jnilvalue",
+      "koName" : "전일거래대금",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "value",
+      "koName" : "당일거래대금",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "valuechange",
+      "koName" : "거래대금전일대비",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "valuerate",
+      "koName" : "거래대금비율",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "openjisu",
+      "koName" : "시가지수",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "opendiff",
+      "koName" : "시가등락율",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "opentime",
+      "koName" : "시가시간",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "highjisu",
+      "koName" : "고가지수",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "highdiff",
+      "koName" : "고가등락율",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "hightime",
+      "koName" : "고가시간",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "lowjisu",
+      "koName" : "저가지수",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "lowdiff",
+      "koName" : "저가등락율",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "lowtime",
+      "koName" : "저가시간",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "whjisu",
+      "koName" : "52주최고지수",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "whchange",
+      "koName" : "52주최고현재가대비",
+      "type" : "Number",
+      "required" : null,
+      "length" : "7.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "whjday",
+      "koName" : "52주최고지수일자",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "wljisu",
+      "koName" : "52주최저지수",
+      "type" : "Number",
+      "required" : null,
+      "length" : "7.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "wlchange",
+      "koName" : "52주최저현재가대비",
+      "type" : "Number",
+      "required" : null,
+      "length" : "7.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "wljday",
+      "koName" : "52주최저지수일자",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "yhjisu",
+      "koName" : "연중최고지수",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "yhchange",
+      "koName" : "연중최고현재가대비",
+      "type" : "Number",
+      "required" : null,
+      "length" : "7.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "yhjday",
+      "koName" : "연중최고지수일자",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "yljisu",
+      "koName" : "연중최저지수",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "ylchange",
+      "koName" : "연중최저현재가대비",
+      "type" : "Number",
+      "required" : null,
+      "length" : "7.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "yljday",
+      "koName" : "연중최저지수일자",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "firstjcode",
+      "koName" : "첫번째지수코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "3",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "firstjname",
+      "koName" : "첫번째지수명",
+      "type" : "String",
+      "required" : null,
+      "length" : "20",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "firstjisu",
+      "koName" : "첫번째지수",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "firsign",
+      "koName" : "첫번째대비구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "firchange",
+      "koName" : "첫번째전일대비",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "firdiff",
+      "koName" : "첫번째등락율",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "secondjcode",
+      "koName" : "두번째지수코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "3",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "secondjname",
+      "koName" : "두번째지수명",
+      "type" : "String",
+      "required" : null,
+      "length" : "20",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "secondjisu",
+      "koName" : "두번째지수",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "secsign",
+      "koName" : "두번째대비구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "secchange",
+      "koName" : "두번째전일대비",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "secdiff",
+      "koName" : "두번째등락율",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "thirdjcode",
+      "koName" : "세번째지수코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "3",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "thirdjname",
+      "koName" : "세번째지수명",
+      "type" : "String",
+      "required" : null,
+      "length" : "20",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "thirdjisu",
+      "koName" : "세번째지수",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "thrsign",
+      "koName" : "세번째대비구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "thrchange",
+      "koName" : "세번째전일대비",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "thrdiff",
+      "koName" : "세번째등락율",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "fourthjcode",
+      "koName" : "네번째지수코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "3",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "fourthjname",
+      "koName" : "네번째지수명",
+      "type" : "String",
+      "required" : null,
+      "length" : "20",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "fourthjisu",
+      "koName" : "네번째지수",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "forsign",
+      "koName" : "네번째대비구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "forchange",
+      "koName" : "네번째전일대비",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "fordiff",
+      "koName" : "네번째등락율",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "highjo",
+      "koName" : "상승종목수",
+      "type" : "Number",
+      "required" : null,
+      "length" : "4",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "upjo",
+      "koName" : "상한종목수",
+      "type" : "Number",
+      "required" : null,
+      "length" : "4",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "unchgjo",
+      "koName" : "보합종목수",
+      "type" : "Number",
+      "required" : null,
+      "length" : "4",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "lowjo",
+      "koName" : "하락종목수",
+      "type" : "Number",
+      "required" : null,
+      "length" : "4",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "downjo",
+      "koName" : "하한종목수",
+      "type" : "Number",
+      "required" : null,
+      "length" : "4",
+      "description" : null,
+      "example" : ""
+    } ]
+  } ],
+  "requestBlock" : "t1511InBlock",
+  "requestExtras" : null,
+  "requestHeaders" : [ "content-type", "authorization", "tr_cd", "tr_cont", "tr_cont_key", "mac_address" ],
+  "codeSamples" : {
+    "origin" : null,
+    "python" : "import requests\n\nURL = \"https://openapi.ls-sec.co.kr:8080/indtp/market-data\"\nheaders = {\n    \"content-type\": \"application/json; charset=utf-8\",\n    \"authorization\": f\"Bearer {ACCESS_TOKEN}\",\n    \"tr_cd\": \"t1511\",\n    \"tr_cont\": \"N\",\n    \"tr_cont_key\": \"\",\n    \"mac_address\": \"\",\n}\nbody = {\n  \"t1511InBlock\" : {\n    \"upcode\" : \"001\"\n  }\n}\n\nres = requests.post(URL, headers=headers, json=body)\nprint(res.json())",
+    "java" : "HttpClient client = HttpClient.newHttpClient();\nString body = \"{\\\"t1511InBlock\\\":{\\\"upcode\\\":\\\"001\\\"}}\";\n\nHttpRequest req = HttpRequest.newBuilder()\n        .uri(URI.create(\"https://openapi.ls-sec.co.kr:8080/indtp/market-data\"))\n        .header(\"content-type\", \"application/json; charset=utf-8\")\n        .header(\"authorization\", \"Bearer \" + accessToken)\n        .header(\"tr_cd\", \"t1511\")\n        .header(\"tr_cont\", \"N\")\n        .header(\"tr_cont_key\", \"\")\n        .header(\"mac_address\", \"\")\n        .POST(HttpRequest.BodyPublishers.ofString(body))\n        .build();\n\nHttpResponse<String> res = client.send(req, HttpResponse.BodyHandlers.ofString());\nSystem.out.println(res.body());",
+    "javascript" : "const res = await fetch(\"https://openapi.ls-sec.co.kr:8080/indtp/market-data\", {\n  method: \"POST\",\n  headers: {\n    \"content-type\": \"application/json; charset=utf-8\",\n    \"authorization\": `Bearer ${ACCESS_TOKEN}`,\n    \"tr_cd\": \"t1511\",\n    \"tr_cont\": \"N\",\n    \"tr_cont_key\": \"\",\n    \"mac_address\": \"\",\n  },\n  body: JSON.stringify(\n    {\n      \"t1511InBlock\" : {\n        \"upcode\" : \"001\"\n      }\n    }\n  ),\n});\n\nconst data = await res.json();\nconsole.log(data);"
+  },
+  "responseExample" : "{\n    \"rsp_cd\": \"00000\",\n    \"t1511OutBlock\": {\n        \"wljisu\": \"2134.77\",\n        \"firchange\": \"9.26\",\n        \"secondjcode\": \"002\",\n        \"sign\": \"2\",\n        \"volumechange\": -306455,\n        \"highjisu\": \"2617.58\",\n        \"yhjisu\": \"2601.38\",\n        \"upjo\": 0,\n        \"jnilvalue\": 9383535,\n        \"highjo\": 606,\n        \"secondjisu\": \"2611.97\",\n        \"yljday\": \"20230103\",\n        \"hname\": \"종       합\",\n        \"lowdiff\": \"0.35\",\n        \"downjo\": 0,\n        \"diffjisu\": \"0.36\",\n        \"forsign\": \"2\",\n        \"firsign\": \"2\",\n        \"fourthjcode\": \"004\",\n        \"gubun\": \"1\",\n        \"volume\": 263165,\n        \"jniljisu\": \"2601.36\",\n        \"yhchange\": \"0.36\",\n        \"highdiff\": \"0.62\",\n        \"secchange\": \"7.26\",\n        \"jnilvolume\": 569620,\n        \"valuerate\": \"41.39\",\n        \"whjday\": \"20220607\",\n        \"opendiff\": \"0.62\",\n        \"secdiff\": \"0.28\",\n        \"lowjo\": 253,\n        \"thrdiff\": \"0.83\",\n        \"fourthjname\": \"소   형  주\",\n        \"firstjname\": \"종       합\",\n        \"fourthjisu\": \"2393.35\",\n        \"firdiff\": \"0.03\",\n        \"whchange\": \"-1.93\",\n        \"thirdjname\": \"중   형  주\",\n        \"whjisu\": \"2662.04\",\n        \"thirdjcode\": \"003\",\n        \"valuechange\": -5499295,\n        \"fordiff\": \"0.59\",\n        \"firstjcode\": \"001\",\n        \"value\": 3884240,\n        \"openjisu\": \"2617.43\",\n        \"secsign\": \"2\",\n        \"yhjday\": \"20230602\",\n        \"ylchange\": \"19.72\",\n        \"wlchange\": \"22.29\",\n        \"firstjisu\": \"2610.62\",\n        \"change\": \"9.26\",\n        \"yljisu\": \"2180.67\",\n        \"secondjname\": \"대   형  주\",\n        \"opentime\": \"090030\",\n        \"thirdjisu\": \"2760.88\",\n        \"lowtime\": \"090740\",\n        \"wljday\": \"20220930\",\n        \"hightime\": \"090040\",\n        \"thrchange\": \"22.71\",\n        \"volumerate\": \"46.20\",\n        \"lowjisu\": \"2610.40\",\n        \"thrsign\": \"2\",\n        \"unchgjo\": 91,\n        \"forchange\": \"14.01\",\n        \"pricejisu\": \"2610.62\"\n    },\n    \"rsp_msg\": \"정상적으로 조회가 완료되었습니다.\"\n}"
+}

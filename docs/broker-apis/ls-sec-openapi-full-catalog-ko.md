@@ -1,6 +1,6 @@
 # LS증권 OPEN API 전체 카탈로그 (A–Z)
 
-> LS apiservice 카탈로그(`/api/apis/public/`)에서 2026-10-03 재수집. **41개 그룹 · 379개 TR 코드** (REST 34 그룹 + WebSocket 7 그룹, 2026-10-03 신규 `g3111`·`g3112`·`g3116`·`g3117` 추가 반영). 엔드포인트는 `https://openapi.ls-sec.co.kr:8080`(REST) / `wss://openapi.ls-sec.co.kr:9443/websocket`(실시간). 요청은 `{tr_cd}InBlock`, 응답은 `{tr_cd}OutBlock`/`OutBlock1`. TR별 필드 상세는 apiservice 가이드(`/api/apis/guide/tr/property/`) 참고.
+> LS apiservice 카탈로그에서 2026-11-11 전수 재수집. **42개 그룹 · 369개 TR 코드** (REST 35 그룹 + WebSocket 7 그룹, 2026-11-11 신규 `session/clear` 세션 초기화 반영). 엔드포인트는 `https://openapi.ls-sec.co.kr:8080`(REST) / `wss://openapi.ls-sec.co.kr:9443/websocket`(실시간). 요청은 `{tr_cd}InBlock`, 응답은 `{tr_cd}OutBlock`/`OutBlock1`. TR별 필드 상세는 최신 apiservice 가이드(`/guide/menu?type=rest`, `/guide/api/{trId}`) 참고.
 
 
 ## 주식
@@ -188,3 +188,10 @@ ETF 시세 및 종목별정보를 확인할 수 있습니다.
 
 ### 접근토큰 폐기 — `/oauth2/revoke` (REST/POST, 0 TR)
 발급받은 접근토큰을 더 이상  활용하지 않을 때 사용합니다.
+
+
+## 웹소켓 세션 관리
+
+### [웹소켓] 세션 초기화 — `/websocket/session/clear` (REST/POST, 1 TR)
+계좌(앱키)당 웹소켓 동시 세션 3개 초과 또는 비정상 종료 시 잔류 세션을 강제 초기화합니다 (2026-10-31 신설, 1 TPS).
+`session/clear`

@@ -1,0 +1,2805 @@
+{
+  "id" : "54a99b02-dbba-4057-8756-9ac759c9a2ed",
+  "trCode" : "t1102",
+  "name" : "주식현재가(시세)조회",
+  "description" : "개별종목 현재가 및 기간별 시세 등 종목별 시세를 확인할 수 있습니다.",
+  "httpMethod" : "POST",
+  "accessUrl" : "/stock/market-data",
+  "contentType" : "application/json; charset=UTF-8",
+  "domain" : "https://openapi.ls-sec.co.kr:8080",
+  "protocolType" : "REST",
+  "transactionPerSec" : "10",
+  "realtime" : false,
+  "request" : [ {
+    "name" : "shcode",
+    "koName" : "단축코드",
+    "type" : "String",
+    "required" : true,
+    "length" : "6",
+    "description" : null,
+    "example" : "078020"
+  }, {
+    "name" : "exchgubun",
+    "koName" : "거래소구분코드",
+    "type" : "String",
+    "required" : false,
+    "length" : "1",
+    "description" : "K: KRX\nN: NXT\nU:통합\n그외 입력값은 KRX로 처리",
+    "example" : "U"
+  } ],
+  "response" : [ {
+    "name" : "hname",
+    "koName" : "한글명",
+    "type" : "String",
+    "required" : null,
+    "length" : "20",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "price",
+    "koName" : "현재가",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sign",
+    "koName" : "전일대비구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "change",
+    "koName" : "전일대비",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "diff",
+    "koName" : "등락율",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "volume",
+    "koName" : "누적거래량",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "recprice",
+    "koName" : "기준가(평가가격)",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "avg",
+    "koName" : "가중평균",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "uplmtprice",
+    "koName" : "상한가(최고호가가격)",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "dnlmtprice",
+    "koName" : "하한가(최저호가가격)",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "jnilvolume",
+    "koName" : "전일거래량",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "volumediff",
+    "koName" : "거래량차",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "open",
+    "koName" : "시가",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "opentime",
+    "koName" : "시가시간",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "high",
+    "koName" : "고가",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "hightime",
+    "koName" : "고가시간",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "low",
+    "koName" : "저가",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "lowtime",
+    "koName" : "저가시간",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "high52w",
+    "koName" : "52최고가",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "high52wdate",
+    "koName" : "52최고가일",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "low52w",
+    "koName" : "52최저가",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "low52wdate",
+    "koName" : "52최저가일",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "exhratio",
+    "koName" : "소진율",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "per",
+    "koName" : "PER",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "pbrx",
+    "koName" : "PBRX",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "listing",
+    "koName" : "상장주식수(천)",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "jkrate",
+    "koName" : "증거금율",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "memedan",
+    "koName" : "수량단위",
+    "type" : "String",
+    "required" : null,
+    "length" : "5",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "offernocd1",
+    "koName" : "매도증권사코드1",
+    "type" : "String",
+    "required" : null,
+    "length" : "3",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "bidnocd1",
+    "koName" : "매수증권사코드1",
+    "type" : "String",
+    "required" : null,
+    "length" : "3",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "offerno1",
+    "koName" : "매도증권사명1",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "bidno1",
+    "koName" : "매수증권사명1",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "dvol1",
+    "koName" : "총매도수량1",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "svol1",
+    "koName" : "총매수수량1",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "dcha1",
+    "koName" : "매도증감1",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "scha1",
+    "koName" : "매수증감1",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "ddiff1",
+    "koName" : "매도비율1",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sdiff1",
+    "koName" : "매수비율1",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "offernocd2",
+    "koName" : "매도증권사코드2",
+    "type" : "String",
+    "required" : null,
+    "length" : "3",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "bidnocd2",
+    "koName" : "매수증권사코드2",
+    "type" : "String",
+    "required" : null,
+    "length" : "3",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "offerno2",
+    "koName" : "매도증권사명2",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "bidno2",
+    "koName" : "매수증권사명2",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "dvol2",
+    "koName" : "총매도수량2",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "svol2",
+    "koName" : "총매수수량2",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "dcha2",
+    "koName" : "매도증감2",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "scha2",
+    "koName" : "매수증감2",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "ddiff2",
+    "koName" : "매도비율2",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sdiff2",
+    "koName" : "매수비율2",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "offernocd3",
+    "koName" : "매도증권사코드3",
+    "type" : "String",
+    "required" : null,
+    "length" : "3",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "bidnocd3",
+    "koName" : "매수증권사코드3",
+    "type" : "String",
+    "required" : null,
+    "length" : "3",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "offerno3",
+    "koName" : "매도증권사명3",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "bidno3",
+    "koName" : "매수증권사명3",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "dvol3",
+    "koName" : "총매도수량3",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "svol3",
+    "koName" : "총매수수량3",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "dcha3",
+    "koName" : "매도증감3",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "scha3",
+    "koName" : "매수증감3",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "ddiff3",
+    "koName" : "매도비율3",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sdiff3",
+    "koName" : "매수비율3",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "offernocd4",
+    "koName" : "매도증권사코드4",
+    "type" : "String",
+    "required" : null,
+    "length" : "3",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "bidnocd4",
+    "koName" : "매수증권사코드4",
+    "type" : "String",
+    "required" : null,
+    "length" : "3",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "offerno4",
+    "koName" : "매도증권사명4",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "bidno4",
+    "koName" : "매수증권사명4",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "dvol4",
+    "koName" : "총매도수량4",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "svol4",
+    "koName" : "총매수수량4",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "dcha4",
+    "koName" : "매도증감4",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "scha4",
+    "koName" : "매수증감4",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "ddiff4",
+    "koName" : "매도비율4",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sdiff4",
+    "koName" : "매수비율4",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "offernocd5",
+    "koName" : "매도증권사코드5",
+    "type" : "String",
+    "required" : null,
+    "length" : "3",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "bidnocd5",
+    "koName" : "매수증권사코드5",
+    "type" : "String",
+    "required" : null,
+    "length" : "3",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "offerno5",
+    "koName" : "매도증권사명5",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "bidno5",
+    "koName" : "매수증권사명5",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "dvol5",
+    "koName" : "총매도수량5",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "svol5",
+    "koName" : "총매수수량5",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "dcha5",
+    "koName" : "매도증감5",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "scha5",
+    "koName" : "매수증감5",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "ddiff5",
+    "koName" : "매도비율5",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sdiff5",
+    "koName" : "매수비율5",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "fwdvl",
+    "koName" : "외국계매도합계수량",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "ftradmdcha",
+    "koName" : "외국계매도직전대비",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "ftradmddiff",
+    "koName" : "외국계매도비율",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "fwsvl",
+    "koName" : "외국계매수합계수량",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "ftradmscha",
+    "koName" : "외국계매수직전대비",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "ftradmsdiff",
+    "koName" : "외국계매수비율",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "vol",
+    "koName" : "회전율",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "shcode",
+    "koName" : "단축코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "value",
+    "koName" : "누적거래대금",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "jvolume",
+    "koName" : "전일동시간거래량",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "highyear",
+    "koName" : "연중최고가",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "highyeardate",
+    "koName" : "연중최고일자",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "lowyear",
+    "koName" : "연중최저가",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "lowyeardate",
+    "koName" : "연중최저일자",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "target",
+    "koName" : "목표가",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "capital",
+    "koName" : "자본금",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "abscnt",
+    "koName" : "유동주식수",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "parprice",
+    "koName" : "액면가",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "gsmm",
+    "koName" : "결산월",
+    "type" : "String",
+    "required" : null,
+    "length" : "2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "subprice",
+    "koName" : "대용가",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "total",
+    "koName" : "시가총액",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "listdate",
+    "koName" : "상장일",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "name",
+    "koName" : "전분기명",
+    "type" : "String",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "bfsales",
+    "koName" : "전분기매출액",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "bfoperatingincome",
+    "koName" : "전분기영업이익",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "bfordinaryincome",
+    "koName" : "전분기경상이익",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "bfnetincome",
+    "koName" : "전분기순이익",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "bfeps",
+    "koName" : "전분기EPS",
+    "type" : "Number",
+    "required" : null,
+    "length" : "13.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "name2",
+    "koName" : "전전분기명",
+    "type" : "String",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "bfsales2",
+    "koName" : "전전분기매출액",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "bfoperatingincome2",
+    "koName" : "전전분기영업이익",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "bfordinaryincome2",
+    "koName" : "전전분기경상이익",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "bfnetincome2",
+    "koName" : "전전분기순이익",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "bfeps2",
+    "koName" : "전전분기EPS",
+    "type" : "Number",
+    "required" : null,
+    "length" : "13.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "salert",
+    "koName" : "전년대비매출액",
+    "type" : "Number",
+    "required" : null,
+    "length" : "7.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "opert",
+    "koName" : "전년대비영업이익",
+    "type" : "Number",
+    "required" : null,
+    "length" : "7.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "ordrt",
+    "koName" : "전년대비경상이익",
+    "type" : "Number",
+    "required" : null,
+    "length" : "7.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "netrt",
+    "koName" : "전년대비순이익",
+    "type" : "Number",
+    "required" : null,
+    "length" : "7.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "epsrt",
+    "koName" : "전년대비EPS",
+    "type" : "Number",
+    "required" : null,
+    "length" : "7.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "info1",
+    "koName" : "락구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "info2",
+    "koName" : "관리/급등구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "info3",
+    "koName" : "정지/연장구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "info4",
+    "koName" : "투자/불성실구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "janginfo",
+    "koName" : "장구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "t_per",
+    "koName" : "T.PER",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "tonghwa",
+    "koName" : "통화ISO코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "3",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "dval1",
+    "koName" : "총매도대금1",
+    "type" : "Number",
+    "required" : null,
+    "length" : "18",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sval1",
+    "koName" : "총매수대금1",
+    "type" : "Number",
+    "required" : null,
+    "length" : "18",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "dval2",
+    "koName" : "총매도대금2",
+    "type" : "Number",
+    "required" : null,
+    "length" : "18",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sval2",
+    "koName" : "총매수대금2",
+    "type" : "Number",
+    "required" : null,
+    "length" : "18",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "dval3",
+    "koName" : "총매도대금3",
+    "type" : "Number",
+    "required" : null,
+    "length" : "18",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sval3",
+    "koName" : "총매수대금3",
+    "type" : "Number",
+    "required" : null,
+    "length" : "18",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "dval4",
+    "koName" : "총매도대금4",
+    "type" : "Number",
+    "required" : null,
+    "length" : "18",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sval4",
+    "koName" : "총매수대금4",
+    "type" : "Number",
+    "required" : null,
+    "length" : "18",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "dval5",
+    "koName" : "총매도대금5",
+    "type" : "Number",
+    "required" : null,
+    "length" : "18",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sval5",
+    "koName" : "총매수대금5",
+    "type" : "Number",
+    "required" : null,
+    "length" : "18",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "davg1",
+    "koName" : "총매도평단가1",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "savg1",
+    "koName" : "총매수평단가1",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "davg2",
+    "koName" : "총매도평단가2",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "savg2",
+    "koName" : "총매수평단가2",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "davg3",
+    "koName" : "총매도평단가3",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "savg3",
+    "koName" : "총매수평단가3",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "davg4",
+    "koName" : "총매도평단가4",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "savg4",
+    "koName" : "총매수평단가4",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "davg5",
+    "koName" : "총매도평단가5",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "savg5",
+    "koName" : "총매수평단가5",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "ftradmdval",
+    "koName" : "외국계매도대금",
+    "type" : "Number",
+    "required" : null,
+    "length" : "18",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "ftradmsval",
+    "koName" : "외국계매수대금",
+    "type" : "Number",
+    "required" : null,
+    "length" : "18",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "ftradmdvag",
+    "koName" : "외국계매도평단가",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "ftradmsvag",
+    "koName" : "외국계매수평단가",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "info5",
+    "koName" : "투자주의환기",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "spac_gubun",
+    "koName" : "기업인수목적회사여부",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "issueprice",
+    "koName" : "발행가격",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "alloc_gubun",
+    "koName" : "배분적용구분코드(1:배분발생2:배분해제그외:미발생)",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "alloc_text",
+    "koName" : "배분적용구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "shterm_text",
+    "koName" : "단기과열/VI발동",
+    "type" : "String",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "svi_uplmtprice",
+    "koName" : "정적VI상한가",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "svi_dnlmtprice",
+    "koName" : "정적VI하한가",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "low_lqdt_gu",
+    "koName" : "저유동성종목여부",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "abnormal_rise_gu",
+    "koName" : "이상급등종목여부",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "lend_text",
+    "koName" : "대차불가표시",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "ty_text",
+    "koName" : "ETF/ETN투자유의",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "nxt_janginfo",
+    "koName" : "NXT장구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "nxt_shterm_text",
+    "koName" : "NXT단기과열/VI발동",
+    "type" : "String",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "nxt_svi_uplmtprice",
+    "koName" : "NXT정적VI상한가",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "nxt_svi_dnlmtprice",
+    "koName" : "NXT정적VI하한가",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "ex_shcode",
+    "koName" : "거래소별단축코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "krx_mcls_price",
+    "koName" : "KRX정규종가",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  } ],
+  "requestHeaderFields" : [ {
+    "name" : "content-type",
+    "koName" : "컨텐츠타입",
+    "type" : "String",
+    "required" : true,
+    "length" : "100",
+    "description" : "LS증권 제공 API를 호출하기 위한 Request Body 데이터 포맷으로 \"application/json; charset=utf-8 설정\"",
+    "example" : ""
+  }, {
+    "name" : "authorization",
+    "koName" : "접근토큰",
+    "type" : "String",
+    "required" : true,
+    "length" : "1000",
+    "description" : "OAuth 토큰이 필요한 API 경우 발급한 Access Token을 설정하기 위한 Request Heaeder Parameter",
+    "example" : ""
+  }, {
+    "name" : "tr_cd",
+    "koName" : "거래 CD",
+    "type" : "String",
+    "required" : true,
+    "length" : "10",
+    "description" : "LS증권 거래코드",
+    "example" : ""
+  }, {
+    "name" : "tr_cont",
+    "koName" : "연속 거래 여부",
+    "type" : "String",
+    "required" : true,
+    "length" : "1",
+    "description" : "연속거래 여부\nY:연속○\nN:연속×",
+    "example" : ""
+  }, {
+    "name" : "tr_cont_key",
+    "koName" : "연속 거래 Key",
+    "type" : "String",
+    "required" : true,
+    "length" : "18",
+    "description" : "연속일 경우 그전에 내려온 연속키 값 올림",
+    "example" : ""
+  }, {
+    "name" : "mac_address",
+    "koName" : "MAC 주소",
+    "type" : "String",
+    "required" : true,
+    "length" : "12",
+    "description" : "법인인 경우 필수 세팅",
+    "example" : ""
+  } ],
+  "responseHeaderFields" : [ {
+    "name" : "content-type",
+    "koName" : "컨텐츠타입",
+    "type" : "String",
+    "required" : null,
+    "length" : "100",
+    "description" : "LS증권 제공 API를 호출하기 위한 Request Body 데이터 포맷으로 \"application/json; charset=utf-8 설정\"",
+    "example" : ""
+  }, {
+    "name" : "tr_cd",
+    "koName" : "거래 CD",
+    "type" : "String",
+    "required" : null,
+    "length" : "10",
+    "description" : "LS증권 거래코드",
+    "example" : ""
+  }, {
+    "name" : "tr_cont",
+    "koName" : "연속 거래 여부",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : "연속거래 여부\nY:연속○\nN:연속×",
+    "example" : ""
+  }, {
+    "name" : "tr_cont_key",
+    "koName" : "연속 거래 Key",
+    "type" : "String",
+    "required" : null,
+    "length" : "18",
+    "description" : "연속일 경우 그전에 내려온 연속키 값 올림",
+    "example" : ""
+  } ],
+  "requestBlocks" : [ {
+    "name" : "t1102InBlock",
+    "koName" : null,
+    "fields" : [ {
+      "name" : "shcode",
+      "koName" : "단축코드",
+      "type" : "String",
+      "required" : true,
+      "length" : "6",
+      "description" : null,
+      "example" : "078020"
+    }, {
+      "name" : "exchgubun",
+      "koName" : "거래소구분코드",
+      "type" : "String",
+      "required" : false,
+      "length" : "1",
+      "description" : "K: KRX\nN: NXT\nU:통합\n그외 입력값은 KRX로 처리",
+      "example" : "U"
+    } ]
+  } ],
+  "responseBlocks" : [ {
+    "name" : "t1102OutBlock",
+    "koName" : null,
+    "fields" : [ {
+      "name" : "hname",
+      "koName" : "한글명",
+      "type" : "String",
+      "required" : null,
+      "length" : "20",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "price",
+      "koName" : "현재가",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sign",
+      "koName" : "전일대비구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "change",
+      "koName" : "전일대비",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "diff",
+      "koName" : "등락율",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "volume",
+      "koName" : "누적거래량",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "recprice",
+      "koName" : "기준가(평가가격)",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "avg",
+      "koName" : "가중평균",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "uplmtprice",
+      "koName" : "상한가(최고호가가격)",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "dnlmtprice",
+      "koName" : "하한가(최저호가가격)",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "jnilvolume",
+      "koName" : "전일거래량",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "volumediff",
+      "koName" : "거래량차",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "open",
+      "koName" : "시가",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "opentime",
+      "koName" : "시가시간",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "high",
+      "koName" : "고가",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "hightime",
+      "koName" : "고가시간",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "low",
+      "koName" : "저가",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "lowtime",
+      "koName" : "저가시간",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "high52w",
+      "koName" : "52최고가",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "high52wdate",
+      "koName" : "52최고가일",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "low52w",
+      "koName" : "52최저가",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "low52wdate",
+      "koName" : "52최저가일",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "exhratio",
+      "koName" : "소진율",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "per",
+      "koName" : "PER",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "pbrx",
+      "koName" : "PBRX",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "listing",
+      "koName" : "상장주식수(천)",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "jkrate",
+      "koName" : "증거금율",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "memedan",
+      "koName" : "수량단위",
+      "type" : "String",
+      "required" : null,
+      "length" : "5",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "offernocd1",
+      "koName" : "매도증권사코드1",
+      "type" : "String",
+      "required" : null,
+      "length" : "3",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "bidnocd1",
+      "koName" : "매수증권사코드1",
+      "type" : "String",
+      "required" : null,
+      "length" : "3",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "offerno1",
+      "koName" : "매도증권사명1",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "bidno1",
+      "koName" : "매수증권사명1",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "dvol1",
+      "koName" : "총매도수량1",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "svol1",
+      "koName" : "총매수수량1",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "dcha1",
+      "koName" : "매도증감1",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "scha1",
+      "koName" : "매수증감1",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "ddiff1",
+      "koName" : "매도비율1",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sdiff1",
+      "koName" : "매수비율1",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "offernocd2",
+      "koName" : "매도증권사코드2",
+      "type" : "String",
+      "required" : null,
+      "length" : "3",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "bidnocd2",
+      "koName" : "매수증권사코드2",
+      "type" : "String",
+      "required" : null,
+      "length" : "3",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "offerno2",
+      "koName" : "매도증권사명2",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "bidno2",
+      "koName" : "매수증권사명2",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "dvol2",
+      "koName" : "총매도수량2",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "svol2",
+      "koName" : "총매수수량2",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "dcha2",
+      "koName" : "매도증감2",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "scha2",
+      "koName" : "매수증감2",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "ddiff2",
+      "koName" : "매도비율2",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sdiff2",
+      "koName" : "매수비율2",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "offernocd3",
+      "koName" : "매도증권사코드3",
+      "type" : "String",
+      "required" : null,
+      "length" : "3",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "bidnocd3",
+      "koName" : "매수증권사코드3",
+      "type" : "String",
+      "required" : null,
+      "length" : "3",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "offerno3",
+      "koName" : "매도증권사명3",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "bidno3",
+      "koName" : "매수증권사명3",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "dvol3",
+      "koName" : "총매도수량3",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "svol3",
+      "koName" : "총매수수량3",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "dcha3",
+      "koName" : "매도증감3",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "scha3",
+      "koName" : "매수증감3",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "ddiff3",
+      "koName" : "매도비율3",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sdiff3",
+      "koName" : "매수비율3",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "offernocd4",
+      "koName" : "매도증권사코드4",
+      "type" : "String",
+      "required" : null,
+      "length" : "3",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "bidnocd4",
+      "koName" : "매수증권사코드4",
+      "type" : "String",
+      "required" : null,
+      "length" : "3",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "offerno4",
+      "koName" : "매도증권사명4",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "bidno4",
+      "koName" : "매수증권사명4",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "dvol4",
+      "koName" : "총매도수량4",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "svol4",
+      "koName" : "총매수수량4",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "dcha4",
+      "koName" : "매도증감4",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "scha4",
+      "koName" : "매수증감4",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "ddiff4",
+      "koName" : "매도비율4",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sdiff4",
+      "koName" : "매수비율4",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "offernocd5",
+      "koName" : "매도증권사코드5",
+      "type" : "String",
+      "required" : null,
+      "length" : "3",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "bidnocd5",
+      "koName" : "매수증권사코드5",
+      "type" : "String",
+      "required" : null,
+      "length" : "3",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "offerno5",
+      "koName" : "매도증권사명5",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "bidno5",
+      "koName" : "매수증권사명5",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "dvol5",
+      "koName" : "총매도수량5",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "svol5",
+      "koName" : "총매수수량5",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "dcha5",
+      "koName" : "매도증감5",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "scha5",
+      "koName" : "매수증감5",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "ddiff5",
+      "koName" : "매도비율5",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sdiff5",
+      "koName" : "매수비율5",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "fwdvl",
+      "koName" : "외국계매도합계수량",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "ftradmdcha",
+      "koName" : "외국계매도직전대비",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "ftradmddiff",
+      "koName" : "외국계매도비율",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "fwsvl",
+      "koName" : "외국계매수합계수량",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "ftradmscha",
+      "koName" : "외국계매수직전대비",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "ftradmsdiff",
+      "koName" : "외국계매수비율",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "vol",
+      "koName" : "회전율",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "shcode",
+      "koName" : "단축코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "value",
+      "koName" : "누적거래대금",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "jvolume",
+      "koName" : "전일동시간거래량",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "highyear",
+      "koName" : "연중최고가",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "highyeardate",
+      "koName" : "연중최고일자",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "lowyear",
+      "koName" : "연중최저가",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "lowyeardate",
+      "koName" : "연중최저일자",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "target",
+      "koName" : "목표가",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "capital",
+      "koName" : "자본금",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "abscnt",
+      "koName" : "유동주식수",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "parprice",
+      "koName" : "액면가",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "gsmm",
+      "koName" : "결산월",
+      "type" : "String",
+      "required" : null,
+      "length" : "2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "subprice",
+      "koName" : "대용가",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "total",
+      "koName" : "시가총액",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "listdate",
+      "koName" : "상장일",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "name",
+      "koName" : "전분기명",
+      "type" : "String",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "bfsales",
+      "koName" : "전분기매출액",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "bfoperatingincome",
+      "koName" : "전분기영업이익",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "bfordinaryincome",
+      "koName" : "전분기경상이익",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "bfnetincome",
+      "koName" : "전분기순이익",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "bfeps",
+      "koName" : "전분기EPS",
+      "type" : "Number",
+      "required" : null,
+      "length" : "13.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "name2",
+      "koName" : "전전분기명",
+      "type" : "String",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "bfsales2",
+      "koName" : "전전분기매출액",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "bfoperatingincome2",
+      "koName" : "전전분기영업이익",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "bfordinaryincome2",
+      "koName" : "전전분기경상이익",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "bfnetincome2",
+      "koName" : "전전분기순이익",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "bfeps2",
+      "koName" : "전전분기EPS",
+      "type" : "Number",
+      "required" : null,
+      "length" : "13.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "salert",
+      "koName" : "전년대비매출액",
+      "type" : "Number",
+      "required" : null,
+      "length" : "7.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "opert",
+      "koName" : "전년대비영업이익",
+      "type" : "Number",
+      "required" : null,
+      "length" : "7.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "ordrt",
+      "koName" : "전년대비경상이익",
+      "type" : "Number",
+      "required" : null,
+      "length" : "7.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "netrt",
+      "koName" : "전년대비순이익",
+      "type" : "Number",
+      "required" : null,
+      "length" : "7.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "epsrt",
+      "koName" : "전년대비EPS",
+      "type" : "Number",
+      "required" : null,
+      "length" : "7.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "info1",
+      "koName" : "락구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "info2",
+      "koName" : "관리/급등구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "info3",
+      "koName" : "정지/연장구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "info4",
+      "koName" : "투자/불성실구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "janginfo",
+      "koName" : "장구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "t_per",
+      "koName" : "T.PER",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "tonghwa",
+      "koName" : "통화ISO코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "3",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "dval1",
+      "koName" : "총매도대금1",
+      "type" : "Number",
+      "required" : null,
+      "length" : "18",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sval1",
+      "koName" : "총매수대금1",
+      "type" : "Number",
+      "required" : null,
+      "length" : "18",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "dval2",
+      "koName" : "총매도대금2",
+      "type" : "Number",
+      "required" : null,
+      "length" : "18",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sval2",
+      "koName" : "총매수대금2",
+      "type" : "Number",
+      "required" : null,
+      "length" : "18",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "dval3",
+      "koName" : "총매도대금3",
+      "type" : "Number",
+      "required" : null,
+      "length" : "18",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sval3",
+      "koName" : "총매수대금3",
+      "type" : "Number",
+      "required" : null,
+      "length" : "18",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "dval4",
+      "koName" : "총매도대금4",
+      "type" : "Number",
+      "required" : null,
+      "length" : "18",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sval4",
+      "koName" : "총매수대금4",
+      "type" : "Number",
+      "required" : null,
+      "length" : "18",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "dval5",
+      "koName" : "총매도대금5",
+      "type" : "Number",
+      "required" : null,
+      "length" : "18",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sval5",
+      "koName" : "총매수대금5",
+      "type" : "Number",
+      "required" : null,
+      "length" : "18",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "davg1",
+      "koName" : "총매도평단가1",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "savg1",
+      "koName" : "총매수평단가1",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "davg2",
+      "koName" : "총매도평단가2",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "savg2",
+      "koName" : "총매수평단가2",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "davg3",
+      "koName" : "총매도평단가3",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "savg3",
+      "koName" : "총매수평단가3",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "davg4",
+      "koName" : "총매도평단가4",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "savg4",
+      "koName" : "총매수평단가4",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "davg5",
+      "koName" : "총매도평단가5",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "savg5",
+      "koName" : "총매수평단가5",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "ftradmdval",
+      "koName" : "외국계매도대금",
+      "type" : "Number",
+      "required" : null,
+      "length" : "18",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "ftradmsval",
+      "koName" : "외국계매수대금",
+      "type" : "Number",
+      "required" : null,
+      "length" : "18",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "ftradmdvag",
+      "koName" : "외국계매도평단가",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "ftradmsvag",
+      "koName" : "외국계매수평단가",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "info5",
+      "koName" : "투자주의환기",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "spac_gubun",
+      "koName" : "기업인수목적회사여부",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "issueprice",
+      "koName" : "발행가격",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "alloc_gubun",
+      "koName" : "배분적용구분코드(1:배분발생2:배분해제그외:미발생)",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "alloc_text",
+      "koName" : "배분적용구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "shterm_text",
+      "koName" : "단기과열/VI발동",
+      "type" : "String",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "svi_uplmtprice",
+      "koName" : "정적VI상한가",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "svi_dnlmtprice",
+      "koName" : "정적VI하한가",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "low_lqdt_gu",
+      "koName" : "저유동성종목여부",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "abnormal_rise_gu",
+      "koName" : "이상급등종목여부",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "lend_text",
+      "koName" : "대차불가표시",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "ty_text",
+      "koName" : "ETF/ETN투자유의",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "nxt_janginfo",
+      "koName" : "NXT장구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "nxt_shterm_text",
+      "koName" : "NXT단기과열/VI발동",
+      "type" : "String",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "nxt_svi_uplmtprice",
+      "koName" : "NXT정적VI상한가",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "nxt_svi_dnlmtprice",
+      "koName" : "NXT정적VI하한가",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "ex_shcode",
+      "koName" : "거래소별단축코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "krx_mcls_price",
+      "koName" : "KRX정규종가",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    } ]
+  } ],
+  "requestBlock" : "t1102InBlock",
+  "requestExtras" : null,
+  "requestHeaders" : [ "content-type", "authorization", "tr_cd", "tr_cont", "tr_cont_key", "mac_address" ],
+  "codeSamples" : {
+    "origin" : null,
+    "python" : "import requests\n\nURL = \"https://openapi.ls-sec.co.kr:8080/stock/market-data\"\nheaders = {\n    \"content-type\": \"application/json; charset=utf-8\",\n    \"authorization\": f\"Bearer {ACCESS_TOKEN}\",\n    \"tr_cd\": \"t1102\",\n    \"tr_cont\": \"N\",\n    \"tr_cont_key\": \"\",\n    \"mac_address\": \"\",\n}\nbody = {\n  \"t1102InBlock\" : {\n    \"shcode\" : \"078020\",\n    \"exchgubun\" : \"U\"\n  }\n}\n\nres = requests.post(URL, headers=headers, json=body)\nprint(res.json())",
+    "java" : "HttpClient client = HttpClient.newHttpClient();\nString body = \"{\\\"t1102InBlock\\\":{\\\"shcode\\\":\\\"078020\\\",\\\"exchgubun\\\":\\\"U\\\"}}\";\n\nHttpRequest req = HttpRequest.newBuilder()\n        .uri(URI.create(\"https://openapi.ls-sec.co.kr:8080/stock/market-data\"))\n        .header(\"content-type\", \"application/json; charset=utf-8\")\n        .header(\"authorization\", \"Bearer \" + accessToken)\n        .header(\"tr_cd\", \"t1102\")\n        .header(\"tr_cont\", \"N\")\n        .header(\"tr_cont_key\", \"\")\n        .header(\"mac_address\", \"\")\n        .POST(HttpRequest.BodyPublishers.ofString(body))\n        .build();\n\nHttpResponse<String> res = client.send(req, HttpResponse.BodyHandlers.ofString());\nSystem.out.println(res.body());",
+    "javascript" : "const res = await fetch(\"https://openapi.ls-sec.co.kr:8080/stock/market-data\", {\n  method: \"POST\",\n  headers: {\n    \"content-type\": \"application/json; charset=utf-8\",\n    \"authorization\": `Bearer ${ACCESS_TOKEN}`,\n    \"tr_cd\": \"t1102\",\n    \"tr_cont\": \"N\",\n    \"tr_cont_key\": \"\",\n    \"mac_address\": \"\",\n  },\n  body: JSON.stringify(\n    {\n      \"t1102InBlock\" : {\n        \"shcode\" : \"078020\",\n        \"exchgubun\" : \"U\"\n      }\n    }\n  ),\n});\n\nconst data = await res.json();\nconsole.log(data);"
+  },
+  "responseExample" : "{\n\t\"t1102OutBlock\": {\n\t\t\"hname\": \"LS증권\",\n\t\t\"price\": 6710,\n\t\t\"sign\": \"3\",\n\t\t\"change\": 0,\n\t\t\"diff\": \"0.00\",\n\t\t\"volume\": 0,\n\t\t\"recprice\": 6710,\n\t\t\"avg\": 0,\n\t\t\"uplmtprice\": 8720,\n\t\t\"dnlmtprice\": 4700,\n\t\t\"jnilvolume\": 0,\n\t\t\"volumediff\": 0,\n\t\t\"open\": 0,\n\t\t\"opentime\": \"\",\n\t\t\"high\": 0,\n\t\t\"hightime\": \"\",\n\t\t\"low\": 0,\n\t\t\"lowtime\": \"\",\n\t\t\"high52w\": 9190,\n\t\t\"high52wdate\": \"20260506\",\n\t\t\"low52w\": 4200,\n\t\t\"low52wdate\": \"20260806\",\n\t\t\"exhratio\": \"2.44\",\n\t\t\"per\": \"19.19\",\n\t\t\"pbrx\": \"0.40\",\n\t\t\"listing\": 55481,\n\t\t\"jkrate\": 30,\n\t\t\"memedan\": \"00001\",\n\t\t\"offernocd1\": \"\",\n\t\t\"bidnocd1\": \"\",\n\t\t\"offerno1\": \"\",\n\t\t\"bidno1\": \"\",\n\t\t\"dvol1\": 0,\n\t\t\"svol1\": 0,\n\t\t\"dcha1\": 0,\n\t\t\"scha1\": 0,\n\t\t\"ddiff1\": \"0.00\",\n\t\t\"sdiff1\": \"0.00\",\n\t\t\"offernocd2\": \"\",\n\t\t\"bidnocd2\": \"\",\n\t\t\"offerno2\": \"\",\n\t\t\"bidno2\": \"\",\n\t\t\"dvol2\": 0,\n\t\t\"svol2\": 0,\n\t\t\"dcha2\": 0,\n\t\t\"scha2\": 0,\n\t\t\"ddiff2\": \"0.00\",\n\t\t\"sdiff2\": \"0.00\",\n\t\t\"offernocd3\": \"\",\n\t\t\"bidnocd3\": \"\",\n\t\t\"offerno3\": \"\",\n\t\t\"bidno3\": \"\",\n\t\t\"dvol3\": 0,\n\t\t\"svol3\": 0,\n\t\t\"dcha3\": 0,\n\t\t\"scha3\": 0,\n\t\t\"ddiff3\": \"0.00\",\n\t\t\"sdiff3\": \"0.00\",\n\t\t\"offernocd4\": \"\",\n\t\t\"bidnocd4\": \"\",\n\t\t\"offerno4\": \"\",\n\t\t\"bidno4\": \"\",\n\t\t\"dvol4\": 0,\n\t\t\"svol4\": 0,\n\t\t\"dcha4\": 0,\n\t\t\"scha4\": 0,\n\t\t\"ddiff4\": \"0.00\",\n\t\t\"sdiff4\": \"0.00\",\n\t\t\"offernocd5\": \"\",\n\t\t\"bidnocd5\": \"\",\n\t\t\"offerno5\": \"\",\n\t\t\"bidno5\": \"\",\n\t\t\"dvol5\": 0,\n\t\t\"svol5\": 0,\n\t\t\"dcha5\": 0,\n\t\t\"scha5\": 0,\n\t\t\"ddiff5\": \"0.00\",\n\t\t\"sdiff5\": \"0.00\",\n\t\t\"fwdvl\": 0,\n\t\t\"ftradmdcha\": 0,\n\t\t\"ftradmddiff\": \"0.00\",\n\t\t\"fwsvl\": 0,\n\t\t\"ftradmscha\": 0,\n\t\t\"ftradmsdiff\": \"0.00\",\n\t\t\"vol\": \"0.00\",\n\t\t\"shcode\": \"078020\",\n\t\t\"value\": 0,\n\t\t\"jvolume\": 0,\n\t\t\"highyear\": 9190,\n\t\t\"highyeardate\": \"20260506\",\n\t\t\"lowyear\": 4200,\n\t\t\"lowyeardate\": \"20260806\",\n\t\t\"target\": 0,\n\t\t\"capital\": 2774,\n\t\t\"abscnt\": 16215,\n\t\t\"parprice\": 5000,\n\t\t\"gsmm\": \"12\",\n\t\t\"subprice\": 4830,\n\t\t\"total\": 3723,\n\t\t\"listdate\": \"20070221\",\n\t\t\"name\": \"2606 2분기\",\n\t\t\"bfsales\": 39358,\n\t\t\"bfoperatingincome\": 1007,\n\t\t\"bfordinaryincome\": 1005,\n\t\t\"bfnetincome\": 763,\n\t\t\"bfeps\": \"1137.74\",\n\t\t\"name2\": \"2603 1분기\",\n\t\t\"bfsales2\": 16361,\n\t\t\"bfoperatingincome2\": 397,\n\t\t\"bfordinaryincome2\": 398,\n\t\t\"bfnetincome2\": 304,\n\t\t\"bfeps2\": \"453.19\",\n\t\t\"salert\": \"371.97\",\n\t\t\"opert\": \"127.55\",\n\t\t\"ordrt\": \"122.00\",\n\t\t\"netrt\": \"120.80\",\n\t\t\"epsrt\": \"120.80\",\n\t\t\"info1\": \"\",\n\t\t\"info2\": \"\",\n\t\t\"info3\": \"\",\n\t\t\"info4\": \"\",\n\t\t\"janginfo\": \"KOSDAQ\",\n\t\t\"t_per\": \"6.90\",\n\t\t\"tonghwa\": \"KRW\",\n\t\t\"dval1\": 0,\n\t\t\"sval1\": 0,\n\t\t\"dval2\": 0,\n\t\t\"sval2\": 0,\n\t\t\"dval3\": 0,\n\t\t\"sval3\": 0,\n\t\t\"dval4\": 0,\n\t\t\"sval4\": 0,\n\t\t\"dval5\": 0,\n\t\t\"sval5\": 0,\n\t\t\"davg1\": 0,\n\t\t\"savg1\": 0,\n\t\t\"davg2\": 0,\n\t\t\"savg2\": 0,\n\t\t\"davg3\": 0,\n\t\t\"savg3\": 0,\n\t\t\"davg4\": 0,\n\t\t\"savg4\": 0,\n\t\t\"davg5\": 0,\n\t\t\"savg5\": 0,\n\t\t\"ftradmdval\": 0,\n\t\t\"ftradmsval\": 0,\n\t\t\"ftradmdvag\": 0,\n\t\t\"ftradmsvag\": 0,\n\t\t\"info5\": \"\",\n\t\t\"spac_gubun\": \"N\",\n\t\t\"issueprice\": 0,\n\t\t\"alloc_gubun\": \"\",\n\t\t\"alloc_text\": \"\",\n\t\t\"shterm_text\": \"\",\n\t\t\"svi_uplmtprice\": 7390,\n\t\t\"svi_dnlmtprice\": 6030,\n\t\t\"low_lqdt_gu\": \"0\",\n\t\t\"abnormal_rise_gu\": \"0\",\n\t\t\"lend_text\": \"\",\n\t\t\"ty_text\": \"\",\n\t\t\"nxt_janginfo\": \"\",\n\t\t\"nxt_shterm_text\": \"\",\n\t\t\"nxt_svi_uplmtprice\": 0,\n\t\t\"nxt_svi_dnlmtprice\": 0,\n\t\t\"ex_shcode\": \"078020\",\n\t\t\"krx_mcls_price\": 6710\n\t},\n\t\"rsp_cd\": \"00000\",\n\t\"rsp_msg\": \"정상적으로 조회가 완료되었습니다.\"\n}"
+}

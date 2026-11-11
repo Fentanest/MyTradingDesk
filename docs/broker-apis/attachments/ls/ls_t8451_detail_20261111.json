@@ -1,0 +1,953 @@
+{
+  "id" : "12320341-ad85-429a-90bd-5b3771c5e89f",
+  "trCode" : "t8451",
+  "name" : "(통합)주식챠트(일주월년) API용",
+  "description" : "개별종목 시세차트 및 기간별투자자매매 차트를 확인할 수 있는 서비스입니다.",
+  "httpMethod" : "POST",
+  "accessUrl" : "/stock/chart",
+  "contentType" : "application/json; charset=UTF-8",
+  "domain" : "https://openapi.ls-sec.co.kr:8080",
+  "protocolType" : "REST",
+  "transactionPerSec" : "1",
+  "realtime" : false,
+  "request" : [ {
+    "name" : "shcode",
+    "koName" : "단축코드",
+    "type" : "String",
+    "required" : true,
+    "length" : "6",
+    "description" : null,
+    "example" : "010950"
+  }, {
+    "name" : "gubun",
+    "koName" : "주기구분(2:일3:주4:월5:년)",
+    "type" : "String",
+    "required" : true,
+    "length" : "1",
+    "description" : null,
+    "example" : "2"
+  }, {
+    "name" : "qrycnt",
+    "koName" : "요청건수(최대-압축:2000비압축:500)",
+    "type" : "String",
+    "required" : true,
+    "length" : "4",
+    "description" : null,
+    "example" : "10"
+  }, {
+    "name" : "sdate",
+    "koName" : "시작일자",
+    "type" : "String",
+    "required" : true,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "edate",
+    "koName" : "종료일자",
+    "type" : "String",
+    "required" : true,
+    "length" : "8",
+    "description" : null,
+    "example" : "99999999"
+  }, {
+    "name" : "cts_date",
+    "koName" : "연속일자",
+    "type" : "String",
+    "required" : true,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "comp_yn",
+    "koName" : "압축여부(Y:압축N:비압축)",
+    "type" : "String",
+    "required" : true,
+    "length" : "1",
+    "description" : "N:비압축\nOPEN API 압축 미제공",
+    "example" : "N"
+  }, {
+    "name" : "sujung",
+    "koName" : "수정주가여부(Y:적용N:비적용)",
+    "type" : "String",
+    "required" : true,
+    "length" : "1",
+    "description" : null,
+    "example" : "N"
+  }, {
+    "name" : "exchgubun",
+    "koName" : "거래소구분코드",
+    "type" : "String",
+    "required" : true,
+    "length" : "1",
+    "description" : null,
+    "example" : "N"
+  } ],
+  "response" : [ {
+    "name" : "shcode",
+    "koName" : "단축코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "jisiga",
+    "koName" : "전일시가",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "jihigh",
+    "koName" : "전일고가",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "jilow",
+    "koName" : "전일저가",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "jiclose",
+    "koName" : "전일종가",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "jivolume",
+    "koName" : "전일거래량",
+    "type" : "String",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "disiga",
+    "koName" : "당일시가",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "dihigh",
+    "koName" : "당일고가",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "dilow",
+    "koName" : "당일저가",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "diclose",
+    "koName" : "당일종가",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "highend",
+    "koName" : "상한가",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "lowend",
+    "koName" : "하한가",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "cts_date",
+    "koName" : "연속일자",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "s_time",
+    "koName" : "장시작시간(HHMMSS)",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "e_time",
+    "koName" : "장종료시간(HHMMSS)",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "dshmin",
+    "koName" : "동시호가처리시간(MM:분)",
+    "type" : "String",
+    "required" : null,
+    "length" : "2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "rec_count",
+    "koName" : "레코드카운트",
+    "type" : "String",
+    "required" : null,
+    "length" : "7",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "svi_uplmtprice",
+    "koName" : "정적VI상한가",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "svi_dnlmtprice",
+    "koName" : "정적VI하한가",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "nxt_fm_s_time",
+    "koName" : "NXT프리마켓장시작시간(HHMMSS)",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "nxt_fm_e_time",
+    "koName" : "NXT프리마켓장종료시간(HHMMSS)",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "nxt_fm_dshmin",
+    "koName" : "NXT프리마켓동시호가처리시간(MM:분)",
+    "type" : "String",
+    "required" : null,
+    "length" : "2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "nxt_am_s_time",
+    "koName" : "NXT에프터마켓장시작시간(HHMMSS)",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "nxt_am_e_time",
+    "koName" : "NXT에프터마켓장종료시간(HHMMSS)",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "nxt_am_dshmin",
+    "koName" : "NXT에프터마켓동시호가처리시간(MM:분)",
+    "type" : "String",
+    "required" : null,
+    "length" : "2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "krx_fm_s_time",
+    "koName" : "KRX프리마켓장시작시간(HHMMSS)",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "krx_fm_e_time",
+    "koName" : "KRX프리마켓장종료시간(HHMMSS)",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "krx_fm_dshmin",
+    "koName" : "KRX프리마켓동시호가처리시간(MM:분)",
+    "type" : "String",
+    "required" : null,
+    "length" : "2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "krx_am_s_time",
+    "koName" : "KRX에프터마켓장시작시간(HHMMSS)",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "krx_am_e_time",
+    "koName" : "KRX에프터마켓장종료시간(HHMMSS)",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "krx_am_dshmin",
+    "koName" : "KRX에프터마켓동시호가처리시간(MM:분)",
+    "type" : "String",
+    "required" : null,
+    "length" : "2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "date",
+    "koName" : "날짜",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "open",
+    "koName" : "시가",
+    "type" : "String",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "high",
+    "koName" : "고가",
+    "type" : "String",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "low",
+    "koName" : "저가",
+    "type" : "String",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "close",
+    "koName" : "종가",
+    "type" : "String",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "jdiff_vol",
+    "koName" : "거래량",
+    "type" : "String",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "value",
+    "koName" : "거래대금",
+    "type" : "String",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "jongchk",
+    "koName" : "수정구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "13",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "rate",
+    "koName" : "수정비율",
+    "type" : "String",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "pricechk",
+    "koName" : "수정주가반영항목",
+    "type" : "String",
+    "required" : null,
+    "length" : "13",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "ratevalue",
+    "koName" : "수정비율반영거래대금",
+    "type" : "String",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sign",
+    "koName" : "종가등락구분(1:상한2:상승3:보합4:하한5:하락주식일만사용)",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : "1:상한2:상승3:보합4:하한5:하락주식일만사용",
+    "example" : ""
+  } ],
+  "requestHeaderFields" : [ {
+    "name" : "content-type",
+    "koName" : "컨텐츠타입",
+    "type" : "String",
+    "required" : true,
+    "length" : "100",
+    "description" : "LS증권 제공 API를 호출하기 위한 Request Body 데이터 포맷으로 \"application/json; charset=utf-8 설정\"",
+    "example" : ""
+  }, {
+    "name" : "authorization",
+    "koName" : "접근토큰",
+    "type" : "String",
+    "required" : true,
+    "length" : "1000",
+    "description" : "OAuth 토큰이 필요한 API 경우 발급한 Access Token을 설정하기 위한 Request Header Parameter",
+    "example" : ""
+  }, {
+    "name" : "tr_cd",
+    "koName" : "거래 CD",
+    "type" : "String",
+    "required" : true,
+    "length" : "10",
+    "description" : "LS증권 거래코드",
+    "example" : ""
+  }, {
+    "name" : "tr_cont",
+    "koName" : "연속 거래 여부",
+    "type" : "String",
+    "required" : true,
+    "length" : "1",
+    "description" : "연속거래 여부\nY:연속○\nN:연속×",
+    "example" : ""
+  }, {
+    "name" : "tr_cont_key",
+    "koName" : "연속 거래 Key",
+    "type" : "String",
+    "required" : true,
+    "length" : "18",
+    "description" : "연속일 경우 그전에 내려온 연속키 값 올림",
+    "example" : ""
+  }, {
+    "name" : "mac_address",
+    "koName" : "MAC 주소",
+    "type" : "String",
+    "required" : true,
+    "length" : "12",
+    "description" : "법인인 경우 필수 세팅",
+    "example" : ""
+  } ],
+  "responseHeaderFields" : [ {
+    "name" : "content-type",
+    "koName" : "컨텐츠타입",
+    "type" : "String",
+    "required" : null,
+    "length" : "100",
+    "description" : "LS증권 제공 API를 호출하기 위한 Request Body 데이터 포맷으로 \"application/json; charset=utf-8 설정\"",
+    "example" : ""
+  }, {
+    "name" : "tr_cd",
+    "koName" : "거래 CD",
+    "type" : "String",
+    "required" : null,
+    "length" : "10",
+    "description" : "LS증권 거래코드",
+    "example" : ""
+  }, {
+    "name" : "tr_cont",
+    "koName" : "연속 거래 여부",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : "연속 거래 여부\nY:연속○\nN:연속×",
+    "example" : ""
+  }, {
+    "name" : "tr_cont_key",
+    "koName" : "연속 거래 Key",
+    "type" : "String",
+    "required" : null,
+    "length" : "18",
+    "description" : "연속일 경우 그전에 내려온 연속키 값 올림",
+    "example" : ""
+  } ],
+  "requestBlocks" : [ {
+    "name" : "t8451InBlock",
+    "koName" : null,
+    "fields" : [ {
+      "name" : "shcode",
+      "koName" : "단축코드",
+      "type" : "String",
+      "required" : true,
+      "length" : "6",
+      "description" : null,
+      "example" : "010950"
+    }, {
+      "name" : "gubun",
+      "koName" : "주기구분(2:일3:주4:월5:년)",
+      "type" : "String",
+      "required" : true,
+      "length" : "1",
+      "description" : null,
+      "example" : "2"
+    }, {
+      "name" : "qrycnt",
+      "koName" : "요청건수(최대-압축:2000비압축:500)",
+      "type" : "String",
+      "required" : true,
+      "length" : "4",
+      "description" : null,
+      "example" : "10"
+    }, {
+      "name" : "sdate",
+      "koName" : "시작일자",
+      "type" : "String",
+      "required" : true,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "edate",
+      "koName" : "종료일자",
+      "type" : "String",
+      "required" : true,
+      "length" : "8",
+      "description" : null,
+      "example" : "99999999"
+    }, {
+      "name" : "cts_date",
+      "koName" : "연속일자",
+      "type" : "String",
+      "required" : true,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "comp_yn",
+      "koName" : "압축여부(Y:압축N:비압축)",
+      "type" : "String",
+      "required" : true,
+      "length" : "1",
+      "description" : "N:비압축\nOPEN API 압축 미제공",
+      "example" : "N"
+    }, {
+      "name" : "sujung",
+      "koName" : "수정주가여부(Y:적용N:비적용)",
+      "type" : "String",
+      "required" : true,
+      "length" : "1",
+      "description" : null,
+      "example" : "N"
+    }, {
+      "name" : "exchgubun",
+      "koName" : "거래소구분코드",
+      "type" : "String",
+      "required" : true,
+      "length" : "1",
+      "description" : null,
+      "example" : "N"
+    } ]
+  } ],
+  "responseBlocks" : [ {
+    "name" : "t8451OutBlock",
+    "koName" : null,
+    "fields" : [ {
+      "name" : "shcode",
+      "koName" : "단축코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "jisiga",
+      "koName" : "전일시가",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "jihigh",
+      "koName" : "전일고가",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "jilow",
+      "koName" : "전일저가",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "jiclose",
+      "koName" : "전일종가",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "jivolume",
+      "koName" : "전일거래량",
+      "type" : "String",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "disiga",
+      "koName" : "당일시가",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "dihigh",
+      "koName" : "당일고가",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "dilow",
+      "koName" : "당일저가",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "diclose",
+      "koName" : "당일종가",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "highend",
+      "koName" : "상한가",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "lowend",
+      "koName" : "하한가",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "cts_date",
+      "koName" : "연속일자",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "s_time",
+      "koName" : "장시작시간(HHMMSS)",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "e_time",
+      "koName" : "장종료시간(HHMMSS)",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "dshmin",
+      "koName" : "동시호가처리시간(MM:분)",
+      "type" : "String",
+      "required" : null,
+      "length" : "2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "rec_count",
+      "koName" : "레코드카운트",
+      "type" : "String",
+      "required" : null,
+      "length" : "7",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "svi_uplmtprice",
+      "koName" : "정적VI상한가",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "svi_dnlmtprice",
+      "koName" : "정적VI하한가",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "nxt_fm_s_time",
+      "koName" : "NXT프리마켓장시작시간(HHMMSS)",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "nxt_fm_e_time",
+      "koName" : "NXT프리마켓장종료시간(HHMMSS)",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "nxt_fm_dshmin",
+      "koName" : "NXT프리마켓동시호가처리시간(MM:분)",
+      "type" : "String",
+      "required" : null,
+      "length" : "2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "nxt_am_s_time",
+      "koName" : "NXT에프터마켓장시작시간(HHMMSS)",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "nxt_am_e_time",
+      "koName" : "NXT에프터마켓장종료시간(HHMMSS)",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "nxt_am_dshmin",
+      "koName" : "NXT에프터마켓동시호가처리시간(MM:분)",
+      "type" : "String",
+      "required" : null,
+      "length" : "2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "krx_fm_s_time",
+      "koName" : "KRX프리마켓장시작시간(HHMMSS)",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "krx_fm_e_time",
+      "koName" : "KRX프리마켓장종료시간(HHMMSS)",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "krx_fm_dshmin",
+      "koName" : "KRX프리마켓동시호가처리시간(MM:분)",
+      "type" : "String",
+      "required" : null,
+      "length" : "2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "krx_am_s_time",
+      "koName" : "KRX에프터마켓장시작시간(HHMMSS)",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "krx_am_e_time",
+      "koName" : "KRX에프터마켓장종료시간(HHMMSS)",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "krx_am_dshmin",
+      "koName" : "KRX에프터마켓동시호가처리시간(MM:분)",
+      "type" : "String",
+      "required" : null,
+      "length" : "2",
+      "description" : null,
+      "example" : ""
+    } ]
+  }, {
+    "name" : "t8451OutBlock1",
+    "koName" : null,
+    "fields" : [ {
+      "name" : "date",
+      "koName" : "날짜",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "open",
+      "koName" : "시가",
+      "type" : "String",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "high",
+      "koName" : "고가",
+      "type" : "String",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "low",
+      "koName" : "저가",
+      "type" : "String",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "close",
+      "koName" : "종가",
+      "type" : "String",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "jdiff_vol",
+      "koName" : "거래량",
+      "type" : "String",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "value",
+      "koName" : "거래대금",
+      "type" : "String",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "jongchk",
+      "koName" : "수정구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "13",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "rate",
+      "koName" : "수정비율",
+      "type" : "String",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "pricechk",
+      "koName" : "수정주가반영항목",
+      "type" : "String",
+      "required" : null,
+      "length" : "13",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "ratevalue",
+      "koName" : "수정비율반영거래대금",
+      "type" : "String",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sign",
+      "koName" : "종가등락구분(1:상한2:상승3:보합4:하한5:하락주식일만사용)",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : "1:상한2:상승3:보합4:하한5:하락주식일만사용",
+      "example" : ""
+    } ]
+  } ],
+  "requestBlock" : "t8451InBlock",
+  "requestExtras" : null,
+  "requestHeaders" : [ "content-type", "authorization", "tr_cd", "tr_cont", "tr_cont_key", "mac_address" ],
+  "codeSamples" : {
+    "origin" : null,
+    "python" : "import requests\n\nURL = \"https://openapi.ls-sec.co.kr:8080/stock/chart\"\nheaders = {\n    \"content-type\": \"application/json; charset=utf-8\",\n    \"authorization\": f\"Bearer {ACCESS_TOKEN}\",\n    \"tr_cd\": \"t8451\",\n    \"tr_cont\": \"N\",\n    \"tr_cont_key\": \"\",\n    \"mac_address\": \"\",\n}\nbody = {\n  \"t8451InBlock\" : {\n    \"shcode\" : \"010950\",\n    \"gubun\" : \"2\",\n    \"qrycnt\" : 10,\n    \"sdate\" : \"\",\n    \"edate\" : \"99999999\",\n    \"cts_date\" : \"\",\n    \"comp_yn\" : \"N\",\n    \"sujung\" : \"N\",\n    \"exchgubun\" : \"N\"\n  }\n}\n\nres = requests.post(URL, headers=headers, json=body)\nprint(res.json())",
+    "java" : "HttpClient client = HttpClient.newHttpClient();\nString body = \"{\\\"t8451InBlock\\\":{\\\"shcode\\\":\\\"010950\\\",\\\"gubun\\\":\\\"2\\\",\\\"qrycnt\\\":10,\\\"sdate\\\":\\\"\\\",\\\"edate\\\":\\\"99999999\\\",\\\"cts_date\\\":\\\"\\\",\\\"comp_yn\\\":\\\"N\\\",\\\"sujung\\\":\\\"N\\\",\\\"exchgubun\\\":\\\"N\\\"}}\";\n\nHttpRequest req = HttpRequest.newBuilder()\n        .uri(URI.create(\"https://openapi.ls-sec.co.kr:8080/stock/chart\"))\n        .header(\"content-type\", \"application/json; charset=utf-8\")\n        .header(\"authorization\", \"Bearer \" + accessToken)\n        .header(\"tr_cd\", \"t8451\")\n        .header(\"tr_cont\", \"N\")\n        .header(\"tr_cont_key\", \"\")\n        .header(\"mac_address\", \"\")\n        .POST(HttpRequest.BodyPublishers.ofString(body))\n        .build();\n\nHttpResponse<String> res = client.send(req, HttpResponse.BodyHandlers.ofString());\nSystem.out.println(res.body());",
+    "javascript" : "const res = await fetch(\"https://openapi.ls-sec.co.kr:8080/stock/chart\", {\n  method: \"POST\",\n  headers: {\n    \"content-type\": \"application/json; charset=utf-8\",\n    \"authorization\": `Bearer ${ACCESS_TOKEN}`,\n    \"tr_cd\": \"t8451\",\n    \"tr_cont\": \"N\",\n    \"tr_cont_key\": \"\",\n    \"mac_address\": \"\",\n  },\n  body: JSON.stringify(\n    {\n      \"t8451InBlock\" : {\n        \"shcode\" : \"010950\",\n        \"gubun\" : \"2\",\n        \"qrycnt\" : 10,\n        \"sdate\" : \"\",\n        \"edate\" : \"99999999\",\n        \"cts_date\" : \"\",\n        \"comp_yn\" : \"N\",\n        \"sujung\" : \"N\",\n        \"exchgubun\" : \"N\"\n      }\n    }\n  ),\n});\n\nconst data = await res.json();\nconsole.log(data);"
+  },
+  "responseExample" : "{\n\t\"t8451OutBlock\": {\n\t\t\"shcode\": \"010950\",\n\t\t\"jisiga\": 169400,\n\t\t\"jihigh\": 171900,\n\t\t\"jilow\": 151900,\n\t\t\"jiclose\": 154500,\n\t\t\"jivolume\": 488279,\n\t\t\"disiga\": 159900,\n\t\t\"dihigh\": 162100,\n\t\t\"dilow\": 147300,\n\t\t\"diclose\": 149300,\n\t\t\"highend\": 201000,\n\t\t\"lowend\": 108500,\n\t\t\"cts_date\": \"20260828\",\n\t\t\"s_time\": \"090000\",\n\t\t\"e_time\": \"152000\",\n\t\t\"dshmin\": \"00\",\n\t\t\"rec_count\": 10,\n\t\t\"svi_uplmtprice\": 165000,\n\t\t\"svi_dnlmtprice\": 135000,\n\t\t\"nxt_fm_s_time\": \"080000\",\n\t\t\"nxt_fm_e_time\": \"085000\",\n\t\t\"nxt_fm_dshmin\": \"00\",\n\t\t\"nxt_am_s_time\": \"154000\",\n\t\t\"nxt_am_e_time\": \"200000\",\n\t\t\"nxt_am_dshmin\": \"00\",\n\t\t\"krx_fm_s_time\": \"\",\n\t\t\"krx_fm_e_time\": \"\",\n\t\t\"krx_fm_dshmin\": \"00\",\n\t\t\"krx_am_s_time\": \"160000\",\n\t\t\"krx_am_e_time\": \"200000\",\n\t\t\"krx_am_dshmin\": \"00\"\n\t},\n\t\"t8451OutBlock1\": [\n\t\t{\n\t\t\t\"date\": \"20260831\",\n\t\t\t\"open\": 151700,\n\t\t\t\"high\": 154600,\n\t\t\t\"low\": 149200,\n\t\t\t\"close\": 151100,\n\t\t\t\"jdiff_vol\": 152922,\n\t\t\t\"value\": 23163,\n\t\t\t\"jongchk\": 0,\n\t\t\t\"rate\": \"0.00\",\n\t\t\t\"pricechk\": 0,\n\t\t\t\"ratevalue\": 0,\n\t\t\t\"sign\": \"2\"\n\t\t},\n\t\t{\n\t\t\t\"date\": \"20260901\",\n\t\t\t\"open\": 152000,\n\t\t\t\"high\": 159900,\n\t\t\t\"low\": 150900,\n\t\t\t\"close\": 154200,\n\t\t\t\"jdiff_vol\": 211386,\n\t\t\t\"value\": 32667,\n\t\t\t\"jongchk\": 0,\n\t\t\t\"rate\": \"0.00\",\n\t\t\t\"pricechk\": 0,\n\t\t\t\"ratevalue\": 0,\n\t\t\t\"sign\": \"2\"\n\t\t},\n\t\t{\n\t\t\t\"date\": \"20260902\",\n\t\t\t\"open\": 158300,\n\t\t\t\"high\": 158800,\n\t\t\t\"low\": 148000,\n\t\t\t\"close\": 149800,\n\t\t\t\"jdiff_vol\": 194111,\n\t\t\t\"value\": 29780,\n\t\t\t\"jongchk\": 0,\n\t\t\t\"rate\": \"0.00\",\n\t\t\t\"pricechk\": 0,\n\t\t\t\"ratevalue\": 0,\n\t\t\t\"sign\": \"5\"\n\t\t},\n\t\t{\n\t\t\t\"date\": \"20260903\",\n\t\t\t\"open\": 150900,\n\t\t\t\"high\": 154800,\n\t\t\t\"low\": 145500,\n\t\t\t\"close\": 150900,\n\t\t\t\"jdiff_vol\": 91353,\n\t\t\t\"value\": 13692,\n\t\t\t\"jongchk\": 0,\n\t\t\t\"rate\": \"0.00\",\n\t\t\t\"pricechk\": 0,\n\t\t\t\"ratevalue\": 0,\n\t\t\t\"sign\": \"3\"\n\t\t},\n\t\t{\n\t\t\t\"date\": \"20260904\",\n\t\t\t\"open\": 150900,\n\t\t\t\"high\": 164600,\n\t\t\t\"low\": 148100,\n\t\t\t\"close\": 158300,\n\t\t\t\"jdiff_vol\": 343405,\n\t\t\t\"value\": 54992,\n\t\t\t\"jongchk\": 0,\n\t\t\t\"rate\": \"0.00\",\n\t\t\t\"pricechk\": 0,\n\t\t\t\"ratevalue\": 0,\n\t\t\t\"sign\": \"2\"\n\t\t},\n\t\t{\n\t\t\t\"date\": \"20260907\",\n\t\t\t\"open\": 158400,\n\t\t\t\"high\": 160500,\n\t\t\t\"low\": 155200,\n\t\t\t\"close\": 158800,\n\t\t\t\"jdiff_vol\": 106945,\n\t\t\t\"value\": 16868,\n\t\t\t\"jongchk\": 0,\n\t\t\t\"rate\": \"0.00\",\n\t\t\t\"pricechk\": 0,\n\t\t\t\"ratevalue\": 0,\n\t\t\t\"sign\": \"2\"\n\t\t},\n\t\t{\n\t\t\t\"date\": \"20260908\",\n\t\t\t\"open\": 159900,\n\t\t\t\"high\": 163700,\n\t\t\t\"low\": 154800,\n\t\t\t\"close\": 160200,\n\t\t\t\"jdiff_vol\": 223770,\n\t\t\t\"value\": 35817,\n\t\t\t\"jongchk\": 0,\n\t\t\t\"rate\": \"0.00\",\n\t\t\t\"pricechk\": 0,\n\t\t\t\"ratevalue\": 0,\n\t\t\t\"sign\": \"2\"\n\t\t},\n\t\t{\n\t\t\t\"date\": \"20260909\",\n\t\t\t\"open\": 163100,\n\t\t\t\"high\": 169900,\n\t\t\t\"low\": 156900,\n\t\t\t\"close\": 169700,\n\t\t\t\"jdiff_vol\": 321729,\n\t\t\t\"value\": 53009,\n\t\t\t\"jongchk\": 0,\n\t\t\t\"rate\": \"0.00\",\n\t\t\t\"pricechk\": 0,\n\t\t\t\"ratevalue\": 0,\n\t\t\t\"sign\": \"2\"\n\t\t},\n\t\t{\n\t\t\t\"date\": \"20260910\",\n\t\t\t\"open\": 169400,\n\t\t\t\"high\": 171900,\n\t\t\t\"low\": 151900,\n\t\t\t\"close\": 154500,\n\t\t\t\"jdiff_vol\": 488279,\n\t\t\t\"value\": 77971,\n\t\t\t\"jongchk\": 0,\n\t\t\t\"rate\": \"0.00\",\n\t\t\t\"pricechk\": 0,\n\t\t\t\"ratevalue\": 0,\n\t\t\t\"sign\": \"5\"\n\t\t},\n\t\t{\n\t\t\t\"date\": \"20260911\",\n\t\t\t\"open\": 159900,\n\t\t\t\"high\": 162100,\n\t\t\t\"low\": 147300,\n\t\t\t\"close\": 149300,\n\t\t\t\"jdiff_vol\": 435468,\n\t\t\t\"value\": 67919,\n\t\t\t\"jongchk\": 0,\n\t\t\t\"rate\": \"0.00\",\n\t\t\t\"pricechk\": 0,\n\t\t\t\"ratevalue\": 0,\n\t\t\t\"sign\": \"5\"\n\t\t}\n\t],\n\t\"rsp_cd\": \"00000\",\n\t\"rsp_msg\": \"정상적으로 조회가 완료되었습니다.\"\n}"
+}

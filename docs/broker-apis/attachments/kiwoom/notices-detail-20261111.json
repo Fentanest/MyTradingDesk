@@ -1,0 +1,342 @@
+[
+  {
+    "noticeDetail": {
+      "scrnTp": "NOPAZ",
+      "ttl": "국내주식 계좌 TR 유량제어 정책 변경 안내",
+      "prevSeqid": 67,
+      "nextTtl": null,
+      "makeTime": "2026.11.09",
+      "prevTtl": "[해외주식] 2026년 서머타임 종료에 따른 거래시간 변경 안내",
+      "dtlCntn": "<p>안녕하세요. 키움증권입니다.</p><p>키움 REST API를 이용해 주시는 고객님께 감사드립니다.</p><p>&nbsp;</p><p><span style=\"font-size:12pt\"><span style=\"background-color:white\"><span style=\"font-family:굴림\"><span style=\"font-size:10.0pt\"><span style=\"font-family:&quot;맑은 고딕&quot;\"><span style=\"color:#303030\">국내주식 계좌 TR의 유량제어 기준이 아래와 같이 변경될 예정입니다.</span></span></span></span></span></span></p><p>&nbsp;</p><p><span style=\"font-size:12pt\"><span style=\"background-color:white\"><span style=\"font-family:굴림\"><span style=\"font-size:10.0pt\"><span style=\"font-family:&quot;맑은 고딕&quot;\"><span style=\"color:#303030\">조정 대상 TR을 반복 호출하는 프로그램을 사용 중인 고객님께서는 적용일 전까지 호출 주기를 조정해 주시기 바랍니다.</span></span></span></span></span></span></p><p>&nbsp;</p><p>1. 변경 일시</p><p>2026년 11월 12일(목) 오후 6시 이후 적용</p><p><br />2. 대상 TR</p><p><img src=\"/bbs/VBbsNoticeImageView?apndnm=261109115800727LSKE.png\" style=\"height:298px; width:644px\" /></p><p>3. 변경 내용</p><p>유량제어 : 초당 5회 &rarr;&nbsp;<strong>초당 1회</strong></p><p>&nbsp;</p><p>4. 유의 사항</p><p><span style=\"font-size:10.0pt\"><span style=\"line-height:107%\"><span style=\"font-family:&quot;맑은 고딕&quot;\">적용 이후 초당 1회를 초과하여 호출 시 조회가 제한될 수 있습니다.</span></span></span></p><p>&nbsp;</p><p>관련 문의는 키움 REST API 게시판 또는 키움증권 고객센터(1544-9000)로 연락 주시기 바랍니다.</p><p>감사합니다.</p>",
+      "custPsdn": "키움증권",
+      "attcFile": [],
+      "readCnt": 5345,
+      "nextSeqid": null,
+      "maintp": "0",
+      "seqid": 68
+    }
+  },
+  {
+    "noticeDetail": {
+      "scrnTp": "NOPAZ",
+      "ttl": "[해외주식] 2026년 서머타임 종료에 따른 거래시간 변경 안내",
+      "prevSeqid": 66,
+      "nextTtl": "국내주식 계좌 TR 유량제어 정책 변경 안내",
+      "makeTime": "2026.10.27",
+      "prevTtl": "계좌평가잔고내역요청(kt00018) 유량제어 변경 안내",
+      "dtlCntn": "<p>키움증권을 이용해 주시는 고객님께 진심으로 감사드립니다.</p><p>미국, 유럽의 서머타임 종료로 인하여 해외주식 거래시간 변경을 안내드리오니, 매매에 참고하시길 바랍니다.</p><p>&nbsp;</p><p>1. 서머타임 종료일 (한국시간 기준)<br />&nbsp; &nbsp;- 미국 주식:&nbsp;<strong>2026</strong><strong>년 11월 01일 (일)</strong><br />&nbsp; &nbsp;- 유럽 주식:&nbsp;<strong>2026</strong><strong>년 10월 25일 (일)</strong></p><p>&nbsp;</p><p>2. 거래 가능 시간 (한국시간 기준)<br /><img class=\"optimized\" src=\"/bbs/VBbsNoticeImageView?apndnm=261027203338666549T.png\" style=\"height:auto; max-width:836px; width:100%\" /></p><p>&nbsp;</p><p>[문의사항]</p><p>1) 키움금융센터: 1544-9400(8시 ~ 17시)<br />2) 나이트데스크: 1544-8400(17시 ~ 익일 8시)<br />&nbsp;</p><p>감사합니다.</p>",
+      "custPsdn": "글로벌영업팀",
+      "attcFile": [],
+      "readCnt": 389,
+      "nextSeqid": 68,
+      "maintp": "0",
+      "seqid": 67
+    }
+  },
+  {
+    "noticeDetail": {
+      "scrnTp": "NOPAZ",
+      "ttl": "영웅문4(HTS) - 키움 REST API, 키움 OPEN API + TR 매칭_파일 업로드",
+      "prevSeqid": 27,
+      "nextTtl": "넥스트레이드(NXT) 2026년 1분기 거래가능종목 변경 안내 ",
+      "makeTime": "2025.11.06",
+      "prevTtl": "넥스트레이드(NXT) 거래가능종목 4차 축소 안내",
+      "dtlCntn": "<p>키움 REST API를 이용해주시는 고객님께 감사의 말씀을 드립니다.</p><p>&nbsp;</p><p>붙임과 같이, 영웅문 4 (HTS)에 대응되는 키움 REST API, 키움 OPEN API + TR을 작성하였으니 참고하시기 바랍니다.</p><p>&nbsp;</p><p>영웅문 4 각 화면에 대해 매칭된 TR로 같은 화면과 같은 데이터를 조회하실 수 있습니다.</p><p>&nbsp;</p><p>감사합니다.</p>",
+      "custPsdn": "키움증권",
+      "attcFile": [
+        {
+          "pageNo": null,
+          "pageSize": 15,
+          "totalCount": null,
+          "startRow": null,
+          "endRow": null,
+          "f_key": null,
+          "f_keyField": null,
+          "rnum": 0,
+          "seqid": 28,
+          "scrnTp": "NOPAZ",
+          "ttl": null,
+          "custId": null,
+          "custPsdn": null,
+          "maintp": null,
+          "edtrTp": null,
+          "dtlCntn": null,
+          "readCnt": 0,
+          "makeTime": null,
+          "imprLevl": null,
+          "mdiaTp": null,
+          "divTp1": null,
+          "divTp2": null,
+          "dtlDscr": null,
+          "useYn": null,
+          "scrnTpNm": null,
+          "isNew": null,
+          "prevSeqid": 0,
+          "nextSeqid": 0,
+          "prevTtl": null,
+          "nextTtl": null,
+          "divTp1Nm": null,
+          "divTp2Nm": null,
+          "fileseq": "1",
+          "filenm": "영웅문4(HTS) - 키움 REST API, 키움 OPEN API + TR 매칭_251106.xlsx",
+          "apndnm": "2511061658387205Y1I.xlsx",
+          "cd": null,
+          "prevPageNo": null,
+          "attcFile": null,
+          "sdate": null,
+          "edate": null
+        },
+        {
+          "pageNo": null,
+          "pageSize": 15,
+          "totalCount": null,
+          "startRow": null,
+          "endRow": null,
+          "f_key": null,
+          "f_keyField": null,
+          "rnum": 0,
+          "seqid": 28,
+          "scrnTp": "NOPAZ",
+          "ttl": null,
+          "custId": null,
+          "custPsdn": null,
+          "maintp": null,
+          "edtrTp": null,
+          "dtlCntn": null,
+          "readCnt": 0,
+          "makeTime": null,
+          "imprLevl": null,
+          "mdiaTp": null,
+          "divTp1": null,
+          "divTp2": null,
+          "dtlDscr": null,
+          "useYn": null,
+          "scrnTpNm": null,
+          "isNew": null,
+          "prevSeqid": 0,
+          "nextSeqid": 0,
+          "prevTtl": null,
+          "nextTtl": null,
+          "divTp1Nm": null,
+          "divTp2Nm": null,
+          "fileseq": "2",
+          "filenm": "영웅문4(HTS) - 키움 REST API, 키움 OPEN API + TR 매칭_251106.pdf",
+          "apndnm": "251106165838720QLH0.pdf",
+          "cd": null,
+          "prevPageNo": null,
+          "attcFile": null,
+          "sdate": null,
+          "edate": null
+        }
+      ],
+      "readCnt": 9373,
+      "nextSeqid": 30,
+      "maintp": "1",
+      "seqid": 28
+    }
+  },
+  {
+    "noticeDetail": {
+      "scrnTp": "NOPAZ",
+      "ttl": "[안내] 키움 REST API 이용방법 유튜브 공지",
+      "prevSeqid": 22,
+      "nextTtl": "ka10079, ka10080, ka20004 기능개선 안내",
+      "makeTime": "2025.10.13",
+      "prevTtl": "[공지] 제3자 작성 프로그램 이용 시 유의사항 안내",
+      "dtlCntn": "<p>안녕하세요 키움증권입니다.<br />키움 REST API를 이용해주시는 고객님께 감사의 말씀을 드립니다.</p><p>&nbsp;</p><p>&nbsp;</p><p>유튜버 &quot;얄팍한 코딩사전&quot;님과의 협업을 통해 REST API가 처음이신 혹은 개발에 익숙하지 않은 고객님들을 위해 키움 REST API 이용방법에 관한 영상을 제작하였으니 서비스 이용에 참고하시기 바랍니다.</p><p>&nbsp;</p><p>&nbsp;</p><p>[키움 REST API 이용방법 안내 영상 URL]</p><p>1화 : https://www.youtube.com/watch?v=aLURr1UbdRg</p><p>&nbsp;</p><p>2화 :&nbsp;https://www.youtube.com/watch?v=alumzsnzx9E</p><p>&nbsp;</p><p>3화 :&nbsp;https://www.youtube.com/watch?v=z3-I-K4tTrE</p><p>&nbsp;</p><p>4화:&nbsp;https://www.youtube.com/watch?v=iAzc_zq9yKc</p><p>&nbsp;</p><p>5화 :&nbsp;https://www.youtube.com/watch?v=vx27k-EwpC8</p><p>&nbsp;</p><p>6화 : https://www.youtube.com/watch?v=LuAsRVUt5PM&amp;t=47s</p><p>&nbsp;</p><p>얄팍한 코딩사전님 유튜브 URL : https://www.youtube.com/@yalco-coding/videos</p><p>&nbsp;</p><p>&nbsp;</p><p>감사합니다.</p>",
+      "custPsdn": "키움증권",
+      "attcFile": [],
+      "readCnt": 8025,
+      "nextSeqid": 25,
+      "maintp": "0",
+      "seqid": 23
+    }
+  },
+  {
+    "noticeDetail": {
+      "scrnTp": "NOPAZ",
+      "ttl": "계좌평가잔고내역요청(kt00018) 유량제어 변경 안내",
+      "prevSeqid": 65,
+      "nextTtl": "[해외주식] 2026년 서머타임 종료에 따른 거래시간 변경 안내",
+      "makeTime": "2026.10.27",
+      "prevTtl": "[미국주식] 주간거래 시세 정상화 안내",
+      "dtlCntn": "<p>안녕하세요. 키움증권입니다.</p><p>키움 REST API를 이용해 주시는 고객님께 감사드립니다.</p><p>&nbsp;</p><p>시스템 부하 증가에 따라 안정적인 서비스 제공을 위해 계좌평가잔고내역요청(kt00018) TR의 유량제어 기준이 아래와 같이 변경될 예정입니다.</p><p>&nbsp;</p><p>1. 변경 일시</p><p>2026년 10월 29일(목) 오후 6시 이후 적용</p><p><br />2. 대상 TR</p><p>kt00018 (계좌평가잔고내역요청)</p><p><br />3. 변경 내용</p><p>유량제어 : 초당 5회 &rarr;&nbsp;<strong>초당 3회</strong></p><p>&nbsp;</p><p>4. 유의 사항</p><p>적용 이후 초당 3회를 초과하여 호출할 경우 유량제어 오류가 발생하여 조회가 제한될 수 있습니다.<br />kt00018을 반복 호출하는 프로그램을 사용 중인 고객님께서는 적용일 전까지 호출 주기를 조정해 주시기 바랍니다.<br />다른 TR의 유량제어 기준은 변경되지 않습니다.</p><p>&nbsp;</p><p>관련 문의는 키움 REST API 게시판 또는 키움증권 고객센터(1544-9000)로 연락 주시기 바랍니다.</p><p>감사합니다.</p>",
+      "custPsdn": "키움증권",
+      "attcFile": [],
+      "readCnt": 2977,
+      "nextSeqid": 67,
+      "maintp": "0",
+      "seqid": 66
+    }
+  },
+  {
+    "noticeDetail": {
+      "scrnTp": "NOPAZ",
+      "ttl": "[미국주식] 주간거래 시세 정상화 안내",
+      "prevSeqid": 64,
+      "nextTtl": "계좌평가잔고내역요청(kt00018) 유량제어 변경 안내",
+      "makeTime": "2026.10.21",
+      "prevTtl": "[미국주식] 주간거래 시세 중단 안내(주문정상)",
+      "dtlCntn": "<p>안녕하세요 키움증권입니다.&nbsp;</p><p>미국주식 주간거래 시세가 정상화되어 안내드립니다.</p><p>&nbsp;</p><p>미국 현지 대체거래소(블루오션 ATS)의 전산 이슈가 해결되어 시세가 정상적으로 제공되고 있습니다.&nbsp;<br />매매에 확인 부탁드립니다.&nbsp;</p><p>&nbsp;</p><p>감사합니다.</p>",
+      "custPsdn": "글로벌영업팀",
+      "attcFile": [],
+      "readCnt": 721,
+      "nextSeqid": 66,
+      "maintp": "0",
+      "seqid": 65
+    }
+  },
+  {
+    "noticeDetail": {
+      "scrnTp": "NOPAZ",
+      "ttl": "[미국주식] 주간거래 시세 중단 안내(주문정상)",
+      "prevSeqid": 63,
+      "nextTtl": "[미국주식] 주간거래 시세 정상화 안내",
+      "makeTime": "2026.10.21",
+      "prevTtl": "[미국주식] 호가 불안정 현상 정상화 안내",
+      "dtlCntn": "<p>안녕하세요 키움증권입니다.</p><p>&nbsp;</p><p>미국 현지 대체거래소(블루오션 ATS)의 전산 이슈로 주간거래 시세중단이 발생되었습니다.&nbsp;<br />주문은 정상적으로 접수, 체결이 가능하오니 이점 매매 시 확인 부탁드리겠습니다.&nbsp;</p><p>&nbsp;</p><p>거래에 불편을 드려 죄송합니다.</p><p>감사합니다</p>",
+      "custPsdn": "글로벌영업팀",
+      "attcFile": [],
+      "readCnt": 252,
+      "nextSeqid": 65,
+      "maintp": "0",
+      "seqid": 64
+    }
+  },
+  {
+    "noticeDetail": {
+      "scrnTp": "NOPAZ",
+      "ttl": "[미국주식] 호가 불안정 현상 정상화 안내",
+      "prevSeqid": 62,
+      "nextTtl": "[미국주식] 주간거래 시세 중단 안내(주문정상)",
+      "makeTime": "2026.09.21",
+      "prevTtl": "[미국주식] 호가 불안정 현상 안내",
+      "dtlCntn": "<p>안녕하세요 키움증권입니다.</p><p>&nbsp;</p><p>미국주식 호가의 불안정 현상이 해소되었습니다.<br />현재 정상화되어 미국주식 호가 및 호가 잔량 모두 정상적으로 확인하실 수 있습니다.</p><p>&nbsp;</p><p>감사합니다.</p>",
+      "custPsdn": "글로벌영업팀",
+      "attcFile": [],
+      "readCnt": 500,
+      "nextSeqid": 64,
+      "maintp": "0",
+      "seqid": 63
+    }
+  },
+  {
+    "noticeDetail": {
+      "scrnTp": "NOPAZ",
+      "ttl": "[미국주식] 호가 불안정 현상 안내",
+      "prevSeqid": 61,
+      "nextTtl": "[미국주식] 호가 불안정 현상 정상화 안내",
+      "makeTime": "2026.09.21",
+      "prevTtl": "최선집행기준 설명서 미교부 고객 주문거부 적용 및 해소 방법 안내",
+      "dtlCntn": "<p>안녕하세요 키움증권입니다.</p><p>&nbsp;</p><p>미국주식 호가의 불안정 현상이 발생되고 있습니다.<br />현재가 확인 및 주문접수는 정상적으로 가능합니다.</p><p>&nbsp;</p><p>호가 불안정 사유는 확인 중에 있으며, 빠른 복구를 위해 최선을 다하겠습니다.<br />거래에 불편을 드려 죄송합니다.</p><p>&nbsp;</p><p>감사합니다.</p>",
+      "custPsdn": "글로벌영업팀",
+      "attcFile": [],
+      "readCnt": 439,
+      "nextSeqid": 63,
+      "maintp": "0",
+      "seqid": 62
+    }
+  },
+  {
+    "noticeDetail": {
+      "scrnTp": "NOPAZ",
+      "ttl": "최선집행기준 설명서 미교부 고객 주문거부 적용 및 해소 방법 안내",
+      "prevSeqid": 60,
+      "nextTtl": "[미국주식] 호가 불안정 현상 안내",
+      "makeTime": "2026.09.12",
+      "prevTtl": "KRX 애프터마켓 신설 및 NXT 제도 변경에 따른 오픈API 서비스 이용안내 ",
+      "dtlCntn": "<p><span style=\"font-size:14px\"><span style=\"font-family:Arial,Helvetica,sans-serif\">안녕하세요. 키움증권을 이용해주시는 고객님 감사합니다.</span></span></p><p>&nbsp;</p><p><span style=\"font-size:14px\"><span style=\"font-family:Arial,Helvetica,sans-serif\">9.14(월)부터 시행되는 KRX 거래시간연장 및 NXT 제도개편으로 최선집행기준 설명서 미교부 고객에 대해서는 시행일인 9.14(월)부터 주문거부가 적용됩니다.&nbsp;</span></span></p><p>&nbsp;</p><p><span style=\"font-size:14px\"><span style=\"font-family:Arial,Helvetica,sans-serif\">아래의 방법으로 설명서 교부를 받으실 경우 주문거부가 해소됩니다.</span></span></p><p>&nbsp;</p><p><span style=\"font-size:14px\"><span style=\"font-family:Arial,Helvetica,sans-serif\">[교부방법]</span></span></p><p><span style=\"font-size:14px\"><span style=\"font-family:Arial,Helvetica,sans-serif\">1. 금융센터(1544-9000)로 연락(유선)을 주시면 본인 확인 절차 후 설명서를 교부하고 주문거부 해제 진행</span></span></p><p><span style=\"font-size:14px\"><span style=\"font-family:Arial,Helvetica,sans-serif\">2. 주문매체 통한 교부<br />HTS, MTS 접속 시 해당되는 고객은 설명서 교부팝업이 제공되며, 확인 후 교부 진행</span></span></p><p>&nbsp;</p><p><span style=\"font-size:14px\"><span style=\"font-family:Arial,Helvetica,sans-serif\">※ 유의사항</span></span></p><p><span style=\"font-size:14px\"><span style=\"font-family:Arial,Helvetica,sans-serif\">설명서 교부 완료 전까지는 주문거부 조치가 유지됩니다.<br />이미 설명서를 받으신 고객께서는 별도 조치가 필요하지 않습니다.<br />자세한 절차나 문의는 키움금융센터(1544-9000) 또는 고객지원 채널을 통해 문의해 주시기 바랍니다.</span></span></p><p><br /><span style=\"font-size:14px\"><span style=\"font-family:Arial,Helvetica,sans-serif\">감사합니다.</span></span></p>",
+      "custPsdn": "키움증권",
+      "attcFile": [],
+      "readCnt": 1393,
+      "nextSeqid": 62,
+      "maintp": "1",
+      "seqid": 61
+    }
+  },
+  {
+    "noticeDetail": {
+      "scrnTp": "NOPAZ",
+      "ttl": "KRX 애프터마켓 신설 및 NXT 제도 변경에 따른 오픈API 서비스 이용안내 ",
+      "prevSeqid": 59,
+      "nextTtl": "최선집행기준 설명서 미교부 고객 주문거부 적용 및 해소 방법 안내",
+      "makeTime": "2026.09.10",
+      "prevTtl": "KRX 애프터마켓 신설 및 NXT 제도 변경 안내",
+      "dtlCntn": "<p style=\"margin-bottom:11px; text-align:justify\"><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"tab-stops:center 225.65pt\"><span style=\"text-autospace:ideograph-numeric ideograph-other\"><span style=\"word-break:keep-all\"><span style=\"font-family:&quot;맑은 고딕&quot;\"><span style=\"font-family:&quot;다키 L&quot;\">안녕하세요. 키움증권입니다.&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<br />키움증권 오픈API서비스를 이용해주시는 고객님께 깊은 감사 인사를 드립니다.</span></span></span></span></span></span></span></p><p style=\"margin-bottom:11px; text-align:justify\"><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"text-autospace:ideograph-numeric ideograph-other\"><span style=\"word-break:keep-all\"><span style=\"font-family:&quot;맑은 고딕&quot;\"><span lang=\"EN-US\" style=\"font-family:&quot;다키 L&quot;\">2026</span><span style=\"font-family:&quot;다키 L&quot;\">년 09월 14일(월) &nbsp;KRX애프터마켓 신설 및 NXT 제도 개편에 따른 변경사항을 다음과 같이 안내드립니다.</span></span></span></span></span></span></p><p style=\"margin-bottom:11px; text-align:justify\"><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"text-autospace:ideograph-numeric ideograph-other\"><span style=\"word-break:keep-all\"><span style=\"font-family:&quot;맑은 고딕&quot;\"><span style=\"font-family:&quot;다키 L&quot;\">관련 궁금하신 사항은 키움 REST API 게시판 및 키움 오픈API+ 게시판으로 문의주시기 바랍니다.</span></span></span></span></span></span></p><p style=\"margin-bottom:11px; text-align:justify\"><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"text-autospace:ideograph-numeric ideograph-other\"><span style=\"word-break:keep-all\"><span style=\"font-family:&quot;맑은 고딕&quot;\"><strong><span lang=\"EN-US\" style=\"font-family:&quot;다키 L&quot;\">1. </span></strong><strong><span style=\"font-family:&quot;다키 L&quot;\">오픈API 변경사항 적용일</span></strong><span lang=\"EN-US\" style=\"font-family:&quot;다키 L&quot;\">: 2026.09.12.(</span><span style=\"font-family:&quot;다키 L&quot;\">토) 21시</span></span></span></span></span></span></p><p style=\"margin-bottom:11px; text-align:justify\"><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"text-autospace:ideograph-numeric ideograph-other\"><span style=\"word-break:keep-all\"><span style=\"font-family:&quot;맑은 고딕&quot;\"><strong><span lang=\"EN-US\" style=\"font-family:&quot;다키 L&quot;\">2. </span></strong><strong><span style=\"font-family:&quot;다키 L&quot;\">주요 변경사항</span></strong></span></span></span></span></span></p><p><img src=\"/bbs/VBbsNoticeImageView?apndnm=260910084701282YFH7.png\" style=\"height:457px; width:676px\" /></p><p>&nbsp;</p><p style=\"margin-bottom:11px; text-align:justify\"><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"text-autospace:ideograph-numeric ideograph-other\"><span style=\"word-break:keep-all\"><span style=\"font-family:&quot;맑은 고딕&quot;\"><span style=\"font-family:&quot;다키 L&quot;\">위 내용 확인하시어 거래에 참고하시기 바랍니다.</span></span></span></span></span></span></p><p>&nbsp;</p><p style=\"margin-bottom:11px; text-align:justify\"><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"text-autospace:ideograph-numeric ideograph-other\"><span style=\"word-break:keep-all\"><span style=\"font-family:&quot;맑은 고딕&quot;\"><span style=\"font-family:&quot;다키 L&quot;\">감사합니다.</span></span></span></span></span></span></p><p style=\"margin-bottom:11px; text-align:justify\">&nbsp;</p><p style=\"margin-bottom:11px; text-align:justify\">&nbsp;</p>",
+      "custPsdn": "키움증권",
+      "attcFile": [],
+      "readCnt": 2977,
+      "nextSeqid": 61,
+      "maintp": "0",
+      "seqid": 60
+    }
+  },
+  {
+    "noticeDetail": {
+      "scrnTp": "NOPAZ",
+      "ttl": "KRX 애프터마켓 신설 및 NXT 제도 변경 안내",
+      "prevSeqid": 58,
+      "nextTtl": "KRX 애프터마켓 신설 및 NXT 제도 변경에 따른 오픈API 서비스 이용안내 ",
+      "makeTime": "2026.09.09",
+      "prevTtl": "미국주식 예약주문 관련 TR 추가 안내",
+      "dtlCntn": "<p><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\">안녕하세요. 키움증권입니다.<br />키움증권을 이용해주시는 고객님께 깊은 감사 인사를 드립니다.</span></span></span></small></p><p>&nbsp;</p><p><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\"><span lang=\"EN-US\">2026</span>년 09월 14일(월)부터 KRX애프터마켓 신설 및 NXT 제도 개편에 따라,&nbsp;주요 변경사항을 다음과 같이 안내드립니다.</span></span></span></small></p><p>&nbsp;</p><p><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\"><strong><span lang=\"EN-US\">1. </span>제도 변경사항 적용일</strong><span lang=\"EN-US\">: 2026.09.14.(</span>월)</span></span></span></small></p><p>&nbsp;</p><p><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\"><strong><em>2.&nbsp;</em>주요 변경사항</strong></span></span></span></small></p><div class=\"editor-wrap\"><table cellspacing=\"0\" class=\"MsoTableGrid\" style=\"border-collapse:collapse; border:none; width:1000px\">\t<tbody>\t\t<tr>\t\t\t<td style=\"background-color:#e7e6e6; border-bottom:1px solid black; border-left:1px solid black; border-right:1px solid black; border-top:1px solid black; height:20px; padding:0cm 7px 0cm 7px; vertical-align:top; width:48px\">\t\t\t<p align=\"center\"><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\"><strong>구분</strong></span></span></span></small></p>\t\t\t</td>\t\t\t<td style=\"background-color:#e7e6e6; border-bottom:1px solid black; border-left:none; border-right:1px solid black; border-top:1px solid black; height:20px; padding:0cm 7px 0cm 7px; vertical-align:top; width:77px\">\t\t\t<p align=\"center\"><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\"><strong><span style=\"color:black\">항목</span></strong></span></span></span></small></p>\t\t\t</td>\t\t\t<td style=\"background-color:#e7e6e6; border-bottom:1px solid black; border-left:none; border-right:1px solid black; border-top:1px solid black; height:20px; padding:0cm 7px; vertical-align:top; width:1000px\">\t\t\t<p align=\"center\"><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\"><strong><span style=\"color:black\">내용</span></strong></span></span></span></small></p>\t\t\t</td>\t\t</tr>\t\t<tr>\t\t\t<td style=\"border-bottom:1px solid black; border-left:1px solid black; border-right:1px solid black; border-top:none; height:295px; padding:0cm 7px 0cm 7px; width:48px\">\t\t\t<p align=\"center\"><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\">거래<br />\t\t\t시간</span></span></span></small></p>\t\t\t</td>\t\t\t<td style=\"border-bottom:1px solid black; border-left:none; border-right:1px solid black; border-top:none; height:295px; padding:0cm 7px 0cm 7px; width:77px\">\t\t\t<p align=\"center\"><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\">KRX 애프터마켓 신설</span></span></span></small></p>\t\t\t</td>\t\t\t<td style=\"border-bottom:1px solid black; border-left:none; border-right:1px solid black; border-top:none; height:295px; padding:0cm 7px; width:1000px\">\t\t\t<p><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\">기존의 KRX <strong><u>시간외단일가 시장이 폐지</u></strong>되고, <strong><u>애프터마켓 (16:00~20:00)</u></strong>이 신설됩니다. 애프터마켓에 대한 세부정보는 아래와 같습니다.</span></span></span></small></p>\t\t\t<p><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\"><strong>&bull; 거래종목</strong><br />\t\t\t시장관리 종목을 제외한 유가증권시장 및 코스닥시장 종목<br />\t\t\t※ <span style=\"color:#e74c3c\">ETF&bull;ETN거래가 불가</span>하지만 향후 거래 가능할 경우 별도 공지 예정</span></span></span></small></p>\t\t\t<p><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\"><strong>&bull; 시장안정화 장치</strong><br />\t\t\t가격제한폭은 당일 기준가 대비 &plusmn;30%이며, VI는 적용되지만 CB(서킷브레이커) 및 사이드카는 미적용</span></span></span></small></p>\t\t\t<p><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\"><strong>&bull; 정규장 미체결주문 애프터마켓 미이전</strong><br />\t\t\t<span style=\"color:#e74c3c\">KRX 정규장에서 체결되지 않은 주문</span>은 <span style=\"color:#e74c3c\">애프터마켓으로 자동 이전되지 않아</span>, <span style=\"color:#e74c3c\">애프터 마켓 이용 시 신규주문 필요</span> </span></span></span></small></p>\t\t\t</td>\t\t</tr>\t\t<tr>\t\t\t<td rowspan=\"2\" style=\"border-bottom:1px solid black; border-left:1px solid black; border-right:1px solid black; border-top:none; height:132px; padding:0cm 7px 0cm 7px; width:48px\">\t\t\t<p align=\"center\"><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\">주문&bull;<br />\t\t\t체결</span></span></span></small></p>\t\t\t</td>\t\t\t<td style=\"border-bottom:1px solid black; border-left:none; border-right:1px solid black; border-top:none; height:132px; padding:0cm 7px 0cm 7px; width:77px\">\t\t\t<p align=\"center\"><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\">NXT 주문제도 변경</span></span></span></small></p>\t\t\t</td>\t\t\t<td style=\"border-bottom:1px solid black; border-left:none; border-right:1px solid black; border-top:none; height:132px; padding:0cm 7px; width:1000px\">\t\t\t<p><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\"><strong>&bull; 정적VI 도입</strong><br />\t\t\tVI가 발생하면 기존처럼 2분동안 거래가 정지되는 대신, 단일가매매로 전환</span></span></span></small></p>\t\t\t<p><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\"><strong>&bull; 신규주문유형 <u>GTP(Good-Till-PreMarket)</u> 도입</strong><br />\t\t\tNXT프리마켓에서 제출한 주문의 미체결 잔량이 프리마켓 종료시점까지만 호가창에 대기하는 주문유형</span></span></span></small></p>\t\t\t<p><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\"><strong>&bull; 매매거래 정지 후 재개 시 단일가 매매 도입</strong><br />\t\t\tCB, 중요내용 공시 등에 따라 매매거래 정지 후 재개 시 30초간 단일가 매매 적용</span></span></span></small></p>\t\t\t<p align=\"left\"><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\"><strong>&bull; 대주거래 시간 확대</strong></span></span></span></small></p>\t\t\t<p><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\">대주거래는 애프터마켓까지 거래가 가능(KRX애프터마켓&nbsp;포함)</span></span></span></small></p>\t\t\t</td>\t\t</tr>\t\t<tr>\t\t\t<td style=\"border-bottom:1px solid black; border-left:none; border-right:1px solid black; border-top:none; height:198px; padding:0cm 7px 0cm 7px; width:77px\">\t\t\t<p align=\"center\"><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\">SOR 변경</span></span></span></small></p>\t\t\t</td>\t\t\t<td style=\"border-bottom:1px solid black; border-left:none; border-right:1px solid black; border-top:none; height:198px; padding:0cm 7px; width:1000px\">\t\t\t<p><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\"><strong>&bull; 제공시간 확대</strong><br />\t\t\t양 시장에서 경쟁매매 발생 시 20시까지 SOR적용</span></span></span></small></p>\t\t\t<p><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\"><strong>&bull; VI 발동 중 주문접수 처리</strong><br />\t\t\tVI가 동시에 발생한 경우 먼저 발생한 거래소로 주문 집행</span></span></span></small></p>\t\t\t<p><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\">08:00~08:50 시간대&nbsp;VI 발생 시 체결가능성을 고려하여 NXT로 접수</span></span></span></small></p>\t\t\t<p><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\">※<u> 08:50 직전 NXT VI가 발생하여 주문접수 시 시가단일가 종료 후 체결될 수 있음</u></span></span></span></small></p>\t\t\t<p><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\"><strong>&bull; 별도지시고객 설정 초기화</strong><br />\t\t\t최선집행기준 변경에 따라 설정한 고객(미사용, 개별사용)은 회사의 집행기준으로 초기화되어 적용되며 별도지시를 원할 경우 재설정 필요</span></span></span></small></p>\t\t\t</td>\t\t</tr>\t</tbody></table></div><p>&nbsp;</p><p><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\"><strong><span lang=\"EN-US\">3. KRX</span>&bull;NXT 장 운영시간 상세 안내</strong></span></span></span></small></p><p><small><img class=\"optimized\" src=\"/bbs/VBbsNoticeImageView?apndnm=260909174128446O3AU.png\" style=\"height:auto; max-width:1373px; width:100%\" /></small></p><p>&nbsp;</p><p><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\">위 내용 확인하시어 거래에 참고하시기 바랍니다.</span></span></span></small></p><p><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\">관련 궁금하신 사항은 게시판 혹은 키움금융센터(1544-9000)으로 문의주시기 바라며, KRX&bull;NXT 개편 이후에도 불편함없이 매매하실 수 있는 환경을 제공하기 위해 더욱 노력하겠습니다.</span></span></span></small></p><p><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\">감사합니다.</span></span></span></small></p><p>&nbsp;</p><p><small><span style=\"font-size:10pt\"><span style=\"line-height:normal\"><span style=\"word-break:keep-all\">※투자 전 설명 청취 및 상품설명서 약관 필독 / 자산가격 변동, 환율 변동, 신용등급 하락 등에 따른 원금 손실(0~100%) 발생 시 투자자 귀속 / 국내주식 거래수수료 0.015%(KRX), 0.0145%(NXT) 등 홈페이지 참고 / 이 금융상품은 예금자보호법에 따라 보호되지 않습니다.&nbsp;</span></span></span></small><img src=\"/bbs/VBbsNoticeImageView?apndnm=260909174517297WGL8.jpg\" style=\"height:20px; width:30px\" /></p>",
+      "custPsdn": "키움증권",
+      "attcFile": [],
+      "readCnt": 1869,
+      "nextSeqid": 60,
+      "maintp": "1",
+      "seqid": 59
+    }
+  },
+  {
+    "noticeDetail": {
+      "scrnTp": "NOPAZ",
+      "ttl": "미국주식 예약주문 관련 TR 추가 안내",
+      "prevSeqid": 57,
+      "nextTtl": "KRX 애프터마켓 신설 및 NXT 제도 변경 안내",
+      "makeTime": "2026.08.27",
+      "prevTtl": "키움증권 공식 MCP, 플러그인 오픈",
+      "dtlCntn": "<p>키움 REST API 서비스를 이용해 주시는 고객님께 감사드립니다.&nbsp;<br />미국주식 예약주문 관련 TR이 추가되어 안내드립니다.</p><p>&nbsp;</p><p>1) ust21200 - 미국주식 예약 매수주문<br />2) ust21201 - 미국주식 예약 매도주문<br />3) ust21203 - 미국주식 예약주문 취소<br />4) ust21204 - 미국주식 일자별 예약내역 조회<br />5) ust21205 - 미국주식 예약주문 내역조회</p><p>&nbsp;</p><p>&nbsp;</p><p>※ 예약주문의 경우 영웅문 Global [2120] - &quot;해외주식 예약주문&quot;의 유의사항을 반드시 확인 후 이용해주시기 바랍니다</p><p>&nbsp;</p><p><br />서비스 이용 시 참고 부탁드리며, 앞으로도 더 나은 서비스를 제공할 수 있도록 최선을 다하겠습니다.</p><p>감사합니다.</p>",
+      "custPsdn": "글로벌영업팀",
+      "attcFile": [],
+      "readCnt": 703,
+      "nextSeqid": 59,
+      "maintp": "0",
+      "seqid": 58
+    }
+  },
+  {
+    "noticeDetail": {
+      "scrnTp": "NOPAZ",
+      "ttl": "키움증권 공식 MCP, 플러그인 오픈",
+      "prevSeqid": 56,
+      "nextTtl": "미국주식 예약주문 관련 TR 추가 안내",
+      "makeTime": "2026.08.27",
+      "prevTtl": "종목메모 조회, 대량체결상위, 체결금액대별매매비중, 수익률상위고객매매상세, 미국주식 종목메모 조회 TR 추가 안내",
+      "dtlCntn": "<p>항상 키움증권을 이용해 주시는 고객님께 감사 드립니다.</p><p>키움 REST API를 이용한 MCP 및 플러그인을 8.27.(목) 오픈하였으니 서비스 이용에 참고하시기 바랍니다.</p><p>&nbsp;</p><p>키움 REST API MCP 및 CLI 레퍼지토리 :&nbsp;https://github.com/Kiwoom-Securities/Kiwoom-REST-API</p><p>키움 REST API 플러그인 레퍼지토리 :&nbsp;https://github.com/Kiwoom-Securities/Kiwoom-Plugins</p><p>&nbsp;</p><p>https://github.com/Kiwoom-Securities/Kiwoom-REST-API/tree/main/mcpb 폴더에는 키움 MCP 서버를 Claude Desktop에 빌드하는 mcpb 번들이 들어있으니 Claude를 사용하시는 고객님들께서는 MCPB 파일을 통해 손쉽게 실행하실 수 있습니다.</p><p>&nbsp;</p><p>감사합니다.</p><p>&nbsp;</p>",
+      "custPsdn": "키움증권",
+      "attcFile": [],
+      "readCnt": 9792,
+      "nextSeqid": 58,
+      "maintp": "1",
+      "seqid": 57
+    }
+  },
+  {
+    "noticeDetail": {
+      "scrnTp": "NOPAZ",
+      "ttl": "종목메모 조회, 대량체결상위, 체결금액대별매매비중, 수익률상위고객매매상세, 미국주식 종목메모 조회 TR 추가 안내",
+      "prevSeqid": 55,
+      "nextTtl": "키움증권 공식 MCP, 플러그인 오픈",
+      "makeTime": "2026.08.14",
+      "prevTtl": "넥스트레이드 프리마켓 상·하한가 주문 한시적 제한 안내(08.12 시행)",
+      "dtlCntn": "<p>안녕하세요.&nbsp;</p><p>키움 REST API 서비스를 이용해 주시는 고객님께 감사드립니다. 아래의 TR이 추가되었습니다.</p><p>&nbsp;</p><p>- ka10103 종목메모 조회, ka00190 대량체결상위,&nbsp;ka00196 체결금액대별매매비중,&nbsp;ka04196 수익률상위고객매매상세,&nbsp;usa10103 &nbsp;미국주식 종목메모 조회</p><p>&nbsp;</p><p>서비스 이용 시 참고 부탁드리며, 앞으로도 더 나은 서비스를 제공할 수 있도록 최선을 다하겠습니다.</p><p>감사합니다.</p>",
+      "custPsdn": "키움증권",
+      "attcFile": [],
+      "readCnt": 932,
+      "nextSeqid": 57,
+      "maintp": "0",
+      "seqid": 56
+    }
+  }
+]

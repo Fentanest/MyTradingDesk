@@ -1,12 +1,13 @@
 # DB증권 OpenAPI 구조 및 상세 기능 명세
 
-작성일: 2026-09-24. 범위: 공개 API 명세와 공개 포털 게시글·첨부의 문서 대조. 인증 호출·주문 실행은 이 문서의 검증 범위가 아니다. (출처: `dbsec-openapi-tr-field-spec.json`; `attachments/dbsec/portal-posts-20260924.json`)
+작성일: 2026-09-24 (최종 갱신: 2026-11-11). 범위: 공개 API 명세와 공개 포털 게시글·첨부의 문서 전수 대조. 인증 호출·주문 실행은 이 문서의 검증 범위가 아니다. (출처: `dbsec-openapi-tr-field-spec.json`; `attachments/dbsec/apis-public-20261111.json`, `notices-20261111.json`)
 
 ## 출처와 원자료
 
 | 원자료 | 범위 | 확인 기준 |
 |---|---|---|
-| `dbsec-openapi-tr-field-spec.json` | API 166개·그룹 19개·필드 6961개 | API 원본 JSON 전수 집계 |
+| `dbsec-openapi-tr-field-spec.json` | API 166개·그룹 19개·필드 6961개 | API 원본 JSON 전수 집계 (구 기준) |
+| `attachments/dbsec/apis-public-20261111.json` | **API 183개** (+17개 신규 공개) | 2026-11-11 포털 라이브 공개 API 전수 집계 |
 | `dbsec-openapi-tr-field-spec-ko.md` | API별 필드 전수표 | 원본 JSON의 사람이 읽는 표 |
 | `attachments/dbsec/portal-posts-20260924.json` 및 `attachments/dbsec/dataroom-posts-full-20260924.json` | 공지 64건·FAQ 8건·자료실 목록 4건 | 게시글 JSON 집계 |
 | `attachments/dbsec/`의 공개 첨부와 `work4/{bot,chart,price,futures}` | 예제·가이드 | 파일 내부 경로를 본문에 표기 |
@@ -990,3 +991,17 @@ Python이나 Node.js 등의 클라이언트 환경에서 REST API 및 WebSocket�
 | 배당락 보정 | 수정주가 필드의 배당락 적용 범위 | 공개 필드 설명·권리락 공지 확인 (출처: 일차트조회(/api/v1/quote/kr-chart/day)) |
 | 해외 세션 | 서머타임·미체결 주문 이월의 운영 규칙 | 공개 주문 설명·공지 확인 (출처: 해외주식 주문(/api/v1/trading/overseas-stock/order)) |
 | 오류 코드 | 전역 오류 코드 전수표 | 공개 FAQ의 첨부 원본 확보 (출처: [faq] Open API 메세지 & 오류코드 안내 (26.6.15)(2026-06-15)) |
+
+
+## 8. 2026-11-11 전수 대조 및 신규 공지사항
+
+### 8.1 공개 API 목록 확대 (166개 → 183개, +17개)
+2026-11-11 공식 포털 전수 대조 결과 공개 API 목록이 166개에서 **183개**로 확대되었습니다.
+- **주요 신규 공개 API:**
+  - 실시간 환전 신청 및 환전가능금액 조회 등 외환 관련 5종
+  - 해외주식 주문 및 잔고 조회 3종 등
+
+### 8.2 🚨 [P2 안내] DB금융투자 전산 시스템 정기 점검 안내 (2026-11-14)
+- **일시:** 2026년 11월 14일(토) 09:30 ~ 17:30 (총 8시간)
+- **영향:** OpenAPI 토큰 발급, 시세 조회, 웹소켓 스트리밍, 주문/계좌 조회 등 모든 Open API 서비스 전면 중단
+- **참고:** 주말 정기 시스템 점검이므로 배치 작업 및 주말 백테스트/연동 점검 스케줄에 유의해야 합니다.

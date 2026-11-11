@@ -3,6 +3,8 @@
 동결 영문판: [KIS Open API Original Repository Structure And Functional Spec](./kis-open-trading-api-original-structure-and-functional-spec.md) (2026-06-04 동결; 현행 정본은 이 문서)
 
 > **라이브 포털 재검증 (2026-06-30, Claude):** 공식 개발자센터 `https://apiportal.koreainvestment.com/apiservice-summary` 를 headless Chrome 로 렌더해 카탈로그 구조 확인 — OAuth(접근토큰발급(P)/폐기(P)/실시간 접속키), [국내주식] 주문/계좌(주식주문(현금)·(신용)·(정정취소)…), 시세 등 본 문서 구조와 일치. **주문 코드 필드값은 repo `examples_llm/` + `tr_registry.json`(KIS 공식 GitHub 포팅분)이 1차 권위 소스**. 세션 라우팅용 확정값(2026-06-30): `order-cash` `ORD_DVSN` 00 지정가·01 시장가·05 장전시간외·06 장후시간외·07 시간외단일가, `EXCG_ID_DVSN_CD` KRX/NXT/SOR(필수), `CNDT_PRIC` 스탑지정가 조건가격 — [[order-session-routing]]에 반영·라이브 검증(APBK0952). 잔여 deep pass: 신용주문·정정취소 등 TR별 필드 전수 대조.
+>
+> **라이브 포털 전수 재대조 (2026-11-11, Gemini 조사):** 공식 개발자센터 엑셀 명세서(`kis_api_collection-20261111.xlsx`) 전수 분석 결과 총 354개 시트로 확인되었습니다. 🚨 **[P0 긴급] 국내주식 재무분석 API 7종(`FHKST66430100`~`66430600`, `FHKST66430800`)이 데이터 원천 제공처 라이선스 만료로 2026-11-11 16:00부로 공식 서비스 종료 및 호출 전면 차단**되었습니다(공식 엑셀에서도 7개 시트 영구 삭제됨). 또한 🚨 **[P1 중요] 결과값 내 민감정보(`acno10`, `cano` 등) 삭제(11/10 기시행, 11/13 추가 시행)** 및 `주식일별분봉조회` `FID_FAKE_TICK_INCU_YN` 필수('Y') 변경이 적용되었습니다. 신규 API로 `위험고지유형별거래신청조회` 1종이 추가되었습니다. 상세는 [`broker-api-changes-20261111-ko.md`](./broker-api-changes-20261111-ko.md) 참조.
 
 ## 범위
 
@@ -398,3 +400,40 @@ KIS WebSocket 통보는 암호화될 수 있으므로:
 * `H0STCNT0`, `H0UNCNT0`, `H0NXCNT0`: Output에 `MARKET_CLS_CODE` (장 구분 코드) 추가 (1:프리, 2:정규, 3:애프터, 5:종가)
 * `H0UNASP0`: Output에 `ANTC_EXCH_CLS_CODE` (예상체결 거래소구분) 추가 (1: KRX, 2: NXT)
 * `H0STASP0`: Output에 `MARKET_CLS_CODE` (장 구분 코드) 추가 (1:프리, 2:정규, 3:애프터, 5:종가)
+
+
+## 8. 2026-11-11 전수 대조 및 긴급 변경사항
+
+### 8.1 🚨 [P0 긴급/시행 완료] 국내주식 재무분석 API 7종 서비스 종료 및 호출 전면 차단
+- **종료 시점:** 2026년 11월 11일(수) 16:00부로 이미 차단 적용됨
+- **사유:** 원천 데이터 제공처의 라이선스 계약 만료로 인한 외부 송출 중단
+- **공식 엑셀 변경:** `kis_api_collection-20261111.xlsx`에서 해당 7개 시트 영구 삭제됨
+- **종료 대상 API 및 TR 코드 (7종):**
+  1. `FHKST66430100`: 국내주식 재무제표(대차대조표)
+  2. `FHKST66430200`: 국내주식 손익계산서
+  3. `FHKST66430300`: 국내주식 재무비율
+  4. `FHKST66430400`: 국내주식 수익성비율
+  5. `FHKST66430500`: 국내주식 기타주요비율
+  6. `FHKST66430600`: 국내주식 안정성비율
+  7. `FHKST66430800`: 국내주식 성장성비율
+- **우리 코드 직접 영향 경로:**
+  - `apps/open-trading-api/core-engine-rust/src/ls_api.rs:199,216,223,226` (`FHKST66430300` 직접 호출 중)
+  - `apps/open-trading-api/api-gateway-go/handlers/wts_stock_info.go:26`
+  - `apps/open-trading-api/api-gateway-go/handlers/generated_domestic_stock_quote.go:292~379`
+  - `apps/open-trading-api/tr_registry.json:6301~6674`
+  - `tests/architecture/kis_minimization_contracts.py:27`
+  - *호출 시 에러가 반환되므로 코드에서 즉시 호출 로직 제거/격리 조치가 필요합니다.*
+
+### 8.2 🚨 [P1 중요/시행 완료] API 응답 결과값 민감정보 삭제 및 파라미터 변경
+- **시행 일정:** 2026-11-10 기시행 (선물옵션 11-13 추가 시행)
+- **삭제 필드:**
+  - 기간별계좌권리현황조회: `acno10` (10자리 계좌번호) 삭제
+  - 국내선물옵션 잔고/주문/체결: `cano` (종합계좌번호), `acnt_prdt_cd` (상품코드), `csac_name` (고객명) 삭제
+- **파라미터 필수화:**
+  - `주식일별분봉조회`: InBlock의 `FID_FAKE_TICK_INCU_YN` (가상틱 포함 여부)이 필수('Y')로 변경됨.
+- **우리 코드 영향:**
+  - `apps/open-trading-api/api-gateway-go/handlers/broker_kis.go` 등에서 해당 필드를 응답 파싱하거나 키로 활용하고 있는지 점검 필요.
+
+### 8.3 신규 API 추가
+- `위험고지유형별거래신청조회` (`uapi/domestic-stock/v1/trading/inquire-risk-notice-status`):
+  - 계좌별 파생상품 등 고위험 자산 거래신청 및 위험고지 수령 여부 조회.

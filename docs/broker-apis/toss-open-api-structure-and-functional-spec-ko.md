@@ -24,6 +24,8 @@
 > **라이브 재검증 (2026-08-31, Gemini 조사·Claude 검증):** canonical `https://openapi.tossinvest.com/openapi-docs/latest/openapi.json`의 `info.version`은 **1.2.14**이며, 경로 33개·스키마 90개로 로컬 JSON과 해시까지 일치한다. v1.2.13에서 신설된 조건부주문·국내 수급·랭킹·시장지표 표면은 유지되고, 마켓별 전체 종목 조회 `/api/v1/stocks/all`과 `ListedStock` 스키마가 현행 spec에 포함된다. 다만 조건부주문 생성 `ConditionRequest`는 `orderSide`·`triggerPrice`·`orderPrice`만 허용하므로 현재 생성 가능한 조건은 가격 `STOP`뿐이다. 응답 `ConditionalOrderCondition.type`의 `PROFIT_RATE`는 향후용 예약 스키마이며 현재 생성 API에는 대응 필드가 없다. 주문 생성·정정에 거래소(venue/exchange/NXT) 지정 필드가 없고 KR 주문은 계좌 설정 기반 SOR를 요구한다는 기존 결론도 유지된다.
 >
 > **라이브 재검증 (2026-10-03, Gemini 조사):** canonical `https://openapi.tossinvest.com/openapi-docs/latest/openapi.json`의 `info.version`은 **1.2.19**로 판올림됐다. 경로 33개·스키마 90개 인벤토리는 유지되며, 조건주문 수정 `POST /api/v1/conditional-orders/{conditionalOrderId}/modify`의 description에 필수 전달 파라미터(`type`·`quantity`·`orderType`·`expireDate`·`first`/`second`)가 명시되었고, `POST /oauth2/token`의 400 에러 응답 및 4개 구체적 에러 예제가 보강되었다. `asyncapi.json`은 41,523바이트로 SHA-256 동일. 상세는 [`broker-api-changes-20261003-ko.md`](./broker-api-changes-20261003-ko.md) 참조.
+>
+> **라이브 재검증 (2026-11-11, Gemini 조사):** canonical `https://openapi.tossinvest.com/openapi-docs/latest/openapi.json`의 `info.version`은 **1.2.28**로 대폭 판올림되었다. **경로 40개(+7개 신설)**·**스키마 109개(+19개 신설)**로 확장되었다. 신설 엔드포인트는 섹터 정보/구성종목 3종(`/api/v1/sectors`, `/api/v1/sectors/{sectorCode}`, `/api/v1/sectors/{sectorCode}/stocks`), 섹터 랭킹 2종(`/api/v1/sectors/rankings/fluctuation-rate`, `/api/v1/sectors/rankings/market-capitalization`), 투자자별 매매동향 랭킹(`/api/v1/rankings/investor-trading`), 그리고 입출금/환전/수수료 등 계좌 거래내역 조회(`/api/v1/transactions`, 계좌헤더 필수)이다. 신규 논리 태그는 `Sector`, `Sector Ranking`, `Transaction` 3종이 추가되었고, 유량제어 그룹도 `TRANSACTION`(10 TPS), `SECTOR`(10 TPS), `SECTOR_RANKING`(10 TPS) 3종이 신설되어 총 21개 그룹으로 확대되었다. `asyncapi.json` 역시 **v1.2.3**으로 판올림되며 신규 채널 `realtime-conditional-order`(실시간 조건주문 접수·감시·발주·취소 이벤트 스트리밍)가 추가되었다. 상세는 [`broker-api-changes-20261111-ko.md`](./broker-api-changes-20261111-ko.md) 참조.
 
 이 문서의 목적은 마케팅 설명을 반복하는 것이 아니라, spec 에서 확인된 실제 전송 모델·리소스 버킷·엔드포인트 인벤토리·enum·에러모델을 구조적으로 고정해 두는 데 있습니다.
 
@@ -33,15 +35,15 @@
 
 | 항목 | 값 | 비고 |
 | --- | ---: | --- |
-| OpenAPI 버전 | 3.1.0 (REST) / 3.0.0 (AsyncAPI) | server-owned canonical spec |
-| spec 버전 | 1.2.19 | `info.version` (2026-10-03 포털 라이브 검증; 구 1.2.17) |
-| 엔드포인트(경로) 수 | 33 | REST 33개 + WebSocket 1개 |
-| 논리 태그(API 그룹) 수 | 13 | 구 9 + Ranking·Market Indicators·Conditional Order·Conditional Order History (2026-08-10) |
-| 컴포넌트 스키마 수 | 90 | request/response/enum 포함 (구 53 → 현행 90) |
+| OpenAPI 버전 | 3.1.0 (REST) / 3.0.0 (AsyncAPI v1.2.3) | server-owned canonical spec |
+| spec 버전 | 1.2.28 | `info.version` (2026-11-11 포털 라이브 검증; 구 1.2.19) |
+| 엔드포인트(경로) 수 | 40 | REST 40개 + WebSocket 1개 |
+| 논리 태그(API 그룹) 수 | 16 | 구 13 + Sector · Sector Ranking · Transaction (2026-11-11) |
+| 컴포넌트 스키마 수 | 109 | request/response/enum 포함 (구 90 → 현행 109) |
 | 인증 동작 수 | 1 | `POST /oauth2/token` |
 | 쓰기(주문 mutation) 동작 수 | 6 | 주문 생성·정정·취소 + 조건부주문 등록·수정·취소 (구 3 → 2026-08-10) |
-| 실시간(WebSocket/SSE) 동작 수 | 1 | 공식 OpenAPI도 WebSocket 실시간 스트리밍 지원 (v1.2.15 신설: `wss://openapi-ws.tossinvest.com/ws/v1`) |
-| rate limit 그룹 수 | 18 | 구 10 + v1.2.13의 7개 그룹 + `STOCK_ALL` |
+| 실시간(WebSocket/SSE) 동작 수 | 1 | 공식 OpenAPI 실시간 스트리밍 (`wss://openapi-ws.tossinvest.com/ws/v1`, AsyncAPI v1.2.3 채널 8종) |
+| rate limit 그룹 수 | 21 | 구 18 + TRANSACTION, SECTOR, SECTOR_RANKING (2026-11-11) |
 
 **핵심 구조적 특징:**
 
@@ -234,7 +236,21 @@ per-client, per-API-group, **초당 요청 수(TPS)** 기준.
 | --: | --- | --- | --- | --- | --- | :--: |
 | 33 | Stock Info | `GET /api/v1/stocks/all` | listStocks | 마켓별 전체 거래 가능 종목 조회 | STOCK_ALL | — |
 
-마켓(`KOSPI`·`KOSDAQ`·`NYSE`·`NASDAQ`·`AMEX`·`KR_ETC`·`US_ETC`)을 필수로 받고 `status`·`securityType`·`commonShare`로 필터링한다. 페이지네이션 없이 `ListedStock{symbol,name,securityType,isCommonShare,isinCode}` 배열을 반환하므로 일 1회 로컬 캐싱이 권장된다. 이 경로까지 포함한 현행 합계는 33개 경로·36개 동작이다.
+마켓(`KOSPI`·`KOSDAQ`·`NYSE`·`NASDAQ`·`AMEX`·`KR_ETC`·`US_ETC`)을 필수로 받고 `status`·`securityType`·`commonShare`로 필터링한다. 페이지네이션 없이 `ListedStock{symbol,name,securityType,isCommonShare,isinCode}` 배열을 반환하므로 일 1회 로컬 캐싱이 권장된다. 이 경로까지 포함한 당시 합계는 33개 경로·36개 동작이다.
+
+### 6.3 v1.2.28 신설 경로 7개 (2026-11-11 포털 라이브 검증)
+
+| # | 태그 | 메서드 · 경로 | operationId | 기능 | rate group | 계좌헤더 |
+| --: | --- | --- | --- | --- | --- | :--: |
+| 34 | Sector | `GET /api/v1/sectors` | listSectors | 전체 섹터 목록 조회 (섹터코드, 명칭, 종목수 등) | SECTOR | — |
+| 35 | Sector | `GET /api/v1/sectors/{sectorCode}` | getSector | 특정 섹터 상세 조회 (시가총액, 등락률, 지수 등) | SECTOR | — |
+| 36 | Sector | `GET /api/v1/sectors/{sectorCode}/stocks` | listSectorStocks | 특정 섹터 구성 종목 목록 및 종목별 상세 조회 | SECTOR | — |
+| 37 | Sector Ranking | `GET /api/v1/sectors/rankings/fluctuation-rate` | listSectorsRankingByFluctuationRate | 섹터 등락률 순위 (상승/하락 순위) | SECTOR_RANKING | — |
+| 38 | Sector Ranking | `GET /api/v1/sectors/rankings/market-capitalization` | listSectorsRankingByMarketCapitalization | 섹터 시가총액 순위 | SECTOR_RANKING | — |
+| 39 | Ranking | `GET /api/v1/rankings/investor-trading` | getInvestorTradingRankings | 투자자별(외인/기관/개인) 매매 순위 | RANKING | — |
+| 40 | Transaction | `GET /api/v1/transactions` | getTransactions | 계좌 거래내역 원장 조회 (입출금·매매·환전·수수료) | TRANSACTION | ✅ |
+
+*신설 7개 경로 추가로 REST 엔드포인트는 총 **40개 경로** (동작 수 43개)로 확장되었다.*
 
 ---
 
@@ -553,3 +569,33 @@ per-client, per-API-group, **초당 요청 수(TPS)** 기준.
 
 ### 10.3 AsyncAPI 구조 대폭 개편
 * `asyncapi.json` 스키마가 크게 확장(9KB -> 41KB) 및 세분화되었습니다.
+
+
+## 11. OpenAPI v1.2.28 & AsyncAPI v1.2.3 업데이트 (2026-11-11 전수 대조 반영)
+
+### 11.1 신설 REST 엔드포인트 7종 및 스키마 19종
+2026-11-11 공식 OpenAPI `openapi.json` 전수 대조 결과 버전이 `1.2.19`에서 **`1.2.28`**로 판올림되었으며, 7개 경로 및 19개 컴포넌트 스키마가 신규 추가되었다.
+
+1. **섹터 카테고리 (`Sector`, rate group: `SECTOR`, 10 TPS)**
+   - `GET /api/v1/sectors` (`listSectors`): 전체 섹터 목록 조회
+   - `GET /api/v1/sectors/{sectorCode}` (`getSector`): 특정 섹터 상세 정보 조회
+   - `GET /api/v1/sectors/{sectorCode}/stocks` (`listSectorStocks`): 섹터 내 구성 종목 리스트 및 상세 조회
+2. **섹터 랭킹 카테고리 (`Sector Ranking`, rate group: `SECTOR_RANKING`, 10 TPS)**
+   - `GET /api/v1/sectors/rankings/fluctuation-rate` (`listSectorsRankingByFluctuationRate`): 섹터별 등락률 순위 (상승/하락)
+   - `GET /api/v1/sectors/rankings/market-capitalization` (`listSectorsRankingByMarketCapitalization`): 섹터별 시가총액 순위
+3. **투자자별 매매동향 랭킹 (`Ranking`, rate group: `RANKING`, 10 TPS)**
+   - `GET /api/v1/rankings/investor-trading` (`getInvestorTradingRankings`): 외인/기관/개인 순매수/순매도 상위 종목 랭킹
+4. **계좌 거래내역 원장 (`Transaction`, rate group: `TRANSACTION`, 10 TPS, `X-Tossinvest-Account` 필수)**
+   - `GET /api/v1/transactions` (`getTransactions`): 입출금, 주식 매수/매도 결제, 환전, 배당금, 수수료 차감 등 계좌 내 원장 변동 내역 조회
+
+### 11.2 실시간 웹소켓 AsyncAPI v1.2.3 신규 채널
+`asyncapi.json` 명세가 `1.2.2`에서 **`1.2.3`**으로 갱신되며 웹소켓 채널이 8종으로 확장되었다.
+- **신규 채널 `realtime-conditional-order`**: 실시간 조건부주문 이벤트 수신 채널.
+  - 조건주문 감시 시작, 발주 조건 만족, 자동 주문 제출, 주문 체결, 유효기간 만료 등의 상태 이벤트를 실시간 푸시 수신 가능.
+
+### 11.3 Rate Limits 신규 그룹 3종
+기존 18개 그룹에 3개 그룹이 신규 추가되어 총 **21개 rate limit 그룹**으로 관리된다:
+- `TRANSACTION`: 초당 10회 (`/api/v1/transactions`)
+- `SECTOR`: 초당 10회 (`/api/v1/sectors/**`)
+- `SECTOR_RANKING`: 초당 10회 (`/api/v1/sectors/rankings/**`)
+- *(참고: `STOCK_ALL`은 초당 1회 명시)*

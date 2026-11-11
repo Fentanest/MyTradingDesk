@@ -1,0 +1,297 @@
+{
+  "id" : "54a99b02-dbba-4057-8756-9ac759c9a2ed",
+  "trCode" : "t1410",
+  "name" : "초저유동성조회",
+  "description" : "개별종목 현재가 및 기간별 시세 등 종목별 시세를 확인할 수 있습니다.",
+  "httpMethod" : "POST",
+  "accessUrl" : "/stock/market-data",
+  "contentType" : "application/json; charset=UTF-8",
+  "domain" : "https://openapi.ls-sec.co.kr:8080",
+  "protocolType" : "REST",
+  "transactionPerSec" : "1",
+  "realtime" : false,
+  "request" : [ {
+    "name" : "gubun",
+    "koName" : "구분",
+    "type" : "String",
+    "required" : true,
+    "length" : "1",
+    "description" : "0:전체\n1:코스피\n2:코스닥",
+    "example" : "0"
+  }, {
+    "name" : "cts_shcode",
+    "koName" : "종목코드_CTS",
+    "type" : "String",
+    "required" : true,
+    "length" : "6",
+    "description" : "처음 조회시는 Space\n연속 조회시에 이전 조회한 OutBlock의 cts_shcode 값으로 설정",
+    "example" : ""
+  }, {
+    "name" : "jong_gbn",
+    "koName" : "초저유동성 종목 / 저PBR 종목 구분 코드",
+    "type" : "String",
+    "required" : true,
+    "length" : "1",
+    "description" : "'0' : 초저유동성 종목 / '1' : 저PBR 종목",
+    "example" : "0"
+  } ],
+  "response" : [ {
+    "name" : "cts_shcode",
+    "koName" : "종목코드_CTS",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "hname",
+    "koName" : "한글명",
+    "type" : "String",
+    "required" : null,
+    "length" : "20",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "price",
+    "koName" : "현재가",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sign",
+    "koName" : "전일대비구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "change",
+    "koName" : "전일대비",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "diff",
+    "koName" : "등락율",
+    "type" : "Number",
+    "required" : null,
+    "length" : "6.2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "volume",
+    "koName" : "누적거래량",
+    "type" : "Number",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "shcode",
+    "koName" : "종목코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  } ],
+  "requestHeaderFields" : [ {
+    "name" : "content-type",
+    "koName" : "컨텐츠타입",
+    "type" : "String",
+    "required" : true,
+    "length" : "100",
+    "description" : "LS증권 제공 API를 호출하기 위한 Request Body 데이터 포맷으로 \"application/json; charset=utf-8 설정\"",
+    "example" : ""
+  }, {
+    "name" : "authorization",
+    "koName" : "접근토큰",
+    "type" : "String",
+    "required" : true,
+    "length" : "1000",
+    "description" : "OAuth 토큰이 필요한 API 경우 발급한 Access Token을 설정하기 위한 Request Heaeder Parameter",
+    "example" : ""
+  }, {
+    "name" : "tr_cd",
+    "koName" : "거래 CD",
+    "type" : "String",
+    "required" : true,
+    "length" : "10",
+    "description" : "LS증권 거래코드",
+    "example" : ""
+  }, {
+    "name" : "tr_cont",
+    "koName" : "연속 거래 여부",
+    "type" : "String",
+    "required" : true,
+    "length" : "1",
+    "description" : "연속거래 여부\nY:연속○\nN:연속×",
+    "example" : ""
+  }, {
+    "name" : "tr_cont_key",
+    "koName" : "연속 거래 Key",
+    "type" : "String",
+    "required" : true,
+    "length" : "18",
+    "description" : "연속일 경우 그전에 내려온 연속키 값 올림",
+    "example" : ""
+  }, {
+    "name" : "mac_address",
+    "koName" : "MAC 주소",
+    "type" : "String",
+    "required" : true,
+    "length" : "12",
+    "description" : "법인인 경우 필수 세팅",
+    "example" : ""
+  } ],
+  "responseHeaderFields" : [ {
+    "name" : "content-type",
+    "koName" : "컨텐츠타입",
+    "type" : "String",
+    "required" : null,
+    "length" : "100",
+    "description" : "LS증권 제공 API를 호출하기 위한 Request Body 데이터 포맷으로 \"application/json; charset=utf-8 설정\"",
+    "example" : ""
+  }, {
+    "name" : "tr_cd",
+    "koName" : "거래 CD",
+    "type" : "String",
+    "required" : null,
+    "length" : "10",
+    "description" : "LS증권 거래코드",
+    "example" : ""
+  }, {
+    "name" : "tr_cont",
+    "koName" : "연속 거래 여부",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : "연속거래 여부\nY:연속○\nN:연속×",
+    "example" : ""
+  }, {
+    "name" : "tr_cont_key",
+    "koName" : "연속 거래 Key",
+    "type" : "String",
+    "required" : null,
+    "length" : "18",
+    "description" : "연속일 경우 그전에 내려온 연속키 값 올림",
+    "example" : ""
+  } ],
+  "requestBlocks" : [ {
+    "name" : "t1410InBlock",
+    "koName" : null,
+    "fields" : [ {
+      "name" : "gubun",
+      "koName" : "구분",
+      "type" : "String",
+      "required" : true,
+      "length" : "1",
+      "description" : "0:전체\n1:코스피\n2:코스닥",
+      "example" : "0"
+    }, {
+      "name" : "cts_shcode",
+      "koName" : "종목코드_CTS",
+      "type" : "String",
+      "required" : true,
+      "length" : "6",
+      "description" : "처음 조회시는 Space\n연속 조회시에 이전 조회한 OutBlock의 cts_shcode 값으로 설정",
+      "example" : ""
+    }, {
+      "name" : "jong_gbn",
+      "koName" : "초저유동성 종목 / 저PBR 종목 구분 코드",
+      "type" : "String",
+      "required" : true,
+      "length" : "1",
+      "description" : "'0' : 초저유동성 종목 / '1' : 저PBR 종목",
+      "example" : "0"
+    } ]
+  } ],
+  "responseBlocks" : [ {
+    "name" : "t1410OutBlock",
+    "koName" : null,
+    "fields" : [ {
+      "name" : "cts_shcode",
+      "koName" : "종목코드_CTS",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    } ]
+  }, {
+    "name" : "t1410OutBlock1",
+    "koName" : null,
+    "fields" : [ {
+      "name" : "hname",
+      "koName" : "한글명",
+      "type" : "String",
+      "required" : null,
+      "length" : "20",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "price",
+      "koName" : "현재가",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sign",
+      "koName" : "전일대비구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "change",
+      "koName" : "전일대비",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "diff",
+      "koName" : "등락율",
+      "type" : "Number",
+      "required" : null,
+      "length" : "6.2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "volume",
+      "koName" : "누적거래량",
+      "type" : "Number",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "shcode",
+      "koName" : "종목코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    } ]
+  } ],
+  "requestBlock" : "t1410InBlock",
+  "requestExtras" : null,
+  "requestHeaders" : [ "content-type", "authorization", "tr_cd", "tr_cont", "tr_cont_key", "mac_address" ],
+  "codeSamples" : {
+    "origin" : null,
+    "python" : "import requests\n\nURL = \"https://openapi.ls-sec.co.kr:8080/stock/market-data\"\nheaders = {\n    \"content-type\": \"application/json; charset=utf-8\",\n    \"authorization\": f\"Bearer {ACCESS_TOKEN}\",\n    \"tr_cd\": \"t1410\",\n    \"tr_cont\": \"N\",\n    \"tr_cont_key\": \"\",\n    \"mac_address\": \"\",\n}\nbody = {\n  \"t1410InBlock\" : {\n    \"gubun\" : \"0\",\n    \"cts_shcode\" : \"\",\n    \"jong_gbn\" : \"0\"\n  }\n}\n\nres = requests.post(URL, headers=headers, json=body)\nprint(res.json())",
+    "java" : "HttpClient client = HttpClient.newHttpClient();\nString body = \"{\\\"t1410InBlock\\\":{\\\"gubun\\\":\\\"0\\\",\\\"cts_shcode\\\":\\\"\\\",\\\"jong_gbn\\\":\\\"0\\\"}}\";\n\nHttpRequest req = HttpRequest.newBuilder()\n        .uri(URI.create(\"https://openapi.ls-sec.co.kr:8080/stock/market-data\"))\n        .header(\"content-type\", \"application/json; charset=utf-8\")\n        .header(\"authorization\", \"Bearer \" + accessToken)\n        .header(\"tr_cd\", \"t1410\")\n        .header(\"tr_cont\", \"N\")\n        .header(\"tr_cont_key\", \"\")\n        .header(\"mac_address\", \"\")\n        .POST(HttpRequest.BodyPublishers.ofString(body))\n        .build();\n\nHttpResponse<String> res = client.send(req, HttpResponse.BodyHandlers.ofString());\nSystem.out.println(res.body());",
+    "javascript" : "const res = await fetch(\"https://openapi.ls-sec.co.kr:8080/stock/market-data\", {\n  method: \"POST\",\n  headers: {\n    \"content-type\": \"application/json; charset=utf-8\",\n    \"authorization\": `Bearer ${ACCESS_TOKEN}`,\n    \"tr_cd\": \"t1410\",\n    \"tr_cont\": \"N\",\n    \"tr_cont_key\": \"\",\n    \"mac_address\": \"\",\n  },\n  body: JSON.stringify(\n    {\n      \"t1410InBlock\" : {\n        \"gubun\" : \"0\",\n        \"cts_shcode\" : \"\",\n        \"jong_gbn\" : \"0\"\n      }\n    }\n  ),\n});\n\nconst data = await res.json();\nconsole.log(data);"
+  },
+  "responseExample" : "{\n    \"rsp_cd\": \"00000\",\n    \"t1410OutBlock\": {\n        \"cts_shcode\": \"\"\n    },\n    \"t1410OutBlock1\": [\n        {\n            \"volume\": 22,\n            \"price\": 5620,\n            \"change\": 50,\n            \"shcode\": \"000545\",\n            \"sign\": \"5\",\n            \"diff\": \"-00.88\",\n            \"hname\": \"흥국화재우\"\n        },\n        {\n            \"volume\": 140,\n            \"price\": 2175,\n            \"change\": 0,\n            \"shcode\": \"168490\",\n            \"sign\": \"3\",\n            \"diff\": \"000.00\",\n            \"hname\": \"한국패러랠\"\n        }\n    ],\n    \"rsp_msg\": \"정상적으로 조회가 완료되었습니다.\"\n}"
+}

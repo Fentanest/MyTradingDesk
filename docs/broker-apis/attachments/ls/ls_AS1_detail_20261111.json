@@ -1,0 +1,1821 @@
+{
+  "id" : "0c023f96-5137-48cf-8682-8dd30bbc81be",
+  "trCode" : "AS1",
+  "name" : "해외주식주문체결(미국)",
+  "description" : "해외주식 주문현황 및 시세정보를  실시간으로 확인할 수 있습니다.",
+  "httpMethod" : "WS",
+  "accessUrl" : "/websocket/overseas-stock",
+  "contentType" : "application/json; charset=UTF-8",
+  "domain" : "wss://openapi.ls-sec.co.kr:9443",
+  "protocolType" : "WEBSOCKET",
+  "transactionPerSec" : "-",
+  "realtime" : true,
+  "request" : [ {
+    "name" : "tr_cd",
+    "koName" : "거래 CD",
+    "type" : "String",
+    "required" : true,
+    "length" : "3",
+    "description" : "LS증권 거래코드",
+    "example" : "AS1"
+  }, {
+    "name" : "tr_key",
+    "koName" : "단축코드",
+    "type" : "String",
+    "required" : false,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  } ],
+  "response" : [ {
+    "name" : "lineseq",
+    "koName" : "라인일련번호",
+    "type" : "String",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "accno",
+    "koName" : "계좌번호",
+    "type" : "String",
+    "required" : null,
+    "length" : "11",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "user",
+    "koName" : "조작자ID",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "len",
+    "koName" : "헤더길이",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "gubun",
+    "koName" : "헤더구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "compress",
+    "koName" : "압축구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "encrypt",
+    "koName" : "암호구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "offset",
+    "koName" : "공통시작지점",
+    "type" : "String",
+    "required" : null,
+    "length" : "3",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "trcode",
+    "koName" : "TRCODE",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "comid",
+    "koName" : "이용사번호",
+    "type" : "String",
+    "required" : null,
+    "length" : "3",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "userid",
+    "koName" : "사용자ID",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "media",
+    "koName" : "접속매체",
+    "type" : "String",
+    "required" : null,
+    "length" : "2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "ifid",
+    "koName" : "I/F일련번호",
+    "type" : "String",
+    "required" : null,
+    "length" : "3",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "seq",
+    "koName" : "전문일련번호",
+    "type" : "String",
+    "required" : null,
+    "length" : "9",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "trid",
+    "koName" : "TR추적ID",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "pubip",
+    "koName" : "공인IP",
+    "type" : "String",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "prvip",
+    "koName" : "사설IP",
+    "type" : "String",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "pcbpno",
+    "koName" : "처리지점번호",
+    "type" : "String",
+    "required" : null,
+    "length" : "3",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "bpno",
+    "koName" : "지점번호",
+    "type" : "String",
+    "required" : null,
+    "length" : "3",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "termno",
+    "koName" : "단말번호",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "lang",
+    "koName" : "언어구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "proctm",
+    "koName" : "AP처리시간",
+    "type" : "String",
+    "required" : null,
+    "length" : "9",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "msgcode",
+    "koName" : "메세지코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "4",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "outgu",
+    "koName" : "메세지출력구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "compreq",
+    "koName" : "압축요청구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "funckey",
+    "koName" : "기능키",
+    "type" : "String",
+    "required" : null,
+    "length" : "4",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "reqcnt",
+    "koName" : "요청레코드개수",
+    "type" : "String",
+    "required" : null,
+    "length" : "4",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "filler",
+    "koName" : "예비영역",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "cont",
+    "koName" : "연속구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "contkey",
+    "koName" : "연속키값",
+    "type" : "String",
+    "required" : null,
+    "length" : "18",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "varlen",
+    "koName" : "가변시스템길이",
+    "type" : "String",
+    "required" : null,
+    "length" : "2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "varhdlen",
+    "koName" : "가변해더길이",
+    "type" : "String",
+    "required" : null,
+    "length" : "2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "varmsglen",
+    "koName" : "가변메시지길이",
+    "type" : "String",
+    "required" : null,
+    "length" : "2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "trsrc",
+    "koName" : "조회발원지",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "eventid",
+    "koName" : "I/F이벤트ID",
+    "type" : "String",
+    "required" : null,
+    "length" : "4",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "ifinfo",
+    "koName" : "I/F정보",
+    "type" : "String",
+    "required" : null,
+    "length" : "4",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "filler1",
+    "koName" : "예비영역",
+    "type" : "String",
+    "required" : null,
+    "length" : "41",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sOrdxctPtnCode",
+    "koName" : "주문체결유형코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sOrdMktCode",
+    "koName" : "주문시장코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sOrdPtnCode",
+    "koName" : "주문유형코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sMgmtBrnNo",
+    "koName" : "관리지점번호",
+    "type" : "String",
+    "required" : null,
+    "length" : "3",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sAcntNo",
+    "koName" : "계좌번호",
+    "type" : "String",
+    "required" : null,
+    "length" : "20",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sAcntNm",
+    "koName" : "계좌명",
+    "type" : "String",
+    "required" : null,
+    "length" : "40",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sIsuNo",
+    "koName" : "종목번호",
+    "type" : "String",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sIsuNm",
+    "koName" : "종목명",
+    "type" : "String",
+    "required" : null,
+    "length" : "40",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sOrdNo",
+    "koName" : "주문번호",
+    "type" : "String",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sOrgOrdNo",
+    "koName" : "원주문번호",
+    "type" : "String",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sExecNO",
+    "koName" : "체결번호",
+    "type" : "String",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sAbrdExecId",
+    "koName" : "해외체결ID",
+    "type" : "String",
+    "required" : null,
+    "length" : "18",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sOrdQty",
+    "koName" : "주문수량",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sOrdPrc",
+    "koName" : "주문가",
+    "type" : "String",
+    "required" : null,
+    "length" : "13",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sExecQty",
+    "koName" : "체결수량",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sExecPrc",
+    "koName" : "체결가",
+    "type" : "String",
+    "required" : null,
+    "length" : "13",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sMdfyCnfQty",
+    "koName" : "정정확인수량",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sMdfyCnfPrc",
+    "koName" : "정정확인가",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sCancCnfQty",
+    "koName" : "취소확인수량",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sRjtQty",
+    "koName" : "거부수량",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sOrdTrxPtnCode",
+    "koName" : "주문처리유형코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "4",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sMtiordSeqno",
+    "koName" : "복수주문일련번호",
+    "type" : "String",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sOrdCndi",
+    "koName" : "주문조건",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sOrdprcPtnCode",
+    "koName" : "호가유형코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sShtnIsuNo",
+    "koName" : "단축종목번호",
+    "type" : "String",
+    "required" : null,
+    "length" : "9",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sOpDrtnNo",
+    "koName" : "운용지시번호",
+    "type" : "String",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sUnercQty",
+    "koName" : "미체결수량(주문)",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sOrgOrdUnercQty",
+    "koName" : "원주문미체결수량",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sOrgOrdMdfyQty",
+    "koName" : "원주문정정수량",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sOrgOrdCancQty",
+    "koName" : "원주문취소수량",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sOrdAvrExecPrc",
+    "koName" : "주문평균체결가",
+    "type" : "String",
+    "required" : null,
+    "length" : "13",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sOrdAmt",
+    "koName" : "주문금액",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sStdIsuNo",
+    "koName" : "표준종목번호",
+    "type" : "String",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sBnsTp",
+    "koName" : "매매구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sCommdaCode",
+    "koName" : "통신매체코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sOrdAcntNo",
+    "koName" : "주문계좌번호",
+    "type" : "String",
+    "required" : null,
+    "length" : "20",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sAgrgtBrnNo",
+    "koName" : "집계지점번호",
+    "type" : "String",
+    "required" : null,
+    "length" : "3",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sRegMktCode",
+    "koName" : "등록시장코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sMnyMgnRat",
+    "koName" : "현금증거금률",
+    "type" : "String",
+    "required" : null,
+    "length" : "7",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sSubstMgnRat",
+    "koName" : "대용증거금률",
+    "type" : "String",
+    "required" : null,
+    "length" : "9",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sMnyExecAmt",
+    "koName" : "현금체결금액",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sSubstExecAmt",
+    "koName" : "대용체결금액",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sCmsnAmtExecAmt",
+    "koName" : "수수료체결금액",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sPrdayRuseExecVal",
+    "koName" : "전일재사용체결금액",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sCrdayRuseExecVal",
+    "koName" : "금일재사용체결금액",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sSpotExecQty",
+    "koName" : "실물체결수량",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sStslExecQty",
+    "koName" : "공매도체결수량",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sStrtgCode",
+    "koName" : "전략코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sGrpId",
+    "koName" : "그룹ID",
+    "type" : "String",
+    "required" : null,
+    "length" : "20",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sOrdSeqno",
+    "koName" : "주문회차",
+    "type" : "String",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sOrdUserId",
+    "koName" : "주문자ID",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sExecTime",
+    "koName" : "체결시각",
+    "type" : "String",
+    "required" : null,
+    "length" : "9",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sRcptExecTime",
+    "koName" : "거래소수신체결시각",
+    "type" : "String",
+    "required" : null,
+    "length" : "9",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sRjtRsn",
+    "koName" : "거부사유",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sSecBalQty",
+    "koName" : "잔고수량",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sSpotOrdAbleQty",
+    "koName" : "실물주문가능수량",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sOrdAbleRuseQty",
+    "koName" : "주문가능재사용수량",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sFlctQty",
+    "koName" : "변동수량",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sSecBalQtyD2",
+    "koName" : "잔고수량(D2)",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sSellAbleQty",
+    "koName" : "매도주문가능수량",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sUnercSellOrdQty",
+    "koName" : "미체결매도주문수량",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sAvrPchsPrc",
+    "koName" : "평균매입가",
+    "type" : "String",
+    "required" : null,
+    "length" : "13",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sPchsAmt",
+    "koName" : "매입금액",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sDeposit",
+    "koName" : "예수금",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sSubstAmt",
+    "koName" : "대용금",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sCsgnMnyMgn",
+    "koName" : "위탁현금증거금액",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sCsgnSubstMgn",
+    "koName" : "위탁대용증거금액",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sOrdAbleMny",
+    "koName" : "주문가능현금",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sOrdAbleSubstAmt",
+    "koName" : "주문가능대용금액",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sRuseAbleAmt",
+    "koName" : "재사용가능금액",
+    "type" : "String",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "sMgntrnCode",
+    "koName" : "신용거래코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "3",
+    "description" : null,
+    "example" : ""
+  } ],
+  "requestHeaderFields" : [ {
+    "name" : "token",
+    "koName" : "접근토큰",
+    "type" : "String",
+    "required" : true,
+    "length" : "1000",
+    "description" : "Access Token을 설정하기 위한 Header Parameter",
+    "example" : ""
+  }, {
+    "name" : "tr_type",
+    "koName" : "거래 Type",
+    "type" : "String",
+    "required" : true,
+    "length" : "1",
+    "description" : "1: 계좌등록, 2: 계좌해제, 3: 실시간 시세 등록, 4: 실시간 시세 해제",
+    "example" : ""
+  } ],
+  "responseHeaderFields" : [ {
+    "name" : "tr_cd",
+    "koName" : "거래 CD",
+    "type" : "String",
+    "required" : null,
+    "length" : "3",
+    "description" : "LS증권 거래코드",
+    "example" : ""
+  } ],
+  "requestBlocks" : [ {
+    "name" : null,
+    "koName" : null,
+    "fields" : [ {
+      "name" : "tr_cd",
+      "koName" : "거래 CD",
+      "type" : "String",
+      "required" : true,
+      "length" : "3",
+      "description" : "LS증권 거래코드",
+      "example" : "AS1"
+    }, {
+      "name" : "tr_key",
+      "koName" : "단축코드",
+      "type" : "String",
+      "required" : false,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    } ]
+  } ],
+  "responseBlocks" : [ {
+    "name" : null,
+    "koName" : null,
+    "fields" : [ {
+      "name" : "lineseq",
+      "koName" : "라인일련번호",
+      "type" : "String",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "accno",
+      "koName" : "계좌번호",
+      "type" : "String",
+      "required" : null,
+      "length" : "11",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "user",
+      "koName" : "조작자ID",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "len",
+      "koName" : "헤더길이",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "gubun",
+      "koName" : "헤더구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "compress",
+      "koName" : "압축구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "encrypt",
+      "koName" : "암호구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "offset",
+      "koName" : "공통시작지점",
+      "type" : "String",
+      "required" : null,
+      "length" : "3",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "trcode",
+      "koName" : "TRCODE",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "comid",
+      "koName" : "이용사번호",
+      "type" : "String",
+      "required" : null,
+      "length" : "3",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "userid",
+      "koName" : "사용자ID",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "media",
+      "koName" : "접속매체",
+      "type" : "String",
+      "required" : null,
+      "length" : "2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "ifid",
+      "koName" : "I/F일련번호",
+      "type" : "String",
+      "required" : null,
+      "length" : "3",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "seq",
+      "koName" : "전문일련번호",
+      "type" : "String",
+      "required" : null,
+      "length" : "9",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "trid",
+      "koName" : "TR추적ID",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "pubip",
+      "koName" : "공인IP",
+      "type" : "String",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "prvip",
+      "koName" : "사설IP",
+      "type" : "String",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "pcbpno",
+      "koName" : "처리지점번호",
+      "type" : "String",
+      "required" : null,
+      "length" : "3",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "bpno",
+      "koName" : "지점번호",
+      "type" : "String",
+      "required" : null,
+      "length" : "3",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "termno",
+      "koName" : "단말번호",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "lang",
+      "koName" : "언어구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "proctm",
+      "koName" : "AP처리시간",
+      "type" : "String",
+      "required" : null,
+      "length" : "9",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "msgcode",
+      "koName" : "메세지코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "4",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "outgu",
+      "koName" : "메세지출력구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "compreq",
+      "koName" : "압축요청구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "funckey",
+      "koName" : "기능키",
+      "type" : "String",
+      "required" : null,
+      "length" : "4",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "reqcnt",
+      "koName" : "요청레코드개수",
+      "type" : "String",
+      "required" : null,
+      "length" : "4",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "filler",
+      "koName" : "예비영역",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "cont",
+      "koName" : "연속구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "contkey",
+      "koName" : "연속키값",
+      "type" : "String",
+      "required" : null,
+      "length" : "18",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "varlen",
+      "koName" : "가변시스템길이",
+      "type" : "String",
+      "required" : null,
+      "length" : "2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "varhdlen",
+      "koName" : "가변해더길이",
+      "type" : "String",
+      "required" : null,
+      "length" : "2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "varmsglen",
+      "koName" : "가변메시지길이",
+      "type" : "String",
+      "required" : null,
+      "length" : "2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "trsrc",
+      "koName" : "조회발원지",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "eventid",
+      "koName" : "I/F이벤트ID",
+      "type" : "String",
+      "required" : null,
+      "length" : "4",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "ifinfo",
+      "koName" : "I/F정보",
+      "type" : "String",
+      "required" : null,
+      "length" : "4",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "filler1",
+      "koName" : "예비영역",
+      "type" : "String",
+      "required" : null,
+      "length" : "41",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sOrdxctPtnCode",
+      "koName" : "주문체결유형코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sOrdMktCode",
+      "koName" : "주문시장코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sOrdPtnCode",
+      "koName" : "주문유형코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sMgmtBrnNo",
+      "koName" : "관리지점번호",
+      "type" : "String",
+      "required" : null,
+      "length" : "3",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sAcntNo",
+      "koName" : "계좌번호",
+      "type" : "String",
+      "required" : null,
+      "length" : "20",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sAcntNm",
+      "koName" : "계좌명",
+      "type" : "String",
+      "required" : null,
+      "length" : "40",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sIsuNo",
+      "koName" : "종목번호",
+      "type" : "String",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sIsuNm",
+      "koName" : "종목명",
+      "type" : "String",
+      "required" : null,
+      "length" : "40",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sOrdNo",
+      "koName" : "주문번호",
+      "type" : "String",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sOrgOrdNo",
+      "koName" : "원주문번호",
+      "type" : "String",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sExecNO",
+      "koName" : "체결번호",
+      "type" : "String",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sAbrdExecId",
+      "koName" : "해외체결ID",
+      "type" : "String",
+      "required" : null,
+      "length" : "18",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sOrdQty",
+      "koName" : "주문수량",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sOrdPrc",
+      "koName" : "주문가",
+      "type" : "String",
+      "required" : null,
+      "length" : "13",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sExecQty",
+      "koName" : "체결수량",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sExecPrc",
+      "koName" : "체결가",
+      "type" : "String",
+      "required" : null,
+      "length" : "13",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sMdfyCnfQty",
+      "koName" : "정정확인수량",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sMdfyCnfPrc",
+      "koName" : "정정확인가",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sCancCnfQty",
+      "koName" : "취소확인수량",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sRjtQty",
+      "koName" : "거부수량",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sOrdTrxPtnCode",
+      "koName" : "주문처리유형코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "4",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sMtiordSeqno",
+      "koName" : "복수주문일련번호",
+      "type" : "String",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sOrdCndi",
+      "koName" : "주문조건",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sOrdprcPtnCode",
+      "koName" : "호가유형코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sShtnIsuNo",
+      "koName" : "단축종목번호",
+      "type" : "String",
+      "required" : null,
+      "length" : "9",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sOpDrtnNo",
+      "koName" : "운용지시번호",
+      "type" : "String",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sUnercQty",
+      "koName" : "미체결수량(주문)",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sOrgOrdUnercQty",
+      "koName" : "원주문미체결수량",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sOrgOrdMdfyQty",
+      "koName" : "원주문정정수량",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sOrgOrdCancQty",
+      "koName" : "원주문취소수량",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sOrdAvrExecPrc",
+      "koName" : "주문평균체결가",
+      "type" : "String",
+      "required" : null,
+      "length" : "13",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sOrdAmt",
+      "koName" : "주문금액",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sStdIsuNo",
+      "koName" : "표준종목번호",
+      "type" : "String",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sBnsTp",
+      "koName" : "매매구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sCommdaCode",
+      "koName" : "통신매체코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sOrdAcntNo",
+      "koName" : "주문계좌번호",
+      "type" : "String",
+      "required" : null,
+      "length" : "20",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sAgrgtBrnNo",
+      "koName" : "집계지점번호",
+      "type" : "String",
+      "required" : null,
+      "length" : "3",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sRegMktCode",
+      "koName" : "등록시장코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sMnyMgnRat",
+      "koName" : "현금증거금률",
+      "type" : "String",
+      "required" : null,
+      "length" : "7",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sSubstMgnRat",
+      "koName" : "대용증거금률",
+      "type" : "String",
+      "required" : null,
+      "length" : "9",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sMnyExecAmt",
+      "koName" : "현금체결금액",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sSubstExecAmt",
+      "koName" : "대용체결금액",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sCmsnAmtExecAmt",
+      "koName" : "수수료체결금액",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sPrdayRuseExecVal",
+      "koName" : "전일재사용체결금액",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sCrdayRuseExecVal",
+      "koName" : "금일재사용체결금액",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sSpotExecQty",
+      "koName" : "실물체결수량",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sStslExecQty",
+      "koName" : "공매도체결수량",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sStrtgCode",
+      "koName" : "전략코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sGrpId",
+      "koName" : "그룹ID",
+      "type" : "String",
+      "required" : null,
+      "length" : "20",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sOrdSeqno",
+      "koName" : "주문회차",
+      "type" : "String",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sOrdUserId",
+      "koName" : "주문자ID",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sExecTime",
+      "koName" : "체결시각",
+      "type" : "String",
+      "required" : null,
+      "length" : "9",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sRcptExecTime",
+      "koName" : "거래소수신체결시각",
+      "type" : "String",
+      "required" : null,
+      "length" : "9",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sRjtRsn",
+      "koName" : "거부사유",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sSecBalQty",
+      "koName" : "잔고수량",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sSpotOrdAbleQty",
+      "koName" : "실물주문가능수량",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sOrdAbleRuseQty",
+      "koName" : "주문가능재사용수량",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sFlctQty",
+      "koName" : "변동수량",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sSecBalQtyD2",
+      "koName" : "잔고수량(D2)",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sSellAbleQty",
+      "koName" : "매도주문가능수량",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sUnercSellOrdQty",
+      "koName" : "미체결매도주문수량",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sAvrPchsPrc",
+      "koName" : "평균매입가",
+      "type" : "String",
+      "required" : null,
+      "length" : "13",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sPchsAmt",
+      "koName" : "매입금액",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sDeposit",
+      "koName" : "예수금",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sSubstAmt",
+      "koName" : "대용금",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sCsgnMnyMgn",
+      "koName" : "위탁현금증거금액",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sCsgnSubstMgn",
+      "koName" : "위탁대용증거금액",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sOrdAbleMny",
+      "koName" : "주문가능현금",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sOrdAbleSubstAmt",
+      "koName" : "주문가능대용금액",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sRuseAbleAmt",
+      "koName" : "재사용가능금액",
+      "type" : "String",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "sMgntrnCode",
+      "koName" : "신용거래코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "3",
+      "description" : null,
+      "example" : ""
+    } ]
+  } ],
+  "requestBlock" : null,
+  "requestExtras" : null,
+  "requestHeaders" : [ "token", "tr_type" ],
+  "codeSamples" : {
+    "origin" : null,
+    "python" : "import websocket\nimport json\n\nws = websocket.create_connection(\"wss://openapi.ls-sec.co.kr:9443/websocket\")\nws.send(json.dumps({\n  \"header\" : {\n    \"token\" : \"<ACCESS_TOKEN>\",\n    \"tr_type\" : \"1\"\n  },\n  \"body\" : {\n    \"tr_cd\" : \"AS1\",\n    \"tr_key\" : \"\"\n  }\n}))\n\nwhile True:\n    print(ws.recv())",
+    "java" : "// 실시간 시세는 WebSocket으로 수신합니다 (Java 11+ HttpClient).\nWebSocket ws = HttpClient.newHttpClient().newWebSocketBuilder()\n        .buildAsync(URI.create(\"wss://openapi.ls-sec.co.kr:9443/websocket\"), listener)\n        .join();\nws.sendText(\"{\\\"header\\\":{\\\"token\\\":\\\"<ACCESS_TOKEN>\\\",\\\"tr_type\\\":\\\"1\\\"},\\\"body\\\":{\\\"tr_cd\\\":\\\"AS1\\\",\\\"tr_key\\\":\\\"\\\"}}\", true);",
+    "javascript" : "const ws = new WebSocket(\"wss://openapi.ls-sec.co.kr:9443/websocket\");\n\nws.onopen = () => ws.send(JSON.stringify(\n  {\n    \"header\" : {\n      \"token\" : \"<ACCESS_TOKEN>\",\n      \"tr_type\" : \"1\"\n    },\n    \"body\" : {\n      \"tr_cd\" : \"AS1\",\n      \"tr_key\" : \"\"\n    }\n  }\n));\n\nws.onmessage = (e) => console.log(JSON.parse(e.data));"
+  },
+  "responseExample" : "{\n\t\"header\": {\n\t\t\"tr_cd\": \"AS1\"\n\t},\n\t\"body\": {\n\t\t\"sAbrdExecId\": \"50831630005\",\n\t\t\"sRuseAbleAmt\": \"0000000000000000\",\n\t\t\"sOrdNo\": \"167\",\n\t\t\"sMnyExecAmt\": \"0000000000000000\",\n\t\t\"trcode\": \"SONAS506\",\n\t\t\"userid\": \"******\",\n\t\t\"sUnercSellOrdQty\": \"0\",\n\t\t\"len\": \"1130\",\n\t\t\"sOrdAbleRuseQty\": \"0\",\n\t\t\"cont\": \"N\",\n\t\t\"sOrgOrdCancQty\": \"0\",\n\t\t\"compress\": \"0\",\n\t\t\"sStdIsuNo\": \"0\",\n\t\t\"gubun\": \"B\",\n\t\t\"trid\": \"HD00192550997661\",\n\t\t\"sSecBalQtyD2\": \"0\",\n\t\t\"varmsglen\": \"0\",\n\t\t\"sCsgnSubstMgn\": \"0\",\n\t\t\"sMnyMgnRat\": \"001.000\",\n\t\t\"sOrdxctPtnCode\": \"11\",\n\t\t\"trsrc\": \"U\",\n\t\t\"sOrdprcPtnCode\": \"00\",\n\t\t\"sOrdPtnCode\": \"01\",\n\t\t\"sStrtgCode\": \"000000\",\n\t\t\"sAgrgtBrnNo\": \"203\",\n\t\t\"sOpDrtnNo\": \"000000000000\",\n\t\t\"reqcnt\": \" \",\n\t\t\"sSubstAmt\": \"0\",\n\t\t\"sRjtQty\": \"1\",\n\t\t\"sOrdAvrExecPrc\": \"38.280000\",\n\t\t\"sSellAbleQty\": \"0\",\n\t\t\"sCommdaCode\": \"50\",\n\t\t\"sPchsAmt\": \"0000000000000000\",\n\t\t\"sMtiordSeqno\": \"0\",\n\t\t\"encrypt\": \"0\",\n\t\t\"sOrdAbleMny\": \"0\",\n\t\t\"contkey\": \"\",\n\t\t\"seq\": \"000000030\",\n\t\t\"sOrdTrxPtnCode\": \"0\",\n\t\t\"lineseq\": \"100068063\",\n\t\t\"sAcntNo\": \"***********\",\n\t\t\"sAcntNm\": \"테스터\",\n\t\t\"varlen\": \"50\",\n\t\t\"sRegMktCode\": \"81\",\n\t\t\"sGrpId\": \"\",\n\t\t\"filler\": \"\",\n\t\t\"sOrdMktCode\": \"81\",\n\t\t\"sOrgOrdUnercQty\": \"0000000000000000\",\n\t\t\"sIsuNo\": \"IONQ\",\n\t\t\"sOrgOrdNo\": \"0\",\n\t\t\"sFlctQty\": \"0\",\n\t\t\"pubip\": \"P82******\",\n\t\t\"prvip\": \"P82******\",\n\t\t\"funckey\": \"C\",\n\t\t\"accno\": \"***********\",\n\t\t\"compreq\": \"0\",\n\t\t\"sSubstMgnRat\": \"0.0000000\",\n\t\t\"sSpotOrdAbleQty\": \"0\",\n\t\t\"sIsuNm\": \"아이온큐\",\n\t\t\"sExecNO\": \"1\",\n\t\t\"sStslExecQty\": \"0000000000000000\",\n\t\t\"termno\": \"\",\n\t\t\"sCancCnfQty\": \"1\",\n\t\t\"bpno\": \"000\",\n\t\t\"sRjtRsn\": \" \",\n\t\t\"offset\": \"212\",\n\t\t\"sCrdayRuseExecVal\": \"0000000000000000\",\n\t\t\"varhdlen\": \"0\",\n\t\t\"sDeposit\": \"0000000000000000\",\n\t\t\"ifinfo\": \"\",\n\t\t\"sOrdAcntNo\": \"***********\",\n\t\t\"sOrdSeqno\": \"0000000000\",\n\t\t\"sOrdUserId\": \"0\",\n\t\t\"sAvrPchsPrc\": \".000000\",\n\t\t\"sOrdAbleSubstAmt\": \"0\",\n\t\t\"sShtnIsuNo\": \"IONQ\",\n\t\t\"eventid\": \"\",\n\t\t\"pcbpno\": \"000\",\n\t\t\"sBnsTp\": \"1\",\n\t\t\"sPrdayRuseExecVal\": \"0000000000000000\",\n\t\t\"sSubstExecAmt\": \"0000000000000000\",\n\t\t\"ifid\": \"000\",\n\t\t\"sMdfyCnfPrc\": \"38.260000\",\n\t\t\"sExecQty\": \"1\",\n\t\t\"sOrdAmt\": \"38.260\",\n\t\t\"sSpotExecQty\": \"0000000000000000\",\n\t\t\"media\": \"HT\",\n\t\t\"filler1\": \"\",\n\t\t\"sRcptExecTime\": \"19255119\",\n\t\t\"sUnercQty\": \"0000000000000000\",\n\t\t\"sSecBalQty\": \"0\",\n\t\t\"sMdfyCnfQty\": \"1\",\n\t\t\"proctm\": \"192550997\",\n\t\t\"sOrdQty\": \"1\",\n\t\t\"sMgntrnCode\": \"000\",\n\t\t\"lang\": \"K\",\n\t\t\"sCmsnAmtExecAmt\": \"0\",\n\t\t\"sExecTime\": \"192551335\",\n\t\t\"sOrgOrdMdfyQty\": \"0\",\n\t\t\"sCsgnMnyMgn\": \"0\",\n\t\t\"sOrdPrc\": \"38.260000\",\n\t\t\"sOrdCndi\": \"0\",\n\t\t\"sExecPrc\": \"38.280000\",\n\t\t\"outgu\": \"\",\n\t\t\"msgcode\": \"9999\",\n\t\t\"sMgmtBrnNo\": \"203\",\n\t\t\"comid\": \"063\",\n\t\t\"user\": \"******\"\n\t}\n}"
+}
