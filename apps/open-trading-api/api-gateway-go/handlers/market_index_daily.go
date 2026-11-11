@@ -52,13 +52,18 @@ func marketIndexDailyChart(d *Deps) fiber.Handler {
 		to := params["FID_INPUT_DATE_2"]
 		// Calendar freshness is diagnostic; the requested provider range is intact.
 		boundary, _ := latestConfirmedKRXTradingDay(c.UserContext(), d, time.Now())
-		cached, note := fetchChartCache(d, code, "krx", period, from, to, true, time.Now())
+		cached, note := fetchIndexChartCache(d, code, period, from, to, time.Now())
 		if note != "" {
 			return indexCacheUnavailable(c, note, &boundary)
 		}
-		rows := indexCacheCandlesToKISOutput2(cached.Bars, period, from, to)
+		bars := cached.Bars
+		displayOnly := len(bars) == 0 && len(cached.DisplayBars) > 0
+		if displayOnly {
+			bars = cached.DisplayBars
+		}
+		rows := indexCacheCandlesToKISOutput2(bars, period, from, to)
 		if len(rows) == 0 {
-			reason := chartCacheNote(cached)
+			reason := chartCacheNote(cached.chartCacheResponse)
 			if reason == "" {
 				reason = "KIS index cache has no closed provider bars"
 			}
@@ -68,18 +73,23 @@ func marketIndexDailyChart(d *Deps) fiber.Handler {
 			"rt_cd": "0", "msg_cd": "CACHE000", "msg1": "KIS-index-history-cache",
 			"source": "history-cache:KIS", "output2": rows,
 			"cache_health": cached.Health, "cache_verified": cached.Verified,
-			"cache_note":      chartCacheDisplayNote(cached),
-			"history_partial": indexHistoryPrefixMissing(cached),
+			"cache_note":      chartCacheDisplayNote(cached.chartCacheResponse),
+			"history_partial": indexHistoryPrefixMissing(cached.chartCacheResponse),
 		}
 		result = addIndexFreshness(result, rows, boundary)
-		if !cached.Verified || (cached.Health != "healthy" && cached.Health != "provider_not_provided") {
+		if displayOnly {
+			// Keep retained observations out of the benchmark's official input.
+			result["output2"] = []any{}
+			result["display_bars"] = rows
+		}
+		if displayOnly || !cached.Verified || (cached.Health != "healthy" && cached.Health != "provider_not_provided") {
 			result["freshness"] = "stale"
 			result["stale"] = true
-			result["stale_reason"] = chartCacheDisplayNote(cached)
+			result["stale_reason"] = chartCacheNote(cached.chartCacheResponse)
 		}
 		// W/M/Y dates label the last trading day of a period. Core settlement/coverage,
 		// not equality with the latest daily date, determines their freshness.
-		if cached.Verified && cached.Health == "healthy" {
+		if !displayOnly && cached.Verified && cached.Health == "healthy" {
 			result["freshness"] = "fresh"
 			delete(result, "stale")
 			delete(result, "stale_reason")

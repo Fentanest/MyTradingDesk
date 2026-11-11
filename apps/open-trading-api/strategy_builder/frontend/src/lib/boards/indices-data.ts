@@ -524,7 +524,7 @@ async function fetchDomesticDailyWindow(
   if (hasEnvelopeError(response))
     throw new Error("기간별 지수 데이터를 가져오지 못했습니다.");
   const metadata = unwrapEnvelopeData(response);
-  const points = normalizeTimeline(envelopeRows(response).map(row => {
+  const points = normalizeTimeline(envelopeRows(response, true).map(row => {
     const date = row.stck_bsop_date;
     const point = domesticPoint(row, dateEpoch(date), String(date));
     return { ...point, date: String(date) };
