@@ -493,10 +493,11 @@ export function DeskOrderbookMetaStrip({
       </div>
     );
   }
-  const trade = quoteTrade ?? strengthText(meta.tradeStrength);
+  const trade = strengthText(meta.tradeStrength);
+  const useQuoteTrade = quoteTrade != null && (quote?.ts !== 0 || meta.tradeStrengthStatus !== "live" || trade == null);
   const book = strengthText(meta.orderbookStrength);
   const items: { label: string; value: string; tone?: string }[] = [
-    quoteTrade != null
+    useQuoteTrade
       ? { label: "체결강도", value: `${quoteTrade}${restoredTrade ? " · 마지막" : ""}`, tone: quote!.strength! >= 100 ? "ds-up" : "ds-down" }
       : meta.tradeStrengthStatus === "idle" || meta.tradeStrength == null
         ? { label: "체결강도", value: "수신 중" }

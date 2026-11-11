@@ -28,6 +28,7 @@ test('restored execution strength is displayed independently of book availabilit
   const wire={kind:'snapshot' as const,market,symbol:code,quote_axis:axis,price:100,strength:114.7,source:'feed_snapshot',price_date:'2026-11-11',quoted_at:'2026-11-11T10:59:59Z',observed_at:'2026-11-11T10:59:59Z',durable_at:'2026-11-11T10:59:59Z',stale_reason:'last_known_snapshot'};
   const quote=toLastKnownQuoteSnapshot(wire,market)!;assert.equal(quote.strength,114.7);assert.equal(quote.ts,0);
   const html=renderToStaticMarkup(createElement(DeskOrderbookMetaStrip,{presentation:p,quote,status:{phase:'failed'}}));assert.match(html,/114[.]7%/);assert.match(html,/마지막/);
+  const liveHtml=renderToStaticMarkup(createElement(DeskOrderbookMetaStrip,{presentation:p,quote,meta:{tradeStrength:120,tradeStrengthStatus:'live',orderbookStrength:null,expectedPrice:null,expectedVolume:null,spread:null,origin:'live',connected:true,syncedAt:'',displayOnly:false,orderEntryOnly:false}}));assert.match(liveHtml,/120[.]0%/);assert.doesNotMatch(liveHtml,/114[.]7%/);
   assert.equal(toLastKnownQuoteSnapshot({...wire,strength:undefined},market)!.strength,null);
  }
 });

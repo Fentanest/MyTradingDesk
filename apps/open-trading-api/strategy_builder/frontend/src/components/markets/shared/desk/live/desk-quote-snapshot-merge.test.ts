@@ -296,3 +296,10 @@ test("selected axis replaces a newer fallback and fallback labels keep the actua
   assert.doesNotMatch(quoteSourceLabel(exact,market,axis)!,/종가|마지막 체결/);
  }
 });
+
+test("same-price observations do not borrow another axis's change",()=>{
+ const store=createQuoteOnlyStore(),key='kr:J:open::005930';store.reset(key);
+ store.applySnapshots([snapshot({axis:'UN',price:71000,change:1000,changeRate:1.43})],'J','open',key);
+ store.applySnapshots([snapshot({axis:'J',price:71000,change:null,changeRate:null})],'J','open',key);
+ assert.equal(store.getSnapshot().byCode['005930'].axis,'J');assert.equal(store.getSnapshot().byCode['005930'].change,null);assert.equal(store.getSnapshot().byCode['005930'].changeRate,null);
+});

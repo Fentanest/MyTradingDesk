@@ -19,7 +19,7 @@ test('selected KR and US axes restore last values before stalled reads and retai
  for(const c of cases){
   await page.unrouteAll({behavior:'wait'});
   await page.clock.setFixedTime(new Date(c.at));
-  const kr=c.market==='kr', date='2026-11-11', axis=kr?({J:'krx',NX:'nxt',UN:'unified'} as any)[c.session]:c.active, curveSession=kr?({J:'regular',NX:'nxt',UN:'integrated'} as any)[c.session]:c.active, quoted=kr?'2026-11-11T10:59:59Z':'2026-11-10T00:59:59Z';
+  const kr=c.market==='kr', date='2026-11-11', axis=kr?({J:'krx',NX:'nxt',UN:'unified'} as any)[c.session]:c.active, curveSession=kr?({J:'regular',NX:'nxt',UN:'integrated'} as any)[c.session]:c.active, quoted=kr?(axis==='krx'?'2026-11-11T06:29:59Z':'2026-11-11T10:59:59Z'):'2026-11-12T00:59:59Z';
   const entries=kr?[
    {code:'000660',name:'SK하이닉스',price:c.price,rate:6.44},{code:'005930',name:'삼성전자',price:208000,rate:4.58},
    {code:'009150',name:'삼성전기',price:944000,rate:7.03},{code:'035420',name:'NAVER',price:195500,rate:1.30},
@@ -47,12 +47,12 @@ test('selected KR and US axes restore last values before stalled reads and retai
   await page.route('**/api/markets/realtime/minute-candles/*',r=>{
    if(r.request().method()!=='GET')return r.fallback();
    const u=new URL(r.request().url()),ts=Date.parse(quoted)/1000-540;
-   return r.fulfill({json:{source:'history-cache:KIS',venue:({J:'krx',NX:'nxt',UN:'unified'} as any)[u.searchParams.get('market')??'UN'],period:'3m',error:'',as_of:c.at,trading_date:c.at.slice(0,10),window:{start_ts:null,end_ts:null},window_status:'closed_day',coverage_status:'unavailable',current_bar_state:'not_expected',current_bar_ts:null,empty_kind:u.searchParams.has('window')?'cache_unavailable':'',cache_reason:'insufficient_closed_history',candles:u.searchParams.has('window')?[]:[0,1,2].map(i=>({ts:ts+i*180,o:1289000,h:1291000,l:1288000,c:1290000,v:100+i}))}});
+   return r.fulfill({json:{source:'history-cache:KIS',venue:({J:'krx',NX:'nxt',UN:'unified'} as any)[u.searchParams.get('market')??'UN'],period:'3m',error:'',as_of:c.at,trading_date:c.at.slice(0,10),window:{start_ts:null,end_ts:null},window_status:'closed_day',coverage_status:'unavailable',current_bar_state:'not_expected',current_bar_ts:null,empty_kind:u.searchParams.has('window')?'cache_unavailable':'',cache_reason:'insufficient_closed_history',candles:u.searchParams.has('window')?[]:[0,1,2].map(i=>({ts:ts+i*180,o:c.price-1,h:c.price+2,l:c.price-2,c:c.price,v:100+i}))}});
   });
   await page.route('**/api/markets/overseas/candles/*',r=>{
    const u=new URL(r.request().url()),period=u.searchParams.get('period')??'D',ts=Date.parse(quoted)/1000-540;
    const available=period==='D'||u.searchParams.has('to')||u.searchParams.has('limit');
-   return r.fulfill({json:{source:'history-cache:LS',symbol:'AAPL',exchange:'NAS',exchcd:'82',period,bar_labeling:'interval_start',timezone:'America/New_York',error:'',current_bar_state:'not_expected',empty_kind:available?'':'cache_unavailable',cache_reason:'insufficient_closed_history',candles:!available?[]:[0,1,2].map(i=>({ts:period==='D'?Date.parse(date+'T00:00:00Z')/1000-(2-i)*86400:ts+i*180,o:346,h:352,l:345,c:350.84,v:100+i,local_date:date.replaceAll('-',''),local_time:'195000',trading_date:date,session:'after',finality:'final'}))}});
+   return r.fulfill({json:{source:'history-cache:LS',symbol:'AAPL',exchange:'NAS',exchcd:'82',period,bar_labeling:'interval_start',timezone:'America/New_York',error:'',current_bar_state:'not_expected',empty_kind:available?'':'cache_unavailable',cache_reason:'insufficient_closed_history',candles:!available?[]:[0,1,2].map(i=>({ts:period==='D'?Date.parse(date+'T00:00:00Z')/1000-(2-i)*86400:ts+i*180,o:346,h:352,l:345,c:c.price,v:100+i,local_date:date.replaceAll('-',''),local_time:'195000',trading_date:date,session:c.active,finality:'final'}))}});
   });
   await page.route('**/api/markets/realtime/orderbook?*',async r=>{const u=new URL(r.request().url());if(u.searchParams.get('include_stale')!=='true'){await new Promise(resolve=>setTimeout(resolve,8000));return r.fulfill({status:503,json:{error:'fixture delayed registration'}}).catch(()=>{})}const a=u.searchParams.get('venue')??u.searchParams.get('session');return r.fulfill({json:{market:c.market,quote_axis:a,query_failed:true,orderbooks:[{stock_code:entries[0].code,quote_axis:a,present:true,price_date:date,quoted_at:quoted,source:'feed_snapshot',recv_ts:1,ask_prices:[c.price+1],ask_volumes:[10],bid_prices:[c.price],bid_volumes:[20]}]}})});
   await page.goto(gateway+(kr?'/trading/markets':'/trading/markets/overseas-stock'));
@@ -70,7 +70,7 @@ test('selected KR and US axes restore last values before stalled reads and retai
   await expect(page.getByText('아직 표시할 거래가 없습니다.',{exact:true})).toHaveCount(0);
   const previous=entries[0].price/(1+entries[0].rate/100);
   const summary=page.getByText(/거래량 가중평균[(]3분 종가[)]/).first();
-  await expect(summary).toContainText(kr?Math.round(previous).toLocaleString('en-US'):previous.toFixed(2));
+  await expect(summary).toContainText(kr?previous.toLocaleString('ko-KR'):previous.toFixed(2));
   const axisBox=await page.getByTestId('today-price-axis').boundingBox();
   const cardBox=await page.getByTestId('today-price-axis').locator('xpath=../../..').boundingBox();
   expect(axisBox!.x).toBeGreaterThanOrEqual(cardBox!.x);
@@ -82,7 +82,7 @@ test('selected KR and US axes restore last values before stalled reads and retai
   await expect(page.getByRole('button',{name:'주문 전송',exact:true})).toBeDisabled();
   await page.evaluate(()=>{
    const states:string[]=[],missing:string[]=[];
-   const check=()=>{const text=document.body.innerText;if(/시세 추이 없음|등락률 없음/.test(text))missing.push(text);const state=Array.from(document.querySelectorAll('[data-desk-symbol]')).map(e=>e.textContent).join('|');if(states.at(-1)!==state)states.push(state);};
+   const check=()=>{const text=document.body.innerText;if(/시세 추이 없음|등락률 없음|시세 조회 실패|호가 조회 실패/.test(text))missing.push(text);const state=Array.from(document.querySelectorAll('[data-desk-symbol]')).map(e=>e.textContent).join('|');if(states.at(-1)!==state)states.push(state);};
    const observer=new MutationObserver(check);observer.observe(document.body,{subtree:true,childList:true,characterData:true});Object.assign(window,{__trendMissing:missing,__trendStates:states,__trendObserver:observer});check();
   });
   if(c.name==='kr-regular'||c.name==='us-after'){empty=true;await page.waitForTimeout(30_000);}

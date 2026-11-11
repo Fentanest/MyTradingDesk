@@ -248,7 +248,7 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
         ) continue;
         const current = latest[candidate.code];
         if (current && !requestedQuoteAfter(candidate, current, axis, axisState)) continue;
-        latest[candidate.code] = current && current.priceDate === candidate.priceDate && current.price === candidate.price
+        latest[candidate.code] = current && current.axis === candidate.axis && current.priceDate === candidate.priceDate && current.price === candidate.price
           ? { ...candidate, changeRate: candidate.changeRate ?? current.changeRate, change: candidate.change ?? current.change }
           : candidate;
         accepted += 1;
