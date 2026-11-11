@@ -637,3 +637,48 @@ func TestN17WriterReceiptContractAndBuildRevision(t *testing.T) {
 		}
 	}
 }
+
+// Tripwire Raw bytes prove old retained events are not decoded by every publish.
+// Production Raw never changes after append/restore; only this test corrupts it.
+func TestN17WriterReceiptReusesDecodedEventsWithIdenticalBytes(t *testing.T) {
+	p := newN17TestPublisher(t, true)
+	now := time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC)
+	p.now = func() time.Time { return now }
+	p.appendEvent("change", 11, n17ReceiptChange{PublicationRevision: 11, Kind: "activate", OwnerID: fixtureOwner, ActivationOutcome: WriterAccepted, At: now.Format(time.RFC3339Nano)})
+	p.appendEvent("flush", 12, n17ReceiptFlush{OwnerID: fixtureOwner, Sink: authorityTestSink("005930"), Close: 123, PublicationRevision: 12, At: now.Format(time.RFC3339Nano), Outcome: WriterAccepted})
+	p.appendEvent("failure", 13, n17ReceiptFailure{OwnerID: fixtureOwner, Stage: "flush", PublicationRevision: 13, At: now.Format(time.RFC3339Nano), Outcome: WriterCommitUnknown})
+	if err := p.PublishNow(); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := os.ReadFile(filepath.Join(p.dir, writerReceiptBodyName))
+	envelope, _ := os.ReadFile(filepath.Join(p.dir, writerReceiptEnvelopeName))
+	change, flush, failure := p.events[0].change, p.events[1].flush, p.events[2].failure
+	if change == nil || flush == nil || failure == nil {
+		t.Fatal("decoded event cache missing")
+	}
+	for i := range p.events {
+		p.events[i].Raw = json.RawMessage(`invalid JSON tripwire`)
+	}
+	if err := p.PublishNow(); err != nil {
+		t.Fatalf("retained events decoded again: %v", err)
+	}
+	actualBody, _ := os.ReadFile(filepath.Join(p.dir, writerReceiptBodyName))
+	actualEnvelope, _ := os.ReadFile(filepath.Join(p.dir, writerReceiptEnvelopeName))
+	if !bytes.Equal(body, actualBody) || !bytes.Equal(envelope, actualEnvelope) {
+		t.Fatal("cached publication changed bytes")
+	}
+	if p.events[0].change != change || p.events[1].flush != flush || p.events[2].failure != failure {
+		t.Fatal("cached values replaced")
+	}
+}
+
+func TestN17WriterReceiptNewMalformedRawStillFails(t *testing.T) {
+	p := newN17TestPublisher(t, true)
+	p.events = append(p.events, n17ReceiptLogEntry{Kind: "flush", Revision: 11, At: time.Now(), Raw: json.RawMessage(`invalid new event`)})
+	if err := p.PublishNow(); err == nil {
+		t.Fatal("invalid new event was hidden by cache")
+	}
+	if _, err := os.Stat(filepath.Join(p.dir, writerReceiptBodyName)); !os.IsNotExist(err) {
+		t.Fatal("invalid body published")
+	}
+}

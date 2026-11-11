@@ -561,9 +561,13 @@ export type LastKnownPriceQuote = {
   observed_at: string | null;
   stale_reason: string;
   durable_at: string | null;
-  /** US adjusted regular close versus the preceding confirmed close. */
+  /** Change belongs to this observation's trading date, never the request date. */
   change?: number;
   change_pct?: number;
+  open?: number;
+  high?: number;
+  low?: number;
+  volume?: number;
 };
 
 export type LastKnownPricesResponse = {

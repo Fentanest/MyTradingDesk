@@ -29,6 +29,7 @@ EXPECTED_FILES = frozenset(
         "broker-api-changes-20260919-ko.md",
         "broker-api-changes-20260924-ko.md",
         "broker-api-changes-20261003-ko.md",
+        "broker-api-changes-20261111-ko.md",
         "dbsec-openapi-structure-and-functional-spec-ko.md",
         "dbsec-openapi-tr-field-spec-ko.md",
         "dbsec-openapi-tr-field-spec.json",
@@ -87,6 +88,7 @@ CLASSIFIED_FILES = {
         "broker-api-changes-20260919-ko.md",
         "broker-api-changes-20260924-ko.md",
         "broker-api-changes-20261003-ko.md",
+        "broker-api-changes-20261111-ko.md",
         "sor-routing-delta-briefing-20260904-ko.md",
         "toss-vs-kiwoom-ls-kis-comparison-ko.md",
         "kiwoom-vs-kis-detailed-capability-comparison-ko.md",
@@ -119,33 +121,33 @@ ROW_CONTRACTS = {
         ),
         "2026-09-01",
     ),
-    "toss-open-api-structure-and-functional-spec-ko.md": ((TOSS_PORTAL,), "2026-10-03"),
-    "toss_asyncapi.json": ((TOSS_ASYNC_SPEC,), "2026-10-03"),
-    "toss_openapi.json": ((TOSS_SPEC,), "2026-10-03"),
+    "toss-open-api-structure-and-functional-spec-ko.md": ((TOSS_PORTAL,), "2026-11-11"),
+    "toss_asyncapi.json": ((TOSS_ASYNC_SPEC,), "2026-11-11"),
+    "toss_openapi.json": ((TOSS_SPEC,), "2026-11-11"),
     "kiwoom-rest-api-structure-and-functional-spec-ko.md": (
         (KIWOOM_PORTAL,),
-        "2026-10-03",
+        "2026-11-11",
     ),
     "kiwoom-rest-api.xlsx": ((KIWOOM_PORTAL,), "2026-09-19"),
     "kiwoom-rest-api-structure-and-functional-spec.md": (
         (KIWOOM_PORTAL,),
-        "2026-10-03",
+        "2026-11-11",
     ),
-    "ls-sec-openapi-structure-and-functional-spec-ko.md": ((LS_PORTAL,), "2026-10-03"),
-    "ls-sec-openapi-full-catalog-ko.md": ((LS_PORTAL,), "2026-10-03"),
-    "ls-sec-openapi-tr-field-spec-ko.md": ((LS_PORTAL,), "2026-10-03"),
-    "ls-sec-openapi-tr-field-spec.json": ((LS_PORTAL,), "2026-10-03"),
+    "ls-sec-openapi-structure-and-functional-spec-ko.md": ((LS_PORTAL,), "2026-11-11"),
+    "ls-sec-openapi-full-catalog-ko.md": ((LS_PORTAL,), "2026-11-11"),
+    "ls-sec-openapi-tr-field-spec-ko.md": ((LS_PORTAL,), "2026-11-11"),
+    "ls-sec-openapi-tr-field-spec.json": ((LS_PORTAL,), "2026-11-11"),
     "kis-domestic-bond-daily-chart-api-spec-ko.md": (
         (KIS_PORTAL, KIS_BOND_SAMPLE),
         "2026-09-02",
     ),
     "kis-open-trading-api-original-structure-and-functional-spec-ko.md": (
         (KIS_PORTAL,),
-        "2026-10-03",
+        "2026-11-11",
     ),
     "kis-open-trading-api-original-structure-and-functional-spec.md": (
         (KIS_PORTAL,),
-        "2026-10-03",
+        "2026-11-11",
     ),
     "4-broker-detailed-comparison-ko.md": (
         (TOSS_PORTAL, KIWOOM_PORTAL, LS_PORTAL, KIS_PORTAL),
@@ -163,9 +165,13 @@ ROW_CONTRACTS = {
         (TOSS_PORTAL, KIWOOM_PORTAL, LS_PORTAL, KIS_PORTAL),
         "2026-10-03",
     ),
+    "broker-api-changes-20261111-ko.md": (
+        (TOSS_PORTAL, KIWOOM_PORTAL, LS_PORTAL, KIS_PORTAL, DBSEC_PORTAL),
+        "2026-11-11",
+    ),
     "dbsec-openapi-structure-and-functional-spec-ko.md": (
         (DBSEC_PORTAL,),
-        "2026-09-24",
+        "2026-11-11",
     ),
     "dbsec-openapi-tr-field-spec-ko.md": ((DBSEC_PORTAL,), "2026-09-24"),
     "dbsec-openapi-tr-field-spec.json": ((DBSEC_PORTAL,), "2026-09-24"),
@@ -290,7 +296,7 @@ def verify_index_rows(index: str) -> None:
             "",
         )
         require(
-            ("2026-10-03" if broker != "DB증권" else "2026-09-24") in row,
+            "2026-11-11" in row,
             f"브로커 최종 대조일 누락: {broker}",
         )
 
@@ -342,16 +348,16 @@ def verify_toss_snapshot(index: str) -> None:
     snapshot = json.loads(raw)
     require(snapshot.get("openapi") == "3.1.0", "Toss snapshot OpenAPI 버전 불일치")
     require(
-        snapshot.get("info", {}).get("version") == "1.2.19", "Toss snapshot 버전 불일치"
+        snapshot.get("info", {}).get("version") == "1.2.28", "Toss snapshot 버전 불일치"
     )
-    require(len(snapshot.get("paths", {})) == 33, "Toss snapshot 경로 수 불일치")
+    require(len(snapshot.get("paths", {})) == 40, "Toss snapshot 경로 수 불일치")
     require(
-        len(snapshot.get("components", {}).get("schemas", {})) == 90,
+        len(snapshot.get("components", {}).get("schemas", {})) == 109,
         "Toss snapshot schema 수 불일치",
     )
     digest = hashlib.sha256(raw).hexdigest()
     require(
-        digest == "7588debd863ac074e9e408185413ab573c3d45e9221e8cedaeec7c54ee295f03",
+        digest == "c5918961335ccd6b091577e307dc06ed505b58f83e4d99f0c4617de14ceb036a",
         f"Toss snapshot SHA-256 불일치: {digest}",
     )
     for source_url in (

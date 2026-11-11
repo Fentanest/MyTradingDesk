@@ -29,6 +29,8 @@ export type DeskInstrument = {
   /** U7 retained source proof and local validation instant, never source acquisition. */
   quoteFrame?: import("./live/stream").LsTickFrame;
   quoteValidatedAt?: number;
+  /** Retained list values are display-only after a session change. */
+  quoteDisplayOnly?: boolean;
   quoteLabel?: string;
   /**
    * 사이드바 스파크라인이 그릴 **실측 체결가 꼬리**(오래된 값이 앞).
@@ -243,6 +245,7 @@ export type DeskIndicators = {
 export type DeskIntradayPoint = {
   t: string;
   value: number;
+  tradingDate?: string;
   volume?: number | null;
   open?: number;
   high?: number;
@@ -348,7 +351,8 @@ export type DeskOrderMeta = {
 export type DeskStockInfo = {
   facts: { label: string; value: string }[];
   /** `yoy` 는 소스가 전년 값을 함께 줄 때만. 없으면 표에 `―` 로 남는다. */
-  financials: { label: string; value: string; yoy?: number }[];
+  financials: { label: string; value: string; yoy?: number; detail?: string }[];
+  financialRatioBasis?: string;
   /** `href` 는 원본(DART/SEC) 링크. 피드에 원문 URL 이 없는 건은 생략한다. */
   filings: { date: string; title: string; source: string; href?: string }[];
   /**

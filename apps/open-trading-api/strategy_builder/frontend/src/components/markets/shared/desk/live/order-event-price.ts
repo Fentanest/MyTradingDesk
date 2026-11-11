@@ -16,7 +16,7 @@ export function deskOrderEventPrice({
   session: string;
   selectedQuote: DeskLiveQuoteSnapshot | null;
   quoteStreamFresh: boolean;
-  polledQuote?: { price: number | null; quoteFrame?: LsTickFrame };
+  polledQuote?: { price: number | null; quoteFrame?: LsTickFrame; quoteDisplayOnly?: boolean };
 }): number | null {
   if (requiresSessionAuthority && (orderAuthority.state !== "available" ||
       !Number.isFinite(nowMono) || nowMono >= orderAuthority.expiresMono)) return null;
@@ -25,7 +25,7 @@ export function deskOrderEventPrice({
     return selectedQuote.price;
   }
   if (!requiresSessionAuthority || polledQuote?.quoteFrame && usCurrentQuoteAxis(polledQuote.quoteFrame, session, authority)) {
-    return polledQuote?.price ?? null;
+    return polledQuote?.quoteDisplayOnly ? null : polledQuote?.price ?? null;
   }
   return null;
 }

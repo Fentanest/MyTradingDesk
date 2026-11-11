@@ -40,6 +40,7 @@ func TestSWP14IndexDisplayDecoderValidatesIdentitySourceRangeAndOHLCV(t *testing
 				case "range":
 					bar.Candle.Ts -= 86400
 				case "ohlcv":
+					bar.Candle.Volume = 1 // OHLC bounds apply to positive-volume observations.
 					bar.Candle.High = 90
 				}
 				out.DisplayBars = []chartCacheBar{bar}

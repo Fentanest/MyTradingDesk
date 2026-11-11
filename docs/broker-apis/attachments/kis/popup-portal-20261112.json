@@ -1,0 +1,443 @@
+{
+  "broker": "kis",
+  "screen": "portal",
+  "url": "https://apiportal.koreainvestment.com",
+  "collectedAt": "2026-11-11T15:21:06.336Z",
+  "desktop": {
+    "viewport": "desktop",
+    "url": "https://apiportal.koreainvestment.com",
+    "finalUrl": "https://apiportal.koreainvestment.com/intro",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:20:47.532Z",
+    "error": null,
+    "elementsCount": 6,
+    "elements": [
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "main-visual owl-carousel owl-loaded owl-drag",
+        "position": "relative",
+        "zIndex": 1,
+        "rect": {
+          "width": 845,
+          "height": 475,
+          "top": 140,
+          "left": 80
+        },
+        "text": "한국투자증권\nOpen API\n\n한국투자 Open API로 이제껏 없었던\n나만의 금융 서비스를 만들어보세요.\n원하는 기능이 있는지 검색 바에서 검색해 보세요!\n\n처음 시작하기\n100% 샘플코드\nGithub Re-new\n\nChatGPT · Claude 등 AI 환경과 연동하여 손쉽게,\n새로워진 한국투자 Open API GitHub 샘플 코드로\n투자·자동매매 기능을 쉽고 빠르게 구현해 보세요!\n\nGitHub 바로가기\n한국투자증권\nOpen API\n\n한국투자 Open API로 이제껏 없었던\n나만의 금융 서비스를 만들어보세요.\n원하는 기능이 있는지 검색 바에서 검색해 보세요!\n\n처음 시작하기\n100% 샘플코드\nGithub Re-new\n\nChatGPT · Claude 등 AI 환경과 연동하여 손쉽게,\n새로워진 한국투자 Open API GitHub 샘플 코드로\n투자·자동매매 기능을 쉽고 빠르게 구현해 보세요!\n\nGitHub 바로가기\n한국투자증권\nOpen API\n\n한국투자 Open API로 이제껏 없었던\n나만의 금융 서비스를 만들어보세요.\n원하는 기능이 있는지 검색 바에서 검색해 보세요!\n\n처음 시작하기\n100% 샘플코드\nGithub Re-new\n\nChatGPT · Claude 등 AI 환경과 연동하여 손쉽게,\n새로워진 한국투자 Open API GitHub 샘플 코드로\n투자·자동매매 기능을 쉽고 빠르게 구현해 보세요!\n\nGitHub 바로가기",
+        "links": [
+          {
+            "text": "처음 시작하기",
+            "href": "https://apiportal.koreainvestment.com/about-howto"
+          },
+          {
+            "text": "GitHub 바로가기",
+            "href": "https://github.com/koreainvestment/open-trading-api"
+          },
+          {
+            "text": "처음 시작하기",
+            "href": "https://apiportal.koreainvestment.com/about-howto"
+          },
+          {
+            "text": "GitHub 바로가기",
+            "href": "https://github.com/koreainvestment/open-trading-api"
+          },
+          {
+            "text": "처음 시작하기",
+            "href": "https://apiportal.koreainvestment.com/about-howto"
+          },
+          {
+            "text": "GitHub 바로가기",
+            "href": "https://github.com/koreainvestment/open-trading-api"
+          }
+        ],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "main-visual-slide ico1",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 845,
+          "height": 475,
+          "top": 140,
+          "left": -1802
+        },
+        "text": "한국투자증권\nOpen API\n\n한국투자 Open API로 이제껏 없었던\n나만의 금융 서비스를 만들어보세요.\n원하는 기능이 있는지 검색 바에서 검색해 보세요!\n\n처음 시작하기",
+        "links": [
+          {
+            "text": "처음 시작하기",
+            "href": "https://apiportal.koreainvestment.com/about-howto"
+          }
+        ],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "main-visual-slide ico2",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 845,
+          "height": 475,
+          "top": 140,
+          "left": -957
+        },
+        "text": "100% 샘플코드\nGithub Re-new\n\nChatGPT · Claude 등 AI 환경과 연동하여 손쉽게,\n새로워진 한국투자 Open API GitHub 샘플 코드로\n투자·자동매매 기능을 쉽고 빠르게 구현해 보세요!\n\nGitHub 바로가기",
+        "links": [
+          {
+            "text": "GitHub 바로가기",
+            "href": "https://github.com/koreainvestment/open-trading-api"
+          }
+        ],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "UL",
+        "id": "",
+        "className": "file-slide owl-carousel owl-loaded owl-drag",
+        "position": "relative",
+        "zIndex": 1,
+        "rect": {
+          "width": 394,
+          "height": 246,
+          "top": 707,
+          "left": 966
+        },
+        "text": "FAQ\n\n오류메시지, 자주하는 질문을 FAQ에서 확인\n\nGithub\n\n파이썬 샘플코드 ①REST ②Websocket\n\n종목 정보 파일\n\n매매 및 시세조회 가능한 전체 종목 리스트\n\n테스트 베드\n\nAPI 호출 테스트\n\nFAQ\n\n오류메시지, 자주하는 질문을 FAQ에서 확인\n\nGithub\n\n파이썬 샘플코드 ①REST ②Websocket\n\n종목 정보 파일\n\n매매 및 시세조회 가능한 전체 종목 리스트\n\n테스트 베드\n\nAPI 호출 테스트",
+        "links": [
+          {
+            "text": "",
+            "href": "https://apiportal.koreainvestment.com/community/10000000-0000-0011-0000-000000000002"
+          },
+          {
+            "text": "",
+            "href": "https://apiportal.koreainvestment.com/apiservice-category"
+          },
+          {
+            "text": "",
+            "href": "https://apiportal.koreainvestment.com/testbed-intro"
+          },
+          {
+            "text": "",
+            "href": "https://apiportal.koreainvestment.com/community/10000000-0000-0011-0000-000000000002"
+          },
+          {
+            "text": "",
+            "href": "https://apiportal.koreainvestment.com/apiservice-category"
+          },
+          {
+            "text": "",
+            "href": "https://apiportal.koreainvestment.com/testbed-intro"
+          }
+        ],
+        "images": [
+          {
+            "alt": "FAQ 바로가기 이미지",
+            "src": "https://apiportal.koreainvestment.com/new_inc/img/main/img-service-slide3.svg"
+          },
+          {
+            "alt": "GitHub 바로가기 이미지",
+            "src": "https://apiportal.koreainvestment.com/new_inc/img/main/img-service-slide4.svg"
+          },
+          {
+            "alt": "종목정보 파일 바로가기 이미지",
+            "src": "https://apiportal.koreainvestment.com/new_inc/img/main/img-service-slide1.svg"
+          },
+          {
+            "alt": "테스트 베드 바로가기 이미지",
+            "src": "https://apiportal.koreainvestment.com/new_inc/img/main/img-service-slide2.svg"
+          },
+          {
+            "alt": "FAQ 바로가기 이미지",
+            "src": "https://apiportal.koreainvestment.com/new_inc/img/main/img-service-slide3.svg"
+          },
+          {
+            "alt": "GitHub 바로가기 이미지",
+            "src": "https://apiportal.koreainvestment.com/new_inc/img/main/img-service-slide4.svg"
+          },
+          {
+            "alt": "종목정보 파일 바로가기 이미지",
+            "src": "https://apiportal.koreainvestment.com/new_inc/img/main/img-service-slide1.svg"
+          },
+          {
+            "alt": "테스트 베드 바로가기 이미지",
+            "src": "https://apiportal.koreainvestment.com/new_inc/img/main/img-service-slide2.svg"
+          }
+        ]
+      },
+      {
+        "type": "layer/banner",
+        "tag": "DIV",
+        "id": "__notice_dialog__",
+        "className": "modal notice_dialog show",
+        "position": "fixed",
+        "zIndex": 1060,
+        "rect": {
+          "width": 1440,
+          "height": 900,
+          "top": 0,
+          "left": 0
+        },
+        "text": "Open API 일부 서비스(국내주식 재무분석 API 7종) 종료 안내\n팝업 닫기\n\n안녕하세요, KIS Developers 팀입니다.\n\n\n\n\n항상 저희 KIS Developers Open API 서비스를 이용해 주시는 고객 여러분께 진심으로 감사드립니다.\n\n\n\n\n당사 Open API 서비스 중 일부 기능의 제공 범위 조정에 따라, 아래와 같이 국내주식 종목분석 관련 API 7종의 서비스 종료 및 호출 차단 예정사항을 안내해 드리오니 서비스 이용 및 개발 업무에 차질이 없도록 반드시 참고하시기 바랍니다.\n\n\n\n\n1. 서비스 종료 및 호출 차단 시행일 : 2026년 11월 11일(수) 장종료 후(16:00) 적용\n\n\n\n\n※ 당사 오픈 API 서비스 이용약관 제16조(서비스 변경 및 중지)에 의거하여 본 사전 안내를 게시하며, 시행일 이후에는 신규 등록 앱 및 기존 등록 앱 모두 해당 API 호출이 전면 불가합니다.\n\n\n\n\n2. 서비스 종료 대상 API (총 7개) : Open API 포털 > [국내주식] 종목분석 카테고리 내 아래 7개 API 전체\n\n. 국내주식 대차대조표\n\n. 국내주식 손익계산서\n\n. 국내주식 재무비율\n\n. 국내주식 수익성비율\n\n. 국내주식 기타주요비율\n\n. 국내주식 안정성비율\n\n. 국내주식 성장성비율\n\n \n\n※ 본 API 7종은 원천 정보제공처와의 데이터 라이선스 계약 조항 이행에 따라, Open API를 통한 외부 송출 서비스 제공을 종료하게 되었습니다. 이 점 이용자 여러분의 깊은 양해를 부탁드립니다.\n\n\n\n\n3. 중요 유의사항 및 권장 조치\n\n. 전면 호출 차단: 2026년 11월 11일(수) 16:00 이후에는 기존 앱(appkey)과 신규 신청 앱(appkey) 모두 해당 API를 호출할 경우 에러 코드 및 메시지가 반환되며 데이터 조회가 불가능합니다.\n\n. 사전 조치 요청: 해당 API를 연동하여 웹, 앱, 내부 시스템 등을 운영 중이신 개발자 및 일반 이용자 분들께서는 종료 시행일 이전까지 해당 API 호출 로직을 제거하는 작업을 완료해 주시기 바랍니다.\n\n\n\n\n\n\n\n감사합니다.\n\n오늘 하루 닫기\n닫기",
+        "links": [
+          {
+            "text": "팝업 닫기",
+            "href": "https://apiportal.koreainvestment.com/intro"
+          }
+        ],
+        "images": []
+      },
+      {
+        "type": "layer/banner",
+        "tag": "DIV",
+        "id": "__notice_dialog__",
+        "className": "modal notice_dialog show",
+        "position": "fixed",
+        "zIndex": 1070,
+        "rect": {
+          "width": 1440,
+          "height": 900,
+          "top": 0,
+          "left": 0
+        },
+        "text": "[중요] API 결과값 제공사항 변경에 따른 안내\n팝업 닫기\n\n안녕하세요 , 한국투자증권 Open API 담당자입니다.\n\nAPI 결과 값의 보안 강화 조치 목적으로, 아래 API들의 민감정보 필드를 삭제 예정이오니 이용에 참고 부탁드리겠습니다.\n\n\n\n\n11/10 화\n\n기간별계좌권리현황조회 [국내주식-211] - Output 계좌번호(acno10) 필드 삭제\n\n선물옵션 잔고현황[v1_국내선물-004] , (야간)선물옵션 잔고현황 [국내선물-010] - Output 계좌번호(cano) , 계좌상품코드(acnt_prdt_cd) 필드 삭제\n\n선물옵션 주문체결내역조회[v1_국내선물-003] , (야간)선물옵션 주문체결 내역조회 [국내선물-009]  - Output 종합계좌번호(cano), 종합계좌명(csac_name), 계좌상품코드(acnt_prdt_cd) 필드 삭제\n\n선물옵션 잔고평가손익내역[v1_국내선물-015] - Output 종합계좌번호(cano), 계좌상품코드(acnt_prdt_cd) 필드 삭제\n\n해외선물옵션 당일주문내역조회 [v1_해외선물-004] - Output 종합계좌번호(cano), 계좌상품코드(acnt_prdt_cd) 필드 삭제\n\n해외선물옵션 미결제내역조회(잔고) [v1_해외선물-005] - 종합계좌번호(cano), 계좌상품코드(acnt_prdt_cd) 필드 삭제\n\n\n\n\n11/13 금\n\n해외선물옵션 주문가능조회 [v1_해외선물-006] - 종합계좌번호(cano), 계좌상품코드(acnt_prdt_cd) 필드 삭제\n\n해외선물옵션 기간계좌손익 일별[해외선물-010] - 종합계좌번호(cano), 계좌상품코드(acnt_prdt_cd) 필드 삭제\n\n해외선물옵션 예수금현황[해외선물-012] - 종합계좌번호(cano), 계좌상품코드(acnt_prdt_cd) 필드 삭제\n\n해외선물옵션 일별 주문내역[해외선물-013] - 종합계좌번호(cano), 계좌상품코드(acnt_prdt_cd) 필드 삭제\n\n해외선물옵션 기간계좌거래내역[해외선물-014] - 종합계좌번호(cano), 계좌상품코드(acnt_prdt_cd) 필드 삭제\n\n해외선물옵션 증거금상세 [해외선물-032] - 종합계좌번호(cano), 계좌상품코드(acnt_prdt_cd) 필드 삭제\n\n오늘 하루 닫기\n닫기",
+        "links": [
+          {
+            "text": "팝업 닫기",
+            "href": "https://apiportal.koreainvestment.com/intro"
+          }
+        ],
+        "images": []
+      }
+    ]
+  },
+  "mobile": {
+    "viewport": "mobile",
+    "url": "https://apiportal.koreainvestment.com",
+    "finalUrl": "https://apiportal.koreainvestment.com/intro",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:20:57.190Z",
+    "error": null,
+    "elementsCount": 6,
+    "elements": [
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "main-visual owl-carousel owl-loaded owl-drag",
+        "position": "relative",
+        "zIndex": 1,
+        "rect": {
+          "width": 350,
+          "height": 584,
+          "top": 60,
+          "left": 20
+        },
+        "text": "한국투자증권\nOpen API\n\n한국투자 Open API로 이제껏 없었던\n나만의 금융 서비스를 만들어보세요.\n원하는 기능이 있는지 검색 바에서 검색해 보세요!\n\n처음 시작하기\n100% 샘플코드\nGithub Re-new\n\nChatGPT · Claude 등 AI 환경과 연동하여 손쉽게,\n새로워진 한국투자 Open API GitHub 샘플 코드로\n투자·자동매매 기능을 쉽고 빠르게 구현해 보세요!\n\nGitHub 바로가기\n한국투자증권\nOpen API\n\n한국투자 Open API로 이제껏 없었던\n나만의 금융 서비스를 만들어보세요.\n원하는 기능이 있는지 검색 바에서 검색해 보세요!\n\n처음 시작하기\n100% 샘플코드\nGithub Re-new\n\nChatGPT · Claude 등 AI 환경과 연동하여 손쉽게,\n새로워진 한국투자 Open API GitHub 샘플 코드로\n투자·자동매매 기능을 쉽고 빠르게 구현해 보세요!\n\nGitHub 바로가기\n한국투자증권\nOpen API\n\n한국투자 Open API로 이제껏 없었던\n나만의 금융 서비스를 만들어보세요.\n원하는 기능이 있는지 검색 바에서 검색해 보세요!\n\n처음 시작하기\n100% 샘플코드\nGithub Re-new\n\nChatGPT · Claude 등 AI 환경과 연동하여 손쉽게,\n새로워진 한국투자 Open API GitHub 샘플 코드로\n투자·자동매매 기능을 쉽고 빠르게 구현해 보세요!\n\nGitHub 바로가기",
+        "links": [
+          {
+            "text": "처음 시작하기",
+            "href": "https://apiportal.koreainvestment.com/about-howto"
+          },
+          {
+            "text": "GitHub 바로가기",
+            "href": "https://github.com/koreainvestment/open-trading-api"
+          },
+          {
+            "text": "처음 시작하기",
+            "href": "https://apiportal.koreainvestment.com/about-howto"
+          },
+          {
+            "text": "GitHub 바로가기",
+            "href": "https://github.com/koreainvestment/open-trading-api"
+          },
+          {
+            "text": "처음 시작하기",
+            "href": "https://apiportal.koreainvestment.com/about-howto"
+          },
+          {
+            "text": "GitHub 바로가기",
+            "href": "https://github.com/koreainvestment/open-trading-api"
+          }
+        ],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "main-visual-slide ico1",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 350,
+          "height": 516,
+          "top": 60,
+          "left": -717
+        },
+        "text": "한국투자증권\nOpen API\n\n한국투자 Open API로 이제껏 없었던\n나만의 금융 서비스를 만들어보세요.\n원하는 기능이 있는지 검색 바에서 검색해 보세요!\n\n처음 시작하기",
+        "links": [
+          {
+            "text": "처음 시작하기",
+            "href": "https://apiportal.koreainvestment.com/about-howto"
+          }
+        ],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "main-visual-slide ico2",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 350,
+          "height": 567,
+          "top": 60,
+          "left": -367
+        },
+        "text": "100% 샘플코드\nGithub Re-new\n\nChatGPT · Claude 등 AI 환경과 연동하여 손쉽게,\n새로워진 한국투자 Open API GitHub 샘플 코드로\n투자·자동매매 기능을 쉽고 빠르게 구현해 보세요!\n\nGitHub 바로가기",
+        "links": [
+          {
+            "text": "GitHub 바로가기",
+            "href": "https://github.com/koreainvestment/open-trading-api"
+          }
+        ],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "UL",
+        "id": "",
+        "className": "file-slide owl-carousel owl-loaded owl-drag",
+        "position": "relative",
+        "zIndex": 1,
+        "rect": {
+          "width": 318,
+          "height": 212,
+          "top": 1701,
+          "left": 36
+        },
+        "text": "FAQ\n\n오류메시지, 자주하는 질문을 FAQ에서 확인\n\nGithub\n\n파이썬 샘플코드\n①REST ②Websocket\n\n종목 정보 파일\n\n매매 및 시세조회 가능한 전체 종목 리스트\n\n테스트 베드\n\nAPI 호출 테스트\n\nFAQ\n\n오류메시지, 자주하는 질문을 FAQ에서 확인\n\nGithub\n\n파이썬 샘플코드\n①REST ②Websocket\n\n종목 정보 파일\n\n매매 및 시세조회 가능한 전체 종목 리스트\n\n테스트 베드\n\nAPI 호출 테스트",
+        "links": [
+          {
+            "text": "",
+            "href": "https://apiportal.koreainvestment.com/community/10000000-0000-0011-0000-000000000002"
+          },
+          {
+            "text": "",
+            "href": "https://apiportal.koreainvestment.com/apiservice-category"
+          },
+          {
+            "text": "",
+            "href": "https://apiportal.koreainvestment.com/testbed-intro"
+          },
+          {
+            "text": "",
+            "href": "https://apiportal.koreainvestment.com/community/10000000-0000-0011-0000-000000000002"
+          },
+          {
+            "text": "",
+            "href": "https://apiportal.koreainvestment.com/apiservice-category"
+          },
+          {
+            "text": "",
+            "href": "https://apiportal.koreainvestment.com/testbed-intro"
+          }
+        ],
+        "images": [
+          {
+            "alt": "FAQ 바로가기 이미지",
+            "src": "https://apiportal.koreainvestment.com/new_inc/img/main/img-service-slide3.svg"
+          },
+          {
+            "alt": "GitHub 바로가기 이미지",
+            "src": "https://apiportal.koreainvestment.com/new_inc/img/main/img-service-slide4.svg"
+          },
+          {
+            "alt": "종목정보 파일 바로가기 이미지",
+            "src": "https://apiportal.koreainvestment.com/new_inc/img/main/img-service-slide1.svg"
+          },
+          {
+            "alt": "테스트 베드 바로가기 이미지",
+            "src": "https://apiportal.koreainvestment.com/new_inc/img/main/img-service-slide2.svg"
+          },
+          {
+            "alt": "FAQ 바로가기 이미지",
+            "src": "https://apiportal.koreainvestment.com/new_inc/img/main/img-service-slide3.svg"
+          },
+          {
+            "alt": "GitHub 바로가기 이미지",
+            "src": "https://apiportal.koreainvestment.com/new_inc/img/main/img-service-slide4.svg"
+          },
+          {
+            "alt": "종목정보 파일 바로가기 이미지",
+            "src": "https://apiportal.koreainvestment.com/new_inc/img/main/img-service-slide1.svg"
+          },
+          {
+            "alt": "테스트 베드 바로가기 이미지",
+            "src": "https://apiportal.koreainvestment.com/new_inc/img/main/img-service-slide2.svg"
+          }
+        ]
+      },
+      {
+        "type": "layer/banner",
+        "tag": "DIV",
+        "id": "__notice_dialog__",
+        "className": "modal notice_dialog show",
+        "position": "fixed",
+        "zIndex": 1060,
+        "rect": {
+          "width": 390,
+          "height": 844,
+          "top": 0,
+          "left": 0
+        },
+        "text": "Open API 일부 서비스(국내주식 재무분석 API 7종) 종료 안내\n팝업 닫기\n\n안녕하세요, KIS Developers 팀입니다.\n\n\n\n\n항상 저희 KIS Developers Open API 서비스를 이용해 주시는 고객 여러분께 진심으로 감사드립니다.\n\n\n\n\n당사 Open API 서비스 중 일부 기능의 제공 범위 조정에 따라, 아래와 같이 국내주식 종목분석 관련 API 7종의 서비스 종료 및 호출 차단 예정사항을 안내해 드리오니 서비스 이용 및 개발 업무에 차질이 없도록 반드시 참고하시기 바랍니다.\n\n\n\n\n1. 서비스 종료 및 호출 차단 시행일 : 2026년 11월 11일(수) 장종료 후(16:00) 적용\n\n\n\n\n※ 당사 오픈 API 서비스 이용약관 제16조(서비스 변경 및 중지)에 의거하여 본 사전 안내를 게시하며, 시행일 이후에는 신규 등록 앱 및 기존 등록 앱 모두 해당 API 호출이 전면 불가합니다.\n\n\n\n\n2. 서비스 종료 대상 API (총 7개) : Open API 포털 > [국내주식] 종목분석 카테고리 내 아래 7개 API 전체\n\n. 국내주식 대차대조표\n\n. 국내주식 손익계산서\n\n. 국내주식 재무비율\n\n. 국내주식 수익성비율\n\n. 국내주식 기타주요비율\n\n. 국내주식 안정성비율\n\n. 국내주식 성장성비율\n\n \n\n※ 본 API 7종은 원천 정보제공처와의 데이터 라이선스 계약 조항 이행에 따라, Open API를 통한 외부 송출 서비스 제공을 종료하게 되었습니다. 이 점 이용자 여러분의 깊은 양해를 부탁드립니다.\n\n\n\n\n3. 중요 유의사항 및 권장 조치\n\n. 전면 호출 차단: 2026년 11월 11일(수) 16:00 이후에는 기존 앱(appkey)과 신규 신청 앱(appkey) 모두 해당 API를 호출할 경우 에러 코드 및 메시지가 반환되며 데이터 조회가 불가능합니다.\n\n. 사전 조치 요청: 해당 API를 연동하여 웹, 앱, 내부 시스템 등을 운영 중이신 개발자 및 일반 이용자 분들께서는 종료 시행일 이전까지 해당 API 호출 로직을 제거하는 작업을 완료해 주시기 바랍니다.\n\n\n\n\n\n\n\n감사합니다.\n\n오늘 하루 닫기\n닫기",
+        "links": [
+          {
+            "text": "팝업 닫기",
+            "href": "https://apiportal.koreainvestment.com/intro"
+          }
+        ],
+        "images": []
+      },
+      {
+        "type": "layer/banner",
+        "tag": "DIV",
+        "id": "__notice_dialog__",
+        "className": "modal notice_dialog show",
+        "position": "fixed",
+        "zIndex": 1070,
+        "rect": {
+          "width": 390,
+          "height": 844,
+          "top": 0,
+          "left": 0
+        },
+        "text": "[중요] API 결과값 제공사항 변경에 따른 안내\n팝업 닫기\n\n안녕하세요 , 한국투자증권 Open API 담당자입니다.\n\nAPI 결과 값의 보안 강화 조치 목적으로, 아래 API들의 민감정보 필드를 삭제 예정이오니 이용에 참고 부탁드리겠습니다.\n\n\n\n\n11/10 화\n\n기간별계좌권리현황조회 [국내주식-211] - Output 계좌번호(acno10) 필드 삭제\n\n선물옵션 잔고현황[v1_국내선물-004] , (야간)선물옵션 잔고현황 [국내선물-010] - Output 계좌번호(cano) , 계좌상품코드(acnt_prdt_cd) 필드 삭제\n\n선물옵션 주문체결내역조회[v1_국내선물-003] , (야간)선물옵션 주문체결 내역조회 [국내선물-009]  - Output 종합계좌번호(cano), 종합계좌명(csac_name), 계좌상품코드(acnt_prdt_cd) 필드 삭제\n\n선물옵션 잔고평가손익내역[v1_국내선물-015] - Output 종합계좌번호(cano), 계좌상품코드(acnt_prdt_cd) 필드 삭제\n\n해외선물옵션 당일주문내역조회 [v1_해외선물-004] - Output 종합계좌번호(cano), 계좌상품코드(acnt_prdt_cd) 필드 삭제\n\n해외선물옵션 미결제내역조회(잔고) [v1_해외선물-005] - 종합계좌번호(cano), 계좌상품코드(acnt_prdt_cd) 필드 삭제\n\n\n\n\n11/13 금\n\n해외선물옵션 주문가능조회 [v1_해외선물-006] - 종합계좌번호(cano), 계좌상품코드(acnt_prdt_cd) 필드 삭제\n\n해외선물옵션 기간계좌손익 일별[해외선물-010] - 종합계좌번호(cano), 계좌상품코드(acnt_prdt_cd) 필드 삭제\n\n해외선물옵션 예수금현황[해외선물-012] - 종합계좌번호(cano), 계좌상품코드(acnt_prdt_cd) 필드 삭제\n\n해외선물옵션 일별 주문내역[해외선물-013] - 종합계좌번호(cano), 계좌상품코드(acnt_prdt_cd) 필드 삭제\n\n해외선물옵션 기간계좌거래내역[해외선물-014] - 종합계좌번호(cano), 계좌상품코드(acnt_prdt_cd) 필드 삭제\n\n해외선물옵션 증거금상세 [해외선물-032] - 종합계좌번호(cano), 계좌상품코드(acnt_prdt_cd) 필드 삭제\n\n오늘 하루 닫기\n닫기",
+        "links": [
+          {
+            "text": "팝업 닫기",
+            "href": "https://apiportal.koreainvestment.com/intro"
+          }
+        ],
+        "images": []
+      }
+    ]
+  },
+  "summary": {
+    "hasPopupsOrBanners": true,
+    "desktopCount": 6,
+    "mobileCount": 6
+  }
+}

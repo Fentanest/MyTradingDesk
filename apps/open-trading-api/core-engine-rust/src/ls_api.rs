@@ -188,20 +188,11 @@ pub(crate) async fn ls_domestic_fundamentals(
     }
     let exchange = ls_exchgubun(q.exchange.as_deref(), "U");
     let axis = kis_axis(&exchange);
-    let (quote, financial, basic) = tokio::join!(
+    let (quote, basic) = tokio::join!(
         wts_kis(
             &state,
             "FHKST01010100",
             &[("FID_COND_MRKT_DIV_CODE", axis), ("FID_INPUT_ISCD", code)]
-        ),
-        wts_kis(
-            &state,
-            "FHKST66430300",
-            &[
-                ("FID_DIV_CLS_CODE", "0"),
-                ("fid_cond_mrkt_div_code", "J"),
-                ("fid_input_iscd", code)
-            ]
         ),
         wts_kis(
             &state,
@@ -213,18 +204,17 @@ pub(crate) async fn ls_domestic_fundamentals(
     let fields = kis_fundamental_fields(block);
     let errors: Vec<String> = [
         ("FHKST01010100", &quote),
-        ("FHKST66430300", &financial),
         ("CTPF1002R", &basic),
     ]
     .into_iter()
     .filter_map(|(tr, r)| r.as_ref().err().map(|e| format!("{tr}:{}", e.1 .0)))
     .collect();
     Ok(Json(
-        json!({"source":"kis","trs":["FHKST01010100","FHKST66430300","CTPF1002R"],"code":code,"exchange":exchange,
+        json!({"source":"kis","trs":["FHKST01010100","CTPF1002R"],"code":code,"exchange":exchange,
       "available":block.is_some_and(|b|b.as_object().is_some_and(|o|!o.is_empty())),"partial":!errors.is_empty() || fields.as_object().is_some_and(|o|o.values().any(Value::is_null)),"fields":fields,"errors":errors,
-      "financial_ratios":financial.as_ref().ok().and_then(|v|v.get("output")),"basic_info":basic.as_ref().ok().and_then(|v|v.get("output")),
-      "raw_availability":{"FHKST01010100":quote.is_ok(),"FHKST66430300":financial.is_ok(),"CTPF1002R":basic.is_ok()},
-      "unavailable_reason":"missing or blank provider fields remain null; financial/basic information is issuer-level, independent of the selected quote venue"}),
+      "financial_ratios":null,"basic_info":basic.as_ref().ok().and_then(|v|v.get("output")),
+      "raw_availability":{"FHKST01010100":quote.is_ok(),"FHKST66430300":false,"CTPF1002R":basic.is_ok()},
+      "unavailable_reason":"KIS financial-ratio service ended 2026-11-11; financial_ratios remains null; missing or blank provider fields remain null; financial/basic information is issuer-level, independent of the selected quote venue"}),
     ))
 }
 
@@ -1927,6 +1917,8 @@ mod p3e_tests {
         assert_eq!(fundamentals["fields"]["foreign_ownership"], 25.0);
         assert_eq!(fundamentals["fields"]["per"], -3.5);
         assert!(fundamentals["fields"]["credit_ratio"].is_null());
+        assert!(fundamentals["financial_ratios"].is_null());
+        assert_eq!(fundamentals["raw_availability"]["FHKST66430300"], false);
         let flow = ls_investor_flow(
             State(state.clone()),
             Path("005930".into()),
@@ -2040,10 +2032,11 @@ mod p3e_tests {
         assert_eq!(future["master"]["shcode"], "101S09");
         assert_eq!(ls_calls.load(Ordering::SeqCst), 0);
         let calls = calls.lock().unwrap();
-        // 3 fundamentals + 1 stock flow + 1 ranking + 2 market history +
+        // 2 fundamentals + 1 stock flow + 1 ranking + 2 market history +
         // 1 index chart + 2 index investor pages + 1 member + 3 catalogs +
         // 1 index quote + 2 short/loan + 3 future legs.
-        assert_eq!(calls.len(), 20);
+        assert_eq!(calls.len(), 19);
+        assert!(!calls.iter().any(|(tr, _)| tr == "FHKST66430300"));
         assert!(calls.iter().any(|(tr, q)| tr == "HHPST074500C0"
             && q.get("MRKT_DIV_CLS_CODE").map(String::as_str) == Some("3")));
         assert!(calls.iter().any(|(tr, q)| tr == "FHPTJ04160001"

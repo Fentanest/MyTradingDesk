@@ -6,6 +6,7 @@ package handlers
 import (
 	"fmt"
 	"github.com/gofiber/fiber/v2"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/kis"
 	"io"
 	"log"
 	"net/http"
@@ -18,14 +19,14 @@ var wtsMemberMasterClient = &http.Client{Timeout: 10 * time.Second}
 
 func RegisterWTSStockInfoInternal(app fiber.Router, d *Deps) {
 	app.Get("/internal/wts-stock-info/:tr", func(c *fiber.Ctx) error {
+		if kis.RetiredFinancialTR(c.Params("tr")) {
+			return errJSON(c, fiber.StatusGone, "한국투자증권 재무분석 API 서비스 종료 (2026-11-11)")
+		}
 		var path, keys string
 		switch c.Params("tr") {
 		case "FHKST01010100":
 			path = "/uapi/domestic-stock/v1/quotations/inquire-price"
 			keys = "FID_COND_MRKT_DIV_CODE FID_INPUT_ISCD"
-		case "FHKST66430300":
-			path = "/uapi/domestic-stock/v1/finance/financial-ratio"
-			keys = "FID_DIV_CLS_CODE fid_cond_mrkt_div_code fid_input_iscd"
 		case "CTPF1002R":
 			path = "/uapi/domestic-stock/v1/quotations/search-stock-info"
 			keys = "PRDT_TYPE_CD PDNO"

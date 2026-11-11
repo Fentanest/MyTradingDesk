@@ -905,7 +905,7 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     return {bar: {time:bar.startTs, open:bar.open, high:bar.high, low:bar.low, close:bar.close, volume:bar.volume},
       label: etClockLabel(bar.startTs), plotTs: bar.startTs, tsEnd: bar.endTs ?? undefined,
       continuityEnd: bar.endTs ?? undefined,
-      metadata: {marketSession: binding?.marketSession ?? null, attribution: binding?.attribution ?? "unconfirmed",
+      metadata: {tradingDate:bar.tradingDate,marketSession: binding?.marketSession ?? null, attribution: binding?.attribution ?? "unconfirmed",
         attributionReason: binding?.reason ?? minuteSeries.deskChartReason},
     };
   }));

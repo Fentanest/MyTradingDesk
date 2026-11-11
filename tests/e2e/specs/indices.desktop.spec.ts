@@ -106,3 +106,31 @@ test("U9 visual absence one and error captures",async({page},info)=>{
   await page.screenshot({path:path.join(capture,`${info.project.name}-${theme}-${scenario}.png`),fullPage:true});
  }
 });
+
+test("B14 B15 closed daily indices retain supplied values and original dates", async ({page},info) => {
+  await page.clock.setFixedTime(new Date("2026-09-07T03:00:00Z"));
+  await installIndicesFixture(page);
+  await page.route("**/api/domestic-stock/quote/inquire-daily-indexchartprice?**", async route => {
+    const code = new URL(route.request().url()).searchParams.get("FID_INPUT_ISCD");
+    const price = code === "1001" ? 850 : 3200;
+    await route.fulfill({json:{status:"success",data:{output2:[],display_bars:[
+      {stck_bsop_date:"20260903",bstp_nmix_prpr:price,bstp_nmix_oprc:price,bstp_nmix_hgpr:price,bstp_nmix_lwpr:price,acml_vol:10},
+      {stck_bsop_date:"20260902",bstp_nmix_prpr:price-1,bstp_nmix_oprc:price-1,bstp_nmix_hgpr:price-1,bstp_nmix_lwpr:price-1,acml_vol:10},
+    ],freshness:"stale",stale:true,cache_verified:false,data_as_of:"20260903",stale_reason:"provider_unavailable"}}});
+  });
+  await page.route("**/api/overseas-stock/quote/index-series/**", async route => {
+    await route.fulfill({json:{candles:[],display_bars:[
+      {ts:DAILY,open:5502,high:5502,low:5502,close:5502,volume:10},
+      {ts:DAILY-86400,open:5501,high:5501,low:5501,close:5501,volume:10},
+    ],stale:true,cache_verified:false,data_as_of:"20260903",stale_reason:"provider_unavailable"}});
+  });
+  await page.goto(`${gateway}/trading/markets/indices`,{waitUntil:"networkidle"});
+  await page.getByRole("button",{name:"일",exact:true}).click();
+  const chart=page.locator(".ds-indices-chart");
+  await expect(chart.locator('[data-series-key="major:kospi"]')).toHaveAttribute("data-series-last-time",String(DAILY));
+  await expect(page.getByTestId("indices-data-state")).toContainText("마지막 조회");
+  await page.getByRole("button",{name:"S&P 500 비교선 추가",exact:true}).click();
+  await expect(chart.locator('[data-series-key="major:spx"]')).toHaveAttribute("data-series-last-time",String(DAILY));
+  const capture=path.join(artifacts,"closed-index-captures");mkdirSync(capture,{recursive:true});
+  await page.screenshot({path:path.join(capture,`${info.project.name}.png`),fullPage:true});
+});

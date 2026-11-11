@@ -1,0 +1,729 @@
+{
+  "id" : "d0e216e0-10d9-479f-8a4d-e175b8bae307",
+  "trCode" : "CSPAT00801",
+  "name" : "현물취소주문",
+  "description" : "주문과 관련된 서비스를 확인할 수 있습니다.",
+  "httpMethod" : "POST",
+  "accessUrl" : "/stock/order",
+  "contentType" : "application/json; charset=UTF-8",
+  "domain" : "https://openapi.ls-sec.co.kr:8080",
+  "protocolType" : "REST",
+  "transactionPerSec" : "3",
+  "realtime" : false,
+  "request" : [ {
+    "name" : "OrgOrdNo",
+    "koName" : "원주문번호",
+    "type" : "Number",
+    "required" : true,
+    "length" : "10",
+    "description" : null,
+    "example" : "171011"
+  }, {
+    "name" : "IsuNo",
+    "koName" : "종목번호",
+    "type" : "String",
+    "required" : true,
+    "length" : "12",
+    "description" : "주식 : 종목코드 or A+종목코드(모의투자는 A+종목코드)\nELW : J+종목코드\nETN : Q+종목코드",
+    "example" : "A005930"
+  }, {
+    "name" : "OrdQty",
+    "koName" : "주문수량",
+    "type" : "Number",
+    "required" : true,
+    "length" : "16",
+    "description" : null,
+    "example" : "1"
+  } ],
+  "response" : [ {
+    "name" : "RecCnt",
+    "koName" : "레코드갯수",
+    "type" : "Number",
+    "required" : null,
+    "length" : "5",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "OrgOrdNo",
+    "koName" : "원주문번호",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "AcntNo",
+    "koName" : "계좌번호",
+    "type" : "String",
+    "required" : null,
+    "length" : "20",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "InptPwd",
+    "koName" : "입력비밀번호",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "IsuNo",
+    "koName" : "종목번호",
+    "type" : "String",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "OrdQty",
+    "koName" : "주문수량",
+    "type" : "Number",
+    "required" : null,
+    "length" : "16",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "CommdaCode",
+    "koName" : "통신매체코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "GrpId",
+    "koName" : "그룹ID",
+    "type" : "String",
+    "required" : null,
+    "length" : "20",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "StrtgCode",
+    "koName" : "전략코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "OrdSeqNo",
+    "koName" : "주문회차",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "PtflNo",
+    "koName" : "포트폴리오번호",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "BskNo",
+    "koName" : "바스켓번호",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "TrchNo",
+    "koName" : "트렌치번호",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "ItemNo",
+    "koName" : "아이템번호",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "RecCnt",
+    "koName" : "레코드갯수",
+    "type" : "Number",
+    "required" : null,
+    "length" : "5",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "OrdNo",
+    "koName" : "주문번호",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "PrntOrdNo",
+    "koName" : "모주문번호",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "OrdTime",
+    "koName" : "주문시각",
+    "type" : "String",
+    "required" : null,
+    "length" : "9",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "OrdMktCode",
+    "koName" : "주문시장코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "OrdPtnCode",
+    "koName" : "주문유형코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "ShtnIsuNo",
+    "koName" : "단축종목번호",
+    "type" : "String",
+    "required" : null,
+    "length" : "9",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "PrgmOrdprcPtnCode",
+    "koName" : "프로그램호가유형코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "2",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "StslOrdprcTpCode",
+    "koName" : "공매도호가구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "StslAbleYn",
+    "koName" : "공매도가능여부",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "MgntrnCode",
+    "koName" : "신용거래코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "3",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "LoanDt",
+    "koName" : "대출일",
+    "type" : "String",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "CvrgOrdTp",
+    "koName" : "반대매매주문구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "LpYn",
+    "koName" : "유동성공급자여부",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "MgempNo",
+    "koName" : "관리사원번호",
+    "type" : "String",
+    "required" : null,
+    "length" : "9",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "BnsTpCode",
+    "koName" : "매매구분",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "SpareOrdNo",
+    "koName" : "예비주문번호",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "CvrgSeqno",
+    "koName" : "반대매매일련번호",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "RsvOrdNo",
+    "koName" : "예약주문번호",
+    "type" : "Number",
+    "required" : null,
+    "length" : "10",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "AcntNm",
+    "koName" : "계좌명",
+    "type" : "String",
+    "required" : null,
+    "length" : "40",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "IsuNm",
+    "koName" : "종목명",
+    "type" : "String",
+    "required" : null,
+    "length" : "40",
+    "description" : null,
+    "example" : ""
+  } ],
+  "requestHeaderFields" : [ {
+    "name" : "content-type",
+    "koName" : "컨텐츠타입",
+    "type" : "String",
+    "required" : true,
+    "length" : "100",
+    "description" : "LS증권 제공 API를 호출하기 위한 Request Body 데이터 포맷으로 \"application/json; charset=utf-8 설정\"",
+    "example" : ""
+  }, {
+    "name" : "authorization",
+    "koName" : "접근토큰",
+    "type" : "String",
+    "required" : true,
+    "length" : "1000",
+    "description" : "OAuth 토큰이 필요한 API 경우 발급한 Access Token을 설정하기 위한 Request Heaeder Parameter",
+    "example" : ""
+  }, {
+    "name" : "tr_cd",
+    "koName" : "거래 CD",
+    "type" : "String",
+    "required" : true,
+    "length" : "10",
+    "description" : "LS증권 거래코드",
+    "example" : ""
+  }, {
+    "name" : "tr_cont",
+    "koName" : "연속 거래 여부",
+    "type" : "String",
+    "required" : true,
+    "length" : "1",
+    "description" : "연속거래 여부\nY:연속○\nN:연속×",
+    "example" : ""
+  }, {
+    "name" : "tr_cont_key",
+    "koName" : "연속 거래 Key",
+    "type" : "String",
+    "required" : true,
+    "length" : "18",
+    "description" : "연속일 경우 그전에 내려온 연속키 값 올림",
+    "example" : ""
+  }, {
+    "name" : "mac_address",
+    "koName" : "MAC 주소",
+    "type" : "String",
+    "required" : true,
+    "length" : "12",
+    "description" : "법인인 경우 필수 세팅",
+    "example" : ""
+  } ],
+  "responseHeaderFields" : [ {
+    "name" : "content-type",
+    "koName" : "컨텐츠타입",
+    "type" : "String",
+    "required" : null,
+    "length" : "100",
+    "description" : "LS증권 제공 API를 호출하기 위한 Request Body 데이터 포맷으로 \"application/json; charset=utf-8 설정\"",
+    "example" : ""
+  }, {
+    "name" : "tr_cd",
+    "koName" : "거래 CD",
+    "type" : "String",
+    "required" : null,
+    "length" : "10",
+    "description" : "LS증권 거래코드",
+    "example" : ""
+  }, {
+    "name" : "tr_cont",
+    "koName" : "연속 거래 여부",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : "연속거래 여부\nY:연속○\nN:연속×",
+    "example" : ""
+  }, {
+    "name" : "tr_cont_key",
+    "koName" : "연속 거래 Key",
+    "type" : "String",
+    "required" : null,
+    "length" : "18",
+    "description" : "연속일 경우 그전에 내려온 연속키 값 올림",
+    "example" : ""
+  } ],
+  "requestBlocks" : [ {
+    "name" : "CSPAT00801InBlock1",
+    "koName" : null,
+    "fields" : [ {
+      "name" : "OrgOrdNo",
+      "koName" : "원주문번호",
+      "type" : "Number",
+      "required" : true,
+      "length" : "10",
+      "description" : null,
+      "example" : "171011"
+    }, {
+      "name" : "IsuNo",
+      "koName" : "종목번호",
+      "type" : "String",
+      "required" : true,
+      "length" : "12",
+      "description" : "주식 : 종목코드 or A+종목코드(모의투자는 A+종목코드)\nELW : J+종목코드\nETN : Q+종목코드",
+      "example" : "A005930"
+    }, {
+      "name" : "OrdQty",
+      "koName" : "주문수량",
+      "type" : "Number",
+      "required" : true,
+      "length" : "16",
+      "description" : null,
+      "example" : "1"
+    } ]
+  } ],
+  "responseBlocks" : [ {
+    "name" : "CSPAT00801OutBlock1",
+    "koName" : null,
+    "fields" : [ {
+      "name" : "RecCnt",
+      "koName" : "레코드갯수",
+      "type" : "Number",
+      "required" : null,
+      "length" : "5",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "OrgOrdNo",
+      "koName" : "원주문번호",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "AcntNo",
+      "koName" : "계좌번호",
+      "type" : "String",
+      "required" : null,
+      "length" : "20",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "InptPwd",
+      "koName" : "입력비밀번호",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "IsuNo",
+      "koName" : "종목번호",
+      "type" : "String",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "OrdQty",
+      "koName" : "주문수량",
+      "type" : "Number",
+      "required" : null,
+      "length" : "16",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "CommdaCode",
+      "koName" : "통신매체코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "GrpId",
+      "koName" : "그룹ID",
+      "type" : "String",
+      "required" : null,
+      "length" : "20",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "StrtgCode",
+      "koName" : "전략코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "OrdSeqNo",
+      "koName" : "주문회차",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "PtflNo",
+      "koName" : "포트폴리오번호",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "BskNo",
+      "koName" : "바스켓번호",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "TrchNo",
+      "koName" : "트렌치번호",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "ItemNo",
+      "koName" : "아이템번호",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    } ]
+  }, {
+    "name" : "CSPAT00801OutBlock2",
+    "koName" : null,
+    "fields" : [ {
+      "name" : "RecCnt",
+      "koName" : "레코드갯수",
+      "type" : "Number",
+      "required" : null,
+      "length" : "5",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "OrdNo",
+      "koName" : "주문번호",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "PrntOrdNo",
+      "koName" : "모주문번호",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "OrdTime",
+      "koName" : "주문시각",
+      "type" : "String",
+      "required" : null,
+      "length" : "9",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "OrdMktCode",
+      "koName" : "주문시장코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "OrdPtnCode",
+      "koName" : "주문유형코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "ShtnIsuNo",
+      "koName" : "단축종목번호",
+      "type" : "String",
+      "required" : null,
+      "length" : "9",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "PrgmOrdprcPtnCode",
+      "koName" : "프로그램호가유형코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "2",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "StslOrdprcTpCode",
+      "koName" : "공매도호가구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "StslAbleYn",
+      "koName" : "공매도가능여부",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "MgntrnCode",
+      "koName" : "신용거래코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "3",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "LoanDt",
+      "koName" : "대출일",
+      "type" : "String",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "CvrgOrdTp",
+      "koName" : "반대매매주문구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "LpYn",
+      "koName" : "유동성공급자여부",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "MgempNo",
+      "koName" : "관리사원번호",
+      "type" : "String",
+      "required" : null,
+      "length" : "9",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "BnsTpCode",
+      "koName" : "매매구분",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "SpareOrdNo",
+      "koName" : "예비주문번호",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "CvrgSeqno",
+      "koName" : "반대매매일련번호",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "RsvOrdNo",
+      "koName" : "예약주문번호",
+      "type" : "Number",
+      "required" : null,
+      "length" : "10",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "AcntNm",
+      "koName" : "계좌명",
+      "type" : "String",
+      "required" : null,
+      "length" : "40",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "IsuNm",
+      "koName" : "종목명",
+      "type" : "String",
+      "required" : null,
+      "length" : "40",
+      "description" : null,
+      "example" : ""
+    } ]
+  } ],
+  "requestBlock" : "CSPAT00801InBlock1",
+  "requestExtras" : null,
+  "requestHeaders" : [ "content-type", "authorization", "tr_cd", "tr_cont", "tr_cont_key", "mac_address" ],
+  "codeSamples" : {
+    "origin" : null,
+    "python" : "import requests\n\nURL = \"https://openapi.ls-sec.co.kr:8080/stock/order\"\nheaders = {\n    \"content-type\": \"application/json; charset=utf-8\",\n    \"authorization\": f\"Bearer {ACCESS_TOKEN}\",\n    \"tr_cd\": \"CSPAT00801\",\n    \"tr_cont\": \"N\",\n    \"tr_cont_key\": \"\",\n    \"mac_address\": \"\",\n}\nbody = {\n  \"CSPAT00801InBlock1\" : {\n    \"OrgOrdNo\" : 171011,\n    \"IsuNo\" : \"A005930\",\n    \"OrdQty\" : 1\n  }\n}\n\nres = requests.post(URL, headers=headers, json=body)\nprint(res.json())",
+    "java" : "HttpClient client = HttpClient.newHttpClient();\nString body = \"{\\\"CSPAT00801InBlock1\\\":{\\\"OrgOrdNo\\\":171011,\\\"IsuNo\\\":\\\"A005930\\\",\\\"OrdQty\\\":1}}\";\n\nHttpRequest req = HttpRequest.newBuilder()\n        .uri(URI.create(\"https://openapi.ls-sec.co.kr:8080/stock/order\"))\n        .header(\"content-type\", \"application/json; charset=utf-8\")\n        .header(\"authorization\", \"Bearer \" + accessToken)\n        .header(\"tr_cd\", \"CSPAT00801\")\n        .header(\"tr_cont\", \"N\")\n        .header(\"tr_cont_key\", \"\")\n        .header(\"mac_address\", \"\")\n        .POST(HttpRequest.BodyPublishers.ofString(body))\n        .build();\n\nHttpResponse<String> res = client.send(req, HttpResponse.BodyHandlers.ofString());\nSystem.out.println(res.body());",
+    "javascript" : "const res = await fetch(\"https://openapi.ls-sec.co.kr:8080/stock/order\", {\n  method: \"POST\",\n  headers: {\n    \"content-type\": \"application/json; charset=utf-8\",\n    \"authorization\": `Bearer ${ACCESS_TOKEN}`,\n    \"tr_cd\": \"CSPAT00801\",\n    \"tr_cont\": \"N\",\n    \"tr_cont_key\": \"\",\n    \"mac_address\": \"\",\n  },\n  body: JSON.stringify(\n    {\n      \"CSPAT00801InBlock1\" : {\n        \"OrgOrdNo\" : 171011,\n        \"IsuNo\" : \"A005930\",\n        \"OrdQty\" : 1\n      }\n    }\n  ),\n});\n\nconst data = await res.json();\nconsole.log(data);"
+  },
+  "responseExample" : "{\n    \"rsp_cd\": \"00156\",\n    \"CSPAT00801OutBlock2\": {\n        \"MgntrnCode\": \"000\",\n        \"BnsTpCode\": \"2\",\n        \"CvrgSeqno\": 0,\n        \"MgempNo\": \"999999106\",\n        \"SpareOrdNo\": 0,\n        \"OrdNo\": 84006,\n        \"PrntOrdNo\": 84005,\n        \"PrgmOrdprcPtnCode\": \"00\",\n        \"OrdMktCode\": \"10\",\n        \"IsuNm\": \"삼성전자\",\n        \"ShtnIsuNo\": \"A005930\",\n        \"RecCnt\": 1,\n        \"OrdTime\": \"133018980\",\n        \"StslAbleYn\": \"0\",\n        \"AcntNm\": \"우우돌\",\n        \"StslOrdprcTpCode\": \"0\",\n        \"LoanDt\": \"00000000\",\n        \"RsvOrdNo\": 0,\n        \"OrdPtnCode\": \"02\",\n        \"LpYn\": \"0\",\n        \"CvrgOrdTp\": \"0\"\n    },\n    \"CSPAT00801OutBlock1\": {\n        \"InptPwd\": \"********\",\n        \"TrchNo\": 0,\n        \"OrgOrdNo\": 84005,\n        \"BskNo\": 0,\n        \"StrtgCode\": \"\",\n        \"OrdQty\": 1,\n        \"CommdaCode\": \"40\",\n        \"RecCnt\": 1,\n        \"IsuNo\": \"A005930\",\n        \"OrdSeqNo\": 0,\n        \"ItemNo\": 0,\n        \"AcntNo\": \"20011132702\",\n        \"PtflNo\": 0,\n        \"GrpId\": \"\"\n    },\n    \"rsp_msg\": \"취소주문이 완료되었습니다.\"\n}"
+}

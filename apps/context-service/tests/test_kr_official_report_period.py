@@ -96,3 +96,45 @@ def test_corrected_quarter_and_half_reports_replace_stale_annual(monkeypatch):
     picked, _ = _pick(monkeypatch, [h1_fix, q1_fix, annual], "2026-10-20")
     assert picked["rcept_no"] == "6"
     assert kr_official._report_code_from_name(picked["report_nm"]) == "11012"
+
+
+@pytest.mark.parametrize(
+    ("month", "report_nm", "expected_year", "expected_code"),
+    [
+        (3, "사업보고서 (2026.03)", "2025", "11011"),
+        (3, "분기보고서 (2025.06)", "2025", "11013"),
+        (3, "분기보고서 (2025.12)", "2025", "11014"),
+        (6, "사업보고서 (2026.06)", "2025", "11011"),
+        (6, "분기보고서 (2025.09)", "2025", "11013"),
+        (6, "분기보고서 (2026.03)", "2025", "11014"),
+        (9, "사업보고서 (2026.09)", "2025", "11011"),
+        (9, "분기보고서 (2025.12)", "2025", "11013"),
+        (9, "분기보고서 (2026.06)", "2025", "11014"),
+        (12, "사업보고서 (2025.12)", "2025", "11011"),
+        (12, "분기보고서 (2025.03)", "2025", "11013"),
+        (12, "반기보고서 (2025.06)", "2025", "11012"),
+        (12, "분기보고서 (2025.09)", "2025", "11014"),
+        # 결산월 미확정: 기존 선택을 유지하며 새 안내 문구를 만들지 않는다.
+        (None, "사업보고서 (2026.03)", "2026", "11011"),
+        (None, "분기보고서 (2025.09)", "2025", "11014"),
+    ],
+)
+def test_snapshot_query_reuses_cached_company_fiscal_month(monkeypatch, month, report_nm, expected_year, expected_code):
+    monkeypatch.setenv("OPENDART_API_KEY", "dummy")
+    monkeypatch.setattr(kr_official, "_find_latest_periodic_report", lambda *_a: {"report_nm": report_nm, "rcept_dt": "20261112", "rcept_no": "fixture"})
+    monkeypatch.setattr(kr_official, "_resolve_corp_meta", lambda *_a: {"corp_code": "fixture"})
+    cached_reads, requests = [], []
+    def cached(*args, **kwargs):
+        cached_reads.append((args[:2], kwargs["scope"]))
+        return {"panels": {"company_overview": {"markdown": f"Fiscal Year End: {month:02}"}}} if month else None
+    def request(endpoint, params, **kwargs):
+        requests.append((endpoint, params))
+        return {"list": [{"rcept_no": "fixture", "sj_nm": "재무상태표", "account_nm": "자산총계", "thstrm_amount": "100"}]}
+    monkeypatch.setattr(kr_official, "load_latest_bundle", cached)
+    monkeypatch.setattr(kr_official, "_request_json", request)
+    rendered = kr_official.get_financial_statement_details_dart("009150.KS", "2026-11-12")
+    assert cached_reads == [(("kr", "009150"), "company_overview")]
+    assert len(requests) == 1 and requests[0][0] == "fnlttSinglAcntAll.json"
+    assert (requests[0][1]["bsns_year"], requests[0][1]["reprt_code"]) == (expected_year, expected_code)
+    assert rendered.startswith("## OpenDART detailed financial statements")
+    assert "자산총계 = 100 KRW" in rendered

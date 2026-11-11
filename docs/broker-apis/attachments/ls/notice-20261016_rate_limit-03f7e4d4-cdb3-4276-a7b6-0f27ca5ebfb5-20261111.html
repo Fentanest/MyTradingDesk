@@ -1,0 +1,75 @@
+<div class="notice-detail" id="noticeDetail">
+    
+    
+
+    
+    
+        <a class="detail-back" href="#" @click.prevent="view = 'list'; window.scrollTo({ top: 0, behavior: 'auto' })"
+           hx-target="#noticeListWrap" hx-swap="outerHTML" hx-get="/community/10000000-0000-0011-0000-000000000001?tab=&amp;page=0">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                 stroke-linejoin="round">
+                <path d="M19 12H5M11 18l-6-6 6-6"/>
+            </svg>
+            목록으로</a>
+        <div class="detail-head">
+            <div class="detail-badges">
+        
+                
+                    <span class="cat-badge open">OPEN API</span>
+                    
+                    
+                
+            </div>
+            <h1 class="detail-title">[공지] OPEN API 시스템작업 및 1차 유량제어 시행 안내</h1>
+            <div class="detail-meta">
+        <span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+               stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="18" rx="2"/>
+            <path d="M16 2v4M8 2v4M3 10h18"/>
+          </svg>
+          <span>2026-10-16</span>
+        </span>
+                <span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+               stroke-linejoin="round">
+            <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/>
+            <circle cx="12" cy="12" r="3"/>
+          </svg>조회 <span>2,145</span></span>
+            </div>
+        </div>
+        <div class="detail-prose"><p style="font-size: 16px; letter-spacing: -0.6px;">안녕하세요.</p><p style="font-size: 16px; letter-spacing: -0.6px;"><br></p><p style="font-size: 16px; letter-spacing: -0.6px;">당사 OPEN API 시스템 작업으로 인한 서비스 이용의 일시 제한과 유량제어&nbsp;<span style="letter-spacing: -0.6px;">1차</span><span style="letter-spacing: -0.6px;">&nbsp;</span><span style="letter-spacing: -0.6px;">시행을 아래와 같이 안내드립니다.</span></p><p style="font-size: 16px; letter-spacing: -0.6px;"><br></p><p style=""><span style="font-size: 16px;">1. 시스템 작업</span></p><p style=""><span style="font-size: 16px;">&nbsp; 1) 일시</span></p><p style=""><span style="font-size: 16px;">&nbsp; &nbsp; - 2026년 10월 31일(토) 08:00 ~ 12:00 (총 4시간)</span></p><p style=""><span style="font-size: 16px;"><br></span></p><p style=""><span style="font-size: 16px;">&nbsp; 2) 사유</span></p><p style=""><span style="font-size: 16px;">&nbsp; &nbsp; - 당사 OPEN API 시스템 개선 작업</span></p><p style=""><span style="font-size: 16px;"><br></span></p><p style=""><span style="font-size: 16px;">2. 유량제어 시행</span></p><p style=""><span style="font-size: 16px;">&nbsp; * OPEN API 서비스의 과도한 트레픽 유입을 방지하여 고객님께 지속적으로 양질의 서비스를 제공하고자 유량제어를 시행합니다.</span></p><p style=""><span style="font-size: 16px;"><br></span></p><p style=""><span style="font-size: 16px;">&nbsp; 1) 적용일시</span></p><p style=""><span style="font-size: 16px;">&nbsp; &nbsp; - 2026년 10월 31일 08:00~</span></p><p style=""><span style="font-size: 16px;"><br></span></p><p style=""><span style="font-size: 16px;">2) 변경내용</span></p><p style=""><span style="font-size: 16px;">&nbsp; &nbsp;① 기존</span></p><p style=""><span style="font-size: 16px;">&nbsp; &nbsp; &nbsp; - 세션 : 계좌(앱키) 무제한 및 IP당 20개</span></p><p style=""><span style="font-size: 16px;"><br></span></p><p style=""><span style="font-size: 16px;">&nbsp; &nbsp;② 1차변경 사항</span></p><p style=""><span style="font-size: 16px;">&nbsp; &nbsp; &nbsp; - 세션 : 계좌(앱키)당 3개</span></p><p style=""><span style="font-size: 16px;"><br></span></p><p style=""><span style="font-size: 16px;">※ 향후 구독갯수 제한 예정입니다.</span></p><p style="font-size: 16px; letter-spacing: -0.6px;"><br></p><p style="font-size: 16px; letter-spacing: -0.6px;">기타 궁금하신 점 있으신 경우 고객지원 &gt; 고객문의를 통해 문의주시면 성심껏 답변해드리겠으며 항상 더 나은 서비스를 제공할 수 있도록 최선을 다하겠습니다.</p><p style="font-size: 16px; letter-spacing: -0.6px;"><br></p><p style="font-size: 16px; letter-spacing: -0.6px;">감사합니다.</p></div>
+
+        
+
+        <div class="detail-nav">
+            
+            <div class="detail-nav__row disabled">
+        <span class="detail-nav__dir"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                           stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 15l-6-6-6 6"/>
+          </svg>이전 글</span>
+                <span class="detail-nav__t">최신 글입니다</span>
+            </div>
+            <div class="detail-nav__row" hx-target="#noticeDetail" hx-swap="outerHTML" hx-get="/community/10000000-0000-0011-0000-000000000001/posts/9997accd-08fc-4063-8c91-dcade4e0bba0?tab=&amp;page=0">
+        <span class="detail-nav__dir"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                           stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 9l6 6 6-6"/>
+          </svg>다음 글</span>
+                <span class="detail-nav__t">[안내]국내선물옵션 API거래 수수료 할인 이벤트 오픈 안내</span>
+            </div>
+            
+        </div>
+
+        <div class="detail-foot">
+            <button class="btn btn-primary btn-list"
+                    @click="view = 'list'; window.scrollTo({ top: 0, behavior: 'auto' })"
+                    hx-target="#noticeListWrap" hx-swap="outerHTML" hx-get="/community/10000000-0000-0011-0000-000000000001?tab=&amp;page=0">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                     stroke-linejoin="round">
+                    <path d="M3 6h18M3 12h18M3 18h18"/>
+                </svg>
+                목록으로
+            </button>
+        </div>
+</div>

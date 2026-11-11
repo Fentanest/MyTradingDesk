@@ -480,6 +480,11 @@ export type DeskLiveQuoteSnapshot = {
   price: number;
   change: number | null;
   changeRate: number | null;
+  /** Received session summary; display only, never order/evaluation input. */
+  open?: number | null;
+  high?: number | null;
+  low?: number | null;
+  volume?: number | null;
   strength: number | null;
   tradeTime: string;
   /** SSE 수신 시각. REST 부트스트랩은 틱/평가 경로에 못 들어가도록 0이다. */

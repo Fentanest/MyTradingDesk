@@ -1,0 +1,2811 @@
+<!doctype html>
+<html lang="ko">
+
+    <head>
+        <meta charset="utf-8">
+        <meta content="max-age=86400, public" http-equiv="Cache-Control">
+        <meta content="IE=edge" http-equiv="X-UA-Compatible">
+        <meta content="width=device-width, initial-scale=1.0" name="viewport">
+        <meta content="" name="keywords">
+        <meta content="" name="description">
+        <meta content="index, follow" name="robots">
+        <meta content="website" property="og:type">
+        <meta content="" property="og:title">
+        <meta content="" property="og:description">
+        <meta content="/images/logo.svg" property="og:image">
+
+        <title>DB증권 OPEN API </title>
+        
+        <link href="/images/favicon.ico" rel="shortcut icon">
+        
+        <link href="/bower_components/jquery.bxslider/jquery.bxslider.css" rel="stylesheet" type="text/css" />
+        <link href="/bower_components/bootstrap/dist/css/bootstrap.css" rel="stylesheet" type="text/css" />
+        <link href="/bower_components/bootstrap-datepicker/dist/css/bootstrap-datepicker3.min.css" rel="stylesheet" type="text/css" />
+        <link href="/bower_components/bootstrap-glyphicons/bootstrap-glyphicons.css" rel="stylesheet" type="text/css" />
+        <link href="/bower_components/formvalidation/dist/css/formValidation.min.css" rel="stylesheet" type="text/css" />
+        <link href="/bower_components/jsgrid/dist/jsgrid.min.css" rel="stylesheet" type="text/css" />
+        <link href="/bower_components/jsgrid/dist/jsgrid-theme.min.css" rel="stylesheet" type="text/css" />
+        <link href="/bower_components/jstree/dist/themes/default/style.min.css" rel="stylesheet" type="text/css" />
+        <link href="/bower_components/sweetalert2/sweetalert2.min.css" rel="stylesheet" type="text/css" />
+        <link href="/css/sweetalert2.css" rel="stylesheet" type="text/css" />
+
+        <link href="/css/font.css" rel="stylesheet" type="text/css" />
+
+        <link href="/bower_components/zTree/css/zTreeStyle/zTreeStyle.css" rel="stylesheet" type="text/css" />
+        <link href="/css/zTree.css" rel="stylesheet" type="text/css" />
+        <link href="/bower_components/jQuery-contextMenu/dist/jquery.contextMenu.min.css" rel="stylesheet" type="text/css" />
+        <link href="/css/jquery.contextMenu.css" rel="stylesheet" type="text/css" />
+
+        <link href="/bower_components/summernote/dist/summernote-bs4.css" rel="stylesheet" type="text/css" />
+
+        <link href="/bower_components/flatpickr/dist/flatpickr.min.css" rel="stylesheet" type="text/css" />
+
+        <link href="/css/uno.css" rel="stylesheet" type="text/css" />
+        <link href="/css/uno-dev.css" rel="stylesheet" type="text/css" />
+        <link href="/css/jsgrid-approval-history.css" rel="stylesheet" type="text/css" />
+
+        <!-- Layout CSS -->
+        <link href="/css/layout/base.css" rel="stylesheet" type="text/css" />
+        <link href="/css/layout/user.css" rel="stylesheet" type="text/css" />
+        <link href="/css/layout/default.css" rel="stylesheet" type="text/css" />
+        <link href="/css/layout/my.css" rel="stylesheet" type="text/css" />
+
+        <!-- 사용자 CSS 영역 -->
+        <link href="/css/reset.css" rel="stylesheet" type="text/css" />
+        <link href="/css/common.css" rel="stylesheet" type="text/css" />
+        <link href="/css/main.css" rel="stylesheet" type="text/css" />
+        
+        
+        
+
+        <script src="/bower_components/underscore/underscore-min.js" type="text/javascript"></script>
+        <script src="/bower_components/moment/moment.js" type="text/javascript"></script>
+        <script src="/bower_components/numeral/numeral.js" type="text/javascript"></script>
+        <script src="/bower_components/faker/dist/faker.min.js" type="text/javascript"></script>
+        <script src="/bower_components/clipboard.js/dist/clipboard.min.js" type="text/javascript"></script>
+        <script src="/bower_components/cRonstrue/dist/cronstrue.min.js" type="text/javascript"></script>
+
+        <script src="/bower_components/jquery/dist/jquery.min.js" type="text/javascript"></script>
+        <script src="/bower_components/jquery-ui/jquery-ui.min.js" type="text/javascript"></script>
+        <script src="/bower_components/jquery.serializeJSON/jquery.serializejson.min.js" type="text/javascript"></script>
+        <script src="/bower_components/jquery-form/dist/jquery.form.min.js" type="text/javascript"></script>
+        <script src="/bower_components/bootstrap/dist/js/bootstrap.bundle.js" type="text/javascript"></script>
+        <script src="/bower_components/bootstrap-datepicker/dist/js/bootstrap-datepicker.min.js" type="text/javascript"></script>
+        <script src="/bower_components/bootstrap-datepicker/dist/locales/bootstrap-datepicker.ko.min.js" type="text/javascript"></script>
+
+        <script src="/bower_components/es6-promise-polyfill/promise.min.js" type="text/javascript"></script>
+        <script src="/bower_components/sweetalert2/sweetalert2.min.js" type="text/javascript"></script>
+
+        <script src="/bower_components/jsgrid/dist/jsgrid.js" type="text/javascript"></script>
+        <script src="/bower_components/jstree/dist/jstree.min.js" type="text/javascript"></script>
+
+        <script src="/bower_components/formvalidation/dist/js/FormValidation.full.min.js" type="text/javascript"></script>
+        <script src="/bower_components/formvalidation/dist/js/plugins/Bootstrap.min.js" type="text/javascript"></script>
+
+        <script src="/bower_components/jQuery-contextMenu/dist/jquery.contextMenu.min.js" type="text/javascript"></script>
+        <script src="/bower_components/zTree/js/jquery.ztree.all.min.js" type="text/javascript"></script>
+        <script src="/bower_components/zTree/js/jquery.ztree.exhide.min.js" type="text/javascript"></script>
+
+        <script src="/bower_components/d3/d3.min.js" type="text/javascript"></script>
+        <script src="/bower_components/echarts/dist/echarts.min.js" type="text/javascript"></script>
+        <script src="/bower_components/summernote/dist/summernote-bs4.min.js" type="text/javascript"></script>
+        <script src="/bower_components/summernote/dist/lang/summernote-ko-KR.min.js" type="text/javascript"></script>
+
+        <script src="/bower_components/placeholders/placeholders.min.js" type="text/javascript"></script>
+        <script src="/bower_components/jquery.bxslider/jquery.bxslider.min.js" type="text/javascript"></script>
+        <script src="/bower_components/jquery.fullpage/jquery.fullpage.js" type="text/javascript"></script>
+        <script src="/bower_components/flatpickr/dist/flatpickr.min.js" type="text/javascript"></script>
+        <script src="/bower_components/flatpickr/dist/l10n/ko.js" type="text/javascript"></script>
+
+        <script src="/js/protoext.js" type="text/javascript"></script>
+        <script src="/js/uno.js" type="text/javascript"></script>
+        <!-- 상수값들을 제어하거나 표시를 제한하기 위한 제한적 목적 -->
+        <script>
+            /*<![CDATA[*/
+            UNO.CONTEXT_PATH = "\/";
+            /*]]>*/
+
+            UNO.constants.isAdmin = null;
+            UNO.constants.userId = null;
+            UNO.constants.userLogin = null;
+            UNO.constants.userName = null;
+            UNO.constants.orgId = null;
+            UNO.constants.orgName = null;
+            UNO.constants.orgType = null;
+        </script>
+        <!--  -->
+        <script src="/js/unoUtil.js" type="text/javascript"></script>
+        <script src="/js/unoHTTP.js" type="text/javascript"></script>
+        <script src="/js/unoStorage.js" type="text/javascript"></script>
+        <script src="/js/unoCode.js" type="text/javascript"></script>
+        <script src="/js/unoAuth.js" type="text/javascript"></script>
+        <script src="/js/unoEvents.js" type="text/javascript"></script>
+        <script src="/js/unoShow.js" type="text/javascript"></script>
+        <script src="/js/unoText.js" type="text/javascript"></script>
+        <script src="/js/unoTest.js" type="text/javascript"></script>
+        <script src="/js/unoValidator.js" type="text/javascript"></script>
+        <script src="/js/unoValidation.js" type="text/javascript"></script>
+
+        <!-- 데이터 평문전송 s -->
+        <script src="/js/encdec/aes.js"></script>
+        <script src="/js/encdec/pbkdf2.js"></script>
+    </head>
+
+    <body class="user">
+        <!-- header -->
+        <header>
+            <!--자동완성방지용 더미폼-->
+            <input style="display:none" type="password">
+            <!--더미폼 끝-->
+            <div id="wrap_skip">
+                <a class="skip" href="#content">메뉴 건너뛰기</a>
+            </div>
+            <div class="header-wrap">
+                <div class="gnb-wrap">
+                    <a class="logo" href="/"><!--<img th:src="@{/images/logo.png}" height="76px" style="vertical-align: middle;"/>-->
+                    <!--<b>OPEN API</b>-->
+                    <!--<span>OPEN API</span>-->
+                        <h1>OPEN API</h1>
+                    </a>
+                    <div class="menu-wrap">
+                        <button class="btn-menu" href="#" role="button">menu</button>
+                        <nav class="first-depth">                      
+                            <button class="btn-close" href="#" role="button">close</button>                            
+                            <ul>                                 
+                                <li>
+                                    <div class="first-menu">
+                                        <a class="btn-first-depth" href="#">오픈API플랫폼</a>
+                                        <!-- 하위메뉴 열리면  btn-has-sub .active class를 추가 -->
+                                        <a class="btn-has-sub"></a>
+                                    </div>
+                                    <ul class="second-menu">
+                                       <li>
+                                           <!--<a th:href="@{'/' + ${subMenu.id}}" th:text="${subMenu.name}"></a>-->
+                                           
+                                           <a href="/about-openapi">오픈API플랫폼이란?</a>
+                                       </li>
+                                       <li>
+                                           <!--<a th:href="@{'/' + ${subMenu.id}}" th:text="${subMenu.name}"></a>-->
+                                           
+                                           <a href="/howto-use">이용절차 안내</a>
+                                       </li>
+                                   </ul>
+                                </li>                                 
+                                <li>
+                                    <div class="first-menu">
+                                        <a class="btn-first-depth" href="/apiservice">API가이드</a>
+                                        <!-- 하위메뉴 열리면  btn-has-sub .active class를 추가 -->
+                                        <a class="btn-has-sub"></a>
+                                    </div>
+                                    
+                                </li>                                 
+                                <li>
+                                    <div class="first-menu">
+                                        <a class="btn-first-depth" href="#">테스트베드</a>
+                                        <!-- 하위메뉴 열리면  btn-has-sub .active class를 추가 -->
+                                        <a class="btn-has-sub"></a>
+                                    </div>
+                                    <ul class="second-menu">
+                                       <li>
+                                           <!--<a th:href="@{'/' + ${subMenu.id}}" th:text="${subMenu.name}"></a>-->
+                                           
+                                           <a href="/testbed-intro">테스트베드란?</a>
+                                       </li>
+                                       <li>
+                                           <!--<a th:href="@{'/' + ${subMenu.id}}" th:text="${subMenu.name}"></a>-->
+                                           
+                                           <a href="/testbed-console">개발자 콘솔</a>
+                                       </li>
+                                       <li>
+                                           <!--<a th:href="@{'/' + ${subMenu.id}}" th:text="${subMenu.name}"></a>-->
+                                           
+                                           <a href="/testbed-sample">Open API 샘플코드</a>
+                                       </li>
+                                   </ul>
+                                </li>                                 
+                                <li>
+                                    <div class="first-menu">
+                                        <a class="btn-first-depth" href="#">커뮤니티</a>
+                                        <!-- 하위메뉴 열리면  btn-has-sub .active class를 추가 -->
+                                        <a class="btn-has-sub"></a>
+                                    </div>
+                                    <ul class="second-menu">
+                                       <li>
+                                           <!--<a th:href="@{'/' + ${subMenu.id}}" th:text="${subMenu.name}"></a>-->
+                                           
+                                           <a href="/community-notice">공지사항</a>
+                                       </li>
+                                       <li>
+                                           <!--<a th:href="@{'/' + ${subMenu.id}}" th:text="${subMenu.name}"></a>-->
+                                           
+                                           <a href="/community-faq">FAQ</a>
+                                       </li>
+                                       <li>
+                                           <!--<a th:href="@{'/' + ${subMenu.id}}" th:text="${subMenu.name}"></a>-->
+                                           <a href="javascript:;" onclick="openNewWindow(&#39;qna&#39;)">Q&amp;A</a>
+                                           
+                                       </li>
+                                       <li>
+                                           <!--<a th:href="@{'/' + ${subMenu.id}}" th:text="${subMenu.name}"></a>-->
+                                           
+                                           <a href="/community-dataroom">자료실</a>
+                                       </li>
+                                   </ul>
+                                </li>                                 
+                                <li>
+                                    <div class="first-menu">
+                                        <a class="btn-first-depth" href="#">AI 코딩 어시스턴트</a>
+                                        <!-- 하위메뉴 열리면  btn-has-sub .active class를 추가 -->
+                                        <a class="btn-has-sub"></a>
+                                    </div>
+                                    <ul class="second-menu">
+                                       <li>
+                                           <!--<a th:href="@{'/' + ${subMenu.id}}" th:text="${subMenu.name}"></a>-->
+                                           
+                                           <a href="/aiservice-intro">MCP란?</a>
+                                       </li>
+                                       <li>
+                                           <!--<a th:href="@{'/' + ${subMenu.id}}" th:text="${subMenu.name}"></a>-->
+                                           
+                                           <a href="/aiservice-guide">AI 코딩 어시스턴트</a>
+                                       </li>
+                                   </ul>
+                                </li>
+                            </ul>                            
+                        </nav>
+
+                        <!-- 모바일 3뎁스 / bootstrap collapse 참고                      
+                        <nav class="first-depth">                      
+                            <button class="btn-close" href="#" role="button">close</button>                            
+                            <ul>                                 
+                                <li th:each="menu : ${rootMenu}">
+                                    <div class="first-menu">
+                                        <a class="btn-first-depth" th:href="@{'/' + ${menu.id}}" th:text="${menu.name}"></a>
+                                        <a class="btn-has-sub"></a>
+                                    </div>
+                                    <ul class="second-menu" th:if="${#lists.size(menu.subMenus) > 0}">
+                                       <li th:each="subMenu, iterStat: ${menu.subMenus}">
+                                           <a th:href="@{'/' + ${subMenu.id}}" th:text="${subMenu.name}" type="button" data-toggle="collapse" data-target="#meneThird" aria-expanded="false" aria-controls="menuThird" ></a>
+                                           
+                                           <div id="menuThird" class="collapse third-menu">
+                                                <a class="dropdown-item">세번째 메뉴</a>
+                                                <a class="dropdown-item">세번째 메뉴</a>
+                                                <a class="dropdown-item">세번째 메뉴</a>
+                                           </div> 
+
+                                       </li>
+                                   </ul>
+                                </li>
+                            </ul>                            
+                        </nav> -->
+                        
+
+                        <div class="right-area">
+                            
+                            <a target="_blank" href="https://github.com/DBsecurities/dbsec-open-api" style="margin-right: 4px;"><img src="/images/github-icon.png" style="width: 31px; height: auto;" alt="GitHub"/></a>
+                            <a class="btn btn-pages01" target="_blank" href="https://www.dbsec.co.kr/online/accservice/on_OpenApi_wrk00.do">API 사용신청</a>
+
+                            
+                            
+                            
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+            <hr>
+        </header>
+        
+            <script>
+                // gnb fixed horizontal scroll issue
+                $(function () {
+                    var marginLeft = parseInt($("header").css('margin-left'));
+                    $(window).scroll(function (e) {
+                        $("header").css("margin-left", marginLeft - $(this).scrollLeft());
+                    });
+                });
+
+
+                $(function () {
+                    $("#login").on("click", function (e) {
+                        e.preventDefault();
+                        /* */
+                        window.location.href = UNO.CONTEXT_PATH + 'login';
+                    });
+
+                    $("#logout").on("click", function (e) {
+                        e.preventDefault();
+                        /* */
+                        UNO.auth.logout();
+                    });
+
+                    $("#register").on("click", function (e) {
+                        e.preventDefault();
+                        /* */
+                        window.location.href = UNO.CONTEXT_PATH + 'register';
+                    });
+                });
+
+                /* hearder nav dropdown */
+                $(function () {         
+                    /* rollover menu */
+                    $(".first-depth > ul > li").hover(function () {
+                        $(".second-menu", this).fadeIn('fast');
+                    }, function () {
+                        $(".second-menu").hide();
+                    });    
+                    /* focus menu */
+                    $(".first-depth > ul > li > div a").focus(function () {
+                        $("+ul", this).css("display", "block");
+                    });
+                    $(".logo, .memeberID, .login").focus(function () {
+                        $(".second-menu").css("display", "none");
+                    });
+                });
+
+                /* activity-header */
+                var didScroll;
+                var lastScrollTop = 0;
+                var delta = 5;
+                var navbarHeight = $('header, .developer-lnb-wrap').outerHeight();
+
+
+                $(document).ready(function () {
+                    $(window).scrollTop(0);
+                    $(window).scroll(function () {
+                        didScroll = true;
+                    });
+                    setInterval(function () {
+                        if (didScroll) {
+                            hasScrolled();
+                            didScroll = false;
+                        }
+                    }, 250);
+
+                    function hasScrolled() {
+                        var st = $(this).scrollTop();
+
+                        // Make sure they scroll more than delta
+                        if (Math.abs(lastScrollTop - st) <= delta)
+                            return;
+                        // If they scrolled down and are past the navbar, add class .nav-up.
+                        // This is necessary so you never see what is "behind" the navbar.
+                        if (st > lastScrollTop && st > navbarHeight) {
+                            // Scroll Down
+                            $('header').removeClass('nav-down').addClass('nav-up');
+                            $('.developer-lnb-wrap').removeClass('catagory-down').addClass('catagory-up');
+                        } else {
+                            // Scroll Up
+                            if (st + $(window).height() < $(document).height()) {
+                                $('header').removeClass('nav-up').addClass('nav-down');
+                                $('.developer-lnb-wrap').removeClass('catagory-up').addClass('catagory-down');
+                            }
+                        }
+
+                        if (st <= 97) {
+                            $('header').removeClass('nav-down');
+                        }
+                        lastScrollTop = st;
+                    }
+
+                    //mobile menu
+                    if($(window).width()<=995){
+                        $('.btn-menu').click(function() {                       
+                            $('.menu-wrap').addClass('on');
+                            $('body').css('overflow','hidden');
+                        });
+                        $('.btn-close').click(function() {
+                            $('.menu-wrap').removeClass('on');
+                            $('body').css('overflow','inherit');
+                        });    
+                        
+                        $(".btn-first-depth").click(function(event) {  
+                            var submenu=$(this).closest('li').find('second-menu');
+                            if(submenu.length){   
+                                submenu.show();           
+                                $('.btn-first-depth').event.preventDefault();   
+                                $('.btn-has-sub').addClass('active');
+                            } 
+                        });                  
+                    }
+                });
+                
+                function goMenuApiservice(url, $this) {
+                    $('.btn-close').trigger('click');
+					window.location.href = url;
+					let testFunc = test;
+					if (typeof testFunc === 'function') {
+						testFunc();
+						change();
+					}
+					//test();
+					//change();
+				}
+				
+				function openNewWindow(type) {
+					if (type === 'qna') {
+						url = 'https://www.dbsec.co.kr/custcenter/voc/cu_CustVoice_idx00.do';
+					}
+					window.open(url, "_blank");
+				}
+				/*
+				function openNewWindow(type) {
+					var isMobile = /iPhone|iPad|iPad|Android/i.test(navigator.userAgent);
+					if (isMobile && type === 'faq') {
+						url = '';
+					} else if (isMobile && type === 'qna') {
+						url = '';
+					} else if (!isMobile && type === 'faq') {
+						url = '';
+					} else if (!isMobile && type === 'qna') {
+						url = '';
+					}
+					//let url = type === 'faq' ? ''
+					//					: '';
+					window.open(url, "_blank");
+				}*/
+            </script>
+        
+
+        <!-- csrf -->
+        <input id="csrf" name="_csrf" value="5884b8b9-ab6b-4a25-b937-ad15f887e069" type="hidden">
+
+        <div class="user-content" id="content">
+
+            
+    <!-- menu -->
+    <div class="lnb-wrap">
+	<form id="searchForm" autocomplete="false">
+		<fieldset id="srch_api">
+			<legend>TR명 검색</legend>
+			<label for="searchText" class="sound_only">TR명 검색</label>
+			<input type="text" name="searchText" id="searchText" placeholder="TR명 검색" autocomplete="false" />
+			<button value="검색" class="btn_submit" id="searchBtn">
+				<i class="fa fa-search" aria-hidden="true"></i>
+				<span class="sound_only">검색</span>
+			</button>
+		</fieldset>
+	</form>
+    <nav class="lnb" id="lnb">
+        <ul>
+            
+            <li id="apiservice">
+                <div class="sub-title" href="/apiservice">API가이드</div>
+            </li>
+            
+            
+            
+            <li id="cc55b867-e049-421b-a798-be016370ff44">
+                
+                <ul class="second-depth">
+                    <li>
+                        <a>OAuth 인증</a>
+                        <ul class="third-depth">
+                            <li id="9e3097ab-7d39-4433-8002-00649604f0de">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;cc55b867-e049-421b-a798-be016370ff44&quot;, &quot;9e3097ab-7d39-4433-8002-00649604f0de&quot;, 1)">접근토큰 발급</a>
+                            </li>
+                            <li id="3395b34c-f48c-436f-a5fa-dbae6b224af8">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;cc55b867-e049-421b-a798-be016370ff44&quot;, &quot;3395b34c-f48c-436f-a5fa-dbae6b224af8&quot;, 1)">접근토큰 폐기</a>
+                            </li>
+                        </ul>
+                    </li>
+                </ul>
+            </li>
+            <li id="b5b58c45-0066-47ac-8854-67c4d7fb3d32">
+                
+                <ul class="second-depth">
+                    <li>
+                        <a>공통</a>
+                        <ul class="third-depth">
+                            <li id="c8852378-8a17-41f3-8df5-9b61d633c805">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;b5b58c45-0066-47ac-8854-67c4d7fb3d32&quot;, &quot;c8852378-8a17-41f3-8df5-9b61d633c805&quot;, 1)">관심그룹 종목조회</a>
+                            </li>
+                            <li id="ec733ee3-b8c2-4194-bf9f-af773a9216a3">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;b5b58c45-0066-47ac-8854-67c4d7fb3d32&quot;, &quot;ec733ee3-b8c2-4194-bf9f-af773a9216a3&quot;, 1)">관심종목 그룹조회</a>
+                            </li>
+                        </ul>
+                    </li>
+                </ul>
+            </li>
+            <li id="05ac28b8-624f-4115-8aed-cf55f24279dd">
+                
+                <ul class="second-depth">
+                    <li>
+                        <a>국내주식주문</a>
+                        <ul class="third-depth">
+                            <li id="c047bef4-020c-4ecb-9f6f-1597ee410a89">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;05ac28b8-624f-4115-8aed-cf55f24279dd&quot;, &quot;c047bef4-020c-4ecb-9f6f-1597ee410a89&quot;, 1)">주식종합주문</a>
+                            </li>
+                            <li id="c4e2f114-21b0-4165-8d03-195821d91031">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;05ac28b8-624f-4115-8aed-cf55f24279dd&quot;, &quot;c4e2f114-21b0-4165-8d03-195821d91031&quot;, 1)">주식정정주문</a>
+                            </li>
+                            <li id="918fae75-579d-429b-9960-0c9634b88371">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;05ac28b8-624f-4115-8aed-cf55f24279dd&quot;, &quot;918fae75-579d-429b-9960-0c9634b88371&quot;, 1)">주식취소주문</a>
+                            </li>
+                            <li id="13143c06-cf97-4ea5-a9b9-3d30fe6b1fec">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;05ac28b8-624f-4115-8aed-cf55f24279dd&quot;, &quot;13143c06-cf97-4ea5-a9b9-3d30fe6b1fec&quot;, 1)">주식종합주문- NXT거래소</a>
+                            </li>
+                            <li id="e9b883fe-6978-476a-b3a4-faba34107006">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;05ac28b8-624f-4115-8aed-cf55f24279dd&quot;, &quot;e9b883fe-6978-476a-b3a4-faba34107006&quot;, 1)">주식정정주문- NXT거래소</a>
+                            </li>
+                            <li id="159a17c5-6cba-4887-a963-8464cdb95d65">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;05ac28b8-624f-4115-8aed-cf55f24279dd&quot;, &quot;159a17c5-6cba-4887-a963-8464cdb95d65&quot;, 1)">주식취소주문- NXT거래소</a>
+                            </li>
+                            <li id="815bbd65-8208-4428-b82a-18c32c13a092">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;05ac28b8-624f-4115-8aed-cf55f24279dd&quot;, &quot;815bbd65-8208-4428-b82a-18c32c13a092&quot;, 1)">체결/미체결조회</a>
+                            </li>
+                            <li id="4634714a-1ebb-481f-830d-a053524acc97">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;05ac28b8-624f-4115-8aed-cf55f24279dd&quot;, &quot;4634714a-1ebb-481f-830d-a053524acc97&quot;, 1)">주식주문가능수량조회</a>
+                            </li>
+                            <li id="07a86b9a-0548-47cd-baa9-24395d4ea4bb">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;05ac28b8-624f-4115-8aed-cf55f24279dd&quot;, &quot;07a86b9a-0548-47cd-baa9-24395d4ea4bb&quot;, 1)">주식잔고조회</a>
+                            </li>
+                            <li id="d159f8ec-a52d-40ec-bf05-99b6f8b68744">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;05ac28b8-624f-4115-8aed-cf55f24279dd&quot;, &quot;d159f8ec-a52d-40ec-bf05-99b6f8b68744&quot;, 1)">당일매매손익 조회</a>
+                            </li>
+                            <li id="3876bc95-5981-4009-91ca-2408cd56cf6d">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;05ac28b8-624f-4115-8aed-cf55f24279dd&quot;, &quot;3876bc95-5981-4009-91ca-2408cd56cf6d&quot;, 1)">계좌예수금조회</a>
+                            </li>
+                            <li id="97c0b3a7-e28b-4317-83bd-cbb7ee6bac48">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;05ac28b8-624f-4115-8aed-cf55f24279dd&quot;, &quot;97c0b3a7-e28b-4317-83bd-cbb7ee6bac48&quot;, 1)">일자별매매내역</a>
+                            </li>
+                            <li id="533bd6bd-8ab9-4673-83f3-4146041d871d">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;05ac28b8-624f-4115-8aed-cf55f24279dd&quot;, &quot;533bd6bd-8ab9-4673-83f3-4146041d871d&quot;, 1)">임의기간수익률집계</a>
+                            </li>
+                            <li id="c2eb049b-d54b-4d60-9645-129552f15edf">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;05ac28b8-624f-4115-8aed-cf55f24279dd&quot;, &quot;c2eb049b-d54b-4d60-9645-129552f15edf&quot;, 1)">주식 실현손익조회</a>
+                            </li>
+                            <li id="485bffdb-5d83-4ab0-8707-e115602e6280">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;05ac28b8-624f-4115-8aed-cf55f24279dd&quot;, &quot;485bffdb-5d83-4ab0-8707-e115602e6280&quot;, 1)">계좌별신용한도조회</a>
+                            </li>
+                            <li id="0caa0bba-7ac1-49f9-b859-5ddb305f6d71">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;05ac28b8-624f-4115-8aed-cf55f24279dd&quot;, &quot;0caa0bba-7ac1-49f9-b859-5ddb305f6d71&quot;, 1)">신용상환가능총수량조회</a>
+                            </li>
+                            <li id="1a4fcb20-874c-40a7-bd7a-1b099289de0f">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;05ac28b8-624f-4115-8aed-cf55f24279dd&quot;, &quot;1a4fcb20-874c-40a7-bd7a-1b099289de0f&quot;, 1)">계좌거래내역 조회</a>
+                            </li>
+                        </ul>
+                    </li>
+                </ul>
+            </li>
+            <li id="80005fb0-6feb-4b8b-904a-605c59e29b4f">
+                
+                <ul class="second-depth">
+                    <li>
+                        <a>국내주식시세</a>
+                        <ul class="third-depth">
+                            <li id="d8621b8b-11fd-4d01-b175-e6e3f6285215">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;80005fb0-6feb-4b8b-904a-605c59e29b4f&quot;, &quot;d8621b8b-11fd-4d01-b175-e6e3f6285215&quot;, 1)">주식종목 조회</a>
+                            </li>
+                            <li id="7c9a349c-1629-4059-9f06-6bcf8c093fe0">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;80005fb0-6feb-4b8b-904a-605c59e29b4f&quot;, &quot;7c9a349c-1629-4059-9f06-6bcf8c093fe0&quot;, 1)">ELW 종목 조회</a>
+                            </li>
+                            <li id="3abd4f11-4a92-48f3-bc3e-726a97a47905">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;80005fb0-6feb-4b8b-904a-605c59e29b4f&quot;, &quot;3abd4f11-4a92-48f3-bc3e-726a97a47905&quot;, 1)">국내주식 멀티현재가조회</a>
+                            </li>
+                            <li id="d7f6a691-8fe6-4733-901f-c2535417dc46">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;80005fb0-6feb-4b8b-904a-605c59e29b4f&quot;, &quot;d7f6a691-8fe6-4733-901f-c2535417dc46&quot;, 1)">현재가조회</a>
+                            </li>
+                            <li id="14be0244-5a65-4219-9639-f32d6ec3f374">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;80005fb0-6feb-4b8b-904a-605c59e29b4f&quot;, &quot;14be0244-5a65-4219-9639-f32d6ec3f374&quot;, 1)">호가조회</a>
+                            </li>
+                            <li id="01b99bab-7f12-4098-97e1-99fdda029ca2">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;80005fb0-6feb-4b8b-904a-605c59e29b4f&quot;, &quot;01b99bab-7f12-4098-97e1-99fdda029ca2&quot;, 1)">시간대별체결조회</a>
+                            </li>
+                            <li id="6738128a-9cc7-46ce-b59f-dda6162a12b8">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;80005fb0-6feb-4b8b-904a-605c59e29b4f&quot;, &quot;6738128a-9cc7-46ce-b59f-dda6162a12b8&quot;, 1)">일별체결조회</a>
+                            </li>
+                            <li id="668de023-eb33-4f96-a687-51b5cc1b97ec">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;80005fb0-6feb-4b8b-904a-605c59e29b4f&quot;, &quot;668de023-eb33-4f96-a687-51b5cc1b97ec&quot;, 1)">주식조건상승하락조회</a>
+                            </li>
+                            <li id="a4dc3cb3-ee90-4b40-a833-835a8bc2ac15">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;80005fb0-6feb-4b8b-904a-605c59e29b4f&quot;, &quot;a4dc3cb3-ee90-4b40-a833-835a8bc2ac15&quot;, 1)">일별업종별투자자조회</a>
+                            </li>
+                            <li id="2a750d3d-5ea2-4bb6-b3d6-411956d42e75">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;80005fb0-6feb-4b8b-904a-605c59e29b4f&quot;, &quot;2a750d3d-5ea2-4bb6-b3d6-411956d42e75&quot;, 1)">일별종목별투자자조회</a>
+                            </li>
+                            <li id="660ce8d7-00ab-41dc-b9b3-bb7322cd4729">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;80005fb0-6feb-4b8b-904a-605c59e29b4f&quot;, &quot;660ce8d7-00ab-41dc-b9b3-bb7322cd4729&quot;, 1)">국내 ETF/ETN 구성종목조회</a>
+                            </li>
+                            <li id="5e9ee146-7a0b-4759-a6ef-d778e4d7bedd">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;80005fb0-6feb-4b8b-904a-605c59e29b4f&quot;, &quot;5e9ee146-7a0b-4759-a6ef-d778e4d7bedd&quot;, 1)">섹터분류코드 조회</a>
+                            </li>
+                            <li id="d11dcc68-9e80-4e53-ac21-ea95172e7416">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;80005fb0-6feb-4b8b-904a-605c59e29b4f&quot;, &quot;d11dcc68-9e80-4e53-ac21-ea95172e7416&quot;, 1)">섹터구성종목 조회</a>
+                            </li>
+                            <li id="d373d73b-9d99-474e-a990-048132353d61">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;80005fb0-6feb-4b8b-904a-605c59e29b4f&quot;, &quot;d373d73b-9d99-474e-a990-048132353d61&quot;, 1)">업종분류코드 조회</a>
+                            </li>
+                            <li id="e75a5938-c6bb-4bb4-b424-06a021f6f560">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;80005fb0-6feb-4b8b-904a-605c59e29b4f&quot;, &quot;e75a5938-c6bb-4bb4-b424-06a021f6f560&quot;, 1)">업종구성종목 조회</a>
+                            </li>
+                        </ul>
+                    </li>
+                </ul>
+            </li>
+            <li id="94b5fddc-b819-451b-9619-13ee42468798">
+                
+                <ul class="second-depth">
+                    <li>
+                        <a>국내주식시세(실시간)</a>
+                        <ul class="third-depth">
+                            <li id="a3a93ec3-2ccc-4fa5-8096-b45616b785e4">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;94b5fddc-b819-451b-9619-13ee42468798&quot;, &quot;a3a93ec3-2ccc-4fa5-8096-b45616b785e4&quot;, 1)">[실시간]주식주문체결 조회</a>
+                            </li>
+                            <li id="24ae5513-5186-4e7e-a4eb-66bfe10a0d8a">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;94b5fddc-b819-451b-9619-13ee42468798&quot;, &quot;24ae5513-5186-4e7e-a4eb-66bfe10a0d8a&quot;, 1)">[실시간]주식주문접수 조회</a>
+                            </li>
+                            <li id="973365c6-91fd-4ca8-ac66-fa1a65017c0e">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;94b5fddc-b819-451b-9619-13ee42468798&quot;, &quot;973365c6-91fd-4ca8-ac66-fa1a65017c0e&quot;, 1)">[실시간]주식호가</a>
+                            </li>
+                            <li id="7c257cdc-5807-46ca-8d86-666a2bfd6798">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;94b5fddc-b819-451b-9619-13ee42468798&quot;, &quot;7c257cdc-5807-46ca-8d86-666a2bfd6798&quot;, 1)">[실시간]주식체결가</a>
+                            </li>
+                            <li id="f6d79404-3c1e-4f7f-b176-49b542477bf4">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;94b5fddc-b819-451b-9619-13ee42468798&quot;, &quot;f6d79404-3c1e-4f7f-b176-49b542477bf4&quot;, 1)">[실시간]ELW호가</a>
+                            </li>
+                            <li id="cd318c5d-5bd3-4998-99a5-c74002e9caba">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;94b5fddc-b819-451b-9619-13ee42468798&quot;, &quot;cd318c5d-5bd3-4998-99a5-c74002e9caba&quot;, 1)">[실시간]ELW체결</a>
+                            </li>
+                            <li id="831d29dc-d607-474a-b85a-5dd4fe1ab74d">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;94b5fddc-b819-451b-9619-13ee42468798&quot;, &quot;831d29dc-d607-474a-b85a-5dd4fe1ab74d&quot;, 1)">[실시간]업종지수체결가</a>
+                            </li>
+                            <li id="017147ee-baef-41de-8826-d0208a780be7">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;94b5fddc-b819-451b-9619-13ee42468798&quot;, &quot;017147ee-baef-41de-8826-d0208a780be7&quot;, 1)">[실시간]업종지수등락</a>
+                            </li>
+                            <li id="73819a0e-7df0-4f15-b9f5-e8e3c945caf8">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;94b5fddc-b819-451b-9619-13ee42468798&quot;, &quot;73819a0e-7df0-4f15-b9f5-e8e3c945caf8&quot;, 1)">[실시간]업종별투자자</a>
+                            </li>
+                        </ul>
+                    </li>
+                </ul>
+            </li>
+            <li id="44c4a04f-f55e-4c1c-b4e2-b48ec4869aee">
+                
+                <ul class="second-depth">
+                    <li>
+                        <a>국내선물옵션주문</a>
+                        <ul class="third-depth">
+                            <li id="5ca0a623-4424-4515-a9b9-1e736ea2be92">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;44c4a04f-f55e-4c1c-b4e2-b48ec4869aee&quot;, &quot;5ca0a623-4424-4515-a9b9-1e736ea2be92&quot;, 1)">선물옵션 주문</a>
+                            </li>
+                            <li id="26a01517-ed97-4bf9-a66f-eb4be7abb87f">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;44c4a04f-f55e-4c1c-b4e2-b48ec4869aee&quot;, &quot;26a01517-ed97-4bf9-a66f-eb4be7abb87f&quot;, 1)">선물옵션 정정주문</a>
+                            </li>
+                            <li id="d478ab5d-4e4b-4003-bb6b-d4f38dd487d1">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;44c4a04f-f55e-4c1c-b4e2-b48ec4869aee&quot;, &quot;d478ab5d-4e4b-4003-bb6b-d4f38dd487d1&quot;, 1)">선물옵션 취소주문</a>
+                            </li>
+                            <li id="73f68889-f613-4a16-bc1a-5e3cdaf75b0c">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;44c4a04f-f55e-4c1c-b4e2-b48ec4869aee&quot;, &quot;73f68889-f613-4a16-bc1a-5e3cdaf75b0c&quot;, 1)">선물옵션 체결조회</a>
+                            </li>
+                            <li id="2c3c7308-2fc1-4a27-acef-5c9352036365">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;44c4a04f-f55e-4c1c-b4e2-b48ec4869aee&quot;, &quot;2c3c7308-2fc1-4a27-acef-5c9352036365&quot;, 1)">선물옵션 주문가능수량</a>
+                            </li>
+                            <li id="0f2f94c7-27f3-4f42-8a8b-862224618d1b">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;44c4a04f-f55e-4c1c-b4e2-b48ec4869aee&quot;, &quot;0f2f94c7-27f3-4f42-8a8b-862224618d1b&quot;, 1)">선물옵션 잔고 조회</a>
+                            </li>
+                            <li id="af116c58-19a5-4bbe-8abf-5632829f327b">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;44c4a04f-f55e-4c1c-b4e2-b48ec4869aee&quot;, &quot;af116c58-19a5-4bbe-8abf-5632829f327b&quot;, 1)">선물옵션 잔고_평가현황조회</a>
+                            </li>
+                            <li id="650b70b8-1712-405e-a4b7-4db23a5d9290">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;44c4a04f-f55e-4c1c-b4e2-b48ec4869aee&quot;, &quot;650b70b8-1712-405e-a4b7-4db23a5d9290&quot;, 1)">선물옵션 당일실현손익</a>
+                            </li>
+                            <li id="58f71b7f-064c-4e44-8c8e-9a417bf366f2">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;44c4a04f-f55e-4c1c-b4e2-b48ec4869aee&quot;, &quot;58f71b7f-064c-4e44-8c8e-9a417bf366f2&quot;, 1)">선물옵션 가정산예탁금 상세</a>
+                            </li>
+                            <li id="a8e66f9f-5fda-437e-adfc-a130a5c66437">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;44c4a04f-f55e-4c1c-b4e2-b48ec4869aee&quot;, &quot;a8e66f9f-5fda-437e-adfc-a130a5c66437&quot;, 1)">선물옵션 주문 (야간)</a>
+                            </li>
+                            <li id="a18296b3-5290-4083-8f09-67dbd85b6f53">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;44c4a04f-f55e-4c1c-b4e2-b48ec4869aee&quot;, &quot;a18296b3-5290-4083-8f09-67dbd85b6f53&quot;, 1)">선물옵션 정정주문 (야간)</a>
+                            </li>
+                            <li id="b5ca7d0b-30de-4723-b84f-d15c928ab346">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;44c4a04f-f55e-4c1c-b4e2-b48ec4869aee&quot;, &quot;b5ca7d0b-30de-4723-b84f-d15c928ab346&quot;, 1)">선물옵션 취소주문 (야간)</a>
+                            </li>
+                            <li id="fc852deb-cbd0-451c-a66e-83aa282cede2">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;44c4a04f-f55e-4c1c-b4e2-b48ec4869aee&quot;, &quot;fc852deb-cbd0-451c-a66e-83aa282cede2&quot;, 1)">선물옵션 체결조회 (야간)</a>
+                            </li>
+                            <li id="1bee0db4-d037-4983-95f2-08bc5fa8b876">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;44c4a04f-f55e-4c1c-b4e2-b48ec4869aee&quot;, &quot;1bee0db4-d037-4983-95f2-08bc5fa8b876&quot;, 1)">선물옵션 잔고조회 (야간)</a>
+                            </li>
+                        </ul>
+                    </li>
+                </ul>
+            </li>
+            <li id="80d95623-7135-481b-b109-d7370f1a261b">
+                
+                <ul class="second-depth">
+                    <li>
+                        <a>국내선물옵션시세</a>
+                        <ul class="third-depth">
+                            <li id="43e60397-77df-4926-8969-3eb18f9f48e3">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;80d95623-7135-481b-b109-d7370f1a261b&quot;, &quot;43e60397-77df-4926-8969-3eb18f9f48e3&quot;, 1)">선물종목 조회</a>
+                            </li>
+                            <li id="a51e61c7-a77f-408c-99bd-69f1ae4df730">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;80d95623-7135-481b-b109-d7370f1a261b&quot;, &quot;a51e61c7-a77f-408c-99bd-69f1ae4df730&quot;, 1)">옵션종목 조회</a>
+                            </li>
+                            <li id="0d013d41-68cb-4ccb-92e6-893e27048217">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;80d95623-7135-481b-b109-d7370f1a261b&quot;, &quot;0d013d41-68cb-4ccb-92e6-893e27048217&quot;, 1)">국내선옵 멀티현재가 조회</a>
+                            </li>
+                            <li id="18f56401-9d9e-49c6-8e6b-3b226c1dc222">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;80d95623-7135-481b-b109-d7370f1a261b&quot;, &quot;18f56401-9d9e-49c6-8e6b-3b226c1dc222&quot;, 1)">현재가조회</a>
+                            </li>
+                            <li id="0ecec614-4830-4a7c-a0a0-7ba65cb54f3d">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;80d95623-7135-481b-b109-d7370f1a261b&quot;, &quot;0ecec614-4830-4a7c-a0a0-7ba65cb54f3d&quot;, 1)">호가조회</a>
+                            </li>
+                            <li id="a6870035-beab-4c43-a0c2-86f102c330c7">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;80d95623-7135-481b-b109-d7370f1a261b&quot;, &quot;a6870035-beab-4c43-a0c2-86f102c330c7&quot;, 1)">일별체결조회</a>
+                            </li>
+                            <li id="587bb0f9-55bd-428e-b8e2-d5ab92c1eb5c">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;80d95623-7135-481b-b109-d7370f1a261b&quot;, &quot;587bb0f9-55bd-428e-b8e2-d5ab92c1eb5c&quot;, 1)">시간대별체결조회</a>
+                            </li>
+                            <li id="cc54c7e7-2e86-4688-b5cb-f5630fe48c60">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;80d95623-7135-481b-b109-d7370f1a261b&quot;, &quot;cc54c7e7-2e86-4688-b5cb-f5630fe48c60&quot;, 1)">옵션전광판</a>
+                            </li>
+                        </ul>
+                    </li>
+                </ul>
+            </li>
+            <li id="548b70a6-24cc-4d9d-a7c7-90eb84a497f4">
+                
+                <ul class="second-depth">
+                    <li>
+                        <a>국내선물옵션시세(실시간)</a>
+                        <ul class="third-depth">
+                            <li id="99f558bf-e02f-40e7-a388-00ade0ddf5ce">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;99f558bf-e02f-40e7-a388-00ade0ddf5ce&quot;, 1)">[실시간]선물옵션주문체결</a>
+                            </li>
+                            <li id="939266ee-126e-40c7-be0e-4c75df5511f2">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;939266ee-126e-40c7-be0e-4c75df5511f2&quot;, 1)">[실시간]지수선물호가</a>
+                            </li>
+                            <li id="255c9383-dc11-41c1-a25c-5e2f8599e168">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;255c9383-dc11-41c1-a25c-5e2f8599e168&quot;, 1)">[실시간]지수선물체결가</a>
+                            </li>
+                            <li id="777b955c-17b2-4700-94cd-46735463cffe">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;777b955c-17b2-4700-94cd-46735463cffe&quot;, 1)">[실시간]미니지수선물호가</a>
+                            </li>
+                            <li id="68c12e16-2ab8-4c6e-92ba-b889e57ff49e">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;68c12e16-2ab8-4c6e-92ba-b889e57ff49e&quot;, 1)">[실시간]미니지수선물체결가</a>
+                            </li>
+                            <li id="85381b54-3258-48eb-b172-22abbbbd768d">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;85381b54-3258-48eb-b172-22abbbbd768d&quot;, 1)">[실시간]섹터지수선물호가</a>
+                            </li>
+                            <li id="e0dea90d-2247-4e92-843c-0d27592a7a93">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;e0dea90d-2247-4e92-843c-0d27592a7a93&quot;, 1)">[실시간]섹터지수선물체결</a>
+                            </li>
+                            <li id="74f2800a-fbd1-4b2d-98c6-bcc86c84e334">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;74f2800a-fbd1-4b2d-98c6-bcc86c84e334&quot;, 1)">[실시간]주식선물호가</a>
+                            </li>
+                            <li id="020303ed-7a90-4b48-9260-b4c2a48bfa3d">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;020303ed-7a90-4b48-9260-b4c2a48bfa3d&quot;, 1)">[실시간]주식선물체결</a>
+                            </li>
+                            <li id="6523b603-2f9e-4916-907c-b8b921a61613">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;6523b603-2f9e-4916-907c-b8b921a61613&quot;, 1)">[실시간]상품선물호가</a>
+                            </li>
+                            <li id="39512330-61ba-4fc6-9a99-355391b5ba87">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;39512330-61ba-4fc6-9a99-355391b5ba87&quot;, 1)">[실시간]상품선물체결가</a>
+                            </li>
+                            <li id="e5c920ce-204f-47d8-b341-6a26fa600777">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;e5c920ce-204f-47d8-b341-6a26fa600777&quot;, 1)">[실시간]지수옵션호가</a>
+                            </li>
+                            <li id="a9da1f6f-2522-4734-9c5b-b4907bb5d159">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;a9da1f6f-2522-4734-9c5b-b4907bb5d159&quot;, 1)">[실시간]지수옵션체결</a>
+                            </li>
+                            <li id="070b02e5-f624-4ea1-9a8c-363ae7acf079">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;070b02e5-f624-4ea1-9a8c-363ae7acf079&quot;, 1)">[실시간]주식옵션호가</a>
+                            </li>
+                            <li id="261e3194-15db-4391-82de-3e5b1e0bb505">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;261e3194-15db-4391-82de-3e5b1e0bb505&quot;, 1)">[실시간]주식옵션체결가</a>
+                            </li>
+                            <li id="3f2a3b96-7217-4154-a2b6-848442e1c247">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;3f2a3b96-7217-4154-a2b6-848442e1c247&quot;, 1)">[실시간]미니지수옵션호가</a>
+                            </li>
+                            <li id="4d0f0e24-4d99-4fb7-babd-afbe20634c40">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;4d0f0e24-4d99-4fb7-babd-afbe20634c40&quot;, 1)">[실시간]미니지수옵션체결가</a>
+                            </li>
+                            <li id="e6e0b8c7-6f2e-407b-8f1f-b4701950682c">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;e6e0b8c7-6f2e-407b-8f1f-b4701950682c&quot;, 1)">[실시간]K200지수위클리옵션호가</a>
+                            </li>
+                            <li id="54fab0a8-7bd4-4557-9c45-e332587a64e9">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;54fab0a8-7bd4-4557-9c45-e332587a64e9&quot;, 1)">[실시간]K200지수위클리옵션체결</a>
+                            </li>
+                            <li id="ceda2366-3b40-4545-ab21-ceeb65205d73">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;ceda2366-3b40-4545-ab21-ceeb65205d73&quot;, 1)">[실시간]KOSDAQ150옵션호가</a>
+                            </li>
+                            <li id="55d2f2cc-a85e-4bd0-8c61-04e25f0555d1">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;55d2f2cc-a85e-4bd0-8c61-04e25f0555d1&quot;, 1)">[실시간]KOSDAQ150옵션체결</a>
+                            </li>
+                            <li id="bbf8d6a7-ddb3-43c7-bb42-f22a0ece2fa5">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;bbf8d6a7-ddb3-43c7-bb42-f22a0ece2fa5&quot;, 1)">[실시간]선물체결(야간)</a>
+                            </li>
+                            <li id="b0591195-6228-4154-9998-3af41ec7c6c6">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;b0591195-6228-4154-9998-3af41ec7c6c6&quot;, 1)">[실시간]선물호가(야간)</a>
+                            </li>
+                            <li id="300225dd-bd76-4ba9-81df-5d468b1f06a8">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;300225dd-bd76-4ba9-81df-5d468b1f06a8&quot;, 1)">[실시간]옵션체결(야간)</a>
+                            </li>
+                            <li id="eba643d9-c391-4cfc-8def-364c548b72e9">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;eba643d9-c391-4cfc-8def-364c548b72e9&quot;, 1)">[실시간]옵션호가(야간)</a>
+                            </li>
+                            <li id="1174e749-16cf-4aaa-bdd2-b881d7072b6e">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;1174e749-16cf-4aaa-bdd2-b881d7072b6e&quot;, 1)">[실시간]미니옵션호가(야간)</a>
+                            </li>
+                            <li id="b2fa157e-fa7c-4d13-bb61-cd07ee9d8802">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;b2fa157e-fa7c-4d13-bb61-cd07ee9d8802&quot;, 1)">[실시간]미니옵션체결가(야간)</a>
+                            </li>
+                            <li id="4d593338-5bdb-41f1-8b68-dfef0fd3cea6">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;4d593338-5bdb-41f1-8b68-dfef0fd3cea6&quot;, 1)">[실시간]KOSDAQ150옵션체결가(야간)</a>
+                            </li>
+                            <li id="94a4a8ab-102e-4fd7-acd8-9032c1eab191">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;, &quot;94a4a8ab-102e-4fd7-acd8-9032c1eab191&quot;, 1)">[실시간]KOSDAQ150옵션호가(야간)</a>
+                            </li>
+                        </ul>
+                    </li>
+                </ul>
+            </li>
+            <li id="0bc09824-e8c2-491a-8c9d-b99e64b4b907">
+                
+                <ul class="second-depth">
+                    <li>
+                        <a>국내주식/선물차트</a>
+                        <ul class="third-depth">
+                            <li id="efe731f7-0f2a-45d1-81da-335ebeacd552">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;0bc09824-e8c2-491a-8c9d-b99e64b4b907&quot;, &quot;efe731f7-0f2a-45d1-81da-335ebeacd552&quot;, 1)">틱차트조회</a>
+                            </li>
+                            <li id="f8581e1f-5621-4be6-a4e7-7cc8088d603f">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;0bc09824-e8c2-491a-8c9d-b99e64b4b907&quot;, &quot;f8581e1f-5621-4be6-a4e7-7cc8088d603f&quot;, 1)">분차트조회</a>
+                            </li>
+                            <li id="85fa3c5f-c317-43ab-8590-f57a28f2f8e9">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;0bc09824-e8c2-491a-8c9d-b99e64b4b907&quot;, &quot;85fa3c5f-c317-43ab-8590-f57a28f2f8e9&quot;, 1)">일차트조회</a>
+                            </li>
+                            <li id="2a108f78-c73f-409f-82fa-d81befc899f8">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;0bc09824-e8c2-491a-8c9d-b99e64b4b907&quot;, &quot;2a108f78-c73f-409f-82fa-d81befc899f8&quot;, 1)">주차트조회</a>
+                            </li>
+                            <li id="e34ed58e-6f91-4faa-8112-b9206395f2f0">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;0bc09824-e8c2-491a-8c9d-b99e64b4b907&quot;, &quot;e34ed58e-6f91-4faa-8112-b9206395f2f0&quot;, 1)">월차트조회</a>
+                            </li>
+                        </ul>
+                    </li>
+                </ul>
+            </li>
+            <li id="e4726f55-cc3b-45af-a1b5-852628fe5960">
+                
+                <ul class="second-depth">
+                    <li>
+                        <a>해외주식주문</a>
+                        <ul class="third-depth">
+                            <li id="43bc0191-3745-4ba8-937e-7af51e65085c">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;e4726f55-cc3b-45af-a1b5-852628fe5960&quot;, &quot;43bc0191-3745-4ba8-937e-7af51e65085c&quot;, 1)">해외주식 주문</a>
+                            </li>
+                            <li id="6aca1814-eea1-4e5c-94da-828143c343f2">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;e4726f55-cc3b-45af-a1b5-852628fe5960&quot;, &quot;6aca1814-eea1-4e5c-94da-828143c343f2&quot;, 1)">해외주식 체결내역조회</a>
+                            </li>
+                            <li id="8b7f35a4-1d2c-4e56-921d-c0be4611d1ee">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;e4726f55-cc3b-45af-a1b5-852628fe5960&quot;, &quot;8b7f35a4-1d2c-4e56-921d-c0be4611d1ee&quot;, 1)">해외주식 잔고/증거금 조회</a>
+                            </li>
+                            <li id="f70342e8-2f36-4e6f-9a60-807da4fd0522">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;e4726f55-cc3b-45af-a1b5-852628fe5960&quot;, &quot;f70342e8-2f36-4e6f-9a60-807da4fd0522&quot;, 1)">해외주식 매매내역 조회</a>
+                            </li>
+                            <li id="141f22b1-b905-4f65-a462-6a0a744f3075">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;e4726f55-cc3b-45af-a1b5-852628fe5960&quot;, &quot;141f22b1-b905-4f65-a462-6a0a744f3075&quot;, 1)">해외주식 거래내역 조회</a>
+                            </li>
+                            <li id="0793f887-f97d-48f6-8808-630217c93022">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;e4726f55-cc3b-45af-a1b5-852628fe5960&quot;, &quot;0793f887-f97d-48f6-8808-630217c93022&quot;, 1)">해외주식 주문가능금액조회</a>
+                            </li>
+                            <li id="2c20c615-d03a-4afc-92f6-b00aed42eaeb">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;e4726f55-cc3b-45af-a1b5-852628fe5960&quot;, &quot;2c20c615-d03a-4afc-92f6-b00aed42eaeb&quot;, 1)">해외주식 실현손익 조회</a>
+                            </li>
+                            <li id="44fd2ef3-756b-4715-a271-570397b33936">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;e4726f55-cc3b-45af-a1b5-852628fe5960&quot;, &quot;44fd2ef3-756b-4715-a271-570397b33936&quot;, 1)">해외주식 예수금상세</a>
+                            </li>
+                            <li id="cd7db5da-e848-4d0f-b64d-3476f3b820cd">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;e4726f55-cc3b-45af-a1b5-852628fe5960&quot;, &quot;cd7db5da-e848-4d0f-b64d-3476f3b820cd&quot;, 1)">해외주식 평균매입단가 조회</a>
+                            </li>
+                        </ul>
+                    </li>
+                </ul>
+            </li>
+            <li id="a804e311-cb53-499b-9d8a-a4d838f0a484">
+                
+                <ul class="second-depth">
+                    <li>
+                        <a>해외주식시세</a>
+                        <ul class="third-depth">
+                            <li id="22c67f31-c325-4898-8929-6ba9836d982f">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;a804e311-cb53-499b-9d8a-a4d838f0a484&quot;, &quot;22c67f31-c325-4898-8929-6ba9836d982f&quot;, 1)">해외주식종목 조회</a>
+                            </li>
+                            <li id="729276aa-9913-444e-b637-8efc316de84e">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;a804e311-cb53-499b-9d8a-a4d838f0a484&quot;, &quot;729276aa-9913-444e-b637-8efc316de84e&quot;, 1)">해외주식 멀티현재가조회</a>
+                            </li>
+                            <li id="1c4d54aa-9f0f-4036-bb76-202c7116398d">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;a804e311-cb53-499b-9d8a-a4d838f0a484&quot;, &quot;1c4d54aa-9f0f-4036-bb76-202c7116398d&quot;, 1)">해외주식현재가조회</a>
+                            </li>
+                            <li id="70caf020-96aa-4ffb-8637-aae4ec54cb39">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;a804e311-cb53-499b-9d8a-a4d838f0a484&quot;, &quot;70caf020-96aa-4ffb-8637-aae4ec54cb39&quot;, 1)">해외주식호가조회</a>
+                            </li>
+                            <li id="e4c85422-9d4a-4e46-917c-ef7988fba8c8">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;a804e311-cb53-499b-9d8a-a4d838f0a484&quot;, &quot;e4c85422-9d4a-4e46-917c-ef7988fba8c8&quot;, 1)">해외주식시간대별체결조회</a>
+                            </li>
+                            <li id="4811f7d4-439a-42be-b4a0-4d768874a997">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;a804e311-cb53-499b-9d8a-a4d838f0a484&quot;, &quot;4811f7d4-439a-42be-b4a0-4d768874a997&quot;, 1)">해외주식 틱차트조회</a>
+                            </li>
+                            <li id="eff74363-ad04-4c0e-8009-91a744e9324d">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;a804e311-cb53-499b-9d8a-a4d838f0a484&quot;, &quot;eff74363-ad04-4c0e-8009-91a744e9324d&quot;, 1)">해외주식 분차트조회</a>
+                            </li>
+                            <li id="98c2bedf-af8b-41b2-ac54-5b91ded72530">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;a804e311-cb53-499b-9d8a-a4d838f0a484&quot;, &quot;98c2bedf-af8b-41b2-ac54-5b91ded72530&quot;, 1)">해외주식 일차트조회</a>
+                            </li>
+                            <li id="136794ff-8ba0-48d5-96d0-eb8fc68060fb">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;a804e311-cb53-499b-9d8a-a4d838f0a484&quot;, &quot;136794ff-8ba0-48d5-96d0-eb8fc68060fb&quot;, 1)">해외주식 주차트조회</a>
+                            </li>
+                            <li id="789a2830-7620-4a44-8107-336b0fd3f611">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;a804e311-cb53-499b-9d8a-a4d838f0a484&quot;, &quot;789a2830-7620-4a44-8107-336b0fd3f611&quot;, 1)">해외주식 월차트조회</a>
+                            </li>
+                            <li id="28acef41-26f3-4d3d-bc55-8aca7587a576">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;a804e311-cb53-499b-9d8a-a4d838f0a484&quot;, &quot;28acef41-26f3-4d3d-bc55-8aca7587a576&quot;, 1)">해외주식 상승하락조회</a>
+                            </li>
+                        </ul>
+                    </li>
+                </ul>
+            </li>
+            <li id="68dccbef-704a-4ebc-86ac-e44056c5687b">
+                
+                <ul class="second-depth">
+                    <li>
+                        <a>해외주식시세(실시간)</a>
+                        <ul class="third-depth">
+                            <li id="85fc552d-4bcd-45e5-8fd3-62eaf01b7e5c">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;68dccbef-704a-4ebc-86ac-e44056c5687b&quot;, &quot;85fc552d-4bcd-45e5-8fd3-62eaf01b7e5c&quot;, 1)">[실시간]해외주식 주문체결 조회</a>
+                            </li>
+                            <li id="bb2ec432-194d-49dc-819b-763244cc6efa">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;68dccbef-704a-4ebc-86ac-e44056c5687b&quot;, &quot;bb2ec432-194d-49dc-819b-763244cc6efa&quot;, 1)">[실시간]해외주식 체결가</a>
+                            </li>
+                            <li id="13cee8fb-b055-4a2e-8fa0-ce7d0aa2b37a">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;68dccbef-704a-4ebc-86ac-e44056c5687b&quot;, &quot;13cee8fb-b055-4a2e-8fa0-ce7d0aa2b37a&quot;, 1)">[실시간]해외주식 호가</a>
+                            </li>
+                            <li id="504007f6-1d8c-49b9-a533-43c7c1d27726">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;68dccbef-704a-4ebc-86ac-e44056c5687b&quot;, &quot;504007f6-1d8c-49b9-a533-43c7c1d27726&quot;, 1)">[실시간]해외주식 지연체결가</a>
+                            </li>
+                            <li id="daf5e5be-d465-413d-85d9-0bdebfbca727">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;68dccbef-704a-4ebc-86ac-e44056c5687b&quot;, &quot;daf5e5be-d465-413d-85d9-0bdebfbca727&quot;, 1)">[실시간]해외주식 지연호가</a>
+                            </li>
+                        </ul>
+                    </li>
+                </ul>
+            </li>
+            <li id="344c4c78-ead3-448a-aeb8-0f6bce60efbc">
+                
+                <ul class="second-depth">
+                    <li>
+                        <a>해외선물옵션주문</a>
+                        <ul class="third-depth">
+                            <li id="4ee438c9-16dd-4648-935e-e91ccbe599bd">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;344c4c78-ead3-448a-aeb8-0f6bce60efbc&quot;, &quot;4ee438c9-16dd-4648-935e-e91ccbe599bd&quot;, 1)">해외선옵 주문</a>
+                            </li>
+                            <li id="4bf364e6-1a5d-4a74-887f-be98de14bc60">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;344c4c78-ead3-448a-aeb8-0f6bce60efbc&quot;, &quot;4bf364e6-1a5d-4a74-887f-be98de14bc60&quot;, 1)">해외선옵 정정/취소주문</a>
+                            </li>
+                            <li id="f29b1de6-cdba-42c0-91be-af8638f5abda">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;344c4c78-ead3-448a-aeb8-0f6bce60efbc&quot;, &quot;f29b1de6-cdba-42c0-91be-af8638f5abda&quot;, 1)">주문가능수량조회</a>
+                            </li>
+                            <li id="f0e3ef2e-f895-444e-a51c-3fb825316428">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;344c4c78-ead3-448a-aeb8-0f6bce60efbc&quot;, &quot;f0e3ef2e-f895-444e-a51c-3fb825316428&quot;, 1)">상품별증거금조회</a>
+                            </li>
+                            <li id="e12c05bb-9ee8-4cce-966a-4b29ac67f742">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;344c4c78-ead3-448a-aeb8-0f6bce60efbc&quot;, &quot;e12c05bb-9ee8-4cce-966a-4b29ac67f742&quot;, 1)">주문내역조회</a>
+                            </li>
+                            <li id="5e24f62a-802a-4f80-a86a-102a066bde58">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;344c4c78-ead3-448a-aeb8-0f6bce60efbc&quot;, &quot;5e24f62a-802a-4f80-a86a-102a066bde58&quot;, 1)">체결내역 조회</a>
+                            </li>
+                            <li id="ceddad6d-b0f4-4ada-be11-b77a011df389">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;344c4c78-ead3-448a-aeb8-0f6bce60efbc&quot;, &quot;ceddad6d-b0f4-4ada-be11-b77a011df389&quot;, 1)">미체결내역 조회</a>
+                            </li>
+                            <li id="5025f940-6dea-44d0-aa3a-80872f14cce7">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;344c4c78-ead3-448a-aeb8-0f6bce60efbc&quot;, &quot;5025f940-6dea-44d0-aa3a-80872f14cce7&quot;, 1)">미결제 약정 조회</a>
+                            </li>
+                            <li id="6e5baafd-3cc6-43b2-a009-3f4b2c31f331">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;344c4c78-ead3-448a-aeb8-0f6bce60efbc&quot;, &quot;6e5baafd-3cc6-43b2-a009-3f4b2c31f331&quot;, 1)">일별 미결제 약정내역</a>
+                            </li>
+                            <li id="104976f7-aba0-4209-9ec8-0cbe836f73a5">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;344c4c78-ead3-448a-aeb8-0f6bce60efbc&quot;, &quot;104976f7-aba0-4209-9ec8-0cbe836f73a5&quot;, 1)">예탁잔고현황</a>
+                            </li>
+                            <li id="875bd9a7-4d03-499b-a721-6cf9adcda634">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;344c4c78-ead3-448a-aeb8-0f6bce60efbc&quot;, &quot;875bd9a7-4d03-499b-a721-6cf9adcda634&quot;, 1)">예탁자산현황</a>
+                            </li>
+                            <li id="964af1f0-b701-453d-8327-c74c3831bebc">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;344c4c78-ead3-448a-aeb8-0f6bce60efbc&quot;, &quot;964af1f0-b701-453d-8327-c74c3831bebc&quot;, 1)">기간별 거래내역 조회</a>
+                            </li>
+                        </ul>
+                    </li>
+                </ul>
+            </li>
+            <li id="e1035c5a-edb1-4b7d-8336-04e2ab76ed35">
+                
+                <ul class="second-depth">
+                    <li>
+                        <a>해외선물옵션시세</a>
+                        <ul class="third-depth">
+                            <li id="a1345aa1-aa24-4a98-bdc6-73d5120b7035">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;e1035c5a-edb1-4b7d-8336-04e2ab76ed35&quot;, &quot;a1345aa1-aa24-4a98-bdc6-73d5120b7035&quot;, 1)">호가 &amp; 현재가 조회</a>
+                            </li>
+                            <li id="5b43af78-1f7e-46e2-b96c-054512499a2c">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;e1035c5a-edb1-4b7d-8336-04e2ab76ed35&quot;, &quot;5b43af78-1f7e-46e2-b96c-054512499a2c&quot;, 1)">일자별 시세추이</a>
+                            </li>
+                            <li id="89feef7a-aaee-4619-a235-7b045e4d7835">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;e1035c5a-edb1-4b7d-8336-04e2ab76ed35&quot;, &quot;89feef7a-aaee-4619-a235-7b045e4d7835&quot;, 1)">해외선물 틱차트조회</a>
+                            </li>
+                            <li id="6511102e-0906-4f30-aaca-63a07c04ea11">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;e1035c5a-edb1-4b7d-8336-04e2ab76ed35&quot;, &quot;6511102e-0906-4f30-aaca-63a07c04ea11&quot;, 1)">해외선물 분차트조회</a>
+                            </li>
+                            <li id="d1fb4793-e606-4683-a50e-640e4361f00a">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;e1035c5a-edb1-4b7d-8336-04e2ab76ed35&quot;, &quot;d1fb4793-e606-4683-a50e-640e4361f00a&quot;, 1)">해외선물 일주월차트조회</a>
+                            </li>
+                            <li id="32cc74fd-28c0-4756-a7ff-369b56c90df1">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;e1035c5a-edb1-4b7d-8336-04e2ab76ed35&quot;, &quot;32cc74fd-28c0-4756-a7ff-369b56c90df1&quot;, 1)">해외옵션 틱차트조회</a>
+                            </li>
+                            <li id="8b592328-c2af-47f4-8230-b2bbc864e5a4">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;e1035c5a-edb1-4b7d-8336-04e2ab76ed35&quot;, &quot;8b592328-c2af-47f4-8230-b2bbc864e5a4&quot;, 1)">해외옵션 분차트조회</a>
+                            </li>
+                            <li id="ab7a0411-be7b-4f90-885f-0c99ff2bccd3">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;e1035c5a-edb1-4b7d-8336-04e2ab76ed35&quot;, &quot;ab7a0411-be7b-4f90-885f-0c99ff2bccd3&quot;, 1)">해외옵션 일주월차트조회</a>
+                            </li>
+                        </ul>
+                    </li>
+                </ul>
+            </li>
+            <li id="f1819725-95e6-4445-ad7f-aa1908b20b03">
+                
+                <ul class="second-depth">
+                    <li>
+                        <a>해외선물옵션시세(실시간)</a>
+                        <ul class="third-depth">
+                            <li id="227bff3a-ef1f-41b5-aee7-13c034f1e1f8">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;f1819725-95e6-4445-ad7f-aa1908b20b03&quot;, &quot;227bff3a-ef1f-41b5-aee7-13c034f1e1f8&quot;, 1)">[실시간]주문체결</a>
+                            </li>
+                            <li id="8c1c0e6a-a0cd-4eb8-a170-40832b8317c4">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;f1819725-95e6-4445-ad7f-aa1908b20b03&quot;, &quot;8c1c0e6a-a0cd-4eb8-a170-40832b8317c4&quot;, 1)">[실시간]잔고</a>
+                            </li>
+                            <li id="393c083a-f119-4f7a-a16a-5e6c6cd8901b">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;f1819725-95e6-4445-ad7f-aa1908b20b03&quot;, &quot;393c083a-f119-4f7a-a16a-5e6c6cd8901b&quot;, 1)">[실시간]해외선물호가</a>
+                            </li>
+                            <li id="80f69aed-a8a9-4c96-bbfc-070b1946b41a">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;f1819725-95e6-4445-ad7f-aa1908b20b03&quot;, &quot;80f69aed-a8a9-4c96-bbfc-070b1946b41a&quot;, 1)">[실시간]해외선물시세</a>
+                            </li>
+                            <li id="97d9cab2-1b76-40e3-82e7-cc9db12a2120">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;f1819725-95e6-4445-ad7f-aa1908b20b03&quot;, &quot;97d9cab2-1b76-40e3-82e7-cc9db12a2120&quot;, 1)">[실시간]해외옵션시세</a>
+                            </li>
+                            <li id="6573bf4f-c8ec-4bfd-9285-859c271a0d7a">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;f1819725-95e6-4445-ad7f-aa1908b20b03&quot;, &quot;6573bf4f-c8ec-4bfd-9285-859c271a0d7a&quot;, 1)">[실시간]해외옵션호가</a>
+                            </li>
+                        </ul>
+                    </li>
+                </ul>
+            </li>
+            <li id="4a7257ed-b94a-462e-987d-132f064ed0d3">
+                
+                <ul class="second-depth">
+                    <li>
+                        <a>장내채권주문</a>
+                        <ul class="third-depth">
+                            <li id="d3b2475e-2825-45ba-86de-16bbaa9745e5">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;4a7257ed-b94a-462e-987d-132f064ed0d3&quot;, &quot;d3b2475e-2825-45ba-86de-16bbaa9745e5&quot;, 1)">채권주문</a>
+                            </li>
+                            <li id="b2530a3f-5576-4185-a128-102ab564fd84">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;4a7257ed-b94a-462e-987d-132f064ed0d3&quot;, &quot;b2530a3f-5576-4185-a128-102ab564fd84&quot;, 1)">채권정정주문</a>
+                            </li>
+                            <li id="0b1608cd-d704-467d-88d4-9dabd7ceaaf3">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;4a7257ed-b94a-462e-987d-132f064ed0d3&quot;, &quot;0b1608cd-d704-467d-88d4-9dabd7ceaaf3&quot;, 1)">채권취소주문</a>
+                            </li>
+                            <li id="f0b45051-2960-4101-a4ad-352fc28d6383">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;4a7257ed-b94a-462e-987d-132f064ed0d3&quot;, &quot;f0b45051-2960-4101-a4ad-352fc28d6383&quot;, 1)">채권주문체결조회</a>
+                            </li>
+                            <li id="e12626bf-b1ab-4bbe-aeac-43dad091f91a">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;4a7257ed-b94a-462e-987d-132f064ed0d3&quot;, &quot;e12626bf-b1ab-4bbe-aeac-43dad091f91a&quot;, 1)">채권잔고조회</a>
+                            </li>
+                            <li id="a0b85223-af82-4b88-a31e-9762c003eaac">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;4a7257ed-b94a-462e-987d-132f064ed0d3&quot;, &quot;a0b85223-af82-4b88-a31e-9762c003eaac&quot;, 1)">채권잔고평가조회</a>
+                            </li>
+                        </ul>
+                    </li>
+                </ul>
+            </li>
+            <li id="b86989c1-9666-42d2-a446-492376f71f1b">
+                
+                <ul class="second-depth">
+                    <li>
+                        <a>장내채권시세</a>
+                        <ul class="third-depth">
+                            <li id="ed6b9416-bd89-4c99-9a8a-7599f0e14474">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;b86989c1-9666-42d2-a446-492376f71f1b&quot;, &quot;ed6b9416-bd89-4c99-9a8a-7599f0e14474&quot;, 1)">장내채권 상세검색</a>
+                            </li>
+                            <li id="106586fa-701b-49f8-9d21-eefe8b81e1a6">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;b86989c1-9666-42d2-a446-492376f71f1b&quot;, &quot;106586fa-701b-49f8-9d21-eefe8b81e1a6&quot;, 1)">장내채권 현재가조회</a>
+                            </li>
+                            <li id="1bf5ef83-606b-4b5d-a129-8a35e503aeee">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;b86989c1-9666-42d2-a446-492376f71f1b&quot;, &quot;1bf5ef83-606b-4b5d-a129-8a35e503aeee&quot;, 1)">장내채권 호가 조회</a>
+                            </li>
+                        </ul>
+                    </li>
+                </ul>
+            </li>
+            <li id="9d49d2cf-5ec2-49f4-b032-e5ea0bdb50d6">
+                
+                <ul class="second-depth">
+                    <li>
+                        <a>장내채권시세(실시간)</a>
+                        <ul class="third-depth">
+                            <li id="06f92550-04ce-4574-8278-90389ea1fa84">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;9d49d2cf-5ec2-49f4-b032-e5ea0bdb50d6&quot;, &quot;06f92550-04ce-4574-8278-90389ea1fa84&quot;, 1)">[실시간]일반채권체결</a>
+                            </li>
+                            <li id="ec62334a-6150-4a29-89b0-193a2d8e35f4">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;9d49d2cf-5ec2-49f4-b032-e5ea0bdb50d6&quot;, &quot;ec62334a-6150-4a29-89b0-193a2d8e35f4&quot;, 1)">[실시간]일반채권호가</a>
+                            </li>
+                            <li id="2f0f7b1a-b0f6-44f9-971a-ab53e1716f29">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;9d49d2cf-5ec2-49f4-b032-e5ea0bdb50d6&quot;, &quot;2f0f7b1a-b0f6-44f9-971a-ab53e1716f29&quot;, 1)">[실시간]소액채권체결</a>
+                            </li>
+                            <li id="e5fd7bfc-2204-4203-b683-a32879056f20">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;9d49d2cf-5ec2-49f4-b032-e5ea0bdb50d6&quot;, &quot;e5fd7bfc-2204-4203-b683-a32879056f20&quot;, 1)">[실시간]소액채권호가</a>
+                            </li>
+                        </ul>
+                    </li>
+                </ul>
+            </li>
+            <li id="0140b583-0f93-4aff-897b-e350b3652b40">
+                
+                <ul class="second-depth">
+                    <li>
+                        <a>웹소켓(공통)</a>
+                        <ul class="third-depth">
+                            <li id="cc424a15-7d38-46d6-ab6e-5d46b2b386fc">
+                                <a href="javascript:;"
+                                   onclick="goLeftMenuUrl(&quot;0140b583-0f93-4aff-897b-e350b3652b40&quot;, &quot;cc424a15-7d38-46d6-ab6e-5d46b2b386fc&quot;, 1)">웹소켓 세션 초기화</a>
+                            </li>
+                        </ul>
+                    </li>
+                </ul>
+            </li>
+        </ul>
+    </nav>
+</div>
+    
+    <script>
+        /*<![CDATA[*/
+        function searchParam(key) {
+			return new URLSearchParams(location.search).get(key);
+		};
+		
+        function goLeftMenuUrl(groupId, subId) {
+            // window.location.href = window.location.pathname + '#G_' + groupId + '#A_' + subId;
+            // test();
+            //test(); // #으로 같은 페이지 내에서 새로 내용을 그릴 때 필요하여으나 Query String 으로 변경하면서 주석처리
+            // change();
+            
+
+            let url = window.location.pathname + '?group_id=' + groupId + '&api_id=' + subId;
+            //test();
+            //change();
+            window.location.href = url;
+
+        }
+
+        function change() {
+            let group_id = searchParam('group_id');
+            let api_id = searchParam('api_id');
+            // let group_id = window.location.href.split('#G_')[1].split('#A_')[0];
+            // let api_id = window.location.href.split('#G_')[1].split('#A_')[1];
+
+            $("#lnb").find("li").not("#apiservice").each(function (e) {
+                $(this).find('ul.second-depth > li > a:first-child').removeClass('on');
+                $(this).find('ul.third-depth').removeClass('active').css('display', 'none');
+                $(this).find('ul.third-depth > li').each(function (e) {
+                    $(this).children('a').removeClass();
+                });
+            })
+            $("#" + group_id).find('ul.second-depth > li > a:first-child').addClass('on');
+            $("#" + group_id).find('ul.third-depth').addClass('active').css('display', 'block');
+            $("#" + group_id).find('ul.third-depth').find('#' + api_id).find('a').addClass('on');
+        }
+        
+        function loadSerchApiList(data, searchText) {
+			let list = data;
+			
+			let html = '';
+			html += '<div id="kis_list" style="width: 100%;">';
+			html += '	<section id="sch_res_ov" style="text-align: center; zoom: 1;">';
+			html += '		<h2 style="margin: 0 0 10px; font-size: 1.2em;"><i class="fa-file-o" aria-hidden="true"></i><strong>' + searchText + '</strong>(으)로 전체검색 결과</h2>';
+			html += '	</section>';
+			/*html += '	<hr>';*/
+			html += '	<section style="margin: 0 0 10px; padding: 10px 0 15px;">';
+			html += '		<h2 style="margin 0 0 10px; font-size: 1.2em;">API 문서 내 결과</h2>';
+			html += '		<ul class="sch_res_list_ul">';
+
+			for (let i = 0; i < list.length; i++) {
+				html += '			<li style="border-bottom: 1px solid #e0e0e0; padding: 10px 0; position: relative;">';
+				html += '				<a href="javascript:;" onclick="goLeftMenuUrl(\'' + list[i].apiCollectionId + '\', \'' + list[i].id + '\')">';
+				html += '					<span style="padding: 10px; color: #a4c7db; font-size: 14px; font-weight:bold;"> - ' + list[i].apiCollectionName +'</span> &gt; <span style="padding: 10px; font-size: 13px; font-weight: bold;">' + list[i].name + '</span> &gt; <span style="padding: 10px; font-size: 13px; font-weight: bold;">' + list[i].trName + '</span>';
+				html += '				</a>';
+				html += '			</li>';
+			}
+			html += '		</ul>';
+			html += '	</section>';
+			if (list.length === 0) {
+				html += '	<div>';
+				html += '		<div class="t-center mt-2">조회 결과가 없습니다.</div>';
+				html += '	</div>';
+			}
+			html += '</div>';
+			
+			return html;
+		}
+        /*]]>*/
+
+        /* lnb */
+        $(function () {
+            var lnbUI = {
+                click: function (target, speed) {
+                    var _self = this;
+                    var $target = $(target);
+                    _self.speed = speed || 300;
+
+                    $target.each(function () {
+                        if (findChildren($(this))) {
+                            return;
+                        }
+                    });
+
+                    function findChildren(obj) {
+                        return obj.find('> ul').length > 0;
+                    }
+
+                   $target.on('click', 'a', function (e) {
+                        e.stopPropagation();
+                        var $this = $(this);
+                        var $depthTarget = $this.next();
+                        var antesCss = $depthTarget.css('display');
+                        var $siblings = $this.parent().siblings();
+                        
+                        change();
+
+						if ($this.hasClass("on")) {
+							return;
+						}
+						
+                        if (antesCss === 'none') {
+                            $depthTarget.slideDown(_self.speed); 
+                        } else {
+                            $depthTarget.slideUp(_self.speed);
+                        }
+                    }); 
+
+                },
+                activeOff: function ($target) {
+                    $target.parent().children('a').removeClass('on');
+                },
+                activeOn: function ($target) {
+                    $target.parent().children('a').addClass('on');
+                }
+            };
+
+            // Call lnbUI
+            $(function () {
+                lnbUI.click('.lnb-wrap #lnb li', 300);
+            });
+
+            if (window.location.href.indexOf("?") === -1) {
+                let groupId = "cc55b867-e049-421b-a798-be016370ff44";
+                let apiId = "9e3097ab-7d39-4433-8002-00649604f0de";
+				
+				window.location.href = window.location.pathname + '?group_id=' + groupId + '&api_id=' + apiId;
+                // window.location.href = window.location.pathname + '#G_' + groupId + '#A_' + apiId;
+            }
+
+            change();
+            
+            $("#searchBtn").on("click", function(e) {
+				e.preventDefault();
+				let searchText = $("#searchText").val();
+				if (searchText === '') {
+					UNO.dialog.alertError("검색문자를 입력해주세요.");
+					return;
+				}
+				
+				search(searchText)
+			});
+			
+			function search(searchText) {
+				let getUrl = "/api/apis/public/search";
+				let getParam = {
+					searchText: searchText
+				};
+				
+				UNO.HTTP.getDeferred(getUrl, getParam)
+					.done(function(data){
+						isPageHide(true);
+						$("div .title-depth02").empty();
+						$("div .title-depth02").html(loadSerchApiList(data, searchText));
+					});
+			}
+        });
+    </script>
+
+
+
+            <div class="content-wrap">
+                <!-- contents -->
+                <div>
+    <!-- api guide-->
+    <section class="apiguide-wrap" id="service-list">
+        <form id="apiInfoForm">
+            <input type="hidden" name="protocolType" />
+            <div class="page-title">
+                <h2>
+                    <span name="apiCollectionName"></span>
+                    <button type="button" class="btn btn-primary btn-title-action" id="collactionExcelBtn"><span>서비스문서 다운로드</span></button>
+                </h2>
+                <nav aria-label="breadscrumb">
+                    <ol class="breadscrumb">
+                        <li class="breadscrumb-item" aria-current="page"><a href="/"></a></li>
+                        <li class="breadscrumb-item" aria-current="page">API 가이드</li>
+                        <li class="breadscrumb-item active" aria-current="page"><span name="apiCollectionName"></span></li>
+                    </ol>
+                </nav>
+                
+                <div class="dropdown list-api">
+                	<a aria-expanded="false" aria-haspopup="true" class="btn btn-outline-secondary dropdown-toggle" data-toggle="dropdown" href="#" id="apiGroupSelect" role="button">
+                	API 가이드 목록
+                	</a>
+                	<div aria-labelledby="dropdownMenuLink" class="dropdown-menu dropdown-menu-right">
+	                	<a id="cc55b867-e049-421b-a798-be016370ff44" class="dropdown-item" href="javascript:;" onclick="loadApiList(&quot;cc55b867-e049-421b-a798-be016370ff44&quot;,&quot;OAuth \uC778\uC99D&quot;)">OAuth 인증</a><a id="b5b58c45-0066-47ac-8854-67c4d7fb3d32" class="dropdown-item" href="javascript:;" onclick="loadApiList(&quot;b5b58c45-0066-47ac-8854-67c4d7fb3d32&quot;,&quot;\uACF5\uD1B5&quot;)">공통</a><a id="05ac28b8-624f-4115-8aed-cf55f24279dd" class="dropdown-item" href="javascript:;" onclick="loadApiList(&quot;05ac28b8-624f-4115-8aed-cf55f24279dd&quot;,&quot;\uAD6D\uB0B4\uC8FC\uC2DD\uC8FC\uBB38&quot;)">국내주식주문</a><a id="80005fb0-6feb-4b8b-904a-605c59e29b4f" class="dropdown-item" href="javascript:;" onclick="loadApiList(&quot;80005fb0-6feb-4b8b-904a-605c59e29b4f&quot;,&quot;\uAD6D\uB0B4\uC8FC\uC2DD\uC2DC\uC138&quot;)">국내주식시세</a><a id="94b5fddc-b819-451b-9619-13ee42468798" class="dropdown-item" href="javascript:;" onclick="loadApiList(&quot;94b5fddc-b819-451b-9619-13ee42468798&quot;,&quot;\uAD6D\uB0B4\uC8FC\uC2DD\uC2DC\uC138(\uC2E4\uC2DC\uAC04)&quot;)">국내주식시세(실시간)</a><a id="44c4a04f-f55e-4c1c-b4e2-b48ec4869aee" class="dropdown-item" href="javascript:;" onclick="loadApiList(&quot;44c4a04f-f55e-4c1c-b4e2-b48ec4869aee&quot;,&quot;\uAD6D\uB0B4\uC120\uBB3C\uC635\uC158\uC8FC\uBB38&quot;)">국내선물옵션주문</a><a id="80d95623-7135-481b-b109-d7370f1a261b" class="dropdown-item" href="javascript:;" onclick="loadApiList(&quot;80d95623-7135-481b-b109-d7370f1a261b&quot;,&quot;\uAD6D\uB0B4\uC120\uBB3C\uC635\uC158\uC2DC\uC138&quot;)">국내선물옵션시세</a><a id="548b70a6-24cc-4d9d-a7c7-90eb84a497f4" class="dropdown-item" href="javascript:;" onclick="loadApiList(&quot;548b70a6-24cc-4d9d-a7c7-90eb84a497f4&quot;,&quot;\uAD6D\uB0B4\uC120\uBB3C\uC635\uC158\uC2DC\uC138(\uC2E4\uC2DC\uAC04)&quot;)">국내선물옵션시세(실시간)</a><a id="0bc09824-e8c2-491a-8c9d-b99e64b4b907" class="dropdown-item" href="javascript:;" onclick="loadApiList(&quot;0bc09824-e8c2-491a-8c9d-b99e64b4b907&quot;,&quot;\uAD6D\uB0B4\uC8FC\uC2DD\/\uC120\uBB3C\uCC28\uD2B8&quot;)">국내주식/선물차트</a><a id="e4726f55-cc3b-45af-a1b5-852628fe5960" class="dropdown-item" href="javascript:;" onclick="loadApiList(&quot;e4726f55-cc3b-45af-a1b5-852628fe5960&quot;,&quot;\uD574\uC678\uC8FC\uC2DD\uC8FC\uBB38&quot;)">해외주식주문</a><a id="a804e311-cb53-499b-9d8a-a4d838f0a484" class="dropdown-item" href="javascript:;" onclick="loadApiList(&quot;a804e311-cb53-499b-9d8a-a4d838f0a484&quot;,&quot;\uD574\uC678\uC8FC\uC2DD\uC2DC\uC138&quot;)">해외주식시세</a><a id="68dccbef-704a-4ebc-86ac-e44056c5687b" class="dropdown-item" href="javascript:;" onclick="loadApiList(&quot;68dccbef-704a-4ebc-86ac-e44056c5687b&quot;,&quot;\uD574\uC678\uC8FC\uC2DD\uC2DC\uC138(\uC2E4\uC2DC\uAC04)&quot;)">해외주식시세(실시간)</a><a id="344c4c78-ead3-448a-aeb8-0f6bce60efbc" class="dropdown-item" href="javascript:;" onclick="loadApiList(&quot;344c4c78-ead3-448a-aeb8-0f6bce60efbc&quot;,&quot;\uD574\uC678\uC120\uBB3C\uC635\uC158\uC8FC\uBB38&quot;)">해외선물옵션주문</a><a id="e1035c5a-edb1-4b7d-8336-04e2ab76ed35" class="dropdown-item" href="javascript:;" onclick="loadApiList(&quot;e1035c5a-edb1-4b7d-8336-04e2ab76ed35&quot;,&quot;\uD574\uC678\uC120\uBB3C\uC635\uC158\uC2DC\uC138&quot;)">해외선물옵션시세</a><a id="f1819725-95e6-4445-ad7f-aa1908b20b03" class="dropdown-item" href="javascript:;" onclick="loadApiList(&quot;f1819725-95e6-4445-ad7f-aa1908b20b03&quot;,&quot;\uD574\uC678\uC120\uBB3C\uC635\uC158\uC2DC\uC138(\uC2E4\uC2DC\uAC04)&quot;)">해외선물옵션시세(실시간)</a><a id="4a7257ed-b94a-462e-987d-132f064ed0d3" class="dropdown-item" href="javascript:;" onclick="loadApiList(&quot;4a7257ed-b94a-462e-987d-132f064ed0d3&quot;,&quot;\uC7A5\uB0B4\uCC44\uAD8C\uC8FC\uBB38&quot;)">장내채권주문</a><a id="b86989c1-9666-42d2-a446-492376f71f1b" class="dropdown-item" href="javascript:;" onclick="loadApiList(&quot;b86989c1-9666-42d2-a446-492376f71f1b&quot;,&quot;\uC7A5\uB0B4\uCC44\uAD8C\uC2DC\uC138&quot;)">장내채권시세</a><a id="9d49d2cf-5ec2-49f4-b032-e5ea0bdb50d6" class="dropdown-item" href="javascript:;" onclick="loadApiList(&quot;9d49d2cf-5ec2-49f4-b032-e5ea0bdb50d6&quot;,&quot;\uC7A5\uB0B4\uCC44\uAD8C\uC2DC\uC138(\uC2E4\uC2DC\uAC04)&quot;)">장내채권시세(실시간)</a><a id="0140b583-0f93-4aff-897b-e350b3652b40" class="dropdown-item" href="javascript:;" onclick="loadApiList(&quot;0140b583-0f93-4aff-897b-e350b3652b40&quot;,&quot;\uC6F9\uC18C\uCF13(\uACF5\uD1B5)&quot;)">웹소켓(공통)</a>
+                	</div>
+                </div>
+            </div>
+
+            <!-- api명 -->
+<!--            <div class="title-depth02">-->
+            <div class="title-depth02 has-action">
+                <h3>
+		            <span name="protocolType" class="badge badge-api"></span>
+		            <span name="name"></span>
+                </h3>
+                <button type="button" class="btn btn-primary btn-depth-action" id="apiExcelBtn"><span>개별문서 다운로드</span></button>
+            </div>
+
+            <div class="title-depth03">
+                <h4>기본정보</h4>
+            </div>
+            <div class="table-wrap" style="margin-top:8px !important">
+                <table class="table table-type-h table-apiguide">
+                    <colgroup>
+                        <col style="width:15%">
+                        <col>
+                    </colgroup>
+                    <tbody>
+                    <tr>
+                        <th>Method</th>
+                        <td name="httpMethod"></td>
+                    </tr>
+                    <tr id="domain">
+                        <th>Domain</th>
+                        <td name="domain"></td>
+                    </tr>
+                    <tr id="webDomain" style="display: none;">
+                        <th>운영 도메인</th>
+                        <td name="domain"></td>
+                    </tr>
+                    <tr id="sim">
+                        <th>모의투자 도메인</th>
+                        <td name="simulatedDomain"></td>
+                    </tr>
+                    <tr>
+                        <th>URL</th>
+                        <td name="accessUrl"></td>
+                    </tr>
+                    <tr>
+                        <th>Format</th>
+                        <td name="reqFormat"></td>
+                    </tr>
+                    <tr>
+                        <th>Content-Type</th>
+                        <td name="contentType"></td>
+                    </tr>
+                    <tr>
+                        <th>Description</th>
+                        <td name="description"></td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+        </form>
+
+
+        <!--api 목록 -->
+        <form id="trInfoForm">
+            <div class="apiguide-list mt-5" id="apiList">
+                <!-- 헤더 -->
+                <div class="table-wrap">
+                    <table class="table-type-h table-apiguide">
+                        <colgroup>
+                            <col>
+                            <col style="width:18%">
+                            <col style="width:12%">
+                            <col style="width:8%">
+                        </colgroup>
+                        <thead>
+                        <tr>
+                            <th>TR명</th>
+                            <th>TR코드</th>
+                            <th>초당 전송 건수</th>
+                            <th></th>
+                        </tr>
+                        </thead>
+                    </table>
+                </div>
+                <!-- api one -->
+                <!-- 선택된 api명 /.open 토글/  버튼열린상태 btn-min/닫힘상태 .btn-plus -->
+                <div id="cardApis">
+
+                </div>
+                <!-- // api one -->
+
+            </div>
+        </form>
+        <!--//api 목록 -->
+    </section> 
+
+</div>
+                
+    <script>
+        /*<![CDATA[*/
+		function searchParam(key) {
+			return new URLSearchParams(location.search).get(key);
+		};
+		
+        function isPageHide(isHide) {
+			if (isHide) {
+				$("div .title-depth03").hide();
+				$("div .table-wrap").hide();
+				$("#apiList").hide();
+			} else {
+				$("div .title-depth03").show
+				$("div .table-wrap").show();
+				$("#apiList").show();
+			}
+ 		 }
+ 		 
+    	 function loadApiList(apiserviceId,apiserviceName) {
+			isPageHide(true);
+            loadPage();
+
+            function loadPage() {
+                UNO.HTTP.getDeferred(`/api/apis/public/api-list/${apiserviceId}`)
+                    .done(function (apiList) {
+						$("div .page-title > h2").empty();
+                    	let htmlTitle = '<span name="apiCollectionName">' + apiserviceName + '</span>';
+                    	$("div .page-title > h2").html(htmlTitle);
+                    	
+                    	$("div .page-title > nav > ol").empty();
+                    	let htmlBread = '<li class="breadscrumb-item" aria-current="page"><a href="/"></a></li><li class="breadscrumb-item" aria-current="page">API 가이드</li><li class="breadscrumb-item active" aria-current="page"><span name="apiCollectionName">' + apiserviceName +'</span></li>';
+                    	$("div .page-title > nav > ol").html(htmlBread);
+                    	
+                    	$("div .title-depth02").empty();
+                    	let html = '';
+                    	apiList.forEach(api => {
+							if (api.open) {
+								html += '<h3 class="m_res_list_h3"><span name="protocolType" class="badge badge-api">' + api.protocolType +'</span><span name="name" onclick="goMenuApiservice(\'/apiservice?group_id=' + apiserviceId + '&api_id=' +  api.id + '\')">' + api.name + '</span></h3>';
+							}
+						});
+                    	$("div .title-depth02").html(html);
+                    });
+            }
+		}
+		
+        function test() {
+			isPageHide(false);
+			
+			let titleDepth02Html = '<h3><span name="protocolType" class="badge badge-api"></span><span name="name"></span></h3>';
+			$("div .title-depth02").html(titleDepth02Html);
+			
+            let $apiInfoForm = $('#apiInfoForm');
+
+            // const hrefStr = window.location.href;
+            // const serviceIdReg = new RegExp(/(?<=#G_)(.*?)(?=#A_)/g);
+            // const apiIdReg = new RegExp(/(?<=#A_)(.*?)$/g);
+            //
+            // let apiId = hrefStr.match(apiIdReg)[0];
+            let apiId = searchParam('api_id');
+            let trInfo;
+            let codeList = [];
+            
+            UNO.code.asyncPublicSystemCode({}, "property_type").done(function (codes) {
+                codeList = codes;
+            });
+            
+            if ($(".title-depth02").children().length > 1) {
+	            const firstDepth = $(".title-depth02").children().first();
+	            $(".title-depth02").html(firstDepth);
+			}
+
+            initPage();
+
+            $("#cardApis").empty();
+
+            function initPage() {
+                UNO.HTTP.getDeferred('/api/apis/public/' + apiId)
+                    .done(function (data) {
+
+                        let isOauth = data.accessUrl.substring(1, 6) === 'oauth';
+                        let protocolType = data && data.protocolType || '';
+                        let isAccessUrl = protocolType === 'WEBSOCKET' ? '/websocket' : data.accessUrl;
+                        data.accessUrl = isAccessUrl;
+
+						if (!!data.simulatedDomain) {
+							$('#sim').css('display','');
+							$('#webDomain').css('display','');
+							$('#domain').css('display','none');
+						} else {
+							$('#sim').css('display','none');
+							$('#domain').css('display','');
+							$('#webDomain').css('display','none');
+						}
+                        
+                        UNO.util.deserializeForm($apiInfoForm, data);
+                        
+                        UNO.HTTP.getDeferred('/api/apis/guide/tr/' + apiId)
+                            .done(function (trData) {
+                                for (let i = 0; i < trData.length; i++) {
+                                    buildCardApi(trData[i], isOauth);
+                                }
+                                trInfo = trData;
+                                initEvent();
+                            })
+                            .fail(function (data) {
+                                initEvent();
+                            });
+                    });
+            }
+
+            function buildCardApi(trData, isOauth) {
+
+                let html = '';
+
+                html += '<div class="cardApi" data-id="' + trData.id + '" id="' + trData.trName + '">';
+                html += '    <div class="cardApi-header">';
+                html += '        <span class="apiName">' + trData.trName + '</span>';
+                html += '        <span class="apiCode">' + trData.trCode + '</span>';
+                html += '        <span class="apiTest">' + trData.transactionPerSec + '</span>';
+                html += '        <span name="btnSpan">';
+                html += '            <button class="btn btn-plus" type="button" name="toggleBtn"' +
+                    ' data-toggle="collapse" data-target="#' + trData.id + '" aria-expanded="true" aria-controls="' + trData.id + '"></button>';
+                html += '        </span>';
+                html += '    </div>';
+
+                // <button class="btn btn-min" type="button" data-toggle="collapse" data-target="#apiDetail1" aria-expanded="true" aria-controls="apiDetail1"></button>
+                html += '<div id="' + trData.trName + '" class="collapse" aria-labelledby="' + trData.trName + '" data-parent="#apiList">'
+                html += '   <div class="cardApi-body">';
+                //<!-- api 상세 내용 -->
+                //<!-- 요청 -->
+                html += '       <div class="title-depth03"><h4>요청</h4></div>';
+                html += '       <div class="title-depth04"><h5>Header</h5></div>';
+                html += '       <div class="table-wrap" id="reqHeader">';
+                html += '       </div>';
+                if (isOauth) {
+	                html += '       <div class="title-depth04"><h5>Parameter</h5></div>';
+				} else {
+	                html += '       <div class="title-depth04"><h5>Body</h5></div>';
+				}
+
+                html += '       <div class="table-wrap" id="reqBody">';
+                html += '       </div>';
+                //<!-- 요청 -->
+                //<!-- 응답 -->
+                html += '       <div class="title-depth03"><h4>응답</h4></div>';
+                html += '       <div class="title-depth04"><h5>Header</h5></div>';
+                html += '       <div class="table-wrap" id="resHeader">';
+                html += '       </div>';
+                html += '       <div class="title-depth04"><h5>Body</h5></div>';
+                html += '       <div class="table-wrap" id="resBody">';
+                html += '       </div>';
+                //<!-- 응답 -->
+                //<!-- sample -->
+                html += '       <div class="sample-wrap">';
+                html += '           <div class="title-depth03"><h4>Example</h4></div>';
+                html += '           <div class="title-depth04"><h5>Request</h5></div>';
+                html += '           <div class="code-wrap" id="reqExample">';
+                html += '           </div>';
+                html += '           <div class="title-depth04"><h5>Response</h5></div>';
+                html += '           <div class="code-wrap" id="resExample">';
+                html += '           </div>';
+                html += '       </div>';
+                //<!-- sample -->
+                html += '   </div>';
+                html += '</div>';
+
+                $('#cardApis').append(html);
+            }
+
+            function buildEachRow(item, type, mainId) {
+                let $type = $("#cardApis").find("[data-id='" + mainId + "']").find("#" + type);
+
+                $type.empty();
+
+                let html = '';
+
+                if (item.length > 0) {
+                    html += '           <table class="table table-type-v table-apiguide">';
+                    html += '               <colgroup>';
+                    html += '                   <col style="width:15%">';
+                    html += '                   <col style="width:15%">';
+                    html += '                   <col style="width:9%">';
+                    html += '                   <col style="width:9%">';
+                    html += '                   <col style="width:8%">';
+                    html += '                   <col>';
+                    html += '               </colgroup>';
+                    html += '               <thead>';
+                    html += '                   <tr>';
+                    html += '                       <th>Element</th>';
+                    html += '                       <th>한글명</th>';
+                    html += '                       <th>type</th>';
+                    html += '                       <th>Required</th>';
+                    html += '                       <th>Length</th>';
+                    html += '                       <th>Description</th>';
+                    html += '                   </tr>';
+                    html += '               </thead>';
+                    html += '           <tbody>';
+                    for (let i = 0; i < item.length; i++) {
+                        html += '                   <tr>';
+                        html += '                       <td name="propertyCd">' + item[i].propertyCd + '</td>';
+                        html += '                       <td name="propertyNm">' + item[i].propertyNm + '</td>';
+                        html += '                       <td name="propertyType" align="center">' + UNO.util.getCodeName(codeList, item[i].propertyType) + '</td>';
+                        html += '                       <td name="requireYn" align="center">' + item[i].requireYn + '</td>';
+                        html += '                       <td name="propertyLength" align="center">' + (_.isEmpty(item[i].propertyLength) ? '-' : item[i].propertyLength) + '</td>';
+                        html += '                       <td name="description">' + (_.isEmpty(item[i].description) ? '' : item[i].description.replaceAll('\n','<br>')) + '</td>';
+                        html += '                   </tr>';
+                    }
+                    html += '           </tbody>';
+                    html += '           </table>';
+                }
+
+                $type.append(html);
+            }
+
+            function buildExample(item, mainId) {
+                let $reqExample = $("#cardApis").find("[data-id='" + mainId + "']").find("#reqExample");
+                let $resExample = $("#cardApis").find("[data-id='" + mainId + "']").find("#resExample");
+
+                $reqExample.empty();
+                $resExample.empty();
+
+                let preForReq = '';
+                preForReq += '<pre>';
+                preForReq += (_.isEmpty(item[0].reqExample) ? '' : item[0].reqExample);
+                preForReq += '</pre>';
+                $reqExample.append(preForReq);
+
+                let preForRes = '';
+                preForRes += '<pre>';
+                preForRes += (_.isEmpty(item[0].resExample) ? '' : item[0].resExample);
+                preForRes += '</pre>';
+                $resExample.append(preForRes);
+            }
+
+            function initEvent() {
+                $("button[name='toggleBtn']").on('click', function (e) {
+                    let $this = $(this);
+                    let $cardApis = $("#cardApis");
+                    let trId = $this.closest('div').parent().data('id');
+
+                    $cardApis.each(function(e) {
+                        $(this).children().removeClass('open');
+                        $(this).children().each(function (e2) {
+                            $(this).children().removeClass('show');
+                        });
+                    });
+
+                    if ($this.hasClass('btn-plus')) {
+                        $this.removeClass('btn-plus').addClass('btn-min');
+                        $this.parent().parent().parent().addClass('open');
+                        $this.closest('div').next().addClass('show');
+                    } else {
+                        $this.removeClass('btn-min').addClass('btn-plus');
+                        $this.parent().parent().parent().removeClass('open');
+                        $this.closest('div').next().removeClass('show');
+                    }
+
+                    $cardApis.each(function(e) {
+                        $(this).children().each(function (e2) {
+                            if (!$(this).hasClass('open')) {
+                                $(this).find('button').removeClass().addClass('btn btn-plus');
+                            }
+                        });
+                    });
+
+                    UNO.HTTP.getDeferred('/api/apis/guide/tr/property/' + trId)
+                        .done(function (data) {
+                            buildEachRow(data.filter (({bodyType}) => bodyType === 'req_h'), 'reqHeader', trId);
+                            buildEachRow(data.filter (({bodyType}) => bodyType === 'req_b'), 'reqBody', trId);
+
+                            buildEachRow(data.filter (({bodyType}) => bodyType === 'res_h'), 'resHeader', trId);
+                            buildEachRow(data.filter (({bodyType}) => bodyType === 'res_b'), 'resBody', trId);
+
+                            buildExample((trInfo.filter (({id}) => id === trId)), trId);
+                        });
+                });
+
+                let $toggleBtn = $("button[name='toggleBtn']");
+                $toggleBtn.trigger("click");
+            }
+        }
+        /*]]>*/
+
+        $(function () {
+            let $apiInfoForm = $('#apiInfoForm');
+
+            // let apiId = window.location.href.split('#G_')[1].split('#A_')[1];
+
+            const apiId = searchParam('api_id') || "9e3097ab-7d39-4433-8002-00649604f0de";
+            const groupId = searchParam('group_id');
+
+
+            // if (apiId == null || apiId == undefined) {
+			// 	apiId = '2eede3c6-0484-4e3e-b171-61b1293a301c';
+			// }
+
+            $("#collactionExcelBtn").off("click").on("click", function(e) {
+                e.preventDefault();
+                e.stopPropagation();
+
+                window.location = "/api/apis/collection/excel/" + groupId;
+            });
+
+            $("#apiExcelBtn").off("click").on("click", function(e) {
+                e.preventDefault();
+                e.stopPropagation();
+
+                window.location = "/api/apis/guide/excel/" + apiId;
+            });
+			
+            let trInfo;
+
+            let codeList = [];
+            UNO.code.asyncPublicSystemCode({}, "property_type").done(function (codes) {
+                codeList = codes;
+            });
+
+            if (_.isEmpty(apiId)) {
+                $(".table-wrap").empty();
+                $("#apiInfoForm > .table-wrap").text("API 가이드가 존재하지 않습니다.");
+            } else {
+                initPage();
+            }
+
+            function initPage() {
+                UNO.HTTP.getDeferred('/api/apis/public/' + apiId)
+                    .done(function (data) {
+	
+						let isOauth = data.accessUrl.substring(1, 6) === 'oauth';
+                        let protocolType = data && data.protocolType || '';
+                        let isAccessUrl = protocolType === 'WEBSOCKET' ? '/websocket' : data.accessUrl;
+                        data.accessUrl = isAccessUrl;
+                        
+                        if (!!data.simulatedDomain) {
+							$('#sim').css('display','');
+							$('#webDomain').css('display','');
+							$('#domain').css('display','none');
+						} else {
+							$('#sim').css('display','none');
+							$('#domain').css('display','');
+							$('#webDomain').css('display','none');
+						}
+                        
+                        UNO.util.deserializeForm($apiInfoForm, data);
+
+                        UNO.HTTP.getDeferred('/api/apis/guide/tr/' + apiId)
+                            .done(function (trData) {
+                                for (let i = 0; i < trData.length; i++) {
+                                    buildCardApi(trData[i], isOauth);
+                                }
+                                trInfo = trData;
+                                initEvent();
+                            })
+                            .fail(function (data) {
+                                initEvent();
+                            });
+                    });
+            }
+
+            function buildCardApi(trData, isOauth) {
+
+                let html = '';
+
+                html += '<div class="cardApi" data-id="' + trData.id + '" id="' + trData.trName + '">';
+                html += '    <div class="cardApi-header">';
+                html += '        <span class="apiName">' + trData.trName + '</span>';
+                html += '        <span class="apiCode">' + trData.trCode + '</span>';
+                html += '        <span class="apiTest">' + trData.transactionPerSec + '</span>';
+                html += '        <span name="btnSpan">';
+                html += '            <button class="btn btn-plus" type="button" name="toggleBtn"' +
+                    ' data-toggle="collapse" data-target="#' + trData.id + '" aria-expanded="true" aria-controls="' + trData.id + '"></button>';
+                html += '        </span>';
+                html += '    </div>';
+
+                // <button class="btn btn-min" type="button" data-toggle="collapse" data-target="#apiDetail1" aria-expanded="true" aria-controls="apiDetail1"></button>
+                html += '<div id="' + trData.trName + '" class="collapse" aria-labelledby="' + trData.trName + '" data-parent="#apiList">'
+                html += '   <div class="cardApi-body">';
+                //<!-- api 상세 내용 -->
+                //<!-- 요청 -->
+                html += '       <div class="title-depth03"><h4>요청</h4></div>';
+                html += '       <div class="title-depth04"><h5>Header</h5></div>';
+                html += '       <div class="table-wrap" id="reqHeader">';
+                html += '       </div>';
+                if (isOauth) {
+	                html += '       <div class="title-depth04"><h5>Parameter</h5></div>';
+				} else {
+	                html += '       <div class="title-depth04"><h5>Body</h5></div>';
+				}
+                html += '       <div class="table-wrap" id="reqBody">';
+                html += '       </div>';
+                //<!-- 요청 -->
+                //<!-- 응답 -->
+                html += '       <div class="title-depth03"><h4>응답</h4></div>';
+                html += '       <div class="title-depth04"><h5>Header</h5></div>';
+                html += '       <div class="table-wrap" id="resHeader">';
+                html += '       </div>';
+                html += '       <div class="title-depth04"><h5>Body</h5></div>';
+                html += '       <div class="table-wrap" id="resBody">';
+                html += '       </div>';
+                //<!-- 응답 -->
+                //<!-- sample -->
+                html += '       <div class="sample-wrap">';
+                html += '           <div class="title-depth03"><h4>Example</h4></div>';
+                html += '           <div class="title-depth04"><h5>Request</h5></div>';
+                html += '           <div class="code-wrap" id="reqExample">';
+                html += '           </div>';
+                html += '           <div class="title-depth04"><h5>Response</h5></div>';
+                html += '           <div class="code-wrap" id="resExample">';
+                html += '           </div>';
+                html += '       </div>';
+                //<!-- sample -->
+                html += '   </div>';
+                html += '</div>';
+
+                $('#cardApis').append(html);
+            }
+
+            function buildEachRow(item, type, mainId) {
+                let $type = $("#cardApis").find("[data-id='" + mainId + "']").find("#" + type);
+
+                $type.empty();
+
+                let html = '';
+
+                if (item.length > 0) {
+                    html += '           <table class="table table-type-v table-apiguide">';
+                    html += '               <colgroup>';
+                    html += '                   <col style="width:15%">';
+                    html += '                   <col style="width:15%">';
+                    html += '                   <col style="width:9%">';
+                    html += '                   <col style="width:9%">';
+                    html += '                   <col style="width:8%">';
+                    html += '                   <col>';
+                    html += '               </colgroup>';
+                    html += '               <thead>';
+                    html += '                   <tr>';
+                    html += '                       <th>Element</th>';
+                    html += '                       <th>한글명</th>';
+                    html += '                       <th>type</th>';
+                    html += '                       <th>Required</th>';
+                    html += '                       <th>Length</th>';
+                    html += '                       <th>Description</th>';
+                    html += '                   </tr>';
+                    html += '               </thead>';
+                    html += '           <tbody>';
+                    for (let i = 0; i < item.length; i++) {
+                        html += '                   <tr>';
+                        html += '                       <td name="propertyCd">' + item[i].propertyCd + '</td>';
+                        html += '                       <td name="propertyNm">' + item[i].propertyNm + '</td>';
+                        html += '                       <td name="propertyType" align="center">' + UNO.util.getCodeName(codeList, item[i].propertyType) + '</td>';
+                        html += '                       <td name="requireYn" align="center">' + item[i].requireYn + '</td>';
+                        html += '                       <td name="propertyLength" align="center">' + (_.isEmpty(item[i].propertyLength) ? '-' : item[i].propertyLength) + '</td>';
+                        html += '                       <td name="description">' + (_.isEmpty(item[i].description) ? '' : item[i].description.replaceAll('\n','<br>')) + '</td>';
+                        html += '                   </tr>';
+                    }
+                    html += '           </tbody>';
+                    html += '           </table>';
+                }
+
+                $type.append(html);
+            }
+
+            function buildExample(item, mainId) {
+                let $reqExample = $("#cardApis").find("[data-id='" + mainId + "']").find("#reqExample");
+                let $resExample = $("#cardApis").find("[data-id='" + mainId + "']").find("#resExample");
+
+                $reqExample.empty();
+                $resExample.empty();
+
+                let preForReq = '';
+                preForReq += '<pre>';
+                preForReq += (_.isEmpty(item[0].reqExample) ? '' : item[0].reqExample);
+                preForReq += '</pre>';
+                $reqExample.append(preForReq);
+
+                let preForRes = '';
+                preForRes += '<pre>';
+                preForRes += (_.isEmpty(item[0].resExample) ? '' : item[0].resExample);
+                preForRes += '</pre>';
+                $resExample.append(preForRes);
+            }
+
+            function initEvent() {
+                $("button[name='toggleBtn']").on('click', function (e) {
+                    let $this = $(this);
+                    let $cardApis = $("#cardApis");
+                    let trId = $this.closest('div').parent().data('id');
+
+                    $cardApis.each(function(e) {
+                        $(this).children().removeClass('open');
+                        $(this).children().each(function (e2) {
+                            $(this).children().removeClass('show');
+                        });
+                    });
+
+                    if ($this.hasClass('btn-plus')) {
+                        $this.removeClass('btn-plus').addClass('btn-min');
+                        $this.parent().parent().parent().addClass('open');
+                        $this.closest('div').next().addClass('show');
+                    } else {
+                        $this.removeClass('btn-min').addClass('btn-plus');
+                        $this.parent().parent().parent().removeClass('open');
+                        $this.closest('div').next().removeClass('show');
+                    }
+
+                    $cardApis.each(function(e) {
+                        $(this).children().each(function (e2) {
+                            if (!$(this).hasClass('open')) {
+                                $(this).find('button').removeClass().addClass('btn btn-plus');
+                            }
+                        });
+                    });
+
+                    UNO.HTTP.getDeferred('/api/apis/guide/tr/property/' + trId)
+                        .done(function (data) {
+                            buildEachRow(data.filter (({bodyType}) => bodyType === 'req_h'), 'reqHeader', trId);
+                            buildEachRow(data.filter (({bodyType}) => bodyType === 'req_b'), 'reqBody', trId);
+
+                            buildEachRow(data.filter (({bodyType}) => bodyType === 'res_h'), 'resHeader', trId);
+                            buildEachRow(data.filter (({bodyType}) => bodyType === 'res_b'), 'resBody', trId);
+
+                            buildExample((trInfo.filter (({id}) => id === trId)), trId);
+
+
+                        });
+                });
+
+                let $toggleBtn = $("button[name='toggleBtn']");
+                $toggleBtn.trigger("click");
+            }
+        });
+    </script>
+
+            </div>
+        </div>
+
+        <footer style="padding-bottom: 2px;">
+        <div class="footerwrap-1">
+            <div class="footer-wrap">
+            	<div class="inner company" style="margin-top: 0px;">
+                    <div class="footer-link family-site" style="float: left; margin-top: 10px;">
+                        <a href="#" target="_blank">DB증권</a>                           
+                    </div>
+                </div>
+                <div class="inner" style="margin-left: 95px;">
+                    <div class="footer-link">
+                        <a href="https://www.dbsec.co.kr/company/ko/main/index.do" target="_blank">회사소개</a>
+                        <a href="https://whub.dbsec.co.kr/pv/gate?q=DYb8oLG7IkWVUxo1Jbr%2B5wVFqllwsXoZxROlYo%2Bjuj58%3D" class="openPopup">개인정보 처리방침</a>
+                        <a href="https://whub.dbsec.co.kr/pv/gate?q=DvmRSXjuKGj3SKeu%2Fw8KgTlnra5YTwlN27nI8b0IrytA%3D" class="openPopup">이용약관</a>
+                        <!--a href="#" id="terms_popup">이용약관</a-->
+                        <!--<a href="#" id="privacy_popup">이용약관(법인)</a>-->
+                    </div>
+                    <p class="copyright address">서울특별시 영등포구 국제금융로8길 32 DB증권 | 사업자등록번호 : 116-81-59557</p>
+                </div>
+            </div>
+		</div>
+		<!--
+        <div class="footerwrap-2">
+            <div class="footer-wrap">                
+                <div class="inner company">
+                    <div class="footer-link family-site">
+                        <a href="#" target="_blank">DB증권</a>                           
+                        <select class="form-control familysite-box" name="select" onchange="window.open(value,'_blank');">
+                          <option value="none">Famliy site</option>
+                          <option value="http://www.idbins.com">DB손해보험</option>
+                          <option value="http://www.idblife.com">DB생명</option>
+                          <option value="http://www.db-asset.co.kr">DB자산운용</option>
+                          <option value="http://www.dbcapital.co.kr">DB캐피탈</option>
+                          <option value="http://www.idbsb.com">DB저축은행</option>
+                        </select>   
+                    </div>
+                    <p class="copyright">Copyright 2014 &copy; DB Financial Inverstm Co., ALL rights reseved.</p>
+                </div>
+            </div>
+        </div>
+        -->
+        <div class="topbutton-wrap">
+            <button class="btn-top" title="맨위로 이동" type="button">
+                <svg  xmlns="http://www.w3.org/2000/svg" width="28px" height="20px" preserveAspectRatio="xMidYMid">
+                    <path fill="#fff" d="M-0.013,5.488 C-0.013,5.054 0.280,4.702 0.641,4.702 L14.764,4.702 L11.954,1.332 C11.699,1.025 11.699,0.527 11.954,0.220 C12.210,-0.087 12.625,-0.087 12.881,0.220 L16.806,4.932 C17.062,5.238 17.062,5.735 16.807,6.042 C16.807,6.043 16.807,6.043 16.806,6.043 L12.881,10.755 C12.625,11.062 12.210,11.062 11.954,10.755 C11.699,10.448 11.699,9.950 11.954,9.643 L14.764,6.273 L0.641,6.273 C0.280,6.273 -0.013,5.921 -0.013,5.488 Z"/>
+                 </svg>
+            </button>
+        </div>
+        <script>
+            $(function () {
+                $("#terms_popup").on("click", function (e) {
+                    e.preventDefault();
+                    UNO.dialog.showTerms("MARKET");
+                });
+
+                $("#privacy_popup").on("click", function (e) {
+                    e.preventDefault();
+                    UNO.dialog.showTerms("PRIVACY");
+                });
+                
+                var $exPopup = $('.openPopup'), // 새창 버튼
+		        $wCont = $('<div class="wCont" style="opacity:0;width:1px;height:1px"><a href="#"></a></div>'),
+		        $inhPopUp,
+		        tUrl = [],
+		        _targetHeight = [],
+		        _targetWidth = [];
+		        
+		        $exPopup.each(function(i){
+			        tUrl.push($(this).attr('href'));
+			    });
+		        
+	            $exPopup.on('click', function(e){
+			        e.preventDefault();
+			
+			        var id = $exPopup.index(this),
+			            tH = 600,
+			            tW = $(this).attr('dimesnsion'),
+			            modalCheck = false;
+			
+			        if ($(e.currentTarget).attr('href').split('.')[0]) {
+			            tH = 800;
+			        };
+			
+			        $('body').append($wCont);
+			        $('.wCont').css({opacity:0});
+			        $('.wCont').empty().text(tW);
+			        
+			        window.open(tUrl[id],'_blank','top=20,left=20,width=900,height=620,toolbar=0,resizable=yes,scrollbars=yes');
+			
+			        /* 모달팝업인 경우
+			        if (modalCheck) {
+			
+			            $dim.css({'z-index':9999});
+			            $('body').append($dim);
+			
+			            $inhPopUp = window.showModalDialog(tUrl[id], window,
+			                "dialogWidth:960px; dialogHeight:700px;status:no;help:no;resizable:no;");
+			
+			            startInterval();
+			
+			        // 일반팝업인 경우
+			        } else {
+			
+			            window.open(tUrl[id],'_blank','top=20,left=20,width='+tW+',height='
+			                +tH+',toolbar=0,resizable=yes,scrollbars=yes');
+			
+			        };*/
+			
+			        return false;
+		
+		    	});
+                
+            });
+            /* 탑 버튼 */
+            $(function () {
+                $(window).scroll(function () {
+                    if ($(this).scrollTop() >= 200) {
+                        $('.topbutton-wrap').fadeIn();
+                    } else {
+                        $('.topbutton-wrap').fadeOut();
+                    }
+                });
+
+                $(".btn-top").click(function () {
+                    $('html').animate({scrollTop: 0}, 500);
+                });
+            });
+        </script>
+        </footer>
+
+        <!-- common dialog -->
+        <div>
+
+            <!-- alert dialog -->
+            <div class="modal" id="__alert_dialog__">
+                <div class="modal-dialog modal-dialog-centered modal-sm">
+                    <div class="modal-content">
+                        <div class="modal-header">
+                            <h2 id="title">CONFIRM</h2>
+                            <button aria-label="Close" class="close" data-dismiss="modal" type="button"></button>
+                        </div>
+                        <div class="modal-body column-1">
+                            <div class="form-group">
+                                <p id="subTitle"></p>
+                                <p id="message"></p>
+                            </div>
+                        </div>
+                        <div class="modal-footer">
+                            <button class="btn btn-primary" data-dismiss="modal" id="confirmBtn" type="button">확인</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- confirm dialog -->
+            <div class="modal" id="__confirm_dialog__">
+                <div class="modal-dialog modal-dialog-centered modal-sm">
+                    <div class="modal-content">
+                        <div class="modal-header">
+                            <h2 id="title">CONFIRM</h2>
+                            <button aria-label="Close" class="close" data-dismiss="modal" type="button"></button>
+                        </div>
+                        <div class="modal-body column-1">
+                            <div class="form-group">
+                                <p class="text-primary" id="subTitle"></p>
+                                <p id="message"></p>
+                            </div>
+                        </div>
+                        <div class="modal-footer">
+                            <button class="btn btn-primary" id="confirmBtn" type="button">예</button>
+                            <button class="btn btn-secondary" data-dismiss="modal" id="denyBtn" type="button">아니오</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- check user & confirm dialog -->
+            <div class="modal" id="__auth_confirm_dialog__">
+                <div class="modal-dialog modal-dialog-centered modal-sm">
+                    <div class="modal-content">
+                        <div class="modal-header">
+                            <h2 id="title">CONFIRM</h2>
+                            <button aria-label="Close" class="close" data-dismiss="modal" type="button"></button>
+                        </div>
+                        <div class="modal-body column-1">
+                            <div class="form-group">
+                                <p class="text-primary" id="subTitle"></p>
+                                <p id="message"></p>
+                                <input class="form-control" id="passwordForDeleting" placeholder="로그인 비밀번호를 입력하세요."
+                                       type="password">
+                            </div>
+                            <p id="errorMsg" style="color:red;"></p>
+                        </div>
+                        <div class="modal-footer">
+                            <button class="btn btn-primary" id="confirmBtn" type="button">예</button>
+                            <button class="btn btn-secondary" data-dismiss="modal" type="button">아니오</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+
+            <!-- 패스워드 팝업 -->
+            <div class="modal" id="__password_dialog__">
+                <div class="modal-dialog modal-dialog-centered modal-sm">
+                    <div class="modal-content">
+                        <div class="modal-header" style="height:50px !important;">
+                            <h2 id="title">시크릿조회</h2>
+                            <button aria-label="Close" class="close" data-dismiss="modal" type="button"></button>
+                        </div>
+                        <div class="modal-body column-1">
+                            <div class="form-group">
+                                <p class="text-primary" id="subTitle"></p>
+                                <p id="message"></p>
+                                <input class="form-control" id="passwordForSecret" placeholder="로그인 비밀번호를 입력하세요."
+                                       type="password">
+                            </div>
+                            <p id="errorMsg" style="color:red;"></p>
+                        </div>
+                        <div class="modal-footer">
+                            <button class="button btn-primary" id="confirmBtn" type="button">확인</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="modal" id="__forum_dialog__">
+                <div class="modal-dialog modal-dialog-centered modal-sm">
+                    <div class="modal-content">
+                        <div class="modal-header" style="height:50px !important;">
+                            <h2 id="title">시크릿조회</h2>
+                            <button aria-label="Close" class="close" data-dismiss="modal" type="button"></button>
+                        </div>
+                        <div class="modal-body column-1">
+                            <div class="form-group">
+                                <p class="text-primary" id="subTitle"></p>
+                                <p id="message"></p>
+                                <input class="form-control" id="passwordForSecret" placeholder="게시물 비밀번호를 입력하세요."
+                                       type="password">
+                            </div>
+                            <p id="errorMsg" style="color:red;"></p>
+                        </div>
+                        <div class="modal-footer">
+                            <button class="button btn-primary" id="confirmBtn" type="button">확인</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Tooltip -->
+            <div id="__tooltip_dialog__" style="position:absolute;z-index:99999;display:none;">
+                <div class="modal-dialog modal-dialog-centered modal-sm">
+                    <!-- 디자이너가 작업해 줄 부분 -->
+                    <div class="modal-content">
+                        <div class="modal-header" style="height:50px !important;">
+                            <h2 id="title"></h2>
+                            <button class="close" type="button"></button>
+                        </div>
+                        <div class="modal-body column-1">
+                            <div class="form-group">
+                                <p id="message"></p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Notice -->
+            <div class="modal notice_dialog" id="__notice_dialog__" style="padding:0px !important;">
+                <div class="modal-dialog modal-dialog-centered modal-md">
+                    <div class="modal-content">
+                        <div class="modal-header">
+                            <h2 class="notice_title">제목</h2>
+                            <button aria-label="Close" class="close notice-modal-close" type="button"></button>
+                        </div>
+                        <div class="modal-body column-1">
+                            <!-- [TO DO] -->
+                            <div>
+                                <div class="form-group">
+                                    <label>내용</label>
+                                    <div class="content notice_content"></div>
+                                </div>
+                            </div>
+                            <!-- END OF [TO DO] -->
+                        </div>
+                        <div class="modal-footer">
+                            <button class="btn btn-primary notice_close">오늘 하루 닫기</button>
+                            <button class="btn btn-secondary notice-modal-close">닫기</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="modal" id="__terms_dialog__">
+                <div class="modal-dialog modal-dialog-centered modal-md">
+                    <div class="modal-content">
+                        <div class="modal-header">
+                            <h2 class="terms_title">제목</h2>
+                            <button aria-label="Close" class="close" data-dismiss="modal" type="button"></button>
+                        </div>
+                        <div class="modal-body">
+                            <!-- [TO DO] -->
+                            <div>
+                                <div class="form-group">
+                                    <div id="attachFile"></div>
+                                    <div class="content terms_content"></div>
+                                </div>
+                            </div>
+
+                            <!-- END OF [TO DO] -->
+                        </div>
+                        <div class="modal-footer">
+                            <button class="btn btn-primary" data-dismiss="modal" type="button">확인</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+        </div>
+        
+            <script>
+                /* */
+                UNO.dialog = (function () {
+                    var exports = {};
+
+                    /* */
+                    function refreshDialog($dialog, title, subTitle, message) {
+                        /* */
+                        var $title = $dialog.find("#title");
+                        var $subTitle = $dialog.find("#subTitle");
+                        var $message = $dialog.find("#message");
+
+                        if (_.isString(title)) $title.html(title);
+                        else $title.html("CONFIRM");
+
+                        if (_.isString(subTitle)) {
+                            $subTitle.show();
+                            $subTitle.html(subTitle);
+                        } else {
+                            $subTitle.hide();
+                        }
+
+                        if (_.isString(message)) {
+                            $message.show();
+                            $message.html(message);
+                        } else {
+                            $message.hide();
+                        }
+                    }
+
+                    /* */
+                    exports.alertError = function (message) {
+                        this.alert("[ERROR]", null, message);
+                    };
+
+                    /* */
+                    exports.alert = function (title, subTitle, message) {
+                        var deferred = $.Deferred();
+
+                        var $dialog = $("#__alert_dialog__");
+
+                        refreshDialog($dialog, title, subTitle, message);
+
+                        $dialog.find("#confirmBtn").off("click").on("click", function (e) {
+                            e.preventDefault();
+                            deferred.resolve();
+
+                            /* */
+                            $dialog.modal("hide");
+                        });
+
+                        $dialog.modal({backdrop: 'static', keyboard: false});
+
+                        return deferred.promise();
+                    };
+
+
+                    /* */
+                    exports.confirm = function (title, subTitle, message) {
+                        var deferred = $.Deferred();
+
+                        var $dialog = $("#__confirm_dialog__");
+
+                        refreshDialog($dialog, title, subTitle, message);
+
+                        $dialog.find("#confirmBtn").off("click").on("click", function (e) {
+                            e.preventDefault();
+                            deferred.resolve();
+
+                            /* */
+                            $dialog.modal("hide");
+                        });
+
+                        $dialog.find("#denyBtn").off("click").on("click", function (e) {
+                            e.preventDefault();
+                            deferred.reject();
+                        });
+
+                        /* */
+                        $dialog.modal({backdrop: 'static', keyboard: false});
+
+                        return deferred.promise();
+                    };
+
+                    /*
+                     * [under construction]
+                     */
+                    exports.authConfirm = function (title, subTitle, message) {
+                        /* */
+                        if (true) {
+                            return this.confirm(title, subTitle, message);
+                        }
+
+
+                        /* [deprecated] */
+                        var deferred = $.Deferred();
+
+                        var $dialog = $("#__auth_confirm_dialog__");
+
+                        refreshDialog($dialog, title, subTitle, message);
+
+                        /* */
+                        function checkDeleteAuth(password) {
+                            UNO.HTTP.postDeferred(
+                                '/api/account/delete-confirm',
+                                {
+                                    loginPassword: password
+                                },
+                                {
+                                    'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'
+                                }
+                            )
+                                .done(function () {
+                                    deferred.resolve();
+
+                                    /* */
+                                    $dialog.modal("hide");
+                                })
+                                .fail(function () {
+                                    deferred.reject();
+                                });
+                        }
+
+                        var $password = $dialog.find("#passwordForDeleting");
+                        $password.val('');
+                        var $errorMsg = $dialog.find("#errorMsg");
+                        $errorMsg.html('');
+                        $dialog.find("#confirmBtn").off("click").on("click", function (e) {
+                            e.preventDefault();
+                            if (_.isEmpty($password.val())) {
+                                $errorMsg.html('비밀번호를 입력해 주십시오.');
+                                return;
+                            }
+                            checkDeleteAuth($password.val());
+                        });
+
+                        /* */
+                        $dialog.modal({backdrop: 'static', keyboard: false});
+
+                        return deferred.promise();
+                    };
+
+
+                    /* [deprecated] */
+                    exports.passwordDialog = function (event, title, message) {
+                        var deferred = $.Deferred();
+
+                        var $dialog = $("#__password_dialog__");
+
+                        refreshDialog($dialog, "시크릿조회");
+
+                        var $password = $dialog.find("#passwordForSecret");
+                        $password.val('');
+
+                        var $errorMsg = $dialog.find("#errorMsg");
+                        $errorMsg.html('');
+                        $dialog.find("#confirmBtn").off("click").on("click", function (e) {
+                            e.preventDefault();
+                            if (_.isEmpty($password.val())) {
+                                $errorMsg.html('비밀번호를 입력해 주십시오.');
+                                return;
+                            }
+
+                            deferred.resolve($password.val());
+
+                            /* */
+                            $dialog.modal("hide");
+                        });
+
+                        $dialog.modal({backdrop: 'static', keyboard: false});
+
+                        return deferred.promise();
+                    };
+
+                    exports.forumDialog = function (title) {
+                        var deferred = $.Deferred();
+
+                        var $dialog = $("#__forum_dialog__");
+
+                        refreshDialog($dialog, title);
+
+                        var $password = $dialog.find("#passwordForSecret");
+                        $password.val('');
+
+                        var $errorMsg = $dialog.find("#errorMsg");
+                        $errorMsg.html('');
+                        $dialog.find("#confirmBtn").off("click").on("click", function (e) {
+                            e.preventDefault();
+                            if (_.isEmpty($password.val())) {
+                                $errorMsg.html('비밀번호를 입력해 주십시오.');
+                                return;
+                            }
+
+                            deferred.resolve($password.val());
+
+                            /* */
+                            $dialog.modal("hide");
+                        });
+
+                        $dialog.modal({backdrop: 'static', keyboard: false});
+
+                        return deferred.promise();
+                    };
+
+                    /* tooltip */
+                    function moveToLocation($dialog, top, left) {
+                        if (!_.isNumber(top)) {
+                            top = (window.innerHeight / 2) - $dialog.height() / 2;
+                        }
+                        if (!_.isNumber(left)) {
+                            left = (window.innerWidth / 2) - $dialog.width() / 2;
+                        }
+
+                        /* */
+                        $dialog.stop(true, false).animate({top: top + "px", left: left + "px"}, 0);
+                    }
+
+                    /* */
+                    exports.pinnedTooltip = function (event, title, message) {
+                        var $tooltip = $("#__tooltip_dialog__");
+
+                        refreshDialog($tooltip, title, null, message);
+
+                        $tooltip.find("button.close").off("click").on("click", function (e) {
+                            $tooltip.hide();
+                        });
+
+                        /* */
+                        var left = event.screenX;
+                        var top = event.screenY - 50;
+
+                        /* */
+                        moveToLocation($tooltip, top, left);
+                        $tooltip.show();
+                    };
+
+                    exports.showNotice = function (notice) {
+                        var $notice = $("#__notice_dialog__").clone();
+
+                        var $title = $notice.find(".notice_title");
+                        var $content = $notice.find(".notice_content");
+                        var $close = $notice.find(".notice_close");
+
+                        $title.text(notice.title);
+                        $content.html(notice.content);
+                        $close.on("click", function (e) {
+                            UNO.util.setCookie(notice.id + 'done', notice.id);
+                            $notice.modal('hide');
+                        });
+
+                        $notice.find("button.notice-modal-close").on('click', function (e) {
+                            $notice.modal('hide');
+                        });
+
+                        $notice.on('hidden.bs.modal', function () {
+                            $notice.remove();
+                        });
+
+                        $notice.modal({backdrop: 'static', keyboard: false});
+                    };
+
+                    exports.showTerms = function (type) {
+                        var $terms = $("#__terms_dialog__");
+
+                        var url = "/api/terms/public?termsType=" + type;
+
+                        UNO.HTTP.getDeferred(url, {}).done(function (response) {
+
+                            var $title = $terms.find(".terms_title");
+                            $title.text('제목');
+
+                            var $content = $terms.find(".terms_content");
+                            $content.html('');
+
+                            var $attachFile = $terms.find("#attachFile");
+                            $attachFile.empty();
+
+                            if (response.length > 0) {
+                                var termsOfUse = response;
+
+                                if (termsOfUse.length > 0) {
+                                    $title.text(termsOfUse[0].name);
+                                    $content.html(termsOfUse[0].content);
+
+                                    if (!_.isEmpty(termsOfUse) && _.isArray(termsOfUse[0].attachFileList) && termsOfUse[0].attachFileList.length !== 0) {
+                                        var file = termsOfUse[0].attachFileList[0];
+                                        var $download = $('<span>');
+                                        var $link = $('<a>').attr({
+                                            href: UNO.CONTEXT_PATH + "files/view/public/" + file.id,
+                                            target: '_blank'
+                                        }).html("<i class='glyphicon glyphicon-download-alt'></i>&nbsp;&nbsp;" + file.fileName);
+
+                                        $download.append($link);
+                                        $attachFile.append($download);
+                                    }
+                                }
+                            }
+
+                        });
+
+                        $terms.modal({backdrop: 'static', keyboard: false});
+                    };
+
+                    return exports;
+                })();
+
+                /*
+                    status : 500,
+                    error  : 'Internal Server Error',
+                    message: 'Internal Server Error',
+                    path   : '/'
+                */
+                UNO.HTTP.setErrorCallback(function (err) {
+                    var message = _.isString(err.description) ? err.description : err.message;
+
+                    /* */
+                    UNO.dialog.alert("API ERROR" + " (status:" + err.status + ")", null, message);
+                });
+
+                var popups = [];
+
+                if (_.isArray(popups)) {
+                    popups.forEach(function (notice) {
+                        var closeDay = UNO.util.getCookie(notice.id + 'done');
+                        if (_.isEmpty(closeDay)) {
+                            // 오늘 하루 닫기 정보가 없는 경우
+                            UNO.dialog.showNotice(notice);
+                        }
+                    });
+                    $("#__notice_dialog__").prop("style", "");
+                }
+            </script>
+        
+    </body>
+</html>

@@ -1,0 +1,13 @@
+{
+  "props": {
+    "pageProps": {}
+  },
+  "page": "/docs",
+  "query": {},
+  "buildId": "DH2_8oR53orm51_BnEovE",
+  "assetPrefix": "/assets",
+  "nextExport": true,
+  "autoExport": true,
+  "isFallback": false,
+  "scriptLoader": []
+}

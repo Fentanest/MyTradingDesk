@@ -1,0 +1,81 @@
+{
+  "id" : "d80b2a7c-ea3d-49d9-a065-9c40c1c89174",
+  "trCode" : "session/clear",
+  "name" : "웹소켓 세션 초기화",
+  "description" : "웹소켓 강제 세션 초기화 필요시 활용이 가능합니다.",
+  "httpMethod" : "POST",
+  "accessUrl" : "/websocket/session/clear",
+  "contentType" : "application/json",
+  "domain" : "https://openapi.ls-sec.co.kr:8080",
+  "protocolType" : "REST",
+  "transactionPerSec" : "1",
+  "realtime" : false,
+  "request" : [ ],
+  "response" : [ {
+    "name" : "rsp_cd",
+    "koName" : "응답코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "100",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "rsp_msg",
+    "koName" : "응답메시지",
+    "type" : "String",
+    "required" : null,
+    "length" : "1000",
+    "description" : null,
+    "example" : ""
+  } ],
+  "requestHeaderFields" : [ {
+    "name" : "content-type",
+    "koName" : "컨텐츠타입",
+    "type" : "String",
+    "required" : true,
+    "length" : "100",
+    "description" : "LS증권 제공 API를 호출하기 위한 Request Body 데이터 포맷으로 \"application/json; charset=utf-8 설정\"",
+    "example" : ""
+  }, {
+    "name" : "authorization",
+    "koName" : "접근토큰",
+    "type" : "String",
+    "required" : true,
+    "length" : "1000",
+    "description" : "OAuth 토큰이 필요한 API 경우 발급한 Access Token을 설정하기 위한 Request Header Parameter",
+    "example" : ""
+  } ],
+  "responseHeaderFields" : [ ],
+  "requestBlocks" : [ ],
+  "responseBlocks" : [ {
+    "name" : null,
+    "koName" : null,
+    "fields" : [ {
+      "name" : "rsp_cd",
+      "koName" : "응답코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "100",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "rsp_msg",
+      "koName" : "응답메시지",
+      "type" : "String",
+      "required" : null,
+      "length" : "1000",
+      "description" : null,
+      "example" : ""
+    } ]
+  } ],
+  "requestBlock" : null,
+  "requestExtras" : null,
+  "requestHeaders" : [ "content-type", "authorization" ],
+  "codeSamples" : {
+    "origin" : null,
+    "python" : "import requests\n\nURL = \"https://openapi.ls-sec.co.kr:8080/websocket/session/clear\"\nheaders = {\n    \"content-type\": \"application/json; charset=utf-8\",\n    \"authorization\": f\"Bearer {ACCESS_TOKEN}\",\n    \"tr_cd\": \"session/clear\",\n    \"tr_cont\": \"N\",\n}\nbody = { }\n\nres = requests.post(URL, headers=headers, json=body)\nprint(res.json())",
+    "java" : "HttpClient client = HttpClient.newHttpClient();\nString body = \"{}\";\n\nHttpRequest req = HttpRequest.newBuilder()\n        .uri(URI.create(\"https://openapi.ls-sec.co.kr:8080/websocket/session/clear\"))\n        .header(\"content-type\", \"application/json; charset=utf-8\")\n        .header(\"authorization\", \"Bearer \" + accessToken)\n        .header(\"tr_cd\", \"session/clear\")\n        .header(\"tr_cont\", \"N\")\n        .POST(HttpRequest.BodyPublishers.ofString(body))\n        .build();\n\nHttpResponse<String> res = client.send(req, HttpResponse.BodyHandlers.ofString());\nSystem.out.println(res.body());",
+    "javascript" : "const res = await fetch(\"https://openapi.ls-sec.co.kr:8080/websocket/session/clear\", {\n  method: \"POST\",\n  headers: {\n    \"content-type\": \"application/json; charset=utf-8\",\n    \"authorization\": `Bearer ${ACCESS_TOKEN}`,\n    \"tr_cd\": \"session/clear\",\n    \"tr_cont\": \"N\",\n  },\n  body: JSON.stringify(\n    { }\n  ),\n});\n\nconst data = await res.json();\nconsole.log(data);"
+  },
+  "responseExample" : "{\n\t\"rsp_cd\": \"00000\",\n\t\"rsp_msg\": \"정상처리되었습니다\"\n}"
+}

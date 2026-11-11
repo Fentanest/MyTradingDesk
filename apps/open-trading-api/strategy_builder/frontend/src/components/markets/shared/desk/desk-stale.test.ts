@@ -419,7 +419,7 @@ test("additional: amendment uses latest open quantity, including delayed rows; a
   button("정정").props.onClick(); assert.equal(quantity().props.value, "2");
 });
 
-test("additional: quote snapshot is empty on the first render of a new axis; old stream callback cannot overwrite it", async () => {
+test("additional: the last quote stays visible on the first render of a new axis; old stream callback cannot overwrite it", async () => {
   const r = runtime(), requests: Value[] = [], streams: Value[] = [];
   const hook = load("live/useQuoteOnlyStream.ts", r, {
     "@/lib/api/market": { getLastKnownPrices: () => { const request = deferred(); requests.push(request); return request.promise; } },
@@ -429,9 +429,13 @@ test("additional: quote snapshot is empty on the first render of a new axis; old
   r.mount(() => hook(props)); await r.settle();
   const frame = (axis: string, price: number) => ({ code: "005930", axis, price, ts: 1, tradingDate: "2026-10-20" });
   streams.at(-1)([frame("J", 100)], "fixture"); assert.equal(r.render().byCode["005930"].price, 100);
-  const old = streams.at(-1);
-  props.session = "NX"; assert.deepEqual(r.render().byCode, {});
-  await r.settle(); old([frame("J", 999)], "late"); assert.deepEqual(r.render().byCode, {});
+  const old = streams.at(-1), prior = structuredClone(r.render().byCode["005930"]);
+  props.session = "NX"; assert.equal(r.render().byCode["005930"].price, 100);
+  await r.settle(); old([frame("J", 999)], "late");
+  const retained = r.render().byCode["005930"];
+  assert.equal(retained.price, 100); assert.equal(retained.axis, "J");
+  assert.equal(retained.kind, "snapshot"); assert.equal(retained.ts, 0);
+  assert.equal(retained.priceDate, prior.priceDate); assert.equal(retained.staleReason, "last_observation");
   streams.at(-1)([frame("NX", 200)], "fixture"); assert.equal(r.render().byCode["005930"].price, 200);
 });
 

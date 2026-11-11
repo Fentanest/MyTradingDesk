@@ -16,7 +16,8 @@ test("B5 older windows recover only supplied display points in both markets", as
     for (const stale of [false, true]) {
       await withFetch(() => def.region === "domestic"
         ? { status: "success", data: { freshness: stale ? "stale" : "fresh", cache_verified: true,
-            output2: [row("20260903", "103"), row("20260907", "107")] } }
+            output2: stale ? [] : [row("20260903", "103"), row("20260907", "107")],
+            display_bars: stale ? [row("20260903", "103"), row("20260907", "107")] : undefined } }
         : { stale, unavailable: stale, candles: [], display_bars: stale ? [
             { ts: dateEpoch("20260903"), open: 103, high: 103, low: 103, close: 103, volume: 10 },
             { ts: before, open: 107, high: 107, low: 107, close: 107, volume: 10 },

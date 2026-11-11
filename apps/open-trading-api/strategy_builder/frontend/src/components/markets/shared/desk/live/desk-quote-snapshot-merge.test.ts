@@ -203,15 +203,17 @@ test("같은 거래일은 열린 축에서 timed SSE, 닫힌 축에서 daily_clo
   assert.equal(closed.getSnapshot().byCode["005930"].price, 72_100);
 });
 
-test("축·세대 불일치와 quoted_at=null snapshot은 격리한다", () => {
+test("표시 snapshot은 실제 축을 보존하고 live 프레임·요청 세대는 격리한다", () => {
   const store = createQuoteOnlyStore();
   store.reset("kr:J:005930");
-  assert.equal(store.applySnapshots([snapshot({ axis: "NX" })], "J", "closed", "kr:J:005930"), 0);
+  assert.equal(store.applySnapshots([snapshot({ axis: "NX" })], "J", "closed", "kr:J:005930"), 1);
+  assert.equal(store.getSnapshot().byCode["005930"].axis, "NX");
   assert.equal(store.apply([krFrame({ feed_mode: "nxt" })], "J", "open", 1).length, 0);
   assert.equal(store.applySnapshots([snapshot({ price: 99_999 })], "J", "closed", "kr:J:000660"), 0);
   const close = snapshot({ source: "daily_close", quotedAt: null });
   assert.equal(close.ts, 0);
-  assert.deepEqual(store.getSnapshot().byCode, {});
+  assert.equal(store.getSnapshot().byCode["005930"].axis, "NX");
+  assert.equal(store.getSnapshot().byCode["005930"].ts, 0);
 });
 
 test("observed_at과 durable_at은 가격 선후를 바꾸지 않고 출처 라벨은 날짜·시각을 밝힌다", () => {
@@ -260,4 +262,23 @@ test("closed US bootstrap retains feed_snapshot through the hook's actual normal
   assert.equal(store.getSnapshot().byCode.AAPL.price, 350.84);
   assert.equal(store.getSnapshot().byCode.AAPL.source, "feed_snapshot");
   assert.equal(store.getSnapshot().byCode.AAPL.changeRate, 1.11);
+});
+
+test("KR last observation keeps its own change across midnight without becoming an order event", async () => {
+  const { deskOrderEventPrice } = await import("./order-event-price");
+  const prior = toLastKnownQuoteSnapshot(raw({ change: 4_300, change_pct: 6.44 }), "kr")!;
+  assert.equal(prior.changeRate, 6.44);
+  assert.equal(prior.change, 4_300);
+  assert.equal(prior.priceDate, "2026-09-18");
+  assert.equal(prior.ts, 0);
+  assert.equal(deskOrderEventPrice({requiresSessionAuthority:false, orderAuthority:{state:"unavailable",reason:"fixture"},nowMono:0,session:"J",selectedQuote:prior,quoteStreamFresh:false}),null);
+  const store=createQuoteOnlyStore();
+  store.reset("kr:J:open::005930");
+  store.applySnapshots([prior],"J","open","kr:J:open::005930");
+  store.applySnapshots([],"J","open","kr:J:open::005930");
+  assert.equal(store.getSnapshot().byCode["005930"].changeRate,6.44);
+  store.apply([krFrame()],"J","open",1);
+  assert.equal(store.getSnapshot().byCode["005930"].changeRate,1.27);
+  assert.equal(toLastKnownQuoteSnapshot(raw(),"kr")!.changeRate,null);
+  assert.equal(toLastKnownQuoteSnapshot(raw({change:0,change_pct:0}),"kr")!.changeRate,0);
 });

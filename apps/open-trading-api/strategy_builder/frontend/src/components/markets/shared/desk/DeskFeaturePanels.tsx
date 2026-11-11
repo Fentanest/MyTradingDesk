@@ -106,7 +106,7 @@ export function DeskIntradayPanel({
           {prevClose != null ? presentation.price(prevClose) : "―"}
         </span>
       </div>
-      {data?.today && <span data-testid="today-coverage-info" className="ds-data-sm">{data.today.tradingDate}{presentation.id === "us" ? " · 전 세션" : ""}{status.phase === "failed" ? " · 조회 실패" : ""}</span>}
+      {data?.today && <span data-testid="today-coverage-info" className="ds-data-sm">{data.today.status === "last_recorded" ? "마지막 거래일 · " : ""}{data.today.tradingDate}{presentation.id === "us" ? " · 전 세션" : ""}{status.phase === "failed" ? " · 조회 실패" : ""}</span>}
       <div className="ds-row" style={{ flexWrap: "wrap" }}>
         {/* 오늘 추세 / 기록 보기 */}
         <button onClick={() => setTab("live")}
@@ -1113,13 +1113,14 @@ export function DeskStockInfoPanel({
       <div className="ds-grid-2" style={{ alignItems: "start" }}>
         <div className="ds-card ds-card--flush">
           <DeskInfoCardHead title="재무 요약" caption={finCaption} />
+          {data?.financialRatioBasis && <div className="ds-ob-note" data-disclosure-ratio-basis>{data.financialRatioBasis}</div>}
           {/* 표 헤더는 남기고 행만 비운다(P2) */}
           <div className="ds-table-scroll">
-            <table className="ds-table">
+            <table className="ds-table" style={{ minWidth: 0 }}>
               <thead><tr><th>항목</th><th className="ds-t-right">값</th><th className="ds-t-right">YoY</th></tr></thead>
               <tbody>
                 {(finRows ?? []).map((f) => (
-                  <tr key={f.label}>
+                  <tr key={f.label} title={"detail" in f && typeof f.detail === "string" ? f.detail : undefined}>
                     <td>{f.label}</td>
                     <td className="ds-t-right" style={{ fontWeight: 600 }}>{f.value}</td>
                     {/* YoY 가 없으면 0% 가 아니라 `―` — 0 은 "전년과 같다"는 진술이다 */}

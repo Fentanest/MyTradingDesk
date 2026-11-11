@@ -7,7 +7,7 @@ import type { DeskLiveContext } from "./types";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { domainScopeSession } from "./market-rules";
-import { TodayResponseFence } from "./today-intraday";
+import { TodayResponseFence, lastRecordedIntradayPatch } from "./today-intraday";
 import { responseStillCurrent } from "./chart-check";
 import { DESK_HTTP_TIMEOUT_MS, deskDomainTimeoutMs, withDeskRequestTimeout } from "./request-timeout";
 import { HistoryBackfillPending } from "./history-backfill";
@@ -104,7 +104,7 @@ for (const market of ["kr", "us"] as const) test(`${market} three regular-sessio
       document:{visibilityState:"visible",addEventListener:()=>{},removeEventListener:()=>{}},HIDDEN_VISIBILITY_STATE:"hidden",
       requestScope:{current:{identity:ctx.code,session:ctx.session,chartIdentity:"1m",executionIdentity:""}},hasDisplayedCandlesRef:{get current(){return applied>0;}},
       DESK_HTTP_TIMEOUT_MS,deskDomainTimeoutMs,withDeskRequestTimeout,consumedMinuteIntent:{current:undefined},
-      createMinuteAcquisition:()=>({cancel:()=>{},read:(url:string,options:unknown,read:(url:string,options:unknown)=>Promise<unknown>)=>read(url,options)}),HistoryBackfillPending,setOverlay:()=>{}};
+      createMinuteAcquisition:()=>({cancel:()=>{},read:(url:string,options:unknown,read:(url:string,options:unknown)=>Promise<unknown>)=>read(url,options)}),HistoryBackfillPending,lastRecordedIntradayPatch,setOverlay:()=>{}};
     const runner=new Function(...Object.keys(deps),runnerJS+";return runDomain;")(...Object.values(deps));
     const stop=runner("candles",adapter.fetchCandles);
     for(let i=0;i<30&&applied<1&&!failures.length;i++)await flush();

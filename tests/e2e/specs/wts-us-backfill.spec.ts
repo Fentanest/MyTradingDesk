@@ -115,14 +115,13 @@ for (const timeframe of ["1m","3m","60m"]) test(`US cold ${timeframe}: budget �
     await page.screenshot({path:path.join(output,`${timeframe}-complete.png`)});
     writeFileSync(path.join(output,`${timeframe}-requests.json`), JSON.stringify({ requests, auxiliaryReads }, null, 2));
     expect(requests.every((q:any)=>q.url.includes("request_id=")&&q.url.includes("session=all"))).toBe(true);
-    // fetchIntraday always asks for its 3m day timeline. While the main
-    // timeframe is D its context carries the existing 20000 budget; after
-    // switching it carries this timeframe's FIRSTWIN budget. Record both
-    // phases so scheduling cannot move an initial read into an accidental allowlist.
-    const limit = { "1m": 1680, "3m": 2160, "60m": 20000 }[timeframe];
-    const expectedReads = [...new Set([20000, limit])].map(value =>
-      `/api/markets/overseas/candles/AAPL?period=1m&exchange=NAS&days=1&limit=${value}&include_today=true&view=desk_all_sessions_v1&session=all`).sort();
+    // D has no minute source and retains its existing full-day lookup. Once
+    // this controlled acquisition supplies raw 1m, the auxiliary curve reuses
+    // it; requiring another FIRSTWIN-limited query would require duplication.
+    const expectedReads = ["/api/markets/overseas/candles/AAPL?period=1m&exchange=NAS&days=1&limit=20000&include_today=true&view=desk_all_sessions_v1&session=all"];
     await expect.poll(() => [...new Set(auxiliaryReads.map(read => read.url))].sort()).toEqual(expectedReads);
+    await page.getByRole("button", {name:"당일 3분봉",exact:true}).click();
+    await expect(page.getByTestId("today-volume")).toHaveCount(2);
 
   }
   writeFileSync(path.join(output,`${timeframe}.json`),JSON.stringify({timeframe,phase:before?"before":"after",attempts,requests},null,2));

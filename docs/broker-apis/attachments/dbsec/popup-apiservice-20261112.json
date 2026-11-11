@@ -1,0 +1,31 @@
+{
+  "broker": "dbsec",
+  "screen": "apiservice",
+  "url": "https://openapi.dbsec.co.kr/apiservice",
+  "collectedAt": "2026-11-11T15:24:55.620Z",
+  "desktop": {
+    "viewport": "desktop",
+    "url": "https://openapi.dbsec.co.kr/apiservice",
+    "finalUrl": "https://openapi.dbsec.co.kr/apiservice",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:24:41.284Z",
+    "error": null,
+    "elementsCount": 0,
+    "elements": []
+  },
+  "mobile": {
+    "viewport": "mobile",
+    "url": "https://openapi.dbsec.co.kr/apiservice",
+    "finalUrl": "https://openapi.dbsec.co.kr/apiservice",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:24:48.617Z",
+    "error": null,
+    "elementsCount": 0,
+    "elements": []
+  },
+  "summary": {
+    "hasPopupsOrBanners": false,
+    "desktopCount": 0,
+    "mobileCount": 0
+  }
+}
