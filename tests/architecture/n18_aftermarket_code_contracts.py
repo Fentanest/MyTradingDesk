@@ -24,6 +24,7 @@ class N18AftermarketCodeContracts(unittest.TestCase):
             },
             "kiwoom_62": {
                 "apps/open-trading-api/api-gateway-go/kiwoom/client.go": "wire reject",
+                "apps/open-trading-api/api-gateway-go/kiwoom/n18_test.go": "mock reject regression after token wait across effective date",
             },
         }
         allow = {name: set(entries) for name, entries in allow_with_purpose.items()}

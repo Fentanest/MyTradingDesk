@@ -108,7 +108,7 @@ function seriesPayload(fixture: N18AftermarketFixture, axis: Axis, period: strin
     current_bar_source: fixture.seriesMode === "expired" ? "" : "n18-offline",
     trading_date: fixture.tradingDate,
     expected_source_axis: axis === "J" ? "K" : axis === "NX" ? "N" : "U",
-    live_leg_outcome: fixture.seriesMode === "expired" ? "error" : rows.length ? "bars" : "no_row",
+    live_leg_outcome: rows.length ? "bars" : "no_row", // cached-current expiry is not a failed provider query
     live_leg_rows: rows.length,
     skipped_reason: "",
     provider_error_class: fixture.seriesMode === "expired" ? "cache_authority_expired" : "",
@@ -117,9 +117,6 @@ function seriesPayload(fixture: N18AftermarketFixture, axis: Axis, period: strin
     current_bar_capture_coverage: fixture.seriesMode === "expired" ? null : rows.length ? "complete" : null,
   };
   if (fixture.seriesMode === "expired") {
-    payload.current_bar_state = "missing_retryable";
-    payload.current_bar_ts = null;
-    payload.expected_bucket = null;
     payload.intraday_evidence_result = { error: "cache_authority_expired", evidence: null };
   }
   return attachSupport(payload, fixture);
