@@ -73,6 +73,8 @@ const (
 	reconnectStormThreshold = 3
 )
 
+var errLSInvalidToken = errors.New("LS websocket token rejected (IGW00121)")
+
 type reconnectStormDetector struct {
 	mu       sync.Mutex
 	expected int
@@ -145,12 +147,14 @@ type Shard struct {
 	provider string
 	kis      *kisSession
 	// quotes decides which symbols also carry the orderbook (orderbook_slots.go).
-	auction   auctionLifecycle
-	quotes    quoteSlots
-	wsURL     string
-	token     string
-	symbolsMu sync.RWMutex
-	symbols   []Symbol
+	auction auctionLifecycle
+	quotes  quoteSlots
+	wsURL   string
+	token   string
+	// Owned by serve, after the previous registration writer has stopped.
+	tokenRejected bool
+	symbolsMu     sync.RWMutex
+	symbols       []Symbol
 	// codes caches the carried codes for carriesCode; nil means rebuild.
 	codes        map[string]bool
 	kinds        []string
@@ -848,11 +852,37 @@ func jitteredBackoff(backoff time.Duration) time.Duration {
 }
 
 func (s *Shard) serve(ctx context.Context) error {
+	if s.tokenRejected {
+		key := 0
+		if s.keyID != "" {
+			var err error
+			key, err = strconv.Atoi(strings.TrimPrefix(s.keyID, "ls:"))
+			if err != nil {
+				return errors.New("invalid LS websocket key identity")
+			}
+		}
+		// Read the central REST/WS shared token. Never force issuance or
+		// invalidate another consumer's token; its cache/singleflight and
+		// issuance limiter remain the sole owners of OAuth renewal.
+		token, err := IssueTokenForKey(ctx, key)
+		if err != nil {
+			return err // Run applies the existing reconnect backoff.
+		}
+		if token.AccessToken == s.token {
+			return errLSInvalidToken // Do not register again with a known reject.
+		}
+		s.token = token.AccessToken
+		s.tokenRejected = false
+	}
 	conn, err := s.dialWS(ctx)
 	if err != nil {
 		return err
 	}
-	return s.serveConn(ctx, conn)
+	err = s.serveConn(ctx, conn)
+	if errors.Is(err, errLSInvalidToken) {
+		s.tokenRejected = true
+	}
+	return err
 }
 
 // serveKIS issues (or reuses) the key's approval_key, then serves the socket
@@ -1019,7 +1049,14 @@ func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn) (receiveErr
 	case err := <-readerDone:
 		markClosed() // before the auction writer join and any cleanup
 		cancelReg()
-		s.joinAuctionWriter(conn.Close, writerDone)
+		if errors.Is(err, errLSInvalidToken) {
+			// A refreshed token may only replace s.token after all writes
+			// using this rejected token have stopped.
+			_ = conn.Close()
+			<-writerDone
+		} else {
+			s.joinAuctionWriter(conn.Close, writerDone)
+		}
 		return err
 	}
 }
@@ -1272,6 +1309,14 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 	if s.hasLSAccountNotices() {
 		// Header fields only; the body is never read here (F2-18 diagnostics).
 		s.observeNoticeFrame(trCd, header, len(body) > 0, now)
+	}
+	if !s.isKIS() && strings.TrimSpace(toStr(header["rsp_cd"])) == "IGW00121" {
+		if s.hasLSAccountNotices() && strings.TrimSpace(toStr(header["tr_type"])) == "1" {
+			// Preserve rejection/ambiguous-ACK diagnostics before ending
+			// this socket; an invalid token is not a TR-specific failure.
+			s.noticeAccountACK(ctx, header, now)
+		}
+		return errLSInvalidToken
 	}
 
 	if auctionIndicationTRs[trCd] {
