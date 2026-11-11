@@ -800,7 +800,10 @@ test("fetchIntraday: 전 세션을 시간순으로 두고 눈금은 봉 시작�
   // 기준선은 **직전 거래일** 종가(2026-08-06 312.41) — 당일(08-07) 봉이 아니다.
   assert.equal(patch.overlay.intraday?.prevClose, 312.41);
   assert.ok(patch.partialNote?.includes("전 세션"));
-  assert.equal(patch.overlay.intraday?.vwap, null, "귀속 미정 원문을 VWAP 증거로 쓰면 안 된다");
+  // Session attribution remains unknown; received price/volume still support the average.
+  assert.ok(points.some(point=>point.attribution==="unconfirmed"));
+  assert.deepEqual(points.map(point=>[point.value,point.volume]),AAPL_3M_BARS.map(bar=>[bar.c,bar.v]));
+  assert.equal(patch.overlay.intraday?.vwap,313.42);
 });
 
 // 실패가 아니라 사실이다("이 세션엔 체결이 없었다"). 예외로 올리면 훅이 status 만
@@ -813,7 +816,8 @@ test("fetchIntraday: 다른 세션 선택값도 관측된 원문을 숨기지 �
   const patch = await usDeskLiveAdapter.fetchIntraday!(ctx("INTRA2", "after"));
   assert.equal(patch.overlay.intraday?.points?.length, preOnly.length);
   assert.ok(patch.partialNote?.includes("전 세션"), patch.partialNote);
-  assert.equal(patch.overlay.intraday?.vwap, null);
+  assert.deepEqual(patch.overlay.intraday?.points?.map(point=>[point.value,point.volume]),preOnly.map(bar=>[bar.c,bar.v]));
+  assert.equal(patch.overlay.intraday?.vwap,312.06);
 });
 
 test("fetchIntraday: empty success clears VWAP, baseline and today window", async () => {

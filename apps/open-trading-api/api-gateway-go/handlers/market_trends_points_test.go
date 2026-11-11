@@ -178,8 +178,10 @@ func TestTrendTodaySnapshotSharedFilterAndOrdering(t *testing.T) {
 		{"overseas", "daytime", overseasTrendDate(time.Now(), "daytime"), "NAS", []string{"MSFT", "AAPL"}},
 	} {
 		t.Run(tc.market, func(t *testing.T) {
+			// A displayable recorded curve needs two real observations.
+			points := []MarketTrendPoint{{Timestamp: 1, Price: 123}, {Timestamp: 2, Price: 124}}
 			for _, symbol := range tc.symbols {
-				if err := r.storeSeriesFile("u", "prod", marketTrendSeriesFile{Market: tc.market, Session: tc.session, Date: tc.date, Symbol: symbol, Exchange: tc.exchange, Points: []MarketTrendPoint{{Timestamp: 1, Price: 123}}}); err != nil {
+				if err := r.storeSeriesFile("u", "prod", marketTrendSeriesFile{Market: tc.market, Session: tc.session, Date: tc.date, Symbol: symbol, Exchange: tc.exchange, Points: points}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -192,8 +194,13 @@ func TestTrendTodaySnapshotSharedFilterAndOrdering(t *testing.T) {
 				t.Fatalf("filter: %+v %v", selected, err)
 			}
 			empty, _ := r.TodaySnapshot("u", "prod", tc.market, "other-session", nil)
-			if empty.Series == nil || tc.market == "domestic" && len(empty.Series) != 0 || tc.market == "overseas" && (len(empty.Series) != 2 || empty.Session != tc.session || empty.Date != tc.date) {
-				t.Fatalf("display fallback must retain actual overseas identity; domestic stays exact: %+v", empty)
+			if empty.Series == nil || len(empty.Series) != 2 || empty.Session != tc.session || empty.Date != tc.date {
+				t.Fatalf("display fallback must retain the actual recorded identity in either market: %+v", empty)
+			}
+			for _, file := range empty.Series {
+				if file.Session != tc.session || file.Date != tc.date || len(file.Points) != 2 || file.Points[0] != points[0] || file.Points[1] != points[1] {
+					t.Fatalf("fallback changed the recorded values or basis: %+v", file)
+				}
 			}
 		})
 	}

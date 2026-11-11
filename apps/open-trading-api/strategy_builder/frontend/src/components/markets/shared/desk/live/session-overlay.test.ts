@@ -46,7 +46,7 @@ const before = {
 } as unknown as DeskLiveOverlay;
 
 const commonAfter = {
-  watchlist: [{ code: "005930", price: null, rate: null, name: "삼성전자" }],
+  watchlist: [{ code: "005930", price: 100, rate: 2, name: "삼성전자", quoteDisplayOnly: true, quoteFrame: undefined, quoteValidatedAt: undefined }],
   watchlistStatus: { status: "success" },
   aftermarketSupport: null,
   candles: [{ ts: 1, c: 100 }],

@@ -126,7 +126,11 @@ func lastKnownDailyCloseDTOContext(ctx context.Context, d *Deps, market, axis, c
 	if !valid {
 		return lastKnownPriceDTO{}, false, "history_cache_unavailable"
 	}
-	date, price, bars, reason := projectionDailyValue(ctx, d, portfoliomodel.Holding{Market: market, Symbol: code, Exchange: exchange}, cacheAxis, end, requireDate, false, now, true)
+	var cache *projectionCloseCache
+	if d != nil {
+		cache = d.projectionCloses
+	}
+	date, price, bars, reason := cache.observation(ctx, d, portfoliomodel.Holding{Market: market, Symbol: code, Exchange: exchange}, cacheAxis, end, requireDate, now)
 	if reason != "" {
 		return lastKnownPriceDTO{}, false, reason
 	}
@@ -149,7 +153,7 @@ func lastKnownDailyCloseDTOContext(ctx context.Context, d *Deps, market, axis, c
 				}
 			}
 		}
-		if bar.Candle.Ts%86400 == 0 && bar.Candle.Ts < day.Unix() && bar.Candle.Ts > previousTs && finiteQuoteNumber(bar.Candle.Close) && bar.Candle.Close > 0 {
+		if bar.State == "Closed" && bar.Settlement > 0 && bar.Settlement <= now.Unix() && bar.Candle.Ts%86400 == 0 && bar.Candle.Ts < day.Unix() && bar.Candle.Ts > previousTs && finiteQuoteNumber(bar.Candle.Close) && bar.Candle.Close > 0 {
 			previousTs, previous = bar.Candle.Ts, bar.Candle.Close
 		}
 	}

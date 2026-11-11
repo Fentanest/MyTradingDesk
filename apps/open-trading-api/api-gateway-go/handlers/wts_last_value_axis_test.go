@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
+	portfoliomodel "github.com/koreainvestment/open-trading-api/api-gateway-go/portfolio"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -101,5 +102,47 @@ func TestSinglePointDayKeepsTheRequestedAxisPriorCurve(t *testing.T) {
 		if err != nil || len(got.Series) != 1 || got.Series[0].Session != session || got.Series[0].Date != "2026-11-11" || len(got.Series[0].Points) != 2 || got.Series[0].Points[1].Price != 121 {
 			t.Fatalf("%s: %+v %v", market, got, err)
 		}
+	}
+}
+
+func TestLastValueObservationCacheRefreshesWithoutReplacingConfirmedPolicy(t *testing.T) {
+	now := time.Date(2026, 11, 12, 10, 0, 0, 0, kstZone)
+	price, calls := 1291000.0, 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var in struct {
+			Key  chartCacheKey
+			AsOf string `json:"as_of"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			t.Error(err)
+		}
+		prior := f1Bar(time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC), 1200000)
+		current := f1Bar(time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC), price)
+		current.CurrentBar, current.State = true, "Forming"
+		json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Health: "healthy", Verified: true, Bars: []chartCacheBar{prior, current}})
+	}))
+	defer server.Close()
+	d := &Deps{RustEngine: server.URL, projectionCloses: &projectionCloseCache{}}
+	read := func(at time.Time, want float64) {
+		t.Helper()
+		q, ok, reason := lastKnownDailyCloseDTOContext(context.Background(), d, "kr", "krx", "005930", "", "", at)
+		if !ok || reason != "" || q.Price == nil || *q.Price != want || q.Source != "daily_observation" {
+			t.Fatalf("%+v %v %s", q, ok, reason)
+		}
+	}
+	read(now, 1291000)
+	price = 1292000
+	read(now.Add(4*time.Second), 1291000)
+	if calls != 1 {
+		t.Fatalf("repeat display query bypassed cache: %d", calls)
+	}
+	read(now.Add(6*time.Second), 1292000)
+	if calls != 2 {
+		t.Fatalf("updated observation hidden: %d", calls)
+	}
+	_, confirmed, _, reason := d.projectionCloses.confirmed(context.Background(), d, portfoliomodel.Holding{Market: "kr", Symbol: "005930"}, "J", "2026-11-12", "", false, now.Add(6*time.Second))
+	if reason != "" || confirmed != 1200000 || calls != 3 {
+		t.Fatalf("display cache leaked into confirmed close: %v %s %d", confirmed, reason, calls)
 	}
 }

@@ -39,7 +39,8 @@ func TestMinuteHistoryBackfillIsPendingThenCompletesWithoutCachingUnverifiedBars
 	app := fiber.New()
 	app.Get("/minute/:code", marketMinuteCandles(p3cPinnedDeps(core.URL)))
 	// Explicit dates isolate this test from local calendar files and other caches.
-	for i, wantStatus := range []int{202, 200, 502} {
+	// A failed response with received rows is HTTP 200 plus an explicit failure kind.
+	for i, wantStatus := range []int{202, 200, 200} {
 		res, err := app.Test(httptest.NewRequest("GET", "/minute/009150?market=UN&period=60m&from=20261021&to=20261021", nil), -1)
 		if err != nil {
 			t.Fatal(err)
@@ -68,7 +69,7 @@ func TestMinuteHistoryBackfillIsPendingThenCompletesWithoutCachingUnverifiedBars
 			chartMinuteCache.Lock()
 			chartMinuteCache.entries = map[string]chartMinuteCacheEntry{}
 			chartMinuteCache.Unlock()
-		} else if len(rows) != 1 || body["empty_kind"] != "query_failed" {
+		} else if len(rows) != 1 || body["empty_kind"] != "query_failed" || body["provider_error_class"] != "query_failed" {
 			t.Fatalf("real failure hidden: %+v", body)
 		}
 	}
@@ -206,8 +207,8 @@ func TestDeskHistoryKeepsReceivedRowsAndSharedGapNotice(t *testing.T) {
 		json.NewDecoder(resp.Body).Decode(&out)
 		resp.Body.Close()
 		want := 200
-		if state == "query_failed" {
-			want = 502
+		if state == "query_failed" && (out["empty_kind"] != "query_failed" || out["provider_error_class"] != "query_failed") {
+			t.Fatal("received rows must retain the failure classification", out)
 		}
 		rows := asArray(out["candles"])
 		if resp.StatusCode != want || len(rows) != 1 || parseFloat64Loose(asMap(rows[0])["c"]) != 70500 || parseFloat64Loose(asMap(rows[0])["v"]) != 3 || out["empty_reason"] != "" || out["cache_verified"] != false {

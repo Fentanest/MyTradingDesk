@@ -268,7 +268,7 @@ func TestProjectionFixF1ClosedPriceCacheKeepsDatePolicySeparate(t *testing.T) {
 		t.Fatal("current and previous closes collided")
 	}
 	// A pre-open permissive lookup and an after-close exact-date lookup are distinct.
-	_, _, _, _ = deps.projectionCloses.confirmed(context.Background(), deps, holding, "J", "2026-09-21", "", false, at)
+	_, _, _, _ = deps.projectionCloses.confirmed(context.Background(), deps, holding, "J", "2026-09-21", "2026-09-21", false, at)
 	if calls.Load() != 4 {
 		t.Fatal("required date policy collided")
 	}
