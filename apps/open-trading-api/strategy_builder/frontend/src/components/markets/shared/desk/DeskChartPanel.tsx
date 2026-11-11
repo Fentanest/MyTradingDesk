@@ -200,7 +200,9 @@ function tvChartOptions(theme: ThemeName, market: MarketId, timeframe: string) {
     timeScale: {
       borderColor: T.border,
       ...time.timeScale,
-      fixLeftEdge: true, fixRightEdge: true,
+      // A fixed right edge clamps the requested two-bar margin back to zero,
+      // exposing N+2 data slots (or every slot in a short series).
+      fixLeftEdge: true, fixRightEdge: false,
     },
     localization: time.localization,
     crosshair: {

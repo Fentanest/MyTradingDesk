@@ -371,3 +371,12 @@ test("LIVE4-F1 J next-morning tick cannot repaint a prior provisional daily bar"
     sample:{price:120, high:125, low:115, accVolume:20, tsSec:Date.parse("2026-10-26T00:00:00Z")/1000, axis:"J"}}), {kind:"none"});
   assert.deepEqual(rows, original);
 });
+
+
+test("recent N bars counts rendered slots and excludes the right margin", () => {
+  const range = deskVisibleLogicalRange(6, 5);
+  assert.deepEqual(range, { from: 1, to: 7 });
+  assert.equal(deskVisibleBarCount(range, 6), 5);
+  assert.equal(deskVisibleLogicalRange(6, 6), null, "equal: fit all slots");
+  assert.equal(deskVisibleLogicalRange(6, 10), null, "shorter: fit all slots");
+});

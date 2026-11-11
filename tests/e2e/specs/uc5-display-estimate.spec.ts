@@ -351,3 +351,112 @@ test("UC-5 boundary receipt does not double socket volume in a 5m crosshair", as
   if (cdp) await cdp.detach();
   expect(volumeReadout).toContain("량 9"); // closed API 7 + socket 2; receipt 9 is excluded
 });
+
+
+for (const market of ["kr", "us"] as const) {
+  test(`UC-5 ${market} recent N slots stay fixed through 30s and a background correction`, async ({ page, isMobile }, info) => {
+    test.setTimeout(90_000);
+    await page.clock.setFixedTime(new Date(end * 1000));
+    let corrected = false;
+    let refreshes = 0;
+    await page.route("**/api/markets/overseas/session-authority?*", route =>
+      route.fulfill(json(chartResponse(3000).desk_chart.authority)));
+    const candles = async (route: import("@playwright/test").Route) => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.get("window") === "today") return route.fallback();
+      const fixture = chartResponse(Number(url.searchParams.get("limit") ?? 3000));
+      if (corrected) {
+        refreshes += 1;
+        fixture.candles[1].c = 104;
+        fixture.chart_observation.request_generation += 1;
+      }
+      if (market === "kr") {
+        const session = "UN:regular";
+        return route.fulfill(json({ source: "synthetic", venue: "unified", period: "1m",
+          current_bar_state: "not_expected", candles: fixture.candles,
+          minute_display: { api_authority_before: end,
+            minutes: fixture.candles.map(bar => ({ candle: { ts: bar.ts, open: bar.o,
+              high: bar.h, low: bar.l, close: bar.c, volume: bar.v },
+              session, trading_date: date, finality: "final" })),
+            sessions: [{ ...completion("regular"), session }] } }));
+      }
+      const periodic = url.searchParams.get("validation") === "periodic";
+      const response = periodic ? { ...fixture, desk_chart: { ...fixture.desk_chart,
+        periodic_check: { contract: "uc4_periodic_check_v1", state: "applied", reason: "corrected",
+          prior_request_generation: end, prior_api_authority_before: end,
+          request_generation: end + 1, api_authority_before: end, boundary_advanced: false,
+          pages: 1, tail_reached_start: first, confirmed_from: first, confirmed_to: end,
+          corrected: { matched: 2, price_mismatch: corrected ? 1 : 0, api_only: 0, prior_only: 0 },
+          newly_authoritative_rows: 0, journal_id: "uc5-nbars-correction" } } } : fixture;
+      return route.fulfill(json(url.searchParams.get("period") === "1m" ? response : {
+        ...fixture, period: "D", candles: [], count: 0, total_count: 0,
+        current_bar_state: "not_expected", current_bar_ts: null, desk_chart: null, chart_observation: null,
+      }));
+    };
+    await page.route("**/api/markets/realtime/minute-candles/cancel", route =>
+      route.fulfill(json({ state: "cancelled", gate_closed: true, core_ack: true })));
+    await page.route(market === "kr" ? "**/api/markets/realtime/minute-candles/*"
+      : "**/api/markets/overseas/candles/*", candles);
+    await page.goto(`${gateway}/trading/markets${market === "us" ? "/overseas-stock" : ""}`);
+    if (isMobile) await page.locator("button[data-desk-symbol]").first().click();
+    await page.locator('[data-desk-timeframe-option="1m"]').click();
+    const chart = page.locator(`[data-desk-chart-code="${market === "us" ? "AAPL" : "005930"}"]`);
+    await expect(chart).toHaveAttribute("data-desk-chart-count", "6");
+    // Align the next ordinary candles poll/check inside the observed 30 seconds.
+    await page.clock.runFor(market === "us" ? 151_000 : 31_000);
+    const input = page.getByLabel("최근 N봉만 표시");
+    await input.fill("5");
+    await input.press("Enter");
+    await input.press("Tab");
+    const canvas = page.locator("[data-desk-chart-canvas]");
+    await expect.poll(async () => {
+      const raw = await canvas.getAttribute("data-desk-visible-logical-range");
+      if (!raw) return null;
+      const range = JSON.parse(raw) as { from: number; to: number };
+      return { from: Number(range.from.toFixed(6)), to: Number(range.to.toFixed(6)) };
+    }).toEqual({ from: 1, to: 7 });
+    await expect(input).toHaveValue("5");
+    const beforeGeneration = Number(await canvas.getAttribute("data-desk-candles-generation"));
+    await page.evaluate(() => {
+      const canvas = document.querySelector<HTMLElement>("[data-desk-chart-canvas]")!;
+      const input = document.querySelector<HTMLInputElement>('[aria-label="최근 N봉만 표시"]')!;
+      const snapshot = () => ({ range: canvas.dataset.deskVisibleLogicalRange, input: input.value });
+      const initial = snapshot();
+      const changes: ReturnType<typeof snapshot>[] = [];
+      const sample = () => { const value = snapshot(); if (JSON.stringify(value) !== JSON.stringify(initial)) changes.push(value); };
+      const observer = new MutationObserver(sample);
+      observer.observe(canvas, { attributes: true, attributeFilter: ["data-desk-visible-logical-range"] });
+      const timer = window.setInterval(sample, 50);
+      (window as unknown as { __uc5Stability: unknown }).__uc5Stability = {
+        initial, changes, stop: () => { observer.disconnect(); window.clearInterval(timer); sample(); },
+      };
+    });
+    corrected = true;
+    await page.clock.runFor(30_000);
+    await expect.poll(() => refreshes).toBeGreaterThan(0);
+    await expect.poll(async () => Number(await canvas.getAttribute("data-desk-candles-generation"))).toBeGreaterThan(beforeGeneration);
+    const result = await page.evaluate(() => {
+      const state = (window as unknown as { __uc5Stability: { initial: unknown; changes: unknown[]; stop: () => void } }).__uc5Stability;
+      state.stop(); return { initial: state.initial, changes: state.changes };
+    });
+    await info.attach("N5-background-30s", { body: JSON.stringify({ market, durationMs: 30_000, refreshes, ...result }), contentType: "application/json" });
+    expect(result.changes).toEqual([]);
+    await expect(input).toHaveValue("5");
+    await expect(chart).toHaveAttribute("data-desk-chart-count", "6");
+    // A refresh also preserves the user's subsequent zoom (including input reverse sync).
+    if (isMobile) await canvas.scrollIntoViewIfNeeded();
+    const box = (await canvas.boundingBox())!;
+    if (!isMobile) {
+      await page.mouse.move(box.x + box.width / 2, box.y + 80);
+      await page.mouse.wheel(0, -250);
+      await expect(canvas).not.toHaveAttribute("data-desk-visible-logical-range", JSON.stringify({ from: 1, to: 7 }));
+      const zoomed = await canvas.getAttribute("data-desk-visible-logical-range");
+      const zoomedInput = await input.inputValue();
+      const checks = refreshes;
+      await page.clock.runFor(market === "us" ? 181_000 : 61_000);
+      await expect.poll(() => refreshes).toBeGreaterThan(checks);
+      await expect(canvas).toHaveAttribute("data-desk-visible-logical-range", zoomed!);
+      await expect(input).toHaveValue(zoomedInput);
+    }
+  });
+}
