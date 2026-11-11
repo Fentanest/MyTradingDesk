@@ -5,7 +5,7 @@ export { expect } from "@playwright/test";
 export type { Page, Route } from "@playwright/test";
 
 export const test = base.extend<{ operatorSession: void }>({
-  operatorSession: [async ({ context }, use, info) => {
+  operatorSession: [async ({ context, page }, use, info) => {
     const origin = new URL(process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:8080").origin;
     await context.route("**/*", route => {
       if (new URL(route.request().url()).origin !== origin) return route.abort("blockedbyclient");
@@ -36,5 +36,8 @@ export const test = base.extend<{ operatorSession: void }>({
       });
     }
     await use();
+    // Depend on page so these callbacks drain before the built-in page closes.
+    if (proxy && info.file.endsWith("watch-bot.desktop.spec.ts"))
+      await context.unrouteAll({ behavior: "wait" });
   }, { auto: true }],
 });
