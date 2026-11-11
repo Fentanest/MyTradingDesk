@@ -4,12 +4,13 @@ import type { PeriodicCheck } from "./periodic-check";
  * a failed empty fetch cannot masquerade as an empty successful series. */
 export function chartViewState(input: {
   count: number;
+  hasDisplayedCandles?: boolean;
   failure?: string | null;
   retain?: boolean;
   notes?: readonly (string | null | undefined)[];
   emptyNotes?: readonly (string | null | undefined)[];
 }) {
-  if (input.retain) return { retainOverlay: true, partialNote: input.notes?.filter(Boolean).join(" · ") || undefined };
+  if (input.retain && input.hasDisplayedCandles !== false) return { retainOverlay: true, partialNote: input.notes?.filter(Boolean).join(" · ") || undefined };
   if (input.failure) throw new Error(input.failure);
   return { retainOverlay: false, partialNote: [
     ...(input.notes ?? []), ...(!input.count ? input.emptyNotes ?? [] : []),
@@ -17,9 +18,10 @@ export function chartViewState(input: {
 }
 
 /** Decoded source facts enter one acceptance/empty/retain/projection pipeline.
- * A failed refresh never adopts partial rows. Completion evidence describes
+ * Received normal rows survive a failed refresh. Completion evidence describes
  * the display observation only, never persistence completeness. */
 export type ChartAcquisitionFacts = {
+  hasDisplayedCandles?: boolean;
   error?: string | null;
   liveError?: string | null;
   liveLegOutcome?: string | null;
@@ -39,7 +41,10 @@ export function chartSeriesFailed(input: ChartAcquisitionFacts & {count: number}
 
 export function chartSeriesState(input: ChartAcquisitionFacts & {count: number}) {
   const failed = chartSeriesFailed(input);
-  return chartViewState({ ...input, failure: failed ? input.failureLabel ?? "차트 조회 실패" : undefined });
+  const failure = input.failureLabel ?? "차트 조회 실패";
+  const retaining = input.retain && input.hasDisplayedCandles !== false;
+  return chartViewState({ ...input, failure: failed && !input.count ? failure : undefined,
+    notes: failed && input.count && !retaining && !input.notes?.some(Boolean) ? [failure] : input.notes });
 }
 
 export type PeriodicOutcome = { retain: boolean; note: string };

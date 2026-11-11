@@ -652,10 +652,12 @@ export function useDeskLiveData({
   const noticeConnectedRef = useRef(false);
   const deskRequestGenerationRef = useRef<string | null>(null);
   const formingForRenewRef = useRef(overlay.sessionFormingBar);
+  const hasDisplayedCandlesRef = useRef(false);
   useEffect(() => {
     deskRequestGenerationRef.current = overlay.deskChart?.requestGeneration ?? null;
     formingForRenewRef.current = overlay.sessionFormingBar;
-  }, [overlay.deskChart, overlay.sessionFormingBar]);
+    hasDisplayedCandlesRef.current = !!overlay.candles?.length;
+  }, [overlay.deskChart, overlay.sessionFormingBar, overlay.candles]);
 
   const apply = useCallback((domain: DeskLiveDomain, patch: DeskDomainPatch) => {
     if (domain === "candles" || domain === "quote")
@@ -818,7 +820,14 @@ export function useDeskLiveData({
       if (!fetcher) return () => {};
       let cancelled = false;
       let inFlight = false;
-      let acquisitionStopped = false;
+      const chartRetryDelays = [5_000, 15_000, 45_000];
+      let chartRetryCount = 0;
+      let chartRetryTimer: number | null = null;
+      let chartFailure: unknown = null;
+      const clearChartRetry = () => {
+        if (chartRetryTimer != null) window.clearTimeout(chartRetryTimer);
+        chartRetryTimer = null;
+      };
       let primed = false;
       let skippedHidden = false;
       const todayMode = domain === "intraday" && adapter.rules.intradayTodayMode;
@@ -856,7 +865,7 @@ export function useDeskLiveData({
       };
       const responseSession = (context: DeskLiveContext) => domainScopeSession(adapter.rules, domain, context);
       const run = async (force = false, trigger: "initial" | "interval" | "visibility" | "renew" = "initial") => {
-        if (cancelled || backfillStopped || acquisitionStopped) return;
+        if (cancelled || backfillStopped) return;
         if (document.visibilityState === HIDDEN_VISIBILITY_STATE) {
           skippedHidden = true;
           return;
@@ -864,6 +873,11 @@ export function useDeskLiveData({
         // 복귀 이벤트가 진행 중인 요청과 겹치면 표시를 유지한다. 그 요청의
         // finally가 아래에서 보충 회차를 이어 받아 유실하지 않는다.
         if (inFlight) { if (force && todayMode) skippedHidden = true; return; }
+        if (domain === "candles" && chartRetryTimer != null && (trigger === "interval" || trigger === "renew")) return;
+        if (domain === "candles" && trigger === "visibility" && chartFailure) {
+          clearChartRetry();
+          if (chartRetryCount < chartRetryDelays.length) chartRetryCount += 1;
+        }
         if (backfillTimer != null) { window.clearTimeout(backfillTimer); backfillTimer = null; }
         if (!force && primed && shouldSkip?.()) return;
         skippedHidden = false;
@@ -887,6 +901,10 @@ export function useDeskLiveData({
           }
           previousChartContext.current = { code: context.code, identity };
           pendingChartValidation.current = undefined;
+        }
+        if (domain === "candles") {
+          context.hasDisplayedCandles = hasDisplayedCandlesRef.current;
+          if (!context.hasDisplayedCandles && context.chartValidation === "periodic") context.chartValidation = undefined;
         }
         const generation = ++requestGeneration;
         const requestedAt = performance.now();
@@ -920,8 +938,9 @@ export function useDeskLiveData({
               {code:current.code,session:responseSession(current),generation:requestGeneration}, cancelled)) {
               context.minuteAcquisition?.cancel(); return {overlay:{}, retainOverlay:true};
             }
-            apply(domain, initial);
-            partialApplied = true;
+            partialApplied = !!initial.overlay.candles?.length;
+            if (partialApplied) apply(domain, chartFailure
+              ? { ...initial, partialNote: errorMessage(chartFailure, "조회 실패") } : initial);
             // Let the received rows paint before starting the remaining pages (also for empty/N-minute partials).
             await new Promise<void>(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())));
             if (!scopeCurrent() || signal.aborted) { context.minuteAcquisition?.cancel(); return {overlay:{}, retainOverlay:true}; }
@@ -954,7 +973,15 @@ export function useDeskLiveData({
             }, todayFence.delay(performance.now()));
           }
           clearBackfill();
-          apply(domain, patch);
+          const failedChart = domain === "candles" && (patch.overlay.candleAuthority?.acquisition?.state === "failed" ||
+            patch.overlay.candleAuthority?.providerErrorClass === "query_failed");
+          if (failedChart) chartFailure ??= new Error(patch.partialNote || "차트 조회 실패");
+          if (domain === "candles" && !patch.retainOverlay && !failedChart) {
+            clearChartRetry(); chartRetryCount = 0; chartFailure = null;
+          }
+          apply(domain, domain === "candles" && chartFailure
+            ? { ...patch, partialNote: errorMessage(chartFailure, "조회 실패") } : patch);
+          if (failedChart) throw chartFailure; // Keep received rows, then retry the failed read.
           if (domain === "candles" && adapter.fetchRelativeStrength &&
               patch.overlay.candles?.length && !/^\d+m$/.test(context.timeframe)) {
             const rsCurrent = () => {
@@ -997,17 +1024,28 @@ export function useDeskLiveData({
               }
               backfillTimer = window.setTimeout(() => { void run(true); }, 1_000);
             } else if (domain === "candles" && (context.chartValidation === "periodic" || context.formingRenew)) {
+              chartFailure ??= error;
               setStatus((prev) => ({ ...prev, candles: {
                 ...prev.candles,
-                error: "주기 점검 실패 · 표시 유지",
+                error: errorMessage(chartFailure, "조회 실패"),
               } }));
             } else {
-              clearBackfill(); fail(domain, error);
-              if (domain === "candles" && partialApplied) acquisitionStopped = true;
-              if (domain === "candles") setOverlay(prev => prev.candleAuthority?.acquisition?.state !== "partial" ? prev : ({...prev,
+              clearBackfill();
+              if (domain === "candles") chartFailure ??= error;
+              fail(domain, domain === "candles" ? chartFailure : error);
+              if (domain === "candles" && partialApplied) setOverlay(prev => prev.candleAuthority?.acquisition?.state !== "partial" ? prev : ({...prev,
                 candleAuthority:{...prev.candleAuthority, acquisition:{...prev.candleAuthority.acquisition, state:"failed"}},
               }));
             }
+          }
+          if (domain === "candles" && chartFailure && chartRetryTimer == null && chartRetryCount < chartRetryDelays.length && scopeCurrent()) {
+            chartRetryTimer = window.setTimeout(() => {
+              chartRetryTimer = null;
+              if (cancelled || !scopeCurrent()) return;
+              if (document.visibilityState === HIDDEN_VISIBILITY_STATE) { skippedHidden = true; return; }
+              chartRetryCount += 1;
+              void run(true);
+            }, chartRetryDelays[chartRetryCount]);
           }
         } finally {
           context.minuteAcquisition?.cancel();
@@ -1047,7 +1085,7 @@ export function useDeskLiveData({
       window.addEventListener("online", onOnline);
       document.addEventListener("visibilitychange", onVisibility);
       return () => {
-        clearBackfill();
+        clearBackfill(); clearChartRetry();
         cancelled = true;
         if (domain === "orderbook" && orderbookPollRef.current === pollOrderbook) {
           orderbookPollRef.current = null;

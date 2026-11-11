@@ -581,7 +581,7 @@ function krChartSeries(
   const answered = projected.accepted;
   const emptyNote = emptySeriesNote({axisLabel: seriesAxisLabel(market), unitLabel,
     detail: response.empty_reason, hint: axisConfirmedEmpty(response.empty_kind) ? otherAxisHint(market) : undefined});
-  const note = [projected.display.length || input
+  const note = [projected.partialNote, projected.display.length || input
     ? response.empty_reason || axisStaleNote(market, response)
     : emptyNote].filter(Boolean).join(" · ") || undefined;
   return {

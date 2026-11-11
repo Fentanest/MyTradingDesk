@@ -121,13 +121,20 @@ test("normalized chart transitions distinguish empty success, empty failure, par
   assert.deepEqual(retained, {overlay:{}, retainOverlay:true, partialNote:"갱신 지연"});
   // The same decoded rows and observation have the same projection on initial
   // and older-page loads. Before-first-trade intervals still cannot fill.
+  const partial = projectChartSeries({ rows: [row(6000)], error: "조회 실패", emptyKind: "query_failed" });
+  assert.equal(partial.display.length, 1);
+  assert.equal(partial.display[0].close, 100);
+  assert.equal(partial.partialNote, "차트 조회 실패");
+  const recovered = projectChartSeries({ rows: [row(6000)], retain: true, hasDisplayedCandles: false });
+  assert.equal(recovered.retainOverlay, false);
+  assert.equal(recovered.display.length, 1);
   const input = {rows:sessionRows("UN"), observation:observation("UN"), minutes:1};
   assert.deepEqual(projectChartView(input), projectMinuteDisplay(input));
   assert.deepEqual(projectChartView({rows:[], observation:observation("regular", true, null), minutes:1}).display, []);
 });
 
 
-test("KR/US adapters and older history reject the same nonempty failure and accept empty success", async () => {
+test("KR/US adapters and older history keep received rows on failure and accept empty success", async () => {
   const previous = globalThis.fetch;
   try {
     for (const market of ["kr", "us"] as const) {
@@ -144,8 +151,10 @@ test("KR/US adapters and older history reject the same nonempty failure and acce
         const ctx = {code, exchange:"NAS", session:"UN", timeframe:"D"};
         const adapter = market === "kr" ? krDeskLiveAdapter : usDeskLiveAdapter;
         if (scenario === "failure") {
-          await assert.rejects(adapter.fetchCandles(ctx), /차트 조회 실패/);
-          await assert.rejects(getDeskHistorySeries({...ctx, market, before:1786147200}), /과거 시세 조회 실패/);
+          const partial = await adapter.fetchCandles(ctx);
+          assert.equal(partial.overlay.candles?.[0].close, 101);
+          assert.match(partial.partialNote ?? "", /조회 실패/);
+          assert.equal((await getDeskHistorySeries({...ctx, market, before:1786147200})).candles[0].close, 101);
           globalThis.fetch = async () => Response.json({symbol:code, exchange:"NAS", period:"D", venue:"unified", candles,
             current_bar_state:"not_expected", current_bar_ts:null, live_leg_outcome:"no_row"});
           const recovered = await adapter.fetchCandles(ctx);
