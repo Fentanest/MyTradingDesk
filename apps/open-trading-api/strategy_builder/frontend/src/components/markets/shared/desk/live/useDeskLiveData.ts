@@ -54,7 +54,7 @@ import {
 } from "react";
 import { newDeskEntry, deskEntryReady, settleDeskEntry, acceptDeskEntryDisplay, type DeskEntryState, type DeskEntryDisplay } from "./entry-load";
 import { getDeskHistorySeries } from "@/lib/api/desk-history";
-import { TodayResponseFence, resetTodayIntraday, lastRecordedIntradayPatch } from "./today-intraday";
+import { TodayResponseFence, resetTodayIntraday, lastRecordedIntradayPatch, retainLastIntraday } from "./today-intraday";
 import { useAuth, useExecutionBroker } from "@/hooks";
 import { chartTicksForBatch } from "./chart-tick-batch";
 import { domainScopeSession } from "./market-rules";
@@ -248,6 +248,7 @@ type LiveState = {
    * 값만으로는 안 된다 — 균등 x축에서는 10분 공백이 30초 구간과 같은 폭이 된다.
    */
   sparkTimesByCode: Record<string, number[]>;
+  sparkBasisByCode?: Record<string,{date:string;session?:string}>;
   book: DeskLiveBookSnapshot | null;
   tape: DeskTrade[] | null;
   quoteFrameAt: number;
@@ -257,6 +258,7 @@ type LiveState = {
 const EMPTY_LIVE_STATE: LiveState = {
   sparkByCode: {},
   sparkTimesByCode: {},
+  sparkBasisByCode: {},
   book: null,
   tape: null,
   quoteFrameAt: 0,
@@ -275,19 +277,22 @@ const EMPTY_LIVE_STATE: LiveState = {
 function snapshotSparkSeries(store: Map<string, SparkEntry>): {
   values: Record<string, number[]>;
   times: Record<string, number[]>;
+  basis: Record<string,{date:string;session?:string}>;
 } {
   const values: Record<string, number[]> = {};
   const times: Record<string, number[]> = {};
+  const basis: Record<string,{date:string;session?:string}> = {};
   for (const [code, entry] of store) {
     const series = sparkSeries(entry);
     if (series.length < 2) continue;
     values[code] = series;
+    basis[code] = {date:entry.date,session:entry.session};
     // 시각은 값과 **길이가 같을 때만** 싣는다. 길이가 어긋난 채로 내보내면
     // 렌더가 엉뚱한 점에 시각을 붙여 없는 공백을 그리게 된다.
     const stamps = sparkTimes(entry);
     if (stamps.length === series.length) times[code] = stamps;
   }
-  return { values, times };
+  return { values, times, basis };
 }
 
 // `book` 은 **데이터가 흐르나**(폴 게이트), `bookPipe` 는 **연결이 살아 있나**
@@ -530,6 +535,7 @@ export function useDeskLiveData({
             ...EMPTY_LIVE_STATE,
             sparkByCode: prev.sparkByCode,
             sparkTimesByCode: prev.sparkTimesByCode,
+            sparkBasisByCode: prev.sparkBasisByCode,
           }
         : EMPTY_LIVE_STATE,
     );
@@ -575,7 +581,7 @@ export function useDeskLiveData({
   if (lastSession !== session) {
     setLastSession(session);
     setLiveState(prev => ({ ...EMPTY_LIVE_STATE,
-      sparkByCode: prev.sparkByCode, sparkTimesByCode: prev.sparkTimesByCode }));
+      sparkByCode: prev.sparkByCode, sparkTimesByCode: prev.sparkTimesByCode, sparkBasisByCode:prev.sparkBasisByCode }));
     // Last recorded display stays visible until the next response, with its original times.
     // Preserve resets already queued by chart/selection changes in this render.
     setOverlay(prev => resetDomainsForSessionChange(prev, status, rules).overlay);
@@ -743,7 +749,7 @@ export function useDeskLiveData({
       account: prev.account ? { ...prev.account, stale: true, staleReason: errorMessage(error, "조회 실패") } : undefined,
       myPosition: prev.myPosition ? { ...prev.myPosition, stale: true } : prev.myPosition,
     }));
-    if (domain === "intraday" && rules.intradayTodayMode) setOverlay((prev)=>({...prev,intraday:resetTodayIntraday(prev.intraday)}));
+    if (domain === "intraday") setOverlay((prev)=>({...prev,intraday:retainLastIntraday(prev.intraday,rules.timeZone)}));
     // N15-R3-2: a failed D poll leaves the F state unknown — show the lost
     // connection and drop the value instead of keeping the last one.
     if (domain === "candles") {
@@ -957,7 +963,7 @@ export function useDeskLiveData({
             const today = patch.overlay.intraday.today;
             if (!todayFence.accept(today.asOf, today.tradingDate, performance.now(), requestedAt)) {
               if (todayFence.delay(performance.now()) === Infinity) {
-                fail(domain, new Error("서버 거래일 변경 — 당일 데이터 다시 확인 중"));
+                setOverlay(prev=>({...prev,intraday:retainLastIntraday(prev.intraday,adapter.rules.timeZone)}));
                 if (!midnightRetryIssued) { midnightRetryIssued = true; skippedHidden = true; }
               }
               return;
@@ -967,7 +973,7 @@ export function useDeskLiveData({
             midnightTimer = window.setTimeout(() => {
               if (cancelled) return;
               todayFence.expire(performance.now());
-              fail(domain, new Error("서버 거래일 변경 — 당일 데이터 다시 확인 중"));
+              setOverlay(prev=>({...prev,intraday:retainLastIntraday(prev.intraday,adapter.rules.timeZone)}));
               void run(true, "visibility");
             }, todayFence.delay(performance.now()));
           }
@@ -1269,7 +1275,7 @@ export function useDeskLiveData({
 
   useEffect(() => {
     if (!quoteReady) return;
-    return runDomain("quote", adapter.fetchQuote, () => {
+    return runDomain("quote", code ? adapter.fetchQuote : adapter.fetchWatchlist ?? adapter.fetchQuote, () => {
       const now = Date.now();
       // 스트림이 신선하고, 마지막 폴이 바닥 주기 안이면 이번 회차는 쉰다.
       return (
@@ -1277,7 +1283,7 @@ export function useDeskLiveData({
         now - freshRef.current.quotePollAt < QUOTE_POLL_FLOOR_MS
       );
     });
-  }, [quoteReady, session, adapter, runDomain]);
+  }, [quoteReady, code, session, adapter, runDomain]);
 
   // hero 도 세션 민감 도메인이 됐다 — fetchHero 가 활성 세션을 `market=` 으로
   // 넘겨 조회하므로(예전엔 J 고정) 탭 전환에 재조회가 걸려야 한다.
@@ -1560,6 +1566,7 @@ export function useDeskLiveData({
             ...prev,
             sparkByCode: snap.values,
             sparkTimesByCode: snap.times,
+            sparkBasisByCode: snap.basis,
           }));
         }
         const retained = codes.every(code => (sparkStore.get(code)?.seed.length ?? 0) >= 2);

@@ -564,6 +564,7 @@ export type LastKnownPriceQuote = {
   /** Change belongs to this observation's trading date, never the request date. */
   change?: number;
   change_pct?: number;
+  strength?: number;
   open?: number;
   high?: number;
   low?: number;
@@ -642,13 +643,14 @@ export async function getLastKnownPrices(
   stockCodes: string[],
   market: "kr" | "us",
   axis: LastKnownPriceAxis,
-  options?: ApiRequestOptions,
+  options?: ApiRequestOptions & { storedOnly?: boolean },
 ): Promise<LastKnownPricesResponse> {
   const params = new URLSearchParams({
     codes: stockCodes.join(","),
     market,
     include_stale: "true",
   });
+  if (options?.storedOnly) params.set("stored_only","true");
   if (market === "kr") params.set("venue", axis);
   else params.set("session", axis);
   try {

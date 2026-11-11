@@ -151,7 +151,8 @@ export function ladderBarWidth(qty: number, peak: number): string {
 }
 
 /** P12 display endpoint: identity, original date and time come from the response. */
-export async function fetchLastDeskOrderbook(ctx: DeskLiveContext, market: "kr" | "us"): Promise<DeskDomainPatch> {
+export async function fetchLastDeskOrderbook(ctx: DeskLiveContext, market: "kr" | "us", register?: () => Promise<unknown>): Promise<DeskDomainPatch> {
+  if (register) void register().catch(() => { /* Last observation display does not wait for demand registration. */ });
   const axis = market === "kr" ? ({ J: "krx", NX: "nxt", UN: "unified" } as Record<string, string>)[ctx.session]
     : ctx.session === "pre" ? "premarket" : ctx.session || "regular";
   if (!axis) throw new Error("호가 조회 실패");
@@ -194,9 +195,9 @@ export async function fetchLastDeskOrderbook(ctx: DeskLiveContext, market: "kr" 
       orderEntryOnly: false, displayOnly: true, priceDate: book.price_date, quotedAt: book.quoted_at, source: book.source,
       sessionLabel: ({ krx: "KRX", nxt: "NXT", unified: "통합", regular: "정규장", premarket: "프리마켓", after: "애프터마켓", daytime: "주간거래" } as Record<string, string>)[axis],
       ...(market === "kr" ? { axis: ctx.session as "J" | "NX" | "UN" } : {}),
-      error: response.query_failed || book.query_failed ? "호가 조회 실패 · 마지막 호가" : null,
+      error: null,
     } },
-    partialNote: response.query_failed || book.query_failed ? "호가 조회 실패 · 마지막 호가" : undefined,
+    partialNote: undefined,
   };
 }
 

@@ -45,7 +45,8 @@ function receiver(t: TestContext) {
   t.mock.method(performance, "now", () => now);
   t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0]) => {
     const path = String(input);
-    if (path.includes("/orderbook?")) return Response.json({ orderbooks: [{
+    if (path.includes("/orderbook?")) return Response.json({ market: "kr", quote_axis: "unified", orderbooks: [{
+      quote_axis: "unified", price_date: "2026-11-11", quoted_at: "2026-11-11T06:45:41Z", source: "feed_snapshot",
       stock_code: stream.code, present: true, recv_ts: restTs, hotime: "094541",
       ask_prices: [72300], ask_volumes: [9], bid_prices: [72200], bid_volumes: [6],
       total_ask_volume: 9, total_bid_volume: 6,

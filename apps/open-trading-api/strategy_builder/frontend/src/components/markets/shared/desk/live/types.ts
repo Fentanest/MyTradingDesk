@@ -543,6 +543,7 @@ export type DeskLiveSnapshot = {
    * 정한다 — 여기서 점을 지어내 메우지 않는다.
    */
   sparkTimesByCode: Record<string, number[]>;
+  sparkBasisByCode?: Record<string,{date:string;session?:string}>;
   /** 스파크라인이 비어 있는 사유(있으면). 없는 곡선을 지어내지 않는다. */
   sparkNote: string | null;
   /**
@@ -721,6 +722,7 @@ export type DeskLiveAdapter = {
    * 못 알아본다. 생략하면 항등 함수.
    */
   normalizeCode?: (code: string) => string;
+  fetchWatchlist?: DeskDomainFetcher;
   fetchQuote: DeskDomainFetcher;
   fetchHero?: DeskDomainFetcher;
   fetchCandles: DeskDomainFetcher;

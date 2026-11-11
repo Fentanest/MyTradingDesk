@@ -285,7 +285,9 @@ export function applyDisplayQuoteBootstrap(
     quotes.some((quote) => (quote.source === "daily_close" || quote.source === "daily_close_full")) ? "closed" : "open"
   );
   store.applySnapshots(quotes, quoteContext.axis, "open", connectionKey);
-  if (response.query_failed || response.status === "error") store.fail("시세 조회 지연");
+  const required = connectionKey.split(":").slice(4).join(":").split(",").filter(Boolean);
+  const complete = required.length > 0 && required.every(code => store.getSnapshot().byCode[code]?.price > 0);
+  if ((response.query_failed || response.status === "error") && !complete) store.fail("시세 조회 지연");
   else store.settleBootstrap(connectionKey);
   return axisState;
 }
@@ -380,6 +382,12 @@ export function useQuoteOnlyStream({
       if (stopped || bootstrapPending) return;
       bootstrapPending = true;
       try {
+        // Restore durable observations before optional live/history reads can stall.
+        try {
+          const stored = await getLastKnownPrices(streamCodes,market,apiAxis,{signal:abort.signal,storedOnly:true});
+          if (stopped) return;
+          inferredAxisState=applyDisplayQuoteBootstrap(store,stored,market,quoteContext,connectionKey);
+        } catch { if (stopped || abort.signal.aborted) return; }
         const response = await getLastKnownPrices(streamCodes, market, apiAxis, {
           signal: abort.signal,
         });
@@ -387,7 +395,8 @@ export function useQuoteOnlyStream({
         inferredAxisState = applyDisplayQuoteBootstrap(store, response, market, quoteContext, connectionKey);
       } catch (error) {
         if (!stopped && !abort.signal.aborted) {
-          store.fail(screenText(error instanceof Error ? error.message : "", "마지막 체결 조회 실패"));
+          if (streamCodes.every(code=>store.getSnapshot().byCode[code]?.price>0)) store.settleBootstrap(connectionKey);
+          else store.fail(screenText(error instanceof Error ? error.message : "", "마지막 체결 조회 실패"));
         }
       } finally {
         bootstrapPending = false;

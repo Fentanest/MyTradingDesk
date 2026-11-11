@@ -8,7 +8,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { decodeTodayMinute } from "../../../../../lib/api/today-minute";
-import { todayIntradayPatch, todayPlot, TodayResponseFence, resetTodayIntraday, lastRecordedIntradayPatch } from "./today-intraday";
+import { todayIntradayPatch, todayPlot, TodayResponseFence, resetTodayIntraday, lastRecordedIntradayPatch, retainLastIntraday } from "./today-intraday";
 import { responseStillCurrent } from "./chart-check";
 import { withDeskRequestTimeout, deskDomainTimeoutMs } from "./request-timeout";
 import { krDeskLiveAdapter } from "./kr";
@@ -127,23 +127,24 @@ test("N13 U11 actual hook runner drops midnight and stale context replies",async
  const end=source.indexOf("\n  // 정식 경로",start);
  const js=ts.transpile(source.slice(start,end),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None});
  let mono=100;let context={code:"005930",session:"J"};let applied=0,failed=0;
+ let held:any={intraday:{points:[{t:"23:58",value:129,volume:1,ts:Date.parse("2026-09-04T14:58:00Z")/1000,tradingDate:"2026-09-04"}],prevClose:120,today:{tradingDate:"2026-09-04"}}};
  const pending:{resolve:(v:unknown)=>void;reject:(e:Error)=>void}[]=[];
  const timers=new Map<number,()=>void>();let timer=0;
  const browser={setTimeout:(fn:()=>void)=>{timers.set(++timer,fn);return timer;},clearTimeout:(id:number)=>timers.delete(id),setInterval:()=>1,clearInterval:()=>{},addEventListener:()=>{},removeEventListener:()=>{}};
  const doc={visibilityState:"visible",addEventListener:()=>{},removeEventListener:()=>{}};
- const create=new Function("domainScopeSession","useCallback","adapter","apply","fail","makeCtx","TodayResponseFence","responseStillCurrent","performance","window","document","HIDDEN_VISIBILITY_STATE","requestScope","deskDomainTimeoutMs","withDeskRequestTimeout","lastRecordedIntradayPatch",js+";return runDomain;");
+ const create=new Function("domainScopeSession","useCallback","adapter","apply","fail","makeCtx","TodayResponseFence","responseStillCurrent","performance","window","document","HIDDEN_VISIBILITY_STATE","requestScope","deskDomainTimeoutMs","withDeskRequestTimeout","lastRecordedIntradayPatch","retainLastIntraday","setOverlay",js+";return runDomain;");
  const runner=create(domainScopeSession, (f:unknown)=>f,{market:"kr",rules:KR_RULES,intervals:{}},()=>applied++,()=>failed++,()=>({...context}),TodayResponseFence,responseStillCurrent,{now:()=>mono},browser,doc,"hidden",
-  {get current(){return {identity:context.code,session:context.session,chartIdentity:"fixture",executionIdentity:"fixture"};}},deskDomainTimeoutMs,withDeskRequestTimeout,lastRecordedIntradayPatch);
+  {get current(){return {identity:context.code,session:context.session,chartIdentity:"fixture",executionIdentity:"fixture"};}},deskDomainTimeoutMs,withDeskRequestTimeout,lastRecordedIntradayPatch,retainLastIntraday,(update:any)=>{held=update(held)});
  const fetcher=()=>new Promise((resolve,reject)=>pending.push({resolve,reject}));
  const packet=(asOf:string,tradingDate:string)=>({overlay:{intraday:{today:{asOf,tradingDate}}}});
  const flush=()=>new Promise<void>(resolve=>setImmediate(resolve));
  const cleanup=runner("intraday",fetcher);
  mono=1500;pending.shift()!.resolve(packet("2026-09-04T14:59:59Z","2026-09-04"));await flush();
- assert.equal(applied,0);assert.equal(failed,1);assert.equal(pending.length,1,"one immediate next-day refresh");
+ assert.equal(applied,0);assert.equal(failed,0);assert.equal(held.intraday.points[0].value,129);assert.equal(held.intraday.prevClose,120);assert.equal(held.intraday.today.status,"last_recorded");assert.equal(pending.length,1,"one immediate next-day refresh");
  mono=1600;pending.shift()!.resolve(packet("2026-09-04T15:00:01Z","2026-09-05"));await flush();assert.equal(applied,1);
  cleanup();
  const cleanup2=runner("intraday",fetcher);context={code:"000660",session:"NX"};pending.shift()!.resolve(packet("2026-09-04T15:00:02Z","2026-09-05"));await flush();assert.equal(applied,1);cleanup2();
- const cleanup3=runner("intraday",fetcher);context={code:"005930",session:"J"};pending.shift()!.reject(new Error("late transport failure"));await flush();assert.equal(failed,1);cleanup3();
+ const cleanup3=runner("intraday",fetcher);context={code:"005930",session:"J"};pending.shift()!.reject(new Error("late transport failure"));await flush();assert.equal(failed,0);cleanup3();
 });
 test("N13 U11 stale response midnight and history isolation",()=>{
  const fence=new TodayResponseFence();
@@ -185,4 +186,12 @@ test('received points keep their source trading day when the server window is mi
   const got=lastRecordedIntradayPatch({overlay:{intraday:{points,vwap:null,prevClose:null,today:null}}},[],zone).overlay.intraday!;
   assert.equal(got.today?.tradingDate,'2026-11-11');assert.equal(got.today?.status,'last_recorded');assert.equal(got.points?.length,2);assert.equal(got.vwap,(129*10+131*20)/30);
  }
+});
+
+
+test('unconfirmed session attribution does not remove received price/volume from VWAP',async()=>{
+ const {buildTodaySeriesPatch}=await import('./today-intraday');
+ const patch=buildTodaySeriesPatch({points:[{t:'10:00',value:100,volume:10,attribution:'unconfirmed'},{t:'10:03',value:110,volume:20,attribution:'unconfirmed'}]});
+ assert.equal(patch.overlay.intraday?.vwap,(100*10+110*20)/30);
+ assert.equal(buildTodaySeriesPatch({points:[{t:'10:00',value:100,volume:null,attribution:'unconfirmed'}]}).overlay.intraday?.vwap,null);
 });

@@ -338,7 +338,7 @@ func (r *MarketTrendRecorder) TodaySnapshot(userID, tradeMode, market, session s
 			}
 		}
 		file, ok := r.loadSeriesFile(userID, tradeMode, market, session, entry.exchange, entry.symbol, date)
-		if !ok || len(file.Points) == 0 {
+		if !ok || len(file.Points) < 2 {
 			// Display the last recorded session when today's requested window is empty.
 			// Each series retains its actual session/date; never relabel old points as today.
 			recordedSessions := map[string][]string{
@@ -352,10 +352,12 @@ func (r *MarketTrendRecorder) TodaySnapshot(userID, tradeMode, market, session s
 				}
 				for _, recordedDate := range dates {
 					candidate, found := r.loadSeriesFile(userID, tradeMode, market, recordedSession, entry.exchange, entry.symbol, recordedDate)
-					if !found || len(candidate.Points) == 0 {
+					if !found || len(candidate.Points) < 2 {
 						continue
 					}
-					if !ok || len(file.Points) == 0 || candidate.Points[len(candidate.Points)-1].Timestamp > file.Points[len(file.Points)-1].Timestamp {
+					if !ok || len(file.Points) < 2 ||
+						(candidate.Session == session && file.Session != session) ||
+						((candidate.Session == session) == (file.Session == session) && candidate.Points[len(candidate.Points)-1].Timestamp > file.Points[len(file.Points)-1].Timestamp) {
 						file, ok = candidate, true
 					}
 					break

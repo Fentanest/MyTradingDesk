@@ -9,6 +9,7 @@ import {
   createContextFetchers,
   createNoticeStream,
   fetchRecordedTrendHistory,
+  fetchDeskWatchlist,
   fetchTechnicalPatch,
   fetchDeskAccount,
   fetchDeskOrders,
@@ -822,13 +823,11 @@ const fetchRelativeStrength: NonNullable<DeskLiveAdapter["fetchRelativeStrength"
  * (없는 사실을 라벨로 만들지 않는다).                                       */
 
 async function fetchOrderbook(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
-  const symbol = normalizeSymbol(ctx.code);
-  // Existing snapshot read also registers the selected desk's book demand.
-  // The display response, not a receipt-derived local clock, proves date/session.
-  const exchange = await actualExchangeOf(symbol, ctx.exchange);
-  if (!exchange) throw new Error("거래소 확인 필요");
-  await getOverseasOrderbookSnapshot(symbol, undefined, exchange, { signal: ctx.signal });
-  return fetchLastDeskOrderbook({ ...ctx, code: symbol }, "us");
+ const symbol=normalizeSymbol(ctx.code);
+ return fetchLastDeskOrderbook({...ctx,code:symbol},"us",async()=>{
+  const exchange=await actualExchangeOf(symbol,ctx.exchange);
+  if (exchange) return withDeskRequestTimeout(ctx.signal,signal=>getOverseasOrderbookSnapshot(symbol,undefined,exchange,{signal}));
+ });
 }
 
 /* ── 당일 3분봉 ─────────────────────────────────────────────────────────
@@ -1308,6 +1307,7 @@ export const usDeskLiveAdapter: DeskLiveAdapter = {
     account: 30_000,
     orders: 20_000,
   },
+  fetchWatchlist: ctx => fetchDeskWatchlist(()=>loadUsWatchlist(ctx.signal),entry=>({code:entry.symbol,name:entry.name,exchange:entry.exchange})),
   fetchQuote,
   fetchHero,
   fetchCandles,

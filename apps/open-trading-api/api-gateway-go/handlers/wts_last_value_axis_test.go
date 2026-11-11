@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 	"net/http"
 	"net/http/httptest"
@@ -51,6 +52,54 @@ func TestLastValuePrefersRequestedAxisAndLatestReceivedDaily(t *testing.T) {
 			if q.Price == nil || *q.Price != float64(100+i) || q.QuoteAxis != axis {
 				t.Fatalf("%s/%s mismatched: %+v", market, axis, q)
 			}
+		}
+	}
+}
+
+func TestStoredDisplayRestoresBeforeOptionalHistory(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++; http.Error(w, "slow optional history", 503) }))
+	defer server.Close()
+	record := n14BRecord("kr", "005930", "unified", "2026-11-11", "2026-11-11T10:59:59Z", 1290000)
+	record.Payload["strength"] = "114.7"
+	deps := &Deps{RustEngine: server.URL, LastKnownQuotes: n14BWriteRecords(t, record)}
+	app := fiber.New()
+	RegisterMarketRedis(app.Group("/api/markets/realtime"), deps)
+	response, err := app.Test(httptest.NewRequest("GET", "/api/markets/realtime/prices?codes=005930&market=kr&venue=unified&include_stale=true&stored_only=true", nil), 300)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var body struct {
+		Quotes []lastKnownPriceDTO `json:"quotes"`
+	}
+	if err = json.NewDecoder(response.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 || len(body.Quotes) != 1 || body.Quotes[0].Price == nil || *body.Quotes[0].Price != 1290000 || !body.Quotes[0].DisplayOnly || body.Quotes[0].Strength == nil || *body.Quotes[0].Strength != 114.7 {
+		t.Fatal("restore waited for optional reads", calls, body)
+	}
+}
+
+func TestSinglePointDayKeepsTheRequestedAxisPriorCurve(t *testing.T) {
+	now := time.Date(2026, 11, 12, 10, 0, 0, 0, kstZone)
+	for _, market := range []string{"domestic", "overseas"} {
+		session, other, symbol, exchange := "regular", "integrated", "A005930", ""
+		cfg := marketTrendWatchlistConfig{Domestic: []DomesticTrendWatchlistEntry{{Code: "005930"}}}
+		if market == "overseas" {
+			session, other, symbol, exchange = "daytime", "after", "AAPL", "NAS"
+			cfg = marketTrendWatchlistConfig{Overseas: []OverseasTrendWatchlistEntry{{Symbol: symbol, Exchange: exchange}}}
+		}
+		r := &MarketTrendRecorder{deps: &Deps{OrderAuthority: &OrderAuthority{Now: func() time.Time { return now }}}, root: t.TempDir(), config: map[string]marketTrendWatchlistConfig{trendConfigKey("u", "prod"): cfg}, cache: map[string]marketTrendSeriesFile{}}
+		old := time.Date(2026, 11, 11, 3, 0, 0, 0, time.UTC).UnixMilli()
+		for _, file := range []marketTrendSeriesFile{{Market: market, Session: session, Symbol: symbol, Exchange: exchange, Date: "2026-11-12", Points: []MarketTrendPoint{{Timestamp: now.UnixMilli(), Price: 131}}}, {Market: market, Session: session, Symbol: symbol, Exchange: exchange, Date: "2026-11-11", Points: []MarketTrendPoint{{Timestamp: old, Price: 120}, {Timestamp: old + 30000, Price: 121}}}, {Market: market, Session: other, Symbol: symbol, Exchange: exchange, Date: "2026-11-11", Points: []MarketTrendPoint{{Timestamp: old + 60000, Price: 998}, {Timestamp: old + 90000, Price: 999}}}} {
+			if err := r.storeSeriesFile("u", "prod", file); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := r.TodaySnapshot("u", "prod", market, session, nil)
+		if err != nil || len(got.Series) != 1 || got.Series[0].Session != session || got.Series[0].Date != "2026-11-11" || len(got.Series[0].Points) != 2 || got.Series[0].Points[1].Price != 121 {
+			t.Fatalf("%s: %+v %v", market, got, err)
 		}
 	}
 }
