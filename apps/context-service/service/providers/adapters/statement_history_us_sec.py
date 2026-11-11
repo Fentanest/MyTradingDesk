@@ -13,6 +13,7 @@ from typing import Any
 import pandas as pd
 
 from ._clock import et_now
+from .disclosure_ratios import ACCOUNTS, STOCK_KEYS
 from .us_finnhub import _get as _finnhub_get
 from .us_sec import _request_companyfacts, _resolve_company_meta
 
@@ -354,6 +355,38 @@ def _finnhub_aux_diagnostics(
     }
 
 
+def _disclosure_observations(companyfacts: dict, cutoff: str) -> dict[str, dict[str, dict]]:
+    """공시 원문의 기간과 USD 단위를 유지한다(다른 통화 태그와 혼합하지 않음)."""
+    observations: dict[str, dict[str, dict]] = {}
+    taxonomy = ((companyfacts.get("facts") or {}).get("us-gaap") or {})
+    for key, (_, tags) in ACCOUNTS.items():
+        for tag in tags:
+            by_end: dict[str, dict] = {}
+            for fact in ((taxonomy.get(tag) or {}).get("units") or {}).get("USD", []):
+                if not _is_dimensionless(fact) or fact.get("form") != "10-K":
+                    continue
+                if not fact.get("filed") or fact["filed"] > cutoff:
+                    continue
+                if key not in STOCK_KEYS and not (330 <= (_days(fact) or 0) <= 380):
+                    continue
+                if key in STOCK_KEYS and fact.get("start"):
+                    continue
+                end = fact.get("end")
+                if not end or end > cutoff:
+                    continue
+                if end not in by_end or fact["filed"] > by_end[end]["filed"]:
+                    by_end[end] = fact
+            for end, fact in by_end.items():
+                context = {"currency": "USD", "basis": "연결", "accounting": "US GAAP", "source": "SEC", "report_id": fact.get("accn"), "report_kind": "10-K", "period_kind": "annual"}
+                observation = {**context, "value": _fact_value(fact), "start": fact.get("start") if key not in STOCK_KEYS else None, "end": end, "period_id": end}
+                previous = [prior for prior in ((taxonomy.get(tag) or {}).get("units") or {}).get("USD", []) if prior.get("accn") == fact.get("accn") and prior.get("end", "") < end and _is_dimensionless(prior) and prior.get("form") == "10-K" and prior.get("filed", "") <= cutoff and ((key in STOCK_KEYS and not prior.get("start")) or (key not in STOCK_KEYS and 330 <= (_days(prior) or 0) <= 380))]
+                if previous:
+                    prior = max(previous, key=lambda item: (item["end"], item.get("filed", "")))
+                    observation["previous"] = {**context, "value": _fact_value(prior), "start": prior.get("start") if key not in STOCK_KEYS else None, "end": prior["end"], "period_id": prior["end"]}
+                observations.setdefault(end, {}).setdefault(key, observation)
+    return observations
+
+
 def get_us_sec_dataframes(
     ticker: str,
     curr_date: str | None = None,
@@ -365,6 +398,7 @@ def get_us_sec_dataframes(
     cutoff = curr_date or et_now().strftime("%Y-%m-%d")
     annual = _build_frames(payload, "annual", cutoff)
     quarterly = _build_frames(payload, "quarterly", cutoff)
+    annual["income"].attrs["disclosure_observations"] = _disclosure_observations(payload, cutoff)
     aux = {
         "annual": _finnhub_aux_diagnostics(ticker, payload, "annual", cutoff),
         "quarterly": _finnhub_aux_diagnostics(ticker, payload, "quarterly", cutoff),

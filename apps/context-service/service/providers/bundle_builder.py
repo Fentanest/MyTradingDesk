@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from ..storage import load_latest_bundle
+from .adapters.dart_fiscal_periods import fiscal_context_from_text
 from .adapters.statement_history import build_growth_change_markdown
 from .common import (
     NON_BLOCKING_AUX_TASKS,
@@ -80,8 +82,20 @@ def build_context_bundle(
         prepare_tasks_fn(enabled_tasks, get_scope_profile_fn(scope), seven_days_back_fn(analysis_date)),
         max_workers=min(max(len(enabled_tasks), 1), max_workers),
     )
+    fiscal_kwargs = {}
+    if market == "kr" and "financials" in included_groups:
+        overview_text = str(task_results.get("company_overview") or "")
+        financial_text = str(task_results.get("financial_statements") or "")
+        context = fiscal_context_from_text(overview_text, financial_text)
+        if not context["fiscal_end_month"]:
+            # 별도로 이미 받은 회사개요 캐시만 재사용한다. 공시 요청을 더 하지 않는다.
+            cached = load_latest_bundle(market, normalized_ticker, settings.bundle_ttl_seconds, scope="company_overview")
+            cached_overview = ((cached or {}).get("panels") or {}).get("company_overview") or {}
+            context = fiscal_context_from_text(str(cached_overview.get("markdown") or ""), financial_text)
+        if context["fiscal_end_month"] or context["reports"]:
+            fiscal_kwargs["fiscal_context"] = context
     history = (
-        build_statement_history_groups_fn(normalized_ticker, curr_date=analysis_date, market=market)
+        build_statement_history_groups_fn(normalized_ticker, curr_date=analysis_date, market=market, **fiscal_kwargs)
         if "financials" in included_groups else []
     )
     content = prepare_content_fn(

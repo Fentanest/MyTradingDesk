@@ -1113,13 +1113,14 @@ export function DeskStockInfoPanel({
       <div className="ds-grid-2" style={{ alignItems: "start" }}>
         <div className="ds-card ds-card--flush">
           <DeskInfoCardHead title="재무 요약" caption={finCaption} />
+          {data?.financialRatioBasis && <div className="ds-ob-note" data-disclosure-ratio-basis>{data.financialRatioBasis}</div>}
           {/* 표 헤더는 남기고 행만 비운다(P2) */}
           <div className="ds-table-scroll">
-            <table className="ds-table">
+            <table className="ds-table" style={{ minWidth: 0 }}>
               <thead><tr><th>항목</th><th className="ds-t-right">값</th><th className="ds-t-right">YoY</th></tr></thead>
               <tbody>
                 {(finRows ?? []).map((f) => (
-                  <tr key={f.label}>
+                  <tr key={f.label} title={"detail" in f && typeof f.detail === "string" ? f.detail : undefined}>
                     <td>{f.label}</td>
                     <td className="ds-t-right" style={{ fontWeight: 600 }}>{f.value}</td>
                     {/* YoY 가 없으면 0% 가 아니라 `―` — 0 은 "전년과 같다"는 진술이다 */}

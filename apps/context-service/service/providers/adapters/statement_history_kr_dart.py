@@ -3,19 +3,15 @@ from __future__ import annotations
 import concurrent.futures
 import re
 from datetime import datetime
-from typing import Any
 
 import pandas as pd
 
 from ._clock import kst_now
+from .disclosure_ratios import ACCOUNTS, STOCK_KEYS
+from .dart_fiscal_periods import REPORT_QUARTERS, period_end, resolve_fiscal_calendar
 from .kr_official import _api_key, _request_json, _resolve_corp_meta_or_raise
 
-_REPORT_CODES = {
-    "11013": "03-31", # Q1
-    "11012": "06-30", # Q2 / Cumulative H1
-    "11014": "09-30", # Q3 / Cumulative Q1-Q3
-    "11011": "12-31", # Q4 / Cumulative Annual
-}
+_REPORT_CODES = REPORT_QUARTERS  # 회계 분기 순서. 달력 날짜는 공시 입력으로 결정한다.
 
 def _fetch_dart_period(corp_code: str, bsns_year: str, reprt_code: str) -> list[dict] | None:
     """보고서 1건의 행 목록. ``[]`` = DART 무자료(013), ``None`` = 조회 실패.
@@ -120,8 +116,35 @@ def _process_dart_records(records: list[dict]) -> dict[str, dict[str, float]]:
                 parsed[sj][acc] = val
     return parsed
 
+def _disclosure_observations(records: list[dict], year: str) -> dict[str, dict[str, dict]]:
+    """같은 사업보고서의 당기·전기를 사용. 사업연도를 날짜로 바꾸지 않는다."""
+    observations: dict[str, dict[str, dict]] = {year: {}}
+    for key, (aliases, _) in ACCOUNTS.items():
+        for alias in aliases:
+            matches = []
+            for row in records:
+                if _normalize_account_name(row.get("account_nm", "").strip()) != alias:
+                    continue
+                section = row.get("sj_nm", "")
+                if (key in STOCK_KEYS and "재무상태" not in section) or (key not in STOCK_KEYS and "손익" not in section):
+                    continue
+                if row.get("fs_div", "CFS") != "CFS" or row.get("account_detail", "-") not in ("", "-"):
+                    continue
+                if str(row.get("bsns_year", year)) != year or str(row.get("reprt_code", "11011")) != "11011":
+                    continue
+                context = {"start": None, "end": None, "currency": row.get("currency"), "source": "OpenDART", "basis": "연결", "accounting": "공시 원문 기준", "report_id": row.get("rcept_no"), "report_kind": "사업보고서", "period_kind": "annual"}
+                current = {**context, "value": _get_value(row), "period_id": year, "business_year": int(year)}
+                current["previous"] = {**context, "value": _get_value(row, "frmtrm_amount"), "period_id": str(int(year) - 1), "business_year": int(year) - 1}
+                matches.append(current)
+            if matches:
+                if all(item == matches[0] for item in matches):
+                    observations[year][key] = matches[0]
+                break
+    return observations
+
+
 def get_kr_dart_dataframes(
-    ticker: str, curr_date: str | None = None
+    ticker: str, curr_date: str | None = None, *, fiscal_context: dict | None = None
 ) -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame], dict[str, dict[str, set[str]]]]:
     """(연간, 분기, 조회 실패 기간). 세 번째는 ``{"annual"|"quarterly": {제표: {"YYYY-MM-DD"}}}``
     — 그 기간 칸이 비면 무자료가 아니라 조회 실패다."""
@@ -147,24 +170,35 @@ def get_kr_dart_dataframes(
                     (year, code, executor.submit(_fetch_dart_period, corp_code, year, code))
                 )
 
+    fetched = {(year, code): future.result() for year, code, future in tasks}
+    fiscal = resolve_fiscal_calendar(fiscal_context, {key: rows for key, rows in fetched.items() if rows})
+    ratio_observations = {}
     results_by_period = {}
     failed_reports: set[str] = set()
     for year, code, future in tasks:
-        records = future.result()
-        period_key = f"{year}-{_REPORT_CODES[code]}"
+        records = fetched[(year, code)]
+        period_key = period_end(year, code, fiscal)
         if records is None:
             failed_reports.add(period_key)
         elif records:
+            if code == "11011":
+                observations = _disclosure_observations(records, year)
+                if fiscal.get("year_offset") is not None:
+                    for observation in observations[year].values():
+                        observation["end"] = period_end(year, "11011", fiscal)
+                        observation["previous"]["end"] = period_end(str(int(year) - 1), "11011", fiscal)
+                ratio_observations.update(observations)
             results_by_period[period_key] = _process_dart_records(records)
 
     # 손익·현금흐름 분기 단독치는 직전 누적을 빼서 만들므로, 보고서는 받았어도 직전
     # 보고서 조회가 실패한 분기는 그 실패 때문에 빈다(그 분기 보고서가 무자료면 무자료).
     flow_failed = set(failed_reports)
     for year in years:
-        for prev_md, curr_md in (("03-31", "06-30"), ("06-30", "09-30"), ("09-30", "12-31")):
-            if f"{year}-{prev_md}" in failed_reports and f"{year}-{curr_md}" in results_by_period:
-                flow_failed.add(f"{year}-{curr_md}")
-    annual_failed = {key for key in failed_reports if key.endswith("-12-31")}
+        for prev_code, curr_code in (("11013", "11012"), ("11012", "11014"), ("11014", "11011")):
+            previous, current = period_end(year, prev_code, fiscal), period_end(year, curr_code, fiscal)
+            if previous in failed_reports and current in results_by_period:
+                flow_failed.add(current)
+    annual_failed = {period_end(year, "11011", fiscal) for year in years} & failed_reports
     failed_periods = {
         "annual": {kind: set(annual_failed) for kind in ("income", "balance", "cashflow")},
         "quarterly": {
@@ -182,25 +216,25 @@ def get_kr_dart_dataframes(
     quarterly_data = {"income": {}, "balance": {}, "cashflow": {}}
     
     for year in years:
-        q1 = results_by_period.get(f"{year}-03-31")
-        q2_cum = results_by_period.get(f"{year}-06-30")
-        q3_cum = results_by_period.get(f"{year}-09-30")
-        q4_cum = results_by_period.get(f"{year}-12-31") # Annual
+        q1 = results_by_period.get(period_end(year, "11013", fiscal))
+        q2_cum = results_by_period.get(period_end(year, "11012", fiscal))
+        q3_cum = results_by_period.get(period_end(year, "11014", fiscal))
+        q4_cum = results_by_period.get(period_end(year, "11011", fiscal)) # Annual
         
         if q4_cum:
             for key, sj in [("income", "손익계산서"), ("balance", "재무상태표"), ("cashflow", "현금흐름표")]:
-                annual_data[key][f"{year}-12-31"] = q4_cum[sj]
+                annual_data[key][period_end(year, "11011", fiscal)] = q4_cum[sj]
 
         # Isolate quarters
-        for month_day, curr, prev in [
-            ("03-31", q1, None),
-            ("06-30", q2_cum, q1),
-            ("09-30", q3_cum, q2_cum),
-            ("12-31", q4_cum, q3_cum),
+        for code, curr, prev in [
+            ("11013", q1, None),
+            ("11012", q2_cum, q1),
+            ("11014", q3_cum, q2_cum),
+            ("11011", q4_cum, q3_cum),
         ]:
             if not curr:
                 continue
-            period_label = f"{year}-{month_day}"
+            period_label = period_end(year, code, fiscal)
             
             # Balance sheet: take as is
             quarterly_data["balance"][period_label] = curr["재무상태표"]
@@ -210,7 +244,7 @@ def get_kr_dart_dataframes(
             # 없으면 차감이 불가능한데, 이때 누적치를 그대로 분기 값으로 넣으면
             # 반기·9개월·연간 누적이 분기로 둔갑하는 오염이 생기므로 비워 둔다.
             for key, sj in [("income", "손익계산서"), ("cashflow", "현금흐름표")]:
-                if month_day == "03-31":
+                if code == "11013":
                     quarterly_data[key][period_label] = dict(curr[sj])
                     continue
                 isolated = {}
@@ -227,4 +261,7 @@ def get_kr_dart_dataframes(
         k: pd.DataFrame(v).fillna(value=pd.NA) for k, v in quarterly_data.items() if v
     }
     
+    for frame in [*annual_sets.values(), *quarterly_sets.values()]:
+        frame.attrs["fiscal_calendar"] = fiscal
+    annual_sets.setdefault("income", pd.DataFrame()).attrs["disclosure_observations"] = ratio_observations
     return annual_sets, quarterly_sets, failed_periods

@@ -23,7 +23,9 @@ import requests
 
 from ...config import get_settings
 from ...credential_observability import record_credential_observation
+from ...storage import load_latest_bundle
 from ._clock import kst_naive_now
+from .dart_fiscal_periods import fiscal_context_from_text
 from .kr_web_common import stock_code_from_ticker
 
 logger = logging.getLogger(__name__)
@@ -464,32 +466,44 @@ def _find_latest_periodic_report(ticker: str, curr_date: str | None = None) -> d
     return dict(report) if report else None
 
 
-def _report_code_from_name(report_name: str) -> str | None:
+def _report_code_from_name(report_name: str, fiscal_end_month: int | None = None) -> str | None:
     report_name = _base_report_name(report_name)
     for prefix, code in _REPORT_CODE_BY_PREFIX.items():
         if report_name.startswith(prefix):
-            # '분기보고서'는 1분기·3분기 둘 다 같은 이름이다. 보고 기간 '(YYYY.09)'면
-            # 3분기(11014)다 — 종전에는 항상 11013 이라 3분기 보고서를 고른 날에도
-            # 1분기 값을 보였다(009150 실측: '분기보고서 (2024.09)'에 2024 1분기 금액).
+            # 분기보고서는 회계연도 시작부터 3/9개월째다. 결산월 부재는 기존 선택 유지.
             if code == "11013":
                 period = _REPORT_PERIOD_RE.search(report_name)
+                if period and fiscal_end_month is not None:
+                    elapsed = (int(period.group(2)) - fiscal_end_month) % 12
+                    if elapsed in (3, 9):
+                        return "11013" if elapsed == 3 else "11014"
                 if period and period.group(2) == "09":
                     return "11014"
             return code
     return None
 
 
-def _report_business_year(report: dict) -> str:
-    """정기보고서의 사업연도 — report_nm 의 '(YYYY.MM)' 연도.
-
-    접수일 연도를 쓰면 이듬해 3월에 접수하는 사업보고서를 사업연도+1 로 조회해
-    무자료가 된다(009150 실측: '사업보고서 (2025.12)' → bsns_year 2026 → 실패).
-    이름에 기간이 없을 때만 접수일 연도로 둔다.
-    """
+def _report_business_year(report: dict, fiscal_end_month: int | None = None) -> str:
+    """결산월이 있으면 회계연도 시작 연도. 부재/보고기간 부재는 종전 선택을 보존한다."""
     period = _REPORT_PERIOD_RE.search(report.get("report_nm") or "")
     if period:
-        return period.group(1)
+        year, month = map(int, period.groups())
+        if fiscal_end_month is not None:
+            # 사업보고서 자체의 실제 결산월을 회사개요보다 우선한다.
+            end_month = month if _base_report_name(report.get("report_nm") or "").startswith("사업보고서") else fiscal_end_month
+            year -= int(end_month != 12 and month <= end_month)
+        return str(year)
     return (report.get("rcept_dt") or "")[:4]
+
+
+def _cached_fiscal_end_month(ticker: str) -> int | None:
+    """이미 받은 회사개요의 결산월만 재사용한다. company.json 요청을 추가하지 않는다."""
+    stock_code = stock_code_from_ticker(ticker)
+    if not stock_code:
+        return None
+    cached = load_latest_bundle("kr", stock_code, get_settings().bundle_ttl_seconds, scope="company_overview")
+    overview = (((cached or {}).get("panels") or {}).get("company_overview") or {}).get("markdown") or ""
+    return fiscal_context_from_text(str(overview))["fiscal_end_month"]
 
 
 @lru_cache(maxsize=256)
@@ -591,8 +605,9 @@ def get_financial_statement_details_dart(
         return f"<no OpenDART periodic report found for {ticker}>"
 
     report_name = report.get("report_nm") or "Periodic report"
-    reprt_code = _report_code_from_name(report_name)
-    bsns_year = _report_business_year(report)
+    fiscal_end_month = _cached_fiscal_end_month(ticker)
+    reprt_code = _report_code_from_name(report_name, fiscal_end_month)
+    bsns_year = _report_business_year(report, fiscal_end_month)
     corp_meta = _resolve_corp_meta(ticker)
     if not reprt_code or not bsns_year or not corp_meta:
         return f"<OpenDART financial statements unavailable: could not resolve report metadata for {ticker}>"

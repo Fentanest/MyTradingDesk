@@ -219,19 +219,27 @@ function rowValues(group: HistoryGroup | undefined, label: string): (number | nu
   return rows.find((r) => r.label === label)?.values ?? null;
 }
 
+/** 표시 라벨과 분리한 연간 기간 키. 비12월 결산은 소득 축의 달력 연도에서 역산한다. */
+function annualPeriodKey(group: HistoryGroup | undefined, index: number): string {
+  if (group?.ratio_basis?.business_year != null) return String(group.ratio_basis.business_year);
+  const period = group?.periods[index] ?? "";
+  const match = /^(?:사업연도\s+)?(\d{4})(-\d{2}-\d{2})?$/.exec(period);
+  if (!match) return period;
+  const offset = match[2] ? group?.fiscal_calendar?.year_offset ?? 0 : 0;
+  return String(Number(match[1]) - offset);
+}
+
 /**
- * 연간 손익 최신기 + 소스가 계산해 준 성장률. YoY 를 직접 재계산하지 않는 이유는
- * 소스에 `growth_annual`(매출/영업이익/순이익 성장률)이 이미 있기 때문이다 —
- * 값이 비어 있으면(첫 해) 직전기와 비교해 계산하고, 그것도 불가능하면 **YoY 만
- * 생략**한다(금액 행은 살린다).
+ * 연간 손익 최신기 + 같은 기간 공시에서 공용 함수가 계산한 성장률.
+ * 비교 입력이 없으면 YoY만 생략하고 금액 행은 보존한다.
  */
 function buildSummaryFinancials(
   panel: ContextPanelResponse,
   market: ContextMarket,
 ): DeskStockInfo["financials"] {
   const income = groupById(panel, "income_annual");
-  const growth = groupById(panel, "growth_annual");
-  const profitability = groupById(panel, "profitability_annual");
+  const growth = groupById(panel, "disclosure_ratios_annual");
+  const legacyGrowth = growth ? undefined : groupById(panel, "growth_annual");
   const periods = income?.periods ?? [];
   const last = periods.length - 1;
   if (last < 0) return [];
@@ -239,17 +247,21 @@ function buildSummaryFinancials(
   const fmtAmount = market === "kr" ? formatKrwFromMillion : formatUsdFromMillion;
   const out: DeskStockInfo["financials"] = [];
 
-  const amountRow = (label: string, growthLabel: string) => {
+  const currentKey = annualPeriodKey(income, last);
+  const amountRow = (label: string, growthLabel: string, legacyLabel: string) => {
     const values = rowValues(income, label);
     const current = values?.[last];
     if (current == null) return;
-    const growthValues = rowValues(growth, growthLabel);
-    let yoy = growthValues?.[last] ?? null;
-    if (yoy == null) {
-      const prev = values?.[last - 1];
-      // 전기 값이 없으면(상장 첫 해 등) YoY 를 **싣지 않는다** — 0% 로 메우면
-      // "전년과 같았다"는 없는 진술이 된다. 금액 행 자체는 살린다.
-      if (prev != null && prev !== 0) yoy = ((current - prev) / Math.abs(prev)) * 100;
+    let yoy = growth && annualPeriodKey(growth, 0) === currentKey
+      ? rowValues(growth, growthLabel)?.[0] ?? null : null;
+    if (!growth) {
+      const index = legacyGrowth?.periods.findIndex((_, i) => annualPeriodKey(legacyGrowth, i) === currentKey) ?? -1;
+      yoy = rowValues(legacyGrowth, legacyLabel)?.[index] ?? null;
+      const previous = values?.[last - 1];
+      if (yoy == null && previous != null && previous > 0
+        && Number(currentKey) - Number(annualPeriodKey(income, last - 1)) === 1) {
+        yoy = ((current - previous) / previous) * 100;
+      }
     }
     out.push({
       label: `${label} (${periods[last]})`,
@@ -258,22 +270,47 @@ function buildSummaryFinancials(
     });
   };
 
-  amountRow("매출액", "매출 성장률");
-  amountRow("영업이익", "영업이익 성장률");
-  amountRow("순이익", "순이익 성장률");
+  amountRow("매출액", "매출액 증가율", "매출 성장률");
+  amountRow("영업이익", "영업이익 증가율", "영업이익 성장률");
+  amountRow("순이익", "순이익 증가율", "순이익 성장률");
 
-  // 영업이익률은 %p 차이가 YoY 다(비율의 성장률은 소스에 없다).
-  const margin = rowValues(profitability, "영업이익률");
-  const currentMargin = margin?.[last];
-  const prevMargin = margin?.[last - 1];
-  if (currentMargin != null) {
-    out.push({
-      label: `영업이익률 (${periods[last]})`,
-      value: `${currentMargin.toFixed(1)}%`,
-      ...(prevMargin == null ? {} : { yoy: Number((currentMargin - prevMargin).toFixed(1)) }),
-    });
+  // 신규 공시 그룹이 없는 기존 캐시의 수익성 행도 보존한다.
+  if (!growth) {
+    const profitability = groupById(panel, "profitability_annual");
+    const index = profitability?.periods.findIndex((_, i) => annualPeriodKey(profitability, i) === currentKey) ?? -1;
+    const margins = rowValues(profitability, "영업이익률");
+    const current = margins?.[index];
+    const previous = margins?.[index - 1];
+    if (current != null) out.push({ label: `영업이익률 (${periods[last]})`, value: `${current.toFixed(1)}%`,
+      ...(previous == null ? {} : { yoy: Number((current - previous).toFixed(1)) }) });
   }
+
   return out;
+}
+
+const DISCLOSURE_RATIO_LABELS = ["ROE", "ROA", "부채비율", "유동비율", "당좌비율", "유보비율", "영업이익률", "순이익률", "매출총이익률", "매출액 증가율", "영업이익 증가율", "순이익 증가율", "자기자본 증가율", "총자산 증가율"];
+
+function disclosureRatioRows(panel: ContextPanelResponse | null): DeskStockInfo["financials"] {
+  const group = panel ? groupById(panel, "disclosure_ratios_annual") : undefined;
+  const rows = group?.rows ?? group?.series ?? [];
+  return DISCLOSURE_RATIO_LABELS.map(label => {
+    const row = rows.find(item => item.label === label);
+    const value = row?.values[0];
+    return {
+      label,
+      value: value != null && Number.isFinite(value) ? `${value.toFixed(2)}%` : "-",
+      detail: row?.formula ? `${row.formula} · 분모: ${row.denominator}` : "공시 입력 또는 비교 기준 없음",
+    };
+  });
+}
+
+function disclosureRatioBasis(panel: ContextPanelResponse | null): string {
+  const basis = panel ? groupById(panel, "disclosure_ratios_annual")?.ratio_basis : undefined;
+  if (!basis) return `공시 재무비율 · ${!panel || panel.status === "failed" ? "조회 실패" : "기준 자료 없음"} · -는 계산 불가`;
+  const period = basis.period_start && basis.period_end ? `연간 ${basis.period_start} ~ ${basis.period_end}`
+    : basis.period_end ? `${basis.period_end.slice(0, 4)}년 ${basis.period_end.slice(5, 7)}월 결산 · 사업연도 ${basis.business_year}`
+    : `사업연도 ${basis.business_year ?? "미확인"}`;
+  return `${period} · ${basis.report_kind} · ${basis.source} · ${basis.currency} · ${basis.basis} · ${basis.accounting} · ROE·ROA 기말 분모 · 증가율 전년 동기 대비 · -는 계산 불가`;
 }
 
 /* ── 3) 공시 ───────────────────────────────────────────────────────────── */
@@ -510,7 +547,8 @@ export async function fetchContextStockInfo(
 
   const stockInfo: DeskStockInfo = {
     facts: overview ? buildFacts(overview, market) : [],
-    financials: financialsPanel ? buildSummaryFinancials(financialsPanel, market) : [],
+    financials: [...(financialsPanel ? buildSummaryFinancials(financialsPanel, market) : []), ...disclosureRatioRows(financialsPanel)],
+    financialRatioBasis: disclosureRatioBasis(financialsPanel),
     filings: official ? buildFilings(official) : [],
     reports: reportsPanel
       ? market === "kr"

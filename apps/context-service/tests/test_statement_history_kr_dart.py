@@ -69,6 +69,11 @@ _RECORDS = {
 }
 
 
+for (year, code), records in _RECORDS.items():
+    for record in records:
+        record.update(bsns_year=year, reprt_code=code, rcept_no=f"fixture-{year}-{code}")
+
+
 def _groups(monkeypatch, failed: frozenset = frozenset()) -> list[dict]:
     # failed 에 든 (사업연도, 보고서코드)는 조회 실패(None), 나머지 없는 보고서는 무자료([]).
     monkeypatch.setattr(kr_dart, "_resolve_corp_meta_or_raise", lambda _ticker: {"corp_code": "00000000"})
@@ -78,7 +83,8 @@ def _groups(monkeypatch, failed: frozenset = frozenset()) -> list[dict]:
         lambda _corp, year, code: None if (year, code) in failed else _RECORDS.get((year, code), []),
     )
     return statement_history.build_statement_history_groups(
-        "009150", curr_date="2026-10-20", market="kr"
+        "009150", curr_date="2026-10-20", market="kr",
+        fiscal_context={"fiscal_end_month": 12, "reports": {"fixture-2024-11011": {"year": 2024, "month": 12, "name": "사업보고서"}}}
     )
 
 
