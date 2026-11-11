@@ -577,3 +577,142 @@ test("UC-5 fixed right edge prevents blank-space dragging and keeps N on the nex
   if (cdp) await cdp.detach();
   await info.attach("right-edge-measurements", { body: JSON.stringify({ project: info.project.name, measurements }), contentType: "application/json" });
 });
+
+// One socket flow for the two consumers of the shared chart. HTTP input remains
+// unchanged while received trades add actual SDK slots after the first window.
+test("UC-5 default window follows three live bars and preserves a manually viewed past range", async ({ page, isMobile }, info) => {
+  test.skip(isMobile, "데스크톱 기본 창·포인터 범위 회귀");
+  test.setTimeout(120_000);
+  await mockQuoteStream(page);
+  // Only the explicit socket frames below may open new minutes in this fixture.
+  await page.route("**/api/markets/realtime/prices?*", r => r.fulfill(json({ quotes: [] })));
+  const measurements: unknown[] = [];
+  for (const market of ["us", "kr"] as const) {
+    const us = market === "us", code = us ? "AAPL" : "005930";
+    const start = Date.parse(us ? "2026-09-09T04:00:00Z" : "2026-11-04T00:00:00Z") / 1000;
+    const total = us ? 837 : 300, firstCount = us ? 500 : 300;
+    const date = us ? "2026-09-09" : "2026-11-04", boundary = start + total * 60;
+    const sessionAt = (i: number) => !us ? "regular" : i < 240 ? "daytime" : i < 570 ? "premarket" : "regular";
+    let now = boundary + 10, finish!: () => void;
+    const completed = new Promise<void>(resolve => { finish = resolve; });
+    const raw = Array.from({ length: total }, (_, i) => ({ ts: start + i * 60,
+      ts_end: start + (i + 1) * 60, o: 100, h: 101, l: 99, c: 100, v: 1, finality: "final" as const,
+      local_date: date.replaceAll("-", ""),
+      local_time: new Date((start + i * 60 - 4 * 3600) * 1000).toISOString().slice(11, 19).replaceAll(":", ""),
+      local_time_end: new Date((start + (i + 1) * 60 - 4 * 3600) * 1000).toISOString().slice(11, 19).replaceAll(":", ""),
+      trading_date: date, session: sessionAt(i), origin: "ls", amount: 100,
+    })).filter((_, i) => !us || !((i >= 20 && i < 62) || (i >= 400 && i < 478))); // 42 earlier + 78 internal omitted minutes.
+    const authority = () => ({ ...chartResponse(1680).desk_chart.authority, as_of: now,
+      valid_until: now + 30, active_session: "regular", session_start_ts: start + 570 * 60 });
+    const windows = (us ? [["daytime", 0, 240], ["premarket", 240, 570], ["regular", 570, total]] : [["regular", 0, total]]) as [string, number, number][];
+    const observation = { ...chartResponse(1680).chart_observation, api_authority_before: boundary,
+      completed_at: boundary, sessions: windows.map(([session, from, to]) => ({
+        ...completion("regular"), session, trading_date: date, window_start: start + from * 60, window_end: start + to * 60,
+        api_authority_before: boundary, completed_at: boundary, first_trade_ts: start + from * 60,
+        reached_start: start + from * 60, reached_end: start + to * 60,
+        complete: true, pagination_complete: true, session_start_reached: true,
+        observed_one_minute_count: raw.filter(row => row.session === session).length,
+      })) };
+    const full = (limit: number) => {
+      const seed = chartResponse(limit);
+      return us ? { ...seed, candles: raw, count: raw.length, total_count: raw.length,
+        current_bar_ts: null, current_bar_state: "not_expected", state_as_of: new Date(boundary * 1000).toISOString(),
+        chart_observation: observation, session_counts: Object.fromEntries(windows.map(([session]) => [session, raw.filter(row => row.session === session).length])),
+        cache: { expires_at: boundary + 600, client_ttl_sec: 30 }, retry_at: new Date((boundary + 600) * 1000).toISOString(),
+        desk_chart: { ...seed.desk_chart, authority: authority(), as_of: now, valid_until: now + 30,
+          api_observation: observation, confirmed_session_counts: Object.fromEntries(windows.map(([session]) => [session, raw.filter(row => row.session === session).length])),
+          content_generation: hash("b"),
+          rows: raw.map(bar => ({ ts: bar.ts, ts_end: bar.ts_end, trading_date: date, market_session: bar.session,
+            attribution: "confirmed", kind: "own_minute", state: "final", reason: "verified_aggregate", price_basis: "receipt_trade_ohlcv_v1",
+            o: bar.o, h: bar.h, l: bar.l, c: bar.c, v: bar.v, data_as_of: boundary,
+            required_count: 1, verified_trade_count: 1, verified_no_trade_count: 0, source_generation: "fixture", evidence_generation: "fixture", origin: "observed" })),
+          windows: windows.map(([session, from, to]) => ({ trading_date: date, session, session_start_ts: start + from * 60,
+            end_ts: start + (session === "regular" ? 960 : to) * 60, calendar_generation: hash("d"), slot_generation: hash("c") })),
+          observed_rows: raw.map((bar, base_index) => ({ ...seed.desk_chart.observed_rows[0], base_index,
+            ts: bar.ts, ts_end: bar.ts_end, market_session: bar.session, native_verified: true, reason: "verified_aggregate", price_basis: "receipt_trade_ohlcv_v1" })),
+        },
+      } : { source: "history-cache:KIS", venue: "unified", period: "1m", candles: raw,
+        current_bar_state: "not_expected", error: "", empty_reason: "" };
+    };
+    await page.clock.setFixedTime(new Date(now * 1000));
+    await page.route("**/auth/status", r => new URL(r.request().url()).pathname === "/auth/status"
+      ? r.fulfill({ json: { configured: true, authenticated: true, time_anchor: { anchor_id: "a".repeat(32), server_ms: now * 1000 } } }) : r.fallback());
+    await page.route(`**/api/markets/watchlists/${us ? "overseas" : "domestic"}`, r => r.fulfill({ json: {
+      status: "success", data: { configured: true, entries: [us
+        ? { symbol: code, name: "Apple", exchange: "NAS", orderExchange: "NASD", productTypeCode: "512" }
+        : { code, name: "삼성전자", exchange: "kospi" }] },
+    } }));
+    if (us) await page.route("**/api/markets/overseas/session-authority?*", r => r.fulfill({ json: authority() }));
+    await page.route(us ? "**/api/markets/overseas/candles/*" : "**/api/markets/realtime/minute-candles/*", async r => {
+      const u = new URL(r.request().url());
+      if (u.pathname.endsWith("/cancel")) return r.fulfill({ json: { state: "cancelled", gate_closed: true, core_ack: true } });
+      if (u.searchParams.get("window") === "today" || u.searchParams.get("period") !== "1m") return r.fallback();
+      if (u.searchParams.has("to")) return r.fulfill({ json: { ...full(1680), candles: [], count: 0, desk_chart: null, chart_observation: null } });
+      const f = full(Number(u.searchParams.get("limit") ?? 1680));
+      if (!u.searchParams.has("acquisition")) return r.fulfill({ json: f });
+      const continuation = u.searchParams.has("continuation");
+      if (continuation) await completed;
+      const partialBars = raw.slice(-firstCount);
+      const desk = "desk_chart" in f ? f.desk_chart : undefined;
+      const partial = us ? { candles: partialBars, count: partialBars.length, chart_observation: null,
+        desk_chart: { ...desk!, api_observation: null, rows: desk!.rows.slice(-firstCount),
+          observed_rows: desk!.observed_rows.slice(-firstCount).map((row, base_index) => ({ ...row, base_index })) } }
+        : { candles: [], desk_chart: null, chart_observation: null };
+      return r.fulfill({ json: { ...f, ...(continuation ? {} : partial),
+        chart_acquisition: { contract: "minute_first_page_v1", state: continuation ? "finished" : "partial",
+          acquisition_id: `default-${market}`, revision: continuation ? 2 : 1, continuation: continuation ? null : "next",
+          request_generation: Number(u.searchParams.get("request_generation")), api_authority_before: boundary,
+          deadline_ms: now * 1000 + 20000, provider_calls_total: continuation ? 2 : 1,
+          complete: continuation, pagination_complete: continuation,
+          display_rows: continuation ? [] : partialBars.map(b => ({ ts: b.ts, open: b.o, high: b.h, low: b.l, close: b.c, volume: b.v })),
+        } } });
+    });
+    await page.setViewportSize({ width: us ? 1912 : 1440, height: 1100 });
+    await page.goto(gateway + (us ? "/trading/markets/overseas-stock" : "/trading/markets"));
+    if (!us) await page.locator(`[data-desk-symbol="${code}"]`).click();
+    await page.locator('[data-desk-timeframe-option="1m"]').click();
+    const chart = page.locator(`[data-desk-chart-code="${code}"][data-desk-chart-timeframe="1m"]`);
+    const input = page.getByLabel("최근 N봉만 표시"), canvas = page.locator("[data-desk-chart-canvas]");
+    const range = async () => { const r = JSON.parse((await canvas.getAttribute("data-desk-visible-logical-range"))!); return { from: +r.from.toFixed(6), to: +r.to.toFixed(6) }; };
+    const record = async (stage: string) => measurements.push({ market, stage, n: await input.inputValue(), range: await range(),
+      width: await canvas.evaluate(el => el.clientWidth), largestCanvasWidth: await canvas.evaluate(el => Math.max(...Array.from(el.querySelectorAll("canvas")).map(c => c.clientWidth))), httpRows: raw.length, render: await chart.getAttribute("data-desk-render-total"), official: await chart.getAttribute("data-desk-official-count") });
+    await expect(input).toHaveValue("240");
+    await expect.poll(range).toEqual({ from: firstCount - 240, to: firstCount - 1 }); await record("first-page");
+    if (us) { await expect(chart).toHaveAttribute("data-desk-render-total", "500"); await expect(chart).toHaveAttribute("data-desk-official-count", "500"); }
+    finish();
+    await expect(chart).toHaveAttribute("data-desk-official-count", String(raw.length));
+    if (us) { await expect(chart).toHaveAttribute("data-desk-estimated-count", "120"); await expect(page.locator('[data-desk-session-band="premarket"]')).toBeVisible(); }
+    await record("continuation-before-resize");
+    if (us) await page.setViewportSize({ width: 1920, height: 1100 });
+    await page.waitForTimeout(350); await record("continuation-resized");
+    await info.attach(`default-window-${market}-continuation`, { body: JSON.stringify(measurements), contentType: "application/json" });
+    await expect(input).toHaveValue("240");
+    await expect.poll(range).toEqual({ from: total - 240, to: total - 1 });
+    await expect.poll(() => page.evaluate(() => (window as Window & { __uc5QuoteMock?: { count: () => number } }).__uc5QuoteMock?.count() ?? 0)).toBeGreaterThan(0);
+    const emit = async (minute: number, second = 10) => {
+      now = boundary + minute * 60 + second;
+      await page.clock.setFixedTime(new Date(now * 1000));
+      await page.evaluate(({ us, code, now }) => {
+        const local = new Date((now + (us ? -4 : 9) * 3600) * 1000).toISOString();
+        const kor = new Date((now + 9 * 3600) * 1000).toISOString();
+        const frame = { code, market: us ? "us-nasdaq" : "kospi", feed_mode: "unified", price: 105,
+          change: 1, change_pct: 1, trade_volume: 1, acc_volume: 1, open: 105, high: 105, low: 105,
+          price_basis: "raw", date: local.slice(0, 10).replaceAll("-", ""), trade_time: local.slice(11, 19).replaceAll(":", ""),
+          kor_date: kor.slice(0, 10).replaceAll("-", ""), kor_time: kor.slice(11, 19).replaceAll(":", ""),
+          tz: us ? "America/New_York" : "Asia/Seoul", session_code: "regular", recv_ts: now * 1000, present: true };
+        (window as Window & { __uc5QuoteMock?: { emit: (frame: unknown) => void } }).__uc5QuoteMock?.emit(frame);
+      }, { us, code, now });
+      await page.waitForTimeout(350);
+    };
+    await emit(0); await expect(input).toHaveValue("240"); await expect.poll(range).toEqual({ from: total - 239, to: total }); await record("new-one");
+    await emit(0, 20); await expect(input).toHaveValue("240"); await expect.poll(range).toEqual({ from: total - 239, to: total }); await record("same-minute");
+    await emit(1); await emit(2); await expect(input).toHaveValue("240"); await expect.poll(range).toEqual({ from: total - 237, to: total + 2 }); await record("new-three");
+    const box = (await canvas.boundingBox())!;
+    await page.mouse.move(box.x + box.width * .25, box.y + 80); await page.mouse.down();
+    await page.mouse.move(box.x + box.width * .75, box.y + 80, { steps: 15 }); await page.mouse.up();
+    await expect.poll(async () => (await range()).to).toBeLessThan(total + 2);
+    const past = await range(), pastN = await input.inputValue(); await record("past");
+    await emit(3); await expect.poll(range).toEqual(past); await expect(input).toHaveValue(pastN); await record("past-new-bar");
+  }
+  await info.attach("default-live-window", { body: JSON.stringify(measurements), contentType: "application/json" });
+});
