@@ -320,8 +320,9 @@ test("N15-R3-5 after an inserted slot, N bars, zoom and line indicators never jo
   assert.equal(out.total, 61);
   // N bars counts the display slot as one bar and ends on it.
   const range = deskVisibleLogicalRange(out.total, 10)!;
-  assert.deepEqual(range, { from: 51, to: 62 });
+  assert.deepEqual(range, { from: 51, to: 60 });
   assert.equal(deskVisibleBarCount(range, out.total), 10);
+  assert.ok(range.to <= out.total - 1, "including the forming slot never passes the right edge");
   assert.equal(deskVisibleBarCount({ from: -3, to: 70 }, out.total), 61, "fit = official + slot");
   assert.equal(deskVisibleLogicalRange(out.total, 61), null);
   // Lines are drawn against the official rows only: no point at the slot, the
@@ -373,10 +374,11 @@ test("LIVE4-F1 J next-morning tick cannot repaint a prior provisional daily bar"
 });
 
 
-test("recent N bars counts rendered slots and excludes the right margin", () => {
+test("recent N bars ends on the last rendered slot", () => {
   const range = deskVisibleLogicalRange(6, 5);
-  assert.deepEqual(range, { from: 1, to: 7 });
+  assert.deepEqual(range, { from: 1, to: 5 });
   assert.equal(deskVisibleBarCount(range, 6), 5);
+  assert.ok(range!.to <= 6 - 1, "never passes the right edge");
   assert.equal(deskVisibleLogicalRange(6, 6), null, "equal: fit all slots");
   assert.equal(deskVisibleLogicalRange(6, 10), null, "shorter: fit all slots");
 });

@@ -336,7 +336,9 @@ test("UC-5 boundary receipt does not double socket volume in a 5m crosshair", as
     : bounds!.y + Math.min(80, bounds!.height / 4);
   const cdp = isMobile ? await page.context().newCDPSession(page) : null;
   let volumeReadout = "";
-  for (const fraction of [0.3, 0.5, 0.7, 0.8, 0.9, 0.95]) {
+  // Touch the candle first: ending a touch in the empty left area requests
+  // older history and can replay the HTTP fixture before the next sample.
+  for (const fraction of [0.6, 0.7, 0.8, 0.5, 0.3, 0.9, 0.95]) {
     const rawX = bounds!.x + bounds!.width * fraction;
     const x = isMobile ? Math.max(30, Math.min(viewport.width - 30, rawX)) : rawX;
     if (cdp) {
@@ -414,7 +416,7 @@ for (const market of ["kr", "us"] as const) {
       if (!raw) return null;
       const range = JSON.parse(raw) as { from: number; to: number };
       return { from: Number(range.from.toFixed(6)), to: Number(range.to.toFixed(6)) };
-    }).toEqual({ from: 1, to: 7 });
+    }).toEqual({ from: 1, to: 5 });
     await expect(input).toHaveValue("5");
     const beforeGeneration = Number(await canvas.getAttribute("data-desk-candles-generation"));
     await page.evaluate(() => {
@@ -449,7 +451,7 @@ for (const market of ["kr", "us"] as const) {
     if (!isMobile) {
       await page.mouse.move(box.x + box.width / 2, box.y + 80);
       await page.mouse.wheel(0, -250);
-      await expect(canvas).not.toHaveAttribute("data-desk-visible-logical-range", JSON.stringify({ from: 1, to: 7 }));
+      await expect(canvas).not.toHaveAttribute("data-desk-visible-logical-range", JSON.stringify({ from: 1, to: 5 }));
       const zoomed = await canvas.getAttribute("data-desk-visible-logical-range");
       const zoomedInput = await input.inputValue();
       const checks = refreshes;
@@ -460,3 +462,118 @@ for (const market of ["kr", "us"] as const) {
     }
   });
 }
+
+
+test("UC-5 fixed right edge prevents blank-space dragging and keeps N on the next bar", async ({ page, isMobile }, info) => {
+  test.setTimeout(90_000);
+  let count = 300;
+  let requests = 0;
+  const response = (limit: number, periodic: boolean) => {
+    const f = chartResponse(limit);
+    const boundary = first + count * 60;
+    const bars = Array.from({ length: count }, (_, i) => ({ ...f.candles[0],
+      ts: first + i * 60, ts_end: first + (i + 1) * 60, c: 100 + i % 3 }));
+    const observation = { ...f.chart_observation, request_generation: boundary,
+      api_authority_before: boundary, completed_at: boundary,
+      sessions: f.chart_observation.sessions.map(session => ({ ...session,
+        window_end: boundary, api_authority_before: boundary, request_generation: boundary, completed_at: boundary,
+        reached_end: session.session === "regular" ? boundary : null,
+        observed_one_minute_count: session.session === "regular" ? count : 0 })) };
+    return { ...f, candles: bars, count, total_count: count, live_leg_rows: count,
+      state_as_of: new Date(boundary * 1000).toISOString(),
+      retry_at: new Date((boundary + 600) * 1000).toISOString(),
+      cache: { expires_at: boundary + 600, client_ttl_sec: 30 },
+      current_bar_ts: bars.at(-1)!.ts, chart_observation: observation,
+      session_counts: { regular: count },
+      desk_chart: { ...f.desk_chart, as_of: boundary, valid_until: boundary + 3600,
+        authority: { ...f.desk_chart.authority, as_of: first + 301 * 60, valid_until: first + 301 * 60 + 30 },
+        api_observation: observation, confirmed_session_counts: { regular: count },
+        observed_rows: bars.map((bar, base_index) => ({ ...f.desk_chart.observed_rows[0],
+          base_index, ts: bar.ts, ts_end: bar.ts_end })),
+        ...(periodic ? { periodic_check: { contract: "uc4_periodic_check_v1", state: "applied",
+          reason: "corrected", prior_request_generation: boundary - 60,
+          prior_api_authority_before: boundary - 60, request_generation: boundary,
+          api_authority_before: boundary, boundary_advanced: true, pages: 1,
+          tail_reached_start: first, confirmed_from: first, confirmed_to: boundary,
+          corrected: { matched: count - 1, price_mismatch: 0, api_only: 1, prior_only: 0 },
+          newly_authoritative_rows: 1, journal_id: `uc5-right-edge-${count}` } } : {}) },
+    };
+  };
+  await page.clock.setFixedTime(new Date((first + 301 * 60) * 1000));
+  await page.route("**/api/markets/overseas/session-authority?*", route =>
+    route.fulfill(json(response(3000, false).desk_chart.authority)));
+  await page.route("**/api/markets/overseas/candles/*", route => {
+    const url = new URL(route.request().url());
+    const f = response(Number(url.searchParams.get("limit") ?? 3000), url.searchParams.get("validation") === "periodic");
+    if (url.searchParams.get("period") !== "1m") return route.fulfill(json({ ...f,
+      period: "D", candles: [], count: 0, total_count: 0, current_bar_state: "not_expected",
+      current_bar_ts: null, desk_chart: null, chart_observation: null }));
+    requests += 1;
+    return route.fulfill(json(f));
+  });
+  await page.goto(`${gateway}/trading/markets/overseas-stock`);
+  if (isMobile) await page.locator("button[data-desk-symbol]").first().click();
+  await page.locator('[data-desk-timeframe-option="1m"]').click();
+  const chart = page.locator('[data-desk-chart-code="AAPL"]');
+  const canvas = page.locator("[data-desk-chart-canvas]");
+  const input = page.getByLabel("최근 N봉만 표시");
+  await expect(chart).toHaveAttribute("data-desk-chart-count", "300");
+  const readRange = async () => {
+    const raw = await canvas.getAttribute("data-desk-visible-logical-range");
+    if (!raw) return null;
+    const range = JSON.parse(raw) as { from: number; to: number };
+    return { from: Number(range.from.toFixed(6)), to: Number(range.to.toFixed(6)) };
+  };
+  const measurements: unknown[] = [];
+  const record = async (stage: string) => {
+    await page.clock.runFor(500);
+    measurements.push({ stage, range: await readRange(), input: await input.inputValue(), count, requests });
+  };
+  await record("default-1m");
+  await input.fill("100"); await input.press("Enter"); await input.press("Tab");
+  await expect.poll(readRange).toEqual({ from: 200, to: 299 });
+  await expect(input).toHaveValue("100");
+  await record("N100");
+  if (isMobile) await canvas.scrollIntoViewIfNeeded();
+  const box = (await canvas.boundingBox())!;
+  const viewport = page.viewportSize()!;
+  const left = Math.max(0, box.x), right = Math.min(viewport.width, box.x + box.width);
+  const x = (left + right) / 2;
+  const y = Math.max(40, Math.min(viewport.height - 40, box.y + box.height * 0.3));
+  const distance = (right - left) * 0.42;
+  const cdp = isMobile ? await page.context().newCDPSession(page) : null;
+  const drag = async (dx: number) => {
+    if (cdp) {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y, id: 1 }] });
+      for (let i = 1; i <= 20; i++) await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove", touchPoints: [{ x: x + dx * i / 20, y, id: 1 }] });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    } else {
+      await page.mouse.move(x, y); await page.mouse.down();
+      await page.mouse.move(x + dx, y, { steps: 20 }); await page.mouse.up();
+    }
+  };
+  for (let i = 0; i < 4; i++) await drag(-distance);
+  await expect.poll(readRange).toEqual({ from: 200, to: 299 });
+  await expect(input).toHaveValue("100");
+  await record("drag-left");
+  await page.screenshot({ path: info.outputPath("fixed-right-edge.png") });
+  count = 301;
+  await page.clock.runFor(181_000);
+  await expect(chart).toHaveAttribute("data-desk-chart-count", "301");
+  await expect.poll(readRange).toEqual({ from: 201, to: 300 });
+  await expect(input).toHaveValue("100");
+  await record("new-bar-at-tail");
+  for (let i = 0; i < 8; i++) await drag(distance);
+  await page.clock.runFor(1_000);
+  await expect.poll(async () => (await readRange())?.from).toBe(0);
+  await record("past-edge");
+  const past = await readRange();
+  count = 302;
+  await page.clock.runFor(181_000);
+  await expect(chart).toHaveAttribute("data-desk-chart-count", "302");
+  await expect.poll(readRange).toEqual(past);
+  await record("new-bar-in-past");
+  if (cdp) await cdp.detach();
+  await info.attach("right-edge-measurements", { body: JSON.stringify({ project: info.project.name, measurements }), contentType: "application/json" });
+});

@@ -300,8 +300,8 @@ export function deskVisibleLogicalRange(
   bars: number | null,
 ): { from: number; to: number } | null {
   if (bars == null || total === 0 || bars >= total) return null;
-  // Two bars of right margin so the last bar does not touch the price axis.
-  return { from: total - bars, to: total - 1 + 2 };
+  // End on the last data slot, matching the chart's fixed right edge.
+  return { from: total - bars, to: total - 1 };
 }
 
 /** Bars actually visible in a logical range, clamped to the rendered data. */

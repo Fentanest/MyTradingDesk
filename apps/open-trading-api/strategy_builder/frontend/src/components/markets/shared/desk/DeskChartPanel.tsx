@@ -200,9 +200,7 @@ function tvChartOptions(theme: ThemeName, market: MarketId, timeframe: string) {
     timeScale: {
       borderColor: T.border,
       ...time.timeScale,
-      // A fixed right edge clamps the requested two-bar margin back to zero,
-      // exposing N+2 data slots (or every slot in a short series).
-      fixLeftEdge: true, fixRightEdge: false,
+      fixLeftEdge: true, fixRightEdge: true,
     },
     localization: time.localization,
     crosshair: {
@@ -467,7 +465,7 @@ function DeskChartPanelImpl({
       ts.fitContent();
       return;
     }
-    // 오른쪽 2봉 여유 — 마지막 봉이 가격축에 붙지 않게.
+    // 오른쪽 끝 고정을 유지하며 최신 N칸까지 표시한다.
     ts.setVisibleLogicalRange(range);
   }, []);
 
@@ -607,7 +605,7 @@ function DeskChartPanelImpl({
       }
       // E2E observes the chart's applied time scale, not a derived React prop.
       el.dataset.deskVisibleLogicalRange = range ? JSON.stringify(range) : "";
-      // 논리 범위는 데이터 밖 여백(오른쪽 2봉 여유 등)을 포함한다 — 실제 데이터
+      // 수동 확대·이동의 논리 범위는 데이터 밖을 포함할 수 있다 — 실제 데이터
       // 범위로 클램프해 세면 fitContent(전체 표시)도 정확히 캔들 수가 된다.
       // total 은 렌더된 봉 수(D 오늘 표시 칸 포함)다.
       const bars = deskVisibleBarCount(range, totalBarsRef.current);
@@ -843,7 +841,7 @@ function DeskChartPanelImpl({
     syncSegments("rsi", ind.rsi14, L.rsi, palette.rsi, 2);
     // N봉 표시가 설정돼 있으면 갱신 후에도 재적용, 아니면 종전대로 전체 표시.
     // Prepending history keeps the viewed dates. At the tail, a new real bar or
-    // display-only today slot must keep N rather than consume the right margin.
+    // display-only today slot must keep N visible at the right edge.
     if (firstMinuteWindow != null) {
       visibleBarsRef.current = firstMinuteWindow;
       applyVisibleBars(formingRender.total);
