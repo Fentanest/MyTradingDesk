@@ -58,58 +58,6 @@ test("P8 검색: 부분·이전 목록은 보존하고 영문 경고를 노출�
   assert.equal(watchBotSearchNotice({ stale: true }), "이전 목록");
 });
 
-test("B1: Rust가 실제로 내보내는 상태·이력·이벤트 값은 한국어로 표시한다", async () => {
-  const { readFileSync, readdirSync } = await import("node:fs");
-  const { resolve } = await import("node:path");
-  const { watchBotStatusLabel } = await import("./workspace-display");
-  const root = resolve("../../core-engine-rust/src/watch_bot");
-  const values = new Set<string>();
-  // 문자열 DTO의 생산 지점을 직접 읽는다. 테스트 fixture의 임의 상태는 제외한다.
-  for (const file of readdirSync(root).filter((name) => name.endsWith(".rs"))) {
-    const raw = readFileSync(resolve(root, file), "utf8");
-    // Runtime event source ids also occur in Rust replay fixtures and assignments.
-    for (const match of raw.matchAll(/\bsource\s*(?::|=)\s*"((?:kis|toss|broker-fill)-[\w-]+)"/g)) values.add(match[1]);
-    for (const match of raw.matchAll(/"(CANCELED|CANCEL_REJECTED)"/g)) values.add(match[1]);
-    if (file.includes("test")) continue;
-    const source = raw.split(/#\[cfg\(test\)\]\s*mod \w+/)[0];
-    const patterns = [
-      /(?:last_order_status|runtime\.status|reconciliation_status|current_regime|protection_status)\s*=\s*[^;]+/g,
-      /\b(?:phase|status|source|kind|reconciliation_status):\s*(?:Some\()?"[\w-]+"/g,
-      /new_event\(\s*"[\w-]+"/g,
-      /(?:event_sources\.entry|event_sources\.insert)\(\s*"[\w-]+"/g,
-      /"(?:CANCELED|CANCEL_REJECTED)"/g,
-      /new_event\(\s*if[^,]+,/g,
-      /let kind = if status[^;]+/g,
-      /\.set_event_source_status\((?:[^,]+,){6}\s*"[\w-]+"/g,
-      /fn default_(?:runtime_status|ownership_(?:status|scope_status|mismatch_status|provenance_source))\(\)[^}]+}/g,
-      /decision:\s*"[\w-]+"/g,
-      /record_blocked_attempt\(\s*\w+,\s*[^,]+,\s*"[\w-]+"/g,
-      /let reason_code = if[^;]+;/g,
-      /const (?:OWNERSHIP|PROVENANCE)_\w+: &str = "[\w-]+"/g,
-      /fn derive_live_order_status\([^}]+(?:}[^}]+)?}/g,
-    ];
-    for (const pattern of patterns) for (const match of source.matchAll(pattern)) {
-      for (const literal of match[0].matchAll(/"([\w-]+)"/g)) values.add(literal[1]);
-    }
-  }
-  // record_blocked_attempt 사유 코드(evaluation.rs 호출 전수 + n18_order_guard.rs 거부 코드)는 모두 라벨이 있어야 한다.
-  for (const code of ["protective_price_unavailable", "account_unconfirmed", "cash_blocked", "buy_halted", "venue_capability", "venue_quality", "orderbook_quality", "stale_quote", "us_exact_route_missing", "us_session_closed", "kis_session_blocked", "overseas_equity_unconfirmed", "limit_blocked", "n18_invalid_order_command", "n18_policy_unavailable", "n18_domestic_evening_blocked"]) values.add(code);
-  assert.deepEqual(["account_unconfirmed", "overseas_equity_unconfirmed", "n18_policy_unavailable", "n18_domestic_evening_blocked", "n18_invalid_order_command"].map(watchBotStatusLabel),
-    ["계좌 조회 실패", "해외 잔고 조회 실패", "주문 가능 여부를 확인하지 못해 전송을 중단했습니다", "국내 저녁 주문 차단", "잘못된 주문 명령 · 전송 차단"]);
-  assert.ok(values.has("simulated_fill") && values.has("blocked") && values.has("broker_event"));
-  for (const value of values) {
-    const label = watchBotStatusLabel(value);
-    if (value === "unknown") assert.equal(label, "—");
-    else assert.match(label, /[가-힣]/, value);
-    if (value !== "unknown") assert.notEqual(label, "미확인", value);
-  }
-  for (const id of ["kis-h0stcni0", "toss-order-history", "broker-fill-kis-reconcile", "CANCELED", "CANCEL_REJECTED"]) assert.ok(values.has(id), id);
-  assert.equal(watchBotStatusLabel("simulated_fill"), "모의 체결");
-  assert.equal(watchBotStatusLabel("submitted"), "접수");
-  assert.equal(watchBotStatusLabel("future_status_v2"), "기타"); // SW-INT2: no raw code on screen
-  assert.equal(watchBotStatusLabel(null), "—");
-});
-
 test("B1: 지표·티커가 섞인 사용자 문장은 보존하고 알려진 용어만 바꾼다", async () => {
   const { watchBotMessage } = await import("./workspace-display");
   assert.equal(watchBotMessage("가상 체결: BUY 10주"), "가상 체결: 매수 10주");

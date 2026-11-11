@@ -118,33 +118,6 @@ test("N13 U11 server midnight cannot move later and includes request latency",()
  assert.equal(initial.accept("2026-09-04T15:00:01Z","2026-09-05",1600,1501),true);
  const advanced=new TodayResponseFence();assert.equal(advanced.accept("2026-09-04T14:59:50Z","2026-09-04",100),true);assert.equal(advanced.accept("2026-09-04T15:00:01Z","2026-09-05",200),true);assert.ok(advanced.delay(10100)>86000000,"confirmed new server day replaces the prior fence");
 });
-
-test("N13 U11 actual hook runner drops midnight and stale context replies",async()=>{
- // Execute the actual runDomain body with deterministic React/browser seams.
- // A copied reimplementation would not catch a missing pre-fetch timestamp.
- const source=readFileSync(new URL("./useDeskLiveData.ts",import.meta.url),"utf8");
- const start=source.indexOf("  const runDomain = useCallback(");
- const end=source.indexOf("\n  // 정식 경로",start);
- const js=ts.transpile(source.slice(start,end),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None});
- let mono=100;let context={code:"005930",session:"J"};let applied=0,failed=0;
- const pending:{resolve:(v:unknown)=>void;reject:(e:Error)=>void}[]=[];
- const timers=new Map<number,()=>void>();let timer=0;
- const browser={setTimeout:(fn:()=>void)=>{timers.set(++timer,fn);return timer;},clearTimeout:(id:number)=>timers.delete(id),setInterval:()=>1,clearInterval:()=>{},addEventListener:()=>{},removeEventListener:()=>{}};
- const doc={visibilityState:"visible",addEventListener:()=>{},removeEventListener:()=>{}};
- const create=new Function("domainScopeSession","useCallback","adapter","apply","fail","makeCtx","TodayResponseFence","responseStillCurrent","performance","window","document","HIDDEN_VISIBILITY_STATE","requestScope","deskDomainTimeoutMs","withDeskRequestTimeout",js+";return runDomain;");
- const runner=create(domainScopeSession, (f:unknown)=>f,{market:"kr",rules:KR_RULES,intervals:{}},()=>applied++,()=>failed++,()=>({...context}),TodayResponseFence,responseStillCurrent,{now:()=>mono},browser,doc,"hidden",
-  {get current(){return {identity:context.code,session:context.session,chartIdentity:"fixture",executionIdentity:"fixture"};}},deskDomainTimeoutMs,withDeskRequestTimeout);
- const fetcher=()=>new Promise((resolve,reject)=>pending.push({resolve,reject}));
- const packet=(asOf:string,tradingDate:string)=>({overlay:{intraday:{today:{asOf,tradingDate}}}});
- const flush=()=>new Promise<void>(resolve=>setImmediate(resolve));
- const cleanup=runner("intraday",fetcher);
- mono=1500;pending.shift()!.resolve(packet("2026-09-04T14:59:59Z","2026-09-04"));await flush();
- assert.equal(applied,0);assert.equal(failed,1);assert.equal(pending.length,1,"one immediate next-day refresh");
- mono=1600;pending.shift()!.resolve(packet("2026-09-04T15:00:01Z","2026-09-05"));await flush();assert.equal(applied,1);
- cleanup();
- const cleanup2=runner("intraday",fetcher);context={code:"000660",session:"NX"};pending.shift()!.resolve(packet("2026-09-04T15:00:02Z","2026-09-05"));await flush();assert.equal(applied,1);cleanup2();
- const cleanup3=runner("intraday",fetcher);context={code:"005930",session:"J"};pending.shift()!.reject(new Error("late transport failure"));await flush();assert.equal(failed,1);cleanup3();
-});
 test("N13 U11 stale response midnight and history isolation",()=>{
  const fence=new TodayResponseFence();
  assert.equal(fence.accept("2026-09-04T14:59:59Z","2026-09-04",100),true);

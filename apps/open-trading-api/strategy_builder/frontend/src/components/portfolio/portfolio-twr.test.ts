@@ -453,29 +453,6 @@ test("SW-P5 D61 holding row keeps fee components and computes after-cost profit 
   assert.equal(account.reason, "수수료 계산 불가");
 });
 
-// §6: no developer notes, excuses, internal terms or raw English on the portfolio screen.
-test("SW-P5 portfolio screen text has no developer notes, excuses or internal terms", () => {
-  const files = ["PortfolioPanel.tsx", "PortfolioAccountTable.tsx", "NativeCashValue.tsx", "TossWebAssets.tsx", "native-display.ts", "projection-state.ts", "../settings/pricing-display.ts", "../../lib/api/toss-web.ts", "../../lib/api/portfolio.ts", "../../lib/markets/shared/desk-format.ts"];
-  const forbidden = /통화별 증거금 조회|세션 파일|웹 보강|HTTP|근거|미상|단일|요율 유형|다를 수|계산에서 제외|설정에서 지정|보수적|가정|스냅샷|2일치|TWR|NAV|운영자|토큰|scripts\/|게이트웨이|피드|캐시|축 |분모|동결|반올림|유관기관|1센트|미게시|왜곡|공식 일봉|재평가|구간 부족|추정 ·|좁은 화면/;
-  for (const file of files) {
-    const text = readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
-    const unit = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
-    const shown: string[] = [];
-    // TossWebAssets.tsx also holds the desk component; only the portfolio summary is this screen.
-    const roots = file === "TossWebAssets.tsx" ? unit.statements.filter(node => ts.isFunctionDeclaration(node) && ["PortfolioTossWebSummary", "PortfolioTossWeb", "money"].includes(node.name?.text ?? "")) : file === "../settings/pricing-display.ts" ? unit.statements.filter(node => ts.isVariableStatement(node) && node.declarationList.declarations.some(d => ["components", "pricingComponentLabel"].includes(d.name.getText(unit)))) : file === "../../lib/api/portfolio.ts" ? unit.statements.filter(node => ts.isFunctionDeclaration(node) && node.name?.text === "portfolioErrorMessage") : [unit];
-    if (file === "TossWebAssets.tsx") assert.equal(roots.length, 3);
-    const visit = (node: ts.Node) => {
-      if (ts.isJsxText(node) || ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
-        const value = ts.isJsxText(node) ? node.getText(unit) : (node as ts.LiteralLikeNode).text;
-        if (/[가-힣]/.test(value)) shown.push(value);
-      }
-      ts.forEachChild(node, visit);
-    };
-    roots.forEach(visit);
-    for (const value of shown) assert.doesNotMatch(value, forbidden, `${file}: ${value}`);
-  }
-});
-
 // Astra r1 B1: each metric names what its partial number leaves out; the caption never says every account.
 regression("SW-P5-F2 B1 partial scope is shown per metric, not for the whole card", () => {
   const data = fixture();

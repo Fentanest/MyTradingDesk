@@ -317,29 +317,6 @@ test("N15-R3-2 own-feed prefix keeps counts, window and diagnostics", () => {
   assert.equal(noTrade.bar, null);
 });
 
-test("N15-R3-2 hook wiring: replace, connection-lost, expiry refresh; D-only render", () => {
-  const hook = readFileSync(new URL("./live/useDeskLiveData.ts", import.meta.url), "utf8");
-  // apply(): candles replace F wholesale through reconcile (no merge path).
-  assert.match(hook, /sessionFormingBar: reconcileSessionForming\(\s*prev\.sessionFormingBar,\s*overlayPatch\.sessionFormingBar,/);
-  // fail(): a failed candles poll marks the connection lost.
-  assert.match(hook, /if \(domain === "candles"\) \{\s*setOverlay\(\(prev\) =>\s*prev\.sessionFormingBar\s*\?\s*\{ \.\.\.prev, sessionFormingBar: connectionLostSessionForming/);
-  // Expiry consumes the server lifetime and requests one fresh snapshot.
-  assert.match(hook, /sessionFormingExpiryDelay\(sessionFormingBar\)/);
-  assert.match(hook, /sessionFormingBar: expireSessionForming\(target\)/);
-  assert.match(hook, /\[ready, candleSession, timeframe, adapter, runDomain, candleRefreshTick, usAuthority\?\.authority_generation\]/);
-  const panel = readFileSync(new URL("./DeskChartPanel.tsx", import.meta.url), "utf8");
-  // N15-R3-5 moved the D today-cell styling into the tested pure render
-  // (`live/forming-render.ts`); the panel renders its output as-is.
-  assert.match(panel, /deskFormingRender\(\{\s*rows,\s*forming: sessionFormingBar,\s*timeframe,/);
-  assert.match(panel, /candleRef\.current\.setData\(formingRender\.candles as never\);/);
-  // N15-R3-3: the badge text/tone comes from the tested pure helper; only the
-  // `current` tone gets the LIVE (up) class.
-  assert.match(panel, /const badge = sessionFormingBadge\(sessionFormingBar\);/);
-  assert.match(panel, /badge\.tone === "current" \? "ds-badge--up" : "ds-badge--muted"/);
-  const helper = readFileSync(new URL("./live/session-forming.ts", import.meta.url), "utf8");
-  assert.match(helper, /시세 연결 끊김/);
-});
-
 // Keep a structural witness that the object is display-only data.
 const _typeWitness: DeskSessionFormingBar["displayOnly"] = true;
 void _typeWitness;

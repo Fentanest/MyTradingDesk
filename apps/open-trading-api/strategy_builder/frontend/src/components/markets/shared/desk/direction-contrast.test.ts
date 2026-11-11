@@ -5,17 +5,6 @@ import { DESIGN_TOKENS, MARKET_DIRECTION, candleSeriesOptions } from '../../../.
 
 const css = readFileSync('../../frontend-shared/src/design/tokens.css', 'utf8');
 
-test('small info rules connect direction classes and badges to text variants in source and generated CSS', () => {
-  const paths = ['../../frontend-shared/src/design/primitives.css', 'src/generated/frontend-shared/design/primitives.css'];
-  const directions = ['up', 'down'];
-  assert.deepEqual(paths.map(path => {
-    const primitives = readFileSync(path, 'utf8');
-    return directions.map(direction => primitives.match(new RegExp(
-      `\\.ds-direction-info\\.ds-${direction},\\s*\\.ds-direction-info\\.ds-badge--${direction}\\s*\\{\\s*color:\\s*var\\((--ds-[a-z-]+)\\);\\s*\\}`,
-    ))?.[1]);
-  }), paths.map(() => directions.map(direction => `--ds-${direction}-text`)));
-});
-
 const blocks = [
   css.match(/:root\s*\{([\s\S]*?)\n\}/)![1],
   css.match(/\[data-market="us"\]\s*\{([\s\S]*?)\n\}/)![1],

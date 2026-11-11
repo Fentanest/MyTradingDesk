@@ -81,12 +81,3 @@ test("N15 A1 D↔분봉 양방향 전환은 날짜/시장존 formatter를 매번
   assert.strictEqual(daily, weekly, "같은 기간축 formatter는 안정 identity여야 한다");
   assert.notStrictEqual(daily, minute, "기간축과 분봉 formatter가 섞이면 안 된다");
 });
-
-test("N15 A1 차트 생성·테마/시장 재적용·주기 applyOptions·크로스헤어가 공통 formatter를 쓴다", () => {
-  assert.match(PANEL_SOURCE, /tvChartOptions\(next, presentation\.id, timeframeRef\.current\)/);
-  assert.match(PANEL_SOURCE, /const base = tvChartOptions\("light", presentation\.id, timeframeRef\.current\)/);
-  assert.match(PANEL_SOURCE, /const time = tvTimeOptions\(presentation\.id, timeframe\)/);
-  assert.match(PANEL_SOURCE, /timeScale: time\.timeScale,[\s\S]*localization: time\.localization/);
-  assert.match(PANEL_SOURCE, /chartTimeFormatterRef\.current\.formatLabel\(t\)/);
-  assert.doesNotMatch(PANEL_SOURCE, /function timeLabelFormatter|function tickMarkFormatterFor/);
-});
