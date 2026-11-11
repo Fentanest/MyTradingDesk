@@ -163,3 +163,17 @@ test("N13 U11 stale response midnight and history isolation",()=>{
  for(const key of ["ts","o","h","l","c","v","finality","capture_coverage","source"]){const bad=fixture();delete bad.candles[0][key];assert.throws(()=>decodeTodayMinute(bad,"005930","J"),key);}
  const bad=fixture();bad.candles[0].capture_coverage="guessed";assert.throws(()=>decodeTodayMinute(bad,"005930","J"));
 });
+
+test('empty today uses actual last-day 3m rows in either market, with same-day quote basis only', async () => {
+ const {lastRecordedIntradayPatch,intradayQuoteBasis}=await import('./today-intraday');
+ for(const zone of ['Asia/Seoul','America/New_York']) {
+  const initial={overlay:{intraday:{points:[],vwap:null,prevClose:null}}};
+  const rows=[{time:1794380400,open:120,high:130,low:119,close:129,volume:10,tradingDate:'2026-11-11'}, {time:1794380580,open:129,high:132,low:128,close:131,volume:20,tradingDate:'2026-11-11'}];
+  const got=lastRecordedIntradayPatch(initial,rows,zone).overlay.intraday!;
+  assert.equal(got.today?.status,'last_recorded');assert.equal(got.today?.tradingDate,'2026-11-11');assert.equal(got.points?.length,2);assert.equal(got.points?.[1].value,131);assert.equal(got.vwap,(129*10+131*20)/30);
+  const quote={price:131,change:11,priceDate:'2026-11-11'} as any;
+  assert.equal(intradayQuoteBasis(got,quote)?.prevClose,120);
+  assert.equal(intradayQuoteBasis(got,{...quote,priceDate:'2026-11-12'})?.prevClose,null);
+  assert.equal(lastRecordedIntradayPatch(initial,[],zone),initial);
+ }
+});

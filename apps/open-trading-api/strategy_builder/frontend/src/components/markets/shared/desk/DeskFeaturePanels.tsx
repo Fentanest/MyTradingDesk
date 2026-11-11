@@ -106,7 +106,7 @@ export function DeskIntradayPanel({
           {prevClose != null ? presentation.price(prevClose) : "―"}
         </span>
       </div>
-      {data?.today && <span data-testid="today-coverage-info" className="ds-data-sm">{data.today.tradingDate}{presentation.id === "us" ? " · 전 세션" : ""}{status.phase === "failed" ? " · 조회 실패" : ""}</span>}
+      {data?.today && <span data-testid="today-coverage-info" className="ds-data-sm">{data.today.status === "last_recorded" ? "마지막 거래일 · " : ""}{data.today.tradingDate}{presentation.id === "us" ? " · 전 세션" : ""}{status.phase === "failed" ? " · 조회 실패" : ""}</span>}
       <div className="ds-row" style={{ flexWrap: "wrap" }}>
         {/* 오늘 추세 / 기록 보기 */}
         <button onClick={() => setTab("live")}

@@ -113,3 +113,23 @@ export function todayPlot(points: DeskIntradayPoint[],window: DeskIntraday["toda
     areas:groups.map((g)=>`${g.map((i,j)=>`${j===0?"M":"L"}${x(i).toFixed(2)},${y(points[i].value).toFixed(2)}`).join(" ")} L${x(g[g.length-1]).toFixed(2)},100 L${x(g[0]).toFixed(2)},100 Z`),
     singles:groups.filter((g)=>g.length===1).map((g)=>g[0])};
 }
+
+/** Historical 3m provider rows are display-only and retain their actual day. */
+export function lastRecordedIntradayPatch(initial: DeskDomainPatch, rows: DeskCandle[], zone: string): DeskDomainPatch {
+ if (initial.overlay.intraday?.points?.length || !rows.length) return initial;
+ const dateOf = (bar: DeskCandle) => bar.tradingDate || new Intl.DateTimeFormat("en-CA", {timeZone:zone,year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(bar.time*1000));
+ const lastDate = dateOf(rows[rows.length-1]);
+ const last = rows.filter(bar => dateOf(bar) === lastDate);
+ const clock = new Intl.DateTimeFormat("en-GB", {timeZone:zone,hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+ const patch = buildTodaySeriesPatch({points:projectTodayPoints(last.map(bar=>({bar,label:clock.format(new Date(bar.time*1000)),plotTs:bar.time,tsEnd:bar.time+180,continuityEnd:bar.time+180}))),
+  today:{startTs:last[0].time,endTs:last[last.length-1].time+180,asOf:new Date(last[last.length-1].time*1000).toISOString(),tradingDate:lastDate,coverage:"partial",status:"last_recorded"},
+  partialNote:`마지막 기록 · ${lastDate}`});
+ return {...initial,...patch,overlay:{...initial.overlay,...patch.overlay}};
+}
+
+/** Same-date change belongs to the displayed observation, never today's date. */
+export function intradayQuoteBasis(data: Partial<DeskIntraday> | undefined, quote: import("./types").DeskLiveQuoteSnapshot | null) {
+ if (!data || data.prevClose != null || !quote || quote.change == null || quote.priceDate !== data.today?.tradingDate) return data;
+ const previous = quote.price - quote.change;
+ return previous > 0 ? {...data,prevClose:previous} : data;
+}

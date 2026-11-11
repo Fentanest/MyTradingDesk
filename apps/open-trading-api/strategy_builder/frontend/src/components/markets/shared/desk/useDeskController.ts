@@ -45,6 +45,7 @@ import { usCurrentQuoteAxis, usQuoteSampleCurrent } from "./live/us-watchlist";
 import { revalueDeskPortfolio } from "./live/account-live";
 import { krSnapshotDisplayRate } from "./live/kr-quotes";
 import { quoteSourceLabel } from "./live/useQuoteOnlyStream";
+import { intradayQuoteBasis } from "./live/today-intraday";
 import { deskSummary } from "./desk-summary";
 import { outsideNames } from "./outside-names";
 import { deskLiveAdapterFor } from "./live/registry";
@@ -339,7 +340,7 @@ export function useDeskController(
     () => ({
       ...deskSummary(overlay, timeframe, presentation.price, rules.fmt.qty,
         live.selected, authority?.state === "closed"),
-      intraday: overlay.intraday,
+      intraday: intradayQuoteBasis(overlay.intraday, live.selected),
       technical: overlay.technical,
       flow: overlay.flow,
       peers: overlay.peers,
