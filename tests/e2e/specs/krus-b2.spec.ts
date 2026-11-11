@@ -45,7 +45,7 @@ for (const market of ['kr', 'us'] as const) {
     });
     await page.locator('[data-desk-timeframe-option="1m"]').click();
     const url = new URL((await requested).url());
-    expect(url.searchParams.get('limit')).toBe('20000');
+    expect(url.searchParams.get('limit')).toBe('1680'); // FIRSTWIN 9188e341: 240 visible + 1440 warmup
     if (market === 'us') expect(url.searchParams.get('exchange')).toBe('NYS');
     await info.attach('canonical-request', { body: JSON.stringify({ market, mobile: isMobile, path: url.pathname, query: Object.fromEntries(url.searchParams) }), contentType: 'application/json' });
   });

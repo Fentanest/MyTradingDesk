@@ -212,7 +212,7 @@ test("W-N2 생성·수정·시작은 세션 미선택/미상 값을 차단한다
   await expect(legacyRow.getByRole("button", { name: "세션 수정 필요 잡 시작" })).toBeDisabled();
 
   await page.getByRole("button", { name: "새 작업", exact: true }).click();
-  const createDialog = page.getByRole("dialog", { name: "새 워치봇 작업 · 6단계 설정" });
+  const createDialog = page.getByRole("dialog", { name: "새 워치봇 작업 · 모의 · 6단계 설정" });
   await createDialog.getByLabel("작업 이름").fill("세션 필수 생성 검증");
   await createDialog.locator("select").first().selectOption("bar-close");
   await createDialog.getByRole("button", { name: "2. 감시 종목", exact: true }).click();

@@ -13,7 +13,7 @@ test("WTS-ENDUSER-TEXT: shared desks show VI only when active", async ({ page, i
   mkdirSync(shots, { recursive: true });
   const requests: { method: string; path: string }[] = [];
   page.on("request", request => requests.push({ method: request.method(), path: new URL(request.url()).pathname }));
-  await page.route("**/*", route => ["GET", "HEAD"].includes(route.request().method()) ? route.fallback() : route.abort("blockedbyclient"));
+  await page.route("**/*", route => {const req=route.request();if(req.method()==="POST" && new URL(req.url()).pathname==="/api/markets/realtime/minute-candles/cancel"){expect(req.postDataJSON().request_id).toMatch(/.+/);return route.fallback();}return ["GET", "HEAD"].includes(req.method()) ? route.fallback() : route.abort("blockedbyclient");});
   await page.route("**/api/auth/status", route => route.fulfill({ json: { authenticated: true, mode: "prod", cooldown_remaining: 0 } }));
   await page.addInitScript(() => localStorage.setItem("ds-theme", "light"));
   for (const market of isMobile ? ["kr"] : ["kr", "us"]) {
@@ -41,6 +41,6 @@ test("WTS-ENDUSER-TEXT: shared desks show VI only when active", async ({ page, i
     }
 
   }
-  expect(requests.filter(r => !["GET", "HEAD"].includes(r.method))).toEqual([]);
+  expect(requests.filter(r => !["GET", "HEAD"].includes(r.method) && !(r.method==="POST" && r.path==="/api/markets/realtime/minute-candles/cancel"))).toEqual([]);
   writeFileSync(path.join(artifacts, `${phase}-${testInfo.project.name}-requests.json`), JSON.stringify(requests, null, 2));
 });

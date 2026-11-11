@@ -61,7 +61,8 @@ test("KR gap notice without acquisition keeps received bars, MA5 and '-' for zer
   expect(all).toMatch(/09:06시 -고 -저 -종 -무거래 · 표시용 분봉/);
 });
 
-test("US failed acquisition keeps received bars and MA5; zero-volume and omitted minutes show '-'", async ({ page }) => {
+test("US failed acquisition keeps received bars and MA5; zero-volume and omitted minutes show '-'", async ({ page, isMobile }) => {
+  test.skip(isMobile, "데스크톱 차트 조작 fixture — 모바일 상세 열기 없음");
   test.setTimeout(120_000);
   const first = Date.parse("2026-09-09T13:30:00Z") / 1000, end = first + 600, date = "2026-09-09";
   const sessionDoc = (session: string) => { const regular = session === "regular";
@@ -145,7 +146,8 @@ test("older history keeps loading when the server still reports calendar_unverif
   await page.screenshot({ path: path.join(output, "older-history.png") });
 });
 
-test("a late response for a previous symbol never replaces the selected symbol's chart", async ({ page }) => {
+test("a late response for a previous symbol never replaces the selected symbol's chart", async ({ page, isMobile }) => {
+  test.skip(isMobile, "데스크톱 차트 조작 fixture — 모바일 상세 열기 없음");
   test.setTimeout(120_000);
   const start = Date.parse("2026-11-04T00:00:00Z") / 1000, end = start + 600;
   let release!: () => void;

@@ -222,7 +222,7 @@ test.describe("정식 워치봇 보드", () => {
       )?.includes("해제") ?? false;
 
     await page.getByRole("button", { name: "새 작업", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "새 워치봇 작업 · 6단계 설정" });
+    const dialog = page.getByRole("dialog", { name: "새 워치봇 작업 · 모의 · 6단계 설정" });
     await expect(dialog).toBeVisible();
 
     await dialog
@@ -253,6 +253,8 @@ test.describe("정식 워치봇 보드", () => {
       .first();
     await expect(symbolResult).toBeVisible();
     await symbolResult.click();
+    // Explicit saved session is required since W-N2; dry jobs use the same form.
+    await dialog.locator("select").filter({ has: page.locator('option[value="J"]') }).selectOption("J");
 
     await dialog
       .getByRole("button", { name: "6. 검토·확인", exact: true })

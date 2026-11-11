@@ -12,6 +12,7 @@ const end = first + 6 * 60;
 const date = "2026-09-09";
 const json = (body: unknown) => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
 
+test.beforeEach(async ({ isMobile }) => { test.skip(isMobile, "데스크톱 차트 조작 fixture — 모바일 전용 스펙에서 검증"); });
 function completion(session: "daytime" | "premarket" | "regular" | "after") {
   const complete = session === "regular";
   return { session, trading_date: date, window_start: first, window_end: end,
@@ -72,7 +73,7 @@ for (const timeframe of ["1m","3m","60m"]) test(`US cold ${timeframe}: budget �
   mkdirSync(output,{recursive:true});
   let selected=false, attempts=0, release=false;
   const requests:object[]=[];
-  const auxiliaryReads:{url:string}[]=[];
+  const auxiliaryReads:{url:string;phase:string}[]=[];
   await page.route("**/auth/status",r=>r.fulfill({json:{configured:true,authenticated:true,time_anchor:{anchor_id:"a".repeat(32),server_ms:Date.now()}}}));
   await page.route("**/api/markets/realtime/minute-candles/cancel",r=>r.fulfill({json:{state:"cancelled",gate_closed:true,core_ack:true}}));
   await page.route("**/api/markets/overseas/session-authority?*",r=>r.fulfill({json:chartResponse(3000).desk_chart.authority}));
@@ -83,7 +84,7 @@ for (const timeframe of ["1m","3m","60m"]) test(`US cold ${timeframe}: budget �
     // Only this controlled candle acquisition spends the synthetic pending response.
     // Independent today reads and explicit older-history pages must not steal it.
     const owned = u.searchParams.has("request_id") && !u.searchParams.has("to");
-    if(selected && !owned) auxiliaryReads.push({ url: u.pathname + u.search });
+    if(!owned) auxiliaryReads.push({ url: u.pathname + u.search, phase: selected ? "selected" : "initial" });
     if(selected && owned){
       attempts++;requests.push({attempt:attempts,url:u.pathname+u.search});
       if(attempts===1)return r.fulfill(before ? {json:{candles:[],error:"조회 실패",empty_kind:"fetch_failed"}} : {status:202,json:{candles:[],error:"",empty_kind:"history_backfill",backfill_bars:2}});
@@ -114,12 +115,15 @@ for (const timeframe of ["1m","3m","60m"]) test(`US cold ${timeframe}: budget �
     await page.screenshot({path:path.join(output,`${timeframe}-complete.png`)});
     writeFileSync(path.join(output,`${timeframe}-requests.json`), JSON.stringify({ requests, auxiliaryReads }, null, 2));
     expect(requests.every((q:any)=>q.url.includes("request_id=")&&q.url.includes("session=all"))).toBe(true);
-    // The completed acquisition can trigger the existing uncontrolled refresh.
-    // Keep its full URL set fixed: unrelated history/axis reads must still fail.
+    // fetchIntraday always asks for its 3m day timeline. While the main
+    // timeframe is D its context carries the existing 20000 budget; after
+    // switching it carries this timeframe's FIRSTWIN budget. Record both
+    // phases so scheduling cannot move an initial read into an accidental allowlist.
     const limit = { "1m": 1680, "3m": 2160, "60m": 20000 }[timeframe];
-    expect([...new Set(auxiliaryReads.map(read => read.url))].sort()).toEqual([
-      `/api/markets/overseas/candles/AAPL?period=1m&exchange=NAS&days=1&limit=${limit}&include_today=true&view=desk_all_sessions_v1&session=all`,
-    ]);
+    const expectedReads = [...new Set([20000, limit])].map(value =>
+      `/api/markets/overseas/candles/AAPL?period=1m&exchange=NAS&days=1&limit=${value}&include_today=true&view=desk_all_sessions_v1&session=all`).sort();
+    await expect.poll(() => [...new Set(auxiliaryReads.map(read => read.url))].sort()).toEqual(expectedReads);
+
   }
   writeFileSync(path.join(output,`${timeframe}.json`),JSON.stringify({timeframe,phase:before?"before":"after",attempts,requests},null,2));
 });

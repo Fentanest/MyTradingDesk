@@ -654,7 +654,9 @@ test("N15 A1 desktop/mobile에서 UTC 기간봉과 ET 분봉 라벨을 양방향
   const oneMinuteRequestsBeforeWarmHit = requestedPeriods.filter((period) => period === "1m").length;
   await page.locator('[data-desk-timeframe-option="1m"]').click();
   await expect(chart).toHaveAttribute("data-desk-chart-timeframe", "1m");
-  expect(requestedPeriods.filter((period) => period === "1m")).toHaveLength(oneMinuteRequestsBeforeWarmHit);
+  // Controlled minute selections issue a fresh read (also on main19e34d81).
+  await expect.poll(() => requestedPeriods.filter((period) => period === "1m").length).toBe(oneMinuteRequestsBeforeWarmHit + 1);
+  await expect(chart).toHaveAttribute("data-desk-chart-latest", String(minuteTs));
 
   // 모바일 셸에는 테마 전환 컨트롤이 없다. 실제 재적용 경로가 존재하는 desktop에서
   // theme applyOptions를 검증하고, mobile은 위 actual canvas/touch 계약을 유지한다.

@@ -17,8 +17,8 @@ test('community recovers on the next minute poll in both markets', async ({page}
   await page.route('**/api/auth/status',r=>r.fulfill({json:{authenticated:true,mode:'prod'}}));
   const counts: Record<string,number> = {};
   const mutations: string[]=[];
-  page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))mutations.push(r.method()+' '+new URL(r.url()).pathname);});
-  await page.route('**/*',r=>['GET','HEAD'].includes(r.request().method())?r.fallback():r.abort());
+  page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()) && !(r.method()==='POST' && new URL(r.url()).pathname==='/api/markets/realtime/minute-candles/cancel'))mutations.push(r.method()+' '+new URL(r.url()).pathname);});
+  await page.route('**/*',r=>{const req=r.request();if(req.method()==='POST' && new URL(req.url()).pathname==='/api/markets/realtime/minute-candles/cancel'){expect(req.postDataJSON().request_id).toMatch(/.+/);return r.fallback();}return ['GET','HEAD'].includes(req.method())?r.fallback():r.abort();});
   await page.route('**/api/context/**',r=>{
     const url = new URL(r.request().url());
     if(!url.pathname.endsWith('/community'))return r.fulfill({json:{status:'empty',markdown:'',meta:{}}});
@@ -50,7 +50,7 @@ test('handover: NAVER news, small stock, symbol switching and chart right edge',
   test.setTimeout(120_000);
   await page.addInitScript(()=>localStorage.setItem('ds-theme','light'));
   await page.clock.setFixedTime(new Date('2026-11-05T02:25:00Z'));
-  await page.route('**/*',r=>['GET','HEAD'].includes(r.request().method())?r.fallback():r.abort());
+  await page.route('**/*',r=>{const req=r.request();if(req.method()==='POST' && new URL(req.url()).pathname==='/api/markets/realtime/minute-candles/cancel'){expect(req.postDataJSON().request_id).toMatch(/.+/);return r.fallback();}return ['GET','HEAD'].includes(req.method())?r.fallback():r.abort();});
   await page.route('**/api/markets/watchlists/domestic',r=>r.fulfill({json:{status:'success',data:{market:'domestic',configured:true,entries:[{code:'035420',name:'NAVER',exchange:'kospi'},{code:'006880',name:'신송홀딩스',exchange:'kospi'}]}}}));
   await page.route('**/api/context/**',r=>{
     const u=new URL(r.request().url()); const code=decodeURIComponent(u.pathname.split('/').at(-2)!);

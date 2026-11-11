@@ -156,7 +156,7 @@ test("COST-FIX failure retry partial and complete costs with toggle cache", asyn
   await expect(page.getByTestId("portfolio-cost-error")).toHaveCount(0);
   await expect(page.getByTestId("portfolio-cost-unresolved")).toContainText("1종목 비용 미확정");
   await expect(page.getByTestId("portfolio-cost-unresolved")).toContainText("MSFT");
-  await expect(page.getByTestId("portfolio-cost-unresolved")).toContainText("가격 시각 미확인");
+  await expect(page.getByTestId("portfolio-cost-unresolved")).toContainText("시세 시각 조회 실패");
   const rows = page.getByTestId("portfolio-holding-row");
   await expect(rows.first().locator("td").nth(9)).toContainText("-0.01%");
   await expect(rows.nth(1).locator("td").nth(9)).toContainText("—");
@@ -193,6 +193,7 @@ test("COST-FIX failure retry partial and complete costs with toggle cache", asyn
 
 // Rows come from the Go handler test log, so the browser never reimplements badges.
 test("COST-FIX-F1 settings resolver badges", async ({page}, info) => {
+  test.skip(!process.env.COST_FIX_SETTINGS_ROWS, "환경상 미실행: COST_FIX_SETTINGS_ROWS의 producer rows 파일 필요");
   // BoardShell scrolls internally; give every settings row a visible viewport.
   await page.setViewportSize({width: 1600, height: 3300});
   const rows = JSON.parse(readFileSync(process.env.COST_FIX_SETTINGS_ROWS!, "utf8"));

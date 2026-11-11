@@ -7,6 +7,7 @@ const output = process.env.N13_ARTIFACT_DIR!;
 const start = Date.parse('2026-11-04T00:00:00Z') / 1000;
 const stocks = [['010130','고려아연',1300000],['021240','코웨이',100000],['005930','삼성전자',80000]] as const;
 test.use({ serviceWorkers: 'block', video:'off', trace:'off', launchOptions:{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH} });
+test.beforeEach(async ({ isMobile }) => { test.skip(isMobile, "데스크톱 차트 조작 fixture — 모바일 전용 스펙에서 검증"); });
 test('shared no-trade display: two sparse stocks and an active control, 1/3/60m', async ({page}) => {
  test.setTimeout(180000); mkdirSync(output,{recursive:true}); const results: object[]=[];
  await page.route('**/auth/status',r=>r.fulfill({json:{configured:true,authenticated:true,time_anchor:{anchor_id:'a'.repeat(32),server_ms:Date.now()}}}));
