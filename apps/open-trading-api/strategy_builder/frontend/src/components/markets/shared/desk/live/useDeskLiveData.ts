@@ -1532,7 +1532,7 @@ export function useDeskLiveData({
         // 백필 실패는 곡선만 짧아질 뿐이라 quote 도메인 status 를 실패로 내리지
         // 않는다(가격/등락은 폴·스트림이 따로 채운다). 사유만 남기고 물러선다.
         poll.delayMs = Math.min(poll.delayMs * 2, SPARK_SEED_POLL_MAX_MS);
-        const message = market === "us" && codes.every(code => (sparkStore.get(code)?.seed.length ?? 0) >= 2)
+        const message = codes.every(code => (sparkStore.get(code)?.seed.length ?? 0) >= 2)
           ? null : errorMessage(error, "추세선 조회 실패");
         setSparkNote((prev) => (prev === message ? prev : message));
       } finally {
