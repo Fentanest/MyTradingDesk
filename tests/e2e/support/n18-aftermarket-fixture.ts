@@ -117,6 +117,9 @@ function seriesPayload(fixture: N18AftermarketFixture, axis: Axis, period: strin
     current_bar_capture_coverage: fixture.seriesMode === "expired" ? null : rows.length ? "complete" : null,
   };
   if (fixture.seriesMode === "expired") {
+    payload.current_bar_state = "missing_retryable";
+    payload.current_bar_ts = null;
+    payload.expected_bucket = null;
     payload.intraday_evidence_result = { error: "cache_authority_expired", evidence: null };
   }
   return attachSupport(payload, fixture);

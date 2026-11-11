@@ -72,6 +72,7 @@ for (const timeframe of ["1m","3m","60m"]) test(`US cold ${timeframe}: budget â†
   mkdirSync(output,{recursive:true});
   let selected=false, attempts=0, release=false;
   const requests:object[]=[];
+  const auxiliaryReads:object[]=[];
   await page.route("**/auth/status",r=>r.fulfill({json:{configured:true,authenticated:true,time_anchor:{anchor_id:"a".repeat(32),server_ms:Date.now()}}}));
   await page.route("**/api/markets/realtime/minute-candles/cancel",r=>r.fulfill({json:{state:"cancelled",gate_closed:true,core_ack:true}}));
   await page.route("**/api/markets/overseas/session-authority?*",r=>r.fulfill({json:chartResponse(3000).desk_chart.authority}));
@@ -79,7 +80,11 @@ for (const timeframe of ["1m","3m","60m"]) test(`US cold ${timeframe}: budget â†
     const u=new URL(r.request().url()); const period=u.searchParams.get("period")!;
     const f=chartResponse(Number(u.searchParams.get("limit")??3000));
     if(!period.endsWith("m"))return r.fulfill({json:{...f,period,candles:[],count:0,desk_chart:null,chart_observation:null}});
-    if(selected){
+    // Only this controlled candle acquisition spends the synthetic pending response.
+    // Independent today reads and explicit older-history pages must not steal it.
+    const owned = u.searchParams.has("request_id") && !u.searchParams.has("to");
+    if(selected && !owned) auxiliaryReads.push({ url: u.pathname + u.search });
+    if(selected && owned){
       attempts++;requests.push({attempt:attempts,url:u.pathname+u.search});
       if(attempts===1)return r.fulfill(before ? {json:{candles:[],error:"ì¡°íšŒ ì‹¤íŒ¨",empty_kind:"fetch_failed"}} : {status:202,json:{candles:[],error:"",empty_kind:"history_backfill",backfill_bars:2}});
       while(!release)await new Promise(resolve=>setTimeout(resolve,20));
@@ -107,9 +112,8 @@ for (const timeframe of ["1m","3m","60m"]) test(`US cold ${timeframe}: budget â†
     await expect(chart).not.toHaveAttribute("data-desk-chart-count","0");
     await expect(empty).toHaveCount(0);
     await page.screenshot({path:path.join(output,`${timeframe}-complete.png`)});
-    writeFileSync(path.join(output,`${timeframe}-requests.json`), JSON.stringify(requests, null, 2));
-    expect(requests.slice(0, 2).every((q:any)=>q.url.includes("request_id=")&&q.url.includes("session=all"))).toBe(true);
-    expect(requests.every((q:any)=>q.url.includes("request_id=") || new URL(q.url, gateway).searchParams.has("to"))).toBe(true);
+    writeFileSync(path.join(output,`${timeframe}-requests.json`), JSON.stringify({ requests, auxiliaryReads }, null, 2));
+    expect(requests.every((q:any)=>q.url.includes("request_id=")&&q.url.includes("session=all"))).toBe(true);
   }
   writeFileSync(path.join(output,`${timeframe}.json`),JSON.stringify({timeframe,phase:before?"before":"after",attempts,requests},null,2));
 });
