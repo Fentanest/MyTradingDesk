@@ -1,5 +1,5 @@
 {
-  "description": "UTC input; expected domestic mutation block at six KST boundaries before/on/after effective date. Go and Rust consume these same rows.",
+  "description": "UTC input; no blanket domestic evening mutation block. Session and calendar admission remain separate. Go and Rust consume the same expectations.",
   "cases": [
     {
       "utc": "2026-09-11T06:59:59Z",
@@ -31,19 +31,19 @@
     },
     {
       "utc": "2026-09-14T07:00:00Z",
-      "blocked": true
+      "blocked": false
     },
     {
       "utc": "2026-09-14T08:59:59Z",
-      "blocked": true
+      "blocked": false
     },
     {
       "utc": "2026-09-14T09:00:00Z",
-      "blocked": true
+      "blocked": false
     },
     {
       "utc": "2026-09-14T10:59:59Z",
-      "blocked": true
+      "blocked": false
     },
     {
       "utc": "2026-09-14T11:00:00Z",
@@ -55,19 +55,19 @@
     },
     {
       "utc": "2026-09-15T07:00:00Z",
-      "blocked": true
+      "blocked": false
     },
     {
       "utc": "2026-09-15T08:59:59Z",
-      "blocked": true
+      "blocked": false
     },
     {
       "utc": "2026-09-15T09:00:00Z",
-      "blocked": true
+      "blocked": false
     },
     {
       "utc": "2026-09-15T10:59:59Z",
-      "blocked": true
+      "blocked": false
     },
     {
       "utc": "2026-09-15T11:00:00Z",

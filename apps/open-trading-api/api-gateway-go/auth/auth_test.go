@@ -223,7 +223,7 @@ func TestTokenReusesCacheWithoutOriginAdmission(t *testing.T) {
 		t.Fatalf("cached read token error = %v", err)
 	}
 	if requests != 0 {
-		t.Fatalf("unclassified Token made %d network requests", requests)
+		t.Fatalf("cached read token made %d network requests", requests)
 	}
 }
 

@@ -211,6 +211,10 @@ func tossOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 }
 
 func executeTossOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderExecuteRequest) (fiber.Map, error) {
+	capability := d.OrderAuthority.Capability("toss", profile, "kr", req.StockCode, req.Action, req.Intent)
+	if capability.CalendarState != "KnownOpen" || len(capability.AllowedVenues) == 0 {
+		return nil, fiber.NewError(400, "venue_unavailable_for_symbol")
+	}
 	if err := n18Check(d, orderguard.New); err != nil {
 		return nil, err
 	}

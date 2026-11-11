@@ -168,6 +168,12 @@ func handleOverseasBrokerOrder(c *fiber.Ctx, d *Deps, broker AccountBroker, rout
 		}
 	}
 	dryRun := mapBool(raw, "dry_run") || strings.EqualFold(c.Query("dry_run"), "true")
+	if broker.Name() == "toss" && !dryRun && (operation == "order" || operation == "daytime-order") {
+		projection := d.OrderAuthority.Session("us", d.OrderAuthority.now())
+		if projection.CalendarState != "KnownOpen" || !venueOpen(projection.Venues["regular"]) {
+			return errJSON(c, fiber.StatusBadRequest, "session_unavailable")
+		}
+	}
 	traceID := ensureMutationTraceID(c)
 	requestSnapshot := mutationAuditRequestSnapshot(raw)
 	if !dryRun {

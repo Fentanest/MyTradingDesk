@@ -82,30 +82,55 @@ async fn degate_execute_calendar_and_evening_mock_sends() {
             state.http.clone(),
             root.join("tokens"),
         ));
-        let req = serde_json::from_value(json!({"mode":"prod", "access_token":"fixture", "code":"005930", "side":"buy", "qty":1,"price":70000,"venue":venue,"order_type":kind})).unwrap();
-        let sends = AtomicUsize::new(0);
+        let req = json!({"mode":"prod", "access_token":"fixture", "code":"005930", "side":"buy", "qty":1,"price":70000,"venue":venue,"order_type":kind});
+        let sends = Arc::new(AtomicUsize::new(0));
         let old = std::env::var("WTS_LIVE_ORDERS_ENABLED").ok();
         unsafe {
             std::env::set_var("WTS_LIVE_ORDERS_ENABLED", "true");
         }
-        let response = execute_with(
-            Arc::new(state),
-            req,
-            || {
-                chrono::DateTime::parse_from_rfc3339(&format!("2026-10-09T{hour:02}:00:00+09:00"))
-                    .unwrap()
-                    .timestamp()
-            },
-            |_, _, _, order| {
-                sends.fetch_add(1, Ordering::SeqCst);
-                assert_eq!(order.excg_id, venue);
-                assert_eq!(order.qty, 1);
-                assert_eq!(order.price, 70000);
-                async { Ok(json!({"output":{"ODNO":"mock"}})) }
-            },
-        )
-        .await
-        .0;
+        let state = Arc::new(state);
+        let counter = sends.clone();
+        let fixed =
+            chrono::DateTime::parse_from_rfc3339(&format!("2026-10-09T{hour:02}:00:00+09:00"))
+                .unwrap()
+                .timestamp();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = axum::Router::new().route(
+            "/api/orders/execute",
+            axum::routing::post(move |Json(req): Json<UiOrderRequest>| {
+                let state = state.clone();
+                let sends = counter.clone();
+                async move {
+                    execute_with(
+                        state,
+                        req,
+                        || fixed,
+                        move |_, _, _, order| {
+                            sends.fetch_add(1, Ordering::SeqCst);
+                            assert_eq!(order.excg_id, venue);
+                            assert_eq!(order.qty, 1);
+                            assert_eq!(order.price, 70000);
+                            async { Ok(json!({"output":{"ODNO":"mock"}})) }
+                        },
+                    )
+                    .await
+                }
+            }),
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let response: Value = reqwest::Client::new()
+            .post(format!("http://{addr}/api/orders/execute"))
+            .json(&req)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        server.abort();
         unsafe {
             if let Some(v) = old {
                 std::env::set_var("WTS_LIVE_ORDERS_ENABLED", v);

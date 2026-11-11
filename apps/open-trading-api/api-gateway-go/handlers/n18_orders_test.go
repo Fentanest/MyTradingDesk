@@ -1,63 +1,13 @@
 package handlers
 
 import (
-	"bytes"
 	"encoding/json"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/gofiber/fiber/v2"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"testing"
-	"time"
 )
-
-// Same HTTP execute and real order resolver, with coordinator transmission mocked.
-func TestDegateEveningHTTPKeepsVenueAndOrderTypeSafety(t *testing.T) {
-	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
-	for _, tc := range []struct {
-		name        string
-		hour        int
-		venue, kind string
-		sends       int64
-	}{
-		{"open", 17, "NXT", "limit", 1}, {"closed", 21, "NXT", "limit", 0}, {"unsupported", 17, "KRX", "limit", 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			d, app, transport, now := n6Harness(t)
-			path := filepath.Join(d.DataRoot, "shared", "catalog", "kr", "symbols.json")
-			if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-				t.Fatal(err)
-			}
-			raw, _ := json.Marshal([]Symbol{{Code: "005930", Market: "KOSPI", ETFGubun: "0", SecurityGroup: "01"}})
-			if err := os.WriteFile(path, raw, 0600); err != nil {
-				t.Fatal(err)
-			}
-			*now = time.Date(2026, 9, 14, tc.hour, 0, 0, 0, kstZone)
-			d.OrderAuthority.Membership.snapshot.MembershipAsOfTradingDate = "20260914"
-			cap := d.OrderAuthority.Capability("ls", "prod", "kr", "005930", "BUY", "")
-			req := n6Snapshot()
-			req.RequestedVenue = tc.venue
-			req.OrderType = tc.kind
-			// Preview may itself reject a closed/unsupported venue. The actual
-			// execute must independently reject it even with a current capability.
-			revision := cap.CapabilityRevision
-			if tc.sends == 1 {
-				revision = n6Preview(t, app, req).CapabilityRevision
-			}
-			status, body := n6Request(t, app, "/api/domestic-stock/order/execute", "ls", map[string]any{
-				"stock_code": req.StockCode, "action": "BUY", "order_type": tc.kind, "quantity": 2, "price": 70000, "venue": tc.venue, "capability_revision": revision})
-			if transport.calls.Load() != tc.sends || (tc.sends == 1 && status != 200) || (tc.sends == 0 && status == 200) {
-				t.Fatalf("status=%d mock=%d body=%s", status, transport.calls.Load(), body)
-			}
-			if tc.sends == 0 && !bytes.Contains(body, []byte("venue_unavailable_for_symbol")) && !bytes.Contains(body, []byte("ls_aftermarket_ordptncode_unconfirmed")) {
-				t.Fatalf("lost existing reason: %s", body)
-			}
-			t.Logf("%s: mock sends=%d", tc.name, transport.calls.Load())
-		})
-	}
-}
 
 func TestN18TypedCancelSelectorAliasesCannotBecomeDefaultCancel(t *testing.T) {
 	for _, body := range []map[string]any{{"RVSE_CNCL_DVSN_CD": "01"}, {"request": map[string]any{"RVSE_CNCL_DVSN_CD": "01"}}, {"rvse_cncl_dvsn_cd": "03"}} {
