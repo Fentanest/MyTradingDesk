@@ -303,8 +303,8 @@ func renderMinuteSeries(view minuteSeriesProjection, fields fiber.Map, input min
 			payload[format.NoteKey] = strings.Trim(strings.Join(input.EmptyNotes, " / "), " / ")
 		}
 	}
-	status := chartSeriesHTTPStatus(input.Failure, input.Chart.EmptyKind)
-	if view.Failed {
+	status := chartSeriesHTTPStatus(input.Failure, input.Chart.EmptyKind, len(view.Rows))
+	if view.Failed && len(view.Rows) == 0 {
 		status = fiber.StatusBadGateway
 	}
 	return payload, status

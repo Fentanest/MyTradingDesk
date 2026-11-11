@@ -536,13 +536,13 @@ func minuteAcquisitionResponse(c *fiber.Ctx, out chartCacheResponse) error {
 			status, kind, reason = 410, "acquisition_expired", "조회 만료"
 		}
 		if a.State == "failed" {
-			status, kind, reason = 502, "query_failed", "조회 실패"
+			status, kind, reason = chartSeriesHTTPStatus("", "query_failed", len(out.Bars)), "query_failed", chartCacheReadFailure(out)
 		}
 		failure := ""
-		if status != 200 {
+		if status != 200 || a.State == "failed" {
 			failure = reason
 		}
-		return c.Status(status).JSON(fiber.Map{"candles": chartCacheMinutes(out), "cache_verified": false, "chart_acquisition": a, "empty_kind": kind, "empty_reason": reason, "error": failure})
+		return c.Status(status).JSON(fiber.Map{"candles": chartCacheMinutes(out), "cache_verified": false, "chart_acquisition": a, "empty_kind": kind, "empty_reason": reason, "error": failure, "provider_error_class": out.Health, "provider_error_message": out.Reason})
 	}
 	var body map[string]json.RawMessage
 	if json.Unmarshal(c.Response().Body(), &body) != nil {

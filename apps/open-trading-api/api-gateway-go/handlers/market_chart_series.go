@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
-	"github.com/koreainvestment/open-trading-api/api-gateway-go/intraday"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/ussession"
 )
 
@@ -173,8 +172,21 @@ func storeChartSeriesResult(ctx context.Context, d *Deps, in chartSeriesRequest,
 	}
 }
 
-func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now time.Time) (chartCacheResponse, string) {
-	var out chartCacheResponse
+func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now time.Time) (out chartCacheResponse, failure string) {
+	started := time.Now()
+	defer func() {
+		if failure == "" && out.Health != "query_failed" && (out.Acquisition == nil || out.Acquisition.State != "failed") {
+			return
+		}
+		kind := "uncontrolled"
+		if in.DisplayAcquisition != nil {
+			kind = "first_page"
+			if in.DisplayAcquisition.Continuation != "" {
+				kind = "continuation"
+			}
+		}
+		log.Printf("chart read failure market=%s request=%s empty_kind=query_failed core_elapsed_ms=%d reason=%q failure=%q", in.Key.Market, kind, time.Since(started).Milliseconds(), out.Reason, failure)
+	}()
 	policy, ok := chartSeriesPolicies[in.Key.Market]
 	if !ok || d == nil || d.RustEngine == "" {
 		return out, "core-engine 미설정"
@@ -282,7 +294,8 @@ func expireChartAuthority(out map[string]any, clear map[string]any) {
 	for key, value := range clear {
 		out[key] = value
 	}
-	intraday.Attach(out, intraday.Unavailable("cache_authority_expired"))
+	// Keep received intraday observations. The outer stale/current fields above
+	// withdraw current authority without deleting historical display input.
 	if desk, ok := out["desk_chart"]; ok {
 		out["desk_chart"] = overseasDeskChartExpired(desk)
 	}
@@ -310,8 +323,8 @@ func chartObservedDate(now time.Time, zone *time.Location, openingMinute int, re
 	return day
 }
 
-func chartSeriesHTTPStatus(failure, emptyKind string) int {
-	if failure != "" || emptyKind == "query_failed" {
+func chartSeriesHTTPStatus(failure, emptyKind string, count int) int {
+	if count == 0 && (failure != "" || emptyKind == "query_failed") {
 		return fiber.StatusBadGateway
 	}
 	if emptyKind == "history_backfill" {
@@ -350,10 +363,21 @@ func overseasDeskChartExpired(raw any) any {
 	envelope["state"] = "stale"
 	envelope["reason"] = "authority_expired"
 	envelope["forming"] = nil
-	envelope["api_observation"] = nil
 	next, err := json.Marshal(envelope)
 	if err != nil {
 		return raw
 	}
 	return json.RawMessage(next)
+}
+
+// A typed provider failure remains visible even when validated rows are usable.
+func chartCacheReadFailure(out chartCacheResponse) string {
+	if out.Health != "query_failed" && (out.Acquisition == nil || out.Acquisition.State != "failed") {
+		return ""
+	}
+	reason := strings.TrimSpace(out.Reason)
+	if reason == "" {
+		return "차트 조회 실패"
+	}
+	return "차트 조회 실패 · " + reason
 }

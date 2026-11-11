@@ -115,7 +115,8 @@ test('common candle runner applies before one continuation, including empty/3m p
     let first: {signal?:AbortSignal;minuteAcquisition?:unknown;minuteStartedAt?:number}|undefined;
     let interval!:()=>void;
     const browser={setInterval:(f:()=>void)=>{interval=f;return 1;},clearInterval:()=>{},addEventListener:()=>{},removeEventListener:()=>{},
-      requestAnimationFrame:(f:()=>void)=>{assert.equal(patches.length,1,'partial already applied before paint');return scenario==='paint-timeout'?1:setImmediate(f);}};
+      setTimeout:()=>1,clearTimeout:()=>{},
+      requestAnimationFrame:(f:()=>void)=>{assert.equal(patches.length,scenario==='late'||scenario==='failed'?1:0,'only received bars apply before paint');return scenario==='paint-timeout'?1:setImmediate(f);}};
     const doc={visibilityState:'visible',addEventListener:()=>{},removeEventListener:()=>{}};
     let overlay: DeskLiveOverlay = {};
     const setOverlay = (update: (prev: DeskLiveOverlay) => DeskLiveOverlay) => { overlay = update(overlay); };
@@ -130,7 +131,7 @@ test('common candle runner applies before one continuation, including empty/3m p
         assert.ok(timeout<=DESK_HTTP_TIMEOUT_MS,'paint and continuation share the original budget');
         return withDeskRequestTimeout(signal, request, scenario==='paint-timeout'?10:timeout);
       },consumedMinuteIntent:{current:undefined},createMinuteAcquisition:()=>({cancel:()=>{cancelled++;}}),
-      HistoryBackfillPending,setOverlay};
+      HistoryBackfillPending,setOverlay,hasDisplayedCandlesRef:{current:false}};
     const runner=new Function(...Object.keys(deps),js+';return runDomain;')(...Object.values(deps));
     const partial={overlay:{candles:scenario==='late'||scenario==='failed'?[{time:6000,open:1,high:1,low:1,close:1,volume:1}]:[],officialCandles:[],candleAuthority:{acquisition:{state:'partial'}}}};
     const cleanup=runner('candles',async(ctx:typeof first)=>{
@@ -142,37 +143,62 @@ test('common candle runner applies before one continuation, including empty/3m p
     for(let i=0;i<4;i++)await flush();
     if(scenario==='paint-timeout') {
       await new Promise(r=>setTimeout(r,25));
-      assert.equal(failed,1);assert.equal(calls,1);assert.equal(patches.length,1);
+      assert.equal(failed,1);assert.equal(calls,1);assert.equal(patches.length,0);
       interval();await flush();assert.equal(calls,1);cleanup();assert.ok(cancelled>=1);continue;
     }
-    assert.equal(calls,2);assert.equal(patches.length,1);interval();await flush();assert.equal(calls,2,'in-flight poll cannot overlap continuation');
+    assert.equal(calls,2);assert.equal(patches.length,scenario==='late'||scenario==='failed'?1:0);interval();await flush();assert.equal(calls,2,'in-flight poll cannot overlap continuation');
     if(scenario==='late'){scope={...scope,identity:'000660'};cleanup();resolve({overlay:{candles:[]}});}
     else if(scenario==='failed')reject(Error('조회 실패'));
     else resolve({overlay:{candles:[]}});
     for(let i=0;i<3;i++)await flush();
-    assert.equal(patches.length,scenario==='late'||scenario==='failed'?1:2);
+    assert.equal(patches.length,1);
     if(scenario==='failed'){
       assert.equal(failed,1);assert.deepEqual(overlay.candles,partial.overlay.candles);assert.equal(overlay.candleAuthority?.acquisition?.state,'failed','actual fail preserves partial rows and failed display');
-      interval();await flush();assert.equal(calls,2,'no automatic full restart');
+      interval();await flush();assert.equal(calls,2,'ordinary polling waits for the scheduled retry');
     }
     if(scenario!=='late')cleanup();assert.ok(cancelled>=1);
   }
 });
 
-test('minute failure before any partial allows the next interval run to retry', async () => {
+test('minute failure before any partial schedules a bounded retry', async () => {
   const {HistoryBackfillPending}=await import('./history-backfill');
   const start=source.indexOf('  const runDomain = useCallback(');
   const js=ts.transpile(source.slice(start,source.indexOf('\n  // 정식 경로',start)),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None});
-  let interval!:()=>void;let calls=0,failed=0,applied=0;
+  let interval!:()=>void;let retry!:()=>void;let calls=0,failed=0,applied=0;
   const deps={domainScopeSession,useCallback:(f:unknown)=>f,adapter:{market:'kr',rules:KR_RULES,intervals:{candles:60000}},
     apply:()=>{applied++;},fail:()=>{failed++;},makeCtx:()=>({code:'005930',session:'UN',timeframe:'1m'}),
-    TodayResponseFence,responseStillCurrent,performance,window:{setInterval:(f:()=>void)=>{interval=f;return 1;},clearInterval:()=>{},addEventListener:()=>{},removeEventListener:()=>{}},
+    TodayResponseFence,responseStillCurrent,performance,window:{setTimeout:(f:()=>void,ms:number)=>{assert.equal(ms,5000);retry=f;return 1;},clearTimeout:()=>{},setInterval:(f:()=>void)=>{interval=f;return 1;},clearInterval:()=>{},addEventListener:()=>{},removeEventListener:()=>{}},
     document:{visibilityState:'visible',addEventListener:()=>{},removeEventListener:()=>{}},HIDDEN_VISIBILITY_STATE:'hidden',
     requestScope:{current:{identity:'005930',session:'UN',chartIdentity:'1m',executionIdentity:''}},
     DESK_HTTP_TIMEOUT_MS,deskDomainTimeoutMs,withDeskRequestTimeout,consumedMinuteIntent:{current:undefined},
-    createMinuteAcquisition:()=>({cancel:()=>{}}),HistoryBackfillPending,setOverlay:()=>{}};
+    createMinuteAcquisition:()=>({cancel:()=>{}}),HistoryBackfillPending,setOverlay:()=>{},hasDisplayedCandlesRef:{current:false}};
   const runner=new Function(...Object.keys(deps),js+';return runDomain;')(...Object.values(deps));
   const cleanup=runner('candles',async()=>{calls++;if(calls===1)throw Error('first page unavailable');return {overlay:{candles:[]}};});
   await flush();assert.equal(failed,1);assert.equal(applied,0);
-  interval();await flush();assert.equal(calls,2);assert.equal(applied,1);cleanup();
+  interval();await flush();assert.equal(calls,1);retry();await flush();assert.equal(calls,2);assert.equal(applied,1);cleanup();
+});
+
+test('failed continuation retries and an empty partial never applies', async () => {
+  const {HistoryBackfillPending}=await import('./history-backfill');
+  const start=source.indexOf('  const runDomain = useCallback(');
+  const js=ts.transpile(source.slice(start,source.indexOf('\n  // 정식 경로',start)),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None});
+  for (const received of [false,true]) {
+    let calls=0,applied=0,retry:(()=>void)|undefined;
+    const deps={domainScopeSession,useCallback:(f:unknown)=>f,adapter:{market:'kr',rules:KR_RULES,intervals:{}},
+      apply:()=>applied++,fail:()=>{},makeCtx:()=>({code:'005930',session:'UN',timeframe:'1m'}),TodayResponseFence,responseStillCurrent,performance,
+      window:{setTimeout:(f:()=>void,ms:number)=>{assert.equal(ms,5000);retry=f;return 1;},clearTimeout:()=>{},requestAnimationFrame:(f:()=>void)=>setImmediate(f),addEventListener:()=>{},removeEventListener:()=>{}},
+      document:{visibilityState:'visible',addEventListener:()=>{},removeEventListener:()=>{}},HIDDEN_VISIBILITY_STATE:'hidden',
+      requestScope:{current:{identity:'005930',session:'UN',chartIdentity:'1m',executionIdentity:''}},hasDisplayedCandlesRef:{current:false},
+      DESK_HTTP_TIMEOUT_MS,deskDomainTimeoutMs,withDeskRequestTimeout,consumedMinuteIntent:{current:undefined},createMinuteAcquisition:()=>({cancel:()=>{}}),
+      HistoryBackfillPending,setOverlay:()=>{}};
+    const runner=new Function(...Object.keys(deps),js+';return runDomain;')(...Object.values(deps));
+    const cleanup=runner('candles',async()=>{
+      calls++;if(calls===1)return {overlay:{candles:received?[{time:1,open:1,high:1,low:1,close:1,volume:1}]:[],candleAuthority:{acquisition:{state:'partial'}}}};
+      if(calls===2)throw Error('continuation failed');return {overlay:{candles:[{time:1,close:1}]}};
+    });
+    for(let i=0;i<5;i++)await flush();
+    assert.equal(calls,2);assert.equal(applied,received?1:0,'empty partial cannot paint');assert.ok(retry);
+    retry!();for(let i=0;i<3;i++)await flush();
+    assert.equal(calls,3,'failed partial cannot latch the runner');assert.equal(applied,received?2:1);cleanup();
+  }
 });

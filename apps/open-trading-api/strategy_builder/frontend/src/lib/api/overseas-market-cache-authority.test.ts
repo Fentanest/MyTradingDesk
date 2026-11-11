@@ -1,5 +1,5 @@
 /** N17: consume exact bytes emitted by the registered Go stale handler. Keep
- * rows/acquisition facts; expired base+optional authority cannot enter the cache.
+ * rows/acquisition facts and historical wire; expired current authority cannot enter the cache.
  * A synthetic JSON mock with independently invented mapping was rejected. */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -7,7 +7,7 @@ import test from "node:test";
 import { getOverseasLsChart, overseasChartExpiresAt } from "./overseas-market";
 
 const wire = readFileSync(new URL("../../../../../api-gateway-go/handlers/testdata/n17-expired-overseas.json", import.meta.url), "utf8");
-test("N17 actual Go expired response withdraws both authority layers and cache", async () => {
+test("N17 actual Go expired response keeps observations and withdraws current authority and cache", async () => {
  const previous = globalThis.fetch;
  let calls = 0;
  globalThis.fetch = (async () => { calls++; return new Response(wire, { status:200, headers:{"content-type":"application/json"} }); }) as typeof fetch;

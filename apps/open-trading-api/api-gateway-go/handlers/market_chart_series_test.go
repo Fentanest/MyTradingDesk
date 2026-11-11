@@ -175,15 +175,16 @@ func TestMinuteAcquisitionResponseKeepsPartialAndFailedRows(t *testing.T) {
 			Candles     []minuteOutCandle `json:"candles"`
 			Verified    bool              `json:"cache_verified"`
 			Acquisition chartAcquisition  `json:"chart_acquisition"`
+			Error       string            `json:"error"`
 		}
 		err = json.NewDecoder(res.Body).Decode(&body)
 		res.Body.Close()
 		wantStatus := 200
-		if state == "failed" {
-			wantStatus = 502
-		}
 		if state == "expired" {
 			wantStatus = 410
+		}
+		if state == "failed" && body.Error == "" {
+			t.Fatal("failure marker absent")
 		}
 		if err != nil || res.StatusCode != wantStatus || len(body.Candles) != 5 || body.Candles[4].V != 5 || body.Candles[0].Source != "LS" || body.Verified || body.Acquisition.State != state {
 			t.Fatalf("%s response lost rows/failure: %+v %v", state, body, err)

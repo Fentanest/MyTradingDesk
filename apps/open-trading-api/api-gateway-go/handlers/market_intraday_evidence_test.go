@@ -141,8 +141,8 @@ func TestN160aProductionR05USColdWarmStale(t *testing.T) {
 	failed.Store(true)
 	overseasChartNow = func() time.Time { return base.Add(20 * time.Second) }
 	third := n160aRequest(t, app, target)
-	if calls.Load() != 2 || bytes.Contains(third, raw) || !bytes.Contains(third, []byte(`"error":"cache_authority_expired"`)) {
-		t.Fatalf("N17 expired response did not withdraw raw authority: %s", third)
+	if calls.Load() != 2 || !bytes.Contains(third, raw) || !bytes.Contains(third, []byte(`"stale":true`)) {
+		t.Fatalf("expired response lost historical wire or stale marker: %s", third)
 	}
 	marketDataCache.mu.RLock()
 	stored := marketDataCache.items[key]

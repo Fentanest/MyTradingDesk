@@ -598,6 +598,8 @@ export type DeskLiveContext = {
   /** Server-owned US current-session authority. Missing/expired means current data is unavailable. */
   usAuthority?: Readonly<SessionAuthority>;
   chartValidation?: "reconnect" | "session_transition" | "periodic";
+  /** Current display presence; an empty chart needs a complete reacquisition. */
+  hasDisplayedCandles?: boolean;
   /** UC-4: renew an expired D forming lifetime from the server's last observation. */
   formingRenew?: boolean;
   /**

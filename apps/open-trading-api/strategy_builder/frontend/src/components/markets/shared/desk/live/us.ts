@@ -775,6 +775,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       rows: realMinutes, observation: series.deskChart?.apiObservation, minutes,
       asOf: series.deskChart?.asOf ?? (series.stateAsOf ? Date.parse(series.stateAsOf) / 1000 : undefined), native: !usMinuteGridExact(minutes),
       facts: candleAuthority(series), error: series.error, liveError: series.liveError,
+      hasDisplayedCandles: ctx.hasDisplayedCandles,
       liveLegOutcome: series.liveLegFailed ? "error" : undefined, emptyKind: series.emptyKind, retain: periodic.retain,
       notes: periodic.retain ? [periodic.note] : notes, emptyNotes: [emptySeriesNote({axisLabel: seriesAxisLabel(axis), unitLabel: `${ctx.timeframe}봉`, detail: series.emptyReason})],
     });
@@ -789,7 +790,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       indicators,
       overlay: { officialCandles: official, deskChart: series.deskChart, sessionFormingBar: null },
       liveBarPolicy: "desk_all_sessions",
-      partialNote: !display.length ? view.partialNote : notes.join(" · ") || undefined,
+      partialNote: [view.partialNote, ...notes.filter(note => !view.partialNote?.includes(note))].filter(Boolean).join(" · ") || undefined,
     });
   }
 
