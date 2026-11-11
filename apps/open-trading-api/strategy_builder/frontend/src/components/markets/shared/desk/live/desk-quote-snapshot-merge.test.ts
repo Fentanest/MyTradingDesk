@@ -11,6 +11,7 @@ import type { DeskLiveQuoteFrame, DeskLiveQuoteSnapshot } from "./types";
 import { toUsQuoteFrame } from "./us";
 import {
   createQuoteOnlyStore,
+  applyDisplayQuoteBootstrap,
   quoteSnapshotAfter,
   quoteSourceLabel,
 } from "./useQuoteOnlyStream";
@@ -247,4 +248,16 @@ test("US display uses the latest recorded session, keeps it through empty polls,
  assert.equal(store.getSnapshot().byCode.AAPL.price,352);
  store.applySnapshots([],"after","open",key);
  assert.equal(store.getSnapshot().byCode.AAPL.price,352);
+});
+
+test("closed US bootstrap retains feed_snapshot through the hook's actual normalization path", () => {
+  const store = createQuoteOnlyStore();
+  const key = "us:regular:closed:2026-11-11:AAPL";
+  store.reset(key);
+  const quote = raw({ market: "us", symbol: "AAPL", quote_axis: "after", price: 350.84, change: 3.84, change_pct: 1.11 });
+  applyDisplayQuoteBootstrap(store, { source: "ls-last-known", market: "us", quote_axis: "regular", quotes: [quote] },
+    "us", { axis: "regular", state: "closed", tradingDate: "2026-11-11" }, key);
+  assert.equal(store.getSnapshot().byCode.AAPL.price, 350.84);
+  assert.equal(store.getSnapshot().byCode.AAPL.source, "feed_snapshot");
+  assert.equal(store.getSnapshot().byCode.AAPL.changeRate, 1.11);
 });

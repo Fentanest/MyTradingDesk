@@ -21,6 +21,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   getLastKnownPrices,
   type LastKnownPriceAxis,
+  type LastKnownPricesResponse,
 } from "@/lib/api/market";
 import type { SessionAuthority } from "@/lib/api/session-authority";
 import type { MarketId } from "../types";
@@ -262,6 +263,24 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
   };
 }
 
+/** The hook's actual display bootstrap, also used by the closed-feed regression.
+ * Current-session frame filters belong to live events, not these snapshots. */
+export function applyDisplayQuoteBootstrap(
+  store: QuoteOnlyStore, response: LastKnownPricesResponse, market: MarketId,
+  quoteContext: QuoteAxisContext, connectionKey: string,
+): QuoteAxisState {
+  const quotes = response.quotes
+    .map((quote) => toLastKnownQuoteSnapshot(quote, market))
+    .filter((quote): quote is DeskLiveQuoteSnapshot => quote != null);
+  const axisState = quoteContext.state ?? (
+    quotes.some((quote) => (quote.source === "daily_close" || quote.source === "daily_close_full")) ? "closed" : "open"
+  );
+  store.applySnapshots(quotes, quoteContext.axis, market === "us" ? "open" : axisState, connectionKey);
+  if (response.query_failed || response.status === "error") store.fail("시세 조회 지연");
+  else store.settleBootstrap(connectionKey);
+  return axisState;
+}
+
 function quoteFrameMatchesCurrentAxis(
   frame: DeskLiveQuoteFrame,
   axis: DeskLiveAxis,
@@ -356,15 +375,7 @@ export function useQuoteOnlyStream({
           signal: abort.signal,
         });
         if (stopped) return;
-        const quotes = response.quotes
-          .map((quote) => toLastKnownQuoteSnapshot(quote, market))
-          .filter((quote): quote is DeskLiveQuoteSnapshot => quote != null);
-        inferredAxisState = quoteContext.state ?? (
-          quotes.some((quote) => (quote.source === "daily_close" || quote.source === "daily_close_full")) ? "closed" : "open"
-        );
-        store.applySnapshots(quotes, axis, market === "us" ? "open" : inferredAxisState, connectionKey);
-        if (response.query_failed || response.status === "error") store.fail("시세 조회 지연");
-        else store.settleBootstrap(connectionKey);
+        inferredAxisState = applyDisplayQuoteBootstrap(store, response, market, quoteContext, connectionKey);
       } catch (error) {
         if (!stopped && !abort.signal.aborted) {
           store.fail(screenText(error instanceof Error ? error.message : "", "마지막 체결 조회 실패"));
