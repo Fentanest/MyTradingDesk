@@ -133,7 +133,7 @@ mod tests {
     fn builder_f10_frontend_save_matches_watch_bot_fingerprint() {
         let frontend = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../strategy_builder/frontend");
         let output = std::process::Command::new("node").current_dir(frontend)
-            .args(["--conditions=import", "--import", "tsx", "src/lib/builder/param-ref-fixture.ts", "--fingerprints"])
+            .args(["--conditions=import", "--import", "tsx", "src/lib/builder/testdata/fingerprint-roundtrip.ts"])
             .output().expect("run the frontend importer and serializer (npm ci required)");
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let rows: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();

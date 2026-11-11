@@ -2,6 +2,28 @@ use super::*;
 use chrono::TimeZone;
 use std::collections::BTreeMap;
 
+// These loopback-only tests run with --test-threads=1. Restore consent even
+// when an assertion panics; the disabled-endpoint tests keep the default off.
+pub(super) struct MockLiveConsent(Option<std::ffi::OsString>);
+impl MockLiveConsent {
+    pub(super) fn enable() -> Self {
+        let previous = std::env::var_os("WTS_LIVE_ORDERS_ENABLED");
+        unsafe { std::env::set_var("WTS_LIVE_ORDERS_ENABLED", "true"); }
+        Self(previous)
+    }
+}
+impl Drop for MockLiveConsent {
+    fn drop(&mut self) {
+        unsafe {
+            if let Some(value) = &self.0 {
+                std::env::set_var("WTS_LIVE_ORDERS_ENABLED", value);
+            } else {
+                std::env::remove_var("WTS_LIVE_ORDERS_ENABLED");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn sw_p17_saved_daily_invalid_period_rejects_preview_start_and_run_now() {
     let root = std::env::temp_dir().join(format!(

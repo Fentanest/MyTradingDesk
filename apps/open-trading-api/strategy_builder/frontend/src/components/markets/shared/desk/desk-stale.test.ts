@@ -131,6 +131,7 @@ function orderHarness(market = "kr", preview = false, mutation?: () => Promise<V
   const forbidden = () => { throw new Error("order API must not be called"); };
   const props: Value = { market, code: market === "kr" ? "005930" : "AAPL", name: "합성 종목", session: market === "kr" ? "UN" : "regular", exchange: "NAS", lastPrice: 100, enabled: true, onRefresh() {}, account: { accountNo: "fixture-account-a", productCode: "fixture" } };
   const loaded = load("DeskTradePanel.tsx", r, {
+    "@/hooks/useLiveOrders": { useLiveOrders: () => ({ enabled: true, message: null }) },
     "@/hooks": { useAuth: () => auth, useExecutionBroker: () => broker },
     "@/lib/api/order-resolution": { getOrderCapability: read("capability"), previewOrder: preview ? read("preview") : forbidden },
     "@/lib/api/orders": { cancelOrder: mutation ?? forbidden, executeOrder: mutation ?? forbidden, modifyOrder: mutation ?? forbidden, clearAccountCache: forbidden },
@@ -357,6 +358,7 @@ function controllerHarness() {
     "@/lib/api/session-authority": {
       SessionAuthorityLifetime: class {
         reset() {} value() { return { state: "unavailable", reason: "fixture" }; }
+        orderValue() { return { state: "unavailable", reason: "fixture" }; }
         refresh(exchange: string) { const response = deferred(); requests.push({ exchange, ...response }); return response.promise; }
       }, sessionAuthorityRefreshDue: () => false,
     },
@@ -1278,7 +1280,7 @@ test("R4: initial minutes use the shared window; backfill stops at 60s, ignores 
 test("ENDUSER2: both order panels hide mixed and unknown codes without changing block state", async () => {
   for (const market of ["kr", "us"]) {
     const h = await readyOrder(market);
-    for (const reason of ["주문 차단: n18_domestic_evening_blocked", "unknown_internal_reason", "주문 차단: future_block_code"]) {
+    for (const reason of ["주문 차단: session_unavailable", "unknown_internal_reason", "주문 차단: future_block_code"]) {
       h.r.seedOrderError(reason);
       const c = h.r.render();
       const controller = { ...c, submitDisabledReason: reason,
@@ -1286,7 +1288,7 @@ test("ENDUSER2: both order panels hide mixed and unknown codes without changing 
         state: { ...c.state, buyableError: reason } };
       const html = renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller }));
       assert.doesNotMatch(html, /n18_|unknown_internal_reason|future_block_code/);
-      assert.match(html, reason.includes("n18_") ? /현재 거래 시간에는 주문할 수 없습니다/ : /주문 조건을 확인해 주세요/);
+      assert.match(html, reason.includes("session_unavailable") ? /현재 거래 시간에는 주문할 수 없습니다/ : /주문 조건을 확인해 주세요/);
       assert.match(html, /disabled=""/);
       assert.equal(controller.submitDisabledReason, reason, "display translation never changes the blocking input");
     }
@@ -1315,7 +1317,7 @@ test("ENDUSER2: today's read starts while independent chart acknowledgement is p
 test("ENDUSER2: capability block remains authoritative before any preview or send", async () => {
   const h = orderHarness();
   await h.r.settle();
-  const reason = "n18_domestic_evening_blocked";
+  const reason = "session_unavailable";
   const request = h.calls.capability.at(-1);
   request.resolve(h.capability(request, { block_reason: reason }));
   await h.r.settle();

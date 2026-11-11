@@ -1761,6 +1761,7 @@ mod n6_tests {
 
     #[tokio::test]
     async fn prepared_transport_preserves_slices_and_propagates_gateway_rejection() {
+    let _consent = super::super::tests::MockLiveConsent::enable();
         use axum::http::StatusCode;
         for blocked in [false, true] {
             let orders = Arc::new(Mutex::new(Vec::<Value>::new()));
@@ -1977,6 +1978,7 @@ mod b4_tests {
 
     #[tokio::test]
     async fn normalized_plan_matches_mock_submit_and_failed_cancel_keeps_pending() {
+    let _consent = super::super::tests::MockLiveConsent::enable();
         use axum::{routing::post, Json, Router};
         use std::sync::{Arc, Mutex};
         let sent = Arc::new(Mutex::new(Vec::<Value>::new()));

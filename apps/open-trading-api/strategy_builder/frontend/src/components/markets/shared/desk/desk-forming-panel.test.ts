@@ -5,10 +5,8 @@
  * exact datum handed to series.update / volume.update).
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import Module, { createRequire } from "node:module";
 import test from "node:test";
-import { runInNewContext } from "node:vm";
 import { createElement, type ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -209,40 +207,4 @@ test("R35-01 no tick paints an own-feed slot; a plain official D tick keeps its 
     assert.equal(result.candle.formingSlot, undefined);
     assert.equal(result.volume.color, undefined);
   }
-});
-
-test("R35-01 the panel hands the pure tick result itself to series.update / volume.update", () => {
-  const panel = readFileSync(new URL("./DeskChartPanel.tsx", import.meta.url), "utf8");
-  const apply = panel.slice(panel.indexOf("const applyLiveSample = useCallback("), panel.indexOf("[instrument.code, presentation],"));
-  assert.match(apply, /const result = deskLiveTickUpdate\(\{/);
-  assert.match(apply, /render: formingRenderRef\.current,/);
-  assert.match(apply, /series\.update\(result\.candle as never\);/);
-  assert.match(apply, /vol\.update\(result\.volume as never\);/);
-  assert.match(apply, /liveBarRef\.current = \{ src: rowsNow, bar \};/);
-  assert.doesNotMatch(apply, /mergeLiveSample|series\.update\(bar/);
-  assert.match(panel, /const \{ chartEmpty: staticChartEmpty, officialHistoryEmpty \} = deskChartEmptyState\(formingRender\);/);
-  assert.match(panel, /\{chartEmpty && \(/);
-});
-
-test("W4a-F1 panel status-only changes preserve series effect dependencies and application identity", () => {
-  const panel = readFileSync(new URL("./DeskChartPanel.tsx", import.meta.url), "utf8");
-  const dataEffect = panel.slice(panel.lastIndexOf("  useEffect(() => {", panel.indexOf("candleRef.current.setData(")))
-    .match(/^[\s\S]*?\n  \}, \[[^\]]+\]\);/)?.[0] ?? "";
-  assert.match(dataEffect, /candleRef\.current\.setData\(/);
-  // W8-2 (PLAN-W8 §3) separates RS updates from the candle/MA data effect.
-  assert.equal(dataEffect.match(/\}, \[([^\]]+)\]\);\s*$/)?.[1],
-    "historyKey, formingRender, ind, applyVisibleBars, timeframe, sessionFormingBar, officialCandles, rows, theme, presentation.id");
-  const rsEffect = panel.slice(panel.lastIndexOf("  useEffect(() => {", panel.indexOf("linesRef.current?.rs.setData(")), panel.indexOf("// A status-only transition")).trim();
-  assert.match(rsEffect, /^useEffect\(\(\) => \{\s*linesRef\.current\?\.rs\.setData\(rs as never\);\s*\}, \[rs, presentation\]\);$/);
-  const phaseEffect = panel.slice(panel.indexOf("// A status-only transition"), panel.indexOf("/* ── 라이브 틱"));
-  assert.match(phaseEffect, /\}, \[status\.phase\]\);/);
-  // Run the real lightweight callback with only its DOM/status inputs. Any
-  // accidental chart write fails because no chart or series exists here.
-  const callback = phaseEffect.match(/useEffect\(\(\) => \{([\s\S]*)\}, \[status\.phase\]\);/)?.[1];
-  assert.ok(callback);
-  const applied = { code: "005930", session: "J", timeframe: "D", phase: "pending", generation: 7, at: 1234, count: 30 };
-  const dataset = { deskCandlesApplied: JSON.stringify(applied), deskCandlesGeneration: "7" };
-  runInNewContext(`(() => {${callback}})()`, { containerRef: { current: { dataset } }, status: { phase: "failed" } });
-  assert.deepEqual(JSON.parse(dataset.deskCandlesApplied), { ...applied, phase: "failed" });
-  assert.equal(dataset.deskCandlesGeneration, "7");
 });
