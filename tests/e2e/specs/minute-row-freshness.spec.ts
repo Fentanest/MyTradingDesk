@@ -1,7 +1,8 @@
 /** Browser value guard: stale and fresh minute rows keep distinct actual colors. */
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { expect, test, type Page } from "../support/n13-offline";
+import { expect, test } from "../support/n13-offline";
+import type { Page } from "@playwright/test";
 
 test.use({ launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } });
 const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:18080";

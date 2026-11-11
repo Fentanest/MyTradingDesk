@@ -15,7 +15,7 @@ const authority = (asOf: number) => ({
   slot_generation: hash("c"), calendar_generation: hash("d"), authority_generation: hash("e"),
 });
 function response(period: string, limit: number, corrected: boolean, asOf: number) {
-  const boundary = first + (corrected ? 600 : 420);
+  const boundary = first + 120; // Actual observed window, exactly the two received rows.
   const bars = [first, first + 60].map((ts, index) => ({
     ts, ts_end: ts + 60, local_date: "20260909", local_time: index ? "093100" : "093000",
     local_time_end: index ? "093200" : "093100", trading_date: date, session: "regular",

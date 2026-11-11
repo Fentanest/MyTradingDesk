@@ -31,6 +31,7 @@ for (const market of ["kr", "us"] as const) for (const failure of [false, true])
         market_trading_date: "20261105", confirmation_scope_id: "fixture", basis: "confirmed", calendar_state: "KnownOpen", capability_revision: "fixture",
         broker_capabilities: brokerCapabilities("ls"), block_reason: "주문 차단: session_unavailable",
       } });
+      if (p.endsWith("/execution/live-orders")) return route.fulfill({ json: { enabled: true } });
       if (p.endsWith("/execution/providers")) return route.fulfill({ json: { providers: [{ provider: "ls", label: "LS증권", profiles: ["prod"] }], default_provider: "ls", default_profile: "prod" } });
       if (p.endsWith("/overseas-stock/capabilities")) return route.fulfill({ json: { overseas: true, reservation: false, policy: { enabled: true } } });
       const minute = p.includes("/minute-candles/") || p.includes("/overseas/candles/") && /m$/.test(u.searchParams.get("period") ?? "");

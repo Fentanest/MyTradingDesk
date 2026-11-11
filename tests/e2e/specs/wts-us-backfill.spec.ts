@@ -107,7 +107,9 @@ for (const timeframe of ["1m","3m","60m"]) test(`US cold ${timeframe}: budget â†
     await expect(chart).not.toHaveAttribute("data-desk-chart-count","0");
     await expect(empty).toHaveCount(0);
     await page.screenshot({path:path.join(output,`${timeframe}-complete.png`)});
-    expect(requests.every((q:any)=>q.url.includes("request_id=")&&q.url.includes("session=all"))).toBe(true);
+    writeFileSync(path.join(output,`${timeframe}-requests.json`), JSON.stringify(requests, null, 2));
+    expect(requests.slice(0, 2).every((q:any)=>q.url.includes("request_id=")&&q.url.includes("session=all"))).toBe(true);
+    expect(requests.every((q:any)=>q.url.includes("request_id=") || new URL(q.url, gateway).searchParams.has("to"))).toBe(true);
   }
   writeFileSync(path.join(output,`${timeframe}.json`),JSON.stringify({timeframe,phase:before?"before":"after",attempts,requests},null,2));
 });

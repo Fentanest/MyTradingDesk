@@ -6,7 +6,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 const base = process.env.WEB_GATEWAY_URL!;
 const output = process.env.N13_ARTIFACT_DIR!;
-const krPath = process.env.W3_KR_PATH ?? "/markets";
+const krPath = process.env.W3_KR_PATH ?? "/trading/markets";
 const usPath = process.env.W3_US_PATH ?? "/trading/markets/overseas-stock";
 test.use({ serviceWorkers: "block", video: "off", trace: "off", launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } });
 const hash = (c: string) => c.repeat(64);

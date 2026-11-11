@@ -26,7 +26,7 @@ test.describe("정식 국장·미장 데스크", () => {
     const settings = page.getByRole("dialog", { name: "데스크 설정" });
     await expect(settings).toBeVisible();
     await expect(settings.getByText("연결 계좌 — 주문/계좌 브로커")).toBeVisible();
-    await expect(settings.getByText("종목 마스터파일", { exact: true })).toBeVisible();
+    await expect(settings.getByText("종목 목록", { exact: true })).toBeVisible();
     await expect(settings.getByText("시세 인증", { exact: true })).toBeVisible();
     await expect(settings.getByText(/키움증권은.*실계좌/)).toBeVisible();
     await settings.getByRole("button", { name: "설정 닫기" }).last().click();
@@ -52,7 +52,7 @@ test.describe("정식 국장·미장 데스크", () => {
     );
   });
 
-  test("데스크톱 분봉 첫 요청은 20,000봉 깊이를 유지한다", async ({ page }) => {
+  test("분봉 첫 요청은 canonical 표시 창과 지표 워밍업 1,680봉을 요청한다", async ({ page }) => {
     const minuteRequests: string[] = [];
     page.on("request", (request) => {
       if (
@@ -73,7 +73,7 @@ test.describe("정식 국장·미장 데스크", () => {
     );
     await page.locator('[data-desk-timeframe-option="1m"]').click();
     const request = await requestPromise;
-    expect(new URL(request.url()).searchParams.get("limit")).toBe("20000");
+    expect(new URL(request.url()).searchParams.get("limit")).toBe("1680");
     await page.waitForTimeout(300);
     const beforeResize = minuteRequests.length;
     await page.setViewportSize({ width: 899, height: 900 });

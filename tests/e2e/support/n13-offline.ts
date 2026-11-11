@@ -184,6 +184,13 @@ export const test = base.extend<{ n13Network: NetworkCounters }>({
       }
       if (!url.pathname.includes("/api/") && url.pathname !== "/api") return route.fallback();
       const pathname = url.pathname.replace(/^\/(trading|backtest|watch-live)(?=\/api\/)/, "");
+      if (pathname === "/api/markets/realtime/minute-candles/cancel" && request.method() === "POST") {
+        const body = request.postDataJSON() as { request_id?: unknown };
+        counters.fixtureRequests += 1;
+        return route.fulfill(typeof body.request_id === "string" && body.request_id.length > 0
+          ? json({ state: "cancelled", gate_closed: true, core_ack: true })
+          : json({ error: "request_id_required" }, 400));
+      }
       if (pathname === "/api/workspace/backtester/stocks" && request.method() === "GET") {
         counters.fixtureRequests += 1;
         return route.fulfill(json({ status: "success", data: { user: "n13-fixture", mode: "prod", count: 0, entries: [] } }));

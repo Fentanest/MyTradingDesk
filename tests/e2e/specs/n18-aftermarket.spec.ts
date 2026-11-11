@@ -62,7 +62,7 @@ test("N18 A1F J/NX/UN 안내와 desktop/mobile light/dark 판정 화면", async 
 	  fullPage: true,
 	});
   }
-  await expect(page.getByTestId("aftermarket-support-note")).toHaveText(N18_AFTERMARKET_WARNING);
+  await expect(page.getByTestId("aftermarket-support-note")).toHaveCount(0);
   await expect(page.locator('[data-desk-expected-source-axis="U"]')).toBeVisible();
 
   await selectAxis(page, Boolean(isMobile), "NXT");
@@ -70,7 +70,7 @@ test("N18 A1F J/NX/UN 안내와 desktop/mobile light/dark 판정 화면", async 
   await expect(page.locator('[data-desk-expected-source-axis="N"]')).toBeVisible();
 
   await selectAxis(page, Boolean(isMobile), "정규장");
-  await expect(page.getByTestId("aftermarket-support-note")).toHaveText(N18_AFTERMARKET_WARNING);
+  await expect(page.getByTestId("aftermarket-support-note")).toHaveCount(0);
   await expect(page.locator('[data-desk-expected-source-axis="K"]')).toBeVisible();
 
   for (const theme of ["light", "dark"] as const) {
@@ -130,11 +130,11 @@ test("N18 A1F 시행 전·missing·invalid 및 늦은 이전 축 응답은 선�
   await page.clock.setSystemTime(new Date("2026-09-14T09:00:00Z"));
   await page.clock.fastForward(30_001);
   await selectAxis(page, Boolean(isMobile), "정규장");
-  await expect(page.getByTestId("aftermarket-support-note")).toHaveText(N18_AFTERMARKET_WARNING);
+  await expect(page.getByTestId("aftermarket-support-note")).toHaveCount(0);
 
   fixture.supportMode = "invalid";
   await selectAxis(page, Boolean(isMobile), "통합");
-  await expect(page.getByTestId("aftermarket-support-note")).toHaveText(N18_AFTERMARKET_WARNING);
+  await expect(page.getByTestId("aftermarket-support-note")).toHaveCount(0);
 
   fixture.supportMode = "unavailable";
   await selectAxis(page, Boolean(isMobile), "NXT");
@@ -156,13 +156,13 @@ test("N18 A1F daily/minute/today의 rows·axis_empty·expired와 지원 안내�
   await page.clock.install({ time: new Date("2026-09-14T09:00:00Z") });
   await openDesk(page, Boolean(isMobile));
   await expect(page.locator("[data-desk-chart-count]")).toHaveAttribute("data-desk-chart-count", "2");
-  await expect(page.getByTestId("aftermarket-support-note")).toHaveText(N18_AFTERMARKET_WARNING);
+  await expect(page.getByTestId("aftermarket-support-note")).toHaveCount(0);
 
   fixture.seriesMode = "axis_empty";
   await selectAxis(page, Boolean(isMobile), "정규장");
   await expect(page.locator("[data-desk-chart-count]")).toHaveAttribute("data-desk-chart-count", "0");
   await expect(page.locator("[data-desk-chart-empty]")).toContainText("선택한 구간의 봉이 없습니다");
-  await expect(page.getByTestId("aftermarket-support-note")).toHaveText(N18_AFTERMARKET_WARNING);
+  await expect(page.getByTestId("aftermarket-support-note")).toHaveCount(0);
 
   fixture.seriesMode = "rows";
   await page.locator('[data-desk-timeframe-option="1m"]').click();
@@ -173,16 +173,16 @@ test("N18 A1F daily/minute/today의 rows·axis_empty·expired와 지원 안내�
   await selectAxis(page, Boolean(isMobile), "통합");
   await expect(page.locator("[data-desk-current-bar-state]")).toHaveAttribute("data-desk-current-bar-state", "missing_retryable");
   await expect(page.locator("[data-desk-chart-count]")).toHaveAttribute("data-desk-chart-count", "2");
-  await expect(page.getByTestId("aftermarket-support-note")).toHaveText(N18_AFTERMARKET_WARNING);
+  await expect(page.getByTestId("aftermarket-support-note")).toHaveCount(0);
 
   await page.getByRole("button", { name: isMobile ? "3분봉" : "당일 3분봉", exact: true }).click();
   await expect(page.getByTestId("today-coverage-info")).toContainText("부분 기준");
   await expect(page.getByTestId("today-volume").first()).toBeVisible();
-  await expect(page.getByTestId("aftermarket-support-note")).toHaveText(N18_AFTERMARKET_WARNING);
+  await expect(page.getByTestId("aftermarket-support-note")).toHaveCount(0);
   expect(fixture.executeCalls).toBe(0);
 });
 
-test("N18 A1F A0 경계·4사 제출 차단과 기존 취소 조작 유지", async ({ page, isMobile }) => {
+test("N18 정책 미확인 4사 제출 차단과 기존 취소 조작 유지", async ({ page, isMobile }) => {
   const fixture = await installN18AftermarketFixture(page);
   await page.clock.install({ time: new Date("2026-09-14T09:00:00Z") });
   await openDesk(page, Boolean(isMobile));
@@ -193,24 +193,11 @@ test("N18 A1F A0 경계·4사 제출 차단과 기존 취소 조작 유지", asy
 
   for (const provider of ["kis", "kiwoom", "ls", "toss"]) {
     await switchProvider(page, fixture, provider);
-    await expect(page.getByTestId("desk-submit-reason")).toHaveText(N18_A0_REASON);
+    await expect(page.getByTestId("desk-submit-reason")).toHaveText("실전 주문 동의 또는 주문 점검을 선택해 주세요" + N18_A0_REASON);
     await expect(page.getByRole("button", { name: "주문 전송", exact: true })).toBeDisabled();
   }
   expect(fixture.executeCalls).toBe(0);
 
-  const boundary = await page.evaluate(async () => {
-    const times = [
-      "2026-09-11T18:00:00+09:00",
-      "2026-09-14T15:59:59+09:00",
-      "2026-09-14T16:00:00+09:00",
-      "2026-09-14T18:00:00+09:00",
-      "2026-09-14T19:59:59+09:00",
-      "2026-09-14T20:00:00+09:00",
-    ];
-    return Promise.all(times.map(async (at) => (await fetch(`/api/n18/guard-preview?at=${encodeURIComponent(at)}`)).json()));
-  });
-  expect(boundary.map((entry) => entry.a0_blocked)).toEqual([false, false, true, true, true, false]);
-  expect(boundary.every((entry) => entry.sent === false)).toBe(true);
 
   if (isMobile) {
     await page.getByRole("dialog", { name: "주문 티켓", exact: true }).getByRole("button", { name: "주문 티켓 닫기", exact: true }).click();

@@ -234,10 +234,6 @@ function capability(fixture: N18AftermarketFixture, provider: string) {
   }, fixture);
 }
 
-function a0Blocked(at: string) {
-  return at.slice(0, 10) >= "2026-09-14" && at.slice(11, 19) >= "16:00:00" && at.slice(11, 19) < "20:00:00";
-}
-
 async function fulfillOwnedRoute(route: Route, fixture: N18AftermarketFixture) {
   const request = route.request();
   const url = new URL(request.url());
@@ -310,10 +306,6 @@ async function fulfillOwnedRoute(route: Route, fixture: N18AftermarketFixture) {
     if (!["1", "2", "3"].includes(dataGB)) return route.fulfill(json({ status: "error", message: "DATA_GB must be one of 1, 2, or 3" }, 400));
     fixture.compInterestBrokerCalls += 1;
     return route.fulfill(json({ rt_cd: "0", tr_id: "HHPST070200C0", query: { DATA_GB: dataGB }, output: [], output1: [], output2: [] }));
-  }
-  if (pathname === "/api/n18/guard-preview" && method === "GET") {
-    const at = url.searchParams.get("at") ?? "";
-    return route.fulfill(json({ at, a0_blocked: a0Blocked(at), sent: false }));
   }
   return route.fallback();
 }
