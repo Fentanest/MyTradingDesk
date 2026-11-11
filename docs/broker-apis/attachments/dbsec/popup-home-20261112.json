@@ -1,0 +1,31 @@
+{
+  "broker": "dbsec",
+  "screen": "home",
+  "url": "https://www.dbsec.co.kr/main/main.do",
+  "collectedAt": "2026-11-11T15:25:25.593Z",
+  "desktop": {
+    "viewport": "desktop",
+    "url": "https://www.dbsec.co.kr/main/main.do",
+    "finalUrl": "https://www.dbsec.co.kr/main/main.do",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:25:10.353Z",
+    "error": null,
+    "elementsCount": 0,
+    "elements": []
+  },
+  "mobile": {
+    "viewport": "mobile",
+    "url": "https://www.dbsec.co.kr/main/main.do",
+    "finalUrl": "https://www.dbsec.co.kr/main/main.do",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:25:18.055Z",
+    "error": null,
+    "elementsCount": 0,
+    "elements": []
+  },
+  "summary": {
+    "hasPopupsOrBanners": false,
+    "desktopCount": 0,
+    "mobileCount": 0
+  }
+}

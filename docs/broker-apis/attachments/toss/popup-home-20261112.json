@@ -1,0 +1,49 @@
+{
+  "broker": "toss",
+  "screen": "home",
+  "url": "https://tossinvest.com",
+  "collectedAt": "2026-11-11T15:26:52.411Z",
+  "desktop": {
+    "viewport": "desktop",
+    "url": "https://tossinvest.com",
+    "finalUrl": "https://www.tossinvest.com/",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:26:34.731Z",
+    "error": null,
+    "elementsCount": 1,
+    "elements": [
+      {
+        "type": "dialog",
+        "tag": "DIV",
+        "id": "radix-_R_kjkracaqudi6_",
+        "className": "tw1n-1yoh4aa0",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 300,
+          "height": 96,
+          "top": 425,
+          "left": 119
+        },
+        "text": "요즘 어디로 돈이 몰리는지 보여요\n\n새로워진 '지금 뜨는 산업'에서 거래대금 순으로도 볼 수 있어요.",
+        "links": [],
+        "images": []
+      }
+    ]
+  },
+  "mobile": {
+    "viewport": "mobile",
+    "url": "https://tossinvest.com",
+    "finalUrl": "https://www.tossinvest.com/",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:26:43.535Z",
+    "error": null,
+    "elementsCount": 0,
+    "elements": []
+  },
+  "summary": {
+    "hasPopupsOrBanners": true,
+    "desktopCount": 1,
+    "mobileCount": 0
+  }
+}

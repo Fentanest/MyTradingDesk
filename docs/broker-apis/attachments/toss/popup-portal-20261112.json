@@ -1,0 +1,31 @@
+{
+  "broker": "toss",
+  "screen": "portal",
+  "url": "https://developers.tossinvest.com",
+  "collectedAt": "2026-11-11T15:26:00.179Z",
+  "desktop": {
+    "viewport": "desktop",
+    "url": "https://developers.tossinvest.com",
+    "finalUrl": "https://developers.tossinvest.com/docs",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:25:43.038Z",
+    "error": null,
+    "elementsCount": 0,
+    "elements": []
+  },
+  "mobile": {
+    "viewport": "mobile",
+    "url": "https://developers.tossinvest.com",
+    "finalUrl": "https://developers.tossinvest.com/docs",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:25:51.961Z",
+    "error": null,
+    "elementsCount": 0,
+    "elements": []
+  },
+  "summary": {
+    "hasPopupsOrBanners": false,
+    "desktopCount": 0,
+    "mobileCount": 0
+  }
+}

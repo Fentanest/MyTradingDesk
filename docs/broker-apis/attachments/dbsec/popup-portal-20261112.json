@@ -1,0 +1,67 @@
+{
+  "broker": "dbsec",
+  "screen": "portal",
+  "url": "https://openapi.dbsec.co.kr",
+  "collectedAt": "2026-11-11T15:24:41.117Z",
+  "desktop": {
+    "viewport": "desktop",
+    "url": "https://openapi.dbsec.co.kr",
+    "finalUrl": "https://openapi.dbsec.co.kr/intro",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:24:25.678Z",
+    "error": null,
+    "elementsCount": 1,
+    "elements": [
+      {
+        "type": "layer/banner",
+        "tag": "DIV",
+        "id": "__notice_dialog__",
+        "className": "modal notice_dialog show",
+        "position": "fixed",
+        "zIndex": 1060,
+        "rect": {
+          "width": 1440,
+          "height": 900,
+          "top": 0,
+          "left": 0
+        },
+        "text": "[시스템점검] 서비스 이용 일시중단 안내 (26.11.14)\n내용\n\n항상 DB증권을 이용해 주시는 고객 여러분께 진심으로 감사 드립니다.\n\n\n\n\n금주 토요일 시스템 안정성 개선 패치가 예정되어 있어, 아래와 같이 시스템 점검을 실시할 예정입니다.\n\n\n\n\n이로 인해 일부 서비스가 원활하지 않을 수 있으니, 이용에 참고하시기 바랍니다.\n\n\n\n\n1. 작업내용 : 시스템 안정성 개선 작업\n\n\n\n\n2. 중단일시:  2026년 11월14일 (토) 09:30 ~ 17:30 \n\n     ※ 작업 환경에 따라 중단시간이 변경 될 수 있습니다.\n\n\n\n\n3. 서비스 중단범위 : RestAPI 및 Websocket 서비스 전체, OpenAPI 신청/해지 서비스(홈페이지)\n\n\n\n\n고객님께 보다 편리하고 안정적인 서비스 제공을 위해 아래와 같이 시스템 점검을 실시할 예정입니다.\n\n\n\n\n이로 인해 일부 서비스가 원활하지 않을 수 있으니 이용에 참고하시기  바랍니다\n\n오늘 하루 닫기\n닫기",
+        "links": [],
+        "images": []
+      }
+    ]
+  },
+  "mobile": {
+    "viewport": "mobile",
+    "url": "https://openapi.dbsec.co.kr",
+    "finalUrl": "https://openapi.dbsec.co.kr/intro",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:24:33.797Z",
+    "error": null,
+    "elementsCount": 1,
+    "elements": [
+      {
+        "type": "layer/banner",
+        "tag": "DIV",
+        "id": "__notice_dialog__",
+        "className": "modal notice_dialog show",
+        "position": "fixed",
+        "zIndex": 1060,
+        "rect": {
+          "width": 390,
+          "height": 844,
+          "top": 0,
+          "left": 0
+        },
+        "text": "[시스템점검] 서비스 이용 일시중단 안내 (26.11.14)\n내용\n\n항상 DB증권을 이용해 주시는 고객 여러분께 진심으로 감사 드립니다.\n\n\n\n\n금주 토요일 시스템 안정성 개선 패치가 예정되어 있어, 아래와 같이 시스템 점검을 실시할 예정입니다.\n\n\n\n\n이로 인해 일부 서비스가 원활하지 않을 수 있으니, 이용에 참고하시기 바랍니다.\n\n\n\n\n1. 작업내용 : 시스템 안정성 개선 작업\n\n\n\n\n2. 중단일시:  2026년 11월14일 (토) 09:30 ~ 17:30 \n\n     ※ 작업 환경에 따라 중단시간이 변경 될 수 있습니다.\n\n\n\n\n3. 서비스 중단범위 : RestAPI 및 Websocket 서비스 전체, OpenAPI 신청/해지 서비스(홈페이지)\n\n\n\n\n고객님께 보다 편리하고 안정적인 서비스 제공을 위해 아래와 같이 시스템 점검을 실시할 예정입니다.\n\n\n\n\n이로 인해 일부 서비스가 원활하지 않을 수 있으니 이용에 참고하시기  바랍니다\n\n오늘 하루 닫기\n닫기",
+        "links": [],
+        "images": []
+      }
+    ]
+  },
+  "summary": {
+    "hasPopupsOrBanners": true,
+    "desktopCount": 1,
+    "mobileCount": 1
+  }
+}
