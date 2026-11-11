@@ -132,12 +132,13 @@ pub(super) fn stale_quote_block_reason(
     Some("시세 지연 · 실전 지정가 주문 건너뜀")
 }
 
-/// Classify the user's requested order, not an adapter's marketable-limit wire
-/// encoding. Only an explicitly selected live limit needs the quote boundary.
+/// Match the original live-order safety boundary using the actual wire format.
 pub(super) fn order_quote_block_reason(
-    config: &super::WatchBotJobConfig, price_is_live: bool,
+    config: &super::WatchBotJobConfig,
+    price_is_live: bool,
+    order_is_limit: bool,
 ) -> Option<&'static str> {
-    stale_quote_block_reason(config.dry_run, price_is_live, config.order_price_type.as_deref() == Some("limit"))
+    stale_quote_block_reason(config.dry_run, price_is_live, order_is_limit)
 }
 
 /// B4 — active volatility interruption / market halt gate. Only new BUYs are
@@ -345,22 +346,29 @@ mod tests {
     }
 
     #[test]
-    fn degate_requested_order_kind_keeps_only_live_limit_quote_boundary() {
-        use super::super::{execution_policy,WatchBotMoney};
-        for (dry,requested,live,blocked) in [
-            (false,Some("limit"),false,true),(true,Some("limit"),false,false),
-            (false,None,false,false),(false,Some("limit"),true,false),
+    fn degate_wire_order_format_keeps_original_live_limit_quote_boundary() {
+        use super::super::{execution_policy, WatchBotMoney};
+        for (money, requested, dry, live, wire_limit, wire_price, blocked) in [
+            (WatchBotMoney::USD, None, false, false, true, 10.05, true),
+            (WatchBotMoney::KRW, None, false, false, false, 0.0, false),
+            (WatchBotMoney::USD, None, true, false, true, 10.05, false),
+            (WatchBotMoney::USD, None, false, true, true, 10.05, false),
+            (WatchBotMoney::USD, Some("limit"), false, false, true, 10.05, true),
         ] {
-            let config:super::super::WatchBotJobConfig=serde_json::from_value(serde_json::json!({
-                "id":"boundary","name":"boundary","strategy_name":"fixture",
-                "dry_run":dry,"order_price_type":requested
+            let config: super::super::WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+                "id":"boundary", "name":"boundary", "strategy_name":"fixture",
+                "dry_run":dry, "order_price_type":requested
             })).unwrap();
-            // US market requests retain the existing marketable-limit wire plan.
-            let submission=execution_policy::OrderSubmission::build(
-                execution_policy::execution_capabilities("ls",WatchBotMoney::USD),requested,10.0,true,0.5).unwrap();
-            assert!(submission.is_limit());
-            assert!((submission.price-10.05).abs()<1e-9);
-            assert_eq!(order_quote_block_reason(&config,live),if blocked {Some("시세 지연 · 실전 지정가 주문 건너뜀")} else {None});
+            let submission = execution_policy::OrderSubmission::build(
+                execution_policy::execution_capabilities("ls", money), requested, 10.0, true, 0.5
+            ).unwrap();
+            assert_eq!(submission.is_limit(), wire_limit);
+            assert_eq!(submission.order_type(), if wire_limit { "limit" } else { "market" });
+            assert!((submission.price - wire_price).abs() < 1e-9);
+            assert_eq!(
+                order_quote_block_reason(&config, live, submission.is_limit()),
+                if blocked { Some("시세 지연 · 실전 지정가 주문 건너뜀") } else { None }
+            );
         }
     }
 

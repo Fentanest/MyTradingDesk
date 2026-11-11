@@ -1389,7 +1389,6 @@ impl WatchBotManager {
                                 }
                             }
                         }
-
                     }
                     let mut boundary_evidence = boundary_minute_grid
                         .as_ref()
@@ -1452,7 +1451,7 @@ impl WatchBotManager {
                         candles,
                         candle_source_error,
                         required_candle_end,
-                            boundary_evidence,
+                        boundary_evidence,
                     )
                 };
                 let intraday_signal = !protection_only
@@ -3069,7 +3068,7 @@ impl WatchBotManager {
                 let order_is_limit = submission.is_limit();
                 // B6: refuse a live limit order priced off a stale fallback quote.
                 if let Some(reason) = super::execution_quality::order_quote_block_reason(
-                    &updated.config, candidate.price_is_live,
+                    &updated.config, candidate.price_is_live, order_is_limit,
                 ) {
                     record_blocked_attempt(row, candidate.signal_label, "stale_quote", reason);
                     push_event(
@@ -3224,39 +3223,37 @@ impl WatchBotManager {
                 // ordinary sizing/risk/liquidity/session/routing guard above has
                 // passed. Approval never enlarges quantity. On the next cycle all
                 // guards run again before an approved row can be consumed.
-                {
-                    match super::approval::gate_order(
-                        &updated.config,
-                        &mut updated.approval_candidates,
-                        &candidate.signal_key,
-                        &candidate.stock_code,
-                        action,
-                        quantity,
-                    ) {
-                        super::approval::ApprovalGate::Awaiting => {
-                            row.last_order_status = Some("approval_pending".to_string());
-                            row.last_order_message = Some(
-                                "모든 자동 점검을 통과했고 주문 승인을 기다립니다."
-                                    .to_string(),
-                            );
-                            push_event(
-                                &mut updated.events,
-                                new_event(
-                                    "approval",
-                                    "info",
-                                    Some(&row.code),
-                                    Some(&row.name),
-                                    "주문 후보를 승인 큐에 저장했습니다.".to_string(),
-                                    false,
-                                    None,
-                                ),
-                            );
-                            continue;
-                        }
-                        super::approval::ApprovalGate::Rejected => continue,
-                        super::approval::ApprovalGate::Approved(approved) => {
-                            quantity = quantity.min(approved);
-                        }
+                match super::approval::gate_order(
+                    &updated.config,
+                    &mut updated.approval_candidates,
+                    &candidate.signal_key,
+                    &candidate.stock_code,
+                    action,
+                    quantity,
+                ) {
+                    super::approval::ApprovalGate::Awaiting => {
+                        row.last_order_status = Some("approval_pending".to_string());
+                        row.last_order_message = Some(
+                            "모든 자동 점검을 통과했고 주문 승인을 기다립니다."
+                                .to_string(),
+                        );
+                        push_event(
+                            &mut updated.events,
+                            new_event(
+                                "approval",
+                                "info",
+                                Some(&row.code),
+                                Some(&row.name),
+                                "주문 후보를 승인 큐에 저장했습니다.".to_string(),
+                                false,
+                                None,
+                            ),
+                        );
+                        continue;
+                    }
+                    super::approval::ApprovalGate::Rejected => continue,
+                    super::approval::ApprovalGate::Approved(approved) => {
+                        quantity = quantity.min(approved);
                     }
                 }
                 // Cancel only a candidate that passed every local/approval gate.
