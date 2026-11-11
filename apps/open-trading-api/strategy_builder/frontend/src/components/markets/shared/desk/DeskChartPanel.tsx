@@ -201,6 +201,7 @@ function tvChartOptions(theme: ThemeName, market: MarketId, timeframe: string) {
       borderColor: T.border,
       ...time.timeScale,
       fixLeftEdge: true, fixRightEdge: true,
+      lockVisibleTimeRangeOnResize: true, // A panel resize is not a user zoom of N slots.
     },
     localization: time.localization,
     crosshair: {
@@ -861,7 +862,7 @@ function DeskChartPanelImpl({
     if (firstMinuteWindow != null) {
       visibleBarsRef.current.bars = firstMinuteWindow;
       applyVisibleBars(formingRender.total);
-    } else if (oldRange && added >= 0 && (candleAuthority?.acquisition || added > 0 || previousTotal === formingRender.total || oldRange.to < previousTotal - 1)) chartRef.current?.timeScale().setVisibleLogicalRange({ from: oldRange.from + added, to: oldRange.to + added });
+    } else if (oldRange && added >= 0 && (previousTotal === formingRender.total || oldRange.to < previousTotal - 1)) chartRef.current?.timeScale().setVisibleLogicalRange({ from: oldRange.from + added, to: oldRange.to + added });
     else applyVisibleBars(formingRender.total);
     // E2E reads the points held by the actual line series after setData. This
     // catches an accidental F append even when the badge/indicator props agree.
@@ -989,8 +990,21 @@ function DeskChartPanelImpl({
       if (result.kind !== "update") return;
       const { bar } = result;
       liveBarRef.current = { src: rowsNow, bar };
+      const scale = chartRef.current?.timeScale();
+      const range = intradayRef.current ? scale?.getVisibleLogicalRange() : null;
+      const previousTotal = totalBarsRef.current;
+      const lastDrawnTime = Math.max(priorData.current.times.at(-1) ?? -Infinity, held?.time ?? -Infinity);
+      const appended = bar.time > lastDrawnTime ? 1 : 0;
+      // Socket-only bars are already drawn even before the next HTTP response.
+      // A series update is not a zoom; suppress its intermediate reverse sync.
+      if (range) totalBarsRef.current = 0;
       series.update(result.candle as never);
       vol.update(result.volume as never);
+      if (range) {
+        totalBarsRef.current = previousTotal + appended;
+        const shift = range.to >= previousTotal - 1 ? appended : 0;
+        scale?.setVisibleLogicalRange({ from: range.from + shift, to: range.to + shift });
+      }
       // The crosshair reads this map without a React render. Match its source
       // to the exact candle just sent to the series, including estimate changes.
       attributionByTimeRef.current.set(result.candle.time, result.candle);
