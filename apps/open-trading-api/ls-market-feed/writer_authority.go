@@ -1009,10 +1009,7 @@ func (g *writerGeneration) retireRegistration(ctx context.Context, bus *RedisBus
 		return
 	}
 	if active {
-		g.authority.Retire(ctx, receipt)
-		if bus != nil {
-			bus.MarkCandleCaptureGapAuthorized(ctx, receipt.Sink.Symbol, gapAt, receipt)
-		}
+		g.retireOwner(ctx, bus, receipt)
 		return
 	}
 	g.authority.InvalidateOwner(receipt)
@@ -1032,12 +1029,9 @@ func (g *writerGeneration) retireAll(ctx context.Context, bus *RedisBus, gapAt t
 	g.mu.RUnlock()
 	for _, receipt := range receipts {
 		if active[receipt.Token] {
-			g.authority.Retire(ctx, receipt)
+			g.retireOwner(ctx, bus, receipt)
 		} else {
 			g.authority.InvalidateOwner(receipt)
-		}
-		if bus != nil && active[receipt.Token] {
-			bus.MarkCandleCaptureGapAuthorized(ctx, receipt.Sink.Symbol, gapAt, receipt)
 		}
 	}
 	g.mu.Lock()
@@ -1045,6 +1039,14 @@ func (g *writerGeneration) retireAll(ctx context.Context, bus *RedisBus, gapAt t
 		delete(g.active, receipt.Token)
 	}
 	g.mu.Unlock()
+}
+
+func (g *writerGeneration) retireOwner(ctx context.Context, bus *RedisBus, receipt WriterReceipt) {
+	var roller *MinuteRoller
+	if bus != nil {
+		roller = bus.roller
+	}
+	g.authority.retire(ctx, receipt, roller)
 }
 
 func (a *WriterAuthority) InvalidateOwner(receipt WriterReceipt) {
@@ -1199,11 +1201,18 @@ return {'accepted', ARGV[3]}
 `)
 
 func (a *WriterAuthority) Retire(ctx context.Context, receipt WriterReceipt) bool {
+	return a.retire(ctx, receipt, nil)
+}
+
+func (a *WriterAuthority) retire(ctx context.Context, receipt WriterReceipt, roller *MinuteRoller) bool {
 	if a == nil || !receipt.valid() {
 		return false
 	}
 	a.transition.Lock()
 	defer a.transition.Unlock()
+	// publishTickAuthorized holds the read lock through its candle flush. Drain
+	// those writes, save/detach the last observed prefix, then revoke the token.
+	roller.closeOwner(ctx, receipt)
 	result, err := retireWriterTokenScript.Run(ctx, a.rdb,
 		[]string{writerAuthorityRedisRoot, writerAuthorityRedisActive, writerAuthorityRedisIncarnation},
 		receipt.Namespace, receipt.Sink.key(), receipt.Token, a.incarnation).Result()

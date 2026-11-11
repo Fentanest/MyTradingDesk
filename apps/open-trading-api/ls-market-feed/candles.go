@@ -428,6 +428,35 @@ func (r *MinuteRoller) MarkCaptureGapAuthorized(ctx context.Context, shcode stri
 	r.markCaptureGap(ctx, shcode, gapAt, receipt)
 }
 
+// closeOwner runs under the authority transition write lock: accepted ticks
+// have drained and no new owner can activate before this final flush retires.
+// Only this owner's observed prefix is saved; a disconnect proves no complete
+// minute, and an already-replaced owner must never detach its successor's bar.
+func (r *MinuteRoller) closeOwner(ctx context.Context, receipt WriterReceipt) {
+	if r == nil || !receipt.valid() {
+		return
+	}
+	code := receipt.Sink.Symbol
+	r.mu.Lock()
+	if receipt.same(r.captureAuthority[code]) {
+		delete(r.captureStartedAt, code)
+		delete(r.captureAuthority, code)
+	}
+	var closing *minuteBar
+	if current := r.cur[code]; current != nil && receipt.same(current.authority) {
+		copy := *current
+		copy.CaptureCoverage, copy.Finality = "partial", "forming"
+		closing = &copy
+		delete(r.cur, code)
+		delete(r.lastPublishedAt, code)
+		delete(r.lastPublishedTs, code)
+	}
+	r.mu.Unlock()
+	if closing != nil {
+		r.flush(ctx, code, closing)
+	}
+}
+
 func (r *MinuteRoller) markCaptureGap(ctx context.Context, shcode string, gapAt time.Time, receipt WriterReceipt) {
 	if r == nil || shcode == "" {
 		return
