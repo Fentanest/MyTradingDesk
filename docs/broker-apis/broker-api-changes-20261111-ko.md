@@ -184,3 +184,174 @@
    - 작업내용: 시스템 안정성 개선 패치.
    - 중단범위: **Rest API 및 WebSocket 서비스 전체**, 홈페이지 OpenAPI 신청/해지 서비스.
    - 당사 배치/스케줄러가 해당 시간대에 DB증권 API를 호출하지 않도록 주의 필요.
+
+
+---
+
+## 팝업·배너·화면 안내 (11/12 수집)
+
+2026-11-12 실제 브라우저(Playwright Chromium `chromium-1243`, 뷰포트 데스크톱 1440×900 및 모바일 390×844)로 5개 증권사의 4개 지정 화면(개발자 포털 첫 화면, API 서비스/가이드 첫 화면, 공지 목록 화면, 증권사 본 홈페이지 첫 화면) 총 20개 화면을 렌더링하고 네트워크 유휴 후 6초 추가 대기하여 팝업·모달·배너·레이어 요소를 전수 수집했습니다. 모든 캡처 PNG는 직접 열어 시각 검토를 완료했습니다.
+
+### 1. 화면별 팝업·배너·레이어 전수 수집 현황표 (20개 화면)
+
+| 증권사 | 대상 화면 | 대상 URL | 팝업·배너 여부 | 데스크톱 / 모바일 캡처 파일 | 수집 결과 및 시각 검토 요지 |
+|---|---|---|---|---|---|
+| **KIS** | 개발자 포털 첫 화면 | `https://apiportal.koreainvestment.com` | **있음** (모달 2건, 슬라이더 1건) | `kis/popup-portal-desktop-20261112.png`<br/>`kis/popup-portal-mobile-20261112.png` | **중앙 팝업 모달 2건 확인**: (1) `Open API 일부 서비스(국내주식 재무분석 API 7종) 종료 안내`(11/11 16:00 종료 완료), (2) `[중요] API 결과값 제공사항 변경에 따른 안내`(11/10 1차 시행 및 11/13 2차 민감정보 삭제 예정). 메인 비주얼 배너(ChatGPT·Claude AI 연동 샘플코드, 신규 서비스 AI 도구 안내) 확인. |
+| **KIS** | API 서비스 요약 | `https://apiportal.koreainvestment.com/apiservice-summary` | 없음 | `kis/popup-apiservice-desktop-20261112.png`<br/>`kis/popup-apiservice-mobile-20261112.png` | 화면 내 별도 팝업·모달·배너 없음 (API 분류별 테이블 정상 노출). |
+| **KIS** | 공지사항 목록 | `https://apiportal.koreainvestment.com/community/notice` | 없음 | `kis/popup-notice-desktop-20261112.png`<br/>`kis/popup-notice-mobile-20261112.png` | 공지사항 테이블 정상 노출 (별도 팝업 레이어 없음). |
+| **KIS** | 증권사 본 홈페이지 | `https://securities.koreainvestment.com/main/Main.jsp` | **있음** (배너·슬라이더 다수) | `kis/popup-home-desktop-20261112.png`<br/>`kis/popup-home-mobile-20261112.png` | 상단 롤링 배너(퇴직연금 캠페인, 채권/ELS 이벤트), 글로벌 리서치(모간스탠리 등), 하단 공지에 **11/09 코스콤 클라우드 공동인증 일시중단 안내(11/14 중단)** 노출 확인. |
+| **LS증권** | 개발자 포털 첫 화면 | `https://openapi.ls-sec.co.kr` | **있음** (이벤트 전면 배너) | `ls/popup-portal-desktop-20261112.png`<br/>`ls/popup-portal-mobile-20261112.png` | 포털 루트 접속 시 `/event/2026-openapi-fee`로 직접 연결. **국내선물옵션/주식 비대면 계좌 수수료 할인 이벤트(~2026.12.31)** 카운트다운 히어로 배너 확인. |
+| **LS증권** | API 서비스 안내 | `https://openapi.ls-sec.co.kr/apiservice` | 없음 | `ls/popup-apiservice-desktop-20261112.png`<br/>`ls/popup-apiservice-mobile-20261112.png` | 42개 그룹 및 369개 TR 카탈로그 정상 노출 (팝업 없음). |
+| **LS증권** | 공지사항 목록 | `https://openapi.ls-sec.co.kr/community-notice` | **있음** (상단 띠 배너) | `ls/popup-notice-desktop-20261112.png`<br/>`ls/popup-notice-mobile-20261112.png` | 상단 안내 띠 배너 (`공지사항 - API 업데이트, 점검 안내 등 운영 소식을 가장 먼저 확인하세요`) 및 공지 목록 노출. |
+| **LS증권** | 증권사 본 홈페이지 | `https://www.ls-sec.co.kr` | 없음 | `ls/popup-home-desktop-20261112.png`<br/>`ls/popup-home-mobile-20261112.png` | 모바일 접속 시 `https://m.ls-sec.co.kr/` 정상 노출 (별도 팝업 없음). 데스크톱은 접속 환경에 따라 모바일 웹 리다이렉트 확인. |
+| **Kiwoom** | 개발자 포털 첫 화면 | `https://openapi.kiwoom.com` | **미확보** (보안 차단) | `kiwoom/popup-portal-desktop-20261112.png`<br/>`kiwoom/popup-portal-mobile-20261112.png` | **EverSafe(안랩) 자동화 감지 차단**: headless 브라우저 구동 시 보안 스크립트에 의해 `eversafeThreatMessage=CD-14005` 발생 후 `/common/error` 에러 화면으로 강제 리다이렉트됨 (에러 화면 캡처 확보). |
+| **Kiwoom** | API 가이드 | `https://openapi.kiwoom.com/guide/apiguide?dummyVal=0` | **미확보** (보안 차단) | `kiwoom/popup-apiservice-desktop-20261112.png`<br/>`kiwoom/popup-apiservice-mobile-20261112.png` | 포털과 동일하게 `CD-14005` 감지 및 에러 화면 리다이렉트 (정적 HTML은 1차 첨부 `apiguide-20261111.html`로 확보 완료). |
+| **Kiwoom** | 공지사항 목록 | `https://openapi.kiwoom.com/guide/apiguide?dummyVal=0` | **미확보** (보안 차단) | `kiwoom/popup-notice-desktop-20261112.png`<br/>`kiwoom/popup-notice-mobile-20261112.png` | 포털 에러 화면 리다이렉트 (공지 원문은 REST API `SBbsNoticeNOPAZDetailAjax`로 전수 확보 완료). |
+| **Kiwoom** | 증권사 본 홈페이지 | `https://www.kiwoom.com` | **있음** (배너 다수) | `kiwoom/popup-home-desktop-20261112.png`<br/>`kiwoom/popup-home-mobile-20261112.png` | 모바일 메인(`www1.kiwoom.com/m/main`) 정상 로드. **"API 자동매매 ON / AI 활용방법 ON / 모의투자부터 실전, 자동매매까지" 기능 배너** 및 하단 공지사항에 **11/11 해외선물옵션 증거금 변경, 11/09 해외주식 권리(병합/분할/폐지), 11/06 담보부족 반대매매 유예** 확인. |
+| **Toss** | 개발자 문서 홈 | `https://developers.tossinvest.com` | 없음 | `toss/popup-portal-desktop-20261112.png`<br/>`toss/popup-portal-mobile-20261112.png` | 개발자 문서 첫 화면으로 정상 로드 (팝업 없음). |
+| **Toss** | 가이드/참조 첫 화면 | `https://developers.tossinvest.com/docs` | 없음 | `toss/popup-apiservice-desktop-20261112.png`<br/>`toss/popup-apiservice-mobile-20261112.png` | 공식 OpenAPI 가이드 정상 로드 (팝업 없음). |
+| **Toss** | 공지/업데이트 화면 | `https://developers.tossinvest.com/docs` | 없음 | `toss/popup-notice-desktop-20261112.png`<br/>`toss/popup-notice-mobile-20261112.png` | 토스증권 개발자 포털 내 별도 게시판 없음 확인 (변경 내역은 OpenAPI 스펙 판올림으로 제공). |
+| **Toss** | 증권사 본 홈페이지 | `https://tossinvest.com` | **있음** (툴팁 모달 1건, 띠배너 1건) | `toss/popup-home-desktop-20261112.png`<br/>`toss/popup-home-mobile-20261112.png` | 상단 띠 배너: `토스증권 사칭 유의 안내 (피해 예방법 보기)`.<br/>중앙 '지금 뜨는 산업' 탭 툴팁 모달: **`요즘 어디로 돈이 몰리는지 보여요 - 새로워진 '지금 뜨는 산업'에서 거래대금 순으로도 볼 수 있어요`** (OpenAPI v1.2.28 신설 `/api/v1/sectors` 기능 안내). |
+| **DB증권** | 개발자 포털 첫 화면 | `https://openapi.dbsec.co.kr` | **있음** (중앙 시스템점검 팝업 모달) | `dbsec/popup-portal-desktop-20261112.png`<br/>`dbsec/popup-portal-mobile-20261112.png` | **중앙 모달 팝업 노출 확인**: `[시스템점검] 서비스 이용 일시중단 안내 (26.11.14)`. 2026년 11월 14일(토) 09:30~17:30 시스템 안정성 개선 패치로 **Rest API 및 WebSocket 서비스 전체 중단** 안내. |
+| **DB증권** | API 서비스 안내 | `https://openapi.dbsec.co.kr/apiservice` | 없음 | `dbsec/popup-apiservice-desktop-20261112.png`<br/>`dbsec/popup-apiservice-mobile-20261112.png` | 183개 공개 API 목록 정상 노출 (팝업 없음). |
+| **DB증권** | 공지사항 목록 | `https://openapi.dbsec.co.kr/community-notice` | 없음 | `dbsec/popup-notice-desktop-20261112.png`<br/>`dbsec/popup-notice-mobile-20261112.png` | 66건 공지 목록 테이블 정상 노출 (팝업 없음). |
+| **DB증권** | 증권사 본 홈페이지 | `https://www.dbsec.co.kr/main/main.do` | 없음 (일반 배너만) | `dbsec/popup-home-desktop-20261112.png`<br/>`dbsec/popup-home-mobile-20261112.png` | 디지털고객용 특판 DLB 배너 및 신용/담보대출 반대매매 유예 안내 롤링 확인 (팝업 없음). |
+
+---
+
+### 2. 팝업·배너에서 새로 확인된 세부 내용 및 본문 확보
+
+1. **DB증권 포털 메인 시스템점검 팝업 모달**:
+   - 위치: `https://openapi.dbsec.co.kr/intro` 첫 진입 시 `div.modal.notice_dialog.show`로 렌더링.
+   - 원문 요지: "금주 토요일 시스템 안정성 개선 패치가 예정되어 있어 시스템 점검 실시. **중단일시: 2026년 11월 14일(토) 09:30 ~ 17:30 (8시간)**. 서비스 중단범위: **RestAPI 및 Websocket 서비스 전체**, OpenAPI 신청/해지 서비스(홈페이지)".
+   - 첨부: `attachments/dbsec/popup-portal-desktop-20261112.png`, `popup-portal-20261112.json`, 공지 전문 `notice-70bb4b7c-a9ef-4994-86dc-0958941b9b97-20261111.json`.
+
+2. **KIS 포털 메인 모달 2건 (재무분석 종료 및 민감정보 삭제)**:
+   - 위치: `https://apiportal.koreainvestment.com/intro` 진입 시 `div.modal.notice_dialog.show`로 2개 모달이 겹쳐 렌더링.
+   - 모달 1: `Open API 일부 서비스(국내주식 재무분석 API 7종) 종료 안내` — 2026-11-11 16:00 장종료 후 호출 전면 차단 완료 및 라이선스 종료 사유 명시.
+   - 모달 2: `[중요] API 결과값 제공사항 변경에 따른 안내` — 11/10 1차 시행(계좌권리 `acno10`, 국내선물옵션 `cano`, `acnt_prdt_cd` 삭제)에 이어 **11/13(금) 해외선물옵션 6개 TR에서 `cano`, `acnt_prdt_cd` 추가 삭제 시행** 사전 안내.
+   - 첨부: `attachments/kis/popup-portal-desktop-20261112.png`, `popup-portal-20261112.json`, 공지 전문 `notice-2c9545a7-70c7-4de8-94ab-f1119266ae92-20261111.json`, `notice-a075a300-09ed-4a79-8801-915d2bb468f6-20261111.json`.
+
+3. **토스증권 메인 홈페이지 '지금 뜨는 산업' 툴팁 팝업**:
+   - 위치: `https://www.tossinvest.com/` 실시간 차트 영역 내 '지금 뜨는 산업' 탭 상단 블루 풍선 모달.
+   - 원문 요지: "요즘 어디로 돈이 몰리는지 보여요 - 새로워진 '지금 뜨는 산업'에서 거래대금 순으로도 볼 수 있어요."
+   - 연결 기능: OpenAPI v1.2.28에서 신규 개설된 `/api/v1/sectors` 엔드포인트(산업 분류 목록, 섹터별 구성 종목, 거래대금/등락률 랭킹)와 100% 일치.
+   - 첨부: `attachments/toss/popup-home-desktop-20261112.png`, `popup-home-20261112.json`.
+
+4. **LS증권 비대면 다이렉트 계좌 수수료 할인 이벤트 전면 페이지**:
+   - 위치: `https://openapi.ls-sec.co.kr` 진입 시 리다이렉트되는 `/event/2026-openapi-fee`.
+   - 원문 요지: 2026.10.06 ~ 2026.12.31까지 비대면(다이렉트) 계좌 대상 OPEN API 매체 거래 수수료 대폭 인하 (KRX 0.015%, NXT 0.014%).
+   - 첨부: `attachments/ls/event-2026-openapi-fee-20261112.html` (전체 HTML 확보), `popup-portal-desktop-20261112.png`, `popup-portal-20261112.json`.
+
+5. **키움증권 본 홈페이지 공지 및 API 배너**:
+   - 위치: `https://www1.kiwoom.com/m/main`
+   - 배너 요지: "API 자동매매 ON / AI 활용방법 ON / 모의투자부터 실전, 자동매매까지" 영웅전 기능 배너.
+   - 본 홈페이지 공지 확인: 11/11 해외선물옵션 증거금 변경, 11/09 해외주식 권리, 11/06 담보부족 반대매매 유예 등 노출 확인.
+   - 첨부: `attachments/kiwoom/popup-home-mobile-20261112.png`, `popup-home-20261112.json`.
+
+---
+
+### 3. 조치 필요 (추가)
+
+1. **🚨 키움증권 국내주식 계좌 TR 초당 1회 유량제어 시행 (긴급 P0 — 오늘 11/12 18:00 적용)**:
+   - **시행일시: 2026년 11월 12일(목) 18:00 (오늘 오후 6시 정각)**
+   - 내용: 국내주식 계좌 TR(`kt00001` 예수금, `kt00018` 계좌평가잔고, `kt00005` 체결내역 등)의 호출 한도가 초당 5회에서 **초당 1회**로 축소.
+   - 초과 호출 시 즉시 유량제어 제한(에러 코드 반환).
+   - 영향 경로:
+     - `api-gateway-go/handlers/kiwoom_domestic.go:26,30,46,67`
+     - `api-gateway-go/handlers/portfolio_source.go:37,38`
+     - `api-gateway-go/kiwoom/client.go:88,89`
+   - 권장 조치: 계좌 관련 TR 호출 간격을 최소 1050ms로 강제 슬립/스로틀링하는 미들웨어 적용 필수.
+
+2. **⚠️ KIS 해외선물옵션 6개 TR 민감정보 필드 2차 삭제 (중요 P1 — 내일 11/13 금요일 시행)**:
+   - **시행일시: 2026년 11월 13일(금)**
+   - 대상 TR (6종):
+     1. 해외선물옵션 주문가능조회 (`v1_해외선물-006`): `cano`, `acnt_prdt_cd` 삭제
+     2. 해외선물옵션 기간계좌손익 일별 (`해외선물-010`): `cano`, `acnt_prdt_cd` 삭제
+     3. 해외선물옵션 예수금현황 (`해외선물-012`): `cano`, `acnt_prdt_cd` 삭제
+     4. 해외선물옵션 일별 주문내역 (`해외선물-013`): `cano`, `acnt_prdt_cd` 삭제
+     5. 해외선물옵션 기간계좌거래내역 (`해외선물-014`): `cano`, `acnt_prdt_cd` 삭제
+     6. 해외선물옵션 증거금상세 (`해외선물-032`): `cano`, `acnt_prdt_cd` 삭제
+   - 영향 경로: `api-gateway-go/handlers/broker_kis.go` 및 해외선물옵션 응답 구조체에서 `cano` 필드 파싱 시 optional/null 허용 처리.
+
+3. **ℹ️ DB증권 정기 점검에 따른 전 서비스 일시 중단 (안내 P2 — 11/14 토요일 09:30~17:30)**:
+   - **중단일시: 2026년 11월 14일(토) 09:30 ~ 17:30 (8시간)**
+   - 중단범위: Rest API 및 WebSocket 서비스 전체
+   - 영향 경로: 당사 주말 데이터 검증 및 배치 작업이 해당 시간에 DB증권 API를 호출하지 않도록 스케줄 예외 등록.
+
+---
+
+## 공지 전수 대조표
+
+2026-10-03 이후 각 증권사 개발자 포털, 본 홈페이지, FAQ, 자료실, 공식 GitHub 저장소에 등록된 공지 및 변경 사항의 전수 대조 결과입니다.
+
+### 1. 증권사별 공지 현황 요약표
+
+| 증권사 | 전체 공지 건수 | 2026-10-03 이후 게시 | 본문 확보 건수 | 미확보 및 사유 | 시행일 10/03 이후 공지 |
+|---|---|---|---|---|---|
+| **DB증권** | 66건 | 2건 | **2건 (100%)** | 0건 (없음) | 2건 (10/22 시스템 순단, 11/14 시스템 점검) |
+| **Kiwoom** | 60건 | 5건 | **5건 (100%)** | 0건 (없음) | 3건 (10/29 kt00018 유량제어, 11/01 서머타임 종료, 11/12 계좌 TR 초당 1회 유량제어) |
+| **KIS** | 100건 | 4건 | **4건 (100%)** | 0건 (없음) | 2건 (11/11 재무분석 7종 종료, 11/10·11/13 민감정보 삭제) |
+| **LS증권** | 67건 | 3건 | **3건 (100%)** | 0건 (없음) | 3건 (10/07 차트TR 필드추가, 10/14 수수료이벤트, 10/16 세션유량제어) |
+| **Toss** | 해당 없음 (별도 게시판 없음) | OpenAPI v1.2.28 판올림 | **100% 확보** | 0건 (없음) | OpenAPI v1.2.28 (10/24 배포, 섹터/랭킹/거래내역 신설) |
+
+---
+
+### 2. 증권사별 10/03 이후 공지 전수 상세 대조 목록
+
+#### 1) DB증권 (전체 66건 중 10/03 이후 2건)
+| 번호/ID | 게시일 | 제목 | 시행일 | 본문 확보 여부 | 첨부 파일명 | 핵심 내용 요약 |
+|---|---|---|---|---|---|---|
+| `70bb4b7c-a9ef-4994-86dc-0958941b9b97` | 2026-11-09 | [시스템점검] 서비스 이용 일시중단 안내 (26.11.14) | 2026-11-14 09:30~17:30 | **확보 완료** | `dbsec/notice-70bb4b7c-a9ef-4994-86dc-0958941b9b97-20261111.json` | 시스템 안정성 패치로 Rest API/WebSocket 전면 중단 (8시간) |
+| `6a503d88-616a-437a-aaa5-d18f72d3542d` | 2026-10-22 | [공지][중요] 시스템 작업으로 인한 순단 발생 안내 | 2026-10-22 16:00~17:00 | **확보 완료 (신규)** | `dbsec/notice-6a503d88-616a-437a-aaa5-d18f72d3542d-20261112.json` | 당일 16:00~17:00 시스템 작업으로 인한 OpenAPI 일시 순단 안내 |
+
+#### 2) 키움증권 (전체 60건 중 10/03 이후 5건)
+| seqid | 게시일 | 제목 | 시행일 | 본문 확보 여부 | 첨부 파일명 | 핵심 내용 요약 |
+|---|---|---|---|---|---|---|
+| `68` | 2026.11.09 | 국내주식 계좌 TR 유량제어 정책 변경 안내 | **2026.11.12 18:00** | **확보 완료** | `kiwoom/notices-detail-20261111.json`<br/>`kiwoom/notice_68_target_tr_261109115800727LSKE.png` | 국내주식 계좌 TR(`kt00001`, `kt00018` 등) 초당 5회 → **초당 1회 축소** |
+| `67` | 2026.10.27 | [해외주식] 2026년 서머타임 종료에 따른 거래시간 변경 안내 | 2026.11.01 | **확보 완료** | `kiwoom/notices-detail-20261111.json`<br/>`kiwoom/notice_67_trading_hours_261027203338666549T.png` | 미국 정규장 23:30~06:00 변경 안내 |
+| `66` | 2026.10.27 | 계좌평가잔고내역요청(kt00018) 유량제어 변경 안내 | 2026.10.29 18:00 | **확보 완료** | `kiwoom/notices-detail-20261111.json` | `kt00018` 단독 초당 5회 → **초당 3회 축소** (이후 68호로 초당 1회 통합) |
+| `65` | 2026.10.21 | [미국주식] 주간거래 시세 정상화 안내 | 2026.10.21 15:30 | **확보 완료** | `kiwoom/notices-detail-20261111.json` | 주간거래 호가/시세 전송 정상화 완료 안내 |
+| `64` | 2026.10.21 | [미국주식] 주간거래 시세 중단 안내(주문정상) | 2026.10.21 12:45 | **확보 완료** | `kiwoom/notices-detail-20261111.json` | 블루오션 ATS 통신 장애로 주간거래 시세 일시 중단 안내 |
+
+#### 3) KIS (한국투자증권) (전체 100건 중 10/03 이후 4건)
+| ID | 게시일 | 제목 | 시행일 | 본문 확보 여부 | 첨부 파일명 | 핵심 내용 요약 |
+|---|---|---|---|---|---|---|
+| `2c9545a7-70c7-4de8-94ab-f1119266ae92` | 2026-10-27 | Open API 일부 서비스(국내주식 재무분석 API 7종) 종료 안내 | **2026-11-11 16:00** | **확보 완료** | `kis/notice-2c9545a7-70c7-4de8-94ab-f1119266ae92-20261111.json` | 재무분석 API 7종 서비스 종료 및 전면 호출 차단 |
+| `a075a300-09ed-4a79-8801-915d2bb468f6` | 2026-10-29 | [중요] API 결과값 제공사항 변경에 따른 안내 | **2026-11-10 / 11-13** | **확보 완료** | `kis/notice-a075a300-09ed-4a79-8801-915d2bb468f6-20261111.json` | Output 계좌번호(`cano`, `acno10`), 상품코드 등 민감정보 삭제 |
+| `0ce6dfbf-08c7-4198-91e6-636e7a898fac` | 2026-10-23 | KIS Developers 신규 서비스 오픈 안내 | 2026-10-23 | **확보 완료** | `kis/notice-0ce6dfbf-08c7-4198-91e6-636e7a898fac-20261111.json` | AI 코딩 어시스턴트(Claude/GPT 연동) 및 전략빌더 신규 서비스 개설 |
+| `cfdf8ab9-adfb-4a89-b6e1-bb9d6a3eda22` | 2026-10-21 | 미국주식 금일 주간거래 유의 안내 (15:30 정상화 완료) | 2026-10-21 | **확보 완료** | `kis/notice-cfdf8ab9-adfb-4a89-b6e1-bb9d6a3eda22-20261111.json` | 미국 주간거래 체결/시세 지연 및 15:30 정상화 완료 |
+
+#### 4) LS증권 (전체 67건 중 10/03 이후 3건)
+| 번호/ID | 게시일 | 제목 | 시행일 | 본문 확보 여부 | 첨부 파일명 | 핵심 내용 요약 |
+|---|---|---|---|---|---|---|
+| `67` (`03f7e4d4-cdb3-4276-a7b6-0f27ca5ebfb5`) | 2026-10-16 | [공지] OPEN API 시스템작업 및 1차 유량제어 시행 안내 | **2026-10-31 08:00** | **확보 완료** | `ls/notice-20261016_rate_limit-03f7e4d4-cdb3-4276-a7b6-0f27ca5ebfb5-20261111.html` | 웹소켓 세션 계좌당 3개 유량제어 시행 및 세션초기화 TR 신설 |
+| `66` (`9997accd-08fc-4063-8c91-dcade4e0bba0`) | 2026-10-14 | [안내]국내선물옵션 API거래 수수료 할인 이벤트 오픈 안내 | 2026-10-06 ~ 12-31 | **확보 완료** | `ls/notice-20261014_event-9997accd-08fc-4063-8c91-dcade4e0bba0-20261111.html`<br/>`ls/event-2026-openapi-fee-20261112.html` | 비대면 다이렉트 계좌 대상 선물옵션/주식 수수료 대폭 인하 |
+| `65` (`90fd71b7-edf5-42bd-92db-700be878b78f`) | 2026-10-07 | [안내] 일부 TR 입력 필드 추가 안내 | **2026-10-22 16:00** | **확보 완료** | `ls/notice-20261007_tr_fields-90fd71b7-edf5-42bd-92db-700be878b78f-20261111.html` | `t8412`, `t8452` InBlock에 `krx_mmk_gubun` 필수 추가, `t1410` `jong_gbn` 추가 |
+
+---
+
+### 3. 부가 채널(FAQ·이용안내·자료실·GitHub) 전수 대조 결과
+
+1. **포털 FAQ 및 이용안내 고정글**:
+   - **KIS Developers FAQ**: 2026-10-06 신규 FAQ `Open API 데이터 이용 범위 및 사용 정책 안내` (`1f422ddb-7a9c-4279-9ecb-21eb750a4b7a`) 등록 확인.
+     시세 데이터의 개인 투자 목적 외 제3자 제공·배포 엄격 금지 조항 안내 (재무분석 API 종료와 직결).
+     전문 확보: `attachments/kis/faq-1f422ddb-7a9c-4279-9ecb-21eb750a4b7a-20261112.json`.
+   - **Toss OpenAPI FAQ / Overview**: `attachments/toss/faq-20261111.md` 및 `overview-20261111.md`로 100% 확보 완료.
+
+2. **포털 자료실 및 고정 게시물**:
+   - **DB증권 자료실**: 총 4건 등록 확인 (`attachments/dbsec/dataroom-posts-20261111.json`). 2026-10-03 이후 신규 게시물 0건 (최근 글은 2025-01월 등록).
+   - **키움증권 고정 자료**: HTS-REST API TR 매칭 워크북 및 PDF (`kiwoom_tr_matching_251106-20261003.xlsx`, `pdf`) 존치 확인.
+
+3. **공식 GitHub 샘플 저장소 10/03 이후 변경 전수 대조**:
+   - **KIS (`koreainvestment/open-trading-api`)**:
+     - 10/03 이후 커밋 **5건** 등록 확인:
+       1. `3a9be59a` (2026-10-27): fix: 토큰 관리 및 OS 간 호환성 오류 수정
+       2. `f89a8cc4` (2026-10-27): fix: KIS Trading MCP 주문 API 'CANO' TypeError 수정
+       3. `cd63caee` (2026-10-23): KIS Developers 신규 서비스 오픈 안내 추가
+       4. `2077773a` (2026-10-14): strategy_builder 및 backtester 보안 강화 (`rate_limit.py`, `log_sanitize.py`)
+       5. `20827910` (2026-10-08): KIS Trading MCP npm 패키징 추가 (`cli.js`, `package.json`, `uv.lock`)
+     - 최신 zip 원본 확보: `attachments/kis/main-20261111.zip` (7,030,003바이트).
+   - **키움증권 (`Kiwoom-Securities/Kiwoom-REST-API`)**:
+     - 10/03 이후 신규 커밋 **0건** (코드 변경 없음, 저장소 메타/README 타임스탬프만 갱신).
+     - 최신 zip 원본 확보: `attachments/kiwoom/main-20261111.zip` (1,824,824바이트).

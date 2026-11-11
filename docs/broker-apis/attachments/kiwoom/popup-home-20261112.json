@@ -1,0 +1,1504 @@
+{
+  "broker": "kiwoom",
+  "screen": "home",
+  "url": "https://www.kiwoom.com",
+  "collectedAt": "2026-11-11T15:28:11.648Z",
+  "desktop": {
+    "viewport": "desktop",
+    "url": "https://www.kiwoom.com",
+    "finalUrl": "https://www1.kiwoom.com/h/main",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:27:56.052Z",
+    "error": null,
+    "elementsCount": 0,
+    "elements": []
+  },
+  "mobile": {
+    "viewport": "mobile",
+    "url": "https://www.kiwoom.com",
+    "finalUrl": "https://www1.kiwoom.com/m/main",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:28:04.161Z",
+    "error": null,
+    "elementsCount": 50,
+    "elements": [
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "event_list_fund",
+        "className": "custom-swiper-wrap",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 390,
+          "height": 317,
+          "top": 64,
+          "left": 0
+        },
+        "text": "정지",
+        "links": [
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/wm/event/evtUserEC260056View"
+          },
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/wm/event/evtUserEC260065View?from=004"
+          },
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/wm/event/evtUserEC260073View?from=004"
+          },
+          {
+            "text": "",
+            "href": "https://www.kiwoom.com/e/m/wm/event/evtUserEC260071View"
+          },
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/wm/event/evtUserEC260056View"
+          },
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/wm/event/evtUserEC260065View?from=004"
+          }
+        ],
+        "images": [
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_01/images/20260031.png"
+          },
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_01/images/20260036.png"
+          },
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_01/images/20260034.png"
+          },
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_01/images/20260032.png"
+          },
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_01/images/20260031.png"
+          },
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_01/images/20260036.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-box swiper-container-initialized swiper-container-horizontal swiper-container-ios",
+        "position": "static",
+        "zIndex": 0,
+        "rect": {
+          "width": 390,
+          "height": 317,
+          "top": 64,
+          "left": 0
+        },
+        "text": "[이미지]: https://www1.kiwoom.com/m/kms/assets/deploy/KM_01/images/20260031.png, https://www1.kiwoom.com/m/kms/assets/deploy/KM_01/images/20260036.png, https://www1.kiwoom.com/m/kms/assets/deploy/KM_01/images/20260034.png, https://www1.kiwoom.com/m/kms/assets/deploy/KM_01/images/20260032.png, https://www1.kiwoom.com/m/kms/assets/deploy/KM_01/images/20260031.png, https://www1.kiwoom.com/m/kms/assets/deploy/KM_01/images/20260036.png",
+        "links": [
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/wm/event/evtUserEC260056View"
+          },
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/wm/event/evtUserEC260065View?from=004"
+          },
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/wm/event/evtUserEC260073View?from=004"
+          },
+          {
+            "text": "",
+            "href": "https://www.kiwoom.com/e/m/wm/event/evtUserEC260071View"
+          },
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/wm/event/evtUserEC260056View"
+          },
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/wm/event/evtUserEC260065View?from=004"
+          }
+        ],
+        "images": [
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_01/images/20260031.png"
+          },
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_01/images/20260036.png"
+          },
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_01/images/20260034.png"
+          },
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_01/images/20260032.png"
+          },
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_01/images/20260031.png"
+          },
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_01/images/20260036.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "LI",
+        "id": "",
+        "className": "swiper-slide swiper-slide-duplicate swiper-slide-prev",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 390,
+          "height": 317,
+          "top": 64,
+          "left": -390
+        },
+        "text": "[이미지]: https://www1.kiwoom.com/m/kms/assets/deploy/KM_01/images/20260031.png",
+        "links": [
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/wm/event/evtUserEC260056View"
+          }
+        ],
+        "images": [
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_01/images/20260031.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "LI",
+        "id": "",
+        "className": "swiper-slide swiper-slide-active",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 390,
+          "height": 317,
+          "top": 64,
+          "left": 0
+        },
+        "text": "[이미지]: https://www1.kiwoom.com/m/kms/assets/deploy/KM_01/images/20260036.png",
+        "links": [
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/wm/event/evtUserEC260065View?from=004"
+          }
+        ],
+        "images": [
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_01/images/20260036.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "LI",
+        "id": "",
+        "className": "swiper-slide swiper-slide-next",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 390,
+          "height": 317,
+          "top": 64,
+          "left": 390
+        },
+        "text": "[이미지]: https://www1.kiwoom.com/m/kms/assets/deploy/KM_01/images/20260034.png",
+        "links": [
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/wm/event/evtUserEC260073View?from=004"
+          }
+        ],
+        "images": [
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_01/images/20260034.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "LI",
+        "id": "",
+        "className": "swiper-slide",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 390,
+          "height": 317,
+          "top": 64,
+          "left": 780
+        },
+        "text": "[이미지]: https://www1.kiwoom.com/m/kms/assets/deploy/KM_01/images/20260032.png",
+        "links": [
+          {
+            "text": "",
+            "href": "https://www.kiwoom.com/e/m/wm/event/evtUserEC260071View"
+          }
+        ],
+        "images": [
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_01/images/20260032.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "mock-swiper-wrap",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 362,
+          "height": 398,
+          "top": 1150,
+          "left": 14
+        },
+        "text": "API 자동매매\nON\nAI 활용방법\nON\nAI 체험하기\n모의투자부터 실전, 자동매매까지\nON\n국내정규전\nON\n해외정규전\nOFF\n해외선물옵션\nOFF\n국내선물옵션\nON\n국내정규전\nON\n해외정규전\nOFF\n해외선물옵션\nOFF\n국내선물옵션\nON\n국내정규전\nON\n해외정규전\nOFF\n해외선물옵션\nOFF\n국내선물옵션\n정지\n상시모의투자\nON\n주식/선물옵션\nON\nFX마진\nON\n해외주식\nON\n해외선물옵션\nON\n주식/선물옵션\nON\nFX마진\nON\n해외주식\nON\n해외선물옵션\nON\n주식/선물옵션\nON\nFX마진\nON\n해외주식\nON\n해외선물옵션\n정지\nAPI 자동매매\nON\nAI 활용방법\nON\nAI 체험하기\n모의투자부터 실전, 자동매매까지\nON\n국내정규전\nON\n해외정규전\nOFF\n해외선물옵션\nOFF\n국내선물옵션\n정지",
+        "links": [
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/m/main#none"
+          },
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/m/main#none"
+          },
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/m/main#none"
+          },
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/m/main#none"
+          },
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/m/main#none"
+          }
+        ],
+        "images": [
+          {
+            "alt": "API 자동매매",
+            "src": "https://www1.kiwoom.com/m/kms/assets/images/temp/mock-swiper-img02_20261001.png"
+          },
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/images/temp/temp-mock-swiper-img01_20260430.png"
+          },
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/images/temp/temp-mock-swiper-img02.png?20250519"
+          },
+          {
+            "alt": "API 자동매매",
+            "src": "https://www1.kiwoom.com/m/kms/assets/images/temp/mock-swiper-img02_20261001.png"
+          },
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/images/temp/temp-mock-swiper-img01_20260430.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "LI",
+        "id": "",
+        "className": "swiper-slide swiper-slide-duplicate swiper-slide-prev",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 362,
+          "height": 341,
+          "top": 1150,
+          "left": -348
+        },
+        "text": "API 자동매매\nON\nAI 활용방법\nON\nAI 체험하기",
+        "links": [
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/m/main#none"
+          }
+        ],
+        "images": [
+          {
+            "alt": "API 자동매매",
+            "src": "https://www1.kiwoom.com/m/kms/assets/images/temp/mock-swiper-img02_20261001.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "mock-state-swiper",
+        "position": "static",
+        "zIndex": 0,
+        "rect": {
+          "width": 342,
+          "height": 40,
+          "top": 1452,
+          "left": -338
+        },
+        "text": "ON\nAI 활용방법\nON\nAI 체험하기",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "LI",
+        "id": "",
+        "className": "swiper-slide",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 122,
+          "height": 40,
+          "top": 1452,
+          "left": -338
+        },
+        "text": "ON\nAI 활용방법",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "LI",
+        "id": "",
+        "className": "swiper-slide",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 122,
+          "height": 40,
+          "top": 1452,
+          "left": -216
+        },
+        "text": "ON\nAI 체험하기",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "LI",
+        "id": "",
+        "className": "swiper-slide swiper-slide-active",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 362,
+          "height": 341,
+          "top": 1150,
+          "left": 14
+        },
+        "text": "모의투자부터 실전, 자동매매까지\nON\n국내정규전\nON\n해외정규전\nOFF\n해외선물옵션\nOFF\n국내선물옵션\nON\n국내정규전\nON\n해외정규전\nOFF\n해외선물옵션\nOFF\n국내선물옵션\nON\n국내정규전\nON\n해외정규전\nOFF\n해외선물옵션\nOFF\n국내선물옵션\n정지",
+        "links": [
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/m/main#none"
+          }
+        ],
+        "images": [
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/images/temp/temp-mock-swiper-img01_20260430.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "mock-state-swiper",
+        "position": "static",
+        "zIndex": 0,
+        "rect": {
+          "width": 342,
+          "height": 40,
+          "top": 1452,
+          "left": 24
+        },
+        "text": "ON\n국내정규전\nON\n해외정규전\nOFF\n해외선물옵션\nOFF\n국내선물옵션\nON\n국내정규전\nON\n해외정규전\nOFF\n해외선물옵션\nOFF\n국내선물옵션\nON\n국내정규전\nON\n해외정규전\nOFF\n해외선물옵션\nOFF\n국내선물옵션\n정지",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-box swiper-container-initialized swiper-container-horizontal swiper-container-ios",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 342,
+          "height": 40,
+          "top": 1452,
+          "left": 24
+        },
+        "text": "ON\n국내정규전\nON\n해외정규전\nOFF\n해외선물옵션\nOFF\n국내선물옵션\nON\n국내정규전\nON\n해외정규전\nOFF\n해외선물옵션\nOFF\n국내선물옵션\nON\n국내정규전\nON\n해외정규전\nOFF\n해외선물옵션\nOFF\n국내선물옵션",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "LI",
+        "id": "",
+        "className": "swiper-slide swiper-slide-duplicate swiper-slide-duplicate-active",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 118,
+          "height": 40,
+          "top": 1452,
+          "left": -522
+        },
+        "text": "ON\n국내정규전",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "LI",
+        "id": "",
+        "className": "swiper-slide swiper-slide-duplicate swiper-slide-duplicate-next",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 118,
+          "height": 40,
+          "top": 1452,
+          "left": -394
+        },
+        "text": "ON\n해외정규전",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "LI",
+        "id": "",
+        "className": "swiper-slide swiper-slide-duplicate",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 135,
+          "height": 40,
+          "top": 1452,
+          "left": -266
+        },
+        "text": "OFF\n해외선물옵션",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "LI",
+        "id": "",
+        "className": "swiper-slide swiper-slide-duplicate swiper-slide-prev",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 135,
+          "height": 40,
+          "top": 1452,
+          "left": -121
+        },
+        "text": "OFF\n국내선물옵션",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "LI",
+        "id": "",
+        "className": "swiper-slide swiper-slide-next",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 362,
+          "height": 341,
+          "top": 1150,
+          "left": 376
+        },
+        "text": "상시모의투자\nON\n주식/선물옵션\nON\nFX마진\nON\n해외주식\nON\n해외선물옵션\nON\n주식/선물옵션\nON\nFX마진\nON\n해외주식\nON\n해외선물옵션\nON\n주식/선물옵션\nON\nFX마진\nON\n해외주식\nON\n해외선물옵션\n정지",
+        "links": [
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/m/main#none"
+          }
+        ],
+        "images": [
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/images/temp/temp-mock-swiper-img02.png?20250519"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "mock-state-swiper",
+        "position": "static",
+        "zIndex": 0,
+        "rect": {
+          "width": 342,
+          "height": 40,
+          "top": 1452,
+          "left": 386
+        },
+        "text": "ON\n주식/선물옵션\nON\nFX마진\nON\n해외주식\nON\n해외선물옵션\nON\n주식/선물옵션\nON\nFX마진\nON\n해외주식\nON\n해외선물옵션\nON\n주식/선물옵션\nON\nFX마진\nON\n해외주식\nON\n해외선물옵션\n정지",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-box swiper-container-initialized swiper-container-horizontal swiper-container-ios",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 342,
+          "height": 40,
+          "top": 1452,
+          "left": 386
+        },
+        "text": "ON\n주식/선물옵션\nON\nFX마진\nON\n해외주식\nON\n해외선물옵션\nON\n주식/선물옵션\nON\nFX마진\nON\n해외주식\nON\n해외선물옵션\nON\n주식/선물옵션\nON\nFX마진\nON\n해외주식\nON\n해외선물옵션",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "LI",
+        "id": "",
+        "className": "swiper-slide swiper-slide-duplicate swiper-slide-duplicate-active",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 136,
+          "height": 40,
+          "top": 1452,
+          "left": -124
+        },
+        "text": "ON\n주식/선물옵션",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "LI",
+        "id": "",
+        "className": "swiper-slide swiper-slide-duplicate swiper-slide-duplicate-next",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 98,
+          "height": 40,
+          "top": 1452,
+          "left": 21
+        },
+        "text": "ON\nFX마진",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "LI",
+        "id": "",
+        "className": "swiper-slide swiper-slide-duplicate",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 106,
+          "height": 40,
+          "top": 1452,
+          "left": 129
+        },
+        "text": "ON\n해외주식",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "LI",
+        "id": "",
+        "className": "swiper-slide swiper-slide-duplicate swiper-slide-prev",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 130,
+          "height": 40,
+          "top": 1452,
+          "left": 246
+        },
+        "text": "ON\n해외선물옵션",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "LI",
+        "id": "",
+        "className": "swiper-slide swiper-slide-duplicate swiper-slide-duplicate-active",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 362,
+          "height": 341,
+          "top": 1150,
+          "left": 1100
+        },
+        "text": "모의투자부터 실전, 자동매매까지\nON\n국내정규전\nON\n해외정규전\nOFF\n해외선물옵션\nOFF\n국내선물옵션\n정지",
+        "links": [
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/m/main#none"
+          }
+        ],
+        "images": [
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/images/temp/temp-mock-swiper-img01_20260430.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "mock-state-swiper",
+        "position": "static",
+        "zIndex": 0,
+        "rect": {
+          "width": 342,
+          "height": 40,
+          "top": 1452,
+          "left": 1110
+        },
+        "text": "ON\n국내정규전\nON\n해외정규전\nOFF\n해외선물옵션\nOFF\n국내선물옵션\n정지",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-box",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 342,
+          "height": 40,
+          "top": 1452,
+          "left": 1110
+        },
+        "text": "ON\n국내정규전\nON\n해외정규전\nOFF\n해외선물옵션\nOFF\n국내선물옵션",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "investment-swiper-wrap",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 362,
+          "height": 482,
+          "top": 1825,
+          "left": 14
+        },
+        "text": "디지털자산리서치\n[Digital Issue Scan] 바이낸스 해킹, 비트코인 가격에 미치는\n11/02\nDigital Asset Monthly: 디지털자산, 시장별 온도차\n11/02\nDigital Asset Monthly: 비트코인, 80,000달러 선 회복\n10/01\n[Digital Issue Focus] 토큰증권 세부제도 공개, 다음 단계는?\n09/08\nDigital Asset Monthly: 8월 비트코인 반등 속 투자심리 개선\n08/31\n더 알아보기\n채널K\n\n실전 트레이딩 '키움 YouTube'\n키움영웅전/기술적분석/영웅문활용\n\n더 알아보기\n경제/전략\n11/11, Kiwoom Morning Letter\n11/11\n11/11, 12월 FOMC 50bp 인상의 공감대 형성은 아직\n11/11\n11/10, Kiwoom Morning Letter\n11/10\n11/10, 젠슨황 스캔들과 약속의 2시 징크스\n11/10\n11/09, Kiwoom Weekly_역대급 속도의 급락장 속 대응방안\n11/09\n더 알아보기\n해외증시\n이뮤노반트 (IMVT.US) : Deeper is better를 증명한 임상\n11/11\n2027년 글로벌 주식·ETF 전략: 머니게임\n11/10\n[뉴 ETF 라인 업] AI핵심기판, 코스피200커버드콜 액티브, 나스\n11/10\nEvolus(EOLS.US): 침체됐던 작년과 사뭇 달라진 분위기\n11/10\n쿠팡 (CPNG.US): 전사 실적 정상화 궤도 유지\n11/10\n더 알아보기\n채권전망\n여전히 남아 있는 물가 리스크\n11/11\n11/09 Kiwoom Fixed Income Weekly Review\n11/09\n11/02 Kiwoom Fixed Income Weekly Review\n11/02\n10월 FOMC Review; 금융안정도 같이 본다\n10/29\n10월 FOMC Preview: 긴축의 끝은 아닌 동결\n10/26\n더 알아보기\n기업/산업분석\n[2027년 건설 연간전망] 테크 산업과 친해진 업황\n11/11\n한올바이오파마 (009420) : 서프라이즈한 RA 임상 결과\n11/11\n에스티아이(039440): 27년 실적 반등 전망\n11/11\n메디톡스(086900): 별로 바라는 거 없어요, 매출 조금 크고, 이\n11/11\n신세계 (004170): 자산효과 둔화\n11/11\n더 알아보기\n디지털자산리서치\n[Digital Issue Scan] 바이낸스 해킹, 비트코인 가격에 미치는\n11/02\nDigital Asset Monthly: 디지털자산, 시장별 온도차\n11/02\nDigital Asset Monthly: 비트코인, 80,000달러 선 회복\n10/01\n[Digital Issue Focus] 토큰증권 세부제도 공개, 다음 단계는?\n09/08\nDigital Asset Monthly: 8월 비트코인 반등 속 투자심리 개선\n08/31\n더 알아보기\n채널K\n\n실전 트레이딩 '키움 YouTube'\n키움영웅전/기술적분석/영웅문활용\n\n더 알아보기\n \n정지",
+        "links": [
+          {
+            "text": "[Digital Issue Scan] 바이낸스 해킹, 비트코인 가격에 미치는\n11/02",
+            "href": "javascript:goResearch('BC','1391');"
+          },
+          {
+            "text": "Digital Asset Monthly: 디지털자산, 시장별 온도차\n11/02",
+            "href": "javascript:goResearch('BC','1390');"
+          },
+          {
+            "text": "Digital Asset Monthly: 비트코인, 80,000달러 선 회복\n10/01",
+            "href": "javascript:goResearch('BC','1389');"
+          },
+          {
+            "text": "[Digital Issue Focus] 토큰증권 세부제도 공개, 다음 단계는?\n09/08",
+            "href": "javascript:goResearch('BC','1388');"
+          },
+          {
+            "text": "Digital Asset Monthly: 8월 비트코인 반등 속 투자심리 개선\n08/31",
+            "href": "javascript:goResearch('BC','1387');"
+          },
+          {
+            "text": "더 알아보기",
+            "href": "javascript:fn_goResearchPage('VMarketBCView');"
+          },
+          {
+            "text": "2021년 6월 키움 증시 캘린더",
+            "href": "javascript:void(0);"
+          },
+          {
+            "text": "11/11, Kiwoom Morning Letter\n11/11",
+            "href": "javascript:goResearch('ML','7261');"
+          },
+          {
+            "text": "11/11, 12월 FOMC 50bp 인상의 공감대 형성은 아직\n11/11",
+            "href": "javascript:goResearch('SD','7260');"
+          },
+          {
+            "text": "11/10, Kiwoom Morning Letter\n11/10",
+            "href": "javascript:goResearch('ML','7259');"
+          }
+        ],
+        "images": [
+          {
+            "alt": "채널K Live 시청하기",
+            "src": "https://www1.kiwoom.com/m/kms/assets/images/common/main-banner-channelk_20221208_2.png"
+          },
+          {
+            "alt": "채널K Live 시청하기",
+            "src": "https://www1.kiwoom.com/m/kms/assets/images/common/main-banner-channelk_20221208_2.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-box swiper-container-initialized swiper-container-horizontal swiper-container-ios",
+        "position": "static",
+        "zIndex": 0,
+        "rect": {
+          "width": 342,
+          "height": 435,
+          "top": 1825,
+          "left": 24
+        },
+        "text": "디지털자산리서치\n[Digital Issue Scan] 바이낸스 해킹, 비트코인 가격에 미치는\n11/02\nDigital Asset Monthly: 디지털자산, 시장별 온도차\n11/02\nDigital Asset Monthly: 비트코인, 80,000달러 선 회복\n10/01\n[Digital Issue Focus] 토큰증권 세부제도 공개, 다음 단계는?\n09/08\nDigital Asset Monthly: 8월 비트코인 반등 속 투자심리 개선\n08/31\n더 알아보기\n채널K\n\n실전 트레이딩 '키움 YouTube'\n키움영웅전/기술적분석/영웅문활용\n\n더 알아보기\n경제/전략\n11/11, Kiwoom Morning Letter\n11/11\n11/11, 12월 FOMC 50bp 인상의 공감대 형성은 아직\n11/11\n11/10, Kiwoom Morning Letter\n11/10\n11/10, 젠슨황 스캔들과 약속의 2시 징크스\n11/10\n11/09, Kiwoom Weekly_역대급 속도의 급락장 속 대응방안\n11/09\n더 알아보기\n해외증시\n이뮤노반트 (IMVT.US) : Deeper is better를 증명한 임상\n11/11\n2027년 글로벌 주식·ETF 전략: 머니게임\n11/10\n[뉴 ETF 라인 업] AI핵심기판, 코스피200커버드콜 액티브, 나스\n11/10\nEvolus(EOLS.US): 침체됐던 작년과 사뭇 달라진 분위기\n11/10\n쿠팡 (CPNG.US): 전사 실적 정상화 궤도 유지\n11/10\n더 알아보기\n채권전망\n여전히 남아 있는 물가 리스크\n11/11\n11/09 Kiwoom Fixed Income Weekly Review\n11/09\n11/02 Kiwoom Fixed Income Weekly Review\n11/02\n10월 FOMC Review; 금융안정도 같이 본다\n10/29\n10월 FOMC Preview: 긴축의 끝은 아닌 동결\n10/26\n더 알아보기\n기업/산업분석\n[2027년 건설 연간전망] 테크 산업과 친해진 업황\n11/11\n한올바이오파마 (009420) : 서프라이즈한 RA 임상 결과\n11/11\n에스티아이(039440): 27년 실적 반등 전망\n11/11\n메디톡스(086900): 별로 바라는 거 없어요, 매출 조금 크고, 이\n11/11\n신세계 (004170): 자산효과 둔화\n11/11\n더 알아보기\n디지털자산리서치\n[Digital Issue Scan] 바이낸스 해킹, 비트코인 가격에 미치는\n11/02\nDigital Asset Monthly: 디지털자산, 시장별 온도차\n11/02\nDigital Asset Monthly: 비트코인, 80,000달러 선 회복\n10/01\n[Digital Issue Focus] 토큰증권 세부제도 공개, 다음 단계는?\n09/08\nDigital Asset Monthly: 8월 비트코인 반등 속 투자심리 개선\n08/31\n더 알아보기\n채널K\n\n실전 트레이딩 '키움 YouTube'\n키움영웅전/기술적분석/영웅문활용\n\n더 알아보기",
+        "links": [
+          {
+            "text": "[Digital Issue Scan] 바이낸스 해킹, 비트코인 가격에 미치는\n11/02",
+            "href": "javascript:goResearch('BC','1391');"
+          },
+          {
+            "text": "Digital Asset Monthly: 디지털자산, 시장별 온도차\n11/02",
+            "href": "javascript:goResearch('BC','1390');"
+          },
+          {
+            "text": "Digital Asset Monthly: 비트코인, 80,000달러 선 회복\n10/01",
+            "href": "javascript:goResearch('BC','1389');"
+          },
+          {
+            "text": "[Digital Issue Focus] 토큰증권 세부제도 공개, 다음 단계는?\n09/08",
+            "href": "javascript:goResearch('BC','1388');"
+          },
+          {
+            "text": "Digital Asset Monthly: 8월 비트코인 반등 속 투자심리 개선\n08/31",
+            "href": "javascript:goResearch('BC','1387');"
+          },
+          {
+            "text": "더 알아보기",
+            "href": "javascript:fn_goResearchPage('VMarketBCView');"
+          },
+          {
+            "text": "2021년 6월 키움 증시 캘린더",
+            "href": "javascript:void(0);"
+          },
+          {
+            "text": "11/11, Kiwoom Morning Letter\n11/11",
+            "href": "javascript:goResearch('ML','7261');"
+          },
+          {
+            "text": "11/11, 12월 FOMC 50bp 인상의 공감대 형성은 아직\n11/11",
+            "href": "javascript:goResearch('SD','7260');"
+          },
+          {
+            "text": "11/10, Kiwoom Morning Letter\n11/10",
+            "href": "javascript:goResearch('ML','7259');"
+          }
+        ],
+        "images": [
+          {
+            "alt": "채널K Live 시청하기",
+            "src": "https://www1.kiwoom.com/m/kms/assets/images/common/main-banner-channelk_20221208_2.png"
+          },
+          {
+            "alt": "채널K Live 시청하기",
+            "src": "https://www1.kiwoom.com/m/kms/assets/images/common/main-banner-channelk_20221208_2.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "LI",
+        "id": "",
+        "className": "swiper-slide swiper-slide-duplicate swiper-slide-prev",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 342,
+          "height": 402,
+          "top": 1825,
+          "left": -318
+        },
+        "text": "디지털자산리서치\n[Digital Issue Scan] 바이낸스 해킹, 비트코인 가격에 미치는\n11/02\nDigital Asset Monthly: 디지털자산, 시장별 온도차\n11/02\nDigital Asset Monthly: 비트코인, 80,000달러 선 회복\n10/01\n[Digital Issue Focus] 토큰증권 세부제도 공개, 다음 단계는?\n09/08\nDigital Asset Monthly: 8월 비트코인 반등 속 투자심리 개선\n08/31\n더 알아보기",
+        "links": [
+          {
+            "text": "[Digital Issue Scan] 바이낸스 해킹, 비트코인 가격에 미치는\n11/02",
+            "href": "javascript:goResearch('BC','1391');"
+          },
+          {
+            "text": "Digital Asset Monthly: 디지털자산, 시장별 온도차\n11/02",
+            "href": "javascript:goResearch('BC','1390');"
+          },
+          {
+            "text": "Digital Asset Monthly: 비트코인, 80,000달러 선 회복\n10/01",
+            "href": "javascript:goResearch('BC','1389');"
+          },
+          {
+            "text": "[Digital Issue Focus] 토큰증권 세부제도 공개, 다음 단계는?\n09/08",
+            "href": "javascript:goResearch('BC','1388');"
+          },
+          {
+            "text": "Digital Asset Monthly: 8월 비트코인 반등 속 투자심리 개선\n08/31",
+            "href": "javascript:goResearch('BC','1387');"
+          },
+          {
+            "text": "더 알아보기",
+            "href": "javascript:fn_goResearchPage('VMarketBCView');"
+          }
+        ],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "LI",
+        "id": "",
+        "className": "swiper-slide swiper-slide-active",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 342,
+          "height": 435,
+          "top": 1825,
+          "left": 24
+        },
+        "text": "채널K\n\n실전 트레이딩 '키움 YouTube'\n키움영웅전/기술적분석/영웅문활용\n\n더 알아보기",
+        "links": [],
+        "images": [
+          {
+            "alt": "채널K Live 시청하기",
+            "src": "https://www1.kiwoom.com/m/kms/assets/images/common/main-banner-channelk_20221208_2.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "LI",
+        "id": "",
+        "className": "swiper-slide swiper-slide-next",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 342,
+          "height": 402,
+          "top": 1825,
+          "left": 366
+        },
+        "text": "경제/전략\n11/11, Kiwoom Morning Letter\n11/11\n11/11, 12월 FOMC 50bp 인상의 공감대 형성은 아직\n11/11\n11/10, Kiwoom Morning Letter\n11/10\n11/10, 젠슨황 스캔들과 약속의 2시 징크스\n11/10\n11/09, Kiwoom Weekly_역대급 속도의 급락장 속 대응방안\n11/09\n더 알아보기",
+        "links": [
+          {
+            "text": "2021년 6월 키움 증시 캘린더",
+            "href": "javascript:void(0);"
+          },
+          {
+            "text": "11/11, Kiwoom Morning Letter\n11/11",
+            "href": "javascript:goResearch('ML','7261');"
+          },
+          {
+            "text": "11/11, 12월 FOMC 50bp 인상의 공감대 형성은 아직\n11/11",
+            "href": "javascript:goResearch('SD','7260');"
+          },
+          {
+            "text": "11/10, Kiwoom Morning Letter\n11/10",
+            "href": "javascript:goResearch('ML','7259');"
+          },
+          {
+            "text": "11/10, 젠슨황 스캔들과 약속의 2시 징크스\n11/10",
+            "href": "javascript:goResearch('SD','7258');"
+          },
+          {
+            "text": "11/09, Kiwoom Weekly_역대급 속도의 급락장 속 대응방안\n11/09",
+            "href": "javascript:goResearch('SW','808');"
+          },
+          {
+            "text": "더 알아보기",
+            "href": "javascript:fn_goResearchPage('VMarketMLView');"
+          }
+        ],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "LI",
+        "id": "",
+        "className": "swiper-slide",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 342,
+          "height": 402,
+          "top": 1825,
+          "left": 708
+        },
+        "text": "해외증시\n이뮤노반트 (IMVT.US) : Deeper is better를 증명한 임상\n11/11\n2027년 글로벌 주식·ETF 전략: 머니게임\n11/10\n[뉴 ETF 라인 업] AI핵심기판, 코스피200커버드콜 액티브, 나스\n11/10\nEvolus(EOLS.US): 침체됐던 작년과 사뭇 달라진 분위기\n11/10\n쿠팡 (CPNG.US): 전사 실적 정상화 궤도 유지\n11/10\n더 알아보기",
+        "links": [
+          {
+            "text": "이뮤노반트 (IMVT.US) : Deeper is better를 증명한 임상\n11/11",
+            "href": "javascript:goResearch('CC','1741');"
+          },
+          {
+            "text": "2027년 글로벌 주식·ETF 전략: 머니게임\n11/10",
+            "href": "javascript:goResearch('CA','359');"
+          },
+          {
+            "text": "[뉴 ETF 라인 업] AI핵심기판, 코스피200커버드콜 액티브, 나스\n11/10",
+            "href": "javascript:goResearch('TP','804');"
+          },
+          {
+            "text": "Evolus(EOLS.US): 침체됐던 작년과 사뭇 달라진 분위기\n11/10",
+            "href": "javascript:goResearch('CC','1740');"
+          },
+          {
+            "text": "쿠팡 (CPNG.US): 전사 실적 정상화 궤도 유지\n11/10",
+            "href": "javascript:goResearch('CC','1739');"
+          },
+          {
+            "text": "더 알아보기",
+            "href": "javascript:fn_goResearchPage('VAnalTPView');"
+          }
+        ],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "LI",
+        "id": "",
+        "className": "swiper-slide",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 342,
+          "height": 402,
+          "top": 1825,
+          "left": 1050
+        },
+        "text": "채권전망\n여전히 남아 있는 물가 리스크\n11/11\n11/09 Kiwoom Fixed Income Weekly Review\n11/09\n11/02 Kiwoom Fixed Income Weekly Review\n11/02\n10월 FOMC Review; 금융안정도 같이 본다\n10/29\n10월 FOMC Preview: 긴축의 끝은 아닌 동결\n10/26\n더 알아보기",
+        "links": [
+          {
+            "text": "여전히 남아 있는 물가 리스크\n11/11",
+            "href": "javascript:goResearch('IA','908');"
+          },
+          {
+            "text": "11/09 Kiwoom Fixed Income Weekly Review\n11/09",
+            "href": "javascript:goResearch('BW','677');"
+          },
+          {
+            "text": "11/02 Kiwoom Fixed Income Weekly Review\n11/02",
+            "href": "javascript:goResearch('BW','676');"
+          },
+          {
+            "text": "10월 FOMC Review; 금융안정도 같이 본다\n10/29",
+            "href": "javascript:goResearch('IA','907');"
+          },
+          {
+            "text": "10월 FOMC Preview: 긴축의 끝은 아닌 동결\n10/26",
+            "href": "javascript:goResearch('IA','906');"
+          },
+          {
+            "text": "더 알아보기",
+            "href": "javascript:fn_goResearchPage('VMarketBWView');"
+          }
+        ],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "LI",
+        "id": "",
+        "className": "swiper-slide",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 342,
+          "height": 402,
+          "top": 1825,
+          "left": 1392
+        },
+        "text": "기업/산업분석\n[2027년 건설 연간전망] 테크 산업과 친해진 업황\n11/11\n한올바이오파마 (009420) : 서프라이즈한 RA 임상 결과\n11/11\n에스티아이(039440): 27년 실적 반등 전망\n11/11\n메디톡스(086900): 별로 바라는 거 없어요, 매출 조금 크고, 이\n11/11\n신세계 (004170): 자산효과 둔화\n11/11\n더 알아보기",
+        "links": [
+          {
+            "text": "[2027년 건설 연간전망] 테크 산업과 친해진 업황\n11/11",
+            "href": "javascript:goResearch('CI','5745');"
+          },
+          {
+            "text": "한올바이오파마 (009420) : 서프라이즈한 RA 임상 결과\n11/11",
+            "href": "javascript:goResearch('CR','12476');"
+          },
+          {
+            "text": "에스티아이(039440): 27년 실적 반등 전망\n11/11",
+            "href": "javascript:goResearch('CR','12475');"
+          },
+          {
+            "text": "메디톡스(086900): 별로 바라는 거 없어요, 매출 조금 크고, 이\n11/11",
+            "href": "javascript:goResearch('CR','12474');"
+          },
+          {
+            "text": "신세계 (004170): 자산효과 둔화\n11/11",
+            "href": "javascript:goResearch('CR','12473');"
+          },
+          {
+            "text": "더 알아보기",
+            "href": "javascript:fn_goResearchPage('VAnalCRView');"
+          }
+        ],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "event_list_bottom",
+        "className": "custom-swiper-wrap",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 390,
+          "height": 860,
+          "top": 2357,
+          "left": 0
+        },
+        "text": "12345\n정지",
+        "links": [
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/wm/event/evtUserEC260076View?from=187"
+          },
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/home/event/VEvent20260105View?from=011"
+          },
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/home/event/VEvent20260098View?from=011"
+          },
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/home/event/VEvent20260095View?from=011"
+          },
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/inv/common/event/I2026012"
+          },
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/wm/event/evtUserEC260076View?from=187"
+          },
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/home/event/VEvent20260105View?from=011"
+          }
+        ],
+        "images": [
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260066.png"
+          },
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260075.png"
+          },
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260071.png"
+          },
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260072.png"
+          },
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260073.png"
+          },
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260066.png"
+          },
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260075.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-box swiper-container-fade swiper-container-initialized swiper-container-horizontal swiper-con",
+        "position": "static",
+        "zIndex": 0,
+        "rect": {
+          "width": 390,
+          "height": 782,
+          "top": 2357,
+          "left": 0
+        },
+        "text": "[이미지]: https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260066.png, https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260075.png, https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260071.png, https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260072.png, https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260073.png, https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260066.png, https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260075.png",
+        "links": [
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/wm/event/evtUserEC260076View?from=187"
+          },
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/home/event/VEvent20260105View?from=011"
+          },
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/home/event/VEvent20260098View?from=011"
+          },
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/home/event/VEvent20260095View?from=011"
+          },
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/inv/common/event/I2026012"
+          },
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/wm/event/evtUserEC260076View?from=187"
+          },
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/home/event/VEvent20260105View?from=011"
+          }
+        ],
+        "images": [
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260066.png"
+          },
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260075.png"
+          },
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260071.png"
+          },
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260072.png"
+          },
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260073.png"
+          },
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260066.png"
+          },
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260075.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "LI",
+        "id": "",
+        "className": "swiper-slide swiper-slide-duplicate swiper-slide-prev",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 390,
+          "height": 782,
+          "top": 2357,
+          "left": 0
+        },
+        "text": "[이미지]: https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260066.png",
+        "links": [
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/wm/event/evtUserEC260076View?from=187"
+          }
+        ],
+        "images": [
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260066.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "LI",
+        "id": "",
+        "className": "swiper-slide swiper-slide-active",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 390,
+          "height": 782,
+          "top": 2357,
+          "left": 0
+        },
+        "text": "[이미지]: https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260075.png",
+        "links": [
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/home/event/VEvent20260105View?from=011"
+          }
+        ],
+        "images": [
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260075.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "slide-content",
+        "position": "static",
+        "zIndex": 0,
+        "rect": {
+          "width": 390,
+          "height": 782,
+          "top": 2357,
+          "left": 0
+        },
+        "text": "[이미지]: https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260071.png",
+        "links": [
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/home/event/VEvent20260098View?from=011"
+          }
+        ],
+        "images": [
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260071.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "slide-content",
+        "position": "static",
+        "zIndex": 0,
+        "rect": {
+          "width": 390,
+          "height": 782,
+          "top": 2357,
+          "left": 0
+        },
+        "text": "[이미지]: https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260072.png",
+        "links": [
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/e/m/home/event/VEvent20260095View?from=011"
+          }
+        ],
+        "images": [
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260072.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "slide-content",
+        "position": "static",
+        "zIndex": 0,
+        "rect": {
+          "width": 390,
+          "height": 782,
+          "top": 2357,
+          "left": 0
+        },
+        "text": "[이미지]: https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260073.png",
+        "links": [
+          {
+            "text": "",
+            "href": "https://www1.kiwoom.com/inv/common/event/I2026012"
+          }
+        ],
+        "images": [
+          {
+            "alt": "",
+            "src": "https://www1.kiwoom.com/m/kms/assets/deploy/KM_04/images/20260073.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-pagination num-type swiper-pagination-clickable swiper-pagination-bullets",
+        "position": "static",
+        "zIndex": 1,
+        "rect": {
+          "width": 254,
+          "height": 18,
+          "top": 3139,
+          "left": 63
+        },
+        "text": "12345",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "BUTTON",
+        "id": "",
+        "className": "swiper-pagination-bullet bul1 swiper-pagination-bullet-active",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 134,
+          "height": 18,
+          "top": 3139,
+          "left": 63
+        },
+        "text": "1",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "BUTTON",
+        "id": "",
+        "className": "swiper-pagination-bullet bul2",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 30,
+          "height": 18,
+          "top": 3139,
+          "left": 197
+        },
+        "text": "2",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "BUTTON",
+        "id": "",
+        "className": "swiper-pagination-bullet bul3",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 30,
+          "height": 18,
+          "top": 3139,
+          "left": 227
+        },
+        "text": "3",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "BUTTON",
+        "id": "",
+        "className": "swiper-pagination-bullet bul4",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 30,
+          "height": 18,
+          "top": 3139,
+          "left": 257
+        },
+        "text": "4",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "BUTTON",
+        "id": "",
+        "className": "swiper-pagination-bullet bul5",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 30,
+          "height": 18,
+          "top": 3139,
+          "left": 287
+        },
+        "text": "5",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "layer/banner",
+        "tag": "A",
+        "id": "notice_more",
+        "className": "foot-more",
+        "position": "absolute",
+        "zIndex": 0,
+        "rect": {
+          "width": 55,
+          "height": 22,
+          "top": 3243,
+          "left": 301
+        },
+        "text": "더보기",
+        "links": [],
+        "images": []
+      }
+    ]
+  },
+  "summary": {
+    "hasPopupsOrBanners": true,
+    "desktopCount": 0,
+    "mobileCount": 50
+  }
+}

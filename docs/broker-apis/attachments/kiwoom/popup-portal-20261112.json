@@ -1,0 +1,31 @@
+{
+  "broker": "kiwoom",
+  "screen": "portal",
+  "url": "https://openapi.kiwoom.com",
+  "collectedAt": "2026-11-11T15:27:26.897Z",
+  "desktop": {
+    "viewport": "desktop",
+    "url": "https://openapi.kiwoom.com",
+    "finalUrl": "https://openapi.kiwoom.com/common/error",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:27:11.796Z",
+    "error": null,
+    "elementsCount": 0,
+    "elements": []
+  },
+  "mobile": {
+    "viewport": "mobile",
+    "url": "https://openapi.kiwoom.com",
+    "finalUrl": "https://openapi.kiwoom.com/common/error",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:27:19.677Z",
+    "error": null,
+    "elementsCount": 0,
+    "elements": []
+  },
+  "summary": {
+    "hasPopupsOrBanners": false,
+    "desktopCount": 0,
+    "mobileCount": 0
+  }
+}

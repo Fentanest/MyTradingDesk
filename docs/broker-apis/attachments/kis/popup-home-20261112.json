@@ -1,0 +1,1607 @@
+{
+  "broker": "kis",
+  "screen": "home",
+  "url": "https://securities.koreainvestment.com/main/Main.jsp",
+  "collectedAt": "2026-11-11T15:22:03.993Z",
+  "desktop": {
+    "viewport": "desktop",
+    "url": "https://securities.koreainvestment.com/main/Main.jsp",
+    "finalUrl": "https://securities.koreainvestment.com/main/Main.jsp",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:21:42.887Z",
+    "error": null,
+    "elementsCount": 42,
+    "elements": [
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "jisu_slide",
+        "position": "absolute",
+        "zIndex": 0,
+        "rect": {
+          "width": 5232,
+          "height": 56,
+          "top": 104,
+          "left": -286
+        },
+        "text": "KOSPI\n현재가\n5,375.36\n전일대비\n상승\n136.23\n등락률\n상승\n2.60\nKOSDAQ\n현재가\n705.10\n전일대비\n상승\n37.49\n등락률\n상승\n5.62\nNASDAQ\n현재가\n25,379.72\n전일대비\n상승\n313.85\n등락률\n상승\n1.25\n니케이\n현재가\n61,248.59\n전일대비\n상승\n789.01\n등락률\n상승\n1.31\n홍콩H\n현재가\n8,171.45\n전일대비\n하락\n94.36\n등락률\n하락\n1.14\n원/달러\n현재가\n1,336.60\n전일대비\n하락\n7.9000\n등락률\n하락\n0.59\n위엔/달러\n현재가\n6.69\n전일대비\n상승\n0.0090\n등락률\n상승\n0.13\n엔/달러\n현재가\n158.68\n전일대비\n상승\n0.6100\n등락률\n상승\n0.39\nKOSPI\n현재가\n5,375.36\n전일대비\n상승\n136.23\n등락률\n상승\n2.60\nKOSDAQ\n현재가\n705.10\n전일대비\n상승\n37.49\n등락률\n상승\n5.62\nNASDAQ\n현재가\n25,379.72\n전일대비\n상승\n313.85\n등락률\n상승\n1.25\n니케이\n현재가\n61,248.59\n전일대비\n상승\n789.01\n등락률\n상승\n1.31\n홍콩H\n현재가\n8,171.45\n전일대비\n하락\n94.36\n등락률\n하락\n1.14\n원/달러\n현재가\n1,336.60\n전일대비\n하락\n7.9000\n등락률\n하락\n0.59\n위엔/달러\n현재가\n6.69\n전일대비\n상승\n0.0090\n등락률\n상승\n0.13\n엔/달러\n현재가\n158.68\n전일대비\n상승\n0.6100\n등락률\n상승\n0.39",
+        "links": [
+          {
+            "text": "KOSPI\n현재가\n5,375.36\n전일대비\n상승\n136.23\n등락률\n상승\n2.60",
+            "href": "javascript:void(0)"
+          },
+          {
+            "text": "KOSDAQ\n현재가\n705.10\n전일대비\n상승\n37.49\n등락률\n상승\n5.62",
+            "href": "javascript:void(0)"
+          },
+          {
+            "text": "NASDAQ\n현재가\n25,379.72\n전일대비\n상승\n313.85\n등락률\n상승\n1.25",
+            "href": "javascript:void(0)"
+          },
+          {
+            "text": "니케이\n현재가\n61,248.59\n전일대비\n상승\n789.01\n등락률\n상승\n1.31",
+            "href": "javascript:void(0)"
+          },
+          {
+            "text": "홍콩H\n현재가\n8,171.45\n전일대비\n하락\n94.36\n등락률\n하락\n1.14",
+            "href": "javascript:void(0)"
+          },
+          {
+            "text": "원/달러\n현재가\n1,336.60\n전일대비\n하락\n7.9000\n등락률\n하락\n0.59",
+            "href": "javascript:void(0)"
+          },
+          {
+            "text": "위엔/달러\n현재가\n6.69\n전일대비\n상승\n0.0090\n등락률\n상승\n0.13",
+            "href": "javascript:void(0)"
+          },
+          {
+            "text": "엔/달러\n현재가\n158.68\n전일대비\n상승\n0.6100\n등락률\n상승\n0.39",
+            "href": "javascript:void(0)"
+          },
+          {
+            "text": "KOSPI\n현재가\n5,375.36\n전일대비\n상승\n136.23\n등락률\n상승\n2.60",
+            "href": "javascript:void(0)"
+          },
+          {
+            "text": "KOSDAQ\n현재가\n705.10\n전일대비\n상승\n37.49\n등락률\n상승\n5.62",
+            "href": "javascript:void(0)"
+          }
+        ],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "main_slider swiper-layout",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 1100,
+          "height": 428,
+          "top": 182,
+          "left": 225
+        },
+        "text": "[모간스탠리]\n글로벌 시장의 큰 흐름을 읽다\n\n2026.11.09~12.31\n\n[JP모간]\n엔화가 오르지 않는 이유\n\n2026.08.05~12.31\n\n[골드만삭스]\n과열? 벨류에이션 매력은 여전\n\n2026.08.05~12.31\n\n[스티펠]\n나무가 아니라 숲을 볼 때\n\n2026.08.07~12.31\n\n[국태해통증권]\n지갑이 얇아져도 소비는 계속\n\n2026.08.04~12.31\n\n금융감독원\n퇴직연금 오래오래 캠페인\n\n제 1회~[채움 주간]\n\n4분기 국내 채권을 THE하다 이벤트\n\n2026.10.01~2026.12.31\n\n영업점\n4분기 ELS를 THE하다 이벤트\n\n2026.10.01~2026.11.30\n\n영업점\n4분기 발행어음을 THE하다 이벤트\n\n2026.10.01~2026.11.30\n\n영업점\n[모간스탠리]\n글로벌 시장의 큰 흐름을 읽다\n\n2026.11.09~12.31\n\n[JP모간]\n엔화가 오르지 않는 이유\n\n2026.08.05~12.31\n\n[골드만삭스]\n과열? 벨류에이션 매력은 여전\n\n2026.08.05~12.31\n\n[스티펠]\n나무가 아니라 숲을 볼 때\n\n2026.08.07~12.31\n\n[국태해통증권]\n지갑이 얇아져도 소비는 계속\n\n2026.08.04~12.31\n\n금융감독원\n퇴직연금 오래오래 캠페인\n\n제 1회~[채움 주간]\n\n4분기 국내 채권을 THE하다 이벤트\n\n2026.10.01~2026.12.31\n\n영업점\n4분기 ELS를 THE하다 이벤트\n\n2026.10.01~2026.11.30\n\n영업점\n4분기 발행어음을 THE하다 이벤트\n\n2026.10.01~2026.11.30\n\n영업점\n[모간스탠리]\n글로벌 시장의 큰 흐름을 읽다\n\n2026.11.09~12.31\n\n[JP모간]\n엔화가 오르지 않는 이유\n\n2026.08.05~12.31\n\n[골드만삭스]\n과열? 벨류에이션 매력은 여전\n\n2026.08.05~12.31\n\n[스티펠]\n나무가 아니라 숲을 볼 때\n\n2026.08.07~12.31\n\n[국태해통증권]\n지갑이 얇아져도 소비는 계속\n\n2026.08.04~12.31\n\n금융감독원\n퇴직연금 오래오래 캠페인\n\n제 1회~[채움 주간]\n\n4분기 국내 채권을 THE하다 이벤트\n\n2026.10.01~2026.12.31\n\n영업점\n4분기 ELS를 THE하다 이벤트\n\n2026.10.01~2026.11.30\n\n영업점\n4분기 발행어음을 THE하다 이벤트\n\n2026.10.01~2026.11.30\n\n영업점\n이전\n다음\n1번째 슬라이드\n2번째 슬라이드\n3번째 슬라이드\n4번째 슬라이드\n5번째 슬라이드\n6번째 슬라이드\n7번째 슬라이드\n8번째 슬라이드\n9번째 슬라이드",
+        "links": [
+          {
+            "text": "[모간스탠리]\n글로벌 시장의 큰 흐름을 읽다\n\n2026.11.09~12.31",
+            "href": "https://securities.koreainvestment.com/main/research/research/Strategy.jsp?jkGubun=7&tab=morganStanley"
+          },
+          {
+            "text": "[JP모간]\n엔화가 오르지 않는 이유\n\n2026.08.05~12.31",
+            "href": "https://securities.koreainvestment.com/main/research/research/Strategy.jsp?jkGubun=7&tab=jpMorgan"
+          },
+          {
+            "text": "[골드만삭스]\n과열? 벨류에이션 매력은 여전\n\n2026.08.05~12.31",
+            "href": "https://securities.koreainvestment.com/main/research/research/Strategy.jsp?jkGubun=7&tab=goldman"
+          },
+          {
+            "text": "[스티펠]\n나무가 아니라 숲을 볼 때\n\n2026.08.07~12.31",
+            "href": "https://securities.koreainvestment.com/main/research/research/Strategy.jsp?jkGubun=7&tab=stifel"
+          },
+          {
+            "text": "[국태해통증권]\n지갑이 얇아져도 소비는 계속\n\n2026.08.04~12.31",
+            "href": "https://securities.koreainvestment.com/main/research/research/Strategy.jsp?jkGubun=7&tab=haitong"
+          },
+          {
+            "text": "금융감독원\n퇴직연금 오래오래 캠페인\n\n제 1회~[채움 주간]",
+            "href": "https://securities.koreainvestment.com/pension/nwEtcinfo/Notice.jsp?cmd=A_NW_33030View&num=47915"
+          },
+          {
+            "text": "4분기 국내 채권을 THE하다 이벤트\n\n2026.10.01~2026.12.31\n\n영업점",
+            "href": "https://securities.koreainvestment.com/main/customer/notice/Event.jsp?gubun=i&cmd=TF04gb010002&num=6794"
+          },
+          {
+            "text": "4분기 ELS를 THE하다 이벤트\n\n2026.10.01~2026.11.30\n\n영업점",
+            "href": "https://securities.koreainvestment.com/main/customer/notice/Event.jsp?gubun=i&cmd=TF04gb010002&num=6795"
+          },
+          {
+            "text": "4분기 발행어음을 THE하다 이벤트\n\n2026.10.01~2026.11.30\n\n영업점",
+            "href": "https://securities.koreainvestment.com/main/customer/notice/Event.jsp?gubun=i&cmd=TF04gb010002&num=6797"
+          },
+          {
+            "text": "[모간스탠리]\n글로벌 시장의 큰 흐름을 읽다\n\n2026.11.09~12.31",
+            "href": "https://securities.koreainvestment.com/main/research/research/Strategy.jsp?jkGubun=7&tab=morganStanley"
+          }
+        ],
+        "images": [
+          {
+            "alt": "모간스탠리 리서치 관련 이미지",
+            "src": "https://securities.koreainvestment.com/inc/img/event/banner_morganStanley.png"
+          },
+          {
+            "alt": "[JP모간] 엔화가 오르지 않는 이유",
+            "src": "https://securities.koreainvestment.com/inc/img/event/banner_jpMorgan.png"
+          },
+          {
+            "alt": "[골드만삭스] 과열? 벨류에이션 매력은 여전",
+            "src": "https://securities.koreainvestment.com/inc/img/event/banner_goldman.png"
+          },
+          {
+            "alt": "[스티펠] 나무가 아니라 숲을 볼 때",
+            "src": "https://securities.koreainvestment.com/inc/img/event/banner_stifel.png"
+          },
+          {
+            "alt": "[국태해통증권] 지갑이 얇아져도 소비는 계속",
+            "src": "https://securities.koreainvestment.com/inc/img/event/banner_haitong.png"
+          },
+          {
+            "alt": "금융감독원 한국투자증권 퇴직연금 오래오래 캠페인",
+            "src": "https://securities.koreainvestment.com/inc/img/event/banner_pension01.png"
+          },
+          {
+            "alt": "4분기 국내 채권을 THE하다 이벤트",
+            "src": "https://file.koreainvestment.com/Storage/customer/event/%EC%A6%9D%EA%B6%8C260928_%EC%B1%84%EA%B6%8C%EC%9D%B4%EB%B2%A4%ED%8A%B8PC_MAIN_BANNER704x800.png"
+          },
+          {
+            "alt": "4분기 ELS를 THE하다 이벤트",
+            "src": "https://file.koreainvestment.com/Storage/customer/event/ELS%EB%A5%BCTHE%ED%95%98%EB%8B%A4%EC%9D%B4%EB%B2%A4%ED%8A%B8_%EB%AF%B8%EB%8B%88%EB%B0%B0%EB%84%88704X800.png"
+          },
+          {
+            "alt": "4분기 발행어음을 THE하다 이벤트",
+            "src": "https://file.koreainvestment.com/Storage/customer/event/%EB%B0%9C%ED%96%89%EC%96%B4%EC%9D%8C704800.jpg"
+          },
+          {
+            "alt": "모간스탠리 리서치 관련 이미지",
+            "src": "https://securities.koreainvestment.com/inc/img/event/banner_morganStanley.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "swiper-wrapper-de7108671015fc91bb",
+        "className": "swiper-wrapper",
+        "position": "relative",
+        "zIndex": 1,
+        "rect": {
+          "width": 1099,
+          "height": 400,
+          "top": 183,
+          "left": -4982
+        },
+        "text": "[모간스탠리]\n글로벌 시장의 큰 흐름을 읽다\n\n2026.11.09~12.31\n\n[JP모간]\n엔화가 오르지 않는 이유\n\n2026.08.05~12.31\n\n[골드만삭스]\n과열? 벨류에이션 매력은 여전\n\n2026.08.05~12.31\n\n[스티펠]\n나무가 아니라 숲을 볼 때\n\n2026.08.07~12.31\n\n[국태해통증권]\n지갑이 얇아져도 소비는 계속\n\n2026.08.04~12.31\n\n금융감독원\n퇴직연금 오래오래 캠페인\n\n제 1회~[채움 주간]\n\n4분기 국내 채권을 THE하다 이벤트\n\n2026.10.01~2026.12.31\n\n영업점\n4분기 ELS를 THE하다 이벤트\n\n2026.10.01~2026.11.30\n\n영업점\n4분기 발행어음을 THE하다 이벤트\n\n2026.10.01~2026.11.30\n\n영업점\n[모간스탠리]\n글로벌 시장의 큰 흐름을 읽다\n\n2026.11.09~12.31\n\n[JP모간]\n엔화가 오르지 않는 이유\n\n2026.08.05~12.31\n\n[골드만삭스]\n과열? 벨류에이션 매력은 여전\n\n2026.08.05~12.31\n\n[스티펠]\n나무가 아니라 숲을 볼 때\n\n2026.08.07~12.31\n\n[국태해통증권]\n지갑이 얇아져도 소비는 계속\n\n2026.08.04~12.31\n\n금융감독원\n퇴직연금 오래오래 캠페인\n\n제 1회~[채움 주간]\n\n4분기 국내 채권을 THE하다 이벤트\n\n2026.10.01~2026.12.31\n\n영업점\n4분기 ELS를 THE하다 이벤트\n\n2026.10.01~2026.11.30\n\n영업점\n4분기 발행어음을 THE하다 이벤트\n\n2026.10.01~2026.11.30\n\n영업점\n[모간스탠리]\n글로벌 시장의 큰 흐름을 읽다\n\n2026.11.09~12.31\n\n[JP모간]\n엔화가 오르지 않는 이유\n\n2026.08.05~12.31\n\n[골드만삭스]\n과열? 벨류에이션 매력은 여전\n\n2026.08.05~12.31\n\n[스티펠]\n나무가 아니라 숲을 볼 때\n\n2026.08.07~12.31\n\n[국태해통증권]\n지갑이 얇아져도 소비는 계속\n\n2026.08.04~12.31\n\n금융감독원\n퇴직연금 오래오래 캠페인\n\n제 1회~[채움 주간]\n\n4분기 국내 채권을 THE하다 이벤트\n\n2026.10.01~2026.12.31\n\n영업점\n4분기 ELS를 THE하다 이벤트\n\n2026.10.01~2026.11.30\n\n영업점\n4분기 발행어음을 THE하다 이벤트\n\n2026.10.01~2026.11.30\n\n영업점",
+        "links": [
+          {
+            "text": "[모간스탠리]\n글로벌 시장의 큰 흐름을 읽다\n\n2026.11.09~12.31",
+            "href": "https://securities.koreainvestment.com/main/research/research/Strategy.jsp?jkGubun=7&tab=morganStanley"
+          },
+          {
+            "text": "[JP모간]\n엔화가 오르지 않는 이유\n\n2026.08.05~12.31",
+            "href": "https://securities.koreainvestment.com/main/research/research/Strategy.jsp?jkGubun=7&tab=jpMorgan"
+          },
+          {
+            "text": "[골드만삭스]\n과열? 벨류에이션 매력은 여전\n\n2026.08.05~12.31",
+            "href": "https://securities.koreainvestment.com/main/research/research/Strategy.jsp?jkGubun=7&tab=goldman"
+          },
+          {
+            "text": "[스티펠]\n나무가 아니라 숲을 볼 때\n\n2026.08.07~12.31",
+            "href": "https://securities.koreainvestment.com/main/research/research/Strategy.jsp?jkGubun=7&tab=stifel"
+          },
+          {
+            "text": "[국태해통증권]\n지갑이 얇아져도 소비는 계속\n\n2026.08.04~12.31",
+            "href": "https://securities.koreainvestment.com/main/research/research/Strategy.jsp?jkGubun=7&tab=haitong"
+          },
+          {
+            "text": "금융감독원\n퇴직연금 오래오래 캠페인\n\n제 1회~[채움 주간]",
+            "href": "https://securities.koreainvestment.com/pension/nwEtcinfo/Notice.jsp?cmd=A_NW_33030View&num=47915"
+          },
+          {
+            "text": "4분기 국내 채권을 THE하다 이벤트\n\n2026.10.01~2026.12.31\n\n영업점",
+            "href": "https://securities.koreainvestment.com/main/customer/notice/Event.jsp?gubun=i&cmd=TF04gb010002&num=6794"
+          },
+          {
+            "text": "4분기 ELS를 THE하다 이벤트\n\n2026.10.01~2026.11.30\n\n영업점",
+            "href": "https://securities.koreainvestment.com/main/customer/notice/Event.jsp?gubun=i&cmd=TF04gb010002&num=6795"
+          },
+          {
+            "text": "4분기 발행어음을 THE하다 이벤트\n\n2026.10.01~2026.11.30\n\n영업점",
+            "href": "https://securities.koreainvestment.com/main/customer/notice/Event.jsp?gubun=i&cmd=TF04gb010002&num=6797"
+          },
+          {
+            "text": "[모간스탠리]\n글로벌 시장의 큰 흐름을 읽다\n\n2026.11.09~12.31",
+            "href": "https://securities.koreainvestment.com/main/research/research/Strategy.jsp?jkGubun=7&tab=morganStanley"
+          }
+        ],
+        "images": [
+          {
+            "alt": "모간스탠리 리서치 관련 이미지",
+            "src": "https://securities.koreainvestment.com/inc/img/event/banner_morganStanley.png"
+          },
+          {
+            "alt": "[JP모간] 엔화가 오르지 않는 이유",
+            "src": "https://securities.koreainvestment.com/inc/img/event/banner_jpMorgan.png"
+          },
+          {
+            "alt": "[골드만삭스] 과열? 벨류에이션 매력은 여전",
+            "src": "https://securities.koreainvestment.com/inc/img/event/banner_goldman.png"
+          },
+          {
+            "alt": "[스티펠] 나무가 아니라 숲을 볼 때",
+            "src": "https://securities.koreainvestment.com/inc/img/event/banner_stifel.png"
+          },
+          {
+            "alt": "[국태해통증권] 지갑이 얇아져도 소비는 계속",
+            "src": "https://securities.koreainvestment.com/inc/img/event/banner_haitong.png"
+          },
+          {
+            "alt": "금융감독원 한국투자증권 퇴직연금 오래오래 캠페인",
+            "src": "https://securities.koreainvestment.com/inc/img/event/banner_pension01.png"
+          },
+          {
+            "alt": "4분기 국내 채권을 THE하다 이벤트",
+            "src": "https://file.koreainvestment.com/Storage/customer/event/%EC%A6%9D%EA%B6%8C260928_%EC%B1%84%EA%B6%8C%EC%9D%B4%EB%B2%A4%ED%8A%B8PC_MAIN_BANNER704x800.png"
+          },
+          {
+            "alt": "4분기 ELS를 THE하다 이벤트",
+            "src": "https://file.koreainvestment.com/Storage/customer/event/ELS%EB%A5%BCTHE%ED%95%98%EB%8B%A4%EC%9D%B4%EB%B2%A4%ED%8A%B8_%EB%AF%B8%EB%8B%88%EB%B0%B0%EB%84%88704X800.png"
+          },
+          {
+            "alt": "4분기 발행어음을 THE하다 이벤트",
+            "src": "https://file.koreainvestment.com/Storage/customer/event/%EB%B0%9C%ED%96%89%EC%96%B4%EC%9D%8C704800.jpg"
+          },
+          {
+            "alt": "모간스탠리 리서치 관련 이미지",
+            "src": "https://securities.koreainvestment.com/inc/img/event/banner_morganStanley.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-slide swiper-slide-duplicate",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 352,
+          "height": 400,
+          "top": 183,
+          "left": -4982
+        },
+        "text": "[모간스탠리]\n글로벌 시장의 큰 흐름을 읽다\n\n2026.11.09~12.31",
+        "links": [
+          {
+            "text": "[모간스탠리]\n글로벌 시장의 큰 흐름을 읽다\n\n2026.11.09~12.31",
+            "href": "https://securities.koreainvestment.com/main/research/research/Strategy.jsp?jkGubun=7&tab=morganStanley"
+          }
+        ],
+        "images": [
+          {
+            "alt": "모간스탠리 리서치 관련 이미지",
+            "src": "https://securities.koreainvestment.com/inc/img/event/banner_morganStanley.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-slide swiper-slide-duplicate",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 352,
+          "height": 400,
+          "top": 183,
+          "left": -4610
+        },
+        "text": "[JP모간]\n엔화가 오르지 않는 이유\n\n2026.08.05~12.31",
+        "links": [
+          {
+            "text": "[JP모간]\n엔화가 오르지 않는 이유\n\n2026.08.05~12.31",
+            "href": "https://securities.koreainvestment.com/main/research/research/Strategy.jsp?jkGubun=7&tab=jpMorgan"
+          }
+        ],
+        "images": [
+          {
+            "alt": "[JP모간] 엔화가 오르지 않는 이유",
+            "src": "https://securities.koreainvestment.com/inc/img/event/banner_jpMorgan.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-slide swiper-slide-duplicate",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 352,
+          "height": 400,
+          "top": 183,
+          "left": -4238
+        },
+        "text": "[골드만삭스]\n과열? 벨류에이션 매력은 여전\n\n2026.08.05~12.31",
+        "links": [
+          {
+            "text": "[골드만삭스]\n과열? 벨류에이션 매력은 여전\n\n2026.08.05~12.31",
+            "href": "https://securities.koreainvestment.com/main/research/research/Strategy.jsp?jkGubun=7&tab=goldman"
+          }
+        ],
+        "images": [
+          {
+            "alt": "[골드만삭스] 과열? 벨류에이션 매력은 여전",
+            "src": "https://securities.koreainvestment.com/inc/img/event/banner_goldman.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-slide swiper-slide-duplicate",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 352,
+          "height": 400,
+          "top": 183,
+          "left": -3866
+        },
+        "text": "[스티펠]\n나무가 아니라 숲을 볼 때\n\n2026.08.07~12.31",
+        "links": [
+          {
+            "text": "[스티펠]\n나무가 아니라 숲을 볼 때\n\n2026.08.07~12.31",
+            "href": "https://securities.koreainvestment.com/main/research/research/Strategy.jsp?jkGubun=7&tab=stifel"
+          }
+        ],
+        "images": [
+          {
+            "alt": "[스티펠] 나무가 아니라 숲을 볼 때",
+            "src": "https://securities.koreainvestment.com/inc/img/event/banner_stifel.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-slide swiper-slide-duplicate swiper-slide-duplicate-prev",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 352,
+          "height": 400,
+          "top": 183,
+          "left": -3494
+        },
+        "text": "[국태해통증권]\n지갑이 얇아져도 소비는 계속\n\n2026.08.04~12.31",
+        "links": [
+          {
+            "text": "[국태해통증권]\n지갑이 얇아져도 소비는 계속\n\n2026.08.04~12.31",
+            "href": "https://securities.koreainvestment.com/main/research/research/Strategy.jsp?jkGubun=7&tab=haitong"
+          }
+        ],
+        "images": [
+          {
+            "alt": "[국태해통증권] 지갑이 얇아져도 소비는 계속",
+            "src": "https://securities.koreainvestment.com/inc/img/event/banner_haitong.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-slide swiper-slide-duplicate swiper-slide-duplicate-active",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 352,
+          "height": 400,
+          "top": 183,
+          "left": -3122
+        },
+        "text": "금융감독원\n퇴직연금 오래오래 캠페인\n\n제 1회~[채움 주간]",
+        "links": [
+          {
+            "text": "금융감독원\n퇴직연금 오래오래 캠페인\n\n제 1회~[채움 주간]",
+            "href": "https://securities.koreainvestment.com/pension/nwEtcinfo/Notice.jsp?cmd=A_NW_33030View&num=47915"
+          }
+        ],
+        "images": [
+          {
+            "alt": "금융감독원 한국투자증권 퇴직연금 오래오래 캠페인",
+            "src": "https://securities.koreainvestment.com/inc/img/event/banner_pension01.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-slide swiper-slide-duplicate swiper-slide-duplicate-next",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 352,
+          "height": 400,
+          "top": 183,
+          "left": -2750
+        },
+        "text": "4분기 국내 채권을 THE하다 이벤트\n\n2026.10.01~2026.12.31\n\n영업점",
+        "links": [
+          {
+            "text": "4분기 국내 채권을 THE하다 이벤트\n\n2026.10.01~2026.12.31\n\n영업점",
+            "href": "https://securities.koreainvestment.com/main/customer/notice/Event.jsp?gubun=i&cmd=TF04gb010002&num=6794"
+          }
+        ],
+        "images": [
+          {
+            "alt": "4분기 국내 채권을 THE하다 이벤트",
+            "src": "https://file.koreainvestment.com/Storage/customer/event/%EC%A6%9D%EA%B6%8C260928_%EC%B1%84%EA%B6%8C%EC%9D%B4%EB%B2%A4%ED%8A%B8PC_MAIN_BANNER704x800.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-slide swiper-slide-duplicate",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 352,
+          "height": 400,
+          "top": 183,
+          "left": -2378
+        },
+        "text": "4분기 ELS를 THE하다 이벤트\n\n2026.10.01~2026.11.30\n\n영업점",
+        "links": [
+          {
+            "text": "4분기 ELS를 THE하다 이벤트\n\n2026.10.01~2026.11.30\n\n영업점",
+            "href": "https://securities.koreainvestment.com/main/customer/notice/Event.jsp?gubun=i&cmd=TF04gb010002&num=6795"
+          }
+        ],
+        "images": [
+          {
+            "alt": "4분기 ELS를 THE하다 이벤트",
+            "src": "https://file.koreainvestment.com/Storage/customer/event/ELS%EB%A5%BCTHE%ED%95%98%EB%8B%A4%EC%9D%B4%EB%B2%A4%ED%8A%B8_%EB%AF%B8%EB%8B%88%EB%B0%B0%EB%84%88704X800.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-slide swiper-slide-duplicate",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 352,
+          "height": 400,
+          "top": 183,
+          "left": -2006
+        },
+        "text": "4분기 발행어음을 THE하다 이벤트\n\n2026.10.01~2026.11.30\n\n영업점",
+        "links": [
+          {
+            "text": "4분기 발행어음을 THE하다 이벤트\n\n2026.10.01~2026.11.30\n\n영업점",
+            "href": "https://securities.koreainvestment.com/main/customer/notice/Event.jsp?gubun=i&cmd=TF04gb010002&num=6797"
+          }
+        ],
+        "images": [
+          {
+            "alt": "4분기 발행어음을 THE하다 이벤트",
+            "src": "https://file.koreainvestment.com/Storage/customer/event/%EB%B0%9C%ED%96%89%EC%96%B4%EC%9D%8C704800.jpg"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "BUTTON",
+        "id": "",
+        "className": "swiper-button-prev",
+        "position": "absolute",
+        "zIndex": 2,
+        "rect": {
+          "width": 42,
+          "height": 42,
+          "top": 374,
+          "left": 255
+        },
+        "text": "이전",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "BUTTON",
+        "id": "",
+        "className": "swiper-button-next",
+        "position": "absolute",
+        "zIndex": 2,
+        "rect": {
+          "width": 42,
+          "height": 42,
+          "top": 374,
+          "left": 1253
+        },
+        "text": "다음",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-pagination swiper-pagination-clickable swiper-pagination-bullets swiper-pagination-horizontal",
+        "position": "absolute",
+        "zIndex": 10,
+        "rect": {
+          "width": 1100,
+          "height": 3,
+          "top": 597,
+          "left": 225
+        },
+        "text": "1번째 슬라이드\n2번째 슬라이드\n3번째 슬라이드\n4번째 슬라이드\n5번째 슬라이드\n6번째 슬라이드\n7번째 슬라이드\n8번째 슬라이드\n9번째 슬라이드",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "BUTTON",
+        "id": "",
+        "className": "swiper-pagination-bullet",
+        "position": "static",
+        "zIndex": 0,
+        "rect": {
+          "width": 17,
+          "height": 17,
+          "top": 598,
+          "left": 650
+        },
+        "text": "1번째 슬라이드",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "BUTTON",
+        "id": "",
+        "className": "swiper-pagination-bullet",
+        "position": "static",
+        "zIndex": 0,
+        "rect": {
+          "width": 17,
+          "height": 17,
+          "top": 598,
+          "left": 675
+        },
+        "text": "2번째 슬라이드",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "BUTTON",
+        "id": "",
+        "className": "swiper-pagination-bullet",
+        "position": "static",
+        "zIndex": 0,
+        "rect": {
+          "width": 17,
+          "height": 17,
+          "top": 598,
+          "left": 700
+        },
+        "text": "3번째 슬라이드",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "BUTTON",
+        "id": "",
+        "className": "swiper-pagination-bullet",
+        "position": "static",
+        "zIndex": 0,
+        "rect": {
+          "width": 17,
+          "height": 17,
+          "top": 598,
+          "left": 725
+        },
+        "text": "4번째 슬라이드",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "BUTTON",
+        "id": "",
+        "className": "swiper-pagination-bullet",
+        "position": "static",
+        "zIndex": 0,
+        "rect": {
+          "width": 17,
+          "height": 17,
+          "top": 598,
+          "left": 750
+        },
+        "text": "5번째 슬라이드",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "BUTTON",
+        "id": "",
+        "className": "swiper-pagination-bullet swiper-pagination-bullet-active",
+        "position": "static",
+        "zIndex": 0,
+        "rect": {
+          "width": 47,
+          "height": 17,
+          "top": 598,
+          "left": 775
+        },
+        "text": "6번째 슬라이드",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "BUTTON",
+        "id": "",
+        "className": "swiper-pagination-bullet",
+        "position": "static",
+        "zIndex": 0,
+        "rect": {
+          "width": 17,
+          "height": 17,
+          "top": 598,
+          "left": 830
+        },
+        "text": "7번째 슬라이드",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "BUTTON",
+        "id": "",
+        "className": "swiper-pagination-bullet",
+        "position": "static",
+        "zIndex": 0,
+        "rect": {
+          "width": 17,
+          "height": 17,
+          "top": 598,
+          "left": 855
+        },
+        "text": "8번째 슬라이드",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "BUTTON",
+        "id": "",
+        "className": "swiper-pagination-bullet",
+        "position": "static",
+        "zIndex": 0,
+        "rect": {
+          "width": 17,
+          "height": 17,
+          "top": 598,
+          "left": 880
+        },
+        "text": "9번째 슬라이드",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "tab_sliders",
+        "position": "static",
+        "zIndex": 0,
+        "rect": {
+          "width": 196,
+          "height": 52,
+          "top": 281,
+          "left": 1365
+        },
+        "text": "시작하기\nMY",
+        "links": [],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "mainContent_researchUs",
+        "className": "main_info_contents research section_items research_global section_line main-order-line swiper-layout",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 1770,
+          "height": 526,
+          "top": 650,
+          "left": 20
+        },
+        "text": "독점 글로벌 리서치 \n전체보기\n모간스탠리\n투자전략:후퇴가 아닌 재정비: 변화하는 시장에서 투자 기회 찾기\n\n- 미국 워싱턴의 정치 지형 변화로 AI 인프라 구축 비용이 증가하고 사업 일정이 지연될 위험이 커졌다.\n- AI 인프라 투자는 지속될 수 있지만, 인허가 지연과 신규 개발 일시 중단(모라토리엄) 가능성, 전력비 상승으로 투자 수익을 실현하기가 더욱 어려워졌다.\n- 투자자들은 이미 대규모 AI 투자가 언제 수익으로 이어질지 의문을 제기해 왔다. 이제 투자 수익성을 입증하기 위한 문턱이 한층 높아졌다.\n\n핌코\n경제 및 시장 코멘터리:끈질긴 인플레이션, 2022년의 재현은 아니다\n\n- 10월 인플레이션은 예상보다 높았으며, 물가 상승 압력도 광범위하게 나타났다. 에너지, 운송비 및 기타 투입 비용 상승이 소비자 가격에 전가되고 있다. 임금 상승률이 안정적인 흐름을 보이고 있음에도 불구하고, 에너지 가격 상승의 영향을 상대적으로 적게 받는 서비스 부문에서도 높은 물가 상승세가 나타났다.\n\n- 연방준비제도(Fed)는 금리 인상 속도를 다소 높일 가능성이 있다. 화요일 오전 Waller 연준 이사의 발언으로 12월 50bp 금리 인상 가능성이 본격적으로 부상했다. 연준이 50bp 인상에 나서지 않더라도 향후 몇 차례 회의에서 인상 속도를 높일 가능성은 매우 크다.\n\n- 향후 몇 달간 인플레이션이 높은 수준을 유지할 위험이 있지만, 내년에는 완화될 것으로 예상한다. 운송 차질, 화물 운임 상승, 연말 쇼핑 시즌 할인 행사 축소 등이 단기적으로 물가 상승 압력을 유지시킬 수 있다. 그러나 유가 하락, 공급 충격 완화, 수요를 억제하는 금융 여건 긴축 역시 내년 중 인플레이션을 완화하는 데 기여할 것으로 전망한다. 이번 금리 인상은 더 큰 규모의 긴축 사이클이 시작되는 것이라기보다는 정책금리 수준을 재조정하는 과정으로 판단된다.\n\n피델리티\n투자전략:지속적인 AI 사이클, 그러나 확대되고 있는 단기 리스크\n\n- 최근 AI 관련 시장 변동성은 투자자들의 기대 변화에서 비롯됐습니다. 투자자들은 이제 하이퍼스케일러들의 막대한 투자 규모를 이익 성장과 생산성 향상이 정당화할 수 있을지 여부를 평가하고 있습니다.\n- 기초적인 AI 사이클은 전반적으로 여전히 유효하며, 광범위한 거시경제 펀더멘털도 최근 시장 움직임이 시사하는 것보다 더 탄력적인 모습을 유지하고 있습니다.\n- 운용팀은 위험에 대해 균형 잡힌 접근법을 유지하고 있습니다. 여러 거시경제 요인이 중요한 변곡점에 다가갈 가능성이 있어, 유연성을 유지하고 새로운 투자 기회가 나타날 때 신속하게 대응하는 것이 중요합니다.\n\n\nJP모간\n투자전략:프랑스 동향 점검: 주식·채권시장 및 통화정책에 미치는 영향\n\n- 프랑스의 사회적 혼란은 독립적인 충격 요인이라기보다 기존의 재정·정치적 취약성을 더욱 부각시키고 있다. 시장의 관심은 선거를 앞두고 신뢰할 만한 2027년 예산안을 마련해 국가채무 증가세를 안정시킬 수 있을지에 집중되고 있다.\n- 프랑스 국채(OAT) 금리와 독일 국채(Bund) 대비 금리 스프레드가",
+        "links": [
+          {
+            "text": "전체보기",
+            "href": "https://securities.koreainvestment.com/main/research/research/Strategy.jsp?jkGubun=7"
+          },
+          {
+            "text": "모간스탠리\n투자전략:후퇴가 아닌 재정비: 변화하는 시장에서 투자 기회 찾기\n\n- 미국 워싱턴의 정치 지형 변화로 AI 인프라 구축 비용이 증가하고 사업 일정이 지연될 위험이 커졌다.\n- AI 인프라 투자는 지속될 수 있지만, 인허가 지연과 신규 개발 일시 중단(모라토리엄) 가능성, 전력비 상승으로 투자 수익을 실현하기가 더욱 어려워졌다.\n- 투자자들은 이미 대규모 AI 투자가 언제 수익으로 이어질지 의문을 제기해 왔다. 이제 투자 수익성을 입증하기 위한 문턱이 한층 높아졌다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=161190"
+          },
+          {
+            "text": "핌코\n경제 및 시장 코멘터리:끈질긴 인플레이션, 2022년의 재현은 아니다\n\n- 10월 인플레이션은 예상보다 높았으며, 물가 상승 압력도 광범위하게 나타났다. 에너지, 운송비 및 기타 투입 비용 상승이 소비자 가격에 전가되고 있다. 임금 상승률이 안정적인 흐름을 보이고 있음에도 불구하고, 에너지 가격 상승의 영향을 상대적으로 적게 받는 서비스 부문에서도 높은 물가 상승세가 나타났다.\n\n- 연방준비제도(Fed)는 금리 인상 속도를 다소 높일 가능성이 있다. 화요일 오전 Waller 연준 이사의 발언으로 12월 50bp 금리 인상 가능성이 본격적으로 부상했다. 연준이 50bp 인상에 나서지 않더라도 향후 몇 차례 회의에서 인상 속도를 높일 가능성은 매우 크다.\n\n- 향후 몇 달간 인플레이션이 높은 수준을 유지할 위험이 있지만, 내년에는 완화될 것으로 예상한다. 운송 차질, 화물 운임 상승, 연말 쇼핑 시즌 할인 행사 축소 등이 단기적으로 물가 상승 압력을 유지시킬 수 있다. 그러나 유가 하락, 공급 충격 완화, 수요를 억제하는 금융 여건 긴축 역시 내년 중 인플레이션을 완화하는 데 기여할 것으로 전망한다. 이번 금리 인상은 더 큰 규모의 긴축 사이클이 시작되는 것이라기보다는 정책금리 수준을 재조정하는 과정으로 판단된다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=161238"
+          },
+          {
+            "text": "피델리티\n투자전략:지속적인 AI 사이클, 그러나 확대되고 있는 단기 리스크\n\n- 최근 AI 관련 시장 변동성은 투자자들의 기대 변화에서 비롯됐습니다. 투자자들은 이제 하이퍼스케일러들의 막대한 투자 규모를 이익 성장과 생산성 향상이 정당화할 수 있을지 여부를 평가하고 있습니다.\n- 기초적인 AI 사이클은 전반적으로 여전히 유효하며, 광범위한 거시경제 펀더멘털도 최근 시장 움직임이 시사하는 것보다 더 탄력적인 모습을 유지하고 있습니다.\n- 운용팀은 위험에 대해 균형 잡힌 접근법을 유지하고 있습니다. 여러 거시경제 요인이 중요한 변곡점에 다가갈 가능성이 있어, 유연성을 유지하고 새로운 투자 기회가 나타날 때 신속하게 대응하는 것이 중요합니다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=161023"
+          },
+          {
+            "text": "JP모간\n투자전략:프랑스 동향 점검: 주식·채권시장 및 통화정책에 미치는 영향\n\n- 프랑스의 사회적 혼란은 독립적인 충격 요인이라기보다 기존의 재정·정치적 취약성을 더욱 부각시키고 있다. 시장의 관심은 선거를 앞두고 신뢰할 만한 2027년 예산안을 마련해 국가채무 증가세를 안정시킬 수 있을지에 집중되고 있다.\n- 프랑스 국채(OAT) 금리와 독일 국채(Bund) 대비 금리 스프레드가 시장 불안을 가늠하는 핵심 지표이다. 유럽중앙은행(ECB)의 대응은 프랑스 국채를 직접 매입하는 방식보다 정책금리 인하 속도 조절이나 양적긴축(QT) 계획 조정을 통해 이루어질 가능성이 높다.\n- 프랑스 주식시장은 위험 프리미엄 상승에 따른 자본조달 비용 증가로 업종별 차별화된 하방 압력을 받을 전망이다. 은행과 내수 경기민감주의 타격이 가장 클 것으로 예상되는 반면, 해외 사업 비중이 높은 대형주는 상대적으로 견조한 흐름을 보일 것으로 판단한다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=160801"
+          },
+          {
+            "text": "골드만삭스\n투자전략:AI 대형주 소수만의 성장인가?\n\n- S&P 500 기업 전반에서 광범위한 이익 성장이 나타나고 있다. 올해 S&P 500 기업의 이익 성장률 중간값은 10% 초반대로, 제2차 세계대전 이후 S&P 500의 추세 이익 성장률 6.5%와 실제 연율화 이익 성장률 7.4%를 크게 상회한다.\n\n- 업종과 기업 전반에 걸쳐 이익 성장의 확산 정도가 양호하다. 헬스케어 업종의 일회성 비용을 제외하면 올해 11개 업종 모두에서 기조적인 이익 성장이 나타나고 있다. 3분기에는 약 75%의 기업이 전년 동기 대비 이익 증가를 기록할 것으로 예상되며, 이는 글로벌 금융위기 이후 중간값인 65%를 상회하는 수준이다.\n\n- 주가 상승 역시 광범위하게 나타나고 있다. AI 관련 기업을 제외한 S&P 500의 연초 이후 수익률은 12%로, 전체 지수와 동일하다. 주가 상승은 전적으로 이익 성장에 기인했으며, 밸류에이션 배수는 오히려 하락했다. S&P 500 전체의 선행 P/E는 연초 22.0배에서 2026년 10월 30일 기준 18.4배로 16% 하락했다.\n\n- 2027년 미국 기업 이익 성장률은 10% 후반대를 기록할 것으로 잠정 전망한다. 이는 2026년 기저에 포함된 일회성 이익을 제외한수치로, 미국 기업 이익 성장률은 미국 제외 선진국 및 중국 시장을 계속 상회할 것으로 예상된다.\n\n- 미국 경제와 기업 이익의 견조한 펀더멘털에 근거해 미국 주식에 대한 투자 비중 유지 의견을 유지한다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=160943"
+          },
+          {
+            "text": "스티펠\n로켓 랩(RKLB USA):[Review] 견조한 실적과 사상 최대 수주잔고가 뉴트론 일정 지연 영향 완화\n\n로켓랩(Rocket Lab)은 매출액, 매출총이익률(GM), 조정 EBITDA 모두 시장 예상치를 상회하는 견조한 분기 실적을 기록했다. 매출액은 전년 대비 73% 증가한 2억 6,780만 달러로 사상 최대치를 달성했다. 분기 신규 수주액은 약 15억 달러, 수주액/매출액 비율(book-to-bill ratio)은 약 5.6배를 기록했으며, 수주잔고도 사상 최대인 36억 달러에 달했다. 뉴트론(Neutron)의 첫 발사가 2027년으로 연기됐지만, 이번 제조 공정상의 문제가 뉴트론 사업의 장기 성장 기회를 훼손하지는 않는다고 판단한다. 고객 계약도 확대되고 있다. 3분기에 확보한 뉴트론 관련 수주액은 5억 1,500만 달러를 넘어섰으며, 여기에는 발사당 계약금액이 7,000만 달러에 달하는 복수의 발사 계약이 포함됐다. 뉴트론의 매출 확대 시점을 일부 늦춰 반영했지만, 장기 투자 논리는 변함이 없다. 로켓랩은 발사 수요 증가, 국가안보 분야 사업 확대, 우주시스템(Space Systems) 부문의 규모 확장, 경쟁우위 심화를 바탕으로 우주 산업 내 가장 유리한 입지를 확보한 기업 중 하나라고 판단한다. 적용 밸류에이션 배수 하향과 뉴트론 매출 확대 시점 지연을 반영해 목표주가를 110달러로 낮추지만, 현 주가 수준에서는 매수를 권고한다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=161236"
+          },
+          {
+            "text": "국태해통증권\n정보기술:아마존, 3분기 CAPEX 예상 상회로 현금흐름 부담 확대\n\n아마존의 2026년 3분기 AWS 사업은 고성장을 이어갔으며, AI 컴퓨팅 파워 수요도 견조했다. 다만 리테일과 광고 사업의 성장세가 둔화된 가운데 CAPEX가 지속적으로 확대되면서 잉여현금흐름 부담이 커졌다. 향후에도 AI 수요가 클라우드 사업의 성장을 뒷받침할 전망이나, CAPEX 수익성과 컴퓨팅 파워 관련 업스트림 산업의 수급 변화를 점검할 필요가 있다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=161230"
+          }
+        ],
+        "images": [
+          {
+            "alt": "지구모양의 아이콘",
+            "src": "https://securities.koreainvestment.com/inc_renewal/img/main/home_product_global.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "globalResearchSlide",
+        "className": "info_list_area global-research swiper-container swiper-initialized swiper-horizontal swiper-pointer-",
+        "position": "static",
+        "zIndex": 0,
+        "rect": {
+          "width": 1360,
+          "height": 356,
+          "top": 760,
+          "left": 225
+        },
+        "text": "모간스탠리\n투자전략:후퇴가 아닌 재정비: 변화하는 시장에서 투자 기회 찾기\n\n- 미국 워싱턴의 정치 지형 변화로 AI 인프라 구축 비용이 증가하고 사업 일정이 지연될 위험이 커졌다.\n- AI 인프라 투자는 지속될 수 있지만, 인허가 지연과 신규 개발 일시 중단(모라토리엄) 가능성, 전력비 상승으로 투자 수익을 실현하기가 더욱 어려워졌다.\n- 투자자들은 이미 대규모 AI 투자가 언제 수익으로 이어질지 의문을 제기해 왔다. 이제 투자 수익성을 입증하기 위한 문턱이 한층 높아졌다.\n\n핌코\n경제 및 시장 코멘터리:끈질긴 인플레이션, 2022년의 재현은 아니다\n\n- 10월 인플레이션은 예상보다 높았으며, 물가 상승 압력도 광범위하게 나타났다. 에너지, 운송비 및 기타 투입 비용 상승이 소비자 가격에 전가되고 있다. 임금 상승률이 안정적인 흐름을 보이고 있음에도 불구하고, 에너지 가격 상승의 영향을 상대적으로 적게 받는 서비스 부문에서도 높은 물가 상승세가 나타났다.\n\n- 연방준비제도(Fed)는 금리 인상 속도를 다소 높일 가능성이 있다. 화요일 오전 Waller 연준 이사의 발언으로 12월 50bp 금리 인상 가능성이 본격적으로 부상했다. 연준이 50bp 인상에 나서지 않더라도 향후 몇 차례 회의에서 인상 속도를 높일 가능성은 매우 크다.\n\n- 향후 몇 달간 인플레이션이 높은 수준을 유지할 위험이 있지만, 내년에는 완화될 것으로 예상한다. 운송 차질, 화물 운임 상승, 연말 쇼핑 시즌 할인 행사 축소 등이 단기적으로 물가 상승 압력을 유지시킬 수 있다. 그러나 유가 하락, 공급 충격 완화, 수요를 억제하는 금융 여건 긴축 역시 내년 중 인플레이션을 완화하는 데 기여할 것으로 전망한다. 이번 금리 인상은 더 큰 규모의 긴축 사이클이 시작되는 것이라기보다는 정책금리 수준을 재조정하는 과정으로 판단된다.\n\n피델리티\n투자전략:지속적인 AI 사이클, 그러나 확대되고 있는 단기 리스크\n\n- 최근 AI 관련 시장 변동성은 투자자들의 기대 변화에서 비롯됐습니다. 투자자들은 이제 하이퍼스케일러들의 막대한 투자 규모를 이익 성장과 생산성 향상이 정당화할 수 있을지 여부를 평가하고 있습니다.\n- 기초적인 AI 사이클은 전반적으로 여전히 유효하며, 광범위한 거시경제 펀더멘털도 최근 시장 움직임이 시사하는 것보다 더 탄력적인 모습을 유지하고 있습니다.\n- 운용팀은 위험에 대해 균형 잡힌 접근법을 유지하고 있습니다. 여러 거시경제 요인이 중요한 변곡점에 다가갈 가능성이 있어, 유연성을 유지하고 새로운 투자 기회가 나타날 때 신속하게 대응하는 것이 중요합니다.\n\n\nJP모간\n투자전략:프랑스 동향 점검: 주식·채권시장 및 통화정책에 미치는 영향\n\n- 프랑스의 사회적 혼란은 독립적인 충격 요인이라기보다 기존의 재정·정치적 취약성을 더욱 부각시키고 있다. 시장의 관심은 선거를 앞두고 신뢰할 만한 2027년 예산안을 마련해 국가채무 증가세를 안정시킬 수 있을지에 집중되고 있다.\n- 프랑스 국채(OAT) 금리와 독일 국채(Bund) 대비 금리 스프레드가 시장 불안을 가늠하는 핵심 지",
+        "links": [
+          {
+            "text": "모간스탠리\n투자전략:후퇴가 아닌 재정비: 변화하는 시장에서 투자 기회 찾기\n\n- 미국 워싱턴의 정치 지형 변화로 AI 인프라 구축 비용이 증가하고 사업 일정이 지연될 위험이 커졌다.\n- AI 인프라 투자는 지속될 수 있지만, 인허가 지연과 신규 개발 일시 중단(모라토리엄) 가능성, 전력비 상승으로 투자 수익을 실현하기가 더욱 어려워졌다.\n- 투자자들은 이미 대규모 AI 투자가 언제 수익으로 이어질지 의문을 제기해 왔다. 이제 투자 수익성을 입증하기 위한 문턱이 한층 높아졌다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=161190"
+          },
+          {
+            "text": "핌코\n경제 및 시장 코멘터리:끈질긴 인플레이션, 2022년의 재현은 아니다\n\n- 10월 인플레이션은 예상보다 높았으며, 물가 상승 압력도 광범위하게 나타났다. 에너지, 운송비 및 기타 투입 비용 상승이 소비자 가격에 전가되고 있다. 임금 상승률이 안정적인 흐름을 보이고 있음에도 불구하고, 에너지 가격 상승의 영향을 상대적으로 적게 받는 서비스 부문에서도 높은 물가 상승세가 나타났다.\n\n- 연방준비제도(Fed)는 금리 인상 속도를 다소 높일 가능성이 있다. 화요일 오전 Waller 연준 이사의 발언으로 12월 50bp 금리 인상 가능성이 본격적으로 부상했다. 연준이 50bp 인상에 나서지 않더라도 향후 몇 차례 회의에서 인상 속도를 높일 가능성은 매우 크다.\n\n- 향후 몇 달간 인플레이션이 높은 수준을 유지할 위험이 있지만, 내년에는 완화될 것으로 예상한다. 운송 차질, 화물 운임 상승, 연말 쇼핑 시즌 할인 행사 축소 등이 단기적으로 물가 상승 압력을 유지시킬 수 있다. 그러나 유가 하락, 공급 충격 완화, 수요를 억제하는 금융 여건 긴축 역시 내년 중 인플레이션을 완화하는 데 기여할 것으로 전망한다. 이번 금리 인상은 더 큰 규모의 긴축 사이클이 시작되는 것이라기보다는 정책금리 수준을 재조정하는 과정으로 판단된다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=161238"
+          },
+          {
+            "text": "피델리티\n투자전략:지속적인 AI 사이클, 그러나 확대되고 있는 단기 리스크\n\n- 최근 AI 관련 시장 변동성은 투자자들의 기대 변화에서 비롯됐습니다. 투자자들은 이제 하이퍼스케일러들의 막대한 투자 규모를 이익 성장과 생산성 향상이 정당화할 수 있을지 여부를 평가하고 있습니다.\n- 기초적인 AI 사이클은 전반적으로 여전히 유효하며, 광범위한 거시경제 펀더멘털도 최근 시장 움직임이 시사하는 것보다 더 탄력적인 모습을 유지하고 있습니다.\n- 운용팀은 위험에 대해 균형 잡힌 접근법을 유지하고 있습니다. 여러 거시경제 요인이 중요한 변곡점에 다가갈 가능성이 있어, 유연성을 유지하고 새로운 투자 기회가 나타날 때 신속하게 대응하는 것이 중요합니다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=161023"
+          },
+          {
+            "text": "JP모간\n투자전략:프랑스 동향 점검: 주식·채권시장 및 통화정책에 미치는 영향\n\n- 프랑스의 사회적 혼란은 독립적인 충격 요인이라기보다 기존의 재정·정치적 취약성을 더욱 부각시키고 있다. 시장의 관심은 선거를 앞두고 신뢰할 만한 2027년 예산안을 마련해 국가채무 증가세를 안정시킬 수 있을지에 집중되고 있다.\n- 프랑스 국채(OAT) 금리와 독일 국채(Bund) 대비 금리 스프레드가 시장 불안을 가늠하는 핵심 지표이다. 유럽중앙은행(ECB)의 대응은 프랑스 국채를 직접 매입하는 방식보다 정책금리 인하 속도 조절이나 양적긴축(QT) 계획 조정을 통해 이루어질 가능성이 높다.\n- 프랑스 주식시장은 위험 프리미엄 상승에 따른 자본조달 비용 증가로 업종별 차별화된 하방 압력을 받을 전망이다. 은행과 내수 경기민감주의 타격이 가장 클 것으로 예상되는 반면, 해외 사업 비중이 높은 대형주는 상대적으로 견조한 흐름을 보일 것으로 판단한다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=160801"
+          },
+          {
+            "text": "골드만삭스\n투자전략:AI 대형주 소수만의 성장인가?\n\n- S&P 500 기업 전반에서 광범위한 이익 성장이 나타나고 있다. 올해 S&P 500 기업의 이익 성장률 중간값은 10% 초반대로, 제2차 세계대전 이후 S&P 500의 추세 이익 성장률 6.5%와 실제 연율화 이익 성장률 7.4%를 크게 상회한다.\n\n- 업종과 기업 전반에 걸쳐 이익 성장의 확산 정도가 양호하다. 헬스케어 업종의 일회성 비용을 제외하면 올해 11개 업종 모두에서 기조적인 이익 성장이 나타나고 있다. 3분기에는 약 75%의 기업이 전년 동기 대비 이익 증가를 기록할 것으로 예상되며, 이는 글로벌 금융위기 이후 중간값인 65%를 상회하는 수준이다.\n\n- 주가 상승 역시 광범위하게 나타나고 있다. AI 관련 기업을 제외한 S&P 500의 연초 이후 수익률은 12%로, 전체 지수와 동일하다. 주가 상승은 전적으로 이익 성장에 기인했으며, 밸류에이션 배수는 오히려 하락했다. S&P 500 전체의 선행 P/E는 연초 22.0배에서 2026년 10월 30일 기준 18.4배로 16% 하락했다.\n\n- 2027년 미국 기업 이익 성장률은 10% 후반대를 기록할 것으로 잠정 전망한다. 이는 2026년 기저에 포함된 일회성 이익을 제외한수치로, 미국 기업 이익 성장률은 미국 제외 선진국 및 중국 시장을 계속 상회할 것으로 예상된다.\n\n- 미국 경제와 기업 이익의 견조한 펀더멘털에 근거해 미국 주식에 대한 투자 비중 유지 의견을 유지한다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=160943"
+          },
+          {
+            "text": "스티펠\n로켓 랩(RKLB USA):[Review] 견조한 실적과 사상 최대 수주잔고가 뉴트론 일정 지연 영향 완화\n\n로켓랩(Rocket Lab)은 매출액, 매출총이익률(GM), 조정 EBITDA 모두 시장 예상치를 상회하는 견조한 분기 실적을 기록했다. 매출액은 전년 대비 73% 증가한 2억 6,780만 달러로 사상 최대치를 달성했다. 분기 신규 수주액은 약 15억 달러, 수주액/매출액 비율(book-to-bill ratio)은 약 5.6배를 기록했으며, 수주잔고도 사상 최대인 36억 달러에 달했다. 뉴트론(Neutron)의 첫 발사가 2027년으로 연기됐지만, 이번 제조 공정상의 문제가 뉴트론 사업의 장기 성장 기회를 훼손하지는 않는다고 판단한다. 고객 계약도 확대되고 있다. 3분기에 확보한 뉴트론 관련 수주액은 5억 1,500만 달러를 넘어섰으며, 여기에는 발사당 계약금액이 7,000만 달러에 달하는 복수의 발사 계약이 포함됐다. 뉴트론의 매출 확대 시점을 일부 늦춰 반영했지만, 장기 투자 논리는 변함이 없다. 로켓랩은 발사 수요 증가, 국가안보 분야 사업 확대, 우주시스템(Space Systems) 부문의 규모 확장, 경쟁우위 심화를 바탕으로 우주 산업 내 가장 유리한 입지를 확보한 기업 중 하나라고 판단한다. 적용 밸류에이션 배수 하향과 뉴트론 매출 확대 시점 지연을 반영해 목표주가를 110달러로 낮추지만, 현 주가 수준에서는 매수를 권고한다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=161236"
+          },
+          {
+            "text": "국태해통증권\n정보기술:아마존, 3분기 CAPEX 예상 상회로 현금흐름 부담 확대\n\n아마존의 2026년 3분기 AWS 사업은 고성장을 이어갔으며, AI 컴퓨팅 파워 수요도 견조했다. 다만 리테일과 광고 사업의 성장세가 둔화된 가운데 CAPEX가 지속적으로 확대되면서 잉여현금흐름 부담이 커졌다. 향후에도 AI 수요가 클라우드 사업의 성장을 뒷받침할 전망이나, CAPEX 수익성과 컴퓨팅 파워 관련 업스트림 산업의 수급 변화를 점검할 필요가 있다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=161230"
+          }
+        ],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-wrapper",
+        "position": "relative",
+        "zIndex": 1,
+        "rect": {
+          "width": 1360,
+          "height": 354,
+          "top": 761,
+          "left": 225
+        },
+        "text": "모간스탠리\n투자전략:후퇴가 아닌 재정비: 변화하는 시장에서 투자 기회 찾기\n\n- 미국 워싱턴의 정치 지형 변화로 AI 인프라 구축 비용이 증가하고 사업 일정이 지연될 위험이 커졌다.\n- AI 인프라 투자는 지속될 수 있지만, 인허가 지연과 신규 개발 일시 중단(모라토리엄) 가능성, 전력비 상승으로 투자 수익을 실현하기가 더욱 어려워졌다.\n- 투자자들은 이미 대규모 AI 투자가 언제 수익으로 이어질지 의문을 제기해 왔다. 이제 투자 수익성을 입증하기 위한 문턱이 한층 높아졌다.\n\n핌코\n경제 및 시장 코멘터리:끈질긴 인플레이션, 2022년의 재현은 아니다\n\n- 10월 인플레이션은 예상보다 높았으며, 물가 상승 압력도 광범위하게 나타났다. 에너지, 운송비 및 기타 투입 비용 상승이 소비자 가격에 전가되고 있다. 임금 상승률이 안정적인 흐름을 보이고 있음에도 불구하고, 에너지 가격 상승의 영향을 상대적으로 적게 받는 서비스 부문에서도 높은 물가 상승세가 나타났다.\n\n- 연방준비제도(Fed)는 금리 인상 속도를 다소 높일 가능성이 있다. 화요일 오전 Waller 연준 이사의 발언으로 12월 50bp 금리 인상 가능성이 본격적으로 부상했다. 연준이 50bp 인상에 나서지 않더라도 향후 몇 차례 회의에서 인상 속도를 높일 가능성은 매우 크다.\n\n- 향후 몇 달간 인플레이션이 높은 수준을 유지할 위험이 있지만, 내년에는 완화될 것으로 예상한다. 운송 차질, 화물 운임 상승, 연말 쇼핑 시즌 할인 행사 축소 등이 단기적으로 물가 상승 압력을 유지시킬 수 있다. 그러나 유가 하락, 공급 충격 완화, 수요를 억제하는 금융 여건 긴축 역시 내년 중 인플레이션을 완화하는 데 기여할 것으로 전망한다. 이번 금리 인상은 더 큰 규모의 긴축 사이클이 시작되는 것이라기보다는 정책금리 수준을 재조정하는 과정으로 판단된다.\n\n피델리티\n투자전략:지속적인 AI 사이클, 그러나 확대되고 있는 단기 리스크\n\n- 최근 AI 관련 시장 변동성은 투자자들의 기대 변화에서 비롯됐습니다. 투자자들은 이제 하이퍼스케일러들의 막대한 투자 규모를 이익 성장과 생산성 향상이 정당화할 수 있을지 여부를 평가하고 있습니다.\n- 기초적인 AI 사이클은 전반적으로 여전히 유효하며, 광범위한 거시경제 펀더멘털도 최근 시장 움직임이 시사하는 것보다 더 탄력적인 모습을 유지하고 있습니다.\n- 운용팀은 위험에 대해 균형 잡힌 접근법을 유지하고 있습니다. 여러 거시경제 요인이 중요한 변곡점에 다가갈 가능성이 있어, 유연성을 유지하고 새로운 투자 기회가 나타날 때 신속하게 대응하는 것이 중요합니다.\n\n\nJP모간\n투자전략:프랑스 동향 점검: 주식·채권시장 및 통화정책에 미치는 영향\n\n- 프랑스의 사회적 혼란은 독립적인 충격 요인이라기보다 기존의 재정·정치적 취약성을 더욱 부각시키고 있다. 시장의 관심은 선거를 앞두고 신뢰할 만한 2027년 예산안을 마련해 국가채무 증가세를 안정시킬 수 있을지에 집중되고 있다.\n- 프랑스 국채(OAT) 금리와 독일 국채(Bund) 대비 금리 스프레드가 시장 불안을 가늠하는 핵심 지",
+        "links": [
+          {
+            "text": "모간스탠리\n투자전략:후퇴가 아닌 재정비: 변화하는 시장에서 투자 기회 찾기\n\n- 미국 워싱턴의 정치 지형 변화로 AI 인프라 구축 비용이 증가하고 사업 일정이 지연될 위험이 커졌다.\n- AI 인프라 투자는 지속될 수 있지만, 인허가 지연과 신규 개발 일시 중단(모라토리엄) 가능성, 전력비 상승으로 투자 수익을 실현하기가 더욱 어려워졌다.\n- 투자자들은 이미 대규모 AI 투자가 언제 수익으로 이어질지 의문을 제기해 왔다. 이제 투자 수익성을 입증하기 위한 문턱이 한층 높아졌다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=161190"
+          },
+          {
+            "text": "핌코\n경제 및 시장 코멘터리:끈질긴 인플레이션, 2022년의 재현은 아니다\n\n- 10월 인플레이션은 예상보다 높았으며, 물가 상승 압력도 광범위하게 나타났다. 에너지, 운송비 및 기타 투입 비용 상승이 소비자 가격에 전가되고 있다. 임금 상승률이 안정적인 흐름을 보이고 있음에도 불구하고, 에너지 가격 상승의 영향을 상대적으로 적게 받는 서비스 부문에서도 높은 물가 상승세가 나타났다.\n\n- 연방준비제도(Fed)는 금리 인상 속도를 다소 높일 가능성이 있다. 화요일 오전 Waller 연준 이사의 발언으로 12월 50bp 금리 인상 가능성이 본격적으로 부상했다. 연준이 50bp 인상에 나서지 않더라도 향후 몇 차례 회의에서 인상 속도를 높일 가능성은 매우 크다.\n\n- 향후 몇 달간 인플레이션이 높은 수준을 유지할 위험이 있지만, 내년에는 완화될 것으로 예상한다. 운송 차질, 화물 운임 상승, 연말 쇼핑 시즌 할인 행사 축소 등이 단기적으로 물가 상승 압력을 유지시킬 수 있다. 그러나 유가 하락, 공급 충격 완화, 수요를 억제하는 금융 여건 긴축 역시 내년 중 인플레이션을 완화하는 데 기여할 것으로 전망한다. 이번 금리 인상은 더 큰 규모의 긴축 사이클이 시작되는 것이라기보다는 정책금리 수준을 재조정하는 과정으로 판단된다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=161238"
+          },
+          {
+            "text": "피델리티\n투자전략:지속적인 AI 사이클, 그러나 확대되고 있는 단기 리스크\n\n- 최근 AI 관련 시장 변동성은 투자자들의 기대 변화에서 비롯됐습니다. 투자자들은 이제 하이퍼스케일러들의 막대한 투자 규모를 이익 성장과 생산성 향상이 정당화할 수 있을지 여부를 평가하고 있습니다.\n- 기초적인 AI 사이클은 전반적으로 여전히 유효하며, 광범위한 거시경제 펀더멘털도 최근 시장 움직임이 시사하는 것보다 더 탄력적인 모습을 유지하고 있습니다.\n- 운용팀은 위험에 대해 균형 잡힌 접근법을 유지하고 있습니다. 여러 거시경제 요인이 중요한 변곡점에 다가갈 가능성이 있어, 유연성을 유지하고 새로운 투자 기회가 나타날 때 신속하게 대응하는 것이 중요합니다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=161023"
+          },
+          {
+            "text": "JP모간\n투자전략:프랑스 동향 점검: 주식·채권시장 및 통화정책에 미치는 영향\n\n- 프랑스의 사회적 혼란은 독립적인 충격 요인이라기보다 기존의 재정·정치적 취약성을 더욱 부각시키고 있다. 시장의 관심은 선거를 앞두고 신뢰할 만한 2027년 예산안을 마련해 국가채무 증가세를 안정시킬 수 있을지에 집중되고 있다.\n- 프랑스 국채(OAT) 금리와 독일 국채(Bund) 대비 금리 스프레드가 시장 불안을 가늠하는 핵심 지표이다. 유럽중앙은행(ECB)의 대응은 프랑스 국채를 직접 매입하는 방식보다 정책금리 인하 속도 조절이나 양적긴축(QT) 계획 조정을 통해 이루어질 가능성이 높다.\n- 프랑스 주식시장은 위험 프리미엄 상승에 따른 자본조달 비용 증가로 업종별 차별화된 하방 압력을 받을 전망이다. 은행과 내수 경기민감주의 타격이 가장 클 것으로 예상되는 반면, 해외 사업 비중이 높은 대형주는 상대적으로 견조한 흐름을 보일 것으로 판단한다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=160801"
+          },
+          {
+            "text": "골드만삭스\n투자전략:AI 대형주 소수만의 성장인가?\n\n- S&P 500 기업 전반에서 광범위한 이익 성장이 나타나고 있다. 올해 S&P 500 기업의 이익 성장률 중간값은 10% 초반대로, 제2차 세계대전 이후 S&P 500의 추세 이익 성장률 6.5%와 실제 연율화 이익 성장률 7.4%를 크게 상회한다.\n\n- 업종과 기업 전반에 걸쳐 이익 성장의 확산 정도가 양호하다. 헬스케어 업종의 일회성 비용을 제외하면 올해 11개 업종 모두에서 기조적인 이익 성장이 나타나고 있다. 3분기에는 약 75%의 기업이 전년 동기 대비 이익 증가를 기록할 것으로 예상되며, 이는 글로벌 금융위기 이후 중간값인 65%를 상회하는 수준이다.\n\n- 주가 상승 역시 광범위하게 나타나고 있다. AI 관련 기업을 제외한 S&P 500의 연초 이후 수익률은 12%로, 전체 지수와 동일하다. 주가 상승은 전적으로 이익 성장에 기인했으며, 밸류에이션 배수는 오히려 하락했다. S&P 500 전체의 선행 P/E는 연초 22.0배에서 2026년 10월 30일 기준 18.4배로 16% 하락했다.\n\n- 2027년 미국 기업 이익 성장률은 10% 후반대를 기록할 것으로 잠정 전망한다. 이는 2026년 기저에 포함된 일회성 이익을 제외한수치로, 미국 기업 이익 성장률은 미국 제외 선진국 및 중국 시장을 계속 상회할 것으로 예상된다.\n\n- 미국 경제와 기업 이익의 견조한 펀더멘털에 근거해 미국 주식에 대한 투자 비중 유지 의견을 유지한다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=160943"
+          },
+          {
+            "text": "스티펠\n로켓 랩(RKLB USA):[Review] 견조한 실적과 사상 최대 수주잔고가 뉴트론 일정 지연 영향 완화\n\n로켓랩(Rocket Lab)은 매출액, 매출총이익률(GM), 조정 EBITDA 모두 시장 예상치를 상회하는 견조한 분기 실적을 기록했다. 매출액은 전년 대비 73% 증가한 2억 6,780만 달러로 사상 최대치를 달성했다. 분기 신규 수주액은 약 15억 달러, 수주액/매출액 비율(book-to-bill ratio)은 약 5.6배를 기록했으며, 수주잔고도 사상 최대인 36억 달러에 달했다. 뉴트론(Neutron)의 첫 발사가 2027년으로 연기됐지만, 이번 제조 공정상의 문제가 뉴트론 사업의 장기 성장 기회를 훼손하지는 않는다고 판단한다. 고객 계약도 확대되고 있다. 3분기에 확보한 뉴트론 관련 수주액은 5억 1,500만 달러를 넘어섰으며, 여기에는 발사당 계약금액이 7,000만 달러에 달하는 복수의 발사 계약이 포함됐다. 뉴트론의 매출 확대 시점을 일부 늦춰 반영했지만, 장기 투자 논리는 변함이 없다. 로켓랩은 발사 수요 증가, 국가안보 분야 사업 확대, 우주시스템(Space Systems) 부문의 규모 확장, 경쟁우위 심화를 바탕으로 우주 산업 내 가장 유리한 입지를 확보한 기업 중 하나라고 판단한다. 적용 밸류에이션 배수 하향과 뉴트론 매출 확대 시점 지연을 반영해 목표주가를 110달러로 낮추지만, 현 주가 수준에서는 매수를 권고한다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=161236"
+          },
+          {
+            "text": "국태해통증권\n정보기술:아마존, 3분기 CAPEX 예상 상회로 현금흐름 부담 확대\n\n아마존의 2026년 3분기 AWS 사업은 고성장을 이어갔으며, AI 컴퓨팅 파워 수요도 견조했다. 다만 리테일과 광고 사업의 성장세가 둔화된 가운데 CAPEX가 지속적으로 확대되면서 잉여현금흐름 부담이 커졌다. 향후에도 AI 수요가 클라우드 사업의 성장을 뒷받침할 전망이나, CAPEX 수익성과 컴퓨팅 파워 관련 업스트림 산업의 수급 변화를 점검할 필요가 있다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=161230"
+          }
+        ],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-slide swiper-slide-active",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 345,
+          "height": 354,
+          "top": 761,
+          "left": 225
+        },
+        "text": "모간스탠리\n투자전략:후퇴가 아닌 재정비: 변화하는 시장에서 투자 기회 찾기\n\n- 미국 워싱턴의 정치 지형 변화로 AI 인프라 구축 비용이 증가하고 사업 일정이 지연될 위험이 커졌다.\n- AI 인프라 투자는 지속될 수 있지만, 인허가 지연과 신규 개발 일시 중단(모라토리엄) 가능성, 전력비 상승으로 투자 수익을 실현하기가 더욱 어려워졌다.\n- 투자자들은 이미 대규모 AI 투자가 언제 수익으로 이어질지 의문을 제기해 왔다. 이제 투자 수익성을 입증하기 위한 문턱이 한층 높아졌다.",
+        "links": [
+          {
+            "text": "모간스탠리\n투자전략:후퇴가 아닌 재정비: 변화하는 시장에서 투자 기회 찾기\n\n- 미국 워싱턴의 정치 지형 변화로 AI 인프라 구축 비용이 증가하고 사업 일정이 지연될 위험이 커졌다.\n- AI 인프라 투자는 지속될 수 있지만, 인허가 지연과 신규 개발 일시 중단(모라토리엄) 가능성, 전력비 상승으로 투자 수익을 실현하기가 더욱 어려워졌다.\n- 투자자들은 이미 대규모 AI 투자가 언제 수익으로 이어질지 의문을 제기해 왔다. 이제 투자 수익성을 입증하기 위한 문턱이 한층 높아졌다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=161190"
+          }
+        ],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-slide swiper-slide-next",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 345,
+          "height": 354,
+          "top": 761,
+          "left": 570
+        },
+        "text": "핌코\n경제 및 시장 코멘터리:끈질긴 인플레이션, 2022년의 재현은 아니다\n\n- 10월 인플레이션은 예상보다 높았으며, 물가 상승 압력도 광범위하게 나타났다. 에너지, 운송비 및 기타 투입 비용 상승이 소비자 가격에 전가되고 있다. 임금 상승률이 안정적인 흐름을 보이고 있음에도 불구하고, 에너지 가격 상승의 영향을 상대적으로 적게 받는 서비스 부문에서도 높은 물가 상승세가 나타났다.\n\n- 연방준비제도(Fed)는 금리 인상 속도를 다소 높일 가능성이 있다. 화요일 오전 Waller 연준 이사의 발언으로 12월 50bp 금리 인상 가능성이 본격적으로 부상했다. 연준이 50bp 인상에 나서지 않더라도 향후 몇 차례 회의에서 인상 속도를 높일 가능성은 매우 크다.\n\n- 향후 몇 달간 인플레이션이 높은 수준을 유지할 위험이 있지만, 내년에는 완화될 것으로 예상한다. 운송 차질, 화물 운임 상승, 연말 쇼핑 시즌 할인 행사 축소 등이 단기적으로 물가 상승 압력을 유지시킬 수 있다. 그러나 유가 하락, 공급 충격 완화, 수요를 억제하는 금융 여건 긴축 역시 내년 중 인플레이션을 완화하는 데 기여할 것으로 전망한다. 이번 금리 인상은 더 큰 규모의 긴축 사이클이 시작되는 것이라기보다는 정책금리 수준을 재조정하는 과정으로 판단된다.",
+        "links": [
+          {
+            "text": "핌코\n경제 및 시장 코멘터리:끈질긴 인플레이션, 2022년의 재현은 아니다\n\n- 10월 인플레이션은 예상보다 높았으며, 물가 상승 압력도 광범위하게 나타났다. 에너지, 운송비 및 기타 투입 비용 상승이 소비자 가격에 전가되고 있다. 임금 상승률이 안정적인 흐름을 보이고 있음에도 불구하고, 에너지 가격 상승의 영향을 상대적으로 적게 받는 서비스 부문에서도 높은 물가 상승세가 나타났다.\n\n- 연방준비제도(Fed)는 금리 인상 속도를 다소 높일 가능성이 있다. 화요일 오전 Waller 연준 이사의 발언으로 12월 50bp 금리 인상 가능성이 본격적으로 부상했다. 연준이 50bp 인상에 나서지 않더라도 향후 몇 차례 회의에서 인상 속도를 높일 가능성은 매우 크다.\n\n- 향후 몇 달간 인플레이션이 높은 수준을 유지할 위험이 있지만, 내년에는 완화될 것으로 예상한다. 운송 차질, 화물 운임 상승, 연말 쇼핑 시즌 할인 행사 축소 등이 단기적으로 물가 상승 압력을 유지시킬 수 있다. 그러나 유가 하락, 공급 충격 완화, 수요를 억제하는 금융 여건 긴축 역시 내년 중 인플레이션을 완화하는 데 기여할 것으로 전망한다. 이번 금리 인상은 더 큰 규모의 긴축 사이클이 시작되는 것이라기보다는 정책금리 수준을 재조정하는 과정으로 판단된다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=161238"
+          }
+        ],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-slide",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 345,
+          "height": 354,
+          "top": 761,
+          "left": 915
+        },
+        "text": "피델리티\n투자전략:지속적인 AI 사이클, 그러나 확대되고 있는 단기 리스크\n\n- 최근 AI 관련 시장 변동성은 투자자들의 기대 변화에서 비롯됐습니다. 투자자들은 이제 하이퍼스케일러들의 막대한 투자 규모를 이익 성장과 생산성 향상이 정당화할 수 있을지 여부를 평가하고 있습니다.\n- 기초적인 AI 사이클은 전반적으로 여전히 유효하며, 광범위한 거시경제 펀더멘털도 최근 시장 움직임이 시사하는 것보다 더 탄력적인 모습을 유지하고 있습니다.\n- 운용팀은 위험에 대해 균형 잡힌 접근법을 유지하고 있습니다. 여러 거시경제 요인이 중요한 변곡점에 다가갈 가능성이 있어, 유연성을 유지하고 새로운 투자 기회가 나타날 때 신속하게 대응하는 것이 중요합니다.",
+        "links": [
+          {
+            "text": "피델리티\n투자전략:지속적인 AI 사이클, 그러나 확대되고 있는 단기 리스크\n\n- 최근 AI 관련 시장 변동성은 투자자들의 기대 변화에서 비롯됐습니다. 투자자들은 이제 하이퍼스케일러들의 막대한 투자 규모를 이익 성장과 생산성 향상이 정당화할 수 있을지 여부를 평가하고 있습니다.\n- 기초적인 AI 사이클은 전반적으로 여전히 유효하며, 광범위한 거시경제 펀더멘털도 최근 시장 움직임이 시사하는 것보다 더 탄력적인 모습을 유지하고 있습니다.\n- 운용팀은 위험에 대해 균형 잡힌 접근법을 유지하고 있습니다. 여러 거시경제 요인이 중요한 변곡점에 다가갈 가능성이 있어, 유연성을 유지하고 새로운 투자 기회가 나타날 때 신속하게 대응하는 것이 중요합니다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=161023"
+          }
+        ],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-slide",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 345,
+          "height": 354,
+          "top": 761,
+          "left": 1260
+        },
+        "text": "JP모간\n투자전략:프랑스 동향 점검: 주식·채권시장 및 통화정책에 미치는 영향\n\n- 프랑스의 사회적 혼란은 독립적인 충격 요인이라기보다 기존의 재정·정치적 취약성을 더욱 부각시키고 있다. 시장의 관심은 선거를 앞두고 신뢰할 만한 2027년 예산안을 마련해 국가채무 증가세를 안정시킬 수 있을지에 집중되고 있다.\n- 프랑스 국채(OAT) 금리와 독일 국채(Bund) 대비 금리 스프레드가 시장 불안을 가늠하는 핵심 지표이다. 유럽중앙은행(ECB)의 대응은 프랑스 국채를 직접 매입하는 방식보다 정책금리 인하 속도 조절이나 양적긴축(QT) 계획 조정을 통해 이루어질 가능성이 높다.\n- 프랑스 주식시장은 위험 프리미엄 상승에 따른 자본조달 비용 증가로 업종별 차별화된 하방 압력을 받을 전망이다. 은행과 내수 경기민감주의 타격이 가장 클 것으로 예상되는 반면, 해외 사업 비중이 높은 대형주는 상대적으로 견조한 흐름을 보일 것으로 판단한다.",
+        "links": [
+          {
+            "text": "JP모간\n투자전략:프랑스 동향 점검: 주식·채권시장 및 통화정책에 미치는 영향\n\n- 프랑스의 사회적 혼란은 독립적인 충격 요인이라기보다 기존의 재정·정치적 취약성을 더욱 부각시키고 있다. 시장의 관심은 선거를 앞두고 신뢰할 만한 2027년 예산안을 마련해 국가채무 증가세를 안정시킬 수 있을지에 집중되고 있다.\n- 프랑스 국채(OAT) 금리와 독일 국채(Bund) 대비 금리 스프레드가 시장 불안을 가늠하는 핵심 지표이다. 유럽중앙은행(ECB)의 대응은 프랑스 국채를 직접 매입하는 방식보다 정책금리 인하 속도 조절이나 양적긴축(QT) 계획 조정을 통해 이루어질 가능성이 높다.\n- 프랑스 주식시장은 위험 프리미엄 상승에 따른 자본조달 비용 증가로 업종별 차별화된 하방 압력을 받을 전망이다. 은행과 내수 경기민감주의 타격이 가장 클 것으로 예상되는 반면, 해외 사업 비중이 높은 대형주는 상대적으로 견조한 흐름을 보일 것으로 판단한다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=160801"
+          }
+        ],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-slide",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 345,
+          "height": 354,
+          "top": 761,
+          "left": 1605
+        },
+        "text": "골드만삭스\n투자전략:AI 대형주 소수만의 성장인가?\n\n- S&P 500 기업 전반에서 광범위한 이익 성장이 나타나고 있다. 올해 S&P 500 기업의 이익 성장률 중간값은 10% 초반대로, 제2차 세계대전 이후 S&P 500의 추세 이익 성장률 6.5%와 실제 연율화 이익 성장률 7.4%를 크게 상회한다.\n\n- 업종과 기업 전반에 걸쳐 이익 성장의 확산 정도가 양호하다. 헬스케어 업종의 일회성 비용을 제외하면 올해 11개 업종 모두에서 기조적인 이익 성장이 나타나고 있다. 3분기에는 약 75%의 기업이 전년 동기 대비 이익 증가를 기록할 것으로 예상되며, 이는 글로벌 금융위기 이후 중간값인 65%를 상회하는 수준이다.\n\n- 주가 상승 역시 광범위하게 나타나고 있다. AI 관련 기업을 제외한 S&P 500의 연초 이후 수익률은 12%로, 전체 지수와 동일하다. 주가 상승은 전적으로 이익 성장에 기인했으며, 밸류에이션 배수는 오히려 하락했다. S&P 500 전체의 선행 P/E는 연초 22.0배에서 2026년 10월 30일 기준 18.4배로 16% 하락했다.\n\n- 2027년 미국 기업 이익 성장률은 10% 후반대를 기록할 것으로 잠정 전망한다. 이는 2026년 기저에 포함된 일회성 이익을 제외한수치로, 미국 기업 이익 성장률은 미국 제외 선진국 및 중국 시장을 계속 상회할 것으로 예상된다.\n\n- 미국 경제와 기업 이익의 견조한 펀더멘털에 근거해 미국 주식에 대한 투자 비중 유지 의견을 유지한다.",
+        "links": [
+          {
+            "text": "골드만삭스\n투자전략:AI 대형주 소수만의 성장인가?\n\n- S&P 500 기업 전반에서 광범위한 이익 성장이 나타나고 있다. 올해 S&P 500 기업의 이익 성장률 중간값은 10% 초반대로, 제2차 세계대전 이후 S&P 500의 추세 이익 성장률 6.5%와 실제 연율화 이익 성장률 7.4%를 크게 상회한다.\n\n- 업종과 기업 전반에 걸쳐 이익 성장의 확산 정도가 양호하다. 헬스케어 업종의 일회성 비용을 제외하면 올해 11개 업종 모두에서 기조적인 이익 성장이 나타나고 있다. 3분기에는 약 75%의 기업이 전년 동기 대비 이익 증가를 기록할 것으로 예상되며, 이는 글로벌 금융위기 이후 중간값인 65%를 상회하는 수준이다.\n\n- 주가 상승 역시 광범위하게 나타나고 있다. AI 관련 기업을 제외한 S&P 500의 연초 이후 수익률은 12%로, 전체 지수와 동일하다. 주가 상승은 전적으로 이익 성장에 기인했으며, 밸류에이션 배수는 오히려 하락했다. S&P 500 전체의 선행 P/E는 연초 22.0배에서 2026년 10월 30일 기준 18.4배로 16% 하락했다.\n\n- 2027년 미국 기업 이익 성장률은 10% 후반대를 기록할 것으로 잠정 전망한다. 이는 2026년 기저에 포함된 일회성 이익을 제외한수치로, 미국 기업 이익 성장률은 미국 제외 선진국 및 중국 시장을 계속 상회할 것으로 예상된다.\n\n- 미국 경제와 기업 이익의 견조한 펀더멘털에 근거해 미국 주식에 대한 투자 비중 유지 의견을 유지한다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=160943"
+          }
+        ],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-slide",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 345,
+          "height": 354,
+          "top": 761,
+          "left": 1950
+        },
+        "text": "스티펠\n로켓 랩(RKLB USA):[Review] 견조한 실적과 사상 최대 수주잔고가 뉴트론 일정 지연 영향 완화\n\n로켓랩(Rocket Lab)은 매출액, 매출총이익률(GM), 조정 EBITDA 모두 시장 예상치를 상회하는 견조한 분기 실적을 기록했다. 매출액은 전년 대비 73% 증가한 2억 6,780만 달러로 사상 최대치를 달성했다. 분기 신규 수주액은 약 15억 달러, 수주액/매출액 비율(book-to-bill ratio)은 약 5.6배를 기록했으며, 수주잔고도 사상 최대인 36억 달러에 달했다. 뉴트론(Neutron)의 첫 발사가 2027년으로 연기됐지만, 이번 제조 공정상의 문제가 뉴트론 사업의 장기 성장 기회를 훼손하지는 않는다고 판단한다. 고객 계약도 확대되고 있다. 3분기에 확보한 뉴트론 관련 수주액은 5억 1,500만 달러를 넘어섰으며, 여기에는 발사당 계약금액이 7,000만 달러에 달하는 복수의 발사 계약이 포함됐다. 뉴트론의 매출 확대 시점을 일부 늦춰 반영했지만, 장기 투자 논리는 변함이 없다. 로켓랩은 발사 수요 증가, 국가안보 분야 사업 확대, 우주시스템(Space Systems) 부문의 규모 확장, 경쟁우위 심화를 바탕으로 우주 산업 내 가장 유리한 입지를 확보한 기업 중 하나라고 판단한다. 적용 밸류에이션 배수 하향과 뉴트론 매출 확대 시점 지연을 반영해 목표주가를 110달러로 낮추지만, 현 주가 수준에서는 매수를 권고한다.",
+        "links": [
+          {
+            "text": "스티펠\n로켓 랩(RKLB USA):[Review] 견조한 실적과 사상 최대 수주잔고가 뉴트론 일정 지연 영향 완화\n\n로켓랩(Rocket Lab)은 매출액, 매출총이익률(GM), 조정 EBITDA 모두 시장 예상치를 상회하는 견조한 분기 실적을 기록했다. 매출액은 전년 대비 73% 증가한 2억 6,780만 달러로 사상 최대치를 달성했다. 분기 신규 수주액은 약 15억 달러, 수주액/매출액 비율(book-to-bill ratio)은 약 5.6배를 기록했으며, 수주잔고도 사상 최대인 36억 달러에 달했다. 뉴트론(Neutron)의 첫 발사가 2027년으로 연기됐지만, 이번 제조 공정상의 문제가 뉴트론 사업의 장기 성장 기회를 훼손하지는 않는다고 판단한다. 고객 계약도 확대되고 있다. 3분기에 확보한 뉴트론 관련 수주액은 5억 1,500만 달러를 넘어섰으며, 여기에는 발사당 계약금액이 7,000만 달러에 달하는 복수의 발사 계약이 포함됐다. 뉴트론의 매출 확대 시점을 일부 늦춰 반영했지만, 장기 투자 논리는 변함이 없다. 로켓랩은 발사 수요 증가, 국가안보 분야 사업 확대, 우주시스템(Space Systems) 부문의 규모 확장, 경쟁우위 심화를 바탕으로 우주 산업 내 가장 유리한 입지를 확보한 기업 중 하나라고 판단한다. 적용 밸류에이션 배수 하향과 뉴트론 매출 확대 시점 지연을 반영해 목표주가를 110달러로 낮추지만, 현 주가 수준에서는 매수를 권고한다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=161236"
+          }
+        ],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-slide",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 325,
+          "height": 354,
+          "top": 761,
+          "left": 2295
+        },
+        "text": "국태해통증권\n정보기술:아마존, 3분기 CAPEX 예상 상회로 현금흐름 부담 확대\n\n아마존의 2026년 3분기 AWS 사업은 고성장을 이어갔으며, AI 컴퓨팅 파워 수요도 견조했다. 다만 리테일과 광고 사업의 성장세가 둔화된 가운데 CAPEX가 지속적으로 확대되면서 잉여현금흐름 부담이 커졌다. 향후에도 AI 수요가 클라우드 사업의 성장을 뒷받침할 전망이나, CAPEX 수익성과 컴퓨팅 파워 관련 업스트림 산업의 수급 변화를 점검할 필요가 있다.",
+        "links": [
+          {
+            "text": "국태해통증권\n정보기술:아마존, 3분기 CAPEX 예상 상회로 현금흐름 부담 확대\n\n아마존의 2026년 3분기 AWS 사업은 고성장을 이어갔으며, AI 컴퓨팅 파워 수요도 견조했다. 다만 리테일과 광고 사업의 성장세가 둔화된 가운데 CAPEX가 지속적으로 확대되면서 잉여현금흐름 부담이 커졌다. 향후에도 AI 수요가 클라우드 사업의 성장을 뒷받침할 전망이나, CAPEX 수익성과 컴퓨팅 파워 관련 업스트림 산업의 수급 변화를 점검할 필요가 있다.",
+            "href": "https://securities.koreainvestment.com/main/research/research/StrategyDetail.jsp?jkGubun=6&id=161230"
+          }
+        ],
+        "images": []
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "mainContent_ipo",
+        "className": "want_contents section_items ipo swiper-layout",
+        "position": "static",
+        "zIndex": 0,
+        "rect": {
+          "width": 1770,
+          "height": 336,
+          "top": 1176,
+          "left": 20
+        },
+        "text": "공모주 청약 일정을\n확인해보세요\n전체보기\n청약 6일 전\n에스에프씨 주식회사\n청약예정일\n11.18~11.19\n환불예정일\n11.23\n공모가예정가\n미정\n청약종료\n주식회사 옵토닉스\n청약기간\n11.05~11.06\n당사 최종 경쟁률\n1,343.32 : 1\n공모가\n12,000원\n청약종료\n주식회사 넥스아이\n청약기간\n11.03~11.04\n당사 최종 경쟁률\n13.26 : 1\n공모가\n8,000원\n청약종료\n주식회사 영광\n청약기간\n10.22~10.23\n당사 최종 경쟁률\n684.73 : 1\n공모가\n17,000원\n이전\n다음",
+        "links": [
+          {
+            "text": "전체보기",
+            "href": "https://securities.koreainvestment.com/main/research/corporate/invest/Calendar.jsp?invest=invest"
+          },
+          {
+            "text": "청약 6일 전\n에스에프씨 주식회사\n청약예정일\n11.18~11.19\n환불예정일\n11.23\n공모가예정가\n미정",
+            "href": "https://securities.koreainvestment.com/main/research/corporate/ipo/_static/TF09ad010000.jsp"
+          },
+          {
+            "text": "청약종료\n주식회사 옵토닉스\n청약기간\n11.05~11.06\n당사 최종 경쟁률\n1,343.32 : 1\n공모가\n12,000원",
+            "href": "https://securities.koreainvestment.com/main/research/corporate/invest/Calendar.jsp?invest=invest"
+          },
+          {
+            "text": "청약종료\n주식회사 넥스아이\n청약기간\n11.03~11.04\n당사 최종 경쟁률\n13.26 : 1\n공모가\n8,000원",
+            "href": "https://securities.koreainvestment.com/main/research/corporate/invest/Calendar.jsp?invest=invest"
+          },
+          {
+            "text": "청약종료\n주식회사 영광\n청약기간\n10.22~10.23\n당사 최종 경쟁률\n684.73 : 1\n공모가\n17,000원",
+            "href": "https://securities.koreainvestment.com/main/research/corporate/invest/Calendar.jsp?invest=invest"
+          }
+        ],
+        "images": [
+          {
+            "alt": "에스에프씨 주식회사",
+            "src": "https://kbox.kis-static.finance/images/icon/kr/083030.png?v=20261106125849"
+          },
+          {
+            "alt": "주식회사 옵토닉스",
+            "src": "https://kbox.kis-static.finance/images/icon/kr/493260.png?v=20261020084441"
+          },
+          {
+            "alt": "주식회사 넥스아이",
+            "src": "https://kbox.kis-static.finance/images/icon/kr/493410.png?v=20261020084511"
+          },
+          {
+            "alt": "주식회사 영광",
+            "src": "https://kbox.kis-static.finance/images/icon/kr/359410.png?v=20261008091422"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "ipoList",
+        "className": "ipo_slider swiper-container swiper-initialized swiper-horizontal swiper-pointer-events swiper-backfa",
+        "position": "static",
+        "zIndex": 0,
+        "rect": {
+          "width": 1225,
+          "height": 216,
+          "top": 1236,
+          "left": 631
+        },
+        "text": "청약 6일 전\n에스에프씨 주식회사\n청약예정일\n11.18~11.19\n환불예정일\n11.23\n공모가예정가\n미정\n청약종료\n주식회사 옵토닉스\n청약기간\n11.05~11.06\n당사 최종 경쟁률\n1,343.32 : 1\n공모가\n12,000원\n청약종료\n주식회사 넥스아이\n청약기간\n11.03~11.04\n당사 최종 경쟁률\n13.26 : 1\n공모가\n8,000원\n청약종료\n주식회사 영광\n청약기간\n10.22~10.23\n당사 최종 경쟁률\n684.73 : 1\n공모가\n17,000원\n이전\n다음",
+        "links": [
+          {
+            "text": "청약 6일 전\n에스에프씨 주식회사\n청약예정일\n11.18~11.19\n환불예정일\n11.23\n공모가예정가\n미정",
+            "href": "https://securities.koreainvestment.com/main/research/corporate/ipo/_static/TF09ad010000.jsp"
+          },
+          {
+            "text": "청약종료\n주식회사 옵토닉스\n청약기간\n11.05~11.06\n당사 최종 경쟁률\n1,343.32 : 1\n공모가\n12,000원",
+            "href": "https://securities.koreainvestment.com/main/research/corporate/invest/Calendar.jsp?invest=invest"
+          },
+          {
+            "text": "청약종료\n주식회사 넥스아이\n청약기간\n11.03~11.04\n당사 최종 경쟁률\n13.26 : 1\n공모가\n8,000원",
+            "href": "https://securities.koreainvestment.com/main/research/corporate/invest/Calendar.jsp?invest=invest"
+          },
+          {
+            "text": "청약종료\n주식회사 영광\n청약기간\n10.22~10.23\n당사 최종 경쟁률\n684.73 : 1\n공모가\n17,000원",
+            "href": "https://securities.koreainvestment.com/main/research/corporate/invest/Calendar.jsp?invest=invest"
+          }
+        ],
+        "images": [
+          {
+            "alt": "에스에프씨 주식회사",
+            "src": "https://kbox.kis-static.finance/images/icon/kr/083030.png?v=20261106125849"
+          },
+          {
+            "alt": "주식회사 옵토닉스",
+            "src": "https://kbox.kis-static.finance/images/icon/kr/493260.png?v=20261020084441"
+          },
+          {
+            "alt": "주식회사 넥스아이",
+            "src": "https://kbox.kis-static.finance/images/icon/kr/493410.png?v=20261020084511"
+          },
+          {
+            "alt": "주식회사 영광",
+            "src": "https://kbox.kis-static.finance/images/icon/kr/359410.png?v=20261008091422"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "ipo_slick swiper-wrapper",
+        "position": "relative",
+        "zIndex": 1,
+        "rect": {
+          "width": 1224,
+          "height": 214,
+          "top": 1237,
+          "left": 632
+        },
+        "text": "청약 6일 전\n에스에프씨 주식회사\n청약예정일\n11.18~11.19\n환불예정일\n11.23\n공모가예정가\n미정\n청약종료\n주식회사 옵토닉스\n청약기간\n11.05~11.06\n당사 최종 경쟁률\n1,343.32 : 1\n공모가\n12,000원\n청약종료\n주식회사 넥스아이\n청약기간\n11.03~11.04\n당사 최종 경쟁률\n13.26 : 1\n공모가\n8,000원\n청약종료\n주식회사 영광\n청약기간\n10.22~10.23\n당사 최종 경쟁률\n684.73 : 1\n공모가\n17,000원",
+        "links": [
+          {
+            "text": "청약 6일 전\n에스에프씨 주식회사\n청약예정일\n11.18~11.19\n환불예정일\n11.23\n공모가예정가\n미정",
+            "href": "https://securities.koreainvestment.com/main/research/corporate/ipo/_static/TF09ad010000.jsp"
+          },
+          {
+            "text": "청약종료\n주식회사 옵토닉스\n청약기간\n11.05~11.06\n당사 최종 경쟁률\n1,343.32 : 1\n공모가\n12,000원",
+            "href": "https://securities.koreainvestment.com/main/research/corporate/invest/Calendar.jsp?invest=invest"
+          },
+          {
+            "text": "청약종료\n주식회사 넥스아이\n청약기간\n11.03~11.04\n당사 최종 경쟁률\n13.26 : 1\n공모가\n8,000원",
+            "href": "https://securities.koreainvestment.com/main/research/corporate/invest/Calendar.jsp?invest=invest"
+          },
+          {
+            "text": "청약종료\n주식회사 영광\n청약기간\n10.22~10.23\n당사 최종 경쟁률\n684.73 : 1\n공모가\n17,000원",
+            "href": "https://securities.koreainvestment.com/main/research/corporate/invest/Calendar.jsp?invest=invest"
+          }
+        ],
+        "images": [
+          {
+            "alt": "에스에프씨 주식회사",
+            "src": "https://kbox.kis-static.finance/images/icon/kr/083030.png?v=20261106125849"
+          },
+          {
+            "alt": "주식회사 옵토닉스",
+            "src": "https://kbox.kis-static.finance/images/icon/kr/493260.png?v=20261020084441"
+          },
+          {
+            "alt": "주식회사 넥스아이",
+            "src": "https://kbox.kis-static.finance/images/icon/kr/493410.png?v=20261020084511"
+          },
+          {
+            "alt": "주식회사 영광",
+            "src": "https://kbox.kis-static.finance/images/icon/kr/359410.png?v=20261008091422"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "product_items swiper-slide swiper-slide-active",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 300,
+          "height": 214,
+          "top": 1237,
+          "left": 632
+        },
+        "text": "청약 6일 전\n에스에프씨 주식회사\n청약예정일\n11.18~11.19\n환불예정일\n11.23\n공모가예정가\n미정",
+        "links": [
+          {
+            "text": "청약 6일 전\n에스에프씨 주식회사\n청약예정일\n11.18~11.19\n환불예정일\n11.23\n공모가예정가\n미정",
+            "href": "https://securities.koreainvestment.com/main/research/corporate/ipo/_static/TF09ad010000.jsp"
+          }
+        ],
+        "images": [
+          {
+            "alt": "에스에프씨 주식회사",
+            "src": "https://kbox.kis-static.finance/images/icon/kr/083030.png?v=20261106125849"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "product_items swiper-slide swiper-slide-next",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 300,
+          "height": 214,
+          "top": 1237,
+          "left": 952
+        },
+        "text": "청약종료\n주식회사 옵토닉스\n청약기간\n11.05~11.06\n당사 최종 경쟁률\n1,343.32 : 1\n공모가\n12,000원",
+        "links": [
+          {
+            "text": "청약종료\n주식회사 옵토닉스\n청약기간\n11.05~11.06\n당사 최종 경쟁률\n1,343.32 : 1\n공모가\n12,000원",
+            "href": "https://securities.koreainvestment.com/main/research/corporate/invest/Calendar.jsp?invest=invest"
+          }
+        ],
+        "images": [
+          {
+            "alt": "주식회사 옵토닉스",
+            "src": "https://kbox.kis-static.finance/images/icon/kr/493260.png?v=20261020084441"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "product_items swiper-slide",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 300,
+          "height": 214,
+          "top": 1237,
+          "left": 1272
+        },
+        "text": "청약종료\n주식회사 넥스아이\n청약기간\n11.03~11.04\n당사 최종 경쟁률\n13.26 : 1\n공모가\n8,000원",
+        "links": [
+          {
+            "text": "청약종료\n주식회사 넥스아이\n청약기간\n11.03~11.04\n당사 최종 경쟁률\n13.26 : 1\n공모가\n8,000원",
+            "href": "https://securities.koreainvestment.com/main/research/corporate/invest/Calendar.jsp?invest=invest"
+          }
+        ],
+        "images": [
+          {
+            "alt": "주식회사 넥스아이",
+            "src": "https://kbox.kis-static.finance/images/icon/kr/493410.png?v=20261020084511"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "product_items swiper-slide",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 300,
+          "height": 214,
+          "top": 1237,
+          "left": 1592
+        },
+        "text": "청약종료\n주식회사 영광\n청약기간\n10.22~10.23\n당사 최종 경쟁률\n684.73 : 1\n공모가\n17,000원",
+        "links": [
+          {
+            "text": "청약종료\n주식회사 영광\n청약기간\n10.22~10.23\n당사 최종 경쟁률\n684.73 : 1\n공모가\n17,000원",
+            "href": "https://securities.koreainvestment.com/main/research/corporate/invest/Calendar.jsp?invest=invest"
+          }
+        ],
+        "images": [
+          {
+            "alt": "주식회사 영광",
+            "src": "https://kbox.kis-static.finance/images/icon/kr/359410.png?v=20261008091422"
+          }
+        ]
+      }
+    ]
+  },
+  "mobile": {
+    "viewport": "mobile",
+    "url": "https://securities.koreainvestment.com/main/Main.jsp",
+    "finalUrl": "https://m.koreainvestment.com/mobile/index.jsp",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:21:56.294Z",
+    "error": null,
+    "elementsCount": 8,
+    "elements": [
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "mainVisualBanner",
+        "className": "main_slide swiper-container swiper-initialized swiper-horizontal swiper-ios",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 390,
+          "height": 365,
+          "top": 141,
+          "left": 0
+        },
+        "text": "[골드만삭스]\n세계가 주목하는 투자지표\n\n2026.08.05 ~ 12.31\n\n[스티펠]\n산업과 기업을 꿰뚫는 분석력\n\n2026.08.05 ~ 12.31\n\n[국태해통증권]\n중국 시장을 보는 특별한 시선\n\n2026.08.06 ~ 12.31\n\n[모간스탠리]\n바로 보는 글로벌 리서치\n\n2026.11.09 ~ 12.31\n\n[핌코]\n경제와 시장을 읽는 인사이트\n\n2026.09.09 ~ 09.16\n\n[피델리티]\n글로벌 시장을 보는 시각\n\n2026.09.07 ~ 12.31\n\n[JP모간]\n글로벌 투자 전략의 핵심\n\n2026.08.05 ~ 12.31\n\n[골드만삭스]\n세계가 주목하는 투자지표\n\n2026.08.05 ~ 12.31\n\n[스티펠]\n산업과 기업을 꿰뚫는 분석력\n\n2026.08.05 ~ 12.31\n\n[국태해통증권]\n중국 시장을 보는 특별한 시선\n\n2026.08.06 ~ 12.31\n\n[모간스탠리]\n바로 보는 글로벌 리서치\n\n2026.11.09 ~ 12.31\n\n[핌코]\n경제와 시장을 읽는 인사이트\n\n2026.09.09 ~ 09.16\n\n[피델리티]\n글로벌 시장을 보는 시각\n\n2026.09.07 ~ 12.31",
+        "links": [
+          {
+            "text": "[골드만삭스]\n세계가 주목하는 투자지표\n\n2026.08.05 ~ 12.31",
+            "href": "https://m.koreainvestment.com/mobile/research/globalResearch.jsp?tab=goldman"
+          },
+          {
+            "text": "[스티펠]\n산업과 기업을 꿰뚫는 분석력\n\n2026.08.05 ~ 12.31",
+            "href": "https://m.koreainvestment.com/mobile/research/globalResearch.jsp?tab=stifel"
+          },
+          {
+            "text": "[국태해통증권]\n중국 시장을 보는 특별한 시선\n\n2026.08.06 ~ 12.31",
+            "href": "https://m.koreainvestment.com/mobile/research/globalResearch.jsp?tab=haitong"
+          },
+          {
+            "text": "[모간스탠리]\n바로 보는 글로벌 리서치\n\n2026.11.09 ~ 12.31",
+            "href": "https://m.koreainvestment.com/mobile/research/globalResearch.jsp?tab=morganStanley"
+          },
+          {
+            "text": "[핌코]\n경제와 시장을 읽는 인사이트\n\n2026.09.09 ~ 09.16",
+            "href": "https://m.koreainvestment.com/mobile/research/globalResearch.jsp?tab=pimco"
+          },
+          {
+            "text": "[피델리티]\n글로벌 시장을 보는 시각\n\n2026.09.07 ~ 12.31",
+            "href": "https://m.koreainvestment.com/mobile/research/globalResearch.jsp?tab=fidelity"
+          },
+          {
+            "text": "[JP모간]\n글로벌 투자 전략의 핵심\n\n2026.08.05 ~ 12.31",
+            "href": "https://m.koreainvestment.com/mobile/research/globalResearch.jsp?tab=jpMorgan"
+          },
+          {
+            "text": "[골드만삭스]\n세계가 주목하는 투자지표\n\n2026.08.05 ~ 12.31",
+            "href": "https://m.koreainvestment.com/mobile/research/globalResearch.jsp?tab=goldman"
+          },
+          {
+            "text": "[스티펠]\n산업과 기업을 꿰뚫는 분석력\n\n2026.08.05 ~ 12.31",
+            "href": "https://m.koreainvestment.com/mobile/research/globalResearch.jsp?tab=stifel"
+          },
+          {
+            "text": "[국태해통증권]\n중국 시장을 보는 특별한 시선\n\n2026.08.06 ~ 12.31",
+            "href": "https://m.koreainvestment.com/mobile/research/globalResearch.jsp?tab=haitong"
+          }
+        ],
+        "images": [
+          {
+            "alt": "[골드만삭스] 세계가 주목하는 투자지표",
+            "src": "https://file.koreainvestment.com/Storage/mobile/main/banner4.png"
+          },
+          {
+            "alt": "[스티펠] 산업과 기업을 꿰뚫는 분석력",
+            "src": "https://file.koreainvestment.com/Storage/mobile/main/banner5.png"
+          },
+          {
+            "alt": "[국태해통증권] 중국 시장을 보는 특별한 시선",
+            "src": "https://file.koreainvestment.com/Storage/mobile/main/banner6.png"
+          },
+          {
+            "alt": "[모간스탠리] 바로 보는 글로벌 리서치",
+            "src": "https://file.koreainvestment.com/Storage/mobile/main/banner0.png"
+          },
+          {
+            "alt": "[핌코] 경제와 시장을 읽는 인사이트",
+            "src": "https://file.koreainvestment.com/Storage/mobile/main/mw_img_main_pimco.png"
+          },
+          {
+            "alt": "[피델리티] 글로벌 시장을 보는 시각",
+            "src": "https://file.koreainvestment.com/Storage/mobile/main/banner1.png"
+          },
+          {
+            "alt": "[JP모간] 글로벌 투자 전략의 핵심",
+            "src": "https://file.koreainvestment.com/Storage/mobile/main/banner3.png"
+          },
+          {
+            "alt": "[골드만삭스] 세계가 주목하는 투자지표",
+            "src": "https://file.koreainvestment.com/Storage/mobile/main/banner4.png"
+          },
+          {
+            "alt": "[스티펠] 산업과 기업을 꿰뚫는 분석력",
+            "src": "https://file.koreainvestment.com/Storage/mobile/main/banner5.png"
+          },
+          {
+            "alt": "[국태해통증권] 중국 시장을 보는 특별한 시선",
+            "src": "https://file.koreainvestment.com/Storage/mobile/main/banner6.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-slide swiper-slide-duplicate",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 296,
+          "height": 340,
+          "top": 141,
+          "left": -871
+        },
+        "text": "[골드만삭스]\n세계가 주목하는 투자지표\n\n2026.08.05 ~ 12.31",
+        "links": [
+          {
+            "text": "[골드만삭스]\n세계가 주목하는 투자지표\n\n2026.08.05 ~ 12.31",
+            "href": "https://m.koreainvestment.com/mobile/research/globalResearch.jsp?tab=goldman"
+          }
+        ],
+        "images": [
+          {
+            "alt": "[골드만삭스] 세계가 주목하는 투자지표",
+            "src": "https://file.koreainvestment.com/Storage/mobile/main/banner4.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-slide swiper-slide-duplicate",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 296,
+          "height": 340,
+          "top": 141,
+          "left": -565
+        },
+        "text": "[스티펠]\n산업과 기업을 꿰뚫는 분석력\n\n2026.08.05 ~ 12.31",
+        "links": [
+          {
+            "text": "[스티펠]\n산업과 기업을 꿰뚫는 분석력\n\n2026.08.05 ~ 12.31",
+            "href": "https://m.koreainvestment.com/mobile/research/globalResearch.jsp?tab=stifel"
+          }
+        ],
+        "images": [
+          {
+            "alt": "[스티펠] 산업과 기업을 꿰뚫는 분석력",
+            "src": "https://file.koreainvestment.com/Storage/mobile/main/banner5.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-slide swiper-slide-duplicate swiper-slide-prev",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 296,
+          "height": 340,
+          "top": 141,
+          "left": -259
+        },
+        "text": "[국태해통증권]\n중국 시장을 보는 특별한 시선\n\n2026.08.06 ~ 12.31",
+        "links": [
+          {
+            "text": "[국태해통증권]\n중국 시장을 보는 특별한 시선\n\n2026.08.06 ~ 12.31",
+            "href": "https://m.koreainvestment.com/mobile/research/globalResearch.jsp?tab=haitong"
+          }
+        ],
+        "images": [
+          {
+            "alt": "[국태해통증권] 중국 시장을 보는 특별한 시선",
+            "src": "https://file.koreainvestment.com/Storage/mobile/main/banner6.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-slide swiper-slide-active",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 296,
+          "height": 340,
+          "top": 141,
+          "left": 47
+        },
+        "text": "[모간스탠리]\n바로 보는 글로벌 리서치\n\n2026.11.09 ~ 12.31",
+        "links": [
+          {
+            "text": "[모간스탠리]\n바로 보는 글로벌 리서치\n\n2026.11.09 ~ 12.31",
+            "href": "https://m.koreainvestment.com/mobile/research/globalResearch.jsp?tab=morganStanley"
+          }
+        ],
+        "images": [
+          {
+            "alt": "[모간스탠리] 바로 보는 글로벌 리서치",
+            "src": "https://file.koreainvestment.com/Storage/mobile/main/banner0.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-slide swiper-slide-next",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 296,
+          "height": 340,
+          "top": 141,
+          "left": 353
+        },
+        "text": "[핌코]\n경제와 시장을 읽는 인사이트\n\n2026.09.09 ~ 09.16",
+        "links": [
+          {
+            "text": "[핌코]\n경제와 시장을 읽는 인사이트\n\n2026.09.09 ~ 09.16",
+            "href": "https://m.koreainvestment.com/mobile/research/globalResearch.jsp?tab=pimco"
+          }
+        ],
+        "images": [
+          {
+            "alt": "[핌코] 경제와 시장을 읽는 인사이트",
+            "src": "https://file.koreainvestment.com/Storage/mobile/main/mw_img_main_pimco.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-slide",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 296,
+          "height": 340,
+          "top": 141,
+          "left": 659
+        },
+        "text": "[피델리티]\n글로벌 시장을 보는 시각\n\n2026.09.07 ~ 12.31",
+        "links": [
+          {
+            "text": "[피델리티]\n글로벌 시장을 보는 시각\n\n2026.09.07 ~ 12.31",
+            "href": "https://m.koreainvestment.com/mobile/research/globalResearch.jsp?tab=fidelity"
+          }
+        ],
+        "images": [
+          {
+            "alt": "[피델리티] 글로벌 시장을 보는 시각",
+            "src": "https://file.koreainvestment.com/Storage/mobile/main/banner1.png"
+          }
+        ]
+      },
+      {
+        "type": "slider",
+        "tag": "DIV",
+        "id": "",
+        "className": "swiper-slide",
+        "position": "relative",
+        "zIndex": 0,
+        "rect": {
+          "width": 296,
+          "height": 340,
+          "top": 141,
+          "left": 965
+        },
+        "text": "[JP모간]\n글로벌 투자 전략의 핵심\n\n2026.08.05 ~ 12.31",
+        "links": [
+          {
+            "text": "[JP모간]\n글로벌 투자 전략의 핵심\n\n2026.08.05 ~ 12.31",
+            "href": "https://m.koreainvestment.com/mobile/research/globalResearch.jsp?tab=jpMorgan"
+          }
+        ],
+        "images": [
+          {
+            "alt": "[JP모간] 글로벌 투자 전략의 핵심",
+            "src": "https://file.koreainvestment.com/Storage/mobile/main/banner3.png"
+          }
+        ]
+      }
+    ]
+  },
+  "summary": {
+    "hasPopupsOrBanners": true,
+    "desktopCount": 42,
+    "mobileCount": 8
+  }
+}

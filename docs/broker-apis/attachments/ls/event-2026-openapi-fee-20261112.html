@@ -1,0 +1,558 @@
+<!DOCTYPE html>
+<html lang="ko"
+      data-theme="dark">
+
+    <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Cache-Control" content="no-cache, must-revalidate" />
+    <meta http-equiv="Pragma" content="no-cache" />
+    <meta http-equiv="Expires" content="0" />
+    
+    <title>API 투자전략센터 — LS증권 통합 API</title>
+
+    <!-- <meta property="og:title" th:content="LS증권 API 투자전략센터"/> -->
+    <meta property="og:description" content="잠들지 않는 초고속 자동 주문 API. 당신의 투자 로직을 24시간 빈틈없이 실행합니다." />
+    <meta property="og:image" content="https://openapi.ls-sec.co.kr/renewal/assets/event/openapi/kakao_thumbnail.png?v=20260922174501"/>
+
+    
+    <script>
+        window.LS_THEME_MANUAL = false;
+
+        // 다크모드 강제 추가 2026.9.21
+        // 다크모드 / 라이트 모드 해지시 -> window.LS_THEME_FORCE = null;
+        window.LS_THEME_FORCE = "dark";
+        (function () {
+
+            // 다크모드 강제 추가 2026.9.21
+            if(window.LS_THEME_FORCE === "dark" || window.LS_THEME_FORCE === "light"){
+                window.LS_THEME_LOCK = window.LS_THEME_FORCE;
+                document.documentElement.setAttribute("data-theme", window.LS_THEME_FORCE);
+                return;
+            }
+
+            var saved = null;
+            if (window.LS_THEME_MANUAL) {
+                document.documentElement.setAttribute("data-theme-manual", "");
+                try { saved = localStorage.getItem("api-center-theme"); } catch (e) {}
+            }
+            var theme = (saved === "light" || saved === "dark") ? saved
+                : (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+            document.documentElement.setAttribute("data-theme", theme);
+        })();
+    </script>
+
+    
+    
+
+    <link rel="stylesheet" href="/renewal/css/pretendard-79e5a760f272d3e694e8a27f19230c3a.css" />
+    <link rel="stylesheet" href="/renewal/css/jetbrainsmono-04be0e97b1932d8a254f23816c7bc07b.css" />
+
+    <link rel="stylesheet" href="/renewal/css/tokens-3faceb0019465633b7885025963357b3.css" />
+    <link rel="stylesheet" href="/renewal/css/base-98b4e91883183d27359362b6e0114fed.css" />
+    <link rel="stylesheet" href="/renewal/css/chrome-40948c1e0e553e7800e89596bec844ff.css" />
+    <link rel="stylesheet" href="/renewal/css/main-c45814bfc510d66b9088bf01007122aa.css" />
+    <link rel="stylesheet" href="/renewal/css/notice-popup-0a987218de2f54d78c8fa630cf84642d.css" />
+    <script src="/renewal/js/htmx.min-fda0965a21d4f1da88c0f429c5983923.js"></script>
+    <script defer src="/renewal/js/alpine.min-758318e5f8d74d57b08de8d394f051f9.js"></script>
+    
+    <link rel="stylesheet" href="/renewal/css/event-e6a2daa92a7f419bcd829b72776bf5be.css" />
+  
+</head>
+
+    
+    <body>
+        <!-- GNB Header -->
+        <header data-mts-link="https://m.ls-sec.co.kr/mtsLink.html?code=3&amp;screen=7790" data-login-url="https://www.ls-sec.co.kr/pg?client=openapi" data-inquiry-url="https://www.ls-sec.co.kr/pg?client=openapi/&amp;url=/pg/inc/api/api-center.jsp?active=inquery">
+    <input id="csrf" name="_csrf" value="9f87d67c-52c0-485a-8f67-32ebba0047e6" type="hidden">
+    <input id="csrf_header" name="_csrf_header" value="X-XSRF-TOKEN" type="hidden">
+    
+    <div class="gnb">
+        <div class="gnb__inner">
+            <a class="logo" href="/intro" aria-label="API 투자전략센터 홈">
+                <img class="logo__brand logo__brand--dark" src="/renewal/assets/logo-ls-white-fefe09fc3e936555993fed90062c24b7.svg" alt="LS증권"/>
+                <img class="logo__brand logo__brand--light" src="/renewal/assets/logo-ls-default-0f8ba4140e41dd788e9480f2f48eef5d.svg" alt="LS증권"/>
+                <span class="logo__div"></span>
+                <span class="logo__service">API 투자전략센터</span>
+            </a>
+            <nav class="gnb__nav" aria-label="주 메뉴">
+
+                <div class="gnb__item">
+                    <button class="gnb__link" aria-haspopup="true">API 서비스 안내</button>
+                    
+
+                    <div class="gnb__panel gnb__panel--mega gnb__panel--left">
+                        <div class="mega__col">
+                            <a class="mega__group" href="#"><span class="gi">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"
+                     stroke-linejoin="round"><path d="M12 2l9 4.5v11L12 22l-9-4.5v-11z"/><path
+                        d="M12 22V12M3 6.5L12 12l9-5.5"/></svg>
+              </span>OPEN API 소개</a>
+                            <a class="mega__sub" href="/about-openapi">이용안내</a><a class="mega__sub" href="/howto-use">시작하기</a>
+                        </div>
+
+                        <div class="mega__col">
+                            <a class="mega__group" href="#"><span class="gi">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"
+                     stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 12h8M12 8v8"/></svg>
+              </span>xingAPI 소개</a>
+                            <a class="mega__sub" href="/howto-sample">패키지가이드</a><a class="mega__sub" href="/xing-help">xingAPI 도움말</a>
+                        </div>
+                    </div>
+
+
+                    
+                </div>
+
+                <div class="gnb__item">
+                    
+                    <button class="gnb__link" aria-haspopup="true"
+                            onclick="location.href=&#39;/apiservice&#39;">API가이드</button>
+
+                    
+
+
+                    
+                </div>
+
+                <div class="gnb__item">
+                    
+                    <button class="gnb__link" aria-haspopup="true"
+                            onclick="location.href=&#39;/testbed&#39;">전략스튜디오</button>
+
+                    
+
+
+                    
+                </div>
+
+                <div class="gnb__item">
+                    <button class="gnb__link" aria-haspopup="true">고객지원</button>
+                    
+
+                    
+
+
+                    <div class="gnb__panel gnb__panel--left">
+
+                        
+
+                            <a class="drop" href="/community-notice">
+                                
+                                    <svg class="di" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                         stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M3 11l18-5v12L3 14v-3z"/>
+                                        <path d="M7 13v4a1 1 0 0 0 1 1h2"/>
+                                    </svg>
+                                
+                                
+                                
+                                <span>공지사항</span>
+                            </a>
+<!--                            <button th:if="${#strings.contains(subMenu.id, 'cs-voice')}" class="drop" type="button"-->
+<!--                                    th:attr="data-popup=@{/support/inquiry}" data-popup-label="고객문의">-->
+<!--                                <svg class="di" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"-->
+<!--                                     stroke-linecap="round" stroke-linejoin="round">-->
+<!--                                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>-->
+<!--                                </svg>-->
+<!--                                <span th:text="${subMenu.name}"></span>-->
+<!--                            </button>-->
+                        
+
+                            <a class="drop" href="/community-faq">
+                                
+                                
+                                    <svg class="di" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                         stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                                        <circle cx="12" cy="12" r="9"/>
+                                        <path d="M9.5 9a2.5 2.5 0 0 1 4.5 1.5c0 1.5-2 2-2 3M12 17h.01"/>
+                                    </svg>
+                                
+                                
+                                <span>자주묻는질문</span>
+                            </a>
+<!--                            <button th:if="${#strings.contains(subMenu.id, 'cs-voice')}" class="drop" type="button"-->
+<!--                                    th:attr="data-popup=@{/support/inquiry}" data-popup-label="고객문의">-->
+<!--                                <svg class="di" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"-->
+<!--                                     stroke-linecap="round" stroke-linejoin="round">-->
+<!--                                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>-->
+<!--                                </svg>-->
+<!--                                <span th:text="${subMenu.name}"></span>-->
+<!--                            </button>-->
+                        
+
+                            <a class="drop" href="/community-qna">
+                                
+                                
+                                
+                                    <svg class="di" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                         stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M4 4h6l2 3h8v11a2 2 0 0 1-2 2H4z"/>
+                                    </svg>
+                                
+                                <span>자료실</span>
+                            </a>
+<!--                            <button th:if="${#strings.contains(subMenu.id, 'cs-voice')}" class="drop" type="button"-->
+<!--                                    th:attr="data-popup=@{/support/inquiry}" data-popup-label="고객문의">-->
+<!--                                <svg class="di" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"-->
+<!--                                     stroke-linecap="round" stroke-linejoin="round">-->
+<!--                                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>-->
+<!--                                </svg>-->
+<!--                                <span th:text="${subMenu.name}"></span>-->
+<!--                            </button>-->
+                        
+                        <button class="drop" type="button" data-api-inquiry data-windows-only>
+                            <svg class="di" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+                                 stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+                            </svg>
+                            고객문의
+                        </button>
+                    </div>
+                </div>
+            </nav>
+
+            <div class="gnb__spacer"></div>
+            <div class="gnb__actions">
+                <!-- 로그인한 사용자 — 이름 + 로그인 후 경과 시간.
+                     초깃값은 서버가(${auth}, AuthModelAdvice) 렌더한다. JS가 조회 응답을 받은 뒤에야
+                     채우면 페이지를 열 때마다 칩이 잠깐 비어 있다가 나타난다.
+                     그 뒤의 갱신(매초 증가, 로그인/로그아웃 반영)은 auth.js가 이어받는다.
+                     data-login-ago 는 auth.js가 fetch를 기다리지 않고 곧바로 시간을 그리기 위한 씨앗값이다. -->
+<!--                <div class="gnb__user" data-auth-user-->
+<!--                     th:style="${auth.displayName} != null ? 'display:inline-flex' : 'display:none'"-->
+<!--                     style="display:none">-->
+<!--                    <svg class="gnb__user-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"-->
+<!--                         stroke-linecap="round" stroke-linejoin="round">-->
+<!--                        <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>-->
+<!--                        <circle cx="12" cy="7" r="4"/>-->
+<!--                    </svg>-->
+<!--                    <span class="gnb__user-name" data-auth-user-name th:text="${auth.displayName}"></span>-->
+<!--                    <span class="gnb__user-time" data-auth-elapsed title="로그인 후 경과 시간"-->
+<!--                          th:attr="data-login-ago=${auth.loginAgoSeconds}">0:00</span>-->
+<!--                </div>-->
+                <button class="theme-toggle" data-theme-toggle aria-label="테마 전환">
+                    <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                         stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+                    </svg>
+                    <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                         stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="12" cy="12" r="4"/>
+                        <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+                    </svg>
+                </button>
+                <div class="guide-menu" data-guide-menu data-guide-json="/api/apis/public/tr-guides.json" data-guide-download="/api/apis/public/tr-guides.json?download=true">
+  <button class="btn btn-ghost btn-sm guide-menu__btn" type="button"
+          data-guide-toggle aria-haspopup="true" aria-expanded="false">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h4"/></svg>
+    API 가이드
+    <svg class="guide-menu__caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+  </button>
+  <div class="guide-menu__pop">
+    <button type="button" data-guide-act="copy"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span>복사하기</span></button>
+    <button type="button" data-guide-act="download"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 11l5 5 5-5M5 21h14"/></svg><span>다운로드</span></button>
+  </div>
+</div>
+                <a href="javascript:void(0);" class="btn btn-ghost btn-sm btn-bot" data-chatbot-btn><span
+                        class="pulse-dot"></span>AI 어시스턴트</a>
+                <button class="btn btn-primary btn-sm" data-api-apply>API 신청하기</button>
+                <button class="hamburger" aria-label="메뉴 열기"><span></span><span></span><span></span></button>
+            </div>
+        </div>
+    </div>
+
+    <nav class="mobile-menu" aria-label="모바일 메뉴">
+        <div class="m-acc">
+            <button class="m-acc__top" aria-haspopup="true">API 서비스 안내</button>
+            
+
+            <div class="m-acc__panel">
+                <div class="m-acc__inner">
+                    <div class="m-subgroup">
+                        <div class="m-subgroup__title">OPEN API 소개</div>
+                        <a class="m-item" href="/about-openapi">이용안내</a><a class="m-item" href="/howto-use">시작하기</a>
+                    </div>
+                    <div class="m-subgroup">
+                        <div class="m-subgroup__title">xingAPI 소개</div>
+                        <a class="m-item" href="/howto-sample">패키지가이드</a><a class="m-item" href="/xing-help">xingAPI 도움말</a>
+                    </div>
+                </div>
+            </div>
+
+            
+        </div>
+        <div class="m-acc">
+            
+            <button class="m-acc__top" aria-haspopup="true" onclick="location.href=&#39;apiservice&#39;">API가이드</button>
+
+            
+
+            
+        </div>
+        <div class="m-acc">
+            
+            <button class="m-acc__top" aria-haspopup="true" onclick="location.href=&#39;testbed&#39;">전략스튜디오</button>
+
+            
+
+            
+        </div>
+        <div class="m-acc">
+            <button class="m-acc__top" aria-haspopup="true">고객지원</button>
+            
+
+            
+
+            <div class="m-acc__panel">
+                <div class="m-acc__inner">
+                    <div class="m-subgroup">
+
+                      
+                        <a class="m-item" href="/community-notice">공지사항</a> 
+
+<!--                        <button class="m-item" type="button"  th:if="${#strings.contains(subMenu.id, 'cs-voice')}"-->
+<!--                                th:attr="data-popup=@{/support/inquiry}" th:text="${subMenu.name}" data-popup-label="고객문의">-->
+<!--                        </button>-->
+                      
+                        <a class="m-item" href="/community-faq">자주묻는질문</a> 
+
+<!--                        <button class="m-item" type="button"  th:if="${#strings.contains(subMenu.id, 'cs-voice')}"-->
+<!--                                th:attr="data-popup=@{/support/inquiry}" th:text="${subMenu.name}" data-popup-label="고객문의">-->
+<!--                        </button>-->
+                      
+                        <a class="m-item" href="/community-qna">자료실</a> 
+
+<!--                        <button class="m-item" type="button"  th:if="${#strings.contains(subMenu.id, 'cs-voice')}"-->
+<!--                                th:attr="data-popup=@{/support/inquiry}" th:text="${subMenu.name}" data-popup-label="고객문의">-->
+<!--                        </button>-->
+                      
+                        <button class="m-item" type="button" data-api-inquiry data-windows-only>고객문의</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="m-actions">
+            <div class="guide-menu" data-guide-menu data-guide-json="/api/apis/public/tr-guides.json" data-guide-download="/api/apis/public/tr-guides.json?download=true">
+  <button class="btn btn-ghost btn-sm guide-menu__btn" type="button"
+          data-guide-toggle aria-haspopup="true" aria-expanded="false">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h4"/></svg>
+    API 가이드
+    <svg class="guide-menu__caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+  </button>
+  <div class="guide-menu__pop">
+    <button type="button" data-guide-act="copy"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span>복사하기</span></button>
+    <button type="button" data-guide-act="download"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 11l5 5 5-5M5 21h14"/></svg><span>다운로드</span></button>
+  </div>
+</div>
+            <a href="javascript:void(0);" class="btn btn-ghost btn-bot" data-chatbot-btn>
+                <span class="pulse-dot"></span>AI 어시스턴트
+            </a>
+            <button class="btn btn-primary" data-api-apply>API 신청하기</button>
+        </div>
+    </nav>
+</header>
+
+        <!-- Main Content -->
+        <main>
+            <div class="ev">
+
+    <section class="ev-hero">
+      <p class="ev-hero__watermark" aria-hidden="true">~ 연말까지</p>
+
+      
+      <div class="ev-hero__visual" data-ev-video data-src-light="/renewal/assets/event/openapi/openapi_light-23e31137a7cf4d86b88e8a9988336b2e.mp4" data-src-dark="/renewal/assets/event/openapi/openapi_dark-f526c27fbc64ce782c38d9dcd3d9d11a.mp4">
+        <span class="ev-hero__poster" aria-hidden="true"></span>
+        <video autoplay muted loop playsinline preload="auto" aria-hidden="true"></video>
+      </div>
+
+      <div class="ev-hero__copy">
+        <div class="ev-hero__titles">
+          <p class="ev-hero__eyebrow">OPEN API 국내주식</p>
+          <h1 class="ev-hero__title">비대면(다이렉트) 계좌 보유 고객<br />누구나 수수료 할인 이벤트!</h1>
+        </div>
+
+        
+        
+          
+          <a class="ev-hero__cta" href="https://www.ls-sec.co.kr/event/commissionDiscount/openApi/join.jsp" target="_blank" rel="noopener" onclick="if(/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '')){this.href ='https://m.ls-sec.co.kr/event/commissionDiscount/openApi/join';}">지금 신청하기</a>
+          
+        
+        
+      </div>
+
+      
+      <div class="ev-count" data-ev-countdown data-deadline="1798729199999" data-server-now="1794410953576">
+        
+          <p class="ev-count__label">수수료 혜택 마감까지!!</p>
+          <div class="ev-count__grid">
+            <span class="ev-unit"><b data-ev-days>49</b><i>DAYS</i></span>
+            <span class="ev-count__sep" aria-hidden="true">:</span>
+            <span class="ev-unit"><b data-ev-hours>23</b><i>HOURS</i></span>
+            <span class="ev-count__sep" aria-hidden="true">:</span>
+            <span class="ev-unit"><b data-ev-minutes>30</b><i>MINUTES</i></span>
+            <span class="ev-count__sep" aria-hidden="true">:</span>
+            <span class="ev-unit"><b data-ev-seconds>46</b><i>SECONDS</i></span>
+          </div>
+        
+        
+      </div>
+    </section>
+
+    <section class="ev-info">
+      <div class="container ev-info__inner">
+        <div class="ev-info__group">
+          <h2 class="ev-info__title">이벤트 안내사항</h2>
+          <ul class="ev-list">
+            <li>본 이벤트는 기간 내 이벤트 신청을 통해 개인정보제공 동의 고객대상으로 혜택이 제공됩니다.</li>
+            <li>본 이벤트의 수수료 할인 혜택 적용매체는 OPEN API입니다. (HTS, MTS, xingAPI, 처음 제외)</li>
+            <li>이벤트 수수료는 신청일 익일부터 이벤트 종료기간까지 적용됩니다. ex) 2026.12.01 신청 시 2026.12.01~2026.12.31 까지 적용</li>
+            <li>수수료할인 혜택은 1인 多계좌 신청가능하며, 이벤트 신청시 OPEN API를 등록하신 계좌에 한하여 적용됩니다.</li>
+            <li>혜택적용 계좌는 관리점이 다이렉트(비대면)인 당사 종합매매 계좌만 가능합니다. (은행, 영업점, 제휴서비스 및 법인계좌 제외)</li>
+            <li>수수료 할인 대상종목은 국내주식(ETF/ETN 포함) 상품입니다.</li>
+            <li>허수, 가장매매 등 공정거래 질서 저해 행위를 삼가하여 주시기 바라며, 이벤트 기간 내 불공정거래 적출 시 혜택 지급 대상에서 제외됩니다.</li>
+            <li>이벤트 수수료 적용 시에도 반대매매, 강제청산, 만기청산 및 권리행사 수수료는 기존수수료가 부과됩니다.</li>
+            <li>본 이벤트는 당사 사정에 의해 변경 및 조기 종료될 수 있습니다. (단, 기신청고객 제외)</li>
+          </ul>
+        </div>
+
+        <div class="ev-info__group">
+          <h2 class="ev-info__title">투자자 유의사항</h2>
+          <ul class="ev-list">
+            <li>이 금융투자상품&lt;주식, 집합투자증권, ETN&gt;은 예금자보호법에 따라 보호되지 않습니다.
+              <img class="ev-stamp" src="/renewal/assets/event/stamp-unprotected-eaecb9cb5845a3fd577590ecde37d478.png"
+                   alt="예금자 비보호 금융상품" width="40" height="26" />
+            </li>
+            <li>투자자는 금융투자상품&lt;주식, 집합투자증권, ETN&gt;에 대하여 LS증권으로부터 충분한 설명을 받을 권리가 있으며, 투자 전 상품설명서 등을 반드시 읽어보시기 바랍니다.</li>
+            <li>금융투자상품 &lt;주식, 집합투자증권, ETN&gt; 은 자산가격 변동, 신용등급 하락, 괴리율 등에 따라 투자원금의 손실(0~100%)이 발생할 수 있으며, 이는 투자자에게 귀속됩니다.</li>
+            <li>투혼(HTS/MTS) 거래 시 주식거래 기본수수료는 KRX 0.015%, NXT 0.014%이며, 기타상품 및 자세한 사항은 홈페이지 등을 참고하시기 바랍니다. NXT(넥스트레이드)는 자본시장법상 다자간매매체결회사로 대체거래소(ATS: Alternative Trading System)입니다.</li>
+            <li>ETN은 발행사의 신용위험(부도 또는 파산 등)에 따른 원금손실이 발생할 수 있습니다. (AAA / AA･A･BBB 각 +,O,-순으로 투자적격등급 구분)</li>
+            <li>레버리지 상품은 투자원금 손실이 크게 발생할 수 있으며, 레버리지 펀드(2배, 인버스, 인버스 2배 등)의 기간 수익률은 추종하는 기초자산(지수)의 일간 수익률과 차이가 발생할 수 있습니다.</li>
+            <li>집합투자증권은 거래비용, 기타비용이 추가로 발생할 수 있습니다.</li>
+            <li>증권거래비용, 기타비용이 추가로 발생할 수 있습니다.</li>
+            <li>ETF 거래수수료가 별도로 발생할 수 있습니다.</li>
+            <li>일중매매는 거래전략 등 증권시장 전반에 대한 많은 지식과 경험을 필요로 하며 단기간 내에 상당액이 손실될 수 있고, 잦은 매매로 인해 수수료의 과다 발생으로 수익실현 기회가 극히 제한될 수 있습니다.</li>
+          </ul>
+          <p class="ev-info__seal">LS증권 준법감시인심사필 제2026-157호 (2026.09.18 ~ 2026.12.31)</p>
+        </div>
+      </div>
+    </section>
+  </div>
+        </main>
+
+        <!-- Footer (hideFooter=true인 전체화면 페이지에서는 렌더하지 않음) -->
+        <!-- th:if와 th:replace를 같은 요소에 두면 th:replace가 먼저 처리되어 조건이 무시되므로 th:block으로 분리 -->
+        
+            <footer>
+  <footer class="footer footer--simple">
+    <div class="container footer--simple__inner">
+      <a class="logo" href="/intro" aria-label="API 투자전략센터 홈">
+        <img class="logo__brand logo__brand--dark" src="/renewal/assets/logo-ls-white-fefe09fc3e936555993fed90062c24b7.svg" alt="LS증권" />
+        <img class="logo__brand logo__brand--light" src="/renewal/assets/logo-ls-default-0f8ba4140e41dd788e9480f2f48eef5d.svg" alt="LS증권" />
+        <span class="logo__div"></span>
+        <span class="logo__service">API 투자전략센터</span>
+      </a>
+      <p class="footer--simple__tagline">잠들지 않는 초고속 자동 주문 API로 당신의 투자 로직을 24시간 빈틈없이 실행합니다.</p>
+      <div class="footer--simple__bottom">
+        <small>© 2026 LS증권 (LS Securities). All rights reserved.</small>
+        
+        <div class="footer__legal">
+          <a href="https://ir.ls-sec.co.kr/companykor/index.jsp" target="_blank" rel="noopener">회사소개</a>
+          <a href="https://www.ls-sec.co.kr/guide/agreement/INAgreement.jsp?content_no=90266"
+             target="_blank" rel="noopener" data-footer-popup="LSFooterPrivacy">개인정보처리방침</a>
+          <a href="https://www.ls-sec.co.kr/guide/agreement/INAgreement.jsp?content_no=3643"
+             target="_blank" rel="noopener" data-footer-popup="LSFooterTerms">이용약관</a>
+        </div>
+      </div>
+    </div>
+  </footer>
+
+  
+  <script>
+    (function () {
+      var W = 920, H = 700;
+      document.addEventListener("click", function (e) {
+        var el = e.target;
+        if (!el || !el.closest) return;
+        var a = el.closest("a[data-footer-popup]");
+        if (!a) return;
+        // 부모 창 기준 가운데(다중 모니터 대응)
+        var baseX = window.screenLeft !== undefined ? window.screenLeft : window.screenX;
+        var baseY = window.screenTop !== undefined ? window.screenTop : window.screenY;
+        var baseW = window.outerWidth || screen.width;
+        var baseH = window.outerHeight || screen.height;
+        var features = "width=" + W + ",height=" + H +
+                       ",left=" + Math.round(baseX + Math.max(0, (baseW - W) / 2)) +
+                       ",top=" + Math.round(baseY + Math.max(0, (baseH - H) / 3)) +
+                       ",resizable=yes,scrollbars=yes";
+        var win = window.open(a.href, a.getAttribute("data-footer-popup"), features);
+        // 창이 막히면 막지 않고 둔다 — 링크의 target 이 새 탭으로 연다.
+        if (!win) return;
+        e.preventDefault();
+        try { win.focus(); } catch (err) {}
+      });
+    })();
+  </script>
+</footer>
+        
+
+        <!-- API 키 설정 모달 (마크업은 프래그먼트, 동작은 auth.js) — 트리거가 공용 GNB에 있어 전 페이지 공통 -->
+
+        
+        <div class="axm axpop" id="lsPopup" aria-hidden="true">
+            
+            <div class="axm__bd" data-popup-close data-popup-backdrop></div>
+            <div class="axpop__win" role="dialog" aria-modal="true" aria-label="팝업">
+                <button class="axpop__x" type="button" data-popup-close aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+                
+                <iframe class="axpop__frame" title="팝업"
+                        allow="loopback-network; local-network"></iframe>
+                <div class="axpop__body"></div>
+            </div>
+        </div>
+
+        <!-- 공용: 사이트 크롬(테마·GNB·드로어·reveal) + 공용 유틸 -->
+        <script src="/renewal/js/common-b57f5eb3eece172f35d979a71b691a80.js"></script>
+        <!-- 팝업 껍데기 제어 (기능 무관) -->
+        <script src="/renewal/js/popup-2aff71624f0c94b71de107a9b0ea6d70.js"></script>
+        
+        <script src="/renewal/js/auth-edc574553d0a85cb6c7bd5116ca953c3.js"></script>
+        <script src="/renewal/js/chatbot-987fc64aa68ec5f2711ecda09059503b.js"></script>
+        <script src="/renewal/js/guide-menu-9236fd210a0999aa6db39f78077c275c.js"></script>
+
+        
+    <script src="/renewal/js/event-db7dbdc064d8087d1c24d471a7a69d72.js"></script>
+
+    
+    <script>
+      (function () {
+        "use strict";
+        var host = document.querySelector("[data-ev-video]");
+        var video = host && host.querySelector("video");
+        if (!video) return;
+
+        var apply = function () {
+          // var theme = document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+          var theme = "dark";
+          var src = host.getAttribute("data-src-" + theme);
+          if (!src || video.getAttribute("src") === src) return;
+          host.removeAttribute("data-ev-playing");
+          video.setAttribute("src", src);
+        };
+
+        video.addEventListener("playing", function () { host.setAttribute("data-ev-playing", ""); });
+        apply();
+
+        // 테마 전환 경로가 무엇이든(OS 설정·토글) data-theme 은 반드시 바뀌므로 그것만 본다.
+        if (window.MutationObserver) {
+          new MutationObserver(apply).observe(document.documentElement, {
+            attributes: true, attributeFilter: ["data-theme"]
+          });
+        } else {
+          window.addEventListener("themechange", apply);
+        }
+      })();
+    </script>
+  
+    </body>
+</html>

@@ -1,0 +1,67 @@
+{
+  "broker": "ls",
+  "screen": "notice",
+  "url": "https://openapi.ls-sec.co.kr/community-notice",
+  "collectedAt": "2026-11-11T15:22:54.851Z",
+  "desktop": {
+    "viewport": "desktop",
+    "url": "https://openapi.ls-sec.co.kr/community-notice",
+    "finalUrl": "https://openapi.ls-sec.co.kr/community/10000000-0000-0011-0000-000000000001",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:22:40.863Z",
+    "error": null,
+    "elementsCount": 1,
+    "elements": [
+      {
+        "type": "layer/banner",
+        "tag": "DIV",
+        "id": "",
+        "className": "container notice-hero__inner",
+        "position": "relative",
+        "zIndex": 1,
+        "rect": {
+          "width": 1240,
+          "height": 90,
+          "top": 113,
+          "left": 100
+        },
+        "text": "공지사항\n\nAPI 업데이트, 점검 안내 등 운영 소식을 가장 먼저 확인하세요.",
+        "links": [],
+        "images": []
+      }
+    ]
+  },
+  "mobile": {
+    "viewport": "mobile",
+    "url": "https://openapi.ls-sec.co.kr/community-notice",
+    "finalUrl": "https://openapi.ls-sec.co.kr/community/10000000-0000-0011-0000-000000000001",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:22:47.975Z",
+    "error": null,
+    "elementsCount": 1,
+    "elements": [
+      {
+        "type": "layer/banner",
+        "tag": "DIV",
+        "id": "",
+        "className": "container notice-hero__inner",
+        "position": "relative",
+        "zIndex": 1,
+        "rect": {
+          "width": 390,
+          "height": 64,
+          "top": 93,
+          "left": 0
+        },
+        "text": "공지사항\n\nAPI 업데이트, 점검 안내 등 운영 소식을 가장 먼저 확인하세요.",
+        "links": [],
+        "images": []
+      }
+    ]
+  },
+  "summary": {
+    "hasPopupsOrBanners": true,
+    "desktopCount": 1,
+    "mobileCount": 1
+  }
+}

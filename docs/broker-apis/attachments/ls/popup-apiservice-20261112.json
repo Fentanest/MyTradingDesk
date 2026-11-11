@@ -1,0 +1,31 @@
+{
+  "broker": "ls",
+  "screen": "apiservice",
+  "url": "https://openapi.ls-sec.co.kr/apiservice",
+  "collectedAt": "2026-11-11T15:22:40.619Z",
+  "desktop": {
+    "viewport": "desktop",
+    "url": "https://openapi.ls-sec.co.kr/apiservice",
+    "finalUrl": "https://openapi.ls-sec.co.kr/apiservice",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:22:26.458Z",
+    "error": null,
+    "elementsCount": 0,
+    "elements": []
+  },
+  "mobile": {
+    "viewport": "mobile",
+    "url": "https://openapi.ls-sec.co.kr/apiservice",
+    "finalUrl": "https://openapi.ls-sec.co.kr/apiservice",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:22:33.693Z",
+    "error": null,
+    "elementsCount": 0,
+    "elements": []
+  },
+  "summary": {
+    "hasPopupsOrBanners": false,
+    "desktopCount": 0,
+    "mobileCount": 0
+  }
+}

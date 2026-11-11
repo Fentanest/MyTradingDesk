@@ -1,0 +1,31 @@
+{
+  "broker": "ls",
+  "screen": "portal",
+  "url": "https://openapi.ls-sec.co.kr",
+  "collectedAt": "2026-11-11T15:22:26.216Z",
+  "desktop": {
+    "viewport": "desktop",
+    "url": "https://openapi.ls-sec.co.kr",
+    "finalUrl": "https://openapi.ls-sec.co.kr/event/2026-openapi-fee",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:22:11.014Z",
+    "error": null,
+    "elementsCount": 0,
+    "elements": []
+  },
+  "mobile": {
+    "viewport": "mobile",
+    "url": "https://openapi.ls-sec.co.kr",
+    "finalUrl": "https://openapi.ls-sec.co.kr/event/2026-openapi-fee",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:22:19.381Z",
+    "error": null,
+    "elementsCount": 0,
+    "elements": []
+  },
+  "summary": {
+    "hasPopupsOrBanners": false,
+    "desktopCount": 0,
+    "mobileCount": 0
+  }
+}

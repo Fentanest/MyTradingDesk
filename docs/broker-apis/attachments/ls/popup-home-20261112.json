@@ -1,0 +1,31 @@
+{
+  "broker": "ls",
+  "screen": "home",
+  "url": "https://www.ls-sec.co.kr",
+  "collectedAt": "2026-11-11T15:23:21.274Z",
+  "desktop": {
+    "viewport": "desktop",
+    "url": "https://www.ls-sec.co.kr",
+    "finalUrl": "https://m.ls-sec.co.kr/404",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:22:55.059Z",
+    "error": "page.$: Execution context was destroyed, most likely because of a navigation",
+    "elementsCount": 0,
+    "elements": []
+  },
+  "mobile": {
+    "viewport": "mobile",
+    "url": "https://www.ls-sec.co.kr",
+    "finalUrl": "https://m.ls-sec.co.kr/",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:23:14.207Z",
+    "error": null,
+    "elementsCount": 0,
+    "elements": []
+  },
+  "summary": {
+    "hasPopupsOrBanners": false,
+    "desktopCount": 0,
+    "mobileCount": 0
+  }
+}

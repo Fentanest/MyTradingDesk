@@ -1,0 +1,31 @@
+{
+  "broker": "kis",
+  "screen": "notice",
+  "url": "https://apiportal.koreainvestment.com/community/notice",
+  "collectedAt": "2026-11-11T15:21:42.747Z",
+  "desktop": {
+    "viewport": "desktop",
+    "url": "https://apiportal.koreainvestment.com/community/notice",
+    "finalUrl": "https://apiportal.koreainvestment.com/community/notice",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:21:24.146Z",
+    "error": null,
+    "elementsCount": 0,
+    "elements": []
+  },
+  "mobile": {
+    "viewport": "mobile",
+    "url": "https://apiportal.koreainvestment.com/community/notice",
+    "finalUrl": "https://apiportal.koreainvestment.com/community/notice",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:21:33.583Z",
+    "error": null,
+    "elementsCount": 0,
+    "elements": []
+  },
+  "summary": {
+    "hasPopupsOrBanners": false,
+    "desktopCount": 0,
+    "mobileCount": 0
+  }
+}

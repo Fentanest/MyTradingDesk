@@ -1,0 +1,31 @@
+{
+  "broker": "dbsec",
+  "screen": "notice",
+  "url": "https://openapi.dbsec.co.kr/community-notice",
+  "collectedAt": "2026-11-11T15:25:10.212Z",
+  "desktop": {
+    "viewport": "desktop",
+    "url": "https://openapi.dbsec.co.kr/community-notice",
+    "finalUrl": "https://openapi.dbsec.co.kr/community/10000000-0000-0011-0000-000000000001",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:24:55.782Z",
+    "error": null,
+    "elementsCount": 0,
+    "elements": []
+  },
+  "mobile": {
+    "viewport": "mobile",
+    "url": "https://openapi.dbsec.co.kr/community-notice",
+    "finalUrl": "https://openapi.dbsec.co.kr/community/10000000-0000-0011-0000-000000000001",
+    "status": 200,
+    "collectedAt": "2026-11-11T15:25:03.190Z",
+    "error": null,
+    "elementsCount": 0,
+    "elements": []
+  },
+  "summary": {
+    "hasPopupsOrBanners": false,
+    "desktopCount": 0,
+    "mobileCount": 0
+  }
+}
