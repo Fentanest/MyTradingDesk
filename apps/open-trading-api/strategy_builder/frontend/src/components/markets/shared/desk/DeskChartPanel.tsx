@@ -449,7 +449,7 @@ function DeskChartPanelImpl({
   //    현재 보이는 봉 수를 입력에 표시하고, visibleBarsRef(재적용 기준값)도 그
   //    값으로 갱신한다 — 봉 단위를 바꿔도 "마지막으로 보던 봉수"가 유지된다.
   const [barsInput, setBarsInput] = useState("");
-  const visibleBarsRef = useRef<number | null>(null);
+  const visibleBarsRef = useRef<{ bars: number | null; explicit: boolean }>({ bars: null, explicit: false });
   const barsInputElRef = useRef<HTMLInputElement | null>(null);
   // 구독 콜백은 차트 생성 effect 에 살고 candles 는 데이터 effect 로 갈린다 —
   // 콜백이 읽을 캔들 개수는 ref 로 넘긴다(ref 동기화는 effect 에서만).
@@ -459,8 +459,14 @@ function DeskChartPanelImpl({
     const ts = chartRef.current?.timeScale();
     if (!ts) return;
     // `total` is the rendered bar count (a D display slot counts as one bar).
-    const range = deskVisibleLogicalRange(total, visibleBarsRef.current);
+    const range = deskVisibleLogicalRange(total, visibleBarsRef.current.bars);
     if (range == null) {
+      // setData may already have fitted the same short series, emitting no
+      // later range event. Keep the automatic first-window input in sync too.
+      if (!visibleBarsRef.current.explicit && total > 0) {
+        visibleBarsRef.current.bars = total;
+        if (document.activeElement !== barsInputElRef.current) setBarsInput(String(total));
+      }
       // 미설정이거나 캔들 개수보다 크면 전체 표시.
       ts.fitContent();
       return;
@@ -472,18 +478,18 @@ function DeskChartPanelImpl({
   const commitVisibleBars = useCallback(() => {
     const raw = barsInput.trim();
     if (raw === "") {
-      visibleBarsRef.current = null;
+      visibleBarsRef.current = { bars: null, explicit: true };
       applyVisibleBars(renderTotal);
       return;
     }
     const n = Math.floor(Number(raw));
     if (!Number.isFinite(n) || n < 5) {
       // 잘못된 값은 무시 — 입력을 직전 적용값으로 되돌린다.
-      const cur = visibleBarsRef.current;
+      const cur = visibleBarsRef.current.bars;
       setBarsInput(cur == null ? "" : String(cur));
       return;
     }
-    visibleBarsRef.current = n;
+    visibleBarsRef.current = { bars: n, explicit: true };
     setBarsInput(String(n));
     applyVisibleBars(renderTotal);
   }, [barsInput, renderTotal, applyVisibleBars]);
@@ -599,18 +605,21 @@ function DeskChartPanelImpl({
     // 우리가 applyVisibleBars 로 set 한 직후의 콜백도 여기로 오지만, 그 값은
     // 적용값과 일치해 자연 수렴한다 — 콜백에서는 다시 set 하지 않는다(표시만).
     const onVisibleRangeChange = (range: LogicalRange | null) => {
-      if (range && range.from < 5 && historyArmed.current) {
+      if (totalBarsRef.current > 0 && range && range.from < 5 && historyArmed.current) {
         historyArmed.current = false;
         requestOlderRef.current();
       }
       // E2E observes the chart's applied time scale, not a derived React prop.
       el.dataset.deskVisibleLogicalRange = range ? JSON.stringify(range) : "";
+      // Keep observing the real scale, but a setData replay is not a user zoom:
+      // its intermediate series times must not overwrite the chosen N/input.
+      if (totalBarsRef.current === 0) return;
       // 수동 확대·이동의 논리 범위는 데이터 밖을 포함할 수 있다 — 실제 데이터
       // 범위로 클램프해 세면 fitContent(전체 표시)도 정확히 캔들 수가 된다.
       // total 은 렌더된 봉 수(D 오늘 표시 칸 포함)다.
       const bars = deskVisibleBarCount(range, totalBarsRef.current);
       if (bars == null) return;
-      visibleBarsRef.current = bars;
+      visibleBarsRef.current.bars = bars;
       // 타이핑 중(포커스)인 입력은 덮어쓰지 않는다.
       if (document.activeElement !== barsInputElRef.current) setBarsInput(String(bars));
     };
@@ -769,17 +778,23 @@ function DeskChartPanelImpl({
     const L = linesRef.current;
     if (!L || !candleRef.current || !volumeRef.current) return;
     const previous = priorData.current;
-    const firstMinuteWindow = timeframe.endsWith("m") && rows.length > 0 &&
+    // Symbol/timeframe changes reset the first window in the existing UI.
+    // Session authority may pass through unknown without changing that context.
+    const sameContext = previous.key.split(":").slice(0, 2).join(":") === historyKey.split(":").slice(0, 2).join(":") &&
+      previous.key.endsWith(`:${timeframe}`);
+    if (!sameContext) visibleBarsRef.current.explicit = false;
+    const firstMinuteWindow = !visibleBarsRef.current.explicit && timeframe.endsWith("m") && rows.length > 0 &&
       (previous.key !== historyKey || previous.times.length === 0)
       ? planFirstChartWindow({ timeframe, width: containerRef.current?.clientWidth }).visibleBars
       : null;
     const oldRange = chartRef.current?.timeScale().getVisibleLogicalRange();
     const previousTotal = totalBarsRef.current;
     const oldFirst = previous.times[0];
-    const added = previous.key === historyKey && oldFirst != null ? formingRender.candles.findIndex(row => row.time === oldFirst) : -1;
+    const added = sameContext && oldFirst != null ? formingRender.candles.findIndex(row => row.time === oldFirst) : -1;
     priorData.current = { key: historyKey, times: formingRender.candles.map(row => row.time) };
-    // setData 중 발생하는 range 콜백이 새 데이터 기준으로 클램프하도록 먼저 갱신.
-    totalBarsRef.current = formingRender.total;
+    // Suspend reverse sync until all series share the new time scale. Reuse
+    // the existing empty-data sentinel; no render state or deferred reset.
+    totalBarsRef.current = 0;
     attributionByTimeRef.current = new Map(formingRender.candles.map((row) => [row.time, row]));
     // N15-R3-5: per-candle colour/border/wick (design tokens) of every row,
     // including the D today cell, come from the one pure render function.
@@ -839,11 +854,12 @@ function DeskChartPanelImpl({
     syncSegments("bbUpper", ind.bbUpper, L.bbUpper, palette.bb, 0);
     syncSegments("bbLower", ind.bbLower, L.bbLower, palette.bb, 0);
     syncSegments("rsi", ind.rsi14, L.rsi, palette.rsi, 2);
+    totalBarsRef.current = formingRender.total;
     // N봉 표시가 설정돼 있으면 갱신 후에도 재적용, 아니면 종전대로 전체 표시.
     // Prepending history keeps the viewed dates. At the tail, a new real bar or
     // display-only today slot must keep N visible at the right edge.
     if (firstMinuteWindow != null) {
-      visibleBarsRef.current = firstMinuteWindow;
+      visibleBarsRef.current.bars = firstMinuteWindow;
       applyVisibleBars(formingRender.total);
     } else if (oldRange && added >= 0 && (candleAuthority?.acquisition || added > 0 || previousTotal === formingRender.total || oldRange.to < previousTotal - 1)) chartRef.current?.timeScale().setVisibleLogicalRange({ from: oldRange.from + added, to: oldRange.to + added });
     else applyVisibleBars(formingRender.total);
@@ -1483,6 +1499,10 @@ function DeskChartPanelImpl({
         <div
           ref={containerRef}
           onPointerDownCapture={() => { historyArmed.current = true; }}
+          onPointerMoveCapture={(event) => {
+            if (event.buttons) visibleBarsRef.current.explicit = true;
+          }}
+          onTouchMoveCapture={() => { visibleBarsRef.current.explicit = true; }}
           onPointerUpCapture={() => {
             const range = chartRef.current?.timeScale().getVisibleLogicalRange();
             if (historyArmed.current && range && range.from < 5) {
@@ -1491,6 +1511,7 @@ function DeskChartPanelImpl({
             }
           }}
           onWheelCapture={() => {
+            visibleBarsRef.current.explicit = true;
             historyArmed.current = true;
             // An already fitted chart may not emit a range change at its fixed
             // left edge. Still honor the user's attempt to see older bars.

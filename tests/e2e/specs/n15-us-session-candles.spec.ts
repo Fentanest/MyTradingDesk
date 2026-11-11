@@ -705,7 +705,31 @@ test("N15 B/C/F 세션 전환·closed/unknown·경계·공백 상태를 보존�
   const visibleBars = page.getByRole("spinbutton", { name: "최근 N봉만 표시" });
   await visibleBars.fill("5");
   await visibleBars.press("Enter");
+  await visibleBars.press("Tab");
   await expect(visibleBars).toHaveValue("5");
+  const canvas = page.locator("[data-desk-chart-canvas]");
+  await expect(canvas).toHaveAttribute("data-desk-visible-logical-range", JSON.stringify({ from: 1, to: 5 }));
+  // Observe the applied scale through regular -> unknown -> after, including
+  // each animation frame. A later correction cannot hide an intermediate fit.
+  await page.evaluate(() => {
+    const canvas = document.querySelector<HTMLElement>("[data-desk-chart-canvas]")!;
+    const input = document.querySelector<HTMLInputElement>('[aria-label="최근 N봉만 표시"]')!;
+    const changes: unknown[] = [];
+    let last = "";
+    const sample = () => {
+      const value = JSON.stringify({ range: canvas.dataset.deskVisibleLogicalRange, input: input.value });
+      if (last !== value) { changes.push(JSON.parse(value)); last = value; }
+    };
+    const observer = new MutationObserver(sample);
+    observer.observe(canvas, { attributes: true, attributeFilter: ["data-desk-visible-logical-range"] });
+    const timer = window.setInterval(sample, 16);
+    sample();
+    (window as unknown as { __nbars2: unknown }).__nbars2 = {
+      changes, stop: () => { observer.disconnect(); window.clearInterval(timer); sample(); },
+    };
+  });
+  await page.clock.runFor(30_000);
+  await expect(canvas).toHaveAttribute("data-desk-visible-logical-range", JSON.stringify({ from: 1, to: 5 }));
 
   // The authority changes while the component stays mounted. The next normal
   // candle poll must extend the all-session history instead of replacing it
@@ -724,6 +748,17 @@ test("N15 B/C/F 세션 전환·closed/unknown·경계·공백 상태를 보존�
   await expect(chart).toHaveAttribute("data-desk-chart-latest", String(minuteTs + 23_400 + 300));
   await expect(chart).toHaveAttribute("data-desk-ma5-point-count", "4");
   await expect(visibleBars).toHaveValue("5");
+  await expect(canvas).toHaveAttribute("data-desk-visible-logical-range", JSON.stringify({ from: 7, to: 11 }));
+  await page.clock.runFor(30_000);
+  const observations = await page.evaluate(() => {
+    const state = (window as unknown as { __nbars2: { changes: {range:string;input:string}[]; stop:()=>void } }).__nbars2;
+    state.stop(); return state.changes;
+  });
+  await testInfo.attach("N5-session-30s-before-after", {body:JSON.stringify(observations),contentType:"application/json"});
+  expect(observations).toEqual([
+    { range: JSON.stringify({ from: 1, to: 5 }), input: "5" },
+    { range: JSON.stringify({ from: 7, to: 11 }), input: "5" },
+  ]);
   await testInfo.attach("n15-session-transition", {
     path: await captureMissingState(page, Boolean(isMobile), "session-transition-after"),
     contentType: "image/png",
@@ -803,9 +838,63 @@ test("N15 B/C/F 세션 전환·closed/unknown·경계·공백 상태를 보존�
   await expect(chart).toHaveAttribute("data-desk-chart-timeframe", "D");
   await expect(chart).toHaveAttribute("data-desk-session-forming-state", "unavailable");
   await expect(chart).toHaveAttribute("data-desk-session-forming-kind", "provider_unsettled");
-  await expect(page.locator("[data-desk-session-forming]")).toContainText("오늘 칸 · 일봉 취득 시각 미확인 · 값 표시 안 함");
+  await expect(page.locator("[data-desk-session-forming]")).toContainText("오늘 칸 · 일봉 조회 실패");
   await testInfo.attach("n15-forming-daily", {
     path: await captureMissingState(page, Boolean(isMobile), "forming-daily"),
     contentType: "image/png",
   });
+});
+
+
+test("N15 explicit manual past range survives the session data replacement", async ({ page }, info) => {
+  await page.clock.install({ time: fixedNow });
+  const state: MissingStateFixture = { mode: "transition-regular" };
+  await installFixtures(page, [], state);
+  await openDesk(page, false);
+  await page.locator('[data-desk-timeframe-option="1m"]').click();
+  const chart = page.locator('[data-desk-chart-code="AAPL"]');
+  const canvas = page.locator("[data-desk-chart-canvas]");
+  await expect(chart).toHaveAttribute("data-desk-chart-count", "6");
+  const input = page.getByLabel("최근 N봉만 표시");
+  await input.fill("5"); await input.press("Enter"); await input.press("Tab");
+  const box = (await canvas.boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.4, box.y + 80);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.8, box.y + 80, { steps: 15 });
+  await page.mouse.up();
+  await page.clock.runFor(500);
+  await expect.poll(async () => JSON.parse((await canvas.getAttribute("data-desk-visible-logical-range"))!).to).toBeLessThan(5);
+  const range = await canvas.getAttribute("data-desk-visible-logical-range");
+  const n = await input.inputValue();
+  state.mode = "transition-after";
+  await page.clock.fastForward(181_000);
+  await expect(chart).toHaveAttribute("data-desk-chart-count", "12");
+  await expect(canvas).toHaveAttribute("data-desk-visible-logical-range", range!);
+  await expect(input).toHaveValue(n);
+  await info.attach("manual-range", { body: JSON.stringify({range,input:n}), contentType:"application/json" });
+});
+
+
+test("N15 symbol and timeframe changes keep the existing default window policy", async ({ page }) => {
+  await page.clock.install({ time: fixedNow });
+  await installFixtures(page, [], { mode: "transition-regular" });
+  await page.route("**/api/markets/watchlists/overseas", route => route.fulfill(json({
+    status: "success", data: { market: "overseas", configured: true, count: 2,
+      entries: ["AAPL", "IBM"].map(symbol => ({ symbol, name: symbol, exchange: "NAS",
+        orderExchange: "NASD", productTypeCode: "512", realtimeKey: symbol })) },
+  })));
+  await openDesk(page, false);
+  await page.locator('[data-desk-timeframe-option="1m"]').click();
+  const input = page.getByLabel("최근 N봉만 표시");
+  await expect(input).toHaveValue("6");
+  await input.fill("5"); await input.press("Enter"); await input.press("Tab");
+  await page.locator('[data-desk-timeframe-option="5m"]').click();
+  await expect(input).toHaveValue("2");
+  await page.locator('[data-desk-timeframe-option="1m"]').click();
+  await expect(input).toHaveValue("6");
+  await input.fill("5"); await input.press("Enter"); await input.press("Tab");
+  await page.locator('button[data-desk-symbol="IBM"]').click();
+  await expect(input).toHaveValue("6");
+  await page.locator('button[data-desk-symbol="AAPL"]').click();
+  await expect(input).toHaveValue("6");
 });
