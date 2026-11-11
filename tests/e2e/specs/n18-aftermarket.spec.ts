@@ -176,7 +176,7 @@ test("N18 A1F daily/minute/today의 rows·axis_empty·expired와 지원 안내�
   await expect(page.getByTestId("aftermarket-support-note")).toHaveCount(0);
 
   await page.getByRole("button", { name: isMobile ? "3분봉" : "당일 3분봉", exact: true }).click();
-  await expect(page.getByTestId("today-coverage-info")).toContainText("부분 기준");
+  await expect(page.getByTestId("today-coverage-info")).toHaveText("2026-09-14");
   await expect(page.getByTestId("today-volume").first()).toBeVisible();
   await expect(page.getByTestId("aftermarket-support-note")).toHaveCount(0);
   expect(fixture.executeCalls).toBe(0);
