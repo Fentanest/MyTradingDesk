@@ -84,6 +84,33 @@ pub(crate) async fn order_execute(
     State(state): State<Arc<EngineState>>,
     Json(req): Json<UiOrderRequest>,
 ) -> Json<Value> {
+    execute_with(
+        state,
+        req,
+        || chrono::Utc::now().timestamp(),
+        |http, mode, creds, order| async move {
+            kis_rest::submit_order(&http, mode, &creds, &order).await
+        },
+    )
+    .await
+}
+
+// The HTTP execute path and its mock sender exercise the same admission and payload.
+async fn execute_with<F, Fut>(
+    state: Arc<EngineState>,
+    req: UiOrderRequest,
+    now: impl Fn() -> i64,
+    submit: F,
+) -> Json<Value>
+where
+    F: FnOnce(
+        reqwest::Client,
+        kis_rest::Mode,
+        kis_rest::Credentials,
+        kis_rest::OrderRequest,
+    ) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Value>>,
+{
     if !crate::live_orders::enabled() {
         return Json(crate::live_orders::error_json());
     }
@@ -98,15 +125,23 @@ pub(crate) async fn order_execute(
         }));
     }
     let Some(auth) = state.auth.as_ref() else {
-        return Json(json!({"status": "error", "sent": false, "message": "한국투자증권 연결 정보가 없습니다. 계좌 설정을 확인해 주세요."}));
+        return Json(
+            json!({"status": "error", "sent": false, "message": "한국투자증권 연결 정보가 없습니다. 계좌 설정을 확인해 주세요."}),
+        );
     };
     let side = match parse_order_side(&req) {
         Some(side) => side,
-        None => return Json(json!({"status":"error","sent":false,"message":"매수 또는 매도를 선택해 주세요.","logs":[] })),
+        None => {
+            return Json(
+                json!({"status":"error","sent":false,"message":"매수 또는 매도를 선택해 주세요.","logs":[] }),
+            )
+        }
     };
     let mode = match kis_rest::Mode::from_str(&req.mode) {
         Ok(mode) => mode,
-        Err(error) => return Json(json!({"status": "error", "sent": false, "message": error.to_string()})),
+        Err(error) => {
+            return Json(json!({"status": "error", "sent": false, "message": error.to_string()}))
+        }
     };
     let creds = match credentials_for_request(auth, mode, req.access_token.as_deref()).await {
         Ok(c) => c,
@@ -115,16 +150,13 @@ pub(crate) async fn order_execute(
     let (cfg_account, cfg_prod) = auth.config().account_for(mode);
     // 세션 라우팅: 진입 시각의 세션에 맞는 거래소(KRX/NXT/SOR)·주문구분을 고르고,
     // 그 시간에 수용되지 않는 주문은 차단해 브로커 튕김을 막는다(session.rs).
-    let now = chrono::Utc::now().timestamp();
-    let session = crate::session::MarketSession::from_unix(now, &std::collections::HashSet::new());
-    let seconds = ((now + 9 * 3600).rem_euclid(86_400)) as i32;
-    let requested_venue = req.venue.as_deref().and_then(crate::session::Venue::parse);
-    let plan = crate::session::resolve_kis_order_intent(
-        session,
-        seconds,
-        order_price_intent(&req),
-        requested_venue,
-    );
+    let now = now();
+    let plan = match live_order_plan(&state.data_root, &req, now) {
+        Ok(plan) => plan,
+        Err(reason) => {
+            return Json(json!({"status":"error", "sent":false, "message":reason, "logs":[]}))
+        }
+    };
     if let Some(reason) = plan.blocked {
         return Json(json!({
             "status": "error",
@@ -161,7 +193,7 @@ pub(crate) async fn order_execute(
         cndt_pric,
         excg_id: plan.excg_id.to_string(),
     };
-    match kis_rest::submit_order(&state.http, mode, &creds, &order).await {
+    match submit(state.http.clone(), mode, creds, order).await {
         Ok(v) => {
             let order_id = v
                 .get("output")
@@ -187,6 +219,114 @@ pub(crate) async fn order_execute(
         }
         Err(e) => Json(json!({"status": "error", "message": e.to_string()})),
     }
+}
+
+// Existing immutable order-calendar snapshot, independent of candle admission.
+fn live_order_plan(
+    root: &str,
+    req: &UiOrderRequest,
+    now: i64,
+) -> Result<crate::session::KisOrderPlan, String> {
+    use crate::session::{KrxPhase, MarketSession, NxtPhase, Venue};
+    let snapshot =
+        crate::wts_calendar::load(root).map_err(|_| "calendar_unverified".to_string())?;
+    let local = chrono::DateTime::from_timestamp(now, 0)
+        .ok_or("calendar_unverified")?
+        .with_timezone(&chrono_tz::Asia::Seoul);
+    let date = local.format("%Y%m%d").to_string();
+    let seconds = ((now + 9 * 3600).rem_euclid(86400)) as i32;
+    let ordinary =
+        MarketSession::from_seconds_on(seconds, true, &local.format("%Y-%m-%d").to_string());
+    let mut session = MarketSession::from_seconds_on(seconds, false, &date);
+    let mut errors = std::collections::HashMap::new();
+    for axis in ["krx", "nxt"] {
+        let entry = snapshot.entry("kr", axis, &date).and_then(|entry| {
+            crate::wts_calendar::validate_live_entry(&snapshot.contract, &entry)?;
+            if entry.state.is_open()
+                && entry.boundary_overrides.is_none()
+                && ((crate::wts_official_native::tagged(&entry)
+                    && !crate::wts_official_native::ordinary(&entry))
+                    || (axis == "krx"
+                        && entry.state.is_confirmed()
+                        && !crate::wts_calendar::ordinary_kr_schedule(&entry)
+                        && !crate::wts_calendar::import::ordinary(&entry)))
+            {
+                anyhow::bail!("boundary_history_unverified");
+            }
+            Ok(entry)
+        });
+        let entry = match entry {
+            Ok(e) => e,
+            Err(e) => {
+                errors.insert(axis, e.to_string());
+                continue;
+            }
+        };
+        if !entry.state.is_open() {
+            continue;
+        }
+        session.is_trading_day = true;
+        if let Some(boundaries) = entry.boundary_overrides {
+            for w in boundaries.windows {
+                let start =
+                    crate::calendar_contract::clock_seconds(&w.start).map_err(|e| e.to_string())?;
+                let end =
+                    crate::calendar_contract::clock_seconds(&w.end).map_err(|e| e.to_string())?;
+                if start <= seconds as i64 && (seconds as i64) < end {
+                    if axis == "krx" {
+                        session.krx = match w.window_code.as_str() {
+                            "opening_auction" => KrxPhase::OpeningAuction,
+                            "regular" => KrxPhase::Regular,
+                            "closing_auction" => KrxPhase::ClosingAuction,
+                            "post_offhours_close" => KrxPhase::PostOffhoursClose,
+                            "post_offhours_single" => KrxPhase::PostOffhoursSingle,
+                            "krx_aftermarket" => KrxPhase::Aftermarket,
+                            _ => KrxPhase::Closed,
+                        };
+                    } else {
+                        session.nxt = match w.window_code.as_str() {
+                            "pre" => NxtPhase::Pre,
+                            "main" => NxtPhase::Main,
+                            "after_execution" => NxtPhase::After,
+                            _ => NxtPhase::Closed,
+                        };
+                    }
+                }
+            }
+        } else if axis == "krx" {
+            session.krx = ordinary.krx;
+        } else {
+            session.nxt = ordinary.nxt;
+        }
+    }
+    let requested = req.venue.as_deref().and_then(Venue::parse);
+    let plan = crate::session::resolve_kis_order_intent(
+        session,
+        seconds,
+        order_price_intent(req),
+        requested,
+    );
+    let needed: &[&str] = match requested {
+        Some(Venue::Krx) => &["krx"],
+        Some(Venue::Nxt) => &["nxt"],
+        Some(Venue::Sor) => &["krx", "nxt"],
+        None => {
+            if plan.excg_id == "NXT" {
+                &["nxt"]
+            } else {
+                &["krx"]
+            }
+        }
+    };
+    for axis in needed {
+        if let Some(reason) = errors.get(axis) {
+            return Err(reason.clone());
+        }
+    }
+    if !snapshot.is_current().unwrap_or(false) {
+        return Err("calendar_unverified".into());
+    }
+    Ok(plan)
 }
 
 #[derive(Deserialize)]
@@ -250,11 +390,15 @@ pub(crate) async fn order_cancel(
         return Json(n18::error_json(&e));
     }
     let Some(auth) = state.auth.as_ref() else {
-        return Json(json!({"status": "error", "sent": false, "message": "한국투자증권 연결 정보가 없습니다. 계좌 설정을 확인해 주세요."}));
+        return Json(
+            json!({"status": "error", "sent": false, "message": "한국투자증권 연결 정보가 없습니다. 계좌 설정을 확인해 주세요."}),
+        );
     };
     let mode = match kis_rest::Mode::from_str(&req.mode) {
         Ok(mode) => mode,
-        Err(error) => return Json(json!({"status": "error", "sent": false, "message": error.to_string()})),
+        Err(error) => {
+            return Json(json!({"status": "error", "sent": false, "message": error.to_string()}))
+        }
     };
     let (cfg_account, cfg_prod) = auth.config().account_for(mode);
     // Pending lookup uses the configured account, so overrides cannot borrow its venue.
@@ -263,12 +407,32 @@ pub(crate) async fn order_cancel(
     {
         return Json(json!({"status":"error", "sent": false, "message":"원주문 거래소 확인 실패"}));
     }
-    let order_no = if req.orgn_odno.is_empty() { &req.order_no } else { &req.orgn_odno };
-    let org_no = if req.krx_fwdg_ord_orgno.is_empty() { &req.org_no } else { &req.krx_fwdg_ord_orgno };
-    let user_id = headers.get("x-user-id").and_then(|v| v.to_str().ok()).unwrap_or("default");
-    let excg_id = match state.watch_bot.kis_cancel_venue(
-        &state, user_id, &cfg_account, order_no, org_no, &req.stock_code,
-    ).await {
+    let order_no = if req.orgn_odno.is_empty() {
+        &req.order_no
+    } else {
+        &req.orgn_odno
+    };
+    let org_no = if req.krx_fwdg_ord_orgno.is_empty() {
+        &req.org_no
+    } else {
+        &req.krx_fwdg_ord_orgno
+    };
+    let user_id = headers
+        .get("x-user-id")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("default");
+    let excg_id = match state
+        .watch_bot
+        .kis_cancel_venue(
+            &state,
+            user_id,
+            &cfg_account,
+            order_no,
+            org_no,
+            &req.stock_code,
+        )
+        .await
+    {
         Ok(venue) => venue,
         Err(message) => return Json(json!({"status":"error", "sent": false, "message":message})),
     };
@@ -361,11 +525,15 @@ pub(crate) async fn order_proxy(
         return Json(n18::error_json(&e));
     }
     let Some(auth) = state.auth.as_ref() else {
-        return Json(json!({"status": "error", "sent": false, "message": "한국투자증권 연결 정보가 없습니다. 계좌 설정을 확인해 주세요."}));
+        return Json(
+            json!({"status": "error", "sent": false, "message": "한국투자증권 연결 정보가 없습니다. 계좌 설정을 확인해 주세요."}),
+        );
     };
     let mode = match kis_rest::Mode::from_str(&req.mode) {
         Ok(mode) => mode,
-        Err(error) => return Json(json!({"status": "error", "sent": false, "message": error.to_string()})),
+        Err(error) => {
+            return Json(json!({"status": "error", "sent": false, "message": error.to_string()}))
+        }
     };
     let creds = match credentials_for_request(auth, mode, req.access_token.as_deref()).await {
         Ok(c) => c,
@@ -497,3 +665,7 @@ mod n18_order_intent_tests {
         assert!(!stop_conflicts_with_price_intent(0, Some("limit_gtp")));
     }
 }
+
+#[cfg(test)]
+#[path = "order_api_tests.rs"]
+mod tests;

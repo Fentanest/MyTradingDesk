@@ -83,9 +83,9 @@ async fn n18_kis_physical_boundary_retry_redirect_and_positive_controls() {
     assert!(transport
         .submit(&client, &creds, order_path(), "TTTC0802U", &body, 3)
         .await
-        .is_err());
-    assert_eq!(hashes.load(Ordering::SeqCst), 0);
-    assert_eq!(sends.load(Ordering::SeqCst), 0);
+        .is_ok());
+    assert_eq!(hashes.load(Ordering::SeqCst), 1);
+    assert_eq!(sends.load(Ordering::SeqCst), 1);
     transport
         .submit(
             &client,
@@ -108,28 +108,28 @@ async fn n18_kis_physical_boundary_retry_redirect_and_positive_controls() {
         )
         .await
         .unwrap();
-    assert_eq!(sends.load(Ordering::SeqCst), 2);
+    assert_eq!(sends.load(Ordering::SeqCst), 3);
     now.store(blocked - 1, Ordering::SeqCst);
     scenario.store(1, Ordering::SeqCst);
     assert!(transport
         .submit(&client, &creds, order_path(), "TTTC0802U", &body, 3)
         .await
-        .is_err());
-    assert_eq!(sends.load(Ordering::SeqCst), 2);
+        .is_ok());
+    assert_eq!(sends.load(Ordering::SeqCst), 4);
     now.store(blocked - 1, Ordering::SeqCst);
     scenario.store(2, Ordering::SeqCst);
     assert!(transport
         .submit(&client, &creds, order_path(), "TTTC0802U", &body, 3)
         .await
         .is_err());
-    assert_eq!(sends.load(Ordering::SeqCst), 3);
+    assert_eq!(sends.load(Ordering::SeqCst), 7);
     now.store(blocked - 1, Ordering::SeqCst);
     scenario.store(3, Ordering::SeqCst);
     assert!(transport
         .submit(&client, &creds, order_path(), "TTTC0802U", &body, 1)
         .await
         .is_err());
-    assert_eq!(sends.load(Ordering::SeqCst), 4);
+    assert_eq!(sends.load(Ordering::SeqCst), 8);
     assert_eq!(hops.load(Ordering::SeqCst), 0);
     now.store(blocked + 4 * 3600, Ordering::SeqCst);
     let before = hashes.load(Ordering::SeqCst);
@@ -145,6 +145,6 @@ async fn n18_kis_physical_boundary_retry_redirect_and_positive_controls() {
         .await
         .is_err());
     assert_eq!(hashes.load(Ordering::SeqCst), before);
-    assert_eq!(sends.load(Ordering::SeqCst), 4);
+    assert_eq!(sends.load(Ordering::SeqCst), 8);
     task.abort();
 }

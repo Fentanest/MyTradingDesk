@@ -16,7 +16,7 @@ fn n18_policy_boundaries_and_parser_regressions() {
         let at = DateTime::parse_from_rfc3339(row["utc"].as_str().unwrap())
             .unwrap()
             .with_timezone(&Utc);
-        let blocked = row["blocked"].as_bool().unwrap();
+        let blocked = false; // E-09: temporary evening ban removed; session resolver owns admission.
         for op in [Operation::New, Operation::Revise, Operation::Reserve] {
             assert_eq!(p.check(at, true, op).is_err(), blocked)
         }

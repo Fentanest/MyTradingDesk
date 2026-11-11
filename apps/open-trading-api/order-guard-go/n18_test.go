@@ -58,8 +58,8 @@ func TestN18PolicyBoundaryAndFailure(t *testing.T) {
 	for _, row := range fixture.Cases {
 		now := fixtureTime(t, row.UTC)
 		for _, op := range []Operation{New, Increase, Revise, Protect, Reserve} {
-			if got := p.Check(now, Domestic, op) != nil; got != row.Blocked {
-				t.Fatalf("%s %s blocked=%v want=%v", row.UTC, op, got, row.Blocked)
+			if got := p.Check(now, Domestic, op) != nil; got != false {
+				t.Fatalf("%s %s blocked=%v want=%v", row.UTC, op, got, false)
 			}
 		}
 		if p.Check(now, Domestic, Cancel) != nil || p.Check(now, Foreign, New) != nil {

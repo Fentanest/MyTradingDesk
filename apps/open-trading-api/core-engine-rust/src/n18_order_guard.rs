@@ -3,7 +3,7 @@
 //! timestamp, venue override, origin string or unregistered raw URL is not a
 //! permit. Existing cancels and registered foreign/product routes stay intact.
 use anyhow::{bail, Result};
-use chrono::{DateTime, Timelike, Utc};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -81,25 +81,17 @@ impl Policy {
             && v.supervised_max_attempts == 1;
         p
     }
-    pub fn check(&self, now: DateTime<Utc>, domestic: bool, operation: Operation) -> Result<()> {
+    pub fn check(&self, _now: DateTime<Utc>, domestic: bool, operation: Operation) -> Result<()> {
         if !domestic || operation == Operation::Cancel {
             return Ok(());
         }
-        let k = now.with_timezone(&chrono_tz::Asia::Seoul);
-        let code = if !self.supported {
-            "n18_policy_unavailable"
-        } else if k.format("%Y-%m-%d").to_string().as_str() >= "2026-09-14"
-            && (16..20).contains(&k.hour())
-        {
-            "n18_domestic_evening_blocked"
-        } else {
+        if self.supported {
             return Ok(());
-        };
+        }
+        let code = "n18_policy_unavailable";
         Err(Denial {
             code: code.into(),
-            message:
-                "국내 저녁 주문 지원을 확인 중이므로 신규·정정·보호·예약 주문을 전송하지 않습니다"
-                    .into(),
+            message: "주문 차단 정책을 검증할 수 없어 국내 주문을 전송하지 않았습니다".into(),
             policy_revision: self.revision.clone(),
             sent: false,
         }

@@ -5,58 +5,58 @@ import (
 	"encoding/json"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/gofiber/fiber/v2"
-	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
 
-// Deliberately absent Auth/broker objects are a tripwire: these actual HTTP
-// handlers must return the policy denial before dereferencing any of them.
-func TestN18DomesticHTTPBeforeAuthAccountOriginalAndDryRun(t *testing.T) {
+// Same HTTP execute and real order resolver, with coordinator transmission mocked.
+func TestDegateEveningHTTPKeepsVenueAndOrderTypeSafety(t *testing.T) {
 	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
-	now, _ := time.Parse(time.RFC3339, "2026-09-14T07:00:00Z")
-	d := &Deps{OrderAuthority: &OrderAuthority{Now: func() time.Time { return now }}}
-	app := fiber.New()
-	RegisterOrders(app.Group("/orders"), d)
-	count := 0
-	for _, provider := range []string{"kis", "ls", "kiwoom", "toss"} {
-		for _, venue := range []string{"KRX", "NXT", "SOR", ""} {
-			for _, action := range []string{"BUY", "SELL"} {
-				for _, dry := range []bool{false, true} {
-					body, _ := json.Marshal(map[string]any{"execution_provider": provider, "execution_profile": "prod", "stock_code": "005930", "action": action, "quantity": 1, "price": 70000, "venue": venue, "dry_run": dry, "market": "us", "manual": true, "permit": true})
-					req := httptest.NewRequest("POST", "/orders/execute", bytes.NewReader(body))
-					req.Header.Set("Content-Type", "application/json")
-					resp, e := app.Test(req, testWaitLimitMS(t))
-					if e != nil {
-						t.Fatal(e)
-					}
-					raw, _ := io.ReadAll(resp.Body)
-					resp.Body.Close()
-					if resp.StatusCode != 422 || !bytes.Contains(raw, []byte(`"code":"n18_domestic_evening_blocked"`)) || !bytes.Contains(raw, []byte(`"sent":false`)) {
-						t.Fatalf("provider=%s venue=%s status=%d body=%s", provider, venue, resp.StatusCode, raw)
-					}
-					count++
-				}
+	for _, tc := range []struct {
+		name        string
+		hour        int
+		venue, kind string
+		sends       int64
+	}{
+		{"open", 17, "NXT", "limit", 1}, {"closed", 21, "NXT", "limit", 0}, {"unsupported", 17, "KRX", "limit", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, app, transport, now := n6Harness(t)
+			path := filepath.Join(d.DataRoot, "shared", "catalog", "kr", "symbols.json")
+			if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+				t.Fatal(err)
 			}
-		}
+			raw, _ := json.Marshal([]Symbol{{Code: "005930", Market: "KOSPI", ETFGubun: "0", SecurityGroup: "01"}})
+			if err := os.WriteFile(path, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			*now = time.Date(2026, 9, 14, tc.hour, 0, 0, 0, kstZone)
+			d.OrderAuthority.Membership.snapshot.MembershipAsOfTradingDate = "20260914"
+			cap := d.OrderAuthority.Capability("ls", "prod", "kr", "005930", "BUY", "")
+			req := n6Snapshot()
+			req.RequestedVenue = tc.venue
+			req.OrderType = tc.kind
+			// Preview may itself reject a closed/unsupported venue. The actual
+			// execute must independently reject it even with a current capability.
+			revision := cap.CapabilityRevision
+			if tc.sends == 1 {
+				revision = n6Preview(t, app, req).CapabilityRevision
+			}
+			status, body := n6Request(t, app, "/api/domestic-stock/order/execute", "ls", map[string]any{
+				"stock_code": req.StockCode, "action": "BUY", "order_type": tc.kind, "quantity": 2, "price": 70000, "venue": tc.venue, "capability_revision": revision})
+			if transport.calls.Load() != tc.sends || (tc.sends == 1 && status != 200) || (tc.sends == 0 && status == 200) {
+				t.Fatalf("status=%d mock=%d body=%s", status, transport.calls.Load(), body)
+			}
+			if tc.sends == 0 && !bytes.Contains(body, []byte("venue_unavailable_for_symbol")) && !bytes.Contains(body, []byte("ls_aftermarket_ordptncode_unconfirmed")) {
+				t.Fatalf("lost existing reason: %s", body)
+			}
+			t.Logf("%s: mock sends=%d", tc.name, transport.calls.Load())
+		})
 	}
-	for _, selector := range []string{"01", "bad"} {
-		body := []byte(`{"rvse_cncl_dvsn_cd":"` + selector + `","order_no":"fixture"}`)
-		req := httptest.NewRequest("POST", "/orders/cancel", bytes.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		resp, e := app.Test(req, testWaitLimitMS(t))
-		if e != nil {
-			t.Fatal(e)
-		}
-		if resp.StatusCode != 422 {
-			t.Fatal(resp.StatusCode)
-		}
-		resp.Body.Close()
-		count++
-	}
-	t.Logf("actual HTTP denials=%d; auth/account/original objects untouched", count)
 }
 
 func TestN18TypedCancelSelectorAliasesCannotBecomeDefaultCancel(t *testing.T) {

@@ -201,7 +201,6 @@ export function orderUserReason(reason: string, beforeSubmission = false): strin
   const blocked: Record<string, string> = {
     venue_unavailable_for_symbol: "이 종목은 선택한 거래소에서 주문할 수 없습니다.",
     session_unavailable: "현재 거래 시간에는 주문할 수 없습니다.",
-    n18_domestic_evening_blocked: "현재 거래 시간에는 주문할 수 없습니다.",
     n18_policy_unavailable: "지금은 주문할 수 없습니다. 잠시 후 다시 시도해 주세요.",
     upstream_rejected: "주문이 거절되었습니다 · 주문 조건과 계좌 상태를 확인해 주세요.",
   };
