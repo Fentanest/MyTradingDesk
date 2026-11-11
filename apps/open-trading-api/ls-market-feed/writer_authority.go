@@ -1204,6 +1204,22 @@ func (a *WriterAuthority) Retire(ctx context.Context, receipt WriterReceipt) boo
 	return a.retire(ctx, receipt, nil)
 }
 
+// ownerGenerationLocked requires transition to be held by the authorized
+// flush caller. Format: public owner@process/shard/socket/registration. Foreign
+// or swept owners stay unknown; private tokens are lookup keys only.
+func (a *WriterAuthority) ownerGenerationLocked(token string) string {
+	for _, record := range a.ledger.Records {
+		if record.Token == token {
+			if !record.Bound {
+				return record.OwnerID + "@unbound"
+			}
+			return fmt.Sprintf("%s@%s/%d/%d/%d", record.OwnerID, record.ProcessBootID,
+				record.ShardID, record.SocketGeneration, record.RegistrationRevision)
+		}
+	}
+	return "unknown"
+}
+
 func (a *WriterAuthority) retire(ctx context.Context, receipt WriterReceipt, roller *MinuteRoller) bool {
 	if a == nil || !receipt.valid() {
 		return false

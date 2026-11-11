@@ -204,13 +204,18 @@ if ARGV[6] then
   local rootType = redis.call('TYPE', KEYS[2]).ok
   local activeType = redis.call('TYPE', KEYS[3]).ok
   local incarnationType = redis.call('TYPE', KEYS[4]).ok
-  if rootType ~= 'string' or activeType ~= 'hash' or incarnationType ~= 'string' then
-    return {'authority_unavailable', 0, 0, -1}
+  if rootType ~= 'string' then return {'authority_unavailable', 0, 0, -1, 'root_type', ''} end
+  if activeType ~= 'hash' then return {'authority_unavailable', 0, 0, -1, 'active_type', ''} end
+  if incarnationType ~= 'string' then return {'authority_unavailable', 0, 0, -1, 'incarnation_type', ''} end
+  local current = redis.call('HGET', KEYS[3], ARGV[7]) or ''
+  if redis.call('GET', KEYS[2]) ~= ARGV[6] then
+    return {'rejected_retired', 0, 0, -1, 'namespace', current}
   end
-  if redis.call('GET', KEYS[2]) ~= ARGV[6] or
-     redis.call('GET', KEYS[4]) ~= ARGV[9] or
-     redis.call('HGET', KEYS[3], ARGV[7]) ~= ARGV[8] then
-    return {'rejected_retired', 0, 0, -1}
+  if redis.call('GET', KEYS[4]) ~= ARGV[9] then
+    return {'rejected_retired', 0, 0, -1, 'incarnation', current}
+  end
+  if current ~= ARGV[8] then
+    return {'rejected_retired', 0, 0, -1, 'token', current}
   end
 end
 
@@ -280,15 +285,22 @@ func candleTsAcceptable(ts int64, now time.Time) bool {
 // 어긋나면 ok=false 다 — 스크립트를 고치면서 여기를 안 고치면 결과가 조용히 무시되는
 // 대신 테스트가 먼저 깨진다.
 func candleFlushResult(res []any) (mode string, llen, trimmed, tailTs int64, ok bool) {
-	if len(res) != 4 {
+	if len(res) != 4 && len(res) != 6 {
 		return "", 0, 0, 0, false
 	}
 	mode, ok = res[0].(string)
 	if !ok {
 		return "", 0, 0, 0, false
 	}
+	if len(res) == 6 {
+		_, detailOK := res[4].(string)
+		_, currentOK := res[5].(string)
+		if !detailOK || !currentOK || (mode != string(WriterRejectedRetired) && mode != string(WriterAuthorityUnavailable)) {
+			return "", 0, 0, 0, false
+		}
+	}
 	var nums [3]int64
-	for i, v := range res[1:] {
+	for i, v := range res[1:4] {
 		n, isInt := v.(int64)
 		if !isInt {
 			return "", 0, 0, 0, false
@@ -700,7 +712,16 @@ func (r *MinuteRoller) flush(ctx context.Context, shcode string, bar *minuteBar)
 					r.observations.MarkStoreResult(passiveStoreAuthorityUnavailable)
 				}
 			}
-			r.warnf("authority:"+shcode, "candle bar rejected by writer authority (%s): mode=%s token=%s", shcode, mode, bar.authority.Token)
+			mismatch, currentToken := "unknown", ""
+			if len(res) == 6 {
+				mismatch, currentToken = res[4].(string), res[5].(string)
+			}
+			// Authorized flushes run inside publishTickAuthorized's transition
+			// read lock or retire's write lock. Resolve only public owner bindings;
+			// neither the rejected nor the current private token reaches the log.
+			r.warnf("authority:"+shcode, "candle bar rejected by writer authority (%s): mode=%s sink=%s bucket=%d old_owner=%s current_owner=%s mismatch=%s",
+				shcode, mode, bar.authority.Sink.key(), bar.Ts,
+				r.authority.ownerGenerationLocked(bar.authority.Token), r.authority.ownerGenerationLocked(currentToken), mismatch)
 		} else if mode != candleWriteAppend && mode != candleWriteUpdate && mode != candleWriteStale && r.observations != nil {
 			r.observations.MarkStoreResult(passiveStoreCommitUnknown)
 		}
