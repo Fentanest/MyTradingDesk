@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"fmt"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/kis"
 	"strings"
 
 	"github.com/gofiber/fiber/v2"
@@ -134,6 +135,9 @@ func proxyGetTR(d *Deps, spec *TRSpec) fiber.Handler {
 			if err != nil {
 				return errJSON(c, fiber.StatusBadRequest, err.Error())
 			}
+		}
+		if kis.RetiredFinancialTR(trID) {
+			return errJSON(c, fiber.StatusGone, "한국투자증권 재무분석 API 서비스 종료 (2026-11-11)")
 		}
 		params := make(map[string]string, len(spec.Params))
 		for key, resolver := range spec.Params {

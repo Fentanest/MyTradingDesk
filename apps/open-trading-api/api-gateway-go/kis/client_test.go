@@ -281,3 +281,22 @@ func TestDegateReadsIgnoreOriginAndCollectionPeriodButOrdersStayProtected(t *tes
 		}
 	}
 }
+
+func TestRetiredFinancialTRsNeverAuthenticateOrSend(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		http.Error(w, "retired request escaped", 500)
+	}))
+	defer server.Close()
+	client := NewClient(auth.NewManager(&config.Config{MyApp: "fixture", MySec: "fixture", ProdUrl: server.URL}))
+	for _, tr := range []string{"FHKST66430100", "FHKST66430200", "FHKST66430300", "FHKST66430400", "FHKST66430500", "FHKST66430600", "FHKST66430800"} {
+		_, err := client.Call(context.Background(), "default", "prod", http.MethodGet, "/uapi/domestic-stock/v1/finance/financial-ratio", tr, nil, nil)
+		if err == nil || !strings.Contains(err.Error(), "서비스 종료") {
+			t.Fatalf("%s error=%v", tr, err)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("outbound calls=%d", calls)
+	}
+}

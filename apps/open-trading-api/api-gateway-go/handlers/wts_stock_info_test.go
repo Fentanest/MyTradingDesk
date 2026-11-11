@@ -46,7 +46,6 @@ func TestP3EFixedKISTuplesAndNoLSREST(t *testing.T) {
 	RegisterWTSStockInfoInternal(app, &Deps{KIS: kis.NewClient(manager)})
 	expected := map[string]string{
 		"FHKST01010100": "/uapi/domestic-stock/v1/quotations/inquire-price",
-		"FHKST66430300": "/uapi/domestic-stock/v1/finance/financial-ratio",
 		"CTPF1002R":     "/uapi/domestic-stock/v1/quotations/search-stock-info",
 		"FHPTJ04400000": "/uapi/domestic-stock/v1/quotations/foreign-institution-total",
 		"FHPTJ04040000": "/uapi/domestic-stock/v1/quotations/inquire-investor-daily-by-market",
@@ -143,5 +142,23 @@ func TestP3E2OfficialMemberMasterIsFixedAndCredentialFree(t *testing.T) {
 	}
 	if response.StatusCode != 200 || payload.RTCD != "0" || string(payload.Master) != "00001Local0\n00002Foreign1\n" {
 		t.Fatalf("unexpected master payload %#v", payload)
+	}
+}
+
+func TestRetiredFinancialRoutesReturnGone(t *testing.T) {
+	app := fiber.New()
+	// nil dependencies make any attempted broker dispatch fail the test.
+	RegisterDomesticStockQuoteGenerated(app, nil)
+	RegisterWTSStockInfoInternal(app, nil)
+	for _, route := range []string{"finance-balance-sheet", "finance-income-statement", "finance-financial-ratio", "finance-profit-ratio", "finance-other-major-ratios", "finance-stability-ratio", "finance-growth-ratio", "internal/wts-stock-info/FHKST66430300"} {
+		resp, err := app.Test(httptest.NewRequest("GET", "/"+route, nil), testWaitLimitMS(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusGone || !strings.Contains(string(raw), "서비스 종료") {
+			t.Fatalf("%s status=%d body=%s", route, resp.StatusCode, raw)
+		}
 	}
 }
