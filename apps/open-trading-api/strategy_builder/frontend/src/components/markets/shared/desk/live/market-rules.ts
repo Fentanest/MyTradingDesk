@@ -20,7 +20,7 @@ function resetCommonOverlay(overlay: DeskLiveOverlay): DeskLiveOverlay {
   delete next.auction;
   delete next.tape;
   delete next.tiles;
-  if (next.watchlist) next.watchlist = next.watchlist.map((item) => ({ ...item, price: null, rate: null }));
+  if (next.watchlist) next.watchlist = next.watchlist.map((item) => ({ ...item, quoteDisplayOnly: true, quoteFrame: undefined, quoteValidatedAt: undefined }));
   delete next.hero;
   next.aftermarketSupport = null;
   return next;

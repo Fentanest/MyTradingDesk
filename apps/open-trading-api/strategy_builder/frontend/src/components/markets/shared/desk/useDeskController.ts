@@ -384,7 +384,7 @@ export function useDeskController(
     usCurrentQuoteAxis(polledMatched.quoteFrame, session, authority));
   const displayEventPrice = !displayAuthorityCurrent ? null : currentStreamQuote
     ? selectedQuote!.price
-    : currentPollQuote ? polledMatched?.price ?? null : null;
+    : currentPollQuote && !polledMatched?.quoteDisplayOnly ? polledMatched?.price ?? null : null;
   const eventPrice = deskOrderEventPrice({
     requiresSessionAuthority: rules.requiresSessionAuthority,
     orderAuthority: authoritySnapshot.exchange === authorityExchange ? authoritySnapshot.orderResult

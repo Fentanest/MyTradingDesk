@@ -8,7 +8,16 @@ export function deskSummary(
   closedQuote?: DeskLiveQuoteSnapshot | null, closed = false,
 ) {
   let tiles = overlay.tiles;
-  if (closed) {
+  const recorded = closedQuote;
+  if (recorded && [recorded.open, recorded.high, recorded.low, recorded.volume].some(value => value != null)) {
+    const suffix = recorded.ts === 0 ? ` · ${recorded.priceDate}` : "";
+    tiles = [
+      { label: `시가${suffix}`, value: recorded.open == null ? "―" : price(recorded.open) },
+      { label: `고가${suffix}`, value: recorded.high == null ? "―" : price(recorded.high), tone: "ds-up" },
+      { label: `저가${suffix}`, value: recorded.low == null ? "―" : price(recorded.low), tone: "ds-down" },
+      { label: `거래량${suffix}`, value: recorded.volume == null ? "―" : quantity(recorded.volume) },
+    ];
+  } else if (closed) {
     const quote = closedQuote;
     tiles = [
       { label: quote?.source === 'daily_close' ? '마지막 정규장 종가' : '마지막 가격', value: quote ? price(quote.price) : '―' },

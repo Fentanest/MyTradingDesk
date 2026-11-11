@@ -35,6 +35,10 @@ type lastKnownPriceDTO struct {
 	Change           *float64 `json:"change,omitempty"`
 	ChangePct        *float64 `json:"change_pct,omitempty"`
 	PreviousClose    *float64 `json:"previous_close,omitempty"`
+	Open             *float64 `json:"open,omitempty"`
+	High             *float64 `json:"high,omitempty"`
+	Low              *float64 `json:"low,omitempty"`
+	Volume           *float64 `json:"volume,omitempty"`
 	DisplayOnly      bool     `json:"display_only"`
 	QueryFailed      bool     `json:"query_failed"`
 }
@@ -320,7 +324,7 @@ func lastKnownDTOAfter(candidate, current lastKnownPriceDTO) bool {
 	}
 	// On the same US trading date, an actual timed trade (including after-hours)
 	// wins over a date-only daily close. Do not discard the last observed price.
-	if candidate.Market == "us" && current.Market == "us" && (candidate.QuotedAt == nil) != (current.QuotedAt == nil) {
+	if candidate.Market == current.Market && (candidate.QuotedAt == nil) != (current.QuotedAt == nil) {
 		return candidate.QuotedAt != nil
 	}
 	if candidate.Source == "daily_close" || current.Source == "daily_close" {
@@ -386,6 +390,18 @@ func lastKnownLiveDTO(q marketdata.Quote, market, axis string) lastKnownPriceDTO
 	date := formatLastKnownDate(q.Date)
 	quoted := quoteTimestamp(q.Date, q.TradeTime, q.TZ, q.KorDate, q.KorTime)
 	out := lastKnownPriceDTO{Kind: "live_tick", Market: market, Symbol: q.Code, QuoteAxis: axis, Price: &price, Source: "ls-redis", PriceDate: date, QuotedAt: quoted, ObservedAt: observed, StaleReason: "", DurableAt: nil}
+	if finiteQuoteNumber(q.Open) && q.Open > 0 {
+		out.Open = &q.Open
+	}
+	if finiteQuoteNumber(q.High) && q.High > 0 {
+		out.High = &q.High
+	}
+	if finiteQuoteNumber(q.Low) && q.Low > 0 {
+		out.Low = &q.Low
+	}
+	if finiteQuoteNumber(q.AccVolume) && q.AccVolume > 0 {
+		out.Volume = &q.AccVolume
+	}
 	change := normalizedLSChange(q)
 	if finiteQuoteNumber(change) && finiteQuoteNumber(q.ChangePct) && price-change > 0 {
 		previous := price - change
@@ -402,6 +418,11 @@ func lastKnownRecordDTO(record marketdata.LastKnownRecord) (lastKnownPriceDTO, b
 	observed := record.ObservedAt
 	durable := record.DurableAt
 	out := lastKnownPriceDTO{Kind: "snapshot", Market: record.Market, Symbol: record.Symbol, QuoteAxis: record.QuoteAxis, Price: &price, Source: "feed_snapshot", PriceDate: record.PriceDate, QuotedAt: record.QuotedAt, ObservedAt: &observed, StaleReason: "last_known_snapshot", DurableAt: &durable}
+	// The recorded session summary is display-only and keeps its own trading date.
+	out.Open = lastKnownSummaryNumber(record.Payload["open"], false)
+	out.High = lastKnownSummaryNumber(record.Payload["high"], false)
+	out.Low = lastKnownSummaryNumber(record.Payload["low"], false)
+	out.Volume = lastKnownSummaryNumber(record.Payload["acc_volume"], true)
 	// Only carry the change belonging to this observation; missing is not zero.
 	if _, err := strconv.ParseFloat(record.Payload["change"], 64); err == nil {
 		if _, err := strconv.ParseFloat(record.Payload["change_pct"], 64); err == nil {
@@ -597,33 +618,20 @@ func bootstrapDailyCloseAfter(candidate, current lastKnownPriceDTO) bool {
 }
 
 func selectLastKnownPrice(ctx context.Context, d *Deps, market, axis, code string, live marketdata.Quote, now time.Time) lastKnownPriceDTO {
-	dailyCloseEligible, requireDate, policyKnown := lastKnownDailyClosePolicy(d, market, axis, now)
-	dailyAxis := axis
-	if market == "us" {
-		// A confirmed historical close is a display observation, never current authority.
-		dailyCloseEligible, requireDate, policyKnown, dailyAxis = true, "", true, "regular"
-	}
-	if !policyKnown {
-		dailyCloseEligible = false
-	}
+	// Display reads always accept the latest received close, independent of the current session.
+	dailyAxis := map[string]string{"kr": axis, "us": "regular"}[market]
 	var selected *lastKnownPriceDTO
 	after := lastKnownDTOAfter
 	dailyCloseReason := ""
-	if dailyCloseEligible {
-		value, ok, reason := lastKnownDailyCloseDTOContext(ctx, d, market, dailyAxis, code, "", requireDate, now)
+	if dailyAxis != "" {
+		value, ok, reason := lastKnownDailyCloseDTOContext(ctx, d, market, dailyAxis, code, "", "", now)
 		dailyCloseReason = reason
 		if ok {
 			selected = &value
-			if market == "kr" && axis == "krx" {
-				after = bootstrapDailyCloseAfter
-			}
 		}
 	}
-	if live.Code == code && live.Present && finiteQuoteNumber(live.Price) && live.Price > 0 && formatLastKnownDate(live.Date) != "" && (lastKnownQuoteMatches(live, market, axis) || market == "us" && strings.HasPrefix(live.Market, "us") && (live.SessionCode == "daytime" || live.SessionCode == "premarket" || live.SessionCode == "regular" || live.SessionCode == "after")) {
-		liveAxis := axis
-		if market == "us" {
-			liveAxis = live.SessionCode
-		}
+	liveAxis := map[string]string{"kr": live.FeedMode, "us": live.SessionCode}[market]
+	if live.Code == code && live.Present && finiteQuoteNumber(live.Price) && live.Price > 0 && formatLastKnownDate(live.Date) != "" && lastKnownQuoteMatches(live, market, liveAxis) {
 		value := lastKnownLiveDTO(live, market, liveAxis)
 		if !live.FromTradingDay(now) || live.RecvTs <= 0 || now.Sub(time.UnixMilli(live.RecvTs)) > domesticFeedStatusFreshness || time.UnixMilli(live.RecvTs).After(now.Add(5*time.Second)) {
 			value.Kind = "snapshot"
@@ -637,10 +645,10 @@ func selectLastKnownPrice(ctx context.Context, d *Deps, market, axis, code strin
 	storeUnavailable := d == nil || d.LastKnownQuotes == nil
 	readFailed := false
 	if !storeUnavailable {
-		axes := []string{axis}
-		if market == "us" {
-			axes = []string{"daytime", "premarket", "regular", "after"}
-		}
+		axes := map[string][]string{
+			"kr": {"krx", "nxt", "unified"},
+			"us": {"daytime", "premarket", "regular", "after"},
+		}[market]
 		for _, storedAxis := range axes {
 			record, found, readErr := d.LastKnownQuotes.Read("equity", market, code, storedAxis, "trade")
 			readFailed = readFailed || readErr != nil
@@ -714,4 +722,13 @@ func lastKnownRegularClose(ctx context.Context, d *Deps, cache *projectionCloseC
 		cache.mu.Unlock()
 	}
 	return price, quoted, ""
+}
+
+// Missing provider summary fields remain absent, including unknown volume.
+func lastKnownSummaryNumber(raw string, allowZero bool) *float64 {
+	value, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+	if err != nil || !finiteQuoteNumber(value) || value < 0 || value == 0 && !allowZero {
+		return nil
+	}
+	return &value
 }

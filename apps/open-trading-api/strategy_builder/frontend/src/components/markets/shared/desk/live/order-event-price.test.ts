@@ -55,3 +55,7 @@ test("display snapshot ts=0 never becomes eventPrice with accepted or rejected a
     assert.equal(deskOrderEventPrice({ ...quote, selectedQuote: snapshot, polledQuote: { price: snapshot.price }, orderAuthority, nowMono: 200 }), null);
   }
 });
+
+test("retained cross-session KR list values cannot supply order prices", () => {
+  assert.equal(deskOrderEventPrice({requiresSessionAuthority:false,orderAuthority:{state:"unavailable",reason:"fixture"},nowMono:0,session:"NX",selectedQuote:null,quoteStreamFresh:false,polledQuote:{price:1290000,quoteDisplayOnly:true}}),null);
+});

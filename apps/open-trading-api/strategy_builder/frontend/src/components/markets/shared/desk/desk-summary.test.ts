@@ -17,3 +17,14 @@ test('same normalized candle and company facts use the common summary with marke
   assert.equal(renderToStaticMarkup(createElement(DeskRetryButton, { available: false, onRetry() {} })), '');
   assert.match(renderToStaticMarkup(createElement(DeskRetryButton, { available: true, onRetry() {} })), /다시 불러오기/);
 });
+
+test('last received OHLC and volume keep actual date in the same summary for both markets', () => {
+  for (const p of [KR_PRESENTATION, US_PRESENTATION]) {
+    const quote = {kind:'snapshot' as const, code:'fixture',price:129,change:7.8,changeRate:6.44,strength:null,tradeTime:'',ts:0,axis:null,tradingDate:'2026-11-11',source:'feed_snapshot',priceDate:'2026-11-11',quotedAt:1,observedAt:1,staleReason:'last_observation',durableAt:1,open:118,high:130,low:117,volume:0};
+    const summary=deskSummary({tiles:[{label:'시가',value:'old'}]},'D',p.price,p.qty,quote,true);
+    assert.deepEqual(summary.tiles?.map(t=>t.label),['시가 · 2026-11-11','고가 · 2026-11-11','저가 · 2026-11-11','거래량 · 2026-11-11']);
+    assert.equal(summary.tiles?.[0].value,p.price(118));
+    assert.equal(summary.tiles?.[3].value,p.qty(0));
+    assert.equal(deskSummary({},'D',p.price,p.qty,{...quote,open:null},false).tiles?.[0].value,'―');
+  }
+});

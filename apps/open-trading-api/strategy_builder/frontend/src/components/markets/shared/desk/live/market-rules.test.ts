@@ -83,7 +83,9 @@ test("세션 변경 삭제·보존 필드와 입력 불변성을 유지한다", 
   assert.deepEqual(input, original);
   for (const out of [kr, us]) {
     for (const key of ["asks", "bids", "tape", "tiles", "hero", "orderbookMeta", "auction"]) assert.equal(key in out, false);
-    assert.deepEqual(out.watchlist?.map(({ price, rate }) => ({ price, rate })), [{ price: null, rate: null }]);
+    assert.deepEqual(out.watchlist?.map(({ price, rate }) => ({ price, rate })), [{ price: 100, rate: 2 }]);
+    assert.equal(out.watchlist?.[0].quoteDisplayOnly, true);
+    assert.equal(out.watchlist?.[0].quoteFrame, undefined);
     assert.equal(out.aftermarketSupport, null);
     assert.equal(out.candles, input.candles);
     assert.equal(out.indicators, input.indicators);

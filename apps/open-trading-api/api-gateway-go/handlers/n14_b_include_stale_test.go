@@ -82,7 +82,7 @@ func n14BRecord(market, symbol, axis, date, quoted string, price float64) market
 	}
 }
 
-func TestN14BIncludeStaleIsExplicitExactAxisAndColdComplete(t *testing.T) {
+func TestN14BIncludeStaleKeepsActualAxisAndColdComplete(t *testing.T) {
 	root := t.TempDir()
 	record := marketdata.LastKnownRecord{SchemaVersion: marketdata.LastKnownSchema, AssetKind: "equity", Market: "kr", Symbol: "005930", QuoteAxis: "nxt", RecordKind: "trade", OriginalMarket: "kospi", PriceDate: "2026-09-19", ObservedAt: "2026-09-19T01:00:00Z", DurableAt: "2026-09-19T01:00:01Z", Payload: map[string]string{"shcode": "005930", "kind": "trade", "price": "81200"}}
 	raw, _ := json.Marshal(record)
@@ -104,8 +104,14 @@ func TestN14BIncludeStaleIsExplicitExactAxisAndColdComplete(t *testing.T) {
 	wrong, _ := app.Test(httptest.NewRequest("GET", "/api/markets/realtime/prices?codes=005930&market=kr&venue=krx&include_stale=true", nil), testWaitLimitMS(t))
 	wrongBody, _ := io.ReadAll(wrong.Body)
 	wrong.Body.Close()
-	if strings.Contains(string(wrongBody), "81200") {
-		t.Fatal("wrong-axis fallback leaked a price")
+	var actual struct {
+		Quotes []lastKnownPriceDTO `json:"quotes"`
+	}
+	if err := json.Unmarshal(wrongBody, &actual); err != nil || len(actual.Quotes) != 1 {
+		t.Fatalf("invalid display reply: %s", wrongBody)
+	}
+	if got := actual.Quotes[0]; got.Price == nil || *got.Price != 81200 || got.QuoteAxis != "nxt" || !got.DisplayOnly {
+		t.Fatalf("last display must preserve its actual axis: %+v", got)
 	}
 }
 

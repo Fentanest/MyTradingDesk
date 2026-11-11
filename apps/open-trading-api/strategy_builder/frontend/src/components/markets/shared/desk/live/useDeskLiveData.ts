@@ -573,20 +573,9 @@ export function useDeskLiveData({
   const [lastSession, setLastSession] = useState(session);
   if (lastSession !== session) {
     setLastSession(session);
-    setLiveState(prev => market === "us" ? { ...EMPTY_LIVE_STATE,
-      sparkByCode: prev.sparkByCode, sparkTimesByCode: prev.sparkTimesByCode } : EMPTY_LIVE_STATE);
-    // 스파크라인 시드는 **세션별 레코더 파일**에서 오므로 세션 경계에서 끊는다
-    // (규칙 12). 유지했다면 J 탭에 직전 통합 곡선이 그대로 남는다. 비운 뒤 아래
-    // 백필 effect 가 새 세션 계열을 다시 받아 복구한다.
-    //
-    // 미장도 이제 참이다: 게이트웨이 `normalizeTrendSession` 이 `ussession.Parse`
-    // 로 미장 토큰을 흡수하고 레코더가 `sessions/{session}/{date}.json` 을 따로
-    // 쓰므로 탭마다 실제로 다른 계열이 온다(종전 주석의 "서버가 세션을 빈
-    // 문자열로 죽인다"는 그 변경 이후 거짓이 됐다).
-    if (adapter.sparkSeedSessionScoped) {
-      sparkStore.clear();
-      setSparkNote(null);
-    }
+    setLiveState(prev => ({ ...EMPTY_LIVE_STATE,
+      sparkByCode: prev.sparkByCode, sparkTimesByCode: prev.sparkTimesByCode }));
+    // Last recorded display stays visible until the next response, with its original times.
     // Preserve resets already queued by chart/selection changes in this render.
     setOverlay(prev => resetDomainsForSessionChange(prev, status, rules).overlay);
     setStatus(prev => resetDomainsForSessionChange(overlay, prev, rules).status);
@@ -1525,7 +1514,7 @@ export function useDeskLiveData({
             sparkTimesByCode: snap.times,
           }));
         }
-        const retained = market === "us" && codes.every(code => (sparkStore.get(code)?.seed.length ?? 0) >= 2);
+        const retained = codes.every(code => (sparkStore.get(code)?.seed.length ?? 0) >= 2);
         const note = retained ? null : result.note ?? null;
         setSparkNote((prev) => (prev === note ? prev : note));
       } catch (error) {
