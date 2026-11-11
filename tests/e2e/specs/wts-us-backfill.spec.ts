@@ -60,7 +60,7 @@ function chartResponse(limit: number) {
       observed_rows: bars.map((bar, base_index) => ({ base_index, row_content_generation: hash("f"),
         ts: bar.ts, ts_end: bar.ts_end, market_session: "regular", attribution: "confirmed",
         reason: "raw_source_observation", native_verified: false, price_basis: "raw" })),
-      supply_windows: [], confirmed_session_counts: { regular: 2 }, unconfirmed_count: 0,
+      confirmed_session_counts: { regular: 2 }, unconfirmed_count: 0,
       forming: null, api_observation: observation,
     },
   };

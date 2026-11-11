@@ -4382,10 +4382,16 @@ mod tests {
             let mut row = WatchBotStockRuntime::default();
             row.broker_stop_order_no = Some("fixture-stop".into());
             row.broker_stop_org_no = Some("fixture-org".into());
-            assert!(n18_block_candidate(&mut row, signal, true, at));
+            // W5 removed the evening blanket block for a supported policy.
+            assert!(crate::n18_order_guard::policy().supported);
+            assert!(!n18_block_candidate(&mut row, signal, true, at));
+            assert!(row.last_attempt_at.is_none());
+            // A real policy denial still records failure without acceptance
+            // or removal of the existing broker stop.
+            record_blocked_attempt(&mut row, signal, "n18_policy_unavailable", "fixture policy unavailable");
             assert_eq!(
                 row.last_order_status.as_deref(),
-                Some("n18_domestic_evening_blocked")
+                Some("n18_policy_unavailable")
             );
             assert!(row.last_attempt_at.is_some());
             assert!(row.last_order_at.is_none());

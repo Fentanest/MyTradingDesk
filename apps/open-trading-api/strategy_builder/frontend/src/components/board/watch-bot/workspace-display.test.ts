@@ -93,9 +93,9 @@ test("B1: Rust가 실제로 내보내는 상태·이력·이벤트 값은 한국
     }
   }
   // record_blocked_attempt 사유 코드(evaluation.rs 호출 전수 + n18_order_guard.rs 거부 코드)는 모두 라벨이 있어야 한다.
-  for (const code of ["protective_price_unavailable", "account_unconfirmed", "cash_blocked", "buy_halted", "venue_capability", "venue_quality", "orderbook_quality", "stale_quote", "us_exact_route_missing", "us_session_closed", "kis_session_blocked", "overseas_equity_unconfirmed", "limit_blocked", "n18_invalid_order_command", "n18_policy_unavailable", "n18_domestic_evening_blocked"]) values.add(code);
-  assert.deepEqual(["account_unconfirmed", "overseas_equity_unconfirmed", "n18_policy_unavailable", "n18_domestic_evening_blocked", "n18_invalid_order_command"].map(watchBotStatusLabel),
-    ["계좌 조회 실패", "해외 잔고 조회 실패", "주문 가능 여부를 확인하지 못해 전송을 중단했습니다", "국내 저녁 주문 차단", "잘못된 주문 명령 · 전송 차단"]);
+  for (const code of ["protective_price_unavailable", "account_unconfirmed", "cash_blocked", "buy_halted", "venue_capability", "venue_quality", "orderbook_quality", "stale_quote", "us_exact_route_missing", "us_session_closed", "kis_session_blocked", "overseas_equity_unconfirmed", "limit_blocked", "n18_invalid_order_command", "n18_policy_unavailable"]) values.add(code);
+  assert.deepEqual(["account_unconfirmed", "overseas_equity_unconfirmed", "n18_policy_unavailable", "n18_invalid_order_command"].map(watchBotStatusLabel),
+    ["계좌 조회 실패", "해외 잔고 조회 실패", "주문 가능 여부를 확인하지 못해 전송을 중단했습니다", "잘못된 주문 명령 · 전송 차단"]);
   assert.ok(values.has("simulated_fill") && values.has("blocked") && values.has("broker_event"));
   for (const value of values) {
     const label = watchBotStatusLabel(value);

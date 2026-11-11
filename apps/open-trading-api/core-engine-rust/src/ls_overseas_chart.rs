@@ -3545,7 +3545,6 @@ fn with_desk_chart_at(
         },
         "rows": projected_rows,
         "observed_rows": observed_rows,
-        "supply_windows": [],
         "forming": projection.as_ref().and_then(|projection| projection.forming.clone()),
         "confirmed_session_counts": Value::Object(confirmed_session_counts),
         "unconfirmed_count": unconfirmed_count,

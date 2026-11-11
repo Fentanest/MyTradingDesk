@@ -4,7 +4,7 @@ import { brokerCapabilities } from "./broker-capabilities.generated";
 import type { Page, Route } from "@playwright/test";
 
 export const N18_AFTERMARKET_WARNING = "KRX 장후 시간외 자료 상태 미확인";
-export const N18_A0_REASON = "국내 저녁 주문 지원을 확인 중이므로 16시부터 20시까지 신규·정정·보호·예약 주문을 전송하지 않습니다";
+export const N18_A0_REASON = "주문 차단 정책을 검증할 수 없어 국내 주문을 전송하지 않았습니다";
 
 type Axis = "J" | "NX" | "UN";
 type SupportMode = "pre_effective" | "unavailable" | "calendar_unverified" | "missing" | "invalid";
@@ -280,7 +280,7 @@ async function fulfillOwnedRoute(route: Route, fixture: N18AftermarketFixture) {
   }
   if (pathname === "/api/domestic-stock/order/execute" && method === "POST") {
     fixture.executeCalls += 1;
-    return route.fulfill(json({ status: "error", code: "n18_domestic_evening_blocked", sent: false, message: N18_A0_REASON }, 422));
+    return route.fulfill(json({ status: "error", code: "n18_policy_unavailable", sent: false, message: N18_A0_REASON }, 422));
   }
   if (pathname === "/api/domestic-stock/order/cancel" && method === "POST") {
     fixture.cancelCalls += 1;

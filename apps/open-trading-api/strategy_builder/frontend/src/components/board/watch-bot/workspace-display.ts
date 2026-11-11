@@ -86,7 +86,6 @@ export function watchBotStatusLabel(value?: string | null): string {
     "cost_unconfirmed": "비용을 계산할 수 없어 매수를 보류했습니다",
     "overseas_equity_unconfirmed": "해외 잔고 조회 실패",
     "n18_policy_unavailable": "주문 가능 여부를 확인하지 못해 전송을 중단했습니다",
-    "n18_domestic_evening_blocked": "국내 저녁 주문 차단",
     "n18_invalid_order_command": "잘못된 주문 명령 · 전송 차단",
     "orderbook_quality": "호가 확인 필요",
     "stale_quote": "시세 지연",

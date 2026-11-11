@@ -29,7 +29,7 @@ for (const market of ["kr", "us"] as const) for (const failure of [false, true])
         broker: "ls", profile: "prod", stock_code: market === "kr" ? "005930" : "AAPL", action: "BUY",
         routing_mode: "explicit_exchange", allowed_venues: [], default_venue: "", nxt_membership: "Unknown",
         market_trading_date: "20261105", confirmation_scope_id: "fixture", basis: "confirmed", calendar_state: "KnownOpen", capability_revision: "fixture",
-        broker_capabilities: brokerCapabilities("ls"), block_reason: "주문 차단: n18_domestic_evening_blocked",
+        broker_capabilities: brokerCapabilities("ls"), block_reason: "주문 차단: session_unavailable",
       } });
       if (p.endsWith("/execution/providers")) return route.fulfill({ json: { providers: [{ provider: "ls", label: "LS증권", profiles: ["prod"] }], default_provider: "ls", default_profile: "prod" } });
       if (p.endsWith("/overseas-stock/capabilities")) return route.fulfill({ json: { overseas: true, reservation: false, policy: { enabled: true } } });
