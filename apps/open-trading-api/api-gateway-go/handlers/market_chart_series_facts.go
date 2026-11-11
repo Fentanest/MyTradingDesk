@@ -13,6 +13,7 @@ import (
 // ChartSeriesFacts carries decoded core facts. Market adapters own wire names
 // and source policy; rendering cannot promote provisional history to current.
 type ChartSeriesFacts struct {
+	TodayContext        map[string]any     `json:"-"`
 	MinuteDisplay       json.RawMessage    `json:"-"`
 	BackfillBars        *int               `json:"backfill_bars,omitempty"`
 	Intraday            intraday.Transport `json:"-"`

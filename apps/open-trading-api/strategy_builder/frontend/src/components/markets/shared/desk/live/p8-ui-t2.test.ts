@@ -6,6 +6,8 @@ import ts from "typescript";
 import { responseStillCurrent } from "./chart-check";
 import { withDeskRequestTimeout, deskDomainTimeoutMs } from "./request-timeout";
 import { toLastKnownQuoteSnapshot } from "./stream";
+import { lastRecordedIntradayPatch } from "./today-intraday";
+import { HistoryBackfillPending } from "./history-backfill";
 import type { LastKnownPriceQuote } from "@/lib/api/market";
 
 function runnerHarness(market: "kr" | "us" = "us") {
@@ -13,7 +15,7 @@ function runnerHarness(market: "kr" | "us" = "us") {
  const start = source.indexOf("  const runDomain = useCallback(");
  const end = source.indexOf("\n  // 정식 경로", start);
  const js = ts.transpile(source.slice(start, end), { target: ts.ScriptTarget.ES2022 });
- const create = new Function("domainScopeSession", "useCallback", "adapter", "apply", "fail", "makeCtx", "TodayResponseFence", "responseStillCurrent", "performance", "window", "document", "HIDDEN_VISIBILITY_STATE", "deskDomainTimeoutMs", "withDeskRequestTimeout", "requestScope", js + ";return runDomain;");
+ const create = new Function("domainScopeSession", "useCallback", "adapter", "apply", "fail", "makeCtx", "TodayResponseFence", "responseStillCurrent", "performance", "window", "document", "HIDDEN_VISIBILITY_STATE", "deskDomainTimeoutMs", "withDeskRequestTimeout", "requestScope", "lastRecordedIntradayPatch", "HistoryBackfillPending", js + ";return runDomain;");
  let context = { code: "AAPL", session: "", timeframe: "D" };
  const applied: string[] = [], failed: string[] = [];
  const browser = { setInterval: () => 1, clearInterval() {}, addEventListener() {}, removeEventListener() {} };
@@ -21,7 +23,7 @@ function runnerHarness(market: "kr" | "us" = "us") {
  const run = create(domainScopeSession, (f: unknown) => f, { market, rules: market === "kr" ? KR_RULES : US_RULES, intervals: {} },
   (domain: string) => applied.push(domain), (domain: string) => failed.push(domain), () => ({ ...context }), class {}, responseStillCurrent, performance, browser, doc, "hidden",
   deskDomainTimeoutMs, (signal: AbortSignal, request: (signal: AbortSignal) => Promise<unknown>) => withDeskRequestTimeout(signal, request, 15),
-  { get current() { return { identity: context.code, session: context.session, chartIdentity: context.timeframe, executionIdentity: "fixture" }; } });
+  { get current() { return { identity: context.code, session: context.session, chartIdentity: context.timeframe, executionIdentity: "fixture" }; } }, lastRecordedIntradayPatch, HistoryBackfillPending);
  return { run, applied, failed, setContext: (next: typeof context) => { context = next; } };
 }
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
@@ -49,12 +51,12 @@ test("P8 T2 actual runner times out ignored abort, ignores late reply and can re
  assert.deepEqual(h.applied, ["news"]);
 });
 
-test("P8 D4 close change is display-only and cannot alter KR snapshot behavior", () => {
+test("P8 D4 received close change is display-only and retained for both markets", () => {
  const raw: LastKnownPriceQuote = { kind: "snapshot", market: "us", symbol: "AAPL", quote_axis: "regular", price: 251, change: 1, change_pct: 0.4, source: "daily_close", price_date: "2026-09-18", quoted_at: null, observed_at: null, stale_reason: "official_daily_close", durable_at: null };
  const us = toLastKnownQuoteSnapshot(raw, "us")!;
  assert.equal(us.changeRate, 0.4); assert.equal(us.change, 1); assert.equal(us.ts, 0);
  const kr = toLastKnownQuoteSnapshot({ ...raw, market: "kr", symbol: "005930", quote_axis: "krx" }, "kr")!;
- assert.equal(kr.changeRate, null); assert.equal(kr.change, null);
+ assert.equal(kr.changeRate, 0.4); assert.equal(kr.change, 1); assert.equal(kr.ts, 0);
  assert.equal(toLastKnownQuoteSnapshot({ ...raw, source: "feed_snapshot" }, "us")!.changeRate, 0.4);
 });
 
