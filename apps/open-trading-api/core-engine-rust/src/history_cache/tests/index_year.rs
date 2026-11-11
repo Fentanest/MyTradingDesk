@@ -252,3 +252,62 @@ async fn ls_months_reach_shared_watch_bot_preview_aux_and_benchmark_only_after_c
 
 #[path = "year_replay.rs"]
 mod year_replay;
+
+// Consume the shared received_cases explicitly; older negative_cases no longer
+// include partial/forming/unattributed source as whole-series rejections.
+async fn shared_received_case(id: &str) {
+    let _guard = lock_owner_tests();
+    let f = fixture();
+    let case = f["received_cases"].as_array().unwrap().iter()
+        .find(|case| case["id"] == id).unwrap();
+    let count = case["month_count"].as_u64().unwrap() as usize;
+    let mut rows = f["months"].as_array().unwrap().iter().take(count).map(candle).collect::<Vec<_>>();
+    let year = case["year"].as_i64().unwrap_or(2022) as i32;
+    if year != 2022 {
+        for row in &mut rows {
+            let d = DateTime::from_timestamp(row.ts, 0).unwrap().date_naive();
+            row.ts = NaiveDate::from_ymd_opt(year, d.month(), d.day()).unwrap()
+                .and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
+        }
+    }
+    struct Received { rows: Vec<Candle>, attributed: bool }
+    impl provider::Provider for Received {
+        async fn fetch(&mut self, r: &Request, calls: &mut usize) -> Result<provider::Batch, provider::Failure> {
+            *calls += 1;
+            Ok(provider::Batch {
+                bars: self.rows.iter().map(|bar| (bar.ts, *bar)).collect(),
+                confirmed_index_months: self.attributed.then(|| (r.key.clone(), self.rows.clone())),
+                ..Default::default()
+            })
+        }
+    }
+    let mut p = Received { rows, attributed: id != "unverified_source" };
+    let mut r = request();
+    r.from = NaiveDate::from_ymd_opt(year, 1, 1).unwrap();
+    r.to = NaiveDate::from_ymd_opt(year, 12, 31).unwrap();
+    r.min_bars = 1;
+    if id == "forming_year" { r.as_of = "2026-06-01T16:00:00Z".parse().unwrap(); }
+    let response = read(&r, &mut p).await.unwrap();
+    let expected = candle(&case["expected"]);
+    assert_eq!(response.bars.iter().map(|bar| bar.candle).collect::<Vec<_>>(), vec![expected],
+        "shared F14 case={id}, health={:?}, reason={:?}, provider_calls={}", response.health, response.reason, response.provider_calls);
+    if id == "forming_year" {
+        assert_eq!(response.bars[0].state, PeriodState::Forming);
+        assert_eq!(response.bars[0].settlement_at, "2026-12-31T21:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp());
+        assert!(response.bars[0].current_bar);
+    }
+}
+
+#[tokio::test]
+async fn f14_received_eleven_months_matches_shared_value() { shared_received_case("eleven_months").await; }
+#[tokio::test]
+async fn f14_received_forming_year_matches_shared_value() { shared_received_case("forming_year").await; }
+#[tokio::test]
+async fn f14_received_unattributed_months_matches_shared_value() { shared_received_case("unverified_source").await; }
+
+#[test]
+fn f14_year_visibility_uses_shared_period_end_clock() {
+    let f = fixture();
+    let year = candle(&f["expected"][0]);
+    assert_eq!(visible_at(year.ts), "2022-12-31T21:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp());
+}
