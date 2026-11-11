@@ -6,9 +6,10 @@ package marketdata
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,11 +49,14 @@ type lastKnownFingerprint struct {
 }
 
 type LastKnownReader struct {
-	root        string
-	mu          sync.Mutex
-	records     map[string]LastKnownRecord
-	fingerprint lastKnownFingerprint
-	loaded      bool
+	root              string
+	mu                sync.Mutex
+	records           map[string]LastKnownRecord
+	fingerprint       lastKnownFingerprint
+	loaded            bool
+	files             [2]os.FileInfo
+	journalHash       [sha256.Size]byte
+	journalTerminated bool
 }
 
 func NewLastKnownReader(root string) *LastKnownReader {
@@ -98,33 +102,148 @@ func (r *LastKnownReader) reloadLocked() error {
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return errors.New("last-known root is not a regular directory")
 	}
-	fingerprint, total, err := r.statLocked()
-	if err != nil {
-		return err
-	}
-	if total > lastKnownMaxDirectory {
-		return errors.New("last-known directory cap exceeded")
-	}
-	if r.loaded && fingerprint == r.fingerprint {
-		return nil
-	}
-	next := map[string]LastKnownRecord{}
-	for _, name := range []string{"checkpoint.jsonl", "journal.jsonl"} {
-		err := readLastKnownReaderFile(filepath.Join(r.root, name), func(record LastKnownRecord) error {
-			if current, ok := next[record.key()]; !ok || lastKnownReaderRecordAfter(record, current) {
-				next[record.key()] = record
+	// Retry once if the writer changes either captured file during a read.
+	for attempt := 0; attempt < 2; attempt++ {
+		fp, files, total, err := r.statLocked()
+		if err != nil {
+			return err
+		}
+		if total > lastKnownMaxDirectory {
+			return errors.New("last-known directory cap exceeded")
+		}
+		sameFiles := sameLastKnownFiles(files, r.files)
+		if r.loaded && fp == r.fingerprint && sameFiles {
+			return nil
+		}
+		incremental := r.loaded && sameFiles && r.journalTerminated &&
+			fp.checkpointSize == r.fingerprint.checkpointSize && fp.checkpointTime == r.fingerprint.checkpointTime &&
+			fp.journalSize >= r.fingerprint.journalSize && files[1] != nil
+		next := map[string]LastKnownRecord{}
+		accept := func(record LastKnownRecord) error {
+			key := record.key()
+			current, ok := next[key]
+			if !ok && incremental {
+				current, ok = r.records[key]
+			}
+			if !ok || lastKnownReaderRecordAfter(record, current) {
+				next[key] = record
 			}
 			if len(next) > lastKnownMaxKeys {
 				return errors.New("last-known key cap exceeded")
 			}
 			return nil
-		})
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("%s: %w", name, err)
+		}
+		var sum [sha256.Size]byte
+		var terminated bool
+		if incremental {
+			sum, terminated, err = readLastKnownReaderSnapshot(filepath.Join(r.root, "journal.jsonl"), files[1], r.fingerprint.journalSize, r.journalHash, accept)
+		}
+		// Prefix changes, truncation, replacement and an incomplete old final line
+		// always use the full checkpoint+journal path. Never publish a partial tail.
+		if !incremental || err != nil {
+			incremental = false
+			next = map[string]LastKnownRecord{}
+			for i, name := range []string{"checkpoint.jsonl", "journal.jsonl"} {
+				var fileSum [sha256.Size]byte
+				var complete bool
+				fileSum, complete, err = readLastKnownReaderSnapshot(filepath.Join(r.root, name), files[i], 0, [sha256.Size]byte{}, accept)
+				if err != nil {
+					break
+				}
+				if i == 1 {
+					sum, terminated = fileSum, complete
+				}
+			}
+		}
+		after, afterFiles, _, statErr := r.statLocked()
+		if statErr != nil {
+			return statErr
+		}
+		if after != fp || !sameLastKnownFiles(files, afterFiles) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if incremental {
+			added := 0
+			for key := range next {
+				if _, ok := r.records[key]; !ok {
+					added++
+				}
+			}
+			if len(r.records)+added > lastKnownMaxKeys {
+				return errors.New("last-known key cap exceeded")
+			}
+			for key, record := range next {
+				r.records[key] = record
+			}
+		} else {
+			r.records = next
+		}
+		r.fingerprint, r.files, r.journalHash, r.journalTerminated, r.loaded = fp, files, sum, terminated, true
+		return nil
+	}
+	return errors.New("last-known files changed during read")
+}
+
+func sameLastKnownFiles(a, b [2]os.FileInfo) bool {
+	for i := range a {
+		if a[i] == nil || b[i] == nil {
+			if a[i] != nil || b[i] != nil {
+				return false
+			}
+			continue
+		}
+		if !os.SameFile(a[i], b[i]) {
+			return false
 		}
 	}
-	r.records, r.fingerprint, r.loaded = next, fingerprint, true
-	return nil
+	return true
+}
+
+// Hashing the previous prefix detects in-place edits as well as append. Only
+// the bounded tail is JSON decoded; a captured partial record fails atomically.
+func readLastKnownReaderSnapshot(path string, info os.FileInfo, offset int64, prefix [sha256.Size]byte, accept func(LastKnownRecord) error) ([sha256.Size]byte, bool, error) {
+	var sum [sha256.Size]byte
+	if info == nil {
+		return sum, true, nil
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return sum, false, err
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil {
+		return sum, false, err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) || opened.Size() < info.Size() {
+		return sum, false, errors.New("store file changed")
+	}
+	hash := sha256.New()
+	if offset > 0 {
+		if _, err = io.Copy(hash, io.NewSectionReader(file, 0, offset)); err != nil {
+			return sum, false, err
+		}
+		copy(sum[:], hash.Sum(nil))
+		if sum != prefix {
+			return sum, false, errors.New("journal prefix changed")
+		}
+	}
+	err = scanLastKnownReader(io.TeeReader(io.NewSectionReader(file, offset, info.Size()-offset), hash), accept)
+	if err != nil {
+		return sum, false, err
+	}
+	copy(sum[:], hash.Sum(nil))
+	if info.Size() == 0 {
+		return sum, true, nil
+	}
+	var last [1]byte
+	if _, err = file.ReadAt(last[:], info.Size()-1); err != nil {
+		return sum, false, err
+	}
+	return sum, last[0] == '\n', nil
 }
 
 func lastKnownReaderRecordAfter(candidate, current LastKnownRecord) bool {
@@ -147,30 +266,33 @@ func lastKnownReaderRecordAfter(candidate, current LastKnownRecord) bool {
 	return true
 }
 
-func (r *LastKnownReader) statLocked() (lastKnownFingerprint, int64, error) {
+func (r *LastKnownReader) statLocked() (lastKnownFingerprint, [2]os.FileInfo, int64, error) {
+	var files [2]os.FileInfo
 	var fp lastKnownFingerprint
 	var total int64
 	entries, err := os.ReadDir(r.root)
 	if err != nil {
-		return fp, 0, err
+		return fp, files, 0, err
 	}
 	for _, entry := range entries {
 		info, e := entry.Info()
 		if e != nil {
-			return fp, 0, e
+			return fp, files, 0, e
 		}
 		if !info.Mode().IsRegular() {
-			return fp, 0, errors.New("non-regular last-known entry")
+			return fp, files, 0, errors.New("non-regular last-known entry")
 		}
 		total += info.Size()
 		switch entry.Name() {
 		case "checkpoint.jsonl":
+			files[0] = info
 			fp.checkpointSize, fp.checkpointTime = info.Size(), info.ModTime()
 		case "journal.jsonl":
+			files[1] = info
 			fp.journalSize, fp.journalTime = info.Size(), info.ModTime()
 		}
 	}
-	return fp, total, nil
+	return fp, files, total, nil
 }
 
 func readLastKnownReaderFile(path string, accept func(LastKnownRecord) error) error {
@@ -186,7 +308,11 @@ func readLastKnownReaderFile(path string, accept func(LastKnownRecord) error) er
 		return err
 	}
 	defer file.Close()
-	scanner := bufio.NewScanner(file)
+	return scanLastKnownReader(file, accept)
+}
+
+func scanLastKnownReader(input io.Reader, accept func(LastKnownRecord) error) error {
+	scanner := bufio.NewScanner(input)
 	scanner.Buffer(make([]byte, lastKnownMaxRecord), lastKnownMaxRecord)
 	for scanner.Scan() {
 		if len(scanner.Bytes()) == 0 || len(scanner.Bytes())+1 > lastKnownMaxRecord {
