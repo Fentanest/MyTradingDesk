@@ -1,0 +1,341 @@
+{
+  "id" : "316495d3-6109-45a6-baaf-9e8a0261f30a",
+  "trCode" : "t8436",
+  "name" : "주식종목조회 API용",
+  "description" : "신용잔고 및 신규상장종목 등 종목별 기타정보를 확인할 수 있는 서비스입니다.",
+  "httpMethod" : "POST",
+  "accessUrl" : "/stock/etc",
+  "contentType" : "application/json; charset=UTF-8",
+  "domain" : "https://openapi.ls-sec.co.kr:8080",
+  "protocolType" : "REST",
+  "transactionPerSec" : "2",
+  "realtime" : false,
+  "request" : [ {
+    "name" : "gubun",
+    "koName" : "구분(0:전체1:코스피2:코스닥)",
+    "type" : "String",
+    "required" : true,
+    "length" : "1",
+    "description" : null,
+    "example" : "1"
+  } ],
+  "response" : [ {
+    "name" : "hname",
+    "koName" : "종목명",
+    "type" : "String",
+    "required" : null,
+    "length" : "20",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "shcode",
+    "koName" : "단축코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "6",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "expcode",
+    "koName" : "확장코드",
+    "type" : "String",
+    "required" : null,
+    "length" : "12",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "etfgubun",
+    "koName" : "ETF구분(1:ETF2:ETN)",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : "1:ETF\n2:ETN",
+    "example" : ""
+  }, {
+    "name" : "uplmtprice",
+    "koName" : "상한가",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "dnlmtprice",
+    "koName" : "하한가",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "jnilclose",
+    "koName" : "전일가",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "memedan",
+    "koName" : "주문수량단위",
+    "type" : "String",
+    "required" : null,
+    "length" : "5",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "recprice",
+    "koName" : "기준가",
+    "type" : "Number",
+    "required" : null,
+    "length" : "8",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "gubun",
+    "koName" : "구분(1:코스피2:코스닥)",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : null,
+    "example" : ""
+  }, {
+    "name" : "bu12gubun",
+    "koName" : "증권그룹",
+    "type" : "String",
+    "required" : null,
+    "length" : "2",
+    "description" : "01: 주식\n03: 예탁증서(DR)\n04: 증권투자회사(뮤추얼펀드)\n06: Reits종목\n08: 상장지수펀드(ETF)\n10: 선박투자회사\n12: 인프라투융자회사\n13: 해외ETF\n14: 해외원주\n15: ETN",
+    "example" : ""
+  }, {
+    "name" : "spac_gubun",
+    "koName" : "기업인수목적회사여부(Y/N)",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : "Y or N",
+    "example" : ""
+  }, {
+    "name" : "filler",
+    "koName" : "filler(미사용)",
+    "type" : "String",
+    "required" : null,
+    "length" : "32",
+    "description" : null,
+    "example" : ""
+  } ],
+  "requestHeaderFields" : [ {
+    "name" : "content-type",
+    "koName" : "컨텐츠타입",
+    "type" : "String",
+    "required" : true,
+    "length" : "100",
+    "description" : "LS증권 제공 API를 호출하기 위한 Request Body 데이터 포맷으로 \"application/json; charset=utf-8 설정\"",
+    "example" : ""
+  }, {
+    "name" : "authorization",
+    "koName" : "접근토큰",
+    "type" : "String",
+    "required" : true,
+    "length" : "1000",
+    "description" : "OAuth 토큰이 필요한 API 경우 발급한 Access Token을 설정하기 위한 Request Heaeder Parameter",
+    "example" : ""
+  }, {
+    "name" : "tr_cd",
+    "koName" : "거래 CD",
+    "type" : "String",
+    "required" : true,
+    "length" : "10",
+    "description" : "LS증권 거래코드",
+    "example" : ""
+  }, {
+    "name" : "tr_cont",
+    "koName" : "연속 거래 여부",
+    "type" : "String",
+    "required" : true,
+    "length" : "1",
+    "description" : "연속거래 여부\nY:연속○\nN:연속×",
+    "example" : ""
+  }, {
+    "name" : "tr_cont_key",
+    "koName" : "연속 거래 Key",
+    "type" : "String",
+    "required" : true,
+    "length" : "18",
+    "description" : "연속일 경우 그전에 내려온 연속키 값 올림",
+    "example" : ""
+  }, {
+    "name" : "mac_address",
+    "koName" : "MAC 주소",
+    "type" : "String",
+    "required" : true,
+    "length" : "12",
+    "description" : "법인인 경우 필수 세팅",
+    "example" : ""
+  } ],
+  "responseHeaderFields" : [ {
+    "name" : "content-type",
+    "koName" : "컨텐츠타입",
+    "type" : "String",
+    "required" : null,
+    "length" : "100",
+    "description" : "LS증권 제공 API를 호출하기 위한 Request Body 데이터 포맷으로 \"application/json; charset=utf-8 설정\"",
+    "example" : ""
+  }, {
+    "name" : "tr_cd",
+    "koName" : "거래 CD",
+    "type" : "String",
+    "required" : null,
+    "length" : "10",
+    "description" : "LS증권 거래코드",
+    "example" : ""
+  }, {
+    "name" : "tr_cont",
+    "koName" : "연속 거래 여부",
+    "type" : "String",
+    "required" : null,
+    "length" : "1",
+    "description" : "연속거래 여부\nY:연속○\nN:연속×",
+    "example" : ""
+  }, {
+    "name" : "tr_cont_key",
+    "koName" : "연속 거래 Key",
+    "type" : "String",
+    "required" : null,
+    "length" : "18",
+    "description" : "연속일 경우 그전에 내려온 연속키 값 올림",
+    "example" : ""
+  } ],
+  "requestBlocks" : [ {
+    "name" : "t8436InBlock",
+    "koName" : null,
+    "fields" : [ {
+      "name" : "gubun",
+      "koName" : "구분(0:전체1:코스피2:코스닥)",
+      "type" : "String",
+      "required" : true,
+      "length" : "1",
+      "description" : null,
+      "example" : "1"
+    } ]
+  } ],
+  "responseBlocks" : [ {
+    "name" : "t8436OutBlock",
+    "koName" : null,
+    "fields" : [ {
+      "name" : "hname",
+      "koName" : "종목명",
+      "type" : "String",
+      "required" : null,
+      "length" : "20",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "shcode",
+      "koName" : "단축코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "6",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "expcode",
+      "koName" : "확장코드",
+      "type" : "String",
+      "required" : null,
+      "length" : "12",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "etfgubun",
+      "koName" : "ETF구분(1:ETF2:ETN)",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : "1:ETF\n2:ETN",
+      "example" : ""
+    }, {
+      "name" : "uplmtprice",
+      "koName" : "상한가",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "dnlmtprice",
+      "koName" : "하한가",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "jnilclose",
+      "koName" : "전일가",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "memedan",
+      "koName" : "주문수량단위",
+      "type" : "String",
+      "required" : null,
+      "length" : "5",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "recprice",
+      "koName" : "기준가",
+      "type" : "Number",
+      "required" : null,
+      "length" : "8",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "gubun",
+      "koName" : "구분(1:코스피2:코스닥)",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : null,
+      "example" : ""
+    }, {
+      "name" : "bu12gubun",
+      "koName" : "증권그룹",
+      "type" : "String",
+      "required" : null,
+      "length" : "2",
+      "description" : "01: 주식\n03: 예탁증서(DR)\n04: 증권투자회사(뮤추얼펀드)\n06: Reits종목\n08: 상장지수펀드(ETF)\n10: 선박투자회사\n12: 인프라투융자회사\n13: 해외ETF\n14: 해외원주\n15: ETN",
+      "example" : ""
+    }, {
+      "name" : "spac_gubun",
+      "koName" : "기업인수목적회사여부(Y/N)",
+      "type" : "String",
+      "required" : null,
+      "length" : "1",
+      "description" : "Y or N",
+      "example" : ""
+    }, {
+      "name" : "filler",
+      "koName" : "filler(미사용)",
+      "type" : "String",
+      "required" : null,
+      "length" : "32",
+      "description" : null,
+      "example" : ""
+    } ]
+  } ],
+  "requestBlock" : "t8436InBlock",
+  "requestExtras" : null,
+  "requestHeaders" : [ "content-type", "authorization", "tr_cd", "tr_cont", "tr_cont_key", "mac_address" ],
+  "codeSamples" : {
+    "origin" : null,
+    "python" : "import requests\n\nURL = \"https://openapi.ls-sec.co.kr:8080/stock/etc\"\nheaders = {\n    \"content-type\": \"application/json; charset=utf-8\",\n    \"authorization\": f\"Bearer {ACCESS_TOKEN}\",\n    \"tr_cd\": \"t8436\",\n    \"tr_cont\": \"N\",\n    \"tr_cont_key\": \"\",\n    \"mac_address\": \"\",\n}\nbody = {\n  \"t8436InBlock\" : {\n    \"gubun\" : \"1\"\n  }\n}\n\nres = requests.post(URL, headers=headers, json=body)\nprint(res.json())",
+    "java" : "HttpClient client = HttpClient.newHttpClient();\nString body = \"{\\\"t8436InBlock\\\":{\\\"gubun\\\":\\\"1\\\"}}\";\n\nHttpRequest req = HttpRequest.newBuilder()\n        .uri(URI.create(\"https://openapi.ls-sec.co.kr:8080/stock/etc\"))\n        .header(\"content-type\", \"application/json; charset=utf-8\")\n        .header(\"authorization\", \"Bearer \" + accessToken)\n        .header(\"tr_cd\", \"t8436\")\n        .header(\"tr_cont\", \"N\")\n        .header(\"tr_cont_key\", \"\")\n        .header(\"mac_address\", \"\")\n        .POST(HttpRequest.BodyPublishers.ofString(body))\n        .build();\n\nHttpResponse<String> res = client.send(req, HttpResponse.BodyHandlers.ofString());\nSystem.out.println(res.body());",
+    "javascript" : "const res = await fetch(\"https://openapi.ls-sec.co.kr:8080/stock/etc\", {\n  method: \"POST\",\n  headers: {\n    \"content-type\": \"application/json; charset=utf-8\",\n    \"authorization\": `Bearer ${ACCESS_TOKEN}`,\n    \"tr_cd\": \"t8436\",\n    \"tr_cont\": \"N\",\n    \"tr_cont_key\": \"\",\n    \"mac_address\": \"\",\n  },\n  body: JSON.stringify(\n    {\n      \"t8436InBlock\" : {\n        \"gubun\" : \"1\"\n      }\n    }\n  ),\n});\n\nconst data = await res.json();\nconsole.log(data);"
+  },
+  "responseExample" : "{\n    \"rsp_cd\": \"00000\",\n    \"rsp_msg\": \"정상적으로 조회가 완료되었습니다.\",\n    \"t8436OutBlock\": [\n        {\n            \"shcode\": \"000020\",\n            \"jnilclose\": 10550,\n            \"uplmtprice\": 13710,\n            \"spac_gubun\": \"N\",\n            \"etfgubun\": \"0\",\n            \"dnlmtprice\": 7390,\n            \"gubun\": \"1\",\n            \"memedan\": \"00001\",\n            \"recprice\": 10550,\n            \"bu12gubun\": \"01\",\n            \"filler\": \"\",\n            \"expcode\": \"KR7000020008\",\n            \"hname\": \"동화약품\"\n        },\n        {\n            \"shcode\": \"005385\",\n            \"jnilclose\": 107900,\n            \"uplmtprice\": 140200,\n            \"spac_gubun\": \"N\",\n            \"etfgubun\": \"0\",\n            \"dnlmtprice\": 75600,\n            \"gubun\": \"1\",\n            \"memedan\": \"00001\",\n            \"recprice\": 107900,\n            \"bu12gubun\": \"01\",\n            \"filler\": \"\",\n            \"expcode\": \"KR7005381009\",\n            \"hname\": \"현대차우\"\n        }\n    ]\n}"
+}

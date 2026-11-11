@@ -1,0 +1,2572 @@
+
+
+
+
+<!DOCTYPE html>
+<html>
+
+
+
+
+
+
+
+<head>
+	<meta charset="UTF-8">
+	<meta http-equiv="Content-Type" content="text/html;charset=utf-8">
+
+    <meta name="format-detection" content="telephone=no">
+	
+    <meta property="og:type" content="website" />
+	<meta property="og:title" content=" 키움증권 | 대한민국 주식시장 점유율 1위 "/>
+	<meta property="og:description" content="대한민국 주식시장 점유율 1위, 키움증권에서 국내주식,해외주식, 금융상품 등 폭넓은 투자를 함께 하세요."/>
+	<meta property="og:image" content="https://www.kiwoom.com/h/kws/assets/images/common/header-logo.png"/>
+	<meta property="og:url" content="https://www.kiwoom.com/"/>
+	<meta name="description" content="대한민국 주식시장 점유율 1위, 키움증권에서 국내주식,해외주식, 금융상품 등 폭넓은 투자를 함께 하세요.">
+	<link rel="canonical" href="https://www.kiwoom.com/">
+	<title>키움 REST API</title>
+
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-status-bar-style" content="default">
+    <meta name="description" content="KIWOOM REST API">
+    <meta name="keywords" content="KIWOOM REST API">
+    <meta name="author" content="KIWOOM REST API">
+
+	
+	<link rel="shortcut icon" href="/resources/portal/images/common/favicon.ico?20260814" type="image/x-icon" />
+	<link rel="icon" href="/resources/portal/images/common/favicon.ico?20260814" type="image/x-icon" />
+	
+	<link rel="stylesheet" type="text/css" href="/resources/portal/js/lib/jquery-ui.min.css?20260814">
+	<link rel="stylesheet" type="text/css" href="/resources/portal/js/lib/swiper.min.css?20260814">
+	<link rel="stylesheet" type="text/css" href="/resources/portal/css/lib/jquery.timepicker.min.css?20260814">
+    <link rel="stylesheet" type="text/css" href="/resources/portal/css/openAPI_common.css?20260819">
+    <!-- 퍼블 이 외 css수정분 -->
+    <link rel="stylesheet" type="text/css" href="/resources/portal/css/common_custom.css?20260902">
+	<link rel="stylesheet" type="text/css" href="/resources/portal/css/calendar.css?20260814">
+
+	<script>var Iwqgc = {"nQjCZ":"bb9c9e240d55e9022bed64ce6d50b7b232a82adf68e8bd6cd5dbb733598b0f62af995377f81781d97212dedf937afa0fa3018fa5ea7aeaf8532f9ec1649e4c62f9927eb2188fe5fc164a46ae3c853f151af349b1e44bf0d4e563da13110a2e04b1036ea6347cd1acde65c2efcf7a62d22796752014bca9655e3dc061167882313fb093ffbe67d4d851f118de587e48a1ab882115d458a02dc8ab771ac5f29e54f5bc6c15bbc96d5e7f264d0a0c108d053891c9b46d77e4ec","Ij23e":"/","DE9v1":"evfw","Xf9ri":"","oCqrh":0,"IZjHk":"8d9c4ea4571e891b281aa1f2f0407f01793582ee40a37ce97489c7a2cb8d0b7134a800ac4bd8fc2874af444c34145c60a55212316a3305bea29d0c872f444527ca3de7f2005f9a53926066a0c80c598c3ea743f1dcb10468089fabc09ddffc1ed6e908d785b34d8912367aec5eb910cddabaf8f68fb7df8a7d77ea171432828679ba9224e4a84b9268cfe3db831b19539dab79423e5c9f5b1f1d140687c8bb99fcfafb1bea74f73b6a1d48ef8246829c843c4e994a0628235b35a6a041a9b086b77490c7dc29b0b4d31d1b14c290334f111f050f232d3a87d559f038c1a0790a40b2aaab757cd077c94b8bdd7464bbf138824b1d75b4dd717d77ea17143282865bdda76adda9ca4c7e850c0ac6cadc9591b86da0c4dbaef92d4b1ad919bb0870ea76eaf69acb7b407ad9ce3453a9a6bc9f93d71cec54277182f81484f3dab3a35b3cb6675caf2023a912cb47fd2284a5ed8ff29874ced48415b10a3eaa5e18d5cb698970ff38fc39bc5ab5537e7ca38ad67635420dd41a3519ef78ab7b6bda67c801db8833d14715d3e1281e2d428e5daf9e912a71a2472bebc0d7f07619b5e1f116a8994ed2bda044a7186e362685768ee3d86a19e51477aba76f8a82da2ced38853beee85e7cba318f10a76353487897c8e0ed9bd0d539ad69602ca0bb24bd9d5d2560248907c0f8fa17316aa987305e98fba0ef5ad8b1997aad4fc2192b72979758d9bc9d8b27457b557f7b35e9c2773f91acbfdfccba8798eea992f0376c","n9i72":{},"bkfp4":"1daa4669d820e7f82dddb4c20d51cdc11969e7da3d95beadfcd849ba040d349f1def2ea5ba50d622167938ed4557721a1e074d78530da1fc1ac5f37d475b8f53078cc3f827c0afa46e74504b87a429819df64238009893c83a44d0dd4af29ac141db7e68689af5aaa026abce54d1620262bce112a1a9b37ab5a82015d61116ba99c46858ec3fb963497c42efd3aa7fcf5efeb666c4a0b4305d7efd9d033fdf744b8a3cb82886fd1b552932374e6ccbb00d732d80e1e9114d0330b24858b30a079226a7c523513d1607b8b4956ce49769ff6a3ad551685ecc6d98fb68cfd0edd2825d0e21f7e0f11815546f396ca2ef6e86510bfcdb2755200c110249f7fdc73040183e03cef598c62788218ae38cc62db6557b1829469dd3825d0e21f7e0f11815546f396ca2ef6ebb910cc51aea3d5934c92bd41249a4651512bd85c9e5a421edff3910856a0c0589783ac1162526004ed11dea9b6f3eacb204365f6a3557a0d6ecf20738ec2a0550f2f846391a8a4f0a74ad832bdb07ca687ea4476f70cd264fa3f848178094c42395c84cadf3a1df877d480b4466a89103b20b031a01df61649788cdede80767331804677c0757767e363e7e6957a6127a844aacf6f56f7d52237f22988f0ebc6347d73052428901c7fbac89f076be9c64d6873238b86c4d2d2e1ed70dce626c262b3f0e5b32beade4171f7fd0388b979845c8eaa4a8c429","tp7u1":"24d0a6ac92ac797bb103d5bffe01a9970e0fd3299020ba9d5d3b97213bb8e664926066a0c80c598c5f2854a1be5cadb60749665a20f5d579e4c4c6ce6cedfbd89520d8b0619312a3c3c3f79361ee6f3cd924690b7f346d23690e78c8a731770c0d4ae9bf4da5bc8bd1fd6c34179d6176d397b5d03777771e4dc9368ce4b29244da42bc253a48a61636b933da6b68f78aa95d8311695b76081288558fe9d89a63f030239b59b6306471e69e5b4630b538c9d542421dfe26dbcde471a23181761fa459f6c1d42dbb78d802679952b52649d9efa79c8283106b8a5f2672cdabe27eecd751547c5b3800b5e19352293c0cfcd2ef1ed0d0c6ab317a5ea33cd73cc6be884de23c7bdc4e9b497cea4966a4d8b37ee42f2e2264b675c979a78e0f039747ed2b7ad61db84d9320e20747b998e3dab7853a0a87b77f529afdb618d7dbe1fad4efed8e1047f63314a8d378a9af86e3b13ed291960ce5951a11725bf3e2543e909399ac8bd8d4f70274782812bf4407b0f13fc3faef84402f597bbe81b0e59970d9215dabf6c27e421bfe25a5d027537020ed6716f19fe779caab76c6908a688a5f2672cdabe27eecd751547c5b3800547334cc75c34d60fbe94848f928dd327a5ea33cd73cc6be884de23c7bdc4e9b497cea4966a4d8b3677978baba5d578e11dffa4c3bccb4d5e84b3b8927867eaf4116ba42ecf19d3824ae25ec1d572dc7b88878ba64e68b6e6ede4bf891c26f63ed2b7ad61db84d9320e20747b998e3dab7853a0a87b77f5290565c387b60afad2f4b7ab89e134c7ec44db593d13ad934d1f1a30999310cfced605dd2e134d02948c4752b34cc05cc44be3adb4b74a78fbfbbb4fc218ef614979cb4b963656f86b5f7445050352861ef2da0cb5ac6456aa7771b64623089bedafb8ec5addec8321a11725bf3e2543e909399ac8bd8d4f7c3f3245b3e703bc9feec683952a1d0972f597bbe81b0e59970d9215dabf6c27e21dba8c741f13f075c42818ebf8afde7683ce9c8b9522d8a63806d9677e085fc9e88ec06f7e947b3cdd85907517b4073bb1d71a6b567f8b1de883f31b71d86abc505873c70dffa41868962632a9e4171cb67c140c078e58541bbdf911adb562e8b8719d79cd97a1ce90a86e8ffcdb3edc2925bbaf169968a9ebf7483084a10d06f580f7352f07b35217e43384b9fc6d58d3d81d92f9e4149c801db8833d1471532b27eced74c6a061b2b21f7ae1ee9c0793582ee40a37ce9c3abbae83c778baa371e90df0d129a484919a0a32f07806cb6ec129df4a89363b5d9204bb93e4e51eb54e6d4924f65f416a6daf80ffe88bdf14dd115430d7a3c06feb61d94e51545d950b622c1859ca5b45e2b525a8ea5d895ca383c355b20f3e5201e8ea45b8fce7da96e16e9a15ede8ca391b1a7c25ae6d950b622c1859ca5b45e2b525a8ea5d8a03f7c1f84dffed6efe67913fb9e75c4a74ba5b7422813102d3f037f54f8860ed4ed561901cd50201e2f0cc1c7e77864cfb1baae6d148a25ffe4acf3f12db17ef5b63b54f72a5ae45d904e9b3f159b23e6cfcbddb2b88cbd5918fc3c9517f1b3c95b7e0e816df440fb8382b0760210f47d77ea1714328286c9e7feded0234c0743e2f12d97d19511b61e6a32525b2443b40dfb455967a241fb8382b0760210f47d77ea17143282866bf47d1e6d43f157fcfafb1bea74f73bd5a37625e4947025107b11fb0bf0a0d09a4bde54ffd51475c669432db3e0a713b1b441ae979570c638d64c1c3139b2d0f406ff11f558ded97cd886c6fb719878b77490c7dc29b0b410bfad2ce07842bb283a7c68ae2e57074a70f0eba29dc96c1cf8def444d425ba12e8b5fc570675c613c4ddff6fcbb445f27a84dc1e814eba283a7c68ae2e57074a70f0eba29dc96cf0caa4d7b6e7b8ac3360f9512d40368bbc3297722515fb1b794eaaa95111a0500aa0378adbfc78ba1b094a5d8ece59ef5918fc3c9517f1b3c95b7e0e816df440fb8382b0760210f47d77ea1714328286c9e7feded0234c0743e2f12d97d19511b61e6a32525b2443b40dfb455967a241fb8382b0760210f47d77ea17143282866bf47d1e6d43f157fcfafb1bea74f73bd5a37625e4947025107b11fb0bf0a0d0de45e126662d6347b34233f4fb2e08675918fc3c9517f1b3c95b7e0e816df440fb8382b0760210f47d77ea1714328286c9e7feded0234c0743e2f12d97d19511b61e6a32525b2443b40dfb455967a241fb8382b0760210f47d77ea17143282866bf47d1e6d43f157fcfafb1bea74f73bd5a37625e4947025107b11fb0bf0a0d037a03fef81679832e9cd5fbce84447f9572108c7e66736c6be7737394ce4e8f194094a3dde3d25e8cdd85907517b4073920a81b891d4a55a63806d9677e085fc78ad396966b721d0be7737394ce4e8f194094a3dde3d25e8cdd85907517b4073e0005eebcebffbfbfe7be366168ca1e893049a5906c8dd959ebf7483084a10d090c43d9c629f12e2f14dd115430d7a3c06feb61d94e51545d950b622c1859ca5b45e2b525a8ea5d895ca383c355b20f3e5201e8ea45b8fce7da96e16e9a15ede8ca391b1a7c25ae6d950b622c1859ca5b45e2b525a8ea5d8a03f7c1f84dffed6efe67913fb9e75c4a74ba5b7422813102d3f037f54f8860e86154d897dfe51e7340c897e38fd33a24bcca8de35425e94c225c6b2172a074910bfad2ce07842bb283a7c68ae2e57074a70f0eba29dc96c1cf8def444d425ba12e8b5fc570675c613c4ddff6fcbb445f27a84dc1e814eba283a7c68ae2e57074a70f0eba29dc96cf0caa4d7b6e7b8ac3360f9512d40368bbc3297722515fb1b794eaaa95111a050a87b28a86e99b65bfc65cf9126f2d3d338d64c1c3139b2d0f406ff11f558ded97cd886c6fb719878b77490c7dc29b0b410bfad2ce07842bb283a7c68ae2e57074a70f0eba29dc96c1cf8def444d425ba12e8b5fc570675c613c4ddff6fcbb445f27a84dc1e814eba283a7c68ae2e57074a70f0eba29dc96cf0caa4d7b6e7b8ac3360f9512d40368bbc3297722515fb1b794eaaa95111a050c53fe41d2a0104c13ca9cba0fcf0d6469fc3b41957571f1072f412a14fd7b6b8f6d83aee21dc4ca213d963005617715e6dc0e15c19c6694afeac46d147f8c7080052c4f91d369fcaddf778d13bc03334c796172c1364c6355715e78c1f3d060789f99e3ee05b1ca4dc4a1158047f2ece0052c4f91d369fcaddf778d13bc03334fb93e9a7fee6606b8b8719d79cd97a1cc3abbae83c778baa371e90df0d129a486b5e82d49959ec99f2fe0965c440a8b51b094a5d8ece59ef5918fc3c9517f1b3c95b7e0e816df440fb8382b0760210f47d77ea1714328286c9e7feded0234c0743e2f12d97d19511b61e6a32525b2443b40dfb455967a241fb8382b0760210f47d77ea17143282866bf47d1e6d43f157874676c868ca2eee340d6bef809d15dab753faa3f312277ef8091c4b7d2dd1af12e214a5e163fe528c0d9a2e5508bb06298236cf179532732f1825b0412db33d3f36b1d5ba936ba759b984494cd2dc10ab7b89cfe27e405714336622bbd01bbb0266249d8b22d78712e214a5e163fe5236254ec758d0b0c99d829207dd3d80df9845c8eaa4a8c429","KYkl5":{"QMMSI":"l"},"zEhgw":{"QPEJ7":[],"jzIb7":"","xsJLO":"","E8351":[],"JnymA":""},"Dhn6a":{"QK2o4":[],"LraLu":"alert('threat detected!!!'); window.location.reload(true);"},"VWECL":{"T2tpj":[],"tNTCM":[],"LXUzS":"du/","NqVDJ":[],"DCVUx":{},"Rm6fU":"dq/"},"P0iSN":{"B3sL7":"","iNQxP":0,"GW3AO":"","CLuth":[]},"EUT1X":{"DOShu":"","W6rWS":[],"Gmi2a":[],"XiRbT":""}};
+</script><script src="/guide/apiguide?evfw=sElIx3cQ5gDXTQRL" charset="utf-8"></script><script type="text/javascript" src="/resources/portal/js/lib/jquery-3.7.1.min.js?20260814"></script>
+	<script type="text/javascript" src="/resources/portal/js/lib/jquery/jquery-extends-custom.js?20260814"></script>
+	<script type="text/javascript" src="/resources/portal/js/lib/iframe.js?20260814"></script>
+	<script type="text/javascript" src="/resources/portal/js/lib/jquery-ui.min.js?20260814"></script>
+	<script type="text/javascript" src="/resources/portal/js/lib/swiper.min.js?20260814"></script>
+	<script type="text/javascript" src="/resources/portal/js/common/portalCommon.js?20261105"></script>
+	<script type="text/javascript" src="/resources/portal/js/interation.js?20260814" defer></script>
+	<script type="text/javascript" src="/resources/portal/js/lib/jdate.js?20260814"></script>
+	<script type="text/javascript" src="/resources/portal/js/lib/jquery/jquery.timepicker.min.js?20260814"></script>
+
+
+	<!-- 공동인증 Koscom 모듈 js -->
+	<script type="text/javascript" src="/resources/portal/js/koscom/app/library/json3.min.js?20260814"></script>
+	<script type="text/javascript" src="/resources/portal/js/koscom/app/library/iecompatibility.js?20260814"></script>
+	<script type="text/javascript" src="/resources/portal/js/koscom/app/vestsign.js?20260814"></script>
+	<script type="text/javascript" src="/resources/portal/js/koscom/app/js/koscom.js?20260814"></script>
+	<script type="text/javascript" src="/resources/portal/js/koscom/app/activexAdp.js?20260814"></script>
+	
+	<script type="text/javascript" src="/resources/portal/js/koscom_cert.js?20260814"></script>
+	<script type="text/javascript" src="/resources/portal/js/koscom_cloud.js?20260814"></script>
+	<script type="text/javascript" src="/resources/portal/js/addCert.js?20260814"></script>
+	<!-- 공동인증 Koscom 모듈 js -->
+	
+	<!-- astx 모듈 js -->
+	<script type="text/javascript" src="/resources/portal/js/astx/astx2.min.js?20260814"></script>
+	<script type="text/javascript" src="/resources/portal/js/astx/astx2_custom.js?20260814"></script>
+	<script type="text/javascript" src="/resources/portal/js/astx/astx2_ml.min.js?r=15158&ver=20260814"></script>
+	
+	<script type="text/javascript" src="/resources/portal/js/XecureObject/xecureweb_kws.js?20260814"></script>
+	<!-- astx 모듈 js -->
+	
+	<!-- 안랩 키패드 관련 모듈 js -->
+    <script type="text/javascript" src="/resources/portal/anlab/js/astx/astx2_custom.js?20260814"></script>
+    <script type="text/javascript" src="/resources/portal/anlab/js/astx/astx2.min.js?r=19117&ver=20260814"></script>
+    <script type="text/javascript" src="/resources/portal/anlab/js/astx/astx2_jq.min.js?r=16926&ver=20260814"></script>
+    <script type="text/javascript" src="/resources/portal/anlab/js/askd/askd2_custom.js?20260814"></script>
+    <script type="text/javascript" src="/resources/portal/anlab/js/askd/askd2.min.js?r=23561&ver=20260814"></script>
+    <script type="text/javascript" src="/resources/portal/anlab/js/ahnLab.js?20260814"></script>
+    <!-- 안랩 키패드 관련 모듈 js -->
+	<script type="text/javascript" src="/script-menu"></script>
+	<script type="text/javascript" src="/resources/portal/js/lib/string-prototype.js?20260814"></script>
+	<script type="text/javascript" src="/resources/portal/js/lib/message-popup.js?20260814"></script>
+	
+	<!-- 간편인증 -->
+	<script type="text/javascript" src="/resources/portal/js/simpleAuth/simpleAuth.js?20260814"></script>
+	<script type="text/javascript" src="/resources/portal/js/simpleAuth/qrcode.js"></script>
+	<script type="text/javascript" src="/resources/portal/js/simpleAuth/webnpki/webnpki.js?20260814"></script>
+	
+	<!-- screen initialize -->
+	<script type="text/javascript" src="/resources/portal/js/initialize.js?20260814"></script>
+		
+	
+    <title>키움 REST API</title>
+
+	<!-- 아이패드, 아이폰, 아이팟일 경우 html, body에 스크롤 속성 추가 -->
+	<script type="text/javascript">
+		(function (){
+			const ua = (navigator.userAgent || '').toLowerCase();
+			const platform = (navigator.platform || '').toLowerCase();
+			const isIPhone = ua.includes('iphone');
+			const isIPod = ua.includes('ipod');
+			const isIPadUa = ua.includes('ipad');
+			const isRealIPad = platform === 'macintel' && navigator.maxTouchPoints > 1;
+			const isiOS = isIPhone || isIPod || isIPadUa || isRealIPad;
+
+			if(isiOS){
+				$('html, body').css('scroll-behavior', 'smooth');
+			}
+		})();
+	</script>
+    
+    <script type="text/javascript">
+		// 모바일 터치 설정 여부
+		window.GLOBAL_deviceType = portalCommon.getClientType() ;
+
+		// document 클릭 이벤트
+		$(document).on('click', function(e){
+			// 태블릿이면서 메뉴가 열려있을 경우 자동 닫기
+			if(window.GLOBAL_deviceType === '01' && $(e.target).closest('#header').length === 0 && $('#header').hasClass('on')){
+				$('#header').removeClass('on');
+				// $('.gnb-menu-list').removeClass('on');
+			}
+		});
+
+		// 즉시 실행
+		$(function(){
+
+			document.addEventListener('keydown',function(e){
+				if (e.target != $('#qstnText')[0] && e.keyCode == 13) {
+					e.preventDefault();
+				}
+			});
+			
+			var certType = "";
+			if(certType == "SIMPLE_AUTH" && SimpleAuth && SimpleAuth.override instanceof Function)
+				SimpleAuth.override();
+			if(certType == "CLOUD" && CloudAuth && CloudAuth.override instanceof Function)
+				CloudAuth.override();
+
+			$("#gnbArea , .sub-nav-bar").find("a:not(.icon-top-login , .open-api-logo)").on('click',function(){
+				var curMid = $(this).data("mid");
+				var cMenu = $currentMenus.filter(function(n){
+					return n.mid == curMid;
+				});
+				var url = cMenu[0].path;
+				if(navigator.platform.indexOf("Win") <= -1){
+					if(url == "/mgmt/VOpenApiRegView" || url == "/assist/index" || url == "/assist/sample"){
+						localStorage.setItem("r","1");
+					}else{
+						localStorage.setItem("r","0");
+					}
+				}
+
+				// 태블릿일 경우
+				if(window.GLOBAL_deviceType === '01'){
+					// 대분류가 아닐 경우에만
+					if(cMenu[0].group != 'o'){
+						$.xmit(""+url);
+					}
+				}else{
+					// PC일 경우
+					$.xmit(""+url);
+				}
+		    });
+			
+			$("#v3chk , #floatingArea .btn_v3").off("click").on("click",function(){
+				$.xmit("/etc/VSecInstallDownView");
+			})
+		});
+	</script>
+</head>	
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<header id="header" class="fixed">
+            
+    <div class="top-area">
+        <div id="gnbArea" class="header-inner">
+
+            <h1 class="header-title">
+                <a href="/main/home" class="open-api-logo" title="Go To 키움 REST API">
+                    <span class="text-blind">REST API</span>
+                </a>
+            </h1>
+            <nav class="gnb-menu-area">
+                <h2 class="text-blind">메뉴</h2>
+                <ul class="gnb-menu-list">
+                    <li class="link-area">
+                        <a href="javascript:void(0);" class="first-menu" data-mid="01000000">서비스 소개</a>
+                        <ul class="sub-menu-list">
+                            <li><a href="javascript:void(0);" class='btn-menu-link' data-mid="01010000">키움 REST API 소개</a></li>
+                            <li><a href="javascript:void(0);" class='btn-menu-link' data-mid="01020000">서비스 이용안내</a></li>
+                            <li><a href="javascript:void(0);" class='btn-menu-link' data-mid="01030000">모의투자 이용안내</a></li>
+                        </ul>
+                    </li>
+                    <li class="link-area">
+                        <a href="javascript:void(0);" class="first-menu" data-mid="02000000">API 가이드</a>
+                        <ul class="sub-menu-list">
+                            <li><a href="javascript:void(0);" class='btn-menu-link' data-mid="02020000">API 가이드</a></li>
+                            <li><a href="javascript:void(0);"   class='btn-menu-link' data-mid="02010000">API 튜토리얼</a></li>
+                            <li><a href="javascript:void(0);"   class='btn-menu-link' data-mid="02030000">오류코드</a></li>
+
+                        </ul>
+                    </li>
+                    <li class="link-area">
+                        <a href="javascript:void(0);" class="first-menu" data-mid="03000000">AI 가이드</a>
+                        <ul class="sub-menu-list">
+                            <li><a href="javascript:void(0);"  class='btn-menu-link' data-mid="03020000">AI 코딩 어시스턴트</a></li>
+                            <li><a href="javascript:void(0);"  class='btn-menu-link' data-mid="03030000">AI 튜토리얼</a></li>
+                        </ul>
+                    </li>
+                    <li class="link-area">
+                        <a href="javascript:void(0);" class="first-menu" data-mid="04000000">게시판</a>
+                        <ul class="sub-menu-list">
+                            <li><a href="javascript:void(0);"  class='btn-menu-link' data-mid="04010000">공지사항</a></li>
+                            <li><a href="javascript:void(0);"  class='btn-menu-link' data-mid="04020000">Q&amp;A</a></li>
+                            <li><a href="javascript:void(0);"  class='btn-menu-link' data-mid="04030000">자주묻는질문</a></li>
+                        </ul>
+                    </li>
+                    <li class="link-area">
+                        <a href="javascript:void(0);" class="first-menu" data-mid="07000000">제휴</a>
+                        <ul class="sub-menu-list">
+                            <li><a href="javascript:void(0);"  class='btn-menu-link' data-mid="07010000">제휴현황</a></li>
+                        </ul>
+                    </li>
+                </ul>
+            </nav>
+            <nav class="user-menu-area">
+                <ul class="user-menu-list">
+                    <li><a href="https://github.com/Kiwoom-Securities/Kiwoom-REST-API" class="icon-top-github btn-menu-link" target="_blank">GITHUB</a></li>
+                    <li><a href="javascript:void(0);" id="topApplication" class="icon-top-application btn-menu-link" data-mid="05000000">API 사용신청</a></li>
+                    
+                    
+                    
+                    <li><a href="javascript:void(0);" id="topLogin" class="icon-top-login">로그인</a></li>
+                    	<script>
+	                    	$("#topLogin").on("click",function(){
+	                        	$.xmit("/loginView");
+	                    	});
+                    	</script>
+                    
+                    
+                     
+                    <li>
+                    
+                    
+                    
+                    	<span id="v3chk" class="icon-top-security">
+                            <em class="blind">V3 미동작</em>
+                        </span>
+                    
+                        
+                        
+						
+
+                    </li>
+                </ul>
+            </nav>
+
+        </div>
+        <div class="sub-menu-bg"></div>
+    </div>
+
+    <script type="text/javascript">
+        // 대메뉴 매핑
+        $('.first-menu').each((idx, tag) => {
+            if(
+                $(tag).attr('data-mid') === '02020000'
+                || $(tag).attr('data-mid') === '02000000'
+            ){
+                $(tag).addClass('active');
+            }
+        });
+
+        // 서브메뉴 매핑
+        $('.btn-menu-link').each((idx, tag) => {
+            if($(tag).attr('data-mid') === '02020000'){
+                $(tag).css('font-weight', 'bold');
+            }
+        });
+
+
+    </script>
+
+
+    <!--  컨펌 팝업  -->
+	
+
+
+
+<div class="modal-container modal-alert " data-modal="common-confirm-modal">
+    <section class="modal"  role="dialog">
+        <div class="modal-head">
+            <h1 class="head-title" id="confirmTitle"></h1>
+        </div>
+        <div class="modal-body" >
+            <div class="modal-body-container">
+                <p id="confirmContents"></p>
+            </div>
+        </div>
+        <div class="modal-footer">
+            <ul class="btn-group">
+                <li><button type="button" class="btn secondary modal-close btn-round" id="confirmCencelBtn">취소</button></li>
+                <li><button type="button" class="btn secondary modal-close btn-navy btn-round" id="confirmOkBtn">확인</button></li>
+            </ul>
+        </div>
+    </section>
+</div>
+<button type="button" class="btn-modal" data-src="common-confirm-modal" id="confirmCallBtn"></button>
+
+<script type="text/javascript">
+
+let currentOkEventHandler = null;
+let currentCencelEventHandler = null;
+
+function commonConfirmInit(title, content, okEvent, cencelEvent) { 
+	$("#confirmTitle").html(title);
+	$("#confirmContents").html(content);
+
+	if(okEvent == '') {
+		okEvent = function defaultOk() {return true;}
+	}
+	
+	if(cencelEvent == '') {
+		cencelEvent = function defaultCencel() {return false;}
+    }
+	
+	
+    //확인버튼  event 변경
+    if(currentOkEventHandler) {
+        $("#confirmOkBtn").off("click");
+    }
+    currentOkEventHandler = okEvent;
+    $("#confirmOkBtn").on("click",currentOkEventHandler);
+    
+    //취소버튼  event 변경
+    if(currentOkEventHandler) {
+        $("#confirmCencelBtn").off("click",currentCencelEventHandler);
+    }
+    currentCencelEventHandler = cencelEvent;
+    $("#confirmCencelBtn").on("click",currentCencelEventHandler);
+    
+    $("#confirmCallBtn").click();
+}
+</script>
+
+
+</header>
+
+
+<body onsubmit="return false;">
+	
+	<div id="wrap" class="full-page">
+		
+
+
+
+<link rel="stylesheet" type="text/css" href="/resources/portal/js/lib/example/default.css?20250515">
+<link rel="stylesheet" type="text/css" href="/resources/portal/js/lib/example/atom-one-dark-reasonable.css?20250515">
+
+<script type="text/javascript" src="/resources/portal/js/interation.js?20250515" ></script>
+<script type="text/javascript" src="/resources/portal/js/lib/example/highlight.min.js"></script>
+<script type="text/javascript" src="/resources/portal/js/lib/example/highlightjs-line-numbers.min.js"></script>
+
+<!-- EXCEL JS  -->
+<script type="text/javascript" src="/resources/portal/js/lib/exceljs.min.js?20250710"></script>
+
+<!-- jsPdf JS  -->
+<script type="text/javascript" src="/resources/portal/js/lib/jspdf.umd.min.js?20250710"></script>
+<script type="text/javascript" src="/resources/portal/js/lib/jspdf.plugin.autotable.min.js?20250710"></script>
+<script type="text/javascript" src="/resources/portal/js/lib/jspdf_fonts.js?20250710"></script>
+
+<main id="contents-guide">
+    <div id="apiGuide-wrap" style="grid-template-columns: 30rem 1fr;">
+        <section class="guide-menu-area">
+
+            <div class="guide-search-wrap">
+                <span>
+                    <input type="text" title="API명을 입력하세요" placeholder="API명을 입력하세요" id="searchApiName" onkeyup="searchApiEvent()" autocomplete="off">
+                    <button type="button" onclick="searchApi('')"></button>
+                </span>
+            </div>
+
+            <section class=guide-download>
+                <div class="txt">API 명세서 다운로드</div>
+                <ul>
+                    <li><button type="button" class="guide-icon-01" id="btnDownloadExcel"><span hidden>엑셀</span></button></li>
+                    <li><button type="button" class="guide-icon-02" id="btnDownloadBtnPdf"><span hidden>PDF</span></button></li>
+                    <li><button type="button" class="guide-icon-03" id="btnDownloadJson"><span hidden>JSON</span></button></li>
+                </ul>
+            </section>
+
+            <section class="guide-menu-wrap" id="apiGuideListSection">
+                <ul>
+                
+                    
+                        
+                    <li class="guide-menu" data-jobTp="CERT_TP">
+                        <a href="javascript:void(0)" class="guide-menu-a" onclick="apiGuideSelect('CERT_TP', this,'OAuth 인증')">OAuth 인증</a>
+                        <ul data-dropDownMenu="CERT_TP">
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_a1"><a href="javascript:void(0)" onclick="apiGuideSelect('a1', this,'접근토큰발급')">접근토큰발급 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_a2"><a href="javascript:void(0)" onclick="apiGuideSelect('a2', this,'접근토큰폐기')">접근토큰폐기 </a></li>
+                        
+                        </ul>
+                    </li>
+                        
+                        
+                    
+                
+                    
+                        
+                    <li class="guide-menu" data-jobTp="DS_JOB_TP">
+                        <a href="javascript:void(0)" class="guide-menu-a" onclick="apiGuideSelect('DS_JOB_TP', this,'국내주식')">국내주식</a>
+                        <ul data-dropDownMenu="DS_JOB_TP">
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_08"><a href="javascript:void(0)" onclick="apiGuideSelect('08', this,'계좌')">계좌 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_17"><a href="javascript:void(0)" onclick="apiGuideSelect('17', this,'공매도')">공매도 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_18"><a href="javascript:void(0)" onclick="apiGuideSelect('18', this,'관심종목')">관심종목 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_03"><a href="javascript:void(0)" onclick="apiGuideSelect('03', this,'기관/외국인')">기관/외국인 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_12"><a href="javascript:void(0)" onclick="apiGuideSelect('12', this,'대차거래')">대차거래 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_05"><a href="javascript:void(0)" onclick="apiGuideSelect('05', this,'순위정보')">순위정보 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_02"><a href="javascript:void(0)" onclick="apiGuideSelect('02', this,'시세')">시세 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_16"><a href="javascript:void(0)" onclick="apiGuideSelect('16', this,'신용주문')">신용주문 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_14"><a href="javascript:void(0)" onclick="apiGuideSelect('14', this,'실시간시세')">실시간시세 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_04"><a href="javascript:void(0)" onclick="apiGuideSelect('04', this,'업종')">업종 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_15"><a href="javascript:void(0)" onclick="apiGuideSelect('15', this,'조건검색')">조건검색 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_01"><a href="javascript:void(0)" onclick="apiGuideSelect('01', this,'종목정보')">종목정보 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_13"><a href="javascript:void(0)" onclick="apiGuideSelect('13', this,'주문')">주문 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_07"><a href="javascript:void(0)" onclick="apiGuideSelect('07', this,'차트')">차트 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_11"><a href="javascript:void(0)" onclick="apiGuideSelect('11', this,'테마')">테마 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_06"><a href="javascript:void(0)" onclick="apiGuideSelect('06', this,'ELW')">ELW </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_10"><a href="javascript:void(0)" onclick="apiGuideSelect('10', this,'ETF')">ETF </a></li>
+                        
+                        </ul>
+                    </li>
+                        
+                        
+                    
+                
+                    
+                        
+                    <li class="guide-menu" data-jobTp="FS_JOB_TP">
+                        <a href="javascript:void(0)" class="guide-menu-a" onclick="apiGuideSelect('FS_JOB_TP', this,'미국주식')">미국주식</a>
+                        <ul data-dropDownMenu="FS_JOB_TP">
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_32"><a href="javascript:void(0)" onclick="apiGuideSelect('32', this,'계좌')">계좌 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_42"><a href="javascript:void(0)" onclick="apiGuideSelect('42', this,'관심종목')">관심종목 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_35"><a href="javascript:void(0)" onclick="apiGuideSelect('35', this,'순위정보')">순위정보 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_33"><a href="javascript:void(0)" onclick="apiGuideSelect('33', this,'시세')">시세 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_40"><a href="javascript:void(0)" onclick="apiGuideSelect('40', this,'실시간시세')">실시간시세 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_34"><a href="javascript:void(0)" onclick="apiGuideSelect('34', this,'업종')">업종 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_39"><a href="javascript:void(0)" onclick="apiGuideSelect('39', this,'조건검색')">조건검색 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_31"><a href="javascript:void(0)" onclick="apiGuideSelect('31', this,'종목정보')">종목정보 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_38"><a href="javascript:void(0)" onclick="apiGuideSelect('38', this,'주문')">주문 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_36"><a href="javascript:void(0)" onclick="apiGuideSelect('36', this,'차트')">차트 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_37"><a href="javascript:void(0)" onclick="apiGuideSelect('37', this,'투자정보')">투자정보 </a></li>
+                        
+                        
+                    
+                
+                    
+                        
+                        
+                            <li id="guideTpItem_41"><a href="javascript:void(0)" onclick="apiGuideSelect('41', this,'환전')">환전 </a></li>
+                        
+                        </ul>
+                    </li>
+                        
+                        
+                    
+                
+                </ul>
+            </section>
+
+        </section>
+
+        <section class="guide-contents" id="apiGuideContent">
+            
+
+
+
+
+<section class="guide-con">
+	<div class="guide-title">
+		<h1 id="guideGrpNm">OAuth 인증</h1>
+		<div class="giude-title-bottom">
+			<ul class="icon-info-type-01">
+				<li class="icon-01 icon">REST</li>
+			</ul>
+			<p id="guideGrpTpNm">접근토큰발급</p>
+		</div>
+	</div>
+	
+	<div class="guide-title-01">
+		<h3>기본 정보</h3>
+		
+	</div>
+	
+	<div class="table-type-02 mt30">
+		<table>
+			<caption>API 정보 안내 표</caption>
+			<colgroup>
+				<col style="width: 20rem">
+				<col style="width: auto">
+			</colgroup>
+			<tbody>
+				<tr>
+					<th scope="row">Method</th>
+					<td>POST</td>
+				</tr>
+				<tr>
+					<th scope="row">운영 도메인 </th>
+					<td>
+						
+							
+								https://api.kiwoom.com
+							
+							
+						
+					</td>
+				</tr>
+				<tr>
+					<th scope="row">모의투자 도메인</th>
+					<td>
+						https://mockapi.kiwoom.com
+						
+					</td>
+				</tr>
+				<tr>
+					<th scope="row">URL</th>
+					<td>/oauth2/token</td>
+				</tr>
+				<tr>
+					<th scope="row">Format</th>
+					<td>JSON</td>
+				</tr>
+				<tr>
+					<th scope="row">Content-Type</th>
+					<td>application/json;charset=UTF-8</td>
+				</tr>
+			</tbody>
+		</table>
+	</div>
+	
+	
+	<div class="guide-menu-title">
+		<h3>다른 TR 확인하기</h3>
+	</div>
+	<div class="guide-menu on">
+		<div class="guide-menu-top">
+			<span>TR명</span>
+			<a href="javascript: void(0)" onclick="downList.open('apiMenudropDown')" id="selectTr">
+				
+					
+						<h3>접근토큰 발급</h3>
+						au10001
+					
+				
+			</a>
+		</div>
+		<div class="guide-menu-list" data-dropdown="apiMenudropDown" style="top: 69px; display: block;">
+			<ul>
+				
+				<li>
+					<a href="javascript:void(0)"
+					   onclick="apiGuideTrIo('au10001','접근토큰 발급','a1')">
+						<span class="menu-active">
+								접근토큰 발급
+						</span>
+						<em class="menu-active">
+								au10001
+						</em>
+					</a>
+				</li>
+				
+			</ul>
+		</div>
+	</div>
+	
+	
+	<div id="apiGuideTrIo">
+		
+
+
+
+    <div class="guide-title-01">
+        <h3>요청</h3>
+        
+    </div>
+    
+    <div class="guide-title-01">
+        <h5>Body</h5>
+    </div>
+
+    <div class="table-type-03 mt25">
+        <table>
+            <caption>Body 정보 표</caption>
+            <colgroup>
+                <col style="width: 20rem">
+                <col style="width: 11.5rem">
+                <col style="width: 10rem" span=3>
+                <col style="width: auto">
+            </colgroup>
+            <thead>
+            <tr>
+                <th scope="col">Element</th>
+                <th scope="col">한글명</th>
+                <th scope="col">type</th>
+                <th scope="col">Required</th>
+                <th scope="col">Length</th>
+                <th scope="col">Description</th>
+            </tr>
+            </thead>
+            <tbody>
+            
+                <tr>
+                    <td class="al-l">grant_type</td>
+                    <td class="al-l" style="padding:1rem;">grant_type</td>
+                    <td style="padding:1rem;">String</td>
+                    <td>Y</td>
+                    <td></td>
+                    <td class="al-l" style="padding:1rem;">client_credentials 입력</td>
+                </tr>
+            
+                <tr>
+                    <td class="al-l">appkey</td>
+                    <td class="al-l" style="padding:1rem;">앱키</td>
+                    <td style="padding:1rem;">String</td>
+                    <td>Y</td>
+                    <td></td>
+                    <td class="al-l" style="padding:1rem;"></td>
+                </tr>
+            
+                <tr>
+                    <td class="al-l">secretkey</td>
+                    <td class="al-l" style="padding:1rem;">시크릿키</td>
+                    <td style="padding:1rem;">String</td>
+                    <td>Y</td>
+                    <td></td>
+                    <td class="al-l" style="padding:1rem;"></td>
+                </tr>
+            
+            </tbody>
+        </table>
+    </div>
+    <div class="guide-title-01">
+        <h3>응답</h3>
+        
+    </div>
+    
+    <div class="guide-title-01">
+        <h5>Body </h5>
+    </div>
+
+    <div class="table-type-03 mt25">
+        <table>
+            <caption>Body 정보 표</caption>
+            <colgroup>
+                <col style="width: 20rem">
+                <col style="width: 11.5rem">
+                <col style="width: 10rem" span=3>
+                <col style="width: auto">
+            </colgroup>
+            <thead>
+            <tr>
+                <th scope="col">Element</th>
+                <th scope="col">한글명</th>
+                <th scope="col">type</th>
+                <th scope="col">Required</th>
+                <th scope="col">Length</th>
+                <th scope="col">Description</th>
+            </tr>
+            </thead>
+            <tbody>
+            
+                <tr>
+                    <td class="al-l">expires_dt</td>
+                    <td class="al-l" style="padding:1rem;">만료일</td>
+                    <td style="padding:1rem;">
+                    	
+                    	String
+                    </td>
+                    <td>Y</td>
+                    <td></td>
+                    <td class="al-l" style="padding:1rem;"></td>
+                </tr>
+            
+                <tr>
+                    <td class="al-l">token_type</td>
+                    <td class="al-l" style="padding:1rem;">토큰타입</td>
+                    <td style="padding:1rem;">
+                    	
+                    	String
+                    </td>
+                    <td>Y</td>
+                    <td></td>
+                    <td class="al-l" style="padding:1rem;"></td>
+                </tr>
+            
+                <tr>
+                    <td class="al-l">token</td>
+                    <td class="al-l" style="padding:1rem;">접근토큰</td>
+                    <td style="padding:1rem;">
+                    	
+                    	String
+                    </td>
+                    <td>Y</td>
+                    <td></td>
+                    <td class="al-l" style="padding:1rem;"></td>
+                </tr>
+            
+            </tbody>
+        </table>
+    </div>
+
+
+
+
+	</div>
+</section>
+<section class="guide-example" id="apiGuideExample">
+	
+
+
+<script type="text/javascript" src="/resources/portal/js/interation.js?20250515" defer></script>
+
+<style>
+    .hljs-ln * {
+        font-size: 13px !important;
+        font-weight: 300;
+        letter-spacing: 0;
+    }
+</style>
+
+<div class="exTypeBox">
+    <div class="exTypeBox-top">
+        <div class="exTypeBox-title " data-text-change-target="chgTxtTarget" data-icon="icon-01">Python</div>
+        <ul class="exType-tab tab-menu-area">
+            <li><a href="javascript:void(0)" role="tab" aria-selected="true" aria-controls="panel-1" id="tab-1"
+                   class="on" data-text-change="chgTxtTarget" data-icon="icon-01" data-icon-target="exTypeBox-title">Python</a>
+            </li>
+            <li><a href="javascript:void(0)" role="tab" aria-selected="false" aria-controls="panel-2" id="tab-2"
+                   data-text-change="chgTxtTarget" data-icon="icon-02" data-icon-target="exTypeBox-title">Java</a></li>
+            <li><a href="javascript:void(0)" role="tab" aria-selected="false" aria-controls="panel-3" id="tab-3"
+                   data-text-change="chgTxtTarget" data-icon="icon-03" data-icon-target="exTypeBox-title">Javascript</a>
+            </li>
+        </ul>
+    </div>
+    <div>
+        <div id="panel-1" role="tabpanel" aria-labelledby="tab-1" style="margin: 12px auto 0;">
+            <div class="apiSampleCodeTop">
+                <button type="button" onclick="copyClibBoard(this)"></button>
+            </div>
+            <pre class="apiSampleCode" style="display:flex;">
+                <code class="language-python" id="pythonSamp" contenteditable="false"></code>
+            </pre>
+        </div>
+        <div id="panel-2" role="tabpanel" aria-labelledby="tab-2" style="margin: 12px auto 0;">
+            <div class="apiSampleCodeTop">
+                <button type="button" onclick="copyClibBoard(this)"></button>
+            </div>
+            <pre class="apiSampleCode" style="display:flex;">
+                <code class="language-java" id="javaSamp" contenteditable="false"></code>
+            </pre>
+        </div>
+        <div id="panel-3" role="tabpanel" aria-labelledby="tab-3" style="margin: 12px auto 0;">
+            <div class="apiSampleCodeTop">
+                <button type="button" onclick="copyClibBoard(this)"></button>
+            </div>
+            <pre class="apiSampleCode" style="display:flex;">
+                <code class="language-javascript" id="jsSamp" contenteditable="false"></code>
+            </pre>
+        </div>
+    </div>
+</div>
+
+
+<div class="example-area on">
+
+    <div class="example-area-top">
+        <p>Example</p>
+        <button type="button" onclick="downMenuList.open('apiMenudropDown9', 'example-area-content-wrap')"><span
+                class="blind">열림</span></button>
+    </div>
+    <div class="example-area-content-wrap" data-dropDownMenu="apiMenudropDown9">
+        <div class="example-area-content">
+            <button type="button" class="top-title" onclick="downMenuList.open('apiMenudropDown11')">Request</button>
+            <div class="example-content" data-dropDownMenu="apiMenudropDown11">
+                <div class="codeBox">
+                    <pre><code class="language-javascript" id="exampleReqBody">{
+	"grant_type" : "client_credentials",
+	"appkey" : "AxserEsdcredca.....",
+	"secretkey" : "SEefdcwcforehDre2fdvc...."
+}</code></pre>
+                </div>
+            </div>
+        </div>
+
+        <div class="example-area-content">
+            <button type="button" class="top-title" onclick="downMenuList.open('apiMenudropDown8')">Response</button>
+            <div class="example-content" data-dropDownMenu="apiMenudropDown8">
+                <div class="codeBox">
+                    <pre><code class="language-javascript" id="responseCode">{
+	"expires_dt":"20241107083713",
+	"token_type":"bearer",
+	"token":"WQJCwyqInphKnR3bSRtB9NE1lv..."
+	"return_code":0,
+	"return_msg":"정상적으로 처리되었습니다"
+}</code></pre>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<script type="text/javascript">
+    /***********퍼블 소스 **********/
+    tab.init();
+    /**************************/
+
+    // dom 문서 로딩 후
+    $(document).ready(function (){
+        // 샘플 코드 init
+        initSampleCode();
+    });
+
+    // 샘플 코드 생성
+    async function initSampleCode(){
+
+        // 예제 파라미터 셋팅
+        let param = {"exReqBody":"{\n\t\"grant_type\" : \"client_credentials\",\n\t\"appkey\" : \"AxserEsdcredca.....\",\n\t\"secretkey\" : \"SEefdcwcforehDre2fdvc....\"\n}","inOutTp":"요청","bodyData":[{"itemId":"grant_type","sortOrd":1.0,"fldDataType":"S","itemType":"F","sampData":"client_credentials","typeNm":"String","inptOutputTp":"I","esntYn":"Y","headBodyTp":"B","itemNm":"grant_type","lngt":null,"itemDc":"client_credentials 입력"},{"itemId":"appkey","sortOrd":2.0,"fldDataType":"S","itemType":"F","sampData":"AxserEsdcredca.....","typeNm":"String","inptOutputTp":"I","esntYn":"Y","headBodyTp":"B","itemNm":"앱키","lngt":null,"itemDc":""},{"itemId":"secretkey","sortOrd":3.0,"fldDataType":"S","itemType":"F","sampData":"SEefdcwcforehDre2fdvc....","typeNm":"String","inptOutputTp":"I","esntYn":"Y","headBodyTp":"B","itemNm":"시크릿키","lngt":null,"itemDc":""}]};
+        param.bodyData.map(obj => {
+            const transformObj = {};
+            for(const key in obj) {
+                transformObj[key] = obj[key] === null? '':obj[key];
+            }
+            return transformObj;
+        })
+
+        // 파이썬 예제 소스 생성
+        let content_python = initPythonSampleCode(param);
+        let content_java = initJavaSampleCode(param);
+        let content_js = initJsSampleCode(param);
+
+        // 코드 영역 예제 소스 적용
+        $('#pythonSamp').text(content_python);
+        $('#javaSamp').text(content_java);
+        $('#jsSamp').text(content_js);
+
+        // 토큰 발급 API 예제일 경우
+        if(true){
+            let responseBody = '';
+            responseBody += '{\n';
+            responseBody += '\t"grant_type": "client_credentials",\n';
+            responseBody += '\t"appkey": "AxserEsdcredca.....",\n';
+            responseBody += '\t"secretkey": "SEefdcwcforehDre2fdvc...."\n';
+            responseBody += '}';
+
+            // response body 영역 코드 셋팅
+            $('#exampleReqBody').text(responseBody);
+        }else if(false){
+            let responseBody = '';
+            responseBody += '{\n';
+            responseBody += '\t"appkey": "AxserEsdcredca.....",\n';
+            responseBody += '\t"secretkey": "SEefdcwcforehDre2fdvc....",\n';
+            responseBody += '\t"token": "WQJCwyqInphKnR3bSRtB9NE1lv..."\n';
+            responseBody += '}';
+
+            // response body 영역 코드 셋팅
+            $('#exampleReqBody').text(responseBody);
+        }
+
+        // highlight 생성
+        initCodeHighlight();
+
+        // appKey, secretKey 입력 이벤트
+        $('.inputUserKey').on('input', function (e){
+            let inputAppkey = $('#userAppKey').val();
+            let inputSecretKey = $('#userSecretKey').val();
+            let inputToken = $('#userAccessToken').val();
+
+            let content_python = initPythonSampleCode({data: param});
+            let content_java = initJavaSampleCode({data: param});
+            let content_js = initJsSampleCode({data: param});
+
+            // 예제 소스 부분 코드 셋팅
+            $('#pythonSamp').text(content_python);
+            $('#javaSamp').text(content_java);
+            $('#jsSamp').text(content_js);
+
+            // 토큰 발급 API 예제일 경우
+            if(true){
+                let responseBody = '';
+                responseBody += '{\n';
+                responseBody += '\t"grant_type": "client_credentials"\n';
+                responseBody += '\t"appkey": "AxserEsdcredca....."\n';
+                responseBody += '\t"secretkey": "SEefdcwcforehDre2fdvc...."\n';
+                responseBody += '}';
+
+                // response body 영역 코드 셋팅
+                $('#exampleReqBody').text(responseBody);
+            }else if(false){
+                let responseBody = '';
+                responseBody += '{\n';
+                responseBody += '\t"appkey": "AxserEsdcredca....."\n';
+                responseBody += '\t"secretkey": "SEefdcwcforehDre2fdvc...."\n';
+                responseBody += '\t"token": "WQJCwyqInphKnR3bSRtB9NE1lv..."\n';
+                responseBody += '}';
+
+                // response body 영역 코드 셋팅
+                $('#exampleReqBody').text(responseBody);
+            }
+
+            // highlight 생성
+            initCodeHighlight();
+        });
+    }
+
+    function initPythonSampleCode(data){
+        let html = "";
+
+        // REST API 예제 소스
+        if(true){
+            html += "import requests\n";
+            html += "import json\n";
+            html += "\n";
+            html += "# 접근토큰 발급\n";
+
+            if(false && true) {
+                html += "def fn_au10001(token, data, cont_yn='N', next_key=''):\n";
+            }else{
+                html += "def fn_au10001(data):\n";
+            }
+
+            html += "\t# 1. 요청할 API URL\n";
+            html += "\t#host = 'https://mockapi.kiwoom.com' # 모의투자\n";
+            if(true){
+                html += "\thost = 'https://api.kiwoom.com' # 실전투자\n";
+            }else{
+                html += "\thost = 'https://apidev.kiwoom.com' # 실전투자\n";
+            }
+            html += "\tendpoint = '/oauth2/token'\n";
+            html += "\turl =  host + endpoint\n";
+            html += "\n";
+            html += "\t# 2. header 데이터\n";
+            html += "\theaders = {\n";
+            html += "\t\t'Content-Type': 'application/json;charset=UTF-8', # 컨텐츠타입\n";
+
+            // 토큰발급, 토큰해지가 아니면
+            if(false) {
+                html += "\t\t'authorization': f'Bearer {token}', # 접근토큰\n";
+                html += "\t\t'cont-yn': cont_yn, # 연속조회여부\n";
+                html += "\t\t'next-key': next_key, # 연속조회키\n";
+                html += "\t\t'api-id': 'au10001' # TR명\n";
+            }
+
+            html += "\t}\n";
+            html += "\n";
+            html += "\t# 3. http POST 요청\n";
+            html += "\tresponse = requests.post(url, headers=headers, json=data)\n";
+            html += "\n";
+            html += "\t# 4. 응답 상태 코드와 데이터 출력\n";
+            html += "\tprint('Code:', response.status_code)\n";
+            html += "\tprint('Header:', json.dumps({key: response.headers.get(key) for key in ['next-key', 'cont-yn', 'api-id']}, indent=4, ensure_ascii=False))\n";
+            html += "\tprint('Body:', json.dumps(response.json(), indent=4, ensure_ascii=False))  # JSON 응답을 파싱하여 출력\n";
+            html += "\n";
+            html += "# 실행 구간\n";
+            html += "if __name__ == '__main__':\n";
+
+            if(false && true) {
+                html += "\t# 1. 토큰 설정\n";
+                html += "\tMY_ACCESS_TOKEN = '사용자AccessToken' # 접근토큰\n";
+                html += "\n";
+                html += "\t# 2. 요청 데이터\n";
+            }else{
+                html += "\t# 1. 요청 데이터\n";
+            }
+
+                html += "\tparams = {\n";
+            // 토큰 발급
+            if(true){
+                html += "\t\t'grant_type': 'client_credentials',  # grant_type\n";
+                html += "\t\t'appkey': 'AxserEsdcredca.....',  # 앱키\n";
+                html += "\t\t'secretkey': 'SEefdcwcforehDre2fdvc....',  # 시크릿키\n";
+                // 토큰 폐기
+            }else if(false){
+                html += "\t\t'appkey': 'AxserEsdcredca.....',  # 앱키\n";
+                html += "\t\t'secretkey': 'SEefdcwcforehDre2fdvc....',  # 시크릿키\n";
+                html += "\t\t'token': 'WQJCwyqInphKnR3bSRtB9NE1lv...',  # 토큰\n";
+            }else{
+                // TODO 여기 너무 소스가 더러워서 수정 필요
+                // input에 repeat 타입이 있을 경우
+                let repeatYn = false;
+                for(let i = 0; i < data.bodyData.length; ++ i){
+                    if(data.bodyData[i].fldDataType == 'C'){
+                        // 마지막 , 제거용
+                        if(i === data.bodyData.length-1){
+                            html +=  "\t\t'" + data.bodyData[i].itemId +"': "+ data.bodyData[i].sampData.replaceAll('"','\'') + " # " + data.bodyData[i].itemNm + " "+ (data.bodyData[i].itemDc? data.bodyData[i].itemDc.replaceAll('<br/>', ' ') : '') +  "\n";
+                        }else{
+                            html +=  "\t\t'" + data.bodyData[i].itemId +"': "+ data.bodyData[i].sampData.replaceAll('"','\'') + ", # " + data.bodyData[i].itemNm + " "+ (data.bodyData[i].itemDc? data.bodyData[i].itemDc.replaceAll('<br/>', ' ') : '') +  "\n";
+                        }
+                    }else if(data.bodyData[i].itemType == 'R'){
+                        repeatYn = true;
+                        html +=  "\t\t'" + data.bodyData[i].itemId +"': [{ # " + data.bodyData[i].itemNm + " "+ (data.bodyData[i].itemDc? data.bodyData[i].itemDc.replaceAll('<br/>', ' ') : '') +  "\n";
+                    }else if(data.bodyData[i].itemId.indexOf('-') >= 0){
+                        if(i === data.bodyData.length-1){
+                            html +=  "\t\t\t'" + data.bodyData[i].itemId.replaceAll('-','').replaceAll(' ','') +"': '"+ data.bodyData[i].sampData + "' # " + data.bodyData[i].itemNm + " "+ (data.bodyData[i].itemDc? data.bodyData[i].itemDc.replaceAll('<br/>', ' ') : '') +  "\n";
+                        }else{
+                            html +=  "\t\t\t'" + data.bodyData[i].itemId.replaceAll('-','').replaceAll(' ','') +"': '"+ data.bodyData[i].sampData + "', # " + data.bodyData[i].itemNm + " "+ (data.bodyData[i].itemDc? data.bodyData[i].itemDc.replaceAll('<br/>', ' ') : '') +  "\n";
+                        }
+                    }else{
+                        // 마지막 , 제거용
+                        if(i === data.bodyData.length-1){
+                            html +=  "\t\t'" + data.bodyData[i].itemId +"': '"+ data.bodyData[i].sampData + "' # " + data.bodyData[i].itemNm + " "+ (data.bodyData[i].itemDc? data.bodyData[i].itemDc.replaceAll('<br/>', ' ') : '') +  "\n";
+                        }else{
+                            html +=  "\t\t'" + data.bodyData[i].itemId +"': '"+ data.bodyData[i].sampData + "', # " + data.bodyData[i].itemNm + " "+ (data.bodyData[i].itemDc? data.bodyData[i].itemDc.replaceAll('<br/>', ' ') : '') +  "\n";
+                        }
+                    }
+                }
+                if(repeatYn){
+                    html +=  "\t\t}]\n"
+                }
+            }
+
+            html += "\t}\n";
+            html += "\n";
+
+            if(false && true) {
+                html += "\t# 3. API 실행\n";
+                html += "\tfn_au10001(token=MY_ACCESS_TOKEN, data=params)\n";
+                html += "\n";
+                html += "\t# next-key, cont-yn 값이 있을 경우\n";
+                html += "\t# fn_au10001(token=MY_ACCESS_TOKEN, data=params, cont_yn='Y', next_key='nextkey..')\n";
+            }else{
+                html += "\t# 2. API 실행\n";
+                html += "\tfn_au10001(data=params)\n";
+            }
+        }else{
+            // WEBSOCKET 예제 소스
+            html += "";
+            html += "import asyncio \n";
+            html += "import websockets\n";
+            html += "import json\n";
+            html += "\n";
+            html += "# socket 정보\n";
+            html += "# SOCKET_URL = 'https://mockapi.kiwoom.com/oauth2/token'  # 모의투자 접속 URL\n";
+            if(true){
+                html += "SOCKET_URL = 'https://api.kiwoom.com/oauth2/token'  # 접속 URL\n";
+            }else{
+                html += "SOCKET_URL = 'https://apidev.kiwoom.com/oauth2/token'  # 접속 URL\n";
+            }
+            html += "ACCESS_TOKEN = '사용자AccessToken'  # 고객 Access Token\n";
+            html += "\n";
+            html += "class WebSocketClient:\n";
+            html += "\tdef __init__(self, uri):\n";
+            html += "\t\tself.uri = uri\n";
+            html += "\t\tself.websocket = None\n";
+            html += "\t\tself.connected = False\n";
+            html += "\t\tself.keep_running = True\n";
+            html += "\n";
+            html += "\t# WebSocket 서버에 연결합니다.\n";
+            html += "\tasync def connect(self):\n";
+            html += "\t\ttry:\n";
+            html += "\t\t\tself.websocket = await websockets.connect(self.uri)\n";
+            html += "\t\t\tself.connected = True\n";
+            html += "\t\t\tprint(\"서버와 연결을 시도 중입니다.\")\n";
+            html += "\n";
+            html += "\t\t\t# 로그인 패킷\n";
+            html += "\t\t\tparam = {\n";
+            html += "\t\t\t\t'trnm': 'LOGIN',\n";
+            html += "\t\t\t\t'token': ACCESS_TOKEN\n";
+            html += "\t\t\t}\n";
+            html += "\n";
+            html += "\t\t\tprint('실시간 시세 서버로 로그인 패킷을 전송합니다.')\n";
+            html += "\t\t\t# 웹소켓 연결 시 로그인 정보 전달\n";
+            html += "\t\t\tawait self.send_message(message=param)\n";
+            html += "\n";
+            html += "\t\texcept Exception as e:\n";
+            html += "\t\t\tprint(f'Connection error: {e}')\n";
+            html += "\t\t\tself.connected = False\n";
+            html += "\n";
+            html += "\t# 서버에 메시지를 보냅니다. 연결이 없다면 자동으로 연결합니다.\n";
+            html += "\tasync def send_message(self, message):\n";
+            html += "\t\tif not self.connected:\n";
+            html += "\t\t\tawait self.connect()  # 연결이 끊어졌다면 재연결\n";
+            html += "\t\tif self.connected:\n";
+            html += "\t\t\t# message가 문자열이 아니면 JSON으로 직렬화\n";
+            html += "\t\t\tif not isinstance(message, str):\n";
+            html += "\t\t\t\tmessage = json.dumps(message)\n";
+            html += "\n";
+            html += "\t\tawait self.websocket.send(message)\n";
+            html += "\t\tprint(f'Message sent: {message}')\n";
+            html += "\n";
+            html += "\t# 서버에서 오는 메시지를 수신하여 출력합니다.\n";
+            html += "\tasync def receive_messages(self):\n";
+            html += "\t\twhile self.keep_running:\n";
+            html += "\t\t\ttry:\n";
+            html += "\t\t\t\t# 서버로부터 수신한 메시지를 JSON 형식으로 파싱\n";
+            html += "\t\t\t\tresponse = json.loads(await self.websocket.recv())\n";
+            html += "\n";
+            html += "\t\t\t\t# 메시지 유형이 LOGIN일 경우 로그인 시도 결과 체크\n";
+            html += "\t\t\t\tif response.get('trnm') == 'LOGIN':\n";
+            html += "\t\t\t\t\tif response.get('return_code') != 0:\n";
+            html += "\t\t\t\t\t\tprint('로그인 실패하였습니다. : ', response.get('return_msg'))\n";
+            html += "\t\t\t\t\t\tawait self.disconnect()\n";
+            html += "\t\t\t\t\telse:\n";
+            html += "\t\t\t\t\t\tprint('로그인 성공하였습니다.')\n";
+
+            if(false){
+                html += "\t\t\t\t\t\tprint('조건검색 목록조회 패킷을 전송합니다.')\n";
+                html += "\t\t\t\t\t\t# 로그인 패킷\n";
+                html += "\t\t\t\t\t\tparam = {\n";
+                html += "\t\t\t\t\t\t\t'trnm': 'CNSRLST'\n";
+                html += "\t\t\t\t\t\t}\n";
+                html += "\t\t\t\t\t\tawait self.send_message(message=param)\n";
+            }
+
+            if(false){
+                html += "\t\t\t\t\t\tprint('조건검색 목록조회 패킷을 전송합니다.')\n";
+                html += "\t\t\t\t\t\t# 로그인 패킷\n";
+                html += "\t\t\t\t\t\tparam = {\n";
+                html += "\t\t\t\t\t\t\t'trnm': 'GCNSRLST'\n";
+                html += "\t\t\t\t\t\t}\n";
+                html += "\t\t\t\t\t\tawait self.send_message(message=param)\n";
+            }
+
+            html += "\n";
+            html += "\t\t\t\t# 메시지 유형이 PING일 경우 수신값 그대로 송신\n";
+            html += "\t\t\t\telif response.get('trnm') == 'PING':\n";
+            html += "\t\t\t\t\tawait self.send_message(response)\n";
+            html += "\n";
+            html += "\t\t\t\tif response.get('trnm') != 'PING':\n";
+            html += "\t\t\t\t\tprint(f'실시간 시세 서버 응답 수신: {response}')\n";
+            html += "\n";
+            html += "\t\t\texcept websockets.ConnectionClosed:\n";
+            html += "\t\t\t\tprint('Connection closed by the server')\n";
+            html += "\t\t\t\tself.connected = False\n";
+            html += "\t\t\t\tawait self.websocket.close()\n";
+            html += "\n";
+            html += "\t# WebSocket 실행\n";
+            html += "\tasync def run(self):\n";
+            html += "\t\tawait self.connect()\n";
+            html += "\t\tawait self.receive_messages()\n";
+            html += "\n";
+            html += "\t# WebSocket 연결 종료\n";
+            html += "\tasync def disconnect(self):\n";
+            html += "\t\tself.keep_running = False\n";
+            html += "\t\tif self.connected and self.websocket:\n";
+            html += "\t\t\tawait self.websocket.close()\n";
+            html += "\t\t\tself.connected = False\n";
+            html += "\t\t\tprint('Disconnected from WebSocket server')\n";
+            html += "\n";
+            html += "async def main():\n";
+            html += "\t# WebSocketClient 전역 변수 선언\n";
+            html += "\twebsocket_client = WebSocketClient(SOCKET_URL)\n";
+            html += "\n";
+            html += "\t# WebSocket 클라이언트를 백그라운드에서 실행합니다.\n";
+            html += "\treceive_task = asyncio.create_task(websocket_client.run())\n";
+            html += "\n";
+            html += "\t# 실시간 항목 등록\n";
+            html += "\tawait asyncio.sleep(1)\n";
+            html += "\tawait websocket_client.send_message({ \n";
+
+            let listYn = false;
+            for(let i = 0; i < data.bodyData.length; ++ i){
+                if(data.bodyData[i].itemType == 'R'){
+                    listYn = true;
+                    html +=  "\t\t'" + data.bodyData[i].itemId +"': [{ # " + data.bodyData[i].itemNm + "\n";
+                }else if(data.bodyData[i].itemId.indexOf('-') >= 0 && data.bodyData[i].fldDataType == 'S'){
+                    // 마지막 , 제거용
+                    if(i === data.bodyData.length-1){
+                        html +=  "\t\t\t'" + data.bodyData[i].itemId.replace('-','').trim() +"': ['"+ data.bodyData[i].sampData + "'] # " + data.bodyData[i].itemNm + "\n";
+                    }else{
+                        html +=  "\t\t\t'" + data.bodyData[i].itemId.replace('-','').trim() +"': ['"+ data.bodyData[i].sampData + "'], # " + data.bodyData[i].itemNm + "\n";
+                    }
+                }else if(data.bodyData[i].itemId.indexOf('-') >= 0 && data.bodyData[i].fldDataType == 'C'){
+                    // 마지막 , 제거용
+                    if(i === data.bodyData.length-1){
+                        html +=  "\t\t\t'" + data.bodyData[i].itemId.replace('-','').trim() +"': "+ data.bodyData[i].sampData.replaceAll('"','\'') + " # " + data.bodyData[i].itemNm + "\n";
+                    } else {
+                        html +=  "\t\t\t'" + data.bodyData[i].itemId.replace('-','').trim() +"': "+ data.bodyData[i].sampData.replaceAll('"','\'') + ", # " + data.bodyData[i].itemNm + "\n";
+                    }
+                }else {
+                    // 마지막 , 제거용
+                    if(i === data.bodyData.length-1){
+                        html +=  "\t\t'" + data.bodyData[i].itemId +"': '"+ data.bodyData[i].sampData + "' # " + data.bodyData[i].itemNm + "\n";
+                    }else{
+                        html +=  "\t\t'" + data.bodyData[i].itemId +"': '"+ data.bodyData[i].sampData + "', # " + data.bodyData[i].itemNm + "\n";
+                    }
+                }
+            }
+            if(listYn){
+                html += "\t\t}]\n";
+            }
+            html += "\t})\n";
+            html += "\n";
+            html += "\t# 수신 작업이 종료될 때까지 대기\n";
+            html += "\tawait receive_task\n";
+            html += "\n";
+            html += "# asyncio로 프로그램을 실행합니다.\n";
+            html += "if __name__ == '__main__':\n";
+            html += "\tasyncio.run(main())\n";
+        }
+
+        return html;
+    }
+
+    function initJavaSampleCode(data){
+        let html = '';
+        // REST API 일 경우
+        if(true){
+            html+= 'import java.io.OutputStream;\n';
+            html+= 'import java.net.HttpURLConnection;\n';
+            html+= 'import java.net.URL;\n';
+            html+= 'import java.util.Scanner;\n';
+            html+= 'import java.util.Arrays;\n';
+            html+= '\n';
+            html += "// 접근토큰 발급\n";
+            html+= 'public class Main {\n';
+
+            if(false && true) {
+                html+= '\tpublic static void fn_au10001(String token, String jsonData){\n';
+                html+= '\t\tfn_au10001(token, jsonData, "N", "");\n';
+                html+= '\t}\n';
+                html+= '\tpublic static void fn_au10001(String token, String jsonData, String contYn, String nextKey) {\n';
+            }else{
+                html+= '\tpublic static void fn_au10001(String jsonData) {\n';
+            }
+
+            html+= '\t\ttry {\n';
+            html+= '\t\t\t// 1. 요청할 API URL\n';
+            html+= '\t\t\t// String host = "https://mockapi.kiwoom.com"; // 모의투자\n';
+            if(true){
+                html+= '\t\t\tString host = "https://api.kiwoom.com"; // 실전투자\n';
+            }else{
+                html+= '\t\t\tString host = "https://apidev.kiwoom.com"; // 실전투자\n';
+            }
+            html+= '\t\t\tString endpoint = "/oauth2/token";\n';
+            html+= '\t\t\tString urlString = host + endpoint;\n';
+            html+= '\n';
+            html+= '\t\t\tURL url = new URL(urlString);\n';
+            html+= '\t\t\tHttpURLConnection connection = (HttpURLConnection) url.openConnection();\n';
+            html+= '\n';
+            html+= '\t\t\t// 2. Header 데이터 설정\n';
+            html+= '\t\t\tconnection.setRequestMethod("POST"); // 메서드 타입\n';
+            html+= '\t\t\tconnection.setRequestProperty("Content-Type", "application/json;charset=UTF-8"); // 컨텐츠타입\n';
+            if(false){
+                html+= '\t\t\tconnection.setRequestProperty("authorization", "Bearer " + token); // 접근토큰\n';
+                html+= '\t\t\tconnection.setRequestProperty("cont-yn", contYn == null? "N": contYn); // 연속조회여부\n';
+                html+= '\t\t\tconnection.setRequestProperty("next-key", nextKey == null? "": nextKey); // 연속조회키\n';
+                html+= '\t\t\tconnection.setRequestProperty("api-id", "au10001"); // TR명\n';
+            }
+            html+= '\t\t\tconnection.setDoOutput(true);\n';
+            html+= '\n';
+            html+= '\t\t\t// 3. JSON 데이터 전송\n';
+            html+= '\t\t\ttry (OutputStream os = connection.getOutputStream()) {\n';
+            html+= '\t\t\t\tbyte[] input = jsonData.getBytes("utf-8");\n';
+            html+= '\t\t\t\tos.write(input, 0, input.length);\n';
+            html+= '\t\t\t}\n';
+            html+= '\n';
+            html+= '\t\t\t// 4. 응답 헤더 출력\n';
+            html+= '\t\t\tSystem.out.println("Code: "+ connection.getResponseCode());\n';
+            html+= '\t\t\tSystem.out.println("Header:");\n';
+            html+= '\t\t\tString[] headerKeys = {"cont-yn","next-key","api-id"};\n';
+            html+= '\t\t\tconnection.getHeaderFields().forEach((key, value) -> {\n';
+            html+= '\t\t\t\tif(Arrays.asList(headerKeys).contains(key)){\n';
+            html+= '\t\t\t\t\tSystem.out.println("    " + key + ": " + value.get(0));\n';
+            html+= '\t\t\t\t}\n';
+            html+= '\t\t\t});\n';
+            html+= '\n';
+            html+= '\t\t\t// 5. 응답 본문 출력\n';
+            html+= '\t\t\tSystem.out.println("Body:");\n';
+            html+= '\t\t\ttry (Scanner scanner = new Scanner(connection.getInputStream(), "utf-8")) {\n';
+            html+= '\t\t\t\tString responseBody = scanner.useDelimiter("\\\\A").next();\n';
+            html+= '\t\t\t\tSystem.out.println("    " + responseBody);\n';
+            html+= '\t\t\t}\n';
+            html+= '\n';
+            html+= '\t\t} catch (Exception e) {\n';
+            html+= '\t\t\te.printStackTrace();\n';
+            html+= '\t\t}\n';
+            html+= '\t}\n';
+            html+= '\n';
+            html+= '\tpublic static void main(String[] args) {\n';
+
+            if(false && true){
+                html+= '\t\t// 1. 토큰 설정\n';
+                html+= '\t\tString MY_ACCESS_TOKEN = "사용자AccessToken";\n';
+                html+= '\n';
+                html+= '\t\t// 2. 요청 데이터 JSON 문자열 생성\n';
+            }else{
+                html+= '\t\t// 1. 요청 데이터 JSON 문자열 생성\n';
+            }
+
+            // 파라미터 셋팅
+            let paramData = '';
+            // 토큰 발급
+            if(true){
+                paramData += '{';
+                paramData += '\\"grant_type\\" : \\"client_credentials\\",';
+                paramData += '\\"appkey\\" : \\"AxserEsdcredca.....\\",';
+                paramData += '\\"secretkey\\" : \\"SEefdcwcforehDre2fdvc....\\"';
+                paramData += '}';
+            // 토큰 폐기
+            }else if(false){
+                paramData += '{';
+                paramData += '\\"appkey\\" : \\"AxserEsdcredca.....\\",';
+                paramData += '\\"secretkey\\" : \\"SEefdcwcforehDre2fdvc....\\"';
+                paramData += '\\"token\\" : \\"WQJCwyqInphKnR3bSRtB9NE1lv....\\"';
+                paramData += '}';
+            }else{
+                paramData = '{';
+                // TODO 여기 너무 소스가 더러워서 수정 필요
+                // input에 repeat 타입이 있을 경우
+                let repeatYn = false;
+                for(let i = 0; i < data.bodyData.length; ++ i){
+                    if(data.bodyData[i].fldDataType == 'C'){
+                        // 마지막 , 제거용
+                        if(i === data.bodyData.length-1){
+                            paramData += '\\"' + data.bodyData[i].itemId + '\\" : '+ data.bodyData[i].sampData.replaceAll('"', '\\"') + '';
+                        }else{
+                            paramData += '\\"' + data.bodyData[i].itemId + '\\" : '+ data.bodyData[i].sampData.replaceAll('"', '\\"') + ',';
+                        }
+                    }else if(data.bodyData[i].itemType == 'R'){
+                        repeatYn = true;
+                        paramData += '\\"' + data.bodyData[i].itemId + '\\" : [{';
+                    }else if(data.bodyData[i].itemId.indexOf('-') >= 0){
+                        // 마지막 , 제거용
+                        if(i === data.bodyData.length-1){
+                            paramData += '\\"' + data.bodyData[i].itemId.replaceAll('-','').replaceAll(' ','') + '\\" : \\"' + data.bodyData[i].sampData + '\\"';
+                        }else{
+                            paramData += '\\"' + data.bodyData[i].itemId.replaceAll('-','').replaceAll(' ','') + '\\" : \\"' + data.bodyData[i].sampData + '\\",';
+                        }
+                    }else{
+                        // 마지막 , 제거용
+                        if(i === data.bodyData.length-1){
+                            paramData += '\\"' + data.bodyData[i].itemId + '\\" : \\"' + data.bodyData[i].sampData + '\\"';
+                        }else{
+                            paramData += '\\"' + data.bodyData[i].itemId + '\\" : \\"' + data.bodyData[i].sampData + '\\",';
+                        }
+                    }
+                }
+
+                if(repeatYn){
+                    paramData +=  '}]';
+                }
+                paramData += '}';
+            }
+
+            html+= '\t\tString jsonData = "'+paramData+'"; // JSON 형식의 문자열 데이터\n';
+            html+= '\n';
+            if(false && true){
+                html+= '\t\t// 3. API 실행\n';
+                html+= '\t\tfn_au10001(MY_ACCESS_TOKEN, jsonData);\n';
+                html += "\n";
+                html+= '\t\t// next-key, cont-yn 값이 있을 경우\n';
+                html+= '\t\t// fn_au10001(MY_ACCESS_TOKEN, jsonData, "Y", "nextkey..");\n';
+            }else{
+                html+= '\t\t// 2. API 실행\n';
+                html+= '\t\tfn_au10001(jsonData);\n';
+            }
+            html+= '\t}\n';
+            html+= '}\n';
+        }else{
+            html += 'import com.google.gson.Gson;\n';
+            html += 'import com.google.gson.JsonArray;\n';
+            html += 'import com.google.gson.JsonObject;\n';
+            html += 'import org.java_websocket.client.WebSocketClient;\n';
+            html += 'import org.java_websocket.handshake.ServerHandshake;\n';
+            html += '\n';
+            html += 'import java.net.URI;\n';
+            html += 'import java.net.URISyntaxException;\n';
+            html += '/*\n';
+            html += '// 해당 예제를 사용하시려면 아래와 같이 추가하시길 바랍니다.\n';
+            html += '\n';
+            html += '// 1. MAVEN -> pom.xml\n';
+            html += '<dependency>\n';
+            html += '\t<groupId>org.java-websocket</groupId>\n';
+            html += '\t<artifactId>Java-WebSocket</artifactId>\n';
+            html += '\t<version>1.5.7</version>\n';
+            html += '\tpendency>\n';
+            html += '<dependency>\n';
+            html += '\t<groupId>com.google.code.gson</groupId>\n';
+            html += '\t<artifactId>gson</artifactId>\n';
+            html += '\t<version>2.11.0</version>\n';
+            html += '</dependency>\n';
+            html += '<dependency>\n';
+            html += '\t<groupId>org.slf4j</groupId>\n';
+            html += '\t<artifactId>slf4j-api</artifactId>\n';
+            html += '\t<version>2.0.16</version>\n';
+            html += '</dependency>\n';
+            html += '\n';
+            html += '// 2. Gradle -> build.gradle\n';
+            html += '// implementation \'org.java-websocket:Java-WebSocket:1.5.3\'\n';
+            html += '// implementation \'com.google.code.gson:gson:2.10\'\n';
+            html += '// implementation \'org.slf4j:slf4j-simple:2.0.7\'\n';
+            html += '*/\n';
+            html += '\n';
+            html += 'public class MyWebSocketClient extends WebSocketClient {\n';
+            html += '\t// private static final String SOCKET_URL = "https://mockapi.kiwoom.com/oauth2/token"; // 모의투자 접속 URL\n';
+            if(true){
+                html += '\tprivate static final String SOCKET_URL = "https://api.kiwoom.com/oauth2/token"; // 접속 URL\n';
+            }else{
+                html += '\tprivate static final String SOCKET_URL = "https://apidev.kiwoom.com/oauth2/token"; // 접속 URL\n';
+            }
+            html += '\tprivate static final String ACCESS_TOKEN = "사용자AccessToken"; // 발급 받은 accessToken 입력\n';
+            html += '\tprivate static final Gson gson = new Gson();\n';
+            html += '\n';
+            html += '\tpublic MyWebSocketClient(URI serverUri) {\n';
+            html += '\t\tsuper(serverUri);\n';
+            html += '\t}\n';
+            html += '\n';
+            html += '\t@Override\n';
+            html += '\tpublic void onOpen(ServerHandshake handshake) {\n';
+            html += '\t\tSystem.out.println("서버와 연결되었습니다.");\n';
+            html += '\n';
+            html += '\t\t// 로그인 메시지 전송\n';
+            html += '\t\tJsonObject loginMessage = new JsonObject();\n';
+            html += '\t\tloginMessage.addProperty("trnm", "LOGIN");\n';
+            html += '\t\tloginMessage.addProperty("token", ACCESS_TOKEN);\n';
+            html += '\t\tsendMessage(loginMessage);\n';
+            html += '\t}\n';
+            html += '\n';
+            html += '\t@Override\n';
+            html += '\tpublic void onMessage(String message) {\n';
+            html += '\t\ttry {\n';
+            html += '\t\t\tJsonObject response = gson.fromJson(message, JsonObject.class);\n';
+            html += '\t\t\tString trnm = response.has("trnm") ? response.get("trnm").getAsString() : "";\n';
+            html += '\n';
+            html += '\t\t\tif ("LOGIN".equals(trnm)) {\n';
+            html += '\t\t\t\tif (!"0".equals(response.get("return_code").getAsString())) {\n';
+            html += '\t\t\t\t\tSystem.out.println("로그인 실패: " + response.get("return_msg").getAsString());\n';
+            html += '\t\t\t\t\tclose();\n';
+            html += '\t\t\t\t} else {\n';
+            html += '\t\t\t\t\tSystem.out.println("로그인 성공");\n';
+
+            if(false){
+                html += '\n';
+                html += '\t\t\t\t\t// CNSRLST 조건검색 목록 조회 요청\n';
+                html += '\t\t\t\t\tJsonObject conditionListRequest = new JsonObject();\n';
+                html += '\t\t\t\t\tconditionListRequest.addProperty("trnm", "CNSRLST");\n';
+                html += '\t\t\t\t\tsendMessage(conditionListRequest);\n';
+            }
+
+            if(false){
+                html += '\n';
+                html += '\t\t\t\t\t// CNSRLST 조건검색 목록 조회 요청\n';
+                html += '\t\t\t\t\tJsonObject conditionListRequest = new JsonObject();\n';
+                html += '\t\t\t\t\tconditionListRequest.addProperty("trnm", "GCNSRLST");\n';
+                html += '\t\t\t\t\tsendMessage(conditionListRequest);\n';
+            }
+
+            html += '\t\t\t\t}\n';
+            html += '\t\t\t} else if ("PING".equals(trnm)) {\n';
+            html += '\t\t\t\tsendMessage(response); // 그대로 응답\n';
+            html += '\t\t\t}\n';
+            html += '\n';
+            html += '\t\t\tif (!"PING".equals(trnm)) {\n';
+            html += '\t\t\t\tSystem.out.println("실시간 시세 서버 응답: " + response.toString());\n';
+            html += '\t\t\t}\n';
+            html += '\t\t} catch (Exception e) {\n';
+            html += '\t\t\te.printStackTrace();\n';
+            html += '\t\t}\n';
+            html += '\t}\n';
+            html += '\n';
+            html += '\t@Override\n';
+            html += '\tpublic void onClose(int code, String reason, boolean remote) {\n';
+            html += '\t\tSystem.out.println("연결 종료: " + reason);\n';
+            html += '\t}\n';
+            html += '\n';
+            html += '\t@Override\n';
+            html += '\tpublic void onError(Exception ex) {\n';
+            html += '\t\tSystem.out.println("WebSocket 오류 발생: " + ex.getMessage());\n';
+            html += '\t}\n';
+            html += '\n';
+            html += '\tprivate void sendMessage(JsonObject message) {\n';
+            html += '\t\tif (this.isOpen()) {\n';
+            html += '\t\t\ttry {\n';
+            html += '\t\t\t\tString jsonMessage = gson.toJson(message);\n';
+            html += '\t\t\t\tthis.send(jsonMessage);\n';
+            html += '\t\t\t\tSystem.out.println("Message sent: " + jsonMessage);\n';
+            html += '\t\t\t} catch (Exception e) {\n';
+            html += '\t\t\t\te.printStackTrace();\n';
+            html += '\t\t\t}\n';
+            html += '\t\t}\n';
+            html += '\t}\n';
+            html += '\n';
+            html += '\t public static void main(String[] args) {\n';
+            html += '\t\ttry {\n';
+            html += '\t\t\tMyWebSocketClient client = new MyWebSocketClient(new URI(SOCKET_URL));\n';
+            html += '\t\t\tclient.connectBlocking(); // 동기적으로 연결 대기\n';
+
+            html += '\t\t\t// 메시지 생성\n';
+            html += '\t\t\tJsonObject registerMessage = new JsonObject();\n';
+            for(let i = 0; i < data.bodyData.length; ++ i){
+                if(data.bodyData[i].itemId.indexOf('-') < 0 && data.bodyData[i].fldDataType !== 'C'){
+                    html += '\t\t\tregisterMessage.addProperty("'+ data.bodyData[i].itemId  +'", "'+ data.bodyData[i].sampData  +'"); // '+ data.bodyData[i].itemNm  +'\n';
+                }
+            }
+            html += '\n';
+
+            let checkListMap = false;
+            for(let i = 0; i < data.bodyData.length; ++ i){
+                if(data.bodyData[i].itemId.indexOf('-') >= 0 && data.bodyData[i].fldDataType === 'C') {
+                    checkListMap = true;
+                }
+            }
+            // List<Map> 여부
+            if(checkListMap){
+                html += '\t\t\t// "item" 값을 배열로 설정\n';
+                html += '\t\t\tJsonArray itemArray = new JsonArray();\n';
+                html += '\t\t\t// "item" Map 생성\n';
+                for(let i = 0; i < data.bodyData.length; ++ i){
+                    if(data.bodyData[i].itemId.indexOf('-') >= 0 && data.bodyData[i].fldDataType === 'C'){
+                        let parseData = data.bodyData[i].sampData? JSON.parse(data.bodyData[i].sampData) : '';
+                        if(parseData !== '' && parseData.length > 0){
+                            for(let j = 0; j < parseData.length; ++j){
+                                html += '\t\t\tJsonObject item'+(j===0?'':j+1)+' = new JsonObject();\n';
+                                for(const [key, value] of Object.entries(parseData[j])){
+                                    html += '\t\t\titem'+(j===0?'':j+1)+'.addProperty("'+ key +'", "'+ value +'")\n';
+                                }
+                                html += '\t\t\titemArray.add(item'+(j===0?'':j+1)+')\n';
+                            }
+                        }
+                    }
+                }
+            }else{
+                html += '\t\t\t// "item" 값을 배열로 설정\n';
+                html += '\t\t\tJsonArray itemArray = new JsonArray();\n';
+                for(let i = 0; i < data.bodyData.length; ++ i){
+                    if(data.bodyData[i].itemId.indexOf('-') >= 0 && data.bodyData[i].itemId.replace('-','').trim() === 'item'){
+                        html += '\t\t\titemArray.add("'+ data.bodyData[i].sampData  +'"); // '+ data.bodyData[i].itemNm  +'\n';
+                    }
+                }
+            }
+
+            html += '\n';
+            html += '\t\t\t// "type" 값을 배열로 설정\n';
+            html += '\t\t\tJsonArray typeArray = new JsonArray();\n';
+            for(let i = 0; i < data.bodyData.length; ++ i){
+                if(data.bodyData[i].itemId.indexOf('-') >= 0 && data.bodyData[i].itemId.replace('-','').trim() === 'type'){
+                    html += '\t\t\ttypeArray.add("'+ data.bodyData[i].sampData  +'"); // '+ data.bodyData[i].itemNm  +'\n';
+                }
+            }
+
+            html += '\n';
+            html += '\t\t\t// 실시간 항목, 종목 jsonObject 등록 \n';
+            html += '\t\t\tJsonObject dataObject = new JsonObject();\n';
+            html += '\t\t\tdataObject.add("item", itemArray);\n';
+            html += '\t\t\tdataObject.add("type", typeArray);\n';
+            html += '\n';
+            html += '\t\t\t// 실시간 항목, 종목 json 형식으로 메시지 저장 \n';
+            html += '\t\t\tregisterMessage.add("data", gson.toJsonTree(new JsonObject[]{dataObject}));\n';
+            html += '\n';
+            html += '\t\t\t// 1초 대기 \n';
+            html += '\t\t\tThread.sleep(1000);\n';
+            html += '\n';
+            html += '\t\t\t// 실시간 메시지 전송\n';
+            html += '\t\t\tclient.sendMessage(registerMessage);\n';
+            html += '\t\t} catch (URISyntaxException | InterruptedException e) {\n';
+            html += '\t\t\te.printStackTrace();\n';
+            html += '\t\t}\n';
+            html += '\t}\n';
+            html += '}\n';
+        }
+
+        return html;
+    }
+
+    function initJsSampleCode(data){
+        let html = '';
+        // REST API 일 경우
+        if(true){
+            html += "// 접근토큰 발급\n";
+            if(false){
+                html += "async function fn_au10001(token, data, cont_yn = 'N', next_key = '') {\n";
+            }else{
+                html += "async function fn_au10001(data) {\n";
+            }
+            html += "\t// 1. 요청할 API URL\n";
+            html += "\t// const host = 'https://mockapi.kiwoom.com'; // 모의투자\n";
+            if(true){
+                html += "\tconst host = 'https://api.kiwoom.com'; // 실전투자\n";
+            }else{
+                html += "\tconst host = 'https://apidev.kiwoom.com'; // 실전투자\n";
+            }
+            html += "\tconst endpoint = '/oauth2/token';\n";
+            html += "\tconst url = host + endpoint;\n";
+            html += "\n";
+            html += "\t// 2. header 데이터\n";
+            html += "\tconst headers = {\n";
+            html += "\t\t'Content-Type': 'application/json;charset=UTF-8', // 컨텐츠 타입\n";
+
+            // 토큰발급, 토큰해지가 아니면
+            if(false){
+                html += "\t\t'authorization': `Bearer ${token}`, // 접근 토큰\n";
+                html += "\t\t'cont-yn': cont_yn, // 연속 조회 여부\n";
+                html += "\t\t'next-key': next_key, // 연속 조회 키\n";
+                html += "\t\t'api-id': 'au10001' // TR명\n";
+            }
+
+            html += "\t};\n";
+            html += "\n";
+            html += "\ttry {\n";
+            html += "\t\t// 3. HTTP POST 요청\n";
+            html += "\t\tconst response = await fetch(url, {\n";
+            html += "\t\t\tmethod: 'POST',\n";
+            html += "\t\t\theaders: headers,\n";
+            html += "\t\t\tbody: JSON.stringify(data)\n";
+            html += "\t\t});\n";
+            html += "\n";
+            html += "\t\t// 응답 헤더 출력\n";
+            html += "\t\tconst responseHeaders = {\n";
+            html += "\t\t\t'next-key': response.headers.get('next-key'),\n";
+            html += "\t\t\t'cont-yn': response.headers.get('cont-yn'),\n";
+            html += "\t\t\t'api-id': response.headers.get('api-id')\n";
+            html += "\t\t};\n";
+            html += "\t\tconsole.log('code :', response.status);\n";
+            html += "\t\tconsole.log('header :', JSON.stringify(responseHeaders, null, 4));\n";
+            html += "\n";
+            html += "\t\t// 응답 본문 출력\n";
+            html += "\t\tconst responseBody = await response.json();\n";
+            html += "\t\tconsole.log('body :', JSON.stringify(responseBody, null, 4));\n";
+            html += "\n";
+            html += "\t} catch (error) {\n";
+            html += "\t\tconsole.error('요청 실패:', error);\n";
+            html += "\t}\n";
+            html += "}\n";
+            html += "\n";
+            html += "// 실행 구간\n";
+            html += "(async () => {\n";
+            if(false && true){
+                html += "\t// 1. 토큰 설정\n";
+                html += "\tconst MY_ACCESS_TOKEN = '사용자AccessToken'; // 접근 토큰\n";
+                html += "\n";
+                html += "\t// 2. 요청 데이터\n";
+            }else{
+                html += "\t// 1. 요청 데이터\n";
+            }
+            html += "\tconst params = {\n";
+            // 파라미터 정의
+            // 토큰 발급
+            if(true){
+                html += "\t\t'grant_type': 'client_credentials',  // grant_type\n";
+                html += "\t\t'appkey': 'AxserEsdcredca.....',  // 앱키\n";
+                html += "\t\t'secretkey': 'SEefdcwcforehDre2fdvc....',  // 시크릿키\n";
+                // 토큰 폐기
+            }else if(false){
+                html += "\t\t'appkey': 'AxserEsdcredca.....',  // 앱키\n";
+                html += "\t\t'secretkey': 'SEefdcwcforehDre2fdvc....',  // 시크릿키\n";
+                html += "\t\t'token': 'WQJCwyqInphKnR3bSRtB9NE1lv...',  // 토큰\n";
+                // 그외 기타
+            }else {
+                // TODO 여기 너무 소스가 더러워서 수정 필요
+                // input에 repeat 타입이 있을 경우
+                let repeatYn = false;
+                for(let i = 0; i < data.bodyData.length; ++ i){
+                    if(data.bodyData[i].fldDataType == 'C'){
+                        // 마지막 , 제거용
+                        if(i === data.bodyData.length-1){
+                            html +=  "\t\t'" + data.bodyData[i].itemId +"': "+ data.bodyData[i].sampData.replaceAll('"','\'') + " // " + data.bodyData[i].itemNm + " "+ (data.bodyData[i].itemDc ? data.bodyData[i].itemDc.replaceAll('<br/>', ' ') : '') +  "\n";
+                        }else{
+                            html +=  "\t\t'" + data.bodyData[i].itemId +"': "+ data.bodyData[i].sampData.replaceAll('"','\'') + ", // " + data.bodyData[i].itemNm + " "+ (data.bodyData[i].itemDc ? data.bodyData[i].itemDc.replaceAll('<br/>', ' ') : '') +  "\n";
+                        }
+                    }else if(data.bodyData[i].itemType == 'R'){
+                        repeatYn = true;
+                        html +=  "\t\t'" + data.bodyData[i].itemId +"': [{ // " + data.bodyData[i].itemNm + " "+ (data.bodyData[i].itemDc? data.bodyData[i].itemDc.replaceAll('<br/>', ' ') : '') +  "\n";
+                    }else if(data.bodyData[i].itemId.indexOf('-') >= 0){
+                        // 마지막 , 제거용
+                        if(i === data.bodyData.length-1){
+                            html +=  "\t\t\t'" + data.bodyData[i].itemId.replaceAll('-','').replaceAll(' ','') +"': '"+ data.bodyData[i].sampData + "' //" + data.bodyData[i].itemNm + " "+ (data.bodyData[i].itemDc? data.bodyData[i].itemDc.replaceAll('<br/>', ' ') : '') +  "\n";
+                        }else{
+                            html +=  "\t\t\t'" + data.bodyData[i].itemId.replaceAll('-','').replaceAll(' ','') +"': '"+ data.bodyData[i].sampData + "', //" + data.bodyData[i].itemNm + " "+ (data.bodyData[i].itemDc? data.bodyData[i].itemDc.replaceAll('<br/>', ' ') : '') +  "\n";
+                        }
+                    }else{
+                        // 마지막 , 제거용
+                        if(i === data.bodyData.length-1){
+                            html +=  "\t\t'" + data.bodyData[i].itemId +"': '"+ data.bodyData[i].sampData + "' // " + data.bodyData[i].itemNm + " "+ (data.bodyData[i].itemDc ? data.bodyData[i].itemDc.replaceAll('<br/>', ' ') : '') +  "\n";
+                        }else{
+                            html +=  "\t\t'" + data.bodyData[i].itemId +"': '"+ data.bodyData[i].sampData + "', // " + data.bodyData[i].itemNm + " "+ (data.bodyData[i].itemDc ? data.bodyData[i].itemDc.replaceAll('<br/>', ' ') : '') +  "\n";
+                        }
+                    }
+                }
+                if(repeatYn){
+                    html +=  "\t\t}]\n"
+                }
+            }
+            html += "\t};\n";
+            html += "\n";
+            if(false && true){
+                html += "\t// 3. API 실행\n";
+                html += "\tawait fn_au10001(MY_ACCESS_TOKEN, params);\n";
+                html += "\n";
+                html += "\t// next-key, cont-yn 값이 있을 경우\n";
+                html += "\t// await fn_au10001(MY_ACCESS_TOKEN, params, 'Y', 'nextkey..');\n";
+            }else{
+                html += "\t// 2. API 실행\n";
+                html += "\tawait fn_au10001(params);\n";
+            }
+            html += "})();\n";
+        }else{
+            // WEBSOCKET 일 경우
+            html += "// socket 정보 \n";
+            html += "// const SOCKET_URL = 'https://mockapi.kiwoom.com/oauth2/token'; // 모의투자\n";
+            if(true){
+                html += "const SOCKET_URL = 'https://api.kiwoom.com/oauth2/token'; // 실전 투자\n";
+            }else{
+                html += "const SOCKET_URL = 'https://apidev.kiwoom.com/oauth2/token'; // 실전 투자\n";
+            }
+            html += "const ACCESS_TOKEN = '사용자AccessToken';\n";
+            html += "\n";
+            html += "class WebSocketClient {\n";
+            html += "\tconstructor(uri) {\n";
+            html += "\t\tthis.uri = uri;\n";
+            html += "\t\tthis.websocket = null;\n";
+            html += "\t\tthis.connected = false;\n";
+            html += "\t}\n";
+            html += "\n";
+            html += "\t// WebSocket 서버 연결\n";
+            html += "\tconnect() {\n";
+            html += "\t\treturn new Promise((resolve, reject) => {\n";
+            html += "\t\t\tthis.websocket = new WebSocket(this.uri);\n";
+            html += "\n";
+            html += "\t\t\t// 서버 연결이 열리면 호출되는 이벤트\n";
+            html += "\t\t\tthis.websocket.onopen = () => {\n";
+            html += "\t\t\t\tthis.connected = true;\n";
+            html += "\t\t\t\tconsole.log('서버와 연결되었습니다.');\n";
+            html += "\n";
+            html += "\t\t\t\t// 로그인 패킷\n";
+            html += "\t\t\t\tconst loginPacket = {\n";
+            html += "\t\t\t\t\ttrnm: 'LOGIN',\n";
+            html += "\t\t\t\t\ttoken: ACCESS_TOKEN\n";
+            html += "\t\t\t\t};\n";
+            html += "\n";
+            html += "\t\t\t\tconsole.log('실시간 시세 서버로 로그인 패킷을 전송합니다.');\n";
+            html += "\t\t\t\t// 웹소켓 연결 시 로그인 정보 전달\n";
+            html += "\t\t\t\tthis.sendMessage(loginPacket);\n";
+            html += "\t\t\t\tresolve();\n";
+            html += "\t\t\t};\n";
+            html += "\n";
+            html += "\t\t\t// 에러 발생 시 호출되는 이벤트\n";
+            html += "\t\t\tthis.websocket.onerror = (error) => {\n";
+            html += "\t\t\t\tconsole.error(`Connection error: ${error}`);\n";
+            html += "\t\t\t\treject(error);\n";
+            html += "\t\t\t};\n";
+            html += "\n";
+            html += "\t\t\t// 서버 연결이 닫혔을 때 호출되는 이벤트\n";
+            html += "\t\t\tthis.websocket.onclose = () => {\n";
+            html += "\t\t\t\tconsole.log('WebSocket 연결이 종료되었습니다.');\n";
+            html += "\t\t\t\tthis.connected = false;\n";
+            html += "\t\t\t};\n";
+            html += "\n";
+            html += "\t\t\t// 서버로부터 메시지를 수신할 때 호출되는 이벤트\n";
+            html += "\t\t\tthis.websocket.onmessage = (event) => {\n";
+            html += "\t\t\t\tconst response = JSON.parse(event.data);\n";
+            html += "\n";
+            html += "\t\t\t\t// 메시지 유형이 LOGIN일 경우 로그인 시도 결과 체크\n";
+            html += "\t\t\t\tif (response.trnm === 'LOGIN') {\n";
+            html += "\t\t\t\t\tif (response.return_code !== 0) {\n";
+            html += "\t\t\t\t\t\tconsole.error('로그인 실패:', response.return_msg);\n";
+            html += "\t\t\t\t\t\tthis.disconnect();\n";
+            html += "\t\t\t\t\t} else {\n";
+            html += "\t\t\t\t\t\tconsole.log('로그인 성공하였습니다.');\n";
+            if(false){
+                html += "\n";
+                html += "\t\t\t\t\t\tconsole.log('조건검색 목록조회 패킷을 전송합니다.');\n";
+                html += "\t\t\t\t\t\tthis.sendMessage({ trnm: 'CNSRLST' });\n";
+            }
+            if(false){
+                html += "\n";
+                html += "\t\t\t\t\t\tconsole.log('조건검색 목록조회 패킷을 전송합니다.');\n";
+                html += "\t\t\t\t\t\tthis.sendMessage({ trnm: 'GCNSRLST' });\n";
+            }
+            html += "\t\t\t\t\t}\n";
+            html += "\t\t\t\t} \n";
+            html += "\t\t\t\t// 메시지 유형이 PING일 경우 수신값 그대로 송신{\n";
+            html += "\t\t\t\telse if (response.trnm === 'PING') {\n";
+            html += "\t\t\t\t\tthis.sendMessage(response);\n";
+            html += "\t\t\t\t}\n";
+            html += "\n";
+            html += "\t\t\t\tif (response.trnm !== 'PING') {\n";
+            html += "\t\t\t\t\tconsole.log('실시간 시세 서버 응답 수신:', response);\n";
+            html += "\t\t\t\t}\n";
+            html += "\t\t\t};\n";
+            html += "\t\t});\n";
+            html += "\t}\n";
+            html += "\n";
+            html += "\t// websocket 메시지 전송 \n";
+            html += "\tsendMessage(message) {\n";
+            html += "\t\tif (this.connected && this.websocket) {\n";
+            html += "\t\t\tthis.websocket.send(JSON.stringify(message));\n";
+            html += "\t\t\tconsole.log(`Message sent:`, message);\n";
+            html += "\t\t} else {\n";
+            html += "\t\t\tconsole.warn('WebSocket 연결이 없습니다.');\n";
+            html += "\t\t}\n";
+            html += "\t}\n";
+            html += "\n";
+            html += "\t// websocket 강제 종료\n";
+            html += "\tdisconnect() {\n";
+            html += "\t\tif (this.websocket) {\n";
+            html += "\t\t\tthis.websocket.close();\n";
+            html += "\t\t\tthis.connected = false;\n";
+            html += "\t\t\tconsole.log('Disconnected from WebSocket server');\n";
+            html += "\t\t}\n";
+            html += "\t}\n";
+            html += "}\n";
+            html += "\n";
+            html += "// 실시간 호출 함수\n";
+            html += "async function main() {\n";
+            html += "\tconst websocketClient = new WebSocketClient(SOCKET_URL);\n";
+            html += "\tawait websocketClient.connect();\n";
+            html += "\n";
+            html += "\tsetTimeout(() => {\n";
+            html += "\t\twebsocketClient.sendMessage({\n";
+
+            let listYn = false;
+            for(let i = 0; i < data.bodyData.length; ++ i){
+                if(data.bodyData[i].itemType == 'R'){
+                    listYn = true;
+                    html +=  "\t\t\t'" + data.bodyData[i].itemId +"': [{ // " + data.bodyData[i].itemNm + "\n";
+                }else if(data.bodyData[i].itemId.indexOf('-') >= 0 && data.bodyData[i].fldDataType == 'S'){
+                    // 마지막 , 제거용
+                    if(i === data.bodyData.length-1){
+                        html +=  "\t\t\t\t'" + data.bodyData[i].itemId.replace('-','').trim() +"': ['"+ data.bodyData[i].sampData + "'] // " + data.bodyData[i].itemNm + "\n";
+                    }else{
+                        html +=  "\t\t\t\t'" + data.bodyData[i].itemId.replace('-','').trim() +"': ['"+ data.bodyData[i].sampData + "'], // " + data.bodyData[i].itemNm + "\n";
+                    }
+                }else if(data.bodyData[i].itemId.indexOf('-') >= 0 && data.bodyData[i].fldDataType == 'C'){
+                    // 마지막 , 제거용
+                    if(i === data.bodyData.length-1){
+                        html +=  "\t\t\t\t'" + data.bodyData[i].itemId.replace('-','').trim() +"': "+ data.bodyData[i].sampData.replaceAll('"','\'') + " // " + data.bodyData[i].itemNm + "\n";
+                    }else{
+                        html +=  "\t\t\t\t'" + data.bodyData[i].itemId.replace('-','').trim() +"': "+ data.bodyData[i].sampData.replaceAll('"','\'') + ", // " + data.bodyData[i].itemNm + "\n";
+                    }
+                }else {
+                    // 마지막 , 제거용
+                    if(i === data.bodyData.length-1){
+                        html +=  "\t\t\t'" + data.bodyData[i].itemId +"': '"+ data.bodyData[i].sampData + "' // " + data.bodyData[i].itemNm + "\n";
+                    }else{
+                        html +=  "\t\t\t'" + data.bodyData[i].itemId +"': '"+ data.bodyData[i].sampData + "', // " + data.bodyData[i].itemNm + "\n";
+                    }
+                }
+            }
+            if(listYn){
+                html += "\t\t\t}]\n";
+            }
+
+            html += "\t\t});\n";
+            html += "\t}, 1000);\n";
+            html += "}\n";
+            html += "\n";
+            html += "// 메인 실행\n";
+            html += "main();\n";
+        }
+        return html;
+    }
+
+    function initCodeHighlight(){
+        // 소스 코드 영역 초기화
+        $('pre > code').each(function (){
+            const codeBlock = $(this);
+            delete codeBlock[0].dataset.highlighted;
+
+            // highlight 적용
+            hljs.highlightElement(codeBlock[0]);
+        });
+    }
+
+    // API 파라미터 조회
+    async function getExampleParameter(){
+        let result;
+        $.ajax({
+            type: "GET"
+            , async: false
+            , url: "https://openapi.kiwoom.com/guide/getExampleParameter"
+            , data: {apiId: 'au10001'}
+            , success: function (rst) {
+                if(rst.resp_code == '0'){
+                    result = rst.resp_data.in;
+                }
+            }
+            , error: function (err) {
+                console.log(err);
+            }
+        });
+        return result;
+    };
+
+    // 코드 복사용
+    function copyClibBoard(copyTarget) {
+
+        copyTargetCode = $(copyTarget).parent().next().find('.hljs');
+        let copyTargeContent = ``;
+        for(const copy of copyTargetCode) { 
+        	copyTargeContent += $(copy).text()+`
+`;
+        }
+        var inp = document.createElement("textarea");
+        inp.setAttribute("id", "copy");
+        document.body.appendChild(inp);
+        inp.value = copyTargeContent.trim();
+        inp.select();
+        document.execCommand('Copy');
+        document.body.removeChild(inp);
+
+        // 복사 완료 아이콘 변경
+        $(copyTarget).addClass('active');
+        // toast 메시지
+        portalCommon.toastMessage("clipboard에 복사되었습니다.");
+        // 2초 후 원복
+        setTimeout(() => {
+            $(copyTarget).removeClass('active');
+        }, 2000);
+    }
+
+</script>
+</section>
+
+        </section>
+    </div>
+</main>
+
+
+<script type="text/javascript">
+
+    let nowApiId = '';
+    let nowJobTpCode = '';
+    // 직전 조회된 키워드
+    let beforeKeyword = '';
+    // JSON 다운로딩중 체크
+    let jsonDownloading = false;
+
+    $(document).ready(function() {
+        document.title = 'API 가이드 | 키움 REST API';
+
+        $("#guideGrpNm").text();
+
+        // api autocomplete 셋팅
+        searchAutocompleteInit();
+
+        // 중분류 값이 있을경우
+        let jobTpCode = '';
+        if(jobTpCode){
+            // 상단 대분류값 셋팅을 초기화하고 jobTpCode에 해당하는 대분류값을 active
+            $('#guideTpItem_' + jobTpCode).closest('.guide-menu').addClass('on');
+            $('#guideTpItem_' + jobTpCode).closest('.guide-menu').find('.guide-menu-a').addClass('menu-active');
+            $('#guideTpItem_' + jobTpCode).find('a').addClass('menu-active');
+        }else{
+            // 중분류 없을 경우 대분류로 셋팅
+            let $activeMenu = $('.guide-menu[data-jobTp="CERT_TP"]');
+            $activeMenu.addClass('on');
+            $activeMenu.find('.guide-menu-a').addClass('menu-active');
+            $activeMenu.find('ul li:first a').addClass('menu-active');
+        }
+
+        // JSON 다운로드
+        $('#btnDownloadJson').on('click', async () => {
+            // JSON 다운로드 중복 클릭 방지
+            if(jsonDownloading) {
+                $.alert('JSON 문서 다운로드 중입니다.');
+                return;
+            }
+
+            // JSON 다운로딩중 체크
+            jsonDownloading = true;
+
+            // API 정보 조회
+            let apiInfoList = await portalCommon.getApiInfoListAjax("/guide/getApiInfoListAjax");
+            let errorCodeList = await portalCommon.getErrorCodeListAjax("/errorcode/getErrorCodeListAjax");
+
+            // 데이터를 조회 못했을 경우
+            if(!apiInfoList) return
+
+            try {
+                // Excel 생성
+                await portalCommon.makeJsonFile(apiInfoList, errorCodeList);
+            } catch(e){
+                $.alert("JSON 생성 과정에 오류가 발생했습니다.");
+                console.log(e);
+            } finally {
+                // flag 초기화
+                jsonDownloading = false;
+            }
+        });
+
+    })
+
+    // api autocomplete 셋팅
+    function searchAutocompleteInit() {
+        
+        $("#searchApiName").autocomplete({
+            source:function(request,response) {
+                // array값 들어갈 장소 (조회 후에 update)
+            },
+            focus:function(event,ui) {
+                // 방향키 꺼짐 방지
+                return false;
+            },
+            select: function(event, ui) {
+                // 선택이벤트
+                
+                $(this).val(ui.item.name);
+                // 서치
+                apiGuideContents(ui.item.jobTpCode, $("#guideTpItem_"+ui.item.jobTpCode).children('a').text(), ui.item.id, ui.item.name);
+                
+                
+                return false;
+            },
+            open:function() {
+                // 자동완성 필터링
+                
+                const inputText = $("#searchApiName").val().toLowerCase();
+                
+                $(".ui-autocomplete li").each(function() {
+                    let suggestion = $(this).text();
+                    const apiNmIndex = suggestion.toLowerCase().lastIndexOf('>');;
+                    const textIndex = suggestion.toLowerCase().substr(apiNmIndex).indexOf(inputText);
+                    const index = apiNmIndex+textIndex;
+
+                    if(index != -1) {
+                        const highlightedPart = suggestion.substr(index, inputText.length);//+'</strong>'
+                        suggestion = suggestion.substring(0,index) + highlightedPart + suggestion.substring(index + inputText.length);
+                        $(this).html(suggestion);
+                    }
+                })
+            }
+        })
+    }
+    
+    // api메뉴 선택 event
+    function apiGuideSelect(jobTpCode,target,apiNm) {
+
+        // 대분류 눌렀을때
+        if($(target).hasClass('guide-menu-a')) {
+            // 대분류 active 삭제
+            $('.guide-menu .guide-menu-a').removeClass('menu-active');
+            // 이미 자기가 펼쳐져 있는데 자기를 눌렀을때 -> 접기
+            if($(target).closest('.guide-menu').hasClass('on')){
+                $(target).closest('.guide-menu').removeClass('on')
+            }
+            // 다른 대분류를 눌렀을때
+            else {
+                $('.guide-menu').removeClass('on');
+                $(target).closest('.guide-menu').addClass('on')
+            }
+        }
+        // 소분류 눌렀을때
+        else{
+            // 이전에 누른 대분류 비활성화
+            $('.guide-menu-wrap .guide-menu li a, .guide-menu .guide-menu-a').removeClass('menu-active');
+            // 대메뉴 전부 접기
+            $('.guide-menu').removeClass('on');
+            // 소분류 눌렀을때 상위 부모 active
+            $(target).closest('.guide-menu').find('.guide-menu-a').addClass('menu-active');
+            // 소분류 눌렀을때 상위 부모 펼치기
+            $(target).closest('.guide-menu').addClass('on');
+            // 컨텐츠 내용 표시
+            apiGuideContents(jobTpCode,apiNm,'','');
+        }
+
+        // 현재 누른 메뉴 active
+        $(target).addClass('menu-active');
+    }
+
+    // API 검색 이벤트
+    function searchApiEvent() {
+        
+        // 입력된 키워드
+        const searchKeyword = $("#searchApiName").val();
+        const searchKeywordLength = searchKeyword.length;
+        if(window.event.keyCode==13){ // 엔터 입력시
+            // api리스트 검색
+            searchApi(searchKeyword);
+        } else if (searchKeywordLength > 1) { // 두번째 글자 입력했을 경우부터 조회 로직 태움
+            // 세번째 글자부터 그 이전 조회된 키워드와 비교하여 같으면 서버조회 안함 (동일 리스트에서 autocomplete으로 필터링만 해도 됨)
+            // 이전 검색한 키워드가 있을경우에도 비교 
+            if((searchKeywordLength > 2 || beforeKeyword.length == 2) && beforeKeyword!='' && beforeKeyword.substr(0,2) == searchKeyword.substr(0,2) ) {
+                return;
+            }
+            // 입력한 문자열 중에서 마지막 입력된 문자엶을 제외하고 api리스트 검색 (마지막 입력된 문자는 autocomplete으로 필터링 됨) 
+            searchApi(searchKeyword.substr(0,searchKeywordLength-1));
+        } else {
+        	$("#searchApiName").autocomplete('option','source', function(request,response) {});
+        	$(".ui-autocomplete").empty();
+        	beforeKeyword = '';
+        }
+    } 
+
+    // api리스트 검색
+    function searchApi(searchKeyword) {
+        if(searchKeyword == '') {
+            searchKeyword = $("#searchApiName").val();  
+        }
+        if(searchKeyword!='') {
+        	
+	        if(beforeKeyword != searchKeyword) {
+	            beforeKeyword = searchKeyword;
+	            $.ajax({
+	                type:'GET',
+	                dataType : "JSON",
+	                url : "/guide/apiGuideList",
+	                data : {searchApi : searchKeyword },
+	                success: function(data) {
+	                    let rpnsMap = data.rpnsMap;
+	                    
+	                    if(rpnsMap!=undefined && rpnsMap.length > 0) {
+	
+	                        rpnsMap.forEach(function(data,index) {
+	                            // 1뎁스에 해당하는 부분
+	                            const deps1 = $("#guideTpItem_"+data.jobTpCode).parent().prev().text();
+	                            // 2뎁스에 해당하는 부분
+	                            const deps2 = $("#guideTpItem_"+data.jobTpCode).children('a').text();
+	                            
+	                            // autocomplete 요소로 등록(value,label)
+	                            data.value = data.id;
+	                            data.label = deps1+' > '+deps2+' > '+data.name;
+	                            data.key   = data.jobTpCode;
+	                        })
+	                        
+	                        // 새로 조회해온 array결과 값으로 업데이트
+	                        $("#searchApiName").autocomplete('option','source', function(request,response) {
+	                            // 자동완성 데이터 입력              
+	                            const inputText = request.term.toLowerCase();
+	                            const filtereditItems = rpnsMap.filter(item => (item.name.toLowerCase()+item.id.toLowerCase()).includes(inputText));
+	                            response(filtereditItems);
+	                        });
+	                        
+	                        $("#searchApiName").autocomplete('search');
+	                        
+	                        // 버튼 클릭시 조회 후 드롭다운 표시
+	                        /* if(!$('.ui-autocomplete').is(':visible')) {
+	                            $('.ui-autocomplete').show();
+	                            $("#searchApiName").focus();
+	                        } */
+	                    }
+	                }
+	            })
+	        } else {
+	            $("#searchApiName").autocomplete('search');
+	        }
+        }
+    }
+    
+    // api정보상세 조회
+    function apiGuideContents(jobTpCode, jobNm, apiId, apiNm) {
+        this.nowJobTpCode = jobTpCode;
+        $.ajax({
+            type:'GET',
+            dataType : "html",
+            url : '/guide/apiGuideContents/'+jobTpCode+'/'+apiId,
+            success: function(data) {
+                $("#apiGuideContent").empty();
+                $("#apiGuideContent").append(data);
+
+                // apiId값이 있을경우
+                if (apiId !='') {
+                    this.nowApiId = apiId;
+                    // 우측 컨텐츠영역 타이틀
+                    $("#selectTr").empty();
+                    $("#selectTr").html('<h3>'+apiNm+'</h3>'+apiId);
+
+                    // 이전에 누른 대분류 비활성화
+                    $('.guide-menu-wrap .guide-menu li a, .guide-menu .guide-menu-a').removeClass('menu-active');
+                    // 대메뉴 전부 접기
+                    $('.guide-menu').removeClass('on');
+
+                    // 소분류 눌렀을때 상위 부모 active
+                    let $menuTarget = $('#guideTpItem_'+jobTpCode);
+                    $menuTarget.closest('.guide-menu').find('.guide-menu-a').addClass('menu-active');
+                    // 소분류 눌렀을때 상위 부모 펼치기
+                    $menuTarget.closest('.guide-menu').addClass('on');
+                    // 현재 누른 메뉴 active
+                    $menuTarget.find('a').addClass('menu-active');
+                }
+            }
+        })
+    }
+
+    // api정보 Tr선택  I/O조회
+    function apiGuideTrIo(apiId, apiNm,jobTpCode) {
+        if( apiId != this.nowApiId) {
+            this.nowApiId = apiId; 
+            
+            apiGuideContents(jobTpCode, $("#guideTpItem_"+jobTpCode).children('a').text(), apiId, apiNm);
+
+        }
+    }
+</script>
+
+<!-- Excel 생성  -->
+<script type="text/javascript">
+    // 엑셀 다운로딩중 체크
+    let excelDownloading = false;
+
+    // 엑셀 다운로드 버튼 클릭시
+    $('#btnDownloadExcel').on('click', async () => {
+        // 엑셀 다운로드 중복 클릭 방지
+        if(excelDownloading) {
+            $.alert('EXCEL 문서 다운로드 중입니다.');
+            return;
+        }
+
+        // 엑셀 다운로드 중
+        excelDownloading = true;
+
+        // API 정보 조회
+        let apiInfoList = await portalCommon.getApiInfoListAjax("/guide/getApiInfoListAjax");
+        let errorCodeList = await portalCommon.getErrorCodeListAjax("/errorcode/getErrorCodeListAjax");
+
+        // 데이터를 조회 못했을 경우
+        if(!apiInfoList) return
+
+        try {
+            // Excel 생성
+            await portalCommon.makeExcelFile(apiInfoList, errorCodeList);
+        } catch(e){
+            $.alert("EXCEL 생성 과정에 오류가 발생했습니다.");
+            console.log(e);
+        } finally {
+            // flag 초기화
+            excelDownloading = false;
+        }
+    });
+</script>
+
+<!-- PDF 생성  -->
+<script type="text/javascript">
+    // PDF 다운로딩중 체크
+    let pdfDownloading = false;
+
+    // PDF 다운로드 버튼 클릭시
+    $('#btnDownloadBtnPdf').on('click', async () => {
+        // 엑셀 다운로드 중복 클릭 방지
+        if(pdfDownloading) {
+            $.alert('PDF 문서 다운로드 중입니다.');
+            return;
+        }
+
+        // PDF 다운로딩중 체크
+        pdfDownloading = true;
+
+        // API 정보 조회
+        let apiInfoList = await portalCommon.getApiInfoListAjax("/guide/getApiInfoListAjax");
+        let errorCodeList = await portalCommon.getErrorCodeListAjax("/errorcode/getErrorCodeListAjax");
+
+        // 데이터를 조회 못했을 경우
+        if(!apiInfoList) return
+
+        try {
+            // PDF 다운로드
+            await portalCommon.generatePDF(apiInfoList, errorCodeList);
+        } catch(e){
+            $.alert("PDF 생성 과정에 오류가 발생했습니다.");
+            console.log(e);
+        } finally {
+            // PDF 다운로딩중 체크
+            pdfDownloading = false;
+        }
+    });
+</script>
+
+
+
+
+
+		
+
+
+<footer id="footer">
+    <div class="footer-inner">
+        <div class="footer-copyright-area">
+            <h1 class="footer-title">
+                <a href="/" class="open-api-footer-logo" title="REST API">
+                    <span class="text-blind">REST API</span>
+                </a>
+            </h1>
+
+        </div>
+        <nav class="openApi-footer-gnb">
+            <h2 class="blind">하단 메뉴</h2>
+            <ul class="footer-gnb-list">
+                <li><a href="https://www.kiwoom.com/h/ir/main" target="_blank">회사소개</a></li>
+                <li><a href="https://www.kiwoom.com/h/customer/financeguide/VClauseListView" target="_blank">서비스약관</a></li>
+                <li><a href="https://www.kiwoom.com/h/customer/financeguide/VPersonalDataPolicyView" target="_blank">개인정보 처리방침</a></li>
+            </ul>
+        </nav>
+    </div>
+</footer>
+<div id="floatingArea">
+	 
+      
+
+
+
+
+
+
+     
+    <button type="button" class="btn_top"><span class="text-blind">TOP</span></button>
+</div>
+
+<script type="text/javascript">
+    const cMenu = $currentMenus.filter(function(n){
+        return (n.mid == '02020000' && n.mpath != '');
+    });
+
+    // 모바일일 경우 (태블릿 X)
+    if(window.GLOBAL_deviceType === '02' && cMenu.length){
+        $.xmit(cMenu[0].mpath);
+    }
+
+    $(document).ready(() => {
+        if('02020000' === '06000000' && window.GLOBAL_deviceType === '01'){
+            setTimeout(() => {
+                $.alert({content: "태블릿 환경에선 로그인하실 수 없습니다. PC 환경에서 접속해주시길 바랍니다.", onclose: () => {$.xmit("/main/home")}});
+            }, 100);
+        }
+    });
+
+</script>
+
+
+
+	</div>
+</body>
+</html>
