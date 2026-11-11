@@ -194,7 +194,19 @@ type EvaluationPlan struct {
 	Components  []Component `json:"components"`
 }
 
+type SnapshotHolding struct {
+	Market           string   `json:"market"`
+	Symbol           string   `json:"symbol"`
+	Currency         string   `json:"currency"`
+	Quantity         *float64 `json:"quantity"`
+	Price            *float64 `json:"price"`
+	EvaluationAmount *float64 `json:"evaluation_amount"`
+}
+
 type Snapshot struct {
+	Holdings     []SnapshotHolding `json:"holdings,omitempty"`
+	NativeTotals []NativeTotal     `json:"native_currency_totals,omitempty"`
+
 	// Projection-only continuity evidence; never changes persisted schema v1/v2.
 	ContinuityReason string        `json:"-"`
 	FlowCoverage     *FlowCoverage `json:"flow_coverage,omitempty"`
@@ -205,11 +217,11 @@ type Snapshot struct {
 	LogicalDate      string        `json:"logical_date"`
 	TS               time.Time     `json:"ts"`
 	AsOf             time.Time     `json:"as_of"`
-	NAVKRW           float64       `json:"nav_krw"`
+	NAVKRW           *float64      `json:"nav_krw"`
 	NAVBasis         string        `json:"nav_basis"`
 	BreakBefore      bool          `json:"break_before"`
 	Components       []Component   `json:"components"`
-	ExchangeRate     ExchangeRate  `json:"exchange_rate"`
+	ExchangeRate     *ExchangeRate `json:"exchange_rate"`
 	CashFlows        []CashFlow    `json:"cash_flows"`
 	AdjustmentStatus string        `json:"adjustment_status"`
 }

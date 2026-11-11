@@ -523,13 +523,9 @@ export function IndicesWorkbenchPage() {
   const rangeCount = indexRangeCount(activePoints.map(point => point.timestamp), effectiveRange);
   const activeFirst = rangeCount ? activePoints[activePoints.length - rangeCount] : undefined;
   const activeLast = activeEntry?.points.at(-1);
-  const calculationAllowed = timeframe !== "intraday"
-    ? visibleKeys.every(key => currentSeries[key]?.source === "stored")
-    : visibleKeys.every(key =>
-    key.startsWith("major:") && !currentTiles[key.slice(6)]?.requestError);
-  const effectiveIndicators = effectiveIndexIndicators(indicators, calculationAllowed);
+  const effectiveIndicators = effectiveIndexIndicators(indicators, activePoints.length);
   const activeRangeReturn =
-    calculationAllowed && activeFirst && activeLast && activeFirst.value !== 0
+    activeFirst && activeLast && activeFirst.value !== 0
       ? (activeLast.value / activeFirst.value - 1) * 100
       : null;
 
@@ -822,12 +818,11 @@ export function IndicesWorkbenchPage() {
               <button
                 key={key}
                 onClick={() => toggleIndicator(key)}
-                disabled={key !== "volume" && !calculationAllowed}
-                aria-pressed={effectiveIndicators[key]}
+                                aria-pressed={effectiveIndicators[key]}
                 className={`ds-btn ds-btn--sm ${effectiveIndicators[key] ? "ds-btn--primary" : "ds-btn--utility"}`}
               >
                 {effectiveIndicators[key] && <Check className="ds-icon ds-icon--sm" />}
-                {label}
+                {label}{key !== "volume" && indicators[key] && !effectiveIndicators[key] ? " · 자료 부족" : ""}
               </button>
             ))}
           </div>
@@ -899,7 +894,7 @@ export function IndicesWorkbenchPage() {
               indicators={effectiveIndicators}
               tool={tool}
               rangePreset={effectiveRange}
-              normalize={normalize && calculationAllowed}
+              normalize={normalize}
               showDate={timeframe !== "intraday"}
               clearDrawingsToken={clearDrawingsToken}
               resetViewToken={resetViewToken}

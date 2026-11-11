@@ -198,8 +198,8 @@ func TestN13U1AutomaticLedgerKSTWindowAcrossETDST(t *testing.T) {
 		if to.Format("2006-01-02") != at.In(kstZone).Format("2006-01-02") || to.Sub(from) != 35*24*time.Hour || !to.AddDate(0, 0, 1).After(at) {
 			t.Fatal(date, start, end, at)
 		}
-		previous := p.Snapshot{LogicalDate: cutoff.AddDate(0, 0, -1).In(portfolioAutomationET()).Format("2006-01-02"), AsOf: at.Add(-24 * time.Hour), NAVKRW: 100}
-		current := p.Snapshot{LogicalDate: date, AsOf: at, NAVKRW: 101, AdjustmentStatus: "adjusted", FlowCoverage: &p.FlowCoverage{Status: "complete", From: from.Format("2006-01-02"), To: to.Format("2006-01-02")}}
+		previous := p.Snapshot{LogicalDate: cutoff.AddDate(0, 0, -1).In(portfolioAutomationET()).Format("2006-01-02"), AsOf: at.Add(-24 * time.Hour), NAVKRW: finitePortfolioPointer(100)}
+		current := p.Snapshot{LogicalDate: date, AsOf: at, NAVKRW: finitePortfolioPointer(101), AdjustmentStatus: "adjusted", FlowCoverage: &p.FlowCoverage{Status: "complete", From: from.Format("2006-01-02"), To: to.Format("2006-01-02")}}
 		if points := p.CalculateTWR([]p.Snapshot{previous, current}); len(points) != 2 || points[1].DailyReturn == nil {
 			t.Fatal(points)
 		}

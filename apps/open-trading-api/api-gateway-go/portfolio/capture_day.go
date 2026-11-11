@@ -278,7 +278,7 @@ func (s *Store) CaptureDay(cache OverviewCache, plan EvaluationPlan, rate Exchan
 	for _, a := range cache.Overview.Accounts {
 		accounts[a.Broker+"\x00"+a.AccountRef] = a
 	}
-	freshness := cache.Mode == RefreshDailyFull && !cache.StartedAt.IsZero() && !cache.CompletedAt.Before(cache.StartedAt) && !cache.StartedAt.Before(plan.Cutoff.Add(10*time.Minute)) && SnapshotLogicalDateAt(cache.StartedAt) == plan.LogicalDate && SnapshotLogicalDateAt(cache.CompletedAt) == plan.LogicalDate && SnapshotLogicalDateAt(cache.Overview.AsOf) == plan.LogicalDate && SnapshotLogicalDateAt(now) == plan.LogicalDate
+	freshness := cache.Mode == RefreshDailyFull && !cache.StartedAt.IsZero() && !cache.CompletedAt.Before(cache.StartedAt) && (plan.Status == "manual" || !cache.StartedAt.Before(plan.Cutoff.Add(10*time.Minute))) && SnapshotLogicalDateAt(cache.StartedAt) == plan.LogicalDate && SnapshotLogicalDateAt(cache.CompletedAt) == plan.LogicalDate && SnapshotLogicalDateAt(cache.Overview.AsOf) == plan.LogicalDate && SnapshotLogicalDateAt(now) == plan.LogicalDate
 	for i := range day.Accounts {
 		status := &day.Accounts[i]
 		status.State = "partial"
@@ -433,7 +433,7 @@ func (s *Store) verifyPerformanceAccount(date string, a CaptureAccountState) *Sn
 		if e != nil || !reflect.DeepEqual(saved, row) {
 			return nil
 		}
-		if row.Scope == "global" {
+		if row.Scope == "global" && row.NAVKRW != nil {
 			copy := row
 			global = &copy
 		}

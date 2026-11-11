@@ -98,7 +98,7 @@ func TestN14GGenerationAdaptersPreserveV1TransformV2KeepOverviewModesAndAutomati
 		t.Fatalf("legacy alias=%s bytes_equal=%v err=%v", alias, bytes.Equal(preserved, v1Raw), err)
 	}
 	history, err := candidateStore.History(v2.Broker, n14GNewRef, v2.Scope)
-	if err != nil || len(history) != 2 || history[0].AccountRef != n14GNewRef || history[0].NAVKRW != v2.NAVKRW {
+	if err != nil || len(history) != 2 || history[0].AccountRef != n14GNewRef || *history[0].NAVKRW != *v2.NAVKRW {
 		t.Fatalf("candidate history=%#v err=%v", history, err)
 	}
 	candidateOverview := NewOverviewStore(candidate)
@@ -151,7 +151,7 @@ func TestN14GGenerationAdapterRejectsConflictingSameDayV2Amount(t *testing.T) {
 		t.Fatal(err)
 	}
 	conflict := snapshot
-	conflict.AccountRef, conflict.NAVKRW = n14GNewRef, 2_000
+	conflict.AccountRef, conflict.NAVKRW = n14GNewRef, floatPtr(2_000)
 	if _, _, err := NewStore(candidate).Write(conflict); err != nil {
 		t.Fatal(err)
 	}

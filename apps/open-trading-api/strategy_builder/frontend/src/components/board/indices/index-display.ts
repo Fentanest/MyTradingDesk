@@ -53,7 +53,21 @@ export function retainIndexChart(next: TileSnapshot, previous?: TileSnapshot | n
   };
 }
 
-/** The chips and plotted lines use the same effective selection. */
-export function effectiveIndexIndicators<T extends { ma20: boolean; ma50: boolean; ma100: boolean; ma200: boolean }>(indicators: T, allowed: boolean): T {
-  return allowed ? indicators : { ...indicators, ma20: false, ma50: false, ma100: false, ma200: false };
+/** Each indicator uses the received series length; source proof is not an input. */
+export function effectiveIndexIndicators<T extends { ma20: boolean; ma50: boolean; ma100: boolean; ma200: boolean }>(indicators: T, bars: number): T {
+  return { ...indicators, ma20: indicators.ma20 && bars >= 20, ma50: indicators.ma50 && bars >= 50,
+    ma100: indicators.ma100 && bars >= 100, ma200: indicators.ma200 && bars >= 200 };
+}
+
+export function indexMovingAverage<T>(rows: { time: T; close: number }[], period: number) {
+  const result: { time: T; value: number }[] = [];
+  let sum = 0;
+  rows.forEach((row, index) => {
+    sum += row.close;
+    if (index >= period) sum -= rows[index - period].close;
+    if (index >= period - 1) {
+      result.push({ time: row.time, value: sum / period });
+    }
+  });
+  return result;
 }

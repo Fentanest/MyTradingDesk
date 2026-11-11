@@ -354,7 +354,7 @@ func TestKISCallGateWithoutResponse(t *testing.T) {
 		{"call_transport", "TTTC2101R", portfolioReadKISContext(context.Background())},
 		{"call_read", "READ", auth.WithKISOrigin(context.Background(), "manual")},
 		{"call_context", "TTTC2101R", portfolioReadKISContext(canceled)},
-		{"call_not_sent", "TTTC2101R", context.Background()}, // origin denied before any send
+		{"call_transport", "TTTC2101R", context.Background()}, // W5: an unclassified read reaches the mock transport
 	} {
 		raw, headers, err := client.CallWithHeaders(tc.ctx, "u", "prod", http.MethodGet, path, tc.trID, nil, nil, nil)
 		if got := kisCallGate(raw, headers, err); err == nil || got != tc.want {

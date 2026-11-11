@@ -398,7 +398,7 @@ func TestTossCashCoverageControlsSnapshotForEmptyAndSoldHoldings(t *testing.T) {
 					wantGlobal = 250000
 				}
 				for _, snapshot := range snapshots {
-					if snapshot.Scope == "global" && snapshot.NAVKRW != wantGlobal {
+					if snapshot.Scope == "global" && *snapshot.NAVKRW != wantGlobal {
 						t.Fatalf("global NAV=%v, want %v", snapshot.NAVKRW, wantGlobal)
 					}
 				}

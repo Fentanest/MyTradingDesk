@@ -4,13 +4,14 @@ package handlers
 // selected axes, but it does not replay a price snapshot when a server deadline
 // expires. Calendar evidence decides whether an axis is open; the server then
 // applies daily_close -> feed_snapshot -> holding_snapshot on a closed axis and
-// derives the day direction from verified provider closes in the core history cache.
+// derives the day direction from received provider closes in the core history cache.
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/big"
 	"net/http"
 	"os"
@@ -312,7 +313,7 @@ func nextProjectionAxisTransition(reader LiveCalendarReader, market, axis string
 }
 
 func projectionDTOPrice(dto lastKnownPriceDTO, market, axis string) (validatedProjectionPrice, bool) {
-	if dto.Price == nil || *dto.Price <= 0 {
+	if dto.Price == nil || *dto.Price <= 0 || math.IsNaN(*dto.Price) || math.IsInf(*dto.Price, 0) {
 		return validatedProjectionPrice{}, false
 	}
 	price := validatedProjectionPrice{
@@ -378,10 +379,10 @@ func projectionFeedSnapshot(ctx context.Context, deps *Deps, market, axis, symbo
 
 func projectionDisplayPrice(ctx context.Context, deps *Deps, account portfoliomodel.Account, holding portfoliomodel.Holding, venue string, axis projectionAxisStateRequest, at time.Time) (validatedProjectionPrice, string, string) {
 	open, known := projectionAxisStateAt(projectionCalendarReader(deps), holding.Market, axis.Axis, at)
-	if !known {
-		return validatedProjectionPrice{}, "unknown", "axis_state_unknown"
+	actualState := "unknown"
+	if known {
+		actualState = "closed"
 	}
-	actualState := "closed"
 	if open {
 		actualState = "open"
 	}
@@ -390,7 +391,7 @@ func projectionDisplayPrice(ctx context.Context, deps *Deps, account portfoliomo
 		lastKnownAxis = map[string]string{"J": "krx", "NX": "nxt", "UN": "unified"}[strings.ToUpper(axis.Axis)]
 	}
 	dailyCloseReason := ""
-	if !open {
+	if known && !open {
 		market := strings.ToLower(holding.Market)
 		eligible, requireDate, policyKnown := lastKnownDailyClosePolicy(deps, market, lastKnownAxis, at)
 		if policyKnown && eligible {
@@ -409,6 +410,9 @@ func projectionDisplayPrice(ctx context.Context, deps *Deps, account portfoliomo
 			return price, actualState, ""
 		}
 	}
+	if holding.CurrentPrice <= 0 || math.IsNaN(holding.CurrentPrice) || math.IsInf(holding.CurrentPrice, 0) {
+		return validatedProjectionPrice{}, actualState, "price_missing"
+	}
 	price := holdingSnapshotProjectionPrice(holding, account, venue)
 	price.Axis = axis.Axis
 	price.DailyCloseReason = dailyCloseReason
@@ -418,7 +422,7 @@ func projectionDisplayPrice(ctx context.Context, deps *Deps, account portfoliomo
 	return price, actualState, ""
 }
 
-// Both valuation closes use the same axis, adjusted basis and provider proof.
+// Both valuation closes use the same axis and adjusted provider basis.
 func projectionDailyHistory(ctx context.Context, deps *Deps, holding portfoliomodel.Holding, axis, from, to string, at time.Time) (chartCacheResponse, bool) {
 	if deps == nil || deps.RustEngine == "" {
 		return chartCacheResponse{}, false
@@ -473,13 +477,7 @@ func projectionDailyHistory(ctx context.Context, deps *Deps, holding portfoliomo
 	}
 	defer response.Body.Close()
 	var history chartCacheResponse
-	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&history) != nil || history.Key != key || history.Source != source || history.AsOf != input.AsOf || !history.Verified {
-		return chartCacheResponse{}, false
-	}
-	switch history.Health {
-	case "healthy", "gap", "no_trade", "provider_not_provided":
-		// Other missing dates do not disqualify a verified prior close.
-	default:
+	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&history) != nil || history.Key != key || history.Source != source || history.AsOf != input.AsOf {
 		return chartCacheResponse{}, false
 	}
 	return history, true
@@ -528,7 +526,7 @@ func projectionConfirmedClose(parent context.Context, deps *Deps, holding portfo
 		for _, bar := range history.Bars {
 			// Daily ts is a UTC date label, not an observation time.
 			date := time.Unix(bar.Candle.Ts, 0).UTC().Format("2006-01-02")
-			if bar.State == "Closed" && bar.Settlement > 0 && bar.Settlement <= at.Unix() && bar.Candle.Ts%86400 == 0 && date >= from && date <= end && (!before || date < end) && date > bestDate && bar.Candle.Close > 0 {
+			if !bar.CurrentBar && bar.Candle.Ts%86400 == 0 && date >= from && date <= end && (!before || date < end) && date > bestDate && bar.Candle.Close > 0 && !math.IsNaN(bar.Candle.Close) && !math.IsInf(bar.Candle.Close, 0) {
 				bestDate, bestClose = date, bar.Candle.Close
 			}
 		}

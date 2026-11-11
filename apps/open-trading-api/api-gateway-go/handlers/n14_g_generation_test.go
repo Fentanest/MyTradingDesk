@@ -32,7 +32,7 @@ func TestN14GRequestBundleSeesOnlyOldOrNewProjectionSelectionAndTWRGeneration(t 
 	now := time.Date(2026, 9, 19, 21, 0, 0, 0, time.UTC)
 	snapshot := portfoliomodel.Snapshot{
 		SchemaVersion: portfoliomodel.SchemaVersion, Broker: "kiwoom", AccountRef: oldRef, Scope: "global",
-		LogicalDate: "2026-09-19", TS: now, AsOf: now, NAVKRW: 1_000,
+		LogicalDate: "2026-09-19", TS: now, AsOf: now, NAVKRW: finitePortfolioPointer(1_000),
 		NAVBasis: portfoliomodel.NAVBasisCorrectedGross, Components: []portfoliomodel.Component{}, CashFlows: []portfoliomodel.CashFlow{},
 	}
 	if _, _, err := deps.PortfolioSnapshots.Write(snapshot); err != nil {

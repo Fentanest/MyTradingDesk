@@ -33,9 +33,9 @@ func TestPortfolioPublicPerformanceIsNoTokenStoreOnlyProjection(t *testing.T) {
 				LogicalDate:   date,
 				TS:            ts,
 				AsOf:          ts.Add(20 * time.Hour),
-				NAVKRW:        nav,
+				NAVKRW:        finitePortfolioPointer(nav),
 				NAVBasis:      portfoliomodel.NAVBasisCorrectedGross,
-				ExchangeRate: portfoliomodel.ExchangeRate{
+				ExchangeRate: &portfoliomodel.ExchangeRate{
 					Source: "sentinel_fx_source", Base: "USD", Quote: "KRW", MidRate: 9876.54321,
 				},
 				AdjustmentStatus: "adjusted",
@@ -196,12 +196,12 @@ func TestPortfolioPublicPerformanceWithoutStoreFailsClosedInsideAllowlist(t *tes
 
 func TestCommonPortfolioSnapshotsPropagatesAnyAccountNAVBasisBreak(t *testing.T) {
 	left := portfoliomodel.SnapshotHistory{Broker: "kis", AccountRef: "acct_abcdefghijklmnopqrstuvwx", Scope: "global", Snapshots: []portfoliomodel.Snapshot{
-		{SchemaVersion: portfoliomodel.SchemaVersion, LogicalDate: "2026-09-01", NAVKRW: 100, NAVBasis: portfoliomodel.NAVBasisCorrectedGross},
-		{SchemaVersion: portfoliomodel.SchemaVersion, LogicalDate: "2026-09-02", NAVKRW: 110, NAVBasis: portfoliomodel.NAVBasisCorrectedGross, BreakBefore: true},
+		{SchemaVersion: portfoliomodel.SchemaVersion, LogicalDate: "2026-09-01", NAVKRW: finitePortfolioPointer(100), NAVBasis: portfoliomodel.NAVBasisCorrectedGross},
+		{SchemaVersion: portfoliomodel.SchemaVersion, LogicalDate: "2026-09-02", NAVKRW: finitePortfolioPointer(110), NAVBasis: portfoliomodel.NAVBasisCorrectedGross, BreakBefore: true},
 	}}
 	right := portfoliomodel.SnapshotHistory{Broker: "ls", AccountRef: "acct_123456789012345678901234", Scope: "global", Snapshots: []portfoliomodel.Snapshot{
-		{SchemaVersion: portfoliomodel.SchemaVersion, LogicalDate: "2026-09-01", NAVKRW: 200, NAVBasis: portfoliomodel.NAVBasisCorrectedGross},
-		{SchemaVersion: portfoliomodel.SchemaVersion, LogicalDate: "2026-09-02", NAVKRW: 220, NAVBasis: portfoliomodel.NAVBasisCorrectedGross},
+		{SchemaVersion: portfoliomodel.SchemaVersion, LogicalDate: "2026-09-01", NAVKRW: finitePortfolioPointer(200), NAVBasis: portfoliomodel.NAVBasisCorrectedGross},
+		{SchemaVersion: portfoliomodel.SchemaVersion, LogicalDate: "2026-09-02", NAVKRW: finitePortfolioPointer(220), NAVBasis: portfoliomodel.NAVBasisCorrectedGross},
 	}}
 	combined, _ := commonPortfolioSnapshots([]portfoliomodel.SnapshotHistory{left, right})
 	if len(combined) != 2 || !combined[1].BreakBefore {

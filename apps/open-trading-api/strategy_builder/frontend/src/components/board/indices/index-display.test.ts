@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { effectiveIndexIndicators, indexDataNotice, retainIndexChart, indexRanges, indexRangeCount } from "./index-display";
+import { effectiveIndexIndicators, indexMovingAverage, indexDataNotice, retainIndexChart, indexRanges, indexRangeCount } from "./index-display";
 
 test("SW-P14-F1 ranges match the bar period and actual dates", () => {
   assert.deepEqual(indexRanges("intraday"), ["ALL"]);
@@ -46,10 +46,10 @@ test("SW-P14 quote refresh failure retains last chart; recovery replaces it", ()
 });
 
 
-test("SW-P14-F2 blocked averages are unchecked while volume and saved preference survive", () => {
+test("SW-P14-F2 short averages are unchecked while volume and saved preference survive", () => {
  const selected={ma20:true,ma50:true,ma100:false,ma200:false,volume:true};
- assert.deepEqual(effectiveIndexIndicators(selected,false),{...selected,ma20:false,ma50:false});
- assert.equal(effectiveIndexIndicators(selected,true),selected);
+ assert.deepEqual(effectiveIndexIndicators(selected,12),{...selected,ma20:false,ma50:false});
+ assert.deepEqual(effectiveIndexIndicators(selected,250),selected);
  assert.equal(indexDataNotice("데이터 없음",true),"데이터 없음");
  assert.equal(indexDataNotice("network error",true),"조회 실패");
 });
@@ -59,4 +59,19 @@ test("LIVE2-F1 supplier minute absence explains the daily alternative", () => {
   assert.equal(indexDataNotice(undefined, true, true), "불러오는 중");
   assert.equal(indexDataNotice(note, true), "분봉 자료가 없습니다. 일봉을 선택해 주세요");
   assert.equal(indexDataNotice("network failure", true), "조회 실패");
+});
+
+// Partial provenance does not participate in availability; only received count does.
+test("DEGATE indicators use their own required bars", () => {
+ const selected = { ma20:true, ma50:true, ma100:false, ma200:false };
+ assert.equal(effectiveIndexIndicators(selected, 25).ma20, true);
+ assert.equal(effectiveIndexIndicators(selected, 25).ma50, false);
+ assert.equal(effectiveIndexIndicators(selected, 12).ma20, false);
+});
+
+test("DEGATE received partial bars produce each SMA independently", () => {
+ const rows = Array.from({length:25}, (_,i) => ({time:i, close:i+1}));
+ assert.equal(indexMovingAverage(rows,20).at(-1)?.value, 15.5);
+ assert.deepEqual(indexMovingAverage(rows.slice(0,12),20), []);
+ assert.equal(indexMovingAverage(rows.slice(0,12),5).at(-1)?.value, 10);
 });

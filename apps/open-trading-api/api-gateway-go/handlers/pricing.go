@@ -328,7 +328,10 @@ func pricingSettingsRows(defaults, resolved *pricingmodel.Contract, selectedAcco
 		// Decision 12: every broker's ETF/ETN commission is its stock rate.
 		fundCommission := true
 		badge, code := pricingCalculationBadge(current, row.Market, row.InstrumentType, false, fundCommission)
-		if current.ResolverEligible && current.Resolution != "unverified" && (!pricingmodel.RequiresFundTaxType(row.Market, row.InstrumentType) || fundCommission) {
+		if !current.ResolverEligible && (current.NotionalRate != nil || current.PerShare != nil || current.Fixed != nil || len(current.Rules) > 0) {
+			badge, code = "공식 기본 요율 · 참고 계산", "estimated"
+		}
+		if current.NotionalRate != nil || current.PerShare != nil || current.Fixed != nil || len(current.Rules) > 0 {
 			currentValue = &current
 		}
 		rows = append(rows, pricingSettingsRowDTO{
@@ -562,6 +565,11 @@ func projectPortfolioCostsAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) e
 		}
 		for _, h := range account.Holdings {
 			row := projectionHoldingDTO{LiquidationCost: portfoliomodel.AmountMetric(nil, "unavailable", "liquidation_cost", calculatedAt), Broker: account.Broker, AccountRef: account.AccountRef, Market: h.Market, Symbol: h.Symbol, Currency: h.Currency, Status: "unavailable", Components: []pricingmodel.ComponentResult{}, Native: portfoliomodel.NativeHoldingValue(h, nil, calculatedAt, "projection_price_vector"), Source: "unavailable", Axis: projectionPriceAxis(h.Market, venue, ""), DayChangeDirection: "unknown"}
+			if !(h.Market == "kr" && h.Currency == "KRW" || h.Market == "us" && h.Currency == "USD") {
+				row.Reason = "currency_mismatch"
+				result.Projections = append(result.Projections, row)
+				continue
+			}
 			if ctx.Err() != nil {
 				row.Reason = "time_budget_exhausted"
 				result.Projections = append(result.Projections, row)
@@ -570,15 +578,8 @@ func projectPortfolioCostsAt(c *fiber.Ctx, deps *Deps, calculatedAt time.Time) e
 			price, present := prices[projectionHoldingKey(h.Market, h.Symbol)]
 			priceReadAt := calculatedAt
 			if basis == "display" {
-				axis, axisPresent := projectionAxisForHolding(axisStates, h, venue)
+				axis, _ := projectionAxisForHolding(axisStates, h, venue)
 				row.Axis = axis.Axis
-				if !axisPresent {
-					row.AxisState = "unknown"
-					row.Reason = "axis_state_missing"
-					calendarUnknownReason = "axis_state_missing"
-					result.Projections = append(result.Projections, row)
-					continue
-				}
 				if transition, reason := nextProjectionAxisTransition(projectionCalendarReader(deps), h.Market, axis.Axis, calculatedAt); reason != "" {
 					calendarUnknownReason = reason
 				} else {
@@ -788,6 +789,7 @@ func projectionNativeTotals(accounts []portfoliomodel.Account, unknown bool, row
 	for i := range totals {
 		total := &totals[i]
 		value, cost := new(big.Rat), new(big.Rat)
+		missingPrices := 0
 		vs, cs := "available", "available"
 		hasValue, hasCost := len(accounts) == 0 && !unknown, len(accounts) == 0 && !unknown
 		sameGrossScope, sameCostScope := true, true
@@ -798,15 +800,27 @@ func projectionNativeTotals(accounts []portfoliomodel.Account, unknown bool, row
 			accountValue, accountCost := new(big.Rat), new(big.Rat)
 			valueKnown := coverage[j][i].EvaluationAmount.Status == "available"
 			costKnown := valueKnown
+			holdingCounts := map[string]int{}
+			for _, h := range a.Holdings {
+				holdingCounts[projectionHoldingKey(h.Market, h.Symbol)]++
+			}
+			accountHasValue := valueKnown && len(a.Holdings) == 0
 			for _, h := range a.Holdings {
 				if h.Currency != total.Currency || h.Quantity == 0 {
+					continue
+				}
+				if holdingCounts[projectionHoldingKey(h.Market, h.Symbol)] != 1 || !(h.Market == "kr" && h.Currency == "KRW" || h.Market == "us" && h.Currency == "USD") {
+					valueKnown, costKnown = false, false
+					missingPrices++
 					continue
 				}
 				r, ok := byRow[a.AccountRef+"\x00"+projectionHoldingKey(h.Market, h.Symbol)]
 				if !ok || r.Native.EvaluationAmount.Amount == nil {
 					valueKnown = false
+					missingPrices++
 				} else if v, ok := new(big.Rat).SetString(*r.Native.EvaluationAmount.Amount); ok {
 					accountValue.Add(accountValue, v)
+					accountHasValue = true
 				} else {
 					valueKnown = false
 				}
@@ -816,10 +830,11 @@ func projectionNativeTotals(accounts []portfoliomodel.Account, unknown bool, row
 					accountCost.Add(accountCost, r.exactCost)
 				}
 			}
-			if valueKnown {
+			if valueKnown || accountHasValue {
 				value.Add(value, accountValue)
 				hasValue = true
-			} else {
+			}
+			if !valueKnown {
 				vs = "partial"
 			}
 			if costKnown {
@@ -829,7 +844,7 @@ func projectionNativeTotals(accounts []portfoliomodel.Account, unknown bool, row
 				cs = "partial"
 			}
 			purchaseKnown := coverage[j][i].PurchaseAmount.Amount != nil
-			if purchaseKnown != valueKnown {
+			if purchaseKnown != valueKnown || accountHasValue && !valueKnown {
 				sameGrossScope = false
 			}
 			if purchaseKnown != costKnown {
@@ -843,6 +858,7 @@ func projectionNativeTotals(accounts []portfoliomodel.Account, unknown bool, row
 			cost = nil
 		}
 		total.EvaluationAmount = portfoliomodel.AmountMetric(value, vs, "projection_price_vector", at)
+		total.EvaluationAmount.MissingCount = missingPrices
 		var purchase, gross, afterCost *big.Rat
 		if total.PurchaseAmount.Amount != nil {
 			purchase, _ = new(big.Rat).SetString(*total.PurchaseAmount.Amount)

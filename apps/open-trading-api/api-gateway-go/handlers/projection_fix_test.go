@@ -233,8 +233,8 @@ func TestProjectionFixF1DeadlineReturnsCompletedRowsAndUnconfirmedRemainder(t *t
 		}
 	}
 	for _, total := range []portfoliomodel.NativeTotal{result.NativeTotals[0], result.AccountValuations[0].NativeTotals[0]} {
-		if total.EvaluationAmount.Status != "partial" || total.EvaluationAmount.Amount != nil || total.ProjectedLiquidationCost.Status != "partial" {
-			t.Fatalf("partial total must remain unconfirmed under the existing AmountMetric contract: %+v", total)
+		if total.EvaluationAmount.Status != "partial" || total.EvaluationAmount.Amount == nil || *total.EvaluationAmount.Amount != "1000000" || total.EvaluationAmount.MissingCount != 2 || total.ProjectedLiquidationCost.Status != "partial" {
+			t.Fatalf("completed holding subtotal must survive the deadline: %+v", total)
 		}
 	}
 }

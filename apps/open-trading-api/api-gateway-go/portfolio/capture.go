@@ -91,7 +91,7 @@ func validTriplet(input []Snapshot) ([]Snapshot, error) {
 		if e := validateSnapshotKey(v.Broker, v.AccountRef, v.Scope, v.LogicalDate); e != nil {
 			return nil, e
 		}
-		if seen[v.Scope] || v.SchemaVersion != SchemaVersion || !supportedNAVBasis(v.NAVBasis) || !finite(v.NAVKRW) || v.NAVKRW < 0 {
+		if v.NAVKRW == nil && len(v.NativeTotals) == 0 || seen[v.Scope] || v.SchemaVersion != SchemaVersion || !supportedNAVBasis(v.NAVBasis) || v.NAVKRW != nil && (!finite(*v.NAVKRW) || *v.NAVKRW < 0) {
 			return nil, fmt.Errorf("triplet_ineligible")
 		}
 		seen[v.Scope] = true

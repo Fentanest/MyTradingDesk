@@ -44,11 +44,11 @@ func TestN13U1IntentBeforeScopesAndRecovery(t *testing.T) {
 				t.Fatal(out, e)
 			}
 			for _, v := range out.Snapshots {
-				if v.NAVKRW != 100 {
+				if *v.NAVKRW != 100 {
 					t.Fatal("recovery replaced original", v)
 				}
 			}
-			rows[0].NAVKRW = 200
+			rows[0].NAVKRW = floatPtr(200)
 			if _, e = restarted.CaptureTriplet(rows); e == nil {
 				t.Fatal("new input accepted")
 			}

@@ -27,6 +27,7 @@ import {
   withAlpha,
   type MarketId,
 } from "@/generated/frontend-shared/design/tokens";
+import { indexMovingAverage as movingAverage } from "./index-display";
 import { formatIndexTime } from "@/lib/boards/index-series";
 import { assignPriceScales } from "./price-scale-assignment";
 import { indexRangeCount } from "./index-display";
@@ -118,18 +119,6 @@ function hasOhlc(point: OverlayPoint) {
   );
 }
 
-function movingAverage(rows: ChartRow[], period: number) {
-  const result: LineRow[] = [];
-  let sum = 0;
-  rows.forEach((row, index) => {
-    sum += row.close;
-    if (index >= period) sum -= rows[index - period].close;
-    if (index >= period - 1) {
-      result.push({ time: row.time, value: sum / period });
-    }
-  });
-  return result;
-}
 
 function latestValue(row: ChartRow | LineRow | undefined) {
   return row ? ("close" in row ? row.close : row.value) : null;

@@ -154,9 +154,6 @@ func validRefreshMode(mode RefreshMode) bool {
 }
 
 func validateOverviewCache(cache OverviewCache) error {
-	if cache.SchemaVersion != SchemaVersion || cache.Overview.SchemaVersion != SchemaVersion {
-		return fmt.Errorf("unsupported portfolio overview schema")
-	}
 	if !validRefreshMode(cache.Mode) {
 		return fmt.Errorf("invalid portfolio refresh mode")
 	}

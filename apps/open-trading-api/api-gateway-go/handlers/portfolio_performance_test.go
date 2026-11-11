@@ -227,7 +227,7 @@ func TestSWP15F2HistoryFailurePreservesUSDValuation(t *testing.T) {
 		if _, _, err := store.Write(p.Snapshot{
 			SchemaVersion: p.SchemaVersion, NAVBasis: p.NAVBasisCorrectedGross,
 			Broker: "kis", AccountRef: t4Refs[0], Scope: "global", LogicalDate: date,
-			ExchangeRate: p.ExchangeRate{MidRate: 1300 + float64(i)*100},
+			ExchangeRate: &p.ExchangeRate{MidRate: 1300 + float64(i)*100},
 		}); err != nil {
 			t.Fatal(err)
 		}

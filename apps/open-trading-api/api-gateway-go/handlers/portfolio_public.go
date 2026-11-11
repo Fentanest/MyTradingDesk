@@ -156,7 +156,7 @@ func commonPortfolioSnapshots(histories []portfoliomodel.SnapshotHistory) ([]por
 	for _, history := range histories {
 		seen := make(map[string]bool)
 		for _, snapshot := range history.Snapshots {
-			if !seen[snapshot.LogicalDate] {
+			if snapshot.NAVKRW != nil && !seen[snapshot.LogicalDate] {
 				byDate[snapshot.LogicalDate] = append(byDate[snapshot.LogicalDate], snapshot)
 				seen[snapshot.LogicalDate] = true
 			}
@@ -173,7 +173,9 @@ func commonPortfolioSnapshots(histories []portfoliomodel.SnapshotHistory) ([]por
 	allAdjusted := true
 	combined := make([]portfoliomodel.Snapshot, 0, len(dates))
 	for _, date := range dates {
+		nav := float64(0)
 		synthetic := portfoliomodel.Snapshot{
+			NAVKRW:           &nav,
 			SchemaVersion:    portfoliomodel.SchemaVersion,
 			NAVBasis:         portfoliomodel.NAVBasisCorrectedGross,
 			LogicalDate:      date,
@@ -182,7 +184,7 @@ func commonPortfolioSnapshots(histories []portfoliomodel.SnapshotHistory) ([]por
 		}
 		for _, snapshot := range byDate[date] {
 			synthetic.BreakBefore = synthetic.BreakBefore || snapshot.BreakBefore
-			synthetic.NAVKRW += snapshot.NAVKRW
+			*synthetic.NAVKRW += *snapshot.NAVKRW
 			if snapshot.TS.After(synthetic.TS) {
 				synthetic.TS = snapshot.TS
 			}

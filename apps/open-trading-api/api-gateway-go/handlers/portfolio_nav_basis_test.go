@@ -22,7 +22,7 @@ func TestNAVBasisV3PartialAccountCutoverResetsPublicPeriods(t *testing.T) {
 			if i > j {
 				basis = p.NAVBasisCorrectedGross
 			}
-			row := p.Snapshot{SchemaVersion: p.SchemaVersion, Broker: h.Broker, AccountRef: h.AccountRef, Scope: "global", LogicalDate: date, TS: ts, AsOf: ts.Add(23 * time.Hour), NAVKRW: navs[i][j], NAVBasis: basis, AdjustmentStatus: "unadjusted"}
+			row := p.Snapshot{SchemaVersion: p.SchemaVersion, Broker: h.Broker, AccountRef: h.AccountRef, Scope: "global", LogicalDate: date, TS: ts, AsOf: ts.Add(23 * time.Hour), NAVKRW: finitePortfolioPointer(navs[i][j]), NAVBasis: basis, AdjustmentStatus: "unadjusted"}
 			saved, _, err := store.Write(row)
 			if err != nil {
 				t.Fatal(err)

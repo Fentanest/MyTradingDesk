@@ -39,12 +39,12 @@ func TestSnapshotStoreAtomicWriteAndIdempotencyPreserveOriginalAsOf(t *testing.T
 	}
 	replacement := original
 	replacement.AsOf = original.AsOf.Add(time.Hour)
-	replacement.NAVKRW = 999
+	replacement.NAVKRW = floatPtr(999)
 	again, duplicate, err := store.Write(replacement)
 	if err != nil || !duplicate {
 		t.Fatalf("second write duplicate=%v err=%v", duplicate, err)
 	}
-	if !again.AsOf.Equal(written.AsOf) || again.NAVKRW != written.NAVKRW {
+	if !again.AsOf.Equal(written.AsOf) || *again.NAVKRW != *written.NAVKRW {
 		t.Fatalf("idempotent write replaced original: first=%#v second=%#v", written, again)
 	}
 	path := filepath.Join(root, "portfolio", "snapshots", original.Broker, original.AccountRef, original.Scope, original.LogicalDate+".v2.json")
@@ -107,7 +107,7 @@ func TestSnapshotV1IsPreservedAndFirstV2StartsNewNAVBasisChain(t *testing.T) {
 		t.Fatalf("second v2=%#v err=%v", written, err)
 	}
 	history, err := store.History(legacy.Broker, legacy.AccountRef, legacy.Scope)
-	if err != nil || len(history) != 2 || !history[0].BreakBefore || history[0].NAVKRW != 1_000 || history[1].NAVKRW != 1_100 {
+	if err != nil || len(history) != 2 || !history[0].BreakBefore || *history[0].NAVKRW != 1_000 || *history[1].NAVKRW != 1_100 {
 		t.Fatalf("isolated history=%#v err=%v", history, err)
 	}
 	points := CalculateTWR(history)
@@ -162,7 +162,7 @@ func TestSnapshotStoreEnumeratesPersistedGlobalHistoriesWithoutUnknownPaths(t *t
 	if len(histories) != 2 || histories[0].Broker != "kis" || histories[1].Broker != "kiwoom" {
 		t.Fatalf("histories=%#v", histories)
 	}
-	if len(histories[1].Snapshots) != 2 || histories[1].Snapshots[1].NAVKRW != 110 {
+	if len(histories[1].Snapshots) != 2 || *histories[1].Snapshots[1].NAVKRW != 110 {
 		t.Fatalf("kiwoom history=%#v", histories[1])
 	}
 }

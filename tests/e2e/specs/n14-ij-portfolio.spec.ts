@@ -8,6 +8,8 @@ import path from "node:path";
 import { expect, test } from "../support/n13-offline";
 import { stage3Page, stage3Projection, stage3ReadRoutes } from "../support/n13-stage3-fixture";
 
+test.use({ video:"off", launchOptions:{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH} });
+
 const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:18080";
 const artifactDir = process.env.N13_ARTIFACT_DIR ?? "/tmp/n13-step1-artifacts";
 const envelope = (data: unknown) => JSON.stringify({ status: "success", tr_id: "N14-IJ-FIXTURE", warnings: [], data });
@@ -272,4 +274,60 @@ test("N14 I J 폐장 추정 만료 스케줄과 전일 종가 방향", async ({ 
     response_revisions: projectionResponseRevisions,
     post_expiry_observation_ms: 1_200,
   }, null, 2)}\n`);
+});
+
+test("W6 partial valuation keeps actual currency totals and stable unknown labels", async ({ page }, info) => {
+  test.setTimeout(75_000);
+  const data = stage3Page();
+  const holding = data.holdings[0];
+  data.holdings = [1, 2, 3].map((n) => ({ ...structuredClone(holding), symbol: `W6${n}`, name: `합성 종목 ${n}` }));
+  data.holdings.forEach((h: typeof holding, i: number) => {
+    h.quantity = [2,3,1][i]; h.quantity_decimal = String(h.quantity);
+    h.average_price = 8; h.average_price_decimal = "8";
+    for (const key of ["purchase_amount", "display_purchase_amount"]) h.native[key] = { ...h.native[key], amount:["16","24","8"][i], status:"available" };
+    h.native.gross_profit_loss = { ...h.native.gross_profit_loss, amount:null, status:"unavailable" };
+    h.native.gross_return_pct = { ...h.native.gross_return_pct, value_pct:null, status:"unavailable" };
+    h.current_price = i === 2 ? null : [10, 20][i];
+    h.native.evaluation_amount = { ...h.native.evaluation_amount, amount: i === 2 ? null : ["20", "60"][i], status: i === 2 ? "unavailable" : "available" };
+  });
+  const metric = { ...data.native_currency_totals[1].evaluation_amount, amount: "80", status: "partial", missing_count: 1 };
+  data.native_currency_totals[1].evaluation_amount = metric;
+  for (const totals of [data.native_currency_totals, data.valuations[0].native_currency_totals]) {
+    totals[1].purchase_amount = { ...totals[1].purchase_amount, amount:"48", status:"available" };
+    totals[1].gross_profit_loss = { ...totals[1].gross_profit_loss, amount:null, status:"partial" };
+    totals[1].gross_return_pct = { ...totals[1].gross_return_pct, value_pct:null, status:"partial" };
+  }
+  data.valuations[0].native_currency_totals[1].evaluation_amount = metric;
+  await stage3ReadRoutes(page, data);
+  await page.route("**/api/portfolio/projection", (route) => {
+    const projection = stage3Projection(data, route.request().postDataJSON().venue_axis);
+    const original = projection.projections[0];
+    projection.projections = data.holdings.map((h: typeof holding, i: number) => ({ ...structuredClone(original), symbol: h.symbol, native: h.native,
+      projection_price: i === 2 ? null : ["10", "20"][i], source: i === 2 ? "unavailable" : original.source, status: i === 2 ? "unavailable" : "available", reason: i === 2 ? "price_missing" : "", axis_state: "unknown" }));
+    projection.native_currency_totals = data.native_currency_totals;
+    projection.account_valuations[0].native_currency_totals = data.valuations[0].native_currency_totals;
+    return route.fulfill({ status: 200, contentType: "application/json", body: envelope(projection) });
+  });
+  await page.goto(`${gateway}/trading/portfolio`, { waitUntil: "domcontentloaded" });
+  const total = page.getByTestId("portfolio-native-USD");
+  await expect(total).toContainText("80.00 USD · 미확인 1");
+  const missing = page.getByTestId("portfolio-holding-row").filter({ hasText: "W63" });
+  await expect(missing).toContainText("미확인");
+  await expect(missing.locator("td").nth(4)).not.toContainText("마지막 체결");
+  const initial = await total.locator("dd").nth(1).innerText();
+  const changes = await total.locator("dd").nth(1).evaluate(async (el) => {
+    let changes = 0;
+    let text = el.textContent;
+    const observer = new MutationObserver(() => { if (el.textContent !== text) { changes++; text = el.textContent; } });
+    observer.observe(el, { subtree: true, childList: true, characterData: true });
+    await new Promise((resolve) => setTimeout(resolve, 30_000));
+    observer.disconnect(); return changes;
+  });
+  expect(changes).toBe(0);
+  expect(await total.locator("dd").nth(1).innerText()).toBe(initial);
+  writeFileSync(path.join(artifactDir, "w6-label-stability.json"), JSON.stringify({ seconds: 30, changes, text: initial }));
+  await total.screenshot({ path: path.join(artifactDir, "w6-total.png") });
+  await missing.scrollIntoViewIfNeeded();
+  await missing.screenshot({ path: path.join(artifactDir, "w6-missing-row.png") });
+  await page.screenshot({ path: path.join(artifactDir, `${info.project.name}-w6-partial.png`), fullPage: true });
 });

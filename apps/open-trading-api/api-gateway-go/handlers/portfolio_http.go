@@ -4,9 +4,10 @@ package handlers
 //
 // U2 conclusion: the three GETs live on the no-token page projection and only
 // snapshot capture remains operator+challenge protected. Capture and automation
-// both use daily_full, whose refresh must start and finish after 16:10 ET;
+// both use daily_full; automatic close capture waits for finality, while manual
+// capture records the available values at request time;
 // fast_balance never runs kt00015. Reusing an operator identity for automation
-// or a pre-finality cache for a snapshot is rejected.
+// is rejected.
 
 import (
 	"context"
@@ -15,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -857,19 +859,8 @@ func capturePortfolioSnapshots(c *fiber.Ctx, deps *Deps) error {
 	logicalDate := portfoliomodel.SnapshotLogicalDateAt(now)
 	ctx, cancel := context.WithTimeout(c.UserContext(), 25*time.Second)
 	defer cancel()
-	plan, exchangeRate, err := tossPortfolioEvaluation(ctx, deps, now, logicalDate)
-	if err != nil {
-		if ledgerErr := recordFailure("upstream_failure"); ledgerErr != nil {
-			return operatorErrorWithRequest(c, fiber.StatusServiceUnavailable, "ledger_result_failed", "storage", "portfolio result could not be durably recorded", true, requestID)
-		}
-		return operatorErrorWithRequest(c, fiber.StatusServiceUnavailable, "portfolio_calendar_unavailable", "upstream", "portfolio close evaluation is unavailable", true, requestID)
-	}
-	if !plan.Eligible {
-		if ledgerErr := recordFailure("close_not_final"); ledgerErr != nil {
-			return operatorErrorWithRequest(c, fiber.StatusServiceUnavailable, "ledger_result_failed", "storage", "portfolio result could not be durably recorded", true, requestID)
-		}
-		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"status": "error", "message": "portfolio close is not final", "data": plan, "request_id": requestID})
-	}
+	plan := portfoliomodel.EvaluationPlan{LogicalDate: logicalDate, Cutoff: now, Eligible: true, Status: "manual"}
+	exchangeRate, _ := tossPortfolioExchangeRate(ctx, deps, now, now)
 	cache, err := bundle.Refresh.RefreshPinned(ctx, portfoliomodel.RefreshDailyFull, request)
 	if err != nil {
 		var cooldown *portfoliomodel.CooldownError
@@ -879,13 +870,6 @@ func capturePortfolioSnapshots(c *fiber.Ctx, deps *Deps) error {
 			}
 			return operatorErrorWithRequest(c, fiber.StatusServiceUnavailable, "portfolio_read_unavailable", "upstream", "portfolio read is unavailable", true, requestID)
 		}
-	}
-	finality := plan.Cutoff.Add(portfolioFinalityWait)
-	if cache.StartedAt.Before(finality) || cache.CompletedAt.Before(finality) {
-		if ledgerErr := recordFailure("upstream_failure"); ledgerErr != nil {
-			return operatorErrorWithRequest(c, fiber.StatusServiceUnavailable, "ledger_result_failed", "storage", "portfolio result could not be durably recorded", true, requestID)
-		}
-		return operatorErrorWithRequest(c, fiber.StatusConflict, "portfolio_refresh_pre_finality", "freshness", "portfolio refresh must start and finish after market finality", true, requestID)
 	}
 	captured, captureErr := bundle.Snapshots.CaptureDay(cache, plan, exchangeRate, bundle.Refresh.RegisteredBrokers(), now)
 	if captureErr != nil {
@@ -941,32 +925,40 @@ func tossPortfolioEvaluation(ctx context.Context, deps *Deps, now time.Time, log
 	if !plan.Eligible {
 		return plan, portfoliomodel.ExchangeRate{}, nil
 	}
-	cutoff := plan.Cutoff
+	rate, err := tossPortfolioExchangeRate(ctx, deps, now, plan.Cutoff)
+	return plan, rate, err
+}
+
+func tossPortfolioExchangeRate(ctx context.Context, deps *Deps, now, cutoff time.Time) (portfoliomodel.ExchangeRate, error) {
+	if deps == nil || deps.Toss == nil || !deps.Toss.Available("prod") {
+		return portfoliomodel.ExchangeRate{}, fmt.Errorf("Toss midRate unavailable")
+	}
+
 	params := url.Values{}
 	params.Set("dateTime", cutoff.Format(time.RFC3339))
 	params.Set("baseCurrency", "USD")
 	params.Set("quoteCurrency", "KRW")
 	_, fxRaw, err := deps.Toss.Call(ctx, "prod", http.MethodGet, "/api/v1/exchange-rate?"+params.Encode(), nil, false)
 	if err != nil {
-		return plan, portfoliomodel.ExchangeRate{}, fmt.Errorf("Toss midRate: %w", err)
+		return portfoliomodel.ExchangeRate{}, fmt.Errorf("Toss midRate: %w", err)
 	}
 	result := asMap(fxRaw["result"])
 	validFrom, err := time.Parse(time.RFC3339, mapString(result, "validFrom"))
 	if err != nil {
-		return plan, portfoliomodel.ExchangeRate{}, fmt.Errorf("Toss midRate validFrom invalid")
+		return portfoliomodel.ExchangeRate{}, fmt.Errorf("Toss midRate validFrom invalid")
 	}
 	validUntil, err := time.Parse(time.RFC3339, mapString(result, "validUntil"))
 	if err != nil {
-		return plan, portfoliomodel.ExchangeRate{}, fmt.Errorf("Toss midRate validUntil invalid")
+		return portfoliomodel.ExchangeRate{}, fmt.Errorf("Toss midRate validUntil invalid")
 	}
 	rate := portfoliomodel.ExchangeRate{
 		Source: "toss", Base: mapString(result, "baseCurrency"), Quote: mapString(result, "quoteCurrency"),
 		MidRate: portfolioNumber(result["midRate"]), ObservedAt: now.UTC(), ValidFrom: validFrom, ValidUntil: validUntil, Fallback: false,
 	}
-	if rate.Base != "USD" || rate.Quote != "KRW" || rate.MidRate <= 0 {
-		return plan, portfoliomodel.ExchangeRate{}, fmt.Errorf("Toss midRate payload unavailable")
+	if rate.Base != "USD" || rate.Quote != "KRW" || rate.MidRate <= 0 || math.IsNaN(rate.MidRate) || math.IsInf(rate.MidRate, 0) {
+		return portfoliomodel.ExchangeRate{}, fmt.Errorf("Toss midRate payload unavailable")
 	}
-	return plan, rate, nil
+	return rate, nil
 }
 
 func tossCalendarCloses(market string, raw map[string]any, now time.Time) ([]portfoliomodel.MarketClose, bool) {

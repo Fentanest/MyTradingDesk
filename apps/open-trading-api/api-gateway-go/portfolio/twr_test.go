@@ -11,8 +11,8 @@ func twrSnapshot(date string, nav float64, flows ...CashFlow) Snapshot {
 	return Snapshot{
 		FlowCoverage:  &FlowCoverage{Status: "complete", From: ts.AddDate(0, 0, -35).Format("2006-01-02"), To: ts.AddDate(0, 0, 1).Format("2006-01-02")},
 		SchemaVersion: SchemaVersion, Broker: "kiwoom", AccountRef: "acct_123456789012345678901234",
-		Scope: "global", LogicalDate: date, TS: ts, AsOf: ts.Add(23 * time.Hour), NAVKRW: nav, NAVBasis: NAVBasisCorrectedGross, CashFlows: flows,
-		ExchangeRate: ExchangeRate{MidRate: 1400}, AdjustmentStatus: "adjusted",
+		Scope: "global", LogicalDate: date, TS: ts, AsOf: ts.Add(23 * time.Hour), NAVKRW: floatPtr(nav), NAVBasis: NAVBasisCorrectedGross, CashFlows: flows,
+		ExchangeRate: &ExchangeRate{MidRate: 1400}, AdjustmentStatus: "adjusted",
 	}
 }
 
