@@ -83,7 +83,8 @@ func fetchIndexChartCache(d *Deps, code, period, from, to string, now time.Time)
 			}
 			periodDate := chartPeriodDate(at, period)
 			if !finite || c.Ts <= previous || periodDate < firstPeriod || periodDate > lastPeriod || future ||
-				c.Low <= 0 || c.High < c.Open || c.High < c.Close || c.Low > c.Open || c.Low > c.Close || c.Volume < 0 ||
+				c.Open <= 0 || c.High <= 0 || c.Low <= 0 || c.Close <= 0 || c.Volume < 0 ||
+				(c.Volume > 0 && (c.High < c.Open || c.High < c.Close || c.Low > c.Open || c.Low > c.Close)) ||
 				(bar.State != "Closed" && bar.State != "Forming") || (bar.State == "Closed" && bar.Settlement > now.Unix()) {
 				return indexDisplayCache{}, "invalid index cache bar"
 			}

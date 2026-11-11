@@ -200,13 +200,17 @@ func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count i
 		return errJSON(c, fiber.StatusBadRequest, "from/to must be YYYYMMDD")
 	}
 	cached, note := fetchIndexChartCache(d, symbol, period, from, to, now)
-	if note != "" || len(cached.Bars) == 0 {
+	if note != "" || (len(cached.Bars) == 0 && len(cached.DisplayBars) == 0) {
 		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
 			"source": "history-cache:LS", "unavailable": true, "candles": []any{},
 			"cache_health": cached.Health, "diagnostic": note, "cache_reason": cached.Reason,
 		})
 	}
 	bars := cached.Bars
+	displayOnly := len(bars) == 0 && len(cached.DisplayBars) > 0
+	if displayOnly {
+		bars = cached.DisplayBars
+	}
 	truncated := len(bars) > count
 	if truncated {
 		bars = bars[len(bars)-count:]
@@ -215,12 +219,22 @@ func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count i
 	for _, bar := range bars {
 		candles = append(candles, bar.Candle)
 	}
-	return c.JSON(fiber.Map{
+	result := fiber.Map{
 		"source": "history-cache:LS", "code": code, "timeframe": timeframe,
 		"from": from, "to": to, "candles": candles, "count": len(candles),
 		"truncated": truncated, "cache_health": cached.Health, "cache_verified": cached.Verified,
 		"display_only": true, "cache_reason": cached.Reason, "cache_note": chartCacheDisplayNote(cached.chartCacheResponse),
-	})
+		"data_as_of": time.Unix(bars[len(bars)-1].Candle.Ts, 0).UTC().Format("20060102"),
+	}
+	if displayOnly {
+		result["candles"] = []any{}
+		result["display_bars"] = candles
+	}
+	if displayOnly || !cached.Verified || cached.Health != "healthy" {
+		result["stale"] = true
+		result["stale_reason"] = chartCacheNote(cached.chartCacheResponse)
+	}
+	return c.JSON(result)
 }
 
 func marketOverseasIndexQuote(d *Deps) fiber.Handler {
