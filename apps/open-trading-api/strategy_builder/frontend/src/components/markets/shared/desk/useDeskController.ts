@@ -16,6 +16,7 @@ import type { ViewportMode } from "@/hooks/useViewportMode";
 import { usSessionDeskId } from "@/components/markets/shared/us-session";
 import {
   SessionAuthorityLifetime,
+  receiveDisplaySessionAuthority,
   sessionAuthorityRefreshDue,
   type AuthorityExchange,
   type AuthorityResult,
@@ -39,6 +40,7 @@ import type {
   DeskTabId,
   MarketId,
 } from "./types";
+import { deskOrderEventPrice } from "./live/order-event-price";
 import { usCurrentQuoteAxis, usQuoteSampleCurrent } from "./live/us-watchlist";
 import { revalueDeskPortfolio } from "./live/account-live";
 import { krSnapshotDisplayRate } from "./live/kr-quotes";
@@ -125,32 +127,37 @@ export function useDeskController(
     window.setTimeout(() => setFeedEnabled(true), 0);
   }, [feedEnabled]);
 
-  const [authorityLifetime] = useState(() => new SessionAuthorityLifetime());
+  const [authorityLifetime] = useState(() => new SessionAuthorityLifetime(undefined, undefined, undefined, receiveDisplaySessionAuthority));
   const authorityExchange: AuthorityExchange | null = rules.authorityExchange(selected, selectedExchange);
   const [authoritySnapshot, setAuthoritySnapshot] = useState<{
-    exchange: AuthorityExchange | null; result: AuthorityResult;
-  }>({ exchange: null, result: { state: "unavailable", reason: "not_requested" } });
+    exchange: AuthorityExchange | null; result: AuthorityResult; orderResult: AuthorityResult;
+  }>({ exchange: null, result: { state: "unavailable", reason: "not_requested" }, orderResult: { state: "unavailable", reason: "not_requested" } });
   const authorityResult: AuthorityResult = authoritySnapshot.exchange === authorityExchange
     ? authoritySnapshot.result
     : { state: "unavailable", reason: authorityExchange ? "not_requested" : "selected_exchange_unknown" };
   if (authoritySnapshot.exchange !== authorityExchange) {
-    setAuthoritySnapshot({ exchange: authorityExchange, result: authorityResult });
+    setAuthoritySnapshot({ exchange: authorityExchange, result: authorityResult, orderResult: { state: "unavailable", reason: "selected_exchange_changed" } });
   }
   useEffect(() => {
     if (!rules.requiresSessionAuthority) return;
     authorityLifetime.reset();
     if (!authorityExchange) {
-      setAuthoritySnapshot({ exchange: null, result: { state: "unavailable", reason: "selected_exchange_unknown" } });
+      setAuthoritySnapshot({ exchange: null, result: { state: "unavailable", reason: "selected_exchange_unknown" }, orderResult: { state: "unavailable", reason: "selected_exchange_unknown" } });
       setSession("");
       return;
     }
     let cancelled = false;
     let inFlight = false;
     let lastRefresh = 0;
-    const publish = (next: AuthorityResult) => {
+    const publish = (next: AuthorityResult, orderNext: AuthorityResult) => {
       if (cancelled) return;
       setAuthoritySnapshot((snapshot) => {
-        const replacement = { exchange: authorityExchange, result: next };
+        const replacement = { exchange: authorityExchange, result: next, orderResult: orderNext };
+        const orderPrev = snapshot.orderResult;
+        const orderUnchanged = orderPrev.state === "available" && orderNext.state === "available"
+          ? orderPrev.expiresMono === orderNext.expiresMono && orderPrev.authority.as_of === orderNext.authority.as_of
+          : orderPrev.state === "unavailable" && orderNext.state === "unavailable" && orderPrev.reason === orderNext.reason;
+        if (!orderUnchanged) return replacement;
         const prev = snapshot.result;
         if (snapshot.exchange !== authorityExchange || prev.state !== next.state) return replacement;
         if (prev.state === "unavailable" && next.state === "unavailable") {
@@ -171,7 +178,8 @@ export function useDeskController(
       inFlight = true;
       lastRefresh = performance.now();
       try {
-        publish(await authorityLifetime.refresh(authorityExchange));
+        const next = await authorityLifetime.refresh(authorityExchange);
+        publish(next, authorityLifetime.orderValue());
       } finally {
         inFlight = false;
       }
@@ -179,7 +187,7 @@ export function useDeskController(
     const tick = () => {
       if (inFlight) return;
       const current = authorityLifetime.value();
-      publish(current);
+      publish(current, authorityLifetime.orderValue());
       const now = performance.now();
       if (sessionAuthorityRefreshDue(current, now, lastRefresh)) void refresh();
     };
@@ -256,15 +264,11 @@ export function useDeskController(
   const watchlist = useMemo(() => {
     if (!feedEnabled || !polledWatchlist) return polledWatchlist;
     return polledWatchlist.map((stored) => {
-      const item = rules.requiresSessionAuthority && (!stored.quoteFrame || !usCurrentQuoteAxis(stored.quoteFrame, session, authority))
-        ? { ...stored, price: null, rate: null } : stored;
+      const item = stored;
       const values = live.sparkByCode[item.code];
       const times = live.sparkTimesByCode[item.code];
       const sample = live.byCode[item.code];
-      const quote = sample &&
-        (!rules.requiresSessionAuthority || sample.ts === 0 || usQuoteSampleCurrent(sample, session, authority))
-        ? sample
-        : undefined;
+      const quote = sample;
       if (!quote && !values) return item;
       const spark =
         values && times && times.length === values.length
@@ -364,10 +368,7 @@ export function useDeskController(
   const [selectionMeta, setSelectionMeta] = useState<typeof matched>(undefined);
   if (matched && matched !== selectionMeta) setSelectionMeta(matched);
   const active = matched ?? (selectionMeta?.code === selected && (!selectedExchange || selectionMeta.exchange === selectedExchange) ? { ...selectionMeta, price: null, rate: null } : selected ? { code: selected, name: outsideNames.get(selected) ?? selected, exchange: selectedExchange ?? undefined, price: null, rate: null } : undefined);
-  const selectedQuote = live.selected &&
-    (!rules.requiresSessionAuthority || live.selected.ts === 0 || usQuoteSampleCurrent(live.selected, session, authority))
-    ? live.selected
-    : null;
+  const selectedQuote = live.selected;
   const livePrice = selectedQuote?.price ?? matched?.price ?? null;
   const liveRate = selectedQuote
     ? presentation.id === "kr" ? krSnapshotDisplayRate(selectedQuote, matched) : selectedQuote.changeRate
@@ -375,9 +376,23 @@ export function useDeskController(
   const livePriceLabel = quoteSourceLabel(selectedQuote, presentation.id);
   // REST 부트스트랩은 표시만 한다. 주문·차트 입력은 종전 폴 값 또는 실제 SSE
   // 프레임(ts>0)만 받으며 공식 종가/복원 snapshot을 체결로 소비하지 않는다.
-  const eventPrice = selectedQuote?.ts && quoteStreamFresh
-    ? selectedQuote.price
-    : polledMatched?.price ?? null;
+  // Keep the candidate's chart display input separate from strict order input.
+  const displayAuthorityCurrent = !rules.requiresSessionAuthority || Boolean(authority &&
+    Date.now() >= authority.as_of * 1000 && Date.now() < authority.valid_until * 1000);
+  const currentStreamQuote = selectedQuote?.ts && quoteStreamFresh &&
+    (!rules.requiresSessionAuthority || usQuoteSampleCurrent(selectedQuote, session, authority));
+  const currentPollQuote = !rules.requiresSessionAuthority || Boolean(polledMatched?.quoteFrame &&
+    usCurrentQuoteAxis(polledMatched.quoteFrame, session, authority));
+  const displayEventPrice = !displayAuthorityCurrent ? null : currentStreamQuote
+    ? selectedQuote!.price
+    : currentPollQuote ? polledMatched?.price ?? null : null;
+  const eventPrice = deskOrderEventPrice({
+    requiresSessionAuthority: rules.requiresSessionAuthority,
+    orderAuthority: authoritySnapshot.exchange === authorityExchange ? authoritySnapshot.orderResult
+      : { state: "unavailable", reason: "selected_exchange_changed" },
+    displayAuthority: authority, nowMono: performance.now(), session, selectedQuote, quoteStreamFresh,
+    polledQuote: polledMatched,
+  });
   const listState = overlay.watchlistStatus;
   const listSlot: DeskSlotStatus = listState
     ? { phase: listState.state === "error" || listState.state === "stale" ? "failed" : "live", reason: listState.reason }
@@ -517,6 +532,7 @@ export function useDeskController(
       axis: entry.quote === "display" && livePrice === entry.quoteValue ? session : null,
       source: entry.quote === "display" && livePrice === entry.quoteValue ? "quote" : "watchlist", value: livePrice },
     eventPrice,
+    displayEventPrice,
     orderController,
     quoteSlot,
     listSlot,

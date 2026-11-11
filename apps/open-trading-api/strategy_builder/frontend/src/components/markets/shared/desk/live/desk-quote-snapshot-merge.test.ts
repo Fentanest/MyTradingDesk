@@ -11,6 +11,7 @@ import type { DeskLiveQuoteFrame, DeskLiveQuoteSnapshot } from "./types";
 import { toUsQuoteFrame } from "./us";
 import {
   createQuoteOnlyStore,
+  applyDisplayQuoteBootstrap,
   quoteSnapshotAfter,
   quoteSourceLabel,
 } from "./useQuoteOnlyStream";
@@ -219,4 +220,44 @@ test("observed_at과 durable_at은 가격 선후를 바꾸지 않고 출처 라�
   assert.equal(quoteSnapshotAfter(older, newer, "open"), false);
   assert.equal(quoteSourceLabel(snapshot({ source: "daily_close", quotedAt: null }), "kr"), "정규장 종가 · 2026-09-18");
   assert.match(quoteSourceLabel(newer, "kr") ?? "", /^마지막 체결 · 2026.*09.*18.* KST$/);
+});
+
+test("US display uses the latest recorded session, keeps it through empty polls, and never turns a snapshot into an event", () => {
+ const store = createQuoteOnlyStore();
+ let key = "us:regular:closed:2026-11-11:AAPL,NEW";
+ store.reset(key);
+ const prior = toLastKnownQuoteSnapshot(raw({market:"us", symbol:"AAPL", quote_axis:"after", price:350.84, price_date:"2026-11-09", change:3.84, change_pct:1.11}), "us")!;
+ assert.equal(prior.changeRate,1.11);
+ assert.equal(prior.ts,0);
+ assert.equal(store.applySnapshots([prior],"regular","open",key),1);
+ assert.equal(store.getSnapshot().byCode.AAPL.price,350.84);
+ assert.equal(store.getSnapshot().byCode.NEW,undefined);
+ key = "us:after:open:2026-11-12:AAPL,NEW";
+ store.reset(key);
+ assert.equal(store.applySnapshots([],"after","open",key),0);
+ store.fail("offline");
+ assert.equal(store.getSnapshot().byCode.AAPL.price,350.84);
+ assert.equal(store.getSnapshot().byCode.AAPL.ts,0);
+ const older = {...prior, quotedAt:prior.quotedAt!-1,price:1};
+ assert.equal(store.applySnapshots([older],"after","open",key),0);
+ const newer = {...prior, quotedAt:prior.quotedAt!+1,price:351};
+ assert.equal(store.applySnapshots([newer],"after","open",key),1);
+ assert.equal(store.getSnapshot().byCode.AAPL.price,351);
+ const live = usFrame({date:"20261110",trade_time:"193000",kor_date:"20261111",kor_time:"093000",session_code:"after",price:352,change:5,change_pct:1.44,recv_ts:Date.parse("2026-11-11T00:30:00Z")});
+ assert.equal(store.apply([live],"after","open",100).length,1);
+ assert.equal(store.getSnapshot().byCode.AAPL.price,352);
+ store.applySnapshots([],"after","open",key);
+ assert.equal(store.getSnapshot().byCode.AAPL.price,352);
+});
+
+test("closed US bootstrap retains feed_snapshot through the hook's actual normalization path", () => {
+  const store = createQuoteOnlyStore();
+  const key = "us:regular:closed:2026-11-11:AAPL";
+  store.reset(key);
+  const quote = raw({ market: "us", symbol: "AAPL", quote_axis: "after", price: 350.84, change: 3.84, change_pct: 1.11 });
+  applyDisplayQuoteBootstrap(store, { source: "ls-last-known", market: "us", quote_axis: "regular", quotes: [quote] },
+    "us", { axis: "regular", state: "closed", tradingDate: "2026-11-11" }, key);
+  assert.equal(store.getSnapshot().byCode.AAPL.price, 350.84);
+  assert.equal(store.getSnapshot().byCode.AAPL.source, "feed_snapshot");
+  assert.equal(store.getSnapshot().byCode.AAPL.changeRate, 1.11);
 });

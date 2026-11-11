@@ -310,7 +310,8 @@ def test_domestic_integrated_session_invariants_keep_selected_context_and_split_
     assert normalize_source('const streamContextKey = `${exchange ?? ""}:${selectedCode}:${session}`;', language="ts") in normalize_source(hook, language="ts")
     assert normalize_source('streamContextRef.current = streamContextKey', language="ts") in normalize_source(hook, language="ts")
     assert "세션 탭 전환" in hook
-    assert "setLiveState(EMPTY_LIVE_STATE)" in hook
+    # US display curves survive authority/session transitions; domestic state still resets.
+    assert normalize_source('setLiveState(prev => market === "us" ? { ...EMPTY_LIVE_STATE, sparkByCode: prev.sparkByCode, sparkTimesByCode: prev.sparkTimesByCode } : EMPTY_LIVE_STATE)', language="ts") in normalize_source(hook, language="ts")
     assert normalize_source('sparkStore.clear()', language="ts") in normalize_source(hook, language="ts")
     assert normalize_source('setOverlay(prev => resetDomainsForSessionChange(prev, status, rules).overlay)', language="ts") in normalize_source(hook, language="ts")
     assert normalize_source('setStatus(prev => resetDomainsForSessionChange(overlay, prev, rules).status)', language="ts") in normalize_source(hook, language="ts")

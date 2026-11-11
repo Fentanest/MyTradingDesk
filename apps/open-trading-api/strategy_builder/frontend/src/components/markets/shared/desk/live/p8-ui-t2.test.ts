@@ -55,7 +55,7 @@ test("P8 D4 close change is display-only and cannot alter KR snapshot behavior",
  assert.equal(us.changeRate, 0.4); assert.equal(us.change, 1); assert.equal(us.ts, 0);
  const kr = toLastKnownQuoteSnapshot({ ...raw, market: "kr", symbol: "005930", quote_axis: "krx" }, "kr")!;
  assert.equal(kr.changeRate, null); assert.equal(kr.change, null);
- assert.equal(toLastKnownQuoteSnapshot({ ...raw, source: "feed_snapshot" }, "us")!.changeRate, null);
+ assert.equal(toLastKnownQuoteSnapshot({ ...raw, source: "feed_snapshot" }, "us")!.changeRate, 0.4);
 });
 
 test("P8 T2 unavailable book renders a neutral empty note without a ladder or zero totals", async () => {

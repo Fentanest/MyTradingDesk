@@ -192,8 +192,8 @@ func TestTrendTodaySnapshotSharedFilterAndOrdering(t *testing.T) {
 				t.Fatalf("filter: %+v %v", selected, err)
 			}
 			empty, _ := r.TodaySnapshot("u", "prod", tc.market, "other-session", nil)
-			if empty.Series == nil || len(empty.Series) != 0 {
-				t.Fatalf("must not borrow another session: %+v", empty)
+			if empty.Series == nil || tc.market == "domestic" && len(empty.Series) != 0 || tc.market == "overseas" && (len(empty.Series) != 2 || empty.Session != tc.session || empty.Date != tc.date) {
+				t.Fatalf("display fallback must retain actual overseas identity; domestic stays exact: %+v", empty)
 			}
 		})
 	}

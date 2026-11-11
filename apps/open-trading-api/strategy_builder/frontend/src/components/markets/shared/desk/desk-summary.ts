@@ -9,9 +9,9 @@ export function deskSummary(
 ) {
   let tiles = overlay.tiles;
   if (closed) {
-    const quote = closedQuote?.source === 'daily_close' ? closedQuote : null;
+    const quote = closedQuote;
     tiles = [
-      { label: '마지막 정규장 종가', value: quote ? price(quote.price) : '―' },
+      { label: quote?.source === 'daily_close' ? '마지막 정규장 종가' : '마지막 가격', value: quote ? price(quote.price) : '―' },
       { label: '전일 대비', value: quote?.change == null ? '―' : price(quote.change) },
       { label: '등락률', value: quote?.changeRate == null ? '―' : `${quote.changeRate.toFixed(2)}%` },
       { label: '장 마감', value: quote?.priceDate ?? '종가 미수신' },
