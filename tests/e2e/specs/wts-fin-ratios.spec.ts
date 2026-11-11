@@ -17,7 +17,7 @@ test("WTS-FIN-RATIOS 공시 비율·기준과 30초 문구 안정성 국장·미
     if (url.pathname.endsWith("/financials")) {
       requests[market] = (requests[market] ?? 0) + 1;
       return route.fulfill({ json: { status: "ok", markdown: "", meta: { statement_history_groups: [
-        { id: "income_annual", granularity: "annual", periods: [!before && market === "kr" ? "사업연도 2025" : "2025"], series: [], rows: [{ label: "매출액", values: [200] }] }, panels[market],
+        { id: "income_annual", granularity: "annual", periods: [!before && market === "kr" ? "사업연도 2025" : "2025"], series: [], rows: [{ label: "매출액", values: [200] }, { label: "영업이익", values: [40] }, { label: "순이익", values: [20] }] }, panels[market],
       ] } } });
     }
     return route.fulfill({ json: { status: "empty", markdown: "", meta: {} } });
@@ -38,6 +38,9 @@ test("WTS-FIN-RATIOS 공시 비율·기준과 30초 문구 안정성 국장·미
       await expect(card.getByRole("row", { name: /^ROA / })).toContainText("5.00%");
       await expect(card.getByRole("row", { name: /^부채비율 / })).toContainText("100.00%");
       await expect(card.getByRole("row", { name: /^매출액 증가율 / })).toContainText("100.00%");
+      for (const label of ["매출액", "영업이익", "순이익"]) {
+        await expect(card.getByRole("row").filter({ has: page.getByText(`${label} (${market === "kr" ? "사업연도 2025" : "2025"})`, { exact: true }) }).locator("td").nth(2)).toHaveText("+100.0%");
+      }
       await expect(card.getByRole("row", { name: /^당좌비율 / }).locator("td").nth(1)).toHaveText("-");
       // 안내 문구와 결손/값 행을 매 프레임 관측: 배경 시세 폴 중 30초 변화 0.
       const stability = await card.evaluate(async element => {

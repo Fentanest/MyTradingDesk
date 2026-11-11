@@ -82,6 +82,7 @@ export interface ContextPanelMeta {
     granularity?: string | null;
     status?: string;
     failed_periods?: string[];
+    fiscal_calendar?: { fiscal_end_month?: number | null; year_offset?: number | null; note?: string | null };
     ratio_basis?: {
       source?: string; currency?: string; basis?: string; accounting?: string;
       period_start?: string | null; period_end?: string | null; period_kind?: string;
