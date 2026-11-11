@@ -8,7 +8,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { decodeTodayMinute } from "../../../../../lib/api/today-minute";
-import { todayIntradayPatch, todayPlot, TodayResponseFence, resetTodayIntraday } from "./today-intraday";
+import { todayIntradayPatch, todayPlot, TodayResponseFence, resetTodayIntraday, lastRecordedIntradayPatch } from "./today-intraday";
 import { responseStillCurrent } from "./chart-check";
 import { withDeskRequestTimeout, deskDomainTimeoutMs } from "./request-timeout";
 import { krDeskLiveAdapter } from "./kr";
@@ -131,9 +131,9 @@ test("N13 U11 actual hook runner drops midnight and stale context replies",async
  const timers=new Map<number,()=>void>();let timer=0;
  const browser={setTimeout:(fn:()=>void)=>{timers.set(++timer,fn);return timer;},clearTimeout:(id:number)=>timers.delete(id),setInterval:()=>1,clearInterval:()=>{},addEventListener:()=>{},removeEventListener:()=>{}};
  const doc={visibilityState:"visible",addEventListener:()=>{},removeEventListener:()=>{}};
- const create=new Function("domainScopeSession","useCallback","adapter","apply","fail","makeCtx","TodayResponseFence","responseStillCurrent","performance","window","document","HIDDEN_VISIBILITY_STATE","requestScope","deskDomainTimeoutMs","withDeskRequestTimeout",js+";return runDomain;");
+ const create=new Function("domainScopeSession","useCallback","adapter","apply","fail","makeCtx","TodayResponseFence","responseStillCurrent","performance","window","document","HIDDEN_VISIBILITY_STATE","requestScope","deskDomainTimeoutMs","withDeskRequestTimeout","lastRecordedIntradayPatch",js+";return runDomain;");
  const runner=create(domainScopeSession, (f:unknown)=>f,{market:"kr",rules:KR_RULES,intervals:{}},()=>applied++,()=>failed++,()=>({...context}),TodayResponseFence,responseStillCurrent,{now:()=>mono},browser,doc,"hidden",
-  {get current(){return {identity:context.code,session:context.session,chartIdentity:"fixture",executionIdentity:"fixture"};}},deskDomainTimeoutMs,withDeskRequestTimeout);
+  {get current(){return {identity:context.code,session:context.session,chartIdentity:"fixture",executionIdentity:"fixture"};}},deskDomainTimeoutMs,withDeskRequestTimeout,lastRecordedIntradayPatch);
  const fetcher=()=>new Promise((resolve,reject)=>pending.push({resolve,reject}));
  const packet=(asOf:string,tradingDate:string)=>({overlay:{intraday:{today:{asOf,tradingDate}}}});
  const flush=()=>new Promise<void>(resolve=>setImmediate(resolve));
@@ -175,5 +175,14 @@ test('empty today uses actual last-day 3m rows in either market, with same-day q
   assert.equal(intradayQuoteBasis(got,quote)?.prevClose,120);
   assert.equal(intradayQuoteBasis(got,{...quote,priceDate:'2026-11-12'})?.prevClose,null);
   assert.equal(lastRecordedIntradayPatch(initial,[],zone),initial);
+ }
+});
+
+test('received points keep their source trading day when the server window is missing or later',async()=>{
+ const {lastRecordedIntradayPatch}=await import('./today-intraday');
+ for(const zone of ['Asia/Seoul','America/New_York']){
+  const points=[{t:'19:50',value:129,ts:1794380400,volume:10,tradingDate:'2026-11-11'},{t:'19:53',value:131,ts:1794380580,volume:20,tradingDate:'2026-11-11'}];
+  const got=lastRecordedIntradayPatch({overlay:{intraday:{points,vwap:null,prevClose:null,today:null}}},[],zone).overlay.intraday!;
+  assert.equal(got.today?.tradingDate,'2026-11-11');assert.equal(got.today?.status,'last_recorded');assert.equal(got.points?.length,2);assert.equal(got.vwap,(129*10+131*20)/30);
  }
 });

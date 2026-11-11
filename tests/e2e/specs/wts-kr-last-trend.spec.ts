@@ -35,7 +35,7 @@ test('KR and US retain last recorded curves, rates and session summary across ro
   await page.route('**/api/markets/watchlists/'+(kr?'domestic':'overseas'),r=>r.fulfill({json:{status:'success',data:{entries:entries.map(e=>kr?{code:e.code,name:e.name,exchange:'kospi'}:{symbol:e.code,name:e.name,exchange:e.code==='IBM'?'NYS':'NAS'})}}}));
   await page.route('**/api/markets/overseas/session-authority?*',r=>{
    const now=Date.parse(c.at)/1000;
-   return r.fulfill({json:{schema_version:1,market:'us',exchange:new URL(r.request().url()).searchParams.get('exchange')??'NAS',state:c.active?'open':'closed',reason:'fixture',as_of:now,valid_until:now+120,active_session:c.active,trading_date:c.active?(c.name==='us-kst-midnight'?'2026-11-11':'2026-11-12'):date,session_start_ts:c.active?now-1:null,calendar_state:c.active?'confirmed_open':'confirmed_closed',basis:'confirmed',slot_generation:'a'.repeat(64),calendar_generation:'b'.repeat(64),authority_generation:'c'.repeat(64)}});
+   return r.fulfill({json:{schema_version:1,market:'us',exchange:new URL(r.request().url()).searchParams.get('exchange')??'NAS',state:c.active?'open':'closed',reason:'fixture',as_of:now,valid_until:now+30,active_session:c.active,trading_date:c.active?(c.name==='us-kst-midnight'?'2026-11-11':'2026-11-12'):date,session_start_ts:c.active?now-1:null,calendar_state:c.active?'confirmed_open':'confirmed_closed',basis:'confirmed',slot_generation:'a'.repeat(64),calendar_generation:'b'.repeat(64),authority_generation:'c'.repeat(64)}});
   });
   await page.route('**/api/markets/realtime/prices?*',r=>{
    const u=new URL(r.request().url()),codes=(u.searchParams.get('codes')??'').split(',');

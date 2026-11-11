@@ -245,6 +245,7 @@ export type DeskIndicators = {
 export type DeskIntradayPoint = {
   t: string;
   value: number;
+  tradingDate?: string;
   volume?: number | null;
   open?: number;
   high?: number;

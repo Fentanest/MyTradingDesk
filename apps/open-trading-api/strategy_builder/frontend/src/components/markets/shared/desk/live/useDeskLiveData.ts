@@ -53,7 +53,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { newDeskEntry, deskEntryReady, settleDeskEntry, acceptDeskEntryDisplay, type DeskEntryState, type DeskEntryDisplay } from "./entry-load";
-import { getDeskHistory } from "@/lib/api/desk-history";
+import { getDeskHistorySeries } from "@/lib/api/desk-history";
 import { TodayResponseFence, resetTodayIntraday, lastRecordedIntradayPatch } from "./today-intraday";
 import { useAuth, useExecutionBroker } from "@/hooks";
 import { chartTicksForBatch } from "./chart-tick-batch";
@@ -902,13 +902,14 @@ export function useDeskLiveData({
             if (domain === "candles" && context.minuteStartedAt != null && !context.chartValidation) {
               context.minuteAcquisition = createMinuteAcquisition(signal, context.minuteStartedAt, generation);
             }
-            const initial = await fetcher({...context, signal});
+            let initial = await fetcher({...context, signal});
+            if (domain === "intraday") initial = lastRecordedIntradayPatch(initial,[],adapter.rules.timeZone);
             if (domain === "intraday" && !initial.overlay.intraday?.points?.length && adapter.fetchSparkSeed) {
               const recorded = await adapter.fetchSparkSeed({...context,signal,codes:[context.code]});
               const seed = recorded.seeds[context.code];
               if (seed) {
-                const rows = await getDeskHistory({code:context.code,market:adapter.market,session:context.session,exchange:context.exchange,timeframe:"3m",before:seed.endTs/1000+180,beforeTradingDate:seed.date},{signal});
-                return lastRecordedIntradayPatch(initial,rows,adapter.rules.timeZone);
+                const rows = await getDeskHistorySeries({code:context.code,market:adapter.market,session:context.session,exchange:context.exchange,timeframe:"3m",before:seed.endTs/1000+180,beforeTradingDate:seed.date},{signal});
+                return lastRecordedIntradayPatch(initial,rows.officialCandles,adapter.rules.timeZone);
               }
             }
             if (initial.overlay.candleAuthority?.acquisition?.state !== "partial") return initial;
