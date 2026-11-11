@@ -861,10 +861,10 @@ func (s *Shard) serve(ctx context.Context) error {
 				return errors.New("invalid LS websocket key identity")
 			}
 		}
-		// Read the central REST/WS shared token. Never force issuance or
-		// invalidate another consumer's token; its cache/singleflight and
-		// issuance limiter remain the sole owners of OAuth renewal.
-		token, err := IssueTokenForKey(ctx, key)
+		// Report only the token actually rejected. The central owner matches
+		// its current lease before invalidating and retains OAuth singleflight,
+		// credential recovery and issuance limits.
+		token, err := refreshCoordinatorWSToken(ctx, key, s.token)
 		if err != nil {
 			return err // Run applies the existing reconnect backoff.
 		}

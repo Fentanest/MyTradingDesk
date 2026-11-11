@@ -2,7 +2,12 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,16 +22,23 @@ import (
 )
 
 // The fake coordinator has the production /v2/ws-token cache contract: readers
-// share its token; only the coordinator mints. No force/invalidate is accepted.
+// share its token; only matching signed rejection feedback can replace it.
 func tokenRecoveryCoordinator(t *testing.T, mode string) (*atomic.Int64, *atomic.Int64, *[]time.Time, *sync.Mutex) {
 	t.Helper()
 	var reads, mints atomic.Int64
 	var mu sync.Mutex
 	var times []time.Time
-	cached := ""
+	cached := "fixture-old"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mac := hmac.New(sha256.New, []byte(strings.Repeat("x", 64)))
+		mac.Write(body)
+		if r.Header.Get("X-LS-Signature") != hex.EncodeToString(mac.Sum(nil)) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 		var request map[string]any
-		if r.URL.Path != "/v2/ws-token" || json.NewDecoder(r.Body).Decode(&request) != nil || request["caller"] != "ls-market-feed" || request["profile"] != "prod" || len(request) != 2 {
+		if r.URL.Path != "/v2/ws-token" || json.Unmarshal(body, &request) != nil || request["caller"] != "ls-market-feed" || request["profile"] != "prod" || len(request) != 3 || (mode != "new-rejected" && request["rejected_token"] != "fixture-old") {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -41,7 +53,10 @@ func tokenRecoveryCoordinator(t *testing.T, mode string) (*atomic.Int64, *atomic
 		if mode == "unchanged" {
 			cached = "fixture-old"
 		}
-		if cached == "" {
+		if mode == "new-rejected" && cached == request["rejected_token"] {
+			cached = fmt.Sprintf("fixture-new-%d", mints.Add(1))
+		}
+		if mode == "success" && cached == request["rejected_token"] {
 			mints.Add(1)
 			cached = "fixture-current"
 		}
@@ -137,6 +152,10 @@ func TestLSTokenRecoveryDoesNotReuseRejectedSharedCache(t *testing.T) {
 	tokenRecoveryBackoff(t, "unchanged")
 }
 
+func TestLSTokenRecoveryNewTokenAlsoRejectedUsesReconnectBackoff(t *testing.T) {
+	tokenRecoveryBackoff(t, "new-rejected")
+}
+
 func tokenRecoveryBackoff(t *testing.T, mode string) {
 	t.Helper()
 	reads, mints, times, mu := tokenRecoveryCoordinator(t, mode)
@@ -165,7 +184,11 @@ func tokenRecoveryBackoff(t *testing.T, mode string) {
 	bus, _ := observationTestBus(t, observationTestStore())
 	shard := NewShard(0, Config{WSURL: "ws" + strings.TrimPrefix(server.URL, "http"), FeedMode: "krx", Subscribe: []string{"trade"}}, "fixture-old", []Symbol{{Market: "kospi", Shcode: "005930"}}, bus, func() string { return "본장" }, false)
 	shard.Run(ctx)
-	if sockets.Load() != 1 || reads.Load() < 1 || reads.Load() > 3 || mints.Load() != 0 {
+	wantSockets, wantMints := int64(1), int64(0)
+	if mode == "new-rejected" {
+		wantSockets, wantMints = reads.Load()+1, reads.Load()
+	}
+	if sockets.Load() != wantSockets || reads.Load() < 1 || reads.Load() > 3 || mints.Load() != wantMints {
 		t.Fatalf("sockets=%d coordinator_reads=%d physical_mints=%d", sockets.Load(), reads.Load(), mints.Load())
 	}
 	mu.Lock()
@@ -175,5 +198,5 @@ func tokenRecoveryBackoff(t *testing.T, mode string) {
 			t.Fatalf("retry gap=%s, backoff bypassed", gap)
 		}
 	}
-	t.Logf("failed refresh: sockets=%d coordinator_reads=%d physical_mints=0; existing exponential backoff retained", sockets.Load(), reads.Load())
+	t.Logf("failed refresh: sockets=%d coordinator_reads=%d physical_mints=%d; existing exponential backoff retained", sockets.Load(), reads.Load(), mints.Load())
 }

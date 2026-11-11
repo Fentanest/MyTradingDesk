@@ -156,6 +156,10 @@ func coordinatorPost(ctx context.Context, path string, request any, response any
 }
 
 func issueCoordinatorWSToken(ctx context.Context, key int) (Token, error) {
+	return refreshCoordinatorWSToken(ctx, key, "")
+}
+
+func refreshCoordinatorWSToken(ctx context.Context, key int, rejectedToken string) (Token, error) {
 	var response struct {
 		AccessToken     string      `json:"access_token"`
 		ExpiresIn       int         `json:"expires_in"`
@@ -164,6 +168,9 @@ func issueCoordinatorWSToken(ctx context.Context, key int) (Token, error) {
 		WSKeys          []WSKeyInfo `json:"ws_keys"`
 	}
 	request := map[string]any{"caller": "ls-market-feed", "profile": "prod"}
+	if rejectedToken != "" {
+		request["rejected_token"] = rejectedToken // Secret signed body; never log.
+	}
 	if key != 0 {
 		// The key index is part of the signed body, never a query parameter.
 		request["key"] = key
