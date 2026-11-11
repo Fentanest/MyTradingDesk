@@ -59,12 +59,13 @@ func marketRedisLastKnownPrices(c *fiber.Ctx, d *Deps) error {
 			readError = true
 		}
 	}
+	stored, storeErr := lastKnownRequestRecords(d, market, codes, lastKnownPriceAxes(market), "trade")
 	now := lastKnownNow(d)
 	redisFailed := readError
 	available := false
 	out := make([]lastKnownPriceDTO, 0, len(codes))
 	for _, code := range codes {
-		value := selectLastKnownPrice(c.Context(), d, market, axis, code, quotes[code], now)
+		value := selectLastKnownPriceFromRecords(c.Context(), d, market, axis, code, quotes[code], now, stored[strings.ToUpper(code)], storeErr)
 		value.QueryFailed = redisFailed || value.QueryFailed
 		readError = readError || value.QueryFailed
 		available = available || value.Price != nil
@@ -456,6 +457,12 @@ func validLastKnownBook(book marketdata.Orderbook) bool {
 }
 
 func selectLastKnownBook(d *Deps, market, axis, code string, live marketdata.Orderbook) lastKnownOrderbookDTO {
+	records, err := lastKnownRequestRecords(d, market, []string{code}, []string{axis}, "orderbook")
+	record, found := records[strings.ToUpper(code)][axis]
+	return selectLastKnownBookFromRecord(d, market, axis, code, live, record, found, err)
+}
+
+func selectLastKnownBookFromRecord(d *Deps, market, axis, code string, live marketdata.Orderbook, record marketdata.LastKnownRecord, found bool, err error) lastKnownOrderbookDTO {
 	out := lastKnownOrderbookDTO{
 		Orderbook: marketdata.Orderbook{Code: code, Market: market, Axis: axis},
 		Kind:      "snapshot", QuoteAxis: axis, Source: "unavailable",
@@ -477,7 +484,6 @@ func selectLastKnownBook(d *Deps, market, axis, code string, live marketdata.Ord
 	if d == nil || d.LastKnownQuotes == nil {
 		return out
 	}
-	record, found, err := d.LastKnownQuotes.Read("equity", market, code, axis, "orderbook")
 	if err != nil {
 		out.QueryFailed = true
 	}
@@ -527,11 +533,13 @@ func marketRedisLastKnownOrderbooks(c *fiber.Ctx, d *Deps) error {
 		books, err = d.MarketData.BatchOrderbook(c.Context(), codes)
 		failed = err != nil
 	}
+	stored, storeErr := lastKnownRequestRecords(d, market, codes, []string{axis}, "orderbook")
 	redisFailed := failed
 	available := false
 	out := make([]lastKnownOrderbookDTO, 0, len(codes))
 	for _, code := range codes {
-		value := selectLastKnownBook(d, market, axis, code, books[code])
+		record, found := stored[strings.ToUpper(code)][axis]
+		value := selectLastKnownBookFromRecord(d, market, axis, code, books[code], record, found, storeErr)
 		value.QueryFailed = redisFailed || value.QueryFailed
 		failed = failed || value.QueryFailed
 		available = available || value.Present
@@ -553,7 +561,23 @@ func bootstrapDailyCloseAfter(candidate, current lastKnownPriceDTO) bool {
 	return lastKnownDTOAfter(candidate, current)
 }
 
+func lastKnownPriceAxes(market string) []string {
+	return map[string][]string{"kr": {"krx", "nxt", "unified"}, "us": {"daytime", "premarket", "regular", "after"}}[market]
+}
+
+func lastKnownRequestRecords(d *Deps, market string, codes, axes []string, kind string) (map[string]map[string]marketdata.LastKnownRecord, error) {
+	if d == nil || d.LastKnownQuotes == nil {
+		return nil, nil
+	}
+	return d.LastKnownQuotes.ReadMany("equity", market, codes, axes, kind)
+}
+
 func selectLastKnownPrice(ctx context.Context, d *Deps, market, axis, code string, live marketdata.Quote, now time.Time) lastKnownPriceDTO {
+	records, err := lastKnownRequestRecords(d, market, []string{code}, lastKnownPriceAxes(market), "trade")
+	return selectLastKnownPriceFromRecords(ctx, d, market, axis, code, live, now, records[strings.ToUpper(code)], err)
+}
+
+func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis, code string, live marketdata.Quote, now time.Time, records map[string]marketdata.LastKnownRecord, storeErr error) lastKnownPriceDTO {
 	// Display reads always accept the latest received close, independent of the current session.
 	dailyAxis := map[string]string{"kr": axis, "us": "regular"}[market]
 	var selected *lastKnownPriceDTO
@@ -571,7 +595,7 @@ func selectLastKnownPrice(ctx context.Context, d *Deps, market, axis, code strin
 			selected = &value
 		}
 	}
-	axes := map[string][]string{"kr": {"krx", "nxt", "unified"}, "us": {"daytime", "premarket", "regular", "after"}}[market]
+	axes := lastKnownPriceAxes(market)
 	liveAxis := map[string]string{"kr": live.FeedMode, "us": live.SessionCode}[market]
 	liveAxisKnown := false
 	for _, known := range axes {
@@ -590,11 +614,10 @@ func selectLastKnownPrice(ctx context.Context, d *Deps, market, axis, code strin
 		}
 	}
 	storeUnavailable := d == nil || d.LastKnownQuotes == nil
-	readFailed := false
+	readFailed := storeErr != nil
 	if !storeUnavailable {
 		for _, storedAxis := range axes {
-			record, found, readErr := d.LastKnownQuotes.Read("equity", market, code, storedAxis, "trade")
-			readFailed = readFailed || readErr != nil
+			record, found := records[storedAxis]
 			if found {
 				durable, valid := lastKnownRecordDTO(record)
 				if valid && (selected == nil || after(durable, *selected)) {

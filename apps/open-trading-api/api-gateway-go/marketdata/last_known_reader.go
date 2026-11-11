@@ -60,15 +60,34 @@ func NewLastKnownReader(root string) *LastKnownReader {
 }
 
 func (r *LastKnownReader) Read(assetKind, market, symbol, axis, recordKind string) (LastKnownRecord, bool, error) {
+	records, err := r.ReadMany(assetKind, market, []string{symbol}, []string{axis}, recordKind)
+	record, ok := records[strings.ToUpper(symbol)][strings.ToLower(axis)]
+	return record, ok, err
+}
+
+// ReadMany captures one validated generation per request. The existing file
+// fingerprint skips unchanged journals; a later request observes a completed write.
+func (r *LastKnownReader) ReadMany(assetKind, market string, symbols, axes []string, recordKind string) (map[string]map[string]LastKnownRecord, error) {
 	if r == nil {
-		return LastKnownRecord{}, false, errors.New("last-known reader unavailable")
+		return nil, errors.New("last-known reader unavailable")
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	reloadErr := r.reloadLocked()
-	key := strings.Join([]string{strings.ToLower(assetKind), strings.ToLower(market), strings.ToUpper(symbol), strings.ToLower(axis), strings.ToLower(recordKind)}, "\x00")
-	record, ok := r.records[key]
-	return record, ok, reloadErr
+	out := make(map[string]map[string]LastKnownRecord, len(symbols))
+	for _, symbol := range symbols {
+		symbol = strings.ToUpper(symbol)
+		records := make(map[string]LastKnownRecord, len(axes))
+		for _, axis := range axes {
+			axis = strings.ToLower(axis)
+			key := strings.Join([]string{strings.ToLower(assetKind), strings.ToLower(market), symbol, axis, strings.ToLower(recordKind)}, "\x00")
+			if record, ok := r.records[key]; ok {
+				records[axis] = record
+			}
+		}
+		out[symbol] = records
+	}
+	return out, reloadErr
 }
 
 func (r *LastKnownReader) reloadLocked() error {
