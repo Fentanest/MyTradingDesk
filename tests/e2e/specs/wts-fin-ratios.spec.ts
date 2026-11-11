@@ -17,7 +17,7 @@ test("WTS-FIN-RATIOS 공시 비율·기준과 30초 문구 안정성 국장·미
     if (url.pathname.endsWith("/financials")) {
       requests[market] = (requests[market] ?? 0) + 1;
       return route.fulfill({ json: { status: "ok", markdown: "", meta: { statement_history_groups: [
-        { id: "income_annual", granularity: "annual", periods: ["2025"], series: [], rows: [{ label: "매출액", values: [200] }] }, panels[market],
+        { id: "income_annual", granularity: "annual", periods: [!before && market === "kr" ? "사업연도 2025" : "2025"], series: [], rows: [{ label: "매출액", values: [200] }] }, panels[market],
       ] } } });
     }
     return route.fulfill({ json: { status: "empty", markdown: "", meta: {} } });
@@ -26,7 +26,7 @@ test("WTS-FIN-RATIOS 공시 비율·기준과 30초 문구 안정성 국장·미
     await page.goto(`${process.env.WEB_GATEWAY_URL}/trading/markets${market === "us" ? "/overseas-stock" : ""}`);
     await page.getByRole("button", { name: "종목 정보", exact: true }).click();
     const card = page.locator(".ds-card").filter({ has: page.getByText("재무 요약", { exact: true }) }).first();
-    await expect(card.getByText("매출액 (2025)", { exact: true })).toBeVisible();
+    await expect(card.getByText(!before && market === "kr" ? "매출액 (사업연도 2025)" : "매출액 (2025)", { exact: true })).toBeVisible();
     await card.scrollIntoViewIfNeeded();
     if (!before) {
       const basis = card.locator("[data-disclosure-ratio-basis]");

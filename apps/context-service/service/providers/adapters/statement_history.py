@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import re
 from typing import Any, Callable
 
 import pandas as pd
@@ -180,6 +181,8 @@ _STATEMENT_GROUP_SPECS: dict[str, dict[str, Any]] = {
 def _filter_by_date(data: pd.DataFrame, curr_date: str | None) -> pd.DataFrame:
     if not curr_date or data.empty:
         return data
+    if any(str(column).startswith("사업연도 ") for column in data.columns):
+        return data  # 접수된 원문 값은 보존하되 확인 못 한 결산일로 잘라내지 않는다.
     cutoff = pd.Timestamp(curr_date)
     mask = pd.to_datetime(data.columns, errors="coerce") <= cutoff
     return data.loc[:, mask]
@@ -189,12 +192,13 @@ def _sort_columns_ascending(data: pd.DataFrame) -> pd.DataFrame:
     if data.empty:
         return data
     columns = list(data.columns)
-    ordered = sorted(
-        columns,
-        key=lambda value: pd.Timestamp(value).to_pydatetime()
-        if not pd.isna(pd.Timestamp(value))
-        else datetime.min,
-    )
+    def sort_key(value):
+        if str(value).startswith("사업연도 "):
+            return str(value)
+        stamp = pd.Timestamp(value)
+        return stamp.to_pydatetime() if not pd.isna(stamp) else datetime.min
+
+    ordered = sorted(columns, key=sort_key)
     return data.loc[:, ordered]
 
 
@@ -237,7 +241,7 @@ def _unify_statement_columns(
             normalized[key] = pd.DataFrame()
             continue
         reframed = frame.copy()
-        reframed.columns = [pd.Timestamp(column) for column in reframed.columns]
+        reframed.columns = [column if str(column).startswith("사업연도 ") else pd.Timestamp(column) for column in reframed.columns]
         normalized[key] = reframed
         timestamps.update(reframed.columns)
     if not timestamps:
@@ -252,19 +256,23 @@ def _unify_statement_columns(
 
 
 def _format_quarter_label(value: Any) -> str:
+    if str(value).startswith("사업연도 "):
+        return str(value)
     timestamp = pd.Timestamp(value)
     quarter = ((timestamp.month - 1) // 3) + 1
     return f"{timestamp.year}Q{quarter}"
 
 
 def _format_half_label(value: Any) -> str:
+    if str(value).startswith("사업연도 "):
+        return str(value).replace("Q2", "H1").replace("Q4", "H2")
     timestamp = pd.Timestamp(value)
     half = 1 if timestamp.month <= 6 else 2
     return f"{timestamp.year}H{half}"
 
 
 def _format_annual_label(value: Any) -> str:
-    return str(pd.Timestamp(value).year)
+    return str(value).removesuffix(" Q4") if str(value).startswith("사업연도 ") else str(pd.Timestamp(value).year)
 
 
 def _coerce_numeric_series(series: pd.Series | None) -> pd.Series | None:
@@ -645,14 +653,23 @@ def _build_statement_group(
     }
 
 
-def _quarter_number(value: Any) -> int:
-    return ((pd.Timestamp(value).month - 1) // 3) + 1
+def _quarter_number(value: Any, fiscal_end_month: int = 12) -> int:
+    match = re.search(r" Q([1-4])$", str(value))
+    return int(match[1]) if match else ((pd.Timestamp(value).month - fiscal_end_month - 1) % 12) // 3 + 1
+
+
+def _fiscal_year(value: Any, fiscal_end_month: int) -> int:
+    if str(value).startswith("사업연도 "):
+        return int(str(value).split()[1])
+    stamp = pd.Timestamp(value)
+    return stamp.year + int(stamp.month > fiscal_end_month)
 
 
 def _build_semiannual_frame(
     data: pd.DataFrame,
     *,
     statement_kind: str,
+    fiscal_end_month: int = 12,
 ) -> pd.DataFrame:
     if data.empty:
         return pd.DataFrame()
@@ -662,16 +679,15 @@ def _build_semiannual_frame(
     semiannual_series: list[pd.Series] = []
 
     for index, column in enumerate(columns):
-        quarter = _quarter_number(column)
+        quarter = _quarter_number(column, fiscal_end_month)
         if quarter not in (2, 4) or index == 0:
             continue
         previous_column = columns[index - 1]
-        previous_quarter = _quarter_number(previous_column)
-        current_ts = pd.Timestamp(column)
-        previous_ts = pd.Timestamp(previous_column)
-        if quarter == 2 and (previous_ts.year != current_ts.year or previous_quarter != 1):
+        previous_quarter = _quarter_number(previous_column, fiscal_end_month)
+        same_year = _fiscal_year(column, fiscal_end_month) == _fiscal_year(previous_column, fiscal_end_month)
+        if quarter == 2 and (not same_year or previous_quarter != 1):
             continue
-        if quarter == 4 and (previous_ts.year != current_ts.year or previous_quarter != 3):
+        if quarter == 4 and (not same_year or previous_quarter != 3):
             continue
 
         current_series = _coerce_numeric_series(quarterly[column])
@@ -691,29 +707,37 @@ def _build_semiannual_frame(
 
     semiannual = pd.concat(semiannual_series, axis=1)
     semiannual.columns = semiannual_columns
+    semiannual.attrs = dict(data.attrs)
     return semiannual
 
 
 def _failed_columns_by_granularity(
     kr_failed: dict[str, dict[str, set[str]]],
     curr_date: str | None,
+    fiscal_end_month: int = 12,
 ) -> dict[str, dict[str, set[pd.Timestamp]]]:
     """DART 조회 실패 기간을 축 날짜로. 반기는 그 반기를 이루는 분기가 실패하면 실패다.
     분석일 이후 기간(아직 올 수 없는 보고서)은 넣지 않는다."""
     cutoff = pd.Timestamp(curr_date) if curr_date else None
 
     def _until_cutoff(stamps) -> set[pd.Timestamp]:
-        return {stamp for stamp in stamps if cutoff is None or stamp <= cutoff}
+        return {stamp for stamp in stamps if str(stamp).startswith("사업연도 ") or cutoff is None or stamp <= cutoff}
 
-    def _half_end(stamp: pd.Timestamp) -> pd.Timestamp:
-        return pd.Timestamp(f"{stamp.year}-06-30" if stamp.month <= 6 else f"{stamp.year}-12-31")
+    def _stamp(value):
+        return value if str(value).startswith("사업연도 ") else pd.Timestamp(value)
+
+    def _half_end(stamp):
+        quarter = _quarter_number(stamp, fiscal_end_month)
+        if str(stamp).startswith("사업연도 "):
+            return re.sub(r"Q[1-4]$", "Q2" if quarter <= 2 else "Q4", str(stamp))
+        return stamp + pd.offsets.MonthEnd(3 if quarter in (1, 3) else 0)
 
     annual = {
-        kind: _until_cutoff(pd.Timestamp(value) for value in values)
+        kind: _until_cutoff(_stamp(value) for value in values)
         for kind, values in kr_failed.get("annual", {}).items()
     }
     quarterly = {
-        kind: _until_cutoff(pd.Timestamp(value) for value in values)
+        kind: _until_cutoff(_stamp(value) for value in values)
         for kind, values in kr_failed.get("quarterly", {}).items()
     }
     semiannual = {
@@ -795,7 +819,7 @@ def build_growth_change_markdown(groups: list[dict[str, Any]] | None) -> dict[st
     return {"qoq": qoq, "yoy": yoy}
 
 
-def _load_sec_history(ticker, curr_date):
+def _load_sec_history(ticker, curr_date, fiscal_context=None):
     annual, quarterly = get_us_sec_dataframes(ticker, curr_date)
     diagnostics = {"canonical_source": "SEC companyfacts"}
     for name, datasets in (("annual", annual), ("quarterly", quarterly)):
@@ -807,8 +831,9 @@ def _load_sec_history(ticker, curr_date):
     return annual, quarterly, {}, diagnostics
 
 
-def _load_dart_history(ticker, curr_date):
-    annual, quarterly, failed = get_kr_dart_dataframes(ticker, curr_date)
+def _load_dart_history(ticker, curr_date, fiscal_context=None):
+    kwargs = {"fiscal_context": fiscal_context} if fiscal_context else {}
+    annual, quarterly, failed = get_kr_dart_dataframes(ticker, curr_date, **kwargs)
     return annual, quarterly, failed, {}
 
 
@@ -842,17 +867,22 @@ def build_statement_history_groups(
     *,
     curr_date: str | None = None,
     market: str = "kr",
+    fiscal_context: dict | None = None,
 ) -> list[dict[str, Any]]:
     spec = _HISTORY_SOURCE_SPECS[market]
     unit_label = spec["unit_label"]
     annual_sets, quarterly_sets, kr_failed, source_diagnostics = {}, {}, {}, {}
     fetch_failed = False
     try:
-        annual_sets, quarterly_sets, kr_failed, source_diagnostics = spec["load"](ticker, curr_date)
+        annual_sets, quarterly_sets, kr_failed, source_diagnostics = spec["load"](ticker, curr_date, fiscal_context)
     except Exception:
         fetch_failed = True
     if any(periods for by_kind in kr_failed.values() for periods in by_kind.values()):
         fetch_failed = True
+
+    fiscal = next((frame.attrs["fiscal_calendar"] for frame in [*annual_sets.values(), *quarterly_sets.values()] if "fiscal_calendar" in frame.attrs), {})
+    # 날짜 없는 사업연도 축에서는 회계 Q 번호만 사용한다. 실제 날짜를 합성하지 않는다.
+    fiscal_end_month = fiscal.get("fiscal_end_month") or 12
 
     # 공식 원천의 관측치만 보존: 아래 Yahoo fallback은 공시 비율에 사용하지 않는다.
     ratio_observations = annual_sets.get("income", pd.DataFrame()).attrs.get("disclosure_observations", {})
@@ -913,7 +943,7 @@ def build_statement_history_groups(
     }
     semiannual_sets = {
         key: _prepare_dataset(
-            _build_semiannual_frame(dataset, statement_kind=key),
+            _build_semiannual_frame(dataset, statement_kind=key, fiscal_end_month=fiscal_end_month),
             curr_date=curr_date,
             max_periods=_fetch_periods_for("semiannual"),
         )
@@ -931,11 +961,13 @@ def build_statement_history_groups(
         "quarterly": quarterly_sets,
     }
 
-    failed_by_granularity = _failed_columns_by_granularity(kr_failed, curr_date)
+    failed_by_granularity = _failed_columns_by_granularity(kr_failed, curr_date, fiscal_end_month)
 
     rendered_groups: list[dict[str, Any]] = []
     for granularity, datasets in datasets_by_granularity.items():
         period_labeler = periods_by_granularity[granularity]
+        if fiscal.get("year_offset") is not None and fiscal_end_month != 12:
+            period_labeler = lambda value: pd.Timestamp(value).date().isoformat()
         failed_by_kind = failed_by_granularity.get(granularity, {})
         aligned, unified_columns = _unify_statement_columns(
             datasets,
@@ -981,6 +1013,8 @@ def build_statement_history_groups(
                     "canonical_source": source_diagnostics["canonical_source"],
                     **source_diagnostics[source_key],
                 }
+            if fiscal:
+                rendered["fiscal_calendar"] = fiscal
             rendered_groups.append(rendered)
 
         for group in _build_ratio_groups(

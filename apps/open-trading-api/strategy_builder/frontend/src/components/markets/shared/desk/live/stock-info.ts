@@ -275,7 +275,9 @@ function disclosureRatioRows(panel: ContextPanelResponse | null): DeskStockInfo[
 function disclosureRatioBasis(panel: ContextPanelResponse | null): string {
   const basis = panel ? groupById(panel, "disclosure_ratios_annual")?.ratio_basis : undefined;
   if (!basis) return `공시 재무비율 · ${!panel || panel.status === "failed" ? "조회 실패" : "기준 자료 없음"} · -는 계산 불가`;
-  const period = basis.period_start && basis.period_end ? `연간 ${basis.period_start} ~ ${basis.period_end}` : `사업연도 ${basis.business_year ?? "미확인"}`;
+  const period = basis.period_start && basis.period_end ? `연간 ${basis.period_start} ~ ${basis.period_end}`
+    : basis.period_end ? `${basis.period_end.slice(0, 4)}년 ${basis.period_end.slice(5, 7)}월 결산 · 사업연도 ${basis.business_year}`
+    : `사업연도 ${basis.business_year ?? "미확인"}`;
   return `${period} · ${basis.report_kind} · ${basis.source} · ${basis.currency} · ${basis.basis} · ${basis.accounting} · ROE·ROA 기말 분모 · 증가율 전년 동기 대비 · -는 계산 불가`;
 }
 

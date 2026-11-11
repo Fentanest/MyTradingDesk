@@ -39,6 +39,7 @@ from .credential_observability import credential_status
 from .http_errors import error_response, install_error_handlers
 from .providers.adapters.kr_official import validate_opendart_credential
 from .providers.adapters.statement_history import build_statement_history_groups
+from .providers.adapters.dart_fiscal_periods import fiscal_context_from_text
 from .providers.adapters.us_cftc import get_cftc_weekly_positioning
 from .providers.adapters.us_finnhub import validate_finnhub_credential
 from .providers.adapters.us_sec import (
@@ -875,10 +876,13 @@ def _build_panel_response(bundle: dict[str, Any], panel_key: str) -> dict[str, A
             ticker = str(bundle.get("ticker") or "").strip()
             analysis_date = str(bundle.get("analysis_date") or "").strip() or None
             if market in {"kr", "us"} and ticker:
+                context = fiscal_context_from_text(str(((bundle.get("panels") or {}).get("company_overview") or {}).get("markdown") or ""), str(panel.get("markdown") or ""))
+                fiscal_kwargs = {"fiscal_context": context} if market == "kr" and (context["fiscal_end_month"] or context["reports"]) else {}
                 panel_meta["statement_history_groups"] = build_statement_history_groups(
                     ticker,
                     curr_date=analysis_date,
                     market=market,
+                    **fiscal_kwargs,
                 )
                 panel["meta"] = panel_meta
     if not panel.get("sources"):
