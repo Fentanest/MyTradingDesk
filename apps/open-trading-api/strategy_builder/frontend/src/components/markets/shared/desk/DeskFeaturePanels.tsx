@@ -204,6 +204,9 @@ export function DeskIntradayPanel({
   const min = Math.min(...bounds);
   const max = Math.max(...bounds);
   const span = max - min || 1;
+  const axisLabels = [max,(min+max)/2,min].map(value=>presentation.price(value));
+  const axisChars = Math.max(...axisLabels.map(label=>Array.from(label).reduce((width,char)=>width+(char.charCodeAt(0)>255?2:1),0)));
+  const axisGutter = `calc(${axisChars}ch + 16px)`;
   const W = 100, H = 100;
   const y = (v: number) => H - ((v - min) / span) * H;
 
@@ -227,7 +230,7 @@ export function DeskIntradayPanel({
       {historyChips}
 
       <div style={{ flex: 1, minHeight: 0, padding: "var(--ds-space-md)", display: "flex", flexDirection: "column", gap: 8 }}>
-        <div style={{ flex: 1, minHeight: 120, position: "relative", marginLeft: 70, touchAction: "pan-y" }}
+        <div style={{ flex: 1, minHeight: 120, position: "relative", marginLeft: axisGutter, touchAction: "pan-y" }}
              onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerLeave={onLeave} data-testid="today-chart-hover">
           <div data-testid="today-price-axis" style={{ position: "absolute", right: "calc(100% + 8px)", top: 0, bottom: 0, display: "flex", flexDirection: "column", justifyContent: "space-between", whiteSpace: "nowrap" }}>
             {[max, (min + max) / 2, min].map((value, i) => <span key={i} className="ds-data-sm">{presentation.price(value)}</span>)}

@@ -1,8 +1,9 @@
 package handlers
 
-// Display-only, verified adjusted previous and closed-axis closes. No lock is held during core
-// I/O. A failed lookup is never cached; a successful close expires at the next
-// midnight in its market (KR/J also expires at 20:10), independently of the gateway/container timezone.
+// Verified valuation closes and the latest display observations share bounded core reads.
+// No lock is held during I/O and failures are never cached. Confirmed closes expire
+// at market midnight (KR/J also at 20:10); display observations reuse at most five
+// seconds so an unconfirmed daily row or delayed history can advance.
 import (
 	"context"
 	"strings"
@@ -17,6 +18,7 @@ type projectionCloseKey struct {
 	market, symbol, exchange, axis, priceDate, day string
 	requiredDate                                   string
 	previous                                       bool
+	observation                                    bool
 }
 
 type projectionCloseEntry struct {
@@ -37,11 +39,21 @@ func (cache *projectionCloseCache) previous(ctx context.Context, deps *Deps, hol
 }
 
 func (cache *projectionCloseCache) confirmed(ctx context.Context, deps *Deps, holding portfoliomodel.Holding, axis, priceDate, requireDate string, before bool, at time.Time) (string, float64, []chartCacheBar, string) {
+	return cache.daily(ctx, deps, holding, axis, priceDate, requireDate, before, at, false)
+}
+
+// Display observations can advance while the official close is still forming.
+// Reuse one polling interval, separately from confirmed valuation/date policies.
+func (cache *projectionCloseCache) observation(ctx context.Context, deps *Deps, holding portfoliomodel.Holding, axis, priceDate, requireDate string, at time.Time) (string, float64, []chartCacheBar, string) {
+	return cache.daily(ctx, deps, holding, axis, priceDate, requireDate, false, at, true)
+}
+
+func (cache *projectionCloseCache) daily(ctx context.Context, deps *Deps, holding portfoliomodel.Holding, axis, priceDate, requireDate string, before bool, at time.Time, observation bool) (string, float64, []chartCacheBar, string) {
 	if ctx.Err() != nil {
 		return "", 0, nil, "history_request_cancelled"
 	}
 	if cache == nil {
-		return projectionConfirmedClose(ctx, deps, holding, axis, priceDate, requireDate, before, at)
+		return projectionDailyValue(ctx, deps, holding, axis, priceDate, requireDate, before, at, observation)
 	}
 	zone := kstZone
 	market := strings.ToLower(holding.Market)
@@ -49,7 +61,7 @@ func (cache *projectionCloseCache) confirmed(ctx context.Context, deps *Deps, ho
 		zone = ussession.Location()
 	}
 	local := at.In(zone)
-	key := projectionCloseKey{market, holding.Symbol, holding.Exchange, axis, priceDate, local.Format("2006-01-02"), requireDate, before}
+	key := projectionCloseKey{market: market, symbol: holding.Symbol, exchange: holding.Exchange, axis: axis, priceDate: priceDate, day: local.Format("2006-01-02"), requiredDate: requireDate, previous: before, observation: observation}
 	cache.mu.Lock()
 	entry, hit := cache.entries[key]
 	for k, v := range cache.entries {
@@ -61,7 +73,7 @@ func (cache *projectionCloseCache) confirmed(ctx context.Context, deps *Deps, ho
 	if hit && !at.Before(entry.observed) && at.Before(entry.expires) {
 		return entry.date, entry.close, entry.bars, ""
 	}
-	date, close, bars, reason := projectionConfirmedClose(ctx, deps, holding, axis, priceDate, requireDate, before, at)
+	date, close, bars, reason := projectionDailyValue(ctx, deps, holding, axis, priceDate, requireDate, before, at, observation)
 	if reason == "" && ctx.Err() == nil {
 		expires := time.Date(local.Year(), local.Month(), local.Day()+1, 0, 0, 0, 0, zone)
 		if market == "kr" && axis == "J" {
@@ -69,6 +81,9 @@ func (cache *projectionCloseCache) confirmed(ctx context.Context, deps *Deps, ho
 			if at.Before(boundary) {
 				expires = boundary
 			}
+		}
+		if observation && expires.After(at.Add(5*time.Second)) {
+			expires = at.Add(5 * time.Second)
 		}
 		cache.mu.Lock()
 		if cache.entries == nil {

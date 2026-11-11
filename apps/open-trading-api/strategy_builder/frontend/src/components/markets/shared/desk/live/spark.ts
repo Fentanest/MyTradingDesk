@@ -67,7 +67,7 @@ export const SPARK_SEED_MAX_POINTS = 72;
  * "오늘 곡선"으로 계속 그려지는 것을 막을 수 있다. 레코더 응답의 `date` 는
  * 서버가 정한 거래일이라 클라이언트 시계를 믿지 않아도 된다.
  */
-export type SparkSeed = { values: number[]; times: number[]; endTs: number; date: string };
+export type SparkSeed = { values: number[]; times: number[]; endTs: number; date: string; session?: string };
 
 export type SparkEntry = {
   seed: number[];
@@ -87,6 +87,7 @@ export type SparkEntry = {
   seedEndTs: number;
   /** 이 시드가 속한 거래일. 응답 거래일이 달라지면 곡선을 버린다. */
   date: string;
+  session?: string;
 };
 
 export type SparkSeedResult = {
@@ -194,12 +195,12 @@ export function sparkSeedFromPoints(
 export function applySparkSeed(entry: SparkEntry, seed: SparkSeed): SparkEntry {
   if (
     entry.seedEndTs === seed.endTs &&
-    entry.date === seed.date &&
+    entry.date === seed.date && entry.session === seed.session &&
     sameNumbers(entry.seed, seed.values)
   ) {
     return entry;
   }
-  return { seed: seed.values, times: seed.times, seedEndTs: seed.endTs, date: seed.date };
+  return { seed: seed.values, times: seed.times, seedEndTs: seed.endTs, date: seed.date, ...(seed.session ? {session:seed.session} : {}) };
 }
 
 /**
@@ -247,7 +248,7 @@ export function trendSessionOf(session: string): RecordedTrendSession {
 export async function fetchSparkSeeds(args: {
   codes: string[];
   normalizeCode: (raw: string) => string;
-  load: (points: number) => Promise<{ date: string; series: { symbol: string; date?: string; points: { timestamp: number; price: number }[] }[] }>;
+  load: (points: number) => Promise<{ date: string; series: { symbol: string; date?: string; session?: string; points: { timestamp: number; price: number }[] }[] }>;
   expectedDate?: string;
   budget?: number;
   axisNote?: string;
@@ -264,7 +265,7 @@ export async function fetchSparkSeeds(args: {
     const code = args.normalizeCode(series.symbol ?? "");
     if (!code) continue;
     const seed = sparkSeedFromPoints(series.points ?? [], series.date?.trim() || date, budget);
-    if (seed) seeds[code] = seed;
+    if (seed) seeds[code] = {...seed, ...(series.session ? {session:series.session} : {})};
   }
   const missing = args.codes.filter(code => !seeds[code]).length;
   const note = missing ? args.missingNote(missing, Object.keys(seeds).length) : undefined;

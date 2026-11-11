@@ -7,6 +7,7 @@ import type { ApiResponse } from "@/lib/api/client";
 import { getAccountInfo } from "@/lib/api/account";
 import type {
   DeskDomainPatch,
+  DeskLiveOverlay,
   DeskIntradayHistoryResult,
   DeskLiveContext,
   DeskMarketRules,
@@ -363,4 +364,10 @@ export function createNoticeStream(config: {
     onNotice,
     onStatus,
   });
+}
+
+/** Membership must not wait for live quote/identity requests before display restoration. */
+export async function fetchDeskWatchlist<T>(load: () => Promise<{entries?:T[];status?:DeskLiveOverlay["watchlistStatus"]}>, decode:(entry:T)=>Omit<import("../types").DeskInstrument,"price"|"rate">):Promise<DeskDomainPatch> {
+ const {entries,status}=await load();
+ return {overlay:{...(entries?{watchlist:entries.map(entry=>({...decode(entry),price:null,rate:null,quoteDisplayOnly:true}))}:{}),watchlistStatus:status??{state:entries?.length?"ready":"empty"}}};
 }

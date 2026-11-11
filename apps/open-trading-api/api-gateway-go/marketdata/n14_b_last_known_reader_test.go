@@ -51,3 +51,42 @@ func TestN14BLastKnownReaderRetainsLastGoodGenerationOnCorruption(t *testing.T) 
 		t.Fatalf("last-good record=%#v ok=%v err=%v", record, ok, err)
 	}
 }
+
+func TestLastKnownBatchKeepsOneGenerationAndSeesCompletedWrite(t *testing.T) {
+	root := t.TempDir()
+	n14BWriteRecord(t, root, "journal.jsonl", n14BReaderRecord("krx", "71000"))
+	reader := NewLastKnownReader(root)
+	first, err := reader.ReadMany("equity", "kr", []string{"005930", "NEW"}, []string{"KRX", "nxt"}, "trade")
+	if err != nil || first["005930"]["krx"].Payload["price"] != "71000" || len(first["NEW"]) != 0 {
+		t.Fatal(first, err)
+	}
+	// Tripwire on the private validated generation: unchanged files must not be decoded again.
+	key := n14BReaderRecord("krx", "71000").key()
+	cached := reader.records[key]
+	cached.OriginalMarket = "cached-tripwire"
+	reader.records[key] = cached
+	unchanged, err := reader.ReadMany("equity", "kr", []string{"005930"}, []string{"krx"}, "trade")
+	if err != nil || unchanged["005930"]["krx"].OriginalMarket != "cached-tripwire" {
+		t.Fatal("unchanged journal was decoded again", err)
+	}
+	next := n14BReaderRecord("krx", "72000")
+	raw, _ := json.Marshal(next)
+	file, err := os.OpenFile(filepath.Join(root, "journal.jsonl"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = file.Write(append(raw, '\n')); err != nil {
+		t.Fatal(err)
+	}
+	if err = file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// A request already holding its snapshot stays consistent; the very next read is fresh.
+	if first["005930"]["krx"].Payload["price"] != "71000" {
+		t.Fatal("request snapshot changed")
+	}
+	record, found, err := reader.Read("equity", "kr", "005930", "KRX", "trade")
+	if err != nil || !found || record.Payload["price"] != "72000" {
+		t.Fatalf("write was hidden by cache: %+v %v %v", record, found, err)
+	}
+}

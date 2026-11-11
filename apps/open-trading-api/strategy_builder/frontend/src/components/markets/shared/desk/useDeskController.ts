@@ -274,9 +274,14 @@ export function useDeskController(
         values && times && times.length === values.length
           ? values.map((value, index) => ({ ts: times[index], v: value }))
           : values;
+      const basis = live.sparkBasisByCode?.[item.code];
+      const requestedScope = ({J:"regular",NX:"nxt",UN:"integrated",pre:"premarket"} as Record<string,string>)[session] ?? (session || "regular");
+      const sourceName = ({integrated:"통합",nxt:"NXT",regular:presentation.id === "kr"?"KRX":"정규장",premarket:"프리마켓",after:"애프터",daytime:"주간"} as Record<string,string>)[basis?.session ?? ""];
+      const sparkLabel = basis && (basis.date !== quote?.priceDate || basis.session && basis.session !== requestedScope)
+        ? `추이 · ${basis.session && basis.session !== requestedScope ? `${sourceName ?? basis.session} 기록 · ` : ""}${basis.date}` : undefined;
       return {
-        ...item,
-        ...(quote ? { quoteLabel: quoteSourceLabel(quote, presentation.id) ?? undefined, price: quote.price, rate: presentation.id === "kr" ? krSnapshotDisplayRate(quote, item) : quote.changeRate } : {}),
+        ...item, sparkLabel,
+        ...(quote ? { quoteLabel: quoteSourceLabel(quote, presentation.id, rules.quoteAxisContext(session, authority).axis) ?? undefined, price: quote.price, rate: presentation.id === "kr" ? krSnapshotDisplayRate(quote, item) : quote.changeRate } : {}),
         ...(spark ? { spark } : {}),
       };
     });
@@ -287,6 +292,7 @@ export function useDeskController(
     live.byCode,
     live.sparkByCode,
     live.sparkTimesByCode,
+    live.sparkBasisByCode,
     rules, session, authority, presentation.id,
   ]);
 
@@ -373,7 +379,7 @@ export function useDeskController(
   const liveRate = selectedQuote
     ? presentation.id === "kr" ? krSnapshotDisplayRate(selectedQuote, matched) : selectedQuote.changeRate
     : matched?.rate ?? null;
-  const livePriceLabel = quoteSourceLabel(selectedQuote, presentation.id);
+  const livePriceLabel = quoteSourceLabel(selectedQuote, presentation.id, rules.quoteAxisContext(session, authority).axis);
   // REST 부트스트랩은 표시만 한다. 주문·차트 입력은 종전 폴 값 또는 실제 SSE
   // 프레임(ts>0)만 받으며 공식 종가/복원 snapshot을 체결로 소비하지 않는다.
   // Keep the candidate's chart display input separate from strict order input.

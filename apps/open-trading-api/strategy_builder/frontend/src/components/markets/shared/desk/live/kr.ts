@@ -32,6 +32,7 @@ import {
   createContextFetchers,
   createNoticeStream,
   fetchRecordedTrendHistory,
+  fetchDeskWatchlist,
   fetchTechnicalPatch,
   fetchDeskAccount,
   fetchDeskOrders,
@@ -665,77 +666,8 @@ const fetchRelativeStrength: NonNullable<DeskLiveAdapter["fetchRelativeStrength"
 
 /* ── 호가 (선택 세션 LS 10단계) ───────────────────────────────────────── */
 async function fetchOrderbook(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
-  const code = normalizeDomesticStockCode(ctx.code);
-  // 시가/종가 단일가·NXT 접수 제한·애프터 체결 전 구간 판정 — KST 시간표
-  // 단일 소스(lib/markets/domestic-market-time.ts)를 읽고 숫자는 복사하지 않는다.
-  // 종가매매처럼 다른 실행 창이 겹쳐도 NXT order-entry-only 사실은 별도로 보존한다.
-  const orderEntryOnly = describeMarketStatus().orderEntryOnly;
-
-  // LS 버스: 호가 + 체결강도(시세 프레임의 strength)를 한 번에. **활성 세션 축을
-  // 넘긴다** — 호가는 UH1 의 krx_/nxt_/unt_ 중 그 축 잔량만 오고, 그 축이 없으면
-  // present:false 로 와서 unavailable로 남는다. 예전에는 축 없이 불러
-  // J/NX 탭도 통합 책을 그대로 봤다(규칙 12 위반).
-  const session = ctx.session as SessionQuoteMarket;
-  try {
-    const [bookResponse, pxResponse] = await Promise.all([
-      withDeskRequestTimeout(ctx.signal, (signal) =>
-        getLsRealtimeOrderbook([code], session, { signal }),
-      ).then((response) => ({ response, receivedAt: performance.now() })),
-      withDeskRequestTimeout(ctx.signal, (signal) =>
-        getLsRealtimePrices([code], session, { signal }),
-      ).catch(() => null),
-    ]);
-    // 보조 시세 응답이 늦어도 호가 응답 자체를 받은 시각을 보존한다.
-    const { response: obResponse, receivedAt } = bookResponse;
-    const ob = (obResponse?.orderbooks ?? []).find(
-      (item) => normalizeDomesticStockCode(item.stock_code) === code && item.present,
-    );
-    if (ob) {
-      const { asks, bids } = buildLsLadder(ob);
-      const strength = (pxResponse?.quotes ?? []).find(
-        (q) => normalizeDomesticStockCode(q.code) === code && q.present,
-      )?.strength;
-      return {
-        overlay: {
-          asks,
-          bids,
-          orderbookMeta: {
-            tradeStrength: typeof strength === "number" ? strength : null,
-            tradeStrengthStatus: typeof strength === "number" ? "live" : "idle",
-            orderbookStrength: deriveOrderbookStrength(
-              ob.total_bid_volume,
-              ob.total_ask_volume,
-            ),
-            // LS 통합 호가 프레임에는 예상체결이 실리지 않는다 — 없는 값은 비운다.
-            expectedPrice: null,
-            expectedVolume: null,
-            spread: ladderSpread(asks, bids),
-            origin: "live",
-            // **폴 경로다.** LS 실시간 버스를 읽긴 하지만 이건 REST 스냅샷이지
-            // 스트림이 아니다. 종전에 여기가 `true` 라, 스트림이 죽어 폴로
-            // 강등된 바로 그 순간에도 화면에 "WS 연결됨" 초록 배지가 남았다.
-            // 실제 연결 여부는 소비자가 **마지막 스트림 프레임 적용 시각**으로
-            // 판정해 덮어쓴다(DeskPage 의 bookStreamFresh).
-            connected: false,
-            syncedAt: bookObservationLabel(ob),
-            ts: ob.recv_ts,
-            receivedAt,
-            error: null,
-            orderEntryOnly,
-            // 이 사다리는 요청 축(`market=`)의 잔량이다 — 게이트웨이가 UH1 의
-            // krx_/nxt_/unt_ 중 그 축만 골라 준다. 축이 없으면 present:false 로
-            // 와서 여기 오지 않고 unavailable로 남는다.
-            axis: session,
-            axisNote: null,
-          },
-        },
-      };
-    }
-  } catch (error) {
-    if (ctx.signal?.aborted) throw error;
-    // LS 미가동 — 다른 원천으로 자동 폴백하지 않는다.
-  }
-  return fetchLastDeskOrderbook(ctx, "kr");
+ const code=normalizeDomesticStockCode(ctx.code);
+ return fetchLastDeskOrderbook({...ctx,code},"kr",()=>withDeskRequestTimeout(ctx.signal,signal=>getLsRealtimeOrderbook([code],ctx.session as SessionQuoteMarket,{signal})));
 }
 
 // Expected values have their own patch: a missing book must still fail and
@@ -1629,6 +1561,7 @@ export const krDeskLiveAdapter: DeskLiveAdapter = {
     account: 30_000,
     orders: 15_000,
   },
+  fetchWatchlist: ctx => fetchDeskWatchlist(async()=>({entries:await loadWatchlistEntries(ctx.signal)}),entry=>({code:entry.code,name:entry.name,exchange:entry.exchange})),
   fetchQuote,
   fetchHero,
   fetchCandles,

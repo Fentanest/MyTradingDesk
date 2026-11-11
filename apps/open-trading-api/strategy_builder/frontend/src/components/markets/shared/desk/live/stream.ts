@@ -85,7 +85,7 @@ export function toLastKnownQuoteSnapshot(
     high: Number.isFinite(raw.high) && raw.high! > 0 ? raw.high : null,
     low: Number.isFinite(raw.low) && raw.low! > 0 ? raw.low : null,
     volume: Number.isFinite(raw.volume) && raw.volume! >= 0 ? raw.volume : null,
-    strength: null,
+    strength: Number.isFinite(raw.strength) ? raw.strength! : null,
     tradeTime: "",
     ts: 0,
     axis,

@@ -551,7 +551,7 @@ export default function DeskPage({
               빼서 사다리(10호가)가 세로로 더 길게 보이게 한다. 좁은 화면에서는
               spacer 가 0 으로 줄며 스트립이 다음 줄로 wrap 된다. */}
           <span style={{ flex: 1 }} />
-          <DeskOrderbookMetaStrip presentation={P} meta={orderbookMeta} auction={auctionMeta} status={slot("orderbook")} />
+          <DeskOrderbookMetaStrip presentation={P} meta={orderbookMeta} quote={live.selected} auction={auctionMeta} status={slot("orderbook")} />
         </div>
       }
       chart={

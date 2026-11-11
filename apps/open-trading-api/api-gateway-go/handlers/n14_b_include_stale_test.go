@@ -252,7 +252,8 @@ func TestUSLastQuoteDisplayKeepsActualAxisAcrossRequests(t *testing.T) {
 	}
 	for _, session := range []string{"daytime", "premarket", "after"} {
 		quote := n14BQuote(t, n14BRequest(t, deps, "/api/markets/realtime/prices?codes=AAPL&market=us&session="+session+"&include_stale=true"))
-		if quote["source"] != "feed_snapshot" || quote["quote_axis"] != "after" || quote["price"] != float64(250) || quote["display_only"] != true {
+		price := map[string]float64{"daytime": 248, "premarket": 249, "after": 250}[session]
+		if quote["source"] != "feed_snapshot" || quote["quote_axis"] != session || quote["price"] != price || quote["display_only"] != true {
 			t.Fatalf("last observation lost its actual axis in %s: %#v", session, quote)
 		}
 	}

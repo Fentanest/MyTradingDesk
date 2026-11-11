@@ -39,7 +39,7 @@ export function buildTodaySeriesPatch(input: {
 }): DeskDomainPatch {
   let volume = 0, weighted = 0;
   for (const point of input.points) {
-    if (point.attribution === "unconfirmed" || point.volume == null) continue;
+    if (point.volume == null) continue;
     volume += point.volume;
     weighted += point.value * point.volume;
   }
@@ -143,4 +143,11 @@ export function intradayQuoteBasis(data: Partial<DeskIntraday> | undefined, quot
  if (!data || data.prevClose != null || !quote || quote.change == null || quote.priceDate !== data.today?.tradingDate) return data;
  const previous = quote.price - quote.change;
  return previous > 0 ? {...data,prevClose:previous} : data;
+}
+
+/** Midnight or a failed refresh cannot erase an already received display curve. */
+export function retainLastIntraday(previous: Partial<DeskIntraday> | undefined, zone: string): Partial<DeskIntraday> {
+ if (!previous?.points?.length) return resetTodayIntraday(previous);
+ const retained=lastRecordedIntradayPatch({overlay:{intraday:{...previous,today:null}}},[],zone).overlay.intraday!;
+ return {...previous,...retained,prevClose:previous.today?.tradingDate===retained.today?.tradingDate?previous.prevClose??null:null};
 }

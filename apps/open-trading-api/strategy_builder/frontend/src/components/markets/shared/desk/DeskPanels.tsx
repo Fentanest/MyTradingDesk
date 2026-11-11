@@ -1,4 +1,5 @@
 "use client";
+import type { DeskLiveQuoteSnapshot } from "./live/types";
 
 /**
  * 공용 데스크 패널 — 국장/미장이 같은 컴포넌트를 쓰고 데이터만 갈아끼운다.
@@ -375,6 +376,7 @@ function DeskWatchlistSidebarImpl({
           </span>
           <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)", minHeight: "2.8em" }}>
             {w.quoteLabel && !/^(일봉|정규장) 종가/.test(w.quoteLabel) ? w.quoteLabel : null}
+            {w.sparkLabel ? <span style={{display:"block"}}>{w.sparkLabel}</span> : null}
           </span>
         </button>
       ))}
@@ -455,17 +457,21 @@ const ORDERBOOK_AXIS_LABEL: Record<"J" | "NX" | "UN", string> = {
  * 컴팩트 한 줄 스트립이다. 좁은 화면에서는 항목 단위로 줄바꿈된다.
  */
 export function DeskOrderbookMetaStrip({
-  presentation, meta, auction, status = DESK_SLOT_PENDING,
+  presentation, meta, auction, quote, status = DESK_SLOT_PENDING,
 }: {
   presentation: MarketPresentation;
   meta?: DeskOrderbookMeta;
+  quote?: DeskLiveQuoteSnapshot | null;
   auction?: Pick<DeskOrderbookMeta, "expectedPrice" | "expectedVolume" | "auctionNote"> | null;
   status?: DeskSlotStatus;
 }) {
+  const quoteTrade = quote?.strength == null ? null : strengthText(quote.strength);
+  const restoredTrade = quoteTrade != null && quote?.ts === 0;
   // 호가 응답이 없어도 별도 예상체결 값은 표시한다. 호가 강도와 스프레드는
   // 원천 없이 숫자를 그리면 실제 호가가 있다는 진술이 되므로 `―`로 남긴다.
   if (!meta) {
     const auctionValues: Record<string, string | null> = {
+      체결강도: quoteTrade,
       예상체결가: auction?.expectedPrice != null ? presentation.price(auction.expectedPrice) : null,
       예상체결량: auction?.expectedVolume != null ? `${presentation.qty(auction.expectedVolume)}주` : null,
     };
@@ -475,7 +481,7 @@ export function DeskOrderbookMetaStrip({
           <span key={label} className="ds-row" style={{ gap: 4, whiteSpace: "nowrap" }}>
             <span className="ds-stat-label">{label}</span>
             {auctionValues[label] != null
-              ? <span className="ds-data-sm" style={{ fontWeight: 700 }}>{auctionValues[label]}</span>
+              ? <span className="ds-data-sm" style={{ fontWeight: 700 }}>{auctionValues[label]}{label === "체결강도" && restoredTrade ? " · 마지막" : ""}</span>
               : status.phase === "pending"
               ? <DeskSkeleton width={40} height={11} />
               : <span className="ds-data-sm" style={{ fontWeight: 700, color: "var(--ds-ink-muted)" }}>―</span>}
@@ -488,11 +494,14 @@ export function DeskOrderbookMetaStrip({
     );
   }
   const trade = strengthText(meta.tradeStrength);
+  const useQuoteTrade = quoteTrade != null && (quote?.ts !== 0 || meta.tradeStrengthStatus !== "live" || trade == null);
   const book = strengthText(meta.orderbookStrength);
   const items: { label: string; value: string; tone?: string }[] = [
-    meta.tradeStrengthStatus === "idle" || meta.tradeStrength == null
-      ? { label: "체결강도", value: "수신 중" }
-      : { label: "체결강도", value: trade ?? "―", tone: trade == null ? undefined : meta.tradeStrength >= 100 ? "ds-up" : "ds-down" },
+    useQuoteTrade
+      ? { label: "체결강도", value: `${quoteTrade}${restoredTrade ? " · 마지막" : ""}`, tone: quote!.strength! >= 100 ? "ds-up" : "ds-down" }
+      : meta.tradeStrengthStatus === "idle" || meta.tradeStrength == null
+        ? { label: "체결강도", value: "수신 중" }
+        : { label: "체결강도", value: trade ?? "―", tone: trade == null ? undefined : meta.tradeStrength >= 100 ? "ds-up" : "ds-down" },
     { label: "호가강도", value: book ?? "―", tone: book == null || meta.orderbookStrength == null ? undefined : meta.orderbookStrength >= 100 ? "ds-up" : "ds-down" },
     { label: "예상체결가", value: meta.expectedPrice != null ? presentation.price(meta.expectedPrice) : "—" },
     { label: "예상체결량", value: meta.expectedVolume != null ? `${presentation.qty(meta.expectedVolume)}주` : "—" },

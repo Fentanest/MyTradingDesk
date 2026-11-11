@@ -167,13 +167,23 @@ export function quoteSnapshotAfter(
   return candidate.kind === "live_tick" && current.kind !== "live_tick";
 }
 
+/** Prefer the requested source scope before comparing observation times. */
+function requestedQuoteAfter(candidate: DeskLiveQuoteSnapshot, current: DeskLiveQuoteSnapshot, axis: DeskLiveAxis, state: QuoteAxisState) {
+ if ((candidate.axis===axis)!==(current.axis===axis)) return candidate.axis===axis;
+ return quoteSnapshotAfter(candidate,current,state);
+}
+
 export function quoteSourceLabel(
   quote: DeskLiveQuoteSnapshot | null | undefined,
   market: MarketId,
+  requestedAxis?: DeskLiveAxis | null,
 ): string | null {
   if (!quote) return null;
+  const labels: Partial<Record<DeskLiveAxis,string>> = {J:"KRX",NX:"NXT",UN:"통합",regular:"정규장",premarket:"프리마켓",after:"애프터",daytime:"주간"};
+  const scope = requestedAxis !== undefined && quote.axis !== requestedAxis && quote.axis ? `${labels[quote.axis]} 기록 · ` : "";
+  if (quote.source === "daily_observation") return `${scope}일봉 시세 · ${quote.priceDate || "거래일 없음"}`;
   if ((quote.source === "daily_close" || quote.source === "daily_close_full")) {
-    return `${quote.source === "daily_close_full" ? "일봉 종가" : market === "kr" && quote.axis !== "J" ? "일봉 종가" : "정규장 종가"} · ${quote.priceDate || "거래일 없음"}`;
+    return `${scope}${quote.source === "daily_close_full" ? "일봉 종가" : market === "kr" && quote.axis !== "J" ? "일봉 종가" : "정규장 종가"} · ${quote.priceDate || "거래일 없음"}`;
   }
   let when = quote.priceDate || "시각 없음";
   if (quote.quotedAt != null) {
@@ -186,7 +196,7 @@ export function quoteSourceLabel(
       hourCycle: "h23",
     }).format(new Date(quote.quotedAt));
   }
-  return `마지막 체결 · ${when} ${market === "us" ? "ET" : "KST"}`;
+  return `${scope}마지막 체결 · ${when} ${market === "us" ? "ET" : "KST"}`;
 }
 
 export function createQuoteOnlyStore(): QuoteOnlyStore {
@@ -206,7 +216,7 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
       const sameScope = snapshot.connectionKey.split(":")[0] === connectionKey.split(":")[0];
       const codes = new Set(connectionKey.split(":").slice(4).join(":").split(","));
       snapshot = { ...EMPTY_QUOTE_ONLY_SNAPSHOT, connectionKey,
-        byCode: sameScope ? Object.fromEntries(Object.entries(snapshot.byCode).filter(([code]) => codes.has(code)).map(([code, quote]) => [code, { ...quote, kind: "snapshot" as const, ts: 0, source: "feed_snapshot", staleReason: "last_observation" }])) : {},
+        byCode: sameScope ? Object.fromEntries(Object.entries(snapshot.byCode).filter(([code]) => codes.has(code)).map(([code, quote]) => [code, { ...quote, kind: "snapshot" as const, ts: 0, source: quote.ts > 0 ? "feed_snapshot" : quote.source, staleReason: quote.staleReason || "last_observation" }])) : {},
       };
       emit();
     },
@@ -218,7 +228,7 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
         if (!quoteFrameMatchesCurrentAxis(frame, axis)) continue;
         const candidate = quoteSnapshot(frame);
         const current = latest[frame.code];
-        if (current && !quoteSnapshotAfter(candidate, current, axisState)) continue;
+        if (current && !requestedQuoteAfter(candidate, current, axis, axisState)) continue;
         latest[frame.code] = candidate;
         accepted.push(frame);
       }
@@ -237,8 +247,8 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
           !Number.isFinite(candidate.price) || !(candidate.price > 0)
         ) continue;
         const current = latest[candidate.code];
-        if (current && !quoteSnapshotAfter(candidate, current, axisState)) continue;
-        latest[candidate.code] = current && current.priceDate === candidate.priceDate && current.price === candidate.price
+        if (current && !requestedQuoteAfter(candidate, current, axis, axisState)) continue;
+        latest[candidate.code] = current && current.axis === candidate.axis && current.priceDate === candidate.priceDate && current.price === candidate.price
           ? { ...candidate, changeRate: candidate.changeRate ?? current.changeRate, change: candidate.change ?? current.change }
           : candidate;
         accepted += 1;
@@ -275,7 +285,9 @@ export function applyDisplayQuoteBootstrap(
     quotes.some((quote) => (quote.source === "daily_close" || quote.source === "daily_close_full")) ? "closed" : "open"
   );
   store.applySnapshots(quotes, quoteContext.axis, "open", connectionKey);
-  if (response.query_failed || response.status === "error") store.fail("시세 조회 지연");
+  const required = connectionKey.split(":").slice(4).join(":").split(",").filter(Boolean);
+  const complete = required.length > 0 && required.every(code => store.getSnapshot().byCode[code]?.price > 0);
+  if ((response.query_failed || response.status === "error") && !complete) store.fail("시세 조회 지연");
   else store.settleBootstrap(connectionKey);
   return axisState;
 }
@@ -370,6 +382,12 @@ export function useQuoteOnlyStream({
       if (stopped || bootstrapPending) return;
       bootstrapPending = true;
       try {
+        // Restore durable observations before optional live/history reads can stall.
+        try {
+          const stored = await getLastKnownPrices(streamCodes,market,apiAxis,{signal:abort.signal,storedOnly:true});
+          if (stopped) return;
+          inferredAxisState=applyDisplayQuoteBootstrap(store,stored,market,quoteContext,connectionKey);
+        } catch { if (stopped || abort.signal.aborted) return; }
         const response = await getLastKnownPrices(streamCodes, market, apiAxis, {
           signal: abort.signal,
         });
@@ -377,7 +395,8 @@ export function useQuoteOnlyStream({
         inferredAxisState = applyDisplayQuoteBootstrap(store, response, market, quoteContext, connectionKey);
       } catch (error) {
         if (!stopped && !abort.signal.aborted) {
-          store.fail(screenText(error instanceof Error ? error.message : "", "마지막 체결 조회 실패"));
+          if (streamCodes.every(code=>store.getSnapshot().byCode[code]?.price>0)) store.settleBootstrap(connectionKey);
+          else store.fail(screenText(error instanceof Error ? error.message : "", "마지막 체결 조회 실패"));
         }
       } finally {
         bootstrapPending = false;

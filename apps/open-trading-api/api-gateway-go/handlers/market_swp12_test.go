@@ -36,10 +36,10 @@ func TestSWP12PriceAfterCloseAndColdNextDay(t *testing.T) {
 	if got.Kind != "live_tick" || got.Price == nil {
 		t.Fatal(got)
 	}
-	// An older response and another axis/symbol cannot replace this observation.
+	// If the requested axis has no record, retain the actual fallback axis; reject other symbols.
 	got = selectLastKnownPrice(context.Background(), deps, "kr", "nxt", "009150", fresh, now)
-	if got.Price != nil {
-		t.Fatal("KRX leaked into NXT", got)
+	if got.Price == nil || *got.Price != 1125000 || got.QuoteAxis != "krx" || !got.DisplayOnly || got.PriceDate != "2026-10-20" || got.QuotedAt == nil || *got.QuotedAt != quoted {
+		t.Fatal("fallback changed its actual KRX value or basis", got)
 	}
 	fresh.Code, fresh.Price = "000660", 1190000
 	got = selectLastKnownPrice(context.Background(), &Deps{}, "kr", "krx", "009150", fresh, now)
@@ -242,6 +242,7 @@ func TestSWP12ChartIdentityAndHTTPFailure(t *testing.T) {
 		var out struct {
 			StockCode string `json:"stock_code"`
 			Candles   []dailyLiveCandle
+			EmptyKind string `json:"empty_kind"`
 		}
 		json.NewDecoder(resp.Body).Decode(&out)
 		resp.Body.Close()
@@ -250,7 +251,7 @@ func TestSWP12ChartIdentityAndHTTPFailure(t *testing.T) {
 				t.Fatal(out, resp.StatusCode)
 			}
 		} else if mode == "query_failed" {
-			if resp.StatusCode != 502 || out.StockCode != "009150" || len(out.Candles) != 1 || out.Candles[0].C != 1125000 || out.Candles[0].V != 720965 || out.Candles[0].Date != "20261020" {
+			if resp.StatusCode != 200 || out.EmptyKind != "query_failed" || out.StockCode != "009150" || len(out.Candles) != 1 || out.Candles[0].C != 1125000 || out.Candles[0].V != 720965 || out.Candles[0].Date != "20261020" {
 				t.Fatal("received rows lost on failure", out, resp.StatusCode)
 			}
 		} else if resp.StatusCode != 502 || len(out.Candles) != 0 {

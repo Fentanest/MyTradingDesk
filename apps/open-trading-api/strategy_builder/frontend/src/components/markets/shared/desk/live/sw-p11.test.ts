@@ -51,9 +51,17 @@ test("D25 quote failure does not discard a valid independently fetched book", as
   const prior = globalThis.fetch;
   globalThis.fetch = async input => {
     if(String(input).includes("prices?")) throw new Error("offline");
-    return Response.json({orderbooks:[{stock_code:"009150",present:true,ask_prices:[10],ask_volumes:[2],bid_prices:[9],bid_volumes:[3],recv_ts:1}]});
+    return Response.json({market:"kr",quote_axis:"krx",orderbooks:[{stock_code:"009150",quote_axis:"krx",price_date:"2026-10-20",quoted_at:"2026-10-20T06:30:00Z",source:"feed_snapshot",present:true,ask_prices:[10],ask_volumes:[2],bid_prices:[9],bid_volumes:[3],recv_ts:1}]});
   };
-  try { assert.equal((await krDeskLiveAdapter.fetchOrderbook(ctx)).overlay.bids?.[0].px, 9); }
+  try {
+    const patch=(await krDeskLiveAdapter.fetchOrderbook(ctx)).overlay;
+    assert.equal(patch.bids?.[0].px,9);
+    assert.deepEqual(patch.asks?.map(x=>[x.px,x.qty]),[[10,2]]);
+    assert.deepEqual(patch.bids?.map(x=>[x.px,x.qty]),[[9,3]]);
+    assert.equal(patch.orderbookMeta?.axis,"J");
+    assert.equal(patch.orderbookMeta?.priceDate,"2026-10-20");
+    assert.equal(patch.orderbookMeta?.displayOnly,true);
+  }
   finally { globalThis.fetch = prior; }
 });
 

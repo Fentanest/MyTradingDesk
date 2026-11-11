@@ -32,6 +32,7 @@ export type DeskInstrument = {
   /** Retained list values are display-only after a session change. */
   quoteDisplayOnly?: boolean;
   quoteLabel?: string;
+  sparkLabel?: string;
   /**
    * 사이드바 스파크라인이 그릴 **실측 체결가 꼬리**(오래된 값이 앞).
    * 없거나 2개 미만이면 곡선을 그리지 않는다 — 등락률을 시드로 난수 곡선을
