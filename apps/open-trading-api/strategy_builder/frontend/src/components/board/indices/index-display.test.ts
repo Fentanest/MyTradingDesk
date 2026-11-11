@@ -1,3 +1,4 @@
+import { toChartRows } from "./overlay-points";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { effectiveIndexIndicators, indexMovingAverage, indexDataNotice, retainIndexChart, indexRanges, indexRangeCount } from "./index-display";
@@ -74,4 +75,14 @@ test("DEGATE received partial bars produce each SMA independently", () => {
  assert.equal(indexMovingAverage(rows,20).at(-1)?.value, 15.5);
  assert.deepEqual(indexMovingAverage(rows.slice(0,12),20), []);
  assert.equal(indexMovingAverage(rows.slice(0,12),5).at(-1)?.value, 10);
+});
+
+test("W6 indicator readiness uses the same deduplicated rows as the chart", () => {
+ const points = Array.from({length:19},(_,i)=>({time:1700000000+i*86400,value:i+1}));
+ points.push({...points[18]});
+ const rows = toChartRows(points,false);
+ assert.equal(points.length,20);
+ assert.equal(rows.length,19);
+ assert.equal(effectiveIndexIndicators({ma20:true,ma50:false,ma100:false,ma200:false}, rows.length).ma20,false);
+ assert.deepEqual(indexMovingAverage(rows,20),[]);
 });

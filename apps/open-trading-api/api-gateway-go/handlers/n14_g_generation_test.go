@@ -530,7 +530,7 @@ func assertN14GHandleGeneration(t *testing.T, handle *PortfolioGenerationHandle,
 		t.Fatalf("histories=%#v err=%v", histories, err)
 	}
 	points := portfoliomodel.CalculateTWR(histories[0].Snapshots)
-	if len(points) == 0 || points[0].NAVKRW != 1_000 {
+	if len(points) == 0 || points[0].NAVKRW == nil || *points[0].NAVKRW != 1_000 {
 		t.Fatalf("TWR=%#v", points)
 	}
 }

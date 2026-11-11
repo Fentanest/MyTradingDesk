@@ -18,7 +18,7 @@ func CalculateTWR(snapshots []Snapshot) []PerformancePoint {
 	var cumulative float64
 	for index, snapshot := range ordered {
 		point := PerformancePoint{
-			LogicalDate: snapshot.LogicalDate, TS: snapshot.TS,
+			LogicalDate: snapshot.LogicalDate, TS: snapshot.TS, NAVKRW: snapshot.NAVKRW,
 			Status: "unavailable", Adjusted: snapshot.AdjustmentStatus == "adjusted",
 		}
 		if snapshot.NAVKRW == nil || index > 0 && ordered[index-1].NAVKRW == nil {
@@ -27,7 +27,6 @@ func CalculateTWR(snapshots []Snapshot) []PerformancePoint {
 			points = append(points, point)
 			continue
 		}
-		point.NAVKRW = *snapshot.NAVKRW
 		if snapshot.ContinuityReason != "" {
 			cumulative = 0
 			point.Reason = snapshot.ContinuityReason

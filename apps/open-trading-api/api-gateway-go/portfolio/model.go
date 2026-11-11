@@ -229,7 +229,7 @@ type Snapshot struct {
 type PerformancePoint struct {
 	LogicalDate         string    `json:"logical_date"`
 	TS                  time.Time `json:"ts"`
-	NAVKRW              float64   `json:"nav_krw"`
+	NAVKRW              *float64  `json:"nav_krw"`
 	DailyReturn         *float64  `json:"daily_return,omitempty"`
 	DailyLogReturn      *float64  `json:"daily_log_return,omitempty"`
 	CumulativeLogReturn *float64  `json:"cumulative_log_return,omitempty"`

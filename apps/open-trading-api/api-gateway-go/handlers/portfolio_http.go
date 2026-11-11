@@ -5,7 +5,7 @@ package handlers
 // U2 conclusion: the three GETs live on the no-token page projection and only
 // snapshot capture remains operator+challenge protected. Capture and automation
 // both use daily_full; automatic close capture waits for finality, while manual
-// capture records the available values at request time;
+// capture records available values after the regular close;
 // fast_balance never runs kt00015. Reusing an operator identity for automation
 // is rejected.
 
@@ -821,6 +821,10 @@ func portfolioRequest(c *fiber.Ctx) (portfoliomodel.Request, error) {
 }
 
 func capturePortfolioSnapshots(c *fiber.Ctx, deps *Deps) error {
+	return capturePortfolioSnapshotsAt(c, deps, time.Now().UTC())
+}
+
+func capturePortfolioSnapshotsAt(c *fiber.Ctx, deps *Deps, now time.Time) error {
 	if deps == nil || deps.PortfolioRefresh == nil || deps.PortfolioSnapshots == nil {
 		return errJSON(c, fiber.StatusServiceUnavailable, "portfolio snapshot runtime unavailable")
 	}
@@ -855,11 +859,21 @@ func capturePortfolioSnapshots(c *fiber.Ctx, deps *Deps) error {
 		}
 		return operatorErrorWithRequest(c, fiber.StatusBadRequest, "invalid_portfolio_capture", "validation", err.Error(), false, requestID)
 	}
-	now := time.Now().UTC()
 	logicalDate := portfoliomodel.SnapshotLogicalDateAt(now)
+	// This endpoint records all three daily scopes. Their existing global
+	// cutoff is the US regular close, after the KR regular close for this date.
+	// Calendar proof and settlement waits do not determine this clock boundary.
+	cutoff, _ := portfoliomodel.GlobalCutoff(logicalDate)
+	if now.Before(cutoff) {
+		if ledgerErr := recordFailure("close_not_final"); ledgerErr != nil {
+			return operatorErrorWithRequest(c, fiber.StatusServiceUnavailable, "ledger_result_failed", "storage", "portfolio result could not be durably recorded", true, requestID)
+		}
+		plan := portfoliomodel.EvaluationPlan{LogicalDate: logicalDate, Cutoff: cutoff, Status: "unavailable", Reason: "close_not_final"}
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"status": "error", "message": "portfolio close is not final", "data": plan, "request_id": requestID})
+	}
 	ctx, cancel := context.WithTimeout(c.UserContext(), 25*time.Second)
 	defer cancel()
-	plan := portfoliomodel.EvaluationPlan{LogicalDate: logicalDate, Cutoff: now, Eligible: true, Status: "manual"}
+	plan := portfoliomodel.EvaluationPlan{LogicalDate: logicalDate, Cutoff: cutoff, Eligible: true, Status: "manual"}
 	exchangeRate, _ := tossPortfolioExchangeRate(ctx, deps, now, now)
 	cache, err := bundle.Refresh.RefreshPinned(ctx, portfoliomodel.RefreshDailyFull, request)
 	if err != nil {

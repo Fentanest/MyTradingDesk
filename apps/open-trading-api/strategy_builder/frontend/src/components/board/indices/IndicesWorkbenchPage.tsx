@@ -10,6 +10,7 @@
  * 오늘·순차 시각 조립과 해외 월봉→연봉 OHLCV 합성은 기각한다.
  */
 
+import { toChartRows } from "./overlay-points";
 import { screenText } from "@/lib/api/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -523,7 +524,9 @@ export function IndicesWorkbenchPage() {
   const rangeCount = indexRangeCount(activePoints.map(point => point.timestamp), effectiveRange);
   const activeFirst = rangeCount ? activePoints[activePoints.length - rangeCount] : undefined;
   const activeLast = activeEntry?.points.at(-1);
-  const effectiveIndicators = effectiveIndexIndicators(indicators, activePoints.length);
+  const primary = activeKey ? overlaySeries.find(series => series.key === activeKey) : overlaySeries[0];
+  const indicatorRows = primary ? toChartRows(primary.points, normalize) : [];
+  const effectiveIndicators = effectiveIndexIndicators(indicators, indicatorRows.length);
   const activeRangeReturn =
     activeFirst && activeLast && activeFirst.value !== 0
       ? (activeLast.value / activeFirst.value - 1) * 100
@@ -818,7 +821,7 @@ export function IndicesWorkbenchPage() {
               <button
                 key={key}
                 onClick={() => toggleIndicator(key)}
-                                aria-pressed={effectiveIndicators[key]}
+                aria-pressed={effectiveIndicators[key]}
                 className={`ds-btn ds-btn--sm ${effectiveIndicators[key] ? "ds-btn--primary" : "ds-btn--utility"}`}
               >
                 {effectiveIndicators[key] && <Check className="ds-icon ds-icon--sm" />}
