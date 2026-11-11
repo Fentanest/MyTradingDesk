@@ -399,6 +399,12 @@ func projectionDisplayPrice(ctx context.Context, deps *Deps, account portfoliomo
 			dailyCloseReason = reason
 			if ok {
 				if price, valid := projectionDTOPrice(dto, holding.Market, axis.Axis); valid {
+					// A later recorded day wins over an older close on either market.
+					if feed, found := projectionFeedSnapshot(ctx, deps, market, lastKnownAxis, holding.Symbol); found && feed.PriceDate > dto.PriceDate {
+						if newer, valid := projectionDTOPrice(feed, holding.Market, axis.Axis); valid {
+							return newer, actualState, ""
+						}
+					}
 					return price, actualState, ""
 				}
 			}
@@ -411,7 +417,7 @@ func projectionDisplayPrice(ctx context.Context, deps *Deps, account portfoliomo
 		}
 	}
 	if holding.CurrentPrice <= 0 || math.IsNaN(holding.CurrentPrice) || math.IsInf(holding.CurrentPrice, 0) {
-		if !known && deps != nil {
+		if deps != nil {
 			dto, ok, _ := cachedLastKnownDailyCloseDTO(ctx, deps, deps.projectionCloses, strings.ToLower(holding.Market), lastKnownAxis, holding.Symbol, holding.Exchange, "", at)
 			if ok {
 				if price, valid := projectionDTOPrice(dto, holding.Market, axis.Axis); valid {
@@ -455,10 +461,11 @@ func projectionDailyHistory(ctx context.Context, deps *Deps, holding portfoliomo
 			exchange = "AMS"
 		}
 		exchange, known := normalizeDeskChartExchange(exchange)
-		if _, sessionKnown := ussession.Parse(axis); !known || !sessionKnown || axis == string(ussession.Closed) {
+		if _, sessionKnown := ussession.Parse(axis); !known || !sessionKnown {
 			return chartCacheResponse{}, false
 		}
 		key.Axis = exchange
+		key.Session = "regular" // Provider daily prices are regular-session observations on every display axis.
 		source = "LS"
 	default:
 		return chartCacheResponse{}, false

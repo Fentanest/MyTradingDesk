@@ -783,7 +783,7 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       tsEnd: execution ? Math.min(bar.ts + 180, execution.end_ts) : bar.ts + 180,
       continuityEnd: bar.ts + 180,
       gapBefore: previousTs != null && response.continuity?.some(slot => slot.ts > previousTs && slot.ts <= bar.ts && slot.state !== "healthy" && slot.state !== "no_trade"),
-      metadata: {stale:bar.stale === true, sourceAcquiredAt:bar.source_acquired_at ?? null},
+      metadata: {tradingDate:response.trading_date,stale:bar.stale === true, sourceAcquiredAt:bar.source_acquired_at ?? null},
     };
   }));
   return buildTodaySeriesPatch({points, aftermarketSupport: response.aftermarket_support,

@@ -119,6 +119,7 @@ function quoteSnapshot(frame: DeskLiveQuoteFrame): DeskLiveQuoteSnapshot {
     price: frame.price,
     change: frame.change,
     changeRate: frame.changeRate,
+    open: frame.open, high: frame.high, low: frame.low, volume: frame.accVolume,
     strength: frame.strength,
     tradeTime: frame.tradeTime,
     ts: frame.ts,
@@ -202,12 +203,10 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
     },
     getSnapshot: () => snapshot,
     reset(connectionKey) {
-      const sameScope = connectionKey.startsWith("us:")
-        ? snapshot.connectionKey.startsWith("us:")
-        : snapshot.connectionKey.split(":").slice(0, 4).join(":") === connectionKey.split(":").slice(0, 4).join(":");
+      const sameScope = snapshot.connectionKey.split(":")[0] === connectionKey.split(":")[0];
       const codes = new Set(connectionKey.split(":").slice(4).join(":").split(","));
       snapshot = { ...EMPTY_QUOTE_ONLY_SNAPSHOT, connectionKey,
-        byCode: sameScope ? Object.fromEntries(Object.entries(snapshot.byCode).filter(([code]) => codes.has(code))) : {},
+        byCode: sameScope ? Object.fromEntries(Object.entries(snapshot.byCode).filter(([code]) => codes.has(code)).map(([code, quote]) => [code, { ...quote, kind: "snapshot" as const, ts: 0, source: "feed_snapshot", staleReason: "last_observation" }])) : {},
       };
       emit();
     },
@@ -234,7 +233,7 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
       let accepted = 0;
       for (const candidate of quotes) {
         if (
-          (!connectionKey.startsWith("us:") && candidate.axis !== axis) || candidate.code.length === 0 ||
+          candidate.code.length === 0 ||
           !Number.isFinite(candidate.price) || !(candidate.price > 0)
         ) continue;
         const current = latest[candidate.code];
@@ -275,7 +274,7 @@ export function applyDisplayQuoteBootstrap(
   const axisState = quoteContext.state ?? (
     quotes.some((quote) => (quote.source === "daily_close" || quote.source === "daily_close_full")) ? "closed" : "open"
   );
-  store.applySnapshots(quotes, quoteContext.axis, market === "us" ? "open" : axisState, connectionKey);
+  store.applySnapshots(quotes, quoteContext.axis, "open", connectionKey);
   if (response.query_failed || response.status === "error") store.fail("시세 조회 지연");
   else store.settleBootstrap(connectionKey);
   return axisState;
@@ -447,5 +446,5 @@ export function useQuoteOnlyStream({
     quoteContext.tradingDate,
   ]);
 
-  return enabled && (snapshot.connectionKey === connectionKey || market === "us" && snapshot.connectionKey.startsWith("us:")) ? snapshot : EMPTY_QUOTE_ONLY_SNAPSHOT;
+  return enabled && (snapshot.connectionKey === connectionKey || snapshot.connectionKey.split(":")[0] === market) ? snapshot : EMPTY_QUOTE_ONLY_SNAPSHOT;
 }

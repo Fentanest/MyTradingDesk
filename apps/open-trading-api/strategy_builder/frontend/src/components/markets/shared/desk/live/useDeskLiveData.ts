@@ -53,7 +53,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import { newDeskEntry, deskEntryReady, settleDeskEntry, acceptDeskEntryDisplay, type DeskEntryState, type DeskEntryDisplay } from "./entry-load";
-import { TodayResponseFence, resetTodayIntraday } from "./today-intraday";
+import { getDeskHistorySeries } from "@/lib/api/desk-history";
+import { TodayResponseFence, resetTodayIntraday, lastRecordedIntradayPatch } from "./today-intraday";
 import { useAuth, useExecutionBroker } from "@/hooks";
 import { chartTicksForBatch } from "./chart-tick-batch";
 import { domainScopeSession } from "./market-rules";
@@ -573,20 +574,9 @@ export function useDeskLiveData({
   const [lastSession, setLastSession] = useState(session);
   if (lastSession !== session) {
     setLastSession(session);
-    setLiveState(prev => market === "us" ? { ...EMPTY_LIVE_STATE,
-      sparkByCode: prev.sparkByCode, sparkTimesByCode: prev.sparkTimesByCode } : EMPTY_LIVE_STATE);
-    // 스파크라인 시드는 **세션별 레코더 파일**에서 오므로 세션 경계에서 끊는다
-    // (규칙 12). 유지했다면 J 탭에 직전 통합 곡선이 그대로 남는다. 비운 뒤 아래
-    // 백필 effect 가 새 세션 계열을 다시 받아 복구한다.
-    //
-    // 미장도 이제 참이다: 게이트웨이 `normalizeTrendSession` 이 `ussession.Parse`
-    // 로 미장 토큰을 흡수하고 레코더가 `sessions/{session}/{date}.json` 을 따로
-    // 쓰므로 탭마다 실제로 다른 계열이 온다(종전 주석의 "서버가 세션을 빈
-    // 문자열로 죽인다"는 그 변경 이후 거짓이 됐다).
-    if (adapter.sparkSeedSessionScoped) {
-      sparkStore.clear();
-      setSparkNote(null);
-    }
+    setLiveState(prev => ({ ...EMPTY_LIVE_STATE,
+      sparkByCode: prev.sparkByCode, sparkTimesByCode: prev.sparkTimesByCode }));
+    // Last recorded display stays visible until the next response, with its original times.
     // Preserve resets already queued by chart/selection changes in this render.
     setOverlay(prev => resetDomainsForSessionChange(prev, status, rules).overlay);
     setStatus(prev => resetDomainsForSessionChange(overlay, prev, rules).status);
@@ -930,7 +920,16 @@ export function useDeskLiveData({
             if (domain === "candles" && context.minuteStartedAt != null && !context.chartValidation) {
               context.minuteAcquisition = createMinuteAcquisition(signal, context.minuteStartedAt, generation);
             }
-            const initial = await fetcher({...context, signal});
+            let initial = await fetcher({...context, signal});
+            if (domain === "intraday") initial = lastRecordedIntradayPatch(initial,[],adapter.rules.timeZone);
+            if (domain === "intraday" && !initial.overlay.intraday?.points?.length && adapter.fetchSparkSeed) {
+              const recorded = await adapter.fetchSparkSeed({...context,signal,codes:[context.code]});
+              const seed = recorded.seeds[context.code];
+              if (seed) {
+                const rows = await getDeskHistorySeries({code:context.code,market:adapter.market,session:context.session,exchange:context.exchange,timeframe:"3m",before:seed.endTs/1000+180,beforeTradingDate:seed.date},{signal});
+                return lastRecordedIntradayPatch(initial,rows.officialCandles,adapter.rules.timeZone);
+              }
+            }
             if (initial.overlay.candleAuthority?.acquisition?.state !== "partial") return initial;
             const current = makeCtx();
             if (!scopeCurrent() || signal.aborted || !responseStillCurrent(
@@ -954,7 +953,7 @@ export function useDeskLiveData({
             { code: current.code, session: responseSession(current), generation: requestGeneration },
             cancelled,
           )) return;
-          if (todayMode && patch.overlay.intraday?.today) {
+          if (todayMode && patch.overlay.intraday?.today && patch.overlay.intraday.today.status !== "last_recorded") {
             const today = patch.overlay.intraday.today;
             if (!todayFence.accept(today.asOf, today.tradingDate, performance.now(), requestedAt)) {
               if (todayFence.delay(performance.now()) === Infinity) {
@@ -1563,7 +1562,7 @@ export function useDeskLiveData({
             sparkTimesByCode: snap.times,
           }));
         }
-        const retained = market === "us" && codes.every(code => (sparkStore.get(code)?.seed.length ?? 0) >= 2);
+        const retained = codes.every(code => (sparkStore.get(code)?.seed.length ?? 0) >= 2);
         const note = retained ? null : result.note ?? null;
         setSparkNote((prev) => (prev === note ? prev : note));
       } catch (error) {
@@ -1571,7 +1570,7 @@ export function useDeskLiveData({
         // 백필 실패는 곡선만 짧아질 뿐이라 quote 도메인 status 를 실패로 내리지
         // 않는다(가격/등락은 폴·스트림이 따로 채운다). 사유만 남기고 물러선다.
         poll.delayMs = Math.min(poll.delayMs * 2, SPARK_SEED_POLL_MAX_MS);
-        const message = market === "us" && codes.every(code => (sparkStore.get(code)?.seed.length ?? 0) >= 2)
+        const message = codes.every(code => (sparkStore.get(code)?.seed.length ?? 0) >= 2)
           ? null : errorMessage(error, "추세선 조회 실패");
         setSparkNote((prev) => (prev === message ? prev : message));
       } finally {

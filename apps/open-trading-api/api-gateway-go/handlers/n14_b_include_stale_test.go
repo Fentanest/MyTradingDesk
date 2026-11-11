@@ -82,7 +82,7 @@ func n14BRecord(market, symbol, axis, date, quoted string, price float64) market
 	}
 }
 
-func TestN14BIncludeStaleIsExplicitExactAxisAndColdComplete(t *testing.T) {
+func TestN14BIncludeStaleKeepsActualAxisAndColdComplete(t *testing.T) {
 	root := t.TempDir()
 	record := marketdata.LastKnownRecord{SchemaVersion: marketdata.LastKnownSchema, AssetKind: "equity", Market: "kr", Symbol: "005930", QuoteAxis: "nxt", RecordKind: "trade", OriginalMarket: "kospi", PriceDate: "2026-09-19", ObservedAt: "2026-09-19T01:00:00Z", DurableAt: "2026-09-19T01:00:01Z", Payload: map[string]string{"shcode": "005930", "kind": "trade", "price": "81200"}}
 	raw, _ := json.Marshal(record)
@@ -104,8 +104,14 @@ func TestN14BIncludeStaleIsExplicitExactAxisAndColdComplete(t *testing.T) {
 	wrong, _ := app.Test(httptest.NewRequest("GET", "/api/markets/realtime/prices?codes=005930&market=kr&venue=krx&include_stale=true", nil), testWaitLimitMS(t))
 	wrongBody, _ := io.ReadAll(wrong.Body)
 	wrong.Body.Close()
-	if strings.Contains(string(wrongBody), "81200") {
-		t.Fatal("wrong-axis fallback leaked a price")
+	var actual struct {
+		Quotes []lastKnownPriceDTO `json:"quotes"`
+	}
+	if err := json.Unmarshal(wrongBody, &actual); err != nil || len(actual.Quotes) != 1 {
+		t.Fatalf("invalid display reply: %s", wrongBody)
+	}
+	if got := actual.Quotes[0]; got.Price == nil || *got.Price != 81200 || got.QuoteAxis != "nxt" || !got.DisplayOnly {
+		t.Fatalf("last display must preserve its actual axis: %+v", got)
 	}
 }
 
@@ -212,7 +218,7 @@ func TestN14BUnconfirmedDailyCloseFallsBackToFeedLastKnown(t *testing.T) {
 	}
 }
 
-func TestN14BOpenDomesticAxisKeepsFeedBehavior(t *testing.T) {
+func TestN14BDisplayHistoryProbeKeepsFeedValue(t *testing.T) {
 	var coreHits atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		coreHits.Add(1)
@@ -227,8 +233,8 @@ func TestN14BOpenDomesticAxisKeepsFeedBehavior(t *testing.T) {
 		OrderAuthority:  &OrderAuthority{Calendar: n6Calendar{state: map[string]string{"krx": "KnownOpen", "nxt": "KnownOpen"}}, Now: func() time.Time { return now }},
 	}
 	quote := n14BQuote(t, n14BRequest(t, deps, "/api/markets/realtime/prices?codes=005930&market=kr&venue=krx&include_stale=true"))
-	if coreHits.Load() != 0 || quote["source"] != "feed_snapshot" || quote["price"] != float64(70_500) {
-		t.Fatalf("open axis changed behavior: hits=%d quote=%#v", coreHits.Load(), quote)
+	if coreHits.Load() != 1 || quote["source"] != "feed_snapshot" || quote["price"] != float64(70_500) {
+		t.Fatalf("common display probe changed the retained value: hits=%d quote=%#v", coreHits.Load(), quote)
 	}
 }
 
@@ -300,7 +306,7 @@ func TestN14BClosedUSRegularAxisUsesConfirmedDailyClose(t *testing.T) {
 	}
 }
 
-func TestW6ClosedKRXBootstrapOrdering(t *testing.T) {
+func TestW6LastObservationUsesCommonTimedOrdering(t *testing.T) {
 	now := time.Date(2026, 10, 20, 23, 0, 0, 0, kstZone)
 	actual := "2026-10-20T01:00:00Z"
 	var officialTime *string
@@ -326,8 +332,8 @@ func TestW6ClosedKRXBootstrapOrdering(t *testing.T) {
 	for _, at := range []*string{nil, &actual} {
 		officialTime = at
 		got := selectLastKnownPrice(context.Background(), deps, "kr", "krx", "005930", live, now)
-		if got.Price == nil || *got.Price != 100 || got.Source != "daily_close" || got.PriceDate != "2026-10-20" || got.Change != nil || got.ChangePct != nil || got.PreviousClose != nil {
-			t.Fatal("same-date official D did not win", got)
+		if got.Price == nil || *got.Price != 121 || got.Source != "feed_snapshot" || got.PriceDate != "2026-10-20" || got.Change != nil || got.ChangePct != nil || got.PreviousClose != nil {
+			t.Fatal("older/date-only daily close displaced a timed observation", got)
 		}
 	}
 	now = now.Add(24 * time.Hour)

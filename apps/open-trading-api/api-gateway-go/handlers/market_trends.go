@@ -315,10 +315,11 @@ type trendSeriesEntry struct {
 
 func (r *MarketTrendRecorder) TodaySnapshot(userID, tradeMode, market, session string, symbolFilter map[string]struct{}) (marketTrendSnapshot, error) {
 	cfg := r.configFor(userID, tradeMode)
-	date := currentSeoulTrendDate()
+	now := lastKnownNow(r.deps)
+	date := now.In(kstZone).Format("2006-01-02")
 	entries := make([]trendSeriesEntry, 0, len(cfg.Domestic))
 	if market == "overseas" {
-		date = overseasTrendDate(time.Now(), session)
+		date = overseasTrendDate(now, session)
 		entries = make([]trendSeriesEntry, 0, len(cfg.Overseas))
 		for _, entry := range cfg.Overseas {
 			entries = append(entries, trendSeriesEntry{symbol: normalizeTrendSymbol("overseas", entry.Symbol), exchange: entry.Exchange})
@@ -337,10 +338,14 @@ func (r *MarketTrendRecorder) TodaySnapshot(userID, tradeMode, market, session s
 			}
 		}
 		file, ok := r.loadSeriesFile(userID, tradeMode, market, session, entry.exchange, entry.symbol, date)
-		if market == "overseas" && (!ok || len(file.Points) == 0) {
+		if !ok || len(file.Points) == 0 {
 			// Display the last recorded session when today's requested window is empty.
 			// Each series retains its actual session/date; never relabel old points as today.
-			for _, recordedSession := range []string{"", "daytime", "premarket", "regular", "after"} {
+			recordedSessions := map[string][]string{
+				"domestic": {"", "regular", "nxt", "integrated"},
+				"overseas": {"", "daytime", "premarket", "regular", "after"},
+			}[market]
+			for _, recordedSession := range recordedSessions {
 				dates, err := r.availableDates(userID, tradeMode, market, recordedSession, entry.exchange, entry.symbol)
 				if err != nil {
 					return marketTrendSnapshot{}, err
@@ -362,7 +367,7 @@ func (r *MarketTrendRecorder) TodaySnapshot(userID, tradeMode, market, session s
 		}
 	}
 	sort.Slice(series, func(i, j int) bool { return series[i].Symbol < series[j].Symbol })
-	if market == "overseas" && len(series) > 0 {
+	if len(series) > 0 {
 		date, session = series[0].Date, series[0].Session
 		for _, file := range series[1:] {
 			if file.Date != date {
