@@ -711,7 +711,15 @@ impl WatchBotManager {
         execution_settings.paper_starting_cash = money
             .config_amount_to_ledger(execution_settings.paper_starting_cash)
             .max(1);
-        if let Some(equity) = balance_summary.as_ref()
+        if snapshot.config.dry_run {
+            if updated.performance.initial_capital == 0 {
+                seed_job_performance(
+                    execution_settings.paper_starting_cash,
+                    &mut updated.performance,
+                    0,
+                );
+            }
+        } else if let Some(equity) = balance_summary.as_ref()
             .and_then(|summary| actual_account_total_equity(summary, account_has_holdings)) {
             seed_job_performance(
                 execution_settings.paper_starting_cash,
