@@ -78,7 +78,7 @@ import {
   formatKstMinuteEpochMilliseconds,
   formatKstMinuteEpochSeconds,
 } from "@/lib/markets/shared/desk-format";
-import { buildChartSeriesPatch, normalizeCandleAuthority, normalizeChartCandles, projectChartSeries, projectChartIndicators, projectChartView } from "./chart-projection";
+import { buildChartSeriesPatch, normalizeCandleAuthority, normalizeChartCandles, projectChartSeries, projectChartIndicators, projectChartView, projectMinuteDisplay } from "./chart-projection";
 import {
   emptySeriesNote,
   seriesAxisLabel,
@@ -605,13 +605,15 @@ async function fetchDailyCandles(code: string, session: DeskLiveSession, period:
 }
 
 async function fetchMinuteCandleSeries(code: string, session: DeskLiveSession, minutes: number, limit?: number,
-  signal?: AbortSignal, startedAt?: number, acquisition?: DeskLiveContext["minuteAcquisition"]): Promise<KrAxisSeries> {
+  signal?: AbortSignal, startedAt?: number, acquisition?: DeskLiveContext["minuteAcquisition"], sourceContext?: DeskLiveContext): Promise<KrAxisSeries> {
   const market = selectedSessionMarket(session)[0];
   const response = await withDeskRequestTimeout(signal, requestSignal => getMinuteCandles(code, market, minutes, limit, {signal: requestSignal}, startedAt, acquisition));
   const rows = (response.candles ?? []).map(bar => ({time: bar.ts, open: bar.o, high: bar.h, low: bar.l, close: bar.c, volume: bar.v,
     ...(bar.finality === "forming" ? {unsettled:true} : {}), finality: bar.finality, evidenceState: bar.finality,
     captureCoverage: bar.capture_coverage, origin: bar.source}));
-  return krChartSeries(market, `${minutes}분봉`, rows, response, minutes, limit);
+  const series = krChartSeries(market, `${minutes}분봉`, rows, response, minutes, limit);
+  sourceContext?.minuteSource?.offer(sourceContext, { market: "kr", value: response });
+  return series;
 }
 
 async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
@@ -627,6 +629,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       ctx.signal,
       ctx.minuteStartedAt,
       ctx.minuteAcquisition,
+      ctx,
     );
     if (acquisition?.state === "partial" && !candles.length) return partialMinutePatch(acquisition, Number(minuteMatch[1]), usedMarket, time => {
       const date = new Date(time*1000), state = describeMarketStatus(date);
@@ -692,7 +695,18 @@ function minuteLabelFromTs(tsSec: number): string {
 
 async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const code = normalizeDomesticStockCode(ctx.code);
-  const response = await getTodayHistoryCacheMinutes(code, ctx.session as "J" | "NX" | "UN", { signal: ctx.signal }, ctx.minuteStartedAt);
+  const shared = await ctx.minuteSource?.read(ctx, "kr");
+  const source = shared?.minute_display, context = shared?.today_context;
+  // A 1m reply also carries retained cache rows; keep them instead of reducing
+  // the source to only the newly observed API page in minute_display.
+  const received = shared?.period === "1m"
+    ? shared.candles.map(bar => ({time:bar.ts,open:bar.o,high:bar.h,low:bar.l,close:bar.c,volume:bar.v}))
+    : source?.minutes.map(({candle}) => ({time:candle.ts,open:candle.open,high:candle.high,low:candle.low,close:candle.close,volume:candle.volume}));
+  const response = received && context ? {
+    ...shared, ...context,
+    candles: projectMinuteDisplay({ rows: received.filter(row => formatKstYmd(new Date(row.time*1000)) === context.trading_date.replaceAll("-", "")),
+      minutes:3, asOf:Date.parse(context.as_of)/1000 }).official.map(bar => ({ts:bar.time,o:bar.open,h:bar.high,l:bar.low,c:bar.close,v:bar.volume})) as MinuteCandlesResponse["candles"],
+  } : await getTodayHistoryCacheMinutes(code, ctx.session as "J" | "NX" | "UN", { signal: ctx.signal }, ctx.minuteStartedAt);
   if (response.error) throw new Error(response.error);
   // A response without its server date/time cannot describe today's window.
   // Reject it before the late-response fence, which deliberately retains newer data.

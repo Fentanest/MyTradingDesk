@@ -95,3 +95,23 @@ func cacheTodayDisplayWindows(windows []todayWindow, status string, now time.Tim
 	}
 	return map[string]any{"window": map[string]any{"start_ts": start, "end_ts": end}, "execution_windows": windows, "window_status": status, "coverage_status": coverage}
 }
+
+// Received 1m input keeps its own request clock, including an acquisition that
+// finishes after midnight. The auxiliary reader may then reject the old day.
+func chartSourceTodayContext(d *Deps, r chartCacheResponse, now time.Time, fetchError string) map[string]any {
+	observedNow := now
+	if at, err := time.Parse(time.RFC3339, r.AsOf); err == nil {
+		observedNow = at
+	}
+	date := observedNow.In(kstZone).Format("2006-01-02")
+	today := r
+	today.Bars = nil
+	for _, bar := range r.Bars {
+		if time.Unix(bar.Candle.Ts, 0).In(kstZone).Format("2006-01-02") == date {
+			today.Bars = append(today.Bars, bar)
+		}
+	}
+	out := cacheTodayDisplay(d, r.Key.Session, observedNow, today, fetchError)
+	out["trading_date"], out["as_of"], out["continuity"] = date, r.AsOf, r.Continuity
+	return out
+}
