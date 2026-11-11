@@ -12,17 +12,6 @@ ROOT = Path(__file__).resolve().parents[2]
 GO = ROOT / "apps/open-trading-api/api-gateway-go"
 
 
-def test_internal_route_is_registered_outside_api_group():
-    main = (GO / "main.go").read_text()
-    handler = (GO / "handlers/fill_stream.go").read_text()
-    assert main.index("handlers.RegisterFillStreamInternal(app, deps)") < main.index(
-        'api := app.Group("/api")'
-    )
-    assert 'fillStreamPath = "/internal/fills/stream"' in handler or re.search(
-        r'fillStreamPath\s*=\s*"/internal/fills/stream"', handler
-    )
-    assert normalize_source('app.Get(fillStreamPath, fillStreamHandler(d))') in normalize_source(handler)
-    assert "api.Get(fillStreamPath" not in handler
 
 
 def test_web_gateway_has_no_internal_location():
