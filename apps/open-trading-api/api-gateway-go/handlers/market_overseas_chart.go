@@ -1206,18 +1206,18 @@ func serveDeskHistory(c *fiber.Ctx, d *Deps, symbol, exchange, period string) er
 	in.Desk = desk
 	out, failure := serveChartSeriesCached(minuteContext(c), d, in, now)
 	if failure != "" {
-		return c.Status(chartSeriesHTTPStatus(failure, "query_failed")).JSON(fiber.Map{"candles": []any{}, "error": failure, "empty_kind": "query_failed"})
+		return c.Status(chartSeriesHTTPStatus(failure, "query_failed", 0)).JSON(fiber.Map{"candles": []any{}, "error": failure, "empty_kind": "query_failed"})
 	}
 	// An interrupted response can carry real rows without a desk projection.
 	if len(out.DeskChartResponse) == 0 || string(out.DeskChartResponse) == "null" {
 		payload := fiber.Map{
 			"symbol": symbol, "period": period, "session": "all", "candles": chartCacheMinutes(out),
 			"cache_verified": out.Verified, "empty_reason": chartCacheDisplayNote(out),
-			"empty_kind": chartCacheFacts(out).EmptyKind, "error": "",
+			"empty_kind": chartCacheFacts(out).EmptyKind, "error": chartCacheReadFailure(out),
 			"provider_error_class": out.Health, "provider_error_message": out.Reason,
 		}
 		chartSeriesNotice(payload, len(out.Bars))
-		return c.Status(chartSeriesHTTPStatus("", chartCacheFacts(out).EmptyKind)).JSON(payload)
+		return c.Status(chartSeriesHTTPStatus("", chartCacheFacts(out).EmptyKind, len(out.Bars))).JSON(payload)
 	}
 
 	res, decodeError := decodeOverseasChart(out.DeskChartResponse, symbol, period, "all")
@@ -1231,7 +1231,9 @@ func serveDeskHistory(c *fiber.Ctx, d *Deps, symbol, exchange, period string) er
 	payload := renderOverseasChartPayload(res)
 	if !out.Verified || out.Health == "query_failed" {
 		payload["cache_verified"], payload["empty_reason"], payload["empty_kind"] = out.Verified, chartCacheDisplayNote(out), chartCacheFacts(out).EmptyKind
-		c.Status(chartSeriesHTTPStatus("", chartCacheFacts(out).EmptyKind))
+		payload["error"] = chartCacheReadFailure(out)
+		payload["provider_error_class"], payload["provider_error_message"] = out.Health, out.Reason
+		c.Status(chartSeriesHTTPStatus("", chartCacheFacts(out).EmptyKind, len(res.Candles)))
 	}
 	chartSeriesNotice(payload, len(res.Candles))
 	return intradayJSON(c, payload)

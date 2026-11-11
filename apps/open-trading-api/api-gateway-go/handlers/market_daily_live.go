@@ -299,7 +299,7 @@ func marketDailyLiveCandles(d *Deps) fiber.Handler {
 		}
 		// 홉이 실패한 회차에는 엔진 사유가 없다 — 계약 불변식(0행이면 사유 하나는
 		// 있다)을 지키려고 홉 실패 문장을 여기에도 싣는다(미장과 같은 모양).
-		c.Status(chartSeriesHTTPStatus(fetchError, facts.EmptyKind))
+		c.Status(chartSeriesHTTPStatus(fetchError, facts.EmptyKind, len(candles)))
 		return intradayJSON(c, out)
 	}
 }

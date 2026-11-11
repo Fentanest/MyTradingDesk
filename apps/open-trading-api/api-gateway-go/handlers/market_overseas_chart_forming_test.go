@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -469,8 +470,8 @@ func TestUC2ValidationIntentAndObservationDTO(t *testing.T) {
 	if err := json.Unmarshal(overseasDeskChartExpired(desk).(json.RawMessage), &expired); err != nil {
 		t.Fatal(err)
 	}
-	if expired["api_observation"] != nil {
-		t.Fatal("expired response retained socket authority")
+	if !reflect.DeepEqual(expired["api_observation"], desk["api_observation"]) || expired["state"] != "stale" || expired["forming"] != nil {
+		t.Fatal("expired response lost historical observation or kept current binding")
 	}
 }
 

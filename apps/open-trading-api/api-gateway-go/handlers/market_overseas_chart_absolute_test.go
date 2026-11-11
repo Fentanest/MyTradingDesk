@@ -59,13 +59,6 @@ func n17Expired(t *testing.T, out map[string]any) {
 	if cache["client_ttl_sec"] != float64(0) {
 		t.Errorf("positive expired TTL: %#v", cache)
 	}
-	if _, ok := out["intraday_evidence"]; ok {
-		t.Error("expired positive wire survived")
-	}
-	result, ok := out["intraday_evidence_result"].(map[string]any)
-	if !ok || result["error"] != "cache_authority_expired" {
-		t.Errorf("missing typed withdrawal: %#v", out["intraday_evidence_result"])
-	}
 	if len(out["candles"].([]any)) != 2 || out["live_leg_outcome"] != "bars" || out["live_leg_rows"] != float64(1) {
 		t.Error("acquisition facts lost")
 	}
@@ -187,8 +180,12 @@ func TestN17CacheDelayedFailureRechecksStaleAndRetainsFacts(t *testing.T) {
 	original, _ := intraday.MarshalPayload(entry.payload)
 	clock.Store(base.Add(21 * time.Second).UnixNano())
 	expiredRaw := n160aRequest(t, app, target)
+	expiredBase, received, extractErr := intraday.Extract(append([]byte(nil), expiredRaw...))
+	if extractErr != nil || !bytes.Equal(received.Wire, raw) {
+		t.Fatal("expired response lost received historical wire", extractErr)
+	}
 	var out map[string]any
-	if err := json.Unmarshal(expiredRaw, &out); err != nil {
+	if err := json.Unmarshal(expiredBase, &out); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("N17_EXPIRED_HTTP=%s", expiredRaw)
