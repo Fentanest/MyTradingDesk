@@ -846,7 +846,8 @@ test("N15 B/C/F 세션 전환·closed/unknown·경계·공백 상태를 보존�
 });
 
 
-test("N15 explicit manual past range survives the session data replacement", async ({ page }, info) => {
+test("N15 explicit manual past range survives the session data replacement", async ({ page, isMobile }, info) => {
+  test.skip(isMobile, "데스크톱 차트 범위 조작 fixture");
   await page.clock.install({ time: fixedNow });
   const state: MissingStateFixture = { mode: "transition-regular" };
   await installFixtures(page, [], state);
@@ -875,7 +876,8 @@ test("N15 explicit manual past range survives the session data replacement", asy
 });
 
 
-test("N15 symbol and timeframe changes keep the existing default window policy", async ({ page }) => {
+test("N15 symbol and timeframe changes keep the existing default window policy", async ({ page, isMobile }) => {
+  test.skip(isMobile, "데스크톱 차트 범위 조작 fixture");
   await page.clock.install({ time: fixedNow });
   await installFixtures(page, [], { mode: "transition-regular" });
   await page.route("**/api/markets/watchlists/overseas", route => route.fulfill(json({
