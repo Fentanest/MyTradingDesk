@@ -282,3 +282,17 @@ test("KR last observation keeps its own change across midnight without becoming 
   assert.equal(toLastKnownQuoteSnapshot(raw(),"kr")!.changeRate,null);
   assert.equal(toLastKnownQuoteSnapshot(raw({change:0,change_pct:0}),"kr")!.changeRate,0);
 });
+
+test("selected axis replaces a newer fallback and fallback labels keep the actual source",()=>{
+ for(const [market,code,axis,other,label] of [["kr","005930","J","UN","통합"],["us","AAPL","regular","after","애프터"]] as const){
+  const store=createQuoteOnlyStore(),key=`${market}:${axis}:open::${code}`;store.reset(key);
+  const fallback=snapshot({code,axis:other,price:129,priceDate:"2026-11-11",quotedAt:Date.parse("2026-11-11T10:59:59Z")});
+  store.applySnapshots([fallback],axis,"open",key);
+  assert.match(quoteSourceLabel(fallback,market,axis)!,new RegExp(label+" 기록"));
+  const exact=snapshot({code,axis,price:131,priceDate:"2026-11-10",quotedAt:null,source:"daily_observation"});
+  store.applySnapshots([exact],axis,"open",key);assert.equal(store.getSnapshot().byCode[code].price,131);
+  store.applySnapshots([fallback],axis,"open",key);assert.equal(store.getSnapshot().byCode[code].price,131);
+  assert.match(quoteSourceLabel(exact,market,axis)!,/일봉 시세/);
+  assert.doesNotMatch(quoteSourceLabel(exact,market,axis)!,/종가|마지막 체결/);
+ }
+});

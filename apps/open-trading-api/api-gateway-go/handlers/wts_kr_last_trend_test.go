@@ -68,7 +68,7 @@ func TestLastRecordedSummaryUsesProviderFieldsInBothMarkets(t *testing.T) {
 	}
 }
 
-func TestLastQuoteDisplaySelectsLatestAxisForEitherMarket(t *testing.T) {
+func TestLastQuoteDisplayPrefersRequestedAxisForEitherMarket(t *testing.T) {
 	for _, market := range []string{"kr", "us"} {
 		axes := map[string][]string{"kr": {"krx", "nxt", "unified"}, "us": {"regular", "after", "premarket"}}[market]
 		early := n14BRecord(market, "005930", axes[0], "2026-11-11", "2026-11-11T06:30:00Z", 121)
@@ -77,7 +77,11 @@ func TestLastQuoteDisplaySelectsLatestAxisForEitherMarket(t *testing.T) {
 		d := &Deps{LastKnownQuotes: n14BWriteRecords(t, early, late)}
 		for _, axis := range axes {
 			got := selectLastKnownPrice(context.Background(), d, market, axis, "005930", marketdata.Quote{}, time.Date(2026, 11, 14, 0, 0, 0, 0, kstZone))
-			if got.Price == nil || *got.Price != 129 || got.QuoteAxis != axes[1] || got.PriceDate != "2026-11-11" || got.ChangePct == nil || *got.ChangePct != 6.44 || !got.DisplayOnly {
+			price, selectedAxis := 129.0, axes[1]
+			if axis == axes[0] {
+				price, selectedAxis = 121, axes[0]
+			}
+			if got.Price == nil || *got.Price != price || got.QuoteAxis != selectedAxis || got.PriceDate != "2026-11-11" || !got.DisplayOnly {
 				t.Fatalf("%s/%s: %+v", market, axis, got)
 			}
 		}

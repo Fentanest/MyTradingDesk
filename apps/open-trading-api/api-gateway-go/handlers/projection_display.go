@@ -506,6 +506,11 @@ func projectionDailyHistory(ctx context.Context, deps *Deps, holding portfoliomo
 // so the core's two overlap bars do not cause repeated expanding tail queries.
 // Return the successful response's bars so display changes need no second query.
 func projectionConfirmedClose(parent context.Context, deps *Deps, holding portfoliomodel.Holding, axis, end, requireDate string, before bool, at time.Time) (string, float64, []chartCacheBar, string) {
+	return projectionDailyValue(parent, deps, holding, axis, end, requireDate, before, at, false)
+}
+
+// Display observations may include the received current daily row; valuation closes retain their existing fence.
+func projectionDailyValue(parent context.Context, deps *Deps, holding portfoliomodel.Holding, axis, end, requireDate string, before bool, at time.Time, includeCurrent bool) (string, float64, []chartCacheBar, string) {
 	endDate, err := time.Parse("2006-01-02", end)
 	if err != nil {
 		return "", 0, nil, "history_date_invalid"
@@ -541,7 +546,7 @@ func projectionConfirmedClose(parent context.Context, deps *Deps, holding portfo
 		for _, bar := range history.Bars {
 			// Daily ts is a UTC date label, not an observation time.
 			date := time.Unix(bar.Candle.Ts, 0).UTC().Format("2006-01-02")
-			if !bar.CurrentBar && bar.Candle.Ts%86400 == 0 && date >= from && date <= end && (!before || date < end) && date > bestDate && bar.Candle.Close > 0 && !math.IsNaN(bar.Candle.Close) && !math.IsInf(bar.Candle.Close, 0) {
+			if (includeCurrent || !bar.CurrentBar) && bar.Candle.Ts%86400 == 0 && date >= from && date <= end && (!before || date < end) && date > bestDate && bar.Candle.Close > 0 && !math.IsNaN(bar.Candle.Close) && !math.IsInf(bar.Candle.Close, 0) {
 				bestDate, bestClose = date, bar.Candle.Close
 			}
 		}

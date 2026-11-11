@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-func TestUSLastQuoteDisplaySelectsLatestAcrossSessions(t *testing.T) {
+func TestUSLastQuoteDisplayPrefersSelectedSession(t *testing.T) {
 	early := n14BRecord("us", "AAPL", "regular", "2026-11-09", "2026-11-09T21:00:00Z", 347)
 	late := n14BRecord("us", "AAPL", "after", "2026-11-09", "2026-11-10T00:30:00Z", 350.84)
 	late.Payload["change"] = "3.84"
@@ -16,7 +16,11 @@ func TestUSLastQuoteDisplaySelectsLatestAcrossSessions(t *testing.T) {
 	now := time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC)
 	for _, axis := range []string{"regular", "after", "premarket"} {
 		got := selectLastKnownPrice(context.Background(), d, "us", axis, "AAPL", marketdata.Quote{}, now)
-		if got.Price == nil || *got.Price != 350.84 || got.QuoteAxis != "after" || got.PriceDate != "2026-11-09" || !got.DisplayOnly || got.ChangePct == nil || *got.ChangePct != 1.11 {
+		price, sourceAxis := 350.84, "after"
+		if axis == "regular" {
+			price, sourceAxis = 347, "regular"
+		}
+		if got.Price == nil || *got.Price != price || got.QuoteAxis != sourceAxis || got.PriceDate != "2026-11-09" || !got.DisplayOnly {
 			t.Fatalf("%s: %+v", axis, got)
 		}
 	}

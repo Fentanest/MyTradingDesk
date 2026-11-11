@@ -117,60 +117,55 @@ func lastKnownDailyCloseDTO(d *Deps, market, axis, code, exchange, requireDate s
 }
 
 func lastKnownDailyCloseDTOContext(ctx context.Context, d *Deps, market, axis, code, exchange, requireDate string, now time.Time) (lastKnownPriceDTO, bool, string) {
-	var cache *projectionCloseCache
-	if market == "kr" && d != nil {
-		cache = d.projectionCloses
+	cacheAxis, end, exchange, valid := lastKnownDailySource(d, market, axis, code, exchange, now)
+	if !valid {
+		return lastKnownPriceDTO{}, false, "history_cache_unavailable"
 	}
-	if market != "kr" || axis != "krx" {
-		return cachedLastKnownDailyCloseDTO(ctx, d, cache, market, axis, code, exchange, requireDate, now)
-	}
-	// Bootstrap only: the verified official J daily close is already the display price.
-	// Portfolio callers retain the cached assembly and its separate minute evidence below.
-	date, price, bars, reason := cache.confirmed(ctx, d,
-		portfoliomodel.Holding{Market: market, Symbol: code, Exchange: exchange}, "J",
-		now.In(kstZone).Format("2006-01-02"), requireDate, false, now)
+	date, price, bars, reason := projectionDailyValue(ctx, d, portfoliomodel.Holding{Market: market, Symbol: code, Exchange: exchange}, cacheAxis, end, requireDate, false, now, true)
 	if reason != "" {
 		return lastKnownPriceDTO{}, false, reason
 	}
 	if requireDate != "" && date != requireDate {
 		return lastKnownPriceDTO{}, false, "required_daily_close_unavailable"
 	}
-	result := lastKnownPriceDTO{Kind: "snapshot", Market: market, Symbol: code, QuoteAxis: axis,
-		Price: &price, Source: "daily_close", PriceDate: date, StaleReason: "official_daily_close", DisplayOnly: true}
+	source, stale := "daily_close", "official_daily_close"
+	var quoted *string
 	day, _ := time.Parse("2006-01-02", date)
 	var previousTs int64
-	var previousClose float64
+	var previous float64
 	for _, bar := range bars {
-		if bar.State != "Closed" || bar.Settlement <= 0 || bar.Settlement > now.Unix() || bar.Candle.Ts%86400 != 0 {
-			continue
-		}
-		if bar.Candle.Ts == day.Unix() && bar.QuotedAt != nil {
-			trade, err := time.Parse(time.RFC3339Nano, *bar.QuotedAt)
-			if err == nil && trade.In(kstZone).Format("2006-01-02") == date && !trade.After(now) {
-				result.QuotedAt = bar.QuotedAt
+		if bar.Candle.Ts == day.Unix() {
+			if bar.CurrentBar || bar.State != "Closed" {
+				source, stale = "daily_observation", "last_reported_daily"
+			}
+			if bar.QuotedAt != nil {
+				if at, err := time.Parse(time.RFC3339Nano, *bar.QuotedAt); err == nil && !at.After(now) {
+					quoted = bar.QuotedAt
+				}
 			}
 		}
-		if bar.Candle.Ts < day.Unix() && bar.Candle.Ts > previousTs && bar.Candle.Close > 0 {
-			previousTs, previousClose = bar.Candle.Ts, bar.Candle.Close
+		if bar.Candle.Ts%86400 == 0 && bar.Candle.Ts < day.Unix() && bar.Candle.Ts > previousTs && finiteQuoteNumber(bar.Candle.Close) && bar.Candle.Close > 0 {
+			previousTs, previous = bar.Candle.Ts, bar.Candle.Close
 		}
 	}
-	if previousClose > 0 {
-		change := price - previousClose
-		rate := change / previousClose * 100
-		result.Change, result.ChangePct, result.PreviousClose = &change, &rate, &previousClose
+	out := lastKnownPriceDTO{Kind: "snapshot", Market: market, Symbol: code, QuoteAxis: axis, Price: &price, Source: source, PriceDate: date, QuotedAt: quoted, StaleReason: stale, DisplayOnly: true}
+	if previous > 0 {
+		change := price - previous
+		rate := change / previous * 100
+		out.Change, out.ChangePct, out.PreviousClose = &change, &rate, &previous
 	}
-	lastKnownDailySummary(&result, bars)
-	return result, true, ""
+	lastKnownDailySummary(&out, bars)
+	return out, true, ""
 }
 
-func cachedLastKnownDailyCloseDTO(ctx context.Context, d *Deps, cache *projectionCloseCache, market, axis, code, exchange, requireDate string, now time.Time) (lastKnownPriceDTO, bool, string) {
+func lastKnownDailySource(d *Deps, market, axis, code, exchange string, now time.Time) (string, string, string, bool) {
 	cacheAxis := axis
 	end := now.In(kstZone).Format("2006-01-02")
 	if market == "kr" {
 		cacheAxis = map[string]string{"krx": "J", "nxt": "NX", "unified": "UN"}[axis]
 	} else if market == "us" {
 		if _, known := ussession.Parse(axis); !known {
-			return lastKnownPriceDTO{}, false, "history_cache_unavailable"
+			return "", "", "", false
 		}
 		cacheAxis = "regular"
 		end = ussession.TradingDateAt(now)
@@ -183,6 +178,14 @@ func cachedLastKnownDailyCloseDTO(ctx context.Context, d *Deps, cache *projectio
 			}
 		}
 	} else {
+		return "", "", "", false
+	}
+	return cacheAxis, end, exchange, true
+}
+
+func cachedLastKnownDailyCloseDTO(ctx context.Context, d *Deps, cache *projectionCloseCache, market, axis, code, exchange, requireDate string, now time.Time) (lastKnownPriceDTO, bool, string) {
+	cacheAxis, end, exchange, valid := lastKnownDailySource(d, market, axis, code, exchange, now)
+	if !valid {
 		return lastKnownPriceDTO{}, false, "history_cache_unavailable"
 	}
 	date, price, bars, reason := cache.confirmed(ctx, d, portfoliomodel.Holding{Market: market, Symbol: code, Exchange: exchange}, cacheAxis, end, requireDate, false, now)
@@ -554,7 +557,12 @@ func selectLastKnownPrice(ctx context.Context, d *Deps, market, axis, code strin
 	// Display reads always accept the latest received close, independent of the current session.
 	dailyAxis := map[string]string{"kr": axis, "us": "regular"}[market]
 	var selected *lastKnownPriceDTO
-	after := lastKnownDTOAfter
+	after := func(candidate, current lastKnownPriceDTO) bool {
+		if (candidate.QuoteAxis == axis) != (current.QuoteAxis == axis) {
+			return candidate.QuoteAxis == axis
+		}
+		return lastKnownDTOAfter(candidate, current)
+	}
 	dailyCloseReason := ""
 	if dailyAxis != "" {
 		value, ok, reason := lastKnownDailyCloseDTOContext(ctx, d, market, dailyAxis, code, "", "", now)
