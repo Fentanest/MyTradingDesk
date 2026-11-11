@@ -45,6 +45,7 @@ test('KR and US retain last recorded curves, rates and session summary across ro
   });
   await page.route('**/api/markets/trends/today?*',r=>{trends++;return r.fulfill({json:{status:'success',data:{market:kr?'domestic':'overseas',date,session:kr?'integrated':'after',series:empty?[]:entries.map(e=>({symbol:kr?'A'+e.code:e.code,date,session:kr?'integrated':'after',points:[0,1,2].map(i=>({timestamp:Date.parse(quoted)-(2-i)*30000,price:e.price-2+i}))}))}}});});
   await page.route('**/api/markets/realtime/minute-candles/*',r=>{
+   if(r.request().method()!=='GET')return r.fallback();
    const u=new URL(r.request().url()),ts=Date.parse(quoted)/1000-540;
    return r.fulfill({json:{source:'history-cache:KIS',venue:({J:'krx',NX:'nxt',UN:'unified'} as any)[u.searchParams.get('market')??'UN'],period:'3m',error:'',as_of:c.at,trading_date:c.at.slice(0,10),window:{start_ts:null,end_ts:null},window_status:'closed_day',coverage_status:'unavailable',current_bar_state:'not_expected',current_bar_ts:null,empty_kind:u.searchParams.has('window')?'cache_unavailable':'',cache_reason:'insufficient_closed_history',candles:u.searchParams.has('window')?[]:[0,1,2].map(i=>({ts:ts+i*180,o:1289000,h:1291000,l:1288000,c:1290000,v:100+i}))}});
   });

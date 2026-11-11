@@ -5,10 +5,7 @@ package handlers
 
 import (
 	"context"
-	"encoding/json"
 	"math"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -98,91 +95,21 @@ type lastKnownDomesticSessionContract struct {
 	} `json:"projections"`
 }
 
-// lastKnownDailyClosePolicy answers only from the shared session declarations
-// and the N1 calendar projection. Unknown calendar state does not authorize a
-// daily-close seed: the feed snapshot remains available without pretending the
-// requested axis is closed. US daily close is deliberately limited to the
-// regular axis; daytime/premarket/after cards must never inherit it.
+// The display close policy uses the shared axis projection. A close retains its
+// actual date; calendar state never changes its value into a current order price.
 func lastKnownDailyClosePolicy(d *Deps, market, axis string, now time.Time) (eligible bool, requireDate string, ok bool) {
 	var reader LiveCalendarReader
 	if d != nil && d.OrderAuthority != nil {
 		reader = d.OrderAuthority.Calendar
-	} else if d != nil && d.MarketCalendar != nil {
+	} else if d != nil {
 		reader = d.MarketCalendar
 	}
-	projection := ProjectMarketSession(reader, market, now)
-	if projection.CalendarState == "Unknown" {
-		return false, "", false
+	projectionAxis := axis
+	if mapped, exists := map[string]string{"krx": "J", "nxt": "NX", "unified": "UN"}[axis]; exists {
+		projectionAxis = mapped
 	}
-
-	if market == "us" {
-		if axis != string(ussession.Regular) {
-			return false, "", true
-		}
-		state := ussession.At(now)
-		if projection.CalendarState == "KnownClosed" {
-			return true, "", true
-		}
-		if state.Open && state.Code == ussession.Regular {
-			return false, "", true
-		}
-		if state.Code == ussession.After {
-			return true, state.TradingDate, true
-		}
-		return true, "", true
-	}
-
-	if market != "kr" {
-		return false, "", false
-	}
-	dateState := "Unknown"
-	switch axis {
-	case "krx", "nxt":
-		dateState = projection.Venues[axis].State
-	case "unified":
-		krxState, nxtState := projection.Venues["krx"].State, projection.Venues["nxt"].State
-		if krxState == "KnownOpen" || nxtState == "KnownOpen" {
-			dateState = "KnownOpen"
-		} else if krxState == "KnownClosed" && nxtState == "KnownClosed" {
-			dateState = "KnownClosed"
-		}
-	}
-	if dateState == "Unknown" {
-		return false, "", false
-	}
-	if dateState == "KnownClosed" {
-		return true, "", true
-	}
-
-	contract, err := loadSlotContract()
-	if err != nil {
-		return false, "", false
-	}
-	source := contract.Sources["kr"]
-	raw, err := os.ReadFile(filepath.Join(slotContractDir(), source.File))
-	if err != nil {
-		return false, "", false
-	}
-	var declaration lastKnownDomesticSessionContract
-	if json.Unmarshal(raw, &declaration) != nil || declaration.Timezone != "Asia/Seoul" {
-		return false, "", false
-	}
-	key := map[string]string{"krx": "J", "nxt": "NX", "unified": "UN"}[axis]
-	session, exists := declaration.Projections.EvaluationSessions[key]
-	open, openOK := declaration.Boundaries[session.OpenBoundary]
-	close, closeOK := declaration.Boundaries[session.CloseBoundary]
-	if !exists || !openOK || !closeOK || open >= close {
-		return false, "", false
-	}
-	local := now.In(kstZone)
-	seconds := local.Hour()*3600 + local.Minute()*60 + local.Second()
-	if open <= seconds && seconds < close {
-		return false, "", true
-	}
-	if seconds >= close {
-		return true, local.Format("2006-01-02"), true
-	}
-	return true, "", true
+	open, known := projectionAxisStateAt(reader, market, projectionAxis, now)
+	return !open, "", known
 }
 
 func lastKnownDailyCloseDTO(d *Deps, market, axis, code, exchange, requireDate string, now time.Time) (lastKnownPriceDTO, bool, string) {
@@ -232,6 +159,7 @@ func lastKnownDailyCloseDTOContext(ctx context.Context, d *Deps, market, axis, c
 		rate := change / previousClose * 100
 		result.Change, result.ChangePct, result.PreviousClose = &change, &rate, &previousClose
 	}
+	lastKnownDailySummary(&result, bars)
 	return result, true, ""
 }
 
@@ -240,7 +168,11 @@ func cachedLastKnownDailyCloseDTO(ctx context.Context, d *Deps, cache *projectio
 	end := now.In(kstZone).Format("2006-01-02")
 	if market == "kr" {
 		cacheAxis = map[string]string{"krx": "J", "nxt": "NX", "unified": "UN"}[axis]
-	} else if market == "us" && axis == string(ussession.Regular) {
+	} else if market == "us" {
+		if _, known := ussession.Parse(axis); !known {
+			return lastKnownPriceDTO{}, false, "history_cache_unavailable"
+		}
+		cacheAxis = "regular"
 		end = ussession.TradingDateAt(now)
 		if exchange == "" && d != nil {
 			for _, symbol := range sharedCatalogStores(d.DataRoot).us.load() {
@@ -305,6 +237,7 @@ func cachedLastKnownDailyCloseDTO(ctx context.Context, d *Deps, cache *projectio
 			result.Change, result.ChangePct, result.PreviousClose = &change, &rate, &previousClose
 		}
 	}
+	lastKnownDailySummary(&result, bars)
 	return result, true, dailyReason
 }
 
@@ -630,8 +563,14 @@ func selectLastKnownPrice(ctx context.Context, d *Deps, market, axis, code strin
 			selected = &value
 		}
 	}
+	axes := map[string][]string{"kr": {"krx", "nxt", "unified"}, "us": {"daytime", "premarket", "regular", "after"}}[market]
 	liveAxis := map[string]string{"kr": live.FeedMode, "us": live.SessionCode}[market]
-	if live.Code == code && live.Present && finiteQuoteNumber(live.Price) && live.Price > 0 && formatLastKnownDate(live.Date) != "" && lastKnownQuoteMatches(live, market, liveAxis) {
+	liveAxisKnown := false
+	for _, known := range axes {
+		liveAxisKnown = liveAxisKnown || known == liveAxis
+	}
+
+	if liveAxisKnown && live.Code == code && live.Present && finiteQuoteNumber(live.Price) && live.Price > 0 && formatLastKnownDate(live.Date) != "" && lastKnownQuoteMatches(live, market, liveAxis) {
 		value := lastKnownLiveDTO(live, market, liveAxis)
 		if !live.FromTradingDay(now) || live.RecvTs <= 0 || now.Sub(time.UnixMilli(live.RecvTs)) > domesticFeedStatusFreshness || time.UnixMilli(live.RecvTs).After(now.Add(5*time.Second)) {
 			value.Kind = "snapshot"
@@ -645,10 +584,6 @@ func selectLastKnownPrice(ctx context.Context, d *Deps, market, axis, code strin
 	storeUnavailable := d == nil || d.LastKnownQuotes == nil
 	readFailed := false
 	if !storeUnavailable {
-		axes := map[string][]string{
-			"kr": {"krx", "nxt", "unified"},
-			"us": {"daytime", "premarket", "regular", "after"},
-		}[market]
 		for _, storedAxis := range axes {
 			record, found, readErr := d.LastKnownQuotes.Read("equity", market, code, storedAxis, "trade")
 			readFailed = readFailed || readErr != nil
@@ -731,4 +666,26 @@ func lastKnownSummaryNumber(raw string, allowZero bool) *float64 {
 		return nil
 	}
 	return &value
+}
+
+// A received daily row is also a display summary when no trade snapshot exists.
+func lastKnownDailySummary(out *lastKnownPriceDTO, bars []chartCacheBar) {
+	for _, bar := range bars {
+		if time.Unix(bar.Candle.Ts, 0).UTC().Format("2006-01-02") != out.PriceDate {
+			continue
+		}
+		c := bar.Candle
+		if finiteQuoteNumber(c.Open) && c.Open > 0 {
+			out.Open = &c.Open
+		}
+		if finiteQuoteNumber(c.High) && c.High > 0 {
+			out.High = &c.High
+		}
+		if finiteQuoteNumber(c.Low) && c.Low > 0 {
+			out.Low = &c.Low
+		}
+		if finiteQuoteNumber(c.Volume) && c.Volume >= 0 {
+			out.Volume = &c.Volume
+		}
+	}
 }

@@ -218,7 +218,7 @@ func TestN14BUnconfirmedDailyCloseFallsBackToFeedLastKnown(t *testing.T) {
 	}
 }
 
-func TestN14BOpenDomesticAxisKeepsFeedBehavior(t *testing.T) {
+func TestN14BDisplayHistoryProbeKeepsFeedValue(t *testing.T) {
 	var coreHits atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		coreHits.Add(1)
@@ -233,8 +233,8 @@ func TestN14BOpenDomesticAxisKeepsFeedBehavior(t *testing.T) {
 		OrderAuthority:  &OrderAuthority{Calendar: n6Calendar{state: map[string]string{"krx": "KnownOpen", "nxt": "KnownOpen"}}, Now: func() time.Time { return now }},
 	}
 	quote := n14BQuote(t, n14BRequest(t, deps, "/api/markets/realtime/prices?codes=005930&market=kr&venue=krx&include_stale=true"))
-	if coreHits.Load() != 0 || quote["source"] != "feed_snapshot" || quote["price"] != float64(70_500) {
-		t.Fatalf("open axis changed behavior: hits=%d quote=%#v", coreHits.Load(), quote)
+	if coreHits.Load() != 1 || quote["source"] != "feed_snapshot" || quote["price"] != float64(70_500) {
+		t.Fatalf("common display probe changed the retained value: hits=%d quote=%#v", coreHits.Load(), quote)
 	}
 }
 
@@ -306,7 +306,7 @@ func TestN14BClosedUSRegularAxisUsesConfirmedDailyClose(t *testing.T) {
 	}
 }
 
-func TestW6ClosedKRXBootstrapOrdering(t *testing.T) {
+func TestW6LastObservationUsesCommonTimedOrdering(t *testing.T) {
 	now := time.Date(2026, 10, 20, 23, 0, 0, 0, kstZone)
 	actual := "2026-10-20T01:00:00Z"
 	var officialTime *string
@@ -332,8 +332,8 @@ func TestW6ClosedKRXBootstrapOrdering(t *testing.T) {
 	for _, at := range []*string{nil, &actual} {
 		officialTime = at
 		got := selectLastKnownPrice(context.Background(), deps, "kr", "krx", "005930", live, now)
-		if got.Price == nil || *got.Price != 100 || got.Source != "daily_close" || got.PriceDate != "2026-10-20" || got.Change != nil || got.ChangePct != nil || got.PreviousClose != nil {
-			t.Fatal("same-date official D did not win", got)
+		if got.Price == nil || *got.Price != 121 || got.Source != "feed_snapshot" || got.PriceDate != "2026-10-20" || got.Change != nil || got.ChangePct != nil || got.PreviousClose != nil {
+			t.Fatal("older/date-only daily close displaced a timed observation", got)
 		}
 	}
 	now = now.Add(24 * time.Hour)
