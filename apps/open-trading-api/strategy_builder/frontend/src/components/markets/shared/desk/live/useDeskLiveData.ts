@@ -1203,7 +1203,7 @@ export function useDeskLiveData({
       const now = Date.now();
       const quote = now - freshRef.current.quoteAt < QUOTE_STREAM_FRESHNESS_MS;
       const book = freshRef.current.bookAt != null &&
-        performance.now() - freshRef.current.bookAt < ORDERBOOK_STREAM_FRESHNESS_MS;
+        Date.now() - freshRef.current.bookPipeAt < ORDERBOOK_PIPE_FRESHNESS_MS;
       const bookPipe =
         now - freshRef.current.bookPipeAt < ORDERBOOK_PIPE_FRESHNESS_MS;
       setStreamAlive((prev) =>
@@ -1335,9 +1335,10 @@ export function useDeskLiveData({
       // LS 스트림이 사다리·강도를 모두 싣는 동안 REST 스냅샷은 완전히 쉰다.
       // 종전 10초 바닥 폴은 LS REST 응답을 먼저 반환해, 주석에 적었던 KIS 전용
       // 예상체결가/량도 실제로는 채우지 못하면서 `/orderbook`과 보조 `/prices`만
-      // 늘렸다. 2초 공백 타이머가 즉시 1회 당기며 이후에는 기존 주기로 폴링한다.
+      // 늘렸다. 하트비트가 살아 있으면 조용한 종목도 폴링하지 않는다.
+      // 실제 단절 이벤트에서 즉시 보조 조회하고, 무응답 단절은 파이프 창으로 감지한다.
       return freshRef.current.bookAt != null &&
-        performance.now() - freshRef.current.bookAt < ORDERBOOK_STREAM_FRESHNESS_MS;
+        Date.now() - freshRef.current.bookPipeAt < ORDERBOOK_PIPE_FRESHNESS_MS;
     });
   }, [ready, session, adapter, runDomain]);
 
@@ -1636,17 +1637,11 @@ export function useDeskLiveData({
   // 취한다 — 가격 권위는 위 시세 스트림 하나로 고정한다(kr.ts 주석 참고).
   useEffect(() => {
     if (!streamReady || !adapter.openOrderbookStream) return;
-    let gapTimer: number | null = null;
     const close = adapter.openOrderbookStream(
       makeCtx(),
       (book, tradeStrength, syncedAt) => {
         const now = Date.now();
         freshRef.current.bookAt = book.receivedAt;
-        if (gapTimer != null) window.clearTimeout(gapTimer);
-        gapTimer = window.setTimeout(() => {
-          gapTimer = null;
-          orderbookPollRef.current?.();
-        }, Math.max(0, book.receivedAt + ORDERBOOK_STREAM_FRESHNESS_MS - performance.now()));
         // 호가 프레임도 당연히 파이프 생존이다 — 하트비트만 찍으면 프레임이
         // 쏟아지는 본장에서 최대 5초의 공백이 생긴다.
         freshRef.current.bookPipeAt = now;
@@ -1674,11 +1669,15 @@ export function useDeskLiveData({
           statusThrottleRef.current.bookAt = now;
           setStatus((prev) => ({
             ...prev,
-            orderbook: { origin: "live", syncedAt, error: prev.orderbook.error },
+            orderbook: { origin: "live", syncedAt, error: undefined },
           }));
         }
       },
       (error) => {
+        freshRef.current.bookPipeAt = 0;
+        freshRef.current.bookAt = null;
+        setStreamAlive((prev) => ({ ...prev, bookPipe: false, book: false }));
+        orderbookPollRef.current?.();
         setStatus((prev) => ({ ...prev, orderbook: { ...prev.orderbook, error } }));
       },
       // 하트비트/축 프레임 — 데이터는 없지만 파이프가 살아 있다는 신호다.
@@ -1690,7 +1689,6 @@ export function useDeskLiveData({
     );
     return () => {
       close();
-      if (gapTimer != null) window.clearTimeout(gapTimer);
     };
   }, [streamReady, session, adapter, makeCtx]);
 

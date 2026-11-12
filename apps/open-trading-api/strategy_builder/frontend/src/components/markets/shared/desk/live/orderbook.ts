@@ -25,7 +25,7 @@ export function mergeDeskOrderbook(
   // 원천 recv_ts/hotime은 시계가 다르거나 누락될 수 있다. 브라우저 수신 순서만
   // 비교하며, 마지막 SSE 이후에 받은 REST가 없으면 마지막 스트림을 유지한다.
   const useStream = stream &&
-    ((!polled.asks && !polled.bids) || stream.receivedAt >= (meta?.receivedAt ?? -Infinity));
+    (connection.connected || (!polled.asks && !polled.bids) || stream.receivedAt >= (meta?.receivedAt ?? -Infinity));
   if (useStream) {
     return {
       asks: stream.asks,
@@ -40,6 +40,7 @@ export function mergeDeskOrderbook(
         origin: "live",
         ...connection,
         axisNote: null,
+        sessionLabel: meta?.sessionLabel,
         syncedAt: stream.syncedAt,
         ts: stream.ts,
         receivedAt: stream.receivedAt,

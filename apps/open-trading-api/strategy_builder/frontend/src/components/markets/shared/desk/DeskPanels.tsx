@@ -575,7 +575,7 @@ function DeskOrderBookImpl({
               data-desk-orderbook-source={meta.connected ? "stream" : "rest-fallback"}
               title={meta.error ? deskUserReason(meta.error) : `${meta.sessionLabel ?? ""} · ${meta.source === "feed_snapshot" ? "마지막 관측" : "호가 조회"} · ${meta.syncedAt}`}
             >
-              {meta.connected && !meta.displayOnly ? "실시간" : "마지막 호가"}
+              {meta.connected && !meta.displayOnly ? "실시간" : "보조 조회 · 마지막 호가"}
             </span>
           )}
           {meta && !(meta.connected && !meta.displayOnly) && isOldBookDate(meta.syncedAt) && (

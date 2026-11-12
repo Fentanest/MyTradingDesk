@@ -824,12 +824,14 @@ export function fetchRealtimeFeedStatus(
 
 export function realtimeOrderbookStreamUrl(
   stockCodes: string[],
-  market?: SessionQuoteMarket,
+  market?: SessionQuoteMarket | "us",
+  session?: string,
 ): string {
   const params = new URLSearchParams();
   params.set("codes", stockCodes.join(","));
   // 호가는 축별로 걸러 오고, 체결(tick)은 버스 축과 같을 때만 온다.
   if (market) params.set("market", market);
+  if (session) params.set("session", session === "pre" ? "premarket" : session);
   return buildApiUrl(`/api/markets/realtime/orderbook-stream?${params.toString()}`);
 }
 
