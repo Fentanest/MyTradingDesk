@@ -93,7 +93,21 @@ fn clear_issue(root: &str, path: &Path) {
         .unwrap_or_else(|e| e.into_inner())
         .get_mut(root)
     {
-        status.issues.retain(|i| i.path != path.to_string_lossy());
+        status.issues.retain(|i| {
+            i.path != path.to_string_lossy()
+                || matches!(i.kind.as_str(), "recovered_index" | "evicted_index")
+        });
+    }
+}
+fn index_outcome(root: &str, path: &Path, kind: &str) {
+    let mut all = STATUS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(issue) = all.get_mut(root).and_then(|s| {
+        s.issues
+            .iter_mut()
+            .find(|i| i.path == path.to_string_lossy() && i.kind == "corrupt_index")
+    }) {
+        issue.kind = kind.into();
+        tracing::warn!(path=%path.display(),kind,reason=%issue.reason,"history cache damaged index resolved");
     }
 }
 #[derive(Clone, Debug, Default, Serialize)]
@@ -103,6 +117,7 @@ pub(crate) struct Status {
     pub protected_bytes: u64,
     pub protected_overflow: bool,
     pub quarantined_bytes: u64,
+    pub unreclaimable_bytes: u64,
     pub budget_overflow: bool,
     pub issues: Vec<CacheIssue>,
 }
@@ -215,13 +230,14 @@ fn index_bytes(dir: &Path) -> Result<Option<Vec<u8>>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    anyhow::ensure!(
-        file.metadata()?.len() <= INDEX_BYTES as u64,
-        "cache index byte limit"
-    );
+    if file.metadata()?.len() > INDEX_BYTES as u64 {
+        return Err(corrupt("cache index byte limit"));
+    }
     let mut raw = Vec::new();
     file.take(INDEX_BYTES as u64 + 1).read_to_end(&mut raw)?;
-    anyhow::ensure!(raw.len() <= INDEX_BYTES, "cache index byte limit");
+    if raw.len() > INDEX_BYTES {
+        return Err(corrupt("cache index byte limit"));
+    }
     Ok(Some(raw))
 }
 fn read_index(dir: &Path, key: &Key) -> Result<Option<Index>> {
@@ -234,12 +250,44 @@ fn read_index(dir: &Path, key: &Key) -> Result<Option<Index>> {
     }
     Ok(Some(index))
 }
+// Content damage is a cold coordinate, not a permanent read/write failure.
+// Real I/O errors remain errors; index replacement waits for the next commit.
+fn recoverable_index(root: &str, dir: &Path, key: &Key) -> Result<Option<Index>> {
+    match read_index(dir, key) {
+        Ok(index) => Ok(index),
+        Err(error) => {
+            issue(
+                root,
+                &index_at(dir),
+                if error.is::<Corrupt>() {
+                    "corrupt_index"
+                } else {
+                    "index_io"
+                },
+                &error,
+            );
+            if error.is::<Corrupt>() {
+                Ok(None)
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
 fn read_part(dir: &Path, key: &Key, info: &PartInfo) -> Result<Part> {
     if info.file.contains('/') || info.file.contains('\\') || !info.file.ends_with(".json") {
         return Err(corrupt("invalid native segment path"));
     }
-    let raw = std::fs::read(dir.join(&info.file))?;
-    anyhow::ensure!(raw.len() <= SEGMENT_BYTES, "cache segment byte limit");
+    use std::io::Read;
+    let file = std::fs::File::open(dir.join(&info.file))?;
+    if file.metadata()?.len() > SEGMENT_BYTES as u64 {
+        return Err(corrupt("cache segment byte limit"));
+    }
+    let mut raw = Vec::new();
+    file.take(SEGMENT_BYTES as u64 + 1).read_to_end(&mut raw)?;
+    if raw.len() > SEGMENT_BYTES {
+        return Err(corrupt("cache segment byte limit"));
+    }
     let digest = info
         .file
         .strip_suffix(".json")
@@ -359,18 +407,7 @@ fn load_locked_limit(
     limit: Option<usize>,
 ) -> Result<Option<Snapshot>> {
     let dir = directory(root, key)?;
-    let read = read_index(&dir, key).inspect_err(|e| {
-        issue(
-            root,
-            &index_at(&dir),
-            if e.is::<Corrupt>() {
-                "corrupt_index"
-            } else {
-                "index_io"
-            },
-            e,
-        )
-    })?;
+    let read = recoverable_index(root, &dir, key)?;
     let Some(mut index) = read else {
         return Ok(None);
     };
@@ -472,6 +509,7 @@ struct Candidate {
     bytes: u64,
     pinned: bool,
     quarantined: bool,
+    reclaimable: bool,
 }
 fn scan(root: &str) -> Result<Vec<Candidate>> {
     let mut entries = BTreeMap::<String, Candidate>::new();
@@ -492,6 +530,7 @@ fn scan(root: &str) -> Result<Vec<Candidate>> {
                         bytes: m.len(),
                         pinned: protected(root, &id),
                         quarantined: false,
+                        reclaimable: true,
                     },
                 );
             }
@@ -515,18 +554,18 @@ fn scan(root: &str) -> Result<Vec<Candidate>> {
                 }
                 Ok(Some(index))
             })();
-            let (used_at, quarantined) = match parsed {
+            let (used_at, quarantined, reclaimable) = match parsed {
                 Ok(Some(index)) => {
                     let index_path = index_at(&path);
                     if status(root).issues.iter().any(|i| {
                         i.path == index_path.to_string_lossy()
-                            && matches!(i.kind.as_str(), "corrupt_index" | "index_io")
+                            && matches!(i.kind.as_str(), "index_io")
                     }) {
                         clear_issue(root, &index_path);
                     }
-                    (SystemTime::from(index.last_used_at), false)
+                    (SystemTime::from(index.last_used_at), false, true)
                 }
-                Ok(None) => (SystemTime::UNIX_EPOCH, false),
+                Ok(None) => (SystemTime::UNIX_EPOCH, false, true),
                 Err(error) => {
                     issue(
                         root,
@@ -538,7 +577,7 @@ fn scan(root: &str) -> Result<Vec<Candidate>> {
                         },
                         &error,
                     );
-                    (SystemTime::UNIX_EPOCH, true)
+                    (SystemTime::UNIX_EPOCH, true, error.is::<Corrupt>())
                 }
             };
             let bytes = std::fs::read_dir(&path)?
@@ -553,9 +592,11 @@ fn scan(root: &str) -> Result<Vec<Candidate>> {
                 bytes: 0,
                 pinned: protected(root, &id),
                 quarantined: false,
+                reclaimable: true,
             });
             entry.used = entry.used.max(used_at);
             entry.quarantined = quarantined;
+            entry.reclaimable = reclaimable;
             entry.bytes += bytes;
             entry.paths.push(path);
         }
@@ -576,15 +617,28 @@ fn scan(root: &str) -> Result<Vec<Candidate>> {
 }
 fn make_room(root: &str, incoming: u64, limit: u64) -> Result<Status> {
     let mut candidates = scan(root)?;
-    candidates.sort_by_key(|c| c.used);
+    candidates.sort_by_key(|c| (!c.quarantined, c.used));
     let mut used = candidates.iter().map(|c| c.bytes).sum::<u64>();
     let protected_bytes = candidates
         .iter()
         .filter(|c| c.pinned)
         .map(|c| c.bytes)
         .sum::<u64>();
-    for c in candidates.iter().filter(|c| !c.pinned && !c.quarantined) {
+    let unreclaimable_bytes = candidates
+        .iter()
+        .filter(|c| !c.pinned && !c.reclaimable)
+        .map(|c| c.bytes)
+        .sum::<u64>();
+    let fixed_bytes = protected_bytes
+        .saturating_add(unreclaimable_bytes)
+        .saturating_add(incoming);
+    for c in candidates.iter_mut().filter(|c| !c.pinned && c.reclaimable) {
         if used.saturating_add(incoming) <= limit {
+            break;
+        }
+        // Reclaim damaged, unprotected coordinates first. If immovable data
+        // alone exceeds the budget, do not sacrifice every healthy coordinate.
+        if !c.quarantined && fixed_bytes > limit {
             break;
         }
         for path in &c.paths {
@@ -598,6 +652,12 @@ fn make_room(root: &str, incoming: u64, limit: u64) -> Result<Status> {
             }
         }
         used = used.saturating_sub(c.bytes);
+        c.bytes = 0;
+        if c.quarantined {
+            for path in c.paths.iter().filter(|p| p.extension().is_none()) {
+                index_outcome(root, &index_at(path), "evicted_index");
+            }
+        }
     }
     let quarantined_bytes = candidates
         .iter()
@@ -610,6 +670,7 @@ fn make_room(root: &str, incoming: u64, limit: u64) -> Result<Status> {
         protected_bytes,
         protected_overflow: protected_bytes.saturating_add(incoming) > limit,
         quarantined_bytes,
+        unreclaimable_bytes,
         budget_overflow: used.saturating_add(incoming) > limit,
         issues: status(root).issues,
     };
@@ -619,6 +680,7 @@ fn make_room(root: &str, incoming: u64, limit: u64) -> Result<Status> {
             limit_bytes = limit,
             protected_bytes,
             quarantined_bytes,
+            unreclaimable_bytes,
             "history cache pinned or quarantined coordinates exceed disk budget; retained"
         );
     }
@@ -652,7 +714,7 @@ fn write_with_limit(
     let _pin = pin(root, &r.key)?;
     let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = directory(root, &r.key)?;
-    let mut index = read_index(&dir, &r.key)?.unwrap_or(Index {
+    let mut index = recoverable_index(root, &dir, &r.key)?.unwrap_or(Index {
         format: FORMAT,
         key: r.key.clone(),
         parts: BTreeMap::new(),
@@ -809,6 +871,7 @@ fn write_with_limit(
         atomic(&path, &raw)?;
     }
     atomic(&index_at(&dir), &raw_index)?;
+    index_outcome(root, &index_at(&dir), "recovered_index");
     let referenced = index
         .parts
         .values()

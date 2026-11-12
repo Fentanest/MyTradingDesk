@@ -765,3 +765,224 @@ async fn damaged_oldest_segment_fetches_only_tail_and_that_date() {
         .missing
         .is_empty());
 }
+
+#[test]
+fn r3_rv2_a_damaged_index_is_cold_then_refetch_replaces_only_its_directory() {
+    for damage in ["parse", "empty", "oversize", "format"] {
+        let root = Root::new();
+        let r = request("RECOVER");
+        let neighbor = request("NEIGHBOR");
+        write_received(&root.0, &r, &batch(5000), None).unwrap();
+        write_received(&root.0, &neighbor, &batch(20), None).unwrap();
+        let dir = directory(&root.0, &r.key).unwrap();
+        let other = directory(&root.0, &neighbor.key).unwrap();
+        let neighbor_bytes = std::fs::read_dir(&other)
+            .unwrap()
+            .map(|e| {
+                let p = e.unwrap().path();
+                let bytes = std::fs::read(&p).unwrap();
+                (p, bytes)
+            })
+            .collect::<BTreeMap<_, _>>();
+        let raw = match damage {
+            "parse" => b"{garbage".to_vec(),
+            "empty" => vec![],
+            "oversize" => vec![b'x'; INDEX_BYTES + 1],
+            _ => {
+                let mut index = read_index(&dir, &r.key).unwrap().unwrap();
+                index.format = FORMAT + 1;
+                serde_json::to_vec(&index).unwrap()
+            }
+        };
+        std::fs::write(index_at(&dir), &raw).unwrap();
+        assert!(
+            load_native(&root.0, &r.key, true).unwrap().is_none(),
+            "{damage}: damaged index is a refetch target"
+        );
+        assert!(status(&root.0)
+            .issues
+            .iter()
+            .any(|i| i.kind == "corrupt_index"));
+        let mut received = batch(20);
+        for c in received.bars.values_mut() {
+            c.close = 101.5;
+        }
+        received.observation = None;
+        write_received(&root.0, &r, &received, None).unwrap();
+        let recovered = load_native(&root.0, &r.key, false).unwrap().unwrap();
+        assert_eq!(
+            recovered.saved.bars,
+            received.bars.values().copied().collect::<Vec<_>>(),
+            "{damage}"
+        );
+        let index = read_index(&dir, &r.key).unwrap().unwrap();
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            index.parts.len() + 1,
+            "orphan generations only in this coordinate are reclaimed"
+        );
+        assert!(
+            status(&root.0)
+                .issues
+                .iter()
+                .any(|i| i.kind == "recovered_index"),
+            "damage remains visible after recovery"
+        );
+        for (p, bytes) in neighbor_bytes {
+            assert_eq!(
+                std::fs::read(p).unwrap(),
+                bytes,
+                "neighbor changed for {damage}"
+            )
+        }
+    }
+}
+#[test]
+fn r3_oversize_segment_is_missing_then_received_date_recovers() {
+    let root = Root::new();
+    let r = request("BIG_PART");
+    let source = batch(5000);
+    write_received(&root.0, &r, &source, None).unwrap();
+    let dir = directory(&root.0, &r.key).unwrap();
+    let index = read_index(&dir, &r.key).unwrap().unwrap();
+    let bad = index.parts.values().nth(1).unwrap();
+    let good = index
+        .parts
+        .values()
+        .filter(|p| p.file != bad.file)
+        .map(|p| (p.file.clone(), std::fs::read(dir.join(&p.file)).unwrap()))
+        .collect::<BTreeMap<_, _>>();
+    std::fs::write(dir.join(&bad.file), vec![b'x'; SEGMENT_BYTES + 1]).unwrap();
+    let partial = load_native(&root.0, &r.key, false).unwrap().unwrap();
+    assert_eq!(partial.saved.bars.len(), 5000 - bad.rows);
+    assert_eq!(
+        partial.missing,
+        vec![(
+            provider::bar_date(&r.key, bad.first).unwrap(),
+            provider::bar_date(&r.key, bad.last).unwrap()
+        )]
+    );
+    assert!(status(&root.0)
+        .issues
+        .iter()
+        .any(|i| i.kind == "corrupt_segment"));
+    let mut repair = source.clone();
+    repair
+        .bars
+        .retain(|ts, _| *ts >= bad.first && *ts <= bad.last);
+    repair
+        .observation
+        .as_mut()
+        .unwrap()
+        .candles
+        .retain(|c| repair.bars.contains_key(&c.ts));
+    write_received(&root.0, &r, &repair, None).unwrap();
+    let recovered = load_native(&root.0, &r.key, false).unwrap().unwrap();
+    assert!(recovered.missing.is_empty());
+    assert_eq!(
+        recovered.saved.bars,
+        source.bars.values().copied().collect::<Vec<_>>()
+    );
+    for (p, bytes) in good {
+        assert_eq!(std::fs::read(dir.join(p)).unwrap(), bytes)
+    }
+}
+#[test]
+fn r3_rv2_c_quarantine_does_not_evict_all_healthy_coordinates() {
+    for pinned in [false, true] {
+        let root = Root::new();
+        let broken = request("QUARANTINE");
+        let h1 = request("HEALTHY1");
+        let h2 = request("HEALTHY2");
+        let source = batch(20);
+        write_received(&root.0, &broken, &source, None).unwrap();
+        let broken_dir = directory(&root.0, &broken.key).unwrap();
+        std::fs::write(index_at(&broken_dir), vec![b'x'; 830408]).unwrap();
+        write_received(&root.0, &h1, &source, None).unwrap();
+        if pinned {
+            set_owner(&root.0, "view", std::slice::from_ref(&broken.key)).unwrap();
+        }
+        write_with_limit(&root.0, &h2, &source, None, 1000).unwrap();
+        let healthy = load_native(&root.0, &h1.key, false).unwrap();
+        assert!(
+            healthy.is_some(),
+            "normal cache must not chase an impossible protected budget"
+        );
+        assert_eq!(
+            healthy.unwrap().saved.bars,
+            source.bars.values().copied().collect::<Vec<_>>()
+        );
+        let state = status(&root.0);
+        assert!(state.budget_overflow && state.protected_overflow);
+        if pinned {
+            assert!(broken_dir.exists());
+            assert!(state.quarantined_bytes >= 830408)
+        } else {
+            assert!(
+                !broken_dir.exists(),
+                "unprotected quarantine is reclaimable before healthy data"
+            );
+            assert_eq!(state.quarantined_bytes, 0);
+        }
+    }
+}
+#[test]
+fn r3_coverage_union_keeps_oldest_observation_time() {
+    let r = request("COVERAGE_TIME");
+    let early = r.as_of - chrono::Duration::hours(2);
+    let later = r.as_of;
+    let mut coverage = vec![
+        Coverage {
+            from: r.from,
+            to: r.to,
+            as_of: later,
+            complete: true,
+        },
+        Coverage {
+            from: r.from.pred_opt().unwrap(),
+            to: r.from,
+            as_of: early,
+            complete: true,
+        },
+    ];
+    compact_coverage(&mut coverage);
+    assert_eq!(coverage.len(), 1);
+    assert_eq!(coverage[0].from, r.from.pred_opt().unwrap());
+    assert_eq!(coverage[0].to, r.to);
+    assert_eq!(
+        coverage[0].as_of, early,
+        "a newer overlapping query cannot confirm the older span at the newer time"
+    );
+}
+
+#[test]
+fn r3_index_io_is_not_content_damage_or_an_eviction_target() {
+    let root = Root::new();
+    let io = request("INDEX_IO");
+    let h1 = request("IO_NEIGHBOR");
+    let h2 = request("IO_INCOMING");
+    let source = batch(20);
+    write_received(&root.0, &io, &source, None).unwrap();
+    let dir = directory(&root.0, &io.key).unwrap();
+    std::fs::remove_file(index_at(&dir)).unwrap();
+    std::fs::create_dir(index_at(&dir)).unwrap();
+    let error = match load_native(&root.0, &io.key, false) {
+        Err(e) => e,
+        Ok(_) => panic!("real I/O must remain an error"),
+    };
+    assert!(!error.is::<Corrupt>());
+    assert!(error.downcast_ref::<std::io::Error>().is_some());
+    write_received(&root.0, &h1, &source, None).unwrap();
+    write_with_limit(&root.0, &h2, &source, None, 1000).unwrap();
+    assert_eq!(
+        load_native(&root.0, &h1.key, false)
+            .unwrap()
+            .unwrap()
+            .saved
+            .bars,
+        source.bars.values().copied().collect::<Vec<_>>()
+    );
+    assert!(dir.exists());
+    assert!(status(&root.0).unreclaimable_bytes > 0);
+    assert!(status(&root.0).issues.iter().any(|i| i.kind == "index_io"));
+}
