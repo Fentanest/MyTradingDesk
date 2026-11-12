@@ -22,6 +22,8 @@
 #   4  merge 가 충돌 이외의 이유로 실패
 #
 set -euo pipefail
+# 호출 환경의 저장소 지정 변수가 -C/경로 인자를 무시하고 다른 저장소에 쓰는 것을 막는다.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
 
 SCRIPT_NAME="$(basename "${BASH_SOURCE[0]}")"
 

@@ -554,6 +554,10 @@ export type LastKnownPriceQuote = {
   requested_axis?: string;
   requested_axis_open?: boolean|null;
   requested_axis_date?: string;
+  requested_axis_start_at?: string;
+  requested_axis_incomplete?: boolean;
+  requested_axis_end_at?: string;
+  requested_axis_fallback_before?: string;
   poll_interval_ms?: number;
   cache_observed_at?: string | null;
   /** Original bar interval, distinct from a native trade timestamp. */
@@ -640,6 +644,10 @@ export function decodeLastKnownPrices(value: unknown): LastKnownPricesResponse {
       (quote.requested_axis_date !== undefined && typeof quote.requested_axis_date!=="string") ||
       (quote.requested_axis !== undefined && typeof quote.requested_axis!=="string") ||
       (quote.requested_axis_open != null && typeof quote.requested_axis_open!=="boolean") ||
+      (quote.requested_axis_start_at !== undefined && !lastKnownTimestamp(quote.requested_axis_start_at)) ||
+      (quote.requested_axis_incomplete !== undefined && typeof quote.requested_axis_incomplete!=="boolean") ||
+      (quote.requested_axis_end_at !== undefined && !lastKnownTimestamp(quote.requested_axis_end_at)) ||
+      (quote.requested_axis_fallback_before !== undefined && !lastKnownTimestamp(quote.requested_axis_fallback_before)) ||
       (quote.poll_interval_ms !== undefined && (typeof quote.poll_interval_ms!=="number" || !Number.isFinite(quote.poll_interval_ms) || quote.poll_interval_ms<0)) ||
       (quote.cache_observed_at !== undefined && !lastKnownTimestamp(quote.cache_observed_at)) ||
       (quote.basis_start !== undefined && !lastKnownTimestamp(quote.basis_start)) ||
@@ -824,12 +832,14 @@ export function fetchRealtimeFeedStatus(
 
 export function realtimeOrderbookStreamUrl(
   stockCodes: string[],
-  market?: SessionQuoteMarket,
+  market?: SessionQuoteMarket | "us",
+  session?: string,
 ): string {
   const params = new URLSearchParams();
   params.set("codes", stockCodes.join(","));
   // 호가는 축별로 걸러 오고, 체결(tick)은 버스 축과 같을 때만 온다.
   if (market) params.set("market", market);
+  if (session) params.set("session", session === "pre" ? "premarket" : session);
   return buildApiUrl(`/api/markets/realtime/orderbook-stream?${params.toString()}`);
 }
 
@@ -1016,7 +1026,11 @@ export interface DailyLiveBar extends TsOhlcBar {
   unsettled: boolean;
   /** 확정 대기 중인 공급자 봉. 지난 기간이면 라이브 틱 대상이 아니다. */
   provisional?: boolean;
-  daily_display?: { after_high: number | null; after_low: number | null; after_close: number | null; reason: string };
+  daily_display?: { after_high: number | null; after_low: number | null; after_close: number | null; reason: string;
+    /** as_of of the server query this value came from (kept finished values keep it); not a trade time. */
+    query_as_of?: string | null;
+    /** Trade time of the last after-hours row; null when the server does not know it. */
+    quoted_at?: string | null };
 }
 
 export interface DailyLiveCandlesResponse extends SeriesEmptyFacts {

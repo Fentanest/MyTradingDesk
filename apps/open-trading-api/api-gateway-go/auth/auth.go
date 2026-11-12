@@ -170,6 +170,10 @@ func newManager(cfg *config.Config, cacheDir string) *Manager {
 
 // Token returns a valid access token for (user, mode). Uses cached value when valid.
 func (m *Manager) Token(ctx context.Context, user, mode string) (string, error) {
+	origin := KISOrigin(ctx)
+	if origin != "execution" && origin != "manual" && origin != "market_data" && origin != "ingestion" && origin != "history_cache" && origin != "portfolio_read" && origin != "calendar" {
+		return "", fmt.Errorf("KIS token origin %q is denied; only explicit execution, manual, or client-allowlisted market-data/ingestion/portfolio/calendar requests are allowed", origin)
+	}
 	if m.cfg == nil {
 		return "", fmt.Errorf("config not loaded: missing KIS environment variables")
 	}

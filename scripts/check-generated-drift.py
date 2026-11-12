@@ -14,6 +14,7 @@ creating ``apps/open-trading-api/docs/openapi.yaml`` remains a failure.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -104,6 +105,33 @@ EXPECTED_GENERATED_PATHS = (
     "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/nav/GlobalNavRail.tsx",
     "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/nav/ServiceSwitcher.tsx",
     "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/nav/services.ts",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/algorithmGraph.test.ts",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/algorithmGraph.ts",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/builder-shared.ts",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/builder-types.ts",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/constants.ts",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/file-types.ts",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/fixtures/scope-counterexample.yaml",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/importError.test.ts",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/importError.ts",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/movingAverageValidation.test.ts",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/movingAverageValidation.ts",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/param-ref-cases.json",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/param-reference-fixture.ts",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/param-reference.test.ts",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/resolveParamRef.ts",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/riskValidation.test.ts",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/riskValidation.ts",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/runtimeSupport.test.ts",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/runtimeSupport.ts",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/seriesTargetScope.test.ts",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/strategy-timeframes.ts",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/yamlDocument.test.ts",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/yamlImporter.test.ts",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/yamlImporter.ts",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/yamlNormalization.ts",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/yamlSerializer.test.ts",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/strategy/yamlSerializer.ts",
     "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/types/builder-shared.ts",
     "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/ui/icons.tsx",
     "apps/open-trading-api/strategy_builder/frontend/src/generated/frontend-shared/utils/desk-format.ts",
@@ -477,6 +505,10 @@ def regenerate() -> None:
 
 
 def main() -> int:
+    # 저장소 지정 환경 변수는 cwd 를 무시한다 — 재생성기·git diff 판정이 다른 저장소를 보지 않게 제거한다.
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+                 "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX"):
+        os.environ.pop(name, None)
     try:
         require_tools()
         validate_contracts()

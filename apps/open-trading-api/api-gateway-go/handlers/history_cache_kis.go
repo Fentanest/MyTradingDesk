@@ -110,7 +110,7 @@ func privateHistoryCacheKIS(d *Deps) fiber.Handler {
 		} else if period == "1m" {
 			path, tr = domesticMinuteChartPath, domesticMinuteChartTR
 			q = map[string]string{"FID_COND_MRKT_DIV_CODE": axis, "FID_INPUT_ISCD": symbol,
-				"FID_INPUT_DATE_1": from, "FID_INPUT_HOUR_1": at, "FID_PW_DATA_INCU_YN": "N", "FID_FAKE_TICK_INCU_YN": "N"}
+				"FID_INPUT_DATE_1": from, "FID_INPUT_HOUR_1": at, "FID_PW_DATA_INCU_YN": "N", "FID_FAKE_TICK_INCU_YN": ""}
 		}
 		if d == nil || d.KIS == nil {
 			return errJSON(c, fiber.StatusServiceUnavailable, "KIS history client unavailable")

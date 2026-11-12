@@ -28,9 +28,18 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import os
 import subprocess
 import sys
 from typing import Any
+
+# 저장소 지정 환경 변수는 cwd/-C 를 무시하고 다른 저장소를 읽거나 쓴다 — 판정에 쓰는 git 호출에서 제거한다.
+_GIT_REPOSITORY_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+                       "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX")
+
+
+def _git_env():
+    return {k: v for k, v in os.environ.items() if k not in _GIT_REPOSITORY_ENV}
 
 
 ALLOWLIST_FIELDS = frozenset(
@@ -211,6 +220,7 @@ def _git_head(source_root: Path) -> str:
         text=True,
         capture_output=True,
         check=False,
+        env=_git_env(),
     )
     if result.returncode != 0 or not result.stdout.strip():
         raise ValueError("cannot determine git HEAD; pass --captured-at-head")

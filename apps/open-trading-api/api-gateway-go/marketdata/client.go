@@ -183,6 +183,7 @@ func atoiSafe(s string) int64 {
 
 // Orderbook is a normalized 10-level orderbook (from md:orderbook:{code}).
 type Orderbook struct {
+	SessionCode    string    `json:"session_code,omitempty"`
 	Code           string    `json:"stock_code"`
 	Market         string    `json:"market"`
 	AskPrices      []float64 `json:"ask_prices"`
@@ -271,6 +272,7 @@ func ParseOrderbook(code string, h map[string]string) Orderbook {
 	ob.Date = strings.TrimSpace(h["date"])
 	ob.RecvTs = atoiSafe(h["recv_ts"])
 	ob.Axis = strings.TrimSpace(h["axis"])
+	ob.SessionCode = strings.TrimSpace(h["session_code"])
 
 	// 축별 분해(ls-market-feed normalizeQuote 가 UH1 의 krx_/nxt_/unt_ 를 보존한다).
 	ob.perAxis = map[string]axisBook{}

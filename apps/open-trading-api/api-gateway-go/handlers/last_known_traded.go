@@ -52,7 +52,7 @@ func lastKnownTradedSnapshot(ctx context.Context, d *Deps, market, axis, code, p
 }
 
 func lastKnownTradedSnapshotAdjusted(ctx context.Context, d *Deps, market, axis, code, period, before string, now time.Time, adjusted bool) (chartCacheResponse, bool) {
-	if d == nil || d.RetainedHistory == nil || ctx.Err() != nil {
+	if d == nil || d.RetainedHistory == nil {
 		return chartCacheResponse{}, false
 	}
 	native, _, exchange, valid := lastKnownDailySource(d, market, axis, code, "", now)
@@ -70,20 +70,33 @@ func lastKnownTradedSnapshotAdjusted(ctx context.Context, d *Deps, market, axis,
 	ck := projectionCloseKey{market: market, symbol: code, exchange: key.Axis, axis: "traded:" + period + ":" + key.Session + ":" + strconv.FormatBool(key.Adjusted), priceDate: before, observation: true}
 	cache := d.projectionCloses
 	source := map[string]string{"kr": "KIS", "us": "LS"}[market]
+	requestAsOf := now
+	scope, closed := lastKnownClosedSessionAt(d, market, axis, now)
+	if closed {
+		ck.axis += ":closed:" + scope.end.UTC().Format(time.RFC3339Nano)
+		if period == "3m" && !scope.cutoff.After(now) {
+			requestAsOf = scope.cutoff.Add(-time.Nanosecond)
+		}
+	}
+
 	if cache != nil {
 		cache.mu.Lock()
 		entry, hit := cache.entries[ck]
 		cache.mu.Unlock()
 		if hit && !now.Before(entry.observed) && now.Before(entry.expires) {
-			return chartCacheResponse{Key: key, Source: source, AsOf: now.UTC().Format(time.RFC3339), CacheObservedAt: entry.cacheObservedAt, Bars: entry.bars}, true
+			return chartCacheResponse{Key: key, Source: source, AsOf: requestAsOf.UTC().Format(time.RFC3339), CacheObservedAt: entry.cacheObservedAt, Bars: entry.bars}, true
 		}
+	}
+	if ctx.Err() != nil {
+		lastKnownReadFailed(ctx)
+		return chartCacheResponse{}, false
 	}
 	input := struct {
 		Key    chartCacheKey `json:"key"`
 		AsOf   string        `json:"as_of"`
 		Before string        `json:"before,omitempty"`
 		Limit  int           `json:"limit"`
-	}{key, now.UTC().Format(time.RFC3339), before, 2}
+	}{key, requestAsOf.UTC().Format(time.RFC3339), before, 2}
 	if before != "" {
 		input.Limit = 1
 	}
@@ -103,17 +116,20 @@ func lastKnownTradedSnapshotAdjusted(ctx context.Context, d *Deps, market, axis,
 	raw, _ := json.Marshal(wire)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.RetainedHistory.coreURL+"/api/history-cache", bytes.NewReader(raw))
 	if err != nil {
+		lastKnownReadFailed(ctx)
 		return chartCacheResponse{}, false
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-MTD-Retained-Signature", retainedSignature(d.RetainedHistory.key, signed))
 	response, err := httpClientFactory(8 * time.Second).Do(req)
 	if err != nil {
+		lastKnownReadFailed(ctx)
 		return chartCacheResponse{}, false
 	}
 	defer response.Body.Close()
 	var out chartCacheResponse
 	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&out) != nil || out.Key != key || out.Source != source || out.AsOf != input.AsOf || out.Reason != "retained_traded_observations" {
+		lastKnownReadFailed(ctx)
 		return chartCacheResponse{}, false
 	}
 	if cache != nil && ctx.Err() == nil {
@@ -121,7 +137,11 @@ func lastKnownTradedSnapshotAdjusted(ctx context.Context, d *Deps, market, axis,
 		if cache.entries == nil {
 			cache.entries = map[projectionCloseKey]projectionCloseEntry{}
 		}
-		cache.entries[ck] = projectionCloseEntry{bars: out.Bars, cacheObservedAt: out.CacheObservedAt, observed: now, expires: now.Add(5 * time.Second)}
+		expires := now.Add(5 * time.Second)
+		if closed && !scope.expires.IsZero() {
+			expires = scope.expires
+		}
+		cache.entries[ck] = projectionCloseEntry{bars: out.Bars, cacheObservedAt: out.CacheObservedAt, observed: now, expires: expires}
 		cache.mu.Unlock()
 	}
 	return out, true
@@ -132,12 +152,19 @@ func lastKnownTradedMinute(ctx context.Context, d *Deps, market, axis, code stri
 	if !ok {
 		return lastKnownPriceDTO{}, false
 	}
+	scope, closed := lastKnownClosedSessionAt(d, market, axis, now)
 	var latest *chartCacheBar
 	for i := range rows.Bars {
 		bar := &rows.Bars[i]
 		c := bar.Candle
 		if !finiteQuoteNumber(c.Close) || c.Close <= 0 || !finiteQuoteNumber(c.Volume) || c.Volume <= 0 || c.Ts > now.Unix() || bar.Settlement <= c.Ts {
 			continue
+		}
+		if closed {
+			start, end := time.Unix(c.Ts, 0), time.Unix(bar.Settlement, 0)
+			if start.Before(scope.start) || !start.Before(scope.cutoff) || end.After(scope.cutoff) {
+				continue
+			}
 		}
 		if latest == nil || c.Ts > latest.Candle.Ts {
 			latest = bar

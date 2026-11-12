@@ -16,6 +16,7 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -57,6 +58,8 @@ type portfolioPageValuation struct {
 	Status           string                       `json:"status"`
 	HoldingCount     int                          `json:"holding_count"`
 	ReturnAdjustment string                       `json:"return_adjustment"`
+	// InProgress lists paged reads of this account that are still running.
+	InProgress []string `json:"in_progress,omitempty"`
 }
 
 type portfolioPageTWRPoint struct {
@@ -77,6 +80,8 @@ type portfolioPageTWR struct {
 type portfolioPageBrokerError struct {
 	Broker     string `json:"broker"`
 	ErrorClass string `json:"error_class"`
+	// Detail is set only for in_progress reads ("n pages received").
+	Detail string `json:"detail,omitempty"`
 }
 
 type portfolioPerformanceState struct {
@@ -223,7 +228,11 @@ func portfolioPageFromCache(snapshots *portfoliomodel.Store, cache portfoliomode
 	result.NextRefreshAt = cache.NextRefreshAt.UTC().Format(time.RFC3339Nano)
 	result.Stale = refreshErr != nil || now.UTC().After(cache.CompletedAt.Add(portfolioPageStaleAfter))
 	for _, item := range cache.Overview.Errors {
-		result.BrokerErrors = append(result.BrokerErrors, portfolioPageBrokerError{Broker: item.Broker, ErrorClass: item.ErrorClass})
+		entry := portfolioPageBrokerError{Broker: item.Broker, ErrorClass: item.ErrorClass}
+		if item.ErrorClass == "in_progress" {
+			entry.Detail = item.Message
+		}
+		result.BrokerErrors = append(result.BrokerErrors, entry)
 	}
 	for _, account := range cache.Overview.Accounts {
 		// Valuation needs this account's latest stored FX, not readable TWR
@@ -237,6 +246,11 @@ func portfolioPageFromCache(snapshots *portfoliomodel.Store, cache portfoliomode
 			NativeTotals: portfoliomodel.NativeTotals([]portfoliomodel.Account{account}, false, account.AsOf),
 			Broker:       account.Broker, BrokerLabel: account.BrokerLabel, AccountRef: account.AccountRef,
 			Status: account.ValuationStatus, HoldingCount: len(account.Holdings), ReturnAdjustment: account.ReturnAdjustment,
+		}
+		for _, warning := range account.Warnings {
+			if strings.HasPrefix(warning, "in_progress:") {
+				valuation.InProgress = append(valuation.InProgress, strings.TrimPrefix(warning, "in_progress:"))
+			}
 		}
 		if available {
 			valuation.NAVKRW = &nav

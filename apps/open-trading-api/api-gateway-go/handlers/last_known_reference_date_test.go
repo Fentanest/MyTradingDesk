@@ -25,6 +25,9 @@ func TestLastKnownReferenceDateNormalizesNativeAndLegacyJournalOnlyForPriorClose
 		name, etDate, etTime, axis, reference, previousDate string
 		price, previous                                     float64
 	}{
+		{"daytime-2359", "2026-11-11", "23:59:00", "daytime", "2026-11-12", "2026-11-11", 356.01, 355.53},
+		{"daytime-0001", "2026-11-12", "00:01:00", "daytime", "2026-11-12", "2026-11-11", 356.01, 355.53},
+		{"daytime-0359", "2026-11-12", "03:59:00", "daytime", "2026-11-12", "2026-11-11", 356.01, 355.53},
 		{"daytime-rollover", "2026-11-11", "20:01:00", "daytime", "2026-11-12", "2026-11-11", 356.01, 355.53},
 		{"after-before-rollover", "2026-11-11", "19:59:00", "after", "2026-11-11", "2026-11-10", 355.99, 348.5},
 		{"sunday-to-monday", "2026-11-15", "20:01:00", "daytime", "2026-11-16", "2026-11-13", 361, 360},
@@ -52,7 +55,7 @@ func TestLastKnownReferenceDateNormalizesNativeAndLegacyJournalOnlyForPriorClose
 				records := map[string]marketdata.LastKnownRecord{}
 				originalClock := quoted.UTC().Format(time.RFC3339)
 				if origin == "live" {
-					live = marketdata.Quote{Code: "AAPL", Market: "us-nasdaq", SessionCode: tc.axis, Present: true, Price: tc.price, Date: quoted.Format("20060102"), TradeTime: quoted.Format("150405"), TZ: "America/New_York", KorDate: quoted.In(kstZone).Format("20060102"), KorTime: quoted.In(kstZone).Format("150405"), RecvTs: now.UnixMilli(), Change: tc.price - tc.previous, ChangePct: (tc.price - tc.previous) / tc.previous * 100}
+					live = marketdata.Quote{Code: "AAPL", Market: "us-nasdaq", SessionCode: tc.axis, Present: true, Price: tc.price, Date: quoted.Format("20060102"), TradeTime: quoted.Format("150405"), TZ: "America/New_York", KorDate: quoted.In(kstZone).Format("20060102"), KorTime: quoted.In(kstZone).Format("150405"), RecvTs: now.UnixMilli(), Change: tc.price - 348.5, ChangePct: (tc.price - 348.5) / 348.5 * 100}
 					if day := lastKnownReferenceTradingDate(lastKnownLiveDTO(live, "us", tc.axis)); day != tc.reference {
 						t.Fatal(day, tc.reference)
 					}

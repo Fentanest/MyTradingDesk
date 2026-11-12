@@ -13,10 +13,19 @@ generated/build 산출물은 각 소유 계약에서 검사하므로 이 실행 
 from __future__ import annotations
 
 import re
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
+
+# 저장소 지정 환경 변수는 cwd/-C 를 무시하고 다른 저장소를 읽거나 쓴다 — 판정에 쓰는 git 호출에서 제거한다.
+_GIT_REPOSITORY_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+                       "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX")
+
+
+def _git_env():
+    return {k: v for k, v in os.environ.items() if k not in _GIT_REPOSITORY_ENV}
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -79,6 +88,7 @@ def _repository_executable_sources() -> list[Path]:
         cwd=ROOT,
         check=True,
         capture_output=True,
+        env=_git_env(),
     )
     sources: list[Path] = []
     for raw_path in completed.stdout.decode("utf-8").split("\0"):

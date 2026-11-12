@@ -41,8 +41,17 @@ def run(argv: list[str], cwd: Path, *, env: dict | None = None, timeout: float =
     return result.stdout.decode("utf-8", errors="replace")
 
 
+_GIT_REPOSITORY_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+                       "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX")
+
+
+def git_env() -> dict:
+    """Repository-selecting variables override cwd, so git calls must not inherit them."""
+    return {k: v for k, v in os.environ.items() if k not in _GIT_REPOSITORY_ENV}
+
+
 def git(root: Path, *args: str) -> str:
-    return run(["git", *args], root).strip()
+    return run(["git", *args], root, env=git_env()).strip()
 
 
 def repo_root(path: str | Path) -> Path:

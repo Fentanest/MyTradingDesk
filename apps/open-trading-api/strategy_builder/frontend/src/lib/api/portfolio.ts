@@ -56,6 +56,8 @@ export type PortfolioPageValuation = {
   status: string;
   holding_count: number;
   return_adjustment: string;
+  /** Paged reads of this account still running ("KRW balance 3 pages received"). Not a failure. */
+  in_progress?: string[];
 };
 
 export type PortfolioTWRPoint = {
@@ -95,7 +97,8 @@ export type PortfolioPageData = {
   /** Absent from older gateways. ready = account records were read (may be empty); read_failed = they could not be read. */
   twr_status?: "ready" | "read_failed";
   period_returns_pct: PortfolioPeriodReturns;
-  broker_errors: Array<{ broker: string; error_class: string }>;
+  /** detail is set only for error_class "in_progress" ("… n pages received"). */
+  broker_errors: Array<{ broker: string; error_class: string; detail?: string }>;
 };
 
 export type PortfolioCaptureResponse = {

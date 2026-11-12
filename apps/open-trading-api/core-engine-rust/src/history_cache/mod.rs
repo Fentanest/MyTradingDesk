@@ -6,6 +6,7 @@ pub(crate) use index_year::visible_at as index_year_visible_at;
 mod provider;
 mod segments;
 pub(crate) use segments::{Pin as HistoryCachePin,pin as pin_history_coordinate,set_owner as set_history_owner,status as history_cache_status};
+pub(crate) mod after_window;
 pub(crate) mod revalidation;
 mod minute_display;
 pub(crate) mod traded_snapshot;

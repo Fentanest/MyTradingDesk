@@ -49,6 +49,7 @@ type lastKnownFingerprint struct {
 }
 
 type LastKnownReader struct {
+	displayStates     map[string]string
 	root              string
 	mu                sync.Mutex
 	records           map[string]LastKnownRecord
@@ -155,11 +156,11 @@ func (r *LastKnownReader) reloadLocked() error {
 				}
 			}
 		}
-		after, afterFiles, _, statErr := r.statLocked()
+		valid, statErr := r.capturedGenerationValid(fp, files, [2][sha256.Size]byte{{}, sum})
 		if statErr != nil {
 			return statErr
 		}
-		if after != fp || !sameLastKnownFiles(files, afterFiles) {
+		if !valid {
 			continue
 		}
 		if err != nil {

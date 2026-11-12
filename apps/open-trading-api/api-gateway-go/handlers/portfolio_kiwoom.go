@@ -24,30 +24,19 @@ import (
 )
 
 func fetchKiwoomLedgerPages(ctx context.Context, client *kiwoom.Client, profile string, body map[string]any) (map[string]any, error) {
+	merged, _, err := fetchKiwoomLedgerPagesObserved(ctx, nil, client, profile, body)
+	return merged, err
+}
+
+// fetchKiwoomLedgerPagesObserved also returns the time the broker responses were
+// actually received (see kiwoomSharedPagesObserved).
+func fetchKiwoomLedgerPagesObserved(ctx context.Context, clock func() time.Time, client *kiwoom.Client, profile string, body map[string]any) (map[string]any, time.Time, error) {
 	if client == nil {
-		return nil, fmt.Errorf("kiwoom client unavailable")
+		return nil, time.Time{}, fmt.Errorf("kiwoom client unavailable")
 	}
-	merged := map[string]any{"trst_ovrl_trde_prps_array": []any{}}
-	nextKey := ""
-	for page := 0; page < 100; page++ {
-		_, raw, continuation, err := client.CallWithContinuation(ctx, profile, "/api/dostk/acnt", "kt00015", body, nextKey)
-		if err != nil {
-			return nil, err
-		}
-		rows, ok := raw["trst_ovrl_trde_prps_array"].([]any)
-		if !ok {
-			return nil, fmt.Errorf("kiwoom kt00015 rows unavailable")
-		}
-		merged["trst_ovrl_trde_prps_array"] = append(merged["trst_ovrl_trde_prps_array"].([]any), rows...)
-		if !continuation.More {
-			return merged, nil
-		}
-		if continuation.NextKey == "" || continuation.NextKey == nextKey {
-			return nil, fmt.Errorf("kiwoom kt00015 invalid continuation")
-		}
-		nextKey = continuation.NextKey
-	}
-	return nil, fmt.Errorf("kiwoom kt00015 exceeded 100 continuation pages")
+	// kt00015 is a 1 request/second domestic account TR with up to 100 pages;
+	// the walk runs as one uninterrupted job later refreshes join (kiwoomSharedPages).
+	return kiwoomSharedPagesObserved(ctx, clock, client, profile, "kt00015", body, "trst_ovrl_trde_prps_array", kiwoomLedgerMaxPages, kiwoomLedgerResultTTL)
 }
 
 func kiwoomLedgerRequest(startDate, endDate string) map[string]any {

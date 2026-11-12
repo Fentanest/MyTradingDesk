@@ -29,8 +29,52 @@ export function quoteObservationFresh(q:DeskLiveQuoteSnapshot,now:number,pollMs:
  }
  return at>0&&at<=now+5000&&now-at<=window;
 }
+/** Only actual source/bar time can heal a source that did not reach its close. */
+function reachedAxisClose(q:DeskLiveQuoteSnapshot,end:number,pollMs:number):boolean {
+ // Chart validation time cannot prove a daily source reached its close.
+ if(q.staleReason==='chart_observation'&&q.basisStart==null&&q.quotedAt==null)return false;
+ const at=q.quotedAt??q.basisEnd??q.basisStart??q.cacheObservedAt;
+ const cadence=q.basisStart!=null||q.source==='daily_observation' ? q.pollIntervalMs??pollMs : 0;
+ return at!=null&&at>=end-DESK_HTTP_TIMEOUT_MS-cadence;
+}
+function closedAxisPreference(candidate:DeskLiveQuoteSnapshot,current:DeskLiveQuoteSnapshot,axis:DeskLiveAxis|null,pollMs:number):boolean|null{
+ const proof=current.requestedAxisIncomplete&&current.requestedAxis===axis ? current
+   : candidate.requestedAxisIncomplete&&candidate.requestedAxis===axis ? candidate : null;
+ if(!proof||proof.requestedAxisOpen!==false||proof.requestedAxisEnd==null)return null;
+ if(candidate.requestedAxisIncomplete&&candidate.requestedAxis===axis){
+  return !(current.axis===axis&&reachedAxisClose(current,proof.requestedAxisEnd,pollMs));
+ }
+ if(candidate.axis===axis)return reachedAxisClose(candidate,proof.requestedAxisEnd,pollMs);
+ const before=proof.requestedAxisFallbackBefore;
+ if(before!=null&&candidate.quotedAt!=null&&candidate.quotedAt>=before)return false;
+ if(candidate.axis===current.axis){
+  const at=candidate.quotedAt??candidate.basisEnd??candidate.basisStart??0;
+  const bt=current.quotedAt??current.basisEnd??current.basisStart??0;
+  return at>bt;
+ }
+ return null;
+}
+export function withQuoteAxisProof(price:DeskLiveQuoteSnapshot,proof?:DeskLiveQuoteSnapshot|null):DeskLiveQuoteSnapshot{
+ if(!proof?.requestedAxis||price.requestedAxisEnd!=null||price.requestedAxis!=null&&price.requestedAxis!==proof.requestedAxis)return price;
+ const healed=price.axis===proof.requestedAxis&&proof.requestedAxisEnd!=null&&reachedAxisClose(price,proof.requestedAxisEnd,proof.pollIntervalMs??0);
+ return {...price,requestedAxis:proof.requestedAxis,requestedAxisOpen:proof.requestedAxisOpen,requestedAxisDate:proof.requestedAxisDate,
+  requestedAxisStart:proof.requestedAxisStart,requestedAxisIncomplete:proof.requestedAxisIncomplete&&!healed,requestedAxisEnd:proof.requestedAxisEnd,requestedAxisFallbackBefore:healed?null:proof.requestedAxisFallbackBefore};
+}
 /** Source cadence is an adapter input, never a new freshness setting. */
 export function preferQuoteObservation(candidate:DeskLiveQuoteSnapshot,current:DeskLiveQuoteSnapshot,axis:DeskLiveAxis|null,pollMs:number,now:number,continuous=false):boolean|null {
+ const proof=current.requestedAxis===axis&&current.requestedAxisStart!=null?current:candidate.requestedAxis===axis?candidate:null;
+ if(proof?.requestedAxisStart!=null&&now<proof.requestedAxisStart){
+  const premature=(q:DeskLiveQuoteSnapshot)=>q.axis===axis&&q.source.startsWith('daily_')&&q.priceDate>=(proof.requestedAxisDate??'');
+  if(premature(candidate))return false;if(premature(current))return true;
+ }
+ const close=candidate.source==='daily_close'?candidate:current.source==='daily_close'?current:null;
+ if(close?.requestedAxis===axis&&close.requestedAxisOpen===false&&close.requestedAxisEnd!=null
+   &&!(close.requestedAxisStart!=null&&now>=close.requestedAxisStart&&close.priceDate<(close.requestedAxisDate??''))){
+  const other=close===candidate?current:candidate;
+  const at=other.quotedAt??other.basisStart;
+  if(other.source!=='daily_close'&&other.axis===axis&&other.priceDate===close.priceDate&&at!=null&&at<close.requestedAxisEnd)return close===candidate;
+ }
+ const closed=closedAxisPreference(candidate,current,axis,pollMs);if(closed!=null)return closed;
  if(!continuous){if((candidate.axis===axis)!==(current.axis===axis))return candidate.axis===axis;return null;}
  const a=quoteObservationFresh(candidate,now,pollMs),b=quoteObservationFresh(current,now,pollMs);
  if(a!==b)return a;
@@ -43,12 +87,12 @@ export function preferQuoteObservation(candidate:DeskLiveQuoteSnapshot,current:D
  return null;
 }
 
-/** ET 20시 이후 주간거래에서 달력일과 거래일이 달라진 결함만 교정한다.
- * 그 밖의 축/시각은 공급자 대비·등락률을 그대로 보존한다. */
+/** 실자료에서 자정 뒤에도 주간거래 대비 기준이 전일 정규종가와 다름을 확인했다.
+ * 서버와 같이 daytime의 정규종가 기준만 교정하며 다른 축은 원문을 보존한다. */
 export function withQuoteReference(price:DeskLiveQuoteSnapshot,reference?:DeskLiveQuoteSnapshot|null):DeskLiveQuoteSnapshot{
  if(price.axis!=='daytime'||price.quotedAt==null)return price;
  const session=usSessionAt(new Date(price.quotedAt));
- if(session.code!=='daytime'||session.tradingDate===session.etDate)return price;
+ if(session.code!=='daytime')return price;
  const sameTrade=reference?.code===price.code&&price.quotedAt!=null&&price.quotedAt===reference.quotedAt;
  const day=price.referenceTradingDate??(sameTrade?reference?.referenceTradingDate:price.tradingDate);
  let basis=reference?.referenceTradingDate===day?reference:price.referenceTradingDate?price:null;

@@ -71,7 +71,17 @@ export type DeskOrderbookMeta = {
   /** 최우선 매도-매수. 한쪽 호가가 없으면 null, locked/crossed는 0/음수를 보존한다. */
   spread: number | null;
   origin: "sample" | "live";
+  /** 실제 수신과 보조 조회 대조로 확인된 스트림 상태. 시간 공백만으로 바꾸지 않는다. */
   connected: boolean;
+  dataState?: "live" | "stalled" | "fallback";
+  scopeKey?: string;
+  clockKey?: string | null;
+  requestedAt?: number;
+  queryFailed?: boolean;
+  totalAsk?: number;
+  totalBid?: number;
+  /** Native packet received before the 200ms rendering flush; local evidence only. */
+  streamEvidence?: import("./live/types").DeskLiveBookSnapshot;
   /**
    * `connected === false` 일 때 어디가 끊긴 것인지. 배지 title 에 붙는다.
    * "연결 끊김"만으로는 LS 피드가 죽은 것인지 이 브라우저 스트림만 끊긴
@@ -186,7 +196,11 @@ export type DeskCandle = {
   low: number;
   close: number;
   volume: number;
-  dailyDisplay?: { after_high: number | null; after_low: number | null; after_close: number | null; reason: string };
+  dailyDisplay?: { after_high: number | null; after_low: number | null; after_close: number | null; reason: string;
+    /** as_of of the server query this value came from (kept finished values keep it); not a trade time. */
+    query_as_of?: string | null;
+    /** Trade time of the last after-hours row; null when the server does not know it. */
+    quoted_at?: string | null };
   /**
    * 진행 중(미확정) 봉 — 오늘 일봉이거나 아직 끝나지 않은 주/월/연 버킷.
    * 게이트웨이 `daily-candles` 가 실어 주는 서버 권위 표식이다(`DailyLiveBar`).
