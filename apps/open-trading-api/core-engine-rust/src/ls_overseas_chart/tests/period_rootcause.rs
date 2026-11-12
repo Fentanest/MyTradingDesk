@@ -82,18 +82,28 @@ async fn period_rootcause_default_501_weeks_and_capped_500_prefix_survive() {
 }
 
 #[tokio::test]
-async fn period_page2_failure_returns_received_rows_and_cache_keeps_partial_reason() {
+async fn period_page2_failure_returns_rows_without_cache_and_retry_recovers() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let _serial = lock_chart_cache();
     reset_cache_for_test();
     let mode = Arc::new(AtomicUsize::new(0));
     let seen = mode.clone();
+    let tail_calls = Arc::new(AtomicUsize::new(0));
+    let tails = tail_calls.clone();
     let end = chrono::NaiveDate::parse_from_str(
         &us_session::trading_date_yyyymmdd(chrono::Utc::now().timestamp()), "%Y%m%d").unwrap();
     let app = axum::Router::new().route("/v2/execute", axum::routing::post(move |Json(v): Json<Value>| {
         let mode = seen.load(Ordering::SeqCst);
+        let tails = tails.clone();
         async move {
             let tail = v["body"]["g3204InBlock"]["cts_date"] != "";
+            if tail { tails.fetch_add(1,Ordering::SeqCst); }
+            if tail && mode == 4 {
+                return Json(json!({"status":200,"headers":{"tr_cont":"N"},"attempts":1,"result":"success","outcome_unknown":false,
+                    "payload":{"rsp_cd":"00000","g3204OutBlock":{"cts_date":""},"g3204OutBlock1":[{
+                        "date":(end-chrono::Duration::days(3500)).format("%Y%m%d").to_string(),
+                        "open":100,"high":102,"low":99,"close":101,"volume":0}]}}));
+            }
             if tail || mode == 3 {
                 if mode == 2 { tokio::time::sleep(std::time::Duration::from_secs(3)).await; }
                 return Json(json!({"status":if mode == 1 {200}else{500},"headers":{},"attempts":1,
@@ -131,14 +141,27 @@ async fn period_page2_failure_returns_received_rows_and_cache_keeps_partial_reas
         // The new internal diagnostic is not a new serialized response field.
         assert!(serde_json::to_value(&data.fetch).unwrap().get("failure_reason").is_none());
         let key = format!("page2-partial-{kind}");
-        assert!(store_cache_at_epoch("PAGE2",symbol_cache_epoch("PAGE2"),&key,data,
+        assert!(!store_cache_at_epoch("PAGE2",symbol_cache_epoch("PAGE2"),&key,data.clone(),
             std::time::Duration::from_secs(600),std::time::Duration::from_secs(600)));
-        let hit = load_cache(&key,false).unwrap();
-        let cached = render("PAGE2","82","W",None,None,4000,&hit,false,None);
-        assert_eq!(cached["count"],500);
-        assert_eq!(cached["truncated"],true);
-        assert_eq!(cached["truncated_reason"],expected);
+        assert!(load_cache(&key,false).is_none());
+        // Even an old failure entry must not leak via the twelve-hour stale path.
+        CHART_CACHE.lock().unwrap().insert(key.clone(),CacheEntry{
+            fresh_expires_at:std::time::SystemTime::now()-std::time::Duration::from_secs(1),
+            stale_expires_at:std::time::SystemTime::now()+std::time::Duration::from_secs(43200),data});
+        assert!(load_cache(&key,true).is_none());
     }
+    let query = || {
+        let mut q=forming_query("W",None,Some("NAS"));q.days=None;q.to=Some(end.format("%Y%m%d").to_string());
+        q.include_today=Some("true".into());q.validation=None;q
+    };
+    let before=tail_calls.load(Ordering::SeqCst);
+    mode.store(0,Ordering::SeqCst);
+    let Json(partial)=ls_overseas_candles(State(state.clone()),Path("RECOVER".into()),Query(query())).await.unwrap();
+    assert_eq!(partial["count"],500);assert_eq!(partial["truncated"],true);
+    mode.store(4,Ordering::SeqCst);
+    let Json(recovered)=ls_overseas_candles(State(state.clone()),Path("RECOVER".into()),Query(query())).await.unwrap();
+    assert_eq!(recovered["count"],501);assert_eq!(recovered["truncated"],false);
+    assert_eq!(tail_calls.load(Ordering::SeqCst)-before,2,"retry must actually request the continuation again");
     mode.store(3,Ordering::SeqCst);
     let failure = build_chart(&state,state.ls_auth.as_ref(),"EMPTY","82","W",None,
         &end.format("%Y%m%d").to_string(),None,true,std::time::Duration::from_secs(1),None).await;

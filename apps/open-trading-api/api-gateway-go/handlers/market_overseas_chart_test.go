@@ -1270,3 +1270,51 @@ func deskHistoryStub(t *testing.T, body string) (*httptest.Server, *atomic.Value
 	t.Cleanup(server.Close)
 	return server, seen
 }
+
+func TestPeriodInterruptedPrefixRetriesAndNeverLeaksThroughStale(t *testing.T) {
+	pinOverseasChartClock(t, etTime(t, "2026-08-07", 9, 35))
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.Unmarshal([]byte(overseasChartOKBody), &body); err != nil {
+			t.Error(err)
+			return
+		}
+		failed := calls.Add(1) == 1
+		body["period"] = "W"
+		body["truncated"] = failed
+		body["truncated_reason"] = ""
+		if failed {
+			body["truncated_reason"] = "provider_query_failed: g3204/W HTTP 500 IGW00201"
+		}
+		_ = json.NewEncoder(w).Encode(body)
+	}))
+	defer server.Close()
+	target := "/api/markets/overseas/candles/RETRYW?period=W&limit=4243"
+	deps := &Deps{RustEngine: server.URL}
+	first := callOverseasChart(t, deps, target)
+	second := callOverseasChart(t, deps, target)
+	if first["truncated"] != true || second["truncated"] != false || calls.Load() != 2 {
+		t.Fatalf("retry: calls=%d first=%v second=%v", calls.Load(), first["truncated"], second["truncated"])
+	}
+	for _, reason := range []string{"provider_query_failed: g3204/W HTTP 500 IGW00201", "history_consumer_expired: g3204/W", "provider_response_invalid"} {
+		payload := fiber.Map{"truncated": true, "truncated_reason": reason}
+		key := "interrupted-" + reason
+		now := overseasChartNow()
+		if storeOverseasChartCacheUntil(key, "test", payload, now.Add(time.Hour), now.Add(12*time.Hour)) {
+			t.Fatal("interrupted response stored")
+		}
+		marketDataCache.mu.Lock()
+		marketDataCache.items[key] = marketCacheEntry{payload: payload, expiresAt: now.Add(time.Hour), staleUntil: now.Add(12 * time.Hour)}
+		marketDataCache.mu.Unlock()
+		for _, stale := range []bool{false, true} {
+			if _, ok := loadOverseasChartCache(key, stale); ok {
+				t.Fatalf("failure leaked stale=%v", stale)
+			}
+		}
+	}
+	now := overseasChartNow()
+	if !storeOverseasChartCacheUntil("deterministic-cap", "test", fiber.Map{"truncated": true, "truncated_reason": "ls_page_cap"}, now.Add(time.Hour), now.Add(12*time.Hour)) {
+		t.Fatal("deterministic cap cache changed")
+	}
+}

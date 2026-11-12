@@ -823,6 +823,7 @@ export function useDeskLiveData({
       let chartRetryCount = 0;
       let chartRetryTimer: number | null = null;
       let chartFailure: unknown = null;
+      let partialFailureNotice: string | undefined;
       const clearChartRetry = () => {
         if (chartRetryTimer != null) window.clearTimeout(chartRetryTimer);
         chartRetryTimer = null;
@@ -988,9 +989,16 @@ export function useDeskLiveData({
           clearBackfill();
           const failedChart = domain === "candles" && (patch.overlay.candleAuthority?.acquisition?.state === "failed" ||
             patch.overlay.candleAuthority?.providerErrorClass === "query_failed");
+          if (failedChart && patch.overlay.candleAuthority?.providerFailureReason?.startsWith("일부만 받음")) {
+            partialFailureNotice ??= patch.overlay.candleAuthority.providerFailureReason;
+            const notice = partialFailureNotice.replace(/다시 조회$/, chartRetryCount < chartRetryDelays.length ? "다시 받는 중" : "다시 조회");
+            patch.overlay.candleAuthority = {...patch.overlay.candleAuthority,providerFailureReason:notice};
+            patch.partialNote = notice;
+            chartFailure = new Error(notice);
+          }
           if (failedChart) chartFailure ??= new Error(patch.partialNote || "차트 조회 실패");
           if (domain === "candles" && !patch.retainOverlay && !failedChart) {
-            clearChartRetry(); chartRetryCount = 0; chartFailure = null;
+            clearChartRetry(); chartRetryCount = 0; chartFailure = null; partialFailureNotice = undefined;
           }
           apply(domain, domain === "candles" && chartFailure
             ? { ...patch, partialNote: errorMessage(chartFailure, "조회 실패") } : patch);

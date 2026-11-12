@@ -2170,7 +2170,8 @@ fn load_cache(key: &str, allow_stale: bool) -> Option<Arc<ChartResult>> {
     } else {
         entry.fresh_expires_at
     };
-    (std::time::SystemTime::now() < expires_at).then(|| entry.data.clone())
+    (entry.data.fetch.failure_reason.is_none() && std::time::SystemTime::now() < expires_at)
+        .then(|| entry.data.clone())
 }
 
 /// 캐시가 지금 들고 있는 총 봉 수.
@@ -2187,7 +2188,7 @@ fn store_cache(
     stale_ttl: std::time::Duration,
 ) {
     // 장중 결손은 다음 요청이 즉시 회복할 수 있어야 하므로 전혀 저장하지 않는다.
-    if data.prov.current_bar_state == "missing_retryable" {
+    if data.fetch.failure_reason.is_some() || data.prov.current_bar_state == "missing_retryable" {
         return;
     }
     let Ok(mut cache) = CHART_CACHE.lock() else {
@@ -2204,7 +2205,7 @@ fn insert_cache(
     stale_ttl: std::time::Duration,
 ) {
     // 장중 결손은 다음 요청이 즉시 회복할 수 있어야 하므로 전혀 저장하지 않는다.
-    if data.prov.current_bar_state == "missing_retryable" {
+    if data.fetch.failure_reason.is_some() || data.prov.current_bar_state == "missing_retryable" {
         return;
     }
     let now = std::time::SystemTime::now();
@@ -2272,6 +2273,7 @@ fn store_cache_at_epoch(
     fresh_ttl: std::time::Duration,
     stale_ttl: std::time::Duration,
 ) -> bool {
+    if data.fetch.failure_reason.is_some() { return false; }
     let Ok(mut cache) = CHART_CACHE.lock() else {
         return false;
     };
