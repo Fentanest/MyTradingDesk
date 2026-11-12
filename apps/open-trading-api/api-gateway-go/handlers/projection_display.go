@@ -540,6 +540,11 @@ func projectionDailyValue(parent context.Context, deps *Deps, holding portfoliom
 			}
 			return "", 0, nil, "history_cache_unavailable"
 		}
+		if includeCurrent && history.ProviderCalls > 0 && history.Health != "query_failed" {
+			for i := range history.Bars {
+				history.Bars[i].observedAt = &history.AsOf
+			}
+		}
 		used += max((days+pageDays-1)/pageDays, history.ProviderCalls)
 		var bestDate string
 		var bestClose float64

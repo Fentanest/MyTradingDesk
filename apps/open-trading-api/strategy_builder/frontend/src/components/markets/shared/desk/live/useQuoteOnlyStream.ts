@@ -1,5 +1,7 @@
 "use client";
 
+import {preferQuoteObservation,quoteFallbackAllowed,withQuoteReference} from "./quote-observation";
+
 /**
  * 데스크·포트폴리오 공용 quote-only 스트림 store/hook.
  *
@@ -37,6 +39,8 @@ import type {
 
 export type QuoteOnlySnapshot = {
   byCode: Record<string, DeskLiveQuoteSnapshot>;
+  /** Display projection only; order/valuation owners continue to read byCode. */
+  displayByCode?: Record<string, DeskLiveQuoteSnapshot>;
   lastFrameAt: number;
   error: string | null;
   connectionKey: string;
@@ -45,7 +49,7 @@ export type QuoteOnlySnapshot = {
 export type QuoteOnlyStore = {
   subscribe: (listener: () => void) => () => void;
   getSnapshot: () => QuoteOnlySnapshot;
-  reset: (connectionKey: string) => void;
+  reset: (connectionKey: string, pollIntervalMs?: number) => void;
   apply: (
     frames: readonly DeskLiveQuoteFrame[],
     axis: DeskLiveAxis | null,
@@ -64,10 +68,13 @@ export type QuoteOnlyStore = {
 
 const EMPTY_QUOTE_ONLY_SNAPSHOT: QuoteOnlySnapshot = {
   byCode: {},
+  displayByCode: {},
   lastFrameAt: 0,
   error: null,
   connectionKey: "",
 };
+
+export const QUOTE_SNAPSHOT_POLL_MS=30_000;
 
 const HIDDEN_VISIBILITY_STATE: DocumentVisibilityState = "hidden";
 
@@ -181,19 +188,28 @@ function requestedQuoteAfter(candidate: DeskLiveQuoteSnapshot, current: DeskLive
  if ((candidate.axis===axis)!==(current.axis===axis)) return candidate.axis===axis;
  return quoteSnapshotAfter(candidate,current,state);
 }
+function displayQuoteAfter(candidate:DeskLiveQuoteSnapshot,current:DeskLiveQuoteSnapshot,axis:DeskLiveAxis,state:QuoteAxisState,pollMs:number){
+ const proof=candidate.requestedAxis===axis?candidate:current;
+ return preferQuoteObservation(candidate,current,axis,pollMs,Date.now(),quoteFallbackAllowed(axis,proof,Date.now()))??quoteSnapshotAfter(candidate,current,state);
+}
 
 export function quoteSourceLabel(
-  quote: Pick<DeskLiveQuoteSnapshot, "axis" | "source" | "priceDate" | "quotedAt" | "basisStart" | "basisSession"> | null | undefined,
+  quote: Pick<DeskLiveQuoteSnapshot, "axis" | "source" | "priceDate" | "quotedAt" | "basisStart" | "basisSession" | "cacheObservedAt" | "basisMinutes"> | null | undefined,
   market: MarketId,
   requestedAxis?: DeskLiveAxis | null,
 ): string | null {
   if (!quote) return null;
   const labels: Partial<Record<DeskLiveAxis,string>> = {J:"KRX",NX:"NXT",UN:"통합",regular:"정규장",premarket:"프리마켓",after:"애프터",daytime:"주간"};
-  const scope = requestedAxis !== undefined && quote.axis !== requestedAxis && quote.axis ? `${labels[quote.axis]} 기록 · ` : "";
+  const scope = requestedAxis !== undefined && quote.axis !== requestedAxis && quote.axis ? `${labels[quote.axis]}${quote.quotedAt!=null?" 체결":" 기록"} · ` : "";
   if (quote.basisStart != null) {
     const when=new Intl.DateTimeFormat("ko-KR",{timeZone:marketRulesFor(market).timeZone,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).format(new Date(quote.basisStart));
     const session=quote.basisSession==="after"?"장후 체결 · ":quote.basisSession==="premarket"?"장전 체결 · ":quote.basisSession==="daytime"?"주간 체결 · ":"";
-    return `${scope}${session}3분봉 수신값 · ${when} ${market==="us"?"ET":"KST"}`;
+    const observation=quote.cacheObservedAt==null?"":new Intl.DateTimeFormat("ko-KR",{timeZone:marketRulesFor(market).timeZone,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).format(new Date(quote.cacheObservedAt));
+    return `${scope}${session}${quote.basisMinutes??3}분봉 수신값 · ${when} ${market==="us"?"ET":"KST"}${observation?` · 관측 ${observation}`:""}`;
+  }
+  if (quote.source === "daily_observation" && quote.cacheObservedAt!=null) {
+    const when=new Intl.DateTimeFormat("ko-KR",{timeZone:marketRulesFor(market).timeZone,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).format(new Date(quote.cacheObservedAt));
+    return `${scope}일봉 시세 · 관측 ${when} ${market==="us"?"ET":"KST"}`;
   }
   if (quote.source === "daily_observation") return `${scope}일봉 시세 · ${quote.priceDate || "거래일 없음"}`;
   if ((quote.source === "daily_close" || quote.source === "daily_close_full")) {
@@ -217,6 +233,7 @@ export function quoteSourceLabel(
 export function createQuoteOnlyStore(): QuoteOnlyStore {
   const listeners = new Set<() => void>();
   let snapshot = EMPTY_QUOTE_ONLY_SNAPSHOT;
+  let pollIntervalMs=0;
   const emit = () => listeners.forEach((listener) => listener());
 
   return {
@@ -227,10 +244,12 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
       };
     },
     getSnapshot: () => snapshot,
-    reset(connectionKey) {
+    reset(connectionKey, pollMs=0) {
+      pollIntervalMs=pollMs;
       const sameScope = snapshot.connectionKey.split(":")[0] === connectionKey.split(":")[0];
       const codes = new Set(connectionKey.split(":").slice(4).join(":").split(","));
       snapshot = { ...EMPTY_QUOTE_ONLY_SNAPSHOT, connectionKey,
+        displayByCode: sameScope ? Object.fromEntries(Object.entries(snapshot.displayByCode??{}).filter(([code])=>codes.has(code)).map(([code,quote])=>[code,{...quote,kind:"snapshot" as const,ts:0}])) : {},
         byCode: sameScope ? Object.fromEntries(Object.entries(snapshot.byCode).filter(([code]) => codes.has(code)).map(([code, quote]) => [code, { ...quote, kind: "snapshot" as const, ts: 0, source: quote.ts > 0 ? "feed_snapshot" : quote.source, staleReason: quote.staleReason || "last_observation" }])) : {},
       };
       emit();
@@ -239,28 +258,44 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
       if (!axis) return [];
       const accepted: DeskLiveQuoteFrame[] = [];
       const latest = { ...snapshot.byCode };
+      const display={...snapshot.displayByCode};let displayChanged=false;
       for (const frame of frames) {
         if (!quoteFrameMatchesCurrentAxis(frame, axis)) continue;
         const candidate = quoteSnapshot(frame);
+        const displayed=display[frame.code];
+        if(!displayed||displayQuoteAfter(candidate,displayed,axis,axisState,pollIntervalMs)){
+          display[frame.code]={...withQuoteReference(candidate,displayed),kind:"snapshot",ts:0,requestedAxis:displayed?.requestedAxis,requestedAxisOpen:displayed?.requestedAxisOpen,requestedAxisDate:displayed?.requestedAxisDate};displayChanged=true;
+        }
         const current = latest[frame.code];
         if (current && !requestedQuoteAfter(candidate, current, axis, axisState)) continue;
         latest[frame.code] = candidate;
         accepted.push(frame);
       }
-      if (accepted.length === 0) return [];
-      snapshot = { ...snapshot, byCode: latest, lastFrameAt: now, error: null };
+      if (accepted.length === 0 && !displayChanged) return [];
+      snapshot = { ...snapshot, byCode: latest, displayByCode:display, lastFrameAt: accepted.length?now:snapshot.lastFrameAt, error: null };
       emit();
       return accepted;
     },
     applySnapshots(quotes, axis, axisState, connectionKey) {
       if (!axis || snapshot.connectionKey !== connectionKey) return 0;
       const latest = { ...snapshot.byCode };
+      const display={...snapshot.displayByCode};let displayChanged=false;
       let accepted = 0;
       for (const candidate of quotes) {
         if (
           candidate.code.length === 0 ||
           !Number.isFinite(candidate.price) || !(candidate.price > 0)
         ) continue;
+        const referenceDisplay=display[candidate.code];
+        if(referenceDisplay&&candidate.referenceTradingDate){display[candidate.code]=withQuoteReference(referenceDisplay,candidate);displayChanged=true;}
+        const previousDisplay=display[candidate.code];
+        if(previousDisplay&&candidate.requestedAxis===axis&&(previousDisplay.requestedAxis!==axis||previousDisplay.requestedAxisOpen!==candidate.requestedAxisOpen||previousDisplay.requestedAxisDate!==candidate.requestedAxisDate)){
+          display[candidate.code]={...previousDisplay,requestedAxis:axis,requestedAxisOpen:candidate.requestedAxisOpen,requestedAxisDate:candidate.requestedAxisDate};displayChanged=true;
+        }
+        const displayed=display[candidate.code];
+        if(!displayed||displayQuoteAfter(candidate,displayed,axis,axisState,pollIntervalMs)){
+          display[candidate.code]={...withQuoteReference(candidate,displayed),kind:"snapshot",ts:0};displayChanged=true;
+        }
         const current = latest[candidate.code];
         if (current && !requestedQuoteAfter(candidate, current, axis, axisState)) continue;
         latest[candidate.code] = current && current.axis === candidate.axis && current.priceDate === candidate.priceDate && current.price === candidate.price
@@ -268,8 +303,8 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
           : candidate;
         accepted += 1;
       }
-      if (accepted > 0) {
-        snapshot = { ...snapshot, byCode: latest, error: null };
+      if (accepted > 0 || displayChanged) {
+        snapshot = { ...snapshot, byCode: latest, displayByCode:display, error: null };
         emit();
       }
       return accepted;
@@ -335,6 +370,7 @@ export function useQuoteOnlyStream({
   codes,
   selectedCode,
   timeframe = "1m",
+  pollIntervalMs = 0,
   usAuthority,
   enabled,
   openStream,
@@ -347,6 +383,7 @@ export function useQuoteOnlyStream({
   codes: readonly string[];
   selectedCode?: string;
   timeframe?: string;
+  pollIntervalMs?: number;
   /** Server-owned US session/calendar authority. Missing/expired stays unavailable. */
   usAuthority?: Readonly<SessionAuthority>;
   enabled: boolean;
@@ -377,7 +414,7 @@ export function useQuoteOnlyStream({
   );
 
   useEffect(() => {
-    if (store.getSnapshot().connectionKey !== connectionKey) store.reset(connectionKey);
+    if (store.getSnapshot().connectionKey !== connectionKey) store.reset(connectionKey,pollIntervalMs);
     if (!enabled || !pageVisible || !openStream || !codesKey) return;
     const streamCodes = codesKey.split(",");
     const primary =
@@ -399,12 +436,12 @@ export function useQuoteOnlyStream({
       try {
         // Restore durable observations before optional live/history reads can stall.
         try {
-          const stored = await getLastKnownPrices(streamCodes,market,apiAxis,{signal:abort.signal,storedOnly:true});
+          const stored = await getLastKnownPrices(streamCodes,market,apiAxis,{signal:abort.signal,storedOnly:true,pollIntervalMs:QUOTE_SNAPSHOT_POLL_MS,chartPollIntervalMs:pollIntervalMs});
           if (stopped) return;
           inferredAxisState=applyDisplayQuoteBootstrap(store,stored,market,quoteContext,connectionKey);
         } catch { if (stopped || abort.signal.aborted) return; }
         const response = await getLastKnownPrices(streamCodes, market, apiAxis, {
-          signal: abort.signal,
+          signal: abort.signal, pollIntervalMs:QUOTE_SNAPSHOT_POLL_MS, chartPollIntervalMs:pollIntervalMs,
         });
         if (stopped) return;
         inferredAxisState = applyDisplayQuoteBootstrap(store, response, market, quoteContext, connectionKey);
@@ -453,7 +490,7 @@ export function useQuoteOnlyStream({
     );
     const refresh = window.setInterval(() => {
       if (Date.now() - store.getSnapshot().lastFrameAt > 30_000) void bootstrap();
-    }, 30_000);
+    }, QUOTE_SNAPSHOT_POLL_MS);
     return () => {
       window.clearInterval(refresh);
       stopped = true;
@@ -474,6 +511,7 @@ export function useQuoteOnlyStream({
     session,
     store,
     timeframe,
+    pollIntervalMs,
     currentContext.axis,
     quoteContext.axis,
     quoteContext.state,

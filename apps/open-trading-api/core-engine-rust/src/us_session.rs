@@ -480,12 +480,10 @@ pub fn local_yyyymmdd_hhmmss_from_epoch(utc_ts: i64) -> (String, String) {
     )
 }
 
-/// ET 현지 오늘 날짜(`YYYYMMDD`). 미장 차트 조회 구간의 기본 상한이다 — KST 오늘을
-/// 쓰면 KST 09시~자정 사이에 미장 당일이 통째로 빠지거나 하루 앞서 나간다.
-pub fn today_local_yyyymmdd() -> String {
-    local_naive_from_epoch(chrono::Utc::now().timestamp())
-        .format("%Y%m%d")
-        .to_string()
+/// Provider query bounds use the same trading date as the session contract:
+/// ET 20:00 starts the next trading date, including before local midnight.
+pub fn trading_date_yyyymmdd(utc_ts: i64) -> String {
+    at(utc_ts).trading_date.replace('-', "")
 }
 
 /// `YYYYMMDD` → `YYYY-MM-DD`. 형식이 깨졌으면 원문 그대로(거래일 표기 통일용).

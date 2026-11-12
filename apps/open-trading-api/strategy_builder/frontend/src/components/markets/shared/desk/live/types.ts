@@ -474,6 +474,15 @@ export type DeskTickSource = {
 
 /** 스트림이 채우는 종목별 시세 — 상단바 가격·사이드바 행이 읽는다. */
 export type DeskLiveQuoteSnapshot = {
+  referenceTradingDate?: string;
+  previousCloseDate?: string;
+  requestedAxis?: DeskLiveAxis|null;
+  requestedAxisOpen?: boolean|null;
+  requestedAxisDate?: string;
+  pollIntervalMs?: number;
+  basisMinutes?: number;
+  cacheObservedAt?: number | null;
+  previousClose?: number | null;
   basisStart?: number | null;
   basisEnd?: number | null;
   basisSession?: string;
@@ -526,6 +535,7 @@ export type DeskLiveBookSnapshot = {
  * 쓰면 된다 — 이 스냅샷은 **덮어쓰기 우선순위가 가장 높은 얇은 층**이다.
  */
 export type DeskLiveSnapshot = {
+  displayByCode?: Record<string,DeskLiveQuoteSnapshot>;
   /** 구독 전 종목의 최신 시세. 키는 어댑터 정규화 코드. */
   byCode: Record<string, DeskLiveQuoteSnapshot>;
   /**

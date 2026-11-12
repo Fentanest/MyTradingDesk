@@ -11,6 +11,7 @@ mod first_minute;
 mod first502;
 mod first502_r2;
 mod degate;
+mod observation_clock;
 
 #[tokio::test]
 async fn live2_f3_period_window_keeps_two_anchors_and_real_gaps() {
@@ -2075,10 +2076,14 @@ async fn live4_krx_provider_values_survive_legacy_finality_version() {
     let mut older = full(root.root(), &r);
     let ts = r.from.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
     older.bars.insert(ts, candle(ts, 90.));
-    // The failed read left a pending range; the next read checks the tail, then resumes it.
-    let mut p = Fixture::new(vec![Ok(older.clone()), Ok(older)]);
+    // A failure with no received rows does not persist a synthetic pending
+    // cursor. The recovery therefore reads the complete requested range once.
+    let mut p = Fixture::new(vec![Ok(older)]);
     let result = read(root.root(), &r, &mut p).await.unwrap();
-    assert_eq!(p.requests.len(), 2);
+    assert_eq!(p.requests.len(), 1);
+    assert_eq!(p.requests[0].from, r.from);
+    assert_eq!(p.requests[0].to, r.to);
+    assert_eq!(result.bars[0].candle.close, 90.0);
     assert_eq!(result.bars[0].state, PeriodState::Closed);
     assert_eq!(result.bars[0].candle.ts, ts);
     assert!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars.iter().any(|b| b.ts == ts));

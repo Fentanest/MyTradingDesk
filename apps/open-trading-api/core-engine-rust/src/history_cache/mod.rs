@@ -213,6 +213,9 @@ pub struct Response {
     pub key: Key,
     pub source: String,
     pub as_of: DateTime<Utc>,
+    /// File observation time for readonly display snapshots; never a trade clock.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_observed_at: Option<DateTime<Utc>>,
     pub bars: Vec<Bar>,
     /// Last provider observations for charts only. Never strategy input and
     /// never evidence that an overlap or missing interval has been verified.
@@ -327,8 +330,21 @@ pub(crate) async fn fetch_period_observation(
     };
     let batch = provider.ls(request, &mut 0, None, max_pages as usize).await
         .map_err(|e| anyhow::anyhow!(e.reason))?;
-    if let Some(failure) = batch.failure { bail!(failure.reason); }
-    batch.observation.context("provider observation missing")
+    let mut observation = batch.observation.ok_or_else(|| anyhow::anyhow!(
+        batch.failure.as_ref().map_or("provider observation missing", |f| f.reason)))?;
+    if let Some(failure) = batch.failure {
+        let reason = observation.failure_reason.clone().unwrap_or_else(||
+            format!("{}: {}/{}", failure.reason, observation.tr, request.key.timeframe));
+        if observation.candles.is_empty() { bail!(reason); }
+        // A rejected or expired continuation cannot erase received source rows.
+        observation.truncated = true;
+        if failure.reason != "history_call_budget_exhausted" {
+            observation.failure_reason = Some(reason);
+        }
+        observation.candles.sort_by_key(|bar| bar.ts);
+        observation.candles.dedup_by_key(|bar| bar.ts);
+    }
+    Ok(observation)
 }
 
 /// Watch-bot depth is a strategy warmup concern, not an entry-health failure.
@@ -457,6 +473,7 @@ impl Response {
             key: r.key.clone(),
             source: if r.key.market == "kr" { "KIS" } else { "LS" }.into(),
             as_of: r.as_of,
+            cache_observed_at: None,
             bars: vec![],
             display_bars: vec![],
             minute_display: None,
@@ -566,6 +583,9 @@ fn load(path: &Path, key: &Key) -> Result<Option<Saved>> {
     Ok(Some(saved))
 }
 fn save(dir: &Path, path: &Path, saved: &Saved) -> Result<()> {
+    save_observed(dir,path,saved,None)
+}
+fn save_observed(dir:&Path,path:&Path,saved:&Saved,observed:Option<std::time::SystemTime>)->Result<()> {
     let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
     std::fs::create_dir_all(dir)?;
     let mut files = std::fs::read_dir(dir)?
@@ -583,6 +603,7 @@ fn save(dir: &Path, path: &Path, saved: &Saved) -> Result<()> {
     }
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, raw)?;
+    if let Some(observed)=observed {std::fs::File::open(&tmp)?.set_modified(observed)?;}
     std::fs::rename(tmp, path)?;
     Ok(())
 }
@@ -682,6 +703,8 @@ async fn read_owned<P: provider::Provider>(
             None
         }
     };
+    let previous_observed=std::fs::metadata(&path).and_then(|m|m.modified()).ok();
+    let previous_latest=saved.as_ref().and_then(|s|s.bars.last()).map(|c|c.ts);
     if request.key.index() {
         response.display_bars = saved.as_ref().into_iter().flat_map(|s| &s.bars)
             .filter(|c| provider::bar_date(&request.key, c.ts).is_ok_and(|d|
@@ -720,6 +743,7 @@ async fn read_owned<P: provider::Provider>(
         Ok(b) => b,
         Err(e) => provider::Batch { failure: Some(e), pending_before: Some(query.to), ..Default::default() },
     };
+    let first_received_at=batch.received_at;
     response.provider_calls = calls;
     // KIS index minutes have no historical cursor. Once the entire saved
     // segment precedes the supplied window, overlap is impossible. Compare
@@ -759,6 +783,7 @@ async fn read_owned<P: provider::Provider>(
                 let mut received = received_source_bars;
                 received.extend(fresh.bars);
                 fresh.bars = received;
+                fresh.received_at=fresh.received_at.into_iter().chain(first_received_at).min();
                 batch = fresh;
                 if provider::normalize(root, request, &mut batch).is_err() {
                     return Ok(response.fail(Health::Unverified, "provider_response_invalid"));
@@ -783,6 +808,10 @@ async fn read_owned<P: provider::Provider>(
         }
     }
     response.provider_calls = calls;
+    // Capture confirmation of the latest value BEFORE any older-page work.
+    // A successful historical-only continuation cannot renew the saved tail.
+    let latest_observed=batch.bars.last_key_value().filter(|(ts,_)|previous_latest.is_none_or(|old|**ts>=old))
+        .map(|_|batch.received_at.map(std::time::SystemTime::from).unwrap_or_else(std::time::SystemTime::now));
     // Revalidate the newest two bars first; use the remaining SAME page budget
     // to resume older whole days. No saved bar bypasses overlap validation.
     // With no saved anchors the first query already covers the full request.
@@ -873,8 +902,8 @@ async fn read_owned<P: provider::Provider>(
     if bars.len() > MAX_BARS {
         bars.drain(..bars.len() - MAX_BARS);
     }
-    if !bars.is_empty() || batch.failure.is_none() {
-    save(
+    if batch.failure.is_none() || !batch.bars.is_empty() {
+    save_observed(
         &dir,
         &path,
         &Saved {
@@ -885,6 +914,7 @@ async fn read_owned<P: provider::Provider>(
             first_supplied_ts,
             krx_finality_version: if finality::applies(&request.key) { 1 } else { 0 },
         },
+        latest_observed.or(previous_observed),
     )?;
     }
     Ok(response)
