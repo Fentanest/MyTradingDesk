@@ -143,3 +143,49 @@ test("Q11 no US depth suppresses strength even if aggregate totals are present",
     assert.equal(result.overlay.orderbookMeta?.orderbookStrength, null);
   });
 });
+
+/* ── UNCOVER: 호가 조회·등록 실패를 지우지 않는다 ─────────────────────── */
+const uncoverBook = { stock_code: "009150", quote_axis: "krx", present: true, price_date: "2026-10-20", quoted_at: "2026-10-20T06:30:00Z",
+  source: "feed_snapshot", ask_prices: [1156000], ask_volumes: [2], bid_prices: [1155000], bid_volumes: [3], total_bid_volume: 3, total_ask_volume: 2 };
+
+test("UNCOVER 조회 오류 응답 + 저장 호가 → 호가는 표시하고 실패 사유를 함께 싣는다", async () => {
+  await fixture(() => ({ market: "kr", quote_axis: "krx", query_failed: true, orderbooks: [uncoverBook] }), async () => {
+    const patch = await fetchLastDeskOrderbook(ctx, "kr");
+    assert.equal(patch.overlay.bids?.[0].px, 1155000);
+    assert.equal(patch.overlay.orderbookMeta?.displayOnly, true);
+    assert.match(patch.overlay.orderbookMeta!.error!, /호가 조회 실패/);
+  });
+});
+
+test("UNCOVER 실시간 등록 실패 → 다음 표시에 사유가 실리고 성공하면 사라진다", async () => {
+  await fixture(() => ({ market: "kr", quote_axis: "krx", orderbooks: [uncoverBook] }), async () => {
+    const reg = { fail: true };
+    const call = () => fetchLastDeskOrderbook({ ...ctx, code: "009150" }, "kr", () => reg.fail ? Promise.reject(new Error("등록 거절 403")) : Promise.resolve());
+    await call(); // 등록 결과는 비동기로 기록된다
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.match((await call()).overlay.orderbookMeta!.error!, /등록 실패\(.+\)/);
+    reg.fail = false;
+    await call(); await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal((await call()).overlay.orderbookMeta!.error, null);
+  });
+});
+
+test("UNCOVER 축 불일치와 빈 호가는 서로 다른 사유로 거절한다", async () => {
+  await fixture(() => ({ market: "kr", quote_axis: "nxt", orderbooks: [uncoverBook] }), async () => {
+    await assert.rejects(fetchLastDeskOrderbook(ctx, "kr"), /축 불일치/);
+  });
+  await fixture(() => ({ market: "kr", quote_axis: "krx", orderbooks: [{ ...uncoverBook, ask_prices: [], bid_prices: [], ask_volumes: [], bid_volumes: [] }] }), async () => {
+    await assert.rejects(fetchLastDeskOrderbook(ctx, "kr"), /빈 호가/);
+  });
+});
+
+test("UNCOVER 등록 실패 사유에 영문이 섞여도 화면 문구(deskUserReason 통과 뒤)에 「호가 조회 실패」와 등록 실패가 함께 남는다", async () => {
+  const { deskUserReason } = await import("../DeskEmptyState");
+  await fixture(() => ({ market: "kr", quote_axis: "krx", query_failed: true, orderbooks: [uncoverBook] }), async () => {
+    const call = () => fetchLastDeskOrderbook({ ...ctx, code: "009150" }, "kr", () => Promise.reject(new Error("fixture delayed registration")));
+    await call(); await new Promise(resolve => setTimeout(resolve, 0));
+    const shown = deskUserReason((await call()).overlay.orderbookMeta!.error!)!;
+    assert.match(shown, /호가 조회 실패/);
+    assert.match(shown, /호가 등록 실패/);
+  });
+});

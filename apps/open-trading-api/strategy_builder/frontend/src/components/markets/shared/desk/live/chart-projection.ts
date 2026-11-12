@@ -165,3 +165,27 @@ export function partialMinutePatch(acquisition: import("@/lib/api/chart-observat
     overlay:{officialCandles:[], deskChart:null, sessionFormingBar:null}, partialNote:"불러오는 중 · 지표 계산 중",
   });
 }
+
+
+/**
+ * 「현재 봉이 없다」 상태의 화면 문구. 서버가 준 사실만으로 세 가지를 가른다:
+ * 조회 실패(재시도 중) / 조회는 성공했으나 이번 칸 봉만 없음 / 아직 응답 사실 부족.
+ * 시간이 지났다고 숨기지 않는다 — 상태가 바뀔 때까지 같은 사실을 같은 문구로 보인다.
+ * 「이번 칸 무거래」는 공급자 응답으로 확정할 수 없으므로 단정하지 않는다.
+ */
+export function candleAuthorityBadge(authority: DeskCandleAuthority | null | undefined): { kind: "failed" | "slot-empty" | "checking"; text: string; title: string } | null {
+  if (authority?.state !== "missing_retryable") return null;
+  const failedClass = ["query_failed", "fetch_failed", "timeout", "provider_not_provided", "range_unavailable"].includes(authority.providerErrorClass);
+  const detail = authority.providerFailureReason || authority.providerErrorMessage || "";
+  if (authority.liveLegOutcome === "error" || failedClass || authority.acquisition?.state === "failed") {
+    return { kind: "failed", text: "차트 조회 실패 · 다시 시도 중", title: detail || "차트 자료 조회가 실패해 현재 칸을 확인하지 못했습니다." };
+  }
+  if (authority.liveLegOutcome === "bars") {
+    return {
+      kind: "slot-empty",
+      text: "이번 칸 봉 아직 없음 · 체결 수신 대기",
+      title: `조회는 성공했고 이전 봉은 있으나 현재 칸(${authority.expectedBucket || "시각 미상"})의 봉이 아직 없습니다. 기준 ${authority.stateAsOf || "시각 미상"}.`,
+    };
+  }
+  return { kind: "checking", text: "차트 데이터 다시 확인 중", title: "현재 칸의 봉을 확인하고 있습니다." };
+}

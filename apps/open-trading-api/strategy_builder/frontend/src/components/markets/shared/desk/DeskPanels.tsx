@@ -277,8 +277,9 @@ function DeskWatchlistSidebarImpl({
             lineHeight: 1.35,
           }}
           title="시세 기록이 쌓이면 추이가 표시됩니다"
+          data-desk-spark-note=""
         >
-          시세 추이 없음
+          {note}
         </div>
       )}
       <div

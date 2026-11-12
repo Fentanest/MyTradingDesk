@@ -2051,6 +2051,25 @@ fn daily_authority_retry(now: i64, ttl: std::time::Duration) -> (i64, bool) {
     }
 }
 
+/// 현재 칸의 시작 시각. 공급자(g3203) 분봉은 **ET 현지 자정을 기준으로 한 N분 격자**로 온다
+/// (프런트 live/us.ts 도 120·240분을 ET 원문 격자로 받는다). epoch 기준으로 내림하면
+/// 1~60분(60의 약수)은 ET 오프셋이 정시 단위라 같지만, 120·240분은 겨울(EST)에 한 시간
+/// 어긋나 실제 현재 봉을 영영 못 찾는다(05:00 ET 120분 → 기대 05:00, 실제 04:00).
+fn expected_minute_bucket(now: i64, minutes: u32) -> i64 {
+    let step = i64::from(minutes.max(1));
+    let local = us_session::local_naive_from_epoch(now);
+    let minute_of_day = i64::from(local.time().hour() * 60 + local.time().minute());
+    let into_bucket = (minute_of_day - minute_of_day.div_euclid(step) * step) * 60 + i64::from(local.time().second());
+    // 현지 시각을 다시 epoch 로 되돌리지 않고 실제 경과 시간만큼 빼 — 가을 전환의 두 번째 01:xx(EST)
+    // 처럼 현지 시각이 모호한 구간에서도 값이 어긋나지 않는다.
+    now - into_bucket
+}
+
+/// 현재 봉 없음 진단 로그로 이미 남긴 상태 집합(주기·세션·기대 칸·마지막 봉·조회 결과). 종목이
+/// 섞여 번갈아 와도 같은 상태는 다시 찍지 않는다. 집합이 커지면 비운다(진단용, 상한 512).
+static MISSING_LOGGED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+
 fn finalize_current_bar_authority(
     prov: &mut Provenance,
     candles: &[OverseasCandle],
@@ -2061,10 +2080,7 @@ fn finalize_current_bar_authority(
     let session = us_session::at(now);
     prov.trading_date = session.trading_date.clone();
     prov.expected_source_axis = "official_regular".to_string();
-    let expected_ts = ncnt.map(|minutes| {
-        let step = i64::from(minutes) * 60;
-        now.div_euclid(step) * step
-    });
+    let expected_ts = ncnt.map(|minutes| expected_minute_bucket(now, minutes));
     let expected_daily_bucket = if ncnt.is_none() {
         chrono::NaiveDate::parse_from_str(&session.trading_date, "%Y-%m-%d")
             .ok()
@@ -2097,6 +2113,26 @@ fn finalize_current_bar_authority(
         .map(|ts| ts.to_string())
         .unwrap_or_else(|| session.trading_date.clone());
     prov.state_as_of = rfc3339_epoch(now);
+    if current_view.state == "missing_retryable" {
+        // 「있어야 할 현재 봉이 없다」는 판정 근거 실측 기록(식별 정보 없음). 상태가 처음 보일 때만 한 줄.
+        let line = format!(
+            "us chart current bar missing: period={period} ncnt={ncnt:?} session={} expected_ts={:?} last_bar_ts={:?} bars={} live_leg={} live_rows={} provider_error_class={}",
+            session.code,
+            expected_ts,
+            candles.last().map(|bar| bar.ts),
+            candles.len(),
+            prov.live_leg_outcome,
+            prov.live_leg_rows,
+            prov.provider_error_class,
+        );
+        let mut logged = MISSING_LOGGED.lock().unwrap_or_else(|e| e.into_inner());
+        if logged.len() >= 512 {
+            logged.clear();
+        }
+        if logged.insert(line.clone()) {
+            tracing::info!("{line}");
+        }
+    }
     prov.current_bar_finality = current_bar_finality(period, ncnt, current.is_some(), now);
     prov.provider_finality =
         crate::provider_finality::current_provider_finality(current.is_some(), ncnt.is_some())
@@ -5525,6 +5561,88 @@ mod tests {
         );
         assert_eq!(std::fs::read(&old).unwrap(), bytes);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 기대 현재 칸 = 공급자 ET 자정 기준 N분 격자. 세션(프리·정규·애프터·주간거래) × EST/EDT ×
+    /// 120·240분, 그리고 1~60분이 epoch 내림과 같음(불변)을 표로 고정한다.
+    #[test]
+    fn expected_minute_bucket_follows_the_provider_et_grid() {
+        let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().timestamp();
+        // (현재 시각 UTC, 분, 기대 칸 ET "YYYYMMDD","HHMMSS")
+        let table: [(&str, u32, &str, &str); 20] = [
+            // 겨울(EST): 프리 05:00, 정규 10:30, 애프터 17:00, 주간거래 21:00
+            ("2026-11-12T10:00:00Z", 120, "20261112", "040000"),
+            ("2026-11-12T10:00:00Z", 240, "20261112", "040000"),
+            ("2026-11-12T15:30:00Z", 120, "20261112", "100000"),
+            ("2026-11-12T15:30:00Z", 240, "20261112", "080000"),
+            ("2026-11-12T22:00:00Z", 120, "20261112", "160000"),
+            ("2026-11-12T22:00:00Z", 240, "20261112", "160000"),
+            ("2026-11-13T02:00:00Z", 120, "20261112", "200000"),
+            ("2026-11-13T02:00:00Z", 240, "20261112", "200000"),
+            // 여름(EDT)
+            ("2026-08-07T09:00:00Z", 120, "20260807", "040000"),
+            ("2026-08-07T09:00:00Z", 240, "20260807", "040000"),
+            ("2026-08-07T14:30:00Z", 120, "20260807", "100000"),
+            ("2026-08-07T14:30:00Z", 240, "20260807", "080000"),
+            ("2026-08-07T21:00:00Z", 120, "20260807", "160000"),
+            ("2026-08-07T21:00:00Z", 240, "20260807", "160000"),
+            ("2026-08-08T01:00:00Z", 120, "20260807", "200000"),
+            ("2026-08-08T01:00:00Z", 240, "20260807", "200000"),
+            // 정규장 09:30 시작 직후도 ET 자정 격자(09:30 이 아니다)
+            ("2026-11-12T14:31:00Z", 120, "20261112", "080000"),
+            ("2026-11-12T14:31:00Z", 240, "20261112", "080000"),
+            ("2026-08-07T13:31:00Z", 120, "20260807", "080000"),
+            ("2026-08-07T13:31:00Z", 240, "20260807", "080000"),
+        ];
+        for (now, minutes, date, time) in table {
+            assert_eq!(
+                expected_minute_bucket(at(now), minutes),
+                us_session::local_yyyymmdd_hhmmss_to_epoch(date, time),
+                "{now} {minutes}m",
+            );
+        }
+        // 1~60분은 이전 epoch 내림과 같다(불변).
+        for minutes in [1u32, 3, 5, 10, 15, 30, 60] {
+            for now in [at("2026-11-12T10:07:31Z"), at("2026-08-07T13:44:12Z"), at("2026-11-13T02:29:59Z")] {
+                let step = i64::from(minutes) * 60;
+                assert_eq!(expected_minute_bucket(now, minutes), now.div_euclid(step) * step, "{minutes}m");
+            }
+        }
+    }
+
+    /// 가을 전환일의 두 번째 01:30(EST, 06:30Z)에서도 기대 칸은 실제 경과 시간 기준으로 맞다.
+    #[test]
+    fn expected_minute_bucket_is_exact_in_the_repeated_fall_back_hour() {
+        let at = chrono::DateTime::parse_from_rfc3339("2026-11-01T06:30:00Z").unwrap().timestamp();
+        assert_eq!(expected_minute_bucket(at, 1), at);
+        assert_eq!(expected_minute_bucket(at, 60), at - 1800);
+        assert_eq!(expected_minute_bucket(at + 59, 1), at);
+    }
+
+    /// 종목이 번갈아 와도(A→B→A) 같은 진단 상태는 한 번만 기록 대상이 된다.
+    #[test]
+    fn missing_bar_log_state_is_deduplicated_across_symbols() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-12T15:30:00Z").unwrap().timestamp();
+        let a = fetch_with(vec![bar("20261112", "090000")]);
+        let b = fetch_with(vec![bar("20261112", "090000"), bar("20261112", "093000")]);
+        let run = |r: &ChartResult| {
+            let mut r = ChartResult { fetch: r.fetch.clone(), prov: r.prov.clone() };
+            finalize_current_bar_authority(&mut r.prov, &r.fetch.candles, "D", Some(1), now);
+        };
+        let before = MISSING_LOGGED.lock().unwrap().len();
+        run(&a); run(&b); run(&a);
+        assert_eq!(MISSING_LOGGED.lock().unwrap().len(), before + 2);
+    }
+
+    /// 겨울 05:00 ET, 공급자 격자의 현재 봉(04:00 시작)이 120·240분에서 present 여야 한다.
+    #[test]
+    fn native_grid_current_bar_is_present_for_120_and_240_minutes() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-12T10:00:00Z").unwrap().timestamp();
+        for minutes in [120u32, 240] {
+            let mut result = fetch_with(vec![bar("20261112", "040000")]);
+            finalize_current_bar_authority(&mut result.prov, &result.fetch.candles, "D", Some(minutes), now);
+            assert_eq!(result.prov.current_bar_state, "present", "{minutes}m");
+        }
     }
 
     #[test]
