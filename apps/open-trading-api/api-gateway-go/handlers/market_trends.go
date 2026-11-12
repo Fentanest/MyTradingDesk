@@ -453,7 +453,7 @@ func (r *MarketTrendRecorder) todaySnapshotAt(now time.Time, userID, tradeMode, 
 		}
 	}
 	if len(skipped) > 0 {
-		r.refineWaitingSkips(now, market, skipped)
+		r.refineWaitingSkips(now, market, session, skipped)
 	}
 	if len(series) > 0 {
 		date, session = series[0].Date, series[0].Session
@@ -1124,11 +1124,28 @@ func feedConnectionHealthy(status map[string]string, now time.Time) bool {
 	return age >= -5*time.Second && age <= domesticFeedStatusFreshness
 }
 
+// 종목 구독 적용 근거(수신기 계약). 수신기 전체가 정상이어도 그 종목이 실제로 구독됐는지는
+// 이 근거로만 안다 — 쓰기 성공·전역 연결·키 없는 응답은 근거가 아니다.
+const (
+	subscriptionApplied = "applied"
+	subscriptionFailed  = "failed"
+	subscriptionUnknown = "unknown"
+)
+
+// trendSubscriptionEvidence 는 수신기 상태에서 시장/종목/축 키 하나의 「실제 적용」 근거를 읽는
+// 유일한 자리다. 수신기(ls-market-feed)가 현재 연결 세대의 종목별 적용 확인/실패를 아직 게시하지
+// 않으므로 지금은 항상 미확인이다. 계약(필드·경로)이 고정되면 이 함수만 채운다.
+// 변수인 것은 realtimeFeedStatus 와 같이 시험에서 근거를 주입하기 위해서다.
+var trendSubscriptionEvidence = func(status map[string]string, market, code, session string) string {
+	return subscriptionUnknown
+}
+
 // refineWaitingSkips 는 「정상일 수 있는」 사유를 수신기 상태로 확인한다. 상태를 못 읽으면
 // feed_status_unknown(확인 불가 = 장애 쪽), 연결이 끊겼거나 낡았으면 feed_disconnected,
-// 이 종목이 구독 한도 밖으로 밀렸으면 demand_overflow 로 바꾼다. 수신기는 종목별
-// 구독 적용 여부를 내놓지 않으므로 그 이상은 주장하지 않는다.
-func (r *MarketTrendRecorder) refineWaitingSkips(now time.Time, market string, skipped map[string]string) {
+// 이 종목이 구독 한도 밖으로 밀렸으면 demand_overflow 로 바꾼다. 그 위에서도 종목 구독이
+// 실제 적용됐다는 근거가 있을 때만 「대기」로 남기고, 적용 실패면 subscription_failed(장애),
+// 근거가 없으면 subscription_unconfirmed(미확인)로 내린다.
+func (r *MarketTrendRecorder) refineWaitingSkips(now time.Time, market, session string, skipped map[string]string) {
 	waiting := false
 	for _, reason := range skipped {
 		waiting = waiting || trendWaitingReasons[reason]
@@ -1169,6 +1186,14 @@ func (r *MarketTrendRecorder) refineWaitingSkips(now time.Time, market string, s
 			skipped[symbol] = "feed_disconnected"
 		case overflow[prefix+code]:
 			skipped[symbol] = "demand_overflow"
+		default:
+			switch trendSubscriptionEvidence(status, market, code, session) {
+			case subscriptionApplied:
+			case subscriptionFailed:
+				skipped[symbol] = "subscription_failed"
+			default:
+				skipped[symbol] = "subscription_unconfirmed"
+			}
 		}
 	}
 }

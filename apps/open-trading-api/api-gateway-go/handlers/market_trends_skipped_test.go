@@ -36,7 +36,9 @@ func TestTrendSnapshotReportsSkippedOnlyWhileAxisOpen(t *testing.T) {
 	if err != nil || !open.SessionOpen {
 		t.Fatalf("axis must be open: %+v %v", open, err)
 	}
-	if open.Skipped["A000660"] != "bus_quote_absent" || open.Skipped["A111111"] != "not_configured" {
+	// 000660 의 원래 기록 사유는 bus_quote_absent 지만, 수신기가 그 종목 구독 적용을 확인해 주지 않으므로
+	// 응답에서는 「대기」가 아니라 미확인으로 나간다(R3-1).
+	if open.Skipped["A000660"] != "subscription_unconfirmed" || open.Skipped["A111111"] != "not_configured" {
 		t.Fatalf("skip reasons missing: %+v", open.Skipped)
 	}
 	if _, bad := open.Skipped["A005930"]; bad {
@@ -80,22 +82,35 @@ func TestTrendSnapshotReportsSkipEvenWithTwoPoints(t *testing.T) {
 	}
 }
 
-// 「정상일 수 있는」 사유는 수신기 상태로 확인한다: 연결 정상 → 대기 유지, 연결 끊김·한도 밖·상태 불명 → 장애 사유.
+// 「정상일 수 있는」 사유는 수신기 상태로 확인한다: 연결 정상 + 그 종목 구독 적용 확인 → 대기 유지,
+// 연결 끊김·한도 밖·상태 불명·적용 실패 → 장애 사유, 적용 근거 없음 → 미확인.
 func TestWaitingSkipsAreConfirmedAgainstFeedState(t *testing.T) {
 	now := time.Date(2026, 11, 10, 1, 0, 0, 0, time.UTC)
 	healthy := map[string]string{"startup_state": "streaming", "shards": "2", "connected_shards": "2",
 		"observed_at_unix_ms": strconv.FormatInt(now.UnixMilli(), 10), "demand_overflow_list": `["kr:000660"]`}
-	previous := realtimeFeedStatus
-	t.Cleanup(func() { realtimeFeedStatus = previous })
+	previous, previousEvidence := realtimeFeedStatus, trendSubscriptionEvidence
+	t.Cleanup(func() { realtimeFeedStatus, trendSubscriptionEvidence = previous, previousEvidence })
+	evidence := map[string]string{"005930": subscriptionApplied, "222222": subscriptionFailed}
+	trendSubscriptionEvidence = func(_ map[string]string, market, code, session string) string {
+		if market != "domestic" || session != "regular" {
+			return subscriptionUnknown
+		}
+		if e, ok := evidence[code]; ok {
+			return e
+		}
+		return subscriptionUnknown
+	}
 	run := func(status map[string]string, err error) map[string]string {
 		realtimeFeedStatus = func(context.Context, *Deps) (map[string]string, error) { return status, err }
 		r := &MarketTrendRecorder{deps: &Deps{}}
-		skipped := map[string]string{"A005930": "bus_quote_absent", "A000660": "bus_quote_absent", "A111111": "bus_read_failed"}
-		r.refineWaitingSkips(now, "domestic", skipped)
+		skipped := map[string]string{"A005930": "bus_quote_absent", "A000660": "bus_quote_absent", "A111111": "bus_read_failed",
+			"A222222": "bus_quote_absent", "A333333": "bus_quote_absent"}
+		r.refineWaitingSkips(now, "domestic", "regular", skipped)
 		return skipped
 	}
 	got := run(healthy, nil)
-	if got["A005930"] != "bus_quote_absent" || got["A000660"] != "demand_overflow" || got["A111111"] != "bus_read_failed" {
+	if got["A005930"] != "bus_quote_absent" || got["A000660"] != "demand_overflow" || got["A111111"] != "bus_read_failed" ||
+		got["A222222"] != "subscription_failed" || got["A333333"] != "subscription_unconfirmed" {
 		t.Fatalf("healthy feed: %+v", got)
 	}
 	down := map[string]string{"startup_state": "streaming", "shards": "2", "connected_shards": "1", "observed_at_unix_ms": healthy["observed_at_unix_ms"]}
@@ -124,5 +139,33 @@ func TestTrendSnapshotMarksBusAbsenceAsOutageWhenFeedIsDown(t *testing.T) {
 	s, err := r.todaySnapshotAt(time.Date(2026, 11, 10, 1, 0, 0, 0, time.UTC), "u", "prod", "domestic", "regular", map[string]struct{}{"A005930": {}})
 	if err != nil || s.Skipped["A005930"] != "feed_disconnected" {
 		t.Fatalf("끊긴 수신기 뒤의 버스 부재가 대기로 남음: %+v %v", s.Skipped, err)
+	}
+}
+
+// 검수 반례(R3-1): 수신기 연결 2/2·최신·overflow 없음, 수신기 keys 에는 다른 종목(000660)만,
+// 대상 005930 은 버스에 없음·저장점 2개. 종목 구독 적용 근거가 없으므로 「새 체결 대기」가 아니다.
+func TestHealthyReceiverWithoutTargetSubscriptionEvidenceIsNotWaiting(t *testing.T) {
+	now := time.Date(2026, 11, 10, 1, 0, 0, 0, time.UTC)
+	previous := realtimeFeedStatus
+	t.Cleanup(func() { realtimeFeedStatus = previous })
+	realtimeFeedStatus = func(context.Context, *Deps) (map[string]string, error) {
+		return map[string]string{"startup_state": "streaming", "shards": "2", "connected_shards": "2",
+			"observed_at_unix_ms": strconv.FormatInt(now.UnixMilli(), 10), "demand_overflow_list": "[]", "demand_symbols": "1",
+			"keys": `[{"sessions":[{"symbols":[{"id":"kr:000660","code":"000660","market":"KRX"}]}]}]`}, nil
+	}
+	r := &MarketTrendRecorder{deps: &Deps{}, root: t.TempDir(), config: map[string]marketTrendWatchlistConfig{}, cache: map[string]marketTrendSeriesFile{}}
+	r.config[trendConfigKey("u", "prod")] = marketTrendWatchlistConfig{Domestic: []DomesticTrendWatchlistEntry{{Code: "005930"}}}
+	for _, at := range []time.Time{now.Add(-time.Minute), now.Add(-30 * time.Second)} {
+		if err := r.appendSeriesPoint("u", "prod", "domestic", "regular", "A005930", "", "", "2026-11-10", at, 70000); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.noteTrendSkip(trendSkipKey("u", "prod", "domestic", "regular", "A005930"), "domestic", "regular", "A005930", "bus_quote_absent")
+	s, err := r.todaySnapshotAt(now, "u", "prod", "domestic", "regular", map[string]struct{}{"A005930": {}})
+	if err != nil || !s.SessionOpen {
+		t.Fatalf("open snapshot expected: %+v %v", s, err)
+	}
+	if trendWaitingReasons[s.Skipped["A005930"]] || s.Skipped["A005930"] != "subscription_unconfirmed" {
+		t.Fatalf("전역 수신기 정상·overflow 없음만으로 종목 구독 성공을 가정함: %+v", s.Skipped)
 	}
 }

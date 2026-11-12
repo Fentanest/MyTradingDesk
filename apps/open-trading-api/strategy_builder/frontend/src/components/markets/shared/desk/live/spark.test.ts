@@ -376,3 +376,10 @@ test("sparkNoteFor: 수신기 상태 근거 — 한도 밖·연결 끊김은 수
   assert.match(unknown, /수신 상태 확인 불가/);
   assert.doesNotMatch(unknown, /대기/);
 });
+
+test("sparkNoteFor: 종목 구독 적용 근거가 없으면 「구독 적용 미확인」, 적용 실패는 수신 끊김(R3-1)", () => {
+  const unconfirmed = sparkNoteFor({ ...base, sessionOpen: true, skipped: { "005930": "subscription_unconfirmed" } })!;
+  assert.match(unconfirmed, /005930 구독 적용 미확인 .*구독 적용을 확인해 주지 않음/);
+  assert.doesNotMatch(unconfirmed, /대기/);
+  assert.match(sparkNoteFor({ ...base, sessionOpen: true, skipped: { "005930": "subscription_failed" } })!, /005930 수신 끊김 .*구독 적용 실패/);
+});

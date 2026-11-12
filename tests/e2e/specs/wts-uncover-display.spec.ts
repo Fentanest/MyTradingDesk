@@ -24,13 +24,15 @@ async function setup(page:any,opts:{open:boolean;skipped?:Record<string,string>;
 }
 test('열린 축 추세 수신 장애는 문구·마지막 기록 시각이 주기 3회 동안 유지되고, 닫힌 축은 문구가 없다',async({page})=>{
  test.setTimeout(240_000);mkdirSync(out,{recursive:true});
- await setup(page,{open:true,skipped:{A000660:'bus_quote_absent',A005930:'bus_read_failed'}});
+ // 게이트웨이는 수신기가 그 종목 구독 적용을 확인해 주지 않으면 bus_quote_absent 를 subscription_unconfirmed 로 내린다(R3-1).
+ await setup(page,{open:true,skipped:{A000660:'subscription_unconfirmed',A005930:'bus_read_failed'}});
  await page.goto(gateway+'/trading/markets');
  const note=page.locator('[data-desk-spark-note]');
  await expect(note).toBeVisible({timeout:30_000});
  // 이미 곡선(3점)이 있는 종목의 서버 실패도 가려지지 않고, 정상일 수 있는 무체결은 장애 문구가 아니다.
  await expect(note).toContainText('005930 수신 끊김 · 마지막 기록 09:32 (시세 버스 조회 실패)');
- await expect(note).toContainText('000660 새 체결 대기 · 마지막 기록 없음');
+ await expect(note).toContainText('000660 구독 적용 미확인 · 마지막 기록 없음');
+ await expect(note).not.toContainText('새 체결 대기');
  await expect(note).not.toContainText('000660 수신 끊김');
  const seen:string[]=[];
  for(let i=0;i<4;i++){seen.push(await note.first().innerText());await page.waitForTimeout(i<3?31_000:0);}
@@ -52,4 +54,76 @@ test('호가 조회 오류 + 저장 호가 → 호가와 실패 사유가 함께
  await page.locator('[data-desk-symbol="005930"]').click();
  await expect(page.getByText(/호가 조회 오류/).first()).toBeVisible({timeout:30_000});
  await page.screenshot({path:path.join(out,'e2e-orderbook-failed.png'),fullPage:true});
+});
+
+test('정식 시세 조회 지속 실패: 저장값과 실패 문구가 함께 보이고 30초 넘게 흔들리지 않으며, 회복 때 한 번 사라진다',async({page})=>{
+ test.setTimeout(240_000);mkdirSync(out,{recursive:true});
+ await setup(page,{open:true});
+ let failing=true;const reads:{stored:boolean;failing:boolean;at:number}[]=[];
+ const row=(code:string,price:number)=>({kind:'snapshot',market:'kr',symbol:code,quote_axis:'unified',price,change:1000,change_pct:0.5,source:'feed_snapshot',price_date:date,quoted_at:'2026-11-10T01:09:30Z',observed_at:'2026-11-10T01:09:30Z',durable_at:'2026-11-10T01:09:30Z',stale_reason:'last_known_snapshot'});
+ await page.route('**/api/markets/realtime/prices?*',(r:any)=>{
+  const u=new URL(r.request().url());if(u.searchParams.get('include_stale')!=='true')return r.fallback();
+  const stored=u.searchParams.get('stored_only')==='true',codes=(u.searchParams.get('codes')??'').split(',');reads.push({stored,failing,at:Date.now()});
+  if(!stored&&failing)return r.fulfill({status:503,json:{error:'fixture canonical lookup down'}});
+  return r.fulfill({json:{source:'ls-last-known',market:'kr',quote_axis:'unified',quotes:entries.filter(e=>codes.includes(e.code)).map(e=>row(e.code,e.price))}});
+ });
+ await page.goto(gateway+'/trading/markets');
+ await page.locator('[data-desk-symbol="005930"]').click();
+ const source=page.locator('[data-desk-price-source]').first();
+ await expect(source).toContainText('시세 조회 실패 — 마지막 저장값을 표시 중',{timeout:60_000});
+ await expect(page.locator('[data-desk-current-price]')).toContainText('208,000');
+ await page.evaluate(()=>{const log:{t:number;text:string}[]=[];const read=()=>document.querySelector('[data-desk-price-source]')?.textContent??'';const check=()=>{const text=read();if(log.at(-1)?.text!==text)log.push({t:Math.round(performance.now()),text});};
+  const o=new MutationObserver(check);o.observe(document.body,{subtree:true,childList:true,characterData:true});Object.assign(window,{__quoteLog:log});check();});
+ await page.waitForTimeout(65_000); // 정식 조회 30초 주기 2회 + 재연결 시 재조회
+ const during=await page.evaluate(()=>(window as any).__quoteLog.slice());
+ failing=false;
+ await expect(source).not.toContainText('시세 조회 실패',{timeout:45_000});
+ await page.waitForTimeout(35_000); // 회복 뒤 다음 주기에도 다시 나타나지 않는다
+ const all=await page.evaluate(()=>(window as any).__quoteLog.slice());
+ const record={during,all,reads};
+ writeFileSync(path.join(out,'e2e-quote-lookup-timeline.json'),JSON.stringify(record,null,2));
+ await page.screenshot({path:path.join(out,'e2e-quote-lookup-recovered.png'),fullPage:true});
+ expect(during.length).toBe(1); // 실패 지속 65초 동안 문구 변화 0
+ expect(during[0].text).toContain('시세 조회 실패 — 마지막 저장값을 표시 중');
+ expect(reads.filter(x=>!x.stored&&x.failing).length).toBeGreaterThanOrEqual(2);
+ expect(reads.filter(x=>x.stored&&x.failing).length).toBeGreaterThanOrEqual(2); // 저장값 조회 성공이 사이사이 있었다
+ expect(all.length).toBe(2); // 회복 때 한 번만 바뀐다
+ expect(all[1].text).not.toContain('시세 조회 실패');
+});
+test('늦게 도착한 직전 칸 체결은 현재 무거래 칸의 「-」를 풀지 않는다(같은 칸 체결은 반영)',async({page,isMobile})=>{
+ test.skip(Boolean(isMobile),'데스크톱 차트 fixture');test.setTimeout(180_000);mkdirSync(out,{recursive:true});
+ const nowAt='2026-11-12T01:01:01Z',cell=Date.parse('2026-11-12T01:01:00Z')/1000,first=Date.parse('2026-11-12T00:00:00Z')/1000;
+ const results:Record<string,unknown>={};
+ for(const [phase,tradeTime] of [['late-prior-cell','100059'],['same-cell','100100']] as const){
+  await page.unrouteAll({behavior:'wait'});
+  await setup(page,{open:true});await page.clock.setFixedTime(new Date(nowAt));
+  await page.route('**/api/markets/realtime/stream?*',(r:any)=>r.fulfill({contentType:'text/event-stream',body:`retry: 300\ndata: ${JSON.stringify({code:'005930',price:208300,feed_mode:'unified',present:true,recv_ts:Date.parse(nowAt),trade_volume:3,acc_volume:1000,date:'20261112',trade_time:tradeTime,tz:'Asia/Seoul'})}\n\n`}));
+  await page.route(/\/api\/markets\/realtime\/minute-candles\//,(r:any)=>{
+   if(r.request().method()!=='GET')return r.fallback();
+   const u=new URL(r.request().url());
+   const n=(cell-first)/60+1;
+   return r.fulfill({json:{stock_code:'005930',source:'fixture',venue:'unified',period:u.searchParams.get('period')??'1m',
+    candles:Array.from({length:n},(_,i)=>{const last=i===n-1;return {ts:first+i*60,o:208000,h:last?208000:208100,l:last?208000:207900,c:208000,v:last?0:10,finality:last?'forming':'final',capture_coverage:'complete'};}),
+    current_bar_state:'present',current_bar_finality:'forming',current_bar_capture_coverage:'complete',expected_source_axis:'U'}});
+  });
+  await page.goto(gateway+'/trading/markets');
+  await page.locator('[data-desk-symbol="005930"]').click();
+  await page.locator('[data-desk-timeframe-option="1m"]').click();
+  const chart=page.locator('[data-desk-chart-code="005930"][data-desk-chart-timeframe="1m"]');
+  await expect.poll(async()=>Number(await chart.getAttribute('data-desk-chart-count'))).toBeGreaterThan(0);
+  const header=page.locator('[data-desk-chart-close]');
+  const seen:string[]=[];
+  for(let i=0;i<6;i++){seen.push((await header.textContent())??'');await page.waitForTimeout(2000);}
+  results[phase]={tradeTime,seen,live:await header.getAttribute('data-desk-chart-live')};
+  await page.screenshot({path:path.join(out,`e2e-notrade-${phase}.png`),fullPage:true});
+  if(phase==='late-prior-cell'){
+   expect(new Set(seen).size).toBe(1);expect(seen[0]).toBe('시 - · 고 - · 저 - · 종 -');
+   expect(await header.getAttribute('data-desk-chart-live')).toBeNull();
+  }else{
+   // 대조군: 같은 입력 경로로 10:01 칸 안의 체결은 실제로 반영된다(경로가 살아 있음을 증명).
+   await expect(header).toHaveAttribute('data-desk-chart-live','true');
+   await expect(header).toContainText('종 208,300');
+  }
+ }
+ writeFileSync(path.join(out,'e2e-notrade-late-trade.json'),JSON.stringify(results,null,2));
 });
