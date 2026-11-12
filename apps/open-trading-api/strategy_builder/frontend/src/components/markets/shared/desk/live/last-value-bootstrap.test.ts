@@ -129,7 +129,7 @@ test('R5-4 [해제] neither a price-only own frame nor an actual own trade relea
  assert.deepEqual(await r5Failed(s),R5_CODES,'an actual own trade does not release it either');
 });
 
-test('R6 notice wording follows what the selected symbol displays: stored → live changes once and never flaps back during a persistent failure; success clears once',async()=>{
+test('R6 notice is a fixed wording while a value is displayed: stored → live display changes nothing; no value → delay; success clears once',async()=>{
  const {quoteLookupErrorFor}=await import('./useQuoteOnlyStream');const {quoteLookupNotice}=await import('./quote-display-time');
  const s=createQuoteOnlyStore();s.reset(R5_KEY);
  const seen:(string|null)[]=[];const note=()=>{const snap=s.getSnapshot();const n=quoteLookupNotice(quoteLookupErrorFor(snap,'005930'),snap.displayByCode?.['005930']??snap.byCode['005930']);if(seen.at(-1)!==n)seen.push(n);};
@@ -142,9 +142,38 @@ test('R6 notice wording follows what the selected symbol displays: stored → li
   s.apply([r5Frame('005930',i)],'UN','open',R5_AT+i*1000);note();
   if(i%2===0){applyDisplayQuoteBootstrap(s,stored,'kr',R5_CTX,R5_KEY);note();applyDisplayQuoteBootstrap(s,failedCanonical,'kr',R5_CTX,R5_KEY);note();}
  }
- assert.deepEqual(seen,[null,'시세 조회 실패 — 마지막 저장값을 표시 중','시세 조회 실패']);
+ assert.deepEqual(seen,[null,'시세 조회 실패']);
  // 표시할 값이 없는 종목은 지연 계열.
  assert.equal(quoteLookupNotice('시세 조회 실패 — 마지막 저장값을 표시 중',null),'시세 조회 지연');
  applyDisplayQuoteBootstrap(s,{...failedCanonical,query_failed:false},'kr',R5_CTX,R5_KEY);note();
- assert.deepEqual(seen.slice(3),[null]);
+ assert.deepEqual(seen.slice(2),[null]);
+});
+
+test('R6-1 repro 1: 45s trades + minute-bar observations in the controller order (choose → chart observation → choose → notice) never change the notice; recovery once',async()=>{
+ const {quoteLookupErrorFor}=await import('./useQuoteOnlyStream');
+ const {chooseDisplayedQuote,chartQuoteObservation,quoteLookupNotice,displayedQuoteSourceLabel}=await import('./quote-display-time');
+ const at=Date.parse('2026-11-12T01:05:00Z'),A='005930',key='kr:UN:open:2026-11-12:'+A,ctx={axis:'UN' as const,state:'open' as const,tradingDate:'2026-11-12'};
+ const rows=[{kind:'snapshot' as const,market:'kr' as const,symbol:A,quote_axis:'unified' as const,price:100,source:'feed_snapshot',price_date:'2026-11-12',quoted_at:new Date(at-60_000).toISOString(),observed_at:new Date(at-60_000).toISOString(),durable_at:new Date(at-60_000).toISOString(),stale_reason:'last_known_snapshot',requested_axis:'unified',requested_axis_open:true,requested_axis_date:'2026-11-12'}];
+ const resp=(failed:boolean,extra:Record<string,unknown>={})=>({market:'kr' as const,source:'last-known',quote_axis:'unified' as const,quotes:rows,query_failed:failed,requested_codes:[A],...extra}) as never;
+ const s=createQuoteOnlyStore();s.reset(key);
+ applyDisplayQuoteBootstrap(s,resp(false,{stored_only:true}),'kr',ctx,key);applyDisplayQuoteBootstrap(s,resp(true),'kr',ctx,key);
+ const overlayAt=(barStartSec:number,observedMs:number,close:number)=>({candles:[{time:barStartSec,open:100,high:close,low:99,close,volume:7,marketSession:'UN'}],candleAxis:'UN',
+  candleAuthority:{state:'forming',currentBarTs:barStartSec,expectedBucket:'',stateAsOf:new Date(observedMs).toISOString(),retryAt:'',source:'fixture',tradingDate:'2026-11-12',expectedSourceAxis:'UN',liveLegOutcome:'bars',liveLegRows:1,skippedReason:'',providerErrorClass:'',providerErrorMessage:'',finality:'forming'}});
+ const shown=(overlay:unknown,now:number)=>{const snap=s.getSnapshot();
+  const base=chooseDisplayedQuote(snap.displayByCode?.[A]??snap.byCode[A],undefined,'kr','UN',60_000,snap.byCode[A],now);
+  const chart=overlay?chartQuoteObservation(overlay as never,'1m',A,'UN',base,'kr'):null;
+  const q=chooseDisplayedQuote(base,undefined,'kr','UN',60_000,chart,now);
+  return {notice:quoteLookupNotice(quoteLookupErrorFor(snap,A),q),label:displayedQuoteSourceLabel(q,undefined,'kr','UN')};};
+ const trail:{notice:string|null;label:string|null}[]=[];
+ for(let i=1;i<=4;i++){
+  const tradeMs=at+i*45_000,cell=Math.floor(tradeMs/60_000)*60;
+  s.apply([{code:A,price:100+i,change:1,changeRate:1,axis:'UN',tradeTs:tradeMs/1000,tradeTime:'10:05:00',tradeVolume:3,accVolume:10+i,ts:tradeMs,tradingDate:'2026-11-12',priceBasis:null,open:100,high:101,low:99,strength:null} as never],'UN','open',tradeMs);
+  trail.push(shown(overlayAt(cell,tradeMs+1000,100+i),tradeMs+1000));
+  trail.push(shown(overlayAt(cell,tradeMs+24_000,100+i),tradeMs+25_000));
+ }
+ // 표시 값(출처 줄 앞부분)은 체결과 1분봉 관측 사이를 오가지만(기존 표시 규칙, 별도 건) 안내 문구는 하나다.
+ assert.ok(new Set(trail.map(x=>x.label?.split(' · ')[0])).size>1,'the reproduction really alternates the displayed value kind: '+JSON.stringify(trail.map(x=>x.label)));
+ assert.deepEqual([...new Set(trail.map(x=>x.notice))],['시세 조회 실패']);
+ applyDisplayQuoteBootstrap(s,resp(false),'kr',ctx,key);
+ assert.equal(shown(overlayAt(Math.floor((at+200_000)/60_000)*60,at+200_000,105),at+201_000).notice,null);
 });

@@ -421,6 +421,22 @@ test("additional: amendment uses latest open quantity, including delayed rows; a
   button("정정").props.onClick(); assert.equal(quantity().props.value, "2");
 });
 
+test("R6 권고3: a stream disconnect reaches onDown (quote status) only — it never becomes the canonical lookup failure", async () => {
+  const r = runtime(), downs: string[] = [];
+  let onDown: ((error: string) => void) | null = null;
+  const hook = load("live/useQuoteOnlyStream.ts", r, {
+    // Lookups stay pending: any failure in the store could only come from the disconnect.
+    "@/lib/api/market": { getLastKnownPrices: () => deferred().promise },
+  }).useQuoteOnlyStream;
+  const props = { market: "kr", session: "UN", codes: ["005930"], enabled: true, onDown: (error: string) => downs.push(error),
+    openStream: (_ctx: Value, _frames: Value, down: (error: string) => void) => { onDown = down; return () => {}; } };
+  r.mount(() => hook(props)); await r.settle();
+  onDown!("실시간 연결 끊김"); await r.settle();
+  assert.deepEqual(downs, ["실시간 연결 끊김"]);
+  assert.equal(r.render().error, null);
+  assert.deepEqual(r.render().errorCodes, []);
+});
+
 test("additional: the last quote stays visible on the first render of a new axis; old stream callback cannot overwrite it", async () => {
   const r = runtime(), requests: Value[] = [], streams: Value[] = [];
   const hook = load("live/useQuoteOnlyStream.ts", r, {

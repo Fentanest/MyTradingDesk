@@ -73,13 +73,13 @@ export function quoteLabelWithLookupError(label:string|null,lookupError:string|n
 }
 
 /**
- * 선택 종목의 정식 조회 실패 문구 — 뒷부분은 그 종목이 **지금 표시하는 값**으로 정한다.
- * 실시간 값(체결 프레임·현재가 조회, staleReason 없음)이면 「시세 조회 실패」만, 저장·지난 값이면
- * 「시세 조회 실패 — 마지막 저장값을 표시 중」, 표시할 값이 없으면 지연 계열(저장소의 실패 문구).
- * 실패가 없으면 null.
+ * 선택 종목의 정식 조회 실패 안내 — **고정 문구**다. 표시 값의 종류(체결·차트 관측·저장값)에 따라
+ * 바꾸지 않는다: 그 종류와 시각은 출처 줄이 이미 따로 보여 주고, 표시 값 선택이 배경 갱신마다
+ * 바뀌어도 안내 문구가 따라 흔들리면 안 된다(총괄 계약 2026-11-13).
+ * 표시할 값이 있으면 「시세 조회 실패」, 전혀 없으면 지연 계열, 실패가 없으면 null.
  */
-export function quoteLookupNotice(lookupError:string|null|undefined,displayed:Pick<DeskLiveQuoteSnapshot,'price'|'staleReason'>|null|undefined):string|null{
+export function quoteLookupNotice(lookupError:string|null|undefined,displayed:Pick<DeskLiveQuoteSnapshot,'price'>|null|undefined):string|null{
  if(!lookupError)return null;
- if(displayed&&Number.isFinite(displayed.price)&&displayed.price>0)return displayed.staleReason?QUOTE_LOOKUP_FAILED_STORED:'시세 조회 실패';
+ if(displayed&&Number.isFinite(displayed.price)&&displayed.price>0)return '시세 조회 실패';
  return lookupError===QUOTE_LOOKUP_FAILED_STORED?'시세 조회 지연':lookupError;
 }
