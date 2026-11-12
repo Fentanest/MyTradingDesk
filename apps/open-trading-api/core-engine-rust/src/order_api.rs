@@ -84,12 +84,15 @@ pub(crate) async fn order_execute(
     State(state): State<Arc<EngineState>>,
     Json(req): Json<UiOrderRequest>,
 ) -> Json<Value> {
+    let window_root = state.data_root.clone();
     execute_with(
         state,
         req,
         || chrono::Utc::now().timestamp(),
-        |http, mode, creds, order| async move {
-            kis_rest::submit_order(&http, mode, &creds, &order).await
+        move |http, mode, creds, order| async move {
+            let window =
+                kis_rest::order_execution_window(&window_root, &order, chrono::Utc::now())?;
+            kis_rest::submit_order_in_window(&http, mode, &creds, &order, window).await
         },
     )
     .await
@@ -217,6 +220,7 @@ where
                 "kis": v
             }))
         }
+        Err(e) if e.downcast_ref::<n18::Denial>().is_some() => Json(n18::error_json(&e)),
         Err(e) => Json(json!({"status": "error", "message": e.to_string()})),
     }
 }
@@ -465,7 +469,31 @@ pub(crate) async fn order_cancel(
         qty: req.qty,
         price: req.price,
     };
-    match kis_rest::submit_cancel(&state.http, mode, &creds, &cancel).await {
+    let body = match kis_rest::cancel_body(&cancel) {
+        Ok(b) => b,
+        Err(e) => return Json(n18::error_json(&e)),
+    };
+    let window = match crate::order_execution_window::resolve(
+        &state.data_root,
+        kis_rest::cancel_path(),
+        kis_rest::cancel_tr_id(mode),
+        &body,
+        chrono::Utc::now(),
+    ) {
+        Ok(w) => w,
+        Err(e) => return Json(n18::error_json(&e)),
+    };
+    match kis_rest::submit_raw_post_in_window(
+        &state.http,
+        mode,
+        &creds,
+        kis_rest::cancel_path(),
+        kis_rest::cancel_tr_id(mode),
+        &body,
+        window,
+    )
+    .await
+    {
         Ok(v) => Json(json!({
             "status": "success",
             "success": true,
@@ -473,6 +501,7 @@ pub(crate) async fn order_cancel(
             "message": "주문이 취소되었습니다",
             "kis": v
         })),
+        Err(e) if e.downcast_ref::<n18::Denial>().is_some() => Json(n18::error_json(&e)),
         Err(e) => Json(json!({"status": "error", "message": e.to_string()})),
     }
 }
@@ -563,8 +592,26 @@ pub(crate) async fn order_proxy(
 
     let tr_id = req.tr_id_real;
     let body_value = Value::Object(body);
-    match kis_rest::submit_raw_post(&state.http, mode, &creds, &req.api_url, &tr_id, &body_value)
-        .await
+    let window = match crate::order_execution_window::resolve(
+        &state.data_root,
+        &req.api_url,
+        &tr_id,
+        &body_value,
+        chrono::Utc::now(),
+    ) {
+        Ok(w) => w,
+        Err(e) => return Json(n18::error_json(&e)),
+    };
+    match kis_rest::submit_raw_post_in_window(
+        &state.http,
+        mode,
+        &creds,
+        &req.api_url,
+        &tr_id,
+        &body_value,
+        window,
+    )
+    .await
     {
         Ok(v) => Json(json!({
             "status": "success",

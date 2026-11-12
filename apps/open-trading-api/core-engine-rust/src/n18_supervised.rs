@@ -77,6 +77,8 @@ struct Command {
     egress: String,
     egress_boot: String,
     named_exemption: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    execution_window: Option<guard::ExecutionWindow>,
 }
 impl Command {
     fn digest(&self) -> String {
@@ -120,6 +122,8 @@ struct Supervisor {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Observed {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session: Option<Value>,
     request_id: String,
     sent: bool,
     outcome: String,
@@ -329,6 +333,7 @@ impl Supervisor {
         );
     }
     fn check_deadline(&self, c: &Command, deadline: Instant) -> Result<()> {
+        guard::check_window(Utc::now(), guard::Operation::New, c.execution_window)?;
         if *self.halted.lock().expect("halt mutex")
             || Instant::now() >= deadline
             || Utc::now() >= DateTime::parse_from_rfc3339(&c.expires_at)?.with_timezone(&Utc)
@@ -389,6 +394,7 @@ impl Supervisor {
             cndt_pric: None,
             excg_id: d.venue.clone(),
         };
+        let window = kis_rest::order_execution_window(&state.data_root, &order, Utc::now())?;
         let request = kis_rest::prepare_n18_request(&self.client, &creds, &order).await?;
         let raw = request
             .body()
@@ -422,6 +428,7 @@ impl Supervisor {
             egress: "core-engine".into(),
             egress_boot: self.boot.clone(),
             named_exemption: "n18_supervised_legacy_phase_only".into(),
+            execution_window: Some(window),
         };
         let handle = random_id()?;
         let mut wires = self.wires.lock().expect("prepared mutex");
@@ -539,6 +546,12 @@ impl Supervisor {
             Err(_) => unknown = true,
         }
         let mut result = Observed {
+            session: guard::record_response(
+                c.execution_window,
+                Utc::now(),
+                status,
+                serde_json::from_slice::<Value>(&raw).ok().as_ref(),
+            ),
             request_id: c.id.clone(),
             sent: true,
             outcome: if unknown {
@@ -607,10 +620,31 @@ fn authorized<'a>(headers: &HeaderMap, body: &[u8], purpose: &str) -> Option<&'a
     };
     Some(s)
 }
+fn signed_denial_response(
+    s: &Supervisor,
+    purpose: &str,
+    request: &[u8],
+    denial: &guard::Denial,
+) -> Response {
+    let raw = serde_json::to_vec(&json!({"request_digest":digest(request),"ok":false,"error":"n18_internal_request_denied","denial":denial})).expect("denial JSON");
+    let sig = sign(&s.key, &format!("{purpose}:response"), &raw);
+    (
+        StatusCode::OK,
+        [
+            ("Content-Type", "application/json".to_string()),
+            ("X-N18-Signature", sig),
+        ],
+        raw,
+    )
+        .into_response()
+}
 fn response(s: &Supervisor, purpose: &str, request: &[u8], result: Result<Value>) -> Response {
     let value = match result {
         Ok(v) => json!({"request_digest":digest(request),"ok":true,"payload":v}),
-        Err(_) => {
+        Err(e) => {
+            if let Some(denial) = e.downcast_ref::<guard::Denial>() {
+                return signed_denial_response(s, purpose, request, denial);
+            }
             json!({"request_digest":digest(request),"ok":false,"error":"n18_internal_request_denied"})
         }
     };

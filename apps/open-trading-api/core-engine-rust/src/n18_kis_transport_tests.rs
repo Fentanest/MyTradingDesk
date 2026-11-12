@@ -80,8 +80,12 @@ async fn n18_kis_physical_boundary_retry_redirect_and_positive_controls() {
     };
     let client = reqwest::Client::new();
     let body = serde_json::json!({"ORD_DVSN":"00"});
+    let window = Some(crate::n18_order_guard::ExecutionWindow {
+        start_utc: blocked - 86400,
+        end_utc: blocked + 86400,
+    });
     assert!(transport
-        .submit(&client, &creds, order_path(), "TTTC0802U", &body, 3)
+        .submit(&client, &creds, order_path(), "TTTC0802U", &body, 3, window)
         .await
         .is_ok());
     assert_eq!(hashes.load(Ordering::SeqCst), 1);
@@ -94,6 +98,7 @@ async fn n18_kis_physical_boundary_retry_redirect_and_positive_controls() {
             "TTTC0013U",
             &serde_json::json!({"RVSE_CNCL_DVSN_CD":"02"}),
             1,
+            window,
         )
         .await
         .unwrap();
@@ -105,6 +110,7 @@ async fn n18_kis_physical_boundary_retry_redirect_and_positive_controls() {
             "TTTT1002U",
             &serde_json::json!({}),
             1,
+            window,
         )
         .await
         .unwrap();
@@ -112,21 +118,21 @@ async fn n18_kis_physical_boundary_retry_redirect_and_positive_controls() {
     now.store(blocked - 1, Ordering::SeqCst);
     scenario.store(1, Ordering::SeqCst);
     assert!(transport
-        .submit(&client, &creds, order_path(), "TTTC0802U", &body, 3)
+        .submit(&client, &creds, order_path(), "TTTC0802U", &body, 3, window)
         .await
         .is_ok());
     assert_eq!(sends.load(Ordering::SeqCst), 4);
     now.store(blocked - 1, Ordering::SeqCst);
     scenario.store(2, Ordering::SeqCst);
     assert!(transport
-        .submit(&client, &creds, order_path(), "TTTC0802U", &body, 3)
+        .submit(&client, &creds, order_path(), "TTTC0802U", &body, 3, window)
         .await
         .is_err());
     assert_eq!(sends.load(Ordering::SeqCst), 7);
     now.store(blocked - 1, Ordering::SeqCst);
     scenario.store(3, Ordering::SeqCst);
     assert!(transport
-        .submit(&client, &creds, order_path(), "TTTC0802U", &body, 1)
+        .submit(&client, &creds, order_path(), "TTTC0802U", &body, 1, window)
         .await
         .is_err());
     assert_eq!(sends.load(Ordering::SeqCst), 8);
@@ -140,7 +146,8 @@ async fn n18_kis_physical_boundary_retry_redirect_and_positive_controls() {
             order_path(),
             "TTTC0802U",
             &serde_json::json!({"ORD_DVSN":"07"}),
-            1
+            1,
+            window
         )
         .await
         .is_err());

@@ -1,7 +1,8 @@
-//! N18's temporary mutation gate is separate from session/slot chronology.
+//! N18 admission is separate from calendar I/O. Physical sends require an
+//! immutable execution window from the calendar-owning admission boundary.
 //! Every send obtains a fresh UTC instant after hashkey/rate waits. A request
 //! timestamp, venue override, origin string or unregistered raw URL is not a
-//! permit. Existing cancels and registered foreign/product routes stay intact.
+//! permit. Verified cancellations keep their risk-reducing exemption.
 use anyhow::{bail, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,51 @@ pub(crate) enum Operation {
     Revise,
     Cancel,
     Reserve,
+}
+
+pub(crate) type ExecutionWindow = crate::ls_coordinator::ExecutionWindow;
+
+pub(crate) fn session_denial(ended: bool) -> anyhow::Error {
+    Denial {
+        code: if ended {
+            "order_session_ended"
+        } else {
+            "order_session_unavailable"
+        }
+        .into(),
+        message: if ended {
+            "전송 안 됨(세션 종료)"
+        } else {
+            "주문 세션을 확인할 수 없어 전송하지 않았습니다"
+        }
+        .into(),
+        policy_revision: policy().revision.clone(),
+        sent: false,
+    }
+    .into()
+}
+
+impl ExecutionWindow {
+    pub(crate) fn check(&self, now: DateTime<Utc>) -> Result<()> {
+        if self.start_utc <= 0 || self.end_utc <= self.start_utc {
+            return Err(session_denial(false));
+        }
+        if now.timestamp() < self.start_utc || now.timestamp() >= self.end_utc {
+            return Err(session_denial(true));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn check_window(
+    now: DateTime<Utc>,
+    operation: Operation,
+    window: Option<ExecutionWindow>,
+) -> Result<()> {
+    if operation == Operation::Cancel {
+        return Ok(());
+    }
+    window.ok_or_else(|| session_denial(false))?.check(now)
 }
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Policy {
@@ -316,4 +362,32 @@ pub(crate) fn strict_json(raw: &[u8]) -> Result<Value> {
         bail!("n18 request limit")
     };
     Ok(serde_json::from_slice::<StrictValue>(raw)?.0)
+}
+
+// The response timestamp never changes whether the broker accepted the order.
+pub(crate) fn record_response(
+    window: Option<ExecutionWindow>,
+    now: DateTime<Utc>,
+    status: u16,
+    body: Option<&Value>,
+) -> Option<Value> {
+    let window = window?;
+    let outcome = match body.and_then(|b| b["rt_cd"].as_str()) {
+        Some("0") if (200..300).contains(&status) => "accepted",
+        Some("1") => "rejected",
+        _ => "unknown",
+    };
+    let after = now.timestamp() >= window.end_utc;
+    if after {
+        tracing::warn!(
+            window_end_utc = window.end_utc,
+            response_utc = now.timestamp(),
+            http_status = status,
+            broker_outcome = outcome,
+            "order response after session end"
+        );
+    }
+    Some(
+        json!({"window_end_utc":window.end_utc,"response_utc":now.timestamp(),"after_session_end":after,"broker_outcome":outcome}),
+    )
 }

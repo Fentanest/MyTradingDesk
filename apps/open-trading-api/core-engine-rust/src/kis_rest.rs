@@ -21,6 +21,9 @@ use crate::observability;
 #[cfg(test)]
 #[path = "n18_kis_transport_tests.rs"]
 mod n18_transport_tests;
+#[cfg(test)]
+#[path = "restore_r6_kis_session_end_tests.rs"]
+mod restore_r6_tests;
 
 /// Trading mode — selects credentials, endpoint host, and TR-ID.
 ///
@@ -350,10 +353,17 @@ impl OrderTransport {
             policy: crate::n18_order_guard::policy().clone(),
         })
     }
-    fn check(&self, path: &str, tr: &str, body: &serde_json::Value) -> Result<()> {
+    fn check(
+        &self,
+        path: &str,
+        tr: &str,
+        body: &serde_json::Value,
+        window: Option<crate::n18_order_guard::ExecutionWindow>,
+    ) -> Result<()> {
         let now = (self.now)();
         let (domestic, operation) = crate::n18_order_guard::classify(path, tr, body)?;
         self.policy.check(now, domestic, operation)?;
+        crate::n18_order_guard::check_window(now, operation, window)?;
         if domestic
             && body["ORD_DVSN"] == "07"
             && now
@@ -375,9 +385,10 @@ impl OrderTransport {
         tr: &str,
         body: &serde_json::Value,
         max_attempts: u32,
+        window: Option<crate::n18_order_guard::ExecutionWindow>,
     ) -> Result<serde_json::Value> {
         for attempt in 1..=max_attempts {
-            self.check(path, tr, body)?;
+            self.check(path, tr, body, window)?;
             let started_at = std::time::Instant::now();
             let hk = hashkey_at(hash_client, &self.base, creds, body).await.ok();
             let mut request = self.client.post(format!("{}{}", self.base, path));
@@ -391,10 +402,29 @@ impl OrderTransport {
             {
                 return Err(crate::n18_order_guard::invalid());
             }
-            self.check(path, tr, body)?;
+            self.check(path, tr, body, window)?;
             let response = self.client.execute(request).await.context("order send")?;
             let status = response.status();
-            let text = response.text().await?;
+            let text = match response.text().await {
+                Ok(text) => text,
+                Err(e) => {
+                    crate::n18_order_guard::record_response(
+                        window,
+                        (self.now)(),
+                        status.as_u16(),
+                        None,
+                    );
+                    return Err(e.into());
+                }
+            };
+            let timing = crate::n18_order_guard::record_response(
+                window,
+                (self.now)(),
+                status.as_u16(),
+                serde_json::from_str::<serde_json::Value>(&text)
+                    .ok()
+                    .as_ref(),
+            );
             observability::record_call(
                 "execution",
                 "prod",
@@ -413,8 +443,12 @@ impl OrderTransport {
             if !status.is_success() {
                 anyhow::bail!("order failed: status={} body={}", status, text);
             }
-            let value = serde_json::from_str(&text).context("parse order response")?;
+            let mut value: serde_json::Value =
+                serde_json::from_str(&text).context("parse order response")?;
             ensure_kis_success("order", &value)?;
+            if let Some(timing) = timing {
+                value["_order_session"] = timing;
+            }
             return Ok(value);
         }
         anyhow::bail!("order failed after retries")
@@ -431,7 +465,7 @@ pub async fn submit_raw_post(
 ) -> Result<serde_json::Value> {
     crate::live_orders::require().map_err(anyhow::Error::msg)?;
     OrderTransport::production()
-        .submit(client, creds, api_url, tr_id, body, 3)
+        .submit(client, creds, api_url, tr_id, body, 3, None)
         .await
 }
 
@@ -477,11 +511,36 @@ pub(crate) async fn prepare_n18_request(
     Ok(request.json(&body).build()?)
 }
 
+pub(crate) fn order_execution_window(
+    root: &str,
+    req: &OrderRequest,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<crate::n18_order_guard::ExecutionWindow> {
+    crate::order_execution_window::resolve(
+        root,
+        order_path(),
+        order_tr_id(Mode::Prod, req.side),
+        &order_body(req),
+        now,
+    )?
+    .ok_or_else(|| crate::n18_order_guard::session_denial(false))
+}
+
 pub async fn submit_order(
+    _client: &reqwest::Client,
+    _mode: Mode,
+    _creds: &Credentials,
+    _req: &OrderRequest,
+) -> Result<serde_json::Value> {
+    Err(crate::n18_order_guard::session_denial(false))
+}
+
+pub(crate) async fn submit_order_in_window(
     client: &reqwest::Client,
     mode: Mode,
     creds: &Credentials,
     req: &OrderRequest,
+    window: crate::n18_order_guard::ExecutionWindow,
 ) -> Result<serde_json::Value> {
     crate::live_orders::require().map_err(anyhow::Error::msg)?;
     OrderTransport::production()
@@ -492,7 +551,23 @@ pub async fn submit_order(
             order_tr_id(mode, req.side),
             &order_body(req),
             1,
+            Some(window),
         )
+        .await
+}
+
+pub(crate) async fn submit_raw_post_in_window(
+    client: &reqwest::Client,
+    _mode: Mode,
+    creds: &Credentials,
+    api_url: &str,
+    tr_id: &str,
+    body: &serde_json::Value,
+    window: Option<crate::n18_order_guard::ExecutionWindow>,
+) -> Result<serde_json::Value> {
+    crate::live_orders::require().map_err(anyhow::Error::msg)?;
+    OrderTransport::production()
+        .submit(client, creds, api_url, tr_id, body, 1, window)
         .await
 }
 
@@ -513,6 +588,7 @@ pub async fn submit_cancel(
             cancel_tr_id(mode),
             &cancel_body(req)?,
             1,
+            None,
         )
         .await
 }
@@ -643,8 +719,12 @@ mod tests {
             "mode":"prod", "account":"fixture", "product_code":"01",
             "krx_fwdg_ord_orgno":"org", "orgn_odno":"123", "ord_dvsn":"00",
             "rvse_cncl_dvsn_cd":"02"
-        })).unwrap();
-        assert_eq!(cancel_body(&req).unwrap_err().to_string(), "원주문 거래소 확인 실패");
+        }))
+        .unwrap();
+        assert_eq!(
+            cancel_body(&req).unwrap_err().to_string(),
+            "원주문 거래소 확인 실패"
+        );
         for venue in ["KRX", "NXT", "SOR"] {
             req.excg_id = venue.into();
             let body = cancel_body(&req).unwrap();

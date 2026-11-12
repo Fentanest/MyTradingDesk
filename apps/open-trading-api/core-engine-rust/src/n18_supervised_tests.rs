@@ -118,6 +118,10 @@ async fn supervised_case(scenario: &'static str) {
         egress: "core-engine".into(),
         egress_boot: "fixture-egress-boot".into(),
         named_exemption: "n18_supervised_legacy_phase_only".into(),
+        execution_window: Some(guard::ExecutionWindow {
+            start_utc: Utc::now().timestamp() - 60,
+            end_utc: Utc::now().timestamp() + 3600,
+        }),
     };
     if scenario == "utc_expired" {
         command.expires_at = (Utc::now() - chrono::Duration::seconds(1)).to_rfc3339();
