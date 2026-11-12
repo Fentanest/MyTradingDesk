@@ -30,10 +30,11 @@ test("US book adapter applies session-scoped pushed prices without REST, reports
   t.mock.method(globalThis, "fetch", async () => { requests++; return Response.json({}); });
   const books: DeskLiveBookSnapshot[] = [];
   const failures: string[] = [];
+  const received: number[] = [];
   const close = usDeskLiveAdapter.openOrderbookStream!(
     { code: "aapl", session: "pre", timeframe: "1m" },
     (book, tradeStrength, syncedAt) => books.push({ ...book, tradeStrength, syncedAt, spread: 1, orderbookStrength: 100 }),
-    error => failures.push(error),
+    error => failures.push(error), undefined, undefined, book => received.push(book.asks[0].px),
   );
   t.after(() => {
     close();
@@ -44,7 +45,8 @@ test("US book adapter applies session-scoped pushed prices without REST, reports
   const frame = { stock_code: "AAPL", session_code: "premarket", date: "20261112", hotime: "080001", tz: "America/New_York", ask_prices: [251], ask_volumes: [7], bid_prices: [250], bid_volumes: [6] };
   const flush = () => { for (const [id, fn] of [...timers]) { timers.delete(id); fn(); } };
   Source.latest.emit("orderbook", { ...frame, session_code: "regular", ask_prices: [999] });
-  Source.latest.emit("orderbook", frame); flush();
+  Source.latest.emit("orderbook", frame);
+  assert.deepEqual(received,[251]);assert.equal(books.length,0,"raw receipt precedes render flush");flush();
   Source.latest.emit("orderbook", { ...frame, ask_prices: [252], hotime: "080002" }); flush();
   assert.deepEqual(books.map(b => b.asks[0].px), [251, 252]);
   assert.equal(books[1].syncedAt, "2026-11-12 08:00:02 ET");

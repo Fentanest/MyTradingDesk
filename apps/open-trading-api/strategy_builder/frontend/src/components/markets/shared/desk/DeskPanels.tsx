@@ -563,10 +563,10 @@ function DeskOrderBookImpl({
             <span
               className={`ds-badge ds-direction-info ${meta.connected ? "ds-badge--up" : "ds-badge--muted"}`}
               style={{ flexShrink: 0, whiteSpace: "nowrap" }}
-              data-desk-orderbook-source={meta.connected && !meta.displayOnly ? "stream" : meta.dataState === "stalled" ? "stalled" : "rest-fallback"}
+              data-desk-orderbook-source={meta.dataState === "live" || meta.connected && !meta.displayOnly ? "stream" : meta.dataState === "stalled" ? "stalled" : "rest-fallback"}
               title={meta.error ? deskUserReason(meta.error) : `${meta.sessionLabel ?? ""} · ${meta.source === "feed_snapshot" ? "마지막 관측" : "호가 조회"} · ${meta.syncedAt}`}
             >
-              {meta.connected && !meta.displayOnly ? "실시간" : meta.dataState === "stalled" ? "호가 수신 멎음" : "보조 조회 · 마지막 호가"}
+              {meta.dataState === "live" || meta.connected && !meta.displayOnly ? "실시간" : meta.dataState === "stalled" ? "호가 수신 멎음 · 보조 조회" : "보조 조회 · 마지막 호가"}
             </span>
           )}
           {meta && !(meta.connected && !meta.displayOnly) && isOldBookDate(meta.syncedAt) && (

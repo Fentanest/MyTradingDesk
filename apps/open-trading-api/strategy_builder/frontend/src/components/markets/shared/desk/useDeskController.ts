@@ -1,5 +1,7 @@
 "use client";
 
+import { orderbookScope, type OrderbookEvidence } from "./live/orderbook-evidence";
+
 import { auctionPresentation } from "./live/auction";
 import { mergeDeskOrderbook } from "./live/orderbook";
 
@@ -443,14 +445,17 @@ export function useDeskController(
 
   const usCurrent = !rules.requiresSessionAuthority || authority?.state === "open";
   const freshBook = usCurrent && bookStreamFresh ? live.book : null;
-  const { asks: askLevels, bids: bidLevels, meta: baseOrderbookMeta } = mergeDeskOrderbook(live.book, overlay, {
+  const [bookEvidence, setBookEvidence] = useState<OrderbookEvidence | null>(null);
+  const { asks: askLevels, bids: bidLevels, meta: baseOrderbookMeta, evidence: nextBookEvidence } = mergeDeskOrderbook(live.book, overlay, {
         connected: bookStreamFresh,
-        pipeAlive: bookPipeAlive,
+        pipeAlive: bookPipeAlive, hasFrame: live.bookFrameSeen,
+        scopeKey: orderbookScope(presentation.id,session,selected),
         disconnectNote: live.bookPipeNote,
         // 국장 호가 연결은 market=으로 선택 축의 잔량만 받는다(시세 축과 별개).
         axis: presentation.id === "kr" && (session === "J" || session === "NX" || session === "UN")
           ? session : undefined,
-      });
+      }, bookEvidence);
+  useEffect(() => { if (nextBookEvidence !== bookEvidence) setBookEvidence(nextBookEvidence); }, [nextBookEvidence, bookEvidence]);
 
   const auctionMeta = presentation.id === "kr" ? auctionPresentation(overlay.auction, selected, session) : null;
   // 예상체결은 호가와 독립적으로 도착한다. 호가 원천이 없을 때 메타를

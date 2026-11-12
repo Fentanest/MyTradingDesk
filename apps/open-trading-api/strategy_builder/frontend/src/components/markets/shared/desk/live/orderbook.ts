@@ -1,3 +1,4 @@
+import { reconcileOrderbookEvidence, orderbookClock, orderbookScope, type OrderbookEvidence } from "./orderbook-evidence";
 import { apiGet, ApiError } from "@/lib/api/client";
 import type { LsRealtimeOrderbook } from "@/lib/api/market";
 import type { DeskLiveContext, DeskDomainPatch } from "./types";
@@ -11,55 +12,30 @@ import type { DeskLiveContext, DeskDomainPatch } from "./types";
 import type { DeskLevel, DeskOrderbookMeta } from "../types";
 import type { DeskLiveBookSnapshot, DeskLiveOverlay } from "./types";
 
-/** 2초 공백은 폴 재개 조건일 뿐, 더 오래된 REST 호가로 돌아갈 이유가 아니다. */
+/** 2초 공백은 조회 조건이다. 배지는 시각·내용으로 확인된 누락 증거를 쓴다. */
 export function mergeDeskOrderbook(
   stream: DeskLiveBookSnapshot | null,
   polled: Pick<DeskLiveOverlay, "asks" | "bids" | "orderbookMeta">,
-  connection: {
-    connected: boolean;
-    pipeAlive?: boolean;
-    disconnectNote: string | null;
-    axis?: DeskOrderbookMeta["axis"];
-  },
-): { asks?: DeskLevel[]; bids?: DeskLevel[]; meta?: DeskOrderbookMeta } {
-  const meta = polled.orderbookMeta;
-  const { pipeAlive, ...displayConnection } = connection;
-  const dataState = connection.connected ? "live" : pipeAlive ? "stalled" : "fallback";
-  // 원천 recv_ts/hotime은 시계가 다르거나 누락될 수 있다. 브라우저 수신 순서만
-  // 비교하며, 마지막 SSE 이후에 받은 REST가 없으면 마지막 스트림을 유지한다.
-  const useStream = stream &&
-    (connection.connected || (!polled.asks && !polled.bids) || stream.receivedAt >= (meta?.receivedAt ?? -Infinity));
-  if (useStream) {
-    return {
-      asks: stream.asks,
-      bids: stream.bids,
-      meta: {
-        tradeStrength: stream.tradeStrength,
-        tradeStrengthStatus: stream.tradeStrength != null ? "live" : "idle",
-        orderbookStrength: stream.orderbookStrength,
-        expectedPrice: meta?.expectedPrice ?? null,
-        expectedVolume: meta?.expectedVolume ?? null,
-        spread: stream.spread,
-        origin: "live",
-        ...displayConnection,
-        dataState,
-        axisNote: null,
-        sessionLabel: meta?.sessionLabel,
-        syncedAt: stream.syncedAt,
-        ts: stream.ts,
-        receivedAt: stream.receivedAt,
-        error: null,
-        orderEntryOnly: meta?.orderEntryOnly ?? false,
-      },
-    };
+  connection: { connected: boolean; pipeAlive?: boolean; hasFrame?: boolean; scopeKey?: string; disconnectNote: string | null; axis?: DeskOrderbookMeta["axis"] },
+  previous?: OrderbookEvidence | null,
+): { asks?: DeskLevel[]; bids?: DeskLevel[]; meta?: DeskOrderbookMeta; evidence: OrderbookEvidence } {
+  const result = reconcileOrderbookEvidence(stream,polled,{...connection,pipeAlive:connection.pipeAlive ?? connection.connected},previous);
+  const chosen = result.chosen;
+  if (!chosen) return { meta: result.meta, evidence: result.evidence };
+  const meta = result.meta;
+  if (result.useStream && result.stream) {
+    const native = result.stream;
+    return { asks: native.asks, bids: native.bids, evidence: result.evidence, meta: {
+      tradeStrength: native.tradeStrength, tradeStrengthStatus: native.tradeStrength != null ? "live" : "idle",
+      orderbookStrength: native.orderbookStrength, expectedPrice: meta?.expectedPrice ?? null, expectedVolume: meta?.expectedVolume ?? null,
+      spread: native.spread, origin: "live", connected: result.state === "live", dataState: result.state,
+      axis: connection.axis, scopeKey: native.scopeKey, clockKey: native.clockKey, totalAsk: native.totalAsk, totalBid: native.totalBid,
+      disconnectNote: connection.disconnectNote, axisNote: null, sessionLabel: meta?.sessionLabel,
+      syncedAt: native.syncedAt, ts: native.ts, receivedAt: native.receivedAt, error: meta?.error ?? null, orderEntryOnly: meta?.orderEntryOnly ?? false,
+    } };
   }
-  return {
-    asks: polled.asks,
-    bids: polled.bids,
-    meta: meta?.origin === "live"
-      ? { ...meta, connected: !meta.displayOnly && connection.connected, dataState, disconnectNote: connection.disconnectNote }
-      : meta,
-  };
+  return { asks: chosen.asks, bids: chosen.bids, evidence: result.evidence,
+    meta: chosen.meta?.origin === "live" ? { ...chosen.meta, connected: result.state === "live", dataState: result.state, axis: connection.axis ?? chosen.meta.axis, disconnectNote: connection.disconnectNote } : chosen.meta };
 }
 
 export type LsLadderArrays = {
@@ -167,6 +143,7 @@ export async function fetchLastDeskOrderbook(ctx: DeskLiveContext, market: "kr" 
     kind: string; display_only: boolean; query_failed: boolean; stale_reason?: string;
   };
   type Response = { market: string; quote_axis: string; orderbooks: Book[]; query_failed?: boolean };
+  const requestedAt = performance.now();
   let response: Response;
   try {
     response = await apiGet<Response>(`/api/markets/realtime/orderbook?${params}`, { signal: ctx.signal });
@@ -186,6 +163,7 @@ export async function fetchLastDeskOrderbook(ctx: DeskLiveContext, market: "kr" 
     throw new Error("호가 자료 없음");
   }
   if (!book.price_date || !book.source) throw new Error("호가 자료 확인 필요");
+  const queryFailed = response.query_failed === true || book.query_failed === true;
   const { asks, bids } = buildLsLadder(book);
   if (!asks.length && !bids.length) throw new Error("호가 자료 없음");
   const zone = market === "us" ? "America/New_York" : "Asia/Seoul";
@@ -196,13 +174,14 @@ export async function fetchLastDeskOrderbook(ctx: DeskLiveContext, market: "kr" 
     overlay: { asks, bids, orderbookMeta: {
       tradeStrength: null, tradeStrengthStatus: "idle", orderbookStrength: market === "us" && [...asks, ...bids].every(level => level.qty === 0) ? null : deriveOrderbookStrength(book.total_bid_volume, book.total_ask_volume),
       expectedPrice: null, expectedVolume: null, spread: ladderSpread(asks, bids), origin: "live", connected: false,
+      queryFailed, scopeKey: orderbookScope(market,ctx.session,ctx.code), clockKey: orderbookClock(book,market,book.quoted_at), requestedAt, totalAsk: book.total_ask_volume, totalBid: book.total_bid_volume,
       syncedAt: `${when} ${market === "us" ? "ET" : "KST"}`, ts: book.recv_ts, receivedAt: performance.now(),
       orderEntryOnly: false, displayOnly: true, priceDate: book.price_date, quotedAt: book.quoted_at, source: book.source,
       sessionLabel: ({ krx: "KRX", nxt: "NXT", unified: "통합", regular: "정규장", premarket: "프리마켓", after: "애프터마켓", daytime: "주간거래" } as Record<string, string>)[axis],
       ...(market === "kr" ? { axis: ctx.session as "J" | "NX" | "UN" } : {}),
-      error: null,
+      error: queryFailed ? "호가 조회 실패" : null,
     } },
-    partialNote: undefined,
+    partialNote: queryFailed ? "호가 조회 실패 · 마지막 호가" : undefined,
   };
 }
 

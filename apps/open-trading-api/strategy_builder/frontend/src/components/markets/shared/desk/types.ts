@@ -71,9 +71,17 @@ export type DeskOrderbookMeta = {
   /** 최우선 매도-매수. 한쪽 호가가 없으면 null, locked/crossed는 0/음수를 보존한다. */
   spread: number | null;
   origin: "sample" | "live";
-  /** 호가 데이터 신선도. 파이프 생존만으로 true를 주지 않는다. */
+  /** 실제 수신과 보조 조회 대조로 확인된 스트림 상태. 시간 공백만으로 바꾸지 않는다. */
   connected: boolean;
   dataState?: "live" | "stalled" | "fallback";
+  scopeKey?: string;
+  clockKey?: string | null;
+  requestedAt?: number;
+  queryFailed?: boolean;
+  totalAsk?: number;
+  totalBid?: number;
+  /** Native packet received before the 200ms rendering flush; local evidence only. */
+  streamEvidence?: import("./live/types").DeskLiveBookSnapshot;
   /**
    * `connected === false` 일 때 어디가 끊긴 것인지. 배지 title 에 붙는다.
    * "연결 끊김"만으로는 LS 피드가 죽은 것인지 이 브라우저 스트림만 끊긴

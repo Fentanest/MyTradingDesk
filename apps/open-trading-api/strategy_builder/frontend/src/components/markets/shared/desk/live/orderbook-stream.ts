@@ -1,3 +1,4 @@
+import { orderbookClock, orderbookScope } from "./orderbook-evidence";
 import { realtimeOrderbookStreamUrl, type SessionQuoteMarket, type AuctionIndication } from "@/lib/api/market";
 import { buildLsLadder, bookObservationLabel } from "./orderbook";
 import { createAuctionReceiver } from "./auction";
@@ -29,6 +30,7 @@ export function createDeskOrderbookStream(market: "kr" | "us", normalizeCode: (c
     onDown: (error: string) => void,
     onAlive?: () => void,
     onAuction?: (row: AuctionIndication | null) => void,
+    onReceived?: (book: DeskLiveBookFrame, strength: number | null) => void,
   ): () => void {
     const code = normalizeCode(ctx.code);
     if (!code) {
@@ -64,8 +66,10 @@ export function createDeskOrderbookStream(market: "kr" | "us", normalizeCode: (c
             if (market === "us" && raw.session_code !== (ctx.session === "pre" ? "premarket" : ctx.session)) return;
             const { asks, bids } = buildLsLadder(raw);
             if (asks.length === 0 && bids.length === 0) return;
-            buffer.push({
+            const book: DeskLiveBookFrame = {
               code,
+            scopeKey: orderbookScope(market, ctx.session, code),
+            clockKey: orderbookClock(raw, market),
               asks,
               bids,
               quotedLabel: bookObservationLabel(raw),
@@ -73,7 +77,9 @@ export function createDeskOrderbookStream(market: "kr" | "us", normalizeCode: (c
               totalBid: raw.total_bid_volume ?? 0,
               ts: Number.isFinite(raw.recv_ts) ? Number(raw.recv_ts) : undefined,
               receivedAt,
-            });
+            };
+            onReceived?.(book, strength);
+            buffer.push(book);
           } catch {
             // 손상 프레임은 버린다.
           }
