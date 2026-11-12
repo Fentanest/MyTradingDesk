@@ -44,4 +44,4 @@
 
 ## N16 intraday evidence 번들
 
-`contracts/intraday-evidence-bundle.inputs.json`의 명시 입력16개와 출력6개만 `tools/codegen/gen_intraday_evidence_bundle.py`로 생성한다. schema/US contract는 원문 bytes를 복사하고 policy는 판정 소스의 content binding이다. 수기 generated 수정은 금지하며 `--check`가 누락·내용차이·예상 외 번들을 검사한다. Rust/Go 런타임과 frontend build context에 같은 schema를 공급한다.
+`contracts/intraday-evidence-bundle.inputs.json`의 명시 입력13개와 출력6개만 `tools/codegen/gen_intraday_evidence_bundle.py`로 생성한다. schema/US contract는 원문 bytes를 복사하고 policy는 판정 소스의 content binding이다. 수기 generated 수정은 금지하며 `--check`가 누락·내용차이·예상 외 번들을 검사한다. Rust/Go 런타임과 frontend build context에 같은 schema를 공급한다.

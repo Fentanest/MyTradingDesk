@@ -19,7 +19,7 @@ def rust_const(name,value):
     return f'pub const {name}: &str =\n    "{value}";\n'
 def expected():
     reg=json.loads(REGISTRY.read_bytes())
-    if reg['version']!=1 or len(reg['inputs'])!=16 or len(set(reg['inputs']))!=16 or len(reg['outputs'])!=6 or len(set(reg['outputs']))!=6:raise ValueError('invalid input/output registry')
+    if reg['version']!=1 or len(reg['inputs'])!=13 or len(set(reg['inputs']))!=13 or len(reg['outputs'])!=6 or len(set(reg['outputs']))!=6:raise ValueError('invalid input/output registry')
     for p in reg['inputs']+reg['outputs']:
         if p.startswith('/') or '..'in Path(p).parts:raise ValueError('nonrelative registry path')
     pairs=[[p,hashlib.sha256((ROOT/p).read_bytes()).hexdigest()]for p in reg['inputs']]
@@ -45,5 +45,5 @@ def main():
             if not p.is_file() or p.read_bytes()!=data:bad.append(path)
         else:p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(data)
     if bad:print(json.dumps({'mismatches':bad}));return 1
-    print('N16 bundle: inputs=16 outputs=6 matched=6 check='+str(check));return 0
+    print('N16 bundle: inputs=13 outputs=6 matched=6 check='+str(check));return 0
 if __name__=='__main__':raise SystemExit(main())
