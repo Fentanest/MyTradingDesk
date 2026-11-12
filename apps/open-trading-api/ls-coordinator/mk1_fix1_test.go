@@ -87,8 +87,8 @@ func TestMK1Fix1TransientOAuth5xxQuarantinesProd(t *testing.T) {
 	}
 }
 
-// R3: single-key env. Concurrency per (key,TR): while the broker has not
-// answered, does a second concurrent same-TR request wait for the first to complete?
+// R3: execution keeps its send-only interval. Read-response serialization is
+// covered by TestResponseGuardActualEgressAcrossReadTRs after WTS-COORD-PACING.
 func TestMK1Fix1HeldPermitSerializesSameTR(t *testing.T) {
 	var mu sync.Mutex
 	var starts []time.Time
@@ -122,7 +122,11 @@ func TestMK1Fix1HeldPermitSerializesSameTR(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			out, err := e.Execute(context.Background(), chartRequest("ser-"+string(rune('a'+i))))
+			req := executeFixture("CSPAT00601", "execution/account-critical", map[string]any{"CSPAT00601InBlock1": map[string]any{"OrdQty": i + 1}})
+			req.RequestID = "ser-" + string(rune('a'+i))
+			req.LogicalWorkID = req.RequestID
+			req.MaxPhysicalAttempts = 1
+			out, err := e.Execute(context.Background(), req)
 			if err != nil || out.Result != "success" {
 				t.Errorf("concurrent request: %+v err=%v", out, err)
 			}

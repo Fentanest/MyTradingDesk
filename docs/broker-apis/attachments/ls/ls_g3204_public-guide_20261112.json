@@ -1,0 +1,304 @@
+{
+  "code": "g3204",
+  "name": "해외주식 API 차트일주월년별 조회",
+  "transactionPerSec": "1",
+  "request": {
+    "body": [
+      {
+        "element": "g3204InBlock",
+        "name": "g3204InBlock",
+        "type": "Object",
+        "fields": [
+          {
+            "element": "sujung",
+            "name": "수정주가여부(Y:적용N:비적용)",
+            "type": "String",
+            "length": "1"
+          },
+          {
+            "element": "delaygb",
+            "name": "지연구분",
+            "type": "String",
+            "length": "1"
+          },
+          {
+            "element": "keysymbol",
+            "name": "KEY종목코드",
+            "type": "String",
+            "length": "18"
+          },
+          {
+            "element": "exchcd",
+            "name": "거래소코드",
+            "type": "String",
+            "length": "2"
+          },
+          {
+            "element": "symbol",
+            "name": "종목코드",
+            "type": "String",
+            "length": "16"
+          },
+          {
+            "element": "gubun",
+            "name": "주기구분(5:년)",
+            "type": "String",
+            "length": "1"
+          },
+          {
+            "element": "qrycnt",
+            "name": "요청건수(최대-압축:2000비압축:5",
+            "type": "Number",
+            "length": "4"
+          },
+          {
+            "element": "comp_yn",
+            "name": "압축여부(Y:압축N:비압축)",
+            "type": "String",
+            "length": "1"
+          },
+          {
+            "element": "sdate",
+            "name": "시작일자",
+            "type": "String",
+            "length": "8"
+          },
+          {
+            "element": "edate",
+            "name": "종료일자",
+            "type": "String",
+            "length": "8"
+          },
+          {
+            "element": "cts_date",
+            "name": "연속일자",
+            "type": "String",
+            "length": "8"
+          },
+          {
+            "element": "cts_info",
+            "name": "연속정보",
+            "type": "String",
+            "length": "6"
+          }
+        ]
+      }
+    ]
+  },
+  "response": {
+    "body": [
+      {
+        "element": "g3204OutBlock",
+        "name": "g3204OutBlock",
+        "type": "Object",
+        "fields": [
+          {
+            "element": "delaygb",
+            "name": "지연구분",
+            "type": "String",
+            "length": "1"
+          },
+          {
+            "element": "keysymbol",
+            "name": "KEY종목코드",
+            "type": "String",
+            "length": "18"
+          },
+          {
+            "element": "exchcd",
+            "name": "거래소코드",
+            "type": "String",
+            "length": "2"
+          },
+          {
+            "element": "symbol",
+            "name": "종목코드",
+            "type": "String",
+            "length": "16"
+          },
+          {
+            "element": "cts_date",
+            "name": "연속일자",
+            "type": "String",
+            "length": "8"
+          },
+          {
+            "element": "cts_info",
+            "name": "연속정보",
+            "type": "String",
+            "length": "6"
+          },
+          {
+            "element": "rec_count",
+            "name": "레코드카운트",
+            "type": "Number",
+            "length": "7"
+          },
+          {
+            "element": "preopen",
+            "name": "전일시가",
+            "type": "Number",
+            "length": "15.8"
+          },
+          {
+            "element": "prehigh",
+            "name": "전일고가",
+            "type": "Number",
+            "length": "15.8"
+          },
+          {
+            "element": "prelow",
+            "name": "전일저가",
+            "type": "Number",
+            "length": "15.8"
+          },
+          {
+            "element": "preclose",
+            "name": "전일종가",
+            "type": "Number",
+            "length": "15.8"
+          },
+          {
+            "element": "prevolume",
+            "name": "전일거래량",
+            "type": "Number",
+            "length": "16"
+          },
+          {
+            "element": "open",
+            "name": "당일시가",
+            "type": "Number",
+            "length": "15.8"
+          },
+          {
+            "element": "high",
+            "name": "당일고가",
+            "type": "Number",
+            "length": "15.8"
+          },
+          {
+            "element": "low",
+            "name": "당일저가",
+            "type": "Number",
+            "length": "15.8"
+          },
+          {
+            "element": "close",
+            "name": "당일종가",
+            "type": "Number",
+            "length": "15.8"
+          },
+          {
+            "element": "uplimit",
+            "name": "상한가",
+            "type": "Number",
+            "length": "15.8"
+          },
+          {
+            "element": "dnlimit",
+            "name": "하한가",
+            "type": "Number",
+            "length": "15.8"
+          },
+          {
+            "element": "s_time",
+            "name": "장시작시간(HHMMSS)",
+            "type": "String",
+            "length": "6"
+          },
+          {
+            "element": "e_time",
+            "name": "장종료시간(HHMMSS)",
+            "type": "String",
+            "length": "6"
+          },
+          {
+            "element": "dshmin",
+            "name": "동시호가처리시간(MM:분)",
+            "type": "String",
+            "length": "2"
+          }
+        ]
+      },
+      {
+        "element": "g3204OutBlock1",
+        "name": "g3204OutBlock1",
+        "type": "Object",
+        "fields": [
+          {
+            "element": "date",
+            "name": "날짜",
+            "type": "String",
+            "length": "8"
+          },
+          {
+            "element": "open",
+            "name": "시가",
+            "type": "Number",
+            "length": "15.8"
+          },
+          {
+            "element": "high",
+            "name": "고가",
+            "type": "Number",
+            "length": "15.8"
+          },
+          {
+            "element": "low",
+            "name": "저가",
+            "type": "Number",
+            "length": "15.8"
+          },
+          {
+            "element": "close",
+            "name": "종가",
+            "type": "Number",
+            "length": "15.8"
+          },
+          {
+            "element": "volume",
+            "name": "거래량",
+            "type": "Number",
+            "length": "16"
+          },
+          {
+            "element": "amount",
+            "name": "거래대금",
+            "type": "Number",
+            "length": "16"
+          },
+          {
+            "element": "jongchk",
+            "name": "수정구분",
+            "type": "Number",
+            "length": "13"
+          },
+          {
+            "element": "prtt_rate",
+            "name": "수정비율",
+            "type": "Number",
+            "length": "6.2"
+          },
+          {
+            "element": "pricechk",
+            "name": "수정주가반영항목",
+            "type": "Number",
+            "length": "13"
+          },
+          {
+            "element": "ratevalue",
+            "name": "수정비율반영거래대금",
+            "type": "Number",
+            "length": "12"
+          },
+          {
+            "element": "sign",
+            "name": "종가등락구분(1:상한2:상승3:보합",
+            "type": "String",
+            "length": "1"
+          }
+        ]
+      }
+    ]
+  }
+}

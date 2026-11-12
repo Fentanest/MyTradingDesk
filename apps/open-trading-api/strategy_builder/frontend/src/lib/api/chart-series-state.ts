@@ -92,3 +92,20 @@ export function periodicOutcome(
       return { retain: true, note: "차트 갱신 실패 · 이전 시세" };
   }
 }
+
+
+/** One reason vocabulary for minute/period charts in both market adapters. */
+export function transientChartReason(reason?: string | null): boolean {
+  return /^(provider_query_failed|history_consumer_expired|provider_response_invalid)(?:[: ]|$)/.test(reason ?? "");
+}
+export function chartPartialNotice(reason?: string | null): string {
+  if (!transientChartReason(reason)) return "";
+  const cause = reason?.includes("IGW00201") ? "공급자 요청 제한"
+    : reason?.startsWith("history_consumer_expired") ? "응답 지연"
+    : reason?.startsWith("provider_response_invalid") ? "시세 응답 오류" : "공급자 조회 실패";
+  return `일부만 받음 · ${cause} · 다시 조회`;
+}
+export function chartTruncationNotice(truncated: boolean, reason?: string | null): string {
+  if (!truncated) return "";
+  return chartPartialNotice(reason) || (reason === "ls_page_cap" ? "앞 구간 일부 · 조회 범위 상한" : "앞 구간 일부");
+}

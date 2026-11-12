@@ -722,7 +722,16 @@ impl BrokerProvider {
                     return Ok(());
                 }
             };
+            let failure_detail = |payload: &Value| {
+                let code: String = text(payload, "rsp_cd").chars()
+                    .filter(|c| c.is_ascii_alphanumeric()).take(24).collect();
+                format!("provider_query_failed: {tr}/{} HTTP {} {code}", r.key.timeframe, wire.status)
+            };
             if !(200..300).contains(&wire.status) || wire.outcome_unknown {
+                let payload = serde_json::from_str(&wire.raw_payload).unwrap_or(Value::Null);
+                if let Some(observation) = batch.observation.as_mut() {
+                    observation.failure_reason = Some(failure_detail(&payload));
+                }
                 return Err(Failure::query());
             }
             super::display_acquisition::check_page(wire.raw_payload.len(), 0, *calls)?;
@@ -744,6 +753,9 @@ impl BrokerProvider {
                 .and_then(Value::as_str)
                 .is_some_and(|s| !matches!(s, "00000" | "0000" | "00001" | "00136" | "00200"))
             {
+                if let Some(observation) = batch.observation.as_mut() {
+                    observation.failure_reason = Some(failure_detail(&payload));
+                }
                 return Err(Failure::query());
             }
             let rows = payload[format!("{tr}OutBlock1")]

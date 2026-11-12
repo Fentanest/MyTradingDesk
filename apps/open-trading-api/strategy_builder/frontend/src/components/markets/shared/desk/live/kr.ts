@@ -567,6 +567,7 @@ function krChartSeries(
   })) : official, minutes, observation: input, officialRows: official, limit,
     asOf: response.state_as_of ? Date.parse(response.state_as_of) / 1000 : undefined,
     facts: krCandleAuthority(response), error: response.error, liveLegOutcome: response.live_leg_outcome,
+    incompleteReason:response.provider_error_message,
     emptyKind: response.empty_kind,
     empty: {confirmed: !!input || axisConfirmedEmpty(response.empty_kind), fallback: {
       state: "missing_retryable", expectedBucket: minutes == null ? currentSeoulDateDigits() : "",

@@ -293,7 +293,16 @@ func overseasChartLivePlan(period string) overseasChartCachePlan {
 }
 
 // overseasChartCachePlanFor: 응답 내용으로 캐시 등급을 정한다.
+// These are interrupted provider walks, unlike deterministic ls_page_cap.
+func transientChartPrefix(truncated bool, reason string) bool {
+	return truncated && (strings.HasPrefix(reason, "provider_query_failed") ||
+		strings.HasPrefix(reason, "history_consumer_expired") || strings.HasPrefix(reason, "provider_response_invalid"))
+}
+
 func overseasChartCachePlanFor(period, to string, res *overseasChartEngineResponse, now time.Time) overseasChartCachePlan {
+	if res != nil && transientChartPrefix(res.Truncated, res.TruncatedReason) {
+		return overseasChartCachePlan{Tier: "error", TTL: 0, Stale: 0, Reason: "일부 자료 조회 실패 — 다음 조회에서 재시도"}
+	}
 	openLocal, closeLocal := "", ""
 	rows := 0
 	if res != nil {

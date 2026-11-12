@@ -12,19 +12,40 @@ func rateKey(key, tr string) string {
 	}
 	return key + "|" + tr
 }
-func (c *Coordinator) stateOp(fn func(map[string]*trState)) {
+func (c *Coordinator) stateOp(fn func(map[string]*trState)) error {
 	done := make(chan struct{})
+	var tail *ledgerWrite
 	select {
-	case c.stateOps <- func(states map[string]*trState) { fn(states); close(done) }:
+	case c.stateOps <- func(states map[string]*trState) {
+		before := c.ledgerTail()
+		fn(states)
+		after := c.ledgerTail()
+		if after != before {
+			tail = after
+		}
+		close(done)
+	}:
 	case <-c.stop:
-		return
+		return errors.New("LS coordinator stopped")
 	}
 	select {
 	case <-done:
 	case <-c.stop:
+		return errors.New("LS coordinator stopped")
 	}
+	// Persistence is awaited by the caller, never by the scheduler goroutine.
+	if tail != nil {
+		select {
+		case <-tail.done:
+			return tail.err
+		case <-c.stop:
+			return errors.New("LS coordinator stopped")
+		}
+	}
+	return nil
 }
 func (c *Coordinator) setPool(pool *prodCredentialState) {
+	c.restoreKeyHealth(pool) // startup replay may wait for disk; never run it in stateOp.
 	c.stateOp(func(states map[string]*trState) {
 		c.pool = pool
 		if k := pool.key; k != nil {
@@ -43,11 +64,13 @@ func (c *Coordinator) setPool(pool *prodCredentialState) {
 					if old.circuitOpen.After(current.circuitOpen) {
 						current.circuitOpen = old.circuitOpen
 					}
+					if old.responseReady.After(current.responseReady) {
+						current.responseReady = old.responseReady
+					}
 					delete(states, tr)
 				}
 			}
 		}
-		c.restoreKeyHealth(pool)
 	})
 }
 func poolState(states map[string]*trState, key, tr string) *trState {
@@ -77,10 +100,15 @@ func (c *Coordinator) choosePool(queue []*pending, states map[string]*trState, n
 				continue
 			}
 			state := poolState(states, k.ID, p.request.TR)
-			if state.owner != "" {
+			if state.pendingGrant != "" || state.owner != "" {
 				continue
 			}
 			at := state.nextAllowed
+			if p.lane != LaneExecution {
+				if ready := responseDue(state, now); ready.After(at) {
+					at = ready
+				}
+			}
 			if state.circuitOpen.After(at) {
 				at = state.circuitOpen
 			}
@@ -105,11 +133,11 @@ func (c *Coordinator) choosePool(queue []*pending, states map[string]*trState, n
 
 // A held permit excludes subsequent grants on the same (key, TR) while token
 // preparation is pending. The durable send timestamp, not the early grant,
-// starts the next interval. Release ownership at this send boundary so response
-// latency does not serialize subsequent requests on the same (key, TR).
-func (c *Coordinator) BeginSend(permit Permit, key string) error {
+// starts the next interval. Prepared ownership is released here; read responses
+// have their separate bounded completion gate so execution grants stay unchanged.
+func (c *Coordinator) BeginSend(permit Permit, key string, deadline time.Time) error {
 	err := errors.New("coordinator stopped")
-	c.stateOp(func(states map[string]*trState) {
+	persisted := c.stateOp(func(states map[string]*trState) {
 		state := poolState(states, permit.KeyID, permit.TR)
 		if permit.KeyID != key || (permit.held && state.owner != permit.ID) {
 			err = errors.New("credential/permit mismatch")
@@ -121,11 +149,27 @@ func (c *Coordinator) BeginSend(permit Permit, key string) error {
 		}
 		state.nextAllowed = time.Now().Add(c.rates[permit.TR])
 		err = c.persistRate(permit.KeyID, permit.TR, state)
-		if err == nil && permit.held {
+	})
+	if persisted != nil {
+		return persisted
+	}
+	if err != nil {
+		return err
+	}
+	return c.stateOp(func(states map[string]*trState) {
+		state := poolState(states, permit.KeyID, permit.TR)
+		// Disk latency cannot compress actual sends after the durable boundary.
+		state.nextAllowed = time.Now().Add(c.rates[permit.TR])
+		if guardsResponse(permit.Lane) {
+			if deadline.IsZero() {
+				deadline = time.Now().Add(brokerHTTPTimeout)
+			}
+			state.inFlightID, state.inFlightUntil = permit.ID, deadline
+		}
+		if permit.held && state.owner == permit.ID {
 			state.owner = ""
 		}
 	})
-	return err
 }
 func (c *Coordinator) Release(permit Permit) {
 	if !permit.held {
@@ -140,7 +184,8 @@ func (c *Coordinator) Release(permit Permit) {
 	})
 }
 func (c *Coordinator) persistRate(key, tr string, s *trState) error {
-	return c.appendEntry(map[string]any{"kind": "rate_state", "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "key_id": key, "tr": tr, "next_allowed": s.nextAllowed.UTC().Format(time.RFC3339Nano), "circuit_open": s.circuitOpen.UTC().Format(time.RFC3339Nano), "failures": s.failures})
+	_, err := c.queueLedger(map[string]any{"kind": "rate_state", "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "key_id": key, "tr": tr, "next_allowed": s.nextAllowed.UTC().Format(time.RFC3339Nano), "circuit_open": s.circuitOpen.UTC().Format(time.RFC3339Nano), "failures": s.failures}, nil)
+	return err
 }
 func (c *Coordinator) quarantine(key string) {
 	until := c.pool.quarantine(key)
