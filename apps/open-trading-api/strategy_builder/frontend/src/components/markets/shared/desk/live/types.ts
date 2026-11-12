@@ -481,6 +481,10 @@ export type DeskLiveQuoteSnapshot = {
   requestedAxis?: DeskLiveAxis|null;
   requestedAxisOpen?: boolean|null;
   requestedAxisDate?: string;
+  requestedAxisStart?: number | null;
+  requestedAxisIncomplete?: boolean;
+  requestedAxisEnd?: number | null;
+  requestedAxisFallbackBefore?: number | null;
   pollIntervalMs?: number;
   basisMinutes?: number;
   cacheObservedAt?: number | null;
