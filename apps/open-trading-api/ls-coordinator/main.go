@@ -38,25 +38,25 @@ func main() {
 	})
 	mux.HandleFunc("GET /health/ready", func(w http.ResponseWriter, _ *http.Request) {
 		if !egress.orderGuard.Policy.Supported {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "not_ready", "temporary_order_policy": egress.orderGuard.Policy.Readiness()})
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ledger": coordinator.LedgerStatus(), "status": "not_ready", "temporary_order_policy": egress.orderGuard.Policy.Readiness()})
 			return
 		}
 		if err := egress.Ready(); err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "not_ready", "error": err.Error()})
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ledger": coordinator.LedgerStatus(), "status": "not_ready", "error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ready", "rate_table": len(coordinator.rates), "transport_contracts": len(egress.contracts), "temporary_order_policy": egress.orderGuard.Policy.Readiness(), "n18_supervised": egress.n18Readiness()})
+		writeJSON(w, http.StatusOK, map[string]any{"ledger": coordinator.LedgerStatus(), "status": "ready", "rate_table": len(coordinator.rates), "transport_contracts": len(egress.contracts), "temporary_order_policy": egress.orderGuard.Policy.Readiness(), "n18_supervised": egress.n18Readiness()})
 	})
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		if !egress.orderGuard.Policy.Supported {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "not_ready", "temporary_order_policy": egress.orderGuard.Policy.Readiness()})
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ledger": coordinator.LedgerStatus(), "status": "not_ready", "temporary_order_policy": egress.orderGuard.Policy.Readiness()})
 			return
 		}
 		if err := egress.Ready(); err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "not_ready", "error": err.Error()})
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ledger": coordinator.LedgerStatus(), "status": "not_ready", "error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ready", "rate_table": len(coordinator.rates), "transport_contracts": len(egress.contracts), "temporary_order_policy": egress.orderGuard.Policy.Readiness(), "n18_supervised": egress.n18Readiness()})
+		writeJSON(w, http.StatusOK, map[string]any{"ledger": coordinator.LedgerStatus(), "status": "ready", "rate_table": len(coordinator.rates), "transport_contracts": len(egress.contracts), "temporary_order_policy": egress.orderGuard.Policy.Readiness(), "n18_supervised": egress.n18Readiness()})
 	})
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
@@ -109,7 +109,7 @@ func main() {
 	go func() {
 		serverErrors <- server.ListenAndServe()
 	}()
-	watchdogErrors := startWatchdog(coordinator.stop, 2*time.Second, coordinator.Ready)
+	watchdogErrors := startWatchdog(coordinator.stop, 2*time.Second, coordinator.watchdogReady)
 	signalContext, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
 	select {
@@ -123,7 +123,7 @@ func main() {
 	case <-signalContext.Done():
 		// Resolve queued permits first so active HTTP handlers can return a
 		// controlled error while Server.Shutdown drains them.
-		coordinator.Close()
+		coordinator.stopScheduling()
 		shutdownContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := server.Shutdown(shutdownContext); err != nil {

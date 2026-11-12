@@ -96,6 +96,7 @@ import {
   type DeskDomainFetcher,
   type DeskDomainPatch,
   type DeskLiveBookSnapshot,
+  type DeskLiveBookFrame,
   type DeskLiveContext,
   type DeskLiveDomain,
   type DeskLiveOverlay,
@@ -121,6 +122,7 @@ export const ORDERBOOK_STREAM_FRESHNESS_MS = 2_000;
 
 /**
  * 호가 **파이프** 생존 판정 창(ms) — 위의 데이터 신선도와 다른 질문에 답한다.
+ * 2026-11-12: 배지 실시간/보조 조회는 데이터 2초, 이 값은 수신 멎음/단절 구분만.
  *
  * | 질문 | 근거 |
  * | --- | --- |
@@ -254,6 +256,7 @@ type LiveState = {
   tape: DeskTrade[] | null;
   quoteFrameAt: number;
   bookFrameAt: number;
+  bookReceivedOnConnection: boolean;
 };
 
 const EMPTY_LIVE_STATE: LiveState = {
@@ -264,6 +267,7 @@ const EMPTY_LIVE_STATE: LiveState = {
   tape: null,
   quoteFrameAt: 0,
   bookFrameAt: 0,
+  bookReceivedOnConnection: false,
 };
 
 /**
@@ -638,6 +642,7 @@ export function useDeskLiveData({
     quotePollAt: 0,
   });
   const orderbookPollRef = useRef<(() => void) | null>(null);
+  const receivedBookRef = useRef<DeskLiveBookSnapshot | null>(null);
   useEffect(() => {
     freshRef.current.bookAt = null;
   }, [makeCtx, session]);
@@ -823,6 +828,7 @@ export function useDeskLiveData({
       let chartRetryCount = 0;
       let chartRetryTimer: number | null = null;
       let chartFailure: unknown = null;
+      let partialFailureNotice: string | undefined;
       const clearChartRetry = () => {
         if (chartRetryTimer != null) window.clearTimeout(chartRetryTimer);
         chartRetryTimer = null;
@@ -927,7 +933,7 @@ export function useDeskLiveData({
           }).catch(() => { /* The adapter returns an empty indication on lookup failure. */ });
         }
         try {
-          const patch = await withDeskRequestTimeout(controller.signal, async signal => {
+          let patch = await withDeskRequestTimeout(controller.signal, async signal => {
             const read = async () => {
               if (domain === "candles" && context.minuteStartedAt != null && !context.chartValidation) {
                 context.minuteAcquisition = createMinuteAcquisition(signal, context.minuteStartedAt, generation);
@@ -961,6 +967,13 @@ export function useDeskLiveData({
           }, domain === "candles" && context.minuteStartedAt != null && !context.chartValidation
             ? Math.max(0, DESK_HTTP_TIMEOUT_MS - (performance.now() - context.minuteStartedAt))
             : deskDomainTimeoutMs(adapter.market, domain));
+          if (domain === "orderbook" && patch.overlay.orderbookMeta) {
+            const meta = patch.overlay.orderbookMeta;
+            const native = receivedBookRef.current;
+            patch = { ...patch, overlay: { ...patch.overlay, orderbookMeta: {
+              ...meta, streamEvidence: native?.scopeKey === meta.scopeKey ? native ?? undefined : undefined,
+            } } };
+          }
           const current = makeCtx();
           if (controller.signal.aborted || !scopeCurrent() || !responseStillCurrent(
             { code: context.code, session: responseSession(context), generation },
@@ -988,9 +1001,16 @@ export function useDeskLiveData({
           clearBackfill();
           const failedChart = domain === "candles" && (patch.overlay.candleAuthority?.acquisition?.state === "failed" ||
             patch.overlay.candleAuthority?.providerErrorClass === "query_failed");
+          if (failedChart && patch.overlay.candleAuthority?.providerFailureReason?.startsWith("일부만 받음")) {
+            partialFailureNotice ??= patch.overlay.candleAuthority.providerFailureReason;
+            const notice = partialFailureNotice.replace(/다시 조회$/, chartRetryCount < chartRetryDelays.length ? "다시 받는 중" : "다시 조회");
+            patch.overlay.candleAuthority = {...patch.overlay.candleAuthority,providerFailureReason:notice};
+            patch.partialNote = notice;
+            chartFailure = new Error(notice);
+          }
           if (failedChart) chartFailure ??= new Error(patch.partialNote || "차트 조회 실패");
           if (domain === "candles" && !patch.retainOverlay && !failedChart) {
-            clearChartRetry(); chartRetryCount = 0; chartFailure = null;
+            clearChartRetry(); chartRetryCount = 0; chartFailure = null; partialFailureNotice = undefined;
           }
           apply(domain, domain === "candles" && chartFailure
             ? { ...patch, partialNote: errorMessage(chartFailure, "조회 실패") } : patch);
@@ -1335,7 +1355,8 @@ export function useDeskLiveData({
       // LS 스트림이 사다리·강도를 모두 싣는 동안 REST 스냅샷은 완전히 쉰다.
       // 종전 10초 바닥 폴은 LS REST 응답을 먼저 반환해, 주석에 적었던 KIS 전용
       // 예상체결가/량도 실제로는 채우지 못하면서 `/orderbook`과 보조 `/prices`만
-      // 늘렸다. 2초 공백 타이머가 즉시 1회 당기며 이후에는 기존 주기로 폴링한다.
+      // 늘렸다. 호가 프레임이 2초 멎으면 보조 조회를 재개한다.
+      // 하트비트는 연결 생존만 증명하며 데이터 신선도를 연장하지 않는다.
       return freshRef.current.bookAt != null &&
         performance.now() - freshRef.current.bookAt < ORDERBOOK_STREAM_FRESHNESS_MS;
     });
@@ -1486,6 +1507,7 @@ export function useDeskLiveData({
     usAuthority: rules.requiresSessionAuthority ? usAuthority : undefined,
     enabled: streamReady,
     openStream: adapter.openQuoteStream,
+    pollIntervalMs: adapter.intervals.candles,
     onFrames: applyQuoteFrames,
     onRawFrames: applyRawQuoteFrames,
     onDown: handleQuoteDown,
@@ -1633,39 +1655,30 @@ export function useDeskLiveData({
   // ── 호가 스트림(SSE) ──────────────────────────────────────────────────
   // 연결은 **선택 종목 1개**. 이 연결의 체결(tick) 이벤트에서는 체결강도만
   // 취한다 — 가격 권위는 위 시세 스트림 하나로 고정한다(kr.ts 주석 참고).
+  const bookContextRef = useRef(makeCtx);
+  useEffect(() => { bookContextRef.current = makeCtx; }, [makeCtx]);
   useEffect(() => {
     if (!streamReady || !adapter.openOrderbookStream) return;
+    receivedBookRef.current = null;
+    setLiveState(prev => !prev.bookReceivedOnConnection ? prev : { ...prev, bookFrameAt: 0, bookReceivedOnConnection: false });
     let gapTimer: number | null = null;
+    const snapshot = (book: DeskLiveBookFrame, tradeStrength: number | null, syncedAt = book.quotedLabel ?? "호가 시각 없음"): DeskLiveBookSnapshot => ({
+      ...book, tradeStrength, syncedAt, orderbookStrength: deriveOrderbookStrength(book.totalBid,book.totalAsk), spread: ladderSpread(book.asks,book.bids),
+    });
+    const touch = (book: DeskLiveBookFrame) => {
+      freshRef.current.bookAt = book.receivedAt;
+      freshRef.current.bookPipeAt = Date.now();
+      if (gapTimer != null) window.clearTimeout(gapTimer);
+      gapTimer = window.setTimeout(() => { gapTimer = null; orderbookPollRef.current?.(); }, Math.max(0,book.receivedAt+ORDERBOOK_STREAM_FRESHNESS_MS-performance.now()));
+    };
     const close = adapter.openOrderbookStream(
-      makeCtx(),
+      bookContextRef.current(),
       (book, tradeStrength, syncedAt) => {
         const now = Date.now();
-        freshRef.current.bookAt = book.receivedAt;
-        if (gapTimer != null) window.clearTimeout(gapTimer);
-        gapTimer = window.setTimeout(() => {
-          gapTimer = null;
-          orderbookPollRef.current?.();
-        }, Math.max(0, book.receivedAt + ORDERBOOK_STREAM_FRESHNESS_MS - performance.now()));
-        // 호가 프레임도 당연히 파이프 생존이다 — 하트비트만 찍으면 프레임이
-        // 쏟아지는 본장에서 최대 5초의 공백이 생긴다.
-        freshRef.current.bookPipeAt = now;
-        setLiveState((prev) => ({
-          ...prev,
-          book: {
-            code: book.code,
-            asks: book.asks,
-            bids: book.bids,
-            // REST 스냅샷(kr.ts fetchOrderbook)과 **같은 정의**를 써야 스트림/폴이
-            // 오갈 때 호가강도 숫자가 튀지 않는다.
-            orderbookStrength: deriveOrderbookStrength(book.totalBid, book.totalAsk),
-            tradeStrength,
-            spread: ladderSpread(book.asks, book.bids),
-            syncedAt,
-            ts: book.ts,
-            receivedAt: book.receivedAt,
-          },
-          bookFrameAt: now,
-        }));
+        touch(book);
+        const native = snapshot(book,tradeStrength,syncedAt);
+        if (!receivedBookRef.current || receivedBookRef.current.receivedAt <= native.receivedAt) receivedBookRef.current = native;
+        setLiveState(prev => ({ ...prev, book: native, bookFrameAt: now, bookReceivedOnConnection: true }));
         // 사다리·강도는 위 `live.book` 하나로 끝났다(소비자가 5Hz 로 읽는다).
         // 여기서는 status 칩만 1Hz 로 갱신한다 — overlay 미러는 두지 않는다.
         // 예상체결은 별도 auction 이벤트/상태가 소유한다.
@@ -1673,11 +1686,18 @@ export function useDeskLiveData({
           statusThrottleRef.current.bookAt = now;
           setStatus((prev) => ({
             ...prev,
-            orderbook: { origin: "live", syncedAt, error: prev.orderbook.error },
+            orderbook: { origin: "live", syncedAt, error: undefined },
           }));
         }
       },
       (error) => {
+        if (gapTimer != null) { window.clearTimeout(gapTimer); gapTimer = null; }
+        freshRef.current.bookPipeAt = 0;
+        freshRef.current.bookAt = null;
+        receivedBookRef.current = null;
+        setLiveState(prev => ({ ...prev, bookFrameAt: 0, bookReceivedOnConnection: false }));
+        setStreamAlive((prev) => ({ ...prev, bookPipe: false, book: false }));
+        orderbookPollRef.current?.();
         setStatus((prev) => ({ ...prev, orderbook: { ...prev.orderbook, error } }));
       },
       // 하트비트/축 프레임 — 데이터는 없지만 파이프가 살아 있다는 신호다.
@@ -1686,12 +1706,18 @@ export function useDeskLiveData({
         freshRef.current.bookPipeAt = Date.now();
       },
       (auction) => { auctionRevision.current += 1; setOverlay((prev) => ({ ...prev, auction })); },
+      (book, strength) => {
+        const first = receivedBookRef.current == null;
+        const native = snapshot(book,strength);
+        receivedBookRef.current = native; touch(book);
+        if (first) setLiveState(prev => ({ ...prev, book: native, bookFrameAt: Date.now(), bookReceivedOnConnection: true }));
+      },
     );
     return () => {
       close();
       if (gapTimer != null) window.clearTimeout(gapTimer);
     };
-  }, [streamReady, session, adapter, makeCtx]);
+  }, [streamReady, session, adapter, selectedCode]);
 
   // 체결 테이프 전용 스트림 — `openQuoteStream` 이 없는 시장(us)만 사용한다.
   // 둘 다 열면 같은 md:tick 채널을 두 연결로 받게 되므로 배타적이다.
@@ -1995,6 +2021,7 @@ export function useDeskLiveData({
     () => ({
       ...liveState,
       byCode: quoteStream.byCode,
+      displayByCode: quoteStream.displayByCode,
       // 선택 종목 조회는 훅이 대신 한다 — 소비자가 어댑터 코드 정규화 규칙을
       // 알 필요가 없다(`normalizeCode` 는 어댑터 사정이다).
       selected: quoteStream.byCode[selectedCode] ?? null,
@@ -2002,24 +2029,24 @@ export function useDeskLiveData({
       // 숨김 cleanup 직후에도 이전 freshness state가 잠깐 남을 수 있으므로 화면에는
       // 즉시 false를 노출한다. 복귀 후 새 프레임/heartbeat가 다시 살린다.
       quoteStreamAlive: pageVisible && streamAlive.quote,
-      // 데이터 신선도 — **어느 사다리를 그릴지**와 폴 게이트의 근거다.
-      // 스트림 프레임이 굶으면 REST 폴 스냅샷으로 갈아타야 하므로 여기는
-      // 하트비트가 아니라 호가 프레임 도착을 봐야 한다.
+      // 2초 프레임 공백은 보조 조회 조건이며 배지의 장애 증거가 아니다.
       bookStreamAlive: pageVisible && streamAlive.book,
-      // 파이프 생존 — **연결 배지**의 근거다. 호가가 안 움직이는 것(조용한
-      // 시장)과 연결이 끊긴 것은 다른 사건인데 종전에는 같은 값으로 답했다.
+      // 파이프 생존 + 실제 첫 수신 + 보조 조회 시각/내용의 대조로 배지를 정한다.
       bookPipeAlive: pageVisible && streamAlive.bookPipe,
+      bookFrameSeen: streamReady && pageVisible && liveState.bookReceivedOnConnection,
       bookPipeNote,
       ticks,
     }),
     [
       liveState,
       quoteStream.byCode,
+      quoteStream.displayByCode,
       selectedCode,
       streamAlive,
       ticks,
       sparkNote,
       pageVisible,
+      streamReady,
       bookPipeNote,
     ],
   );

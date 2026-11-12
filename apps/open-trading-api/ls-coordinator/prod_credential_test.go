@@ -17,7 +17,7 @@ import (
 )
 
 func chartRequest(id string) ExecuteRequest {
-	r := executeFixture("t8451", "interactive", map[string]any{"t8451InBlock": map[string]string{"shcode": "005930"}})
+	r := executeFixture("t8451", "interactive", map[string]any{"t8451InBlock": map[string]string{"shcode": "005930", "exchgubun": "K"}})
 	r.RequestID = id
 	return r
 }

@@ -384,3 +384,26 @@ for (const market of ['kr','us'] as const) {
     assert.equal(patch.overlay.candleAuthority?.providerFailureReason,'일부 구간을 받지 못했습니다');
   });
 }
+
+
+test("minute and period interruptions share Korean causes, received rows and a distinct cap notice", async () => {
+  const {chartPartialNotice,chartTruncationNotice}=await import("@/lib/api/chart-series-state");
+  for(const [reason,cause] of [
+    ["provider_query_failed: g3204/W HTTP 500 IGW00201","공급자 요청 제한"],
+    ["provider_query_failed: g3203/1m HTTP 503","공급자 조회 실패"],
+    ["history_consumer_expired: g3204/W","응답 지연"],
+    ["provider_response_invalid","시세 응답 오류"],
+  ]) {
+    const note=`일부만 받음 · ${cause} · 다시 조회`;
+    assert.equal(chartPartialNotice(reason),note);
+    for(const minutes of [undefined,1]) {
+      const projected=projectChartSeries({rows:[row(6000)],minutes,incompleteReason:reason,facts:{state:"not_expected"}});
+      assert.equal(projected.candles.length,1);
+      assert.equal(projected.authority.providerFailureReason,note);
+      assert.equal(projected.authority.providerErrorClass,"query_failed");
+    }
+  }
+  assert.equal(chartTruncationNotice(true,"ls_page_cap"),"앞 구간 일부 · 조회 범위 상한");
+  assert.equal(chartPartialNotice("ls_page_cap"),"");
+  assert.equal(chartTruncationNotice(false,"provider_query_failed"),"");
+});

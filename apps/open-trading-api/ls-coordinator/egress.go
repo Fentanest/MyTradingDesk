@@ -30,6 +30,8 @@ import (
 	"time"
 )
 
+const brokerHTTPTimeout = 25 * time.Second
+
 type trContract struct {
 	Path  string
 	Order bool
@@ -216,7 +218,7 @@ func NewEgress(coordinator *Coordinator, dataRoot string) (*Egress, error) {
 		coordinator: coordinator,
 		baseURL:     strings.TrimRight(envDefault("LS_PROD_URL", "https://openapi.ls-sec.co.kr:8080"), "/"),
 		appKey:      appKey, appSecret: appSecret,
-		http: &http.Client{Timeout: 25 * time.Second}, contracts: officialTRContracts(),
+		http: &http.Client{Timeout: brokerHTTPTimeout}, contracts: officialTRContracts(),
 		authSecrets: secrets, authRequired: authRequired, tokens: map[string]tokenEntry{}, tokenPending: map[string]chan struct{}{},
 		completed: map[string]dedupeEntry{}, inflight: map[string]chan struct{}{},
 		orderJournal: newOrderJournal(dataRoot),
@@ -412,6 +414,20 @@ func validateExecuteRequest(req ExecuteRequest, contract trContract) error {
 	for key := range object {
 		if !strings.HasPrefix(key, req.TR+"InBlock") {
 			return fmt.Errorf("body block %q does not belong to TR %s", key, req.TR)
+		}
+	}
+	if req.TR == "t8451" {
+		// docs/broker-apis LS t8451: exchgubun is a required 1-character field
+		// (K:KRX / N:NXT / U:통합). The broker silently treats any other value as
+		// KRX, which would return the wrong venue's series without an error, so an
+		// empty or unknown code is rejected before any send.
+		var blocks map[string]map[string]any
+		if json.Unmarshal(req.Body, &blocks) != nil {
+			return errors.New("t8451 input block must be an object")
+		}
+		venue, _ := blocks["t8451InBlock"]["exchgubun"].(string)
+		if venue != "K" && venue != "N" && venue != "U" {
+			return errors.New("t8451 exchgubun must be K, N or U")
 		}
 	}
 	lane, err := parseLane(req.Lane)
@@ -850,7 +866,8 @@ func (e *Egress) checkCredentialBoundary(permit Permit, entry tokenEntry, reques
 	if _, ok := e.pool.credential(permit.KeyID); !ok {
 		return errors.New("credential policy mismatch")
 	}
-	return e.coordinator.BeginSend(permit, entry.keyID)
+	deadline, _ := request.Context().Deadline()
+	return e.coordinator.BeginSend(permit, entry.keyID, deadline)
 }
 
 func (e *Egress) issueToken(ctx context.Context, profile, appKey, appSecret, logical string) (string, time.Time, error) {
@@ -875,7 +892,7 @@ func (e *Egress) issueToken(ctx context.Context, profile, appKey, appSecret, log
 	if err := e.coordinator.AppendTransportEvent(permit, "send_started", started, "", "ls-coordinator-egress"); err != nil {
 		return "", time.Time{}, err
 	}
-	if err := e.coordinator.BeginSend(permit, keyFingerprint(appKey)); err != nil {
+	if err := e.coordinator.BeginSend(permit, keyFingerprint(appKey), time.Time{}); err != nil {
 		return "", time.Time{}, err
 	}
 	client := *e.http
@@ -906,7 +923,7 @@ func (e *Egress) issueToken(ctx context.Context, profile, appKey, appSecret, log
 			log.Printf("LS credential observation recorder failed: %v", err)
 		}
 	}
-	e.coordinator.Report(Report{KeyID: permit.KeyID, ID: permit.ID, Caller: "ls-coordinator-egress", TR: "oauth2-token", Lane: permit.Lane, Sent: true, Result: result, Done: true, Detail: fmt.Sprintf("HTTP %d", status)})
+	e.coordinator.ReportTransport(ctx, transportErr, Report{KeyID: permit.KeyID, ID: permit.ID, Caller: "ls-coordinator-egress", TR: "oauth2-token", Lane: permit.Lane, Sent: true, Result: result, Done: true, Detail: fmt.Sprintf("HTTP %d", status)})
 	if transportErr != nil {
 		return "", time.Time{}, transportErr
 	}
@@ -1105,6 +1122,17 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 		copied := *e.http
 		copied.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		client := &copied
+		if guardsResponse(permit.Lane) {
+			// Share the existing HTTP upper bound with the scheduler's flight lease.
+			// Orders/account-critical requests keep their original context and timing.
+			timeout := client.Timeout
+			if timeout <= 0 {
+				timeout = brokerHTTPTimeout
+			}
+			sendContext, cancelSend := context.WithTimeout(httpReq.Context(), timeout)
+			defer cancelSend()
+			httpReq = httpReq.WithContext(sendContext)
+		}
 		if err := e.checkCredentialBoundary(permit, entry, httpReq); err != nil {
 			if errors.Is(err, errCredentialUnavailable) {
 				e.coordinator.Release(permit)
@@ -1205,7 +1233,7 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 				out = normalized
 			}
 		}
-		e.coordinator.Report(Report{KeyID: permit.KeyID, ID: permit.ID, Caller: req.Caller, TR: req.TR, Lane: permit.Lane, Cursor: req.Cursor, WorkUnit: req.LogicalWorkID, Sent: true, Result: out.Result, Progress: out.Result == "success", Done: true, Detail: fmt.Sprintf("request_id=%s HTTP=%d broker_wait_ms=%d", req.RequestID, status, out.BrokerWaitMS)})
+		e.coordinator.ReportTransport(ctx, transportErr, Report{KeyID: permit.KeyID, ID: permit.ID, Caller: req.Caller, TR: req.TR, Lane: permit.Lane, Cursor: req.Cursor, WorkUnit: req.LogicalWorkID, Sent: true, Result: out.Result, Progress: out.Result == "success", Done: true, Detail: fmt.Sprintf("request_id=%s HTTP=%d broker_wait_ms=%d", req.RequestID, status, out.BrokerWaitMS)})
 		var orderJournalErr error
 		if contract.Order {
 			orderJournalErr = e.orderJournal.appendTerminal(req, fingerprint, out)

@@ -1,3 +1,5 @@
+import { createDeskOrderbookStream } from "./orderbook-stream";
+import { transientChartReason, chartTruncationNotice } from "@/lib/api/chart-series-state";
 import { buildTodaySeriesPatch, projectTodayPoints } from "./today-intraday";
 import { fetchLastDeskOrderbook } from "./orderbook";
 import { registerWebSessionCache } from "@/lib/api/web-session";
@@ -369,7 +371,9 @@ async function loadUsChart(
         series.sessionForming?.reason, minute);
       chartSeriesState({count: series.bars.length, error: series.error, liveError: series.liveError,
         liveLegOutcome: series.liveLegFailed ? "error" : undefined, emptyKind: series.emptyKind, retain: periodic.retain});
-      if (series.currentBarState === "missing_retryable" || periodic.retain) {
+      if (series.truncated && transientChartReason(series.truncatedReason)) {
+        if (chartCache.get(key)?.promise === promise) chartCache.delete(key);
+      } else if (series.currentBarState === "missing_retryable" || periodic.retain) {
         restorePrior();
       } else {
         const entry = chartCache.get(key);
@@ -407,7 +411,7 @@ function chartSourceNote(series: OverseasLsChartSeries): string {
   if (series.stale) notes.push("마지막 조회");
   if (series.error) notes.push("조회 실패");
   if (series.liveError) notes.push("일부 조회 실패");
-  if (series.truncated) notes.push("앞 구간 일부");
+  if (series.truncated) notes.push(chartTruncationNotice(true,series.truncatedReason));
   if (series.labelingNote) notes.push(series.labelingNote);
   return notes.join(" · ");
 }
@@ -696,6 +700,7 @@ async function loadUsPeriodCandles(
   const periodic = periodicOutcome(series.deskChart?.periodicCheck, validation, series.sessionForming?.reason);
   const normalizedSeries = projectChartSeries({rows: toDeskCandles(series.bars, unsettledBarTs), facts: candleAuthority(series),
     error: series.error, liveError: series.liveError, liveLegOutcome: series.liveLegFailed ? "error" : undefined, emptyKind: series.emptyKind,
+    incompleteReason: series.truncated ? series.truncatedReason : undefined,
     retain: periodic.retain, notes: [sourceNote],
     emptyNotes: [emptySeriesNote({unitLabel: ({D:"일봉", W:"주봉", M:"월봉", Y:"연봉"})[period], detail: series.emptyReason}),
       series.currentBarState === "not_expected" ? undefined : "차트 다시 조회 중"],
@@ -763,7 +768,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     if (!series.deskChart || series.deskChart.state !== "available") {
       notes.push("분봉 확인 필요");
     }
-    if (series.truncated) notes.push("앞 구간 일부");
+    if (series.truncated) notes.push(chartTruncationNotice(true,series.truncatedReason));
     if (!series.deskChart?.generations.policy) {
       notes.push("갱신 상태 확인 필요");
     }
@@ -784,6 +789,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       rows: realMinutes, observation: series.deskChart?.apiObservation, minutes,
       asOf: series.deskChart?.asOf ?? (series.stateAsOf ? Date.parse(series.stateAsOf) / 1000 : undefined), native: !usMinuteGridExact(minutes),
       facts: candleAuthority(series), error: series.error, liveError: series.liveError,
+      incompleteReason: series.truncated ? series.truncatedReason : undefined,
       hasDisplayedCandles: ctx.hasDisplayedCandles,
       liveLegOutcome: series.liveLegFailed ? "error" : undefined, emptyKind: series.emptyKind, retain: periodic.retain,
       notes: periodic.retain ? [periodic.note] : notes, emptyNotes: [emptySeriesNote({axisLabel: seriesAxisLabel(axis), unitLabel: `${ctx.timeframe}봉`, detail: series.emptyReason})],
@@ -1323,6 +1329,7 @@ export const usDeskLiveAdapter: DeskLiveAdapter = {
   fetchRelativeStrength,
   periodicChartCheck: true,
   fetchOrderbook,
+  openOrderbookStream: createDeskOrderbookStream("us", normalizeSymbol),
   // openTapeStream 은 **의도적으로 없다.** 체결 테이프는 아래 openQuoteStream 의
   // 프레임에서 만들어진다 — 같은 md:tick 채널을 두 연결로 받으면 순서 역전으로
   // 현재가가 뒤로 튄다(kr.ts 와 같은 근거). 훅도 두 필드를 배타적으로 다룬다.

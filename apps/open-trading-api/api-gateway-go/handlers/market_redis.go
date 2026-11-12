@@ -386,11 +386,16 @@ func marketRedisOrderbookStream(d *Deps) fiber.Handler {
 		// 호가창 헤더에 찍히면 CLAUDE.md 12 위반이다.
 		busVenue := lsBusVenue(c.UserContext(), d)
 		requested := strings.TrimSpace(c.Query("market"))
+		overseas := requested == "us"
+		requestedSession := strings.Clone(c.Query("session"))
+		if overseas && requestedSession != "premarket" && requestedSession != "regular" && requestedSession != "after" && requestedSession != "daytime" {
+			return errJSON(c, fiber.StatusBadRequest, "valid session query required")
+		}
 		requestedVenue := busVenue
-		if requested != "" {
+		if requested != "" && !overseas {
 			requestedVenue = venueForMarket(requested)
 		}
-		tickAxisOK := requestedVenue == busVenue
+		tickAxisOK := !overseas && requestedVenue == busVenue
 		return serveSSE(c, func(ctx context.Context, s *sseStream) {
 			if !s.Emit("axis", fiber.Map{
 				"bus_venue": busVenue, "requested_venue": requestedVenue, "tick_serving": tickAxisOK, "capabilities": auctionCapabilities(),
@@ -398,7 +403,7 @@ func marketRedisOrderbookStream(d *Deps) fiber.Handler {
 				return
 			}
 			var auctionChanges <-chan struct{}
-			if auctionEnabled() {
+			if !overseas && auctionEnabled() {
 				noteDeskAuctionDemand(d, codes, requestedVenue, time.Now())
 				var cleanup func()
 				auctionChanges, cleanup = md.AuctionChanges(ctx, requestedVenue, codes)
@@ -408,7 +413,7 @@ func marketRedisOrderbookStream(d *Deps) fiber.Handler {
 			emitAuctions := func() bool { return emitter.emit(s, readAuctions(ctx, d, codes, requestedVenue, time.Now())) }
 			var resetAuctionTimer func(time.Duration)
 			var auctionTick <-chan time.Time
-			if auctionEnabled() {
+			if !overseas && auctionEnabled() {
 				if !emitAuctions() {
 					return
 				}
@@ -443,7 +448,11 @@ func marketRedisOrderbookStream(d *Deps) fiber.Handler {
 					if !ok {
 						return
 					}
-					if requested != "" {
+					if overseas {
+						if !strings.HasPrefix(book.Market, "us") || book.SessionCode != requestedSession {
+							continue
+						}
+					} else if requested != "" {
 						view := orderbookForVenue(book, book.Code, requestedVenue)
 						if !view.Present {
 							continue // 그 축이 없는 프레임은 흘리지 않는다
@@ -464,7 +473,7 @@ func marketRedisOrderbookStream(d *Deps) fiber.Handler {
 						return
 					}
 				case <-s.Heartbeat:
-					if auctionEnabled() {
+					if !overseas && auctionEnabled() {
 						noteDeskAuctionDemand(d, codes, requestedVenue, time.Now())
 					}
 					// The open desk keeps its KIS reserved orderbook slot (F1 D3).

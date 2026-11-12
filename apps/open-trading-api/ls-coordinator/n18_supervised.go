@@ -179,7 +179,7 @@ func (e *Egress) n18ExecuteOwned(ctx context.Context, req ExecuteRequest, finger
 		normalized = orderProjectionFailure(out)
 	}
 	out = normalized
-	e.coordinator.Report(Report{KeyID: permit.KeyID, ID: permit.ID, Caller: req.Caller, TR: req.TR, Lane: permit.Lane, WorkUnit: req.LogicalWorkID, Sent: result.Sent, Result: out.Result, Done: true, Progress: out.Result == "success"})
+	e.coordinator.ReportTransport(ctx, sendErr, Report{KeyID: permit.KeyID, ID: permit.ID, Caller: req.Caller, TR: req.TR, Lane: permit.Lane, WorkUnit: req.LogicalWorkID, Sent: result.Sent, Result: out.Result, Done: true, Progress: out.Result == "success"})
 	if err = e.orderJournal.appendTerminal(req, fingerprint, out); err != nil {
 		out.OutcomeUnknown = true
 		out.Result = "outcome_unknown"
