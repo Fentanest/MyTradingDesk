@@ -3,6 +3,8 @@ use crate::n18_order_guard::{self as guard, ExecutionWindow, Operation};
 use anyhow::{Context, Result};
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use serde_json::Value;
+#[path = "order_input_roundtrip.rs"]
+pub(crate) mod roundtrip;
 
 pub(crate) fn resolve(
     root: &str,
@@ -478,9 +480,8 @@ pub(crate) fn for_gateway(
 
 /// Same existing shared key as fill/N18, with a distinct purpose domain.
 /// Callers sign and send these exact bytes; neither keys nor signatures are logged.
-pub(crate) fn sign_gateway_order_input(raw: &[u8]) -> Result<String> {
-    use hmac::{Hmac, Mac};
-    use sha2::Sha256;
+fn gateway_order_input_mac(raw: &[u8]) -> Result<hmac::Hmac<sha2::Sha256>> {
+    use hmac::Mac;
     let path = std::env::var("FILL_STREAM_SECRET_FILE")
         .unwrap_or_else(|_| "/run/secrets/ls_coordinator_api_gateway".into());
     let key = std::fs::read(path)?;
@@ -489,11 +490,24 @@ pub(crate) fn sign_gateway_order_input(raw: &[u8]) -> Result<String> {
         key.len() >= 32 && key.len() <= 4096,
         "internal order authentication unavailable"
     );
-    let mut mac = Hmac::<Sha256>::new_from_slice(key)
+    let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(key)
         .map_err(|_| anyhow::anyhow!("internal order authentication unavailable"))?;
     mac.update(b"mytradingdesk:n18:v1:watchbot-input:v1\0");
     mac.update(raw);
-    Ok(hex::encode(mac.finalize().into_bytes()))
+    Ok(mac)
+}
+pub(crate) fn sign_gateway_order_input(raw: &[u8]) -> Result<String> {
+    use hmac::Mac;
+    Ok(hex::encode(
+        gateway_order_input_mac(raw)?.finalize().into_bytes(),
+    ))
+}
+pub(crate) fn verify_gateway_order_input(raw: &[u8], signature: &str) -> Result<bool> {
+    use hmac::Mac;
+    let Ok(bytes) = hex::decode(signature) else {
+        return Ok(false);
+    };
+    Ok(gateway_order_input_mac(raw)?.verify_slice(&bytes).is_ok())
 }
 
 #[cfg(test)]

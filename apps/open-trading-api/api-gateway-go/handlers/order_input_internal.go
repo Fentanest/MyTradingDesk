@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -21,6 +22,14 @@ const orderInputPurpose = "watchbot-input:v1"
 const orderInputSignature = "X-Order-Input-Signature"
 
 type orderInputKey struct{}
+type orderInputRoundtripKey struct{}
+
+const orderInputRPCField = "_watch_bot_order_input"
+
+type orderInputRoundtrip struct {
+	RawBase64 string `json:"raw_base64"`
+	Signature string `json:"signature"`
+}
 type trustedInputBounds struct {
 	SessionEnd int64
 	InputEnd   int64
@@ -265,7 +274,8 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 		if len(raw) > orderguard.MaxCommandBytes || d.FillStream == nil || len(d.FillStream.key) < 32 {
 			return inputUnknown(c, 503, "order_input_auth_unavailable")
 		}
-		if !orderguard.Verify(d.FillStream.key, orderInputPurpose, raw, c.Get(orderInputSignature)) {
+		signature := strings.Clone(c.Get(orderInputSignature))
+		if !orderguard.Verify(d.FillStream.key, orderInputPurpose, raw, signature) {
 			return inputUnknown(c, 403, "order_input_auth_failed")
 		}
 		var envelope orderInputEnvelope
@@ -331,7 +341,7 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 			_ = c.Status(422).JSON(fiber.Map{"status": "error", "blocked": true, "sent": false, "phase": "admission_rejected", "code": code, "message": message})
 			return finish()
 		}
-		if envelope.Version != 1 || envelope.Profile != "prod" || (envelope.Provider != "kiwoom" && envelope.Provider != "ls" && envelope.Provider != "toss") || (envelope.Market != "kr" && envelope.Market != "us") || envelope.UserID == "" || len(envelope.UserID) > 128 || strings.ContainsAny(envelope.UserID, "\r\n\x00") {
+		if envelope.Version != 1 || envelope.Profile != "prod" || (envelope.Provider != "kiwoom" && envelope.Provider != "ls" && envelope.Provider != "toss" && !(envelope.Provider == "kis" && envelope.Market == "us")) || (envelope.Market != "kr" && envelope.Market != "us") || envelope.UserID == "" || len(envelope.UserID) > 128 || strings.ContainsAny(envelope.UserID, "\r\n\x00") {
 			return reject("order_input_invalid", "내부 주문 요청을 확인할 수 없어 전송하지 않았습니다")
 		}
 		if envelope.SessionEnd <= 0 || envelope.InputEnd <= 0 || envelope.Reason != "decision_input" || orderguard.StrictJSON(envelope.Order) != nil || !bytes.HasPrefix(bytes.TrimSpace(envelope.Order), []byte("{")) {
@@ -342,6 +352,9 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 		ctx = orderguard.WithSubmissionID(ctx, "watchbot-"+orderguard.Digest([]byte(envelope.RequestID)))
 		c.SetUserContext(ctx)
 		c.Locals(orderInputKey{}, trustedInputBounds{envelope.SessionEnd, envelope.InputEnd, envelope.Reason})
+		if envelope.Provider == "kis" {
+			c.Locals(orderInputRoundtripKey{}, orderInputRoundtrip{base64.StdEncoding.EncodeToString(raw), signature})
+		}
 		c.Request().Header.Del("Cookie")
 		c.Request().Header.Del("Origin")
 		c.Request().Header.Del(orderInputSignature)
@@ -374,6 +387,11 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 				body["phase"] = "admission_rejected"
 			} else if _, exists := body["sent"]; !exists {
 				body["sent"] = nil
+				if _, kisProof := c.Locals(orderInputRoundtripKey{}).(orderInputRoundtrip); kisProof {
+					body["outcome"] = "outcome_unknown"
+					body["error_code"] = "result_indeterminate"
+					body["message"] = "주문 전송 결과를 확인할 수 없습니다. 주문 내역을 확인해 주세요."
+				}
 			}
 			status := c.Response().StatusCode()
 			_ = c.Status(status).JSON(body)

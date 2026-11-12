@@ -82,6 +82,13 @@ func callJSONWithAuthMutate(
 	if mutate != nil {
 		mutate(payload)
 	}
+	// Public requests never supply proof. Only the authenticated internal
+	// receiver creates this Local; append after mutation/audit snapshots.
+	delete(payload, orderInputRPCField)
+	proof, hasProof := c.Locals(orderInputRoundtripKey{}).(orderInputRoundtrip)
+	if hasProof && path == "/api/orders/proxy" {
+		payload[orderInputRPCField] = proof
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return 0, nil, "", fiber.NewError(fiber.StatusInternalServerError, err.Error())
@@ -97,6 +104,9 @@ func callJSONWithAuthMutate(
 	}
 	req.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
 
+	if hasProof && path == "/api/orders/proxy" {
+		orderguard.MarkSubmissionDispatched(c.UserContext())
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return 0, nil, "", fiber.NewError(fiber.StatusBadGateway, err.Error())

@@ -339,6 +339,36 @@ struct OrderTransport {
     now: std::sync::Arc<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>,
     policy: crate::n18_order_guard::Policy,
 }
+#[derive(Debug)]
+pub(crate) struct OrderOutcomeUnknown {
+    pub(crate) execute_entered: bool,
+    pub(crate) retry_guard_code: String,
+}
+impl std::fmt::Display for OrderOutcomeUnknown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "order outcome unknown: execute_entered={} retry_guard={}",
+            self.execute_entered, self.retry_guard_code
+        )
+    }
+}
+impl std::error::Error for OrderOutcomeUnknown {}
+fn order_boundary_error(error: anyhow::Error, execute_entered: bool) -> anyhow::Error {
+    if !execute_entered {
+        return error;
+    }
+    let code = error
+        .downcast_ref::<crate::n18_order_guard::Denial>()
+        .map(|d| d.code.clone())
+        .unwrap_or_else(|| "order_guard_unavailable".into());
+    OrderOutcomeUnknown {
+        execute_entered: true,
+        retry_guard_code: code,
+    }
+    .into()
+}
+
 impl OrderTransport {
     fn production() -> &'static Self {
         static TRANSPORT: std::sync::OnceLock<OrderTransport> = std::sync::OnceLock::new();
@@ -387,8 +417,10 @@ impl OrderTransport {
         max_attempts: u32,
         window: Option<crate::n18_order_guard::ExecutionWindow>,
     ) -> Result<serde_json::Value> {
+        let mut execute_entered = false;
         for attempt in 1..=max_attempts {
-            self.check(path, tr, body, window)?;
+            self.check(path, tr, body, window)
+                .map_err(|e| order_boundary_error(e, execute_entered))?;
             let started_at = std::time::Instant::now();
             let hk = hashkey_at(hash_client, &self.base, creds, body).await.ok();
             let mut request = self.client.post(format!("{}{}", self.base, path));
@@ -400,9 +432,14 @@ impl OrderTransport {
                 || request.url().query().is_some()
                 || request.url().fragment().is_some()
             {
-                return Err(crate::n18_order_guard::invalid());
+                return Err(order_boundary_error(
+                    crate::n18_order_guard::invalid(),
+                    execute_entered,
+                ));
             }
-            self.check(path, tr, body, window)?;
+            self.check(path, tr, body, window)
+                .map_err(|e| order_boundary_error(e, execute_entered))?;
+            execute_entered = true;
             let response = self.client.execute(request).await.context("order send")?;
             let status = response.status();
             let text = match response.text().await {
@@ -907,3 +944,79 @@ mod tests {
 #[cfg(test)]
 #[path = "order_reservation_tests.rs"]
 mod order_reservation_tests;
+
+// Test-only factory: no credentials are loaded and only IP-literal loopback HTTP is allowed.
+#[cfg(test)]
+fn loopback_order_transport(
+    base: &str,
+    now: std::sync::Arc<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>,
+) -> Result<(OrderTransport, reqwest::Client, Credentials)> {
+    let url = reqwest::Url::parse(base)?;
+    let ip: std::net::IpAddr = url.host_str().context("fixture host")?.parse()?;
+    anyhow::ensure!(
+        url.scheme() == "http"
+            && ip.is_loopback()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.path() == "/",
+        "loopback fixture only"
+    );
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(2))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let transport = OrderTransport {
+        client: client.clone(),
+        base: base.trim_end_matches('/').into(),
+        now,
+        policy: crate::n18_order_guard::Policy::parse(include_bytes!(
+            "../../contracts/temporary-order-policy.json"
+        )),
+    };
+    let creds = Credentials {
+        app_key: "fixture-key".into(),
+        app_sec: "fixture-secret".into(),
+        access_token: "fixture-token".into(),
+    };
+    Ok((transport, client, creds))
+}
+#[cfg(test)]
+pub(crate) async fn submit_order_in_window_at_loopback(
+    base: &str,
+    now: std::sync::Arc<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>,
+    req: &OrderRequest,
+    window: crate::n18_order_guard::ExecutionWindow,
+) -> Result<serde_json::Value> {
+    let (transport, client, creds) = loopback_order_transport(base, now)?;
+    transport
+        .submit(
+            &client,
+            &creds,
+            order_path(),
+            order_tr_id(Mode::Prod, req.side),
+            &order_body(req),
+            1,
+            Some(window),
+        )
+        .await
+}
+#[cfg(test)]
+pub(crate) async fn submit_raw_post_in_window_at_loopback(
+    base: &str,
+    now: std::sync::Arc<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>,
+    path: &str,
+    tr: &str,
+    body: &serde_json::Value,
+    window: Option<crate::n18_order_guard::ExecutionWindow>,
+) -> Result<serde_json::Value> {
+    let (transport, client, creds) = loopback_order_transport(base, now)?;
+    transport
+        .submit(&client, &creds, path, tr, body, 3, window)
+        .await
+}
+
+#[cfg(test)]
+#[path = "order_input_roundtrip_tests.rs"]
+mod order_input_roundtrip_tests;

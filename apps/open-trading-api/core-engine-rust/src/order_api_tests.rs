@@ -156,3 +156,204 @@ async fn degate_execute_calendar_and_evening_mock_sends() {
         );
     }
 }
+
+#[test]
+fn order_input_rpc_proof_is_typed_metadata_not_a_broker_field() {
+    let req: GenericOrderProxyRequest = serde_json::from_value(serde_json::json!({"api_url":"/uapi/overseas-stock/v1/trading/order","tr_id_real":"TTTT1002U","PDNO":"AAPL","_watch_bot_order_input":{"raw_base64":"e30=","signature":"fixture"}})).unwrap();
+    assert!(req.order_input.is_some());
+    assert!(!req.extra.contains_key("_watch_bot_order_input"));
+    assert_eq!(req.extra["PDNO"], "AAPL");
+}
+
+#[tokio::test]
+async fn order_input_kis_us_actual_proxy_and_loopback_broker() {
+    use base64::Engine;
+    use std::sync::atomic::AtomicI64;
+    let _guard = crate::history_cache::lock_owner_tests();
+    let root = std::env::temp_dir().join(format!(
+        "kis-us-rpc-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(root.join("shared")).unwrap();
+    std::fs::write(
+        root.join("shared/wts-calendar.json"),
+        include_bytes!("../../contracts/fixtures/wts-calendar/parity.json"),
+    )
+    .unwrap();
+    let key = root.join("key");
+    std::fs::write(&key, vec![b'k'; 64]).unwrap();
+    struct Restore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            for (key, value) in self.0.drain(..) {
+                if let Some(v) = value {
+                    std::env::set_var(key, v)
+                } else {
+                    std::env::remove_var(key)
+                }
+            }
+        }
+    }
+    let _restore = Restore(vec![
+        (
+            "FILL_STREAM_SECRET_FILE",
+            std::env::var_os("FILL_STREAM_SECRET_FILE"),
+        ),
+        (
+            "WTS_LIVE_ORDERS_ENABLED",
+            std::env::var_os("WTS_LIVE_ORDERS_ENABLED"),
+        ),
+    ]);
+    std::env::set_var("FILL_STREAM_SECRET_FILE", &key);
+    std::env::set_var("WTS_LIVE_ORDERS_ENABLED", "true");
+    let mut state = crate::series_fetch::tests::n7f_test_state(&root, "http://127.0.0.1:1");
+    state.auth = Some(AuthManager::new_with_cache_dir(
+        KisConfig {
+            my_app: "fixture".into(),
+            my_sec: "fixture".into(),
+            my_acct_stock: "12345678".into(),
+            my_prod: "01".into(),
+            ..Default::default()
+        },
+        state.http.clone(),
+        root.join("tokens"),
+    ));
+    let state = Arc::new(state);
+    let at = chrono::DateTime::parse_from_rfc3339("2026-10-06T09:44:59-04:00")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    for (name, delta, want) in [
+        ("expired", 1, 0),
+        ("inside", 0, 1),
+        ("manual", 1, 1),
+        ("bad-signature", 0, 0),
+        ("body-mismatch", 0, 0),
+        ("rpc-failure", 0, 0),
+        ("retry-after-execute", 0, 1),
+        ("manual-rpc-failure", 0, 0),
+    ] {
+        let clock = Arc::new(AtomicI64::new(at.timestamp()));
+        let posts = Arc::new(AtomicUsize::new(0));
+        let dispatched = Arc::new(AtomicUsize::new(0));
+        let original = json!({"PDNO":"AAPL","ORD_QTY":"1","OVRS_ORD_UNPR":"100.0000","OVRS_EXCG_CD":"NASD","ORD_DVSN":"00","ORD_SVR_DVSN_CD":"0","CTAC_TLNO":"","MGCO_APTM_ODNO":"","SLL_TYPE":"","session":"regular","ord_dv":"buy","order_dv":"buy"});
+        let raw=serde_json::to_vec_pretty(&json!({"schema_version":1,"request_id":format!("rpc-{name}"),"issued_at_utc":at.timestamp(),"end_utc":at.timestamp()+3600,"input_valid_until_utc":at.timestamp()+1,"input_validity_reason":"decision_input","market":"us","provider":"kis","profile":"prod","user_id":"fixture","order":original})).unwrap();
+        let signature = crate::order_execution_window::sign_gateway_order_input(&raw).unwrap();
+        let mut rpc = original;
+        let map = rpc.as_object_mut().unwrap();
+        map.remove("ord_dv");
+        map.remove("order_dv");
+        map.insert("mode".into(), "prod".into());
+        map.insert("access_token".into(), "fixture".into());
+        map.insert(
+            "api_url".into(),
+            "/uapi/overseas-stock/v1/trading/order".into(),
+        );
+        map.insert("tr_id_real".into(), "TTTT1002U".into());
+        if name != "manual" && name != "manual-rpc-failure" {
+            map.insert("_watch_bot_order_input".into(),json!({"raw_base64":base64::engine::general_purpose::STANDARD.encode(raw),"signature":if name=="bad-signature"{"00".repeat(32)}else{signature.clone()}}));
+        }
+        if name == "body-mismatch" {
+            rpc["ORD_QTY"] = "2".into();
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        assert!(addr.ip().is_loopback());
+        let base = format!("http://{addr}");
+        let (s, c) = (posts.clone(), clock.clone());
+        let broker = axum::Router::new().fallback(move |req: axum::extract::Request| {
+            let (s, c) = (s.clone(), c.clone());
+            async move {
+                if req.uri().path() == "/uapi/hashkey" {
+                    c.fetch_add(delta, Ordering::SeqCst);
+                    return Json(json!({"HASH":"fixture"}));
+                }
+                s.fetch_add(1, Ordering::SeqCst);
+                let raw = axum::body::to_bytes(req.into_body(), 65536).await.unwrap();
+                let body: Value = serde_json::from_slice(&raw).unwrap();
+                assert!(body.get("_watch_bot_order_input").is_none());
+                assert_eq!(body["CANO"], "12345678");
+                if name == "retry-after-execute" {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    return Json(
+                        json!({"rt_cd":"1","msg_cd":"EGW00201","msg1":"fixture throttle"}),
+                    );
+                }
+                Json(json!({"rt_cd":"0","output":{"ODNO":"fixture"}}))
+            }
+        });
+        let broker_task = tokio::spawn(async move { axum::serve(listener, broker).await.unwrap() });
+        let now_clock = clock.clone();
+        let send_clock = clock.clone();
+        let sends = dispatched.clone();
+        let Json(result) = order_proxy_with(
+            state.clone(),
+            serde_json::to_vec(&rpc).unwrap().into(),
+            move || chrono::DateTime::from_timestamp(now_clock.load(Ordering::SeqCst), 0).unwrap(),
+            move |mode, creds, path, tr, body, window| async move {
+                sends.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(mode, kis_rest::Mode::Prod);
+                assert_eq!(creds.app_key, "fixture");
+                if name == "rpc-failure" || name == "manual-rpc-failure" {
+                    anyhow::bail!("fixture uncertain RPC failure");
+                }
+                if name == "manual" {
+                    assert!(window.unwrap().input_valid_until_utc.is_none());
+                } else {
+                    assert_eq!(
+                        window.unwrap().input_valid_until_utc,
+                        Some(at.timestamp() + 1)
+                    );
+                }
+                let c = send_clock.clone();
+                kis_rest::submit_raw_post_in_window_at_loopback(
+                    &base,
+                    Arc::new(move || {
+                        chrono::DateTime::from_timestamp(c.load(Ordering::SeqCst), 0).unwrap()
+                    }),
+                    &path,
+                    &tr,
+                    &body,
+                    window,
+                )
+                .await
+            },
+        )
+        .await;
+        broker_task.abort();
+        assert_eq!(posts.load(Ordering::SeqCst), want, "{name}: {result}");
+        assert!(!result.to_string().contains(&signature));
+        assert!(!result.to_string().contains("raw_base64"));
+        match name {
+            "expired" => {
+                assert_eq!(result["code"], "order_input_expired");
+                assert_eq!(result["sent"], false);
+            }
+            "bad-signature" | "body-mismatch" => {
+                assert_eq!(dispatched.load(Ordering::SeqCst), 0);
+                assert!(result["sent"].is_null());
+                assert_eq!(result["outcome"], "outcome_unknown");
+            }
+            "retry-after-execute" => {
+                assert_eq!(dispatched.load(Ordering::SeqCst), 1);
+                assert!(result["sent"].is_null());
+                assert_eq!(result["phase"], "execute_entered");
+                assert_eq!(result["execute_entered"], true);
+                assert_eq!(result["retry_guard_code"], "order_input_expired");
+            }
+            "rpc-failure" | "manual-rpc-failure" => {
+                assert_eq!(dispatched.load(Ordering::SeqCst), 1);
+                assert!(result["sent"].is_null());
+                assert_eq!(result["outcome"], "outcome_unknown");
+            }
+            _ => assert_eq!(result["status"], "success"),
+        }
+    }
+    std::fs::remove_file(key).unwrap();
+    std::fs::remove_file(root.join("shared/wts-calendar.json")).unwrap();
+    std::fs::remove_dir(root.join("shared")).unwrap();
+    std::fs::remove_dir(root).unwrap();
+}
