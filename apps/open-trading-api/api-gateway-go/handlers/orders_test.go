@@ -19,7 +19,7 @@ import (
 func newDryRunTestManager(t *testing.T) *authpkg.Manager {
 	t.Helper()
 
-	expiresAt := time.Now().Add(2 * time.Hour).Format("2006-01-02 15:04:05")
+	expiresAt := time.Now().In(kstZone).Add(2 * time.Hour).Format("2006-01-02 15:04:05")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/oauth2/tokenP" {
 			t.Fatalf("unexpected token path: %s", r.URL.Path)
