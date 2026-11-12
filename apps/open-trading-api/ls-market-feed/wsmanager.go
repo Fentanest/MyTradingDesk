@@ -958,10 +958,15 @@ func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn) (receiveErr
 	// (endAuctions, Redis I/O) so the futures breaker's 10 s window is never
 	// eaten by cleanup time (INTEG5-R1). Zero only if no branch set it.
 	var closedAt time.Time
-	markClosed := func() {
+	markClosed := func(err error) {
 		if closedAt.IsZero() {
 			s.connectedFor = time.Since(connectedAt)
 			closedAt = s.noticeNow()
+			// End receiver continuity at the observed close, before joining a
+			// writer or doing any deferred notice/auction Redis cleanup.
+			if observations != nil {
+				observations.EndGenerationAt(s.id, generation, generationEndReason(ctx, err), closedAt)
+			}
 		}
 	}
 	defer func() {
@@ -1053,15 +1058,17 @@ func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn) (receiveErr
 	}()
 	select {
 	case err := <-writerDone:
-		markClosed()
 		if err != nil {
+			markClosed(err)
 			_ = conn.Close()
 			<-readerDone
 			return err
 		}
-		return <-readerDone
+		err = <-readerDone
+		markClosed(err)
+		return err
 	case err := <-readerDone:
-		markClosed() // before the auction writer join and any cleanup
+		markClosed(err) // before the auction writer join and any cleanup
 		cancelReg()
 		if errors.Is(err, errLSInvalidToken) {
 			// A refreshed token may only replace s.token after all writes
@@ -1210,9 +1217,11 @@ func (s *Shard) sendRegistration(ctx context.Context, conn *websocket.Conn, gene
 		if writers != nil && tradeTRs[sub.TrCd] {
 			binding, ok := s.bus.observations.WriterOwnerBinding(refs)
 			if !ok {
+				s.bus.observations.MarkWriteError(refs, "writer_owner_identity_unavailable")
 				return false, &registrationWriteError{Kind: "authority_unavailable", Stage: "authority", Err: fmt.Errorf("writer owner registration identity unavailable")}
 			}
 			if err := writers.bindRegistration(sub, binding); err != nil {
+				s.bus.observations.MarkWriteError(refs, "writer_owner_binding_failed")
 				return false, &registrationWriteError{Kind: "authority_unavailable", Stage: "authority", Err: err}
 			}
 			receipt, _ := writers.ensureRegistration(s, sub)
@@ -1490,6 +1499,9 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 		// A released symbol (removed, moved, or its desk orderbook closed) can
 		// still send a few frames; they must not touch its retired receipt.
 		s.releasedFrames.Add(1)
+		if s.bus != nil && s.bus.observations != nil {
+			s.bus.observations.MarkRegistrationDiscard(s.id, generation, trCd, toStr(header["tr_key"]), code, now, "released_registration_frame")
+		}
 		s.bookFrames.add(trCd, frameMarket, "discard_not_carried")
 		return nil
 	}
@@ -1538,7 +1550,7 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 			// 삼켜지던 자리다. 실패한 틱은 md:last 에도 봉에도 안 들어간다.
 			s.publishErrs.Add(1)
 			if s.bus.observations != nil {
-				s.bus.observations.MarkFrameDiscard(owner, WriterReceipt{}, now, "trade_publish_failed")
+				s.bus.observations.MarkRegistrationDiscard(s.id, generation, trCd, toStr(header["tr_key"]), code, now, "trade_publish_failed")
 			}
 			if writers != nil {
 				return &authorityFailure{publishErr}
@@ -1575,7 +1587,7 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 			s.publishErrs.Add(1)
 			s.bookFrames.add(trCd, market, "publish_failed")
 			if s.bus.observations != nil {
-				s.bus.observations.MarkShardDiscard(s.id, generation, now, "orderbook_publish_failed")
+				s.bus.observations.MarkRegistrationDiscard(s.id, generation, trCd, toStr(header["tr_key"]), code, now, "orderbook_publish_failed")
 			}
 		}
 	} else {
@@ -1585,6 +1597,9 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 				s.bus.observations.MarkShardDiscard(s.id, generation, now, "orderbook_identity_missing")
 			}
 		} else {
+			if s.bus != nil && s.bus.observations != nil {
+				s.bus.observations.MarkShardDiscard(s.id, generation, now, "frame_unclassified_or_identity_missing")
+			}
 			s.bookFrames.add("unknown", "unknown", "discard_unclassified")
 		}
 		s.unknownFrames.Add(1)

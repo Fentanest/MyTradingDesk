@@ -451,6 +451,9 @@ func (s *Shard) receiveKIS(ctx context.Context, conn *websocket.Conn, generation
 		frames, pong, err := s.decodeKIS(raw)
 		if err != nil {
 			s.kis.parseErrs++
+			if s.bus != nil && s.bus.observations != nil {
+				s.bus.observations.MarkShardDiscard(s.id, generation, now, "kis_decode_failed")
+			}
 			s.warnOnce("kis-parse", "kis shard %d (%s): dropping undecodable frame: %v", s.id, s.keyID, err)
 			continue
 		}

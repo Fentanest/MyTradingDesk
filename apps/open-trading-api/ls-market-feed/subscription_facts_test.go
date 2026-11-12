@@ -160,6 +160,18 @@ func TestSubscriptionFactsLossScopeAndNoSilentFiveHundredLimit(t *testing.T) {
 	if facts := s.SubscriptionFacts(); !facts.Complete || len(facts.Registrations) != 650 || facts.InternalDiscardTrackingComplete {
 		t.Fatal("partial list or false no-discard guarantee", len(facts.Registrations))
 	}
+	// Requested-but-unplanned keys use the existing plan status too. Its list
+	// must not silently stop at 500 while the scalar count says 650.
+	feed := &Feed{}
+	for i := 0; i < 650; i++ {
+		feed.demand.overflowIDs = append(feed.demand.overflowIDs, fmt.Sprintf("kr:%06d", i))
+	}
+	feed.demand.overflow.Store(650)
+	status := feed.demandStatus()
+	var overflow []string
+	if err := json.Unmarshal([]byte(status["demand_overflow_list"]), &overflow); err != nil || len(overflow) != 650 || overflow[649] != "kr:000649" || status["demand_overflow_symbols"] != "650" || status["demand_overflow_list_complete"] != "true" {
+		t.Fatal("truncated plan absence can look normal", len(overflow), status["demand_overflow_symbols"], err)
+	}
 	s.MarkCandleDiscardTrackingReady()
 	at := time.Now()
 	s.MarkFrameDiscard(first, WriterReceipt{}, at, "future_tick")
@@ -246,5 +258,87 @@ func TestSubscriptionFactsPublisherSerializesSnapshotTimeWithWrite(t *testing.T)
 	var facts subscriptionFactsSnapshot
 	if err := json.Unmarshal([]byte(rdb.HGet(ctx, "md:feed:status", "subscription_facts").Val()), &facts); err != nil || facts.ObservedAt != 1002 {
 		t.Fatal(facts, err)
+	}
+}
+
+func TestSubscriptionFactsReceiverDiscardsKeepKeyOrShardScope(t *testing.T) {
+	s := observationTestStore()
+	bus, _ := observationTestBus(t, s)
+	shard := NewShard(0, Config{FeedMode: "unified", Subscribe: []string{"trade"}}, "fixture", []Symbol{{Market: "kospi", Shcode: "000660"}}, bus, func() string { return "본장" }, false)
+	gen := s.BeginGeneration(0)
+	observationRegister(s, 0, gen, "000660", "US3")
+	s.EndSubscription(0, gen, Sub{"US3", "000660"}, time.Now())
+	at := time.Now()
+	s.MarkRegistrationDiscard(0, gen, "US3", "000660", "000660", at, "released_registration_frame")
+	q := factsFor(t, s, 1)
+	if q.Count != 1 || q.Scope != "key" || s.SubscriptionFacts().Generations[0].Count != 0 {
+		t.Fatal(q)
+	}
+	if err := shard.handleFrame(context.Background(), gen, nil, "US3", nil, map[string]any{"price": "100"}, at); err != nil {
+		t.Fatal(err)
+	}
+	g := s.SubscriptionFacts().Generations[0]
+	if g.Count != 1 || g.Scope != "shard" || g.Reason != "frame_unclassified_or_identity_missing" {
+		t.Fatal(g)
+	}
+	s.MarkRegistrationDiscard(0, gen, "US3", "MISSING", "", at, "unknown_registration")
+	if g = s.SubscriptionFacts().Generations[0]; g.Count != 2 {
+		t.Fatal(g)
+	}
+	if clock := subscriptionSourceClock(map[string]any{"loctime": "093001", "kortime": "233001"}); clock["kortime"] != "233001" || len(clock) != 2 {
+		t.Fatal(clock)
+	}
+}
+
+func TestSubscriptionFactsPaddedRegistrationKeepsResponseReleaseAndLossIdentity(t *testing.T) {
+	s := observationTestStore()
+	gen := s.BeginGeneration(0)
+	sub := Sub{"US3", "U000660   "}
+	refs := s.PrepareRegistration(0, gen, sub, "unified", []Symbol{{Market: "kospi", Shcode: "000660"}})
+	s.MarkWriteStarted(refs)
+	at := time.Now()
+	if len(s.MarkSubscriptionResponse(0, gen, sub.TrCd, sub.TrKey, registerOK, at)) != 1 {
+		t.Fatal("padded exact ACK lost")
+	}
+	s.EndSubscription(0, gen, sub, at)
+	s.MarkRegistrationDiscard(0, gen, sub.TrCd, sub.TrKey, "000660", at, "released_registration_frame")
+	q := factsFor(t, s, 1)
+	if q.EndedAt == nil || q.ApplyState != "unconfirmed" || q.Count != 1 || q.Scope != "key" || s.SubscriptionFacts().Generations[0].Count != 0 {
+		t.Fatal(q)
+	}
+}
+
+func TestSubscriptionFactsCloseIsVisibleBeforeDeferredCleanup(t *testing.T) {
+	store := observationTestStore()
+	bus, _ := observationTestBus(t, store)
+	shard := NewShard(0, Config{FeedMode: "unified", AuctionIndication: true}, "fixture", nil, bus, func() string { return "본장" }, false)
+	entered := make(chan subscriptionFactsSnapshot, 1)
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	shard.afterAuctionCleanup = func() { entered <- store.SubscriptionFacts(); <-release }
+	client, peer := observationPair(t)
+	go func() { done <- shard.serveConn(context.Background(), client) }()
+	for deadline := time.Now().Add(testWaitLimit(t)); len(store.SubscriptionFacts().Generations) == 0 && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	_ = peer.Close()
+	var snap subscriptionFactsSnapshot
+	select {
+	case snap = <-entered:
+	case <-time.After(testWaitLimit(t)):
+		close(release)
+		t.Fatal("cleanup hook not reached")
+	}
+	// Cleanup is still blocked here. A minute-boundary publisher must already
+	// see the ended generation, not claim uninterrupted delivery through now.
+	closed := len(snap.Generations) == 1 && snap.Generations[0].EndedAt != nil
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(testWaitLimit(t)):
+		t.Fatal("serve did not finish")
+	}
+	if !closed {
+		t.Fatal("socket close hidden behind cleanup", snap.Generations)
 	}
 }

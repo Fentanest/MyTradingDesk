@@ -141,6 +141,7 @@ func (s *observationStore) BindSubscriptionOwner(refs []observationRef, receipt 
 // Only an exact, unambiguous currently requested registration can own an ACK.
 // A repeated key within one socket cannot attribute a delayed old-revision ACK.
 func (s *observationStore) MarkSubscriptionResponse(shard int, generation uint64, tr, key, rsp string, at time.Time) []observationRef {
+	key = strings.TrimSpace(key)
 	if s == nil || tr == "" || key == "" || rsp == "" {
 		return nil
 	}
@@ -191,7 +192,7 @@ func (s *observationStore) MarkSubscriptionResponse(shard int, generation uint64
 
 // Raw source clock fields only: no current date, receive time or inferred date
 // is substituted for a field absent from the provider frame.
-var subscriptionClockFields = []string{"chetime", "hotime", "loctime", "ovsdate", "trdtm", "kordate", "kortm"}
+var subscriptionClockFields = []string{"chetime", "hotime", "loctime", "ovsdate", "trdtm", "kordate", "kortm", "kortime"}
 var subscriptionClockReserve = func() int {
 	clock := map[string]string{}
 	for _, key := range subscriptionClockFields {
@@ -241,7 +242,7 @@ func (s *observationStore) EndSubscription(shard int, generation uint64, sub Sub
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, r := range s.records {
-		if r.ShardID == shard && (generation == 0 || r.SocketGeneration == generation) && r.TR == sub.TrCd && r.RegistrationKey == sub.TrKey && r.EndedAt.IsZero() {
+		if r.ShardID == shard && (generation == 0 || r.SocketGeneration == generation) && r.TR == sub.TrCd && r.RegistrationKey == strings.TrimSpace(sub.TrKey) && r.EndedAt.IsZero() {
 			r.EndedAt = at
 			r.EndReason = "demand_released"
 			s.activeRecords--
@@ -284,6 +285,35 @@ func (s *observationStore) MarkShardDiscard(shard int, generation uint64, at tim
 	}
 	markSubscriptionDiscard(&state.facts.Discard, at, reason, "shard")
 	s.generations[key] = state
+}
+
+// A discarded receiver frame can still name a retired registration. Keep its
+// loss on that exact key rather than attributing it to unrelated active keys.
+func (s *observationStore) MarkRegistrationDiscard(shard int, generation uint64, tr, key, code string, at time.Time, reason string) {
+	key = strings.TrimSpace(key)
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	matched := false
+	for _, r := range s.records {
+		if r.ShardID != shard || r.SocketGeneration != generation || r.TR != tr {
+			continue
+		}
+		if key != "" && r.RegistrationKey != key {
+			continue
+		}
+		if key == "" && (code == "" || r.Code != code) {
+			continue
+		}
+		markSubscriptionDiscard(&r.facts.Discard, at, reason, "key")
+		s.accountChangedRecordLocked(r)
+		matched = true
+	}
+	s.mu.Unlock()
+	if !matched {
+		s.MarkShardDiscard(shard, generation, at, reason)
+	}
 }
 
 // Called by receiver and roller drop sites. A receipt's public sink remains an
