@@ -126,3 +126,12 @@ func TestQAWFixTTranslatedPreflightKeepsCode(t *testing.T) {
 		}
 	}
 }
+
+func TestMutationPreservesStructuredKnownRejection(t *testing.T) {
+	raw := []byte(`{"status":"error","sent":true,"outcome":"rejected","error_code":"upstream_rejected","broker_code":"EGW00201","message":"지역화된 증권사 거절","hint":"호출 한도","retryable":false}`)
+	var body map[string]any
+	json.Unmarshal(normalizeMutationPayloadBytes(raw, 200, "fixture"), &body)
+	if body["error_code"] != "upstream_rejected" || body["sent"] != true || body["outcome"] != "rejected" || body["retryable"] != false {
+		t.Fatalf("structured broker proof replaced by prose: %v", body)
+	}
+}

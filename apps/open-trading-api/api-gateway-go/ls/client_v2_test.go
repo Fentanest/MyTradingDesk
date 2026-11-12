@@ -133,6 +133,7 @@ func TestKnownQuotaRejectionRequiresCorrelatedProof(t *testing.T) {
 		{"missing-code", `{"rsp_msg":"quota"}`, 200, false, false},
 		{"legacy-unknown", `{"rsp_cd":"IGW00201"}`, 200, true, false},
 		{"message-only", `{"rsp_cd":"OTHER_CODE","rsp_msg":"IGW00201"}`, 200, false, false},
+		{"business-rejection", `{"rsp_cd":"01234","rsp_msg":"잔고 부족"}`, 200, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int64
@@ -141,7 +142,12 @@ func TestKnownQuotaRejectionRequiresCorrelatedProof(t *testing.T) {
 				var req executeV2Request
 				json.NewDecoder(r.Body).Decode(&req)
 				yes := true
-				json.NewEncoder(w).Encode(executeV2Response{RequestID: req.RequestID, TR: req.TR, Status: tc.status, Result: "broker_rejected", Sent: &yes, Code: "IGW00201", OutcomeUnknown: tc.unknown, Payload: json.RawMessage(tc.raw)})
+				json.NewEncoder(w).Encode(executeV2Response{RequestID: req.RequestID, TR: req.TR, Status: tc.status, Result: "broker_rejected", Sent: &yes, Code: func() string {
+					if tc.name == "business-rejection" {
+						return "01234"
+					}
+					return "IGW00201"
+				}(), OutcomeUnknown: tc.unknown, Payload: json.RawMessage(tc.raw)})
 			})
 			_, _, err := client.Call(context.Background(), "prod", "/stock/order", "CSPAT00601", map[string]any{"CSPAT00601InBlock1": map[string]any{"OrdQty": 1}})
 			var rejected *BrokerRejectionError

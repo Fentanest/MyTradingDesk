@@ -219,11 +219,7 @@ pub(crate) fn record_undefined_window(
     let WindowRequirement::Undefined(reason) = window_requirement(path, tr, body).ok()? else {
         return None;
     };
-    let outcome = match response.and_then(|b| b["rt_cd"].as_str()) {
-        Some("0") if (200..300).contains(&status) => "accepted",
-        Some("1") => "rejected",
-        _ => "unknown",
-    };
+    let outcome = kis_response_outcome(status, response);
     tracing::info!(
         path,
         tr,
@@ -569,6 +565,23 @@ pub(crate) fn strict_json(raw: &[u8]) -> Result<Value> {
     Ok(serde_json::from_slice::<StrictValue>(raw)?.0)
 }
 
+// Shared by the sender and response evidence: diagnostic prose is not proof.
+pub(crate) fn kis_response_outcome(status: u16, body: Option<&Value>) -> &'static str {
+    let Some(body) = body else { return "unknown" };
+    let code = body["msg_cd"].as_str().filter(|s| !s.is_empty());
+    match body["rt_cd"].as_str() {
+        Some("0") if (200..300).contains(&status) => "accepted",
+        Some("1")
+            if code.is_some()
+                && ((200..300).contains(&status)
+                    || ((500..600).contains(&status) && code == Some("EGW00201"))) =>
+        {
+            "rejected"
+        }
+        _ => "unknown",
+    }
+}
+
 // The response timestamp never changes whether the broker accepted the order.
 pub(crate) fn record_response(
     window: Option<ExecutionWindow>,
@@ -577,11 +590,7 @@ pub(crate) fn record_response(
     body: Option<&Value>,
 ) -> Option<Value> {
     let window = window?;
-    let outcome = match body.and_then(|b| b["rt_cd"].as_str()) {
-        Some("0") if (200..300).contains(&status) => "accepted",
-        Some("1") => "rejected",
-        _ => "unknown",
-    };
+    let outcome = kis_response_outcome(status, body);
     let after = now.timestamp() >= window.end_utc;
     let after_input = window
         .input_valid_until_utc

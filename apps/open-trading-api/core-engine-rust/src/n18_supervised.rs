@@ -261,6 +261,20 @@ fn evidence_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     let raw = private_read(path, MAX_BODY)?;
     Ok(serde_json::from_value(guard::strict_json(&raw)?)?)
 }
+// Restrict only the newly approved unknown cases; a complete observation of
+// other HTTP replies retains the legacy evidence meaning (not acceptance).
+fn unproven_order_response(status: u16, raw: &[u8]) -> bool {
+    let Ok(body) = serde_json::from_slice::<Value>(raw) else {
+        return true;
+    };
+    let Some(rt) = body["rt_cd"].as_str() else {
+        return true;
+    };
+    let code = body["msg_cd"].as_str().filter(|s| !s.is_empty());
+    (rt == "1" && code.is_none())
+        || ((500..600).contains(&status) && !(rt == "1" && code == Some("EGW00201")))
+}
+
 fn complete_evidence(dir: &Path) -> Result<()> {
     let metadata = fs::symlink_metadata(dir)?;
     if !metadata.is_dir() || metadata.permissions().mode() & 0o777 != 0o700 {
@@ -339,6 +353,7 @@ fn complete_evidence(dir: &Path) -> Result<()> {
         || digest(&request) != command.body_digest
         || digest(&binding) != command.credential_digest
         || observed.response_sha256 != digest(&response)
+        || unproven_order_response(observed.http_status, &response)
     {
         bail!("n18 evidence invalid")
     }
@@ -640,6 +655,7 @@ impl Supervisor {
             }
             Err(_) => unknown = true,
         }
+        unknown = unknown || unproven_order_response(status, &raw);
         let mut result = Observed {
             phase: "send_entered".into(),
             code: String::new(),

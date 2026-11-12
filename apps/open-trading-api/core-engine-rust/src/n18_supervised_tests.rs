@@ -44,6 +44,10 @@ async fn n18_rust_supervised_physical_once_evidence_and_authenticated_consume() 
         "consume_denied",
         "window_end",
         "response_storage",
+        "missing_rt",
+        "numeric_rt",
+        "server_other",
+        "server_quota",
         "utc_expired",
         "mono_expired",
         "wrong_boot",
@@ -79,6 +83,16 @@ async fn supervised_case(scenario: &'static str) {
         }
         assert_eq!(path,kis_rest::order_path());assert_eq!(headers["tr_id"],"TTTC0802U");assert!(raw.windows(15).any(|w|w==b"fixture-account"));s.fetch_add(1,Ordering::SeqCst);
         if scenario=="response_storage" { for item in fs::read_dir(&response_root).unwrap() { let p=item.unwrap().path(); if p.is_dir() { fs::write(p.join("response.private.bin"),b"fixture collision").unwrap(); } } }
+        if ["missing_rt","numeric_rt","server_other","server_quota"].contains(&scenario) {
+            let (status,mut body)=match scenario {
+                "missing_rt"=>(200,serde_json::json!({"output":{"ODNO":"fixture"}})),
+                "numeric_rt"=>(200,serde_json::json!({"rt_cd":0,"output":{"ODNO":"fixture"}})),
+                "server_quota"=>(500,serde_json::json!({"rt_cd":"1","msg_cd":"EGW00201"})),
+                _=>(500,serde_json::json!({"rt_cd":"1","msg_cd":"OTHER_CODE"})),
+            };
+            body["private_echo"]="fixture-secret".into();
+            return (axum::http::StatusCode::from_u16(status).unwrap(),axum::Json(body)).into_response();
+        }
         let status=match scenario { "redirect307"=>307,"redirect308"=>308,"unauthorized"=>401,"rate_limit"=>429,_=>200 };
         (axum::http::StatusCode::from_u16(status).unwrap(),[("Location","/must-not-follow")],r#"{"rt_cd":"0","private_echo":"fixture-secret","output":{"ODNO":"fixture"}}"#).into_response()
     }});
@@ -184,7 +198,14 @@ async fn supervised_case(scenario: &'static str) {
             assert!(result.sent);
             assert_eq!(
                 result.outcome,
-                if scenario == "response_storage" {
+                if [
+                    "response_storage",
+                    "missing_rt",
+                    "numeric_rt",
+                    "server_other"
+                ]
+                .contains(&scenario)
+                {
                     "outcome_unknown"
                 } else {
                     "observed"
@@ -235,7 +256,14 @@ async fn supervised_case(scenario: &'static str) {
     assert_eq!(successes, 1);
     assert_eq!(sends.load(Ordering::SeqCst), 1);
     assert_eq!(consumes.load(Ordering::SeqCst), 1);
-    if scenario == "response_storage" {
+    if [
+        "response_storage",
+        "missing_rt",
+        "numeric_rt",
+        "server_other",
+    ]
+    .contains(&scenario)
+    {
         assert!(*supervisor.halted.lock().unwrap());
         assert!(evidence_halted(&root).unwrap());
         server.abort();

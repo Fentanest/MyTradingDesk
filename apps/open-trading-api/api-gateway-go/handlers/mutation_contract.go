@@ -153,6 +153,14 @@ func normalizeMutationPayloadBytes(body []byte, status int, traceID string) []by
 			diag = mutationDiagnostic{ErrorCode: "upstream_not_configured", Hint: "주문 연결을 사용할 수 없습니다."}
 		}
 	}
+	// The core's structured broker proof is more specific than its localized
+	// message. Do not erase a known rejection by reclassifying prose.
+	if sent, ok := payload["sent"].(bool); ok && sent && payload["outcome"] == "rejected" && payload["error_code"] == "upstream_rejected" {
+		diag = mutationDiagnostic{ErrorCode: "upstream_rejected", Hint: firstNonEmpty(payload, "hint")}
+		if diag.Hint == "" {
+			diag.Hint = "주문이 거절되었습니다."
+		}
+	}
 	payload["status"] = "error"
 	payload["message"] = message
 	payload["error_code"] = diag.ErrorCode

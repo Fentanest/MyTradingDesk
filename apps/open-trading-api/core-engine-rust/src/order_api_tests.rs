@@ -235,6 +235,10 @@ async fn order_input_kis_us_actual_proxy_and_loopback_broker() {
         ("rpc-failure", 0, 0),
         ("throttle-known", 0, 1),
         ("prose-only", 0, 1),
+        ("server-business-error", 0, 1),
+        ("server-quota-error", 0, 1),
+        ("missing-rt", 0, 1),
+        ("numeric-rt", 0, 1),
         ("session-cap", 1, 0),
         ("extra-field", 0, 0),
         ("manual-rpc-failure", 0, 0),
@@ -273,9 +277,10 @@ async fn order_input_kis_us_actual_proxy_and_loopback_broker() {
         let broker = axum::Router::new().fallback(move |req: axum::extract::Request| {
             let (s, c) = (s.clone(), c.clone());
             async move {
+                use axum::response::IntoResponse;
                 if req.uri().path() == "/uapi/hashkey" {
                     c.fetch_add(delta, Ordering::SeqCst);
-                    return Json(json!({"HASH":"fixture"}));
+                    return Json(json!({"HASH":"fixture"})).into_response();
                 }
                 s.fetch_add(1, Ordering::SeqCst);
                 let raw = axum::body::to_bytes(req.into_body(), 65536).await.unwrap();
@@ -286,10 +291,16 @@ async fn order_input_kis_us_actual_proxy_and_loopback_broker() {
                     c.fetch_add(1, Ordering::SeqCst);
                     return Json(
                         json!({"rt_cd":"1","msg_cd":"EGW00201","msg1":"fixture throttle"}),
-                    );
+                    ).into_response();
                 }
-                if name=="prose-only" {return Json(json!({"rt_cd":"1","msg_cd":"OTHER_CODE","msg1":"EGW00201 초당 거래건수를 초과 appears only as text"}));}
-                Json(json!({"rt_cd":"0","output":{"ODNO":"fixture"}}))
+                if name=="server-business-error"||name=="server-quota-error" {
+                    use axum::response::IntoResponse;
+                    return (axum::http::StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"rt_cd":"1","msg_cd":if name=="server-quota-error"{"EGW00201"}else{"OTHER_CODE"},"msg1":"fixture server failure"}))).into_response();
+                }
+                if name=="missing-rt" {return Json(json!({"msg_cd":"MCA00000","output":{"ODNO":"fixture"}})).into_response();}
+                if name=="numeric-rt" {return Json(json!({"rt_cd":0,"msg_cd":"MCA00000","output":{"ODNO":"fixture"}})).into_response();}
+                if name=="prose-only" {return Json(json!({"rt_cd":"1","msg_cd":"OTHER_CODE","msg1":"EGW00201 초당 거래건수를 초과 appears only as text"})).into_response();}
+                Json(json!({"rt_cd":"0","output":{"ODNO":"fixture"}})).into_response()
             }
         });
         let broker_task = tokio::spawn(async move { axum::serve(listener, broker).await.unwrap() });
@@ -348,21 +359,25 @@ async fn order_input_kis_us_actual_proxy_and_loopback_broker() {
                 assert_eq!(result["sent"], false);
                 assert_eq!(result["code"], "order_session_ended");
             }
-            "throttle-known" | "prose-only" => {
+            "throttle-known" | "prose-only" | "server-quota-error" => {
                 assert_eq!(dispatched.load(Ordering::SeqCst), 1);
                 assert_eq!(result["sent"], true);
                 assert_eq!(result["outcome"], "rejected");
                 assert_eq!(result["error_code"], "upstream_rejected");
                 assert_eq!(
                     result["broker_code"],
-                    if name == "throttle-known" {
+                    if name == "throttle-known" || name == "server-quota-error" {
                         "EGW00201"
                     } else {
                         "OTHER_CODE"
                     }
                 );
             }
-            "rpc-failure" | "manual-rpc-failure" => {
+            "rpc-failure"
+            | "manual-rpc-failure"
+            | "server-business-error"
+            | "missing-rt"
+            | "numeric-rt" => {
                 assert_eq!(dispatched.load(Ordering::SeqCst), 1);
                 assert!(result["sent"].is_null());
                 assert_eq!(result["outcome"], "outcome_unknown");

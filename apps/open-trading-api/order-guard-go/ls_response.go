@@ -37,8 +37,9 @@ func LSOrderResponse(status int, raw []byte, tr string) (outcome, code string) {
 	if code == "IGW00201" && (status == http.StatusOK || status == http.StatusTooManyRequests) {
 		return "rejected", code
 	}
-	// Preserve the already documented CSPAT00701 lower-price rejection.
-	if code == "03181" && status == http.StatusOK {
+	// Preserve baseline business rejection semantics for every readable error
+	// code. LS has nonzero success codes, so the success set is checked first.
+	if status == http.StatusOK && strings.TrimSpace(code) != "" && !LSSuccessResponseCode(code) {
 		return "rejected", code
 	}
 	if status != http.StatusOK || !LSSuccessResponseCode(code) {

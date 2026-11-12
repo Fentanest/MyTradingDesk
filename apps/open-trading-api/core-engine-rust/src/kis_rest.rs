@@ -466,24 +466,30 @@ impl OrderTransport {
         // broker fields establish a known rejection; prose never retries.
         let value: serde_json::Value =
             serde_json::from_str(&text).context("parse order response")?;
-        if value["rt_cd"].as_str() == Some("1") {
-            if let Some(code) = value["msg_cd"].as_str().filter(|s| !s.is_empty()) {
-                return Err(BrokerRejection {
-                    code: code.into(),
-                    message: value["msg1"]
-                        .as_str()
-                        .unwrap_or("증권사가 주문을 거절했습니다")
-                        .into(),
-                }
-                .into());
+        let rt_cd = value
+            .get("rt_cd")
+            .and_then(serde_json::Value::as_str)
+            .context("order response schema: rt_cd is required and must be a string")?;
+        if crate::n18_order_guard::kis_response_outcome(status.as_u16(), Some(&value)) == "rejected"
+        {
+            let code = value["msg_cd"]
+                .as_str()
+                .expect("validated broker rejection code");
+            return Err(BrokerRejection {
+                code: code.into(),
+                message: value["msg1"]
+                    .as_str()
+                    .unwrap_or("증권사가 주문을 거절했습니다")
+                    .into(),
             }
+            .into());
         }
         if !status.is_success() {
             anyhow::bail!("order failed: status={} body={}", status, text);
         }
-        let mut value = value;
         anyhow::ensure!(value.is_object(), "parse order response: expected object");
-        ensure_kis_success("order", &value)?;
+        ensure_kis_success("order", rt_cd, &value)?;
+        let mut value = value;
         if let Some(timing) = timing {
             value["_order_session"] = timing;
         }
@@ -491,8 +497,7 @@ impl OrderTransport {
     }
 }
 
-fn ensure_kis_success(operation: &str, value: &serde_json::Value) -> Result<()> {
-    let rt_cd = value.get("rt_cd").and_then(|v| v.as_str()).unwrap_or("0");
+fn ensure_kis_success(operation: &str, rt_cd: &str, value: &serde_json::Value) -> Result<()> {
     if rt_cd == "0" {
         return Ok(());
     }

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,7 +20,9 @@ func TestLSQuotaKnownRejectionAndUnknownTerminalReplay(t *testing.T) {
 	}{
 		{"exact-code", `{"rsp_cd":"IGW00201","rsp_msg":"quota"}`, 200, true},
 		{"exact-code-http429", `{"rsp_cd":"IGW00201"}`, 429, true},
-		{"message-only", `{"rsp_cd":"OTHER_CODE","rsp_msg":"IGW00201 거래건수를 초과"}`, 200, false},
+		{"business-rejection", `{"rsp_cd":"01234","rsp_msg":"잔고 부족"}`, 200, true},
+		{"message-only-with-business-code", `{"rsp_cd":"OTHER_CODE","rsp_msg":"IGW00201 거래건수를 초과"}`, 200, true},
+		{"message-only-missing-code", `{"rsp_msg":"IGW00201 거래건수를 초과"}`, 200, false},
 		{"missing-code", `{"rsp_msg":"quota"}`, 429, false},
 		{"malformed", `{`, 200, false},
 		{"status-mismatch", `{"rsp_cd":"IGW00201"}`, 500, false},
@@ -40,7 +43,7 @@ func TestLSQuotaKnownRejectionAndUnknownTerminalReplay(t *testing.T) {
 			if err != nil || posts.Load() != 1 || out.Retryable || out.OutcomeUnknown == tc.known {
 				t.Fatalf("out=%+v posts%d err%v", out, posts.Load(), err)
 			}
-			if tc.known && (out.Result != "broker_rejected" || out.Code != "IGW00201" || out.Sent == nil || !*out.Sent) {
+			if tc.known && (out.Result != "broker_rejected" || out.Code != orderguard.LSResponseCode([]byte(tc.raw)) || out.Sent == nil || !*out.Sent) {
 				t.Fatalf("known evidence missing %+v", out)
 			}
 			ledger := e.coordinator.ledger

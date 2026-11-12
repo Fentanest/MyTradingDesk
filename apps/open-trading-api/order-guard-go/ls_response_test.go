@@ -19,7 +19,9 @@ func TestLSConfirmedRejectionAndUnknownEvidenceSurviveRestart(t *testing.T) {
 	}{
 		{"quota-200", `{"rsp_cd":"IGW00201","rsp_msg":"quota"}`, 200, true},
 		{"quota-429", `{"rsp_cd":"IGW00201"}`, 429, true},
-		{"message-only", `{"rsp_cd":"OTHER_CODE","rsp_msg":"IGW00201 거래건수를 초과"}`, 200, false},
+		{"business-rejection", `{"rsp_cd":"01234","rsp_msg":"잔고 부족"}`, 200, true},
+		{"message-only-with-business-code", `{"rsp_cd":"OTHER_CODE","rsp_msg":"IGW00201 거래건수를 초과"}`, 200, true},
+		{"message-only-missing-code", `{"rsp_msg":"IGW00201 거래건수를 초과"}`, 200, false},
 		{"code-missing", `{"rsp_msg":"quota"}`, 429, false},
 		{"malformed", `{`, 200, false},
 		{"status-mismatch", `{"rsp_cd":"IGW00201"}`, 500, false},
@@ -42,7 +44,7 @@ func TestLSConfirmedRejectionAndUnknownEvidenceSurviveRestart(t *testing.T) {
 				t.Fatalf("result=%+v posts%d err%v", result, posts.Load(), err)
 			}
 			if tc.rejected {
-				if result.Outcome != "rejected" || result.Code != "IGW00201" || !book.Available() {
+				if result.Outcome != "rejected" || result.Code != LSResponseCode([]byte(tc.raw)) || !book.Available() {
 					t.Fatalf("known reject halted/lost: %+v", result)
 				}
 			} else if result.Outcome != "outcome_unknown" || book.Available() {
