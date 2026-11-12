@@ -596,6 +596,11 @@ export type DeskLiveSnapshot = {
    * 살아 있으면 null. `md:feed:status` 의 샤드 수로 가른다.
    */
   bookPipeNote: string | null;
+  /**
+   * 정식 시세 조회 실패 사실(저장값 표시 중이어도). 없으면 null. 정식 조회 성공 또는 실제
+   * 실시간 체결이 올 때만 지워진다 — 저장값 조회 성공으로는 지워지지 않는다.
+   */
+  quoteLookupError: string | null;
 };
 
 /* ── 어댑터 계약 ───────────────────────────────────────────────────────── */

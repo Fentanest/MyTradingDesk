@@ -2025,12 +2025,14 @@ export function useDeskLiveData({
       // 시장)과 연결이 끊긴 것은 다른 사건인데 종전에는 같은 값으로 답했다.
       bookPipeAlive: pageVisible && streamAlive.bookPipe,
       bookPipeNote,
+      quoteLookupError: quoteStream.error,
       ticks,
     }),
     [
       liveState,
       quoteStream.byCode,
       quoteStream.displayByCode,
+      quoteStream.error,
       selectedCode,
       streamAlive,
       ticks,

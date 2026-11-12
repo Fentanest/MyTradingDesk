@@ -42,6 +42,12 @@ export type QuoteOnlySnapshot = {
   /** Display projection only; order/valuation owners continue to read byCode. */
   displayByCode?: Record<string, DeskLiveQuoteSnapshot>;
   lastFrameAt: number;
+  /**
+   * 정식(stored_only 아님) 시세 조회의 실패 사실. 저장값을 보여 주는 동안에도 화면에 함께 싣는다.
+   * 정식 조회 성공(`settleBootstrap`)이나 실제 실시간 체결 프레임(`apply`)만 지운다 —
+   * 저장값 조회 성공은 정식 조회가 회복됐다는 근거가 아니다. 실시간 연결 끊김은 이 값이 아니라
+   * 소비자의 `onDown`(시세 상태)으로 전달된다.
+   */
   error: string | null;
   connectionKey: string;
 };
@@ -302,7 +308,7 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
         accepted += 1;
       }
       if (accepted > 0 || displayChanged) {
-        snapshot = { ...snapshot, byCode: latest, displayByCode:display, error: null };
+        snapshot = { ...snapshot, byCode: latest, displayByCode:display };
         emit();
       }
       return accepted;
@@ -333,6 +339,8 @@ export function applyDisplayQuoteBootstrap(
     quotes.some((quote) => (quote.source === "daily_close" || quote.source === "daily_close_full")) ? "closed" : "open"
   );
   store.applySnapshots(quotes, quoteContext.axis, "open", connectionKey);
+  // 저장값(stored_only) 응답은 값만 복원한다. 정식 조회의 실패/회복 판정 근거가 아니다.
+  if (response.stored_only) return axisState;
   const required = connectionKey.split(":").slice(4).join(":").split(",").filter(Boolean);
   const complete = required.length > 0 && required.every(code => store.getSnapshot().byCode[code]?.price > 0);
   if (response.query_failed || response.status === "error") store.fail(complete ? "시세 조회 실패 — 마지막 저장값을 표시 중" : "시세 조회 지연");
@@ -483,7 +491,8 @@ export function useQuoteOnlyStream({
       },
       (error) => {
         if (stopped) return;
-        store.fail(error);
+        // 연결 끊김은 onDown(시세 상태)으로만 알린다. store.error 는 정식 조회 실패 전용이라
+        // 여기서 섞으면 재연결 백오프마다 조회 성공이 지우고 다음 끊김이 다시 세워 문구가 흔들린다.
         onDown?.(error);
         void bootstrap();
       },

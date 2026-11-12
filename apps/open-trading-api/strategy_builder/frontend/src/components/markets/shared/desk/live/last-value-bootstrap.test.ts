@@ -13,14 +13,31 @@ test('both membership loaders finish without a live quote/identity request',asyn
 });
 
 test('stored-only display is explicit and later lookup failures keep the restored set and show one stable failure notice',async t=>{
- const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original});let read='';
- globalThis.fetch=async input=>{read=String(input);return new Response(JSON.stringify({source:'last-known',market:'kr',quote_axis:'unified',quotes:[{kind:'snapshot',market:'kr',symbol:'005930',quote_axis:'unified',price:1290000,change:78000,change_pct:6.44,source:'feed_snapshot',price_date:'2026-11-11',quoted_at:'2026-11-11T10:59:59Z',observed_at:'2026-11-11T10:59:59Z',durable_at:'2026-11-11T10:59:59Z',stale_reason:'last_known_snapshot'}]}))};
- const response=await getLastKnownPrices(['005930'],'kr','unified',{storedOnly:true});assert.match(read,/include_stale=true/);assert.match(read,/stored_only=true/);
- const store=createQuoteOnlyStore(),key='kr:UN:open::005930';store.reset(key);
- const seen:(string|null)[]=[];for(let i=0;i<3;i++){applyDisplayQuoteBootstrap(store,{...response,query_failed:true},'kr',{axis:'UN',state:null,tradingDate:null},key);seen.push(store.getSnapshot().error);}
- assert.equal(store.getSnapshot().byCode['005930'].price,1290000);
- // 값은 그대로, 실패 사실은 숨기지 않고 주기마다 같은 문구(깜빡임 없음)로 보인다.
- assert.deepEqual(seen,Array(3).fill('시세 조회 실패 — 마지막 저장값을 표시 중'));
+ // 실제 재조회: 매 주기 「저장값 GET(stored_only) → 정식 GET」을 3번 돈다. 정식 GET 만 실패한다.
+ const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original});const reads:string[]=[];let failing=true;
+ // 저장값은 주기마다 새로 기록된 값이다(값이 바뀌어도 정식 조회 실패 사실은 그대로여야 한다).
+ const row=(n:number)=>{const at=new Date(Date.parse('2026-11-11T10:59:00Z')+n*1000).toISOString();return {kind:'snapshot',market:'kr',symbol:'005930',quote_axis:'unified',price:1290000+n*100,change:78000,change_pct:6.44,source:'feed_snapshot',price_date:'2026-11-11',quoted_at:at,observed_at:at,durable_at:at,stale_reason:'last_known_snapshot'}};
+ globalThis.fetch=async input=>{const u=new URL(String(input),'http://fixture');const stored=u.searchParams.get('stored_only')==='true';reads.push(stored?'stored':'canonical');assert.equal(u.searchParams.get('include_stale'),'true');return Response.json({source:'last-known',market:'kr',quote_axis:'unified',quotes:[row(reads.length)],query_failed:!stored&&failing})};
+ const {quoteLabelWithLookupError}=await import('./quote-display-time');
+ const store=createQuoteOnlyStore(),key='kr:UN:open::005930';store.reset(key);const ctx={axis:'UN' as const,state:null,tradingDate:null};
+ const seen:(string|null)[]=[];
+ const cycle=async()=>{
+  applyDisplayQuoteBootstrap(store,await getLastKnownPrices(['005930'],'kr','unified',{storedOnly:true}),'kr',ctx,key);seen.push(store.getSnapshot().error);
+  applyDisplayQuoteBootstrap(store,await getLastKnownPrices(['005930'],'kr','unified'),'kr',ctx,key);seen.push(store.getSnapshot().error);
+ };
+ for(let i=0;i<3;i++)await cycle();
+ assert.deepEqual(reads,['stored','canonical','stored','canonical','stored','canonical']);
+ assert.equal(store.getSnapshot().byCode['005930'].price,1290000+6*100);
+ // 첫 저장값 복원 때는 아직 정식 조회 결과가 없다. 그 뒤로는 저장값 성공이 정식 조회 실패를 지우지 않는다.
+ const failed='시세 조회 실패 — 마지막 저장값을 표시 중';
+ assert.deepEqual(seen,[null,failed,failed,failed,failed,failed]);
+ // 화면 출처 문구에는 값의 출처와 실패 사실이 함께 실린다.
+ assert.equal(quoteLabelWithLookupError('통합 · 마지막 체결 · 2026. 11. 11. 19:59:59 KST',store.getSnapshot().error),'통합 · 마지막 체결 · 2026. 11. 11. 19:59:59 KST · '+failed);
+ // 정식 조회가 회복되면 한 번에 사라지고, 다음 저장값 조회도 다시 세우지 않는다.
+ failing=false;await cycle();
+ assert.deepEqual(seen.slice(6),[failed,null]);
+ await cycle();assert.deepEqual(seen.slice(8),[null,null]);
+ assert.equal(quoteLabelWithLookupError('라벨',store.getSnapshot().error),'라벨');
 });
 
 test('restored execution strength is displayed independently of book availability and never invented',async()=>{

@@ -96,7 +96,9 @@ test('selected KR and US axes restore last values before stalled reads and retai
   const observations=await page.evaluate(()=>({missing:(window as any).__trendMissing.length,states:(window as any).__trendStates.length}));
   expect(observations.missing).toBe(0);expect(observations.states).toBe(1);expect(orderSends).toBe(0);
   // 요구 7: 조회 장애는 숨기지 않는다 — 저장된 마지막 값(위 단언들)은 그대로 보이고 실패 사실도 함께 보인다.
-  await expect(page.locator('body')).toContainText(/(시세|호가) 조회 (실패|오류)/);
+  // 시세 실패와 호가 실패는 서로 다른 사실이라 각각 단언한다(OR 단언은 한쪽 누락을 가린다).
+  await expect(page.locator('[data-desk-price-source]').first()).toContainText('시세 조회 실패 — 마지막 저장값을 표시 중');
+  await expect(page.locator('.ds-ob-note').first()).toContainText(/호가 조회 오류/);
   // 닫힌 축: 지난 곡선이 남고 문구 자체가 없다. 열린 축: 빈 응답은 가리지 않고 문구로 밝힌다.
   for(const e of entries)await expect(page.locator(`[data-desk-symbol="${e.code}"] svg polyline`)).not.toHaveCount(0);
   if(c.active==null)await expect(page.locator('[data-desk-spark-note]')).toHaveCount(0);

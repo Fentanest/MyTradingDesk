@@ -65,3 +65,9 @@ export function chartQuoteObservation(overlay:DeskLiveOverlay,timeframe:string,c
   ...(Number.isFinite(observed)&&(current||!daily)?{cacheObservedAt:observed}:{}),
   ...(!daily?{basisMinutes:Number(timeframe.slice(0,-1)),basisStart:bar.time*1000,basisEnd:bar.time*1000+Number(timeframe.slice(0,-1))*60000,basisSession:bar.marketSession??undefined}:{}),open:bar.open,high:bar.high,low:bar.low,volume:bar.volume};
 }
+
+/** 저장값을 보여 주는 동안 정식 시세 조회가 실패했으면 그 사실을 같은 출처 문구 뒤에 병기한다.
+ * 값(라벨)은 지우지 않는다. 라벨이 없으면(표시할 값이 없으면) 문구는 시세 상태 사유로 간다. */
+export function quoteLabelWithLookupError(label:string|null,lookupError:string|null|undefined):string|null{
+ return label&&lookupError?`${label} · ${lookupError}`:label;
+}
