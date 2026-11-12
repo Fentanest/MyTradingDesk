@@ -63,3 +63,53 @@ test("realtime sources 1: US orderbook pushes change prices with zero REST, disc
   await testInfo.attach("time-price-label", { body: JSON.stringify(observations, null, 2), contentType: "application/json" });
   await page.screenshot({ path: testInfo.outputPath("us-orderbook.png") });
 });
+
+
+for(const market of ["kr","us"] as const)test(`R1 heartbeat-only ${market}: stalled data resumes fallback and label changes stay zero`,async({page},info)=>{
+ test.setTimeout(90_000);
+ const code=market==="kr"?"005930":"AAPL",axis=market==="kr"?"unified":"regular";
+ if(market==="us")await page.route("**/api/markets/overseas/session-authority?**",route=>{
+  const now=Math.floor(Date.now()/1000);return route.fulfill({json:{schema_version:1,market:"us",exchange:"NAS",state:"open",reason:"session_open",as_of:now,valid_until:now+25,active_session:"regular",trading_date:"2026-11-12",session_start_ts:now-100,calendar_state:"confirmed_open",basis:"confirmed",slot_generation:"a".repeat(64),calendar_generation:"a".repeat(64),authority_generation:"a".repeat(64)}});
+ });
+ await page.route("**/api/execution/live-orders",route=>route.fulfill({json:{enabled:false}}));
+ await page.route("**/api/markets/realtime/minute-candles/cancel",route=>route.fulfill({json:{cancelled:true}}));
+ let polls=0;
+ await page.route("**/api/markets/realtime/orderbook?**",route=>{
+  polls++;return route.fulfill({json:{market,quote_axis:axis,orderbooks:[{stock_code:code,present:true,quote_axis:axis,price_date:"2026-11-12",quoted_at:market==="kr"?"2026-11-12T00:00:02Z":"2026-11-12T15:00:02Z",source:"feed_snapshot",ask_prices:[market==="kr"?72300:254],ask_volumes:[9],bid_prices:[market==="kr"?72200:250],bid_volumes:[6]}]}});
+ });
+ await page.addInitScript(({market,code})=>{
+  const wire={silent:false,frames:0,heartbeats:0,labels:[] as string[],changes:0,last:""};Object.assign(window,{r1BookWire:wire});
+  class Source{
+   static CLOSED=2;readyState=1;onerror:(()=>void)|null=null;private handlers=new Map<string,(e:MessageEvent)=>void>();private timer:number|null=null;
+   constructor(url:string){if(!url.includes("orderbook-stream"))return;
+    this.timer=window.setInterval(()=>{
+     wire.heartbeats++;this.handlers.get("hb")?.(new MessageEvent("hb",{data:"{}"}));
+     if(wire.silent)return;wire.frames++;
+     this.handlers.get("orderbook")?.(new MessageEvent("orderbook",{data:JSON.stringify({stock_code:code,session_code:"regular",date:"20261112",hotime:market==="kr"?"090002":"100002",tz:market==="kr"?"Asia/Seoul":"America/New_York",ask_prices:[market==="kr"?72500:251],ask_volumes:[7],bid_prices:[market==="kr"?72400:250],bid_volumes:[6],total_ask_volume:7,total_bid_volume:6})}));
+    },400);
+   }
+   addEventListener(name:string,fn:(e:MessageEvent)=>void){this.handlers.set(name,fn)}
+   close(){if(this.timer!=null)clearInterval(this.timer);this.readyState=2}
+  }
+  Object.defineProperty(window,"EventSource",{configurable:true,value:Source});
+ },{market,code});
+ await page.goto(`${gateway}/trading/markets${market==="us"?"/overseas-stock":""}`,{waitUntil:"domcontentloaded"});
+ await expect(page.locator('[data-desk-orderbook-source="stream"]')).toHaveText("실시간");
+ const beforeQuiet=polls;
+ await page.evaluate(()=>{(window as unknown as {r1BookWire:{silent:boolean}}).r1BookWire.silent=true});
+ await expect(page.locator('[data-desk-orderbook-source="stalled"]')).toHaveText("호가 수신 멎음",{timeout:3500});
+ await expect.poll(()=>polls-beforeQuiet,{timeout:3500}).toBeGreaterThan(0);
+ const first=await page.evaluate(()=>{
+  const w=(window as unknown as {r1BookWire:{frames:number;heartbeats:number;labels:string[];changes:number;last:string}}).r1BookWire;
+  w.last=document.querySelector('[data-desk-orderbook-source]')?.textContent??"";w.labels=[w.last];
+  new MutationObserver(()=>{const text=document.querySelector('[data-desk-orderbook-source]')?.textContent??"";if(text&&text!==w.last){w.changes++;w.last=text;w.labels.push(text)}}).observe(document.body,{subtree:true,childList:true,characterData:true});
+  return {frames:w.frames,heartbeats:w.heartbeats};
+ });
+ const before=polls;await page.waitForTimeout(9000);
+ const after=await page.evaluate(()=>{const w=(window as unknown as {r1BookWire:{frames:number;heartbeats:number;labels:string[];changes:number}}).r1BookWire;return{frames:w.frames,heartbeats:w.heartbeats,labels:w.labels,changes:w.changes}});
+ expect(after.frames-first.frames).toBe(0);expect(after.heartbeats-first.heartbeats).toBeGreaterThan(5);
+ expect(polls-before).toBeGreaterThanOrEqual(2);expect(after.changes).toBe(0);
+ const head=page.locator(".ds-card-head").filter({hasText:/^호가/});await expect(head).toContainText(market==="kr"?"09:00:02 KST":"10:00:02 ET");
+ writeFileSync(info.outputPath(`${market}-heartbeat-only.json`),JSON.stringify({market,beforeQuiet,pollsBefore:before,pollsAfter:polls,first,after,head:await head.textContent()},null,2));
+ await page.screenshot({path:info.outputPath(`${market}-heartbeat-only.png`)});
+});

@@ -550,32 +550,23 @@ function DeskOrderBookImpl({
       <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)", flexWrap: "wrap" }}>
         <div className="ds-row" style={{ flex: "0 0 auto" }}>
           <span className="ds-data-lg" style={{ fontWeight: 600 }}>호가</span>
-          {/* 배지 3상태 — `WS 실시간` / `REST 폴백` / `샘플`.
-              `connected` 는 어댑터가 찍는 리터럴이 아니라 **소비자가 계산한
-              값**이다. 종전에는 REST 폴 응답도 `connected: true` 를 실어,
-              스트림이 죽어 폴로 강등된 순간에도 "WS 연결됨" 초록 배지가 남았다.
-
-              근거는 **파이프 생존**(게이트웨이 하트비트 `event: hb`, 5초)이지
-              호가 프레임 도착이 아니다. 호가 도착 간격을 쓰면 마감 후 조용한
-              종목이 8~9초씩 침묵할 때마다 배지가 깜빡인다 — 2026-08-19 079550
-              실측에서 그랬고, 그때 피드는 23/23 정상이었다. "호가가 안 움직인다"
-              와 "연결이 끊겼다"는 다른 사건이다. */}
+          {/* 배지는 데이터 상태다. 하트비트만 살아 있으면 수신 멎음으로 표시한다. */}
           {!meta ? (
             <span className={`ds-badge ds-direction-info ${status.phase === "failed" ? "ds-badge--down" : "ds-badge--muted"}`}>
               {status.phase === "pending" ? "연결 대기" : status.phase === "failed" ? "조회 실패" : "미제공"}
             </span>
           ) : retainedBookAfterFailure ? (
-            <span className="ds-badge ds-direction-info ds-badge--down" data-desk-orderbook-source="stale">조회 실패 · 이전 호가</span>
+            <span className="ds-badge ds-direction-info ds-badge--down" data-desk-orderbook-source={meta.dataState === "stalled" ? "stalled" : "stale"}>{meta.dataState === "stalled" ? "호가 수신 멎음 · 보조 조회 실패" : "조회 실패 · 이전 호가"}</span>
           ) : meta.origin === "sample" ? (
             <span className="ds-badge ds-badge--muted" title="예시 호가입니다">샘플</span>
           ) : (
             <span
               className={`ds-badge ds-direction-info ${meta.connected ? "ds-badge--up" : "ds-badge--muted"}`}
               style={{ flexShrink: 0, whiteSpace: "nowrap" }}
-              data-desk-orderbook-source={meta.connected ? "stream" : "rest-fallback"}
+              data-desk-orderbook-source={meta.connected && !meta.displayOnly ? "stream" : meta.dataState === "stalled" ? "stalled" : "rest-fallback"}
               title={meta.error ? deskUserReason(meta.error) : `${meta.sessionLabel ?? ""} · ${meta.source === "feed_snapshot" ? "마지막 관측" : "호가 조회"} · ${meta.syncedAt}`}
             >
-              {meta.connected && !meta.displayOnly ? "실시간" : "보조 조회 · 마지막 호가"}
+              {meta.connected && !meta.displayOnly ? "실시간" : meta.dataState === "stalled" ? "호가 수신 멎음" : "보조 조회 · 마지막 호가"}
             </span>
           )}
           {meta && !(meta.connected && !meta.displayOnly) && isOldBookDate(meta.syncedAt) && (

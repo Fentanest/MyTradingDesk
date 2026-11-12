@@ -143,3 +143,13 @@ test("OB-AXIS-BADGE-F1 REST received after a gap replaces the last SSE", async (
   assert.equal(selected.meta?.orderbookStrength, polled.orderbookMeta?.orderbookStrength);
   assert.equal(selected.meta?.ts, 100);
 });
+
+test("orderbook freshness is separate from a live pipe, including no first SSE frame",()=>{
+ const quiet={connected:false,pipeAlive:true,disconnectNote:null};
+ const stalled=mergeDeskOrderbook(stream,{},quiet);
+ assert.equal(stalled.meta?.dataState,"stalled");assert.equal(stalled.meta?.connected,false);assert.equal(stalled.meta?.syncedAt,stream.syncedAt);
+ const absent=mergeDeskOrderbook(null,{asks:stream.asks,bids:stream.bids,orderbookMeta:{...stalled.meta!,displayOnly:true}},quiet);
+ assert.equal(absent.meta?.dataState,"stalled");assert.equal(absent.meta?.connected,false);
+ const down=mergeDeskOrderbook(stream,{}, {...quiet,pipeAlive:false});assert.equal(down.meta?.dataState,"fallback");
+ const back=mergeDeskOrderbook(stream,{}, {connected:true,pipeAlive:true,disconnectNote:null});assert.equal(back.meta?.dataState,"live");
+});

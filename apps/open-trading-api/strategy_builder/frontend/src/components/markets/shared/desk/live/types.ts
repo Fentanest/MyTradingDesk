@@ -585,11 +585,11 @@ export type DeskLiveSnapshot = {
   quoteStreamAlive: boolean;
   bookStreamAlive: boolean;
   /**
-   * 호가 SSE **파이프**가 살아 있나 — 연결 배지의 근거다.
+   * 호가 SSE **파이프**가 살아 있나 — 수신 멎음/연결 단절의 구분 근거다.
    *
    * `bookStreamAlive`(데이터 신선도)와 다른 질문에 답한다. 조용한 시장에서는
    * 호가 프레임이 8~9초씩 안 오므로 그걸 연결 판정에 쓰면 정상 스트림이
-   * 깜빡인다. 이쪽은 게이트웨이 하트비트(`event: hb`, 5초)로 갱신되어
+   * 깜빡인다. 배지의 실시간 여부는 bookStreamAlive를 쓴다. 이쪽은 게이트웨이 하트비트(`event: hb`, 5초)로 갱신되어
    * 빈 시장에도 참으로 남는다.
    */
   bookPipeAlive: boolean;

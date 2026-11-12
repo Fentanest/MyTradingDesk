@@ -43,12 +43,12 @@ export function preferQuoteObservation(candidate:DeskLiveQuoteSnapshot,current:D
  return null;
 }
 
-/** ET 20시 이후 주간거래에서 달력일과 거래일이 달라진 결함만 교정한다.
- * 그 밖의 축/시각은 공급자 대비·등락률을 그대로 보존한다. */
+/** 실자료에서 자정 뒤에도 주간거래 대비 기준이 전일 정규종가와 다름을 확인했다.
+ * 서버와 같이 daytime의 정규종가 기준만 교정하며 다른 축은 원문을 보존한다. */
 export function withQuoteReference(price:DeskLiveQuoteSnapshot,reference?:DeskLiveQuoteSnapshot|null):DeskLiveQuoteSnapshot{
  if(price.axis!=='daytime'||price.quotedAt==null)return price;
  const session=usSessionAt(new Date(price.quotedAt));
- if(session.code!=='daytime'||session.tradingDate===session.etDate)return price;
+ if(session.code!=='daytime')return price;
  const sameTrade=reference?.code===price.code&&price.quotedAt!=null&&price.quotedAt===reference.quotedAt;
  const day=price.referenceTradingDate??(sameTrade?reference?.referenceTradingDate:price.tradingDate);
  let basis=reference?.referenceTradingDate===day?reference:price.referenceTradingDate?price:null;

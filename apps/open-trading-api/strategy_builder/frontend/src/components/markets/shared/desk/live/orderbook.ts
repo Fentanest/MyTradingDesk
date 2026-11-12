@@ -17,11 +17,14 @@ export function mergeDeskOrderbook(
   polled: Pick<DeskLiveOverlay, "asks" | "bids" | "orderbookMeta">,
   connection: {
     connected: boolean;
+    pipeAlive?: boolean;
     disconnectNote: string | null;
     axis?: DeskOrderbookMeta["axis"];
   },
 ): { asks?: DeskLevel[]; bids?: DeskLevel[]; meta?: DeskOrderbookMeta } {
   const meta = polled.orderbookMeta;
+  const { pipeAlive, ...displayConnection } = connection;
+  const dataState = connection.connected ? "live" : pipeAlive ? "stalled" : "fallback";
   // 원천 recv_ts/hotime은 시계가 다르거나 누락될 수 있다. 브라우저 수신 순서만
   // 비교하며, 마지막 SSE 이후에 받은 REST가 없으면 마지막 스트림을 유지한다.
   const useStream = stream &&
@@ -38,7 +41,8 @@ export function mergeDeskOrderbook(
         expectedVolume: meta?.expectedVolume ?? null,
         spread: stream.spread,
         origin: "live",
-        ...connection,
+        ...displayConnection,
+        dataState,
         axisNote: null,
         sessionLabel: meta?.sessionLabel,
         syncedAt: stream.syncedAt,
@@ -52,8 +56,8 @@ export function mergeDeskOrderbook(
   return {
     asks: polled.asks,
     bids: polled.bids,
-    meta: meta?.origin === "live" && !meta.displayOnly
-      ? { ...meta, connected: connection.connected, disconnectNote: connection.disconnectNote }
+    meta: meta?.origin === "live"
+      ? { ...meta, connected: !meta.displayOnly && connection.connected, dataState, disconnectNote: connection.disconnectNote }
       : meta,
   };
 }

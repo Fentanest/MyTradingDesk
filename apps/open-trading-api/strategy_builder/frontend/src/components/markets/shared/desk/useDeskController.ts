@@ -258,9 +258,7 @@ export function useDeskController(
   const quoteStreamFresh = live.quoteStreamAlive;
   // 데이터 신선도 — 폴 재개·실패 상태에 사용하고 사다리는 원천 수신 시각으로 고른다.
   const bookStreamFresh = live.bookStreamAlive;
-  // 파이프 생존 — **연결 배지 전용**. 사다리 선택에는 쓰지 않는다: 파이프가
-  // 죽은 뒤 임계치(12초)가 지나기 전까지 더 신선한 폴 값을 두고 낡은 스트림
-  // 사다리를 그리게 된다.
+  // 파이프 생존과 호가 신선도는 별개다. 배지는 신선도/수신 멎음/단절을 구분한다.
   const bookPipeAlive = live.bookPipeAlive;
   const polledWatchlist = overlay.watchlist;
   const displayAxis=rules.quoteAxisContext(session,authority).axis;
@@ -446,7 +444,8 @@ export function useDeskController(
   const usCurrent = !rules.requiresSessionAuthority || authority?.state === "open";
   const freshBook = usCurrent && bookStreamFresh ? live.book : null;
   const { asks: askLevels, bids: bidLevels, meta: baseOrderbookMeta } = mergeDeskOrderbook(live.book, overlay, {
-        connected: bookPipeAlive,
+        connected: bookStreamFresh,
+        pipeAlive: bookPipeAlive,
         disconnectNote: live.bookPipeNote,
         // 국장 호가 연결은 market=으로 선택 축의 잔량만 받는다(시세 축과 별개).
         axis: presentation.id === "kr" && (session === "J" || session === "NX" || session === "UN")
