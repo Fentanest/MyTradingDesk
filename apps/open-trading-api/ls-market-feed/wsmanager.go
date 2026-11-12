@@ -214,6 +214,7 @@ type Shard struct {
 	releasedFrames atomic.Int64
 	readGapMaxUs   atomic.Int64
 	unknownFrames  atomic.Int64
+	bookFrames     orderbookFrameCounters
 	notice         *noticeSession
 	// connectedFor belongs to Run/serveConn and excludes dial and cleanup time.
 	connectedFor time.Duration
@@ -1274,6 +1275,7 @@ func (s *Shard) receiveWithAuthority(ctx context.Context, conn *websocket.Conn, 
 			Body   map[string]any `json:"body"`
 		}
 		if dec.Decode(&msg) != nil {
+			s.bookFrames.add("unknown", "unknown", "discard_malformed_json")
 			continue
 		}
 		if err := s.handleFrame(ctx, generation, writers, toStr(msg.Header["tr_cd"]), msg.Header, msg.Body, now); err != nil {
@@ -1297,6 +1299,10 @@ func (s *Shard) registrationMessage(sub Sub) map[string]any {
 // here already translated (kis_ws.go), so ACK activation, writer authority,
 // observation and publishing are shared by both providers.
 func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *writerGeneration, trCd string, header, body map[string]any, now time.Time) error {
+	if rsp := strings.TrimSpace(toStr(header["rsp_cd"])); quoteTRs[trCd] && rsp != "" && rsp != registerOK {
+		s.bookFrames.add(trCd, s.marketForCode(codeFromFrame(trCd, header, nil)), "registration_rejected")
+	}
+
 	if trCd == usIndexTR && s.hasLSAccountNotices() {
 		// An explicit rejection is handled below. A named ACK or data frame
 		// removes this registration from the existing socket-close breaker.
@@ -1444,11 +1450,24 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 	// tick frame. The registered tr_key is prefixed/padded for NXT/통합
 	// ("U005930   "), but frames carry the plain 6-digit code in body.shcode.
 	code := codeFromFrame(trCd, header, body)
-	_, overflowBook := s.quotes.overflowSymbol(code)
+	overflowSymbol, overflowBook := s.quotes.overflowSymbol(code)
+	frameMarket := ""
+	if quoteTRs[trCd] {
+		frameMarket = s.marketForCode(code)
+		if frameMarket == "" && overflowBook {
+			frameMarket = overflowSymbol.Market
+		}
+		if frameMarket == "" {
+			frameMarket = s.marketForCode(codeFromFrame(trCd, header, nil))
+		}
+		s.bookFrames.add(trCd, frameMarket, "received")
+	}
+
 	if code != "" && (tradeTRs[trCd] || quoteTRs[trCd]) && !s.carriesCode(code) && !(quoteTRs[trCd] && overflowBook) {
 		// A released symbol (removed, moved, or its desk orderbook closed) can
 		// still send a few frames; they must not touch its retired receipt.
 		s.releasedFrames.Add(1)
+		s.bookFrames.add(trCd, frameMarket, "discard_not_carried")
 		return nil
 	}
 	if tradeTRs[trCd] && code != "" {
@@ -1508,13 +1527,28 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 		if isKISTR(trCd) {
 			ob["source"] = providerKIS
 		}
-		if s.bus != nil && s.bus.observations != nil && validObservationPayload(trCd, body, ob) {
+		validPayload := validObservationPayload(trCd, body, ob)
+		if validPayload {
+			s.bookFrames.add(trCd, market, "observation_valid")
+		} else {
+			s.bookFrames.add(trCd, market, "observation_payload_invalid")
+		}
+		if s.bus != nil && s.bus.observations != nil && validPayload {
 			s.bus.observations.MarkValidReceived(s.id, generation, market, code, trCd, "quote", toStr(header["tr_key"]))
 		}
 		if err := s.bus.PublishOrderbook(ctx, ob); err == nil {
 			s.obticks.Add(1)
+			s.bookFrames.add(trCd, market, "published")
+		} else {
+			s.publishErrs.Add(1)
+			s.bookFrames.add(trCd, market, "publish_failed")
 		}
 	} else {
+		if quoteTRs[trCd] {
+			s.bookFrames.add(trCd, frameMarket, "discard_missing_code")
+		} else {
+			s.bookFrames.add("unknown", "unknown", "discard_unclassified")
+		}
 		s.unknownFrames.Add(1)
 	}
 	return nil

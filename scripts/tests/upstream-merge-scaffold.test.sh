@@ -15,6 +15,8 @@
 # 실행: bash scripts/tests/upstream-merge-scaffold.test.sh
 #
 set -uo pipefail
+# 호출 환경의 저장소 지정 변수가 -C/경로 인자를 무시하고 다른 저장소에 쓰는 것을 막는다.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCAFFOLD="${SCRIPT_DIR}/../upstream-merge-scaffold.sh"

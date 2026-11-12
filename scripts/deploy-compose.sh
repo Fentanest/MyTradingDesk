@@ -110,6 +110,8 @@ cleanup() {
 trap cleanup EXIT
 
 cd "${REPO_ROOT}"
+# 호출 환경의 저장소 지정 변수는 cwd/-C 를 무시한다 — 아래 git 판정이 이 저장소만 보게 한다.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
 EXPECTED_REVISION="$(git rev-parse --verify HEAD)"
 git cat-file -e "${EXPECTED_REVISION}^{commit}"
 if [[ -n "${IMAGE_REVISION:-}" && "${IMAGE_REVISION}" != "${EXPECTED_REVISION}" ]]; then

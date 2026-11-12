@@ -7,9 +7,18 @@ and frozen performance fixtures are not discovered by a directory wildcard.
 from pathlib import Path
 from functools import lru_cache
 import re
+import os
 import subprocess
 
 import pytest
+
+# 저장소 지정 환경 변수는 cwd/-C 를 무시하고 다른 저장소를 읽거나 쓴다 — 판정에 쓰는 git 호출에서 제거한다.
+_GIT_REPOSITORY_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+                       "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX")
+
+
+def _git_env():
+    return {k: v for k, v in os.environ.items() if k not in _GIT_REPOSITORY_ENV}
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -434,6 +443,7 @@ def _repo_sources() -> dict[str, str]:
     git_paths = subprocess.check_output(
         ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
         cwd=ROOT,
+        env=_git_env(),
     ).decode().split("\0")
     rg_paths = subprocess.check_output(
         [

@@ -39,10 +39,23 @@ test('KR NXT publisher delta stays +8.51 even when server regular reference diff
  const result=withQuoteReference(native,server);
  assert.strictEqual(result,native);assert.equal(result.previousClose,1198000);assert.equal(result.change,102000);assert.equal(result.changeRate,8.51);
 });
-test('US same-calendar-date daytime and other sessions retain publisher delta',()=>{
+test('US other sessions retain publisher delta',()=>{
  const server=toLastKnownQuoteSnapshot(wire,'us')!;
- for(const axis of ['daytime','premarket','regular','after'] as const){
+ for(const axis of ['premarket','regular','after'] as const){
   const native={...server,axis,priceDate:'2026-11-12',quotedAt:Date.parse('2026-11-12T07:01:00Z'),previousClose:348.5,change:7.51,changeRate:2.15,referenceTradingDate:undefined};
   assert.strictEqual(withQuoteReference(native,server),native);
  }
+});
+
+for(const [date,clock,iso] of [
+ ['2026-11-11','20:01','2026-11-12T01:01:00Z'],['2026-11-11','23:59','2026-11-12T04:59:00Z'],
+ ['2026-11-12','00:01','2026-11-12T05:01:00Z'],['2026-11-12','03:59','2026-11-12T08:59:00Z'],
+])test(`daytime ${clock} ET display and server keep the same regular-close basis`,()=>{
+ const server=toLastKnownQuoteSnapshot({...wire,price_date:date,quoted_at:iso},'us')!;
+ const native={...server,kind:'live_tick' as const,ts:Date.parse(iso)+100,referenceTradingDate:undefined,previousClose:348.5,change:7.51,changeRate:2.15};
+ const shown=withQuoteReference(native,server);
+ assert.equal(shown.previousClose,355.53);assert.equal(shown.previousCloseDate,'2026-11-11');
+ assert.ok(Math.abs(shown.changeRate!-(356.01-355.53)/355.53*100)<1e-12);
+ assert.equal(shown.price,native.price);assert.equal(shown.quotedAt,native.quotedAt);
+ assert.equal(native.changeRate,2.15);
 });

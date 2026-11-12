@@ -93,7 +93,8 @@ test("KR orderbook named hb/axis/orderbook/tick events, flush and cleanup", () =
     assert.deepEqual(books, [{ price: 101, strength: 127 }]);
     first.emit("orderbook", { stock_code: "005930", ask_prices: [102], ask_volumes: [2], bid_prices: [98], bid_volumes: [3] });
     first.failClosed();
-    assert.match(down[0], /거절됨/);
+    assert.match(down[0], /보조 조회/); // 단절 즉시 보조 경로를 깨운다.
+    assert.match(down.at(-1)!, /거절됨/); // CLOSED의 확정 거절 사유도 유지한다.
     env.run(2000);
     assert.equal(NamedEventSource.instances.length, 2);
     close();

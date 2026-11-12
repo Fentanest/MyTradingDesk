@@ -19,7 +19,7 @@ import time
 from fnmatch import fnmatchcase
 from typing import Any
 
-from codex_direct import (DispatchError, atomic_json, digest, dispatch, find_plugin,
+from codex_direct import (DispatchError, atomic_json, digest, dispatch, find_plugin, git_env,
                           git, inspect_job, locked, plugin_contract, read_json,
                           repo_root, require_codex_reviewer, review_model, run, state_home)
 
@@ -110,7 +110,7 @@ def excerpt(root: Path, spec: dict) -> dict:
 
 
 def git_names(root: Path, *args: str) -> list[str]:
-    result = subprocess.run(["git", *args], cwd=root, stdin=subprocess.DEVNULL,
+    result = subprocess.run(["git", *args], cwd=root, stdin=subprocess.DEVNULL, env=git_env(),
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
     if result.returncode:
         raise OpsError("GIT_QUERY_FAILED")
@@ -151,7 +151,7 @@ def substantive_lines(root: Path, base: str, config: dict) -> tuple[int, list[st
         source_path(root, path)  # Block sensitive names before git reads a diff.
         if any(fnmatchcase(path, pat) for pat in config.get("line_count_exclude_globs", [])):
             excluded.append(path); continue
-        raw = run(["git", "diff", "--no-ext-diff", "--no-textconv", "--numstat", base, "--", path], root)
+        raw = run(["git", "diff", "--no-ext-diff", "--no-textconv", "--numstat", base, "--", path], root, env=git_env())
         if raw.strip():
             for row in raw.splitlines():
                 pieces = row.split("\t", 2)
@@ -613,7 +613,7 @@ def finish_review(root: Path, batch_id: str, job_id: str) -> dict:
                 if entry.get("assessment_key") == version:
                     entry["reviewed_assessment_key"] = version
             # Only advance a content baseline along the same history.
-            proc = subprocess.run(["git", "merge-base", "--is-ancestor", rec["candidate"], "HEAD"], cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            proc = subprocess.run(["git", "merge-base", "--is-ancestor", rec["candidate"], "HEAD"], cwd=root, env=git_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if proc.returncode == 0: batch["last_review_commit"] = rec["candidate"]
         pending = sum(t.get("reviewed_assessment_key") != t.get("assessment_key") for t in batch["tasks"].values())
         if not pending and verdict == "passed": batch["force_review"] = False

@@ -1,6 +1,7 @@
 "use client";
 
-import {preferQuoteObservation,quoteFallbackAllowed,withQuoteReference} from "./quote-observation";
+import {usSessionAt} from "@/components/markets/shared/us-session";
+import {preferQuoteObservation,quoteFallbackAllowed,quoteFallbackWindowOpen,withQuoteReference,withQuoteAxisProof} from "./quote-observation";
 
 /**
  * 데스크·포트폴리오 공용 quote-only 스트림 store/hook.
@@ -194,13 +195,17 @@ function displayQuoteAfter(candidate:DeskLiveQuoteSnapshot,current:DeskLiveQuote
 }
 
 export function quoteSourceLabel(
-  quote: Pick<DeskLiveQuoteSnapshot, "axis" | "source" | "priceDate" | "quotedAt" | "basisStart" | "basisSession" | "cacheObservedAt" | "basisMinutes"> | null | undefined,
+  quote: Pick<DeskLiveQuoteSnapshot, "axis" | "source" | "priceDate" | "quotedAt" | "basisStart" | "basisSession" | "cacheObservedAt" | "basisMinutes" | "requestedAxisIncomplete"> | null | undefined,
   market: MarketId,
   requestedAxis?: DeskLiveAxis | null,
 ): string | null {
   if (!quote) return null;
   const labels: Partial<Record<DeskLiveAxis,string>> = {J:"KRX",NX:"NXT",UN:"통합",regular:"정규장",premarket:"프리마켓",after:"애프터",daytime:"주간"};
   const scope = requestedAxis !== undefined && quote.axis !== requestedAxis && quote.axis ? `${labels[quote.axis]}${quote.quotedAt!=null?" 체결":" 기록"} · ` : "";
+  if(quote.requestedAxisIncomplete&&quote.quotedAt!=null){
+    const when=new Intl.DateTimeFormat("ko-KR",{timeZone:marketRulesFor(market).timeZone,hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).format(new Date(quote.quotedAt));
+    return `${scope}${when}`;
+  }
   if (quote.basisStart != null) {
     const when=new Intl.DateTimeFormat("ko-KR",{timeZone:marketRulesFor(market).timeZone,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).format(new Date(quote.basisStart));
     const session=quote.basisSession==="after"?"장후 체결 · ":quote.basisSession==="premarket"?"장전 체결 · ":quote.basisSession==="daytime"?"주간 체결 · ":"";
@@ -264,7 +269,7 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
         const candidate = quoteSnapshot(frame);
         const displayed=display[frame.code];
         if(!displayed||displayQuoteAfter(candidate,displayed,axis,axisState,pollIntervalMs)){
-          display[frame.code]={...withQuoteReference(candidate,displayed),kind:"snapshot",ts:0,requestedAxis:displayed?.requestedAxis,requestedAxisOpen:displayed?.requestedAxisOpen,requestedAxisDate:displayed?.requestedAxisDate};displayChanged=true;
+          display[frame.code]={...withQuoteAxisProof(withQuoteReference(candidate,displayed),displayed),kind:"snapshot",ts:0};displayChanged=true;
         }
         const current = latest[frame.code];
         if (current && !requestedQuoteAfter(candidate, current, axis, axisState)) continue;
@@ -289,12 +294,12 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
         const referenceDisplay=display[candidate.code];
         if(referenceDisplay&&candidate.referenceTradingDate){display[candidate.code]=withQuoteReference(referenceDisplay,candidate);displayChanged=true;}
         const previousDisplay=display[candidate.code];
-        if(previousDisplay&&candidate.requestedAxis===axis&&(previousDisplay.requestedAxis!==axis||previousDisplay.requestedAxisOpen!==candidate.requestedAxisOpen||previousDisplay.requestedAxisDate!==candidate.requestedAxisDate)){
-          display[candidate.code]={...previousDisplay,requestedAxis:axis,requestedAxisOpen:candidate.requestedAxisOpen,requestedAxisDate:candidate.requestedAxisDate};displayChanged=true;
+        if(previousDisplay&&candidate.requestedAxis===axis&&(previousDisplay.requestedAxis!==axis||previousDisplay.requestedAxisOpen!==candidate.requestedAxisOpen||previousDisplay.requestedAxisDate!==candidate.requestedAxisDate||previousDisplay.requestedAxisStart!==candidate.requestedAxisStart)){
+          display[candidate.code]={...previousDisplay,requestedAxis:axis,requestedAxisOpen:candidate.requestedAxisOpen,requestedAxisDate:candidate.requestedAxisDate,requestedAxisStart:candidate.requestedAxisStart};displayChanged=true;
         }
         const displayed=display[candidate.code];
         if(!displayed||displayQuoteAfter(candidate,displayed,axis,axisState,pollIntervalMs)){
-          display[candidate.code]={...withQuoteReference(candidate,displayed),kind:"snapshot",ts:0};displayChanged=true;
+          display[candidate.code]={...withQuoteAxisProof(withQuoteReference(candidate,displayed),displayed),kind:"snapshot",ts:0};displayChanged=true;
         }
         const current = latest[candidate.code];
         if (current && !requestedQuoteAfter(candidate, current, axis, axisState)) continue;
@@ -489,7 +494,11 @@ export function useQuoteOnlyStream({
       },
     );
     const refresh = window.setInterval(() => {
-      if (Date.now() - store.getSnapshot().lastFrameAt > 30_000) void bootstrap();
+      const snapshot=store.getSnapshot();
+      const closed=quoteContext.state==="closed"||!quoteFallbackWindowOpen(axis,Date.now())
+        ||market==="us"&&usSessionAt(new Date()).code!==axis
+        ||streamCodes.some(code=>snapshot.displayByCode?.[code]?.requestedAxisOpen===false);
+      if (closed || Date.now() - snapshot.lastFrameAt > 30_000) void bootstrap();
     }, QUOTE_SNAPSHOT_POLL_MS);
     return () => {
       window.clearInterval(refresh);

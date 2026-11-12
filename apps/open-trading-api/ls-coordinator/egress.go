@@ -416,6 +416,20 @@ func validateExecuteRequest(req ExecuteRequest, contract trContract) error {
 			return fmt.Errorf("body block %q does not belong to TR %s", key, req.TR)
 		}
 	}
+	if req.TR == "t8451" {
+		// docs/broker-apis LS t8451: exchgubun is a required 1-character field
+		// (K:KRX / N:NXT / U:통합). The broker silently treats any other value as
+		// KRX, which would return the wrong venue's series without an error, so an
+		// empty or unknown code is rejected before any send.
+		var blocks map[string]map[string]any
+		if json.Unmarshal(req.Body, &blocks) != nil {
+			return errors.New("t8451 input block must be an object")
+		}
+		venue, _ := blocks["t8451InBlock"]["exchgubun"].(string)
+		if venue != "K" && venue != "N" && venue != "U" {
+			return errors.New("t8451 exchgubun must be K, N or U")
+		}
+	}
 	lane, err := parseLane(req.Lane)
 	if err != nil {
 		return err

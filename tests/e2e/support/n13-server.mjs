@@ -20,6 +20,7 @@ import { spawn, spawnSync } from "node:child_process";
 import {
   assertMatchingSourceTrees,
   assertSourceSelection,
+  gitEnv,
   inventorySourceTree,
   verifyRuntimeSources,
 } from "./n13-source-proof.mjs";
@@ -122,7 +123,7 @@ const children = [];
 function git(...gitArgs) {
   // Match the source-proof helper's existing bounded Git output budget.
   // Default spawnSync 1 MiB cannot represent the admitted staged fixture diff.
-  const result = spawnSync("git", gitArgs, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const result = spawnSync("git", gitArgs, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: gitEnv() });
   if (result.status !== 0) throw new Error(result.error?.message || result.stderr || `git ${gitArgs.join(" ")} 실패`);
   return result.stdout.trim();
 }
@@ -205,6 +206,7 @@ function materializeSelectedTree() {
   const archive = spawnSync("git", ["archive", "--format=tar", expectedTree, "--", ...MATERIALIZED_ROOTS], {
     cwd: root,
     maxBuffer: 512 * 1024 * 1024,
+    env: gitEnv(),
   });
   if (archive.status !== 0) {
     throw new Error(archive.stderr?.toString() || "N13 git archive 실패");
