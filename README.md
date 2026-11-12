@@ -139,7 +139,7 @@ sudo chmod 0640 "${LS_COORDINATOR_SECRETS_DIR:-./data/secrets/ls-coordinator}/ls
 ./scripts/deploy-compose.sh --build-only
 ```
 
-[scripts/build-images.sh](scripts/build-images.sh)는 빌드 직후 [scripts/push-images.sh](scripts/push-images.sh)를 호출하는 **원격 이미지 저장소 push 권한이 있는 관리자용**입니다. 일반 설치 순서에 포함하지 않습니다. `--dev`도 개발 태그로 push하므로 로컬 빌드 전용 옵션이 아닙니다. 버전 태그·`latest`·다중 아키텍처 게시 절차는 [배포 런북](docs/deployment-runbook.md)의 「이미지 게시 절차」를 따르고, 설치하는 쪽은 `.env` 의 `IMAGE_TAG` 로 버전을 고정할 수 있습니다(기본 `latest`).
+[scripts/build-images.sh](scripts/build-images.sh)는 빌드 직후 [scripts/push-images.sh](scripts/push-images.sh)를 호출하는 **원격 이미지 저장소 push 권한이 있는 관리자용**입니다. 일반 설치 순서에 포함하지 않습니다. `--dev`도 개발 태그로 push하므로 로컬 빌드 전용 옵션이 아닙니다. 버전 태그·`latest`·다중 아키텍처 게시 절차는 운영 배포 런북(공개 패키지에 포함되지 않음)의 「이미지 게시 절차」를 따르고, 설치하는 쪽은 `.env` 의 `IMAGE_TAG` 로 버전을 고정할 수 있습니다(기본 `latest`).
 
 키 변경 시에는 `.env`를 편집하고 `deploy-compose.sh`를 다시 실행합니다. 변경된 owner 파일의 값 없는 지문으로 해당 서비스를 재생성합니다. 빈 `.env` 값은 기존 키 파일을 보존하므로 키 삭제가 아닙니다. `$`가 들어 있는 키는 작은따옴표로 감싸세요. 직접 `docker compose up`하면 키 이관이 생략됩니다. 서비스 재생성이 수반되므로 실제 사용 중에는 [공개 배포 안내](docs/public-deploy.md)의 절차를 따르세요.
 
@@ -289,7 +289,7 @@ python3 -m venv .venv-toss-web
    브라우저 프로필·QR은 `.toss-web-login/`의 격리 실행 폴더에만 만들고 종료 시 정리합니다.
    쿠키·storage-state를 복사하거나 로그에 출력하지 마세요.
 4. 세션은 **startup-only**입니다. 저장만으로 실행 중인 게이트웨이에 반영되지 않습니다.
-   기존 [배포 절차](docs/deployment-runbook.md)의 owner-secret fingerprint와 Compose 재생성
+   기존 운영 배포 절차(공개 패키지에 포함되지 않는 런북)의 owner-secret fingerprint와 Compose 재생성
    절차로 api-gateway를 재생성해야 합니다. 다른 사용자/호스트는 자신의 파일과 로그인을 사용합니다.
 5. 인증된 상세 화면의 세션 만료 시각을 확인합니다. 24시간 미만이면 경고합니다. 연장은 사용자가
    브라우저에서 승인하거나 위 스크립트로 다시 로그인·반입하고 게이트웨이를 재생성합니다.
@@ -342,7 +342,7 @@ python3 -m venv .venv-toss-web
    브라우저 프로필·QR은 `.toss-web-login/`의 격리 실행 폴더에만 만들고 종료 시 정리합니다.
    쿠키·storage-state를 복사하거나 로그에 출력하지 마세요.
 4. 세션은 **startup-only**입니다. 저장만으로 실행 중인 게이트웨이에 반영되지 않습니다.
-   기존 [배포 절차](docs/deployment-runbook.md)의 owner-secret fingerprint와 Compose 재생성
+   기존 운영 배포 절차(공개 패키지에 포함되지 않는 런북)의 owner-secret fingerprint와 Compose 재생성
    절차로 api-gateway를 재생성해야 합니다. 다른 사용자/호스트는 자신의 파일과 로그인을 사용합니다.
 5. 인증된 상세 화면의 세션 만료 시각을 확인합니다. 24시간 미만이면 경고합니다. 연장은 사용자가
    브라우저에서 승인하거나 위 스크립트로 다시 로그인·반입하고 게이트웨이를 재생성합니다.

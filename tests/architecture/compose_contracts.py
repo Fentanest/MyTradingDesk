@@ -62,7 +62,7 @@ def test_image_overrides_are_cli_only_and_preserve_10_service_9_image_contract(t
     (tmp_path / ".env").write_text("# synthetic contract environment\n", encoding="utf-8")
     env = os.environ.copy()
     env["GIT_DIR"] = subprocess.check_output(
-        ["git", "rev-parse", "--absolute-git-dir"], cwd=ROOT, text=True
+        ["git", "rev-parse", "--absolute-git-dir"], cwd=ROOT, text=True, env=_git_env()
     ).strip()
     env["GIT_WORK_TREE"] = str(ROOT)
     script = tmp_path / "scripts/deploy-compose.sh"

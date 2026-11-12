@@ -41,6 +41,19 @@ class RepoFixture(unittest.TestCase):
     def git(self,*args):
         env={k:v for k,v in os.environ.items() if k not in('GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE','GIT_COMMON_DIR','GIT_OBJECT_DIRECTORY','GIT_ALTERNATE_OBJECT_DIRECTORIES','GIT_NAMESPACE','GIT_PREFIX')}
         p=subprocess.run(['git','-C',str(self.root),*args],env=env,text=True,capture_output=True,check=True);return p.stdout.strip()
+    def test_git_helpers_ignore_inherited_repository_variables(self):
+        other=Path(self.temp.name)/'other';other.mkdir()
+        clean={k:v for k,v in os.environ.items() if not k.startswith('GIT_')}
+        subprocess.run(['git','-C',str(other),'init','-q'],env=clean,check=True)
+        saved={k:os.environ.get(k) for k in('GIT_DIR','GIT_WORK_TREE')}
+        os.environ['GIT_DIR']=str(other/'.git');os.environ['GIT_WORK_TREE']=str(other)
+        try:
+            self.assertEqual(Path(cd.git(self.root,'rev-parse','--show-toplevel')).resolve(),self.root.resolve())
+            self.assertIn('src/search.py',ops.git_names(self.root,'ls-files','-z'))
+        finally:
+            for k,v in saved.items():
+                if v is None:os.environ.pop(k,None)
+                else:os.environ[k]=v
     def write_config(self):(self.root/'docs/agent-ops-config.json').write_text(json.dumps(self.config))
 
 

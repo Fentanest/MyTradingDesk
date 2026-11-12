@@ -14,6 +14,7 @@ creating ``apps/open-trading-api/docs/openapi.yaml`` remains a failure.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -504,6 +505,10 @@ def regenerate() -> None:
 
 
 def main() -> int:
+    # 저장소 지정 환경 변수는 cwd 를 무시한다 — 재생성기·git diff 판정이 다른 저장소를 보지 않게 제거한다.
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+                 "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX"):
+        os.environ.pop(name, None)
     try:
         require_tools()
         validate_contracts()
