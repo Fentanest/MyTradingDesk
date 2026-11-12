@@ -22,7 +22,20 @@ pub(crate) enum Operation {
     Reserve,
 }
 
-pub(crate) type ExecutionWindow = crate::ls_coordinator::ExecutionWindow;
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct ExecutionWindow {
+    pub start_utc: i64,
+    pub end_utc: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_valid_until_utc: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_validity_reason: Option<InputValidityReason>,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum InputValidityReason {
+    DecisionInput,
+}
 
 pub(crate) fn session_denial(ended: bool) -> anyhow::Error {
     Denial {
@@ -45,15 +58,81 @@ pub(crate) fn session_denial(ended: bool) -> anyhow::Error {
 }
 
 impl ExecutionWindow {
+    pub(crate) fn new(start_utc: i64, end_utc: i64) -> Self {
+        Self {
+            start_utc,
+            end_utc,
+            ..Default::default()
+        }
+    }
+    pub(crate) fn with_input_validity(mut self, until: i64) -> Self {
+        if self.input_valid_until_utc.is_none_or(|old| until < old) {
+            self.input_valid_until_utc = Some(until);
+            self.input_validity_reason = Some(InputValidityReason::DecisionInput)
+        }
+        self
+    }
     pub(crate) fn check(&self, now: DateTime<Utc>) -> Result<()> {
         if self.start_utc <= 0 || self.end_utc <= self.start_utc {
             return Err(session_denial(false));
+        }
+        if self.input_valid_until_utc.is_some() || self.input_validity_reason.is_some() {
+            if self.input_valid_until_utc.is_none_or(|end| end <= 0)
+                || self.input_validity_reason != Some(InputValidityReason::DecisionInput)
+            {
+                return Err(input_denial(false));
+            }
+        }
+        if self
+            .input_valid_until_utc
+            .is_some_and(|end| end < self.end_utc && now.timestamp() >= end)
+        {
+            return Err(input_denial(true));
         }
         if now.timestamp() < self.start_utc || now.timestamp() >= self.end_utc {
             return Err(session_denial(true));
         }
         Ok(())
     }
+    pub(crate) fn expiry_code(&self, now: DateTime<Utc>) -> Option<&'static str> {
+        let end = self
+            .input_valid_until_utc
+            .map_or(self.end_utc, |v| v.min(self.end_utc));
+        if now.timestamp() < end {
+            return None;
+        }
+        if self.check(now).is_ok() {
+            return None;
+        }
+        if self
+            .input_valid_until_utc
+            .is_some_and(|v| v > 0 && v < self.end_utc)
+            && self.input_validity_reason == Some(InputValidityReason::DecisionInput)
+        {
+            Some("order_input_expired")
+        } else {
+            Some("order_session_ended")
+        }
+    }
+}
+pub(crate) fn input_denial(expired: bool) -> anyhow::Error {
+    Denial {
+        code: if expired {
+            "order_input_expired"
+        } else {
+            "order_input_unavailable"
+        }
+        .into(),
+        message: if expired {
+            "전송 안 됨(판정 입력 만료)"
+        } else {
+            "주문 판정 입력의 유효 시각을 확인할 수 없어 전송하지 않았습니다"
+        }
+        .into(),
+        policy_revision: policy().revision.clone(),
+        sent: false,
+    }
+    .into()
 }
 
 // Only these already registered products lack a stock-session acceptance

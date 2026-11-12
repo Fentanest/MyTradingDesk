@@ -3,6 +3,7 @@ package orderguard
 import (
 	"context"
 	"log"
+	"sort"
 	"time"
 )
 
@@ -10,8 +11,10 @@ import (
 // comes from public JSON. Inter-service callers include it in their signed body.
 // Bounds are absolute UTC seconds and the end is exclusive.
 type ExecutionWindow struct {
-	StartUTC int64 `json:"start_utc"`
-	EndUTC   int64 `json:"end_utc"`
+	StartUTC            int64  `json:"start_utc"`
+	EndUTC              int64  `json:"end_utc"`
+	InputValidUntilUTC  int64  `json:"input_valid_until_utc,omitempty"`
+	InputValidityReason string `json:"input_validity_reason,omitempty"`
 }
 
 type executionWindowKey struct{}
@@ -32,41 +35,74 @@ func SessionUnavailable() error {
 	return &Denial{Code: "order_session_unavailable", Message: "주문 세션을 확인할 수 없어 전송하지 않았습니다"}
 }
 
+func (w ExecutionWindow) WithInputValidity(until int64) ExecutionWindow {
+	if w.InputValidUntilUTC == 0 || until < w.InputValidUntilUTC {
+		w.InputValidUntilUTC = until
+		w.InputValidityReason = "decision_input"
+	}
+	return w
+}
 func (w *ExecutionWindow) Check(now time.Time) error {
 	if w == nil || w.StartUTC <= 0 || w.EndUTC <= w.StartUTC {
 		return SessionUnavailable()
+	}
+	if (w.InputValidUntilUTC != 0 || w.InputValidityReason != "") && (w.InputValidUntilUTC <= 0 || w.InputValidityReason != "decision_input") {
+		return &Denial{Code: "order_input_unavailable", Message: "주문 판정 입력의 유효 시각을 확인할 수 없어 전송하지 않았습니다"}
+	}
+	if w.InputValidUntilUTC > 0 && w.InputValidUntilUTC < w.EndUTC && now.Unix() >= w.InputValidUntilUTC {
+		return &Denial{Code: "order_input_expired", Message: "전송 안 됨(판정 입력 만료)"}
 	}
 	if now.Unix() < w.StartUTC || now.Unix() >= w.EndUTC {
 		return &Denial{Code: "order_session_ended", Message: "전송 안 됨(세션 종료)"}
 	}
 	return nil
 }
+func (w *ExecutionWindow) ExpiredDenial(now time.Time) *Denial {
+	if w == nil {
+		return nil
+	}
+	end := w.EndUTC
+	if w.InputValidUntilUTC > 0 && w.InputValidUntilUTC < end {
+		end = w.InputValidUntilUTC
+	}
+	if now.Unix() < end {
+		return nil
+	}
+	d, _ := w.Check(now).(*Denial)
+	if d != nil && (d.Code == "order_session_ended" || d.Code == "order_input_expired") {
+		return d
+	}
+	return nil
+}
 
-// SelectExecutionWindow never joins disjoint sessions or extends a permit into
-// the next session. For SOR, the earliest active end preserves every route's
-// permission through the wait, rather than silently changing the venue.
+// SelectExecutionWindow preserves gaps and merges only overlapping/touching
+// intervals already admitted for this exact command. Admission filters distinct
+// US sessions before calling this function; no route or order code is changed.
 func SelectExecutionWindow(now time.Time, windows []ExecutionWindow) (*ExecutionWindow, error) {
-	var selected *ExecutionWindow
-	for _, window := range windows {
-		if window.Check(now) != nil {
-			continue
-		}
-		if selected == nil {
-			w := window
-			selected = &w
-			continue
-		}
-		if window.StartUTC > selected.StartUTC {
-			selected.StartUTC = window.StartUTC
-		}
-		if window.EndUTC < selected.EndUTC {
-			selected.EndUTC = window.EndUTC
+	sorted := append([]ExecutionWindow(nil), windows...)
+	for _, w := range sorted {
+		if w.StartUTC <= 0 || w.EndUTC <= w.StartUTC {
+			return nil, SessionUnavailable()
 		}
 	}
-	if selected == nil {
-		return nil, SessionUnavailable()
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].StartUTC < sorted[j].StartUTC })
+	merged := []ExecutionWindow{}
+	for _, w := range sorted {
+		n := len(merged)
+		if n > 0 && w.StartUTC <= merged[n-1].EndUTC {
+			if w.EndUTC > merged[n-1].EndUTC {
+				merged[n-1].EndUTC = w.EndUTC
+			}
+			continue
+		}
+		merged = append(merged, w)
 	}
-	return selected, nil
+	for _, w := range merged {
+		if w.Check(now) == nil {
+			return &w, nil
+		}
+	}
+	return nil, SessionUnavailable()
 }
 
 // ResponseTiming records a late response without rewriting broker acceptance.

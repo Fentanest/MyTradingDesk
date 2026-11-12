@@ -122,6 +122,7 @@ async fn supervised_case(scenario: &'static str) {
         execution_window: Some(guard::ExecutionWindow {
             start_utc: Utc::now().timestamp() - 60,
             end_utc: Utc::now().timestamp() + 3600,
+            ..Default::default()
         }),
     };
     if scenario == "window_end" {

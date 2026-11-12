@@ -122,10 +122,20 @@ fn resolve_inner(
             let window = ExecutionWindow {
                 start_utc: epoch(start_day, start)?,
                 end_utc: epoch(end_day, end)?,
+                ..Default::default()
             };
-            if window.check(now).is_ok() {
-                candidates.push(window);
-            }
+            anyhow::ensure!(
+                window.start_utc > 0 && window.end_utc > window.start_utc,
+                "invalid window"
+            );
+            let group = if domestic {
+                "domestic"
+            } else if code.starts_with("daytime") {
+                "daytime"
+            } else {
+                code
+            };
+            candidates.push((group.to_owned(), window));
             Ok(())
         };
         if let Some(overrides) = &entry.boundary_overrides {
@@ -190,14 +200,36 @@ fn resolve_inner(
         }
     }
     anyhow::ensure!(snapshot.is_current()?, "calendar changed");
-    let first = candidates
-        .first()
-        .copied()
-        .context("no active order window")?;
-    Ok(candidates.into_iter().fold(first, |a, b| ExecutionWindow {
-        start_utc: a.start_utc.max(b.start_utc),
-        end_utc: a.end_utc.min(b.end_utc),
-    }))
+    let active_group = if domestic {
+        None
+    } else {
+        Some(
+            candidates
+                .iter()
+                .find_map(|(code, w)| w.check(now).is_ok().then(|| code.clone()))
+                .context("no active US session")?,
+        )
+    };
+    let mut windows = candidates
+        .into_iter()
+        .filter(|(code, _)| active_group.as_ref().is_none_or(|active| active == code))
+        .map(|(_, w)| w)
+        .collect::<Vec<_>>();
+    windows.sort_by_key(|w| w.start_utc);
+    let mut merged: Vec<ExecutionWindow> = Vec::new();
+    for w in windows {
+        if let Some(previous) = merged.last_mut() {
+            if w.start_utc <= previous.end_utc {
+                previous.end_utc = previous.end_utc.max(w.end_utc);
+                continue;
+            }
+        }
+        merged.push(w);
+    }
+    merged
+        .into_iter()
+        .find(|w| w.check(now).is_ok())
+        .context("no active order window")
 }
 
 fn allowed(domestic: bool, axis: &str, body: &Value, path: &str, code: &str) -> bool {
@@ -219,7 +251,10 @@ fn allowed(domestic: bool, axis: &str, body: &Value, path: &str, code: &str) -> 
             if axis == "krx" {
                 matches!(code, "opening_auction" | "regular" | "closing_auction")
             } else {
-                matches!(code, "pre" | "main" | "after_execution")
+                matches!(
+                    code,
+                    "pre" | "main" | "after_order_entry" | "after_execution"
+                )
             }
         }
         _ => false,
@@ -257,6 +292,27 @@ mod tests {
         .unwrap();
         assert_eq!(window.end_utc, at("2026-10-06T20:00:00+09:00").timestamp());
         assert!(window.check(at("2026-10-06T20:00:01+09:00")).is_err());
+        let krx = serde_json::json!({"ORD_DVSN":"00","EXCG_ID_DVSN_CD":"KRX"});
+        let w = resolve(
+            root.to_str().unwrap(),
+            path,
+            "TTTC0802U",
+            &krx,
+            at("2026-10-06T15:19:59+09:00"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(w.end_utc, at("2026-10-06T15:30:00+09:00").timestamp());
+        let w = resolve(
+            root.to_str().unwrap(),
+            path,
+            "TTTC0802U",
+            &body,
+            at("2026-10-06T15:30:01+09:00"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(w.end_utc, at("2026-10-06T20:00:00+09:00").timestamp());
         assert!(resolve(
             root.to_str().unwrap(),
             path,
@@ -289,4 +345,60 @@ mod tests {
         .is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+/// Admission cap before gateway/venue waits. The gateway independently narrows
+/// this signed session bound to its exact broker wire; it can never extend it.
+pub(crate) fn for_gateway(
+    root: &str,
+    market: &str,
+    order: &Value,
+    now: DateTime<Utc>,
+) -> Result<ExecutionWindow> {
+    let raw = order.get("request").unwrap_or(order);
+    let (path, tr, body) = match market {
+        "kr" => {
+            let venue = order["venue"]
+                .as_str()
+                .filter(|v| matches!(*v, "KRX" | "NXT" | "SOR"))
+                .unwrap_or("SOR");
+            (
+                "/uapi/domestic-stock/v1/trading/order-cash",
+                "TTTC0802U",
+                serde_json::json!({"ORD_DVSN":"00","EXCG_ID_DVSN_CD":venue}),
+            )
+        }
+        "us" => {
+            let exchange = raw["OVRS_EXCG_CD"]
+                .as_str()
+                .context("US order exchange missing")?;
+            (
+                "/uapi/overseas-stock/v1/trading/order",
+                "TTTT1002U",
+                serde_json::json!({"OVRS_EXCG_CD":exchange}),
+            )
+        }
+        _ => return Err(guard::invalid()),
+    };
+    resolve(root, path, tr, &body, now)?.context("stock session window missing")
+}
+
+/// Same existing shared key as fill/N18, with a distinct purpose domain.
+/// Callers sign and send these exact bytes; neither keys nor signatures are logged.
+pub(crate) fn sign_gateway_order_input(raw: &[u8]) -> Result<String> {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    let path = std::env::var("FILL_STREAM_SECRET_FILE")
+        .unwrap_or_else(|_| "/run/secrets/ls_coordinator_api_gateway".into());
+    let key = std::fs::read(path)?;
+    let key = key.trim_ascii();
+    anyhow::ensure!(
+        key.len() >= 32 && key.len() <= 4096,
+        "internal order authentication unavailable"
+    );
+    let mut mac = Hmac::<Sha256>::new_from_slice(key)
+        .map_err(|_| anyhow::anyhow!("internal order authentication unavailable"))?;
+    mac.update(b"mytradingdesk:n18:v1:watchbot-input:v1\0");
+    mac.update(raw);
+    Ok(hex::encode(mac.finalize().into_bytes()))
 }

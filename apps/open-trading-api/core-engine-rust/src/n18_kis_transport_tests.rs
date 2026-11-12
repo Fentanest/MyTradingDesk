@@ -83,6 +83,7 @@ async fn n18_kis_physical_boundary_retry_redirect_and_positive_controls() {
     let window = Some(crate::n18_order_guard::ExecutionWindow {
         start_utc: blocked - 86400,
         end_utc: blocked + 86400,
+        ..Default::default()
     });
     assert!(transport
         .submit(&client, &creds, order_path(), "TTTC0802U", &body, 3, window)

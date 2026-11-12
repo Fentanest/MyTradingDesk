@@ -63,6 +63,7 @@ async fn restore_r6_kis_session_end_during_hash_wait_sends_nothing() {
             Some(crate::n18_order_guard::ExecutionWindow {
                 start_utc: open - 3600,
                 end_utc: closed - 1,
+                ..Default::default()
             }),
         )
         .await;
@@ -203,6 +204,7 @@ async fn order_window_kis_transport_controls() {
         let window = permit.then_some(crate::n18_order_guard::ExecutionWindow {
             start_utc: open - 3600,
             end_utc: end,
+            ..Default::default()
         });
         let creds = Credentials {
             app_key: "fixture".into(),
