@@ -22,6 +22,7 @@ type projectionCloseKey struct {
 }
 
 type projectionCloseEntry struct {
+	cacheObservedAt   *string
 	close             float64
 	date              string
 	bars              []chartCacheBar

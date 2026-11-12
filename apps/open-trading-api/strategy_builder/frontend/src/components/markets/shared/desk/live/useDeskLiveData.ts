@@ -1486,6 +1486,7 @@ export function useDeskLiveData({
     usAuthority: rules.requiresSessionAuthority ? usAuthority : undefined,
     enabled: streamReady,
     openStream: adapter.openQuoteStream,
+    pollIntervalMs: adapter.intervals.candles,
     onFrames: applyQuoteFrames,
     onRawFrames: applyRawQuoteFrames,
     onDown: handleQuoteDown,
@@ -1995,6 +1996,7 @@ export function useDeskLiveData({
     () => ({
       ...liveState,
       byCode: quoteStream.byCode,
+      displayByCode: quoteStream.displayByCode,
       // 선택 종목 조회는 훅이 대신 한다 — 소비자가 어댑터 코드 정규화 규칙을
       // 알 필요가 없다(`normalizeCode` 는 어댑터 사정이다).
       selected: quoteStream.byCode[selectedCode] ?? null,
@@ -2015,6 +2017,7 @@ export function useDeskLiveData({
     [
       liveState,
       quoteStream.byCode,
+      quoteStream.displayByCode,
       selectedCode,
       streamAlive,
       ticks,

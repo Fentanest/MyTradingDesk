@@ -44,8 +44,8 @@ import type {
 import { deskOrderEventPrice } from "./live/order-event-price";
 import { usCurrentQuoteAxis, usQuoteSampleCurrent } from "./live/us-watchlist";
 import { revalueDeskPortfolio } from "./live/account-live";
-import { krSnapshotDisplayRate } from "./live/kr-quotes";
-import { displayedQuoteSourceLabel } from "./live/quote-display-time";
+import {quoteFallbackWindowOpen} from "./live/quote-observation";
+import { chooseDisplayedQuote,chartQuoteObservation,displayedQuoteSourceLabel } from "./live/quote-display-time";
 import { intradayQuoteBasis } from "./live/today-intraday";
 import { deskSummary } from "./desk-summary";
 import { outsideNames } from "./outside-names";
@@ -92,7 +92,8 @@ export function useDeskController(
   }: { keyboardShortcuts?: boolean; viewportMode?: ViewportMode; initialCode?: string } = {},
 ) {
   const presentation = presentationForMarket(market);
-  const rules = deskLiveAdapterFor(presentation.id).rules;
+  const adapter = deskLiveAdapterFor(presentation.id);
+  const rules = adapter.rules;
   const minuteIntent = useRef(0);
   const [selected, setSelectedState] = useState(initialCode);
   const setSelected = useCallback((value:string)=>{minuteIntent.current=performance.now();setSelectedState(value);},[]);
@@ -262,6 +263,17 @@ export function useDeskController(
   // 사다리를 그리게 된다.
   const bookPipeAlive = live.bookPipeAlive;
   const polledWatchlist = overlay.watchlist;
+  const displayAxis=rules.quoteAxisContext(session,authority).axis;
+  const displayWindow=quoteFallbackWindowOpen(displayAxis,Date.now());
+  const displayQuotes=useMemo(()=>{
+    const axis=rules.quoteAxisContext(session,authority).axis;
+    return Object.fromEntries((polledWatchlist??[]).map(item=>{
+      const base=chooseDisplayedQuote(live.displayByCode?.[item.code]??live.byCode[item.code],item,presentation.id,axis,adapter.intervals.candles??0,live.byCode[item.code]);
+      const chart=item.code===selected?chartQuoteObservation(overlay,timeframe,item.code,axis,base,presentation.id):null;
+      return [item.code,chooseDisplayedQuote(base,undefined,presentation.id,axis,adapter.intervals.candles??0,chart)];
+    }));
+  },[polledWatchlist,live.byCode,live.displayByCode,overlay.candles,overlay.officialCandles,overlay.candleAuthority,overlay.candleAxis,timeframe,selected,rules,session,authority,presentation.id,adapter.intervals.candles,displayWindow]);
+  const displayedSelected=displayQuotes[selected]??live.displayByCode?.[selected]??live.selected;
   const watchlist = useMemo<DeskInstrument[] | undefined>(() => {
     if (!polledWatchlist) return polledWatchlist;
     if (!feedEnabled) return polledWatchlist.map(item => ({...item, quoteLabel: displayedQuoteSourceLabel(null, item, presentation.id, rules.quoteAxisContext(session, authority).axis) ?? undefined}));
@@ -269,7 +281,7 @@ export function useDeskController(
       const item = stored;
       const values = live.sparkByCode[item.code];
       const times = live.sparkTimesByCode[item.code];
-      const sample = live.byCode[item.code];
+      const sample = displayQuotes[item.code];
       const quote = sample;
       if (!quote && !values) return {...item, quoteLabel: displayedQuoteSourceLabel(null, item, presentation.id, rules.quoteAxisContext(session, authority).axis) ?? undefined};
       const spark =
@@ -283,7 +295,7 @@ export function useDeskController(
         ? `추이 · ${basis.session && basis.session !== requestedScope ? `${sourceName ?? basis.session} 기록 · ` : ""}${basis.date}` : undefined;
       return {
         ...item, sparkLabel, quoteLabel: displayedQuoteSourceLabel(quote, item, presentation.id, rules.quoteAxisContext(session, authority).axis) ?? undefined,
-        ...(quote ? { price: quote.price, rate: presentation.id === "kr" ? krSnapshotDisplayRate(quote, item) : quote.changeRate } : {}),
+        ...(quote ? { price: quote.price, rate: quote.changeRate } : {}),
         ...(spark ? { spark } : {}),
       };
     });
@@ -292,6 +304,7 @@ export function useDeskController(
     polledWatchlist,
     quoteStreamFresh,
     live.byCode,
+    displayQuotes,
     live.sparkByCode,
     live.sparkTimesByCode,
     live.sparkBasisByCode,
@@ -347,7 +360,7 @@ export function useDeskController(
   const merged = useMemo(
     () => ({
       ...deskSummary(overlay, timeframe, presentation.price, rules.fmt.qty,
-        live.selected, authority?.state === "closed"),
+        displayedSelected, authority?.state === "closed"),
       intraday: intradayQuoteBasis(overlay.intraday, live.selected),
       technical: overlay.technical,
       flow: overlay.flow,
@@ -364,7 +377,7 @@ export function useDeskController(
       orderMeta: overlay.orderMeta,
       stockInfo: overlay.stockInfo,
     }),
-    [overlay, livePortfolio, presentation.id, authority?.state, live.selected, timeframe],
+    [overlay, livePortfolio, presentation.id, authority?.state, live.selected, displayedSelected, timeframe],
   );
 
   const matched = watchlist?.find((item) => item.code === selected && (!selectedExchange || item.exchange === selectedExchange));
@@ -377,11 +390,11 @@ export function useDeskController(
   if (matched && matched !== selectionMeta) setSelectionMeta(matched);
   const active = matched ?? (selectionMeta?.code === selected && (!selectedExchange || selectionMeta.exchange === selectedExchange) ? { ...selectionMeta, price: null, rate: null } : selected ? { code: selected, name: outsideNames.get(selected) ?? selected, exchange: selectedExchange ?? undefined, price: null, rate: null } : undefined);
   const selectedQuote = live.selected;
-  const livePrice = selectedQuote?.price ?? matched?.price ?? null;
-  const liveRate = selectedQuote
-    ? presentation.id === "kr" ? krSnapshotDisplayRate(selectedQuote, matched) : selectedQuote.changeRate
+  const livePrice = displayedSelected?.price ?? matched?.price ?? null;
+  const liveRate = displayedSelected
+    ? displayedSelected.changeRate
     : matched?.rate ?? null;
-  const livePriceLabel = displayedQuoteSourceLabel(selectedQuote, matched, presentation.id, rules.quoteAxisContext(session, authority).axis);
+  const livePriceLabel = displayedQuoteSourceLabel(displayedSelected, matched, presentation.id, rules.quoteAxisContext(session, authority).axis);
   // REST 부트스트랩은 표시만 한다. 주문·차트 입력은 종전 폴 값 또는 실제 SSE
   // 프레임(ts>0)만 받으며 공식 종가/복원 snapshot을 체결로 소비하지 않는다.
   // Keep the candidate's chart display input separate from strict order input.
