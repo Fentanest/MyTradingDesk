@@ -91,6 +91,14 @@ func TestMK4PhysicalCredentialsExactTuplesAndOneAttempt(t *testing.T) {
 	}
 	redirect = false
 	before = len(keys)
+	for _, q := range []map[string]string{{"FID_PERIOD_DIV_CODE": "3"}, {"FID_PERIOD_DIV_CODE": ""}, {"FID_PERIOD_DIV_CODE": "1m"}} {
+		if err := call("history_cache", historyIndex, "FHKUP03500100", q, nil, nil); err == nil {
+			t.Fatal("index unsupported period accepted")
+		}
+	}
+	if err := call("history_cache", mk4KR, "FHKUP03500100", kr, nil, nil); err == nil {
+		t.Fatal("cross tuple accepted")
+	}
 	if err := call("history_cache", mk4KR, "FHKST03010100", kr, map[string]string{"AppKey": "extra"}, nil); err == nil {
 		t.Fatal("credential override accepted")
 	}

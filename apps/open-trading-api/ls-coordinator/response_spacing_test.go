@@ -44,7 +44,7 @@ func TestResponseGuardActualEgressAcrossReadTRs(t *testing.T) {
 				_, _ = w.Write([]byte(`{"rsp_cd":"00000"}`))
 			})
 			egress.now = time.Now // actual wire timing; no fixed business-clock fixture
-			req := executeFixture(tr, "background", map[string]any{tr + "InBlock": map[string]any{"symbol": "AAPL", "shcode": "005930", "exchcd": "82"}})
+			req := executeFixture(tr, "background", map[string]any{tr + "InBlock": map[string]any{"symbol": "AAPL", "shcode": "005930", "exchcd": "82", "exchgubun": "K"}})
 			req.MaxPhysicalAttempts = 1
 			first := make(chan ExecuteResponse, 1)
 			go func() {
@@ -189,7 +189,7 @@ func TestCallerCanceledOnlyExcludesHealthAndRetainsReport(t *testing.T) {
 				}
 			})
 			tr := "t8451"
-			req := executeFixture(tr, "interactive", map[string]any{tr + "InBlock": map[string]any{"shcode": "005930"}})
+			req := executeFixture(tr, "interactive", map[string]any{tr + "InBlock": map[string]any{"shcode": "005930", "exchgubun": "K"}})
 			req.MaxPhysicalAttempts = 1
 			key := egress.pool.key.ID
 			egress.coordinator.stateOp(func(states map[string]*trState) { poolState(states, key, tr).failures = 11 })

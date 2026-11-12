@@ -75,7 +75,7 @@ func TestV2ReadRetriesCentrallyAndDeduplicatesRequestID(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{"rsp_cd":"00000","t8451OutBlock":{}}`))
 	})
-	req := executeFixture("t8451", "interactive-market-data", map[string]any{"t8451InBlock": map[string]any{"shcode": "005930"}})
+	req := executeFixture("t8451", "interactive-market-data", map[string]any{"t8451InBlock": map[string]any{"shcode": "005930", "exchgubun": "K"}})
 	first, err := egress.Execute(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
@@ -108,7 +108,7 @@ func TestOAuthCacheIsSingleflightAcrossConcurrentCallers(t *testing.T) {
 	for index := 0; index < cap(errors); index++ {
 		go func(index int) {
 			<-start
-			req := executeFixture("t8451", "interactive-market-data", map[string]any{"t8451InBlock": map[string]any{"shcode": "005930"}})
+			req := executeFixture("t8451", "interactive-market-data", map[string]any{"t8451InBlock": map[string]any{"shcode": "005930", "exchgubun": "K"}})
 			req.RequestID = fmt.Sprintf("parallel-%d", index)
 			_, err := egress.Execute(context.Background(), req)
 			errors <- err
@@ -148,7 +148,7 @@ func TestV2ReadRefreshesExactlyRejectedOAuthToken(t *testing.T) {
 
 	result, err := egress.Execute(
 		context.Background(),
-		executeFixture("t8451", "interactive-market-data", map[string]any{"t8451InBlock": map[string]any{"shcode": "005930"}}),
+		executeFixture("t8451", "interactive-market-data", map[string]any{"t8451InBlock": map[string]any{"shcode": "005930", "exchgubun": "K"}}),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -679,7 +679,7 @@ func TestNotReadyCoordinatorAndOrderJournalSendNothing(t *testing.T) {
 				t.Fatal("not-ready egress reached broker")
 			})
 			test.breakGate(egress)
-			req := executeFixture("t8451", "interactive-market-data", map[string]any{"t8451InBlock": map[string]any{"shcode": "005930"}})
+			req := executeFixture("t8451", "interactive-market-data", map[string]any{"t8451InBlock": map[string]any{"shcode": "005930", "exchgubun": "K"}})
 			if _, err := egress.Execute(context.Background(), req); err == nil {
 				t.Fatal("not-ready egress accepted a request")
 			}
