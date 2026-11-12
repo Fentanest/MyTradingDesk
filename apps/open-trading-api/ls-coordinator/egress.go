@@ -525,8 +525,8 @@ func classifyLS(status int, payload []byte, transportErr error) string {
 	if transportErr != nil {
 		return "transport_error"
 	}
-	text := string(payload)
-	if status == http.StatusTooManyRequests || strings.Contains(text, "IGW00201") || strings.Contains(text, "거래건수를 초과") {
+	code := orderguard.LSResponseCode(payload)
+	if status == http.StatusTooManyRequests || code == "IGW00201" {
 		return "throttle"
 	}
 	if status >= 500 {
@@ -535,7 +535,7 @@ func classifyLS(status int, payload []byte, transportErr error) string {
 	if status >= 400 {
 		return "http_4xx"
 	}
-	if len(bytes.TrimSpace(payload)) == 0 || strings.Contains(text, "IGW40011") {
+	if len(bytes.TrimSpace(payload)) == 0 || code == "IGW40011" {
 		return "empty"
 	}
 	var envelope struct {
@@ -547,23 +547,11 @@ func classifyLS(status int, payload []byte, transportErr error) string {
 	return "success"
 }
 
-func lsInvalidToken(payload []byte) bool {
-	var envelope struct {
-		Code string `json:"rsp_cd"`
-	}
-	return json.Unmarshal(payload, &envelope) == nil && strings.TrimSpace(envelope.Code) == "IGW00121"
-}
+func lsInvalidToken(payload []byte) bool { return orderguard.LSResponseCode(payload) == "IGW00121" }
 
 // LS uses endpoint-specific completion codes. In particular, domestic order
 // acceptance and cancellation are not represented by the read-only 00136 code.
-func lsSuccessResponseCode(code string) bool {
-	switch strings.TrimSpace(code) {
-	case "00000", "00001", "00040", "00136", "00156":
-		return true
-	default:
-		return false
-	}
-}
+func lsSuccessResponseCode(code string) bool { return orderguard.LSSuccessResponseCode(code) }
 
 const (
 	orderTerminalProjectionVersion = 1
@@ -719,12 +707,21 @@ func normalizeOrderTerminalResponse(response ExecuteResponse) (ExecuteResponse, 
 		return response, nil
 	}
 
+	if response.Result == "broker_rejected" && response.Sent != nil && *response.Sent && response.Code != "" && !response.OutcomeUnknown {
+		state, code := orderguard.LSOrderResponse(response.Status, response.Payload, response.TR)
+		if state != "rejected" || code != response.Code {
+			return ExecuteResponse{}, errors.New("unproven order rejection projection")
+		}
+	}
 	payload, err := projectOrderTerminalPayload(response.TR, response.Payload, response.Result)
 	if err != nil {
 		return ExecuteResponse{}, err
 	}
 	response.Headers = boundedOrderHeaders(response.Headers)
 	response.Payload = payload
+	if response.OutcomeUnknown && response.Result == "success" {
+		response.Result = "outcome_unknown"
+	}
 	response.Error = boundedOrderText(response.Error)
 	response.Retryable = false
 	return response, nil
@@ -1211,6 +1208,20 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 		}
 		out = ExecuteResponse{KeyID: permit.KeyID, RequestID: req.RequestID, TR: req.TR, Status: status, Headers: headers, Payload: encodedPayload, SentAt: sentAt.Format(time.RFC3339Nano), Result: result, Retryable: !contract.Order && (result == "transport_error" || result == "throttle" || result == "http_5xx"), OutcomeUnknown: contract.Order && (result == "transport_error" || result == "throttle" || result == "http_5xx"), QueueWaitMS: permit.WaitMS, BrokerWaitMS: brokerWait.Milliseconds(), Attempts: attempt}
 		if contract.Order {
+			state, code := orderguard.LSOrderResponse(status, payload, req.TR)
+			if transportErr != nil {
+				state = "outcome_unknown"
+			}
+			switch state {
+			case "rejected":
+				yes := true
+				out.Sent = &yes
+				out.Code = code
+				out.Result = "broker_rejected"
+				out.OutcomeUnknown = false
+			case "outcome_unknown":
+				out.OutcomeUnknown = true
+			}
 			out.Session = orderguard.ObserveOrderResponse("ls", req.ExecutionWindow, e.orderGuard.Now(), status, result)
 		}
 		if credentialFailure && !contract.Order {
@@ -1233,7 +1244,11 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 				out = normalized
 			}
 		}
-		e.coordinator.ReportTransport(ctx, transportErr, Report{KeyID: permit.KeyID, ID: permit.ID, Caller: req.Caller, TR: req.TR, Lane: permit.Lane, Cursor: req.Cursor, WorkUnit: req.LogicalWorkID, Sent: true, Result: out.Result, Progress: out.Result == "success", Done: true, Detail: fmt.Sprintf("request_id=%s HTTP=%d broker_wait_ms=%d", req.RequestID, status, out.BrokerWaitMS)})
+		policyResult := out.Result
+		if contract.Order && result == "throttle" {
+			policyResult = result
+		}
+		e.coordinator.ReportTransport(ctx, transportErr, Report{KeyID: permit.KeyID, ID: permit.ID, Caller: req.Caller, TR: req.TR, Lane: permit.Lane, Cursor: req.Cursor, WorkUnit: req.LogicalWorkID, Sent: true, Result: policyResult, Progress: out.Result == "success", Done: true, Detail: fmt.Sprintf("request_id=%s HTTP=%d broker_wait_ms=%d", req.RequestID, status, out.BrokerWaitMS)})
 		var orderJournalErr error
 		if contract.Order {
 			orderJournalErr = e.orderJournal.appendTerminal(req, fingerprint, out)

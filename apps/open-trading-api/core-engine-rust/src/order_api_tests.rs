@@ -233,14 +233,17 @@ async fn order_input_kis_us_actual_proxy_and_loopback_broker() {
         ("bad-signature", 0, 0),
         ("body-mismatch", 0, 0),
         ("rpc-failure", 0, 0),
-        ("retry-after-execute", 0, 1),
+        ("throttle-known", 0, 1),
+        ("prose-only", 0, 1),
+        ("session-cap", 1, 0),
+        ("extra-field", 0, 0),
         ("manual-rpc-failure", 0, 0),
     ] {
         let clock = Arc::new(AtomicI64::new(at.timestamp()));
         let posts = Arc::new(AtomicUsize::new(0));
         let dispatched = Arc::new(AtomicUsize::new(0));
         let original = json!({"PDNO":"AAPL","ORD_QTY":"1","OVRS_ORD_UNPR":"100.0000","OVRS_EXCG_CD":"NASD","ORD_DVSN":"00","ORD_SVR_DVSN_CD":"0","CTAC_TLNO":"","MGCO_APTM_ODNO":"","SLL_TYPE":"","session":"regular","ord_dv":"buy","order_dv":"buy"});
-        let raw=serde_json::to_vec_pretty(&json!({"schema_version":1,"request_id":format!("rpc-{name}"),"issued_at_utc":at.timestamp(),"end_utc":at.timestamp()+3600,"input_valid_until_utc":at.timestamp()+1,"input_validity_reason":"decision_input","market":"us","provider":"kis","profile":"prod","user_id":"fixture","order":original})).unwrap();
+        let raw=serde_json::to_vec_pretty(&json!({"schema_version":1,"request_id":format!("rpc-{name}"),"issued_at_utc":at.timestamp(),"end_utc":at.timestamp()+if name=="session-cap"{1}else{3600},"input_valid_until_utc":at.timestamp()+if name=="session-cap"{3600}else{1},"input_validity_reason":"decision_input","market":"us","provider":"kis","profile":"prod","user_id":"fixture","order":original})).unwrap();
         let signature = crate::order_execution_window::sign_gateway_order_input(&raw).unwrap();
         let mut rpc = original;
         let map = rpc.as_object_mut().unwrap();
@@ -259,6 +262,9 @@ async fn order_input_kis_us_actual_proxy_and_loopback_broker() {
         if name == "body-mismatch" {
             rpc["ORD_QTY"] = "2".into();
         }
+        if name == "extra-field" {
+            rpc["UNSIGNED_OPTION"] = "injected".into();
+        }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         assert!(addr.ip().is_loopback());
@@ -276,12 +282,13 @@ async fn order_input_kis_us_actual_proxy_and_loopback_broker() {
                 let body: Value = serde_json::from_slice(&raw).unwrap();
                 assert!(body.get("_watch_bot_order_input").is_none());
                 assert_eq!(body["CANO"], "12345678");
-                if name == "retry-after-execute" {
+                if name == "throttle-known" {
                     c.fetch_add(1, Ordering::SeqCst);
                     return Json(
                         json!({"rt_cd":"1","msg_cd":"EGW00201","msg1":"fixture throttle"}),
                     );
                 }
+                if name=="prose-only" {return Json(json!({"rt_cd":"1","msg_cd":"OTHER_CODE","msg1":"EGW00201 초당 거래건수를 초과 appears only as text"}));}
                 Json(json!({"rt_cd":"0","output":{"ODNO":"fixture"}}))
             }
         });
@@ -305,7 +312,7 @@ async fn order_input_kis_us_actual_proxy_and_loopback_broker() {
                 } else {
                     assert_eq!(
                         window.unwrap().input_valid_until_utc,
-                        Some(at.timestamp() + 1)
+                        Some(at.timestamp() + if name == "session-cap" { 3600 } else { 1 })
                     );
                 }
                 let c = send_clock.clone();
@@ -332,17 +339,28 @@ async fn order_input_kis_us_actual_proxy_and_loopback_broker() {
                 assert_eq!(result["code"], "order_input_expired");
                 assert_eq!(result["sent"], false);
             }
-            "bad-signature" | "body-mismatch" => {
+            "bad-signature" | "body-mismatch" | "extra-field" => {
                 assert_eq!(dispatched.load(Ordering::SeqCst), 0);
                 assert!(result["sent"].is_null());
                 assert_eq!(result["outcome"], "outcome_unknown");
             }
-            "retry-after-execute" => {
+            "session-cap" => {
+                assert_eq!(result["sent"], false);
+                assert_eq!(result["code"], "order_session_ended");
+            }
+            "throttle-known" | "prose-only" => {
                 assert_eq!(dispatched.load(Ordering::SeqCst), 1);
-                assert!(result["sent"].is_null());
-                assert_eq!(result["phase"], "execute_entered");
-                assert_eq!(result["execute_entered"], true);
-                assert_eq!(result["retry_guard_code"], "order_input_expired");
+                assert_eq!(result["sent"], true);
+                assert_eq!(result["outcome"], "rejected");
+                assert_eq!(result["error_code"], "upstream_rejected");
+                assert_eq!(
+                    result["broker_code"],
+                    if name == "throttle-known" {
+                        "EGW00201"
+                    } else {
+                        "OTHER_CODE"
+                    }
+                );
             }
             "rpc-failure" | "manual-rpc-failure" => {
                 assert_eq!(dispatched.load(Ordering::SeqCst), 1);

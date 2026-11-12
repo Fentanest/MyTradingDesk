@@ -120,3 +120,35 @@ func TestAccountIdentityRedactsEverythingButFourCharacterSuffix(t *testing.T) {
 		t.Fatalf("short account must be fully redacted: %#v", short)
 	}
 }
+
+func TestKnownQuotaRejectionRequiresCorrelatedProof(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw      string
+		status         int
+		unknown, known bool
+	}{
+		{"known-200", `{"rsp_cd":"IGW00201","rsp_msg":"quota"}`, 200, false, true},
+		{"known-429", `{"rsp_cd":"IGW00201"}`, 429, false, true},
+		{"status-mismatch", `{"rsp_cd":"IGW00201"}`, 500, false, false},
+		{"missing-code", `{"rsp_msg":"quota"}`, 200, false, false},
+		{"legacy-unknown", `{"rsp_cd":"IGW00201"}`, 200, true, false},
+		{"message-only", `{"rsp_cd":"OTHER_CODE","rsp_msg":"IGW00201"}`, 200, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int64
+			client := v2TestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				var req executeV2Request
+				json.NewDecoder(r.Body).Decode(&req)
+				yes := true
+				json.NewEncoder(w).Encode(executeV2Response{RequestID: req.RequestID, TR: req.TR, Status: tc.status, Result: "broker_rejected", Sent: &yes, Code: "IGW00201", OutcomeUnknown: tc.unknown, Payload: json.RawMessage(tc.raw)})
+			})
+			_, _, err := client.Call(context.Background(), "prod", "/stock/order", "CSPAT00601", map[string]any{"CSPAT00601InBlock1": map[string]any{"OrdQty": 1}})
+			var rejected *BrokerRejectionError
+			var unknown *ResultIndeterminateError
+			if errors.As(err, &rejected) != tc.known || errors.As(err, &unknown) == tc.known || calls.Load() != 1 {
+				t.Fatalf("known%v calls%d err=%T %v", tc.known, calls.Load(), err, err)
+			}
+		})
+	}
+}

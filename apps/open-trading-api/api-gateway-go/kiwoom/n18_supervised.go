@@ -124,5 +124,25 @@ func (c *Client) SubmitSupervised(ctx context.Context, book *orderguard.Prepared
 	if e = c.waitRateCooldown(ctx, req.URL.Path, s.Command.TR); e != nil {
 		return orderguard.Result{}, e
 	}
-	return a.Send(c.http, req, consume)
+	result, err := a.Send(c.http, req, consume)
+	if err == nil && result.Sent && result.Outcome == "observed" && result.Status == http.StatusOK {
+		var parsed map[string]any
+		if json.Unmarshal(result.Raw, &parsed) == nil {
+			if code, e := parseKiwoomReturnCode(parsed); e == nil && code != 0 {
+				// A classification projection of the immutable broker reply;
+				// the approved request/consumed grant are never replayed.
+				result.Outcome = "rejected"
+				result.Code = strconv.Itoa(code)
+				result.Message = "증권사가 주문을 거절했습니다"
+				if kiwoomTokenInvalid(parsed) {
+					result.Message = "증권사가 거절함(토큰 무효)"
+					c.invalidateToken(s.Command.Profile)
+					if _, refreshErr := c.token(ctx, s.Command.Profile); refreshErr != nil {
+						result.Message += " · 토큰 갱신 실패"
+					}
+				}
+			}
+		}
+	}
+	return result, err
 }

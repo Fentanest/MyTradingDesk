@@ -62,7 +62,7 @@ func TestN18PhysicalSingleSendAndRestrictedEvidence(t *testing.T) {
 		if !bytes.Contains(raw, []byte("fixture-secret")) || r.Header.Get("Authorization") != "Bearer fixture-token" {
 			t.Error("frozen wire changed")
 		}
-		w.Write([]byte(`{"arbitrary_secret_echo":"fixture-secret","ord_no":"123"}`))
+		w.Write([]byte(`{"arbitrary_secret_echo":"fixture-secret","ord_no":"123","rsp_cd":"00040","CSPAT00601OutBlock2":{"OrdNo":123}}`))
 	}))
 	defer server.Close()
 	book, issuer, submission, _ := preparedFixture(t, server.URL)
@@ -258,7 +258,7 @@ type repairTransport struct{ sends *int }
 
 func (r repairTransport) RoundTrip(q *http.Request) (*http.Response, error) {
 	*r.sends++
-	return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"ok":true}`)), Request: q}, nil
+	return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"ok":true,"rsp_cd":"00040","CSPAT00601OutBlock2":{"OrdNo":123}}`)), Request: q}, nil
 }
 func TestN18RepairHaltedAfterClaimNeverSends(t *testing.T) {
 	for _, during := range []bool{false, true} {
@@ -572,7 +572,7 @@ func TestN18RepairConsumeCannotMutateOwnedWire(t *testing.T) {
 		if err != nil || VerifyWire(submission.Command, raw, WireBinding(wire)) != nil {
 			t.Fatal("consume callback changed owned transport bytes/authority")
 		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{}`)), Header: make(http.Header), Request: wire}, nil
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"rsp_cd":"00040","CSPAT00601OutBlock2":{"OrdNo":123}}`)), Header: make(http.Header), Request: wire}, nil
 	})
 	consume := func(c Claim) error {
 		err := issuer.Consume(c)

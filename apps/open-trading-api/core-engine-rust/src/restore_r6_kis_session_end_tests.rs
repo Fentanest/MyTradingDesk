@@ -59,7 +59,6 @@ async fn restore_r6_kis_session_end_during_hash_wait_sends_nothing() {
             order_path(),
             "TTTC0802U",
             &serde_json::json!({"ORD_DVSN":"00"}),
-            1,
             Some(crate::n18_order_guard::ExecutionWindow {
                 start_utc: open - 3600,
                 end_utc: closed - 1,
@@ -255,7 +254,7 @@ async fn order_window_kis_transport_controls() {
             )
         };
         let result = transport
-            .submit(&reqwest::Client::new(), &creds, path, tr, &body, 1, window)
+            .submit(&reqwest::Client::new(), &creds, path, tr, &body, window)
             .await;
         task.abort();
         let wanted = usize::from(

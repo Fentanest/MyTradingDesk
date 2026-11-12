@@ -220,6 +220,11 @@ where
                 "kis": v
             }))
         }
+        Err(e) if e.downcast_ref::<kis_rest::BrokerRejection>().is_some() => Json(
+            e.downcast_ref::<kis_rest::BrokerRejection>()
+                .unwrap()
+                .json(),
+        ),
         Err(e) if e.downcast_ref::<n18::Denial>().is_some() => Json(n18::error_json(&e)),
         Err(e) => Json(json!({"status": "error", "message": e.to_string()})),
     }
@@ -501,6 +506,11 @@ pub(crate) async fn order_cancel(
             "message": "주문이 취소되었습니다",
             "kis": v
         })),
+        Err(e) if e.downcast_ref::<kis_rest::BrokerRejection>().is_some() => Json(
+            e.downcast_ref::<kis_rest::BrokerRejection>()
+                .unwrap()
+                .json(),
+        ),
         Err(e) if e.downcast_ref::<n18::Denial>().is_some() => Json(n18::error_json(&e)),
         Err(e) => Json(json!({"status": "error", "message": e.to_string()})),
     }
@@ -680,12 +690,11 @@ where
             "warnings": [],
             "kis_raw": v
         })),
-        Err(e) if e.downcast_ref::<kis_rest::OrderOutcomeUnknown>().is_some() => {
-            let stage = e.downcast_ref::<kis_rest::OrderOutcomeUnknown>().unwrap();
-            Json(
-                json!({"status":"error","code":"order_outcome_unknown","sent":null,"outcome":"outcome_unknown","error_code":"result_indeterminate","phase":"execute_entered","execute_entered":stage.execute_entered,"retry_guard_code":stage.retry_guard_code,"message":"주문 전송 결과를 확인할 수 없습니다. 주문 내역을 확인해 주세요."}),
-            )
-        }
+        Err(e) if e.downcast_ref::<kis_rest::BrokerRejection>().is_some() => Json(
+            e.downcast_ref::<kis_rest::BrokerRejection>()
+                .unwrap()
+                .json(),
+        ),
         Err(e) if e.downcast_ref::<n18::Denial>().is_some() => Json(n18::error_json(&e)),
         Err(_) if authenticated_input.is_some() => Json(
             json!({"status":"error","sent":null,"outcome":"outcome_unknown","error_code":"result_indeterminate","message":"주문 전송 결과를 확인할 수 없습니다. 주문 내역을 확인해 주세요."}),

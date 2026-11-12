@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
+	lsbroker "github.com/koreainvestment/open-trading-api/api-gateway-go/ls"
 	"regexp"
 	"strconv"
 	"strings"
@@ -160,7 +161,16 @@ var brokerHTTPFailurePattern = regexp.MustCompile(`(?s)^(?:ls|kiwoom|toss) reque
 func brokerOrderFailure(err error) (int, fiber.Map) {
 	message := err.Error()
 	status := brokerErrorStatus(err)
+	brokerCode := ""
 	code, hint := "result_indeterminate", "주문 결과를 확인하지 못했습니다 · 주문 내역을 확인해 주세요."
+	var rejected *lsbroker.BrokerRejectionError
+	if errors.As(err, &rejected) {
+		hint := "증권사가 주문을 거절했습니다"
+		if rejected.Code == "IGW00201" {
+			hint = "증권사가 거절함(호출 한도)"
+		}
+		return 422, fiber.Map{"status": "error", "message": rejected.Message, "error_code": "upstream_rejected", "broker_code": rejected.Code, "sent": true, "outcome": "rejected", "retryable": false, "hint": hint}
+	}
 	var denial *orderguard.Denial
 	if errors.As(err, &denial) {
 		return 422, fiber.Map{"status": "error", "message": denial.Message, "code": denial.Code, "error_code": "invalid_request", "sent": false, "blocked": true, "retryable": false, "hint": "주문이 전송되지 않았습니다."}
@@ -168,7 +178,13 @@ func brokerOrderFailure(err error) (int, fiber.Map) {
 		code, hint = "invalid_request", "주문 조건을 확인해 주세요."
 	} else if match := brokerRejectionPattern.FindStringSubmatch(message); match != nil && match[2] != "0" {
 		status, code, message = 422, "upstream_rejected", strings.TrimSpace(match[4])
+		brokerCode = match[2]
 		hint = "주문이 거절되었습니다."
+		if brokerCode == "8005" {
+			hint = "증권사가 거절함(토큰 무효)"
+		} else if brokerCode == "1700" || brokerCode == "1701" || brokerCode == "1702" {
+			hint = "증권사가 거절함(호출 한도)"
+		}
 	} else if match := brokerHTTPFailurePattern.FindStringSubmatch(message); match != nil {
 		upstream, _ := strconv.Atoi(match[1])
 		if upstream >= 400 && upstream < 500 && upstream != 408 {
@@ -194,7 +210,15 @@ func brokerOrderFailure(err error) (int, fiber.Map) {
 			}
 		}
 	}
-	return status, fiber.Map{"status": "error", "message": message, "error_code": code, "retryable": false, "hint": hint}
+	payload := fiber.Map{"status": "error", "message": message, "error_code": code, "retryable": false, "hint": hint}
+	if brokerCode != "" {
+		payload["broker_code"] = brokerCode
+	}
+	if code == "upstream_rejected" {
+		payload["sent"] = true
+		payload["outcome"] = "rejected"
+	}
+	return status, payload
 }
 
 // Used only at sites known to precede the broker mutation call.

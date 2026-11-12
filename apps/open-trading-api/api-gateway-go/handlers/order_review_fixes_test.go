@@ -141,6 +141,7 @@ func TestOrderInputCleanupRetainsUnsafeAndFreshEvidence(t *testing.T) {
 	}{
 		{"expired-success", "complete", `{"status":"success"}`, now - 121, true},
 		{"expired-no-send", "complete", `{"sent":false}`, now - 121, true},
+		{"expired-rejected", "complete", `{"sent":true,"outcome":"rejected","error_code":"upstream_rejected"}`, now - 121, true},
 		{"fresh", "complete", `{"status":"success"}`, now + 60, false},
 		{"grace-boundary", "complete", `{"status":"success"}`, now - 60, false},
 		{"claimed", "claimed", `{"status":"success"}`, now - 121, false},
@@ -160,5 +161,43 @@ func TestOrderInputCleanupRetainsUnsafeAndFreshEvidence(t *testing.T) {
 		if os.IsNotExist(err) != tc.remove {
 			t.Fatalf("%s removed=%v want%v", tc.name, os.IsNotExist(err), tc.remove)
 		}
+	}
+}
+
+func TestKiwoomConfirmedTokenRejectionIsNotNoSendOrUnknown(t *testing.T) {
+	open := time.Date(2026, 9, 14, 19, 59, 59, 0, kstZone)
+	clock := &inputClock{now: open}
+	var posts, tokens atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth2/token" {
+			tokens.Add(1)
+			fmt.Fprint(w, `{"return_code":0,"token":"fixture","expires_in":3600}`)
+			return
+		}
+		posts.Add(1)
+		clock.set(open.Add(2 * time.Second))
+		fmt.Fprint(w, `{"return_code":8005,"return_msg":"Token이 유효하지 않습니다"}`)
+	}))
+	defer server.Close()
+	client := kiwoom.NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: server.URL})
+	client.OrderGuard.Clock = clock
+	app := fiber.New()
+	app.Post("/", func(c *fiber.Ctx) error {
+		ctx := orderguard.WithExecutionWindow(c.UserContext(), orderguard.ExecutionWindow{StartUTC: open.Add(-time.Hour).Unix(), EndUTC: open.Add(time.Second).Unix()})
+		_, _, err := client.Call(ctx, "prod", "/api/dostk/ordr", "kt10000", map[string]any{"stk_cd": "005930", "ord_qty": "1", "ord_uv": "100", "trde_tp": "0", "dmst_stex_tp": "NXT"})
+		if err == nil {
+			return c.SendStatus(500)
+		}
+		return formatBrokerErr(c, err)
+	})
+	resp, err := app.Test(httptest.NewRequest("POST", "/", nil), -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body map[string]any
+	json.NewDecoder(resp.Body).Decode(&body)
+	if resp.StatusCode != 422 || body["error_code"] != "upstream_rejected" || body["sent"] != true || body["outcome"] != "rejected" || posts.Load() != 1 || tokens.Load() != 2 {
+		t.Fatalf("status%d body=%v posts%d tokens%d", resp.StatusCode, body, posts.Load(), tokens.Load())
 	}
 }

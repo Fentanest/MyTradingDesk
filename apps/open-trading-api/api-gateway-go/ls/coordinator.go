@@ -143,6 +143,19 @@ func (c *Client) executeV2(ctx context.Context, profile, tr, lane, cursor, conti
 		if len(result.Payload) == 0 {
 			return nil, fmt.Errorf("LS coordinator v2 response payload is missing")
 		}
+		if order && !result.OutcomeUnknown && result.Result == "broker_rejected" && result.Sent != nil && *result.Sent && result.Code != "" {
+			state, code := orderguard.LSOrderResponse(result.Status, result.Payload, tr)
+			if state == "rejected" && code == result.Code {
+				var body map[string]any
+				_ = json.Unmarshal(result.Payload, &body)
+				message, _ := body["rsp_msg"].(string)
+				if message == "" {
+					message = "증권사가 주문을 거절했습니다"
+				}
+				return &result, &BrokerRejectionError{TR: tr, Code: code, Message: message}
+			}
+			return &result, &ResultIndeterminateError{TR: tr, Result: "unproven_rejection"}
+		}
 		if result.OutcomeUnknown {
 			return &result, &ResultIndeterminateError{TR: tr, Result: result.Result, UpstreamStatus: fmt.Sprintf("%d", result.Status)}
 		}

@@ -23,7 +23,7 @@ pub(crate) fn resolve(
     if path == "/uapi/overseas-stock/v1/trading/order-resv"
         && matches!(tr, "TTTT3014U" | "TTTT3016U")
     {
-        return resolve_us_reservation(root, body, now)
+        return resolve_us_reservation(body, now)
             .map(Some)
             .map_err(|_| guard::session_denial(false));
     }
@@ -34,8 +34,7 @@ pub(crate) fn resolve(
 
 // KIS US reservation admission is a different API session from execution.
 // The frontend consumes this same contract (through its generated exact copy).
-fn resolve_us_reservation(root: &str, body: &Value, now: DateTime<Utc>) -> Result<ExecutionWindow> {
-    use chrono::{Datelike, Weekday};
+fn resolve_us_reservation(body: &Value, now: DateTime<Utc>) -> Result<ExecutionWindow> {
     anyhow::ensure!(
         matches!(
             body["OVRS_EXCG_CD"].as_str(),
@@ -44,14 +43,6 @@ fn resolve_us_reservation(root: &str, body: &Value, now: DateTime<Utc>) -> Resul
         "not a US reservation"
     );
     let date = now.with_timezone(&chrono_tz::Asia::Seoul).date_naive();
-    anyhow::ensure!(
-        !matches!(date.weekday(), Weekday::Sat | Weekday::Sun),
-        "weekend"
-    );
-    let snapshot = crate::wts_calendar::load(root)?;
-    let entry = snapshot.entry("us", "regular", &date.format("%Y%m%d").to_string())?;
-    crate::wts_calendar::validate_live_entry(&snapshot.contract, &entry)?;
-    anyhow::ensure!(entry.state.is_open(), "reservation calendar closed");
     let raw =
         std::fs::read(crate::calendar_contract::contract_dir().join("us-session-contract.json"))?;
     let contract: Value = serde_json::from_slice(&raw)?;
@@ -106,7 +97,6 @@ fn resolve_us_reservation(root: &str, body: &Value, now: DateTime<Utc>) -> Resul
         ),
         ExecutionWindow::new(epoch(chrono_tz::Asia::Seoul, resume)?, end),
     ];
-    anyhow::ensure!(snapshot.is_current()?, "calendar changed");
     segments
         .into_iter()
         .find(|w| w.check(now).is_ok())

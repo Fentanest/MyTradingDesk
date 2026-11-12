@@ -7,7 +7,7 @@ use std::sync::{
 };
 
 #[tokio::test]
-async fn n18_kis_physical_boundary_retry_redirect_and_positive_controls() {
+async fn n18_kis_physical_boundary_no_replay_redirect_and_positive_controls() {
     let blocked = chrono::DateTime::parse_from_rfc3339("2026-09-14T07:00:00Z")
         .unwrap()
         .timestamp();
@@ -86,7 +86,7 @@ async fn n18_kis_physical_boundary_retry_redirect_and_positive_controls() {
         ..Default::default()
     });
     assert!(transport
-        .submit(&client, &creds, order_path(), "TTTC0802U", &body, 3, window)
+        .submit(&client, &creds, order_path(), "TTTC0802U", &body, window)
         .await
         .is_ok());
     assert_eq!(hashes.load(Ordering::SeqCst), 1);
@@ -98,7 +98,6 @@ async fn n18_kis_physical_boundary_retry_redirect_and_positive_controls() {
             cancel_path(),
             "TTTC0013U",
             &serde_json::json!({"RVSE_CNCL_DVSN_CD":"02"}),
-            1,
             window,
         )
         .await
@@ -110,7 +109,6 @@ async fn n18_kis_physical_boundary_retry_redirect_and_positive_controls() {
             "/uapi/overseas-stock/v1/trading/order",
             "TTTT1002U",
             &serde_json::json!({}),
-            1,
             window,
         )
         .await
@@ -119,24 +117,24 @@ async fn n18_kis_physical_boundary_retry_redirect_and_positive_controls() {
     now.store(blocked - 1, Ordering::SeqCst);
     scenario.store(1, Ordering::SeqCst);
     assert!(transport
-        .submit(&client, &creds, order_path(), "TTTC0802U", &body, 3, window)
+        .submit(&client, &creds, order_path(), "TTTC0802U", &body, window)
         .await
         .is_ok());
     assert_eq!(sends.load(Ordering::SeqCst), 4);
     now.store(blocked - 1, Ordering::SeqCst);
     scenario.store(2, Ordering::SeqCst);
     assert!(transport
-        .submit(&client, &creds, order_path(), "TTTC0802U", &body, 3, window)
+        .submit(&client, &creds, order_path(), "TTTC0802U", &body, window)
         .await
         .is_err());
-    assert_eq!(sends.load(Ordering::SeqCst), 7);
+    assert_eq!(sends.load(Ordering::SeqCst), 5);
     now.store(blocked - 1, Ordering::SeqCst);
     scenario.store(3, Ordering::SeqCst);
     assert!(transport
-        .submit(&client, &creds, order_path(), "TTTC0802U", &body, 1, window)
+        .submit(&client, &creds, order_path(), "TTTC0802U", &body, window)
         .await
         .is_err());
-    assert_eq!(sends.load(Ordering::SeqCst), 8);
+    assert_eq!(sends.load(Ordering::SeqCst), 6);
     assert_eq!(hops.load(Ordering::SeqCst), 0);
     now.store(blocked + 4 * 3600, Ordering::SeqCst);
     let before = hashes.load(Ordering::SeqCst);
@@ -147,12 +145,11 @@ async fn n18_kis_physical_boundary_retry_redirect_and_positive_controls() {
             order_path(),
             "TTTC0802U",
             &serde_json::json!({"ORD_DVSN":"07"}),
-            1,
             window
         )
         .await
         .is_err());
     assert_eq!(hashes.load(Ordering::SeqCst), before);
-    assert_eq!(sends.load(Ordering::SeqCst), 8);
+    assert_eq!(sends.load(Ordering::SeqCst), 6);
     task.abort();
 }

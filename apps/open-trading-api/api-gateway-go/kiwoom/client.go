@@ -232,6 +232,9 @@ func (c *Client) Call(
 		if err == nil {
 			return payload, parsed, nil
 		}
+		if kiwoomTokenInvalid(parsed) && n18OrderCandidate(resourceURL, apiID) {
+			return payload, parsed, c.refreshAfterOrderRejection(ctx, profile, err)
+		}
 		if kiwoomTokenInvalid(parsed) && !tokenRetried {
 			// 캐시 토큰이 키움 측에서 이미 만료됐을 수 있어 딱 한 번 재발급한다.
 			tokenRetried = true
@@ -272,6 +275,9 @@ func (c *Client) CallWithContinuation(
 		if err == nil {
 			return payload, parsed, continuation, nil
 		}
+		if kiwoomTokenInvalid(parsed) && n18OrderCandidate(resourceURL, apiID) {
+			return payload, parsed, continuation, c.refreshAfterOrderRejection(ctx, profile, err)
+		}
 		if kiwoomTokenInvalid(parsed) && !tokenRetried {
 			tokenRetried = true
 			c.invalidateToken(profile)
@@ -294,24 +300,35 @@ func (c *Client) invalidateToken(profile string) {
 	c.mu.Unlock()
 }
 
+// A confirmed order rejection is terminal. Refresh prepares the next request,
+// and its failure is surfaced without replacing the broker's known rejection.
+func (c *Client) refreshAfterOrderRejection(ctx context.Context, profile string, rejection error) error {
+	c.invalidateToken(profile)
+	if _, err := c.token(ctx, profile); err != nil {
+		return fmt.Errorf("%w (토큰 갱신 실패 · 연결 설정을 확인해 주세요)", rejection)
+	}
+	return rejection
+}
 func kiwoomTokenInvalid(parsed map[string]any) bool {
 	if parsed == nil {
 		return false
 	}
-	msg := fmt.Sprintf("%v", parsed["return_msg"])
-	return strings.Contains(msg, "8005") || strings.Contains(msg, "유효하지")
+	code, err := parseKiwoomReturnCode(parsed)
+	// Official error list: 8005 Token이 유효하지 않습니다. 8001/2 are app
+	// credential failures; 8003 is lookup failure, not the invalid-token code.
+	return err == nil && code == 8005
 }
-
 func kiwoomRateCode(parsed map[string]any) int {
 	if parsed == nil {
 		return 0
 	}
-	raw := strings.TrimSpace(fmt.Sprintf("%v", parsed["return_code"]))
-	raw = strings.TrimSuffix(raw, ".0")
-	for _, code := range []int{1700, 1701, 1702} {
-		if raw == fmt.Sprintf("%d", code) || strings.Contains(fmt.Sprintf("%v", parsed["return_msg"]), fmt.Sprintf("%d", code)) {
-			return code
-		}
+	code, err := parseKiwoomReturnCode(parsed)
+	if err != nil {
+		return 0
+	}
+	switch code {
+	case 1700, 1701, 1702:
+		return code
 	}
 	return 0
 }

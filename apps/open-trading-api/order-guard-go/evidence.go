@@ -175,8 +175,16 @@ func completeEvidence(dir string) bool {
 	if len(c.ID) != 64 || strings.Trim(c.ID, "0123456789abcdef") != "" || c.ID != filepath.Base(dir) || c.IssuerBoot == "" || c.EgressBoot == "" || c.PolicyRevision == "" ||
 		marker.ID != c.ID || marker.Digest != c.Digest() || marker.IssuerBoot != c.IssuerBoot || marker.EgressBoot != c.EgressBoot ||
 		marker.AttemptAt.IsZero() || e1 != nil || e2 != nil || sent.Before(marker.AttemptAt) || completed.Before(sent) || !sent.Before(c.ExpiresAt) || c.ExpiresAt.Sub(marker.AttemptAt) > 60*time.Second ||
-		result.ID != c.ID || !result.Sent || result.Outcome != "observed" || result.Status < 100 || result.Status > 599 ||
+		result.ID != c.ID || !result.Sent || (result.Outcome != "observed" && result.Outcome != "rejected") || result.Status < 100 || result.Status > 599 ||
 		result.RequestSHA != c.BodyDigest || result.ResponseSHA != Digest(files["response.private.bin"]) {
+		return false
+	}
+	if c.Provider == "ls" {
+		state, code := LSOrderResponse(result.Status, files["response.private.bin"], c.TR)
+		if state == "outcome_unknown" || (result.Outcome == "rejected" && (state != "rejected" || code != result.Code)) {
+			return false
+		}
+	} else if result.Outcome == "rejected" {
 		return false
 	}
 	return VerifyWire(c, files["request.private.json"], files["binding.private.json"]) == nil
@@ -321,10 +329,22 @@ func (a *EvidenceAttempt) Finish(status int, raw []byte, sentAt time.Time, trans
 	if transportErr != nil {
 		outcome = "unknown"
 	}
-	result.Session = ObserveOrderResponse(a.command.Provider, a.command.ExecutionWindow, a.store.clock.Wall(), status, outcome)
 	if !a.started {
 		return result, errors.New("n18_attempt_not_started")
 	}
+	if a.command.Provider == "ls" && transportErr == nil {
+		state, code := LSOrderResponse(status, raw, a.command.TR)
+		outcome = state
+		if state == "rejected" {
+			result.Outcome = "rejected"
+			result.Code = code
+			result.Message = "증권사가 주문을 거절했습니다"
+		}
+		if state == "outcome_unknown" {
+			result.Outcome = "outcome_unknown"
+		}
+	}
+	result.Session = ObserveOrderResponse(a.command.Provider, a.command.ExecutionWindow, a.store.clock.Wall(), status, outcome)
 	if transportErr != nil || len(raw) > MaxResponseBytes {
 		result.Outcome = "outcome_unknown"
 	}
@@ -344,7 +364,7 @@ func (a *EvidenceAttempt) Finish(status int, raw []byte, sentAt time.Time, trans
 		a.store.halt()
 		return result, errors.New("n18_result_evidence_failed")
 	}
-	if transportErr != nil {
+	if result.Outcome == "outcome_unknown" {
 		a.store.halt()
 	}
 	return result, nil

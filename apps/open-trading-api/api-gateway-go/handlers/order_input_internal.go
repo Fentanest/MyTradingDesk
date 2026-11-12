@@ -158,7 +158,7 @@ func pruneInputRecords(root string, now int64) error {
 		if json.Unmarshal(r.Body, &body) != nil || body.Outcome == "outcome_unknown" || body.ErrorCode == "result_indeterminate" {
 			continue
 		}
-		if !(r.Status >= 200 && r.Status < 300 && body.Status == "success") && !(body.Sent != nil && !*body.Sent) {
+		if !(r.Status >= 200 && r.Status < 300 && body.Status == "success") && !(body.Sent != nil && !*body.Sent) && !(body.Sent != nil && *body.Sent && body.Outcome == "rejected" && body.ErrorCode == "upstream_rejected") {
 			continue
 		}
 		if err := os.Remove(path); err != nil {

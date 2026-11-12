@@ -301,14 +301,8 @@ test("KIS US reservation canonical policy is copied unchanged into isolated fron
   const canonical = join(dirname(locateContract().path), "kis-us-reservation-contract.json");
   const generated = new URL("../../../../generated/kis-us-reservation-contract.json", import.meta.url);
   assert.deepEqual(readFileSync(generated), readFileSync(canonical));
-  for (const [instant, expected] of [
-    ["2026-10-06T12:00:00+09:00", true],
-    ["2026-10-06T16:30:00+09:00", false],
-    ["2026-10-06T16:45:00+09:00", true],
-    ["2026-10-06T22:20:01+09:00", false],
-    ["2026-11-19T22:45:00+09:00", true],
-    ["2026-11-19T23:20:01+09:00", false],
-  ] as const) {
-    assert.equal(usOrderWindowAt(new Date(instant)).reservation, expected, instant);
+  const cases = JSON.parse(readFileSync(join(dirname(locateContract().path),"fixtures/kis-us-reservation-cases.json"),"utf8")) as {name:string;at:string;reservation:boolean}[];
+  for (const row of cases) {
+    assert.equal(usOrderWindowAt(new Date(row.at)).reservation,row.reservation,row.name);
   }
 });

@@ -51,6 +51,11 @@ func (c *Client) AccountIdentity(profile string) NonSecretAccountIdentity {
 	return identity
 }
 
+// BrokerRejectionError is an authoritative sent rejection, not a no-send or timeout.
+type BrokerRejectionError struct{ TR, Code, Message string }
+
+func (e *BrokerRejectionError) Error() string { return "ls api error: " + e.Code + " " + e.Message }
+
 // ResultIndeterminateError means an order/amend/cancel request crossed the
 // HTTP send boundary, but no authoritative broker result came back. Callers
 // must surface this state and must not turn it into an automatic retry.

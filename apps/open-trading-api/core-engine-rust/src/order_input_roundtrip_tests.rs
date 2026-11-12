@@ -150,7 +150,7 @@ async fn order_input_kis_us_signed_roundtrip_physical_boundaries() {
                     access_token: "fixture".into(),
                 };
                 let res = transport
-                    .submit(&reqwest::Client::new(), &creds, &path, tr, &body, 1, window)
+                    .submit(&reqwest::Client::new(), &creds, &path, tr, &body, window)
                     .await;
                 task.abort();
                 assert_eq!(

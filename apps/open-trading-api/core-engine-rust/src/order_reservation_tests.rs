@@ -15,30 +15,27 @@ async fn order_reservation_admission_and_final_send_boundary() {
             .unwrap()
             .as_nanos()
     ));
-    std::fs::create_dir_all(root.join("shared")).unwrap();
-    std::fs::write(
-        root.join("shared/wts-calendar.json"),
-        include_bytes!("../../contracts/fixtures/wts-calendar/parity.json"),
-    )
+    std::fs::create_dir_all(&root).unwrap();
+    // No calendar file: reservations follow the broker reception-time contract.
+    let shared: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../contracts/fixtures/kis-us-reservation-cases.json"
+    ))
     .unwrap();
-    for (name, at, delta, want, end) in [
-        (
-            "inside-edt",
-            "2026-10-06T12:00:00+09:00",
-            0,
-            1,
-            "2026-10-06T16:30:00+09:00",
-        ),
-        (
-            "inside-est",
-            "2026-11-19T22:45:00+09:00",
-            0,
-            1,
-            "2026-11-19T23:20:00+09:00",
-        ),
-        ("after-edt-cutoff", "2026-10-06T22:20:01+09:00", 0, 0, ""),
-        ("after-est-cutoff", "2026-11-19T23:20:01+09:00", 0, 0, ""),
-        ("blackout", "2026-10-06T16:35:00+09:00", 0, 0, ""),
+    let mut cases = shared
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            (
+                v["name"].as_str().unwrap(),
+                v["at"].as_str().unwrap(),
+                0i64,
+                usize::from(v["reservation"].as_bool().unwrap()),
+                v["end"].as_str().unwrap_or(""),
+            )
+        })
+        .collect::<Vec<_>>();
+    cases.extend([
         (
             "blackout-wait",
             "2026-10-06T16:29:59+09:00",
@@ -60,10 +57,9 @@ async fn order_reservation_admission_and_final_send_boundary() {
             0,
             "2026-11-19T23:20:00+09:00",
         ),
-        ("dst-change-weekend", "2026-11-01T12:00:00+09:00", 0, 0, ""),
-        ("unknown-calendar", "2026-10-07T12:00:00+09:00", 0, 0, ""),
         ("missing-window", "2026-10-06T12:00:00+09:00", 0, 0, ""),
-    ] {
+    ]);
+    for (name, at, delta, want, end) in cases {
         let at = chrono::DateTime::parse_from_rfc3339(at)
             .unwrap()
             .with_timezone(&chrono::Utc);
@@ -76,6 +72,7 @@ async fn order_reservation_admission_and_final_send_boundary() {
                 crate::order_execution_window::resolve(root.to_str().unwrap(), path, tr, &body, at);
             if end.is_empty() && name != "missing-window" {
                 assert!(window.is_err(), "{name}: unexpected admission");
+                assert_eq!(posts.load(Ordering::SeqCst), 0, "admission must not submit");
                 continue;
             }
             let mut window = window.unwrap();
@@ -129,7 +126,7 @@ async fn order_reservation_admission_and_final_send_boundary() {
             now.store(at.timestamp(), Ordering::SeqCst);
             let before = posts.load(Ordering::SeqCst);
             let res = transport
-                .submit(&reqwest::Client::new(), &creds, path, tr, &body, 1, window)
+                .submit(&reqwest::Client::new(), &creds, path, tr, &body, window)
                 .await;
             task.abort();
             assert_eq!(
@@ -147,7 +144,5 @@ async fn order_reservation_admission_and_final_send_boundary() {
             }
         }
     }
-    std::fs::remove_file(root.join("shared/wts-calendar.json")).unwrap();
-    std::fs::remove_dir(root.join("shared")).unwrap();
     std::fs::remove_dir(root).unwrap();
 }

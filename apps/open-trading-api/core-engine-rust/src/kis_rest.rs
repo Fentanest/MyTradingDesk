@@ -340,33 +340,20 @@ struct OrderTransport {
     policy: crate::n18_order_guard::Policy,
 }
 #[derive(Debug)]
-pub(crate) struct OrderOutcomeUnknown {
-    pub(crate) execute_entered: bool,
-    pub(crate) retry_guard_code: String,
+pub(crate) struct BrokerRejection {
+    pub(crate) code: String,
+    pub(crate) message: String,
 }
-impl std::fmt::Display for OrderOutcomeUnknown {
+impl std::fmt::Display for BrokerRejection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "order outcome unknown: execute_entered={} retry_guard={}",
-            self.execute_entered, self.retry_guard_code
-        )
+        write!(f, "KIS order rejected: {} {}", self.code, self.message)
     }
 }
-impl std::error::Error for OrderOutcomeUnknown {}
-fn order_boundary_error(error: anyhow::Error, execute_entered: bool) -> anyhow::Error {
-    if !execute_entered {
-        return error;
+impl std::error::Error for BrokerRejection {}
+impl BrokerRejection {
+    pub(crate) fn json(&self) -> serde_json::Value {
+        serde_json::json!({"status":"error","error_code":"upstream_rejected","broker_code":self.code,"msg_cd":self.code,"message":self.message,"sent":true,"outcome":"rejected","retryable":false,"hint":if self.code=="EGW00201"{"증권사가 거절함(호출 한도)"}else{"증권사가 주문을 거절했습니다"}})
     }
-    let code = error
-        .downcast_ref::<crate::n18_order_guard::Denial>()
-        .map(|d| d.code.clone())
-        .unwrap_or_else(|| "order_guard_unavailable".into());
-    OrderOutcomeUnknown {
-        execute_entered: true,
-        retry_guard_code: code,
-    }
-    .into()
 }
 
 impl OrderTransport {
@@ -414,94 +401,93 @@ impl OrderTransport {
         path: &str,
         tr: &str,
         body: &serde_json::Value,
-        max_attempts: u32,
         window: Option<crate::n18_order_guard::ExecutionWindow>,
     ) -> Result<serde_json::Value> {
-        let mut execute_entered = false;
-        for attempt in 1..=max_attempts {
-            self.check(path, tr, body, window)
-                .map_err(|e| order_boundary_error(e, execute_entered))?;
-            let started_at = std::time::Instant::now();
-            let hk = hashkey_at(hash_client, &self.base, creds, body).await.ok();
-            let mut request = self.client.post(format!("{}{}", self.base, path));
-            for (k, v) in common_headers(creds, tr, hk.as_deref()) {
-                request = request.header(k, v);
+        self.check(path, tr, body, window)?;
+        let started_at = std::time::Instant::now();
+        let hk = hashkey_at(hash_client, &self.base, creds, body).await.ok();
+        let mut request = self.client.post(format!("{}{}", self.base, path));
+        for (k, v) in common_headers(creds, tr, hk.as_deref()) {
+            request = request.header(k, v);
+        }
+        let request = request.json(body).build()?;
+        if request.url().path() != path
+            || request.url().query().is_some()
+            || request.url().fragment().is_some()
+        {
+            return Err(crate::n18_order_guard::invalid());
+        }
+        self.check(path, tr, body, window)?;
+        let response = self.client.execute(request).await.context("order send")?;
+        let status = response.status();
+        let text = match response.text().await {
+            Ok(text) => text,
+            Err(e) => {
+                crate::n18_order_guard::record_response(
+                    window,
+                    (self.now)(),
+                    status.as_u16(),
+                    None,
+                );
+                return Err(e.into());
             }
-            let request = request.json(body).build()?;
-            if request.url().path() != path
-                || request.url().query().is_some()
-                || request.url().fragment().is_some()
-            {
-                return Err(order_boundary_error(
-                    crate::n18_order_guard::invalid(),
-                    execute_entered,
-                ));
-            }
-            self.check(path, tr, body, window)
-                .map_err(|e| order_boundary_error(e, execute_entered))?;
-            execute_entered = true;
-            let response = self.client.execute(request).await.context("order send")?;
-            let status = response.status();
-            let text = match response.text().await {
-                Ok(text) => text,
-                Err(e) => {
-                    crate::n18_order_guard::record_response(
-                        window,
-                        (self.now)(),
-                        status.as_u16(),
-                        None,
-                    );
-                    return Err(e.into());
-                }
-            };
-            let timing = crate::n18_order_guard::record_response(
-                window,
+        };
+        let timing = crate::n18_order_guard::record_response(
+            window,
+            (self.now)(),
+            status.as_u16(),
+            serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .as_ref(),
+        )
+        .or_else(|| {
+            crate::n18_order_guard::record_undefined_window(
+                path,
+                tr,
+                body,
                 (self.now)(),
                 status.as_u16(),
                 serde_json::from_str::<serde_json::Value>(&text)
                     .ok()
                     .as_ref(),
             )
-            .or_else(|| {
-                crate::n18_order_guard::record_undefined_window(
-                    path,
-                    tr,
-                    body,
-                    (self.now)(),
-                    status.as_u16(),
-                    serde_json::from_str::<serde_json::Value>(&text)
-                        .ok()
-                        .as_ref(),
-                )
-            });
-            observability::record_call(
-                "execution",
-                "prod",
-                "POST",
-                observability::infer_category(path),
-                tr,
-                status.as_u16(),
-                observability::rt_cd_from_text(&text).as_deref(),
-                started_at.elapsed(),
-            );
-            let rate_limited = text.contains("EGW00201") || text.contains("초당 거래건수를 초과");
-            if rate_limited && attempt < max_attempts {
-                tokio::time::sleep(std::time::Duration::from_millis(1100 * attempt as u64)).await;
-                continue;
+        });
+        observability::record_call(
+            "execution",
+            "prod",
+            "POST",
+            observability::infer_category(path),
+            tr,
+            status.as_u16(),
+            observability::rt_cd_from_text(&text).as_deref(),
+            started_at.elapsed(),
+        );
+        // The order POST is terminal after its first response. Only exact
+        // broker fields establish a known rejection; prose never retries.
+        let value: serde_json::Value =
+            serde_json::from_str(&text).context("parse order response")?;
+        if value["rt_cd"].as_str() == Some("1") {
+            if let Some(code) = value["msg_cd"].as_str().filter(|s| !s.is_empty()) {
+                return Err(BrokerRejection {
+                    code: code.into(),
+                    message: value["msg1"]
+                        .as_str()
+                        .unwrap_or("증권사가 주문을 거절했습니다")
+                        .into(),
+                }
+                .into());
             }
-            if !status.is_success() {
-                anyhow::bail!("order failed: status={} body={}", status, text);
-            }
-            let mut value: serde_json::Value =
-                serde_json::from_str(&text).context("parse order response")?;
-            anyhow::ensure!(value.is_object(), "parse order response: expected object");
-            ensure_kis_success("order", &value)?;
-            if let Some(timing) = timing {
-                value["_order_session"] = timing;
-            }
-            return Ok(value);
         }
-        anyhow::bail!("order failed after retries")
+        if !status.is_success() {
+            anyhow::bail!("order failed: status={} body={}", status, text);
+        }
+        let mut value = value;
+        anyhow::ensure!(value.is_object(), "parse order response: expected object");
+        ensure_kis_success("order", &value)?;
+        if let Some(timing) = timing {
+            value["_order_session"] = timing;
+        }
+        Ok(value)
     }
 }
 
@@ -586,7 +572,6 @@ pub(crate) async fn submit_order_in_window(
             order_path(),
             order_tr_id(mode, req.side),
             &order_body(req),
-            1,
             Some(window),
         )
         .await
@@ -603,7 +588,7 @@ pub(crate) async fn submit_raw_post_in_window(
 ) -> Result<serde_json::Value> {
     crate::live_orders::require().map_err(anyhow::Error::msg)?;
     OrderTransport::production()
-        .submit(client, creds, api_url, tr_id, body, 3, window)
+        .submit(client, creds, api_url, tr_id, body, window)
         .await
 }
 
@@ -623,7 +608,6 @@ pub async fn submit_cancel(
             cancel_path(),
             cancel_tr_id(mode),
             &cancel_body(req)?,
-            1,
             None,
         )
         .await
@@ -997,7 +981,6 @@ pub(crate) async fn submit_order_in_window_at_loopback(
             order_path(),
             order_tr_id(Mode::Prod, req.side),
             &order_body(req),
-            1,
             Some(window),
         )
         .await
@@ -1013,7 +996,7 @@ pub(crate) async fn submit_raw_post_in_window_at_loopback(
 ) -> Result<serde_json::Value> {
     let (transport, client, creds) = loopback_order_transport(base, now)?;
     transport
-        .submit(&client, &creds, path, tr, body, 3, window)
+        .submit(&client, &creds, path, tr, body, window)
         .await
 }
 
