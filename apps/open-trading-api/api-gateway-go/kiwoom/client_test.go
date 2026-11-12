@@ -1,7 +1,6 @@
 package kiwoom
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -48,11 +47,11 @@ func TestCallWithContinuationForwardsOfficialHeaders(t *testing.T) {
 	defer server.Close()
 	client := NewClient(&config.Config{KiwoomProdApp: "key", KiwoomProdSec: "secret", KiwoomProdURL: server.URL})
 	body := map[string]any{"strt_dt": "20260901"}
-	_, _, continuation, err := client.CallWithContinuation(context.Background(), "prod", "/api/dostk/acnt", "kt00015", body, "")
+	_, _, continuation, err := client.CallWithContinuation(fixtureOrderContext(), "prod", "/api/dostk/acnt", "kt00015", body, "")
 	if err != nil || !continuation.More || continuation.NextKey != "page-2" {
 		t.Fatalf("first continuation=%#v err=%v", continuation, err)
 	}
-	_, _, continuation, err = client.CallWithContinuation(context.Background(), "prod", "/api/dostk/acnt", "kt00015", body, continuation.NextKey)
+	_, _, continuation, err = client.CallWithContinuation(fixtureOrderContext(), "prod", "/api/dostk/acnt", "kt00015", body, continuation.NextKey)
 	if err != nil || continuation.More {
 		t.Fatalf("second continuation=%#v err=%v", continuation, err)
 	}
@@ -81,7 +80,7 @@ func TestKiwoomReadRateErrorsRetryWithCooldown(t *testing.T) {
 	}))
 	defer server.Close()
 	client := NewClient(&config.Config{KiwoomProdApp: "key", KiwoomProdSec: "secret", KiwoomProdURL: server.URL})
-	if _, _, err := client.Call(context.Background(), "prod", "/api/dostk/acnt", "kt00018", map[string]any{}); err != nil {
+	if _, _, err := client.Call(fixtureOrderContext(), "prod", "/api/dostk/acnt", "kt00018", map[string]any{}); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -134,13 +133,13 @@ func TestKiwoomGroupRateErrorIsTerminalForMutationAndBlocksSibling(t *testing.T)
 	defer server.Close()
 	client := NewClient(&config.Config{KiwoomProdApp: "key", KiwoomProdSec: "secret", KiwoomProdURL: server.URL})
 	client.OrderGuard = &orderguard.Gate{Policy: orderguard.DefaultPolicy(), Clock: &n18Clock{wall: time.Date(2026, 9, 14, 5, 0, 0, 0, time.UTC)}}
-	if _, _, err := client.Call(context.Background(), "prod", "/api/dostk/ordr", "kt10000", map[string]any{}); err == nil {
+	if _, _, err := client.Call(fixtureOrderContext(), "prod", "/api/dostk/ordr", "kt10000", map[string]any{}); err == nil {
 		t.Fatal("mutation rate error must remain terminal")
 	}
 	if len(starts) != 1 {
 		t.Fatalf("mutation retried %d times", len(starts))
 	}
-	if _, _, err := client.Call(context.Background(), "prod", "/api/dostk/ordr", "kt10001", map[string]any{}); err != nil {
+	if _, _, err := client.Call(fixtureOrderContext(), "prod", "/api/dostk/ordr", "kt10001", map[string]any{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(starts) != 2 || starts[1].Sub(starts[0]) < 200*time.Millisecond {
@@ -167,10 +166,10 @@ func TestKiwoomGlobalRateErrorBlocksDifferentResourceGroup(t *testing.T) {
 	defer server.Close()
 	client := NewClient(&config.Config{KiwoomProdApp: "key", KiwoomProdSec: "secret", KiwoomProdURL: server.URL})
 	client.OrderGuard = &orderguard.Gate{Policy: orderguard.DefaultPolicy(), Clock: &n18Clock{wall: time.Date(2026, 9, 14, 5, 0, 0, 0, time.UTC)}}
-	if _, _, err := client.Call(context.Background(), "prod", "/api/dostk/ordr", "kt10000", map[string]any{}); err == nil {
+	if _, _, err := client.Call(fixtureOrderContext(), "prod", "/api/dostk/ordr", "kt10000", map[string]any{}); err == nil {
 		t.Fatal("mutation global rate error must remain terminal")
 	}
-	if _, _, err := client.Call(context.Background(), "prod", "/api/us/acnt", "ust21070", map[string]any{}); err != nil {
+	if _, _, err := client.Call(fixtureOrderContext(), "prod", "/api/us/acnt", "ust21070", map[string]any{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(starts) != 2 || starts[1].Sub(starts[0]) < 200*time.Millisecond {
@@ -213,16 +212,16 @@ func TestDomesticAccountGroupOneRequestPerSecond(t *testing.T) {
 	}))
 	defer server.Close()
 	client := NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: server.URL})
-	if _, _, err := client.Call(context.Background(), "prod", "/api/dostk/acnt", "kt00001", nil); err != nil {
+	if _, _, err := client.Call(fixtureOrderContext(), "prod", "/api/dostk/acnt", "kt00001", nil); err != nil {
 		t.Fatal(err)
 	}
 	errs := make(chan error, 2)
 	go func() {
-		_, _, _, err := client.CallWithContinuation(context.Background(), "prod", "/api/dostk/acnt", "kt00018", nil, "page-2")
+		_, _, _, err := client.CallWithContinuation(fixtureOrderContext(), "prod", "/api/dostk/acnt", "kt00018", nil, "page-2")
 		errs <- err
 	}()
 	go func() {
-		_, _, err := client.Call(context.Background(), "prod", "/api/dostk/acnt", "kt50032", nil)
+		_, _, err := client.Call(fixtureOrderContext(), "prod", "/api/dostk/acnt", "kt50032", nil)
 		errs <- err
 	}()
 	for i := 0; i < 2; i++ {
@@ -231,7 +230,7 @@ func TestDomesticAccountGroupOneRequestPerSecond(t *testing.T) {
 		}
 	}
 	// A quote immediately following the limited group must retain its old policy.
-	if _, _, err := client.Call(context.Background(), "prod", "/api/dostk/stkinfo", "ka10001", nil); err != nil {
+	if _, _, err := client.Call(fixtureOrderContext(), "prod", "/api/dostk/stkinfo", "ka10001", nil); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()

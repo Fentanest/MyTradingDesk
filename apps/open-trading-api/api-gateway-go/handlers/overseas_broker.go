@@ -16,6 +16,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"math"
 	"net/http"
 	"net/url"
@@ -352,6 +353,16 @@ func prepareOverseasCall(c *fiber.Ctx, provider, operation string, raw map[strin
 }
 
 func executeOverseasCall(c *fiber.Ctx, d *Deps, profile string, call overseasPreparedCall) (fiber.Map, error) {
+	op := orderguard.New
+	if call.Operation == "cancel" {
+		op = orderguard.Cancel
+	} else if call.Operation == "modify" {
+		op = orderguard.Revise
+	}
+	ctx, windowErr := orderWindowContext(c, d, call.Provider, "us", "", "", op)
+	if windowErr != nil {
+		return nil, windowErr
+	}
 	var raw map[string]any
 	var err error
 	switch call.Provider {
@@ -359,17 +370,17 @@ func executeOverseasCall(c *fiber.Ctx, d *Deps, profile string, call overseasPre
 		if d.Kiwoom == nil || !d.Kiwoom.Available(profile) {
 			return nil, fiber.NewError(400, "kiwoom credentials not configured")
 		}
-		_, raw, err = d.Kiwoom.Call(c.Context(), profile, call.Resource, call.Selector, call.Body)
+		_, raw, err = d.Kiwoom.Call(ctx, profile, call.Resource, call.Selector, call.Body)
 	case "ls":
 		if d.LS == nil || !d.LS.Available(profile) {
 			return nil, fiber.NewError(400, "ls credentials not configured")
 		}
-		_, raw, err = d.LS.Call(c.Context(), profile, call.Resource, call.Selector, call.Body)
+		_, raw, err = d.LS.Call(ctx, profile, call.Resource, call.Selector, call.Body)
 	case "toss":
 		if d.Toss == nil || !d.Toss.Available(profile) {
 			return nil, fiber.NewError(400, "toss credentials not configured")
 		}
-		_, raw, err = d.Toss.Call(c.Context(), profile, call.HTTPMethod, call.Resource, call.Body, true)
+		_, raw, err = d.Toss.Call(ctx, profile, call.HTTPMethod, call.Resource, call.Body, true)
 	}
 	if err != nil {
 		return nil, err

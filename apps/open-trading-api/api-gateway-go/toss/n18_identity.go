@@ -5,6 +5,7 @@ package toss
 // route names and market/venue strings cannot populate this cache. No broker
 // discovery call is made while deciding an unknown blocked mutation.
 import (
+	"context"
 	"encoding/json"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"net/http"
@@ -167,4 +168,27 @@ func (c *Client) n18Gate(profile, method, path string, body map[string]any, actu
 // safe before OAuth/account/original calls and also applies to dry-run.
 func (c *Client) CheckOrderAdmission(profile, method, path string, body map[string]any) error {
 	return c.n18Gate(profile, method, path, body, "")
+}
+
+// Admission checks may run before a permit is minted. Physical Call always
+// requires the separately frozen server-owned window, including unknown markets.
+func (c *Client) n18GateWindow(ctx context.Context, profile, method, path string, body map[string]any, account string) error {
+	if err := c.n18Gate(profile, method, path, body, account); err != nil {
+		return err
+	}
+	if method == http.MethodGet {
+		return nil
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return orderguard.Invalid()
+	}
+	cl, err := orderguard.Classify("toss", method, path, "", raw)
+	if err != nil {
+		return err
+	}
+	if cl.Operation == orderguard.Cancel {
+		return nil
+	}
+	return orderguard.WindowFromContext(ctx).Check(c.OrderGuard.Now())
 }

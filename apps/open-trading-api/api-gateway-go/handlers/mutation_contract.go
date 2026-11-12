@@ -225,6 +225,16 @@ func mutationAuditResponseSnapshot(status int, body []byte) map[string]any {
 		return snapshot
 	}
 
+	copyIfPresent(snapshot, "sent", payload, "sent")
+	copyIfPresent(snapshot, "code", payload, "code")
+	for _, provider := range []string{"kiwoom", "toss", "ls", "kis"} {
+		if raw := asMap(payload[provider]); raw != nil {
+			copyIfPresent(snapshot, "order_session", raw, "_order_session")
+			if transport := asMap(raw["_ls_transport"]); transport != nil {
+				copyIfPresent(snapshot, "order_session", transport, "session")
+			}
+		}
+	}
 	copyIfPresent(snapshot, "status", payload, "status")
 	copyIfPresent(snapshot, "message", payload, "message")
 	copyIfPresent(snapshot, "error_code", payload, "error_code")

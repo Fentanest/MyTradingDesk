@@ -363,7 +363,7 @@ impl OrderTransport {
         let now = (self.now)();
         let (domestic, operation) = crate::n18_order_guard::classify(path, tr, body)?;
         self.policy.check(now, domestic, operation)?;
-        crate::n18_order_guard::check_window(now, operation, window)?;
+        crate::n18_order_guard::check_wire_window(path, tr, body, now, window)?;
         if domestic
             && body["ORD_DVSN"] == "07"
             && now
@@ -424,7 +424,19 @@ impl OrderTransport {
                 serde_json::from_str::<serde_json::Value>(&text)
                     .ok()
                     .as_ref(),
-            );
+            )
+            .or_else(|| {
+                crate::n18_order_guard::record_undefined_window(
+                    path,
+                    tr,
+                    body,
+                    (self.now)(),
+                    status.as_u16(),
+                    serde_json::from_str::<serde_json::Value>(&text)
+                        .ok()
+                        .as_ref(),
+                )
+            });
             observability::record_call(
                 "execution",
                 "prod",
@@ -445,6 +457,7 @@ impl OrderTransport {
             }
             let mut value: serde_json::Value =
                 serde_json::from_str(&text).context("parse order response")?;
+            anyhow::ensure!(value.is_object(), "parse order response: expected object");
             ensure_kis_success("order", &value)?;
             if let Some(timing) = timing {
                 value["_order_session"] = timing;
@@ -567,7 +580,7 @@ pub(crate) async fn submit_raw_post_in_window(
 ) -> Result<serde_json::Value> {
     crate::live_orders::require().map_err(anyhow::Error::msg)?;
     OrderTransport::production()
-        .submit(client, creds, api_url, tr_id, body, 1, window)
+        .submit(client, creds, api_url, tr_id, body, 3, window)
         .await
 }
 

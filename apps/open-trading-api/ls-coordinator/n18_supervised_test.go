@@ -58,6 +58,7 @@ func n18LSActualCase(t *testing.T, late bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.orderGuard.Clock = clock
 	e.n18Book = orderguard.NewPreparedBook(store)
 	key := bytes.Repeat([]byte("k"), 64)
 	e.authSecrets = map[string][]byte{"api-gateway": key}
@@ -88,7 +89,7 @@ func n18LSActualCase(t *testing.T, late bool) {
 	defer receiver.Close()
 	draft := orderguard.Draft{Provider: "ls", Profile: "prod", Venue: "KRX", Phase: "after", Symbol: "005930", Side: "BUY", Operation: orderguard.New, Quantity: 1, Price: 70000, OrderType: "00"}
 	body, _ := json.Marshal(map[string]any{"CSPAT00601InBlock1": map[string]any{"AcntNo": "fixture-account", "InptPwd": "fixture-password", "IsuNo": "A005930", "OrdQty": 1, "OrdPrc": 70000, "BnsTpCode": "2", "OrdprcPtnCode": "00", "MgntrnCode": "000", "LoanDt": "", "OrdCndiTpCode": "0", "MbrNo": "KRX"}})
-	preparation := orderguard.LSPreparation{Draft: draft, TR: "CSPAT00601", Body: body}
+	preparation := orderguard.LSPreparation{Draft: draft, TR: "CSPAT00601", Body: body, ExecutionWindow: &ExecutionWindow{StartUTC: clock.Wall().Add(-time.Hour).Unix(), EndUTC: clock.Wall().Add(time.Hour).Unix()}}
 	var prepared orderguard.Prepared
 	if err = orderguard.CallRPC(context.Background(), receiver.Client(), receiver.URL, "prepare", bytes.Repeat([]byte("x"), 64), preparation, &prepared); err == nil || oauth.Load() != 0 {
 		t.Fatal("unsigned/wrong signer prepared")

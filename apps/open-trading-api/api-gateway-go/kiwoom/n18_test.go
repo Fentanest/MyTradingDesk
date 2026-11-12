@@ -1,7 +1,6 @@
 package kiwoom
 
 import (
-	"context"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
 	"net/http"
@@ -41,7 +40,7 @@ func TestN18KiwoomPreAuthAndPostTokenBoundary(t *testing.T) {
 	defer server.Close()
 	client := NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: server.URL})
 	client.OrderGuard = &orderguard.Gate{Policy: orderguard.Policy{}, Clock: clock} // unsupported policy must stop before OAuth
-	ctx := context.Background()
+	ctx := fixtureOrderContext()
 	body := map[string]any{"stk_cd": "005930", "ord_qty": "1"}
 	for _, tr := range []string{"kt10000", "kt10001", "kt10002"} {
 		if _, _, e := client.Call(ctx, "prod", "/api/dostk/ordr", tr, body); e == nil {

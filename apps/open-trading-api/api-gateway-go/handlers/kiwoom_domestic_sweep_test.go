@@ -32,7 +32,7 @@ func TestSWP2KiwoomOriginalExchangeCancelModify(t *testing.T) {
 				case "/oauth2/token":
 					fmt.Fprint(w, `{"return_code":0,"token":"fixture","expires_in":86400}`)
 				case "/api/dostk/acnt":
-					fmt.Fprintf(w, `{"return_code":0,"oso":[{"ord_no":"123","stk_cd":"005930","oso_qty":"2","ord_qty":"2","ord_pric":"1000","cntr_qty":"0","stex_tp":%q}]}`, venue)
+					fmt.Fprintf(w, `{"return_code":0,"oso":[{"ord_no":"123","stk_cd":"005930","oso_qty":"2","ord_qty":"2","ord_pric":"1000","cntr_qty":"0","stex_tp":%q,"trde_tp":"지정가"}]}`, venue)
 				case "/api/dostk/ordr":
 					var body map[string]any
 					json.NewDecoder(r.Body).Decode(&body)
@@ -45,8 +45,13 @@ func TestSWP2KiwoomOriginalExchangeCancelModify(t *testing.T) {
 			defer server.Close()
 			client := kiwoom.NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: server.URL})
 			at := time.Date(2026, 10, 20, 23, 59, 0, 0, time.FixedZone("KST", 9*3600))
+			// Venue inheritance remains required for amendments inside an open session;
+			// cancellations independently retain the original midnight control.
+			if modify {
+				at = time.Date(2026, 10, 20, 10, 0, 0, 0, time.FixedZone("KST", 9*3600))
+			}
 			client.OrderGuard = &orderguard.Gate{Policy: orderguard.DefaultPolicy(), Clock: sweepClock{at}}
-			d := &Deps{Kiwoom: client, OrderAuthority: &OrderAuthority{Now: func() time.Time { return at }}}
+			d := &Deps{Kiwoom: client, OrderAuthority: &OrderAuthority{Calendar: n6Calendar{}, Now: func() time.Time { return at }}}
 			app := fiber.New()
 			app.Get("/", func(c *fiber.Ctx) error {
 				out, err := cancelKiwoomOrder(c, d, "prod", brokerOrderCancelRequest{OrderNo: "123", StockCode: "005930", Qty: 1, Price: 100, IsModify: modify})
@@ -151,7 +156,7 @@ func TestSWINT1KiwoomOriginalOrderMissingIsPreflight400(t *testing.T) {
 		client := kiwoom.NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: server.URL})
 		at := time.Date(2026, 10, 20, 11, 0, 0, 0, time.FixedZone("KST", 9*3600))
 		client.OrderGuard = &orderguard.Gate{Policy: orderguard.DefaultPolicy(), Clock: sweepClock{at}}
-		d := &Deps{Kiwoom: client, OrderAuthority: &OrderAuthority{Now: func() time.Time { return at }}}
+		d := &Deps{Kiwoom: client, OrderAuthority: &OrderAuthority{Calendar: n6Calendar{}, Now: func() time.Time { return at }}}
 		app := fiber.New()
 		app.Get("/", func(c *fiber.Ctx) error {
 			_, err := cancelKiwoomOrder(c, d, "prod", brokerOrderCancelRequest{OrderNo: "123", StockCode: "005930", Qty: 1})

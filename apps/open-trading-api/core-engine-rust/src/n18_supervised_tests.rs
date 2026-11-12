@@ -42,6 +42,7 @@ async fn n18_rust_supervised_physical_once_evidence_and_authenticated_consume() 
         "unauthorized",
         "rate_limit",
         "consume_denied",
+        "window_end",
         "response_storage",
         "utc_expired",
         "mono_expired",
@@ -73,7 +74,7 @@ async fn supervised_case(scenario: &'static str) {
         let path=req.uri().path().to_owned();let headers=req.headers().clone();let raw=axum::body::to_bytes(req.into_body(),MAX_BODY).await.unwrap();
         if path=="/internal/n18/consume"{
             assert!(verify(&k,"consume",&raw,headers["X-N18-Signature"].to_str().unwrap()));let claim:Value=serde_json::from_slice(&raw).unwrap();assert_eq!(claim["digest"],*e.lock().unwrap());
-            let ok=c.fetch_add(1,Ordering::SeqCst)==0 && scenario!="consume_denied";let payload=serde_json::to_vec(&json!({"request_digest":digest(&raw),"ok":ok,"payload":{"consumed":ok},"error":""})).unwrap();let signature=sign(&k,"consume:response",&payload);
+            let ok=c.fetch_add(1,Ordering::SeqCst)==0 && scenario!="consume_denied";if scenario=="window_end" { tokio::time::sleep(Duration::from_secs(3)).await; }let payload=serde_json::to_vec(&json!({"request_digest":digest(&raw),"ok":ok,"payload":{"consumed":ok},"error":""})).unwrap();let signature=sign(&k,"consume:response",&payload);
             return ([("X-N18-Signature",signature)],payload).into_response()
         }
         assert_eq!(path,kis_rest::order_path());assert_eq!(headers["tr_id"],"TTTC0802U");assert!(raw.windows(15).any(|w|w==b"fixture-account"));s.fetch_add(1,Ordering::SeqCst);
@@ -123,6 +124,9 @@ async fn supervised_case(scenario: &'static str) {
             end_utc: Utc::now().timestamp() + 3600,
         }),
     };
+    if scenario == "window_end" {
+        command.execution_window.as_mut().unwrap().end_utc = Utc::now().timestamp() + 2;
+    }
     if scenario == "utc_expired" {
         command.expires_at = (Utc::now() - chrono::Duration::seconds(1)).to_rfc3339();
     }
@@ -169,6 +173,13 @@ async fn supervised_case(scenario: &'static str) {
             successes += 1;
             let public = serde_json::to_string(&result).unwrap();
             assert!(!public.contains("fixture-secret"));
+            if scenario == "window_end" {
+                assert!(!result.sent);
+                assert_eq!(result.phase, "pre_send_rejected");
+                assert_eq!(result.code, "order_session_ended");
+                assert_eq!(result.outcome, "not_sent");
+                continue;
+            }
             assert!(result.sent);
             assert_eq!(
                 result.outcome,
@@ -179,6 +190,25 @@ async fn supervised_case(scenario: &'static str) {
                 }
             )
         }
+    }
+    if scenario == "window_end" {
+        assert_eq!(successes, 1);
+        assert_eq!(sends.load(Ordering::SeqCst), 0);
+        assert_eq!(consumes.load(Ordering::SeqCst), 1);
+        assert!(!evidence_halted(&root).unwrap());
+        assert!(!*supervisor.halted.lock().unwrap());
+        assert!(supervisor
+            .submit(Submission {
+                handle: handle.clone(),
+                command: command.clone()
+            })
+            .await
+            .is_err());
+        let marker: AttemptMarker =
+            evidence_json(&root.join(&command.id).join("attempt.json")).unwrap();
+        assert_eq!(marker.phase, "pre_send");
+        server.abort();
+        return;
     }
     if [
         "utc_expired",

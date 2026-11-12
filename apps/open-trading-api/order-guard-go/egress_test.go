@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -37,7 +38,7 @@ func preparedFixture(t *testing.T, base string) (*PreparedBook, *Issuer, Submiss
 	req.Header.Set("tr_cd", "CSPAT00601")
 	req.Header.Set("Authorization", "Bearer fixture-token")
 	draft := Draft{Provider: "ls", Profile: "prod", Venue: "KRX", Phase: "after", Symbol: "005930", Side: "BUY", Operation: New, Quantity: 1, Price: 70000, OrderType: "00"}
-	prepared, err := book.Prepare(draft.Command("fixture-account", "/stock/order", "CSPAT00601"), req)
+	prepared, err := book.Prepare(draft.Command("fixture-account", "/stock/order", "CSPAT00601"), req.WithContext(WithExecutionWindow(req.Context(), ExecutionWindow{StartUTC: clock.Wall().Add(-time.Hour).Unix(), EndUTC: clock.Wall().Add(time.Hour).Unix()})))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -522,7 +523,7 @@ func TestN18RepairQueuedClaimStopsAfterEarlierUnknown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepared, err := b.Prepare(submission.Command, req)
+	prepared, err := b.Prepare(submission.Command, req.WithContext(WithExecutionWindow(req.Context(), *submission.Command.ExecutionWindow)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -584,5 +585,97 @@ func TestN18RepairConsumeCannotMutateOwnedWire(t *testing.T) {
 	result, err := a.Send(&http.Client{Transport: transport}, req, consume)
 	if err != nil || sends != 1 || !result.Sent {
 		t.Fatalf("M=%d sent=%v error=%v", sends, result.Sent, err)
+	}
+}
+
+func TestOrderWindowIssuerDoesNotShareMutableWindow(t *testing.T) {
+	clock := &fixtureClock{wall: fixtureTime(t, "2026-09-14T07:00:00Z")}
+	issuer, _ := NewIssuer(fixturePolicy(t), clock)
+	command := fixtureCommand(t, issuer, "fixture-boot")
+	claim := ClaimFor(command)
+	command.ExecutionWindow.EndUTC++
+	if issuer.Arm(ClaimFor(command)) == nil {
+		t.Fatal("mutated window changed issuer state")
+	}
+	if err := issuer.Arm(claim); err != nil {
+		t.Fatal("immutable grant changed", err)
+	}
+}
+
+func TestOrderWindowSupervisedNoSendPhaseAndRestart(t *testing.T) {
+	for _, scenario := range []string{"session", "rpc", "storage", "after_do"} {
+		t.Run(scenario, func(t *testing.T) {
+			var sends atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				sends.Add(1)
+				if scenario == "after_do" {
+					conn, _, err := w.(http.Hijacker).Hijack()
+					if err == nil {
+						conn.Close()
+					}
+					return
+				}
+				w.Write([]byte(`{}`))
+			}))
+			defer server.Close()
+			book, issuer, submission, clock := preparedFixture(t, server.URL)
+			attempt, req, err := book.Claim(context.Background(), submission)
+			if err != nil {
+				t.Fatal(err)
+			}
+			consume := func(claim Claim) error {
+				if err := issuer.Consume(claim); err != nil {
+					return err
+				}
+				if scenario != "after_do" {
+					clock.advance(3601*time.Second, time.Second)
+				}
+				if scenario == "storage" {
+					if err := os.WriteFile(filepath.Join(attempt.directory, "result.json"), []byte("collision"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if scenario == "rpc" {
+					return fmt.Errorf("fixture RPC response failure")
+				}
+				return nil
+			}
+			result, err := attempt.Send(server.Client(), req, consume)
+			if scenario == "session" {
+				if err != nil || sends.Load() != 0 || result.Sent || result.Outcome != "not_sent" || result.Phase != "pre_send_rejected" || result.Code != "order_session_ended" {
+					t.Fatalf("phase/result: sends=%d err=%v result=%+v", sends.Load(), err, result)
+				}
+				raw, _ := os.ReadFile(filepath.Join(attempt.directory, "attempt.json"))
+				var marker attemptMarker
+				if json.Unmarshal(raw, &marker) != nil || marker.Phase != "pre_send" {
+					t.Fatalf("marker=%s", raw)
+				}
+				restarted, e := NewEvidenceStore(book.store.root, clock)
+				if e != nil || !restarted.Available() {
+					t.Fatalf("restart kept no-send ambiguous: %v", e)
+				}
+				raw, _ = os.ReadFile(filepath.Join(attempt.directory, "result.json"))
+				var restored Result
+				if json.Unmarshal(raw, &restored) != nil || restored.Sent || restored.Message != "전송 안 됨(세션 종료)" {
+					t.Fatalf("restart result=%s", raw)
+				}
+				if issuer.Consume(ClaimFor(submission.Command)) == nil || issuer.Arm(ClaimFor(submission.Command)) == nil {
+					t.Fatal("consumed approval was restored")
+				}
+			} else {
+				if scenario == "after_do" {
+					if sends.Load() != 1 || result.Phase != "send_entered" || result.Outcome != "outcome_unknown" {
+						t.Fatalf("entered response lost: %+v", result)
+					}
+				}
+				if err == nil || book.store.Available() || result.Outcome != "outcome_unknown" {
+					t.Fatalf("ordinary failure lost HALT: err=%v result=%+v", err, result)
+				}
+				restarted, e := NewEvidenceStore(book.store.root, clock)
+				if e != nil || restarted.Available() {
+					t.Fatal("ordinary failure restart reopened", e)
+				}
+			}
+		})
 	}
 }

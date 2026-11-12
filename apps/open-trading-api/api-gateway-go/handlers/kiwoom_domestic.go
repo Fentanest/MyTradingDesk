@@ -272,8 +272,12 @@ func executeKiwoomRoutedOrder(c *fiber.Ctx, d *Deps, profile string, req brokerO
 		return nil, err
 	}
 	applyKiwoomBrokerStop(body, req, orderPrice)
+	ctx, err := orderWindowContext(c, d, "kiwoom", "kr", route.DmstStex, asString(body["trde_tp"]), orderguard.New)
+	if err != nil {
+		return nil, err
+	}
 	_, raw, err := d.Kiwoom.Call(
-		c.Context(),
+		ctx,
 		profile,
 		"/api/dostk/ordr",
 		apiID,
@@ -406,7 +410,23 @@ func cancelKiwoomOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCan
 		}
 		message = "주문이 정정되었습니다"
 	}
-	_, raw, err := d.Kiwoom.Call(c.Context(), profile, "/api/dostk/ordr", apiID, body)
+	op := orderguard.Cancel
+	if req.IsModify {
+		op = orderguard.Revise
+	}
+	kind := ""
+	if req.IsModify {
+		for _, row := range firstArrayObjectsByKeys(rawPending, "oso") {
+			if strings.TrimLeft(mapFirstString(row, "ord_no"), "0") == strings.TrimLeft(req.OrderNo, "0") && normalizeStockCode(mapFirstString(row, "stk_cd")) == normalizeStockCode(req.StockCode) {
+				kind = map[string]string{"지정가": "0", "보통": "0", "시장가": "3", "장전시간외": "61", "장후시간외": "81"}[mapFirstString(row, "trde_tp")]
+			}
+		}
+	}
+	ctx, err := orderWindowContext(c, d, "kiwoom", "kr", venue, kind, op)
+	if err != nil {
+		return nil, err
+	}
+	_, raw, err := d.Kiwoom.Call(ctx, profile, "/api/dostk/ordr", apiID, body)
 	if err != nil {
 		return nil, err
 	}

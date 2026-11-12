@@ -122,6 +122,12 @@ struct Supervisor {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Observed {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    phase: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    code: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     session: Option<Value>,
     request_id: String,
@@ -137,6 +143,8 @@ struct Observed {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AttemptMarker {
+    #[serde(default)]
+    phase: String,
     request_id: String,
     digest: String,
     issuer_boot: String,
@@ -265,6 +273,43 @@ fn complete_evidence(dir: &Path) -> Result<()> {
     let binding = private_read(&dir.join("binding.private.json"), MAX_BODY)?;
     let response = private_read(&dir.join("response.private.bin"), MAX_RESPONSE)?;
     guard::strict_json(&request)?;
+    if observed.outcome == "not_sent" {
+        let completed = DateTime::parse_from_rfc3339(&observed.completed_at)?.with_timezone(&Utc);
+        let window = command.execution_window.context("missing no-send window")?;
+        anyhow::ensure!(
+            marker.phase == "pre_send"
+                && observed.phase == "pre_send_rejected"
+                && !observed.sent
+                && observed.sent_at.is_empty()
+                && observed.http_status == 0
+                && observed.code == "order_session_ended"
+                && command.id.len() == 64
+                && command
+                    .id
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                && Some(command.id.as_str()) == dir.file_name().and_then(|s| s.to_str())
+                && !command.issuer_boot.is_empty()
+                && !command.egress_boot.is_empty()
+                && !command.policy_revision.is_empty()
+                && marker.request_id == command.id
+                && marker.digest == command.digest()
+                && marker.issuer_boot == command.issuer_boot
+                && marker.egress_boot == command.egress_boot
+                && completed >= marker.attempt_at
+                && window.start_utc > 0
+                && window.end_utc > window.start_utc
+                && completed.timestamp() >= window.end_utc
+                && observed.request_id == command.id
+                && observed.request_sha256 == command.body_digest
+                && digest(&request) == command.body_digest
+                && digest(&binding) == command.credential_digest
+                && response.is_empty()
+                && observed.response_sha256 == digest(&[]),
+            "invalid no-send evidence"
+        );
+        return Ok(());
+    }
     let sent = DateTime::parse_from_rfc3339(&observed.sent_at)?;
     let completed = DateTime::parse_from_rfc3339(&observed.completed_at)?;
     let expires = DateTime::parse_from_rfc3339(&command.expires_at)?;
@@ -473,10 +518,47 @@ impl Supervisor {
             bail!("n18 issuer response authentication failed")
         };
         let v = guard::strict_json(&body)?;
-        if v["request_digest"] != digest(&raw) || v["ok"] != true {
-            bail!("n18 issuer denied grant")
+        if v["request_digest"] != digest(&raw) {
+            bail!("n18 issuer denied grant");
+        }
+        if v["ok"] != true {
+            if let Ok(d) = serde_json::from_value::<guard::Denial>(v["denial"].clone()) {
+                if !d.sent {
+                    return Err(d.into());
+                }
+            }
+            bail!("n18 issuer denied grant");
         };
         Ok(())
+    }
+    fn finish_session_not_sent(&self, c: &Command, dir: &Path, entered: bool) -> Result<Observed> {
+        let now = Utc::now();
+        let window = c.execution_window.context("no-send window missing")?;
+        if entered || now.timestamp() < window.end_utc {
+            self.halt();
+            bail!("n18 no-send phase invalid");
+        }
+        let result = Observed {
+            phase: "pre_send_rejected".into(),
+            code: "order_session_ended".into(),
+            message: "전송 안 됨(세션 종료)".into(),
+            session: None,
+            request_id: c.id.clone(),
+            sent: false,
+            outcome: "not_sent".into(),
+            http_status: 0,
+            request_sha256: c.body_digest.clone(),
+            response_sha256: digest(&[]),
+            sent_at: String::new(),
+            completed_at: now.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+        };
+        if let Err(e) = exclusive(&dir.join("response.private.bin"), &[])
+            .and_then(|_| exclusive(&dir.join("result.json"), &serde_json::to_vec(&result)?))
+        {
+            self.halt();
+            return Err(e);
+        }
+        Ok(result)
     }
     async fn submit(&self, s: Submission) -> Result<Observed> {
         let wire = self
@@ -519,14 +601,20 @@ impl Supervisor {
         exclusive(
             &dir.join("attempt.json"),
             &serde_json::to_vec(
-                &json!({"request_id":c.id,"digest":c.digest(),"issuer_boot":c.issuer_boot,"egress_boot":c.egress_boot,"attempt_at":Utc::now().to_rfc3339()}),
+                &json!({"request_id":c.id,"digest":c.digest(),"issuer_boot":c.issuer_boot,"egress_boot":c.egress_boot,"phase":"pre_send","attempt_at":Utc::now().to_rfc3339()}),
             )?,
         )?;
         if let Err(e) = self.consume(&c).await {
+            if session_rejected(&e) {
+                return self.finish_session_not_sent(&c, &dir, false);
+            }
             self.halt();
             return Err(e);
         };
         if let Err(e) = self.check_deadline(&c, wire.deadline) {
+            if session_rejected(&e) {
+                return self.finish_session_not_sent(&c, &dir, false);
+            }
             self.halt();
             return Err(e);
         };
@@ -546,6 +634,9 @@ impl Supervisor {
             Err(_) => unknown = true,
         }
         let mut result = Observed {
+            phase: "send_entered".into(),
+            code: String::new(),
+            message: String::new(),
             session: guard::record_response(
                 c.execution_window,
                 Utc::now(),
@@ -619,6 +710,10 @@ fn authorized<'a>(headers: &HeaderMap, body: &[u8], purpose: &str) -> Option<&'a
         return None;
     };
     Some(s)
+}
+fn session_rejected(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<guard::Denial>()
+        .is_some_and(|d| !d.sent && d.code == "order_session_ended")
 }
 fn signed_denial_response(
     s: &Supervisor,

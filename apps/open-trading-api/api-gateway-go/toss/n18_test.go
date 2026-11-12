@@ -1,7 +1,6 @@
 package toss
 
 import (
-	"context"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"net/http"
 	"net/http/httptest"
@@ -53,7 +52,7 @@ func TestN18TossIdentityAdmissionAndFinalWait(t *testing.T) {
 	defer server.Close()
 	c := testClient(server.URL)
 	c.OrderGuard = &orderguard.Gate{Policy: orderguard.Policy{}, Clock: clock}
-	ctx := context.Background()
+	ctx := fixtureOrderContext()
 	body := map[string]any{"symbol": "005930", "market": "us", "exchange": "NAS", "quantity": "1"}
 	if _, _, e := c.Call(ctx, "prod", "POST", "/api/v1/orders", body, true); e == nil {
 		t.Fatal("domestic overseas spoof allowed")

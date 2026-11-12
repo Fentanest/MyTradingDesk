@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"os"
 	"path/filepath"
 	"sort"
@@ -45,19 +46,22 @@ type orderJournalEvent struct {
 // Order responses are small and contain the broker order number a caller needs
 // on an idempotent retry. The request body/query is deliberately never stored.
 type orderJournalResponse struct {
-	KeyID                  string            `json:"key_id,omitempty"`
-	AllEligibleUnavailable bool              `json:"all_eligible_unavailable,omitempty"`
-	ProjectionVersion      int               `json:"projection_version"`
-	Status                 int               `json:"status"`
-	Headers                map[string]string `json:"headers,omitempty"`
-	Payload                json.RawMessage   `json:"payload,omitempty"`
-	SentAt                 string            `json:"sent_at,omitempty"`
-	Result                 string            `json:"result"`
-	OutcomeUnknown         bool              `json:"outcome_unknown"`
-	QueueWaitMS            int64             `json:"queue_wait_ms"`
-	BrokerWaitMS           int64             `json:"broker_wait_ms"`
-	Attempts               int               `json:"attempts"`
-	Error                  string            `json:"error,omitempty"`
+	Sent                   *bool                      `json:"sent,omitempty"`
+	Code                   string                     `json:"code,omitempty"`
+	Session                *orderguard.ResponseTiming `json:"session,omitempty"`
+	KeyID                  string                     `json:"key_id,omitempty"`
+	AllEligibleUnavailable bool                       `json:"all_eligible_unavailable,omitempty"`
+	ProjectionVersion      int                        `json:"projection_version"`
+	Status                 int                        `json:"status"`
+	Headers                map[string]string          `json:"headers,omitempty"`
+	Payload                json.RawMessage            `json:"payload,omitempty"`
+	SentAt                 string                     `json:"sent_at,omitempty"`
+	Result                 string                     `json:"result"`
+	OutcomeUnknown         bool                       `json:"outcome_unknown"`
+	QueueWaitMS            int64                      `json:"queue_wait_ms"`
+	BrokerWaitMS           int64                      `json:"broker_wait_ms"`
+	Attempts               int                        `json:"attempts"`
+	Error                  string                     `json:"error,omitempty"`
 }
 
 func newOrderJournal(dataRoot string) *orderJournal {
@@ -98,7 +102,7 @@ func (j *orderJournal) appendTerminal(req ExecuteRequest, fingerprint [sha256.Si
 		Caller: req.Caller, RequestID: req.RequestID, TR: req.TR,
 		Fingerprint: hex.EncodeToString(fingerprint[:]),
 		Response: &orderJournalResponse{
-			ProjectionVersion: orderTerminalProjectionVersion, KeyID: copyResponse.KeyID, AllEligibleUnavailable: copyResponse.AllEligibleUnavailable,
+			Sent: copyResponse.Sent, Code: copyResponse.Code, Session: copyResponse.Session, ProjectionVersion: orderTerminalProjectionVersion, KeyID: copyResponse.KeyID, AllEligibleUnavailable: copyResponse.AllEligibleUnavailable,
 			Status: copyResponse.Status, Headers: copyResponse.Headers, Payload: copyResponse.Payload,
 			SentAt: copyResponse.SentAt, Result: copyResponse.Result,
 			OutcomeUnknown: copyResponse.OutcomeUnknown, QueueWaitMS: copyResponse.QueueWaitMS,
@@ -124,7 +128,7 @@ func (j *orderJournal) appendLegacy(key string, entry dedupeEntry) error {
 		Version: 1, Kind: "send_terminal", Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
 		Caller: parts[0], RequestID: parts[1], TR: response.TR, Fingerprint: fingerprint,
 		Response: &orderJournalResponse{
-			ProjectionVersion: orderTerminalProjectionVersion, KeyID: response.KeyID, AllEligibleUnavailable: response.AllEligibleUnavailable,
+			Sent: response.Sent, Code: response.Code, Session: response.Session, ProjectionVersion: orderTerminalProjectionVersion, KeyID: response.KeyID, AllEligibleUnavailable: response.AllEligibleUnavailable,
 			Status: response.Status, Headers: response.Headers, Payload: response.Payload,
 			SentAt: response.SentAt, Result: response.Result, OutcomeUnknown: response.OutcomeUnknown,
 			QueueWaitMS: response.QueueWaitMS, BrokerWaitMS: response.BrokerWaitMS,
@@ -252,7 +256,7 @@ func (j *orderJournal) restore(contracts map[string]trContract) (map[string]dedu
 		}
 		if event.Kind == "send_terminal" && event.Response != nil {
 			response := event.Response
-			restoredResponse := ExecuteResponse{KeyID: response.KeyID, AllEligibleUnavailable: response.AllEligibleUnavailable,
+			restoredResponse := ExecuteResponse{Sent: response.Sent, Code: response.Code, Session: response.Session, KeyID: response.KeyID, AllEligibleUnavailable: response.AllEligibleUnavailable,
 				RequestID: event.RequestID, TR: event.TR, Status: response.Status,
 				Headers: response.Headers, Payload: response.Payload, SentAt: response.SentAt,
 				Result: response.Result, Retryable: false, OutcomeUnknown: response.OutcomeUnknown,

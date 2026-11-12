@@ -1,7 +1,6 @@
 package toss
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -27,10 +26,10 @@ func TestMarketIndicatorCandlesRejectsOutsideContractBeforeNetwork(t *testing.T)
 	}))
 	defer server.Close()
 	client := testClient(server.URL)
-	if _, _, err := client.MarketIndicatorCandles(context.Background(), "prod", "KOSPI", 100, ""); err == nil {
+	if _, _, err := client.MarketIndicatorCandles(fixtureOrderContext(), "prod", "KOSPI", 100, ""); err == nil {
 		t.Fatal("equity/index symbol entered bond-yield ingestion")
 	}
-	if _, _, err := client.MarketIndicatorCandles(context.Background(), "prod", "KR_BOND_10Y", 201, ""); err == nil {
+	if _, _, err := client.MarketIndicatorCandles(fixtureOrderContext(), "prod", "KR_BOND_10Y", 201, ""); err == nil {
 		t.Fatal("oversized page entered bond-yield ingestion")
 	}
 	if requests != 0 {
@@ -65,7 +64,7 @@ func TestMarketIndicatorCandlesUsesDedicatedSerializedPace(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, _, err := client.MarketIndicatorCandles(context.Background(), "prod", "KR_BOND_2Y", 2, ""); err != nil {
+			if _, _, err := client.MarketIndicatorCandles(fixtureOrderContext(), "prod", "KR_BOND_2Y", 2, ""); err != nil {
 				t.Errorf("MarketIndicatorCandles: %v", err)
 			}
 		}()
@@ -117,7 +116,7 @@ func TestTossRateHeadersAreObservedAndRetryAfterHasPriority(t *testing.T) {
 	}))
 	defer server.Close()
 	client := testClient(server.URL)
-	if _, _, err := client.Call(context.Background(), "prod", http.MethodGet, "/api/v1/exchange-rate", nil, false); err != nil {
+	if _, _, err := client.Call(fixtureOrderContext(), "prod", http.MethodGet, "/api/v1/exchange-rate", nil, false); err != nil {
 		t.Fatal(err)
 	}
 	observed, ok := client.RateLimit("market_info")
@@ -154,7 +153,7 @@ func TestTossMarketInfoThreePerSecondPacing(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, _, err := client.Call(context.Background(), "prod", http.MethodGet, "/api/v1/market-calendar/"+market, nil, false)
+			_, _, err := client.Call(fixtureOrderContext(), "prod", http.MethodGet, "/api/v1/market-calendar/"+market, nil, false)
 			if err != nil {
 				t.Errorf("Call: %v", err)
 			}
@@ -188,7 +187,7 @@ func TestTossSuccessRequiresExactlyOneProviderEnvelope(t *testing.T) {
 			}))
 			defer server.Close()
 			client := testClient(server.URL)
-			if _, _, err := client.Call(context.Background(), "prod", http.MethodGet, "/api/v1/exchange-rate", nil, false); err == nil {
+			if _, _, err := client.Call(fixtureOrderContext(), "prod", http.MethodGet, "/api/v1/exchange-rate", nil, false); err == nil {
 				t.Fatalf("provider envelope unexpectedly accepted: %s", response)
 			}
 		})

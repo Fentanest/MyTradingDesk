@@ -2,7 +2,6 @@ package kiwoom
 
 // Existing official ka10075/kt10000/kt10002/kt10003 fields, loopback only.
 import (
-	"context"
 	"encoding/json"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
@@ -75,7 +74,7 @@ func TestN18KiwoomSupervisedOriginalBindingAndNoTokenRetry(t *testing.T) {
 		if operation == orderguard.Cancel {
 			draft.Price = 0
 		}
-		prepared, e := client.PrepareSupervised(context.Background(), book, draft)
+		prepared, e := client.PrepareSupervised(fixtureOrderContext(), book, draft)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -87,7 +86,7 @@ func TestN18KiwoomSupervisedOriginalBindingAndNoTokenRetry(t *testing.T) {
 			t.Fatal(e)
 		}
 		before := posts.Load()
-		result, e := client.SubmitSupervised(context.Background(), book, orderguard.Submission{Handle: prepared.Handle, Command: command}, issuer.Consume)
+		result, e := client.SubmitSupervised(fixtureOrderContext(), book, orderguard.Submission{Handle: prepared.Handle, Command: command}, issuer.Consume)
 		if e != nil || !result.Sent || posts.Load() != before+1 {
 			t.Fatalf("one physical attempt result=%+v err=%v", result, e)
 		}

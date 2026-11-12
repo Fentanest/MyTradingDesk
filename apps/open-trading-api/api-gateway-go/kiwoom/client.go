@@ -401,7 +401,7 @@ func (c *Client) callOnce(
 	if json.Unmarshal(encodedBody, &body) != nil {
 		return nil, nil, Continuation{}, orderguard.Invalid()
 	}
-	if err := c.n18Gate(resourceURL, apiID, body); err != nil {
+	if err := c.n18Gate(ctx, resourceURL, apiID, body); err != nil {
 		return nil, nil, Continuation{}, err
 	}
 	tokenValue, err := c.token(ctx, profile)
@@ -443,7 +443,7 @@ func (c *Client) callOnce(
 		req.Header.Set("cont-yn", "Y")
 		req.Header.Set("next-key", continuationKey)
 	}
-	if err := c.n18Gate(resourceURL, apiID, body); err != nil {
+	if err := c.n18Gate(ctx, resourceURL, apiID, body); err != nil {
 		return nil, nil, Continuation{}, err
 	}
 	if n18OrderCandidate(resourceURL, apiID) && (req.URL.RequestURI() != resourceURL || req.Header.Get("api-id") != apiID) {
@@ -455,11 +455,22 @@ func (c *Client) callOnce(
 		copied.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		client = &copied
 	}
+	outcome := "unknown"
+	status := 0
+	recorded := false
+	if n18OrderCandidate(resourceURL, apiID) {
+		defer func() {
+			if !recorded {
+				orderguard.ObserveOrderResponse("kiwoom", orderguard.WindowFromContext(ctx), c.OrderGuard.Now(), status, outcome)
+			}
+		}()
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		c.observeCredential(profile, "business", "transport_failure")
 		return nil, nil, Continuation{}, err
 	}
+	status = resp.StatusCode
 	defer resp.Body.Close()
 	continuation := Continuation{
 		More:    strings.EqualFold(strings.TrimSpace(resp.Header.Get("cont-yn")), "Y"),
@@ -485,12 +496,18 @@ func (c *Client) callOnce(
 		return payload, parsed, continuation, err
 	}
 	if returnCode != 0 {
+		outcome = "rejected"
 		c.observeCredential(profile, "business", "broker_failure")
 		return payload, parsed, continuation, fmt.Errorf("kiwoom api error: return_code=%d %v", returnCode, parsed["return_msg"])
 	}
 	if continuation.More && continuation.NextKey == "" {
 		c.observeCredential(profile, "business", "schema_failure")
 		return payload, parsed, continuation, fmt.Errorf("kiwoom continuation says more but next-key is missing")
+	}
+	outcome = "accepted"
+	if n18OrderCandidate(resourceURL, apiID) {
+		parsed["_order_session"] = orderguard.ObserveOrderResponse("kiwoom", orderguard.WindowFromContext(ctx), c.OrderGuard.Now(), status, outcome)
+		recorded = true
 	}
 	c.observeCredential(profile, "business", "success")
 	return payload, parsed, continuation, nil
@@ -518,7 +535,7 @@ func n18OrderCandidate(path, tr string) bool {
 	}
 	return strings.Contains(path, "ordr") || strings.HasPrefix(tr, "kt100") || strings.HasPrefix(tr, "ust200")
 }
-func (c *Client) n18Gate(path, tr string, body map[string]any) error {
+func (c *Client) n18Gate(ctx context.Context, path, tr string, body map[string]any) error {
 	if !n18OrderCandidate(path, tr) {
 		return nil
 	}
@@ -526,7 +543,7 @@ func (c *Client) n18Gate(path, tr string, body map[string]any) error {
 	if err != nil {
 		return orderguard.Invalid()
 	}
-	if err := c.OrderGuard.Wire("kiwoom", http.MethodPost, path, tr, raw); err != nil {
+	if err := c.OrderGuard.Wire("kiwoom", http.MethodPost, path, tr, raw, orderguard.WindowFromContext(ctx)); err != nil {
 		return err
 	}
 	// The policy window ending at 20:00 does not revive the abolished 62 code.

@@ -99,9 +99,11 @@ func TestDegateBrokerHTTPAdmissionAndPhysicalSends(t *testing.T) {
 				defer upstream.Close()
 				if provider == "kiwoom" {
 					d.Kiwoom = kiwoom.NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: upstream.URL})
+					d.Kiwoom.OrderGuard.Clock = n18OrderTestClock{now: d.OrderAuthority.now()}
 				}
 				if provider == "toss" {
 					d.Toss = toss.NewClient(&config.Config{TossProdAppKey: "fixture", TossProdSecretKey: "fixture", TossProdURL: upstream.URL})
+					d.Toss.OrderGuard.Clock = n18OrderTestClock{now: d.OrderAuthority.now()}
 				}
 				if scenario != "unknown" {
 					krx, nxt := "closed", "after"
@@ -216,6 +218,7 @@ func TestDegateTossCancelAndOverseasCalendar(t *testing.T) {
 				state = "Unknown"
 			}
 			d := &Deps{DataRoot: t.TempDir(), Toss: toss.NewClient(&config.Config{TossProdAppKey: "fixture", TossProdSecretKey: "fixture", TossProdURL: upstream.URL}), OrderAuthority: &OrderAuthority{Calendar: n6Calendar{state: map[string]string{"krx": state, "nxt": state, "regular": state}}, Now: func() time.Time { return now }}}
+			d.Toss.OrderGuard.Clock = n18OrderTestClock{now: now}
 			app := fiber.New()
 			RegisterOrders(app.Group("/domestic"), d)
 			RegisterOverseasStockOrderGenerated(app.Group("/us"), d)

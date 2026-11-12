@@ -163,6 +163,7 @@ func (c *Client) call(
 	// Keep the broker payload intact while exposing coordinator latency separately.
 	// UI/API consumers can therefore distinguish queue pressure from LS response time.
 	parsed["_ls_transport"] = map[string]any{
+		"session":        result.Session,
 		"http_status":    result.Status,
 		"queue_wait_ms":  result.QueueWaitMS,
 		"broker_wait_ms": result.BrokerWaitMS,

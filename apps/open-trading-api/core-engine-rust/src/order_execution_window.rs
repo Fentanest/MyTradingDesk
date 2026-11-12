@@ -12,8 +12,11 @@ pub(crate) fn resolve(
     now: DateTime<Utc>,
 ) -> Result<Option<ExecutionWindow>> {
     let (_, op) = guard::classify(path, tr, body)?;
-    if op == Operation::Cancel {
-        return Ok(None);
+    match guard::window_requirement(path, tr, body)? {
+        guard::WindowRequirement::Cancel | guard::WindowRequirement::Undefined(_) => {
+            return Ok(None)
+        }
+        guard::WindowRequirement::Required => {}
     }
     resolve_inner(root, path, body, op, now)
         .map(Some)
@@ -86,8 +89,9 @@ fn resolve_inner(
                         || crate::wts_calendar::import::ordinary(&entry)
                         || !entry.state.is_confirmed()
                 } else {
-                    !crate::wts_official_native::tagged(&entry)
-                        || crate::wts_official_native::ordinary(&entry)
+                    crate::wts_official_native::ordinary(&entry)
+                        || crate::wts_calendar::import::ordinary(&entry)
+                        || !entry.state.is_confirmed()
                 },
             "unverified ordinary window"
         );
@@ -219,5 +223,70 @@ fn allowed(domestic: bool, axis: &str, body: &Value, path: &str, code: &str) -> 
             }
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn order_window_calendar_contract_ordinary_early_close_and_unknown() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("wts-order-window-{}-{unique}", std::process::id()));
+        std::fs::create_dir_all(root.join("shared")).unwrap();
+        std::fs::write(
+            root.join("shared/wts-calendar.json"),
+            include_bytes!("../../contracts/fixtures/wts-calendar/parity.json"),
+        )
+        .unwrap();
+        let path = "/uapi/domestic-stock/v1/trading/order-cash";
+        let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+        let body = serde_json::json!({"ORD_DVSN":"00","EXCG_ID_DVSN_CD":"NXT"});
+        let window = resolve(
+            root.to_str().unwrap(),
+            path,
+            "TTTC0802U",
+            &body,
+            at("2026-10-06T19:59:59+09:00"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(window.end_utc, at("2026-10-06T20:00:00+09:00").timestamp());
+        assert!(window.check(at("2026-10-06T20:00:01+09:00")).is_err());
+        assert!(resolve(
+            root.to_str().unwrap(),
+            path,
+            "TTTC0802U",
+            &body,
+            at("2026-10-09T10:00:00+09:00")
+        )
+        .is_err());
+        let us = "/uapi/overseas-stock/v1/trading/order";
+        let body = serde_json::json!({"OVRS_EXCG_CD":"NASD"});
+        let window = resolve(
+            root.to_str().unwrap(),
+            us,
+            "TTTT1002U",
+            &body,
+            at("2026-11-27T12:59:59-05:00"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(window.end_utc, at("2026-11-27T13:00:00-05:00").timestamp());
+        assert!(window.check(at("2026-11-27T13:00:01-05:00")).is_err());
+        std::fs::remove_file(root.join("shared/wts-calendar.json")).unwrap();
+        assert!(resolve(
+            root.to_str().unwrap(),
+            us,
+            "TTTT1002U",
+            &body,
+            at("2026-11-27T12:59:59-05:00")
+        )
+        .is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

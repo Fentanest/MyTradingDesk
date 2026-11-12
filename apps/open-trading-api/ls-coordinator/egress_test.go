@@ -57,7 +57,7 @@ func testEgressWithLedgerFailure(t *testing.T, handler http.HandlerFunc, appendF
 
 func executeFixture(tr, lane string, body any) ExecuteRequest {
 	encoded, _ := json.Marshal(body)
-	return ExecuteRequest{RequestID: "req-1", Caller: "api-gateway", TR: tr, Lane: lane, LogicalWorkID: "work-1", Body: encoded}
+	return ExecuteRequest{ExecutionWindow: &ExecutionWindow{StartUTC: 1767225600, EndUTC: 1798761600}, RequestID: "req-1", Caller: "api-gateway", TR: tr, Lane: lane, LogicalWorkID: "work-1", Body: encoded}
 }
 
 func TestV2ReadRetriesCentrallyAndDeduplicatesRequestID(t *testing.T) {

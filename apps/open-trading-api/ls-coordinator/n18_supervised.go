@@ -85,6 +85,11 @@ func (e *Egress) n18Prepare(ctx context.Context, p orderguard.LSPreparation) (or
 			return orderguard.Prepared{}, orderguard.Invalid()
 		}
 	}
+	if p.Draft.Operation != orderguard.Cancel {
+		if err := p.ExecutionWindow.Check(e.orderGuard.Now()); err != nil {
+			return orderguard.Prepared{}, err
+		}
+	}
 	if err := e.Ready(); err != nil {
 		return orderguard.Prepared{}, err
 	}
@@ -101,6 +106,9 @@ func (e *Egress) n18Prepare(ctx context.Context, p orderguard.LSPreparation) (or
 	req.Header.Set("tr_cd", p.TR)
 	req.Header.Set("tr_cont", "N")
 	req.Header.Set("tr_cont_key", "")
+	if p.ExecutionWindow != nil {
+		req = req.WithContext(orderguard.WithExecutionWindow(ctx, *p.ExecutionWindow))
+	}
 	return e.n18Book.Prepare(p.Draft.Command(account, "/stock/order", p.TR), req)
 }
 func (e *Egress) n18Submit(ctx context.Context, s orderguard.Submission) (orderguard.Result, error) {
@@ -121,7 +129,7 @@ func (e *Egress) n18Submit(ctx context.Context, s orderguard.Submission) (orderg
 		return orderguard.Result{}, err
 	}
 	execution := &n18Execution{attempt: attempt, request: req}
-	request := ExecuteRequest{RequestID: s.Command.ID, Caller: "api-gateway", TR: s.Command.TR, Lane: "execution/account-critical", LogicalWorkID: s.Command.Digest(), Profile: s.Command.Profile, Body: body}
+	request := ExecuteRequest{RequestID: s.Command.ID, Caller: "api-gateway", TR: s.Command.TR, Lane: "execution/account-critical", LogicalWorkID: s.Command.Digest(), Profile: s.Command.Profile, Body: body, ExecutionWindow: s.Command.ExecutionWindow}
 	_, err = e.Execute(context.WithValue(ctx, n18ExecutionKey{}, execution), request)
 	return execution.result, err
 }
@@ -153,7 +161,10 @@ func (e *Egress) n18ExecuteOwned(ctx context.Context, req ExecuteRequest, finger
 		e.mu.Lock()
 		entry := e.tokens[keyFingerprint(e.appKey)]
 		e.mu.Unlock()
-		return e.checkCredentialBoundary(permit, entry, r)
+		if err := e.checkCredentialBoundary(permit, entry, r); err != nil {
+			return err
+		}
+		return x.attempt.CheckDeadline()
 	}}
 	result, sendErr := x.attempt.Send(&client, x.request, consume)
 	if result.Status == 401 || result.Status == 403 || lsInvalidToken(result.Raw) {
@@ -164,6 +175,10 @@ func (e *Egress) n18ExecuteOwned(ctx context.Context, req ExecuteRequest, finger
 	if result.Sent {
 		out.Attempts = 1
 	}
+	if result.Outcome == "not_sent" && !result.Sent && (result.Phase == "pre_send_rejected" || result.Phase == "admission_rejected") {
+		out = sessionBlocked(req, &orderguard.Denial{Code: result.Code, Message: result.Message})
+	}
+
 	if sendErr != nil {
 		out.Error = "supervised order outcome or evidence is unavailable"
 	}

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"io"
 	"net/http"
 	"strings"
@@ -15,30 +16,34 @@ import (
 )
 
 type executeV2Request struct {
-	RequestID       string         `json:"request_id"`
-	Caller          string         `json:"caller"`
-	TR              string         `json:"tr"`
-	Lane            string         `json:"lane"`
-	LogicalWorkID   string         `json:"logical_work_id"`
-	Cursor          string         `json:"cursor,omitempty"`
-	Profile         string         `json:"profile"`
-	ContinuationKey string         `json:"continuation_key,omitempty"`
-	Body            map[string]any `json:"body"`
+	ExecutionWindow *orderguard.ExecutionWindow `json:"execution_window,omitempty"`
+	RequestID       string                      `json:"request_id"`
+	Caller          string                      `json:"caller"`
+	TR              string                      `json:"tr"`
+	Lane            string                      `json:"lane"`
+	LogicalWorkID   string                      `json:"logical_work_id"`
+	Cursor          string                      `json:"cursor,omitempty"`
+	Profile         string                      `json:"profile"`
+	ContinuationKey string                      `json:"continuation_key,omitempty"`
+	Body            map[string]any              `json:"body"`
 }
 
 type executeV2Response struct {
-	RequestID      string            `json:"request_id"`
-	TR             string            `json:"tr"`
-	Status         int               `json:"status"`
-	Headers        map[string]string `json:"headers"`
-	Payload        json.RawMessage   `json:"payload"`
-	Result         string            `json:"result"`
-	Retryable      bool              `json:"retryable"`
-	OutcomeUnknown bool              `json:"outcome_unknown"`
-	QueueWaitMS    int64             `json:"queue_wait_ms"`
-	BrokerWaitMS   int64             `json:"broker_wait_ms"`
-	Attempts       int               `json:"attempts"`
-	Error          string            `json:"error"`
+	Session        *orderguard.ResponseTiming `json:"session,omitempty"`
+	Sent           *bool                      `json:"sent,omitempty"`
+	Code           string                     `json:"code,omitempty"`
+	RequestID      string                     `json:"request_id"`
+	TR             string                     `json:"tr"`
+	Status         int                        `json:"status"`
+	Headers        map[string]string          `json:"headers"`
+	Payload        json.RawMessage            `json:"payload"`
+	Result         string                     `json:"result"`
+	Retryable      bool                       `json:"retryable"`
+	OutcomeUnknown bool                       `json:"outcome_unknown"`
+	QueueWaitMS    int64                      `json:"queue_wait_ms"`
+	BrokerWaitMS   int64                      `json:"broker_wait_ms"`
+	Attempts       int                        `json:"attempts"`
+	Error          string                     `json:"error"`
 }
 
 func (c *Client) sign(body []byte) (string, error) {
@@ -59,7 +64,7 @@ func (c *Client) executeV2(ctx context.Context, profile, tr, lane, cursor, conti
 	if cursor != "" {
 		logicalWorkID += ":" + cursor
 	}
-	encoded, err := json.Marshal(executeV2Request{RequestID: requestID, Caller: "api-gateway", TR: tr, Lane: lane, LogicalWorkID: logicalWorkID, Cursor: cursor, Profile: normalizeProfile(profile), ContinuationKey: continuationKey, Body: body})
+	encoded, err := json.Marshal(executeV2Request{ExecutionWindow: orderguard.WindowFromContext(ctx), RequestID: requestID, Caller: "api-gateway", TR: tr, Lane: lane, LogicalWorkID: logicalWorkID, Cursor: cursor, Profile: normalizeProfile(profile), ContinuationKey: continuationKey, Body: body})
 	if err != nil {
 		return nil, fmt.Errorf("LS coordinator v2 encode: %w", err)
 	}
@@ -125,6 +130,9 @@ func (c *Client) executeV2(ctx context.Context, profile, tr, lane, cursor, conti
 		}
 		if result.RequestID != requestID || !strings.EqualFold(strings.TrimSpace(result.TR), strings.TrimSpace(tr)) {
 			return nil, fmt.Errorf("LS coordinator v2 response correlation mismatch")
+		}
+		if result.Result == "blocked" && !result.OutcomeUnknown && result.Sent != nil && !*result.Sent {
+			return &result, &orderguard.Denial{Code: result.Code, Message: result.Error}
 		}
 		if len(result.Payload) == 0 {
 			return nil, fmt.Errorf("LS coordinator v2 response payload is missing")

@@ -19,6 +19,10 @@ import (
 )
 
 func TestN18OperatorActualPrepareChallengeSubmitReplayAndRestart(t *testing.T) {
+	n18OperatorFlow(t, false)
+}
+func TestOrderWindowOperatorNoSendResultSurvivesRestart(t *testing.T) { n18OperatorFlow(t, true) }
+func n18OperatorFlow(t *testing.T, sessionEnds bool) {
 	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
 	control, tokenPath := newTestOperatorControl(t)
 	keyPath := filepath.Join(t.TempDir(), "internal-fixture-key")
@@ -51,6 +55,8 @@ func TestN18OperatorActualPrepareChallengeSubmitReplayAndRestart(t *testing.T) {
 	}))
 	defer broker.Close()
 	d := &Deps{Operator: control, DataRoot: control.dataRoot, Toss: toss.NewClient(&config.Config{TossProdAppKey: "fixture-key", TossProdSecretKey: "fixture-secret", TossProdURL: broker.URL})}
+	currentNow := time.Now().UTC()
+	d.OrderAuthority = &OrderAuthority{Calendar: fullDayOrderFixtureCalendar{}, Now: func() time.Time { return currentNow }}
 	ConfigureN18(d)
 	app := fiber.New()
 	RegisterN18Supervised(app.Group("/ops", control.RequireOperator), d)
@@ -114,6 +120,9 @@ func TestN18OperatorActualPrepareChallengeSubmitReplayAndRestart(t *testing.T) {
 			t.Fatalf("locked %s reached credentials or sender: %d %s", route, status, raw)
 		}
 	}
+	if sessionEnds {
+		currentNow = time.Unix(d.N18.records[submit.PreparedID].command.ExecutionWindow.EndUTC+1, 0).UTC()
+	}
 	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
 	var wg sync.WaitGroup
 	for n := 0; n < 16; n++ {
@@ -121,11 +130,17 @@ func TestN18OperatorActualPrepareChallengeSubmitReplayAndRestart(t *testing.T) {
 		go func() { defer wg.Done(); call("submit", submit, true) }()
 	}
 	wg.Wait()
-	if sends.Load() != 1 {
-		t.Fatalf("physical sends %d", sends.Load())
+	wantedSends := int64(1)
+	expectedOutcome := `"outcome":"observed"`
+	if sessionEnds {
+		wantedSends = 0
+		expectedOutcome = `"outcome":"not_sent"`
+	}
+	if sends.Load() != wantedSends {
+		t.Fatalf("physical sends %d want=%d", sends.Load(), wantedSends)
 	}
 	status, result := call("submit", submit, true)
-	if status != 200 || !bytes.Contains(result, []byte(`"outcome":"observed"`)) || bytes.Contains(result, []byte("fixture-token")) {
+	if status != 200 || !bytes.Contains(result, []byte(expectedOutcome)) || bytes.Contains(result, []byte("fixture-token")) {
 		t.Fatalf("result %d %s", status, result)
 	}
 	d.Operator = NewOperatorControl(tokenPath, control.dataRoot)
@@ -133,8 +148,11 @@ func TestN18OperatorActualPrepareChallengeSubmitReplayAndRestart(t *testing.T) {
 	app = fiber.New()
 	RegisterN18Supervised(app.Group("/ops", d.Operator.RequireOperator), d)
 	status, replayed := call("submit", submit, true)
-	if status != 200 || !bytes.Equal(result, replayed) || sends.Load() != 1 {
+	if status != 200 || !bytes.Equal(result, replayed) || sends.Load() != wantedSends {
 		t.Fatalf("restart replay %d %s", status, replayed)
+	}
+	if sessionEnds && (!bytes.Contains(replayed, []byte(`"phase":"admission_rejected"`)) || !bytes.Contains(replayed, []byte(`"sent":false`)) || !bytes.Contains(replayed, []byte("전송 안 됨(세션 종료)"))) {
+		t.Fatalf("restart UI result lost: %s", replayed)
 	}
 	status, replayed = call("prepare", input, true)
 	if status != 200 || !bytes.Equal(previewRaw, replayed) {

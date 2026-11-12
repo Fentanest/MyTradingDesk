@@ -31,22 +31,28 @@ type EvidenceStore struct {
 	halted bool
 }
 type EvidenceAttempt struct {
-	store     *EvidenceStore
-	command   Command
-	directory string
-	started   bool
-	deadline  time.Duration
+	store           *EvidenceStore
+	command         Command
+	directory       string
+	approvalStarted bool
+	entered         bool
+	started         bool
+	deadline        time.Duration
 }
 type Result struct {
-	Raw         []byte `json:"-"`
-	ID          string `json:"request_id"`
-	Sent        bool   `json:"sent"`
-	Outcome     string `json:"outcome"`
-	Status      int    `json:"http_status"`
-	RequestSHA  string `json:"request_sha256"`
-	ResponseSHA string `json:"response_sha256"`
-	SentAt      string `json:"sent_at"`
-	CompletedAt string `json:"completed_at"`
+	Phase       string          `json:"phase,omitempty"`
+	Code        string          `json:"code,omitempty"`
+	Message     string          `json:"message,omitempty"`
+	Session     *ResponseTiming `json:"session,omitempty"`
+	Raw         []byte          `json:"-"`
+	ID          string          `json:"request_id"`
+	Sent        bool            `json:"sent"`
+	Outcome     string          `json:"outcome"`
+	Status      int             `json:"http_status"`
+	RequestSHA  string          `json:"request_sha256"`
+	ResponseSHA string          `json:"response_sha256"`
+	SentAt      string          `json:"sent_at"`
+	CompletedAt string          `json:"completed_at"`
 }
 
 // A failed RPC has no evidence that a physical send did or did not happen.
@@ -105,6 +111,7 @@ func NewEvidenceStore(root string, clock Clock) (*EvidenceStore, error) {
 }
 
 type attemptMarker struct {
+	Phase      string    `json:"phase,omitempty"`
 	ID         string    `json:"request_id"`
 	Digest     string    `json:"digest"`
 	IssuerBoot string    `json:"issuer_boot"`
@@ -156,6 +163,12 @@ func completeEvidence(dir string) bool {
 	var result Result
 	if StrictDecode(files["command.private.json"], &c) != nil || StrictDecode(files["attempt.json"], &marker) != nil || StrictDecode(files["result.json"], &result) != nil {
 		return false
+	}
+	if result.Outcome == "not_sent" {
+		completed, e := time.Parse(time.RFC3339Nano, result.CompletedAt)
+		return e == nil && marker.Phase == "pre_send" && result.Phase == "pre_send_rejected" && !result.Sent && result.SentAt == "" && result.Status == 0 && result.Code == "order_session_ended" &&
+			len(c.ID) == 64 && strings.Trim(c.ID, "0123456789abcdef") == "" && c.ID == filepath.Base(dir) && c.IssuerBoot != "" && c.EgressBoot != "" && c.PolicyRevision != "" && marker.ID == c.ID && marker.Digest == c.Digest() && marker.IssuerBoot == c.IssuerBoot && marker.EgressBoot == c.EgressBoot && !marker.AttemptAt.IsZero() && !completed.Before(marker.AttemptAt) &&
+			c.ExecutionWindow != nil && c.ExecutionWindow.StartUTC > 0 && c.ExecutionWindow.EndUTC > c.ExecutionWindow.StartUTC && completed.Unix() >= c.ExecutionWindow.EndUTC && result.ID == c.ID && result.RequestSHA == c.BodyDigest && len(files["response.private.bin"]) == 0 && result.ResponseSHA == Digest(nil) && VerifyWire(c, files["request.private.json"], files["binding.private.json"]) == nil
 	}
 	sent, e1 := time.Parse(time.RFC3339Nano, result.SentAt)
 	completed, e2 := time.Parse(time.RFC3339Nano, result.CompletedAt)
@@ -217,6 +230,7 @@ func (s *EvidenceStore) halt() {
 // that uncertainty durable too; the public result cannot remain observed.
 func (a *EvidenceAttempt) MarkUnknown() { a.store.halt() }
 func (s *EvidenceStore) Prepare(c Command, raw []byte, credentials []byte) (*EvidenceAttempt, error) {
+	c = cloneCommand(c)
 	if len(credentials) > MaxCommandBytes {
 		return nil, Invalid()
 	}
@@ -262,6 +276,11 @@ func (a *EvidenceAttempt) checkLocked() error {
 	return a.checkAtLocked(a.store.clock.Wall())
 }
 func (a *EvidenceAttempt) checkAtLocked(now time.Time) error {
+	if a.command.Operation != Cancel {
+		if err := a.command.ExecutionWindow.Check(now); err != nil {
+			return err
+		}
+	}
 	if a.store.halted {
 		return errors.New("n18_supervised_halted")
 	}
@@ -274,25 +293,35 @@ func (a *EvidenceAttempt) Start(consume func(Claim) error) error {
 	if e := a.CheckDeadline(); e != nil {
 		return e
 	}
+	a.approvalStarted = true
 	// Marker remains unknown if the online consume/crash boundary fails. It is
 	// deliberately never deleted and cannot be restored as an active grant.
-	marker, _ := json.Marshal(map[string]any{"request_id": a.command.ID, "digest": a.command.Digest(), "issuer_boot": a.command.IssuerBoot, "egress_boot": a.command.EgressBoot, "attempt_at": a.store.clock.Wall().Format(time.RFC3339Nano)})
+	marker, _ := json.Marshal(map[string]any{"phase": "pre_send", "request_id": a.command.ID, "digest": a.command.Digest(), "issuer_boot": a.command.IssuerBoot, "egress_boot": a.command.EgressBoot, "attempt_at": a.store.clock.Wall().Format(time.RFC3339Nano)})
 	if e := exclusiveFile(filepath.Join(a.directory, "attempt.json"), marker); e != nil {
 		return errors.New("n18_attempt_marker_failed")
 	}
 	if e := consume(ClaimFor(a.command)); e != nil {
-		a.store.halt()
+		if !sessionRejected(e) {
+			a.store.halt()
+		}
 		return e
 	}
 	if e := a.CheckDeadline(); e != nil {
-		a.store.halt()
+		if !sessionRejected(e) {
+			a.store.halt()
+		}
 		return e
 	}
 	a.started = true
 	return nil
 }
 func (a *EvidenceAttempt) Finish(status int, raw []byte, sentAt time.Time, transportErr error) (Result, error) {
-	result := Result{ID: a.command.ID, Sent: a.started, Status: status, RequestSHA: a.command.BodyDigest, SentAt: sentAt.UTC().Format(time.RFC3339Nano), CompletedAt: a.store.clock.Wall().Format(time.RFC3339Nano), Outcome: "observed"}
+	result := Result{Phase: "send_entered", ID: a.command.ID, Sent: a.started, Status: status, RequestSHA: a.command.BodyDigest, SentAt: sentAt.UTC().Format(time.RFC3339Nano), CompletedAt: a.store.clock.Wall().Format(time.RFC3339Nano), Outcome: "observed"}
+	outcome := "response_received"
+	if transportErr != nil {
+		outcome = "unknown"
+	}
+	result.Session = ObserveOrderResponse(a.command.Provider, a.command.ExecutionWindow, a.store.clock.Wall(), status, outcome)
 	if !a.started {
 		return result, errors.New("n18_attempt_not_started")
 	}
@@ -352,7 +381,13 @@ func (a *EvidenceAttempt) Send(client *http.Client, req *http.Request, consume f
 	copied := *client
 	copied.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	if e := a.Start(consume); e != nil {
-		return Result{ID: a.command.ID, Outcome: "not_sent"}, e
+		if sessionRejected(e) {
+			return a.finishSessionNotSent()
+		}
+		if !a.approvalStarted {
+			return Result{ID: a.command.ID, Phase: "admission_rejected", Outcome: "not_sent", Code: "n18_grant_expired", Message: "전송 안 됨(승인 확인 실패)"}, e
+		}
+		return Result{ID: a.command.ID, Outcome: "outcome_unknown"}, e
 	}
 	// Linearization boundary with halt(): no callback or other wait occurs
 	// after approval. A later HALT cannot retract an already committed send.
@@ -361,9 +396,13 @@ func (a *EvidenceAttempt) Send(client *http.Client, req *http.Request, consume f
 	e := a.checkAtLocked(sentAt)
 	a.store.mu.Unlock()
 	if e != nil {
+		if sessionRejected(e) {
+			return a.finishSessionNotSent()
+		}
 		a.store.halt()
-		return Result{ID: a.command.ID, Outcome: "not_sent"}, e
+		return Result{ID: a.command.ID, Outcome: "outcome_unknown"}, e
 	}
+	a.entered = true // No await/callback between this phase and the existing Do.
 	response, e := copied.Do(req)
 	status := 0
 	var raw []byte
@@ -397,4 +436,35 @@ func WireBinding(req *http.Request) []byte {
 		Headers http.Header `json:"headers"`
 	}{req.URL.String(), req.Host, req.Header})
 	return raw
+}
+
+func sessionRejected(err error) bool {
+	var d *Denial
+	return errors.As(err, &d) && !d.Sent && d.Code == "order_session_ended"
+}
+func (a *EvidenceAttempt) finishSessionNotSent() (Result, error) {
+	now := a.store.clock.Wall()
+	result := Result{ID: a.command.ID, Phase: "pre_send_rejected", Outcome: "not_sent", Code: "order_session_ended", Message: "전송 안 됨(세션 종료)", RequestSHA: a.command.BodyDigest, ResponseSHA: Digest(nil), CompletedAt: now.UTC().Format(time.RFC3339Nano)}
+	fail := func() (Result, error) {
+		a.store.halt()
+		return Result{ID: a.command.ID, Outcome: "outcome_unknown"}, errors.New("n18_no_send_evidence_failed")
+	}
+	if a.entered || a.command.ExecutionWindow == nil || now.Unix() < a.command.ExecutionWindow.EndUTC {
+		return fail()
+	}
+	marker := filepath.Join(a.directory, "attempt.json")
+	if _, err := os.Lstat(marker); os.IsNotExist(err) {
+		raw, _ := json.Marshal(map[string]any{"phase": "pre_send", "request_id": a.command.ID, "digest": a.command.Digest(), "issuer_boot": a.command.IssuerBoot, "egress_boot": a.command.EgressBoot, "attempt_at": now.UTC().Format(time.RFC3339Nano)})
+		if exclusiveFile(marker, raw) != nil {
+			return fail()
+		}
+	}
+	if exclusiveFile(filepath.Join(a.directory, "response.private.bin"), nil) != nil {
+		return fail()
+	}
+	raw, _ := json.Marshal(result)
+	if exclusiveFile(filepath.Join(a.directory, "result.json"), raw) != nil {
+		return fail()
+	}
+	return result, nil
 }

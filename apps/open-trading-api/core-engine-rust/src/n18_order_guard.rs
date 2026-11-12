@@ -56,6 +56,94 @@ impl ExecutionWindow {
     }
 }
 
+// Only these already registered products lack a stock-session acceptance
+// contract. New tuples default to a required window and fail closed without it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WindowRequirement {
+    Required,
+    Cancel,
+    Undefined(&'static str),
+}
+pub(crate) fn window_requirement(path: &str, tr: &str, body: &Value) -> Result<WindowRequirement> {
+    let (_, op) = classify(path, tr, body)?;
+    if op == Operation::Cancel {
+        return Ok(WindowRequirement::Cancel);
+    }
+    let reason = match (path, tr) {
+        ("/uapi/domestic-stock/v1/trading/order-resv", "CTSC0008U")
+        | ("/uapi/domestic-stock/v1/trading/order-resv-rvsecncl", "CTSC0013U") => {
+            Some("domestic_stock_reservation")
+        }
+        ("/uapi/overseas-stock/v1/trading/order-resv", "TTTT3014U" | "TTTT3016U" | "TTTS3013U") => {
+            Some("overseas_stock_reservation")
+        }
+        (
+            "/uapi/overseas-stock/v1/trading/order",
+            "TTTS1002U" | "TTTS1001U" | "TTTS0202U" | "TTTS1005U" | "TTTS0305U" | "TTTS0304U"
+            | "TTTS0308U" | "TTTS0307U" | "TTTS0311U" | "TTTS0310U",
+        ) => Some("non_us_stock_session"),
+        ("/uapi/domestic-futureoption/v1/trading/order", "TTTO1101U" | "STTN1101U")
+        | ("/uapi/domestic-futureoption/v1/trading/order-rvsecncl", "TTTO1103U" | "TTTN1103U") => {
+            Some("domestic_futureoption")
+        }
+        ("/uapi/overseas-futureoption/v1/trading/order", "OTFM3001U")
+        | ("/uapi/overseas-futureoption/v1/trading/order-rvsecncl", "OTFM3002U" | "OTFM3003U") => {
+            Some("overseas_futureoption_including_market_conversion")
+        }
+        ("/uapi/domestic-bond/v1/trading/buy", "TTTC0952U")
+        | ("/uapi/domestic-bond/v1/trading/sell", "TTTC0958U")
+        | ("/uapi/domestic-bond/v1/trading/order-rvsecncl", "TTTC0953U") => Some("domestic_bond"),
+        _ => None,
+    };
+    Ok(reason
+        .map(WindowRequirement::Undefined)
+        .unwrap_or(WindowRequirement::Required))
+}
+pub(crate) fn check_wire_window(
+    path: &str,
+    tr: &str,
+    body: &Value,
+    now: DateTime<Utc>,
+    window: Option<ExecutionWindow>,
+) -> Result<()> {
+    match window_requirement(path, tr, body)? {
+        WindowRequirement::Cancel => Ok(()),
+        WindowRequirement::Undefined(reason) => {
+            tracing::info!(path, tr, reason, "세션 창 미정의 — 재판정 없음");
+            Ok(())
+        }
+        WindowRequirement::Required => window.ok_or_else(|| session_denial(false))?.check(now),
+    }
+}
+pub(crate) fn record_undefined_window(
+    path: &str,
+    tr: &str,
+    body: &Value,
+    now: DateTime<Utc>,
+    status: u16,
+    response: Option<&Value>,
+) -> Option<Value> {
+    let WindowRequirement::Undefined(reason) = window_requirement(path, tr, body).ok()? else {
+        return None;
+    };
+    let outcome = match response.and_then(|b| b["rt_cd"].as_str()) {
+        Some("0") if (200..300).contains(&status) => "accepted",
+        Some("1") => "rejected",
+        _ => "unknown",
+    };
+    tracing::info!(
+        path,
+        tr,
+        reason,
+        http_status = status,
+        broker_outcome = outcome,
+        "세션 창 미정의 — 재판정 없음"
+    );
+    Some(
+        json!({"classification":"undefined","reason":reason,"message":"세션 창 미정의 — 재판정 없음","response_utc":now.timestamp(),"broker_outcome":outcome}),
+    )
+}
+
 pub(crate) fn check_window(
     now: DateTime<Utc>,
     operation: Operation,
@@ -84,7 +172,8 @@ struct Document {
     supervised_max_seconds: u32,
     supervised_max_attempts: u32,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Denial {
     pub code: String,
     pub message: String,
@@ -267,7 +356,30 @@ pub(crate) fn classify(path: &str, tr: &str, body: &Value) -> Result<(bool, Oper
     if !allowed {
         return Err(invalid());
     };
-    Ok((false, Operation::New))
+    let operation = match path {
+        "/uapi/overseas-stock/v1/trading/order-rvsecncl"
+        | "/uapi/overseas-stock/v1/trading/daytime-order-rvsecncl" => {
+            cancel_operation(body["RVSE_CNCL_DVSN_CD"].as_str().unwrap_or(""))?
+        }
+        "/uapi/domestic-futureoption/v1/trading/order-rvsecncl"
+        | "/uapi/domestic-bond/v1/trading/order-rvsecncl" => {
+            match body["RVSE_CNCL_DVSN_CD"].as_str() {
+                Some("02") => Operation::Cancel,
+                Some("01") => Operation::Revise,
+                _ => Operation::New,
+            }
+        }
+        "/uapi/overseas-stock/v1/trading/order-resv-ccnl" => Operation::Cancel,
+        "/uapi/overseas-futureoption/v1/trading/order-rvsecncl" if tr == "OTFM3003U" => {
+            if body["FM_MKPR_CVSN_YN"] == "N" {
+                Operation::Cancel
+            } else {
+                Operation::New
+            }
+        }
+        _ => Operation::New,
+    };
+    Ok((false, operation))
 }
 fn validate_keys(v: &Value) -> Result<()> {
     match v {

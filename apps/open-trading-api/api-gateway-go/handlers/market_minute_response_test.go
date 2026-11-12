@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,11 +19,16 @@ import (
 // Exercise both production handlers, not a second copy of their projection.
 // Only the dedicated synthetic feed key in the approved test DB is written.
 func TestMinuteResponseHandlersPreserveStateAndWire(t *testing.T) {
-	const redisURL = "redis://127.0.0.1:6416/15"
-	if os.Getenv("REDIS_TEST_URL") != redisURL {
-		t.Fatal("minute response test requires REDIS_TEST_URL=" + redisURL)
+	redisURL := os.Getenv("REDIS_TEST_URL")
+	opt, err := redis.ParseURL(redisURL)
+	if err != nil {
+		t.Fatalf("isolated REDIS_TEST_URL required: %v", err)
 	}
-	opt, _ := redis.ParseURL(redisURL)
+	host, port, err := net.SplitHostPort(opt.Addr)
+	ip := net.ParseIP(host)
+	if err != nil || ip == nil || !ip.IsLoopback() || port == "6379" || opt.DB != 15 {
+		t.Fatal("minute response test requires an isolated loopback Redis port and DB 15")
+	}
 	rdb := redis.NewClient(opt)
 	defer rdb.Close()
 	ctx := context.Background()

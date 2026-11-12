@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"io"
 	"log"
 	"net/http"
@@ -86,6 +87,11 @@ func main() {
 		}
 		response, err := egress.Execute(r.Context(), request)
 		if err != nil {
+			var denial *orderguard.Denial
+			if errors.As(err, &denial) {
+				writeJSON(w, http.StatusOK, sessionBlocked(request, denial))
+				return
+			}
 			writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
 			return
 		}

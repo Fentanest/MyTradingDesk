@@ -75,27 +75,27 @@ type ExecuteRequest struct {
 	Body                    json.RawMessage  `json:"body"`
 }
 
-type ExecutionWindow struct {
-	StartUTC int64 `json:"start_utc"`
-	EndUTC   int64 `json:"end_utc"`
-}
+type ExecutionWindow = orderguard.ExecutionWindow
 
 type ExecuteResponse struct {
-	KeyID                  string            `json:"key_id,omitempty"`
-	AllEligibleUnavailable bool              `json:"all_eligible_unavailable"`
-	RequestID              string            `json:"request_id"`
-	TR                     string            `json:"tr"`
-	Status                 int               `json:"status"`
-	Headers                map[string]string `json:"headers"`
-	Payload                json.RawMessage   `json:"payload,omitempty"`
-	SentAt                 string            `json:"sent_at,omitempty"`
-	Result                 string            `json:"result"`
-	Retryable              bool              `json:"retryable"`
-	OutcomeUnknown         bool              `json:"outcome_unknown"`
-	QueueWaitMS            int64             `json:"queue_wait_ms"`
-	BrokerWaitMS           int64             `json:"broker_wait_ms"`
-	Attempts               int               `json:"attempts"`
-	Error                  string            `json:"error,omitempty"`
+	Session                *orderguard.ResponseTiming `json:"session,omitempty"`
+	Sent                   *bool                      `json:"sent,omitempty"`
+	Code                   string                     `json:"code,omitempty"`
+	KeyID                  string                     `json:"key_id,omitempty"`
+	AllEligibleUnavailable bool                       `json:"all_eligible_unavailable"`
+	RequestID              string                     `json:"request_id"`
+	TR                     string                     `json:"tr"`
+	Status                 int                        `json:"status"`
+	Headers                map[string]string          `json:"headers"`
+	Payload                json.RawMessage            `json:"payload,omitempty"`
+	SentAt                 string                     `json:"sent_at,omitempty"`
+	Result                 string                     `json:"result"`
+	Retryable              bool                       `json:"retryable"`
+	OutcomeUnknown         bool                       `json:"outcome_unknown"`
+	QueueWaitMS            int64                      `json:"queue_wait_ms"`
+	BrokerWaitMS           int64                      `json:"broker_wait_ms"`
+	Attempts               int                        `json:"attempts"`
+	Error                  string                     `json:"error,omitempty"`
 }
 
 type tokenEntry struct {
@@ -696,6 +696,13 @@ func boundedOrderHeaders(headers map[string]string) map[string]string {
 }
 
 func normalizeOrderTerminalResponse(response ExecuteResponse) (ExecuteResponse, error) {
+	if response.Result == "blocked" && response.Sent != nil && !*response.Sent && !response.OutcomeUnknown && response.Status == 0 && response.Code != "" {
+		response.Headers = boundedOrderHeaders(response.Headers)
+		response.Error = boundedOrderText(response.Error)
+		response.Retryable = false
+		return response, nil
+	}
+
 	payload, err := projectOrderTerminalPayload(response.TR, response.Payload, response.Result)
 	if err != nil {
 		return ExecuteResponse{}, err
@@ -933,6 +940,10 @@ func (e *Egress) issueToken(ctx context.Context, profile, appKey, appSecret, log
 func (e *Egress) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResponse, error) {
 	// Own the exact bytes through queue waits and final classification.
 	req.Body = append(json.RawMessage(nil), req.Body...)
+	if req.ExecutionWindow != nil {
+		w := *req.ExecutionWindow
+		req.ExecutionWindow = &w
+	}
 	contract, ok := e.contracts[req.TR]
 	if !ok {
 		return ExecuteResponse{}, fmt.Errorf("LS TR %s has no transport allowlist entry", req.TR)
@@ -1087,19 +1098,7 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 			}
 			return ExecuteResponse{}, err
 		}
-		if err := e.n18Gate(req, contract); err != nil {
-			out := ExecuteResponse{RequestID: req.RequestID, TR: req.TR, Result: "blocked", Headers: map[string]string{}, Retryable: false, Error: err.Error()}
-			// Complete the existing started marker with a known no-send terminal.
-			if contract.Order {
-				if saveErr := e.orderJournal.appendTerminal(req, fingerprint, out); saveErr != nil {
-					out.OutcomeUnknown = true
-					out.Result = "outcome_unknown"
-				}
-			}
-			_ = e.coordinator.AppendTransportTerminal(permit, time.Now().UTC(), req.RequestID, req.Caller, out)
-			e.coordinator.Report(Report{KeyID: permit.KeyID, ID: permit.ID, Caller: req.Caller, TR: req.TR, Lane: permit.Lane, WorkUnit: req.LogicalWorkID, Sent: false, Result: out.Result, Done: true})
-			return out, nil
-		}
+
 		if contract.Order && (httpReq.URL.RequestURI() != contract.Path || httpReq.Header.Get("tr_cd") != req.TR) {
 			return ExecuteResponse{}, orderguard.Invalid()
 		}
@@ -1118,6 +1117,23 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 			return ExecuteResponse{}, err
 		}
 
+		if err := e.n18Gate(req, contract); err != nil {
+			out := sessionBlocked(req, err)
+			// Complete the existing started marker with a known no-send terminal.
+			var journalErr error
+			if contract.Order {
+				journalErr = e.orderJournal.appendTerminal(req, fingerprint, out)
+			}
+			ledgerErr := e.coordinator.AppendTransportTerminal(permit, time.Now().UTC(), req.RequestID, req.Caller, out)
+			if journalErr != nil || ledgerErr != nil {
+				// A storage failure cannot turn a proven pre-send rejection into
+				// a claim that a broker may have received the order. The failed
+				// journal retains its existing unhealthy/readiness fence.
+				out.Error = fmt.Sprintf("%s; 미전송 결과 원장 기록 실패: %v", err, errors.Join(journalErr, ledgerErr))
+			}
+			e.coordinator.Report(Report{KeyID: permit.KeyID, ID: permit.ID, Caller: req.Caller, TR: req.TR, Lane: permit.Lane, WorkUnit: req.LogicalWorkID, Sent: false, Result: out.Result, Done: true})
+			return out, nil
+		}
 		brokerStarted := time.Now()
 		response, transportErr := client.Do(httpReq)
 		brokerWait := time.Since(brokerStarted)
@@ -1166,6 +1182,9 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 			encodedPayload = quoted
 		}
 		out = ExecuteResponse{KeyID: permit.KeyID, RequestID: req.RequestID, TR: req.TR, Status: status, Headers: headers, Payload: encodedPayload, SentAt: sentAt.Format(time.RFC3339Nano), Result: result, Retryable: !contract.Order && (result == "transport_error" || result == "throttle" || result == "http_5xx"), OutcomeUnknown: contract.Order && (result == "transport_error" || result == "throttle" || result == "http_5xx"), QueueWaitMS: permit.WaitMS, BrokerWaitMS: brokerWait.Milliseconds(), Attempts: attempt}
+		if contract.Order {
+			out.Session = orderguard.ObserveOrderResponse("ls", req.ExecutionWindow, e.orderGuard.Now(), status, result)
+		}
 		if credentialFailure && !contract.Order {
 			unavailable := e.credentialUnavailable(req, attempt)
 			unavailable.KeyID = permit.KeyID
@@ -1273,10 +1292,21 @@ func (e *Egress) wsTokenForKey(ctx context.Context, caller, profile string, key 
 
 // N18 gates domestic new/revise, preserving the existing cancel/foreign journal.
 func (e *Egress) n18Gate(req ExecuteRequest, c trContract) error {
-	if !c.Order || c.Path != "/stock/order" {
+	if !c.Order {
 		return nil
 	}
-	if err := e.orderGuard.Wire("ls", http.MethodPost, c.Path, req.TR, req.Body); err != nil {
+	if c.Path != "/stock/order" {
+		var b map[string]map[string]any
+		if json.Unmarshal(req.Body, &b) != nil {
+			return orderguard.Invalid()
+		}
+		// COSAT00301 uses 08 for cancellation; unlike revisions it reduces risk.
+		if req.TR == "COSAT00301" && b[req.TR+"InBlock1"]["OrdPtnCode"] == "08" {
+			return nil
+		}
+		return req.ExecutionWindow.Check(e.orderGuard.Now())
+	}
+	if err := e.orderGuard.Wire("ls", http.MethodPost, c.Path, req.TR, req.Body, req.ExecutionWindow); err != nil {
 		return err
 	}
 	var body map[string]map[string]any
@@ -1284,4 +1314,14 @@ func (e *Egress) n18Gate(req ExecuteRequest, c trContract) error {
 		return orderguard.Invalid()
 	}
 	return nil
+}
+
+func sessionBlocked(req ExecuteRequest, err error) ExecuteResponse {
+	sent := false
+	code := "n18_invalid_order_command"
+	var denial *orderguard.Denial
+	if errors.As(err, &denial) {
+		code = denial.Code
+	}
+	return ExecuteResponse{RequestID: req.RequestID, TR: req.TR, Result: "blocked", Sent: &sent, Code: code, Headers: map[string]string{}, Error: err.Error()}
 }

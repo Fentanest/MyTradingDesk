@@ -80,3 +80,69 @@ fn n18_final_wire_rejects_nested_alias_and_unregistered_paths() {
         .0
     );
 }
+
+#[test]
+fn order_window_undefined_products_are_explicit_and_new_tuples_fail_closed() {
+    use WindowRequirement::*;
+    for (path, tr, body) in [
+        (
+            "/uapi/domestic-stock/v1/trading/order-resv",
+            "CTSC0008U",
+            json!({}),
+        ),
+        (
+            "/uapi/domestic-stock/v1/trading/order-resv-rvsecncl",
+            "CTSC0013U",
+            json!({}),
+        ),
+        (
+            "/uapi/domestic-futureoption/v1/trading/order",
+            "TTTO1101U",
+            json!({}),
+        ),
+        ("/uapi/domestic-bond/v1/trading/buy", "TTTC0952U", json!({})),
+        (
+            "/uapi/overseas-stock/v1/trading/order",
+            "TTTS1002U",
+            json!({}),
+        ),
+    ] {
+        assert!(
+            matches!(window_requirement(path, tr, &body).unwrap(), Undefined(_)),
+            "{path} {tr}"
+        );
+        assert!(check_wire_window(path, tr, &body, Utc::now(), None).is_ok());
+    }
+    assert_eq!(
+        window_requirement(
+            "/uapi/domestic-stock/v1/trading/order-cash",
+            "TTTC0802U",
+            &json!({})
+        )
+        .unwrap(),
+        Required
+    );
+    assert!(check_wire_window(
+        "/uapi/domestic-stock/v1/trading/order-cash",
+        "TTTC0802U",
+        &json!({}),
+        Utc::now(),
+        None
+    )
+    .is_err());
+    assert!(window_requirement(
+        "/uapi/domestic-bond/v1/trading/buy",
+        "NEW_UNREGISTERED_TR",
+        &json!({})
+    )
+    .is_err());
+    let path = "/uapi/overseas-futureoption/v1/trading/order-rvsecncl";
+    assert_eq!(
+        window_requirement(path, "OTFM3003U", &json!({"FM_MKPR_CVSN_YN":"N"})).unwrap(),
+        Cancel
+    );
+    assert!(matches!(
+        window_requirement(path, "OTFM3003U", &json!({"FM_MKPR_CVSN_YN":"Y"})).unwrap(),
+        Undefined(_)
+    ));
+}

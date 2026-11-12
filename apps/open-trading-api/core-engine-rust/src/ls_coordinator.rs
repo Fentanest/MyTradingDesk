@@ -26,8 +26,8 @@ use std::sync::{
 
 /// Signed as part of the exact `/v2/execute` JSON and therefore also bound to
 /// the coordinator's request fingerprint.  Epoch seconds are absolute UTC;
-/// the ET calendar that creates these bounds lives only in
-/// `weekend_period_queue`.
+/// read-queue and order admission calendars create these bounds upstream.
+/// The coordinator only compares the signed immutable window with its clock.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct ExecutionWindow {
     pub start_utc: i64,
@@ -302,7 +302,12 @@ impl Client {
             let status = response.status();
             let text = if crate::history_cache::display_acquisition::active() {
                 crate::history_cache::display_acquisition::body(response).await?
-            } else { response.text().await.context("LS coordinator execute response body")? };
+            } else {
+                response
+                    .text()
+                    .await
+                    .context("LS coordinator execute response body")?
+            };
             if status.is_server_error() && attempt < transport_attempts {
                 tokio::time::sleep(coordinator_retry_delay(u32::from(attempt))).await;
                 continue;
@@ -390,10 +395,7 @@ fn coordinator_retry_delay(attempt: u32) -> std::time::Duration {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        coordinator_retry_delay, ExecuteRequest, ExecuteResponse,
-        ExecuteResponseWire,
-    };
+    use super::{coordinator_retry_delay, ExecuteRequest, ExecuteResponse, ExecuteResponseWire};
     use serde_json::json;
 
     #[tokio::test]
@@ -479,10 +481,24 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let client = Client::test_fixture(format!("http://{address}"));
         let body = json!({"g3204InBlock":{"gubun":"3"}});
-        let response = client.execute(ExecuteInput { tr:"g3204", lane:"background-repair/backfill", cursor:"", work_unit:"week", body:&body,
-            continuation:Continuation::new("",false), execution_window:None, max_physical_attempts:Some(1) }).await.unwrap();
+        let response = client
+            .execute(ExecuteInput {
+                tr: "g3204",
+                lane: "background-repair/backfill",
+                cursor: "",
+                work_unit: "week",
+                body: &body,
+                continuation: Continuation::new("", false),
+                execution_window: None,
+                max_physical_attempts: Some(1),
+            })
+            .await
+            .unwrap();
         assert_eq!(response.status, 200);
-        assert_eq!(serde_json::from_str::<Value>(&response.raw_payload).unwrap()["close"], 123);
+        assert_eq!(
+            serde_json::from_str::<Value>(&response.raw_payload).unwrap()["close"],
+            123
+        );
         server.abort();
     }
 
@@ -511,6 +527,4 @@ mod tests {
         value["broker_wait_ms"] = serde_json::json!("unavailable");
         let _invalid: ExecuteResponseWire = serde_json::from_value(value).unwrap();
     }
-
-
 }

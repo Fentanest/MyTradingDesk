@@ -163,7 +163,7 @@ func brokerOrderFailure(err error) (int, fiber.Map) {
 	code, hint := "result_indeterminate", "주문 결과를 확인하지 못했습니다 · 주문 내역을 확인해 주세요."
 	var denial *orderguard.Denial
 	if errors.As(err, &denial) {
-		status, code, message, hint = 400, "invalid_request", denial.Message, "주문 조건을 확인해 주세요."
+		return 422, fiber.Map{"status": "error", "message": denial.Message, "code": denial.Code, "error_code": "invalid_request", "sent": false, "blocked": true, "retryable": false, "hint": "주문이 전송되지 않았습니다."}
 	} else if status >= 400 && status < 500 && status != 408 {
 		code, hint = "invalid_request", "주문 조건을 확인해 주세요."
 	} else if match := brokerRejectionPattern.FindStringSubmatch(message); match != nil && match[2] != "0" {
