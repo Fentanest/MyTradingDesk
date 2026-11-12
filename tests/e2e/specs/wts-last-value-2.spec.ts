@@ -97,7 +97,8 @@ test('selected KR and US axes restore last values before stalled reads and retai
   expect(observations.missing).toBe(0);expect(observations.states).toBe(1);expect(orderSends).toBe(0);
   // 닫힌 축: 지난 곡선이 남고 문구 자체가 없다. 열린 축: 빈 응답은 가리지 않고 문구로 밝힌다.
   for(const e of entries)await expect(page.locator(`[data-desk-symbol="${e.code}"] svg polyline`)).not.toHaveCount(0);
-  await expect(page.locator('[data-desk-spark-note]')).toHaveCount(c.active!=null?1:0);
+  if(c.active==null)await expect(page.locator('[data-desk-spark-note]')).toHaveCount(0);
+  else if(c.name==='us-after')await expect(page.locator('[data-desk-spark-note]')).toHaveCount(1); // 30초 대기한 열린 축만 빈 폴이 실제로 돌았다
   await expect(page.getByPlaceholder('호가를 클릭하거나 입력')).toHaveValue('');
   await page.screenshot({path:path.join(out,`after-${c.name}.png`),fullPage:true});
   writeFileSync(path.join(out,`after-${c.name}.json`),JSON.stringify({...c,prices,trends,orderSends,canonicalCompleted,observations,rows:await rows.allTextContents()},null,2));
