@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -338,9 +339,9 @@ func TestDailyU9KeptValueCarriesItsQueryAsOf(t *testing.T) {
 }
 
 // Only a verified finished session is kept for dailyU9FinalTTL. An unverified core
-// answer for a past date (not provided, unparsed rows, query failure) is not a finished
-// value: delivered once, it lives dailyU9LiveTTL and the next 60s poll asks once more —
-// exactly one call per poll for that date, while a verified date is not asked again.
+// answer for a past date (not provided, unparsed rows, query failure) is never shown as
+// finished and is asked again after dailyU9UndeliveredTTL (3 min), not on every 60s poll:
+// over polls at 0,1,2,3 minutes it is asked twice, a verified date once.
 func TestDailyU9UnverifiedPastDateIsNotKeptAsFinished(t *testing.T) {
 	calls := map[string]int{}
 	var mu sync.Mutex
@@ -357,10 +358,10 @@ func TestDailyU9UnverifiedPastDateIsNotKeptAsFinished(t *testing.T) {
 		return chartCacheResponse{Health: "no_trade", Verified: true, Reason: "window_no_trade", AsOf: asof.UTC().Format(time.RFC3339), Bars: []chartCacheBar{}}, ""
 	}
 	d := &Deps{RustEngine: "http://core.invalid"}
-	for poll := 0; poll < 3; poll++ {
+	for poll := 0; poll < 4; poll++ {
 		rows := u9Rows("20261001", "20261002")
 		applyDailyU9(d, "005930", rows, u9Now.Add(time.Duration(poll)*time.Minute))
-		if rows[1].DailyDisplay.Reason == "장후 거래 없음" || rows[1].DailyDisplay.AfterClose != nil {
+		if got := rows[1].DailyDisplay; !strings.HasPrefix(got.Reason, "미확보(") || got.AfterClose != nil || got.RegularClose != nil {
 			t.Fatalf("poll %d: unverified date shown as finished: %+v", poll, rows[1].DailyDisplay)
 		}
 		time.Sleep(200 * time.Millisecond) // a re-wanted date is acquired by the worker
@@ -376,7 +377,7 @@ func TestDailyU9UnverifiedPastDateIsNotKeptAsFinished(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if calls["20261001"] != 1 || calls["20261002"] != 3 {
-		t.Fatalf("calls per date over 3 polls = %v, want verified 1 and unverified 3 (one per poll)", calls)
+	if calls["20261001"] != 1 || calls["20261002"] != 2 {
+		t.Fatalf("calls per date over polls at 0..3 min = %v, want verified 1 and unverified 2 (again only after 3 min)", calls)
 	}
 }

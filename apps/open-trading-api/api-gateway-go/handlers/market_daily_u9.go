@@ -110,9 +110,15 @@ func dailyU9EntryFresh(e dailyU9Entry, asof time.Time) bool {
 		return age < dailyU9FailTTL
 	case e.asof.Equal(asof) && dailyU9CompletedAsOf(asof) && e.r.Verified:
 		// Only a verified finished session (a confirmed no-trade window included) is
-		// kept long. An unverified core answer is a failure to read, not a result: it
-		// gets the live lifetime below and is asked again on a later poll.
+		// kept long.
 		return age < dailyU9FinalTTL
+	case e.asof.Equal(asof) && dailyU9CompletedAsOf(asof):
+		// An unverified answer for a past session is a failure to read, not a result:
+		// it stays unverified (shown with its reason, never as finished) and is asked
+		// again after dailyU9UndeliveredTTL, not on every 60s poll, so many unverified
+		// dates cannot use up the shared history budget. A forming day keeps the live
+		// lifetime below (its "so far" answer is a real-time value).
+		return age < dailyU9UndeliveredTTL
 	case e.deliveredAt.IsZero():
 		return age < dailyU9UndeliveredTTL
 	default:
