@@ -43,3 +43,24 @@ test('preopen raw zero-volume rows never replace the latest real value or its pr
   await page.screenshot({path:path.join(out,c.name+'.png'),fullPage:true});writeFileSync(path.join(out,c.name+'.json'),JSON.stringify({case:c,replies,observations,sends},null,2));await page.close();
  }
 });
+
+// Separate commit for defect12: the normal polled price owner has a market
+// trade clock even when no snapshot/stream owner is available.
+test('KR and US polled prices always show an hour-old native trade time, separately from retrieval time',async({context})=>{
+ test.setTimeout(100_000);
+ for(const market of ['kr','us'] as const){
+  const kr=market==='kr',code=kr?'000660':'AAPL',price=kr?1290000:355.99,tradeTime=kr?'195959':'165952',caption=kr?'19:59:59':'16:59:52';
+  const page=await context.newPage();await page.clock.setFixedTime(new Date('2026-11-11T23:01:45Z'));
+  await page.route('**/api/markets/watchlists/'+(kr?'domestic':'overseas'),r=>r.fulfill({json:{status:'success',data:{entries:[kr?{code,name:'SK하이닉스',exchange:'kospi'}:{symbol:code,name:'Apple',exchange:'NAS'}]}}}));
+  await page.route('**/api/markets/overseas/session-authority?*',r=>r.fulfill({json:{schema_version:1,market:'us',exchange:new URL(r.request().url()).searchParams.get('exchange')??'NAS',state:'open',reason:'fixture',as_of:Date.parse('2026-11-11T23:01:45Z')/1000,valid_until:Date.parse('2026-11-11T23:02:15Z')/1000,active_session:'after',trading_date:'2026-11-11',session_start_ts:Date.parse('2026-11-11T21:00:00Z')/1000,calendar_state:'confirmed_open',basis:'confirmed',slot_generation:'a'.repeat(64),calendar_generation:'b'.repeat(64),authority_generation:'c'.repeat(64)}}));
+  let polls=0;
+  await page.route('**/api/markets/realtime/prices?*',r=>{const u=new URL(r.request().url());if(u.searchParams.get('include_stale')==='true')return r.fulfill({json:{source:'fixture-no-snapshots',market,quote_axis:u.searchParams.get(kr?'venue':'session'),quotes:[]}});polls++;return r.fulfill({json:{quotes:[{code,present:true,market:kr?'kospi':'us-nasdaq',feed_mode:kr?'unified':undefined,session_code:kr?'nxt_after':'after',date:'20261111',trade_time:tradeTime,kor_date:kr?undefined:'20261112',kor_time:kr?undefined:'065952',tz:kr?'Asia/Seoul':'America/New_York',recv_ts:1794434395775,price,change:kr?78000:7.48,change_pct:kr?6.44:2.15,trade_volume:1,acc_volume:10000,open:price-1,high:price+1,low:price-2}]}})});
+  await page.route('**/*',r=>r.request().resourceType()==='eventsource'?r.fulfill({contentType:'text/event-stream',body:': no native stream owner\n\n'}):r.fallback());
+  await page.goto(gateway+(kr?'/trading/markets':'/trading/markets/overseas-stock'));
+  const row=page.locator(`[data-desk-symbol="${code}"]`);await expect(row).toContainText(kr?'1,290,000':'355.99');await row.click();
+  await expect(page.locator('[data-desk-current-price]')).toContainText(kr?'1,290,000':'355.99');
+  const basis=page.locator('[data-desk-price-source]').first();await expect(basis).toContainText(caption);await expect(basis).toContainText(kr?'KST':'ET');await expect(row).toContainText(caption);await expect(page.getByText(/최근 조회/).first()).toContainText('08:01');
+  const before=await basis.innerText();await page.waitForTimeout(16000);expect(await basis.innerText()).toBe(before);await expect(row).toContainText(caption);expect(polls).toBeGreaterThan(1);
+  await page.screenshot({path:path.join(out,market+'-polled-old-trade.png'),fullPage:true});writeFileSync(path.join(out,market+'-polled-old-trade.json'),JSON.stringify({price,tradeTime,caption,polls,label:await basis.innerText(),retrieval:'08:01 KST'},null,2));await page.close();
+ }
+});

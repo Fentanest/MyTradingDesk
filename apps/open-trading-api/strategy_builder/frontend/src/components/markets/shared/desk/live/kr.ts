@@ -317,6 +317,7 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   if (codes.length === 0) throw new Error("조회할 종목이 없습니다");
 
   const quotes = new Map<string, PriceData>();
+  const quoteFrames = new Map<string, LsTickFrame>();
   try {
     // 활성 세션 축을 넘긴다 — 버스가 그 축을 싣지 않으면 게이트웨이가
     // present:false 로 비우고 그대로 unavailable로 남긴다.
@@ -327,7 +328,7 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     for (const quote of ls.quotes ?? []) {
       // buildLsPriceData 는 LS feed_mode 를 그대로 축으로 쓴다 — 라벨 위조 없음.
       const built = buildLsPriceData(quote, ctx.session as SessionQuoteMarket);
-      if (built) quotes.set(built.code, built.data);
+      if (built) { quotes.set(built.code, built.data); quoteFrames.set(built.code, quote); }
     }
   } catch (error) {
     if (ctx.signal?.aborted) throw error;
@@ -345,6 +346,7 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       code: entry.code, name: entry.name, exchange: entry.exchange,
       price: quotes.get(entry.code)?.price ?? null,
       rate: quotes.get(entry.code)?.change_rate ?? null,
+      quoteFrame: quoteFrames.get(entry.code), quoteValidatedAt: quotes.has(entry.code) ? Date.now() : undefined,
     }));
     overlay.watchlistStatus = { state: entries.length ? "ready" : "empty" };
   } else {

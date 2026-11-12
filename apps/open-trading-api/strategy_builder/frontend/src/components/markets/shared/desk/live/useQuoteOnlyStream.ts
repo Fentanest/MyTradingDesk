@@ -183,7 +183,7 @@ function requestedQuoteAfter(candidate: DeskLiveQuoteSnapshot, current: DeskLive
 }
 
 export function quoteSourceLabel(
-  quote: DeskLiveQuoteSnapshot | null | undefined,
+  quote: Pick<DeskLiveQuoteSnapshot, "axis" | "source" | "priceDate" | "quotedAt" | "basisStart" | "basisSession"> | null | undefined,
   market: MarketId,
   requestedAxis?: DeskLiveAxis | null,
 ): string | null {
@@ -199,7 +199,8 @@ export function quoteSourceLabel(
   if ((quote.source === "daily_close" || quote.source === "daily_close_full")) {
     return `${scope}${quote.source === "daily_close_full" ? "일봉 종가" : market === "kr" && quote.axis !== "J" ? "일봉 종가" : "정규장 종가"} · ${quote.priceDate || "거래일 없음"}`;
   }
-  let when = quote.priceDate || "시각 없음";
+  if (quote.quotedAt == null) return `${scope}시세 기준 · ${quote.priceDate || "거래일 미제공"} · 체결 시각 미제공`;
+  let when = quote.priceDate;
   if (quote.quotedAt != null) {
     when = new Intl.DateTimeFormat("ko-KR", {
       timeZone: marketRulesFor(market).timeZone,
