@@ -7,6 +7,8 @@
 # docker CLI)는 커밋된 생성물과 같은 판을 쓰도록 호스트 설치본을 읽기 전용으로 붙인다.
 # 호스트 node 가 시스템 디렉터리(/usr/bin 등)에 있으면 이미지의 nodejs 를 쓴다.
 set -euo pipefail
+# 호출 환경의 저장소 지정 변수는 -C 를 무시한다 — 마운트할 git 공통 디렉터리는 이 저장소의 것이어야 한다.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 dockerfile="${ROOT}/apps/tradingagents/Dockerfile"

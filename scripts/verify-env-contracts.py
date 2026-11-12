@@ -18,9 +18,18 @@ from __future__ import annotations
 
 import argparse
 import re
+import os
 import subprocess
 import sys
 from pathlib import Path
+
+# 저장소 지정 환경 변수는 cwd/-C 를 무시하고 다른 저장소를 읽거나 쓴다 — 판정에 쓰는 git 호출에서 제거한다.
+_GIT_REPOSITORY_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+                       "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX")
+
+
+def _git_env():
+    return {k: v for k, v in os.environ.items() if k not in _GIT_REPOSITORY_ENV}
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ROOT_ENV = REPO_ROOT / ".env"
@@ -372,6 +381,7 @@ def tracked_reference_tokens() -> set[str]:
         cwd=REPO_ROOT,
         check=True,
         stdout=subprocess.PIPE,
+        env=_git_env(),
     )
     excluded = {path.relative_to(REPO_ROOT) for path in ENV_PATHS}
     excluded.add(Path("scripts/verify-env-contracts.py"))
