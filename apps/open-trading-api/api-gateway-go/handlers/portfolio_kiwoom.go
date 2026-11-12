@@ -27,27 +27,13 @@ func fetchKiwoomLedgerPages(ctx context.Context, client *kiwoom.Client, profile 
 	if client == nil {
 		return nil, fmt.Errorf("kiwoom client unavailable")
 	}
-	merged := map[string]any{"trst_ovrl_trde_prps_array": []any{}}
-	nextKey := ""
-	for page := 0; page < 100; page++ {
-		_, raw, continuation, err := client.CallWithContinuation(ctx, profile, "/api/dostk/acnt", "kt00015", body, nextKey)
-		if err != nil {
-			return nil, err
-		}
-		rows, ok := raw["trst_ovrl_trde_prps_array"].([]any)
-		if !ok {
-			return nil, fmt.Errorf("kiwoom kt00015 rows unavailable")
-		}
-		merged["trst_ovrl_trde_prps_array"] = append(merged["trst_ovrl_trde_prps_array"].([]any), rows...)
-		if !continuation.More {
-			return merged, nil
-		}
-		if continuation.NextKey == "" || continuation.NextKey == nextKey {
-			return nil, fmt.Errorf("kiwoom kt00015 invalid continuation")
-		}
-		nextKey = continuation.NextKey
+	// kt00015 is a 1 request/second domestic account TR with up to 100 pages;
+	// received pages are kept between calls (see kiwoomResumablePages).
+	merged, err := kiwoomResumablePages(ctx, client, profile, "kt00015", body, "trst_ovrl_trde_prps_array", 100)
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("kiwoom kt00015 exceeded 100 continuation pages")
+	return merged, nil
 }
 
 func kiwoomLedgerRequest(startDate, endDate string) map[string]any {

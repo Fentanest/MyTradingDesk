@@ -309,6 +309,11 @@ func (source gatewayPortfolioSource) fetchKiwoom(ctx context.Context, startDate,
 			if err != nil && domestic == nil {
 				return fmt.Errorf("kiwoom domestic balance: %w", err)
 			}
+			var inProgress *kiwoomPagesInProgress
+			if errors.As(err, &inProgress) {
+				// Pages already received are kept; the next refresh resumes.
+				account.Warnings = append(account.Warnings, fmt.Sprintf("kiwoom KRW holdings in progress: %d pages received", inProgress.Received))
+			}
 			holdings, _, normalizeErr := kiwoomNormalizeBalance(domestic)
 			setPortfolioHoldingsCoverage(&account, "KRW", err == nil && normalizeErr == nil && portfolioHoldingRowsValid(domestic, "acnt_evlt_remn_indv_tot", "rmnd_qty", "evlt_amt", "cur_prc", "pur_pric"))
 			account.Holdings = append(account.Holdings, portfolioDomesticHoldings(holdings, account.AsOf)...)

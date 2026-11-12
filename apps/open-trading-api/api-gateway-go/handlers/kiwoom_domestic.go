@@ -3,11 +3,13 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -750,6 +752,48 @@ func (b kiwoomBroker) ProductAccount(c *fiber.Ctx, d *Deps, product BrokerProduc
 	return handleOverseasBrokerAccount(c, d, b, operation)
 }
 
+// kiwoomPagesInProgress reports a paged account query that is not complete yet.
+// The pages received so far are kept (kiwoomPageStates) and the next call for
+// the same query resumes from the saved continuation key instead of page 1.
+type kiwoomPagesInProgress struct {
+	Received int
+	Cause    error
+}
+
+func (e *kiwoomPagesInProgress) Error() string {
+	return fmt.Sprintf("조회 진행 중: %d쪽 수신", e.Received)
+}
+func (e *kiwoomPagesInProgress) Unwrap() error { return e.Cause }
+
+const (
+	kiwoomAccountMaxPages  = 20
+	kiwoomPageResumeWindow = 90 * time.Second
+)
+
+// Cause: Kiwoom allows 1 request/second for domestic account TRs (notice 68,
+// 2026-11-12 18:00), so a 20-page balance needs 20+ seconds while a refresh has a
+// fixed 25 s budget shared with other account TRs; restarting at page 1 each
+// refresh could never finish. Progress is therefore retained between calls.
+type kiwoomPageState struct {
+	merged   map[string]any
+	rows     []any
+	key      string
+	pages    int
+	seen     map[string]bool
+	seenRows map[string]bool
+	at       time.Time
+}
+
+var kiwoomPageStates = struct {
+	sync.Mutex
+	states map[string]*kiwoomPageState
+}{states: map[string]*kiwoomPageState{}}
+
+func kiwoomPageStateKey(client *kiwoom.Client, profile, tr, rowsKey string, body map[string]any) string {
+	encoded, _ := json.Marshal(body)
+	return fmt.Sprintf("%p|%s|%s|%s|%s", client, profile, tr, rowsKey, encoded)
+}
+
 func kiwoomPendingPages(ctx context.Context, client *kiwoom.Client, profile string) (map[string]any, error) {
 	return kiwoomDomesticPages(ctx, client, profile, "ka10075",
 		map[string]any{"all_stk_tp": "0", "trde_tp": "0", "stex_tp": "0", "stk_cd": ""}, "oso")
@@ -758,17 +802,53 @@ func kiwoomPendingPages(ctx context.Context, client *kiwoom.Client, profile stri
 // A partial result is returned only alongside an error, for portfolio coverage.
 // Desktop callers must not cache it as a complete account or pending list.
 func kiwoomDomesticPages(ctx context.Context, client *kiwoom.Client, profile, tr string, body map[string]any, rowsKey string, onPage ...func()) (map[string]any, error) {
+	return kiwoomResumablePages(ctx, client, profile, tr, body, rowsKey, kiwoomAccountMaxPages, onPage...)
+}
+
+func kiwoomResumablePages(ctx context.Context, client *kiwoom.Client, profile, tr string, body map[string]any, rowsKey string, maxPages int, onPage ...func()) (map[string]any, error) {
 	if client == nil {
 		return nil, fmt.Errorf("조회 실패")
 	}
-	var merged map[string]any
-	rows := []any{}
-	key := ""
-	seen, seenRows := map[string]bool{"": true}, map[string]bool{}
-	for page := 0; page < 20; page++ {
-		_, raw, cont, err := client.CallWithContinuation(ctx, profile, "/api/dostk/acnt", tr, body, key)
+	stateKey := kiwoomPageStateKey(client, profile, tr, rowsKey, body)
+	// A walker takes ownership of the saved progress (concurrent walks of the
+	// same query start fresh) and puts it back only when interrupted.
+	kiwoomPageStates.Lock()
+	st := kiwoomPageStates.states[stateKey]
+	delete(kiwoomPageStates.states, stateKey)
+	kiwoomPageStates.Unlock()
+	if st != nil && time.Since(st.at) > kiwoomPageResumeWindow {
+		st = nil
+	}
+	if st == nil {
+		st = &kiwoomPageState{rows: []any{}, seen: map[string]bool{"": true}, seenRows: map[string]bool{}}
+	}
+	drop := func() {}
+	keep := func() {
+		kiwoomPageStates.Lock()
+		kiwoomPageStates.states[stateKey] = st
+		kiwoomPageStates.Unlock()
+	}
+	snapshot := func() map[string]any {
+		if st.merged == nil {
+			return nil
+		}
+		out := make(map[string]any, len(st.merged))
+		for k, v := range st.merged {
+			out[k] = v
+		}
+		out[rowsKey] = append([]any(nil), st.rows...)
+		return out
+	}
+	for st.pages < maxPages {
+		_, raw, cont, err := client.CallWithContinuation(ctx, profile, "/api/dostk/acnt", tr, body, st.key)
 		if err != nil {
-			return merged, err
+			if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+				// Keep the pages already received; the next call resumes here.
+				keep()
+				return snapshot(), &kiwoomPagesInProgress{Received: st.pages, Cause: err}
+			}
+			drop()
+			return snapshot(), err
 		}
 		values, ok := raw[rowsKey].([]any)
 		// ka10075 oso is optional (Required N); an absent list on success is empty.
@@ -776,35 +856,43 @@ func kiwoomDomesticPages(ctx context.Context, client *kiwoom.Client, profile, tr
 			values, ok = []any{}, true
 		}
 		if !ok {
-			return merged, fmt.Errorf("조회 실패")
+			drop()
+			return snapshot(), fmt.Errorf("조회 실패")
 		}
 		for _, value := range values {
 			if _, ok := value.(map[string]any); !ok {
-				return merged, fmt.Errorf("조회 실패")
+				drop()
+				return snapshot(), fmt.Errorf("조회 실패")
 			}
 		}
 		signature, _ := json.Marshal(values)
-		if len(values) > 0 && seenRows[string(signature)] {
-			return merged, fmt.Errorf("조회 미완료")
+		if len(values) > 0 && st.seenRows[string(signature)] {
+			drop()
+			return snapshot(), fmt.Errorf("조회 미완료")
 		}
-		seenRows[string(signature)] = true
+		st.seenRows[string(signature)] = true
 		for _, observe := range onPage {
 			observe()
 		}
-		if merged == nil {
-			merged = raw
+		if st.merged == nil {
+			st.merged = raw
 		}
-		rows = append(rows, values...)
-		merged[rowsKey] = rows
+		st.rows = append(st.rows, values...)
+		st.pages++
+		st.at = time.Now()
 		if !cont.More {
-			return merged, nil
+			out := snapshot()
+			drop()
+			return out, nil
 		}
-		if seen[cont.NextKey] {
-			return merged, fmt.Errorf("조회 미완료")
+		if st.seen[cont.NextKey] {
+			drop()
+			return snapshot(), fmt.Errorf("조회 미완료")
 		}
-		seen[cont.NextKey], key = true, cont.NextKey
+		st.seen[cont.NextKey], st.key = true, cont.NextKey
 	}
-	return merged, fmt.Errorf("조회 미완료")
+	drop()
+	return snapshot(), fmt.Errorf("조회 미완료")
 }
 
 func kiwoomOrderVenue(row map[string]any) string {
