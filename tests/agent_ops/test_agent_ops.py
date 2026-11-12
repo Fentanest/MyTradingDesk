@@ -39,7 +39,8 @@ class RepoFixture(unittest.TestCase):
         (self.root/'src/search.py').write_text('def search():\n    return 2\n')
     def tearDown(self):self.temp.cleanup()
     def git(self,*args):
-        p=subprocess.run(['git',*args],cwd=self.root,text=True,capture_output=True,check=True);return p.stdout.strip()
+        env={k:v for k,v in os.environ.items() if k not in('GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE','GIT_COMMON_DIR','GIT_OBJECT_DIRECTORY','GIT_ALTERNATE_OBJECT_DIRECTORIES','GIT_NAMESPACE','GIT_PREFIX')}
+        p=subprocess.run(['git','-C',str(self.root),*args],env=env,text=True,capture_output=True,check=True);return p.stdout.strip()
     def write_config(self):(self.root/'docs/agent-ops-config.json').write_text(json.dumps(self.config))
 
 

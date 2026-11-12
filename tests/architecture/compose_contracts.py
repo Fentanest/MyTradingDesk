@@ -280,9 +280,50 @@ elif args[0] == "inspect":
 '''
 
 
+# Variables that make git ignore the directory it is run in and act on another repository.
+# A fixture helper that inherits them from the caller writes into that repository.
+GIT_REPOSITORY_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+                      "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX")
+
+
+def _git_env():
+    return {k: v for k, v in os.environ.items() if k not in GIT_REPOSITORY_ENV}
+
+
 def _git(cwd, *args):
-    return subprocess.check_output(["git", "-c", "user.name=contract", "-c", "user.email=contract@example.invalid",
-                                    "-c", "commit.gpgsign=false", *args], cwd=cwd, text=True).strip()
+    return subprocess.check_output(["git", "-C", str(cwd), "-c", "user.name=contract",
+                                    "-c", "user.email=contract@example.invalid",
+                                    "-c", "commit.gpgsign=false", *args], env=_git_env(), text=True).strip()
+
+
+def test_fixture_git_helper_ignores_inherited_repository_variables(tmp_path, monkeypatch):
+    """GIT_DIR from the caller must not redirect fixture git calls into another repository.
+
+    Both repositories are throwaway: `other` plays the repository the caller's environment points at.
+    """
+    other, fixture = tmp_path / "other", tmp_path / "fixture"
+    other.mkdir()
+    fixture.mkdir()
+    clean = _git_env()
+    for args in (("init", "-q"), ("-c", "user.name=a", "-c", "user.email=a@example.invalid",
+                                  "commit", "-q", "--allow-empty", "-m", "base")):
+        subprocess.run(["git", "-C", str(other), *args], env=clean, check=True)
+
+    def snapshot():
+        return ((other / ".git/config").read_text(), (other / ".git/HEAD").read_text(),
+                subprocess.check_output(["git", "-C", str(other), "rev-parse", "HEAD"], env=clean, text=True),
+                subprocess.check_output(["git", "-C", str(other), "count-objects"], env=clean, text=True))
+
+    before = snapshot()
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(other / ".git/index"))
+    (fixture / "f.txt").write_text("x", encoding="utf-8")
+    _git(fixture, "init", "-q")
+    _git(fixture, "add", "-A")
+    _git(fixture, "commit", "-q", "-m", "fixture")
+    assert (fixture / ".git").is_dir()
+    assert snapshot() == before
 
 
 def _deploy_harness(tmp_path):
@@ -323,7 +364,7 @@ def _deploy_harness(tmp_path):
     (bin_dir / "docker").write_text(_DEPLOY_DOCKER_MOCK)
     (bin_dir / "docker").chmod(0o755)
     calls = tmp_path / "calls.jsonl"
-    env = os.environ.copy()
+    env = _git_env()
     env.update(
         PATH=f"{bin_dir}:{env['PATH']}", MOCK_CALL_LOG=str(calls),
         MOCK_TSV=str(tmp_path / "scripts/source-build-images.tsv"),
@@ -331,8 +372,7 @@ def _deploy_harness(tmp_path):
         MOCK_FAIL_WAIT=str(tmp_path / "fail-wait-once"),
         MOCK_REVISION=_git(tmp_path, "rev-parse", "HEAD"),
     )
-    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "IMAGE_REVISION"):
-        env.pop(key, None)
+    env.pop("IMAGE_REVISION", None)
 
     def deploy(*, expect_ok: bool = True) -> dict[str, str]:
         """Run one deploy; return the fingerprints exported to the last compose up."""
