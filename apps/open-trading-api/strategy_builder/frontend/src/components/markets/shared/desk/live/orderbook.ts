@@ -150,9 +150,19 @@ export function ladderBarWidth(qty: number, peak: number): string {
   return `${Math.min(100, (qty / peak) * 100)}%`;
 }
 
+/** 종목·축별 마지막 실시간 등록 결과(실패 사유, 성공이면 지움). 표시는 등록을 기다리지 않으므로 늦게 온 실패도 다음 조회에 사유로 실린다. */
+const registrationFailures = new Map<string, string>();
+
 /** P12 display endpoint: identity, original date and time come from the response. */
 export async function fetchLastDeskOrderbook(ctx: DeskLiveContext, market: "kr" | "us", register?: () => Promise<unknown>): Promise<DeskDomainPatch> {
-  if (register) void register().catch(() => { /* Last observation display does not wait for demand registration. */ });
+  const regKey = `${market}:${ctx.session}:${ctx.code}`;
+  if (register) {
+    // 마지막 관측 표시는 등록을 기다리지 않는다. 그러나 등록 실패는 삼키지 않고 사유로 남겨 화면에 싣는다.
+    void register().then(
+      () => { registrationFailures.delete(regKey); },
+      (error: unknown) => { registrationFailures.set(regKey, error instanceof Error && error.message ? error.message : "원인 미상"); },
+    );
+  }
   const axis = market === "kr" ? ({ J: "krx", NX: "nxt", UN: "unified" } as Record<string, string>)[ctx.session]
     : ctx.session === "pre" ? "premarket" : ctx.session || "regular";
   if (!axis) throw new Error("호가 조회 실패");
@@ -171,8 +181,10 @@ export async function fetchLastDeskOrderbook(ctx: DeskLiveContext, market: "kr" 
     response = error.payload as unknown as Response;
     response = { ...response, query_failed: true };
   }
-  const book = response.market === market && response.quote_axis === axis
+  const axisMatches = response.market === market && response.quote_axis === axis;
+  const book = axisMatches
     ? response.orderbooks?.find(row => row.stock_code === ctx.code && row.quote_axis === axis && row.present) : undefined;
+  if (!axisMatches) throw new Error(`호가 축 불일치(요청 ${market}/${axis} · 응답 ${response.market}/${response.quote_axis})`);
   if (!book) {
     const absent = response.market === market && response.quote_axis === axis && !response.query_failed &&
       response.orderbooks?.some(row => row.stock_code === ctx.code && row.quote_axis === axis &&
@@ -182,7 +194,12 @@ export async function fetchLastDeskOrderbook(ctx: DeskLiveContext, market: "kr" 
   }
   if (!book.price_date || !book.source) throw new Error("호가 자료 확인 필요");
   const { asks, bids } = buildLsLadder(book);
-  if (!asks.length && !bids.length) throw new Error("호가 자료 없음");
+  if (!asks.length && !bids.length) throw new Error("호가 자료 없음(빈 호가)");
+  // 저장된 마지막 호가는 보조 표시로 남기되, 조회·등록 실패 사실과 사유를 함께 싣는다.
+  const failures = [
+    response.query_failed || book.query_failed ? "호가 조회 오류 — 마지막 관측값을 표시 중" : null,
+    registrationFailures.has(regKey) ? `실시간 호가 등록 실패(${registrationFailures.get(regKey)}) — 마지막 관측값을 표시 중` : null,
+  ].filter((reason): reason is string => reason !== null);
   const zone = market === "us" ? "America/New_York" : "Asia/Seoul";
   const when = book.quoted_at && Number.isFinite(Date.parse(book.quoted_at))
     ? new Intl.DateTimeFormat("ko-KR", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(new Date(book.quoted_at))
@@ -195,7 +212,7 @@ export async function fetchLastDeskOrderbook(ctx: DeskLiveContext, market: "kr" 
       orderEntryOnly: false, displayOnly: true, priceDate: book.price_date, quotedAt: book.quoted_at, source: book.source,
       sessionLabel: ({ krx: "KRX", nxt: "NXT", unified: "통합", regular: "정규장", premarket: "프리마켓", after: "애프터마켓", daytime: "주간거래" } as Record<string, string>)[axis],
       ...(market === "kr" ? { axis: ctx.session as "J" | "NX" | "UN" } : {}),
-      error: null,
+      error: failures.join(" · ") || null,
     } },
     partialNote: undefined,
   };

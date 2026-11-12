@@ -33,13 +33,13 @@ test('restored execution strength is displayed independently of book availabilit
  }
 });
 
-test('last book returns without waiting for demand registration, with query failure retained only as diagnostics',async t=>{
+test('last book returns without waiting for demand registration, and surfaces the query failure reason next to the stored book',async t=>{
  const {fetchLastDeskOrderbook}=await import('./orderbook');
  const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original});let registered=0;
  globalThis.fetch=async input=>{const u=new URL(String(input),'http://fixture');const axis=u.searchParams.get('venue')??u.searchParams.get('session');const market=u.searchParams.get('market');return Response.json({market,quote_axis:axis,query_failed:true,orderbooks:[{stock_code:'ONE',quote_axis:axis,present:true,price_date:'2026-11-11',quoted_at:'2026-11-11T06:45:41Z',source:'feed_snapshot',ask_prices:[101],ask_volumes:[9],bid_prices:[100],bid_volumes:[6],query_failed:true}]})};
  for(const [market,session] of [['kr','UN'],['us','regular']] as const){
   const patch=await fetchLastDeskOrderbook({code:'ONE',session,timeframe:'D'},market,()=>{registered++;return new Promise(()=>{})});
-  assert.equal(patch.overlay.asks?.[0].px,101);assert.equal(patch.overlay.orderbookMeta?.displayOnly,true);assert.equal(patch.overlay.orderbookMeta?.error,null);assert.equal(patch.partialNote,undefined);
+  assert.equal(patch.overlay.asks?.[0].px,101);assert.equal(patch.overlay.orderbookMeta?.displayOnly,true);assert.match(patch.overlay.orderbookMeta?.error??'',/호가 조회 오류/);assert.equal(patch.partialNote,undefined);
  }
  assert.equal(registered,2);
 });
