@@ -347,7 +347,7 @@ function DeskChartPanelImpl({
   onRetry?: () => void;
 }) {
   const historyKey = `${presentation.id}:${instrument.code}:${selectedSession}:${timeframe}`;
-  const [history, setHistory] = useState<{ key: string; rows: DeskCandle[]; officialRows: DeskCandle[]; state: string }>({ key: historyKey, rows: [], officialRows: [], state: "" });
+  const [history, setHistory] = useState<{ key: string; rows: DeskCandle[]; officialRows: DeskCandle[]; state: string; note?: string }>({ key: historyKey, rows: [], officialRows: [], state: "" });
   const historyRequest = useRef<AbortController | null>(null);
   const requestOlderRef = useRef<() => void>(() => {});
   const historyArmed = useRef(false);
@@ -383,7 +383,8 @@ function DeskChartPanelImpl({
         exchange: instrument.exchange, timeframe, before: combined[0].time, beforeTradingDate: combined[0].tradingDate }, { signal: abort.signal })
         .then(older => { if (!abort.signal.aborted) setHistory(prev => prev.key !== historyKey ? prev : ({ ...prev,
           rows: normalizeCandleSeries([...older.candles, ...prev.rows]),
-          officialRows: normalizeCandleSeries([...older.officialCandles, ...prev.officialRows]), state: older.candles.length ? "" : "end" })); })
+          officialRows: normalizeCandleSeries([...older.officialCandles, ...prev.officialRows]), state: older.candles.length ? "" : "end",
+          note: older.partialNote || prev.note })); })
         .catch(error => { if (!abort.signal.aborted) setHistory(prev => prev.key !== historyKey ? prev : ({ ...prev,
           state: "failed" })); })
         .finally(() => { if (historyRequest.current === abort) historyRequest.current = null; });
@@ -1294,6 +1295,7 @@ function DeskChartPanelImpl({
         </button>
       </div>
 
+      {history.key === historyKey && history.note && <div className="ds-caption" role="status" data-desk-history-partial="">과거 일부만 받음 · {history.note}</div>}
       {history.key === historyKey && history.state && <div className="ds-caption" role="status">
         {history.state === "loading" ? "과거 시세 불러오는 중" : history.state === "end" ? "이전 자료 없음" : "과거 시세 조회 실패"}
         {history.state === "failed" && <button onClick={() => requestOlderRef.current()}>다시 조회</button>}
