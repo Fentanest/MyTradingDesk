@@ -48,3 +48,25 @@ func TestTrendAxisOpenFollowsServerSessions(t *testing.T) {
 		t.Fatal("nxt boundary")
 	}
 }
+
+// 이번 세션 점이 2개 이상이어도 기록기가 지금 건너뛰고 있으면 사유를 싣는다(2점 덮개 금지).
+func TestTrendSnapshotReportsSkipEvenWithTwoPoints(t *testing.T) {
+	r := &MarketTrendRecorder{root: t.TempDir(), config: map[string]marketTrendWatchlistConfig{}, cache: map[string]marketTrendSeriesFile{}}
+	r.config[trendConfigKey("u", "prod")] = marketTrendWatchlistConfig{Domestic: []DomesticTrendWatchlistEntry{{Code: "005930"}}}
+	now := time.Date(2026, 11, 10, 1, 0, 0, 0, time.UTC)
+	for _, at := range []time.Time{now.Add(-time.Minute), now.Add(-30 * time.Second)} {
+		if err := r.appendSeriesPoint("u", "prod", "domestic", "regular", "A005930", "", "", "2026-11-10", at, 70000); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.noteTrendSkip(trendSkipKey("u", "prod", "domestic", "regular", "A005930"), "domestic", "regular", "A005930", "bus_read_failed")
+	s, err := r.todaySnapshotAt(now, "u", "prod", "domestic", "regular", map[string]struct{}{"A005930": {}})
+	if err != nil || s.Skipped["A005930"] != "bus_read_failed" {
+		t.Fatalf("현재 기록 실패가 2점 때문에 숨겨짐: %+v %v", s.Skipped, err)
+	}
+	r.noteTrendSkip(trendSkipKey("u", "prod", "domestic", "regular", "A005930"), "domestic", "regular", "A005930", "")
+	s, _ = r.todaySnapshotAt(now, "u", "prod", "domestic", "regular", map[string]struct{}{"A005930": {}})
+	if len(s.Skipped) != 0 {
+		t.Fatalf("기록에 성공하면 사유가 사라져야 한다: %+v", s.Skipped)
+	}
+}

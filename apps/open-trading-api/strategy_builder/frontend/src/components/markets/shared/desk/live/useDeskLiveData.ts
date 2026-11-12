@@ -1588,9 +1588,9 @@ export function useDeskLiveData({
             sparkBasisByCode: snap.basis,
           }));
         }
-        const retained = codes.every(code => (sparkStore.get(code)?.seed.length ?? 0) >= 2);
+        const hasCurve = codes.some(code => (sparkStore.get(code)?.seed.length ?? 0) >= 2);
         const note = sparkNoteFor({
-          codes, retained, timeZone: rules.timeZone, sessionOpen: result.sessionOpen,
+          codes, hasCurve, timeZone: rules.timeZone, sessionOpen: result.sessionOpen,
           lastEndTs: code => sparkStore.get(code)?.seedEndTs ?? 0,
           skipped: result.skipped, resultNote: result.note,
         });
@@ -1601,7 +1601,7 @@ export function useDeskLiveData({
         // 않는다(가격/등락은 폴·스트림이 따로 채운다). 사유만 남기고 물러선다.
         if (poll.sessionOpen === false) poll.delayMs = Math.min(poll.delayMs * 2, SPARK_SEED_POLL_MAX_MS);
         const message = sparkNoteFor({
-          codes, retained: false, timeZone: rules.timeZone, sessionOpen: poll.sessionOpen,
+          codes, hasCurve: codes.some(code => (sparkStore.get(code)?.seed.length ?? 0) >= 2), timeZone: rules.timeZone, sessionOpen: poll.sessionOpen,
           lastEndTs: code => sparkStore.get(code)?.seedEndTs ?? 0,
           error: errorMessage(error, "추세선 조회 실패"),
         });

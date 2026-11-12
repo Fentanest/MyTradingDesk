@@ -84,9 +84,9 @@ type marketTrendSnapshot struct {
 	// SessionOpen 은 요청한 축이 **서버 시계·세션 권위로** 지금 열려 있는가다.
 	// 화면은 브라우저 시계가 아니라 이 값으로 "장중 수신 장애"와 "장 닫힘의 지난 기록"을 가른다.
 	SessionOpen bool `json:"session_open"`
-	// Skipped 는 축이 열려 있는데 이번 세션 기록이 2점 미만인 종목의 사유다
-	// (심볼 → 기록기가 건너뛴 사유 또는 not_configured). 기록기가 정상 대기
-	// 중인 종목(건너뛴 사유 없음)은 넣지 않는다.
+	// Skipped 는 축이 열려 있을 때 기록기가 **지금** 건너뛰고 있는 종목의 사유다
+	// (심볼 → 사유 또는 not_configured). 기록된 점 개수와 무관하다 — 기록에 성공하면
+	// 사유가 지워지므로 남아 있다는 것이 현재 실패 중이라는 뜻이다.
 	Skipped map[string]string `json:"skipped,omitempty"`
 }
 
@@ -364,7 +364,6 @@ func (r *MarketTrendRecorder) TodaySnapshot(userID, tradeMode, market, session s
 
 func (r *MarketTrendRecorder) todaySnapshotAt(now time.Time, userID, tradeMode, market, session string, symbolFilter map[string]struct{}) (marketTrendSnapshot, error) {
 	requestedSession := session
-	currentOK := map[string]bool{}
 	configured := map[string]struct{}{}
 	cfg := r.configFor(userID, tradeMode)
 	date := now.In(kstZone).Format("2006-01-02")
@@ -390,7 +389,6 @@ func (r *MarketTrendRecorder) todaySnapshotAt(now time.Time, userID, tradeMode, 
 		}
 		configured[entry.symbol] = struct{}{}
 		file, ok := r.loadSeriesFile(userID, tradeMode, market, session, entry.exchange, entry.symbol, date)
-		currentOK[entry.symbol] = ok && len(file.Points) >= 2
 		if !ok || len(file.Points) < 2 {
 			// Display the last recorded session when today's requested window is empty.
 			// Each series retains its actual session/date; never relabel old points as today.
@@ -435,9 +433,7 @@ func (r *MarketTrendRecorder) todaySnapshotAt(now time.Time, userID, tradeMode, 
 					continue
 				}
 			}
-			if currentOK[entry.symbol] {
-				continue
-			}
+			// 점 개수와 무관하다 — 기록기가 지금 건너뛰고 있으면(성공하면 사유가 지워진다) 사유를 싣는다.
 			if reason := r.trendSkipReason(trendSkipKey(userID, tradeMode, market, skipSession, entry.symbol)); reason != "" {
 				if skipped == nil {
 					skipped = map[string]string{}
@@ -446,7 +442,7 @@ func (r *MarketTrendRecorder) todaySnapshotAt(now time.Time, userID, tradeMode, 
 			}
 		}
 		for symbol := range symbolFilter {
-			if _, known := configured[symbol]; known || currentOK[symbol] {
+			if _, known := configured[symbol]; known {
 				continue
 			}
 			if skipped == nil {

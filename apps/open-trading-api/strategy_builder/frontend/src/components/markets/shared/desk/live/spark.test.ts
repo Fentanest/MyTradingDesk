@@ -315,11 +315,11 @@ import { sparkNoteFor } from "./spark";
 
 const KST = "Asia/Seoul";
 const END = Date.UTC(2026, 10, 10, 0, 31); // 09:31 KST
-const base = { codes: ["005930", "000660"], lastEndTs: (c: string) => (c === "005930" ? END : 0), retained: true, timeZone: KST };
+const base = { codes: ["005930", "000660"], lastEndTs: (c: string) => (c === "005930" ? END : 0), hasCurve: true, timeZone: KST };
 
 test("sparkNoteFor: 열린 축 + 기록 건너뜀 → 수신 끊김·마지막 기록 시각·사유", () => {
-  const note = sparkNoteFor({ ...base, sessionOpen: true, skipped: { "005930": "bus_quote_absent" } });
-  assert.equal(note, "005930 수신 끊김 · 마지막 기록 09:31 (시세 버스에 이 종목 없음)");
+  const note = sparkNoteFor({ ...base, sessionOpen: true, skipped: { "005930": "bus_read_failed" } });
+  assert.equal(note, "005930 수신 끊김 · 마지막 기록 09:31 (시세 버스 조회 실패)");
 });
 
 test("sparkNoteFor: 닫힌 축 → 지난 기록 유지, 문구 없음", () => {
@@ -333,6 +333,10 @@ test("sparkNoteFor: 열린 축에서 시드가 남아 있어도 서버 결손 no
 test("sparkNoteFor: 조회 실패 — 열린 축은 수신 끊김, 그 밖은 실패 문구, 둘 다 마지막 기록 시각", () => {
   assert.equal(sparkNoteFor({ ...base, error: "추세선 조회 실패", sessionOpen: true }), "수신 끊김 · 마지막 기록 09:31 · 추세선 조회 실패");
   assert.equal(sparkNoteFor({ ...base, error: "추세선 조회 실패" }), "추세선 조회 실패 · 마지막 기록 09:31");
+  // 닫힌 축 + 저장 곡선 있음 + 조회 실패 → 문구 없이 지난 기록
+  assert.equal(sparkNoteFor({ ...base, error: "추세선 조회 실패", sessionOpen: false }), null);
+  // 닫힌 축인데 곡선이 아예 없으면 사유 한 줄
+  assert.equal(sparkNoteFor({ ...base, hasCurve: false, error: "추세선 조회 실패", sessionOpen: false }), "추세선 조회 실패 · 마지막 기록 09:31");
 });
 
 test("sparkNoteFor: 30초 주기 3회 같은 입력이면 문구가 변하지 않는다", () => {
@@ -348,4 +352,19 @@ test("fetchSparkSeeds: 서버의 sessionOpen·skipped 를 데스크 코드로 �
   });
   assert.equal(result.sessionOpen, true);
   assert.deepEqual(result.skipped, { "005930": "bus_quote_absent" });
+});
+
+test("sparkNoteFor: 정상일 수 있는 사유(체결 전·무거래·세션 전환)는 수신 끊김이 아니라 새 체결 대기", () => {
+  for (const reason of ["bus_quote_absent", "bus_quote_not_from_trading_day", "bus_quote_other_session"]) {
+    const note = sparkNoteFor({ ...base, sessionOpen: true, skipped: { "005930": reason } })!;
+    assert.match(note, /새 체결 대기/);
+    assert.doesNotMatch(note, /수신 끊김/);
+  }
+  for (const reason of ["bus_read_failed", "bus_venue_not_served", "exchange_missing"]) {
+    assert.match(sparkNoteFor({ ...base, sessionOpen: true, skipped: { "005930": reason } })!, /수신 끊김/);
+  }
+});
+
+test("sparkNoteFor: 닫힌 축 + 곡선 있음이면 서버 결손 note 도 문구로 내지 않는다", () => {
+  assert.equal(sparkNoteFor({ ...base, sessionOpen: false, resultNote: "추세선 없음 1종목" }), null);
 });

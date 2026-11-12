@@ -109,11 +109,17 @@ const SPARK_SKIP_LABEL: Record<string, string> = {
   exchange_missing: "거래소 정보 없음",
   bus_venue_not_served: "시세 피드가 이 축을 받지 않음",
   bus_read_failed: "시세 버스 조회 실패",
-  bus_quote_absent: "시세 버스에 이 종목 없음",
+  bus_quote_absent: "시세 버스에 아직 이 종목 시세 없음",
   bus_price_invalid: "수신 가격 이상",
   bus_quote_not_from_trading_day: "수신 시세가 이번 거래일 것이 아님",
   bus_quote_other_session: "수신 시세가 다른 세션 것",
 };
+
+/**
+ * 정상일 수 있는 사유(첫 체결 전·무거래·거래 정지·세션 전환 직후에는 새 체결이 없다)는
+ * 장애로 단정하지 않는다. 나머지는 구독·정규화·버스 실패라 장애다.
+ */
+const SPARK_WAITING_REASONS = new Set(["bus_quote_absent", "bus_quote_not_from_trading_day", "bus_quote_other_session"]);
 
 function sparkLastRecordText(endTs: number, timeZone: string): string {
   if (!(endTs > 0)) return "없음";
@@ -121,14 +127,15 @@ function sparkLastRecordText(endTs: number, timeZone: string): string {
 }
 
 /**
- * 추세선 주석. 열린 축(서버 권위)에서는 조회 실패·기록 없음을 **밝히고**, 닫힌 축에서는
- * 지난 기록을 그대로 둔다. 조회 주기와 무관하게 같은 입력이면 같은 문구다(깜빡임 없음).
- * `lastEndTs` 는 종목별 마지막 기록 시각(ms, 0 = 없음)이다.
+ * 추세선 주석. 열린 축(서버 권위)에서는 수신 장애·조회 실패를 **밝히고**, 닫힌 축에서
+ * 저장 곡선이 있으면 새로 받을 것이 없으므로 문구 없이 지난 기록을 보인다(조회 실패 포함).
+ * 닫힌 축에 보여 줄 곡선이 아예 없을 때만 사유 한 줄이다. 같은 입력이면 같은 문구다.
+ * `lastEndTs` 는 종목별 마지막 기록 시각(ms, 0 = 없음), `hasCurve` 는 저장 곡선이 있는가다.
  */
 export function sparkNoteFor(args: {
   codes: string[];
   lastEndTs: (code: string) => number;
-  retained: boolean;
+  hasCurve: boolean;
   timeZone: string;
   error?: string;
   /** 오류 때는 직전 응답이 알려 준 축 열림 값. */
@@ -137,18 +144,21 @@ export function sparkNoteFor(args: {
   resultNote?: string;
 }): string | null {
   const latest = (codes: string[]) => Math.max(0, ...codes.map(args.lastEndTs));
+  const closedWithCurve = args.sessionOpen === false && args.hasCurve;
   if (args.error) {
+    if (closedWithCurve) return null;
     const when = `마지막 기록 ${sparkLastRecordText(latest(args.codes), args.timeZone)}`;
     return args.sessionOpen === true ? `수신 끊김 · ${when} · ${args.error}` : `${args.error} · ${when}`;
   }
-  if (args.sessionOpen === false) return args.retained ? null : args.resultNote ?? null;
+  if (args.sessionOpen === false) return closedWithCurve ? null : args.resultNote ?? null;
   const parts: string[] = [];
-  const cut = args.codes.filter(code => args.skipped?.[code]);
-  if (args.sessionOpen === true && cut.length > 0) {
-    parts.push(cut.slice(0, 3).map(code =>
-      `${code} 수신 끊김 · 마지막 기록 ${sparkLastRecordText(args.lastEndTs(code), args.timeZone)} (${SPARK_SKIP_LABEL[args.skipped![code]] ?? args.skipped![code]})`,
-    ).join(" / ") + (cut.length > 3 ? ` 외 ${cut.length - 3}종목` : ""));
-  }
+  const line = (code: string) => {
+    const reason = args.skipped![code];
+    const head = SPARK_WAITING_REASONS.has(reason) ? "새 체결 대기" : "수신 끊김";
+    return `${code} ${head} · 마지막 기록 ${sparkLastRecordText(args.lastEndTs(code), args.timeZone)} (${SPARK_SKIP_LABEL[reason] ?? reason})`;
+  };
+  const cut = args.sessionOpen === true ? args.codes.filter(code => args.skipped?.[code]) : [];
+  if (cut.length > 0) parts.push(cut.slice(0, 3).map(line).join(" / ") + (cut.length > 3 ? ` 외 ${cut.length - 3}종목` : ""));
   if (args.resultNote) parts.push(args.resultNote);
   return parts.join(" · ") || null;
 }
