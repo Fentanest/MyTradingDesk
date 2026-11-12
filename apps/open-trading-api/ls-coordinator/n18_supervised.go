@@ -152,21 +152,13 @@ func (e *Egress) n18ExecuteOwned(ctx context.Context, req ExecuteRequest, finger
 	consume := func(q orderguard.Claim) error {
 		return orderguard.CallRPC(ctx, e.http, base, "consume", e.authSecrets["api-gateway"], q, nil)
 	}
-	client := *e.http
-	transport := client.Transport
-	if transport == nil {
-		transport = http.DefaultTransport
-	}
-	client.Transport = credentialTransport{base: transport, check: func(r *http.Request) error {
+	beforeSend := func() error {
 		e.mu.Lock()
 		entry := e.tokens[keyFingerprint(e.appKey)]
 		e.mu.Unlock()
-		if err := e.checkCredentialBoundary(permit, entry, r); err != nil {
-			return err
-		}
-		return x.attempt.CheckDeadline()
-	}}
-	result, sendErr := x.attempt.Send(&client, x.request, consume)
+		return e.checkCredentialBoundary(permit, entry, x.request)
+	}
+	result, sendErr := x.attempt.Send(e.http, x.request, consume, beforeSend)
 	if result.Status == 401 || result.Status == 403 || lsInvalidToken(result.Raw) {
 		e.coordinator.quarantine(permit.KeyID)
 	}

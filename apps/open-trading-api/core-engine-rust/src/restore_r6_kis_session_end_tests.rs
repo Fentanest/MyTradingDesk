@@ -160,6 +160,15 @@ async fn order_window_kis_transport_controls() {
             false,
             false,
         ),
+        (
+            "input-expired",
+            "2026-09-14T19:00:00+09:00",
+            "2026-09-14T20:00:00+09:00",
+            3,
+            true,
+            false,
+            false,
+        ),
     ] {
         let open = chrono::DateTime::parse_from_rfc3339(at)
             .unwrap()
@@ -201,11 +210,14 @@ async fn order_window_kis_transport_controls() {
                 "../../contracts/temporary-order-policy.json"
             )),
         };
-        let window = permit.then_some(crate::n18_order_guard::ExecutionWindow {
+        let mut window = permit.then_some(crate::n18_order_guard::ExecutionWindow {
             start_utc: open - 3600,
             end_utc: end,
             ..Default::default()
         });
+        if name == "input-expired" {
+            window = window.map(|w| w.with_input_validity(open + 2));
+        }
         let creds = Credentials {
             app_key: "fixture".into(),
             app_sec: "fixture".into(),
@@ -246,8 +258,10 @@ async fn order_window_kis_transport_controls() {
             .submit(&reqwest::Client::new(), &creds, path, tr, &body, 1, window)
             .await;
         task.abort();
-        let wanted =
-            usize::from(name.starts_with("undefined-") || cancel || permit && open + delta < end);
+        let wanted = usize::from(
+            name != "input-expired"
+                && (name.starts_with("undefined-") || cancel || permit && open + delta < end),
+        );
         assert_eq!(sends.load(Ordering::SeqCst), wanted, "{name}: {result:?}");
         assert_eq!(result.is_ok(), wanted == 1, "{name}: {result:?}");
         if name == "late-response-accepted" {
@@ -258,6 +272,17 @@ async fn order_window_kis_transport_controls() {
             assert_eq!(
                 result.as_ref().unwrap()["_order_session"]["broker_outcome"],
                 "accepted"
+            );
+        }
+        if name == "input-expired" {
+            assert_eq!(
+                result
+                    .as_ref()
+                    .unwrap_err()
+                    .downcast_ref::<crate::n18_order_guard::Denial>()
+                    .unwrap()
+                    .code,
+                "order_input_expired"
             );
         }
         if wanted == 0 {

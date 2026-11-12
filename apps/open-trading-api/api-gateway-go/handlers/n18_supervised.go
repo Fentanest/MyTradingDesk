@@ -325,7 +325,7 @@ func RegisterN18Supervised(g fiber.Router, d *Deps) {
 			err = orderguard.CallRPC(ctx.UserContext(), c.http, d.RustEngine, "submit", c.key, s, &result)
 		}
 		var denial *orderguard.Denial
-		if errors.As(err, &denial) && (denial.Code == "order_session_ended" || denial.Code == "order_session_unavailable") {
+		if errors.As(err, &denial) && (denial.Code == "order_session_ended" || denial.Code == "order_session_unavailable" || denial.Code == "order_input_expired" || denial.Code == "order_input_unavailable") {
 			result = orderguard.Result{ID: r.command.ID, Phase: "pre_send_rejected", Outcome: "not_sent", Code: denial.Code, Message: denial.Message}
 			err = nil
 		}

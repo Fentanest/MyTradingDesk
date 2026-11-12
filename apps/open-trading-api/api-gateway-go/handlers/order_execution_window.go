@@ -26,6 +26,16 @@ func orderWindowContext(c *fiber.Ctx, d *Deps, provider, market, venue, kind str
 	if err != nil {
 		return nil, err
 	}
+	if bounds, ok := c.Locals(orderInputKey{}).(trustedInputBounds); ok {
+		if bounds.SessionEnd < w.EndUTC {
+			w.EndUTC = bounds.SessionEnd
+		}
+		bounded := w.WithInputValidity(bounds.InputEnd)
+		w = &bounded
+		if err := w.Check(n18Now(d)); err != nil {
+			return nil, err
+		}
+	}
 	return orderguard.WithExecutionWindow(c.UserContext(), *w), nil
 }
 
@@ -73,6 +83,13 @@ func (a *OrderAuthority) executionWindow(provider, market, venue, kind string, o
 			return nil, orderguard.SessionUnavailable()
 		}
 		add := func(code string, start, end time.Time) {
+			phase := code
+			if strings.HasPrefix(phase, "daytime_") {
+				phase = "daytime"
+			}
+			if market == "us" && phase != v.Phase {
+				return
+			}
 			if orderWindowPhaseAllowed(provider, market, axis, kind, code) {
 				windows = append(windows, orderguard.ExecutionWindow{StartUTC: start.Unix(), EndUTC: end.Unix()})
 			}
@@ -91,7 +108,7 @@ func (a *OrderAuthority) executionWindow(provider, market, venue, kind string, o
 				if w.WindowCode == "daytime_previous" {
 					day = day.AddDate(0, 0, -1)
 				}
-				add(w.WindowCode, day.Add(time.Duration(start)*time.Second), day.Add(time.Duration(end)*time.Second))
+				add(w.WindowCode, orderWindowAt(day, start), orderWindowAt(day, end))
 			}
 			continue
 		}
@@ -112,7 +129,7 @@ func (a *OrderAuthority) executionWindow(provider, market, venue, kind string, o
 				return nil, orderguard.SessionUnavailable()
 			}
 			for code, w := range doc.Projections.Sessions {
-				add(code, date.AddDate(0, 0, w.OpenDay).Add(time.Duration(w.Open)*time.Minute), date.AddDate(0, 0, w.CloseDay).Add(time.Duration(w.Close)*time.Minute))
+				add(code, orderWindowAt(date.AddDate(0, 0, w.OpenDay), w.Open*60), orderWindowAt(date.AddDate(0, 0, w.CloseDay), w.Close*60))
 			}
 			continue
 		}
@@ -138,7 +155,7 @@ func (a *OrderAuthority) executionWindow(provider, market, venue, kind string, o
 			if !ok1 || !ok2 {
 				return nil, orderguard.SessionUnavailable()
 			}
-			add(w.Code, date.Add(time.Duration(start)*time.Second), date.Add(time.Duration(end)*time.Second))
+			add(w.Code, orderWindowAt(date, start), orderWindowAt(date, end))
 		}
 	}
 	return orderguard.SelectExecutionWindow(now, windows)
@@ -188,5 +205,17 @@ func orderWindowPhaseAllowed(provider, market, axis, kind, phase string) bool {
 	if axis == "krx" {
 		return phase == "opening_auction" || phase == "regular" || phase == "closing_auction"
 	}
-	return axis == "nxt" && (phase == "pre" || phase == "main" || phase == "after_execution")
+	return axis == "nxt" && (phase == "pre" || phase == "main" || phase == "after_order_entry" || phase == "after_execution")
+}
+
+// Construct ET wall-clock endpoints instead of adding elapsed hours across DST.
+func orderWindowAt(day time.Time, seconds int) time.Time {
+	offset := seconds / 86400
+	clock := seconds % 86400
+	if clock < 0 {
+		offset--
+		clock += 86400
+	}
+	day = day.AddDate(0, 0, offset)
+	return time.Date(day.Year(), day.Month(), day.Day(), clock/3600, clock%3600/60, clock%60, 0, day.Location())
 }

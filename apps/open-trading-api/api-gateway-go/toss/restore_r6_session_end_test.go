@@ -55,6 +55,7 @@ func TestOrderWindowTossTransportControls(t *testing.T) {
 		permit, cancel, foreign bool
 	}{
 		{"inside-before", "2026-09-14T19:59:58+09:00", "2026-09-14T20:00:00+09:00", 1, true, false, false},
+		{"input-expired", "2026-09-14T19:00:00+09:00", "2026-09-14T20:00:00+09:00", 3, true, false, false},
 		{"late-response-accepted", "2026-09-14T19:59:58+09:00", "2026-09-14T20:00:00+09:00", 1, true, false, false},
 		{"boundary-after", "2026-09-14T19:59:58+09:00", "2026-09-14T20:00:00+09:00", 3, true, false, false},
 		{"early-close", "2026-11-27T12:59:58-05:00", "2026-11-27T13:00:00-05:00", 3, true, false, true},
@@ -69,11 +70,19 @@ func TestOrderWindowTossTransportControls(t *testing.T) {
 			var posts atomic.Int64
 			ctx := context.Background()
 			if tc.permit {
-				ctx = orderguard.WithExecutionWindow(ctx, orderguard.ExecutionWindow{StartUTC: open.Add(-time.Hour).Unix(), EndUTC: end.Unix()})
+				w := orderguard.ExecutionWindow{StartUTC: open.Add(-time.Hour).Unix(), EndUTC: end.Unix()}
+				if tc.name == "input-expired" {
+					w = w.WithInputValidity(open.Add(2 * time.Second).Unix())
+				}
+				ctx = orderguard.WithExecutionWindow(ctx, w)
 			}
 			want := int64(0)
 			if tc.cancel || tc.permit && open.Unix()+tc.delta < end.Unix() {
 				want = 1
+			}
+
+			if tc.name == "input-expired" {
+				want = 0
 			}
 
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -106,6 +115,12 @@ func TestOrderWindowTossTransportControls(t *testing.T) {
 				timing, ok := raw["_order_session"].(*orderguard.ResponseTiming)
 				if !ok || !timing.AfterSessionEnd || timing.BrokerOutcome != "accepted" {
 					t.Fatalf("late acceptance lost: %+v", raw)
+				}
+			}
+			if tc.name == "input-expired" {
+				d, ok := err.(*orderguard.Denial)
+				if !ok || d.Code != "order_input_expired" {
+					t.Fatalf("wrong input expiry reason: %v", err)
 				}
 			}
 			if want == 0 {

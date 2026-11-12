@@ -35,6 +35,9 @@ func (g *Gate) Wire(provider, method, path, tr string, body []byte, windows ...*
 	}
 	if provider == "kis" && ((path == "/uapi/domestic-stock/v1/trading/order-resv" && tr == "CTSC0008U") || (path == "/uapi/domestic-stock/v1/trading/order-resv-rvsecncl" && tr == "CTSC0013U")) {
 		ObserveUndefinedWindow(provider, path, tr, "domestic_stock_reservation")
+		if len(windows) == 1 {
+			return windows[0].CheckInput(g.Now())
+		}
 		return nil
 	}
 	if len(windows) != 1 {

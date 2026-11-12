@@ -42,6 +42,7 @@ func TestDegateBrokerHTTPAdmissionAndPhysicalSends(t *testing.T) {
 					d = &Deps{DataRoot: t.TempDir(), Auth: auth.NewManager(&config.Config{})}
 					d.OrderAuthority = &OrderAuthority{Now: func() time.Time { return *now }, Membership: &NxtOrderMembership{snapshot: NxtMembershipSnapshot{MembershipAsOfTradingDate: "20260914", KSPComplete: true, KSDComplete: true, SnapshotRevision: "fixture", Codes: map[string]bool{"005930": true}}}}
 					app = fiber.New()
+					attachTrustedInputFixture(app, d)
 					RegisterOrders(app.Group("/api/domestic-stock/order"), d)
 				}
 				*now = time.Date(2026, 9, 14, 17, 0, 0, 0, kstZone)
@@ -140,7 +141,7 @@ func TestDegateBrokerHTTPAdmissionAndPhysicalSends(t *testing.T) {
 						t.Fatal(err)
 					}
 					resp.Body.Close()
-					if resp.StatusCode != 403 || count() != 0 {
+					if resp.StatusCode != 422 || count() != 0 {
 						t.Fatalf("consent status=%d sends=%d", resp.StatusCode, count())
 					}
 				}

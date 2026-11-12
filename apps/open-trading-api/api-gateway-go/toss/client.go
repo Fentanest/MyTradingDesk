@@ -390,6 +390,9 @@ func (c *Client) Call(
 				}
 			}()
 		}
+		if method != http.MethodGet {
+			orderguard.MarkSubmissionDispatched(ctx)
+		}
 		resp, err := client.Do(req)
 		if err != nil {
 			c.observeCredential(profile, "business", "transport_failure")

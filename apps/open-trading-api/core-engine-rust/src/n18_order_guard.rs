@@ -94,6 +94,23 @@ impl ExecutionWindow {
         }
         Ok(())
     }
+    pub(crate) fn check_input(&self, now: DateTime<Utc>) -> Result<()> {
+        if self.input_valid_until_utc.is_none() && self.input_validity_reason.is_none() {
+            return Ok(());
+        }
+        if self.input_valid_until_utc.is_none_or(|end| end <= 0)
+            || self.input_validity_reason != Some(InputValidityReason::DecisionInput)
+        {
+            return Err(input_denial(false));
+        }
+        if self
+            .input_valid_until_utc
+            .is_some_and(|end| now.timestamp() >= end)
+        {
+            return Err(input_denial(true));
+        }
+        Ok(())
+    }
     pub(crate) fn expiry_code(&self, now: DateTime<Utc>) -> Option<&'static str> {
         let end = self
             .input_valid_until_utc
@@ -101,17 +118,11 @@ impl ExecutionWindow {
         if now.timestamp() < end {
             return None;
         }
-        if self.check(now).is_ok() {
-            return None;
-        }
-        if self
-            .input_valid_until_utc
-            .is_some_and(|v| v > 0 && v < self.end_utc)
-            && self.input_validity_reason == Some(InputValidityReason::DecisionInput)
-        {
-            Some("order_input_expired")
-        } else {
-            Some("order_session_ended")
+        let error = self.check(now).err()?;
+        match error.downcast_ref::<Denial>()?.code.as_str() {
+            "order_input_expired" => Some("order_input_expired"),
+            "order_session_ended" => Some("order_session_ended"),
+            _ => None,
         }
     }
 }
@@ -189,6 +200,9 @@ pub(crate) fn check_wire_window(
         WindowRequirement::Cancel => Ok(()),
         WindowRequirement::Undefined(reason) => {
             tracing::info!(path, tr, reason, "세션 창 미정의 — 재판정 없음");
+            if let Some(window) = window {
+                window.check_input(now)?;
+            }
             Ok(())
         }
         WindowRequirement::Required => window.ok_or_else(|| session_denial(false))?.check(now),
@@ -569,7 +583,10 @@ pub(crate) fn record_response(
         _ => "unknown",
     };
     let after = now.timestamp() >= window.end_utc;
-    if after {
+    let after_input = window
+        .input_valid_until_utc
+        .is_some_and(|end| now.timestamp() >= end);
+    if after || after_input {
         tracing::warn!(
             window_end_utc = window.end_utc,
             response_utc = now.timestamp(),
@@ -579,6 +596,6 @@ pub(crate) fn record_response(
         );
     }
     Some(
-        json!({"window_end_utc":window.end_utc,"response_utc":now.timestamp(),"after_session_end":after,"broker_outcome":outcome}),
+        json!({"window_end_utc":window.end_utc,"response_utc":now.timestamp(),"after_session_end":after,"input_valid_until_utc":window.input_valid_until_utc,"after_input_expiry":after_input,"broker_outcome":outcome}),
     )
 }

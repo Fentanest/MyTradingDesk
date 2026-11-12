@@ -139,6 +139,7 @@ func main() {
 	// F2-1: 코어 전용 체결통보 SSE — /api 밖, HMAC(FILL_STREAM_SECRET_FILE).
 	handlers.ConfigureFillStream(deps)
 	handlers.RegisterFillStreamInternal(app, deps)
+	handlers.RegisterOrderInputInternal(app, deps)
 	handlers.RegisterHealth(app, deps, cfg != nil)
 	app.Get("/metrics", func(c *fiber.Ctx) error {
 		c.Set(fiber.HeaderContentType, "text/plain; version=0.0.4; charset=utf-8")

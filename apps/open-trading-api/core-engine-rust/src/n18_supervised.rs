@@ -282,7 +282,8 @@ fn complete_evidence(dir: &Path) -> Result<()> {
                 && !observed.sent
                 && observed.sent_at.is_empty()
                 && observed.http_status == 0
-                && observed.code == "order_session_ended"
+                && (observed.code == "order_session_ended"
+                    || observed.code == "order_input_expired")
                 && command.id.len() == 64
                 && command
                     .id
@@ -299,7 +300,7 @@ fn complete_evidence(dir: &Path) -> Result<()> {
                 && completed >= marker.attempt_at
                 && window.start_utc > 0
                 && window.end_utc > window.start_utc
-                && completed.timestamp() >= window.end_utc
+                && window.expiry_code(completed) == Some(observed.code.as_str())
                 && observed.request_id == command.id
                 && observed.request_sha256 == command.body_digest
                 && digest(&request) == command.body_digest
@@ -534,14 +535,20 @@ impl Supervisor {
     fn finish_session_not_sent(&self, c: &Command, dir: &Path, entered: bool) -> Result<Observed> {
         let now = Utc::now();
         let window = c.execution_window.context("no-send window missing")?;
-        if entered || now.timestamp() < window.end_utc {
+        let code = window.expiry_code(now);
+        if entered || code.is_none() {
             self.halt();
             bail!("n18 no-send phase invalid");
         }
         let result = Observed {
             phase: "pre_send_rejected".into(),
-            code: "order_session_ended".into(),
-            message: "전송 안 됨(세션 종료)".into(),
+            code: code.unwrap().into(),
+            message: if code == Some("order_input_expired") {
+                "전송 안 됨(판정 입력 만료)"
+            } else {
+                "전송 안 됨(세션 종료)"
+            }
+            .into(),
             session: None,
             request_id: c.id.clone(),
             sent: false,
@@ -712,8 +719,9 @@ fn authorized<'a>(headers: &HeaderMap, body: &[u8], purpose: &str) -> Option<&'a
     Some(s)
 }
 fn session_rejected(e: &anyhow::Error) -> bool {
-    e.downcast_ref::<guard::Denial>()
-        .is_some_and(|d| !d.sent && d.code == "order_session_ended")
+    e.downcast_ref::<guard::Denial>().is_some_and(|d| {
+        !d.sent && (d.code == "order_session_ended" || d.code == "order_input_expired")
+    })
 }
 fn signed_denial_response(
     s: &Supervisor,

@@ -465,6 +465,9 @@ func (c *Client) callOnce(
 			}
 		}()
 	}
+	if n18OrderCandidate(resourceURL, apiID) {
+		orderguard.MarkSubmissionDispatched(ctx)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		c.observeCredential(profile, "business", "transport_failure")

@@ -59,7 +59,10 @@ func (c *Client) executeV2(ctx context.Context, profile, tr, lane, cursor, conti
 	if c.coordinatorURL == "" {
 		return nil, fmt.Errorf("LS coordinator URL is required; standalone LS REST is disabled")
 	}
-	requestID := fmt.Sprintf("api-gateway-%d-%d", time.Now().UTC().UnixNano(), c.requestSequence.Add(1))
+	requestID := orderguard.SubmissionID(ctx)
+	if requestID == "" {
+		requestID = fmt.Sprintf("api-gateway-%d-%d", time.Now().UTC().UnixNano(), c.requestSequence.Add(1))
+	}
 	logicalWorkID := tr
 	if cursor != "" {
 		logicalWorkID += ":" + cursor
@@ -85,6 +88,9 @@ func (c *Client) executeV2(ctx context.Context, profile, tr, lane, cursor, conti
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-LS-Signature", signature)
+		if order {
+			orderguard.MarkSubmissionDispatched(ctx)
+		}
 		resp, err := c.coordinatorHTTP.Do(req)
 		if err != nil {
 			lastErr = err

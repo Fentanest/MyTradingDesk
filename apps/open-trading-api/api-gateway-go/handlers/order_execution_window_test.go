@@ -24,6 +24,8 @@ func TestOrderExecutionWindowContractBoundaries(t *testing.T) {
 		end                                     string
 	}{
 		{"nxt-before", "kiwoom", "kr", "NXT", "0", "2026-09-14T19:59:59+09:00", true, "2026-09-14T20:00:00+09:00"},
+		{"krx-regular-auction-continuity", "kiwoom", "kr", "KRX", "0", "2026-09-14T15:19:59+09:00", true, "2026-09-14T15:30:00+09:00"},
+		{"nxt-after-order-entry", "ls", "kr", "NXT", "00", "2026-09-14T15:30:01+09:00", true, "2026-09-14T20:00:00+09:00"},
 		{"nxt-after", "kiwoom", "kr", "NXT", "0", "2026-09-14T20:00:01+09:00", false, ""},
 		{"nxt-gap", "ls", "kr", "NXT", "00", "2026-09-14T08:55:00+09:00", false, ""},
 		{"krx-gap", "ls", "kr", "KRX", "00", "2026-09-14T15:35:00+09:00", false, ""},
@@ -73,5 +75,20 @@ func TestOrderExecutionWindowEarlyCloseAndUnavailable(t *testing.T) {
 	t.Setenv("CANDLE_SLOT_CONTRACT_DIR", t.TempDir())
 	if _, err := a.executionWindow("toss", "us", "", "LIMIT", orderguard.New, now); err == nil {
 		t.Fatal("missing contract admitted")
+	}
+}
+
+func TestOrderExecutionWindowDSTNightUsesLocalWallClock(t *testing.T) {
+	for _, tc := range []struct{ start, end string }{
+		{"2026-03-08T20:00:00-04:00", "2026-03-09T04:00:00-04:00"},
+		{"2026-11-01T20:00:00-05:00", "2026-11-02T04:00:00-05:00"},
+	} {
+		now, _ := time.Parse(time.RFC3339, tc.start)
+		end, _ := time.Parse(time.RFC3339, tc.end)
+		a := &OrderAuthority{Calendar: n6Calendar{}}
+		w, err := a.executionWindow("toss", "us", "", "LIMIT", orderguard.New, now)
+		if err != nil || w.StartUTC != now.Unix() || w.EndUTC != end.Unix() {
+			t.Fatalf("DST window=%+v err=%v want=%s/%s", w, err, tc.start, tc.end)
+		}
 	}
 }

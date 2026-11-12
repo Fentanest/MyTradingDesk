@@ -50,6 +50,7 @@ func TestOrderWindowLSTransportControls(t *testing.T) {
 		permit, cancel, foreign bool
 	}{
 		{"inside-before", "2026-09-14T19:59:58+09:00", "2026-09-14T20:00:00+09:00", 1, true, false, false},
+		{"input-expired", "2026-09-14T19:00:00+09:00", "2026-09-14T20:00:00+09:00", 3, true, false, false},
 		{"late-response-accepted", "2026-09-14T19:59:58+09:00", "2026-09-14T20:00:00+09:00", 1, true, false, false},
 		{"boundary-after", "2026-09-14T19:59:58+09:00", "2026-09-14T20:00:00+09:00", 3, true, false, false},
 		{"early-close", "2026-11-27T12:59:58-05:00", "2026-11-27T13:00:00-05:00", 3, true, false, true},
@@ -64,11 +65,19 @@ func TestOrderWindowLSTransportControls(t *testing.T) {
 			var posts atomic.Int64
 			ctx := context.Background()
 			if tc.permit {
-				ctx = orderguard.WithExecutionWindow(ctx, orderguard.ExecutionWindow{StartUTC: open.Add(-time.Hour).Unix(), EndUTC: end.Unix()})
+				w := orderguard.ExecutionWindow{StartUTC: open.Add(-time.Hour).Unix(), EndUTC: end.Unix()}
+				if tc.name == "input-expired" {
+					w = w.WithInputValidity(open.Add(2 * time.Second).Unix())
+				}
+				ctx = orderguard.WithExecutionWindow(ctx, w)
 			}
 			want := int64(0)
 			if tc.cancel || tc.permit && open.Unix()+tc.delta < end.Unix() {
 				want = 1
+			}
+
+			if tc.name == "input-expired" {
+				want = 0
 			}
 
 			tr := "CSPAT00601"
@@ -91,7 +100,7 @@ func TestOrderWindowLSTransportControls(t *testing.T) {
 				}
 				w.Write([]byte(`{"rsp_cd":"00000","` + tr + `OutBlock2":{"OrdNo":123}}`))
 			}, func(event map[string]any) error {
-				if event["kind"] == "send_started" {
+				if event["kind"] == "send_started" && event["tr"] == tr {
 					clock.mu.Lock()
 					clock.wall = open.Add(time.Duration(tc.delta) * time.Second)
 					clock.mu.Unlock()
@@ -114,6 +123,9 @@ func TestOrderWindowLSTransportControls(t *testing.T) {
 			}
 			if tc.name == "late-response-accepted" && (result.Session == nil || !result.Session.AfterSessionEnd || result.Result != "success") {
 				t.Fatalf("late acceptance lost: %+v", result)
+			}
+			if tc.name == "input-expired" && result.Code != "order_input_expired" {
+				t.Fatalf("wrong input expiry reason: %+v", result)
 			}
 			if want == 0 && (result.Sent == nil || *result.Sent || result.OutcomeUnknown || result.Result != "blocked") {
 				t.Fatalf("no-send proof lost: %+v", result)

@@ -146,3 +146,24 @@ fn order_window_undefined_products_are_explicit_and_new_tuples_fail_closed() {
         Undefined(_)
     ));
 }
+
+#[test]
+fn decision_input_limit_has_earliest_bound_reason() {
+    let now = chrono::DateTime::from_timestamp(100, 0).unwrap();
+    for (session, input, code) in [
+        (200, 90, "order_input_expired"),
+        (90, 200, "order_session_ended"),
+        (90, 90, "order_session_ended"),
+    ] {
+        let w = ExecutionWindow::new(1, session).with_input_validity(input);
+        assert_eq!(
+            w.check(now)
+                .unwrap_err()
+                .downcast_ref::<Denial>()
+                .unwrap()
+                .code,
+            code
+        );
+    }
+    assert!(ExecutionWindow::new(1, 200).check(now).is_ok());
+}

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestN18OperatorActualPrepareChallengeSubmitReplayAndRestart(t *testing.T) {

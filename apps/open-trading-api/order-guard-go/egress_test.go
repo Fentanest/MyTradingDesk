@@ -603,7 +603,7 @@ func TestOrderWindowIssuerDoesNotShareMutableWindow(t *testing.T) {
 }
 
 func TestOrderWindowSupervisedNoSendPhaseAndRestart(t *testing.T) {
-	for _, scenario := range []string{"session", "rpc", "storage", "after_do"} {
+	for _, scenario := range []string{"session", "boundary_wait", "rpc", "storage", "after_do"} {
 		t.Run(scenario, func(t *testing.T) {
 			var sends atomic.Int64
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -627,7 +627,7 @@ func TestOrderWindowSupervisedNoSendPhaseAndRestart(t *testing.T) {
 				if err := issuer.Consume(claim); err != nil {
 					return err
 				}
-				if scenario != "after_do" {
+				if scenario != "after_do" && scenario != "boundary_wait" {
 					clock.advance(3601*time.Second, time.Second)
 				}
 				if scenario == "storage" {
@@ -640,8 +640,13 @@ func TestOrderWindowSupervisedNoSendPhaseAndRestart(t *testing.T) {
 				}
 				return nil
 			}
-			result, err := attempt.Send(server.Client(), req, consume)
-			if scenario == "session" {
+			result, err := attempt.Send(server.Client(), req, consume, func() error {
+				if scenario == "boundary_wait" {
+					clock.advance(3601*time.Second, time.Second)
+				}
+				return nil
+			})
+			if scenario == "session" || scenario == "boundary_wait" {
 				if err != nil || sends.Load() != 0 || result.Sent || result.Outcome != "not_sent" || result.Phase != "pre_send_rejected" || result.Code != "order_session_ended" {
 					t.Fatalf("phase/result: sends=%d err=%v result=%+v", sends.Load(), err, result)
 				}
@@ -658,6 +663,15 @@ func TestOrderWindowSupervisedNoSendPhaseAndRestart(t *testing.T) {
 				var restored Result
 				if json.Unmarshal(raw, &restored) != nil || restored.Sent || restored.Message != "전송 안 됨(세션 종료)" {
 					t.Fatalf("restart result=%s", raw)
+				}
+				issuer.mu.Lock()
+				consumed := issuer.active[submission.Command.ID].consumed
+				issuer.mu.Unlock()
+				if !consumed {
+					t.Fatal("consumed approval was refunded")
+				}
+				if _, _, claimErr := book.Claim(context.Background(), submission); claimErr == nil {
+					t.Fatal("no-send command was automatically rearmed")
 				}
 				if issuer.Consume(ClaimFor(submission.Command)) == nil || issuer.Arm(ClaimFor(submission.Command)) == nil {
 					t.Fatal("consumed approval was restored")

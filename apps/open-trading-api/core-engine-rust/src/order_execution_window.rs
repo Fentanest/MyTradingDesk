@@ -372,9 +372,14 @@ pub(crate) fn for_gateway(
             let exchange = raw["OVRS_EXCG_CD"]
                 .as_str()
                 .context("US order exchange missing")?;
+            let daytime = raw["session"] == "daytime";
             (
-                "/uapi/overseas-stock/v1/trading/order",
-                "TTTT1002U",
+                if daytime {
+                    "/uapi/overseas-stock/v1/trading/daytime-order"
+                } else {
+                    "/uapi/overseas-stock/v1/trading/order"
+                },
+                if daytime { "TTTS6036U" } else { "TTTT1002U" },
                 serde_json::json!({"OVRS_EXCG_CD":exchange}),
             )
         }
@@ -401,4 +406,29 @@ pub(crate) fn sign_gateway_order_input(raw: &[u8]) -> Result<String> {
     mac.update(b"mytradingdesk:n18:v1:watchbot-input:v1\0");
     mac.update(raw);
     Ok(hex::encode(mac.finalize().into_bytes()))
+}
+
+#[cfg(test)]
+mod signing_tests {
+    #[test]
+    fn gateway_input_signature_purpose_matches_go_fixture() {
+        let _guard = crate::history_cache::lock_owner_tests();
+        let dir = std::env::temp_dir().join(format!("wts-input-sign-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("fixture-key");
+        std::fs::write(&path, vec![b'k'; 64]).unwrap();
+        let old = std::env::var_os("FILL_STREAM_SECRET_FILE");
+        std::env::set_var("FILL_STREAM_SECRET_FILE", &path);
+        let result = super::sign_gateway_order_input(br#"{"fixture":true}"#).unwrap();
+        if let Some(old) = old {
+            std::env::set_var("FILL_STREAM_SECRET_FILE", old)
+        } else {
+            std::env::remove_var("FILL_STREAM_SECRET_FILE")
+        }
+        assert!(
+            result == "510a20a6c814941843759c9a3883f443bc8ae996e8662792c7406f5f04d3c21c",
+            "signature purpose fixture mismatch"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

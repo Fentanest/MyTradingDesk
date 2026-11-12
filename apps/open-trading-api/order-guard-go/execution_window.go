@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"sort"
+	"sync/atomic"
 	"time"
 )
 
@@ -107,23 +108,63 @@ func SelectExecutionWindow(now time.Time, windows []ExecutionWindow) (*Execution
 
 // ResponseTiming records a late response without rewriting broker acceptance.
 type ResponseTiming struct {
-	WindowEndUTC    int64  `json:"window_end_utc"`
-	ResponseUTC     int64  `json:"response_utc"`
-	AfterSessionEnd bool   `json:"after_session_end"`
-	BrokerOutcome   string `json:"broker_outcome"`
+	InputValidUntilUTC int64  `json:"input_valid_until_utc,omitempty"`
+	AfterInputExpiry   bool   `json:"after_input_expiry,omitempty"`
+	WindowEndUTC       int64  `json:"window_end_utc"`
+	ResponseUTC        int64  `json:"response_utc"`
+	AfterSessionEnd    bool   `json:"after_session_end"`
+	BrokerOutcome      string `json:"broker_outcome"`
 }
 
 func ObserveOrderResponse(provider string, window *ExecutionWindow, now time.Time, status int, outcome string) *ResponseTiming {
 	if window == nil {
 		return nil
 	}
-	t := &ResponseTiming{WindowEndUTC: window.EndUTC, ResponseUTC: now.Unix(), AfterSessionEnd: now.Unix() >= window.EndUTC, BrokerOutcome: outcome}
-	if t.AfterSessionEnd {
-		log.Printf("order_session_response provider=%s window_end_utc=%d response_utc=%d http_status=%d broker_outcome=%s", provider, t.WindowEndUTC, t.ResponseUTC, status, outcome)
+	t := &ResponseTiming{InputValidUntilUTC: window.InputValidUntilUTC, AfterInputExpiry: window.InputValidUntilUTC > 0 && now.Unix() >= window.InputValidUntilUTC, WindowEndUTC: window.EndUTC, ResponseUTC: now.Unix(), AfterSessionEnd: now.Unix() >= window.EndUTC, BrokerOutcome: outcome}
+	if t.AfterSessionEnd || t.AfterInputExpiry {
+		log.Printf("order_session_response provider=%s window_end_utc=%d response_utc=%d http_status=%d broker_outcome=%s input_valid_until_utc=%d after_input_expiry=%t", provider, t.WindowEndUTC, t.ResponseUTC, status, outcome, t.InputValidUntilUTC, t.AfterInputExpiry)
 	}
 	return t
 }
 
 func ObserveUndefinedWindow(provider, path, tr, reason string) {
 	log.Printf("order_session_window_undefined provider=%s path=%s tr=%s reason=%s message=세션_창_미정의_재판정_없음", provider, path, tr, reason)
+}
+
+// The signed receiver tracks forwarding separately from per-socket outcome.
+// A coordinator response may subsequently prove that no physical send occurred.
+type SubmissionState struct{ Dispatched atomic.Bool }
+type submissionStateKey struct{}
+type submissionIDKey struct{}
+
+func WithSubmissionState(ctx context.Context, state *SubmissionState) context.Context {
+	return context.WithValue(ctx, submissionStateKey{}, state)
+}
+func MarkSubmissionDispatched(ctx context.Context) {
+	if state, ok := ctx.Value(submissionStateKey{}).(*SubmissionState); ok {
+		state.Dispatched.Store(true)
+	}
+}
+func WithSubmissionID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, submissionIDKey{}, id)
+}
+func SubmissionID(ctx context.Context) string {
+	id, _ := ctx.Value(submissionIDKey{}).(string)
+	return id
+}
+
+func (w *ExecutionWindow) CheckInput(now time.Time) error {
+	if w == nil {
+		return nil
+	}
+	if w.InputValidUntilUTC == 0 && w.InputValidityReason == "" {
+		return nil
+	}
+	if w.InputValidUntilUTC <= 0 || w.InputValidityReason != "decision_input" {
+		return &Denial{Code: "order_input_unavailable", Message: "주문 판정 입력의 유효 시각을 확인할 수 없어 전송하지 않았습니다"}
+	}
+	if now.Unix() >= w.InputValidUntilUTC {
+		return &Denial{Code: "order_input_expired", Message: "전송 안 됨(판정 입력 만료)"}
+	}
+	return nil
 }
