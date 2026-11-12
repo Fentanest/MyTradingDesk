@@ -47,6 +47,7 @@ func intradayData(fresh bool) preopenSources {
 func intradayDeps(t *testing.T, core string, at time.Time) *Deps {
 	d := preopenDeps(t, "kr", core)
 	d.OrderAuthority.Now = func() time.Time { return at }
+	d.OrderAuthority.Calendar = n6Calendar{state: map[string]string{"krx": "KnownOpen", "nxt": "KnownOpen"}}
 	q := n14BRecord("kr", "000660", "unified", "2026-11-12", "2026-11-12T01:51:02Z", 1285000)
 	q.Payload["change"], q.Payload["change_pct"] = "8000", "0.626468285"
 	d.LastKnownQuotes = n14BWriteRecords(t, q)
@@ -95,18 +96,18 @@ func TestIntradayPollingBoundaryIsSourceCadencePlusExistingGrace(t *testing.T) {
 		live := lastKnownPriceDTO{Market: market, QuoteAxis: other, Price: &p, PriceDate: "2026-11-12", QuotedAt: &nativeAt}
 		recent := now.Add(-57 * time.Second).Format(time.RFC3339)
 		polled := lastKnownPriceDTO{Market: market, QuoteAxis: axis, Price: &p, PriceDate: "2026-11-12", Source: "daily_observation", CacheObservedAt: &recent, PollIntervalMs: 30000}
-		if lastKnownDisplayAfter(polled, live, axis, now, time.Minute) {
+		if lastKnownDisplayAfter(polled, live, axis, now, time.Minute, true) {
 			t.Fatal("30s source borrowed the 60s chart cadence")
 		}
 		polled.PollIntervalMs = 60000
-		if !lastKnownDisplayAfter(polled, live, axis, now, time.Minute) {
+		if !lastKnownDisplayAfter(polled, live, axis, now, time.Minute, true) {
 			t.Fatal("healthy chart source older than20s was discarded")
 		}
 		for _, age := range []time.Duration{79 * time.Second, 80 * time.Second, 81 * time.Second} {
 			stamp := now.Add(-age).Format(time.RFC3339)
 			q := lastKnownPriceDTO{Market: market, QuoteAxis: axis, Price: &p, PriceDate: "2026-11-12", Source: "daily_observation", CacheObservedAt: &stamp}
 			want := age <= time.Minute+domesticFeedStatusFreshness
-			if lastKnownDisplayAfter(q, live, axis, now, time.Minute) != want {
+			if lastKnownDisplayAfter(q, live, axis, now, time.Minute, true) != want {
 				t.Fatal(market, age, want)
 			}
 		}

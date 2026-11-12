@@ -141,6 +141,11 @@ pub(crate) fn authorized(
 }
 
 #[cfg(test)]
+pub(super) fn read_for_test(root: &str, input: serde_json::Value) -> Result<Response> {
+    read(root, &serde_json::from_value(input)?)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -203,7 +208,10 @@ mod tests {
             assert_eq!(result.bars[1].candle.ts, ts(11));
             assert_eq!(result.bars[1].candle.close, 1277000.);
             assert_eq!(result.provider_calls, 0);
-            assert_eq!(result.cache_observed_at, Some(DateTime::<Utc>::from(modified)));
+            assert_eq!(
+                result.cache_observed_at,
+                Some(DateTime::<Utc>::from(modified))
+            );
             assert!(!result.verified);
             assert!(result.block_new_buy);
             input.before = NaiveDate::from_ymd_opt(2026, 11, 11);

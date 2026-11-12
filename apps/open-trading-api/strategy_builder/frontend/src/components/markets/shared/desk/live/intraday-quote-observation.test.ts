@@ -7,14 +7,14 @@ import {createQuoteOnlyStore} from './useQuoteOnlyStream';
 import {toKrQuoteFrame} from './kr';
 import type {DeskLiveOverlay} from './types';
 const now=Date.parse('2026-11-12T01:51:22Z');
-const live=()=>toLastKnownQuoteSnapshot({kind:'snapshot',market:'kr',symbol:'000660',quote_axis:'unified',price:1285000,change:8000,change_pct:8000/1277000*100,previous_close:1277000,source:'feed_snapshot',price_date:'2026-11-12',quoted_at:'2026-11-12T01:51:02Z',observed_at:null,durable_at:null,stale_reason:'last_known_snapshot'},'kr')!;
+const live=(request:'krx'|'nxt'|'unified'='krx')=>toLastKnownQuoteSnapshot({requested_axis:request,requested_axis_open:true,requested_axis_date:'2026-11-12',kind:'snapshot',market:'kr',symbol:'000660',quote_axis:'unified',price:1285000,change:8000,change_pct:8000/1277000*100,previous_close:1277000,source:'feed_snapshot',price_date:'2026-11-12',quoted_at:'2026-11-12T01:51:02Z',observed_at:null,durable_at:null,stale_reason:'last_known_snapshot'},'kr')!;
 function chart(axis:'J'|'NX'|'UN',observed='2026-11-12T01:50:25Z'):DeskLiveOverlay{
  const time=Date.parse('2026-11-12T00:00:00Z')/1000,price=axis==='NX'?1286000:1284000;
  return {candleAxis:axis,candles:[{time,open:1277000,high:1312000,low:1254000,close:price,volume:1187263,unsettled:true}],candleAuthority:{state:'present',currentBarTs:time,expectedBucket:'2026-11-12',stateAsOf:observed,retryAt:'',source:'KIS',tradingDate:'2026-11-12',expectedSourceAxis:axis,liveLegOutcome:'bars',liveLegRows:1,skippedReason:'',providerErrorClass:'unverified',providerErrorMessage:'insufficient_closed_history',providerFailureReason:'확정 대기',finality:'forming'}};
 }
 test('the selected fresh chart observation owns price, rate and clock, inside its 60s poll plus 20s request budget',()=>{
  for(const axis of ['J','NX','UN'] as const){
-  const native=live();const q=chartQuoteObservation(chart(axis),'D','000660',axis,native)!;
+  const native=live(({J:'krx',NX:'nxt',UN:'unified'} as const)[axis]);const q=chartQuoteObservation(chart(axis),'D','000660',axis,native)!;
   const selected=chooseDisplayedQuote(native,undefined,'kr',axis,60000,q,now)!;
   assert.equal(selected.price,axis==='NX'?1286000:axis==='J'?1284000:1285000);
   assert.equal(selected.axis,axis);assert.equal(selected.changeRate,(selected.price-1277000)/1277000*100);
@@ -33,10 +33,10 @@ test('a stalled axis falls back to the actual fresh integrated trade with one ho
 test('the common source cadence boundary is inclusive and a 09:15 source that stopped acquiring loses',()=>{
  for(const [axis,other] of [['J','UN'],['premarket','regular']] as const){
   const current={...live(),axis:other,quotedAt:now-1000};
-  const shorter={...current,axis,source:'daily_observation',quotedAt:null,cacheObservedAt:now-57000,pollIntervalMs:30000};assert.equal(preferQuoteObservation(shorter,current,axis,60000,now),false);
-  assert.equal(preferQuoteObservation({...shorter,pollIntervalMs:60000},current,axis,60000,now),true);
-  for(const age of [79000,80000,81000]){const q={...current,axis,source:'daily_observation',quotedAt:null,cacheObservedAt:now-age};assert.equal(preferQuoteObservation(q,current,axis,60000,now),age<=80000)}
-  const q={...current,axis,source:'minute_close',quotedAt:null,basisStart:Date.parse('2026-11-12T00:15:00Z'),basisEnd:Date.parse('2026-11-12T00:18:00Z'),cacheObservedAt:Date.parse('2026-11-12T00:15:10Z')};assert.equal(preferQuoteObservation(q,current,axis,60000,now),false);
+  const shorter={...current,axis,source:'daily_observation',quotedAt:null,cacheObservedAt:now-57000,pollIntervalMs:30000};assert.equal(preferQuoteObservation(shorter,current,axis,60000,now,true),false);
+  assert.equal(preferQuoteObservation({...shorter,pollIntervalMs:60000},current,axis,60000,now,true),true);
+  for(const age of [79000,80000,81000]){const q={...current,axis,source:'daily_observation',quotedAt:null,cacheObservedAt:now-age};assert.equal(preferQuoteObservation(q,current,axis,60000,now,true),age<=80000)}
+  const q={...current,axis,source:'minute_close',quotedAt:null,basisStart:Date.parse('2026-11-12T00:15:00Z'),basisEnd:Date.parse('2026-11-12T00:18:00Z'),cacheObservedAt:Date.parse('2026-11-12T00:15:10Z')};assert.equal(preferQuoteObservation(q,current,axis,60000,now,true),false);
  }
 });
 

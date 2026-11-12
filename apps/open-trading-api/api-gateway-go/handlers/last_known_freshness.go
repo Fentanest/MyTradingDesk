@@ -12,6 +12,92 @@ func lastKnownPollInterval(ctx context.Context) time.Duration {
 	poll, _ := ctx.Value(lastKnownPollKey{}).(time.Duration)
 	return poll
 }
+
+// Reuse the existing session projection; no second timetable belongs here.
+// KRX after-hours is a last-value source, not continuous regular trading.
+func lastKnownAxisContinuousState(d *Deps, market, axis string, now time.Time) (bool, bool) {
+	reader := projectionCalendarReader(d)
+	if source, ok := reader.(interface {
+		sessionSnapshot() (LiveCalendarReader, error)
+	}); ok {
+		snapshot, err := source.sessionSnapshot()
+		if err != nil {
+			return false, false
+		}
+		reader = snapshot
+	}
+	p := ProjectMarketSession(reader, market, now)
+	venue := func(name string) (SessionVenueProjection, bool) {
+		v, ok := p.Venues[name]
+		return v, ok && (v.State == "KnownOpen" || v.State == "KnownClosed") && v.Phase != "unknown"
+	}
+	continuous := func(name string) (bool, bool) {
+		v, known := venue(name)
+		if !known {
+			return false, false
+		}
+		if v.State != "KnownOpen" {
+			return false, true
+		}
+		if name == "krx" {
+			return v.Phase == "regular", true
+		}
+		if v.Phase == "after" {
+			entry, err := reader.MarketLiveEntry("kr", "nxt", p.MarketTradingDate)
+			if err != nil {
+				return false, false
+			}
+			at := now.In(kstZone)
+			second := at.Hour()*3600 + at.Minute()*60 + at.Second()
+			if entry.BoundaryOverrides != nil {
+				for _, window := range entry.BoundaryOverrides.Windows {
+					start, a := boundaryClock(window.Start)
+					end, b := boundaryClock(window.End)
+					if a != nil || b != nil {
+						return false, false
+					}
+					if start <= second && second < end {
+						return window.WindowCode == "after_execution", window.WindowCode == "after_execution" || window.WindowCode == "after_order_entry"
+					}
+				}
+				return false, false
+			}
+			declaration, ok := projectionDomesticDeclaration()
+			if !ok {
+				return false, false
+			}
+			start, ok := declaration.Boundaries["nxt_after_execution_open"]
+			if !ok {
+				return false, false
+			}
+			return second >= start, true
+		}
+		return v.Phase == "pre" || v.Phase == "main", true
+	}
+	if market == "us" {
+		v, known := venue("regular")
+		if !known {
+			return false, false
+		}
+		phase := v.Phase
+		if phase == "pre" {
+			phase = "premarket"
+		}
+		return v.State == "KnownOpen" && phase == axis, true
+	}
+	switch axis {
+	case "krx":
+		return continuous("krx")
+	case "nxt":
+		return continuous("nxt")
+	case "unified":
+		a, ak := continuous("krx")
+		b, bk := continuous("nxt")
+		return a || b, (a && ak) || (b && bk) || (ak && bk)
+	}
+	return false, false
+}
+
 func lastKnownDisplayStamp(q lastKnownPriceDTO) time.Time {
 	parse := func(s *string) time.Time {
 		if s != nil {
@@ -53,7 +139,13 @@ func lastKnownDisplayFresh(q lastKnownPriceDTO, now time.Time, poll time.Duratio
 	}
 	return !stamp.IsZero() && !stamp.After(now.Add(5*time.Second)) && now.Sub(stamp) <= window
 }
-func lastKnownDisplayAfter(candidate, current lastKnownPriceDTO, axis string, now time.Time, poll time.Duration) bool {
+func lastKnownDisplayAfter(candidate, current lastKnownPriceDTO, axis string, now time.Time, poll time.Duration, continuous ...bool) bool {
+	if len(continuous) == 0 || !continuous[0] {
+		if (candidate.QuoteAxis == axis) != (current.QuoteAxis == axis) {
+			return candidate.QuoteAxis == axis
+		}
+		return lastKnownDTOAfter(candidate, current)
+	}
 	a, b := lastKnownDisplayFresh(candidate, now, poll), lastKnownDisplayFresh(current, now, poll)
 	if a != b {
 		return a

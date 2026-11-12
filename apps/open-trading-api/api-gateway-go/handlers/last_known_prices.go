@@ -17,6 +17,9 @@ import (
 )
 
 type lastKnownPriceDTO struct {
+	RequestedAxis     string  `json:"requested_axis,omitempty"`
+	RequestedAxisDate string  `json:"requested_axis_date,omitempty"`
+	RequestedAxisOpen *bool   `json:"requested_axis_open,omitempty"`
 	PollIntervalMs    int64   `json:"poll_interval_ms,omitempty"`
 	CacheObservedAt   *string `json:"cache_observed_at,omitempty"`
 	regularBars       []chartCacheBar
@@ -624,8 +627,9 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 	// Display reads always accept the latest received close, independent of the current session.
 	dailyAxis := map[string]string{"kr": axis, "us": "regular"}[market]
 	var selected *lastKnownPriceDTO
+	open, known := lastKnownAxisContinuousState(d, market, axis, now)
 	after := func(candidate, current lastKnownPriceDTO) bool {
-		return lastKnownDisplayAfter(candidate, current, axis, now, lastKnownPollInterval(ctx))
+		return lastKnownDisplayAfter(candidate, current, axis, now, lastKnownPollInterval(ctx), open && known)
 	}
 	var retained *lastKnownPriceDTO
 	var regularRows []chartCacheBar
@@ -725,6 +729,14 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 			rate := change / base * 100
 			selected.PreviousClose, selected.Change, selected.ChangePct = &base, &change, &rate
 		}
+	}
+	selected.RequestedAxis = axis
+	selected.RequestedAxisDate = now.In(kstZone).Format("2006-01-02")
+	if market == "us" {
+		selected.RequestedAxisDate = ussession.TradingDateAt(now)
+	}
+	if known {
+		selected.RequestedAxisOpen = &open
 	}
 	selected.QueryFailed = readFailed
 	selected.DisplayOnly = true

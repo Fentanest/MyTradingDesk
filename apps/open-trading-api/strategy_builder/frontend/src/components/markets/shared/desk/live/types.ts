@@ -474,6 +474,9 @@ export type DeskTickSource = {
 
 /** 스트림이 채우는 종목별 시세 — 상단바 가격·사이드바 행이 읽는다. */
 export type DeskLiveQuoteSnapshot = {
+  requestedAxis?: DeskLiveAxis|null;
+  requestedAxisOpen?: boolean|null;
+  requestedAxisDate?: string;
   pollIntervalMs?: number;
   basisMinutes?: number;
   cacheObservedAt?: number | null;

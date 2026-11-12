@@ -5,7 +5,7 @@ import {mkdirSync,writeFileSync} from 'node:fs';
 import path from 'node:path';
 const gateway=process.env.WEB_GATEWAY_URL!;
 const proxy=process.env.WTS_PREOPEN_PROXY!;
-const out=path.resolve(__dirname,'../../../.sol-logs/WTS-LAST-VALUE-PREOPEN/e2e');
+const out=path.resolve(process.env.N13_ARTIFACT_DIR!,'last-value-evidence');
 test.use({video:'off',trace:'off',launchOptions:{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}});
 const cases=[
  {name:'krx-preopen',market:'kr',session:'J',axis:'krx',price:1291000,rate:'6.52',at:'2026-11-11T22:19:00Z',active:null},
@@ -69,7 +69,7 @@ test('KR and US polled prices always show an hour-old native trade time, separat
 // the already requested axis chart observation. No extra provider request.
 test('intraday axis observations follow their own cadence and stalled axes disclose the live fallback',async({context})=>{
  test.setTimeout(240_000);
- const destination=path.resolve(__dirname,'../../../.sol-logs/WTS-LAST-VALUE-INTRADAY/e2e');mkdirSync(destination,{recursive:true});
+ const destination=path.resolve(process.env.N13_ARTIFACT_DIR!,'last-value-evidence');mkdirSync(destination,{recursive:true});
  const at='2026-11-12T01:51:22Z',stamp=Date.parse('2026-11-12T00:00:00Z')/1000;
  for(const mode of ['chart-updating','axis-stalled'] as const)for(const axis of ['J','NX','UN'] as const){
   const page=await context.newPage();await page.clock.setFixedTime(new Date(at));let sends=0;
@@ -77,7 +77,7 @@ test('intraday axis observations follow their own cadence and stalled axes discl
   await page.route('**/api/markets/watchlists/domestic',r=>r.fulfill({json:{status:'success',data:{entries:[{code:'000660',name:'SK하이닉스',exchange:'kospi'}]}}}));
   await page.route('**/api/markets/realtime/prices?*',async r=>{
    const u=new URL(r.request().url());if(u.searchParams.get('include_stale')!=='true')return r.fulfill({json:{quotes:[{code:'000660',present:false}]}});
-   u.searchParams.set('fixture_asof',at);u.searchParams.set('fixture_case','intraday-stalled');
+   u.searchParams.set('fixture_case','intraday-stalled');
    return r.fulfill({response:await r.fetch({url:proxy+'/api/markets/realtime/prices?'+u.searchParams})});
   });
   await page.route('**/api/markets/realtime/daily-candles/000660?*',r=>{
@@ -98,4 +98,32 @@ test('intraday axis observations follow their own cadence and stalled axes discl
   await page.waitForTimeout(6500);const labels=await page.evaluate(()=>(window as any).__intradayLabels);expect(labels).toHaveLength(1);expect(sends).toBe(0);
   await page.screenshot({path:path.join(destination,mode+'-'+axis+'.png'),fullPage:true});writeFileSync(path.join(destination,mode+'-'+axis+'.json'),JSON.stringify({mode,axis,price,rate,labels,sends},null,2));await page.close();
  }
+});
+
+// Three ordinary polling cycles at 19:00: the real KRX trade clock is fixed
+// even though integrated trades and retrieval timestamps keep advancing.
+test('r2 closed regular axis keeps its actual trade label through three normal polling cycles',async({context})=>{
+ test.setTimeout(120_000);const page=await context.newPage();await page.clock.install({time:new Date('2026-11-12T10:00:00Z')});
+ let successful=0,sends=0;
+ page.on('request',r=>{if(r.method()!=='GET'&&/\/orders?\/(?:cash|submit|execute)/.test(r.url()))sends++});
+ await page.route('**/api/markets/watchlists/domestic',r=>r.fulfill({json:{status:'success',data:{entries:[{code:'000660',name:'SK하이닉스',exchange:'kospi'}]}}}));
+ await page.route('**/api/markets/realtime/prices?*',async r=>{
+  const u=new URL(r.request().url());if(u.searchParams.get('include_stale')!=='true')return r.fulfill({json:{quotes:[{code:'000660',present:false}]}});
+  u.searchParams.set('fixture_asof',await page.evaluate(()=>new Date().toISOString()));u.searchParams.set('fixture_case','r2-closed');
+  const response=await r.fetch({url:proxy+'/api/markets/realtime/prices?'+u.searchParams});expect(response.status()).toBe(200);successful++;return r.fulfill({response});
+ });
+ await page.route('**/api/markets/trends/today?*',r=>r.fulfill({json:{status:'success',data:{market:'domestic',date:'2026-11-12',series:[{symbol:'A000660',date:'2026-11-12',session:'regular',points:[0,1,2].map(i=>({timestamp:Date.parse('2026-11-12T06:30:00Z')-(2-i)*30000,price:1271000+i}))}]}}}));
+ await page.route('**/*',r=>r.request().resourceType()==='eventsource'?r.fulfill({contentType:'text/event-stream',body:': fixture polling\n\n'}):r.fallback());
+ await page.goto(gateway+'/trading/markets');await page.getByRole('button',{name:'정규장',exact:true}).click();
+ const row=page.locator('[data-desk-symbol="000660"]');await expect(row).toContainText('1,271,000');await row.click();
+ const label=page.locator('[data-desk-price-source]').first();await expect(label).toContainText('15:30:00');await expect(label).not.toContainText('통합 체결');const initial=await label.innerText();
+ await page.evaluate(()=>{const labels:string[]=[document.querySelector('[data-desk-price-source]')?.textContent??''];const observer=new MutationObserver(()=>{const text=document.querySelector('[data-desk-price-source]')?.textContent??'';if(labels.at(-1)!==text)labels.push(text)});observer.observe(document.body,{subtree:true,childList:true,characterData:true});Object.assign(window,{__r2Labels:labels,__r2Observer:observer})});
+ const cycles=[];
+ for(let cycle=1;cycle<=3;cycle++){
+  const before=successful;await page.clock.fastForward(60_000);await expect.poll(()=>successful,{timeout:15000}).toBeGreaterThan(before);
+  await expect(label).toHaveText(initial);await expect(row).toContainText('1,271,000');await expect(page.locator('[data-desk-current-price]')).toContainText('1,271,000');cycles.push({cycle,successful,label:await label.innerText()});
+ }
+ const labels=await page.evaluate(()=>(window as any).__r2Labels);expect(labels).toHaveLength(1);expect(sends).toBe(0);
+ await expect(page.getByPlaceholder('호가를 클릭하거나 입력')).toHaveValue('');await expect(page.getByRole('button',{name:'주문 전송',exact:true})).toBeDisabled();
+ const destination=path.resolve(process.env.N13_ARTIFACT_DIR!,'last-value-evidence');mkdirSync(destination,{recursive:true});await page.screenshot({path:path.join(destination,'closed-three-cycles.png'),fullPage:true});writeFileSync(path.join(destination,'closed-three-cycles.json'),JSON.stringify({cycles,labels,sends},null,2));await page.close();
 });

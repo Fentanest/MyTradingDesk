@@ -550,6 +550,9 @@ export type LastKnownPriceAxis =
  * 데스크 현재가 readout을 콜드 부트스트랩하는 데만 사용한다.
  */
 export type LastKnownPriceQuote = {
+  requested_axis?: string;
+  requested_axis_open?: boolean|null;
+  requested_axis_date?: string;
   poll_interval_ms?: number;
   cache_observed_at?: string | null;
   /** Original bar interval, distinct from a native trade timestamp. */
@@ -632,6 +635,9 @@ export function decodeLastKnownPrices(value: unknown): LastKnownPricesResponse {
       !lastKnownTimestamp(quote.observed_at) ||
       typeof quote.stale_reason !== "string" ||
       !lastKnownTimestamp(quote.durable_at) ||
+      (quote.requested_axis_date !== undefined && typeof quote.requested_axis_date!=="string") ||
+      (quote.requested_axis !== undefined && typeof quote.requested_axis!=="string") ||
+      (quote.requested_axis_open != null && typeof quote.requested_axis_open!=="boolean") ||
       (quote.poll_interval_ms !== undefined && (typeof quote.poll_interval_ms!=="number" || !Number.isFinite(quote.poll_interval_ms) || quote.poll_interval_ms<0)) ||
       (quote.cache_observed_at !== undefined && !lastKnownTimestamp(quote.cache_observed_at)) ||
       (quote.basis_start !== undefined && !lastKnownTimestamp(quote.basis_start)) ||

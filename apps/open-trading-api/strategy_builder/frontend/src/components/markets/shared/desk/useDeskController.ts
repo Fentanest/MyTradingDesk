@@ -44,6 +44,7 @@ import type {
 import { deskOrderEventPrice } from "./live/order-event-price";
 import { usCurrentQuoteAxis, usQuoteSampleCurrent } from "./live/us-watchlist";
 import { revalueDeskPortfolio } from "./live/account-live";
+import {quoteFallbackWindowOpen} from "./live/quote-observation";
 import { chooseDisplayedQuote,chartQuoteObservation,displayedQuoteSourceLabel } from "./live/quote-display-time";
 import { intradayQuoteBasis } from "./live/today-intraday";
 import { deskSummary } from "./desk-summary";
@@ -262,14 +263,16 @@ export function useDeskController(
   // 사다리를 그리게 된다.
   const bookPipeAlive = live.bookPipeAlive;
   const polledWatchlist = overlay.watchlist;
+  const displayAxis=rules.quoteAxisContext(session,authority).axis;
+  const displayWindow=quoteFallbackWindowOpen(displayAxis,Date.now());
   const displayQuotes=useMemo(()=>{
     const axis=rules.quoteAxisContext(session,authority).axis;
     return Object.fromEntries((polledWatchlist??[]).map(item=>{
-      const base=chooseDisplayedQuote(live.displayByCode?.[item.code]??live.byCode[item.code],item,presentation.id,axis,adapter.intervals.candles??0);
+      const base=chooseDisplayedQuote(live.displayByCode?.[item.code]??live.byCode[item.code],item,presentation.id,axis,adapter.intervals.candles??0,live.byCode[item.code]);
       const chart=item.code===selected?chartQuoteObservation(overlay,timeframe,item.code,axis,base,presentation.id):null;
       return [item.code,chooseDisplayedQuote(base,undefined,presentation.id,axis,adapter.intervals.candles??0,chart)];
     }));
-  },[polledWatchlist,live.byCode,live.displayByCode,overlay.candles,overlay.officialCandles,overlay.candleAuthority,overlay.candleAxis,timeframe,selected,rules,session,authority,presentation.id,adapter.intervals.candles]);
+  },[polledWatchlist,live.byCode,live.displayByCode,overlay.candles,overlay.officialCandles,overlay.candleAuthority,overlay.candleAxis,timeframe,selected,rules,session,authority,presentation.id,adapter.intervals.candles,displayWindow]);
   const displayedSelected=displayQuotes[selected]??live.displayByCode?.[selected]??live.selected;
   const watchlist = useMemo<DeskInstrument[] | undefined>(() => {
     if (!polledWatchlist) return polledWatchlist;

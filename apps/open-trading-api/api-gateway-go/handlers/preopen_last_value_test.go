@@ -230,6 +230,17 @@ func TestPreopenE2EGateway(t *testing.T) {
 			copy.OrderAuthority = &OrderAuthority{Now: func() time.Time { return at }}
 			d = &copy
 		}
+		if c.Query("fixture_case") == "r2-closed" {
+			at := lastKnownNow(d)
+			d = intradayDeps(t, staleCore.URL, at)
+			local := at.In(kstZone)
+			ownedAt := time.Date(local.Year(), local.Month(), local.Day(), 15, 30, 0, 0, kstZone)
+			own := n14BRecord("kr", "000660", "krx", local.Format("2006-01-02"), ownedAt.UTC().Format(time.RFC3339), 1271000)
+			own.Payload["change"], own.Payload["change_pct"] = "-6000", "-0.47"
+			current := n14BRecord("kr", "000660", "unified", local.Format("2006-01-02"), at.Add(-10*time.Second).UTC().Format(time.RFC3339), 1285000)
+			current.Payload["change"], current.Payload["change_pct"] = "8000", "0.63"
+			d.LastKnownQuotes = n14BWriteRecords(t, own, current)
+		}
 		return marketRedisLastKnownPrices(c, d)
 	})
 	app.Get("/health", func(c *fiber.Ctx) error { return c.SendString("preopen-fixture") })

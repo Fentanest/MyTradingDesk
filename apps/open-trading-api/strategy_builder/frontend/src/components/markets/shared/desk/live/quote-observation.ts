@@ -1,5 +1,22 @@
 import type {DeskLiveAxis,DeskLiveQuoteSnapshot} from './types';
+import {usSessionAt} from '@/components/markets/shared/us-session';
+import {describeMarketStatus,formatApiDate} from '@/lib/markets/domestic-market-time';
 import {DESK_HTTP_TIMEOUT_MS} from './request-timeout';
+
+/** Backend proof is bound to the requested axis; the existing KR header
+ * classifier also vetoes a flag retained across a regular/after-hours boundary. */
+export function quoteFallbackWindowOpen(axis:DeskLiveAxis|null,now:number):boolean{
+ if(axis==='J'||axis==='NX'||axis==='UN'){
+  const state=describeMarketStatus(new Date(now));
+  return axis==='J'?state.regularOpen:axis==='NX'?state.nxtOpen:state.regularOpen||state.nxtOpen;
+ }
+ return axis!=null;
+}
+export function quoteFallbackAllowed(axis:DeskLiveAxis|null,proof:Pick<DeskLiveQuoteSnapshot,'requestedAxis'|'requestedAxisOpen'|'requestedAxisDate'>|null|undefined,now:number):boolean{
+ if(!axis||proof?.requestedAxis!==axis||proof.requestedAxisOpen!==true)return false;
+ const date=axis==='J'||axis==='NX'||axis==='UN'?formatApiDate(new Date(now)).replace(/^(\d{4})(\d{2})(\d{2})$/,'$1-$2-$3'):usSessionAt(new Date(now)).tradingDate;
+ return proof.requestedAxisDate===date&&quoteFallbackWindowOpen(axis,now);
+}
 
 export function quoteObservationTime(q:DeskLiveQuoteSnapshot):number {
  return q.quotedAt??((q.basisStart!=null||q.source==='daily_observation')?q.cacheObservedAt:null)??q.basisStart??0;
@@ -13,7 +30,8 @@ export function quoteObservationFresh(q:DeskLiveQuoteSnapshot,now:number,pollMs:
  return at>0&&at<=now+5000&&now-at<=window;
 }
 /** Source cadence is an adapter input, never a new freshness setting. */
-export function preferQuoteObservation(candidate:DeskLiveQuoteSnapshot,current:DeskLiveQuoteSnapshot,axis:DeskLiveAxis|null,pollMs:number,now:number):boolean|null {
+export function preferQuoteObservation(candidate:DeskLiveQuoteSnapshot,current:DeskLiveQuoteSnapshot,axis:DeskLiveAxis|null,pollMs:number,now:number,continuous=false):boolean|null {
+ if(!continuous){if((candidate.axis===axis)!==(current.axis===axis))return candidate.axis===axis;return null;}
  const a=quoteObservationFresh(candidate,now,pollMs),b=quoteObservationFresh(current,now,pollMs);
  if(a!==b)return a;
  if(a&&b&&candidate.priceDate!==current.priceDate)return candidate.priceDate>current.priceDate;

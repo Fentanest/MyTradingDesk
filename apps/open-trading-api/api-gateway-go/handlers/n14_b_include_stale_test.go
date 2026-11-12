@@ -250,20 +250,11 @@ func TestUSLastQuoteDisplayKeepsActualAxisAcrossRequests(t *testing.T) {
 		LastKnownQuotes: n14BWriteRecords(t, records...),
 		OrderAuthority:  &OrderAuthority{Calendar: n6Calendar{state: map[string]string{"regular": "KnownOpen"}}, Now: func() time.Time { return now }},
 	}
-	for _, fresh := range []bool{true, false} {
-		if !fresh {
-			now = now.Add(time.Minute)
-		}
-		for _, session := range []string{"daytime", "premarket", "after"} {
-			quote := n14BQuote(t, n14BRequest(t, deps, "/api/markets/realtime/prices?codes=AAPL&market=us&session="+session+"&include_stale=true"))
-			price := map[string]float64{"daytime": 248, "premarket": 249, "after": 250}[session]
-			sourceAxis := session
-			if fresh {
-				price, sourceAxis = 250, "after"
-			}
-			if quote["source"] != "feed_snapshot" || quote["quote_axis"] != sourceAxis || quote["price"] != price || quote["display_only"] != true {
-				t.Fatalf("fresh=%v last observation lost its actual source in %s: %#v", fresh, session, quote)
-			}
+	for _, session := range []string{"daytime", "premarket", "after"} {
+		quote := n14BQuote(t, n14BRequest(t, deps, "/api/markets/realtime/prices?codes=AAPL&market=us&session="+session+"&include_stale=true"))
+		price := map[string]float64{"daytime": 248, "premarket": 249, "after": 250}[session]
+		if quote["source"] != "feed_snapshot" || quote["quote_axis"] != session || quote["price"] != price || quote["display_only"] != true {
+			t.Fatalf("last observation lost its actual axis in %s: %#v", session, quote)
 		}
 	}
 }
