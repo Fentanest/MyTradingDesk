@@ -557,22 +557,27 @@ fn load(path: &Path, key: &Key) -> Result<Option<Saved>> {
  load_limited(path,key,None)
 }
 fn load_limited(path: &Path,key:&Key,limit:Option<usize>)->Result<Option<Saved>> {
+    load_limited_report(path,key,limit).map(|(saved,_)|saved)
+}
+fn load_limited_report(path: &Path,key:&Key,limit:Option<usize>)->Result<(Option<Saved>,Vec<(NaiveDate,NaiveDate)>)> {
  let legacy=load_legacy(path,key)?;
- if key.timeframe!="1m" {return Ok(legacy)}
+ if key.timeframe!="1m" {return Ok((legacy,vec![]))}
  let root=path.parent().and_then(Path::parent).context("invalid history cache path")?;
  let native=match limit {Some(limit)=>segments::load_recent(&root.to_string_lossy(),key,limit)?,None=>segments::load_native(&root.to_string_lossy(),key,true)?};
- let Some(native)=native else{return Ok(legacy)};
+ let Some(native)=native else{return Ok((legacy,vec![]))};
  let mut saved=native.saved;
  if let Some(old)=legacy{
   let mut bars=old.bars.into_iter().map(|c|(c.ts,c)).collect::<BTreeMap<_,_>>();
   bars.extend(saved.bars.into_iter().map(|c|(c.ts,c)));saved.bars=bars.into_values().collect();
   saved.first_supplied_ts=saved.first_supplied_ts.into_iter().chain(old.first_supplied_ts).min();
  }
- Ok(Some(saved))
+ Ok((Some(saved),native.missing))
 }
 fn load_legacy(path: &Path, key: &Key) -> Result<Option<Saved>> {
     let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
-    load_legacy_locked(path,key)
+    let saved = load_legacy_locked(path,key)?;
+    if saved.is_some() { segments::touch_legacy(path,key)?; }
+    Ok(saved)
 }
 fn load_legacy_locked(path: &Path, key: &Key) -> Result<Option<Saved>> {
     if !path.exists() {
@@ -720,14 +725,9 @@ async fn read_owned<P: provider::Provider>(
     let dir = Path::new(root).join("history-cache");
     let path = dir.join(format!("{}.json", request.key.file_id()?));
     let storage_limit=(watch_bot && request.key.timeframe.ends_with('m')).then_some(MAX_BARS);
-    let mut saved = match load_limited(&path, &request.key,storage_limit) {
-        Ok(s) => s,
-        Err(_) => {
-            discard(&path)?;
-            response.discarded = true;
-            None
-        }
-    };
+    // Read I/O is never evidence that received prices are corrupt. In
+    // particular a failed LRU update must not invalidate either store.
+    let (mut saved, missing_ranges) = load_limited_report(&path, &request.key, storage_limit)?;
     // Storage now retains the requested source window. Trading still uses
     // its existing bounded input and must freshly validate its tail below.
     if watch_bot && request.key.timeframe.ends_with('m') {
@@ -758,7 +758,7 @@ async fn read_owned<P: provider::Provider>(
     if let Some(first) = anchors.last() {
         // On a warm covered range fetch only the tail plus its two overlap bars.
         let first_date = provider::bar_date(&request.key, first.ts)?;
-        if pending_before.is_some()
+        if pending_before.is_some() || !missing_ranges.is_empty()
             || saved.as_ref().is_some_and(|s| prefix_covered(s)
                 || (watch_bot && request.key.timeframe.ends_with('m') && s.bars.len() == MAX_BARS)
                 || s.bars.first().is_some_and(|c| provider::bar_date(&request.key, c.ts).is_ok_and(|d| d <= request.from)))
@@ -849,8 +849,16 @@ async fn read_owned<P: provider::Provider>(
     // to resume older whole days. No saved bar bypasses overlap validation.
     // With no saved anchors the first query already covers the full request.
     if !response.discarded && !anchors.is_empty() {
-        if let Some(before) = pending_before.filter(|d| *d >= request.from && batch.pending_before.is_none() && batch.failure.is_none()) {
+        let mut repairs = missing_ranges.into_iter()
+            .map(|(from,to)| (from.max(request.from),to.min(request.to)))
+            .filter(|(from,to)|from<=to).collect::<Vec<_>>();
+        if let Some(before) = pending_before.filter(|d| *d >= request.from) {
+            repairs.push((request.from,before.min(request.to)));
+        }
+        for (from,before) in repairs {
+            if batch.pending_before.is_some() || batch.failure.is_some() { break; }
             let mut older = request.clone();
+            older.from = from;
             older.to = before;
             let mut backfill = match p.fetch(&older, &mut calls).await {
                 Ok(b) => b,

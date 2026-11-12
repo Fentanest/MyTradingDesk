@@ -5,6 +5,8 @@ use std::{collections::BTreeSet, path::PathBuf, time::SystemTime};
 
 const FORMAT: u8 = 1;
 const SEGMENT_BYTES: usize = 4 * 1024 * 1024;
+const INDEX_BYTES: usize = 1024 * 1024;
+const COVERAGE_RANGES: usize = 4096;
 // Existing public chart limit; unlike MAX_BARS this is not a trading input cap.
 pub(super) const SCREEN_ROWS: usize = 200_000;
 
@@ -50,6 +52,49 @@ pub(super) struct Snapshot {
     pub observed_at: Option<DateTime<Utc>>,
     pub coverage: Vec<Coverage>,
     pub observation: Option<crate::ls_rest::OverseasChartFetch>,
+    pub missing: Vec<(NaiveDate, NaiveDate)>,
+}
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct CacheIssue {
+    pub path: String,
+    pub kind: String,
+    pub reason: String,
+}
+#[derive(Debug, thiserror::Error)]
+#[error("cache content corrupt: {0}")]
+struct Corrupt(String);
+fn corrupt(reason: impl ToString) -> anyhow::Error {
+    Corrupt(reason.to_string()).into()
+}
+fn unavailable(error: &anyhow::Error) -> bool {
+    error.is::<Corrupt>()
+        || error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+fn issue(root: &str, path: &Path, kind: &str, error: &anyhow::Error) {
+    tracing::warn!(path = %path.display(), kind, %error, "history cache degraded");
+    let mut all = STATUS.lock().unwrap_or_else(|e| e.into_inner());
+    let status = all.entry(root.into()).or_insert_with(|| Status {
+        limit_bytes: MAX_DISK_BYTES,
+        ..Default::default()
+    });
+    let path = path.to_string_lossy().into_owned();
+    status.issues.retain(|i| i.path != path);
+    status.issues.push(CacheIssue {
+        path,
+        kind: kind.into(),
+        reason: error.to_string(),
+    });
+}
+fn clear_issue(root: &str, path: &Path) {
+    if let Some(status) = STATUS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_mut(root)
+    {
+        status.issues.retain(|i| i.path != path.to_string_lossy());
+    }
 }
 #[derive(Clone, Debug, Default, Serialize)]
 pub(crate) struct Status {
@@ -57,6 +102,9 @@ pub(crate) struct Status {
     pub limit_bytes: u64,
     pub protected_bytes: u64,
     pub protected_overflow: bool,
+    pub quarantined_bytes: u64,
+    pub budget_overflow: bool,
+    pub issues: Vec<CacheIssue>,
 }
 #[derive(Default)]
 struct Pins {
@@ -160,27 +208,36 @@ fn directory(root: &str, key: &Key) -> Result<PathBuf> {
 fn index_at(dir: &Path) -> PathBuf {
     dir.join("index.json")
 }
-fn read_index(dir: &Path, key: &Key) -> Result<Option<Index>> {
-    let path = index_at(dir);
-    if !path.exists() {
-        return Ok(None);
-    }
+fn index_bytes(dir: &Path) -> Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    let file = match std::fs::File::open(index_at(dir)) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
     anyhow::ensure!(
-        std::fs::metadata(&path)?.len() <= 1024 * 1024,
+        file.metadata()?.len() <= INDEX_BYTES as u64,
         "cache index byte limit"
     );
-    let index: Index = serde_json::from_slice(&std::fs::read(path)?)?;
-    anyhow::ensure!(
-        index.format == FORMAT && index.key == *key,
-        "invalid native cache index"
-    );
+    let mut raw = Vec::new();
+    file.take(INDEX_BYTES as u64 + 1).read_to_end(&mut raw)?;
+    anyhow::ensure!(raw.len() <= INDEX_BYTES, "cache index byte limit");
+    Ok(Some(raw))
+}
+fn read_index(dir: &Path, key: &Key) -> Result<Option<Index>> {
+    let Some(raw) = index_bytes(dir)? else {
+        return Ok(None);
+    };
+    let index: Index = serde_json::from_slice(&raw).map_err(corrupt)?;
+    if index.format != FORMAT || index.key != *key {
+        return Err(corrupt("invalid native cache index"));
+    }
     Ok(Some(index))
 }
 fn read_part(dir: &Path, key: &Key, info: &PartInfo) -> Result<Part> {
-    anyhow::ensure!(
-        !info.file.contains('/') && !info.file.contains('\\') && info.file.ends_with(".json"),
-        "invalid native segment path"
-    );
+    if info.file.contains('/') || info.file.contains('\\') || !info.file.ends_with(".json") {
+        return Err(corrupt("invalid native segment path"));
+    }
     let raw = std::fs::read(dir.join(&info.file))?;
     anyhow::ensure!(raw.len() <= SEGMENT_BYTES, "cache segment byte limit");
     let digest = info
@@ -188,20 +245,94 @@ fn read_part(dir: &Path, key: &Key, info: &PartInfo) -> Result<Part> {
         .strip_suffix(".json")
         .and_then(|name| name.rsplit_once('-'))
         .map(|(_, digest)| digest)
-        .context("missing native segment generation")?;
-    anyhow::ensure!(
-        crate::calendar_contract::hash(&raw) == digest,
-        "native segment generation mismatch"
-    );
-    let part: Part = serde_json::from_slice(&raw)?;
-    anyhow::ensure!(
-        part.format == FORMAT
-            && part.key == *key
-            && part.bars.iter().all(valid_bar)
-            && part.bars.windows(2).all(|w| w[0].ts < w[1].ts),
-        "invalid native segment"
-    );
+        .ok_or_else(|| corrupt("missing native segment generation"))?;
+    if crate::calendar_contract::hash(&raw) != digest {
+        return Err(corrupt("native segment generation mismatch"));
+    }
+    let part: Part = serde_json::from_slice(&raw).map_err(corrupt)?;
+    if part.format != FORMAT
+        || part.key != *key
+        || !part.bars.iter().all(valid_bar)
+        || !part.bars.windows(2).all(|w| w[0].ts < w[1].ts)
+    {
+        return Err(corrupt("invalid native segment"));
+    }
     Ok(part)
+}
+// Usage is not observation evidence. Legacy price bytes and mtime stay intact.
+fn usage_path(root: &str, id: &str) -> PathBuf {
+    Path::new(root).join("history-cache/usage-v1").join(id)
+}
+pub(super) fn touch_legacy(path: &Path, key: &Key) -> Result<()> {
+    let root = path
+        .parent()
+        .and_then(Path::parent)
+        .context("invalid cache path")?
+        .to_string_lossy();
+    let usage = usage_path(&root, &key.file_id()?);
+    let result = (|| -> Result<()> {
+        std::fs::create_dir_all(usage.parent().unwrap())?;
+        atomic(&usage, Utc::now().timestamp_millis().to_string().as_bytes())
+    })();
+    match result {
+        Ok(()) => clear_issue(&root, &usage),
+        Err(e) => issue(&root, &usage, "usage_io", &e),
+    }
+    Ok(())
+}
+fn compact_coverage(coverage: &mut Vec<Coverage>) {
+    // Incomplete walks are not coverage evidence. A union uses the oldest
+    // observation time, never claiming a newer confirmation for an older span.
+    coverage.retain(|c| c.complete && c.from <= c.to);
+    coverage.sort_by_key(|c| (c.from, c.to));
+    let mut merged: Vec<Coverage> = Vec::new();
+    for next in coverage.drain(..) {
+        if let Some(prior) = merged
+            .last_mut()
+            .filter(|p| next.from <= p.to.succ_opt().unwrap_or(p.to))
+        {
+            prior.to = prior.to.max(next.to);
+            prior.as_of = prior.as_of.min(next.as_of);
+        } else {
+            merged.push(next);
+        }
+    }
+    // Evict only old proof, never prices. Disjoint historical query windows
+    // cannot grow the index without bound either; absent proof means recheck.
+    if merged.len() > COVERAGE_RANGES {
+        merged.sort_by_key(|c| (c.as_of, c.to));
+        merged.drain(..merged.len() - COVERAGE_RANGES);
+        merged.sort_by_key(|c| (c.from, c.to));
+    }
+    *coverage = merged;
+}
+fn subtract_missing(
+    mut coverage: Vec<Coverage>,
+    missing: &[(NaiveDate, NaiveDate)],
+) -> Vec<Coverage> {
+    for (from, to) in missing {
+        let mut kept = vec![];
+        for c in coverage {
+            if c.to < *from || c.from > *to {
+                kept.push(c);
+                continue;
+            }
+            if c.from < *from {
+                kept.push(Coverage {
+                    to: from.pred_opt().unwrap(),
+                    ..c.clone()
+                });
+            }
+            if c.to > *to {
+                kept.push(Coverage {
+                    from: to.succ_opt().unwrap(),
+                    ..c
+                });
+            }
+        }
+        coverage = kept;
+    }
+    coverage
 }
 fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension("tmp");
@@ -228,7 +359,19 @@ fn load_locked_limit(
     limit: Option<usize>,
 ) -> Result<Option<Snapshot>> {
     let dir = directory(root, key)?;
-    let Some(mut index) = read_index(&dir, key)? else {
+    let read = read_index(&dir, key).inspect_err(|e| {
+        issue(
+            root,
+            &index_at(&dir),
+            if e.is::<Corrupt>() {
+                "corrupt_index"
+            } else {
+                "index_io"
+            },
+            e,
+        )
+    })?;
+    let Some(mut index) = read else {
         return Ok(None);
     };
     let mut bars = BTreeMap::new();
@@ -236,11 +379,38 @@ fn load_locked_limit(
     let mut parts = index.parts.values().collect::<Vec<_>>();
     parts.sort_by_key(|part| std::cmp::Reverse(part.last));
     let mut loaded = 0;
+    let mut missing = vec![];
     for info in parts {
         if limit.is_some_and(|limit| loaded >= limit) {
             break;
         }
-        let part = read_part(&dir, key, info)?;
+        let part = match read_part(&dir, key, info) {
+            Ok(part) => {
+                clear_issue(root, &dir.join(&info.file));
+                part
+            }
+            Err(e) if unavailable(&e) => {
+                issue(
+                    root,
+                    &dir.join(&info.file),
+                    if e.is::<Corrupt>() {
+                        "corrupt_segment"
+                    } else {
+                        "missing_segment"
+                    },
+                    &e,
+                );
+                missing.push((
+                    provider::bar_date(key, info.first)?,
+                    provider::bar_date(key, info.last)?,
+                ));
+                continue;
+            }
+            Err(e) => {
+                issue(root, &dir.join(&info.file), "read_io", &e);
+                return Err(e);
+            }
+        };
         loaded += part.bars.len();
         bars.extend(part.bars.into_iter().map(|c| (c.ts, c)));
         if let Some(obs) = part.observation {
@@ -265,7 +435,10 @@ fn load_locked_limit(
             h.candles.clear();
             h
         });
-        atomic(&index_at(&dir), &serde_json::to_vec(&persisted)?)?;
+        match atomic(&index_at(&dir), &serde_json::to_vec(&persisted)?) {
+            Ok(()) => clear_issue(root, &index_at(&dir)),
+            Err(e) => issue(root, &index_at(&dir), "usage_io", &e),
+        }
     }
     Ok(Some(Snapshot {
         saved: Saved {
@@ -277,8 +450,9 @@ fn load_locked_limit(
             krx_finality_version: index.krx_finality_version,
         },
         observed_at: index.observed_at,
-        coverage: index.coverage,
+        coverage: subtract_missing(index.coverage, &missing),
         observation,
+        missing,
     }))
 }
 pub(super) fn load_native(root: &str, key: &Key, touch: bool) -> Result<Option<Snapshot>> {
@@ -297,6 +471,7 @@ struct Candidate {
     used: SystemTime,
     bytes: u64,
     pinned: bool,
+    quarantined: bool,
 }
 fn scan(root: &str) -> Result<Vec<Candidate>> {
     let mut entries = BTreeMap::<String, Candidate>::new();
@@ -316,6 +491,7 @@ fn scan(root: &str) -> Result<Vec<Candidate>> {
                         used: m.modified().unwrap_or(SystemTime::UNIX_EPOCH),
                         bytes: m.len(),
                         pinned: protected(root, &id),
+                        quarantined: false,
                     },
                 );
             }
@@ -329,33 +505,42 @@ fn scan(root: &str) -> Result<Vec<Candidate>> {
             }
             let id = e.file_name().to_string_lossy().into_owned();
             let path = e.path();
-            let raw = match std::fs::read(index_at(&path)) {
-                Ok(raw) => raw,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    let bytes = std::fs::read_dir(&path)?
-                        .map(|v| v.and_then(|e| e.metadata()).map(|m| m.len()))
-                        .collect::<std::io::Result<Vec<_>>>()?
-                        .into_iter()
-                        .sum();
-                    entries.insert(
-                        id.clone(),
-                        Candidate {
-                            id: id.clone(),
-                            paths: vec![path],
-                            used: SystemTime::UNIX_EPOCH,
-                            bytes,
-                            pinned: protected(root, &id),
-                        },
-                    );
-                    continue;
+            let parsed = (|| -> Result<Option<Index>> {
+                let Some(raw) = index_bytes(&path)? else {
+                    return Ok(None);
+                };
+                let index: Index = serde_json::from_slice(&raw).map_err(corrupt)?;
+                if index.key.file_id()? != id || index.format != FORMAT {
+                    return Err(corrupt("invalid cache coordinate"));
                 }
-                Err(e) => return Err(e.into()),
+                Ok(Some(index))
+            })();
+            let (used_at, quarantined) = match parsed {
+                Ok(Some(index)) => {
+                    let index_path = index_at(&path);
+                    if status(root).issues.iter().any(|i| {
+                        i.path == index_path.to_string_lossy()
+                            && matches!(i.kind.as_str(), "corrupt_index" | "index_io")
+                    }) {
+                        clear_issue(root, &index_path);
+                    }
+                    (SystemTime::from(index.last_used_at), false)
+                }
+                Ok(None) => (SystemTime::UNIX_EPOCH, false),
+                Err(error) => {
+                    issue(
+                        root,
+                        &index_at(&path),
+                        if error.is::<Corrupt>() {
+                            "corrupt_index"
+                        } else {
+                            "index_io"
+                        },
+                        &error,
+                    );
+                    (SystemTime::UNIX_EPOCH, true)
+                }
             };
-            let index: Index = serde_json::from_slice(&raw)?;
-            anyhow::ensure!(
-                index.key.file_id()? == id && index.format == FORMAT,
-                "invalid cache coordinate"
-            );
             let bytes = std::fs::read_dir(&path)?
                 .map(|e| e.and_then(|v| v.metadata()).map(|m| m.len()))
                 .collect::<std::io::Result<Vec<_>>>()?
@@ -367,10 +552,24 @@ fn scan(root: &str) -> Result<Vec<Candidate>> {
                 used: SystemTime::UNIX_EPOCH,
                 bytes: 0,
                 pinned: protected(root, &id),
+                quarantined: false,
             });
-            entry.used = entry.used.max(SystemTime::from(index.last_used_at));
+            entry.used = entry.used.max(used_at);
+            entry.quarantined = quarantined;
             entry.bytes += bytes;
             entry.paths.push(path);
+        }
+    }
+    for (id, entry) in &mut entries {
+        let path = usage_path(root, id);
+        match std::fs::metadata(&path) {
+            Ok(meta) => {
+                entry.used = entry.used.max(meta.modified()?);
+                entry.bytes += meta.len();
+                entry.paths.push(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => issue(root, &path, "usage_io", &e.into()),
         }
     }
     Ok(entries.into_values().collect())
@@ -384,7 +583,7 @@ fn make_room(root: &str, incoming: u64, limit: u64) -> Result<Status> {
         .filter(|c| c.pinned)
         .map(|c| c.bytes)
         .sum::<u64>();
-    for c in candidates.iter().filter(|c| !c.pinned) {
+    for c in candidates.iter().filter(|c| !c.pinned && !c.quarantined) {
         if used.saturating_add(incoming) <= limit {
             break;
         }
@@ -400,18 +599,27 @@ fn make_room(root: &str, incoming: u64, limit: u64) -> Result<Status> {
         }
         used = used.saturating_sub(c.bytes);
     }
+    let quarantined_bytes = candidates
+        .iter()
+        .filter(|c| c.quarantined)
+        .map(|c| c.bytes)
+        .sum();
     let status = Status {
         used_bytes: used.saturating_add(incoming),
         limit_bytes: limit,
         protected_bytes,
-        protected_overflow: used.saturating_add(incoming) > limit,
+        protected_overflow: protected_bytes.saturating_add(incoming) > limit,
+        quarantined_bytes,
+        budget_overflow: used.saturating_add(incoming) > limit,
+        issues: status(root).issues,
     };
-    if status.protected_overflow {
+    if status.budget_overflow {
         tracing::warn!(
             used_bytes = status.used_bytes,
             limit_bytes = limit,
             protected_bytes,
-            "history cache protected coordinates exceed disk budget; retained"
+            quarantined_bytes,
+            "history cache pinned or quarantined coordinates exceed disk budget; retained"
         );
     }
     STATUS
@@ -497,10 +705,8 @@ fn write_with_limit(
                 .observation
                 .as_ref()
                 .is_none_or(|o| o.parse_errors == 0);
-        index
-            .coverage
-            .retain(|old| old.from != coverage.from || old.to != coverage.to);
         index.coverage.push(coverage);
+        compact_coverage(&mut index.coverage);
     }
     let mut grouped = BTreeMap::<String, Vec<Candle>>::new();
     for c in batch.bars.values() {
@@ -509,11 +715,17 @@ fn write_with_limit(
     }
     let mut pending = vec![];
     for (bucket, rows) in grouped {
-        let old = index
-            .parts
-            .get(&bucket)
-            .map(|info| read_part(&dir, &r.key, info))
-            .transpose()?;
+        let old = match index.parts.get(&bucket) {
+            Some(info) => match read_part(&dir, &r.key, info) {
+                Ok(part) => Some(part),
+                Err(e) if unavailable(&e) => {
+                    issue(root, &dir.join(&info.file), "segment_replacement", &e);
+                    None
+                }
+                Err(e) => return Err(e),
+            },
+            None => None,
+        };
         let mut bars = old
             .as_ref()
             .map(|p| {
@@ -586,7 +798,9 @@ fn write_with_limit(
             "history cache source spans exceed largest output window; retained while pinned"
         );
     }
+    compact_coverage(&mut index.coverage);
     let raw_index = serde_json::to_vec(&index)?;
+    anyhow::ensure!(raw_index.len() <= INDEX_BYTES, "cache index byte limit");
     let incoming =
         pending.iter().map(|(_, v)| v.len() as u64).sum::<u64>() + raw_index.len() as u64;
     make_room(root, incoming, limit)?;
@@ -605,6 +819,7 @@ fn write_with_limit(
         let name = file.file_name().to_string_lossy().into_owned();
         if name != "index.json" && !referenced.contains(name.as_str()) {
             std::fs::remove_file(file.path())?;
+            clear_issue(root, &file.path());
         }
     }
     make_room(root, 0, limit)?;
@@ -621,6 +836,12 @@ pub(super) fn discard_locked(path: &Path) -> Result<()> {
     let Some(id) = path.file_stem() else {
         return Ok(());
     };
+    let usage = usage_path(&root.to_string_lossy(), &id.to_string_lossy());
+    match std::fs::remove_file(&usage) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
     let dir = base(&root.to_string_lossy()).join(id);
     if dir.exists() {
         for file in std::fs::read_dir(&dir)? {

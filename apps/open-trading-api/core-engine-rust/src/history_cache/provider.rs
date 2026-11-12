@@ -239,9 +239,6 @@ fn insert(batch: &mut Batch, c: Candle, key: &Key) -> std::result::Result<(), Fa
         return Ok(());
     }
     batch.bars.insert(c.ts, c);
-    if batch.bars.len() > MAX_BARS * 30 {
-        return Err(Failure::invalid());
-    }
     Ok(())
 }
 
@@ -946,4 +943,17 @@ pub(super) fn normalize(root: &str, r: &Request, batch: &mut Batch) -> Result<()
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod received_capacity_test {
+    use super::*;
+    #[test]
+    fn received_bars_survive_past_old_61440_cap() {
+        let key=Key{market:"us".into(),axis:"NAS".into(),symbol:"CAP".into(),timeframe:"1m".into(),session:"all".into(),adjusted:false};
+        let mut batch=Batch::default();
+        for n in 0..MAX_CALLS*500 { insert(&mut batch,Candle::new(1793900000+n as i64*60,100.,102.,99.,101.,10.),&key).unwrap(); }
+        assert_eq!(batch.bars.len(),64000);
+        assert_eq!(batch.bars.last_key_value().unwrap().1.close,101.);
+    }
 }
