@@ -309,11 +309,6 @@ func (source gatewayPortfolioSource) fetchKiwoom(ctx context.Context, startDate,
 			if err != nil && domestic == nil {
 				return fmt.Errorf("kiwoom domestic balance: %w", err)
 			}
-			var inProgress *kiwoomPagesInProgress
-			if errors.As(err, &inProgress) {
-				// Pages already received are kept; the next refresh resumes.
-				account.Warnings = append(account.Warnings, fmt.Sprintf("kiwoom KRW holdings in progress: %d pages received", inProgress.Received))
-			}
 			holdings, _, normalizeErr := kiwoomNormalizeBalance(domestic)
 			setPortfolioHoldingsCoverage(&account, "KRW", err == nil && normalizeErr == nil && portfolioHoldingRowsValid(domestic, "acnt_evlt_remn_indv_tot", "rmnd_qty", "evlt_amt", "cur_prc", "pur_pric"))
 			account.Holdings = append(account.Holdings, portfolioDomesticHoldings(holdings, account.AsOf)...)
@@ -372,6 +367,10 @@ func (source gatewayPortfolioSource) fetchKiwoom(ctx context.Context, startDate,
 		transactions, flows, txErr := source.fetchKiwoomTransactions(ctx, startDate, endDate)
 		if txErr != nil {
 			account.Warnings = append(account.Warnings, "cashflow_unavailable")
+			var inProgress *kiwoomPagesInProgress
+			if errors.As(txErr, &inProgress) {
+				account.Warnings = append(account.Warnings, fmt.Sprintf("in_progress:cashflow %d pages received", inProgress.Received))
+			}
 			account.FlowCoverage = &portfoliomodel.FlowCoverage{Status: "failed", From: portfolioHyphenDate(startDate), To: portfolioHyphenDate(endDate)}
 		} else {
 			account.Transactions = transactions

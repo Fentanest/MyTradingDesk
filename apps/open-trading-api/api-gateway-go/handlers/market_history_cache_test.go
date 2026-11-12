@@ -14,7 +14,7 @@ import (
 
 func p3cCacheWire(t *testing.T, w http.ResponseWriter, r *http.Request, bars []chartCacheBar, health string) {
 	t.Helper()
-	if r.Method != "POST" || r.URL.Path != "/api/history-cache" {
+	if r.Method != "POST" || (r.URL.Path != "/api/history-cache" && r.URL.Path != "/api/history-cache/window") {
 		t.Errorf("unexpected store call: %s %s", r.Method, r.URL)
 		http.Error(w, "wrong route", 400)
 		return

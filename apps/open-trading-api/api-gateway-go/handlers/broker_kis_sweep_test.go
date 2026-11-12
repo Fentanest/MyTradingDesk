@@ -165,7 +165,8 @@ func TestSWP2KiwoomPagesFailureRetryAndNXT(t *testing.T) {
 					got, err := (gatewayPortfolioSource{deps: d, provider: "kiwoom"}).fetchKiwoom(context.Background(), "", "", false)
 					wantRows, wantStatus := 2, "complete"
 					if fail {
-						wantRows, wantStatus = 1, "partial"
+						// A failed multi-page read keeps no pages: nothing partial is shown.
+						wantRows, wantStatus = 0, "unavailable"
 					}
 					if err != nil || len(got.Account.Holdings) != wantRows || got.Account.NativeCoverage[0].HoldingsStatus != wantStatus {
 						t.Fatalf("portfolio page coverage: err=%v rows=%d coverage=%+v", err, len(got.Account.Holdings), got.Account.NativeCoverage)

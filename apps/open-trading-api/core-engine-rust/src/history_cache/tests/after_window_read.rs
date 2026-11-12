@@ -1,0 +1,94 @@
+use super::*;
+use axum::{extract::Query, routing::get, Router};
+use serde_json::json;
+use std::{collections::HashMap, sync::Mutex};
+
+const DAY: &str = "20261002";
+
+fn input(start: &str, end: &str) -> after_window::WindowInput {
+    let mut r = request("30m");
+    r.key.adjusted = false;
+    r.from = NaiveDate::from_ymd_opt(2026, 10, 2).unwrap();
+    r.to = r.from;
+    r.as_of = "2026-10-02T11:30:00Z".parse().unwrap(); // 20:30 KST
+    serde_json::from_value(json!({"key":r.key,"from":r.from,"to":r.to,"as_of":r.as_of,"min_bars":1,
+        "window_start":start,"window_end":end})).unwrap()
+}
+fn kst(hms: &str) -> i64 {
+    chrono_tz::Asia::Seoul
+        .from_local_datetime(&NaiveDate::from_ymd_opt(2026, 10, 2).unwrap()
+            .and_time(chrono::NaiveTime::parse_from_str(hms, "%H%M%S").unwrap()))
+        .single().unwrap().timestamp()
+}
+fn hms(ts: i64) -> String {
+    DateTime::from_timestamp(ts, 0).unwrap().with_timezone(&chrono_tz::Asia::Seoul).format("%H%M%S").to_string()
+}
+/// Dense minutes 09:00..19:59, 120 rows per page, newest first, like the KIS TR.
+async fn gateway() -> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+    let seen = Arc::new(Mutex::new(vec![]));
+    let log = seen.clone();
+    let app = Router::new().route("/internal/candle-ingestion/history-cache/:symbol", get(
+        move |Query(q): Query<HashMap<String, String>>| {
+            log.lock().unwrap().push(q["time"].clone());
+            let cursor = kst(&q["time"]);
+            let minutes: Vec<i64> = (kst("090000")..kst("200000")).step_by(60).collect();
+            let rows: Vec<_> = minutes.into_iter().rev()
+                .filter(|ts| *ts <= cursor).take(120)
+                .map(|ts| json!({"stck_bsop_date":DAY,"stck_cntg_hour":hms(ts),"stck_oprc":100,"stck_hgpr":101,
+                    "stck_lwpr":99,"stck_prpr":100,"cntg_vol":10})).collect();
+            async move { Json(json!({"rt_cd":"0","output2":rows})) }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    (base, seen, tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }))
+}
+fn provider(base: &str) -> BrokerProvider {
+    BrokerProvider { http: provider::PAGE_HTTP.clone(), gateway: base.into(), coordinator: None, deadline: None }
+}
+
+// The window needs only its own pages, never the whole 09:00-20:00 day.
+#[tokio::test]
+async fn window_reads_only_the_time_window_pages() {
+    let root = FixtureRoot::new();
+    let (base, seen, server) = gateway().await;
+    let out = after_window::read(root.root(), &input("153000", "200000"), &provider(&base)).await.unwrap();
+    assert!(out.verified && out.health == Health::Healthy, "{:?}", out.reason);
+    // 15:30..19:59 = 270 minutes = 3 pages of 120; a full day (660 minutes) is 6.
+    assert_eq!(out.provider_calls, 3);
+    let times = seen.lock().unwrap().clone();
+    assert_eq!(times[0], "200000");
+    assert!(times.iter().all(|t| t.as_str() >= "153000"), "paged below the window: {times:?}");
+    let starts: Vec<_> = out.bars.iter().map(|b| hms(b.candle.ts)).collect();
+    assert_eq!(starts.first().map(String::as_str), Some("153000"));
+    assert_eq!(starts.last().map(String::as_str), Some("193000"));
+    assert_eq!(starts.len(), 9);
+    server.abort();
+}
+
+// A stored 1m series of the same axis that provably covers the window is used
+// and no provider page is requested; a stored series that does not cover it is not.
+#[tokio::test]
+async fn window_uses_covering_stored_minutes_first() {
+    let root = FixtureRoot::new();
+    let (base, seen, server) = gateway().await;
+    let input = input("153000", "200000");
+    let key_1m = Key { timeframe: "1m".into(), ..input.key.clone() };
+    let path = root.path(&key_1m);
+    let dir = path.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&dir).unwrap();
+    let stored = |first: &str| Saved {
+        key: key_1m.clone(),
+        bars: (kst(first)..=kst("200000")).step_by(60).map(|ts| Candle::new(ts, 555.0, 556.0, 554.0, 555.0, 7.0)).collect(),
+        pending_before: None, covered_from: None, first_supplied_ts: None, krx_finality_version: 0,
+    };
+    save(&dir, &path, &stored("150000")).unwrap();
+    let out = after_window::read(root.root(), &input, &provider(&base)).await.unwrap();
+    assert_eq!(out.provider_calls, 0);
+    assert!(seen.lock().unwrap().is_empty());
+    assert!(out.bars.len() == 9 && out.bars.iter().all(|b| b.candle.close == 555.0), "stored minutes not used");
+    // Starts after the window start: not proof of coverage, so the provider is asked.
+    save(&dir, &path, &stored("160000")).unwrap();
+    let out = after_window::read(root.root(), &input, &provider(&base)).await.unwrap();
+    assert!(out.provider_calls > 0 && out.bars.iter().all(|b| b.candle.close == 100.0));
+    server.abort();
+}

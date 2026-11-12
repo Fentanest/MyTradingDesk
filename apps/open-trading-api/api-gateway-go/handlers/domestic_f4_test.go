@@ -135,6 +135,9 @@ func TestSWP2F4PortfolioReceiptTime(t *testing.T) {
 				}
 				source := gatewayPortfolioSource{provider: provider, deps: d, now: func() time.Time { return base.Add(time.Duration(clock.Load()) * time.Second) }}
 				got, err := source.Fetch(context.Background(), portfoliomodel.Request{})
+				if err != nil && provider == "kiwoom" && fail {
+					return // every Kiwoom leg failed and a failed paged read keeps no partial balance
+				}
 				if err != nil {
 					t.Fatal(err)
 				}

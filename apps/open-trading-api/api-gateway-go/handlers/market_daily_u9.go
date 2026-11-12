@@ -2,33 +2,60 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"log"
 	"math"
+	"net/http"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
 
+// KRX after-hours display of the daily chart (display_only; official D/W/M/Y
+// prices are never changed).
+//
 // Cause of the old always-failing append: one 30m lookup spanned the whole daily
-// range and was cut at 1s, but the core builds 30m bars from many 1m provider
-// pages, so a cold lookup cannot finish in 1s. The lookup is now per date, newest
-// (visible) dates first, finished results are kept, and a date that is still being
-// acquired is reported as its own "미확보(불러오는 중)" instead of a blanket failure.
-// The daily response waits at most dailyU9LookupBudget for acquisition progress;
-// acquisition itself is not cut off by that wait.
+// range and was cut at 1s, but the core built 30m bars from the whole 09:00-20:00
+// day of 1m provider pages, so a cold lookup could not finish in 1s. Now:
+//   - only the visible dates (newest dailyU9VisibleBars, or from the request's
+//     daily_display_from) are looked up, newest first;
+//   - the core is asked for the 15:30-20:00 window of ONE date, and uses the same
+//     axis' stored 1m series when that provably covers the window;
+//   - acquisition runs outside the daily request. The response waits at most
+//     dailyU9LookupBudget for progress (it must not hold the official daily
+//     bars), a date still being acquired is "미확보(불러오는 중)" and finished
+//     dates are kept for later requests;
+//   - acquisition for a date stops when no request has asked for it for
+//     dailyU9Lease (symbol switched, chart closed): the HTTP call to the core is
+//     cancelled, which ends the core's provider paging;
+//   - at most dailyU9MaxWorkers symbols acquire at once; provider calls still go
+//     through the shared KIS history budget.
 const dailyU9LookupBudget = time.Second
+
+const (
+	dailyU9VisibleBars = 160
+	dailyU9MaxWorkers  = 2
+
+	dailyU9WindowStart = "153000" // keeps the 15:30 closing-auction bar for regular_close
+	dailyU9WindowEnd   = "200000"
+	dailyU9FinalTTL    = 30 * time.Minute
+	dailyU9LiveTTL     = 20 * time.Second
+	dailyU9FailTTL     = 30 * time.Second
+)
 
 // A cold date needs several provider pages at the broker's rate limit.
 var dailyU9PerDateBudget = 2 * time.Minute
 
-const (
-	dailyU9FinalTTL = 30 * time.Minute
-	dailyU9LiveTTL  = 20 * time.Second
-	dailyU9FailTTL  = 30 * time.Second
-)
+// How long a wanted date stays alive without a new request asking for it.
+var dailyU9Lease = 30 * time.Second
+
+var dailyU9Slots = make(chan struct{}, dailyU9MaxWorkers)
 
 // dailyU9Fetch is replaceable by tests.
-var dailyU9Fetch = fetchChartCacheContext
+var dailyU9Fetch = fetchDailyU9Window
 
 type dailyU9Entry struct {
 	r      chartCacheResponse
@@ -37,17 +64,23 @@ type dailyU9Entry struct {
 	asof   time.Time
 }
 
+type dailyU9Want struct {
+	asof  time.Time
+	lease time.Time
+}
+
 var dailyU9Store = struct {
 	sync.Mutex
 	entries map[string]dailyU9Entry
-	wanted  map[string]map[string]time.Time // code -> date -> as-of
-	running map[string]chan struct{}        // code -> closed when worker drains
-}{entries: map[string]dailyU9Entry{}, wanted: map[string]map[string]time.Time{}, running: map[string]chan struct{}{}}
+	wanted  map[string]map[string]dailyU9Want // symbol key -> date -> want
+	running map[string]bool                   // symbol key -> a worker is alive
+	changed chan struct{}                     // closed and replaced when an entry is stored
+}{entries: map[string]dailyU9Entry{}, wanted: map[string]map[string]dailyU9Want{}, running: map[string]bool{}, changed: make(chan struct{})}
 
 func resetDailyU9Store() {
 	dailyU9Store.Lock()
 	dailyU9Store.entries = map[string]dailyU9Entry{}
-	dailyU9Store.wanted = map[string]map[string]time.Time{}
+	dailyU9Store.wanted = map[string]map[string]dailyU9Want{}
 	dailyU9Store.Unlock()
 }
 
@@ -75,6 +108,37 @@ func dailyU9EntryFresh(e dailyU9Entry, asof time.Time) bool {
 	default:
 		return age < dailyU9LiveTTL
 	}
+}
+
+// fetchDailyU9Window asks the core for one date's after-hours window of 30m bars.
+func fetchDailyU9Window(ctx context.Context, d *Deps, code, date string, asof time.Time) (out chartCacheResponse, failure string) {
+	if d == nil || d.RustEngine == "" {
+		return out, "core-engine 미설정"
+	}
+	day, err := time.ParseInLocation("20060102", date, kstZone)
+	if err != nil {
+		return out, "조회 종료일 오류"
+	}
+	key := chartCacheKey{"kr", "J", code, "30m", false, "J"}
+	iso := day.Format("2006-01-02")
+	body, _ := json.Marshal(map[string]any{
+		"key": key, "from": iso, "to": iso, "as_of": asof.UTC().Format(time.RFC3339), "min_bars": 1,
+		"window_start": dailyU9WindowStart, "window_end": dailyU9WindowEnd,
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(d.RustEngine, "/")+"/api/history-cache/window", bytes.NewReader(body))
+	if err != nil {
+		return out, "요청 생성 실패"
+	}
+	req.Header.Set("Content-Type", "application/json")
+	raw, status, err := readChartResponse(req, dailyU9PerDateBudget)
+	if err != nil || status != http.StatusOK {
+		log.Printf("daily after-hours window failed symbol=%s date=%s status=%d", code, date, status)
+		return out, "시세 조회 실패"
+	}
+	if json.Unmarshal(raw, &out) != nil || out.Key != key || out.Source != "KIS" || out.AsOf != asof.UTC().Format(time.RFC3339) || out.Bars == nil || out.Health == "" {
+		return chartCacheResponse{}, "시세 응답 확인 실패"
+	}
+	return out, ""
 }
 
 type dailyU9 struct {
@@ -139,17 +203,30 @@ func dailyU9FromMinutes(b dailyLiveCandle, r chartCacheResponse, fetchError stri
 	out.QuotedAt = quoted
 	return out
 }
+
+// applyDailyU9 fills DailyDisplay for the visible dates only. from (YYYYMMDD,
+// optional) is the first visible date; default is the newest dailyU9VisibleBars.
 func applyDailyU9(d *Deps, code string, bars []dailyLiveCandle, now time.Time) {
+	applyDailyU9Range(d, code, bars, now, "")
+}
+
+func applyDailyU9Range(d *Deps, code string, bars []dailyLiveCandle, now time.Time, from string) {
 	if len(bars) == 0 {
 		return
 	}
-	// KRX aftermarket is a separate market from NXT. If the J cache cannot
-	// supply its after minutes, leave regular volume unavailable; never use NX.
+	first := 0
+	if from != "" {
+		for first < len(bars) && bars[first].Date < from {
+			first++
+		}
+	} else if len(bars) > dailyU9VisibleBars {
+		first = len(bars) - dailyU9VisibleBars
+	}
 	wk := dailyU9Key(d, code, "")
 	asofs := make([]time.Time, len(bars))
-	missing := []string{}
+	start := false
 	dailyU9Store.Lock()
-	for i := range bars {
+	for i := first; i < len(bars); i++ {
 		day, err := time.ParseInLocation("20060102", bars[i].Date, kstZone)
 		if err != nil {
 			continue
@@ -160,40 +237,57 @@ func applyDailyU9(d *Deps, code string, bars []dailyLiveCandle, now time.Time) {
 		if cutoff := day.Add(20*time.Hour + 30*time.Minute); cutoff.Before(now) {
 			asofs[i] = cutoff
 		}
-		if e, ok := dailyU9Store.entries[dailyU9Key(d, code, bars[i].Date)]; !ok || !dailyU9EntryFresh(e, asofs[i]) {
-			missing = append(missing, bars[i].Date)
-			if dailyU9Store.wanted[wk] == nil {
-				dailyU9Store.wanted[wk] = map[string]time.Time{}
-			}
-			dailyU9Store.wanted[wk][bars[i].Date] = asofs[i]
+		if e, ok := dailyU9Store.entries[dailyU9Key(d, code, bars[i].Date)]; ok && dailyU9EntryFresh(e, asofs[i]) {
+			continue
 		}
+		if dailyU9Store.wanted[wk] == nil {
+			dailyU9Store.wanted[wk] = map[string]dailyU9Want{}
+		}
+		dailyU9Store.wanted[wk][bars[i].Date] = dailyU9Want{asof: asofs[i], lease: time.Now().Add(dailyU9Lease)}
+		start = true
 	}
-	var done chan struct{}
-	if len(missing) > 0 {
-		if done = dailyU9Store.running[wk]; done == nil {
-			done = make(chan struct{})
-			dailyU9Store.running[wk] = done
-			go dailyU9Worker(d, code, done)
-		}
+	if start && !dailyU9Store.running[wk] {
+		dailyU9Store.running[wk] = true
+		go dailyU9Worker(d, code)
 	}
 	dailyU9Store.Unlock()
-	if done != nil {
-		timer := time.NewTimer(dailyU9LookupBudget)
+	// Wait (bounded) for progress; the official daily bars are never held longer.
+	timer := time.NewTimer(dailyU9LookupBudget)
+	defer timer.Stop()
+	for {
+		dailyU9Store.Lock()
+		complete := true
+		for i := first; i < len(bars); i++ {
+			if asofs[i].IsZero() {
+				continue
+			}
+			if e, ok := dailyU9Store.entries[dailyU9Key(d, code, bars[i].Date)]; !ok || !dailyU9EntryFresh(e, asofs[i]) {
+				complete = false
+			}
+		}
+		changed := dailyU9Store.changed
+		dailyU9Store.Unlock()
+		if complete {
+			break
+		}
 		select {
-		case <-done:
+		case <-changed:
+			continue
 		case <-timer.C:
 		}
-		timer.Stop()
+		break
 	}
 	dailyU9Store.Lock()
 	defer dailyU9Store.Unlock()
-	for i := range bars {
+	for i := first; i < len(bars); i++ {
 		if asofs[i].IsZero() {
 			bars[i].DailyDisplay = dailyU9FromMinutes(bars[i], chartCacheResponse{}, "애프터 거래일 확인 실패")
 			continue
 		}
 		e, ok := dailyU9Store.entries[dailyU9Key(d, code, bars[i].Date)]
 		if !ok || !dailyU9EntryFresh(e, asofs[i]) {
+			// A date that is not stored yet is wanted by the live worker started
+			// (or already running) above; it is being acquired.
 			bars[i].DailyDisplay = dailyU9FromMinutes(bars[i], chartCacheResponse{}, "불러오는 중")
 			continue
 		}
@@ -201,38 +295,96 @@ func applyDailyU9(d *Deps, code string, bars []dailyLiveCandle, now time.Time) {
 	}
 }
 
-// dailyU9Worker acquires wanted dates newest first until none are left.
-// Its lifetime is independent of the daily request that started it.
-func dailyU9Worker(d *Deps, code string, done chan struct{}) {
+// dailyU9Worker acquires wanted dates newest first. It ends when no date is
+// wanted (leases lapse when requests stop), and it deregisters itself under the
+// same lock that found the queue empty, so a later request always starts a new
+// worker instead of waiting on a finished one.
+func dailyU9Worker(d *Deps, code string) {
 	wk := dailyU9Key(d, code, "")
-	defer func() {
-		dailyU9Store.Lock()
-		delete(dailyU9Store.running, code)
-		dailyU9Store.Unlock()
-		close(done)
-	}()
 	for {
 		dailyU9Store.Lock()
-		dates := make([]string, 0, len(dailyU9Store.wanted[wk]))
-		for date := range dailyU9Store.wanted[wk] {
+		now := time.Now()
+		dates := []string{}
+		for date, want := range dailyU9Store.wanted[wk] {
+			if want.lease.Before(now) {
+				delete(dailyU9Store.wanted[wk], date)
+				continue
+			}
 			dates = append(dates, date)
 		}
 		if len(dates) == 0 {
+			delete(dailyU9Store.running, wk)
+			delete(dailyU9Store.wanted, wk)
 			dailyU9Store.Unlock()
 			return
 		}
 		sort.Sort(sort.Reverse(sort.StringSlice(dates)))
+		dailyU9Store.Unlock()
 		date := dates[0]
-		asof := dailyU9Store.wanted[wk][date]
+		dailyU9AcquireDate(d, code, wk, date)
+	}
+}
+
+func dailyU9WantAlive(wk, date string) (dailyU9Want, bool) {
+	dailyU9Store.Lock()
+	defer dailyU9Store.Unlock()
+	want, ok := dailyU9Store.wanted[wk][date]
+	return want, ok && want.lease.After(time.Now())
+}
+
+func dailyU9AcquireDate(d *Deps, code, wk, date string) {
+	// Concurrent symbols are capped; waiting for a slot also ends when the want lapses.
+	for acquired := false; !acquired; {
+		select {
+		case dailyU9Slots <- struct{}{}:
+			acquired = true
+		case <-time.After(time.Second):
+			if _, alive := dailyU9WantAlive(wk, date); !alive {
+				dailyU9Store.Lock()
+				delete(dailyU9Store.wanted[wk], date)
+				dailyU9Store.Unlock()
+				return
+			}
+		}
+	}
+	defer func() { <-dailyU9Slots }()
+	want, alive := dailyU9WantAlive(wk, date)
+	if !alive {
+		dailyU9Store.Lock()
 		delete(dailyU9Store.wanted[wk], date)
 		dailyU9Store.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), dailyU9PerDateBudget)
-		r, fail := dailyU9Fetch(ctx, d, code, "krx", "30m", date, date, false, asof)
-		cancel()
-		dailyU9Store.Lock()
-		dailyU9Store.entries[dailyU9Key(d, code, date)] = dailyU9Entry{r: r, fail: fail, stored: time.Now(), asof: asof}
-		dailyU9Store.Unlock()
+		return
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), dailyU9PerDateBudget)
+	defer cancel()
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() { // cancel the core call when nobody asks for this date any more
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				if _, alive := dailyU9WantAlive(wk, date); !alive {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	r, fail := dailyU9Fetch(ctx, d, code, date, want.asof)
+	dailyU9Store.Lock()
+	defer dailyU9Store.Unlock()
+	current, wantedNow := dailyU9Store.wanted[wk][date]
+	delete(dailyU9Store.wanted[wk], date)
+	if fail != "" && (!wantedNow || !current.lease.After(time.Now())) {
+		return // abandoned (nobody asks for it any more): nothing stored, nothing claimed
+	}
+	dailyU9Store.entries[dailyU9Key(d, code, date)] = dailyU9Entry{r: r, fail: fail, stored: time.Now(), asof: want.asof}
+	close(dailyU9Store.changed)
+	dailyU9Store.changed = make(chan struct{})
 }
 
 // The cache preserves the 15:30 closing-auction label. A 15:00 aggregate,

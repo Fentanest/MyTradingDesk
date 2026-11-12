@@ -2,60 +2,251 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
-// A cold 30m lookup needs many provider pages and cannot finish inside the daily
-// response wait. The append must still happen: per date, newest first, finished
-// dates kept, and later requests query only dates that are still missing.
-func TestDailyU9AppendCompletesAcrossRequestsPerDate(t *testing.T) {
+type u9Stub struct {
+	mu    sync.Mutex
+	calls []string
+	delay time.Duration
+	fail  func(date string) string
+}
+
+func (s *u9Stub) install(t *testing.T) {
 	resetDailyU9Store()
-	t.Cleanup(resetDailyU9Store)
 	original := dailyU9Fetch
-	t.Cleanup(func() { dailyU9Fetch = original })
-	var mu sync.Mutex
-	var order []string
-	dailyU9Fetch = func(ctx context.Context, d *Deps, code, venue, period, from, to string, adjusted bool, now time.Time) (chartCacheResponse, string) {
-		if from != to || venue != "krx" || period != "30m" {
-			t.Errorf("not a single-date krx 30m lookup: %s %s %s %s", venue, period, from, to)
+	t.Cleanup(func() { dailyU9Fetch = original; resetDailyU9Store() })
+	dailyU9Fetch = func(ctx context.Context, d *Deps, code, date string, asof time.Time) (chartCacheResponse, string) {
+		s.mu.Lock()
+		s.calls = append(s.calls, code+":"+date)
+		s.mu.Unlock()
+		select {
+		case <-time.After(s.delay):
+		case <-ctx.Done():
+			return chartCacheResponse{}, "시세 조회 실패"
 		}
-		mu.Lock()
-		order = append(order, from)
-		mu.Unlock()
-		time.Sleep(600 * time.Millisecond) // cold acquisition
-		day, _ := time.ParseInLocation("20060102", from, kstZone)
+		if s.fail != nil {
+			if reason := s.fail(date); reason != "" {
+				return chartCacheResponse{}, reason
+			}
+		}
+		day, _ := time.ParseInLocation("20060102", date, kstZone)
 		bar := p3cBar(day.Add(16*time.Hour).Unix(), 10, "Closed")
 		bar.Candle.High, bar.Candle.Low, bar.Candle.Close = 72000, 68000, 71500
-		return chartCacheResponse{Health: "healthy", Verified: true, AsOf: now.UTC().Format(time.RFC3339), Bars: []chartCacheBar{bar}}, ""
+		return chartCacheResponse{Health: "healthy", Verified: true, AsOf: asof.UTC().Format(time.RFC3339), Bars: []chartCacheBar{bar}}, ""
 	}
-	dates := []string{"20261001", "20261002", "20261005"}
-	now := time.Date(2026, 10, 6, 12, 0, 0, 0, kstZone)
-	mk := func() []dailyLiveCandle {
-		rows := []dailyLiveCandle{}
-		for _, date := range dates {
-			rows = append(rows, dailyLiveCandle{Date: date, O: 70000, H: 71000, L: 69000, C: 70500, V: 1})
-		}
-		return rows
+}
+func (s *u9Stub) count() int { s.mu.Lock(); defer s.mu.Unlock(); return len(s.calls) }
+
+func u9Rows(dates ...string) []dailyLiveCandle {
+	rows := []dailyLiveCandle{}
+	for _, date := range dates {
+		rows = append(rows, dailyLiveCandle{Date: date, O: 70000, H: 71000, L: 69000, C: 70500, V: 1})
 	}
+	return rows
+}
+
+var u9Now = time.Date(2026, 10, 6, 12, 0, 0, 0, kstZone)
+
+func u9Backdate(d time.Duration) {
+	dailyU9Store.Lock()
+	for k, e := range dailyU9Store.entries {
+		e.stored = e.stored.Add(-d)
+		dailyU9Store.entries[k] = e
+	}
+	dailyU9Store.Unlock()
+}
+
+// A cold lookup is slower than the daily response's wait. The append must still
+// happen: per date, newest first, finished dates kept, later requests query only
+// dates that are still missing.
+func TestDailyU9AppendCompletesAcrossRequestsPerDate(t *testing.T) {
+	stub := &u9Stub{delay: 600 * time.Millisecond}
+	stub.install(t)
 	d := &Deps{RustEngine: "http://core.invalid"}
-	rows := mk()
-	applyDailyU9(d, "005930", rows, now) // waits ~1s: only the newest date is finished
+	rows := u9Rows("20261001", "20261002", "20261005")
+	applyDailyU9(d, "005930", rows, u9Now) // waits ~1s: only the newest date is finished
 	if rows[2].DailyDisplay.AfterClose == nil || rows[0].DailyDisplay.AfterClose != nil || rows[0].DailyDisplay.Reason != "미확보(불러오는 중)" {
 		t.Fatalf("newest-first / pending state wrong: %+v %+v", rows[2].DailyDisplay, rows[0].DailyDisplay)
 	}
 	time.Sleep(1500 * time.Millisecond)
-	rows = mk()
-	applyDailyU9(d, "005930", rows, now)
+	rows = u9Rows("20261001", "20261002", "20261005")
+	applyDailyU9(d, "005930", rows, u9Now)
 	for _, r := range rows {
 		if r.DailyDisplay.AfterClose == nil || *r.DailyDisplay.AfterClose != 71500 || !r.DailyDisplay.DisplayOnly || r.C != 70500 {
 			t.Fatalf("append not completed or official price changed: %+v", r)
 		}
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(order) != 3 || order[0] != "20261005" {
-		t.Fatalf("expected one lookup per date, newest first: %v", order)
+	if stub.count() != 3 || stub.calls[0] != "005930:20261005" {
+		t.Fatalf("expected one lookup per date, newest first: %v", stub.calls)
+	}
+}
+
+// Only the visible dates are looked up; older bars are left untouched.
+func TestDailyU9LooksUpOnlyVisibleDates(t *testing.T) {
+	stub := &u9Stub{}
+	stub.install(t)
+	d := &Deps{RustEngine: "http://core.invalid"}
+	dates := []string{}
+	day := time.Date(2026, 1, 1, 0, 0, 0, 0, kstZone)
+	for len(dates) < dailyU9VisibleBars+40 {
+		dates = append(dates, day.Format("20060102"))
+		day = day.AddDate(0, 0, 1)
+	}
+	rows := u9Rows(dates...)
+	dailyU9PerDateBudget = time.Minute
+	applyDailyU9Range(d, "005930", rows, day.AddDate(0, 0, 5), dates[len(dates)-5]) // only the last 5 dates are visible
+	applyDailyU9(d, "000660", u9Rows(dates...), day.AddDate(0, 0, 5))               // default: newest dailyU9VisibleBars
+	time.Sleep(500 * time.Millisecond)
+	if rows[0].DailyDisplay != nil || rows[len(rows)-6].DailyDisplay != nil || rows[len(rows)-1].DailyDisplay == nil {
+		t.Fatal("dates outside the visible range were handled")
+	}
+	stub.mu.Lock()
+	n := map[string]int{}
+	for _, c := range stub.calls {
+		n[c[:6]]++
+	}
+	stub.mu.Unlock()
+	if n["005930"] != 5 || n["000660"] > dailyU9VisibleBars {
+		t.Fatalf("looked up more than the visible dates: %v", n)
+	}
+}
+
+// G3: after entries expire, after a failure, and for a new date, a new request
+// really acquires again; "불러오는 중" is never shown with no work behind it.
+func TestDailyU9ReacquiresAfterExpiryFailureAndNewDate(t *testing.T) {
+	failing := atomic.Bool{}
+	failing.Store(true)
+	stub := &u9Stub{fail: func(date string) string {
+		if failing.Load() {
+			return "시세 조회 실패"
+		}
+		return ""
+	}}
+	stub.install(t)
+	d := &Deps{RustEngine: "http://core.invalid"}
+	rows := u9Rows("20261002", "20261005")
+	applyDailyU9(d, "005930", rows, u9Now)
+	if rows[1].DailyDisplay.Reason != "미확보(시세 조회 실패)" || stub.count() != 2 {
+		t.Fatalf("failure not shown per date: %+v calls=%d", rows[1].DailyDisplay, stub.count())
+	}
+	failing.Store(false)
+	u9Backdate(dailyU9FailTTL + time.Second) // failure TTL over
+	rows = u9Rows("20261002", "20261005")
+	applyDailyU9(d, "005930", rows, u9Now)
+	if rows[1].DailyDisplay.AfterClose == nil || stub.count() != 4 {
+		t.Fatalf("no new acquisition after a failure: %+v calls=%d", rows[1].DailyDisplay, stub.count())
+	}
+	u9Backdate(dailyU9FinalTTL + time.Second) // completed-date TTL over
+	rows = u9Rows("20261002", "20261005")
+	applyDailyU9(d, "005930", rows, u9Now)
+	if rows[1].DailyDisplay.AfterClose == nil || stub.count() != 6 {
+		t.Fatalf("no new acquisition after TTL expiry: %+v calls=%d", rows[1].DailyDisplay, stub.count())
+	}
+	rows = u9Rows("20261001", "20261002", "20261005") // a new date
+	applyDailyU9(d, "005930", rows, u9Now)
+	if rows[0].DailyDisplay.AfterClose == nil || stub.count() != 7 {
+		t.Fatalf("new date not acquired: %+v calls=%d", rows[0].DailyDisplay, stub.count())
+	}
+	dailyU9Store.Lock()
+	defer dailyU9Store.Unlock()
+	if len(dailyU9Store.running) != 0 {
+		t.Fatalf("finished worker still registered: %v", dailyU9Store.running)
+	}
+}
+
+// G4: acquisition for a date ends, with the core call cancelled, when nothing asks
+// for it any more (symbol switched / chart closed).
+func TestDailyU9AcquisitionStopsWhenNoLongerRequested(t *testing.T) {
+	cancelled := make(chan struct{})
+	resetDailyU9Store()
+	original, lease := dailyU9Fetch, dailyU9Lease
+	t.Cleanup(func() { dailyU9Fetch, dailyU9Lease = original, lease; resetDailyU9Store() })
+	dailyU9Lease = 1500 * time.Millisecond
+	started := make(chan struct{}, 1)
+	dailyU9Fetch = func(ctx context.Context, d *Deps, code, date string, asof time.Time) (chartCacheResponse, string) {
+		started <- struct{}{}
+		<-ctx.Done()
+		close(cancelled)
+		return chartCacheResponse{}, "시세 조회 실패"
+	}
+	d := &Deps{RustEngine: "http://core.invalid"}
+	applyDailyU9(d, "005930", u9Rows("20261005"), u9Now)
+	<-started
+	select {
+	case <-cancelled:
+	case <-time.After(6 * time.Second):
+		t.Fatal("in-flight core call was not cancelled after the request lapsed")
+	}
+	time.Sleep(300 * time.Millisecond)
+	dailyU9Store.Lock()
+	defer dailyU9Store.Unlock()
+	if len(dailyU9Store.entries) != 0 || len(dailyU9Store.running) != 0 {
+		t.Fatalf("abandoned acquisition left state: entries=%d running=%v", len(dailyU9Store.entries), dailyU9Store.running)
+	}
+}
+
+// G4: no more than dailyU9MaxWorkers symbols acquire at the same time.
+func TestDailyU9ConcurrentSymbolsAreCapped(t *testing.T) {
+	var active, peak atomic.Int32
+	resetDailyU9Store()
+	original := dailyU9Fetch
+	t.Cleanup(func() { dailyU9Fetch = original; resetDailyU9Store() })
+	dailyU9Fetch = func(ctx context.Context, d *Deps, code, date string, asof time.Time) (chartCacheResponse, string) {
+		n := active.Add(1)
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		time.Sleep(300 * time.Millisecond)
+		active.Add(-1)
+		return chartCacheResponse{Health: "healthy", Verified: true, AsOf: asof.UTC().Format(time.RFC3339), Bars: []chartCacheBar{}}, ""
+	}
+	d := &Deps{RustEngine: "http://core.invalid"}
+	var wg sync.WaitGroup
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			applyDailyU9(d, fmt.Sprintf("00593%d", i), u9Rows("20261005"), u9Now)
+		}(i)
+	}
+	wg.Wait()
+	time.Sleep(2 * time.Second)
+	if peak.Load() > dailyU9MaxWorkers || peak.Load() == 0 {
+		t.Fatalf("peak concurrent acquisitions=%d, cap=%d", peak.Load(), dailyU9MaxWorkers)
+	}
+}
+
+// The core is asked for ONE date's 15:30-20:00 window, not the whole day or range.
+func TestDailyU9AsksCoreForOneDateWindow(t *testing.T) {
+	var got map[string]any
+	var path string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		json.NewDecoder(r.Body).Decode(&got)
+		var in struct {
+			Key  chartCacheKey `json:"key"`
+			AsOf string        `json:"as_of"`
+		}
+		raw, _ := json.Marshal(got)
+		json.Unmarshal(raw, &in)
+		json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Health: "healthy", Verified: true, Bars: []chartCacheBar{}})
+	}))
+	defer server.Close()
+	asof := time.Date(2026, 10, 2, 20, 30, 0, 0, kstZone)
+	_, fail := fetchDailyU9Window(context.Background(), &Deps{RustEngine: server.URL}, "005930", "20261002", asof)
+	if fail != "" || path != "/api/history-cache/window" || got["from"] != "2026-10-02" || got["to"] != "2026-10-02" ||
+		got["window_start"] != "153000" || got["window_end"] != "200000" {
+		t.Fatalf("fail=%q path=%s body=%v", fail, path, got)
 	}
 }

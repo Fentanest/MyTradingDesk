@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -39,6 +40,16 @@ func kiwoomAccountInfo(c *fiber.Ctx, d *Deps, profile string) error {
 	}))
 }
 
+// kiwoomReadFailureMessage is the user-facing text of a failed account read; an
+// unfinished paged read says how far it got instead of a generic failure.
+func kiwoomReadFailureMessage(c *fiber.Ctx, err error) string {
+	if text, ok := kiwoomProgressMessage(err); ok {
+		c.Set(fiber.HeaderRetryAfter, "5")
+		return text
+	}
+	return "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요."
+}
+
 func kiwoomBalance(c *fiber.Ctx, d *Deps, profile string) error {
 	cacheKey := marketCacheKey("order-account", user(c), executionTradeMode(c, d), "kiwoom", normalizeExecutionProfile(profile), "balance")
 	raw, _, summary, err := kiwoomBalanceRead(c, d, profile)
@@ -48,10 +59,10 @@ func kiwoomBalance(c *fiber.Ctx, d *Deps, profile string) error {
 			stale := cloneMarketPayload(entry.payload)
 			clearStaleSettlementDeposit(stale)
 			stale["stale"] = true
-			stale["stale_reason"], stale["status"] = "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.", "error"
+			stale["stale_reason"], stale["status"] = kiwoomReadFailureMessage(c, err), "error"
 			return c.Status(fiber.StatusBadGateway).JSON(stale)
 		}
-		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
+		return errJSON(c, fiber.StatusBadGateway, kiwoomReadFailureMessage(c, err))
 	}
 	depositErr := kiwoomAddDeposit(c, d, profile, raw, summary)
 	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
@@ -69,7 +80,7 @@ func kiwoomHoldings(c *fiber.Ctx, d *Deps, profile string) error {
 	_, holdings, _, err := kiwoomBalanceRead(c, d, profile)
 	if err != nil {
 		logBrokerReadFailure("kiwoom", "kt00018", err)
-		return errJSON(c, fiber.StatusBadGateway, "증권사 정보를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.")
+		return errJSON(c, fiber.StatusBadGateway, kiwoomReadFailureMessage(c, err))
 	}
 	return c.JSON(successEnvelope("kt00018", holdings))
 }
@@ -752,9 +763,10 @@ func (b kiwoomBroker) ProductAccount(c *fiber.Ctx, d *Deps, product BrokerProduc
 	return handleOverseasBrokerAccount(c, d, b, operation)
 }
 
-// kiwoomPagesInProgress reports a paged account query that is not complete yet.
-// The pages received so far are kept (kiwoomPageStates) and the next call for
-// the same query resumes from the saved continuation key instead of page 1.
+// kiwoomPagesInProgress reports a paged account query that has not finished yet.
+// Nothing partial is returned with it: pages of one query are never joined across
+// separate runs, because the account can change between runs and the pieces would
+// describe different moments.
 type kiwoomPagesInProgress struct {
 	Received int
 	Cause    error
@@ -763,33 +775,49 @@ type kiwoomPagesInProgress struct {
 func (e *kiwoomPagesInProgress) Error() string {
 	return fmt.Sprintf("조회 진행 중: %d쪽 수신", e.Received)
 }
-func (e *kiwoomPagesInProgress) Unwrap() error { return e.Cause }
+func (e *kiwoomPagesInProgress) Unwrap() error        { return e.Cause }
+func (e *kiwoomPagesInProgress) InProgressPages() int { return e.Received }
+
+// kiwoomProgressMessage gives the user-facing text for an in-progress read.
+func kiwoomProgressMessage(err error) (string, bool) {
+	var progress *kiwoomPagesInProgress
+	if errors.As(err, &progress) {
+		return fmt.Sprintf("증권사 조회가 진행 중입니다(%d쪽 수신). 잠시 후 다시 표시됩니다.", progress.Received), true
+	}
+	return "", false
+}
 
 const (
-	kiwoomAccountMaxPages  = 20
-	kiwoomPageResumeWindow = 90 * time.Second
+	kiwoomAccountMaxPages = 20
+	kiwoomLedgerMaxPages  = 100
+	// Reuse of a finished single-run result. Balance: about one refresh interval.
+	// Ledger: longer than the 5 minute daily refresh cooldown so a walk that ended
+	// after one refresh gave up is still delivered to the next one.
+	kiwoomBalanceResultTTL = 45 * time.Second
+	kiwoomLedgerResultTTL  = 10 * time.Minute
+	kiwoomPageWalkAttempts = 3
+	kiwoomPerPageJobBudget = 5 * time.Second
 )
 
 // Cause: Kiwoom allows 1 request/second for domestic account TRs (notice 68,
 // 2026-11-12 18:00), so a 20-page balance needs 20+ seconds while a refresh has a
-// fixed 25 s budget shared with other account TRs; restarting at page 1 each
-// refresh could never finish. Progress is therefore retained between calls.
-type kiwoomPageState struct {
-	merged   map[string]any
-	rows     []any
-	key      string
-	pages    int
-	seen     map[string]bool
-	seenRows map[string]bool
-	at       time.Time
+// fixed 25 s budget shared with other account TRs. The walk therefore runs as one
+// uninterrupted job that outlives the request that started it; later requests join
+// it. The result is published only when that single run reached the last page.
+type kiwoomPageJob struct {
+	done     chan struct{}
+	pages    atomic.Int32
+	result   map[string]any
+	err      error
+	finished time.Time
 }
 
-var kiwoomPageStates = struct {
+var kiwoomPageJobs = struct {
 	sync.Mutex
-	states map[string]*kiwoomPageState
-}{states: map[string]*kiwoomPageState{}}
+	jobs map[string]*kiwoomPageJob
+}{jobs: map[string]*kiwoomPageJob{}}
 
-func kiwoomPageStateKey(client *kiwoom.Client, profile, tr, rowsKey string, body map[string]any) string {
+func kiwoomPageJobKey(client *kiwoom.Client, profile, tr, rowsKey string, body map[string]any) string {
 	encoded, _ := json.Marshal(body)
 	return fmt.Sprintf("%p|%s|%s|%s|%s", client, profile, tr, rowsKey, encoded)
 }
@@ -799,100 +827,162 @@ func kiwoomPendingPages(ctx context.Context, client *kiwoom.Client, profile stri
 		map[string]any{"all_stk_tp": "0", "trde_tp": "0", "stex_tp": "0", "stk_cd": ""}, "oso")
 }
 
-// A partial result is returned only alongside an error, for portfolio coverage.
-// Desktop callers must not cache it as a complete account or pending list.
+// The result is complete or an error; a partial result is never returned.
 func kiwoomDomesticPages(ctx context.Context, client *kiwoom.Client, profile, tr string, body map[string]any, rowsKey string, onPage ...func()) (map[string]any, error) {
-	return kiwoomResumablePages(ctx, client, profile, tr, body, rowsKey, kiwoomAccountMaxPages, onPage...)
-}
-
-func kiwoomResumablePages(ctx context.Context, client *kiwoom.Client, profile, tr string, body map[string]any, rowsKey string, maxPages int, onPage ...func()) (map[string]any, error) {
 	if client == nil {
 		return nil, fmt.Errorf("조회 실패")
 	}
-	stateKey := kiwoomPageStateKey(client, profile, tr, rowsKey, body)
-	// A walker takes ownership of the saved progress (concurrent walks of the
-	// same query start fresh) and puts it back only when interrupted.
-	kiwoomPageStates.Lock()
-	st := kiwoomPageStates.states[stateKey]
-	delete(kiwoomPageStates.states, stateKey)
-	kiwoomPageStates.Unlock()
-	if st != nil && time.Since(st.at) > kiwoomPageResumeWindow {
-		st = nil
-	}
-	if st == nil {
-		st = &kiwoomPageState{rows: []any{}, seen: map[string]bool{"": true}, seenRows: map[string]bool{}}
-	}
-	drop := func() {}
-	keep := func() {
-		kiwoomPageStates.Lock()
-		kiwoomPageStates.states[stateKey] = st
-		kiwoomPageStates.Unlock()
-	}
-	snapshot := func() map[string]any {
-		if st.merged == nil {
-			return nil
-		}
-		out := make(map[string]any, len(st.merged))
-		for k, v := range st.merged {
-			out[k] = v
-		}
-		out[rowsKey] = append([]any(nil), st.rows...)
-		return out
-	}
-	for st.pages < maxPages {
-		_, raw, cont, err := client.CallWithContinuation(ctx, profile, "/api/dostk/acnt", tr, body, st.key)
-		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-				// Keep the pages already received; the next call resumes here.
-				keep()
-				return snapshot(), &kiwoomPagesInProgress{Received: st.pages, Cause: err}
-			}
-			drop()
-			return snapshot(), err
-		}
-		values, ok := raw[rowsKey].([]any)
-		// ka10075 oso is optional (Required N); an absent list on success is empty.
-		if _, exists := raw[rowsKey]; tr == "ka10075" && rowsKey == "oso" && !exists {
-			values, ok = []any{}, true
-		}
-		if !ok {
-			drop()
-			return snapshot(), fmt.Errorf("조회 실패")
-		}
-		for _, value := range values {
-			if _, ok := value.(map[string]any); !ok {
-				drop()
-				return snapshot(), fmt.Errorf("조회 실패")
+	if tr == "ka10075" {
+		// Pending orders feed cancel/modify; each caller reads its own fresh walk
+		// (never a walk that started before the request).
+		var pages atomic.Int32
+		out, err := kiwoomWalkPages(ctx, client, profile, tr, body, rowsKey, kiwoomAccountMaxPages, &pages)
+		if err == nil {
+			for i := int32(0); i < pages.Load(); i++ {
+				for _, observe := range onPage {
+					observe()
+				}
 			}
 		}
-		signature, _ := json.Marshal(values)
-		if len(values) > 0 && st.seenRows[string(signature)] {
-			drop()
-			return snapshot(), fmt.Errorf("조회 미완료")
+		return out, err
+	}
+	return kiwoomSharedPages(ctx, client, profile, tr, body, rowsKey, kiwoomAccountMaxPages, kiwoomBalanceResultTTL, onPage...)
+}
+
+func kiwoomSharedPages(ctx context.Context, client *kiwoom.Client, profile, tr string, body map[string]any, rowsKey string, maxPages int, ttl time.Duration, onPage ...func()) (map[string]any, error) {
+	if client == nil {
+		return nil, fmt.Errorf("조회 실패")
+	}
+	key := kiwoomPageJobKey(client, profile, tr, rowsKey, body)
+	kiwoomPageJobs.Lock()
+	job := kiwoomPageJobs.jobs[key]
+	if job != nil {
+		select {
+		case <-job.done:
+			if job.err != nil || time.Since(job.finished) >= ttl {
+				delete(kiwoomPageJobs.jobs, key)
+				job = nil
+			}
+		default:
 		}
-		st.seenRows[string(signature)] = true
+	}
+	if job == nil {
+		job = &kiwoomPageJob{done: make(chan struct{})}
+		kiwoomPageJobs.jobs[key] = job
+		go func() {
+			jobCtx, cancel := context.WithTimeout(context.Background(), time.Duration(maxPages)*kiwoomPerPageJobBudget)
+			defer cancel()
+			result, err := kiwoomWalkPages(jobCtx, client, profile, tr, body, rowsKey, maxPages, &job.pages)
+			kiwoomPageJobs.Lock()
+			job.result, job.err, job.finished = result, err, time.Now()
+			if err != nil && kiwoomPageJobs.jobs[key] == job {
+				delete(kiwoomPageJobs.jobs, key)
+			}
+			kiwoomPageJobs.Unlock()
+			close(job.done)
+		}()
+	}
+	kiwoomPageJobs.Unlock()
+	select {
+	case <-job.done:
+	case <-ctx.Done():
+		return nil, &kiwoomPagesInProgress{Received: int(job.pages.Load()), Cause: ctx.Err()}
+	}
+	if job.err != nil {
+		return nil, job.err
+	}
+	// Delivered: a later request reads fresh. Only a result nobody was waiting
+	// for (finished after the requester gave up) stays available, until its TTL.
+	kiwoomPageJobs.Lock()
+	if kiwoomPageJobs.jobs[key] == job {
+		delete(kiwoomPageJobs.jobs, key)
+	}
+	kiwoomPageJobs.Unlock()
+	out := make(map[string]any, len(job.result))
+	for k, v := range job.result {
+		out[k] = v
+	}
+	out[rowsKey] = append([]any(nil), job.result[rowsKey].([]any)...)
+	for i := int32(0); i < job.pages.Load(); i++ {
 		for _, observe := range onPage {
 			observe()
 		}
-		if st.merged == nil {
-			st.merged = raw
-		}
-		st.rows = append(st.rows, values...)
-		st.pages++
-		st.at = time.Now()
-		if !cont.More {
-			out := snapshot()
-			drop()
-			return out, nil
-		}
-		if st.seen[cont.NextKey] {
-			drop()
-			return snapshot(), fmt.Errorf("조회 미완료")
-		}
-		st.seen[cont.NextKey], st.key = true, cont.NextKey
 	}
-	drop()
-	return snapshot(), fmt.Errorf("조회 미완료")
+	return out, nil
+}
+
+// kiwoomPageSummary is every top-level field of a page except its rows and the
+// per-response message. Totals must be the same on every page of one query; a
+// difference means the account changed during the walk.
+func kiwoomPageSummary(raw map[string]any, rowsKey string) string {
+	summary := make(map[string]any, len(raw))
+	for k, v := range raw {
+		if k == rowsKey || k == "return_msg" {
+			continue
+		}
+		summary[k] = v
+	}
+	encoded, _ := json.Marshal(summary)
+	return string(encoded)
+}
+
+// kiwoomWalkPages reads one query from the first page to the last in a single run.
+// If the page totals change between pages the walk restarts from page 1 (bounded).
+func kiwoomWalkPages(ctx context.Context, client *kiwoom.Client, profile, tr string, body map[string]any, rowsKey string, maxPages int, pages *atomic.Int32) (map[string]any, error) {
+	for attempt := 0; attempt < kiwoomPageWalkAttempts; attempt++ {
+		pages.Store(0)
+		var first map[string]any
+		firstSummary := ""
+		rows := []any{}
+		key := ""
+		seen, seenRows := map[string]bool{"": true}, map[string]bool{}
+		changed := false
+		for page := 0; page < maxPages; page++ {
+			_, raw, cont, err := client.CallWithContinuation(ctx, profile, "/api/dostk/acnt", tr, body, key)
+			if err != nil {
+				return nil, err
+			}
+			values, ok := raw[rowsKey].([]any)
+			// ka10075 oso is optional (Required N); an absent list on success is empty.
+			if _, exists := raw[rowsKey]; tr == "ka10075" && rowsKey == "oso" && !exists {
+				values, ok = []any{}, true
+			}
+			if !ok {
+				return nil, fmt.Errorf("조회 실패")
+			}
+			for _, value := range values {
+				if _, ok := value.(map[string]any); !ok {
+					return nil, fmt.Errorf("조회 실패")
+				}
+			}
+			signature, _ := json.Marshal(values)
+			if len(values) > 0 && seenRows[string(signature)] {
+				return nil, fmt.Errorf("조회 미완료")
+			}
+			seenRows[string(signature)] = true
+			summary := kiwoomPageSummary(raw, rowsKey)
+			if first == nil {
+				first, firstSummary = raw, summary
+			} else if summary != firstSummary {
+				changed = true
+				break
+			}
+			rows = append(rows, values...)
+			pages.Add(1)
+			if !cont.More {
+				first[rowsKey] = rows
+				return first, nil
+			}
+			if seen[cont.NextKey] {
+				return nil, fmt.Errorf("조회 미완료")
+			}
+			seen[cont.NextKey], key = true, cont.NextKey
+		}
+		if !changed {
+			return nil, fmt.Errorf("조회 미완료")
+		}
+	}
+	return nil, fmt.Errorf("조회 불일치: 쪽 사이에 계좌 합계가 바뀌어 %d회 다시 시도했으나 일치하지 않음", kiwoomPageWalkAttempts)
 }
 
 func kiwoomOrderVenue(row map[string]any) string {

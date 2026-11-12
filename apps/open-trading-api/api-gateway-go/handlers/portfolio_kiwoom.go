@@ -28,8 +28,8 @@ func fetchKiwoomLedgerPages(ctx context.Context, client *kiwoom.Client, profile 
 		return nil, fmt.Errorf("kiwoom client unavailable")
 	}
 	// kt00015 is a 1 request/second domestic account TR with up to 100 pages;
-	// received pages are kept between calls (see kiwoomResumablePages).
-	merged, err := kiwoomResumablePages(ctx, client, profile, "kt00015", body, "trst_ovrl_trde_prps_array", 100)
+	// the walk runs as one uninterrupted job later refreshes join (kiwoomSharedPages).
+	merged, err := kiwoomSharedPages(ctx, client, profile, "kt00015", body, "trst_ovrl_trde_prps_array", kiwoomLedgerMaxPages, kiwoomLedgerResultTTL)
 	if err != nil {
 		return nil, err
 	}

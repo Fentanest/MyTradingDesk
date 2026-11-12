@@ -361,6 +361,75 @@ impl BrokerProvider {
             Err(_) => Err(Failure::query().into()),
         }
     }
+    /// One KRX stock trading date, only rows with `win.0 <= time < win.1` (HHMMSS).
+    /// Pages walk backwards from the window end and stop at the window start, so a
+    /// 15:30-20:00 read needs a few pages instead of the whole 09:00-20:00 day.
+    /// Display use only: the result is never stored and certifies no continuity.
+    pub(super) async fn kis_window(
+        &self,
+        r: &Request,
+        day: NaiveDate,
+        win: (&str, &str),
+        calls: &mut usize,
+    ) -> std::result::Result<BTreeMap<i64, Candle>, Failure> {
+        let zone = chrono_tz::Asia::Seoul;
+        let day_text = day.format("%Y%m%d").to_string();
+        let (lo, hi) = (local_ts(&day_text, win.0, zone)?, local_ts(&day_text, win.1, zone)?);
+        let expired = Failure { health: Health::QueryFailed, reason: "history_consumer_expired" };
+        let mut out = BTreeMap::new();
+        let mut at = win.1.to_string();
+        loop {
+            if self.deadline.is_some_and(|end| tokio::time::Instant::now() >= end) {
+                return Err(expired);
+            }
+            let payload = match self.within_budget(self.kis_page(r, day, day, &at, calls)).await {
+                Ok(Ok(payload)) => payload,
+                Ok(Err(PageFailure::Failed(failure))) => return Err(failure),
+                Ok(Err(PageFailure::ConsumerExpired)) | Err(_) => return Err(expired),
+            };
+            let rows = payload["output2"].as_array().ok_or_else(Failure::invalid)?;
+            let mut oldest: Option<i64> = None;
+            let mut before_day = false;
+            for row in rows {
+                let Ok(d) = date(text(row, "stck_bsop_date")) else { continue };
+                if d < day {
+                    before_day = true;
+                    continue;
+                }
+                if d > day {
+                    continue;
+                }
+                let Ok(ts) = local_ts(&day_text, text(row, "stck_cntg_hour"), zone) else { continue };
+                oldest = Some(oldest.map_or(ts, |old: i64| old.min(ts)));
+                if ts < lo || ts >= hi {
+                    continue;
+                }
+                let parsed = (|| -> std::result::Result<Candle, Failure> {
+                    Ok(Candle::new(ts, number(row, "stck_oprc")?, number(row, "stck_hgpr")?,
+                        number(row, "stck_lwpr")?, number(row, "stck_prpr")?, number(row, "cntg_vol")?))
+                })();
+                if let Ok(candle) = parsed {
+                    if valid_bar(&candle) {
+                        out.insert(ts, candle);
+                    }
+                }
+            }
+            let Some(oldest) = oldest else { break };
+            if rows.is_empty() || before_day || oldest <= lo {
+                break;
+            }
+            let next = DateTime::from_timestamp(oldest - 1, 0)
+                .ok_or_else(Failure::invalid)?
+                .with_timezone(&zone)
+                .format("%H%M%S")
+                .to_string();
+            if next >= at {
+                return Err(Failure::invalid());
+            }
+            at = next;
+        }
+        Ok(out)
+    }
     async fn kis(&self, r: &Request, calls: &mut usize) -> std::result::Result<Batch, Failure> {
         let mut batch = Batch::default();
         let result = async {
