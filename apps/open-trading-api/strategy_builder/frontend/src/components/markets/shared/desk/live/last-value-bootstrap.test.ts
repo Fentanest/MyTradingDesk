@@ -82,11 +82,52 @@ test('R4-R7-OTHER-SYMBOL: another symbol\'s live frame does not clear the select
  assert.deepEqual(store.getSnapshot().errorCodes,['005930']);
  const {quoteBootstrapDue}=await import('./useQuoteOnlyStream');
  assert.equal(quoteBootstrapDue(store.getSnapshot(),at+2000),true,'fresh 000660 frames must not skip the re-lookup while 005930 still failed');
- // 다음 정식 조회도 실패: 이미 실시간 체결을 받은 000660 은 다시 세우지 않는다(흔들림 없음), 005930 은 그대로.
+ // 다음 정식 조회도 실패: 요청 대상 전부 다시 등록(과거 체결 이력으로 빼지 않는다, R5-3).
  applyDisplayQuoteBootstrap(store,{market:'kr',source:'last-known',quote_axis:'unified',quotes,query_failed:true},'kr',ctx,key);
- assert.deepEqual(store.getSnapshot().errorCodes,['005930']);
- // 005930 자신의 체결이 오면 그 종목도 풀린다.
- store.apply([frame('005930',2)],'UN','open',at+2000);
+ assert.deepEqual(store.getSnapshot().errorCodes,['005930','000660']);
+ // 각 종목은 등록 뒤 자기 실제 체결로만 풀린다.
+ store.apply([frame('005930',2),frame('000660',3)],'UN','open',at+3000);
  assert.equal(quoteLookupErrorFor(store.getSnapshot(),'005930'),null);assert.equal(store.getSnapshot().error,null);
- assert.equal(quoteBootstrapDue(store.getSnapshot(),at+3000),false,'no failure left and frames fresh: the existing 30s staleness rule applies');
+ assert.equal(quoteBootstrapDue(store.getSnapshot(),at+4000),false,'no failure left and frames fresh: the existing 30s staleness rule applies');
+});
+
+// ── 종목별 시세 조회 실패 상태 계약(R5) — 검수 반례 입력 그대로 ─────────────────────────────
+const R5_AT=Date.parse('2026-11-12T01:00:00Z'),R5_CODES=['005930','000660','035420'],R5_KEY='kr:UN:open::'+R5_CODES.join(','),R5_CTX={axis:'UN' as const,state:'open' as const,tradingDate:null};
+const r5Rows=(list=R5_CODES,date='2026-11-12',clock:string|null=new Date(R5_AT).toISOString())=>list.map(symbol=>({kind:'snapshot' as const,market:'kr' as const,symbol,quote_axis:'unified' as const,price:100,source:'feed_snapshot',price_date:date,quoted_at:clock,observed_at:new Date(R5_AT).toISOString(),durable_at:new Date(R5_AT).toISOString(),stale_reason:'last_known_snapshot'}));
+const r5Boot=(s:ReturnType<typeof createQuoteOnlyStore>,quotes=r5Rows())=>applyDisplayQuoteBootstrap(s,{market:'kr',source:'last-known',quote_axis:'unified',quotes,query_failed:true},'kr',R5_CTX,R5_KEY);
+const r5Frame=(code:string,n=1)=>({code,price:101,change:1,changeRate:1,axis:'UN' as const,tradeTs:R5_AT/1000+n,tradeTime:'10:00:01',tradeVolume:3,accVolume:10,ts:R5_AT+n*1000,tradingDate:'2026-11-12',priceBasis:null,open:100,high:101,low:99,strength:null});
+const r5Failed=async(s:ReturnType<typeof createQuoteOnlyStore>)=>{const {quoteLookupErrorFor}=await import('./useQuoteOnlyStream');return R5_CODES.filter(code=>quoteLookupErrorFor(s.getSnapshot(),code)!=null);};
+
+test('R5-1 [해제 가] a successful canonical query for A only releases A, not C',async t=>{
+ const s=createQuoteOnlyStore();s.reset(R5_KEY);r5Boot(s);s.apply([r5Frame(R5_CODES[1])],'UN','open',R5_AT+1000);
+ const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original});const requests:string[]=[];
+ globalThis.fetch=async input=>{const u=new URL(String(input),'http://fixture');requests.push(u.searchParams.get('codes')??'');return Response.json({market:'kr',source:'last-known',quote_axis:'unified',quotes:r5Rows([R5_CODES[0]]),query_failed:false});};
+ applyDisplayQuoteBootstrap(s,await getLastKnownPrices([R5_CODES[0]],'kr','unified'),'kr',R5_CTX,R5_KEY);
+ assert.deepEqual(requests,['005930']);
+ assert.deepEqual(await r5Failed(s),['035420'],'C was not in the successful canonical query');
+});
+
+test('R5-2 [목록 변경] removing C prunes only C; the remaining A keeps its failure; a context change resets',async()=>{
+ const s=createQuoteOnlyStore();s.reset(R5_KEY);r5Boot(s);s.apply([r5Frame(R5_CODES[1])],'UN','open',R5_AT+1000);
+ s.reset('kr:UN:open::005930,000660');
+ assert.deepEqual(await r5Failed(s),['005930']);
+ s.reset('kr:UN:closed::005930,000660');assert.deepEqual(await r5Failed(s),['005930'],'same market/axis/date keeps the failure');
+ s.reset('kr:J:open::005930,000660');assert.deepEqual(await r5Failed(s),[],'axis change resets');
+});
+
+test('R5-3 [등록] an earlier own live trade does not exempt the symbol from a later failed query',async()=>{
+ const s=createQuoteOnlyStore();s.reset(R5_KEY);s.apply([r5Frame(R5_CODES[0])],'UN','open',R5_AT+1000);r5Boot(s);
+ assert.deepEqual(await r5Failed(s),R5_CODES);
+});
+
+test('R5-4 [해제 나] a price-only own frame (no trade clock, no size) is not actual-trade recovery',async()=>{
+ const {toKrQuoteFrame}=await import('./kr');
+ // 저장 선행값이 없는 실패(검수 반례 empty-predecessor) — 가격 전용 프레임이 화면 값으로 채택되는 경우.
+ const s=createQuoteOnlyStore();s.reset(R5_KEY);r5Boot(s,[]);
+ const f=toKrQuoteFrame({code:R5_CODES[0],price:101,feed_mode:'unified',present:true,recv_ts:R5_AT+1000} as never)!;
+ assert.equal(f.tradeTs,null);assert.equal(f.tradeVolume,0);
+ assert.deepEqual(s.apply([f],'UN','open',R5_AT+1000).map(x=>x.code),['005930'],'the price is still displayed');
+ assert.deepEqual(await r5Failed(s),R5_CODES,'but the failure stays');
+ s.apply([r5Frame(R5_CODES[0],2)],'UN','open',R5_AT+2000);
+ assert.deepEqual(await r5Failed(s),['000660','035420'],'an actual own trade releases it');
 });

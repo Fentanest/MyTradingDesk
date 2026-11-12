@@ -140,3 +140,64 @@ test('늦게 도착한 직전 칸 체결은 현재 무거래 칸의 「-」를 �
  }
  writeFileSync(path.join(out,'e2e-notrade-late-trade.json'),JSON.stringify(results,null,2));
 });
+test('종목별 시세 조회 실패: 일부 회복·목록 변경·선택 변경이 섞여도 선택 종목 문구는 계약대로이고 배경 갱신으로 흔들리지 않는다',async({page})=>{
+ test.setTimeout(420_000);mkdirSync(out,{recursive:true});
+ await setup(page,{open:true});
+ // 목록: 관심종목 005930·000660, 계좌 응답이 20초 늦게 보유 035420 을 싣는다 → 기록 중에 같은 시장·축·날짜의 목록이 2→3종목으로 바뀐다.
+ let accountCalls=0;
+ await page.route('**/api/domestic-stock/order/account',async(r:any)=>{accountCalls++;await new Promise(res=>setTimeout(res,20_000));return r.fulfill({json:{status:'success',data:{deposit:{deposit:1000000,total_eval:1000000,purchase_amount:0,eval_amount:0,profit_loss:0},
+  holdings:[{stock_code:'035420',stock_name:'NAVER',quantity:1,avg_price:195000,current_price:195500,eval_amount:195500,profit_loss:500,profit_rate:0.26}],holdings_count:1}}}).catch(()=>{});});
+ await page.route('**/api/domestic-stock/account/info',(r:any)=>r.fulfill({json:{status:'success',data:{provider_display:'합성 KIS',account_no_full:'fixture-account',prod_code:'01'}}}));
+ let failing=true;const reads:{stored:boolean;failing:boolean;codes:string;t:number}[]=[];const t0=Date.now();
+ const prices:Record<string,number>={'005930':208000,'000660':1290000,'035420':195500};
+ await page.route('**/api/markets/realtime/prices?*',(r:any)=>{
+  const u=new URL(r.request().url());if(u.searchParams.get('include_stale')!=='true')return r.fallback();
+  const stored=u.searchParams.get('stored_only')==='true',codes=(u.searchParams.get('codes')??'').split(',');reads.push({stored,failing,codes:codes.join(','),t:Date.now()-t0});
+  if(!stored&&failing)return r.fulfill({status:503,json:{error:'fixture canonical lookup down'}});
+  return r.fulfill({json:{source:'ls-last-known',market:'kr',quote_axis:'unified',quotes:codes.filter(c=>prices[c]).map(c=>({kind:'snapshot',market:'kr',symbol:c,quote_axis:'unified',price:prices[c],change:100,change_pct:0.1,source:'feed_snapshot',price_date:date,quoted_at:'2026-11-10T01:09:30Z',observed_at:'2026-11-10T01:09:30Z',durable_at:'2026-11-10T01:09:30Z',stale_reason:'last_known_snapshot'}))}});
+ });
+ // 000660 만 실제 체결이 계속 들어온다(일부 회복). 005930·035420 은 체결 없음.
+ let otherFrames=0;
+ await page.route('**/api/markets/realtime/stream?*',(r:any)=>{otherFrames++;const t=Date.parse('2026-11-10T01:09:31Z')+otherFrames*1000;const kst=new Date(t+9*3600_000).toISOString().slice(11,19).replaceAll(':','');
+  return r.fulfill({contentType:'text/event-stream',body:`retry: 300\ndata: ${JSON.stringify({code:'000660',price:1290000+otherFrames*1000,feed_mode:'unified',present:true,recv_ts:t,trade_volume:3,acc_volume:1000+otherFrames,date:'20261110',trade_time:kst,tz:'Asia/Seoul'})}\n\n`});});
+ await page.goto(gateway+'/trading/markets');
+ await page.locator('[data-desk-symbol="005930"]').click();
+ const source=page.locator('[data-desk-price-source]').first();
+ await expect(source).toContainText('시세 조회 실패 — 마지막 저장값을 표시 중',{timeout:60_000});
+ await page.evaluate(()=>{const log:{t:number;phase:string;text:string}[]=[];(window as any).__phase='005930';const read=()=>document.querySelector('[data-desk-price-source]')?.textContent??'';
+  const check=()=>{const text=read();const last=log.at(-1);if(last?.text!==text||last?.phase!==(window as any).__phase)log.push({t:Math.round(performance.now()),phase:(window as any).__phase,text});};
+  const o=new MutationObserver(check);o.observe(document.body,{subtree:true,childList:true,characterData:true});Object.assign(window,{__quoteLog:log,__check:check});check();});
+ const phase=(name:string)=>page.evaluate(n=>{(window as any).__phase=n;(window as any).__check();},name);
+ // 1) 005930 선택, 65초: 000660 회복·목록 변경(035420 추가)이 지나가도 005930 문구는 그대로.
+ await page.waitForTimeout(65_000);
+ const phase1=await page.evaluate(()=>(window as any).__quoteLog.slice()); // 선택 변경 직전까지
+ // 2) 선택 변경 → 000660(자기 실제 체결로 회복된 종목), 35초.
+ await page.locator('[data-desk-symbol="000660"]').click();await phase('000660');await page.waitForTimeout(35_000);
+ const phase2=(await page.evaluate(()=>(window as any).__quoteLog.slice())).filter((x:any)=>x.phase==='000660'); // 다시 고르기 직전까지
+ // 3) 다시 005930 → 실패 문구, 그 뒤 정식 조회 회복 → 1회 사라지고 35초 유지.
+ await page.locator('[data-desk-symbol="005930"]').click();await expect(source).toContainText('10:09:30');await phase('005930-back');
+ await expect(source).toContainText('시세 조회 실패 — 마지막 저장값을 표시 중');await page.waitForTimeout(5_000);
+ await phase('005930-recover');failing=false;
+ await expect(source).not.toContainText('시세 조회 실패',{timeout:45_000});
+ await page.waitForTimeout(35_000);
+ const log=await page.evaluate(()=>(window as any).__quoteLog.slice());
+ const canonical=reads.filter(x=>!x.stored);
+ const record={phase1,log,reads,accountCalls,otherFrames,canonicalCodes:[...new Set(canonical.map(x=>x.codes))]};
+ writeFileSync(path.join(out,'e2e-quote-lookup-per-symbol.json'),JSON.stringify(record,null,2));
+ await page.screenshot({path:path.join(out,'e2e-quote-lookup-per-symbol.png'),fullPage:true});
+ const of=(p:string)=>log.filter((x:any)=>x.phase===p);
+ // 목록 변경이 기록 중에 실제로 일어났다: 정식 조회 요청 대상이 2종목 → 3종목(계좌 응답 20초 뒤).
+ const firstThree=canonical.find(x=>x.codes==='000660,005930,035420');
+ expect(firstThree&&firstThree.t).toBeGreaterThan(15_000);
+ expect(canonical.filter(x=>x.failing&&x.codes==='000660,005930').length).toBeGreaterThanOrEqual(1);
+ expect(otherFrames).toBeGreaterThanOrEqual(3);
+ // 1) 005930: 65초 동안 한 문구(실패 병기).
+ expect(phase1.length).toBe(1);expect(phase1[0].text).toContain('시세 조회 실패 — 마지막 저장값을 표시 중');
+ // 2) 000660: 자기 실제 체결로 해제 — 마지막 상태는 실패 문구 없음(기록 전부 보존).
+ expect(phase2.length).toBeGreaterThanOrEqual(1);expect(phase2.at(-1).text).not.toContain('시세 조회 실패');
+ // 계약상 실패 정식 조회마다 000660 도 다시 등록되고 다음 자기 체결에 풀린다 — 그 짧은 표시는 기록으로 남긴다(판정 요청).
+ writeFileSync(path.join(out,'e2e-quote-lookup-per-symbol-000660-flashes.json'),JSON.stringify(phase2.filter((x:any)=>x.text.includes('시세 조회 실패')),null,2));
+ // 3) 005930 복귀는 실패 문구, 회복 뒤 정확히 1회 변화.
+ expect(of('005930-back').every((x:any)=>x.text.includes('시세 조회 실패'))).toBe(true);
+ expect(of('005930-recover').length).toBe(2);expect(of('005930-recover')[1].text).not.toContain('시세 조회 실패');
+});
