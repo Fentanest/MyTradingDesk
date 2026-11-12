@@ -69,19 +69,20 @@ type Permit struct {
 }
 
 type Report struct {
-	KeyID      string `json:"key_id,omitempty"`
-	ID         string `json:"id"`
-	Caller     string `json:"caller,omitempty"`
-	TR         string `json:"tr"`
-	Lane       string `json:"lane,omitempty"`
-	Cursor     string `json:"cursor,omitempty"`
-	WorkUnit   string `json:"work_unit,omitempty"`
-	ExpectedMS int64  `json:"expected_ms,omitempty"`
-	Sent       bool   `json:"sent"`
-	Result     string `json:"result"`
-	Progress   bool   `json:"progress,omitempty"`
-	Done       bool   `json:"done,omitempty"`
-	Detail     string `json:"detail,omitempty"`
+	callerCanceled bool   // internal classification; retain the public report/audit shape
+	KeyID          string `json:"key_id,omitempty"`
+	ID             string `json:"id"`
+	Caller         string `json:"caller,omitempty"`
+	TR             string `json:"tr"`
+	Lane           string `json:"lane,omitempty"`
+	Cursor         string `json:"cursor,omitempty"`
+	WorkUnit       string `json:"work_unit,omitempty"`
+	ExpectedMS     int64  `json:"expected_ms,omitempty"`
+	Sent           bool   `json:"sent"`
+	Result         string `json:"result"`
+	Progress       bool   `json:"progress,omitempty"`
+	Done           bool   `json:"done,omitempty"`
+	Detail         string `json:"detail,omitempty"`
 }
 
 type pending struct {
@@ -99,10 +100,13 @@ type permitResult struct {
 }
 
 type trState struct {
-	owner       string
-	nextAllowed time.Time
-	failures    int
-	circuitOpen time.Time
+	inFlightID    string
+	inFlightUntil time.Time
+	responseReady time.Time
+	owner         string
+	nextAllowed   time.Time
+	failures      int
+	circuitOpen   time.Time
 }
 
 type workProgress struct {
@@ -345,6 +349,11 @@ func choose(queue []*pending, states map[string]*trState, now time.Time) (int, t
 		}
 		state := states[p.request.TR]
 		due := state.nextAllowed
+		if p.lane != LaneExecution {
+			if ready := responseDue(state, now); ready.After(due) {
+				due = ready
+			}
+		}
 		if state.circuitOpen.After(due) {
 			due = state.circuitOpen
 		}
@@ -530,17 +539,22 @@ func (c *Coordinator) applyReport(states map[string]*trState, report Report) {
 	report.Result = strings.ToLower(strings.TrimSpace(report.Result))
 	state := states[rateKey(report.KeyID, report.TR)]
 	if state != nil && report.Sent {
-		switch report.Result {
-		case "throttle", "transport_error", "http_5xx":
-			state.failures++
-			if report.Result == "throttle" {
-				state.nextAllowed = time.Now().Add(c.rates[report.TR] * time.Duration(min(state.failures+1, 10)))
+		if report.Done && guardsResponse(report.Lane) {
+			finishResponse(state, report.ID, time.Now())
+		}
+		if !report.callerCanceled {
+			switch report.Result {
+			case "throttle", "transport_error", "http_5xx":
+				state.failures++
+				if report.Result == "throttle" {
+					state.nextAllowed = time.Now().Add(c.rates[report.TR] * time.Duration(min(state.failures+1, 10)))
+				}
+				if state.failures >= 12 {
+					state.circuitOpen = time.Now().Add(30 * time.Second)
+				}
+			case "success", "empty", "http_4xx", "broker_rejected":
+				state.failures = 0
 			}
-			if state.failures >= 12 {
-				state.circuitOpen = time.Now().Add(30 * time.Second)
-			}
-		case "success", "empty", "http_4xx", "broker_rejected":
-			state.failures = 0
 		}
 		if c.reportIsRunaway(report) {
 			state.circuitOpen = time.Now().Add(30 * time.Second)
@@ -663,11 +677,11 @@ func (c *Coordinator) readRateLedger(visit func([]byte)) {
 func (c *Coordinator) restoreRateState(states map[string]*trState) {
 	c.readRateLedger(func(raw []byte) {
 		var e struct {
-			Kind, TR, Timestamp string
-			KeyID               string `json:"key_id"`
-			Next                string `json:"next_allowed"`
-			Circuit             string `json:"circuit_open"`
-			Failures            int    `json:"failures"`
+			Kind, TR, Timestamp, ID, Lane string
+			KeyID                         string `json:"key_id"`
+			Next                          string `json:"next_allowed"`
+			Circuit                       string `json:"circuit_open"`
+			Failures                      int    `json:"failures"`
 		}
 		if json.Unmarshal(raw, &e) != nil {
 			return
@@ -682,6 +696,12 @@ func (c *Coordinator) restoreRateState(states map[string]*trState) {
 			at, err := time.Parse(time.RFC3339Nano, e.Timestamp)
 			if err == nil && at.Add(interval).After(state.nextAllowed) {
 				state.nextAllowed = at.Add(interval)
+			}
+		case "send_terminal":
+			if at, err := time.Parse(time.RFC3339Nano, e.Timestamp); err == nil && guardsResponse(e.Lane) {
+				if next := at.Add(responseProtectionInterval); next.After(state.responseReady) {
+					state.responseReady = next
+				}
 			}
 		case "rate_state":
 			next, err := time.Parse(time.RFC3339Nano, e.Next)
