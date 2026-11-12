@@ -48,6 +48,10 @@ export interface RecordedTrendTodayData {
   session?: RecordedTrendSession;
   date: string;
   series: RecordedTrendSeries[];
+  /** 서버 시계·세션 권위로 요청 축이 열려 있는가(브라우저 시계 아님). */
+  session_open?: boolean;
+  /** 열린 축에서 이번 세션 기록이 안 쌓인 종목 → 기록기가 건너뛴 사유. */
+  skipped?: Record<string, string>;
 }
 
 export interface RecordedTrendHistoryData {

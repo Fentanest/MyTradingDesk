@@ -16,6 +16,7 @@ import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import { executionBrokerLabel, normalizeExecutionBrokerProvider } from "@/types/execution";
 import { buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, mapDeskOrder, pendingDeskOrderStatus, orderTimeLabel, requireDeskOrderRows } from "./live/domain-factories";
 import { errorMessage } from "./live/types";
+import { quoteLookupErrorFor } from "./live/useQuoteOnlyStream";
 import { KR_RULES, US_RULES } from "./live/market-rules";
 import { buildEmptyDeskLiveStatus } from "./live/types";
 import { KR_PRESENTATION } from "./presentation";
@@ -281,7 +282,7 @@ function liveHarness(market = "kr") {
   const hook = load("live/useDeskLiveData.ts", r, {
     "@/hooks": { useAuth: () => ({ authenticated: true, mode: "prod", hts_id: "fixture" }), useExecutionBroker: () => broker },
     "./registry": { deskLiveAdapterFor: () => adapter },
-    "./useQuoteOnlyStream": { useQuoteOnlyStream: (options: Value) => { Object.assign(streamHandlers, options); return { byCode: {}, lastFrameAt: 0, error: null }; } },
+    "./useQuoteOnlyStream": { quoteLookupErrorFor, useQuoteOnlyStream: (options: Value) => { Object.assign(streamHandlers, options); return { byCode: {}, lastFrameAt: 0, error: null, errorCodes: [] }; } },
     "./request-timeout": { DESK_HTTP_TIMEOUT_MS, US_CHART_HTTP_TIMEOUT_MS, deskDomainTimeoutMs, withDeskRequestTimeout: (signal: Value, read: Value) => read(signal) },
     "@/lib/api/market": { MINUTE_CANDLES_DEEP_LIMIT: 20000, fetchRealtimeFeedStatus: () => { throw new Error("unexpected request"); } },
   }).useDeskLiveData;
@@ -418,6 +419,22 @@ test("additional: amendment uses latest open quantity, including delayed rows; a
   props.orders = [{ orderNo: "same-id", openQty: 2, price: 200, qty: 2, status: "접수" }];
   assert.equal(quantity(), undefined);
   button("정정").props.onClick(); assert.equal(quantity().props.value, "2");
+});
+
+test("R6 권고3: a stream disconnect reaches onDown (quote status) only — it never becomes the canonical lookup failure", async () => {
+  const r = runtime(), downs: string[] = [];
+  let onDown: ((error: string) => void) | null = null;
+  const hook = load("live/useQuoteOnlyStream.ts", r, {
+    // Lookups stay pending: any failure in the store could only come from the disconnect.
+    "@/lib/api/market": { getLastKnownPrices: () => deferred().promise },
+  }).useQuoteOnlyStream;
+  const props = { market: "kr", session: "UN", codes: ["005930"], enabled: true, onDown: (error: string) => downs.push(error),
+    openStream: (_ctx: Value, _frames: Value, down: (error: string) => void) => { onDown = down; return () => {}; } };
+  r.mount(() => hook(props)); await r.settle();
+  onDown!("실시간 연결 끊김"); await r.settle();
+  assert.deepEqual(downs, ["실시간 연결 끊김"]);
+  assert.equal(r.render().error, null);
+  assert.deepEqual(r.render().errorCodes, []);
 });
 
 test("additional: the last quote stays visible on the first render of a new axis; old stream callback cannot overwrite it", async () => {

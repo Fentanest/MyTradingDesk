@@ -15,7 +15,7 @@ export type DeskHistoryRequest = {
   code: string; market: "kr" | "us"; session: string; exchange?: string; timeframe: string; before: number; beforeTradingDate?: string;
 };
 
-export type DeskHistorySeries = { candles: DeskCandle[]; officialCandles: DeskCandle[] };
+export type DeskHistorySeries = { candles: DeskCandle[]; officialCandles: DeskCandle[]; /** 받은 봉과 함께 온 실패·부분 사유. 성공으로 합치지 않고 호출자가 화면에 보인다. */ partialNote?: string };
 
 /** Compatibility array view; the chart consumes both arrays below. */
 export async function getDeskHistory(args: DeskHistoryRequest, options?: ApiRequestOptions): Promise<DeskCandle[]> {
@@ -30,7 +30,7 @@ export async function getDeskHistorySeries(args: DeskHistoryRequest, options?: A
   const historyView = (rows: DeskCandle[], officialRows: DeskCandle[], observation?: Parameters<typeof projectChartView>[0]["observation"], facts: Partial<Parameters<typeof projectChartSeries>[0]> = {}) => {
     const view = projectChartSeries({...facts, rows, officialRows, minutes, observation, failureLabel: "과거 시세 조회 실패"});
     const before = (bars: DeskCandle[]) => bars.filter(row => row.time < args.before);
-    return {candles: before(view.display), officialCandles: before(view.official)};
+    return {candles: before(view.display), officialCandles: before(view.official), ...(view.partialNote ? {partialNote: view.partialNote} : {})};
   };
   if (args.market === "us") {
     if (!args.exchange) throw new Error("거래소 미확인");

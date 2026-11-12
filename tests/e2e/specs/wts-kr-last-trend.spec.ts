@@ -43,7 +43,7 @@ test('KR and US retain last recorded curves, rates and session summary across ro
    prices++;
    return r.fulfill({json:{source:'ls-last-known',market:c.market,quote_axis:kr?u.searchParams.get('venue'):u.searchParams.get('session'),quotes:empty?[]:entries.filter(e=>codes.includes(e.code)).map(e=>({kind:'snapshot',market:c.market,symbol:e.code,quote_axis:kr?'unified':'after',price:e.price,change:e.price-e.price/(1+e.rate/100),change_pct:e.rate,previous_close:e.price/(1+e.rate/100),open:kr?1188000:346,high:kr?1294000:352,low:kr?1175000:345,volume:1234567,source:'feed_snapshot',price_date:date,quoted_at:quoted,observed_at:quoted,durable_at:quoted,stale_reason:'last_known_snapshot',display_only:true}))}});
   });
-  await page.route('**/api/markets/trends/today?*',r=>{trends++;return r.fulfill({json:{status:'success',data:{market:kr?'domestic':'overseas',date,session:kr?'integrated':'after',series:empty?[]:entries.map(e=>({symbol:kr?'A'+e.code:e.code,date,session:kr?'integrated':'after',points:[0,1,2].map(i=>({timestamp:Date.parse(quoted)-(2-i)*30000,price:e.price-2+i}))}))}}});});
+  await page.route('**/api/markets/trends/today?*',r=>{trends++;return r.fulfill({json:{status:'success',data:{market:kr?'domestic':'overseas',date,session:kr?'integrated':'after',session_open:c.active!=null,series:empty?[]:entries.map(e=>({symbol:kr?'A'+e.code:e.code,date,session:kr?'integrated':'after',points:[0,1,2].map(i=>({timestamp:Date.parse(quoted)-(2-i)*30000,price:e.price-2+i}))}))}}});});
   await page.route('**/api/markets/realtime/minute-candles/*',r=>{
    if(r.request().method()!=='GET')return r.fallback();
    const u=new URL(r.request().url()),ts=Date.parse(quoted)/1000-540;
@@ -72,12 +72,14 @@ test('KR and US retain last recorded curves, rates and session summary across ro
   await expect(page.getByRole('button',{name:'주문 전송',exact:true})).toBeDisabled();
   await page.evaluate(()=>{
    const states:string[]=[],missing:string[]=[];
-   const check=()=>{const text=document.body.innerText;if(/시세 추이 없음|등락률 없음/.test(text))missing.push(text);const state=Array.from(document.querySelectorAll('[data-desk-symbol]')).map(e=>e.textContent).join('|');if(states.at(-1)!==state)states.push(state);};
+   const check=()=>{const text=document.body.innerText;if(/등락률 없음/.test(text))missing.push(text);const state=Array.from(document.querySelectorAll('[data-desk-symbol]')).map(e=>e.textContent).join('|');if(states.at(-1)!==state)states.push(state);};
    const observer=new MutationObserver(check);observer.observe(document.body,{subtree:true,childList:true,characterData:true});Object.assign(window,{__trendMissing:missing,__trendStates:states,__trendObserver:observer});check();
   });
   empty=true;await page.waitForTimeout(30_000);
   const observations=await page.evaluate(()=>({missing:(window as any).__trendMissing.length,states:(window as any).__trendStates.length}));
   expect(observations.missing).toBe(0);expect(observations.states).toBe(1);expect(orderSends).toBe(0);
+  for(const e of entries)await expect(page.locator(`[data-desk-symbol="${e.code}"] svg polyline`)).not.toHaveCount(0);
+  await expect(page.locator('[data-desk-spark-note]')).toHaveCount(c.active!=null?1:0);
   await expect(page.getByPlaceholder('호가를 클릭하거나 입력')).toHaveValue('');
   await page.screenshot({path:path.join(out,`after-${c.name}.png`),fullPage:true});
   writeFileSync(path.join(out,`after-${c.name}.json`),JSON.stringify({...c,prices,trends,orderSends,observations,rows:await rows.allTextContents()},null,2));

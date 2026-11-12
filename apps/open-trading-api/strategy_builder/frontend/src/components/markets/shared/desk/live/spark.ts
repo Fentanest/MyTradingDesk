@@ -96,7 +96,80 @@ export type SparkSeedResult = {
   seeds: Record<string, SparkSeed>;
   /** 빈 곡선의 사유(있으면). 지어낸 값으로 메우는 대신 사유를 남긴다. */
   note?: string;
+  /** 서버 시계·세션 권위로 요청 축이 열려 있는가. 없으면 서버가 알려 주지 않은 것(미확인). */
+  sessionOpen?: boolean;
+  /** 열린 축에서 기록이 안 쌓인 종목(데스크 표기 코드) → 서버가 기록 중 건너뛴 사유. */
+  skipped?: Record<string, string>;
 };
+
+/** 서버 사유 코드 → 화면 문구. 코드를 그대로 노출하지 않는다. */
+const SPARK_SKIP_LABEL: Record<string, string> = {
+  not_configured: "관심종목 기록 대상 아님",
+  symbol_normalize_failed: "종목 코드 정규화 실패",
+  exchange_missing: "거래소 정보 없음",
+  bus_venue_not_served: "시세 피드가 이 축을 받지 않음",
+  bus_read_failed: "시세 버스 조회 실패",
+  bus_quote_absent: "시세 버스에 아직 이 종목 시세 없음",
+  bus_price_invalid: "수신 가격 이상",
+  bus_quote_not_from_trading_day: "수신 시세가 이번 거래일 것이 아님",
+  bus_quote_other_session: "수신 시세가 다른 세션 것",
+  demand_overflow: "구독 한도 밖으로 밀려 수신 안 됨",
+  feed_disconnected: "수신기 연결 끊김 또는 상태 지연",
+  feed_status_unknown: "수신기 상태를 읽지 못함",
+  subscription_unconfirmed: "수신기가 이 종목 구독 적용을 확인해 주지 않음",
+  subscription_failed: "이 종목 구독 적용 실패",
+};
+
+/**
+ * 정상일 수 있는 사유(첫 체결 전·무거래·거래 정지·세션 전환 직후에는 새 체결이 없다)는
+ * 장애로 단정하지 않는다. 나머지는 구독·정규화·버스 실패라 장애다.
+ */
+const SPARK_WAITING_REASONS = new Set(["bus_quote_absent", "bus_quote_not_from_trading_day", "bus_quote_other_session"]);
+
+function sparkLastRecordText(endTs: number, timeZone: string): string {
+  if (!(endTs > 0)) return "없음";
+  return new Intl.DateTimeFormat("ko-KR", { timeZone, hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(endTs));
+}
+
+/**
+ * 추세선 주석. 열린 축(서버 권위)에서는 수신 장애·조회 실패를 **밝히고**, 닫힌 축에서
+ * 저장 곡선이 있으면 새로 받을 것이 없으므로 문구 없이 지난 기록을 보인다(조회 실패 포함).
+ * 닫힌 축에 보여 줄 곡선이 아예 없을 때만 사유 한 줄이다. 같은 입력이면 같은 문구다.
+ * `lastEndTs` 는 종목별 마지막 기록 시각(ms, 0 = 없음), `hasCurve` 는 저장 곡선이 있는가다.
+ */
+export function sparkNoteFor(args: {
+  codes: string[];
+  lastEndTs: (code: string) => number;
+  hasCurve: boolean;
+  timeZone: string;
+  error?: string;
+  /** 오류 때는 직전 응답이 알려 준 축 열림 값. */
+  sessionOpen?: boolean;
+  skipped?: Record<string, string>;
+  resultNote?: string;
+}): string | null {
+  const latest = (codes: string[]) => Math.max(0, ...codes.map(args.lastEndTs));
+  const closedWithCurve = args.sessionOpen === false && args.hasCurve;
+  if (args.error) {
+    if (closedWithCurve) return null;
+    const when = `마지막 기록 ${sparkLastRecordText(latest(args.codes), args.timeZone)}`;
+    return args.sessionOpen === true ? `수신 끊김 · ${when} · ${args.error}` : `${args.error} · ${when}`;
+  }
+  if (args.sessionOpen === false) return closedWithCurve ? null : args.resultNote ?? null;
+  const parts: string[] = [];
+  const line = (code: string) => {
+    const reason = args.skipped![code];
+    // 대기는 서버가 수신 연결·구독 한도 정상을 확인한 뒤에도 남은 사유뿐이다. 상태를 못 읽으면 정상처럼 보이지 않는다.
+    const head = reason === "feed_status_unknown" ? "수신 상태 확인 불가"
+      : reason === "subscription_unconfirmed" ? "구독 적용 미확인"
+        : SPARK_WAITING_REASONS.has(reason) ? "새 체결 대기" : "수신 끊김";
+    return `${code} ${head} · 마지막 기록 ${sparkLastRecordText(args.lastEndTs(code), args.timeZone)} (${SPARK_SKIP_LABEL[reason] ?? reason})`;
+  };
+  const cut = args.sessionOpen === true ? args.codes.filter(code => args.skipped?.[code]) : [];
+  if (cut.length > 0) parts.push(cut.slice(0, 3).map(line).join(" / ") + (cut.length > 3 ? ` 외 ${cut.length - 3}종목` : ""));
+  if (args.resultNote) parts.push(args.resultNote);
+  return parts.join(" · ") || null;
+}
 
 export function emptySparkEntry(): SparkEntry {
   return { seed: [], times: [], seedEndTs: 0, date: "" };
@@ -248,7 +321,7 @@ export function trendSessionOf(session: string): RecordedTrendSession {
 export async function fetchSparkSeeds(args: {
   codes: string[];
   normalizeCode: (raw: string) => string;
-  load: (points: number) => Promise<{ date: string; series: { symbol: string; date?: string; session?: string; points: { timestamp: number; price: number }[] }[] }>;
+  load: (points: number) => Promise<{ date: string; sessionOpen?: boolean; skipped?: Record<string, string>; series: { symbol: string; date?: string; session?: string; points: { timestamp: number; price: number }[] }[] }>;
   expectedDate?: string;
   budget?: number;
   axisNote?: string;
@@ -269,7 +342,17 @@ export async function fetchSparkSeeds(args: {
   }
   const missing = args.codes.filter(code => !seeds[code]).length;
   const note = missing ? args.missingNote(missing, Object.keys(seeds).length) : undefined;
-  return { seeds, note: [args.axisNote, note].filter(Boolean).join(" · ") || undefined };
+  const skipped: Record<string, string> = {};
+  for (const [symbol, reason] of Object.entries(response.skipped ?? {})) {
+    const code = args.normalizeCode(symbol);
+    if (code) skipped[code] = reason;
+  }
+  return {
+    seeds,
+    note: [args.axisNote, note].filter(Boolean).join(" · ") || undefined,
+    ...(response.sessionOpen !== undefined ? { sessionOpen: response.sessionOpen } : {}),
+    ...(Object.keys(skipped).length ? { skipped } : {}),
+  };
 }
 
 export async function fetchRecordedSparkSeeds(args: {
@@ -289,7 +372,12 @@ export async function fetchRecordedSparkSeeds(args: {
     ...args,
     load: async points => {
       const response = await getRecordedTrendToday(args.market, args.session, args.codes, points);
-      return { date: response.data?.date ?? "", series: response.data?.series ?? [] };
+      return {
+        date: response.data?.date ?? "",
+        series: response.data?.series ?? [],
+        ...(typeof response.data?.session_open === "boolean" ? { sessionOpen: response.data.session_open } : {}),
+        ...(response.data?.skipped ? { skipped: response.data.skipped } : {}),
+      };
     },
     missingNote: (missing, available) => available === 0
       ? "추세선 없음 — 장 시작 후부터 기록"
