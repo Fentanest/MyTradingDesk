@@ -327,7 +327,13 @@ pub(crate) async fn fetch_period_observation(
     };
     let batch = provider.ls(request, &mut 0, None, max_pages as usize).await
         .map_err(|e| anyhow::anyhow!(e.reason))?;
-    if let Some(failure) = batch.failure { bail!(failure.reason); }
+    if let Some(failure) = batch.failure {
+        // A page cap describes the received prefix, not a provider rejection.
+        if failure.reason != "history_call_budget_exhausted"
+            || batch.observation.as_ref().is_none_or(|o| o.candles.is_empty()) {
+            bail!(failure.reason);
+        }
+    }
     batch.observation.context("provider observation missing")
 }
 
