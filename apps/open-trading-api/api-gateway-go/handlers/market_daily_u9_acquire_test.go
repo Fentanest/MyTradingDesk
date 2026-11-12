@@ -460,3 +460,37 @@ func TestDailyU9AfterHighLowExtendTheRegularRange(t *testing.T) {
 		t.Fatalf("after-hours beyond the regular range: %+v", beyond)
 	}
 }
+
+// R5 boundary: the first asked date is the same month/day one year before the request
+// date (KST), or that month's last day when it does not exist; that date is asked
+// (inclusive), only earlier dates are beyond the provider range.
+func TestDailyU9ProviderRangeBoundaryIncludesLeapDays(t *testing.T) {
+	cases := []struct {
+		now    time.Time
+		start  string
+		beyond string
+		asked  []string
+	}{
+		{time.Date(2024, 2, 29, 12, 0, 0, 0, kstZone), "20230228", "20230227", []string{"20230228", "20230301"}},
+		{time.Date(2025, 2, 28, 12, 0, 0, 0, kstZone), "20240228", "20240227", []string{"20240228", "20240229"}},
+		{time.Date(2025, 3, 1, 12, 0, 0, 0, kstZone), "20240301", "20240229", []string{"20240301"}},
+		{time.Date(2026, 11, 12, 12, 0, 0, 0, kstZone), "20251112", "20251111", []string{"20251112"}},
+		{time.Date(2028, 2, 29, 12, 0, 0, 0, kstZone), "20270228", "20270227", []string{"20270228"}},
+		{time.Date(2028, 3, 1, 12, 0, 0, 0, kstZone), "20270301", "20270228", []string{"20270301"}},
+		// 2025-02-28 23:30 UTC is 2025-03-01 in KST.
+		{time.Date(2025, 2, 28, 23, 30, 0, 0, time.UTC), "20240301", "20240229", []string{"20240301"}},
+	}
+	for _, c := range cases {
+		if got := dailyU9ProviderRangeStart(c.now); got != c.start {
+			t.Errorf("now=%s start=%s want %s", c.now, got, c.start)
+		}
+		if !dailyU9BeyondProviderRange(c.beyond, c.now) {
+			t.Errorf("now=%s %s should be beyond the provider range", c.now, c.beyond)
+		}
+		for _, date := range c.asked {
+			if dailyU9BeyondProviderRange(date, c.now) {
+				t.Errorf("now=%s %s should be asked", c.now, date)
+			}
+		}
+	}
+}

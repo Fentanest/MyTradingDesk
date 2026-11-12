@@ -95,8 +95,19 @@ func resetDailyU9Store() {
 // cannot change that. The exact boundary near one year is not measured.
 const dailyU9OutOfProviderRange = "공급자 제공 범위 밖(분봉 보관 1년)"
 
+// dailyU9ProviderRangeStart is the first date still asked: the same month and day one
+// year before the request date (KST), or that month's last day when it does not exist
+// (Feb 29 -> Feb 28). time.AddDate would normalize Feb 29 to Mar 1 and drop Feb 28.
+func dailyU9ProviderRangeStart(now time.Time) string {
+	y, m, d := now.In(kstZone).Date()
+	if last := time.Date(y-1, m+1, 0, 0, 0, 0, 0, kstZone).Day(); d > last {
+		d = last
+	}
+	return time.Date(y-1, m, d, 0, 0, 0, 0, kstZone).Format("20060102")
+}
+
 func dailyU9BeyondProviderRange(date string, now time.Time) bool {
-	return date < now.In(kstZone).AddDate(-1, 0, 0).Format("20060102")
+	return date < dailyU9ProviderRangeStart(now)
 }
 
 // A completed session is evaluated at that date's fixed 20:30 cutoff.
