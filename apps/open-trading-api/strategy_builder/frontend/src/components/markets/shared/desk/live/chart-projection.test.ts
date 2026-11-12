@@ -384,3 +384,13 @@ for (const market of ['kr','us'] as const) {
     assert.equal(patch.overlay.candleAuthority?.providerFailureReason,'일부 구간을 받지 못했습니다');
   });
 }
+
+import { candleAuthorityBadge } from "./chart-projection";
+
+test("UNCOVER 현재 봉 없음 배지: 조회 실패 / 이번 칸만 없음 / 사실 부족을 서로 다른 문구로 보인다", () => {
+  const base = { state: "missing_retryable" as const, expectedBucket: "1788000000", stateAsOf: "2026-11-12T01:03:00Z" };
+  assert.equal(candleAuthorityBadge(normalizeCandleAuthority({ ...base, liveLegOutcome: "error", providerErrorClass: "query_failed" }))?.kind, "failed");
+  assert.equal(candleAuthorityBadge(normalizeCandleAuthority({ ...base, liveLegOutcome: "bars" }))?.text, "이번 칸 봉 아직 없음 · 체결 수신 대기");
+  assert.equal(candleAuthorityBadge(normalizeCandleAuthority({ ...base, liveLegOutcome: "no_row" }))?.text, "차트 데이터 다시 확인 중");
+  assert.equal(candleAuthorityBadge(normalizeCandleAuthority({ state: "present", liveLegOutcome: "bars" })), null);
+});

@@ -47,7 +47,7 @@ import { normalizeCandleSeries } from "./live/candles";
  */
 
 import { krDailyDisplay } from "./live/kr-daily-display";
-import { projectChartIndicators, selectIndicatorBars } from "./live/chart-projection";
+import { candleAuthorityBadge, projectChartIndicators, selectIndicatorBars } from "./live/chart-projection";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Camera } from "@/generated/frontend-shared/ui/icons";
 import type { PersistenceCoverage } from "@/lib/api/n7s9-lrh";
@@ -365,6 +365,7 @@ function DeskChartPanelImpl({
   const rows = useMemo(() => hasKrDailyView ? krDailyDisplay(combined, krDailyView) : combined, [combined,hasKrDailyView,krDailyView]);
   // Received rows compute official indicators even while the acquisition is partial or failed.
   const acquisitionSettled = candleAuthority?.acquisition?.state !== "partial";
+  const authorityBadge = candleAuthorityBadge(candleAuthority);
   const indicatorInput = useMemo(() => normalizeCandleSeries([
     ...selectIndicatorBars(historyOfficialRows),
     ...selectIndicatorBars(officialCandles ?? rows),
@@ -1399,9 +1400,9 @@ function DeskChartPanelImpl({
               잠정 봉 포함{formingRender.indicatorBasis.includesUnsettled ? " · 지표 잠정" : ""}
             </span>
           ) : null}
-          {candleAuthority?.state === "missing_retryable" ? (
-            <span data-desk-chart-degraded="" className="ds-badge ds-badge--warning">
-              차트 데이터 다시 확인 중
+          {authorityBadge ? (
+            <span data-desk-chart-degraded={authorityBadge.kind} className={`ds-badge ds-badge--${authorityBadge.kind === "slot-empty" ? "muted" : "warning"}`} title={authorityBadge.title}>
+              {authorityBadge.text}
             </span>
           ) : candleAuthority?.state === "seeded" ? (
             <span data-desk-chart-seeded="" className="ds-badge ds-badge--muted">

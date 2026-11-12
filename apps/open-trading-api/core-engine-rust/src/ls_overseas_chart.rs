@@ -2100,6 +2100,21 @@ fn finalize_current_bar_authority(
         .map(|ts| ts.to_string())
         .unwrap_or_else(|| session.trading_date.clone());
     prov.state_as_of = rfc3339_epoch(now);
+    if current_view.state == "missing_retryable" {
+        // 「있어야 할 현재 봉이 없다」는 판정 근거를 실측하기 위한 기록(식별 정보 없음):
+        // 기대 칸 시각·마지막으로 받은 봉 시각·세션·조회 결과를 한 줄에 남긴다. 무거래,
+        // 조회 지연, 칸 경계 불일치가 이 값으로 갈린다.
+        tracing::info!(
+            "us chart current bar missing: period={period} ncnt={ncnt:?} session={} expected_ts={:?} last_bar_ts={:?} bars={} live_leg={} live_rows={} provider_error_class={}",
+            session.code,
+            expected_ts,
+            candles.last().map(|bar| bar.ts),
+            candles.len(),
+            prov.live_leg_outcome,
+            prov.live_leg_rows,
+            prov.provider_error_class,
+        );
+    }
     prov.current_bar_finality = current_bar_finality(period, ncnt, current.is_some(), now);
     prov.provider_finality =
         crate::provider_finality::current_provider_finality(current.is_some(), ncnt.is_some())
