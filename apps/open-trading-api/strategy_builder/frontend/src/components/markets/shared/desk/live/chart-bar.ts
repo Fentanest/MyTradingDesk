@@ -187,8 +187,13 @@ export function mergeLiveSample(
     sample.accVolume != null &&
     Number.isFinite(sample.accVolume) &&
     sample.accVolume > 0;
+  // 공급자가 연 0거래량 형성 행에 실제 수신 체결이 합쳐지면 이 칸은 더 이상 무거래가 아니다.
+  // 값(거래량)은 지어내지 않고 출처만 표시해, 요약·크로스헤어가 「-」로 가리지 않게 한다.
+  const receivedIntoEmptyProviderMinute = chartIntervalMinutes(timeframe) != null && cur.volume === 0 &&
+    cur.origin !== "live" && cur.origin !== "socket_partial";
   return {
     ...cur,
+    ...(receivedIntoEmptyProviderMinute ? { origin: "socket_partial" } : {}),
     high: Math.max(cur.high, high),
     low: Math.min(cur.low, low),
     close: price,
