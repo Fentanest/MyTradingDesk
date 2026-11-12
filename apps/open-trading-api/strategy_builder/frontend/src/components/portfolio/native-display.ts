@@ -113,13 +113,28 @@ export const brokerName = (broker: string) => brokerNames[broker] || "기타 증
 const accountName = (account: Pick<PortfolioPageValuation, "broker" | "broker_label">) => brokerNames[account.broker] || account.broker_label || brokerName(account.broker);
 const metricsComplete = (total: NativeTotal | undefined) => !total || [total.purchase_amount, total.evaluation_amount, total.cash_amount].every(metric => metric.status === "available");
 
+/** Page count of a server "… n pages received" progress text; null when it carries none. */
+export const progressPages = (text: string): number | null => { const match = /(\d+) pages received/.exec(text); return match ? Number(match[1]) : null; };
+/** One fixed wording for a paged read that is still running; only the count changes. */
+export const progressLabel = (pages: number | null) => pages === null ? "조회 진행 중" : `조회 진행 중 ${pages}쪽`;
+
 /** What part of one account is unread, from the same per-currency metrics the table shows. */
-export function accountUnreadDetail(account: Pick<PortfolioPageValuation, "status" | "native_currency_totals">): string {
+export function accountUnreadDetail(account: Pick<PortfolioPageValuation, "status" | "native_currency_totals" | "in_progress">): string {
+ // A read that is still running is not "미조회": say so, with how far it got.
+ const running = new Map((account.in_progress ?? []).map(item => [/^(KRW|USD) /.exec(item)?.[1] ?? "", progressPages(item)] as const));
+ const label = (currency: "KRW" | "USD") => currency === "USD" ? "해외 잔고" : "국내 잔고";
  const parts = (["KRW", "USD"] as const).filter(currency => !metricsComplete(account.native_currency_totals?.find(total => total.currency === currency)))
-  .map(currency => currency === "USD" ? "해외 잔고" : "국내 잔고");
- if (parts.length) return `${parts.join("·")} 미조회`;
+  .map(currency => running.has(currency) ? `${label(currency)} ${progressLabel(running.get(currency) ?? null)}` : `${label(currency)} 미조회`);
+ if (parts.length) return parts.join("·");
  if (account.status === "exchange_rate_unavailable") return "환율 확인 대기";
  return account.status === "complete" ? "" : portfolioStateLabel(account.status);
+}
+
+/** A ledger (cashflow) read still running, independent of whether the balances are complete:
+ * "원장 조회 진행 중 n쪽", "" when no ledger read is running. Never turns a complete balance into unread. */
+export function ledgerProgressLabel(account: Pick<PortfolioPageValuation, "in_progress">): string {
+ const item = (account.in_progress ?? []).find(text => text.startsWith("cashflow "));
+ return item === undefined ? "" : `원장 ${progressLabel(progressPages(item))}`;
 }
 
 /** Header line: unread accounts and broker failures counted from the same rows the table shows. */
@@ -127,10 +142,14 @@ export function captureSummaryLabel(data: Pick<PortfolioPageData, "valuations" |
  if (!data) return "잔고 조회 중";
  const complete = data.valuations.filter(account => account.status === "complete").length;
  const unread = data.valuations.filter(account => account.status !== "complete").map(account => `${accountName(account)} ${accountUnreadDetail(account)}`.trim());
- const failed = [...new Set(data.broker_errors.map(item => brokerName(item.broker)))];
+ const failed = [...new Set(data.broker_errors.filter(item => item.error_class !== "in_progress").map(item => brokerName(item.broker)))];
+ const running = data.broker_errors.filter(item => item.error_class === "in_progress").map(item => `${brokerName(item.broker)} ${progressLabel(progressPages(item.detail ?? ""))}`);
+ const ledger = data.valuations.map(account => [account, ledgerProgressLabel(account)] as const).filter(([, label]) => label).map(([account, label]) => `${accountName(account)} ${label}`);
  return [
   `조회 완료 ${complete}계좌`,
   unread.length ? `일부 미조회 ${unread.length}계좌(${unread.join(", ")})` : "",
+  running.length ? running.join(", ") : "",
+  ledger.length ? ledger.join(", ") : "",
   failed.length ? `조회 실패 ${failed.length}곳(${failed.join(", ")})` : "",
  ].filter(Boolean).join(" · ");
 }

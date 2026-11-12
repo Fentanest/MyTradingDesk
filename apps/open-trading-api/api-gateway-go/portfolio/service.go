@@ -66,13 +66,19 @@ func (s *Service) Fetch(ctx context.Context, request Request) (Overview, error) 
 	for item := range results {
 		if item.err != nil {
 			class := errorClass(item.err)
+			message := "broker portfolio read unavailable"
+			var progress interface{ InProgressPages() int }
+			if errors.As(item.err, &progress) {
+				// A paged read that is still running is not a failure: say so, with the count.
+				class, message = "in_progress", fmt.Sprintf("broker portfolio read in progress: %d pages received", progress.InProgressPages())
+			}
 			var diagnostic interface{ PortfolioDiagnostic() SourceDiagnostic }
 			if errors.As(item.err, &diagnostic) {
 				result.Diagnostics = append(result.Diagnostics, diagnostic.PortfolioDiagnostic())
 			}
 			// Broker errors can contain response bodies. The public read model needs
 			// only stable coordinates; raw errors stay at the transport boundary.
-			result.Errors = append(result.Errors, AccountError{Broker: item.broker, ErrorClass: class, Message: "broker portfolio read unavailable"})
+			result.Errors = append(result.Errors, AccountError{Broker: item.broker, ErrorClass: class, Message: message})
 			continue
 		}
 		if strings.TrimSpace(item.account.Identity) == "" {

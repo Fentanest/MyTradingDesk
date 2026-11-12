@@ -1,7 +1,7 @@
 import type { PortfolioPageValuation } from "@/lib/api/portfolio";
 import { unavailableTotals } from "@/lib/api/portfolio-contract";
 import { formatKstTimestamp, formatPrice } from "@/lib/markets/shared/desk-format";
-import { accountUnreadDetail, nativeCashDisplay, nativeMetricDisplay, portfolioStateLabel } from "./native-display";
+import { accountUnreadDetail, ledgerProgressLabel, nativeCashDisplay, nativeMetricDisplay, portfolioStateLabel } from "./native-display";
 
 const brokers = [
   { id: "kis", label: "한국투자증권" },
@@ -49,6 +49,7 @@ export function PortfolioAccountTable({ valuations, accountLabels, asOf, classes
               const totals = account?.native_currency_totals ?? unavailableTotals();
               const unread = account ? accountUnreadDetail(account) : "";
               const status = !account ? "미조회" : account.status === "complete" ? `${account.holding_count}종목 · 조회 완료` : `${account.holding_count}종목 · ${unread || portfolioStateLabel(account.status)}`;
+              const ledger = account ? ledgerProgressLabel(account) : "";
               return <tr key={account?.account_ref ?? broker.id}>
                 <th scope="row">{account ? accountLabels.get(account.account_ref) || broker.label : broker.label}</th>
                 <td className="ds-t-right">{label("총자산(원화 환산)")}{account ? <span>
@@ -63,7 +64,7 @@ export function PortfolioAccountTable({ valuations, accountLabels, asOf, classes
                     ? <span title={cash.reason}>{cash.value}</span>
                     : amount ? amount.value : "미조회"}</td>;
                 })}
-                <td className="ds-t-right">{label("상태")}{status}</td>
+                <td className="ds-t-right">{label("상태")}{status}{ledger ? ` · ${ledger}` : ""}</td>
               </tr>;
             })}
           </tbody>

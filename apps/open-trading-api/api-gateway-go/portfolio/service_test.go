@@ -3,6 +3,7 @@ package portfolio
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -104,5 +105,22 @@ func TestTossWebPageAccountBinding(t *testing.T) {
 		if service.MatchesAccountReference(ref, "toss", identity) {
 			t.Fatal("stale page account/sequence accepted")
 		}
+	}
+}
+
+type progressError struct{ pages int }
+
+func (e progressError) Error() string        { return "raw deadline exceeded" }
+func (e progressError) InProgressPages() int { return e.pages }
+
+// A paged broker read that is still running reaches the overview as its own class
+// with the page count, not as a generic timeout/unavailable error.
+func TestServiceReportsInProgressPagedReadWithPageCount(t *testing.T) {
+	service := NewService([]Source{
+		fixtureSource{broker: "kiwoom", err: fmt.Errorf("wrapped: %w", progressError{pages: 7})},
+	}, []byte("0123456789abcdef0123456789abcdef"), nil)
+	overview, err := service.Fetch(context.Background(), Request{})
+	if err != nil || len(overview.Errors) != 1 || overview.Errors[0].ErrorClass != "in_progress" || !strings.Contains(overview.Errors[0].Message, "7 pages") {
+		t.Fatalf("in-progress class lost: %v %#v", err, overview.Errors)
 	}
 }

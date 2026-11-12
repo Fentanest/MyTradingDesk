@@ -196,7 +196,11 @@ export type DeskCandle = {
   low: number;
   close: number;
   volume: number;
-  dailyDisplay?: { after_high: number | null; after_low: number | null; after_close: number | null; reason: string };
+  dailyDisplay?: { after_high: number | null; after_low: number | null; after_close: number | null; reason: string;
+    /** as_of of the server query this value came from (kept finished values keep it); not a trade time. */
+    query_as_of?: string | null;
+    /** Trade time of the last after-hours row; null when the server does not know it. */
+    quoted_at?: string | null };
   /**
    * 진행 중(미확정) 봉 — 오늘 일봉이거나 아직 끝나지 않은 주/월/연 버킷.
    * 게이트웨이 `daily-candles` 가 실어 주는 서버 권위 표식이다(`DailyLiveBar`).

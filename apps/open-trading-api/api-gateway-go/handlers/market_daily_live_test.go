@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"maps"
@@ -9,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,23 +24,41 @@ func TestDailyLiveRangeReturnsOfficialBarsWhenAftermarketStalls(t *testing.T) {
 	original := httpClientFactory
 	t.Cleanup(func() { httpClientFactory = original })
 	var calls []string
+	var callsMu sync.Mutex
+	resetDailyU9Store()
+	budget := dailyU9PerDateBudget
+	dailyU9PerDateBudget = 1500 * time.Millisecond
+	t.Cleanup(func() {
+		dailyU9PerDateBudget = budget
+		for i := 0; i < 200; i++ { // let the stalled acquisition worker end
+			dailyU9Store.Lock()
+			n := len(dailyU9Store.running)
+			dailyU9Store.Unlock()
+			if n == 0 {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		resetDailyU9Store()
+	})
 	httpClientFactory = func(timeout time.Duration) *http.Client {
 		return &http.Client{Timeout: timeout, Transport: webTransport(func(r *http.Request) (*http.Response, error) {
 			var in chartSeriesRequest
 			if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 				t.Fatal(err)
 			}
+			callsMu.Lock()
 			calls = append(calls, in.Key.Timeframe)
-			if in.From != "2026-05-13" || in.To != "2026-11-09" || in.Key.Axis != "J" {
-				t.Fatalf("changed request coordinate: %+v", in)
+			callsMu.Unlock()
+			if in.Key.Axis != "J" {
+				t.Fatalf("changed request axis: %+v", in)
 			}
 			if in.Key.Timeframe == "30m" {
-				// Block until cancellation, with no sleep or provider call.
-				deadline, ok := r.Context().Deadline()
-				if !ok || time.Until(deadline) > time.Second {
-					t.Error("optional aftermarket request has no independent <=1s budget")
-					return nil, context.DeadlineExceeded
+				// The aftermarket lookup is per date (newest first), never the whole range.
+				if in.From != in.To {
+					t.Errorf("aftermarket lookup is not a single date: %+v", in)
 				}
+				// Block until cancellation, with no sleep or provider call.
 				<-r.Context().Done()
 				return nil, r.Context().Err()
 			}
@@ -78,11 +96,14 @@ func TestDailyLiveRangeReturnsOfficialBarsWhenAftermarketStalls(t *testing.T) {
 		len(out.Candles) != 2 || out.Candles[1].C != 70500 || out.Candles[1].V != 12345 || !out.Candles[1].Unsettled || out.Candles[0].Unsettled {
 		t.Fatalf("lost official daily data or current-bar authority: status=%d body=%+v", response.StatusCode, out)
 	}
-	if display := out.Candles[0].DailyDisplay; display == nil || display.Reason == "" || display.AfterClose != nil ||
+	// Dates not acquired yet are reported as their own state, not as a blanket failure.
+	if display := out.Candles[0].DailyDisplay; display == nil || display.Reason != "미확보(불러오는 중)" || display.AfterClose != nil ||
 		out.Support.State != "unavailable" || out.Support.Reason != "data_unavailable" {
 		t.Fatalf("unavailable overlay was promoted: %+v", out)
 	}
-	if strings.Join(calls, ",") != "D,30m" {
+	callsMu.Lock()
+	defer callsMu.Unlock()
+	if len(calls) == 0 || calls[0] != "D" || len(calls) > 3 {
 		t.Fatalf("unexpected source requests: %v", calls)
 	}
 }

@@ -18,7 +18,7 @@ func historyCollectionPeriod(tr string, q map[string]string) bool {
 		return q["FID_COND_MRKT_DIV_CODE"] == "U" && (q["FID_INPUT_HOUR_1"] == "60" || q["FID_INPUT_HOUR_1"] == "300") && q["FID_ETC_CLS_CODE"] == "1" && q["FID_PW_DATA_INCU_YN"] == "Y"
 	}
 	if tr == "FHKST03010230" {
-		return (q["FID_COND_MRKT_DIV_CODE"] == "J" || q["FID_COND_MRKT_DIV_CODE"] == "NX" || q["FID_COND_MRKT_DIV_CODE"] == "UN") && q["FID_PW_DATA_INCU_YN"] == "N" && q["FID_FAKE_TICK_INCU_YN"] == "N"
+		return (q["FID_COND_MRKT_DIV_CODE"] == "J" || q["FID_COND_MRKT_DIV_CODE"] == "NX" || q["FID_COND_MRKT_DIV_CODE"] == "UN") && q["FID_PW_DATA_INCU_YN"] == "N" && q["FID_FAKE_TICK_INCU_YN"] == ""
 	}
 	if tr == "FHKST03010100" || tr == "FHKUP03500100" {
 		switch q["FID_PERIOD_DIV_CODE"] {

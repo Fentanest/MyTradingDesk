@@ -1,0 +1,131 @@
+//! KRX after-hours display read: ONE trading date and ONE time window of a stock's
+//! 30m bars. Used by the daily chart's after-hours display. It needs a few pages
+//! (or none, when the same axis' stored 1m series already covers the window)
+//! instead of the whole 09:00-20:00 day. Never stored; it certifies no continuity.
+use super::*;
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowInput {
+    pub key: Key,
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+    pub as_of: DateTime<Utc>,
+    #[allow(dead_code)] // same request shape as the 30m read; the window path needs no minimum
+    pub min_bars: usize,
+    /// HHMMSS, Asia/Seoul. Rows with window_start <= time < window_end.
+    pub window_start: String,
+    pub window_end: String,
+}
+
+fn hms_ts(day: NaiveDate, hms: &str) -> Result<i64> {
+    let time = chrono::NaiveTime::parse_from_str(hms, "%H%M%S").context("window time")?;
+    chrono_tz::Asia::Seoul
+        .from_local_datetime(&day.and_time(time))
+        .single()
+        .map(|t| t.timestamp())
+        .context("window time zone")
+}
+
+/// Stored 1m rows of the same axis, only when the ROWS THEMSELVES prove they cover
+/// the window: fully backfilled, a stored row at or before the window start, the
+/// newest stored row at or after its end, and rows inside the window. The file keeps
+/// only the newest 2048 rows while `first_supplied_ts` remembers the first row ever
+/// seen, so that field says nothing about what is stored now and is not used.
+fn stored_minutes(root: &str, key: &Key, lo: i64, hi: i64) -> Option<BTreeMap<i64, Candle>> {
+    let key_1m = Key { timeframe: "1m".into(), ..key.clone() };
+    let path = Path::new(root).join("history-cache").join(format!("{}.json", key_1m.file_id().ok()?));
+    let saved = load(&path, &key_1m).ok()??;
+    let first = saved.bars.first()?.ts;
+    let last = saved.bars.last()?.ts;
+    if saved.pending_before.is_some() || first > lo || last < hi {
+        return None;
+    }
+    let rows: BTreeMap<i64, Candle> = saved.bars.iter().filter(|c| c.ts >= lo && c.ts < hi).map(|c| (c.ts, *c)).collect();
+    // An empty window in storage is not evidence of "no data": ask the provider.
+    if rows.is_empty() { None } else { Some(rows) }
+}
+
+pub(super) async fn read(root: &str, input: &WindowInput, provider: &provider::BrokerProvider) -> Result<Response> {
+    let key = &input.key;
+    key.validate()?;
+    if key.market != "kr" || key.axis != "J" || key.timeframe != "30m" || key.index() || key.adjusted
+        || input.from != input.to
+    {
+        bail!("unsupported after-hours window request");
+    }
+    let day = input.from;
+    let (lo, hi) = (hms_ts(day, &input.window_start)?, hms_ts(day, &input.window_end)?);
+    if lo >= hi {
+        bail!("empty window");
+    }
+    let request = Request { key: key.clone(), from: day, to: day, as_of: input.as_of, min_bars: 1 };
+    let mut response = Response::new(&request);
+    // `covered`: the rows are every trade of [lo, hi) up to the query, by the provider
+    // walk's own proof. Stored rows never prove an empty window (see stored_minutes).
+    let (rows, covered, unparsed) = match stored_minutes(root, key, lo, hi) {
+        Some(rows) => (rows, false, 0),
+        None => {
+            let key_1m = Key { timeframe: "1m".into(), ..key.clone() };
+            let request_1m = Request { key: key_1m, ..request.clone() };
+            let mut calls = 0;
+            let result = provider
+                .kis_window(&request_1m, day, (&input.window_start, &input.window_end), &mut calls)
+                .await;
+            response.provider_calls = calls;
+            match result {
+                Ok(rows) => rows,
+                Err(failure) => return Ok(response.fail(failure.health, failure.reason)),
+            }
+        }
+    };
+    let rows = rows.into_values().filter(|c| c.ts <= input.as_of.timestamp()).collect::<Vec<_>>();
+    if unparsed > 0 {
+        // A row of the window could not be read: the window is not verified. The rows
+        // that were read are still returned, and the failure is reported, not dropped.
+        tracing::warn!(symbol = %key.symbol, %day, unparsed, "after-hours window rows could not be parsed");
+        let bars = crate::candle_time::aggregate_minute_bars(&rows, 30);
+        response.bars = bars.into_iter().map(|c| observed_bar(&request, c)).collect::<Result<_>>()?;
+        return Ok(response.fail(Health::Unverified, "window_rows_unparsed"));
+    }
+    if rows.is_empty() {
+        if covered && input.as_of.timestamp() >= hi {
+            // A successful walk reached below the window start and the window has
+            // closed: a verified window with no trade. No bar is made up for it.
+            response.health = Health::NoTrade;
+            response.reason = Some("window_no_trade".into());
+            response.verified = true;
+            return Ok(response);
+        }
+        if covered {
+            // The window is still open: no trade SO FAR, not a final no-trade day.
+            return Ok(response.fail(Health::NoTrade, "window_no_trade_so_far"));
+        }
+        // Neither storage nor the provider proved the window: "not provided".
+        return Ok(response.fail(Health::ProviderNotProvided, "window_rows_not_provided"));
+    }
+    let bars = crate::candle_time::aggregate_minute_bars(&rows, 30);
+    response.bars = bars.into_iter().map(|c| observed_bar(&request, c)).collect::<Result<_>>()?;
+    response.health = Health::Healthy;
+    response.verified = true;
+    response.block_new_buy = false;
+    response.block_additional_entry = false;
+    Ok(response)
+}
+
+pub async fn api(
+    State(state): State<Arc<crate::state::EngineState>>,
+    Json(input): Json<WindowInput>,
+) -> Result<Json<Response>, (StatusCode, Json<serde_json::Value>)> {
+    // Dropping the HTTP request (the gateway cancelled it) drops this future, which
+    // ends the provider paging; the deadline only bounds a request nobody cancelled.
+    let provider = provider::BrokerProvider {
+        http: provider::PAGE_HTTP.clone(),
+        gateway: state.gateway_internal_url.clone(),
+        coordinator: None,
+        deadline: Some(tokio::time::Instant::now() + std::time::Duration::from_secs(120)),
+    };
+    read(&state.data_root, &input, &provider).await.map(Json).map_err(|_| {
+        (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "invalid after-hours window request"})))
+    })
+}
