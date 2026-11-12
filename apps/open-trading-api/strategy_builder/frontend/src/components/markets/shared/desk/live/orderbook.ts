@@ -184,7 +184,7 @@ export async function fetchLastDeskOrderbook(ctx: DeskLiveContext, market: "kr" 
   const axisMatches = response.market === market && response.quote_axis === axis;
   const book = axisMatches
     ? response.orderbooks?.find(row => row.stock_code === ctx.code && row.quote_axis === axis && row.present) : undefined;
-  if (!axisMatches) throw new Error(`호가 축 불일치(요청 ${market}/${axis} · 응답 ${response.market}/${response.quote_axis})`);
+  if (!axisMatches && response.quote_axis != null) throw new Error(`호가 축 불일치(요청 ${market}/${axis} · 응답 ${response.market}/${response.quote_axis})`);
   if (!book) {
     const absent = response.market === market && response.quote_axis === axis && !response.query_failed &&
       response.orderbooks?.some(row => row.stock_code === ctx.code && row.quote_axis === axis &&
