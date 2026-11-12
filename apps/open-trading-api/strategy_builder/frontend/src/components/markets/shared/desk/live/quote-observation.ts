@@ -29,8 +29,40 @@ export function quoteObservationFresh(q:DeskLiveQuoteSnapshot,now:number,pollMs:
  }
  return at>0&&at<=now+5000&&now-at<=window;
 }
+/** Only actual source/bar time can heal a source that did not reach its close. */
+function reachedAxisClose(q:DeskLiveQuoteSnapshot,end:number,pollMs:number):boolean {
+ // Chart validation time cannot prove a daily source reached its close.
+ if(q.staleReason==='chart_observation'&&q.basisStart==null&&q.quotedAt==null)return false;
+ const at=q.quotedAt??q.basisEnd??q.basisStart??q.cacheObservedAt;
+ const cadence=q.basisStart!=null||q.source==='daily_observation' ? q.pollIntervalMs??pollMs : 0;
+ return at!=null&&at>=end-DESK_HTTP_TIMEOUT_MS-cadence;
+}
+function closedAxisPreference(candidate:DeskLiveQuoteSnapshot,current:DeskLiveQuoteSnapshot,axis:DeskLiveAxis|null,pollMs:number):boolean|null{
+ const proof=current.requestedAxisIncomplete&&current.requestedAxis===axis ? current
+   : candidate.requestedAxisIncomplete&&candidate.requestedAxis===axis ? candidate : null;
+ if(!proof||proof.requestedAxisOpen!==false||proof.requestedAxisEnd==null)return null;
+ if(candidate.requestedAxisIncomplete&&candidate.requestedAxis===axis){
+  return !(current.axis===axis&&reachedAxisClose(current,proof.requestedAxisEnd,pollMs));
+ }
+ if(candidate.axis===axis)return reachedAxisClose(candidate,proof.requestedAxisEnd,pollMs);
+ const before=proof.requestedAxisFallbackBefore;
+ if(before!=null&&candidate.quotedAt!=null&&candidate.quotedAt>=before)return false;
+ if(candidate.axis===current.axis){
+  const at=candidate.quotedAt??candidate.basisEnd??candidate.basisStart??0;
+  const bt=current.quotedAt??current.basisEnd??current.basisStart??0;
+  return at>bt;
+ }
+ return null;
+}
+export function withQuoteAxisProof(price:DeskLiveQuoteSnapshot,proof?:DeskLiveQuoteSnapshot|null):DeskLiveQuoteSnapshot{
+ if(!proof?.requestedAxis||price.requestedAxisEnd!=null||price.requestedAxis!=null&&price.requestedAxis!==proof.requestedAxis)return price;
+ const healed=price.axis===proof.requestedAxis&&proof.requestedAxisEnd!=null&&reachedAxisClose(price,proof.requestedAxisEnd,proof.pollIntervalMs??0);
+ return {...price,requestedAxis:proof.requestedAxis,requestedAxisOpen:proof.requestedAxisOpen,requestedAxisDate:proof.requestedAxisDate,
+  requestedAxisIncomplete:proof.requestedAxisIncomplete&&!healed,requestedAxisEnd:proof.requestedAxisEnd,requestedAxisFallbackBefore:healed?null:proof.requestedAxisFallbackBefore};
+}
 /** Source cadence is an adapter input, never a new freshness setting. */
 export function preferQuoteObservation(candidate:DeskLiveQuoteSnapshot,current:DeskLiveQuoteSnapshot,axis:DeskLiveAxis|null,pollMs:number,now:number,continuous=false):boolean|null {
+ const closed=closedAxisPreference(candidate,current,axis,pollMs);if(closed!=null)return closed;
  if(!continuous){if((candidate.axis===axis)!==(current.axis===axis))return candidate.axis===axis;return null;}
  const a=quoteObservationFresh(candidate,now,pollMs),b=quoteObservationFresh(current,now,pollMs);
  if(a!==b)return a;

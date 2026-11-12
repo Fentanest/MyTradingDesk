@@ -554,6 +554,9 @@ export type LastKnownPriceQuote = {
   requested_axis?: string;
   requested_axis_open?: boolean|null;
   requested_axis_date?: string;
+  requested_axis_incomplete?: boolean;
+  requested_axis_end_at?: string;
+  requested_axis_fallback_before?: string;
   poll_interval_ms?: number;
   cache_observed_at?: string | null;
   /** Original bar interval, distinct from a native trade timestamp. */
@@ -640,6 +643,9 @@ export function decodeLastKnownPrices(value: unknown): LastKnownPricesResponse {
       (quote.requested_axis_date !== undefined && typeof quote.requested_axis_date!=="string") ||
       (quote.requested_axis !== undefined && typeof quote.requested_axis!=="string") ||
       (quote.requested_axis_open != null && typeof quote.requested_axis_open!=="boolean") ||
+      (quote.requested_axis_incomplete !== undefined && typeof quote.requested_axis_incomplete!=="boolean") ||
+      (quote.requested_axis_end_at !== undefined && !lastKnownTimestamp(quote.requested_axis_end_at)) ||
+      (quote.requested_axis_fallback_before !== undefined && !lastKnownTimestamp(quote.requested_axis_fallback_before)) ||
       (quote.poll_interval_ms !== undefined && (typeof quote.poll_interval_ms!=="number" || !Number.isFinite(quote.poll_interval_ms) || quote.poll_interval_ms<0)) ||
       (quote.cache_observed_at !== undefined && !lastKnownTimestamp(quote.cache_observed_at)) ||
       (quote.basis_start !== undefined && !lastKnownTimestamp(quote.basis_start)) ||

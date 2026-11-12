@@ -3,7 +3,7 @@ import type {DeskLiveAxis,DeskLiveQuoteSnapshot} from './types';
 import {toKrQuoteFrame} from './kr';
 import {toUsQuoteFrame} from './us';
 import {quoteSourceLabel,quoteSnapshotAfter} from './useQuoteOnlyStream';
-import {preferQuoteObservation,quoteFallbackAllowed,withQuoteReference} from './quote-observation';
+import {preferQuoteObservation,quoteFallbackAllowed,withQuoteReference,withQuoteAxisProof} from './quote-observation';
 import {marketRulesFor} from './market-rules';
 import type {DeskLiveOverlay} from './types';
 
@@ -41,7 +41,7 @@ export function chooseDisplayedQuote(live:DeskLiveQuoteSnapshot|null|undefined,i
   const preferred=preferQuoteObservation(candidate,chosen,axis,pollMs,now,quoteFallbackAllowed(axis,live,now));
   if(preferred??quoteSnapshotAfter(candidate,chosen,'open'))chosen=candidate;
  }
- if(chosen)chosen=withQuoteReference(chosen,live);
+ if(chosen)chosen=withQuoteAxisProof(withQuoteReference(chosen,live),live);
  return chosen&&live?.requestedAxis===axis?{...chosen,requestedAxis:axis,requestedAxisOpen:live.requestedAxisOpen,requestedAxisDate:live.requestedAxisDate}:chosen;
 }
 export function chartQuoteObservation(overlay:DeskLiveOverlay,timeframe:string,code:string,axis:DeskLiveAxis|null,reference?:DeskLiveQuoteSnapshot|null,market:MarketId='kr'):DeskLiveQuoteSnapshot|null {

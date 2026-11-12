@@ -99,6 +99,7 @@ export function toLastKnownQuoteSnapshot(
     ...(raw.reference_trading_date?{referenceTradingDate:raw.reference_trading_date}:{}),
     ...(raw.previous_close_date?{previousCloseDate:raw.previous_close_date}:{}),
     ...(raw.requested_axis!=null?{requestedAxis:rules.lastKnownAxis(raw.requested_axis),requestedAxisOpen:raw.requested_axis_open,requestedAxisDate:raw.requested_axis_date}:{}),
+    ...(raw.requested_axis_end_at ? {requestedAxisEnd:lastKnownEpoch(raw.requested_axis_end_at),requestedAxisIncomplete:raw.requested_axis_incomplete === true,requestedAxisFallbackBefore:lastKnownEpoch(raw.requested_axis_fallback_before ?? null)} : {}),
     ...(raw.poll_interval_ms!=null?{pollIntervalMs:raw.poll_interval_ms}:{}),
     ...(raw.cache_observed_at ? {cacheObservedAt:lastKnownEpoch(raw.cache_observed_at)} : {}),
     ...(Number.isFinite(raw.previous_close) ? {previousClose:raw.previous_close} : {}),
