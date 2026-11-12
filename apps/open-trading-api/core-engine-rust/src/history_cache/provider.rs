@@ -371,18 +371,18 @@ impl BrokerProvider {
         day: NaiveDate,
         win: (&str, &str),
         calls: &mut usize,
-    ) -> std::result::Result<(BTreeMap<i64, Candle>, bool), Failure> {
-        // The bool is the walk's own coverage proof: true only when a successful page
-        // reached a row at or before the window start (or a previous day's row) and no
-        // in-window row was dropped. Then the rows are every trade of the window up to
-        // the query; an empty map means no trade, not "not provided".
+    ) -> std::result::Result<(BTreeMap<i64, Candle>, bool, usize), Failure> {
+        // (rows, covered, unparsed). covered is the walk's own coverage proof: a
+        // successful page reached a row at or before the window start (or a previous
+        // day's row). unparsed counts in-window rows whose prices could not be read;
+        // they are reported, never silently dropped, and the parsed rows are kept.
         let zone = chrono_tz::Asia::Seoul;
         let day_text = day.format("%Y%m%d").to_string();
         let (lo, hi) = (local_ts(&day_text, win.0, zone)?, local_ts(&day_text, win.1, zone)?);
         let expired = Failure { health: Health::QueryFailed, reason: "history_consumer_expired" };
         let mut out = BTreeMap::new();
         let mut at = win.1.to_string();
-        let mut dropped = false;
+        let mut unparsed = 0;
         let covered = loop {
             if self.deadline.is_some_and(|end| tokio::time::Instant::now() >= end) {
                 return Err(expired);
@@ -417,7 +417,7 @@ impl BrokerProvider {
                     Ok(candle) if valid_bar(&candle) => {
                         out.insert(ts, candle);
                     }
-                    _ => dropped = true,
+                    _ => unparsed += 1,
                 }
             }
             let Some(oldest) = oldest else { break before_day };
@@ -434,7 +434,7 @@ impl BrokerProvider {
             }
             at = next;
         };
-        Ok((out, covered && !dropped))
+        Ok((out, covered, unparsed))
     }
     async fn kis(&self, r: &Request, calls: &mut usize) -> std::result::Result<Batch, Failure> {
         let mut batch = Batch::default();

@@ -186,11 +186,24 @@ async fn window_successful_walk_without_rows_is_no_trade_not_unprovided() {
     let none = after_window::read(root.root(), &input("153000", "200000"), &provider(&base)).await.unwrap();
     assert_eq!((none.health, none.verified), (Health::ProviderNotProvided, false));
     server.abort();
-    // An in-window row the walk could not read is not "no trade" either.
-    let (base, _, server) = fixed_gateway(json!([
-        {"stck_bsop_date":DAY,"stck_cntg_hour":"170000","stck_oprc":"x","stck_hgpr":101,"stck_lwpr":99,"stck_prpr":100,"cntg_vol":10},
-        {"stck_bsop_date":DAY,"stck_cntg_hour":"152900","stck_oprc":100,"stck_hgpr":101,"stck_lwpr":99,"stck_prpr":100,"cntg_vol":10}])).await;
-    let bad = after_window::read(root.root(), &input("153000", "200000"), &provider(&base)).await.unwrap();
-    assert_eq!((bad.health, bad.verified), (Health::ProviderNotProvided, false));
+}
+
+// An in-window row whose prices cannot be read is a failure of that window: it is
+// not verified (and not "no trade"), the reason is in the response, and the rows
+// that were read are still returned, not thrown away.
+#[tokio::test]
+async fn window_with_an_unreadable_row_is_not_verified_and_keeps_read_rows() {
+    let root = FixtureRoot::new();
+    let row = |hour: &str, open: serde_json::Value| json!({"stck_bsop_date":DAY,"stck_cntg_hour":hour,
+        "stck_oprc":open,"stck_hgpr":101,"stck_lwpr":99,"stck_prpr":100,"cntg_vol":10});
+    let (base, _, server) = fixed_gateway(json!([row("173000", json!(100)), row("170000", json!("x")), row("152900", json!(100))])).await;
+    let out = after_window::read(root.root(), &input("153000", "200000"), &provider(&base)).await.unwrap();
+    assert_eq!((out.health, out.verified, out.reason.as_deref()), (Health::Unverified, false, Some("window_rows_unparsed")));
+    assert_eq!(out.bars.iter().map(|b| hms(b.candle.ts)).collect::<Vec<_>>(), vec!["173000"]);
+    // Nothing readable in the window: still the parse failure, not "no trade".
+    let (base, _, server2) = fixed_gateway(json!([row("170000", json!("x")), row("152900", json!(100))])).await;
+    let none = after_window::read(root.root(), &input("153000", "200000"), &provider(&base)).await.unwrap();
+    assert_eq!((none.health, none.verified, none.reason.as_deref(), none.bars.len()), (Health::Unverified, false, Some("window_rows_unparsed"), 0));
     server.abort();
+    server2.abort();
 }

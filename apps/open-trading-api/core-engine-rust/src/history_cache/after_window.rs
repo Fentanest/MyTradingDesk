@@ -63,8 +63,8 @@ pub(super) async fn read(root: &str, input: &WindowInput, provider: &provider::B
     let mut response = Response::new(&request);
     // `covered`: the rows are every trade of [lo, hi) up to the query, by the provider
     // walk's own proof. Stored rows never prove an empty window (see stored_minutes).
-    let (rows, covered) = match stored_minutes(root, key, lo, hi) {
-        Some(rows) => (rows, false),
+    let (rows, covered, unparsed) = match stored_minutes(root, key, lo, hi) {
+        Some(rows) => (rows, false, 0),
         None => {
             let key_1m = Key { timeframe: "1m".into(), ..key.clone() };
             let request_1m = Request { key: key_1m, ..request.clone() };
@@ -80,6 +80,14 @@ pub(super) async fn read(root: &str, input: &WindowInput, provider: &provider::B
         }
     };
     let rows = rows.into_values().filter(|c| c.ts <= input.as_of.timestamp()).collect::<Vec<_>>();
+    if unparsed > 0 {
+        // A row of the window could not be read: the window is not verified. The rows
+        // that were read are still returned, and the failure is reported, not dropped.
+        tracing::warn!(symbol = %key.symbol, %day, unparsed, "after-hours window rows could not be parsed");
+        let bars = crate::candle_time::aggregate_minute_bars(&rows, 30);
+        response.bars = bars.into_iter().map(|c| observed_bar(&request, c)).collect::<Result<_>>()?;
+        return Ok(response.fail(Health::Unverified, "window_rows_unparsed"));
+    }
     if rows.is_empty() {
         if covered && input.as_of.timestamp() >= hi {
             // A successful walk reached below the window start and the window has
