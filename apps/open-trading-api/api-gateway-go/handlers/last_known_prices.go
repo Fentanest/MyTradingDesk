@@ -679,7 +679,27 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		}
 	}
 	dailyCloseReason := ""
-	if withDaily && dailyAxis != "" && !(closed && d != nil && d.RetainedHistory != nil) {
+	axes := lastKnownPriceAxes(market)
+	liveAxis := map[string]string{"kr": live.FeedMode, "us": live.SessionCode}[market]
+	liveAxisKnown := false
+	for _, known := range axes {
+		liveAxisKnown = liveAxisKnown || known == liveAxis
+	}
+	var liveValue *lastKnownPriceDTO
+	if liveAxisKnown && live.Code == code && live.Present && finiteQuoteNumber(live.Price) && live.Price > 0 && formatLastKnownDate(live.Date) != "" && lastKnownQuoteMatches(live, market, liveAxis) {
+		value := lastKnownLiveDTO(live, market, liveAxis)
+		if !live.FromTradingDay(now) || live.RecvTs <= 0 || now.Sub(time.UnixMilli(live.RecvTs)) > domesticFeedStatusFreshness || time.UnixMilli(live.RecvTs).After(now.Add(5*time.Second)) {
+			value.Kind = "snapshot"
+			value.Source = "feed_snapshot"
+			value.StaleReason = "last_observation"
+		}
+		liveValue = &value
+	}
+	// An open axis whose requested-axis trade is fresh answers from that trade and
+	// the retained regular history; asking the broker for the daily row again on
+	// every display poll adds only latency (US g3204 is throttled to one call/s).
+	freshLiveOnAxis := liveValue != nil && liveValue.Kind == "live_tick" && liveAxis == axis && !closed && d != nil && d.RetainedHistory != nil
+	if withDaily && dailyAxis != "" && !(closed && d != nil && d.RetainedHistory != nil) && !freshLiveOnAxis {
 		value, ok, reason := lastKnownDailyCloseDTOContext(ctx, d, market, dailyAxis, code, "", "", now)
 		dailyCloseReason = reason
 		if ok {
@@ -693,20 +713,8 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		selected = retained
 	}
 
-	axes := lastKnownPriceAxes(market)
-	liveAxis := map[string]string{"kr": live.FeedMode, "us": live.SessionCode}[market]
-	liveAxisKnown := false
-	for _, known := range axes {
-		liveAxisKnown = liveAxisKnown || known == liveAxis
-	}
-
-	if liveAxisKnown && live.Code == code && live.Present && finiteQuoteNumber(live.Price) && live.Price > 0 && formatLastKnownDate(live.Date) != "" && lastKnownQuoteMatches(live, market, liveAxis) {
-		value := lastKnownLiveDTO(live, market, liveAxis)
-		if !live.FromTradingDay(now) || live.RecvTs <= 0 || now.Sub(time.UnixMilli(live.RecvTs)) > domesticFeedStatusFreshness || time.UnixMilli(live.RecvTs).After(now.Add(5*time.Second)) {
-			value.Kind = "snapshot"
-			value.Source = "feed_snapshot"
-			value.StaleReason = "last_observation"
-		}
+	if liveValue != nil {
+		value := *liveValue
 		if selected == nil || after(value, *selected) {
 			if selected != nil {
 				value.regularBars = selected.regularBars
