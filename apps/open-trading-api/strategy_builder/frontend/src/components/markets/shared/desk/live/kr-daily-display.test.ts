@@ -37,7 +37,7 @@ test("after-view status counts shown rows still drawn with the regular candle", 
   assert.equal(status.warning, "장후 미반영 2일 · 정규장 값 표시 (불러오는 중 1 · 제공 범위 밖 1)");
   assert.match(status.basis ?? "", /^장후 조회 기준 /);
   assert.equal(krAfterViewStatus([recent, quiet]).warning, null);
-  assert.match(krAfterViewStatus([recent], true).warning ?? "", /범위 조회 실패/);
+  assert.equal(krAfterViewStatus([recent], true).warning, "장후 재조회 실패 · 마지막 확인 값 표시");
 });
 
 test("visible span follows the chart's logical range over the rows", async () => {
@@ -66,4 +66,53 @@ test("the visible span is asked with its own dates and the answer replaces the r
   const merged = mergeKrDailyDisplay([official], fetched);
   assert.equal(merged[0].dailyDisplay?.after_close, 72000);
   assert.equal(krDailyDisplay(merged, "after")[0].close, 72000);
+});
+
+// G4UI-FLICKER (reviewer's isolated repro, virtual clock 61s x2): the server answers
+// "미확보(불러오는 중)" for today while it re-acquires (its live value lives 20s after
+// delivery, the view asks every 60s). Each answer is folded the way the panel folds the
+// 60s range responses; the shown close, badge and query basis must not move.
+test("a background re-query in progress never takes back a shown after-hours value", async () => {
+  const { keepKrDailyDisplay, krAfterViewStatus, mergeKrDailyDisplay } = await import("./kr-daily-display");
+  const today = Date.parse("2026-11-13T00:00:00Z") / 1000, past = today - 86400;
+  const rows: DeskCandle[] = [past, today].map(time => ({ ...official, time, high: 110, low: 90, close: 100, dailyDisplay: undefined }));
+  const value = (asOf: string) => ({ after_high: 155, after_low: 85, after_close: 150, reason: "", query_as_of: asOf, quoted_at: null });
+  const loading = { after_high: null, after_low: null, after_close: null, reason: "미확보(불러오는 중)", query_as_of: null, quoted_at: null };
+  const pastValue = value("2026-11-12T11:30:00Z");
+  let kept = { byTime: new Map(), refreshFailed: new Set<number>() } as Parameters<typeof keepKrDailyDisplay>[0];
+  const timeline: { at: string; close: number; warning: string | null; basis: string | null }[] = [];
+  for (const [at, todayAnswer] of [["17:00:09", value("2026-11-13T08:00:00Z")], ["17:01:11", loading], ["17:02:14", value("2026-11-13T08:00:00Z")]] as const) {
+    kept = keepKrDailyDisplay(kept, new Map([[past, pastValue], [today, todayAnswer]]));
+    const shown = mergeKrDailyDisplay(rows, kept.byTime);
+    const status = krAfterViewStatus(shown, false, kept.refreshFailed);
+    timeline.push({ at, close: krDailyDisplay(shown, "after")[1].close, warning: status.warning, basis: status.basis });
+  }
+  const first = timeline[0];
+  assert.equal(first.close, 150);
+  assert.equal(first.warning, null);
+  assert.match(first.basis ?? "", /11\. 13\. 17:00/);
+  for (const step of timeline) assert.deepEqual({ ...step, at: first.at }, first, JSON.stringify(timeline));
+});
+
+// A failed re-query of a date that shows an answer keeps the answer and says so with one
+// fixed wording, whatever kind of answer is kept; a date that never had a value goes from
+// "불러오는 중" to finished exactly once.
+test("a failed re-query keeps the shown answer; a new date finishes once", async () => {
+  const { keepKrDailyDisplay, krAfterViewStatus, mergeKrDailyDisplay } = await import("./kr-daily-display");
+  const empty = { byTime: new Map(), refreshFailed: new Set<number>() } as Parameters<typeof keepKrDailyDisplay>[0];
+  const failure = { after_high: null, after_low: null, after_close: null, reason: "미확보(시세 캐시 미확보: query_failed (history_consumer_expired))", query_as_of: "2026-10-02T11:30:00Z" };
+  for (const answer of [official.dailyDisplay!, { after_high: null, after_low: null, after_close: null, reason: "장후 거래 없음", query_as_of: "2026-10-02T11:30:00Z" }]) {
+    const kept = keepKrDailyDisplay(keepKrDailyDisplay(empty, [[official.time, answer]]), [[official.time, failure]]);
+    assert.equal(kept.byTime.get(official.time), answer);
+    assert.equal(krAfterViewStatus(mergeKrDailyDisplay([official], kept.byTime), false, kept.refreshFailed).warning, "장후 재조회 실패 · 마지막 확인 값 표시");
+  }
+  const loading = { after_high: null, after_low: null, after_close: null, reason: "미확보(불러오는 중)" };
+  let kept = empty;
+  const seen: (string | null)[] = [];
+  for (const d of [loading, loading, official.dailyDisplay!, loading, loading]) {
+    kept = keepKrDailyDisplay(kept, [[official.time, d]]);
+    seen.push(krAfterViewStatus(mergeKrDailyDisplay([official], kept.byTime), false, kept.refreshFailed).warning);
+  }
+  const loadingWarning = "장후 미반영 1일 · 정규장 값 표시 (불러오는 중 1)";
+  assert.deepEqual(seen, [loadingWarning, loadingWarning, null, null, null]);
 });

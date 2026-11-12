@@ -46,7 +46,7 @@ import { normalizeCandleSeries } from "./live/candles";
  * 만들면 화면 숫자와 캔버스가 어긋난다.
  */
 
-import { krAfterViewStatus, krDailyDisplay, krRowDate, krVisibleDateSpan, mergeKrDailyDisplay, type KrDailyDisplay as KrDailyDisplayValue } from "./live/kr-daily-display";
+import { keepKrDailyDisplay, krAfterViewStatus, krDailyDisplay, krRowDate, krRowDisplays, krVisibleDateSpan, mergeKrDailyDisplay, type KrAfterKept } from "./live/kr-daily-display";
 import { getKrDailyDisplayRange } from "@/lib/api/market";
 import { candleAuthorityBadge, projectChartIndicators, selectIndicatorBars } from "./live/chart-projection";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -261,6 +261,7 @@ const AXIS_LABEL: Record<DeskLiveAxis, string> = {
 };
 
 const NO_CANDLES: DeskCandle[] = [];
+const NO_KR_KEPT: KrAfterKept = { byTime: new Map(), refreshFailed: new Set() };
 const NO_RS: DeskLinePoint[] = [];
 const NO_INDICATORS: DeskIndicators = {
   ma5: [], ma20: [], ma60: [], ma120: [], wma30: [], bbUpper: [], bbLower: [], rsi14: [],
@@ -367,10 +368,15 @@ function DeskChartPanelImpl({
   // R2-G4UI: the after view asks the server for the dates the chart shows (pan/zoom included)
   // and refreshes them every 60s, so older/history rows get their after-hours values too.
   const [krVisibleSpan, setKrVisibleSpan] = useState<{ key: string; from: string; to: string } | null>(null);
-  const [krAfterFetched, setKrAfterFetched] = useState<{ key: string; byTime: Map<number, KrDailyDisplayValue>; failed: boolean }>({ key: historyKey, byTime: new Map(), failed: false });
+  // What the after view keeps showing per date: in-progress answers never replace a shown
+  // value (keepKrDailyDisplay). Rows from the live poll and history pages are folded in too.
+  const [krKept, setKrKept] = useState<{ key: string; rows: DeskCandle[]; kept: KrAfterKept; failed: boolean }>(() => ({ key: historyKey, rows: combined, kept: keepKrDailyDisplay(NO_KR_KEPT, krRowDisplays(combined)), failed: false }));
+  if (krKept.key !== historyKey || krKept.rows !== combined) {
+    setKrKept(prev => ({ key: historyKey, rows: combined, kept: keepKrDailyDisplay(prev.key === historyKey ? prev.kept : NO_KR_KEPT, krRowDisplays(combined)), failed: prev.key === historyKey && prev.failed }));
+  }
   const krSpanRowsRef = useRef<DeskCandle[]>(combined);
   const krSpanSetRef = useRef<(range: LogicalRange | null) => void>(() => {});
-  const krAfterRows = useMemo(() => krAfterActive && krAfterFetched.key === historyKey ? mergeKrDailyDisplay(combined, krAfterFetched.byTime) : combined, [combined, krAfterActive, krAfterFetched, historyKey]);
+  const krAfterRows = useMemo(() => krAfterActive && krKept.key === historyKey ? mergeKrDailyDisplay(combined, krKept.kept.byTime) : combined, [combined, krAfterActive, krKept, historyKey]);
   const rows = useMemo(() => hasKrDailyView ? krDailyDisplay(krAfterRows, krDailyView) : combined, [krAfterRows,combined,hasKrDailyView,krDailyView]);
   useEffect(() => {
     krSpanRowsRef.current = combined;
@@ -385,8 +391,8 @@ function DeskChartPanelImpl({
     let timer: ReturnType<typeof setTimeout>;
     const load = () => {
       void getKrDailyDisplayRange(instrument.code, krVisibleSpan.from, krVisibleSpan.to, { signal: abort.signal })
-        .then(byTime => setKrAfterFetched(prev => ({ key: historyKey, byTime: new Map([...(prev.key === historyKey ? prev.byTime : []), ...byTime]), failed: false })))
-        .catch(() => { if (!abort.signal.aborted) setKrAfterFetched(prev => ({ ...(prev.key === historyKey ? prev : { key: historyKey, byTime: new Map() }), failed: true })); })
+        .then(byTime => setKrKept(prev => prev.key !== historyKey ? prev : { ...prev, kept: keepKrDailyDisplay(prev.kept, byTime), failed: false }))
+        .catch(() => { if (!abort.signal.aborted) setKrKept(prev => prev.key !== historyKey ? prev : { ...prev, failed: true }); })
         .finally(() => { if (!abort.signal.aborted) timer = setTimeout(load, 60_000); });
     };
     timer = setTimeout(load, 400); // a pan settles before asking
@@ -398,8 +404,8 @@ function DeskChartPanelImpl({
     if (!krAfterActive) return null;
     const span = krVisibleSpan?.key === historyKey ? krVisibleSpan : null;
     const shown = span ? krAfterRows.filter(row => { const date = krRowDate(row.time); return date >= span.from && date <= span.to; }) : krAfterRows;
-    return krAfterViewStatus(shown, krAfterFetched.key === historyKey && krAfterFetched.failed);
-  }, [krAfterActive, krVisibleSpan, historyKey, krAfterRows, krAfterFetched]);
+    return krAfterViewStatus(shown, krKept.key === historyKey && krKept.failed, krKept.kept.refreshFailed);
+  }, [krAfterActive, krVisibleSpan, historyKey, krAfterRows, krKept]);
   // Received rows compute official indicators even while the acquisition is partial or failed.
   const acquisitionSettled = candleAuthority?.acquisition?.state !== "partial";
   const authorityBadge = candleAuthorityBadge(candleAuthority);
