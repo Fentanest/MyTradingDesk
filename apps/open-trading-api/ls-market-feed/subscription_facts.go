@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -27,16 +28,19 @@ type subscriptionRecordFacts struct {
 	ConfirmationKind    string
 	FailureAt           time.Time
 	FailureCode         string
-	LastFrameReceivedAt time.Time
-	LastFrameSourceTime map[string]string
+	LastFrameReceived   *atomic.Int64
+	LastFrameSourceTime subscriptionSourceTimes
 	Discard             subscriptionDiscard
 }
 type subscriptionGenerationFacts struct {
-	ShardID            int
-	SocketGeneration   uint64
-	StartedAt, EndedAt time.Time
-	EndReason          string
-	Discard            subscriptionDiscard
+	ShardID              int
+	SocketGeneration     uint64
+	StartedAt, EndedAt   time.Time
+	EndReason            string
+	LastRead             *atomic.Int64
+	UnavailableRecords   uint64
+	ACKHistoryIncomplete bool
+	Discard              subscriptionDiscard
 }
 type subscriptionFactWire struct {
 	Sink                 WriterSink        `json:"sink"`
@@ -66,12 +70,15 @@ type subscriptionGenerationWire struct {
 	StartedAt        *string `json:"started_at"`
 	EndedAt          *string `json:"ended_at"`
 	EndReason        string  `json:"end_reason,omitempty"`
+	LastReadAt       *string `json:"last_read_at"`
 	subscriptionDiscard
 }
 type subscriptionFactsSnapshot struct {
 	SchemaVersion                   int                          `json:"schema_version"`
 	ObservedAt                      int64                        `json:"observed_at_unix_ms"`
 	Complete                        bool                         `json:"complete"`
+	RegistrationsComplete           bool                         `json:"registrations_complete"`
+	UnavailableRegistrations        uint64                       `json:"unavailable_registrations_in_current_generations"`
 	RetentionTruncated              bool                         `json:"retention_truncated"`
 	InternalDiscardTrackingComplete bool                         `json:"internal_discard_tracking_complete"`
 	UnavailableReason               string                       `json:"unavailable_reason,omitempty"`
@@ -104,7 +111,7 @@ func subscriptionFactRecord(r *observationRecord) subscriptionFactWire {
 	}
 	return subscriptionFactWire{Sink: f.Sink, OwnerID: wireString(f.OwnerID), GenerationID: subscriptionGenerationID(r.ProcessBootID, r.ShardID, r.SocketGeneration), RegistrationKey: r.RegistrationKey, RegistrationRevision: r.RegistrationRevision,
 		RequestedAt: wireTime(f.RequestedAt), WriteStartedAt: wireTime(r.WriteStartedAt), WriteCompletedAt: wireTime(r.WriteCompletedAt), ApplyState: state, ConfirmedAt: wireTime(f.ConfirmedAt), ConfirmationKind: f.ConfirmationKind, FailureAt: wireTime(failureAt), FailureCode: code,
-		LastFrameSourceTime: f.LastFrameSourceTime, LastFrameReceivedAt: wireTime(f.LastFrameReceivedAt), EndedAt: wireTime(r.EndedAt), EndReason: r.EndReason, subscriptionDiscard: f.Discard}
+		LastFrameSourceTime: f.LastFrameSourceTime.wire(), LastFrameReceivedAt: atomicFactTime(f.LastFrameReceived), EndedAt: wireTime(r.EndedAt), EndReason: r.EndReason, subscriptionDiscard: f.Discard}
 }
 func (s *observationStore) pruneFactsGenerationsLocked() {
 	for len(s.endedFactGenerations) > s.tombstoneLimit {
@@ -148,15 +155,13 @@ func (s *observationStore) MarkSubscriptionResponse(shard int, generation uint64
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	state, ok := s.generations[observationGenerationKey(shard, generation)]
-	if !ok || state.ended {
+	if !ok || state.ended || state.facts.ACKHistoryIncomplete {
 		return nil
 	}
 	var found *observationRecord
 	ambiguous := false
-	for _, r := range s.records {
-		if r.ShardID != shard || r.SocketGeneration != generation || r.TR != tr || r.RegistrationKey != key {
-			continue
-		}
+	for id := range s.registrationRecordsLocked(shard, generation, tr, key, "") {
+		r := s.records[id]
 		if !r.EndedAt.IsZero() {
 			ambiguous = true
 			continue
@@ -193,44 +198,115 @@ func (s *observationStore) MarkSubscriptionResponse(shard int, generation uint64
 // Raw source clock fields only: no current date, receive time or inferred date
 // is substituted for a field absent from the provider frame.
 var subscriptionClockFields = []string{"chetime", "hotime", "loctime", "ovsdate", "trdtm", "kordate", "kortm", "kortime"}
-var subscriptionClockReserve = func() int {
-	clock := map[string]string{}
-	for _, key := range subscriptionClockFields {
-		clock[key] = strings.Repeat("\x00", 32)
-	}
-	raw, _ := json.Marshal(clock)
-	return len(raw)
-}()
 
-func subscriptionSourceClock(body map[string]any) map[string]string {
-	result := map[string]string{}
-	for _, key := range subscriptionClockFields {
+const subscriptionReceiveTimeReserve = len("2006-01-02T15:04:05.999999999Z") + 2
+
+type subscriptionSourceTimes [8]string
+
+func subscriptionClockValues(body map[string]any) (result subscriptionSourceTimes) {
+	for i, key := range subscriptionClockFields {
 		if value := toStr(body[key]); value != "" && len(value) <= 32 {
-			result[key] = value
+			result[i] = value
+		}
+	}
+	return
+}
+func (v subscriptionSourceTimes) wire() map[string]string {
+	result := map[string]string{}
+	for i, key := range subscriptionClockFields {
+		if v[i] != "" {
+			result[key] = v[i]
 		}
 	}
 	return result
+}
+func subscriptionSourceClock(body map[string]any) map[string]string {
+	return subscriptionClockValues(body).wire()
+}
+func clockJSONSize(v subscriptionSourceTimes) int {
+	size := 2
+	count := 0
+	for i, value := range v {
+		if value == "" {
+			continue
+		}
+		count++
+		size += len(subscriptionClockFields[i]) + 3 + clockJSONStringSize(value)
+	}
+	if count > 0 {
+		size += count - 1
+	}
+	return size
+}
+func clockJSONStringSize(v string) int {
+	n := 2
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		switch c {
+		case '"', '\\', '\b', '\f', '\n', '\r', '\t':
+			n += 2
+		case '<', '>', '&':
+			n += 6
+		default:
+			if c < 0x20 {
+				n += 6
+			} else if c >= 0x80 {
+				raw, _ := json.Marshal(v)
+				return len(raw)
+			} else {
+				n++
+			}
+		}
+	}
+	return n
+}
+func atomicFactTime(v *atomic.Int64) *string {
+	if v == nil || v.Load() == 0 {
+		return nil
+	}
+	return wireTime(time.Unix(0, v.Load()).UTC())
 }
 func (s *observationStore) MarkSubscriptionFrame(ref observationRef, body map[string]any, at time.Time) bool {
 	if s == nil || !ref.single() || ref.bootID != s.bootID {
 		return false
 	}
+	clock := subscriptionClockValues(body)
+	s.mu.RLock()
+	r := s.records[ref.id]
+	if r == nil || !r.EndedAt.IsZero() {
+		s.mu.RUnlock()
+		return false
+	}
+	if r.facts.ApplicationState == "confirmed" && r.facts.LastFrameSourceTime == clock && r.facts.LastFrameReceived != nil {
+		if !at.IsZero() {
+			r.facts.LastFrameReceived.Store(at.UnixNano())
+		}
+		s.mu.RUnlock()
+		return false
+	}
+	s.mu.RUnlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	r := s.records[ref.id]
+	r = s.records[ref.id]
 	if r == nil || !r.EndedAt.IsZero() {
 		return false
 	}
 	before := subscriptionApplyState(r)
+	oldSize := clockJSONSize(r.facts.LastFrameSourceTime)
 	if before != "confirmed" {
 		r.facts.ConfirmedAt = at
 		r.facts.ConfirmationKind = "frame"
 	}
 	r.facts.ApplicationState = "confirmed"
-	r.facts.LastFrameReceivedAt = at
-	r.facts.LastFrameSourceTime = subscriptionSourceClock(body)
+	if r.facts.LastFrameReceived == nil {
+		r.facts.LastFrameReceived = new(atomic.Int64)
+	}
+	if !at.IsZero() {
+		r.facts.LastFrameReceived.Store(at.UnixNano())
+	}
+	r.facts.LastFrameSourceTime = clock
 	changed := before != subscriptionApplyState(r)
-	if changed && !s.accountChangedRecordLocked(r) {
+	if (changed || oldSize != clockJSONSize(clock)) && !s.accountChangedRecordLocked(r) {
 		return false
 	}
 	return changed
@@ -241,7 +317,20 @@ func (s *observationStore) EndSubscription(shard int, generation uint64, sub Sub
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, r := range s.records {
+	ids := map[uint64]struct{}{}
+	if generation != 0 {
+		ids = s.registrationRecordsLocked(shard, generation, sub.TrCd, sub.TrKey, "")
+	} else {
+		for _, g := range s.generations {
+			if g.facts.ShardID == shard {
+				for id := range s.registrationRecordsLocked(shard, g.facts.SocketGeneration, sub.TrCd, sub.TrKey, "") {
+					ids[id] = struct{}{}
+				}
+			}
+		}
+	}
+	for id := range ids {
+		r := s.records[id]
 		if r.ShardID == shard && (generation == 0 || r.SocketGeneration == generation) && r.TR == sub.TrCd && r.RegistrationKey == strings.TrimSpace(sub.TrKey) && r.EndedAt.IsZero() {
 			r.EndedAt = at
 			r.EndReason = "demand_released"
@@ -296,18 +385,9 @@ func (s *observationStore) MarkRegistrationDiscard(shard int, generation uint64,
 	}
 	s.mu.Lock()
 	matched := false
-	for _, r := range s.records {
-		if r.ShardID != shard || r.SocketGeneration != generation || r.TR != tr {
-			continue
-		}
-		if key != "" && r.RegistrationKey != key {
-			continue
-		}
-		if key == "" && (code == "" || r.Code != code) {
-			continue
-		}
-		markSubscriptionDiscard(&r.facts.Discard, at, reason, "key")
-		s.accountChangedRecordLocked(r)
+	for id := range s.registrationRecordsLocked(shard, generation, tr, key, code) {
+		r := s.records[id]
+		s.markRecordDiscardLocked(r, at, reason, "key")
 		matched = true
 	}
 	s.mu.Unlock()
@@ -345,8 +425,7 @@ func (s *observationStore) MarkFrameDiscard(owner observationRef, receipt Writer
 		}
 		return
 	} // exact owner absent: conservative range is every current receiver shard
-	markSubscriptionDiscard(&record.facts.Discard, at, reason, "key")
-	s.accountChangedRecordLocked(record)
+	s.markRecordDiscardLocked(record, at, reason, "key")
 }
 
 // C calls this only when its actual roller discard sites are connected to the
@@ -369,24 +448,28 @@ func (s *observationStore) SubscriptionFacts() subscriptionFactsSnapshot {
 	defer s.mu.RUnlock()
 	out.ObservedAt = s.now().UnixMilli()
 	out.Complete = true
-	out.RetentionTruncated = s.factsHistoryTruncated || s.droppedRecords > 0 || s.unavailableRecords > 0
+	out.RegistrationsComplete = true
+	out.RetentionTruncated = s.factsHistoryTruncated || s.droppedRecords > 0
 	out.InternalDiscardTrackingComplete = s.candleDiscardTrackingReady
 	for _, g := range s.generations {
 		f := g.facts
-		out.Generations = append(out.Generations, subscriptionGenerationWire{GenerationID: subscriptionGenerationID(s.bootID, f.ShardID, f.SocketGeneration), ProcessBootID: s.bootID, ShardID: f.ShardID, SocketGeneration: f.SocketGeneration, StartedAt: wireTime(f.StartedAt), EndedAt: wireTime(f.EndedAt), EndReason: f.EndReason, subscriptionDiscard: f.Discard})
+		out.UnavailableRegistrations += f.UnavailableRecords
+		out.Generations = append(out.Generations, subscriptionGenerationWire{GenerationID: subscriptionGenerationID(s.bootID, f.ShardID, f.SocketGeneration), ProcessBootID: s.bootID, ShardID: f.ShardID, SocketGeneration: f.SocketGeneration, StartedAt: wireTime(f.StartedAt), EndedAt: wireTime(f.EndedAt), EndReason: f.EndReason, LastReadAt: atomicFactTime(f.LastRead), subscriptionDiscard: f.Discard})
 	}
 	for _, f := range s.endedFactGenerations {
-		out.Generations = append(out.Generations, subscriptionGenerationWire{GenerationID: subscriptionGenerationID(s.bootID, f.ShardID, f.SocketGeneration), ProcessBootID: s.bootID, ShardID: f.ShardID, SocketGeneration: f.SocketGeneration, StartedAt: wireTime(f.StartedAt), EndedAt: wireTime(f.EndedAt), EndReason: f.EndReason, subscriptionDiscard: f.Discard})
+		out.Generations = append(out.Generations, subscriptionGenerationWire{GenerationID: subscriptionGenerationID(s.bootID, f.ShardID, f.SocketGeneration), ProcessBootID: s.bootID, ShardID: f.ShardID, SocketGeneration: f.SocketGeneration, StartedAt: wireTime(f.StartedAt), EndedAt: wireTime(f.EndedAt), EndReason: f.EndReason, LastReadAt: atomicFactTime(f.LastRead), subscriptionDiscard: f.Discard})
 	}
 	for _, r := range s.records {
 		if r.Channel == "trade" || r.Channel == "quote" {
 			f := subscriptionFactRecord(r)
-			f.LastFrameSourceTime = map[string]string{}
-			for k, v := range r.facts.LastFrameSourceTime {
-				f.LastFrameSourceTime[k] = v
-			}
+
 			out.Registrations = append(out.Registrations, f)
 		}
+	}
+	if out.UnavailableRegistrations > 0 {
+		out.Complete = false
+		out.RegistrationsComplete = false
+		out.UnavailableReason = "current_generation_records_unavailable"
 	}
 	sort.Slice(out.Generations, func(i, j int) bool { return out.Generations[i].GenerationID < out.Generations[j].GenerationID })
 	sort.Slice(out.Registrations, func(i, j int) bool {
@@ -437,6 +520,7 @@ func (b *RedisBus) PublishSubscriptionFacts(ctx context.Context) error {
 	}
 	if len(raw) > observationRecordByteLimit {
 		snapshot.Complete = false
+		snapshot.RegistrationsComplete = false
 		snapshot.UnavailableReason = "facts_byte_limit"
 		snapshot.Generations = []subscriptionGenerationWire{}
 		snapshot.Registrations = []subscriptionFactWire{}

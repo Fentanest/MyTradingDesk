@@ -1277,12 +1277,14 @@ func (s *Shard) receive(ctx context.Context, conn *websocket.Conn, generation ui
 }
 
 func (s *Shard) receiveWithAuthority(ctx context.Context, conn *websocket.Conn, generation uint64, writers *writerGeneration) error {
+	reads := s.trackSocketReads(conn, generation)
+	defer reads.restore()
 	lastRead := time.Now()
 	for {
 		if ctx.Err() != nil {
 			return nil
 		}
-		_, raw, err := conn.ReadMessage()
+		raw, readAt, err := reads.readMessage(conn)
 		if err != nil {
 			return err
 		}
@@ -1303,11 +1305,13 @@ func (s *Shard) receiveWithAuthority(ctx context.Context, conn *websocket.Conn, 
 			if s.bus != nil && s.bus.observations != nil {
 				s.bus.observations.MarkShardDiscard(s.id, generation, now, "malformed_json")
 			}
+			reads.handled(readAt)
 			continue
 		}
 		if err := s.handleFrame(ctx, generation, writers, toStr(msg.Header["tr_cd"]), msg.Header, msg.Body, now); err != nil {
 			return err
 		}
+		reads.handled(readAt)
 	}
 }
 

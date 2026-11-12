@@ -151,6 +151,8 @@ type observationStore struct {
 	candleDiscardTrackingReady         bool
 	records                            map[uint64]*observationRecord
 	receiveIndex                       map[string]observationReceiveEntry
+	registrationIndex                  map[subscriptionLookupKey]map[uint64]struct{}
+	registrationCodeIndex              map[subscriptionLookupKey]map[uint64]struct{}
 	droppedSelectors                   map[string]string
 	droppedSelectorOrder               []string
 	payloadBytes                       int
@@ -219,6 +221,8 @@ func newObservationStoreWithClock(now observationClock) *observationStore {
 		endedFactGenerations:  make(map[string]subscriptionGenerationFacts),
 		records:               make(map[uint64]*observationRecord),
 		receiveIndex:          make(map[string]observationReceiveEntry),
+		registrationIndex:     make(map[subscriptionLookupKey]map[uint64]struct{}),
+		registrationCodeIndex: make(map[subscriptionLookupKey]map[uint64]struct{}),
 		droppedSelectors:      make(map[string]string),
 		recordByteLimit:       observationRecordByteLimit,
 		healthByteLimit:       observationHealthByteLimit,
@@ -264,7 +268,7 @@ func (s *observationStore) BeginGeneration(shardID int) uint64 {
 	s.mu.Lock()
 	s.nextGenerationByShard[shardID]++
 	generation := s.nextGenerationByShard[shardID]
-	s.generations[observationGenerationKey(shardID, generation)] = observationGeneration{facts: subscriptionGenerationFacts{ShardID: shardID, SocketGeneration: generation, StartedAt: s.now()}}
+	s.generations[observationGenerationKey(shardID, generation)] = observationGeneration{facts: subscriptionGenerationFacts{ShardID: shardID, SocketGeneration: generation, StartedAt: s.now(), LastRead: new(atomic.Int64)}}
 	s.pruneFactsGenerationsLocked()
 	s.mu.Unlock()
 	return generation
@@ -437,7 +441,7 @@ func (s *observationStore) PrepareRegistration(shardID int, generation uint64, s
 		sink := writerSinkFor(symbol, sub, mode)
 		sink.Channel = observationChannelForTR(sub.TrCd)
 		record := &observationRecord{
-			facts:                subscriptionRecordFacts{Sink: sink, RequestedAt: s.now()},
+			facts:                subscriptionRecordFacts{Sink: sink, RequestedAt: s.now(), LastFrameReceived: new(atomic.Int64)},
 			ID:                   s.nextRecordID,
 			ProcessBootID:        s.bootID,
 			SocketGeneration:     generation,
@@ -509,10 +513,12 @@ func (s *observationStore) retainRecordLocked(record *observationRecord) bool {
 	s.evictClosedLocked(record.payloadBytes)
 	if s.payloadBytes+record.payloadBytes > s.recordByteLimit {
 		s.unavailableRecords++
+		s.unavailableSubscriptionLocked(record)
 		s.markDroppedSelectorLocked(observationSelector(record.Market, record.Code), "unavailable")
 		return false
 	}
 	s.records[record.ID] = record
+	s.indexSubscriptionLocked(record)
 	s.activeRecords++
 	s.payloadBytes += record.payloadBytes
 	return true
@@ -542,6 +548,7 @@ func (s *observationStore) evictClosedExceptLocked(need int, excludedID uint64) 
 
 func (s *observationStore) dropRecordLocked(record *observationRecord, countDrop bool) {
 	delete(s.records, record.ID)
+	s.unindexSubscriptionLocked(record)
 	key := observationReceiveKey(record.ShardID, record.SocketGeneration, record.Market, record.Code, record.TR, record.Channel)
 	if record.indexed {
 		entry := s.receiveIndex[key]
@@ -624,6 +631,11 @@ func (s *observationStore) accountChangedRecordLocked(record *observationRecord)
 		s.evictClosedExceptLocked(delta, record.ID)
 	}
 	if s.payloadBytes+delta > s.recordByteLimit {
+		if record.EndedAt.IsZero() {
+			s.unavailableSubscriptionLocked(record)
+		} else {
+			s.factsHistoryTruncated = true
+		}
 		s.dropRecordLocked(record, false)
 		s.unavailableRecords++
 		return false
@@ -767,6 +779,9 @@ func (s *observationStore) EndGenerationAt(shardID int, generation uint64, reaso
 		return
 	}
 	state := s.generations[key]
+	if state.facts.UnavailableRecords > 0 {
+		s.factsHistoryTruncated = true
+	}
 	state.facts.EndedAt = at
 	state.facts.EndReason = reason
 	s.endedFactGenerations[key] = state.facts
@@ -851,11 +866,10 @@ func observationRecordSize(record *observationRecord) int {
 	payload, _ := json.Marshal(observationRecordWire(record))
 	wire := subscriptionFactRecord(record)
 	facts, _ := json.Marshal(wire)
-	clock, _ := json.Marshal(wire.LastFrameSourceTime)
 	received, _ := json.Marshal(wire.LastFrameReceivedAt)
-	// Reserve the whole bounded raw-clock slot once, so ordinary frames update
-	// in memory without JSON work or unaccounted growth on the receive path.
-	return len(payload) + len(facts) - len(clock) - len(received) + subscriptionClockReserve + len(time.RFC3339Nano) + 2 + 1
+	// Charge the actual raw clock JSON. Only receive time has a fixed, exact
+	// UTC RFC3339Nano maximum; raw clock growth is accounted when its size changes.
+	return len(payload) + len(facts) - len(received) + subscriptionReceiveTimeReserve + 1
 }
 
 type observationQuery struct {

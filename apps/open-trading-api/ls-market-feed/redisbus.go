@@ -823,7 +823,11 @@ func (b *RedisBus) PublishSubscriptionStatus(ctx context.Context, event map[stri
 	}
 	payload := snapshotJSON(event)
 	pipe := b.rdb.Pipeline()
-	pipe.Set(ctx, subscriptionStatusKey(trCd, symbol), payload, subscriptionStatusTTL)
+	// Receiver transitions are non-authoritative diagnostics on the topic only.
+	// The existing seven-day ACK/reject key keeps its original schema/content.
+	if event["event_kind"] != "receiver_fact" {
+		pipe.Set(ctx, subscriptionStatusKey(trCd, symbol), payload, subscriptionStatusTTL)
+	}
 	pipe.Publish(ctx, subscriptionStatusTopic, payload)
 	_, err := pipe.Exec(ctx)
 	return err
