@@ -68,7 +68,7 @@ test('selected KR and US axes restore last values before stalled reads and retai
   await page.locator(`[data-desk-symbol="${entries[0].code}"]`).click();
   await expect(page.locator('[data-desk-current-price]')).toContainText(kr?c.price.toLocaleString('en-US'):c.price.toFixed(2));
   await expect(page.locator('[data-desk-price-source]').first()).toContainText('2026');
-  if(!kr&&!c.active)await expect(page.locator('[data-desk-price-source]').first()).toContainText('애프터 기록');
+  if(!kr&&!c.active)await expect(page.locator('[data-desk-price-source]').first()).toContainText(/^애프터 체결 · 마지막 체결 · 2026\. 11\. \d{2}\. \d{2}:\d{2}:\d{2} ET$/); // 저장 시세의 축·출처·체결 시각(ET). 체결 시각이 있으면 「체결」, 없을 때만 「기록」(db52a8a3)
   expect(canonicalCompleted).toBe(0); // Stored values paint before the stalled optional lookup.
   await expect(page.getByText('114.7% · 마지막',{exact:true}).first()).toBeVisible();
   for(const label of ['시가','고가','저가','거래량'])await expect(page.getByText(`${label} · ${date}`,{exact:true})).toBeVisible();
