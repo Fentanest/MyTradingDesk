@@ -1946,6 +1946,8 @@ export interface OverseasTrendToday {
   date: string;
   session: string;
   series: OverseasTrendTodaySeries[];
+  sessionOpen?: boolean;
+  skipped?: Record<string, string>;
 }
 
 export async function getOverseasTrendToday(args: {
@@ -1972,6 +1974,8 @@ export async function getOverseasTrendToday(args: {
     data?: {
       date?: string;
       session?: string;
+      session_open?: boolean;
+      skipped?: Record<string, string>;
       series?: { symbol?: string; date?: string; session?: string; points?: { timestamp?: number; price?: number }[] }[];
     };
   }>(`/api/markets/trends/today?${params.toString()}`);
@@ -1979,6 +1983,8 @@ export async function getOverseasTrendToday(args: {
   return {
     date: String(data?.date ?? ""),
     session: String(data?.session ?? ""),
+    ...(typeof data?.session_open === "boolean" ? { sessionOpen: data.session_open } : {}),
+    ...(data?.skipped ? { skipped: data.skipped } : {}),
     series: (data?.series ?? []).map((item) => ({
       symbol: normalizeOverseasSymbol(String(item.symbol ?? "")),
       date: item.date, session: item.session,

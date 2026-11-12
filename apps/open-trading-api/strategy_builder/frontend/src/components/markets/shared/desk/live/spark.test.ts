@@ -309,3 +309,43 @@ test("shared seed scope rejects another trading day without retaining previous s
   response.date = "2026-08-03";
   assert.deepEqual(await fetchSparkSeeds(args), {seeds: {}, note: "waiting"});
 });
+
+/* ── 장중 수신 장애를 가리지 않는다 (UNCOVER) ─────────────────────────── */
+import { sparkNoteFor } from "./spark";
+
+const KST = "Asia/Seoul";
+const END = Date.UTC(2026, 10, 10, 0, 31); // 09:31 KST
+const base = { codes: ["005930", "000660"], lastEndTs: (c: string) => (c === "005930" ? END : 0), retained: true, timeZone: KST };
+
+test("sparkNoteFor: 열린 축 + 기록 건너뜀 → 수신 끊김·마지막 기록 시각·사유", () => {
+  const note = sparkNoteFor({ ...base, sessionOpen: true, skipped: { "005930": "bus_quote_absent" } });
+  assert.equal(note, "005930 수신 끊김 · 마지막 기록 09:31 (시세 버스에 이 종목 없음)");
+});
+
+test("sparkNoteFor: 닫힌 축 → 지난 기록 유지, 문구 없음", () => {
+  assert.equal(sparkNoteFor({ ...base, sessionOpen: false, skipped: { "005930": "bus_quote_absent" } }), null);
+});
+
+test("sparkNoteFor: 열린 축에서 시드가 남아 있어도 서버 결손 note 를 지우지 않는다", () => {
+  assert.equal(sparkNoteFor({ ...base, sessionOpen: true, resultNote: "추세선 없음 1종목" }), "추세선 없음 1종목");
+});
+
+test("sparkNoteFor: 조회 실패 — 열린 축은 수신 끊김, 그 밖은 실패 문구, 둘 다 마지막 기록 시각", () => {
+  assert.equal(sparkNoteFor({ ...base, error: "추세선 조회 실패", sessionOpen: true }), "수신 끊김 · 마지막 기록 09:31 · 추세선 조회 실패");
+  assert.equal(sparkNoteFor({ ...base, error: "추세선 조회 실패" }), "추세선 조회 실패 · 마지막 기록 09:31");
+});
+
+test("sparkNoteFor: 30초 주기 3회 같은 입력이면 문구가 변하지 않는다", () => {
+  const notes = [0, 1, 2].map(() => sparkNoteFor({ ...base, sessionOpen: true, skipped: { "000660": "exchange_missing" } }));
+  assert.equal(new Set(notes).size, 1);
+});
+
+test("fetchSparkSeeds: 서버의 sessionOpen·skipped 를 데스크 코드로 되돌려 전달한다", async () => {
+  const result = await fetchSparkSeeds({
+    codes: ["005930"], normalizeCode: raw => raw.replace(/^A/, ""),
+    load: async () => ({ date: "2026-11-10", sessionOpen: true, skipped: { A005930: "bus_quote_absent" }, series: [] }),
+    missingNote: () => "추세선 없음",
+  });
+  assert.equal(result.sessionOpen, true);
+  assert.deepEqual(result.skipped, { "005930": "bus_quote_absent" });
+});
