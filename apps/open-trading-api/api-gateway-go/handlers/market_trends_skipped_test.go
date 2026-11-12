@@ -1,6 +1,9 @@
 package handlers
 
 import (
+	"context"
+	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -10,7 +13,13 @@ import (
 // 장 열림 중 이번 세션 기록이 2점 미만인 종목은 기록기가 건너뛴 사유와 함께 응답에 나온다.
 // 장 닫힘에서는 사유를 싣지 않는다(지난 기록은 그대로 보여 준다).
 func TestTrendSnapshotReportsSkippedOnlyWhileAxisOpen(t *testing.T) {
-	r := &MarketTrendRecorder{root: t.TempDir(), config: map[string]marketTrendWatchlistConfig{}, cache: map[string]marketTrendSeriesFile{}}
+	r := &MarketTrendRecorder{deps: &Deps{}, root: t.TempDir(), config: map[string]marketTrendWatchlistConfig{}, cache: map[string]marketTrendSeriesFile{}}
+	previousStatus := realtimeFeedStatus
+	t.Cleanup(func() { realtimeFeedStatus = previousStatus })
+	realtimeFeedStatus = func(context.Context, *Deps) (map[string]string, error) {
+		return map[string]string{"startup_state": "streaming", "shards": "1", "connected_shards": "1",
+			"observed_at_unix_ms": strconv.FormatInt(time.Date(2026, 11, 10, 1, 0, 0, 0, time.UTC).UnixMilli(), 10)}, nil
+	}
 	r.config[trendConfigKey("u", "prod")] = marketTrendWatchlistConfig{Domestic: []DomesticTrendWatchlistEntry{{Code: "005930"}, {Code: "000660"}}}
 	openAt := time.Date(2026, 11, 10, 1, 0, 0, 0, time.UTC)    // 화 10:00 KST
 	closedAt := time.Date(2026, 11, 10, 11, 0, 0, 0, time.UTC) // 화 20:00 KST (NXT 마감)
@@ -68,5 +77,36 @@ func TestTrendSnapshotReportsSkipEvenWithTwoPoints(t *testing.T) {
 	s, _ = r.todaySnapshotAt(now, "u", "prod", "domestic", "regular", map[string]struct{}{"A005930": {}})
 	if len(s.Skipped) != 0 {
 		t.Fatalf("기록에 성공하면 사유가 사라져야 한다: %+v", s.Skipped)
+	}
+}
+
+// 「정상일 수 있는」 사유는 수신기 상태로 확인한다: 연결 정상 → 대기 유지, 연결 끊김·한도 밖·상태 불명 → 장애 사유.
+func TestWaitingSkipsAreConfirmedAgainstFeedState(t *testing.T) {
+	now := time.Date(2026, 11, 10, 1, 0, 0, 0, time.UTC)
+	healthy := map[string]string{"startup_state": "streaming", "shards": "2", "connected_shards": "2",
+		"observed_at_unix_ms": strconv.FormatInt(now.UnixMilli(), 10), "demand_overflow_list": `["kr:000660"]`}
+	previous := realtimeFeedStatus
+	t.Cleanup(func() { realtimeFeedStatus = previous })
+	run := func(status map[string]string, err error) map[string]string {
+		realtimeFeedStatus = func(context.Context, *Deps) (map[string]string, error) { return status, err }
+		r := &MarketTrendRecorder{deps: &Deps{}}
+		skipped := map[string]string{"A005930": "bus_quote_absent", "A000660": "bus_quote_absent", "A111111": "bus_read_failed"}
+		r.refineWaitingSkips(now, "domestic", skipped)
+		return skipped
+	}
+	got := run(healthy, nil)
+	if got["A005930"] != "bus_quote_absent" || got["A000660"] != "demand_overflow" || got["A111111"] != "bus_read_failed" {
+		t.Fatalf("healthy feed: %+v", got)
+	}
+	down := map[string]string{"startup_state": "streaming", "shards": "2", "connected_shards": "1", "observed_at_unix_ms": healthy["observed_at_unix_ms"]}
+	if got := run(down, nil); got["A005930"] != "feed_disconnected" {
+		t.Fatalf("disconnected: %+v", got)
+	}
+	stale := map[string]string{"startup_state": "streaming", "shards": "2", "connected_shards": "2", "observed_at_unix_ms": strconv.FormatInt(now.Add(-time.Minute).UnixMilli(), 10)}
+	if got := run(stale, nil); got["A005930"] != "feed_disconnected" {
+		t.Fatalf("stale: %+v", got)
+	}
+	if got := run(nil, errors.New("redis down")); got["A005930"] != "feed_status_unknown" || got["A111111"] != "bus_read_failed" {
+		t.Fatalf("unknown: %+v", got)
 	}
 }

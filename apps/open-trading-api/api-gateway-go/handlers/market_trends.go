@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -450,6 +451,9 @@ func (r *MarketTrendRecorder) todaySnapshotAt(now time.Time, userID, tradeMode, 
 			}
 			skipped[symbol] = "not_configured"
 		}
+	}
+	if len(skipped) > 0 {
+		r.refineWaitingSkips(now, market, skipped)
 	}
 	if len(series) > 0 {
 		date, session = series[0].Date, series[0].Session
@@ -1094,4 +1098,77 @@ func trimTrendSeriesPoints(series []marketTrendSeriesFile, limit int) []marketTr
 		}
 	}
 	return series
+}
+
+// trendWaitingReasons 는 그 자체로는 정상일 수 있는 사유(첫 체결 전·무거래·세션 전환 직후)다.
+// 수신 연결과 구독 한도가 정상이라는 근거가 있을 때만 「대기」로 남기고, 아니면 장애 사유로 바꾼다.
+var trendWaitingReasons = map[string]bool{
+	"bus_quote_absent":               true,
+	"bus_quote_not_from_trading_day": true,
+	"bus_quote_other_session":        true,
+}
+
+// feedConnectionHealthy 는 수신기(md:feed:status)가 스트리밍 중이고 모든 샤드가 연결됐으며
+// 최근에 관측됐는지 본다(domestic 일봉 시드와 같은 기준·필드).
+func feedConnectionHealthy(status map[string]string, now time.Time) bool {
+	if status["startup_state"] != "streaming" {
+		return false
+	}
+	shards, e1 := strconv.Atoi(strings.TrimSpace(status["shards"]))
+	connected, e2 := strconv.Atoi(strings.TrimSpace(status["connected_shards"]))
+	observedMS, e3 := strconv.ParseInt(strings.TrimSpace(status["observed_at_unix_ms"]), 10, 64)
+	if e1 != nil || e2 != nil || e3 != nil || shards <= 0 || connected != shards || observedMS <= 0 {
+		return false
+	}
+	age := now.Sub(time.UnixMilli(observedMS))
+	return age >= -5*time.Second && age <= domesticFeedStatusFreshness
+}
+
+// refineWaitingSkips 는 「정상일 수 있는」 사유를 수신기 상태로 확인한다. 상태를 못 읽으면
+// feed_status_unknown(확인 불가 = 장애 쪽), 연결이 끊겼거나 낡았으면 feed_disconnected,
+// 이 종목이 구독 한도 밖으로 밀렸으면 demand_overflow 로 바꾼다. 수신기는 종목별
+// 구독 적용 여부를 내놓지 않으므로 그 이상은 주장하지 않는다.
+func (r *MarketTrendRecorder) refineWaitingSkips(now time.Time, market string, skipped map[string]string) {
+	waiting := false
+	for _, reason := range skipped {
+		waiting = waiting || trendWaitingReasons[reason]
+	}
+	if !waiting {
+		return
+	}
+	var status map[string]string
+	var err error = errors.New("feed status unavailable")
+	if r.deps != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		status, err = realtimeFeedStatus(ctx, r.deps)
+		cancel()
+	}
+	overflow := map[string]bool{}
+	if err == nil {
+		var listed []string
+		if raw := strings.TrimSpace(status["demand_overflow_list"]); raw != "" {
+			_ = json.Unmarshal([]byte(raw), &listed)
+		}
+		for _, id := range listed {
+			overflow[id] = true
+		}
+	}
+	for symbol, reason := range skipped {
+		if !trendWaitingReasons[reason] {
+			continue
+		}
+		prefix := "kr:"
+		code := strings.TrimPrefix(symbol, "A")
+		if market == "overseas" {
+			prefix, code = "us:", symbol
+		}
+		switch {
+		case err != nil:
+			skipped[symbol] = "feed_status_unknown"
+		case !feedConnectionHealthy(status, now):
+			skipped[symbol] = "feed_disconnected"
+		case overflow[prefix+code]:
+			skipped[symbol] = "demand_overflow"
+		}
+	}
 }

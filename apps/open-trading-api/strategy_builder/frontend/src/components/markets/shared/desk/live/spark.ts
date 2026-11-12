@@ -113,6 +113,9 @@ const SPARK_SKIP_LABEL: Record<string, string> = {
   bus_price_invalid: "수신 가격 이상",
   bus_quote_not_from_trading_day: "수신 시세가 이번 거래일 것이 아님",
   bus_quote_other_session: "수신 시세가 다른 세션 것",
+  demand_overflow: "구독 한도 밖으로 밀려 수신 안 됨",
+  feed_disconnected: "수신기 연결 끊김 또는 상태 지연",
+  feed_status_unknown: "수신기 상태를 읽지 못함",
 };
 
 /**
@@ -154,7 +157,8 @@ export function sparkNoteFor(args: {
   const parts: string[] = [];
   const line = (code: string) => {
     const reason = args.skipped![code];
-    const head = SPARK_WAITING_REASONS.has(reason) ? "새 체결 대기" : "수신 끊김";
+    // 대기는 서버가 수신 연결·구독 한도 정상을 확인한 뒤에도 남은 사유뿐이다. 상태를 못 읽으면 정상처럼 보이지 않는다.
+    const head = reason === "feed_status_unknown" ? "수신 상태 확인 불가" : SPARK_WAITING_REASONS.has(reason) ? "새 체결 대기" : "수신 끊김";
     return `${code} ${head} · 마지막 기록 ${sparkLastRecordText(args.lastEndTs(code), args.timeZone)} (${SPARK_SKIP_LABEL[reason] ?? reason})`;
   };
   const cut = args.sessionOpen === true ? args.codes.filter(code => args.skipped?.[code]) : [];

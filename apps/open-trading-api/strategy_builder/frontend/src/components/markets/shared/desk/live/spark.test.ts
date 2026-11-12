@@ -368,3 +368,11 @@ test("sparkNoteFor: 정상일 수 있는 사유(체결 전·무거래·세션 �
 test("sparkNoteFor: 닫힌 축 + 곡선 있음이면 서버 결손 note 도 문구로 내지 않는다", () => {
   assert.equal(sparkNoteFor({ ...base, sessionOpen: false, resultNote: "추세선 없음 1종목" }), null);
 });
+
+test("sparkNoteFor: 수신기 상태 근거 — 한도 밖·연결 끊김은 수신 끊김, 상태 불명은 확인 불가(정상처럼 보이지 않는다)", () => {
+  assert.match(sparkNoteFor({ ...base, sessionOpen: true, skipped: { "005930": "demand_overflow" } })!, /005930 수신 끊김 .*구독 한도/);
+  assert.match(sparkNoteFor({ ...base, sessionOpen: true, skipped: { "005930": "feed_disconnected" } })!, /수신 끊김 .*연결 끊김/);
+  const unknown = sparkNoteFor({ ...base, sessionOpen: true, skipped: { "005930": "feed_status_unknown" } })!;
+  assert.match(unknown, /수신 상태 확인 불가/);
+  assert.doesNotMatch(unknown, /대기/);
+});
