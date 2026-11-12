@@ -418,6 +418,8 @@ export type DeskLiveQuoteFrame = {
 
 /** 호가 스트림 한 프레임 — 사다리 순서는 `fetchOrderbook` 과 동일 규약. */
 export type DeskLiveBookFrame = {
+  scopeKey?: string;
+  clockKey?: string | null;
   quotedLabel?: string;
   code: string;
   /** 먼 매도호가가 배열 앞(사다리 상단). */
@@ -513,6 +515,10 @@ export type DeskLiveQuoteSnapshot = {
 
 /** 스트림이 채우는 호가 — REST와 브라우저 수신 시각으로만 최신 값을 고른다. */
 export type DeskLiveBookSnapshot = {
+  scopeKey?: string;
+  clockKey?: string | null;
+  totalAsk?: number;
+  totalBid?: number;
   code: string;
   asks: DeskLevel[];
   bids: DeskLevel[];
@@ -585,14 +591,16 @@ export type DeskLiveSnapshot = {
   quoteStreamAlive: boolean;
   bookStreamAlive: boolean;
   /**
-   * 호가 SSE **파이프**가 살아 있나 — 연결 배지의 근거다.
+   * 호가 SSE **파이프**가 살아 있나 — 수신 멎음/연결 단절의 구분 근거다.
    *
    * `bookStreamAlive`(데이터 신선도)와 다른 질문에 답한다. 조용한 시장에서는
    * 호가 프레임이 8~9초씩 안 오므로 그걸 연결 판정에 쓰면 정상 스트림이
-   * 깜빡인다. 이쪽은 게이트웨이 하트비트(`event: hb`, 5초)로 갱신되어
+   * 깜빡인다. 배지의 실시간 여부는 bookStreamAlive를 쓴다. 이쪽은 게이트웨이 하트비트(`event: hb`, 5초)로 갱신되어
    * 빈 시장에도 참으로 남는다.
    */
   bookPipeAlive: boolean;
+  /** A native frame has arrived on this connection, independent of its age. */
+  bookFrameSeen: boolean;
   /**
    * 파이프가 죽은 **사유** — 피드 자체가 죽었나, 이 브라우저 스트림만 끊겼나.
    * 살아 있으면 null. `md:feed:status` 의 샤드 수로 가른다.
@@ -830,6 +838,7 @@ export type DeskLiveAdapter = {
      */
     onAlive?: () => void,
     onAuction?: (row: AuctionIndication | null) => void,
+    onReceived?: (book: DeskLiveBookFrame, strength: number | null) => void,
   ) => () => void;
   fetchIntraday?: DeskDomainFetcher;
   /**

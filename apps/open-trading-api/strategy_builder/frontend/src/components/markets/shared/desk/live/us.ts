@@ -1,3 +1,4 @@
+import { createDeskOrderbookStream } from "./orderbook-stream";
 import { transientChartReason, chartTruncationNotice } from "@/lib/api/chart-series-state";
 import { buildTodaySeriesPatch, projectTodayPoints } from "./today-intraday";
 import { fetchLastDeskOrderbook } from "./orderbook";
@@ -1328,6 +1329,7 @@ export const usDeskLiveAdapter: DeskLiveAdapter = {
   fetchRelativeStrength,
   periodicChartCheck: true,
   fetchOrderbook,
+  openOrderbookStream: createDeskOrderbookStream("us", normalizeSymbol),
   // openTapeStream 은 **의도적으로 없다.** 체결 테이프는 아래 openQuoteStream 의
   // 프레임에서 만들어진다 — 같은 md:tick 채널을 두 연결로 받으면 순서 역전으로
   // 현재가가 뒤로 튄다(kr.ts 와 같은 근거). 훅도 두 필드를 배타적으로 다룬다.
