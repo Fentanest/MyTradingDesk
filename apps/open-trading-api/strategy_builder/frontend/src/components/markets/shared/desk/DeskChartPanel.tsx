@@ -1396,9 +1396,9 @@ function DeskChartPanelImpl({
               선택한 거래소의 일·주·월·년봉
             </span>
           ) : null}
-          {!intraday && presentation.id === "kr" && candleAxis === "J" && rows.some((bar) => bar.provisional) ? (
+          {!intraday && (formingRender.indicatorBasis.includesUnsettled || (presentation.id === "kr" && candleAxis === "J" && rows.some((bar) => bar.provisional))) ? (
             <span data-desk-kr-provisional="" className="ds-badge ds-badge--warning"
-              title="KRX 봉은 기간 마지막 거래일의 다음 거래일 20:10 이후 받은 시세로 확정합니다.">
+              title={presentation.id === "kr" ? "KRX 봉은 기간 마지막 거래일의 다음 거래일 20:10 이후 받은 시세로 확정합니다." : "진행 중인 봉이 지표 계산에 포함되어 있습니다."}>
               잠정 봉 포함{formingRender.indicatorBasis.includesUnsettled ? " · 지표 잠정" : ""}
             </span>
           ) : null}
