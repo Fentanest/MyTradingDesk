@@ -1075,6 +1075,21 @@ export async function getDailyLiveCandles(
   };
 }
 
+/** KRX (J) daily after-hours display for the dates the chart shows (from..to, YYYYMMDD), by bar time. */
+export async function getKrDailyDisplayRange(
+  stockCode: string,
+  from: string,
+  to: string,
+  options?: ApiRequestOptions,
+): Promise<Map<number, NonNullable<DailyLiveBar["daily_display"]>>> {
+  const params = new URLSearchParams({ market: "J", period: "D", from, to, daily_display_from: from });
+  const response = await apiGetIntraday<{ candles?: DailyLiveBar[] }>(
+    `/api/markets/realtime/daily-candles/${stockCode}?${params.toString()}`,
+    options,
+  );
+  return new Map((response.candles ?? []).flatMap(bar => bar.daily_display ? [[bar.ts, bar.daily_display] as const] : []));
+}
+
 export async function getSessionQuote(
   stockCode: string,
   market: SessionQuoteMarket,

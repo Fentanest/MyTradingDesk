@@ -46,7 +46,8 @@ import { normalizeCandleSeries } from "./live/candles";
  * 만들면 화면 숫자와 캔버스가 어긋난다.
  */
 
-import { krDailyDisplay } from "./live/kr-daily-display";
+import { krAfterViewStatus, krDailyDisplay, krRowDate, krVisibleDateSpan, mergeKrDailyDisplay, type KrDailyDisplay as KrDailyDisplayValue } from "./live/kr-daily-display";
+import { getKrDailyDisplayRange } from "@/lib/api/market";
 import { candleAuthorityBadge, projectChartIndicators, selectIndicatorBars } from "./live/chart-projection";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Camera } from "@/generated/frontend-shared/ui/icons";
@@ -362,7 +363,43 @@ function DeskChartPanelImpl({
   const combined = useMemo(() => normalizeCandleSeries([...historyRows, ...(candles ?? NO_CANDLES)]), [historyRows, candles]);
   const [krDailyView, setKrDailyView] = useState<"regular" | "after">("regular");
   const hasKrDailyView = presentation.id === "kr" && timeframe === "D" && candleAxis === "J";
-  const rows = useMemo(() => hasKrDailyView ? krDailyDisplay(combined, krDailyView) : combined, [combined,hasKrDailyView,krDailyView]);
+  const krAfterActive = hasKrDailyView && krDailyView === "after";
+  // R2-G4UI: the after view asks the server for the dates the chart shows (pan/zoom included)
+  // and refreshes them every 60s, so older/history rows get their after-hours values too.
+  const [krVisibleSpan, setKrVisibleSpan] = useState<{ key: string; from: string; to: string } | null>(null);
+  const [krAfterFetched, setKrAfterFetched] = useState<{ key: string; byTime: Map<number, KrDailyDisplayValue>; failed: boolean }>({ key: historyKey, byTime: new Map(), failed: false });
+  const krSpanRowsRef = useRef<DeskCandle[]>(combined);
+  const krSpanSetRef = useRef<(range: LogicalRange | null) => void>(() => {});
+  const krAfterRows = useMemo(() => krAfterActive && krAfterFetched.key === historyKey ? mergeKrDailyDisplay(combined, krAfterFetched.byTime) : combined, [combined, krAfterActive, krAfterFetched, historyKey]);
+  const rows = useMemo(() => hasKrDailyView ? krDailyDisplay(krAfterRows, krDailyView) : combined, [krAfterRows,combined,hasKrDailyView,krDailyView]);
+  useEffect(() => {
+    krSpanRowsRef.current = combined;
+    krSpanSetRef.current = (range) => {
+      const span = krVisibleDateSpan(krSpanRowsRef.current, range);
+      setKrVisibleSpan(prev => !span ? prev : prev && prev.key === historyKey && prev.from === span.from && prev.to === span.to ? prev : { key: historyKey, ...span });
+    };
+  }, [combined, historyKey]);
+  useEffect(() => {
+    if (!krAfterActive || !krVisibleSpan || krVisibleSpan.key !== historyKey) return;
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const load = () => {
+      void getKrDailyDisplayRange(instrument.code, krVisibleSpan.from, krVisibleSpan.to, { signal: abort.signal })
+        .then(byTime => setKrAfterFetched(prev => ({ key: historyKey, byTime: new Map([...(prev.key === historyKey ? prev.byTime : []), ...byTime]), failed: false })))
+        .catch(() => { if (!abort.signal.aborted) setKrAfterFetched(prev => ({ ...(prev.key === historyKey ? prev : { key: historyKey, byTime: new Map() }), failed: true })); })
+        .finally(() => { if (!abort.signal.aborted) timer = setTimeout(load, 60_000); });
+    };
+    timer = setTimeout(load, 400); // a pan settles before asking
+    return () => { abort.abort(); clearTimeout(timer); };
+  }, [krAfterActive, krVisibleSpan, historyKey, instrument.code]);
+  // Badge facts come from the rows on screen only, so a past row drawn with its regular
+  // candle (no after-hours value yet / unavailable / beyond the provider range) is counted.
+  const krAfterStatus = useMemo(() => {
+    if (!krAfterActive) return null;
+    const span = krVisibleSpan?.key === historyKey ? krVisibleSpan : null;
+    const shown = span ? krAfterRows.filter(row => { const date = krRowDate(row.time); return date >= span.from && date <= span.to; }) : krAfterRows;
+    return krAfterViewStatus(shown, krAfterFetched.key === historyKey && krAfterFetched.failed);
+  }, [krAfterActive, krVisibleSpan, historyKey, krAfterRows, krAfterFetched]);
   // Received rows compute official indicators even while the acquisition is partial or failed.
   const acquisitionSettled = candleAuthority?.acquisition?.state !== "partial";
   const authorityBadge = candleAuthorityBadge(candleAuthority);
@@ -614,6 +651,7 @@ function DeskChartPanelImpl({
       }
       // E2E observes the chart's applied time scale, not a derived React prop.
       el.dataset.deskVisibleLogicalRange = range ? JSON.stringify(range) : "";
+      krSpanSetRef.current(range);
       // Keep observing the real scale, but a setData replay is not a user zoom:
       // its intermediate series times must not overwrite the chosen N/input.
       if (totalBarsRef.current === 0) return;
@@ -1434,7 +1472,8 @@ function DeskChartPanelImpl({
           {hasKrDailyView ? (
             <span data-desk-kr-daily-view="" style={{display:"flex",gap:6}}>
               {(["regular","after"] as const).map((view) => <button key={view} type="button" className="ds-badge" aria-pressed={krDailyView===view} onClick={() => setKrDailyView(view)}>{view==="regular"?"정규장 보기":"장후 시간외 보기"}</button>)}
-              {krDailyView==="after" && rows.some((row) => row.dailyDisplay?.reason) ? <span className="ds-badge ds-badge--warning" title={deskUserReason(Array.from(new Set(rows.map(row=>row.dailyDisplay?.reason).filter(Boolean))).join(" · "))}>장후 시간외 분봉 없음 · 장후 가격 미반영</span> : null}
+              {krAfterStatus?.warning ? <span className="ds-badge ds-badge--warning" title={deskUserReason(krAfterStatus.title)}>{krAfterStatus.warning}</span> : null}
+              {krAfterStatus?.basis ? <span className="ds-badge">{krAfterStatus.basis}</span> : null}
             </span>
           ) : null}
           {timeframe === "D" && sessionFormingBar ? (() => {
