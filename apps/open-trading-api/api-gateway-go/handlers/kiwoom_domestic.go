@@ -814,8 +814,8 @@ type kiwoomPageJob struct {
 
 var kiwoomPageJobs = struct {
 	sync.Mutex
-	jobs map[string]*kiwoomPageJob
-}{jobs: map[string]*kiwoomPageJob{}}
+	walks map[string]*kiwoomPageJob
+}{walks: map[string]*kiwoomPageJob{}}
 
 func kiwoomPageJobKey(client *kiwoom.Client, profile, tr, rowsKey string, body map[string]any) string {
 	encoded, _ := json.Marshal(body)
@@ -850,17 +850,29 @@ func kiwoomDomesticPages(ctx context.Context, client *kiwoom.Client, profile, tr
 }
 
 func kiwoomSharedPages(ctx context.Context, client *kiwoom.Client, profile, tr string, body map[string]any, rowsKey string, maxPages int, ttl time.Duration, onPage ...func()) (map[string]any, error) {
+	out, _, err := kiwoomSharedPagesObserved(ctx, nil, client, profile, tr, body, rowsKey, maxPages, ttl, onPage...)
+	return out, err
+}
+
+// kiwoomSharedPagesObserved also returns when the broker response was actually
+// received (the job's completion). A result delivered later than that — a job that
+// finished after its requester gave up — keeps that time, never the delivery time.
+// clock stamps the completion (the starting caller's clock; time.Now in production).
+func kiwoomSharedPagesObserved(ctx context.Context, clock func() time.Time, client *kiwoom.Client, profile, tr string, body map[string]any, rowsKey string, maxPages int, ttl time.Duration, onPage ...func()) (map[string]any, time.Time, error) {
+	if clock == nil {
+		clock = time.Now
+	}
 	if client == nil {
-		return nil, fmt.Errorf("조회 실패")
+		return nil, time.Time{}, fmt.Errorf("조회 실패")
 	}
 	key := kiwoomPageJobKey(client, profile, tr, rowsKey, body)
 	kiwoomPageJobs.Lock()
-	job := kiwoomPageJobs.jobs[key]
+	job := kiwoomPageJobs.walks[key]
 	if job != nil {
 		select {
 		case <-job.done:
 			if job.err != nil || time.Since(job.finished) >= ttl {
-				delete(kiwoomPageJobs.jobs, key)
+				delete(kiwoomPageJobs.walks, key)
 				job = nil
 			}
 		default:
@@ -868,15 +880,15 @@ func kiwoomSharedPages(ctx context.Context, client *kiwoom.Client, profile, tr s
 	}
 	if job == nil {
 		job = &kiwoomPageJob{done: make(chan struct{})}
-		kiwoomPageJobs.jobs[key] = job
+		kiwoomPageJobs.walks[key] = job
 		go func() {
 			jobCtx, cancel := context.WithTimeout(context.Background(), time.Duration(maxPages)*kiwoomPerPageJobBudget)
 			defer cancel()
 			result, err := kiwoomWalkPages(jobCtx, client, profile, tr, body, rowsKey, maxPages, &job.pages)
 			kiwoomPageJobs.Lock()
-			job.result, job.err, job.finished = result, err, time.Now()
-			if err != nil && kiwoomPageJobs.jobs[key] == job {
-				delete(kiwoomPageJobs.jobs, key)
+			job.result, job.err, job.finished = result, err, clock()
+			if err != nil && kiwoomPageJobs.walks[key] == job {
+				delete(kiwoomPageJobs.walks, key)
 			}
 			kiwoomPageJobs.Unlock()
 			close(job.done)
@@ -886,16 +898,16 @@ func kiwoomSharedPages(ctx context.Context, client *kiwoom.Client, profile, tr s
 	select {
 	case <-job.done:
 	case <-ctx.Done():
-		return nil, &kiwoomPagesInProgress{Received: int(job.pages.Load()), Cause: ctx.Err()}
+		return nil, time.Time{}, &kiwoomPagesInProgress{Received: int(job.pages.Load()), Cause: ctx.Err()}
 	}
 	if job.err != nil {
-		return nil, job.err
+		return nil, time.Time{}, job.err
 	}
 	// Delivered: a later request reads fresh. Only a result nobody was waiting
 	// for (finished after the requester gave up) stays available, until its TTL.
 	kiwoomPageJobs.Lock()
-	if kiwoomPageJobs.jobs[key] == job {
-		delete(kiwoomPageJobs.jobs, key)
+	if kiwoomPageJobs.walks[key] == job {
+		delete(kiwoomPageJobs.walks, key)
 	}
 	kiwoomPageJobs.Unlock()
 	out := make(map[string]any, len(job.result))
@@ -908,7 +920,7 @@ func kiwoomSharedPages(ctx context.Context, client *kiwoom.Client, profile, tr s
 			observe()
 		}
 	}
-	return out, nil
+	return out, job.finished, nil
 }
 
 // kiwoomPageSummary is every top-level field of a page except its rows and the

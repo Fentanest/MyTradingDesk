@@ -250,3 +250,24 @@ func TestDailyU9AsksCoreForOneDateWindow(t *testing.T) {
 		t.Fatalf("fail=%q path=%s body=%v", fail, path, got)
 	}
 }
+
+// R2-G4UI: a value that finished after the response (slow acquisition) must still be
+// there for the chart's next poll, 60s later, and is then shown. Same for the live day.
+func TestDailyU9FinishedValueSurvivesUntilNextPoll(t *testing.T) {
+	stub := &u9Stub{delay: 1800 * time.Millisecond}
+	stub.install(t)
+	d := &Deps{RustEngine: "http://core.invalid"}
+	now := time.Date(2026, 10, 6, 17, 0, 0, 0, kstZone) // the day is still forming
+	rows := u9Rows("20261006")
+	applyDailyU9(d, "005930", rows, now)
+	if rows[0].DailyDisplay.Reason != "미확보(불러오는 중)" {
+		t.Fatalf("first response should be pending: %+v", rows[0].DailyDisplay)
+	}
+	time.Sleep(1500 * time.Millisecond) // acquisition finishes
+	u9Backdate(60 * time.Second)        // next poll is 60s after the first response
+	rows = u9Rows("20261006")
+	applyDailyU9(d, "005930", rows, now.Add(time.Minute))
+	if rows[0].DailyDisplay.AfterClose == nil || stub.count() != 1 {
+		t.Fatalf("finished value expired before the next poll: %+v calls=%d", rows[0].DailyDisplay, stub.count())
+	}
+}

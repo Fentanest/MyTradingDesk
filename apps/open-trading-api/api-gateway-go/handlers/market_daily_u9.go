@@ -42,15 +42,19 @@ const (
 	dailyU9WindowStart = "153000" // keeps the 15:30 closing-auction bar for regular_close
 	dailyU9WindowEnd   = "200000"
 	dailyU9FinalTTL    = 30 * time.Minute
-	dailyU9LiveTTL     = 20 * time.Second
-	dailyU9FailTTL     = 30 * time.Second
+	dailyU9LiveTTL     = 20 * time.Second // after the value was shown once
+	// A finished value nobody has fetched yet is kept for several 60s polls: a
+	// slow acquisition must not expire before the chart's next poll can take it.
+	dailyU9UndeliveredTTL = 3 * time.Minute
+	dailyU9FailTTL        = 30 * time.Second
 )
 
 // A cold date needs several provider pages at the broker's rate limit.
 var dailyU9PerDateBudget = 2 * time.Minute
 
-// How long a wanted date stays alive without a new request asking for it.
-var dailyU9Lease = 30 * time.Second
+// How long a wanted date stays alive without a new request asking for it. Longer
+// than the chart's 60s daily poll, so acquisition continues between two polls.
+var dailyU9Lease = 90 * time.Second
 
 var dailyU9Slots = make(chan struct{}, dailyU9MaxWorkers)
 
@@ -58,10 +62,11 @@ var dailyU9Slots = make(chan struct{}, dailyU9MaxWorkers)
 var dailyU9Fetch = fetchDailyU9Window
 
 type dailyU9Entry struct {
-	r      chartCacheResponse
-	fail   string
-	stored time.Time
-	asof   time.Time
+	r           chartCacheResponse
+	fail        string
+	stored      time.Time
+	asof        time.Time
+	deliveredAt time.Time // zero until a response carried it
 }
 
 type dailyU9Want struct {
@@ -105,8 +110,10 @@ func dailyU9EntryFresh(e dailyU9Entry, asof time.Time) bool {
 		return age < dailyU9FailTTL
 	case e.asof.Equal(asof) && dailyU9CompletedAsOf(asof):
 		return age < dailyU9FinalTTL
+	case e.deliveredAt.IsZero():
+		return age < dailyU9UndeliveredTTL
 	default:
-		return age < dailyU9LiveTTL
+		return time.Since(e.deliveredAt) < dailyU9LiveTTL
 	}
 }
 
@@ -290,6 +297,10 @@ func applyDailyU9Range(d *Deps, code string, bars []dailyLiveCandle, now time.Ti
 			// (or already running) above; it is being acquired.
 			bars[i].DailyDisplay = dailyU9FromMinutes(bars[i], chartCacheResponse{}, "불러오는 중")
 			continue
+		}
+		if e.deliveredAt.IsZero() && e.fail == "" {
+			e.deliveredAt = time.Now()
+			dailyU9Store.entries[dailyU9Key(d, code, bars[i].Date)] = e
 		}
 		bars[i].DailyDisplay = dailyU9FromMinutes(bars[i], e.r, e.fail)
 	}

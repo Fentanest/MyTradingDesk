@@ -27,19 +27,23 @@ fn hms_ts(day: NaiveDate, hms: &str) -> Result<i64> {
         .context("window time zone")
 }
 
-/// Stored 1m rows of the same axis, only when that stored series provably covers
-/// the whole window: fully backfilled, first observed row at or before the window
-/// start and the newest row at or after its end.
+/// Stored 1m rows of the same axis, only when the ROWS THEMSELVES prove they cover
+/// the window: fully backfilled, a stored row at or before the window start, the
+/// newest stored row at or after its end, and rows inside the window. The file keeps
+/// only the newest 2048 rows while `first_supplied_ts` remembers the first row ever
+/// seen, so that field says nothing about what is stored now and is not used.
 fn stored_minutes(root: &str, key: &Key, lo: i64, hi: i64) -> Option<BTreeMap<i64, Candle>> {
     let key_1m = Key { timeframe: "1m".into(), ..key.clone() };
     let path = Path::new(root).join("history-cache").join(format!("{}.json", key_1m.file_id().ok()?));
     let saved = load(&path, &key_1m).ok()??;
-    let first = saved.first_supplied_ts.or_else(|| saved.bars.first().map(|c| c.ts))?;
+    let first = saved.bars.first()?.ts;
     let last = saved.bars.last()?.ts;
     if saved.pending_before.is_some() || first > lo || last < hi {
         return None;
     }
-    Some(saved.bars.iter().filter(|c| c.ts >= lo && c.ts < hi).map(|c| (c.ts, *c)).collect())
+    let rows: BTreeMap<i64, Candle> = saved.bars.iter().filter(|c| c.ts >= lo && c.ts < hi).map(|c| (c.ts, *c)).collect();
+    // An empty window in storage is not evidence of "no data": ask the provider.
+    if rows.is_empty() { None } else { Some(rows) }
 }
 
 pub(super) async fn read(root: &str, input: &WindowInput, provider: &provider::BrokerProvider) -> Result<Response> {
@@ -74,6 +78,11 @@ pub(super) async fn read(root: &str, input: &WindowInput, provider: &provider::B
         }
     };
     let rows = rows.into_values().filter(|c| c.ts <= input.as_of.timestamp()).collect::<Vec<_>>();
+    if rows.is_empty() {
+        // Neither storage nor the provider supplied a row. That is "not provided",
+        // never a verified empty window.
+        return Ok(response.fail(Health::ProviderNotProvided, "window_rows_not_provided"));
+    }
     let bars = crate::candle_time::aggregate_minute_bars(&rows, 30);
     response.bars = bars.into_iter().map(|c| observed_bar(&request, c)).collect::<Result<_>>()?;
     response.health = Health::Healthy;

@@ -24,16 +24,19 @@ import (
 )
 
 func fetchKiwoomLedgerPages(ctx context.Context, client *kiwoom.Client, profile string, body map[string]any) (map[string]any, error) {
+	merged, _, err := fetchKiwoomLedgerPagesObserved(ctx, nil, client, profile, body)
+	return merged, err
+}
+
+// fetchKiwoomLedgerPagesObserved also returns the time the broker responses were
+// actually received (see kiwoomSharedPagesObserved).
+func fetchKiwoomLedgerPagesObserved(ctx context.Context, clock func() time.Time, client *kiwoom.Client, profile string, body map[string]any) (map[string]any, time.Time, error) {
 	if client == nil {
-		return nil, fmt.Errorf("kiwoom client unavailable")
+		return nil, time.Time{}, fmt.Errorf("kiwoom client unavailable")
 	}
 	// kt00015 is a 1 request/second domestic account TR with up to 100 pages;
 	// the walk runs as one uninterrupted job later refreshes join (kiwoomSharedPages).
-	merged, err := kiwoomSharedPages(ctx, client, profile, "kt00015", body, "trst_ovrl_trde_prps_array", kiwoomLedgerMaxPages, kiwoomLedgerResultTTL)
-	if err != nil {
-		return nil, err
-	}
-	return merged, nil
+	return kiwoomSharedPagesObserved(ctx, clock, client, profile, "kt00015", body, "trst_ovrl_trde_prps_array", kiwoomLedgerMaxPages, kiwoomLedgerResultTTL)
 }
 
 func kiwoomLedgerRequest(startDate, endDate string) map[string]any {

@@ -17,7 +17,7 @@ import (
 
 func resetKiwoomPageJobs() {
 	kiwoomPageJobs.Lock()
-	kiwoomPageJobs.jobs = map[string]*kiwoomPageJob{}
+	kiwoomPageJobs.walks = map[string]*kiwoomPageJob{}
 	kiwoomPageJobs.Unlock()
 }
 
@@ -125,5 +125,28 @@ func TestKiwoomBalanceChangedTotalsRestartThenFail(t *testing.T) {
 	defer closeAll()
 	if raw, err := kiwoomDomesticPages(context.Background(), client, "prod", "kt00018", kiwoomBalanceBody, "acnt_evlt_remn_indv_tot"); err == nil || raw != nil {
 		t.Fatalf("permanently inconsistent walk was published: %v", err)
+	}
+}
+
+// R2-G2T: a result that finished after its requester gave up keeps the time the broker
+// responses were actually received; delivery later is not an observation.
+func TestKiwoomSharedPagesDeliverOriginalObservationTime(t *testing.T) {
+	client, _, _, closeAll := pagedKiwoomServer(t, 3, func(int, int) string { return "100" }, nil)
+	defer closeAll()
+	started := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+	_, _, err := kiwoomSharedPagesObserved(ctx, nil, client, "prod", "kt00018", kiwoomBalanceBody, "acnt_evlt_remn_indv_tot", 20, time.Minute)
+	cancel()
+	var progress *kiwoomPagesInProgress
+	if !errors.As(err, &progress) {
+		t.Fatalf("want in-progress, got %v", err)
+	}
+	time.Sleep(2500 * time.Millisecond) // job finishes; nobody is waiting
+	_, observed, err := kiwoomSharedPagesObserved(context.Background(), nil, client, "prod", "kt00018", kiwoomBalanceBody, "acnt_evlt_remn_indv_tot", 20, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if observed.Before(started) || time.Since(observed) < 800*time.Millisecond {
+		t.Fatalf("delivery time reported as observation: observed %v ago", time.Since(observed))
 	}
 }

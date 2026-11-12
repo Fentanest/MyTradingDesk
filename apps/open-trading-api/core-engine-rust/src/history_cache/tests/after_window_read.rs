@@ -92,3 +92,58 @@ async fn window_uses_covering_stored_minutes_first() {
     assert!(out.provider_calls > 0 && out.bars.iter().all(|b| b.candle.close == 100.0));
     server.abort();
 }
+
+// The stored series keeps only the newest rows while first_supplied_ts remembers the
+// first row ever seen. A first-seen time before the window with NO stored rows in it
+// must not count as coverage, and "no rows" is never a verified empty window.
+#[tokio::test]
+async fn window_does_not_trust_first_supplied_ts_over_stored_rows() {
+    let root = FixtureRoot::new();
+    let (base, seen, server) = gateway().await;
+    let input = input("153000", "200000");
+    let key_1m = Key { timeframe: "1m".into(), ..input.key.clone() };
+    let path = root.path(&key_1m);
+    let dir = path.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&dir).unwrap();
+    // Newest rows are from a later day; the requested day was trimmed away.
+    let later = kst("090000") + 3 * 86_400;
+    let saved = Saved {
+        key: key_1m.clone(),
+        bars: (later..later + 3600).step_by(60).map(|ts| Candle::new(ts, 555.0, 556.0, 554.0, 555.0, 7.0)).collect(),
+        pending_before: None, covered_from: None,
+        first_supplied_ts: Some(kst("090000") - 86_400), krx_finality_version: 0,
+    };
+    save(&dir, &path, &saved).unwrap();
+    let out = after_window::read(root.root(), &input, &provider(&base)).await.unwrap();
+    assert!(out.provider_calls > 0 && !seen.lock().unwrap().is_empty(), "trimmed-away day was not queried");
+    assert_eq!(out.bars.len(), 9);
+    server.abort();
+    // Provider returns nothing: not verified.
+    let dead = provider("http://127.0.0.1:9");
+    let out = after_window::read(root.root(), &input, &dead).await.unwrap();
+    assert!(!out.verified);
+}
+
+// Trimming can cut the stored series in the middle of the window: rows exist from 17:00
+// on but 15:30-17:00 is gone, while first_supplied_ts still says "seen since long ago".
+#[tokio::test]
+async fn window_partly_trimmed_from_storage_is_requeried() {
+    let root = FixtureRoot::new();
+    let (base, seen, server) = gateway().await;
+    let input = input("153000", "200000");
+    let key_1m = Key { timeframe: "1m".into(), ..input.key.clone() };
+    let path = root.path(&key_1m);
+    let dir = path.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&dir).unwrap();
+    let saved = Saved {
+        key: key_1m.clone(),
+        bars: (kst("170000")..=kst("200000") + 86_400).step_by(60).map(|ts| Candle::new(ts, 555.0, 556.0, 554.0, 555.0, 7.0)).collect(),
+        pending_before: None, covered_from: None,
+        first_supplied_ts: Some(kst("090000") - 5 * 86_400), krx_finality_version: 0,
+    };
+    save(&dir, &path, &saved).unwrap();
+    let out = after_window::read(root.root(), &input, &provider(&base)).await.unwrap();
+    assert!(out.provider_calls > 0 && !seen.lock().unwrap().is_empty(), "partly trimmed window was trusted");
+    assert!(out.bars.iter().all(|b| b.candle.close == 100.0) && out.bars.len() == 9);
+    server.abort();
+}
