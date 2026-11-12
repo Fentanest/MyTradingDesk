@@ -171,35 +171,51 @@ func lastKnownDisplayAfter(candidate, current lastKnownPriceDTO, axis string, no
 }
 
 func lastKnownTradedDaily(ctx context.Context, d *Deps, market, axis, code string, now time.Time) (lastKnownPriceDTO, bool) {
-	rows, ok := lastKnownTradedSnapshot(ctx, d, market, axis, code, "D", "", now)
-	if !ok {
+	_, end, _, valid := lastKnownDailySource(d, market, axis, code, "", now)
+	if !valid {
 		return lastKnownPriceDTO{}, false
 	}
-	var latest *chartCacheBar
-	for i := range rows.Bars {
-		b := &rows.Bars[i]
-		if !dailyDisplayTradeEvidence(*b, market, now) || !finiteQuoteNumber(b.Candle.Close) || b.Candle.Close <= 0 {
+	scope, closed := lastKnownClosedSessionAt(d, market, axis, now)
+	var latest *lastKnownPriceDTO
+	for _, adjusted := range []bool{false, true} {
+		rows, ok := lastKnownTradedSnapshotAdjusted(ctx, d, market, axis, code, "D", "", now, adjusted)
+		if !ok {
 			continue
 		}
-		date := time.Unix(b.Candle.Ts, 0).UTC().Format("2006-01-02")
-		_, end, _, valid := lastKnownDailySource(d, market, axis, code, "", now)
-		if !valid || date > end {
-			continue
+		acquired := now
+		if rows.CacheObservedAt != nil {
+			if at, e := time.Parse(time.RFC3339Nano, *rows.CacheObservedAt); e == nil && at.Before(acquired) {
+				acquired = at
+			}
 		}
-		if latest == nil || b.Candle.Ts > latest.Candle.Ts {
-			latest = b
+		limit := lastKnownDailyDateLimit(d, market, axis, end, acquired)
+		for _, bar := range rows.Bars {
+			date := time.Unix(bar.Candle.Ts, 0).UTC().Format("2006-01-02")
+			if date > limit || !dailyDisplayTradeEvidence(bar, market, now) || !finiteQuoteNumber(bar.Candle.Close) || bar.Candle.Close <= 0 {
+				continue
+			}
+			price := bar.Candle.Close
+			q := lastKnownPriceDTO{Kind: "snapshot", Market: market, Symbol: code, QuoteAxis: axis, Price: &price, PriceDate: date, Source: "daily_close", CacheObservedAt: rows.CacheObservedAt, DisplayOnly: true}
+			forming := bar.CurrentBar
+			if closed && rows.CacheObservedAt != nil && bar.Settlement > 0 {
+				forming = acquired.Unix() < bar.Settlement
+			}
+			if forming {
+				q.Source = "daily_observation"
+				q.PollIntervalMs = int64(lastKnownPollInterval(ctx) / time.Millisecond)
+			}
+			if closed && market == "kr" && axis == "krx" && !lastKnownOwnClosedValue(q, market, axis, scope) {
+				continue
+			}
+			lastKnownDailySummary(&q, rows.Bars)
+			if latest == nil || q.PriceDate > latest.PriceDate || q.PriceDate == latest.PriceDate && lastKnownDisplayStamp(q).After(lastKnownDisplayStamp(*latest)) {
+				copy := q
+				latest = &copy
+			}
 		}
 	}
 	if latest == nil {
 		return lastKnownPriceDTO{}, false
 	}
-	price := latest.Candle.Close
-	q := lastKnownPriceDTO{Kind: "snapshot", Market: market, Symbol: code, QuoteAxis: axis, Price: &price, PriceDate: time.Unix(latest.Candle.Ts, 0).UTC().Format("2006-01-02"), Source: "daily_close", DisplayOnly: true}
-	if latest.CurrentBar {
-		q.Source = "daily_observation"
-		q.CacheObservedAt = rows.CacheObservedAt
-		q.PollIntervalMs = int64(lastKnownPollInterval(ctx) / time.Millisecond)
-	}
-	lastKnownDailySummary(&q, rows.Bars)
-	return q, true
+	return *latest, true
 }
