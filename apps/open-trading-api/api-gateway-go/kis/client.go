@@ -256,9 +256,6 @@ func (c *Client) callWithHeadersLimitHook(ctx context.Context, user, mode, metho
 	owner := c.auth
 	var collection *historyBudget
 	if haltStatus || history {
-		if mode != "prod" || (history && !historyCollectionPeriod(trID, query)) {
-			return nil, nil, fmt.Errorf("invalid stock collection mode/period")
-		}
 		for key := range extraHeaders {
 			switch strings.ToLower(key) {
 			case "authorization", "appkey", "appsecret", "tr_id":

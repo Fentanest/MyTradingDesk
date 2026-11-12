@@ -75,3 +75,36 @@ func TestRestoreRBPortfolioReadAndMarketDataAllowlistsAreExactTuples(t *testing.
 		}
 	}
 }
+
+// 정상 호출자의 대표 요청은 출처 허용표를 통과해 전송되고(수집 요청의 모양·기간은 제한하지 않는다 —
+// 11/09 사용자 결정), 미분류 출처는 같은 요청이어도 전송되지 않는다.
+func TestRestoreRBRepresentativeCallersAreSentAndUnclassifiedIsNot(t *testing.T) {
+	client, sends := originHarness(t)
+	const (
+		minutePath = "/uapi/domestic-stock/v1/quotations/inquire-time-dailychartprice"
+		dailyPath  = "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice"
+	)
+	for _, tc := range []struct {
+		name, origin, path, tr string
+		query                  map[string]string
+	}{
+		{"국장 분봉 PW_DATA=Y(공식 분봉 요청)", "history_cache", minutePath, "FHKST03010230", map[string]string{"FID_COND_MRKT_DIV_CODE": "J", "FID_PW_DATA_INCU_YN": "Y", "FID_FAKE_TICK_INCU_YN": ""}},
+		{"국장 분봉 PW_DATA=N", "history_cache", minutePath, "FHKST03010230", map[string]string{"FID_COND_MRKT_DIV_CODE": "J", "FID_PW_DATA_INCU_YN": "N", "FID_FAKE_TICK_INCU_YN": ""}},
+		{"국장 일봉", "history_cache", dailyPath, "FHKST03010100", map[string]string{"FID_PERIOD_DIV_CODE": "D"}},
+		{"포트폴리오 읽기", "portfolio_read", "/uapi/domestic-stock/v1/trading/inquire-balance", "TTTC8434R", nil},
+		{"달력", "calendar", "/uapi/domestic-stock/v1/quotations/chk-holiday", "CTCA0903R", nil},
+		{"수동 조회", "manual", "/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100", nil},
+		{"실행 경로 조회", "execution", "/uapi/domestic-stock/v1/trading/inquire-psbl-order", "TTTC8908R", nil},
+	} {
+		before := sends.Load()
+		_, _, err := client.CallWithHeaders(auth.WithKISOrigin(context.Background(), tc.origin), "alice", "prod", http.MethodGet, tc.path, tc.tr, tc.query, nil, nil)
+		if err != nil || sends.Load() != before+1 {
+			t.Errorf("%s: representative caller must be sent (err=%v sends=%d)", tc.name, err, sends.Load()-before)
+		}
+		before = sends.Load()
+		_, _, err = client.CallWithHeaders(context.Background(), "alice", "prod", http.MethodGet, tc.path, tc.tr, tc.query, nil, nil)
+		if err == nil || sends.Load() != before {
+			t.Errorf("%s: unclassified origin must not be sent (err=%v)", tc.name, err)
+		}
+	}
+}

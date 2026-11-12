@@ -274,9 +274,7 @@ func TestDegateKISReservationAndVPSBoundary(t *testing.T) {
 	client := kis.NewClient(auth.NewManager(cfg))
 	before := physical.Load()
 	_, err := client.Call(auth.WithKISOrigin(context.Background(), "history_cache"), "", "vps", "GET", "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice", "FHKST03010100", nil, nil)
-	// vps is refused before tokenP or any broker transport (by the collection
-	// admission or, failing that, by credential selection).
-	if err == nil || (!strings.Contains(err.Error(), "only prod") && !strings.Contains(err.Error(), "invalid stock collection mode/period")) || physical.Load() != before {
+	if err == nil || !strings.Contains(err.Error(), "only prod") || physical.Load() != before {
 		t.Fatalf("vps err=%v physical requests=%d", err, physical.Load())
 	}
 }
