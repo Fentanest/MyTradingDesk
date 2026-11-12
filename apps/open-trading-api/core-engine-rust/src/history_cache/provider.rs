@@ -374,8 +374,9 @@ impl BrokerProvider {
     ) -> std::result::Result<(BTreeMap<i64, Candle>, bool, usize), Failure> {
         // (rows, covered, unparsed). covered is the walk's own coverage proof: a
         // successful page reached a row at or before the window start (or a previous
-        // day's row). unparsed counts in-window rows whose prices could not be read;
-        // they are reported, never silently dropped, and the parsed rows are kept.
+        // day's row). unparsed counts non-blank rows whose date or time could not be
+        // read and in-window rows whose prices could not be read; they are reported,
+        // never silently dropped, and the parsed rows are kept.
         let zone = chrono_tz::Asia::Seoul;
         let day_text = day.format("%Y%m%d").to_string();
         let (lo, hi) = (local_ts(&day_text, win.0, zone)?, local_ts(&day_text, win.1, zone)?);
@@ -396,7 +397,15 @@ impl BrokerProvider {
             let mut oldest: Option<i64> = None;
             let mut before_day = false;
             for row in rows {
-                let Ok(d) = date(text(row, "stck_bsop_date")) else { continue };
+                // A row whose every field is blank is the provider's padding, not data.
+                // Any other row whose date or time cannot be read is damaged: its place
+                // is unknown, so it is counted (the window cannot be verified), never
+                // guessed into a position and never silently skipped.
+                let blank = row.as_object().is_some_and(|o| o.values().all(|v| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty())));
+                let Ok(d) = date(text(row, "stck_bsop_date")) else {
+                    if !blank { unparsed += 1; }
+                    continue;
+                };
                 if d < day {
                     before_day = true;
                     continue;
@@ -404,7 +413,10 @@ impl BrokerProvider {
                 if d > day {
                     continue;
                 }
-                let Ok(ts) = local_ts(&day_text, text(row, "stck_cntg_hour"), zone) else { continue };
+                let Ok(ts) = local_ts(&day_text, text(row, "stck_cntg_hour"), zone) else {
+                    unparsed += 1;
+                    continue;
+                };
                 oldest = Some(oldest.map_or(ts, |old: i64| old.min(ts)));
                 if ts < lo || ts >= hi {
                     continue;

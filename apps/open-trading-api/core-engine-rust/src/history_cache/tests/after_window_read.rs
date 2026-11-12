@@ -207,3 +207,27 @@ async fn window_with_an_unreadable_row_is_not_verified_and_keeps_read_rows() {
     server.abort();
     server2.abort();
 }
+
+// R4-G4-COORD: a non-blank row whose date or time cannot be read is damaged, not padding.
+// Its position is unknown, so the window is not verified (neither data nor no-trade) and
+// the reason is in the response; an all-blank padding row is still ignored.
+#[tokio::test]
+async fn window_with_a_damaged_coordinate_row_is_not_verified() {
+    let root = FixtureRoot::new();
+    let row = |date: &str, hour: &str| json!({"stck_bsop_date":date,"stck_cntg_hour":hour,
+        "stck_oprc":100,"stck_hgpr":101,"stck_lwpr":99,"stck_prpr":100,"cntg_vol":10});
+    let blank = json!({"stck_bsop_date":"","stck_cntg_hour":"","stck_oprc":"","stck_hgpr":"","stck_lwpr":"","stck_prpr":"","cntg_vol":""});
+    for (case, rows) in [
+        ("bad time", json!([row(DAY, "173000"), row(DAY, "17xx00"), row(DAY, "152900")])),
+        ("bad date", json!([row("20261x02", "170000"), row(DAY, "152900")])),
+    ] {
+        let (base, _, server) = fixed_gateway(rows).await;
+        let out = after_window::read(root.root(), &input("153000", "200000"), &provider(&base)).await.unwrap();
+        assert_eq!((out.health, out.verified, out.reason.as_deref()), (Health::Unverified, false, Some("window_rows_unparsed")), "{case}");
+        server.abort();
+    }
+    let (base, _, server) = fixed_gateway(json!([blank, row(DAY, "152900")])).await;
+    let padded = after_window::read(root.root(), &input("153000", "200000"), &provider(&base)).await.unwrap();
+    assert_eq!((padded.health, padded.verified), (Health::NoTrade, true), "blank padding is not damage");
+    server.abort();
+}
