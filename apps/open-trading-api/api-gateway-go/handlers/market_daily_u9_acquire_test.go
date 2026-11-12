@@ -336,3 +336,47 @@ func TestDailyU9KeptValueCarriesItsQueryAsOf(t *testing.T) {
 		t.Fatalf("kept value lost its query time or invented a trade time: %+v query_as_of=%v", got, got.QueryAsOf)
 	}
 }
+
+// Only a verified finished session is kept for dailyU9FinalTTL. An unverified core
+// answer for a past date (not provided, unparsed rows, query failure) is not a finished
+// value: delivered once, it lives dailyU9LiveTTL and the next 60s poll asks once more —
+// exactly one call per poll for that date, while a verified date is not asked again.
+func TestDailyU9UnverifiedPastDateIsNotKeptAsFinished(t *testing.T) {
+	calls := map[string]int{}
+	var mu sync.Mutex
+	resetDailyU9Store()
+	original := dailyU9Fetch
+	t.Cleanup(func() { dailyU9Fetch = original; resetDailyU9Store() })
+	dailyU9Fetch = func(ctx context.Context, d *Deps, code, date string, asof time.Time) (chartCacheResponse, string) {
+		mu.Lock()
+		calls[date]++
+		mu.Unlock()
+		if date == "20261002" {
+			return chartCacheResponse{Health: "provider_not_provided", Reason: "window_rows_not_provided", AsOf: asof.UTC().Format(time.RFC3339), Bars: []chartCacheBar{}}, ""
+		}
+		return chartCacheResponse{Health: "no_trade", Verified: true, Reason: "window_no_trade", AsOf: asof.UTC().Format(time.RFC3339), Bars: []chartCacheBar{}}, ""
+	}
+	d := &Deps{RustEngine: "http://core.invalid"}
+	for poll := 0; poll < 3; poll++ {
+		rows := u9Rows("20261001", "20261002")
+		applyDailyU9(d, "005930", rows, u9Now.Add(time.Duration(poll)*time.Minute))
+		if rows[1].DailyDisplay.Reason == "장후 거래 없음" || rows[1].DailyDisplay.AfterClose != nil {
+			t.Fatalf("poll %d: unverified date shown as finished: %+v", poll, rows[1].DailyDisplay)
+		}
+		time.Sleep(200 * time.Millisecond) // a re-wanted date is acquired by the worker
+		dailyU9Store.Lock()                // the next poll is 60s later
+		for k, e := range dailyU9Store.entries {
+			e.stored = e.stored.Add(-time.Minute)
+			if !e.deliveredAt.IsZero() {
+				e.deliveredAt = e.deliveredAt.Add(-time.Minute)
+			}
+			dailyU9Store.entries[k] = e
+		}
+		dailyU9Store.Unlock()
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if calls["20261001"] != 1 || calls["20261002"] != 3 {
+		t.Fatalf("calls per date over 3 polls = %v, want verified 1 and unverified 3 (one per poll)", calls)
+	}
+}

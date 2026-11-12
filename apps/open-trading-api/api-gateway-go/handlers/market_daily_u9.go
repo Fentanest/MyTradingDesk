@@ -108,7 +108,10 @@ func dailyU9EntryFresh(e dailyU9Entry, asof time.Time) bool {
 	switch {
 	case e.fail != "":
 		return age < dailyU9FailTTL
-	case e.asof.Equal(asof) && dailyU9CompletedAsOf(asof):
+	case e.asof.Equal(asof) && dailyU9CompletedAsOf(asof) && e.r.Verified:
+		// Only a verified finished session (a confirmed no-trade window included) is
+		// kept long. An unverified core answer is a failure to read, not a result: it
+		// gets the live lifetime below and is asked again on a later poll.
 		return age < dailyU9FinalTTL
 	case e.deliveredAt.IsZero():
 		return age < dailyU9UndeliveredTTL
