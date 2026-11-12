@@ -209,6 +209,31 @@ func lastKnownDailyCloseDTOContext(ctx context.Context, d *Deps, market, axis, c
 	return out, true, ""
 }
 
+// A daily lookup that was sent and did not come back (transport/HTTP error or
+// the shared deadline) is a failed query; an empty or unusable answer is not.
+func lastKnownDailyLookupFailed(reason string) bool {
+	return reason == "history_cache_query_failed" || reason == "history_search_time_budget_exhausted"
+}
+
+// The previous regular close does not move during the day, so the confirmed
+// daily cache (one lookup per symbol per trading day) supplies the bars that the
+// per-poll observation used to carry.
+func lastKnownConfirmedRegularBars(ctx context.Context, d *Deps, market, axis, code string, now time.Time) ([]chartCacheBar, string) {
+	cacheAxis, end, exchange, valid := lastKnownDailySource(d, market, axis, code, "", now)
+	if !valid {
+		return nil, "history_cache_unavailable"
+	}
+	var cache *projectionCloseCache
+	if d != nil {
+		cache = d.projectionCloses
+	}
+	_, _, bars, reason := cache.confirmed(ctx, d, portfoliomodel.Holding{Market: market, Symbol: code, Exchange: exchange}, cacheAxis, end, "", false, now)
+	if reason != "" {
+		return nil, reason
+	}
+	return bars, ""
+}
+
 func lastKnownDailySource(d *Deps, market, axis, code, exchange string, now time.Time) (string, string, string, bool) {
 	cacheAxis := axis
 	end := now.In(kstZone).Format("2006-01-02")
@@ -695,11 +720,24 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		}
 		liveValue = &value
 	}
-	// An open axis whose requested-axis trade is fresh answers from that trade and
-	// the retained regular history; asking the broker for the daily row again on
-	// every display poll adds only latency (US g3204 is throttled to one call/s).
-	freshLiveOnAxis := liveValue != nil && liveValue.Kind == "live_tick" && liveAxis == axis && !closed && d != nil && d.RetainedHistory != nil
-	if withDaily && dailyAxis != "" && !(closed && d != nil && d.RetainedHistory != nil) && !freshLiveOnAxis {
+	// An open axis whose requested-axis trade is fresh by the same display rule
+	// that ranks it against a daily observation (actual trade time, same trading
+	// date) always wins that ranking, so the per-poll daily observation (a broker
+	// query; US g3204 is throttled to one call/s) cannot change the answer.
+	// The prior regular close it supplied comes from the day-long confirmed cache.
+	var skippedBars []chartCacheBar
+	skipDaily := false
+	if withDaily && dailyAxis != "" && liveValue != nil && liveValue.Kind == "live_tick" && liveAxis == axis && !closed && open && known && lastKnownDisplayFresh(*liveValue, now, lastKnownPollInterval(ctx)) {
+		if _, end, _, valid := lastKnownDailySource(d, market, dailyAxis, code, "", now); valid && liveValue.PriceDate == end {
+			skipDaily = true
+		}
+	}
+	if skipDaily {
+		if !regularRowsLoaded && (market == "us" || axis == "krx") {
+			bars, reason := lastKnownConfirmedRegularBars(ctx, d, market, dailyAxis, code, now)
+			dailyCloseReason, skippedBars = reason, bars
+		}
+	} else if withDaily && dailyAxis != "" && !(closed && d != nil && d.RetainedHistory != nil) {
 		value, ok, reason := lastKnownDailyCloseDTOContext(ctx, d, market, dailyAxis, code, "", "", now)
 		dailyCloseReason = reason
 		if ok {
@@ -754,6 +792,8 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 	}
 	if regularRowsLoaded {
 		selected.regularBars = regularRows
+	} else if selected.regularBars == nil {
+		selected.regularBars = skippedBars
 	}
 	{
 		value, _ := lastKnownClosedFallback(ctx, d, market, axis, code, *selected, now)
@@ -769,7 +809,7 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		}
 	}
 	lastKnownApplyRequestMetadata(d, selected, market, axis, now)
-	selected.QueryFailed = readFailed || selected.QueryFailed || state.failed || ctx.Err() != nil
+	selected.QueryFailed = readFailed || selected.QueryFailed || state.failed || ctx.Err() != nil || lastKnownDailyLookupFailed(dailyCloseReason)
 	selected.DisplayOnly = true
 	selected.DailyCloseReason = dailyCloseReason
 	lastKnownCacheClosed(ctx, d, market, axis, code, *selected, now)

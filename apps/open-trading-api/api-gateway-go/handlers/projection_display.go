@@ -438,15 +438,22 @@ func projectionDisplayPrice(ctx context.Context, deps *Deps, account portfoliomo
 
 // Both valuation closes use the same axis and adjusted provider basis.
 func projectionDailyHistory(ctx context.Context, deps *Deps, holding portfoliomodel.Holding, axis, from, to string, at time.Time) (chartCacheResponse, bool) {
+	history, reason := projectionDailyHistoryQuery(ctx, deps, holding, axis, from, to, at)
+	return history, reason == ""
+}
+
+// reason: "" ok, history_cache_unavailable = nothing can be asked for this
+// holding/axis, history_cache_query_failed = the request was sent and failed.
+func projectionDailyHistoryQuery(ctx context.Context, deps *Deps, holding portfoliomodel.Holding, axis, from, to string, at time.Time) (chartCacheResponse, string) {
 	if deps == nil || deps.RustEngine == "" {
-		return chartCacheResponse{}, false
+		return chartCacheResponse{}, "history_cache_unavailable"
 	}
 	key := chartCacheKey{Market: strings.ToLower(holding.Market), Symbol: holding.Symbol, Timeframe: "D", Adjusted: true, Session: axis}
 	source := "KIS"
 	switch key.Market {
 	case "kr":
 		if axis != "J" && axis != "NX" && axis != "UN" {
-			return chartCacheResponse{}, false
+			return chartCacheResponse{}, "history_cache_unavailable"
 		}
 		key.Axis = axis
 	case "us":
@@ -462,13 +469,13 @@ func projectionDailyHistory(ctx context.Context, deps *Deps, holding portfoliomo
 		}
 		exchange, known := normalizeDeskChartExchange(exchange)
 		if _, sessionKnown := ussession.Parse(axis); !known || !sessionKnown {
-			return chartCacheResponse{}, false
+			return chartCacheResponse{}, "history_cache_unavailable"
 		}
 		key.Axis = exchange
 		key.Session = "regular" // Provider daily prices are regular-session observations on every display axis.
 		source = "LS"
 	default:
-		return chartCacheResponse{}, false
+		return chartCacheResponse{}, "history_cache_unavailable"
 	}
 	input := struct {
 		Key     chartCacheKey `json:"key"`
@@ -479,23 +486,23 @@ func projectionDailyHistory(ctx context.Context, deps *Deps, holding portfoliomo
 	}{key, from, to, at.UTC().Format(time.RFC3339), 1}
 	body, err := json.Marshal(input)
 	if err != nil {
-		return chartCacheResponse{}, false
+		return chartCacheResponse{}, "history_cache_query_failed"
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(deps.RustEngine, "/")+"/api/history-cache", bytes.NewReader(body))
 	if err != nil {
-		return chartCacheResponse{}, false
+		return chartCacheResponse{}, "history_cache_query_failed"
 	}
 	request.Header.Set("Content-Type", "application/json")
 	response, err := httpClientFactory(10 * time.Second).Do(request)
 	if err != nil {
-		return chartCacheResponse{}, false
+		return chartCacheResponse{}, "history_cache_query_failed"
 	}
 	defer response.Body.Close()
 	var history chartCacheResponse
 	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&history) != nil || history.Key != key || history.Source != source || history.AsOf != input.AsOf {
-		return chartCacheResponse{}, false
+		return chartCacheResponse{}, "history_cache_query_failed"
 	}
-	return history, true
+	return history, ""
 }
 
 // Search recent daily windows first. KIS uses 90-date pages; reserve at most
@@ -533,12 +540,12 @@ func projectionDailyValue(parent context.Context, deps *Deps, holding portfoliom
 		if requireDate != "" && from < requireDate {
 			from = requireDate
 		}
-		history, ok := projectionDailyHistory(ctx, deps, holding, axis, from, end, at)
-		if !ok {
+		history, failure := projectionDailyHistoryQuery(ctx, deps, holding, axis, from, end, at)
+		if failure != "" {
 			if ctx.Err() != nil {
 				return "", 0, nil, "history_search_time_budget_exhausted"
 			}
-			return "", 0, nil, "history_cache_unavailable"
+			return "", 0, nil, failure
 		}
 		if includeCurrent && history.ProviderCalls > 0 && history.Health != "query_failed" {
 			for i := range history.Bars {
