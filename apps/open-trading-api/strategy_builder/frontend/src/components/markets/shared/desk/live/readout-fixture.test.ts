@@ -45,3 +45,28 @@ test("요약 칸: 폴로 배열이 교체돼 보유 봉이 버려져도 다음 �
   assert.equal(result.kind, "update");
   if (result.kind === "update") assert.equal(isNoTradeRow(result.bar), false);
 });
+
+const pollOnly = (time: number) => ({ price: 247.3, tsSec: time + 25, code: "IBM", axis: null });
+function apply(rows: DeskCandle[], held: DeskCandle | null, sample: Parameters<typeof deskLiveTickUpdate>[0]["sample"]) {
+  return deskLiveTickUpdate({ rows, held, render: render(rows), policy: "server_authority", candleAxis: null,
+    deskChart: null, code: "IBM", timeframe: "1m", sample, theme: "light" as never, market: "us" });
+}
+
+test("R2-2 체결 없는 가격 갱신(폴·저장값)은 무거래 칸을 거래 칸으로 바꾸지 않는다", () => {
+  const rows = ibmRows();
+  const result = apply(rows, null, pollOnly(rows.at(-1)!.time));
+  if (result.kind === "update") assert.equal(isNoTradeRow(result.bar), true, JSON.stringify(result.bar));
+});
+
+test("R2-2 섞인 순서: 가격 갱신 → 체결 틱은 거래 칸, 체결 틱 → 가격 갱신은 거래 칸 유지", () => {
+  const rows = ibmRows();
+  const time = rows.at(-1)!.time;
+  const afterPrice = apply(rows, null, pollOnly(time));
+  const priceBar = afterPrice.kind === "update" ? afterPrice.bar : null;
+  const trade = apply(rows, priceBar, { ...tickAt(time), axis: null });
+  assert.equal(trade.kind, "update");
+  if (trade.kind !== "update") return;
+  assert.equal(isNoTradeRow(trade.bar), false);
+  const later = apply(rows, trade.bar, pollOnly(time));
+  if (later.kind === "update") assert.equal(isNoTradeRow(later.bar), false);
+});

@@ -176,6 +176,8 @@ export function mergeLiveSample(
     low?: number;
     accVolume?: number | null;
     tradeVolume?: number | null;
+    /** 실제 체결 프레임의 체결 시각. 폴·저장값·호가 기반 가격 갱신에는 없다. */
+    tradeTs?: number | null;
   },
 ): DeskCandle {
   const price = sample.price;
@@ -187,9 +189,12 @@ export function mergeLiveSample(
     sample.accVolume != null &&
     Number.isFinite(sample.accVolume) &&
     sample.accVolume > 0;
-  // 공급자가 연 0거래량 형성 행에 실제 수신 체결이 합쳐지면 이 칸은 더 이상 무거래가 아니다.
-  // 값(거래량)은 지어내지 않고 출처만 표시해, 요약·크로스헤어가 「-」로 가리지 않게 한다.
-  const receivedIntoEmptyProviderMinute = chartIntervalMinutes(timeframe) != null && cur.volume === 0 &&
+  // 공급자가 연 0거래량 형성 행에 **실제 실시간 체결 프레임**(체결 시각·수량이 있는 틱)이 합쳐질
+  // 때만 이 칸은 더 이상 무거래가 아니다. 폴·저장값·호가 기반 가격 갱신은 무거래 칸을 거래 칸으로
+  // 바꾸지 않는다. 값(거래량)은 지어내지 않고 출처만 표시한다.
+  const realTrade = sample.tradeTs != null && Number.isFinite(sample.tradeTs) &&
+    sample.tradeVolume != null && Number.isFinite(sample.tradeVolume) && sample.tradeVolume > 0;
+  const receivedIntoEmptyProviderMinute = realTrade && chartIntervalMinutes(timeframe) != null && cur.volume === 0 &&
     cur.origin !== "live" && cur.origin !== "socket_partial";
   return {
     ...cur,

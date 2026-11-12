@@ -2062,18 +2062,16 @@ fn expected_minute_bucket(now: i64, minutes: u32) -> i64 {
     let step = i64::from(minutes.max(1));
     let local = us_session::local_naive_from_epoch(now);
     let minute_of_day = i64::from(local.time().hour() * 60 + local.time().minute());
-    let start = minute_of_day.div_euclid(step) * step;
-    local
-        .date()
-        .and_hms_opt((start / 60) as u32, (start % 60) as u32, 0)
-        .map(us_session::local_naive_to_epoch)
-        .unwrap_or_else(|| now.div_euclid(step * 60) * step * 60)
+    let into_bucket = (minute_of_day - minute_of_day.div_euclid(step) * step) * 60 + i64::from(local.time().second());
+    // 현지 시각을 다시 epoch 로 되돌리지 않고 실제 경과 시간만큼 빼 — 가을 전환의 두 번째 01:xx(EST)
+    // 처럼 현지 시각이 모호한 구간에서도 값이 어긋나지 않는다.
+    now - into_bucket
 }
 
-/// 현재 봉 없음 진단 로그의 마지막 (세션, 기대 칸). 같은 상태는 다시 찍지 않는다.
-static MISSING_LOGGED: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, (String, Option<i64>)>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+/// 현재 봉 없음 진단 로그로 이미 남긴 상태 집합(주기·세션·기대 칸·마지막 봉·조회 결과). 종목이
+/// 섞여 번갈아 와도 같은 상태는 다시 찍지 않는다. 집합이 커지면 비운다(진단용, 상한 512).
+static MISSING_LOGGED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
 
 fn finalize_current_bar_authority(
     prov: &mut Provenance,
@@ -2118,28 +2116,24 @@ fn finalize_current_bar_authority(
         .map(|ts| ts.to_string())
         .unwrap_or_else(|| session.trading_date.clone());
     prov.state_as_of = rfc3339_epoch(now);
-    {
-        // 「있어야 할 현재 봉이 없다」는 판정 근거 실측 기록(식별 정보 없음). 상태(세션·기대 칸)가
-        // 바뀔 때만 한 줄 남긴다 — 무거래, 조회 지연, 칸 경계 불일치가 이 값으로 갈린다.
-        let key = format!("{period}|{ncnt:?}");
+    if current_view.state == "missing_retryable" {
+        // 「있어야 할 현재 봉이 없다」는 판정 근거 실측 기록(식별 정보 없음). 상태가 처음 보일 때만 한 줄.
+        let line = format!(
+            "us chart current bar missing: period={period} ncnt={ncnt:?} session={} expected_ts={:?} last_bar_ts={:?} bars={} live_leg={} live_rows={} provider_error_class={}",
+            session.code,
+            expected_ts,
+            candles.last().map(|bar| bar.ts),
+            candles.len(),
+            prov.live_leg_outcome,
+            prov.live_leg_rows,
+            prov.provider_error_class,
+        );
         let mut logged = MISSING_LOGGED.lock().unwrap_or_else(|e| e.into_inner());
-        if current_view.state == "missing_retryable" {
-            let state = (session.code.to_string(), expected_ts);
-            if logged.get(&key) != Some(&state) {
-                tracing::info!(
-                    "us chart current bar missing: period={period} ncnt={ncnt:?} session={} expected_ts={:?} last_bar_ts={:?} bars={} live_leg={} live_rows={} provider_error_class={}",
-                    session.code,
-                    expected_ts,
-                    candles.last().map(|bar| bar.ts),
-                    candles.len(),
-                    prov.live_leg_outcome,
-                    prov.live_leg_rows,
-                    prov.provider_error_class,
-                );
-                logged.insert(key, state);
-            }
-        } else {
-            logged.remove(&key);
+        if logged.len() >= 512 {
+            logged.clear();
+        }
+        if logged.insert(line.clone()) {
+            tracing::info!("{line}");
         }
     }
     prov.current_bar_finality = current_bar_finality(period, ncnt, current.is_some(), now);
@@ -5619,6 +5613,30 @@ mod tests {
                 assert_eq!(expected_minute_bucket(now, minutes), now.div_euclid(step) * step, "{minutes}m");
             }
         }
+    }
+
+    /// 가을 전환일의 두 번째 01:30(EST, 06:30Z)에서도 기대 칸은 실제 경과 시간 기준으로 맞다.
+    #[test]
+    fn expected_minute_bucket_is_exact_in_the_repeated_fall_back_hour() {
+        let at = chrono::DateTime::parse_from_rfc3339("2026-11-01T06:30:00Z").unwrap().timestamp();
+        assert_eq!(expected_minute_bucket(at, 1), at);
+        assert_eq!(expected_minute_bucket(at, 60), at - 1800);
+        assert_eq!(expected_minute_bucket(at + 59, 1), at);
+    }
+
+    /// 종목이 번갈아 와도(A→B→A) 같은 진단 상태는 한 번만 기록 대상이 된다.
+    #[test]
+    fn missing_bar_log_state_is_deduplicated_across_symbols() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-12T15:30:00Z").unwrap().timestamp();
+        let a = fetch_with(vec![bar("20261112", "090000")]);
+        let b = fetch_with(vec![bar("20261112", "090000"), bar("20261112", "093000")]);
+        let run = |r: &ChartResult| {
+            let mut r = ChartResult { fetch: r.fetch.clone(), prov: r.prov.clone() };
+            finalize_current_bar_authority(&mut r.prov, &r.fetch.candles, "D", Some(1), now);
+        };
+        let before = MISSING_LOGGED.lock().unwrap().len();
+        run(&a); run(&b); run(&a);
+        assert_eq!(MISSING_LOGGED.lock().unwrap().len(), before + 2);
     }
 
     /// 겨울 05:00 ET, 공급자 격자의 현재 봉(04:00 시작)이 120·240분에서 present 여야 한다.
