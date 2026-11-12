@@ -294,8 +294,8 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
         const referenceDisplay=display[candidate.code];
         if(referenceDisplay&&candidate.referenceTradingDate){display[candidate.code]=withQuoteReference(referenceDisplay,candidate);displayChanged=true;}
         const previousDisplay=display[candidate.code];
-        if(previousDisplay&&candidate.requestedAxis===axis&&(previousDisplay.requestedAxis!==axis||previousDisplay.requestedAxisOpen!==candidate.requestedAxisOpen||previousDisplay.requestedAxisDate!==candidate.requestedAxisDate)){
-          display[candidate.code]={...previousDisplay,requestedAxis:axis,requestedAxisOpen:candidate.requestedAxisOpen,requestedAxisDate:candidate.requestedAxisDate};displayChanged=true;
+        if(previousDisplay&&candidate.requestedAxis===axis&&(previousDisplay.requestedAxis!==axis||previousDisplay.requestedAxisOpen!==candidate.requestedAxisOpen||previousDisplay.requestedAxisDate!==candidate.requestedAxisDate||previousDisplay.requestedAxisStart!==candidate.requestedAxisStart)){
+          display[candidate.code]={...previousDisplay,requestedAxis:axis,requestedAxisOpen:candidate.requestedAxisOpen,requestedAxisDate:candidate.requestedAxisDate,requestedAxisStart:candidate.requestedAxisStart};displayChanged=true;
         }
         const displayed=display[candidate.code];
         if(!displayed||displayQuoteAfter(candidate,displayed,axis,axisState,pollIntervalMs)){

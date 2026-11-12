@@ -17,6 +17,7 @@ import (
 )
 
 type lastKnownPriceDTO struct {
+	RequestedAxisStart          *string `json:"requested_axis_start_at,omitempty"`
 	RequestedAxisIncomplete     bool    `json:"requested_axis_incomplete,omitempty"`
 	RequestedAxisEnd            *string `json:"requested_axis_end_at,omitempty"`
 	RequestedAxisFallbackBefore *string `json:"requested_axis_fallback_before,omitempty"`
@@ -225,6 +226,7 @@ func lastKnownDailySource(d *Deps, market, axis, code, exchange string, now time
 	} else {
 		return "", "", "", false
 	}
+	end = lastKnownDailyDateLimit(d, market, axis, end, now)
 	return cacheAxis, end, exchange, true
 }
 
@@ -634,6 +636,11 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 	var selected *lastKnownPriceDTO
 	open, known := lastKnownAxisContinuousState(d, market, axis, now)
 	after := func(candidate, current lastKnownPriceDTO) bool {
+		if known && !open {
+			if prefer, ok := lastKnownConfirmedClosePreference(d, market, axis, candidate, current, now); ok {
+				return prefer
+			}
+		}
 		return lastKnownDisplayAfter(candidate, current, axis, now, lastKnownPollInterval(ctx), open && known)
 	}
 	var retained *lastKnownPriceDTO
@@ -738,6 +745,12 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 			selected.PreviousClose, selected.Change, selected.ChangePct = &base, &change, &rate
 		}
 	}
+	if selected.Source == "daily_close" && selected.QuoteAxis == axis && known && !open {
+		if end, valid := lastKnownDailySessionEnd(d, market, axis, selected.PriceDate, now); valid {
+			value := end.UTC().Format(time.RFC3339Nano)
+			selected.RequestedAxisEnd = &value
+		}
+	}
 	selected.RequestedAxis = axis
 	selected.RequestedAxisDate = now.In(kstZone).Format("2006-01-02")
 	if market == "us" {
@@ -745,6 +758,10 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 	}
 	if known {
 		selected.RequestedAxisOpen = &open
+	}
+	if start, valid := lastKnownDailySessionStart(d, market, axis, selected.RequestedAxisDate); valid {
+		value := start.UTC().Format(time.RFC3339Nano)
+		selected.RequestedAxisStart = &value
 	}
 	selected.QueryFailed = readFailed || selected.QueryFailed
 	selected.DisplayOnly = true

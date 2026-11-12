@@ -58,10 +58,22 @@ export function withQuoteAxisProof(price:DeskLiveQuoteSnapshot,proof?:DeskLiveQu
  if(!proof?.requestedAxis||price.requestedAxisEnd!=null||price.requestedAxis!=null&&price.requestedAxis!==proof.requestedAxis)return price;
  const healed=price.axis===proof.requestedAxis&&proof.requestedAxisEnd!=null&&reachedAxisClose(price,proof.requestedAxisEnd,proof.pollIntervalMs??0);
  return {...price,requestedAxis:proof.requestedAxis,requestedAxisOpen:proof.requestedAxisOpen,requestedAxisDate:proof.requestedAxisDate,
-  requestedAxisIncomplete:proof.requestedAxisIncomplete&&!healed,requestedAxisEnd:proof.requestedAxisEnd,requestedAxisFallbackBefore:healed?null:proof.requestedAxisFallbackBefore};
+  requestedAxisStart:proof.requestedAxisStart,requestedAxisIncomplete:proof.requestedAxisIncomplete&&!healed,requestedAxisEnd:proof.requestedAxisEnd,requestedAxisFallbackBefore:healed?null:proof.requestedAxisFallbackBefore};
 }
 /** Source cadence is an adapter input, never a new freshness setting. */
 export function preferQuoteObservation(candidate:DeskLiveQuoteSnapshot,current:DeskLiveQuoteSnapshot,axis:DeskLiveAxis|null,pollMs:number,now:number,continuous=false):boolean|null {
+ const proof=current.requestedAxis===axis&&current.requestedAxisStart!=null?current:candidate.requestedAxis===axis?candidate:null;
+ if(proof?.requestedAxisStart!=null&&now<proof.requestedAxisStart){
+  const premature=(q:DeskLiveQuoteSnapshot)=>q.axis===axis&&q.source.startsWith('daily_')&&q.priceDate>=(proof.requestedAxisDate??'');
+  if(premature(candidate))return false;if(premature(current))return true;
+ }
+ const close=candidate.source==='daily_close'?candidate:current.source==='daily_close'?current:null;
+ if(close?.requestedAxis===axis&&close.requestedAxisOpen===false&&close.requestedAxisEnd!=null
+   &&!(close.requestedAxisStart!=null&&now>=close.requestedAxisStart&&close.priceDate<(close.requestedAxisDate??''))){
+  const other=close===candidate?current:candidate;
+  const at=other.quotedAt??other.basisStart;
+  if(other.source!=='daily_close'&&other.axis===axis&&other.priceDate===close.priceDate&&at!=null&&at<close.requestedAxisEnd)return close===candidate;
+ }
  const closed=closedAxisPreference(candidate,current,axis,pollMs);if(closed!=null)return closed;
  if(!continuous){if((candidate.axis===axis)!==(current.axis===axis))return candidate.axis===axis;return null;}
  const a=quoteObservationFresh(candidate,now,pollMs),b=quoteObservationFresh(current,now,pollMs);

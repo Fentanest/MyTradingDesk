@@ -554,6 +554,7 @@ export type LastKnownPriceQuote = {
   requested_axis?: string;
   requested_axis_open?: boolean|null;
   requested_axis_date?: string;
+  requested_axis_start_at?: string;
   requested_axis_incomplete?: boolean;
   requested_axis_end_at?: string;
   requested_axis_fallback_before?: string;
@@ -643,6 +644,7 @@ export function decodeLastKnownPrices(value: unknown): LastKnownPricesResponse {
       (quote.requested_axis_date !== undefined && typeof quote.requested_axis_date!=="string") ||
       (quote.requested_axis !== undefined && typeof quote.requested_axis!=="string") ||
       (quote.requested_axis_open != null && typeof quote.requested_axis_open!=="boolean") ||
+      (quote.requested_axis_start_at !== undefined && !lastKnownTimestamp(quote.requested_axis_start_at)) ||
       (quote.requested_axis_incomplete !== undefined && typeof quote.requested_axis_incomplete!=="boolean") ||
       (quote.requested_axis_end_at !== undefined && !lastKnownTimestamp(quote.requested_axis_end_at)) ||
       (quote.requested_axis_fallback_before !== undefined && !lastKnownTimestamp(quote.requested_axis_fallback_before)) ||
