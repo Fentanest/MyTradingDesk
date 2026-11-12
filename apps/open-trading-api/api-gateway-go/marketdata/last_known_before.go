@@ -39,6 +39,7 @@ func (r *LastKnownReader) ReadManyBefore(assetKind, market string, symbols, axes
 	if total > lastKnownMaxDirectory {
 		return nil, errors.New("last-known store exceeds reader bound")
 	}
+	var sums [2][sha256.Size]byte
 	for i, name := range []string{"checkpoint.jsonl", "journal.jsonl"} {
 		info := files[i]
 		if info == nil {
@@ -47,7 +48,7 @@ func (r *LastKnownReader) ReadManyBefore(assetKind, market string, symbols, axes
 		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
 			return nil, errors.New("store file is not regular")
 		}
-		_, _, err = readLastKnownReaderSnapshot(filepath.Join(r.root, name), info, 0, [sha256.Size]byte{}, func(record LastKnownRecord) error {
+		sums[i], _, err = readLastKnownReaderSnapshot(filepath.Join(r.root, name), info, 0, [sha256.Size]byte{}, func(record LastKnownRecord) error {
 			if record.AssetKind != assetKind || record.Market != market || record.RecordKind != kind || !wanted[record.Symbol] || !allowed[record.QuoteAxis] || record.QuotedAt == nil {
 				return nil
 			}
@@ -65,8 +66,11 @@ func (r *LastKnownReader) ReadManyBefore(assetKind, market string, symbols, axes
 			return nil, err
 		}
 	}
-	after, again, _, err := r.statLocked()
-	if err != nil || after != fingerprint || !sameLastKnownFiles(files, again) {
+	valid, err := r.capturedGenerationValid(fingerprint, files, sums)
+	if err != nil {
+		return nil, err
+	}
+	if !valid {
 		return nil, errors.New("last-known files changed during historical read")
 	}
 	return out, nil

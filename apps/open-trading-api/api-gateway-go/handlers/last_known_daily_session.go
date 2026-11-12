@@ -87,6 +87,10 @@ func lastKnownDailySessionEnd(d *Deps, market, axis, date string, now time.Time)
 // An actual tick before the close cannot displace that session's confirmed D
 // close. Timed after-hours observations keep their original existing priority.
 func lastKnownConfirmedClosePreference(d *Deps, market, axis string, candidate, current lastKnownPriceDTO, now time.Time) (bool, bool) {
+	// Unified is the last actual observation, not a regular-close series.
+	if market == "kr" && axis == "unified" {
+		return false, false
+	}
 	daily, other := current, candidate
 	candidateDaily := candidate.Source == "daily_close"
 	if candidateDaily {
