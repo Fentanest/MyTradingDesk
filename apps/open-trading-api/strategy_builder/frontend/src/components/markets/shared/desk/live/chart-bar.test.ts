@@ -139,3 +139,31 @@ test('E-13: new buckets use only received batch trades for OHLCV', async () => {
   assert.deepEqual([receiptOnly.batchOpen, receiptOnly.batchHigh, receiptOnly.batchLow, receiptOnly.tradeVolume], [107,107,107,2]);
   assert.deepEqual(values(rows[0]), [5940, 100, 110, 90, 105, 1000]);
 });
+
+test('R3-2: a late actual trade of the previous cell does not mark the new V0 provider cell traded (KR·US common)', async () => {
+  const { deskFormingRender, deskLiveTickUpdate } = await import('./forming-render');
+  const { isNoTradeRow } = await import('./minute-display-candles');
+  // 2026-11-12 10:01 KST provider forming 1m bar with volume 0; trade at 10:00:59 (qty 3) received 10:01:01.
+  const time = Date.parse('2026-11-12T01:01:00Z') / 1000;
+  for (const [market, axis] of [['kr', 'J'], ['us', 'regular']] as const) {
+    const rows: DeskCandle[] = [bar({ time, open: 100, high: 100, low: 100, close: 100, volume: 0, origin: 'ls', finality: 'forming' })];
+    const before = JSON.stringify(rows);
+    const result = deskLiveTickUpdate({
+      rows, held: null, render: deskFormingRender({ rows, forming: null, timeframe: '1m', theme: 'light', market }),
+      policy: 'server_authority', candleAxis: axis, deskChart: null, code: '005930', timeframe: '1m', theme: 'light', market,
+      sample: { code: '005930', price: 101, tsSec: time + 1, tradeTs: time - 1, tradeVolume: 3, axis },
+    });
+    assert.equal(result.kind, 'none', `${market}: the 10:00:59 trade belongs to the 10:00 cell`);
+    assert.equal(rows[0].origin, 'ls');
+    assert.equal(isNoTradeRow(rows[0]), true);
+    assert.equal(JSON.stringify(rows), before, 'official rows unchanged');
+    // The same trade inside the 10:01 cell still marks it received without inventing volume.
+    const own = deskLiveTickUpdate({
+      rows, held: null, render: deskFormingRender({ rows, forming: null, timeframe: '1m', theme: 'light', market }),
+      policy: 'server_authority', candleAxis: axis, deskChart: null, code: '005930', timeframe: '1m', theme: 'light', market,
+      sample: { code: '005930', price: 101, tsSec: time + 2, tradeTs: time + 1, tradeVolume: 3, axis },
+    });
+    assert.equal(own.kind, 'update');
+    if (own.kind === 'update') { assert.equal(own.bar.volume, 0); assert.equal(isNoTradeRow(own.bar), false); }
+  }
+});
