@@ -311,6 +311,7 @@ func TestReviewP3CU9KeepsKRXAxis(t *testing.T) {
 	// The current J slot contract can omit aftermarket. Even a healthy
 	// regular-only J response must leave the U9 after price unavailable, with V intact.
 	missingAfter = true
+	resetDailyU9Store() // same date, different source response: do not reuse the earlier result
 	applyDailyU9(&Deps{RustEngine: server.URL}, "005930", rows, day.Add(21*time.Hour))
 	if seen != "J" || rows[0].DailyDisplay.AfterClose != nil || rows[0].DailyDisplay.Reason == "" || rows[0].V != 11501250 {
 		t.Fatal("missing J after minutes replaced or treated as zero", seen, rows[0])
