@@ -986,3 +986,129 @@ fn r3_index_io_is_not_content_damage_or_an_eviction_target() {
     assert!(status(&root.0).unreclaimable_bytes > 0);
     assert!(status(&root.0).issues.iter().any(|i| i.kind == "index_io"));
 }
+
+#[test]
+fn r4_damage_is_evicted_before_an_older_healthy_coordinate() {
+    let root = Root::new();
+    let bad = request("PRIORITY_BAD");
+    let healthy = request("PRIORITY_HEALTHY");
+    let source = batch(20);
+    write_received(&root.0, &bad, &source, None).unwrap();
+    write_received(&root.0, &healthy, &source, None).unwrap();
+    let good_dir = directory(&root.0, &healthy.key).unwrap();
+    let mut index = read_index(&good_dir, &healthy.key).unwrap().unwrap();
+    index.last_used_at = Utc::now() - chrono::Duration::hours(1);
+    atomic(&index_at(&good_dir), &serde_json::to_vec(&index).unwrap()).unwrap();
+    let bad_dir = directory(&root.0, &bad.key).unwrap();
+    std::fs::write(index_at(&bad_dir), b"{garbage").unwrap();
+    let limit = scan(&root.0)
+        .unwrap()
+        .iter()
+        .filter(|c| c.id == healthy.key.file_id().unwrap())
+        .map(|c| c.bytes)
+        .sum::<u64>()
+        + 1;
+    make_room(&root.0, 0, limit).unwrap();
+    assert!(
+        !bad_dir.exists(),
+        "damaged data must leave before older usable data"
+    );
+    assert_eq!(
+        load_native(&root.0, &healthy.key, false)
+            .unwrap()
+            .unwrap()
+            .saved
+            .bars,
+        source.bars.values().copied().collect::<Vec<_>>()
+    );
+}
+#[test]
+fn r4_recovery_and_eviction_history_survives_later_reads_and_writes() {
+    for kind in ["recovered_index", "evicted_index"] {
+        let root = Root::new();
+        let r = request("HISTORY");
+        let other = request("HISTORY_OTHER");
+        let source = batch(20);
+        write_received(&root.0, &r, &source, None).unwrap();
+        let path = index_at(&directory(&root.0, &r.key).unwrap());
+        std::fs::write(&path, b"{garbage").unwrap();
+        if kind == "recovered_index" {
+            write_received(&root.0, &r, &source, None).unwrap()
+        } else {
+            make_room(&root.0, 0, 0).unwrap();
+        }
+        assert!(status(&root.0)
+            .issues
+            .iter()
+            .any(|i| i.path == path.to_string_lossy() && i.kind == kind));
+        write_received(&root.0, &r, &source, None).unwrap();
+        load_native(&root.0, &r.key, true).unwrap();
+        write_received(&root.0, &other, &source, None).unwrap();
+        load_native(&root.0, &r.key, true).unwrap();
+        assert!(
+            status(&root.0)
+                .issues
+                .iter()
+                .any(|i| i.path == path.to_string_lossy() && i.kind == kind),
+            "{kind} must survive touch and later commits"
+        );
+    }
+}
+#[test]
+fn r4_healthy_legacy_file_is_not_bundled_with_damaged_native_directory() {
+    let root = Root::new();
+    let r = request("LEGACY_GOOD");
+    let old = request("OLDER_NORMAL");
+    let source = batch(20);
+    write_received(&root.0, &r, &source, None).unwrap();
+    write_received(&root.0, &old, &source, None).unwrap();
+    let old_dir = directory(&root.0, &old.key).unwrap();
+    let mut index = read_index(&old_dir, &old.key).unwrap().unwrap();
+    index.last_used_at = Utc::now() - chrono::Duration::hours(1);
+    atomic(&index_at(&old_dir), &serde_json::to_vec(&index).unwrap()).unwrap();
+    let path = Path::new(&root.0)
+        .join("history-cache")
+        .join(format!("{}.json", r.key.file_id().unwrap()));
+    let bytes = serde_json::to_vec(&Saved {
+        key: r.key.clone(),
+        bars: source.bars.values().take(2).copied().collect(),
+        pending_before: None,
+        covered_from: None,
+        first_supplied_ts: None,
+        krx_finality_version: 0,
+    })
+    .unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    super::super::load_legacy(&path, &r.key).unwrap();
+    let native = directory(&root.0, &r.key).unwrap();
+    std::fs::write(index_at(&native), b"{garbage").unwrap();
+    let usage = usage_path(&root.0, &r.key.file_id().unwrap());
+    let legacy_bytes =
+        std::fs::metadata(&path).unwrap().len() + std::fs::metadata(&usage).unwrap().len();
+    let old_bytes = scan(&root.0)
+        .unwrap()
+        .iter()
+        .filter(|c| c.id == old.key.file_id().unwrap())
+        .map(|c| c.bytes)
+        .sum::<u64>();
+    make_room(&root.0, 0, old_bytes + legacy_bytes + 1).unwrap();
+    assert!(!native.exists());
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        bytes,
+        "normal legacy bytes cannot be evicted as damaged native data"
+    );
+    assert!(old_dir.exists());
+    assert!(usage.exists());
+    make_room(&root.0, 0, legacy_bytes + 1).unwrap();
+    assert!(
+        !old_dir.exists(),
+        "legacy sidecar belongs to its own normal LRU order"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    make_room(&root.0, 0, 0).unwrap();
+    assert!(
+        !path.exists() && !usage.exists(),
+        "legacy remains eligible for normal unprotected LRU"
+    );
+}

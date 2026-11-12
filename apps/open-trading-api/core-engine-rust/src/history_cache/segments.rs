@@ -512,7 +512,7 @@ struct Candidate {
     reclaimable: bool,
 }
 fn scan(root: &str) -> Result<Vec<Candidate>> {
-    let mut entries = BTreeMap::<String, Candidate>::new();
+    let mut entries = Vec::<Candidate>::new();
     let legacy = Path::new(root).join("history-cache");
     if legacy.exists() {
         for e in std::fs::read_dir(&legacy)? {
@@ -521,18 +521,28 @@ fn scan(root: &str) -> Result<Vec<Candidate>> {
                 let path = e.path();
                 let id = path.file_stem().unwrap().to_string_lossy().into_owned();
                 let m = e.metadata()?;
-                entries.insert(
-                    id.clone(),
-                    Candidate {
-                        id: id.clone(),
-                        paths: vec![path],
-                        used: m.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                        bytes: m.len(),
-                        pinned: protected(root, &id),
-                        quarantined: false,
-                        reclaimable: true,
-                    },
-                );
+                let mut candidate = Candidate {
+                    id: id.clone(),
+                    paths: vec![path],
+                    used: m.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                    bytes: m.len(),
+                    pinned: protected(root, &id),
+                    quarantined: false,
+                    reclaimable: true,
+                };
+                // The legacy price file has its own usage clock. Damage to
+                // the native index cannot promote this healthy file to bad data.
+                let usage = usage_path(root, &id);
+                match std::fs::metadata(&usage) {
+                    Ok(meta) => {
+                        candidate.used = candidate.used.max(meta.modified()?);
+                        candidate.bytes += meta.len();
+                        candidate.paths.push(usage);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => issue(root, &usage, "usage_io", &e.into()),
+                }
+                entries.push(candidate);
             }
         }
     }
@@ -577,7 +587,12 @@ fn scan(root: &str) -> Result<Vec<Candidate>> {
                         },
                         &error,
                     );
-                    (SystemTime::UNIX_EPOCH, true, error.is::<Corrupt>())
+                    // The index no longer proves its usage clock. Its file
+                    // mtime is only a fallback within the damaged-data tier.
+                    let modified = std::fs::metadata(index_at(&path))
+                        .and_then(|m| m.modified())
+                        .unwrap_or(SystemTime::UNIX_EPOCH);
+                    (modified, true, error.is::<Corrupt>())
                 }
             };
             let bytes = std::fs::read_dir(&path)?
@@ -585,36 +600,20 @@ fn scan(root: &str) -> Result<Vec<Candidate>> {
                 .collect::<std::io::Result<Vec<_>>>()?
                 .into_iter()
                 .sum::<u64>();
-            let entry = entries.entry(id.clone()).or_insert(Candidate {
+            entries.push(Candidate {
                 id: id.clone(),
-                paths: vec![],
-                used: SystemTime::UNIX_EPOCH,
-                bytes: 0,
+                paths: vec![path],
+                used: used_at,
+                bytes,
                 pinned: protected(root, &id),
-                quarantined: false,
-                reclaimable: true,
+                quarantined,
+                reclaimable,
             });
-            entry.used = entry.used.max(used_at);
-            entry.quarantined = quarantined;
-            entry.reclaimable = reclaimable;
-            entry.bytes += bytes;
-            entry.paths.push(path);
         }
     }
-    for (id, entry) in &mut entries {
-        let path = usage_path(root, id);
-        match std::fs::metadata(&path) {
-            Ok(meta) => {
-                entry.used = entry.used.max(meta.modified()?);
-                entry.bytes += meta.len();
-                entry.paths.push(path);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => issue(root, &path, "usage_io", &e.into()),
-        }
-    }
-    Ok(entries.into_values().collect())
+    Ok(entries)
 }
+
 fn make_room(root: &str, incoming: u64, limit: u64) -> Result<Status> {
     let mut candidates = scan(root)?;
     candidates.sort_by_key(|c| (!c.quarantined, c.used));
