@@ -97,6 +97,9 @@ func storeMarketCache(key, trID string, payload fiber.Map, ttl, staleTTL time.Du
 
 // storeOverseasChartCacheUntil never extends acquisition authority after a wait.
 func storeOverseasChartCacheUntil(key, trID string, payload fiber.Map, freshUntil, staleUntil time.Time) bool {
+	if transientChartPrefix(payload["truncated"] == true, asString(payload["truncated_reason"])) {
+		return false
+	}
 	marketDataCache.mu.Lock()
 	defer marketDataCache.mu.Unlock()
 	now := overseasChartNow()
@@ -111,6 +114,9 @@ func loadOverseasChartCache(key string, stale bool) (marketCacheEntry, bool) {
 	marketDataCache.mu.RLock()
 	defer marketDataCache.mu.RUnlock()
 	entry, ok := marketDataCache.items[key]
+	if transientChartPrefix(entry.payload["truncated"] == true, asString(entry.payload["truncated_reason"])) {
+		return marketCacheEntry{}, false
+	}
 	deadline := entry.expiresAt
 	if stale {
 		deadline = entry.staleUntil

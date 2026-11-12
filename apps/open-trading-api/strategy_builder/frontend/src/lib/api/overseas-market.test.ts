@@ -776,3 +776,17 @@ test("주기가 다르면 별도 조회다(캐시 키가 섞이지 않는다)", 
   });
   assert.equal(urls.length, 2);
 });
+
+
+test("temporary period prefix is returned but the next read actually retries", async () => {
+  let count=0;
+  const urls=installFetch(() => chartPayload([dailyBar("20260807",313)], {
+    period:"W", current_bar_state:"not_expected", truncated:++count===1,
+    truncated_reason:count===1?"provider_query_failed: g3204/W HTTP 500 IGW00201":"",
+    cache:{expires_at:Math.floor(Date.now()/1000)+600,client_ttl_sec:600},
+  }));
+  const args={symbol:"RETRYW",exchange:"NAS",period:"W"};
+  assert.equal((await getOverseasLsChart(args)).truncated,true);
+  assert.equal((await getOverseasLsChart(args)).truncated,false);
+  assert.equal(urls.length,2);
+});
