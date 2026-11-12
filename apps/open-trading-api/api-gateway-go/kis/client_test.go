@@ -245,7 +245,9 @@ func TestKISBusinessResponseRequiresProviderCodeAndJSONSchema(t *testing.T) {
 	}
 }
 
-func TestDegateReadsIgnoreOriginAndCollectionPeriodButOrdersStayProtected(t *testing.T) {
+// Orders stay protected: an order TR needs an explicit execution/manual origin
+// whatever the HTTP method.
+func TestOrderTRsStayProtectedWithoutExplicitOrigin(t *testing.T) {
 	var sends int
 	expiry := time.Now().In(time.FixedZone("KST", 9*3600)).Add(time.Hour).Format("2006-01-02 15:04:05")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -254,31 +256,153 @@ func TestDegateReadsIgnoreOriginAndCollectionPeriodButOrdersStayProtected(t *tes
 			return
 		}
 		sends++
-		w.Write([]byte(`{"rt_cd":"0","output":{"value":"123"}}`))
+		w.Write([]byte(`{"rt_cd":"0","output":{}}`))
 	}))
 	defer server.Close()
 	client := NewClient(auth.NewManager(&config.Config{MyApp: "fixture", MySec: "fixture", ProdUrl: server.URL}))
-	for _, tc := range []struct {
-		origin, path, tr string
-		q                map[string]string
-	}{
-		{"", "/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100", nil},
-		{"market_data", "/uapi/domestic-stock/v1/trading/inquire-balance", "TTTC8434R", nil},
-		{"history_cache", "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice", "FHKST03010100", map[string]string{"FID_PERIOD_DIV_CODE": "Y"}},
-	} {
-		raw, err := client.Call(auth.WithKISOrigin(context.Background(), tc.origin), "", "prod", "GET", tc.path, tc.tr, tc.q, nil)
-		if err != nil || !strings.Contains(string(raw), `"123"`) {
-			t.Fatalf("read=%s err=%v raw=%s", tc.origin, err, raw)
-		}
-	}
-	if sends != 3 {
-		t.Fatalf("read sends=%d", sends)
-	}
 	for _, method := range []string{"POST", "GET"} {
 		_, err := client.Call(context.Background(), "", "prod", method, "/uapi/domestic-stock/v1/trading/order-cash", "TTTC0802U", nil, nil)
-		if err == nil || sends != 3 {
+		if err == nil || sends != 0 {
 			t.Fatalf("order sent: %s count=%d err=%v", method, sends, err)
 		}
+	}
+}
+
+func TestCallWithHeadersRejectsUnclassifiedOriginBeforeNetwork(t *testing.T) {
+	t.Parallel()
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		requests++
+	}))
+	defer server.Close()
+	manager := auth.NewManager(&config.Config{MyApp: "app", MySec: "secret", ProdUrl: server.URL})
+	client := NewClient(manager)
+	_, _, err := client.CallWithHeaders(
+		context.Background(), "alice", "prod", http.MethodGet, "/uapi/test", "TEST", nil, nil, nil,
+	)
+	if err == nil {
+		t.Fatal("unclassified KIS request must fail closed")
+	}
+	if requests != 0 {
+		t.Fatalf("unclassified request reached network: %d", requests)
+	}
+}
+
+func TestCallWithHeadersRejectsUnallowlistedAutomaticMarketDataOriginBeforeNetwork(t *testing.T) {
+	t.Parallel()
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		requests++
+	}))
+	defer server.Close()
+	manager := auth.NewManager(&config.Config{MyApp: "app", MySec: "secret", ProdUrl: server.URL})
+	client := NewClient(manager)
+	_, _, err := client.CallWithHeaders(
+		auth.WithKISOrigin(context.Background(), "market_data"),
+		"alice", "prod", http.MethodGet, "/uapi/test", "TEST", nil, nil, nil,
+	)
+	if err == nil {
+		t.Fatal("automatic KIS market-data origin must fail closed")
+	}
+	if requests != 0 {
+		t.Fatalf("automatic market-data request reached network: %d", requests)
+	}
+}
+
+func TestAutomaticMarketDataAllowlistIsExact(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		method  string
+		path    string
+		trID    string
+		allowed bool
+	}{
+		{"product daily", http.MethodGet, "/uapi/domestic-futureoption/v1/quotations/inquire-daily-fuopchartprice", "FHKIF03020100", true},
+		{"product minute", http.MethodGet, "/uapi/domestic-futureoption/v1/quotations/inquire-time-fuopchartprice", "FHKIF03020200", true},
+		{"bond daily", http.MethodGet, "/uapi/domestic-bond/v1/quotations/inquire-daily-itemchartprice", "FHKBJ773701C0", true},
+		{"product cross tuple", http.MethodGet, "/uapi/domestic-futureoption/v1/quotations/inquire-time-fuopchartprice", "FHKIF03020100", false},
+		{"product write denied", http.MethodPost, "/uapi/domestic-futureoption/v1/quotations/inquire-time-fuopchartprice", "FHKIF03020200", false},
+		{"0403", http.MethodGet, "/uapi/domestic-stock/v1/quotations/inquire-investor-time-by-market", "FHPTJ04030000", true},
+		{"0433", http.MethodGet, "/uapi/domestic-stock/v1/quotations/frgnmem-pchs-trend", "FHKST644400C0", true},
+		{"0416", http.MethodGet, "/uapi/domestic-stock/v1/quotations/investor-trend-estimate", "HHPTJ04160200", true},
+		{"0440", http.MethodGet, "/uapi/domestic-stock/v1/quotations/foreign-institution-total", "FHPTJ04400000", true},
+		{"wrong method", http.MethodPost, "/uapi/domestic-stock/v1/quotations/investor-trend-estimate", "HHPTJ04160200", false},
+		{"wrong path", http.MethodGet, "/uapi/domestic-stock/v1/quotations/inquire-price", "HHPTJ04160200", false},
+		{"wrong tr", http.MethodGet, "/uapi/domestic-stock/v1/quotations/investor-trend-estimate", "FHKST01010100", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := allowedAutomaticMarketData(tc.method, tc.path, tc.trID); got != tc.allowed {
+				t.Fatalf("allowedAutomaticMarketData() = %v, want %v", got, tc.allowed)
+			}
+		})
+	}
+}
+
+func TestPortfolioReadAllowlistIsExactFourGETTuples(t *testing.T) {
+	t.Parallel()
+	for _, fixture := range []struct {
+		method, path, trID string
+		allowed            bool
+	}{
+		{http.MethodGet, "/uapi/domestic-stock/v1/trading/inquire-balance", "TTTC8434R", true},
+		{http.MethodGet, "/uapi/overseas-stock/v1/trading/inquire-balance", "TTTS3012R", true},
+		{http.MethodGet, "/uapi/overseas-stock/v1/trading/inquire-present-balance", "CTRP6504R", true},
+		{http.MethodGet, "/uapi/overseas-stock/v1/trading/foreign-margin", "TTTC2101R", true},
+		{http.MethodGet, "/uapi/overseas-stock/v1/trading/foreign-margin", "CTRP6504R", false},
+		{http.MethodPost, "/uapi/domestic-stock/v1/trading/inquire-balance", "TTTC8434R", false},
+		{http.MethodGet, "/uapi/domestic-stock/v1/trading/inquire-balance", "TTTS3012R", false},
+		{http.MethodGet, "/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100", false},
+	} {
+		if got := allowedPortfolioRead(fixture.method, fixture.path, fixture.trID); got != fixture.allowed {
+			t.Fatalf("allowedPortfolioRead(%s,%s,%s)=%v want=%v", fixture.method, fixture.path, fixture.trID, got, fixture.allowed)
+		}
+	}
+}
+
+func TestWrongIngestionTupleIsRejectedBeforeNetwork(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	manager := auth.NewManager(&config.Config{MyApp: "app", MySec: "secret", ProdUrl: server.URL})
+	client := NewClient(manager)
+	_, _, err := client.CallWithHeaders(
+		auth.WithKISOrigin(context.Background(), "ingestion"),
+		"alice", "prod", http.MethodGet, "/uapi/domestic-stock/v1/quotations/inquire-price", "FHKBJ773701C0", nil, nil, nil,
+	)
+	if err == nil {
+		t.Fatal("wrong ingestion tuple must fail closed")
+	}
+	if requests != 0 {
+		t.Fatalf("wrong ingestion tuple reached network: %d", requests)
+	}
+}
+
+func TestAutomaticOriginCannotUseMismatchedBondTuple(t *testing.T) {
+	t.Parallel()
+
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		requests++
+	}))
+	defer server.Close()
+	manager := auth.NewManager(&config.Config{MyApp: "app", MySec: "secret", ProdUrl: server.URL})
+	client := NewClient(manager)
+	_, _, err := client.CallWithHeaders(
+		auth.WithKISOrigin(context.Background(), "market_data"),
+		"alice", "prod", http.MethodGet,
+		"/uapi/domestic-bond/v1/quotations/inquire-daily-itemchartprice",
+		"FHKIF03020100", nil, nil, nil,
+	)
+	if err == nil {
+		t.Fatal("market_data must reject a mismatched bond path/derivative TR before auth/network")
+	}
+	if requests != 0 {
+		t.Fatalf("wrong origin reached network: %d", requests)
 	}
 }
 
