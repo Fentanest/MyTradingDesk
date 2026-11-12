@@ -474,6 +474,9 @@ export type DeskTickSource = {
 
 /** 스트림이 채우는 종목별 시세 — 상단바 가격·사이드바 행이 읽는다. */
 export type DeskLiveQuoteSnapshot = {
+  basisStart?: number | null;
+  basisEnd?: number | null;
+  basisSession?: string;
   /** REST 부트스트랩도 원래 서버 kind를 보존한다. 둘 다 표시용 상태다. */
   kind: "live_tick" | "snapshot";
   code: string;

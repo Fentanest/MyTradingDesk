@@ -546,7 +546,7 @@ func projectionDailyValue(parent context.Context, deps *Deps, holding portfoliom
 		for _, bar := range history.Bars {
 			// Daily ts is a UTC date label, not an observation time.
 			date := time.Unix(bar.Candle.Ts, 0).UTC().Format("2006-01-02")
-			if (includeCurrent || !bar.CurrentBar) && bar.Candle.Ts%86400 == 0 && date >= from && date <= end && (!before || date < end) && date > bestDate && bar.Candle.Close > 0 && !math.IsNaN(bar.Candle.Close) && !math.IsInf(bar.Candle.Close, 0) {
+			if ((includeCurrent && dailyDisplayTradeEvidence(bar, holding.Market, at)) || (!includeCurrent && !bar.CurrentBar)) && bar.Candle.Ts%86400 == 0 && date >= from && date <= end && (!before || date < end) && date > bestDate && bar.Candle.Close > 0 && !math.IsNaN(bar.Candle.Close) && !math.IsInf(bar.Candle.Close, 0) {
 				bestDate, bestClose = date, bar.Candle.Close
 			}
 		}

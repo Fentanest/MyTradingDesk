@@ -141,6 +141,7 @@ export function quoteSnapshotAfter(
   current: DeskLiveQuoteSnapshot,
   axisState: QuoteAxisState,
 ): boolean {
+  const barOrder=recordedBarAfter(candidate,current);if(barOrder!=null)return barOrder;
   // date-only와 timed 모두 시장 거래일을 먼저 비교한다.
   if (candidate.priceDate && current.priceDate && candidate.priceDate !== current.priceDate) {
     return candidate.priceDate > current.priceDate;
@@ -168,6 +169,14 @@ export function quoteSnapshotAfter(
 }
 
 /** Prefer the requested source scope before comparing observation times. */
+function recordedBarAfter(candidate:DeskLiveQuoteSnapshot,current:DeskLiveQuoteSnapshot):boolean|null {
+ if(candidate.basisStart==null&&current.basisStart==null)return null;
+ if(candidate.priceDate!==current.priceDate)return candidate.priceDate>current.priceDate;
+ const a=candidate.basisStart??candidate.quotedAt??0,b=current.basisStart??current.quotedAt??0;
+ if(a===b){if((candidate.quotedAt!=null)!==(current.quotedAt!=null))return candidate.quotedAt!=null;return candidate.basisStart!=null;}
+ return a>b;
+}
+
 function requestedQuoteAfter(candidate: DeskLiveQuoteSnapshot, current: DeskLiveQuoteSnapshot, axis: DeskLiveAxis, state: QuoteAxisState) {
  if ((candidate.axis===axis)!==(current.axis===axis)) return candidate.axis===axis;
  return quoteSnapshotAfter(candidate,current,state);
@@ -181,6 +190,11 @@ export function quoteSourceLabel(
   if (!quote) return null;
   const labels: Partial<Record<DeskLiveAxis,string>> = {J:"KRX",NX:"NXT",UN:"통합",regular:"정규장",premarket:"프리마켓",after:"애프터",daytime:"주간"};
   const scope = requestedAxis !== undefined && quote.axis !== requestedAxis && quote.axis ? `${labels[quote.axis]} 기록 · ` : "";
+  if (quote.basisStart != null) {
+    const when=new Intl.DateTimeFormat("ko-KR",{timeZone:marketRulesFor(market).timeZone,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).format(new Date(quote.basisStart));
+    const session=quote.basisSession==="after"?"장후 체결 · ":quote.basisSession==="premarket"?"장전 체결 · ":quote.basisSession==="daytime"?"주간 체결 · ":"";
+    return `${scope}${session}3분봉 수신값 · ${when} ${market==="us"?"ET":"KST"}`;
+  }
   if (quote.source === "daily_observation") return `${scope}일봉 시세 · ${quote.priceDate || "거래일 없음"}`;
   if ((quote.source === "daily_close" || quote.source === "daily_close_full")) {
     return `${scope}${quote.source === "daily_close_full" ? "일봉 종가" : market === "kr" && quote.axis !== "J" ? "일봉 종가" : "정규장 종가"} · ${quote.priceDate || "거래일 없음"}`;

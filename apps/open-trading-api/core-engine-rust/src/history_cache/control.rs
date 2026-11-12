@@ -137,6 +137,8 @@ pub(super) fn deadline_for(c: &Control) -> tokio::time::Instant {
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HttpRequest {
+    #[serde(default)]
+    pub retained_snapshot: Option<super::traded_snapshot::Selection>,
     pub key: Key,
     pub from: NaiveDate,
     pub to: NaiveDate,

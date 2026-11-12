@@ -1126,6 +1126,7 @@ async fn ls_overseas_candles_inner(
         }
         let now = chrono::Utc::now();
         let input = crate::history_cache::control::HttpRequest {
+            retained_snapshot: None,
             key: crate::history_cache::Key { market:"us".into(), axis:q.exchange.clone().unwrap_or_default(),
                 symbol:symbol.trim().to_ascii_uppercase(), timeframe:native_minutes.map(|n|format!("{n}m")).unwrap_or_else(||period.into()), adjusted:false, session:"all".into() },
             from:now.date_naive(), to:now.date_naive(), as_of:now, min_bars:1, control:None, display_acquisition:None,

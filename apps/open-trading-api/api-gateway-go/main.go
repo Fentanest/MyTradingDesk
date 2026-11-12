@@ -80,6 +80,7 @@ func main() {
 		Operator:           handlers.NewOperatorControl(operatorTokenFile, dataRoot),
 		CredentialRecorder: credentialRecorder,
 	}
+	deps.RetainedHistory = handlers.NewRetainedHistoryReader(deps.RustEngine)
 	deps.LastKnownQuotes = marketdata.NewLastKnownReader(envDefault("LAST_KNOWN_QUOTES_DIR", filepath.Join(dataRoot, "shared", "last-known-quotes")))
 	portfolioKeyFile := envDefault("PORTFOLIO_ACCOUNT_HMAC_KEY_FILE", "/run/secrets/api-gateway/portfolio-account-hmac-key")
 	if err := handlers.ConfigurePortfolio(deps, portfolioKeyFile); err != nil {

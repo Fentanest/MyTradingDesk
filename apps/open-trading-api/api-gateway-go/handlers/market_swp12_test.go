@@ -162,7 +162,7 @@ func TestSWP12ReadFailureRetainsAvailableResource(t *testing.T) {
 }
 
 func TestSWP12ChangeBelongsToChosenObservation(t *testing.T) {
-	server := n14ICandleServer(t, []storeCandleRow{{Date: "2026-10-19", Close: 1170000}, {Date: "2026-10-20", Close: 1125000}})
+	server := n14ICandleServer(t, []storeCandleRow{{Date: "2026-10-19", Close: 1170000, Volume: 1}, {Date: "2026-10-20", Close: 1125000, Volume: 1}})
 	defer server.Close()
 	at := time.Date(2026, 10, 20, 23, 0, 0, 0, kstZone)
 	got, ok, reason := lastKnownDailyCloseDTO(&Deps{RustEngine: server.URL}, "kr", "nxt", "009150", "", "", at)

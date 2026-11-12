@@ -6,6 +6,7 @@ pub(crate) use index_year::visible_at as index_year_visible_at;
 mod provider;
 pub(crate) mod revalidation;
 mod minute_display;
+pub(crate) mod traded_snapshot;
 use minute_display::MinuteDisplayInput;
 mod ownership;
 pub(crate) mod control;
@@ -889,10 +890,26 @@ async fn read_owned<P: provider::Provider>(
     Ok(response)
 }
 
+// HTTP-only retained mode is authenticated before any filesystem read. Normal
+// internal callers retain the original api() signature and provider semantics.
+pub async fn api_with_retained(
+    State(state): State<Arc<crate::state::EngineState>>,
+    headers: axum::http::HeaderMap,
+    Json(input): Json<control::HttpRequest>,
+) -> Result<Json<Response>, (StatusCode, Json<serde_json::Value>)> {
+    if input.retained_snapshot.is_some() {
+        return traded_snapshot::authorized(&state.data_root, &headers, &input);
+    }
+    api(State(state), Json(input)).await
+}
+
 pub async fn api(
     State(state): State<Arc<crate::state::EngineState>>,
     Json(input): Json<control::HttpRequest>,
 ) -> Result<Json<Response>, (StatusCode, Json<serde_json::Value>)> {
+    if input.retained_snapshot.is_some() {
+        return Err((StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"authenticated HTTP mode required"}))));
+    }
     let mut request=input.request();
     if request.key.all_sessions() != input.desk.is_some() {
         return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"desk request required for all sessions"}))));
