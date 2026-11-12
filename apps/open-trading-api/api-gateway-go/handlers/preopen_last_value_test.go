@@ -20,7 +20,10 @@ import (
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/ussession"
 )
 
-type preopenSources struct{ rows map[string][]chartCacheBar }
+type preopenSources struct {
+	rows     map[string][]chartCacheBar
+	observed map[string]string
+}
 
 func preopenKey(key chartCacheKey) string {
 	return fmt.Sprintf("%s|%s|%s|%s|%t", key.Market, key.Axis, key.Session, key.Timeframe, key.Adjusted)
@@ -94,6 +97,9 @@ func (s preopenSources) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	now, _ := time.Parse(time.RFC3339, in.AsOf)
 	out := chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: map[string]string{"kr": "KIS", "us": "LS"}[in.Key.Market], Health: "healthy", Verified: true}
+	if observed := s.observed[preopenKey(in.Key)]; observed != "" {
+		out.CacheObservedAt = &observed
+	}
 	snapshot := in.Retained != nil
 	if snapshot {
 		in.Before, in.Limit = in.Retained.Before, in.Retained.Limit
@@ -196,9 +202,22 @@ func TestPreopenE2EGateway(t *testing.T) {
 	core := httptest.NewServer(http.HandlerFunc(data.serve))
 	defer core.Close()
 	kr, us := preopenDeps(t, "kr", core.URL), preopenDeps(t, "us", core.URL)
+	staleData, freshData := intradayData(false), intradayData(true)
+	staleCore := httptest.NewServer(http.HandlerFunc(staleData.serve))
+	defer staleCore.Close()
+	freshCore := httptest.NewServer(http.HandlerFunc(freshData.serve))
+	defer freshCore.Close()
+	intradayAt, _ := time.Parse(time.RFC3339, "2026-11-12T01:51:22Z")
+	staleDeps, freshDeps := intradayDeps(t, staleCore.URL, intradayAt), intradayDeps(t, freshCore.URL, intradayAt)
 	app := fiber.New(fiber.Config{DisableStartupMessage: true})
 	app.Get("/api/markets/realtime/prices", func(c *fiber.Ctx) error {
 		d := kr
+		if c.Query("fixture_case") == "intraday-stalled" {
+			d = staleDeps
+		}
+		if c.Query("fixture_case") == "intraday-cached" {
+			d = freshDeps
+		}
 		if c.Query("market") == "us" {
 			d = us
 		}
@@ -227,7 +246,7 @@ func TestPreopenPersonalCacheReplay(t *testing.T) {
 	if root == "" {
 		t.Skip("manual read-only personal cache replay")
 	}
-	data := preopenSources{rows: map[string][]chartCacheBar{}}
+	data := preopenSources{rows: map[string][]chartCacheBar{}, observed: map[string]string{}}
 	manifest := []map[string]any{}
 	for _, axis := range []string{"J", "NX", "UN"} {
 		for _, period := range []string{"D", "3m"} {
@@ -262,6 +281,9 @@ func TestPreopenPersonalCacheReplay(t *testing.T) {
 					rows = append(rows, bar)
 				}
 				data.rows[preopenKey(key)] = rows
+				if info, e := os.Stat(path); e == nil {
+					data.observed[preopenKey(key)] = info.ModTime().UTC().Format(time.RFC3339Nano)
+				}
 				digest := sha256.Sum256(raw)
 				manifest = append(manifest, map[string]any{"path": path, "sha256": fmt.Sprintf("%x", digest), "key": key, "rows": len(rows)})
 			}
@@ -281,9 +303,12 @@ func TestPreopenPersonalCacheReplay(t *testing.T) {
 		if err = json.Unmarshal(raw, &captured); err != nil {
 			t.Fatal(err)
 		}
-		record := captured.TradeRecords["unified"]
-		record.SchemaVersion, record.AssetKind, record.Market, record.Symbol, record.RecordKind = marketdata.LastKnownSchema, "equity", "kr", "000660", "trade"
-		d.LastKnownQuotes = n14BWriteRecords(t, record)
+		records := []marketdata.LastKnownRecord{}
+		for _, record := range captured.TradeRecords {
+			record.SchemaVersion, record.AssetKind, record.Market, record.Symbol, record.RecordKind = marketdata.LastKnownSchema, "equity", "kr", "000660", "trade"
+			records = append(records, record)
+		}
+		d.LastKnownQuotes = n14BWriteRecords(t, records...)
 	} else if journal := os.Getenv("WTS_PREOPEN_JOURNAL_ROOT"); journal != "" {
 		d.LastKnownQuotes = marketdata.NewLastKnownReader(journal)
 	}
@@ -291,9 +316,16 @@ func TestPreopenPersonalCacheReplay(t *testing.T) {
 		at := time.Now()
 		d.OrderAuthority.Now = func() time.Time { return at }
 	}
+	if raw := os.Getenv("WTS_PREOPEN_REPLAY_ASOF"); raw != "" {
+		at, e := time.Parse(time.RFC3339Nano, raw)
+		if e != nil {
+			t.Fatal(e)
+		}
+		d.OrderAuthority.Now = func() time.Time { return at }
+	}
 	result := map[string]any{"as_of": d.OrderAuthority.Now().UTC().Format(time.RFC3339), "cache_inputs": manifest}
 	for _, axis := range []string{"krx", "nxt", "unified"} {
-		q := selectLastKnownPrice(context.Background(), d, "kr", axis, "000660", marketdata.Quote{}, d.OrderAuthority.Now())
+		q := selectLastKnownPrice(context.WithValue(context.Background(), lastKnownPollKey{}, time.Minute), d, "kr", axis, "000660", marketdata.Quote{}, d.OrderAuthority.Now())
 		result[axis] = q
 		if q.Price == nil || q.PriceDate == "" {
 			t.Fatalf("no real observation for %s: %+v", axis, q)

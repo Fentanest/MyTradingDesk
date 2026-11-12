@@ -550,6 +550,8 @@ export type LastKnownPriceAxis =
  * 데스크 현재가 readout을 콜드 부트스트랩하는 데만 사용한다.
  */
 export type LastKnownPriceQuote = {
+  poll_interval_ms?: number;
+  cache_observed_at?: string | null;
   /** Original bar interval, distinct from a native trade timestamp. */
   basis_start?: string | null;
   basis_end?: string | null;
@@ -630,6 +632,8 @@ export function decodeLastKnownPrices(value: unknown): LastKnownPricesResponse {
       !lastKnownTimestamp(quote.observed_at) ||
       typeof quote.stale_reason !== "string" ||
       !lastKnownTimestamp(quote.durable_at) ||
+      (quote.poll_interval_ms !== undefined && (typeof quote.poll_interval_ms!=="number" || !Number.isFinite(quote.poll_interval_ms) || quote.poll_interval_ms<0)) ||
+      (quote.cache_observed_at !== undefined && !lastKnownTimestamp(quote.cache_observed_at)) ||
       (quote.basis_start !== undefined && !lastKnownTimestamp(quote.basis_start)) ||
       (quote.basis_end !== undefined && !lastKnownTimestamp(quote.basis_end)) ||
       (quote.basis_session !== undefined && typeof quote.basis_session !== "string")
@@ -652,7 +656,7 @@ export async function getLastKnownPrices(
   stockCodes: string[],
   market: "kr" | "us",
   axis: LastKnownPriceAxis,
-  options?: ApiRequestOptions & { storedOnly?: boolean },
+  options?: ApiRequestOptions & { storedOnly?: boolean; pollIntervalMs?: number; chartPollIntervalMs?: number },
 ): Promise<LastKnownPricesResponse> {
   const params = new URLSearchParams({
     codes: stockCodes.join(","),
@@ -660,6 +664,8 @@ export async function getLastKnownPrices(
     include_stale: "true",
   });
   if (options?.storedOnly) params.set("stored_only","true");
+  if (options?.pollIntervalMs) params.set("display_poll_ms",String(options.pollIntervalMs));
+  if (options?.chartPollIntervalMs) params.set("chart_poll_ms",String(options.chartPollIntervalMs));
   if (market === "kr") params.set("venue", axis);
   else params.set("session", axis);
   try {

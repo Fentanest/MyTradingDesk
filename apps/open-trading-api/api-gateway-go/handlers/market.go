@@ -85,8 +85,9 @@ func marketQuotePriceLSFirst(d *Deps) fiber.Handler {
 			payload := successEnvelope(lsPriceSeedTRID, fiber.Map{
 				"stock_code": code, "price": value.Price, "change": value.Change,
 				"change_rate": value.ChangePct, "previous_close": value.PreviousClose,
-				"source": value.Source, "quote_axis": axis, "kind": value.Kind,
-				"price_date": value.PriceDate, "quoted_at": value.QuotedAt,
+				"source": value.Source, "quote_axis": value.QuoteAxis, "kind": value.Kind,
+				"cache_observed_at": value.CacheObservedAt,
+				"price_date":        value.PriceDate, "quoted_at": value.QuotedAt,
 				"observed_at": value.ObservedAt, "display_only": true,
 				"stale_reason": value.StaleReason, "daily_close_reason": value.DailyCloseReason,
 				"durable_at":  value.DurableAt,

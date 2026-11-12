@@ -1,3 +1,4 @@
+import {US_CHART_CHECK_DEFAULT_MS} from "./live/chart-check";
 import { HistoryBackfillPending } from "./live/history-backfill";
 import { deskDomainTimeoutMs, DESK_HTTP_TIMEOUT_MS, US_CHART_HTTP_TIMEOUT_MS } from "./live/request-timeout";
 import { lockOrderResult, clearOrderResultLock, readOrderResultLock, orderResultLockKey } from "./order-result-lock";
@@ -354,7 +355,7 @@ function controllerHarness() {
     status: buildEmptyDeskLiveStatus(), live: { byCode: {}, sparkByCode: {}, sparkTimesByCode: {} },
   };
   const hook = load("useDeskController.ts", r, {
-    "./live/registry": { deskLiveAdapterFor: () => ({ rules: US_RULES }) },
+    "./live/registry": { deskLiveAdapterFor: () => ({ rules: US_RULES, intervals:{candles:US_CHART_CHECK_DEFAULT_MS} }) },
     "@/lib/api/session-authority": {
       SessionAuthorityLifetime: class {
         reset() {} value() { return { state: "unavailable", reason: "fixture" }; }

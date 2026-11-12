@@ -96,6 +96,9 @@ export function toLastKnownQuoteSnapshot(
     observedAt: lastKnownEpoch(raw.observed_at),
     staleReason: raw.stale_reason,
     durableAt: lastKnownEpoch(raw.durable_at),
+    ...(raw.poll_interval_ms!=null?{pollIntervalMs:raw.poll_interval_ms}:{}),
+    ...(raw.cache_observed_at ? {cacheObservedAt:lastKnownEpoch(raw.cache_observed_at)} : {}),
+    ...(Number.isFinite(raw.previous_close) ? {previousClose:raw.previous_close} : {}),
     ...(raw.basis_start ? {basisStart:lastKnownEpoch(raw.basis_start),basisEnd:lastKnownEpoch(raw.basis_end??null),basisSession:raw.basis_session} : {}),
   };
 }

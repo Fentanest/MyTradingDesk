@@ -288,7 +288,7 @@ test("selected axis replaces a newer fallback and fallback labels keep the actua
   const store=createQuoteOnlyStore(),key=`${market}:${axis}:open::${code}`;store.reset(key);
   const fallback=snapshot({code,axis:other,price:129,priceDate:"2026-11-11",quotedAt:Date.parse("2026-11-11T10:59:59Z")});
   store.applySnapshots([fallback],axis,"open",key);
-  assert.match(quoteSourceLabel(fallback,market,axis)!,new RegExp(label+" 기록"));
+  assert.match(quoteSourceLabel(fallback,market,axis)!,new RegExp(label+" 체결"));
   const exact=snapshot({code,axis,price:131,priceDate:"2026-11-10",quotedAt:null,source:"daily_observation"});
   store.applySnapshots([exact],axis,"open",key);assert.equal(store.getSnapshot().byCode[code].price,131);
   store.applySnapshots([fallback],axis,"open",key);assert.equal(store.getSnapshot().byCode[code].price,131);

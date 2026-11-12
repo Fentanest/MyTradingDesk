@@ -64,3 +64,38 @@ test('KR and US polled prices always show an hour-old native trade time, separat
   await page.screenshot({path:path.join(out,market+'-polled-old-trade.png'),fullPage:true});writeFileSync(path.join(out,market+'-polled-old-trade.json'),JSON.stringify({price,tradeTime,caption,polls,label:await basis.innerText(),retrieval:'08:01 KST'},null,2));await page.close();
  }
 });
+
+// Intraday counterexample: stale per-axis cache, a live integrated trade, and
+// the already requested axis chart observation. No extra provider request.
+test('intraday axis observations follow their own cadence and stalled axes disclose the live fallback',async({context})=>{
+ test.setTimeout(240_000);
+ const destination=path.resolve(__dirname,'../../../.sol-logs/WTS-LAST-VALUE-INTRADAY/e2e');mkdirSync(destination,{recursive:true});
+ const at='2026-11-12T01:51:22Z',stamp=Date.parse('2026-11-12T00:00:00Z')/1000;
+ for(const mode of ['chart-updating','axis-stalled'] as const)for(const axis of ['J','NX','UN'] as const){
+  const page=await context.newPage();await page.clock.setFixedTime(new Date(at));let sends=0;
+  page.on('request',r=>{if(r.method()!=='GET'&&/\/orders?\/(?:cash|submit|execute)/.test(r.url()))sends++});
+  await page.route('**/api/markets/watchlists/domestic',r=>r.fulfill({json:{status:'success',data:{entries:[{code:'000660',name:'SK하이닉스',exchange:'kospi'}]}}}));
+  await page.route('**/api/markets/realtime/prices?*',async r=>{
+   const u=new URL(r.request().url());if(u.searchParams.get('include_stale')!=='true')return r.fulfill({json:{quotes:[{code:'000660',present:false}]}});
+   u.searchParams.set('fixture_asof',at);u.searchParams.set('fixture_case','intraday-stalled');
+   return r.fulfill({response:await r.fetch({url:proxy+'/api/markets/realtime/prices?'+u.searchParams})});
+  });
+  await page.route('**/api/markets/realtime/daily-candles/000660?*',r=>{
+   const market=new URL(r.request().url()).searchParams.get('market')??'UN';const fresh=mode==='chart-updating';const price=fresh?(market==='NX'?1286000:1284000):(market==='NX'?1274000:1271000);
+   return r.fulfill({json:{source:'history-cache:KIS',stock_code:'000660',venue:market==='J'?'krx':market==='NX'?'nxt':'unified',period:'D',candles:[{ts:stamp-86400,date:'20261111',o:1206000,h:1290000,l:1193000,c:1277000,v:3440919,unsettled:false},{ts:stamp,date:'20261112',o:1277000,h:1312000,l:1254000,c:price,v:1187263,unsettled:true}],count:2,current_bar_state:'present',current_bar_ts:stamp,expected_bucket:'2026-11-12',state_as_of:fresh?'2026-11-12T01:50:25Z':'2026-11-12T00:15:10Z',trading_date:'2026-11-12',expected_source_axis:market==='J'?'K':market==='NX'?'N':'U',current_bar_source:'history-cache:KIS',current_bar_finality:'forming',live_leg_outcome:'bars',live_leg_rows:2,cache_verified:false,provider_error_class:'unverified',provider_failure_reason:'확정 대기',error:'',empty_kind:null,empty_reason:null}});
+  });
+  await page.route('**/api/markets/trends/today?*',r=>r.fulfill({json:{status:'success',data:{market:'domestic',date:'2026-11-12',series:[{symbol:'A000660',date:'2026-11-12',session:axis==='J'?'regular':axis==='NX'?'nxt':'integrated',points:[0,1,2].map(i=>({timestamp:Date.parse(at)-(2-i)*30000,price:1284000+i*1000}))}]}}}));
+  await page.route('**/*',r=>r.request().resourceType()==='eventsource'?r.fulfill({contentType:'text/event-stream',body:': fixture snapshots only\n\n'}):r.fallback());
+  await page.goto(gateway+'/trading/markets');await page.getByRole('button',{name:({J:'정규장',NX:'NXT',UN:'통합'})[axis],exact:true}).click();
+  const own=mode==='chart-updating'&&axis!=='UN',price=own?(axis==='NX'?1286000:1284000):1285000,rate=own?(axis==='NX'?'0.70':'0.55'):'0.63';
+  const row=page.locator('[data-desk-symbol="000660"]');await expect(row).toContainText(price.toLocaleString('en-US'));await expect(row).toContainText(rate+'%');await row.click();
+  await expect(page.locator('[data-desk-current-price]')).toContainText(price.toLocaleString('en-US'));
+  const label=page.locator('[data-desk-price-source]').first();await expect(label).toContainText(own?'10:50:25':'10:51:02');await expect(label).not.toContainText('19:57');await expect(label).not.toContainText('09:15');
+  if(own)await expect(label).toContainText('일봉 시세 · 관측');else if(axis!=='UN')await expect(label).toContainText('통합 체결');
+  await expect(row).toContainText(own?'10:50:25':'10:51:02');
+  await expect(page.getByPlaceholder('호가를 클릭하거나 입력')).toHaveValue('');await expect(page.getByRole('button',{name:'주문 전송',exact:true})).toBeDisabled();
+  await page.evaluate(()=>{const labels:string[]=[],observer=new MutationObserver(()=>{const text=document.querySelector('[data-desk-price-source]')?.textContent??'';if(labels.at(-1)!==text)labels.push(text)});labels.push(document.querySelector('[data-desk-price-source]')?.textContent??'');observer.observe(document.body,{subtree:true,childList:true,characterData:true});Object.assign(window,{__intradayLabels:labels,__intradayObserver:observer})});
+  await page.waitForTimeout(6500);const labels=await page.evaluate(()=>(window as any).__intradayLabels);expect(labels).toHaveLength(1);expect(sends).toBe(0);
+  await page.screenshot({path:path.join(destination,mode+'-'+axis+'.png'),fullPage:true});writeFileSync(path.join(destination,mode+'-'+axis+'.json'),JSON.stringify({mode,axis,price,rate,labels,sends},null,2));await page.close();
+ }
+});

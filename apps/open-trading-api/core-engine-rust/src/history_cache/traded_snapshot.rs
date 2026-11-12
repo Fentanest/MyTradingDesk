@@ -32,6 +32,7 @@ fn read(root: &str, input: &Input) -> Result<Response> {
     let path = Path::new(root)
         .join("history-cache")
         .join(format!("{}.json", input.key.file_id()?));
+    let before = std::fs::metadata(&path).ok();
     if let Some(saved) = load(&path, &input.key)? {
         for candle in saved.bars.iter().rev() {
             if candle.volume <= 0.0 || !candle.volume.is_finite() {
@@ -50,6 +51,12 @@ fn read(root: &str, input: &Input) -> Result<Response> {
             }
         }
         response.bars.reverse();
+        // A concurrent replacement must not give older bytes a newer clock.
+        if let (Some(before), Ok(after)) = (before, std::fs::metadata(&path)) {
+            if before.len() == after.len() && before.modified().ok() == after.modified().ok() {
+                response.cache_observed_at = after.modified().ok().map(DateTime::<Utc>::from);
+            }
+        }
     }
     Ok(response)
 }
@@ -196,6 +203,7 @@ mod tests {
             assert_eq!(result.bars[1].candle.ts, ts(11));
             assert_eq!(result.bars[1].candle.close, 1277000.);
             assert_eq!(result.provider_calls, 0);
+            assert_eq!(result.cache_observed_at, Some(DateTime::<Utc>::from(modified)));
             assert!(!result.verified);
             assert!(result.block_new_buy);
             input.before = NaiveDate::from_ymd_opt(2026, 11, 11);

@@ -213,6 +213,9 @@ pub struct Response {
     pub key: Key,
     pub source: String,
     pub as_of: DateTime<Utc>,
+    /// File observation time for readonly display snapshots; never a trade clock.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_observed_at: Option<DateTime<Utc>>,
     pub bars: Vec<Bar>,
     /// Last provider observations for charts only. Never strategy input and
     /// never evidence that an overlap or missing interval has been verified.
@@ -457,6 +460,7 @@ impl Response {
             key: r.key.clone(),
             source: if r.key.market == "kr" { "KIS" } else { "LS" }.into(),
             as_of: r.as_of,
+            cache_observed_at: None,
             bars: vec![],
             display_bars: vec![],
             minute_display: None,

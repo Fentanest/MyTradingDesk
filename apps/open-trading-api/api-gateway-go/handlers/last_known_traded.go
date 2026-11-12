@@ -70,7 +70,7 @@ func lastKnownTradedSnapshot(ctx context.Context, d *Deps, market, axis, code, p
 		entry, hit := cache.entries[ck]
 		cache.mu.Unlock()
 		if hit && !now.Before(entry.observed) && now.Before(entry.expires) {
-			return chartCacheResponse{Key: key, Source: source, AsOf: now.UTC().Format(time.RFC3339), Bars: entry.bars}, true
+			return chartCacheResponse{Key: key, Source: source, AsOf: now.UTC().Format(time.RFC3339), CacheObservedAt: entry.cacheObservedAt, Bars: entry.bars}, true
 		}
 	}
 	input := struct {
@@ -116,7 +116,7 @@ func lastKnownTradedSnapshot(ctx context.Context, d *Deps, market, axis, code, p
 		if cache.entries == nil {
 			cache.entries = map[projectionCloseKey]projectionCloseEntry{}
 		}
-		cache.entries[ck] = projectionCloseEntry{bars: out.Bars, observed: now, expires: now.Add(5 * time.Second)}
+		cache.entries[ck] = projectionCloseEntry{bars: out.Bars, cacheObservedAt: out.CacheObservedAt, observed: now, expires: now.Add(5 * time.Second)}
 		cache.mu.Unlock()
 	}
 	return out, true
@@ -164,7 +164,7 @@ func lastKnownTradedMinute(ctx context.Context, d *Deps, market, axis, code stri
 		source = "minute_close"
 	}
 	price := c.Close
-	return lastKnownPriceDTO{Kind: "snapshot", Market: market, Symbol: code, QuoteAxis: axis, Price: &price, PriceDate: date, Source: source, StaleReason: "last_traded_bar", BasisStart: &a, BasisEnd: &b, BasisSession: session, DisplayOnly: true}, true
+	return lastKnownPriceDTO{Kind: "snapshot", Market: market, Symbol: code, QuoteAxis: axis, Price: &price, PriceDate: date, Source: source, StaleReason: "last_traded_bar", BasisStart: &a, BasisEnd: &b, BasisSession: session, CacheObservedAt: rows.CacheObservedAt, PollIntervalMs: int64(lastKnownPollInterval(ctx) / time.Millisecond), DisplayOnly: true}, true
 }
 
 func lastKnownRegularBasis(ctx context.Context, d *Deps, quote *lastKnownPriceDTO, now time.Time) {

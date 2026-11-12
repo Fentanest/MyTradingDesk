@@ -19,7 +19,8 @@ type chartCacheKey struct {
 	Session   string `json:"session"`
 }
 type chartCacheBar struct {
-	Candle struct {
+	observedAt *string // Successful provider observation; not a native trade clock.
+	Candle     struct {
 		Ts     int64   `json:"ts"`
 		Open   float64 `json:"open"`
 		High   float64 `json:"high"`
@@ -33,6 +34,7 @@ type chartCacheBar struct {
 	QuotedAt   *string `json:"quoted_at,omitempty"`
 }
 type chartCacheResponse struct {
+	CacheObservedAt   *string                `json:"cache_observed_at,omitempty"`
 	Acquisition       *chartAcquisition      `json:"chart_acquisition,omitempty"`
 	HTTPStatus        int                    `json:"-"`
 	DeskChartResponse json.RawMessage        `json:"desk_chart_response"`

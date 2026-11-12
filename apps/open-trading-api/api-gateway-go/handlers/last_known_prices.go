@@ -17,6 +17,8 @@ import (
 )
 
 type lastKnownPriceDTO struct {
+	PollIntervalMs    int64   `json:"poll_interval_ms,omitempty"`
+	CacheObservedAt   *string `json:"cache_observed_at,omitempty"`
 	regularBars       []chartCacheBar
 	Kind              string   `json:"kind"`
 	BasisStart        *string  `json:"basis_start,omitempty"`
@@ -70,6 +72,14 @@ func marketRedisLastKnownPrices(c *fiber.Ctx, d *Deps) error {
 	lookupContext, cancel := context.WithTimeout(c.Context(), 8*time.Second)
 	defer cancel()
 	now := lastKnownNow(d)
+	// Existing source cadences are display metadata, never order settings.
+	if poll := c.QueryInt("display_poll_ms"); poll > 0 && poll <= int(time.Hour/time.Millisecond) {
+		lookupContext = context.WithValue(lookupContext, lastKnownSnapshotPollKey{}, time.Duration(poll)*time.Millisecond)
+		lookupContext = context.WithValue(lookupContext, lastKnownPollKey{}, time.Duration(poll)*time.Millisecond)
+	}
+	if poll := c.QueryInt("chart_poll_ms"); poll > 0 && poll <= int(time.Hour/time.Millisecond) {
+		lookupContext = context.WithValue(lookupContext, lastKnownPollKey{}, time.Duration(poll)*time.Millisecond)
+	}
 	redisFailed := readError
 	available := false
 	out := make([]lastKnownPriceDTO, 0, len(codes))
@@ -143,7 +153,7 @@ func lastKnownDailyCloseDTOContext(ctx context.Context, d *Deps, market, axis, c
 		return lastKnownPriceDTO{}, false, "required_daily_close_unavailable"
 	}
 	source, stale := "daily_close", "official_daily_close"
-	var quoted *string
+	var quoted, observed *string
 	day, _ := time.Parse("2006-01-02", date)
 	var previousTs int64
 	var previous float64
@@ -151,6 +161,9 @@ func lastKnownDailyCloseDTOContext(ctx context.Context, d *Deps, market, axis, c
 		if bar.Candle.Ts == day.Unix() {
 			if bar.CurrentBar || bar.State != "Closed" {
 				source, stale = "daily_observation", "last_reported_daily"
+				if bar.CurrentBar {
+					observed = bar.observedAt
+				}
 			}
 			if bar.QuotedAt != nil {
 				if at, err := time.Parse(time.RFC3339Nano, *bar.QuotedAt); err == nil && !at.After(now) {
@@ -162,11 +175,18 @@ func lastKnownDailyCloseDTOContext(ctx context.Context, d *Deps, market, axis, c
 			previousTs, previous = bar.Candle.Ts, bar.Candle.Close
 		}
 	}
-	out := lastKnownPriceDTO{Kind: "snapshot", Market: market, Symbol: code, QuoteAxis: axis, Price: &price, Source: source, PriceDate: date, QuotedAt: quoted, StaleReason: stale, DisplayOnly: true}
+	out := lastKnownPriceDTO{Kind: "snapshot", Market: market, Symbol: code, QuoteAxis: axis, Price: &price, Source: source, PriceDate: date, QuotedAt: quoted, CacheObservedAt: observed, StaleReason: stale, DisplayOnly: true}
 	if previous > 0 && (d == nil || d.RetainedHistory == nil) {
 		change := price - previous
 		rate := change / previous * 100
 		out.Change, out.ChangePct, out.PreviousClose = &change, &rate, &previous
+	}
+	if observed != nil {
+		poll, _ := ctx.Value(lastKnownSnapshotPollKey{}).(time.Duration)
+		if poll <= 0 {
+			poll = lastKnownPollInterval(ctx)
+		}
+		out.PollIntervalMs = int64(poll / time.Millisecond)
 	}
 	lastKnownDailySummary(&out, bars)
 	if market == "us" || axis == "krx" {
@@ -605,10 +625,7 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 	dailyAxis := map[string]string{"kr": axis, "us": "regular"}[market]
 	var selected *lastKnownPriceDTO
 	after := func(candidate, current lastKnownPriceDTO) bool {
-		if (candidate.QuoteAxis == axis) != (current.QuoteAxis == axis) {
-			return candidate.QuoteAxis == axis
-		}
-		return lastKnownDTOAfter(candidate, current)
+		return lastKnownDisplayAfter(candidate, current, axis, now, lastKnownPollInterval(ctx))
 	}
 	var retained *lastKnownPriceDTO
 	var regularRows []chartCacheBar
@@ -625,6 +642,9 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		if response, ok := lastKnownTradedSnapshot(ctx, d, market, regular, code, "D", "", now); ok {
 			regularRows = response.Bars
 			regularRowsLoaded = true
+		}
+		if value, ok := lastKnownTradedDaily(ctx, d, market, axis, code, now); ok && (retained == nil || after(value, *retained)) {
+			retained = &value
 		}
 	}
 	dailyCloseReason := ""
