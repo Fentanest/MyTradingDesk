@@ -89,6 +89,16 @@ func resetDailyU9Store() {
 	dailyU9Store.Unlock()
 }
 
+// The KIS daily-minute TR (FHKST03010230) keeps "최대 1년 분봉" (official workbook,
+// 주식일별분봉조회 overview). A date older than one calendar year before the request
+// date is outside what the provider supplies: it is not asked, and asking again
+// cannot change that. The exact boundary near one year is not measured.
+const dailyU9OutOfProviderRange = "공급자 제공 범위 밖(분봉 보관 1년)"
+
+func dailyU9BeyondProviderRange(date string, now time.Time) bool {
+	return date < now.In(kstZone).AddDate(-1, 0, 0).Format("20060102")
+}
+
 // A completed session is evaluated at that date's fixed 20:30 cutoff.
 func dailyU9CompletedAsOf(asof time.Time) bool {
 	k := asof.In(kstZone)
@@ -216,7 +226,9 @@ func dailyU9FromMinutes(b dailyLiveCandle, r chartCacheResponse, fetchError stri
 	var quoted *string
 	for _, bar := range r.Bars {
 		m := bar.Candle
-		if m.Ts < start || m.Ts >= end || m.Ts > asof.Unix() {
+		// A zero-volume bar is the provider's no-trade row (kept by the core as
+		// received); its price is not an after-hours trade, so it never makes a value.
+		if m.Ts < start || m.Ts >= end || m.Ts > asof.Unix() || !(m.Volume > 0) {
 			continue
 		}
 		h = math.Max(h, m.High)
@@ -225,8 +237,8 @@ func dailyU9FromMinutes(b dailyLiveCandle, r chartCacheResponse, fetchError stri
 		count++
 		quoted = bar.QuotedAt
 	}
-	// A healthy cache proves its selected window; missing after rows during
-	// elapsed trading time are not evidence of an after-market price.
+	// A healthy cache proves its selected window; no traded after-hours bar during
+	// elapsed trading time is no after-market price (shown as no trade, value "-").
 	if count == 0 {
 		out.Reason = "장후 거래 아직 없음"
 		if asof.Unix() >= end {
@@ -265,7 +277,7 @@ func applyDailyU9Range(d *Deps, code string, bars []dailyLiveCandle, now time.Ti
 	dailyU9Store.Lock()
 	for i := first; i < len(bars); i++ {
 		day, err := time.ParseInLocation("20060102", bars[i].Date, kstZone)
-		if err != nil {
+		if err != nil || dailyU9BeyondProviderRange(bars[i].Date, now) {
 			continue
 		}
 		// Historical display is evaluated through that date's completed session;
@@ -317,6 +329,11 @@ func applyDailyU9Range(d *Deps, code string, bars []dailyLiveCandle, now time.Ti
 	dailyU9Store.Lock()
 	defer dailyU9Store.Unlock()
 	for i := first; i < len(bars); i++ {
+		if dailyU9BeyondProviderRange(bars[i].Date, now) {
+			// A fixed fact, not a failure to retry: no value, no query time.
+			bars[i].DailyDisplay = &dailyU9{Reason: dailyU9OutOfProviderRange, DisplayOnly: true}
+			continue
+		}
 		if asofs[i].IsZero() {
 			bars[i].DailyDisplay = dailyU9FromMinutes(bars[i], chartCacheResponse{}, "애프터 거래일 확인 실패")
 			continue

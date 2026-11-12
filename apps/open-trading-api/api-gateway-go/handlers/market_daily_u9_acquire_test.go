@@ -381,3 +381,58 @@ func TestDailyU9UnverifiedPastDateIsNotKeptAsFinished(t *testing.T) {
 		t.Fatalf("calls per date over polls at 0..3 min = %v, want verified 1 and unverified 2 (again only after 3 min)", calls)
 	}
 }
+
+// R4-G4-V0: a zero-volume after-hours bar is the provider's no-trade row. Its price is
+// never an after-hours trade value: an all-zero window is "장후 거래 없음" with no value,
+// and in a partly traded window only the traded bars make high/low/close.
+func TestDailyU9ZeroVolumeAfterBarsMakeNoValue(t *testing.T) {
+	day, _ := time.ParseInLocation("20060102", "20261002", kstZone)
+	asof := day.Add(20*time.Hour + 30*time.Minute).UTC().Format(time.RFC3339)
+	noTrade := p3cBar(day.Add(17*time.Hour+30*time.Minute).Unix(), 0, "Closed")
+	noTrade.Candle.High, noTrade.Candle.Low, noTrade.Candle.Close = 99999, 1, 50000
+	row := u9Rows("20261002")[0]
+	all0 := dailyU9FromMinutes(row, chartCacheResponse{Health: "healthy", Verified: true, AsOf: asof, Bars: []chartCacheBar{noTrade}}, "")
+	if all0.AfterHigh != nil || all0.AfterLow != nil || all0.AfterClose != nil || all0.Reason != "장후 거래 없음" {
+		t.Fatalf("zero-volume window shown as an after-hours trade: %+v", all0)
+	}
+	traded := p3cBar(day.Add(16*time.Hour).Unix(), 5, "Closed")
+	traded.Candle.High, traded.Candle.Low, traded.Candle.Close = 72000, 68000, 71500
+	part := dailyU9FromMinutes(row, chartCacheResponse{Health: "healthy", Verified: true, AsOf: asof, Bars: []chartCacheBar{traded, noTrade}}, "")
+	if part.AfterHigh == nil || *part.AfterHigh != 72000 || *part.AfterLow != 68000 || *part.AfterClose != 71500 || part.Reason != "" {
+		t.Fatalf("partly traded window used a no-trade bar: %+v", part)
+	}
+}
+
+// R4 provider range: FHKST03010230 keeps at most one year of minutes. An older date is
+// not asked and is shown with the fixed reason (no value, no query time); permanent /
+// unparsed / transient reasons are told apart.
+func TestDailyU9DateBeyondProviderRangeIsNotAskedAndSaysWhy(t *testing.T) {
+	stub := &u9Stub{}
+	stub.install(t)
+	d := &Deps{RustEngine: "http://core.invalid"}
+	now := time.Date(2026, 11, 12, 12, 0, 0, 0, kstZone)
+	for i := 0; i < 2; i++ {
+		rows := u9Rows("20251111", "20251112")
+		applyDailyU9Range(d, "005930", rows, now, "20251101")
+		out, in := rows[0].DailyDisplay, rows[1].DailyDisplay
+		if out.Reason != dailyU9OutOfProviderRange || out.AfterClose != nil || out.RegularClose != nil || out.QueryAsOf != nil {
+			t.Fatalf("date beyond the provider range: %+v", out)
+		}
+		if in.AfterClose == nil {
+			t.Fatalf("date inside the range was not acquired: %+v", in)
+		}
+	}
+	stub.mu.Lock()
+	calls := append([]string(nil), stub.calls...)
+	stub.mu.Unlock()
+	if len(calls) != 1 || calls[0] != "005930:20251112" {
+		t.Fatalf("provider asked for %v, want only the in-range date once", calls)
+	}
+	row := u9Rows("20261002")[0]
+	unparsed := dailyU9FromMinutes(row, chartCacheResponse{Health: "unverified", Reason: "window_rows_unparsed", AsOf: "2026-10-02T11:30:00Z"}, "").Reason
+	transient := dailyU9FromMinutes(row, chartCacheResponse{Health: "query_failed", Reason: "history_consumer_expired", AsOf: "2026-10-02T11:30:00Z"}, "").Reason
+	if !strings.Contains(unparsed, "window_rows_unparsed") || !strings.Contains(transient, "query_failed") ||
+		unparsed == transient || unparsed == dailyU9OutOfProviderRange || transient == dailyU9OutOfProviderRange {
+		t.Fatalf("reasons not told apart: permanent=%q unparsed=%q transient=%q", dailyU9OutOfProviderRange, unparsed, transient)
+	}
+}
