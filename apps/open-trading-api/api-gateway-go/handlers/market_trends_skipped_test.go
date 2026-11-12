@@ -110,3 +110,19 @@ func TestWaitingSkipsAreConfirmedAgainstFeedState(t *testing.T) {
 		t.Fatalf("unknown: %+v", got)
 	}
 }
+
+// 응답 경로 전체: 수신기 연결이 끊겨 있으면 「버스에 없음」은 대기가 아니라 feed_disconnected 로 나간다.
+func TestTrendSnapshotMarksBusAbsenceAsOutageWhenFeedIsDown(t *testing.T) {
+	r := &MarketTrendRecorder{deps: &Deps{}, root: t.TempDir(), config: map[string]marketTrendWatchlistConfig{}, cache: map[string]marketTrendSeriesFile{}}
+	previous := realtimeFeedStatus
+	t.Cleanup(func() { realtimeFeedStatus = previous })
+	realtimeFeedStatus = func(context.Context, *Deps) (map[string]string, error) {
+		return map[string]string{"startup_state": "reconnecting", "shards": "1", "connected_shards": "0"}, nil
+	}
+	r.config[trendConfigKey("u", "prod")] = marketTrendWatchlistConfig{Domestic: []DomesticTrendWatchlistEntry{{Code: "005930"}}}
+	r.noteTrendSkip(trendSkipKey("u", "prod", "domestic", "regular", "A005930"), "domestic", "regular", "A005930", "bus_quote_absent")
+	s, err := r.todaySnapshotAt(time.Date(2026, 11, 10, 1, 0, 0, 0, time.UTC), "u", "prod", "domestic", "regular", map[string]struct{}{"A005930": {}})
+	if err != nil || s.Skipped["A005930"] != "feed_disconnected" {
+		t.Fatalf("끊긴 수신기 뒤의 버스 부재가 대기로 남음: %+v %v", s.Skipped, err)
+	}
+}
