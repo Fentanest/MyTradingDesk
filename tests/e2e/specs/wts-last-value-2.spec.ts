@@ -89,12 +89,14 @@ test('selected KR and US axes restore last values before stalled reads and retai
   await expect(page.getByRole('button',{name:'주문 전송',exact:true})).toBeDisabled();
   await page.evaluate(()=>{
    const states:string[]=[],missing:string[]=[];
-   const check=()=>{const text=document.body.innerText;if(/등락률 없음|시세 조회 실패|호가 조회 실패/.test(text))missing.push(text);const state=Array.from(document.querySelectorAll('[data-desk-symbol]')).map(e=>e.textContent).join('|');if(states.at(-1)!==state)states.push(state);};
+   const check=()=>{const text=document.body.innerText;if(/등락률 없음/.test(text))missing.push(text);const state=Array.from(document.querySelectorAll('[data-desk-symbol]')).map(e=>e.textContent).join('|');if(states.at(-1)!==state)states.push(state);};
    const observer=new MutationObserver(check);observer.observe(document.body,{subtree:true,childList:true,characterData:true});Object.assign(window,{__trendMissing:missing,__trendStates:states,__trendObserver:observer});check();
   });
   empty=true;await page.waitForTimeout(c.name==='kr-regular'||c.name==='us-after'?30_000:8500);
   const observations=await page.evaluate(()=>({missing:(window as any).__trendMissing.length,states:(window as any).__trendStates.length}));
   expect(observations.missing).toBe(0);expect(observations.states).toBe(1);expect(orderSends).toBe(0);
+  // 요구 7: 조회 장애는 숨기지 않는다 — 저장된 마지막 값(위 단언들)은 그대로 보이고 실패 사실도 함께 보인다.
+  await expect(page.locator('body')).toContainText(/(시세|호가) 조회 (실패|오류)/);
   // 닫힌 축: 지난 곡선이 남고 문구 자체가 없다. 열린 축: 빈 응답은 가리지 않고 문구로 밝힌다.
   for(const e of entries)await expect(page.locator(`[data-desk-symbol="${e.code}"] svg polyline`)).not.toHaveCount(0);
   if(c.active==null)await expect(page.locator('[data-desk-spark-note]')).toHaveCount(0);
