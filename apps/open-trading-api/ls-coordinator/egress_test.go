@@ -560,10 +560,12 @@ func TestOrderLedgerFailureBeforeBrokerSendStaysDeduplicatedAcrossRestart(t *tes
 	egress, requests := testEgressWithLedgerFailure(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Fatal("pre-send ledger failure must not reach the broker")
 	}, func(entry map[string]any) error {
-		if entry["kind"] == "coordinator_start" {
-			return nil
+		// A grant failure now correctly returns no permit. Exercise the
+		// later boundary after the standalone order started marker instead.
+		if entry["kind"] == "send_started" {
+			return errors.New("injected transport ledger failure before send")
 		}
-		return errors.New("injected ledger failure after coordinator start")
+		return nil
 	})
 	egress.mu.Lock()
 	egress.tokens[keyFingerprint(egress.appKey)] = tokenEntry{keyID: keyFingerprint(egress.appKey), value: "cached-token", expires: time.Now().Add(time.Hour)}

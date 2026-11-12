@@ -43,7 +43,7 @@ func TestPerTRSpacingAndInteractivePriority(t *testing.T) {
 	// without a spacing wait" no longer rests on a 20ms bound that includes
 	// the host's scheduling delay.
 	interval := time.Hour
-	c := NewCoordinator("", map[string]time.Duration{"t8451": interval})
+	c := NewCoordinator(filepath.Join(t.TempDir(), "ledger.jsonl"), map[string]time.Duration{"t8451": interval})
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), testWaitLimit(t))
 	defer cancel()
