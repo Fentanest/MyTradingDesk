@@ -36,6 +36,7 @@ import {
 } from "./live";
 import type {
   DeskFinancials,
+  DeskInstrument,
   DeskOrderbookMeta,
   DeskTabId,
   MarketId,
@@ -44,7 +45,7 @@ import { deskOrderEventPrice } from "./live/order-event-price";
 import { usCurrentQuoteAxis, usQuoteSampleCurrent } from "./live/us-watchlist";
 import { revalueDeskPortfolio } from "./live/account-live";
 import { krSnapshotDisplayRate } from "./live/kr-quotes";
-import { quoteSourceLabel } from "./live/useQuoteOnlyStream";
+import { displayedQuoteSourceLabel } from "./live/quote-display-time";
 import { intradayQuoteBasis } from "./live/today-intraday";
 import { deskSummary } from "./desk-summary";
 import { outsideNames } from "./outside-names";
@@ -261,15 +262,16 @@ export function useDeskController(
   // 사다리를 그리게 된다.
   const bookPipeAlive = live.bookPipeAlive;
   const polledWatchlist = overlay.watchlist;
-  const watchlist = useMemo(() => {
-    if (!feedEnabled || !polledWatchlist) return polledWatchlist;
+  const watchlist = useMemo<DeskInstrument[] | undefined>(() => {
+    if (!polledWatchlist) return polledWatchlist;
+    if (!feedEnabled) return polledWatchlist.map(item => ({...item, quoteLabel: displayedQuoteSourceLabel(null, item, presentation.id, rules.quoteAxisContext(session, authority).axis) ?? undefined}));
     return polledWatchlist.map((stored) => {
       const item = stored;
       const values = live.sparkByCode[item.code];
       const times = live.sparkTimesByCode[item.code];
       const sample = live.byCode[item.code];
       const quote = sample;
-      if (!quote && !values) return item;
+      if (!quote && !values) return {...item, quoteLabel: displayedQuoteSourceLabel(null, item, presentation.id, rules.quoteAxisContext(session, authority).axis) ?? undefined};
       const spark =
         values && times && times.length === values.length
           ? values.map((value, index) => ({ ts: times[index], v: value }))
@@ -280,8 +282,8 @@ export function useDeskController(
       const sparkLabel = basis && (basis.date !== quote?.priceDate || basis.session && basis.session !== requestedScope)
         ? `추이 · ${basis.session && basis.session !== requestedScope ? `${sourceName ?? basis.session} 기록 · ` : ""}${basis.date}` : undefined;
       return {
-        ...item, sparkLabel,
-        ...(quote ? { quoteLabel: quoteSourceLabel(quote, presentation.id, rules.quoteAxisContext(session, authority).axis) ?? undefined, price: quote.price, rate: presentation.id === "kr" ? krSnapshotDisplayRate(quote, item) : quote.changeRate } : {}),
+        ...item, sparkLabel, quoteLabel: displayedQuoteSourceLabel(quote, item, presentation.id, rules.quoteAxisContext(session, authority).axis) ?? undefined,
+        ...(quote ? { price: quote.price, rate: presentation.id === "kr" ? krSnapshotDisplayRate(quote, item) : quote.changeRate } : {}),
         ...(spark ? { spark } : {}),
       };
     });
@@ -379,7 +381,7 @@ export function useDeskController(
   const liveRate = selectedQuote
     ? presentation.id === "kr" ? krSnapshotDisplayRate(selectedQuote, matched) : selectedQuote.changeRate
     : matched?.rate ?? null;
-  const livePriceLabel = quoteSourceLabel(selectedQuote, presentation.id, rules.quoteAxisContext(session, authority).axis);
+  const livePriceLabel = displayedQuoteSourceLabel(selectedQuote, matched, presentation.id, rules.quoteAxisContext(session, authority).axis);
   // REST 부트스트랩은 표시만 한다. 주문·차트 입력은 종전 폴 값 또는 실제 SSE
   // 프레임(ts>0)만 받으며 공식 종가/복원 snapshot을 체결로 소비하지 않는다.
   // Keep the candidate's chart display input separate from strict order input.
