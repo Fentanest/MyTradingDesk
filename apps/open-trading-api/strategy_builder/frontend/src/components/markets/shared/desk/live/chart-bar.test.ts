@@ -167,3 +167,30 @@ test('R3-2: a late actual trade of the previous cell does not mark the new V0 pr
     if (own.kind === 'update') { assert.equal(own.bar.volume, 0); assert.equal(isNoTradeRow(own.bar), false); }
   }
 });
+
+test('R4-HEADER: a same-cell price-only sample merged onto a V0 provider cell keeps the header dashes (KR·US common)', async () => {
+  const { deskFormingRender, deskLiveTickUpdate } = await import('./forming-render');
+  const { isNoTradeRow, deskOhlcHeaderText } = await import('./minute-display-candles');
+  const time = Date.parse('2026-11-12T01:01:00Z') / 1000;
+  const price = (v: number) => `${v}원`;
+  for (const [market, axis] of [['kr', 'J'], ['us', 'regular']] as const) {
+    const rows: DeskCandle[] = [bar({ time, open: 100, high: 100, low: 100, close: 100, volume: 0, origin: 'ls', finality: 'forming' })];
+    // axis=null, no trade time/size: the panel's tick path merges it (price-only) and writes the header from the merged bar.
+    const result = deskLiveTickUpdate({
+      rows, held: null, render: deskFormingRender({ rows, forming: null, timeframe: '1m', theme: 'light', market }),
+      policy: 'server_authority', candleAxis: market === 'kr' ? axis : null, deskChart: null, code: '005930', timeframe: '1m', theme: 'light', market,
+      sample: { price: 101, tsSec: time + 20, axis: null },
+    });
+    assert.equal(result.kind, 'update', `${market}: price-only sample is merged`);
+    if (result.kind !== 'update') continue;
+    assert.equal(deskOhlcHeaderText(result.bar, isNoTradeRow(result.bar), price), '시 - · 고 - · 저 - · 종 -');
+    // A real trade in the same cell is no longer a no-trade row and shows numbers.
+    const traded = deskLiveTickUpdate({
+      rows, held: null, render: deskFormingRender({ rows, forming: null, timeframe: '1m', theme: 'light', market }),
+      policy: 'server_authority', candleAxis: axis, deskChart: null, code: '005930', timeframe: '1m', theme: 'light', market,
+      sample: { code: '005930', price: 101, tsSec: time + 2, tradeTs: time + 1, tradeVolume: 3, axis },
+    });
+    assert.equal(traded.kind, 'update');
+    if (traded.kind === 'update') assert.equal(deskOhlcHeaderText(traded.bar, isNoTradeRow(traded.bar), price), '시 100원 · 고 101원 · 저 100원 · 종 101원');
+  }
+});

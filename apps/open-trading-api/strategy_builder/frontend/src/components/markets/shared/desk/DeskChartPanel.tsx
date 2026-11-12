@@ -109,7 +109,7 @@ import {
 import { type OverseasDeskChart } from "@/lib/api/overseas-market";
 import { planFirstChartWindow } from "./live/chart-request";
 import { deskIndicatorSegments } from "./live/indicators";
-import { isNoTradeRow, minuteEstimateTooltip } from "./live/minute-display-candles";
+import { deskOhlcHeaderText, isNoTradeRow, minuteEstimateTooltip } from "./live/minute-display-candles";
 import {
   DESK_SLOT_PENDING,
   DeskSkeleton,
@@ -1022,7 +1022,8 @@ function DeskChartPanelImpl({
         containerRef.current.dataset.deskLastLiveSlotBorder = result.candle.borderColor ?? "";
       }
       if (liveHeaderRef.current) {
-        liveHeaderRef.current.textContent = `시 ${presentation.price(bar.open)} · 고 ${presentation.price(bar.high)} · 저 ${presentation.price(bar.low)} · 종 ${presentation.price(bar.close)}`;
+        // 합쳐진 봉이 여전히 무거래 행(가격 전용 표본)이면 React 판독과 같은 「-」.
+        liveHeaderRef.current.textContent = deskOhlcHeaderText(bar, isNoTradeRow(bar), presentation.price);
         liveHeaderRef.current.dataset.deskChartLive = "true";
       }
     },
@@ -1190,14 +1191,13 @@ function DeskChartPanelImpl({
     const held = liveBarRef.current;
     if (held?.src === rows && liveHeaderRef.current) {
       const bar = held.bar;
-      liveHeaderRef.current.textContent = `시 ${presentation.price(bar.open)} · 고 ${presentation.price(bar.high)} · 저 ${presentation.price(bar.low)} · 종 ${presentation.price(bar.close)}`;
+      liveHeaderRef.current.textContent = deskOhlcHeaderText(bar, isNoTradeRow(bar), presentation.price);
     }
   });
   const prev = rows[rows.length - 2] ?? serverLast;
   const chg = last?.close != null && prev ? last.close - prev.close : null;
   const readoutColor = chg == null ? TV.muted : chg >= 0 ? dirC.up : dirC.down;
   const readoutSource = rows.find(row => row.time === last?.time);
-  const num = (v: number | undefined) => isNoTradeRow(readoutSource) ? "-" : (v == null ? "―" : presentation.price(v));
   // U2: 일·주·월·년봉의 시/고/저/종은 공식 기간봉 그대로 두고(틱으로 덧칠하지 않는다),
   // 주기와 무관한 「현재가」를 별도 항목으로 함께 보여 준다 — 어느 주기에서도 같은 값.
   const periodPrice =
@@ -1353,7 +1353,7 @@ function DeskChartPanelImpl({
           </span>
           {/* 한 문자열로 렌더해야 라이브 textContent 갱신 뒤에도 React가 새 OHLC를 쓸 수 있다. */}
           <span key={historyKey} ref={liveHeaderRef} data-desk-chart-close="" style={{ fontSize: 12, color: readoutColor, fontVariantNumeric: "tabular-nums" }}>
-            {`시 ${num(readoutBar?.open)} · 고 ${num(readoutBar?.high)} · 저 ${num(readoutBar?.low)} · 종 ${num(readoutBar?.close)}`}
+            {deskOhlcHeaderText(readoutBar, isNoTradeRow(readoutSource), presentation.price)}
           </span>
           {periodPrice != null ? (
             <span data-desk-chart-current-price="" style={{ fontSize: 12, color: TV.text, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>

@@ -94,10 +94,11 @@ test('늦게 도착한 직전 칸 체결은 현재 무거래 칸의 「-」를 �
  test.skip(Boolean(isMobile),'데스크톱 차트 fixture');test.setTimeout(180_000);mkdirSync(out,{recursive:true});
  const nowAt='2026-11-12T01:01:01Z',cell=Date.parse('2026-11-12T01:01:00Z')/1000,first=Date.parse('2026-11-12T00:00:00Z')/1000;
  const results:Record<string,unknown>={};
- for(const [phase,tradeTime] of [['late-prior-cell','100059'],['same-cell','100100']] as const){
+ // price-only-same-cell: 축·체결 시각·수량 없는 가격 표본이 같은 10:01 칸에 합쳐진다 — 틱 경로의 머리글 DOM 갱신도 「-」.
+ for(const [phase,tradeTime] of [['late-prior-cell','100059'],['same-cell','100100'],['price-only-same-cell',null]] as const){
   await page.unrouteAll({behavior:'wait'});
   await setup(page,{open:true});await page.clock.setFixedTime(new Date(nowAt));
-  await page.route('**/api/markets/realtime/stream?*',(r:any)=>r.fulfill({contentType:'text/event-stream',body:`retry: 300\ndata: ${JSON.stringify({code:'005930',price:208300,feed_mode:'unified',present:true,recv_ts:Date.parse(nowAt),trade_volume:3,acc_volume:1000,date:'20261112',trade_time:tradeTime,tz:'Asia/Seoul'})}\n\n`}));
+  await page.route('**/api/markets/realtime/stream?*',(r:any)=>r.fulfill({contentType:'text/event-stream',body:`retry: 300\ndata: ${JSON.stringify(tradeTime?{code:'005930',price:208300,feed_mode:'unified',present:true,recv_ts:Date.parse(nowAt),trade_volume:3,acc_volume:1000,date:'20261112',trade_time:tradeTime,tz:'Asia/Seoul'}:{code:'005930',price:208300,present:true,recv_ts:Date.parse(nowAt)})}\n\n`}));
   await page.route(/\/api\/markets\/realtime\/minute-candles\//,(r:any)=>{
    if(r.request().method()!=='GET')return r.fallback();
    const u=new URL(r.request().url());
@@ -119,6 +120,11 @@ test('늦게 도착한 직전 칸 체결은 현재 무거래 칸의 「-」를 �
   if(phase==='late-prior-cell'){
    expect(new Set(seen).size).toBe(1);expect(seen[0]).toBe('시 - · 고 - · 저 - · 종 -');
    expect(await header.getAttribute('data-desk-chart-live')).toBeNull();
+  }else if(phase==='price-only-same-cell'){
+   // 틱이 실제로 머리글을 다시 썼고(live=true), 합쳐진 봉이 무거래 행이라 「-」가 유지된다.
+   await expect(header).toHaveAttribute('data-desk-chart-live','true');
+   expect(new Set(seen).size).toBe(1);expect(seen[0]).toBe('시 - · 고 - · 저 - · 종 -');
+   await expect(header).toHaveText('시 - · 고 - · 저 - · 종 -');
   }else{
    // 대조군: 같은 입력 경로로 10:01 칸 안의 체결은 실제로 반영된다(경로가 살아 있음을 증명).
    await expect(header).toHaveAttribute('data-desk-chart-live','true');
