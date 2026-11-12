@@ -39,7 +39,7 @@ test('US last price, rate and recorded curve survive closed/missing/current cloc
         change: symbol === 'AAPL' ? 3.84 : 2.5, change_pct: symbol === 'AAPL' ? 1.11 : 1.2, previous_close: symbol === 'AAPL' ? 347 : 208,
         source: 'feed_snapshot', price_date: '2026-11-09', quoted_at: '2026-11-10T00:30:00Z', observed_at: '2026-11-10T00:30:01Z', durable_at: '2026-11-10T00:30:02Z', stale_reason: 'last_known_snapshot', display_only: true })) } });
     });
-    await page.route('**/api/markets/trends/today?*', r => { trendReads++; return r.fulfill({ json: { status: 'success', data: { market: 'overseas', session: c.axis, date: '2026-11-09', series: empty ? [] : ['AAPL','IBM'].map(symbol => ({ symbol, session: c.axis, date: '2026-11-09', points: [0,1,2].map(i => ({ timestamp: 1794268800000 + i * 30000, price: (symbol === 'AAPL' ? 350 : 210) + i * 0.42 })) })) } } }); });
+    await page.route('**/api/markets/trends/today?*', r => { trendReads++; return r.fulfill({ json: { status: 'success', data: { market: 'overseas', session: c.axis, date: '2026-11-09', session_open: !c.closed, series: empty ? [] : ['AAPL','IBM'].map(symbol => ({ symbol, session: c.axis, date: '2026-11-09', points: [0,1,2].map(i => ({ timestamp: 1794268800000 + i * 30000, price: (symbol === 'AAPL' ? 350 : 210) + i * 0.42 })) })) } } }); });
     await page.goto(gateway + '/trading/markets/overseas-stock');
     const rows = page.locator('[data-desk-symbol]');
     await expect(rows).toHaveCount(2);
@@ -56,13 +56,15 @@ test('US last price, rate and recorded curve survive closed/missing/current cloc
       await expect(page.locator('[data-desk-price-source]')).toContainText('2026');
       await page.evaluate(() => {
         const errors: string[] = [];
-        const check = () => { if (/시세 없음|시세 추이 없음/.test(document.body.innerText)) errors.push(document.body.innerText); };
+        const check = () => { if (/시세 없음/.test(document.body.innerText)) errors.push(document.body.innerText); };
         const observer = new MutationObserver(check); observer.observe(document.body, { childList: true, subtree: true, characterData: true });
         Object.assign(window, { __lastQuoteErrors: errors, __lastQuoteObserver: observer }); check();
       });
       empty = true;
       await page.waitForTimeout(30_000);
       expect(await page.evaluate(() => (window as any).__lastQuoteErrors.length)).toBe(0);
+      await expect(page.locator('[data-desk-symbol="AAPL"] svg polyline')).not.toHaveCount(0);
+      await expect(page.locator('[data-desk-spark-note]')).toHaveCount(c.closed ? 0 : 1);
       await expect(page.locator('[data-desk-current-price]')).toContainText('350.84');
     }
     const phase = before ? 'before' : 'after';

@@ -77,13 +77,14 @@ import {
 import { deskPortfolioQuoteCodes } from "./account-live";
 import { deriveOrderbookStrength, ladderSpread } from "./orderbook";
 import { createTapeReducer } from "./stream";
-import { useQuoteOnlyStream } from "./useQuoteOnlyStream";
+import { quoteLookupErrorFor, useQuoteOnlyStream } from "./useQuoteOnlyStream";
 import { loadDeskRelativeStrength, mergeDeskRelativeStrength } from "./relative-strength-source";
 import { DESK_HTTP_TIMEOUT_MS, STOCK_INFO_HTTP_TIMEOUT_MS, US_CHART_HTTP_TIMEOUT_MS, deskDomainTimeoutMs, withDeskRequestTimeout } from "./request-timeout";
 import type { SessionAuthority } from "@/lib/api/session-authority";
 import {
   applySparkSeed,
   emptySparkEntry,
+  sparkNoteFor,
   sparkSeedSignature,
   sparkSeries,
   sparkTimes,
@@ -1527,6 +1528,7 @@ export function useDeskLiveData({
     at: 0,
     delayMs: SPARK_SEED_POLL_MS,
     signature: NO_SEED_SIGNATURE,
+    sessionOpen: undefined as boolean | undefined,
   });
 
   useEffect(() => {
@@ -1547,6 +1549,7 @@ export function useDeskLiveData({
       poll.at = 0;
       poll.delayMs = SPARK_SEED_POLL_MS;
       poll.signature = NO_SEED_SIGNATURE;
+      poll.sessionOpen = undefined;
     }
 
     let cancelled = false;
@@ -1587,8 +1590,11 @@ export function useDeskLiveData({
         // 남는다 — J/NX 탭은 축 게이트 때문에 라이브 틱이 0건이라 이 폴이 유일한
         // 동기화 경로다. 그래서 seeds 가 비면 기본 주기를 유지한다.
         const hasSeeds = Object.keys(result.seeds).length > 0;
+        // 서버가 "열린 축"이라 한 구간에서는 늘리지 않는다 — 같은 값이 와도 장중 수신
+        // 장애를 5분 뒤에야 알게 되는 것이 갱신 지연이다. 닫힌 축(서버 확인)만 물러선다.
+        poll.sessionOpen = result.sessionOpen;
         poll.delayMs =
-          hasSeeds && signature === poll.signature
+          result.sessionOpen === false && hasSeeds && signature === poll.signature
             ? Math.min(poll.delayMs * 2, SPARK_SEED_POLL_MAX_MS)
             : SPARK_SEED_POLL_MS;
         poll.signature = signature;
@@ -1603,16 +1609,23 @@ export function useDeskLiveData({
             sparkBasisByCode: snap.basis,
           }));
         }
-        const retained = codes.every(code => (sparkStore.get(code)?.seed.length ?? 0) >= 2);
-        const note = retained ? null : result.note ?? null;
+        const hasCurve = codes.some(code => (sparkStore.get(code)?.seed.length ?? 0) >= 2);
+        const note = sparkNoteFor({
+          codes, hasCurve, timeZone: rules.timeZone, sessionOpen: result.sessionOpen,
+          lastEndTs: code => sparkStore.get(code)?.seedEndTs ?? 0,
+          skipped: result.skipped, resultNote: result.note,
+        });
         setSparkNote((prev) => (prev === note ? prev : note));
       } catch (error) {
         if (cancelled) return;
         // 백필 실패는 곡선만 짧아질 뿐이라 quote 도메인 status 를 실패로 내리지
         // 않는다(가격/등락은 폴·스트림이 따로 채운다). 사유만 남기고 물러선다.
-        poll.delayMs = Math.min(poll.delayMs * 2, SPARK_SEED_POLL_MAX_MS);
-        const message = codes.every(code => (sparkStore.get(code)?.seed.length ?? 0) >= 2)
-          ? null : errorMessage(error, "추세선 조회 실패");
+        if (poll.sessionOpen === false) poll.delayMs = Math.min(poll.delayMs * 2, SPARK_SEED_POLL_MAX_MS);
+        const message = sparkNoteFor({
+          codes, hasCurve: codes.some(code => (sparkStore.get(code)?.seed.length ?? 0) >= 2), timeZone: rules.timeZone, sessionOpen: poll.sessionOpen,
+          lastEndTs: code => sparkStore.get(code)?.seedEndTs ?? 0,
+          error: errorMessage(error, "추세선 조회 실패"),
+        });
         setSparkNote((prev) => (prev === message ? prev : message));
       } finally {
         poll.at = Date.now();
@@ -2035,12 +2048,15 @@ export function useDeskLiveData({
       bookPipeAlive: pageVisible && streamAlive.bookPipe,
       bookFrameSeen: streamReady && pageVisible && liveState.bookReceivedOnConnection,
       bookPipeNote,
+      quoteLookupError: quoteLookupErrorFor(quoteStream, selectedCode),
       ticks,
     }),
     [
       liveState,
       quoteStream.byCode,
       quoteStream.displayByCode,
+      quoteStream.error,
+      quoteStream.errorCodes,
       selectedCode,
       streamAlive,
       ticks,

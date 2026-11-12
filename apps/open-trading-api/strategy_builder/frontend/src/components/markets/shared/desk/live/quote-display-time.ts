@@ -2,7 +2,7 @@ import type {DeskInstrument,MarketId} from '../types';
 import type {DeskLiveAxis,DeskLiveQuoteSnapshot} from './types';
 import {toKrQuoteFrame} from './kr';
 import {toUsQuoteFrame} from './us';
-import {quoteSourceLabel,quoteSnapshotAfter} from './useQuoteOnlyStream';
+import {QUOTE_LOOKUP_FAILED_STORED,quoteSourceLabel,quoteSnapshotAfter} from './useQuoteOnlyStream';
 import {preferQuoteObservation,quoteFallbackAllowed,withQuoteReference,withQuoteAxisProof} from './quote-observation';
 import {marketRulesFor} from './market-rules';
 import type {DeskLiveOverlay} from './types';
@@ -66,4 +66,22 @@ export function chartQuoteObservation(overlay:DeskLiveOverlay,timeframe:string,c
  return {kind:'snapshot',code,axis,requestedAxis:reference?.requestedAxis,requestedAxisOpen:reference?.requestedAxisOpen,requestedAxisDate:reference?.requestedAxisDate,referenceTradingDate:referenceDay===date?reference?.referenceTradingDate:undefined,previousCloseDate:referenceDay===date?reference?.previousCloseDate:undefined,price:bar.close,change,changeRate:change!=null&&previous?change/previous*100:null,strength:null,tradeTime:'',ts:0,tradingDate:date,priceDate:date,source:daily?(current?'daily_observation':'daily_close'):'minute_observation',quotedAt:null,observedAt:null,durableAt:null,staleReason:'chart_observation',previousClose:previous,
   ...(Number.isFinite(observed)&&(current||!daily)?{cacheObservedAt:observed}:{}),
   ...(!daily?{basisMinutes:Number(timeframe.slice(0,-1)),basisStart:bar.time*1000,basisEnd:bar.time*1000+Number(timeframe.slice(0,-1))*60000,basisSession:bar.marketSession??undefined}:{}),open:bar.open,high:bar.high,low:bar.low,volume:bar.volume};
+}
+
+/** 저장값을 보여 주는 동안 정식 시세 조회가 실패했으면 그 사실을 같은 출처 문구 뒤에 병기한다.
+ * 값(라벨)은 지우지 않는다. 라벨이 없으면(표시할 값이 없으면) 문구는 시세 상태 사유로 간다. */
+export function quoteLabelWithLookupError(label:string|null,lookupError:string|null|undefined):string|null{
+ return label&&lookupError?`${label} · ${lookupError}`:label;
+}
+
+/**
+ * 선택 종목의 정식 조회 실패 안내 — **고정 문구**다. 표시 값의 종류(체결·차트 관측·저장값)에 따라
+ * 바꾸지 않는다: 그 종류와 시각은 출처 줄이 이미 따로 보여 주고, 표시 값 선택이 배경 갱신마다
+ * 바뀌어도 안내 문구가 따라 흔들리면 안 된다(총괄 계약 2026-11-13).
+ * 표시할 값이 있으면 「시세 조회 실패」, 전혀 없으면 지연 계열, 실패가 없으면 null.
+ */
+export function quoteLookupNotice(lookupError:string|null|undefined,displayed:Pick<DeskLiveQuoteSnapshot,'price'>|null|undefined):string|null{
+ if(!lookupError)return null;
+ if(displayed&&Number.isFinite(displayed.price)&&displayed.price>0)return '시세 조회 실패';
+ return lookupError===QUOTE_LOOKUP_FAILED_STORED?'시세 조회 지연':lookupError;
 }

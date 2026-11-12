@@ -49,7 +49,7 @@ test('selected KR and US axes restore last values before stalled reads and retai
    if(u.searchParams.get("stored_only")!=="true"){await new Promise(resolve=>setTimeout(resolve,8000));canonicalCompleted++;return r.fulfill({status:503,json:{error:"fixture slow canonical lookup"}}).catch(()=>{});}
    return r.fulfill({json:{source:'ls-last-known',market:c.market,quote_axis:kr?u.searchParams.get('venue'):u.searchParams.get('session'),quotes:empty?[]:entries.filter(e=>codes.includes(e.code)).map(e=>({kind:'snapshot',market:c.market,symbol:e.code,quote_axis:axis,price:e.price,change:e.price-e.price/(1+e.rate/100),change_pct:e.rate,strength:114.73,previous_close:e.price/(1+e.rate/100),open:kr?1188000:346,high:kr?1294000:352,low:kr?1175000:345,volume:1234567,source:'feed_snapshot',price_date:date,quoted_at:quoted,observed_at:quoted,durable_at:quoted,stale_reason:'last_known_snapshot',display_only:true}))}});
   });
-  await page.route('**/api/markets/trends/today?*',r=>{trends++;return r.fulfill({json:{status:'success',data:{market:kr?'domestic':'overseas',date,session:curveSession,series:empty?[]:entries.map(e=>({symbol:kr?'A'+e.code:e.code,date,session:curveSession,points:[0,1,2].map(i=>({timestamp:Date.parse(quoted)-(2-i)*30000,price:e.price-2+i}))}))}}});});
+  await page.route('**/api/markets/trends/today?*',r=>{trends++;return r.fulfill({json:{status:'success',data:{market:kr?'domestic':'overseas',date,session:curveSession,session_open:c.active!=null,series:empty?[]:entries.map(e=>({symbol:kr?'A'+e.code:e.code,date,session:curveSession,points:[0,1,2].map(i=>({timestamp:Date.parse(quoted)-(2-i)*30000,price:e.price-2+i}))}))}}});});
   await page.route('**/api/markets/realtime/minute-candles/*',r=>{
    if(r.request().method()!=='GET')return r.fallback();
    const u=new URL(r.request().url()),ts=Date.parse(quoted)/1000-540;
@@ -68,7 +68,7 @@ test('selected KR and US axes restore last values before stalled reads and retai
   await page.locator(`[data-desk-symbol="${entries[0].code}"]`).click();
   await expect(page.locator('[data-desk-current-price]')).toContainText(kr?c.price.toLocaleString('en-US'):c.price.toFixed(2));
   await expect(page.locator('[data-desk-price-source]').first()).toContainText('2026');
-  if(!kr&&!c.active)await expect(page.locator('[data-desk-price-source]').first()).toContainText('애프터 기록');
+  if(!kr&&!c.active)await expect(page.locator('[data-desk-price-source]').first()).toContainText(/^애프터 체결 · 마지막 체결 · 2026\. 11\. \d{2}\. \d{2}:\d{2}:\d{2} ET$/); // 저장 시세의 축·출처·체결 시각(ET). 체결 시각이 있으면 「체결」, 없을 때만 「기록」(db52a8a3)
   expect(canonicalCompleted).toBe(0); // Stored values paint before the stalled optional lookup.
   await expect(page.getByText('114.7% · 마지막',{exact:true}).first()).toBeVisible();
   for(const label of ['시가','고가','저가','거래량'])await expect(page.getByText(`${label} · ${date}`,{exact:true})).toBeVisible();
@@ -87,14 +87,24 @@ test('selected KR and US axes restore last values before stalled reads and retai
   for(const label of ['시가','고가','저가','거래량'])await expect(page.getByText(`${label} · ${date}`,{exact:true})).toBeVisible();
   await expect(page.getByPlaceholder('호가를 클릭하거나 입력')).toHaveValue('');
   await expect(page.getByRole('button',{name:'주문 전송',exact:true})).toBeDisabled();
-  await page.evaluate(()=>{
+  await page.evaluate(closed=>{
    const states:string[]=[],missing:string[]=[];
-   const check=()=>{const text=document.body.innerText;if(/시세 추이 없음|등락률 없음|시세 조회 실패|호가 조회 실패/.test(text))missing.push(text);const state=Array.from(document.querySelectorAll('[data-desk-symbol]')).map(e=>e.textContent).join('|');if(states.at(-1)!==state)states.push(state);};
+   // 닫힌 축(c.active==null)은 대기 중 잠깐 나타났다 사라지는 추세 문구도 잡는다(끝 상태 0개 단언만으로는 못 잡음).
+   const check=()=>{const text=document.body.innerText;if(/등락률 없음/.test(text)||closed&&(/시세 추이 없음/.test(text)||document.querySelector('[data-desk-spark-note]')))missing.push(text);const state=Array.from(document.querySelectorAll('[data-desk-symbol]')).map(e=>e.textContent).join('|');if(states.at(-1)!==state)states.push(state);};
    const observer=new MutationObserver(check);observer.observe(document.body,{subtree:true,childList:true,characterData:true});Object.assign(window,{__trendMissing:missing,__trendStates:states,__trendObserver:observer});check();
-  });
+  },c.active==null);
   empty=true;await page.waitForTimeout(c.name==='kr-regular'||c.name==='us-after'?30_000:8500);
   const observations=await page.evaluate(()=>({missing:(window as any).__trendMissing.length,states:(window as any).__trendStates.length}));
   expect(observations.missing).toBe(0);expect(observations.states).toBe(1);expect(orderSends).toBe(0);
+  // 요구 7: 조회 장애는 숨기지 않는다 — 저장된 마지막 값(위 단언들)은 그대로 보이고 실패 사실도 함께 보인다.
+  // 시세 실패와 호가 실패는 서로 다른 사실이라 각각 단언한다(OR 단언은 한쪽 누락을 가린다).
+  await expect(page.locator('[data-desk-price-source]').first()).toContainText('시세 조회 실패');
+  await expect(page.locator('[data-desk-price-source]').first()).not.toContainText('저장값을 표시 중'); // 안내 문구는 고정(R6-1)
+  await expect(page.locator('.ds-ob-note.ds-down').first()).toContainText(/호가 조회 실패/); // 호가 카드의 실패 사유 줄
+  // 닫힌 축: 지난 곡선이 남고 문구 자체가 없다. 열린 축: 빈 응답은 가리지 않고 문구로 밝힌다.
+  for(const e of entries)await expect(page.locator(`[data-desk-symbol="${e.code}"] svg polyline`)).not.toHaveCount(0);
+  if(c.active==null)await expect(page.locator('[data-desk-spark-note]')).toHaveCount(0);
+  else if(c.name==='us-after')await expect(page.locator('[data-desk-spark-note]')).toHaveCount(1); // 30초 대기한 열린 축만 빈 폴이 실제로 돌았다
   await expect(page.getByPlaceholder('호가를 클릭하거나 입력')).toHaveValue('');
   await page.screenshot({path:path.join(out,`after-${c.name}.png`),fullPage:true});
   writeFileSync(path.join(out,`after-${c.name}.json`),JSON.stringify({...c,prices,trends,orderSends,canonicalCompleted,observations,rows:await rows.allTextContents()},null,2));

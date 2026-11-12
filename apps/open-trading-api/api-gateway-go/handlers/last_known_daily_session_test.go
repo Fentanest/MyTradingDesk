@@ -70,8 +70,6 @@ func TestDailySessionStartPositiveVolumeTimeMatrix(t *testing.T) {
 			data.rows[key] = rows
 		}
 	}
-	core := httptest.NewServer(http.HandlerFunc(data.serve))
-	defer core.Close()
 	for _, tc := range []struct{ market, axis, code, at, wantDate string }{
 		{"kr", "krx", "000660", "2026-11-12T08:30:00+09:00", "2026-11-11"},
 		{"kr", "krx", "000660", "2026-11-12T08:59:59+09:00", "2026-11-11"},
@@ -89,9 +87,25 @@ func TestDailySessionStartPositiveVolumeTimeMatrix(t *testing.T) {
 		{"us", "regular", "AAPL", "2026-11-13T00:01:00-05:00", "2026-11-12"},
 	} {
 		t.Run(tc.market+tc.at, func(t *testing.T) {
+			now, _ := time.Parse(time.RFC3339, tc.at)
+			caseData := data
+			caseData.observed = map[string]string{}
+			// The date-admission cases carry a real observation clock. Post-close KR
+			// cases use the regular closing observation, rather than an unrelated later session.
+			observed := now
+			if tc.market == "kr" {
+				closing, _ := time.Parse(time.RFC3339, "2026-11-12T06:30:11Z")
+				if now.After(closing) {
+					observed = closing
+				}
+			}
+			for _, adjusted := range []bool{false, true} {
+				caseData.observed[preopenKey(chartCacheKey{Market: tc.market, Axis: map[string]string{"kr": "J", "us": "NAS"}[tc.market], Session: map[string]string{"kr": "J", "us": "regular"}[tc.market], Timeframe: "D", Adjusted: adjusted})] = observed.UTC().Format(time.RFC3339Nano)
+			}
+			core := httptest.NewServer(http.HandlerFunc(caseData.serve))
+			defer core.Close()
 			d := preopenDeps(t, tc.market, core.URL)
 			d.OrderAuthority.Calendar = n6Calendar{state: map[string]string{"krx": "KnownOpen", "nxt": "KnownOpen", "regular": "KnownOpen"}}
-			now, _ := time.Parse(time.RFC3339, tc.at)
 			for _, kind := range []string{"retained", "canonical"} {
 				var q lastKnownPriceDTO
 				var ok bool

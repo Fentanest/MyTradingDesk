@@ -610,6 +610,12 @@ export type DeskLiveSnapshot = {
    * 살아 있으면 null. `md:feed:status` 의 샤드 수로 가른다.
    */
   bookPipeNote: string | null;
+  /**
+   * **선택 종목**의 정식 시세 조회 실패 사실. 없으면 null. 그 종목을 요청 대상에 포함한 정식 조회의
+   * 성공으로만 지워진다 — 저장값 조회 성공·체결 프레임(자기·다른 종목)으로는 지워지지 않는다.
+   * 화면 문구는 `quoteLookupNotice`(값이 있으면 고정 「시세 조회 실패」, 없으면 지연 계열).
+   */
+  quoteLookupError: string | null;
 };
 
 /* ── 어댑터 계약 ───────────────────────────────────────────────────────── */

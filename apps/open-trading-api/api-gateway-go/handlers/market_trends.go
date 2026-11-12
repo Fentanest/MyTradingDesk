@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -81,6 +82,13 @@ type marketTrendSnapshot struct {
 	Session string                  `json:"session,omitempty"`
 	Date    string                  `json:"date"`
 	Series  []marketTrendSeriesFile `json:"series"`
+	// SessionOpen 은 요청한 축이 **서버 시계·세션 권위로** 지금 열려 있는가다.
+	// 화면은 브라우저 시계가 아니라 이 값으로 "장중 수신 장애"와 "장 닫힘의 지난 기록"을 가른다.
+	SessionOpen bool `json:"session_open"`
+	// Skipped 는 축이 열려 있을 때 기록기가 **지금** 건너뛰고 있는 종목의 사유다
+	// (심볼 → 사유 또는 not_configured). 기록된 점 개수와 무관하다 — 기록에 성공하면
+	// 사유가 지워지므로 남아 있다는 것이 현재 실패 중이라는 뜻이다.
+	Skipped map[string]string `json:"skipped,omitempty"`
 }
 
 type marketTrendHistory struct {
@@ -94,8 +102,9 @@ type marketTrendHistory struct {
 }
 
 type trendBatchResult struct {
-	quotes map[string]marketdata.Quote
-	err    error
+	quotes    map[string]marketdata.Quote
+	err       error
+	venueMiss bool
 }
 
 type MarketTrendRecorder struct {
@@ -107,6 +116,40 @@ type MarketTrendRecorder struct {
 
 	symbolsOnce sync.Once
 	symbols     *symbolStore
+
+	// skips 는 기록기가 종목을 건너뛴 마지막 사유다(키: 사용자|모드|시장|계열|종목).
+	// 사유가 바뀔 때만 로그를 남기고, 기록에 성공하면 지운다. 조회 응답의 Skipped 원천.
+	skipMu sync.Mutex
+	skips  map[string]string
+}
+
+// noteTrendSkip 은 건너뛴 사유를 기억하고 바뀐 때만 기존 log 로 남긴다.
+// reason=="" 이면 정상 기록이므로 사유를 지운다. 계좌·사용자 식별 정보는 로그에 넣지 않는다.
+func (r *MarketTrendRecorder) noteTrendSkip(key, market, session, symbol, reason string) {
+	r.skipMu.Lock()
+	defer r.skipMu.Unlock()
+	if r.skips == nil {
+		r.skips = map[string]string{}
+	}
+	if r.skips[key] == reason {
+		return
+	}
+	if reason == "" {
+		delete(r.skips, key)
+		return
+	}
+	r.skips[key] = reason
+	log.Printf("market trends skip %s/%s %s: %s", market, session, symbol, reason)
+}
+
+func (r *MarketTrendRecorder) trendSkipReason(key string) string {
+	r.skipMu.Lock()
+	defer r.skipMu.Unlock()
+	return r.skips[key]
+}
+
+func trendSkipKey(userID, tradeMode, market, session, symbol string) string {
+	return userID + "|" + tradeMode + "|" + market + "|" + session + "|" + symbol
 }
 
 func NewMarketTrendRecorder(d *Deps) *MarketTrendRecorder {
@@ -228,6 +271,9 @@ func RegisterMarketTrends(g fiber.Router, d *Deps) {
 			"session": snapshot.Session,
 			"date":    snapshot.Date,
 			"series":  snapshot.Series,
+			// 서버 시계 기준 축 열림 + 열린 축에서 기록이 안 쌓인 종목의 사유.
+			"session_open": snapshot.SessionOpen,
+			"skipped":      snapshot.Skipped,
 		}))
 	})
 
@@ -314,8 +360,13 @@ type trendSeriesEntry struct {
 }
 
 func (r *MarketTrendRecorder) TodaySnapshot(userID, tradeMode, market, session string, symbolFilter map[string]struct{}) (marketTrendSnapshot, error) {
+	return r.todaySnapshotAt(lastKnownNow(r.deps), userID, tradeMode, market, session, symbolFilter)
+}
+
+func (r *MarketTrendRecorder) todaySnapshotAt(now time.Time, userID, tradeMode, market, session string, symbolFilter map[string]struct{}) (marketTrendSnapshot, error) {
+	requestedSession := session
+	configured := map[string]struct{}{}
 	cfg := r.configFor(userID, tradeMode)
-	now := lastKnownNow(r.deps)
 	date := now.In(kstZone).Format("2006-01-02")
 	entries := make([]trendSeriesEntry, 0, len(cfg.Domestic))
 	if market == "overseas" {
@@ -337,6 +388,7 @@ func (r *MarketTrendRecorder) TodaySnapshot(userID, tradeMode, market, session s
 				continue
 			}
 		}
+		configured[entry.symbol] = struct{}{}
 		file, ok := r.loadSeriesFile(userID, tradeMode, market, session, entry.exchange, entry.symbol, date)
 		if !ok || len(file.Points) < 2 {
 			// Display the last recorded session when today's requested window is empty.
@@ -369,6 +421,40 @@ func (r *MarketTrendRecorder) TodaySnapshot(userID, tradeMode, market, session s
 		}
 	}
 	sort.Slice(series, func(i, j int) bool { return series[i].Symbol < series[j].Symbol })
+	open := trendAxisOpen(now, market, requestedSession)
+	skipSession := requestedSession
+	if market == "overseas" {
+		skipSession = ""
+	}
+	var skipped map[string]string
+	if open {
+		for _, entry := range entries {
+			if len(symbolFilter) > 0 {
+				if _, ok := symbolFilter[entry.symbol]; !ok {
+					continue
+				}
+			}
+			// 점 개수와 무관하다 — 기록기가 지금 건너뛰고 있으면(성공하면 사유가 지워진다) 사유를 싣는다.
+			if reason := r.trendSkipReason(trendSkipKey(userID, tradeMode, market, skipSession, entry.symbol)); reason != "" {
+				if skipped == nil {
+					skipped = map[string]string{}
+				}
+				skipped[entry.symbol] = reason
+			}
+		}
+		for symbol := range symbolFilter {
+			if _, known := configured[symbol]; known {
+				continue
+			}
+			if skipped == nil {
+				skipped = map[string]string{}
+			}
+			skipped[symbol] = "not_configured"
+		}
+	}
+	if len(skipped) > 0 {
+		r.refineWaitingSkips(now, market, session, skipped)
+	}
 	if len(series) > 0 {
 		date, session = series[0].Date, series[0].Session
 		for _, file := range series[1:] {
@@ -380,7 +466,25 @@ func (r *MarketTrendRecorder) TodaySnapshot(userID, tradeMode, market, session s
 			}
 		}
 	}
-	return marketTrendSnapshot{Market: market, Session: session, Date: date, Series: series}, nil
+	return marketTrendSnapshot{Market: market, Session: session, Date: date, Series: series, SessionOpen: open, Skipped: skipped}, nil
+}
+
+// trendAxisOpen 은 요청 축이 서버 시계 기준으로 열려 있는지 본다. 기록기가 쓰는
+// 판정(describeDomesticTrendSessions·ussession)과 같은 함수라 둘이 어긋나지 않는다.
+func trendAxisOpen(now time.Time, market, session string) bool {
+	if market == "overseas" {
+		state := overseasTrendSession(now)
+		return state.Open && (session == "" || session == string(state.Code))
+	}
+	regularOpen, nxtOpen := describeDomesticTrendSessions(now)
+	switch session {
+	case "regular":
+		return regularOpen
+	case "nxt":
+		return nxtOpen
+	default:
+		return regularOpen || nxtOpen
+	}
 }
 
 func (r *MarketTrendRecorder) History(userID, tradeMode, market, session, symbol, exchange, selectedDate string) (marketTrendHistory, error) {
@@ -474,6 +578,7 @@ func (r *MarketTrendRecorder) recordDomesticBatch(userID, tradeMode, session, ma
 		code := normalizeTrendSymbol("domestic", entry.Code)
 		trimmedCode := strings.TrimPrefix(code, "A")
 		if len(trimmedCode) != 6 {
+			r.noteTrendSkip(trendSkipKey(userID, tradeMode, "domestic", session, code), "domestic", session, code, "symbol_normalize_failed")
 			continue
 		}
 		codes = append(codes, trimmedCode)
@@ -488,7 +593,7 @@ func (r *MarketTrendRecorder) recordDomesticBatch(userID, tradeMode, session, ma
 	for code, entry := range names {
 		identities[strings.TrimPrefix(code, "A")] = trendSeriesEntry{symbol: code, name: entry.Name, exchange: entry.Exchange}
 	}
-	return r.recordTrendBatch(userID, tradeMode, "domestic", "domestic|"+market+"|"+strings.Join(codes, ","),
+	return r.recordTrendBatch(userID, tradeMode, "domestic", session, "domestic|"+market+"|"+strings.Join(codes, ","),
 		codes, identities, targets, venueForMarket(market), nil, batchCache)
 }
 
@@ -508,6 +613,11 @@ func (r *MarketTrendRecorder) recordOverseasQuotes(userID, tradeMode string, ent
 	for _, entry := range entries {
 		symbol := normalizeTrendSymbol("overseas", entry.Symbol)
 		if symbol == "" || entry.Exchange == "" {
+			reason := "symbol_normalize_failed"
+			if symbol != "" {
+				reason = "exchange_missing"
+			}
+			r.noteTrendSkip(trendSkipKey(userID, tradeMode, "overseas", "", symbol), "overseas", "", symbol, reason)
 			continue
 		}
 		codes = append(codes, symbol)
@@ -518,7 +628,7 @@ func (r *MarketTrendRecorder) recordOverseasQuotes(userID, tradeMode string, ent
 	if sess.Open && sess.TradingDate != "" {
 		targets = append(targets, trendRecordTarget{session: string(sess.Code), date: sess.TradingDate})
 	}
-	return r.recordTrendBatch(userID, tradeMode, "overseas", "overseas|"+strings.Join(codes, ","),
+	return r.recordTrendBatch(userID, tradeMode, "overseas", "", "overseas|"+strings.Join(codes, ","),
 		codes, identities, targets, "", &quoteSession, batchCache)
 }
 
@@ -526,19 +636,29 @@ type trendRecordTarget struct{ session, date string }
 
 // One cache read, common eligibility guards, and the same append pipeline for every target.
 // venue and quoteSession are source gates, never fallback permissions.
-func (r *MarketTrendRecorder) recordTrendBatch(userID, tradeMode, market, cacheKey string,
+func (r *MarketTrendRecorder) recordTrendBatch(userID, tradeMode, market, skipSession, cacheKey string,
 	codes []string, entries map[string]trendSeriesEntry, targets []trendRecordTarget,
 	venue string, quoteSession *string, batchCache map[string]trendBatchResult) error {
 	if len(codes) == 0 {
 		return nil
 	}
 	recordedAt := time.Now()
+	skip := func(code, reason string) {
+		if e, ok := entries[code]; ok {
+			code = e.symbol // 조회 쪽(TodaySnapshot)과 같은 표기(국장 A 접두)로 키를 맞춘다
+		}
+		r.noteTrendSkip(trendSkipKey(userID, tradeMode, market, skipSession, code), market, skipSession, code, reason)
+	}
 	batch, cached := batchCache[cacheKey]
 	if !cached {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		if venue != "" && !lsBusServesVenue(ctx, r.deps, venue) {
 			cancel()
-			batchCache[cacheKey] = trendBatchResult{}
+			batchCache[cacheKey] = trendBatchResult{venueMiss: true}
+			batch = batchCache[cacheKey]
+			for _, code := range codes {
+				skip(code, "bus_venue_not_served")
+			}
 			return nil
 		}
 		batch.quotes, batch.err = r.deps.MarketData.BatchLast(ctx, codes)
@@ -546,20 +666,41 @@ func (r *MarketTrendRecorder) recordTrendBatch(userID, tradeMode, market, cacheK
 		batchCache[cacheKey] = batch
 	}
 	if batch.err != nil {
+		for _, code := range codes {
+			skip(code, "bus_read_failed")
+		}
 		return batch.err
+	}
+	if batch.venueMiss {
+		for _, code := range codes {
+			skip(code, "bus_venue_not_served")
+		}
+		return nil
 	}
 	for _, code := range codes {
 		quote := batch.quotes[code]
-		if !quote.Present || quote.Price <= 0 || !quote.FromTradingDay(recordedAt) {
+		if !quote.Present {
+			skip(code, "bus_quote_absent")
+			continue
+		}
+		if quote.Price <= 0 {
+			skip(code, "bus_price_invalid")
+			continue
+		}
+		if !quote.FromTradingDay(recordedAt) {
+			skip(code, "bus_quote_not_from_trading_day")
 			continue
 		}
 		if quoteSession != nil && quote.SessionCode != "" && quote.SessionCode != *quoteSession {
+			skip(code, "bus_quote_other_session")
 			continue
 		}
 		entry, ok := entries[code]
 		if !ok {
+			skip(code, "symbol_normalize_failed")
 			continue
 		}
+		skip(code, "")
 		for _, target := range targets {
 			if err := r.appendSeriesPoint(userID, tradeMode, market, target.session, entry.symbol, entry.name, entry.exchange, target.date, recordedAt, quote.Price); err != nil {
 				return err
@@ -957,4 +1098,102 @@ func trimTrendSeriesPoints(series []marketTrendSeriesFile, limit int) []marketTr
 		}
 	}
 	return series
+}
+
+// trendWaitingReasons 는 그 자체로는 정상일 수 있는 사유(첫 체결 전·무거래·세션 전환 직후)다.
+// 수신 연결과 구독 한도가 정상이라는 근거가 있을 때만 「대기」로 남기고, 아니면 장애 사유로 바꾼다.
+var trendWaitingReasons = map[string]bool{
+	"bus_quote_absent":               true,
+	"bus_quote_not_from_trading_day": true,
+	"bus_quote_other_session":        true,
+}
+
+// feedConnectionHealthy 는 수신기(md:feed:status)가 스트리밍 중이고 모든 샤드가 연결됐으며
+// 최근에 관측됐는지 본다(domestic 일봉 시드와 같은 기준·필드).
+func feedConnectionHealthy(status map[string]string, now time.Time) bool {
+	if status["startup_state"] != "streaming" {
+		return false
+	}
+	shards, e1 := strconv.Atoi(strings.TrimSpace(status["shards"]))
+	connected, e2 := strconv.Atoi(strings.TrimSpace(status["connected_shards"]))
+	observedMS, e3 := strconv.ParseInt(strings.TrimSpace(status["observed_at_unix_ms"]), 10, 64)
+	if e1 != nil || e2 != nil || e3 != nil || shards <= 0 || connected != shards || observedMS <= 0 {
+		return false
+	}
+	age := now.Sub(time.UnixMilli(observedMS))
+	return age >= -5*time.Second && age <= domesticFeedStatusFreshness
+}
+
+// 종목 구독 적용 근거(수신기 계약). 수신기 전체가 정상이어도 그 종목이 실제로 구독됐는지는
+// 이 근거로만 안다 — 쓰기 성공·전역 연결·키 없는 응답은 근거가 아니다.
+const (
+	subscriptionApplied = "applied"
+	subscriptionFailed  = "failed"
+	subscriptionUnknown = "unknown"
+)
+
+// trendSubscriptionEvidence 는 수신기 상태에서 시장/종목/축 키 하나의 「실제 적용」 근거를 읽는
+// 유일한 자리다. 수신기(ls-market-feed)가 현재 연결 세대의 종목별 적용 확인/실패를 아직 게시하지
+// 않으므로 지금은 항상 미확인이다. 계약(필드·경로)이 고정되면 이 함수만 채운다.
+// 변수인 것은 realtimeFeedStatus 와 같이 시험에서 근거를 주입하기 위해서다.
+var trendSubscriptionEvidence = func(status map[string]string, market, code, session string) string {
+	return subscriptionUnknown
+}
+
+// refineWaitingSkips 는 「정상일 수 있는」 사유를 수신기 상태로 확인한다. 상태를 못 읽으면
+// feed_status_unknown(확인 불가 = 장애 쪽), 연결이 끊겼거나 낡았으면 feed_disconnected,
+// 이 종목이 구독 한도 밖으로 밀렸으면 demand_overflow 로 바꾼다. 그 위에서도 종목 구독이
+// 실제 적용됐다는 근거가 있을 때만 「대기」로 남기고, 적용 실패면 subscription_failed(장애),
+// 근거가 없으면 subscription_unconfirmed(미확인)로 내린다.
+func (r *MarketTrendRecorder) refineWaitingSkips(now time.Time, market, session string, skipped map[string]string) {
+	waiting := false
+	for _, reason := range skipped {
+		waiting = waiting || trendWaitingReasons[reason]
+	}
+	if !waiting {
+		return
+	}
+	var status map[string]string
+	var err error = errors.New("feed status unavailable")
+	if r.deps != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		status, err = realtimeFeedStatus(ctx, r.deps)
+		cancel()
+	}
+	overflow := map[string]bool{}
+	if err == nil {
+		var listed []string
+		if raw := strings.TrimSpace(status["demand_overflow_list"]); raw != "" {
+			_ = json.Unmarshal([]byte(raw), &listed)
+		}
+		for _, id := range listed {
+			overflow[id] = true
+		}
+	}
+	for symbol, reason := range skipped {
+		if !trendWaitingReasons[reason] {
+			continue
+		}
+		prefix := "kr:"
+		code := strings.TrimPrefix(symbol, "A")
+		if market == "overseas" {
+			prefix, code = "us:", symbol
+		}
+		switch {
+		case err != nil:
+			skipped[symbol] = "feed_status_unknown"
+		case !feedConnectionHealthy(status, now):
+			skipped[symbol] = "feed_disconnected"
+		case overflow[prefix+code]:
+			skipped[symbol] = "demand_overflow"
+		default:
+			switch trendSubscriptionEvidence(status, market, code, session) {
+			case subscriptionApplied:
+			case subscriptionFailed:
+				skipped[symbol] = "subscription_failed"
+			default:
+				skipped[symbol] = "subscription_unconfirmed"
+			}
+		}
+	}
 }

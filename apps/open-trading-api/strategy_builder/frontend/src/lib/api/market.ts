@@ -589,6 +589,10 @@ export type LastKnownPriceQuote = {
 
 export type LastKnownPricesResponse = {
   query_failed?: boolean;
+  /** 클라이언트 표식: 이 응답은 stored_only=true 요청(저장값 복원)의 것이다. 정식 조회 결과가 아니다. */
+  stored_only?: true;
+  /** 클라이언트 표식: 이 응답을 만든 요청의 대상 종목(성공·실패 판정 범위). */
+  requested_codes?: string[];
   status?: "success" | "error";
   source: string;
   market: "kr" | "us";
@@ -684,10 +688,13 @@ export async function getLastKnownPrices(
   if (options?.chartPollIntervalMs) params.set("chart_poll_ms",String(options.chartPollIntervalMs));
   if (market === "kr") params.set("venue", axis);
   else params.set("session", axis);
+  const scope = (response: LastKnownPricesResponse): LastKnownPricesResponse => ({
+    ...response, requested_codes: [...stockCodes], ...(options?.storedOnly ? { stored_only: true as const } : {}),
+  });
   try {
-    return decodeLastKnownPrices(await apiGet<unknown>(
+    return scope(decodeLastKnownPrices(await apiGet<unknown>(
       `/api/markets/realtime/prices?${params.toString()}`, options,
-    ));
+    )));
   } catch (error) {
     if (options?.signal?.aborted || !(error instanceof ApiError) || error.statusCode !== 502) throw error;
     const last = decodeLastKnownPrices(error.payload);
@@ -696,7 +703,7 @@ export async function getLastKnownPrices(
       (quote) => quote.market !== market || quote.quote_axis !== axis || !stockCodes.includes(quote.symbol),
     )) throw error;
     // This endpoint is display-only. Keep the failed lookup explicit with the saved timestamps.
-    return { ...last, status: "error", query_failed: true };
+    return scope({ ...last, status: "error", query_failed: true });
   }
 }
 

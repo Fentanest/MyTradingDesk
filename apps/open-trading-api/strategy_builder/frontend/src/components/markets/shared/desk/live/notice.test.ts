@@ -54,9 +54,13 @@ test("체결통보 WS가 비정상 종료되면 같은 TR과 HTS ID로 재연결
   FakeWebSocket.instances = [];
   globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
   const statuses: boolean[] = [];
+  // The stream loads its socket module with a dynamic import. Load it first so the waits below measure the
+  // stream's own behaviour, not module loading time under host load (that made the first 200ms wait expire).
+  await import("@/lib/api/realtime");
+  let close: (() => void) | null = null;
 
   try {
-    const close = openKisNoticeStream({
+    close = openKisNoticeStream({
       ctx: { mode: "prod", realtimeUserId: "HTS-USER" },
       trId: "H0STCNI0",
       normalizeCode: (code) => code,
@@ -86,11 +90,14 @@ test("체결통보 WS가 비정상 종료되면 같은 TR과 HTS ID로 재연결
     });
     assert.deepEqual(statuses.slice(-2), [false, true]);
 
-    close();
+    close!();
     await new Promise((resolve) => setTimeout(resolve, 5));
     assert.equal(FakeWebSocket.instances.length, 2);
     assert.equal(statuses.at(-1), false);
   } finally {
+    // Always cancel the stream before restoring the real WebSocket: a failed assertion used to leave it alive, and
+    // its pending reconnect then opened a real socket (ws://127.0.0.1:2997 in Node) that kept the run from exiting.
+    close?.();
     globalThis.WebSocket = originalWebSocket;
   }
 });

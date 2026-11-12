@@ -14,6 +14,19 @@ export function isNoTradeRow(row: Pick<Partial<DeskCandle>, "estimate" | "volume
   return row != null && (row.estimate === "no_trade_display" || (row.volume === 0 && row.origin !== "live" && row.origin !== "socket_partial"));
 }
 
+/**
+ * 차트 머리글 시/고/저/종 문구 — React 판독과 틱 경로의 DOM 직접 갱신이 **같은 함수**를 쓴다.
+ * 무거래 행이면 값 대신 「-」(사용자 규칙), 값이 없으면 「―」.
+ */
+export function deskOhlcHeaderText(
+  bar: Pick<Partial<DeskCandle>, "open" | "high" | "low" | "close"> | undefined,
+  noTrade: boolean,
+  price: (value: number) => string,
+): string {
+  const v = (value: number | undefined) => noTrade ? "-" : value == null ? "―" : price(value);
+  return `시 ${v(bar?.open)} · 고 ${v(bar?.high)} · 저 ${v(bar?.low)} · 종 ${v(bar?.close)}`;
+}
+
 export function minuteEstimateTooltip(row: Pick<Partial<DeskCandle>, "estimate" | "estimatedMinuteCount" | "volume" | "finality" | "origin"> | undefined): string | null {
   if (row?.estimate === "no_trade_display") return "무거래 · 표시용 분봉 · 지표에서 제외";
   if (row?.estimate === "contains_estimated_minutes") {

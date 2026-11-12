@@ -22,6 +22,7 @@ type projectionCloseKey struct {
 }
 
 type projectionCloseEntry struct {
+	lastKnown         *lastKnownPriceDTO // last-known closed-value projection only; same cache lifecycle
 	cacheObservedAt   *string
 	close             float64
 	date              string

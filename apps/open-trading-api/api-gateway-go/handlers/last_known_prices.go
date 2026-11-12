@@ -158,6 +158,11 @@ func lastKnownDailyCloseDTOContext(ctx context.Context, d *Deps, market, axis, c
 	if reason != "" {
 		return lastKnownPriceDTO{}, false, reason
 	}
+	if filtered, value, ok := lastKnownAdmitDailyRows(d, market, axis, end, date, price, bars, now, true); ok {
+		date, price = filtered, value
+	} else {
+		return lastKnownPriceDTO{}, false, "session_daily_close_unavailable"
+	}
 	if requireDate != "" && date != requireDate {
 		return lastKnownPriceDTO{}, false, "required_daily_close_unavailable"
 	}
@@ -226,7 +231,6 @@ func lastKnownDailySource(d *Deps, market, axis, code, exchange string, now time
 	} else {
 		return "", "", "", false
 	}
-	end = lastKnownDailyDateLimit(d, market, axis, end, now)
 	return cacheAxis, end, exchange, true
 }
 
@@ -238,6 +242,11 @@ func cachedLastKnownDailyCloseDTO(ctx context.Context, d *Deps, cache *projectio
 	date, price, bars, reason := cache.confirmed(ctx, d, portfoliomodel.Holding{Market: market, Symbol: code, Exchange: exchange}, cacheAxis, end, requireDate, false, now)
 	if reason != "" {
 		return lastKnownPriceDTO{}, false, reason
+	}
+	if filtered, value, ok := lastKnownAdmitDailyRows(d, market, axis, end, date, price, bars, now, false); ok {
+		date, price = filtered, value
+	} else {
+		return lastKnownPriceDTO{}, false, "session_daily_close_unavailable"
 	}
 	if requireDate != "" && date != requireDate {
 		return lastKnownPriceDTO{}, false, "required_daily_close_unavailable"
@@ -631,7 +640,13 @@ func selectLastKnownPrice(ctx context.Context, d *Deps, market, axis, code strin
 }
 
 func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis, code string, live marketdata.Quote, now time.Time, records map[string]marketdata.LastKnownRecord, storeErr error, withDaily bool) lastKnownPriceDTO {
-	// Display reads always accept the latest received close, independent of the current session.
+	// Read source facts first; optional collection cannot decide their validity.
+	state, _ := ctx.Value(lastKnownReadStateKey{}).(*lastKnownReadState)
+	if state == nil {
+		state = &lastKnownReadState{}
+		ctx = context.WithValue(ctx, lastKnownReadStateKey{}, state)
+	}
+	closed := lastKnownEvaluationClosed(d, market, axis, now)
 	dailyAxis := map[string]string{"kr": axis, "us": "regular"}[market]
 	var selected *lastKnownPriceDTO
 	open, known := lastKnownAxisContinuousState(d, market, axis, now)
@@ -664,7 +679,7 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		}
 	}
 	dailyCloseReason := ""
-	if withDaily && dailyAxis != "" {
+	if withDaily && dailyAxis != "" && !(closed && d != nil && d.RetainedHistory != nil) {
 		value, ok, reason := lastKnownDailyCloseDTOContext(ctx, d, market, dailyAxis, code, "", "", now)
 		dailyCloseReason = reason
 		if ok {
@@ -745,27 +760,11 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 			selected.PreviousClose, selected.Change, selected.ChangePct = &base, &change, &rate
 		}
 	}
-	if selected.Source == "daily_close" && selected.QuoteAxis == axis && known && !open {
-		if end, valid := lastKnownDailySessionEnd(d, market, axis, selected.PriceDate, now); valid {
-			value := end.UTC().Format(time.RFC3339Nano)
-			selected.RequestedAxisEnd = &value
-		}
-	}
-	selected.RequestedAxis = axis
-	selected.RequestedAxisDate = now.In(kstZone).Format("2006-01-02")
-	if market == "us" {
-		selected.RequestedAxisDate = ussession.TradingDateAt(now)
-	}
-	if known {
-		selected.RequestedAxisOpen = &open
-	}
-	if start, valid := lastKnownDailySessionStart(d, market, axis, selected.RequestedAxisDate); valid {
-		value := start.UTC().Format(time.RFC3339Nano)
-		selected.RequestedAxisStart = &value
-	}
-	selected.QueryFailed = readFailed || selected.QueryFailed
+	lastKnownApplyRequestMetadata(d, selected, market, axis, now)
+	selected.QueryFailed = readFailed || selected.QueryFailed || state.failed || ctx.Err() != nil
 	selected.DisplayOnly = true
 	selected.DailyCloseReason = dailyCloseReason
+	lastKnownCacheClosed(ctx, d, market, axis, code, *selected, now)
 	return *selected
 }
 

@@ -144,10 +144,48 @@ func lastKnownSessionWindows(d *Deps, market, date string) ([]lastKnownSessionWi
 			bounds = append(bounds, lastKnownSessionWindow{venue, first, last})
 		}
 	}
+
+	if market == "kr" {
+		merged := []lastKnownSessionWindow{}
+		var nx, un lastKnownSessionWindow
+		nx.axis = "nxt"
+		un.axis = "unified"
+		for _, w := range bounds {
+			if un.start.IsZero() || w.start.Before(un.start) {
+				un.start = w.start
+			}
+			if w.end.After(un.end) {
+				un.end = w.end
+			}
+			if w.axis == "nxt" {
+				if nx.start.IsZero() || w.start.Before(nx.start) {
+					nx.start = w.start
+				}
+				if w.end.After(nx.end) {
+					nx.end = w.end
+				}
+			} else {
+				merged = append(merged, w)
+			}
+		}
+		if !nx.start.IsZero() {
+			merged = append(merged, nx)
+		}
+		if !un.start.IsZero() {
+			merged = append(merged, un)
+		}
+		bounds = merged
+	}
 	return bounds, execution
 }
 
-func lastKnownClosedWindow(ctx context.Context, d *Deps, market, axis, oldest string, now time.Time) (time.Time, time.Time, bool) {
+func lastKnownClosedWindow(_ context.Context, d *Deps, market, axis, oldest string, now time.Time) (time.Time, time.Time, bool) {
+	_, end, cutoff, ok := lastKnownClosedWindowBounds(d, market, axis, oldest, now)
+	return end, cutoff, ok
+}
+
+// Pure owned calendar facts must remain usable after an optional query's deadline.
+func lastKnownClosedWindowBounds(d *Deps, market, axis, oldest string, now time.Time) (time.Time, time.Time, time.Time, bool) {
 	zone := kstZone
 	if market == "us" {
 		zone = ussession.Location()
@@ -156,14 +194,14 @@ func lastKnownClosedWindow(ctx context.Context, d *Deps, market, axis, oldest st
 	day = time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, zone)
 	lower, err := time.ParseInLocation("2006-01-02", oldest, zone)
 	if err != nil {
-		return time.Time{}, time.Time{}, false
+		return time.Time{}, time.Time{}, time.Time{}, false
 	}
-	var end time.Time
-	for date := day; !date.Before(lower) && ctx.Err() == nil; date = date.AddDate(0, 0, -1) {
+	var start, end time.Time
+	for date := day; !date.Before(lower); date = date.AddDate(0, 0, -1) {
 		bounds, _ := lastKnownSessionWindows(d, market, date.Format("2006-01-02"))
 		for _, w := range bounds {
 			if w.axis == axis && !w.end.After(now) && (end.IsZero() || w.end.After(end)) {
-				end = w.end
+				start, end = w.start, w.end
 			}
 		}
 		if !end.IsZero() {
@@ -171,10 +209,10 @@ func lastKnownClosedWindow(ctx context.Context, d *Deps, market, axis, oldest st
 		}
 	}
 	if end.IsZero() {
-		return end, end, false
+		return start, end, end, false
 	}
 	var cutoff time.Time
-	for date := time.Date(end.Year(), end.Month(), end.Day(), 0, 0, 0, 0, zone); !date.After(day.AddDate(0, 0, 1)) && ctx.Err() == nil; date = date.AddDate(0, 0, 1) {
+	for date := time.Date(end.Year(), end.Month(), end.Day(), 0, 0, 0, 0, zone); !date.After(day.AddDate(0, 0, 1)); date = date.AddDate(0, 0, 1) {
 		_, windows := lastKnownSessionWindows(d, market, date.Format("2006-01-02"))
 		for _, w := range windows {
 			if !end.Before(w.start) && end.Before(w.end) {
@@ -189,7 +227,7 @@ func lastKnownClosedWindow(ctx context.Context, d *Deps, market, axis, oldest st
 	if cutoff.IsZero() {
 		cutoff = now.Add(time.Nanosecond)
 	}
-	return end, cutoff, ctx.Err() == nil
+	return start, end, cutoff, true
 }
 
 // No new threshold: the source's existing polling cadence and freshness margin
@@ -202,9 +240,25 @@ func lastKnownFollowedClose(q lastKnownPriceDTO, end time.Time, poll time.Durati
 	if q.PriceDate < end.In(zone).Format("2006-01-02") {
 		return false
 	}
+	if q.Market == "us" && q.QuoteAxis == "regular" && q.Source == "daily_close" {
+		return true
+	}
+	if q.Market == "kr" && q.QuotedAt == nil && q.BasisStart == nil {
+		return false
+	}
 	stamp := lastKnownDisplayStamp(q)
-	if stamp.IsZero() && q.CacheObservedAt != nil {
-		stamp, _ = time.Parse(time.RFC3339Nano, *q.CacheObservedAt)
+	if q.BasisStart != nil {
+		stamp, _ = time.Parse(time.RFC3339Nano, *q.BasisStart)
+		if q.BasisEnd != nil && q.CacheObservedAt != nil {
+			barEnd, e := time.Parse(time.RFC3339Nano, *q.BasisEnd)
+			observed, oe := time.Parse(time.RFC3339Nano, *q.CacheObservedAt)
+			if e == nil && oe == nil {
+				stamp = barEnd
+				if observed.Before(stamp) {
+					stamp = observed
+				}
+			}
+		}
 	}
 	if stamp.IsZero() {
 		return false
@@ -220,69 +274,62 @@ func lastKnownFollowedClose(q lastKnownPriceDTO, end time.Time, poll time.Durati
 }
 
 func lastKnownClosedFallback(ctx context.Context, d *Deps, market, axis, code string, selected lastKnownPriceDTO, now time.Time) (lastKnownPriceDTO, bool) {
-	if selected.Price == nil || selected.QuoteAxis != axis || axis == "unified" || d == nil || d.LastKnownQuotes == nil {
+	if axis == "unified" || d == nil || d.LastKnownQuotes == nil {
 		return selected, false
 	}
-	open, known := lastKnownAxisContinuousState(d, market, axis, now)
-	if !known || open {
+	scope, ok := lastKnownClosedSessionAt(d, market, axis, now)
+	if !ok {
 		return selected, false
 	}
-	end, cutoff, ok := lastKnownClosedWindow(ctx, d, market, axis, selected.PriceDate, now)
-	if ok && lastKnownDisplayStamp(selected).IsZero() && (selected.Source == "daily_close" || selected.Source == "daily_observation") {
-		for _, adjusted := range []bool{false, true} {
-			rows, found := lastKnownTradedSnapshotAdjusted(ctx, d, market, axis, code, "D", "", now, adjusted)
-			if found && rows.CacheObservedAt != nil {
-				selected.CacheObservedAt = rows.CacheObservedAt
-				break
-			}
-		}
-	}
-	if !ok || lastKnownFollowedClose(selected, end, lastKnownPollInterval(ctx)) {
+	ownValid := lastKnownOwnClosedValue(selected, market, axis, scope)
+	if ownValid && lastKnownFollowedClose(selected, scope.end, lastKnownPollInterval(ctx)) {
+		lastKnownReportAxisStop(d, market, axis, code, selected, scope.end, false)
 		return selected, false
+	}
+	original := selected
+	if original.QuoteAxis != axis {
+		original = lastKnownPriceDTO{}
 	}
 	axes := lastKnownPriceAxes(market)
 	if market == "kr" {
 		axes = []string{"unified"}
 	}
-	records, err := lastKnownClosingRecords(ctx, d, market, code, axes, cutoff)
+	records, err := lastKnownClosingRecords(ctx, d, market, code, axes, scope.cutoff)
 	var candidates []lastKnownPriceDTO
 	if err == nil {
-		for _, r := range records[strings.ToUpper(code)] {
-			if q, valid := lastKnownRecordDTO(r); valid && q.Price != nil {
+		for _, record := range records[strings.ToUpper(code)] {
+			q, valid := lastKnownRecordDTO(record)
+			if !valid || q.Price == nil || q.QuotedAt == nil {
+				continue
+			}
+			at, e := time.Parse(time.RFC3339Nano, *q.QuotedAt)
+			if e == nil && !at.Before(scope.start) && at.Before(scope.cutoff) {
 				candidates = append(candidates, q)
 			}
 		}
 	}
 	sort.SliceStable(candidates, func(i, j int) bool { return lastKnownDTOAfter(candidates[i], candidates[j]) })
-	historical := len(candidates) > 0
-	if historical {
-		selected = candidates[0]
-	} else {
-		latest, e := d.LastKnownQuotes.ReadMany("equity", market, []string{code}, axes, "trade")
-		if e != nil {
-			return selected, false
+	if len(candidates) == 0 {
+		if err != nil {
+			selected.QueryFailed = true
 		}
-		for _, r := range latest[strings.ToUpper(code)] {
-			if q, valid := lastKnownRecordDTO(r); valid && q.Price != nil && (len(candidates) == 0 || lastKnownDTOAfter(q, selected)) {
-				selected = q
-				candidates = append(candidates, q)
-			}
+		if !ownValid {
+			none := lastKnownUnavailableDTO(market, code, axis, "session_observation_unavailable")
+			none.QueryFailed = selected.QueryFailed
+			return none, false
 		}
-		if len(candidates) == 0 {
-			return selected, false
-		}
+		return selected, false
 	}
+	selected = candidates[0]
 	selected.RequestedAxisIncomplete = true
-	value := end.UTC().Format(time.RFC3339Nano)
-	selected.RequestedAxisEnd = &value
-	if historical {
-		v := cutoff.UTC().Format(time.RFC3339Nano)
-		selected.RequestedAxisFallbackBefore = &v
-	}
+	end, before := scope.end.UTC().Format(time.RFC3339Nano), scope.cutoff.UTC().Format(time.RFC3339Nano)
+	selected.RequestedAxisEnd = &end
+	selected.RequestedAxisFallbackBefore = &before
 	selected.QueryFailed = err != nil
 	selected.StaleReason = "axis_source_stopped_before_close"
 	selected.Kind = "snapshot"
 	selected.DisplayOnly = true
+	lastKnownReportAxisStop(d, market, axis, code, original, scope.end, true)
 	return selected, true
 }
 

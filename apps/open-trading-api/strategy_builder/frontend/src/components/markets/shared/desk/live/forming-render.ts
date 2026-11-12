@@ -234,8 +234,9 @@ export function deskFormingRender(input: {
     indicatorBasis: {
       time: basisRow?.time ?? null,
       tradingDate: basisRow ? basisRow.tradingDate ?? isoDay(basisRow.time) : null,
+      // 미확정(형성 중·확정 대기) 봉이 지표 계산에 들어갔으면 알린다 — 막는 것이 아니라 알리는 것이다.
       includesUnsettled: market === "kr"
-        ? rows.slice(0, (basisIndex ?? -1) + 1).some(row => row.provisional === true)
+        ? rows.slice(0, (basisIndex ?? -1) + 1).some(row => row.provisional === true || row.unsettled === true)
         : basisRow?.unsettled === true,
     },
   };
