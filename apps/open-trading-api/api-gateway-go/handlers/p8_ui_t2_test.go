@@ -31,7 +31,7 @@ func TestP8T2F1ClosedUSWithoutPreviousConfirmedCloseOmitsChange(t *testing.T) {
 		}
 		day := time.Date(2026, 9, 18, 0, 0, 0, 0, time.UTC)
 		bar := chartCacheBar{State: "Closed", Settlement: day.Unix()}
-		bar.Candle.Ts, bar.Candle.Close = day.Unix(), 251
+		bar.Candle.Ts, bar.Candle.Close, bar.Candle.Volume = day.Unix(), 251, 1
 		previous := bar
 		previous.Candle.Ts -= 86400
 		previous.Settlement -= 86400

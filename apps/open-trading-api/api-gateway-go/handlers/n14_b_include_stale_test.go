@@ -180,7 +180,7 @@ func TestN14BClosedDomesticAxesPreferTheirConfirmedDailyClose(t *testing.T) {
 		}
 		day, _ := time.Parse("2006-01-02", "2026-09-18")
 		bar := chartCacheBar{State: "Closed", Settlement: day.Unix()}
-		bar.Candle.Ts, bar.Candle.Close = day.Unix(), price
+		bar.Candle.Ts, bar.Candle.Close, bar.Candle.Volume = day.Unix(), price, 1
 		if input.Key.Timeframe == "30m" {
 			closeAt := time.Date(2026, 9, 18, 15, 30, 0, 0, kstZone).Unix()
 			bar = p3cBar(closeAt, 100, "Closed")
@@ -275,7 +275,7 @@ func TestN14BClosedUSRegularAxisUsesConfirmedDailyClose(t *testing.T) {
 		}
 		day, _ := time.Parse("2006-01-02", "2026-09-18")
 		bar := chartCacheBar{State: "Closed", Settlement: day.Unix()}
-		bar.Candle.Ts, bar.Candle.Close = day.Unix(), 251
+		bar.Candle.Ts, bar.Candle.Close, bar.Candle.Volume = day.Unix(), 251, 1
 		previous := bar
 		previous.Candle.Ts -= 86400
 		previous.Settlement -= 86400

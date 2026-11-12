@@ -103,7 +103,7 @@ func n14ICandleServer(t *testing.T, candles []storeCandleRow) *httptest.Server {
 					continue
 				}
 				bar := chartCacheBar{State: "Closed", Settlement: day.Unix()}
-				bar.Candle.Ts, bar.Candle.Close = day.Unix(), candle.Close
+				bar.Candle.Ts, bar.Candle.Close, bar.Candle.Volume = day.Unix(), candle.Close, candle.Volume
 				if input.Key.Timeframe == "30m" {
 					if candle.Date < input.From || candle.Date > input.To {
 						continue
@@ -579,7 +579,7 @@ func TestSplitP3M1F2LatestCloseCallVolume(t *testing.T) {
 		for _, date := range []string{"2026-09-17", "2026-09-18"} {
 			day, _ := time.Parse("2006-01-02", date)
 			bar := chartCacheBar{State: "Closed", Settlement: day.Unix()}
-			bar.Candle.Ts, bar.Candle.Close = day.Unix(), 34
+			bar.Candle.Ts, bar.Candle.Close, bar.Candle.Volume = day.Unix(), 34, 1
 			out.Bars = append(out.Bars, bar)
 		}
 		_ = json.NewEncoder(w).Encode(out)
@@ -628,7 +628,7 @@ func TestSplitP3M1F2PreviousCloseAfterLongHalt(t *testing.T) {
 		if available && input.From <= "2026-06-01" {
 			day, _ := time.Parse("2006-01-02", "2026-06-01")
 			bar := chartCacheBar{State: "Closed", Settlement: day.Unix()}
-			bar.Candle.Ts, bar.Candle.Close = day.Unix(), 34
+			bar.Candle.Ts, bar.Candle.Close, bar.Candle.Volume = day.Unix(), 34, 1
 			out.Bars = append(out.Bars, bar)
 		}
 		_ = json.NewEncoder(w).Encode(out)

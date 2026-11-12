@@ -64,6 +64,7 @@ type Deps struct {
 	PricingContract     *pricingmodel.Contract
 	PricingSettings     *pricingmodel.Store
 	projectionCloses    *projectionCloseCache
+	RetainedHistory     *RetainedHistoryReader // cache-only native price observations; no provider client
 	// MarketCalendar owns durable provider evidence and is the only calendar
 	// boundary read by product freshness checks.
 	MarketCalendar *MarketCalendarService

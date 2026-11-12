@@ -27,9 +27,11 @@ func TestLastValuePrefersRequestedAxisAndLatestReceivedDaily(t *testing.T) {
 		previous := chartCacheBar{State: "Closed", Settlement: day.Add(-24 * time.Hour).Unix()}
 		previous.Candle.Ts = day.Add(-24 * time.Hour).Unix()
 		previous.Candle.Close = 1212000
+		previous.Candle.Volume = 3419722
 		latest := chartCacheBar{State: "Forming", CurrentBar: true, Settlement: now.Add(time.Hour).Unix()}
 		latest.Candle.Ts = day.Unix()
 		latest.Candle.Close = price
+		latest.Candle.Volume = 1
 		json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, Source: "KIS", AsOf: in.AsOf, Health: "healthy", Verified: true, Bars: []chartCacheBar{previous, latest}})
 	}))
 	defer server.Close()

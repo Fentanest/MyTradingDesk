@@ -550,6 +550,10 @@ export type LastKnownPriceAxis =
  * 데스크 현재가 readout을 콜드 부트스트랩하는 데만 사용한다.
  */
 export type LastKnownPriceQuote = {
+  /** Original bar interval, distinct from a native trade timestamp. */
+  basis_start?: string | null;
+  basis_end?: string | null;
+  basis_session?: string;
   kind: "live_tick" | "snapshot";
   market: "kr" | "us";
   symbol: string;
@@ -564,6 +568,8 @@ export type LastKnownPriceQuote = {
   /** Change belongs to this observation's trading date, never the request date. */
   change?: number;
   change_pct?: number;
+  previous_close?: number;
+  previous_close_date?: string;
   strength?: number;
   open?: number;
   high?: number;
@@ -623,7 +629,10 @@ export function decodeLastKnownPrices(value: unknown): LastKnownPricesResponse {
       !lastKnownTimestamp(quote.quoted_at) ||
       !lastKnownTimestamp(quote.observed_at) ||
       typeof quote.stale_reason !== "string" ||
-      !lastKnownTimestamp(quote.durable_at)
+      !lastKnownTimestamp(quote.durable_at) ||
+      (quote.basis_start !== undefined && !lastKnownTimestamp(quote.basis_start)) ||
+      (quote.basis_end !== undefined && !lastKnownTimestamp(quote.basis_end)) ||
+      (quote.basis_session !== undefined && typeof quote.basis_session !== "string")
     ) {
       throw new Error(`마지막 체결 응답 ${index}번 항목의 11필드 계약이 손상되었습니다`);
     }
