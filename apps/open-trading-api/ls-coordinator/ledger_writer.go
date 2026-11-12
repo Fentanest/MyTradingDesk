@@ -32,6 +32,7 @@ type ledgerWriter struct {
 	wake          chan struct{}
 	done          chan struct{}
 	lastCompleted time.Time
+	failure       string
 }
 type ledgerStatus struct {
 	Pending       int    `json:"pending_records"`
@@ -39,6 +40,7 @@ type ledgerStatus struct {
 	Stalled       bool   `json:"stalled"`
 	Durable       bool   `json:"durable"`
 	LastCompleted string `json:"last_completed_at,omitempty"`
+	Failure       string `json:"failure_reason,omitempty"`
 }
 
 func (c *Coordinator) queueLedger(entry map[string]any, complete func(error)) (*ledgerWrite, error) {
@@ -46,8 +48,7 @@ func (c *Coordinator) queueLedger(entry map[string]any, complete func(error)) (*
 	// caller-owned mutable map with disk I/O or the failure injector.
 	raw, err := json.Marshal(entry)
 	if err != nil {
-		c.healthy.Store(false)
-		return nil, err
+		return nil, c.failLedger(err)
 	}
 	job := &ledgerWrite{body: raw, at: time.Now(), done: make(chan struct{}), complete: complete}
 	w := c.writer
@@ -61,8 +62,12 @@ func (c *Coordinator) queueLedger(entry map[string]any, complete func(error)) (*
 		pending++
 	}
 	if pending >= maxPendingLedgerRecords {
+		err := errors.New("LS coordinator ledger queue full")
+		if w.failure == "" {
+			w.failure = err.Error()
+		}
 		c.healthy.Store(false)
-		return nil, errors.New("LS coordinator ledger queue full")
+		return nil, err
 	}
 	w.queue = append(w.queue, job)
 	w.tail = job
@@ -126,7 +131,7 @@ func (c *Coordinator) LedgerStatus() ledgerStatus {
 	w := c.writer
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	status := ledgerStatus{Pending: len(w.queue), Durable: c.healthy.Load()}
+	status := ledgerStatus{Pending: len(w.queue), Durable: c.healthy.Load(), Failure: w.failure}
 	oldest := w.active
 	if oldest != nil {
 		status.Pending++
@@ -151,15 +156,19 @@ func (c *Coordinator) schedulerReady() error {
 }
 func (c *Coordinator) watchdogReady() error {
 	status := c.LedgerStatus()
-	delayed := status.Stalled || !status.Durable
+	// Returned I/O errors latch fail-closed; only a new process can recover.
+	if !status.Durable {
+		return fmt.Errorf("LS coordinator ledger failed (restart required): %s", status.Failure)
+	}
+	delayed := status.Stalled
 	if delayed && c.ledgerWarned.CompareAndSwap(false, true) {
 		log.Printf("LS coordinator ledger delayed: pending_records=%d oldest_pending_ms=%d durable=%t; new permits paused", status.Pending, status.OldestMS, status.Durable)
 	}
 	if !delayed && c.ledgerWarned.CompareAndSwap(true, false) {
 		log.Printf("LS coordinator ledger recovered: pending_records=%d oldest_pending_ms=%d", status.Pending, status.OldestMS)
 	}
-	// Only the scheduler's own progress can keep its heartbeat alive. A slow or
-	// failed writer must not turn this watchdog into a disk-restart loop.
+	// Only a slow (not failed) writer is excluded from restart. The scheduler
+	// heartbeat still reflects actual event processing, not an independent timer.
 	return c.schedulerReady()
 }
 func (c *Coordinator) stopScheduling() {
@@ -191,4 +200,16 @@ func stopped(stop <-chan struct{}) bool {
 	default:
 		return false
 	}
+}
+
+// Publish the original failure before durability becomes false so health and
+// the terminating watchdog report the cause even when they race the writer.
+func (c *Coordinator) failLedger(err error) error {
+	c.writer.mu.Lock()
+	if c.writer.failure == "" {
+		c.writer.failure = err.Error()
+	}
+	c.healthy.Store(false)
+	c.writer.mu.Unlock()
+	return err
 }

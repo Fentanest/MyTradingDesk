@@ -154,15 +154,32 @@ func TestLedgerWriterSyncFailureReturnsNoPermit(t *testing.T) {
 	if c.healthy.Load() || c.Ready() == nil {
 		t.Fatal("durability failure remained ready")
 	}
-	if err := c.watchdogReady(); err != nil {
-		t.Fatalf("writer failure misclassified as deadlock: %v", err)
+	if got := c.LedgerStatus(); got.Durable || !strings.Contains(got.Failure, "fixture fsync failure") {
+		t.Fatalf("failure status=%+v", got)
+	}
+	watch := startWatchdog(c.stop, time.Millisecond, c.watchdogReady)
+	select {
+	case err := <-watch:
+		if err == nil || !strings.Contains(err.Error(), "fixture fsync failure") {
+			t.Fatalf("watchdog failure=%v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("watchdog missed permanent ledger failure")
 	}
 	c.mu.RLock()
-	defer c.mu.RUnlock()
 	for _, count := range c.granted {
 		if count != 0 {
-			t.Fatal("failed grant counted")
+			t.Error("failed grant counted")
 		}
+	}
+	c.mu.RUnlock()
+	c.Close()
+	// A fresh process on the repaired disk regains durable admission.
+	recovered := NewCoordinator(c.ledger, c.rates)
+	defer recovered.Close()
+	permit, err := recovered.Acquire(context.Background(), AcquireRequest{Caller: "fixture", TR: "order", Lane: "execution"})
+	if err != nil || permit.ID == "" || recovered.Ready() != nil {
+		t.Fatalf("repaired restart: %+v err=%v", permit, err)
 	}
 }
 
@@ -293,5 +310,21 @@ func TestLedgerWriterPreservesRecordNumbers(t *testing.T) {
 	}
 	if !strings.Contains(string(body), `"value":9223372036854775807`) {
 		t.Fatal("writer changed the original numeric record")
+	}
+}
+
+func TestLedgerWriterBrokenStartupNeverBecomesReady(t *testing.T) {
+	parent := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(parent, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := NewCoordinator(filepath.Join(parent, "ledger.jsonl"), map[string]time.Duration{"order": time.Millisecond})
+	defer c.Close()
+	if c.Ready() == nil || c.LedgerStatus().Failure == "" {
+		t.Fatal("broken startup became ready or lost failure cause")
+	}
+	p, err := c.Acquire(context.Background(), AcquireRequest{Caller: "fixture", TR: "order", Lane: "execution"})
+	if err == nil || p.ID != "" || c.watchdogReady() == nil {
+		t.Fatalf("broken startup admitted permit or suppressed restart: %+v err=%v", p, err)
 	}
 }

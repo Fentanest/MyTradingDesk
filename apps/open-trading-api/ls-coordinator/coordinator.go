@@ -846,49 +846,41 @@ func (c *Coordinator) writeEntry(body []byte) error {
 	if c.appendFailure != nil {
 		var entry map[string]any
 		if err := json.Unmarshal(body, &entry); err != nil {
-			c.healthy.Store(false)
-			return err
+			return c.failLedger(err)
 		}
 		if err := c.appendFailure(entry); err != nil {
-			c.healthy.Store(false)
-			return err
+			return c.failLedger(err)
 		}
 	}
 	if strings.TrimSpace(c.ledger) == "" {
-		c.healthy.Store(false)
-		return errors.New("ledger path is empty")
+		return c.failLedger(errors.New("ledger path is empty"))
 	}
 	if err := os.MkdirAll(filepath.Dir(c.ledger), 0o750); err != nil {
-		c.healthy.Store(false)
-		return err
+		return c.failLedger(err)
 	}
 	c.retainState(body)
 	rotated := c.rotateLedgerIfNeeded(int64(len(body) + 1))
 	file, err := os.OpenFile(c.ledger, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o640)
 	if err != nil {
-		c.healthy.Store(false)
-		return err
+		return c.failLedger(err)
 	}
 	defer file.Close()
 	if rotated {
 		for _, state := range c.durableStates {
 			if _, err := file.Write(append(append([]byte(nil), state...), '\n')); err != nil {
-				c.healthy.Store(false)
-				return err
+				return c.failLedger(err)
 			}
 		}
 	}
 	if _, err := file.Write(append(body, '\n')); err != nil {
-		c.healthy.Store(false)
-		return err
+		return c.failLedger(err)
 	}
 	syncFile := c.ledgerSync
 	if syncFile == nil {
 		syncFile = (*os.File).Sync
 	}
 	if err := syncFile(file); err != nil {
-		c.healthy.Store(false)
-		return err
+		return c.failLedger(err)
 	}
 	return nil
 }
