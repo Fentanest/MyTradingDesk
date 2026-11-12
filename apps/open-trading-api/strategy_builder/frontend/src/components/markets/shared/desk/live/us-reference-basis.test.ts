@@ -32,3 +32,17 @@ test('a new daytime trading date cannot reuse yesterday reference or an unverifi
  const server=toLastKnownQuoteSnapshot(wire,'us')!;const next={...server,tradingDate:'2026-11-13',referenceTradingDate:undefined,previousClose:348.5,changeRate:2.15,quotedAt:now+86400000};
  const result=withQuoteReference(next,server);assert.equal(result.previousClose,null);assert.equal(result.changeRate,null);assert.equal(result.priceDate,next.priceDate);assert.equal(result.quotedAt,next.quotedAt);
 });
+
+test('KR NXT publisher delta stays +8.51 even when server regular reference differs',()=>{
+ const server={...toLastKnownQuoteSnapshot(wire,'us')!,code:'000660',axis:'NX' as const,price:1300000,referenceTradingDate:'2026-11-12',previousClose:1212000,change:88000,changeRate:88000/1212000*100};
+ const native={...server,kind:'live_tick' as const,ts:now,previousClose:1198000,change:102000,changeRate:8.51,referenceTradingDate:undefined};
+ const result=withQuoteReference(native,server);
+ assert.strictEqual(result,native);assert.equal(result.previousClose,1198000);assert.equal(result.change,102000);assert.equal(result.changeRate,8.51);
+});
+test('US same-calendar-date daytime and other sessions retain publisher delta',()=>{
+ const server=toLastKnownQuoteSnapshot(wire,'us')!;
+ for(const axis of ['daytime','premarket','regular','after'] as const){
+  const native={...server,axis,priceDate:'2026-11-12',quotedAt:Date.parse('2026-11-12T07:01:00Z'),previousClose:348.5,change:7.51,changeRate:2.15,referenceTradingDate:undefined};
+  assert.strictEqual(withQuoteReference(native,server),native);
+ }
+});

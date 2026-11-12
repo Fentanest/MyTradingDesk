@@ -43,9 +43,12 @@ export function preferQuoteObservation(candidate:DeskLiveQuoteSnapshot,current:D
  return null;
 }
 
-/** The server alone picks the reference trading date/regular close. Reusing
- * that close for a newer native price does not rewrite its display clock. */
+/** ET 20시 이후 주간거래에서 달력일과 거래일이 달라진 결함만 교정한다.
+ * 그 밖의 축/시각은 공급자 대비·등락률을 그대로 보존한다. */
 export function withQuoteReference(price:DeskLiveQuoteSnapshot,reference?:DeskLiveQuoteSnapshot|null):DeskLiveQuoteSnapshot{
+ if(price.axis!=='daytime'||price.quotedAt==null)return price;
+ const session=usSessionAt(new Date(price.quotedAt));
+ if(session.code!=='daytime'||session.tradingDate===session.etDate)return price;
  const sameTrade=reference?.code===price.code&&price.quotedAt!=null&&price.quotedAt===reference.quotedAt;
  const day=price.referenceTradingDate??(sameTrade?reference?.referenceTradingDate:price.tradingDate);
  let basis=reference?.referenceTradingDate===day?reference:price.referenceTradingDate?price:null;
