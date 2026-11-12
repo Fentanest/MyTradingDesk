@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -47,6 +48,10 @@ func retainedSignature(key, body []byte) string {
 }
 
 func lastKnownTradedSnapshot(ctx context.Context, d *Deps, market, axis, code, period, before string, now time.Time) (chartCacheResponse, bool) {
+	return lastKnownTradedSnapshotAdjusted(ctx, d, market, axis, code, period, before, now, false)
+}
+
+func lastKnownTradedSnapshotAdjusted(ctx context.Context, d *Deps, market, axis, code, period, before string, now time.Time, adjusted bool) (chartCacheResponse, bool) {
 	if d == nil || d.RetainedHistory == nil || ctx.Err() != nil {
 		return chartCacheResponse{}, false
 	}
@@ -54,7 +59,7 @@ func lastKnownTradedSnapshot(ctx context.Context, d *Deps, market, axis, code, p
 	if !valid {
 		return chartCacheResponse{}, false
 	}
-	key := chartCacheKey{Market: market, Symbol: code, Timeframe: period}
+	key := chartCacheKey{Market: market, Symbol: code, Timeframe: period, Adjusted: adjusted}
 	if market == "kr" {
 		key.Axis = native
 		key.Session = native
@@ -62,7 +67,7 @@ func lastKnownTradedSnapshot(ctx context.Context, d *Deps, market, axis, code, p
 		key.Axis = exchange
 		key.Session = axis
 	}
-	ck := projectionCloseKey{market: market, symbol: code, exchange: key.Axis, axis: "traded:" + period + ":" + key.Session, priceDate: before, observation: true}
+	ck := projectionCloseKey{market: market, symbol: code, exchange: key.Axis, axis: "traded:" + period + ":" + key.Session + ":" + strconv.FormatBool(key.Adjusted), priceDate: before, observation: true}
 	cache := d.projectionCloses
 	source := map[string]string{"kr": "KIS", "us": "LS"}[market]
 	if cache != nil {
@@ -167,9 +172,29 @@ func lastKnownTradedMinute(ctx context.Context, d *Deps, market, axis, code stri
 	return lastKnownPriceDTO{Kind: "snapshot", Market: market, Symbol: code, QuoteAxis: axis, Price: &price, PriceDate: date, Source: source, StaleReason: "last_traded_bar", BasisStart: &a, BasisEnd: &b, BasisSession: session, CacheObservedAt: rows.CacheObservedAt, PollIntervalMs: int64(lastKnownPollInterval(ctx) / time.Millisecond), DisplayOnly: true}, true
 }
 
+// Only the prior-regular-close lookup uses the normalized trading date.
+// PriceDate/QuotedAt remain the source's original display metadata, including
+// old journal records that retain the ET calendar date.
+func lastKnownReferenceTradingDate(quote lastKnownPriceDTO) string {
+	if quote.Market == "us" && quote.QuotedAt != nil {
+		if at, err := time.Parse(time.RFC3339Nano, *quote.QuotedAt); err == nil {
+			return ussession.TradingDateAt(at)
+		}
+	}
+	return quote.PriceDate
+}
+
 func lastKnownRegularBasis(ctx context.Context, d *Deps, quote *lastKnownPriceDTO, now time.Time) {
 	if quote.Price == nil || quote.PriceDate == "" {
 		return
+	}
+	referenceDate := lastKnownReferenceTradingDate(*quote)
+	quote.ReferenceTradingDate = referenceDate
+	// A daytime publisher delta may still refer to the original ET date.
+	// Without an available regular close, unknown is safer than that old basis.
+	if referenceDate != quote.PriceDate || quote.Market == "us" && quote.QuoteAxis == "daytime" {
+		quote.PreviousClose, quote.Change, quote.ChangePct = nil, nil, nil
+		quote.PreviousCloseDate = ""
 	}
 	choose := func(bars []chartCacheBar) *chartCacheBar {
 		var latest *chartCacheBar
@@ -177,7 +202,7 @@ func lastKnownRegularBasis(ctx context.Context, d *Deps, quote *lastKnownPriceDT
 			bar := &bars[i]
 			c := bar.Candle
 			date := time.Unix(c.Ts, 0).UTC().Format("2006-01-02")
-			if date >= quote.PriceDate || bar.State != "Closed" || bar.Settlement <= 0 || bar.Settlement > now.Unix() || !finiteQuoteNumber(c.Volume) || c.Volume <= 0 || !finiteQuoteNumber(c.Close) || c.Close <= 0 {
+			if date >= referenceDate || bar.State != "Closed" || bar.Settlement <= 0 || bar.Settlement > now.Unix() || !finiteQuoteNumber(c.Volume) || c.Volume <= 0 || !finiteQuoteNumber(c.Close) || c.Close <= 0 {
 				continue
 			}
 			if latest == nil || c.Ts > latest.Candle.Ts {
@@ -192,9 +217,16 @@ func lastKnownRegularBasis(ctx context.Context, d *Deps, quote *lastKnownPriceDT
 		if quote.Market == "kr" {
 			axis = "krx"
 		}
-		response, ok := lastKnownTradedSnapshot(ctx, d, quote.Market, axis, quote.Symbol, "D", quote.PriceDate, now)
-		if ok {
-			latest = choose(response.Bars)
+		// Reuse the existing regular-history variants. Canonical D consumers
+		// already store adjusted=true; missing raw cache is not missing history.
+		for _, adjusted := range []bool{false, true} {
+			response, ok := lastKnownTradedSnapshotAdjusted(ctx, d, quote.Market, axis, quote.Symbol, "D", referenceDate, now, adjusted)
+			if ok {
+				latest = choose(response.Bars)
+			}
+			if latest != nil {
+				break
+			}
 		}
 	}
 	if latest != nil {

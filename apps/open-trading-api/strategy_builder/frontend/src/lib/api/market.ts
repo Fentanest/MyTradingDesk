@@ -550,6 +550,7 @@ export type LastKnownPriceAxis =
  * 데스크 현재가 readout을 콜드 부트스트랩하는 데만 사용한다.
  */
 export type LastKnownPriceQuote = {
+  reference_trading_date?: string;
   requested_axis?: string;
   requested_axis_open?: boolean|null;
   requested_axis_date?: string;
@@ -635,6 +636,7 @@ export function decodeLastKnownPrices(value: unknown): LastKnownPricesResponse {
       !lastKnownTimestamp(quote.observed_at) ||
       typeof quote.stale_reason !== "string" ||
       !lastKnownTimestamp(quote.durable_at) ||
+      (quote.reference_trading_date !== undefined && typeof quote.reference_trading_date!=="string") ||
       (quote.requested_axis_date !== undefined && typeof quote.requested_axis_date!=="string") ||
       (quote.requested_axis !== undefined && typeof quote.requested_axis!=="string") ||
       (quote.requested_axis_open != null && typeof quote.requested_axis_open!=="boolean") ||

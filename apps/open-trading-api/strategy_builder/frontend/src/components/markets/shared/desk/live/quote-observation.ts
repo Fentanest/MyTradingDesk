@@ -42,3 +42,16 @@ export function preferQuoteObservation(candidate:DeskLiveQuoteSnapshot,current:D
  }
  return null;
 }
+
+/** The server alone picks the reference trading date/regular close. Reusing
+ * that close for a newer native price does not rewrite its display clock. */
+export function withQuoteReference(price:DeskLiveQuoteSnapshot,reference?:DeskLiveQuoteSnapshot|null):DeskLiveQuoteSnapshot{
+ const sameTrade=reference?.code===price.code&&price.quotedAt!=null&&price.quotedAt===reference.quotedAt;
+ const day=price.referenceTradingDate??(sameTrade?reference?.referenceTradingDate:price.tradingDate);
+ let basis=reference?.referenceTradingDate===day?reference:price.referenceTradingDate?price:null;
+ if(!basis?.referenceTradingDate)return price.axis==='daytime'?{...price,previousClose:null,change:null,changeRate:null}:price;
+ if(!(basis.previousClose!=null&&basis.previousClose>0)&&price.referenceTradingDate===basis.referenceTradingDate&&price.previousClose!=null&&price.previousClose>0)basis=price;
+ const previous=basis.previousClose!=null&&Number.isFinite(basis.previousClose)&&basis.previousClose>0?basis.previousClose:null;
+ const change=previous==null?null:price.price-previous;
+ return {...price,referenceTradingDate:basis.referenceTradingDate,previousClose:previous,previousCloseDate:basis.previousCloseDate,change,changeRate:change!=null&&previous?change/previous*100:null};
+}

@@ -96,6 +96,8 @@ export function toLastKnownQuoteSnapshot(
     observedAt: lastKnownEpoch(raw.observed_at),
     staleReason: raw.stale_reason,
     durableAt: lastKnownEpoch(raw.durable_at),
+    ...(raw.reference_trading_date?{referenceTradingDate:raw.reference_trading_date}:{}),
+    ...(raw.previous_close_date?{previousCloseDate:raw.previous_close_date}:{}),
     ...(raw.requested_axis!=null?{requestedAxis:rules.lastKnownAxis(raw.requested_axis),requestedAxisOpen:raw.requested_axis_open,requestedAxisDate:raw.requested_axis_date}:{}),
     ...(raw.poll_interval_ms!=null?{pollIntervalMs:raw.poll_interval_ms}:{}),
     ...(raw.cache_observed_at ? {cacheObservedAt:lastKnownEpoch(raw.cache_observed_at)} : {}),

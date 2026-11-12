@@ -127,3 +127,21 @@ test('r2 closed regular axis keeps its actual trade label through three normal p
  await expect(page.getByPlaceholder('호가를 클릭하거나 입력')).toHaveValue('');await expect(page.getByRole('button',{name:'주문 전송',exact:true})).toBeDisabled();
  const destination=path.resolve(process.env.N13_ARTIFACT_DIR!,'last-value-evidence');mkdirSync(destination,{recursive:true});await page.screenshot({path:path.join(destination,'closed-three-cycles.png'),fullPage:true});writeFileSync(path.join(destination,'closed-three-cycles.json'),JSON.stringify({cycles,labels,sends},null,2));await page.close();
 });
+
+test('US daytime keeps the native ET date while the corrected prior regular close survives raw polling',async({context})=>{
+ test.setTimeout(90_000);const page=await context.newPage();const at='2026-11-12T01:01:05Z';await page.clock.setFixedTime(new Date(at));
+ await page.route('**/api/markets/watchlists/overseas',r=>r.fulfill({json:{status:'success',data:{entries:[{symbol:'AAPL',name:'Apple',exchange:'NAS'}]}}}));
+ await page.route('**/api/markets/overseas/session-authority?*',r=>{const now=Date.parse(at)/1000;return r.fulfill({json:{schema_version:1,market:'us',exchange:new URL(r.request().url()).searchParams.get('exchange')??'NAS',state:'open',reason:'fixture',as_of:now,valid_until:now+30,active_session:'daytime',trading_date:'2026-11-12',session_start_ts:now-65,calendar_state:'confirmed_open',basis:'confirmed',slot_generation:'a'.repeat(64),calendar_generation:'b'.repeat(64),authority_generation:'c'.repeat(64)}})});
+ const responses:any[]=[];let polls=0;
+ await page.route('**/api/markets/realtime/prices?*',async r=>{
+  const u=new URL(r.request().url());
+  if(u.searchParams.get('include_stale')!=='true'){polls++;return r.fulfill({json:{quotes:[{code:'AAPL',present:true,market:'us-nasdaq',session_code:'daytime',date:'20261111',trade_time:'200100',kor_date:'20261112',kor_time:'100100',tz:'America/New_York',recv_ts:Date.parse(at),price:356.01,change:7.51,change_pct:2.15,trade_volume:1,acc_volume:1000,open:355.6,high:357,low:355.3}]}})}
+  u.searchParams.set('fixture_case','us-reference');u.searchParams.set('fixture_asof',at);const response=await r.fetch({url:proxy+'/api/markets/realtime/prices?'+u.searchParams});responses.push(await response.json());return r.fulfill({response});
+ });
+ await page.route('**/*',r=>r.request().resourceType()==='eventsource'?r.fulfill({contentType:'text/event-stream',body:': raw polling fixture\n\n'}):r.fallback());
+ await page.goto(gateway+'/trading/markets/overseas-stock');const row=page.locator('[data-desk-symbol="AAPL"]');await expect(row).toContainText('356.01');await expect(row).toContainText('0.14%');await row.click();
+ const label=page.locator('[data-desk-price-source]').first();await expect(label).toContainText('2026. 11. 11. 20:01:00 ET');await expect(label).not.toContainText('2026. 11. 12.');
+ const q=responses.flatMap(r=>r.quotes??[]).find(q=>q.previous_close===355.53);expect(q).toBeTruthy();expect(q.reference_trading_date).toBe('2026-11-12');expect(q.previous_close_date).toBe('2026-11-11');expect(q.price_date).toBe('2026-11-11');expect(q.change_pct).toBeCloseTo(0.48/355.53*100,10);
+ const before=await label.innerText();await page.waitForTimeout(16000);await expect(row).toContainText('0.14%');await expect(row).not.toContainText('2.15%');expect(await label.innerText()).toBe(before);expect(polls).toBeGreaterThan(1);
+ const destination=path.resolve(process.env.N13_ARTIFACT_DIR!,'last-value-evidence');mkdirSync(destination,{recursive:true});await page.screenshot({path:path.join(destination,'us-reference.png'),fullPage:true});writeFileSync(path.join(destination,'us-reference.json'),JSON.stringify({responses,polls,label:await label.innerText()},null,2));await page.close();
+});

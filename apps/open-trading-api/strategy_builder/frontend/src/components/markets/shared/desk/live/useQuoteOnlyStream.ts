@@ -1,6 +1,6 @@
 "use client";
 
-import {preferQuoteObservation,quoteFallbackAllowed} from "./quote-observation";
+import {preferQuoteObservation,quoteFallbackAllowed,withQuoteReference} from "./quote-observation";
 
 /**
  * 데스크·포트폴리오 공용 quote-only 스트림 store/hook.
@@ -264,7 +264,7 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
         const candidate = quoteSnapshot(frame);
         const displayed=display[frame.code];
         if(!displayed||displayQuoteAfter(candidate,displayed,axis,axisState,pollIntervalMs)){
-          display[frame.code]={...candidate,kind:"snapshot",ts:0,requestedAxis:displayed?.requestedAxis,requestedAxisOpen:displayed?.requestedAxisOpen,requestedAxisDate:displayed?.requestedAxisDate};displayChanged=true;
+          display[frame.code]={...withQuoteReference(candidate,displayed),kind:"snapshot",ts:0,requestedAxis:displayed?.requestedAxis,requestedAxisOpen:displayed?.requestedAxisOpen,requestedAxisDate:displayed?.requestedAxisDate};displayChanged=true;
         }
         const current = latest[frame.code];
         if (current && !requestedQuoteAfter(candidate, current, axis, axisState)) continue;
@@ -286,13 +286,15 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
           candidate.code.length === 0 ||
           !Number.isFinite(candidate.price) || !(candidate.price > 0)
         ) continue;
+        const referenceDisplay=display[candidate.code];
+        if(referenceDisplay&&candidate.referenceTradingDate){display[candidate.code]=withQuoteReference(referenceDisplay,candidate);displayChanged=true;}
         const previousDisplay=display[candidate.code];
         if(previousDisplay&&candidate.requestedAxis===axis&&(previousDisplay.requestedAxis!==axis||previousDisplay.requestedAxisOpen!==candidate.requestedAxisOpen||previousDisplay.requestedAxisDate!==candidate.requestedAxisDate)){
           display[candidate.code]={...previousDisplay,requestedAxis:axis,requestedAxisOpen:candidate.requestedAxisOpen,requestedAxisDate:candidate.requestedAxisDate};displayChanged=true;
         }
         const displayed=display[candidate.code];
         if(!displayed||displayQuoteAfter(candidate,displayed,axis,axisState,pollIntervalMs)){
-          display[candidate.code]={...candidate,kind:"snapshot",ts:0};displayChanged=true;
+          display[candidate.code]={...withQuoteReference(candidate,displayed),kind:"snapshot",ts:0};displayChanged=true;
         }
         const current = latest[candidate.code];
         if (current && !requestedQuoteAfter(candidate, current, axis, axisState)) continue;
