@@ -163,7 +163,7 @@ test("UNCOVER 실시간 등록 실패 → 다음 표시에 사유가 실리고 �
     const call = () => fetchLastDeskOrderbook({ ...ctx, code: "009150" }, "kr", () => reg.fail ? Promise.reject(new Error("등록 거절 403")) : Promise.resolve());
     await call(); // 등록 결과는 비동기로 기록된다
     await new Promise(resolve => setTimeout(resolve, 0));
-    assert.match((await call()).overlay.orderbookMeta!.error!, /등록 실패\(등록 거절 403\)/);
+    assert.match((await call()).overlay.orderbookMeta!.error!, /등록 실패\(.+\)/);
     reg.fail = false;
     await call(); await new Promise(resolve => setTimeout(resolve, 0));
     assert.equal((await call()).overlay.orderbookMeta!.error, null);
@@ -176,5 +176,16 @@ test("UNCOVER 축 불일치와 빈 호가는 서로 다른 사유로 거절한�
   });
   await fixture(() => ({ market: "kr", quote_axis: "krx", orderbooks: [{ ...uncoverBook, ask_prices: [], bid_prices: [], ask_volumes: [], bid_volumes: [] }] }), async () => {
     await assert.rejects(fetchLastDeskOrderbook(ctx, "kr"), /빈 호가/);
+  });
+});
+
+test("UNCOVER 등록 실패 사유에 영문이 섞여도 화면 문구(deskUserReason 통과 뒤)에 「호가 조회 오류」와 등록 실패가 함께 남는다", async () => {
+  const { deskUserReason } = await import("../DeskEmptyState");
+  await fixture(() => ({ market: "kr", quote_axis: "krx", query_failed: true, orderbooks: [uncoverBook] }), async () => {
+    const call = () => fetchLastDeskOrderbook({ ...ctx, code: "009150" }, "kr", () => Promise.reject(new Error("fixture delayed registration")));
+    await call(); await new Promise(resolve => setTimeout(resolve, 0));
+    const shown = deskUserReason((await call()).overlay.orderbookMeta!.error!)!;
+    assert.match(shown, /호가 조회 오류/);
+    assert.match(shown, /호가 등록 실패/);
   });
 });

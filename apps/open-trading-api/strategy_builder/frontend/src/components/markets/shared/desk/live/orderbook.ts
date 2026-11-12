@@ -1,6 +1,7 @@
 import { apiGet, ApiError } from "@/lib/api/client";
 import type { LsRealtimeOrderbook } from "@/lib/api/market";
 import type { DeskLiveContext, DeskDomainPatch } from "./types";
+import { deskUserReason } from "../DeskEmptyState";
 /**
  * 호가 사다리 매핑 — REST 스냅샷과 SSE 프레임이 **같은 함수**를 쓰기 위한 공용.
  *
@@ -198,7 +199,7 @@ export async function fetchLastDeskOrderbook(ctx: DeskLiveContext, market: "kr" 
   // 저장된 마지막 호가는 보조 표시로 남기되, 조회·등록 실패 사실과 사유를 함께 싣는다.
   const failures = [
     response.query_failed || book.query_failed ? "호가 조회 오류 — 마지막 관측값을 표시 중" : null,
-    registrationFailures.has(regKey) ? `실시간 호가 등록 실패(${registrationFailures.get(regKey)}) — 마지막 관측값을 표시 중` : null,
+    registrationFailures.has(regKey) ? `실시간 호가 등록 실패(${deskUserReason(registrationFailures.get(regKey))}) — 마지막 관측값을 표시 중` : null,
   ].filter((reason): reason is string => reason !== null);
   const zone = market === "us" ? "America/New_York" : "Asia/Seoul";
   const when = book.quoted_at && Number.isFinite(Date.parse(book.quoted_at))

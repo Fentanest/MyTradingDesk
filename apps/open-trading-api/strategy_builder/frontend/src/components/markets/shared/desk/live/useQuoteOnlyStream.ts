@@ -335,7 +335,7 @@ export function applyDisplayQuoteBootstrap(
   store.applySnapshots(quotes, quoteContext.axis, "open", connectionKey);
   const required = connectionKey.split(":").slice(4).join(":").split(",").filter(Boolean);
   const complete = required.length > 0 && required.every(code => store.getSnapshot().byCode[code]?.price > 0);
-  if ((response.query_failed || response.status === "error") && !complete) store.fail("시세 조회 지연");
+  if (response.query_failed || response.status === "error") store.fail(complete ? "시세 조회 실패 — 마지막 저장값을 표시 중" : "시세 조회 지연");
   else store.settleBootstrap(connectionKey);
   return axisState;
 }
@@ -445,8 +445,10 @@ export function useQuoteOnlyStream({
         inferredAxisState = applyDisplayQuoteBootstrap(store, response, market, quoteContext, connectionKey);
       } catch (error) {
         if (!stopped && !abort.signal.aborted) {
-          if (streamCodes.every(code=>store.getSnapshot().byCode[code]?.price>0)) store.settleBootstrap(connectionKey);
-          else store.fail(screenText(error instanceof Error ? error.message : "", "마지막 체결 조회 실패"));
+          // 저장값이 이미 다 있어도 조회 실패는 지우지 않는다 — 값은 그대로 두고 실패 사실을 함께 싣는다.
+          const complete = streamCodes.every(code=>store.getSnapshot().byCode[code]?.price>0);
+          store.fail(complete ? "시세 조회 실패 — 마지막 저장값을 표시 중"
+            : screenText(error instanceof Error ? error.message : "", "마지막 체결 조회 실패"));
         }
       } finally {
         bootstrapPending = false;

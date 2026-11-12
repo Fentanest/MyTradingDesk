@@ -12,13 +12,15 @@ test('both membership loaders finish without a live quote/identity request',asyn
  assert.equal(calls.length,2);
 });
 
-test('stored-only display is explicit and later lookup failures do not flicker a complete restored set',async t=>{
+test('stored-only display is explicit and later lookup failures keep the restored set and show one stable failure notice',async t=>{
  const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original});let read='';
  globalThis.fetch=async input=>{read=String(input);return new Response(JSON.stringify({source:'last-known',market:'kr',quote_axis:'unified',quotes:[{kind:'snapshot',market:'kr',symbol:'005930',quote_axis:'unified',price:1290000,change:78000,change_pct:6.44,source:'feed_snapshot',price_date:'2026-11-11',quoted_at:'2026-11-11T10:59:59Z',observed_at:'2026-11-11T10:59:59Z',durable_at:'2026-11-11T10:59:59Z',stale_reason:'last_known_snapshot'}]}))};
  const response=await getLastKnownPrices(['005930'],'kr','unified',{storedOnly:true});assert.match(read,/include_stale=true/);assert.match(read,/stored_only=true/);
  const store=createQuoteOnlyStore(),key='kr:UN:open::005930';store.reset(key);
- for(let i=0;i<3;i++)applyDisplayQuoteBootstrap(store,{...response,query_failed:true},'kr',{axis:'UN',state:null,tradingDate:null},key);
- assert.equal(store.getSnapshot().byCode['005930'].price,1290000);assert.equal(store.getSnapshot().error,null);
+ const seen:(string|null)[]=[];for(let i=0;i<3;i++){applyDisplayQuoteBootstrap(store,{...response,query_failed:true},'kr',{axis:'UN',state:null,tradingDate:null},key);seen.push(store.getSnapshot().error);}
+ assert.equal(store.getSnapshot().byCode['005930'].price,1290000);
+ // 값은 그대로, 실패 사실은 숨기지 않고 주기마다 같은 문구(깜빡임 없음)로 보인다.
+ assert.deepEqual(seen,Array(3).fill('시세 조회 실패 — 마지막 저장값을 표시 중'));
 });
 
 test('restored execution strength is displayed independently of book availability and never invented',async()=>{
