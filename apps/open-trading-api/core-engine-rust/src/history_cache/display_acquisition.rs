@@ -74,9 +74,15 @@ pub(super) fn persist_received(root: &str, request: &Request, batch: &provider::
     let first_supplied_ts = previous.as_ref().and_then(|s| s.first_supplied_ts);
     let mut bars = previous.map(|s| s.bars.into_iter().map(|c| (c.ts, c)).collect::<BTreeMap<_, _>>())
         .unwrap_or_default();
-    bars.extend(normalized.bars);
+    bars.extend(normalized.bars.iter().map(|(ts,c)|(*ts,*c)));
     let first_supplied_ts = first_supplied_ts.into_iter().chain(bars.keys().next().copied()).min();
     let mut bars = bars.into_values().collect::<Vec<_>>();
+    if request.key.timeframe=="1m" {
+        let coverage=segments::Coverage{from:request.from,to:request.to,as_of:request.as_of,
+            complete:pending.is_none() && normalized.failure.is_none()};
+        segments::write_received(root,request,&normalized,Some(coverage))?;
+        return Ok(bars);
+    }
     if bars.len() > MAX_BARS { bars.drain(..bars.len() - MAX_BARS); }
     if !bars.is_empty() {
         save(&dir, &path, &Saved { key: request.key.clone(), bars: bars.clone(),

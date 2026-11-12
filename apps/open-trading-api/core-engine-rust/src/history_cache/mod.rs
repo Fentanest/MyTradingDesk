@@ -4,6 +4,8 @@
 mod index_year;
 pub(crate) use index_year::visible_at as index_year_visible_at;
 mod provider;
+mod segments;
+pub(crate) use segments::{Pin as HistoryCachePin,pin as pin_history_coordinate,set_owner as set_history_owner,status as history_cache_status};
 pub(crate) mod revalidation;
 mod minute_display;
 pub(crate) mod traded_snapshot;
@@ -36,6 +38,7 @@ use std::{
 };
 
 pub(crate) const MAX_BARS: usize = 2048;
+const MAX_DISK_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_FILES: usize = 128;
 const MAX_BYTES: u64 = 512 * 1024;
 // Only synchronous directory mutations share a lock. Broker waits are serialized
@@ -551,7 +554,27 @@ fn valid_bar(c: &Candle) -> bool {
         && c.volume >= 0.0
 }
 fn load(path: &Path, key: &Key) -> Result<Option<Saved>> {
+ load_limited(path,key,None)
+}
+fn load_limited(path: &Path,key:&Key,limit:Option<usize>)->Result<Option<Saved>> {
+ let legacy=load_legacy(path,key)?;
+ if key.timeframe!="1m" {return Ok(legacy)}
+ let root=path.parent().and_then(Path::parent).context("invalid history cache path")?;
+ let native=match limit {Some(limit)=>segments::load_recent(&root.to_string_lossy(),key,limit)?,None=>segments::load_native(&root.to_string_lossy(),key,true)?};
+ let Some(native)=native else{return Ok(legacy)};
+ let mut saved=native.saved;
+ if let Some(old)=legacy{
+  let mut bars=old.bars.into_iter().map(|c|(c.ts,c)).collect::<BTreeMap<_,_>>();
+  bars.extend(saved.bars.into_iter().map(|c|(c.ts,c)));saved.bars=bars.into_values().collect();
+  saved.first_supplied_ts=saved.first_supplied_ts.into_iter().chain(old.first_supplied_ts).min();
+ }
+ Ok(Some(saved))
+}
+fn load_legacy(path: &Path, key: &Key) -> Result<Option<Saved>> {
     let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    load_legacy_locked(path,key)
+}
+fn load_legacy_locked(path: &Path, key: &Key) -> Result<Option<Saved>> {
     if !path.exists() {
         return Ok(None);
     }
@@ -609,6 +632,7 @@ fn save_observed(dir:&Path,path:&Path,saved:&Saved,observed:Option<std::time::Sy
 }
 fn discard(path: &Path) -> Result<()> {
     let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    segments::discard_locked(path)?;
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -695,7 +719,8 @@ async fn read_owned<P: provider::Provider>(
     let mut response = Response::new(request);
     let dir = Path::new(root).join("history-cache");
     let path = dir.join(format!("{}.json", request.key.file_id()?));
-    let mut saved = match load(&path, &request.key) {
+    let storage_limit=(watch_bot && request.key.timeframe.ends_with('m')).then_some(MAX_BARS);
+    let mut saved = match load_limited(&path, &request.key,storage_limit) {
         Ok(s) => s,
         Err(_) => {
             discard(&path)?;
@@ -703,6 +728,14 @@ async fn read_owned<P: provider::Provider>(
             None
         }
     };
+    // Storage now retains the requested source window. Trading still uses
+    // its existing bounded input and must freshly validate its tail below.
+    if watch_bot && request.key.timeframe.ends_with('m') {
+        if let Some(saved)=saved.as_mut().filter(|saved|saved.bars.len()>=MAX_BARS){
+            saved.bars.drain(..saved.bars.len()-MAX_BARS);
+            saved.pending_before=None;
+        }
+    }
     let previous_observed=std::fs::metadata(&path).and_then(|m|m.modified()).ok();
     let previous_latest=saved.as_ref().and_then(|s|s.bars.last()).map(|c|c.ts);
     if request.key.index() {
@@ -891,13 +924,22 @@ async fn read_owned<P: provider::Provider>(
     }
     response.verified = pending_before.is_none() && batch.failure.is_none();
     if !watch_bot && response.verified {
-        response.minute_display = batch.minute_display;
+        response.minute_display = batch.minute_display.take();
     }
     if request.key.index() {
         response.display_bars = response.bars.clone();
     }
     response.block_new_buy = response.health != Health::Healthy;
     response.block_additional_entry = response.block_new_buy;
+    if request.key.timeframe=="1m" && (batch.failure.is_none() || !batch.bars.is_empty()) {
+        let mut received=batch.clone();
+        // Only the original primary confirmation may renew the latest clock.
+        received.received_at=latest_observed.map(DateTime::<Utc>::from);
+        let coverage=segments::Coverage{from:query.from,to:query.to,as_of:request.as_of,
+            complete:batch.pending_before.is_none() && batch.failure.is_none()};
+        segments::write_received(root,request,&received,Some(coverage))?;
+        return Ok(response);
+    }
     let mut bars = merged.into_values().collect::<Vec<_>>();
     if bars.len() > MAX_BARS {
         bars.drain(..bars.len() - MAX_BARS);

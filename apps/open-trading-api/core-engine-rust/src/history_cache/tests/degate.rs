@@ -229,6 +229,7 @@ async fn degate_normal_second_page_failure_keeps_first_page_in_response_and_disk
     let root = FixtureRoot::new();
     let mut r = request("1m"); r.from = r.to; r.min_bars = 1;
     let path = root.path(&r.key);
+    let key=r.key.clone();
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
     let checkpoint_seen = Arc::new(AtomicUsize::new(0));
@@ -236,10 +237,11 @@ async fn degate_normal_second_page_failure_keeps_first_page_in_response_and_disk
     let app = Router::new().route("/internal/candle-ingestion/history-cache/:symbol", get(move || {
         let n = seen.fetch_add(1, Ordering::SeqCst);
         let path = path.clone();
+        let key=key.clone();
         let checked = checked.clone();
         async move {
             if n > 0 {
-                let saved: Saved = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                let saved=load(&path,&key).unwrap().unwrap();
                 assert_eq!(saved.bars.len(), 1);
                 assert_eq!((saved.bars[0].close, saved.bars[0].volume), (11.0, 3.0));
                 checked.store(1, Ordering::SeqCst);

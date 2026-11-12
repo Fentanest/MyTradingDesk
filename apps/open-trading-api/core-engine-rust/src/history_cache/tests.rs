@@ -1594,7 +1594,7 @@ async fn split_p3b_f4_b1_calendar_prefix_and_progress() {
             response.continuity_from
         );
     }
-    // Native 1m provider prefix is preserved verbatim and capped to 2,048.
+    // Native 1m storage preserves every received row; only the trading input is capped to 2,048.
     let mut r = request("1m");
     r.to = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
     r.from = r.to - chrono::Duration::days(30);
@@ -1608,7 +1608,8 @@ async fn split_p3b_f4_b1_calendar_prefix_and_progress() {
         let ts = prefix_end - i * 60;
         batch.bars.insert(ts, candle(ts, 123.0));
     }
-    let mut all: Vec<_> = batch.bars.values().copied().collect();
+    let received: Vec<_> = batch.bars.values().copied().collect();
+    let mut all=received.clone();
     all.drain(..all.len() - MAX_BARS);
     let mut p = Fixture::new(vec![Ok(batch)]);
     let result = read_for_consumer(root.root(), &r, &mut p, true)
@@ -1620,14 +1621,7 @@ async fn split_p3b_f4_b1_calendar_prefix_and_progress() {
         result.bars.iter().map(|b| b.candle).collect::<Vec<_>>(),
         all
     );
-    assert_eq!(
-        load(&root.path(&r.key), &r.key)
-            .unwrap()
-            .unwrap()
-            .bars
-            .len(),
-        MAX_BARS
-    );
+    assert_eq!(load(&root.path(&r.key),&r.key).unwrap().unwrap().bars,received,"storage must not truncate the received source window");
 }
 
 #[tokio::test]
