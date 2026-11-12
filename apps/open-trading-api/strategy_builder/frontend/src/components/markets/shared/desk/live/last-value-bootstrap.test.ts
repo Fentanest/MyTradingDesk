@@ -62,3 +62,31 @@ test('last book returns without waiting for demand registration, and surfaces th
  }
  assert.equal(registered,2);
 });
+
+test('R4-R7-OTHER-SYMBOL: another symbol\'s live frame does not clear the selected symbol\'s failed canonical lookup; its own frame does',async()=>{
+ const {quoteLookupErrorFor}=await import('./useQuoteOnlyStream');const {quoteLabelWithLookupError}=await import('./quote-display-time');
+ const failed='시세 조회 실패 — 마지막 저장값을 표시 중';
+ const store=createQuoteOnlyStore(),key='kr:UN:open::005930,000660';store.reset(key);const at=Date.parse('2026-11-12T01:00:00Z');
+ const quotes=['005930','000660'].map(symbol=>({kind:'snapshot' as const,market:'kr' as const,symbol,quote_axis:'unified' as const,price:100,source:'feed_snapshot',price_date:'2026-11-12',quoted_at:new Date(at).toISOString(),observed_at:new Date(at).toISOString(),durable_at:new Date(at).toISOString(),stale_reason:'last_known_snapshot'}));
+ const ctx={axis:'UN' as const,state:'open' as const,tradingDate:null};
+ applyDisplayQuoteBootstrap(store,{market:'kr',source:'last-known',quote_axis:'unified',quotes,query_failed:true},'kr',ctx,key);
+ assert.equal(quoteLookupErrorFor(store.getSnapshot(),'005930'),failed);
+ const frame=(code:string,s:number)=>({code,price:101,change:1,changeRate:1,axis:'UN' as const,tradeTs:at/1000+s,tradeTime:'10:00:0'+s,tradeVolume:3,accVolume:10,ts:at+s*1000,tradingDate:'2026-11-12',priceBasis:null,open:100,high:101,low:99,strength:null});
+ const before=store.getSnapshot().byCode['005930'];
+ // 검수 반례: 000660 체결 1건만 — 005930 값·시각 불변, 005930 의 실패 문구 유지.
+ assert.deepEqual(store.apply([frame('000660',1)],'UN','open',at+1000).map(x=>x.code),['000660']);
+ assert.deepEqual(store.getSnapshot().byCode['005930'],before);
+ assert.equal(quoteLabelWithLookupError('005930 마지막 체결',quoteLookupErrorFor(store.getSnapshot(),'005930')),'005930 마지막 체결 · '+failed);
+ // 000660 은 자기 체결로 회복 — 그 종목 문구만 사라진다. 실패가 남은 종목이 있으므로 주기 재조회 대상이다.
+ assert.equal(quoteLookupErrorFor(store.getSnapshot(),'000660'),null);
+ assert.deepEqual(store.getSnapshot().errorCodes,['005930']);
+ const {quoteBootstrapDue}=await import('./useQuoteOnlyStream');
+ assert.equal(quoteBootstrapDue(store.getSnapshot(),at+2000),true,'fresh 000660 frames must not skip the re-lookup while 005930 still failed');
+ // 다음 정식 조회도 실패: 이미 실시간 체결을 받은 000660 은 다시 세우지 않는다(흔들림 없음), 005930 은 그대로.
+ applyDisplayQuoteBootstrap(store,{market:'kr',source:'last-known',quote_axis:'unified',quotes,query_failed:true},'kr',ctx,key);
+ assert.deepEqual(store.getSnapshot().errorCodes,['005930']);
+ // 005930 자신의 체결이 오면 그 종목도 풀린다.
+ store.apply([frame('005930',2)],'UN','open',at+2000);
+ assert.equal(quoteLookupErrorFor(store.getSnapshot(),'005930'),null);assert.equal(store.getSnapshot().error,null);
+ assert.equal(quoteBootstrapDue(store.getSnapshot(),at+3000),false,'no failure left and frames fresh: the existing 30s staleness rule applies');
+});

@@ -77,7 +77,7 @@ import {
 import { deskPortfolioQuoteCodes } from "./account-live";
 import { deriveOrderbookStrength, ladderSpread } from "./orderbook";
 import { createTapeReducer } from "./stream";
-import { useQuoteOnlyStream } from "./useQuoteOnlyStream";
+import { quoteLookupErrorFor, useQuoteOnlyStream } from "./useQuoteOnlyStream";
 import { loadDeskRelativeStrength, mergeDeskRelativeStrength } from "./relative-strength-source";
 import { DESK_HTTP_TIMEOUT_MS, STOCK_INFO_HTTP_TIMEOUT_MS, US_CHART_HTTP_TIMEOUT_MS, deskDomainTimeoutMs, withDeskRequestTimeout } from "./request-timeout";
 import type { SessionAuthority } from "@/lib/api/session-authority";
@@ -2025,7 +2025,7 @@ export function useDeskLiveData({
       // 시장)과 연결이 끊긴 것은 다른 사건인데 종전에는 같은 값으로 답했다.
       bookPipeAlive: pageVisible && streamAlive.bookPipe,
       bookPipeNote,
-      quoteLookupError: quoteStream.error,
+      quoteLookupError: quoteLookupErrorFor(quoteStream, selectedCode),
       ticks,
     }),
     [
@@ -2033,6 +2033,7 @@ export function useDeskLiveData({
       quoteStream.byCode,
       quoteStream.displayByCode,
       quoteStream.error,
+      quoteStream.errorCodes,
       selectedCode,
       streamAlive,
       ticks,

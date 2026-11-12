@@ -67,6 +67,10 @@ test('정식 시세 조회 지속 실패: 저장값과 실패 문구가 함께 �
   if(!stored&&failing)return r.fulfill({status:503,json:{error:'fixture canonical lookup down'}});
   return r.fulfill({json:{source:'ls-last-known',market:'kr',quote_axis:'unified',quotes:entries.filter(e=>codes.includes(e.code)).map(e=>row(e.code,e.price))}});
  });
+ // R4-R7-OTHER-SYMBOL: 다른 종목(000660)의 실제 체결이 계속 들어와도 선택 종목(005930)의 실패 문구는 유지된다.
+ let otherFrames=0;
+ await page.route('**/api/markets/realtime/stream?*',(r:any)=>{otherFrames++;const t=Date.parse('2026-11-10T01:09:31Z')+otherFrames*1000;const kst=new Date(t+9*3600_000).toISOString().slice(11,19).replaceAll(':','');
+  return r.fulfill({contentType:'text/event-stream',body:`retry: 300\ndata: ${JSON.stringify({code:'000660',price:1290000+otherFrames*1000,feed_mode:'unified',present:true,recv_ts:t,trade_volume:3,acc_volume:1000+otherFrames,date:'20261110',trade_time:kst,tz:'Asia/Seoul'})}\n\n`});});
  await page.goto(gateway+'/trading/markets');
  await page.locator('[data-desk-symbol="005930"]').click();
  const source=page.locator('[data-desk-price-source]').first();
@@ -76,17 +80,20 @@ test('정식 시세 조회 지속 실패: 저장값과 실패 문구가 함께 �
   const o=new MutationObserver(check);o.observe(document.body,{subtree:true,childList:true,characterData:true});Object.assign(window,{__quoteLog:log});check();});
  await page.waitForTimeout(65_000); // 정식 조회 30초 주기 2회 + 재연결 시 재조회
  const during=await page.evaluate(()=>(window as any).__quoteLog.slice());
+ const otherDuring=otherFrames,otherRow=await page.locator('[data-desk-symbol="000660"]').innerText();
  failing=false;
  await expect(source).not.toContainText('시세 조회 실패',{timeout:45_000});
  await page.waitForTimeout(35_000); // 회복 뒤 다음 주기에도 다시 나타나지 않는다
  const all=await page.evaluate(()=>(window as any).__quoteLog.slice());
- const record={during,all,reads};
+ const record={during,all,reads,otherFrames:otherDuring,otherRow};
  writeFileSync(path.join(out,'e2e-quote-lookup-timeline.json'),JSON.stringify(record,null,2));
  await page.screenshot({path:path.join(out,'e2e-quote-lookup-recovered.png'),fullPage:true});
  expect(during.length).toBe(1); // 실패 지속 65초 동안 문구 변화 0
  expect(during[0].text).toContain('시세 조회 실패 — 마지막 저장값을 표시 중');
  expect(reads.filter(x=>!x.stored&&x.failing).length).toBeGreaterThanOrEqual(2);
  expect(reads.filter(x=>x.stored&&x.failing).length).toBeGreaterThanOrEqual(2); // 저장값 조회 성공이 사이사이 있었다
+ expect(otherDuring).toBeGreaterThanOrEqual(3); // 다른 종목 체결이 실패 기간 내내 들어왔다
+ expect(otherRow).not.toContain('1,290,000'); // 그 체결이 실제로 채택돼 000660 값이 바뀌었다
  expect(all.length).toBe(2); // 회복 때 한 번만 바뀐다
  expect(all[1].text).not.toContain('시세 조회 실패');
 });

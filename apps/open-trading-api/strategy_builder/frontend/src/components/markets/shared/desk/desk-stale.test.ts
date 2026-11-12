@@ -16,6 +16,7 @@ import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import { executionBrokerLabel, normalizeExecutionBrokerProvider } from "@/types/execution";
 import { buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, mapDeskOrder, pendingDeskOrderStatus, orderTimeLabel, requireDeskOrderRows } from "./live/domain-factories";
 import { errorMessage } from "./live/types";
+import { quoteLookupErrorFor } from "./live/useQuoteOnlyStream";
 import { KR_RULES, US_RULES } from "./live/market-rules";
 import { buildEmptyDeskLiveStatus } from "./live/types";
 import { KR_PRESENTATION } from "./presentation";
@@ -281,7 +282,7 @@ function liveHarness(market = "kr") {
   const hook = load("live/useDeskLiveData.ts", r, {
     "@/hooks": { useAuth: () => ({ authenticated: true, mode: "prod", hts_id: "fixture" }), useExecutionBroker: () => broker },
     "./registry": { deskLiveAdapterFor: () => adapter },
-    "./useQuoteOnlyStream": { useQuoteOnlyStream: (options: Value) => { Object.assign(streamHandlers, options); return { byCode: {}, lastFrameAt: 0, error: null }; } },
+    "./useQuoteOnlyStream": { quoteLookupErrorFor, useQuoteOnlyStream: (options: Value) => { Object.assign(streamHandlers, options); return { byCode: {}, lastFrameAt: 0, error: null, errorCodes: [] }; } },
     "./request-timeout": { DESK_HTTP_TIMEOUT_MS, US_CHART_HTTP_TIMEOUT_MS, deskDomainTimeoutMs, withDeskRequestTimeout: (signal: Value, read: Value) => read(signal) },
     "@/lib/api/market": { MINUTE_CANDLES_DEEP_LIMIT: 20000, fetchRealtimeFeedStatus: () => { throw new Error("unexpected request"); } },
   }).useDeskLiveData;

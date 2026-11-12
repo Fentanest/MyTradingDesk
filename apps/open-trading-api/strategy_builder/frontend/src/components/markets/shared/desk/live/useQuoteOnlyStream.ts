@@ -44,11 +44,16 @@ export type QuoteOnlySnapshot = {
   lastFrameAt: number;
   /**
    * 정식(stored_only 아님) 시세 조회의 실패 사실. 저장값을 보여 주는 동안에도 화면에 함께 싣는다.
-   * 정식 조회 성공(`settleBootstrap`)이나 실제 실시간 체결 프레임(`apply`)만 지운다 —
    * 저장값 조회 성공은 정식 조회가 회복됐다는 근거가 아니다. 실시간 연결 끊김은 이 값이 아니라
    * 소비자의 `onDown`(시세 상태)으로 전달된다.
    */
   error: string | null;
+  /**
+   * `error` 가 해당하는 종목 — 실패한 정식 조회에 포함됐고 아직 그 종목 자신의 실시간 체결이 없는 종목.
+   * 정식 조회 성공(`settleBootstrap`)은 전부, 실제 체결 프레임(`apply`)은 **그 프레임의 종목만** 뺀다.
+   * 다른 종목의 체결은 이 종목의 회복 근거가 아니다. 화면은 `quoteLookupErrorFor` 로 종목별로 읽는다.
+   */
+  errorCodes: readonly string[];
   connectionKey: string;
 };
 
@@ -77,6 +82,7 @@ const EMPTY_QUOTE_ONLY_SNAPSHOT: QuoteOnlySnapshot = {
   displayByCode: {},
   lastFrameAt: 0,
   error: null,
+  errorCodes: [],
   connectionKey: "",
 };
 
@@ -236,6 +242,21 @@ export function quoteSourceLabel(
   return `${scope}마지막 체결 · ${when} ${market === "us" ? "ET" : "KST"}`;
 }
 
+function codesOf(connectionKey: string): string[] {
+  return connectionKey.split(":").slice(4).join(":").split(",").filter(Boolean);
+}
+
+/** 한 종목의 정식 조회 실패 문구(그 종목이 실패 대상일 때만). */
+export function quoteLookupErrorFor(snapshot: Pick<QuoteOnlySnapshot, "error" | "errorCodes">, code: string): string | null {
+  return snapshot.error != null && snapshot.errorCodes.includes(code) ? snapshot.error : null;
+}
+
+/** 주기 재조회 여부. 정식 조회 실패가 남은 종목이 있으면 다른 종목 체결이 이어져도(lastFrameAt 최신)
+ * 건너뛰지 않는다 — 다른 종목의 체결은 이 종목의 회복 근거가 아니다. */
+export function quoteBootstrapDue(snapshot: Pick<QuoteOnlySnapshot, "errorCodes" | "lastFrameAt">, now: number): boolean {
+  return snapshot.errorCodes.length > 0 || now - snapshot.lastFrameAt > 30_000;
+}
+
 export function createQuoteOnlyStore(): QuoteOnlyStore {
   const listeners = new Set<() => void>();
   let snapshot = EMPTY_QUOTE_ONLY_SNAPSHOT;
@@ -278,7 +299,10 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
         accepted.push(frame);
       }
       if (accepted.length === 0 && !displayChanged) return [];
-      snapshot = { ...snapshot, byCode: latest, displayByCode:display, lastFrameAt: accepted.length?now:snapshot.lastFrameAt, error: null };
+      // 실패 표시는 그 종목 자신의 채택된 체결로만 풀린다(다른 종목 체결은 근거가 아니다).
+      const errorCodes = snapshot.errorCodes.filter(code => !accepted.some(frame => frame.code === code));
+      snapshot = { ...snapshot, byCode: latest, displayByCode:display, lastFrameAt: accepted.length?now:snapshot.lastFrameAt,
+        errorCodes, error: errorCodes.length > 0 ? snapshot.error : null };
       emit();
       return accepted;
     },
@@ -315,12 +339,15 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
     },
     settleBootstrap(connectionKey) {
       if (snapshot.connectionKey !== connectionKey || snapshot.error == null) return;
-      snapshot = { ...snapshot, error: null };
+      snapshot = { ...snapshot, error: null, errorCodes: [] };
       emit();
     },
     fail(error) {
-      if (snapshot.error === error) return;
-      snapshot = { ...snapshot, error };
+      // 실패한 정식 조회는 이 연결의 전 종목을 대상으로 한다. 이미 자신의 실시간 체결로 값을 받은 종목은
+      // 「저장값 표시 중」이 아니므로 대상에서 뺀다(폴마다 다시 세워졌다 다음 체결에 지워지는 흔들림 방지).
+      const errorCodes = codesOf(snapshot.connectionKey).filter(code => snapshot.byCode[code]?.kind !== "live_tick");
+      if (snapshot.error === error && errorCodes.join(",") === snapshot.errorCodes.join(",")) return;
+      snapshot = { ...snapshot, error, errorCodes };
       emit();
     },
   };
@@ -341,7 +368,7 @@ export function applyDisplayQuoteBootstrap(
   store.applySnapshots(quotes, quoteContext.axis, "open", connectionKey);
   // 저장값(stored_only) 응답은 값만 복원한다. 정식 조회의 실패/회복 판정 근거가 아니다.
   if (response.stored_only) return axisState;
-  const required = connectionKey.split(":").slice(4).join(":").split(",").filter(Boolean);
+  const required = codesOf(connectionKey);
   const complete = required.length > 0 && required.every(code => store.getSnapshot().byCode[code]?.price > 0);
   if (response.query_failed || response.status === "error") store.fail(complete ? "시세 조회 실패 — 마지막 저장값을 표시 중" : "시세 조회 지연");
   else store.settleBootstrap(connectionKey);
@@ -498,7 +525,7 @@ export function useQuoteOnlyStream({
       },
     );
     const refresh = window.setInterval(() => {
-      if (Date.now() - store.getSnapshot().lastFrameAt > 30_000) void bootstrap();
+      if (quoteBootstrapDue(store.getSnapshot(), Date.now())) void bootstrap();
     }, QUOTE_SNAPSHOT_POLL_MS);
     return () => {
       window.clearInterval(refresh);
