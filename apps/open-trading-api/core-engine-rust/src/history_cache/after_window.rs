@@ -61,8 +61,10 @@ pub(super) async fn read(root: &str, input: &WindowInput, provider: &provider::B
     }
     let request = Request { key: key.clone(), from: day, to: day, as_of: input.as_of, min_bars: 1 };
     let mut response = Response::new(&request);
-    let rows = match stored_minutes(root, key, lo, hi) {
-        Some(rows) => rows,
+    // `covered`: the rows are every trade of [lo, hi) up to the query, by the provider
+    // walk's own proof. Stored rows never prove an empty window (see stored_minutes).
+    let (rows, covered) = match stored_minutes(root, key, lo, hi) {
+        Some(rows) => (rows, false),
         None => {
             let key_1m = Key { timeframe: "1m".into(), ..key.clone() };
             let request_1m = Request { key: key_1m, ..request.clone() };
@@ -79,8 +81,19 @@ pub(super) async fn read(root: &str, input: &WindowInput, provider: &provider::B
     };
     let rows = rows.into_values().filter(|c| c.ts <= input.as_of.timestamp()).collect::<Vec<_>>();
     if rows.is_empty() {
-        // Neither storage nor the provider supplied a row. That is "not provided",
-        // never a verified empty window.
+        if covered && input.as_of.timestamp() >= hi {
+            // A successful walk reached below the window start and the window has
+            // closed: a verified window with no trade. No bar is made up for it.
+            response.health = Health::NoTrade;
+            response.reason = Some("window_no_trade".into());
+            response.verified = true;
+            return Ok(response);
+        }
+        if covered {
+            // The window is still open: no trade SO FAR, not a final no-trade day.
+            return Ok(response.fail(Health::NoTrade, "window_no_trade_so_far"));
+        }
+        // Neither storage nor the provider proved the window: "not provided".
         return Ok(response.fail(Health::ProviderNotProvided, "window_rows_not_provided"));
     }
     let bars = crate::candle_time::aggregate_minute_bars(&rows, 30);

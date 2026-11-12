@@ -1016,7 +1016,11 @@ export interface DailyLiveBar extends TsOhlcBar {
   unsettled: boolean;
   /** 확정 대기 중인 공급자 봉. 지난 기간이면 라이브 틱 대상이 아니다. */
   provisional?: boolean;
-  daily_display?: { after_high: number | null; after_low: number | null; after_close: number | null; reason: string };
+  daily_display?: { after_high: number | null; after_low: number | null; after_close: number | null; reason: string;
+    /** as_of of the server query this value came from (kept finished values keep it); not a trade time. */
+    query_as_of?: string | null;
+    /** Trade time of the last after-hours row; null when the server does not know it. */
+    quoted_at?: string | null };
 }
 
 export interface DailyLiveCandlesResponse extends SeriesEmptyFacts {

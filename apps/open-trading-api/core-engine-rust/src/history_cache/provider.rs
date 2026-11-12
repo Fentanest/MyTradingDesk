@@ -371,14 +371,19 @@ impl BrokerProvider {
         day: NaiveDate,
         win: (&str, &str),
         calls: &mut usize,
-    ) -> std::result::Result<BTreeMap<i64, Candle>, Failure> {
+    ) -> std::result::Result<(BTreeMap<i64, Candle>, bool), Failure> {
+        // The bool is the walk's own coverage proof: true only when a successful page
+        // reached a row at or before the window start (or a previous day's row) and no
+        // in-window row was dropped. Then the rows are every trade of the window up to
+        // the query; an empty map means no trade, not "not provided".
         let zone = chrono_tz::Asia::Seoul;
         let day_text = day.format("%Y%m%d").to_string();
         let (lo, hi) = (local_ts(&day_text, win.0, zone)?, local_ts(&day_text, win.1, zone)?);
         let expired = Failure { health: Health::QueryFailed, reason: "history_consumer_expired" };
         let mut out = BTreeMap::new();
         let mut at = win.1.to_string();
-        loop {
+        let mut dropped = false;
+        let covered = loop {
             if self.deadline.is_some_and(|end| tokio::time::Instant::now() >= end) {
                 return Err(expired);
             }
@@ -408,15 +413,16 @@ impl BrokerProvider {
                     Ok(Candle::new(ts, number(row, "stck_oprc")?, number(row, "stck_hgpr")?,
                         number(row, "stck_lwpr")?, number(row, "stck_prpr")?, number(row, "cntg_vol")?))
                 })();
-                if let Ok(candle) = parsed {
-                    if valid_bar(&candle) {
+                match parsed {
+                    Ok(candle) if valid_bar(&candle) => {
                         out.insert(ts, candle);
                     }
+                    _ => dropped = true,
                 }
             }
-            let Some(oldest) = oldest else { break };
+            let Some(oldest) = oldest else { break before_day };
             if rows.is_empty() || before_day || oldest <= lo {
-                break;
+                break before_day || oldest <= lo;
             }
             let next = DateTime::from_timestamp(oldest - 1, 0)
                 .ok_or_else(Failure::invalid)?
@@ -427,8 +433,8 @@ impl BrokerProvider {
                 return Err(Failure::invalid());
             }
             at = next;
-        }
-        Ok(out)
+        };
+        Ok((out, covered && !dropped))
     }
     async fn kis(&self, r: &Request, calls: &mut usize) -> std::result::Result<Batch, Failure> {
         let mut batch = Batch::default();

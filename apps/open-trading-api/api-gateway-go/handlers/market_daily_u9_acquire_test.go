@@ -271,3 +271,68 @@ func TestDailyU9FinishedValueSurvivesUntilNextPoll(t *testing.T) {
 		t.Fatalf("finished value expired before the next poll: %+v calls=%d", rows[0].DailyDisplay, stub.count())
 	}
 }
+
+// R3-G4E: the core's verified no-trade window is "장후 거래 없음" with no value (not
+// "미확보", never the regular price), it is kept like any finished value so the same
+// window is not asked again, and an open window is only "아직 없음".
+func TestDailyU9VerifiedNoTradeWindowIsNotUnavailableAndIsReused(t *testing.T) {
+	var calls atomic.Int32
+	resetDailyU9Store()
+	original := dailyU9Fetch
+	t.Cleanup(func() { dailyU9Fetch = original; resetDailyU9Store() })
+	dailyU9Fetch = func(ctx context.Context, d *Deps, code, date string, asof time.Time) (chartCacheResponse, string) {
+		calls.Add(1)
+		return chartCacheResponse{Health: "no_trade", Verified: true, Reason: "window_no_trade", AsOf: asof.UTC().Format(time.RFC3339), Bars: []chartCacheBar{}}, ""
+	}
+	d := &Deps{RustEngine: "http://core.invalid"}
+	for i := 0; i < 2; i++ {
+		rows := u9Rows("20261002")
+		applyDailyU9(d, "005930", rows, u9Now)
+		got := rows[0].DailyDisplay
+		if got.Reason != "장후 거래 없음" || got.AfterClose != nil || got.AfterHigh != nil || got.RegularClose != nil {
+			t.Fatalf("verified no-trade window shown as %+v", got)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("finished no-trade window asked again: calls=%d", calls.Load())
+	}
+	open := dailyU9FromMinutes(u9Rows("20261006")[0], chartCacheResponse{Health: "no_trade", Verified: false, Reason: "window_no_trade_so_far", AsOf: "2026-10-06T09:00:00Z"}, "")
+	if open.Reason != "장후 거래 아직 없음" || open.AfterClose != nil {
+		t.Fatalf("open window shown as %+v", open)
+	}
+	unprovided := dailyU9FromMinutes(u9Rows("20261002")[0], chartCacheResponse{Health: "provider_not_provided", Reason: "window_rows_not_provided", AsOf: "2026-10-02T11:30:00Z"}, "")
+	if unprovided.Reason == "장후 거래 없음" || unprovided.Reason == "장후 거래 아직 없음" {
+		t.Fatalf("unproved window read as no trade: %+v", unprovided)
+	}
+}
+
+// R3-G4TIME: a finished value kept and delivered later carries the as_of of the query it
+// came from (not the delivery time), and no trade time is invented when the core sends none.
+func TestDailyU9KeptValueCarriesItsQueryAsOf(t *testing.T) {
+	resetDailyU9Store()
+	t.Cleanup(resetDailyU9Store)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var in map[string]any
+		json.NewDecoder(req.Body).Decode(&in)
+		day, _ := time.ParseInLocation("20060102", "20261112", kstZone)
+		// The real core Bar has no quoted_at.
+		json.NewEncoder(w).Encode(map[string]any{"key": in["key"], "as_of": in["as_of"], "source": "KIS", "health": "healthy", "verified": true,
+			"bars": []any{map[string]any{"candle": map[string]any{"ts": day.Add(17*time.Hour + 30*time.Minute).Unix(), "open": 100, "high": 110, "low": 99, "close": 105, "volume": 7},
+				"settlement_at": day.Add(18 * time.Hour).Unix(), "state": "Closed", "current_bar": false}}})
+	}))
+	defer server.Close()
+	d := &Deps{RustEngine: server.URL}
+	queried := time.Date(2026, 11, 12, 18, 0, 0, 0, kstZone)
+	rows := u9Rows("20261112")
+	applyDailyU9(d, "005930", rows, queried)
+	if rows[0].DailyDisplay.AfterClose == nil {
+		t.Fatalf("value not acquired: %+v", rows[0].DailyDisplay)
+	}
+	rows = u9Rows("20261112")
+	applyDailyU9(d, "005930", rows, queried.Add(2*time.Minute)) // kept value, delivered at 18:02
+	got := rows[0].DailyDisplay
+	want := queried.UTC().Format(time.RFC3339)
+	if got.AfterClose == nil || *got.AfterClose != 105 || got.QueryAsOf == nil || *got.QueryAsOf != want || got.QuotedAt != nil {
+		t.Fatalf("kept value lost its query time or invented a trade time: %+v query_as_of=%v", got, got.QueryAsOf)
+	}
+}

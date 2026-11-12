@@ -36,3 +36,24 @@ test("a failed broker read is still a failure", () => {
   assert.match(summary, /조회 실패/);
   assert.doesNotMatch(summary, /조회 진행 중/);
 });
+
+// R3-G2L: balances complete while the ledger is still walking — the ledger progress is shown
+// on its own, the account stays "조회 완료", and repeated identical input gives identical text.
+test("a ledger still walking stays visible when balances are complete", async () => {
+  const raw = fixture();
+  raw.valuations[0].status = "complete";
+  raw.valuations[0].in_progress = ["cashflow 7 pages received"];
+  raw.broker_errors = [];
+  const page = decodePortfolioPage(raw);
+  const summary = captureSummaryLabel(page);
+  assert.match(summary, /조회 완료 1계좌/);
+  assert.match(summary, /원장 조회 진행 중 7쪽/);
+  assert.doesNotMatch(summary, /미조회|조회 실패/);
+  assert.equal(accountUnreadDetail(page.valuations[0]), "");
+  for (let i = 0; i < 3; i++) assert.equal(captureSummaryLabel(decodePortfolioPage(structuredClone(raw))), summary);
+  const React = (await import("react")).default;
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { PortfolioAccountTable } = await import("./PortfolioAccountTable");
+  const html = renderToStaticMarkup(React.createElement(PortfolioAccountTable, { valuations: page.valuations, accountLabels: new Map() }));
+  assert.match(html, /조회 완료 · 원장 조회 진행 중 7쪽/);
+});

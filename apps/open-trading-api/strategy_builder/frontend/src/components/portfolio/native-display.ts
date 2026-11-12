@@ -130,6 +130,13 @@ export function accountUnreadDetail(account: Pick<PortfolioPageValuation, "statu
  return account.status === "complete" ? "" : portfolioStateLabel(account.status);
 }
 
+/** A ledger (cashflow) read still running, independent of whether the balances are complete:
+ * "원장 조회 진행 중 n쪽", "" when no ledger read is running. Never turns a complete balance into unread. */
+export function ledgerProgressLabel(account: Pick<PortfolioPageValuation, "in_progress">): string {
+ const item = (account.in_progress ?? []).find(text => text.startsWith("cashflow "));
+ return item === undefined ? "" : `원장 ${progressLabel(progressPages(item))}`;
+}
+
 /** Header line: unread accounts and broker failures counted from the same rows the table shows. */
 export function captureSummaryLabel(data: Pick<PortfolioPageData, "valuations" | "broker_errors"> | null | undefined): string {
  if (!data) return "잔고 조회 중";
@@ -137,10 +144,12 @@ export function captureSummaryLabel(data: Pick<PortfolioPageData, "valuations" |
  const unread = data.valuations.filter(account => account.status !== "complete").map(account => `${accountName(account)} ${accountUnreadDetail(account)}`.trim());
  const failed = [...new Set(data.broker_errors.filter(item => item.error_class !== "in_progress").map(item => brokerName(item.broker)))];
  const running = data.broker_errors.filter(item => item.error_class === "in_progress").map(item => `${brokerName(item.broker)} ${progressLabel(progressPages(item.detail ?? ""))}`);
+ const ledger = data.valuations.map(account => [account, ledgerProgressLabel(account)] as const).filter(([, label]) => label).map(([account, label]) => `${accountName(account)} ${label}`);
  return [
   `조회 완료 ${complete}계좌`,
   unread.length ? `일부 미조회 ${unread.length}계좌(${unread.join(", ")})` : "",
   running.length ? running.join(", ") : "",
+  ledger.length ? ledger.join(", ") : "",
   failed.length ? `조회 실패 ${failed.length}곳(${failed.join(", ")})` : "",
  ].filter(Boolean).join(" · ");
 }

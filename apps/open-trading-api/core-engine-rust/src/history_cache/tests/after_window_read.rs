@@ -147,3 +147,50 @@ async fn window_partly_trimmed_from_storage_is_requeried() {
     assert!(out.bars.iter().all(|b| b.candle.close == 100.0) && out.bars.len() == 9);
     server.abort();
 }
+
+/// A gateway whose successful (rt_cd=0) answer is `rows` for any cursor.
+async fn fixed_gateway(rows: serde_json::Value) -> (String, Arc<Mutex<usize>>, tokio::task::JoinHandle<()>) {
+    let calls = Arc::new(Mutex::new(0usize));
+    let log = calls.clone();
+    let app = Router::new().route("/internal/candle-ingestion/history-cache/:symbol", get(move || {
+        *log.lock().unwrap() += 1;
+        let rows = rows.clone();
+        async move { Json(json!({"rt_cd":"0","output2":rows})) }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    (base, calls, tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }))
+}
+
+// R3-G4E: a successful walk that reached the 15:29 row (below the window start) with no
+// row in 15:30-20:00 is a verified no-trade window once it has closed, "no trade so far"
+// while it is open, and an answer without coverage stays "not provided". No bar is made.
+#[tokio::test]
+async fn window_successful_walk_without_rows_is_no_trade_not_unprovided() {
+    let root = FixtureRoot::new();
+    let row_1529 = json!([{"stck_bsop_date":DAY,"stck_cntg_hour":"152900","stck_oprc":100,"stck_hgpr":101,
+        "stck_lwpr":99,"stck_prpr":100,"cntg_vol":10}]);
+    let (base, calls, server) = fixed_gateway(row_1529).await;
+    let closed = after_window::read(root.root(), &input("153000", "200000"), &provider(&base)).await.unwrap();
+    assert_eq!((closed.health, closed.verified, closed.bars.len(), closed.provider_calls), (Health::NoTrade, true, 0, 1), "{:?}", closed.reason);
+    assert_eq!(closed.reason.as_deref(), Some("window_no_trade"));
+    let mut open = input("153000", "200000");
+    open.as_of = "2026-10-02T09:00:00Z".parse().unwrap(); // 18:00 KST, window still open
+    let open = after_window::read(root.root(), &open, &provider(&base)).await.unwrap();
+    assert_eq!((open.health, open.verified, open.bars.len()), (Health::NoTrade, false, 0));
+    assert_eq!(open.reason.as_deref(), Some("window_no_trade_so_far"));
+    assert_eq!(*calls.lock().unwrap(), 2);
+    server.abort();
+    // A successful answer with no row at all proves nothing about the window.
+    let (base, _, server) = fixed_gateway(json!([])).await;
+    let none = after_window::read(root.root(), &input("153000", "200000"), &provider(&base)).await.unwrap();
+    assert_eq!((none.health, none.verified), (Health::ProviderNotProvided, false));
+    server.abort();
+    // An in-window row the walk could not read is not "no trade" either.
+    let (base, _, server) = fixed_gateway(json!([
+        {"stck_bsop_date":DAY,"stck_cntg_hour":"170000","stck_oprc":"x","stck_hgpr":101,"stck_lwpr":99,"stck_prpr":100,"cntg_vol":10},
+        {"stck_bsop_date":DAY,"stck_cntg_hour":"152900","stck_oprc":100,"stck_hgpr":101,"stck_lwpr":99,"stck_prpr":100,"cntg_vol":10}])).await;
+    let bad = after_window::read(root.root(), &input("153000", "200000"), &provider(&base)).await.unwrap();
+    assert_eq!((bad.health, bad.verified), (Health::ProviderNotProvided, false));
+    server.abort();
+}

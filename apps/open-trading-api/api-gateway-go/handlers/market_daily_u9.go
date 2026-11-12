@@ -154,8 +154,11 @@ type dailyU9 struct {
 	AfterLow     *float64 `json:"after_low"`
 	AfterClose   *float64 `json:"after_close"`
 	Reason       string   `json:"reason"`
-	QuotedAt     *string  `json:"quoted_at"`
-	DisplayOnly  bool     `json:"display_only"`
+	QuotedAt     *string  `json:"quoted_at"` // trade time of the last after-hours row; null when unknown
+	// QueryAsOf is the as_of of the core query this display came from, unchanged
+	// however long the finished value was kept; null when no query answered yet.
+	QueryAsOf   *string `json:"query_as_of"`
+	DisplayOnly bool    `json:"display_only"`
 }
 
 // 30m cache bars are complete aggregates of KIS 1m, and 16:00/20:00
@@ -164,6 +167,21 @@ type dailyU9 struct {
 // no regular-only volume, so no volume is derived here.
 func dailyU9FromMinutes(b dailyLiveCandle, r chartCacheResponse, fetchError string) *dailyU9 {
 	out := &dailyU9{Reason: fetchError, DisplayOnly: true}
+	if fetchError == "" && r.AsOf != "" {
+		asOf := r.AsOf
+		out.QueryAsOf = &asOf
+	}
+	// The core proved the window by a successful walk below its start and found no
+	// trade: no after-hours value (never a regular-session price or a made-up bar),
+	// and not "미확보". While the window is still open that is only "so far".
+	if out.Reason == "" && r.Health == "no_trade" {
+		if r.Verified && r.Reason == "window_no_trade" {
+			out.Reason = "장후 거래 없음"
+		} else {
+			out.Reason = "장후 거래 아직 없음"
+		}
+		return out
+	}
 	if out.Reason == "" {
 		out.Reason = chartCacheNote(r)
 	}
@@ -201,7 +219,10 @@ func dailyU9FromMinutes(b dailyLiveCandle, r chartCacheResponse, fetchError stri
 	// A healthy cache proves its selected window; missing after rows during
 	// elapsed trading time are not evidence of an after-market price.
 	if count == 0 {
-		out.Reason = "데이터 없음"
+		out.Reason = "장후 거래 아직 없음"
+		if asof.Unix() >= end {
+			out.Reason = "장후 거래 없음"
+		}
 		return out
 	}
 	out.AfterHigh = &h
