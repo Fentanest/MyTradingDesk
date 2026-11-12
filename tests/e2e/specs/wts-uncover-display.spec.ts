@@ -24,10 +24,14 @@ async function setup(page:any,opts:{open:boolean;skipped?:Record<string,string>;
 }
 test('열린 축 추세 수신 장애는 문구·마지막 기록 시각이 주기 3회 동안 유지되고, 닫힌 축은 문구가 없다',async({page})=>{
  test.setTimeout(240_000);mkdirSync(out,{recursive:true});
- await setup(page,{open:true,skipped:{A000660:'bus_quote_absent'}});
+ await setup(page,{open:true,skipped:{A000660:'bus_quote_absent',A005930:'bus_read_failed'}});
  await page.goto(gateway+'/trading/markets');
- const note=page.getByText(/000660 수신 끊김 · 마지막 기록/);
+ const note=page.locator('[data-desk-spark-note]');
  await expect(note).toBeVisible({timeout:30_000});
+ // 이미 곡선(3점)이 있는 종목의 서버 실패도 가려지지 않고, 정상일 수 있는 무체결은 장애 문구가 아니다.
+ await expect(note).toContainText('005930 수신 끊김 · 마지막 기록 09:32 (시세 버스 조회 실패)');
+ await expect(note).toContainText('000660 새 체결 대기 · 마지막 기록 없음');
+ await expect(note).not.toContainText('000660 수신 끊김');
  const seen:string[]=[];
  for(let i=0;i<4;i++){seen.push(await note.first().innerText());await page.waitForTimeout(i<3?31_000:0);}
  writeFileSync(path.join(out,'e2e-trend-open.json'),JSON.stringify({seen},null,2));
@@ -38,7 +42,8 @@ test('열린 축 추세 수신 장애는 문구·마지막 기록 시각이 주�
  await page.goto(gateway+'/trading/markets');
  await expect(page.locator('[data-desk-symbol]')).toHaveCount(entries.length);
  await page.waitForTimeout(3000);
- await expect(page.getByText(/수신 끊김/)).toHaveCount(0);
+ await expect(page.locator('[data-desk-spark-note]')).toHaveCount(0);
+ await expect(page.locator('[data-desk-symbol="005930"] svg polyline')).not.toHaveCount(0);
 });
 test('호가 조회 오류 + 저장 호가 → 호가와 실패 사유가 함께 보인다',async({page})=>{
  test.setTimeout(120_000);mkdirSync(out,{recursive:true});
