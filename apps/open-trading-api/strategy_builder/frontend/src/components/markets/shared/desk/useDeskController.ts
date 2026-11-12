@@ -45,7 +45,7 @@ import { deskOrderEventPrice } from "./live/order-event-price";
 import { usCurrentQuoteAxis, usQuoteSampleCurrent } from "./live/us-watchlist";
 import { revalueDeskPortfolio } from "./live/account-live";
 import {quoteFallbackWindowOpen} from "./live/quote-observation";
-import { chooseDisplayedQuote,chartQuoteObservation,displayedQuoteSourceLabel,quoteLabelWithLookupError } from "./live/quote-display-time";
+import { chooseDisplayedQuote,chartQuoteObservation,displayedQuoteSourceLabel,quoteLabelWithLookupError,quoteLookupNotice } from "./live/quote-display-time";
 import { intradayQuoteBasis } from "./live/today-intraday";
 import { deskSummary } from "./desk-summary";
 import { outsideNames } from "./outside-names";
@@ -394,9 +394,11 @@ export function useDeskController(
   const liveRate = displayedSelected
     ? displayedSelected.changeRate
     : matched?.rate ?? null;
+  // 정식 조회 실패 문구는 선택 종목이 지금 표시하는 값의 종류로 뒷부분을 정한다.
+  const quoteNotice = quoteLookupNotice(live.quoteLookupError, displayedSelected);
   const livePriceLabel = quoteLabelWithLookupError(
     displayedQuoteSourceLabel(displayedSelected, matched, presentation.id, rules.quoteAxisContext(session, authority).axis),
-    live.quoteLookupError,
+    quoteNotice,
   );
   // REST 부트스트랩은 표시만 한다. 주문·차트 입력은 종전 폴 값 또는 실제 SSE
   // 프레임(ts>0)만 받으며 공식 종가/복원 snapshot을 체결로 소비하지 않는다.
@@ -439,11 +441,11 @@ export function useDeskController(
 
   const quoteSlot = useMemo(() => {
     const base = slot("quote");
-    const notes = [base.reason, live.quoteLookupError, live.sparkNote]
+    const notes = [base.reason, quoteNotice, live.sparkNote]
       .filter((note, i, all): note is string => Boolean(note) && all.indexOf(note) === i);
     if (notes.length === 0 || (notes.length === 1 && notes[0] === base.reason)) return base;
     return { ...base, reason: notes.join(" · ") };
-  }, [slot, live.quoteLookupError, live.sparkNote]);
+  }, [slot, quoteNotice, live.sparkNote]);
 
   const usCurrent = !rules.requiresSessionAuthority || authority?.state === "open";
   const freshBook = usCurrent && bookStreamFresh ? live.book : null;

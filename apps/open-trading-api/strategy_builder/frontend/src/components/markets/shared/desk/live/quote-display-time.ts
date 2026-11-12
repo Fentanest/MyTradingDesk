@@ -2,7 +2,7 @@ import type {DeskInstrument,MarketId} from '../types';
 import type {DeskLiveAxis,DeskLiveQuoteSnapshot} from './types';
 import {toKrQuoteFrame} from './kr';
 import {toUsQuoteFrame} from './us';
-import {quoteSourceLabel,quoteSnapshotAfter} from './useQuoteOnlyStream';
+import {QUOTE_LOOKUP_FAILED_STORED,quoteSourceLabel,quoteSnapshotAfter} from './useQuoteOnlyStream';
 import {preferQuoteObservation,quoteFallbackAllowed} from './quote-observation';
 import {marketRulesFor} from './market-rules';
 import type {DeskLiveOverlay} from './types';
@@ -70,4 +70,16 @@ export function chartQuoteObservation(overlay:DeskLiveOverlay,timeframe:string,c
  * 값(라벨)은 지우지 않는다. 라벨이 없으면(표시할 값이 없으면) 문구는 시세 상태 사유로 간다. */
 export function quoteLabelWithLookupError(label:string|null,lookupError:string|null|undefined):string|null{
  return label&&lookupError?`${label} · ${lookupError}`:label;
+}
+
+/**
+ * 선택 종목의 정식 조회 실패 문구 — 뒷부분은 그 종목이 **지금 표시하는 값**으로 정한다.
+ * 실시간 값(체결 프레임·현재가 조회, staleReason 없음)이면 「시세 조회 실패」만, 저장·지난 값이면
+ * 「시세 조회 실패 — 마지막 저장값을 표시 중」, 표시할 값이 없으면 지연 계열(저장소의 실패 문구).
+ * 실패가 없으면 null.
+ */
+export function quoteLookupNotice(lookupError:string|null|undefined,displayed:Pick<DeskLiveQuoteSnapshot,'price'|'staleReason'>|null|undefined):string|null{
+ if(!lookupError)return null;
+ if(displayed&&Number.isFinite(displayed.price)&&displayed.price>0)return displayed.staleReason?QUOTE_LOOKUP_FAILED_STORED:'시세 조회 실패';
+ return lookupError===QUOTE_LOOKUP_FAILED_STORED?'시세 조회 지연':lookupError;
 }

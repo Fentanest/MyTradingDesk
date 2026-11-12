@@ -50,13 +50,13 @@ export type QuoteOnlySnapshot = {
   error: string | null;
   /**
    * 종목별 시세 조회 실패 상태 — `error` 가 해당하는 종목.
+   * 「정식 조회가 지금 실패 중」이라는 **조회에 관한 사실**이며 체결 수신과 무관하다.
    * [등록] 정식 조회 실패 → 그 조회의 요청 대상 종목 전부(과거 체결 이력과 무관), `fail`.
-   * [해제] (가) 정식 조회 성공 → 그 조회의 요청 대상 종목만, `settleBootstrap`.
-   *        (나) 그 종목 자신의 실제 체결(체결 시각·체결량>0) 프레임이 등록 뒤 채택됨, `apply`.
-   *        가격만 있는 프레임·다른 종목 프레임은 근거가 아니다.
+   * [해제] 그 종목을 포함한 정식 조회의 성공으로만(요청 대상만), `settleBootstrap`.
+   *        체결 프레임(자기·다른 종목, 실제 체결·가격 전용 모두)은 지우지 않는다(`apply` 미접촉).
    * [목록 변경] 같은 시장·축·날짜면 새 목록과의 교집합을 보존, 문맥이 바뀌면 초기화, `reset`.
-   * 등록 뒤 수신은 이 저장소의 호출 순서로 정한다(프레임은 수신 즉시 `apply` 된다).
-   * 화면은 `quoteLookupErrorFor` 로 선택 종목 기준으로 읽는다.
+   * 화면은 `quoteLookupErrorFor` 로 선택 종목 기준으로 읽고, 문구 뒷부분은 `quoteLookupNotice` 가
+   * 그 종목이 지금 표시하는 값의 종류로 정한다.
    */
   errorCodes: readonly string[];
   connectionKey: string;
@@ -249,11 +249,8 @@ export function quoteSourceLabel(
   return `${scope}마지막 체결 · ${when} ${market === "us" ? "ET" : "KST"}`;
 }
 
-/** 실제 체결 프레임 — 체결 시각과 양의 체결량이 있다. 가격만 있는 갱신은 아니다. */
-function isActualTradeFrame(frame: DeskLiveQuoteFrame): boolean {
-  return frame.tradeTs != null && Number.isFinite(frame.tradeTs) &&
-    Number.isFinite(frame.tradeVolume) && frame.tradeVolume > 0;
-}
+/** 정식 조회 실패 + 저장값 표시 중 문구(기존 문구). */
+export const QUOTE_LOOKUP_FAILED_STORED = "시세 조회 실패 — 마지막 저장값을 표시 중";
 
 function codesOf(connectionKey: string): string[] {
   return connectionKey.split(":").slice(4).join(":").split(",").filter(Boolean);
@@ -318,12 +315,8 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
         accepted.push(frame);
       }
       if (accepted.length === 0 && !displayChanged) return [];
-      // 실패 표시는 그 종목 자신의 **실제 체결**(체결 시각·체결량>0)이 채택될 때만 풀린다.
-      // 가격만 있는 프레임은 화면 값으로 채택돼도, 다른 종목 체결도 회복 근거가 아니다.
-      const recovered = new Set(accepted.filter(isActualTradeFrame).map(frame => frame.code));
-      const errorCodes = snapshot.errorCodes.filter(code => !recovered.has(code));
-      snapshot = { ...snapshot, byCode: latest, displayByCode:display, lastFrameAt: accepted.length?now:snapshot.lastFrameAt,
-        errorCodes, error: errorCodes.length > 0 ? snapshot.error : null };
+      // 체결 프레임은 정식 조회 실패 표시를 지우지 않는다 — 그 표시는 조회에 관한 사실이다.
+      snapshot = { ...snapshot, byCode: latest, displayByCode:display, lastFrameAt: accepted.length?now:snapshot.lastFrameAt };
       emit();
       return accepted;
     },
@@ -400,7 +393,7 @@ export function applyDisplayQuoteBootstrap(
   const failed = response.query_failed || response.status === "error";
   const scope = response.requested_codes ?? (failed ? codesOf(connectionKey) : quotes.map(quote => quote.code));
   const complete = scope.length > 0 && scope.every(code => store.getSnapshot().byCode[code]?.price > 0);
-  if (failed) store.fail(complete ? "시세 조회 실패 — 마지막 저장값을 표시 중" : "시세 조회 지연", scope);
+  if (failed) store.fail(complete ? QUOTE_LOOKUP_FAILED_STORED : "시세 조회 지연", scope);
   else store.settleBootstrap(connectionKey, scope);
   return axisState;
 }
@@ -512,7 +505,7 @@ export function useQuoteOnlyStream({
         if (!stopped && !abort.signal.aborted) {
           // 저장값이 이미 다 있어도 조회 실패는 지우지 않는다 — 값은 그대로 두고 실패 사실을 함께 싣는다.
           const complete = streamCodes.every(code=>store.getSnapshot().byCode[code]?.price>0);
-          store.fail(complete ? "시세 조회 실패 — 마지막 저장값을 표시 중"
+          store.fail(complete ? QUOTE_LOOKUP_FAILED_STORED
             : screenText(error instanceof Error ? error.message : "", "마지막 체결 조회 실패"), streamCodes);
         }
       } finally {
