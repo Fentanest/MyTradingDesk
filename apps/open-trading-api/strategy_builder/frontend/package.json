@@ -8,7 +8,7 @@
     "build": "npm run sync:shared && next build",
     "start": "next start --hostname 127.0.0.1 -p 3000",
     "lint": "eslint",
-    "test": "node --conditions=import --import tsx --test src/hooks/*.test.ts src/lib/api/*.test.ts src/lib/boards/*.test.ts src/lib/builder/*.test.ts src/lib/watch-bot/*.test.ts src/components/board/indices/*.test.ts src/components/board/watch-bot/*.test.ts src/components/portfolio/*.test.ts src/components/portfolio/*.test.tsx src/components/markets/shared/*.test.ts src/components/markets/shared/desk/live/*.test.ts src/components/markets/shared/desk/*.test.ts src/components/settings/*.test.ts src/app/markets/agents/*.test.ts src/components/markets/shared/desk/*.test.tsx src/components/markets/shared/desk/mobile/*.test.tsx src/components/system/*.test.tsx"
+    "test": "NEXT_PUBLIC_API_URL=http://127.0.0.1:1 node --conditions=import --import tsx --test src/hooks/*.test.ts src/lib/api/*.test.ts src/lib/boards/*.test.ts src/lib/builder/*.test.ts src/lib/watch-bot/*.test.ts src/components/board/indices/*.test.ts src/components/board/watch-bot/*.test.ts src/components/portfolio/*.test.ts src/components/portfolio/*.test.tsx src/components/markets/shared/*.test.ts src/components/markets/shared/desk/live/*.test.ts src/components/markets/shared/desk/*.test.ts src/components/settings/*.test.ts src/app/markets/agents/*.test.ts src/components/markets/shared/desk/*.test.tsx src/components/markets/shared/desk/mobile/*.test.tsx src/components/system/*.test.tsx"
   },
   "dependencies": {
     "clsx": "^2.1.1",
