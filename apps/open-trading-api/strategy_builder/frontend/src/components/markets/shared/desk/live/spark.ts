@@ -116,7 +116,7 @@ const SPARK_SKIP_LABEL: Record<string, string> = {
 };
 
 function sparkLastRecordText(endTs: number, timeZone: string): string {
-  if (!(endTs > 0)) return "기록 없음";
+  if (!(endTs > 0)) return "없음";
   return new Intl.DateTimeFormat("ko-KR", { timeZone, hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(endTs));
 }
 
