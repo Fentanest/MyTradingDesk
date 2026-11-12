@@ -436,3 +436,27 @@ func TestDailyU9DateBeyondProviderRangeIsNotAskedAndSaysWhy(t *testing.T) {
 		t.Fatalf("reasons not told apart: permanent=%q unparsed=%q transient=%q", dailyU9OutOfProviderRange, unparsed, transient)
 	}
 }
+
+// R5-G4-HL: after_high/after_low replace the daily candle's high/low in the after-hours
+// view, so they are the regular-session range extended by traded after-hours bars — not
+// the after-hours range alone — and after_close is the last traded after-hours close.
+func TestDailyU9AfterHighLowExtendTheRegularRange(t *testing.T) {
+	day, _ := time.ParseInLocation("20060102", "20261002", kstZone)
+	asof := day.Add(20*time.Hour + 30*time.Minute).UTC().Format(time.RFC3339)
+	bar := func(at time.Duration, v, h, l, c float64) chartCacheBar {
+		b := p3cBar(day.Add(at).Unix(), v, "Closed")
+		b.Candle.High, b.Candle.Low, b.Candle.Close = h, l, c
+		return b
+	}
+	regular := dailyLiveCandle{Date: "20261002", O: 500, H: 1000, L: 1, C: 500, V: 1}
+	inside := dailyU9FromMinutes(regular, chartCacheResponse{Health: "healthy", Verified: true, AsOf: asof,
+		Bars: []chartCacheBar{bar(16*time.Hour, 5, 120, 100, 110), bar(17*time.Hour, 3, 115, 105, 112)}}, "")
+	if inside.AfterHigh == nil || *inside.AfterHigh != 1000 || *inside.AfterLow != 1 || *inside.AfterClose != 112 {
+		t.Fatalf("after-hours inside the regular range: %+v", inside)
+	}
+	beyond := dailyU9FromMinutes(regular, chartCacheResponse{Health: "healthy", Verified: true, AsOf: asof,
+		Bars: []chartCacheBar{bar(16*time.Hour, 5, 1500, 0.5, 900)}}, "")
+	if beyond.AfterHigh == nil || *beyond.AfterHigh != 1500 || *beyond.AfterLow != 0.5 || *beyond.AfterClose != 900 {
+		t.Fatalf("after-hours beyond the regular range: %+v", beyond)
+	}
+}

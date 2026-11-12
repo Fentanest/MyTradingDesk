@@ -169,11 +169,14 @@ func fetchDailyU9Window(ctx context.Context, d *Deps, code, date string, asof ti
 
 type dailyU9 struct {
 	RegularClose *float64 `json:"regular_close"`
-	AfterHigh    *float64 `json:"after_high"`
-	AfterLow     *float64 `json:"after_low"`
-	AfterClose   *float64 `json:"after_close"`
-	Reason       string   `json:"reason"`
-	QuotedAt     *string  `json:"quoted_at"` // trade time of the last after-hours row; null when unknown
+	// after_high/after_low replace the daily candle's high/low in the after-hours view
+	// (kr-daily-display.ts): the regular-session high/low extended by traded after-hours
+	// bars, never the after-hours range alone. after_close is the last traded after bar's close.
+	AfterHigh  *float64 `json:"after_high"`
+	AfterLow   *float64 `json:"after_low"`
+	AfterClose *float64 `json:"after_close"`
+	Reason     string   `json:"reason"`
+	QuotedAt   *string  `json:"quoted_at"` // trade time of the last after-hours row; null when unknown
 	// QueryAsOf is the as_of of the core query this display came from, unchanged
 	// however long the finished value was kept; null when no query answered yet.
 	QueryAsOf   *string `json:"query_as_of"`
