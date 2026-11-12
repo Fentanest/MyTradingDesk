@@ -194,6 +194,7 @@
 | Toss | `toss/popup-home-desktop-20261112.png` | https://tossinvest.com | 2026-11-12T00:26:43+09:00 | 296,566 | `c148cdcf606ae05e9807db605f90aedb0232b0972d41bf1fe9ac77b050749e15` | 증권사 본 홈페이지 첫 화면 데스크톱 캡처 (산업순위 안내 툴팁/사칭주의 배너 확인) |
 | Toss | `toss/popup-home-mobile-20261112.png` | https://tossinvest.com | 2026-11-12T00:26:52+09:00 | 35,450 | `8bc4b3e7f43b70bf86c21f9af2b721a0abf45f51fa721fb78a2087252c9e1cc8` | 증권사 본 홈페이지 첫 화면 모바일 캡처 (모바일 메인 확인) |
 | Toss | `toss/popup-home-20261112.json` | https://tossinvest.com | 2026-11-12T00:26:52+09:00 | 1,253 | `e916e95ccca5f854c5d51f439380c208d2e74650379ad652db2894c8ab50d32c` | 증권사 본 홈페이지 팝업/배너 DOM 추출 메타데이터 |
+| LS증권 | `ls/ls_g3204_public-guide_20261112.json` | https://openapi.ls-sec.co.kr/api/apis/public/tr-guides.json | 2026-11-12T13:33:38+09:00 | 7,600 | `3376ebf05f887bce3eb77d2dd9cf21e44c1d5022c5b786f044bbea6cdc752e7f` | 공개 전체 TR 가이드(version 20261109012812600)에서 g3204 객체를 프로그램으로 추출. 전체 원문 SHA-256 `5afc226e5a37da71b3763af69e927438fcb37908d772a7907fc9597250aeee1e`. 기존 property URL은 현재 HTML 응답이므로 구분하여 보존했다. 수집·추출: Codx. |
 
 ## 미확보
 
@@ -204,5 +205,3 @@
 | LS증권 | 자료실 별도 첨부 | 포털 게시판에 별도 다운로드 첨부파일 없음. TR 명세는 `api/apis/guide/tr/property/{trId}` API로 전수 확보 |
 | Kiwoom | 포털 첫 화면(`openapi.kiwoom.com`), API가이드, 공지 목록 화면 | EverSafe(안랩) 자동화 방지 보안 솔루션 감지(`CD-14005`)로 차단되어 에러 화면으로 강제 리다이렉트됨 (에러 화면 캡처 확보 완료, 본문 명세 및 공지는 REST API로 전수 확보) |
 | 전체 | 1차 실행이 받은 `kiwoom_api_spec.json`(3,850,830바이트) | 출처 URL이 기록되지 않아 첨부에서 제외하고 `docs/jobs/todo/broker-api-survey-20260919/kiwoom_api_spec_unsourced_run2.json`으로 옮김 |
-
-| LS증권 | `ls/ls_g3204_public-guide_20261112.json` | https://openapi.ls-sec.co.kr/api/apis/public/tr-guides.json | 2026-11-12T13:33:38+09:00 | 7,600 | `3376ebf05f887bce3eb77d2dd9cf21e44c1d5022c5b786f044bbea6cdc752e7f` | 공개 전체 TR 가이드(version 20261109012812600)에서 g3204 객체를 프로그램으로 추출. 전체 원문 SHA-256 `5afc226e5a37da71b3763af69e927438fcb37908d772a7907fc9597250aeee1e`. 기존 property URL은 현재 HTML 응답. Codx |

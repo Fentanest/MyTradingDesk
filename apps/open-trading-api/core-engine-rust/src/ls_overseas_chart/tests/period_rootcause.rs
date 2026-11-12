@@ -80,3 +80,70 @@ async fn period_rootcause_default_501_weeks_and_capped_500_prefix_survive() {
     assert!(crate::history_cache::fetch_period_observation(&state,&wrong,2,std::time::Duration::from_secs(2)).await.is_err());
     server.abort();reset_cache_for_test();
 }
+
+#[tokio::test]
+async fn period_page2_failure_returns_received_rows_and_cache_keeps_partial_reason() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let _serial = lock_chart_cache();
+    reset_cache_for_test();
+    let mode = Arc::new(AtomicUsize::new(0));
+    let seen = mode.clone();
+    let end = chrono::NaiveDate::parse_from_str(
+        &us_session::trading_date_yyyymmdd(chrono::Utc::now().timestamp()), "%Y%m%d").unwrap();
+    let app = axum::Router::new().route("/v2/execute", axum::routing::post(move |Json(v): Json<Value>| {
+        let mode = seen.load(Ordering::SeqCst);
+        async move {
+            let tail = v["body"]["g3204InBlock"]["cts_date"] != "";
+            if tail || mode == 3 {
+                if mode == 2 { tokio::time::sleep(std::time::Duration::from_secs(3)).await; }
+                return Json(json!({"status":if mode == 1 {200}else{500},"headers":{},"attempts":1,
+                    "result":"throttle","outcome_unknown":false,
+                    "payload":{"rsp_cd":"IGW00201","rsp_msg":"호출 거래건수를 초과하였습니다"}}));
+            }
+            let rows: Vec<_> = (0..500).map(|i| json!({
+                "date":(end-chrono::Duration::days(i*7)).format("%Y%m%d").to_string(),
+                "open":100,"high":102,"low":99,"close":101,"volume":0})).collect();
+            Json(json!({"status":200,"headers":{"tr_cont":"Y"},"attempts":1,"result":"success","outcome_unknown":false,
+                "payload":{"rsp_cd":"00000","g3204OutBlock":{"cts_date":(end-chrono::Duration::days(499*7)).format("%Y%m%d").to_string(),
+                    "cts_info":"next"},"g3204OutBlock1":rows}}))
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener,app).await.unwrap() });
+    let root = std::env::temp_dir().join(format!("period-page2-{}",std::process::id()));
+    let state = engine(&root,&url);
+    for (kind, expected) in [
+        (0,"provider_query_failed: g3204/W HTTP 500 IGW00201"),
+        (1,"provider_query_failed: g3204/W HTTP 200 IGW00201"),
+        (2,"history_consumer_expired: g3204/W"),
+    ] {
+        mode.store(kind,Ordering::SeqCst);
+        let data = Arc::new(build_chart(&state,state.ls_auth.as_ref(),"PAGE2","82","W",None,
+            &end.format("%Y%m%d").to_string(),None,true,std::time::Duration::from_secs(1),None).await.unwrap());
+        let body = render("PAGE2","82","W",None,None,4000,&data,false,None);
+        assert_eq!(body["count"],500,"{kind}: {body}");
+        assert_eq!(body["truncated"],true);
+        assert_eq!(body["truncated_reason"],expected);
+        assert_eq!(data.fetch.pages,1);
+        assert!(data.fetch.candles.windows(2).all(|rows|rows[0].ts<rows[1].ts));
+        assert!(data.fetch.candles.iter().all(|row|row.volume==0.0));
+        // The new internal diagnostic is not a new serialized response field.
+        assert!(serde_json::to_value(&data.fetch).unwrap().get("failure_reason").is_none());
+        let key = format!("page2-partial-{kind}");
+        assert!(store_cache_at_epoch("PAGE2",symbol_cache_epoch("PAGE2"),&key,data,
+            std::time::Duration::from_secs(600),std::time::Duration::from_secs(600)));
+        let hit = load_cache(&key,false).unwrap();
+        let cached = render("PAGE2","82","W",None,None,4000,&hit,false,None);
+        assert_eq!(cached["count"],500);
+        assert_eq!(cached["truncated"],true);
+        assert_eq!(cached["truncated_reason"],expected);
+    }
+    mode.store(3,Ordering::SeqCst);
+    let failure = build_chart(&state,state.ls_auth.as_ref(),"EMPTY","82","W",None,
+        &end.format("%Y%m%d").to_string(),None,true,std::time::Duration::from_secs(1),None).await;
+    assert!(failure.is_err(),"zero received pages must remain a failure");
+    assert!(failure.err().unwrap().contains("IGW00201"));
+    server.abort();
+    reset_cache_for_test();
+}

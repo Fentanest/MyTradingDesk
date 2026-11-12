@@ -1726,7 +1726,8 @@ async fn build_chart(
                     "bars"
                 }
                 .into(),
-                truncated_reason: if fetch.truncated { "ls_page_cap" } else { "" }.into(),
+                truncated_reason: fetch.failure_reason.clone()
+                    .unwrap_or_else(|| if fetch.truncated { "ls_page_cap" } else { "" }.into()),
                 ..Default::default()
             };
             let ls = Some(ls);

@@ -1742,6 +1742,10 @@ pub struct OverseasChartFetch {
     /// **파생 필드다** — `end_signal.is_none() && !reached_floor`. 진실은
     /// [`Self::end_signal`] 하나이고 이 bool 은 읽기 경로 호환용으로 남긴다.
     pub truncated: bool,
+    /// Internal diagnostic for an interrupted provider prefix; emitted only
+    /// through the chart's existing truncated_reason field.
+    #[serde(skip)]
+    pub(crate) failure_reason: Option<String>,
     /// **LS 가 "더 없다"고 답한 근거.** `Some` 이면 페이지 상한과 무관하게 끝난
     /// 것이므로 그 walk 은 완료다. `None` 이면 상한/예산이 끊은 것이라 미완이다.
     ///
