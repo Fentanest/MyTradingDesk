@@ -606,6 +606,9 @@ func (s *Shard) releaseRegistrationSet(ctx context.Context, conn *websocket.Conn
 		if auctionIndicationTRs[sub.TrCd] {
 			s.retireAuction(ctx, sub, "demand_released")
 		}
+		if s.bus != nil && s.bus.observations != nil {
+			s.bus.observations.EndSubscription(s.id, 0, sub, time.Now())
+		}
 		delete(sent, sub)
 		if !s.isKIS() {
 			s.subscribed.Add(-1) // KIS counts its UNSUBSCRIBE reply instead
@@ -941,6 +944,12 @@ func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn) (receiveErr
 	}
 	writers, err := newWriterGeneration(ctx, s.bus.authority, s)
 	if err != nil {
+		if observations != nil {
+			observations.EndGeneration(s.id, generation, "authority_error")
+		}
+		if s.indexObservations != nil {
+			s.indexObservations.EndGeneration(s.id, generation, "authority_error", time.Now())
+		}
 		return fmt.Errorf("writer authority generation: %w", err)
 	}
 
@@ -973,7 +982,11 @@ func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn) (receiveErr
 		}
 		reason := generationEndReason(ctx, receiveErr)
 		if observations != nil {
-			observations.EndGeneration(s.id, generation, reason)
+			at := closedAt
+			if at.IsZero() {
+				at = time.Now()
+			}
+			observations.EndGenerationAt(s.id, generation, reason, at)
 		}
 		if s.indexObservations != nil {
 			s.indexObservations.EndGeneration(s.id, generation, reason, time.Now())
@@ -1202,6 +1215,8 @@ func (s *Shard) sendRegistration(ctx context.Context, conn *websocket.Conn, gene
 			if err := writers.bindRegistration(sub, binding); err != nil {
 				return false, &registrationWriteError{Kind: "authority_unavailable", Stage: "authority", Err: err}
 			}
+			receipt, _ := writers.ensureRegistration(s, sub)
+			s.bus.observations.BindSubscriptionOwner(refs, receipt)
 		}
 		s.bus.observations.MarkWriteStarted(refs)
 	}
@@ -1276,6 +1291,9 @@ func (s *Shard) receiveWithAuthority(ctx context.Context, conn *websocket.Conn, 
 		}
 		if dec.Decode(&msg) != nil {
 			s.bookFrames.add("unknown", "unknown", "discard_malformed_json")
+			if s.bus != nil && s.bus.observations != nil {
+				s.bus.observations.MarkShardDiscard(s.id, generation, now, "malformed_json")
+			}
 			continue
 		}
 		if err := s.handleFrame(ctx, generation, writers, toStr(msg.Header["tr_cd"]), msg.Header, msg.Body, now); err != nil {
@@ -1341,6 +1359,11 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 		return nil
 	}
 	// registration ack (no body)
+	if len(body) == 0 && s.bus != nil && s.bus.observations != nil {
+		for _, ref := range s.bus.observations.MarkSubscriptionResponse(s.id, generation, trCd, strings.TrimSpace(toStr(header["tr_key"])), strings.TrimSpace(toStr(header["rsp_cd"])), now) {
+			s.bus.publishSubscriptionTransition(ctx, ref)
+		}
+	}
 	if len(body) == 0 {
 		if trCd == usIndexTR && !s.isKIS() {
 			rsp := strings.TrimSpace(toStr(header["rsp_cd"]))
@@ -1483,6 +1506,9 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 		owner := observationRef{state: observationOwnerUnknown}
 		if s.bus != nil && s.bus.observations != nil && validObservationPayload(trCd, body, snap) {
 			owner = s.bus.observations.MarkValidReceived(s.id, generation, market, code, trCd, "trade", toStr(header["tr_key"]))
+			if s.bus.observations.MarkSubscriptionFrame(owner, body, now) {
+				s.bus.publishSubscriptionTransition(ctx, owner)
+			}
 		}
 		var publishErr error
 		if writers != nil {
@@ -1511,6 +1537,9 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 		} else {
 			// 삼켜지던 자리다. 실패한 틱은 md:last 에도 봉에도 안 들어간다.
 			s.publishErrs.Add(1)
+			if s.bus.observations != nil {
+				s.bus.observations.MarkFrameDiscard(owner, WriterReceipt{}, now, "trade_publish_failed")
+			}
 			if writers != nil {
 				return &authorityFailure{publishErr}
 			}
@@ -1534,7 +1563,10 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 			s.bookFrames.add(trCd, market, "observation_payload_invalid")
 		}
 		if s.bus != nil && s.bus.observations != nil && validPayload {
-			s.bus.observations.MarkValidReceived(s.id, generation, market, code, trCd, "quote", toStr(header["tr_key"]))
+			ref := s.bus.observations.MarkValidReceived(s.id, generation, market, code, trCd, "quote", toStr(header["tr_key"]))
+			if s.bus.observations.MarkSubscriptionFrame(ref, body, now) {
+				s.bus.publishSubscriptionTransition(ctx, ref)
+			}
 		}
 		if err := s.bus.PublishOrderbook(ctx, ob); err == nil {
 			s.obticks.Add(1)
@@ -1542,10 +1574,16 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 		} else {
 			s.publishErrs.Add(1)
 			s.bookFrames.add(trCd, market, "publish_failed")
+			if s.bus.observations != nil {
+				s.bus.observations.MarkShardDiscard(s.id, generation, now, "orderbook_publish_failed")
+			}
 		}
 	} else {
 		if quoteTRs[trCd] {
 			s.bookFrames.add(trCd, frameMarket, "discard_missing_code")
+			if s.bus != nil && s.bus.observations != nil {
+				s.bus.observations.MarkShardDiscard(s.id, generation, now, "orderbook_identity_missing")
+			}
 		} else {
 			s.bookFrames.add("unknown", "unknown", "discard_unclassified")
 		}

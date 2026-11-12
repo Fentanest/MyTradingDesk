@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -547,6 +548,7 @@ func feedModeAxis(feedMode string) string {
 
 // RedisBus publishes ticks/session/status to Redis.
 type RedisBus struct {
+	factsPublishMu sync.Mutex
 	rdb            *redis.Client
 	roller         *MinuteRoller
 	observations   *observationStore

@@ -285,6 +285,7 @@ func (f *Feed) statusTicker(ctx context.Context) {
 			status[key] = value
 		}
 		_ = f.bus.SetStatus(ctx, status)
+		_ = f.bus.PublishSubscriptionFacts(ctx)
 		for _, shard := range shards {
 			if shard.hasNotices() {
 				shard.sweepNoticeDeadlines(ctx, time.Now())

@@ -78,6 +78,7 @@ var verifiedObservationChannels = map[string]string{
 }
 
 type observationRecord struct {
+	facts                  subscriptionRecordFacts
 	ID                     uint64
 	ProcessBootID          string
 	SocketGeneration       uint64
@@ -129,6 +130,7 @@ type observationWireRecord struct {
 
 type observationGeneration struct {
 	ended bool
+	facts subscriptionGenerationFacts
 }
 
 type observationReceiveEntry struct {
@@ -144,6 +146,9 @@ type observationStore struct {
 	nextRevision                       uint64
 	nextGenerationByShard              map[int]uint64
 	generations                        map[string]observationGeneration
+	endedFactGenerations               map[string]subscriptionGenerationFacts
+	factsHistoryTruncated              bool
+	candleDiscardTrackingReady         bool
 	records                            map[uint64]*observationRecord
 	receiveIndex                       map[string]observationReceiveEntry
 	droppedSelectors                   map[string]string
@@ -211,6 +216,7 @@ func newObservationStoreWithClock(now observationClock) *observationStore {
 		now:                   now,
 		nextGenerationByShard: make(map[int]uint64),
 		generations:           make(map[string]observationGeneration),
+		endedFactGenerations:  make(map[string]subscriptionGenerationFacts),
 		records:               make(map[uint64]*observationRecord),
 		receiveIndex:          make(map[string]observationReceiveEntry),
 		droppedSelectors:      make(map[string]string),
@@ -258,7 +264,8 @@ func (s *observationStore) BeginGeneration(shardID int) uint64 {
 	s.mu.Lock()
 	s.nextGenerationByShard[shardID]++
 	generation := s.nextGenerationByShard[shardID]
-	s.generations[observationGenerationKey(shardID, generation)] = observationGeneration{}
+	s.generations[observationGenerationKey(shardID, generation)] = observationGeneration{facts: subscriptionGenerationFacts{ShardID: shardID, SocketGeneration: generation, StartedAt: s.now()}}
+	s.pruneFactsGenerationsLocked()
 	s.mu.Unlock()
 	return generation
 }
@@ -427,7 +434,10 @@ func (s *observationStore) PrepareRegistration(shardID int, generation uint64, s
 	refs := make([]observationRef, 0, len(symbols))
 	for _, symbol := range symbols {
 		s.nextRecordID++
+		sink := writerSinkFor(symbol, sub, mode)
+		sink.Channel = observationChannelForTR(sub.TrCd)
 		record := &observationRecord{
+			facts:                subscriptionRecordFacts{Sink: sink, RequestedAt: s.now()},
 			ID:                   s.nextRecordID,
 			ProcessBootID:        s.bootID,
 			SocketGeneration:     generation,
@@ -669,6 +679,7 @@ func (s *observationStore) MarkWriteError(refs []observationRef, kind string) {
 			}
 			record.WriteErrorAt = at
 			record.WriteErrorKind = kind
+			record.facts.ApplicationState = "failed"
 			return true
 		}) {
 			s.logFact(ref, "registration_write_error:"+kind, at)
@@ -690,8 +701,8 @@ func (s *observationStore) MarkValidReceived(shardID int, generation uint64, mar
 	}
 	ref := observationRef{id: id, state: observationOwnerSingle, bootID: s.bootID}
 	record := s.records[id]
-	_, liveGeneration := s.generations[observationGenerationKey(shardID, generation)]
-	if record == nil || !record.EndedAt.IsZero() || !liveGeneration {
+	state, liveGeneration := s.generations[observationGenerationKey(shardID, generation)]
+	if record == nil || !record.EndedAt.IsZero() || !liveGeneration || state.ended {
 		s.passiveReceiveAuthorityUnavailable.Add(1)
 		return observationRef{state: observationOwnerUnknown, bootID: s.bootID}
 	}
@@ -741,17 +752,26 @@ func (s *observationStore) MarkPipeline(ok bool) {
 }
 
 func (s *observationStore) EndGeneration(shardID int, generation uint64, reason string) {
+	if s != nil {
+		s.EndGenerationAt(shardID, generation, reason, s.now())
+	}
+}
+func (s *observationStore) EndGenerationAt(shardID int, generation uint64, reason string, at time.Time) {
 	if s == nil || generation == 0 {
 		return
 	}
-	at := s.now()
 	s.mu.Lock()
 	key := observationGenerationKey(shardID, generation)
 	if _, exists := s.generations[key]; !exists {
 		s.mu.Unlock()
 		return
 	}
+	state := s.generations[key]
+	state.facts.EndedAt = at
+	state.facts.EndReason = reason
+	s.endedFactGenerations[key] = state.facts
 	delete(s.generations, key)
+	s.pruneFactsGenerationsLocked()
 	refs := make([]observationRef, 0)
 	ids := make([]uint64, 0)
 	// Close the generation and its records under one lock. No new frame can slip
@@ -829,7 +849,13 @@ func observationRecordWire(record *observationRecord) observationWireRecord {
 
 func observationRecordSize(record *observationRecord) int {
 	payload, _ := json.Marshal(observationRecordWire(record))
-	return len(payload) + 1 // array comma/bracket accounting per retained record
+	wire := subscriptionFactRecord(record)
+	facts, _ := json.Marshal(wire)
+	clock, _ := json.Marshal(wire.LastFrameSourceTime)
+	received, _ := json.Marshal(wire.LastFrameReceivedAt)
+	// Reserve the whole bounded raw-clock slot once, so ordinary frames update
+	// in memory without JSON work or unaccounted growth on the receive path.
+	return len(payload) + len(facts) - len(clock) - len(received) + subscriptionClockReserve + len(time.RFC3339Nano) + 2 + 1
 }
 
 type observationQuery struct {
