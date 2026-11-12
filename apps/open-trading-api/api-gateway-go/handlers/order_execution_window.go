@@ -181,7 +181,7 @@ func orderWindowPhaseAllowed(provider, market, axis, kind, phase string) bool {
 			return axis == "krx" && phase == "post_offhours_close"
 		case "40", "46", "47":
 			return axis == "nxt" && phase == "pre"
-		case "0", "3", "5", "6", "7", "28":
+		case "0", "3", "5", "6", "7", "10", "13", "16", "20", "23", "26", "28", "29", "30", "31":
 		default:
 			return false
 		}

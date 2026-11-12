@@ -468,20 +468,6 @@ impl OrderTransport {
     }
 }
 
-pub async fn submit_raw_post(
-    client: &reqwest::Client,
-    _mode: Mode,
-    creds: &Credentials,
-    api_url: &str,
-    tr_id: &str,
-    body: &serde_json::Value,
-) -> Result<serde_json::Value> {
-    crate::live_orders::require().map_err(anyhow::Error::msg)?;
-    OrderTransport::production()
-        .submit(client, creds, api_url, tr_id, body, 3, None)
-        .await
-}
-
 fn ensure_kis_success(operation: &str, value: &serde_json::Value) -> Result<()> {
     let rt_cd = value.get("rt_cd").and_then(|v| v.as_str()).unwrap_or("0");
     if rt_cd == "0" {
@@ -917,3 +903,7 @@ mod tests {
         assert_eq!(candles[1].volume, 120.0);
     }
 }
+
+#[cfg(test)]
+#[path = "order_reservation_tests.rs"]
+mod order_reservation_tests;

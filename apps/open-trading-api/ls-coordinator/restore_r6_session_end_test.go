@@ -57,6 +57,8 @@ func TestOrderWindowLSTransportControls(t *testing.T) {
 		{"us-boundary", "2026-09-14T15:59:58-04:00", "2026-09-14T16:00:00-04:00", 3, true, false, true},
 		{"unavailable", "2026-09-14T19:59:58+09:00", "2026-09-14T20:00:00+09:00", 3, false, false, false},
 		{"cancel-after", "2026-09-14T19:59:58+09:00", "2026-09-14T20:00:00+09:00", 3, false, true, false},
+		{"us-cancel-weekend", "2026-09-19T12:00:00-04:00", "2026-09-18T20:00:00-04:00", 0, false, true, true},
+		{"us-cancel-after-close", "2026-09-14T20:30:00-04:00", "2026-09-14T20:00:00-04:00", 0, false, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			open, _ := time.Parse(time.RFC3339, tc.at)
@@ -108,7 +110,11 @@ func TestOrderWindowLSTransportControls(t *testing.T) {
 				return nil
 			})
 			e.orderGuard = &orderguard.Gate{Policy: orderguard.DefaultPolicy(), Clock: clock}
-			req := executeFixture(tr, "execution/account-critical", map[string]any{tr + "InBlock1": map[string]any{"IsuNo": "A005930", "OrdQty": 1}})
+			fields := map[string]any{"IsuNo": "A005930", "OrdQty": 1}
+			if tc.foreign && tc.cancel {
+				fields["OrdPtnCode"] = "08"
+			}
+			req := executeFixture(tr, "execution/account-critical", map[string]any{tr + "InBlock1": fields})
 			req.ExecutionWindow = orderguard.WindowFromContext(ctx)
 			result, err := e.Execute(ctx, req)
 			if !tc.permit && !tc.cancel {

@@ -37,12 +37,13 @@ type overseasSessionPolicy struct {
 }
 
 type overseasPreparedCall struct {
-	Provider   string         `json:"provider"`
-	Operation  string         `json:"operation"`
-	Resource   string         `json:"resource"`
-	Selector   string         `json:"selector,omitempty"`
-	HTTPMethod string         `json:"http_method,omitempty"`
-	Body       map[string]any `json:"body,omitempty"`
+	Mutation   orderguard.Operation `json:"-"`
+	Provider   string               `json:"provider"`
+	Operation  string               `json:"operation"`
+	Resource   string               `json:"resource"`
+	Selector   string               `json:"selector,omitempty"`
+	HTTPMethod string               `json:"http_method,omitempty"`
+	Body       map[string]any       `json:"body,omitempty"`
 }
 
 func normalizeOverseasSession(value string) string {
@@ -140,8 +141,12 @@ func handleOverseasBrokerOrder(c *fiber.Ctx, d *Deps, broker AccountBroker, rout
 	if operation == "daytime-order" || route == "daytime-order-rvsecncl" {
 		session = "daytime"
 	}
+	prepared, err := prepareOverseasCall(c, broker.Name(), operation, raw)
+	if err != nil {
+		return errJSON(c, fiber.StatusBadRequest, err.Error())
+	}
 	policy := overseasPolicy(broker.Name(), session)
-	if !policy.Enabled {
+	if prepared.Mutation != orderguard.Cancel && !policy.Enabled {
 		return c.Status(fiber.StatusUnprocessableEntity).JSON(fiber.Map{
 			"status": "error", "blocked": true, "message": policy.Note,
 			"broker": broker.Name(), "session_policy": policy,
@@ -158,10 +163,6 @@ func handleOverseasBrokerOrder(c *fiber.Ctx, d *Deps, broker AccountBroker, rout
 				return errJSON(c, 400, "현재 주문유형을 사용할 수 없습니다")
 			}
 		}
-	}
-	prepared, err := prepareOverseasCall(c, broker.Name(), operation, raw)
-	if err != nil {
-		return errJSON(c, fiber.StatusBadRequest, err.Error())
 	}
 	if prepared.Provider == "toss" && d.Toss != nil {
 		if err := d.Toss.CheckOrderAdmission(executionProfile(c, d), prepared.HTTPMethod, prepared.Resource, prepared.Body); err != nil {
@@ -219,7 +220,16 @@ func prepareOverseasCall(c *fiber.Ctx, provider, operation string, raw map[strin
 	}
 	operationCode := mapString(raw, "RVSE_CNCL_DVSN_CD")
 	isModify := operation == "revise-cancel" && operationCode == "01"
-	isCancel := operation == "revise-cancel" && !isModify
+	isCancel := operation == "revise-cancel" && operationCode == "02"
+	if operation == "revise-cancel" && !isModify && !isCancel {
+		return overseasPreparedCall{}, orderguard.Invalid()
+	}
+	mutation := orderguard.New
+	if isCancel {
+		mutation = orderguard.Cancel
+	} else if isModify {
+		mutation = orderguard.Revise
+	}
 	// A price key holding null, bool, object or array is unreadable, not "no price":
 	// it must never fall through to a market order.
 	if !isCancel {
@@ -284,7 +294,7 @@ func prepareOverseasCall(c *fiber.Ctx, provider, operation string, raw map[strin
 		if (isModify || isCancel) && original == "" {
 			return overseasPreparedCall{}, fmt.Errorf("ORGN_ODNO is required")
 		}
-		return overseasPreparedCall{Provider: provider, Operation: operation, Resource: "/api/us/ordr", Selector: apiID, HTTPMethod: http.MethodPost, Body: body}, nil
+		return overseasPreparedCall{Provider: provider, Operation: operation, Mutation: mutation, Resource: "/api/us/ordr", Selector: apiID, HTTPMethod: http.MethodPost, Body: body}, nil
 	case "ls":
 		market, err := lsOverseasMarket(exchange)
 		if err != nil {
@@ -318,13 +328,13 @@ func prepareOverseasCall(c *fiber.Ctx, provider, operation string, raw map[strin
 			"OrdprcPtnCode": map[bool]string{true: "03", false: "00"}[overseasLooseFloat(price) <= 0],
 			"BrkTpCode":     "",
 		}}
-		return overseasPreparedCall{Provider: provider, Operation: operation, Resource: "/overseas-stock/order", Selector: selector, HTTPMethod: http.MethodPost, Body: body}, nil
+		return overseasPreparedCall{Provider: provider, Operation: operation, Mutation: mutation, Resource: "/overseas-stock/order", Selector: selector, HTTPMethod: http.MethodPost, Body: body}, nil
 	case "toss":
 		if isCancel {
 			if original == "" {
 				return overseasPreparedCall{}, fmt.Errorf("ORGN_ODNO is required")
 			}
-			return overseasPreparedCall{Provider: provider, Operation: operation, Resource: "/api/v1/orders/" + url.PathEscape(original) + "/cancel", HTTPMethod: http.MethodPost, Body: map[string]any{}}, nil
+			return overseasPreparedCall{Provider: provider, Operation: operation, Mutation: mutation, Resource: "/api/v1/orders/" + url.PathEscape(original) + "/cancel", HTTPMethod: http.MethodPost, Body: map[string]any{}}, nil
 		}
 		if isModify {
 			if original == "" {
@@ -332,7 +342,7 @@ func prepareOverseasCall(c *fiber.Ctx, provider, operation string, raw map[strin
 			}
 			// Toss explicitly forbids quantity on US modify; this path changes price only.
 			body := map[string]any{"orderType": "LIMIT", "price": price, "confirmHighValueOrder": true}
-			return overseasPreparedCall{Provider: provider, Operation: operation, Resource: "/api/v1/orders/" + url.PathEscape(original) + "/modify", HTTPMethod: http.MethodPost, Body: body}, nil
+			return overseasPreparedCall{Provider: provider, Operation: operation, Mutation: mutation, Resource: "/api/v1/orders/" + url.PathEscape(original) + "/modify", HTTPMethod: http.MethodPost, Body: body}, nil
 		}
 		orderType := "LIMIT"
 		body := map[string]any{
@@ -346,18 +356,16 @@ func prepareOverseasCall(c *fiber.Ctx, provider, operation string, raw map[strin
 		} else {
 			body["orderType"] = "MARKET"
 		}
-		return overseasPreparedCall{Provider: provider, Operation: operation, Resource: "/api/v1/orders", HTTPMethod: http.MethodPost, Body: body}, nil
+		return overseasPreparedCall{Provider: provider, Operation: operation, Mutation: mutation, Resource: "/api/v1/orders", HTTPMethod: http.MethodPost, Body: body}, nil
 	default:
 		return overseasPreparedCall{}, fmt.Errorf("unsupported overseas broker %s", provider)
 	}
 }
 
 func executeOverseasCall(c *fiber.Ctx, d *Deps, profile string, call overseasPreparedCall) (fiber.Map, error) {
-	op := orderguard.New
-	if call.Operation == "cancel" {
-		op = orderguard.Cancel
-	} else if call.Operation == "modify" {
-		op = orderguard.Revise
+	op := call.Mutation
+	if op != orderguard.New && op != orderguard.Cancel && op != orderguard.Revise {
+		return nil, orderguard.SessionUnavailable()
 	}
 	ctx, windowErr := orderWindowContext(c, d, call.Provider, "us", "", "", op)
 	if windowErr != nil {

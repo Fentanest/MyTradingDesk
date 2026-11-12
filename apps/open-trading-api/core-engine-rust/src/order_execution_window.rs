@@ -18,9 +18,97 @@ pub(crate) fn resolve(
         }
         guard::WindowRequirement::Required => {}
     }
+    if path == "/uapi/overseas-stock/v1/trading/order-resv"
+        && matches!(tr, "TTTT3014U" | "TTTT3016U")
+    {
+        return resolve_us_reservation(root, body, now)
+            .map(Some)
+            .map_err(|_| guard::session_denial(false));
+    }
     resolve_inner(root, path, body, op, now)
         .map(Some)
         .map_err(|_| guard::session_denial(false))
+}
+
+// KIS US reservation admission is a different API session from execution.
+// The frontend consumes this same contract (through its generated exact copy).
+fn resolve_us_reservation(root: &str, body: &Value, now: DateTime<Utc>) -> Result<ExecutionWindow> {
+    use chrono::{Datelike, Weekday};
+    anyhow::ensure!(
+        matches!(
+            body["OVRS_EXCG_CD"].as_str(),
+            Some("NASD" | "NYSE" | "AMEX")
+        ),
+        "not a US reservation"
+    );
+    let date = now.with_timezone(&chrono_tz::Asia::Seoul).date_naive();
+    anyhow::ensure!(
+        !matches!(date.weekday(), Weekday::Sat | Weekday::Sun),
+        "weekend"
+    );
+    let snapshot = crate::wts_calendar::load(root)?;
+    let entry = snapshot.entry("us", "regular", &date.format("%Y%m%d").to_string())?;
+    crate::wts_calendar::validate_live_entry(&snapshot.contract, &entry)?;
+    anyhow::ensure!(entry.state.is_open(), "reservation calendar closed");
+    let raw =
+        std::fs::read(crate::calendar_contract::contract_dir().join("us-session-contract.json"))?;
+    let contract: Value = serde_json::from_slice(&raw)?;
+    let p: Value = serde_json::from_slice(&std::fs::read(
+        crate::calendar_contract::contract_dir().join("kis-us-reservation-contract.json"),
+    )?)?;
+    anyhow::ensure!(
+        p["version"] == 1
+            && p["timezone"] == "Asia/Seoul"
+            && p["regular_open_reference"]
+                == "us-session-contract.json#/projections/evaluation_sessions/regular/open_min",
+        "reservation contract unavailable"
+    );
+    let minute = |name: &str| -> Result<i64> {
+        p[name]
+            .as_i64()
+            .filter(|m| (0..1440).contains(m))
+            .context("reservation policy unavailable")
+    };
+    let open = minute("open_kst_min")?;
+    let pause = minute("blackout_start_kst_min")?;
+    let resume = minute("blackout_end_kst_min")?;
+    anyhow::ensure!(open < pause && pause < resume, "invalid reservation policy");
+    let regular = contract["projections"]["evaluation_sessions"]["regular"]["open_min"]
+        .as_i64()
+        .context("regular open")?;
+    let cutoff = minute("cutoff_before_regular_min")?;
+    anyhow::ensure!(
+        cutoff < regular && regular < 1440,
+        "invalid reservation cutoff"
+    );
+    let epoch = |zone: chrono_tz::Tz, min: i64| -> Result<i64> {
+        Ok(zone
+            .from_local_datetime(
+                &date
+                    .and_hms_opt((min / 60) as u32, (min % 60) as u32, 0)
+                    .context("clock")?,
+            )
+            .single()
+            .context("ambiguous clock")?
+            .timestamp())
+    };
+    let cutoff_min = regular - cutoff;
+    let end = crate::us_session::local_naive_to_epoch(
+        date.and_hms_opt((cutoff_min / 60) as u32, (cutoff_min % 60) as u32, 0)
+            .context("reservation cutoff clock")?,
+    );
+    let segments = [
+        ExecutionWindow::new(
+            epoch(chrono_tz::Asia::Seoul, open)?,
+            epoch(chrono_tz::Asia::Seoul, pause)?,
+        ),
+        ExecutionWindow::new(epoch(chrono_tz::Asia::Seoul, resume)?, end),
+    ];
+    anyhow::ensure!(snapshot.is_current()?, "calendar changed");
+    segments
+        .into_iter()
+        .find(|w| w.check(now).is_ok())
+        .context("no active reservation window")
 }
 
 fn resolve_inner(

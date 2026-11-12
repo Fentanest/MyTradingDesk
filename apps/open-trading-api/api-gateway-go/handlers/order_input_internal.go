@@ -4,14 +4,18 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/gofiber/fiber/v2"
 )
+
+const orderInputFreshnessSeconds int64 = 60
 
 const orderInputPurpose = "watchbot-input:v1"
 const orderInputSignature = "X-Order-Input-Signature"
@@ -36,14 +40,16 @@ type orderInputEnvelope struct {
 	Order      json.RawMessage `json:"order"`
 }
 type orderInputRecord struct {
-	Digest string `json:"request_digest"`
-	Phase  string `json:"phase"`
-	Status int    `json:"status,omitempty"`
-	Body   []byte `json:"body,omitempty"`
+	RetainThrough int64  `json:"retain_through_utc,omitempty"`
+	Digest        string `json:"request_digest"`
+	Phase         string `json:"phase"`
+	Status        int    `json:"status,omitempty"`
+	Body          []byte `json:"body,omitempty"`
 }
 type orderInputControl struct {
-	root   string
-	halted atomic.Bool
+	root        string
+	halted      atomic.Bool
+	lastCleanup atomic.Int64
 }
 
 func inputUnknown(c *fiber.Ctx, status int, code string) error {
@@ -92,9 +98,77 @@ func readInputRecord(path string) (*orderInputRecord, bool, error) {
 	if e = decoder.Decode(&r); e != nil {
 		return nil, true, e
 	}
+	if decoder.Decode(new(any)) != io.EOF {
+		return nil, true, errors.New("replay evidence trailing data")
+	}
 	return &r, true, nil
 }
+
+// Serialize mutations with cleanup across gateway processes, without a new
+// worker or configuration. The directory lock is released on process exit.
+func lockInputDir(root string) (func(), error) {
+	f, err := os.Open(root)
+	if err != nil {
+		return nil, err
+	}
+	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); _ = f.Close() }, nil
+}
+
+// Only resolved complete records with explicit retention metadata may expire.
+// Legacy, claimed, corrupt and outcome-unknown evidence is kept indefinitely.
+func pruneInputRecords(root string, now int64) error {
+	unlock, err := lockInputDir(root)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	changed := false
+	for _, entry := range entries {
+		if len(entry.Name()) != 69 || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		path := filepath.Join(root, entry.Name())
+		r, exists, err := readInputRecord(path)
+		if err != nil || !exists || r.Phase != "complete" || r.Status < 100 || r.Status > 599 || len(r.Digest) != 64 || r.RetainThrough <= 0 || now <= r.RetainThrough || now-r.RetainThrough <= orderInputFreshnessSeconds {
+			continue
+		}
+		var body struct {
+			Status    string `json:"status"`
+			Sent      *bool  `json:"sent"`
+			Outcome   string `json:"outcome"`
+			ErrorCode string `json:"error_code"`
+		}
+		if json.Unmarshal(r.Body, &body) != nil || body.Outcome == "outcome_unknown" || body.ErrorCode == "result_indeterminate" {
+			continue
+		}
+		if !(r.Status >= 200 && r.Status < 300 && body.Status == "success") && !(body.Sent != nil && !*body.Sent) {
+			continue
+		}
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+		changed = true
+	}
+	if changed {
+		return syncInputDir(root)
+	}
+	return nil
+}
+
 func claimInputRecord(path string, r orderInputRecord) error {
+	unlock, err := lockInputDir(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	raw, e := json.Marshal(r)
 	if e != nil {
 		return e
@@ -117,6 +191,11 @@ func claimInputRecord(path string, r orderInputRecord) error {
 	return syncInputDir(filepath.Dir(path))
 }
 func completeInputRecord(path string, r orderInputRecord) error {
+	unlock, err := lockInputDir(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	raw, e := json.Marshal(r)
 	if e != nil {
 		return e
@@ -168,6 +247,19 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 			control.halted.Store(true)
 		}
 	}
+	cleanup := func(now int64) {
+		if control.halted.Load() {
+			return
+		}
+		last := control.lastCleanup.Load()
+		if now-last < orderInputFreshnessSeconds || !control.lastCleanup.CompareAndSwap(last, now) {
+			return
+		}
+		if pruneInputRecords(control.root, now) != nil {
+			control.halt()
+		}
+	}
+	cleanup(n18Now(d).Unix())
 	app.Post("/internal/watch-bot/order", func(c *fiber.Ctx) error {
 		raw := append([]byte(nil), c.Body()...)
 		if len(raw) > orderguard.MaxCommandBytes || d.FillStream == nil || len(d.FillStream.key) < 32 {
@@ -183,6 +275,8 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 		if control.root == "" {
 			return inputUnknown(c, 503, "order_input_evidence_unavailable")
 		}
+		now := n18Now(d).Unix()
+		cleanup(now)
 		path := filepath.Join(control.root, orderguard.Digest([]byte(envelope.RequestID))+".json")
 		digest := orderguard.Digest(raw)
 		replay := func() (bool, error) {
@@ -202,6 +296,11 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 		if control.halted.Load() {
 			return inputUnknown(c, 503, "order_input_evidence_unavailable")
 		}
+		// A purged ID may have been dispatched in the past. Expired requests
+		// therefore remain unknown, never strong sent=false or a new claim.
+		if envelope.IssuedAt <= 0 || envelope.IssuedAt < now-orderInputFreshnessSeconds || envelope.IssuedAt > now+orderInputFreshnessSeconds {
+			return inputUnknown(c, 422, "order_input_auth_expired")
+		}
 		record := orderInputRecord{Digest: digest, Phase: "claimed"}
 		if e := claimInputRecord(path, record); e != nil {
 			if errors.Is(e, os.ErrExist) {
@@ -213,6 +312,12 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 			return inputUnknown(c, 503, "order_input_evidence_unavailable")
 		}
 		finish := func() error {
+			record.RetainThrough = n18Now(d).Unix()
+			for _, until := range []int64{envelope.IssuedAt + orderInputFreshnessSeconds, envelope.SessionEnd, envelope.InputEnd} {
+				if until > record.RetainThrough {
+					record.RetainThrough = until
+				}
+			}
 			record.Phase = "complete"
 			record.Status = c.Response().StatusCode()
 			record.Body = append([]byte(nil), c.Response().Body()...)
@@ -226,12 +331,8 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 			_ = c.Status(422).JSON(fiber.Map{"status": "error", "blocked": true, "sent": false, "phase": "admission_rejected", "code": code, "message": message})
 			return finish()
 		}
-		now := n18Now(d).Unix()
 		if envelope.Version != 1 || envelope.Profile != "prod" || (envelope.Provider != "kiwoom" && envelope.Provider != "ls" && envelope.Provider != "toss") || (envelope.Market != "kr" && envelope.Market != "us") || envelope.UserID == "" || len(envelope.UserID) > 128 || strings.ContainsAny(envelope.UserID, "\r\n\x00") {
 			return reject("order_input_invalid", "내부 주문 요청을 확인할 수 없어 전송하지 않았습니다")
-		}
-		if envelope.IssuedAt <= 0 || envelope.IssuedAt < now-60 || envelope.IssuedAt > now+60 {
-			return reject("order_input_auth_expired", "내부 주문 요청의 유효 시각이 지나 전송하지 않았습니다")
 		}
 		if envelope.SessionEnd <= 0 || envelope.InputEnd <= 0 || envelope.Reason != "decision_input" || orderguard.StrictJSON(envelope.Order) != nil || !bytes.HasPrefix(bytes.TrimSpace(envelope.Order), []byte("{")) {
 			return reject("order_input_unavailable", "주문 판정 입력의 유효 시각을 확인할 수 없어 전송하지 않았습니다")

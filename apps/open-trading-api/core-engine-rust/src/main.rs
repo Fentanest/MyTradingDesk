@@ -47,10 +47,10 @@ mod c1_preparation;
 mod calendar_contract;
 mod calendar_rules;
 mod candle;
+mod candlestick;
 mod candle_cache_budget;
 pub mod candle_expectations;
 mod candle_time;
-mod candlestick;
 mod context_service;
 mod cross_sectional;
 mod dsl;
@@ -69,7 +69,6 @@ mod kis_config;
 mod kis_issuance;
 mod kis_rest;
 mod kis_ws;
-mod live_orders;
 mod ls_api;
 mod ls_coordinator;
 mod ls_overseas_chart;
@@ -77,12 +76,13 @@ mod ls_rest;
 mod master;
 mod n16_writer_receipt_adapter;
 mod n18_order_guard;
+mod order_execution_window;
 mod n18_supervised;
 mod observability;
 mod order_api;
-mod order_execution_window;
-mod param_resolution;
+mod live_orders;
 mod parser;
+mod param_resolution;
 mod persistence_coverage;
 mod provider_finality;
 mod series_fetch;
@@ -99,10 +99,10 @@ mod us_session_authority;
 mod wts_calendar;
 mod wts_official_native;
 // N15-R3-4 freezes the shared F contract before R3-1/2/3/5 wire its consumers.
-mod chart_observation;
-mod chart_view;
 mod session_display_candle;
 mod us_chart_lane;
+mod chart_observation;
+mod chart_view;
 mod us_chart_observation;
 mod us_forming_provider;
 mod us_forming_response;
@@ -117,8 +117,9 @@ mod ws_generated;
 
 use ls_api::{
     ls_domestic_fundamentals, ls_domestic_future_summary, ls_index_category, ls_index_quote,
-    ls_index_trend, ls_investor_flow, ls_investor_ranking, ls_investor_trend, ls_member_master,
-    ls_members, ls_overseas_future_proxy, ls_overseas_quote_detail, ls_short_loan,
+    ls_index_trend, ls_investor_flow, ls_investor_ranking,
+    ls_investor_trend, ls_member_master, ls_members, ls_overseas_future_proxy, ls_overseas_quote_detail,
+    ls_short_loan,
 };
 use ls_overseas_chart::ls_overseas_candles;
 use order_api::{order_cancel, order_execute, order_proxy, order_resolution};
@@ -129,13 +130,13 @@ use state::EngineState;
 use strategy_build::{build_custom_strategy_artifact, strategy_candidates};
 use us_master::us_master_collect;
 use watch_bot_api::{
-    auto_trading_admit_approval_policy, auto_trading_admit_ownership, auto_trading_dashboard,
-    auto_trading_decide_approval, auto_trading_delete_job, auto_trading_execution_capabilities,
-    auto_trading_job_detail, auto_trading_jobs, auto_trading_kill_switch,
-    auto_trading_rebase_protection, auto_trading_research_outcomes, auto_trading_run_job_now,
-    auto_trading_set_kill_switch, auto_trading_set_settings, auto_trading_settings,
-    auto_trading_start_job, auto_trading_stock_detail, auto_trading_stop_job,
-    auto_trading_upsert_job, auto_trading_upsert_journal,
+    auto_trading_execution_capabilities,
+    auto_trading_admit_approval_policy, auto_trading_admit_ownership, auto_trading_rebase_protection, auto_trading_dashboard,
+    auto_trading_decide_approval, auto_trading_delete_job, auto_trading_job_detail,
+    auto_trading_jobs, auto_trading_kill_switch, auto_trading_research_outcomes,
+    auto_trading_run_job_now, auto_trading_set_kill_switch, auto_trading_set_settings,
+    auto_trading_settings, auto_trading_start_job, auto_trading_stock_detail,
+    auto_trading_stop_job, auto_trading_upsert_job, auto_trading_upsert_journal,
 };
 
 fn main() {
@@ -227,10 +228,7 @@ async fn engine_main() -> i32 {
         .route("/internal/n18/submit", post(n18_supervised::submit))
         .route("/api/health", get(health))
         .route("/api/history-cache", post(history_cache::api_with_retained))
-        .route(
-            "/api/history-cache/cancel",
-            post(history_cache::control::cancel),
-        )
+        .route("/api/history-cache/cancel", post(history_cache::control::cancel))
         .route("/metrics", get(metrics))
         .route("/api/ws", get(ws::ws_handler))
         .route("/api/realtime/catalog", get(realtime_catalog))
@@ -245,10 +243,7 @@ async fn engine_main() -> i32 {
         .route("/api/orders/cancel", post(order_cancel))
         .route("/api/orders/proxy", post(order_proxy))
         .route("/api/auto-trading/dashboard", get(auto_trading_dashboard))
-        .route(
-            "/api/auto-trading/execution-capabilities",
-            get(auto_trading_execution_capabilities),
-        )
+        .route("/api/auto-trading/execution-capabilities", get(auto_trading_execution_capabilities))
         .route(
             "/api/auto-trading/research-outcomes/:run_id",
             get(auto_trading_research_outcomes),
@@ -293,10 +288,7 @@ async fn engine_main() -> i32 {
             "/api/auto-trading/jobs/:job_id/ownership/:stock_code",
             post(auto_trading_admit_ownership),
         )
-        .route(
-            "/api/auto-trading/jobs/:job_id/protect-rebase/:stock_code",
-            post(auto_trading_rebase_protection),
-        )
+        .route("/api/auto-trading/jobs/:job_id/protect-rebase/:stock_code", post(auto_trading_rebase_protection))
         .route(
             "/api/auto-trading/kill-switch",
             get(auto_trading_kill_switch).post(auto_trading_set_kill_switch),
@@ -934,23 +926,10 @@ async fn execute_strategy_at(
                                 }));
                         }
                         match history::preview_visibility(
-                            &state.data_root,
-                            code,
-                            selected_session,
-                            now,
-                            plan,
-                            &candles,
-                            &series_context,
-                        )
-                        .and_then(|(decisions, visible)| {
-                            graph_runtime::replay::replay_execute_preview_with_visibility(
-                                plan,
-                                code,
-                                &candles,
-                                Some(&series_context),
-                                Some((&decisions, &visible)),
-                            )
-                        }) {
+                            &state.data_root, code, selected_session, now, plan, &candles, &series_context,
+                        ).and_then(|(decisions, visible)| graph_runtime::replay::replay_execute_preview_with_visibility(
+                            plan, code, &candles, Some(&series_context), Some((&decisions, &visible)),
+                        )) {
                             Ok(preview) => {
                                 logs.push(json!({
                                 "type": "info",

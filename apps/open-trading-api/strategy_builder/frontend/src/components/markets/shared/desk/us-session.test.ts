@@ -296,3 +296,19 @@ test("예약주문 창은 정규장이 열린 뒤 되살아나지 않는다", ()
     "정규장 10분 전 컷오프가 안 걸렸다",
   );
 });
+
+test("KIS US reservation canonical policy is copied unchanged into isolated frontend builds", () => {
+  const canonical = join(dirname(locateContract().path), "kis-us-reservation-contract.json");
+  const generated = new URL("../../../../generated/kis-us-reservation-contract.json", import.meta.url);
+  assert.deepEqual(readFileSync(generated), readFileSync(canonical));
+  for (const [instant, expected] of [
+    ["2026-10-06T12:00:00+09:00", true],
+    ["2026-10-06T16:30:00+09:00", false],
+    ["2026-10-06T16:45:00+09:00", true],
+    ["2026-10-06T22:20:01+09:00", false],
+    ["2026-11-19T22:45:00+09:00", true],
+    ["2026-11-19T23:20:01+09:00", false],
+  ] as const) {
+    assert.equal(usOrderWindowAt(new Date(instant)).reservation, expected, instant);
+  }
+});

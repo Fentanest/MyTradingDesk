@@ -136,12 +136,15 @@ func TestDegateBrokerHTTPAdmissionAndPhysicalSends(t *testing.T) {
 					req := httptest.NewRequest("POST", "/api/domestic-stock/order/execute-prepared", bytes.NewReader(raw))
 					req.Header.Set("Content-Type", "application/json")
 					req.Header.Set("X-Execution-Broker", provider)
+					// Reach consent validation through the trusted fixture boundary.
+					// Consent assertions also remain in n18_a1f_compat_test.go and orders_test.go.
+					req.Header.Set("X-Unit-Trusted-Input", "yes")
 					resp, err := app.Test(req, testWaitLimitMS(t))
 					if err != nil {
 						t.Fatal(err)
 					}
 					resp.Body.Close()
-					if resp.StatusCode != 422 || count() != 0 {
+					if resp.StatusCode != 403 || count() != 0 {
 						t.Fatalf("consent status=%d sends=%d", resp.StatusCode, count())
 					}
 				}

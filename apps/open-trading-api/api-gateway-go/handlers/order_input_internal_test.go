@@ -135,8 +135,8 @@ func TestOrderInputSignedReplayAndDeadlineBoundary(t *testing.T) {
 	}
 	clock.set(now.Add(2 * time.Hour))
 	status, data = call(makeApp(), "/internal/watch-bot/order", body, sig)
-	if status != 200 || !bytes.Equal(data, first) || posts.Load() != 1 {
-		t.Fatal("old timestamp replay changed original outcome")
+	if status != 422 || !bytes.Contains(data, []byte(`"sent":null`)) || posts.Load() != 1 {
+		t.Fatal("expired purged replay retransmitted or invented not-sent")
 	}
 	// Input validity expires while waiting for OAuth; session is still open.
 	clock.set(now)

@@ -164,7 +164,7 @@ pub(crate) fn window_requirement(path: &str, tr: &str, body: &Value) -> Result<W
         | ("/uapi/domestic-stock/v1/trading/order-resv-rvsecncl", "CTSC0013U") => {
             Some("domestic_stock_reservation")
         }
-        ("/uapi/overseas-stock/v1/trading/order-resv", "TTTT3014U" | "TTTT3016U" | "TTTS3013U") => {
+        ("/uapi/overseas-stock/v1/trading/order-resv", "TTTS3013U") => {
             Some("overseas_stock_reservation")
         }
         (

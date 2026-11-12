@@ -418,7 +418,7 @@ func cancelKiwoomOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCan
 	if req.IsModify {
 		for _, row := range firstArrayObjectsByKeys(rawPending, "oso") {
 			if strings.TrimLeft(mapFirstString(row, "ord_no"), "0") == strings.TrimLeft(req.OrderNo, "0") && normalizeStockCode(mapFirstString(row, "stk_cd")) == normalizeStockCode(req.StockCode) {
-				kind = map[string]string{"지정가": "0", "보통": "0", "시장가": "3", "장전시간외": "61", "장후시간외": "81"}[mapFirstString(row, "trde_tp")]
+				kind = kiwoomOriginalOrderKind(mapFirstString(row, "trde_tp"))
 			}
 		}
 	}
@@ -861,4 +861,20 @@ func kiwoomOriginalVenue(raw map[string]any, orderNo, stockCode string) (string,
 		return "", fmt.Errorf("원주문 확인 실패")
 	}
 	return venue, nil
+}
+
+// kt10002 inherits the original type; ka10075 trde_tp is its output label.
+// Current official order codes (62 was removed) are deliberately exhaustive.
+func kiwoomOriginalOrderKind(label string) string {
+	for code, name := range map[string]string{
+		"0": "보통", "3": "시장가", "5": "조건부지정가", "6": "최유리지정가", "7": "최우선지정가",
+		"10": "보통(IOC)", "13": "시장가(IOC)", "16": "최유리(IOC)", "20": "보통(FOK)", "23": "시장가(FOK)", "26": "최유리(FOK)",
+		"28": "스톱지정가", "29": "중간가", "30": "중간가(IOC)", "31": "중간가(FOK)",
+		"40": "보통(GTP)", "46": "최유리(GTP)", "47": "최우선(GTP)", "61": "장시작전시간외", "81": "장마감후시간외",
+	} {
+		if label == code || label == name {
+			return code
+		}
+	}
+	return map[string]string{"지정가": "0", "장전시간외": "61", "장후시간외": "81"}[label]
 }
