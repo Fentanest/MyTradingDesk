@@ -3,7 +3,7 @@ import type {DeskLiveAxis,DeskLiveQuoteSnapshot} from './types';
 import {toKrQuoteFrame} from './kr';
 import {toUsQuoteFrame} from './us';
 import {QUOTE_LOOKUP_FAILED_STORED,quoteSourceLabel,quoteSnapshotAfter} from './useQuoteOnlyStream';
-import {preferQuoteObservation,quoteFallbackAllowed} from './quote-observation';
+import {preferQuoteObservation,quoteFallbackAllowed,withQuoteReference,withQuoteAxisProof} from './quote-observation';
 import {marketRulesFor} from './market-rules';
 import type {DeskLiveOverlay} from './types';
 
@@ -41,6 +41,7 @@ export function chooseDisplayedQuote(live:DeskLiveQuoteSnapshot|null|undefined,i
   const preferred=preferQuoteObservation(candidate,chosen,axis,pollMs,now,quoteFallbackAllowed(axis,live,now));
   if(preferred??quoteSnapshotAfter(candidate,chosen,'open'))chosen=candidate;
  }
+ if(chosen)chosen=withQuoteAxisProof(withQuoteReference(chosen,live),live);
  return chosen&&live?.requestedAxis===axis?{...chosen,requestedAxis:axis,requestedAxisOpen:live.requestedAxisOpen,requestedAxisDate:live.requestedAxisDate}:chosen;
 }
 export function chartQuoteObservation(overlay:DeskLiveOverlay,timeframe:string,code:string,axis:DeskLiveAxis|null,reference?:DeskLiveQuoteSnapshot|null,market:MarketId='kr'):DeskLiveQuoteSnapshot|null {
@@ -59,9 +60,10 @@ export function chartQuoteObservation(overlay:DeskLiveOverlay,timeframe:string,c
  const observed=transportFailed?NaN:Date.parse(authority.stateAsOf);
  const current=bar.unsettled||authority.currentBarTs===bar.time;
  const daily=timeframe==='D';
- const previous=reference?.priceDate===date?reference.previousClose:null;
+ const referenceDay=reference?.referenceTradingDate??reference?.priceDate;
+ const previous=referenceDay===date?reference?.previousClose:null;
  const change=previous&&previous>0?bar.close-previous:null;
- return {kind:'snapshot',code,axis,requestedAxis:reference?.requestedAxis,requestedAxisOpen:reference?.requestedAxisOpen,requestedAxisDate:reference?.requestedAxisDate,price:bar.close,change,changeRate:change!=null&&previous?change/previous*100:null,strength:null,tradeTime:'',ts:0,tradingDate:date,priceDate:date,source:daily?(current?'daily_observation':'daily_close'):'minute_observation',quotedAt:null,observedAt:null,durableAt:null,staleReason:'chart_observation',previousClose:previous,
+ return {kind:'snapshot',code,axis,requestedAxis:reference?.requestedAxis,requestedAxisOpen:reference?.requestedAxisOpen,requestedAxisDate:reference?.requestedAxisDate,referenceTradingDate:referenceDay===date?reference?.referenceTradingDate:undefined,previousCloseDate:referenceDay===date?reference?.previousCloseDate:undefined,price:bar.close,change,changeRate:change!=null&&previous?change/previous*100:null,strength:null,tradeTime:'',ts:0,tradingDate:date,priceDate:date,source:daily?(current?'daily_observation':'daily_close'):'minute_observation',quotedAt:null,observedAt:null,durableAt:null,staleReason:'chart_observation',previousClose:previous,
   ...(Number.isFinite(observed)&&(current||!daily)?{cacheObservedAt:observed}:{}),
   ...(!daily?{basisMinutes:Number(timeframe.slice(0,-1)),basisStart:bar.time*1000,basisEnd:bar.time*1000+Number(timeframe.slice(0,-1))*60000,basisSession:bar.marketSession??undefined}:{}),open:bar.open,high:bar.high,low:bar.low,volume:bar.volume};
 }

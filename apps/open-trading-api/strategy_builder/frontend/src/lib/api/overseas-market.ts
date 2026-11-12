@@ -1,4 +1,4 @@
-import { chartSeriesFailed, periodicOutcome } from "./chart-series-state";
+import { chartSeriesFailed, periodicOutcome, transientChartReason, chartTruncationNotice } from "./chart-series-state";
 import { readMinuteHistory } from "./minute-control";
 import { decodeChartObservation, type ChartObservation } from "./chart-observation";
 import { decodePeriodicCheck, type PeriodicCheck } from "./periodic-check";
@@ -1531,7 +1531,9 @@ export async function getOverseasLsChart(args: {
       // 같은 규율이다.
       const periodic = periodicOutcome(series.deskChart?.periodicCheck, args.validation,
         series.sessionForming?.reason, overseasLsChartPeriodSeconds(period) > 0);
-      if (chartSeriesFailed({count: series.bars.length, error: series.error, liveError: series.liveError,
+      if (series.truncated && transientChartReason(series.truncatedReason)) {
+        if (overseasLsChartCache.get(key)?.promise === promise) overseasLsChartCache.delete(key);
+      } else if (chartSeriesFailed({count: series.bars.length, error: series.error, liveError: series.liveError,
         liveLegOutcome: series.liveLegFailed ? "error" : undefined, emptyKind: series.emptyKind}) ||
           series.currentBarState === "missing_retryable" || periodic.retain) {
         restorePrior();
@@ -1900,7 +1902,7 @@ export async function getOverseasChartSeries(args: {
   // 일봉은 **오늘 봉만 실패**한 경우다. 분봉은 과거 provider가 요청 범위를 확보하지
   // 못한 경우도 같은 호환 필드로 오므로 "오늘"이라고 좁혀 말하지 않는다.
   if (series.liveError) notes.push(series.minute ? "분봉 일부 조회 실패" : "오늘 봉 조회 실패");
-  if (series.truncated) notes.push("앞 구간 일부");
+  if (series.truncated) notes.push(chartTruncationNotice(true,series.truncatedReason));
   if (series.labelingNote) notes.push(series.labelingNote);
   // LS 장 운영 구간 종료(ET 18:00) 뒤 공백을 결측으로 읽지 않도록 짧게 적는다.
   if (minute && series.marketHoursNote) notes.push(series.marketHoursNote);

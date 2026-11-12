@@ -82,3 +82,35 @@ def test_package_script_builds_mirror_with_git_head_and_exclusions():
         assert tracked == _public_files()
         assert not (out / "CLAUDE.md").exists() and not (out / "docs/deployment-runbook.md").exists()
         assert (out / "scripts/deploy-compose.sh").exists()
+
+
+def test_package_script_ignores_inherited_repository_variables():
+    """호출 환경의 GIT_DIR 등이 다른 저장소를 가리켜도 미러는 새 폴더에만 생기고 그 저장소는 바뀌지 않는다.
+
+    `other` 는 시험이 만든 임시 저장소이며 공용 저장소는 가리키지 않는다.
+    """
+    names = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
+    clean = {k: v for k, v in os.environ.items() if k not in names}
+
+    def git(repo, *args, env=clean):
+        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               *args], env=env, check=True, capture_output=True, text=True).stdout
+
+    with tempfile.TemporaryDirectory() as tmp:
+        other, out = Path(tmp) / "other", Path(tmp) / "mirror"
+        other.mkdir()
+        git(other, "init", "-q")
+        git(other, "commit", "-q", "--allow-empty", "-m", "base")
+        (other / "pending.txt").write_text("x", encoding="utf-8")
+        before = (git(other, "rev-parse", "HEAD"), git(other, "status", "--porcelain"),
+                  (other / ".git/config").read_text(encoding="utf-8"))
+        env = dict(clean, GIT_DIR=str(other / ".git"), GIT_WORK_TREE=str(other),
+                   GIT_INDEX_FILE=str(other / ".git/index"))
+        res = subprocess.run(["bash", "scripts/package-public.sh", str(out)], cwd=ROOT, env=env,
+                             capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
+        assert (out / ".git").is_dir()
+        assert (git(other, "rev-parse", "HEAD"), git(other, "status", "--porcelain"),
+                (other / ".git/config").read_text(encoding="utf-8")) == before
+        tracked = {p for p in git(out, "ls-files", "-z").split("\0") if p}
+        assert tracked == _public_files()

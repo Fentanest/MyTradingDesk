@@ -9,10 +9,19 @@ Runtime counter tests, rather than grep, prove that admitted senders run gates.
 import hashlib
 import json
 import re
+import os
 import subprocess
 from pathlib import Path
 
 import yaml
+
+# 저장소 지정 환경 변수는 cwd/-C 를 무시하고 다른 저장소를 읽거나 쓴다 — 판정에 쓰는 git 호출에서 제거한다.
+_GIT_REPOSITORY_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+                       "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX")
+
+
+def _git_env():
+    return {k: v for k, v in os.environ.items() if k not in _GIT_REPOSITORY_ENV}
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "apps/open-trading-api/"
@@ -88,7 +97,7 @@ def main() -> int:
             assert full not in ownership and "*" not in full
             ownership[full] = {"category": category, "owner": owner, "purpose": purpose}
     ownership["scripts/check-n18-order-boundaries.py"] = {"category": "architecture_check", "owner": "Codx", "purpose": "This exact-path inventory and repository-wide search"}
-    tracked = subprocess.check_output(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=ROOT).decode().split("\0")
+    tracked = subprocess.check_output(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=ROOT, env=_git_env()).decode().split("\0")
     found, failures = [], []
     checked = 0
     for relative in sorted(set(tracked)):

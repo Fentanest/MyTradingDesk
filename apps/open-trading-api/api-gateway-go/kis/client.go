@@ -238,13 +238,12 @@ func (c *Client) callWithHeadersLimitHook(ctx context.Context, user, mode, metho
 	origin := auth.KISOrigin(ctx)
 	haltStatus := ctx.Value(haltStatusContextKey{}) == true && haltStatusTuple(origin, method, path, trID)
 	history := historyCollectionTuple(origin, method, path, trID)
-	// Reads use the broker's supported API surface. Mutation TRs still require
-	// an explicit execution/manual caller, even if mislabeled as GET.
-	read := method == http.MethodGet && !strings.HasSuffix(strings.ToUpper(trID), "U")
-	if !read && origin != "execution" && origin != "manual" {
-		return nil, nil, fmt.Errorf("KIS mutation origin %q is denied", origin)
+	if !haltStatus && !history && origin != "execution" && origin != "manual" &&
+		(origin != "market_data" || !allowedAutomaticMarketData(method, path, trID)) &&
+		(origin != "portfolio_read" || !allowedPortfolioRead(method, path, trID)) &&
+		(origin != "calendar" || !allowedCalendar(method, path, trID)) {
+		return nil, nil, fmt.Errorf("KIS outbound origin %q is denied; only explicit execution, manual, or an exact automatic market-data/ingestion/portfolio/calendar allowlist tuple is allowed", origin)
 	}
-
 	if c.auth == nil {
 		return nil, nil, fmt.Errorf("authentication manager unavailable")
 	}
@@ -257,7 +256,6 @@ func (c *Client) callWithHeadersLimitHook(ctx context.Context, user, mode, metho
 	owner := c.auth
 	var collection *historyBudget
 	if haltStatus || history {
-
 		for key := range extraHeaders {
 			switch strings.ToLower(key) {
 			case "authorization", "appkey", "appsecret", "tr_id":
@@ -475,6 +473,89 @@ func validateKISBusinessResponse(body []byte) error {
 		return fmt.Errorf("kis api error: %s %s %s", code, strings.TrimSpace(msgCode), strings.TrimSpace(message))
 	}
 	return nil
+}
+
+// allowedAutomaticMarketData is the sole transport exception to the default
+// automatic-KIS deny gate. User decisions restored only the domestic
+// investor-flow surface: market-wide 0403 snapshots, foreign-member 0433 trend,
+// the four-slot investor estimate, and the sole official 0440 tuple used for
+// both 0440 and reconstructed 0441 rankings. Method, path and TR ID must all match;
+// adding a generated route or merely tagging a context market_data cannot widen
+// the exception. SPLIT-P3K3 adds exactly three display-only product chart tuples
+// behind the 60s cache and shared call slots. Orders/accounts remain denied.
+func allowedAutomaticMarketData(method, path, trID string) bool {
+	if strings.ToUpper(strings.TrimSpace(method)) != http.MethodGet {
+		return false
+	}
+	type tuple struct {
+		path string
+		trID string
+	}
+	allowed := [...]tuple{
+		{"/uapi/domestic-futureoption/v1/quotations/inquire-daily-fuopchartprice", "FHKIF03020100"},
+		{"/uapi/domestic-futureoption/v1/quotations/inquire-time-fuopchartprice", "FHKIF03020200"},
+		{"/uapi/domestic-bond/v1/quotations/inquire-daily-itemchartprice", "FHKBJ773701C0"},
+		{"/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100"},
+		{"/uapi/domestic-stock/v1/finance/financial-ratio", "FHKST66430300"},
+		{"/uapi/domestic-stock/v1/quotations/search-stock-info", "CTPF1002R"},
+		{"/uapi/domestic-stock/v1/quotations/inquire-investor-daily-by-market", "FHPTJ04040000"},
+		{"/uapi/domestic-stock/v1/quotations/inquire-daily-indexchartprice", "FHKUP03500100"},
+		{"/uapi/domestic-stock/v1/quotations/inquire-index-category-price", "FHPUP02140000"},
+		{"/uapi/domestic-stock/v1/quotations/inquire-index-price", "FHPUP02100000"},
+		{"/uapi/domestic-stock/v1/quotations/inquire-member", "FHKST01010600"},
+		{"/uapi/domestic-stock/v1/quotations/inquire-member-daily", "FHPST04540000"},
+		{"/uapi/domestic-stock/v1/quotations/daily-short-sale", "FHPST04830000"},
+		{"/uapi/domestic-stock/v1/quotations/daily-loan-trans", "HHPST074500C0"},
+		{"/uapi/domestic-futureoption/v1/quotations/inquire-price", "FHMIF10000000"},
+		{"/uapi/domestic-futureoption/v1/quotations/inquire-asking-price", "FHMIF10010000"},
+		{"/uapi/domestic-futureoption/v1/quotations/display-board-futures", "FHPIF05030200"},
+		{"/uapi/domestic-stock/v1/quotations/investor-trade-by-stock-daily", "FHPTJ04160001"},
+		{"/uapi/domestic-stock/v1/quotations/inquire-investor-time-by-market", "FHPTJ04030000"},
+		{"/uapi/domestic-stock/v1/quotations/frgnmem-pchs-trend", "FHKST644400C0"},
+		{"/uapi/domestic-stock/v1/quotations/investor-trend-estimate", "HHPTJ04160200"},
+		{"/uapi/domestic-stock/v1/quotations/foreign-institution-total", "FHPTJ04400000"},
+		{"/uapi/domestic-stock/v1/quotations/frgnmem-trade-estimate", "FHKST644100C0"},
+		{"/uapi/domestic-stock/v1/quotations/frgnmem-trade-trend", "FHPST04320000"},
+		{"/uapi/domestic-stock/v1/quotations/comp-program-trade-today", "FHPPG04600101"},
+		{"/uapi/domestic-stock/v1/quotations/comp-program-trade-daily", "FHPPG04600001"},
+		{"/uapi/domestic-stock/v1/quotations/investor-program-trade-today", "HHPPG046600C1"},
+		{"/uapi/domestic-stock/v1/quotations/program-trade-by-stock", "FHPPG04650101"},
+		{"/uapi/domestic-stock/v1/quotations/program-trade-by-stock-daily", "FHPPG04650201"},
+		{"/uapi/domestic-stock/v1/ranking/short-sale", "FHPST04820000"},
+		{"/uapi/domestic-stock/v1/quotations/tradprt-byamt", "FHKST111900C0"},
+	}
+	for _, candidate := range allowed {
+		if path == candidate.path && trID == candidate.trID {
+			return true
+		}
+	}
+	return false
+}
+
+// allowedPortfolioRead is the complete automatic KIS account surface approved
+// for page-entry balance refresh and the daily snapshot. Origin alone is not a
+// grant: method, path, and TR ID must match one of these four read-only tuples.
+// TTTC2101R is read only when CTRP6504R returned no USD row (TWR-T2).
+func allowedPortfolioRead(method, path, trID string) bool {
+	if strings.ToUpper(strings.TrimSpace(method)) != http.MethodGet {
+		return false
+	}
+	type tuple struct {
+		path string
+		trID string
+	}
+	allowed := [...]tuple{
+		{"/uapi/domestic-stock/v1/trading/inquire-balance", "TTTC8434R"},
+		{"/uapi/overseas-stock/v1/trading/inquire-balance", "TTTS3012R"},
+		{"/uapi/overseas-stock/v1/trading/inquire-present-balance", "CTRP6504R"},
+		{"/uapi/overseas-stock/v1/trading/foreign-margin", "TTTC2101R"},
+	}
+	for _, candidate := range allowed {
+		if path == candidate.path && trID == candidate.trID {
+			return true
+		}
+	}
+	return false
 }
 
 // Call invokes a KIS Open API REST endpoint.

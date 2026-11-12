@@ -100,7 +100,7 @@ test('selected KR and US axes restore last values before stalled reads and retai
   // 시세 실패와 호가 실패는 서로 다른 사실이라 각각 단언한다(OR 단언은 한쪽 누락을 가린다).
   await expect(page.locator('[data-desk-price-source]').first()).toContainText('시세 조회 실패');
   await expect(page.locator('[data-desk-price-source]').first()).not.toContainText('저장값을 표시 중'); // 안내 문구는 고정(R6-1)
-  await expect(page.locator('.ds-ob-note.ds-down').first()).toContainText(/호가 조회 오류/); // 호가 카드의 실패 사유 줄
+  await expect(page.locator('.ds-ob-note.ds-down').first()).toContainText(/호가 조회 실패/); // 호가 카드의 실패 사유 줄
   // 닫힌 축: 지난 곡선이 남고 문구 자체가 없다. 열린 축: 빈 응답은 가리지 않고 문구로 밝힌다.
   for(const e of entries)await expect(page.locator(`[data-desk-symbol="${e.code}"] svg polyline`)).not.toHaveCount(0);
   if(c.active==null)await expect(page.locator('[data-desk-spark-note]')).toHaveCount(0);

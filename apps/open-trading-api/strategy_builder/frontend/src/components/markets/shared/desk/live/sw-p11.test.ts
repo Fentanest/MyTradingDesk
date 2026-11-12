@@ -153,7 +153,7 @@ test("UNCOVER 조회 오류 응답 + 저장 호가 → 호가는 표시하고 �
     const patch = await fetchLastDeskOrderbook(ctx, "kr");
     assert.equal(patch.overlay.bids?.[0].px, 1155000);
     assert.equal(patch.overlay.orderbookMeta?.displayOnly, true);
-    assert.match(patch.overlay.orderbookMeta!.error!, /호가 조회 오류/);
+    assert.match(patch.overlay.orderbookMeta!.error!, /호가 조회 실패/);
   });
 });
 
@@ -179,13 +179,13 @@ test("UNCOVER 축 불일치와 빈 호가는 서로 다른 사유로 거절한�
   });
 });
 
-test("UNCOVER 등록 실패 사유에 영문이 섞여도 화면 문구(deskUserReason 통과 뒤)에 「호가 조회 오류」와 등록 실패가 함께 남는다", async () => {
+test("UNCOVER 등록 실패 사유에 영문이 섞여도 화면 문구(deskUserReason 통과 뒤)에 「호가 조회 실패」와 등록 실패가 함께 남는다", async () => {
   const { deskUserReason } = await import("../DeskEmptyState");
   await fixture(() => ({ market: "kr", quote_axis: "krx", query_failed: true, orderbooks: [uncoverBook] }), async () => {
     const call = () => fetchLastDeskOrderbook({ ...ctx, code: "009150" }, "kr", () => Promise.reject(new Error("fixture delayed registration")));
     await call(); await new Promise(resolve => setTimeout(resolve, 0));
     const shown = deskUserReason((await call()).overlay.orderbookMeta!.error!)!;
-    assert.match(shown, /호가 조회 오류/);
+    assert.match(shown, /호가 조회 실패/);
     assert.match(shown, /호가 등록 실패/);
   });
 });

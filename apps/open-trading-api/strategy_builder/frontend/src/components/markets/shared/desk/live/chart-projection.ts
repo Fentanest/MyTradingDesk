@@ -1,4 +1,4 @@
-import { chartSeriesState, chartViewState, type ChartAcquisitionFacts } from "@/lib/api/chart-series-state";
+import { chartPartialNotice, chartSeriesState, chartViewState, type ChartAcquisitionFacts } from "@/lib/api/chart-series-state";
 export { chartSeriesState, chartViewState } from "@/lib/api/chart-series-state";
 import type { MinuteDisplayObservation } from "@/lib/api/chart-observation";
 import type { DeskCandle } from "../types";
@@ -127,12 +127,16 @@ export function projectChartView(input: {
 
 export function projectChartSeries<T extends ChartSeriesFacts = ChartSeriesFacts>(input: Parameters<typeof projectChartView>[0] & ChartAcquisitionFacts & {
   facts?: T;
+  incompleteReason?: string | null;
   empty?: { confirmed: boolean; fallback: ChartSeriesFacts };
 }) {
   const count = normalizeChartCandles(input.rows).length;
-  const state = chartSeriesState({...input, count});
+  const partial = count ? chartPartialNotice(input.incompleteReason) : "";
+  const facts = {...(input.facts ?? {} as T), ...(partial ? {providerFailureReason:partial, providerErrorClass:"query_failed"} : {})};
+  const state = chartSeriesState({...input, count, incomplete:input.incomplete || !!partial,
+    notes:partial ? [partial] : input.notes});
   const view = projectChartView(state.retainOverlay ? { rows: [], minutes: input.minutes } : input);
-  const series = toDeskSeries(view.display, input.facts ?? {} as T, input.empty ?? {
+  const series = toDeskSeries(view.display, facts ?? {} as T, input.empty ?? {
     confirmed: input.observation != null || input.emptyKind === "axis_empty",
     fallback: {state: "missing_retryable"},
   });

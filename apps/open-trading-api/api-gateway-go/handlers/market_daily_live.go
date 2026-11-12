@@ -263,7 +263,7 @@ func marketDailyLiveCandles(d *Deps) fiber.Handler {
 
 		candles, unsettledSource, fetchError, facts := fetchDailyLiveCandles(d, code, venue, period, limit, from, to)
 		if venue == "krx" && period == "D" && fetchError == "" {
-			applyDailyU9(d, code, candles, lastKnownNow(d))
+			applyDailyU9Range(d, code, candles, lastKnownNow(d), strings.TrimSpace(c.Query("daily_display_from")))
 		}
 		if candles == nil {
 			candles = []dailyLiveCandle{}

@@ -17,6 +17,7 @@ import (
 func TestHistoryCacheKISExactSourceAxesAndAdjustment(t *testing.T) {
 	calls := 0
 	var tr, axis, adjustment, interval string
+	var fakeTick []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/oauth2/tokenP" {
 			fmt.Fprintf(w, `{"access_token":"fixture","access_token_token_expired":%q}`, time.Now().In(time.FixedZone("KST", 9*3600)).Add(2*time.Hour).Format("2006-01-02 15:04:05"))
@@ -27,6 +28,7 @@ func TestHistoryCacheKISExactSourceAxesAndAdjustment(t *testing.T) {
 		axis = r.URL.Query().Get("FID_COND_MRKT_DIV_CODE")
 		adjustment = r.URL.Query().Get("FID_ORG_ADJ_PRC")
 		interval = r.URL.Query().Get("FID_INPUT_HOUR_1")
+		fakeTick = r.URL.Query()["FID_FAKE_TICK_INCU_YN"]
 		fmt.Fprint(w, `{"rt_cd":"0","output2":[]}`)
 	}))
 	defer server.Close()
@@ -53,6 +55,9 @@ func TestHistoryCacheKISExactSourceAxesAndAdjustment(t *testing.T) {
 		}
 		if r.StatusCode != 200 || tr != test.tr || axis != test.wantAxis || r.Header.Get("X-MTD-History-Priority") != "prod_collection_share" {
 			t.Fatalf("status=%d tr=%s axis=%s", r.StatusCode, tr, axis)
+		}
+		if test.tr == domesticMinuteChartTR && (len(fakeTick) != 1 || fakeTick[0] != "") {
+			t.Fatalf("KIS spec: FID_FAKE_TICK_INCU_YN must be sent blank, got %q", fakeTick)
 		}
 		if test.period == "5m" && interval != "300" {
 			t.Fatalf("native index interval=%s, want 300 seconds", interval)

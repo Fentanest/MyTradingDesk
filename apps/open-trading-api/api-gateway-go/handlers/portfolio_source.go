@@ -120,7 +120,14 @@ func readPortfolioMarketLegs(account *portfoliomodel.Account, legs []portfolioMa
 		if err := leg.read(); err != nil {
 			failures = append(failures, err)
 			account.ValuationStatus = "partial"
-			account.Warnings = append(account.Warnings, leg.currency+" balance unavailable")
+			var progress interface{ InProgressPages() int }
+			if errors.As(err, &progress) {
+				// Still running is not a failure: say how far it got, so the page can
+				// show "조회 진행 중 n쪽" even when the other currency was received.
+				account.Warnings = append(account.Warnings, fmt.Sprintf("in_progress:%s balance %d pages received", leg.currency, progress.InProgressPages()))
+			} else {
+				account.Warnings = append(account.Warnings, leg.currency+" balance unavailable")
+			}
 			var diagnostic interface {
 				PortfolioDiagnostic() portfoliomodel.SourceDiagnostic
 			}
@@ -367,6 +374,10 @@ func (source gatewayPortfolioSource) fetchKiwoom(ctx context.Context, startDate,
 		transactions, flows, txErr := source.fetchKiwoomTransactions(ctx, startDate, endDate)
 		if txErr != nil {
 			account.Warnings = append(account.Warnings, "cashflow_unavailable")
+			var inProgress *kiwoomPagesInProgress
+			if errors.As(txErr, &inProgress) {
+				account.Warnings = append(account.Warnings, fmt.Sprintf("in_progress:cashflow %d pages received", inProgress.Received))
+			}
 			account.FlowCoverage = &portfoliomodel.FlowCoverage{Status: "failed", From: portfolioHyphenDate(startDate), To: portfolioHyphenDate(endDate)}
 		} else {
 			account.Transactions = transactions
@@ -381,7 +392,7 @@ func (source gatewayPortfolioSource) fetchKiwoom(ctx context.Context, startDate,
 }
 
 func (source gatewayPortfolioSource) fetchKiwoomTransactions(ctx context.Context, startDate, endDate string) ([]portfoliomodel.Transaction, []portfoliomodel.CashFlow, error) {
-	raw, err := fetchKiwoomLedgerPages(ctx, source.deps.Kiwoom, "prod", kiwoomLedgerRequest(startDate, endDate))
+	raw, observedAt, err := fetchKiwoomLedgerPagesObserved(ctx, source.now, source.deps.Kiwoom, "prod", kiwoomLedgerRequest(startDate, endDate))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -390,10 +401,7 @@ func (source gatewayPortfolioSource) fetchKiwoomTransactions(ctx context.Context
 	}
 	// Timestamp the completed existing ledger response; it does not establish
 	// the field's tax-basis date or the completeness of acquisition history.
-	receivedAt := time.Now().UTC()
-	if source.now != nil {
-		receivedAt = source.now().UTC()
-	}
+	receivedAt := observedAt.UTC()
 	transactions, flows := kiwoomNormalizeTransactionsAt(raw, receivedAt)
 	return transactions, flows, nil
 }

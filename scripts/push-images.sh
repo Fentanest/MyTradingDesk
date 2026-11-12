@@ -37,6 +37,8 @@ if [[ "${WITH_LATEST}" == "1" && ( -z "${TAG_GIVEN}" || "${TAG_GIVEN}" == "lates
   exit 2
 fi
 
+# 호출 환경의 저장소 지정 변수는 cwd/-C 를 무시한다 — 아래 git 판정이 이 저장소만 보게 한다.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
 EXPECTED_REVISION="$(git -C "${ROOT_DIR}" rev-parse --verify HEAD)"
 # deploy-compose.sh의 고유 source image 수(images=9)와 같아야 한다.
 EXPECTED_IMAGE_COUNT=9

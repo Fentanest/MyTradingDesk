@@ -60,7 +60,7 @@ func TestLIVE5HistoryLatencyWithFixedPageCounts(t *testing.T) {
 						path, tr, q := mk4KR, "FHKST03010100", map[string]string{"FID_PERIOD_DIV_CODE": "D"}
 						if i == 1 {
 							path, tr, q = "/uapi/domestic-stock/v1/quotations/inquire-time-dailychartprice", "FHKST03010230", map[string]string{
-								"FID_COND_MRKT_DIV_CODE": "J", "FID_PW_DATA_INCU_YN": "N", "FID_FAKE_TICK_INCU_YN": "N",
+								"FID_COND_MRKT_DIV_CODE": "J", "FID_PW_DATA_INCU_YN": "N", "FID_FAKE_TICK_INCU_YN": "",
 							}
 						}
 						_, _, err := c.CallWithHeaders(ctx, "default", "prod", "GET", path, tr, q, nil, nil)

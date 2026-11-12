@@ -4,6 +4,7 @@
 mod index_year;
 pub(crate) use index_year::visible_at as index_year_visible_at;
 mod provider;
+pub(crate) mod after_window;
 pub(crate) mod revalidation;
 mod minute_display;
 pub(crate) mod traded_snapshot;
@@ -330,8 +331,21 @@ pub(crate) async fn fetch_period_observation(
     };
     let batch = provider.ls(request, &mut 0, None, max_pages as usize).await
         .map_err(|e| anyhow::anyhow!(e.reason))?;
-    if let Some(failure) = batch.failure { bail!(failure.reason); }
-    batch.observation.context("provider observation missing")
+    let mut observation = batch.observation.ok_or_else(|| anyhow::anyhow!(
+        batch.failure.as_ref().map_or("provider observation missing", |f| f.reason)))?;
+    if let Some(failure) = batch.failure {
+        let reason = observation.failure_reason.clone().unwrap_or_else(||
+            format!("{}: {}/{}", failure.reason, observation.tr, request.key.timeframe));
+        if observation.candles.is_empty() { bail!(reason); }
+        // A rejected or expired continuation cannot erase received source rows.
+        observation.truncated = true;
+        if failure.reason != "history_call_budget_exhausted" {
+            observation.failure_reason = Some(reason);
+        }
+        observation.candles.sort_by_key(|bar| bar.ts);
+        observation.candles.dedup_by_key(|bar| bar.ts);
+    }
+    Ok(observation)
 }
 
 /// Watch-bot depth is a strategy warmup concern, not an entry-health failure.

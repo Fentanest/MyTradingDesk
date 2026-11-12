@@ -27,7 +27,7 @@
 - Rust WS schema output: upstream schema/codegen 입력 경로 기준 재생성
 - Frontend shared mirror: `apps/open-trading-api/scripts/sync-frontend-shared.mjs`
 
-전체 판정은 83개 파일을 경로별로 명시한 허용목록에 한해서만
+전체 판정은 86개 파일을 경로별로 명시한 허용목록에 한해서만
 `git diff --exit-code -- <paths>`를 실행한다. 현재 파일 glob으로 기대 목록을 만들거나
 디렉터리 전체를 diff 범위로 승인하지 않는다. 삭제 유지 중인
 `apps/open-trading-api/docs/openapi.yaml`은 되살리지 않고
@@ -44,4 +44,4 @@
 
 ## N16 intraday evidence 번들
 
-`contracts/intraday-evidence-bundle.inputs.json`의 명시 입력16개와 출력6개만 `tools/codegen/gen_intraday_evidence_bundle.py`로 생성한다. schema/US contract는 원문 bytes를 복사하고 policy는 판정 소스의 content binding이다. 수기 generated 수정은 금지하며 `--check`가 누락·내용차이·예상 외 번들을 검사한다. Rust/Go 런타임과 frontend build context에 같은 schema를 공급한다.
+`contracts/intraday-evidence-bundle.inputs.json`의 명시 입력13개와 출력6개만 `tools/codegen/gen_intraday_evidence_bundle.py`로 생성한다. schema/US contract는 원문 bytes를 복사하고 policy는 판정 소스의 content binding이다. 수기 generated 수정은 금지하며 `--check`가 누락·내용차이·예상 외 번들을 검사한다. Rust/Go 런타임과 frontend build context에 같은 schema를 공급한다.

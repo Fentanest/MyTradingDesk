@@ -47,12 +47,12 @@ test('열린 축 추세 수신 장애는 문구·마지막 기록 시각이 주�
  await expect(page.locator('[data-desk-spark-note]')).toHaveCount(0);
  await expect(page.locator('[data-desk-symbol="005930"] svg polyline')).not.toHaveCount(0);
 });
-test('호가 조회 오류 + 저장 호가 → 호가와 실패 사유가 함께 보인다',async({page})=>{
+test('호가 조회 실패 + 저장 호가 → 호가와 실패 사유가 함께 보인다',async({page})=>{
  test.setTimeout(120_000);mkdirSync(out,{recursive:true});
  await setup(page,{open:true,bookFail:true});
  await page.goto(gateway+'/trading/markets');
  await page.locator('[data-desk-symbol="005930"]').click();
- await expect(page.getByText(/호가 조회 오류/).first()).toBeVisible({timeout:30_000});
+ await expect(page.getByText(/호가 조회 실패/).first()).toBeVisible({timeout:30_000});
  await page.screenshot({path:path.join(out,'e2e-orderbook-failed.png'),fullPage:true});
 });
 

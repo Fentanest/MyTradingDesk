@@ -118,7 +118,7 @@ func TestN7S92FKRPageCapCountsPhysicalEgressSends(t *testing.T) {
 	pages := 0
 	for remaining > 0 {
 		req := executeFixture("t8451", "background", map[string]any{
-			"t8451InBlock": map[string]any{"shcode": "005930", "gubun": "2"},
+			"t8451InBlock": map[string]any{"shcode": "005930", "gubun": "2", "exchgubun": "K"},
 		})
 		req.RequestID = fmt.Sprintf("n7s9-2f-kr-page-%d", pages)
 		req.LogicalWorkID = fmt.Sprintf("kr:krx:005930:D:page-%d", pages)
@@ -159,7 +159,7 @@ func TestN7S92FKRPageCapCountsPhysicalEgressSends(t *testing.T) {
 		_, _ = w.Write([]byte(`{"rsp_cd":"IGW00201"}`))
 	})
 	req := executeFixture("t8451", "background", map[string]any{
-		"t8451InBlock": map[string]any{"shcode": "005930", "gubun": "2"},
+		"t8451InBlock": map[string]any{"shcode": "005930", "gubun": "2", "exchgubun": "K"},
 	})
 	req.RequestID = "n7s9-2f-kr-first-503"
 	req.MaxPhysicalAttempts = 1
@@ -232,7 +232,7 @@ func TestN14DWindowIsBoundToCallerSignature(t *testing.T) {
 
 func TestN14DPermitPreservesWindowIdentity(t *testing.T) {
 	window := n14DWindow(t, 2026, time.October, 30)
-	coordinator := NewCoordinator("", map[string]time.Duration{"g3204": time.Millisecond})
+	coordinator := NewCoordinator(filepath.Join(t.TempDir(), "ledger.jsonl"), map[string]time.Duration{"g3204": time.Millisecond})
 	defer coordinator.Close()
 	permit, err := coordinator.Acquire(context.Background(), AcquireRequest{
 		Caller: "core-engine", TR: "g3204", Lane: "background", WorkUnit: "bucket", ExecutionWindow: window,

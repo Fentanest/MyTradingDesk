@@ -209,6 +209,10 @@ func TestPreopenE2EGateway(t *testing.T) {
 	defer freshCore.Close()
 	intradayAt, _ := time.Parse(time.RFC3339, "2026-11-12T01:51:22Z")
 	staleDeps, freshDeps := intradayDeps(t, staleCore.URL, intradayAt), intradayDeps(t, freshCore.URL, intradayAt)
+	basisData := preopenData()
+	delete(basisData.rows, preopenKey(chartCacheKey{Market: "us", Axis: "NAS", Session: "regular", Timeframe: "D"}))
+	basisCore := httptest.NewServer(http.HandlerFunc(basisData.serve))
+	defer basisCore.Close()
 	app := fiber.New(fiber.Config{DisableStartupMessage: true})
 	app.Get("/api/markets/realtime/prices", func(c *fiber.Ctx) error {
 		d := kr
@@ -240,6 +244,14 @@ func TestPreopenE2EGateway(t *testing.T) {
 			current := n14BRecord("kr", "000660", "unified", local.Format("2006-01-02"), at.Add(-10*time.Second).UTC().Format(time.RFC3339), 1285000)
 			current.Payload["change"], current.Payload["change_pct"] = "8000", "0.63"
 			d.LastKnownQuotes = n14BWriteRecords(t, own, current)
+		}
+		if c.Query("fixture_case") == "us-reference" {
+			at := lastKnownNow(d)
+			d = preopenDeps(t, "us", basisCore.URL)
+			d.OrderAuthority = &OrderAuthority{Now: func() time.Time { return at }, Calendar: n6Calendar{state: map[string]string{"regular": "KnownOpen"}}}
+			record := n14BRecord("us", "AAPL", "daytime", "2026-11-11", "2026-11-12T01:01:00Z", 356.01)
+			record.Payload["change"], record.Payload["change_pct"] = "7.51", "2.15"
+			d.LastKnownQuotes = n14BWriteRecords(t, record)
 		}
 		return marketRedisLastKnownPrices(c, d)
 	})

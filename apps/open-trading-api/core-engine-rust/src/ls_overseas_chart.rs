@@ -557,10 +557,9 @@ struct MinuteRangePlan { from: chrono::NaiveDate, to: chrono::NaiveDate }
 fn minute_range_plan(edate: &str, days: u32, include_today: bool, now_ts: i64) -> Result<MinuteRangePlan, String> {
     let requested_end = chrono::NaiveDate::parse_from_str(edate, "%Y%m%d").map_err(|e| e.to_string())?;
     let clock = us_session::at(now_ts);
-    let local_date = chrono::NaiveDate::parse_from_str(&clock.et_date, "%Y-%m-%d").map_err(|e| e.to_string())?;
     let trading_date = chrono::NaiveDate::parse_from_str(&clock.trading_date, "%Y-%m-%d").map_err(|e| e.to_string())?;
     let mut to = requested_end;
-    if requested_end == local_date {
+    if requested_end == trading_date {
         if include_today && clock.open { to = trading_date; }
         if !include_today {
             to = trading_date.pred_opt().ok_or("date overflow")?;
@@ -679,20 +678,18 @@ const DAILY_LEGACY_DEFAULT_DAYS: u32 = 1_200;
 ///      경로에서 사라진다. 항구적 천장이 아니라 "아직 백필 안 된 첫 조회" 한정
 ///      비용 상한이다.
 ///
-/// `days=None` = 요청자가 폭을 지정하지 않았다. 그때는 종전 기본 창(1,200일)이
-/// 쓰던 것과 **같은 페이지 수**(D 2장 / W·M·Y 1장)를 준다 — 콜 비용을 종전과
-/// 정확히 같게 묶어 두기 위해서다.
+/// Default windows are fixed independently from the page cap. Inclusive
+/// endpoints plus the forming bucket can need a second W/M page (and third D).
+/// Explicit large windows retain the existing three-page foreground ceiling.
 pub(crate) fn daily_max_pages(period: &str, days: Option<u32>) -> u32 {
-    if period != "D" {
-        return 1;
-    }
-    let Some(days) = days else {
-        // 1,200일 ≈ 828 거래일 → 500행 페이지 2장. 종전과 같은 비용.
-        return 2;
+    let days = days.map(i64::from).unwrap_or_else(|| daily_default_back(period)).clamp(1, DAILY_MAX_BACK_DAYS);
+    let rows = match period {
+        "W" => days / 7 + 2, // both intersecting end buckets, including forming
+        "M" => days / 28 + 2, // shortest month bounds the inclusive count
+        "Y" => days / 365 + 2,
+        _ => return ((((days as f64 * 0.69).ceil() as u32) / 500) + 1).clamp(1, 3),
     };
-    // 거래일은 캘린더 일수의 약 0.69배(252/365).
-    let rows = (days as f64 * 0.69).ceil() as u32;
-    ((rows / 500) + 1).clamp(1, 3)
+    ((rows + 499) / 500).clamp(1, 3) as u32
 }
 
 
@@ -721,11 +718,10 @@ fn daily_live_max_back(period: &str) -> i64 {
 /// 요청 상한([`DAILY_MAX_BACK_DAYS`])에서 멈춘다. D 2장 = 1,448일, W 1장 = 3,500일,
 /// M 1장 ≈ 15,200일(41년), Y 1장 = 상한.
 ///
-/// **LS 콜 수는 종전과 같다.** 종전 기본 창(1,200일)도 D 2장 / W·M·Y 1장이었다 —
-/// 달라지는 것은 그 장에 실려 오는 봉의 깊이뿐이다. 종전에는 월봉 1장에 39봉만
-/// 담아 오고 나머지 461행을 비워 둔 채 같은 1.1초를 썼다.
+/// Keep these historical windows stable when correcting pagination capacity.
+/// Increasing the page cap must not widen the window and create another +1 edge.
 fn daily_default_back(period: &str) -> i64 {
-    let pages = daily_max_pages(period, None) as i64;
+    let pages = if period == "D" { 2 } else { 1 };
     (daily_live_max_back(period) * pages).min(DAILY_MAX_BACK_DAYS)
 }
 
@@ -854,8 +850,8 @@ pub(crate) struct OverseasChartQuery {
     /// 종전에는 미지정이 1,200일 창이었고 그 창이 스토어 읽기에까지 걸려
     /// 월봉 188행을 41봉으로 잘랐다.
     days: Option<u32>,
-    /// 현지(ET) 조회 상한 YYYYMMDD. 기본 ET 오늘 — KST 오늘을 쓰면 KST 09시~자정
-    /// 사이에 미장 당일이 통째로 빠지거나 하루 앞서 나간다.
+    /// Provider upper trading date YYYYMMDD. Defaults to the shared session
+    /// trading date (next date after ET 20:00); explicit historical bounds remain exact.
     to: Option<String>,
     /// 반환 봉 수 상한(최신 우선). 기본 3000.
     limit: Option<usize>,
@@ -993,7 +989,7 @@ pub(crate) struct DeskHistoryRequest {
 
 pub(crate) fn prepare_history_request(_state: &EngineState, request: &mut crate::history_cache::Request, desk: &DeskHistoryRequest) -> anyhow::Result<()> {
     anyhow::ensure!(request.key.all_sessions() && (1..=200_000).contains(&desk.limit), "invalid desk request");
-    let edate = desk.to.clone().unwrap_or_else(|| request.as_of.with_timezone(&chrono_tz::America::New_York).format("%Y%m%d").to_string());
+    let edate = desk.to.clone().unwrap_or_else(|| us_session::trading_date_yyyymmdd(request.as_of.timestamp()));
     let n = crate::candle_time::minute_ncnt(&request.key.timeframe).ok_or_else(|| anyhow::anyhow!("invalid minute"))?;
     let range = minute_range_plan(&edate, normalize_minute_days(desk.days, n), desk.include_today,
         request.as_of.timestamp()).map_err(anyhow::Error::msg)?;
@@ -1022,7 +1018,7 @@ pub(crate) async fn render_history_observation(state: &Arc<EngineState>, request
     let exchange = normalize_exchcd(Some(&request.key.axis));
     let (n, period) = normalize_period(Some(&request.key.timeframe));
     // The display planner takes an ET local date, independently of owner bounds.
-    let edate = desk.to.clone().unwrap_or_else(|| request.as_of.with_timezone(&chrono_tz::America::New_York).format("%Y%m%d").to_string());
+    let edate = desk.to.clone().unwrap_or_else(|| us_session::trading_date_yyyymmdd(request.as_of.timestamp()));
     // Projection reuses the existing range and authority guards, with a supplied
     // acquisition: this call has no second provider leg or market-specific timer.
     let data = Box::pin(build_chart(state, None, symbol, exchange, period, n, &edate,
@@ -1205,13 +1201,13 @@ async fn ls_overseas_candles_inner(
         .limit
         .unwrap_or_else(|| default_limit(ncnt))
         .clamp(1, 200_000);
-    // 상한은 **ET 오늘**이 기본이다(위 필드 주석 참조).
+    // Default upper bound is the shared ET trading date, including 20:00 rollover.
     let edate =
         q.to.as_deref()
             .map(str::trim)
             .filter(|s| s.len() == 8 && s.bytes().all(|b| b.is_ascii_digit()))
             .map(str::to_string)
-            .unwrap_or_else(us_session::today_local_yyyymmdd);
+            .unwrap_or_else(|| us_session::trading_date_yyyymmdd(chrono::Utc::now().timestamp()));
 
     let include_today = parse_include_today(q.include_today.as_deref());
     let forming_request =
@@ -1730,7 +1726,8 @@ async fn build_chart(
                     "bars"
                 }
                 .into(),
-                truncated_reason: if fetch.truncated { "ls_page_cap" } else { "" }.into(),
+                truncated_reason: fetch.failure_reason.clone()
+                    .unwrap_or_else(|| if fetch.truncated { "ls_page_cap" } else { "" }.into()),
                 ..Default::default()
             };
             let ls = Some(ls);
@@ -2209,7 +2206,8 @@ fn load_cache(key: &str, allow_stale: bool) -> Option<Arc<ChartResult>> {
     } else {
         entry.fresh_expires_at
     };
-    (std::time::SystemTime::now() < expires_at).then(|| entry.data.clone())
+    (entry.data.fetch.failure_reason.is_none() && std::time::SystemTime::now() < expires_at)
+        .then(|| entry.data.clone())
 }
 
 /// 캐시가 지금 들고 있는 총 봉 수.
@@ -2226,7 +2224,7 @@ fn store_cache(
     stale_ttl: std::time::Duration,
 ) {
     // 장중 결손은 다음 요청이 즉시 회복할 수 있어야 하므로 전혀 저장하지 않는다.
-    if data.prov.current_bar_state == "missing_retryable" {
+    if data.fetch.failure_reason.is_some() || data.prov.current_bar_state == "missing_retryable" {
         return;
     }
     let Ok(mut cache) = CHART_CACHE.lock() else {
@@ -2243,7 +2241,7 @@ fn insert_cache(
     stale_ttl: std::time::Duration,
 ) {
     // 장중 결손은 다음 요청이 즉시 회복할 수 있어야 하므로 전혀 저장하지 않는다.
-    if data.prov.current_bar_state == "missing_retryable" {
+    if data.fetch.failure_reason.is_some() || data.prov.current_bar_state == "missing_retryable" {
         return;
     }
     let now = std::time::SystemTime::now();
@@ -2311,6 +2309,7 @@ fn store_cache_at_epoch(
     fresh_ttl: std::time::Duration,
     stale_ttl: std::time::Duration,
 ) -> bool {
+    if data.fetch.failure_reason.is_some() { return false; }
     let Ok(mut cache) = CHART_CACHE.lock() else {
         return false;
     };
@@ -3674,6 +3673,7 @@ fn market_hours_note(market_open_local: &str, market_close_local: &str) -> Strin
 
 #[cfg(test)]
 mod tests {
+    mod period_rootcause;
     #[test]
     fn desk_history_evening_bounds_use_trading_date() {
         let state = crate::state::EngineState::default();
@@ -4328,7 +4328,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        let edate = us_session::today_local_yyyymmdd();
+        let edate = us_session::trading_date_yyyymmdd(chrono::Utc::now().timestamp());
 
         let engine = Arc::new(EngineState {
             candles: crate::candle::CandleStore::new(),
@@ -4616,16 +4616,11 @@ mod tests {
         // 1200 캘린더일 ≈ 828 거래일 → 500행 페이지 2장.
         assert_eq!(daily_max_pages("D", Some(1200)), 2);
         assert_eq!(daily_max_pages("D", Some(20_000)), 3);
-        assert_eq!(daily_max_pages("W", Some(20_000)), 1);
+        assert_eq!(daily_max_pages("W", Some(20_000)), 3);
         assert_eq!(daily_max_pages("D", Some(100)), 1);
-        // 미지정도 종전 기본 창(1,200일)과 **같은 페이지 수**다 — 깊이만 늘고
-        // 콜 비용은 그대로여야 한다.
-        for period in ["D", "W", "M", "Y"] {
-            assert_eq!(
-                daily_max_pages(period, None),
-                daily_max_pages(period, Some(DAILY_LEGACY_DEFAULT_DAYS)),
-                "{period} 미지정 요청이 종전보다 비싸졌다"
-            );
+        // Inclusive defaults include a forming bucket; the query window stays unchanged.
+        for (period, pages) in [("D",3),("W",2),("M",2),("Y",1)] {
+            assert_eq!(daily_max_pages(period,None),pages, "{period}");
         }
     }
 
