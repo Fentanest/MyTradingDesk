@@ -154,7 +154,7 @@ func RegisterOrders(g fiber.Router, d *Deps) {
 	// preview + revision revalidation; manual /execute still requires revision.
 	g.Post("/execute-prepared", func(c *fiber.Ctx) error {
 		if _, ok := c.Locals(orderInputKey{}).(trustedInputBounds); !ok {
-			return n18Error(c, &orderguard.Denial{Code: "order_input_unavailable", Message: "서명된 판정 입력 한계가 없어 전송하지 않았습니다"})
+			return inputUnknown(c, 422, "order_input_unavailable")
 		}
 		c.Locals("prepare_execution", true)
 		return execute(c)

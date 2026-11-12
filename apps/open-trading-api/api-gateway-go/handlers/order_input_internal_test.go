@@ -167,7 +167,7 @@ func TestOrderInputPublicPreparedAndProxyBoundary(t *testing.T) {
 	}
 	defer response.Body.Close()
 	body, _ := io.ReadAll(response.Body)
-	if response.StatusCode != 422 || !bytes.Contains(body, []byte(`"sent":false`)) {
+	if response.StatusCode != 422 || !bytes.Contains(body, []byte(`"sent":null`)) {
 		t.Fatal("plain automated path accepted")
 	}
 	raw, err := os.ReadFile("../../../web-gateway/nginx.conf")
