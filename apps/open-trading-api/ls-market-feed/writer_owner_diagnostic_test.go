@@ -51,6 +51,7 @@ func TestCandleRejectionDiagnosticHasGenerationsWithoutTokens(t *testing.T) {
 			}
 			roller := newMinuteRollerWithObservations(rdb, newObservationStore())
 			roller.authority = authority
+			configureTestLegacyCandleDefault(roller)
 			bucket := minuteTsKST(time.Now())
 			bar := minuteBar{Ts: bucket, Open: 100, High: 103, Low: 100, Cls: 103, Vol: 2, authority: old, observedTrade: true}
 			var logs bytes.Buffer
