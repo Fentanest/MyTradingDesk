@@ -30,8 +30,7 @@ func (s *observationStore) MarkGenerationRead(shard int, generation uint64, at t
 func (s *Shard) trackSocketReads(conn *websocket.Conn, generation uint64) *socketReadFacts {
 	r := &socketReadFacts{shard: s, generation: generation}
 	ping, pong := conn.PingHandler(), conn.PongHandler()
-	onControl := func() {
-		at := time.Now()
+	onControl := func(at time.Time) {
 		if r.inData {
 			r.pendingControl = at
 		} else {
@@ -39,17 +38,19 @@ func (s *Shard) trackSocketReads(conn *websocket.Conn, generation uint64) *socke
 		}
 	}
 	conn.SetPingHandler(func(data string) error {
+		at := time.Now()
 		if err := ping(data); err != nil {
 			return err
 		}
-		onControl()
+		onControl(at)
 		return nil
 	})
 	conn.SetPongHandler(func(data string) error {
+		at := time.Now()
 		if err := pong(data); err != nil {
 			return err
 		}
-		onControl()
+		onControl(at)
 		return nil
 	})
 	r.restore = func() { conn.SetPingHandler(ping); conn.SetPongHandler(pong) }
