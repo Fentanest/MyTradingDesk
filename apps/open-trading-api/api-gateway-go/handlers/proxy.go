@@ -72,7 +72,14 @@ func callJSONWithAuthMutate(
 	}
 	token, err := d.Auth.Token(executionKISContext(c), userID, tradeMode)
 	if err != nil {
-		return 0, nil, "", fiber.NewError(fiber.StatusUnauthorized, err.Error())
+		code, hint := "auth_failed", "증권사 인증을 확인해 주세요."
+		cfg := d.Auth.Config()
+		if cfg == nil {
+			code, hint = "config_missing", "한국투자증권 연결 설정을 확인해 주세요."
+		} else if _, _, credentialErr := cfg.CredsFor(tradeMode); credentialErr != nil {
+			code, hint = "missing_credentials", "한국투자증권 앱키·시크릿 설정을 확인해 주세요."
+		}
+		return 0, nil, "", &mutationPreflightFailure{status: fiber.StatusUnauthorized, code: code, message: err.Error(), hint: hint}
 	}
 
 	payload["mode"] = tradeMode

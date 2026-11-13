@@ -3,7 +3,6 @@ package handlers
 import (
 	"errors"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
-	"strings"
 
 	"github.com/gofiber/fiber/v2"
 	lspkg "github.com/koreainvestment/open-trading-api/api-gateway-go/ls"
@@ -45,25 +44,7 @@ func maybeLSResultIndeterminateJSON(c *fiber.Ctx, err error) (error, bool) {
 }
 
 func mutateErrJSON(c *fiber.Ctx, err error) error {
-	if response, ok := maybeCommonOrderResponseJSON(c, err); ok {
-		return response
-	}
-	if err == nil {
-		return mutationPayloadJSON(c, fiber.StatusBadGateway, "unknown mutation error")
-	}
-
-	var fiberErr *fiber.Error
-	if errors.As(err, &fiberErr) {
-		return mutationPayloadJSON(c, fiberErr.Code, fiberErr.Message)
-	}
-	return mutationPayloadJSON(c, fiber.StatusBadGateway, err.Error())
-}
-
-func mutationPayloadJSON(c *fiber.Ctx, status int, message string) error {
-	lower := strings.ToLower(strings.TrimSpace(message))
-	if status == fiber.StatusUnauthorized || strings.HasPrefix(lower, "appkey/appsecret missing") || strings.HasPrefix(lower, "config not loaded") || strings.HasPrefix(lower, "token request:") || strings.HasPrefix(lower, "token request failed:") {
-		return authErrJSON(c, status, errors.New(message))
-	}
-	traceID := ensureMutationTraceID(c)
-	return c.Status(status).JSON(buildMutationPayload(status, message, traceID))
+	status, payload := brokerOrderFailure(err)
+	payload["trace_id"] = ensureMutationTraceID(c)
+	return c.Status(status).JSON(payload)
 }

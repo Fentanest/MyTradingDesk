@@ -7,7 +7,6 @@ import (
 	"fmt"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 
@@ -19,14 +18,14 @@ const (
 	mutationTraceIDLocalKey = "mutation-trace-id"
 )
 
-var mutationUpstreamStatusPattern = regexp.MustCompile(`^(?:order failed|generic order failed): status=(\d{3})\b`)
-
-type mutationDiagnostic struct {
-	ErrorCode      string
-	Retryable      bool
-	Hint           string
-	UpstreamStatus string
+// This type is constructed only at a known pre-dispatch boundary. The code is
+// supplied by that boundary's state, never inferred from a broker sentence.
+type mutationPreflightFailure struct {
+	status              int
+	code, message, hint string
 }
+
+func (e *mutationPreflightFailure) Error() string { return e.message }
 
 func ensureMutationTraceID(c *fiber.Ctx) string {
 	if c == nil {
@@ -55,79 +54,11 @@ func generateMutationTraceID() string {
 	return fmt.Sprintf("mut-%d", time.Now().UnixNano())
 }
 
-// Unknown failures are not proof of rejection. In particular, the HTTP status
-// here can be the gateway's status, not the broker's response status.
-func classifyMutation(status int, message string) mutationDiagnostic {
-	lower := strings.ToLower(strings.TrimSpace(message))
-	diag := mutationDiagnostic{
-		ErrorCode: "result_indeterminate",
-		Hint:      "주문 결과를 확인하지 못했습니다 · 주문 내역을 확인해 주세요.",
-	}
-	if match := mutationUpstreamStatusPattern.FindStringSubmatch(lower); len(match) == 2 {
-		diag.UpstreamStatus = match[1]
-		// A received 5xx (or an unexpected success/redirect in an error) does
-		// not establish whether the write was applied. Never retry it.
-		if match[1][0] != '4' || match[1] == "408" {
-			return diag
-		}
-		if match[1] == "429" {
-			diag.ErrorCode = "upstream_rate_limited"
-			diag.Hint = "주문 요청 한도를 초과했습니다."
-		} else {
-			diag.ErrorCode = "upstream_rejected"
-			diag.Hint = "주문이 거절되었습니다 · 주문 조건과 계좌 상태를 확인해 주세요."
-		}
-		return diag
-	}
-
-	switch {
-	case status == fiber.StatusBadRequest || lower == "invalid json body":
-		diag.ErrorCode = "invalid_request"
-		diag.Hint = "주문 요청을 확인해 주세요."
-	case status == fiber.StatusForbidden:
-		diag.ErrorCode = "confirmation_required"
-		diag.Hint = "실전 주문 동의를 확인해 주세요."
-	case lower == "upstream not configured" || lower == "kis environment not loaded":
-		diag.ErrorCode = "upstream_not_configured"
-		diag.Hint = "주문 연결을 사용할 수 없습니다."
-	case strings.HasPrefix(lower, "order:") && strings.Contains(lower, "rt_cd="):
-		// kis_rest::ensure_kis_success emits this only for rt_cd != 0.
-		diag.ErrorCode = "upstream_rejected"
-		diag.Hint = "주문이 거절되었습니다."
-		if strings.Contains(lower, "msg_cd=egw00201") {
-			diag.ErrorCode = "upstream_rate_limited"
-			diag.Hint = "주문 요청 한도를 초과했습니다."
-		}
-	case strings.HasPrefix(message, "휴장일 — 주문 불가 (세션:") || strings.HasPrefix(message, "장 마감 — 주문 불가 (세션:"):
-		// order_api's session guard returns before submit_order.
-		diag.ErrorCode = "invalid_request"
-		diag.Hint = "현재는 주문할 수 없습니다."
-	case (strings.Contains(lower, "connection refused") || strings.Contains(lower, "dial tcp")) &&
-		!strings.Contains(lower, "response") && !strings.Contains(lower, "body="):
-		// Dial failures precede sending. A generic timeout/EOF/request error
-		// supplies no such evidence, including gateway-to-core failures.
-		diag.ErrorCode = "upstream_unreachable"
-		diag.Retryable = true
-		diag.Hint = "주문 연결에 실패했습니다 · 잠시 후 다시 시도해 주세요."
-	}
-	return diag
-}
-
-func buildMutationPayload(status int, message, traceID string) fiber.Map {
-	diag := classifyMutation(status, message)
-	payload := fiber.Map{
-		"status":     "error",
-		"message":    message,
-		"error_code": diag.ErrorCode,
-		"retryable":  diag.Retryable,
-		"trace_id":   traceID,
-	}
-	if diag.Hint != "" {
-		payload["hint"] = diag.Hint
-	}
-	if diag.UpstreamStatus != "" {
-		payload["upstream_status"] = diag.UpstreamStatus
-	}
+// Unstructured core/RPC errors have no phase or broker-rejection proof.
+func buildMutationPayload(_ int, _ string, traceID string) fiber.Map {
+	decision := orderguard.DecideOrderResponse(orderguard.ResponseInput{Available: true, Complete: false})
+	payload := fiber.Map(decision.ErrorPayload())
+	payload["trace_id"] = traceID
 	return payload
 }
 
@@ -162,35 +93,24 @@ func normalizeMutationPayloadBytes(body []byte, status int, traceID string) []by
 	if message == "" {
 		message = "unknown mutation error"
 	}
-	diag := classifyMutation(status, message)
-	// All core preflight returns carry explicit proof that submit_* was not reached.
+	// Explicit pre-send proof and an older structured rejection envelope are
+	// trusted internal contracts. HTTP status and human prose are not evidence.
+	var normalizedPayload fiber.Map
 	if sent, ok := payload["sent"].(bool); ok && !sent {
-		diag = mutationDiagnostic{ErrorCode: "invalid_request", Hint: "주문 조건을 확인해 주세요."}
-		if strings.HasPrefix(message, "token ") || strings.HasPrefix(message, "appkey/appsecret") {
-			diag = mutationDiagnostic{ErrorCode: "auth_failed", Hint: "증권사 인증을 확인해 주세요."}
-		} else if message == "KIS environment not loaded" || message == "한국투자증권 연결 정보가 없습니다. 계좌 설정을 확인해 주세요." {
-			diag = mutationDiagnostic{ErrorCode: "upstream_not_configured", Hint: "주문 연결을 사용할 수 없습니다."}
+		normalizedPayload = fiber.Map{"status": "error", "message": message, "error_code": firstNonEmpty(payload, "error_code"), "retryable": false}
+		if normalizedPayload["error_code"] == "" {
+			normalizedPayload["error_code"] = "invalid_request"
 		}
+	} else if sent, ok := payload["sent"].(bool); ok && sent && payload["outcome"] == "rejected" && payload["error_code"] == "upstream_rejected" {
+		decision := orderguard.DecideOrderResponse(orderguard.ResponseInput{Available: true, Complete: true, RejectionConfirmed: true, Code: asString(payload["broker_code"])})
+		normalizedPayload = fiber.Map(decision.ErrorPayload())
+	} else {
+		normalizedPayload = buildMutationPayload(status, message, traceID)
 	}
-	// The core's structured broker proof is more specific than its localized
-	// message. Do not erase a known rejection by reclassifying prose.
-	if sent, ok := payload["sent"].(bool); ok && sent && payload["outcome"] == "rejected" && payload["error_code"] == "upstream_rejected" {
-		diag = mutationDiagnostic{ErrorCode: "upstream_rejected", Hint: firstNonEmpty(payload, "hint")}
-		if diag.Hint == "" {
-			diag.Hint = "주문이 거절되었습니다."
-		}
+	for key, value := range normalizedPayload {
+		payload[key] = value
 	}
-	payload["status"] = "error"
-	payload["message"] = message
-	payload["error_code"] = diag.ErrorCode
-	payload["retryable"] = diag.Retryable
 	payload["trace_id"] = traceID
-	if diag.Hint != "" {
-		payload["hint"] = diag.Hint
-	}
-	if diag.UpstreamStatus != "" {
-		payload["upstream_status"] = diag.UpstreamStatus
-	}
 
 	normalized, err := json.Marshal(payload)
 	if err != nil {
