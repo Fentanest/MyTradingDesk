@@ -103,15 +103,44 @@ func (cache *projectionCloseCache) dailyObserved(ctx context.Context, deps *Deps
 		if observation && expires.After(at.Add(5*time.Second)) {
 			expires = at.Add(5 * time.Second)
 		}
-		cache.mu.Lock()
-		if cache.entries == nil {
-			cache.entries = make(map[projectionCloseKey]projectionCloseEntry)
+		if expires, final := projectionFinalityLimit(market, bars, at, expires); final {
+			cache.mu.Lock()
+			if cache.entries == nil {
+				cache.entries = make(map[projectionCloseKey]projectionCloseEntry)
+			}
+			cache.entries[key] = projectionCloseEntry{close: close, date: date, bars: bars, reason: reason, observed: at, expires: expires}
+			cache.mu.Unlock()
 		}
-		cache.entries[key] = projectionCloseEntry{close: close, date: date, bars: bars, reason: reason, observed: at, expires: expires}
-		cache.mu.Unlock()
 	}
 	reason, providerFailed := projectionProviderFailure(reason, degraded)
 	return date, close, bars, at, reason, providerFailed
+}
+
+// KR daily finality, the rule the stored-read cache follows
+// (lastKnownTradedSnapshotAcquired): the core marks a row Closed only once it is
+// received after its settlement boundary. An answer whose newest settled row is
+// not final yet is not kept (the next request asks again, as a stored read whose
+// finality refresh has not succeeded), and a kept answer expires no later than
+// the boundary of a row that was still unsettled when it was obtained.
+func projectionFinalityLimit(market string, bars []chartCacheBar, at, expires time.Time) (time.Time, bool) {
+	if market != "kr" {
+		return expires, true
+	}
+	var newestSettled *chartCacheBar
+	for i := range bars {
+		bar := &bars[i]
+		if bar.Settlement <= 0 {
+			continue
+		}
+		if boundary := time.Unix(bar.Settlement, 0); at.Before(boundary) {
+			if boundary.Before(expires) {
+				expires = boundary
+			}
+		} else if newestSettled == nil || bar.Candle.Ts > newestSettled.Candle.Ts {
+			newestSettled = bar
+		}
+	}
+	return expires, newestSettled == nil || newestSettled.State == "Closed"
 }
 
 // A completed search (a close found, none at all, or not the required date)

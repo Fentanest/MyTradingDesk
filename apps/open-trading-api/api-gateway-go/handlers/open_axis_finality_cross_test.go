@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
+	portfoliomodel "github.com/koreainvestment/open-trading-api/api-gateway-go/portfolio"
 )
 
 // Where the open-axis daily-lookup repair meets the KR daily finality repair:
@@ -21,6 +22,7 @@ type finalityCrossCore struct {
 	mu          sync.Mutex
 	storedFinal bool   // the stored 11/12 row was re-received after its boundary
 	noRaw       bool   // no raw (unadjusted) rows are stored
+	late        bool   // the normal query still answers 11/12 as not final after its boundary
 	fail        string // "", "http", "health": the normal daily query fails
 	general     atomic.Int32
 }
@@ -35,13 +37,15 @@ func (f *finalityCrossCore) serve(w http.ResponseWriter, r *http.Request) {
 	at, _ := time.Parse(time.RFC3339, in.AsOf)
 	boundary1111, _ := time.Parse(time.RFC3339, "2026-11-11T21:00:00Z")
 	boundary1112, _ := time.Parse(time.RFC3339, "2026-11-12T21:00:00Z")
+	boundary1113, _ := time.Parse(time.RFC3339, "2026-11-13T21:00:00Z")
+	open1113, _ := time.Parse(time.RFC3339, "2026-11-13T00:00:00Z") // the 11/13 row exists once that day trades
 	bar := func(date string, close, volume float64, settle time.Time, state string) chartCacheBar {
 		b := preopenBar(date+"T00:00:00Z", close, volume)
 		b.State, b.Settlement, b.CurrentBar = state, settle.Unix(), at.Before(settle)
 		return b
 	}
 	f.mu.Lock()
-	storedFinal, fail, noRaw := f.storedFinal, f.fail, f.noRaw
+	storedFinal, fail, noRaw, late := f.storedFinal, f.fail, f.noRaw, f.late
 	f.mu.Unlock()
 	out := chartCacheResponse{Key: in.Key, Source: "KIS", AsOf: in.AsOf, Health: "healthy", Verified: true}
 	if len(in.Retained) > 0 {
@@ -61,6 +65,9 @@ func (f *finalityCrossCore) serve(w http.ResponseWriter, r *http.Request) {
 			state, close = "Closed", 208000
 		}
 		rows := []chartCacheBar{bar("2026-11-11", 1277000, 3440919, boundary1111, "Closed"), bar("2026-11-12", close, 19721557, boundary1112, state)}
+		if !at.Before(open1113) {
+			rows = append(rows, bar("2026-11-13", 210500, 15000000, boundary1113, "Forming")) // received during that day
+		}
 		if mode.Before != "" {
 			kept := []chartCacheBar{}
 			for _, b := range rows {
@@ -79,16 +86,25 @@ func (f *finalityCrossCore) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	// Normal daily query (the open-axis confirmed lookup or the closed-axis
 	// finality refresh): the provider answer as received now.
+	if in.Key.Timeframe != "D" { // minute evidence requests are not daily lookups
+		_ = json.NewEncoder(w).Encode(out)
+		return
+	}
 	f.general.Add(1)
 	if fail == "http" {
 		w.WriteHeader(http.StatusBadGateway)
 		return
 	}
 	row1112 := bar("2026-11-12", 206500, 19721557, boundary1112, "Forming")
-	if !at.Before(boundary1112) {
+	if !at.Before(boundary1112) && !late {
 		row1112 = bar("2026-11-12", 208000, 19721557, boundary1112, "Closed")
 	}
 	out.ProviderCalls, out.Bars = 1, []chartCacheBar{bar("2026-11-11", 1277000, 3440919, boundary1111, "Closed"), row1112}
+	if !at.Before(boundary1113) {
+		out.Bars = append(out.Bars, bar("2026-11-13", 210500, 15000000, boundary1113, "Closed"))
+	} else if !at.Before(open1113) {
+		out.Bars = append(out.Bars, bar("2026-11-13", 210500, 15000000, boundary1113, "Forming"))
+	}
 	if fail == "health" {
 		out.Health, out.Verified = "query_failed", false
 	}
@@ -263,5 +279,86 @@ func TestJoinedStoredReadKeepsAcquisitionTime(t *testing.T) {
 	wg.Wait()
 	if reads.Load() != 1 || !leader.Equal(leaderAt) || !joiner.Equal(leaderAt) {
 		t.Fatalf("reads=%d leader=%s joiner=%s, want one read obtained at %s", reads.Load(), leader, joiner, leaderAt)
+	}
+}
+
+// The daily-lookup cache follows the same finality rule as the stored-read
+// cache: an answer obtained before a row's boundary (05:59 closed-tab valuation,
+// 11/12 still forming) is revisited at that boundary, so the 10:30 open axis
+// gets the finalized 11/12 close with one more lookup, then reuses it (8th
+// review R8-F1, reviewer sequence kept).
+func TestDailyLookupObtainedBeforeFinalityIsRevisitedAtBoundary(t *testing.T) {
+	f := &finalityCrossCore{}
+	d := finalityCrossDeps(t, f)
+	boundary, _ := time.Parse(time.RFC3339, "2026-11-12T21:00:00Z")
+	warm := boundary.Add(-time.Minute) // 05:59 KST 11/13
+	if _, _, _ = projectionDisplayPrice(context.Background(), d, portfoliomodel.Account{}, portfoliomodel.Holding{Market: "kr", Symbol: "005930"}, "krx", projectionAxisStateRequest{Axis: "J"}, warm); f.general.Load() != 1 {
+		t.Fatalf("closed valuation did not make the confirmed lookup: %d", f.general.Load())
+	}
+	open, _ := time.Parse(time.RFC3339, "2026-11-13T01:30:00Z") // 10:30 KST
+	for poll := 0; poll < 4; poll++ {
+		now := open.Add(time.Duration(poll) * 6 * time.Second)
+		d.OrderAuthority.Now = func() time.Time { return now }
+		q := selectLastKnownPriceFromRecords(context.Background(), d, "kr", "krx", "005930", priorMatrixLive("kr", "005930", now), now, nil, nil, true)
+		if q.PreviousClose == nil || *q.PreviousClose != 208000 || q.PreviousCloseDate != "2026-11-12" || q.QueryFailed || f.general.Load() != 2 {
+			raw, _ := json.Marshal(q)
+			t.Fatalf("poll %d: lookups=%d %s", poll, f.general.Load(), raw)
+		}
+	}
+}
+
+// The other way round: an answer obtained after the boundary (06:01 closed-tab
+// valuation, 11/12 final) is reused by the same day's open axis without asking
+// again, and the next trading day asks once for its own prior close (11/13).
+func TestDailyLookupObtainedAfterFinalityIsReusedThatDayOnly(t *testing.T) {
+	f := &finalityCrossCore{}
+	d := finalityCrossDeps(t, f)
+	boundary, _ := time.Parse(time.RFC3339, "2026-11-12T21:00:00Z")
+	if _, _, _ = projectionDisplayPrice(context.Background(), d, portfoliomodel.Account{}, portfoliomodel.Holding{Market: "kr", Symbol: "005930"}, "krx", projectionAxisStateRequest{Axis: "J"}, boundary.Add(time.Minute)); f.general.Load() != 1 {
+		t.Fatalf("closed valuation did not make the confirmed lookup: %d", f.general.Load())
+	}
+	for _, day := range []struct {
+		open    string
+		prior   float64
+		date    string
+		lookups int32
+	}{{"2026-11-13T01:30:00Z", 208000, "2026-11-12", 1}, {"2026-11-14T01:30:00Z", 210500, "2026-11-13", 2}} {
+		open, _ := time.Parse(time.RFC3339, day.open)
+		for poll := 0; poll < 3; poll++ {
+			now := open.Add(time.Duration(poll) * 6 * time.Second)
+			d.OrderAuthority.Now = func() time.Time { return now }
+			q := selectLastKnownPriceFromRecords(context.Background(), d, "kr", "krx", "005930", priorMatrixLive("kr", "005930", now), now, nil, nil, true)
+			if q.PreviousClose == nil || *q.PreviousClose != day.prior || q.PreviousCloseDate != day.date || q.QueryFailed || f.general.Load() != day.lookups {
+				raw, _ := json.Marshal(q)
+				t.Fatalf("%s poll %d: lookups=%d %s", day.open, poll, f.general.Load(), raw)
+			}
+		}
+	}
+}
+
+// An answer whose newest settled row is not final yet (the normal query still
+// answers 11/12 unfinalized after its boundary) is not kept: the next poll asks
+// again and gets the finalized close, which is then reused.
+func TestDailyLookupNotFinalYetIsNotKept(t *testing.T) {
+	f := &finalityCrossCore{late: true}
+	d := finalityCrossDeps(t, f)
+	open, _ := time.Parse(time.RFC3339, "2026-11-13T01:30:00Z")
+	for poll, want := range []struct {
+		prior   float64
+		date    string
+		lookups int32
+	}{{1277000, "2026-11-11", 1}, {208000, "2026-11-12", 2}, {208000, "2026-11-12", 2}} {
+		if poll == 1 {
+			f.mu.Lock()
+			f.late = false
+			f.mu.Unlock()
+		}
+		now := open.Add(time.Duration(poll) * 6 * time.Second)
+		d.OrderAuthority.Now = func() time.Time { return now }
+		q := selectLastKnownPriceFromRecords(context.Background(), d, "kr", "krx", "005930", priorMatrixLive("kr", "005930", now), now, nil, nil, true)
+		if q.PreviousClose == nil || *q.PreviousClose != want.prior || q.PreviousCloseDate != want.date || f.general.Load() != want.lookups {
+			raw, _ := json.Marshal(q)
+			t.Fatalf("poll %d: lookups=%d %s", poll, f.general.Load(), raw)
+		}
 	}
 }
