@@ -231,8 +231,13 @@ func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count i
 			"source": "history-cache:LS", "unavailable": true, "candles": []any{},
 			"cache_health": cached.Health, "diagnostic": note, "cache_reason": cached.Reason,
 		}
-		if kept, ok := withLastIndexObservation(observationKey, failure); ok {
-			return c.JSON(kept)
+		// A failed request keeps the last observation. A core answer that is itself
+		// empty (it reports no bars at all) is not replayed from gateway memory:
+		// missing data is never fabricated (TestClosedIndexHistoryRetainsObservedValues).
+		if note != "" {
+			if kept, ok := withLastIndexObservation(observationKey, failure); ok {
+				return c.JSON(kept)
+			}
 		}
 		return c.Status(fiber.StatusServiceUnavailable).JSON(failure)
 	}
