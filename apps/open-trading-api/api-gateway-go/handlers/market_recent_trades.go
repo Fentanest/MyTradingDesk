@@ -33,7 +33,10 @@ import (
 
 const (
 	recentTradesMaxRows = 60 // 화면 테이프 최대 행(TAPE_MAX_ROWS)과 같다.
-	recentTradesUSPage  = 30 // 명세 예시 readcnt
+	// g3102 readcnt. 값의 출처는 공식 요청 예시(attachments/ls/apis-public-20261111.json:871 의 30)일 뿐이다.
+	// 명세는 readcnt 를 Number·길이 4 로만 정의하고(ls-sec-openapi-tr-field-spec-ko.md:7611) 허용 최대값을
+	// 밝히지 않는다 — 상한은 **미확인**이며, 이 값으로 완전·불완전을 가르지 않는다(응답의 연속 표시로만 가른다).
+	recentTradesUSPage  = 30
 	recentTradesReuse   = 10 * time.Second
 	recentTradesTimeout = 25 * time.Second
 )
@@ -168,7 +171,7 @@ type lsTradePage struct {
 }
 
 func lsTradePageCall(ctx context.Context, d *Deps, resource, tr string, input map[string]any, key string) (*lsTradePage, error) {
-	payload, raw, err := d.LS.CallWithContinuation(ctx, "prod", resource, tr, map[string]any{tr + "InBlock": input}, key)
+	payload, raw, err := d.LS.CallWithContinuationSingleAttempt(ctx, "prod", resource, tr, map[string]any{tr + "InBlock": input}, key)
 	if err != nil {
 		return nil, err
 	}
@@ -213,6 +216,20 @@ func recentTradeClock(v any) (string, bool) {
 	return digits[0:2] + ":" + digits[2:4] + ":" + digits[4:6], true
 }
 
+// recentTradesStatus 는 국장·미장 공용의 단일 완전성 판정이다. 행 수가 아니라 응답 자체가 알리는 연속
+// 여부(tr_cont=Y: 증권사가 더 있다고 알림)로만 가른다. 요청 구간 행을 하나라도 얻었으면 ok(최신 체결),
+// 못 얻었는데 증권사가 더 있다고 알리면 incomplete(없다고 단정하지 않는다), 더 없다고 알리면 empty.
+func recentTradesStatus(found int, moreAvailable bool) string {
+	switch {
+	case found > 0:
+		return "ok"
+	case moreAvailable:
+		return "incomplete"
+	default:
+		return "empty"
+	}
+}
+
 func fetchRecentTradesKR(ctx context.Context, d *Deps, code, axis string) (*recentTradesResult, error) {
 	gubun := map[string]string{"krx": "K", "nxt": "N", "unified": "U"}[axis]
 	if gubun == "" {
@@ -242,13 +259,7 @@ func fetchRecentTradesKR(ctx context.Context, d *Deps, code, axis string) (*rece
 	if len(res.Trades) > recentTradesMaxRows {
 		res.Trades = res.Trades[:recentTradesMaxRows]
 	}
-	if len(res.Trades) == 0 {
-		// 행이 하나도 없는데 연속 표시가 있으면 한 쪽이 비어 있을 뿐 자료 부재가 아니다.
-		res.Status = "empty"
-		if p.cont {
-			res.Status = "incomplete"
-		}
-	}
+	res.Status = recentTradesStatus(len(res.Trades), p.cont)
 	return res, nil
 }
 
@@ -286,12 +297,6 @@ func fetchRecentTradesUS(ctx context.Context, d *Deps, symbol, axis, exchcd stri
 			break
 		}
 	}
-	if len(res.Trades) == 0 {
-		// 이 한 쪽에서 요청 구간을 만나지 못했다. 뒤에 더 있을 수 있으면(연속) 「없음」이 아니라 미완료다.
-		res.Status = "empty"
-		if p.cont {
-			res.Status = "incomplete"
-		}
-	}
+	res.Status = recentTradesStatus(len(res.Trades), p.cont)
 	return res, nil
 }

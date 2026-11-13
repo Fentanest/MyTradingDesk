@@ -1,0 +1,13 @@
+{
+  "_comment": "api-gateway 가 화면 진입 체결 조회(t8454·g3102)에 대해 ls-coordinator /v2/execute 로 보내는 요청(request_id·서명 제외). 게이트웨이 시험이 실제 요청과 같음을 단언하고, 조정기 시험이 이 요청을 실제 Egress 에 넣어 증권사 물리 전송 1회를 단언한다 — 두 모듈을 잇는 계약.",
+  "t8454": {
+    "caller": "api-gateway", "tr": "t8454", "lane": "interactive-market-data", "logical_work_id": "t8454", "profile": "prod",
+    "max_physical_attempts": 1,
+    "body": {"t8454InBlock": {"shcode": "010950", "cvolume": 0, "starttime": "", "endtime": "", "cts_time": "", "exchgubun": "N"}}
+  },
+  "g3102": {
+    "caller": "api-gateway", "tr": "g3102", "lane": "interactive-market-data", "logical_work_id": "g3102", "profile": "prod",
+    "max_physical_attempts": 1,
+    "body": {"g3102InBlock": {"delaygb": "R", "keysymbol": "82TSLA", "exchcd": "82", "symbol": "TSLA", "readcnt": 30, "cts_seq": 0}}
+  }
+}

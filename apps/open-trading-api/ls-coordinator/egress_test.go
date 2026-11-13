@@ -40,6 +40,8 @@ func testEgressWithLedgerFailure(t *testing.T, handler http.HandlerFunc, appendF
 		"t8451":        time.Millisecond,
 		"g3204":        time.Millisecond,
 		"g3203":        time.Millisecond,
+		"t8454":        time.Millisecond,
+		"g3102":        time.Millisecond,
 		"CSPAT00601":   time.Millisecond,
 		"CSPAT00701":   time.Millisecond,
 		"CSPAT00801":   time.Millisecond,

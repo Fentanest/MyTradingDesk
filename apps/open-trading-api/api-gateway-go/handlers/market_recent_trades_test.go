@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +19,8 @@ import (
 
 type recentFake struct {
 	mu     sync.Mutex
+	wires  []map[string]any // 조정기로 간 요청 전체(request_id 제외)
+	http5x bool             // 조정기가 HTTP 503 으로 답한다
 	bodies []map[string]any
 	keys   []string
 	pages  []map[string]any // 응답 payload, 호출 순서대로
@@ -43,10 +46,20 @@ func recentFakeApp(t *testing.T, f *recentFake) *fiber.App {
 			t.Error(err)
 		}
 		f.mu.Lock()
+		var wire map[string]any
+		wd := json.NewDecoder(strings.NewReader(string(raw)))
+		wd.UseNumber()
+		_ = wd.Decode(&wire)
+		delete(wire, "request_id")
+		f.wires = append(f.wires, wire)
 		i := len(f.bodies)
 		f.bodies = append(f.bodies, req.Body[req.TR+"InBlock"])
 		f.keys = append(f.keys, req.ContinuationKey)
 		f.mu.Unlock()
+		if f.http5x {
+			w.WriteHeader(503)
+			return
+		}
 		if i >= len(f.pages) {
 			t.Errorf("unexpected extra call %d", i)
 			w.WriteHeader(400)
@@ -192,5 +205,55 @@ func TestRecentTradesMalformedRowFailsAndIsNotReused(t *testing.T) {
 	}
 	if len(f.bodies) != 2 {
 		t.Fatalf("failure was reused: %d calls", len(f.bodies))
+	}
+}
+
+// 조정기·클라이언트 사이의 계약: 진입 체결 조회는 증권사 물리 시도 1회를 요청에 싣는다. 같은 고정 요청을
+// ls-coordinator 시험이 실제 Egress + 가짜 증권사 503 에 넣어 물리 1회를 단언한다.
+func TestRecentTradesWireCarriesSinglePhysicalAttemptContract(t *testing.T) {
+	raw, err := os.ReadFile("../../../../tests/fixtures/ls/recent-trades-execute-wire.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want map[string]map[string]any
+	d := json.NewDecoder(strings.NewReader(string(raw)))
+	d.UseNumber()
+	_ = d.Decode(&want)
+	empty := func(tr, block string) []map[string]any {
+		return []map[string]any{{"rsp_cd": "00000", tr + "OutBlock": map[string]any{}, tr + "OutBlock1": []any{}}}
+	}
+	cases := []struct{ tr, query string }{
+		{"t8454", "code=010950&market=kr&venue=nxt"},
+		{"g3102", "code=TSLA&market=us&session=regular&exchange=NAS"},
+	}
+	for _, c := range cases {
+		f := &recentFake{pages: empty(c.tr, ""), heads: []map[string]string{{"tr_cont": "N"}}}
+		app := recentFakeApp(t, f)
+		recentGet(t, app, c.query)
+		if len(f.wires) != 1 {
+			t.Fatalf("%s: %d coordinator requests", c.tr, len(f.wires))
+		}
+		got, _ := json.Marshal(f.wires[0])
+		exp := want[c.tr]
+		delete(exp, "")
+		expBytes, _ := json.Marshal(exp)
+		var a, b any
+		_ = json.Unmarshal(got, &a)
+		_ = json.Unmarshal(expBytes, &b)
+		if !reflect.DeepEqual(a, b) {
+			t.Fatalf("%s wire drifted from the fixture:\n got=%s\nwant=%s", c.tr, got, expBytes)
+		}
+	}
+}
+
+// 조정기가 HTTP 5xx 로 답해도 클라이언트가 같은 조회를 다시 보내지 않는다(실패는 실패 그대로).
+func TestRecentTradesCoordinator5xxIsNotResent(t *testing.T) {
+	f := &recentFake{http5x: true}
+	app := recentFakeApp(t, f)
+	if status, _ := recentGet(t, app, "code=010950&market=kr&venue=krx"); status != 502 {
+		t.Fatalf("status=%d", status)
+	}
+	if len(f.wires) != 1 {
+		t.Fatalf("coordinator 5xx was resent: %d requests", len(f.wires))
 	}
 }
