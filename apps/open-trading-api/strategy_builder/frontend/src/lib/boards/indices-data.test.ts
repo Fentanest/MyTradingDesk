@@ -4,6 +4,7 @@ import { dateEpoch, domesticMinuteEpoch } from "./index-series";
 import {
   fetchCachedIndexSeries,
   fetchDomesticDailySeries,
+  fetchOverseasDailySeries,
   fetchDomesticTile,
   fetchOverseasTile,
   fetchOlderIndexSeries,
@@ -230,4 +231,18 @@ test("Q16 absent minute series uses a labelled daily spark without changing the 
     assert.deepEqual(tile.spark, [99, 100]);
     assert.deepEqual(tile.points, []);
   });
+});
+
+test("N1 both markets reach the chart as closed bars plus a marked forming bar", async () => {
+  // 국내: 확정 봉은 output2, 형성 중 봉은 forming_bars. 해외: 둘 다 candles 에 오고 forming_bars 가 형성 중을 알린다.
+  const candle = (date: string, close: number) => ({ ts: dateEpoch(date), open: close, high: close, low: close, close, volume: 10 });
+  const domestic = await withFetch(() => ({ status: "success", data: { freshness: "fresh", cache_verified: true,
+    output2: [row("20260903", "103")], forming_bars: [row("20260904", "104")] } }),
+  () => fetchDomesticDailySeries(MAJOR_INDICES[0].code, undefined, "D"));
+  const overseas = await withFetch(() => ({ stale: false, candles: [candle("20260903", 103), candle("20260904", 104)],
+    forming_bars: [candle("20260904", 104)] }),
+  () => fetchOverseasDailySeries(MAJOR_INDICES[3].code, undefined, "D"));
+  for (const points of [domestic, overseas]) {
+    assert.deepEqual(points.map(point => [point.close, point.forming === true]), [[103, false], [104, true]]);
+  }
 });

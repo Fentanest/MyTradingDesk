@@ -7,6 +7,8 @@ export type IndexChartPoint = {
   open: number; high: number; low: number; close: number;
   /** null = 공급처가 거래량을 주지 않은 봉(0 으로 그리지 않음) */
   volume: number | null;
+  /** 아직 확정되지 않은 진행 중 기간 봉(공급자가 준 실제 관측). 확정 봉과 화면에서 구분한다. */
+  forming?: boolean;
 };
 /** Automatic series readers reject; the board alone may display these points. */
 export class IndexSeriesUnavailable extends Error {
