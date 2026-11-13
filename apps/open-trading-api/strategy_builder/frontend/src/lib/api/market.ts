@@ -1037,10 +1037,15 @@ export interface DailyLiveBar extends TsOhlcBar {
     /** as_of of the server query this value came from (kept finished values keep it); not a trade time. */
     query_as_of?: string | null;
     /** Trade time of the last after-hours row; null when the server does not know it. */
-    quoted_at?: string | null };
+    quoted_at?: string | null;
+    answer_version?: number;
+    after_obs?: { high: number; low: number; close: number; quoted_at: string | null } | null };
 }
 
 export interface DailyLiveCandlesResponse extends SeriesEmptyFacts {
+  /** krx D only: after-hours display protocol of the gateway boot that answered. */
+  after_display_protocol?: number;
+  boot_id?: string;
   source: string;
   venue: string;
   period: string;
@@ -1075,19 +1080,27 @@ export async function getDailyLiveCandles(
   };
 }
 
-/** KRX (J) daily after-hours display for the dates the chart shows (from..to, YYYYMMDD), by bar time. */
+/** KRX (J) daily after-hours display for the dates the chart shows (from..to, YYYYMMDD), by bar
+ * time, with the top-level protocol meta of the answering boot (`after_display_protocol`/`boot_id`).
+ * A response for another stock, venue or period is not this answer: it fails like any bad answer. */
 export async function getKrDailyDisplayRange(
   stockCode: string,
   from: string,
   to: string,
   options?: ApiRequestOptions,
-): Promise<Map<number, NonNullable<DailyLiveBar["daily_display"]>>> {
+): Promise<{ byTime: Map<number, NonNullable<DailyLiveBar["daily_display"]>>; meta: { after_display_protocol?: unknown; boot_id?: unknown } }> {
   const params = new URLSearchParams({ market: "J", period: "D", from, to, daily_display_from: from });
-  const response = await apiGetIntraday<{ candles?: DailyLiveBar[] }>(
+  const response = await apiGetIntraday<{ candles?: DailyLiveBar[]; venue?: string; period?: string; stock_code?: string; after_display_protocol?: unknown; boot_id?: unknown }>(
     `/api/markets/realtime/daily-candles/${stockCode}?${params.toString()}`,
     options,
   );
-  return new Map((response.candles ?? []).flatMap(bar => bar.daily_display ? [[bar.ts, bar.daily_display] as const] : []));
+  if (response.venue !== "krx" || response.period !== "D" || (response.stock_code !== undefined && response.stock_code !== stockCode)) {
+    throw new Error("장후 범위 응답 확인 실패");
+  }
+  return {
+    byTime: new Map((response.candles ?? []).flatMap(bar => bar.daily_display ? [[bar.ts, bar.daily_display] as const] : [])),
+    meta: { after_display_protocol: response.after_display_protocol, boot_id: response.boot_id },
+  };
 }
 
 export async function getSessionQuote(

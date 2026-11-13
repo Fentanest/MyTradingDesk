@@ -200,9 +200,15 @@ export type DeskCandle = {
     /** as_of of the server query this value came from (kept finished values keep it); not a trade time. */
     query_as_of?: string | null;
     /** Trade time of the last after-hours row; null when the server does not know it. */
-    quoted_at?: string | null };
-  /** Send number (nextKrDisplaySeq) of the request that produced `dailyDisplay`; orders its answers. */
+    quoted_at?: string | null;
+    /** Server adoption order of this after-hours observation within its boot (protocol 2). */
+    answer_version?: number;
+    /** The after-hours observation alone; the after view combines it with the current official row. */
+    after_obs?: { high: number; low: number; close: number; quoted_at: string | null } | null };
+  /** Send number (nextKrDisplaySeq) of the request that produced `dailyDisplay`; orders failures. */
   dailyDisplaySeq?: number;
+  /** Top-level boot id of the response that carried `dailyDisplay`; null without protocol 2. */
+  dailyDisplayBoot?: string | null;
   /**
    * 진행 중(미확정) 봉 — 오늘 일봉이거나 아직 끝나지 않은 주/월/연 버킷.
    * 게이트웨이 `daily-candles` 가 실어 주는 서버 권위 표식이다(`DailyLiveBar`).

@@ -46,10 +46,11 @@ import { normalizeCandleSeries } from "./live/candles";
  * 만들면 화면 숫자와 캔버스가 어긋난다.
  */
 
-import { KR_RANGE_FAILED, NO_KR_AFTER_KEPT, keepKrDailyDisplay, krAfterViewStatus, krDailyDisplay, krRowDate, krRowDisplays, krVisibleDateSpan, mergeKrDailyDisplay, nextKrDisplaySeq, type KrAfterKept } from "./live/kr-daily-display";
+import { KR_RANGE_FAILED, NO_KR_AFTER_KEPT, keepKrDailyDisplay, krAfterViewStatus, krDailyDisplay, krResponseBoot, krRowDate, krRowDisplays, krVisibleDateSpan, mergeKrDailyDisplay, nextKrDisplaySeq, type KrAfterKept } from "./live/kr-daily-display";
+import { krAfterProtocolSnapshot, krAfterProtocolSubscribe, krEnsureAfterProtocol, krNoteAfterOrigin } from "./live/kr-after-protocol";
 import { getKrDailyDisplayRange } from "@/lib/api/market";
 import { candleAuthorityBadge, projectChartIndicators, selectIndicatorBars } from "./live/chart-projection";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Camera } from "@/generated/frontend-shared/ui/icons";
 import type { PersistenceCoverage } from "@/lib/api/n7s9-lrh";
 import {
@@ -367,16 +368,23 @@ function DeskChartPanelImpl({
   // R2-G4UI: the after view asks the server for the dates the chart shows (pan/zoom included)
   // and refreshes them every 60s, so older/history rows get their after-hours values too.
   const [krVisibleSpan, setKrVisibleSpan] = useState<{ key: string; from: string; to: string } | null>(null);
-  // What the after view shows per date, ordered by the send number of the request behind each
-  // answer (keepKrDailyDisplay). Poll/history rows carry their request's number, so folding
-  // the same rows again is never a newer answer.
-  const [krKept, setKrKept] = useState<{ key: string; rows: DeskCandle[]; kept: KrAfterKept }>(() => ({ key: historyKey, rows: combined, kept: keepKrDailyDisplay(NO_KR_AFTER_KEPT, krRowDisplays(combined)) }));
-  if (krKept.key !== historyKey || krKept.rows !== combined) {
-    setKrKept(prev => ({ key: historyKey, rows: combined, kept: keepKrDailyDisplay(prev.key === historyKey ? prev.kept : NO_KR_AFTER_KEPT, krRowDisplays(combined)) }));
+  // Which gateway boot is current is decided only by the one protocol check (kr-after-protocol);
+  // data answers of any other boot are never shown. Values are ordered by the server's
+  // answer_version, the failure notice by send number (keepKrDailyDisplay). Rows keep their
+  // response's boot and send number, so folding them again changes nothing.
+  const krProtocol = useSyncExternalStore(krAfterProtocolSubscribe, krAfterProtocolSnapshot, krAfterProtocolSnapshot);
+  const krActiveBoot = krProtocol.kind === "supported" ? krProtocol.boot : null;
+  useEffect(() => { if (krAfterActive) krEnsureAfterProtocol(); }, [krAfterActive]);
+  const [krKept, setKrKept] = useState<{ key: string; rows: DeskCandle[]; active: string | null; kept: KrAfterKept }>(() => ({ key: historyKey, rows: combined, active: krActiveBoot, kept: keepKrDailyDisplay(NO_KR_AFTER_KEPT, krRowDisplays(combined), krActiveBoot) }));
+  if (krKept.key !== historyKey || krKept.rows !== combined || krKept.active !== krActiveBoot) {
+    setKrKept(prev => ({ key: historyKey, rows: combined, active: krActiveBoot, kept: keepKrDailyDisplay(prev.key === historyKey ? prev.kept : NO_KR_AFTER_KEPT, krRowDisplays(combined), krActiveBoot) }));
   }
   const krSpanRowsRef = useRef<DeskCandle[]>(combined);
   const krSpanSetRef = useRef<(range: LogicalRange | null) => void>(() => {});
-  const krAfterRows = useMemo(() => krAfterActive && krKept.key === historyKey ? mergeKrDailyDisplay(combined, krKept.kept.byTime) : combined, [combined, krAfterActive, krKept, historyKey]);
+  // Unsupported or not yet decided: no after-hours value is shown (regular candles).
+  const krAfterRows = useMemo(() => !krAfterActive ? combined
+    : mergeKrDailyDisplay(combined, krProtocol.kind === "supported" && krKept.key === historyKey ? krKept.kept.byTime : new Map()),
+  [combined, krAfterActive, krKept, historyKey, krProtocol]);
   const rows = useMemo(() => hasKrDailyView ? krDailyDisplay(krAfterRows, krDailyView) : combined, [krAfterRows,combined,hasKrDailyView,krDailyView]);
   useEffect(() => {
     krSpanRowsRef.current = combined;
@@ -392,24 +400,29 @@ function DeskChartPanelImpl({
     const load = () => {
       const seq = nextKrDisplaySeq();
       void getKrDailyDisplayRange(instrument.code, krVisibleSpan.from, krVisibleSpan.to, { signal: abort.signal })
-        .then(byTime => setKrKept(prev => prev.key !== historyKey ? prev : { ...prev, kept: keepKrDailyDisplay(prev.kept, [...byTime].map(([time, d]) => [time, d, seq] as const)) }))
+        .then(({ byTime, meta }) => {
+          const boot = krResponseBoot(meta);
+          krNoteAfterOrigin(boot);
+          setKrKept(prev => prev.key !== historyKey ? prev : { ...prev, kept: keepKrDailyDisplay(prev.kept, [...byTime].map(([time, d]) => [time, d, seq, boot] as const), prev.active) });
+        })
         // A failed request is a failed re-query of every date it asked for: the dates are marked
         // (shown answers stay), until a finished answer from a later request for each date.
         .catch(() => { if (!abort.signal.aborted) setKrKept(prev => prev.key !== historyKey ? prev : { ...prev, kept: keepKrDailyDisplay(prev.kept,
-          prev.rows.filter(row => { const date = krRowDate(row.time); return date >= krVisibleSpan.from && date <= krVisibleSpan.to; }).map(row => [row.time, KR_RANGE_FAILED, seq] as const)) }); })
+          prev.rows.filter(row => { const date = krRowDate(row.time); return date >= krVisibleSpan.from && date <= krVisibleSpan.to; }).map(row => [row.time, KR_RANGE_FAILED, seq, null] as const), prev.active) }); })
         .finally(() => { if (!abort.signal.aborted) timer = setTimeout(load, 60_000); });
     };
     timer = setTimeout(load, 400); // a pan settles before asking
     return () => { abort.abort(); clearTimeout(timer); };
-  }, [krAfterActive, krVisibleSpan, historyKey, instrument.code]);
+    // A newly confirmed boot (or protocol state) asks the visible dates again at once.
+  }, [krAfterActive, krVisibleSpan, historyKey, instrument.code, krActiveBoot]);
   // Badge facts come from the rows on screen only, so a past row drawn with its regular
   // candle (no after-hours value yet / unavailable / beyond the provider range) is counted.
   const krAfterStatus = useMemo(() => {
     if (!krAfterActive) return null;
     const span = krVisibleSpan?.key === historyKey ? krVisibleSpan : null;
     const shown = span ? krAfterRows.filter(row => { const date = krRowDate(row.time); return date >= span.from && date <= span.to; }) : krAfterRows;
-    return krAfterViewStatus(shown, krKept.kept.refreshFailed);
-  }, [krAfterActive, krVisibleSpan, historyKey, krAfterRows, krKept]);
+    return krAfterViewStatus(shown, krKept.kept.refreshFailed, krProtocol.kind);
+  }, [krAfterActive, krVisibleSpan, historyKey, krAfterRows, krKept, krProtocol]);
   // Received rows compute official indicators even while the acquisition is partial or failed.
   const acquisitionSettled = candleAuthority?.acquisition?.state !== "partial";
   const authorityBadge = candleAuthorityBadge(candleAuthority);

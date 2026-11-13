@@ -6,7 +6,8 @@ import type { DeskCandle } from "@/components/markets/shared/desk/types";
 import { normalizeChartCandles, projectChartView, projectChartSeries } from "@/components/markets/shared/desk/live/chart-projection";
 import { planChartRequest } from "@/components/markets/shared/desk/live/chart-request";
 import { toDeskCandles, usMinuteGridExact } from "@/components/markets/shared/desk/live/us";
-import { nextKrDisplaySeq } from "@/components/markets/shared/desk/live/kr-daily-display";
+import { krResponseBoot, nextKrDisplaySeq } from "@/components/markets/shared/desk/live/kr-daily-display";
+import { krNoteAfterOrigin } from "@/components/markets/shared/desk/live/kr-after-protocol";
 
 export function deskHistoryRange(before: number, timeframe: string, market: "kr" | "us", tradingDate?: string) {
   return planChartRequest({ market, timeframe, before, tradingDate, limit: 2000 }).range!;
@@ -52,8 +53,11 @@ export async function getDeskHistorySeries(args: DeskHistoryRequest, options?: A
   const input = minute && "minute_display" in response ? response.minute_display : undefined;
   const expected = ({ J: "krx", NX: "nxt", UN: "unified" } as Record<string, string>)[args.session];
   if (response.venue !== expected) throw new Error("과거 시세 조회 실패");
+  // krx D history pages carry the after-hours display too: same boot check as the other paths.
+  const afterBoot = !minute && args.session === "J" && args.timeframe === "D" ? krResponseBoot(response as DailyLiveCandlesResponse) : null;
+  if (!minute && args.session === "J" && args.timeframe === "D") krNoteAfterOrigin(afterBoot);
   const official = normalizeChartCandles(response.candles.map(bar => ({ time: bar.ts, open: bar.o, high: bar.h, low: bar.l, close: bar.c, volume: bar.v,
-    ...("daily_display" in bar ? { dailyDisplay: bar.daily_display, dailyDisplaySeq: displaySeq } : {}),
+    ...("daily_display" in bar ? { dailyDisplay: bar.daily_display, dailyDisplaySeq: displaySeq, dailyDisplayBoot: afterBoot } : {}),
     ...("finality" in bar ? { finality: bar.finality, evidenceState: bar.finality } : {}),
   })));
   return historyView(input ? input.minutes.map(({candle, session, trading_date, finality}) => ({
