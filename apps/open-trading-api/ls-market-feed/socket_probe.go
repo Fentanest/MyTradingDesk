@@ -165,7 +165,7 @@ func (s *Shard) newSocketProbe(conn *websocket.Conn, generation uint64) *socketP
 	defer store.mu.Unlock()
 	key := observationGenerationKey(s.id, generation)
 	state, ok := store.generations[key]
-	if !ok || state.ended {
+	if !ok {
 		return nil
 	}
 	stats := &socketProbeStats{}
