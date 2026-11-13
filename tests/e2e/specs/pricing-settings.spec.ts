@@ -1,6 +1,6 @@
 import { expect, test, type Route } from "../support/authenticated";
 
-const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:8080";
+import { gateway } from "../support/require-target";
 const accountRef = "acct_abcdefghijklmnopqrstuvwx";
 
 function fields(rate: string | null, resolution: string, eligible: boolean) {
