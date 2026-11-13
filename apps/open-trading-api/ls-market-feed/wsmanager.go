@@ -135,7 +135,9 @@ func (d *reconnectStormDetector) Observe(shardID int, at time.Time) bool {
 // paced registration (≤200/5s per socket), and streams tick frames onto the bus.
 // It reconnects with backoff so a dropped socket only affects its own symbols.
 type Shard struct {
-	id int
+	wsSessions    *socketSessions
+	wsSessionSlot string
+	id            int
 	// closing is set by stopShards on process shutdown only; the socket then
 	// releases its registrations and sends a close frame before closing.
 	closing atomic.Bool
@@ -856,6 +858,30 @@ func jitteredBackoff(backoff time.Duration) time.Duration {
 }
 
 func (s *Shard) serve(ctx context.Context) error {
+	var conn *websocket.Conn
+	var transport *handshakeCapture
+	if s.wsSessions != nil {
+		slot := s.wsSessionSlot
+		if slot == "" {
+			return &coordinatorConfigError{message: "LS physical socket slot is unbound"}
+		}
+		revision, err := s.wsSessions.Reserve(ctx, slot)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			closed := conn == nil && transport == nil // No socket was created.
+			if conn != nil {
+				_ = conn.Close()
+			}
+			if transport != nil {
+				closed = transport.closeDone.Load()
+			}
+			if err := s.wsSessions.Closed(closedSocketContext(ctx), slot, revision, closed); err != nil {
+				log.Printf("shard %d LS socket reservation return unconfirmed: %v", s.id, err)
+			}
+		}()
+	}
 	if s.tokenRejected {
 		key := 0
 		if s.keyID != "" {
@@ -878,7 +904,8 @@ func (s *Shard) serve(ctx context.Context) error {
 		s.token = token.AccessToken
 		s.tokenRejected = false
 	}
-	conn, err := s.dialWS(ctx)
+	var err error
+	conn, transport, err = s.dialWSWithCloseProof(ctx)
 	if err != nil {
 		return err
 	}

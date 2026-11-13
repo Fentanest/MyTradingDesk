@@ -32,6 +32,7 @@ var buildRevision = "unversioned"
 // N17 shutdown owns every shard goroutine: cancellation is followed by a bounded
 // wait before main can close writer authority and release its process lock.
 type Feed struct {
+	wsSessions        *socketSessions
 	cfg               Config
 	bus               *RedisBus
 	kst               *time.Location
@@ -71,7 +72,7 @@ type Feed struct {
 }
 
 func newFeed(cfg Config, bus *RedisBus, kst *time.Location) *Feed {
-	f := &Feed{cfg: cfg, bus: bus, kst: kst}
+	f := &Feed{cfg: cfg, bus: bus, kst: kst, wsSessions: newSocketSessions()}
 	f.label.Store("장마감")
 	f.session.Store(SessionState{CalendarState: "Unknown", KrxPhase: KrxClosed, NxtPhase: NxtClosed, Label: "세션 확인 불가"})
 	f.initState.Store("initializing")
@@ -144,6 +145,7 @@ type feedCounters struct {
 
 type feedSocketStatus struct {
 	ID               int    `json:"id"`
+	LSSessionSlot    string `json:"ls_session_slot,omitempty"`
 	Market           string `json:"market"`
 	Status           string `json:"status"`
 	Connected        bool   `json:"connected"`
@@ -177,7 +179,7 @@ func socketStatuses(shards []*Shard) []feedSocketStatus {
 			lastTickAt = time.UnixMilli(lastTickAtMS).UTC().Format(time.RFC3339Nano)
 		}
 		out = append(out, feedSocketStatus{
-			ID: shard.id, Market: shard.statusMarket(), Status: status, Connected: connected,
+			ID: shard.id, LSSessionSlot: shard.wsSessionSlot, Market: shard.statusMarket(), Status: status, Connected: connected,
 			Subscribed: subscribed, Total: total, LastTickAt: lastTickAt,
 			LastTickAtUnixMS: lastTickAtMS, Reconnects: shard.reconnects.Load(),
 			PublishErrors: shard.publishErrs.Load(),
@@ -281,6 +283,15 @@ func (f *Feed) statusTicker(ctx context.Context) {
 			"retry_attempt":    strconv.FormatInt(f.initRetries.Load(), 10),
 			"next_retry_at":    nextRetryAt,
 			"last_success_at":  lastSuccessAt,
+		}
+		if f.wsSessions != nil {
+			encoded, err := json.Marshal(f.wsSessions.View())
+			if err != nil {
+				status["ws_sessions"] = `{"state":"unavailable","message":"encoding_error"}`
+				log.Printf("LS socket reservation status encoding failed: %v", err)
+			} else {
+				status["ws_sessions"] = string(encoded)
+			}
 		}
 		for key, value := range f.demandStatus() {
 			status[key] = value
@@ -504,9 +515,24 @@ func (f *Feed) startShards(ctx context.Context) error {
 	if f.stopping {
 		return context.Canceled
 	}
+	if f.cfg.Enabled() {
+		if err := f.wsSessions.EnsureBoot(ctx); err != nil {
+			return err
+		}
+	}
 	shards, desk, err := f.buildShards(ctx)
 	if err != nil {
 		return err
+	}
+	// LS slots are independent of mixed-provider shard IDs. Bind them before
+	// publishing the immutable generation to status readers or starting Run.
+	lsSlot := 0
+	for _, shard := range shards {
+		if !shard.isKIS() {
+			shard.wsSessions = f.wsSessions
+			shard.wsSessionSlot = strconv.Itoa(lsSlot)
+			lsSlot++
+		}
 	}
 	f.mu.Lock()
 	if err := ctx.Err(); err != nil {
@@ -515,14 +541,21 @@ func (f *Feed) startShards(ctx context.Context) error {
 	}
 	shardCtx, cancel := context.WithCancel(ctx)
 	previousCancel := f.cancel
-	f.cancel = cancel
-	// Publish and retire the previous generation under the same short lock used
-	// by processContext. Slow preparation above leaves the live list untouched,
-	// so a signal can mark it without waiting for token/catalog requests.
-	f.shards.Store(&shards)
+	f.mu.Unlock()
 	if previousCancel != nil {
 		previousCancel()
 	}
+	// rebuildMu excludes Add while the old generation drains. Do not hold
+	// processContext's short mutex across socket Close or writer/control joins.
+	f.shardWG.Wait()
+	f.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		f.mu.Unlock()
+		cancel()
+		return err
+	}
+	f.cancel = cancel
+	f.shards.Store(&shards)
 	f.mu.Unlock()
 	f.applyDeskOrderbookDemand(desk)
 	// 샤드를 **간격을 두고** 띄운다. 종전에는 전부 같은 순간에 SYN 을 냈는데,
@@ -799,6 +832,7 @@ func (f *Feed) healthPayloadForQuery(query url.Values) (map[string]any, bool) {
 		"status":           status,
 		"ready":            ready,
 		"startup_state":    initState,
+		"ws_sessions":      f.wsSessions.View(),
 		"last_error_class": lastErrClass,
 		"retry_attempt":    f.initRetries.Load(),
 		"next_retry_at":    nextRetryAt,

@@ -112,6 +112,7 @@ type Egress struct {
 	n18Book      *orderguard.PreparedBook
 	orderGuard   *orderguard.Gate
 	coordinator  *Coordinator
+	wsSessions   *wsSessions
 	baseURL      string
 	appKey       string
 	appSecret    string
@@ -227,6 +228,10 @@ func NewEgress(coordinator *Coordinator, dataRoot string) (*Egress, error) {
 	}
 	egress.pool = newProdCredentialState(egress.appKey, egress.appSecret)
 	coordinator.setPool(egress.pool)
+	egress.wsSessions, err = newWSSessions(coordinator, keyFingerprint(egress.appKey))
+	if err != nil {
+		return nil, err
+	}
 	egress.initN18(dataRoot)
 	egress.restoreUnresolvedOrders()
 	journalEntries, err := egress.orderJournal.restore(egress.contracts)

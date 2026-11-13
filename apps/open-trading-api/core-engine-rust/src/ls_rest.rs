@@ -282,6 +282,10 @@ impl LsAuth {
         self.coordinator.ws_token().await
     }
 
+    pub(crate) async fn register_socket_boot(&self) -> Result<(),String> {
+        crate::ls_socket_sessions::SocketSessions::new(self.coordinator.clone())?.ensure_boot().await
+    }
+
     pub async fn websocket_token_after_rejection(&self, rejected: Option<&str>) -> Result<String> {
         self.coordinator.ws_token_after_rejection(rejected).await
     }

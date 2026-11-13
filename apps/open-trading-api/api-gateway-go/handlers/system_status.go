@@ -256,6 +256,7 @@ func marketFeedSystemStatus(d *Deps, checkedAt time.Time) map[string]any {
 	copyInt("recent_errors", "recent_errors")
 	result["feed_mode"] = status["feed_mode"]
 	result["session"] = status["session"]
+	result["ws_sessions"] = sanitizedSocketSessionStatus(status["ws_sessions"])
 	result["status"] = "degraded"
 	if realtimeFeedReachable(status) {
 		result["status"] = "healthy"
@@ -452,4 +453,35 @@ func asNonNegativeInt(value any) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// Connection reservations are visibility facts, not subscription/coverage proof.
+// Keep the receiver's observation time; the background probe time is unrelated.
+func sanitizedSocketSessionStatus(encoded string) map[string]any {
+	unknown := map[string]any{"state": "unconfirmed"}
+	var raw struct {
+		SchemaVersion int    `json:"schema_version"`
+		State         string `json:"state"`
+		Message       string `json:"message"`
+		LastObserved  *struct {
+			SchemaVersion int    `json:"schema_version"`
+			ObservedAt    string `json:"observed_at"`
+			Limit         int    `json:"limit"`
+			Occupied      int    `json:"occupied"`
+			Complete      bool   `json:"complete"`
+		} `json:"last_observed"`
+	}
+	if json.Unmarshal([]byte(encoded), &raw) != nil || raw.SchemaVersion != 1 {
+		return unknown
+	}
+	result := map[string]any{"state": raw.State}
+	if raw.Message != "" {
+		result["message"] = raw.Message
+	}
+	if v := raw.LastObserved; v != nil && v.SchemaVersion == 1 && v.Limit == 3 && v.Occupied >= 0 && v.Occupied <= v.Limit {
+		if _, err := time.Parse(time.RFC3339Nano, v.ObservedAt); err == nil {
+			result["last_observed"] = map[string]any{"observed_at": v.ObservedAt, "occupied": v.Occupied, "limit": v.Limit, "complete": v.Complete}
+		}
+	}
+	return result
 }

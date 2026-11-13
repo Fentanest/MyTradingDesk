@@ -29,6 +29,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	egress.registerN18(mux)
+	egress.registerWSSessions(mux)
 	mux.HandleFunc("GET /v2/capabilities", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, egress.Capabilities())
 	})
@@ -37,25 +38,25 @@ func main() {
 	})
 	mux.HandleFunc("GET /health/ready", func(w http.ResponseWriter, _ *http.Request) {
 		if !egress.orderGuard.Policy.Supported {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ledger": coordinator.LedgerStatus(), "status": "not_ready", "temporary_order_policy": egress.orderGuard.Policy.Readiness()})
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ledger": coordinator.LedgerStatus(), "ws_sessions": egress.wsSessionSnapshot(), "status": "not_ready", "temporary_order_policy": egress.orderGuard.Policy.Readiness()})
 			return
 		}
 		if err := egress.Ready(); err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ledger": coordinator.LedgerStatus(), "status": "not_ready", "error": err.Error()})
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ledger": coordinator.LedgerStatus(), "ws_sessions": egress.wsSessionSnapshot(), "status": "not_ready", "error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ledger": coordinator.LedgerStatus(), "status": "ready", "rate_table": len(coordinator.rates), "transport_contracts": len(egress.contracts), "temporary_order_policy": egress.orderGuard.Policy.Readiness(), "n18_supervised": egress.n18Readiness()})
+		writeJSON(w, http.StatusOK, map[string]any{"ledger": coordinator.LedgerStatus(), "ws_sessions": egress.wsSessionSnapshot(), "status": "ready", "rate_table": len(coordinator.rates), "transport_contracts": len(egress.contracts), "temporary_order_policy": egress.orderGuard.Policy.Readiness(), "n18_supervised": egress.n18Readiness()})
 	})
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		if !egress.orderGuard.Policy.Supported {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ledger": coordinator.LedgerStatus(), "status": "not_ready", "temporary_order_policy": egress.orderGuard.Policy.Readiness()})
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ledger": coordinator.LedgerStatus(), "ws_sessions": egress.wsSessionSnapshot(), "status": "not_ready", "temporary_order_policy": egress.orderGuard.Policy.Readiness()})
 			return
 		}
 		if err := egress.Ready(); err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ledger": coordinator.LedgerStatus(), "status": "not_ready", "error": err.Error()})
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ledger": coordinator.LedgerStatus(), "ws_sessions": egress.wsSessionSnapshot(), "status": "not_ready", "error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ledger": coordinator.LedgerStatus(), "status": "ready", "rate_table": len(coordinator.rates), "transport_contracts": len(egress.contracts), "temporary_order_policy": egress.orderGuard.Policy.Readiness(), "n18_supervised": egress.n18Readiness()})
+		writeJSON(w, http.StatusOK, map[string]any{"ledger": coordinator.LedgerStatus(), "ws_sessions": egress.wsSessionSnapshot(), "status": "ready", "rate_table": len(coordinator.rates), "transport_contracts": len(egress.contracts), "temporary_order_policy": egress.orderGuard.Policy.Readiness(), "n18_supervised": egress.n18Readiness()})
 	})
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
@@ -166,7 +167,9 @@ func (e *Egress) serveWSToken(w http.ResponseWriter, r *http.Request) {
 		RejectedToken string `json:"rejected_token"`
 		// Key selects a realtime subscription key (F1); 0 is the order key. It
 		// is part of the signed body, never a query parameter.
-		Key int `json:"key"`
+		Key             int    `json:"key"`
+		WSSessionSchema int    `json:"ws_session_schema_version"`
+		ProcessBootID   string `json:"process_boot_id"`
 	}
 	if err := json.Unmarshal(body, &request); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid LS WS token request"})
@@ -174,6 +177,22 @@ func (e *Egress) serveWSToken(w http.ResponseWriter, r *http.Request) {
 	}
 	if !e.Authenticate(body, r.Header.Get("X-LS-Signature"), request.Caller) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "invalid LS caller signature"})
+		return
+	}
+	if request.Caller == "ls-socket-probe" || request.Caller == "ls-investor-trkey-verify" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"code": "unsupported_ws_session_caller", "message": "예약 계약 미지원 호출자", "state": "unavailable", "details": map[string]any{"ws_sessions": e.wsSessionSnapshot()}})
+		return
+	}
+	if !validWSOwner(request.Caller) {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "caller is not authorized for an LS WS token"})
+		return
+	}
+	if snapshot, reason := e.validateWSTokenSessionContract(request.Caller, request.ProcessBootID, request.WSSessionSchema); reason != "" {
+		status := http.StatusConflict
+		if reason == "ws_session_owner_unconfirmed" {
+			status = http.StatusServiceUnavailable
+		}
+		writeWSSessionFailure(w, status, reason, snapshot)
 		return
 	}
 	response, err := e.wsTokenForKey(r.Context(), request.Caller, request.Profile, request.Key, request.RejectedToken)

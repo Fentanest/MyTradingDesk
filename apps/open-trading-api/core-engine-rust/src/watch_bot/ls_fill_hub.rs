@@ -207,6 +207,7 @@ pub(super) struct LsFillHub {
     // Kept until central feedback succeeds, including across failed issuance.
     // Never part of events, diagnostics or Debug output.
     rejected_token: Arc<Mutex<Option<String>>>,
+    socket_sessions: Option<Arc<crate::ls_socket_sessions::SocketSessions>>,
     source: FillSource,
 }
 
@@ -223,7 +224,15 @@ impl LsFillHub {
             Ok(FillNoticeMode::Socket) => FillSource::SocketSource,
             Err(error) => FillSource::Invalid(error),
         };
-        Self::with_source(source)
+        let mut hub = Self::with_source(source);
+        if provider == "ls" && matches!(&hub.source, FillSource::SocketSource) {
+            match crate::ls_coordinator::Client::from_env().ok_or_else(|| "LS central socket control unavailable".to_string())
+                .and_then(crate::ls_socket_sessions::SocketSessions::new) {
+                Ok(sessions) => hub.socket_sessions=Some(sessions),
+                Err(error) => hub.source=FillSource::Invalid(error),
+            }
+        }
+        hub
     }
 
     fn with_source(source: FillSource) -> Self {
@@ -231,6 +240,7 @@ impl LsFillHub {
             current: tokio::sync::Mutex::new(Weak::new()),
             sessions: Arc::new(tokio::sync::Semaphore::new(LS_FILL_SESSION_BUDGET)),
             rejected_token: Arc::new(Mutex::new(None)),
+            socket_sessions: None, // Pure fixture constructor; production binds above.
             source,
         }
     }
@@ -305,6 +315,10 @@ impl LsFillHub {
                 .clone()
                 .try_acquire_owned()
                 .map_err(|_| "체결통보 재연결 대기".to_string())?;
+            let reservation = match &self.socket_sessions {
+                Some(sessions) => Some(sessions.reserve().await?),
+                None => None,
+            };
             let token = token.await?;
             {
                 let mut rejected = self
@@ -316,7 +330,7 @@ impl LsFillHub {
                 }
                 *rejected = None;
             }
-            Some((token, permit))
+            Some((token, permit, reservation))
         } else {
             None
         };
@@ -334,7 +348,7 @@ impl LsFillHub {
         connection.request(tr_cd);
         let task = match &self.source {
             FillSource::SocketSource => {
-                let (token, permit) = socket_auth.expect("socket auth prepared");
+                let (token, permit, reservation) = socket_auth.expect("socket auth prepared");
                 tokio::spawn(run_connection(
                     ws_url.to_string(),
                     token,
@@ -344,6 +358,7 @@ impl LsFillHub {
                     connection.registered.clone(),
                     connection.closed.clone(),
                     self.rejected_token.clone(),
+                    reservation,
                     permit,
                 ))
             }
@@ -410,6 +425,7 @@ async fn run_connection(
     registered: Arc<Mutex<BTreeSet<String>>>,
     closed: Arc<AtomicBool>,
     rejected_token: Arc<Mutex<Option<String>>>,
+    mut reservation: Option<crate::ls_socket_sessions::SocketReservation>,
     _permit: tokio::sync::OwnedSemaphorePermit,
 ) {
     let error = serve(
@@ -419,6 +435,7 @@ async fn run_connection(
         &mut register_rx,
         &requested,
         &registered,
+        reservation.as_mut(),
     )
     .await;
     if error == LS_TOKEN_REJECTED {
@@ -428,6 +445,26 @@ async fn run_connection(
     let _ = tx.send(LsFillEvent::Closed(error));
 }
 
+type FillSocket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+struct ReservedSocket<'a> {
+    socket:Option<FillSocket>,
+    reservation:Option<&'a mut crate::ls_socket_sessions::SocketReservation>,
+}
+impl std::ops::Deref for ReservedSocket<'_> {
+    type Target=FillSocket;
+    fn deref(&self)->&FillSocket {self.socket.as_ref().expect("live socket")}
+}
+impl std::ops::DerefMut for ReservedSocket<'_> {
+    fn deref_mut(&mut self)->&mut FillSocket {self.socket.as_mut().expect("live socket")}
+}
+impl Drop for ReservedSocket<'_> {
+    fn drop(&mut self) {
+        // Drop the unique TCP/TLS owner before publishing a completed close.
+        drop(self.socket.take());
+        if let Some(lease)=self.reservation.as_deref_mut() {lease.socket_closed();}
+    }
+}
+
 async fn serve(
     ws_url: &str,
     token: &str,
@@ -435,11 +472,14 @@ async fn serve(
     register_rx: &mut mpsc::UnboundedReceiver<String>,
     requested: &Mutex<BTreeSet<String>>,
     registered: &Mutex<BTreeSet<String>>,
+    mut reservation: Option<&mut crate::ls_socket_sessions::SocketReservation>,
 ) -> String {
-    let (mut socket, _) = match connect_async(ws_url).await {
+    let (socket, _) = match connect_async(ws_url).await {
         Ok(connected) => connected,
         Err(error) => return format!("LS fill websocket connect failed: {error}"),
     };
+    if let Some(lease) = reservation.as_deref_mut() { lease.opened(); }
+    let mut socket = ReservedSocket { socket:Some(socket), reservation };
     // Account registrations are serialized: the ACK names no TR. After the
     // first missed ACK on this socket, anonymous ACKs are ambiguous (a late
     // ACK of the timed-out TR looks like the next TR's): nothing is attributed
@@ -1438,6 +1478,56 @@ mod tests {
 
     async fn token() -> Result<String, String> {
         Ok("fixture-token".to_string())
+    }
+
+    #[tokio::test]
+    async fn n6_shared_capacity_denial_does_not_fetch_token_or_open_socket() {
+        use axum::{http::StatusCode, response::IntoResponse};
+        let app=axum::Router::new().route("/v2/ws-sessions",axum::routing::post(|axum::Json(q):axum::Json<Value>|async move {
+            let boot=q["boot_id"].as_str().unwrap();
+            let mut snapshot=json!({"schema_version":1,"limit":3,"occupied":0,"complete":true,"owners":{"core-engine":boot,"ls-market-feed":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"slots":[]});
+            if q["action"]=="reserve" {
+                snapshot["occupied"]=json!(3);
+                snapshot["slots"]=json!([
+                    {"caller":"ls-market-feed","boot_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","slot":"0","revision":1,"state":"reserved"},
+                    {"caller":"ls-market-feed","boot_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","slot":"1","revision":2,"state":"reserved"},
+                    {"caller":"ls-market-feed","boot_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","slot":"2","revision":3,"state":"reserved"}
+                ]);
+                return (StatusCode::CONFLICT,axum::Json(json!({"code":"ws_session_capacity_unavailable","details":{"ws_sessions":snapshot}}))).into_response();
+            }
+            axum::Json(snapshot).into_response()
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let control = crate::ls_socket_sessions::SocketSessions::new(
+            crate::ls_coordinator::Client::test_core_fixture(format!(
+                "http://{}",
+                listener.local_addr().unwrap()
+            )),
+        )
+        .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let ls = fake_ls().await;
+        let mut hub = socket_hub();
+        hub.socket_sessions = Some(control);
+        let token_polled = Arc::new(AtomicBool::new(false));
+        let polled = token_polled.clone();
+        let result = hub
+            .subscribe(&ls.url, "SC1", async move {
+                polled.store(true, Ordering::SeqCst);
+                Err("token must not be fetched".into())
+            })
+            .await;
+        match result {
+            Err(error) => assert!(
+                error.contains("연결 한도 사용 중") && error.contains("3/3"),
+                "{error}"
+            ),
+            Ok(_) => panic!("capacity denial opened a connection"),
+        }
+        assert!(!token_polled.load(Ordering::SeqCst));
+        assert_eq!(ls.connections.load(Ordering::SeqCst), 0);
+        assert!(ls.registrations.lock().unwrap().is_empty());
+        server.abort();
     }
 
     #[tokio::test]

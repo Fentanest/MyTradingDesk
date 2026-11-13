@@ -71,6 +71,7 @@ mod kis_rest;
 mod kis_ws;
 mod ls_api;
 mod ls_coordinator;
+mod ls_socket_sessions;
 mod ls_overseas_chart;
 mod ls_rest;
 mod master;
@@ -184,6 +185,12 @@ async fn engine_main() -> i32 {
         }
     };
     let state = Arc::new(engine);
+    // Also register the zero-socket gateway mode after acquiring WTS ownership.
+    if let Some(auth) = &state.ls_auth {
+        if let Err(error) = auth.register_socket_boot().await {
+            tracing::warn!(%error, "LS socket owner boot remains unconfirmed");
+        }
+    }
     state.watch_bot.bootstrap(state.clone()).await;
     watch_bot::spawn_realtime_demand_export(state.clone());
 
