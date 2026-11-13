@@ -201,6 +201,8 @@ export type DeskCandle = {
     query_as_of?: string | null;
     /** Trade time of the last after-hours row; null when the server does not know it. */
     quoted_at?: string | null };
+  /** Send number (nextKrDisplaySeq) of the request that produced `dailyDisplay`; orders its answers. */
+  dailyDisplaySeq?: number;
   /**
    * 진행 중(미확정) 봉 — 오늘 일봉이거나 아직 끝나지 않은 주/월/연 버킷.
    * 게이트웨이 `daily-candles` 가 실어 주는 서버 권위 표식이다(`DailyLiveBar`).

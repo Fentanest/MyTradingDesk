@@ -6,6 +6,7 @@ import type { DeskCandle } from "@/components/markets/shared/desk/types";
 import { normalizeChartCandles, projectChartView, projectChartSeries } from "@/components/markets/shared/desk/live/chart-projection";
 import { planChartRequest } from "@/components/markets/shared/desk/live/chart-request";
 import { toDeskCandles, usMinuteGridExact } from "@/components/markets/shared/desk/live/us";
+import { nextKrDisplaySeq } from "@/components/markets/shared/desk/live/kr-daily-display";
 
 export function deskHistoryRange(before: number, timeframe: string, market: "kr" | "us", tradingDate?: string) {
   return planChartRequest({ market, timeframe, before, tradingDate, limit: 2000 }).range!;
@@ -44,6 +45,7 @@ export async function getDeskHistorySeries(args: DeskHistoryRequest, options?: A
   const params = new URLSearchParams({ market: args.session, period: args.timeframe, ...(!minute ? { from: range.from } : {}), to: range.to, limit: String(limit) });
   // With no from, the gateway selects its two preceding open dates from the
   // server calendar. A fixed calendar-day page can be entirely a holiday.
+  const displaySeq = nextKrDisplaySeq(); // after-hours display order: this request's send number
   const response = await apiGet<DailyLiveCandlesResponse | MinuteCandlesResponse>(
     `/api/markets/realtime/${minute ? "minute" : "daily"}-candles/${encodeURIComponent(args.code)}?${params}`, options);
   if (response.empty_kind === "history_backfill") throw new Error("과거 봉 채우는 중 — 다시 조회해 주세요");
@@ -51,7 +53,7 @@ export async function getDeskHistorySeries(args: DeskHistoryRequest, options?: A
   const expected = ({ J: "krx", NX: "nxt", UN: "unified" } as Record<string, string>)[args.session];
   if (response.venue !== expected) throw new Error("과거 시세 조회 실패");
   const official = normalizeChartCandles(response.candles.map(bar => ({ time: bar.ts, open: bar.o, high: bar.h, low: bar.l, close: bar.c, volume: bar.v,
-    ...("daily_display" in bar ? { dailyDisplay: bar.daily_display } : {}),
+    ...("daily_display" in bar ? { dailyDisplay: bar.daily_display, dailyDisplaySeq: displaySeq } : {}),
     ...("finality" in bar ? { finality: bar.finality, evidenceState: bar.finality } : {}),
   })));
   return historyView(input ? input.minutes.map(({candle, session, trading_date, finality}) => ({

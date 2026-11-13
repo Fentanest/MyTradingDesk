@@ -1,9 +1,11 @@
 import { getDailyLiveCandles, type SessionQuoteMarket } from "@/lib/api/market";
 import { registerWebSessionCache, webSessionGeneration } from "@/lib/api/web-session";
 import { waitForDeskRequest, withDeskRequestTimeout } from "./request-timeout";
+import { nextKrDisplaySeq } from "./kr-daily-display";
 
 type Read = {
-  promise: ReturnType<typeof getDailyLiveCandles>;
+  /** displaySeq: send number of this request (after-hours display order). */
+  promise: Promise<Awaited<ReturnType<typeof getDailyLiveCandles>> & { displaySeq: number }>;
   controller: AbortController;
   waiters: number;
 };
@@ -26,11 +28,12 @@ export async function sharedKrDailyRequest(
   let read = pending.get(key);
   if (!read) {
     const controller = new AbortController();
+    const displaySeq = nextKrDisplaySeq();
     read = {
       controller,
       waiters: 0,
       promise: withDeskRequestTimeout(controller.signal, requestSignal =>
-        getDailyLiveCandles(code, market, period, undefined, { signal: requestSignal })),
+        getDailyLiveCandles(code, market, period, undefined, { signal: requestSignal })).then(response => ({ ...response, displaySeq })),
     };
     pending.set(key, read);
     const current = read;

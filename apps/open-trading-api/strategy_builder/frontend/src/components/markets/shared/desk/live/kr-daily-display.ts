@@ -36,78 +36,76 @@ const finished = (d: KrDailyDisplay) => d.after_close != null || d.reason === "�
 const soFar = (d: KrDailyDisplay) => d.after_close == null && d.reason === "장후 거래 아직 없음";
 
 /**
- * What the after view shows per bar time, the server-time stamp of each kept finished answer,
- * and the dates whose later re-query failed.
+ * One send counter for every request that can carry after-hours displays (the shared daily
+ * poll, history pages and the after view's range requests): the order of answers is the order
+ * in which the screen sent the requests that produced them.
  */
-export type KrAfterKept = { byTime: ReadonlyMap<number, KrDailyDisplay>; stamps: ReadonlyMap<number, number>; refreshFailed: ReadonlySet<number> };
-export const NO_KR_AFTER_KEPT: KrAfterKept = { byTime: new Map(), stamps: new Map(), refreshFailed: new Set() };
+let krDisplaySeq = 0;
+export const nextKrDisplaySeq = () => ++krDisplaySeq;
+
+/**
+ * What the after view shows per bar time, plus the send number of the request behind it:
+ * `formalSeq` for a finished answer shown, `shownSeq` for a non-finished display shown when
+ * there is no finished answer, and `refreshFailed` (date -> send number of the latest failed
+ * request after the shown finished answer), kept whether or not a value is shown.
+ */
+export type KrAfterKept = {
+  byTime: ReadonlyMap<number, KrDailyDisplay>;
+  formalSeq: ReadonlyMap<number, number>;
+  shownSeq: ReadonlyMap<number, number>;
+  refreshFailed: ReadonlyMap<number, number>;
+};
+export const NO_KR_AFTER_KEPT: KrAfterKept = { byTime: new Map(), formalSeq: new Map(), shownSeq: new Map(), refreshFailed: new Map() };
 
 /** Shown for every date of a range request that failed (HTTP/transport), until a finished answer. */
 export const KR_RANGE_FAILED: KrDailyDisplay = { after_high: null, after_low: null, after_close: null, reason: "미확보(장후 범위 조회 실패)", query_as_of: null, quoted_at: null };
 
 /**
- * Server-time stamp of a finished answer for the date of bar `time`: its query_as_of. The
- * server's query time for a date is never after that date's 20:30 KST cutoff (it asks with
- * min(now, cutoff)), and it answers "beyond range" (no query time) only a year after the date,
- * so an answer without query time is stamped just after the date's cutoff: after every dated
- * answer the server can give for that date. Defined from the answer and its date alone.
+ * Fold answers into what the after view shows. Each answer carries the send number of the
+ * request that produced it (a cached poll/history row folded again keeps its original number,
+ * so it is not a newer answer). Per date:
+ *  - a finished answer (value / confirmed no-trade / beyond range) from a request sent after
+ *    the shown finished answer's request replaces it — whatever the server said before
+ *    (beyond range, then a value again after a server clock step back, included); an answer
+ *    from an earlier request that arrives late changes nothing. query_as_of is not used here;
+ *  - a failed request (HTTP failure or a failure answer) sent after the shown finished answer
+ *    marks the date, with or without a shown value; only a finished answer from a request sent
+ *    after the failing one clears the mark. With no finished answer, the failure is shown;
+ *  - in-progress ("미확보(불러오는 중)") and "장후 거래 아직 없음" answers never change a
+ *    finished answer or a failure: in-progress only fills a date showing nothing, "아직 없음"
+ *    replaces an older in-progress/아직 없음 display of a date that has neither.
  */
-function krAnswerStamp(time: number, d: KrDailyDisplay): number {
-  const queried = d.query_as_of ? Date.parse(d.query_as_of) : NaN;
-  if (Number.isFinite(queried)) return queried;
-  const date = krRowDate(time);
-  return Date.UTC(Number(date.slice(0, 4)), Number(date.slice(4, 6)) - 1, Number(date.slice(6, 8)), 11, 30) + 1; // 20:30 KST
-}
-
-/**
- * Fold answers received now into what the after view keeps showing. The caller passes only
- * answers newly received (range responses; poll/history rows not seen in the previous rows);
- * a cached row folded again is not a receipt. Order of a date's display:
- *  - a newly received finished answer (value / confirmed no-trade / beyond range) replaces the
- *    kept finished answer, unless its server-time stamp is earlier — then it is an old answer
- *    that arrived late and is ignored (equal stamps: the later receipt wins);
- *  - an in-progress answer ("미확보(불러오는 중)") changes nothing already kept (value or failure);
- *  - "장후 거래 아직 없음" (open window) fills a date that has no finished answer;
- *  - a failed (re-)query of a date that shows an answer keeps the answer and marks the date;
- *    only a finished answer for that date clears the mark.
- */
-export function keepKrDailyDisplay(prev: KrAfterKept, incoming: Iterable<readonly [number, KrDailyDisplay]>): KrAfterKept {
-  let byTime = prev.byTime as Map<number, KrDailyDisplay>, stamps = prev.stamps as Map<number, number>, failed = prev.refreshFailed as Set<number>, copied = false;
-  const write = () => { if (!copied) { byTime = new Map(byTime); stamps = new Map(stamps); failed = new Set(failed); copied = true; } };
-  for (const [time, d] of incoming) {
-    const kept = byTime.get(time);
-    if (d.after_close == null && d.reason === LOADING) {
-      if (!kept) { write(); byTime.set(time, d); }
-    } else if (finished(d)) {
-      const stamp = krAnswerStamp(time, d);
-      const keptStamp = kept && finished(kept) ? stamps.get(time) : undefined;
-      if (keptStamp === undefined || stamp >= keptStamp) { write(); byTime.set(time, d); stamps.set(time, stamp); failed.delete(time); }
+export function keepKrDailyDisplay(prev: KrAfterKept, incoming: Iterable<readonly [number, KrDailyDisplay, number]>): KrAfterKept {
+  let byTime = prev.byTime as Map<number, KrDailyDisplay>, formalSeq = prev.formalSeq as Map<number, number>;
+  let shownSeq = prev.shownSeq as Map<number, number>, failed = prev.refreshFailed as Map<number, number>, copied = false;
+  const write = () => { if (!copied) { byTime = new Map(byTime); formalSeq = new Map(formalSeq); shownSeq = new Map(shownSeq); failed = new Map(failed); copied = true; } };
+  for (const [time, d, seq] of incoming) {
+    const formal = formalSeq.get(time) ?? -Infinity, failure = failed.get(time);
+    if (finished(d)) {
+      if (seq <= formal) continue;
+      write(); byTime.set(time, d); formalSeq.set(time, seq); shownSeq.delete(time);
+      if (failure !== undefined && seq > failure) failed.delete(time);
+    } else if (d.after_close == null && d.reason === LOADING) {
+      if (!byTime.has(time)) { write(); byTime.set(time, d); shownSeq.set(time, seq); }
     } else if (soFar(d)) {
-      if (!kept || !finished(kept)) { write(); byTime.set(time, d); }
-    } else if (kept && (finished(kept) || soFar(kept))) {
-      if (!failed.has(time)) { write(); failed.add(time); }
-    } else if (kept !== d) {
-      write(); byTime.set(time, d);
+      if (formal === -Infinity && failure === undefined && seq > (shownSeq.get(time) ?? -Infinity)) { write(); byTime.set(time, d); shownSeq.set(time, seq); }
+    } else if (seq > formal && (failure === undefined || seq > failure)) {
+      write(); failed.set(time, seq);
+      if (formal === -Infinity) { byTime.set(time, d); shownSeq.set(time, seq); }
     }
   }
-  return copied ? { byTime, stamps, refreshFailed: failed } : prev;
+  return copied ? { byTime, formalSeq, shownSeq, refreshFailed: failed } : prev;
 }
 
-/** Display objects the rows already carry (live poll / history page), by bar time. */
-export const krRowDisplays = (rows: readonly DeskCandle[]) => rows.flatMap(row => row.dailyDisplay ? [[row.time, row.dailyDisplay] as const] : []);
-
-/** Only displays received since `before`: a cached history/poll row folded again is not a new answer. */
-export function krNewRowDisplays(before: readonly DeskCandle[], rows: readonly DeskCandle[]) {
-  const seen = new Set(before.map(row => row.dailyDisplay));
-  return krRowDisplays(rows).filter(([, d]) => !seen.has(d));
-}
+/** Displays the rows carry (live poll / history page) with their request's send number. */
+export const krRowDisplays = (rows: readonly DeskCandle[]) => rows.flatMap(row => row.dailyDisplay ? [[row.time, row.dailyDisplay, row.dailyDisplaySeq ?? 0] as const] : []);
 
 /**
  * After view: which shown days still draw the regular-session candle because no after-hours
  * value is known, and why. A confirmed no-trade day ("장후 거래 없음") is not missing — its
  * after-hours candle is the regular one. A row with no display at all is still being acquired.
  */
-export function krAfterViewStatus(rows: readonly DeskCandle[], refreshFailed: ReadonlySet<number> = new Set()): { warning: string | null; title: string; basis: string | null } {
+export function krAfterViewStatus(rows: readonly DeskCandle[], refreshFailed: { has(time: number): boolean } = new Set<number>()): { warning: string | null; title: string; basis: string | null } {
   let loading = 0, unavailable = 0, outOfRange = 0, soFar = 0;
   const reasons = new Set<string>();
   let basis: string | null = null;

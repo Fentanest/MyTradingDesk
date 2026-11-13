@@ -595,7 +595,7 @@ async function fetchDailyCandles(code: string, session: DeskLiveSession, period:
   const market = selectedSessionMarket(session)[0];
   const live = await sharedKrDailyRequest(code, market, period, signal);
   const rows = (live.candles ?? []).map(bar => ({time: bar.ts, open: bar.o, high: bar.h, low: bar.l,
-    close: bar.c, volume: bar.v, unsettled: bar.unsettled, provisional: bar.provisional, dailyDisplay: bar.daily_display}));
+    close: bar.c, volume: bar.v, unsettled: bar.unsettled, provisional: bar.provisional, dailyDisplay: bar.daily_display, dailyDisplaySeq: live.displaySeq}));
   return krChartSeries(market, ({D:"일봉", W:"주봉", M:"월봉", Y:"연봉"})[period], rows, live);
 }
 
