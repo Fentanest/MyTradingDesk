@@ -434,8 +434,8 @@ type kisFrame struct {
 }
 
 // receiveKIS reads KIS messages and hands them to the shared frame handler.
-func (s *Shard) receiveKIS(ctx context.Context, conn *websocket.Conn, generation uint64, writers *writerGeneration) error {
-	reads := s.trackSocketReads(conn, generation)
+func (s *Shard) receiveKIS(ctx context.Context, conn *websocket.Conn, generation uint64, writers *writerGeneration, probes ...*socketProbe) error {
+	reads := s.trackSocketReads(conn, generation, probes...)
 	defer reads.restore()
 	lastRead := time.Now()
 	for {
@@ -481,7 +481,7 @@ func (s *Shard) receiveKIS(ctx context.Context, conn *websocket.Conn, generation
 // echoed as text.
 func (s *Shard) replyKISPing(conn *websocket.Conn, raw []byte) error {
 	if len(raw) <= 125 {
-		return conn.WriteControl(websocket.PongMessage, raw, time.Now().Add(5*time.Second))
+		return conn.WriteControl(websocket.PongMessage, raw, time.Now().Add(socketControlWriteWait))
 	}
 	return s.writeText(conn, raw)
 }

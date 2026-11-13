@@ -4,6 +4,7 @@
  * decision and its overlay) and the panel's pure live-tick function (the
  * exact datum handed to series.update / volume.update).
  */
+import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import Module, { createRequire } from "node:module";
 import test from "node:test";

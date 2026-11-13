@@ -8,6 +8,8 @@ const config = defineConfig({
   },
   fullyParallel: false,
   workers: 1,
+  // 대상 주소가 없으면 실행 전에 실패한다(가동 웹 관문을 암묵적 기본값으로 쓰지 않음).
+  globalSetup: "./support/require-target.ts",
   reporter: "list",
   use: {
     headless: true,

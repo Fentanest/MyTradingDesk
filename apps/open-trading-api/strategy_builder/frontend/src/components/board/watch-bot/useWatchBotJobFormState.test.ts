@@ -1,5 +1,6 @@
 // 신 워치봇 잡 폼 순수 함수 테스트 — §4-6 상호의존 검증 3종 + 요약/diff 비교 +
 // config↔폼 매핑. UI 없이 node --test 로 실행된다(폼/테스트 공용 계약 고정).
+import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import test from "node:test";
 

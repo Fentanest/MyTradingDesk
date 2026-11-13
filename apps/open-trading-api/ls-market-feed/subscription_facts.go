@@ -40,6 +40,7 @@ type subscriptionGenerationFacts struct {
 	LastRead             *atomic.Int64
 	UnavailableRecords   uint64
 	ACKHistoryIncomplete bool
+	Probe                *socketProbeStats
 	Discard              subscriptionDiscard
 }
 type subscriptionFactWire struct {
@@ -63,6 +64,7 @@ type subscriptionFactWire struct {
 	subscriptionDiscard
 }
 type subscriptionGenerationWire struct {
+	subscriptionProbeWire
 	GenerationID     string  `json:"generation_id"`
 	ProcessBootID    string  `json:"process_boot_id"`
 	ShardID          int     `json:"shard_id"`
@@ -452,10 +454,10 @@ func (s *observationStore) SubscriptionFacts() subscriptionFactsSnapshot {
 	for _, g := range s.generations {
 		f := g.facts
 		out.UnavailableRegistrations += f.UnavailableRecords
-		out.Generations = append(out.Generations, subscriptionGenerationWire{GenerationID: subscriptionGenerationID(s.bootID, f.ShardID, f.SocketGeneration), ProcessBootID: s.bootID, ShardID: f.ShardID, SocketGeneration: f.SocketGeneration, StartedAt: wireTime(f.StartedAt), EndedAt: wireTime(f.EndedAt), EndReason: f.EndReason, LastReadAt: atomicFactTime(f.LastRead), subscriptionDiscard: f.Discard})
+		out.Generations = append(out.Generations, subscriptionGenerationWire{GenerationID: subscriptionGenerationID(s.bootID, f.ShardID, f.SocketGeneration), ProcessBootID: s.bootID, ShardID: f.ShardID, SocketGeneration: f.SocketGeneration, StartedAt: wireTime(f.StartedAt), EndedAt: wireTime(f.EndedAt), EndReason: f.EndReason, LastReadAt: atomicFactTime(f.LastRead), subscriptionDiscard: f.Discard, subscriptionProbeWire: probeWire(f.Probe)})
 	}
 	for _, f := range s.endedFactGenerations {
-		out.Generations = append(out.Generations, subscriptionGenerationWire{GenerationID: subscriptionGenerationID(s.bootID, f.ShardID, f.SocketGeneration), ProcessBootID: s.bootID, ShardID: f.ShardID, SocketGeneration: f.SocketGeneration, StartedAt: wireTime(f.StartedAt), EndedAt: wireTime(f.EndedAt), EndReason: f.EndReason, LastReadAt: atomicFactTime(f.LastRead), subscriptionDiscard: f.Discard})
+		out.Generations = append(out.Generations, subscriptionGenerationWire{GenerationID: subscriptionGenerationID(s.bootID, f.ShardID, f.SocketGeneration), ProcessBootID: s.bootID, ShardID: f.ShardID, SocketGeneration: f.SocketGeneration, StartedAt: wireTime(f.StartedAt), EndedAt: wireTime(f.EndedAt), EndReason: f.EndReason, LastReadAt: atomicFactTime(f.LastRead), subscriptionDiscard: f.Discard, subscriptionProbeWire: probeWire(f.Probe)})
 	}
 	for _, r := range s.records {
 		if r.Channel == "trade" || r.Channel == "quote" {
