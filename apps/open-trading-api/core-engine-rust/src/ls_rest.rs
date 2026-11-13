@@ -282,6 +282,10 @@ impl LsAuth {
         self.coordinator.ws_token().await
     }
 
+    pub async fn websocket_token_after_rejection(&self, rejected: Option<&str>) -> Result<String> {
+        self.coordinator.ws_token_after_rejection(rejected).await
+    }
+
     async fn send_coordinated(
         &self,
         request: CoordinatedRequest<'_>,
