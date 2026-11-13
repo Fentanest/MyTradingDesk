@@ -1,4 +1,5 @@
 // Reviewer reproduction (AUTH-04-F2 N1 remainder), kept with its normal expectation.
+import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { checkWebSession, endWebSession, clearWebSessionCaches, getWebSessionView } from "./web-session";

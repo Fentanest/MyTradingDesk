@@ -70,17 +70,23 @@ pub(super) fn persist_received(root: &str, request: &Request, batch: &provider::
     provider::normalize(root, request, &mut normalized)?;
     let dir = Path::new(root).join("history-cache");
     let path = dir.join(format!("{}.json", request.key.file_id()?));
-    let previous = load(&path, &request.key)?;
+    let previous = load_request(&path, request)?;
     let first_supplied_ts = previous.as_ref().and_then(|s| s.first_supplied_ts);
     let mut bars = previous.map(|s| s.bars.into_iter().map(|c| (c.ts, c)).collect::<BTreeMap<_, _>>())
         .unwrap_or_default();
-    bars.extend(normalized.bars);
+    bars.extend(normalized.bars.iter().map(|(ts,c)|(*ts,*c)));
     let first_supplied_ts = first_supplied_ts.into_iter().chain(bars.keys().next().copied()).min();
     let mut bars = bars.into_values().collect::<Vec<_>>();
+    if request.key.timeframe=="1m" {
+        let coverage=segments::Coverage{from:request.from,to:request.to,as_of:request.as_of,
+            complete:pending.is_none() && normalized.failure.is_none()};
+        segments::write_received(root,request,&normalized,Some(coverage))?;
+        return Ok(bars);
+    }
     if bars.len() > MAX_BARS { bars.drain(..bars.len() - MAX_BARS); }
     if !bars.is_empty() {
         save(&dir, &path, &Saved { key: request.key.clone(), bars: bars.clone(),
-            pending_before: pending, covered_from: None, first_supplied_ts, krx_finality_version: 0 })?;
+            pending_before: pending, covered_from: None, first_supplied_ts, krx_finality_version: 0, received_at: BTreeMap::new(), })?;
     }
     Ok(bars)
 }
@@ -216,7 +222,7 @@ impl Acquisition {
                     {
                         let path = Path::new(&self.root).join("history-cache")
                             .join(format!("{}.json", self.request.key.file_id().expect("validated key")));
-                        match load(&path, &self.request.key) {
+                        match load_request(&path, &self.request) {
                             Ok(Some(saved)) => for c in saved.bars {
                                 if provider::bar_date(&self.request.key, c.ts).is_ok_and(|d|
                                     (self.request.from..=self.request.to).contains(&d)) {
@@ -410,7 +416,7 @@ async fn execute(state: Arc<crate::state::EngineState>, r: Request, input: contr
 pub(super) fn received_after_expiry(root: &str, request: &Request) -> Result<Response> {
     let mut response = Response::new(request).fail(Health::QueryFailed, "history_consumer_expired");
     let path = Path::new(root).join("history-cache").join(format!("{}.json", request.key.file_id()?));
-    if let Some(saved) = load(&path, &request.key)? {
+    if let Some(saved) = load_request(&path, request)? {
         response.bars = saved.bars.into_iter().filter(|c|
             c.ts <= request.as_of.timestamp() && provider::bar_date(&request.key, c.ts).is_ok_and(|d| (request.from..=request.to).contains(&d)))
             .map(|c| observed_bar(request, c)).collect::<Result<_>>()?;

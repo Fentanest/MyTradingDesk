@@ -1,3 +1,4 @@
+import "@/test-support/network-isolation";
 import { domainScopeSession, KR_RULES, US_RULES } from "./market-rules";
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -49,7 +50,7 @@ for (const market of ['kr', 'us']) test(`${market} entry waits for same-generati
 
 });
 
-test('actual flow runner aborts and fences stale REST/SSE after closing or changing context', async () => {
+test('actual flow runner aborts and fences stale REST/SSE after closing or changing context', async t => {
   const start = source.indexOf('  const runDomain = useCallback(');
   const js = ts.transpile(source.slice(start, source.indexOf('\n  // 정식 경로', start)), { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None });
   let scope = { identity: '005930', session: 'J', chartIdentity: 'D', executionIdentity: '', flowActive: true };
@@ -59,9 +60,10 @@ test('actual flow runner aborts and fences stale REST/SSE after closing or chang
   const create = new Function('domainScopeSession', 'useCallback', 'adapter', 'apply', 'fail', 'makeCtx', 'TodayResponseFence', 'responseStillCurrent', 'performance', 'window', 'document', 'HIDDEN_VISIBILITY_STATE', 'requestScope', 'deskDomainTimeoutMs', 'withDeskRequestTimeout', js + ';return runDomain;');
   const runner = create(domainScopeSession, (f: unknown) => f, { market: 'kr', rules: KR_RULES, intervals: {} }, () => applied++, () => {}, () => ({ code: scope.identity, session: scope.session }), TodayResponseFence, responseStillCurrent, performance, browser, doc, 'hidden', { get current() { return scope; } }, deskDomainTimeoutMs, withDeskRequestTimeout);
   const cleanup = runner('flow', (ctx: { signal: AbortSignal }) => { signal = ctx.signal; return new Promise(r => { resolve = r; }); });
+  t.after(cleanup); // also on a failed assertion: the open request keeps its 20s deadline timer otherwise
   scope = { ...scope, flowActive: false }; cleanup(); assert.equal(signal?.aborted, true);
   resolve({ overlay: {} }); await flush(); assert.equal(applied, 0);
-  scope = { ...scope, flowActive: true }; const cleanup2 = runner('flow', () => new Promise(r => { resolve = r; }));
+  scope = { ...scope, flowActive: true }; const cleanup2 = runner('flow', () => new Promise(r => { resolve = r; })); t.after(cleanup2);
   scope = { ...scope, identity: '000660', session: 'NX' }; resolve({ overlay: {} }); await flush(); assert.equal(applied, 0); cleanup2();
   const flowStart = source.lastIndexOf('  useEffect(() => {', source.indexOf('    if (!flowReady) return;'));
   const flowEnd = source.indexOf('\n  useEffect(() => {\n    if (!ready) return;\n    return runDomain("news"', flowStart);
@@ -70,6 +72,7 @@ test('actual flow runner aborts and fences stale REST/SSE after closing or chang
   let starts = 0; let streams = 0; let late!: (patch: unknown, at: string) => void; const closes: (() => void)[] = [];
   const adapter = { fetchFlow: () => {}, openFlowStream: (_ctx: unknown, callback: typeof late) => { streams++; late = callback; return () => {}; } };
   const invoke = (active: boolean) => effects((fn: () => (() => void) | void) => { const close = fn(); if (close) closes.push(close); }, active, 'kr', () => {}, () => { starts++; return () => {}; }, adapter, true, 'NX', () => ({}), { get current() { return scope; } }, () => applied++);
+  t.after(() => closes.forEach(close => close()));
   invoke(false); assert.equal(starts + streams, 0);
   invoke(true); assert.equal(starts, 1); assert.equal(streams, 1);
   closes.forEach(close => close()); late({}, 'later'); assert.equal(applied, 0);
@@ -94,7 +97,7 @@ test('flow cancellation reaches HTTP and prevents follow-up requests', async () 
     const request = krDeskLiveAdapter.fetchFlow!({ code: '009150', session: 'J', timeframe: 'D', signal: controller.signal });
     await flush(); controller.abort(); await assert.rejects(request);
     assert.equal(observed?.aborted, true); assert.equal(requests, 1);
-  } finally { globalThis.fetch = original; }
+  } finally { controller.abort(); globalThis.fetch = original; }
 });
 
 test('peer and flow consumers distinguish unrequested, loading, empty and failed', () => {

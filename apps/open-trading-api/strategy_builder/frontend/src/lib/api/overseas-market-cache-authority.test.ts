@@ -1,6 +1,7 @@
 /** N17: consume exact bytes emitted by the registered Go stale handler. Keep
  * rows/acquisition facts and historical wire; expired current authority cannot enter the cache.
  * A synthetic JSON mock with independently invented mapping was rejected. */
+import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";

@@ -381,6 +381,14 @@ KIS WebSocket 통보는 암호화될 수 있으므로:
 
 ## 10. 긴급 API 변경사항 (2026-09-14 반영)
 
+### 국내 현금 스톱지정가 주문 (2026-11-13 첨부 원문 재확인)
+
+- `attachments/kis/kis_api_collection-20261111.xlsx`의 **주식주문(현금)** 시트 `G34`: KRX와 NXT 모두 `ORD_DVSN=22`가 스톱지정가다. `00`은 일반 지정가이며 손절 주문의 대체값이 아니다. SOR 코드표에는 `22`가 없다.
+- 같은 시트 `G37`: `CNDT_PRIC`는 **스탑지정가호가 주문(ORD_DVSN이 22) 사용 시에만 필수**다. `ORD_UNPR`는 지정가격, `CNDT_PRIC`는 조건가격이며 두 필드를 혼동하지 않는다. 코드와 조건가격을 함께 검증하고, 환경변수로 일반 지정가로 바꾸지 않는다.
+- 같은 시트 `G22`: 매도 구TR `TTTC0801U` → 신TR `TTTC0011U` 안내가 있다. 이 문단은 주문 유형 확인이며 TR 전환을 별도로 시행한 기록은 아니다.
+- 현금 주문 응답 `B44:B46`은 `KRX_FWDG_ORD_ORGNO`, `ODNO`, `ORD_TMD`뿐이다. 이 응답만으로 스톱 조건이 별도로 등록됐음을 재확인할 필드는 없다. 일별주문체결조회에는 주문구분·스톱조건가격, 실시간 주문체결통보에는 `ODER_KIND`·`ORD_COND_PRC`가 있으므로 접수번호만으로 이 필드의 확인을 했다고 표시하지 않는다.
+- 원문 JSON `apps/open-trading-api/tr_registry.json`의 `order_cash` 항목과 공식 ZIP `attachments/kis/main-20261111.zip`의 `examples_llm/domestic_stock/order_cash/order_cash.py`도 `ORD_DVSN`·`CNDT_PRIC`를 별도 전달한다. 정확한 `22` 값과 조건부 필수 여부는 위 XLSX 코드표를 근거로 한다.
+
 ### 10.1 주식주문 (현금/신용/정정취소) 필드 `ORD_DVSN` 신규 추가
 주문 유형코드(`ORD_DVSN`) 값 목록에 다음이 명시적으로 추가되었습니다.
 

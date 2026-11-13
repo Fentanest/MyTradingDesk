@@ -28,6 +28,7 @@ type lastKnownPriceDTO struct {
 	PollIntervalMs              int64   `json:"poll_interval_ms,omitempty"`
 	CacheObservedAt             *string `json:"cache_observed_at,omitempty"`
 	regularBars                 []chartCacheBar
+	dailyAfterFinality          bool     // Display eligibility only; never an order/receipt certificate.
 	Kind                        string   `json:"kind"`
 	BasisStart                  *string  `json:"basis_start,omitempty"`
 	BasisEnd                    *string  `json:"basis_end,omitempty"`
@@ -779,11 +780,12 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		}
 	}
 	if skipDaily {
-		// An eligible stored raw prior regular bar decides, as before. Raw rows
-		// without one (only the forming current day, an unverified prior) do not:
-		// the skipped query's regular rows then come from stored vs confirmed.
+		// A stored raw prior regular bar decides, as before, when the newest raw
+		// row before the reference date is eligible. Raw rows without one (only
+		// the forming current day, an unverified or not-yet-final newest prior) do
+		// not: the skipped query's regular rows then come from stored vs confirmed.
 		referenceDate := lastKnownReferenceTradingDate(*liveValue)
-		if (market == "us" || axis == "krx") && (!regularRowsLoaded || lastKnownPriorRegularBar(regularRows, referenceDate, now) == nil) {
+		if (market == "us" || axis == "krx") && (!regularRowsLoaded || lastKnownNewestPriorRegularBar(regularRows, referenceDate, now) == nil) {
 			useSkipped = true
 			skippedBars, dailyCloseReason = lastKnownSkippedPriorRegular(ctx, d, market, dailyAxis, code, referenceDate, now)
 		}

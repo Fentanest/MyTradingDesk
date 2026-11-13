@@ -4,6 +4,7 @@
  * 결론: primary 양방향 전환과 3번째 이후 계열의 독립 autoscale을 값 크기와
  * 무관하게 검증한다. comparison SMA는 생성하지 않는 현행 범위를 유지한다.
  */
+import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import test from "node:test";
 

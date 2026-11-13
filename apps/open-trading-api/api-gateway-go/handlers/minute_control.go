@@ -44,6 +44,7 @@ type minuteEntry struct {
 	mu           sync.Mutex // Serializes transport dispatch against the close barrier.
 	closed       bool
 	acquisition  *minuteAcquisition
+	chartWaiter  *chartFlightWaiter
 	scope, token string
 	generation   uint64
 }
@@ -278,25 +279,24 @@ func cancelMinute(d *Deps) fiber.Handler {
 			a.attach.Lock()
 			defer a.attach.Unlock()
 		}
-		payload, _ := json.Marshal(e.wire)
 		ctx, done := context.WithDeadline(context.Background(), time.UnixMilli(e.wire.Deadline))
 		defer done()
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(d.RustEngine, "/")+"/api/history-cache/cancel", bytes.NewReader(payload))
+		e.mu.Lock()
+		shared := e.chartWaiter
+		e.mu.Unlock()
+		handled := false
+		if shared != nil {
+			handled, err = shared.confirmCancel(ctx)
+		}
 		if err != nil {
 			return errJSON(c, 503, "cancel unconfirmed")
 		}
-		req.Header.Set("Content-Type", "application/json")
-		response, err := httpClientFactory(20 * time.Second).Do(req)
-		if err != nil {
-			return errJSON(c, 503, "cancel unconfirmed")
+		if !handled {
+			if err = confirmMinuteCancel(d, e.wire); err != nil {
+				return errJSON(c, 503, "cancel unconfirmed")
+			}
 		}
-		defer response.Body.Close()
-		var ack struct {
-			Cancelled bool `json:"cancelled"`
-		}
-		if response.StatusCode != 200 || json.NewDecoder(response.Body).Decode(&ack) != nil || !ack.Cancelled {
-			return errJSON(c, 503, "cancel unconfirmed")
-		}
+
 		if a != nil {
 			minuteAcquisitions.Lock()
 			delete(a.consumers, e)
@@ -309,6 +309,29 @@ func cancelMinute(d *Deps) fiber.Handler {
 		log.Printf("minute-control request_id=%q event=cancel_ack at_ms=%d", q.RequestID, ackAt)
 		return c.JSON(fiber.Map{"request_id": q.RequestID, "state": "cancelled", "gate_closed": true, "core_ack": true, "accepted_at_ms": accepted, "ack_at_ms": ackAt})
 	}
+}
+
+func confirmMinuteCancel(d *Deps, wire minuteWire) error {
+	payload, _ := json.Marshal(wire)
+	ctx, done := context.WithDeadline(context.Background(), time.UnixMilli(wire.Deadline))
+	defer done()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(d.RustEngine, "/")+"/api/history-cache/cancel", bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	response, err := httpClientFactory(minuteLimit).Do(req)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	var ack struct {
+		Cancelled bool `json:"cancelled"`
+	}
+	if response.StatusCode != 200 || json.NewDecoder(response.Body).Decode(&ack) != nil || !ack.Cancelled {
+		return fmt.Errorf("cancel unconfirmed")
+	}
+	return nil
 }
 
 func internalMinute(c *fiber.Ctx) (*minuteEntry, error) {

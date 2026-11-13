@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"log"
 	"net/http"
 	"os"
 	"strconv"
@@ -56,10 +57,20 @@ func lastKnownTradedSnapshotAdjusted(ctx context.Context, d *Deps, market, axis,
 	return response, ok
 }
 
+// One retained read per key at a time; joiners take its answer, its failure
+// state, and when it was obtained.
+type retainedReadFlight struct {
+	done       chan struct{}
+	response   chartCacheResponse
+	acquired   time.Time
+	ok, failed bool
+}
+
 // lastKnownTradedSnapshotAcquired also returns when this gateway obtained the
-// stored answer: the request time of a new read, or the original read time when
-// the bounded snapshot cache reuses it (a reuse is not a new acquisition).
-func lastKnownTradedSnapshotAcquired(ctx context.Context, d *Deps, market, axis, code, period, before string, now time.Time, adjusted bool) (chartCacheResponse, time.Time, bool) {
+// stored answer: the request time of a new read (also for requests that joined
+// that read), or the original read time when the bounded snapshot cache reuses
+// it (a reuse is not a new acquisition).
+func lastKnownTradedSnapshotAcquired(ctx context.Context, d *Deps, market, axis, code, period, before string, now time.Time, adjusted bool) (result chartCacheResponse, acquired time.Time, validResult bool) {
 	if d == nil || d.RetainedHistory == nil {
 		return chartCacheResponse{}, time.Time{}, false
 	}
@@ -90,10 +101,39 @@ func lastKnownTradedSnapshotAcquired(ctx context.Context, d *Deps, market, axis,
 	if cache != nil {
 		cache.mu.Lock()
 		entry, hit := cache.entries[ck]
-		cache.mu.Unlock()
 		if hit && !now.Before(entry.observed) && now.Before(entry.expires) {
+			cache.mu.Unlock()
 			return chartCacheResponse{Key: key, Source: source, AsOf: requestAsOf.UTC().Format(time.RFC3339), CacheObservedAt: entry.cacheObservedAt, Bars: entry.bars}, entry.observed, true
 		}
+		if flight := cache.retainedFlights[ck]; flight != nil {
+			cache.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				lastKnownReadFailed(ctx)
+				return chartCacheResponse{}, time.Time{}, false
+			case <-flight.done:
+				if flight.failed {
+					lastKnownReadFailed(ctx)
+				}
+				return flight.response, flight.acquired, flight.ok
+			}
+		}
+		flight := &retainedReadFlight{done: make(chan struct{})}
+		if cache.retainedFlights == nil {
+			cache.retainedFlights = map[projectionCloseKey]*retainedReadFlight{}
+		}
+		cache.retainedFlights[ck] = flight
+		cache.mu.Unlock()
+		defer func() {
+			cache.mu.Lock()
+			flight.response, flight.acquired, flight.ok = result, acquired, validResult
+			if state, ok := ctx.Value(lastKnownReadStateKey{}).(*lastKnownReadState); ok {
+				flight.failed = state.failed
+			}
+			delete(cache.retainedFlights, ck)
+			close(flight.done)
+			cache.mu.Unlock()
+		}()
 	}
 	if ctx.Err() != nil {
 		lastKnownReadFailed(ctx)
@@ -140,7 +180,29 @@ func lastKnownTradedSnapshotAcquired(ctx context.Context, d *Deps, market, axis,
 		lastKnownReadFailed(ctx)
 		return chartCacheResponse{}, time.Time{}, false
 	}
-	if cache != nil && ctx.Err() == nil {
+	refreshFailed := false
+	if closed && market == "kr" && period == "D" && before == "" {
+		var target *chartCacheBar
+		for i := range out.Bars {
+			bar := &out.Bars[i]
+			if bar.Settlement > 0 && bar.Settlement <= now.Unix() && (target == nil || bar.Candle.Ts > target.Candle.Ts) {
+				target = bar
+			}
+		}
+		if target != nil && target.State != "Closed" {
+			// Core owns the finality clock and row receipt evidence. One normal
+			// cache read repairs this exact adjustment/session coordinate.
+			fresh, ok := refreshRetainedDaily(ctx, d, key, *target, now)
+			if ok {
+				out.Bars, out.CacheObservedAt = fresh.Bars, fresh.CacheObservedAt
+			} else {
+				refreshFailed = true
+				lastKnownReadFailed(ctx)
+				log.Printf("last-known daily finality refresh failed market=%s axis=%s symbol=%s adjusted=%t date=%d", market, key.Axis, code, adjusted, target.Candle.Ts)
+			}
+		}
+	}
+	if cache != nil && ctx.Err() == nil && !refreshFailed {
 		cache.mu.Lock()
 		if cache.entries == nil {
 			cache.entries = map[projectionCloseKey]projectionCloseEntry{}
@@ -148,6 +210,16 @@ func lastKnownTradedSnapshotAcquired(ctx context.Context, d *Deps, market, axis,
 		expires := now.Add(5 * time.Second)
 		if closed && !scope.expires.IsZero() {
 			expires = scope.expires
+		}
+		// A closed display cache acquired before finality must be revisited
+		// at the core's boundary; no gateway copy of the 06:00 constant.
+		if closed && market == "kr" && period == "D" {
+			for _, bar := range out.Bars {
+				boundary := time.Unix(bar.Settlement, 0)
+				if bar.Settlement > 0 && now.Before(boundary) && boundary.Before(expires) {
+					expires = boundary
+				}
+			}
 		}
 		cache.entries[ck] = projectionCloseEntry{bars: out.Bars, cacheObservedAt: out.CacheObservedAt, observed: now, expires: expires}
 		cache.mu.Unlock()
@@ -234,6 +306,24 @@ func lastKnownPriorRegularBar(bars []chartCacheBar, referenceDate string, now ti
 		}
 	}
 	return latest
+}
+
+// The newest stored row before the reference date, only if it is itself an
+// eligible prior regular bar: an older eligible row behind a newer row that is
+// not final yet (KR rows are Closed only after the post-boundary receipt) does
+// not stand for the prior regular close.
+func lastKnownNewestPriorRegularBar(bars []chartCacheBar, referenceDate string, now time.Time) *chartCacheBar {
+	var newest *chartCacheBar
+	for i := range bars {
+		date := time.Unix(bars[i].Candle.Ts, 0).UTC().Format("2006-01-02")
+		if date < referenceDate && (newest == nil || bars[i].Candle.Ts > newest.Candle.Ts) {
+			newest = &bars[i]
+		}
+	}
+	if newest == nil || lastKnownPriorRegularBar([]chartCacheBar{*newest}, referenceDate, now) == nil {
+		return nil
+	}
+	return newest
 }
 
 func lastKnownRegularBasis(ctx context.Context, d *Deps, quote *lastKnownPriceDTO, now time.Time) {
@@ -326,4 +416,38 @@ func lastKnownBarAfter(candidate, current lastKnownPriceDTO) (bool, bool) {
 		return candidate.BasisStart != nil, true
 	}
 	return a.After(b), true
+}
+
+// Return only an actual post-boundary Closed row. Failed collection keeps the
+// original observations visible and is retried by the next display request.
+func refreshRetainedDaily(ctx context.Context, d *Deps, key chartCacheKey, target chartCacheBar, now time.Time) (chartCacheResponse, bool) {
+	date := time.Unix(target.Candle.Ts, 0).UTC().Format("2006-01-02")
+	input := struct {
+		Key     chartCacheKey `json:"key"`
+		From    string        `json:"from"`
+		To      string        `json:"to"`
+		AsOf    string        `json:"as_of"`
+		MinBars int           `json:"min_bars"`
+	}{key, date, now.In(kstZone).Format("2006-01-02"), now.UTC().Format(time.RFC3339), 1}
+	raw, _ := json.Marshal(input)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.RetainedHistory.coreURL+"/api/history-cache", bytes.NewReader(raw))
+	if err != nil {
+		return chartCacheResponse{}, false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	response, err := httpClientFactory(8 * time.Second).Do(req)
+	if err != nil {
+		return chartCacheResponse{}, false
+	}
+	defer response.Body.Close()
+	var out chartCacheResponse
+	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&out) != nil || out.Key != key || out.Source != "KIS" || out.AsOf != input.AsOf || out.Health == "query_failed" {
+		return chartCacheResponse{}, false
+	}
+	for _, bar := range out.Bars {
+		if bar.Candle.Ts == target.Candle.Ts && bar.State == "Closed" && bar.Settlement == target.Settlement && finiteQuoteNumber(bar.Candle.Close) && bar.Candle.Close > 0 {
+			return out, true
+		}
+	}
+	return chartCacheResponse{}, false
 }

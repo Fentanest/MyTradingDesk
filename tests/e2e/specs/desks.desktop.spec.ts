@@ -1,7 +1,7 @@
 import { installAuctionFixture, measureAuctionBook } from "../support/n13-auction";
 import { expect, test } from "../support/n13-offline";
 
-const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:8080";
+import { gateway } from "../support/require-target";
 
 test.describe("정식 국장·미장 데스크", () => {
   test.beforeEach(async ({ isMobile }) => {

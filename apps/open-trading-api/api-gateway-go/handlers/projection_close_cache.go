@@ -33,8 +33,9 @@ type projectionCloseEntry struct {
 }
 
 type projectionCloseCache struct {
-	mu      sync.Mutex
-	entries map[projectionCloseKey]projectionCloseEntry
+	mu              sync.Mutex
+	entries         map[projectionCloseKey]projectionCloseEntry
+	retainedFlights map[projectionCloseKey]*retainedReadFlight
 }
 
 func (cache *projectionCloseCache) previous(ctx context.Context, deps *Deps, holding portfoliomodel.Holding, axis, priceDate string, at time.Time) (float64, string) {

@@ -613,16 +613,10 @@ func (f *Feed) keyReports() []feedKeyReport {
 	return reports
 }
 
-// maxOverflowListed bounds the overflow list in the health hash.
-const maxOverflowListed = 500
-
 func (f *Feed) demandStatus() map[string]string {
 	keys, _ := json.Marshal(f.keyReports())
 	f.demand.mu.Lock()
 	listed := f.demand.overflowIDs
-	if len(listed) > maxOverflowListed {
-		listed = listed[:maxOverflowListed]
-	}
 	overflow, _ := json.Marshal(append([]string{}, listed...))
 	f.demand.mu.Unlock()
 	// Before the first plan (startup retry, LS token/list failure) the manifest has
@@ -634,18 +628,19 @@ func (f *Feed) demandStatus() map[string]string {
 		manifestLoaded = strconv.FormatBool(f.demand.usManifest.Load())
 	}
 	return map[string]string{
-		"session_budget":              strconv.Itoa(fillSessionBudget(f.cfg.FillBudgetMode)),
-		"fill_budget_mode":            fillBudgetModeLabel(f.cfg.FillBudgetMode),
-		"session_subscription_budget": strconv.Itoa(auctionPlanningBudget(f.cfg.AuctionIndication)),
-		"session_registrations":       strconv.FormatInt(f.demand.registrations.Load(), 10),
-		"demand_symbols":              strconv.FormatInt(f.demand.wanted.Load(), 10),
-		"demand_overflow_symbols":     strconv.FormatInt(f.demand.overflow.Load(), 10),
-		"demand_unknown_codes":        strconv.FormatInt(f.demand.unknown.Load(), 10),
-		"demand_unknown_overseas":     unknownUS,
-		"us_manifest_loaded":          manifestLoaded,
-		"demand_pending_removals":     strconv.FormatInt(f.demand.pendingRemovals.Load(), 10),
-		"demand_pending_moves":        strconv.FormatInt(f.demand.pendingMoves.Load(), 10),
-		"keys":                        string(keys),
-		"demand_overflow_list":        string(overflow),
+		"session_budget":                strconv.Itoa(fillSessionBudget(f.cfg.FillBudgetMode)),
+		"fill_budget_mode":              fillBudgetModeLabel(f.cfg.FillBudgetMode),
+		"session_subscription_budget":   strconv.Itoa(auctionPlanningBudget(f.cfg.AuctionIndication)),
+		"session_registrations":         strconv.FormatInt(f.demand.registrations.Load(), 10),
+		"demand_symbols":                strconv.FormatInt(f.demand.wanted.Load(), 10),
+		"demand_overflow_symbols":       strconv.FormatInt(f.demand.overflow.Load(), 10),
+		"demand_unknown_codes":          strconv.FormatInt(f.demand.unknown.Load(), 10),
+		"demand_unknown_overseas":       unknownUS,
+		"us_manifest_loaded":            manifestLoaded,
+		"demand_pending_removals":       strconv.FormatInt(f.demand.pendingRemovals.Load(), 10),
+		"demand_pending_moves":          strconv.FormatInt(f.demand.pendingMoves.Load(), 10),
+		"keys":                          string(keys),
+		"demand_overflow_list":          string(overflow),
+		"demand_overflow_list_complete": "true",
 	}
 }
