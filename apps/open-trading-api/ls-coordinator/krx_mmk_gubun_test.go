@@ -11,6 +11,7 @@ func TestMinuteChartRequiresKrxMmkGubunBeforeSend(t *testing.T) {
 			{"shcode": "005930", "ncnt": 1, "krx_mmk_gubun": ""},
 			{"shcode": "005930", "ncnt": 1, "krx_mmk_gubun": "YY"},
 			{"shcode": "005930", "ncnt": 1, "krx_mmk_gubun": 1},
+			{"shcode": "005930", "ncnt": 1, "krx_mmk_gubun": "N"},
 		} {
 			req := executeFixture(tr, "background", map[string]any{tr + "InBlock": bad})
 			req.Caller = "repair-w2"
