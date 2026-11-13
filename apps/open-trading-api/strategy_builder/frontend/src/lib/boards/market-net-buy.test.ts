@@ -1,3 +1,4 @@
+import "@/test-support/network-isolation";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { fetchMarketNetBuy } from "../../app/markets/investor-aggregates/market-net-buy";

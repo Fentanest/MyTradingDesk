@@ -76,7 +76,7 @@ async fn first_minute_exact_kis_ls_and_saved_same_execution() {
         let mut p = BrokerProvider {http:provider::PAGE_HTTP.clone(),gateway:base.clone(),coordinator:Some(client.clone()),deadline:None};
         let old = read(root.root(), &r, &mut p).await.unwrap();
         let old_observation = old.observation.clone();
-        if root.path(&r.key).exists() { std::fs::remove_file(root.path(&r.key)).unwrap(); }
+        discard(&root.path(&r.key)).unwrap(); // Reset both legacy and received segments for the cold comparison.
         seen.lock().unwrap().clear();
         let consumer=control("consumer");let server=control("server"); let mut wire=input(&r,&server,&consumer);
         let partial=provider::TEST_COORDINATOR.scope(client.clone(),call(state.clone(),wire.clone())).await;
@@ -117,12 +117,16 @@ async fn first_minute_exact_kis_ls_and_saved_same_execution() {
     }
     // Saved has all older rows; both reads must skip the previous trading day.
     let mut r=request("1m");r.from=r.to.pred_opt().unwrap();r.min_bars=1;
+    discard(&root.path(&r.key)).unwrap();
     let mut seed=Fixture::new(vec![Ok(full(root.root(),&r))]);
     read(root.root(),&r,&mut seed).await.unwrap();
-    let saved=std::fs::read(root.path(&r.key)).unwrap();
+    let saved=serde_json::to_vec(&load(&root.path(&r.key),&r.key).unwrap().unwrap()).unwrap();
+    discard(&root.path(&r.key)).unwrap();
+    std::fs::write(root.path(&r.key),&saved).unwrap();
     seen.lock().unwrap().clear();
     let mut p=BrokerProvider {http:provider::PAGE_HTTP.clone(),gateway:base,coordinator:None,deadline:None};
     let old=read(root.root(),&r,&mut p).await.unwrap();let old_query=seen.lock().unwrap().clone();
+    discard(&root.path(&r.key)).unwrap();
     std::fs::write(root.path(&r.key),&saved).unwrap();seen.lock().unwrap().clear();
     let c=control("saved");let mut wire=input(&r,&control("server-saved"),&c);
     let partial=call(state.clone(),wire.clone()).await;

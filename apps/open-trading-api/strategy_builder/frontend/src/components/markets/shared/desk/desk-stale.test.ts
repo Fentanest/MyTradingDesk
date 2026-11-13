@@ -1,3 +1,4 @@
+import "@/test-support/network-isolation";
 import {US_CHART_CHECK_DEFAULT_MS} from "./live/chart-check";
 import { HistoryBackfillPending } from "./live/history-backfill";
 import { deskDomainTimeoutMs, DESK_HTTP_TIMEOUT_MS, US_CHART_HTTP_TIMEOUT_MS } from "./live/request-timeout";

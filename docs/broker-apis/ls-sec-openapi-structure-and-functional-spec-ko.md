@@ -145,6 +145,10 @@ POST https://openapi.ls-sec.co.kr:8080/oauth2/revoke
 그대로 분류한 것이다. HTTP 200이나 단일 공통 코드만 보지 말고, 각 TR의 확인된 성공코드와
 필수 주문 식별자·응답 block을 함께 검증한다.
 
+#### 오류 코드(실측 근거)
+
+- `IGW00121` — 「유효하지 않은 token 입니다.」(근거: **2026-08-03 실측**, `core-engine-rust/src/ls_rest.rs`의 `ls_token_invalid` 주석·`CHANGELOG.md` 2026-08-29 LS 무효 토큰 복구 이력; **보존 공식 LS 오류 코드 명세에는 미기재**).
+
 ### 3.6 WebSocket 프로토콜
 
 ```json

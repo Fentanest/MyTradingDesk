@@ -7,6 +7,7 @@
  * an append-only call list preserves the same runtime assertion and type-checks.
  */
 
+import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import test from "node:test";
 

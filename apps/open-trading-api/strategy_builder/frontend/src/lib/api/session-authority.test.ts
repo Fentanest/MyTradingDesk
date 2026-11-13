@@ -1,6 +1,7 @@
 /** B1 synthetic server/monotonic inputs; no desk controller or provider call.
  * Pending reads and invalid samples cannot lower the response clock fence.
  */
+import "@/test-support/network-isolation";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
