@@ -458,6 +458,19 @@ pub(crate) fn classify(
 mod tests {
     use super::*;
     #[test]
+    fn response_envelope_reader_preserves_aliases_without_reclassifying() {
+        let raw = br#"{"order_response":{"version":1,"outcome":"outcome_unknown","reason":"response_contradiction"},"kis":{"output":{"ODNO":"0000000001","odno":"0000000002"}}}"#;
+        let envelope = read_wire_value(raw).unwrap();
+        assert_eq!(envelope["kis"]["output"]["ODNO"], "0000000001");
+        assert_eq!(envelope["kis"]["output"]["odno"], "0000000002");
+        let decision: Decision = serde_json::from_value(envelope["order_response"].clone()).unwrap();
+        assert!(decision.supported());
+        assert_eq!(decision.outcome, UNKNOWN);
+        assert!(crate::n18_order_guard::strict_json(raw).is_err());
+        assert!(read_wire_value(br#"{"sent":false,"sent":true}"#).is_err());
+        assert!(read_wire_value(br#"{"order_response":"#).is_err());
+    }
+    #[test]
     fn private_original_and_bounded_public_projection() {
         use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!(
