@@ -199,6 +199,7 @@ export default function DeskPage({
     auctionMeta,
     retainedBookAfterFailure,
     tape,
+    tapeNote,
     liveDomains,
     lastSync,
   } = controller;
@@ -683,7 +684,7 @@ export default function DeskPage({
           </DeskResizable>
           <DeskResizable storageKey="rail-tape" storagePrefix={storagePrefix} initial={300} min={120}>
             <DeskPanelBoundary label="체결" resetKey={`${selected}|${session}`}>
-              <DeskTape presentation={P} trades={tape} status={slot("tape")} />
+              <DeskTape presentation={P} trades={tape} status={slot("tape")} note={tapeNote} />
             </DeskPanelBoundary>
           </DeskResizable>
           <DeskResizable storageKey="rail-orders" storagePrefix={storagePrefix} initial={420} min={160}>

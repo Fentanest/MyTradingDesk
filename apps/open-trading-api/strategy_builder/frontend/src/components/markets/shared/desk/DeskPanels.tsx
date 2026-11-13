@@ -691,9 +691,11 @@ export const DeskOrderBook = memo(DeskOrderBookImpl);
 
 /* ── 체결 tape ─────────────────────────────────────────────────────────── */
 function DeskTapeImpl({
-  presentation, trades, status = DESK_SLOT_PENDING,
+  presentation, trades, status = DESK_SLOT_PENDING, note,
 }: {
   presentation: MarketPresentation;
+  /** 초기 체결 목록을 못 채운 사유(고정 문구). 목록이 있어도 함께 보인다. */
+  note?: string | null;
   /** 체결이 아직 없으면 `undefined`. 빈 배열은 "연결됐는데 체결이 없음"이다. */
   trades?: DeskTrade[];
   status?: DeskSlotStatus;
@@ -735,6 +737,7 @@ function DeskTapeImpl({
       {trades && trades.length === 0 && (
         <div className="ds-ob-note">아직 체결이 없습니다</div>
       )}
+      {note && <p className="ds-caption" role="status" style={{ padding: "0 var(--ds-space-md) var(--ds-space-sm)" }}>{note}</p>}
     </div>
   );
 }

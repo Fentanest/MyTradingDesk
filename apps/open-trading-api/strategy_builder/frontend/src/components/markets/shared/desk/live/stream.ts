@@ -237,33 +237,78 @@ export const TAPE_MAX_ROWS = 60;
  * 순수 리듀서로 떼어 둔 이유: 시세 스트림 1연결에서 나온 프레임으로 테이프를
  * 만들어야 하기 때문에(체결 전용 연결을 따로 열지 않는다) 연결 코드와 분리가
  * 필요했다.
+ *
+ * `seed` 는 화면 진입 때 증권사에서 한 번 읽은 최근 체결(최신→과거)을 넣는다.
+ * 체결번호가 없어 중복은 「초기 목록의 마지막 체결 시각」으로 자른다 — 그 시각보다
+ * 이른 실시간은 초기 목록에 이미 있으므로 버리고, 같은 시각은 (가격·수량) 짝을
+ * 초기 목록 몫만큼만 중복으로 보며(남는 짝은 새 체결로 **추가**한다), 그 뒤 시각은
+ * 모두 추가한다. 한계: 시각이 같은 서로 다른 체결이 초기 목록에 이미 같은 가격·수량으로
+ * 들어 있으면 그 개수만큼은 구별할 수 없다. 실시간이 seed 보다 먼저 도착해 있어도
+ * 같은 규칙으로 합쳐 새 체결을 덮지 않는다.
  */
+export type TapeRow = { price: number; qty: number; tradeTime: string };
+
 export function createTapeReducer(): {
-  push: (row: { price: number; qty: number; tradeTime: string }) => void;
+  push: (row: TapeRow) => void;
+  seed: (rowsNewestFirst: TapeRow[]) => void;
   rows: () => DeskTrade[];
   reset: () => void;
 } {
   let trades: DeskTrade[] = [];
   let lastPrice: number | null = null;
   let lastSide: DeskTrade["side"] = "매수";
+  let cutoff: string | null = null;
+  let cutoffPairs = new Map<string, number>();
+  const pair = (price: number, qty: number) => `${price}|${qty}`;
+  const admit = (price: number, qty: number, tradeTime: string): boolean => {
+    if (cutoff == null || tradeTime > cutoff) return true;
+    if (tradeTime < cutoff) return false;
+    const key = pair(price, qty);
+    const left = cutoffPairs.get(key) ?? 0;
+    if (left <= 0) return true;
+    cutoffPairs.set(key, left - 1);
+    return false;
+  };
+  const append = (price: number, qty: number, tradeTime: string) => {
+    if (lastPrice != null) {
+      if (price > lastPrice) lastSide = "매수";
+      else if (price < lastPrice) lastSide = "매도";
+    }
+    lastPrice = price;
+    trades = [{ t: tradeTime, px: price, qty, side: lastSide }, ...trades];
+  };
   return {
     push({ price, qty, tradeTime }) {
       if (!(price > 0) || !(qty > 0)) return;
-      if (lastPrice != null) {
-        if (price > lastPrice) lastSide = "매수";
-        else if (price < lastPrice) lastSide = "매도";
+      if (!admit(price, qty, tradeTime)) return;
+      append(price, qty, tradeTime);
+      trades = trades.slice(0, TAPE_MAX_ROWS);
+    },
+    seed(rowsNewestFirst) {
+      const seeded = rowsNewestFirst.filter((r) => r.price > 0 && r.qty > 0);
+      if (seeded.length === 0) return;
+      const live = [...trades].reverse(); // 오래된 → 최신
+      cutoff = seeded.reduce((max, r) => (r.tradeTime > max ? r.tradeTime : max), seeded[0].tradeTime);
+      cutoffPairs = new Map();
+      for (const r of seeded) {
+        if (r.tradeTime !== cutoff) continue;
+        const key = pair(r.price, r.qty);
+        cutoffPairs.set(key, (cutoffPairs.get(key) ?? 0) + 1);
       }
-      lastPrice = price;
-      trades = [{ t: tradeTime, px: price, qty, side: lastSide }, ...trades].slice(
-        0,
-        TAPE_MAX_ROWS,
-      );
+      trades = [];
+      lastPrice = null;
+      lastSide = "매수";
+      for (const r of [...seeded].reverse()) append(r.price, r.qty, r.tradeTime);
+      for (const t of live) if (admit(t.px, t.qty, t.t)) append(t.px, t.qty, t.t);
+      trades = trades.slice(0, TAPE_MAX_ROWS);
     },
     rows: () => trades,
     reset() {
       trades = [];
       lastPrice = null;
       lastSide = "매수";
+      cutoff = null;
+      cutoffPairs = new Map();
     },
   };
 }

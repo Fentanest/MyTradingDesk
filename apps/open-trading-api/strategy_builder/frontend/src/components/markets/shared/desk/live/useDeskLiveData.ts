@@ -77,6 +77,7 @@ import {
 import { deskPortfolioQuoteCodes } from "./account-live";
 import { deriveOrderbookStrength, ladderSpread } from "./orderbook";
 import { createTapeReducer } from "./stream";
+import { TAPE_SEED_NOTE } from "./recent-trades";
 import { quoteLookupErrorFor, useQuoteOnlyStream } from "./useQuoteOnlyStream";
 import { loadDeskRelativeStrength, mergeDeskRelativeStrength } from "./relative-strength-source";
 import { DESK_HTTP_TIMEOUT_MS, STOCK_INFO_HTTP_TIMEOUT_MS, US_CHART_HTTP_TIMEOUT_MS, deskDomainTimeoutMs, withDeskRequestTimeout } from "./request-timeout";
@@ -255,6 +256,7 @@ type LiveState = {
   sparkBasisByCode?: Record<string,{date:string;session?:string}>;
   book: DeskLiveBookSnapshot | null;
   tape: DeskTrade[] | null;
+  tapeNote: string | null;
   quoteFrameAt: number;
   bookFrameAt: number;
   bookReceivedOnConnection: boolean;
@@ -266,6 +268,7 @@ const EMPTY_LIVE_STATE: LiveState = {
   sparkBasisByCode: {},
   book: null,
   tape: null,
+  tapeNote: null,
   quoteFrameAt: 0,
   bookFrameAt: 0,
   bookReceivedOnConnection: false,
@@ -1731,6 +1734,45 @@ export function useDeskLiveData({
       if (gapTimer != null) window.clearTimeout(gapTimer);
     };
   }, [streamReady, session, adapter, selectedCode]);
+
+  // 체결 목록 초기값 — 종목·세션 문맥에 들어올 때 **한 번만** 증권사의 최근 체결을 읽어
+  // 테이프 리듀서에 seed 한다(주기 조회 아님, 탭 가시성 복귀로 다시 읽지 않는다).
+  // 늦게 도착해도 리듀서가 시각으로 잘라 합치므로 그 사이 받은 실시간 체결을 덮지 않는다.
+  // 실패·미제공·기록 없음은 빈 목록을 정상처럼 두지 않고 고정 문구(tapeNote)로 밝힌다.
+  const seededTapeKeyRef = useRef("");
+  useEffect(() => {
+    if (!ready || !adapter.fetchRecentTrades) return;
+    const key = streamContextKey;
+    if (seededTapeKeyRef.current === key) return;
+    if (tapeStore.key !== key) {
+      tapeStore.key = key;
+      tapeStore.reducer = createTapeReducer();
+      setLiveState((prev) => ({ ...prev, tape: null, tapeNote: null }));
+    }
+    let cancelled = false;
+    const controller = new AbortController();
+    const note = (tapeNote: string) => setLiveState((prev) => ({ ...prev, tapeNote }));
+    adapter
+      .fetchRecentTrades({ code, exchange, session: sessionRef.current, timeframe: timeframeRef.current, signal: controller.signal })
+      .then((result) => {
+        if (cancelled || tapeStore.key !== key) return;
+        seededTapeKeyRef.current = key;
+        if (result.status === "unsupported") return note(TAPE_SEED_NOTE.unsupported);
+        tapeStore.reducer.seed(result.rows);
+        const rows = tapeStore.reducer.rows();
+        setLiveState((prev) => ({ ...prev, tape: rows, tapeNote: rows.length > 0 ? null : TAPE_SEED_NOTE.empty }));
+        if (rows.length > 0) setStatus((prev) => ({ ...prev, tape: { origin: "live", syncedAt: nowTimeLabel() } }));
+      })
+      .catch(() => {
+        if (cancelled || tapeStore.key !== key) return;
+        seededTapeKeyRef.current = key;
+        note(TAPE_SEED_NOTE.failed);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [ready, adapter, streamContextKey, code, exchange, tapeStore]);
 
   // 체결 테이프 전용 스트림 — `openQuoteStream` 이 없는 시장(us)만 사용한다.
   // 둘 다 열면 같은 md:tick 채널을 두 연결로 받게 되므로 배타적이다.
