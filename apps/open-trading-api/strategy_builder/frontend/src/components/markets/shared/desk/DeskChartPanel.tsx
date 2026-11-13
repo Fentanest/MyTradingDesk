@@ -374,7 +374,7 @@ function DeskChartPanelImpl({
   // response's boot and send number, so folding them again changes nothing.
   const krProtocol = useSyncExternalStore(krAfterProtocolSubscribe, krAfterProtocolSnapshot, krAfterProtocolSnapshot);
   const krActiveBoot = krProtocol.kind === "supported" ? krProtocol.boot : null;
-  useEffect(() => { if (krAfterActive) krEnsureAfterProtocol(); }, [krAfterActive]);
+  useEffect(() => krAfterActive ? krEnsureAfterProtocol() : undefined, [krAfterActive]);
   const [krKept, setKrKept] = useState<{ key: string; rows: DeskCandle[]; active: string | null; kept: KrAfterKept }>(() => ({ key: historyKey, rows: combined, active: krActiveBoot, kept: keepKrDailyDisplay(NO_KR_AFTER_KEPT, krRowDisplays(combined), krActiveBoot) }));
   if (krKept.key !== historyKey || krKept.rows !== combined || krKept.active !== krActiveBoot) {
     setKrKept(prev => ({ key: historyKey, rows: combined, active: krActiveBoot, kept: keepKrDailyDisplay(prev.key === historyKey ? prev.kept : NO_KR_AFTER_KEPT, krRowDisplays(combined), krActiveBoot) }));

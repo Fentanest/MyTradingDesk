@@ -35,6 +35,7 @@ let round = 0;
 let running: { round: number; abort: AbortController; timer: unknown } | null = null;
 let evidence = new Set<string>();
 let retry: unknown = null;
+let demand = 0; // open after views; with none, data answers prompt nothing (no needless checks)
 const listeners = new Set<() => void>();
 
 function defaultEnv(): Env {
@@ -100,14 +101,23 @@ function finish(r: number, outcome: Outcome, timedOut: boolean) {
 
 /** A data response arrived: its top-level boot id (null when it carries no protocol). */
 export function krNoteAfterOrigin(boot: string | null) {
+  if (demand === 0) return;
   const key = boot ?? ANONYMOUS;
   if (running) { evidence.add(key); return; }
   if (!agrees(decision, key)) start();
 }
 
-/** Make sure a first decision is being sought (after view opened). */
-export function krEnsureAfterProtocol() {
-  if (decision.kind === "unknown" && !running) start();
+/** An after view opened: one fresh check (the last decision stays on screen meanwhile).
+ * Returns the release to call when it closes. */
+export function krEnsureAfterProtocol(): () => void {
+  demand++;
+  if (demand === 1) start();
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (--demand === 0 && retry !== null) { current().clearTimeout(retry); retry = null; }
+  };
 }
 
 export const krAfterProtocolSnapshot = () => decision;
@@ -121,6 +131,6 @@ export function resetKrAfterProtocolForTest(next: Partial<Env> | null) {
   if (running) { current().clearTimeout(running.timer); running.abort.abort(); }
   if (retry !== null) current().clearTimeout(retry);
   env = next ? { ...defaultEnv(), ...next } : null;
-  decision = { kind: "unknown" }; round = 0; running = null; evidence = new Set(); retry = null;
+  decision = { kind: "unknown" }; round = 0; running = null; evidence = new Set(); retry = null; demand = 0;
   listeners.clear();
 }

@@ -104,3 +104,18 @@ test("K1/K2/K3/K4: data answers only prompt checks; the check decides", async ()
   assert.deepEqual(h.view(), { kind: "unsupported" });
   assert.deepEqual(h.decisions, [{ kind: "unsupported" }, { kind: "supported", boot: B }, { kind: "unsupported" }]);
 });
+
+// No after view open: data answers prompt no check (other views send no extra request).
+// Opening an after view checks once afresh while the last decision stays on screen.
+test("checks run only while an after view is open; opening one checks afresh", async () => {
+  const h = harness();
+  krNoteAfterOrigin(null); krNoteAfterOrigin(B);
+  assert.equal(h.calls.length, 0);
+  const close = krEnsureAfterProtocol(); await h.answer(0, yes(A));
+  close();
+  krNoteAfterOrigin(B);
+  assert.equal(h.calls.length, 1);
+  krEnsureAfterProtocol();
+  assert.equal(h.calls.length, 2);
+  assert.deepEqual(h.view(), { kind: "supported", boot: A }); // unchanged while it runs
+});
