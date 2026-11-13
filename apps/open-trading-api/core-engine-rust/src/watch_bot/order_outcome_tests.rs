@@ -174,6 +174,11 @@ fn accepted_id_and_missing_metadata_controls() {
         r#"{"return_code":0,"ord_no":"1234567"}"#,
     );
     assert_eq!(accepted_order_id(&payload).as_deref(), Some("1234567"));
+    let sequence = json!({"order_response":[false,false,true,false,"","",1,"accepted","broker_identifier_received","1234567","1234567","",""]});
+    assert!(accepted_order_id(&sequence).is_none());
+    let mut conflicting_control = payload.clone();
+    conflicting_control["kiwoom"]["_order_response"]["OUTCOME"] = "outcome_unknown".into();
+    assert!(accepted_order_id(&conflicting_control).is_none());
     for payload in [
         json!({}),
         json!({"data":{"order_id":0}}),

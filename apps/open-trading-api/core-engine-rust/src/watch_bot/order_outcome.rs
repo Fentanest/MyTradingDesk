@@ -34,7 +34,14 @@ fn decision(payload: &Value) -> Option<Decision> {
         let Some(value) = path.iter().try_fold(payload, |value, key| value.get(*key)) else {
             continue;
         };
-        let current = serde_json::from_value::<Decision>(value.clone()).ok()?;
+        // The surrounding response may preserve broker case aliases, but
+        // the producer's Decision is control JSON, always a named object.
+        if !value.is_object() {
+            return None;
+        }
+        let encoded = serde_json::to_vec(value).ok()?;
+        let control = crate::n18_order_guard::strict_json(&encoded).ok()?;
+        let current = serde_json::from_value::<Decision>(control).ok()?;
         if !current.supported() || found.as_ref().is_some_and(|previous| previous != &current) {
             return None;
         }
