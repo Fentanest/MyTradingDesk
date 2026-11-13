@@ -86,7 +86,7 @@ pub struct OrderRequest {
     pub price: u64,
     /// Order division: "00" 지정가, "01" 시장가, "05" 장전시간외, "06" 장후시간외 ...
     /// For a broker-resident stop (B2) set this to the KIS stop-limit division
-    /// (env `KIS_STOP_ORD_DVSN`, see [`kis_stop_ord_dvsn`]) together with
+    /// (see [`kis_stop_ord_dvsn`]) together with
     /// `cndt_pric`.
     #[serde(default = "default_dvsn")]
     pub ord_dvsn: String,
@@ -111,16 +111,43 @@ fn default_excg_id() -> String {
     "KRX".to_string()
 }
 
-/// KIS order division for a domestic stop-limit order. KIS's exact code for
-/// 스톱지정가 must be confirmed against the live API during market hours, so it is
-/// env-overridable (`KIS_STOP_ORD_DVSN`) to calibrate without a rebuild. Default
-/// is a best-effort placeholder — verify before relying on live broker stops.
+/// Official order-cash ORD_DVSN: 22 = stop-limit (KRX/NXT).
+/// Source: kis_api_collection-20261111.xlsx, 주식주문(현금), G34/G37.
+/// An environment override must never turn a protective stop into a normal sell.
 pub fn kis_stop_ord_dvsn() -> String {
-    std::env::var("KIS_STOP_ORD_DVSN")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "00".to_string())
+    "22".to_string()
+}
+
+/// Validate the actual wire body, including raw/proxy submissions, before hashkey
+/// or order I/O. Normal orders retain their existing fields and behavior.
+fn validate_stop_order_body(body: &serde_json::Value) -> Result<()> {
+    let division = body["ORD_DVSN"].as_str().unwrap_or("");
+    let condition = body.get("CNDT_PRIC");
+    let supplied = condition.is_some_and(|v| !v.is_null() && v.as_str() != Some(""));
+    if division != "22" && !supplied {
+        return Ok(());
+    }
+    let positive_string = |v: &serde_json::Value| {
+        v.as_str()
+            .and_then(|v| v.parse::<u64>().ok())
+            .is_some_and(|v| v > 0)
+    };
+    let venue = body["EXCG_ID_DVSN_CD"].as_str().unwrap_or("KRX");
+    if division == "22"
+        && condition.is_some_and(positive_string)
+        && positive_string(&body["ORD_UNPR"])
+        && matches!(venue, "" | "KRX" | "NXT")
+    {
+        return Ok(());
+    }
+    Err(crate::n18_order_guard::Denial {
+        code: "order_stop_invalid".into(),
+        policy_revision: crate::n18_order_guard::policy().revision.clone(),
+        message: "한투 스톱지정가는 주문구분 22·양수 조건가격과 지정가격·KRX/NXT가 필요합니다"
+            .into(),
+        sent: false,
+    }
+    .into())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -361,6 +388,9 @@ impl OrderTransport {
         window: Option<crate::n18_order_guard::ExecutionWindow>,
     ) -> Result<()> {
         let now = (self.now)();
+        if path == order_path() {
+            validate_stop_order_body(body)?;
+        }
         let (domestic, operation) = crate::n18_order_guard::classify(path, tr, body)?;
         self.policy.check(now, domestic, operation)?;
         crate::n18_order_guard::check_wire_window(path, tr, body, now, window)?;
@@ -452,6 +482,7 @@ pub(crate) async fn prepare_n18_request(
     order: &OrderRequest,
 ) -> Result<reqwest::Request> {
     let body = order_body(order);
+    validate_stop_order_body(&body)?;
     let hk = hashkey_at(client, Mode::Prod.rest_host(), creds, &body).await?;
     if hk.is_empty() {
         anyhow::bail!("KIS hashkey unavailable")
@@ -776,19 +807,163 @@ mod tests {
             side: Side::Sell,
             qty: 5,
             price: 68_000,
-            ord_dvsn: "00".into(),
+            ord_dvsn: kis_stop_ord_dvsn(),
             cndt_pric: Some(69_000),
             excg_id: "KRX".into(),
         };
         let body = order_body(&req);
+        assert_eq!(body["ORD_DVSN"], "22");
         assert_eq!(body["CNDT_PRIC"], "69000");
+        validate_stop_order_body(&body).unwrap();
         assert_eq!(body["ORD_UNPR"], "68000");
         // A zero/None stop price must not emit the field (no accidental stop).
         let plain = OrderRequest {
             cndt_pric: Some(0),
+            ord_dvsn: "00".into(),
             ..req
         };
         assert!(order_body(&plain).get("CNDT_PRIC").is_none());
+    }
+
+    #[tokio::test]
+    async fn stop_division_is_verified_before_hashkey_and_physical_order() {
+        use std::sync::{Arc, Mutex};
+        let received = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+        let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (bodies, paths) = (received.clone(), calls.clone());
+        let app = axum::Router::new().fallback(move |request: axum::extract::Request| {
+            let (bodies, paths) = (bodies.clone(), paths.clone());
+            async move {
+                let path = request.uri().path().to_string();
+                paths.lock().unwrap().push(path.clone());
+                if path == "/uapi/hashkey" {
+                    return axum::Json(serde_json::json!({"HASH":"fixture"}));
+                }
+                assert_eq!(path, order_path());
+                let raw = axum::body::to_bytes(request.into_body(), 8192)
+                    .await
+                    .unwrap();
+                bodies
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_slice(&raw).unwrap());
+                axum::Json(serde_json::json!({"rt_cd":"0","output":{"ODNO":"0000000001"}}))
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-12T10:06:00+09:00")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let clock: Arc<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync> =
+            Arc::new(move || now);
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let transport = OrderTransport {
+            client: client.clone(),
+            base: base.clone(),
+            now: clock,
+            policy: crate::n18_order_guard::Policy::parse(include_bytes!(
+                "../../contracts/temporary-order-policy.json"
+            )),
+        };
+        let creds = Credentials {
+            app_key: "fixture-key".into(),
+            app_sec: "fixture-secret".into(),
+            access_token: "fixture-token".into(),
+        };
+        let valid = OrderRequest {
+            _mode: "prod".into(),
+            account: "12345678".into(),
+            product_code: "01".into(),
+            code: "005930".into(),
+            side: Side::Sell,
+            qty: 5,
+            price: 68000,
+            ord_dvsn: kis_stop_ord_dvsn(),
+            cndt_pric: Some(69000),
+            excg_id: "KRX".into(),
+        };
+        assert_eq!(valid.ord_dvsn, "22");
+        for invalid in [
+            OrderRequest {
+                ord_dvsn: "00".into(),
+                ..valid.clone()
+            },
+            OrderRequest {
+                cndt_pric: None,
+                ..valid.clone()
+            },
+            OrderRequest {
+                cndt_pric: Some(0),
+                ..valid.clone()
+            },
+            OrderRequest {
+                price: 0,
+                ..valid.clone()
+            },
+            OrderRequest {
+                excg_id: "SOR".into(),
+                ..valid.clone()
+            },
+        ] {
+            let error = transport
+                .submit(
+                    &client,
+                    &creds,
+                    order_path(),
+                    order_tr_id(Mode::Prod, invalid.side),
+                    &order_body(&invalid),
+                    Some(crate::n18_order_guard::ExecutionWindow::new(now.timestamp()-3600, now.timestamp()+3600)),
+                )
+                .await
+                .unwrap_err();
+            let denial = error
+                .downcast_ref::<crate::n18_order_guard::Denial>()
+                .unwrap();
+            assert_eq!(denial.code, "order_stop_invalid");
+            assert!(!denial.sent);
+            assert!(
+                calls.lock().unwrap().is_empty(),
+                "invalid stops must not even request hashkey"
+            );
+        }
+        for venue in ["KRX", "NXT"] {
+            let request = OrderRequest {
+                excg_id: venue.into(),
+                ..valid.clone()
+            };
+            let response = transport
+                .submit(
+                    &client,
+                    &creds,
+                    order_path(),
+                    order_tr_id(Mode::Prod, request.side),
+                    &order_body(&request),
+                    Some(crate::n18_order_guard::ExecutionWindow::new(now.timestamp()-3600, now.timestamp()+3600)),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response["output"]["ODNO"], "0000000001");
+        }
+        let bodies = received.lock().unwrap();
+        assert_eq!(bodies.len(), 2);
+        for (body, venue) in bodies.iter().zip(["KRX", "NXT"]) {
+            assert_eq!(body["ORD_DVSN"], "22");
+            assert_eq!(body["CNDT_PRIC"], "69000");
+            assert_eq!(body["ORD_UNPR"], "68000");
+            assert_eq!(body["ORD_QTY"], "5");
+            assert_eq!(body["EXCG_ID_DVSN_CD"], venue);
+        }
+        assert_eq!(calls.lock().unwrap().len(), 4);
+        drop(bodies);
+        server.abort();
+        let _ = server.await;
     }
 
     #[test]
