@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -547,6 +548,7 @@ func feedModeAxis(feedMode string) string {
 
 // RedisBus publishes ticks/session/status to Redis.
 type RedisBus struct {
+	factsPublishMu sync.Mutex
 	rdb            *redis.Client
 	roller         *MinuteRoller
 	observations   *observationStore
@@ -821,7 +823,11 @@ func (b *RedisBus) PublishSubscriptionStatus(ctx context.Context, event map[stri
 	}
 	payload := snapshotJSON(event)
 	pipe := b.rdb.Pipeline()
-	pipe.Set(ctx, subscriptionStatusKey(trCd, symbol), payload, subscriptionStatusTTL)
+	// Receiver transitions are non-authoritative diagnostics on the topic only.
+	// The existing seven-day ACK/reject key keeps its original schema/content.
+	if event["event_kind"] != "receiver_fact" {
+		pipe.Set(ctx, subscriptionStatusKey(trCd, symbol), payload, subscriptionStatusTTL)
+	}
 	pipe.Publish(ctx, subscriptionStatusTopic, payload)
 	_, err := pipe.Exec(ctx)
 	return err

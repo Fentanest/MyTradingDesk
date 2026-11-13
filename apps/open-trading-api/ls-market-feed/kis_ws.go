@@ -435,12 +435,14 @@ type kisFrame struct {
 
 // receiveKIS reads KIS messages and hands them to the shared frame handler.
 func (s *Shard) receiveKIS(ctx context.Context, conn *websocket.Conn, generation uint64, writers *writerGeneration) error {
+	reads := s.trackSocketReads(conn, generation)
+	defer reads.restore()
 	lastRead := time.Now()
 	for {
 		if ctx.Err() != nil {
 			return nil
 		}
-		_, raw, err := conn.ReadMessage()
+		raw, readAt, err := reads.readMessage(conn)
 		if err != nil {
 			return err
 		}
@@ -451,13 +453,18 @@ func (s *Shard) receiveKIS(ctx context.Context, conn *websocket.Conn, generation
 		frames, pong, err := s.decodeKIS(raw)
 		if err != nil {
 			s.kis.parseErrs++
+			if s.bus != nil && s.bus.observations != nil {
+				s.bus.observations.MarkShardDiscard(s.id, generation, now, "kis_decode_failed")
+			}
 			s.warnOnce("kis-parse", "kis shard %d (%s): dropping undecodable frame: %v", s.id, s.keyID, err)
+			reads.handled(readAt)
 			continue
 		}
 		if pong {
 			if err := s.replyKISPing(conn, raw); err != nil {
 				return err
 			}
+			reads.handled(readAt)
 			continue
 		}
 		for _, frame := range frames {
@@ -465,6 +472,7 @@ func (s *Shard) receiveKIS(ctx context.Context, conn *websocket.Conn, generation
 				return err
 			}
 		}
+		reads.handled(readAt)
 	}
 }
 
