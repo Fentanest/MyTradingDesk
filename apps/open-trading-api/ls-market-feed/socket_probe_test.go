@@ -98,7 +98,15 @@ func TestSocketProbeQuietBoundaryReadsAndPeriodicPing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); f.probe.run(ctx) }()
-	waitProbe(t, func() bool { return f.probe.stats.matched.Load() >= 1 })
+	firstDeadline := time.Now().Add(statusPublishInterval / 2)
+	for time.Now().Before(firstDeadline) && f.probe.stats.matched.Load() < 1 {
+		time.Sleep(time.Millisecond)
+	}
+	if f.probe.stats.matched.Load() < 1 {
+		cancel()
+		<-done
+		t.Fatal("minute-boundary ping did not precede the periodic tick")
+	}
 	first := waitReadFact(t, f.store, boundary.Add(-time.Nanosecond))
 	// The first boundary timer fires in milliseconds; a second boundary is still
 	// about a minute away. The next actual ping must be the five-second ticker.
@@ -169,6 +177,12 @@ func TestSocketProbeWriteDoesNotHoldReceiverStateLock(t *testing.T) {
 	f.probe.sendControl = func([]byte, time.Time) error { once.Do(func() { close(entered) }); <-release; return nil }
 	go func() { defer close(done); f.probe.send() }()
 	<-entered
+	if !f.probe.mu.TryLock() {
+		close(release)
+		<-done
+		t.Fatal("probe write holds the receiver state mutex")
+	}
+	f.probe.mu.Unlock()
 	if e := f.peer.WriteControl(websocket.PongMessage, []byte(first), time.Now().Add(time.Second)); e != nil {
 		close(release)
 		t.Fatal(e)
