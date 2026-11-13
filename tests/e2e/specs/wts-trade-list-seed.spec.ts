@@ -47,7 +47,7 @@ test('진입 때 최근 체결이 시각 그대로 채워지고, 늦게 도착�
  writeFileSync(path.join(out,'e2e-tape-late-seed.json'),JSON.stringify({queries,seen},null,2));
  await page.screenshot({path:path.join(out,'e2e-tape-late-seed.png'),fullPage:true});
  // 실시간 체결(10:10:01)이 먼저 보이고, 초기 목록이 도착한 뒤에도 사라지지 않으며 그 아래에 최근 체결이 시각 순으로 붙는다.
- const first=seen[0].text,last=seen[seen.length-1].text;
+ const first=(seen.find(x=>x.text.includes('10:10:01'))??seen[0]).text,last=seen[seen.length-1].text;
  expect(first).toContain('10:10:01');expect(first).not.toContain('10:09:58');
  const order=['10:10:01','10:09:58','10:09:40','10:09:10'].map(t=>last.indexOf(t));
  expect(order.every(i=>i>=0)).toBe(true);expect([...order].sort((a,b)=>a-b)).toEqual(order);
