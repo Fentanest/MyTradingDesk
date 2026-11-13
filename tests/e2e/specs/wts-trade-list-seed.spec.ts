@@ -25,21 +25,23 @@ async function setup(page:any,opts:{open:boolean;skipped?:Record<string,string>;
 
 const seedRows=[{time:'10:09:58',price:208100,qty:5},{time:'10:09:40',price:208000,qty:2},{time:'10:09:10',price:207900,qty:7}];
 async function tapeText(page:any){return ((await page.locator('[data-desk-tape]').first().innerText())||'').replace(/\s+/g,' ').trim();}
-async function openDesk(page:any){
+async function openDesk(page:any,afterClick?:()=>void){
  await page.goto(gateway+'/trading/markets');
  await page.locator('[data-desk-symbol="005930"]').click();
+ afterClick?.();
  await expect(page.locator('[data-desk-tape]').first()).toBeVisible({timeout:30_000});
 }
 test('진입 때 최근 체결이 시각 그대로 채워지고, 늦게 도착한 초기 목록이 먼저 받은 실시간 체결을 덮지 않는다',async({page,isMobile})=>{
  test.skip(Boolean(isMobile),'데스크톱 fixture');test.setTimeout(120_000);mkdirSync(out,{recursive:true});
  await setup(page,{open:true});
  const queries:string[]=[];
- await page.route('**/api/markets/realtime/recent-trades?*',async(r:any)=>{queries.push(new URL(r.request().url()).search);await new Promise(res=>setTimeout(res,4000));return r.fulfill({json:{market:'kr',axis:'unified',code:'005930',status:'ok',source:'ls-t8454',trades:seedRows}});});
- let streams=0;
- await page.route('**/api/markets/realtime/stream?*',(r:any)=>{streams++;
-  const body=streams===1?`retry: 300\ndata: ${JSON.stringify({code:'005930',price:208200,feed_mode:'unified',present:true,recv_ts:Date.parse(at),trade_volume:3,acc_volume:1000,date:'20261110',trade_time:'101001',tz:'Asia/Seoul'})}\n\n`:'retry: 300\n: keepalive\n\n';
+ await page.route('**/api/markets/realtime/recent-trades?*',async(r:any)=>{queries.push(new URL(r.request().url()).search);if(!r.request().url().includes('code=005930'))return r.fulfill({json:{market:'kr',axis:'unified',code:'000660',status:'ok',trades:[]}});await new Promise(res=>setTimeout(res,4000));return r.fulfill({json:{market:'kr',axis:'unified',code:'005930',status:'ok',source:'ls-t8454',trades:seedRows}});});
+ let armed=false;
+ await page.route('**/api/markets/realtime/stream?*',(r:any)=>{
+  const send=armed;armed=false;
+  const body=send?`retry: 300\ndata: ${JSON.stringify({code:'005930',price:208200,feed_mode:'unified',present:true,recv_ts:Date.parse(at),trade_volume:3,acc_volume:1000,date:'20261110',trade_time:'101001',tz:'Asia/Seoul'})}\n\n`:'retry: 300\n: keepalive\n\n';
   return r.fulfill({contentType:'text/event-stream',body});});
- await openDesk(page);
+ await openDesk(page,()=>{armed=true;});
  const seen:{t:number;text:string}[]=[];const t0=Date.now();
  for(let i=0;i<9;i++){seen.push({t:Math.round((Date.now()-t0)/100)/10,text:await tapeText(page)});await page.waitForTimeout(1000);}
  writeFileSync(path.join(out,'e2e-tape-late-seed.json'),JSON.stringify({queries,seen},null,2));
@@ -50,22 +52,23 @@ test('진입 때 최근 체결이 시각 그대로 채워지고, 늦게 도착�
  const order=['10:10:01','10:09:58','10:09:40','10:09:10'].map(t=>last.indexOf(t));
  expect(order.every(i=>i>=0)).toBe(true);expect([...order].sort((a,b)=>a-b)).toEqual(order);
  expect(last).not.toContain('조회 실패');
- expect(queries.length).toBe(1);expect(queries[0]).toContain('venue=unified');expect(queries[0]).toContain('code=005930');
+ expect(queries.filter(q=>q.includes('code=005930')).length).toBe(1);expect(queries.find(q=>q.includes('code=005930'))!).toContain('venue=unified');expect(queries[0]).toContain('code=005930');
  // 안정 구간(초기 목록 도착 뒤)에는 목록 문구가 변하지 않는다.
  const tail=seen.slice(-4).map(s=>s.text);expect(new Set(tail).size).toBe(1);
 });
 test('초기 체결 조회 실패는 빈 목록 대신 고정 문구로 밝히고 배경 갱신으로 깜빡이지 않으며 다시 묻지 않는다',async({page,isMobile})=>{
  test.skip(Boolean(isMobile),'데스크톱 fixture');test.setTimeout(120_000);mkdirSync(out,{recursive:true});
  await setup(page,{open:true});
- let asked=0;
- await page.route('**/api/markets/realtime/recent-trades?*',(r:any)=>{asked++;return r.fulfill({status:502,json:{error:'조회 실패'}});});
+ let asked=0;const codes:string[]=[];
+ await page.route('**/api/markets/realtime/recent-trades?*',(r:any)=>{asked++;codes.push(new URL(r.request().url()).searchParams.get('code')!);return r.fulfill({status:502,json:{error:'조회 실패'}});});
  await page.route('**/api/markets/realtime/stream?*',(r:any)=>r.fulfill({contentType:'text/event-stream',body:'retry: 300\n: keepalive\n\n'}));
  await openDesk(page);
  await expect(page.locator('[data-desk-tape]').first()).toContainText('초기 체결 목록 조회 실패',{timeout:15_000});
+ const before=asked;
  const seen:string[]=[];for(let i=0;i<10;i++){seen.push(await tapeText(page));await page.waitForTimeout(3000);}
- writeFileSync(path.join(out,'e2e-tape-seed-failed.json'),JSON.stringify({asked,seen},null,2));
+ writeFileSync(path.join(out,'e2e-tape-seed-failed.json'),JSON.stringify({asked,codes,seen},null,2));
  await page.screenshot({path:path.join(out,'e2e-tape-seed-failed.png'),fullPage:true});
- expect(new Set(seen).size).toBe(1);expect(asked).toBe(1);
+ expect(new Set(seen).size).toBe(1);expect(asked).toBe(before); // 실패 뒤 30초 동안 다시 묻지 않는다(종목 선택 때 1회씩만 — 기본 선택 000660 1회 + 005930 1회)
 });
 test('기록 없는 응답은 고정 문구로 밝힌다',async({page,isMobile})=>{
  test.skip(Boolean(isMobile),'데스크톱 fixture');test.setTimeout(90_000);mkdirSync(out,{recursive:true});
