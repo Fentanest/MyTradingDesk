@@ -102,7 +102,8 @@ func TestRecentTradesKRSinglePhysicalCallAxisAndReuse(t *testing.T) {
 	}
 	app := recentFakeApp(t, f)
 	status, out := recentGet(t, app, "code=010950&market=kr&venue=nxt")
-	if status != 200 || out.Status != "ok" || len(out.Trades) != 2 || out.Trades[0].Time != "14:17:15" || out.Trades[1].Qty != 3 || out.Trades[0].TradingDate != "" {
+	// 증권사가 더 있다고(Y) 알렸으므로 불완전이되, 얻은 최신 체결은 그대로 싣는다(2026-11-13 획득 범위 판정).
+	if status != 200 || out.Status != "incomplete" || out.Reason != "more_available" || len(out.Trades) != 2 || out.Trades[0].Time != "14:17:15" || out.Trades[1].Qty != 3 || out.Trades[0].TradingDate != "" {
 		t.Fatalf("status=%d out=%+v", status, out)
 	}
 	if f.bodies[0]["exchgubun"] != "N" || len(f.bodies) != 1 {
@@ -155,7 +156,7 @@ func TestRecentTradesUSSessionRunTradingDateAndDaytime(t *testing.T) {
 	}
 	app := recentFakeApp(t, f)
 	status, out := recentGet(t, app, "code=TSLA&market=us&session=regular&exchange=NAS")
-	if status != 200 || out.Status != "ok" || len(out.Trades) != 3 || out.Trades[0].Time != "15:45:00" || out.Trades[2].Time != "09:30:00" || out.Trades[0].TradingDate != "2025-04-28" {
+	if status != 200 || out.Status != "incomplete" || out.Reason != "more_available" || len(out.Trades) != 3 || out.Trades[0].Time != "15:45:00" || out.Trades[2].Time != "09:30:00" || out.Trades[0].TradingDate != "2025-04-28" {
 		t.Fatalf("status=%d out=%+v", status, out)
 	}
 	if f.bodies[0]["keysymbol"] != "82TSLA" || len(f.bodies) != 1 {
@@ -180,7 +181,7 @@ func TestRecentTradesUSAxisNotFoundOnOnePageIsIncompleteNotEmpty(t *testing.T) {
 	}
 	app := recentFakeApp(t, f)
 	status, out := recentGet(t, app, "code=TSLA&market=us&session=regular&exchange=NAS")
-	if status != 200 || out.Status != "incomplete" || len(out.Trades) != 0 || len(f.bodies) != 1 {
+	if status != 200 || out.Status != "incomplete" || out.Reason != "more_available" || len(out.Trades) != 0 || len(f.bodies) != 1 {
 		t.Fatalf("status=%d out=%+v calls=%d", status, out, len(f.bodies))
 	}
 	// 연속이 없는 완전한 응답에서 구간이 없으면 그때만 empty.
@@ -255,5 +256,52 @@ func TestRecentTradesCoordinator5xxIsNotResent(t *testing.T) {
 	}
 	if len(f.wires) != 1 {
 		t.Fatalf("coordinator 5xx was resent: %d requests", len(f.wires))
+	}
+}
+
+// [검수 반례 C2] 연속 여부는 Y·N·알 수 없음 세 값이다. 명시적 N 만 「더 없음」이고, 헤더 누락·예상 밖 값은
+// 행이 있든 없든 ok 도 empty 도 아닌 incomplete/continuation_unknown 이다. 국장·미장이 같은 판정을 쓴다.
+func TestRecentTradesContinuationTriStateBothMarkets(t *testing.T) {
+	type market struct {
+		name, query, tr string
+		none, some      []any // 요청 구간 행 없음 / 있음
+	}
+	usRow := func(clock string) map[string]any {
+		return map[string]any{"locdate": "20250428", "loctime": clock, "price": "283.1", "exevol": 5}
+	}
+	markets := []market{
+		{"kr", "code=010950&market=kr&venue=nxt", "t8454", []any{},
+			[]any{map[string]any{"chetime": "141715", "price": 60600, "cvolume": 1}}},
+		{"us", "code=TSLA&market=us&session=regular&exchange=NAS", "g3102", []any{usRow("193000")}, []any{usRow("154500")}},
+	}
+	conts := []struct {
+		name string
+		head map[string]string
+	}{
+		{"Y", map[string]string{"tr_cont": "Y", "tr_cont_key": "k1"}},
+		{"N", map[string]string{"tr_cont": "N"}},
+		{"missing", map[string]string{}},
+		{"X", map[string]string{"tr_cont": "X"}},
+	}
+	want := map[string][2]string{ // [행 없음, 행 있음] 의 status/reason
+		"Y":       {"incomplete/more_available", "incomplete/more_available"},
+		"N":       {"empty/", "ok/"},
+		"missing": {"incomplete/continuation_unknown", "incomplete/continuation_unknown"},
+		"X":       {"incomplete/continuation_unknown", "incomplete/continuation_unknown"},
+	}
+	for _, m := range markets {
+		for _, c := range conts {
+			for i, rows := range [][]any{m.none, m.some} {
+				page := map[string]any{"rsp_cd": "00000", m.tr + "OutBlock": map[string]any{}, m.tr + "OutBlock1": rows}
+				f := &recentFake{pages: []map[string]any{page}, heads: []map[string]string{c.head}}
+				app := recentFakeApp(t, f)
+				status, out := recentGet(t, app, m.query)
+				got := out.Status + "/" + out.Reason
+				if status != 200 || got != want[c.name][i] || len(out.Trades) != i || len(f.bodies) != 1 {
+					t.Errorf("%s tr_cont=%s rows=%d: http=%d got=%s trades=%d calls=%d, want %s",
+						m.name, c.name, i, status, got, len(out.Trades), len(f.bodies), want[c.name][i])
+				}
+			}
+		}
 	}
 }

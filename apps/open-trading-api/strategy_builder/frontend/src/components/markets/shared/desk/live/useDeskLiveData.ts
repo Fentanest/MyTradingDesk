@@ -77,7 +77,7 @@ import {
 import { deskPortfolioQuoteCodes } from "./account-live";
 import { deriveOrderbookStrength, ladderSpread } from "./orderbook";
 import { createTapeReducer } from "./stream";
-import { TAPE_SEED_NOTE, enterTapeContext } from "./recent-trades";
+import { TAPE_SEED_NOTE, enterTapeContext, tapeSeedNote } from "./recent-trades";
 import { quoteLookupErrorFor, useQuoteOnlyStream } from "./useQuoteOnlyStream";
 import { loadDeskRelativeStrength, mergeDeskRelativeStrength } from "./relative-strength-source";
 import { DESK_HTTP_TIMEOUT_MS, STOCK_INFO_HTTP_TIMEOUT_MS, US_CHART_HTTP_TIMEOUT_MS, deskDomainTimeoutMs, withDeskRequestTimeout } from "./request-timeout";
@@ -1745,22 +1745,24 @@ export function useDeskLiveData({
     if (entered === "reset-and-fetch") setLiveState((prev) => ({ ...prev, tape: null, tapeNote: null }));
     let cancelled = false;
     const controller = new AbortController();
-    const note = (tapeNote: string) => setLiveState((prev) => ({ ...prev, tapeNote }));
+    const note = (tapeNote: string | null) => setLiveState((prev) => ({ ...prev, tapeNote }));
     adapter
       .fetchRecentTrades({ code, exchange, session: sessionRef.current, timeframe: timeframeRef.current, signal: controller.signal })
       .then((result) => {
         if (cancelled || tapeStore.key !== key) return;
         tapeStore.seededKey = key;
-        if (result.status === "unsupported") return note(TAPE_SEED_NOTE.unsupported);
-        if (result.status === "incomplete") return note(TAPE_SEED_NOTE.incomplete);
+        const tapeNote = tapeSeedNote(result);
+        if (result.status === "unsupported") return note(tapeNote);
         if (result.status === "empty") {
           // 완전한 응답에 체결이 없다 — 빈 목록이되 사유를 밝힌다(이미 받은 실시간 체결은 그대로).
-          setLiveState((prev) => ({ ...prev, tape: tapeStore.reducer.rows(), tapeNote: TAPE_SEED_NOTE.empty }));
+          setLiveState((prev) => ({ ...prev, tape: tapeStore.reducer.rows(), tapeNote }));
           return;
         }
+        // 불완전(더 있음·연속 여부 불명)은 「체결 없음」으로 두지 않는다 — 얻은 행이 없으면 안내만 하고 목록을 비우지 않는다.
+        if (result.rows.length === 0) return note(tapeNote);
         tapeStore.reducer.seed(result.rows);
         const rows = tapeStore.reducer.rows();
-        setLiveState((prev) => ({ ...prev, tape: rows, tapeNote: null }));
+        setLiveState((prev) => ({ ...prev, tape: rows, tapeNote }));
         setStatus((prev) => ({ ...prev, tape: { origin: "live", syncedAt: nowTimeLabel() } }));
       })
       .catch(() => {

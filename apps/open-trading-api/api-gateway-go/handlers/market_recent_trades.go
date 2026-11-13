@@ -12,9 +12,11 @@ package handlers
 // 증권사 호출은 진입당 **물리 1회**다(연속 조회로 더 읽지 않는다). 같은 종목·축의
 // 동시 진입은 그 한 번의 조회에 합류해 모두가 같은 결과를 받고, 직전 성공 결과는
 // 짧게 재사용한다(화면 갱신 주기로 다시 묻지 않는다). 실패는 재시도·대체값 없이
-// 실패로 돌려준다. 응답 status 는 서로 다른 네 상태다: ok(행 있음) · empty(완전한
-// 응답에 해당 구간 체결 없음) · incomplete(한 번의 조회로 요청 구간을 확인하지 못함)
-// · unsupported(조회하지 않음). 미완료를 빈 성공처럼 돌려주지 않는다.
+// 실패로 돌려준다. 응답 status 는 서로 다른 네 상태다: ok(증권사가 더 없다고 알린 완전한
+// 응답의 행) · empty(더 없다고 알린 완전한 응답에 해당 구간 체결 없음) · incomplete(한 번의
+// 조회 범위 밖에 이전 체결이 더 있거나, 있는지 알 수 없음 — reason 으로 구분, 얻은 행은 그대로
+// 싣는다) · unsupported(조회하지 않음). 미완료·불명을 빈 성공처럼 돌려주지 않는다.
+// 획득 범위의 판정은 recentTradesUSPage 옆 주석에 있다.
 
 import (
 	"bytes"
@@ -36,6 +38,10 @@ const (
 	// g3102 readcnt. 값의 출처는 공식 요청 예시(attachments/ls/apis-public-20261111.json:871 의 30)일 뿐이다.
 	// 명세는 readcnt 를 Number·길이 4 로만 정의하고(ls-sec-openapi-tr-field-spec-ko.md:7611) 허용 최대값을
 	// 밝히지 않는다 — 상한은 **미확인**이며, 이 값으로 완전·불완전을 가르지 않는다(응답의 연속 표시로만 가른다).
+	// 획득 범위 판정(2026-11-13 총괄, 이의 시 변경): 선택한 축의 초기 체결 목록은 「화면 진입당 증권사 물리
+	// 조회 1회, 요청 행 수 30(명세의 공식 예시값)」으로 얻은 범위까지만 채운다. 허용 최대 행 수는 명세·보존
+	// 응답에서 확인되지 않았으므로 추정으로 늘리지 않는다. 증권사가 「더 있음(Y)」을 알리면 불완전으로 표시하고,
+	// 그 뒤는 실시간 체결이 쌓여 채운다. 근거 없는 상한이 아니라 「진입당 1회」 요구에서 나온 획득 범위다.
 	recentTradesUSPage  = 30
 	recentTradesReuse   = 10 * time.Second
 	recentTradesTimeout = 25 * time.Second
@@ -52,7 +58,8 @@ type recentTradesResult struct {
 	Market string        `json:"market"`
 	Axis   string        `json:"axis"`
 	Code   string        `json:"code"`
-	Status string        `json:"status"` // ok | empty | incomplete | unsupported
+	Status string        `json:"status"`           // ok | empty | incomplete | unsupported
+	Reason string        `json:"reason,omitempty"` // incomplete 일 때만: more_available | continuation_unknown
 	Source string        `json:"source,omitempty"`
 	Trades []recentTrade `json:"trades"` // 최신 → 과거
 }
@@ -162,11 +169,36 @@ func recentTradesJoin(ctx context.Context, key string, fetch func(context.Contex
 	}
 }
 
-// lsTradePages 는 한 TR 의 연속 조회 한 쪽을 돌려준다(UseNumber 로 17자리 cts_seq 보존).
+// lsContinuation 은 응답 헤더 tr_cont 의 세 값이다. 명세(ls-sec-openapi-tr-field-spec-ko.md:3941 t8454,
+// :7655 g3102)는 Y=연속 있음·N=연속 없음만 정의한다. 누락·빈 값·그 밖의 값은 어느 쪽인지 알 수 없으므로
+// 「더 없음」으로 뭉개지 않고 unknown 으로 끝까지 가져간다 — 명시적 N 만 「더 없음」이다.
+type lsContinuation int
+
+const (
+	lsContinuationUnknown lsContinuation = iota
+	lsContinuationMore
+	lsContinuationNone
+)
+
+func parseLSContinuation(v any) lsContinuation {
+	s, ok := v.(string)
+	if !ok {
+		return lsContinuationUnknown
+	}
+	switch s {
+	case "Y":
+		return lsContinuationMore
+	case "N":
+		return lsContinuationNone
+	}
+	return lsContinuationUnknown
+}
+
+// lsTradePage 는 한 TR 의 한 번의 조회 결과다(UseNumber 로 17자리 cts_seq 보존).
 type lsTradePage struct {
 	out   map[string]any
 	rows  []any
-	cont  bool
+	cont  lsContinuation
 	cntKy string
 }
 
@@ -187,7 +219,7 @@ func lsTradePageCall(ctx context.Context, d *Deps, resource, tr string, input ma
 		return nil, fmt.Errorf("%sOutBlock1 is not a list", tr)
 	}
 	transport := asMap(raw["_ls_transport"])
-	return &lsTradePage{out: out, rows: rows, cont: asString(transport["tr_cont"]) == "Y", cntKy: asString(transport["tr_cont_key"])}, nil
+	return &lsTradePage{out: out, rows: rows, cont: parseLSContinuation(transport["tr_cont"]), cntKy: asString(transport["tr_cont_key"])}, nil
 }
 
 func recentTradeNumber(v any) (float64, bool) {
@@ -217,16 +249,21 @@ func recentTradeClock(v any) (string, bool) {
 }
 
 // recentTradesStatus 는 국장·미장 공용의 단일 완전성 판정이다. 행 수가 아니라 응답 자체가 알리는 연속
-// 여부(tr_cont=Y: 증권사가 더 있다고 알림)로만 가른다. 요청 구간 행을 하나라도 얻었으면 ok(최신 체결),
-// 못 얻었는데 증권사가 더 있다고 알리면 incomplete(없다고 단정하지 않는다), 더 없다고 알리면 empty.
-func recentTradesStatus(found int, moreAvailable bool) string {
-	switch {
-	case found > 0:
-		return "ok"
-	case moreAvailable:
-		return "incomplete"
+// 여부로만 가른다. 증권사가 명시적으로 더 없다고(N) 알렸을 때만 완전하다: 행이 있으면 ok, 없으면 empty.
+// 더 있다고(Y) 알리면 얻은 행이 있든 없든 incomplete/more_available(이전 체결이 더 있을 수 있음),
+// 연속 여부를 알 수 없으면(누락·빈 값·예상 밖 값) incomplete/continuation_unknown — 어느 쪽도 「체결 없음」이
+// 아니다. 얻은 행은 상태와 무관하게 그대로 싣는다(최신 체결 자체는 확인된 값이다).
+func recentTradesStatus(found int, cont lsContinuation) (status, reason string) {
+	switch cont {
+	case lsContinuationNone:
+		if found > 0 {
+			return "ok", ""
+		}
+		return "empty", ""
+	case lsContinuationMore:
+		return "incomplete", "more_available"
 	default:
-		return "empty"
+		return "incomplete", "continuation_unknown"
 	}
 }
 
@@ -259,7 +296,7 @@ func fetchRecentTradesKR(ctx context.Context, d *Deps, code, axis string) (*rece
 	if len(res.Trades) > recentTradesMaxRows {
 		res.Trades = res.Trades[:recentTradesMaxRows]
 	}
-	res.Status = recentTradesStatus(len(res.Trades), p.cont)
+	res.Status, res.Reason = recentTradesStatus(len(res.Trades), p.cont)
 	return res, nil
 }
 
@@ -297,6 +334,6 @@ func fetchRecentTradesUS(ctx context.Context, d *Deps, symbol, axis, exchcd stri
 			break
 		}
 	}
-	res.Status = recentTradesStatus(len(res.Trades), p.cont)
+	res.Status, res.Reason = recentTradesStatus(len(res.Trades), p.cont)
 	return res, nil
 }
