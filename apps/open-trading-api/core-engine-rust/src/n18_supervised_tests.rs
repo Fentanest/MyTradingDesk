@@ -316,6 +316,26 @@ async fn supervised_case(scenario: &'static str) {
 // sender above. Restoring them must restore availability; a crafted happy JSON
 // fixture would miss a mismatch between writer and recovery reader.
 fn recovery_corruption_matrix(root: &Path, dir: &Path) {
+    // Old writers had observed/no Decision even when the received body had no
+    // acceptance or rejection proof. Match the raw hash so only semantic
+    // recovery validation can distinguish this from the positive receipt.
+    let response_path=dir.join("response.private.bin");
+    let result_path=dir.join("result.json");
+    let original_response=fs::read(&response_path).unwrap();
+    let original_result=fs::read(&result_path).unwrap();
+    let legacy_raw=br#"{"rt_cd":"0"}"#;
+    let mut legacy:Value=serde_json::from_slice(&original_result).unwrap();
+    legacy.as_object_mut().unwrap().remove("order_response");
+    legacy["outcome"]=json!("observed");
+    legacy["response_sha256"]=json!(digest(legacy_raw));
+    fs::write(&response_path,legacy_raw).unwrap();
+    fs::write(&result_path,serde_json::to_vec(&legacy).unwrap()).unwrap();
+    assert!(!root.join("HALTED").exists());
+    assert!(evidence_halted(root).unwrap(),"legacy observed unknown must halt on restart");
+    assert!(evidence_halted(root).unwrap(),"legacy unknown must remain halted on second restart");
+    fs::write(&response_path,&original_response).unwrap();
+    fs::write(&result_path,&original_result).unwrap();
+    assert!(!evidence_halted(root).unwrap(),"restored original accepted receipt readable");
     for name in [
         "command.private.json",
         "request.private.json",

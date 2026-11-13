@@ -1049,10 +1049,10 @@ for (const [index, message] of ["parse order response", "context deadline exceed
 test("F6 controls: pre-send refusal can retry; Korean rejection strips only diagnostic suffix; invalid request has no prefix", async () => {
   for (const [error_code, message, hint, expected] of [
     ["upstream_unreachable", "dial tcp: connection refused", "", /주문 연결에 실패했습니다/],
-    ["mutation_failed", "주문가능금액 500원을 초과했습니다(APBK0952)", "", /주문가능금액 500원을 초과했습니다/],
+    ["upstream_rejected", "주문가능금액 500원을 초과했습니다(APBK0952)", "", /주문가능금액 500원을 초과했습니다/],
     ["invalid_request", "invalid json body", "주문 요청을 확인해 주세요.", /주문 요청을 확인해 주세요/],
   ] as const) {
-    const { h, run, key } = await failedMutation("submit", new ApiError(400, message, { message, hint, error_code, retryable: error_code === "upstream_unreachable" }));
+    const { h, run, key } = await failedMutation("submit", new ApiError(400, message, { message, hint, error_code, sent: error_code === "upstream_unreachable" ? false : undefined, retryable: error_code === "upstream_unreachable" }));
     try {
       await run;
       assert.equal(readOrderResultLock(key), 0);
@@ -1078,9 +1078,9 @@ test("F6: indeterminate cancel reports uncertainty without creating a submit/ame
 
 for (const [name, status, payload, locked, expected] of [
   ["KIS aftermarket", 200, {message:"현재 세션에서 지원하지 않는 가격조건 (세션: KRX 애프터마켓)",error_code:"invalid_request"}, false, "현재 세션에서 지원하지 않는 가격조건 · KRX 애프터마켓"],
-  ["plain Korean amount",400,{message:"주문가능금액 500원을 초과했습니다"},false,"주문가능금액 500원을 초과했습니다"],
-  ["LS venue",400,{code:"invalid_request",message:"주문 거래소를 선택해 주세요"},false,"주문 거래소를 선택해 주세요"],
-  ["Toss stop",400,{code:"invalid_request",message:"토스증권 스톱 주문 미지원"},false,"토스증권 스톱 주문 미지원"],
+  ["plain Korean amount",400,{message:"주문가능금액 500원을 초과했습니다"},true,"결과 미확정"],
+  ["LS venue",400,{sent:false,error_code:"invalid_request",message:"주문 거래소를 선택해 주세요"},false,"주문 거래소를 선택해 주세요"],
+  ["Toss stop",400,{sent:false,error_code:"invalid_request",message:"토스증권 스톱 주문 미지원"},false,"토스증권 스톱 주문 미지원"],
   ["Kiwoom rejection",422,{error_code:"upstream_rejected",message:"주문가능금액을 초과했습니다(20)"},false,"주문가능금액을 초과했습니다"],
   ["LS timeout",502,{code:"upstream_error",message:"LS 응답 시간 초과"},true,"결과 미확정"],
   ["Kiwoom timeout",408,{code:"http_error",message:"키움 응답 시간 초과"},true,"결과 미확정"],
@@ -1350,4 +1350,36 @@ test("ENDUSER2: capability block remains authoritative before any preview or sen
   assert.equal(c.submitDisabledReason, reason);
   assert.equal(h.calls.preview.length, 0);
   assert.match(renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: c })), /현재 거래 시간에는 주문할 수 없습니다/);
+});
+
+test("C1 거절의 증권사 코드와 사유는 국장·미장 공용 화면에 남고 배경 조회가 지우지 않는다", async () => {
+  const codes = ["APBK0952", "1700", "01234", "investor-exchange-not-integrated"];
+  for (const market of ["kr", "us"]) {
+    const h = await readyOrder(market);
+    const c = h.r.render();
+    for (const broker_code of codes) {
+      const message = formatMutationErrorMessage({ sent: true, outcome: "rejected", error_code: "upstream_rejected", broker_code, message: "증권사가 주문을 거절했습니다", retryable: false }, "주문 실패");
+      const html = renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: { ...c, state: { ...c.state, error: message } } }));
+      assert.ok(html.includes(broker_code), `${market}: supplier rejection code disappeared`);
+      assert.match(html, broker_code === "investor-exchange-not-integrated" ? /통합\(SOR\)으로 설정/ : /증권사가 주문을 거절/);
+      assert.doesNotMatch(html, /주문이 접수되었습니다|결과 미확정 주문이 있습니다/);
+    }
+  }
+  const failure = new ApiError(422, "증권사가 주문을 거절했습니다", { sent: true, outcome: "rejected", error_code: "upstream_rejected", broker_code: "investor-exchange-not-integrated", message: "증권사가 주문을 거절했습니다", retryable: false });
+  const { h, run, key } = await failedMutation("submit", failure);
+  try {
+    await run;
+    const original = h.r.render().state.error;
+    assert.ok(original.includes("investor-exchange-not-integrated"));
+    h.props.lastPrice = 101;
+    await h.r.settle();
+    assert.equal(h.r.render().state.error, original);
+    h.calls.buyable.at(-1).reject(new Error("background-only read failure"));
+    const refreshed = await h.r.settle();
+    assert.equal(refreshed.state.error, original);
+    const html = renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: refreshed }));
+    assert.match(html, /investor-exchange-not-integrated/);
+    assert.match(html, /통합\(SOR\)으로 설정/);
+    assert.equal(readOrderResultLock(key), 0);
+  } finally { clearOrderResultLock(key, readOrderResultLock(key)); }
 });

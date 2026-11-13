@@ -32,7 +32,7 @@ def test_one_provider_independent_response_decision_per_language():
     contract = json.loads((API / 'contracts/order-response-contract.json').read_text())
     assert {p['provider'] for p in contract['profiles']} == {'ls', 'kis', 'kiwoom', 'toss'}
     vectors = json.loads((API / 'contracts/fixtures/order-response-outcomes.json').read_text())['cases']
-    assert len(vectors) >= 81
+    assert len(vectors) == 146
     assert {v['provider'] for v in vectors} == {'ls', 'kis', 'kiwoom', 'toss'}
 
 
@@ -68,3 +68,20 @@ def test_documented_response_aliases_do_not_relax_control_json():
     for path in (API / 'core-engine-rust/src').rglob('*.rs'):
         if '::strict_response_json(' in path.read_text():
             assert path.name == 'order_response.rs'
+
+
+def test_gateway_order_exit_has_no_sentence_outcome_classifier():
+    handlers = API / 'api-gateway-go/handlers'
+    broker = (handlers / 'broker.go').read_text()
+    mutation = (handlers / 'mutation_contract.go').read_text()
+    errors = (handlers / 'mutation_error.go').read_text()
+    for old in ('brokerRejectionPattern', 'brokerHTTPFailurePattern', 'func classifyMutation(', 'mutationUpstreamStatusPattern'):
+        assert old not in broker + mutation + errors
+    body = function_body(broker, 'func brokerOrderFailure(')
+    assert 'FindStringSubmatch' not in body and 'err.Error()' not in body
+    assert 'ResponseError' in body and 'DecideOrderResponse' in body
+    assert 'classifyMutation(' not in mutation
+    panel = (API / 'strategy_builder/frontend/src/components/markets/shared/desk/DeskTradePanel.tsx').read_text()
+    order_error = function_body(panel, 'function orderMutationError(')
+    for old in ('legacyRejection', 'plainRejection', 'connection refused', '.test('):
+        assert old not in order_error

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -158,4 +159,50 @@ func TestLSOrderNumberSurvivesCoordinatorReplayWithoutResponseCode(t *testing.T)
 			})
 		}
 	}
+}
+
+func TestLSUnknownPreservesUncertaintyWhenPrivateOriginalCannotBeSaved(t *testing.T) {
+	var posts atomic.Int64
+	e, _ := testEgress(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth2/token" {
+			fmt.Fprint(w, `{"access_token":"fixture","expires_in":3600}`)
+			return
+		}
+		posts.Add(1)
+		fmt.Fprint(w, `{"rsp_cd":"00000"}`)
+	})
+	dir := filepath.Join(filepath.Dir(e.orderJournal.path), "ls-private-order-responses")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0000); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0700)
+	req := executeFixture("CSPAT00601", "execution/account-critical", map[string]any{"CSPAT00601InBlock1": map[string]any{"IsuNo": "A005930", "OrdQty": 1}})
+	out, err := e.Execute(context.Background(), req)
+	if err != nil || posts.Load() != 1 || !out.OutcomeUnknown || out.Result != "outcome_unknown" || out.Retryable || out.Sent == nil || !*out.Sent {
+		t.Fatalf("save failure resolved a sent unknown: %+v posts=%d err=%v", out, posts.Load(), err)
+	}
+	if out.Decision == nil || out.Decision.Outcome != orderguard.ResponseUnknown || !out.Decision.EvidenceUnavailable || out.Decision.EvidenceRef != "" || out.privateResponseSHA != "" || len(out.Payload) != 0 {
+		t.Fatalf("fabricated private proof: %+v", out)
+	}
+	if out.Error != "original response evidence could not be preserved; reconcile before further orders" {
+		t.Fatalf("preservation failure was not reached: %q", out.Error)
+	}
+	raw, err := os.ReadFile(e.orderJournal.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var terminal *orderJournalResponse
+	for _, line := range bytes.Split(raw, []byte("\n")) {
+		var event orderJournalEvent
+		if json.Unmarshal(line, &event) == nil && event.Kind == "send_terminal" {
+			terminal = event.Response
+		}
+	}
+	if terminal == nil || !terminal.OutcomeUnknown || terminal.Result != "outcome_unknown" || terminal.Decision == nil || terminal.Decision.Outcome != orderguard.ResponseUnknown {
+		t.Fatalf("persisted private-save failure lost unknown: %+v", terminal)
+	}
+	t.Log("physical POST=1; private preservation fails; returned and persisted U=true/Decision unknown; no fake evidence ref")
 }

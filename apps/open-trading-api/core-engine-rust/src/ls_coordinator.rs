@@ -443,6 +443,26 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn explicit_unknown_preserves_typed_unknown_even_with_saved_known_decision() {
+        use super::*;
+        for rejected in [false,true] {
+            let body=if rejected {json!({"rsp_cd":"01234"})} else {json!({"CSPAT00601OutBlock2":{"OrdNo":17}})};
+            let decision=crate::order_response::classify("ls","/stock/order","CSPAT00601",200,body.to_string().as_bytes(),true);
+            assert_eq!(decision.outcome,if rejected{crate::order_response::REJECTED}else{crate::order_response::ACCEPTED});
+            let app=axum::Router::new().route("/v2/execute",axum::routing::post(move||{let body=body.clone();let decision=decision.clone();async move {axum::Json(json!({"status":200,"headers":{},"payload":body,"attempts":1,"result":"outcome_unknown","outcome_unknown":true,"order_response":decision}))}}));
+            let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let address=listener.local_addr().unwrap();assert!(address.ip().is_loopback());
+            let server=tokio::spawn(async move {axum::serve(listener,app).await.unwrap()});
+            let client=Client::test_fixture(format!("http://{address}"));let request=json!({"CSPAT00601InBlock1":{}});
+            let error=client.execute(ExecuteInput{tr:"CSPAT00601",lane:"execution/account-critical",cursor:"",work_unit:"unknown-proof",body:&request,continuation:Continuation::new("",false),execution_window:None,max_physical_attempts:Some(1)}).await.unwrap_err();
+            let typed=error.downcast_ref::<crate::order_response::ResponseError>().expect("explicit unknown retains structured result");
+            assert_eq!(typed.decision.outcome,crate::order_response::UNKNOWN);
+            assert!(typed.json()["sent"].is_null());
+            if !rejected {assert_eq!(typed.decision.received_order_id,"17");assert!(typed.decision.order_id.is_empty());}
+            server.abort();
+        }
+    }
+
     #[test]
     fn retry_delay_is_exponential_jittered_and_bounded() {
         for attempt in 1..=8 {

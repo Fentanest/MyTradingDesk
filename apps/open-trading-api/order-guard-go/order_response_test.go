@@ -31,7 +31,7 @@ func TestOrderResponseSharedContractVectors(t *testing.T) {
 	if err = json.Unmarshal(raw, &table); err != nil {
 		t.Fatal(err)
 	}
-	if len(table.Cases) < 81 {
+	if len(table.Cases) != 146 {
 		t.Fatal("response table incomplete")
 	}
 	for _, c := range table.Cases {

@@ -1783,6 +1783,40 @@
       "complete": true,
       "expected": "outcome_unknown",
       "source": "manager408 unknown for allbrokers; no documented state+code no-processing exception"
+    },
+    {
+      "id": "kis/undefined-result-no-id",
+      "provider": "kis",
+      "path": "/uapi/domestic-stock/v1/trading/order-cash",
+      "tr": "TTTC0802U",
+      "status": 200,
+      "body": "{\"rt_cd\": \"2\"}",
+      "complete": true,
+      "expected": "outcome_unknown",
+      "source": "manager C1-A: undefined rt_cd is unknown, even quota text/code; identifier with undefined flag is contradiction"
+    },
+    {
+      "id": "kis/undefined-result-valid-id",
+      "provider": "kis",
+      "path": "/uapi/domestic-stock/v1/trading/order-cash",
+      "tr": "TTTC0802U",
+      "status": 200,
+      "body": "{\"rt_cd\": \"2\", \"output\": {\"ODNO\": \"0000000017\"}}",
+      "complete": true,
+      "expected": "outcome_unknown",
+      "source": "manager C1-A: undefined rt_cd is unknown, even quota text/code; identifier with undefined flag is contradiction",
+      "preserve_id": "0000000017"
+    },
+    {
+      "id": "kis/undefined-result-quota",
+      "provider": "kis",
+      "path": "/uapi/domestic-stock/v1/trading/order-cash",
+      "tr": "TTTC0802U",
+      "status": 504,
+      "body": "{\"rt_cd\": \"2\", \"msg_cd\": \"EGW00201\"}",
+      "complete": true,
+      "expected": "outcome_unknown",
+      "source": "manager C1-A: undefined rt_cd is unknown, even quota text/code; identifier with undefined flag is contradiction"
     }
   ]
 }
