@@ -369,18 +369,23 @@ async fn actual_empty_fetch_failure_and_partial_failure_preserve_received_facts(
 async fn year_built_from_missing_months_is_reported_partial() {
     let _guard = lock_owner_tests();
     let month = |y: i32, m: u32| Candle::new(Utc.with_ymd_and_hms(y, m, 1, 0, 0, 0).unwrap().timestamp(), 100.0, 110.0, 90.0, 105.0, 1.0);
-    let mut rows: Vec<_> = (1..=12).map(|m| month(2022, m)).collect();
+    // 2021: the series starts in July (listing year, not a deficit); 2022: complete;
+    // 2023: April and May missing in the middle; 2024: as_of is June, only Jan..Jun expected.
+    let mut rows: Vec<_> = (7..=12).map(|m| month(2021, m)).collect();
+    rows.extend((1..=12).map(|m| month(2022, m)));
     rows.extend((1..=12).filter(|m| *m != 4 && *m != 5).map(|m| month(2023, m)));
-    rows.extend((1..=6).map(|m| month(2024, m)));
+    rows.extend((1..=6).filter(|m| *m != 6).map(|m| month(2024, m)));
     let mut r = request();
+    r.from = "2021-01-01".parse().unwrap();
     r.as_of = "2024-06-20T00:00:00Z".parse().unwrap();
     let years = super::received_years(&rows, r.as_of).unwrap();
-    assert_eq!(years.iter().map(|(_, missing)| *missing).collect::<Vec<_>>(), vec![0, 2, 0]);
+    // 2024 lacks June, which as_of already covers: that is a deficit at the end.
+    assert_eq!(years.iter().map(|(_, missing)| *missing).collect::<Vec<_>>(), vec![0, 0, 2, 1]);
     let mut p = MonthlyFixture { rows, verified: true };
     let response = read(&r, &mut p).await.unwrap();
-    assert_eq!(response.bars.len(), 3, "received years are never dropped");
+    assert_eq!(response.bars.len(), 4, "received years are never dropped");
     assert_eq!(
         response.continuity.iter().map(|c| c.state).collect::<Vec<_>>(),
-        vec![Health::Healthy, Health::Gap, Health::Healthy]
+        vec![Health::Healthy, Health::Healthy, Health::Gap, Health::Gap]
     );
 }

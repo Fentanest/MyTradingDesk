@@ -20,9 +20,11 @@ pub(crate) fn visible_at(ts: i64) -> i64 {
 }
 
 /// Only valid received months contribute; missing months/years are not prices.
-/// Each year also reports how many of its expected months were not received
-/// (12 for a finished year, up to the as_of month for the current one), so a
-/// year built from a partial month set is never presented as a complete year.
+/// Each year also reports how many expected months were not received, so a year
+/// built from a partial month set is never presented as a complete year. Expected
+/// months run from the series' first received month (months before it are not a
+/// deficit: the index may not have existed) to December, or to the as_of month for
+/// the current year; only months missing inside that span count.
 fn received_years(rows: &[Candle], as_of: DateTime<Utc>) -> Result<Vec<(Candle, u32)>, String> {
     let mut years: BTreeMap<i32, BTreeMap<u32, &Candle>> = BTreeMap::new();
     for row in rows {
@@ -38,12 +40,14 @@ fn received_years(rows: &[Candle], as_of: DateTime<Utc>) -> Result<Vec<(Candle, 
             return Err(format!("YEAR_MONTHS_DUPLICATE: {}-{}", date.year(), date.month()));
         }
     }
+    let first = years.iter().next().and_then(|(y, m)| m.keys().next().map(|m| (*y, *m)));
     let mut result = Vec::new();
     for (year, months) in years {
         let traded: Vec<_> = months.values().filter(|c| c.volume > 0.0).collect();
         let last_close = months.values().next_back().unwrap().close;
         let expected = if year == as_of.year() { as_of.month() } else { 12 };
-        let missing = (1..=expected).filter(|m| !months.contains_key(m)).count() as u32;
+        let start = match first { Some((y, m)) if y == year => m, _ => 1 };
+        let missing = (start..=expected).filter(|m| !months.contains_key(m)).count() as u32;
         result.push((Candle::new(
             Utc.with_ymd_and_hms(year, 1, 1, 0, 0, 0).single()
                 .ok_or("YEAR_PRICE_INVALID: invalid year label")?.timestamp(),
