@@ -35,49 +35,66 @@ const LOADING = "미확보(불러오는 중)";
 const finished = (d: KrDailyDisplay) => d.after_close != null || d.reason === "장후 거래 없음" || d.reason === OUT_OF_RANGE;
 const soFar = (d: KrDailyDisplay) => d.after_close == null && d.reason === "장후 거래 아직 없음";
 
-/** What the after view shows per bar time, and the dates whose later re-query failed. */
-export type KrAfterKept = { byTime: ReadonlyMap<number, KrDailyDisplay>; refreshFailed: ReadonlySet<number> };
+/**
+ * What the after view shows per bar time, the confirmation stamp of each kept finished answer
+ * (its query_as_of, or when it was received if it has none — "beyond range" has no query
+ * time), and the dates whose later re-query failed.
+ */
+export type KrAfterKept = { byTime: ReadonlyMap<number, KrDailyDisplay>; stamps: ReadonlyMap<number, number>; refreshFailed: ReadonlySet<number> };
+export const NO_KR_AFTER_KEPT: KrAfterKept = { byTime: new Map(), stamps: new Map(), refreshFailed: new Set() };
+
+/** Shown for every date of a range request that failed (HTTP/transport), until a finished answer. */
+export const KR_RANGE_FAILED: KrDailyDisplay = { after_high: null, after_low: null, after_close: null, reason: "미확보(장후 범위 조회 실패)", query_as_of: null, quoted_at: null };
 
 /**
  * A query in progress and the last confirmed display have different lifetimes. The server
  * answers "미확보(불러오는 중)" whenever it is re-acquiring a date (its live value lives 20s
  * after delivery, the view asks every 60s), so:
- *  - an in-progress answer never replaces anything the view already shows for that date;
- *  - only a finished answer (value / confirmed no-trade / beyond range) replaces a kept value,
- *    never an older one (query_as_of), and it keeps its own query time;
+ *  - an in-progress answer changes nothing already kept for that date (value or failure);
+ *  - the latest confirmed finished answer (value / confirmed no-trade / beyond range) wins:
+ *    one confirmed before the kept one (stamp) is ignored; it keeps its own query time;
  *  - "장후 거래 아직 없음" (open window) fills a date that has no finished answer;
- *  - a failed re-query of a date that shows an answer keeps the answer and marks the date.
+ *  - a failed (re-)query of a date that shows an answer keeps the answer and marks the date;
+ *    only a finished answer for that date clears the mark.
+ * `now` is the receipt time used as the stamp of an answer without query time.
  */
-export function keepKrDailyDisplay(prev: KrAfterKept, incoming: Iterable<readonly [number, KrDailyDisplay]>): KrAfterKept {
-  let byTime = prev.byTime as Map<number, KrDailyDisplay>, failed = prev.refreshFailed as Set<number>, copied = false;
-  const write = () => { if (!copied) { byTime = new Map(byTime); failed = new Set(failed); copied = true; } };
+export function keepKrDailyDisplay(prev: KrAfterKept, incoming: Iterable<readonly [number, KrDailyDisplay]>, now = Date.now()): KrAfterKept {
+  let byTime = prev.byTime as Map<number, KrDailyDisplay>, stamps = prev.stamps as Map<number, number>, failed = prev.refreshFailed as Set<number>, copied = false;
+  const write = () => { if (!copied) { byTime = new Map(byTime); stamps = new Map(stamps); failed = new Set(failed); copied = true; } };
   for (const [time, d] of incoming) {
     const kept = byTime.get(time);
     if (d.after_close == null && d.reason === LOADING) {
       if (!kept) { write(); byTime.set(time, d); }
     } else if (finished(d)) {
-      const older = kept && finished(kept) && kept.query_as_of && d.query_as_of && Date.parse(d.query_as_of) < Date.parse(kept.query_as_of);
-      if (!older) { write(); byTime.set(time, d); failed.delete(time); }
+      const stamp = d.query_as_of ? Date.parse(d.query_as_of) : now;
+      const keptStamp = kept && finished(kept) ? stamps.get(time) : undefined;
+      if (keptStamp === undefined || stamp >= keptStamp) { write(); byTime.set(time, d); stamps.set(time, stamp); failed.delete(time); }
     } else if (soFar(d)) {
-      if (!kept || !finished(kept)) { write(); byTime.set(time, d); failed.delete(time); }
+      if (!kept || !finished(kept)) { write(); byTime.set(time, d); }
     } else if (kept && (finished(kept) || soFar(kept))) {
       if (!failed.has(time)) { write(); failed.add(time); }
-    } else {
+    } else if (kept !== d) {
       write(); byTime.set(time, d);
     }
   }
-  return copied ? { byTime, refreshFailed: failed } : prev;
+  return copied ? { byTime, stamps, refreshFailed: failed } : prev;
 }
 
 /** Display objects the rows already carry (live poll / history page), by bar time. */
 export const krRowDisplays = (rows: readonly DeskCandle[]) => rows.flatMap(row => row.dailyDisplay ? [[row.time, row.dailyDisplay] as const] : []);
+
+/** Only displays received since `before`: a cached history/poll row folded again is not a new answer. */
+export function krNewRowDisplays(before: readonly DeskCandle[], rows: readonly DeskCandle[]) {
+  const seen = new Set(before.map(row => row.dailyDisplay));
+  return krRowDisplays(rows).filter(([, d]) => !seen.has(d));
+}
 
 /**
  * After view: which shown days still draw the regular-session candle because no after-hours
  * value is known, and why. A confirmed no-trade day ("장후 거래 없음") is not missing — its
  * after-hours candle is the regular one. A row with no display at all is still being acquired.
  */
-export function krAfterViewStatus(rows: readonly DeskCandle[], fetchFailed = false, refreshFailed: ReadonlySet<number> = new Set()): { warning: string | null; title: string; basis: string | null } {
+export function krAfterViewStatus(rows: readonly DeskCandle[], refreshFailed: ReadonlySet<number> = new Set()): { warning: string | null; title: string; basis: string | null } {
   let loading = 0, unavailable = 0, outOfRange = 0, soFar = 0;
   const reasons = new Set<string>();
   let basis: string | null = null;
@@ -92,9 +109,9 @@ export function krAfterViewStatus(rows: readonly DeskCandle[], fetchFailed = fal
     else unavailable++;
     if (d?.reason) reasons.add(d.reason);
   }
-  if (fetchFailed) reasons.add("장후 범위 조회 실패");
   // One fixed wording for a failed re-query, whatever the kept value is (value, no trade, ...).
-  const refreshFail = fetchFailed || rows.some(row => refreshFailed.has(row.time));
+  const refreshFail = rows.some(row => refreshFailed.has(row.time));
+  if (refreshFail) reasons.add("장후 재조회 실패");
   const missing = loading + unavailable + outOfRange;
   const parts = [loading && `불러오는 중 ${loading}`, unavailable && `미확보 ${unavailable}`, outOfRange && `제공 범위 밖 ${outOfRange}`].filter(Boolean);
   const warnings = [missing ? `장후 미반영 ${missing}일 · 정규장 값 표시${parts.length ? ` (${parts.join(" · ")})` : ""}` : "", refreshFail ? "장후 재조회 실패 · 마지막 확인 값 표시" : ""].filter(Boolean);
