@@ -108,6 +108,9 @@ func TestSWP14OverseasHistoryRangeAndAnnualContract(t *testing.T) {
 	if response.StatusCode != 200 || partial["cache_verified"] != false || len(asArray(partial["candles"])) != 1 || parseFloat64Loose(asMap(asArray(partial["candles"])[0])["close"]) != 105 {
 		t.Fatalf("unverified year lost received values: %v", partial)
 	}
+	if len(asArray(partial["forming_bars"])) != 1 {
+		t.Fatalf("forming year was not reported as forming: %v", partial)
+	}
 	response, err = app.Test(httptest.NewRequest("GET", "/index/SPX?timeframe=1d&from=bad&to=20250101", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)

@@ -154,10 +154,18 @@ func marketOverseasIndexSeries(d *Deps) fiber.Handler {
 				"unavailable_reason": "LS index series is unavailable",
 				"diagnostic":         diagnostic, "series_status": status,
 			}
-			if entry, ok := loadStaleMarketCache(cacheKey); ok {
+			// The last confirmed bars (including a forming one) stay visible past the
+			// cache stale limit; they carry their real observation time and the fixed
+			// failure wording, so a failed refresh never empties the chart.
+			if entry, ok := loadLastObservedMarketCache(cacheKey); ok {
+				observedAt := asString(entry.payload["observed_at"])
+				if observedAt == "" {
+					observedAt = "시각 미상"
+				}
 				result["display_bars"] = entry.payload["candles"]
+				result["observed_at"] = entry.payload["observed_at"]
 				result["stale"] = true
-				result["stale_reason"] = diagnostic
+				result["stale_reason"] = "조회 실패 · 마지막 확인 " + observedAt
 				// Display clients receive the last observation, while automatic
 				// readers still see unavailable + an empty candles input.
 				return c.JSON(result)
@@ -174,6 +182,7 @@ func marketOverseasIndexSeries(d *Deps) fiber.Handler {
 			"source": "ls-t3518", "code": code, "timeframe": timeframe,
 			"candles": payload["candles"], "count": len(asArray(payload["candles"])),
 			"pages": payload["pages"], "truncated": payload["truncated"],
+			"observed_at": time.Now().UTC().Format(time.RFC3339),
 		}
 		storeMarketCache(cacheKey, "LS-t3518", result, overseasIndexSeriesCacheTTL, overseasIndexSeriesCacheStaleTTL)
 		return c.JSON(cloneMarketPayload(result))
@@ -216,14 +225,18 @@ func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count i
 		bars = bars[len(bars)-count:]
 	}
 	candles := make([]any, 0, len(bars))
+	forming := []any{}
 	for _, bar := range bars {
 		candles = append(candles, bar.Candle)
+		if bar.State == "Forming" {
+			forming = append(forming, bar.Candle)
+		}
 	}
 	result := fiber.Map{
 		"source": "history-cache:LS", "code": code, "timeframe": timeframe,
 		"from": from, "to": to, "candles": candles, "count": len(candles),
 		"truncated": truncated, "cache_health": cached.Health, "cache_verified": cached.Verified,
-		"display_only": true, "cache_reason": cached.Reason, "cache_note": chartCacheDisplayNote(cached.chartCacheResponse),
+		"display_only": true, "forming_bars": forming, "cache_reason": cached.Reason, "cache_note": chartCacheDisplayNote(cached.chartCacheResponse),
 		"data_as_of": time.Unix(bars[len(bars)-1].Candle.Ts, 0).UTC().Format("20060102"),
 	}
 	if displayOnly {

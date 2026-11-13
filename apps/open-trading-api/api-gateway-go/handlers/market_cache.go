@@ -83,6 +83,16 @@ func loadStaleMarketCache(key string) (marketCacheEntry, bool) {
 	return entry, true
 }
 
+// loadLastObservedMarketCache returns the last stored observation even after its
+// stale limit. It is for display only: the caller must label the entry with its
+// real observation time and the failed refresh, never present it as current.
+func loadLastObservedMarketCache(key string) (marketCacheEntry, bool) {
+	marketDataCache.mu.RLock()
+	defer marketDataCache.mu.RUnlock()
+	entry, ok := marketDataCache.items[key]
+	return entry, ok
+}
+
 func storeMarketCache(key, trID string, payload fiber.Map, ttl, staleTTL time.Duration) {
 	now := time.Now()
 	marketDataCache.mu.Lock()
