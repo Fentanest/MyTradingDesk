@@ -91,7 +91,7 @@ func TestDegateBrokerHTTPAdmissionAndPhysicalSends(t *testing.T) {
 						if provider == "kiwoom" && (body["dmst_stex_tp"] != "NXT" || body["ord_qty"] != "1" || body["trde_tp"] != "0") {
 							t.Errorf("kiwoom wire=%v", body)
 						}
-						w.Write([]byte(`{"return_code":0,"ord_no":"mock","result":{"orderId":"mock"}}`))
+						w.Write([]byte(`{"return_code":0,"ord_no":"0000017","result":{"orderId":"mock"}}`))
 					default:
 						t.Errorf("unexpected upstream path %s", r.URL.Path)
 						w.WriteHeader(500)

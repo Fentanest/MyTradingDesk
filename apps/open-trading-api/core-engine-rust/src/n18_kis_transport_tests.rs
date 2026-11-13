@@ -53,7 +53,7 @@ async fn n18_kis_physical_boundary_no_replay_redirect_and_positive_controls() {
                     "fixture redirect",
                 )
                     .into_response(),
-                _ => axum::Json(serde_json::json!({"rt_cd":"0","output":{"ODNO":"fixture"}}))
+                _ => axum::Json(serde_json::json!({"rt_cd":"0","output":{"ODNO":"0000000017"}}))
                     .into_response(),
             }
         }

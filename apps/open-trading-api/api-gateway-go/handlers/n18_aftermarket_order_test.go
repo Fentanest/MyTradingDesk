@@ -73,7 +73,7 @@ func TestN18KiwoomGTPAndBrokerStopRemainIndependent(t *testing.T) {
 			t.Fatal(err)
 		}
 		orderBodies = append(orderBodies, body)
-		_, _ = w.Write([]byte(`{"return_code":0,"ord_no":"fixture-order"}`))
+		_, _ = w.Write([]byte(`{"return_code":0,"ord_no":"0000017"}`))
 	}))
 	defer server.Close()
 	client := kiwoom.NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: server.URL})

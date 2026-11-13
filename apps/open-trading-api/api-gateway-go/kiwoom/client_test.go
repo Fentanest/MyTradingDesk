@@ -124,7 +124,7 @@ func TestKiwoomGroupRateErrorIsTerminalForMutationAndBlocksSibling(t *testing.T)
 			if len(starts) == 1 {
 				_, _ = w.Write([]byte(`{"return_code":1702,"return_msg":"1702 그룹 한도"}`))
 			} else {
-				_, _ = w.Write([]byte(`{"return_code":0}`))
+				_, _ = w.Write([]byte(`{"return_code":0,"ord_no":"0000017"}`))
 			}
 		default:
 			t.Fatalf("unexpected path: %s", r.URL.Path)

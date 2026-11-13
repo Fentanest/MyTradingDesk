@@ -402,6 +402,10 @@ func (c *Client) Call(
 		payload, readErr := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if readErr != nil {
+			if method != http.MethodGet {
+				d := orderguard.ClassifyOrderResponse("toss", req.URL.Path, "", status, payload, false)
+				return payload, nil, d.Err("toss")
+			}
 			c.observeCredential(profile, "business", "read_failure")
 			return nil, nil, fmt.Errorf("toss response read failed: %w", readErr)
 		}
@@ -433,6 +437,19 @@ func (c *Client) Call(
 			if strings.EqualFold(method, http.MethodGet) && attempt < 3 {
 				continue
 			}
+		}
+		if method != http.MethodGet {
+			decision := orderguard.ClassifyOrderResponse("toss", req.URL.Path, "", status, payload, true)
+			var parsed map[string]any
+			_ = json.Unmarshal(payload, &parsed)
+			outcome = decision.Outcome
+			timing := orderguard.ObserveOrderResponse("toss", orderguard.WindowFromContext(ctx), c.OrderGuard.Now(), status, outcome)
+			recorded = true
+			if parsed != nil {
+				parsed["_order_session"] = timing
+				parsed["_order_response"] = decision
+			}
+			return payload, parsed, decision.Err("toss")
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			c.observeCredential(profile, "business", "http_failure")
@@ -469,10 +486,7 @@ func (c *Client) Call(
 			c.n18Observe(profile, path, accountHeader, result)
 		}
 		outcome = "accepted"
-		if method != http.MethodGet {
-			parsed["_order_session"] = orderguard.ObserveOrderResponse("toss", orderguard.WindowFromContext(ctx), c.OrderGuard.Now(), status, outcome)
-			recorded = true
-		}
+
 		c.observeCredential(profile, "business", "success")
 		return payload, parsed, nil
 	}

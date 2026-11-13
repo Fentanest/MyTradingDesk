@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"net/http"
 	"os"
@@ -25,6 +26,11 @@ func TestLSQuotaKnownRejectionAndUnknownTerminalReplay(t *testing.T) {
 		{"message-only-missing-code", `{"rsp_msg":"IGW00201 거래건수를 초과"}`, 200, false},
 		{"missing-code", `{"rsp_msg":"quota"}`, 429, false},
 		{"malformed", `{`, 200, false},
+		{"contradictory-order-id", `{"rsp_cd":"01234","CSPAT00601OutBlock2":{"OrdNo":17}}`, 200, false},
+		{"http400", `{"rsp_cd":"01234"}`, 400, true},
+		{"http401", `{"rsp_cd":"IGW00121"}`, 401, true},
+		{"http403-empty", "", 403, true},
+		{"http403-opaque", `{"rsp_cd":"AUTH","CSPAT00601OutBlock2":"fixture-private"}`, 403, true},
 		{"status-mismatch", `{"rsp_cd":"IGW00201"}`, 500, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -43,8 +49,25 @@ func TestLSQuotaKnownRejectionAndUnknownTerminalReplay(t *testing.T) {
 			if err != nil || posts.Load() != 1 || out.Retryable || out.OutcomeUnknown == tc.known {
 				t.Fatalf("out=%+v posts%d err%v", out, posts.Load(), err)
 			}
-			if tc.known && (out.Result != "broker_rejected" || out.Code != orderguard.LSResponseCode([]byte(tc.raw)) || out.Sent == nil || !*out.Sent) {
+			wantCode := orderguard.LSResponseCode([]byte(tc.raw))
+
+			if tc.known && (out.Result != "broker_rejected" || out.Code != wantCode || out.Sent == nil || !*out.Sent) {
 				t.Fatalf("known evidence missing %+v", out)
+			}
+			if tc.name == "contradictory-order-id" {
+				if out.Decision == nil || out.Decision.ReceivedOrderID != "17" || len(out.Payload) != 0 {
+					t.Fatal("private/raw or reconciliation outcome lost", out)
+				}
+				dir := filepath.Join(filepath.Dir(e.orderJournal.path), "ls-private-order-responses")
+				files, _ := os.ReadDir(dir)
+				if len(files) != 1 {
+					t.Fatal("private response missing")
+				}
+				info, _ := files[0].Info()
+				original, readErr := os.ReadFile(filepath.Join(dir, files[0].Name()))
+				if readErr != nil || info.Mode().Perm() != 0600 || string(original) != tc.raw {
+					t.Fatal("original response proof changed", readErr)
+				}
 			}
 			ledger := e.coordinator.ledger
 			e.coordinator.Close()
@@ -98,5 +121,41 @@ func TestLSReadProseDoesNotRetryAndExactQuotaDoes(t *testing.T) {
 				t.Fatalf("reads%d want%d err%v", reads.Load(), want, err)
 			}
 		})
+	}
+}
+
+func TestLSOrderNumberSurvivesCoordinatorReplayWithoutResponseCode(t *testing.T) {
+	for _, tr := range []string{"CSPAT00601", "COSAT00301", "COSAT00311"} {
+		for _, status := range []int{200, 500} {
+			t.Run(tr+fmt.Sprint(status), func(t *testing.T) {
+				var posts atomic.Int64
+				e, _ := testEgress(t, func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/oauth2/token" {
+						w.Write([]byte(`{"access_token":"fixture","expires_in":3600}`))
+						return
+					}
+					posts.Add(1)
+					w.WriteHeader(status)
+					json.NewEncoder(w).Encode(map[string]any{tr + "OutBlock2": map[string]any{"OrdNo": 17}})
+				})
+				req := executeFixture(tr, "execution/account-critical", map[string]any{tr + "InBlock1": map[string]any{"OrdQty": 1}})
+				out, err := e.Execute(context.Background(), req)
+				if err != nil || posts.Load() != 1 || out.Result != "success" || out.OutcomeUnknown || orderguard.LSOrderNumber(out.Payload, tr) != "17" {
+					t.Fatalf("%+v posts%d err%v", out, posts.Load(), err)
+				}
+				ledger := e.coordinator.ledger
+				e.coordinator.Close()
+				c := NewCoordinator(ledger, map[string]time.Duration{"oauth2-token": time.Millisecond, tr: time.Millisecond})
+				defer c.Close()
+				restored, err := NewEgress(c, filepath.Dir(filepath.Dir(e.orderJournal.path)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				again, err := restored.Execute(context.Background(), req)
+				if err != nil || posts.Load() != 1 || again.OutcomeUnknown || orderguard.LSOrderNumber(again.Payload, tr) != "17" {
+					t.Fatalf("replay %+v posts%d err%v", again, posts.Load(), err)
+				}
+			})
+		}
 	}
 }

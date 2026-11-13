@@ -37,6 +37,9 @@ import (
 )
 
 func main() {
+	if err := orderguard.CheckResponseContract(); err != nil {
+		log.Fatalf("order response contract startup validation failed: %v", err)
+	}
 	cfg, err := config.LoadConfig()
 	if err != nil {
 		if os.Getenv("API_GATEWAY_CREDENTIALS_DIR") != "" {

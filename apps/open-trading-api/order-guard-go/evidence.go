@@ -40,19 +40,20 @@ type EvidenceAttempt struct {
 	deadline        time.Duration
 }
 type Result struct {
-	Phase       string          `json:"phase,omitempty"`
-	Code        string          `json:"code,omitempty"`
-	Message     string          `json:"message,omitempty"`
-	Session     *ResponseTiming `json:"session,omitempty"`
-	Raw         []byte          `json:"-"`
-	ID          string          `json:"request_id"`
-	Sent        bool            `json:"sent"`
-	Outcome     string          `json:"outcome"`
-	Status      int             `json:"http_status"`
-	RequestSHA  string          `json:"request_sha256"`
-	ResponseSHA string          `json:"response_sha256"`
-	SentAt      string          `json:"sent_at"`
-	CompletedAt string          `json:"completed_at"`
+	Decision    *ResponseDecision `json:"order_response,omitempty"`
+	Phase       string            `json:"phase,omitempty"`
+	Code        string            `json:"code,omitempty"`
+	Message     string            `json:"message,omitempty"`
+	Session     *ResponseTiming   `json:"session,omitempty"`
+	Raw         []byte            `json:"-"`
+	ID          string            `json:"request_id"`
+	Sent        bool              `json:"sent"`
+	Outcome     string            `json:"outcome"`
+	Status      int               `json:"http_status"`
+	RequestSHA  string            `json:"request_sha256"`
+	ResponseSHA string            `json:"response_sha256"`
+	SentAt      string            `json:"sent_at"`
+	CompletedAt string            `json:"completed_at"`
 }
 
 // A failed RPC has no evidence that a physical send did or did not happen.
@@ -179,13 +180,16 @@ func completeEvidence(dir string) bool {
 		result.RequestSHA != c.BodyDigest || result.ResponseSHA != Digest(files["response.private.bin"]) {
 		return false
 	}
-	if c.Provider == "ls" {
-		state, code := LSOrderResponse(result.Status, files["response.private.bin"], c.TR)
-		if state == "outcome_unknown" || (result.Outcome == "rejected" && (state != "rejected" || code != result.Code)) {
+	decision := ClassifyOrderResponse(c.Provider, c.Path, c.TR, result.Status, files["response.private.bin"], true)
+	if decision.Outcome == ResponseUnknown || (result.Outcome == "rejected" && decision.Outcome != ResponseRejected) {
+		return false
+	}
+	if result.Decision != nil {
+		saved, _ := json.Marshal(result.Decision)
+		expected, _ := json.Marshal(decision)
+		if !bytes.Equal(saved, expected) {
 			return false
 		}
-	} else if result.Outcome == "rejected" {
-		return false
 	}
 	return VerifyWire(c, files["request.private.json"], files["binding.private.json"]) == nil
 }
@@ -332,35 +336,40 @@ func (a *EvidenceAttempt) Finish(status int, raw []byte, sentAt time.Time, trans
 	if !a.started {
 		return result, errors.New("n18_attempt_not_started")
 	}
-	if a.command.Provider == "ls" && transportErr == nil {
-		state, code := LSOrderResponse(status, raw, a.command.TR)
-		outcome = state
-		if state == "rejected" {
-			result.Outcome = "rejected"
-			result.Code = code
-			result.Message = "증권사가 주문을 거절했습니다"
-		}
-		if state == "outcome_unknown" {
-			result.Outcome = "outcome_unknown"
-		}
+	decision := ClassifyOrderResponse(a.command.Provider, a.command.Path, a.command.TR, status, raw, transportErr == nil)
+	result.Decision = &decision
+	outcome = decision.Outcome
+	switch decision.Outcome {
+	case ResponseRejected:
+		result.Outcome = "rejected"
+		result.Code = decision.Code
+		result.Message = "증권사가 주문을 거절했습니다"
+	case ResponseUnknown:
+		result.Outcome = "outcome_unknown"
 	}
 	result.Session = ObserveOrderResponse(a.command.Provider, a.command.ExecutionWindow, a.store.clock.Wall(), status, outcome)
 	if transportErr != nil || len(raw) > MaxResponseBytes {
 		result.Outcome = "outcome_unknown"
 	}
 	if len(raw) > MaxResponseBytes {
+		d := decision.Unproven()
+		result.Decision = &d
 		a.store.halt()
 		return result, errors.New("n18_response_evidence_limit")
 	}
 	result.ResponseSHA = Digest(raw)
 	if e := exclusiveFile(filepath.Join(a.directory, "response.private.bin"), raw); e != nil {
 		result.Outcome = "outcome_unknown"
+		unknown := decision.Unproven()
+		result.Decision = &unknown
 		a.store.halt()
 		return result, errors.New("n18_response_evidence_failed")
 	}
 	encoded, _ := json.Marshal(result)
 	if e := exclusiveFile(filepath.Join(a.directory, "result.json"), encoded); e != nil {
 		result.Outcome = "outcome_unknown"
+		unknown := decision.Unproven()
+		result.Decision = &unknown
 		a.store.halt()
 		return result, errors.New("n18_result_evidence_failed")
 	}
@@ -498,4 +507,27 @@ func (a *EvidenceAttempt) finishSessionNotSent() (Result, error) {
 		return fail()
 	}
 	return result, nil
+}
+
+// PreserveResponse uses the existing private-evidence permissions and fsync
+// path for an ordinary sender's unknown reply. It never exports raw bytes.
+func PreserveResponse(root, identity string, raw []byte) (string, error) {
+	if len(raw) > MaxResponseBytes {
+		return "", errors.New("response evidence limit")
+	}
+	if err := privateDir(root); err != nil {
+		return "", err
+	}
+	name := Digest([]byte(identity)) + ".bin"
+	path := filepath.Join(root, name)
+	if err := exclusiveFile(path, raw); err != nil {
+		if !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+		existing, readErr := privateRead(path, MaxResponseBytes)
+		if readErr != nil || !bytes.Equal(existing, raw) {
+			return "", errors.New("response evidence conflict")
+		}
+	}
+	return Digest(raw), nil
 }

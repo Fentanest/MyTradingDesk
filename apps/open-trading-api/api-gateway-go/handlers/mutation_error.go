@@ -2,13 +2,28 @@ package handlers
 
 import (
 	"errors"
+	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"strings"
 
 	"github.com/gofiber/fiber/v2"
 	lspkg "github.com/koreainvestment/open-trading-api/api-gateway-go/ls"
 )
 
+// Common order results are already classified at the response boundary.
+func maybeCommonOrderResponseJSON(c *fiber.Ctx, err error) (error, bool) {
+	var result *orderguard.ResponseError
+	if !errors.As(err, &result) {
+		return nil, false
+	}
+	status, payload := brokerOrderFailure(err)
+	payload["trace_id"] = ensureMutationTraceID(c)
+	return c.Status(status).JSON(payload), true
+}
+
 func maybeLSResultIndeterminateJSON(c *fiber.Ctx, err error) (error, bool) {
+	if response, ok := maybeCommonOrderResponseJSON(c, err); ok {
+		return response, true
+	}
 	var indeterminate *lspkg.ResultIndeterminateError
 	if !errors.As(err, &indeterminate) {
 		return nil, false
@@ -30,6 +45,9 @@ func maybeLSResultIndeterminateJSON(c *fiber.Ctx, err error) (error, bool) {
 }
 
 func mutateErrJSON(c *fiber.Ctx, err error) error {
+	if response, ok := maybeCommonOrderResponseJSON(c, err); ok {
+		return response
+	}
 	if err == nil {
 		return mutationPayloadJSON(c, fiber.StatusBadGateway, "unknown mutation error")
 	}

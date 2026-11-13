@@ -339,23 +339,6 @@ struct OrderTransport {
     now: std::sync::Arc<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>,
     policy: crate::n18_order_guard::Policy,
 }
-#[derive(Debug)]
-pub(crate) struct BrokerRejection {
-    pub(crate) code: String,
-    pub(crate) message: String,
-}
-impl std::fmt::Display for BrokerRejection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "KIS order rejected: {} {}", self.code, self.message)
-    }
-}
-impl std::error::Error for BrokerRejection {}
-impl BrokerRejection {
-    pub(crate) fn json(&self) -> serde_json::Value {
-        serde_json::json!({"status":"error","error_code":"upstream_rejected","broker_code":self.code,"msg_cd":self.code,"message":self.message,"sent":true,"outcome":"rejected","retryable":false,"hint":if self.code=="EGW00201"{"증권사가 거절함(호출 한도)"}else{"증권사가 주문을 거절했습니다"}})
-    }
-}
-
 impl OrderTransport {
     fn production() -> &'static Self {
         static TRANSPORT: std::sync::OnceLock<OrderTransport> = std::sync::OnceLock::new();
@@ -432,26 +415,9 @@ impl OrderTransport {
                 return Err(e.into());
             }
         };
-        let timing = crate::n18_order_guard::record_response(
-            window,
-            (self.now)(),
-            status.as_u16(),
-            serde_json::from_str::<serde_json::Value>(&text)
-                .ok()
-                .as_ref(),
-        )
-        .or_else(|| {
-            crate::n18_order_guard::record_undefined_window(
-                path,
-                tr,
-                body,
-                (self.now)(),
-                status.as_u16(),
-                serde_json::from_str::<serde_json::Value>(&text)
-                    .ok()
-                    .as_ref(),
-            )
-        });
+        let decision=crate::order_response::classify("kis",path,tr,status.as_u16(),text.as_bytes(),true);
+        let timing=crate::n18_order_guard::record_response(window,(self.now)(),status.as_u16(),Some(&decision))
+            .or_else(||crate::n18_order_guard::record_undefined_window(path,tr,body,(self.now)(),status.as_u16(),Some(&decision)));
         observability::record_call(
             "execution",
             "prod",
@@ -462,34 +428,13 @@ impl OrderTransport {
             observability::rt_cd_from_text(&text).as_deref(),
             started_at.elapsed(),
         );
-        // The order POST is terminal after its first response. Only exact
-        // broker fields establish a known rejection; prose never retries.
-        let value: serde_json::Value =
-            serde_json::from_str(&text).context("parse order response")?;
-        let rt_cd = value
-            .get("rt_cd")
-            .and_then(serde_json::Value::as_str)
-            .context("order response schema: rt_cd is required and must be a string")?;
-        if crate::n18_order_guard::kis_response_outcome(status.as_u16(), Some(&value)) == "rejected"
-        {
-            let code = value["msg_cd"]
-                .as_str()
-                .expect("validated broker rejection code");
-            return Err(BrokerRejection {
-                code: code.into(),
-                message: value["msg1"]
-                    .as_str()
-                    .unwrap_or("증권사가 주문을 거절했습니다")
-                    .into(),
-            }
-            .into());
+        // The sole classifier result is carried to every consumer. Never replay
+        // an order after any HTTP response, including a known refusal.
+        if decision.outcome!=crate::order_response::ACCEPTED {
+            return Err(crate::order_response::ResponseError{decision}.into());
         }
-        if !status.is_success() {
-            anyhow::bail!("order failed: status={} body={}", status, text);
-        }
-        anyhow::ensure!(value.is_object(), "parse order response: expected object");
-        ensure_kis_success("order", rt_cd, &value)?;
-        let mut value = value;
+        let mut value:serde_json::Value=serde_json::from_str(&text)?;
+        value["_order_response"]=serde_json::to_value(&decision)?;
         if let Some(timing) = timing {
             value["_order_session"] = timing;
         }
@@ -497,29 +442,6 @@ impl OrderTransport {
     }
 }
 
-fn ensure_kis_success(operation: &str, rt_cd: &str, value: &serde_json::Value) -> Result<()> {
-    if rt_cd == "0" {
-        return Ok(());
-    }
-
-    let msg = value
-        .get("msg1")
-        .and_then(|v| v.as_str())
-        .unwrap_or("KIS request failed");
-    let msg_cd = value.get("msg_cd").and_then(|v| v.as_str()).unwrap_or("");
-    if msg_cd.is_empty() {
-        anyhow::bail!("{}: {} (rt_cd={})", operation, msg, rt_cd);
-    }
-    anyhow::bail!(
-        "{}: {} (msg_cd={}, rt_cd={})",
-        operation,
-        msg,
-        msg_cd,
-        rt_cd
-    );
-}
-
-/// Submit a stock order. Returns the raw KIS JSON response.
 // Operator preparation freezes hashkey/token headers before its digest is approved.
 pub(crate) async fn prepare_n18_request(
     client: &reqwest::Client,

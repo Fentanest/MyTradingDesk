@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"net/http"
 	"regexp"
 	"strings"
@@ -134,6 +135,24 @@ func normalizeMutationPayloadBytes(body []byte, status int, traceID string) []by
 	var payload map[string]any
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return body
+	}
+	if rawDecision, present := payload["order_response"]; present {
+		encoded, _ := json.Marshal(rawDecision)
+		var decision orderguard.ResponseDecision
+		if json.Unmarshal(encoded, &decision) != nil || !decision.Supported() {
+			decision = orderguard.DecideOrderResponse(orderguard.ResponseInput{})
+		}
+		if decision.Outcome != orderguard.ResponseAccepted {
+			for key, value := range decision.ErrorPayload() {
+				payload[key] = value
+			}
+			payload["trace_id"] = traceID
+			normalized, err := json.Marshal(payload)
+			if err == nil {
+				return normalized
+			}
+			return body
+		}
 	}
 	if strings.TrimSpace(asString(payload["status"])) != "error" && status < http.StatusBadRequest {
 		return body

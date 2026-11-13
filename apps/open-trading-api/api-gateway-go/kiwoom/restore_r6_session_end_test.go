@@ -30,7 +30,7 @@ func TestRestoreR6KiwoomSessionEndDuringTokenWaitSendsNothing(t *testing.T) {
 			return
 		}
 		posts.Add(1)
-		w.Write([]byte(`{"return_code":0,"ord_no":"fixture-order"}`))
+		w.Write(acceptedOrderReply(r))
 	}))
 	defer server.Close()
 	client := NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: server.URL})
@@ -96,7 +96,7 @@ func TestOrderWindowKiwoomTransportControls(t *testing.T) {
 					clock.wall = end.Add(time.Second)
 					clock.mu.Unlock()
 				}
-				w.Write([]byte(`{"return_code":0,"ord_no":"fixture"}`))
+				w.Write(acceptedOrderReply(r))
 			}))
 			defer server.Close()
 			c := NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: server.URL})

@@ -125,7 +125,7 @@ async fn order_input_kis_us_signed_roundtrip_physical_boundaries() {
                         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
                         assert!(value.get("_watch_bot_order_input").is_none());
                         assert!(value.get("signature").is_none());
-                        axum::Json(serde_json::json!({"rt_cd":"0","output":{"ODNO":"fixture"}}))
+                        axum::Json(serde_json::json!({"rt_cd":"0","output":{"ODNO":"0000000017"}}))
                     }
                 });
                 let task =

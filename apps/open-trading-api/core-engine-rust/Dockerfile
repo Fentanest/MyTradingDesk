@@ -18,6 +18,7 @@ RUN mkdir -p src \
 
 # 2단계: 실제 소스 복사 후 빌드
 COPY contracts/domestic-session-contract.json /usr/src/contracts/domestic-session-contract.json
+COPY contracts/order-response-contract.json /usr/src/contracts/order-response-contract.json
 COPY core-engine-rust/src ./src
 RUN find src -name "*.rs" -exec touch {} + \
     && cargo build --release --locked --bin core-engine-rust

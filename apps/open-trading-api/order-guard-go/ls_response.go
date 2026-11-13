@@ -1,79 +1,51 @@
 package orderguard
 
+// Compatibility adapters for LS query metadata and existing callers. Semantic
+// order decisions are made only by DecideOrderResponse in order_response.go.
 import (
 	"bytes"
 	"encoding/json"
-	"net/http"
-	"strings"
 )
 
-// LS response truth is read from rsp_cd, never from diagnostic prose.
 func LSResponseCode(raw []byte) string {
 	if StrictJSON(raw) != nil {
 		return ""
 	}
-	var body map[string]json.RawMessage
-	if json.Unmarshal(raw, &body) != nil {
+	var body any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if dec.Decode(&body) != nil {
 		return ""
 	}
-	var code string
-	if json.Unmarshal(body["rsp_cd"], &code) != nil {
-		return ""
+	for _, p := range responseContract().Profiles {
+		if p.Provider == "ls" {
+			code, _ := responseCodeValue(responseValue(body, p.DisplayCodePath, ""), "string", 0)
+			return code
+		}
 	}
-	return code
+	return ""
 }
 func LSSuccessResponseCode(code string) bool {
-	switch code {
-	case "00000", "00001", "00040", "00136", "00156":
-		return true
+	for _, p := range responseContract().Profiles {
+		if p.Provider == "ls" {
+			for _, rule := range p.Codes {
+				if responseHas(rule.Success, code) {
+					return true
+				}
+			}
+			return false
+		}
 	}
 	return false
 }
-
-// HTTP 200 is LS's business envelope; 429 corroborates its quota error.
-// Every other status/code pairing stays unknown, including proxy failures.
-func LSOrderResponse(status int, raw []byte, tr string) (outcome, code string) {
-	code = LSResponseCode(raw)
-	if code == "IGW00201" && (status == http.StatusOK || status == http.StatusTooManyRequests) {
-		return "rejected", code
+func LSOrderNumber(raw []byte, tr string) string {
+	in := responseContract().Adapt("ls", "", tr, 200, raw, true)
+	if in.IdentifierValid {
+		return in.Identifier
 	}
-	// Preserve baseline business rejection semantics for every readable error
-	// code. LS has nonzero success codes, so the success set is checked first.
-	if status == http.StatusOK && strings.TrimSpace(code) != "" && !LSSuccessResponseCode(code) {
-		return "rejected", code
-	}
-	if status != http.StatusOK || !LSSuccessResponseCode(code) {
-		return "outcome_unknown", code
-	}
-	var body map[string]json.RawMessage
-	_ = json.Unmarshal(raw, &body)
-	var block map[string]json.RawMessage
-	if json.Unmarshal(body[tr+"OutBlock2"], &block) != nil {
-		return "outcome_unknown", code
-	}
-	decoder := json.NewDecoder(bytes.NewReader(block["OrdNo"]))
-	decoder.UseNumber()
-	var value any
-	if decoder.Decode(&value) != nil {
-		return "outcome_unknown", code
-	}
-	var number string
-	switch v := value.(type) {
-	case string:
-		number = v
-	case json.Number:
-		number = v.String()
-	default:
-		return "outcome_unknown", code
-	}
-	number = strings.TrimSpace(number)
-	if number == "" || strings.Trim(number, "0") == "" {
-		return "outcome_unknown", code
-	}
-	for _, c := range number {
-		if c < '0' || c > '9' {
-			return "outcome_unknown", code
-		}
-	}
-	return "accepted", code
+	return ""
+}
+func LSOrderResponse(status int, raw []byte, tr string) (string, string) {
+	d := ClassifyOrderResponse("ls", "", tr, status, raw, true)
+	return d.Outcome, d.Code
 }

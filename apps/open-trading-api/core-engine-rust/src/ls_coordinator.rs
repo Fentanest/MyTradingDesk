@@ -117,6 +117,7 @@ struct WsTokenResponse {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ExecuteResponse {
+    pub order_response:Option<crate::order_response::Decision>,
     pub status: u16,
     pub headers: std::collections::HashMap<String, String>,
     /// Exact JSON token carried in the coordinator `payload` member. The parsed
@@ -140,6 +141,8 @@ pub(crate) struct CredentialUnavailable {
 #[derive(Debug, Deserialize)]
 struct ExecuteResponseWire {
     #[serde(default)]
+    order_response:Option<crate::order_response::Decision>,
+    #[serde(default)]
     all_eligible_unavailable: bool,
     status: u16,
     headers: std::collections::HashMap<String, String>,
@@ -160,6 +163,7 @@ impl TryFrom<ExecuteResponseWire> for ExecuteResponse {
         let raw_payload = wire.payload.get().to_string();
         let _: Value = serde_json::from_str(&raw_payload)?;
         Ok(Self {
+            order_response:wire.order_response,
             status: wire.status,
             headers: wire.headers,
             raw_payload,
@@ -330,6 +334,10 @@ impl Client {
                 ExecuteResponse::try_from(wire).context("LS coordinator execute payload json")?;
             if parsed.result == "queued_outside_window" {
                 return Err(anyhow!("queued_outside_window"));
+            }
+            if let Some(saved)=&parsed.order_response {
+                let decision=if !saved.supported(){crate::order_response::decide(crate::order_response::Input::default())}else if parsed.outcome_unknown{saved.unproven()}else{saved.clone()};
+                if decision.outcome!=crate::order_response::ACCEPTED {return Err(crate::order_response::ResponseError{decision}.into());}
             }
             if parsed.outcome_unknown {
                 return Err(anyhow!(

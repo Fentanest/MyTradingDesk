@@ -33,7 +33,7 @@ func TestOrderReviewUSCancelOutsideSession(t *testing.T) {
 						fmt.Fprint(w, `{"result":[{"accountNo":"fixture","accountSeq":1,"accountType":"BROKERAGE"}]}`)
 					default:
 						posts.Add(1)
-						fmt.Fprint(w, `{"return_code":0,"ord_no":"fixture","result":{"orderId":"fixture"}}`)
+						fmt.Fprint(w, `{"return_code":0,"ord_no":"000000017","result":{"orderId":"fixture"}}`)
 					}
 				}))
 				defer server.Close()
@@ -97,7 +97,7 @@ func TestOrderReviewKiwoomAllOriginalRevisionKinds(t *testing.T) {
 					if r.Header.Get("api-id") != "kt10002" || body["orig_ord_no"] != "123" || body["trde_tp"] != nil {
 						t.Errorf("revision must inherit original: header=%s body=%v", r.Header.Get("api-id"), body)
 					}
-					fmt.Fprint(w, `{"return_code":0,"ord_no":"124"}`)
+					fmt.Fprint(w, `{"return_code":0,"ord_no":"0000124"}`)
 				default:
 					t.Errorf("unexpected %s", r.URL.Path)
 				}

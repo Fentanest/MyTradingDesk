@@ -76,6 +76,7 @@ mod ls_rest;
 mod master;
 mod n16_writer_receipt_adapter;
 mod n18_order_guard;
+mod order_response;
 mod order_execution_window;
 mod n18_supervised;
 mod observability;
@@ -140,6 +141,7 @@ use watch_bot_api::{
 };
 
 fn main() {
+    if let Err(error)=order_response::check_contract(){eprintln!("order response contract startup validation failed: {error}");std::process::exit(1);}
     let runtime = tokio::runtime::Runtime::new().expect("core-engine Tokio runtime");
     let exit_code = runtime.block_on(engine_main());
     // Runtime shutdown requests cancellation of background async tasks. Blocking

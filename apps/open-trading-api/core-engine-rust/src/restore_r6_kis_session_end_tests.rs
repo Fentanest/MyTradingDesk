@@ -28,7 +28,7 @@ async fn restore_r6_kis_session_end_during_hash_wait_sends_nothing() {
                 return axum::Json(serde_json::json!({"HASH":"fixture-hash"}));
             }
             s.fetch_add(1, Ordering::SeqCst);
-            axum::Json(serde_json::json!({"rt_cd":"0","output":{"ODNO":"fixture"}}))
+            axum::Json(serde_json::json!({"rt_cd":"0","output":{"ODNO":"0000000017"}}))
         }
     });
     let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -191,7 +191,8 @@ async fn order_window_kis_transport_controls() {
                 if name == "late-response-accepted" {
                     n.store(end + 1, Ordering::SeqCst);
                 }
-                axum::Json(serde_json::json!({"rt_cd":"0","output":{"ODNO":"fixture"}}))
+                if name=="undefined-reservation" {return axum::Json(serde_json::json!({"rt_cd":"0","output":{"rsvn_ord_seq":"0000000017"}}));}
+                axum::Json(serde_json::json!({"rt_cd":"0","output":{"ODNO":"0000000017"}}))
             }
         });
         let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });

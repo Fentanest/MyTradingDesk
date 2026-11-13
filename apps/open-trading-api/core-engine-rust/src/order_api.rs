@@ -220,8 +220,8 @@ where
                 "kis": v
             }))
         }
-        Err(e) if e.downcast_ref::<kis_rest::BrokerRejection>().is_some() => Json(
-            e.downcast_ref::<kis_rest::BrokerRejection>()
+        Err(e) if e.downcast_ref::<crate::order_response::ResponseError>().is_some() => Json(
+            e.downcast_ref::<crate::order_response::ResponseError>()
                 .unwrap()
                 .json(),
         ),
@@ -506,8 +506,8 @@ pub(crate) async fn order_cancel(
             "message": "주문이 취소되었습니다",
             "kis": v
         })),
-        Err(e) if e.downcast_ref::<kis_rest::BrokerRejection>().is_some() => Json(
-            e.downcast_ref::<kis_rest::BrokerRejection>()
+        Err(e) if e.downcast_ref::<crate::order_response::ResponseError>().is_some() => Json(
+            e.downcast_ref::<crate::order_response::ResponseError>()
                 .unwrap()
                 .json(),
         ),
@@ -690,8 +690,8 @@ where
             "warnings": [],
             "kis_raw": v
         })),
-        Err(e) if e.downcast_ref::<kis_rest::BrokerRejection>().is_some() => Json(
-            e.downcast_ref::<kis_rest::BrokerRejection>()
+        Err(e) if e.downcast_ref::<crate::order_response::ResponseError>().is_some() => Json(
+            e.downcast_ref::<crate::order_response::ResponseError>()
                 .unwrap()
                 .json(),
         ),

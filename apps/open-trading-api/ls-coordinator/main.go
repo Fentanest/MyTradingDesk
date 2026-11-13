@@ -16,6 +16,9 @@ import (
 )
 
 func main() {
+	if err := orderguard.CheckResponseContract(); err != nil {
+		log.Fatalf("order response contract startup validation failed: %v", err)
+	}
 	dataRoot := os.Getenv("DATA_ROOT")
 	if dataRoot == "" {
 		dataRoot = "/app/data"

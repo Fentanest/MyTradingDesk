@@ -235,6 +235,11 @@ async fn order_input_kis_us_actual_proxy_and_loopback_broker() {
         ("rpc-failure", 0, 0),
         ("throttle-known", 0, 1),
         ("prose-only", 0, 1),
+        ("failure-flag-only", 0, 1),
+        ("missing-rt-valid-id",0,1),
+        ("numeric-rt-valid-id",0,1),
+        ("success-without-id",0,1),
+        ("failure-with-id",0,1),
         ("server-business-error", 0, 1),
         ("server-quota-error", 0, 1),
         ("missing-rt", 0, 1),
@@ -297,10 +302,15 @@ async fn order_input_kis_us_actual_proxy_and_loopback_broker() {
                     use axum::response::IntoResponse;
                     return (axum::http::StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"rt_cd":"1","msg_cd":if name=="server-quota-error"{"EGW00201"}else{"OTHER_CODE"},"msg1":"fixture server failure"}))).into_response();
                 }
+                if name=="missing-rt-valid-id" {return Json(json!({"output":{"ODNO":"0000000017"}})).into_response();}
+                if name=="numeric-rt-valid-id" {return Json(json!({"rt_cd":0,"output":{"ODNO":"0000000017"}})).into_response();}
+                if name=="success-without-id" {return Json(json!({"rt_cd":"0"})).into_response();}
+                if name=="failure-with-id" {return Json(json!({"rt_cd":"1","msg_cd":"OTHER_CODE","output":{"ODNO":"0000000017"}})).into_response();}
                 if name=="missing-rt" {return Json(json!({"msg_cd":"MCA00000","output":{"ODNO":"fixture"}})).into_response();}
                 if name=="numeric-rt" {return Json(json!({"rt_cd":0,"msg_cd":"MCA00000","output":{"ODNO":"fixture"}})).into_response();}
+                if name=="failure-flag-only" {return Json(json!({"rt_cd":"1","msg1":"fixture rejection without detail code"})).into_response();}
                 if name=="prose-only" {return Json(json!({"rt_cd":"1","msg_cd":"OTHER_CODE","msg1":"EGW00201 초당 거래건수를 초과 appears only as text"})).into_response();}
-                Json(json!({"rt_cd":"0","output":{"ODNO":"fixture"}})).into_response()
+                Json(json!({"rt_cd":"0","output":{"ODNO":"0000000017"}})).into_response()
             }
         });
         let broker_task = tokio::spawn(async move { axum::serve(listener, broker).await.unwrap() });
@@ -359,7 +369,7 @@ async fn order_input_kis_us_actual_proxy_and_loopback_broker() {
                 assert_eq!(result["sent"], false);
                 assert_eq!(result["code"], "order_session_ended");
             }
-            "throttle-known" | "prose-only" | "server-quota-error" => {
+            "throttle-known" | "prose-only" | "server-quota-error" | "failure-flag-only" => {
                 assert_eq!(dispatched.load(Ordering::SeqCst), 1);
                 assert_eq!(result["sent"], true);
                 assert_eq!(result["outcome"], "rejected");
@@ -368,6 +378,8 @@ async fn order_input_kis_us_actual_proxy_and_loopback_broker() {
                     result["broker_code"],
                     if name == "throttle-known" || name == "server-quota-error" {
                         "EGW00201"
+                    } else if name == "failure-flag-only" {
+                        ""
                     } else {
                         "OTHER_CODE"
                     }
@@ -375,6 +387,8 @@ async fn order_input_kis_us_actual_proxy_and_loopback_broker() {
             }
             "rpc-failure"
             | "manual-rpc-failure"
+            | "success-without-id"
+            | "failure-with-id"
             | "server-business-error"
             | "missing-rt"
             | "numeric-rt" => {
@@ -384,6 +398,8 @@ async fn order_input_kis_us_actual_proxy_and_loopback_broker() {
             }
             _ => assert_eq!(result["status"], "success"),
         }
+        if name=="failure-with-id" {assert_eq!(result["received_order_id"],"0000000017");}
+        if name=="missing-rt-valid-id"||name=="numeric-rt-valid-id" {assert_eq!(result["data"]["output"]["ODNO"],"0000000017");}
     }
     std::fs::remove_file(key).unwrap();
     std::fs::remove_file(root.join("shared/wts-calendar.json")).unwrap();

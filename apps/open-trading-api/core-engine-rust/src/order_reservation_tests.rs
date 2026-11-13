@@ -100,7 +100,7 @@ async fn order_reservation_admission_and_final_send_boundary() {
                         return axum::Json(serde_json::json!({"HASH":"fixture"}));
                     }
                     s.fetch_add(1, Ordering::SeqCst);
-                    axum::Json(serde_json::json!({"rt_cd":"0","output":{"ODNO":"fixture"}}))
+                    axum::Json(serde_json::json!({"rt_cd":"0","output":{"ODNO":"0000000017"}}))
                 }
             });
             let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });

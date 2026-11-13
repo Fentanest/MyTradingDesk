@@ -140,6 +140,9 @@ func errBrokerStopUnsupported(broker string) error {
 // All adapter write errors retain the phase/rejection evidence. Unknown results
 // remain locked; account/read handlers continue using their ordinary envelopes.
 func formatBrokerErr(c *fiber.Ctx, err error) error {
+	if response, ok := maybeCommonOrderResponseJSON(c, err); ok {
+		return response
+	}
 	if response, ok := maybeLSResultIndeterminateJSON(c, err); ok {
 		return response
 	}
@@ -159,6 +162,14 @@ var brokerRejectionPattern = regexp.MustCompile(`(?s)^(?:ls api error: (03181)|k
 var brokerHTTPFailurePattern = regexp.MustCompile(`(?s)^(?:ls|kiwoom|toss) request failed: status=([0-9]{3}) (?:body|result)=(.*)$`)
 
 func brokerOrderFailure(err error) (int, fiber.Map) {
+	var responseErr *orderguard.ResponseError
+	if errors.As(err, &responseErr) {
+		status := fiber.StatusBadGateway
+		if responseErr.Decision.Outcome == orderguard.ResponseRejected {
+			status = fiber.StatusUnprocessableEntity
+		}
+		return status, fiber.Map(responseErr.Decision.ErrorPayload())
+	}
 	message := err.Error()
 	status := brokerErrorStatus(err)
 	brokerCode := ""

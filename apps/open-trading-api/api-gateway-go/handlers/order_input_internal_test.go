@@ -47,7 +47,7 @@ func TestOrderInputSignedReplayAndDeadlineBoundary(t *testing.T) {
 		if body["ord_qty"] != "1" {
 			t.Errorf("signed quantity changed")
 		}
-		w.Write([]byte(`{"return_code":0,"ord_no":"fixture"}`))
+		w.Write([]byte(`{"return_code":0,"ord_no":"0000017"}`))
 	}))
 	defer upstream.Close()
 	cfg := &config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: upstream.URL}

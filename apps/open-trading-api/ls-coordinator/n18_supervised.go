@@ -163,16 +163,25 @@ func (e *Egress) n18ExecuteOwned(ctx context.Context, req ExecuteRequest, finger
 		e.coordinator.quarantine(permit.KeyID)
 	}
 	x.result = result
-	out := ExecuteResponse{KeyID: permit.KeyID, RequestID: req.RequestID, TR: req.TR, Status: result.Status, Headers: map[string]string{}, Payload: result.Raw, SentAt: result.SentAt, Result: classifyLS(result.Status, result.Raw, sendErr), OutcomeUnknown: sendErr != nil, Retryable: false, QueueWaitMS: permit.WaitMS}
-	policyResult := out.Result
-	if result.Outcome == "rejected" {
+	out := ExecuteResponse{Decision: result.Decision, Session: result.Session, KeyID: permit.KeyID, RequestID: req.RequestID, TR: req.TR, Status: result.Status, Headers: map[string]string{}, Payload: result.Raw, SentAt: result.SentAt, Result: "outcome_unknown", OutcomeUnknown: true, Retryable: false, QueueWaitMS: permit.WaitMS}
+	if result.Decision != nil && sendErr == nil {
+		out.Code = result.Decision.Code
+		switch result.Decision.Outcome {
+		case orderguard.ResponseAccepted:
+			out.Result = "success"
+			out.OutcomeUnknown = false
+		case orderguard.ResponseRejected:
+			out.Result = "broker_rejected"
+			out.OutcomeUnknown = false
+		}
+	}
+	if result.Sent {
 		yes := true
 		out.Sent = &yes
-		out.Code = result.Code
-		out.Result = "broker_rejected"
-		out.OutcomeUnknown = false
-	} else if result.Outcome == "outcome_unknown" {
-		out.OutcomeUnknown = true
+	}
+	policyResult := out.Result
+	if out.Decision != nil && out.Decision.Outcome == orderguard.ResponseRejected && out.Decision.Category == "quota" {
+		policyResult = "throttle"
 	}
 	if result.Sent {
 		out.Attempts = 1
@@ -196,14 +205,24 @@ func (e *Egress) n18ExecuteOwned(ctx context.Context, req ExecuteRequest, finger
 	if err = e.orderJournal.appendTerminal(req, fingerprint, out); err != nil {
 		out.OutcomeUnknown = true
 		out.Result = "outcome_unknown"
+		if out.Decision != nil {
+			d := out.Decision.Unproven()
+			out.Decision = &d
+		}
 		x.attempt.MarkUnknown()
 		x.result.Outcome = "outcome_unknown"
+		x.result.Decision = out.Decision
 	}
 	if err = e.coordinator.AppendTransportTerminal(permit, time.Now().UTC(), req.RequestID, req.Caller, out); err != nil {
 		out.OutcomeUnknown = true
 		out.Result = "outcome_unknown"
+		if out.Decision != nil {
+			d := out.Decision.Unproven()
+			out.Decision = &d
+		}
 		x.attempt.MarkUnknown()
 		x.result.Outcome = "outcome_unknown"
+		x.result.Decision = out.Decision
 	}
 	return out, nil
 }

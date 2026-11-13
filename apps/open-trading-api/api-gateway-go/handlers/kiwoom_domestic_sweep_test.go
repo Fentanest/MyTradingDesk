@@ -37,7 +37,7 @@ func TestSWP2KiwoomOriginalExchangeCancelModify(t *testing.T) {
 					var body map[string]any
 					json.NewDecoder(r.Body).Decode(&body)
 					sent = append(sent, body)
-					fmt.Fprint(w, `{"return_code":0,"ord_no":"124"}`)
+					fmt.Fprint(w, `{"return_code":0,"ord_no":"0000124"}`)
 				default:
 					t.Errorf("unexpected path %s", r.URL.Path)
 				}

@@ -35,7 +35,7 @@ func TestN18KiwoomPreAuthAndPostTokenBoundary(t *testing.T) {
 			return
 		}
 		posts.Add(1)
-		w.Write([]byte(`{"return_code":0,"ord_no":"fixture-order"}`))
+		w.Write(acceptedOrderReply(r))
 	}))
 	defer server.Close()
 	client := NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: server.URL})
@@ -73,4 +73,12 @@ func TestN18KiwoomPreAuthAndPostTokenBoundary(t *testing.T) {
 		t.Fatal("late mutation sent")
 	}
 	t.Logf("oauth=%d physical_mutations=%d; late request hash/token completed but mutation=0", oauth.Load(), posts.Load())
+}
+
+// Positive order mocks use the documented fixed widths (KR 7, US 9).
+func acceptedOrderReply(r *http.Request) []byte {
+	if r.URL.Path == "/api/us/ordr" {
+		return []byte(`{"return_code":0,"ord_no":"000000017"}`)
+	}
+	return []byte(`{"return_code":0,"ord_no":"0000017"}`)
 }

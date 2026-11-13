@@ -122,6 +122,8 @@ struct Supervisor {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Observed {
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    order_response:Option<crate::order_response::Decision>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     phase: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -261,20 +263,6 @@ fn evidence_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     let raw = private_read(path, MAX_BODY)?;
     Ok(serde_json::from_value(guard::strict_json(&raw)?)?)
 }
-// Restrict only the newly approved unknown cases; a complete observation of
-// other HTTP replies retains the legacy evidence meaning (not acceptance).
-fn unproven_order_response(status: u16, raw: &[u8]) -> bool {
-    let Ok(body) = serde_json::from_slice::<Value>(raw) else {
-        return true;
-    };
-    let Some(rt) = body["rt_cd"].as_str() else {
-        return true;
-    };
-    let code = body["msg_cd"].as_str().filter(|s| !s.is_empty());
-    (rt == "1" && code.is_none())
-        || ((500..600).contains(&status) && !(rt == "1" && code == Some("EGW00201")))
-}
-
 fn complete_evidence(dir: &Path) -> Result<()> {
     let metadata = fs::symlink_metadata(dir)?;
     if !metadata.is_dir() || metadata.permissions().mode() & 0o777 != 0o700 {
@@ -347,16 +335,19 @@ fn complete_evidence(dir: &Path) -> Result<()> {
         || expires.signed_duration_since(marker.attempt_at) > chrono::Duration::seconds(60)
         || observed.request_id != command.id
         || !observed.sent
-        || observed.outcome != "observed"
+        || (observed.outcome != "observed" && observed.outcome != "rejected")
         || !(100..=599).contains(&observed.http_status)
         || observed.request_sha256 != command.body_digest
         || digest(&request) != command.body_digest
         || digest(&binding) != command.credential_digest
         || observed.response_sha256 != digest(&response)
-        || unproven_order_response(observed.http_status, &response)
     {
         bail!("n18 evidence invalid")
     }
+    let decision=crate::order_response::classify(&command.provider,&command.path,&command.tr,observed.http_status,&response,true);
+    anyhow::ensure!(decision.outcome!=crate::order_response::UNKNOWN,"n18 response unproven");
+    if observed.outcome=="rejected" {anyhow::ensure!(decision.outcome==crate::order_response::REJECTED,"n18 response mismatch");}
+    if let Some(saved)=observed.order_response {anyhow::ensure!(saved==decision,"n18 response decision mismatch");}
     Ok(())
 }
 impl Supervisor {
@@ -556,6 +547,7 @@ impl Supervisor {
             bail!("n18 no-send phase invalid");
         }
         let result = Observed {
+            order_response:None,
             phase: "pre_send_rejected".into(),
             code: code.unwrap().into(),
             message: if code == Some("order_input_expired") {
@@ -655,21 +647,25 @@ impl Supervisor {
             }
             Err(_) => unknown = true,
         }
-        unknown = unknown || unproven_order_response(status, &raw);
+        let decision=crate::order_response::classify(&c.provider,&c.path,&c.tr,status,&raw,!unknown);
+        unknown=decision.outcome==crate::order_response::UNKNOWN;
         let mut result = Observed {
+            order_response:Some(decision.clone()),
             phase: "send_entered".into(),
-            code: String::new(),
-            message: String::new(),
+            code: decision.code.clone(),
+            message: decision.message.clone(),
             session: guard::record_response(
                 c.execution_window,
                 Utc::now(),
                 status,
-                serde_json::from_slice::<Value>(&raw).ok().as_ref(),
+                Some(&decision),
             ),
             request_id: c.id.clone(),
             sent: true,
             outcome: if unknown {
                 "outcome_unknown"
+            } else if decision.outcome==crate::order_response::REJECTED {
+                "rejected"
             } else {
                 "observed"
             }
@@ -683,11 +679,13 @@ impl Supervisor {
         if exclusive(&dir.join("response.private.bin"), &raw).is_err() {
             self.halt();
             result.outcome = "outcome_unknown".into();
+            result.order_response=Some(decision.unproven());
             return Ok(result);
         };
         if exclusive(&dir.join("result.json"), &serde_json::to_vec(&result)?).is_err() {
             self.halt();
             result.outcome = "outcome_unknown".into();
+            result.order_response=Some(decision.unproven());
             return Ok(result);
         };
         if unknown {

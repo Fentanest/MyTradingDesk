@@ -1,0 +1,1746 @@
+{
+  "version": 1,
+  "rules": [
+    "failure meaning with any nonempty/nonzero supplied identifier -> unknown, preserve identifier",
+    "success meaning without a valid identifier -> unknown",
+    "valid identifier without contradictory failure -> accepted",
+    "confirmed rejection without identifier -> rejected",
+    "otherwise unknown; incomplete transport always unknown"
+  ],
+  "profiles": [
+    {
+      "name": "ls-equity",
+      "provider": "ls",
+      "paths": [],
+      "trs": [
+        "CSPAT00601",
+        "CSPAT00701",
+        "CSPAT00801",
+        "COSAT00301",
+        "COSAT00311"
+      ],
+      "identifier": {
+        "paths": [
+          [
+            "{tr}OutBlock2",
+            "OrdNo"
+          ]
+        ],
+        "format": "decimal",
+        "min_length": 1,
+        "max_length": 10,
+        "json_types": [
+          "number",
+          "string"
+        ]
+      },
+      "codes": [
+        {
+          "path": [
+            "rsp_cd"
+          ],
+          "type": "string",
+          "success": [
+            "00000",
+            "00001",
+            "00040",
+            "00136",
+            "00156"
+          ],
+          "reject": [],
+          "other_is_failure": true
+        }
+      ],
+      "display_code_path": [
+        "rsp_cd"
+      ],
+      "message_paths": [
+        [
+          "rsp_msg"
+        ],
+        [
+          "message"
+        ]
+      ],
+      "known_http_rejections": [
+        400,
+        401,
+        402,
+        403,
+        404,
+        405,
+        406,
+        407,
+        408,
+        409,
+        410,
+        411,
+        412,
+        413,
+        414,
+        415,
+        416,
+        417,
+        418,
+        419,
+        420,
+        421,
+        422,
+        423,
+        424,
+        425,
+        426,
+        427,
+        428,
+        430,
+        431,
+        432,
+        433,
+        434,
+        435,
+        436,
+        437,
+        438,
+        439,
+        440,
+        441,
+        442,
+        443,
+        444,
+        445,
+        446,
+        447,
+        448,
+        449,
+        450,
+        451,
+        452,
+        453,
+        454,
+        455,
+        456,
+        457,
+        458,
+        459,
+        460,
+        461,
+        462,
+        463,
+        464,
+        465,
+        466,
+        467,
+        468,
+        469,
+        470,
+        471,
+        472,
+        473,
+        474,
+        475,
+        476,
+        477,
+        478,
+        479,
+        480,
+        481,
+        482,
+        483,
+        484,
+        485,
+        486,
+        487,
+        488,
+        489,
+        490,
+        491,
+        492,
+        493,
+        494,
+        495,
+        496,
+        497,
+        498,
+        499
+      ],
+      "detail_failures": [
+        {
+          "path": [
+            "rsp_cd"
+          ],
+          "values": [
+            "IGW00201"
+          ],
+          "statuses": [
+            200,
+            429
+          ]
+        }
+      ],
+      "sources": [
+        "ls_CSPAT00601_detail_20261111.json:303-309 Number10",
+        "ls-sec-openapi-tr-field-spec.json:106791 COSAT00301 Number10",
+        "COSAT00311: tr-field-spec.json:107145 / field-spec-ko.md:16370 Object10; specification conflict/unverified live response; manager-approved positive <=10digit number or numeric string; historical journal matches0",
+        "Business non-success code interpretation: manager R3 baseline-preservation decision; full IGW/business code table unconfirmed"
+      ],
+      "code_categories": {
+        "IGW00201": "quota",
+        "IGW00121": "token_invalid"
+      },
+      "identifier_declared": true
+    },
+    {
+      "name": "kiwoom-kr",
+      "provider": "kiwoom",
+      "paths": [],
+      "trs": [
+        "kt10000",
+        "kt10001",
+        "kt10002",
+        "kt10003"
+      ],
+      "identifier": {
+        "paths": [
+          [
+            "ord_no"
+          ]
+        ],
+        "format": "decimal",
+        "min_length": 7,
+        "max_length": 7,
+        "json_types": [
+          "string"
+        ]
+      },
+      "codes": [
+        {
+          "path": [
+            "return_code"
+          ],
+          "type": "integer",
+          "success": [
+            "0"
+          ],
+          "reject": [],
+          "other_is_failure": true
+        }
+      ],
+      "display_code_path": [
+        "return_code"
+      ],
+      "message_paths": [
+        [
+          "return_msg"
+        ]
+      ],
+      "known_http_rejections": [
+        400,
+        401,
+        402,
+        403,
+        404,
+        405,
+        406,
+        407,
+        409,
+        410,
+        411,
+        412,
+        413,
+        414,
+        415,
+        416,
+        417,
+        418,
+        419,
+        420,
+        421,
+        422,
+        423,
+        424,
+        425,
+        426,
+        427,
+        428,
+        430,
+        431,
+        432,
+        433,
+        434,
+        435,
+        436,
+        437,
+        438,
+        439,
+        440,
+        441,
+        442,
+        443,
+        444,
+        445,
+        446,
+        447,
+        448,
+        449,
+        450,
+        451,
+        452,
+        453,
+        454,
+        455,
+        456,
+        457,
+        458,
+        459,
+        460,
+        461,
+        462,
+        463,
+        464,
+        465,
+        466,
+        467,
+        468,
+        469,
+        470,
+        471,
+        472,
+        473,
+        474,
+        475,
+        476,
+        477,
+        478,
+        479,
+        480,
+        481,
+        482,
+        483,
+        484,
+        485,
+        486,
+        487,
+        488,
+        489,
+        490,
+        491,
+        492,
+        493,
+        494,
+        495,
+        496,
+        497,
+        498,
+        499
+      ],
+      "detail_failures": [
+        {
+          "path": [
+            "return_code"
+          ],
+          "values": [
+            "1700",
+            "1701",
+            "1702"
+          ],
+          "statuses": [
+            429
+          ]
+        }
+      ],
+      "sources": [
+        "kiwoom-rest-api-spec-20260911.json kt10000 output ord_no:String7, description 7자리 주문번호; ust200xx:String9; ko.md:1129 9자리"
+      ],
+      "code_categories": {
+        "8005": "token_invalid",
+        "1700": "quota",
+        "1701": "quota",
+        "1702": "quota"
+      },
+      "identifier_declared": true
+    },
+    {
+      "name": "kiwoom-us",
+      "provider": "kiwoom",
+      "paths": [],
+      "trs": [
+        "ust20000",
+        "ust20001",
+        "ust20002",
+        "ust20003"
+      ],
+      "identifier": {
+        "paths": [
+          [
+            "ord_no"
+          ]
+        ],
+        "format": "decimal",
+        "min_length": 9,
+        "max_length": 9,
+        "json_types": [
+          "string"
+        ]
+      },
+      "codes": [
+        {
+          "path": [
+            "return_code"
+          ],
+          "type": "integer",
+          "success": [
+            "0"
+          ],
+          "reject": [],
+          "other_is_failure": true
+        }
+      ],
+      "display_code_path": [
+        "return_code"
+      ],
+      "message_paths": [
+        [
+          "return_msg"
+        ]
+      ],
+      "known_http_rejections": [
+        400,
+        401,
+        402,
+        403,
+        404,
+        405,
+        406,
+        407,
+        409,
+        410,
+        411,
+        412,
+        413,
+        414,
+        415,
+        416,
+        417,
+        418,
+        419,
+        420,
+        421,
+        422,
+        423,
+        424,
+        425,
+        426,
+        427,
+        428,
+        430,
+        431,
+        432,
+        433,
+        434,
+        435,
+        436,
+        437,
+        438,
+        439,
+        440,
+        441,
+        442,
+        443,
+        444,
+        445,
+        446,
+        447,
+        448,
+        449,
+        450,
+        451,
+        452,
+        453,
+        454,
+        455,
+        456,
+        457,
+        458,
+        459,
+        460,
+        461,
+        462,
+        463,
+        464,
+        465,
+        466,
+        467,
+        468,
+        469,
+        470,
+        471,
+        472,
+        473,
+        474,
+        475,
+        476,
+        477,
+        478,
+        479,
+        480,
+        481,
+        482,
+        483,
+        484,
+        485,
+        486,
+        487,
+        488,
+        489,
+        490,
+        491,
+        492,
+        493,
+        494,
+        495,
+        496,
+        497,
+        498,
+        499
+      ],
+      "detail_failures": [
+        {
+          "path": [
+            "return_code"
+          ],
+          "values": [
+            "1700",
+            "1701",
+            "1702"
+          ],
+          "statuses": [
+            429
+          ]
+        }
+      ],
+      "sources": [
+        "kiwoom-rest-api-spec-20260911.json kt10000 output ord_no:String7, description 7자리 주문번호; ust200xx:String9; ko.md:1129 9자리"
+      ],
+      "code_categories": {
+        "8005": "token_invalid",
+        "1700": "quota",
+        "1701": "quota",
+        "1702": "quota"
+      },
+      "identifier_declared": true
+    },
+    {
+      "name": "kis-standard",
+      "provider": "kis",
+      "paths": [
+        "/uapi/domestic-stock/v1/trading/order-cash",
+        "/uapi/domestic-stock/v1/trading/order-credit",
+        "/uapi/domestic-stock/v1/trading/order-rvsecncl",
+        "/uapi/domestic-futureoption/v1/trading/order",
+        "/uapi/domestic-futureoption/v1/trading/order-rvsecncl",
+        "/uapi/overseas-stock/v1/trading/order",
+        "/uapi/overseas-stock/v1/trading/order-rvsecncl",
+        "/uapi/overseas-stock/v1/trading/daytime-order",
+        "/uapi/overseas-stock/v1/trading/daytime-order-rvsecncl",
+        "/uapi/overseas-stock/v1/trading/order-resv",
+        "/uapi/domestic-bond/v1/trading/buy",
+        "/uapi/domestic-bond/v1/trading/sell",
+        "/uapi/domestic-bond/v1/trading/order-rvsecncl"
+      ],
+      "trs": [],
+      "identifier": {
+        "paths": [
+          [
+            "output",
+            "ODNO"
+          ],
+          [
+            "output",
+            "odno"
+          ]
+        ],
+        "format": "decimal",
+        "min_length": 10,
+        "max_length": 10,
+        "json_types": [
+          "string"
+        ]
+      },
+      "codes": [
+        {
+          "path": [
+            "rt_cd"
+          ],
+          "type": "string",
+          "success": [
+            "0"
+          ],
+          "reject": [],
+          "other_is_failure": true,
+          "max_length": 1
+        }
+      ],
+      "display_code_path": [
+        "msg_cd"
+      ],
+      "message_paths": [
+        [
+          "msg1"
+        ]
+      ],
+      "known_http_rejections": [],
+      "detail_failures": [
+        {
+          "path": [
+            "msg_cd"
+          ],
+          "values": [
+            "EGW00201"
+          ],
+          "statuses": [
+            429,
+            500,
+            501,
+            502,
+            503,
+            504,
+            505,
+            506,
+            507,
+            508,
+            509,
+            510,
+            511,
+            512,
+            513,
+            514,
+            515,
+            516,
+            517,
+            518,
+            519,
+            520,
+            521,
+            522,
+            523,
+            524,
+            525,
+            526,
+            527,
+            528,
+            529,
+            530,
+            531,
+            532,
+            533,
+            534,
+            535,
+            536,
+            537,
+            538,
+            539,
+            540,
+            541,
+            542,
+            543,
+            544,
+            545,
+            546,
+            547,
+            548,
+            549,
+            550,
+            551,
+            552,
+            553,
+            554,
+            555,
+            556,
+            557,
+            558,
+            559,
+            560,
+            561,
+            562,
+            563,
+            564,
+            565,
+            566,
+            567,
+            568,
+            569,
+            570,
+            571,
+            572,
+            573,
+            574,
+            575,
+            576,
+            577,
+            578,
+            579,
+            580,
+            581,
+            582,
+            583,
+            584,
+            585,
+            586,
+            587,
+            588,
+            589,
+            590,
+            591,
+            592,
+            593,
+            594,
+            595,
+            596,
+            597,
+            598,
+            599
+          ]
+        }
+      ],
+      "sources": [
+        "kis_api_collection-20261111.xlsx; order-id-spec-extract.json contains exact original sheet/row/cell references",
+        "US reservation cancellation has no declared response identifier; no product caller, success without identifier remains unknown under common rule; report limitation"
+      ],
+      "code_categories": {
+        "EGW00201": "quota"
+      },
+      "identifier_declared": true
+    },
+    {
+      "name": "kis-overseas-future",
+      "provider": "kis",
+      "paths": [
+        "/uapi/overseas-futureoption/v1/trading/order",
+        "/uapi/overseas-futureoption/v1/trading/order-rvsecncl"
+      ],
+      "trs": [],
+      "identifier": {
+        "paths": [
+          [
+            "output",
+            "ODNO"
+          ]
+        ],
+        "format": "decimal",
+        "min_length": 8,
+        "max_length": 8,
+        "json_types": [
+          "string"
+        ]
+      },
+      "codes": [
+        {
+          "path": [
+            "rt_cd"
+          ],
+          "type": "string",
+          "success": [
+            "0"
+          ],
+          "reject": [],
+          "other_is_failure": true,
+          "max_length": 1
+        }
+      ],
+      "display_code_path": [
+        "msg_cd"
+      ],
+      "message_paths": [
+        [
+          "msg1"
+        ]
+      ],
+      "known_http_rejections": [],
+      "detail_failures": [
+        {
+          "path": [
+            "msg_cd"
+          ],
+          "values": [
+            "EGW00201"
+          ],
+          "statuses": [
+            429,
+            500,
+            501,
+            502,
+            503,
+            504,
+            505,
+            506,
+            507,
+            508,
+            509,
+            510,
+            511,
+            512,
+            513,
+            514,
+            515,
+            516,
+            517,
+            518,
+            519,
+            520,
+            521,
+            522,
+            523,
+            524,
+            525,
+            526,
+            527,
+            528,
+            529,
+            530,
+            531,
+            532,
+            533,
+            534,
+            535,
+            536,
+            537,
+            538,
+            539,
+            540,
+            541,
+            542,
+            543,
+            544,
+            545,
+            546,
+            547,
+            548,
+            549,
+            550,
+            551,
+            552,
+            553,
+            554,
+            555,
+            556,
+            557,
+            558,
+            559,
+            560,
+            561,
+            562,
+            563,
+            564,
+            565,
+            566,
+            567,
+            568,
+            569,
+            570,
+            571,
+            572,
+            573,
+            574,
+            575,
+            576,
+            577,
+            578,
+            579,
+            580,
+            581,
+            582,
+            583,
+            584,
+            585,
+            586,
+            587,
+            588,
+            589,
+            590,
+            591,
+            592,
+            593,
+            594,
+            595,
+            596,
+            597,
+            598,
+            599
+          ]
+        }
+      ],
+      "sources": [
+        "kis_api_collection-20261111.xlsx; order-id-spec-extract.json contains exact original sheet/row/cell references",
+        "US reservation cancellation has no declared response identifier; no product caller, success without identifier remains unknown under common rule; report limitation"
+      ],
+      "code_categories": {
+        "EGW00201": "quota"
+      },
+      "identifier_declared": true
+    },
+    {
+      "name": "kis-domestic-reservation-revise-cancel",
+      "provider": "kis",
+      "paths": [
+        "/uapi/domestic-stock/v1/trading/order-resv-rvsecncl"
+      ],
+      "trs": [],
+      "identifier": {
+        "paths": [],
+        "format": "decimal",
+        "min_length": 10,
+        "max_length": 10,
+        "json_types": [
+          "string"
+        ]
+      },
+      "codes": [
+        {
+          "path": [
+            "rt_cd"
+          ],
+          "type": "string",
+          "success": [
+            "0"
+          ],
+          "reject": [],
+          "other_is_failure": true,
+          "max_length": 1
+        }
+      ],
+      "display_code_path": [
+        "msg_cd"
+      ],
+      "message_paths": [
+        [
+          "msg1"
+        ]
+      ],
+      "known_http_rejections": [],
+      "detail_failures": [
+        {
+          "path": [
+            "msg_cd"
+          ],
+          "values": [
+            "EGW00201"
+          ],
+          "statuses": [
+            429,
+            500,
+            501,
+            502,
+            503,
+            504,
+            505,
+            506,
+            507,
+            508,
+            509,
+            510,
+            511,
+            512,
+            513,
+            514,
+            515,
+            516,
+            517,
+            518,
+            519,
+            520,
+            521,
+            522,
+            523,
+            524,
+            525,
+            526,
+            527,
+            528,
+            529,
+            530,
+            531,
+            532,
+            533,
+            534,
+            535,
+            536,
+            537,
+            538,
+            539,
+            540,
+            541,
+            542,
+            543,
+            544,
+            545,
+            546,
+            547,
+            548,
+            549,
+            550,
+            551,
+            552,
+            553,
+            554,
+            555,
+            556,
+            557,
+            558,
+            559,
+            560,
+            561,
+            562,
+            563,
+            564,
+            565,
+            566,
+            567,
+            568,
+            569,
+            570,
+            571,
+            572,
+            573,
+            574,
+            575,
+            576,
+            577,
+            578,
+            579,
+            580,
+            581,
+            582,
+            583,
+            584,
+            585,
+            586,
+            587,
+            588,
+            589,
+            590,
+            591,
+            592,
+            593,
+            594,
+            595,
+            596,
+            597,
+            598,
+            599
+          ]
+        }
+      ],
+      "sources": [
+        "kis_api_collection-20261111.xlsx 주식예약주문정정취소 Response Body rows45 onward: rt_cd, no response identifier; RSVN_ORD_SEQ is REQUEST row41; manager C1 schema policy"
+      ],
+      "code_categories": {
+        "EGW00201": "quota"
+      },
+      "identifier_declared": false
+    },
+    {
+      "name": "kis-domestic-reservation",
+      "provider": "kis",
+      "paths": [
+        "/uapi/domestic-stock/v1/trading/order-resv"
+      ],
+      "trs": [],
+      "identifier": {
+        "paths": [
+          [
+            "output",
+            "rsvn_ord_seq"
+          ],
+          [
+            "output",
+            "RSVN_ORD_SEQ"
+          ]
+        ],
+        "format": "decimal",
+        "min_length": 10,
+        "max_length": 10,
+        "json_types": [
+          "string"
+        ]
+      },
+      "codes": [
+        {
+          "path": [
+            "rt_cd"
+          ],
+          "type": "string",
+          "success": [
+            "0"
+          ],
+          "reject": [],
+          "other_is_failure": true,
+          "max_length": 1
+        }
+      ],
+      "display_code_path": [
+        "msg_cd"
+      ],
+      "message_paths": [
+        [
+          "msg1"
+        ]
+      ],
+      "known_http_rejections": [],
+      "detail_failures": [
+        {
+          "path": [
+            "msg_cd"
+          ],
+          "values": [
+            "EGW00201"
+          ],
+          "statuses": [
+            429,
+            500,
+            501,
+            502,
+            503,
+            504,
+            505,
+            506,
+            507,
+            508,
+            509,
+            510,
+            511,
+            512,
+            513,
+            514,
+            515,
+            516,
+            517,
+            518,
+            519,
+            520,
+            521,
+            522,
+            523,
+            524,
+            525,
+            526,
+            527,
+            528,
+            529,
+            530,
+            531,
+            532,
+            533,
+            534,
+            535,
+            536,
+            537,
+            538,
+            539,
+            540,
+            541,
+            542,
+            543,
+            544,
+            545,
+            546,
+            547,
+            548,
+            549,
+            550,
+            551,
+            552,
+            553,
+            554,
+            555,
+            556,
+            557,
+            558,
+            559,
+            560,
+            561,
+            562,
+            563,
+            564,
+            565,
+            566,
+            567,
+            568,
+            569,
+            570,
+            571,
+            572,
+            573,
+            574,
+            575,
+            576,
+            577,
+            578,
+            579,
+            580,
+            581,
+            582,
+            583,
+            584,
+            585,
+            586,
+            587,
+            588,
+            589,
+            590,
+            591,
+            592,
+            593,
+            594,
+            595,
+            596,
+            597,
+            598,
+            599
+          ]
+        }
+      ],
+      "sources": [
+        "kis_api_collection-20261111.xlsx; order-id-spec-extract.json contains exact original sheet/row/cell references",
+        "US reservation cancellation has no declared response identifier; no product caller, success without identifier remains unknown under common rule; report limitation"
+      ],
+      "code_categories": {
+        "EGW00201": "quota"
+      },
+      "identifier_declared": true
+    },
+    {
+      "name": "kis-us-reservation-cancel",
+      "provider": "kis",
+      "paths": [
+        "/uapi/overseas-stock/v1/trading/order-resv-ccnl"
+      ],
+      "trs": [],
+      "identifier": {
+        "paths": [],
+        "format": "decimal",
+        "min_length": 10,
+        "max_length": 10,
+        "json_types": [
+          "string"
+        ]
+      },
+      "codes": [
+        {
+          "path": [
+            "rt_cd"
+          ],
+          "type": "string",
+          "success": [
+            "0"
+          ],
+          "reject": [],
+          "other_is_failure": true,
+          "max_length": 1
+        }
+      ],
+      "display_code_path": [
+        "msg_cd"
+      ],
+      "message_paths": [
+        [
+          "msg1"
+        ]
+      ],
+      "known_http_rejections": [],
+      "detail_failures": [
+        {
+          "path": [
+            "msg_cd"
+          ],
+          "values": [
+            "EGW00201"
+          ],
+          "statuses": [
+            429,
+            500,
+            501,
+            502,
+            503,
+            504,
+            505,
+            506,
+            507,
+            508,
+            509,
+            510,
+            511,
+            512,
+            513,
+            514,
+            515,
+            516,
+            517,
+            518,
+            519,
+            520,
+            521,
+            522,
+            523,
+            524,
+            525,
+            526,
+            527,
+            528,
+            529,
+            530,
+            531,
+            532,
+            533,
+            534,
+            535,
+            536,
+            537,
+            538,
+            539,
+            540,
+            541,
+            542,
+            543,
+            544,
+            545,
+            546,
+            547,
+            548,
+            549,
+            550,
+            551,
+            552,
+            553,
+            554,
+            555,
+            556,
+            557,
+            558,
+            559,
+            560,
+            561,
+            562,
+            563,
+            564,
+            565,
+            566,
+            567,
+            568,
+            569,
+            570,
+            571,
+            572,
+            573,
+            574,
+            575,
+            576,
+            577,
+            578,
+            579,
+            580,
+            581,
+            582,
+            583,
+            584,
+            585,
+            586,
+            587,
+            588,
+            589,
+            590,
+            591,
+            592,
+            593,
+            594,
+            595,
+            596,
+            597,
+            598,
+            599
+          ]
+        }
+      ],
+      "sources": [
+        "kis_api_collection-20261111.xlsx 해외주식 예약주문접수취소 Response Body row38 onward: rt_cd, no ODNO; manager C1 schema policy; success flag is sufficient when identifier not declared"
+      ],
+      "code_categories": {
+        "EGW00201": "quota"
+      },
+      "identifier_declared": false
+    },
+    {
+      "name": "toss-orders",
+      "provider": "toss",
+      "paths": [
+        "/api/v1/orders",
+        "/api/v1/orders/{id}/modify",
+        "/api/v1/orders/{id}/cancel",
+        "/api/v1/orders/domestic/cancel"
+      ],
+      "trs": [],
+      "identifier": {
+        "paths": [
+          [
+            "result",
+            "orderId"
+          ]
+        ],
+        "format": "string",
+        "min_length": 1,
+        "max_length": 0,
+        "json_types": [
+          "string"
+        ]
+      },
+      "codes": [
+        {
+          "path": [
+            "error",
+            "code"
+          ],
+          "type": "string",
+          "success": [],
+          "reject": [],
+          "other_is_failure": true
+        }
+      ],
+      "display_code_path": [
+        "error",
+        "code"
+      ],
+      "message_paths": [
+        [
+          "error",
+          "message"
+        ]
+      ],
+      "known_http_rejections": [
+        400,
+        401,
+        402,
+        403,
+        404,
+        405,
+        406,
+        407,
+        409,
+        410,
+        411,
+        412,
+        413,
+        414,
+        415,
+        416,
+        417,
+        418,
+        419,
+        420,
+        421,
+        422,
+        423,
+        424,
+        425,
+        426,
+        427,
+        428,
+        430,
+        431,
+        432,
+        433,
+        434,
+        435,
+        436,
+        437,
+        438,
+        439,
+        440,
+        441,
+        442,
+        443,
+        444,
+        445,
+        446,
+        447,
+        448,
+        449,
+        450,
+        451,
+        452,
+        453,
+        454,
+        455,
+        456,
+        457,
+        458,
+        459,
+        460,
+        461,
+        462,
+        463,
+        464,
+        465,
+        466,
+        467,
+        468,
+        469,
+        470,
+        471,
+        472,
+        473,
+        474,
+        475,
+        476,
+        477,
+        478,
+        479,
+        480,
+        481,
+        482,
+        483,
+        484,
+        485,
+        486,
+        487,
+        488,
+        489,
+        490,
+        491,
+        492,
+        493,
+        494,
+        495,
+        496,
+        497,
+        498,
+        499
+      ],
+      "detail_failures": [
+        {
+          "path": [
+            "error",
+            "code"
+          ],
+          "values": [
+            "rate-limit"
+          ],
+          "statuses": [
+            429
+          ]
+        }
+      ],
+      "sources": [
+        "toss_openapi.json Order.orderId string; no length restriction is invented; complete response retains existing transport size bound"
+      ],
+      "exclusive_fields": [
+        "result",
+        "error"
+      ],
+      "code_categories": {
+        "rate-limit": "quota",
+        "token-revoked": "token_invalid"
+      },
+      "identifier_declared": true
+    }
+  ],
+  "failure_statuses": [
+    200,
+    201,
+    202,
+    203,
+    204,
+    205,
+    206,
+    207,
+    208,
+    209,
+    210,
+    211,
+    212,
+    213,
+    214,
+    215,
+    216,
+    217,
+    218,
+    219,
+    220,
+    221,
+    222,
+    223,
+    224,
+    225,
+    226,
+    227,
+    228,
+    229,
+    230,
+    231,
+    232,
+    233,
+    234,
+    235,
+    236,
+    237,
+    238,
+    239,
+    240,
+    241,
+    242,
+    243,
+    244,
+    245,
+    246,
+    247,
+    248,
+    249,
+    250,
+    251,
+    252,
+    253,
+    254,
+    255,
+    256,
+    257,
+    258,
+    259,
+    260,
+    261,
+    262,
+    263,
+    264,
+    265,
+    266,
+    267,
+    268,
+    269,
+    270,
+    271,
+    272,
+    273,
+    274,
+    275,
+    276,
+    277,
+    278,
+    279,
+    280,
+    281,
+    282,
+    283,
+    284,
+    285,
+    286,
+    287,
+    288,
+    289,
+    290,
+    291,
+    292,
+    293,
+    294,
+    295,
+    296,
+    297,
+    298,
+    299,
+    400,
+    401,
+    402,
+    403,
+    404,
+    405,
+    406,
+    407,
+    408,
+    409,
+    410,
+    411,
+    412,
+    413,
+    414,
+    415,
+    416,
+    417,
+    418,
+    419,
+    420,
+    421,
+    422,
+    423,
+    424,
+    425,
+    426,
+    427,
+    428,
+    430,
+    431,
+    432,
+    433,
+    434,
+    435,
+    436,
+    437,
+    438,
+    439,
+    440,
+    441,
+    442,
+    443,
+    444,
+    445,
+    446,
+    447,
+    448,
+    449,
+    450,
+    451,
+    452,
+    453,
+    454,
+    455,
+    456,
+    457,
+    458,
+    459,
+    460,
+    461,
+    462,
+    463,
+    464,
+    465,
+    466,
+    467,
+    468,
+    469,
+    470,
+    471,
+    472,
+    473,
+    474,
+    475,
+    476,
+    477,
+    478,
+    479,
+    480,
+    481,
+    482,
+    483,
+    484,
+    485,
+    486,
+    487,
+    488,
+    489,
+    490,
+    491,
+    492,
+    493,
+    494,
+    495,
+    496,
+    497,
+    498,
+    499
+  ]
+}

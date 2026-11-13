@@ -29,21 +29,22 @@ type executeV2Request struct {
 }
 
 type executeV2Response struct {
-	Session        *orderguard.ResponseTiming `json:"session,omitempty"`
-	Sent           *bool                      `json:"sent,omitempty"`
-	Code           string                     `json:"code,omitempty"`
-	RequestID      string                     `json:"request_id"`
-	TR             string                     `json:"tr"`
-	Status         int                        `json:"status"`
-	Headers        map[string]string          `json:"headers"`
-	Payload        json.RawMessage            `json:"payload"`
-	Result         string                     `json:"result"`
-	Retryable      bool                       `json:"retryable"`
-	OutcomeUnknown bool                       `json:"outcome_unknown"`
-	QueueWaitMS    int64                      `json:"queue_wait_ms"`
-	BrokerWaitMS   int64                      `json:"broker_wait_ms"`
-	Attempts       int                        `json:"attempts"`
-	Error          string                     `json:"error"`
+	Decision       *orderguard.ResponseDecision `json:"order_response,omitempty"`
+	Session        *orderguard.ResponseTiming   `json:"session,omitempty"`
+	Sent           *bool                        `json:"sent,omitempty"`
+	Code           string                       `json:"code,omitempty"`
+	RequestID      string                       `json:"request_id"`
+	TR             string                       `json:"tr"`
+	Status         int                          `json:"status"`
+	Headers        map[string]string            `json:"headers"`
+	Payload        json.RawMessage              `json:"payload"`
+	Result         string                       `json:"result"`
+	Retryable      bool                         `json:"retryable"`
+	OutcomeUnknown bool                         `json:"outcome_unknown"`
+	QueueWaitMS    int64                        `json:"queue_wait_ms"`
+	BrokerWaitMS   int64                        `json:"broker_wait_ms"`
+	Attempts       int                          `json:"attempts"`
+	Error          string                       `json:"error"`
 }
 
 func (c *Client) sign(body []byte) (string, error) {
@@ -140,21 +141,37 @@ func (c *Client) executeV2(ctx context.Context, profile, tr, lane, cursor, conti
 		if result.Result == "blocked" && !result.OutcomeUnknown && result.Sent != nil && !*result.Sent {
 			return &result, &orderguard.Denial{Code: result.Code, Message: result.Error}
 		}
-		if len(result.Payload) == 0 {
-			return nil, fmt.Errorf("LS coordinator v2 response payload is missing")
-		}
-		if order && !result.OutcomeUnknown && result.Result == "broker_rejected" && result.Sent != nil && *result.Sent && result.Code != "" {
-			state, code := orderguard.LSOrderResponse(result.Status, result.Payload, tr)
-			if state == "rejected" && code == result.Code {
-				var body map[string]any
-				_ = json.Unmarshal(result.Payload, &body)
-				message, _ := body["rsp_msg"].(string)
-				if message == "" {
-					message = "증권사가 주문을 거절했습니다"
+		if order {
+			if result.Decision == nil && !result.OutcomeUnknown {
+				// Compatibility with an old coordinator that never produced
+				// a common result; this is its first semantic classification.
+				d := orderguard.ClassifyOrderResponse("ls", "", tr, result.Status, result.Payload, true)
+				if result.Result == "broker_rejected" && result.Code != d.Code {
+					d = d.Unproven()
 				}
-				return &result, &BrokerRejectionError{TR: tr, Code: code, Message: message}
+				result.Decision = &d
 			}
-			return &result, &ResultIndeterminateError{TR: tr, Result: "unproven_rejection"}
+			if result.Decision != nil && !result.Decision.Supported() {
+				d := orderguard.DecideOrderResponse(orderguard.ResponseInput{})
+				result.Decision = &d
+			}
+			if result.OutcomeUnknown || result.Decision == nil {
+				var d *orderguard.ResponseDecision
+				if result.Decision != nil {
+					unknown := result.Decision.Unproven()
+					d = &unknown
+				}
+				return &result, &ResultIndeterminateError{TR: tr, Result: result.Result, Decision: d}
+			}
+			if result.Decision.Outcome == orderguard.ResponseRejected {
+				return &result, &BrokerRejectionError{TR: tr, Code: result.Decision.Code, Message: "증권사가 주문을 거절했습니다", Decision: result.Decision}
+			}
+			if result.Decision.Outcome != orderguard.ResponseAccepted {
+				return &result, &ResultIndeterminateError{TR: tr, Result: result.Result, Decision: result.Decision}
+			}
+		}
+		if len(result.Payload) == 0 && !result.OutcomeUnknown {
+			return nil, fmt.Errorf("LS coordinator v2 response payload is missing")
 		}
 		if result.OutcomeUnknown {
 			return &result, &ResultIndeterminateError{TR: tr, Result: result.Result, UpstreamStatus: fmt.Sprintf("%d", result.Status)}

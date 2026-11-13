@@ -48,6 +48,10 @@ async fn n18_rust_supervised_physical_once_evidence_and_authenticated_consume() 
         "numeric_rt",
         "server_other",
         "server_quota",
+        "failure_flag_only",
+        "missing_rt_valid_id",
+        "numeric_rt_valid_id",
+        "contradictory_id",
         "utc_expired",
         "mono_expired",
         "wrong_boot",
@@ -83,8 +87,12 @@ async fn supervised_case(scenario: &'static str) {
         }
         assert_eq!(path,kis_rest::order_path());assert_eq!(headers["tr_id"],"TTTC0802U");assert!(raw.windows(15).any(|w|w==b"fixture-account"));s.fetch_add(1,Ordering::SeqCst);
         if scenario=="response_storage" { for item in fs::read_dir(&response_root).unwrap() { let p=item.unwrap().path(); if p.is_dir() { fs::write(p.join("response.private.bin"),b"fixture collision").unwrap(); } } }
-        if ["missing_rt","numeric_rt","server_other","server_quota"].contains(&scenario) {
+        if ["missing_rt","numeric_rt","server_other","server_quota","failure_flag_only","missing_rt_valid_id","numeric_rt_valid_id","contradictory_id"].contains(&scenario) {
             let (status,mut body)=match scenario {
+                "failure_flag_only"=>(200,serde_json::json!({"rt_cd":"1"})),
+                "contradictory_id"=>(200,serde_json::json!({"rt_cd":"1","msg_cd":"OTHER_CODE","output":{"ODNO":"0000000017"}})),
+                "missing_rt_valid_id"=>(200,serde_json::json!({"output":{"ODNO":"0000000017"}})),
+                "numeric_rt_valid_id"=>(200,serde_json::json!({"rt_cd":0,"output":{"ODNO":"0000000017"}})),
                 "missing_rt"=>(200,serde_json::json!({"output":{"ODNO":"fixture"}})),
                 "numeric_rt"=>(200,serde_json::json!({"rt_cd":0,"output":{"ODNO":"fixture"}})),
                 "server_quota"=>(500,serde_json::json!({"rt_cd":"1","msg_cd":"EGW00201"})),
@@ -94,7 +102,7 @@ async fn supervised_case(scenario: &'static str) {
             return (axum::http::StatusCode::from_u16(status).unwrap(),axum::Json(body)).into_response();
         }
         let status=match scenario { "redirect307"=>307,"redirect308"=>308,"unauthorized"=>401,"rate_limit"=>429,_=>200 };
-        (axum::http::StatusCode::from_u16(status).unwrap(),[("Location","/must-not-follow")],r#"{"rt_cd":"0","private_echo":"fixture-secret","output":{"ODNO":"fixture"}}"#).into_response()
+        (axum::http::StatusCode::from_u16(status).unwrap(),[("Location","/must-not-follow")],r#"{"rt_cd":"0","private_echo":"fixture-secret","output":{"ODNO":"0000000017"}}"#).into_response()
     }});
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let client = reqwest::Client::builder()
@@ -202,11 +210,14 @@ async fn supervised_case(scenario: &'static str) {
                     "response_storage",
                     "missing_rt",
                     "numeric_rt",
-                    "server_other"
+                    "server_other",
+                    "contradictory_id"
                 ]
                 .contains(&scenario)
                 {
                     "outcome_unknown"
+                } else if ["server_quota","failure_flag_only"].contains(&scenario) {
+                    "rejected"
                 } else {
                     "observed"
                 }
@@ -254,6 +265,10 @@ async fn supervised_case(scenario: &'static str) {
         return;
     }
     assert_eq!(successes, 1);
+    if scenario=="contradictory_id" {
+        let result:Observed=evidence_json(&root.join(&command.id).join("result.json")).unwrap();
+        assert_eq!(result.order_response.unwrap().received_order_id,"0000000017");
+    }
     assert_eq!(sends.load(Ordering::SeqCst), 1);
     assert_eq!(consumes.load(Ordering::SeqCst), 1);
     if [
@@ -261,6 +276,7 @@ async fn supervised_case(scenario: &'static str) {
         "missing_rt",
         "numeric_rt",
         "server_other",
+        "contradictory_id",
     ]
     .contains(&scenario)
     {
@@ -269,6 +285,7 @@ async fn supervised_case(scenario: &'static str) {
         server.abort();
         return;
     }
+    assert!(!*supervisor.halted.lock().unwrap());
     assert!(!evidence_halted(&root).unwrap());
     for name in [
         "command.private.json",

@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -80,24 +81,26 @@ type ExecuteRequest struct {
 type ExecutionWindow = orderguard.ExecutionWindow
 
 type ExecuteResponse struct {
-	Session                *orderguard.ResponseTiming `json:"session,omitempty"`
-	Sent                   *bool                      `json:"sent,omitempty"`
-	Code                   string                     `json:"code,omitempty"`
-	KeyID                  string                     `json:"key_id,omitempty"`
-	AllEligibleUnavailable bool                       `json:"all_eligible_unavailable"`
-	RequestID              string                     `json:"request_id"`
-	TR                     string                     `json:"tr"`
-	Status                 int                        `json:"status"`
-	Headers                map[string]string          `json:"headers"`
-	Payload                json.RawMessage            `json:"payload,omitempty"`
-	SentAt                 string                     `json:"sent_at,omitempty"`
-	Result                 string                     `json:"result"`
-	Retryable              bool                       `json:"retryable"`
-	OutcomeUnknown         bool                       `json:"outcome_unknown"`
-	QueueWaitMS            int64                      `json:"queue_wait_ms"`
-	BrokerWaitMS           int64                      `json:"broker_wait_ms"`
-	Attempts               int                        `json:"attempts"`
-	Error                  string                     `json:"error,omitempty"`
+	privateResponseSHA     string
+	Decision               *orderguard.ResponseDecision `json:"order_response,omitempty"`
+	Session                *orderguard.ResponseTiming   `json:"session,omitempty"`
+	Sent                   *bool                        `json:"sent,omitempty"`
+	Code                   string                       `json:"code,omitempty"`
+	KeyID                  string                       `json:"key_id,omitempty"`
+	AllEligibleUnavailable bool                         `json:"all_eligible_unavailable"`
+	RequestID              string                       `json:"request_id"`
+	TR                     string                       `json:"tr"`
+	Status                 int                          `json:"status"`
+	Headers                map[string]string            `json:"headers"`
+	Payload                json.RawMessage              `json:"payload,omitempty"`
+	SentAt                 string                       `json:"sent_at,omitempty"`
+	Result                 string                       `json:"result"`
+	Retryable              bool                         `json:"retryable"`
+	OutcomeUnknown         bool                         `json:"outcome_unknown"`
+	QueueWaitMS            int64                        `json:"queue_wait_ms"`
+	BrokerWaitMS           int64                        `json:"broker_wait_ms"`
+	Attempts               int                          `json:"attempts"`
+	Error                  string                       `json:"error,omitempty"`
 }
 
 type tokenEntry struct {
@@ -521,7 +524,7 @@ func authorizeCaller(caller, tr string, lane Lane, order bool) error {
 	}
 }
 
-func classifyLS(status int, payload []byte, transportErr error) string {
+func classifyLSRead(status int, payload []byte, transportErr error) string {
 	if transportErr != nil {
 		return "transport_error"
 	}
@@ -707,12 +710,49 @@ func normalizeOrderTerminalResponse(response ExecuteResponse) (ExecuteResponse, 
 		return response, nil
 	}
 
-	if response.Result == "broker_rejected" && response.Sent != nil && *response.Sent && response.Code != "" && !response.OutcomeUnknown {
-		state, code := orderguard.LSOrderResponse(response.Status, response.Payload, response.TR)
-		if state != "rejected" || code != response.Code {
-			return ExecuteResponse{}, errors.New("unproven order rejection projection")
+	if response.Decision != nil && !response.Decision.Supported() {
+		d := orderguard.DecideOrderResponse(orderguard.ResponseInput{})
+		response.Decision = &d
+		response.OutcomeUnknown = true
+	}
+	if response.OutcomeUnknown {
+		if response.Decision != nil {
+			d := response.Decision.Unproven()
+			response.Decision = &d
+		}
+		response.Result = "outcome_unknown"
+		response.Payload = nil
+		response.Headers = boundedOrderHeaders(response.Headers)
+		response.Retryable = false
+		return response, nil
+	}
+
+	if response.Decision == nil && !response.OutcomeUnknown {
+		// Legacy journals had no semantic result. Classify their bound reply
+		// once with the shared module; never upgrade an explicit unknown.
+		d := orderguard.ClassifyOrderResponse("ls", "", response.TR, response.Status, response.Payload, true)
+		response.Decision = &d
+		switch d.Outcome {
+		case orderguard.ResponseAccepted:
+			response.Result = "success"
+		case orderguard.ResponseRejected:
+			response.Result = "broker_rejected"
+		default:
+			response.Result = "outcome_unknown"
+			response.OutcomeUnknown = true
 		}
 	}
+	if response.Decision != nil && response.Decision.Outcome == orderguard.ResponseRejected {
+		payload, err := projectOrderTerminalPayload(response.TR, response.Payload, "http_4xx")
+		if err != nil {
+			payload = nil
+		}
+		response.Payload = payload
+		response.Headers = boundedOrderHeaders(response.Headers)
+		response.Retryable = false
+		return response, nil
+	}
+
 	payload, err := projectOrderTerminalPayload(response.TR, response.Payload, response.Result)
 	if err != nil {
 		return ExecuteResponse{}, err
@@ -728,7 +768,12 @@ func normalizeOrderTerminalResponse(response ExecuteResponse) (ExecuteResponse, 
 }
 
 func orderProjectionFailure(response ExecuteResponse) ExecuteResponse {
-	return ExecuteResponse{
+	var decision *orderguard.ResponseDecision
+	if response.Decision != nil {
+		d := response.Decision.Unproven()
+		decision = &d
+	}
+	return ExecuteResponse{Decision: decision,
 		RequestID: response.RequestID, TR: response.TR, Status: response.Status,
 		Headers: boundedOrderHeaders(response.Headers), SentAt: response.SentAt,
 		Result: "outcome_unknown", Retryable: false, OutcomeUnknown: true,
@@ -908,7 +953,7 @@ func (e *Egress) issueToken(ctx context.Context, profile, appKey, appSecret, log
 	if ctx.Err() != nil {
 		return "", time.Time{}, ctx.Err()
 	}
-	result := classifyLS(status, payload, transportErr)
+	result := classifyLSRead(status, payload, transportErr)
 	credentialResult := result
 	if credentialResult != "success" {
 		credentialResult += "_failure"
@@ -1167,7 +1212,14 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 		headers := map[string]string{}
 		if response != nil {
 			status = response.StatusCode
-			payload, _ = io.ReadAll(io.LimitReader(response.Body, 8<<20))
+			var readErr error
+			payload, readErr = io.ReadAll(io.LimitReader(response.Body, (8<<20)+1))
+			if contract.Order && readErr != nil {
+				transportErr = readErr
+			}
+			if contract.Order && len(payload) > 8<<20 {
+				transportErr = errors.New("order response exceeds evidence limit")
+			}
 			_ = response.Body.Close()
 			for _, key := range []string{"tr_cont", "tr_cont_key", "content-type"} {
 				if value := response.Header.Get(key); value != "" {
@@ -1175,7 +1227,22 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 				}
 			}
 		}
-		result := classifyLS(status, payload, transportErr)
+		var decision *orderguard.ResponseDecision
+		result := ""
+		if contract.Order {
+			d := orderguard.ClassifyOrderResponse("ls", contract.Path, req.TR, status, payload, transportErr == nil)
+			decision = &d
+			switch d.Outcome {
+			case orderguard.ResponseAccepted:
+				result = "success"
+			case orderguard.ResponseRejected:
+				result = "broker_rejected"
+			default:
+				result = "outcome_unknown"
+			}
+		} else {
+			result = classifyLSRead(status, payload, transportErr)
+		}
 		invalid := lsInvalidToken(payload)
 		credentialFailure := status == 401 || status == 403 || invalid
 		if credentialFailure {
@@ -1208,21 +1275,12 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 		}
 		out = ExecuteResponse{KeyID: permit.KeyID, RequestID: req.RequestID, TR: req.TR, Status: status, Headers: headers, Payload: encodedPayload, SentAt: sentAt.Format(time.RFC3339Nano), Result: result, Retryable: !contract.Order && (result == "transport_error" || result == "throttle" || result == "http_5xx"), OutcomeUnknown: contract.Order && (result == "transport_error" || result == "throttle" || result == "http_5xx"), QueueWaitMS: permit.WaitMS, BrokerWaitMS: brokerWait.Milliseconds(), Attempts: attempt}
 		if contract.Order {
-			state, code := orderguard.LSOrderResponse(status, payload, req.TR)
-			if transportErr != nil {
-				state = "outcome_unknown"
-			}
-			switch state {
-			case "rejected":
-				yes := true
-				out.Sent = &yes
-				out.Code = code
-				out.Result = "broker_rejected"
-				out.OutcomeUnknown = false
-			case "outcome_unknown":
-				out.OutcomeUnknown = true
-			}
-			out.Session = orderguard.ObserveOrderResponse("ls", req.ExecutionWindow, e.orderGuard.Now(), status, result)
+			yes := true
+			out.Sent = &yes
+			out.Decision = decision
+			out.Code = decision.Code
+			out.OutcomeUnknown = decision.Outcome == orderguard.ResponseUnknown
+			out.Session = orderguard.ObserveOrderResponse("ls", req.ExecutionWindow, e.orderGuard.Now(), status, decision.Outcome)
 		}
 		if credentialFailure && !contract.Order {
 			unavailable := e.credentialUnavailable(req, attempt)
@@ -1244,9 +1302,18 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 				out = normalized
 			}
 		}
+		if contract.Order && out.OutcomeUnknown {
+			identity := req.Caller + "\x00" + req.RequestID + "\x00" + hex.EncodeToString(fingerprint[:])
+			saved, saveErr := orderguard.PreserveResponse(filepath.Join(filepath.Dir(e.orderJournal.path), "ls-private-order-responses"), identity, payload)
+			if saveErr != nil {
+				out.Error = "original response evidence could not be preserved; reconcile before further orders"
+			} else {
+				out.privateResponseSHA = saved
+			}
+		}
 		policyResult := out.Result
-		if contract.Order && result == "throttle" {
-			policyResult = result
+		if contract.Order && out.Decision != nil && out.Decision.Outcome == orderguard.ResponseRejected && out.Decision.Category == "quota" {
+			policyResult = "throttle"
 		}
 		e.coordinator.ReportTransport(ctx, transportErr, Report{KeyID: permit.KeyID, ID: permit.ID, Caller: req.Caller, TR: req.TR, Lane: permit.Lane, Cursor: req.Cursor, WorkUnit: req.LogicalWorkID, Sent: true, Result: policyResult, Progress: out.Result == "success", Done: true, Detail: fmt.Sprintf("request_id=%s HTTP=%d broker_wait_ms=%d", req.RequestID, status, out.BrokerWaitMS)})
 		var orderJournalErr error
@@ -1257,6 +1324,10 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 		if contract.Order && orderJournalErr != nil && transportLedgerErr != nil {
 			out.OutcomeUnknown = true
 			out.Result = "outcome_unknown"
+			if out.Decision != nil {
+				d := out.Decision.Unproven()
+				out.Decision = &d
+			}
 			out.Error = "broker response received but both durable terminal journals failed"
 			return out, nil
 		}
