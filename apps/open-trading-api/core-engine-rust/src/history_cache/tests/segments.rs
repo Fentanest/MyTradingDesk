@@ -1384,3 +1384,192 @@ async fn r5_after_window_uses_only_its_date_and_boundary_dates() {
     assert!(result.bars.iter().all(|b| b.candle.close == 101.));
     assert!(result.verified);
 }
+
+fn r6_seed_minutes() -> provider::Batch {
+    let mut source = provider::Batch::default();
+    for day in [
+        "2026-09-21",
+        "2026-09-22",
+        "2026-09-23",
+        "2026-09-24",
+        "2026-09-25",
+        "2026-09-28",
+        "2026-09-29",
+        "2026-09-30",
+        "2026-10-01",
+        "2026-10-02",
+    ] {
+        let date = day.parse::<NaiveDate>().unwrap();
+        let start = chrono_tz::Asia::Seoul
+            .from_local_datetime(&date.and_hms_opt(9, 0, 0).unwrap())
+            .single()
+            .unwrap()
+            .timestamp();
+        for minute in 0..381 {
+            let ts = start + minute * 60;
+            source
+                .bars
+                .insert(ts, Candle::new(ts, 100., 102., 99., 101., 10.));
+        }
+    }
+    source.received_at = Some("2026-10-02T07:00:00Z".parse().unwrap());
+    source
+}
+fn r6_request() -> Request {
+    let mut r = request("005930");
+    r.key.market = "kr".into();
+    r.key.axis = "J".into();
+    r.key.session = "J".into();
+    r.from = "2026-09-21".parse().unwrap();
+    r.to = "2026-10-02".parse().unwrap();
+    r.as_of = "2026-10-02T07:00:00Z".parse().unwrap();
+    r
+}
+#[tokio::test]
+async fn r6_weekend_start_keeps_original_tail_day_and_provider_page_count() {
+    use axum::{extract::Query, routing::get, Json, Router};
+    use serde_json::{json, Value};
+    for from in ["2026-09-27", "2026-09-26", "2026-09-28"] {
+        let root = Root::new();
+        let mut r = r6_request();
+        let source = r6_seed_minutes();
+        write_received(&root.0, &r, &source, None).unwrap();
+        r.from = from.parse().unwrap();
+        let rows = Arc::new(source.bars.clone());
+        let pages = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = pages.clone();
+        let app=Router::new().route("/internal/candle-ingestion/history-cache/005930",get(move|Query(q):Query<BTreeMap<String,String>>|{
+            let rows=rows.clone();let seen=seen.clone();async move {
+                let day=NaiveDate::parse_from_str(&q["to"],"%Y%m%d").unwrap();seen.lock().unwrap().push(q["to"].clone());
+                let time=chrono::NaiveTime::parse_from_str(&q["time"],"%H%M%S").unwrap();let until=chrono_tz::Asia::Seoul.from_local_datetime(&day.and_time(time)).single().unwrap().timestamp()+1;
+                let output=rows.values().rev().filter(|c|provider::bar_date(&r6_request().key,c.ts).unwrap()==day&&c.ts<=until).take(120).map(|c|{
+                    let at=DateTime::from_timestamp(c.ts,0).unwrap().with_timezone(&chrono_tz::Asia::Seoul);
+                    json!({"stck_bsop_date":at.format("%Y%m%d").to_string(),"stck_cntg_hour":at.format("%H%M%S").to_string(),"stck_oprc":"100","stck_hgpr":"102","stck_lwpr":"99","stck_prpr":"101","cntg_vol":"10"})
+                }).collect::<Vec<Value>>();Json(json!({"rt_cd":"0","output2":output}))
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut broker = provider::BrokerProvider {
+            http: reqwest::Client::new(),
+            gateway: url,
+            coordinator: None,
+            deadline: None,
+        };
+        let response = super::super::read_owned(&root.0, &r, &mut broker, false, false)
+            .await
+            .unwrap();
+        server.abort();
+        assert_eq!(
+            response.health,
+            Health::Healthy,
+            "{from}: {:?}",
+            response.reason
+        );
+        assert!(response.verified);
+        assert_eq!(response.bars.len(), 1905);
+        assert_eq!(pages.lock().unwrap().as_slice(),vec!["20261002".to_string();5].as_slice(),"{from}: original whole-cache planning queried only the tail day, five physical KIS pages");
+        assert_eq!(
+            response.provider_calls, 5,
+            "{from}: holiday boundary cannot add provider pages"
+        );
+    }
+}
+#[test]
+fn r6_exact_window_matches_whole_then_cut_for_105_windows() {
+    let root = Root::new();
+    let mut r = r6_request();
+    let source = r6_seed_minutes();
+    write_received(&root.0, &r, &source, None).unwrap();
+    let path = Path::new(&root.0)
+        .join("history-cache")
+        .join(format!("{}.json", r.key.file_id().unwrap()));
+    let whole = super::super::load(&path, &r.key).unwrap().unwrap();
+    let start = "2026-09-20".parse::<NaiveDate>().unwrap();
+    let mut checked = 0;
+    for first in 0..14 {
+        for last in first..14 {
+            r.from = start + chrono::Duration::days(first);
+            r.to = start + chrono::Duration::days(last);
+            let actual = super::super::load_request(&path, &r).unwrap().unwrap();
+            let expected = whole
+                .bars
+                .iter()
+                .filter(|c| {
+                    provider::bar_date(&r.key, c.ts).is_ok_and(|d| (r.from..=r.to).contains(&d))
+                })
+                .copied()
+                .collect::<Vec<_>>();
+            assert_eq!(actual.bars, expected);
+            assert_eq!(actual.pending_before, whole.pending_before);
+            assert_eq!(actual.covered_from, whole.covered_from);
+            assert_eq!(actual.first_supplied_ts, whole.first_supplied_ts);
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 105);
+}
+
+#[test]
+fn r6_sparse_window_uses_nearest_real_overlap_witnesses() {
+    let root = Root::new();
+    let mut r = r6_request();
+    let mut source = r6_seed_minutes();
+    let dates = [
+        "2026-09-21".parse::<NaiveDate>().unwrap(),
+        "2026-09-25".parse().unwrap(),
+        "2026-09-28".parse().unwrap(),
+    ];
+    let newest = source
+        .bars
+        .values()
+        .filter(|c| provider::bar_date(&r.key, c.ts).unwrap() == dates[2])
+        .next()
+        .unwrap()
+        .ts;
+    source.bars.retain(|ts, c| {
+        let day = provider::bar_date(&r.key, c.ts).unwrap();
+        day == dates[0] || day == dates[1] || *ts == newest
+    });
+    write_received(&root.0, &r, &source, None).unwrap();
+    // A farther unreadable bucket is not needed once real nearest witnesses exist.
+    let dir = directory(&root.0, &r.key).unwrap();
+    let index = read_index(&dir, &r.key).unwrap().unwrap();
+    let blocked = dir.join(&index.parts.first_key_value().unwrap().1.file);
+    std::fs::remove_file(&blocked).unwrap();
+    std::fs::create_dir(&blocked).unwrap();
+    let before = source
+        .bars
+        .values()
+        .rev()
+        .filter(|c| provider::bar_date(&r.key, c.ts).unwrap() == dates[1])
+        .take(2)
+        .copied()
+        .collect::<Vec<_>>();
+    let path = Path::new(&root.0)
+        .join("history-cache")
+        .join(format!("{}.json", r.key.file_id().unwrap()));
+    for (from, to, needed) in [
+        ("2026-09-27", "2026-09-27", 2),
+        ("2026-09-27", "2026-09-28", 1),
+        ("2026-09-28", "2026-09-28", 1),
+    ] {
+        r.from = from.parse().unwrap();
+        r.to = to.parse().unwrap();
+        let (saved, missing) =
+            super::super::load_report(&path, &r.key, None, Some((r.from, r.to)), false, true)
+                .unwrap();
+        assert!(missing.is_empty());
+        let saved = saved.unwrap();
+        let prefix = saved
+            .bars
+            .iter()
+            .rev()
+            .filter(|c| provider::bar_date(&r.key, c.ts).unwrap() < r.from)
+            .copied()
+            .collect::<Vec<_>>();
+        assert_eq!(prefix, before[..needed]);
+        assert!(saved.bars.len() <= 2);
+    }
+}

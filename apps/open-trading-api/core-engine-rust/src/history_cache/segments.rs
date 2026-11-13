@@ -648,6 +648,54 @@ pub(super) fn load_window_edges(
     load_selected(root, key, true, None, Some((from, to)), true)
 }
 
+// Query planning needs actual preceding values, not the lifetime minimum in
+// first_supplied_ts. Walk stored buckets backwards only until its witnesses exist.
+pub(super) fn load_before(
+    root: &str,
+    key: &Key,
+    from: NaiveDate,
+    count: usize,
+) -> Result<Vec<Candle>> {
+    let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = directory(root, key)?;
+    let Some(index) = recoverable_index(root, &dir, key)? else {
+        return Ok(vec![]);
+    };
+    let mut before = Vec::new();
+    for (bucket, info) in index.parts.iter().rev() {
+        if bucket_span(key, bucket)?.0 >= from {
+            continue;
+        }
+        let part = match read_part(&dir, key, info) {
+            Ok(part) => part,
+            Err(error) if unavailable(&error) => {
+                issue(
+                    root,
+                    &dir.join(&info.file),
+                    "planning_prefix_unavailable",
+                    &error,
+                );
+                continue;
+            }
+            Err(error) => {
+                issue(root, &dir.join(&info.file), "read_io", &error);
+                return Err(error);
+            }
+        };
+        before.extend(
+            part.bars
+                .into_iter()
+                .rev()
+                .filter(|c| provider::bar_date(key, c.ts).is_ok_and(|d| d < from))
+                .take(count - before.len()),
+        );
+        if before.len() == count {
+            break;
+        }
+    }
+    Ok(before)
+}
+
 struct Candidate {
     id: String,
     paths: Vec<PathBuf>,

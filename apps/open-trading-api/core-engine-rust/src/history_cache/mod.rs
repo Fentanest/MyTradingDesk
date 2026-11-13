@@ -560,20 +560,28 @@ fn load(path: &Path, key: &Key) -> Result<Option<Saved>> {
 fn load_limited(path: &Path,key:&Key,limit:Option<usize>)->Result<Option<Saved>> {
     load_limited_report(path,key,limit).map(|(saved,_)|saved)
 }
+// The existing overlap contract uses two actual stored bars. Window output
+// remains exact; planning may additionally need the closest preceding bars.
+const PLANNING_ANCHORS: usize = 2;
+fn planning_prefix_needed<'a>(bars: impl Iterator<Item=&'a Candle>, key:&Key,from:NaiveDate,to:NaiveDate)->usize {
+ let mut count=0usize;let mut starts=false;
+ for c in bars {if let Ok(date)=provider::bar_date(key,c.ts) {if (from..=to).contains(&date) {count+=1;starts|=date==from;}}}
+ PLANNING_ANCHORS.saturating_sub(count).max(usize::from(!starts))
+}
 fn load_limited_report(path: &Path,key:&Key,limit:Option<usize>)->Result<(Option<Saved>,Vec<(NaiveDate,NaiveDate)>)> {
- load_report(path,key,limit,None,false)
+ load_report(path,key,limit,None,false,false)
 }
 fn load_request(path:&Path,r:&Request)->Result<Option<Saved>> {
- load_report(path,&r.key,None,Some((r.from,r.to)),false).map(|(s,_)|s)
+ load_report(path,&r.key,None,Some((r.from,r.to)),false,false).map(|(s,_)|s)
 }
 fn load_window_edges(path:&Path,key:&Key,day:NaiveDate)->Result<Option<Saved>> {
- load_report(path,key,None,Some((day,day)),true).map(|(saved,_)|saved)
+ load_report(path,key,None,Some((day,day)),true,false).map(|(saved,_)|saved)
 }
-fn load_report(path:&Path,key:&Key,limit:Option<usize>,range:Option<(NaiveDate,NaiveDate)>,edges:bool)->Result<(Option<Saved>,Vec<(NaiveDate,NaiveDate)>)> {
+fn load_report(path:&Path,key:&Key,limit:Option<usize>,range:Option<(NaiveDate,NaiveDate)>,edges:bool,planning:bool)->Result<(Option<Saved>,Vec<(NaiveDate,NaiveDate)>)> {
  let mut legacy=load_legacy(path,key)?;
  if key.timeframe!="1m" {return Ok((legacy,vec![]))}
  let root=path.parent().and_then(Path::parent).context("invalid history cache path")?;
- if let (Some(saved),Some((from,to)))=(legacy.as_mut(),range.filter(|_|!edges)) {
+ if let (Some(saved),Some((from,to)))=(legacy.as_mut(),range.filter(|_|!edges && !planning)) {
   saved.bars.retain(|c|provider::bar_date(key,c.ts).is_ok_and(|d|(from..=to).contains(&d)));
  }
  let native=match (limit,range) {
@@ -582,15 +590,25 @@ fn load_report(path:&Path,key:&Key,limit:Option<usize>,range:Option<(NaiveDate,N
   (_,Some((from,to)))=>segments::load_window(&root.to_string_lossy(),key,from,to,true)?,
   _=>segments::load_native(&root.to_string_lossy(),key,true)?,
  };
- let Some(native)=native else{return Ok((legacy,vec![]))};
- let mut saved=native.saved;
- if let Some(old)=legacy{
-  let mut bars=old.bars.into_iter().map(|c|(c.ts,c)).collect::<BTreeMap<_,_>>();
-  bars.extend(saved.bars.into_iter().map(|c|(c.ts,c)));saved.bars=bars.into_values().collect();
-  saved.first_supplied_ts=saved.first_supplied_ts.into_iter().chain(old.first_supplied_ts).min();
+ let (mut saved,missing)=if let Some(native)=native {
+  let mut saved=native.saved;
+  if let Some(old)=legacy {
+   let mut bars=old.bars.into_iter().map(|c|(c.ts,c)).collect::<BTreeMap<_,_>>();
+   bars.extend(saved.bars.into_iter().map(|c|(c.ts,c)));saved.bars=bars.into_values().collect();
+   saved.first_supplied_ts=saved.first_supplied_ts.into_iter().chain(old.first_supplied_ts).min();
+  }
+  (Some(saved),native.missing)
+ } else {(legacy,vec![])};
+ if let (Some(saved),Some((from,to)))=(saved.as_mut(),range.filter(|_|planning)) {
+  let count=planning_prefix_needed(saved.bars.iter(),key,from,to);
+  let mut bars=std::mem::take(&mut saved.bars).into_iter().map(|c|(c.ts,c)).collect::<BTreeMap<_,_>>();
+  if count>0 {bars.extend(segments::load_before(&root.to_string_lossy(),key,from,count)?.into_iter().map(|c|(c.ts,c)));}
+  let prefix=bars.values().rev().filter(|c|provider::bar_date(key,c.ts).is_ok_and(|d|d<from)).take(count).map(|c|c.ts).collect::<Vec<_>>();
+  saved.bars=bars.into_values().filter(|c|provider::bar_date(key,c.ts).is_ok_and(|d|(from..=to).contains(&d))||prefix.contains(&c.ts)).collect();
  }
- Ok((Some(saved),native.missing))
+ Ok((saved,missing))
 }
+
 fn load_legacy(path: &Path, key: &Key) -> Result<Option<Saved>> {
     let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
     let saved = load_legacy_locked(path,key)?;
@@ -746,7 +764,7 @@ async fn read_owned<P: provider::Provider>(
     // Read I/O is never evidence that received prices are corrupt. In
     // particular a failed LRU update must not invalidate either store.
     let (mut saved, missing_ranges) = load_report(&path, &request.key, storage_limit,
-        (!watch_bot).then_some((request.from,request.to)),false)?;
+        (!watch_bot).then_some((request.from,request.to)),false,!watch_bot)?;
     // Storage now retains the requested source window. Trading still uses
     // its existing bounded input and must freshly validate its tail below.
     if watch_bot && request.key.timeframe.ends_with('m') {
@@ -767,7 +785,7 @@ async fn read_owned<P: provider::Provider>(
         .as_ref()
         .map(|s| s.bars.iter().rev()
             .filter(|c| provider::bar_date(&request.key, c.ts).is_ok_and(|d| d <= request.to))
-            .take(2).copied().collect::<Vec<_>>())
+            .take(PLANNING_ANCHORS).copied().collect::<Vec<_>>())
         .unwrap_or_default();
     let known_first = saved.as_ref().and_then(|s| s.first_supplied_ts.or_else(|| s.bars.first().map(|c| c.ts)));
     let pending_before = saved.as_ref().and_then(|s| s.pending_before);
