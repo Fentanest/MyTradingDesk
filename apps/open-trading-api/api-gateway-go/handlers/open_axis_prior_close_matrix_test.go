@@ -114,18 +114,6 @@ func priorMatrixCells() []priorMatrixCell {
 			}
 		}
 	}
-	both := func(a, b func(*preopenSources)) func(*preopenSources) {
-		return func(s *preopenSources) { a(s); b(s) }
-	}
-	rawCurrent := func(s *preopenSources) {
-		s.rows[priorMatrixKey(us, false)] = []chartCacheBar{preopenBar("2026-11-12T00:00:00Z", 356, 100)}
-	}
-	rawCurrentKR := func(s *preopenSources) {
-		s.rows[priorMatrixKey(kr, false)] = []chartCacheBar{preopenBar("2026-11-12T00:00:00Z", 1290000, 100)}
-	}
-	rawPrior := func(s *preopenSources) {
-		s.rows[priorMatrixKey(us, false)] = []chartCacheBar{preopenBar("2026-11-11T00:00:00Z", 350, 100)}
-	}
 	next := func(market string, close float64) func(*preopenSources) {
 		return func(s *preopenSources) { priorMatrixSet(s, market, "2026-11-12", close, 100) }
 	}
@@ -159,6 +147,47 @@ func priorMatrixCells() []priorMatrixCell {
 		{name: "next_date_unstored/confirmed", market: us, confirmed: true, provider: next(us, 366), store: func(s *preopenSources) { priorMatrixSet(s, us, "2026-11-12", -1, 0) }, day: 1, want: 366, wantDate: "2026-11-12"},
 		{name: "kr_gap/no_confirmed", market: kr, provider: none, store: emptyD(kr), want: 1277000, wantDate: "2026-11-11"},
 		{name: "kr_older/confirmed", market: kr, confirmed: true, provider: none, store: only1110(kr, 1212000), want: 1277000, wantDate: "2026-11-11"},
+	}
+}
+
+// States added after the 4th review (raw without an eligible prior, same-date
+// timing, no-candidate and failed lookups). Kept apart from priorMatrixCells,
+// whose 18 cells review harnesses run with their own provider shapes.
+func priorMatrixMoreCells() []priorMatrixCell {
+	us, kr := "us", "kr"
+	none := func(s *preopenSources) {}
+	emptyD := func(market string) func(*preopenSources) {
+		return func(s *preopenSources) { s.rows[priorMatrixKey(market, true)] = nil }
+	}
+	only1110 := func(market string, close float64) func(*preopenSources) {
+		return func(s *preopenSources) {
+			priorMatrixSet(s, market, "2026-11-11", -1, 0)
+			priorMatrixSet(s, market, "2026-11-12", -1, 0)
+			priorMatrixSet(s, market, "2026-11-10", close, 10000)
+			priorMatrixObserved(s, market, "2026-11-10T22:00:00Z")
+		}
+	}
+	prior := func(market string, close float64, observed string) func(*preopenSources) {
+		return func(s *preopenSources) {
+			priorMatrixSet(s, market, "2026-11-11", close, 12000)
+			if observed != "" {
+				priorMatrixObserved(s, market, observed)
+			}
+		}
+	}
+	both := func(a, b func(*preopenSources)) func(*preopenSources) {
+		return func(s *preopenSources) { a(s); b(s) }
+	}
+	rawCurrent := func(s *preopenSources) {
+		s.rows[priorMatrixKey(us, false)] = []chartCacheBar{preopenBar("2026-11-12T00:00:00Z", 356, 100)}
+	}
+	rawCurrentKR := func(s *preopenSources) {
+		s.rows[priorMatrixKey(kr, false)] = []chartCacheBar{preopenBar("2026-11-12T00:00:00Z", 1290000, 100)}
+	}
+	rawPrior := func(s *preopenSources) {
+		s.rows[priorMatrixKey(us, false)] = []chartCacheBar{preopenBar("2026-11-11T00:00:00Z", 350, 100)}
+	}
+	return []priorMatrixCell{
 		// Stored raw rows without an eligible prior bar do not decide (4th review R4-1).
 		{name: "raw_current_older/no_confirmed", market: us, provider: none, store: both(only1110(us, 348.5), rawCurrent), want: 355.53, wantDate: "2026-11-11"},
 		{name: "raw_current_older/confirmed", market: us, confirmed: true, provider: none, store: both(only1110(us, 348.5), rawCurrent), want: 355.53, wantDate: "2026-11-11"},
@@ -188,7 +217,7 @@ func priorMatrixCells() []priorMatrixCell {
 }
 
 func TestOpenAxisPriorRegularCloseMatrix(t *testing.T) {
-	for _, cell := range priorMatrixCells() {
+	for _, cell := range append(priorMatrixCells(), priorMatrixMoreCells()...) {
 		// Provider answer shapes: an open-session answer (asked the provider, traded
 		// current-day row) and one without either (opening minutes / not asked).
 		shapes := []string{"today_trade", "no_today_trade"}
