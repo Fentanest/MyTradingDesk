@@ -153,9 +153,8 @@ test("a cached history display cannot undo the later confirmed provider-range ex
   const outside = { after_high: null, after_low: null, after_close: null, reason: "공급자 제공 범위 밖(분봉 보관 1년)", query_as_of: null };
   const time = Date.parse("2025-11-13T00:00:00Z") / 1000;
   const row: DeskCandle = { time, open: 100, high: 110, low: 90, close: 100, volume: 100, dailyDisplay: value(150, "2025-11-13T11:30:00Z") };
-  const received = Date.parse("2026-11-14T00:00:00Z");
-  let k = keepKrDailyDisplay(NO_KR_AFTER_KEPT, krRowDisplays([row]), received - 1000);
-  k = keepKrDailyDisplay(k, [[time, outside]], received);
+  let k = keepKrDailyDisplay(NO_KR_AFTER_KEPT, krRowDisplays([row]));
+  k = keepKrDailyDisplay(k, [[time, outside]]);
   const check = (kept: typeof k) => {
     const shown = mergeKrDailyDisplay([row], kept.byTime);
     assert.equal(krDailyDisplay(shown, "after")[0].close, 100);
@@ -165,13 +164,16 @@ test("a cached history display cannot undo the later confirmed provider-range ex
   // The panel folds only displays received since the last rows: the same cached row is none.
   const pollRow: DeskCandle = { ...official, time: time + 400 * 86400 };
   assert.deepEqual(krNewRowDisplays([row], [row, pollRow]), [[pollRow.time, pollRow.dailyDisplay]]);
-  // Even folded again directly, its 2025 confirmation is older than the 2026 exclusion.
-  check(keepKrDailyDisplay(k, krRowDisplays([row]), received + 60_000));
-  // A late answer confirmed before the exclusion was received (browser case: 16:59 after 17:03).
+  // Even folded again directly, its 2025 confirmation is before the exclusion was received.
+  check(keepKrDailyDisplay(k, krRowDisplays([row])));
+  // Reviewer's browser order: 170@17:03 -> beyond range -> late 140@16:59 (ignored) -> 180@17:04.
   const today = Date.parse("2026-11-13T00:00:00Z") / 1000;
-  let t = keepKrDailyDisplay(NO_KR_AFTER_KEPT, [[today, outside]], Date.parse("2026-11-13T08:03:00Z"));
-  t = keepKrDailyDisplay(t, [[today, value(140, "2026-11-13T07:59:00Z")]], Date.parse("2026-11-13T08:03:30Z"));
+  let t = keepKrDailyDisplay(NO_KR_AFTER_KEPT, [[today, value(170, "2026-11-13T08:03:00Z")]]);
+  t = keepKrDailyDisplay(t, [[today, outside]]);
+  t = keepKrDailyDisplay(t, [[today, value(140, "2026-11-13T07:59:00Z")]]);
   assert.equal(t.byTime.get(today)?.reason, "공급자 제공 범위 밖(분봉 보관 1년)");
-  t = keepKrDailyDisplay(t, [[today, value(180, "2026-11-13T08:04:00Z")]], Date.parse("2026-11-13T08:04:10Z"));
+  t = keepKrDailyDisplay(t, [[today, value(170, "2026-11-13T08:03:00Z")]]);
+  assert.equal(t.byTime.get(today)?.reason, "공급자 제공 범위 밖(분봉 보관 1년)");
+  t = keepKrDailyDisplay(t, [[today, value(180, "2026-11-13T08:04:00Z")]]);
   assert.equal(t.byTime.get(today)?.after_close, 180);
 });
