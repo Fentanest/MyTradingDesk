@@ -4,6 +4,8 @@
 mod index_year;
 pub(crate) use index_year::visible_at as index_year_visible_at;
 mod provider;
+mod segments;
+pub(crate) use segments::{Pin as HistoryCachePin,pin as pin_history_coordinate,set_owner as set_history_owner,status as history_cache_status};
 pub(crate) mod after_window;
 pub(crate) mod revalidation;
 mod minute_display;
@@ -37,6 +39,7 @@ use std::{
 };
 
 pub(crate) const MAX_BARS: usize = 2048;
+const MAX_DISK_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_FILES: usize = 128;
 const MAX_BYTES: u64 = 512 * 1024;
 // Only synchronous directory mutations share a lock. Broker waits are serialized
@@ -552,7 +555,67 @@ fn valid_bar(c: &Candle) -> bool {
         && c.volume >= 0.0
 }
 fn load(path: &Path, key: &Key) -> Result<Option<Saved>> {
+ load_limited(path,key,None)
+}
+fn load_limited(path: &Path,key:&Key,limit:Option<usize>)->Result<Option<Saved>> {
+    load_limited_report(path,key,limit).map(|(saved,_)|saved)
+}
+// The existing overlap contract uses two actual stored bars. Window output
+// remains exact; planning may additionally need the closest preceding bars.
+const PLANNING_ANCHORS: usize = 2;
+fn planning_prefix_needed<'a>(bars: impl Iterator<Item=&'a Candle>, key:&Key,from:NaiveDate,to:NaiveDate)->usize {
+ let mut count=0usize;let mut starts=false;
+ for c in bars {if let Ok(date)=provider::bar_date(key,c.ts) {if (from..=to).contains(&date) {count+=1;starts|=date==from;}}}
+ PLANNING_ANCHORS.saturating_sub(count).max(usize::from(!starts))
+}
+fn load_limited_report(path: &Path,key:&Key,limit:Option<usize>)->Result<(Option<Saved>,Vec<(NaiveDate,NaiveDate)>)> {
+ load_report(path,key,limit,None,false,false)
+}
+fn load_request(path:&Path,r:&Request)->Result<Option<Saved>> {
+ load_report(path,&r.key,None,Some((r.from,r.to)),false,false).map(|(s,_)|s)
+}
+fn load_window_edges(path:&Path,key:&Key,day:NaiveDate)->Result<Option<Saved>> {
+ load_report(path,key,None,Some((day,day)),true,false).map(|(saved,_)|saved)
+}
+fn load_report(path:&Path,key:&Key,limit:Option<usize>,range:Option<(NaiveDate,NaiveDate)>,edges:bool,planning:bool)->Result<(Option<Saved>,Vec<(NaiveDate,NaiveDate)>)> {
+ let mut legacy=load_legacy(path,key)?;
+ if key.timeframe!="1m" {return Ok((legacy,vec![]))}
+ let root=path.parent().and_then(Path::parent).context("invalid history cache path")?;
+ if let (Some(saved),Some((from,to)))=(legacy.as_mut(),range.filter(|_|!edges && !planning)) {
+  saved.bars.retain(|c|provider::bar_date(key,c.ts).is_ok_and(|d|(from..=to).contains(&d)));
+ }
+ let native=match (limit,range) {
+  (Some(limit),_)=>segments::load_recent(&root.to_string_lossy(),key,limit)?,
+  (_,Some((from,to))) if edges=>segments::load_window_edges(&root.to_string_lossy(),key,from,to)?,
+  (_,Some((from,to)))=>segments::load_window(&root.to_string_lossy(),key,from,to,true)?,
+  _=>segments::load_native(&root.to_string_lossy(),key,true)?,
+ };
+ let (mut saved,missing)=if let Some(native)=native {
+  let mut saved=native.saved;
+  if let Some(old)=legacy {
+   let mut bars=old.bars.into_iter().map(|c|(c.ts,c)).collect::<BTreeMap<_,_>>();
+   bars.extend(saved.bars.into_iter().map(|c|(c.ts,c)));saved.bars=bars.into_values().collect();
+   saved.first_supplied_ts=saved.first_supplied_ts.into_iter().chain(old.first_supplied_ts).min();
+  }
+  (Some(saved),native.missing)
+ } else {(legacy,vec![])};
+ if let (Some(saved),Some((from,to)))=(saved.as_mut(),range.filter(|_|planning)) {
+  let count=planning_prefix_needed(saved.bars.iter(),key,from,to);
+  let mut bars=std::mem::take(&mut saved.bars).into_iter().map(|c|(c.ts,c)).collect::<BTreeMap<_,_>>();
+  if count>0 {bars.extend(segments::load_before(&root.to_string_lossy(),key,from,count)?.into_iter().map(|c|(c.ts,c)));}
+  let prefix=bars.values().rev().filter(|c|provider::bar_date(key,c.ts).is_ok_and(|d|d<from)).take(count).map(|c|c.ts).collect::<Vec<_>>();
+  saved.bars=bars.into_values().filter(|c|provider::bar_date(key,c.ts).is_ok_and(|d|(from..=to).contains(&d))||prefix.contains(&c.ts)).collect();
+ }
+ Ok((saved,missing))
+}
+
+fn load_legacy(path: &Path, key: &Key) -> Result<Option<Saved>> {
     let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    let saved = load_legacy_locked(path,key)?;
+    if saved.is_some() { segments::touch_legacy(path,key)?; }
+    Ok(saved)
+}
+fn load_legacy_locked(path: &Path, key: &Key) -> Result<Option<Saved>> {
     if !path.exists() {
         return Ok(None);
     }
@@ -610,6 +673,7 @@ fn save_observed(dir:&Path,path:&Path,saved:&Saved,observed:Option<std::time::Sy
 }
 fn discard(path: &Path) -> Result<()> {
     let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    segments::discard_locked(path)?;
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -696,14 +760,19 @@ async fn read_owned<P: provider::Provider>(
     let mut response = Response::new(request);
     let dir = Path::new(root).join("history-cache");
     let path = dir.join(format!("{}.json", request.key.file_id()?));
-    let mut saved = match load(&path, &request.key) {
-        Ok(s) => s,
-        Err(_) => {
-            discard(&path)?;
-            response.discarded = true;
-            None
+    let storage_limit=(watch_bot && request.key.timeframe.ends_with('m')).then_some(MAX_BARS);
+    // Read I/O is never evidence that received prices are corrupt. In
+    // particular a failed LRU update must not invalidate either store.
+    let (mut saved, missing_ranges) = load_report(&path, &request.key, storage_limit,
+        (!watch_bot).then_some((request.from,request.to)),false,!watch_bot)?;
+    // Storage now retains the requested source window. Trading still uses
+    // its existing bounded input and must freshly validate its tail below.
+    if watch_bot && request.key.timeframe.ends_with('m') {
+        if let Some(saved)=saved.as_mut().filter(|saved|saved.bars.len()>=MAX_BARS){
+            saved.bars.drain(..saved.bars.len()-MAX_BARS);
+            saved.pending_before=None;
         }
-    };
+    }
     let previous_observed=std::fs::metadata(&path).and_then(|m|m.modified()).ok();
     let previous_latest=saved.as_ref().and_then(|s|s.bars.last()).map(|c|c.ts);
     if request.key.index() {
@@ -716,7 +785,7 @@ async fn read_owned<P: provider::Provider>(
         .as_ref()
         .map(|s| s.bars.iter().rev()
             .filter(|c| provider::bar_date(&request.key, c.ts).is_ok_and(|d| d <= request.to))
-            .take(2).copied().collect::<Vec<_>>())
+            .take(PLANNING_ANCHORS).copied().collect::<Vec<_>>())
         .unwrap_or_default();
     let known_first = saved.as_ref().and_then(|s| s.first_supplied_ts.or_else(|| s.bars.first().map(|c| c.ts)));
     let pending_before = saved.as_ref().and_then(|s| s.pending_before);
@@ -726,7 +795,7 @@ async fn read_owned<P: provider::Provider>(
     if let Some(first) = anchors.last() {
         // On a warm covered range fetch only the tail plus its two overlap bars.
         let first_date = provider::bar_date(&request.key, first.ts)?;
-        if pending_before.is_some()
+        if pending_before.is_some() || !missing_ranges.is_empty()
             || saved.as_ref().is_some_and(|s| prefix_covered(s)
                 || (watch_bot && request.key.timeframe.ends_with('m') && s.bars.len() == MAX_BARS)
                 || s.bars.first().is_some_and(|c| provider::bar_date(&request.key, c.ts).is_ok_and(|d| d <= request.from)))
@@ -817,8 +886,16 @@ async fn read_owned<P: provider::Provider>(
     // to resume older whole days. No saved bar bypasses overlap validation.
     // With no saved anchors the first query already covers the full request.
     if !response.discarded && !anchors.is_empty() {
-        if let Some(before) = pending_before.filter(|d| *d >= request.from && batch.pending_before.is_none() && batch.failure.is_none()) {
+        let mut repairs = missing_ranges.into_iter()
+            .map(|(from,to)| (from.max(request.from),to.min(request.to)))
+            .filter(|(from,to)|from<=to).collect::<Vec<_>>();
+        if let Some(before) = pending_before.filter(|d| *d >= request.from) {
+            repairs.push((request.from,before.min(request.to)));
+        }
+        for (from,before) in repairs {
+            if batch.pending_before.is_some() || batch.failure.is_some() { break; }
             let mut older = request.clone();
+            older.from = from;
             older.to = before;
             let mut backfill = match p.fetch(&older, &mut calls).await {
                 Ok(b) => b,
@@ -892,13 +969,22 @@ async fn read_owned<P: provider::Provider>(
     }
     response.verified = pending_before.is_none() && batch.failure.is_none();
     if !watch_bot && response.verified {
-        response.minute_display = batch.minute_display;
+        response.minute_display = batch.minute_display.take();
     }
     if request.key.index() {
         response.display_bars = response.bars.clone();
     }
     response.block_new_buy = response.health != Health::Healthy;
     response.block_additional_entry = response.block_new_buy;
+    if request.key.timeframe=="1m" && (batch.failure.is_none() || !batch.bars.is_empty()) {
+        let mut received=batch.clone();
+        // Only the original primary confirmation may renew the latest clock.
+        received.received_at=latest_observed.map(DateTime::<Utc>::from);
+        let coverage=segments::Coverage{from:query.from,to:query.to,as_of:request.as_of,
+            complete:batch.pending_before.is_none() && batch.failure.is_none()};
+        segments::write_received(root,request,&received,Some(coverage))?;
+        return Ok(response);
+    }
     let mut bars = merged.into_values().collect::<Vec<_>>();
     if bars.len() > MAX_BARS {
         bars.drain(..bars.len() - MAX_BARS);
