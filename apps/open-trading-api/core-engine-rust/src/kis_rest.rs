@@ -401,18 +401,21 @@ impl OrderTransport {
             return Err(crate::n18_order_guard::invalid());
         }
         self.check(path, tr, body, window)?;
-        let response = self.client.execute(request).await.context("order send")?;
+        let response = match self.client.execute(request).await {
+            Ok(response) => response,
+            Err(_) => {
+                let decision = crate::order_response::classify("kis", path, tr, 0, &[], false);
+                crate::n18_order_guard::record_response(window, (self.now)(), 0, Some(&decision));
+                return Err(crate::order_response::ResponseError::new(decision, Vec::new()).into());
+            }
+        };
         let status = response.status();
         let text = match response.text().await {
             Ok(text) => text,
-            Err(e) => {
-                crate::n18_order_guard::record_response(
-                    window,
-                    (self.now)(),
-                    status.as_u16(),
-                    None,
-                );
-                return Err(e.into());
+            Err(_) => {
+                let decision = crate::order_response::classify("kis", path, tr, status.as_u16(), &[], false);
+                crate::n18_order_guard::record_response(window, (self.now)(), status.as_u16(), Some(&decision));
+                return Err(crate::order_response::ResponseError::new(decision, Vec::new()).into());
             }
         };
         let decision=crate::order_response::classify("kis",path,tr,status.as_u16(),text.as_bytes(),true);
@@ -431,7 +434,7 @@ impl OrderTransport {
         // The sole classifier result is carried to every consumer. Never replay
         // an order after any HTTP response, including a known refusal.
         if decision.outcome!=crate::order_response::ACCEPTED {
-            return Err(crate::order_response::ResponseError{decision}.into());
+            return Err(crate::order_response::ResponseError::new(decision,text.as_bytes().to_vec()).into());
         }
         let mut value:serde_json::Value=serde_json::from_str(&text)?;
         value["_order_response"]=serde_json::to_value(&decision)?;

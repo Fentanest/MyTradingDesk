@@ -223,7 +223,7 @@ where
         Err(e) if e.downcast_ref::<crate::order_response::ResponseError>().is_some() => Json(
             e.downcast_ref::<crate::order_response::ResponseError>()
                 .unwrap()
-                .json(),
+                .json_with_evidence(std::path::Path::new(&state.data_root)),
         ),
         Err(e) if e.downcast_ref::<n18::Denial>().is_some() => Json(n18::error_json(&e)),
         Err(e) => Json(json!({"status": "error", "message": e.to_string()})),
@@ -509,7 +509,7 @@ pub(crate) async fn order_cancel(
         Err(e) if e.downcast_ref::<crate::order_response::ResponseError>().is_some() => Json(
             e.downcast_ref::<crate::order_response::ResponseError>()
                 .unwrap()
-                .json(),
+                .json_with_evidence(std::path::Path::new(&state.data_root)),
         ),
         Err(e) if e.downcast_ref::<n18::Denial>().is_some() => Json(n18::error_json(&e)),
         Err(e) => Json(json!({"status": "error", "message": e.to_string()})),
@@ -693,7 +693,7 @@ where
         Err(e) if e.downcast_ref::<crate::order_response::ResponseError>().is_some() => Json(
             e.downcast_ref::<crate::order_response::ResponseError>()
                 .unwrap()
-                .json(),
+                .json_with_evidence(std::path::Path::new(&state.data_root)),
         ),
         Err(e) if e.downcast_ref::<n18::Denial>().is_some() => Json(n18::error_json(&e)),
         Err(_) if authenticated_input.is_some() => Json(

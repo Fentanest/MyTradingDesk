@@ -19,14 +19,19 @@ const ResponseRejected = "rejected"
 const ResponseUnknown = "outcome_unknown"
 
 type ResponseDecision struct {
-	Category        string `json:"category,omitempty"`
-	Version         int    `json:"version"`
-	Outcome         string `json:"outcome"`
-	Reason          string `json:"reason"`
-	OrderID         string `json:"order_id,omitempty"`
-	ReceivedOrderID string `json:"received_order_id,omitempty"`
-	Code            string `json:"code,omitempty"`
-	Message         string `json:"message,omitempty"`
+	IdentifierRedacted  bool   `json:"received_order_id_redacted,omitempty"`
+	EvidenceUnavailable bool   `json:"evidence_unavailable,omitempty"`
+	IdentifierValid     bool   `json:"received_order_id_valid,omitempty"`
+	InvalidIdentifier   bool   `json:"invalid_order_id_received,omitempty"`
+	EvidenceRef         string `json:"evidence_ref,omitempty"`
+	Category            string `json:"category,omitempty"`
+	Version             int    `json:"version"`
+	Outcome             string `json:"outcome"`
+	Reason              string `json:"reason"`
+	OrderID             string `json:"order_id,omitempty"`
+	ReceivedOrderID     string `json:"received_order_id,omitempty"`
+	Code                string `json:"code,omitempty"`
+	Message             string `json:"message,omitempty"`
 }
 
 type ResponseInput struct {
@@ -37,12 +42,13 @@ type ResponseInput struct {
 	Available, Complete                  bool
 	Success, Failure, RejectionConfirmed bool
 	IdentifierProvided, IdentifierValid  bool
+	InvalidIdentifier                    bool
 	Identifier, Code, Message            string
 }
 
 // DecideOrderResponse is the sole semantic order-response decision in Go.
 func DecideOrderResponse(in ResponseInput) ResponseDecision {
-	d := ResponseDecision{Category: in.Category, Version: 1, Outcome: ResponseUnknown, Reason: "response_unproven", ReceivedOrderID: in.Identifier, Code: in.Code, Message: ""}
+	d := ResponseDecision{IdentifierValid: in.IdentifierValid, InvalidIdentifier: in.InvalidIdentifier || in.IdentifierProvided && !in.IdentifierValid, Category: in.Category, Version: 1, Outcome: ResponseUnknown, Reason: "response_unproven", ReceivedOrderID: in.Identifier, Code: in.Code, Message: ""}
 	if !in.Available {
 		d.Reason = "response_contract_unavailable"
 		return d
@@ -238,7 +244,7 @@ func responseIdentifierValue(v any, spec responseIdentifier) (string, bool, bool
 		return "", true, false
 	}
 	// Zero/empty placeholders in refusal envelopes are not an order identifier.
-	provided := strings.TrimSpace(s) != "" && strings.Trim(s, "0") != ""
+	provided := strings.TrimSpace(s) != "" && (spec.Format != "decimal" || strings.Trim(s, "0") != "")
 	valid := provided && responseHas(spec.JSONTypes, typ) && s == strings.TrimSpace(s) && len(s) >= spec.MinLength && (spec.MaxLength == 0 || len(s) <= spec.MaxLength)
 	if spec.Format == "decimal" {
 		for _, r := range s {
@@ -294,7 +300,9 @@ func (c ResponseContract) Adapt(provider, path, tr string, status int, raw []byt
 	}
 	first := true
 	for _, field := range p.Identifier.Paths {
-		id, provided, valid := responseIdentifierValue(responseValue(body, field, tr), p.Identifier)
+		candidate := responseValue(body, field, tr)
+		id, provided, valid := responseIdentifierValue(candidate, p.Identifier)
+		in.InvalidIdentifier = in.InvalidIdentifier || candidate != nil && !valid
 		if !provided {
 			continue
 		}
@@ -349,7 +357,7 @@ func (c ResponseContract) Adapt(provider, path, tr string, status int, raw []byt
 	return in
 }
 func ClassifyOrderResponse(provider, path, tr string, status int, raw []byte, complete bool) ResponseDecision {
-	return DecideOrderResponse(responseContract().Adapt(provider, path, tr, status, raw, complete))
+	return DecideOrderResponse(responseContract().Adapt(provider, path, tr, status, raw, complete)).PublicProjection()
 }
 
 // ResponseError carries a sent broker result; it is never a Denial/no-send.
@@ -371,9 +379,11 @@ func (d ResponseDecision) Err(provider string) error {
 // Unproven preserves a received identifier when transport/persistence proof
 // fails. It cannot turn a sent attempt into a Denial or revive its grant.
 func (d ResponseDecision) Unproven() ResponseDecision {
-	return DecideOrderResponse(ResponseInput{Available: true, Complete: false, Identifier: d.ReceivedOrderID, Category: d.Category, Code: d.Code, Message: d.Message})
+	d.Outcome, d.Reason, d.OrderID = ResponseUnknown, "response_incomplete", ""
+	return d
 }
 func (d ResponseDecision) ErrorPayload() map[string]any {
+	d = d.PublicProjection()
 	sent := any(nil)
 	code := "result_indeterminate"
 	message := "주문 결과를 확인하지 못했습니다 · 주문 내역과 대사해 주세요."
@@ -403,3 +413,22 @@ func (d ResponseDecision) Supported() bool {
 // Startup validation prevents a deployment omission from surfacing only after
 // an order has already reached the broker. There is no runtime override.
 func CheckResponseContract() error { _ = responseContract(); return responseContractLoadError }
+
+// PublicProjection preserves the outcome but never exports an invalid candidate.
+// Original response bytes belong to the sender's private evidence, not this DTO.
+func (d ResponseDecision) PublicProjection() ResponseDecision {
+	p := d
+	p.Message = ""
+	if !p.IdentifierValid || len(p.ReceivedOrderID) > 2048 {
+		p.IdentifierRedacted = p.IdentifierRedacted || p.InvalidIdentifier || p.ReceivedOrderID != ""
+		p.ReceivedOrderID = ""
+	}
+	if len(p.OrderID) > 2048 {
+		p.IdentifierRedacted = true
+		p.OrderID = ""
+	}
+	if len(p.Code) > 2048 {
+		p.Code = ""
+	}
+	return p
+}

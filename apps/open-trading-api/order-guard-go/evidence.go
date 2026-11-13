@@ -60,6 +60,16 @@ type Result struct {
 // Preserve that uncertainty as JSON null, rather than claiming sent=false.
 func (r Result) MarshalJSON() ([]byte, error) {
 	type plain Result
+	if len(r.Code) > 2048 {
+		r.Code = ""
+	}
+	if r.Decision != nil {
+		d := r.Decision.PublicProjection()
+		if !d.EvidenceUnavailable {
+			d.EvidenceRef = "n18:" + r.ID
+		}
+		r.Decision = &d
+	}
 	if r.Outcome == "outcome_unknown" && r.SentAt == "" {
 		raw, _ := json.Marshal(plain(r))
 		var m map[string]any
@@ -353,6 +363,7 @@ func (a *EvidenceAttempt) Finish(status int, raw []byte, sentAt time.Time, trans
 	}
 	if len(raw) > MaxResponseBytes {
 		d := decision.Unproven()
+		d.EvidenceUnavailable = true
 		result.Decision = &d
 		a.store.halt()
 		return result, errors.New("n18_response_evidence_limit")
@@ -361,11 +372,13 @@ func (a *EvidenceAttempt) Finish(status int, raw []byte, sentAt time.Time, trans
 	if e := exclusiveFile(filepath.Join(a.directory, "response.private.bin"), raw); e != nil {
 		result.Outcome = "outcome_unknown"
 		unknown := decision.Unproven()
+		unknown.EvidenceUnavailable = true
 		result.Decision = &unknown
 		a.store.halt()
 		return result, errors.New("n18_response_evidence_failed")
 	}
-	encoded, _ := json.Marshal(result)
+	type privateResult Result
+	encoded, _ := json.Marshal(privateResult(result))
 	if e := exclusiveFile(filepath.Join(a.directory, "result.json"), encoded); e != nil {
 		result.Outcome = "outcome_unknown"
 		unknown := decision.Unproven()

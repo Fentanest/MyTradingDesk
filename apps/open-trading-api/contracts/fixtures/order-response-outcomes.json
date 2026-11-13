@@ -1411,7 +1411,7 @@
       "status": 200,
       "body": "{\"result\":{\"orderId\":\"0\"}}",
       "complete": true,
-      "expected": "outcome_unknown",
+      "expected": "accepted",
       "preserve_id": null,
       "source": "common rule a/b/c/d + cited provider field type/length"
     },
@@ -1481,6 +1481,17 @@
       "complete": true,
       "expected": "accepted",
       "source": "manager: no response identifier declared in the cited TR schema"
+    },
+    {
+      "id": "kis/asian-reservation-no-declared-id",
+      "provider": "kis",
+      "path": "/uapi/overseas-stock/v1/trading/order-resv",
+      "tr": "TTTS3013U",
+      "status": 200,
+      "body": "{\"rt_cd\":\"0\"}",
+      "complete": true,
+      "expected": "accepted",
+      "source": "same KIS response schema: ODNO declared only for US TTTT3014U/3016U"
     }
   ]
 }

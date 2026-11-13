@@ -10,6 +10,28 @@ pub(crate) const UNKNOWN: &str = "outcome_unknown";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Decision {
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        rename = "received_order_id_redacted"
+    )]
+    pub identifier_redacted: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub evidence_unavailable: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        rename = "received_order_id_valid"
+    )]
+    pub identifier_valid: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        rename = "invalid_order_id_received"
+    )]
+    pub invalid_identifier: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub evidence_ref: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub category: String,
     pub version: u32,
@@ -36,6 +58,7 @@ pub(crate) struct Input {
     pub failure: bool,
     pub rejection_confirmed: bool,
     pub identifier_provided: bool,
+    pub invalid_identifier: bool,
     pub identifier_valid: bool,
     pub identifier: String,
     pub code: String,
@@ -45,6 +68,12 @@ pub(crate) struct Input {
 // This is the only semantic order-response decision in Rust.
 pub(crate) fn decide(input: Input) -> Decision {
     let mut d = Decision {
+        identifier_redacted: false,
+        evidence_unavailable: false,
+        identifier_valid: input.identifier_valid,
+        invalid_identifier: input.invalid_identifier
+            || input.identifier_provided && !input.identifier_valid,
+        evidence_ref: String::new(),
         category: input.category,
         version: 1,
         outcome: UNKNOWN.into(),
@@ -203,7 +232,9 @@ impl Contract {
         }
         let mut first = true;
         for field in &p.identifier.paths {
-            let (id, provided, valid) = identifier(value(&body, field, tr), &p.identifier);
+            let candidate = value(&body, field, tr);
+            let (id, provided, valid) = identifier(candidate, &p.identifier);
+            input.invalid_identifier |= !candidate.is_null() && !valid;
             if !provided {
                 continue;
             }
@@ -300,7 +331,8 @@ fn identifier(v: &Value, spec: &Identifier) -> (String, bool, bool) {
         Value::Number(n) => (n.to_string(), "number"),
         _ => return (String::new(), true, false),
     };
-    let provided = !text.trim().is_empty() && !text.trim_matches('0').is_empty();
+    let provided =
+        !text.trim().is_empty() && (spec.format != "decimal" || !text.trim_matches('0').is_empty());
     let mut valid = provided
         && spec.json_types.iter().any(|t| t == kind)
         && text == text.trim()
@@ -337,11 +369,80 @@ pub(crate) fn classify(
             .map(|c| c.adapt(provider, path, tr, status, raw, complete))
             .unwrap_or_default(),
     )
+    .public_projection()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn private_original_and_bounded_public_projection() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "c1-response-{}",
+            crate::n18_supervised::random_id().unwrap()
+        ));
+        crate::n18_supervised::private_dir(&root).unwrap();
+        let raw =
+            br#"{"rt_cd":"0","output":{"ODNO":"private-invalid-candidate"},"msg1":"private-body"}"#;
+        let decision = classify(
+            "kis",
+            "/uapi/domestic-stock/v1/trading/order-cash",
+            "TTTC0802U",
+            200,
+            raw,
+            true,
+        );
+        assert_eq!(decision.outcome, UNKNOWN);
+        let public = ResponseError::new(decision, raw.to_vec()).json_with_evidence(&root);
+        let encoded = public.to_string();
+        assert!(
+            !encoded.contains("private-invalid-candidate") && !encoded.contains("private-body")
+        );
+        assert_eq!(public["sent"], Value::Null);
+        assert_eq!(public["order_response"]["invalid_order_id_received"], true);
+        let name = public["order_response"]["evidence_ref"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("core:")
+            .unwrap();
+        let file = root.join("order-response-private").join(name);
+        assert_eq!(std::fs::read(&file).unwrap(), raw);
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(file.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        let candidate = "X".repeat(16 << 10);
+        let result = decide(Input {
+            available: true,
+            complete: true,
+            identifier_valid: true,
+            identifier_provided: true,
+            identifier: candidate,
+            ..Default::default()
+        });
+        assert_eq!(result.outcome, ACCEPTED); // projection bounds do not invent a broker ID format.
+        let projected = result.public_projection();
+        assert!(
+            projected.order_id.is_empty()
+                && projected.received_order_id.is_empty()
+                && projected.identifier_redacted
+        );
+        let unproven = result.unproven();
+        assert!(unproven.identifier_valid && unproven.order_id.is_empty());
+        assert_eq!(unproven.outcome, UNKNOWN);
+        std::fs::remove_file(&file).unwrap();
+        std::fs::remove_dir(file.parent().unwrap()).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
     #[test]
     fn shared_order_response_contract_vectors() {
         let contract = Contract::parse(include_bytes!(
@@ -377,9 +478,16 @@ mod tests {
     }
 }
 
-#[derive(Debug)]
 pub(crate) struct ResponseError {
     pub decision: Decision,
+    raw: Vec<u8>,
+}
+impl std::fmt::Debug for ResponseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResponseError")
+            .field("decision", &self.decision.public_projection())
+            .finish()
+    }
 }
 impl std::fmt::Display for ResponseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -388,24 +496,38 @@ impl std::fmt::Display for ResponseError {
 }
 impl std::error::Error for ResponseError {}
 impl Decision {
+    pub(crate) fn public_projection(&self) -> Self {
+        let mut d = self.clone();
+        d.message.clear();
+        if !d.identifier_valid || d.received_order_id.len() > 2048 {
+            d.identifier_redacted |= d.invalid_identifier || !d.received_order_id.is_empty();
+            d.received_order_id.clear();
+        }
+        if d.order_id.len() > 2048 {
+            d.identifier_redacted = true;
+            d.order_id.clear();
+        }
+        if d.code.len() > 2048 {
+            d.code.clear();
+        }
+        d
+    }
     pub(crate) fn supported(&self) -> bool {
         self.version == 1 && [ACCEPTED, REJECTED, UNKNOWN].contains(&self.outcome.as_str())
     }
     pub(crate) fn unproven(&self) -> Self {
-        decide(Input {
-            available: true,
-            complete: false,
-            identifier: self.received_order_id.clone(),
-            category: self.category.clone(),
-            code: self.code.clone(),
-            message: self.message.clone(),
-            ..Default::default()
-        })
+        let mut d = self.clone();
+        d.outcome = UNKNOWN.into();
+        d.reason = "response_incomplete".into();
+        d.order_id.clear();
+        d
     }
     pub(crate) fn error_json(&self) -> Value {
-        let rejected = self.outcome == REJECTED;
+        let projected = self.public_projection();
+        let this = &projected;
+        let rejected = this.outcome == REJECTED;
         let message = if rejected {
-            match self.category.as_str() {
+            match this.category.as_str() {
                 "quota" => "증권사가 거절함(호출 한도)",
                 "token_invalid" => "증권사가 거절함(토큰 무효)",
                 _ => "증권사가 주문을 거절했습니다",
@@ -413,14 +535,38 @@ impl Decision {
         } else {
             "주문 결과를 확인하지 못했습니다 · 주문 내역과 대사해 주세요."
         };
-        let mut v = serde_json::json!({"status":"error","sent":if rejected{Some(true)}else{None},"outcome":self.outcome,"error_code":if rejected{"upstream_rejected"}else{"result_indeterminate"},"code":self.reason,"broker_code":self.code,"msg_cd":self.code,"message":message,"retryable":false,"order_response":self});
-        if !rejected && !self.received_order_id.is_empty() {
-            v["received_order_id"] = self.received_order_id.clone().into();
+        let mut v = serde_json::json!({"status":"error","sent":if rejected{Some(true)}else{None},"outcome":this.outcome,"error_code":if rejected{"upstream_rejected"}else{"result_indeterminate"},"code":this.reason,"broker_code":this.code,"msg_cd":this.code,"message":message,"retryable":false,"order_response":this});
+        if !rejected && !this.received_order_id.is_empty() {
+            v["received_order_id"] = this.received_order_id.clone().into();
         }
         v
     }
 }
 impl ResponseError {
+    pub(crate) fn new(decision: Decision, raw: Vec<u8>) -> Self {
+        Self { decision, raw }
+    }
+    // Original bytes are preserved outside the N18 attempt tree. The opaque
+    // server-random reference names exactly one protected file, not a trace ID.
+    pub(crate) fn json_with_evidence(&self, root: &std::path::Path) -> Value {
+        let mut decision = self.decision.clone();
+        if decision.outcome == UNKNOWN && decision.evidence_ref.is_empty() {
+            let saved = (|| -> anyhow::Result<String> {
+                anyhow::ensure!(self.raw.len() <= 8 << 20, "response evidence limit");
+                let dir = root.join("order-response-private");
+                crate::n18_supervised::private_dir(&dir)?;
+                let identity = crate::n18_supervised::random_id()?;
+                let name = format!("{identity}.bin");
+                crate::n18_supervised::exclusive(&dir.join(&name), &self.raw)?;
+                Ok(format!("core:{name}"))
+            })();
+            match saved {
+                Ok(reference) => decision.evidence_ref = reference,
+                Err(_) => decision.evidence_unavailable = true,
+            }
+        }
+        decision.error_json()
+    }
     pub(crate) fn json(&self) -> Value {
         self.decision.error_json()
     }

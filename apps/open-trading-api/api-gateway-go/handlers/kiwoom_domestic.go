@@ -276,13 +276,14 @@ func executeKiwoomRoutedOrder(c *fiber.Ctx, d *Deps, profile string, req brokerO
 	if err != nil {
 		return nil, err
 	}
-	_, raw, err := d.Kiwoom.Call(
+	responseRaw, raw, err := d.Kiwoom.Call(
 		ctx,
 		profile,
 		"/api/dostk/ordr",
 		apiID,
 		body,
 	)
+	err = preserveCommonOrderResponse(d, responseRaw, err)
 	if err != nil {
 		return nil, err
 	}
@@ -426,7 +427,8 @@ func cancelKiwoomOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCan
 	if err != nil {
 		return nil, err
 	}
-	_, raw, err := d.Kiwoom.Call(ctx, profile, "/api/dostk/ordr", apiID, body)
+	responseRaw, raw, err := d.Kiwoom.Call(ctx, profile, "/api/dostk/ordr", apiID, body)
+	err = preserveCommonOrderResponse(d, responseRaw, err)
 	if err != nil {
 		return nil, err
 	}

@@ -404,5 +404,12 @@ async fn order_input_kis_us_actual_proxy_and_loopback_broker() {
     std::fs::remove_file(key).unwrap();
     std::fs::remove_file(root.join("shared/wts-calendar.json")).unwrap();
     std::fs::remove_dir(root.join("shared")).unwrap();
+    // Unknown originals now have a protected archive; verify and clean only this
+    // fixture's generated files rather than assuming the old empty root.
+    let originals=root.join("order-response-private");
+    let entries=std::fs::read_dir(&originals).unwrap();let mut count=0;
+    for entry in entries {let path=entry.unwrap().path();assert_eq!(path.extension().unwrap(),"bin");assert!(path.is_file());std::fs::remove_file(path).unwrap();count+=1;}
+    assert!(count>=4);
+    std::fs::remove_dir(originals).unwrap();
     std::fs::remove_dir(root).unwrap();
 }

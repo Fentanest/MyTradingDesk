@@ -103,6 +103,20 @@ type ExecuteResponse struct {
 	Error                  string                       `json:"error,omitempty"`
 }
 
+// The private journal serializes its own DTO; network/transport views are
+// bounded projections and never contain malformed identifier originals.
+func (response ExecuteResponse) MarshalJSON() ([]byte, error) {
+	type plain ExecuteResponse
+	if len(response.Code) > maxOrderProjectionScalarBytes {
+		response.Code = ""
+	}
+	if response.Decision != nil {
+		d := response.Decision.PublicProjection()
+		response.Decision = &d
+	}
+	return json.Marshal(plain(response))
+}
+
 type tokenEntry struct {
 	generation uint64
 	keyID      string
@@ -1307,8 +1321,18 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 			saved, saveErr := orderguard.PreserveResponse(filepath.Join(filepath.Dir(e.orderJournal.path), "ls-private-order-responses"), identity, payload)
 			if saveErr != nil {
 				out.Error = "original response evidence could not be preserved; reconcile before further orders"
+				if out.Decision != nil {
+					copy := *out.Decision
+					copy.EvidenceUnavailable = true
+					out.Decision = &copy
+				}
 			} else {
 				out.privateResponseSHA = saved
+				if out.Decision != nil {
+					copy := *out.Decision
+					copy.EvidenceRef = "ls:" + orderguard.Digest([]byte(identity)) + ".bin"
+					out.Decision = &copy
+				}
 			}
 		}
 		policyResult := out.Result

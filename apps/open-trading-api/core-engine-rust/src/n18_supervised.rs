@@ -157,7 +157,7 @@ struct AttemptMarker {
 fn digest(raw: &[u8]) -> String {
     hex::encode(Sha256::digest(raw))
 }
-fn random_id() -> Result<String> {
+pub(crate) fn random_id() -> Result<String> {
     let mut bytes = [0u8; 32];
     fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(hex::encode(bytes))
@@ -184,7 +184,7 @@ fn sync_dir(path: &Path) -> Result<()> {
     fs::File::open(path)?.sync_all()?;
     Ok(())
 }
-fn private_dir(path: &Path) -> Result<()> {
+pub(crate) fn private_dir(path: &Path) -> Result<()> {
     if !path.exists() {
         fs::DirBuilder::new()
             .recursive(true)
@@ -200,7 +200,7 @@ fn private_dir(path: &Path) -> Result<()> {
     };
     Ok(())
 }
-fn exclusive(path: &Path, raw: &[u8]) -> Result<()> {
+pub(crate) fn exclusive(path: &Path, raw: &[u8]) -> Result<()> {
     let mut f = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -236,7 +236,7 @@ fn evidence_halted(root: &Path) -> Result<bool> {
     Ok(halted)
 }
 
-fn private_read(path: &Path, limit: usize) -> Result<Vec<u8>> {
+pub(crate) fn private_read(path: &Path, limit: usize) -> Result<Vec<u8>> {
     let before = fs::symlink_metadata(path)?;
     if !before.is_file()
         || before.permissions().mode() & 0o777 != 0o600
@@ -679,7 +679,8 @@ impl Supervisor {
         if exclusive(&dir.join("response.private.bin"), &raw).is_err() {
             self.halt();
             result.outcome = "outcome_unknown".into();
-            result.order_response=Some(decision.unproven());
+            let mut unproven=decision.unproven();unproven.evidence_unavailable=true;
+            result.order_response=Some(unproven);
             return Ok(result);
         };
         if exclusive(&dir.join("result.json"), &serde_json::to_vec(&result)?).is_err() {
@@ -805,7 +806,14 @@ pub(crate) async fn submit(headers: HeaderMap, body: Bytes) -> Response {
     };
     let result = async {
         let submission = serde_json::from_value(guard::strict_json(&body)?)?;
-        Ok(serde_json::to_value(s.submit(submission).await?)?)
+        let result=s.submit(submission).await?;
+        let mut public=serde_json::to_value(&result)?;
+        if let Some(decision)=&result.order_response {
+            let mut projected=decision.public_projection();if !projected.evidence_unavailable { projected.evidence_ref=format!("n18:{}",result.request_id); }
+            public["code"]=projected.code.clone().into();
+            public["order_response"]=serde_json::to_value(projected)?;
+        }
+        Ok(public)
     }
     .await;
     response(s, "submit", &body, result)

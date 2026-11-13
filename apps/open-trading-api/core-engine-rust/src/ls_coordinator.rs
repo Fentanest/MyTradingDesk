@@ -337,7 +337,7 @@ impl Client {
             }
             if let Some(saved)=&parsed.order_response {
                 let decision=if !saved.supported(){crate::order_response::decide(crate::order_response::Input::default())}else if parsed.outcome_unknown{saved.unproven()}else{saved.clone()};
-                if decision.outcome!=crate::order_response::ACCEPTED {return Err(crate::order_response::ResponseError{decision}.into());}
+                if decision.outcome!=crate::order_response::ACCEPTED {return Err(crate::order_response::ResponseError::new(decision,parsed.raw_payload.as_bytes().to_vec()).into());}
             }
             if parsed.outcome_unknown {
                 return Err(anyhow!(

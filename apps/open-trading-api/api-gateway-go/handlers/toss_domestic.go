@@ -247,7 +247,8 @@ func executeTossOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderExec
 	if err != nil {
 		return nil, err
 	}
-	_, raw, err := d.Toss.Call(ctx, profile, http.MethodPost, "/api/v1/orders", body, true)
+	responseRaw, raw, err := d.Toss.Call(ctx, profile, http.MethodPost, "/api/v1/orders", body, true)
+	err = preserveCommonOrderResponse(d, responseRaw, err)
 	if err != nil {
 		return nil, err
 	}
@@ -305,7 +306,8 @@ func cancelTossOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCance
 	if err != nil {
 		return nil, err
 	}
-	_, raw, err := d.Toss.Call(ctx, profile, http.MethodPost, path, body, true)
+	responseRaw, raw, err := d.Toss.Call(ctx, profile, http.MethodPost, path, body, true)
+	err = preserveCommonOrderResponse(d, responseRaw, err)
 	if err != nil {
 		return nil, err
 	}

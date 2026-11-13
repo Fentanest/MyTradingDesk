@@ -3,6 +3,7 @@ package orderguard
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -43,5 +44,17 @@ func TestOrderResponseSharedContractVectors(t *testing.T) {
 				t.Fatalf("reconciliation identifier lost: %+v", result)
 			}
 		})
+	}
+}
+
+func TestResponsePublicProjectionDoesNotChangeEvidenceMeaning(t *testing.T) {
+	d := DecideOrderResponse(ResponseInput{Available: true, Complete: true, IdentifierProvided: true, IdentifierValid: true, Identifier: strings.Repeat("X", 16<<10)})
+	p := d.PublicProjection()
+	if d.Outcome != ResponseAccepted || p.Outcome != d.Outcome || p.OrderID != "" || p.ReceivedOrderID != "" || !p.IdentifierRedacted {
+		t.Fatalf("projection changed semantic evidence: %+v", p)
+	}
+	u := d.Unproven()
+	if u.Outcome != ResponseUnknown || !u.IdentifierValid || u.ReceivedOrderID != d.ReceivedOrderID || u.OrderID != "" {
+		t.Fatal("storage failure lost candidate or promoted acceptance")
 	}
 }

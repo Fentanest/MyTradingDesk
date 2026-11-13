@@ -385,6 +385,10 @@ func (c *Client) callWithHeadersLimitHook(ctx context.Context, user, mode, metho
 		if err != nil {
 			c.metrics.observeFailure(origin, mode, method, path, trID, "transport", time.Since(startedAt))
 			c.observeCredential(owner.CredentialLabel(), "business", "transport_failure")
+			if orderResponse {
+				d := orderguard.ClassifyOrderResponse("kis", path, trID, 0, nil, false)
+				return nil, nil, d.Err("kis")
+			}
 			return nil, nil, &TransportError{err: err}
 		}
 
@@ -393,6 +397,10 @@ func (c *Client) callWithHeadersLimitHook(ctx context.Context, user, mode, metho
 		if readErr != nil {
 			c.metrics.observeFailure(origin, mode, method, path, trID, "read", time.Since(startedAt))
 			c.observeCredential(owner.CredentialLabel(), "business", "read_failure")
+			if orderResponse {
+				d := orderguard.ClassifyOrderResponse("kis", path, trID, resp.StatusCode, respBody, false)
+				return respBody, nil, d.Err("kis")
+			}
 			return nil, nil, &ReadError{err: readErr}
 		}
 		if orderResponse {

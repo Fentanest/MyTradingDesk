@@ -507,6 +507,10 @@ func (c *Client) callOnce(
 	resp, err := client.Do(req)
 	if err != nil {
 		c.observeCredential(profile, "business", "transport_failure")
+		if n18OrderCandidate(resourceURL, apiID) {
+			d := orderguard.ClassifyOrderResponse("kiwoom", resourceURL, apiID, 0, nil, false)
+			return nil, nil, Continuation{}, d.Err("kiwoom")
+		}
 		return nil, nil, Continuation{}, err
 	}
 	status = resp.StatusCode
@@ -533,7 +537,7 @@ func (c *Client) callOnce(
 		recorded = true
 		if parsed != nil {
 			parsed["_order_session"] = timing
-			parsed["_order_response"] = decision
+			parsed["_order_response"] = decision.PublicProjection()
 		}
 		return payload, parsed, continuation, decision.Err("kiwoom")
 	}
