@@ -953,6 +953,23 @@ func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn) (receiveErr
 		return fmt.Errorf("writer authority generation: %w", err)
 	}
 
+	probe := s.newSocketProbe(conn, generation)
+	probeCtx, cancelProbe := context.WithCancel(ctx)
+	probeDone := make(chan struct{})
+	go func() {
+		defer close(probeDone)
+		if probe != nil {
+			probe.run(probeCtx)
+		}
+	}()
+	defer func() {
+		cancelProbe()
+		// Later defers finish the graceful goodbye first. Close before joining
+		// so an in-flight control write wakes without waiting for its deadline.
+		_ = conn.Close()
+		<-probeDone
+	}()
+
 	// closedAt is the instant the exit path first observed the socket end. It
 	// is captured before the auction writer join and the auction cleanup
 	// (endAuctions, Redis I/O) so the futures breaker's 10 s window is never
@@ -962,6 +979,7 @@ func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn) (receiveErr
 		if closedAt.IsZero() {
 			s.connectedFor = time.Since(connectedAt)
 			closedAt = s.noticeNow()
+			cancelProbe()
 			// End receiver continuity at the observed close, before joining a
 			// writer or doing any deferred notice/auction Redis cleanup.
 			if observations != nil {
@@ -1051,10 +1069,10 @@ func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn) (receiveErr
 	}()
 	go func() {
 		if s.isKIS() {
-			readerDone <- s.receiveKIS(ctx, conn, generation, writers)
+			readerDone <- s.receiveKIS(ctx, conn, generation, writers, probe)
 			return
 		}
-		readerDone <- s.receiveWithAuthority(ctx, conn, generation, writers)
+		readerDone <- s.receiveWithAuthority(ctx, conn, generation, writers, probe)
 	}()
 	select {
 	case err := <-writerDone:
@@ -1276,8 +1294,8 @@ func (s *Shard) receive(ctx context.Context, conn *websocket.Conn, generation ui
 	return s.receiveWithAuthority(ctx, conn, generation, nil)
 }
 
-func (s *Shard) receiveWithAuthority(ctx context.Context, conn *websocket.Conn, generation uint64, writers *writerGeneration) error {
-	reads := s.trackSocketReads(conn, generation)
+func (s *Shard) receiveWithAuthority(ctx context.Context, conn *websocket.Conn, generation uint64, writers *writerGeneration, probes ...*socketProbe) error {
+	reads := s.trackSocketReads(conn, generation, probes...)
 	defer reads.restore()
 	lastRead := time.Now()
 	for {

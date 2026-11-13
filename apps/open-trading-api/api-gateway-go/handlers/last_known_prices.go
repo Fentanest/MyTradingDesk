@@ -28,6 +28,7 @@ type lastKnownPriceDTO struct {
 	PollIntervalMs              int64   `json:"poll_interval_ms,omitempty"`
 	CacheObservedAt             *string `json:"cache_observed_at,omitempty"`
 	regularBars                 []chartCacheBar
+	dailyAfterFinality          bool     // Display eligibility only; never an order/receipt certificate.
 	Kind                        string   `json:"kind"`
 	BasisStart                  *string  `json:"basis_start,omitempty"`
 	BasisEnd                    *string  `json:"basis_end,omitempty"`

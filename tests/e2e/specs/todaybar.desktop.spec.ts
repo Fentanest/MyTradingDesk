@@ -7,7 +7,7 @@
  */
 import { expect, test, type Page } from "../support/authenticated";
 
-const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:8080";
+import { gateway } from "../support/require-target";
 const fixedNow = new Date("2026-09-03T21:30:00Z"); // 17:30 ET, provisional D
 const september2 = Date.parse("2026-09-02T00:00:00Z") / 1000;
 const september3 = Date.parse("2026-09-03T00:00:00Z") / 1000;

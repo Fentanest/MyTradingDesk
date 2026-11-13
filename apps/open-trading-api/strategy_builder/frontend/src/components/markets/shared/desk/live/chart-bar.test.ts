@@ -4,6 +4,7 @@
  * 로컬 날짜나 접속 전 일 단위 값으로 분봉 OHLCV를 꾸미지 않는다.
  */
 
+import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { DeskCandle } from "../types";

@@ -1,3 +1,4 @@
+import "@/test-support/network-isolation";
 import { mergeSearchResults } from "@/lib/api/desk-symbols";
 import { searchWithPartialRetry } from "@/lib/api/search-results";
 import assert from "node:assert/strict";

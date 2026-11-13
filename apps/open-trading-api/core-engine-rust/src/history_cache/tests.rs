@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 mod daily_latency;
+mod kr_daily_finality;
 mod page_deadline;
 mod minute_resume;
 mod first_minute;
@@ -158,7 +159,7 @@ async fn sw_p14_expired_index_window_starts_fresh_without_invented_days() {
     });
     assert_eq!(old.bars.len(), 77);
     save(&root.root.join("history-cache"), &root.path(&r.key), &Saved {
-        key: r.key.clone(), bars: old.bars.into_values().collect(), pending_before: None, covered_from: None, first_supplied_ts: None, krx_finality_version: 0,
+        key: r.key.clone(), bars: old.bars.into_values().collect(), pending_before: None, covered_from: None, first_supplied_ts: None, krx_finality_version: 0, received_at: BTreeMap::new(),
     }).unwrap();
     let supply = || {
         let mut batch = sw_p14_index_minutes("20", 0);
@@ -750,15 +751,15 @@ async fn overlap_discard_refetch_and_rights_detection() {
 async fn forming_is_saved_and_replaced_once_after_session_close() {
     let root = FixtureRoot::new();
     let mut r = request("D"); r.from=r.to; r.min_bars=1;
-    r.as_of="2026-10-02T15:59:59Z".parse().unwrap();
+    r.as_of="2026-10-02T20:59:59Z".parse().unwrap();
     let ts=r.to.and_hms_opt(0,0,0).unwrap().and_utc().timestamp();
-    let mut p=Fixture::new(vec![Ok(Batch {bars:[(ts,candle(ts,100.0))].into(), ..Default::default()})]);
+    let mut p=Fixture::new(vec![Ok(Batch {bars:[(ts,candle(ts,100.0))].into(), received_at: Some(r.as_of), ..Default::default()})]);
     let forming=read(root.root(),&r,&mut p).await.unwrap();
     assert_eq!(forming.bars[0].state,PeriodState::Forming);
     assert!(forming.bars[0].current_bar);
     assert_eq!(load(&root.path(&r.key),&r.key).unwrap().unwrap().bars,vec![candle(ts,100.0)]);
-    r.as_of="2026-10-02T16:00:00Z".parse().unwrap();
-    let mut p=Fixture::new(vec![Ok(Batch {bars:[(ts,candle(ts,200.0))].into(), ..Default::default()})]);
+    r.as_of="2026-10-02T21:00:00Z".parse().unwrap();
+    let mut p=Fixture::new(vec![Ok(Batch {bars:[(ts,candle(ts,200.0))].into(), received_at: Some(r.as_of), ..Default::default()})]);
     let closed=read(root.root(),&r,&mut p).await.unwrap();
     assert_eq!(closed.bars.len(),1);
     assert_eq!(closed.bars[0].state,PeriodState::Closed);
@@ -1128,7 +1129,7 @@ async fn review_required_end_follows_as_of_not_truncated_to() {
 // SPLIT-P3A-F2: retain the r2 monthly counterexample without weakened assertions.
 
 #[tokio::test]
-async fn review_r2_month_is_closed_after_period_end_without_new_receipt() {
+async fn review_r2_month_is_closed_after_post_boundary_receipt_without_calendar_lock() {
     let root = FixtureRoot::new();
     let mut r = request("M");
     r.from = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
@@ -1595,7 +1596,7 @@ async fn split_p3b_f4_b1_calendar_prefix_and_progress() {
             response.continuity_from
         );
     }
-    // Native 1m provider prefix is preserved verbatim and capped to 2,048.
+    // Native 1m storage preserves every received row; only the trading input is capped to 2,048.
     let mut r = request("1m");
     r.to = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
     r.from = r.to - chrono::Duration::days(30);
@@ -1609,7 +1610,8 @@ async fn split_p3b_f4_b1_calendar_prefix_and_progress() {
         let ts = prefix_end - i * 60;
         batch.bars.insert(ts, candle(ts, 123.0));
     }
-    let mut all: Vec<_> = batch.bars.values().copied().collect();
+    let received: Vec<_> = batch.bars.values().copied().collect();
+    let mut all=received.clone();
     all.drain(..all.len() - MAX_BARS);
     let mut p = Fixture::new(vec![Ok(batch)]);
     let result = read_for_consumer(root.root(), &r, &mut p, true)
@@ -1621,14 +1623,7 @@ async fn split_p3b_f4_b1_calendar_prefix_and_progress() {
         result.bars.iter().map(|b| b.candle).collect::<Vec<_>>(),
         all
     );
-    assert_eq!(
-        load(&root.path(&r.key), &r.key)
-            .unwrap()
-            .unwrap()
-            .bars
-            .len(),
-        MAX_BARS
-    );
+    assert_eq!(load(&root.path(&r.key),&r.key).unwrap().unwrap().bars,received,"storage must not truncate the received source window");
 }
 
 #[tokio::test]
@@ -2052,7 +2047,7 @@ async fn live4_krx_provider_values_survive_legacy_finality_version() {
     let provisional = read(root.root(), &r, &mut p).await.unwrap();
     assert_eq!(provisional.bars.last().unwrap().state, PeriodState::Closed);
     assert!(!provisional.bars.last().unwrap().current_bar, "weekend is not a live Friday bar");
-    assert_eq!(provisional.bars.last().unwrap().settlement_at, latest + 16*3600);
+    assert_eq!(provisional.bars.last().unwrap().settlement_at, latest + 21*3600);
     assert!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars.iter().any(|b| b.ts == latest));
     r.as_of = "2026-10-26T11:10:00Z".parse().unwrap();
     let mut stale = full(root.root(), &r);

@@ -4086,12 +4086,13 @@ mod tests {
         assert_eq!(calls.lock().unwrap().len(), 3);
         assert!(calls.lock().unwrap().iter().filter(|r|r["tr"]=="g3203").count() <= minute_max_pages(1,1) as usize);
         let files = n7s9_2f_h_tree_bytes(&data_root);
-        assert_eq!(files.len(), 1, "only the received history cache is written");
-        let (path, bytes) = files.iter().next().unwrap();
-        assert!(path.starts_with("history-cache/"));
-        let saved: Value = serde_json::from_slice(bytes).unwrap();
+        assert!(!files.is_empty());
+        assert!(files.keys().all(|path|path.starts_with("history-cache/")),"only the received history cache is written");
+        let mut saved=files.values().filter_map(|bytes|serde_json::from_slice::<Value>(bytes).ok())
+            .filter_map(|value|value["bars"].as_array().cloned()).flatten().collect::<Vec<_>>();
+        saved.sort_by_key(|row|row["ts"].as_i64());
         assert_eq!(received.len(), 4);
-        assert_eq!(saved["bars"], json!(received));
+        assert_eq!(json!(saved), json!(received));
         server.abort();
         reset_cache_for_test();
         std::fs::remove_dir_all(root).unwrap();

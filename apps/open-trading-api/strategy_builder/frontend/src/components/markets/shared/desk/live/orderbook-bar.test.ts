@@ -4,6 +4,7 @@
  * 고정 상수(`depthScale`) 기준을 상대 기준으로 바꾼 변경의 회귀 시험이다.
  * 고정 기준에서는 종목에 따라 20행이 전부 100% 이거나 전부 실오라기였다.
  */
+import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {

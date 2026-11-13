@@ -8,7 +8,7 @@ const BACKTEST_URL = process.env.WTS_E2E_BACKTEST_URL ?? "http://127.0.0.1:8081/
 
 test.use({ serviceWorkers: "block", video: "off", launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } });
 
-const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:8080";
+import { gateway } from "../support/require-target";
 
 async function expectNoPageOverflow(page: Page) {
   await expect.poll(() => page.evaluate(() =>
