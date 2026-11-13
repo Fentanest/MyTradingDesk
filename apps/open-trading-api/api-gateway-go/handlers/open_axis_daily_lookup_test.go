@@ -130,8 +130,8 @@ func TestOpenAxisFreshTradeDoesNotRepeatDailyQuery(t *testing.T) {
 					t.Fatalf("%+v", q)
 				}
 			}
-			// One confirmed lookup per symbol only when the retained store lacks the
-			// prior regular close; this fixture's store has it, so none at all.
+			// This fixture stores raw regular rows, which (as before) decide the prior
+			// regular close, so no daily lookup at all.
 			if calls != 0 {
 				t.Fatalf("daily queries: %d", calls)
 			}
@@ -182,9 +182,9 @@ func TestDailyLookupFailureReachesQueryFailed(t *testing.T) {
 	}
 }
 
-// The prior regular close prefers what the stored (adjusted, corrected) daily
-// already says over the once-a-day confirmed value; the confirmed lookup only
-// fills a gap and the daily query count does not grow with display polls.
+// A correction written to the stored (adjusted) daily after the day's confirmed
+// lookup is the later-obtained value for the same date and replaces it; the
+// daily query count does not grow with display polls.
 func TestOpenAxisStoredCorrectionBeatsConfirmedCache(t *testing.T) {
 	data := preopenData()
 	var mu sync.Mutex

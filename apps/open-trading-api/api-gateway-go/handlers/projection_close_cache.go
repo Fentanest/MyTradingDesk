@@ -51,11 +51,19 @@ func (cache *projectionCloseCache) observation(ctx context.Context, deps *Deps, 
 }
 
 func (cache *projectionCloseCache) daily(ctx context.Context, deps *Deps, holding portfoliomodel.Holding, axis, priceDate, requireDate string, before bool, at time.Time, observation bool) (string, float64, []chartCacheBar, string) {
+	date, close, bars, _, reason := cache.dailyObserved(ctx, deps, holding, axis, priceDate, requireDate, before, at, observation)
+	return date, close, bars, reason
+}
+
+// dailyObserved also returns when the answer was obtained (the lookup time of a
+// reused entry), so a later-obtained source can be ranked against it.
+func (cache *projectionCloseCache) dailyObserved(ctx context.Context, deps *Deps, holding portfoliomodel.Holding, axis, priceDate, requireDate string, before bool, at time.Time, observation bool) (string, float64, []chartCacheBar, time.Time, string) {
 	if ctx.Err() != nil {
-		return "", 0, nil, "history_request_cancelled"
+		return "", 0, nil, time.Time{}, "history_request_cancelled"
 	}
 	if cache == nil {
-		return projectionDailyValue(ctx, deps, holding, axis, priceDate, requireDate, before, at, observation)
+		date, close, bars, reason := projectionDailyValue(ctx, deps, holding, axis, priceDate, requireDate, before, at, observation)
+		return date, close, bars, at, reason
 	}
 	zone := kstZone
 	market := strings.ToLower(holding.Market)
@@ -73,7 +81,7 @@ func (cache *projectionCloseCache) daily(ctx context.Context, deps *Deps, holdin
 	}
 	cache.mu.Unlock()
 	if hit && !at.Before(entry.observed) && at.Before(entry.expires) {
-		return entry.date, entry.close, entry.bars, ""
+		return entry.date, entry.close, entry.bars, entry.observed, ""
 	}
 	date, close, bars, reason := projectionDailyValue(ctx, deps, holding, axis, priceDate, requireDate, before, at, observation)
 	if reason == "" && ctx.Err() == nil {
@@ -94,5 +102,5 @@ func (cache *projectionCloseCache) daily(ctx context.Context, deps *Deps, holdin
 		cache.entries[key] = projectionCloseEntry{close: close, date: date, bars: bars, observed: at, expires: expires}
 		cache.mu.Unlock()
 	}
-	return date, close, bars, reason
+	return date, close, bars, at, reason
 }
