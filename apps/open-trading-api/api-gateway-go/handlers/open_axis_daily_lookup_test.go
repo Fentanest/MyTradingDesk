@@ -10,11 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/ussession"
 )
 
 // openAxisCase polls one open axis (US regular or KR krx) with a fake core.
@@ -177,5 +179,73 @@ func TestDailyLookupFailureReachesQueryFailed(t *testing.T) {
 	}
 	if !lastKnownDailyLookupFailed("history_search_time_budget_exhausted") {
 		t.Fatal("deadline is a failed query")
+	}
+}
+
+// The prior regular close prefers what the stored (adjusted, corrected) daily
+// already says over the once-a-day confirmed value; the confirmed lookup only
+// fills a gap and the daily query count does not grow with display polls.
+func TestOpenAxisStoredCorrectionBeatsConfirmedCache(t *testing.T) {
+	data := preopenData()
+	var mu sync.Mutex
+	corrected := false
+	var calls atomic.Int32
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		retained := strings.Contains(string(b), "retained_snapshot")
+		var req struct {
+			Key  chartCacheKey `json:"key"`
+			AsOf string        `json:"as_of"`
+		}
+		_ = json.Unmarshal(b, &req)
+		mu.Lock()
+		fixed := corrected
+		mu.Unlock()
+		if !retained {
+			calls.Add(1)
+		}
+		// Stored (retained) reads: raw never stored; adjusted stored only once the correction arrives.
+		if retained && (!req.Key.Adjusted || !fixed) {
+			_ = json.NewEncoder(w).Encode(chartCacheResponse{Key: req.Key, AsOf: req.AsOf, Source: "LS", Reason: "retained_traded_observations"})
+			return
+		}
+		rows := data
+		if fixed {
+			rows = preopenData()
+			for key, list := range rows.rows {
+				if strings.Contains(key, "|D|true") {
+					for i := range list {
+						if time.Unix(list[i].Candle.Ts, 0).UTC().Format("2006-01-02") == "2026-11-11" {
+							list[i].Candle.Close = 360
+						}
+					}
+				}
+			}
+		}
+		r.Body = io.NopCloser(strings.NewReader(string(b)))
+		rows.serve(w, r)
+	}))
+	defer core.Close()
+	start, _ := time.Parse(time.RFC3339, "2026-11-12T15:30:00Z")
+	d := preopenDeps(t, "us", core.URL)
+	d.OrderAuthority.Calendar = n6Calendar{state: map[string]string{"regular": "KnownOpen"}}
+	for i, step := range []struct {
+		at         time.Duration
+		correct    bool
+		prev       float64
+		change     float64
+		totalCalls int32
+	}{{0, false, 355.53, 0.97, 1}, {6 * time.Second, false, 355.53, 0.97, 1}, {12 * time.Second, true, 360, -3.5, 1}, {18 * time.Second, true, 360, -3.5, 1}} {
+		now := start.Add(step.at)
+		mu.Lock()
+		corrected = step.correct
+		mu.Unlock()
+		d.OrderAuthority.Now = func() time.Time { return now }
+		q := marketdata.Quote{Code: "AAPL", Present: true, Price: 356.5, RecvTs: now.Add(-2 * time.Second).UnixMilli(), Market: "us", SessionCode: "regular", TZ: "America/New_York", Date: "20261112", TradeTime: "102958"}
+		q.TradeTime = now.Add(-2 * time.Second).In(ussession.Location()).Format("150405")
+		v := selectLastKnownPriceFromRecords(context.Background(), d, "us", "regular", "AAPL", q, now, nil, nil, true)
+		if v.Kind != "live_tick" || v.PreviousClose == nil || *v.PreviousClose != step.prev || v.Change == nil || *v.Change < step.change-0.001 || *v.Change > step.change+0.001 || calls.Load() != step.totalCalls {
+			t.Fatalf("step %d: calls=%d %+v prev=%v change=%v", i, calls.Load(), v, v.PreviousClose, v.Change)
+		}
 	}
 }

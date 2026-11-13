@@ -211,6 +211,23 @@ func lastKnownReferenceTradingDate(quote lastKnownPriceDTO) string {
 	return quote.PriceDate
 }
 
+// The newest closed, traded regular daily bar before the reference date.
+func lastKnownPriorRegularBar(bars []chartCacheBar, referenceDate string, now time.Time) *chartCacheBar {
+	var latest *chartCacheBar
+	for i := range bars {
+		bar := &bars[i]
+		c := bar.Candle
+		date := time.Unix(c.Ts, 0).UTC().Format("2006-01-02")
+		if date >= referenceDate || bar.State != "Closed" || bar.Settlement <= 0 || bar.Settlement > now.Unix() || !finiteQuoteNumber(c.Volume) || c.Volume <= 0 || !finiteQuoteNumber(c.Close) || c.Close <= 0 {
+			continue
+		}
+		if latest == nil || c.Ts > latest.Candle.Ts {
+			latest = bar
+		}
+	}
+	return latest
+}
+
 func lastKnownRegularBasis(ctx context.Context, d *Deps, quote *lastKnownPriceDTO, now time.Time) {
 	if quote.Price == nil || quote.PriceDate == "" {
 		return
@@ -223,21 +240,7 @@ func lastKnownRegularBasis(ctx context.Context, d *Deps, quote *lastKnownPriceDT
 		quote.PreviousClose, quote.Change, quote.ChangePct = nil, nil, nil
 		quote.PreviousCloseDate = ""
 	}
-	choose := func(bars []chartCacheBar) *chartCacheBar {
-		var latest *chartCacheBar
-		for i := range bars {
-			bar := &bars[i]
-			c := bar.Candle
-			date := time.Unix(c.Ts, 0).UTC().Format("2006-01-02")
-			if date >= referenceDate || bar.State != "Closed" || bar.Settlement <= 0 || bar.Settlement > now.Unix() || !finiteQuoteNumber(c.Volume) || c.Volume <= 0 || !finiteQuoteNumber(c.Close) || c.Close <= 0 {
-				continue
-			}
-			if latest == nil || c.Ts > latest.Candle.Ts {
-				latest = bar
-			}
-		}
-		return latest
-	}
+	choose := func(bars []chartCacheBar) *chartCacheBar { return lastKnownPriorRegularBar(bars, referenceDate, now) }
 	latest := choose(quote.regularBars)
 	if latest == nil {
 		axis := "regular"

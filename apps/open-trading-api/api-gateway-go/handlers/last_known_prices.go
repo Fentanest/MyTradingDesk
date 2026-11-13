@@ -215,6 +215,17 @@ func lastKnownDailyLookupFailed(reason string) bool {
 	return reason == "history_cache_query_failed" || reason == "history_search_time_budget_exhausted"
 }
 
+// Whether the stored (cache-only) adjusted regular daily already has a prior close;
+// lastKnownRegularBasis reads that same stored response when no bars are attached.
+func lastKnownStoredPriorRegular(ctx context.Context, d *Deps, market, code, referenceDate string, now time.Time) bool {
+	axis := "regular"
+	if market == "kr" {
+		axis = "krx"
+	}
+	response, ok := lastKnownTradedSnapshotAdjusted(ctx, d, market, axis, code, "D", referenceDate, now, true)
+	return ok && lastKnownPriorRegularBar(response.Bars, referenceDate, now) != nil
+}
+
 // The previous regular close does not move during the day, so the confirmed
 // daily cache (one lookup per symbol per trading day) supplies the bars that the
 // per-poll observation used to carry.
@@ -733,7 +744,10 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		}
 	}
 	if skipDaily {
-		if !regularRowsLoaded && (market == "us" || axis == "krx") {
+		// Priority: an already stored regular daily (adjusted corrections included,
+		// read by lastKnownRegularBasis) > the once-a-day confirmed lookup, which
+		// only fills a real gap.
+		if !regularRowsLoaded && (market == "us" || axis == "krx") && !lastKnownStoredPriorRegular(ctx, d, market, code, lastKnownReferenceTradingDate(*liveValue), now) {
 			bars, reason := lastKnownConfirmedRegularBars(ctx, d, market, dailyAxis, code, now)
 			dailyCloseReason, skippedBars = reason, bars
 		}
