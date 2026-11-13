@@ -117,3 +117,51 @@ test('[검수 반례 C2] 연속 여부를 알 수 없는 응답은 「체결 없
  expect(new Set(seen).size).toBe(1);
  for(const text of seen){expect(text).toContain('이전 체결이 더 있을 수 있습니다');expect(text).not.toContain('조회된 최근 체결이 없습니다');expect(text).not.toContain('아직 체결이 없습니다');}
 });
+const noteStyle=(page:any)=>page.locator('[data-desk-tape] [data-desk-tape-note]').first().evaluate((el:HTMLElement)=>{const c=getComputedStyle(el);return{kind:el.dataset.deskTapeNote,role:el.getAttribute('role'),className:el.className,color:c.color,fontSize:c.fontSize,fontWeight:c.fontWeight,background:c.backgroundColor,border:c.borderTopStyle+' '+c.borderTopColor,text:el.textContent};});
+test('[검수 반례 C3] 조회 실패와 정상 안내는 문구가 아니어도 역할·양식·색으로 구별된다',async({page,isMobile})=>{
+ test.skip(Boolean(isMobile),'데스크톱 fixture');test.setTimeout(90_000);mkdirSync(out,{recursive:true});
+ await setup(page,{open:true});
+ await page.route('**/api/markets/realtime/recent-trades?*',(r:any)=>new URL(r.request().url()).searchParams.get('code')==='000660'
+  ?r.fulfill({status:502,json:{error:'조회 실패'}})
+  :r.fulfill({json:{market:'kr',axis:'unified',code:'005930',status:'incomplete',reason:'more_available',source:'ls-t8454',trades:seedRows}}));
+ await page.route('**/api/markets/realtime/stream?*',(r:any)=>r.fulfill({contentType:'text/event-stream',body:'retry: 300\n: keepalive\n\n'}));
+ await page.goto(gateway+'/trading/markets'); // 기본 선택 000660 → 조회 실패
+ const tape=page.locator('[data-desk-tape]').first();
+ await expect(tape).toContainText('초기 체결 목록 조회 실패',{timeout:30_000});
+ const failed=await noteStyle(page);
+ await page.locator('[data-desk-symbol="005930"]').click();
+ await expect(tape).toContainText('이전 체결이 더 있다고 알렸습니다',{timeout:15_000});
+ const notice=await noteStyle(page);
+ writeFileSync(path.join(out,'e2e-tape-note-styles.json'),JSON.stringify({failed,notice},null,2));
+ await page.screenshot({path:path.join(out,'e2e-tape-note-notice.png'),fullPage:true});
+ expect(failed.kind).toBe('failed');expect(notice.kind).toBe('notice');
+ expect(failed.role).toBe('alert');expect(notice.role).toBe('status');
+ expect(failed.className).not.toBe(notice.className);expect(failed.color).not.toBe(notice.color);
+});
+test('[검수 관찰] 같은 종목·축 재진입은 새 조회를 기다리는 동안에도 그 문맥의 안내가 사라지지 않는다',async({page,isMobile})=>{
+ test.skip(Boolean(isMobile),'데스크톱 fixture');test.setTimeout(120_000);mkdirSync(out,{recursive:true});
+ await setup(page,{open:true});
+ let aCalls=0;
+ await page.route('**/api/markets/realtime/recent-trades?*',async(r:any)=>{
+  const code=new URL(r.request().url()).searchParams.get('code')!;
+  if(code==='000660'){await new Promise(res=>setTimeout(res,6000));return r.fulfill({json:{market:'kr',axis:'unified',code,status:'ok',trades:[{time:'10:09:50',price:1290000,qty:1}]}});}
+  if(++aCalls>1)await new Promise(res=>setTimeout(res,1500)); // 재진입 조회는 1.5초 지연
+  return r.fulfill({json:{market:'kr',axis:'unified',code,status:'incomplete',reason:'more_available',source:'ls-t8454',trades:seedRows}});
+ });
+ await page.route('**/api/markets/realtime/stream?*',(r:any)=>r.fulfill({contentType:'text/event-stream',body:'retry: 300\n: keepalive\n\n'}));
+ await openDesk(page);
+ const tape=page.locator('[data-desk-tape]').first();
+ await expect(tape).toContainText('이전 체결이 더 있다고 알렸습니다',{timeout:15_000}); // A 완료
+ await page.locator('[data-desk-symbol="000660"]').click(); // B 조회 중
+ await page.waitForTimeout(1000);
+ await page.evaluate(()=>{const w=window as any;w.__notes=[];const rec=()=>{const el=document.querySelector('[data-desk-tape] [data-desk-tape-note]');w.__notes.push({t:Math.round(performance.now()),text:el?el.textContent:null});};rec();new MutationObserver(rec).observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true});});
+ await page.locator('[data-desk-symbol="005930"]').click(); // A 재진입(새 조회 1.5초 대기)
+ await page.waitForTimeout(4000);
+ const notes:{t:number;text:string|null}[]=await page.evaluate(()=>(window as any).__notes);
+ writeFileSync(path.join(out,'e2e-tape-reentry-note.json'),JSON.stringify({aCalls,notes},null,2));
+ const first=notes.findIndex(n=>n.text?.includes('이전 체결이 더 있다고 알렸습니다'));
+ expect(first).toBeGreaterThanOrEqual(0);
+ expect(notes.slice(first).filter(n=>!n.text?.includes('이전 체결이 더 있다고 알렸습니다'))).toEqual([]); // 한 번 나타난 뒤 사라지지 않는다
+ expect(aCalls).toBe(2);
+ await expect(tape).toContainText('10:09:58');
+});

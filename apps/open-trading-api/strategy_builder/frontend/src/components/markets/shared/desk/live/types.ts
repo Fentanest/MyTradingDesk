@@ -579,8 +579,8 @@ export type DeskLiveSnapshot = {
   book: DeskLiveBookSnapshot | null;
   /** 선택 종목 체결 테이프(최대 60행). 스트림 미개통이면 null. */
   tape: DeskTrade[] | null;
-  /** 초기 체결 목록을 못 채웠을 때의 고정 사유(미제공·조회 실패·기록 없음). 채웠으면 null. */
-  tapeNote: string | null;
+  /** 초기 체결 목록 안내(정상 안내 notice / 조회 실패 failed, 고정 문구). 안내가 없으면 null. */
+  tapeNote: import("./recent-trades").TapeNote | null;
   /** 차트 틱 버스 — identity 고정. */
   ticks: DeskTickSource;
   /** 마지막으로 **적용한** 시세/호가 프레임 시각(ms). 0=아직 없음. */

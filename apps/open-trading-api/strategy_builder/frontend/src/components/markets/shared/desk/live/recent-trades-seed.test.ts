@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { enterTapeContext } from "./recent-trades";
+import { enterTapeContext, rememberTapeNote, type TapeNote } from "./recent-trades";
 import { createTapeReducer } from "./stream";
 
 const row = (tradeTime: string, price: number, qty: number, tradingDate: string | null = null) => ({ price, qty, tradeTime, tradingDate });
@@ -78,4 +78,18 @@ test("[검수 반례 B1] 조회 완료 A → 조회 중 B → A 복귀: A 는 �
   assert.equal(enterTapeContext(store, "A", make), "reset-and-fetch"); // 끝나기 전에 A 복귀 → 새 리듀서, 다시 읽는다
   assert.equal(store.seededKey, "");
   assert.equal(enterTapeContext(store, "A", make), "fetch"); // 같은 문맥에서 아직 못 읽었으면(취소됨) 다시 시도
+});
+
+test("[검수 관찰] 같은 종목·축 재진입은 새 결과가 올 때까지 그 문맥의 마지막 안내를 유지하고, 다른 문맥은 비운다", () => {
+  // 훅(useDeskLiveData)과 같은 규칙: 문맥 진입(reset)마다 안내 = notes.get(key) ?? null, 결과가 오면 rememberTapeNote.
+  const store = { key: "", seededKey: "", reducer: createTapeReducer() };
+  const notes = new Map<string, TapeNote | null>();
+  const shown: (string | null)[] = [];
+  const enter = (key: string) => { if (enterTapeContext(store, key, createTapeReducer) === "reset-and-fetch") shown.push(notes.get(key)?.text ?? null); };
+  const A: TapeNote = { kind: "notice", text: "A 안내" }, A2: TapeNote = { kind: "failed", text: "A 실패" };
+  enter("A"); shown.push(rememberTapeNote(notes, "A", A).text);
+  enter("B"); // B 조회 중(결과 없음)
+  enter("A"); // 대기 중에도 A 의 안내가 그대로
+  shown.push(rememberTapeNote(notes, "A", A2).text); // 새 결과가 오면 그것으로 바뀐다
+  assert.deepEqual(shown, [null, "A 안내", null, "A 안내", "A 실패"]);
 });

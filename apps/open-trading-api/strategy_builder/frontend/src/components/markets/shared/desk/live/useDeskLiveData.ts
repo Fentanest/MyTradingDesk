@@ -77,7 +77,7 @@ import {
 import { deskPortfolioQuoteCodes } from "./account-live";
 import { deriveOrderbookStrength, ladderSpread } from "./orderbook";
 import { createTapeReducer } from "./stream";
-import { TAPE_SEED_NOTE, enterTapeContext, tapeSeedNote } from "./recent-trades";
+import { TAPE_SEED_FAILED, enterTapeContext, rememberTapeNote, tapeSeedNote, type TapeNote } from "./recent-trades";
 import { quoteLookupErrorFor, useQuoteOnlyStream } from "./useQuoteOnlyStream";
 import { loadDeskRelativeStrength, mergeDeskRelativeStrength } from "./relative-strength-source";
 import { DESK_HTTP_TIMEOUT_MS, STOCK_INFO_HTTP_TIMEOUT_MS, US_CHART_HTTP_TIMEOUT_MS, deskDomainTimeoutMs, withDeskRequestTimeout } from "./request-timeout";
@@ -256,7 +256,7 @@ type LiveState = {
   sparkBasisByCode?: Record<string,{date:string;session?:string}>;
   book: DeskLiveBookSnapshot | null;
   tape: DeskTrade[] | null;
-  tapeNote: string | null;
+  tapeNote: TapeNote | null;
   quoteFrameAt: number;
   bookFrameAt: number;
   bookReceivedOnConnection: boolean;
@@ -1401,7 +1401,7 @@ export function useDeskLiveData({
   // 새로 만든다. 안 그러면 업틱/다운틱 방향이 이전 종목 가격 기준으로 남고,
   // 이전 세션 체결 행이 새 탭에 섞인다(규칙 12). 연결을 끊지 않고 리듀서만
   // 갈아 끼우는 게 이 구조의 요점이다.
-  const [tapeStore] = useState(() => ({ key: "", seededKey: "", reducer: createTapeReducer() }));
+  const [tapeStore] = useState(() => ({ key: "", seededKey: "", reducer: createTapeReducer(), notes: new Map<string, TapeNote | null>() }));
 
 
   const applyQuoteFrames = useCallback(
@@ -1742,10 +1742,11 @@ export function useDeskLiveData({
     const key = streamContextKey;
     const entered = enterTapeContext(tapeStore, key, createTapeReducer);
     if (entered === "skip") return;
-    if (entered === "reset-and-fetch") setLiveState((prev) => ({ ...prev, tape: null, tapeNote: null }));
+    // 문맥이 바뀌면 목록은 새로 채운다(B1). 안내는 같은 문맥 키의 마지막 안내를 새 결과가 올 때까지 유지한다.
+    if (entered === "reset-and-fetch") setLiveState((prev) => ({ ...prev, tape: null, tapeNote: tapeStore.notes.get(key) ?? null }));
     let cancelled = false;
     const controller = new AbortController();
-    const note = (tapeNote: string | null) => setLiveState((prev) => ({ ...prev, tapeNote }));
+    const note = (tapeNote: TapeNote | null) => setLiveState((prev) => ({ ...prev, tapeNote: rememberTapeNote(tapeStore.notes, key, tapeNote) }));
     adapter
       .fetchRecentTrades({ code, exchange, session: sessionRef.current, timeframe: timeframeRef.current, signal: controller.signal })
       .then((result) => {
@@ -1755,20 +1756,20 @@ export function useDeskLiveData({
         if (result.status === "unsupported") return note(tapeNote);
         if (result.status === "empty") {
           // 완전한 응답에 체결이 없다 — 빈 목록이되 사유를 밝힌다(이미 받은 실시간 체결은 그대로).
-          setLiveState((prev) => ({ ...prev, tape: tapeStore.reducer.rows(), tapeNote }));
+          setLiveState((prev) => ({ ...prev, tape: tapeStore.reducer.rows(), tapeNote: rememberTapeNote(tapeStore.notes, key, tapeNote) }));
           return;
         }
         // 불완전(더 있음·연속 여부 불명)은 「체결 없음」으로 두지 않는다 — 얻은 행이 없으면 안내만 하고 목록을 비우지 않는다.
         if (result.rows.length === 0) return note(tapeNote);
         tapeStore.reducer.seed(result.rows);
         const rows = tapeStore.reducer.rows();
-        setLiveState((prev) => ({ ...prev, tape: rows, tapeNote }));
+        setLiveState((prev) => ({ ...prev, tape: rows, tapeNote: rememberTapeNote(tapeStore.notes, key, tapeNote) }));
         setStatus((prev) => ({ ...prev, tape: { origin: "live", syncedAt: nowTimeLabel() } }));
       })
       .catch(() => {
         if (cancelled || tapeStore.key !== key) return;
         tapeStore.seededKey = key;
-        note(TAPE_SEED_NOTE.failed);
+        note(TAPE_SEED_FAILED);
       });
     return () => {
       cancelled = true;

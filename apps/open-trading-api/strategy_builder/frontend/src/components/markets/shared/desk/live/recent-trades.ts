@@ -26,11 +26,17 @@ export const TAPE_SEED_NOTE = {
   continuation_unknown: "증권사 응답의 연속 여부를 확인할 수 없어 초기 체결 목록이 전부인지 알 수 없습니다 — 이전 체결이 더 있을 수 있습니다. 이후는 새 체결로 이어집니다.",
 } as const;
 
-/** 초기 목록 결과의 고정 안내 문구(ok 는 없음). 훅과 화면 시험이 같은 규칙을 쓴다. */
-export function tapeSeedNote(result: RecentTradesResult): string | null {
-  if (result.status === "incomplete") return TAPE_SEED_NOTE[result.reason];
+/**
+ * 체결 패널 안내. 종류가 표시 양식을 정한다 — notice(정상 결과의 중립 안내)와 failed(조회 실패, 데스크
+ * 공용 실패 양식)는 문구가 아니어도 구별된다. 문구는 위 고정 문구만 쓴다.
+ */
+export type TapeNote = { kind: "notice" | "failed"; text: string };
+export const TAPE_SEED_FAILED: TapeNote = { kind: "failed", text: TAPE_SEED_NOTE.failed };
+
+/** 초기 목록 결과의 고정 안내(ok 는 없음). 성공한 조회의 결과는 모두 정상 안내다. 훅과 화면 시험이 같은 규칙을 쓴다. */
+export function tapeSeedNote(result: RecentTradesResult): TapeNote | null {
   if (result.status === "ok") return null;
-  return TAPE_SEED_NOTE[result.status];
+  return { kind: "notice", text: result.status === "incomplete" ? TAPE_SEED_NOTE[result.reason] : TAPE_SEED_NOTE[result.status] };
 }
 
 type Wire = {
@@ -58,6 +64,15 @@ export function enterTapeContext<R>(
     return "reset-and-fetch";
   }
   return store.seededKey === key ? "skip" : "fetch";
+}
+
+/**
+ * 같은 종목·축(같은 문맥 키)으로 다시 들어오면 새 조회 결과가 올 때까지 그 문맥의 마지막 안내를 유지한다
+ * (없어졌다 다시 나타나지 않게). 다른 문맥이면 그 문맥에 남은 안내가 없으므로 비운다. 새 결과가 오면 바꾼다.
+ */
+export function rememberTapeNote(notes: Map<string, TapeNote | null>, key: string, note: TapeNote | null): TapeNote | null {
+  notes.set(key, note);
+  return note;
 }
 
 export async function fetchDeskRecentTrades(

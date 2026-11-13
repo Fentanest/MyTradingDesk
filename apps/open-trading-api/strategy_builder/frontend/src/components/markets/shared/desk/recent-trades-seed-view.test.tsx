@@ -4,7 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { DeskTape } from "./DeskPanels";
 import { KR_PRESENTATION, US_PRESENTATION } from "./presentation";
-import { fetchDeskRecentTrades, tapeSeedNote, TAPE_SEED_NOTE } from "./live/recent-trades";
+import { fetchDeskRecentTrades, tapeSeedNote, TAPE_SEED_FAILED, TAPE_SEED_NOTE } from "./live/recent-trades";
 import { createTapeReducer } from "./live/stream";
 import type { DeskLiveContext } from "./live/types";
 
@@ -65,5 +65,22 @@ test("사유 없는 incomplete 는 무엇이 불완전한지 추정하지 않고
     await assert.rejects(fetchDeskRecentTrades(ctx, "kr", "010950"), /형식 오류/);
   } finally {
     globalThis.fetch = original;
+  }
+});
+
+// [검수 반례 C3] 정상 안내와 조회 실패는 문구가 아니어도 구별된다: 역할·양식 class·색이 다르다(국장·미장 공용 DeskTape).
+test("정상 안내(중립 캡션 role=status)와 조회 실패(공용 실패 양식 role=alert)는 역할·양식이 다르다", () => {
+  for (const P of [KR_PRESENTATION, US_PRESENTATION]) {
+    const trades = [{ t: "14:17:15", px: 60600, qty: 1, side: "매수" }] as never; // 실패 때도 실시간 행은 보인다
+    const tag = (note: Parameters<typeof DeskTape>[0]["note"]) => {
+      const html = renderToStaticMarkup(createElement(DeskTape, { presentation: P, trades, note, status: { phase: "live" } as never }));
+      const m = html.match(/<p[^>]*data-desk-tape-note="[^"]*"[^>]*>/);
+      assert.ok(m, html);
+      return m[0];
+    };
+    const notice = tag(tapeSeedNote({ status: "incomplete", reason: "more_available", rows: [] }));
+    const failed = tag(TAPE_SEED_FAILED);
+    assert.match(notice, /role="status"/); assert.match(notice, /class="ds-caption"/); assert.doesNotMatch(notice, /ds-down-text/);
+    assert.match(failed, /role="alert"/); assert.match(failed, /class="ds-data-md"/); assert.match(failed, /color:var\(--ds-down-text\)/);
   }
 });
