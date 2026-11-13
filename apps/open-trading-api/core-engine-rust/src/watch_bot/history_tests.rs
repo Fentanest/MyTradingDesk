@@ -1407,7 +1407,7 @@ async fn sw_p17_daily_context_actual_count_warmup_and_session_close() {
         plan, symbol: "005930", base_timeframe: "1d", base_candles: candles,
         market_session: Some("J"), feed_batch: None, now,
     }, None);
-    let closed = "2026-10-02T16:00:00Z".parse().unwrap(); // UTC date +16h, exact non-calendar close
+    let closed = "2026-10-02T21:00:00Z".parse().unwrap(); // next calendar day KST06:00, exact non-calendar boundary
     run(&plan, &bars, closed).await.unwrap();
     let error = run(&plan, &bars[25..], closed).await.unwrap_err();
     assert_eq!(error, "봉 부족(확보 240봉)");
@@ -1416,7 +1416,7 @@ async fn sw_p17_daily_context_actual_count_warmup_and_session_close() {
     run(&plan, &bars[24..], closed).await.unwrap();
     let forming = "2026-10-02T01:00:00Z".parse().unwrap();
     assert_eq!(run(&plan, &bars[24..], forming).await.unwrap_err(), "봉 부족(확보 240봉)");
-    assert_eq!(run(&plan, &bars[24..], "2026-10-02T15:59:59Z".parse().unwrap()).await.unwrap_err(), "봉 부족(확보 240봉)");
+    assert_eq!(run(&plan, &bars[24..], "2026-10-02T20:59:59Z".parse().unwrap()).await.unwrap_err(), "봉 부족(확보 240봉)");
     // US D uses the official regular venue even when the selected session is after.
     assert_eq!(closed_daily_prefix_len("after", "2026-10-03T01:00:00Z".parse().unwrap(), &bars).unwrap(), 265);
     assert_eq!(closed_daily_prefix_len("regular", "2026-10-02T15:00:00Z".parse().unwrap(), &bars).unwrap(), 264);
@@ -1446,10 +1446,10 @@ async fn degate_current_period_stays_forming_for_history_consumer() {
     let url=format!("http://{}",listener.local_addr().unwrap());
     let server=tokio::spawn(async move{axum::serve(listener,app).await.unwrap();});
     let state=crate::series_fetch::tests::n7f_test_state(&root,&url);
-    let before="2026-10-02T15:59:59Z".parse().unwrap();
+    let before="2026-10-02T20:59:59Z".parse().unwrap();
     let previous=Candle::new("2026-10-01T00:00:00Z".parse::<chrono::DateTime<Utc>>().unwrap().timestamp(),100.0,100.0,100.0,100.0,4.0);
     assert_eq!(healthy_candles(&state,"005930","self","1d","J",before,1,None).await.unwrap(),vec![previous]);
-    let closed=healthy_candles(&state,"005930","self","1d","J","2026-10-02T16:00:00Z".parse().unwrap(),1,None).await.unwrap();
+    let closed=healthy_candles(&state,"005930","self","1d","J","2026-10-02T21:00:00Z".parse().unwrap(),1,None).await.unwrap();
     assert_eq!(closed,vec![previous,Candle::new("2026-10-02T00:00:00Z".parse::<chrono::DateTime<Utc>>().unwrap().timestamp(),200.0,200.0,200.0,200.0,5.0)]);
     server.abort();let _=server.await;std::fs::remove_dir_all(root).unwrap();
 }

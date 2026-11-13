@@ -262,6 +262,9 @@ struct Saved {
     first_supplied_ts: Option<i64>,
     #[serde(default)]
     krx_finality_version: u8,
+    /// Per-row provider receipt, never file mtime or request time.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    received_at: BTreeMap<i64, DateTime<Utc>>,
 }
 #[cfg(test)]
 #[derive(Clone, Debug)]
@@ -518,7 +521,7 @@ pub(crate) fn bar_timing(key: &Key, ts: i64) -> Result<(i64, i64)> {
         let (start, end) = crate::candle_expectations::Timeframe::parse(&key.timeframe)?.bounds(date)?;
         let midnight = |d: NaiveDate| d.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
         let end_at = if key.market == "kr" {
-            midnight(end) + 16 * 3600
+            midnight(end) + if finality::applies(key) { finality::KR_STOCK_FINALITY_OFFSET } else { 16 * 3600 }
         } else {
             use chrono::Datelike;
             chrono_tz::America::New_York.with_ymd_and_hms(end.year(), end.month(), end.day(), 16, 0, 0)
@@ -537,10 +540,16 @@ pub(crate) fn bar_timing(key: &Key, ts: i64) -> Result<(i64, i64)> {
 }
 
 fn observed_bar(request: &Request, candle: Candle) -> Result<Bar> {
+    observed_bar_received(request, candle, None)
+}
+
+fn observed_bar_received(request: &Request, candle: Candle, received_at: Option<DateTime<Utc>>) -> Result<Bar> {
     let at = request.as_of.timestamp();
     let (start, settlement_at) = bar_timing(&request.key, candle.ts)?;
     Ok(Bar { candle, settlement_at,
-        state: if at >= settlement_at { PeriodState::Closed } else { PeriodState::Forming },
+        state: if at >= settlement_at && (!finality::applies(&request.key)
+            || received_at.is_some_and(|received| received.timestamp() >= settlement_at))
+            { PeriodState::Closed } else { PeriodState::Forming },
         current_bar: at >= start && at < settlement_at })
 }
 
@@ -808,6 +817,21 @@ async fn read_owned<P: provider::Provider>(
             .to
             .max(provider::bar_date(&request.key, anchors[0].ts)?);
     }
+    // Receipt-less legacy rows cannot be promoted by file age. Reacquire
+    // their existing span once, even when a display asks only for the tail.
+    // Ordinary proven caches retain the existing latest-two overlap query.
+    if finality::applies(&request.key) {
+        if let Some(stored) = &saved {
+            for candle in &stored.bars {
+                let (_, boundary) = bar_timing(&request.key, candle.ts)?;
+                if boundary <= request.as_of.timestamp()
+                    && stored.received_at.get(&candle.ts).is_none_or(|at| at.timestamp() < boundary)
+                {
+                    query.from = query.from.min(provider::bar_date(&request.key, candle.ts)?);
+                }
+            }
+        }
+    }
     let mut calls = 0;
     let mut batch = match p.fetch(&query, &mut calls).await {
         Ok(b) => b,
@@ -925,6 +949,13 @@ async fn read_owned<P: provider::Provider>(
     } else {
         None
     };
+    let mut received_at = saved.as_ref().map(|s| s.received_at.clone()).unwrap_or_default();
+    if finality::applies(&request.key) {
+        for ts in batch.bars.keys() {
+            received_at.remove(ts);
+            if let Some(received) = batch.received_at { received_at.insert(*ts, received); }
+        }
+    }
     let mut merged: BTreeMap<i64, Candle> = saved
         .map(|s| s.bars.into_iter().map(|c| (c.ts, c)).collect())
         .unwrap_or_default();
@@ -937,7 +968,7 @@ async fn read_owned<P: provider::Provider>(
     for c in merged.values() {
         let date = provider::bar_date(&request.key, c.ts)?;
         if (request.from..=request.to).contains(&date) {
-            response.bars.push(observed_bar(request, *c)?);
+            response.bars.push(observed_bar_received(request, *c, received_at.get(&c.ts).copied())?);
             response.continuity.push(Continuity { ts: c.ts, state: Health::Healthy });
         }
     }
@@ -989,6 +1020,7 @@ async fn read_owned<P: provider::Provider>(
     if bars.len() > MAX_BARS {
         bars.drain(..bars.len() - MAX_BARS);
     }
+    received_at.retain(|ts, _| bars.iter().any(|c| c.ts == *ts));
     if batch.failure.is_none() || !batch.bars.is_empty() {
     save_observed(
         &dir,
@@ -999,7 +1031,8 @@ async fn read_owned<P: provider::Provider>(
             pending_before,
             covered_from,
             first_supplied_ts,
-            krx_finality_version: if finality::applies(&request.key) { 1 } else { 0 },
+            krx_finality_version: if finality::applies(&request.key) { 2 } else { 0 },
+            received_at,
         },
         latest_observed.or(previous_observed),
     )?;

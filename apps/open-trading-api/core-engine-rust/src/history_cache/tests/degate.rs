@@ -99,7 +99,7 @@ fn degate_cache_load_quarantines_invalid_row_with_coordinate_diagnostic() {
     let invalid = Candle::new(ts + 180, 20.0, 31.0, 21.0, 30.0, 3.0);
     let last = candle(ts + 360, 40.0);
     let saved = Saved { key: key.clone(), bars: vec![first, invalid, last],
-        pending_before: None, covered_from: None, first_supplied_ts: Some(ts), krx_finality_version: 0 };
+        pending_before: None, covered_from: None, first_supplied_ts: Some(ts), krx_finality_version: 0, received_at: BTreeMap::new(), };
     save(path.parent().unwrap(), &path, &saved).unwrap();
     let original = std::fs::read(&path).unwrap();
     let capture = Capture(Arc::new(std::sync::Mutex::new(Vec::new())));
@@ -189,13 +189,13 @@ async fn degate_ls_keeps_normal_rows_when_one_wire_number_is_invalid() {
 fn degate_month_end_visibility_keeps_the_provider_label() {
     let mut r = request("M");
     let c = candle("2026-09-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp(), 100.0);
-    r.as_of = "2026-09-30T15:59:59Z".parse().unwrap();
+    r.as_of = "2026-09-30T20:59:59Z".parse().unwrap();
     let forming = observed_bar(&r, c).unwrap();
     assert_eq!(forming.candle.ts, c.ts);
     assert_eq!(forming.state, PeriodState::Forming);
     assert!(forming.current_bar);
-    r.as_of = "2026-09-30T16:00:00Z".parse().unwrap();
-    let closed = observed_bar(&r, c).unwrap();
+    r.as_of = "2026-09-30T21:00:00Z".parse().unwrap();
+    let closed = observed_bar_received(&r, c, Some(r.as_of)).unwrap();
     assert_eq!(closed.settlement_at, r.as_of.timestamp());
     assert_eq!(closed.state, PeriodState::Closed);
     assert!(!closed.current_bar);
@@ -277,7 +277,7 @@ async fn degate_calendar_import_failure_does_not_propagate_to_history() {
     assert!(crate::wts_calendar::load(root.root()).is_err());
     let mut r = request("M"); r.from = "2026-09-01".parse().unwrap(); r.min_bars = 1;
     let candle = Candle::new("2026-09-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp(),20.0,31.0,19.0,30.0,3.0);
-    let mut p = Fixture::new(vec![Ok(Batch { bars: [(candle.ts,candle)].into(), ..Default::default() })]);
+    let mut p = Fixture::new(vec![Ok(Batch { bars: [(candle.ts,candle)].into(), received_at: Some(r.as_of), ..Default::default() })]);
     let response = read(root.root(), &r, &mut p).await.unwrap();
     assert_eq!(response.provider_calls, 1);
     assert!(response.verified);

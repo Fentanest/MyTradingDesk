@@ -86,7 +86,7 @@ pub(super) fn persist_received(root: &str, request: &Request, batch: &provider::
     if bars.len() > MAX_BARS { bars.drain(..bars.len() - MAX_BARS); }
     if !bars.is_empty() {
         save(&dir, &path, &Saved { key: request.key.clone(), bars: bars.clone(),
-            pending_before: pending, covered_from: None, first_supplied_ts, krx_finality_version: 0 })?;
+            pending_before: pending, covered_from: None, first_supplied_ts, krx_finality_version: 0, received_at: BTreeMap::new(), })?;
     }
     Ok(bars)
 }
