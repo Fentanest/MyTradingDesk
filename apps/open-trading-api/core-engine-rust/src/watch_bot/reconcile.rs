@@ -138,24 +138,18 @@ pub(super) fn mark_live_order_intent_unknown(
         .iter_mut()
         .find(|fill| fill.client_intent_id.as_deref() == Some(intent_id))
         .ok_or_else(|| "저장된 주문 기록을 찾을 수 없습니다".to_string())?;
-    let rejected = error.contains("(rt_cd=") || error.contains(", rt_cd=") || error.starts_with("submission_rejected:") || error.starts_with("submission_not_sent:");
-    fill.reconciliation_status = Some(if rejected { "rejected" } else { "submission_unknown" }.to_string());
-    if rejected {
+    let outcome = super::order_outcome::error_outcome(error);
+    let terminal = matches!(outcome, super::order_outcome::Outcome::Rejected(_) | super::order_outcome::Outcome::NotSent);
+    fill.reconciliation_status = Some(super::order_outcome::status(&outcome).into());
+    if terminal {
         fill.remaining_quantity = Some(0);
         if let Some(slot) = &mut fill.buy_slot {
             if slot.state == super::model::WatchBotBuySlotState::Reserved { slot.state = super::model::WatchBotBuySlotState::Released; }
         }
     }
     fill.reconciled_at = Some(now_rfc3339());
-    tracing::warn!(%intent_id, %error, rejected, "live order submission failed");
-    let message = if error.starts_with("submission_not_sent:") {
-        "주문을 보내지 못했습니다"
-    } else if rejected {
-        "증권사가 주문을 거부했습니다"
-    } else {
-        "주문 전송 결과를 알 수 없어 주문 내역을 확인할 때까지 다시 보내지 않습니다"
-    }
-    .to_string();
+    tracing::warn!(%intent_id, %error, terminal, "live order submission failed");
+    let message = super::order_outcome::message(&outcome).to_string();
     fill.note = Some(match fill.note.take() {
         Some(note) if !note.trim().is_empty() => format!("{note}; {message}"),
         _ => message,

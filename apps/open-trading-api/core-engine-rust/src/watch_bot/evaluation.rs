@@ -805,6 +805,7 @@ impl WatchBotManager {
                             ));
                         }
                         cancel_broker_stop(
+                            &state.data_root,
                             &state.http,
                             execution_mode_enum,
                             creds,
@@ -816,6 +817,7 @@ impl WatchBotManager {
                         .await
                     } else {
                         cancel_gateway_broker_stop(
+                            &state.data_root,
                             &state.http,
                             &state.gateway_internal_url,
                             user_id,
@@ -2617,6 +2619,12 @@ impl WatchBotManager {
                 .count() as u64;
 
             for candidate in pending_orders {
+                // Candidates were collected before submission. A previous
+                // response in this same cycle may have become unknown; use
+                // the existing durable-intent gate before any next mutation.
+                if !updated.config.dry_run && has_unresolved_live_order_intent(&updated.fills) {
+                    break;
+                }
                 let today = super::portfolio_risk::market_date_key(Utc::now().timestamp(), money);
                 let row = &mut next_rows[candidate.row_index];
                 if matches!(candidate.signal_label, "PROTECTIVE_SELL" | "FORCE_SELL" | "PROTECT_TRAIL" | "PROTECT_PROFIT")
@@ -3355,6 +3363,7 @@ impl WatchBotManager {
                 let _transport_stage = enter(Stage::OrderTransport);
                 let live_order = if execution_capabilities.submit == super::execution_policy::OrderAdapter::GatewayOverseas {
                     submit_gateway_overseas_order(
+                        &state.data_root,
                         &state.http,
                         &state.gateway_internal_url,
                         user_id,
@@ -3370,6 +3379,7 @@ impl WatchBotManager {
                     .await
                 } else if execution_capabilities.submit == super::execution_policy::OrderAdapter::GatewayDomestic {
                     submit_gateway_live_order(
+                        &state.data_root,
                         &state.http,
                         &state.gateway_internal_url,
                         user_id,
@@ -3430,13 +3440,12 @@ impl WatchBotManager {
                         cndt_pric: None,
                         excg_id: excg_id.clone(),
                     };
-                    kis_rest::submit_order(&state.http, execution_mode_enum, creds, &order)
-                        .await
-                        .map_err(|err| err.to_string())
+                    super::order_outcome::native(std::path::Path::new(&state.data_root),
+                        kis_rest::submit_order(&state.http, execution_mode_enum, creds, &order).await)
                 };
                 let live_order_id = live_order.and_then(|payload| {
                     let order_id = extract_broker_order_id(&payload).ok_or_else(|| {
-                        "증권사가 주문을 받았지만 주문번호를 돌려주지 않았습니다".to_string()
+                        "접수 여부 미확인 · 유효한 주문번호가 없습니다".to_string()
                     })?;
                     Ok((order_id, extract_broker_org_no(&payload)))
                 });
@@ -3510,6 +3519,7 @@ impl WatchBotManager {
                                     match (kis_creds.as_ref(), kis_account.as_ref()) {
                                         (Some(creds), Some((acc, prod))) => {
                                             place_broker_stop(
+                                                &state.data_root,
                                                 &state.http,
                                                 execution_mode_enum,
                                                 creds,
@@ -3527,6 +3537,7 @@ impl WatchBotManager {
                                     // 키움: 게이트웨이 경유 보호 스톱 SELL(trde_tp=28 + cond_uv=stop).
                                     // org_no는 없음(키움 취소는 종목+주문번호로 충분).
                                     submit_gateway_live_order(
+                                        &state.data_root,
                                         &state.http,
                                         &state.gateway_internal_url,
                                         user_id,
@@ -3544,19 +3555,9 @@ impl WatchBotManager {
                                         None,
                                     )
                                     .await
-                                    .and_then(|payload| {
-                                        let ono = payload
-                                            .get("data")
-                                            .and_then(|d| d.get("order_id"))
-                                            .and_then(|v| v.as_str())
-                                            .unwrap_or_default()
-                                            .to_string();
-                                        if ono.is_empty() {
-                                            Err("스톱 주문번호 미회신".to_string())
-                                        } else {
-                                            Ok((ono, String::new()))
-                                        }
-                                    })
+                                    .and_then(|payload| extract_broker_order_id(&payload)
+                                        .map(|id| (id, String::new()))
+                                        .ok_or_else(|| "보호 주문 접수 여부 미확인 · 유효한 주문번호가 없습니다".to_string()))
                                 };
                                 match placed {
                                     Ok((ono, org)) => {
@@ -3645,17 +3646,15 @@ impl WatchBotManager {
                             )
                             .await?;
                         row.last_order_action = Some(candidate.signal_label.to_string());
-                        row.last_order_status = Some("submission_unknown".to_string());
-                        row.last_order_message = Some(
-                            "주문 전송 결과를 확인하지 못해 주문 내역을 확인할 때까지 다시 보내지 않습니다"
-                                .to_string(),
-                        );
-                        updated.runtime.total_failures += 1;
-                        super::portfolio_risk::push_order_attempt(
-                            &mut updated.runtime.order_attempts,
-                            action,
-                            "unknown",
-                        );
+                        let outcome = super::order_outcome::error_outcome(&err);
+                        row.last_order_status = Some(super::order_outcome::status(&outcome).into());
+                        row.last_order_message = Some(super::order_outcome::message(&outcome).into());
+                        if let Some(status) = super::order_outcome::attempt_status(&outcome) {
+                            updated.runtime.total_failures += 1;
+                            super::portfolio_risk::push_order_attempt(
+                                &mut updated.runtime.order_attempts, action, status,
+                            );
+                        }
                         updated.runtime.last_error = Some(err.to_string());
                         push_event(
                             &mut updated.events,
@@ -3664,7 +3663,7 @@ impl WatchBotManager {
                                 "error",
                                 Some(&row.code),
                                 Some(&row.name),
-                                "주문 결과 미확인 — 주문 내역 확인 전 재전송 안 함".to_string(),
+                                super::order_outcome::message(&outcome).into(),
                                 false,
                                 None,
                             ),
@@ -3821,29 +3820,7 @@ fn mark_account_unconfirmed(job: &mut WatchBotPersistedJob) {
 }
 
 fn extract_broker_order_id(payload: &serde_json::Value) -> Option<String> {
-    let paths = [
-        &["data", "order_id"][..],
-        &["data", "order_no"][..],
-        &["output", "ODNO"][..],
-        &["output", "odno"][..],
-        &["kiwoom", "ord_no"][..],
-        &["kiwoom", "ordno"][..],
-        &["ls", "OrdNo"][..],
-        &["ls", "ordno"][..],
-        &["toss", "orderId"][..],
-    ];
-    paths.into_iter().find_map(|path| {
-        let value = path
-            .iter()
-            .try_fold(payload, |value, key| value.get(*key))?;
-        match value {
-            serde_json::Value::String(text) if !text.trim().is_empty() => {
-                Some(text.trim().to_string())
-            }
-            serde_json::Value::Number(number) => Some(number.to_string()),
-            _ => None,
-        }
-    })
+    super::order_outcome::accepted_order_id(payload)
 }
 
 fn extract_broker_org_no(payload: &serde_json::Value) -> Option<String> {
@@ -4029,6 +4006,7 @@ async fn n18_kis_credentials(
 /// + 동일가 지정가. 응답에서 (주문번호 ODNO, 거래소조직번호 KRX_FWDG_ORD_ORGNO)를 돌려
 /// OCO 취소에 쓴다.
 async fn place_broker_stop(
+    data_root: &str,
     client: &reqwest::Client,
     mode: kis_rest::Mode,
     creds: &kis_rest::Credentials,
@@ -4053,21 +4031,11 @@ async fn place_broker_stop(
         cndt_pric: Some(stop_price),
         excg_id: "KRX".to_string(),
     };
-    let v = kis_rest::submit_order(client, mode, creds, &order)
-        .await
-        .map_err(|e| e.to_string())?;
-    let out = v.get("output");
-    let pick = |o: Option<&serde_json::Value>, a: &str, b: &str| -> String {
-        o.and_then(|o| o.get(a).or_else(|| o.get(b)))
-            .and_then(|x| x.as_str())
-            .unwrap_or_default()
-            .to_string()
-    };
-    let odno = pick(out, "ODNO", "odno");
-    let org = pick(out, "KRX_FWDG_ORD_ORGNO", "krx_fwdg_ord_orgno");
-    if odno.is_empty() {
-        return Err("증권사가 보호 주문을 받았지만 주문번호를 돌려주지 않았습니다".to_string());
-    }
+    let v = super::order_outcome::native(std::path::Path::new(data_root),
+        kis_rest::submit_order(client, mode, creds, &order).await)?;
+    let odno = extract_broker_order_id(&v)
+        .ok_or_else(|| "보호 주문 접수 여부 미확인 · 유효한 주문번호가 없습니다".to_string())?;
+    let org = extract_broker_org_no(&v).unwrap_or_default();
     Ok((odno, org))
 }
 
@@ -4092,6 +4060,7 @@ fn broker_stop_cancel_request(
 
 /// 잔류 보호 스톱 취소 결과를 상위 SELL 게이트에 전달한다.
 async fn cancel_broker_stop(
+    data_root: &str,
     client: &reqwest::Client,
     mode: kis_rest::Mode,
     creds: &kis_rest::Credentials,
@@ -4102,13 +4071,8 @@ async fn cancel_broker_stop(
 ) -> Result<(), String> {
     let _transport_stage = enter(Stage::OrderTransport);
     let cancel = broker_stop_cancel_request(account, product_code, order_no, org_no);
-    kis_rest::submit_cancel(client, mode, creds, &cancel)
-        .await
-        .and_then(|payload| {
-            if payload.get("rt_cd").and_then(serde_json::Value::as_str) == Some("0") { Ok(()) }
-            else { Err(anyhow::anyhow!("한국투자증권 취소 응답에서 취소 성공을 확인하지 못했습니다")) }
-        })
-        .map_err(|e| e.to_string())
+    super::order_outcome::native(std::path::Path::new(data_root),
+        kis_rest::submit_cancel(client, mode, creds, &cancel).await).map(|_| ())
 }
 
 /// 잔류 보호 스톱 취소(OCO)를 브로커별로 라우팅한다: KIS는 코어 직결(cancel_broker_stop),
@@ -4129,11 +4093,11 @@ async fn cancel_broker_stop_any(
     let _transport_stage = enter(Stage::OrderTransport);
     let result = if execution_provider == "kis" {
         match (creds, account) {
-            (Some(creds), Some((acc, prod))) => cancel_broker_stop(&state.http, mode, creds, acc, prod, order_no, &org_no).await,
+            (Some(creds), Some((acc, prod))) => cancel_broker_stop(&state.data_root, &state.http, mode, creds, acc, prod, order_no, &org_no).await,
             _ => return super::protect_ledger::StopCancelResult::Failed("KIS 취소 자격/계좌 미확인".into()),
         }
     } else {
-        cancel_gateway_broker_stop(&state.http, &state.gateway_internal_url, user_id, execution_profile, execution_provider, order_no, code, 0, &org_no).await
+        cancel_gateway_broker_stop(&state.data_root, &state.http, &state.gateway_internal_url, user_id, execution_profile, execution_provider, order_no, code, 0, &org_no).await
     };
     super::protect_ledger::StopCancelResult::from_result(result)
 }

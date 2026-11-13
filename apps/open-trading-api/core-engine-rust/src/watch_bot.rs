@@ -49,6 +49,7 @@ mod market;
 mod model;
 mod observation;
 mod observation_inputs;
+mod order_outcome;
 mod ownership;
 mod persistence;
 pub(crate) use persistence::checkpoint_workspace;
