@@ -1,3 +1,4 @@
+import "@/test-support/network-isolation";
 import { domainScopeSession, KR_RULES, US_RULES } from "./market-rules";
 import assert from 'node:assert/strict';
 import test from 'node:test';

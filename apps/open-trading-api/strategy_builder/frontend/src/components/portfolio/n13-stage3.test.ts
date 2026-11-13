@@ -1,3 +1,4 @@
+import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { cashBasisLabel,decimalDirection,decimalMoney,decimalPercent,decimalText,stableAccountLabels,performanceRecordLabel,publicPerformanceLabel } from "./native-display";

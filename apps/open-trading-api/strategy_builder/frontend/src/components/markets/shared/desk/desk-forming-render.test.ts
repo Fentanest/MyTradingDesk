@@ -3,6 +3,7 @@
  * overlay slot, indicator exclusion and session-transition atomicity.
  * Pure render data only; the actual browser is R3-6b.
  */
+import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";

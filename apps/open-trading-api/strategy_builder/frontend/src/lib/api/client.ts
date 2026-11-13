@@ -33,12 +33,7 @@ import {
 } from "./web-session";
 
 // P1: Frontend 3000 → API Gateway 2997
-// Node 시험 실행기(`node --test`, NODE_TEST_CONTEXT)에서 주소가 주어지지 않으면 닫힌 주소를 쓴다. 그렇지 않으면
-// 브라우저 밖 기본값(client-core: 127.0.0.1:2997 = 이 호스트의 가동 게이트웨이)으로 새는 시험 스트림·요청이
-// 실제 서비스에 붙는다. 브라우저·Next 서버에는 NODE_TEST_CONTEXT 가 없어 런타임 기본값은 그대로다.
-const NODE_TEST_RUNNER_CLOSED_API_BASE = "http://127.0.0.1:1";
-const API_BASE = process.env.NEXT_PUBLIC_API_URL ||
-  (typeof process !== "undefined" && process.env?.NODE_TEST_CONTEXT ? NODE_TEST_RUNNER_CLOSED_API_BASE : "");
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
 export const TRADE_MODE_STORAGE_KEY = "kis-auth-mode";
 export const USER_ID_STORAGE_KEY = "kis-auth-user-id";
 export const REALTIME_USER_ID_STORAGE_KEY = "kis-realtime-user-id";

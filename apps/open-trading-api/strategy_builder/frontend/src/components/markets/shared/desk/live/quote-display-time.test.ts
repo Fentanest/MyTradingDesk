@@ -1,3 +1,4 @@
+import "@/test-support/network-isolation";
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {displayedQuoteSourceLabel} from './quote-display-time';

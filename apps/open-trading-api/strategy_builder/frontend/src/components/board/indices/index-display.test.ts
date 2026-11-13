@@ -1,3 +1,4 @@
+import "@/test-support/network-isolation";
 import { toChartRows } from "./overlay-points";
 import assert from "node:assert/strict";
 import test from "node:test";
