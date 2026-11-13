@@ -62,12 +62,15 @@ func marketIndexDailyChart(d *Deps) fiber.Handler {
 			bars = cached.DisplayBars
 		}
 		rows := indexCacheCandlesToKISOutput2(bars, period, from, to)
+		// A received forming bar is carried even when no closed bar exists and when
+		// the bars are retained display observations; it never enters output2.
+		forming := indexCacheStateRowsToKISOutput2(append(append([]chartCacheBar{}, cached.Bars...), cached.DisplayBars...), period, from, to, "Forming")
 		if len(rows) == 0 {
 			reason := chartCacheNote(cached.chartCacheResponse)
 			if reason == "" {
 				reason = "KIS index cache has no closed provider bars"
 			}
-			return indexCacheUnavailable(c, reason, &boundary)
+			return indexCacheUnavailable(c, reason, &boundary, forming...)
 		}
 		result := fiber.Map{
 			"rt_cd": "0", "msg_cd": "CACHE000", "msg1": "KIS-index-history-cache",
@@ -77,10 +80,8 @@ func marketIndexDailyChart(d *Deps) fiber.Handler {
 			"history_partial": indexHistoryPrefixMissing(cached.chartCacheResponse),
 		}
 		result = addIndexFreshness(result, rows, boundary)
-		if !displayOnly {
-			if forming := indexCacheStateRowsToKISOutput2(bars, period, from, to, "Forming"); len(forming) > 0 {
-				result["forming_bars"] = forming
-			}
+		if len(forming) > 0 {
+			result["forming_bars"] = forming
 		}
 		if displayOnly {
 			// Keep retained observations out of the benchmark's official input.
@@ -159,11 +160,14 @@ func indexCacheStateRowsToKISOutput2(bars []chartCacheBar, period, from, to, sta
 }
 
 // Keep cache failure provenance accurate without changing the intraday helper.
-func indexCacheUnavailable(c *fiber.Ctx, reason string, boundary *indexCalendarBoundary) error {
+func indexCacheUnavailable(c *fiber.Ctx, reason string, boundary *indexCalendarBoundary, forming ...any) error {
 	payload := fiber.Map{
 		"rt_cd": "1", "msg_cd": "CACHE_UNAVAILABLE", "msg1": reason,
 		"source": "history-cache:KIS", "output2": []any{}, "unavailable": true,
 		"unavailable_reason": reason, "data_as_of": "", "freshness": "unavailable", "stale_reason": reason,
+	}
+	if len(forming) > 0 {
+		payload["forming_bars"] = forming
 	}
 	if boundary != nil {
 		payload["calendar_source"] = boundary.Source

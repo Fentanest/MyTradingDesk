@@ -292,12 +292,18 @@ type StoreIndexSeriesResponse = {
   display_bars?: StoreIndexCandle[];
   /** 기간봉 응답에서 아직 확정되지 않은 봉(candles 에도 들어 있다) — 확정 봉과 구분해 그린다. */
   forming_bars?: StoreIndexCandle[];
+  /** 게이트웨이가 마지막으로 확인한 시각(RFC3339). 조회 실패 응답은 이 시각의 봉을 보여 준다. */
+  observed_at?: string;
+  /** 받은 월봉이 모자라 부분값으로 만든 연도들. */
+  partial_periods?: string[];
   series_status?: string;
   stale?: boolean;
   stale_reason?: string;
   unavailable?: boolean;
   unavailable_reason?: string;
 };
+
+const INDEX_FAILURE_NOTICE = "조회 실패 · 마지막 확인";
 
 async function fetchStoreOverseasIndexSeries(
   code: string,
@@ -330,7 +336,17 @@ async function fetchStoreOverseasIndexSeries(
     return { ts, value: field("close"), open: field("open"), high: field("high"), low: field("low"), close: field("close"), volume: field("volume") };
   });
   const formingTs = new Set((Array.isArray(response.forming_bars) ? response.forming_bars : []).map(raw => epochSeconds(asRecord(raw)?.ts)));
-  return { candles: normalizeTimeline(points, point => point.ts), formingTs, stale: response.stale === true, reason: response.stale_reason ?? response.unavailable_reason };
+  // 공개 상태(마지막 확인 시각·부분값)는 구조화된 필드에서 고정 문구로 만든다 — 서버 원문 사유를 쓰지 않는다.
+  const notices: string[] = [];
+  if (response.unavailable === true && typeof response.observed_at === "string" && response.observed_at) {
+    notices.push(`${INDEX_FAILURE_NOTICE} ${response.observed_at}`);
+  }
+  const partial = Array.isArray(response.partial_periods) ? response.partial_periods.filter(year => /^\d{4}$/.test(String(year))) : [];
+  if (partial.length) notices.push(`연봉 ${partial.join("·")} 은(는) 받은 월봉만으로 만든 부분값입니다(일부 월 누락)`);
+  return {
+    candles: normalizeTimeline(points, point => point.ts), formingTs, stale: response.stale === true,
+    reason: notices.length ? notices.join(" · ") : response.stale_reason ?? response.unavailable_reason,
+  };
 }
 
 function storeIntradayIndexPoint(candle: StoreIndexCandle): IndexChartPoint {
@@ -536,6 +552,17 @@ async function fetchDomesticDailyWindow(
     FID_INPUT_DATE_2: end,
     FID_PERIOD_DIV_CODE: period,
     mode,
+  }).catch((error: unknown) => {
+    // 확정 봉이 없어 조회 불가로 답해도 받은 형성 중 봉은 화면에 남긴다.
+    const forming = asRecord(asRecord(error)?.payload)?.forming_bars;
+    if (!Array.isArray(forming) || forming.length === 0) throw error;
+    const points = joinPeriodSeries([], forming.map(value => {
+      const row = asRecord(value);
+      if (!row || Array.isArray(value)) throw dataError("차트 행 형식");
+      const date = row.stck_bsop_date;
+      return { ...domesticPoint(row, dateEpoch(date), String(date)), date: String(date) };
+    }));
+    throw new IndexSeriesUnavailable("지수 조회 실패", points);
   });
   if (hasEnvelopeError(response))
     throw new Error("기간별 지수 데이터를 가져오지 못했습니다.");

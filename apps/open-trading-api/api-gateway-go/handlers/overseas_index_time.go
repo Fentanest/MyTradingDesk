@@ -154,21 +154,10 @@ func marketOverseasIndexSeries(d *Deps) fiber.Handler {
 				"unavailable_reason": "LS index series is unavailable",
 				"diagnostic":         diagnostic, "series_status": status,
 			}
-			// The last confirmed bars (including a forming one) stay visible past the
-			// cache stale limit; they carry their real observation time and the fixed
-			// failure wording, so a failed refresh never empties the chart.
-			if entry, ok := loadLastObservedMarketCache(cacheKey); ok {
-				observedAt := asString(entry.payload["observed_at"])
-				if observedAt == "" {
-					observedAt = "시각 미상"
-				}
-				result["display_bars"] = entry.payload["candles"]
-				result["observed_at"] = entry.payload["observed_at"]
-				result["stale"] = true
-				result["stale_reason"] = "조회 실패 · 마지막 확인 " + observedAt
-				// Display clients receive the last observation, while automatic
-				// readers still see unavailable + an empty candles input.
-				return c.JSON(result)
+			// Display clients receive the last observation, while automatic readers
+			// still see unavailable + an empty candles input.
+			if kept, ok := withLastIndexObservation(cacheKey, result); ok {
+				return c.JSON(kept)
 			}
 			// A provider "no data" answer (e.g. no intraday bars for SPX/DJI) is an
 			// expected empty series, not a service outage: 200 keeps the browser
@@ -182,11 +171,38 @@ func marketOverseasIndexSeries(d *Deps) fiber.Handler {
 			"source": "ls-t3518", "code": code, "timeframe": timeframe,
 			"candles": payload["candles"], "count": len(asArray(payload["candles"])),
 			"pages": payload["pages"], "truncated": payload["truncated"],
-			"observed_at": time.Now().UTC().Format(time.RFC3339),
 		}
-		storeMarketCache(cacheKey, "LS-t3518", result, overseasIndexSeriesCacheTTL, overseasIndexSeriesCacheStaleTTL)
+		rememberIndexObservation(cacheKey, result, overseasIndexSeriesCacheTTL)
 		return c.JSON(cloneMarketPayload(result))
 	}
+}
+
+// Every overseas index route keeps its last observation in one place: a refresh
+// that fails (503, rate limit, empty answer) never empties the chart. The kept bars
+// carry their real observation time and the fixed failure notice; nothing is made up.
+// The entry outlives the cache stale limit because it is display-only.
+func rememberIndexObservation(key string, result fiber.Map, freshTTL time.Duration) {
+	result["observed_at"] = time.Now().UTC().Format(time.RFC3339)
+	storeMarketCache(key, "LS-index", result, freshTTL, overseasIndexSeriesCacheStaleTTL)
+}
+
+func withLastIndexObservation(key string, failure fiber.Map) (fiber.Map, bool) {
+	entry, ok := loadLastObservedMarketCache(key)
+	if !ok || len(asArray(entry.payload["candles"])) == 0 {
+		return failure, false
+	}
+	observedAt := asString(entry.payload["observed_at"])
+	if observedAt == "" {
+		observedAt = "시각 미상"
+	}
+	failure["display_bars"] = entry.payload["candles"]
+	if forming := entry.payload["forming_bars"]; forming != nil {
+		failure["forming_bars"] = forming
+	}
+	failure["observed_at"] = entry.payload["observed_at"]
+	failure["stale"] = true
+	failure["stale_reason"] = "조회 실패 · 마지막 확인 " + observedAt
+	return failure, true
 }
 
 func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count int) error {
@@ -209,11 +225,16 @@ func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count i
 		return errJSON(c, fiber.StatusBadRequest, "from/to must be YYYYMMDD")
 	}
 	cached, note := fetchIndexChartCache(d, symbol, period, from, to, now)
+	observationKey := marketCacheKey("overseas-index-history", code, timeframe, from, to, strconv.Itoa(count))
 	if note != "" || (len(cached.Bars) == 0 && len(cached.DisplayBars) == 0) {
-		return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
+		failure := fiber.Map{
 			"source": "history-cache:LS", "unavailable": true, "candles": []any{},
 			"cache_health": cached.Health, "diagnostic": note, "cache_reason": cached.Reason,
-		})
+		}
+		if kept, ok := withLastIndexObservation(observationKey, failure); ok {
+			return c.JSON(kept)
+		}
+		return c.Status(fiber.StatusServiceUnavailable).JSON(failure)
 	}
 	bars := cached.Bars
 	displayOnly := len(bars) == 0 && len(cached.DisplayBars) > 0
@@ -243,6 +264,7 @@ func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count i
 		result["candles"] = []any{}
 		result["display_bars"] = candles
 	}
+	rememberIndexObservation(observationKey, fiber.Map{"candles": candles, "forming_bars": forming}, -time.Second)
 	if displayOnly || !cached.Verified || cached.Health != "healthy" {
 		result["stale"] = true
 		result["stale_reason"] = chartCacheNote(cached.chartCacheResponse)

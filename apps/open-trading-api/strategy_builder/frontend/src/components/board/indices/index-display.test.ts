@@ -86,3 +86,12 @@ test("W6 indicator readiness uses the same deduplicated rows as the chart", () =
  assert.equal(effectiveIndexIndicators({ma20:true,ma50:false,ma100:false,ma200:false}, rows.length).ma20,false);
  assert.deepEqual(indexMovingAverage(rows,20),[]);
 });
+
+test("fixed public notices (last observation time, partial year) reach the screen; raw reasons still do not", () => {
+  const failure = "조회 실패 · 마지막 확인 2026-09-03T15:00:00Z";
+  const partial = "연봉 2026 은(는) 받은 월봉만으로 만든 부분값입니다(일부 월 누락)";
+  assert.equal(indexDataNotice(failure, false), failure);
+  assert.equal(indexDataNotice(partial, false), partial);
+  assert.equal(indexDataNotice(`${failure} · ${partial}`, false), `${failure} · ${partial}`);
+  assert.equal(indexDataNotice("조회 실패 · 마지막 확인 x · LS upstream HTTP 503: rate limited", false), "조회 실패");
+});
