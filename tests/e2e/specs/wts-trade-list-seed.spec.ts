@@ -1,0 +1,78 @@
+/** WTS-TRADE-LIST-SEED: 화면 진입 때 체결 목록이 최근 체결로 채워지고, 실시간과 이어지며, 실패는 고정 문구다. 주문 전송 없음. */
+import { test, expect } from '../support/n13-offline';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+const out=path.resolve(__dirname,'../../.sonnet-logs/WTS-TRADE-LIST-SEED');
+const gateway=process.env.WEB_GATEWAY_URL!;
+test.use({video:'off',trace:'off',launchOptions:{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}});
+const at='2026-11-10T01:10:00Z'; // 화 10:10 KST
+const date='2026-11-10';
+const entries=[{code:'005930',name:'삼성전자',price:208000},{code:'000660',name:'SK하이닉스',price:1290000}];
+async function setup(page:any,opts:{open:boolean;skipped?:Record<string,string>;bookFail?:boolean}){
+ await page.clock.setFixedTime(new Date(at));
+ await page.route('**/api/auth/status',(r:any)=>r.fulfill({json:{authenticated:true,mode:'prod',can_switch_mode:false,cooldown_remaining:0}}));
+ await page.route('**/api/execution/live-orders',(r:any)=>r.fulfill({json:{enabled:true,message:'fixture'}}));
+ await page.route('**/api/execution/providers',(r:any)=>r.fulfill({json:{providers:[{provider:'kis',label:'한국투자증권',profiles:['prod'],fill_kind:'native'}],default_provider:'kis',default_profile:'prod'}}));
+ await page.route('**/api/markets/watchlists/domestic',(r:any)=>r.fulfill({json:{status:'success',data:{entries:entries.map(e=>({code:e.code,name:e.name,exchange:'kospi'}))}}}));
+ await page.route('**/api/markets/realtime/prices?*',(r:any)=>{
+  const codes=(new URL(r.request().url()).searchParams.get('codes')??'').split(',');
+  return r.fulfill({json:{quotes:codes.map(code=>({code,present:true,price:entries.find(e=>e.code===code)?.price??1,change:0,change_pct:0,feed_mode:'krx'}))}});
+ });
+ await page.route('**/api/markets/trends/today?*',(r:any)=>r.fulfill({json:{status:'success',data:{market:'domestic',date,session:'integrated',session_open:opts.open,skipped:opts.skipped,
+  series:[{symbol:'A005930',date,session:'integrated',points:[0,1,2].map(i=>({timestamp:Date.parse('2026-11-10T00:31:00Z')+i*30000,price:208000+i}))}]}}}));
+ if(opts.bookFail)await page.route('**/api/markets/realtime/orderbook?*',(r:any)=>r.fulfill({status:502,json:{market:'kr',quote_axis:'unified',query_failed:true,orderbooks:[{stock_code:'005930',quote_axis:'unified',present:true,price_date:date,quoted_at:'2026-11-10T00:59:00Z',source:'feed_snapshot',ask_prices:[208500],ask_volumes:[3],bid_prices:[208000],bid_volumes:[4],total_bid_volume:4,total_ask_volume:3,recv_ts:1}]}}));
+}
+
+const seedRows=[{time:'10:09:58',price:208100,qty:5},{time:'10:09:40',price:208000,qty:2},{time:'10:09:10',price:207900,qty:7}];
+async function tapeText(page:any){return ((await page.locator('[data-desk-tape]').first().innerText())||'').replace(/\s+/g,' ').trim();}
+async function openDesk(page:any){
+ await page.goto(gateway+'/trading/markets');
+ await page.locator('[data-desk-symbol="005930"]').click();
+ await expect(page.locator('[data-desk-tape]').first()).toBeVisible({timeout:30_000});
+}
+test('진입 때 최근 체결이 시각 그대로 채워지고, 늦게 도착한 초기 목록이 먼저 받은 실시간 체결을 덮지 않는다',async({page,isMobile})=>{
+ test.skip(Boolean(isMobile),'데스크톱 fixture');test.setTimeout(120_000);mkdirSync(out,{recursive:true});
+ await setup(page,{open:true});
+ const queries:string[]=[];
+ await page.route('**/api/markets/realtime/recent-trades?*',async(r:any)=>{queries.push(new URL(r.request().url()).search);await new Promise(res=>setTimeout(res,4000));return r.fulfill({json:{market:'kr',axis:'unified',code:'005930',status:'ok',source:'ls-t8454',trades:seedRows}});});
+ let streams=0;
+ await page.route('**/api/markets/realtime/stream?*',(r:any)=>{streams++;
+  const body=streams===1?`retry: 300\ndata: ${JSON.stringify({code:'005930',price:208200,feed_mode:'unified',present:true,recv_ts:Date.parse(at),trade_volume:3,acc_volume:1000,date:'20261110',trade_time:'101001',tz:'Asia/Seoul'})}\n\n`:'retry: 300\n: keepalive\n\n';
+  return r.fulfill({contentType:'text/event-stream',body});});
+ await openDesk(page);
+ const seen:{t:number;text:string}[]=[];const t0=Date.now();
+ for(let i=0;i<9;i++){seen.push({t:Math.round((Date.now()-t0)/100)/10,text:await tapeText(page)});await page.waitForTimeout(1000);}
+ writeFileSync(path.join(out,'e2e-tape-late-seed.json'),JSON.stringify({queries,seen},null,2));
+ await page.screenshot({path:path.join(out,'e2e-tape-late-seed.png'),fullPage:true});
+ // 실시간 체결(10:10:01)이 먼저 보이고, 초기 목록이 도착한 뒤에도 사라지지 않으며 그 아래에 최근 체결이 시각 순으로 붙는다.
+ const first=seen[0].text,last=seen[seen.length-1].text;
+ expect(first).toContain('10:10:01');expect(first).not.toContain('10:09:58');
+ const order=['10:10:01','10:09:58','10:09:40','10:09:10'].map(t=>last.indexOf(t));
+ expect(order.every(i=>i>=0)).toBe(true);expect([...order].sort((a,b)=>a-b)).toEqual(order);
+ expect(last).not.toContain('조회 실패');
+ expect(queries.length).toBe(1);expect(queries[0]).toContain('venue=unified');expect(queries[0]).toContain('code=005930');
+ // 안정 구간(초기 목록 도착 뒤)에는 목록 문구가 변하지 않는다.
+ const tail=seen.slice(-4).map(s=>s.text);expect(new Set(tail).size).toBe(1);
+});
+test('초기 체결 조회 실패는 빈 목록 대신 고정 문구로 밝히고 배경 갱신으로 깜빡이지 않으며 다시 묻지 않는다',async({page,isMobile})=>{
+ test.skip(Boolean(isMobile),'데스크톱 fixture');test.setTimeout(120_000);mkdirSync(out,{recursive:true});
+ await setup(page,{open:true});
+ let asked=0;
+ await page.route('**/api/markets/realtime/recent-trades?*',(r:any)=>{asked++;return r.fulfill({status:502,json:{error:'조회 실패'}});});
+ await page.route('**/api/markets/realtime/stream?*',(r:any)=>r.fulfill({contentType:'text/event-stream',body:'retry: 300\n: keepalive\n\n'}));
+ await openDesk(page);
+ await expect(page.locator('[data-desk-tape]').first()).toContainText('초기 체결 목록 조회 실패',{timeout:15_000});
+ const seen:string[]=[];for(let i=0;i<10;i++){seen.push(await tapeText(page));await page.waitForTimeout(3000);}
+ writeFileSync(path.join(out,'e2e-tape-seed-failed.json'),JSON.stringify({asked,seen},null,2));
+ await page.screenshot({path:path.join(out,'e2e-tape-seed-failed.png'),fullPage:true});
+ expect(new Set(seen).size).toBe(1);expect(asked).toBe(1);
+});
+test('기록 없는 응답은 고정 문구로 밝힌다',async({page,isMobile})=>{
+ test.skip(Boolean(isMobile),'데스크톱 fixture');test.setTimeout(90_000);mkdirSync(out,{recursive:true});
+ await setup(page,{open:true});
+ await page.route('**/api/markets/realtime/recent-trades?*',(r:any)=>r.fulfill({json:{market:'kr',axis:'unified',code:'005930',status:'ok',trades:[]}}));
+ await page.route('**/api/markets/realtime/stream?*',(r:any)=>r.fulfill({contentType:'text/event-stream',body:'retry: 300\n: keepalive\n\n'}));
+ await openDesk(page);
+ await expect(page.locator('[data-desk-tape]').first()).toContainText('조회된 최근 체결이 없습니다',{timeout:15_000});
+ await page.screenshot({path:path.join(out,'e2e-tape-seed-empty.png'),fullPage:true});
+});

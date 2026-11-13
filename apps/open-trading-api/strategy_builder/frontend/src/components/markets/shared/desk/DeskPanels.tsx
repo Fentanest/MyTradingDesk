@@ -701,7 +701,7 @@ function DeskTapeImpl({
   status?: DeskSlotStatus;
 }) {
   return (
-    <div className="ds-card ds-card--flush">
+    <div className="ds-card ds-card--flush" data-desk-tape>
       <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
         <span className="ds-data-lg" style={{ fontWeight: 600 }}>체결</span>
         {!trades && (
