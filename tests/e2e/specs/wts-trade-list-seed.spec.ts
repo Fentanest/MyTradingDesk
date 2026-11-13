@@ -79,3 +79,39 @@ test('기록 없는 응답은 고정 문구로 밝힌다',async({page,isMobile})
  await expect(page.locator('[data-desk-tape]').first()).toContainText('조회된 최근 체결이 없습니다',{timeout:15_000});
  await page.screenshot({path:path.join(out,'e2e-tape-seed-empty.png'),fullPage:true});
 });
+test('[검수 반례] 조회 완료 A → 조회 중 B → A 복귀: A 의 초기 목록이 다시 보이고 진입마다 조회는 1회씩이다',async({page,isMobile})=>{
+ test.skip(Boolean(isMobile),'데스크톱 fixture');test.setTimeout(120_000);mkdirSync(out,{recursive:true});
+ await setup(page,{open:true});
+ const asked:string[]=[];
+ await page.route('**/api/markets/realtime/recent-trades?*',async(r:any)=>{
+  const code=new URL(r.request().url()).searchParams.get('code')!;asked.push(code);
+  if(code==='000660'){await new Promise(res=>setTimeout(res,6000));return r.fulfill({json:{market:'kr',axis:'unified',code,status:'ok',trades:[{time:'10:09:50',price:1290000,qty:1}]}});}
+  return r.fulfill({json:{market:'kr',axis:'unified',code,status:'ok',trades:seedRows}});
+ });
+ await page.route('**/api/markets/realtime/stream?*',(r:any)=>r.fulfill({contentType:'text/event-stream',body:'retry: 300\n: keepalive\n\n'}));
+ await openDesk(page);
+ await expect(page.locator('[data-desk-tape]').first()).toContainText('10:09:58',{timeout:15_000}); // A 완료
+ await page.locator('[data-desk-symbol="000660"]').click(); // B 조회 중(6초 지연)
+ await page.waitForTimeout(1000);
+ await page.locator('[data-desk-symbol="005930"]').click(); // B 가 끝나기 전에 A 복귀
+ const seen:string[]=[];
+ for(let i=0;i<8;i++){seen.push(await tapeText(page));await page.waitForTimeout(1000);}
+ writeFileSync(path.join(out,'e2e-tape-reentry.json'),JSON.stringify({asked,seen},null,2));
+ await page.screenshot({path:path.join(out,'e2e-tape-reentry.png'),fullPage:true});
+ expect(seen[seen.length-1]).toContain('10:09:58');expect(seen[seen.length-1]).toContain('10:09:10');
+ expect(seen[seen.length-1]).not.toContain('10:09:50'); // B 의 늦은 응답이 A 화면에 섞이지 않는다
+ expect(asked.filter(c=>c==='005930').length).toBe(2); // 진입마다 1회(재진입 1회 포함), 재렌더·반복 조회 없음
+ expect(asked.filter(c=>c==='000660').length).toBe(2); // 기본 선택 + 클릭 진입
+});
+test('미완료 조회는 「체결 없음」이 아니라 별도의 고정 문구로 밝힌다',async({page,isMobile})=>{
+ test.skip(Boolean(isMobile),'데스크톱 fixture');test.setTimeout(90_000);mkdirSync(out,{recursive:true});
+ await setup(page,{open:true});
+ await page.route('**/api/markets/realtime/recent-trades?*',(r:any)=>r.fulfill({json:{market:'kr',axis:'unified',code:'005930',status:'incomplete',trades:[]}}));
+ await page.route('**/api/markets/realtime/stream?*',(r:any)=>r.fulfill({contentType:'text/event-stream',body:'retry: 300\n: keepalive\n\n'}));
+ await openDesk(page);
+ const tape=page.locator('[data-desk-tape]').first();
+ await expect(tape).toContainText('한 번의 조회로 확인하지 못했습니다',{timeout:15_000});
+ await expect(tape).not.toContainText('조회된 최근 체결이 없습니다');
+ await expect(tape).not.toContainText('아직 체결이 없습니다');
+ await page.screenshot({path:path.join(out,'e2e-tape-seed-incomplete.png'),fullPage:true});
+});

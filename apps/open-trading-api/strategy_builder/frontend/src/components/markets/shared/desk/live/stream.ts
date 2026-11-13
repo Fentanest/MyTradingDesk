@@ -239,14 +239,19 @@ export const TAPE_MAX_ROWS = 60;
  * 필요했다.
  *
  * `seed` 는 화면 진입 때 증권사에서 한 번 읽은 최근 체결(최신→과거)을 넣는다.
- * 체결번호가 없어 중복은 「초기 목록의 마지막 체결 시각」으로 자른다 — 그 시각보다
- * 이른 실시간은 초기 목록에 이미 있으므로 버리고, 같은 시각은 (가격·수량) 짝을
- * 초기 목록 몫만큼만 중복으로 보며(남는 짝은 새 체결로 **추가**한다), 그 뒤 시각은
- * 모두 추가한다. 한계: 시각이 같은 서로 다른 체결이 초기 목록에 이미 같은 가격·수량으로
- * 들어 있으면 그 개수만큼은 구별할 수 없다. 실시간이 seed 보다 먼저 도착해 있어도
- * 같은 규칙으로 합쳐 새 체결을 덮지 않는다.
+ * 체결번호가 없어 중복은 **날짜를 포함한 실제 체결 시각**으로 자른다 — 초기 목록의
+ * 마지막 체결(거래일+시각)보다 이른 실시간은 이미 목록에 있으므로 버리고, 같은 시각은
+ * (가격·수량) 짝을 초기 목록 몫만큼만 중복으로 보며(남는 짝은 새 체결로 **추가**한다),
+ * 그 뒤는 모두 추가한다. 시각만으로 자르지 않는다: 초기 목록이나 실시간 체결 한쪽에
+ * 거래일이 없으면(국장 TR 은 날짜를 주지 않는다) 같은 거래일임을 확인할 수 없으므로
+ * **어떤 체결도 시각으로 지우지 않고**, 초기 목록 안에 정확히 같은 (시각·가격·수량)
+ * 행이 있는 먼저 받은 실시간만 중복으로 본다. 실시간이 seed 보다 먼저 도착해 있어도
+ * 같은 규칙으로 합쳐 새 체결을 덮지 않는다. 한계: 같은 거래일·같은 초·같은 가격·수량의
+ * 서로 다른 체결은 초기 목록 몫만큼은 구별할 수 없다.
  */
-export type TapeRow = { price: number; qty: number; tradeTime: string };
+export type TapeRow = { price: number; qty: number; tradeTime: string; tradingDate?: string | null };
+
+type TapeEntry = DeskTrade & { date: string | null };
 
 export function createTapeReducer(): {
   push: (row: TapeRow) => void;
@@ -254,61 +259,89 @@ export function createTapeReducer(): {
   rows: () => DeskTrade[];
   reset: () => void;
 } {
-  let trades: DeskTrade[] = [];
+  let entries: TapeEntry[] = []; // 최신 → 과거
+  let view: DeskTrade[] = [];
   let lastPrice: number | null = null;
   let lastSide: DeskTrade["side"] = "매수";
-  let cutoff: string | null = null;
-  let cutoffPairs = new Map<string, number>();
-  const pair = (price: number, qty: number) => `${price}|${qty}`;
-  const admit = (price: number, qty: number, tradeTime: string): boolean => {
-    if (cutoff == null || tradeTime > cutoff) return true;
-    if (tradeTime < cutoff) return false;
-    const key = pair(price, qty);
-    const left = cutoffPairs.get(key) ?? 0;
+  // 초기 목록 경계. dated: 모든 seed 행에 거래일이 있어 (거래일, 시각)으로 자른다.
+  let cutoff: { dated: boolean; at: string; pairs: Map<string, number>; all: Map<string, number> } | null = null;
+  const pair = (price: number, qty: number, time: string) => `${time}|${price}|${qty}`;
+  const stamp = (date: string, time: string) => `${date}T${time}`;
+  const admit = (row: { price: number; qty: number; tradeTime: string; tradingDate: string | null }, preSeed: boolean): boolean => {
+    if (cutoff == null) return true;
+    if (!cutoff.dated || row.tradingDate == null) {
+      // 같은 거래일 확인 불가 — 시각으로 지우지 않는다. 먼저 받은 실시간 중 seed 와 정확히 같은 행만 중복.
+      if (!preSeed) return true;
+      const key = pair(row.price, row.qty, row.tradeTime);
+      const left = cutoff.all.get(key) ?? 0;
+      if (left <= 0) return true;
+      cutoff.all.set(key, left - 1);
+      return false;
+    }
+    const at = stamp(row.tradingDate, row.tradeTime);
+    if (at > cutoff.at) return true;
+    if (at < cutoff.at) return false;
+    const key = pair(row.price, row.qty, row.tradeTime);
+    const left = cutoff.pairs.get(key) ?? 0;
     if (left <= 0) return true;
-    cutoffPairs.set(key, left - 1);
+    cutoff.pairs.set(key, left - 1);
     return false;
   };
-  const append = (price: number, qty: number, tradeTime: string) => {
+  const append = (price: number, qty: number, tradeTime: string, date: string | null) => {
     if (lastPrice != null) {
       if (price > lastPrice) lastSide = "매수";
       else if (price < lastPrice) lastSide = "매도";
     }
     lastPrice = price;
-    trades = [{ t: tradeTime, px: price, qty, side: lastSide }, ...trades];
+    entries = [{ t: tradeTime, px: price, qty, side: lastSide, date }, ...entries];
+  };
+  const publish = () => {
+    entries = entries.slice(0, TAPE_MAX_ROWS);
+    view = entries.map(({ t, px, qty, side }) => ({ t, px, qty, side }));
   };
   return {
-    push({ price, qty, tradeTime }) {
+    push({ price, qty, tradeTime, tradingDate }) {
       if (!(price > 0) || !(qty > 0)) return;
-      if (!admit(price, qty, tradeTime)) return;
-      append(price, qty, tradeTime);
-      trades = trades.slice(0, TAPE_MAX_ROWS);
+      const date = tradingDate ?? null;
+      if (!admit({ price, qty, tradeTime, tradingDate: date }, false)) return;
+      append(price, qty, tradeTime, date);
+      publish();
     },
     seed(rowsNewestFirst) {
       const seeded = rowsNewestFirst.filter((r) => r.price > 0 && r.qty > 0);
       if (seeded.length === 0) return;
-      const live = [...trades].reverse(); // 오래된 → 최신
-      cutoff = seeded.reduce((max, r) => (r.tradeTime > max ? r.tradeTime : max), seeded[0].tradeTime);
-      cutoffPairs = new Map();
+      const live = [...entries].reverse(); // 오래된 → 최신
+      const dated = seeded.every((r) => r.tradingDate != null);
+      const all = new Map<string, number>();
       for (const r of seeded) {
-        if (r.tradeTime !== cutoff) continue;
-        const key = pair(r.price, r.qty);
-        cutoffPairs.set(key, (cutoffPairs.get(key) ?? 0) + 1);
+        const key = pair(r.price, r.qty, r.tradeTime);
+        all.set(key, (all.get(key) ?? 0) + 1);
       }
-      trades = [];
+      let at = "";
+      const pairs = new Map<string, number>();
+      if (dated) {
+        at = seeded.reduce((max, r) => (stamp(r.tradingDate!, r.tradeTime) > max ? stamp(r.tradingDate!, r.tradeTime) : max), "");
+        for (const r of seeded) {
+          if (stamp(r.tradingDate!, r.tradeTime) !== at) continue;
+          const key = pair(r.price, r.qty, r.tradeTime);
+          pairs.set(key, (pairs.get(key) ?? 0) + 1);
+        }
+      }
+      cutoff = { dated, at, pairs, all };
+      entries = [];
       lastPrice = null;
       lastSide = "매수";
-      for (const r of [...seeded].reverse()) append(r.price, r.qty, r.tradeTime);
-      for (const t of live) if (admit(t.px, t.qty, t.t)) append(t.px, t.qty, t.t);
-      trades = trades.slice(0, TAPE_MAX_ROWS);
+      for (const r of [...seeded].reverse()) append(r.price, r.qty, r.tradeTime, r.tradingDate ?? null);
+      for (const t of live) if (admit({ price: t.px, qty: t.qty, tradeTime: t.t, tradingDate: t.date }, true)) append(t.px, t.qty, t.t, t.date);
+      publish();
     },
-    rows: () => trades,
+    rows: () => view,
     reset() {
-      trades = [];
+      entries = [];
+      view = [];
       lastPrice = null;
       lastSide = "매수";
       cutoff = null;
-      cutoffPairs = new Map();
     },
   };
 }

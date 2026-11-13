@@ -77,7 +77,7 @@ import {
 import { deskPortfolioQuoteCodes } from "./account-live";
 import { deriveOrderbookStrength, ladderSpread } from "./orderbook";
 import { createTapeReducer } from "./stream";
-import { TAPE_SEED_NOTE } from "./recent-trades";
+import { TAPE_SEED_NOTE, enterTapeContext } from "./recent-trades";
 import { quoteLookupErrorFor, useQuoteOnlyStream } from "./useQuoteOnlyStream";
 import { loadDeskRelativeStrength, mergeDeskRelativeStrength } from "./relative-strength-source";
 import { DESK_HTTP_TIMEOUT_MS, STOCK_INFO_HTTP_TIMEOUT_MS, US_CHART_HTTP_TIMEOUT_MS, deskDomainTimeoutMs, withDeskRequestTimeout } from "./request-timeout";
@@ -1401,7 +1401,7 @@ export function useDeskLiveData({
   // 새로 만든다. 안 그러면 업틱/다운틱 방향이 이전 종목 가격 기준으로 남고,
   // 이전 세션 체결 행이 새 탭에 섞인다(규칙 12). 연결을 끊지 않고 리듀서만
   // 갈아 끼우는 게 이 구조의 요점이다.
-  const [tapeStore] = useState(() => ({ key: "", reducer: createTapeReducer() }));
+  const [tapeStore] = useState(() => ({ key: "", seededKey: "", reducer: createTapeReducer() }));
 
 
   const applyQuoteFrames = useCallback(
@@ -1412,10 +1412,7 @@ export function useDeskLiveData({
 
       const contextKey = streamContextRef.current;
       const selected = selectedCodeRef.current;
-      if (tapeStore.key !== contextKey) {
-        tapeStore.key = contextKey;
-        tapeStore.reducer = createTapeReducer();
-      }
+      enterTapeContext(tapeStore, contextKey, createTapeReducer);
       const tape = tapeStore.reducer;
 
       // 테이프는 배치 안 **전 프레임을 순서대로** 소비한다(체결 순서가 의미다).
@@ -1429,6 +1426,7 @@ export function useDeskLiveData({
             price: frame.price,
             qty: frame.tradeVolume,
             tradeTime: frame.tradeTime,
+            tradingDate: frame.tradingDate,
           });
           tapeChanged = true;
         }
@@ -1739,16 +1737,12 @@ export function useDeskLiveData({
   // 테이프 리듀서에 seed 한다(주기 조회 아님, 탭 가시성 복귀로 다시 읽지 않는다).
   // 늦게 도착해도 리듀서가 시각으로 잘라 합치므로 그 사이 받은 실시간 체결을 덮지 않는다.
   // 실패·미제공·기록 없음은 빈 목록을 정상처럼 두지 않고 고정 문구(tapeNote)로 밝힌다.
-  const seededTapeKeyRef = useRef("");
   useEffect(() => {
     if (!ready || !adapter.fetchRecentTrades) return;
     const key = streamContextKey;
-    if (seededTapeKeyRef.current === key) return;
-    if (tapeStore.key !== key) {
-      tapeStore.key = key;
-      tapeStore.reducer = createTapeReducer();
-      setLiveState((prev) => ({ ...prev, tape: null, tapeNote: null }));
-    }
+    const entered = enterTapeContext(tapeStore, key, createTapeReducer);
+    if (entered === "skip") return;
+    if (entered === "reset-and-fetch") setLiveState((prev) => ({ ...prev, tape: null, tapeNote: null }));
     let cancelled = false;
     const controller = new AbortController();
     const note = (tapeNote: string) => setLiveState((prev) => ({ ...prev, tapeNote }));
@@ -1756,16 +1750,22 @@ export function useDeskLiveData({
       .fetchRecentTrades({ code, exchange, session: sessionRef.current, timeframe: timeframeRef.current, signal: controller.signal })
       .then((result) => {
         if (cancelled || tapeStore.key !== key) return;
-        seededTapeKeyRef.current = key;
+        tapeStore.seededKey = key;
         if (result.status === "unsupported") return note(TAPE_SEED_NOTE.unsupported);
+        if (result.status === "incomplete") return note(TAPE_SEED_NOTE.incomplete);
+        if (result.status === "empty") {
+          // 완전한 응답에 체결이 없다 — 빈 목록이되 사유를 밝힌다(이미 받은 실시간 체결은 그대로).
+          setLiveState((prev) => ({ ...prev, tape: tapeStore.reducer.rows(), tapeNote: TAPE_SEED_NOTE.empty }));
+          return;
+        }
         tapeStore.reducer.seed(result.rows);
         const rows = tapeStore.reducer.rows();
-        setLiveState((prev) => ({ ...prev, tape: rows, tapeNote: rows.length > 0 ? null : TAPE_SEED_NOTE.empty }));
-        if (rows.length > 0) setStatus((prev) => ({ ...prev, tape: { origin: "live", syncedAt: nowTimeLabel() } }));
+        setLiveState((prev) => ({ ...prev, tape: rows, tapeNote: null }));
+        setStatus((prev) => ({ ...prev, tape: { origin: "live", syncedAt: nowTimeLabel() } }));
       })
       .catch(() => {
         if (cancelled || tapeStore.key !== key) return;
-        seededTapeKeyRef.current = key;
+        tapeStore.seededKey = key;
         note(TAPE_SEED_NOTE.failed);
       });
     return () => {

@@ -9,8 +9,12 @@ package handlers
 // g3102 가 그 구간 체결을 주는지 명세에 근거가 없어 채우지 않고 unsupported 로
 // 답한다 — 다른 축 체결을 주간거래로 보이게 하지 않는다.
 //
-// 호출은 종목·축당 하나로 합류하고 직전 성공 결과를 짧게 재사용한다(화면 갱신
-// 주기로 다시 묻지 않는다). 실패는 재시도·대체값 없이 실패로 돌려준다.
+// 증권사 호출은 진입당 **물리 1회**다(연속 조회로 더 읽지 않는다). 같은 종목·축의
+// 동시 진입은 그 한 번의 조회에 합류해 모두가 같은 결과를 받고, 직전 성공 결과는
+// 짧게 재사용한다(화면 갱신 주기로 다시 묻지 않는다). 실패는 재시도·대체값 없이
+// 실패로 돌려준다. 응답 status 는 서로 다른 네 상태다: ok(행 있음) · empty(완전한
+// 응답에 해당 구간 체결 없음) · incomplete(한 번의 조회로 요청 구간을 확인하지 못함)
+// · unsupported(조회하지 않음). 미완료를 빈 성공처럼 돌려주지 않는다.
 
 import (
 	"bytes"
@@ -28,28 +32,26 @@ import (
 )
 
 const (
-	recentTradesMaxRows  = 60 // 화면 테이프 최대 행(TAPE_MAX_ROWS)과 같다.
-	recentTradesMaxPages = 6
-	recentTradesUSPage   = 30 // 명세 예시 readcnt
-	recentTradesReuse    = 10 * time.Second
-	recentTradesTimeout  = 25 * time.Second
+	recentTradesMaxRows = 60 // 화면 테이프 최대 행(TAPE_MAX_ROWS)과 같다.
+	recentTradesUSPage  = 30 // 명세 예시 readcnt
+	recentTradesReuse   = 10 * time.Second
+	recentTradesTimeout = 25 * time.Second
 )
 
 type recentTrade struct {
-	Date  string  `json:"date,omitempty"` // 미장만(현지 YYYYMMDD)
-	Time  string  `json:"time"`           // 현지 HH:MM:SS (국장 KST, 미장 ET)
-	Price float64 `json:"price"`
-	Qty   float64 `json:"qty"`
+	TradingDate string  `json:"trading_date,omitempty"` // 미장만(YYYY-MM-DD, 세션 모델의 거래일). 국장 TR 은 날짜를 주지 않아 생략한다.
+	Time        string  `json:"time"`                   // 현지 HH:MM:SS (국장 KST, 미장 ET)
+	Price       float64 `json:"price"`
+	Qty         float64 `json:"qty"`
 }
 
 type recentTradesResult struct {
-	Market    string        `json:"market"`
-	Axis      string        `json:"axis"`
-	Code      string        `json:"code"`
-	Status    string        `json:"status"` // ok | unsupported
-	Source    string        `json:"source,omitempty"`
-	Trades    []recentTrade `json:"trades"` // 최신 → 과거
-	Truncated bool          `json:"truncated,omitempty"`
+	Market string        `json:"market"`
+	Axis   string        `json:"axis"`
+	Code   string        `json:"code"`
+	Status string        `json:"status"` // ok | empty | incomplete | unsupported
+	Source string        `json:"source,omitempty"`
+	Trades []recentTrade `json:"trades"` // 최신 → 과거
 }
 
 type recentTradesFlight struct {
@@ -218,40 +220,34 @@ func fetchRecentTradesKR(ctx context.Context, d *Deps, code, axis string) (*rece
 	}
 	input := map[string]any{"shcode": code, "cvolume": 0, "starttime": "", "endtime": "", "cts_time": "", "exchgubun": gubun}
 	res := &recentTradesResult{Market: "kr", Axis: axis, Code: code, Status: "ok", Source: "ls-t8454", Trades: []recentTrade{}}
-	key := ""
-	for page := 0; page < recentTradesMaxPages && len(res.Trades) < recentTradesMaxRows; page++ {
-		p, err := lsTradePageCall(ctx, d, "/stock/market-data", "t8454", input, key)
-		if err != nil {
-			return nil, err
-		}
-		for _, item := range p.rows {
-			row := asMap(item)
-			clock, ok := recentTradeClock(row["chetime"])
-			price, okP := recentTradeNumber(row["price"])
-			qty, okQ := recentTradeNumber(row["cvolume"])
-			if !ok || !okP || !okQ || price <= 0 || qty < 0 {
-				return nil, fmt.Errorf("t8454 row malformed")
-			}
-			if qty == 0 {
-				continue // 실시간 경로와 같이 체결량 0 은 체결이 아니다.
-			}
-			res.Trades = append(res.Trades, recentTrade{Time: clock, Price: price, Qty: qty})
-		}
-		if !p.cont {
-			break
-		}
-		cursor := asString(p.out["cts_time"])
-		if cursor == "" || p.cntKy == "" {
-			return nil, fmt.Errorf("t8454 continuation without cursor")
-		}
-		input["cts_time"], key = cursor, p.cntKy
-		if page == recentTradesMaxPages-1 {
-			res.Truncated = true
-		}
+	p, err := lsTradePageCall(ctx, d, "/stock/market-data", "t8454", input, "")
+	if err != nil {
+		return nil, err
 	}
+	for _, item := range p.rows {
+		row := asMap(item)
+		clock, ok := recentTradeClock(row["chetime"])
+		price, okP := recentTradeNumber(row["price"])
+		qty, okQ := recentTradeNumber(row["cvolume"])
+		if !ok || !okP || !okQ || price <= 0 || qty < 0 {
+			return nil, fmt.Errorf("t8454 row malformed")
+		}
+		if qty == 0 {
+			continue // 실시간 경로와 같이 체결량 0 은 체결이 아니다.
+		}
+		res.Trades = append(res.Trades, recentTrade{Time: clock, Price: price, Qty: qty})
+	}
+	// 한 쪽에 온 최신 체결이 목록이다(더 과거는 연속 조회로 받을 수 있으나 읽지 않는다).
 	sort.SliceStable(res.Trades, func(i, j int) bool { return res.Trades[i].Time > res.Trades[j].Time })
 	if len(res.Trades) > recentTradesMaxRows {
 		res.Trades = res.Trades[:recentTradesMaxRows]
+	}
+	if len(res.Trades) == 0 {
+		// 행이 하나도 없는데 연속 표시가 있으면 한 쪽이 비어 있을 뿐 자료 부재가 아니다.
+		res.Status = "empty"
+		if p.cont {
+			res.Status = "incomplete"
+		}
 	}
 	return res, nil
 }
@@ -259,49 +255,42 @@ func fetchRecentTradesKR(ctx context.Context, d *Deps, code, axis string) (*rece
 func fetchRecentTradesUS(ctx context.Context, d *Deps, symbol, axis, exchcd string) (*recentTradesResult, error) {
 	input := map[string]any{"delaygb": "R", "keysymbol": exchcd + symbol, "exchcd": exchcd, "symbol": symbol, "readcnt": recentTradesUSPage, "cts_seq": json.Number("0")}
 	res := &recentTradesResult{Market: "us", Axis: axis, Code: symbol, Status: "ok", Source: "ls-g3102", Trades: []recentTrade{}}
-	key, runDate, runEnded := "", "", false
-	for page := 0; page < recentTradesMaxPages && len(res.Trades) < recentTradesMaxRows && !runEnded; page++ {
-		p, err := lsTradePageCall(ctx, d, "/overseas-stock/market-data", "g3102", input, key)
-		if err != nil {
-			return nil, err
+	p, err := lsTradePageCall(ctx, d, "/overseas-stock/market-data", "g3102", input, "")
+	if err != nil {
+		return nil, err
+	}
+	runDate := ""
+	for _, item := range p.rows {
+		row := asMap(item)
+		date, clock := asString(row["locdate"]), asString(row["loctime"])
+		state, okS := ussession.FromLocal(date, clock)
+		c6, okC := recentTradeClock(clock)
+		price, okP := recentTradeNumber(row["price"])
+		qty, okQ := recentTradeNumber(row["exevol"])
+		if !okS || !okC || !okP || !okQ || price <= 0 || qty < 0 {
+			return nil, fmt.Errorf("g3102 row malformed")
 		}
-		for _, item := range p.rows {
-			row := asMap(item)
-			date, clock := asString(row["locdate"]), asString(row["loctime"])
-			state, okS := ussession.FromLocal(date, clock)
-			c6, okC := recentTradeClock(clock)
-			price, okP := recentTradeNumber(row["price"])
-			qty, okQ := recentTradeNumber(row["exevol"])
-			if !okS || !okC || !okP || !okQ || price <= 0 || qty < 0 {
-				return nil, fmt.Errorf("g3102 row malformed")
-			}
-			if qty == 0 {
-				continue
-			}
-			// 요청 축의 가장 최근 거래일 구간만 쓴다. 최신→과거 순이므로 그 구간이 끝나면 멈춘다.
-			if string(state.Code) != axis || (runDate != "" && state.TradingDate != runDate) {
-				if runDate != "" {
-					runEnded = true
-					break
-				}
-				continue
-			}
-			runDate = state.TradingDate
-			res.Trades = append(res.Trades, recentTrade{Date: date, Time: c6, Price: price, Qty: qty})
-			if len(res.Trades) >= recentTradesMaxRows {
+		if qty == 0 {
+			continue
+		}
+		// 요청 축의 가장 최근 거래일 구간만 쓴다. 최신→과거 순이므로 그 구간이 끝나면 멈춘다.
+		if string(state.Code) != axis || (runDate != "" && state.TradingDate != runDate) {
+			if runDate != "" {
 				break
 			}
+			continue
 		}
-		if runEnded || len(res.Trades) >= recentTradesMaxRows || !p.cont {
+		runDate = state.TradingDate
+		res.Trades = append(res.Trades, recentTrade{TradingDate: state.TradingDate, Time: c6, Price: price, Qty: qty})
+		if len(res.Trades) >= recentTradesMaxRows {
 			break
 		}
-		seq := asString(p.out["cts_seq"])
-		if seq == "" || p.cntKy == "" {
-			return nil, fmt.Errorf("g3102 continuation without cursor")
-		}
-		input["cts_seq"], key = json.Number(seq), p.cntKy
-		if page == recentTradesMaxPages-1 {
-			res.Truncated = true
+	}
+	if len(res.Trades) == 0 {
+		// 이 한 쪽에서 요청 구간을 만나지 못했다. 뒤에 더 있을 수 있으면(연속) 「없음」이 아니라 미완료다.
+		res.Status = "empty"
+		if p.cont {
+			res.Status = "incomplete"
 		}
 	}
 	return res, nil
