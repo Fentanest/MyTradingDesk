@@ -7,6 +7,11 @@ import (
 
 type Profile struct {
 	Kind             string              `json:"kind"`
+	RowKeyStatus     string              `json:"row_key_status"`
+	RowKeyCandidates [][]string          `json:"row_key_candidates"`
+	RowKeySource     string              `json:"row_key_source"`
+	FieldSemantics   map[string]string   `json:"field_semantics"`
+	StateEvidence    string              `json:"state_evidence"`
 	RowKind          string              `json:"row_kind"`
 	QuantityEvidence string              `json:"quantity_evidence"`
 	Provider         string              `json:"provider"`
@@ -57,6 +62,9 @@ func PreservePage(c Contract, profile string, raw []byte) (Page, error) {
 	p, ok := c.Profiles[profile]
 	if c.Version != 1 || !ok || (len(p.Rows) == 0 && p.RowKind != "object") || len(p.Fields) == 0 {
 		return out, errors.New("reconcile_profile_unknown")
+	}
+	if p.RowKeyStatus == "unverified" {
+		return out, errors.New("reconcile_row_key_unverified")
 	}
 	out.Scope = p.Scope
 	out.Kind, out.QuantityEvidence = p.Kind, p.QuantityEvidence

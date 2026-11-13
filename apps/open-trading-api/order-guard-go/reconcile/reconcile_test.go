@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -18,6 +19,44 @@ func contractFixture(t *testing.T) (Contract, []byte) {
 		t.Fatal(err)
 	}
 	return c, raw
+}
+
+// These literals are policy assertions, independent of cases.expected and of
+// operator_assertions. Changing both JSON locations cannot authorize release.
+func TestClosurePolicyLiterals(t *testing.T) {
+	c, _ := contractFixture(t)
+	in := Input{Version: 1, Operation: "new", OperationID: "literal-guard", ExpectedScope: "fixture-scope",
+		Resolution: &Resolution{Actor: "admin_session", Explicit: true, Verified: true,
+			OperationID: "literal-guard", Scope: "fixture-scope", EvidenceRef: "fixture-record",
+			EvidenceSHA: strings.Repeat("a", 64), Reason: "source reviewed", At: "2026-11-13T03:00:00Z", Assertion: "no_such_order_confirmed"}}
+	got := Decide(c, in)
+	if got.Status != "operator_closed" || got.LedgerEffect != "close_keep_reservation" {
+		t.Fatalf("closure policy changed: %+v", got)
+	}
+	if c.Vocabulary["effect_close_keep_reservation"] != "close_keep_reservation" {
+		t.Fatal("critical vocabulary changed")
+	}
+	a := c.Assertions["no_such_order_confirmed"]
+	a.Effect = "release_reservation"
+	c.Assertions["no_such_order_confirmed"] = a
+	if bad := Decide(c, in); bad.Status != "unresolved" || bad.Reason != "contract_effect_mismatch" || bad.LedgerEffect != "none" {
+		t.Fatalf("tampered closure effect accepted: %+v", bad)
+	}
+}
+
+func TestMissingVocabularyFailsClosed(t *testing.T) {
+	if got := Decide(Contract{Version: 1}, Input{Version: 1}); got.Status != "unresolved" || got.Reason != "contract_vocabulary" {
+		t.Fatalf("missing vocabulary: %+v", got)
+	}
+}
+
+func TestUnverifiedSourceRowKeysAreNotChosen(t *testing.T) {
+	c, _ := contractFixture(t)
+	for _, raw := range []string{`{"result_list":[]}`, `{"result_lsit":[]}`, `{"result_list":[],"result_lsit":[]}`} {
+		if _, err := PreservePage(c, "kiwoom_us_history", []byte(raw)); err == nil || err.Error() != "reconcile_row_key_unverified" {
+			t.Fatalf("unverified key accepted: %s %v", raw, err)
+		}
+	}
 }
 
 func TestSharedDecisionTable(t *testing.T) {
