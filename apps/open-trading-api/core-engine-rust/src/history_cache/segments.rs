@@ -22,6 +22,10 @@ struct Part {
     format: u8,
     key: Key,
     bars: Vec<Candle>,
+    // Row evidence belongs to the immutable part generation, not index/LRU clocks.
+    // Old parts have no evidence until those rows are actually received again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    received_at: BTreeMap<i64, DateTime<Utc>>,
     observation: Option<crate::ls_rest::OverseasChartFetch>,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -504,6 +508,7 @@ fn load_selected(
         (before.unwrap_or(from), after.unwrap_or(to))
     });
     let mut bars = BTreeMap::new();
+    let mut received_at = BTreeMap::new();
     let mut wire = BTreeMap::new();
     let mut parts = index
         .parts
@@ -548,6 +553,7 @@ fn load_selected(
             }
         };
         loaded += part.bars.len();
+        received_at.extend(part.received_at);
         bars.extend(part.bars.into_iter().map(|c| (c.ts, c)));
         if let Some(obs) = part.observation {
             wire.extend(obs.candles.into_iter().map(|c| (c.ts, c)));
@@ -563,6 +569,7 @@ fn load_selected(
         }
         wire.retain(|ts, _| bars.contains_key(ts));
     }
+    received_at.retain(|ts, _| bars.contains_key(ts));
     let observation = index.header.take().map(|mut header| {
         header.candles = wire.into_values().collect();
         header
@@ -588,6 +595,7 @@ fn load_selected(
             covered_from: index.covered_from,
             first_supplied_ts: index.first_supplied_ts,
             krx_finality_version: index.krx_finality_version,
+            received_at,
         },
         observed_at: index.observed_at,
         coverage: subtract_missing(index.coverage, &missing)
@@ -991,6 +999,14 @@ fn write_with_limit(
                     .collect::<BTreeMap<_, _>>()
             })
             .unwrap_or_default();
+        let mut received_at = old.as_ref().map(|p| p.received_at.clone()).unwrap_or_default();
+        for row in &rows {
+            // Replacing a row without its actual clock must remove older proof.
+            received_at.remove(&row.ts);
+            if finality::applies(&r.key) {
+                if let Some(at) = batch.received_at { received_at.insert(row.ts, at); }
+            }
+        }
         bars.extend(rows.into_iter().map(|c| (c.ts, c)));
         let mut obs = old.and_then(|p| p.observation);
         if let Some(received) = &batch.observation {
@@ -1028,6 +1044,7 @@ fn write_with_limit(
             format: FORMAT,
             key: r.key.clone(),
             bars: bars.into_values().collect(),
+            received_at,
             observation: obs,
         };
         let raw = serde_json::to_vec(&part)?;
