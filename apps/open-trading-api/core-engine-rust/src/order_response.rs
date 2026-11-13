@@ -8,6 +8,14 @@ pub(crate) const ACCEPTED: &str = "accepted";
 pub(crate) const REJECTED: &str = "rejected";
 pub(crate) const UNKNOWN: &str = "outcome_unknown";
 
+// Response envelopes may contain documented case aliases in the preserved raw
+// broker body. Parsing preserves those keys and rejects exact duplicates;
+// only classify/decide establishes acceptance, rejection, or uncertainty.
+// Control requests must continue to use n18_order_guard::strict_json.
+pub(crate) fn read_wire_value(raw: &[u8]) -> anyhow::Result<Value> {
+    crate::n18_order_guard::strict_response_json(raw)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Decision {
     #[serde(
@@ -245,7 +253,7 @@ impl Contract {
         input.available = true;
         input.timeout_status = self.timeout_statuses.contains(&status);
         input.identifier_expected = p.identifier_declared;
-        let body = crate::n18_order_guard::strict_response_json(raw).unwrap_or(Value::Null);
+        let body = read_wire_value(raw).unwrap_or(Value::Null);
         let allowed: Vec<Vec<String>> = p
             .identifier
             .paths
@@ -457,6 +465,19 @@ pub(crate) fn classify(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn response_envelope_reader_preserves_aliases_without_reclassifying() {
+        let raw = br#"{"order_response":{"version":1,"outcome":"outcome_unknown","reason":"response_contradiction"},"kis":{"output":{"ODNO":"0000000001","odno":"0000000002"}}}"#;
+        let envelope = read_wire_value(raw).unwrap();
+        assert_eq!(envelope["kis"]["output"]["ODNO"], "0000000001");
+        assert_eq!(envelope["kis"]["output"]["odno"], "0000000002");
+        let decision: Decision = serde_json::from_value(envelope["order_response"].clone()).unwrap();
+        assert!(decision.supported());
+        assert_eq!(decision.outcome, UNKNOWN);
+        assert!(crate::n18_order_guard::strict_json(raw).is_err());
+        assert!(read_wire_value(br#"{"sent":false,"sent":true}"#).is_err());
+        assert!(read_wire_value(br#"{"order_response":"#).is_err());
+    }
     #[test]
     fn private_original_and_bounded_public_projection() {
         use std::os::unix::fs::PermissionsExt;
