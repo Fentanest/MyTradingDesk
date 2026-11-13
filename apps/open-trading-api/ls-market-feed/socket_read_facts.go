@@ -27,9 +27,13 @@ func (s *observationStore) MarkGenerationRead(shard int, generation uint64, at t
 		g.facts.LastRead.Store(at.UnixNano())
 	}
 }
-func (s *Shard) trackSocketReads(conn *websocket.Conn, generation uint64) *socketReadFacts {
+func (s *Shard) trackSocketReads(conn *websocket.Conn, generation uint64, probes ...*socketProbe) *socketReadFacts {
 	r := &socketReadFacts{shard: s, generation: generation}
 	ping, pong := conn.PingHandler(), conn.PongHandler()
+	var probe *socketProbe
+	if len(probes) > 0 {
+		probe = probes[0]
+	}
 	onControl := func(at time.Time) {
 		if r.inData {
 			r.pendingControl = at
@@ -38,7 +42,7 @@ func (s *Shard) trackSocketReads(conn *websocket.Conn, generation uint64) *socke
 		}
 	}
 	conn.SetPingHandler(func(data string) error {
-		at := time.Now()
+		at := s.noticeNow()
 		if err := ping(data); err != nil {
 			return err
 		}
@@ -46,9 +50,12 @@ func (s *Shard) trackSocketReads(conn *websocket.Conn, generation uint64) *socke
 		return nil
 	})
 	conn.SetPongHandler(func(data string) error {
-		at := time.Now()
+		at := s.noticeNow()
 		if err := pong(data); err != nil {
 			return err
+		}
+		if probe != nil {
+			probe.pong(data, at)
 		}
 		onControl(at)
 		return nil
@@ -68,7 +75,7 @@ func (r *socketReadFacts) readMessage(conn *websocket.Conn) ([]byte, time.Time, 
 	}
 	r.inData = true
 	raw, err := io.ReadAll(reader)
-	return raw, time.Now(), err
+	return raw, r.shard.noticeNow(), err
 }
 
 // Called after every decoded frame has completed Redis/roller hand-off. It
