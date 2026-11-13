@@ -616,36 +616,6 @@ func boundedOrderScalar(raw json.RawMessage) (json.RawMessage, bool) {
 	}
 }
 
-func meaningfulOrderNumber(raw json.RawMessage) bool {
-	var value any
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	if decoder.Decode(&value) != nil {
-		return false
-	}
-	switch typed := value.(type) {
-	case string:
-		return positiveDecimalOrderIdentifier(typed)
-	case json.Number:
-		return positiveDecimalOrderIdentifier(typed.String())
-	default:
-		return false
-	}
-}
-
-func positiveDecimalOrderIdentifier(value string) bool {
-	value = strings.TrimSpace(value)
-	if value == "" || strings.TrimLeft(value, "0") == "" {
-		return false
-	}
-	for _, character := range value {
-		if character < '0' || character > '9' {
-			return false
-		}
-	}
-	return true
-}
-
 func projectOrderTerminalPayload(tr string, payload json.RawMessage, result string) (json.RawMessage, error) {
 	contract, ok := orderProjectionForTR(tr)
 	if !ok {
@@ -685,9 +655,6 @@ func projectOrderTerminalPayload(tr string, payload json.RawMessage, result stri
 			return nil, err
 		}
 		projected[contract.block] = encodedBlock
-	}
-	if result == "success" && !meaningfulOrderNumber(blockProjected["OrdNo"]) {
-		return nil, errors.New("successful order response has no meaningful OrdNo")
 	}
 	encoded, err := json.Marshal(projected)
 	if err != nil {
