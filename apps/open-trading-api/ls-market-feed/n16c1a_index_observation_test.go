@@ -944,8 +944,9 @@ func TestN16C1A_StalledLossAccountingDoesNotStopSharedTrade(t *testing.T) {
 		publishedChannels = append(publishedChannels, channel)
 	}
 	// Market-wide md:ticks:* fan-out was removed; the per-symbol tick and
-	// accepted candle persistence still prove the actual shared path ran.
-	if shard.ticks.Load() != 1 || fact.FirstPersistAcceptedAt.IsZero() || len(publishedChannels) != 1 || publishedChannels[0] != "md:tick:005930" {
+	// accepted candle persistence still prove the actual shared path ran. The
+	// confirmed-key transition is now published before that same first tick.
+	if shard.ticks.Load() != 1 || fact.FirstPersistAcceptedAt.IsZero() || len(publishedChannels) != 2 || publishedChannels[0] != "md:subscription:status" || publishedChannels[1] != "md:tick:005930" {
 		t.Fatalf("fixture did not reach the actual shared trade/candle path: ticks=%d publications=%v accepted=%v", shard.ticks.Load(), publishedChannels, !fact.FirstPersistAcceptedAt.IsZero())
 	}
 	if tradeTicksWhileStalled != 1 {
