@@ -107,8 +107,17 @@ export function krNoteAfterOrigin(boot: string | null) {
   if (!agrees(decision, key)) start();
 }
 
-/** An after view opened: one fresh check (the last decision stays on screen meanwhile).
- * Returns the release to call when it closes. */
+/** The last after view closed: the running check, its timer, the retry and the evidence end.
+ * The running check loses its right to apply (running = null; the round number is never
+ * reused), so its late answer changes nothing and starts nothing. */
+function stopAll() {
+  if (running) { current().clearTimeout(running.timer); running.abort.abort(); running = null; }
+  if (retry !== null) { current().clearTimeout(retry); retry = null; }
+  evidence = new Set();
+}
+
+/** An after view opened. Opening the first one starts a fresh check; the last confirmed decision
+ * stays on screen until that check (or a follow-up) is applied. Returns the release for closing. */
 export function krEnsureAfterProtocol(): () => void {
   demand++;
   if (demand === 1) start();
@@ -116,7 +125,7 @@ export function krEnsureAfterProtocol(): () => void {
   return () => {
     if (released) return;
     released = true;
-    if (--demand === 0 && retry !== null) { current().clearTimeout(retry); retry = null; }
+    if (--demand === 0) stopAll();
   };
 }
 

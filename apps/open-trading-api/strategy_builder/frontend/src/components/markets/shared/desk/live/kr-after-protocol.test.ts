@@ -119,3 +119,51 @@ test("checks run only while an after view is open; opening one checks afresh", a
   assert.equal(h.calls.length, 2);
   assert.deepEqual(h.view(), { kind: "supported", boot: A }); // unchanged while it runs
 });
+
+// The last after view closes while a check runs: the check, its timer and the retry end; its late
+// failure starts nothing (Astra 60f80b65 counterexample, closed view / other tab).
+test("closing the last after view ends the running check; its late failure retries nothing", async () => {
+  const h = harness();
+  const close = krEnsureAfterProtocol();
+  close();
+  assert.equal(h.calls[0].init.signal?.aborted, true);
+  await h.answer(0, {}, 500); await h.advance(60_000); await h.advance(60_000);
+  assert.equal(h.calls.length, 1);
+});
+
+// Close and reopen while a check runs: reopening checks afresh at once, the pre-close check's late
+// "protocol 0" changes nothing, so the screen never shows the unsupported mode in between.
+test("reopening starts a fresh check; the pre-close check's late answer is ignored", async () => {
+  const h = harness();
+  const close = krEnsureAfterProtocol(); await h.answer(0, yes(A));
+  krNoteAfterOrigin(null); // P1 runs
+  close(); krEnsureAfterProtocol();
+  assert.equal(h.calls.length, 3); // P2 started at once
+  await h.answer(1, { protocol: 0 }); // late P1
+  assert.deepEqual(h.view(), { kind: "supported", boot: A });
+  await h.answer(2, yes(B));
+  assert.deepEqual(h.decisions, [{ kind: "supported", boot: A }, { kind: "supported", boot: B }]);
+});
+
+// Two after views share one executor: closing one leaves the other's checks working.
+test("closing one of two after views keeps checking for the other", async () => {
+  const h = harness();
+  const a = krEnsureAfterProtocol(), b = krEnsureAfterProtocol();
+  assert.equal(h.calls.length, 1);
+  a(); await h.answer(0, yes(A));
+  krNoteAfterOrigin(B); await h.answer(1, yes(B));
+  assert.deepEqual(h.view(), { kind: "supported", boot: B });
+  b(); krNoteAfterOrigin(null);
+  assert.equal(h.calls.length, 2);
+});
+
+// AC2: a timed-out P1 answering while P2 is still pending cannot apply.
+test("AC2: a timed-out check answering while the next one runs is ignored", async () => {
+  const h = harness();
+  krEnsureAfterProtocol();
+  await h.advance(10_000); await h.advance(60_000);
+  await h.answer(0, yes(A));
+  assert.equal(h.view().kind, "unknown");
+  await h.answer(1, yes(B));
+  assert.deepEqual(h.view(), { kind: "supported", boot: B });
+});
