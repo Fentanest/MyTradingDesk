@@ -54,3 +54,17 @@ def test_order_layers_consume_common_results_instead_of_local_code_predicates():
     sender = function_body((API / 'ls-coordinator/egress.go').read_text(), 'func (e *Egress) executeOwned(')
     assert sender.count('ClassifyOrderResponse(') == 1
     assert 'LSOrderResponse(' not in sender
+
+
+def test_documented_response_aliases_do_not_relax_control_json():
+    go_json = (API / 'order-guard-go/json.go').read_text()
+    rust_json = (API / 'core-engine-rust/src/n18_order_guard.rs').read_text()
+    assert 'return strictJSONKeys(raw, true)' in function_body(go_json, 'func StrictJSON(')
+    assert 'StrictValue<false>' in function_body(rust_json, 'pub(crate) fn strict_json(')
+    assert 'StrictValue<true>' in function_body(rust_json, 'pub(crate) fn strict_response_json(')
+    for path in (API / 'order-guard-go').glob('*.go'):
+        if not path.name.endswith('_test.go') and 'strictJSONKeys(raw, false)' in path.read_text():
+            assert path.name == 'order_response.go'
+    for path in (API / 'core-engine-rust/src').rglob('*.rs'):
+        if '::strict_response_json(' in path.read_text():
+            assert path.name == 'order_response.rs'
