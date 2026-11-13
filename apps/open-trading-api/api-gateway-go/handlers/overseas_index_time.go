@@ -234,6 +234,23 @@ func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count i
 		result["stale"] = true
 		result["stale_reason"] = chartCacheNote(cached.chartCacheResponse)
 	}
+	// A yearly bar built from fewer months than expected keeps its received values
+	// but is labeled a partial value; core marks such a year's continuity slot.
+	if timeframe == "1y" {
+		var partial []string
+		for _, slot := range cached.Continuity {
+			if slot.State != "healthy" {
+				partial = append(partial, time.Unix(slot.Ts, 0).UTC().Format("2006"))
+			}
+		}
+		if len(partial) > 0 {
+			result["partial_periods"] = partial
+			if result["stale"] != true {
+				result["stale"] = true
+				result["stale_reason"] = "연봉 " + strings.Join(partial, "·") + " 은(는) 받은 월봉만으로 만든 부분값입니다(일부 월 누락)"
+			}
+		}
+	}
 	return c.JSON(result)
 }
 

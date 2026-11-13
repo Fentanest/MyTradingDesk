@@ -20,7 +20,10 @@ pub(crate) fn visible_at(ts: i64) -> i64 {
 }
 
 /// Only valid received months contribute; missing months/years are not prices.
-fn received_years(rows: &[Candle]) -> Result<Vec<Candle>, String> {
+/// Each year also reports how many of its expected months were not received
+/// (12 for a finished year, up to the as_of month for the current one), so a
+/// year built from a partial month set is never presented as a complete year.
+fn received_years(rows: &[Candle], as_of: DateTime<Utc>) -> Result<Vec<(Candle, u32)>, String> {
     let mut years: BTreeMap<i32, BTreeMap<u32, &Candle>> = BTreeMap::new();
     for row in rows {
         let Some(date) = DateTime::from_timestamp(row.ts, 0) else {
@@ -39,7 +42,9 @@ fn received_years(rows: &[Candle]) -> Result<Vec<Candle>, String> {
     for (year, months) in years {
         let traded: Vec<_> = months.values().filter(|c| c.volume > 0.0).collect();
         let last_close = months.values().next_back().unwrap().close;
-        result.push(Candle::new(
+        let expected = if year == as_of.year() { as_of.month() } else { 12 };
+        let missing = (1..=expected).filter(|m| !months.contains_key(m)).count() as u32;
+        result.push((Candle::new(
             Utc.with_ymd_and_hms(year, 1, 1, 0, 0, 0).single()
                 .ok_or("YEAR_PRICE_INVALID: invalid year label")?.timestamp(),
             traded.first().map_or(last_close, |c| c.open),
@@ -47,7 +52,7 @@ fn received_years(rows: &[Candle]) -> Result<Vec<Candle>, String> {
             traded.iter().map(|c| c.low).reduce(f64::min).unwrap_or(last_close),
             traded.last().map_or(last_close, |c| c.close),
             months.values().map(|c| c.volume).sum(),
-        ));
+        ), missing));
     }
     Ok(result)
 }
@@ -77,14 +82,20 @@ pub(super) async fn read<P: provider::Provider>(request: &Request, p: &mut P) ->
             .is_none_or(|d| (request.from.year()..=request.to.year()).contains(&d.year()))
     }).collect();
     if !attributed { response.source = "legacy_unattributed".into(); }
-    let candles = match received_years(&rows) {
+    let candles = match received_years(&rows, request.as_of) {
         Ok(candles) => candles,
         Err(error) => return Ok(response.fail(Health::Unverified, &error)),
     };
-    response.bars = candles.into_iter().map(|candle| observed_bar(request, candle)).collect::<Result<_>>()?;
+    let missing: BTreeMap<i64, u32> = candles.iter().map(|(c, m)| (c.ts, *m)).collect();
+    response.bars = candles.into_iter().map(|(candle, _)| observed_bar(request, candle)).collect::<Result<_>>()?;
     response.last_required_closed_ts = response.bars.iter().rev()
         .find(|b| b.state == PeriodState::Closed).map(|b| b.candle.ts);
-    response.continuity = response.bars.iter().map(|b| Continuity { ts: b.candle.ts, state: Health::Healthy }).collect();
+    // A year built from fewer months than expected stays visible (received rows are
+    // never dropped) but its slot is Gap, so consumers can label it a partial value.
+    response.continuity = response.bars.iter().map(|b| Continuity {
+        ts: b.candle.ts,
+        state: if missing.get(&b.candle.ts).copied().unwrap_or(0) > 0 { Health::Gap } else { Health::Healthy },
+    }).collect();
     response.continuity_from = None;
     response.health = Health::Healthy;
     if response.bars.iter().filter(|b| b.state == PeriodState::Closed).count() < request.min_bars {
