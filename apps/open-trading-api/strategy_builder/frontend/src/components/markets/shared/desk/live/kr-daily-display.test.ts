@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { krDailyDisplay } from "./kr-daily-display";
+import { krDailyDisplay, type KrDailyDisplay } from "./kr-daily-display";
 import { deskFormingRender } from "./forming-render";
 import type { DeskCandle } from "../types";
 
@@ -166,14 +166,64 @@ test("a cached history display cannot undo the later confirmed provider-range ex
   assert.deepEqual(krNewRowDisplays([row], [row, pollRow]), [[pollRow.time, pollRow.dailyDisplay]]);
   // Even folded again directly, its 2025 confirmation is before the exclusion was received.
   check(keepKrDailyDisplay(k, krRowDisplays([row])));
-  // Reviewer's browser order: 170@17:03 -> beyond range -> late 140@16:59 (ignored) -> 180@17:04.
-  const today = Date.parse("2026-11-13T00:00:00Z") / 1000;
-  let t = keepKrDailyDisplay(NO_KR_AFTER_KEPT, [[today, value(170, "2026-11-13T08:03:00Z")]]);
-  t = keepKrDailyDisplay(t, [[today, outside]]);
-  t = keepKrDailyDisplay(t, [[today, value(140, "2026-11-13T07:59:00Z")]]);
-  assert.equal(t.byTime.get(today)?.reason, "공급자 제공 범위 밖(분봉 보관 1년)");
-  t = keepKrDailyDisplay(t, [[today, value(170, "2026-11-13T08:03:00Z")]]);
-  assert.equal(t.byTime.get(today)?.reason, "공급자 제공 범위 밖(분봉 보관 1년)");
-  t = keepKrDailyDisplay(t, [[today, value(180, "2026-11-13T08:04:00Z")]]);
-  assert.equal(t.byTime.get(today)?.after_close, 180);
+});
+
+// G4UI-R3: one ordering definition, every combination. A newly received finished answer
+// replaces the kept one unless its server-time stamp is earlier (equal: later receipt wins);
+// stamp = query_as_of, or just after the date's 20:30 KST cutoff for an answer without one
+// ("beyond range" is only given a year after the date). In-progress answers change nothing;
+// failures mark a kept answer; a cached row folded again is not a receipt (krNewRowDisplays).
+test("after-hours display order: every combination of untimed/dated/in-progress/failure answers", async () => {
+  const { KR_RANGE_FAILED, NO_KR_AFTER_KEPT, keepKrDailyDisplay } = await import("./kr-daily-display");
+  const D = Date.parse("2025-11-13T00:00:00Z") / 1000, T = Date.parse("2026-11-13T00:00:00Z") / 1000;
+  const V = (c: number, asOf: string) => ({ after_high: c + 5, after_low: 85, after_close: c, reason: "", query_as_of: asOf, quoted_at: null });
+  const N = (asOf: string) => ({ after_high: null, after_low: null, after_close: null, reason: "장후 거래 없음", query_as_of: asOf, quoted_at: null });
+  const S = (asOf: string) => ({ after_high: null, after_low: null, after_close: null, reason: "장후 거래 아직 없음", query_as_of: asOf, quoted_at: null });
+  const O = { after_high: null, after_low: null, after_close: null, reason: "공급자 제공 범위 밖(분봉 보관 1년)", query_as_of: null, quoted_at: null };
+  const L = { after_high: null, after_low: null, after_close: null, reason: "미확보(불러오는 중)", query_as_of: null, quoted_at: null };
+  const F = KR_RANGE_FAILED;
+  const DC = "2025-11-13T11:30:00Z"; // D's 20:30 KST cutoff: the query time of D's finished answers
+  type Answer = KrDailyDisplay;
+  const show = (d: Answer | undefined) => d ? (d.after_close != null ? String(d.after_close) : d.reason) : "-";
+  const cases: [string, number, Answer[], string, boolean][] = [
+    // name, date, answers in receipt order, expected shown, expected re-query failure mark
+    ["untimed first", D, [O], O.reason, false],
+    ["untimed first, then late old dated (reviewer R3)", D, [O, V(140, DC)], O.reason, false],
+    ["dated first, then untimed", D, [V(150, DC), O], O.reason, false],
+    ["dated, untimed, the same old dated delivered again (new object)", D, [V(150, DC), O, V(150, DC)], O.reason, false],
+    ["untimed twice", D, [O, O], O.reason, false],
+    ["today: dated 17:03, untimed, late older 16:59", T, [V(170, "2026-11-13T08:03:00Z"), O, V(140, "2026-11-13T07:59:00Z")], O.reason, false],
+    // Conflict cell (총괄 판정 필요): the r2 fixture expects 180 here, but the server never says
+    // "beyond range" for today, and every dated answer for today is at or before today's cutoff.
+    ["today: dated 17:03, untimed, dated 17:04", T, [V(170, "2026-11-13T08:03:00Z"), O, V(180, "2026-11-13T08:04:00Z")], O.reason, false],
+    ["dated newer replaces, older ignored", T, [V(150, "2026-11-13T08:00:00Z"), V(160, "2026-11-13T08:01:00Z"), V(140, "2026-11-13T07:59:00Z")], "160", false],
+    ["same stamp delivered again: later receipt wins", D, [V(150, DC), V(151, DC)], "151", false],
+    ["no-trade older than value is ignored", T, [V(170, "2026-11-13T08:03:00Z"), N("2026-11-13T08:02:00Z")], "170", false],
+    ["value after no-trade replaces it", T, [N("2026-11-13T08:02:00Z"), V(170, "2026-11-13T08:03:00Z")], "170", false],
+    ["in-progress alone", T, [L], L.reason, false],
+    ["in-progress after value", T, [V(150, "2026-11-13T08:00:00Z"), L], "150", false],
+    ["in-progress after untimed", D, [O, L], O.reason, false],
+    ["in-progress after failure", T, [F, L], F.reason, false],
+    ["failure after value keeps value, marks", T, [V(150, "2026-11-13T08:00:00Z"), F], "150", true],
+    ["failure, in-progress: mark stays", T, [V(150, "2026-11-13T08:00:00Z"), F, L], "150", true],
+    ["failure, newer finished clears", T, [V(150, "2026-11-13T08:00:00Z"), F, V(160, "2026-11-13T08:01:00Z")], "160", false],
+    ["failure, older finished (late) neither replaces nor clears", T, [V(150, "2026-11-13T08:00:00Z"), F, V(140, "2026-11-13T07:59:00Z")], "150", true],
+    ["failure after untimed keeps it, marks", D, [O, F], O.reason, true],
+    ["untimed after failure replaces and clears", D, [F, O], O.reason, false],
+    ["so-far alone", T, [S("2026-11-13T08:00:00Z")], "장후 거래 아직 없음", false],
+    ["so-far, then value", T, [S("2026-11-13T08:00:00Z"), V(150, "2026-11-13T08:05:00Z")], "150", false],
+    ["value, then so-far", T, [V(150, "2026-11-13T08:05:00Z"), S("2026-11-13T08:06:00Z")], "150", false],
+    ["untimed, then so-far", D, [O, S(DC)], O.reason, false],
+  ];
+  for (const [name, time, answers, shown, marked] of cases) {
+    let k = NO_KR_AFTER_KEPT;
+    for (const answer of answers) k = keepKrDailyDisplay(k, [[time, answer]]);
+    assert.equal(show(k.byTime.get(time)), shown, name);
+    assert.equal(k.refreshFailed.has(time), marked, name);
+  }
+  assert.equal(NO_KR_AFTER_KEPT.byTime.size + NO_KR_AFTER_KEPT.stamps.size + NO_KR_AFTER_KEPT.refreshFailed.size, 0, "shared empty state untouched");
+  // Dates are independent; another symbol/date context starts from the empty state.
+  let two = keepKrDailyDisplay(NO_KR_AFTER_KEPT, [[T, V(195, "2026-11-13T08:06:00Z")], [D, O]]);
+  two = keepKrDailyDisplay(two, [[T, F], [D, V(140, DC)]]);
+  assert.deepEqual([show(two.byTime.get(T)), two.refreshFailed.has(T), show(two.byTime.get(D)), two.refreshFailed.has(D)], ["195", true, O.reason, false]);
 });
