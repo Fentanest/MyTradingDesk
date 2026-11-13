@@ -554,6 +554,10 @@ export type LastKnownPriceQuote = {
   requested_axis?: string;
   requested_axis_open?: boolean|null;
   requested_axis_date?: string;
+  requested_axis_start_at?: string;
+  requested_axis_incomplete?: boolean;
+  requested_axis_end_at?: string;
+  requested_axis_fallback_before?: string;
   poll_interval_ms?: number;
   cache_observed_at?: string | null;
   /** Original bar interval, distinct from a native trade timestamp. */
@@ -585,6 +589,10 @@ export type LastKnownPriceQuote = {
 
 export type LastKnownPricesResponse = {
   query_failed?: boolean;
+  /** 클라이언트 표식: 이 응답은 stored_only=true 요청(저장값 복원)의 것이다. 정식 조회 결과가 아니다. */
+  stored_only?: true;
+  /** 클라이언트 표식: 이 응답을 만든 요청의 대상 종목(성공·실패 판정 범위). */
+  requested_codes?: string[];
   status?: "success" | "error";
   source: string;
   market: "kr" | "us";
@@ -640,6 +648,10 @@ export function decodeLastKnownPrices(value: unknown): LastKnownPricesResponse {
       (quote.requested_axis_date !== undefined && typeof quote.requested_axis_date!=="string") ||
       (quote.requested_axis !== undefined && typeof quote.requested_axis!=="string") ||
       (quote.requested_axis_open != null && typeof quote.requested_axis_open!=="boolean") ||
+      (quote.requested_axis_start_at !== undefined && !lastKnownTimestamp(quote.requested_axis_start_at)) ||
+      (quote.requested_axis_incomplete !== undefined && typeof quote.requested_axis_incomplete!=="boolean") ||
+      (quote.requested_axis_end_at !== undefined && !lastKnownTimestamp(quote.requested_axis_end_at)) ||
+      (quote.requested_axis_fallback_before !== undefined && !lastKnownTimestamp(quote.requested_axis_fallback_before)) ||
       (quote.poll_interval_ms !== undefined && (typeof quote.poll_interval_ms!=="number" || !Number.isFinite(quote.poll_interval_ms) || quote.poll_interval_ms<0)) ||
       (quote.cache_observed_at !== undefined && !lastKnownTimestamp(quote.cache_observed_at)) ||
       (quote.basis_start !== undefined && !lastKnownTimestamp(quote.basis_start)) ||
@@ -676,10 +688,13 @@ export async function getLastKnownPrices(
   if (options?.chartPollIntervalMs) params.set("chart_poll_ms",String(options.chartPollIntervalMs));
   if (market === "kr") params.set("venue", axis);
   else params.set("session", axis);
+  const scope = (response: LastKnownPricesResponse): LastKnownPricesResponse => ({
+    ...response, requested_codes: [...stockCodes], ...(options?.storedOnly ? { stored_only: true as const } : {}),
+  });
   try {
-    return decodeLastKnownPrices(await apiGet<unknown>(
+    return scope(decodeLastKnownPrices(await apiGet<unknown>(
       `/api/markets/realtime/prices?${params.toString()}`, options,
-    ));
+    )));
   } catch (error) {
     if (options?.signal?.aborted || !(error instanceof ApiError) || error.statusCode !== 502) throw error;
     const last = decodeLastKnownPrices(error.payload);
@@ -688,7 +703,7 @@ export async function getLastKnownPrices(
       (quote) => quote.market !== market || quote.quote_axis !== axis || !stockCodes.includes(quote.symbol),
     )) throw error;
     // This endpoint is display-only. Keep the failed lookup explicit with the saved timestamps.
-    return { ...last, status: "error", query_failed: true };
+    return scope({ ...last, status: "error", query_failed: true });
   }
 }
 
@@ -1018,7 +1033,11 @@ export interface DailyLiveBar extends TsOhlcBar {
   unsettled: boolean;
   /** 확정 대기 중인 공급자 봉. 지난 기간이면 라이브 틱 대상이 아니다. */
   provisional?: boolean;
-  daily_display?: { after_high: number | null; after_low: number | null; after_close: number | null; reason: string };
+  daily_display?: { after_high: number | null; after_low: number | null; after_close: number | null; reason: string;
+    /** as_of of the server query this value came from (kept finished values keep it); not a trade time. */
+    query_as_of?: string | null;
+    /** Trade time of the last after-hours row; null when the server does not know it. */
+    quoted_at?: string | null };
 }
 
 export interface DailyLiveCandlesResponse extends SeriesEmptyFacts {

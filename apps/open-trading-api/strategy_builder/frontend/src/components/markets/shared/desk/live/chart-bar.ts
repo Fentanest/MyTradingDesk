@@ -148,12 +148,15 @@ export function planLiveBar(
     // 배치 접기와 같은 체결 epoch(없으면 수신 epoch)로 버킷을 정한다.
     const n = Math.floor((nowSec - cur.time) / bucketSec);
     if (!Number.isFinite(n)) return { kind: "skip" };
-    if (cur.origin === "live" && n < 0) return { kind: "skip" };
-    if (cur.finality === "forming" && n <= 0) return { kind: "update" };
-    if (cur.finality === "final" && n <= 0) return { kind: "skip" };
-    // n<=0 — 틱이 마지막 봉과 같은 버킷이다(서버가 아직 안 굴렸거나 이 봉이
+    // n<0 — 표본 시각(체결 시각 우선)이 마지막 봉보다 **앞 칸**에 속한다. 예: HTTP 가
+    // 10:01 무거래 칸을 먼저 연 뒤 10:00:59 체결이 늦게 도착한 경우. 그 체결은 10:00
+    // 칸의 것이므로 10:01 칸의 가격·무거래 표시를 바꾸지 않는다. 앞 칸은 공식 봉
+    // 배열이 소유하므로 여기서 덧칠하지 않고 다음 서버 폴에 맡긴다.
+    if (n < 0) return { kind: "skip" };
+    if (cur.finality === "final" && n === 0) return { kind: "skip" };
+    // n=0 — 틱이 마지막 봉과 같은 버킷이다(서버가 아직 안 굴렸거나 이 봉이
     // 진행 중). 그 봉을 갱신한다.
-    if (n <= 0) return { kind: "update" };
+    if (n === 0) return { kind: "update" };
     // 실제로 받은 새 틱은 HTTP 폴을 기다리지 않고 보인다. 새 봉은 그 틱이 준
     // 값(`newLiveBar`)뿐이며 접속 전 구간의 OHLC 를 꾸미지 않는다.
     return { kind: "open", time: cur.time + n * bucketSec };
@@ -176,6 +179,8 @@ export function mergeLiveSample(
     low?: number;
     accVolume?: number | null;
     tradeVolume?: number | null;
+    /** 실제 체결 프레임의 체결 시각. 폴·저장값·호가 기반 가격 갱신에는 없다. */
+    tradeTs?: number | null;
   },
 ): DeskCandle {
   const price = sample.price;
@@ -187,8 +192,16 @@ export function mergeLiveSample(
     sample.accVolume != null &&
     Number.isFinite(sample.accVolume) &&
     sample.accVolume > 0;
+  // 공급자가 연 0거래량 형성 행에 **실제 실시간 체결 프레임**(체결 시각·수량이 있는 틱)이 합쳐질
+  // 때만 이 칸은 더 이상 무거래가 아니다. 폴·저장값·호가 기반 가격 갱신은 무거래 칸을 거래 칸으로
+  // 바꾸지 않는다. 값(거래량)은 지어내지 않고 출처만 표시한다.
+  const realTrade = sample.tradeTs != null && Number.isFinite(sample.tradeTs) &&
+    sample.tradeVolume != null && Number.isFinite(sample.tradeVolume) && sample.tradeVolume > 0;
+  const receivedIntoEmptyProviderMinute = realTrade && chartIntervalMinutes(timeframe) != null && cur.volume === 0 &&
+    cur.origin !== "live" && cur.origin !== "socket_partial";
   return {
     ...cur,
+    ...(receivedIntoEmptyProviderMinute ? { origin: "socket_partial" } : {}),
     high: Math.max(cur.high, high),
     low: Math.min(cur.low, low),
     close: price,

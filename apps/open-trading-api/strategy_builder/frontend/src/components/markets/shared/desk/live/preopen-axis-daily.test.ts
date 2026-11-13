@@ -1,0 +1,21 @@
+import "@/test-support/network-isolation";
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {toLastKnownQuoteSnapshot} from './stream';
+import {chooseDisplayedQuote} from './quote-display-time';
+import {createQuoteOnlyStore} from './useQuoteOnlyStream';
+for(const market of ['kr','us'] as const)test(`${market} before session start: a positive-volume future daily chart cannot replace the prior axis value in header or watchlist`,t=>{
+ const isUS=market==='us',axis=isUS?'regular':'J',code=isUS?'MSFT':'000660';
+ const at=isUS?'2026-11-12T08:32:35Z':'2026-11-11T23:30:00Z';const start=isUS?'2026-11-12T14:30:00Z':'2026-11-12T00:00:00Z';
+ t.mock.method(Date,'now',()=>Date.parse(at));
+ const prior=toLastKnownQuoteSnapshot({market,symbol:code,quote_axis:isUS?'regular':'krx',kind:'snapshot',source:'daily_close',price:isUS?521.125:1277000,price_date:'2026-11-11',quoted_at:null,observed_at:null,durable_at:null,stale_reason:'official_daily_close',requested_axis:isUS?'regular':'krx',requested_axis_open:false,requested_axis_date:'2026-11-12',requested_axis_start_at:start,requested_axis_end_at:isUS?'2026-11-11T21:00:00Z':'2026-11-11T06:30:00Z'},market)!;
+ const future={...prior,requestedAxisStart:undefined,source:'daily_observation',price:isUS?520.65:1290000,priceDate:'2026-11-12',tradingDate:'2026-11-12',volume:5553,cacheObservedAt:Date.parse(at),staleReason:'chart_observation'};
+ const store=createQuoteOnlyStore(),key=`${market}:${axis}:open:2026-11-12:${code}`;store.reset(key,60000);store.applySnapshots([future],axis,'open',key);store.applySnapshots([prior],axis,'open',key);
+ assert.equal(store.getSnapshot().displayByCode![code].price,prior.price);
+ const shown=chooseDisplayedQuote(prior,undefined,market,axis,60000,future,Date.parse(at))!;
+ assert.equal(shown.price,prior.price);assert.equal(shown.priceDate,'2026-11-11');assert.equal(prior.requestedAxisStart,Date.parse(start));
+ const beforeClose={...prior,source:'feed_snapshot',requestedAxisStart:undefined,requestedAxisEnd:undefined,quotedAt:prior.requestedAxisEnd!-6000,price:isUS?520.78:1276000};
+ assert.equal(chooseDisplayedQuote(prior,undefined,market,axis,60000,beforeClose,Date.parse(at))!.price,prior.price);
+ const opened=chooseDisplayedQuote({...prior,requestedAxisOpen:true},undefined,market,axis,60000,{...future,cacheObservedAt:Date.parse(start)},Date.parse(start))!;
+ assert.equal(opened.price,future.price);assert.equal(opened.priceDate,'2026-11-12');
+});

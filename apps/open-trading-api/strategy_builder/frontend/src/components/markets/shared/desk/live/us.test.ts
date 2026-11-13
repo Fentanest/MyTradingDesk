@@ -21,6 +21,7 @@
  * HTTP fixture는 실제 Response를 사용한다. json 전용 객체는 원문 byte 소비를 검증하지 못한다.
  */
 
+import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { clearSharedExecutionReads } from "@/lib/api/client";

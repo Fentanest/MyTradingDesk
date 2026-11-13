@@ -1,3 +1,4 @@
+import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -144,15 +145,21 @@ test("같은 초·같은 가격의 별도 체결도 중복 제거하지 않고 �
   assert.deepEqual(tape.rows().map((item) => item.qty), [3, 2]);
 });
 
-test("연결 오류는 마지막 정상 가격을 지우지 않고 다음 정상 프레임에서 해제한다", () => {
+// store.error 는 정식 조회 실패 전용이다(연결 끊김은 onDown → 시세 상태, 643a06fa). 2026-11-12 총괄 계약:
+// 체결 프레임은 그 실패를 지우지 않고, 그 종목을 포함한 정식 조회 성공만 지운다.
+test("정식 조회 실패는 마지막 정상 가격을 지우지 않고, 체결 프레임이 아니라 정식 조회 성공에서만 해제한다", () => {
   const store = createQuoteOnlyStore();
-  store.reset("us:regular:AAPL");
+  store.reset("us:regular:open::AAPL");
   store.apply([frame("AAPL", 250, "regular")], "regular", "open", 1);
-  store.fail("재연결 중");
+  store.fail("시세 조회 실패 — 마지막 저장값을 표시 중");
   assert.equal(store.getSnapshot().byCode.AAPL.price, 250);
-  assert.equal(store.getSnapshot().error, "재연결 중");
+  assert.deepEqual(store.getSnapshot().errorCodes, ["AAPL"]);
 
   store.apply([frame("AAPL", 251, "regular")], "regular", "open", 2);
   assert.equal(store.getSnapshot().byCode.AAPL.price, 251);
+  assert.equal(store.getSnapshot().error, "시세 조회 실패 — 마지막 저장값을 표시 중");
+
+  store.settleBootstrap("us:regular:open::AAPL", ["AAPL"]);
   assert.equal(store.getSnapshot().error, null);
+  assert.deepEqual(store.getSnapshot().errorCodes, []);
 });

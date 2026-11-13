@@ -84,7 +84,7 @@ run_python_suite() (
 # suite 이름 → 실행 명령. 새 서비스를 추가할 때 여기에 한 줄 늘린다.
 run_suite() {
 	case "$1" in
-	n13-u9) (cd "$ROOT/apps/open-trading-api/strategy_builder/frontend" && node --import tsx --test src/components/board/indices/*.test.ts src/components/markets/shared/desk/live/relative-strength*.test.ts) ;;
+	n13-u9) (cd "$ROOT/apps/open-trading-api/strategy_builder/frontend" && NEXT_PUBLIC_API_URL=http://127.0.0.1:1 node --import tsx --test src/components/board/indices/*.test.ts src/components/markets/shared/desk/live/relative-strength*.test.ts) ;;
 	# Go 는 `-v` 로 돌린다 — 기본 출력은 전부 t.Skip 인 패키지도 `ok` 한 줄이라
 	# (예: REDIS_TEST_URL 없이 Redis 시험만 있는 패키지) 실행 여부를 셀 수 없다.
 	feed)      (cd "$ROOT/apps/open-trading-api/ls-market-feed"  && GOCACHE="$TZ_MATRIX_GO_CACHE" go test -count=1 -v ./... ) ;;

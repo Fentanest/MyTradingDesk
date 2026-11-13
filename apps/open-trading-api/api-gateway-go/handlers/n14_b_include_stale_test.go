@@ -239,10 +239,10 @@ func TestN14BDisplayHistoryProbeKeepsFeedValue(t *testing.T) {
 }
 
 func TestUSLastQuoteDisplayKeepsActualAxisAcrossRequests(t *testing.T) {
-	quoted := "2026-09-18T20:59:00Z"
+	// Distinct actual sessions need clocks inside their own documented windows.
 	records := []marketdata.LastKnownRecord{
-		n14BRecord("us", "AAPL", "daytime", "2026-09-18", quoted, 248),
-		n14BRecord("us", "AAPL", "premarket", "2026-09-18", quoted, 249),
+		n14BRecord("us", "AAPL", "daytime", "2026-09-18", "2026-09-18T07:59:59Z", 248),
+		n14BRecord("us", "AAPL", "premarket", "2026-09-18", "2026-09-18T13:29:59Z", 249),
 		n14BRecord("us", "AAPL", "after", "2026-09-18", "2026-09-18T21:00:00Z", 250),
 	}
 	now := time.Date(2026, 9, 18, 17, 0, 0, 0, ussession.Location())

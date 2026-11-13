@@ -173,7 +173,8 @@ export const test = base.extend<{ n13Network: NetworkCounters }>({
       }
       await webSocket.close({ code: 1008, reason: "N13 offline fixture" });
     });
-    await context.route("**/*", async (route) => {
+    const fixtureStartedAt = Date.now();
+    const routeOnce = async (route: import("@playwright/test").Route) => {
       const request = route.request();
       const url = new URL(request.url());
       if (url.protocol === "data:" || url.protocol === "blob:") return route.continue();
@@ -224,6 +225,21 @@ export const test = base.extend<{ n13Network: NetworkCounters }>({
       counters.externalRequests += 1;
       counters.unexpectedRequests.push(`${request.method()} ${url.pathname}${url.search}`);
       return route.fulfill(json({ error: "n13_unknown_api", path: match.pathname }, 599));
+    };
+    await context.route("**/*", async (route) => {
+      try {
+        return await routeOnce(route);
+      } catch (error) {
+        // 원인 미확정 경합(R6 검수): 같은 요청이 이미 처리됐다는 오류는 삼키지 않고, 다음 발생 때 원인을 좁힐
+        // 사실(요청·시험·경과 시각·그 순간 페이지 주소)을 붙여 그대로 다시 던진다. 통과 조건은 바뀌지 않는다.
+        if (error instanceof Error && error.message.includes("Route is already handled")) {
+          const request = route.request();
+          let pageUrl = "unknown";
+          try { pageUrl = request.frame().url(); } catch { /* service worker or detached frame */ }
+          throw new Error(`${error.message} [n13-offline] ${request.method()} ${request.url()} · test "${testInfo.title}" · ${Date.now() - fixtureStartedAt}ms after fixture start · page ${pageUrl}`, { cause: error });
+        }
+        throw error;
+      }
     });
 
     await use(counters);

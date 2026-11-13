@@ -1,6 +1,7 @@
 "use client";
 
-import {preferQuoteObservation,quoteFallbackAllowed,withQuoteReference} from "./quote-observation";
+import {usSessionAt} from "@/components/markets/shared/us-session";
+import {preferQuoteObservation,quoteFallbackAllowed,quoteFallbackWindowOpen,withQuoteReference,withQuoteAxisProof} from "./quote-observation";
 
 /**
  * 데스크·포트폴리오 공용 quote-only 스트림 store/hook.
@@ -42,7 +43,23 @@ export type QuoteOnlySnapshot = {
   /** Display projection only; order/valuation owners continue to read byCode. */
   displayByCode?: Record<string, DeskLiveQuoteSnapshot>;
   lastFrameAt: number;
+  /**
+   * 정식(stored_only 아님) 시세 조회의 실패 사실. 저장값을 보여 주는 동안에도 화면에 함께 싣는다.
+   * 저장값 조회 성공은 정식 조회가 회복됐다는 근거가 아니다. 실시간 연결 끊김은 이 값이 아니라
+   * 소비자의 `onDown`(시세 상태)으로 전달된다.
+   */
   error: string | null;
+  /**
+   * 종목별 시세 조회 실패 상태 — `error` 가 해당하는 종목.
+   * 「정식 조회가 지금 실패 중」이라는 **조회에 관한 사실**이며 체결 수신과 무관하다.
+   * [등록] 정식 조회 실패 → 그 조회의 요청 대상 종목 전부(과거 체결 이력과 무관), `fail`.
+   * [해제] 그 종목을 포함한 정식 조회의 성공으로만(요청 대상만), `settleBootstrap`.
+   *        체결 프레임(자기·다른 종목, 실제 체결·가격 전용 모두)은 지우지 않는다(`apply` 미접촉).
+   * [목록 변경] 같은 시장·축·날짜면 새 목록과의 교집합을 보존, 문맥이 바뀌면 초기화, `reset`.
+   * 화면은 `quoteLookupErrorFor` 로 선택 종목 기준으로 읽고, 문구 뒷부분은 `quoteLookupNotice` 가
+   * 그 종목이 지금 표시하는 값의 종류로 정한다.
+   */
+  errorCodes: readonly string[];
   connectionKey: string;
 };
 
@@ -62,8 +79,10 @@ export type QuoteOnlyStore = {
     axisState: QuoteAxisState,
     connectionKey: string,
   ) => number;
-  settleBootstrap: (connectionKey: string) => void;
-  fail: (error: string) => void;
+  /** 정식 조회 성공 — `codes`(그 조회의 요청 대상)만 실패에서 해제한다. */
+  settleBootstrap: (connectionKey: string, codes: readonly string[]) => void;
+  /** 정식 조회 실패 — `codes`(그 조회의 요청 대상, 생략 시 연결의 전 종목)를 실패로 등록한다. */
+  fail: (error: string, codes?: readonly string[]) => void;
 };
 
 const EMPTY_QUOTE_ONLY_SNAPSHOT: QuoteOnlySnapshot = {
@@ -71,6 +90,7 @@ const EMPTY_QUOTE_ONLY_SNAPSHOT: QuoteOnlySnapshot = {
   displayByCode: {},
   lastFrameAt: 0,
   error: null,
+  errorCodes: [],
   connectionKey: "",
 };
 
@@ -194,13 +214,17 @@ function displayQuoteAfter(candidate:DeskLiveQuoteSnapshot,current:DeskLiveQuote
 }
 
 export function quoteSourceLabel(
-  quote: Pick<DeskLiveQuoteSnapshot, "axis" | "source" | "priceDate" | "quotedAt" | "basisStart" | "basisSession" | "cacheObservedAt" | "basisMinutes"> | null | undefined,
+  quote: Pick<DeskLiveQuoteSnapshot, "axis" | "source" | "priceDate" | "quotedAt" | "basisStart" | "basisSession" | "cacheObservedAt" | "basisMinutes" | "requestedAxisIncomplete"> | null | undefined,
   market: MarketId,
   requestedAxis?: DeskLiveAxis | null,
 ): string | null {
   if (!quote) return null;
   const labels: Partial<Record<DeskLiveAxis,string>> = {J:"KRX",NX:"NXT",UN:"통합",regular:"정규장",premarket:"프리마켓",after:"애프터",daytime:"주간"};
   const scope = requestedAxis !== undefined && quote.axis !== requestedAxis && quote.axis ? `${labels[quote.axis]}${quote.quotedAt!=null?" 체결":" 기록"} · ` : "";
+  if(quote.requestedAxisIncomplete&&quote.quotedAt!=null){
+    const when=new Intl.DateTimeFormat("ko-KR",{timeZone:marketRulesFor(market).timeZone,hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).format(new Date(quote.quotedAt));
+    return `${scope}${when}`;
+  }
   if (quote.basisStart != null) {
     const when=new Intl.DateTimeFormat("ko-KR",{timeZone:marketRulesFor(market).timeZone,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).format(new Date(quote.basisStart));
     const session=quote.basisSession==="after"?"장후 체결 · ":quote.basisSession==="premarket"?"장전 체결 · ":quote.basisSession==="daytime"?"주간 체결 · ":"";
@@ -230,6 +254,24 @@ export function quoteSourceLabel(
   return `${scope}마지막 체결 · ${when} ${market === "us" ? "ET" : "KST"}`;
 }
 
+/** 정식 조회 실패 + 저장값 표시 중 문구(기존 문구). */
+export const QUOTE_LOOKUP_FAILED_STORED = "시세 조회 실패 — 마지막 저장값을 표시 중";
+
+function codesOf(connectionKey: string): string[] {
+  return connectionKey.split(":").slice(4).join(":").split(",").filter(Boolean);
+}
+
+/** 한 종목의 정식 조회 실패 문구(그 종목이 실패 대상일 때만). */
+export function quoteLookupErrorFor(snapshot: Pick<QuoteOnlySnapshot, "error" | "errorCodes">, code: string): string | null {
+  return snapshot.error != null && snapshot.errorCodes.includes(code) ? snapshot.error : null;
+}
+
+/** 주기 재조회 여부. 정식 조회 실패가 남은 종목이 있으면 다른 종목 체결이 이어져도(lastFrameAt 최신)
+ * 건너뛰지 않는다 — 다른 종목의 체결은 이 종목의 회복 근거가 아니다. */
+export function quoteBootstrapDue(snapshot: Pick<QuoteOnlySnapshot, "errorCodes" | "lastFrameAt">, now: number): boolean {
+  return snapshot.errorCodes.length > 0 || now - snapshot.lastFrameAt > 30_000;
+}
+
 export function createQuoteOnlyStore(): QuoteOnlyStore {
   const listeners = new Set<() => void>();
   let snapshot = EMPTY_QUOTE_ONLY_SNAPSHOT;
@@ -248,7 +290,13 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
       pollIntervalMs=pollMs;
       const sameScope = snapshot.connectionKey.split(":")[0] === connectionKey.split(":")[0];
       const codes = new Set(connectionKey.split(":").slice(4).join(":").split(","));
+      // 같은 시장·축·날짜에서 목록만 바뀌면 남은 종목의 확인된 실패는 그대로 둔다(빠진 종목만 제거).
+      const [prevMarket, prevAxis, , prevDate] = snapshot.connectionKey.split(":");
+      const [nextMarket, nextAxis, , nextDate] = connectionKey.split(":");
+      const sameContext = prevMarket === nextMarket && prevAxis === nextAxis && prevDate === nextDate;
+      const errorCodes = sameContext ? snapshot.errorCodes.filter(code => codes.has(code)) : [];
       snapshot = { ...EMPTY_QUOTE_ONLY_SNAPSHOT, connectionKey,
+        errorCodes, error: errorCodes.length > 0 ? snapshot.error : null,
         displayByCode: sameScope ? Object.fromEntries(Object.entries(snapshot.displayByCode??{}).filter(([code])=>codes.has(code)).map(([code,quote])=>[code,{...quote,kind:"snapshot" as const,ts:0}])) : {},
         byCode: sameScope ? Object.fromEntries(Object.entries(snapshot.byCode).filter(([code]) => codes.has(code)).map(([code, quote]) => [code, { ...quote, kind: "snapshot" as const, ts: 0, source: quote.ts > 0 ? "feed_snapshot" : quote.source, staleReason: quote.staleReason || "last_observation" }])) : {},
       };
@@ -264,7 +312,7 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
         const candidate = quoteSnapshot(frame);
         const displayed=display[frame.code];
         if(!displayed||displayQuoteAfter(candidate,displayed,axis,axisState,pollIntervalMs)){
-          display[frame.code]={...withQuoteReference(candidate,displayed),kind:"snapshot",ts:0,requestedAxis:displayed?.requestedAxis,requestedAxisOpen:displayed?.requestedAxisOpen,requestedAxisDate:displayed?.requestedAxisDate};displayChanged=true;
+          display[frame.code]={...withQuoteAxisProof(withQuoteReference(candidate,displayed),displayed),kind:"snapshot",ts:0};displayChanged=true;
         }
         const current = latest[frame.code];
         if (current && !requestedQuoteAfter(candidate, current, axis, axisState)) continue;
@@ -272,7 +320,8 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
         accepted.push(frame);
       }
       if (accepted.length === 0 && !displayChanged) return [];
-      snapshot = { ...snapshot, byCode: latest, displayByCode:display, lastFrameAt: accepted.length?now:snapshot.lastFrameAt, error: null };
+      // 체결 프레임은 정식 조회 실패 표시를 지우지 않는다 — 그 표시는 조회에 관한 사실이다.
+      snapshot = { ...snapshot, byCode: latest, displayByCode:display, lastFrameAt: accepted.length?now:snapshot.lastFrameAt };
       emit();
       return accepted;
     },
@@ -289,12 +338,12 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
         const referenceDisplay=display[candidate.code];
         if(referenceDisplay&&candidate.referenceTradingDate){display[candidate.code]=withQuoteReference(referenceDisplay,candidate);displayChanged=true;}
         const previousDisplay=display[candidate.code];
-        if(previousDisplay&&candidate.requestedAxis===axis&&(previousDisplay.requestedAxis!==axis||previousDisplay.requestedAxisOpen!==candidate.requestedAxisOpen||previousDisplay.requestedAxisDate!==candidate.requestedAxisDate)){
-          display[candidate.code]={...previousDisplay,requestedAxis:axis,requestedAxisOpen:candidate.requestedAxisOpen,requestedAxisDate:candidate.requestedAxisDate};displayChanged=true;
+        if(previousDisplay&&candidate.requestedAxis===axis&&(previousDisplay.requestedAxis!==axis||previousDisplay.requestedAxisOpen!==candidate.requestedAxisOpen||previousDisplay.requestedAxisDate!==candidate.requestedAxisDate||previousDisplay.requestedAxisStart!==candidate.requestedAxisStart)){
+          display[candidate.code]={...previousDisplay,requestedAxis:axis,requestedAxisOpen:candidate.requestedAxisOpen,requestedAxisDate:candidate.requestedAxisDate,requestedAxisStart:candidate.requestedAxisStart};displayChanged=true;
         }
         const displayed=display[candidate.code];
         if(!displayed||displayQuoteAfter(candidate,displayed,axis,axisState,pollIntervalMs)){
-          display[candidate.code]={...withQuoteReference(candidate,displayed),kind:"snapshot",ts:0};displayChanged=true;
+          display[candidate.code]={...withQuoteAxisProof(withQuoteReference(candidate,displayed),displayed),kind:"snapshot",ts:0};displayChanged=true;
         }
         const current = latest[candidate.code];
         if (current && !requestedQuoteAfter(candidate, current, axis, axisState)) continue;
@@ -304,19 +353,28 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
         accepted += 1;
       }
       if (accepted > 0 || displayChanged) {
-        snapshot = { ...snapshot, byCode: latest, displayByCode:display, error: null };
+        snapshot = { ...snapshot, byCode: latest, displayByCode:display };
         emit();
       }
       return accepted;
     },
-    settleBootstrap(connectionKey) {
+    settleBootstrap(connectionKey, codes) {
       if (snapshot.connectionKey !== connectionKey || snapshot.error == null) return;
-      snapshot = { ...snapshot, error: null };
+      const succeeded = new Set(codes);
+      const errorCodes = snapshot.errorCodes.filter(code => !succeeded.has(code));
+      if (errorCodes.length === snapshot.errorCodes.length && errorCodes.length > 0) return;
+      snapshot = { ...snapshot, errorCodes, error: errorCodes.length > 0 ? snapshot.error : null };
       emit();
     },
-    fail(error) {
-      if (snapshot.error === error) return;
-      snapshot = { ...snapshot, error };
+    fail(error, codes) {
+      // 요청 대상 종목 전부를 등록한다(과거 체결 이력으로 빼지 않는다). 이미 등록된 종목은 그대로 둔다.
+      const connection = codesOf(snapshot.connectionKey);
+      const requested = new Set(codes ?? connection);
+      const errorCodes = connection.length > 0
+        ? connection.filter(code => requested.has(code) || snapshot.errorCodes.includes(code))
+        : Array.from(new Set([...snapshot.errorCodes, ...requested]));
+      if (snapshot.error === error && errorCodes.join(",") === snapshot.errorCodes.join(",")) return;
+      snapshot = { ...snapshot, error, errorCodes };
       emit();
     },
   };
@@ -335,10 +393,15 @@ export function applyDisplayQuoteBootstrap(
     quotes.some((quote) => (quote.source === "daily_close" || quote.source === "daily_close_full")) ? "closed" : "open"
   );
   store.applySnapshots(quotes, quoteContext.axis, "open", connectionKey);
-  const required = connectionKey.split(":").slice(4).join(":").split(",").filter(Boolean);
-  const complete = required.length > 0 && required.every(code => store.getSnapshot().byCode[code]?.price > 0);
-  if ((response.query_failed || response.status === "error") && !complete) store.fail("시세 조회 지연");
-  else store.settleBootstrap(connectionKey);
+  // 저장값(stored_only) 응답은 값만 복원한다. 정식 조회의 실패/회복 판정 근거가 아니다.
+  if (response.stored_only) return axisState;
+  // 성공·실패 모두 그 조회의 요청 대상 범위로만 판정한다. 표식이 없으면(직접 만든 응답)
+  // 실패는 연결 전 종목, 성공은 응답에 실린 종목으로 좁게 본다.
+  const failed = response.query_failed || response.status === "error";
+  const scope = response.requested_codes ?? (failed ? codesOf(connectionKey) : quotes.map(quote => quote.code));
+  const complete = scope.length > 0 && scope.every(code => store.getSnapshot().byCode[code]?.price > 0);
+  if (failed) store.fail(complete ? QUOTE_LOOKUP_FAILED_STORED : "시세 조회 지연", scope);
+  else store.settleBootstrap(connectionKey, scope);
   return axisState;
 }
 
@@ -447,8 +510,10 @@ export function useQuoteOnlyStream({
         inferredAxisState = applyDisplayQuoteBootstrap(store, response, market, quoteContext, connectionKey);
       } catch (error) {
         if (!stopped && !abort.signal.aborted) {
-          if (streamCodes.every(code=>store.getSnapshot().byCode[code]?.price>0)) store.settleBootstrap(connectionKey);
-          else store.fail(screenText(error instanceof Error ? error.message : "", "마지막 체결 조회 실패"));
+          // 저장값이 이미 다 있어도 조회 실패는 지우지 않는다 — 값은 그대로 두고 실패 사실을 함께 싣는다.
+          const complete = streamCodes.every(code=>store.getSnapshot().byCode[code]?.price>0);
+          store.fail(complete ? QUOTE_LOOKUP_FAILED_STORED
+            : screenText(error instanceof Error ? error.message : "", "마지막 체결 조회 실패"), streamCodes);
         }
       } finally {
         bootstrapPending = false;
@@ -483,13 +548,20 @@ export function useQuoteOnlyStream({
       },
       (error) => {
         if (stopped) return;
-        store.fail(error);
+        // 연결 끊김은 onDown(시세 상태)으로만 알린다. store.error 는 정식 조회 실패 전용이라
+        // 여기서 섞으면 재연결 백오프마다 조회 성공이 지우고 다음 끊김이 다시 세워 문구가 흔들린다.
         onDown?.(error);
         void bootstrap();
       },
     );
     const refresh = window.setInterval(() => {
-      if (Date.now() - store.getSnapshot().lastFrameAt > 30_000) void bootstrap();
+      const snapshot=store.getSnapshot();
+      const closed=quoteContext.state==="closed"||!quoteFallbackWindowOpen(axis,Date.now())
+        ||market==="us"&&usSessionAt(new Date()).code!==axis
+        ||streamCodes.some(code=>snapshot.displayByCode?.[code]?.requestedAxisOpen===false);
+      // main: 닫힌 축은 주기마다 다시 확인. 이 브랜치: 정식 조회 실패가 남은 종목이 있으면 다른 종목 체결이
+      // 최신이어도 건너뛰지 않는다(quoteBootstrapDue — 실패가 없으면 기존 30초 규칙과 같다).
+      if (closed || quoteBootstrapDue(snapshot, Date.now())) void bootstrap();
     }, QUOTE_SNAPSHOT_POLL_MS);
     return () => {
       window.clearInterval(refresh);

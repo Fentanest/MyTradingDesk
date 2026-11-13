@@ -3,6 +3,7 @@
  * overlay slot, indicator exclusion and session-transition atomicity.
  * Pure render data only; the actual browser is R3-6b.
  */
+import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -381,4 +382,15 @@ test("recent N bars ends on the last rendered slot", () => {
   assert.ok(range!.to <= 6 - 1, "never passes the right edge");
   assert.equal(deskVisibleLogicalRange(6, 6), null, "equal: fit all slots");
   assert.equal(deskVisibleLogicalRange(6, 10), null, "shorter: fit all slots");
+});
+
+test("RF-PROVISIONAL: 국장 일봉에서 미확정(unsettled) 마지막 봉이 지표에 들어가면 안내 대상이다(값은 막지 않는다)", () => {
+  const base = { open: 100, high: 101, low: 99, close: 100, volume: 10 };
+  const rows: DeskCandle[] = [
+    { ...base, time: 1_788_000_000 }, { ...base, time: 1_788_086_400, unsettled: true },
+  ];
+  const render = deskFormingRender({ rows, forming: null, timeframe: "D", theme: "light" as never, market: "kr" });
+  assert.equal(render.indicatorBasis.includesUnsettled, true);
+  const settled = deskFormingRender({ rows: rows.map(row => ({ ...row, unsettled: false })), forming: null, timeframe: "D", theme: "light" as never, market: "kr" });
+  assert.equal(settled.indicatorBasis.includesUnsettled, false);
 });

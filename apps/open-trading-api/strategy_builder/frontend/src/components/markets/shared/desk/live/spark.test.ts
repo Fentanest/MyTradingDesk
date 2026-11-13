@@ -1,3 +1,4 @@
+import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -308,4 +309,78 @@ test("shared seed scope rejects another trading day without retaining previous s
   assert.equal(Object.keys((await fetchSparkSeeds(args)).seeds).length, 1);
   response.date = "2026-08-03";
   assert.deepEqual(await fetchSparkSeeds(args), {seeds: {}, note: "waiting"});
+});
+
+/* ── 장중 수신 장애를 가리지 않는다 (UNCOVER) ─────────────────────────── */
+import { sparkNoteFor } from "./spark";
+
+const KST = "Asia/Seoul";
+const END = Date.UTC(2026, 10, 10, 0, 31); // 09:31 KST
+const base = { codes: ["005930", "000660"], lastEndTs: (c: string) => (c === "005930" ? END : 0), hasCurve: true, timeZone: KST };
+
+test("sparkNoteFor: 열린 축 + 기록 건너뜀 → 수신 끊김·마지막 기록 시각·사유", () => {
+  const note = sparkNoteFor({ ...base, sessionOpen: true, skipped: { "005930": "bus_read_failed" } });
+  assert.equal(note, "005930 수신 끊김 · 마지막 기록 09:31 (시세 버스 조회 실패)");
+});
+
+test("sparkNoteFor: 닫힌 축 → 지난 기록 유지, 문구 없음", () => {
+  assert.equal(sparkNoteFor({ ...base, sessionOpen: false, skipped: { "005930": "bus_quote_absent" } }), null);
+});
+
+test("sparkNoteFor: 열린 축에서 시드가 남아 있어도 서버 결손 note 를 지우지 않는다", () => {
+  assert.equal(sparkNoteFor({ ...base, sessionOpen: true, resultNote: "추세선 없음 1종목" }), "추세선 없음 1종목");
+});
+
+test("sparkNoteFor: 조회 실패 — 열린 축은 수신 끊김, 그 밖은 실패 문구, 둘 다 마지막 기록 시각", () => {
+  assert.equal(sparkNoteFor({ ...base, error: "추세선 조회 실패", sessionOpen: true }), "수신 끊김 · 마지막 기록 09:31 · 추세선 조회 실패");
+  assert.equal(sparkNoteFor({ ...base, error: "추세선 조회 실패" }), "추세선 조회 실패 · 마지막 기록 09:31");
+  // 닫힌 축 + 저장 곡선 있음 + 조회 실패 → 문구 없이 지난 기록
+  assert.equal(sparkNoteFor({ ...base, error: "추세선 조회 실패", sessionOpen: false }), null);
+  // 닫힌 축인데 곡선이 아예 없으면 사유 한 줄
+  assert.equal(sparkNoteFor({ ...base, hasCurve: false, error: "추세선 조회 실패", sessionOpen: false }), "추세선 조회 실패 · 마지막 기록 09:31");
+});
+
+test("sparkNoteFor: 30초 주기 3회 같은 입력이면 문구가 변하지 않는다", () => {
+  const notes = [0, 1, 2].map(() => sparkNoteFor({ ...base, sessionOpen: true, skipped: { "000660": "exchange_missing" } }));
+  assert.equal(new Set(notes).size, 1);
+});
+
+test("fetchSparkSeeds: 서버의 sessionOpen·skipped 를 데스크 코드로 되돌려 전달한다", async () => {
+  const result = await fetchSparkSeeds({
+    codes: ["005930"], normalizeCode: raw => raw.replace(/^A/, ""),
+    load: async () => ({ date: "2026-11-10", sessionOpen: true, skipped: { A005930: "bus_quote_absent" }, series: [] }),
+    missingNote: () => "추세선 없음",
+  });
+  assert.equal(result.sessionOpen, true);
+  assert.deepEqual(result.skipped, { "005930": "bus_quote_absent" });
+});
+
+test("sparkNoteFor: 정상일 수 있는 사유(체결 전·무거래·세션 전환)는 수신 끊김이 아니라 새 체결 대기", () => {
+  for (const reason of ["bus_quote_absent", "bus_quote_not_from_trading_day", "bus_quote_other_session"]) {
+    const note = sparkNoteFor({ ...base, sessionOpen: true, skipped: { "005930": reason } })!;
+    assert.match(note, /새 체결 대기/);
+    assert.doesNotMatch(note, /수신 끊김/);
+  }
+  for (const reason of ["bus_read_failed", "bus_venue_not_served", "exchange_missing"]) {
+    assert.match(sparkNoteFor({ ...base, sessionOpen: true, skipped: { "005930": reason } })!, /수신 끊김/);
+  }
+});
+
+test("sparkNoteFor: 닫힌 축 + 곡선 있음이면 서버 결손 note 도 문구로 내지 않는다", () => {
+  assert.equal(sparkNoteFor({ ...base, sessionOpen: false, resultNote: "추세선 없음 1종목" }), null);
+});
+
+test("sparkNoteFor: 수신기 상태 근거 — 한도 밖·연결 끊김은 수신 끊김, 상태 불명은 확인 불가(정상처럼 보이지 않는다)", () => {
+  assert.match(sparkNoteFor({ ...base, sessionOpen: true, skipped: { "005930": "demand_overflow" } })!, /005930 수신 끊김 .*구독 한도/);
+  assert.match(sparkNoteFor({ ...base, sessionOpen: true, skipped: { "005930": "feed_disconnected" } })!, /수신 끊김 .*연결 끊김/);
+  const unknown = sparkNoteFor({ ...base, sessionOpen: true, skipped: { "005930": "feed_status_unknown" } })!;
+  assert.match(unknown, /수신 상태 확인 불가/);
+  assert.doesNotMatch(unknown, /대기/);
+});
+
+test("sparkNoteFor: 종목 구독 적용 근거가 없으면 「구독 적용 미확인」, 적용 실패는 수신 끊김(R3-1)", () => {
+  const unconfirmed = sparkNoteFor({ ...base, sessionOpen: true, skipped: { "005930": "subscription_unconfirmed" } })!;
+  assert.match(unconfirmed, /005930 구독 적용 미확인 .*구독 적용을 확인해 주지 않음/);
+  assert.doesNotMatch(unconfirmed, /대기/);
+  assert.match(sparkNoteFor({ ...base, sessionOpen: true, skipped: { "005930": "subscription_failed" } })!, /005930 수신 끊김 .*구독 적용 실패/);
 });

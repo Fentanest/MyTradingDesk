@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "../support/authenticated";
 import { installIndicesFixture } from "../support/n13-u9-fixture";
 
-const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:8080";
+import { gateway } from "../support/require-target";
 
 async function expectNoPageOverflow(page: Page) {
   await expect

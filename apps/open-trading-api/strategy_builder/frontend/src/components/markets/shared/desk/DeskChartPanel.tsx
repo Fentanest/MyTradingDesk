@@ -47,7 +47,7 @@ import { normalizeCandleSeries } from "./live/candles";
  */
 
 import { krDailyDisplay } from "./live/kr-daily-display";
-import { projectChartIndicators, selectIndicatorBars } from "./live/chart-projection";
+import { candleAuthorityBadge, projectChartIndicators, selectIndicatorBars } from "./live/chart-projection";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Camera } from "@/generated/frontend-shared/ui/icons";
 import type { PersistenceCoverage } from "@/lib/api/n7s9-lrh";
@@ -109,7 +109,7 @@ import {
 import { type OverseasDeskChart } from "@/lib/api/overseas-market";
 import { planFirstChartWindow } from "./live/chart-request";
 import { deskIndicatorSegments } from "./live/indicators";
-import { isNoTradeRow, minuteEstimateTooltip } from "./live/minute-display-candles";
+import { deskOhlcHeaderText, isNoTradeRow, minuteEstimateTooltip } from "./live/minute-display-candles";
 import {
   DESK_SLOT_PENDING,
   DeskSkeleton,
@@ -347,7 +347,7 @@ function DeskChartPanelImpl({
   onRetry?: () => void;
 }) {
   const historyKey = `${presentation.id}:${instrument.code}:${selectedSession}:${timeframe}`;
-  const [history, setHistory] = useState<{ key: string; rows: DeskCandle[]; officialRows: DeskCandle[]; state: string }>({ key: historyKey, rows: [], officialRows: [], state: "" });
+  const [history, setHistory] = useState<{ key: string; rows: DeskCandle[]; officialRows: DeskCandle[]; state: string; note?: string }>({ key: historyKey, rows: [], officialRows: [], state: "" });
   const historyRequest = useRef<AbortController | null>(null);
   const requestOlderRef = useRef<() => void>(() => {});
   const historyArmed = useRef(false);
@@ -365,6 +365,7 @@ function DeskChartPanelImpl({
   const rows = useMemo(() => hasKrDailyView ? krDailyDisplay(combined, krDailyView) : combined, [combined,hasKrDailyView,krDailyView]);
   // Received rows compute official indicators even while the acquisition is partial or failed.
   const acquisitionSettled = candleAuthority?.acquisition?.state !== "partial";
+  const authorityBadge = candleAuthorityBadge(candleAuthority);
   const indicatorInput = useMemo(() => normalizeCandleSeries([
     ...selectIndicatorBars(historyOfficialRows),
     ...selectIndicatorBars(officialCandles ?? rows),
@@ -382,7 +383,8 @@ function DeskChartPanelImpl({
         exchange: instrument.exchange, timeframe, before: combined[0].time, beforeTradingDate: combined[0].tradingDate }, { signal: abort.signal })
         .then(older => { if (!abort.signal.aborted) setHistory(prev => prev.key !== historyKey ? prev : ({ ...prev,
           rows: normalizeCandleSeries([...older.candles, ...prev.rows]),
-          officialRows: normalizeCandleSeries([...older.officialCandles, ...prev.officialRows]), state: older.candles.length ? "" : "end" })); })
+          officialRows: normalizeCandleSeries([...older.officialCandles, ...prev.officialRows]), state: older.candles.length ? "" : "end",
+          note: older.partialNote || prev.note })); })
         .catch(error => { if (!abort.signal.aborted) setHistory(prev => prev.key !== historyKey ? prev : ({ ...prev,
           state: "failed" })); })
         .finally(() => { if (historyRequest.current === abort) historyRequest.current = null; });
@@ -1020,7 +1022,8 @@ function DeskChartPanelImpl({
         containerRef.current.dataset.deskLastLiveSlotBorder = result.candle.borderColor ?? "";
       }
       if (liveHeaderRef.current) {
-        liveHeaderRef.current.textContent = `시 ${presentation.price(bar.open)} · 고 ${presentation.price(bar.high)} · 저 ${presentation.price(bar.low)} · 종 ${presentation.price(bar.close)}`;
+        // 합쳐진 봉이 여전히 무거래 행(가격 전용 표본)이면 React 판독과 같은 「-」.
+        liveHeaderRef.current.textContent = deskOhlcHeaderText(bar, isNoTradeRow(bar), presentation.price);
         liveHeaderRef.current.dataset.deskChartLive = "true";
       }
     },
@@ -1188,14 +1191,13 @@ function DeskChartPanelImpl({
     const held = liveBarRef.current;
     if (held?.src === rows && liveHeaderRef.current) {
       const bar = held.bar;
-      liveHeaderRef.current.textContent = `시 ${presentation.price(bar.open)} · 고 ${presentation.price(bar.high)} · 저 ${presentation.price(bar.low)} · 종 ${presentation.price(bar.close)}`;
+      liveHeaderRef.current.textContent = deskOhlcHeaderText(bar, isNoTradeRow(bar), presentation.price);
     }
   });
   const prev = rows[rows.length - 2] ?? serverLast;
   const chg = last?.close != null && prev ? last.close - prev.close : null;
   const readoutColor = chg == null ? TV.muted : chg >= 0 ? dirC.up : dirC.down;
   const readoutSource = rows.find(row => row.time === last?.time);
-  const num = (v: number | undefined) => isNoTradeRow(readoutSource) ? "-" : (v == null ? "―" : presentation.price(v));
   // U2: 일·주·월·년봉의 시/고/저/종은 공식 기간봉 그대로 두고(틱으로 덧칠하지 않는다),
   // 주기와 무관한 「현재가」를 별도 항목으로 함께 보여 준다 — 어느 주기에서도 같은 값.
   const periodPrice =
@@ -1293,6 +1295,7 @@ function DeskChartPanelImpl({
         </button>
       </div>
 
+      {history.key === historyKey && history.note && <div className="ds-caption" role="status" data-desk-history-partial="">과거 일부만 받음 · {history.note}</div>}
       {history.key === historyKey && history.state && <div className="ds-caption" role="status">
         {history.state === "loading" ? "과거 시세 불러오는 중" : history.state === "end" ? "이전 자료 없음" : "과거 시세 조회 실패"}
         {history.state === "failed" && <button onClick={() => requestOlderRef.current()}>다시 조회</button>}
@@ -1350,7 +1353,7 @@ function DeskChartPanelImpl({
           </span>
           {/* 한 문자열로 렌더해야 라이브 textContent 갱신 뒤에도 React가 새 OHLC를 쓸 수 있다. */}
           <span key={historyKey} ref={liveHeaderRef} data-desk-chart-close="" style={{ fontSize: 12, color: readoutColor, fontVariantNumeric: "tabular-nums" }}>
-            {`시 ${num(readoutBar?.open)} · 고 ${num(readoutBar?.high)} · 저 ${num(readoutBar?.low)} · 종 ${num(readoutBar?.close)}`}
+            {deskOhlcHeaderText(readoutBar, isNoTradeRow(readoutSource), presentation.price)}
           </span>
           {periodPrice != null ? (
             <span data-desk-chart-current-price="" style={{ fontSize: 12, color: TV.text, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
@@ -1393,15 +1396,15 @@ function DeskChartPanelImpl({
               선택한 거래소의 일·주·월·년봉
             </span>
           ) : null}
-          {!intraday && presentation.id === "kr" && candleAxis === "J" && rows.some((bar) => bar.provisional) ? (
+          {!intraday && (formingRender.indicatorBasis.includesUnsettled || (presentation.id === "kr" && candleAxis === "J" && rows.some((bar) => bar.provisional))) ? (
             <span data-desk-kr-provisional="" className="ds-badge ds-badge--warning"
-              title="KRX 봉은 기간 마지막 거래일의 다음 거래일 20:10 이후 받은 시세로 확정합니다.">
+              title={presentation.id === "kr" ? "KRX 봉은 기간 마지막 거래일의 다음 거래일 20:10 이후 받은 시세로 확정합니다." : "진행 중인 봉이 지표 계산에 포함되어 있습니다."}>
               잠정 봉 포함{formingRender.indicatorBasis.includesUnsettled ? " · 지표 잠정" : ""}
             </span>
           ) : null}
-          {candleAuthority?.state === "missing_retryable" ? (
-            <span data-desk-chart-degraded="" className="ds-badge ds-badge--warning">
-              차트 데이터 다시 확인 중
+          {authorityBadge ? (
+            <span data-desk-chart-degraded={authorityBadge.kind} className={`ds-badge ds-badge--${authorityBadge.kind === "slot-empty" ? "muted" : "warning"}`} title={authorityBadge.title}>
+              {authorityBadge.text}
             </span>
           ) : candleAuthority?.state === "seeded" ? (
             <span data-desk-chart-seeded="" className="ds-badge ds-badge--muted">

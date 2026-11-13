@@ -230,6 +230,7 @@ async fn engine_main() -> i32 {
         .route("/internal/n18/submit", post(n18_supervised::submit))
         .route("/api/health", get(health))
         .route("/api/history-cache", post(history_cache::api_with_retained))
+        .route("/api/history-cache/window", post(history_cache::after_window::api))
         .route("/api/history-cache/cancel", post(history_cache::control::cancel))
         .route("/metrics", get(metrics))
         .route("/api/ws", get(ws::ws_handler))

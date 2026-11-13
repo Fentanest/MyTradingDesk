@@ -1,0 +1,21 @@
+{
+  "source": "RV-MAIN-BUNDLE-20261112/inputs",
+  "as_of": "2026-11-12T08:32:35Z",
+  "files": [
+    {
+      "file": "c16cc4189719db997d8c91d796d42550b1a5e8c66f2630c3d35cf4c693f2fd28.json",
+      "mtime": "2026-11-12T01:54:01.098939+00:00",
+      "sha256": "8353b5c89a187c7a1962ad2f67fed4fd854325b35ef2429767f6a0e8b082bde1"
+    },
+    {
+      "file": "a1ea9fde881c3c6e27022c8a5c42df140d02710417b2f4d8410e9b9d49dd02d1.json",
+      "mtime": "2026-11-12T01:53:57.330816+00:00",
+      "sha256": "569dca16bb1ebad06cc13beb0985e0d9c8371317f434f4b8e6744d11de8ad763"
+    },
+    {
+      "file": "692859c379461d17c69ae831d80f99efa8ca6d976348001d29b80d849c57850b.json",
+      "mtime": "2026-11-12T01:53:59.057872+00:00",
+      "sha256": "243fcb52fbd9a4ac0c2a08ea9a2cfadbea5c5482db6f1cbaeb91070f2a9fbf8e"
+    }
+  ]
+}

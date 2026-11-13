@@ -162,7 +162,7 @@ mytradingdesk/
 │   ├── regenerate-w2-worklist.py       # W2 후보와 D행 absent/invalid 진단 manifest 재생성
 │   ├── repair-w2-kis-lifecycle-gaps.py # LS가 잃은 폐지종목 6 code-day의 KIS 공식 one-shot 복구
 │   ├── source-build-images.tsv         # Compose source-build 14서비스/13이미지 명시적 허용목록
-│   ├── check-generated-drift.py        # Track 9 registry+4 codegen+shared sync·83파일 exact diff+계약 schema
+│   ├── check-generated-drift.py        # Track 9 registry+4 codegen+shared sync·86파일 exact diff+계약 schema
 │   ├── observe-ls-live-gates.py        # 예약 세션 전용 LS/Nasdaq 진단(수동 중복 발화 금지)
 │   ├── verify-api-spec-index.py         # broker-apis 21파일 허용목록·분류·URL·상호링크 검증
 │   ├── verify-context-api-index.py      # context-service 31라우트 AST·문서 목록 분리 검증

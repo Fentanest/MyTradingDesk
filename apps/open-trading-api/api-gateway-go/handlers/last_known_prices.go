@@ -17,39 +17,43 @@ import (
 )
 
 type lastKnownPriceDTO struct {
-	ReferenceTradingDate string  `json:"reference_trading_date,omitempty"`
-	RequestedAxis        string  `json:"requested_axis,omitempty"`
-	RequestedAxisDate    string  `json:"requested_axis_date,omitempty"`
-	RequestedAxisOpen    *bool   `json:"requested_axis_open,omitempty"`
-	PollIntervalMs       int64   `json:"poll_interval_ms,omitempty"`
-	CacheObservedAt      *string `json:"cache_observed_at,omitempty"`
-	regularBars          []chartCacheBar
-	Kind                 string   `json:"kind"`
-	BasisStart           *string  `json:"basis_start,omitempty"`
-	BasisEnd             *string  `json:"basis_end,omitempty"`
-	BasisSession         string   `json:"basis_session,omitempty"`
-	Market               string   `json:"market"`
-	Symbol               string   `json:"symbol"`
-	QuoteAxis            string   `json:"quote_axis"`
-	Price                *float64 `json:"price"`
-	Source               string   `json:"source"`
-	PriceDate            string   `json:"price_date"`
-	QuotedAt             *string  `json:"quoted_at"`
-	ObservedAt           *string  `json:"observed_at"`
-	StaleReason          string   `json:"stale_reason"`
-	DurableAt            *string  `json:"durable_at"`
-	DailyCloseReason     string   `json:"daily_close_reason,omitempty"`
-	Change               *float64 `json:"change,omitempty"`
-	ChangePct            *float64 `json:"change_pct,omitempty"`
-	PreviousClose        *float64 `json:"previous_close,omitempty"`
-	PreviousCloseDate    string   `json:"previous_close_date,omitempty"`
-	Strength             *float64 `json:"strength,omitempty"`
-	Open                 *float64 `json:"open,omitempty"`
-	High                 *float64 `json:"high,omitempty"`
-	Low                  *float64 `json:"low,omitempty"`
-	Volume               *float64 `json:"volume,omitempty"`
-	DisplayOnly          bool     `json:"display_only"`
-	QueryFailed          bool     `json:"query_failed"`
+	RequestedAxisStart          *string `json:"requested_axis_start_at,omitempty"`
+	RequestedAxisIncomplete     bool    `json:"requested_axis_incomplete,omitempty"`
+	RequestedAxisEnd            *string `json:"requested_axis_end_at,omitempty"`
+	RequestedAxisFallbackBefore *string `json:"requested_axis_fallback_before,omitempty"`
+	ReferenceTradingDate        string  `json:"reference_trading_date,omitempty"`
+	RequestedAxis               string  `json:"requested_axis,omitempty"`
+	RequestedAxisDate           string  `json:"requested_axis_date,omitempty"`
+	RequestedAxisOpen           *bool   `json:"requested_axis_open,omitempty"`
+	PollIntervalMs              int64   `json:"poll_interval_ms,omitempty"`
+	CacheObservedAt             *string `json:"cache_observed_at,omitempty"`
+	regularBars                 []chartCacheBar
+	Kind                        string   `json:"kind"`
+	BasisStart                  *string  `json:"basis_start,omitempty"`
+	BasisEnd                    *string  `json:"basis_end,omitempty"`
+	BasisSession                string   `json:"basis_session,omitempty"`
+	Market                      string   `json:"market"`
+	Symbol                      string   `json:"symbol"`
+	QuoteAxis                   string   `json:"quote_axis"`
+	Price                       *float64 `json:"price"`
+	Source                      string   `json:"source"`
+	PriceDate                   string   `json:"price_date"`
+	QuotedAt                    *string  `json:"quoted_at"`
+	ObservedAt                  *string  `json:"observed_at"`
+	StaleReason                 string   `json:"stale_reason"`
+	DurableAt                   *string  `json:"durable_at"`
+	DailyCloseReason            string   `json:"daily_close_reason,omitempty"`
+	Change                      *float64 `json:"change,omitempty"`
+	ChangePct                   *float64 `json:"change_pct,omitempty"`
+	PreviousClose               *float64 `json:"previous_close,omitempty"`
+	PreviousCloseDate           string   `json:"previous_close_date,omitempty"`
+	Strength                    *float64 `json:"strength,omitempty"`
+	Open                        *float64 `json:"open,omitempty"`
+	High                        *float64 `json:"high,omitempty"`
+	Low                         *float64 `json:"low,omitempty"`
+	Volume                      *float64 `json:"volume,omitempty"`
+	DisplayOnly                 bool     `json:"display_only"`
+	QueryFailed                 bool     `json:"query_failed"`
 }
 
 func marketRedisLastKnownPrices(c *fiber.Ctx, d *Deps) error {
@@ -75,6 +79,7 @@ func marketRedisLastKnownPrices(c *fiber.Ctx, d *Deps) error {
 	stored, storeErr := lastKnownRequestRecords(d, market, codes, lastKnownPriceAxes(market), "trade")
 	lookupContext, cancel := context.WithTimeout(c.Context(), 8*time.Second)
 	defer cancel()
+	lookupContext = context.WithValue(lookupContext, lastKnownClosingReadsKey{}, &lastKnownClosingReads{codes: codes, records: map[int64]map[string]map[string]marketdata.LastKnownRecord{}, errors: map[int64]error{}})
 	now := lastKnownNow(d)
 	// Existing source cadences are display metadata, never order settings.
 	if poll := c.QueryInt("display_poll_ms"); poll > 0 && poll <= int(time.Hour/time.Millisecond) {
@@ -152,6 +157,11 @@ func lastKnownDailyCloseDTOContext(ctx context.Context, d *Deps, market, axis, c
 	date, price, bars, reason := cache.observation(ctx, d, portfoliomodel.Holding{Market: market, Symbol: code, Exchange: exchange}, cacheAxis, end, requireDate, now)
 	if reason != "" {
 		return lastKnownPriceDTO{}, false, reason
+	}
+	if filtered, value, ok := lastKnownAdmitDailyRows(d, market, axis, end, date, price, bars, now, true); ok {
+		date, price = filtered, value
+	} else {
+		return lastKnownPriceDTO{}, false, "session_daily_close_unavailable"
 	}
 	if requireDate != "" && date != requireDate {
 		return lastKnownPriceDTO{}, false, "required_daily_close_unavailable"
@@ -232,6 +242,11 @@ func cachedLastKnownDailyCloseDTO(ctx context.Context, d *Deps, cache *projectio
 	date, price, bars, reason := cache.confirmed(ctx, d, portfoliomodel.Holding{Market: market, Symbol: code, Exchange: exchange}, cacheAxis, end, requireDate, false, now)
 	if reason != "" {
 		return lastKnownPriceDTO{}, false, reason
+	}
+	if filtered, value, ok := lastKnownAdmitDailyRows(d, market, axis, end, date, price, bars, now, false); ok {
+		date, price = filtered, value
+	} else {
+		return lastKnownPriceDTO{}, false, "session_daily_close_unavailable"
 	}
 	if requireDate != "" && date != requireDate {
 		return lastKnownPriceDTO{}, false, "required_daily_close_unavailable"
@@ -625,11 +640,22 @@ func selectLastKnownPrice(ctx context.Context, d *Deps, market, axis, code strin
 }
 
 func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis, code string, live marketdata.Quote, now time.Time, records map[string]marketdata.LastKnownRecord, storeErr error, withDaily bool) lastKnownPriceDTO {
-	// Display reads always accept the latest received close, independent of the current session.
+	// Read source facts first; optional collection cannot decide their validity.
+	state, _ := ctx.Value(lastKnownReadStateKey{}).(*lastKnownReadState)
+	if state == nil {
+		state = &lastKnownReadState{}
+		ctx = context.WithValue(ctx, lastKnownReadStateKey{}, state)
+	}
+	closed := lastKnownEvaluationClosed(d, market, axis, now)
 	dailyAxis := map[string]string{"kr": axis, "us": "regular"}[market]
 	var selected *lastKnownPriceDTO
 	open, known := lastKnownAxisContinuousState(d, market, axis, now)
 	after := func(candidate, current lastKnownPriceDTO) bool {
+		if known && !open {
+			if prefer, ok := lastKnownConfirmedClosePreference(d, market, axis, candidate, current, now); ok {
+				return prefer
+			}
+		}
 		return lastKnownDisplayAfter(candidate, current, axis, now, lastKnownPollInterval(ctx), open && known)
 	}
 	var retained *lastKnownPriceDTO
@@ -653,7 +679,7 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		}
 	}
 	dailyCloseReason := ""
-	if withDaily && dailyAxis != "" {
+	if withDaily && dailyAxis != "" && !(closed && d != nil && d.RetainedHistory != nil) {
 		value, ok, reason := lastKnownDailyCloseDTOContext(ctx, d, market, dailyAxis, code, "", "", now)
 		dailyCloseReason = reason
 		if ok {
@@ -721,6 +747,11 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 	if regularRowsLoaded {
 		selected.regularBars = regularRows
 	}
+	{
+		value, _ := lastKnownClosedFallback(ctx, d, market, axis, code, *selected, now)
+		value.regularBars = selected.regularBars
+		selected = &value
+	}
 	lastKnownRegularBasis(ctx, d, selected, now)
 	if selected.Price != nil && selected.PreviousCloseDate == "" {
 		if base := brokerBases[lastKnownReferenceTradingDate(*selected)]; base > 0 && finiteQuoteNumber(base) {
@@ -729,17 +760,11 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 			selected.PreviousClose, selected.Change, selected.ChangePct = &base, &change, &rate
 		}
 	}
-	selected.RequestedAxis = axis
-	selected.RequestedAxisDate = now.In(kstZone).Format("2006-01-02")
-	if market == "us" {
-		selected.RequestedAxisDate = ussession.TradingDateAt(now)
-	}
-	if known {
-		selected.RequestedAxisOpen = &open
-	}
-	selected.QueryFailed = readFailed
+	lastKnownApplyRequestMetadata(d, selected, market, axis, now)
+	selected.QueryFailed = readFailed || selected.QueryFailed || state.failed || ctx.Err() != nil
 	selected.DisplayOnly = true
 	selected.DailyCloseReason = dailyCloseReason
+	lastKnownCacheClosed(ctx, d, market, axis, code, *selected, now)
 	return *selected
 }
 

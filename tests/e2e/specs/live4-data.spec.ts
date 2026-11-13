@@ -36,8 +36,11 @@ for (const theme of ['light','dark']) test(`LIVE4 data ${theme}`, async ({page,i
  if(isMobile) await page.locator('button[data-desk-symbol]').first().click();
  await page.getByRole(isMobile?'tab':'button',{name:'정규장',exact:true}).click();
  await expect(page.locator('[data-desk-chart-count="300"]')).toBeAttached();
- // b3edefe7 removed internal verification badges; received values remain visible.
- await expect(page.locator('[data-desk-kr-provisional]')).toHaveCount(0);
+ // 총괄 판정 F(복원): 받은 값은 그대로 보이되(최신 봉 단언 아래), 미확정(unsettled) 마지막 일봉이 지표에 들어가면
+ // 「지표 잠정」 안내는 남아야 한다 — 막는 것만 폐지, 알리는 것은 유지. 알려진 실패(결함 RF-PROVISIONAL): 현행 배지는
+ // provisional 봉에만 뜨고 unsettled 는 안내가 없다(DeskChartPanel.tsx:1396, forming-render.ts:237~239).
+ await expect(page.locator('[data-desk-kr-provisional]')).toHaveCount(before?0:1);
+ if(!before) await expect(page.locator('[data-desk-kr-provisional]')).toContainText('지표 잠정');
  await expect(page.locator('[data-desk-chart-count="300"]')).toHaveAttribute('data-desk-chart-latest',String(Date.UTC(2025,11,31+299)/1000));
  await expect(page.locator('html')).toHaveAttribute('data-theme',theme);
  await page.screenshot({path:path.join(output,name+'-kr-D.png')});

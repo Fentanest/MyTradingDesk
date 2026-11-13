@@ -4,6 +4,7 @@
 mod index_year;
 pub(crate) use index_year::visible_at as index_year_visible_at;
 mod provider;
+pub(crate) mod after_window;
 pub(crate) mod revalidation;
 mod minute_display;
 pub(crate) mod traded_snapshot;

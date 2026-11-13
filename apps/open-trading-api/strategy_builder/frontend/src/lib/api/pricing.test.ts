@@ -1,5 +1,6 @@
 /** N4 pricing client keeps decimal payloads exact and never refreshes Overview. */
 
+import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import test from "node:test";
 

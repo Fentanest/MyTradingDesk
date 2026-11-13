@@ -1,6 +1,6 @@
 {
   "domain": "intraday-policy.v1",
-  "policy": "b19fb00fdd69bfc7c96c6891ad912473d452e2017848e09dbd88bccac3c74b12",
+  "policy": "4c873d520d3f03dd4788c23e88e7e20078f9f457c22dc0836573785df6bdaae2",
   "inputs": [
     [
       "contracts/intraday-evidence-v1.schema.json",
@@ -27,24 +27,12 @@
       "435517cdf69351bc0cc69f3cec56914e1b4d27488afd965bf6086988b40c529b"
     ],
     [
-      "strategy_builder/frontend/src/lib/api/intraday-evidence.ts",
-      "7c03bdf31907f61dada812a7d487f34fa8b025ae2358557291788d69923c85a2"
-    ],
-    [
-      "strategy_builder/frontend/src/lib/api/intraday-json.ts",
-      "8e1e57935c2974a9a7ebf1f53536c8df773109e4793f3a3c1160c6132da7ec97"
-    ],
-    [
       "core-engine-rust/src/intraday_generation.rs",
       "4f5beaceb82f598a06d48db62bcc27a917857811f18def6d5b86244504c82138"
     ],
     [
       "api-gateway-go/intraday/generation.go",
       "636152b9d71eb9b79c2c1ceb111a30782673978193af881dbc77398dbf4ae99f"
-    ],
-    [
-      "strategy_builder/frontend/src/lib/api/intraday-generation.ts",
-      "f4a9a14e206e2376f00465b55d5d5e9b0c51ba3eeccffeee6112037b788b579c"
     ],
     [
       "core-engine-rust/src/intraday_adapter.rs",
@@ -56,15 +44,15 @@
     ],
     [
       "strategy_builder/frontend/src/lib/api/intraday-http.ts",
-      "5d58fb4328f022947d9e8cb5291e8c92c50016aa42362950999c44a1357adc2b"
+      "dedebf076a47ae294511067796ffaac786dc8f26940580cae521e2ff29c9ae51"
     ],
     [
       "contracts/intraday-evidence-bundle.inputs.json",
-      "fdbb106295af5ca8df31ecfa22eca1ed7aeb86b8a6de9f48ab73b97187024f3a"
+      "ea47526a8194483b8a5607d88176fa6a609adb134af655cd4e424f237c937e33"
     ],
     [
       "tools/codegen/gen_intraday_evidence_bundle.py",
-      "ee592dceef7c8feeffb90b64d724d796d26c2ba7c2308737a9d67c2a1f6338eb"
+      "27fad2d76968bf18b91f5b2cd8c5358a317720bd49a43e859797b0e98f901912"
     ]
   ],
   "schema_sha256": "9faf30409467f54b85fa0ed3b5e26f4bd3df0caa7f6196520ce3376b9eb9842b",
