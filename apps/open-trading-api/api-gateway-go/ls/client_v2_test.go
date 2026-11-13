@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -185,6 +186,23 @@ func TestOrderNumberIsPreservedWithoutSupplementaryCode(t *testing.T) {
 				_, parsed, err := client.Call(context.Background(), "prod", "/ignored", tr, map[string]any{tr + "InBlock1": map[string]any{"OrdQty": 1}})
 				if err != nil || calls.Load() != 1 {
 					t.Fatal(err, calls.Load())
+				}
+				// The handler exposes this exact map as ls:raw. Exercise its
+				// JSON boundary so a caller can consume the decision, not TRs.
+				wrapped, marshalErr := json.Marshal(map[string]any{"ls": parsed})
+				if marshalErr != nil {
+					t.Fatal(marshalErr)
+				}
+				var envelope struct {
+					LS struct {
+						Decision orderguard.ResponseDecision `json:"_order_response"`
+					} `json:"ls"`
+				}
+				if err := json.Unmarshal(wrapped, &envelope); err != nil {
+					t.Fatal(err)
+				}
+				if !envelope.LS.Decision.Supported() || envelope.LS.Decision.Outcome != orderguard.ResponseAccepted || envelope.LS.Decision.OrderID != "17" {
+					t.Fatalf("validated accepted decision missing at handler/caller boundary: %s", wrapped)
 				}
 				block, ok := parsed[tr+"OutBlock2"].(map[string]any)
 				if !ok || block["OrdNo"] != float64(17) {
