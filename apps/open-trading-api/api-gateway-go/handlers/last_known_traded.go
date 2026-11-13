@@ -52,12 +52,20 @@ func lastKnownTradedSnapshot(ctx context.Context, d *Deps, market, axis, code, p
 }
 
 func lastKnownTradedSnapshotAdjusted(ctx context.Context, d *Deps, market, axis, code, period, before string, now time.Time, adjusted bool) (chartCacheResponse, bool) {
+	response, _, ok := lastKnownTradedSnapshotAcquired(ctx, d, market, axis, code, period, before, now, adjusted)
+	return response, ok
+}
+
+// lastKnownTradedSnapshotAcquired also returns when this gateway obtained the
+// stored answer: the request time of a new read, or the original read time when
+// the bounded snapshot cache reuses it (a reuse is not a new acquisition).
+func lastKnownTradedSnapshotAcquired(ctx context.Context, d *Deps, market, axis, code, period, before string, now time.Time, adjusted bool) (chartCacheResponse, time.Time, bool) {
 	if d == nil || d.RetainedHistory == nil {
-		return chartCacheResponse{}, false
+		return chartCacheResponse{}, time.Time{}, false
 	}
 	native, _, exchange, valid := lastKnownDailySource(d, market, axis, code, "", now)
 	if !valid {
-		return chartCacheResponse{}, false
+		return chartCacheResponse{}, time.Time{}, false
 	}
 	key := chartCacheKey{Market: market, Symbol: code, Timeframe: period, Adjusted: adjusted}
 	if market == "kr" {
@@ -84,12 +92,12 @@ func lastKnownTradedSnapshotAdjusted(ctx context.Context, d *Deps, market, axis,
 		entry, hit := cache.entries[ck]
 		cache.mu.Unlock()
 		if hit && !now.Before(entry.observed) && now.Before(entry.expires) {
-			return chartCacheResponse{Key: key, Source: source, AsOf: requestAsOf.UTC().Format(time.RFC3339), CacheObservedAt: entry.cacheObservedAt, Bars: entry.bars}, true
+			return chartCacheResponse{Key: key, Source: source, AsOf: requestAsOf.UTC().Format(time.RFC3339), CacheObservedAt: entry.cacheObservedAt, Bars: entry.bars}, entry.observed, true
 		}
 	}
 	if ctx.Err() != nil {
 		lastKnownReadFailed(ctx)
-		return chartCacheResponse{}, false
+		return chartCacheResponse{}, time.Time{}, false
 	}
 	input := struct {
 		Key    chartCacheKey `json:"key"`
@@ -117,20 +125,20 @@ func lastKnownTradedSnapshotAdjusted(ctx context.Context, d *Deps, market, axis,
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.RetainedHistory.coreURL+"/api/history-cache", bytes.NewReader(raw))
 	if err != nil {
 		lastKnownReadFailed(ctx)
-		return chartCacheResponse{}, false
+		return chartCacheResponse{}, time.Time{}, false
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-MTD-Retained-Signature", retainedSignature(d.RetainedHistory.key, signed))
 	response, err := httpClientFactory(8 * time.Second).Do(req)
 	if err != nil {
 		lastKnownReadFailed(ctx)
-		return chartCacheResponse{}, false
+		return chartCacheResponse{}, time.Time{}, false
 	}
 	defer response.Body.Close()
 	var out chartCacheResponse
 	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&out) != nil || out.Key != key || out.Source != source || out.AsOf != input.AsOf || out.Reason != "retained_traded_observations" {
 		lastKnownReadFailed(ctx)
-		return chartCacheResponse{}, false
+		return chartCacheResponse{}, time.Time{}, false
 	}
 	if cache != nil && ctx.Err() == nil {
 		cache.mu.Lock()
@@ -144,7 +152,7 @@ func lastKnownTradedSnapshotAdjusted(ctx context.Context, d *Deps, market, axis,
 		cache.entries[ck] = projectionCloseEntry{bars: out.Bars, cacheObservedAt: out.CacheObservedAt, observed: now, expires: expires}
 		cache.mu.Unlock()
 	}
-	return out, true
+	return out, now, true
 }
 
 func lastKnownTradedMinute(ctx context.Context, d *Deps, market, axis, code string, now time.Time) (lastKnownPriceDTO, bool) {

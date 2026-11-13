@@ -222,7 +222,9 @@ func lastKnownDailyLookupFailed(reason string) bool {
 // observation's provider answer, without asking again every poll). Only closed,
 // settled, traded rows are candidates. The newer trading date wins; on the same
 // date the later-obtained data wins: the store's write time against the lookup
-// time, and a stored answer without a write time counts as read in this poll.
+// time; a stored answer without a write time counts from when it was read (a
+// cached reuse keeps its original read time). The store is read after the
+// lookup, so an equal clock means the store read came later.
 // A new trading date has its own confirmed lookup, so yesterday's is not held.
 func lastKnownSkippedPriorRegular(ctx context.Context, d *Deps, market, axis, code, referenceDate string, now time.Time) ([]chartCacheBar, string) {
 	var confirmed *chartCacheBar
@@ -244,9 +246,9 @@ func lastKnownSkippedPriorRegular(ctx context.Context, d *Deps, market, axis, co
 		regular = "krx"
 	}
 	var stored *chartCacheBar
-	storedAt := now
-	if response, ok := lastKnownTradedSnapshotAdjusted(ctx, d, market, regular, code, "D", referenceDate, now, true); ok {
-		stored = lastKnownPriorRegularBar(response.Bars, referenceDate, now)
+	var storedAt time.Time
+	if response, acquired, ok := lastKnownTradedSnapshotAcquired(ctx, d, market, regular, code, "D", referenceDate, now, true); ok {
+		stored, storedAt = lastKnownPriorRegularBar(response.Bars, referenceDate, now), acquired
 		if response.CacheObservedAt != nil {
 			if at, err := time.Parse(time.RFC3339Nano, *response.CacheObservedAt); err == nil {
 				storedAt = at
@@ -755,17 +757,20 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 	// query; US g3204 is throttled to one call/s) cannot change the answer.
 	// The prior regular close it supplied comes from lastKnownSkippedPriorRegular.
 	var skippedBars []chartCacheBar
-	skipDaily := false
+	skipDaily, useSkipped := false, false
 	if withDaily && dailyAxis != "" && liveValue != nil && liveValue.Kind == "live_tick" && liveAxis == axis && !closed && open && known && lastKnownDisplayFresh(*liveValue, now, lastKnownPollInterval(ctx)) {
 		if _, end, _, valid := lastKnownDailySource(d, market, dailyAxis, code, "", now); valid && liveValue.PriceDate == end {
 			skipDaily = true
 		}
 	}
 	if skipDaily {
-		// Stored raw regular rows replace any daily-query rows below (unchanged);
-		// otherwise the skipped query's regular rows come from stored vs confirmed.
-		if !regularRowsLoaded && (market == "us" || axis == "krx") {
-			skippedBars, dailyCloseReason = lastKnownSkippedPriorRegular(ctx, d, market, dailyAxis, code, lastKnownReferenceTradingDate(*liveValue), now)
+		// An eligible stored raw prior regular bar decides, as before. Raw rows
+		// without one (only the forming current day, an unverified prior) do not:
+		// the skipped query's regular rows then come from stored vs confirmed.
+		referenceDate := lastKnownReferenceTradingDate(*liveValue)
+		if (market == "us" || axis == "krx") && (!regularRowsLoaded || lastKnownPriorRegularBar(regularRows, referenceDate, now) == nil) {
+			useSkipped = true
+			skippedBars, dailyCloseReason = lastKnownSkippedPriorRegular(ctx, d, market, dailyAxis, code, referenceDate, now)
 		}
 	} else if withDaily && dailyAxis != "" && !(closed && d != nil && d.RetainedHistory != nil) {
 		value, ok, reason := lastKnownDailyCloseDTOContext(ctx, d, market, dailyAxis, code, "", "", now)
@@ -820,10 +825,10 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		value := lastKnownUnavailableDTO(market, code, axis, reason)
 		selected = &value
 	}
-	if regularRowsLoaded {
-		selected.regularBars = regularRows
-	} else if selected.regularBars == nil {
+	if useSkipped {
 		selected.regularBars = skippedBars
+	} else if regularRowsLoaded {
+		selected.regularBars = regularRows
 	}
 	{
 		value, _ := lastKnownClosedFallback(ctx, d, market, axis, code, *selected, now)

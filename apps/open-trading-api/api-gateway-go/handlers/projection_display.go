@@ -518,23 +518,31 @@ func projectionConfirmedClose(parent context.Context, deps *Deps, holding portfo
 
 // Display observations may include the received current daily row; valuation closes retain their existing fence.
 func projectionDailyValue(parent context.Context, deps *Deps, holding portfoliomodel.Holding, axis, end, requireDate string, before bool, at time.Time, includeCurrent bool) (string, float64, []chartCacheBar, string) {
+	date, close, bars, reason, _ := projectionDailySearch(parent, deps, holding, axis, end, requireDate, before, at, includeCurrent)
+	return date, close, bars, reason
+}
+
+// projectionDailySearch also reports whether every answer was healthy (no page
+// carried the core's provider-failure health), so a completed search without a
+// candidate can be told apart from one the provider could not answer.
+func projectionDailySearch(parent context.Context, deps *Deps, holding portfoliomodel.Holding, axis, end, requireDate string, before bool, at time.Time, includeCurrent bool) (string, float64, []chartCacheBar, string, bool) {
 	endDate, err := time.Parse("2006-01-02", end)
 	if err != nil {
-		return "", 0, nil, "history_date_invalid"
+		return "", 0, nil, "history_date_invalid", false
 	}
 	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 	defer cancel()
 	const pageDays, maxPages = 90, 24
-	used, previousDays := 0, 0
+	used, previousDays, healthy := 0, 0, true
 	for days := 30; ; days *= 3 {
 		if ctx.Err() != nil {
-			return "", 0, nil, "history_search_time_budget_exhausted"
+			return "", 0, nil, "history_search_time_budget_exhausted", false
 		}
 		if days > (maxPages-used)*pageDays {
 			days = (maxPages - used) * pageDays
 		}
 		if days <= previousDays {
-			return "", 0, nil, "history_search_call_budget_exhausted"
+			return "", 0, nil, "history_search_call_budget_exhausted", healthy
 		}
 		from := endDate.AddDate(0, 0, 1-days).Format("2006-01-02")
 		if requireDate != "" && from < requireDate {
@@ -543,15 +551,16 @@ func projectionDailyValue(parent context.Context, deps *Deps, holding portfoliom
 		history, failure := projectionDailyHistoryQuery(ctx, deps, holding, axis, from, end, at)
 		if failure != "" {
 			if ctx.Err() != nil {
-				return "", 0, nil, "history_search_time_budget_exhausted"
+				return "", 0, nil, "history_search_time_budget_exhausted", false
 			}
-			return "", 0, nil, failure
+			return "", 0, nil, failure, false
 		}
 		if includeCurrent && history.ProviderCalls > 0 && history.Health != "query_failed" {
 			for i := range history.Bars {
 				history.Bars[i].observedAt = &history.AsOf
 			}
 		}
+		healthy = healthy && history.Health != "query_failed"
 		used += max((days+pageDays-1)/pageDays, history.ProviderCalls)
 		var bestDate string
 		var bestClose float64
@@ -563,10 +572,10 @@ func projectionDailyValue(parent context.Context, deps *Deps, holding portfoliom
 			}
 		}
 		if bestDate != "" {
-			return bestDate, bestClose, history.Bars, ""
+			return bestDate, bestClose, history.Bars, "", healthy
 		}
 		if requireDate != "" {
-			return "", 0, nil, "required_daily_close_unavailable"
+			return "", 0, nil, "required_daily_close_unavailable", false
 		}
 		previousDays = days
 	}

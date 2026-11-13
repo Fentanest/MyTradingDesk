@@ -1,7 +1,8 @@
 package handlers
 
 // Verified valuation closes and the latest display observations share bounded core reads.
-// No lock is held during I/O and failures are never cached. Confirmed closes expire
+// No lock is held during I/O and failures are never cached (a completed, healthy
+// search without a candidate is kept like a found close). Confirmed closes expire
 // at market midnight (KR/J also at 20:10); display observations reuse at most five
 // seconds so an unconfirmed daily row or delayed history can advance.
 import (
@@ -27,6 +28,7 @@ type projectionCloseEntry struct {
 	close             float64
 	date              string
 	bars              []chartCacheBar
+	reason            string // "" or a completed, healthy search without a candidate
 	observed, expires time.Time
 }
 
@@ -81,10 +83,13 @@ func (cache *projectionCloseCache) dailyObserved(ctx context.Context, deps *Deps
 	}
 	cache.mu.Unlock()
 	if hit && !at.Before(entry.observed) && at.Before(entry.expires) {
-		return entry.date, entry.close, entry.bars, entry.observed, ""
+		return entry.date, entry.close, entry.bars, entry.observed, entry.reason
 	}
-	date, close, bars, reason := projectionDailyValue(ctx, deps, holding, axis, priceDate, requireDate, before, at, observation)
-	if reason == "" && ctx.Err() == nil {
+	date, close, bars, reason, healthy := projectionDailySearch(ctx, deps, holding, axis, priceDate, requireDate, before, at, observation)
+	// A search that every answer completed without a candidate is an observation
+	// too and is kept for the same lifetime; failures (transport/HTTP, deadline,
+	// cancellation, provider-failure health) are never kept.
+	if (reason == "" || reason == "history_search_call_budget_exhausted" && healthy) && ctx.Err() == nil {
 		expires := time.Date(local.Year(), local.Month(), local.Day()+1, 0, 0, 0, 0, zone)
 		if market == "kr" && axis == "J" {
 			boundary := time.Date(local.Year(), local.Month(), local.Day(), 20, 10, 0, 0, kstZone)
@@ -99,7 +104,7 @@ func (cache *projectionCloseCache) dailyObserved(ctx context.Context, deps *Deps
 		if cache.entries == nil {
 			cache.entries = make(map[projectionCloseKey]projectionCloseEntry)
 		}
-		cache.entries[key] = projectionCloseEntry{close: close, date: date, bars: bars, observed: at, expires: expires}
+		cache.entries[key] = projectionCloseEntry{close: close, date: date, bars: bars, reason: reason, observed: at, expires: expires}
 		cache.mu.Unlock()
 	}
 	return date, close, bars, at, reason

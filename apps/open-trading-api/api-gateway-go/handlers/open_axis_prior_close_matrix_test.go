@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,20 +20,29 @@ import (
 
 // The prior regular close of a fresh open-axis trade, for every combination of
 // the stored canonical daily (none / same date / older / newer / corrected /
-// written before the lookup / forming / unverified / raw present) and the
-// once-a-day confirmed lookup (absent / present), plus a trading-date change.
-// Expected values are what the per-poll daily query (dc41822c) answers for the
-// same provider and store; "calls" asserts the daily query is not repeated per poll.
+// written before, at or after the lookup / unstamped / forming / unverified),
+// stored raw rows (none / eligible prior / forming current day only / unverified
+// prior), the once-a-day confirmed lookup (absent / present / searched without a
+// candidate / failed) and a trading-date change. Expected values follow the
+// per-poll daily query (dc41822c) for the same provider and store, except where
+// that baseline dropped real rows (see REPORT r4); "calls" asserts the daily query
+// is not repeated per poll unless the lookup really failed.
 type priorMatrixCell struct {
-	name, market string
-	confirmed    bool                  // a confirmed lookup was made earlier today (from provider0)
-	provider0    func(*preopenSources) // provider at that earlier lookup
-	provider     func(*preopenSources) // provider now (what a per-poll query would answer)
-	store        func(*preopenSources) // stored canonical rows now (raw D removed unless re-added)
-	storeState   string                // overrides stored D row State (Forming/Unverified)
-	day          int                   // poll trading-date offset
-	want         float64
-	wantDate     string
+	name, market         string
+	confirmed            bool                  // a confirmed lookup was made earlier today (from provider0)
+	provider0            func(*preopenSources) // provider at that earlier lookup
+	provider             func(*preopenSources) // provider now (what a per-poll query would answer)
+	store                func(*preopenSources) // stored canonical rows now (raw D removed unless re-added)
+	storeState, rawState string                // overrides stored adjusted / raw D row State (Forming/Unverified)
+	providerState        string                // overrides the provider rows' State during the polls
+	providerEmpty        bool                  // the provider answers with no rows (healthy)
+	providerCurrentOnly  bool                  // the provider has only the traded current-day row
+	providerFailure      string                // "http" (503) or "health" (200 with health=query_failed, no rows)
+	day                  int                   // poll trading-date offset
+	want                 float64
+	wantDate             string // "" = no real prior regular close exists; the provider delta remains
+	wantFailed           bool
+	firstCalls           int32 // daily queries allowed in the first poll (default 1)
 }
 
 func priorMatrixKey(market string, adjusted bool) string {
@@ -104,6 +114,18 @@ func priorMatrixCells() []priorMatrixCell {
 			}
 		}
 	}
+	both := func(a, b func(*preopenSources)) func(*preopenSources) {
+		return func(s *preopenSources) { a(s); b(s) }
+	}
+	rawCurrent := func(s *preopenSources) {
+		s.rows[priorMatrixKey(us, false)] = []chartCacheBar{preopenBar("2026-11-12T00:00:00Z", 356, 100)}
+	}
+	rawCurrentKR := func(s *preopenSources) {
+		s.rows[priorMatrixKey(kr, false)] = []chartCacheBar{preopenBar("2026-11-12T00:00:00Z", 1290000, 100)}
+	}
+	rawPrior := func(s *preopenSources) {
+		s.rows[priorMatrixKey(us, false)] = []chartCacheBar{preopenBar("2026-11-11T00:00:00Z", 350, 100)}
+	}
 	next := func(market string, close float64) func(*preopenSources) {
 		return func(s *preopenSources) { priorMatrixSet(s, market, "2026-11-12", close, 100) }
 	}
@@ -137,115 +159,247 @@ func priorMatrixCells() []priorMatrixCell {
 		{name: "next_date_unstored/confirmed", market: us, confirmed: true, provider: next(us, 366), store: func(s *preopenSources) { priorMatrixSet(s, us, "2026-11-12", -1, 0) }, day: 1, want: 366, wantDate: "2026-11-12"},
 		{name: "kr_gap/no_confirmed", market: kr, provider: none, store: emptyD(kr), want: 1277000, wantDate: "2026-11-11"},
 		{name: "kr_older/confirmed", market: kr, confirmed: true, provider: none, store: only1110(kr, 1212000), want: 1277000, wantDate: "2026-11-11"},
+		// Stored raw rows without an eligible prior bar do not decide (4th review R4-1).
+		{name: "raw_current_older/no_confirmed", market: us, provider: none, store: both(only1110(us, 348.5), rawCurrent), want: 355.53, wantDate: "2026-11-11"},
+		{name: "raw_current_older/confirmed", market: us, confirmed: true, provider: none, store: both(only1110(us, 348.5), rawCurrent), want: 355.53, wantDate: "2026-11-11"},
+		{name: "raw_current_gap/confirmed", market: us, confirmed: true, provider: none, store: both(emptyD(us), rawCurrent), want: 355.53, wantDate: "2026-11-11"},
+		{name: "raw_unverified_gap/confirmed", market: us, confirmed: true, provider: none, store: both(emptyD(us), rawPrior), rawState: "Unverified", want: 355.53, wantDate: "2026-11-11"},
+		{name: "kr_raw_current_older/confirmed", market: kr, confirmed: true, provider: none, store: both(only1110(kr, 1212000), rawCurrentKR), want: 1277000, wantDate: "2026-11-11"},
+		// Same date: the later-obtained data wins (stamped after / unstamped fresh read / equal clock).
+		{name: "newer/no_confirmed", market: us, provider: only1110(us, 348.5), store: prior(us, 355.53, "2026-11-12T15:10:00Z"), want: 355.53, wantDate: "2026-11-11"},
+		{name: "corrected/no_confirmed", market: us, provider: prior(us, 360, ""), store: prior(us, 360, "2026-11-12T15:10:00Z"), want: 360, wantDate: "2026-11-11"},
+		{name: "unstamped/no_confirmed", market: us, provider: none, store: prior(us, 360, ""), want: 360, wantDate: "2026-11-11"},
+		{name: "equal_stamp/confirmed", market: us, confirmed: true, provider: none, store: prior(us, 360, "2026-11-12T14:30:00Z"), want: 360, wantDate: "2026-11-11"},
+		{name: "forming/confirmed", market: us, confirmed: true, provider: none, store: none, storeState: "Forming", want: 355.53, wantDate: "2026-11-11"},
+		{name: "unverified/no_confirmed", market: us, provider: none, store: none, storeState: "Unverified", want: 355.53, wantDate: "2026-11-11"},
+		// The lookup completes without an eligible row: kept for the day, never re-asked per poll (R4-3).
+		{name: "confirmed_unverified/stored", market: us, provider: prior(us, 400, ""), providerState: "Unverified", store: prior(us, 355.53, "2026-11-11T22:00:00Z"), want: 355.53, wantDate: "2026-11-11"},
+		{name: "confirmed_forming/stored", market: us, provider: none, providerState: "Forming", store: none, want: 355.53, wantDate: "2026-11-11", firstCalls: 5},
+		{name: "confirmed_empty/gap", market: us, provider: none, providerEmpty: true, store: emptyD(us), want: 354.8, firstCalls: 5},
+		{name: "confirmed_current_only/gap", market: us, provider: none, providerCurrentOnly: true, store: emptyD(us), want: 354.8, firstCalls: 5},
+		{name: "confirmed_current_only/ancient_store", market: us, provider: none, providerCurrentOnly: true, store: func(s *preopenSources) {
+			s.rows[priorMatrixKey(us, true)] = []chartCacheBar{preopenBar("2018-11-09T00:00:00Z", 348.5, 10000)}
+			priorMatrixObserved(s, us, "2018-11-10T00:00:00Z")
+		}, want: 348.5, wantDate: "2018-11-09", firstCalls: 5},
+		// A failed lookup is not kept: it is asked again and reported (HTTP), or asked again (provider-failure health).
+		{name: "failure_http/stored", market: us, provider: none, providerFailure: "http", store: none, want: 355.53, wantDate: "2026-11-11", wantFailed: true},
+		{name: "failure_health/stored", market: us, provider: none, providerFailure: "health", store: none, want: 355.53, wantDate: "2026-11-11", firstCalls: 5},
 	}
 }
 
 func TestOpenAxisPriorRegularCloseMatrix(t *testing.T) {
 	for _, cell := range priorMatrixCells() {
-		t.Run(cell.name, func(t *testing.T) {
-			now, _ := time.Parse(time.RFC3339, "2026-11-12T15:30:00Z")
-			axis, code := "regular", "AAPL"
-			if cell.market == "kr" {
-				now, _ = time.Parse(time.RFC3339, "2026-11-12T01:30:00Z")
-				axis, code = "krx", "000660"
-			}
-			var mu sync.Mutex
-			provider, store := preopenData(), preopenData()
-			if cell.provider0 != nil {
-				cell.provider0(&provider)
-			}
-			store.rows[priorMatrixKey(cell.market, false)] = nil // raw regular D not stored
-			cell.store(&store)
-			var calls atomic.Int32
-			core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				b, _ := io.ReadAll(r.Body)
-				r.Body = io.NopCloser(strings.NewReader(string(b)))
-				mu.Lock()
-				defer mu.Unlock()
-				if !strings.Contains(string(b), "retained_snapshot") {
-					// An open-session provider answer: it asked the provider and has the traded current-day row.
-					calls.Add(1)
-					rec := httptest.NewRecorder()
-					provider.serve(rec, r)
-					var answer chartCacheResponse
-					_ = json.Unmarshal(rec.Body.Bytes(), &answer)
-					answer.ProviderCalls = 1
-					_ = json.NewEncoder(w).Encode(answer)
-					return
-				}
-				var req struct {
-					Key chartCacheKey `json:"key"`
-				}
-				_ = json.Unmarshal(b, &req)
-				if cell.storeState == "" || req.Key.Timeframe != "D" {
-					store.serve(w, r)
-					return
-				}
-				rec := httptest.NewRecorder()
-				store.serve(rec, r)
-				var answer chartCacheResponse
-				_ = json.Unmarshal(rec.Body.Bytes(), &answer)
-				for i := range answer.Bars {
-					answer.Bars[i].State = cell.storeState
-					if cell.storeState == "Forming" {
-						answer.Bars[i].CurrentBar, answer.Bars[i].Settlement = true, now.Add(time.Hour).Unix()
-					}
-				}
-				_ = json.NewEncoder(w).Encode(answer)
-			}))
-			defer core.Close()
-			d := preopenDeps(t, cell.market, core.URL)
-			d.OrderAuthority.Calendar = n6Calendar{state: map[string]string{"krx": "KnownOpen", "regular": "KnownOpen"}}
-			if cell.confirmed {
-				// The day's confirmed lookup through its real path, an hour before the polls.
-				at := now.Add(-time.Hour)
-				holding := portfoliomodel.Holding{Market: cell.market, Symbol: code, Exchange: "NAS"}
-				cacheAxis, end := "regular", ussession.TradingDateAt(at)
-				if cell.market == "kr" {
-					holding.Exchange, cacheAxis, end = "", "J", at.In(kstZone).Format("2006-01-02")
-				}
-				if _, _, _, reason := d.projectionCloses.confirmed(context.Background(), d, holding, cacheAxis, end, "", false, at); reason != "" {
-					t.Fatal(reason)
-				}
-			}
-			mu.Lock()
-			provider = preopenData()
-			cell.provider(&provider)
-			today, current := now.AddDate(0, 0, cell.day).In(ussession.Location()).Format("2006-01-02"), 356.0
-			if cell.market == "kr" {
-				today, current = now.AddDate(0, 0, cell.day).In(kstZone).Format("2006-01-02"), 1290000
-			}
-			priorMatrixSet(&provider, cell.market, today, current, 100)
-			mu.Unlock()
-			before := calls.Load()
-			var out []lastKnownPriceDTO
-			var after []int32
-			for poll := 0; poll < 3; poll++ {
-				at := now.AddDate(0, 0, cell.day).Add(time.Duration(poll) * 6 * time.Second)
-				d.OrderAuthority.Now = func() time.Time { return at }
-				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-				q := selectLastKnownPriceFromRecords(ctx, d, cell.market, axis, code, priorMatrixLive(cell.market, code, at), at, nil, nil, true)
-				cancel()
-				if testing.Verbose() {
-					raw, _ := json.Marshal(q)
-					t.Logf("PRIOR_MATRIX %s poll=%d calls=%d %s", cell.name, poll, calls.Load()-before, raw)
-				}
-				out, after = append(out, q), append(after, calls.Load()-before)
-			}
-			t.Run("value", func(t *testing.T) {
-				for i, q := range out {
-					want := priorMatrixLive(cell.market, code, now).Price - cell.want
-					if q.Kind != "live_tick" || q.QueryFailed || q.PreviousClose == nil || *q.PreviousClose != cell.want || q.PreviousCloseDate != cell.wantDate || q.Change == nil || *q.Change != want {
-						raw, _ := json.Marshal(q)
-						t.Errorf("poll %d: want prior %v (%s), got %s", i, cell.want, cell.wantDate, raw)
-					}
-				}
-			})
-			t.Run("calls", func(t *testing.T) {
-				if after[0] > 1 || after[2] != after[0] {
-					t.Errorf("daily queries per poll (cumulative): %v", after)
-				}
-			})
-		})
+		// Provider answer shapes: an open-session answer (asked the provider, traded
+		// current-day row) and one without either (opening minutes / not asked).
+		shapes := []string{"today_trade", "no_today_trade"}
+		if cell.providerEmpty || cell.providerCurrentOnly || cell.providerFailure != "" {
+			shapes = []string{"today_trade"}
+		}
+		for _, shape := range shapes {
+			cell, shape := cell, shape
+			t.Run(shape+"/"+cell.name, func(t *testing.T) { priorMatrixRun(t, cell, shape) })
+		}
 	}
+}
+
+func priorMatrixRun(t *testing.T, cell priorMatrixCell, shape string) {
+	now, _ := time.Parse(time.RFC3339, "2026-11-12T15:30:00Z")
+	axis, code := "regular", "AAPL"
+	if cell.market == "kr" {
+		now, _ = time.Parse(time.RFC3339, "2026-11-12T01:30:00Z")
+		axis, code = "krx", "000660"
+	}
+	var mu sync.Mutex
+	polling := false
+	provider, store := preopenData(), preopenData()
+	if cell.provider0 != nil {
+		cell.provider0(&provider)
+	}
+	store.rows[priorMatrixKey(cell.market, false)] = nil // raw regular D not stored unless the cell adds it
+	cell.store(&store)
+	var calls atomic.Int32
+	setState := func(answer *chartCacheResponse, state string) {
+		for i := range answer.Bars {
+			answer.Bars[i].State = state
+			if state == "Forming" {
+				answer.Bars[i].CurrentBar, answer.Bars[i].Settlement = true, now.Add(time.Hour).Unix()
+			}
+		}
+	}
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(strings.NewReader(string(b)))
+		mu.Lock()
+		defer mu.Unlock()
+		var req struct {
+			Key chartCacheKey `json:"key"`
+		}
+		_ = json.Unmarshal(b, &req)
+		rec := httptest.NewRecorder()
+		var answer chartCacheResponse
+		if !strings.Contains(string(b), "retained_snapshot") {
+			calls.Add(1)
+			if polling && cell.providerFailure == "http" {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			provider.serve(rec, r)
+			_ = json.Unmarshal(rec.Body.Bytes(), &answer)
+			answer.ProviderCalls = 0
+			if shape == "today_trade" {
+				answer.ProviderCalls = 1
+			}
+			if polling && cell.providerFailure == "health" {
+				answer.Health, answer.Bars = "query_failed", []chartCacheBar{}
+			}
+			if polling && cell.providerState != "" {
+				setState(&answer, cell.providerState)
+			}
+			_ = json.NewEncoder(w).Encode(answer)
+			return
+		}
+		store.serve(rec, r)
+		_ = json.Unmarshal(rec.Body.Bytes(), &answer)
+		if req.Key.Timeframe == "D" && req.Key.Adjusted && cell.storeState != "" {
+			setState(&answer, cell.storeState)
+		}
+		if req.Key.Timeframe == "D" && !req.Key.Adjusted && cell.rawState != "" {
+			setState(&answer, cell.rawState)
+		}
+		_ = json.NewEncoder(w).Encode(answer)
+	}))
+	defer core.Close()
+	d := preopenDeps(t, cell.market, core.URL)
+	d.OrderAuthority.Calendar = n6Calendar{state: map[string]string{"krx": "KnownOpen", "regular": "KnownOpen"}}
+	if cell.confirmed {
+		// The day's confirmed lookup through its real path, an hour before the polls.
+		at := now.Add(-time.Hour)
+		holding := portfoliomodel.Holding{Market: cell.market, Symbol: code, Exchange: "NAS"}
+		cacheAxis, end := "regular", ussession.TradingDateAt(at)
+		if cell.market == "kr" {
+			holding.Exchange, cacheAxis, end = "", "J", at.In(kstZone).Format("2006-01-02")
+		}
+		if _, _, _, reason := d.projectionCloses.confirmed(context.Background(), d, holding, cacheAxis, end, "", false, at); reason != "" {
+			t.Fatal(reason)
+		}
+	}
+	mu.Lock()
+	provider = preopenData()
+	cell.provider(&provider)
+	today, current := now.AddDate(0, 0, cell.day).In(ussession.Location()).Format("2006-01-02"), 356.0
+	if cell.market == "kr" {
+		today, current = now.AddDate(0, 0, cell.day).In(kstZone).Format("2006-01-02"), 1290000
+	}
+	switch {
+	case cell.providerEmpty:
+		provider.rows[priorMatrixKey(cell.market, true)] = nil
+	case cell.providerCurrentOnly:
+		provider.rows[priorMatrixKey(cell.market, true)] = []chartCacheBar{preopenBar(today+"T00:00:00Z", current, 100)}
+	case shape == "today_trade":
+		priorMatrixSet(&provider, cell.market, today, current, 100)
+	}
+	polling = true
+	mu.Unlock()
+	before := calls.Load()
+	var out []lastKnownPriceDTO
+	var after []int32
+	for poll := 0; poll < 3; poll++ {
+		at := now.AddDate(0, 0, cell.day).Add(time.Duration(poll) * 6 * time.Second)
+		d.OrderAuthority.Now = func() time.Time { return at }
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		q := selectLastKnownPriceFromRecords(ctx, d, cell.market, axis, code, priorMatrixLive(cell.market, code, at), at, nil, nil, true)
+		cancel()
+		if testing.Verbose() {
+			raw, _ := json.Marshal(q)
+			t.Logf("PRIOR_MATRIX %s/%s poll=%d calls=%d %s", shape, cell.name, poll, calls.Load()-before, raw)
+		}
+		out, after = append(out, q), append(after, calls.Load()-before)
+	}
+	t.Run("value", func(t *testing.T) {
+		for i, q := range out {
+			want := priorMatrixLive(cell.market, code, now).Price - cell.want
+			if q.Kind != "live_tick" || q.QueryFailed != cell.wantFailed || q.PreviousClose == nil || *q.PreviousClose != cell.want || q.PreviousCloseDate != cell.wantDate || q.Change == nil || math.Abs(*q.Change-want) > 1e-9 {
+				raw, _ := json.Marshal(q)
+				t.Errorf("poll %d: want prior %v (%s), got %s", i, cell.want, cell.wantDate, raw)
+			}
+		}
+	})
+	t.Run("calls", func(t *testing.T) {
+		first := cell.firstCalls
+		if first == 0 {
+			first = 1
+		}
+		if cell.providerFailure != "" {
+			// A failed lookup is never kept, so each poll asks again.
+			if after[0] == 0 || after[2] != 3*after[0] {
+				t.Errorf("failed lookup must be asked again each poll: %v", after)
+			}
+		} else if after[0] > first || after[2] != after[0] {
+			t.Errorf("daily queries per poll (cumulative): %v", after)
+		}
+	})
+}
+
+// A stored answer reused from the bounded snapshot cache keeps the time it was
+// read; a later confirmed lookup of the same date is the later-obtained value
+// (4th review R4-2, reviewer counterexample kept as is).
+func TestOpenAxisPriorCloseCachedStoreKeepsReadTime(t *testing.T) {
+	now, _ := time.Parse(time.RFC3339, "2026-11-12T15:30:00Z")
+	provider := preopenData()
+	priorMatrixSet(&provider, "us", "2026-11-12", 356, 100)
+	stored := preopenData()
+	priorMatrixSet(&stored, "us", "2026-11-11", 350, 12000)
+	var mu sync.Mutex
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(strings.NewReader(string(b)))
+		mu.Lock()
+		defer mu.Unlock()
+		var req struct {
+			Key chartCacheKey `json:"key"`
+		}
+		_ = json.Unmarshal(b, &req)
+		if strings.Contains(string(b), "retained_snapshot") {
+			if !req.Key.Adjusted {
+				_ = json.NewEncoder(w).Encode(chartCacheResponse{Key: req.Key, AsOf: requestAsOf(b), Source: "LS", Reason: "retained_traded_observations"})
+				return
+			}
+			stored.serve(w, r)
+			return
+		}
+		rec := httptest.NewRecorder()
+		provider.serve(rec, r)
+		var answer chartCacheResponse
+		_ = json.Unmarshal(rec.Body.Bytes(), &answer)
+		answer.ProviderCalls = 1
+		_ = json.NewEncoder(w).Encode(answer)
+	}))
+	defer core.Close()
+	d := preopenDeps(t, "us", core.URL)
+	d.OrderAuthority.Calendar = n6Calendar{state: map[string]string{"regular": "KnownOpen"}}
+	// Unstamped stored 350 read at t-1s stays in the 5s snapshot cache.
+	if _, ok := lastKnownTradedSnapshotAdjusted(context.Background(), d, "us", "regular", "AAPL", "D", "2026-11-12", now.Add(-time.Second), true); !ok {
+		t.Fatal("snapshot read failed")
+	}
+	// A later confirmed lookup obtains 355.53; the store is updated too.
+	if _, _, _, reason := d.projectionCloses.confirmed(context.Background(), d, portfoliomodel.Holding{Market: "us", Symbol: "AAPL", Exchange: "NAS"}, "regular", "2026-11-12", "", false, now.Add(-500*time.Millisecond)); reason != "" {
+		t.Fatal(reason)
+	}
+	mu.Lock()
+	stored = preopenData()
+	mu.Unlock()
+	d.OrderAuthority.Now = func() time.Time { return now }
+	q := selectLastKnownPriceFromRecords(context.Background(), d, "us", "regular", "AAPL", priorMatrixLive("us", "AAPL", now), now, nil, nil, true)
+	if q.PreviousClose == nil || *q.PreviousClose != 355.53 || q.PreviousCloseDate != "2026-11-11" {
+		raw, _ := json.Marshal(q)
+		t.Fatalf("older cached store displaced the later confirmed lookup: %s", raw)
+	}
+}
+
+func requestAsOf(body []byte) string {
+	var req struct {
+		AsOf string `json:"as_of"`
+	}
+	_ = json.Unmarshal(body, &req)
+	return req.AsOf
 }
