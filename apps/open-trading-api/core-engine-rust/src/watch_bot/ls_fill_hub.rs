@@ -1441,6 +1441,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn n5_same_token_is_rejected_by_client_and_hub_before_any_new_socket() {
+        use axum::{body::Bytes, http::HeaderMap};
+        let app = axum::Router::new().route(
+            "/v2/ws-token",
+            axum::routing::post(|headers: HeaderMap, body: Bytes| async move {
+                let mut mac = Hmac::<Sha256>::new_from_slice(&[b'x'; 32]).unwrap();
+                mac.update(&body);
+                assert_eq!(
+                    headers["X-LS-Signature"].to_str().unwrap(),
+                    hex::encode(mac.finalize().into_bytes())
+                );
+                let request: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(request["rejected_token"], "fixture-token");
+                // Valid HTTP/JSON, but central deliberately returns the rejected value.
+                axum::Json(json!({"access_token":"fixture-token"}))
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = crate::ls_coordinator::Client::test_fixture(format!(
+            "http://{}",
+            listener.local_addr().unwrap()
+        ));
+        let http = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let ls = fake_ls().await;
+        let hub = socket_hub();
+        let mut first = hub.subscribe(&ls.url, "SC1", token()).await.unwrap();
+        assert!(matches!(
+            next_event(&mut first).await,
+            LsFillEvent::Registered(_)
+        ));
+        ls.push
+            .send(json!({"header":{"rsp_cd":"IGW00121","tr_cd":null},"body":null}).to_string())
+            .unwrap();
+        assert!(
+            matches!(next_event(&mut first).await,LsFillEvent::Closed(error) if error==LS_TOKEN_REJECTED)
+        );
+        wait_until(|| {
+            ls.disconnected.load(Ordering::SeqCst) == 1 && hub.sessions.available_permits() == 1
+        })
+        .await;
+        let error = client
+            .ws_token_after_rejection(Some("fixture-token"))
+            .await
+            .expect_err("client must reject an unchanged token");
+        assert!(
+            error
+                .to_string()
+                .contains("returned the rejected websocket token"),
+            "{error}"
+        );
+        assert_eq!(
+            ls.connections.load(Ordering::SeqCst),
+            1,
+            "client failure opened a new socket"
+        );
+        // Exercise the independent hub fence too: bypass the client deliberately
+        // as a bad token supplier, not as a duplicate of the runtime callback.
+        match hub
+            .subscribe(&ls.url, "AS1", async { Ok("fixture-token".into()) })
+            .await
+        {
+            Err(error) => assert!(
+                error.contains("token refresh returned the rejected token"),
+                "{error}"
+            ),
+            Ok(_) => panic!("hub accepted the rejected token"),
+        }
+        assert_eq!(
+            ls.connections.load(Ordering::SeqCst),
+            1,
+            "hub failure opened a new socket"
+        );
+        assert_eq!(ls.registrations.lock().unwrap().as_slice(), ["SC1"]);
+        assert_eq!(hub.rejected_token().as_deref(), Some("fixture-token"));
+        http.abort();
+    }
+
+    #[tokio::test]
     async fn n5_token_rejection_recovers_through_signed_central_feedback() {
         use axum::{
             body::Bytes,

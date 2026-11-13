@@ -1607,6 +1607,174 @@ mod tests {
     use tokio::net::TcpListener;
 
     #[tokio::test]
+    async fn n5_runtime_feedback_uses_production_entrypoint() {
+        const CHILD: &str = "N5_RUNTIME_FEEDBACK_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let central = std::env::var("N5_RUNTIME_CENTRAL").unwrap();
+            let ws = std::env::var("N5_RUNTIME_WS").unwrap();
+            assert!(central.starts_with("http://127.0.0.1:"));
+            assert!(ws.starts_with("ws://127.0.0.1:"));
+            let manager = WatchBotManager::default();
+            let state = EngineState {
+                candles: crate::candle::CandleStore::new(),
+                fundamentals: crate::fundamentals::FundamentalsStore::new(),
+                http: reqwest::Client::builder().no_proxy().build().unwrap(),
+                auth: None,
+                ls_auth: Some(crate::ls_rest::LsAuth::test_fixture_at(&central)),
+                data_root: std::env::var("N5_RUNTIME_ROOT").unwrap(),
+                gateway_internal_url: central.clone(),
+                context_service_url: central,
+                realtime_hub: crate::ws::RealtimeHub::new(),
+                watch_bot: manager.clone(),
+            };
+            // No ACK/notice is emitted by this fixture: neither run may reach
+            // a workspace mutation. Both calls use the actual production function.
+            for market in ["kr", "us"] {
+                let mut source = spec("ls", market, "SYNTHETIC_ACCOUNT_SENTINEL");
+                source.native = NativeFillKind::Ls { ws_url: ws.clone() };
+                let result = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    run_ls_connection(
+                        &manager,
+                        &state,
+                        "fixture",
+                        "prod",
+                        WATCH_BOT_WORKSPACE_KIND_DRY_RUN,
+                        "no-workspace-required",
+                        &source,
+                        &ws,
+                        0,
+                    ),
+                )
+                .await
+                .expect("production runtime completed at the fake socket end");
+                let error = result.expect_err("fixture intentionally closes both sockets");
+                if market == "kr" {
+                    assert!(error.contains("IGW00121"), "{error}");
+                }
+            }
+            return;
+        }
+
+        use axum::{body::Bytes, http::HeaderMap};
+        use hmac::{Hmac, Mac};
+        use sha2::Sha256;
+        use std::sync::Mutex;
+        let requests = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+        let captured = requests.clone();
+        let app = axum::Router::new().route(
+            "/v2/ws-token",
+            axum::routing::post(move |headers: HeaderMap, body: Bytes| {
+                let captured = captured.clone();
+                async move {
+                    let mut mac = Hmac::<Sha256>::new_from_slice(&[b'x'; 32]).unwrap();
+                    mac.update(&body);
+                    assert_eq!(
+                        headers["X-LS-Signature"].to_str().unwrap(),
+                        hex::encode(mac.finalize().into_bytes())
+                    );
+                    let request: Value = serde_json::from_slice(&body).unwrap();
+                    let rejected = request["rejected_token"].as_str().map(str::to_owned);
+                    captured.lock().unwrap().push(rejected.clone());
+                    let token = if rejected.as_deref() == Some("fixture-token") {
+                        "replacement-token"
+                    } else {
+                        "fixture-token"
+                    };
+                    axum::Json(json!({"access_token":token}))
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let central = format!("http://{}", listener.local_addr().unwrap());
+        let http = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let registrations = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let observed = registrations.clone();
+        let server = tokio::spawn(async move {
+            for index in 0..2 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let frame = socket.next().await.unwrap().unwrap().into_text().unwrap();
+                let frame: Value = serde_json::from_str(&frame).unwrap();
+                observed.lock().unwrap().push((
+                    frame["header"]["token"].as_str().unwrap().to_owned(),
+                    frame["body"]["tr_cd"].as_str().unwrap().to_owned(),
+                ));
+                if index == 0 {
+                    socket
+                        .send(Message::Text(
+                            json!({"header":{"rsp_cd":"IGW00121","tr_cd":null},"body":null})
+                                .to_string(),
+                        ))
+                        .await
+                        .unwrap();
+                    while let Some(message) = socket.next().await {
+                        if !matches!(message, Ok(Message::Text(_))) {
+                            break;
+                        }
+                    }
+                } else {
+                    socket.close(None).await.unwrap();
+                }
+            }
+        });
+        let root = std::env::temp_dir().join(format!(
+            "n5-runtime-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let secret = root.join("fixture-secret");
+        std::fs::write(&secret, [b'x'; 32]).unwrap();
+        // Fresh process: the production global hub's source is fixed once. Isolate
+        // its socket-mode choice without changing other tests' environment/state.
+        let result = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "watch_bot::fill_runtime::tests::n5_runtime_feedback_uses_production_entrypoint",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("FILL_NOTICE_SOURCE", "socket")
+            .env("N5_RUNTIME_CENTRAL", &central)
+            .env("N5_RUNTIME_WS", &url)
+            .env("N5_RUNTIME_ROOT", &root)
+            .env("LS_COORDINATOR_URL", &central)
+            .env("LS_COORDINATOR_AUTH_SECRET_FILE", &secret)
+            .env("LS_COORDINATOR_CALLER", "core-engine")
+            .env("NO_PROXY", "127.0.0.1,localhost")
+            .output()
+            .await
+            .unwrap();
+        server.abort();
+        http.abort();
+        assert!(
+            result.status.success(),
+            "isolated production runtime failed:\n{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            *requests.lock().unwrap(),
+            vec![None, Some("fixture-token".into())],
+            "actual production callback must report the rejected token"
+        );
+        assert_eq!(
+            *registrations.lock().unwrap(),
+            vec![
+                ("fixture-token".into(), "SC1".into()),
+                ("replacement-token".into(), "AS1".into())
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn f2_fixture_kis_feed_decoder_gateway_equals_socket_and_reaches_ledger() {
         // This file is generated and SHA-pinned by the feed's
         // TestF2KISNoticeProducerConsumerFixture using decodeKISNotice.
