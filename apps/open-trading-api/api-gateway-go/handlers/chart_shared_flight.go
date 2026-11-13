@@ -17,6 +17,7 @@ type chartMinuteFlight struct {
 	out       chartCacheResponse
 	failure   string
 	finished  bool
+	retiring  bool // Guarded by chartMinuteCache; new readers must wait for done.
 	ctx       context.Context
 	cancel    context.CancelFunc
 	server    *minuteEntry
@@ -87,6 +88,10 @@ func (w *chartFlightWaiter) leave() {
 		w.flight.users--
 	}
 	stop := w.flight.users == 0 && !w.flight.finished
+	if stop {
+		// Publish retirement with the last departure, before cancellation can block.
+		w.flight.retiring = true
+	}
 	chartMinuteCache.Unlock()
 	if stop {
 		w.flight.stop()

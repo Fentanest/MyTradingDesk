@@ -114,7 +114,7 @@ func serveChartSeriesCached(ctx context.Context, d *Deps, in chartSeriesRequest,
 		flight := chartMinuteCache.flights[key]
 		// A last-reader cancellation must retire its producer before a fresh
 		// reader can start another producer for the same effective query.
-		if flight != nil && flight.ctx.Err() != nil {
+		if flight != nil && (flight.retiring || flight.ctx.Err() != nil) {
 			done := flight.done
 			chartMinuteCache.Unlock()
 			select {

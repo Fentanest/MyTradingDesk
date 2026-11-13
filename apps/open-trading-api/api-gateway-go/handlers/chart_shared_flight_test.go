@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -260,5 +261,91 @@ func TestN7LastControlledReaderConfirmsProducerStopOnce(t *testing.T) {
 		if _, err := server.send(func() (*http.Response, error) { t.Error("send after confirmed stop"); return nil, nil }); err == nil {
 			t.Fatal("producer gate stayed open")
 		}
+	}
+}
+
+// Done exposes the point where the new reader has chosen to join the old
+// flight or wait for its retirement. It does not cancel that reader.
+type n7JoinDecisionContext struct {
+	context.Context
+	reached chan struct{}
+	once    sync.Once
+}
+
+func (c *n7JoinDecisionContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.reached) })
+	return c.Context.Done()
+}
+
+func TestN7LastReaderRetirementCannotCancelLateJoiner(t *testing.T) {
+	oldTTL := chartMinuteCacheTTL
+	chartMinuteCacheTTL = 20 * time.Second
+	defer func() { chartMinuteCacheTTL = oldTTL }()
+	entered, stopEntered, allowStop := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var hits atomic.Int32
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in chartSeriesRequest
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if hits.Add(1) == 1 {
+			close(entered)
+			<-r.Context().Done()
+			return
+		}
+		_ = json.NewEncoder(w).Encode(n7Reply(in, "healthy", true))
+	}))
+	a, cancelA := context.WithCancel(context.Background())
+	b, cancelB := context.WithCancel(context.Background())
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(allowStop) }) }
+	t.Cleanup(func() { release(); cancelA(); cancelB(); core.Close() })
+	await := func(ch <-chan struct{}, point string) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("missing synchronization point: %s", point)
+		}
+	}
+	now := time.Date(2026, 11, 12, 18, 0, 10, 0, time.UTC)
+	day, _ := time.Parse("2006-01-02", now.In(kstZone).Format("2006-01-02"))
+	in := planChartRequest(a, chartCacheKey{"kr", "J", "005930", "1m", false, "J"}, day, day, now)
+	deps := &Deps{RustEngine: core.URL}
+	doneA := make(chan struct{})
+	go func() { _, _ = serveChartSeriesCached(a, deps, in, now); close(doneA) }()
+	await(entered, "first producer entered Core")
+	chartMinuteCache.Lock()
+	flight := chartMinuteCache.flights[chartSeriesCacheKey(deps, in, now)]
+	if flight == nil {
+		chartMinuteCache.Unlock()
+		t.Fatal("first flight was not registered")
+	}
+	originalCancel := flight.cancel
+	var pauseOnce sync.Once
+	// Freeze cancellation after leave's retirement decision. Unlike a sleep,
+	// this guarantees B makes its join/wait decision before the real signal.
+	flight.cancel = func() { pauseOnce.Do(func() { close(stopEntered); <-allowStop }); originalCancel() }
+	chartMinuteCache.Unlock()
+	cancelA()
+	await(stopEntered, "last reader decided to stop")
+	probe := &n7JoinDecisionContext{Context: b, reached: make(chan struct{})}
+	type result struct {
+		out     chartCacheResponse
+		failure string
+	}
+	doneB := make(chan result, 1)
+	go func() { out, failure := serveChartSeriesCached(probe, deps, in, now); doneB <- result{out, failure} }()
+	await(probe.reached, "late reader chose join or retirement wait")
+	release()
+	await(doneA, "first reader left")
+	select {
+	case got := <-doneB:
+		if b.Err() != nil || got.failure != "" || !got.out.Verified || len(got.out.Bars) != 1 || got.out.Bars[0].Candle.Close != 101 {
+			t.Fatalf("uncancelled late reader inherited another reader's stop: context=%v failure=%q out=%+v", b.Err(), got.failure, got.out)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("late reader never obtained its own live result")
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("retired producer must be replaced once: Core calls=%d", hits.Load())
 	}
 }
