@@ -57,10 +57,6 @@ type chartMinuteCacheEntry struct {
 	at  time.Time
 	out chartCacheResponse
 }
-type chartMinuteFlight struct {
-	gate  chan struct{}
-	users int
-}
 
 var chartMinuteCache = struct {
 	sync.Mutex
@@ -102,53 +98,72 @@ func serveChartSeriesCached(ctx context.Context, d *Deps, in chartSeriesRequest,
 	if option, ok := ctx.Value(minuteAcquisitionContextKey{}).(*minuteAcquisitionRequest); ok && d != nil {
 		return serveMinuteAcquisition(ctx, d, in, now, option)
 	}
-	if d == nil || !strings.HasSuffix(in.Key.Timeframe, "m") || chartMinuteCacheTTL <= 0 || (in.Desk != nil && in.Desk.Validation != "") {
+	if d == nil || !strings.HasSuffix(in.Key.Timeframe, "m") || chartMinuteCacheTTL <= 0 {
 		return serveChartSeries(ctx, d, in, now)
 	}
 	started := time.Now()
 	serveNow := func() time.Time { return now.Add(time.Since(started)) }
 	key := chartSeriesCacheKey(d, in, now)
 	chartMinuteCache.Lock()
-	if entry, ok := chartMinuteCache.entries[key]; ok && chartSeriesReusable(entry, serveNow()) {
+	reusable := in.Desk == nil || in.Desk.Validation == ""
+	if entry, ok := chartMinuteCache.entries[key]; reusable && ok && chartSeriesReusable(entry, serveNow()) {
 		chartMinuteCache.Unlock()
-		return entry.out, ""
+		return copyChartResult(entry.out), ""
 	}
-	flight := chartMinuteCache.flights[key]
-	if flight == nil {
-		flight = &chartMinuteFlight{gate: make(chan struct{}, 1)}
-		chartMinuteCache.flights[key] = flight
-	}
-	flight.users++
-	chartMinuteCache.Unlock()
-	defer func() {
-		chartMinuteCache.Lock()
-		flight.users--
-		if flight.users == 0 {
-			delete(chartMinuteCache.flights, key)
+	for {
+		flight := chartMinuteCache.flights[key]
+		// A last-reader cancellation must retire its producer before a fresh
+		// reader can start another producer for the same effective query.
+		if flight != nil && flight.ctx.Err() != nil {
+			done := flight.done
+			chartMinuteCache.Unlock()
+			select {
+			case <-done:
+			case <-ctx.Done():
+				return chartCacheResponse{}, "조회 취소"
+			}
+			chartMinuteCache.Lock()
+			continue
+		}
+		start := flight == nil
+		var owned chartSeriesRequest
+		if start {
+			var err error
+			flight, owned, err = newChartMinuteFlight(ctx, d, in)
+			if err != nil {
+				chartMinuteCache.Unlock()
+				return chartCacheResponse{}, "공유 조회 생성 실패"
+			}
+			chartMinuteCache.flights[key] = flight
+		}
+		waiter := &chartFlightWaiter{flight: flight}
+		flight.users++
+		if e, ok := ctx.Value(minuteContextKey{}).(*minuteEntry); ok {
+			e.mu.Lock()
+			e.chartWaiter = waiter
+			e.mu.Unlock()
 		}
 		chartMinuteCache.Unlock()
-	}()
-	select {
-	case flight.gate <- struct{}{}:
-		defer func() { <-flight.gate }()
-	case <-ctx.Done():
-		return chartCacheResponse{}, "조회 취소"
+		if start {
+			go flight.run(key, owned, now)
+		}
+		defer waiter.leave()
+		select {
+		case <-ctx.Done():
+			return chartCacheResponse{}, "조회 취소"
+		case <-flight.done:
+			if ctx.Err() != nil {
+				return chartCacheResponse{}, "조회 취소"
+			}
+			return copyChartResult(flight.out), flight.failure
+		}
 	}
-	if ctx.Err() != nil {
-		return chartCacheResponse{}, "조회 취소"
-	}
-	chartMinuteCache.Lock()
-	if entry, ok := chartMinuteCache.entries[key]; ok && chartSeriesReusable(entry, serveNow()) {
-		chartMinuteCache.Unlock()
-		return entry.out, ""
-	}
-	chartMinuteCache.Unlock()
-	out, failure := serveChartSeries(ctx, d, in, now)
-	storeChartSeriesResult(ctx, d, in, now, out, failure)
-	return out, failure
 }
 
 func storeChartSeriesResult(ctx context.Context, d *Deps, in chartSeriesRequest, now time.Time, out chartCacheResponse, failure string) {
+	if in.Desk != nil && in.Desk.Validation != "" {
+		return
+	}
 	key := chartSeriesCacheKey(d, in, now)
 	cacheable := (out.Acquisition == nil || out.Acquisition.State == "finished") && failure == "" && out.Verified && out.Health != "query_failed" && out.Health != "unverified" && ctx.Err() == nil
 	if cacheable && in.Desk != nil {
@@ -167,7 +182,7 @@ func storeChartSeriesResult(ctx context.Context, d *Deps, in chartSeriesRequest,
 			}
 			delete(chartMinuteCache.entries, oldestKey)
 		}
-		chartMinuteCache.entries[key] = chartMinuteCacheEntry{time.Now(), out}
+		chartMinuteCache.entries[key] = chartMinuteCacheEntry{time.Now(), copyChartResult(out)}
 		chartMinuteCache.Unlock()
 	}
 }
