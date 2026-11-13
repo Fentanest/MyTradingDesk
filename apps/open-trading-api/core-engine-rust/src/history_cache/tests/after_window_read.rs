@@ -79,7 +79,7 @@ async fn window_uses_covering_stored_minutes_first() {
     let stored = |first: &str| Saved {
         key: key_1m.clone(),
         bars: (kst(first)..=kst("200000")).step_by(60).map(|ts| Candle::new(ts, 555.0, 556.0, 554.0, 555.0, 7.0)).collect(),
-        pending_before: None, covered_from: None, first_supplied_ts: None, krx_finality_version: 0,
+        pending_before: None, covered_from: None, first_supplied_ts: None, krx_finality_version: 0, received_at: BTreeMap::new(),
     };
     save(&dir, &path, &stored("150000")).unwrap();
     let out = after_window::read(root.root(), &input, &provider(&base)).await.unwrap();
@@ -111,7 +111,7 @@ async fn window_does_not_trust_first_supplied_ts_over_stored_rows() {
         key: key_1m.clone(),
         bars: (later..later + 3600).step_by(60).map(|ts| Candle::new(ts, 555.0, 556.0, 554.0, 555.0, 7.0)).collect(),
         pending_before: None, covered_from: None,
-        first_supplied_ts: Some(kst("090000") - 86_400), krx_finality_version: 0,
+        first_supplied_ts: Some(kst("090000") - 86_400), krx_finality_version: 0, received_at: BTreeMap::new(),
     };
     save(&dir, &path, &saved).unwrap();
     let out = after_window::read(root.root(), &input, &provider(&base)).await.unwrap();
@@ -139,7 +139,7 @@ async fn window_partly_trimmed_from_storage_is_requeried() {
         key: key_1m.clone(),
         bars: (kst("170000")..=kst("200000") + 86_400).step_by(60).map(|ts| Candle::new(ts, 555.0, 556.0, 554.0, 555.0, 7.0)).collect(),
         pending_before: None, covered_from: None,
-        first_supplied_ts: Some(kst("090000") - 5 * 86_400), krx_finality_version: 0,
+        first_supplied_ts: Some(kst("090000") - 5 * 86_400), krx_finality_version: 0, received_at: BTreeMap::new(),
     };
     save(&dir, &path, &saved).unwrap();
     let out = after_window::read(root.root(), &input, &provider(&base)).await.unwrap();

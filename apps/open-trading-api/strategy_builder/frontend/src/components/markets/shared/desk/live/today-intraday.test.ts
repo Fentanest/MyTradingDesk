@@ -1,3 +1,4 @@
+import "@/test-support/network-isolation";
 import { domainScopeSession, KR_RULES, US_RULES } from "./market-rules";
 /** U11 actual Go wire, producer-required fields and independent epoch geometry.
  * No broker or browser-clock authority. Retained history and US remain separate. */

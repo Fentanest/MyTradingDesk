@@ -196,14 +196,15 @@ func lastKnownTradedDaily(ctx context.Context, d *Deps, market, axis, code strin
 			}
 			price := bar.Candle.Close
 			q := lastKnownPriceDTO{Kind: "snapshot", Market: market, Symbol: code, QuoteAxis: axis, Price: &price, PriceDate: date, Source: "daily_close", CacheObservedAt: rows.CacheObservedAt, DisplayOnly: true}
-			forming := bar.CurrentBar
+			forming := bar.CurrentBar || market == "kr" && bar.State != "Closed"
 			if closed && rows.CacheObservedAt != nil && bar.Settlement > 0 {
-				forming = acquired.Unix() < bar.Settlement
+				forming = forming || acquired.Unix() < bar.Settlement
 			}
 			if forming {
 				q.Source = "daily_observation"
 				q.PollIntervalMs = int64(lastKnownPollInterval(ctx) / time.Millisecond)
 			}
+			q.dailyAfterFinality = market == "kr" && bar.Settlement > 0 && bar.Settlement <= now.Unix()
 			if closed && market == "kr" && axis == "krx" && !lastKnownOwnClosedValue(q, market, axis, scope) {
 				continue
 			}

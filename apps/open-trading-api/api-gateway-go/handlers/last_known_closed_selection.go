@@ -99,7 +99,7 @@ func lastKnownOwnClosedValue(q lastKnownPriceDTO, market, axis string, s lastKno
 		return true
 	}
 	if market == "kr" && axis == "krx" {
-		if q.Source == "daily_close" {
+		if q.Source == "daily_close" || q.dailyAfterFinality {
 			return true
 		}
 		if q.CacheObservedAt == nil {

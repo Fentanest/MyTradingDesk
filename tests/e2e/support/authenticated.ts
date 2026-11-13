@@ -1,12 +1,13 @@
 /** Data-screen fixtures use an authenticated session, including newly opened tabs.
  * The real login suite imports Playwright directly and never uses this stub. */
 import { test as base } from "@playwright/test";
+import { gateway } from "./require-target";
 export { expect } from "@playwright/test";
 export type { Page, Route } from "@playwright/test";
 
 export const test = base.extend<{ operatorSession: void }>({
   operatorSession: [async ({ context, page }, use, info) => {
-    const origin = new URL(process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:8080").origin;
+    const origin = new URL(gateway).origin;
     await context.route("**/*", route => {
       if (new URL(route.request().url()).origin !== origin) return route.abort("blockedbyclient");
       return route.fallback();

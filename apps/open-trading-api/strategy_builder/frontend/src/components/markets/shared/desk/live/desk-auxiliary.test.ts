@@ -1,3 +1,4 @@
+import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { fetchTechnicalPatch, mapTechnicalPatch, requireDeskOrderRows } from "./domain-factories";
@@ -34,10 +35,13 @@ test("both adapters share batching and disposal, retain market request axes", t 
   const window0 = globalThis.window, source0 = globalThis.EventSource;
   globalThis.window = {setTimeout, clearTimeout} as unknown as Window & typeof globalThis;
   globalThis.EventSource = FakeSource as unknown as typeof EventSource;
-  t.after(() => { globalThis.window = window0; globalThis.EventSource = source0; });
+  // Close every opened stream even when an assertion fails, before the real globals come back.
+  const closes: (() => void)[] = [];
+  t.after(() => { closes.forEach(close => close()); globalThis.window = window0; globalThis.EventSource = source0; });
   for (const [adapter, code, session] of [[krDeskLiveAdapter, "005930", "NX"], [usDeskLiveAdapter, "AAPL", "regular"]] as const) {
     const batches: unknown[] = [];
     const close = adapter.openQuoteStream!({code, codes: [code, code], session, timeframe: "D"}, frames => batches.push(frames), () => {});
+    closes.push(close);
     const source = sources.at(-1)!;
     const url = new URL(source.url, "http://fixture");
     assert.equal(url.searchParams.get("market"), session === "NX" ? "NX" : null);
