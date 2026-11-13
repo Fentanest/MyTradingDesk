@@ -113,11 +113,12 @@ func (cache *projectionCloseCache) dailyObserved(ctx context.Context, deps *Deps
 	return date, close, bars, at, reason, providerFailed
 }
 
-// A completed search (a close found, or none) that a provider-failure health
-// answered is a failed lookup; one left without a candidate is not "no data".
-// An unverified answer is not kept but is not a failure (chart paths alike).
+// A completed search (a close found, none at all, or not the required date)
+// that a provider-failure health answered is a failed lookup: the failure is
+// reported ahead of "no data" or "required date missing". An unverified answer
+// is not kept but is not a failure (chart paths alike).
 func projectionProviderFailure(reason, degraded string) (string, bool) {
-	failed := degraded == "query_failed" && (reason == "" || reason == "history_search_call_budget_exhausted")
+	failed := degraded == "query_failed" && (reason == "" || reason == "history_search_call_budget_exhausted" || reason == "required_daily_close_unavailable")
 	if failed && reason != "" {
 		reason = "history_provider_query_failed"
 	}

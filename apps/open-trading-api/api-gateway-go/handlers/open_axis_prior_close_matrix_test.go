@@ -528,10 +528,11 @@ func TestDailyLookupFailureIsNotKeptAndRecoveryArrives(t *testing.T) {
 }
 
 // Which daily answers are kept as observations: answer health x the rows it
-// carried. Kept = a second lookup inside the lifetime asks nothing. Only a
-// healthy (or gap) completed search is kept; query_failed is a failure (flag,
-// never kept), unverified is never kept and not a failure — the chart paths'
-// split. reason "" = a close was found in the rows (existing search rule).
+// carried x a required date. Kept = a second lookup inside the lifetime asks
+// nothing. Only a healthy (or gap) completed search is kept; a missing required
+// date is never kept; query_failed is a failure (flag, never kept) reported
+// ahead of "no data" and "required date missing"; unverified is never kept and
+// is not a failure — the chart paths' split. reason "" = a close was found.
 func TestDailyLookupKeepRuleByHealthAndRows(t *testing.T) {
 	settled, _ := time.Parse(time.RFC3339, "2026-11-11T21:00:00Z")
 	rows := map[string]func() []chartCacheBar{
@@ -557,47 +558,95 @@ func TestDailyLookupKeepRuleByHealthAndRows(t *testing.T) {
 			return []chartCacheBar{b}
 		},
 	}
-	for _, health := range []string{"healthy", "gap", "unverified", "query_failed"} {
-		for _, kind := range []string{"none", "zero_volume_prior", "eligible_prior", "forming_current_only", "unverified_prior"} {
-			health, kind := health, kind
-			t.Run(health+"/"+kind, func(t *testing.T) {
-				var calls atomic.Int32
-				core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					calls.Add(1)
-					var in struct {
-						Key  chartCacheKey `json:"key"`
-						AsOf string        `json:"as_of"`
-					}
-					_ = json.NewDecoder(r.Body).Decode(&in)
-					_ = json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "LS", Health: health, ProviderCalls: 1, Bars: rows[kind]()})
-				}))
-				defer core.Close()
-				d := preopenDeps(t, "us", core.URL)
-				at, _ := time.Parse(time.RFC3339, "2026-11-12T15:30:00Z")
-				holding := portfoliomodel.Holding{Market: "us", Symbol: "AAPL", Exchange: "NAS"}
-				_, _, _, _, reason, failed := d.projectionCloses.dailyObserved(context.Background(), d, holding, "regular", "2026-11-12", "", false, at, false)
-				first := calls.Load()
-				_, _, _, _, again, againFailed := d.projectionCloses.dailyObserved(context.Background(), d, holding, "regular", "2026-11-12", "", false, at.Add(6*time.Second), false)
-				kept := calls.Load() == first
-				found := kind == "zero_volume_prior" || kind == "eligible_prior" || kind == "unverified_prior"
-				wantReason := "history_search_call_budget_exhausted"
-				if found {
-					wantReason = ""
+	for _, required := range []string{"", "2026-11-11"} {
+		for _, health := range []string{"healthy", "gap", "unverified", "query_failed"} {
+			for _, kind := range []string{"none", "zero_volume_prior", "eligible_prior", "forming_current_only", "unverified_prior"} {
+				required, health, kind := required, health, kind
+				name := "required_none"
+				if required != "" {
+					name = "required_" + required
 				}
-				if health == "query_failed" {
-					wantReason = "history_provider_query_failed"
+				t.Run(name+"/"+health+"/"+kind, func(t *testing.T) {
+					var calls atomic.Int32
+					core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						calls.Add(1)
+						var in struct {
+							Key  chartCacheKey `json:"key"`
+							AsOf string        `json:"as_of"`
+						}
+						_ = json.NewDecoder(r.Body).Decode(&in)
+						_ = json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "LS", Health: health, ProviderCalls: 1, Bars: rows[kind]()})
+					}))
+					defer core.Close()
+					d := preopenDeps(t, "us", core.URL)
+					at, _ := time.Parse(time.RFC3339, "2026-11-12T15:30:00Z")
+					holding := portfoliomodel.Holding{Market: "us", Symbol: "AAPL", Exchange: "NAS"}
+					_, _, _, _, reason, failed := d.projectionCloses.dailyObserved(context.Background(), d, holding, "regular", "2026-11-12", required, false, at, false)
+					first := calls.Load()
+					_, _, _, _, again, againFailed := d.projectionCloses.dailyObserved(context.Background(), d, holding, "regular", "2026-11-12", required, false, at.Add(6*time.Second), false)
+					kept := calls.Load() == first
+					found := kind == "zero_volume_prior" || kind == "eligible_prior" || kind == "unverified_prior"
+					wantReason, wantFirst := "history_search_call_budget_exhausted", int32(5)
+					if required != "" {
+						wantReason, wantFirst = "required_daily_close_unavailable", 1
+					}
 					if found {
-						wantReason = ""
+						wantReason, wantFirst = "", 1
 					}
-				}
-				wantKept := health == "healthy" || health == "gap"
-				if testing.Verbose() {
-					t.Logf("KEEP_RULE health=%s rows=%s queries=%d kept=%v reason=%q failed=%v", health, kind, first, kept, reason, failed)
-				}
-				if kept != wantKept || reason != wantReason || failed != (health == "query_failed") || again != reason || againFailed != failed && !kept {
-					t.Errorf("health=%s rows=%s: kept=%v reason=%q failed=%v (again %q/%v), want kept=%v reason=%q failed=%v", health, kind, kept, reason, failed, again, againFailed, wantKept, wantReason, health == "query_failed")
-				}
-			})
+					wantFailed := health == "query_failed"
+					if wantFailed && !found {
+						wantReason = "history_provider_query_failed"
+					}
+					wantKept := (health == "healthy" || health == "gap") && (found || required == "")
+					if testing.Verbose() {
+						t.Logf("KEEP_RULE required=%q health=%s rows=%s queries=%d kept=%v reason=%q failed=%v", required, health, kind, first, kept, reason, failed)
+					}
+					if first != wantFirst || kept != wantKept || reason != wantReason || failed != wantFailed || again != reason || againFailed != failed {
+						t.Errorf("required=%q health=%s rows=%s: queries=%d kept=%v reason=%q failed=%v (again %q/%v), want queries=%d kept=%v reason=%q failed=%v", required, health, kind, first, kept, reason, failed, again, againFailed, wantFirst, wantKept, wantReason, wantFailed)
+					}
+				})
+			}
 		}
+	}
+}
+
+// The worst answer health across search pages decides, in either page order,
+// and a provider failure is reported ahead of a missing required date (6th
+// review R6-F1).
+func TestDailyLookupWorstPageHealthAndRequiredDate(t *testing.T) {
+	for _, tc := range []struct {
+		name, required string
+		pages          []string // answer health per request, cycling; rows are always empty
+		wantFailed     bool
+		wantReason     string
+	}{
+		{"unverified_then_failed", "", []string{"unverified", "query_failed", "healthy"}, true, "history_provider_query_failed"},
+		{"failed_then_unverified", "", []string{"query_failed", "unverified", "healthy"}, true, "history_provider_query_failed"},
+		{"required_healthy", "2026-11-11", []string{"healthy"}, false, "required_daily_close_unavailable"},
+		{"required_unverified", "2026-11-11", []string{"unverified"}, false, "required_daily_close_unavailable"},
+		{"required_failed", "2026-11-11", []string{"query_failed"}, true, "history_provider_query_failed"},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := calls.Add(1)
+				var in struct {
+					Key  chartCacheKey `json:"key"`
+					AsOf string        `json:"as_of"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&in)
+				_ = json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "LS", Health: tc.pages[int(n-1)%len(tc.pages)], ProviderCalls: 1, Bars: []chartCacheBar{}})
+			}))
+			defer core.Close()
+			d := preopenDeps(t, "us", core.URL)
+			at, _ := time.Parse(time.RFC3339, "2026-11-12T15:30:00Z")
+			for poll := 0; poll < 2; poll++ {
+				_, _, _, _, reason, failed := d.projectionCloses.dailyObserved(context.Background(), d, portfoliomodel.Holding{Market: "us", Symbol: "AAPL", Exchange: "NAS"}, "regular", "2026-11-12", tc.required, false, at.Add(time.Duration(poll)*time.Second), false)
+				if failed != tc.wantFailed || reason != tc.wantReason {
+					t.Errorf("poll %d: reason=%q failed=%v, want %q/%v", poll, reason, failed, tc.wantReason, tc.wantFailed)
+				}
+			}
+		})
 	}
 }
