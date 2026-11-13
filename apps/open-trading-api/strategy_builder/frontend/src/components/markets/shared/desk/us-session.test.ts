@@ -10,6 +10,7 @@
  * 포함한다(`src/components/markets/shared/desk/*.test.ts`). 대상 모듈은 한 칸
  * 위(`../us-session`)다.
  */
+import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";

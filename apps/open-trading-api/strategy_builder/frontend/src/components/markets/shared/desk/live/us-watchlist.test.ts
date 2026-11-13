@@ -1,4 +1,5 @@
 /** U7 actual adapter/HTTP and bounded list races. No broker or configured API. */
+import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createUsListLoader, usCurrentQuoteAxis, usQuoteSampleCurrent } from "./us-watchlist";

@@ -18,6 +18,8 @@ import { assertSourceSelection } from "./support/n13-source-proof.mjs";
 const repoRoot = path.resolve(__dirname, "../..");
 const artifactDir = process.env.N13_ARTIFACT_DIR ?? "/tmp/n13-step1-artifacts";
 const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:18080";
+// 격리 서버 주소를 시험 프로세스에도 명시한다(기본 설정의 대상 주소 요구를 이 격리 주소로 채움).
+process.env.WEB_GATEWAY_URL = gateway;
 const requiredEnv = (name: string) => {
   const value = process.env[name]?.trim();
   if (!value) throw new Error(`${name}를 발행자가 명시해야 합니다`);

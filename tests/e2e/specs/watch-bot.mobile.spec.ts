@@ -9,7 +9,7 @@ import { expect, test, type Page } from "../support/authenticated";
 
 test.use({ launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } });
 
-const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:8080";
+import { gateway } from "../support/require-target";
 const dryUrl = `${gateway}/trading/watch-bot`;
 
 function performance() {
