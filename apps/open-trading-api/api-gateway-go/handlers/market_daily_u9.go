@@ -4,7 +4,10 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"io"
 	"log"
 	"math"
 	"net/http"
@@ -12,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/gofiber/fiber/v2"
 )
 
 // KRX after-hours display of the daily chart (display_only; official D/W/M/Y
@@ -67,26 +72,103 @@ type dailyU9Entry struct {
 	stored      time.Time
 	asof        time.Time
 	deliveredAt time.Time // zero until a response carried it
+	ver         uint64    // answer version given when this result was adopted
+	gen         uint64    // range generation it was adopted in
 }
 
 type dailyU9Want struct {
 	asof  time.Time
 	lease time.Time
+	token uint64 // new token whenever the want asks for a later as_of or a new generation
+	gen   uint64
+}
+
+// One record per date that outlives cache expiry (after-hours display ordering,
+// DESIGN-G4UI-ORDERING v2.2 §1):
+//   - gen: range generation, +1 only when the range judgment changes; a result read in an
+//     earlier generation is never adopted;
+//   - ceil: latest as_of of a finished answer adopted in this generation; no later read
+//     asks below it and no result read below it is adopted;
+//   - outVer: version of this generation's "beyond range" answer (repeats reuse it).
+//
+// What the version does NOT promise (until N22): the core may answer a window from its stored
+// 1m series (after_window.rs stored_minutes) chosen only by the file's first/last time and
+// pending state. That source can be older than an answer already adopted here, also for an
+// open as_of (clock step back, an existing file). The version orders what THIS gateway adopted;
+// it is not evidence that the core's source data is newer.
+type dailyU9DateState struct {
+	seen    bool
+	inRange bool
+	gen     uint64
+	ceil    time.Time
+	outVer  uint64
 }
 
 var dailyU9Store = struct {
 	sync.Mutex
 	entries map[string]dailyU9Entry
+	dates   map[string]*dailyU9DateState
 	wanted  map[string]map[string]dailyU9Want // symbol key -> date -> want
 	running map[string]bool                   // symbol key -> a worker is alive
 	changed chan struct{}                     // closed and replaced when an entry is stored
-}{entries: map[string]dailyU9Entry{}, wanted: map[string]map[string]dailyU9Want{}, running: map[string]bool{}, changed: make(chan struct{})}
+	ver     uint64                            // answer versions of this boot; 0 is never given
+	token   uint64
+}{entries: map[string]dailyU9Entry{}, dates: map[string]*dailyU9DateState{}, wanted: map[string]map[string]dailyU9Want{}, running: map[string]bool{}, changed: make(chan struct{})}
 
 func resetDailyU9Store() {
 	dailyU9Store.Lock()
 	dailyU9Store.entries = map[string]dailyU9Entry{}
+	dailyU9Store.dates = map[string]*dailyU9DateState{}
 	dailyU9Store.wanted = map[string]map[string]dailyU9Want{}
 	dailyU9Store.Unlock()
+}
+
+// After-hours display protocol: answers carry answer_version (this boot's adoption order)
+// and every krx D daily-candles response carries after_display_protocol and boot_id. The
+// screen decides which boot is current only through the dedicated check endpoint.
+const dailyU9Protocol = 2
+
+// A fresh 128-bit random id per gateway start. If it cannot be made the protocol is off
+// (no version fields; the check answers protocol 0) rather than running with an empty id.
+var dailyU9BootID = dailyU9NewBootID(rand.Reader)
+
+func dailyU9NewBootID(r io.Reader) string {
+	b := make([]byte, 16)
+	if _, err := io.ReadFull(r, b); err != nil {
+		log.Printf("after-hours display protocol off: boot id: %v", err)
+		return ""
+	}
+	return hex.EncodeToString(b)
+}
+
+// dailyU9ResponseMeta marks a krx D daily-candles response, rows or not.
+func dailyU9ResponseMeta(out map[string]any) {
+	if dailyU9BootID != "" {
+		out["after_display_protocol"] = dailyU9Protocol
+		out["boot_id"] = dailyU9BootID
+	}
+}
+
+// marketAfterDisplayProtocol serves the screen's single check of the current gateway boot.
+// Never cached: the answer is about this process now.
+func marketAfterDisplayProtocol() fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		c.Set("Cache-Control", "no-store")
+		if dailyU9BootID == "" {
+			return c.JSON(fiber.Map{"protocol": 0})
+		}
+		return c.JSON(fiber.Map{"protocol": dailyU9Protocol, "boot_id": dailyU9BootID})
+	}
+}
+
+// dailyU9DateFor returns the date's record; the caller holds dailyU9Store.
+func dailyU9DateFor(key string) *dailyU9DateState {
+	st := dailyU9Store.dates[key]
+	if st == nil {
+		st = &dailyU9DateState{}
+		dailyU9Store.dates[key] = st
+	}
+	return st
 }
 
 // The KIS daily-minute TR (FHKST03010230) keeps "최대 1년 분봉" (official workbook,
@@ -192,6 +274,18 @@ type dailyU9 struct {
 	// however long the finished value was kept; null when no query answered yet.
 	QueryAsOf   *string `json:"query_as_of"`
 	DisplayOnly bool    `json:"display_only"`
+	// AfterObs is the after-hours observation alone (positive-volume after bars; omitted when
+	// none). AnswerVersion identifies that observation (not the regular-session bar it is shown
+	// with): the screen combines it with the current official row. Both only with the protocol.
+	AfterObs      *dailyU9Obs `json:"after_obs,omitempty"`
+	AnswerVersion uint64      `json:"answer_version,omitempty"`
+}
+
+type dailyU9Obs struct {
+	High     float64 `json:"high"`
+	Low      float64 `json:"low"`
+	Close    float64 `json:"close"`
+	QuotedAt *string `json:"quoted_at"`
 }
 
 // 30m cache bars are complete aggregates of KIS 1m, and 16:00/20:00
@@ -236,6 +330,7 @@ func dailyU9FromMinutes(b dailyLiveCandle, r chartCacheResponse, fetchError stri
 		return out
 	}
 	h, l, c := b.H, b.L, b.C
+	obs := dailyU9Obs{High: math.Inf(-1), Low: math.Inf(1)}
 	count := 0
 	var quoted *string
 	for _, bar := range r.Bars {
@@ -248,6 +343,7 @@ func dailyU9FromMinutes(b dailyLiveCandle, r chartCacheResponse, fetchError stri
 		h = math.Max(h, m.High)
 		l = math.Min(l, m.Low)
 		c = m.Close
+		obs.High, obs.Low, obs.Close = math.Max(obs.High, m.High), math.Min(obs.Low, m.Low), m.Close
 		count++
 		quoted = bar.QuotedAt
 	}
@@ -264,16 +360,18 @@ func dailyU9FromMinutes(b dailyLiveCandle, r chartCacheResponse, fetchError stri
 	out.AfterLow = &l
 	out.AfterClose = &c
 	out.QuotedAt = quoted
+	obs.QuotedAt = quoted
+	out.AfterObs = &obs
 	return out
 }
 
 // applyDailyU9 fills DailyDisplay for the visible dates only. from (YYYYMMDD,
 // optional) is the first visible date; default is the newest dailyU9VisibleBars.
-func applyDailyU9(d *Deps, code string, bars []dailyLiveCandle, now time.Time) {
-	applyDailyU9Range(d, code, bars, now, "")
+func applyDailyU9(d *Deps, code string, bars []dailyLiveCandle) {
+	applyDailyU9Range(d, code, bars, "")
 }
 
-func applyDailyU9Range(d *Deps, code string, bars []dailyLiveCandle, now time.Time, from string) {
+func applyDailyU9Range(d *Deps, code string, bars []dailyLiveCandle, from string) {
 	if len(bars) == 0 {
 		return
 	}
@@ -287,26 +385,64 @@ func applyDailyU9Range(d *Deps, code string, bars []dailyLiveCandle, now time.Ti
 	}
 	wk := dailyU9Key(d, code, "")
 	asofs := make([]time.Time, len(bars))
+	beyond := make([]bool, len(bars))
 	start := false
 	dailyU9Store.Lock()
+	// The range judgment and an open date's as_of use one instant taken under the lock,
+	// so their order is the lock order: a request that read its clock earlier cannot move
+	// a date back into range after a later request judged it out.
+	now := lastKnownNow(d)
 	for i := first; i < len(bars); i++ {
-		day, err := time.ParseInLocation("20060102", bars[i].Date, kstZone)
-		if err != nil || dailyU9BeyondProviderRange(bars[i].Date, now) {
+		date := bars[i].Date
+		day, err := time.ParseInLocation("20060102", date, kstZone)
+		if err != nil {
 			continue
 		}
+		key := dailyU9Key(d, code, date)
+		st := dailyU9DateFor(key)
+		if dailyU9BeyondProviderRange(date, now) {
+			beyond[i] = true
+			if !st.seen || st.inRange {
+				// First judgment, or in -> out: a new generation. The kept answer and any want
+				// are dropped; a read already running is refused when it completes (gen).
+				st.seen, st.inRange, st.ceil = true, false, time.Time{}
+				st.gen++
+				delete(dailyU9Store.entries, key)
+				delete(dailyU9Store.wanted[wk], date)
+				dailyU9Store.ver++
+				st.outVer = dailyU9Store.ver
+			}
+			continue
+		}
+		if !st.seen {
+			st.seen, st.inRange = true, true
+		} else if !st.inRange {
+			// out -> in (the server clock went back): a new generation, read afresh.
+			st.inRange, st.ceil = true, time.Time{}
+			st.gen++
+		}
 		// Historical display is evaluated through that date's completed session;
-		// a forming day always uses the current request instant.
+		// a forming day uses the current instant, never below an adopted observation.
 		asofs[i] = now
 		if cutoff := day.Add(20*time.Hour + 30*time.Minute); cutoff.Before(now) {
 			asofs[i] = cutoff
 		}
-		if e, ok := dailyU9Store.entries[dailyU9Key(d, code, bars[i].Date)]; ok && dailyU9EntryFresh(e, asofs[i]) {
+		if asofs[i].Before(st.ceil) {
+			asofs[i] = st.ceil
+		}
+		if e, ok := dailyU9Store.entries[key]; ok && e.gen == st.gen && dailyU9EntryFresh(e, asofs[i]) {
 			continue
 		}
 		if dailyU9Store.wanted[wk] == nil {
 			dailyU9Store.wanted[wk] = map[string]dailyU9Want{}
 		}
-		dailyU9Store.wanted[wk][bars[i].Date] = dailyU9Want{asof: asofs[i], lease: time.Now().Add(dailyU9Lease)}
+		w, ok := dailyU9Store.wanted[wk][date]
+		if !ok || w.gen != st.gen || asofs[i].After(w.asof) {
+			dailyU9Store.token++
+			w = dailyU9Want{asof: maxTime(asofs[i], w.asof), token: dailyU9Store.token, gen: st.gen}
+		}
+		w.lease = time.Now().Add(dailyU9Lease)
+		dailyU9Store.wanted[wk][date] = w
 		start = true
 	}
 	if start && !dailyU9Store.running[wk] {
@@ -324,7 +460,8 @@ func applyDailyU9Range(d *Deps, code string, bars []dailyLiveCandle, now time.Ti
 			if asofs[i].IsZero() {
 				continue
 			}
-			if e, ok := dailyU9Store.entries[dailyU9Key(d, code, bars[i].Date)]; !ok || !dailyU9EntryFresh(e, asofs[i]) {
+			key := dailyU9Key(d, code, bars[i].Date)
+			if e, ok := dailyU9Store.entries[key]; !ok || e.gen != dailyU9Store.dates[key].gen || !dailyU9EntryFresh(e, asofs[i]) {
 				complete = false
 			}
 		}
@@ -342,18 +479,23 @@ func applyDailyU9Range(d *Deps, code string, bars []dailyLiveCandle, now time.Ti
 	}
 	dailyU9Store.Lock()
 	defer dailyU9Store.Unlock()
+	protocol := dailyU9BootID != ""
 	for i := first; i < len(bars); i++ {
-		if dailyU9BeyondProviderRange(bars[i].Date, now) {
+		key := dailyU9Key(d, code, bars[i].Date)
+		if beyond[i] {
 			// A fixed fact, not a failure to retry: no value, no query time.
 			bars[i].DailyDisplay = &dailyU9{Reason: dailyU9OutOfProviderRange, DisplayOnly: true}
+			if protocol {
+				bars[i].DailyDisplay.AnswerVersion = dailyU9Store.dates[key].outVer
+			}
 			continue
 		}
 		if asofs[i].IsZero() {
 			bars[i].DailyDisplay = dailyU9FromMinutes(bars[i], chartCacheResponse{}, "애프터 거래일 확인 실패")
 			continue
 		}
-		e, ok := dailyU9Store.entries[dailyU9Key(d, code, bars[i].Date)]
-		if !ok || !dailyU9EntryFresh(e, asofs[i]) {
+		e, ok := dailyU9Store.entries[key]
+		if !ok || e.gen != dailyU9Store.dates[key].gen || !dailyU9EntryFresh(e, asofs[i]) {
 			// A date that is not stored yet is wanted by the live worker started
 			// (or already running) above; it is being acquired.
 			bars[i].DailyDisplay = dailyU9FromMinutes(bars[i], chartCacheResponse{}, "불러오는 중")
@@ -361,10 +503,22 @@ func applyDailyU9Range(d *Deps, code string, bars []dailyLiveCandle, now time.Ti
 		}
 		if e.deliveredAt.IsZero() && e.fail == "" {
 			e.deliveredAt = time.Now()
-			dailyU9Store.entries[dailyU9Key(d, code, bars[i].Date)] = e
+			dailyU9Store.entries[key] = e
 		}
 		bars[i].DailyDisplay = dailyU9FromMinutes(bars[i], e.r, e.fail)
+		if protocol {
+			bars[i].DailyDisplay.AnswerVersion = e.ver
+		} else {
+			bars[i].DailyDisplay.AfterObs = nil
+		}
 	}
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }
 
 // dailyU9Worker acquires wanted dates newest first. It ends when no date is
@@ -449,12 +603,26 @@ func dailyU9AcquireDate(d *Deps, code, wk, date string) {
 	r, fail := dailyU9Fetch(ctx, d, code, date, want.asof)
 	dailyU9Store.Lock()
 	defer dailyU9Store.Unlock()
+	key := dailyU9Key(d, code, date)
 	current, wantedNow := dailyU9Store.wanted[wk][date]
-	delete(dailyU9Store.wanted[wk], date)
+	if wantedNow && current.token == want.token {
+		delete(dailyU9Store.wanted[wk], date) // a newer want (later as_of or generation) stays
+	}
 	if fail != "" && (!wantedNow || !current.lease.After(time.Now())) {
 		return // abandoned (nobody asks for it any more): nothing stored, nothing claimed
 	}
-	dailyU9Store.entries[dailyU9Key(d, code, date)] = dailyU9Entry{r: r, fail: fail, stored: time.Now(), asof: want.asof}
+	st := dailyU9Store.dates[key]
+	if st == nil || st.gen != want.gen || !st.inRange {
+		return // read in an earlier range generation: the newer judgment stands (success or failure)
+	}
+	if want.asof.Before(st.ceil) {
+		return // never adopt an observation read below one already adopted
+	}
+	dailyU9Store.ver++
+	dailyU9Store.entries[key] = dailyU9Entry{r: r, fail: fail, stored: time.Now(), asof: want.asof, ver: dailyU9Store.ver, gen: st.gen}
+	if fail == "" && r.Verified && want.asof.After(st.ceil) {
+		st.ceil = want.asof
+	}
 	close(dailyU9Store.changed)
 	dailyU9Store.changed = make(chan struct{})
 }
