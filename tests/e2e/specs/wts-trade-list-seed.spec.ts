@@ -73,7 +73,7 @@ test('초기 체결 조회 실패는 빈 목록 대신 고정 문구로 밝히�
 test('기록 없는 응답은 고정 문구로 밝힌다',async({page,isMobile})=>{
  test.skip(Boolean(isMobile),'데스크톱 fixture');test.setTimeout(90_000);mkdirSync(out,{recursive:true});
  await setup(page,{open:true});
- await page.route('**/api/markets/realtime/recent-trades?*',(r:any)=>r.fulfill({json:{market:'kr',axis:'unified',code:'005930',status:'ok',trades:[]}}));
+ await page.route('**/api/markets/realtime/recent-trades?*',(r:any)=>r.fulfill({json:{market:'kr',axis:'unified',code:'005930',status:'empty',trades:[]}}));
  await page.route('**/api/markets/realtime/stream?*',(r:any)=>r.fulfill({contentType:'text/event-stream',body:'retry: 300\n: keepalive\n\n'}));
  await openDesk(page);
  await expect(page.locator('[data-desk-tape]').first()).toContainText('조회된 최근 체결이 없습니다',{timeout:15_000});
