@@ -104,10 +104,12 @@ struct ExecuteRequest<'a> {
     body: &'a Value,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Serialize)]
 struct WsTokenRequest<'a> {
     caller: &'a str,
     profile: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rejected_token: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -338,9 +340,16 @@ impl Client {
     }
 
     pub async fn ws_token(&self) -> Result<String> {
+        self.ws_token_after_rejection(None).await
+    }
+
+    /// Secret feedback is signed in the existing request body, never logged.
+    /// The coordinator invalidates only its matching token generation (CAS).
+    pub async fn ws_token_after_rejection(&self, rejected_token: Option<&str>) -> Result<String> {
         let request = WsTokenRequest {
             caller: &self.caller,
             profile: "prod",
+            rejected_token,
         };
         let encoded = serde_json::to_vec(&request).context("LS coordinator ws-token encode")?;
         let mut mac = Hmac::<Sha256>::new_from_slice(&self.secret)
@@ -370,6 +379,9 @@ impl Client {
             serde_json::from_str(&text).context("LS coordinator ws-token json")?;
         if parsed.access_token.trim().is_empty() {
             return Err(anyhow!("LS coordinator ws-token response is empty"));
+        }
+        if rejected_token == Some(parsed.access_token.as_str()) {
+            return Err(anyhow!("LS coordinator returned the rejected websocket token"));
         }
         Ok(parsed.access_token)
     }

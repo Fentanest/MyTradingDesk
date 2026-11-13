@@ -722,7 +722,8 @@ async fn run_ls_connection(
                 .ls_auth
                 .as_ref()
                 .ok_or_else(|| "LS credentials are unavailable".to_string())?;
-            auth.websocket_token()
+            let rejected = hub.rejected_token();
+            auth.websocket_token_after_rejection(rejected.as_deref())
                 .await
                 .map_err(|error| format!("LS fill websocket central token failed: {error}"))
         })

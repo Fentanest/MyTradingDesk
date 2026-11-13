@@ -33,6 +33,7 @@ const LS_FILL_BROADCAST_CAPACITY: usize = 1024;
 const GATEWAY_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(15);
 const GATEWAY_SSE_FRAME_LIMIT: usize = 1_048_576;
 const GATEWAY_PATH: &str = "/internal/fills/stream";
+const LS_TOKEN_REJECTED: &str = "LS fill websocket token rejected: IGW00121";
 /// LS acknowledges an account registration (tr_type "1") with tr_cd null
 /// (production probe 2026-09-26), so the socket source keeps one account
 /// registration outstanding and attributes the ACK to it. A missing ACK frees
@@ -203,6 +204,9 @@ pub(super) struct LsFillSubscription {
 pub(super) struct LsFillHub {
     current: tokio::sync::Mutex<Weak<Connection>>,
     sessions: Arc<tokio::sync::Semaphore>,
+    // Kept until central feedback succeeds, including across failed issuance.
+    // Never part of events, diagnostics or Debug output.
+    rejected_token: Arc<Mutex<Option<String>>>,
     source: FillSource,
 }
 
@@ -226,6 +230,7 @@ impl LsFillHub {
         Self {
             current: tokio::sync::Mutex::new(Weak::new()),
             sessions: Arc::new(tokio::sync::Semaphore::new(LS_FILL_SESSION_BUDGET)),
+            rejected_token: Arc::new(Mutex::new(None)),
             source,
         }
     }
@@ -236,6 +241,13 @@ impl LsFillHub {
             provider,
             Mutex::new(Some(Ok(stream))),
         ))
+    }
+
+    pub(super) fn rejected_token(&self) -> Option<String> {
+        self.rejected_token
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub(super) fn source_label(&self) -> &'static str {
@@ -288,10 +300,23 @@ impl LsFillHub {
         }
         // Only the socket holds an LS session and needs a websocket token.
         let socket_auth = if matches!(&self.source, FillSource::SocketSource) {
-            let permit = self.sessions.clone().try_acquire_owned().map_err(|_| {
-                "체결통보 재연결 대기".to_string()
-            })?;
-            Some((token.await?, permit))
+            let permit = self
+                .sessions
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| "체결통보 재연결 대기".to_string())?;
+            let token = token.await?;
+            {
+                let mut rejected = self
+                    .rejected_token
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if rejected.as_deref() == Some(token.as_str()) {
+                    return Err("LS fill token refresh returned the rejected token".into());
+                }
+                *rejected = None;
+            }
+            Some((token, permit))
         } else {
             None
         };
@@ -318,6 +343,7 @@ impl LsFillHub {
                     connection.requested.clone(),
                     connection.registered.clone(),
                     connection.closed.clone(),
+                    self.rejected_token.clone(),
                     permit,
                 ))
             }
@@ -383,6 +409,7 @@ async fn run_connection(
     requested: Arc<Mutex<BTreeSet<String>>>,
     registered: Arc<Mutex<BTreeSet<String>>>,
     closed: Arc<AtomicBool>,
+    rejected_token: Arc<Mutex<Option<String>>>,
     _permit: tokio::sync::OwnedSemaphorePermit,
 ) {
     let error = serve(
@@ -394,6 +421,9 @@ async fn run_connection(
         &registered,
     )
     .await;
+    if error == LS_TOKEN_REJECTED {
+        *rejected_token.lock().unwrap_or_else(|e| e.into_inner()) = Some(token);
+    }
     closed.store(true, Ordering::SeqCst);
     let _ = tx.send(LsFillEvent::Closed(error));
 }
@@ -473,6 +503,12 @@ async fn serve(
                     Ok(doc) => doc,
                     Err(error) => return format!("LS fill websocket JSON is invalid: {error}"),
                 };
+                // A token rejection concerns the socket, even with a nonempty
+                // body, no outstanding TR, or ambiguous anonymous ACKs.
+                if header_text(&doc, "rsp_cd") == "IGW00121" {
+                    let _ = socket.close(None).await;
+                    return LS_TOKEN_REJECTED.to_string();
+                }
                 let body_empty = doc
                     .get("body")
                     .and_then(Value::as_object)
@@ -1320,6 +1356,7 @@ mod tests {
         url: String,
         connections: Arc<AtomicUsize>,
         registrations: Arc<Mutex<Vec<String>>>,
+        tokens: Arc<Mutex<Vec<String>>>,
         push: broadcast::Sender<String>,
         disconnected: Arc<AtomicUsize>,
     }
@@ -1332,6 +1369,8 @@ mod tests {
         let connections = Arc::new(AtomicUsize::new(0));
         let disconnected = Arc::new(AtomicUsize::new(0));
         let registrations = Arc::new(Mutex::new(Vec::new()));
+        let tokens = Arc::new(Mutex::new(Vec::new()));
+        let observed_tokens = tokens.clone();
         let (push, _) = broadcast::channel::<String>(16);
         let (c, d, r, p) = (
             connections.clone(),
@@ -1343,6 +1382,7 @@ mod tests {
             while let Ok((stream, _)) = listener.accept().await {
                 c.fetch_add(1, Ordering::SeqCst);
                 let (d, r, mut pushed) = (d.clone(), r.clone(), p.subscribe());
+                let observed_tokens = observed_tokens.clone();
                 tokio::spawn(async move {
                     let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
                     loop {
@@ -1352,6 +1392,7 @@ mod tests {
                                 let doc: Value = serde_json::from_str(&text).unwrap();
                                 let tr = doc["body"]["tr_cd"].as_str().unwrap().to_string();
                                 r.lock().unwrap().push(tr.clone());
+                                observed_tokens.lock().unwrap().push(doc["header"]["token"].as_str().unwrap().to_string());
                                 let code = if tr == "XX1" { "IGW00001" } else { "00000" };
                                 // Production account ACK shape (2026-09-26 probe): tr_cd null.
                                 let ack = json!({"header": {"tr_cd": null, "tr_type": "1", "rsp_cd": code, "rsp_msg": "fixture"}, "body": null});
@@ -1372,6 +1413,7 @@ mod tests {
             url,
             connections,
             registrations,
+            tokens,
             push,
             disconnected,
         }
@@ -1396,6 +1438,152 @@ mod tests {
 
     async fn token() -> Result<String, String> {
         Ok("fixture-token".to_string())
+    }
+
+    #[tokio::test]
+    async fn n5_token_rejection_recovers_through_signed_central_feedback() {
+        use axum::{
+            body::Bytes,
+            http::{HeaderMap, StatusCode},
+            response::IntoResponse,
+        };
+        let requests = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+        let captured = requests.clone();
+        let failed_once = Arc::new(AtomicBool::new(false));
+        let app = axum::Router::new().route(
+            "/v2/ws-token",
+            axum::routing::post(move |headers: HeaderMap, body: Bytes| {
+                let (captured, failed_once) = (captured.clone(), failed_once.clone());
+                async move {
+                    let mut mac = Hmac::<Sha256>::new_from_slice(&[b'x'; 32]).unwrap();
+                    mac.update(&body);
+                    assert_eq!(
+                        headers["X-LS-Signature"],
+                        hex::encode(mac.finalize().into_bytes())
+                    );
+                    let request: Value = serde_json::from_slice(&body).unwrap();
+                    let rejected = request["rejected_token"].as_str().map(str::to_string);
+                    captured.lock().unwrap().push(rejected.clone());
+                    if rejected.is_some() && !failed_once.swap(true, Ordering::SeqCst) {
+                        return (StatusCode::SERVICE_UNAVAILABLE, "fixture issuance failed")
+                            .into_response();
+                    }
+                    let token = if rejected.as_deref() == Some("fixture-token") {
+                        "replacement-token"
+                    } else {
+                        "fixture-token"
+                    };
+                    axum::Json(json!({"access_token":token})).into_response()
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let auth = crate::ls_rest::LsAuth::test_fixture_at(&format!(
+            "http://{}",
+            listener.local_addr().unwrap()
+        ));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let ls = fake_ls().await;
+        let hub = socket_hub();
+        let fetch = || async {
+            let rejected = hub.rejected_token();
+            auth.websocket_token_after_rejection(rejected.as_deref())
+                .await
+                .map_err(|e| e.to_string())
+        };
+        let mut first = hub.subscribe(&ls.url, "SC1", fetch()).await.unwrap();
+        assert!(matches!(
+            next_event(&mut first).await,
+            LsFillEvent::Registered(_)
+        ));
+        // No outstanding account TR: this is a socket rejection, not a TR ACK.
+        ls.push
+            .send(json!({"header":{"tr_cd":null,"rsp_cd":"IGW00121"},"body":null}).to_string())
+            .unwrap();
+        assert!(
+            matches!(next_event(&mut first).await, LsFillEvent::Closed(error) if error == LS_TOKEN_REJECTED)
+        );
+        wait_until(|| {
+            ls.disconnected.load(Ordering::SeqCst) == 1 && hub.sessions.available_permits() == 1
+        })
+        .await;
+        assert_eq!(hub.rejected_token().as_deref(), Some("fixture-token"));
+        assert!(hub.subscribe(&ls.url, "SC1", fetch()).await.is_err());
+        assert_eq!(
+            hub.rejected_token().as_deref(),
+            Some("fixture-token"),
+            "failed feedback must remain available"
+        );
+        assert_eq!(
+            ls.connections.load(Ordering::SeqCst),
+            1,
+            "no socket on failed central issuance"
+        );
+        let mut replacement = hub.subscribe(&ls.url, "SC1", fetch()).await.unwrap();
+        assert!(matches!(
+            next_event(&mut replacement).await,
+            LsFillEvent::Registered(_)
+        ));
+        assert_eq!(hub.rejected_token(), None);
+        assert_eq!(
+            *requests.lock().unwrap(),
+            vec![
+                None,
+                Some("fixture-token".into()),
+                Some("fixture-token".into())
+            ]
+        );
+        assert_eq!(
+            *ls.tokens.lock().unwrap(),
+            vec!["fixture-token", "replacement-token"]
+        );
+        ls.push
+            .send(json!({"header":{"tr_cd":"SC1"},"body":{"execno":"new-token-fill"}}).to_string())
+            .unwrap();
+        assert!(
+            matches!(next_event(&mut replacement).await, LsFillEvent::Notice {doc,..} if doc["body"]["execno"] == "new-token-fill")
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn n5_ambiguous_account_ack_does_not_hide_token_rejection() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            ws.next().await.unwrap().unwrap();
+            receive.await.unwrap(); // The test first observes the missed ACK.
+            ws.send(Message::Text(
+                json!({"header":{"rsp_cd":"IGW00121","tr_cd":null,"tr_type":"1"},"body":{}})
+                    .to_string(),
+            ))
+            .await
+            .unwrap();
+            while let Some(message) = ws.next().await {
+                if !matches!(message, Ok(Message::Text(_))) {
+                    break;
+                }
+            }
+        });
+        let hub = socket_hub();
+        let mut sub = hub.subscribe(&url, "SC1", token()).await.unwrap();
+        let event = tokio::time::timeout(
+            LS_ACCOUNT_ACK_TIMEOUT + Duration::from_secs(2),
+            sub.rx.recv(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(matches!(event, LsFillEvent::Unconfirmed(tr) if tr == "SC1"));
+        send.send(()).unwrap();
+        assert!(
+            matches!(next_event(&mut sub).await, LsFillEvent::Closed(error) if error == LS_TOKEN_REJECTED)
+        );
+        assert_eq!(hub.rejected_token().as_deref(), Some("fixture-token"));
+        server.await.unwrap();
     }
 
     #[tokio::test]
@@ -1773,12 +1961,12 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(second, ("1".to_string(), "AS1".to_string()));
-        // An explicit failure (tr_cd still null) belongs to AS1 only.
-        out.send(production_account_ack("IGW00121")).unwrap();
+        // A TR rejection (not the socket-level IGW00121 token error) belongs to AS1 only.
+        out.send(production_account_ack("IGW00001")).unwrap();
         loop {
             match next_event(&mut overseas).await {
                 LsFillEvent::Rejected { tr_cd, code, .. } => {
-                    assert_eq!((tr_cd.as_str(), code.as_str()), ("AS1", "IGW00121"));
+                    assert_eq!((tr_cd.as_str(), code.as_str()), ("AS1", "IGW00001"));
                     break;
                 }
                 LsFillEvent::Registered(tr) => assert_eq!(tr, "SC1"),
@@ -1880,9 +2068,9 @@ mod tests {
             unconfirmed,
             BTreeSet::from(["SC1".to_string(), "AS1".to_string()])
         );
-        // SC1's delayed success, then a delayed failure: both anonymous.
+        // SC1's delayed success, then a delayed TR failure: both anonymous.
         out.send(production_account_ack("00000")).unwrap();
-        out.send(production_account_ack("IGW00121")).unwrap();
+        out.send(production_account_ack("IGW00001")).unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!hub_registered(&hub, "AS1").await);
         assert!(!hub_registered(&hub, "SC1").await);
