@@ -11,6 +11,9 @@ test("N6 reservation text and DOM stay stable on identical background snapshots"
   let phase = "release_pending";
   let occupied = 3;
   const records: Array<{ receipt: number; text: string }> = [];
+  // This existing diagnostic child polls its own read. Own it explicitly;
+  // unavailable is not a successful empty key list, and no request is forwarded.
+  await page.route("**/api/markets/realtime/keys", route => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ message: "N6 상태 시험에서 키 목록은 미제공" }) }));
   await page.route("**/api/system/status", route => {
     calls++;
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
