@@ -183,3 +183,19 @@ tr_key 접두(N/U)가 필요하며 `realtimeKey`가 처리(§11.4).
 - 토큰은 익일 07시 만료 → 컨테이너가 기동 시 재발급(장전 재기동/리프레시 권장).
 - 매 영업일 장전 t8430 재로딩으로 기준가/상하한가/신규상장 반영.
 - 세션 타이밍은 시간 기반 모델이다. 시장 조치(사이드카·서킷·임시정지)는 한투 `H0STMKO0`·`H0NXMKO0`·`H0UNMKO0` 로 받는다.
+
+## WebSocket control ping 1단계 읽기 계약
+
+권위 있는 수신 사실은 기존 `md:feed:status.subscription_facts` 스냅샷
+(20초 수명)의 현재 세대와 nested 관측 시각으로만 읽는다.
+`generations[].last_read_at`은 데이터·control pong·공급자 heartbeat의
+원 수신 시각이며, 선행 프레임의 처리 및 hand-off를 마친 뒤 공개한다.
+판정 구간 끝보다 이전이거나 없으면 수신 연속은 미확인이다.
+
+Control ping은 기존 상태 게시 주기(5초)와 분 경계 직후에 보내며,
+쓰기 및 pong 관측 대기 한도는 기존 5초다. `pings_sent`,
+`ping_write_error_count`, `pong_missing_count`와 송수신 시각은 관측 사실이다.
+**Pong 미수신은 끊김 확정이 아니다.** 쓰기 실패 또는 pong 미수신만으로
+소켓을 닫거나 재접속하거나 소비자를 차단하지 않는다. 필드 누락이나
+`pings_sent=0`은 관측 없음이며 정상 연결의 증거로 사용하지 않는다.
+실제 서버의 pong 응답·지연 실측 후 종료/재접속 정책은 별도로 판정한다.

@@ -962,7 +962,13 @@ func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn) (receiveErr
 			probe.run(probeCtx)
 		}
 	}()
-	defer func() { cancelProbe(); <-probeDone }()
+	defer func() {
+		cancelProbe()
+		// Later defers finish the graceful goodbye first. Close before joining
+		// so an in-flight control write wakes without waiting for its deadline.
+		_ = conn.Close()
+		<-probeDone
+	}()
 
 	// closedAt is the instant the exit path first observed the socket end. It
 	// is captured before the auction writer join and the auction cleanup
