@@ -49,6 +49,8 @@ pub(crate) struct Decision {
 #[derive(Default)]
 pub(crate) struct Input {
     pub http_status: u16,
+    pub timeout_status: bool,
+    pub timeout_rejection_confirmed: bool,
     pub identifier_expected: bool,
     pub category: String,
     pub available: bool,
@@ -113,6 +115,10 @@ pub(crate) fn decide(input: Input) -> Decision {
         d.reason = "broker_success_without_declared_identifier".into();
         return d;
     }
+    if input.timeout_status && !input.timeout_rejection_confirmed {
+        d.reason = "response_timeout_unproven".into();
+        return d;
+    }
     if input.rejection_confirmed {
         d.outcome = REJECTED.into();
         d.reason = "broker_rejected".into();
@@ -169,7 +175,18 @@ struct Profile {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct TimeoutException {
+    provider: String,
+    status: u16,
+    code_path: Vec<String>,
+    code: String,
+    sources: Vec<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Contract {
+    timeout_statuses: Vec<u16>,
+    timeout_rejection_exceptions: Vec<TimeoutException>,
     version: u32,
     profiles: Vec<Profile>,
     rules: Vec<String>,
@@ -220,6 +237,7 @@ impl Contract {
             return input;
         };
         input.available = true;
+        input.timeout_status = self.timeout_statuses.contains(&status);
         input.identifier_expected = p.identifier_declared;
         let body = crate::n18_order_guard::strict_response_json(raw).unwrap_or(Value::Null);
         let allowed: Vec<Vec<String>> = p
@@ -289,6 +307,13 @@ impl Contract {
         if p.known_http_rejections.contains(&status) {
             input.failure = true;
             input.rejection_confirmed = true;
+        }
+        for exception in &self.timeout_rejection_exceptions {
+            if exception.provider == provider && exception.status == status {
+                input.timeout_rejection_confirmed |=
+                    code_value(value(&body, &exception.code_path, tr), "string", 0)
+                        .is_some_and(|code| code == exception.code);
+            }
         }
         let display = value(&body, &p.display_code_path, tr);
         input.code = code_value(display, "string", 0)

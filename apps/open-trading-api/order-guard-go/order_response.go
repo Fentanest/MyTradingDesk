@@ -36,15 +36,16 @@ type ResponseDecision struct {
 }
 
 type ResponseInput struct {
-	HTTPStatus                           int
-	IdentifierExpected                   bool
-	Category                             string
-	Conflicting                          bool
-	Available, Complete                  bool
-	Success, Failure, RejectionConfirmed bool
-	IdentifierProvided, IdentifierValid  bool
-	InvalidIdentifier                    bool
-	Identifier, Code, Message            string
+	HTTPStatus                               int
+	TimeoutStatus, TimeoutRejectionConfirmed bool
+	IdentifierExpected                       bool
+	Category                                 string
+	Conflicting                              bool
+	Available, Complete                      bool
+	Success, Failure, RejectionConfirmed     bool
+	IdentifierProvided, IdentifierValid      bool
+	InvalidIdentifier                        bool
+	Identifier, Code, Message                string
 }
 
 // DecideOrderResponse is the sole semantic order-response decision in Go.
@@ -75,6 +76,10 @@ func DecideOrderResponse(in ResponseInput) ResponseDecision {
 	if in.Success && !in.IdentifierExpected && in.HTTPStatus >= 200 && in.HTTPStatus < 300 {
 		d.Outcome = ResponseAccepted
 		d.Reason = "broker_success_without_declared_identifier"
+		return d
+	}
+	if in.TimeoutStatus && !in.TimeoutRejectionConfirmed {
+		d.Reason = "response_timeout_unproven"
 		return d
 	}
 	if in.RejectionConfirmed {
@@ -120,11 +125,20 @@ type responseProfile struct {
 	DetailFailures      []responseDetail   `json:"detail_failures"`
 	Sources             []string           `json:"sources"`
 }
+type responseTimeoutException struct {
+	Provider string   `json:"provider"`
+	Status   int      `json:"status"`
+	CodePath []string `json:"code_path"`
+	Code     string   `json:"code"`
+	Sources  []string `json:"sources"`
+}
 type ResponseContract struct {
-	FailureStatuses []int             `json:"failure_statuses"`
-	Version         int               `json:"version"`
-	Profiles        []responseProfile `json:"profiles"`
-	Rules           []string          `json:"rules"`
+	TimeoutStatuses            []int                      `json:"timeout_statuses"`
+	TimeoutRejectionExceptions []responseTimeoutException `json:"timeout_rejection_exceptions"`
+	FailureStatuses            []int                      `json:"failure_statuses"`
+	Version                    int                        `json:"version"`
+	Profiles                   []responseProfile          `json:"profiles"`
+	Rules                      []string                   `json:"rules"`
 }
 
 func ParseResponseContract(raw []byte) (ResponseContract, error) {
@@ -329,6 +343,7 @@ func (c ResponseContract) Adapt(provider, path, tr string, status int, raw []byt
 		return in
 	}
 	in.Available = true
+	in.TimeoutStatus = responseHas(c.TimeoutStatuses, status)
 	in.IdentifierExpected = *p.IdentifierDeclared
 	var body any
 	if len(raw) <= MaxResponseBytes && strictJSONKeys(raw, false) == nil {
@@ -407,6 +422,12 @@ func (c ResponseContract) Adapt(provider, path, tr string, status int, raw []byt
 	if responseHas(p.KnownHTTPRejections, status) {
 		in.Failure = true
 		in.RejectionConfirmed = true
+	}
+	for _, exception := range c.TimeoutRejectionExceptions {
+		if exception.Provider == provider && exception.Status == status {
+			code, valid := responseCodeValue(responseValue(body, exception.CodePath, tr), "string", 0)
+			in.TimeoutRejectionConfirmed = in.TimeoutRejectionConfirmed || valid && code == exception.Code
+		}
 	}
 	display := responseValue(body, p.DisplayCodePath, tr)
 	in.Code, _ = responseCodeValue(display, "string", 0)

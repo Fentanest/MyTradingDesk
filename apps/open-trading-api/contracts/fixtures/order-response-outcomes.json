@@ -154,7 +154,7 @@
       "path": "/api/dostk/ordr",
       "tr": "kt10000",
       "complete": true,
-      "expected": "rejected",
+      "expected": "outcome_unknown",
       "source": "existing 81 raw capture inputs; short string identifiers intentionally invalid under declared fixed widths"
     },
     {
@@ -418,7 +418,7 @@
       "path": "/api/v1/orders",
       "tr": "",
       "complete": true,
-      "expected": "rejected",
+      "expected": "outcome_unknown",
       "source": "existing 81 raw capture inputs; short string identifiers intentionally invalid under declared fixed widths"
     },
     {
@@ -682,7 +682,7 @@
       "path": "/stock/order",
       "tr": "CSPAT00601",
       "complete": true,
-      "expected": "rejected",
+      "expected": "outcome_unknown",
       "source": "existing 81 raw capture inputs; short string identifiers intentionally invalid under declared fixed widths"
     },
     {
@@ -946,7 +946,7 @@
       "path": "/uapi/overseas-stock/v1/trading/order",
       "tr": "TTTT1002U",
       "complete": true,
-      "expected": "rejected",
+      "expected": "outcome_unknown",
       "source": "existing 81 raw capture inputs; short string identifiers intentionally invalid under declared fixed widths"
     },
     {
@@ -1662,6 +1662,127 @@
       "complete": true,
       "expected": "outcome_unknown",
       "source": "response decoder permits only declared distinct identifier spellings; request/control JSON unchanged"
+    },
+    {
+      "id": "ls/http504-business-code",
+      "provider": "ls",
+      "path": "/stock/order",
+      "tr": "CSPAT00601",
+      "status": 504,
+      "body": "{\"rsp_cd\": \"01234\"}",
+      "complete": true,
+      "expected": "outcome_unknown",
+      "source": "manager common timeout status; cannot establish no-processing from business code"
+    },
+    {
+      "id": "kiwoom/http504-business-code",
+      "provider": "kiwoom",
+      "path": "/api/dostk/ordr",
+      "tr": "kt10000",
+      "status": 504,
+      "body": "{\"return_code\": 1902}",
+      "complete": true,
+      "expected": "outcome_unknown",
+      "source": "manager common timeout status; cannot establish no-processing from business code"
+    },
+    {
+      "id": "toss/http504-business-code",
+      "provider": "toss",
+      "path": "/api/v1/orders",
+      "tr": "",
+      "status": 504,
+      "body": "{\"error\": {\"code\": \"order-invalid\"}}",
+      "complete": true,
+      "expected": "outcome_unknown",
+      "source": "manager common timeout status; cannot establish no-processing from business code"
+    },
+    {
+      "id": "kis/http504-business-code",
+      "provider": "kis",
+      "path": "/uapi/overseas-stock/v1/trading/order",
+      "tr": "TTTT1002U",
+      "status": 504,
+      "body": "{\"rt_cd\": \"1\", \"msg_cd\": \"OTHER_CODE\"}",
+      "complete": true,
+      "expected": "outcome_unknown",
+      "source": "manager common timeout status; cannot establish no-processing from business code"
+    },
+    {
+      "id": "kis/http504-exact-quota-preserved",
+      "provider": "kis",
+      "path": "/uapi/overseas-stock/v1/trading/order",
+      "tr": "TTTT1002U",
+      "status": 504,
+      "body": "{\"rt_cd\":\"1\",\"msg_cd\":\"EGW00201\"}",
+      "complete": true,
+      "expected": "rejected",
+      "source": "manager latest explicit preservation exception504 exactKIScode only"
+    },
+    {
+      "id": "kis/http400-failure-flag-only",
+      "provider": "kis",
+      "path": "/uapi/overseas-stock/v1/trading/order",
+      "tr": "TTTT1002U",
+      "status": 400,
+      "body": "{\"rt_cd\":\"1\"}",
+      "complete": true,
+      "expected": "rejected",
+      "source": "manager explicit HTTP400/401 plus rt_cd1 confirms rejection"
+    },
+    {
+      "id": "kis/http401-failure-flag-only",
+      "provider": "kis",
+      "path": "/uapi/overseas-stock/v1/trading/order",
+      "tr": "TTTT1002U",
+      "status": 401,
+      "body": "{\"rt_cd\":\"1\"}",
+      "complete": true,
+      "expected": "rejected",
+      "source": "manager explicit HTTP400/401 plus rt_cd1 confirms rejection"
+    },
+    {
+      "id": "ls/http408-exact-quota-still-unknown",
+      "provider": "ls",
+      "path": "/stock/order",
+      "tr": "CSPAT00601",
+      "status": 408,
+      "body": "{\"rsp_cd\": \"IGW00201\"}",
+      "complete": true,
+      "expected": "outcome_unknown",
+      "source": "manager408 unknown for allbrokers; no documented state+code no-processing exception"
+    },
+    {
+      "id": "kiwoom/http408-exact-quota-still-unknown",
+      "provider": "kiwoom",
+      "path": "/api/dostk/ordr",
+      "tr": "kt10000",
+      "status": 408,
+      "body": "{\"return_code\": 1700}",
+      "complete": true,
+      "expected": "outcome_unknown",
+      "source": "manager408 unknown for allbrokers; no documented state+code no-processing exception"
+    },
+    {
+      "id": "toss/http408-exact-quota-still-unknown",
+      "provider": "toss",
+      "path": "/api/v1/orders",
+      "tr": "",
+      "status": 408,
+      "body": "{\"error\": {\"code\": \"rate-limit\"}}",
+      "complete": true,
+      "expected": "outcome_unknown",
+      "source": "manager408 unknown for allbrokers; no documented state+code no-processing exception"
+    },
+    {
+      "id": "kis/http408-exact-quota-still-unknown",
+      "provider": "kis",
+      "path": "/uapi/overseas-stock/v1/trading/order",
+      "tr": "TTTT1002U",
+      "status": 408,
+      "body": "{\"rt_cd\": \"1\", \"msg_cd\": \"EGW00201\"}",
+      "complete": true,
+      "expected": "outcome_unknown",
+      "source": "manager408 unknown for allbrokers; no documented state+code no-processing exception"
     }
   ]
 }

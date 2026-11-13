@@ -5,7 +5,8 @@
     "success meaning without a valid identifier -> unknown only when the TR response schema declares an identifier",
     "valid identifier without contradictory failure -> accepted",
     "confirmed rejection without identifier -> rejected",
-    "otherwise unknown; incomplete transport always unknown"
+    "otherwise unknown; incomplete transport always unknown",
+    "timeout status cannot establish rejection without the exact contract exception; supervisor Unknown halts/restart retains; accepted identifier and contradiction rules unchanged"
   ],
   "profiles": [
     {
@@ -1915,5 +1916,22 @@
     497,
     498,
     499
+  ],
+  "timeout_statuses": [
+    408,
+    504
+  ],
+  "timeout_rejection_exceptions": [
+    {
+      "provider": "kis",
+      "status": 504,
+      "code_path": [
+        "msg_cd"
+      ],
+      "code": "EGW00201",
+      "sources": [
+        "manager 2026-11-13 latest verdict: preserve existing KIS exact EGW00201 known rejection at504; no extension to other providers/codes/statuses; broker specification no-processing guarantee unconfirmed"
+      ]
+    }
   ]
 }
