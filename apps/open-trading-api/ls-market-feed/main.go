@@ -226,6 +226,7 @@ func (f *Feed) statusTicker(ctx context.Context) {
 	defer t.Stop()
 	previous := feedCounters{}
 	previousAt := time.Now()
+	factsPublishFailed := false
 	for {
 		f.refreshKISEntryDate()
 		shards := f.getShards()
@@ -285,6 +286,15 @@ func (f *Feed) statusTicker(ctx context.Context) {
 			status[key] = value
 		}
 		_ = f.bus.SetStatus(ctx, status)
+		if err := f.bus.PublishSubscriptionFacts(ctx); err != nil {
+			if !factsPublishFailed {
+				log.Printf("subscription facts publish failed; no new fact snapshot was confirmed")
+			}
+			factsPublishFailed = true
+		} else if factsPublishFailed {
+			log.Printf("subscription facts publishing resumed")
+			factsPublishFailed = false
+		}
 		for _, shard := range shards {
 			if shard.hasNotices() {
 				shard.sweepNoticeDeadlines(ctx, time.Now())
