@@ -29,13 +29,14 @@ fn hms_ts(day: NaiveDate, hms: &str) -> Result<i64> {
 
 /// Stored 1m rows of the same axis, only when the ROWS THEMSELVES prove they cover
 /// the window: fully backfilled, a stored row at or before the window start, the
-/// newest stored row at or after its end, and rows inside the window. The file keeps
-/// only the newest 2048 rows while `first_supplied_ts` remembers the first row ever
-/// seen, so that field says nothing about what is stored now and is not used.
+/// newest stored row at or after its end, and rows inside the window. Read only
+/// that date plus its nearest stored dates as boundary witnesses. The legacy
+/// file is bounded to 2048 rows; `first_supplied_ts` is never a coverage proof.
 fn stored_minutes(root: &str, key: &Key, lo: i64, hi: i64) -> Option<BTreeMap<i64, Candle>> {
     let key_1m = Key { timeframe: "1m".into(), ..key.clone() };
     let path = Path::new(root).join("history-cache").join(format!("{}.json", key_1m.file_id().ok()?));
-    let saved = load(&path, &key_1m).ok()??;
+    let day=provider::bar_date(&key_1m,lo).ok()?;
+    let saved = load_window_edges(&path, &key_1m, day).ok()??;
     let first = saved.bars.first()?.ts;
     let last = saved.bars.last()?.ts;
     if saved.pending_before.is_some() || first > lo || last < hi {

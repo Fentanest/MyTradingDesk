@@ -1692,7 +1692,9 @@ impl std::error::Error for OverseasThrottleExhausted {}
 /// `overseas-market.ts:383-396 toKstTimestamp()` 가 KIS `xhms`(현지=ET)를 `+09:00`
 /// 으로 붙여 13/14시간 어긋난 epoch 를 만든다. 서버가 `ts`(절대 시각)와
 /// `local_date`/`local_time`(현지 원문)을 **둘 다** 주면 그 계산 자체가 사라진다.
-#[derive(Debug, Clone, serde::Serialize)]
+pub type SourceSession = Option<&'static str>;
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct OverseasCandle {
     /// 절대 epoch(초). 분봉은 현지 벽시계를 `America/New_York` 로 환산한 값,
     /// 일봉 계열은 그 날짜의 UTC 자정(국장 일봉과 같은 규약).
@@ -1708,7 +1710,8 @@ pub struct OverseasCandle {
     /// 현지 시각으로 판정한 세션 코드
     /// (`daytime`/`premarket`/`regular`/`after`/`closed`, 계약본 값).
     /// 일봉 계열이거나 시각이 깨졌으면 `None` — **추측해서 채우지 않는다.**
-    pub session: Option<&'static str>,
+    #[serde(deserialize_with="deserialize_stored_session")]
+    pub session: SourceSession,
     pub open: f64,
     pub high: f64,
     pub low: f64,
@@ -1719,13 +1722,19 @@ pub struct OverseasCandle {
     pub amount: f64,
 }
 
+fn deserialize_stored_session<'de,D:serde::Deserializer<'de>>(d:D)->std::result::Result<Option<&'static str>,D::Error>{
+    use serde::Deserialize;
+    let value=Option::<String>::deserialize(d)?;
+    match value.as_deref(){None=>Ok(None),Some("daytime")=>Ok(Some("daytime")),Some("premarket")=>Ok(Some("premarket")),Some("regular")=>Ok(Some("regular")),Some("after")=>Ok(Some("after")),Some("closed")=>Ok(Some("closed")),_=>Err(serde::de::Error::custom("invalid stored source session"))}
+}
+
 /// 해외 차트 조회 1회의 결과 — 봉 + **그 종목·그 날의 장 운영 구간 헤더**.
 ///
 /// LS 에는 미장 세션 시간표 TR 이 없다(해외 섹션 TR 전수 확인). 대신
 /// `g3202/g3203/g3204` OutBlock 의 `s_time`/`e_time`(현지 HHMMSS)과 `timediff`
 /// (시차)가 그 종목의 장 운영 구간을 실려 준다 — 미장 캘린더의 부분 대체재라
 /// 버리지 않고 그대로 위로 올린다(조기폐장 감지 등).
-#[derive(Debug, Clone, Default, serde::Serialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct OverseasChartFetch {
     pub request_generation: u64,
     pub first_page_requested_at: Option<i64>,
