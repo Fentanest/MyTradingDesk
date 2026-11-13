@@ -38,6 +38,7 @@ type ResponseDecision struct {
 type ResponseInput struct {
 	HTTPStatus                               int
 	TimeoutStatus, TimeoutRejectionConfirmed bool
+	UndefinedResultCode                      bool
 	IdentifierExpected                       bool
 	Category                                 string
 	Conflicting                              bool
@@ -59,8 +60,12 @@ func DecideOrderResponse(in ResponseInput) ResponseDecision {
 		d.Reason = "response_incomplete"
 		return d
 	}
-	if in.Conflicting || (in.Failure && in.IdentifierProvided) || (in.Success && in.Failure) {
+	if in.Conflicting || (in.UndefinedResultCode && in.IdentifierProvided) || (in.Failure && in.IdentifierProvided) || (in.Success && in.Failure) {
 		d.Reason = "response_contradiction"
+		return d
+	}
+	if in.UndefinedResultCode {
+		d.Reason = "response_result_code_undefined"
 		return d
 	}
 	if in.Success && in.IdentifierExpected && !in.IdentifierValid {
@@ -404,6 +409,7 @@ func (c ResponseContract) Adapt(provider, path, tr string, status int, raw []byt
 		}
 		success := responseHas(rule.Success, code)
 		failure := responseHas(rule.Reject, code) || rule.OtherFailure && !success
+		in.UndefinedResultCode = in.UndefinedResultCode || !success && !failure
 		in.Success = in.Success || success
 		in.Failure = in.Failure || failure
 		in.RejectionConfirmed = in.RejectionConfirmed || failure && responseHas(c.FailureStatuses, status)

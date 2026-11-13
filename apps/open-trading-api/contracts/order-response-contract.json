@@ -556,8 +556,10 @@
           "success": [
             "0"
           ],
-          "reject": [],
-          "other_is_failure": true,
+          "reject": [
+            "1"
+          ],
+          "other_is_failure": false,
           "max_length": 1
         }
       ],
@@ -684,7 +686,8 @@
         }
       ],
       "sources": [
-        "docs/broker-apis/attachments/kis/kis_api_collection-20261111.xlsx / 해외주식 예약주문접수 B49:G49: ODNO only for TTTT3014U/TTTT3016U; Asian TTTS3013U has no declared response identifier; rt_cd response B45:F45"
+        "docs/broker-apis/attachments/kis/kis_api_collection-20261111.xlsx / 해외주식 예약주문접수 B49:G49: ODNO only for TTTT3014U/TTTT3016U; Asian TTTS3013U has no declared response identifier; rt_cd response B45:F45",
+        "manager C1-A followup: only defined rt_cd0 success/1 failure; other valid string flag values are unknown, with identifier contradiction; no inferred failure from nonzero"
       ],
       "code_categories": {
         "EGW00201": "quota"
@@ -737,8 +740,10 @@
           "success": [
             "0"
           ],
-          "reject": [],
-          "other_is_failure": true,
+          "reject": [
+            "1"
+          ],
+          "other_is_failure": false,
           "max_length": 1
         }
       ],
@@ -878,7 +883,8 @@
         "docs/broker-apis/attachments/kis/kis_api_collection-20261111.xlsx / 장내채권 매수주문 B47:F47 odno String10",
         "docs/broker-apis/attachments/kis/kis_api_collection-20261111.xlsx / 장내채권 매도주문 B51:F51 odno String10",
         "docs/broker-apis/attachments/kis/kis_api_collection-20261111.xlsx / 장내채권 정정취소주문 B47:F47 odno String10",
-        "KIS field-case conflicts preserved: 주식주문(정정취소) B47 odno vs B51 example ODNO; 주식주문(신용) B60 odno vs B64 example ODNO; both present with differing JSON values -> contradiction"
+        "KIS field-case conflicts preserved: 주식주문(정정취소) B47 odno vs B51 example ODNO; 주식주문(신용) B60 odno vs B64 example ODNO; both present with differing JSON values -> contradiction",
+        "manager C1-A followup: only defined rt_cd0 success/1 failure; other valid string flag values are unknown, with identifier contradiction; no inferred failure from nonzero"
       ],
       "code_categories": {
         "EGW00201": "quota"
@@ -916,8 +922,10 @@
           "success": [
             "0"
           ],
-          "reject": [],
-          "other_is_failure": true,
+          "reject": [
+            "1"
+          ],
+          "other_is_failure": false,
           "max_length": 1
         }
       ],
@@ -1045,7 +1053,8 @@
       ],
       "sources": [
         "docs/broker-apis/attachments/kis/kis_api_collection-20261111.xlsx / 해외선물옵션 주문 B52:G52 ODNO String8; leading zeros retained",
-        "docs/broker-apis/attachments/kis/kis_api_collection-20261111.xlsx / 해외선물옵션 정정취소주문 B46:G46 ODNO String8; leading zeros retained"
+        "docs/broker-apis/attachments/kis/kis_api_collection-20261111.xlsx / 해외선물옵션 정정취소주문 B46:G46 ODNO String8; leading zeros retained",
+        "manager C1-A followup: only defined rt_cd0 success/1 failure; other valid string flag values are unknown, with identifier contradiction; no inferred failure from nonzero"
       ],
       "code_categories": {
         "EGW00201": "quota"
@@ -1077,8 +1086,10 @@
           "success": [
             "0"
           ],
-          "reject": [],
-          "other_is_failure": true,
+          "reject": [
+            "1"
+          ],
+          "other_is_failure": false,
           "max_length": 1
         }
       ],
@@ -1205,7 +1216,8 @@
         }
       ],
       "sources": [
-        "kis_api_collection-20261111.xlsx 주식예약주문정정취소 Response Body rows45 onward: rt_cd, no response identifier; RSVN_ORD_SEQ is REQUEST row41; manager C1 schema policy"
+        "kis_api_collection-20261111.xlsx 주식예약주문정정취소 Response Body rows45 onward: rt_cd, no response identifier; RSVN_ORD_SEQ is REQUEST row41; manager C1 schema policy",
+        "manager C1-A followup: only defined rt_cd0 success/1 failure; other valid string flag values are unknown, with identifier contradiction; no inferred failure from nonzero"
       ],
       "code_categories": {
         "EGW00201": "quota"
@@ -1246,8 +1258,10 @@
           "success": [
             "0"
           ],
-          "reject": [],
-          "other_is_failure": true,
+          "reject": [
+            "1"
+          ],
+          "other_is_failure": false,
           "max_length": 1
         }
       ],
@@ -1375,7 +1389,8 @@
       ],
       "sources": [
         "docs/broker-apis/attachments/kis/kis_api_collection-20261111.xlsx / 주식예약주문 B46:F46 rsvn_ord_seq String10",
-        "docs/broker-apis/attachments/kis/kis_api_collection-20261111.xlsx / 주식예약주문 B46:F46 String10 vs official response example B49 numeric string5: specification conflict/unverified live response; manager exception ONLY this TR accepts positive decimal strings1..10; other ODNO widths unchanged"
+        "docs/broker-apis/attachments/kis/kis_api_collection-20261111.xlsx / 주식예약주문 B46:F46 String10 vs official response example B49 numeric string5: specification conflict/unverified live response; manager exception ONLY this TR accepts positive decimal strings1..10; other ODNO widths unchanged",
+        "manager C1-A followup: only defined rt_cd0 success/1 failure; other valid string flag values are unknown, with identifier contradiction; no inferred failure from nonzero"
       ],
       "code_categories": {
         "EGW00201": "quota"
@@ -1407,8 +1422,10 @@
           "success": [
             "0"
           ],
-          "reject": [],
-          "other_is_failure": true,
+          "reject": [
+            "1"
+          ],
+          "other_is_failure": false,
           "max_length": 1
         }
       ],
@@ -1535,7 +1552,8 @@
         }
       ],
       "sources": [
-        "kis_api_collection-20261111.xlsx 해외주식 예약주문접수취소 Response Body row38 onward: rt_cd, no ODNO; manager C1 schema policy; success flag is sufficient when identifier not declared"
+        "kis_api_collection-20261111.xlsx 해외주식 예약주문접수취소 Response Body row38 onward: rt_cd, no ODNO; manager C1 schema policy; success flag is sufficient when identifier not declared",
+        "manager C1-A followup: only defined rt_cd0 success/1 failure; other valid string flag values are unknown, with identifier contradiction; no inferred failure from nonzero"
       ],
       "code_categories": {
         "EGW00201": "quota"

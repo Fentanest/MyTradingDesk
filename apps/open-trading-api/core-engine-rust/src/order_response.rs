@@ -50,6 +50,7 @@ pub(crate) struct Decision {
 pub(crate) struct Input {
     pub http_status: u16,
     pub timeout_status: bool,
+    pub undefined_result_code: bool,
     pub timeout_rejection_confirmed: bool,
     pub identifier_expected: bool,
     pub category: String,
@@ -94,10 +95,15 @@ pub(crate) fn decide(input: Input) -> Decision {
         return d;
     }
     if input.conflicting
+        || (input.undefined_result_code && input.identifier_provided)
         || (input.failure && input.identifier_provided)
         || (input.success && input.failure)
     {
         d.reason = "response_contradiction".into();
+        return d;
+    }
+    if input.undefined_result_code {
+        d.reason = "response_result_code_undefined".into();
         return d;
     }
     if input.success && input.identifier_expected && !input.identifier_valid {
@@ -289,6 +295,7 @@ impl Contract {
             };
             let success = rule.success.contains(&code);
             let failure = rule.reject.contains(&code) || (rule.other_is_failure && !success);
+            input.undefined_result_code |= !success && !failure;
             input.success |= success;
             input.failure |= failure;
             input.rejection_confirmed |= failure && self.failure_statuses.contains(&status);
@@ -529,7 +536,7 @@ mod tests {
         ))
         .unwrap();
         let cases = table["cases"].as_array().unwrap();
-        assert!(cases.len() >= 81);
+        assert_eq!(cases.len(), 146);
         for c in cases {
             let result = decide(contract.adapt(
                 c["provider"].as_str().unwrap(),
