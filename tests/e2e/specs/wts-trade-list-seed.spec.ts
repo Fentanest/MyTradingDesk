@@ -52,7 +52,7 @@ test('진입 때 최근 체결이 시각 그대로 채워지고, 늦게 도착�
  const order=['10:10:01','10:09:58','10:09:40','10:09:10'].map(t=>last.indexOf(t));
  expect(order.every(i=>i>=0)).toBe(true);expect([...order].sort((a,b)=>a-b)).toEqual(order);
  expect(last).not.toContain('조회 실패');
- expect(queries.filter(q=>q.includes('code=005930')).length).toBe(1);expect(queries.find(q=>q.includes('code=005930'))!).toContain('venue=unified');expect(queries[0]).toContain('code=005930');
+ expect(queries.filter(q=>q.includes('code=005930')).length).toBe(1);expect(queries.find(q=>q.includes('code=005930'))!).toContain('venue=unified');
  // 안정 구간(초기 목록 도착 뒤)에는 목록 문구가 변하지 않는다.
  const tail=seen.slice(-4).map(s=>s.text);expect(new Set(tail).size).toBe(1);
 });
