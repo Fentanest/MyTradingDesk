@@ -77,6 +77,11 @@ func marketIndexDailyChart(d *Deps) fiber.Handler {
 			"history_partial": indexHistoryPrefixMissing(cached.chartCacheResponse),
 		}
 		result = addIndexFreshness(result, rows, boundary)
+		if !displayOnly {
+			if forming := indexCacheStateRowsToKISOutput2(bars, period, from, to, "Forming"); len(forming) > 0 {
+				result["forming_bars"] = forming
+			}
+		}
 		if displayOnly {
 			// Keep retained observations out of the benchmark's official input.
 			result["output2"] = []any{}
@@ -119,6 +124,13 @@ func indexHistoryPrefixMissing(cached chartCacheResponse) bool {
 
 // Provider D/W/M/Y are already period bars. Only closed rows are exposed here.
 func indexCacheCandlesToKISOutput2(bars []chartCacheBar, period, from, to string) []any {
+	return indexCacheStateRowsToKISOutput2(bars, period, from, to, "Closed")
+}
+
+// The period still forming is a real received observation. It never enters the
+// official closed-only output2, but it is carried separately so the display
+// keeps showing it with its own state instead of silently dropping it.
+func indexCacheStateRowsToKISOutput2(bars []chartCacheBar, period, from, to, state string) []any {
 	start, startErr := chartDate(from, time.Time{})
 	end, endErr := chartDate(to, time.Time{})
 	if startErr != nil || endErr != nil {
@@ -131,7 +143,7 @@ func indexCacheCandlesToKISOutput2(bars []chartCacheBar, period, from, to string
 		day := time.Unix(bar.Candle.Ts, 0).UTC()
 		date := day.Format("20060102")
 		periodDate := chartPeriodDate(day, period)
-		if bar.State != "Closed" || periodDate < firstPeriod || periodDate > lastPeriod {
+		if bar.State != state || periodDate < firstPeriod || periodDate > lastPeriod {
 			continue
 		}
 		c := bar.Candle
