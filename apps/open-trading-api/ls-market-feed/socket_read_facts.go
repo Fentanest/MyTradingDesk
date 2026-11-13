@@ -23,7 +23,7 @@ func (s *observationStore) MarkGenerationRead(shard int, generation uint64, at t
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if g, ok := s.generations[observationGenerationKey(shard, generation)]; ok && !g.ended && g.facts.LastRead != nil {
+	if g, ok := s.generations[observationGenerationKey(shard, generation)]; ok && g.facts.LastRead != nil {
 		g.facts.LastRead.Store(at.UnixNano())
 	}
 }

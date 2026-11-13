@@ -129,7 +129,6 @@ type observationWireRecord struct {
 }
 
 type observationGeneration struct {
-	ended bool
 	facts subscriptionGenerationFacts
 }
 
@@ -428,7 +427,7 @@ func (s *observationStore) PrepareRegistration(shardID int, generation uint64, s
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if state, ok := s.generations[observationGenerationKey(shardID, generation)]; !ok || state.ended {
+	if _, ok := s.generations[observationGenerationKey(shardID, generation)]; !ok {
 		return nil
 	}
 
@@ -713,8 +712,8 @@ func (s *observationStore) MarkValidReceived(shardID int, generation uint64, mar
 	}
 	ref := observationRef{id: id, state: observationOwnerSingle, bootID: s.bootID}
 	record := s.records[id]
-	state, liveGeneration := s.generations[observationGenerationKey(shardID, generation)]
-	if record == nil || !record.EndedAt.IsZero() || !liveGeneration || state.ended {
+	_, liveGeneration := s.generations[observationGenerationKey(shardID, generation)]
+	if record == nil || !record.EndedAt.IsZero() || !liveGeneration {
 		s.passiveReceiveAuthorityUnavailable.Add(1)
 		return observationRef{state: observationOwnerUnknown, bootID: s.bootID}
 	}

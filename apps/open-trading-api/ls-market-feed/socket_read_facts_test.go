@@ -196,36 +196,50 @@ func TestFactsClockJSONSizeChargesActualEscaping(t *testing.T) {
 }
 
 func TestFactsControlReadKeepsArrivalClockAcrossDelayedHandler(t *testing.T) {
-	store := newObservationStore()
-	bus, _ := observationTestBus(t, store)
-	shard := NewShard(0, Config{}, "fixture", nil, bus, nil, false)
-	gen := store.BeginGeneration(0)
-	client, peer := observationPair(t)
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	client.SetPingHandler(func(string) error { close(entered); <-release; return nil })
-	done := make(chan error, 1)
-	go func() { done <- shard.receive(context.Background(), client, gen) }()
-	if err := peer.WriteControl(websocket.PingMessage, []byte("delayed handler"), time.Now().Add(time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-entered:
-	case <-time.After(testWaitLimit(t)):
-		close(release)
-		t.Fatal("control handler not reached")
-	}
-	early := store.SubscriptionFacts().Generations[0].LastReadAt
-	released := time.Now()
-	close(release)
-	readAt := waitReadFact(t, store, time.Time{})
-	peer.Close()
-	select {
-	case <-done:
-	case <-time.After(testWaitLimit(t)):
-		t.Fatal("reader did not stop")
-	}
-	if early != nil || !readAt.Before(released) {
-		t.Fatal("control arrival clock replaced by handler completion", early, readAt, released)
+	for _, kind := range []string{"ping", "pong"} {
+		t.Run(kind, func(t *testing.T) {
+			store := newObservationStore()
+			bus, _ := observationTestBus(t, store)
+			shard := NewShard(0, Config{}, "fixture", nil, bus, nil, false)
+			gen := store.BeginGeneration(0)
+			client, peer := observationPair(t)
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			handler := func(string) error { close(entered); <-release; return nil }
+			if kind == "ping" {
+				client.SetPingHandler(handler)
+			} else {
+				client.SetPongHandler(handler)
+			}
+			done := make(chan error, 1)
+			go func() { done <- shard.receive(context.Background(), client, gen) }()
+			messageType := websocket.PingMessage
+			if kind == "pong" {
+				messageType = websocket.PongMessage
+			}
+			if err := peer.WriteControl(messageType, []byte("delayed handler"), time.Now().Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-entered:
+			case <-time.After(testWaitLimit(t)):
+				close(release)
+				t.Fatal("control handler not reached")
+			}
+			early := store.SubscriptionFacts().Generations[0].LastReadAt
+			released := time.Now()
+			close(release)
+			readAt := waitReadFact(t, store, time.Time{})
+			peer.Close()
+			select {
+			case <-done:
+			case <-time.After(testWaitLimit(t)):
+				t.Fatal("reader did not stop")
+			}
+			if early != nil || !readAt.Before(released) {
+				t.Fatal("control arrival clock replaced by handler completion", early, readAt, released)
+			}
+
+		})
 	}
 }

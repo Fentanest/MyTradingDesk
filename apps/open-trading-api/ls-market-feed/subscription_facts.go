@@ -155,7 +155,7 @@ func (s *observationStore) MarkSubscriptionResponse(shard int, generation uint64
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	state, ok := s.generations[observationGenerationKey(shard, generation)]
-	if !ok || state.ended || state.facts.ACKHistoryIncomplete {
+	if !ok || state.facts.ACKHistoryIncomplete {
 		return nil
 	}
 	var found *observationRecord
@@ -418,10 +418,8 @@ func (s *observationStore) MarkFrameDiscard(owner observationRef, receipt Writer
 	}
 	if record == nil {
 		for key, g := range s.generations {
-			if !g.ended {
-				markSubscriptionDiscard(&g.facts.Discard, at, "unattributed_"+reason, "receiver_shards")
-				s.generations[key] = g
-			}
+			markSubscriptionDiscard(&g.facts.Discard, at, "unattributed_"+reason, "receiver_shards")
+			s.generations[key] = g
 		}
 		return
 	} // exact owner absent: conservative range is every current receiver shard
