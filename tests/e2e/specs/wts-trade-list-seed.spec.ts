@@ -165,3 +165,31 @@ test('[검수 관찰] 같은 종목·축 재진입은 새 조회를 기다리는
  expect(aCalls).toBe(2);
  await expect(tape).toContainText('10:09:58');
 });
+test('[검수 반례 C4] 같은 종목·축 재진입은 첫 프레임부터 그 문맥의 안내를 보인다(rAF·MutationObserver 표본에 빈 프레임 0)',async({page,isMobile})=>{
+ test.skip(Boolean(isMobile),'데스크톱 fixture');test.setTimeout(120_000);mkdirSync(out,{recursive:true});
+ await setup(page,{open:true});
+ let bCalls=0;
+ await page.route('**/api/markets/realtime/recent-trades?*',async(r:any)=>{
+  const code=new URL(r.request().url()).searchParams.get('code')!;
+  if(code==='000660'){if(++bCalls>1)await new Promise(res=>setTimeout(res,1800));return r.fulfill({status:502,json:{error:'조회 실패'}});} // 재진입 새 응답은 1.8초 뒤 같은 실패
+  return r.fulfill({json:{market:'kr',axis:'unified',code,status:'ok',source:'ls-t8454',trades:seedRows}});
+ });
+ await page.route('**/api/markets/realtime/stream?*',(r:any)=>r.fulfill({contentType:'text/event-stream',body:'retry: 300\n: keepalive\n\n'}));
+ await page.goto(gateway+'/trading/markets'); // 기본 선택 B(000660) → 실패 안내 기억
+ const tape=page.locator('[data-desk-tape]').first();
+ await expect(tape).toContainText('초기 체결 목록 조회 실패',{timeout:30_000});
+ await page.locator('[data-desk-symbol="005930"]').click(); // A(정상, 안내 없음)
+ await expect(tape).toContainText('10:09:58',{timeout:15_000});
+ await page.evaluate(()=>{const w=window as any;w.__frames=[];w.__mutations=[];
+  const snap=()=>{const el=document.querySelector('[data-desk-tape] [data-desk-tape-note]') as HTMLElement|null;return{t:Math.round(performance.now()),code:document.querySelector('[data-desk-selected-code]')?.getAttribute('data-desk-selected-code')??null,kind:el?.dataset.deskTapeNote??null,text:el?.textContent??null};};
+  const loop=()=>{w.__frames.push(snap());if(w.__frames.length<400)requestAnimationFrame(loop);};requestAnimationFrame(loop);
+  new MutationObserver(()=>w.__mutations.push(snap())).observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true});});
+ await page.locator('[data-desk-symbol="000660"]').click(); // B 재진입
+ await page.waitForTimeout(4000);
+ const {frames,mutations}=await page.evaluate(()=>({frames:(window as any).__frames,mutations:(window as any).__mutations}));
+ const bad=(xs:any[])=>xs.filter(x=>x.code==='000660'&&!(x.kind==='failed'&&x.text?.includes('초기 체결 목록 조회 실패')));
+ const bFrames=frames.filter((x:any)=>x.code==='000660'),bMut=mutations.filter((x:any)=>x.code==='000660');
+ writeFileSync(path.join(out,'e2e-tape-reentry-frames.json'),JSON.stringify({bCalls,frames:frames.length,bFrames:bFrames.length,bMutations:bMut.length,badFrames:bad(frames),badMutations:bad(mutations),first:bFrames.slice(0,5),last:bFrames.slice(-2)},null,2));
+ expect(bCalls).toBe(2);expect(bFrames.length).toBeGreaterThan(30);
+ expect(bad(frames)).toEqual([]);expect(bad(mutations)).toEqual([]);
+});

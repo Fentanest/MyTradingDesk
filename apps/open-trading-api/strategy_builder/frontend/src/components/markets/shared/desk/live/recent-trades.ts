@@ -52,6 +52,14 @@ const INCOMPLETE_REASONS: readonly string[] = ["more_available", "continuation_u
  * 조회가 끝났든 아니든) 리듀서를 새로 만들고 다시 읽는다. 같은 문맥에서 효과가 다시 돌 때만
  * (이미 읽었다면) 건너뛴다 — 완료 표시는 현재 리듀서와 같은 수명이다.
  */
+/**
+ * 문맥 키(거래소:종목:축)별 마지막 초기 목록 안내. 화면은 현재 키의 안내를 렌더 시점에 고르므로 같은 종목·축으로
+ * 다시 들어온 첫 렌더부터 그 키의 안내가 보이고(비는 프레임 없음), 다른 키의 안내는 보이지 않는다.
+ */
+export type TapeNotes = Record<string, TapeNote | null>;
+export const tapeNoteOf = (notes: TapeNotes, key: string): TapeNote | null => notes[key] ?? null;
+export const withTapeNote = (notes: TapeNotes, key: string, note: TapeNote | null): TapeNotes => ({ ...notes, [key]: note });
+
 export function enterTapeContext<R>(
   store: { key: string; seededKey: string; reducer: R },
   key: string,
@@ -66,14 +74,6 @@ export function enterTapeContext<R>(
   return store.seededKey === key ? "skip" : "fetch";
 }
 
-/**
- * 같은 종목·축(같은 문맥 키)으로 다시 들어오면 새 조회 결과가 올 때까지 그 문맥의 마지막 안내를 유지한다
- * (없어졌다 다시 나타나지 않게). 다른 문맥이면 그 문맥에 남은 안내가 없으므로 비운다. 새 결과가 오면 바꾼다.
- */
-export function rememberTapeNote(notes: Map<string, TapeNote | null>, key: string, note: TapeNote | null): TapeNote | null {
-  notes.set(key, note);
-  return note;
-}
 
 export async function fetchDeskRecentTrades(
   ctx: DeskLiveContext,
