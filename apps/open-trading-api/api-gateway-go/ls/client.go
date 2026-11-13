@@ -197,6 +197,7 @@ func (c *Client) call(
 	// Preserve the proved order number for fill/cancel tracking; do not
 	// discard it because a supplementary rsp_cd is missing or inconsistent.
 	if observedOrder {
+		parsed["_order_response"] = result.Decision.PublicProjection()
 		return payload, parsed, nil
 	}
 	// LS는 조회 성공을 "00000" 외에 "00136"(조회가 완료되었습니다)으로도 응답한다.
