@@ -104,6 +104,7 @@ fn segment_store_keeps_received_5000_and_legacy_bytes_unchanged() {
         covered_from: None,
         first_supplied_ts: None,
         krx_finality_version: 0,
+        received_at: BTreeMap::new(),
     };
     let old_bytes = serde_json::to_vec(&old).unwrap();
     std::fs::write(&old_path, &old_bytes).unwrap();
@@ -545,6 +546,7 @@ fn legacy_merge_prefers_new_values_and_lru_reads_preserve_price_bytes() {
         covered_from: None,
         first_supplied_ts: None,
         krx_finality_version: 0,
+        received_at: BTreeMap::new(),
     })
     .unwrap();
     std::fs::write(&path, &bytes).unwrap();
@@ -666,6 +668,7 @@ fn legacy_read_is_newer_for_eviction_without_rewriting_observation() {
         covered_from: None,
         first_supplied_ts: None,
         krx_finality_version: 0,
+        received_at: BTreeMap::new(),
     })
     .unwrap();
     std::fs::write(&path, &bytes).unwrap();
@@ -1095,6 +1098,7 @@ fn r4_healthy_legacy_file_is_not_bundled_with_damaged_native_directory() {
         covered_from: None,
         first_supplied_ts: None,
         krx_finality_version: 0,
+        received_at: BTreeMap::new(),
     })
     .unwrap();
     std::fs::write(&path, &bytes).unwrap();
@@ -1235,6 +1239,7 @@ fn r5_window_merge_keeps_new_values_and_all_other_stored_rows() {
         covered_from: None,
         first_supplied_ts: None,
         krx_finality_version: 0,
+        received_at: BTreeMap::new(),
     };
     let bytes = serde_json::to_vec(&old).unwrap();
     std::fs::write(&path, &bytes).unwrap();
@@ -1573,3 +1578,6 @@ fn r6_sparse_window_uses_nearest_real_overlap_witnesses() {
         assert!(saved.bars.len() <= 2);
     }
 }
+
+#[path = "segments_finality.rs"]
+mod finality_integration;
