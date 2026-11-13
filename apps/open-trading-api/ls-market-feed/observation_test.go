@@ -190,7 +190,8 @@ func TestObservationFactsSeparateSentReceivedPersisted(t *testing.T) {
 		s.MarkWriteStarted([]observationRef{ref})
 		r := observationRecordCopy(t, s, ref)
 		wire := observationRecordWire(&r)
-		if wire.WriteStartedAt == nil || *wire.WriteStartedAt != "2026-09-05T01:00:00.12345679Z" {
+		// New connection-start/request facts consume two clock samples before the write.
+		if wire.WriteStartedAt == nil || *wire.WriteStartedAt != "2026-09-05T01:00:00.123456792Z" {
 			t.Fatal("timestamp unit/zone/precision", wire.WriteStartedAt)
 		}
 		raw, _ := json.Marshal(wire)
