@@ -45,7 +45,7 @@ fn read(root: &str, input: &Input) -> Result<Response> {
             if input.before.is_some_and(|before| date >= before) {
                 continue;
             }
-            response.bars.push(observed_bar(&request, *candle)?);
+            response.bars.push(observed_bar_received(&request, *candle, saved.received_at.get(&candle.ts).copied())?);
             if response.bars.len() == input.limit {
                 break;
             }
@@ -191,7 +191,7 @@ mod tests {
                     pending_before: None,
                     covered_from: None,
                     first_supplied_ts: None,
-                    krx_finality_version: 0,
+                    krx_finality_version: 0, received_at: BTreeMap::new(),
                 },
             )
             .unwrap();

@@ -13,8 +13,8 @@ fn probe(after_settlement: bool) {
     }).collect());
     let now: DateTime<Utc> = "2026-10-03T01:00:00Z".parse().unwrap();
     for (target, session, before, after) in [
-        // Shared calculation boundaries: KR UTC date +16h, US ET16:00.
-        ("self", "J", "2026-10-02T15:59:59Z", "2026-10-02T16:00:00Z"),
+        // KR stock: next-calendar-day KST06:00; KR index stays UTC+16h; US ET16:00.
+        ("self", "J", "2026-10-02T20:59:59Z", "2026-10-02T21:00:00Z"),
         ("kospi", "J", "2026-10-02T15:59:59Z", "2026-10-02T16:00:00Z"),
         ("spx", "regular", "2026-10-02T15:59:59-04:00", "2026-10-02T16:00:00-04:00"),
     ] {

@@ -243,6 +243,11 @@ func lastKnownFollowedClose(q lastKnownPriceDTO, end time.Time, poll time.Durati
 	if q.Market == "us" && q.QuoteAxis == "regular" && q.Source == "daily_close" {
 		return true
 	}
+	// Post-boundary provider D observations retain their own display authority
+	// during confirmation retries; they do not claim a native trade timestamp.
+	if q.Market == "kr" && q.dailyAfterFinality {
+		return true
+	}
 	if q.Market == "kr" && q.QuotedAt == nil && q.BasisStart == nil {
 		return false
 	}
