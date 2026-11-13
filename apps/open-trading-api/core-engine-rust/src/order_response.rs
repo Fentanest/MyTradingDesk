@@ -8,6 +8,14 @@ pub(crate) const ACCEPTED: &str = "accepted";
 pub(crate) const REJECTED: &str = "rejected";
 pub(crate) const UNKNOWN: &str = "outcome_unknown";
 
+// Response envelopes may contain documented case aliases in the preserved raw
+// broker body. Parsing preserves those keys and rejects exact duplicates;
+// only classify/decide establishes acceptance, rejection, or uncertainty.
+// Control requests must continue to use n18_order_guard::strict_json.
+pub(crate) fn read_wire_value(raw: &[u8]) -> anyhow::Result<Value> {
+    crate::n18_order_guard::strict_response_json(raw)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Decision {
     #[serde(
@@ -245,7 +253,7 @@ impl Contract {
         input.available = true;
         input.timeout_status = self.timeout_statuses.contains(&status);
         input.identifier_expected = p.identifier_declared;
-        let body = crate::n18_order_guard::strict_response_json(raw).unwrap_or(Value::Null);
+        let body = read_wire_value(raw).unwrap_or(Value::Null);
         let allowed: Vec<Vec<String>> = p
             .identifier
             .paths
