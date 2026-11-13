@@ -70,7 +70,7 @@ pub(super) fn persist_received(root: &str, request: &Request, batch: &provider::
     provider::normalize(root, request, &mut normalized)?;
     let dir = Path::new(root).join("history-cache");
     let path = dir.join(format!("{}.json", request.key.file_id()?));
-    let previous = load(&path, &request.key)?;
+    let previous = load_request(&path, request)?;
     let first_supplied_ts = previous.as_ref().and_then(|s| s.first_supplied_ts);
     let mut bars = previous.map(|s| s.bars.into_iter().map(|c| (c.ts, c)).collect::<BTreeMap<_, _>>())
         .unwrap_or_default();
@@ -222,7 +222,7 @@ impl Acquisition {
                     {
                         let path = Path::new(&self.root).join("history-cache")
                             .join(format!("{}.json", self.request.key.file_id().expect("validated key")));
-                        match load(&path, &self.request.key) {
+                        match load_request(&path, &self.request) {
                             Ok(Some(saved)) => for c in saved.bars {
                                 if provider::bar_date(&self.request.key, c.ts).is_ok_and(|d|
                                     (self.request.from..=self.request.to).contains(&d)) {
@@ -416,7 +416,7 @@ async fn execute(state: Arc<crate::state::EngineState>, r: Request, input: contr
 pub(super) fn received_after_expiry(root: &str, request: &Request) -> Result<Response> {
     let mut response = Response::new(request).fail(Health::QueryFailed, "history_consumer_expired");
     let path = Path::new(root).join("history-cache").join(format!("{}.json", request.key.file_id()?));
-    if let Some(saved) = load(&path, &request.key)? {
+    if let Some(saved) = load_request(&path, request)? {
         response.bars = saved.bars.into_iter().filter(|c|
             c.ts <= request.as_of.timestamp() && provider::bar_date(&request.key, c.ts).is_ok_and(|d| (request.from..=request.to).contains(&d)))
             .map(|c| observed_bar(request, c)).collect::<Result<_>>()?;

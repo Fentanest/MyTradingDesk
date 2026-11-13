@@ -240,6 +240,37 @@ fn index_bytes(dir: &Path) -> Result<Option<Vec<u8>>> {
     }
     Ok(Some(raw))
 }
+fn bucket_span(key: &Key, bucket: &str) -> Result<(NaiveDate, NaiveDate)> {
+    if key.timeframe.ends_with('m') {
+        let day = NaiveDate::parse_from_str(bucket, "%Y%m%d").map_err(corrupt)?;
+        if day.format("%Y%m%d").to_string() != bucket {
+            return Err(corrupt("noncanonical cache date bucket"));
+        }
+        Ok((day, day))
+    } else {
+        let year = bucket.parse::<i32>().map_err(corrupt)?;
+        let first = NaiveDate::from_ymd_opt(year, 1, 1)
+            .ok_or_else(|| corrupt("invalid cache bucket year"))?;
+        if first.format("%Y").to_string() != bucket {
+            return Err(corrupt("noncanonical cache year bucket"));
+        }
+        Ok((
+            NaiveDate::from_ymd_opt(year, 1, 1)
+                .ok_or_else(|| corrupt("invalid cache bucket year"))?,
+            NaiveDate::from_ymd_opt(year, 12, 31)
+                .ok_or_else(|| corrupt("invalid cache bucket year"))?,
+        ))
+    }
+}
+fn validate_buckets(index: &Index) -> Result<()> {
+    for (bucket, part) in &index.parts {
+        bucket_span(&index.key, bucket)?;
+        if !part.file.starts_with(&format!("{bucket}-")) {
+            return Err(corrupt("native index bucket/file mismatch"));
+        }
+    }
+    Ok(())
+}
 fn read_index(dir: &Path, key: &Key) -> Result<Option<Index>> {
     let Some(raw) = index_bytes(dir)? else {
         return Ok(None);
@@ -248,6 +279,7 @@ fn read_index(dir: &Path, key: &Key) -> Result<Option<Index>> {
     if index.format != FORMAT || index.key != *key {
         return Err(corrupt("invalid native cache index"));
     }
+    validate_buckets(&index)?;
     Ok(Some(index))
 }
 // Content damage is a cold coordinate, not a permanent read/write failure.
@@ -304,6 +336,33 @@ fn read_part(dir: &Path, key: &Key, info: &PartInfo) -> Result<Part> {
         || !part.bars.windows(2).all(|w| w[0].ts < w[1].ts)
     {
         return Err(corrupt("invalid native segment"));
+    }
+    let bucket = info
+        .file
+        .strip_suffix(".json")
+        .and_then(|s| s.rsplit_once('-'))
+        .unwrap()
+        .0;
+    if part.bars.first().map(|c| c.ts) != Some(info.first)
+        || part.bars.last().map(|c| c.ts) != Some(info.last)
+        || part
+            .bars
+            .first()
+            .map(|c| date_bucket(key, c))
+            .transpose()
+            .map_err(corrupt)?
+            .as_deref()
+            != Some(bucket)
+        || part
+            .bars
+            .last()
+            .map(|c| date_bucket(key, c))
+            .transpose()
+            .map_err(corrupt)?
+            .as_deref()
+            != Some(bucket)
+    {
+        return Err(corrupt("native segment/index bounds mismatch"));
     }
     Ok(part)
 }
@@ -406,18 +465,60 @@ fn load_locked_limit(
     touch: bool,
     limit: Option<usize>,
 ) -> Result<Option<Snapshot>> {
+    load_selected(root, key, touch, limit, None, false)
+}
+fn load_selected(
+    root: &str,
+    key: &Key,
+    touch: bool,
+    limit: Option<usize>,
+    range: Option<(NaiveDate, NaiveDate)>,
+    edges: bool,
+) -> Result<Option<Snapshot>> {
     let dir = directory(root, key)?;
     let read = recoverable_index(root, &dir, key)?;
     let Some(mut index) = read else {
         return Ok(None);
     };
+    // A window coverage consumer may need the nearest stored dates on either
+    // side as boundary witnesses. It never needs the whole coordinate.
+    let range = range.map(|(from, to)| {
+        if !edges {
+            return (from, to);
+        }
+        let spans = index
+            .parts
+            .keys()
+            .map(|b| bucket_span(key, b).expect("validated bucket"))
+            .collect::<Vec<_>>();
+        let before = spans
+            .iter()
+            .filter(|(_, last)| *last < from)
+            .max_by_key(|(_, last)| *last)
+            .map(|(first, _)| *first);
+        let after = spans
+            .iter()
+            .filter(|(first, _)| *first > to)
+            .min_by_key(|(first, _)| *first)
+            .map(|(_, last)| *last);
+        (before.unwrap_or(from), after.unwrap_or(to))
+    });
     let mut bars = BTreeMap::new();
     let mut wire = BTreeMap::new();
-    let mut parts = index.parts.values().collect::<Vec<_>>();
-    parts.sort_by_key(|part| std::cmp::Reverse(part.last));
+    let mut parts = index
+        .parts
+        .iter()
+        .filter_map(|(bucket, part)| {
+            let (first, last) = bucket_span(key, bucket).expect("index buckets validated");
+            range
+                .is_none_or(|(from, to)| first <= to && last >= from)
+                .then_some((bucket, part))
+        })
+        .collect::<Vec<_>>();
+    parts.sort_by_key(|(_, part)| std::cmp::Reverse(part.last));
     let mut loaded = 0;
     let mut missing = vec![];
-    for info in parts {
+    for (bucket, info) in parts {
         if limit.is_some_and(|limit| loaded >= limit) {
             break;
         }
@@ -437,10 +538,8 @@ fn load_locked_limit(
                     },
                     &e,
                 );
-                missing.push((
-                    provider::bar_date(key, info.first)?,
-                    provider::bar_date(key, info.last)?,
-                ));
+                let (from, to) = bucket_span(key, bucket)?;
+                missing.push(range.map_or((from, to), |(lo, hi)| (from.max(lo), to.min(hi))));
                 continue;
             }
             Err(e) => {
@@ -453,6 +552,10 @@ fn load_locked_limit(
         if let Some(obs) = part.observation {
             wire.extend(obs.candles.into_iter().map(|c| (c.ts, c)));
         }
+    }
+    if let Some((from, to)) = range {
+        bars.retain(|_, c| provider::bar_date(key, c.ts).is_ok_and(|d| (from..=to).contains(&d)));
+        wire.retain(|ts, _| bars.contains_key(ts));
     }
     if let Some(limit) = limit {
         while bars.len() > limit {
@@ -487,7 +590,16 @@ fn load_locked_limit(
             krx_finality_version: index.krx_finality_version,
         },
         observed_at: index.observed_at,
-        coverage: subtract_missing(index.coverage, &missing),
+        coverage: subtract_missing(index.coverage, &missing)
+            .into_iter()
+            .filter_map(|mut c| {
+                if let Some((from, to)) = range {
+                    c.from = c.from.max(from);
+                    c.to = c.to.min(to);
+                }
+                (c.from <= c.to).then_some(c)
+            })
+            .collect(),
         observation,
         missing,
     }))
@@ -500,6 +612,40 @@ pub(super) fn load_native(root: &str, key: &Key, touch: bool) -> Result<Option<S
 pub(super) fn load_recent(root: &str, key: &Key, limit: usize) -> Result<Option<Snapshot>> {
     let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
     load_locked_limit(root, key, true, Some(limit))
+}
+
+// Caller holds STORE. Only intersecting immutable files are opened; all
+// remaining index metadata and legacy values stay on disk unchanged.
+fn load_window_locked(
+    root: &str,
+    key: &Key,
+    from: NaiveDate,
+    to: NaiveDate,
+    touch: bool,
+) -> Result<Option<Snapshot>> {
+    anyhow::ensure!(from <= to, "invalid cache read range");
+    load_selected(root, key, touch, None, Some((from, to)), false)
+}
+pub(super) fn load_window(
+    root: &str,
+    key: &Key,
+    from: NaiveDate,
+    to: NaiveDate,
+    touch: bool,
+) -> Result<Option<Snapshot>> {
+    let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    load_window_locked(root, key, from, to, touch)
+}
+
+pub(super) fn load_window_edges(
+    root: &str,
+    key: &Key,
+    from: NaiveDate,
+    to: NaiveDate,
+) -> Result<Option<Snapshot>> {
+    anyhow::ensure!(from <= to, "invalid cache read range");
+    let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    load_selected(root, key, true, None, Some((from, to)), true)
 }
 
 struct Candidate {
@@ -562,6 +708,7 @@ fn scan(root: &str) -> Result<Vec<Candidate>> {
                 if index.key.file_id()? != id || index.format != FORMAT {
                     return Err(corrupt("invalid cache coordinate"));
                 }
+                validate_buckets(&index)?;
                 Ok(Some(index))
             })();
             let (used_at, quarantined, reclaimable) = match parsed {

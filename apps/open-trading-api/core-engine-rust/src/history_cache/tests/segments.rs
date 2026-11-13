@@ -574,8 +574,8 @@ fn legacy_merge_prefers_new_values_and_lru_reads_preserve_price_bytes() {
     );
 }
 
+#[cfg(not(debug_assertions))]
 #[test]
-#[ignore = "release-only storage timing; synthetic files, no broker"]
 fn release_storage_240k_timing() {
     let root = Root::new();
     let r = request("BENCH");
@@ -590,20 +590,39 @@ fn release_storage_240k_timing() {
         }
     }
     write_received(&root.0, &r, &source, None).unwrap();
-    let at = std::time::Instant::now();
-    let all = load_native(&root.0, &r.key, false).unwrap().unwrap();
-    let full = at.elapsed();
-    let at = std::time::Instant::now();
-    let recent = load_recent(&root.0, &r.key, 2048).unwrap().unwrap();
-    let tail = at.elapsed();
+    let day = provider::bar_date(&r.key, *source.bars.last_key_value().unwrap().0).unwrap();
+    let expected = source
+        .bars
+        .values()
+        .filter(|c| provider::bar_date(&r.key, c.ts).unwrap() == day)
+        .copied()
+        .collect::<Vec<_>>();
+    let (all, full) = {
+        let _store = STORE.lock().unwrap();
+        let at = std::time::Instant::now();
+        let value = load_locked(&root.0, &r.key, false).unwrap().unwrap();
+        (value, at.elapsed())
+    };
+    let (selected, range) = {
+        let _store = STORE.lock().unwrap();
+        let at = std::time::Instant::now();
+        let value = load_window_locked(&root.0, &r.key, day, day, false)
+            .unwrap()
+            .unwrap();
+        (value, at.elapsed())
+    };
+    let (recent, tail) = {
+        let _store = STORE.lock().unwrap();
+        let at = std::time::Instant::now();
+        let value = load_locked_limit(&root.0, &r.key, false, Some(2048))
+            .unwrap()
+            .unwrap();
+        (value, at.elapsed())
+    };
     assert_eq!(all.saved.bars.len(), 240000);
     assert_eq!(recent.saved.bars.len(), 2048);
-    println!(
-        "RELEASE_STORAGE rows=240000 full_us={} recent_us={} debug_assertions={}",
-        full.as_micros(),
-        tail.as_micros(),
-        cfg!(debug_assertions)
-    );
+    assert_eq!(selected.saved.bars, expected);
+    println!("RELEASE_STORAGE rows=240000 full_locked_us={} selected_locked_us={} selected_rows={} recent_locked_us={} debug_assertions={}",full.as_micros(),range.as_micros(),selected.saved.bars.len(),tail.as_micros(),cfg!(debug_assertions));
 }
 
 #[test]
@@ -1111,4 +1130,257 @@ fn r4_healthy_legacy_file_is_not_bundled_with_damaged_native_directory() {
         !path.exists() && !usage.exists(),
         "legacy remains eligible for normal unprotected LRU"
     );
+}
+
+#[test]
+fn r5_window_and_display_consumers_skip_unrequested_unreadable_parts() {
+    let root = Root::new();
+    let mut r = request("WINDOW");
+    let source = batch(5000);
+    write_received(
+        &root.0,
+        &r,
+        &source,
+        Some(Coverage {
+            from: r.from,
+            to: r.to,
+            as_of: r.as_of,
+            complete: true,
+        }),
+    )
+    .unwrap();
+    let dir = directory(&root.0, &r.key).unwrap();
+    let index = read_index(&dir, &r.key).unwrap().unwrap();
+    let day = bucket_span(&r.key, index.parts.last_key_value().unwrap().0)
+        .unwrap()
+        .0;
+    r.from = day;
+    r.to = day;
+    let bad = index.parts.first_key_value().unwrap().1;
+    let blocked = dir.join(&bad.file);
+    std::fs::remove_file(&blocked).unwrap();
+    std::fs::create_dir(&blocked).unwrap();
+    let expected = source
+        .bars
+        .values()
+        .filter(|c| provider::bar_date(&r.key, c.ts).unwrap() == day)
+        .copied()
+        .collect::<Vec<_>>();
+    let value = load_window(&root.0, &r.key, day, day, false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(value.saved.bars, expected);
+    assert!(value.missing.is_empty());
+    assert_eq!(
+        value
+            .observation
+            .unwrap()
+            .candles
+            .iter()
+            .map(|c| c.ts)
+            .collect::<Vec<_>>(),
+        expected.iter().map(|c| c.ts).collect::<Vec<_>>()
+    );
+    assert!(!status(&root.0)
+        .issues
+        .iter()
+        .any(|i| i.path == blocked.to_string_lossy()));
+    // The original whole-coordinate path really cannot read this fixture.
+    assert!(load_native(&root.0, &r.key, false).is_err());
+    let path = Path::new(&root.0)
+        .join("history-cache")
+        .join(format!("{}.json", r.key.file_id().unwrap()));
+    let returned = super::super::display_acquisition::persist_received(
+        &root.0,
+        &r,
+        &provider::Batch::default(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(returned, expected);
+    let expired = super::super::display_acquisition::received_after_expiry(&root.0, &r).unwrap();
+    assert_eq!(
+        expired.bars.iter().map(|b| b.candle).collect::<Vec<_>>(),
+        expected
+    );
+    assert!(!expired.verified);
+}
+#[test]
+fn r5_window_merge_keeps_new_values_and_all_other_stored_rows() {
+    let root = Root::new();
+    let mut r = request("RANGE_MERGE");
+    let source = batch(5000);
+    write_received(&root.0, &r, &source, None).unwrap();
+    let day = provider::bar_date(&r.key, *source.bars.last_key_value().unwrap().0).unwrap();
+    r.from = day;
+    r.to = day;
+    let expected = source
+        .bars
+        .values()
+        .filter(|c| provider::bar_date(&r.key, c.ts).unwrap() == day)
+        .copied()
+        .collect::<Vec<_>>();
+    let mut duplicate = expected[0];
+    duplicate.open = 90.;
+    duplicate.high = 90.;
+    duplicate.low = 90.;
+    duplicate.close = 90.;
+    let path = Path::new(&root.0)
+        .join("history-cache")
+        .join(format!("{}.json", r.key.file_id().unwrap()));
+    let old = Saved {
+        key: r.key.clone(),
+        bars: vec![*source.bars.first_key_value().unwrap().1, duplicate],
+        pending_before: None,
+        covered_from: None,
+        first_supplied_ts: None,
+        krx_finality_version: 0,
+    };
+    let bytes = serde_json::to_vec(&old).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    assert_eq!(
+        super::super::load_request(&path, &r).unwrap().unwrap().bars,
+        expected
+    );
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+    assert_eq!(
+        load_native(&root.0, &r.key, false)
+            .unwrap()
+            .unwrap()
+            .saved
+            .bars,
+        source.bars.values().copied().collect::<Vec<_>>()
+    );
+}
+#[test]
+fn r5_window_edges_preserve_boundary_witnesses_and_year_filtering() {
+    let root = Root::new();
+    let mut r = request("EDGES");
+    let source = batch(5000);
+    write_received(&root.0, &r, &source, None).unwrap();
+    let index = read_index(&directory(&root.0, &r.key).unwrap(), &r.key)
+        .unwrap()
+        .unwrap();
+    let day = bucket_span(&r.key, index.parts.keys().nth(2).unwrap())
+        .unwrap()
+        .0;
+    let exact = load_window(&root.0, &r.key, day, day, false)
+        .unwrap()
+        .unwrap();
+    assert!(exact
+        .saved
+        .bars
+        .iter()
+        .all(|c| provider::bar_date(&r.key, c.ts).unwrap() == day));
+    let edges = load_window_edges(&root.0, &r.key, day, day)
+        .unwrap()
+        .unwrap();
+    assert!(provider::bar_date(&r.key, edges.saved.bars.first().unwrap().ts).unwrap() < day);
+    assert!(provider::bar_date(&r.key, edges.saved.bars.last().unwrap().ts).unwrap() > day);
+    let mut daily = provider::Batch::default();
+    r.key.timeframe = "D".into();
+    r.key.session = "regular".into();
+    for date in ["2025-12-31", "2026-01-01", "2026-01-02"] {
+        let ts = date
+            .parse::<NaiveDate>()
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp();
+        daily
+            .bars
+            .insert(ts, Candle::new(ts, 100., 102., 99., 101., 10.));
+    }
+    write_received(&root.0, &r, &daily, None).unwrap();
+    let day = "2026-01-01".parse().unwrap();
+    let selected = load_window(&root.0, &r.key, day, day, false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected.saved.bars.len(), 1);
+    assert_eq!(
+        provider::bar_date(&r.key, selected.saved.bars[0].ts).unwrap(),
+        day
+    );
+}
+#[test]
+fn r5_invalid_bucket_is_recoverable_index_damage() {
+    let root = Root::new();
+    let r = request("BUCKET");
+    let source = batch(20);
+    write_received(&root.0, &r, &source, None).unwrap();
+    let dir = directory(&root.0, &r.key).unwrap();
+    let mut index = read_index(&dir, &r.key).unwrap().unwrap();
+    let (_, part) = index.parts.pop_first().unwrap();
+    index.parts.insert("invalid-date".into(), part);
+    atomic(&index_at(&dir), &serde_json::to_vec(&index).unwrap()).unwrap();
+    assert!(load_window(&root.0, &r.key, r.from, r.to, false)
+        .unwrap()
+        .is_none());
+    write_received(&root.0, &r, &source, None).unwrap();
+    assert_eq!(
+        load_window(&root.0, &r.key, r.from, r.to, false)
+            .unwrap()
+            .unwrap()
+            .saved
+            .bars
+            .len(),
+        20
+    );
+}
+
+#[tokio::test]
+async fn r5_after_window_uses_only_its_date_and_boundary_dates() {
+    let root = Root::new();
+    let mut r = request("005930");
+    r.key.market = "kr".into();
+    r.key.axis = "J".into();
+    r.key.session = "J".into();
+    let mut source = provider::Batch::default();
+    for stamp in [
+        "2025-01-01T09:00:00+09:00",
+        "2026-11-11T09:00:00+09:00",
+        "2026-11-12T09:00:00+09:00",
+        "2026-11-12T16:01:00+09:00",
+        "2026-11-12T18:01:00+09:00",
+        "2026-11-13T09:00:00+09:00",
+    ] {
+        let ts = DateTime::parse_from_rfc3339(stamp).unwrap().timestamp();
+        source
+            .bars
+            .insert(ts, Candle::new(ts, 100., 102., 99., 101., 10.));
+    }
+    write_received(&root.0, &r, &source, None).unwrap();
+    let dir = directory(&root.0, &r.key).unwrap();
+    let index = read_index(&dir, &r.key).unwrap().unwrap();
+    let old = index.parts.first_key_value().unwrap().1;
+    let blocked = dir.join(&old.file);
+    std::fs::remove_file(&blocked).unwrap();
+    std::fs::create_dir(&blocked).unwrap();
+    let day = "2026-11-12".parse().unwrap();
+    let input = super::super::after_window::WindowInput {
+        key: Key {
+            timeframe: "30m".into(),
+            ..r.key.clone()
+        },
+        from: day,
+        to: day,
+        as_of: "2026-11-13T01:00:00Z".parse().unwrap(),
+        min_bars: 1,
+        window_start: "160000".into(),
+        window_end: "200000".into(),
+    };
+    let broker = provider::BrokerProvider {
+        http: reqwest::Client::new(),
+        gateway: "http://127.0.0.1:1".into(),
+        coordinator: None,
+        deadline: None,
+    };
+    let result = super::super::after_window::read(&root.0, &input, &broker)
+        .await
+        .unwrap();
+    assert_eq!(result.provider_calls, 0);
+    assert_eq!(result.bars.len(), 2);
+    assert!(result.bars.iter().all(|b| b.candle.close == 101.));
+    assert!(result.verified);
 }

@@ -561,10 +561,27 @@ fn load_limited(path: &Path,key:&Key,limit:Option<usize>)->Result<Option<Saved>>
     load_limited_report(path,key,limit).map(|(saved,_)|saved)
 }
 fn load_limited_report(path: &Path,key:&Key,limit:Option<usize>)->Result<(Option<Saved>,Vec<(NaiveDate,NaiveDate)>)> {
- let legacy=load_legacy(path,key)?;
+ load_report(path,key,limit,None,false)
+}
+fn load_request(path:&Path,r:&Request)->Result<Option<Saved>> {
+ load_report(path,&r.key,None,Some((r.from,r.to)),false).map(|(s,_)|s)
+}
+fn load_window_edges(path:&Path,key:&Key,day:NaiveDate)->Result<Option<Saved>> {
+ load_report(path,key,None,Some((day,day)),true).map(|(saved,_)|saved)
+}
+fn load_report(path:&Path,key:&Key,limit:Option<usize>,range:Option<(NaiveDate,NaiveDate)>,edges:bool)->Result<(Option<Saved>,Vec<(NaiveDate,NaiveDate)>)> {
+ let mut legacy=load_legacy(path,key)?;
  if key.timeframe!="1m" {return Ok((legacy,vec![]))}
  let root=path.parent().and_then(Path::parent).context("invalid history cache path")?;
- let native=match limit {Some(limit)=>segments::load_recent(&root.to_string_lossy(),key,limit)?,None=>segments::load_native(&root.to_string_lossy(),key,true)?};
+ if let (Some(saved),Some((from,to)))=(legacy.as_mut(),range.filter(|_|!edges)) {
+  saved.bars.retain(|c|provider::bar_date(key,c.ts).is_ok_and(|d|(from..=to).contains(&d)));
+ }
+ let native=match (limit,range) {
+  (Some(limit),_)=>segments::load_recent(&root.to_string_lossy(),key,limit)?,
+  (_,Some((from,to))) if edges=>segments::load_window_edges(&root.to_string_lossy(),key,from,to)?,
+  (_,Some((from,to)))=>segments::load_window(&root.to_string_lossy(),key,from,to,true)?,
+  _=>segments::load_native(&root.to_string_lossy(),key,true)?,
+ };
  let Some(native)=native else{return Ok((legacy,vec![]))};
  let mut saved=native.saved;
  if let Some(old)=legacy{
@@ -728,7 +745,8 @@ async fn read_owned<P: provider::Provider>(
     let storage_limit=(watch_bot && request.key.timeframe.ends_with('m')).then_some(MAX_BARS);
     // Read I/O is never evidence that received prices are corrupt. In
     // particular a failed LRU update must not invalidate either store.
-    let (mut saved, missing_ranges) = load_limited_report(&path, &request.key, storage_limit)?;
+    let (mut saved, missing_ranges) = load_report(&path, &request.key, storage_limit,
+        (!watch_bot).then_some((request.from,request.to)),false)?;
     // Storage now retains the requested source window. Trading still uses
     // its existing bounded input and must freshly validate its tail below.
     if watch_bot && request.key.timeframe.ends_with('m') {
