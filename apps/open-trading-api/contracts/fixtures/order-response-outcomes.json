@@ -1492,6 +1492,176 @@
       "complete": true,
       "expected": "accepted",
       "source": "same KIS response schema: ODNO declared only for US TTTT3014U/3016U"
+    },
+    {
+      "id": "kis/reservation-sequence-one",
+      "provider": "kis",
+      "path": "/uapi/domestic-stock/v1/trading/order-resv",
+      "tr": "CTSC0008U",
+      "status": 200,
+      "body": "{\"rt_cd\": \"0\", \"output\": {\"RSVN_ORD_SEQ\": \"1\"}}",
+      "complete": true,
+      "expected": "accepted",
+      "source": "manager: reservation-only numeric-string1..10 official example conflict"
+    },
+    {
+      "id": "kis/reservation-sequence-official-five",
+      "provider": "kis",
+      "path": "/uapi/domestic-stock/v1/trading/order-resv",
+      "tr": "CTSC0008U",
+      "status": 200,
+      "body": "{\"rt_cd\": \"0\", \"output\": {\"RSVN_ORD_SEQ\": \"00017\"}}",
+      "complete": true,
+      "expected": "accepted",
+      "source": "manager: reservation-only numeric-string1..10 official example conflict"
+    },
+    {
+      "id": "kis/reservation-sequence-ten",
+      "provider": "kis",
+      "path": "/uapi/domestic-stock/v1/trading/order-resv",
+      "tr": "CTSC0008U",
+      "status": 200,
+      "body": "{\"rt_cd\": \"0\", \"output\": {\"RSVN_ORD_SEQ\": \"0000000017\"}}",
+      "complete": true,
+      "expected": "accepted",
+      "source": "manager: reservation-only numeric-string1..10 official example conflict"
+    },
+    {
+      "id": "kis/reservation-sequence-zero",
+      "provider": "kis",
+      "path": "/uapi/domestic-stock/v1/trading/order-resv",
+      "tr": "CTSC0008U",
+      "status": 200,
+      "body": "{\"rt_cd\": \"0\", \"output\": {\"RSVN_ORD_SEQ\": \"0\"}}",
+      "complete": true,
+      "expected": "outcome_unknown",
+      "source": "manager: reservation-only numeric-string1..10 official example conflict"
+    },
+    {
+      "id": "kis/reservation-sequence-empty",
+      "provider": "kis",
+      "path": "/uapi/domestic-stock/v1/trading/order-resv",
+      "tr": "CTSC0008U",
+      "status": 200,
+      "body": "{\"rt_cd\": \"0\", \"output\": {\"RSVN_ORD_SEQ\": \"\"}}",
+      "complete": true,
+      "expected": "outcome_unknown",
+      "source": "manager: reservation-only numeric-string1..10 official example conflict"
+    },
+    {
+      "id": "kis/reservation-sequence-nondecimal",
+      "provider": "kis",
+      "path": "/uapi/domestic-stock/v1/trading/order-resv",
+      "tr": "CTSC0008U",
+      "status": 200,
+      "body": "{\"rt_cd\": \"0\", \"output\": {\"RSVN_ORD_SEQ\": \"bad\"}}",
+      "complete": true,
+      "expected": "outcome_unknown",
+      "source": "manager: reservation-only numeric-string1..10 official example conflict"
+    },
+    {
+      "id": "kis/reservation-sequence-overlong",
+      "provider": "kis",
+      "path": "/uapi/domestic-stock/v1/trading/order-resv",
+      "tr": "CTSC0008U",
+      "status": 200,
+      "body": "{\"rt_cd\": \"0\", \"output\": {\"RSVN_ORD_SEQ\": \"10000000000\"}}",
+      "complete": true,
+      "expected": "outcome_unknown",
+      "source": "manager: reservation-only numeric-string1..10 official example conflict"
+    },
+    {
+      "id": "kis/dual-case-same",
+      "provider": "kis",
+      "path": "/uapi/domestic-stock/v1/trading/order-rvsecncl",
+      "tr": "TTTC0013U",
+      "status": 200,
+      "body": "{\"rt_cd\": \"0\", \"output\": {\"ODNO\": \"0000000017\", \"odno\": \"0000000017\"}}",
+      "complete": true,
+      "expected": "accepted",
+      "preserve_id": "0000000017",
+      "source": "manager: both documented spellings, different values contradict even when one value invalid/empty"
+    },
+    {
+      "id": "kis/dual-case-different",
+      "provider": "kis",
+      "path": "/uapi/domestic-stock/v1/trading/order-rvsecncl",
+      "tr": "TTTC0013U",
+      "status": 200,
+      "body": "{\"rt_cd\": \"0\", \"output\": {\"ODNO\": \"0000000017\", \"odno\": \"0000000018\"}}",
+      "complete": true,
+      "expected": "outcome_unknown",
+      "preserve_id": "0000000017",
+      "source": "manager: both documented spellings, different values contradict even when one value invalid/empty"
+    },
+    {
+      "id": "kis/dual-case-zero",
+      "provider": "kis",
+      "path": "/uapi/domestic-stock/v1/trading/order-rvsecncl",
+      "tr": "TTTC0013U",
+      "status": 200,
+      "body": "{\"rt_cd\": \"0\", \"output\": {\"ODNO\": \"0000000017\", \"odno\": \"0\"}}",
+      "complete": true,
+      "expected": "outcome_unknown",
+      "preserve_id": "0000000017",
+      "source": "manager: both documented spellings, different values contradict even when one value invalid/empty"
+    },
+    {
+      "id": "kis/dual-case-empty",
+      "provider": "kis",
+      "path": "/uapi/domestic-stock/v1/trading/order-rvsecncl",
+      "tr": "TTTC0013U",
+      "status": 200,
+      "body": "{\"rt_cd\": \"0\", \"output\": {\"ODNO\": \"0000000017\", \"odno\": \"\"}}",
+      "complete": true,
+      "expected": "outcome_unknown",
+      "preserve_id": "0000000017",
+      "source": "manager: both documented spellings, different values contradict even when one value invalid/empty"
+    },
+    {
+      "id": "kis/dual-case-invalid-type",
+      "provider": "kis",
+      "path": "/uapi/domestic-stock/v1/trading/order-rvsecncl",
+      "tr": "TTTC0013U",
+      "status": 200,
+      "body": "{\"rt_cd\": \"0\", \"output\": {\"ODNO\": \"0000000017\", \"odno\": {}}}",
+      "complete": true,
+      "expected": "outcome_unknown",
+      "preserve_id": "0000000017",
+      "source": "manager: both documented spellings, different values contradict even when one value invalid/empty"
+    },
+    {
+      "id": "kis/exact-duplicate",
+      "provider": "kis",
+      "path": "/uapi/domestic-stock/v1/trading/order-cash",
+      "tr": "TTTC0802U",
+      "status": 200,
+      "body": "{\"rt_cd\":\"0\",\"rt_cd\":\"1\",\"output\":{\"ODNO\":\"0000000017\"}}",
+      "complete": true,
+      "expected": "outcome_unknown",
+      "source": "response decoder permits only declared distinct identifier spellings; request/control JSON unchanged"
+    },
+    {
+      "id": "kis/unlisted-code-case-same",
+      "provider": "kis",
+      "path": "/uapi/domestic-stock/v1/trading/order-cash",
+      "tr": "TTTC0802U",
+      "status": 200,
+      "body": "{\"rt_cd\":\"0\",\"RT_CD\":\"0\",\"output\":{\"ODNO\":\"0000000017\"}}",
+      "complete": true,
+      "expected": "outcome_unknown",
+      "source": "response decoder permits only declared distinct identifier spellings; request/control JSON unchanged"
+    },
+    {
+      "id": "kis/unlisted-code-case-different",
+      "provider": "kis",
+      "path": "/uapi/domestic-stock/v1/trading/order-cash",
+      "tr": "TTTC0802U",
+      "status": 200,
+      "body": "{\"rt_cd\":\"0\",\"RT_CD\":\"1\",\"output\":{\"ODNO\":\"0000000017\"}}",
+      "complete": true,
+      "expected": "outcome_unknown",
+      "source": "response decoder permits only declared distinct identifier spellings; request/control JSON unchanged"
     }
   ]
 }

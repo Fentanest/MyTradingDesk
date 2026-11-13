@@ -221,9 +221,16 @@ impl Contract {
         };
         input.available = true;
         input.identifier_expected = p.identifier_declared;
-        let body = crate::n18_order_guard::strict_json(raw).unwrap_or(Value::Null);
+        let body = crate::n18_order_guard::strict_response_json(raw).unwrap_or(Value::Null);
+        let allowed: Vec<Vec<String>> = p
+            .identifier
+            .paths
+            .iter()
+            .map(|path| path.iter().map(|key| key.replace("{tr}", tr)).collect())
+            .collect();
+        input.conflicting = aliases_conflict(&body, &[], &allowed);
         if let Some(m) = body.as_object() {
-            input.conflicting = p
+            input.conflicting |= p
                 .exclusive_fields
                 .iter()
                 .filter(|k| m.contains_key(k.as_str()))
@@ -231,20 +238,29 @@ impl Contract {
                 > 1;
         }
         let mut first = true;
+        let mut observed_candidate: Option<&Value> = None;
         for field in &p.identifier.paths {
-            let candidate = value(&body, field, tr);
+            let present = value_present(&body, field, tr);
+            if let Some(candidate) = present {
+                if observed_candidate.is_some_and(|old| old != candidate) {
+                    input.conflicting = true;
+                }
+                if observed_candidate.is_none() {
+                    observed_candidate = Some(candidate);
+                }
+            }
+            let candidate = present.unwrap_or(&Value::Null);
             let (id, provided, valid) = identifier(candidate, &p.identifier);
             input.invalid_identifier |= !candidate.is_null() && !valid;
             if !provided {
                 continue;
             }
-            if first {
+            if first || !input.identifier_valid && valid {
                 input.identifier = id;
                 input.identifier_provided = true;
                 input.identifier_valid = valid;
                 first = false;
             } else if id != input.identifier {
-                input.identifier_valid = false;
                 input.conflicting = true;
             }
         }
@@ -292,13 +308,47 @@ impl Contract {
         input
     }
 }
+fn aliases_conflict(body: &Value, prefix: &[String], allowed: &[Vec<String>]) -> bool {
+    match body {
+        Value::Object(fields) => {
+            let mut seen = std::collections::HashMap::new();
+            for (key, child) in fields {
+                let mut path = prefix.to_vec();
+                path.push(key.clone());
+                if let Some(old) = seen.insert(key.to_lowercase(), key) {
+                    let mut old_path = prefix.to_vec();
+                    old_path.push(old.clone());
+                    if !allowed.contains(&path) || !allowed.contains(&old_path) {
+                        return true;
+                    }
+                }
+                if aliases_conflict(child, &path, allowed) {
+                    return true;
+                }
+            }
+        }
+        Value::Array(values) => {
+            let mut path = prefix.to_vec();
+            path.push("[]".into());
+            if values.iter().any(|v| aliases_conflict(v, &path, allowed)) {
+                return true;
+            }
+        }
+        _ => {}
+    }
+    false
+}
 fn value<'a>(body: &'a Value, path: &[String], tr: &str) -> &'a Value {
+    value_present(body, path, tr).unwrap_or(&Value::Null)
+}
+fn value_present<'a>(body: &'a Value, path: &[String], tr: &str) -> Option<&'a Value> {
     let mut current = body;
     for key in path {
-        current = current.get(key.replace("{tr}", tr)).unwrap_or(&Value::Null);
+        current = current.get(key.replace("{tr}", tr))?;
     }
-    current
+    Some(current)
 }
+
 fn path_matches(pattern: &str, path: &str) -> bool {
     let a: Vec<_> = pattern.split('/').collect();
     let b: Vec<_> = path.split('/').collect();

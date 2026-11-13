@@ -68,6 +68,7 @@ func TestLSConfirmedRejectionAndUnknownEvidenceSurviveRestart(t *testing.T) {
 				data, _ := os.ReadFile(path)
 				var legacy Result
 				json.Unmarshal(data, &legacy)
+				legacy.Decision = nil // e1 legacy schema had no order_response DTO.
 				legacy.Outcome = "observed"
 				legacy.Code = ""
 				raw, _ := json.Marshal(legacy)

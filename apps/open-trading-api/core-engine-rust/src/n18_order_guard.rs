@@ -492,14 +492,14 @@ fn validate_keys(v: &Value) -> Result<()> {
 }
 
 // Deserialize before constructing Value, preserving duplicate-key evidence.
-struct StrictValue(Value);
-impl<'de> Deserialize<'de> for StrictValue {
+struct StrictValue<const ALLOW_CASE: bool>(Value);
+impl<'de, const ALLOW_CASE: bool> Deserialize<'de> for StrictValue<ALLOW_CASE> {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        struct Visitor;
-        impl<'de> serde::de::Visitor<'de> for Visitor {
-            type Value = StrictValue;
+        struct Visitor<const ALLOW_CASE: bool>;
+        impl<'de, const ALLOW_CASE: bool> serde::de::Visitor<'de> for Visitor<ALLOW_CASE> {
+            type Value = StrictValue<ALLOW_CASE>;
             fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
                 f.write_str("unambiguous JSON")
             }
@@ -509,8 +509,8 @@ impl<'de> Deserialize<'de> for StrictValue {
             ) -> std::result::Result<Self::Value, M::Error> {
                 let mut out = serde_json::Map::new();
                 let mut keys = HashSet::new();
-                while let Some((k, v)) = map.next_entry::<String, StrictValue>()? {
-                    if !k.is_ascii() || !keys.insert(k.to_lowercase()) {
+                while let Some((k, v)) = map.next_entry::<String, StrictValue<ALLOW_CASE>>()? {
+                    if !k.is_ascii() || !keys.insert(if ALLOW_CASE { k.clone() } else { k.to_lowercase() }) {
                         return Err(serde::de::Error::custom("duplicate or aliased key"));
                     };
                     out.insert(k, v.0);
@@ -522,7 +522,7 @@ impl<'de> Deserialize<'de> for StrictValue {
                 mut seq: S,
             ) -> std::result::Result<Self::Value, S::Error> {
                 let mut out = vec![];
-                while let Some(v) = seq.next_element::<StrictValue>()? {
+                while let Some(v) = seq.next_element::<StrictValue<ALLOW_CASE>>()? {
                     out.push(v.0)
                 }
                 Ok(StrictValue(Value::Array(out)))
@@ -555,14 +555,21 @@ impl<'de> Deserialize<'de> for StrictValue {
                 Ok(StrictValue(Value::Null))
             }
         }
-        deserializer.deserialize_any(Visitor)
+        deserializer.deserialize_any(Visitor::<ALLOW_CASE>)
     }
 }
 pub(crate) fn strict_json(raw: &[u8]) -> Result<Value> {
     if raw.len() > 65536 {
         bail!("n18 request limit")
     };
-    Ok(serde_json::from_slice::<StrictValue>(raw)?.0)
+    Ok(serde_json::from_slice::<StrictValue<false>>(raw)?.0)
+}
+
+// Exact duplicate keys remain invalid. The response adapter permits only its
+// documented identifier spellings to coexist; requests keep strict_json above.
+pub(crate) fn strict_response_json(raw: &[u8]) -> Result<Value> {
+    anyhow::ensure!(raw.len() <= 8 << 20, "n18 response limit");
+    Ok(serde_json::from_slice::<StrictValue<true>>(raw)?.0)
 }
 
 // The response timestamp never changes whether the broker accepted the order.

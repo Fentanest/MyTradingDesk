@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -203,16 +204,24 @@ func responsePathMatches(pattern, path string) bool {
 	return true
 }
 func responseValue(body any, path []string, tr string) any {
+	v, _ := responsePresent(body, path, tr)
+	return v
+}
+func responsePresent(body any, path []string, tr string) (any, bool) {
 	v := body
 	for _, key := range path {
 		m, ok := v.(map[string]any)
 		if !ok {
-			return nil
+			return nil, false
 		}
-		v = m[strings.ReplaceAll(key, "{tr}", tr)]
+		v, ok = m[strings.ReplaceAll(key, "{tr}", tr)]
+		if !ok {
+			return nil, false
+		}
 	}
-	return v
+	return v, true
 }
+
 func responseCodeValue(v any, typ string, max int) (string, bool) {
 	switch typ {
 	case "string":
@@ -258,6 +267,44 @@ func responseIdentifierValue(v any, spec responseIdentifier) (string, bool, bool
 	return s, provided, valid
 }
 
+// Only case aliases explicitly named by this response profile may coexist.
+// Exact duplicate keys were already rejected before decoding the map.
+func responseAliasesConflict(value any, prefix []string, allowed [][]string) bool {
+	allowedPath := func(path []string) bool {
+		for _, field := range allowed {
+			if reflect.DeepEqual(path, field) {
+				return true
+			}
+		}
+		return false
+	}
+	switch v := value.(type) {
+	case map[string]any:
+		seen := map[string]string{}
+		for key, child := range v {
+			path := append(append([]string{}, prefix...), key)
+			folded := strings.ToLower(key)
+			if old, present := seen[folded]; present && old != key {
+				oldPath := append(append([]string{}, prefix...), old)
+				if !allowedPath(path) || !allowedPath(oldPath) {
+					return true
+				}
+			}
+			seen[folded] = key
+			if responseAliasesConflict(child, path, allowed) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range v {
+			if responseAliasesConflict(child, append(append([]string{}, prefix...), "[]"), allowed) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (c ResponseContract) Adapt(provider, path, tr string, status int, raw []byte, complete bool) ResponseInput {
 	in := ResponseInput{Complete: complete, HTTPStatus: status}
 	if c.Version != 1 {
@@ -284,11 +331,20 @@ func (c ResponseContract) Adapt(provider, path, tr string, status int, raw []byt
 	in.Available = true
 	in.IdentifierExpected = *p.IdentifierDeclared
 	var body any
-	if StrictJSON(raw) == nil {
+	if len(raw) <= MaxResponseBytes && strictJSONKeys(raw, false) == nil {
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.UseNumber()
 		_ = dec.Decode(&body)
 	}
+	allowedPaths := make([][]string, 0, len(p.Identifier.Paths))
+	for _, field := range p.Identifier.Paths {
+		resolved := make([]string, len(field))
+		for i, key := range field {
+			resolved[i] = strings.ReplaceAll(key, "{tr}", tr)
+		}
+		allowedPaths = append(allowedPaths, resolved)
+	}
+	in.Conflicting = responseAliasesConflict(body, nil, allowedPaths)
 	if m, ok := body.(map[string]any); ok {
 		count := 0
 		for _, key := range p.ExclusiveFields {
@@ -296,24 +352,34 @@ func (c ResponseContract) Adapt(provider, path, tr string, status int, raw []byt
 				count++
 			}
 		}
-		in.Conflicting = count > 1
+		in.Conflicting = in.Conflicting || count > 1
 	}
 	first := true
+	var observedCandidate any
+	hadCandidate := false
 	for _, field := range p.Identifier.Paths {
-		candidate := responseValue(body, field, tr)
+		candidate, present := responsePresent(body, field, tr)
+		if present {
+			if hadCandidate && !reflect.DeepEqual(observedCandidate, candidate) {
+				in.Conflicting = true
+			}
+			if !hadCandidate {
+				observedCandidate = candidate
+				hadCandidate = true
+			}
+		}
 		id, provided, valid := responseIdentifierValue(candidate, p.Identifier)
 		in.InvalidIdentifier = in.InvalidIdentifier || candidate != nil && !valid
 		if !provided {
 			continue
 		}
-		if first {
+		if first || !in.IdentifierValid && valid {
 			in.Identifier = id
 			in.IdentifierProvided = true
 			in.IdentifierValid = valid
 			first = false
 		} else if id != in.Identifier {
 			in.Conflicting = true
-			in.IdentifierValid = false
 		}
 	}
 	for _, rule := range p.Codes {
