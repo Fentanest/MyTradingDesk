@@ -41,7 +41,9 @@ function defaultEnv(): Env {
   return {
     fetch: (url, init) => fetch(url, init),
     url: buildApiUrl,
-    setTimeout: (fn, ms) => setTimeout(fn, ms),
+    // In the browser the page owns the executor; in Node (tests, SSR) its check/retry timers
+    // must not keep the process alive.
+    setTimeout: (fn, ms) => { const handle = setTimeout(fn, ms); (handle as { unref?: () => void }).unref?.(); return handle; },
     clearTimeout: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
   };
 }
