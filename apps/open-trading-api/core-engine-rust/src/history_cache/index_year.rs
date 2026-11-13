@@ -19,13 +19,25 @@ pub(crate) fn visible_at(ts: i64) -> i64 {
         .unwrap_or(i64::MAX)
 }
 
+/// Market-local (year, month) of `as_of`. The same function serves every market;
+/// only the time zone input differs, so a month never starts at UTC midnight.
+fn local_year_month(as_of: DateTime<Utc>, zone: chrono_tz::Tz) -> (i32, u32) {
+    let local = as_of.with_timezone(&zone);
+    (local.year(), local.month())
+}
+
+fn market_zone(key: &Key) -> chrono_tz::Tz {
+    if key.market == "kr" { chrono_tz::Asia::Seoul } else { chrono_tz::America::New_York }
+}
+
 /// Only valid received months contribute; missing months/years are not prices.
-/// Each year also reports how many expected months were not received, so a year
-/// built from a partial month set is never presented as a complete year. Expected
-/// months run from the series' first received month (months before it are not a
-/// deficit: the index may not have existed) to December, or to the as_of month for
-/// the current year; only months missing inside that span count.
-fn received_years(rows: &[Candle], as_of: DateTime<Utc>) -> Result<Vec<(Candle, u32)>, String> {
+/// Each year also reports how many of its expected months were not received:
+/// January..December, or ..the market-local current month for the current year.
+/// The request carries no evidence of when a series began (listing, index start,
+/// provider start), so months before the first received month are reported as
+/// missing rather than assumed to be a legitimate start; a partial year is never
+/// presented as a complete one.
+fn received_years(rows: &[Candle], now: (i32, u32)) -> Result<Vec<(Candle, u32)>, String> {
     let mut years: BTreeMap<i32, BTreeMap<u32, &Candle>> = BTreeMap::new();
     for row in rows {
         let Some(date) = DateTime::from_timestamp(row.ts, 0) else {
@@ -40,14 +52,12 @@ fn received_years(rows: &[Candle], as_of: DateTime<Utc>) -> Result<Vec<(Candle, 
             return Err(format!("YEAR_MONTHS_DUPLICATE: {}-{}", date.year(), date.month()));
         }
     }
-    let first = years.iter().next().and_then(|(y, m)| m.keys().next().map(|m| (*y, *m)));
     let mut result = Vec::new();
     for (year, months) in years {
         let traded: Vec<_> = months.values().filter(|c| c.volume > 0.0).collect();
         let last_close = months.values().next_back().unwrap().close;
-        let expected = if year == as_of.year() { as_of.month() } else { 12 };
-        let start = match first { Some((y, m)) if y == year => m, _ => 1 };
-        let missing = (start..=expected).filter(|m| !months.contains_key(m)).count() as u32;
+        let expected = if year == now.0 { now.1 } else { 12 };
+        let missing = (1..=expected).filter(|m| !months.contains_key(m)).count() as u32;
         result.push((Candle::new(
             Utc.with_ymd_and_hms(year, 1, 1, 0, 0, 0).single()
                 .ok_or("YEAR_PRICE_INVALID: invalid year label")?.timestamp(),
@@ -86,7 +96,7 @@ pub(super) async fn read<P: provider::Provider>(request: &Request, p: &mut P) ->
             .is_none_or(|d| (request.from.year()..=request.to.year()).contains(&d.year()))
     }).collect();
     if !attributed { response.source = "legacy_unattributed".into(); }
-    let candles = match received_years(&rows, request.as_of) {
+    let candles = match received_years(&rows, local_year_month(request.as_of, market_zone(&request.key))) {
         Ok(candles) => candles,
         Err(error) => return Ok(response.fail(Health::Unverified, &error)),
     };
