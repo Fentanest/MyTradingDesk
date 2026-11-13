@@ -154,10 +154,20 @@ func lastKnownDailyCloseDTOContext(ctx context.Context, d *Deps, market, axis, c
 	if d != nil {
 		cache = d.projectionCloses
 	}
-	date, price, bars, reason := cache.observation(ctx, d, portfoliomodel.Holding{Market: market, Symbol: code, Exchange: exchange}, cacheAxis, end, requireDate, now)
+	date, price, bars, _, reason, providerFailed := cache.dailyObserved(ctx, d, portfoliomodel.Holding{Market: market, Symbol: code, Exchange: exchange}, cacheAxis, end, requireDate, false, now, true)
 	if reason != "" {
 		return lastKnownPriceDTO{}, false, reason
 	}
+	out, ok, reason := lastKnownDailyCloseFromRows(ctx, d, market, axis, code, end, requireDate, date, price, bars, now)
+	if providerFailed {
+		// Rows a provider-failure answer carried keep the existing value rules,
+		// but the lookup is reported as failed rather than as a normal answer.
+		reason = "history_provider_query_failed"
+	}
+	return out, ok, reason
+}
+
+func lastKnownDailyCloseFromRows(ctx context.Context, d *Deps, market, axis, code, end, requireDate, date string, price float64, bars []chartCacheBar, now time.Time) (lastKnownPriceDTO, bool, string) {
 	if filtered, value, ok := lastKnownAdmitDailyRows(d, market, axis, end, date, price, bars, now, true); ok {
 		date, price = filtered, value
 	} else {
@@ -210,9 +220,10 @@ func lastKnownDailyCloseDTOContext(ctx context.Context, d *Deps, market, axis, c
 }
 
 // A daily lookup that was sent and did not come back (transport/HTTP error or
-// the shared deadline) is a failed query; an empty or unusable answer is not.
+// the shared deadline), or that the core answered with provider-failure health,
+// is a failed query; an empty or unusable healthy answer is not.
 func lastKnownDailyLookupFailed(reason string) bool {
-	return reason == "history_cache_query_failed" || reason == "history_search_time_budget_exhausted"
+	return reason == "history_cache_query_failed" || reason == "history_search_time_budget_exhausted" || reason == "history_provider_query_failed"
 }
 
 // The prior regular close once the per-poll daily observation is skipped. Its
@@ -236,9 +247,13 @@ func lastKnownSkippedPriorRegular(ctx context.Context, d *Deps, market, axis, co
 			cache = d.projectionCloses
 		}
 		var bars []chartCacheBar
-		_, _, bars, obtained, reason = cache.dailyObserved(ctx, d, portfoliomodel.Holding{Market: market, Symbol: code, Exchange: exchange}, cacheAxis, end, "", false, now, false)
+		var providerFailed bool
+		_, _, bars, obtained, reason, providerFailed = cache.dailyObserved(ctx, d, portfoliomodel.Holding{Market: market, Symbol: code, Exchange: exchange}, cacheAxis, end, "", false, now, false)
 		if reason == "" {
 			confirmed = lastKnownPriorRegularBar(bars, referenceDate, now)
+		}
+		if providerFailed {
+			reason = "history_provider_query_failed" // rows it carried stay candidates; the lookup still failed
 		}
 	}
 	regular := "regular"

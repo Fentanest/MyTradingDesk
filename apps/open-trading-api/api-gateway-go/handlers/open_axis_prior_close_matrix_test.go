@@ -212,7 +212,7 @@ func priorMatrixMoreCells() []priorMatrixCell {
 		}, want: 348.5, wantDate: "2018-11-09", firstCalls: 5},
 		// A failed lookup is not kept: it is asked again and reported (HTTP), or asked again (provider-failure health).
 		{name: "failure_http/stored", market: us, provider: none, providerFailure: "http", store: none, want: 355.53, wantDate: "2026-11-11", wantFailed: true},
-		{name: "failure_health/stored", market: us, provider: none, providerFailure: "health", store: none, want: 355.53, wantDate: "2026-11-11", firstCalls: 5},
+		{name: "failure_health/stored", market: us, provider: none, providerFailure: "health", store: none, want: 355.53, wantDate: "2026-11-11", wantFailed: true, firstCalls: 5},
 	}
 }
 
@@ -431,4 +431,173 @@ func requestAsOf(body []byte) string {
 	}
 	_ = json.Unmarshal(body, &req)
 	return req.AsOf
+}
+
+// A failed daily lookup is never kept as an observation, whether or not rows
+// came with it, so the next poll asks again and a recovered answer is seen; a
+// healthy answer is then reused. Provider-failure health (core HTTP 200) is
+// reported as a failed query like transport/HTTP failures and the deadline
+// (5th review R5-F1: zero-volume and eligible rows with health=query_failed).
+func TestDailyLookupFailureIsNotKeptAndRecoveryArrives(t *testing.T) {
+	answer := func(w http.ResponseWriter, r *http.Request, health string, price, volume float64, empty bool) {
+		var in struct {
+			Key  chartCacheKey `json:"key"`
+			AsOf string        `json:"as_of"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		settled, _ := time.Parse(time.RFC3339, "2026-11-11T21:00:00Z")
+		bars := []chartCacheBar{}
+		if !empty {
+			b := preopenBar("2026-11-11T00:00:00Z", price, volume)
+			b.State, b.CurrentBar, b.Settlement = "Closed", false, settled.Unix()
+			bars = append(bars, b)
+		}
+		_ = json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "LS", Health: health, ProviderCalls: 1, Bars: bars})
+	}
+	for _, mode := range []string{"http", "transport", "deadline", "cancel", "health_empty", "health_zero_volume", "health_rows"} {
+		t.Run(mode, func(t *testing.T) {
+			var stage, calls atomic.Int32
+			core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if stage.Load() >= 2 {
+					answer(w, r, "healthy", 360, 12000, false)
+					return
+				}
+				switch mode {
+				case "http":
+					w.WriteHeader(http.StatusServiceUnavailable)
+				case "transport":
+					if c, _, err := w.(http.Hijacker).Hijack(); err == nil {
+						_ = c.Close()
+					}
+				case "deadline":
+					_, _ = io.Copy(io.Discard, r.Body)
+					<-r.Context().Done()
+				case "health_empty":
+					answer(w, r, "query_failed", 355.53, 12000, true)
+				case "health_zero_volume":
+					answer(w, r, "query_failed", 355.53, 0, false)
+				case "health_rows":
+					answer(w, r, "query_failed", 355.53, 12000, false)
+				default:
+					t.Errorf("unexpected request for %s", mode)
+				}
+			}))
+			defer core.Close()
+			d := preopenDeps(t, "us", core.URL)
+			d.RetainedHistory = nil
+			d.OrderAuthority.Calendar = n6Calendar{state: map[string]string{"regular": "KnownOpen"}}
+			start, _ := time.Parse(time.RFC3339, "2026-11-12T15:30:00Z")
+			perFailed := int32(1)
+			switch mode {
+			case "health_empty":
+				perFailed = 5 // every search window is asked
+			case "cancel":
+				perFailed = 0
+			}
+			for poll := 0; poll < 4; poll++ {
+				stage.Store(int32(poll))
+				now := start.Add(time.Duration(poll) * 6 * time.Second)
+				timeout := 8 * time.Second
+				if mode == "deadline" && poll < 2 {
+					timeout = 100 * time.Millisecond
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), timeout)
+				if mode == "cancel" && poll < 2 {
+					cancel()
+				}
+				q := selectLastKnownPriceFromRecords(ctx, d, "us", "regular", "AAPL", priorMatrixLive("us", "AAPL", now), now, nil, nil, true)
+				cancel()
+				raw, _ := json.Marshal(q)
+				want := (int32(poll) + 1) * perFailed
+				if poll >= 2 {
+					want = 2*perFailed + 1
+				}
+				if calls.Load() != want {
+					t.Errorf("poll %d: daily queries %d, want %d (failure kept or recovery not reused): %s", poll, calls.Load(), want, raw)
+				}
+				if poll < 2 && !q.QueryFailed {
+					t.Errorf("poll %d: failed lookup reported as normal: %s", poll, raw)
+				}
+				if poll >= 2 && (q.QueryFailed || q.PreviousClose == nil || *q.PreviousClose != 360 || q.PreviousCloseDate != "2026-11-11") {
+					t.Errorf("poll %d: recovery not visible: %s", poll, raw)
+				}
+			}
+		})
+	}
+}
+
+// Which daily answers are kept as observations: answer health x the rows it
+// carried. Kept = a second lookup inside the lifetime asks nothing. Only a
+// healthy (or gap) completed search is kept; query_failed is a failure (flag,
+// never kept), unverified is never kept and not a failure — the chart paths'
+// split. reason "" = a close was found in the rows (existing search rule).
+func TestDailyLookupKeepRuleByHealthAndRows(t *testing.T) {
+	settled, _ := time.Parse(time.RFC3339, "2026-11-11T21:00:00Z")
+	rows := map[string]func() []chartCacheBar{
+		"none": func() []chartCacheBar { return []chartCacheBar{} },
+		"zero_volume_prior": func() []chartCacheBar {
+			b := preopenBar("2026-11-11T00:00:00Z", 355.53, 0)
+			b.State, b.Settlement = "Closed", settled.Unix()
+			return []chartCacheBar{b}
+		},
+		"eligible_prior": func() []chartCacheBar {
+			b := preopenBar("2026-11-11T00:00:00Z", 355.53, 12000)
+			b.State, b.Settlement = "Closed", settled.Unix()
+			return []chartCacheBar{b}
+		},
+		"forming_current_only": func() []chartCacheBar {
+			b := preopenBar("2026-11-12T00:00:00Z", 356, 100)
+			b.State, b.CurrentBar, b.Settlement = "Forming", true, settled.Add(24*time.Hour).Unix()
+			return []chartCacheBar{b}
+		},
+		"unverified_prior": func() []chartCacheBar {
+			b := preopenBar("2026-11-11T00:00:00Z", 355.53, 12000)
+			b.State, b.Settlement = "Unverified", settled.Unix()
+			return []chartCacheBar{b}
+		},
+	}
+	for _, health := range []string{"healthy", "gap", "unverified", "query_failed"} {
+		for _, kind := range []string{"none", "zero_volume_prior", "eligible_prior", "forming_current_only", "unverified_prior"} {
+			health, kind := health, kind
+			t.Run(health+"/"+kind, func(t *testing.T) {
+				var calls atomic.Int32
+				core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
+					var in struct {
+						Key  chartCacheKey `json:"key"`
+						AsOf string        `json:"as_of"`
+					}
+					_ = json.NewDecoder(r.Body).Decode(&in)
+					_ = json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "LS", Health: health, ProviderCalls: 1, Bars: rows[kind]()})
+				}))
+				defer core.Close()
+				d := preopenDeps(t, "us", core.URL)
+				at, _ := time.Parse(time.RFC3339, "2026-11-12T15:30:00Z")
+				holding := portfoliomodel.Holding{Market: "us", Symbol: "AAPL", Exchange: "NAS"}
+				_, _, _, _, reason, failed := d.projectionCloses.dailyObserved(context.Background(), d, holding, "regular", "2026-11-12", "", false, at, false)
+				first := calls.Load()
+				_, _, _, _, again, againFailed := d.projectionCloses.dailyObserved(context.Background(), d, holding, "regular", "2026-11-12", "", false, at.Add(6*time.Second), false)
+				kept := calls.Load() == first
+				found := kind == "zero_volume_prior" || kind == "eligible_prior" || kind == "unverified_prior"
+				wantReason := "history_search_call_budget_exhausted"
+				if found {
+					wantReason = ""
+				}
+				if health == "query_failed" {
+					wantReason = "history_provider_query_failed"
+					if found {
+						wantReason = ""
+					}
+				}
+				wantKept := health == "healthy" || health == "gap"
+				if testing.Verbose() {
+					t.Logf("KEEP_RULE health=%s rows=%s queries=%d kept=%v reason=%q failed=%v", health, kind, first, kept, reason, failed)
+				}
+				if kept != wantKept || reason != wantReason || failed != (health == "query_failed") || again != reason || againFailed != failed && !kept {
+					t.Errorf("health=%s rows=%s: kept=%v reason=%q failed=%v (again %q/%v), want kept=%v reason=%q failed=%v", health, kind, kept, reason, failed, again, againFailed, wantKept, wantReason, health == "query_failed")
+				}
+			})
+		}
+	}
 }

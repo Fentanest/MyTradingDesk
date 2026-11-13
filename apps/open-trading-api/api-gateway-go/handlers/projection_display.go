@@ -522,27 +522,28 @@ func projectionDailyValue(parent context.Context, deps *Deps, holding portfoliom
 	return date, close, bars, reason
 }
 
-// projectionDailySearch also reports whether every answer was healthy (no page
-// carried the core's provider-failure health), so a completed search without a
-// candidate can be told apart from one the provider could not answer.
-func projectionDailySearch(parent context.Context, deps *Deps, holding portfoliomodel.Holding, axis, end, requireDate string, before bool, at time.Time, includeCurrent bool) (string, float64, []chartCacheBar, string, bool) {
+// projectionDailySearch also reports the worst answer health it saw:
+// "query_failed" (the core could not ask the provider), "unverified" (an
+// incomplete or unverifiable answer), or "" — the same split the chart paths use
+// for caching (market_chart_series.go) and failure display (chartCacheFacts).
+func projectionDailySearch(parent context.Context, deps *Deps, holding portfoliomodel.Holding, axis, end, requireDate string, before bool, at time.Time, includeCurrent bool) (string, float64, []chartCacheBar, string, string) {
 	endDate, err := time.Parse("2006-01-02", end)
 	if err != nil {
-		return "", 0, nil, "history_date_invalid", false
+		return "", 0, nil, "history_date_invalid", ""
 	}
 	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 	defer cancel()
 	const pageDays, maxPages = 90, 24
-	used, previousDays, healthy := 0, 0, true
+	used, previousDays, degraded := 0, 0, ""
 	for days := 30; ; days *= 3 {
 		if ctx.Err() != nil {
-			return "", 0, nil, "history_search_time_budget_exhausted", false
+			return "", 0, nil, "history_search_time_budget_exhausted", degraded
 		}
 		if days > (maxPages-used)*pageDays {
 			days = (maxPages - used) * pageDays
 		}
 		if days <= previousDays {
-			return "", 0, nil, "history_search_call_budget_exhausted", healthy
+			return "", 0, nil, "history_search_call_budget_exhausted", degraded
 		}
 		from := endDate.AddDate(0, 0, 1-days).Format("2006-01-02")
 		if requireDate != "" && from < requireDate {
@@ -551,16 +552,18 @@ func projectionDailySearch(parent context.Context, deps *Deps, holding portfolio
 		history, failure := projectionDailyHistoryQuery(ctx, deps, holding, axis, from, end, at)
 		if failure != "" {
 			if ctx.Err() != nil {
-				return "", 0, nil, "history_search_time_budget_exhausted", false
+				return "", 0, nil, "history_search_time_budget_exhausted", degraded
 			}
-			return "", 0, nil, failure, false
+			return "", 0, nil, failure, degraded
 		}
 		if includeCurrent && history.ProviderCalls > 0 && history.Health != "query_failed" {
 			for i := range history.Bars {
 				history.Bars[i].observedAt = &history.AsOf
 			}
 		}
-		healthy = healthy && history.Health != "query_failed"
+		if history.Health == "query_failed" || history.Health == "unverified" && degraded == "" {
+			degraded = history.Health
+		}
 		used += max((days+pageDays-1)/pageDays, history.ProviderCalls)
 		var bestDate string
 		var bestClose float64
@@ -572,10 +575,10 @@ func projectionDailySearch(parent context.Context, deps *Deps, holding portfolio
 			}
 		}
 		if bestDate != "" {
-			return bestDate, bestClose, history.Bars, "", healthy
+			return bestDate, bestClose, history.Bars, "", degraded
 		}
 		if requireDate != "" {
-			return "", 0, nil, "required_daily_close_unavailable", false
+			return "", 0, nil, "required_daily_close_unavailable", degraded
 		}
 		previousDays = days
 	}
