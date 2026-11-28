@@ -199,6 +199,9 @@ func withLastIndexObservation(key string, failure fiber.Map) (fiber.Map, bool) {
 	if forming := entry.payload["forming_bars"]; forming != nil {
 		failure["forming_bars"] = forming
 	}
+	if partial := entry.payload["partial_periods"]; partial != nil {
+		failure["partial_periods"] = partial
+	}
 	failure["observed_at"] = entry.payload["observed_at"]
 	failure["stale"] = true
 	failure["stale_reason"] = "조회 실패 · 마지막 확인 " + observedAt
@@ -231,10 +234,11 @@ func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count i
 			"source": "history-cache:LS", "unavailable": true, "candles": []any{},
 			"cache_health": cached.Health, "diagnostic": note, "cache_reason": cached.Reason,
 		}
-		// A failed request keeps the last observation. A core answer that is itself
-		// empty (it reports no bars at all) is not replayed from gateway memory:
-		// missing data is never fabricated (TestClosedIndexHistoryRetainsObservedValues).
-		if note != "" {
+		// A failed request, or a core answer that reports the query itself failed
+		// (health query_failed, the real Year failure form), keeps the last observation.
+		// A genuine empty answer (gap, no data) is not replayed from gateway memory:
+		// missing data is never fabricated.
+		if note != "" || cached.Health == "query_failed" {
 			if kept, ok := withLastIndexObservation(observationKey, failure); ok {
 				return c.JSON(kept)
 			}
@@ -269,26 +273,34 @@ func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count i
 		result["candles"] = []any{}
 		result["display_bars"] = candles
 	}
-	rememberIndexObservation(observationKey, fiber.Map{"candles": candles, "forming_bars": forming}, -time.Second)
-	if displayOnly || !cached.Verified || cached.Health != "healthy" {
-		result["stale"] = true
-		result["stale_reason"] = chartCacheNote(cached.chartCacheResponse)
-	}
 	// A yearly bar built from fewer months than expected keeps its received values
 	// but is labeled a partial value; core marks such a year's continuity slot.
+	var partial []string
 	if timeframe == "1y" {
-		var partial []string
 		for _, slot := range cached.Continuity {
 			if slot.State != "healthy" {
 				partial = append(partial, time.Unix(slot.Ts, 0).UTC().Format("2006"))
 			}
 		}
+	}
+	// Only bars the core actually reported are a new observation. A retained
+	// (display-only) read replays an older value and must not move the observed time.
+	if !displayOnly {
+		kept := fiber.Map{"candles": candles, "forming_bars": forming}
 		if len(partial) > 0 {
-			result["partial_periods"] = partial
-			if result["stale"] != true {
-				result["stale"] = true
-				result["stale_reason"] = "연봉 " + strings.Join(partial, "·") + " 은(는) 받은 월봉만으로 만든 부분값입니다(일부 월 누락)"
-			}
+			kept["partial_periods"] = partial
+		}
+		rememberIndexObservation(observationKey, kept, -time.Second)
+	}
+	if displayOnly || !cached.Verified || cached.Health != "healthy" {
+		result["stale"] = true
+		result["stale_reason"] = chartCacheNote(cached.chartCacheResponse)
+	}
+	if len(partial) > 0 {
+		result["partial_periods"] = partial
+		if result["stale"] != true {
+			result["stale"] = true
+			result["stale_reason"] = "연봉 " + strings.Join(partial, "·") + " 은(는) 받은 월봉만으로 만든 부분값입니다(일부 월 누락)"
 		}
 	}
 	return c.JSON(result)
