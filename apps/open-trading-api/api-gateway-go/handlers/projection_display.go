@@ -535,6 +535,11 @@ func projectionDailySearch(parent context.Context, deps *Deps, holding portfolio
 	defer cancel()
 	const pageDays, maxPages = 90, 24
 	used, previousDays, degraded := 0, 0, ""
+	// Rows of the last answer: a search that ends without a candidate still
+	// passes on what it observed (a first trading day's forming row and its
+	// finality boundary), for the cache's boundary rule; callers read rows only
+	// when no reason is set.
+	var observed []chartCacheBar
 	for days := 30; ; days *= 3 {
 		if ctx.Err() != nil {
 			return "", 0, nil, "history_search_time_budget_exhausted", degraded
@@ -543,7 +548,7 @@ func projectionDailySearch(parent context.Context, deps *Deps, holding portfolio
 			days = (maxPages - used) * pageDays
 		}
 		if days <= previousDays {
-			return "", 0, nil, "history_search_call_budget_exhausted", degraded
+			return "", 0, observed, "history_search_call_budget_exhausted", degraded
 		}
 		from := endDate.AddDate(0, 0, 1-days).Format("2006-01-02")
 		if requireDate != "" && from < requireDate {
@@ -564,6 +569,7 @@ func projectionDailySearch(parent context.Context, deps *Deps, holding portfolio
 		if history.Health == "query_failed" || history.Health == "unverified" && degraded == "" {
 			degraded = history.Health
 		}
+		observed = history.Bars
 		used += max((days+pageDays-1)/pageDays, history.ProviderCalls)
 		var bestDate string
 		var bestClose float64
