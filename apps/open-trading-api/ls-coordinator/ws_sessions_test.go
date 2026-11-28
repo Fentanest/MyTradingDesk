@@ -38,6 +38,14 @@ func TestWSSessionsKeepOneDurableLimitAcrossOwnersAndBoots(t *testing.T) {
 	apply(call("reserve", "ls-market-feed", "0", 1, false), 0, false) // Core boot is still unconfirmed.
 	apply(call("start", "core-engine", "", 0, false), 0, true)
 	apply(call("reserve", "ls-market-feed", "0", 1, false), 1, true)
+	// Spare capacity cannot replace the live revision of the same slot.
+	rejected, err := r.Apply(call("reserve", "ls-market-feed", "0", 2, false))
+	if err == nil || err.Error() != "socket_close_unconfirmed" || rejected.Occupied != 1 || len(rejected.Slots) != 1 {
+		t.Fatalf("new revision before close: view=%+v err=%v", rejected, err)
+	}
+	if slot := rejected.Slots[0]; slot.Caller != "ls-market-feed" || slot.Slot != "0" || slot.Revision != 1 || slot.State != "reserved" {
+		t.Fatalf("live revision changed: %+v", slot)
+	}
 	apply(call("reserve", "core-engine", "fills", 1, false), 2, true)
 	apply(call("reserve", "ls-market-feed", "1", 2, false), 3, true)
 	apply(call("reserve", "ls-market-feed", "1", 2, false), 3, true) // Lost reply: no fourth grant.

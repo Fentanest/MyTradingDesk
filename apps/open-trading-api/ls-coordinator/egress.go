@@ -228,6 +228,8 @@ func NewEgress(coordinator *Coordinator, dataRoot string) (*Egress, error) {
 	}
 	egress.pool = newProdCredentialState(egress.appKey, egress.appSecret)
 	coordinator.setPool(egress.pool)
+	// LS limits sessions per app key. All WTS sockets use this PROD key:
+	// wsTokenForKey explicitly rejects every other key.
 	egress.wsSessions, err = newWSSessions(coordinator, keyFingerprint(egress.appKey))
 	if err != nil {
 		return nil, err
