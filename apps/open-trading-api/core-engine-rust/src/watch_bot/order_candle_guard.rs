@@ -197,7 +197,7 @@ impl Inputs {
                 date = previous.ok_or("봉 신선도 미확인 · 날짜 범위 오류")?;
             };
             let bar = input.candles.iter().find(|c| c.ts == required);
-            if !bar.is_some_and(|c| crate::history_cache::valid_bar(c)) {
+            if !bar.is_some_and(crate::history_cache::valid_bar) {
                 return Err(format!("봉 신선도 미확인 · {}/{} 필요한 최근 완성봉 {required} 없음·손상 · 주문 전송 안 됨", input.target, input.timeframe));
             }
         }

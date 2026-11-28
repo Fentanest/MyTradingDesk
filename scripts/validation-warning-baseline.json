@@ -18,9 +18,19 @@
         "clippy::map_entry": 1,
         "clippy::needless_borrows_for_generic_args": 3,
         "clippy::needless_range_loop": 13,
-        "clippy::too_many_arguments": 36,
+        "clippy::too_many_arguments": 37,
         "clippy::unnecessary_map_or": 1
-      }
+      },
+      "warning_count_justifications": [
+        {
+          "code": "clippy::too_many_arguments",
+          "file": "src/watch_bot/evaluation.rs",
+          "symbol": "cancel_broker_stop",
+          "increase": 1,
+          "purpose": "인자8개(root/client/mode/credentials/account/product/order/org). C1 private 증거 root와 취소할 계좌·원번호의 명시 전달을 보존한다. Clippy만 위해 취소 인터페이스와 호출부를 바꾸지 않는다. N23-KIS-ORDER-TR-UNIFY/prompt.txt의 TR·취소 공용 경계 정리 때 함께 묶을 대상이다.",
+          "release_condition": "N23의 현금·신용·정정취소 공용 API에서 이 signature를 정리해 진단이 사라지면 37→36 및 이 사유를 제거한다."
+        }
+      ]
     },
     {
       "tool": "ruff",

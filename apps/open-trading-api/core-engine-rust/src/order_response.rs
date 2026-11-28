@@ -216,10 +216,10 @@ impl Contract {
         );
         for p in &c.profiles {
             anyhow::ensure!(
-                !p.name.is_empty()
-                    && !p.provider.is_empty()
-                    && !(p.paths.is_empty() && p.trs.is_empty())
-                    && p.identifier.min_length >= 1
+                !(p.name.is_empty()
+                    || p.provider.is_empty()
+                    || (p.paths.is_empty() && p.trs.is_empty())
+                    || p.identifier.min_length < 1)
                     && (p.identifier.max_length == 0
                         || p.identifier.max_length >= p.identifier.min_length),
                 "invalid order response profile"
@@ -669,9 +669,6 @@ impl ResponseError {
             }
         }
         decision.error_json()
-    }
-    pub(crate) fn json(&self) -> Value {
-        self.decision.error_json()
     }
 }
 
