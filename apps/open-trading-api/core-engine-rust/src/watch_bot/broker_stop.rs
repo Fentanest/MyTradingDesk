@@ -151,7 +151,10 @@ impl Preflight {
                                 && proof.division == self.stop.exchange_division
                         })
                 }
-                "kiwoom" => self.order_type == "28" && matches!(self.stop.venue.as_str(), "KRX" | "NXT"),
+                "kiwoom" => {
+                    matches!(self.order_type.trim(), "스톱지정가" | "stop_limit")
+                        && matches!(self.stop.venue.as_str(), "KRX" | "NXT")
+                }
                 _ => false,
             }
             && row.broker_stop_order_no.as_ref() == Some(&self.stop.order_no)
@@ -269,6 +272,18 @@ pub(in crate::watch_bot) struct Cycle<'a> {
     pub costs: &'a super::super::cost_schedule::JobCostPolicy,
 }
 
+const STOP_SAVE_ERROR: &str = "보호 주문 상태 저장 실패 · ";
+
+pub(in crate::watch_bot) fn record_symbol_failure(row: &mut WatchBotStockRuntime, error: String) -> Result<(), String> {
+    if error.starts_with(STOP_SAVE_ERROR) || super::super::workspace::is_stale_job_commit_error(&error) {
+        return Err(error);
+    }
+    tracing::warn!(symbol = %row.code, %error, "watch-bot stop reconciliation blocked");
+    row.last_order_status = Some("broker_stop_reconciliation_blocked".into());
+    row.last_order_message = Some(error);
+    Ok(())
+}
+
 impl Cycle<'_> {
     fn date(&self) -> String {
         super::super::order_candle_guard::now().with_timezone(&chrono_tz::Asia::Seoul).format("%Y%m%d").to_string()
@@ -282,11 +297,19 @@ impl Cycle<'_> {
         row: &WatchBotStockRuntime,
     ) -> Result<(), String> {
         if !job.stocks.iter().any(|stored| stored.code.eq_ignore_ascii_case(&row.code)) {
-            return Err("보호 주문을 저장할 종목 상태가 없습니다".into());
+            return Err(format!("{STOP_SAVE_ERROR}보호 주문을 저장할 종목 상태가 없습니다"));
         }
         super::super::protect_ledger::copy_runtime_projection(job, row);
-        *revision =
-            manager.persist_broker_stop_transition(&self.gateway, self.workspace_kind, *revision, job.clone()).await?;
+        *revision = manager
+            .persist_broker_stop_transition(&self.gateway, self.workspace_kind, *revision, job.clone())
+            .await
+            .map_err(|error| {
+                if super::super::workspace::is_stale_job_commit_error(&error) {
+                    error
+                } else {
+                    format!("{STOP_SAVE_ERROR}{error}")
+                }
+            })?;
         job.runtime.state_revision = *revision;
         Ok(())
     }
@@ -342,7 +365,13 @@ impl Cycle<'_> {
             "input_valid_until_utc": (!orphan).then_some(valid_until),
             "purpose": if orphan { "orphan_cancel" } else { "dependent_stop_cancel" },
         });
-        self.register(&command, &state.cancel_operation_id, &scope).await?;
+        if let Err(error) = self.register(&command, &state.cancel_operation_id, &scope).await {
+            if !orphan {
+                return Err(error);
+            }
+            tracing::warn!(operation = %state.cancel_operation_id, %error, "orphan stop cancellation registration failed");
+            state.reason = Some("orphan_cancel_registration_failed".into());
+        }
         row.broker_stop_protection = Some(state.clone());
         self.save(manager, job, revision, row).await?;
         if !orphan && super::super::order_candle_guard::now().timestamp() >= valid_until {
@@ -460,6 +489,12 @@ impl Cycle<'_> {
                     && !state.signal_key.is_empty()
                     && super::super::order_candle_guard::now().timestamp() >= state.input_valid_until_utc
                 {
+                    // Keep applied accounting and its receipt together even if
+                    // registration of the local NoSend record is unavailable.
+                    if row.broker_stop_protection.as_ref() != Some(&state) {
+                        row.broker_stop_protection = Some(state.clone());
+                        self.save(manager, job, revision, row).await?;
+                    }
                     let id = super::super::reconcile::new_attempt_id()?;
                     let proof: Value = serde_json::from_str(&super::super::order_candle_guard::expired_denial())
                         .map_err(|error| error.to_string())?;
@@ -498,6 +533,14 @@ impl Cycle<'_> {
             {
                 super::super::reconcile::bind_live_order_intent(&mut job.fills, operation, &observation.order_no)?;
                 state.phase = Phase::Terminal;
+            }
+            Phase::RestorePending
+                if observation.receipt_operation_id.as_deref() == Some(operation)
+                    && observation.receipt.as_ref().is_some_and(|receipt| {
+                        matches!(order_outcome::outcome(receipt), Outcome::NotSent | Outcome::Rejected(_))
+                    }) =>
+            {
+                Self::record_restore_failure(&mut state, observation.receipt.as_ref().unwrap());
             }
             Phase::RestorePending
                 if observation.verified(operation, &scope, &row.code)
@@ -672,6 +715,22 @@ impl Cycle<'_> {
         ack: &OwnerAck,
         remaining: u64,
     ) -> Result<(), String> {
+        let mut accounted = job.clone();
+        let mut projection = row.clone();
+        self.apply_accounting_checked(&mut accounted, &mut projection, state, ack, remaining)?;
+        *job = accounted;
+        *row = projection;
+        Ok(())
+    }
+
+    fn apply_accounting_checked(
+        &self,
+        job: &mut WatchBotPersistedJob,
+        row: &mut WatchBotStockRuntime,
+        state: &State,
+        ack: &OwnerAck,
+        remaining: u64,
+    ) -> Result<(), String> {
         if !ownership::ownership_ready(job) {
             return Err("보호 주문 체결의 작업 소유를 확인할 수 없습니다".into());
         }
@@ -802,13 +861,16 @@ impl Cycle<'_> {
         stop.order_no = order.into();
         stop.organization_no = org.into();
         let quantity = ack.cancelled_quantity.ok_or("보호 주문 취소량 미확인")?;
+        stop.ordered = quantity;
         let mut fill = self.ledger(row, &stop, id, quantity);
         fill.cancel_operation_id = Some(state.cancel_operation_id.clone());
         job.fills.insert(0, fill);
         row.broker_stop_order_no = Some(order.into());
         row.broker_stop_org_no = Some(org.into()).filter(|org: &String| !org.is_empty());
+        state.stop = stop;
         state.phase = Phase::Active;
         state.reason = None;
+        state.waiting_for_session = false;
         Ok(())
     }
 
@@ -857,20 +919,23 @@ impl Cycle<'_> {
                 let org = super::super::evaluation::extract_broker_org_no(&payload).unwrap_or_default();
                 self.activate(job, row, &mut state, &id, &org)?;
             }
-            Err(error) => match order_outcome::error_outcome(&error) {
-                Outcome::NotSent => {
-                    state.phase = Phase::RestoreDue;
-                    state.reason = denial(&error);
+            Err(error) => {
+                if let Ok(receipt) = crate::n18_order_guard::strict_json(error.as_bytes()) {
+                    Self::record_restore_failure(&mut state, &receipt);
                 }
-                Outcome::Rejected(rejected) => {
-                    state.phase = Phase::RestoreDue;
-                    state.reason = Some(if rejected.code.is_empty() { rejected.reason } else { rejected.code });
-                }
-                _ => {}
-            },
+            }
         }
         row.broker_stop_protection = Some(state);
         self.save(manager, job, revision, row).await
+    }
+    fn record_restore_failure(state: &mut State, receipt: &Value) {
+        let reason = match order_outcome::outcome(receipt) {
+            Outcome::NotSent => order_outcome::denial_code(receipt),
+            Outcome::Rejected(rejected) => Some(if rejected.code.is_empty() { rejected.reason } else { rejected.code }),
+            _ => return,
+        };
+        state.phase = Phase::RestoreDue;
+        state.reason = reason;
     }
 }
 

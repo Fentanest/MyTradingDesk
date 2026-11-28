@@ -180,7 +180,10 @@ async fn cancellation_ack_preserves_stop_and_restart_only_restores_after_proof()
         routing::post,
         Json, Router,
     };
-    use std::sync::{Arc, Mutex};
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    };
 
     let _consent = MockLiveConsent::enable();
     let root = std::env::temp_dir().join(format!(
@@ -213,16 +216,13 @@ async fn cancellation_ack_preserves_stop_and_restart_only_restores_after_proof()
     let root_path = root.to_str().unwrap();
     let calls = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
     let facts = Arc::new(Mutex::new(None::<Value>));
+    let register_available = Arc::new(AtomicBool::new(true));
     let app = Router::new()
         .route("/internal/watch-bot/stop/:action", post(
-            |Path(action): Path<String>, AxumState((calls, facts, root)): AxumState<(
-                Arc<Mutex<Vec<(String, Value)>>>, Arc<Mutex<Option<Value>>>, String,
+            |Path(action): Path<String>, AxumState((calls, facts, root, register_available)): AxumState<(
+                Arc<Mutex<Vec<(String, Value)>>>, Arc<Mutex<Option<Value>>>, String, Arc<AtomicBool>,
             )>, Json(body): Json<Value>| async move {
-                let restore_count = {
-                    let mut calls = calls.lock().unwrap();
-                    calls.push((action.clone(), body.clone()));
-                    calls.iter().filter(|(action, _)| action == "stop_restore").count()
-                };
+                calls.lock().unwrap().push((action.clone(), body.clone()));
                 Json(match action.as_str() {
                     "preflight" => {
                         let mut stop = pending().stop;
@@ -234,7 +234,8 @@ async fn cancellation_ack_preserves_stop_and_restart_only_restores_after_proof()
                         "kis_exchange":{"excg_id_dvsn_cd":"KRX","excg_dvsn_cd":"02","excg_id_dvsn_name":"한국거래소"},
                         })
                     }
-                    "register" => json!({"scope":body["scope"],"operation_id":body["operation_id"],"registered":true}),
+                    "register" | "registration" => json!({"scope":body["scope"],"operation_id":body["operation_id"],
+                        "registered":register_available.load(Ordering::SeqCst)}),
                     "dependent_stop_cancel" | "orphan_cancel" => order_outcome::fixture_accepted(
                         "kiwoom", "kt10000", br#"{"return_code":0,"ord_no":"2345678"}"#),
                     "reconcile" => facts.lock().unwrap().clone().expect("reconciliation fixture"),
@@ -245,18 +246,12 @@ async fn cancellation_ack_preserves_stop_and_restart_only_restores_after_proof()
                         let protection = saved.jobs[0].stocks[0].broker_stop_protection.as_ref().unwrap();
                         assert_eq!(protection.phase, Phase::RestorePending);
                         assert_eq!(serde_json::to_value(&protection.consumed_permit).unwrap(), body["permit"]);
-                        if restore_count == 1 {
-                            let decision = crate::order_response::classify(
-                                "kiwoom", "", "kt10000", 200, br#"{"return_code":1}"#, true);
-                            assert_eq!(decision.outcome, crate::order_response::REJECTED);
-                            return Json(json!({"kiwoom":{"_order_response": decision}}));
-                        }
                         json!({"sent": null})
                     }
                     _ => panic!("unexpected action {action}"),
                 })
             }
-        )).with_state((calls.clone(), facts.clone(), root_path.to_string()));
+        )).with_state((calls.clone(), facts.clone(), root_path.to_string(), register_available.clone()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -326,6 +321,12 @@ async fn cancellation_ack_preserves_stop_and_restart_only_restores_after_proof()
     let fills = accounting.fills.iter().filter(|fill| fill.is_broker_stop_ledger).collect::<Vec<_>>();
     assert_eq!(fills.len(), 1);
     assert_eq!((fills[0].quantity, fills[0].gross_amount), (5, Some(504)));
+    let mut partial_restore = chain.clone();
+    partial_restore.restore_attempt_id = Some("restored-partial".into());
+    partial_restore.owner_ack = Some(OwnerAck { cancelled_quantity: Some(5), ..second });
+    cycle.activate(&mut accounting, &mut owned_row, &mut partial_restore, "set-5", "00222").unwrap();
+    assert_eq!((partial_restore.stop.order_no.as_str(), partial_restore.stop.ordered), ("set-5", 5));
+    assert_eq!(accounting.fills[0].submitted_quantity, Some(5));
 
     let start: DateTime<Utc> = "2026-11-12T01:00:00Z".parse().unwrap();
     let manager = &state.watch_bot;
@@ -374,13 +375,39 @@ async fn cancellation_ack_preserves_stop_and_restart_only_restores_after_proof()
                 .recover(&restart.watch_bot, &mut recovered, &mut recovered_revision, &mut recovered_row, true)
                 .await
                 .unwrap();
-            assert_eq!(recovered_row.broker_stop_protection.as_ref().unwrap().phase, Phase::RestoreDue);
-            cycle
-                .recover(&restart.watch_bot, &mut recovered, &mut recovered_revision, &mut recovered_row, true)
-                .await
-                .unwrap();
+            assert_eq!(recovered_row.broker_stop_protection.as_ref().unwrap().phase, Phase::RestorePending);
         })
         .await;
+    assert_eq!(post_count("stop_restore"), 1);
+    let pending_attempt = recovered_row.broker_stop_protection.as_ref().unwrap();
+    assert_eq!(pending_attempt.phase, Phase::RestorePending);
+    let attempt_id = pending_attempt.restore_attempt_id.clone().unwrap();
+    let decision = crate::order_response::classify("kiwoom", "", "kt10000", 200, br#"{"return_code":1}"#, true);
+    assert_eq!(decision.outcome, crate::order_response::REJECTED);
+    let mut receipt = sample.clone();
+    receipt["input"]["operation_id"] = attempt_id.clone().into();
+    receipt["receipt_operation_id"] = "different-attempt".into();
+    receipt["receipt"] = json!({"kiwoom":{"_order_response": decision}});
+    *facts.lock().unwrap() = Some(receipt.clone());
+    TEST_CANDLE_NOW
+        .scope(
+            start,
+            cycle.recover(&restart.watch_bot, &mut recovered, &mut recovered_revision, &mut recovered_row, true),
+        )
+        .await
+        .unwrap();
+    assert_eq!(recovered_row.broker_stop_protection.as_ref().unwrap().phase, Phase::RestorePending);
+    receipt["receipt_operation_id"] = attempt_id.into();
+    *facts.lock().unwrap() = Some(receipt);
+    TEST_CANDLE_NOW
+        .scope(
+            start,
+            cycle.recover(&restart.watch_bot, &mut recovered, &mut recovered_revision, &mut recovered_row, true),
+        )
+        .await
+        .unwrap();
+    assert_eq!(recovered_row.broker_stop_protection.as_ref().unwrap().phase, Phase::RestoreDue);
+    assert_eq!(recovered_row.broker_stop_protection.as_ref().unwrap().reason.as_deref(), Some("1"));
     assert_eq!(post_count("stop_restore"), 1);
     let rejected = recovered_row.broker_stop_protection.as_ref().unwrap();
     sample["session_open"] = false.into();
@@ -478,6 +505,30 @@ async fn cancellation_ack_preserves_stop_and_restart_only_restores_after_proof()
         (Some(10), Some(93), Some(92))
     );
     assert_eq!(recovered_row.broker_stop_order_no.as_deref(), Some("3456789"));
+    let active = recovered_row.broker_stop_protection.as_ref().unwrap();
+    assert_eq!(
+        (active.stop.order_no.as_str(), active.stop.organization_no.as_str(), active.stop.ordered),
+        ("3456789", "00123", 10)
+    );
+    register_available.store(false, Ordering::SeqCst);
+    TEST_CANDLE_NOW
+        .scope(start, async {
+            assert!(cycle
+                .cancel(
+                    &restart.watch_bot,
+                    &mut recovered,
+                    &mut recovered_revision,
+                    &mut recovered_row,
+                    "exit",
+                    start.timestamp() + 30,
+                    false
+                )
+                .await
+                .is_err());
+        })
+        .await;
+    assert_eq!(post_count("dependent_stop_cancel"), 1);
+    assert_eq!(recovered_row.broker_stop_order_no.as_deref(), Some("3456789"));
     TEST_CANDLE_NOW
         .scope(start + chrono::Duration::seconds(2), async {
             cycle
@@ -495,6 +546,11 @@ async fn cancellation_ack_preserves_stop_and_restart_only_restores_after_proof()
         })
         .await;
     assert_eq!(post_count("orphan_cancel"), 1);
+    assert_eq!(
+        recovered_row.broker_stop_protection.as_ref().unwrap().reason.as_deref(),
+        Some("orphan_cancel_registration_failed")
+    );
+    register_available.store(true, Ordering::SeqCst);
     let orphan = calls.lock().unwrap().iter().find(|(action, _)| action == "orphan_cancel").unwrap().1.clone();
     assert!(orphan["input_valid_until_utc"].is_null());
     // Separate replay root for the physical SELL crash window. The workspace
@@ -587,4 +643,49 @@ async fn cancellation_ack_preserves_stop_and_restart_only_restores_after_proof()
     assert_eq!(post_count("stop_restore"), 2);
 
     server.abort();
+}
+
+#[tokio::test]
+async fn real_evaluation_preserves_accepted_and_expired_sell_dispositions() {
+    use super::super::super::order_candle_guard::{run_stop_evaluation_fixture, StopEvaluation};
+    for case in [StopEvaluation::Accepted, StopEvaluation::ExpiredAtDispatch] {
+        run_stop_evaluation_fixture(case).await;
+    }
+}
+
+#[test]
+fn verified_restore_nosend_closes_the_attempt_and_keeps_protection_due() {
+    let mut state = pending();
+    state.phase = Phase::RestorePending;
+    state.restore_attempt_id = Some("restore-1".into());
+    let receipt = json!({"sent":false,"blocked":true,"code":"order_session_ended",
+        "message":"fixture close","phase":"admission_rejected"});
+    Cycle::record_restore_failure(&mut state, &receipt);
+    assert_eq!(state.phase, Phase::RestoreDue);
+    assert_eq!(state.restore_attempt_id.as_deref(), Some("restore-1"));
+    assert_eq!(state.reason.as_deref(), Some("order_session_ended"));
+}
+
+#[test]
+fn kiwoom_preflight_uses_the_query_stop_label() {
+    let state = pending();
+    let row = WatchBotStockRuntime {
+        code: "005930".into(),
+        broker_stop_order_no: Some(state.stop.order_no.clone()),
+        ..Default::default()
+    };
+    for (label, expected) in [("스톱지정가", true), ("stop_limit", true), ("28", false), ("보통", false), ("00", false)]
+    {
+        let candidate: Preflight = serde_json::from_value(json!({"scope":"scope","trading_date":state.trading_date,
+            "symbol":"005930","side":"SELL","order_type":label,"stop":state.stop,"evidence_ref":"fixture:ka10075",
+            "possible_qty":10,"complete":true}))
+        .unwrap();
+        assert_eq!(candidate.proves("scope", &row, "kiwoom"), expected, "{label}");
+    }
+}
+
+#[tokio::test]
+async fn one_symbol_preflight_failure_does_not_stop_other_symbols() {
+    use super::super::super::order_candle_guard::{run_stop_evaluation_fixture, StopEvaluation};
+    run_stop_evaluation_fixture(StopEvaluation::PreflightUnavailable).await;
 }

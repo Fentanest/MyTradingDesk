@@ -24,6 +24,26 @@ use crate::graph_runtime::{
 };
 use crate::strategy::Action;
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static TEST_STOP_EGRESS_SAVED: Box<dyn Fn() + Send>;
+}
+
+fn has_job_wide_unresolved_order(job: &WatchBotPersistedJob) -> bool {
+    job.fills.iter().any(|fill| {
+        has_unresolved_live_order_intent(std::slice::from_ref(fill))
+            && !job.stocks.iter().any(|row| {
+                fill.stock_code.eq_ignore_ascii_case(&row.code)
+                    && row.broker_stop_protection.as_ref().is_some_and(|stop| {
+                        stop.phase == super::model::broker_stop::Phase::ExitPending
+                            && stop.exit_attempt_id.is_some()
+                            && stop.exit_attempt_id == fill.client_intent_id
+                            && Some(&stop.cancel_operation_id) == fill.cancel_operation_id.as_ref()
+                    })
+            })
+    })
+}
+
 // Keep the cycle's initialization decision together: legacy ownership replay
 // and later mark-to-market updates must not stand in for this cash boundary.
 fn seed_evaluation_performance(
@@ -740,11 +760,22 @@ impl WatchBotManager {
             },
             workspace_kind, money, costs: &execution_settings.costs,
         };
+        let mut stop_blocked = HashSet::new();
         if !updated.config.dry_run {
             for mut row in updated.stocks.clone() {
                 let allow_restore = !kill_switch && snapshot.runtime.status != "halted";
-                stop_cycle.reconcile_resting(self, &mut updated, &mut expected_revision, &mut row).await?;
-                stop_cycle.recover(self, &mut updated, &mut expected_revision, &mut row, allow_restore).await?;
+                let result = async {
+                    stop_cycle.reconcile_resting(self, &mut updated, &mut expected_revision, &mut row).await?;
+                    stop_cycle.recover(self, &mut updated, &mut expected_revision, &mut row, allow_restore).await
+                }.await;
+                if let Err(error) = result {
+                    broker_stop::record_symbol_failure(&mut row, error)?;
+                    stop_blocked.insert(row.code.to_uppercase());
+                    super::protect_ledger::copy_runtime_projection(&mut updated, &row);
+                }
+            }
+            if !stop_blocked.is_empty() {
+                super::ownership::sync_job_runtime(&mut updated, &state.data_root);
             }
         }
         let mut close_transition = None::<(WatchBotRuntimeEventEnvelope, u64)>;
@@ -755,7 +786,7 @@ impl WatchBotManager {
                 &order_history,
                 if money.is_us() { "us" } else { "kr" },
             );
-            if has_unresolved_live_order_intent(&updated.fills) {
+            if has_job_wide_unresolved_order(&updated) {
                 set_runtime_checkpoint(
                     &mut updated.runtime,
                     "order_intent_reconciliation_blocked",
@@ -1247,6 +1278,9 @@ impl WatchBotManager {
                 let row = &mut next_rows[row_index];
                 let stock_code = row.code.clone();
                 let normalized_code = stock_code.to_uppercase();
+                if stop_blocked.contains(&normalized_code) {
+                    continue;
+                }
                 if protection_only && row.strategy_qty.unwrap_or_default() == 0 {
                     continue;
                 }
@@ -1624,7 +1658,10 @@ impl WatchBotManager {
                     && row.broker_stop_order_no.is_some()
                 {
                     if row.broker_stop_protection.as_ref().is_none_or(|state| !state.blocks_new_intents()) {
-                        stop_cycle.cancel(self, &mut updated, &mut expected_revision, row, "", 0, true).await?;
+                        if let Err(error) = stop_cycle.cancel(self, &mut updated, &mut expected_revision, row, "", 0, true).await {
+                            broker_stop::record_symbol_failure(row, error)?;
+                            stop_blocked.insert(normalized_code.clone());
+                        }
                     }
                     continue;
                 }
@@ -2631,11 +2668,14 @@ impl WatchBotManager {
                 // Candidates were collected before submission. A previous
                 // response in this same cycle may have become unknown; use
                 // the existing durable-intent gate before any next mutation.
-                if !updated.config.dry_run && has_unresolved_live_order_intent(&updated.fills) {
+                if !updated.config.dry_run && has_job_wide_unresolved_order(&updated) {
                     break;
                 }
                 let today = super::portfolio_risk::market_date_key(Utc::now().timestamp(), money);
                 let row = &mut next_rows[candidate.row_index];
+                if stop_blocked.contains(&row.code.to_uppercase()) {
+                    continue;
+                }
                 if matches!(candidate.signal_label, "PROTECTIVE_SELL" | "FORCE_SELL" | "PROTECT_TRAIL" | "PROTECT_PROFIT")
                     && !price_map
                         .get(&candidate.stock_code.to_uppercase())
@@ -3312,11 +3352,18 @@ impl WatchBotManager {
                 if matches!(candidate.side, Side::Sell) && row.broker_stop_order_no.is_some()
                     && row.broker_stop_protection.as_ref().is_none_or(|state| !state.blocks_new_intents())
                 {
-                    let deadline = candle_inputs.valid_until(
-                        &state.data_root, &candidate.stock_code, candle_session, super::order_candle_guard::now(),
-                    )?;
-                    stop_cycle.cancel(self, &mut updated, &mut expected_revision, row, &candidate.signal_key, deadline, false).await?;
-                    stop_cycle.recover(self, &mut updated, &mut expected_revision, row, false).await?;
+                    let result = async {
+                        let deadline = candle_inputs.valid_until(
+                            &state.data_root, &candidate.stock_code, candle_session, super::order_candle_guard::now(),
+                        )?;
+                        stop_cycle.cancel(self, &mut updated, &mut expected_revision, row, &candidate.signal_key, deadline, false).await?;
+                        stop_cycle.recover(self, &mut updated, &mut expected_revision, row, false).await
+                    }.await;
+                    if let Err(error) = result {
+                        broker_stop::record_symbol_failure(row, error)?;
+                        stop_blocked.insert(row.code.to_uppercase());
+                        continue;
+                    }
                     if row.broker_stop_protection.as_ref().is_none_or(|stop| stop.phase != Phase::Ready) {
                         continue;
                     }
@@ -3386,7 +3433,11 @@ impl WatchBotManager {
                         "limit_price": if order_is_limit { limit_price.round().max(1.0) as u64 } else { 0 },
                         "venue": explicit_domestic_venue.as_ref().map(|choice| choice.0.as_str()),
                     });
-                    stop_cycle.register(&command, &intent_id, &scope).await?;
+                    if let Err(error) = stop_cycle.register(&command, &intent_id, &scope).await {
+                        broker_stop::record_symbol_failure(row, error)?;
+                        stop_blocked.insert(row.code.to_uppercase());
+                        continue;
+                    }
                     protected_order = Some(command);
                     stop.phase = Phase::ExitPending;
                     stop.exit_attempt_id = Some(intent_id.clone());
@@ -3528,6 +3579,7 @@ impl WatchBotManager {
                             .await?;
                         if let Some(stop) = row.broker_stop_protection.as_mut().filter(|stop| stop.exit_attempt_id.as_ref() == Some(&intent_id)) {
                             broker_stop::exit_disposition(stop, None, expected_revision);
+                            super::protect_ledger::copy_runtime_projection(&mut updated, row);
                         }
                         bind_live_order_intent(&mut updated.fills, &intent_id, &order_id)?;
                         if let Some(fill) = updated
@@ -3739,6 +3791,7 @@ impl WatchBotManager {
                             .await?;
                         if let Some(stop) = row.broker_stop_protection.as_mut().filter(|stop| stop.exit_attempt_id.as_ref() == Some(&intent_id)) {
                             broker_stop::exit_disposition(stop, Some(&err), egress_revision);
+                            super::protect_ledger::copy_runtime_projection(&mut updated, row);
                         }
                         row.last_order_action = Some(candidate.signal_label.to_string());
                         let outcome = super::order_outcome::error_outcome(&err);
@@ -3775,6 +3828,10 @@ impl WatchBotManager {
                             )
                             .await?;
                     }
+                }
+                #[cfg(test)]
+                if protected_deadline.is_some() {
+                    let _ = TEST_STOP_EGRESS_SAVED.try_with(|inspect| inspect());
                 }
                 if matches!(candidate.side, Side::Buy) {
                     remaining_buy_candidates = remaining_buy_candidates.saturating_sub(1);

@@ -396,5 +396,8 @@ pub(super) async fn send<T>(
 }
 
 #[cfg(test)]
+pub(super) use tests::{run_stop_evaluation_fixture, StopEvaluation};
+
+#[cfg(test)]
 #[path = "order_candle_guard_tests.rs"]
 mod tests;
