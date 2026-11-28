@@ -2,6 +2,7 @@
  * N15-R3-2 — the D forming object is the server envelope, consumed as-is.
  * No browser authority/clock composes it; every response replaces it whole.
  */
+import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";

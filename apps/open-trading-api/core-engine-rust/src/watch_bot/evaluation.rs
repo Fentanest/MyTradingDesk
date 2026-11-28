@@ -4082,7 +4082,7 @@ fn broker_stop_cancel_request(
         orgn_odno: order_no.to_string(),
         // This legacy stop is created by place_broker_stop with explicit KRX.
         excg_id: "KRX".into(),
-        ord_dvsn: "00".to_string(),
+        ord_dvsn: kis_rest::kis_stop_ord_dvsn(),
         rvse_cncl_dvsn_cd: "02".to_string(), // 취소
         qty_all_ord_yn: "Y".to_string(),
         qty: 0,
@@ -4358,6 +4358,9 @@ mod tests {
         assert_eq!(body["EXCG_ID_DVSN_CD"], "KRX");
         assert_eq!(body["ORGN_ODNO"], "123");
         assert_eq!(body["RVSE_CNCL_DVSN_CD"], "02");
+        assert_eq!(body["ORD_DVSN"], "22");
+        assert_eq!(body["QTY_ALL_ORD_YN"], "Y");
+        assert_eq!(body["ORD_QTY"], "0");
     }
 
     #[test]

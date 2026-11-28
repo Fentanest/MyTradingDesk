@@ -1,4 +1,5 @@
 /** Synthetic responses exercise the same display and replacement used by PortfolioPanel. */
+import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import test from "node:test";
 

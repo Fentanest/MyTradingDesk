@@ -1,4 +1,5 @@
 /** U9 synthetic source DTOs: no live provider/prefix evidence is invented. */
+import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { dateEpoch, domesticMinuteEpoch, epochSeconds, domesticDateRange, formatIndexTime, normalizeTimeline, IndexSeriesUnavailable } from "@/lib/boards/index-series";

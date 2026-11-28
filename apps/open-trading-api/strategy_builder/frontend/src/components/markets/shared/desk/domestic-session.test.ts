@@ -4,6 +4,7 @@
  * Rust/Go/desk가 읽는 같은 JSON v3에서 named boundary와 시행일 selector를 해석한다. 숫자 경계가
  * projection에 복제되거나 09:00:30·15:20·15:30·15:40 ±1초가 어긋나면 실패한다.
  */
+import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";

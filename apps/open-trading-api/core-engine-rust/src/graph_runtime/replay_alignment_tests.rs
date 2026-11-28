@@ -113,12 +113,12 @@ fn swint2_auxiliary_index_year_uses_closed_years_only() {
 }
 
 #[test]
-fn daily_base_cannot_see_same_date_us_daily_s1() {
+fn kr_daily_base_sees_us_daily_only_after_both_closes_s1() {
     let root = fixture("s1");
     for direct in [false, true] {
         let plan = plan("spx", "1d", direct, 0);
         let rows = vec![bar(day("2026-10-01"), 100.), bar(day("2026-10-02"), 200.)];
-        for (date, expected) in [("2026-10-02", 0), ("2026-10-05", 1)] {
+        for (date, expected) in [("2026-10-02", 1), ("2026-10-05", 1)] {
             let orders = run(
                 &root,
                 "J",
@@ -142,7 +142,9 @@ fn daily_base_cannot_see_same_date_us_daily_s1() {
             &plan,
         )
         .unwrap();
-        assert_eq!(orders, 0, "missing calendar keeps the same price visibility");
+        // KR stock D becomes available at UTC21:00, after US ET16:00
+        // (UTC20:00 on this date). Calendar absence does not change either clock.
+        assert_eq!(orders, 1, "missing calendar keeps the same price visibility");
     }
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -1,3 +1,4 @@
+import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { krDeskLiveAdapter } from "./kr";
@@ -70,11 +71,13 @@ function installSseEnvironment() {
 
 test("KR orderbook named hb/axis/orderbook/tick events, flush and cleanup", () => {
   const env = installSseEnvironment();
+  // The stream is closed on every path (also a failed assertion) before the globals are restored.
+  let close: (() => void) | null = null;
   try {
     const books: Array<{ price: number; strength: number | null }> = [];
     const down: string[] = [];
     let alive = 0;
-    const close = krDeskLiveAdapter.openOrderbookStream!(
+    close = krDeskLiveAdapter.openOrderbookStream!(
       { code: "005930", session: "NX", timeframe: "1m" },
       (book, strength) => books.push({ price: book.asks.at(-1)?.px ?? 0, strength }),
       (error) => down.push(error),
@@ -97,12 +100,12 @@ test("KR orderbook named hb/axis/orderbook/tick events, flush and cleanup", () =
     assert.match(down.at(-1)!, /거절됨/); // CLOSED의 확정 거절 사유도 유지한다.
     env.run(2000);
     assert.equal(NamedEventSource.instances.length, 2);
-    close();
+    close!();
     env.run(200);
     assert.deepEqual(books, [{ price: 101, strength: 127 }]);
     assert.equal(env.timers.size, 0);
     assert.equal(NamedEventSource.instances[1].closed, true);
-  } finally { env.restore(); }
+  } finally { close?.(); env.restore(); }
 });
 
 test("U20 investor curve has no realtime stream", () => {
@@ -111,10 +114,12 @@ test("U20 investor curve has no realtime stream", () => {
 
 test("U10 actual KR stream keeps auction independent and clears on first reconnect error", () => {
   const env = installSseEnvironment();
+  // The stream is closed on every path (also a failed assertion) before the globals are restored.
+  let close: (() => void) | null = null;
   try {
     const rows: unknown[] = [];
     const books: unknown[] = [];
-    const close = krDeskLiveAdapter.openOrderbookStream!(
+    close = krDeskLiveAdapter.openOrderbookStream!(
       { code: "005930", session: "J", timeframe: "1m" },
       (book) => books.push(book), () => {}, () => {}, (row) => rows.push(row),
     );
@@ -133,6 +138,6 @@ test("U10 actual KR stream keeps auction independent and clears on first reconne
     assert.equal(rows.at(-1), null);
     source.emit("auction", row);
     assert.equal(rows.at(-1), null);
-    close();
-  } finally { env.restore(); }
+    close!();
+  } finally { close?.(); env.restore(); }
 });

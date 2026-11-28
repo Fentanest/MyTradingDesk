@@ -1,3 +1,4 @@
+import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { KR_RANGE_FAILED, KR_VERSION_MISMATCH, NO_KR_AFTER_KEPT, keepKrDailyDisplay, krAfterViewStatus, krDailyDisplay, krResponseBoot, mergeKrDailyDisplay, type KrAfterKept, type KrAnswer, type KrDailyDisplay } from "./kr-daily-display";

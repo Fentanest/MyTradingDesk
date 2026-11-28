@@ -4,7 +4,7 @@ import path from "node:path";
 import { brokerCapabilities } from "../support/broker-capabilities.generated";
 import { test, expect, type Page } from "../support/authenticated";
 test.use({ launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } });
-const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:8080";
+import { gateway } from "../support/require-target";
 const artifactDir = process.env.N13_ARTIFACT_DIR ?? "/tmp/n13-step1-artifacts";
 const json = (body: unknown) => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
 type Fixture = { orderTypes: string[]; capBrokers: string[]; types: Record<string,string[]>; tradingDate: string; scope: string; revision: number; allowed: string[]; calendar: string; membership: string; quoteMode: "live" | "daily_close" | "feed_snapshot"; sends: Record<string, unknown>[]; previews: Record<string, unknown>[]; real: number; api: Set<string>; mocked: Set<string> };

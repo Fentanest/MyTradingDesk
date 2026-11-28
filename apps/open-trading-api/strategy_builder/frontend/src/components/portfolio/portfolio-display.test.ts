@@ -1,3 +1,4 @@
+import "@/test-support/network-isolation";
 import { projectionCostReason } from "./projection-state";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
