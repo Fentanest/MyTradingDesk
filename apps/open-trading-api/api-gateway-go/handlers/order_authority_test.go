@@ -76,6 +76,7 @@ func n6Harness(t *testing.T) (*Deps, *fiber.App, *n6Transport, *time.Time) {
 	d := &Deps{DataRoot: root, LS: lsbroker.NewClient(cfg), Auth: authpkg.NewManager(cfg)}
 	d.OrderAuthority = &OrderAuthority{Calendar: n6Calendar{}, Now: func() time.Time { return now }, Membership: &NxtOrderMembership{snapshot: NxtMembershipSnapshot{MembershipAsOfTradingDate: "20260904", KSPComplete: true, KSDComplete: true, SnapshotRevision: "membership-test", Codes: map[string]bool{"005930": true, "123456": false}}}}
 	app := fiber.New()
+	attachTrustedInputFixture(app, d)
 	RegisterOrders(app.Group("/api/domestic-stock/order"), d)
 	RegisterAccount(app.Group("/api/domestic-stock/account"), d)
 	t.Cleanup(func() {
@@ -98,6 +99,9 @@ func n6Request(t *testing.T, app *fiber.App, path, provider string, body any) (i
 	req.Header.Set("X-Execution-Broker", provider)
 	req.Header.Set("X-Execution-Profile", "prod")
 	req.Header.Set("X-Confirm-Live", "yes")
+	if strings.Contains(path, "/execute-prepared") {
+		req.Header.Set("X-Unit-Trusted-Input", "yes")
+	}
 	response, err := app.Test(req, testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
@@ -507,4 +511,17 @@ func TestN6VerifiedKrxRuleProjectionOpensMondayCapability(t *testing.T) {
 	if cap = d.OrderAuthority.Capability("ls", "prod", "kr", "005930", "BUY", ""); len(cap.AllowedVenues) != 0 {
 		t.Fatalf("Chuseok opened a venue: %+v", cap)
 	}
+}
+
+// Adapter/revision tests receive a fake authenticated upstream context. Actual
+// HMAC, replay and public rejection are exercised by order_input_internal_test.
+// This header exists only in this test app; product routing never reads it.
+func attachTrustedInputFixture(app *fiber.App, d *Deps) {
+	app.Use(func(c *fiber.Ctx) error {
+		if c.Get("X-Unit-Trusted-Input") == "yes" && strings.HasSuffix(c.Path(), "/execute-prepared") {
+			end := n18Now(d).Add(24 * time.Hour).Unix()
+			c.Locals(orderInputKey{}, trustedInputBounds{SessionEnd: end, InputEnd: end, Reason: "decision_input"})
+		}
+		return c.Next()
+	})
 }

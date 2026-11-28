@@ -141,7 +141,8 @@ fn position_owned_quantity(position: &WatchBotOwnedPosition) -> u64 {
 }
 
 pub(super) fn job_has_active_owned_intents(job: &WatchBotPersistedJob) -> bool {
-    job.fills.iter().any(fill_is_active_owned_intent)
+    job.fills.iter().any(|fill| fill_is_active_owned_intent(fill)
+        || fill.broker_stop_intent.as_ref().is_some_and(|child| child.unresolved()))
 }
 
 pub(super) fn job_has_durable_ownership(job: &WatchBotPersistedJob) -> bool {
@@ -842,7 +843,8 @@ pub(super) fn protected_stock_codes(job: &WatchBotPersistedJob) -> Vec<String> {
         codes.extend(
             job.fills
                 .iter()
-                .filter(|fill| fill_is_active_owned_intent(fill))
+                .filter(|fill| fill_is_active_owned_intent(fill)
+                    || fill.broker_stop_intent.as_ref().is_some_and(|child| child.unresolved()))
                 .map(|fill| normalized_code(&fill.stock_code)),
         );
         codes.extend(job.ownership.ambiguous_symbols.iter().cloned());
@@ -2084,7 +2086,9 @@ pub(super) fn sync_job_runtime(job: &mut WatchBotPersistedJob, data_root: &str) 
 pub(super) fn compact_fill_history(job: &mut WatchBotPersistedJob) {
     let mut terminal_count = 0usize;
     job.fills.retain(|fill| {
-        if fill_is_active_owned_intent(fill) || fill.buy_slot.as_ref().is_some_and(|slot| slot.state == super::model::WatchBotBuySlotState::Reserved) {
+        if fill_is_active_owned_intent(fill)
+            || fill.broker_stop_intent.as_ref().is_some_and(|child| child.unresolved())
+            || fill.buy_slot.as_ref().is_some_and(|slot| slot.state == super::model::WatchBotBuySlotState::Reserved) {
             return true;
         }
         terminal_count += 1;

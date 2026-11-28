@@ -479,11 +479,11 @@ fn harness_b_reservation_latch_b2_mismatch_restart() {
     row.broker_stop_order_no = Some("stop".into());
     assert!(!accept_stop_cancel(
         &mut row,
-        StopCancelResult::Failed("reject".into())
+        StopCancelResult::from_result(Err(c1_cancel_error(true)))
     ));
     assert!(!accept_stop_cancel(
         &mut row,
-        StopCancelResult::Unknown("timeout".into())
+        StopCancelResult::from_result(Err(c1_cancel_error(false)))
     ));
     assert_eq!(row.broker_stop_order_no.as_deref(), Some("stop"));
     assert!(accept_stop_cancel(&mut row, StopCancelResult::Confirmed));
@@ -717,7 +717,7 @@ fn f1_evaluation_sell_gates_leave_no_intent_until_confirmed() {
     for (code, latched, cancel, expected_count) in [
         ("X", false, StopCancelResult::Confirmed, 0),
         ("X", true, StopCancelResult::Confirmed, 0),
-        ("Y", true, StopCancelResult::Unknown("timeout".into()), 0),
+        ("Y", true, StopCancelResult::from_result(Err(c1_cancel_error(false))), 0),
         ("Y", true, StopCancelResult::Confirmed, 1),
     ] {
         let mut row = WatchBotStockRuntime { code: code.into(), strategy_qty: Some(10), broker_stop_order_no: Some("stop".into()), ..Default::default() };
@@ -859,4 +859,25 @@ async fn degate_duplicate_received_label_processes_first_price_once() {
         assert_eq!(row.protect.latch_bar_ts,Some(180));
         assert_eq!(row.protect.cursor_ts,Some(180));
     }).await;
+}
+
+
+fn c1_cancel_error(rejected: bool) -> String {
+    let raw = if rejected { br#"{"return_code":1}"#.as_slice() }
+        else { br#"{"return_code":0,"ord_no":null}"#.as_slice() };
+    crate::order_response::classify("kiwoom", "", "kt10003", 200, raw, true).error_json().to_string()
+}
+
+#[test]
+fn stop_cancel_uses_common_outcomes_never_error_prose() {
+    let rejected = c1_cancel_error(true);
+    let unknown = c1_cancel_error(false);
+    let denial = crate::n18_order_guard::error_json(&crate::n18_order_guard::input_denial(true)).to_string();
+    assert!(matches!(StopCancelResult::from_result(Ok(())), StopCancelResult::Confirmed));
+    for error in [rejected, denial] {
+        assert!(matches!(StopCancelResult::from_result(Err(error)), StopCancelResult::Failed(_)));
+    }
+    for error in [unknown, "RPC read failed (rt_cd=1)".into(), "reject timeout".into()] {
+        assert!(matches!(StopCancelResult::from_result(Err(error)), StopCancelResult::Unknown(_)));
+    }
 }

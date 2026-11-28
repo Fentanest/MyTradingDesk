@@ -224,7 +224,7 @@ func TestRegisterOrdersCancelDryRunKeepsCancelContract(t *testing.T) {
 	assertBodyContains(t, body, `"dry_run":true`)
 }
 
-func TestNormalizeMutationPayloadBytesAddsStructuredFields(t *testing.T) {
+func TestNormalizeUnstructuredMutationKeepsUnknownAndTrace(t *testing.T) {
 	t.Parallel()
 
 	body := normalizeMutationPayloadBytes(
@@ -237,18 +237,16 @@ func TestNormalizeMutationPayloadBytesAddsStructuredFields(t *testing.T) {
 	if err := json.Unmarshal(body, &payload); err != nil {
 		t.Fatalf("unmarshal normalized payload failed: %v", err)
 	}
-	if got := asString(payload["error_code"]); got != "upstream_rate_limited" {
-		t.Fatalf("expected upstream_rate_limited, got %q", got)
+	if payload["error_code"] != "result_indeterminate" || payload["outcome"] != "outcome_unknown" || payload["sent"] != nil || payload["retryable"] != false {
+		t.Fatalf("sentence claimed broker rejection: %+v", payload)
 	}
-	if got := asString(payload["trace_id"]); got != "mut-test" {
-		t.Fatalf("expected trace_id mut-test, got %q", got)
+	if payload["trace_id"] != "mut-test" {
+		t.Fatalf("trace lost: %+v", payload)
 	}
-	if retryable, ok := payload["retryable"].(bool); !ok || retryable {
-		t.Fatalf("a broker 429 is a received rejection, not a pre-send retry: %#v", payload["retryable"])
+	if _, exists := payload["upstream_status"]; exists {
+		t.Fatalf("upstream status was inferred from prose: %+v", payload)
 	}
-	if got := asString(payload["upstream_status"]); got != "429" {
-		t.Fatalf("expected upstream_status=429, got %q", got)
-	}
+
 }
 
 func TestLSResultIndeterminateIsStructuredAndForbidsRetry(t *testing.T) {

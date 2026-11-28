@@ -173,6 +173,7 @@ pub(super) fn apply_strategy_fill_to_row(
     StrategyFillOutcome {
         cash_delta,
         fill: WatchBotFill {
+            broker_stop_intent: None,
             buy_slot: None,
             id: format!("fill_{}", Utc::now().timestamp_millis()),
             timestamp,

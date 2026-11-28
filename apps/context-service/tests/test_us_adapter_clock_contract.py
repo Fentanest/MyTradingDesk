@@ -26,7 +26,13 @@ def test_sec_default_cutoff_is_et_and_explicit_date_wins(fixed_clock, monkeypatc
     cutoffs = []
     monkeypatch.setattr(sec, "_resolve_company_meta", lambda _: {"cik": "123"})
     monkeypatch.setattr(sec, "_request_companyfacts", lambda _: {})
-    monkeypatch.setattr(sec, "_build_frames", lambda payload, period, cutoff: cutoffs.append(cutoff) or {})
+    build_frames = sec._build_frames
+
+    def capture_build_frames(payload, period, cutoff):
+        cutoffs.append(cutoff)
+        return build_frames(payload, period, cutoff)
+
+    monkeypatch.setattr(sec, "_build_frames", capture_build_frames)
     monkeypatch.setattr(sec, "_finnhub_aux_diagnostics", lambda *args: {})
     sec.get_us_sec_dataframes("AAPL")
     sec.get_us_sec_dataframes("AAPL", "2026-10-21")

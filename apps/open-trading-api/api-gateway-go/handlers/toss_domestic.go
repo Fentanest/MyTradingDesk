@@ -243,7 +243,12 @@ func executeTossOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderExec
 		body["orderType"] = orderType
 		body["price"] = strconv.Itoa(req.Price)
 	}
-	_, raw, err := d.Toss.Call(c.Context(), profile, http.MethodPost, "/api/v1/orders", body, true)
+	ctx, err := orderWindowContext(c, d, "toss", "kr", "SOR", orderType, orderguard.New)
+	if err != nil {
+		return nil, err
+	}
+	responseRaw, raw, err := d.Toss.Call(ctx, profile, http.MethodPost, "/api/v1/orders", body, true)
+	err = preserveCommonOrderResponse(d, responseRaw, err)
 	if err != nil {
 		return nil, err
 	}
@@ -293,7 +298,16 @@ func cancelTossOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCance
 		path = "/api/v1/orders/" + url.PathEscape(strings.TrimSpace(req.OrderNo)) + "/modify"
 		message = "주문이 정정되었습니다"
 	}
-	_, raw, err := d.Toss.Call(c.Context(), profile, http.MethodPost, path, body, true)
+	op := orderguard.Cancel
+	if req.IsModify {
+		op = orderguard.Revise
+	}
+	ctx, err := orderWindowContext(c, d, "toss", "kr", "SOR", asString(body["orderType"]), op)
+	if err != nil {
+		return nil, err
+	}
+	responseRaw, raw, err := d.Toss.Call(ctx, profile, http.MethodPost, path, body, true)
+	err = preserveCommonOrderResponse(d, responseRaw, err)
 	if err != nil {
 		return nil, err
 	}

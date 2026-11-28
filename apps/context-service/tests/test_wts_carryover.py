@@ -4,10 +4,11 @@ from copy import deepcopy
 from urllib.error import HTTPError
 
 import pytest
+from us_reddit_test_support import bytes_response
+
 from service import app
 from service.cache import MemoryBundleCache
 from service.providers.adapters import us_reddit
-from us_reddit_test_support import bytes_response
 
 
 @pytest.mark.parametrize('market', ['kr', 'us'])

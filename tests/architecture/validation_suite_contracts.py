@@ -181,7 +181,10 @@ def _dead_code_warning(symbol: str, line: int) -> dict[str, object]:
 
 
 def _write_dead_code_fixture(
-    tmp_path: Path, diagnostics: list[dict[str, object]], allow_symbols: list[str]
+    tmp_path: Path,
+    diagnostics: list[dict[str, object]],
+    allow_symbols: list[str],
+    code: str = "dead_code",
 ) -> tuple[Path, Path]:
     allowlist_path = tmp_path / "allowlist.json"
     allowlist_path.write_text(
@@ -192,7 +195,7 @@ def _write_dead_code_fixture(
                     {
                         "file": "src/fixture.rs",
                         "symbol": symbol,
-                        "code": "dead_code",
+                        "code": code,
                         "owner": "fixture-owner",
                         "purpose": "fixture purpose",
                         "release_condition": "fixture release condition",
@@ -290,6 +293,35 @@ def test_warning_checker_accepts_exact_dead_code_allowlist(tmp_path: Path) -> No
     assert "신규·증가 경고 0" in result.stdout
 
 
+def test_warning_checker_matches_only_the_exact_unused_import_group(tmp_path: Path) -> None:
+    def warning(symbols: str, line: int, file_name: str = "src/fixture.rs") -> dict:
+        diagnostic = _dead_code_warning("fixture", line)
+        message = diagnostic["message"]
+        message["message"] = f"unused imports: {symbols}"
+        message["code"]["code"] = "unused_imports"
+        message["spans"][0]["file_name"] = file_name
+        return diagnostic
+
+    allowed = ["Pin as HistoryCachePin, set_owner as set_history_owner"]
+    symbols = "`Pin as HistoryCachePin` and `set_owner as set_history_owner`"
+    exact = warning(symbols, 10)
+    manifest, diagnostics = _write_dead_code_fixture(
+        tmp_path, [exact], allowed, "unused_imports"
+    )
+    accepted = _run_warning_checker(manifest, diagnostics)
+    assert accepted.returncode == 0, accepted.stdout
+    assert "unused_imports allowlist exact matches: 1" in accepted.stdout
+
+    wrong_file = warning(symbols, 10, "src/other.rs")
+    extra_import = warning(f"{symbols}, and `unexpected`", 20)
+    manifest, diagnostics = _write_dead_code_fixture(
+        tmp_path, [exact, wrong_file, extra_import], allowed, "unused_imports"
+    )
+    rejected = _run_warning_checker(manifest, diagnostics)
+    assert rejected.returncode == 1, rejected.stdout
+    assert "unused_imports: 2/0" in rejected.stdout
+
+
 def test_warning_checker_matches_same_named_dead_code_by_allowlist_multiplicity(
     tmp_path: Path,
 ) -> None:
@@ -383,6 +415,11 @@ def _run_tz_matrix(
     for app in ("open-trading-api/ls-market-feed", "open-trading-api/core-engine-rust",
                 "open-trading-api/strategy_builder/frontend", "context-service"):
         (fake_root / "apps" / app).mkdir(parents=True, exist_ok=True)
+
+    if suite == "context-full":
+        fixture = Path("tests/e2e/fixtures/disclosure-ratios.json")
+        (fake_root / fixture).parent.mkdir(parents=True, exist_ok=True)
+        (fake_root / fixture).write_bytes((ROOT / fixture).read_bytes())
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir(exist_ok=True)
     runner = fake_bin / tool
@@ -441,9 +478,18 @@ def test_tz_matrix_partial_not_run_reports_actual_zone_count(tmp_path: Path) -> 
 def test_tz_matrix_container_source_snapshot_follows_tmpdir(tmp_path: Path) -> None:
     tmpdir = tmp_path / "tmpdir"
     tmpdir.mkdir()
-    body = 'printf "%s\\n" "$@" >> "$COUNTER.args"; echo "3 passed in 0.1s"\n'
+    body = r'''printf '%s\n' "$@" >> "$COUNTER.args"
+for arg; do
+    case "$arg" in *:/src:ro)
+        fixture=tests/e2e/fixtures/disclosure-ratios.json
+        cmp "$TZ_MATRIX_ROOT/$fixture" "${arg%:/src:ro}/$fixture" || exit 1;;
+    esac
+done
+echo "3 passed in 0.1s"
+'''
     result = _run_tz_matrix(
-        tmp_path, "docker", body, "context-full", extra_env={"TMPDIR": os.fspath(tmpdir)}
+        tmp_path, "docker", body, "context-full", "--strict",
+        extra_env={"TMPDIR": os.fspath(tmpdir)},
     )
     assert result.returncode == 0, result.stdout
     args = (tmp_path / "count.args").read_text(encoding="utf-8").splitlines()

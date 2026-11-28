@@ -761,6 +761,7 @@ fn virtual_sizing_uses_virtual_totals() {
 fn live_fill_reconciliation_rebuilds_strategy_ledger_from_actual_history() {
     let settings = super::cost_schedule::JobCostPolicy::explicit(0.1, 0.2, 0.0);
     let mut fills = vec![WatchBotFill {
+        broker_stop_intent: None,
         buy_slot: None,
         id: "fill-live".to_string(),
         timestamp: now_rfc3339(),

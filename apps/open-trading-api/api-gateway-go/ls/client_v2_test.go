@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -118,5 +120,95 @@ func TestAccountIdentityRedactsEverythingButFourCharacterSuffix(t *testing.T) {
 	short := (&Client{cfg: &config.Config{LSProdAccount: "1234"}}).AccountIdentity("prod")
 	if short.Suffix4 != "" || short.RedactedCharacters != 4 {
 		t.Fatalf("short account must be fully redacted: %#v", short)
+	}
+}
+
+func TestKnownQuotaRejectionRequiresCorrelatedProof(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw      string
+		status         int
+		unknown, known bool
+	}{
+		{"known-200", `{"rsp_cd":"IGW00201","rsp_msg":"quota"}`, 200, false, true},
+		{"known-429", `{"rsp_cd":"IGW00201"}`, 429, false, true},
+		{"status-mismatch", `{"rsp_cd":"IGW00201"}`, 500, false, false},
+		{"missing-code", `{"rsp_msg":"quota"}`, 200, false, false},
+		{"legacy-unknown", `{"rsp_cd":"IGW00201"}`, 200, true, false},
+		{"message-only", `{"rsp_cd":"OTHER_CODE","rsp_msg":"IGW00201"}`, 200, false, false},
+		{"business-rejection", `{"rsp_cd":"01234","rsp_msg":"잔고 부족"}`, 200, false, true},
+		{"http403-empty", ``, 403, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int64
+			client := v2TestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				var req executeV2Request
+				json.NewDecoder(r.Body).Decode(&req)
+				yes := true
+				json.NewEncoder(w).Encode(executeV2Response{RequestID: req.RequestID, TR: req.TR, Status: tc.status, Result: "broker_rejected", Sent: &yes, Code: func() string {
+					if tc.name == "http403-empty" {
+						return ""
+					}
+					if tc.name == "business-rejection" {
+						return "01234"
+					}
+					return "IGW00201"
+				}(), OutcomeUnknown: tc.unknown, Payload: func() json.RawMessage {
+					if tc.raw == "" {
+						return nil
+					}
+					return json.RawMessage(tc.raw)
+				}()})
+			})
+			_, _, err := client.Call(context.Background(), "prod", "/stock/order", "CSPAT00601", map[string]any{"CSPAT00601InBlock1": map[string]any{"OrdQty": 1}})
+			var rejected *BrokerRejectionError
+			var unknown *ResultIndeterminateError
+			if errors.As(err, &rejected) != tc.known || errors.As(err, &unknown) == tc.known || calls.Load() != 1 {
+				t.Fatalf("known%v calls%d err=%T %v", tc.known, calls.Load(), err, err)
+			}
+		})
+	}
+}
+
+func TestOrderNumberIsPreservedWithoutSupplementaryCode(t *testing.T) {
+	for _, tr := range []string{"CSPAT00601", "COSAT00301", "COSAT00311"} {
+		for _, status := range []int{200, 500} {
+			t.Run(tr+fmt.Sprint(status), func(t *testing.T) {
+				var calls atomic.Int64
+				client := v2TestClient(t, func(w http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
+					var req executeV2Request
+					json.NewDecoder(r.Body).Decode(&req)
+					raw, _ := json.Marshal(map[string]any{tr + "OutBlock2": map[string]any{"OrdNo": 17}})
+					yes := true
+					json.NewEncoder(w).Encode(executeV2Response{RequestID: req.RequestID, TR: req.TR, Status: status, Result: "success", Sent: &yes, Payload: raw})
+				})
+				_, parsed, err := client.Call(context.Background(), "prod", "/ignored", tr, map[string]any{tr + "InBlock1": map[string]any{"OrdQty": 1}})
+				if err != nil || calls.Load() != 1 {
+					t.Fatal(err, calls.Load())
+				}
+				// The handler exposes this exact map as ls:raw. Exercise its
+				// JSON boundary so a caller can consume the decision, not TRs.
+				wrapped, marshalErr := json.Marshal(map[string]any{"ls": parsed})
+				if marshalErr != nil {
+					t.Fatal(marshalErr)
+				}
+				var envelope struct {
+					LS struct {
+						Decision orderguard.ResponseDecision `json:"_order_response"`
+					} `json:"ls"`
+				}
+				if err := json.Unmarshal(wrapped, &envelope); err != nil {
+					t.Fatal(err)
+				}
+				if !envelope.LS.Decision.Supported() || envelope.LS.Decision.Outcome != orderguard.ResponseAccepted || envelope.LS.Decision.OrderID != "17" {
+					t.Fatalf("validated accepted decision missing at handler/caller boundary: %s", wrapped)
+				}
+				block, ok := parsed[tr+"OutBlock2"].(map[string]any)
+				if !ok || block["OrdNo"] != float64(17) {
+					t.Fatal("accepted order identifier lost", parsed)
+				}
+			})
+		}
 	}
 }

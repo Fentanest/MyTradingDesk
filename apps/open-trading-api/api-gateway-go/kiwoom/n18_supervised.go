@@ -124,5 +124,13 @@ func (c *Client) SubmitSupervised(ctx context.Context, book *orderguard.Prepared
 	if e = c.waitRateCooldown(ctx, req.URL.Path, s.Command.TR); e != nil {
 		return orderguard.Result{}, e
 	}
-	return a.Send(c.http, req, consume)
+	result, err := a.Send(c.http, req, consume)
+	// The send boundary already classified and persisted this result.
+	if err == nil && result.Decision != nil && result.Decision.Outcome == orderguard.ResponseRejected && result.Decision.Category == "token_invalid" {
+		c.invalidateToken(s.Command.Profile)
+		if _, refreshErr := c.token(ctx, s.Command.Profile); refreshErr != nil {
+			result.Message += " · 토큰 갱신 실패"
+		}
+	}
+	return result, err
 }

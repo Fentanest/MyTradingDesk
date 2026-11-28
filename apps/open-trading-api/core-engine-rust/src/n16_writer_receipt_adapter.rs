@@ -216,19 +216,6 @@ pub(crate) struct EvidenceSink {
     pub channel: String,
 }
 
-impl EvidenceSink {
-    pub(crate) fn accepts(&self, other: &EvidenceSink) -> bool {
-        (other.provider.is_empty() || self.provider == other.provider)
-            && (other.market.is_empty() || self.market == other.market)
-            && (other.listing_exchange.is_empty()
-                || self.listing_exchange == other.listing_exchange)
-            && self.symbol == other.symbol
-            && (other.feed_axis.is_empty() || self.feed_axis == other.feed_axis)
-            && (other.tr.is_empty() || self.tr == other.tr)
-            && (other.channel.is_empty() || self.channel == other.channel)
-    }
-}
-
 impl From<&WriterSink> for EvidenceSink {
     fn from(sink: &WriterSink) -> Self {
         Self {

@@ -296,8 +296,12 @@ func executeLSOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderExecut
 		"OrdCndiTpCode": "0",
 		"MbrNo":         mbrNo, // 거래소 라우팅(KRX/NXT) — 전수표상 필수
 	}
+	ctx, err := orderWindowContext(c, d, "ls", "kr", mbrNo, priceType, orderguard.New)
+	if err != nil {
+		return nil, err
+	}
 	_, raw, err := d.LS.Call(
-		c.Context(),
+		ctx,
 		profile,
 		"/stock/order",
 		"CSPAT00601",
@@ -380,7 +384,19 @@ func cancelLSOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCancelR
 		}
 		message = "주문이 정정되었습니다"
 	}
-	_, raw, err := d.LS.Call(c.Context(), profile, "/stock/order", trID, body)
+	op := orderguard.Cancel
+	if req.IsModify {
+		op = orderguard.Revise
+	}
+	venue := ""
+	if req.Resolution != nil {
+		venue = req.Resolution.ResolvedVenue
+	}
+	ctx, err := orderWindowContext(c, d, "ls", "kr", venue, asString(asMap(body[block])["OrdprcPtnCode"]), op)
+	if err != nil {
+		return nil, err
+	}
+	_, raw, err := d.LS.Call(ctx, profile, "/stock/order", trID, body)
 	if err != nil {
 		return nil, err
 	}

@@ -70,7 +70,7 @@ test("D29 older request has a bounded range and never imports newer rows", async
   const before = Date.parse("2026-10-01T00:00:00Z") / 1000;
   assert.equal(deskHistoryRange(before, "D", "kr").to, "2026-09-30");
   let url = "";
-  await fixture(path => { url = path;return { venue: "krx", candles: [
+  await fixture(path => { url = path;return { venue: "krx", period: "D", candles: [
     {ts:before-86400,o:10,h:12,l:9,c:11,v:2}, {ts:before,o:10,h:12,l:9,c:11,v:2},
   ] }; }, async () => {
     const rows = await getDeskHistory({ ...ctx, market:"kr", before });

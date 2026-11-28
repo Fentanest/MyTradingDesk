@@ -784,6 +784,7 @@ pub(super) async fn fetch_gateway_overseas_holdings(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn submit_gateway_overseas_order(
+    data_root: &str,
     client: &reqwest::Client,
     gateway_base: &str,
     user_id: &str,
@@ -820,25 +821,9 @@ pub(super) async fn submit_gateway_overseas_order(
         .json(&payload)
         .send()
         .await
-        .map_err(|err| err.to_string())?;
-    let status = response.status();
-    let payload = response.text().await.map_err(|err| err.to_string())?;
-    if !status.is_success() {
-        return Err(format!("gateway overseas order failed: {payload}"));
-    }
-    let parsed: Value = serde_json::from_str(&payload).map_err(|err| err.to_string())?;
-    if parsed
-        .get("status")
-        .and_then(Value::as_str)
-        .is_some_and(|value| value.eq_ignore_ascii_case("error"))
-        || parsed
-            .get("rt_cd")
-            .and_then(Value::as_str)
-            .is_some_and(|value| value != "0")
-    {
-        return Err(format!("gateway overseas order rejected: {payload}"));
-    }
-    Ok(parsed)
+        .map_err(|error| super::order_outcome::from_anyhow(std::path::Path::new(data_root), error.into()))?;
+    let payload = response.bytes().await.map_err(|error| super::order_outcome::from_anyhow(std::path::Path::new(data_root), error.into()))?;
+    super::order_outcome::receive(std::path::Path::new(data_root), &payload)
 }
 
 fn overseas_submission_payload(
@@ -1062,6 +1047,7 @@ pub(super) async fn select_gateway_ls_venue(
 }
 
 pub(super) async fn submit_gateway_live_order(
+    data_root: &str,
     client: &reqwest::Client,
     gateway_base: &str,
     user_id: &str,
@@ -1142,18 +1128,9 @@ pub(super) async fn submit_gateway_live_order(
         .json(&payload)
         .send()
         .await
-        .map_err(|err| if err.is_connect() || err.is_builder() { format!("submission_not_sent: {err}") } else { err.to_string() })?;
-    let status = response.status();
-    let payload = response.text().await.map_err(|err| err.to_string())?;
-    if !status.is_success() {
-        let definitely_not_sent = matches!(status.as_u16(), 400 | 401 | 403 | 404 | 422)
-            && !payload.contains("indeterminate") && !payload.contains("outcome_unknown");
-        return Err(format!("{}: {}", if definitely_not_sent { "submission_rejected" } else { "gateway execute failed" }, payload));
-    }
-    let mut result: Value = serde_json::from_str(&payload).map_err(|err| err.to_string())?;
-    if result.get("status").and_then(Value::as_str) == Some("blocked") {
-        return Err(format!("submission_rejected: {result}"));
-    }
+        .map_err(|error| super::order_outcome::from_anyhow(std::path::Path::new(data_root), error.into()))?;
+    let payload = response.bytes().await.map_err(|error| super::order_outcome::from_anyhow(std::path::Path::new(data_root), error.into()))?;
+    let mut result = super::order_outcome::receive(std::path::Path::new(data_root), &payload)?;
     if let Some(evidence) = routing_evidence {
         result["routing_evidence"] = Value::String(evidence);
     }
@@ -1163,6 +1140,7 @@ pub(super) async fn submit_gateway_live_order(
 /// B2 OCO: 긍정 취소 응답만 확인으로 반환한다. 실패/불명은 참조와 SELL을 보류한다.
 /// 키움은 cncl_qty=0이면 전량 취소.
 pub(super) async fn cancel_gateway_broker_stop(
+    data_root: &str,
     client: &reqwest::Client,
     gateway_base: &str,
     user_id: &str,
@@ -1206,20 +1184,9 @@ pub(super) async fn cancel_gateway_broker_stop(
         }))
         .send()
         .await
-        .map_err(|err| err.to_string())?;
-    let status = response.status();
-    let payload = response.text().await.map_err(|err| err.to_string())?;
-    if !status.is_success() {
-        return Err(format!("gateway cancel failed: {}", payload));
-    }
-    let result: Value = serde_json::from_str(&payload).map_err(|err| {
-        tracing::warn!(%err, "watch-bot cancel response unreadable");
-        "취소 응답 확인 불가".to_string()
-    })?;
-    if result.get("success").and_then(Value::as_bool) != Some(true) {
-        return Err("취소 확인 응답 없음".into());
-    }
-    Ok(())
+        .map_err(|error| super::order_outcome::from_anyhow(std::path::Path::new(data_root), error.into()))?;
+    let payload = response.bytes().await.map_err(|error| super::order_outcome::from_anyhow(std::path::Path::new(data_root), error.into()))?;
+    super::order_outcome::receive(std::path::Path::new(data_root), &payload).map(|_| ())
 }
 
 pub(super) fn watch_bot_history_start_date(config: &WatchBotJobConfig) -> String {
@@ -1761,6 +1728,7 @@ mod n6_tests {
 
     #[tokio::test]
     async fn prepared_transport_preserves_slices_and_propagates_gateway_rejection() {
+        let evidence_root = std::env::temp_dir().join(format!("wts-c1-existing-n6-{}-{}", std::process::id(), Utc::now().timestamp_nanos_opt().unwrap()));
     let _consent = super::super::tests::MockLiveConsent::enable();
         use axum::http::StatusCode;
         for blocked in [false, true] {
@@ -1768,7 +1736,7 @@ mod n6_tests {
             let captured = orders.clone();
             let app=Router::new()
                 .route("/api/domestic-stock/order/capability",get(|| async { Json(serde_json::json!({"allowed_venues":["KRX"],"nxt_membership":"NotListed","capability_revision":"cap"})) }))
-                .route("/api/domestic-stock/order/execute-prepared",post(move |Json(body):Json<Value>| { let captured=captured.clone(); async move { captured.lock().unwrap().push(body); (if blocked {StatusCode::BAD_REQUEST} else {StatusCode::OK}, Json(serde_json::json!({"status":if blocked {"error"} else {"success"}}))) } }));
+                .route("/api/domestic-stock/order/execute-prepared",post(move |Json(body):Json<Value>| { let captured=captured.clone(); async move { captured.lock().unwrap().push(body); (if blocked {StatusCode::BAD_REQUEST} else {StatusCode::OK}, Json(if blocked {serde_json::json!({"status":"error"})} else {super::super::order_outcome::fixture_accepted("ls", "CSPAT00601", br#"{"rsp_cd":"00000","CSPAT00601OutBlock2":{"OrdNo":17}}"#)})) } }));
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());
             let task = tokio::spawn(async move {
@@ -1778,6 +1746,7 @@ mod n6_tests {
             let client = reqwest::Client::builder().no_proxy().build().unwrap();
             for (side, quantity) in [("BUY", 3), ("SELL", 2), ("SELL", 1)] {
                 let result = submit_gateway_live_order(
+                    evidence_root.to_str().unwrap(),
                     &client,
                     &base,
                     "n6-test",
@@ -1978,6 +1947,7 @@ mod b4_tests {
 
     #[tokio::test]
     async fn normalized_plan_matches_mock_submit_and_failed_cancel_keeps_pending() {
+        let evidence_root = std::env::temp_dir().join(format!("wts-c1-existing-{}-{}", std::process::id(), Utc::now().timestamp_nanos_opt().unwrap()));
     let _consent = super::super::tests::MockLiveConsent::enable();
         use axum::{routing::post, Json, Router};
         use std::sync::{Arc, Mutex};
@@ -1986,7 +1956,7 @@ mod b4_tests {
         let app = Router::new()
             .route("/api/domestic-stock/order/execute-prepared", post(move |Json(body): Json<Value>| {
                 let sink = sink.clone();
-                async move { sink.lock().unwrap().push(body); Json(serde_json::json!({"order_id":"mock"})) }
+                async move { sink.lock().unwrap().push(body); Json(super::super::order_outcome::fixture_accepted("kiwoom", "kt10000", br#"{"return_code":0,"ord_no":"1234567"}"#)) }
             }))
             .route("/api/domestic-stock/order/cancel", post(|| async {
                 Json(serde_json::json!({"success":false}))
@@ -1997,7 +1967,7 @@ mod b4_tests {
         let client = reqwest::Client::new();
         for requested in [None, Some("market"), Some("default"), Some("limit")] {
             let plan = OrderSubmission::build(execution_capabilities("kiwoom", WatchBotMoney::KRW), requested, 50000.0, true, 0.5).unwrap();
-            submit_gateway_live_order(&client, &base, "fixture", "prod", "005930", "fixture", "BUY", 2,
+            submit_gateway_live_order(evidence_root.to_str().unwrap(), &client, &base, "fixture", "prod", "005930", "fixture", "BUY", 2,
                 "kiwoom", plan.order_type(), plan.price as u64, None, 0, None, None).await.unwrap();
             let sent = sent.lock().unwrap();
             let wire = sent.last().unwrap();
@@ -2012,7 +1982,7 @@ mod b4_tests {
         assert_eq!(wire["OVRS_ORD_UNPR"], format!("{:.4}", plan.price));
         let market = OrderSubmission::build(execution_capabilities("kis", WatchBotMoney::KRW), None, 100.0, true, 0.5).unwrap();
         assert!(overseas_submission_payload(&stock, "BUY", 2, market, "regular", "NASD").is_err());
-        assert!(cancel_gateway_broker_stop(&client, &base, "fixture", "prod", "kiwoom", "mock", "005930", 2, "").await.is_err());
+        assert!(cancel_gateway_broker_stop(evidence_root.to_str().unwrap(), &client, &base, "fixture", "prod", "kiwoom", "mock", "005930", 2, "").await.is_err());
         assert_eq!(sent.lock().unwrap().len(), 4);
         server.abort();
     }
@@ -2030,7 +2000,7 @@ mod b4_tests {
             let sink = sink.clone();
             async move {
                 sink.lock().unwrap().push(body);
-                Json(serde_json::json!({"order_id":"mock"}))
+                Json(super::super::order_outcome::fixture_accepted("kiwoom", "kt10000", br#"{"return_code":0,"ord_no":"1234567"}"#))
             }
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -1,3 +1,5 @@
+import reservationContract from "../../../generated/kis-us-reservation-contract.json";
+
 /**
  * 미장(미국 주식) 세션 판정 — **프론트 단일 진실원**.
  *
@@ -317,10 +319,10 @@ export type UsOrderWindow = {
   reservationBlocked: boolean;
 };
 
-const KIS_DAYTIME_ORDER_OPEN_KST_MIN = 10 * 60; // 10:00 KST
-const KIS_RESERVATION_BLACKOUT_START_KST_MIN = 16 * 60 + 30;
-const KIS_RESERVATION_BLACKOUT_END_KST_MIN = 16 * 60 + 45;
-const KIS_RESERVATION_CUTOFF_BEFORE_REGULAR_MIN = 10;
+const KIS_DAYTIME_ORDER_OPEN_KST_MIN = reservationContract.open_kst_min; // same KIS 10:00 start
+const KIS_RESERVATION_BLACKOUT_START_KST_MIN = reservationContract.blackout_start_kst_min;
+const KIS_RESERVATION_BLACKOUT_END_KST_MIN = reservationContract.blackout_end_kst_min;
+const KIS_RESERVATION_CUTOFF_BEFORE_REGULAR_MIN = reservationContract.cutoff_before_regular_min;
 
 /**
  * 예약주문 접수 상한(ET 분). 정규장 개시 10분 전 = 09:20 ET.

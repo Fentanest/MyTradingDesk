@@ -182,17 +182,10 @@ export function orderResultIndeterminate(reason: string | null): boolean {
 function orderMutationError(value: unknown): string {
   const payload = value instanceof ApiError ? value.payload : value instanceof Error ? undefined : normalizeApiErrorPayload(value);
   const code = payload?.error_code;
-  const message = payload?.message ?? "";
   const rejected = code && ["upstream_rejected", "invalid_request", "confirmation_required", "upstream_not_configured",
     "config_missing", "missing_credentials", "auth_failed", "unauthorized", "forbidden", "upstream_rate_limited"].includes(code);
-  // Old gateways marked all timeouts/5xx/EOF as retryable. Only evidence of
-  // failure before sending allows that legacy classification through.
-  const notSent = code === "upstream_unreachable" && /connection refused|dial tcp/i.test(message) &&
-    !/response|body=|status=[5]\d{2}/i.test(message) && !/^5/.test(payload?.upstream_status ?? "");
-  const legacyRejection = code === "mutation_failed" && /[가-힣]/.test(message) &&
-    !/order send|parse order response|timeout|timed out|deadline|\beof\b|status=5\d{2}/i.test(message);
-  const plainRejection = !code && !!payload && value instanceof ApiError && value.statusCode >= 400 && value.statusCode < 500 && value.statusCode !== 408;
-  if (!rejected && !notSent && !legacyRejection && !plainRejection) return ORDER_RESULT_LOCK_MESSAGE;
+  const notSent = payload?.sent === false;
+  if (!rejected && !notSent) return ORDER_RESULT_LOCK_MESSAGE;
   return formatMutationErrorMessage(value, "주문 요청을 확인해 주세요.");
 }
 
@@ -215,7 +208,11 @@ export function orderUserReason(reason: string, beforeSubmission = false): strin
   const cleanReason = (line: string) => line.replace(/^(?:안내|order):\s*/i, "").replace(/\s*\([A-Z0-9][A-Z0-9_=-]*(?:,\s*[A-Za-z_]+=[A-Za-z0-9_-]+)*\)\s*$/i, "").replace(/\s*\(세션:\s*([^)]*)\)\s*$/, " · $1").trim();
   const userMessage = cleanReason(reason.split("\n")[0].trim());
   if (!/재시도 가능: 예/.test(reason) && /[가-힣]/.test(userMessage) &&
-      !/upstream|core-engine|broker bridge|Rust|UI 확인|확인 헤더|HTTP/i.test(userMessage)) return userMessage;
+      !/upstream|core-engine|broker bridge|Rust|UI 확인|확인 헤더|HTTP/i.test(userMessage)) {
+    const brokerCode = code === "upstream_rejected"
+      ? reason.split("\n").find(line => line.startsWith("증권사 코드: ")) : undefined;
+    return brokerCode ? `${userMessage}\n${brokerCode}` : userMessage;
+  }
   if (blocked[code]) return blocked[code];
   if (!beforeSubmission && /재시도 가능: 예/.test(reason)) return "주문 연결에 실패했습니다 · 잠시 후 다시 시도해 주세요.";
   const line = reason.split("\n").map(line => line.trim()).find(line =>

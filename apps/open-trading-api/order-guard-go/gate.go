@@ -22,10 +22,26 @@ func (g *Gate) Check(m Market, o Operation) error {
 	}
 	return g.Policy.Check(g.Now(), m, o)
 }
-func (g *Gate) Wire(provider, method, path, tr string, body []byte) error {
+func (g *Gate) Wire(provider, method, path, tr string, body []byte, windows ...*ExecutionWindow) error {
 	c, e := Classify(provider, method, path, tr, body)
 	if e != nil {
 		return e
 	}
-	return g.Check(c.Market, c.Operation)
+	if err := g.Check(c.Market, c.Operation); err != nil {
+		return err
+	}
+	if c.Operation == Cancel {
+		return nil
+	}
+	if provider == "kis" && ((path == "/uapi/domestic-stock/v1/trading/order-resv" && tr == "CTSC0008U") || (path == "/uapi/domestic-stock/v1/trading/order-resv-rvsecncl" && tr == "CTSC0013U")) {
+		ObserveUndefinedWindow(provider, path, tr, "domestic_stock_reservation")
+		if len(windows) == 1 {
+			return windows[0].CheckInput(g.Now())
+		}
+		return nil
+	}
+	if len(windows) != 1 {
+		return SessionUnavailable()
+	}
+	return windows[0].Check(g.Now())
 }

@@ -1467,6 +1467,8 @@ pub fn stochastic_divergence_bear(
     stochastic_divergence_signal(candles, k_period, d_period, pivot_span, lookback, false)
 }
 
+pub(crate) type AdaptiveExitComponents = (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>);
+
 /// Full adaptive-exit bundle: (trail_level, inhibit_exit, allow_exit,
 /// overheat_exit, bull_mode, trail_pct). Single-output wrappers below are thin
 /// views over this; multi-output call sites should call this once.
@@ -1481,7 +1483,7 @@ pub(crate) fn adaptive_exit_components(
     base_trail_pct: f64,
     bull_trail_pct: f64,
     overheat_rsi: f64,
-) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+) -> AdaptiveExitComponents {
     let n = candles.len();
     let mut trail_level = vec![NAN; n];
     let mut inhibit_exit = vec![NAN; n];

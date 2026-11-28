@@ -84,12 +84,15 @@ pub(crate) async fn order_execute(
     State(state): State<Arc<EngineState>>,
     Json(req): Json<UiOrderRequest>,
 ) -> Json<Value> {
+    let window_root = state.data_root.clone();
     execute_with(
         state,
         req,
         || chrono::Utc::now().timestamp(),
-        |http, mode, creds, order| async move {
-            kis_rest::submit_order(&http, mode, &creds, &order).await
+        move |http, mode, creds, order| async move {
+            let window =
+                kis_rest::order_execution_window(&window_root, &order, chrono::Utc::now())?;
+            kis_rest::submit_order_in_window(&http, mode, &creds, &order, window).await
         },
     )
     .await
@@ -220,6 +223,12 @@ where
                 "kis": v
             }))
         }
+        Err(e) if e.downcast_ref::<crate::order_response::ResponseError>().is_some() => Json(
+            e.downcast_ref::<crate::order_response::ResponseError>()
+                .unwrap()
+                .json_with_evidence(std::path::Path::new(&state.data_root)),
+        ),
+        Err(e) if e.downcast_ref::<n18::Denial>().is_some() => Json(n18::error_json(&e)),
         Err(e) => Json(json!({"status": "error", "message": e.to_string()})),
     }
 }
@@ -475,7 +484,31 @@ pub(crate) async fn order_cancel(
         qty: req.qty,
         price: req.price,
     };
-    match kis_rest::submit_cancel(&state.http, mode, &creds, &cancel).await {
+    let body = match kis_rest::cancel_body(&cancel) {
+        Ok(b) => b,
+        Err(e) => return Json(n18::error_json(&e)),
+    };
+    let window = match crate::order_execution_window::resolve(
+        &state.data_root,
+        kis_rest::cancel_path(),
+        kis_rest::cancel_tr_id(mode),
+        &body,
+        chrono::Utc::now(),
+    ) {
+        Ok(w) => w,
+        Err(e) => return Json(n18::error_json(&e)),
+    };
+    match kis_rest::submit_raw_post_in_window(
+        &state.http,
+        mode,
+        &creds,
+        kis_rest::cancel_path(),
+        kis_rest::cancel_tr_id(mode),
+        &body,
+        window,
+    )
+    .await
+    {
         Ok(v) => Json(json!({
             "status": "success",
             "success": true,
@@ -483,12 +516,20 @@ pub(crate) async fn order_cancel(
             "message": "주문이 취소되었습니다",
             "kis": v
         })),
+        Err(e) if e.downcast_ref::<crate::order_response::ResponseError>().is_some() => Json(
+            e.downcast_ref::<crate::order_response::ResponseError>()
+                .unwrap()
+                .json_with_evidence(std::path::Path::new(&state.data_root)),
+        ),
+        Err(e) if e.downcast_ref::<n18::Denial>().is_some() => Json(n18::error_json(&e)),
         Err(e) => Json(json!({"status": "error", "message": e.to_string()})),
     }
 }
 
 #[derive(Deserialize)]
 pub(crate) struct GenericOrderProxyRequest {
+    #[serde(default, rename = "_watch_bot_order_input")]
+    order_input: Option<crate::order_execution_window::roundtrip::Proof>,
     #[serde(default = "default_mode")]
     mode: String,
     #[serde(default)]
@@ -510,6 +551,37 @@ pub(crate) async fn order_proxy(
     State(state): State<Arc<EngineState>>,
     raw: axum::body::Bytes,
 ) -> Json<Value> {
+    let client = state.http.clone();
+    order_proxy_with(
+        state,
+        raw,
+        chrono::Utc::now,
+        move |mode, creds, path, tr, body, window| async move {
+            kis_rest::submit_raw_post_in_window(&client, mode, &creds, &path, &tr, &body, window)
+                .await
+        },
+    )
+    .await
+}
+// Same injection pattern as execute_with: production keeps its existing client,
+// while boundary tests can only choose an explicit loopback sender.
+async fn order_proxy_with<F, Fut>(
+    state: Arc<EngineState>,
+    raw: axum::body::Bytes,
+    now: impl Fn() -> chrono::DateTime<chrono::Utc>,
+    submit: F,
+) -> Json<Value>
+where
+    F: FnOnce(
+        kis_rest::Mode,
+        kis_rest::Credentials,
+        String,
+        String,
+        Value,
+        Option<n18::ExecutionWindow>,
+    ) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Value>>,
+{
     if !crate::live_orders::enabled() {
         return Json(crate::live_orders::error_json());
     }
@@ -518,6 +590,19 @@ pub(crate) async fn order_proxy(
             Ok(v) => v,
             Err(e) => return Json(n18::error_json(&e)),
         };
+    let authenticated_input = match req
+        .order_input
+        .as_ref()
+        .map(|p| crate::order_execution_window::roundtrip::authenticate(p, now()))
+        .transpose()
+    {
+        Ok(v) => v,
+        Err(_) => {
+            return Json(
+                json!({"status":"error","code":"order_input_auth_failed","sent":null,"outcome":"outcome_unknown","error_code":"result_indeterminate","message":"내부 주문 요청을 확인할 수 없습니다"}),
+            )
+        }
+    };
     let mut preflight = match req.request.as_ref() {
         Some(Value::Object(m)) => m.clone(),
         None => serde_json::Map::new(),
@@ -530,7 +615,7 @@ pub(crate) async fn order_proxy(
         preflight.insert(key.clone(), value.clone());
     }
     if let Err(e) = n18::classify(&req.api_url, &req.tr_id_real, &Value::Object(preflight))
-        .and_then(|(domestic, op)| n18::policy().check(chrono::Utc::now(), domestic, op))
+        .and_then(|(domestic, op)| n18::policy().check(now(), domestic, op))
     {
         return Json(n18::error_json(&e));
     }
@@ -565,17 +650,49 @@ pub(crate) async fn order_proxy(
         body.insert(key, value);
     }
     if !body.contains_key("CANO") && !cfg_account.is_empty() {
-        body.insert("CANO".to_string(), Value::String(cfg_account));
+        body.insert("CANO".to_string(), Value::String(cfg_account.clone()));
     }
     if !body.contains_key("ACNT_PRDT_CD") && !cfg_prod.is_empty() {
-        body.insert("ACNT_PRDT_CD".to_string(), Value::String(cfg_prod));
+        body.insert("ACNT_PRDT_CD".to_string(), Value::String(cfg_prod.clone()));
     }
 
     let tr_id = req.tr_id_real;
     let body_value = Value::Object(body);
-    match kis_rest::submit_raw_post(&state.http, mode, &creds, &req.api_url, &tr_id, &body_value)
-        .await
-    {
+    let input_bounds = if let Some(input) = authenticated_input.as_ref() {
+        let bounds = match input.bind(&req.api_url, &tr_id, &body_value, &cfg_account, &cfg_prod) {
+            Ok(b) => b,
+            Err(_) => {
+                return Json(
+                    json!({"status":"error","code":"order_input_command_mismatch","sent":null,"outcome":"outcome_unknown","error_code":"result_indeterminate","message":"내부 주문 요청을 확인할 수 없습니다"}),
+                )
+            }
+        };
+        if let Err(e) = bounds.check_deadlines(now()) {
+            return Json(n18::error_json(&e));
+        }
+        Some(bounds)
+    } else {
+        None
+    };
+    let window = match crate::order_execution_window::resolve(
+        &state.data_root,
+        &req.api_url,
+        &tr_id,
+        &body_value,
+        now(),
+    ) {
+        Ok(w) => w,
+        Err(e) => return Json(n18::error_json(&e)),
+    };
+    let window = if let Some(bounds) = input_bounds {
+        match bounds.apply(window, now()) {
+            Ok(w) => w,
+            Err(e) => return Json(n18::error_json(&e)),
+        }
+    } else {
+        window
+    };
+    match submit(mode, creds, req.api_url, tr_id.clone(), body_value, window).await {
         Ok(v) => Json(json!({
             "status": "success",
             "tr_id": tr_id,
@@ -583,9 +700,19 @@ pub(crate) async fn order_proxy(
             "warnings": [],
             "kis_raw": v
         })),
+        Err(e) if e.downcast_ref::<crate::order_response::ResponseError>().is_some() => Json(
+            e.downcast_ref::<crate::order_response::ResponseError>()
+                .unwrap()
+                .json_with_evidence(std::path::Path::new(&state.data_root)),
+        ),
+        Err(e) if e.downcast_ref::<n18::Denial>().is_some() => Json(n18::error_json(&e)),
+        Err(_) if authenticated_input.is_some() => Json(
+            json!({"status":"error","sent":null,"outcome":"outcome_unknown","error_code":"result_indeterminate","message":"주문 전송 결과를 확인할 수 없습니다. 주문 내역을 확인해 주세요."}),
+        ),
         Err(e) => Json(json!({
             "status": "error",
             "tr_id": tr_id,
+            "sent":null,"outcome":"outcome_unknown","error_code":"result_indeterminate",
             "message": format!("{e:#}")
         })),
     }

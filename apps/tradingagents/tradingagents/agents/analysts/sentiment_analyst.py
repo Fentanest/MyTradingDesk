@@ -37,8 +37,8 @@ from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from tradingagents.agents.schemas import SentimentReport, render_sentiment_report
 from tradingagents.agents.utils.agent_utils import (
     build_instrument_context,
-    get_market_focus_instruction,
     get_language_instruction,
+    get_market_focus_instruction,
 )
 from tradingagents.agents.utils.structured import (
     NO_EXTERNAL_TOOLS,
@@ -46,6 +46,7 @@ from tradingagents.agents.utils.structured import (
     invoke_structured_or_freetext,
 )
 from tradingagents.dataflows.market_profile import infer_market_profile
+
 from .sentiment_context import render_sentiment_context
 
 

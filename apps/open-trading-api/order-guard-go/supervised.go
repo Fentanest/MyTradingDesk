@@ -20,30 +20,31 @@ const MaxResponseBytes = 8 << 20
 const MaxPrepared = 128
 
 type Command struct {
-	ID               string    `json:"id"`
-	Provider         string    `json:"provider"`
-	Profile          string    `json:"profile"`
-	Account          string    `json:"account"`
-	Market           Market    `json:"market"`
-	Venue            string    `json:"venue"`
-	Phase            string    `json:"phase"`
-	Symbol           string    `json:"symbol"`
-	Side             string    `json:"side"`
-	Operation        Operation `json:"operation"`
-	OriginalOrder    string    `json:"original_order"`
-	Quantity         string    `json:"quantity"`
-	Price            string    `json:"price"`
-	OrderType        string    `json:"order_type"`
-	Path             string    `json:"path"`
-	TR               string    `json:"tr"`
-	BodyDigest       string    `json:"body_digest"`
-	CredentialDigest string    `json:"credential_digest"`
-	PolicyRevision   string    `json:"policy_revision"`
-	ExpiresAt        time.Time `json:"expires_at"`
-	IssuerBoot       string    `json:"issuer_boot"`
-	Egress           string    `json:"egress"`
-	EgressBoot       string    `json:"egress_boot"`
-	NamedExemption   string    `json:"named_exemption"`
+	ID               string           `json:"id"`
+	Provider         string           `json:"provider"`
+	Profile          string           `json:"profile"`
+	Account          string           `json:"account"`
+	Market           Market           `json:"market"`
+	Venue            string           `json:"venue"`
+	Phase            string           `json:"phase"`
+	Symbol           string           `json:"symbol"`
+	Side             string           `json:"side"`
+	Operation        Operation        `json:"operation"`
+	OriginalOrder    string           `json:"original_order"`
+	Quantity         string           `json:"quantity"`
+	Price            string           `json:"price"`
+	OrderType        string           `json:"order_type"`
+	Path             string           `json:"path"`
+	TR               string           `json:"tr"`
+	BodyDigest       string           `json:"body_digest"`
+	CredentialDigest string           `json:"credential_digest"`
+	PolicyRevision   string           `json:"policy_revision"`
+	ExpiresAt        time.Time        `json:"expires_at"`
+	IssuerBoot       string           `json:"issuer_boot"`
+	Egress           string           `json:"egress"`
+	EgressBoot       string           `json:"egress_boot"`
+	NamedExemption   string           `json:"named_exemption"`
+	ExecutionWindow  *ExecutionWindow `json:"execution_window,omitempty"`
 }
 
 func Digest(raw []byte) string { h := sha256.Sum256(raw); return hex.EncodeToString(h[:]) }
@@ -51,6 +52,13 @@ func ID() (string, error) {
 	b := make([]byte, 32)
 	_, e := rand.Read(b)
 	return hex.EncodeToString(b), e
+}
+func cloneCommand(c Command) Command {
+	if c.ExecutionWindow != nil {
+		w := *c.ExecutionWindow
+		c.ExecutionWindow = &w
+	}
+	return c
 }
 func (c Command) Digest() string { b, _ := json.Marshal(c); return Digest(b) }
 func (c Command) Validate(p Policy) error {
@@ -135,6 +143,7 @@ func NewIssuer(p Policy, clock Clock) (*Issuer, error) {
 }
 func (i *Issuer) Boot() string { return i.boot }
 func (i *Issuer) Prepare(c Command) (Command, error) {
+	c = cloneCommand(c)
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if i.halted {
@@ -159,13 +168,18 @@ func (i *Issuer) Prepare(c Command) (Command, error) {
 	if err = c.Validate(i.policy); err != nil {
 		return Command{}, err
 	}
-	i.active[c.ID] = &grant{command: c, deadline: i.clock.Mono() + 60*time.Second}
-	return c, nil
+	i.active[c.ID] = &grant{command: cloneCommand(c), deadline: i.clock.Mono() + 60*time.Second}
+	return cloneCommand(c), nil
 }
 func (i *Issuer) check(q Claim) (*grant, error) {
 	g := i.active[q.ID]
 	if i.halted || g == nil || q.IssuerBoot != i.boot || q.Digest != g.command.Digest() || q.Egress != g.command.Egress || q.EgressBoot != g.command.EgressBoot || !i.clock.Wall().Before(g.command.ExpiresAt) || i.clock.Mono() >= g.deadline {
 		return nil, errors.New("n18_grant_invalid_or_expired")
+	}
+	if g.command.Operation != Cancel {
+		if err := g.command.ExecutionWindow.Check(i.clock.Wall()); err != nil {
+			return nil, err
+		}
 	}
 	return g, nil
 }

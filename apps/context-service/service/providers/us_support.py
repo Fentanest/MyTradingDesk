@@ -3,11 +3,13 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
+from .bundle_builder import (
+    build_bundle_status,
+    build_panel_sources,
+    resolve_scope_groups,
+)
 from .common import merge_markdown_blocks
 from .report_entry_enrichment import US_REPORT_ENTRY_SPEC, enrich_report_entries
-
-
-from .bundle_builder import build_bundle_status, build_panel_sources, resolve_scope_groups
 
 
 def _enrich_us_report_entries(panel: dict[str, Any], *, normalized_ticker: str) -> dict[str, Any]:

@@ -14,7 +14,6 @@ from .kr_web_common import (
     stock_code_from_ticker,
 )
 
-
 NAVER_DISCUSSION_API_URL = "https://stock.naver.com/api/community/discussion/posts"
 NAVER_BOARD_URL = "https://finance.naver.com/item/board.naver"
 NAVER_BOARD_READ_URL = "https://finance.naver.com/item/board_read.naver"
