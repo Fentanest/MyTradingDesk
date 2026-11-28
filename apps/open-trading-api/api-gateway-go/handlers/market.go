@@ -60,7 +60,7 @@ func RegisterMarket(g fiber.Router, d *Deps) {
 // 계약을 어기고, 자동 KIS 폴백은 장애 시 호출 폭주를 만든다.
 func marketQuotePriceLSFirst(d *Deps) fiber.Handler {
 	return func(c *fiber.Ctx) error {
-		code := normalizeStockCode(c.Params("code"))
+		code := normalizeDomesticStockCode(c.Params("code"))
 		if code == "" {
 			return errJSON(c, fiber.StatusBadRequest, "stock code required")
 		}
@@ -266,7 +266,7 @@ func fetchDomesticFundamentalsLS(
 // 요청 축이 스냅샷에 없으면(단일거래소 피드 등) unavailable로 남긴다.
 func marketQuoteOrderbookLSFirst(d *Deps) fiber.Handler {
 	return func(c *fiber.Ctx) error {
-		code := normalizeStockCode(c.Params("code"))
+		code := normalizeDomesticStockCode(c.Params("code"))
 		if code == "" {
 			return errJSON(c, fiber.StatusBadRequest, "stock code required")
 		}

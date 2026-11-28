@@ -110,7 +110,7 @@ func (capture *candleRequestCapture) describe(c *fiber.Ctx, route string, now ti
 			row.Range.AsOf = captureTime(request.AsOf)
 		}
 	} else if route == "get" {
-		row.Codes, row.CodeCount, row.CodesTruncated = captureCodes(parseRealtimeCodes(c.Query("codes")))
+		row.Codes, row.CodeCount, row.CodesTruncated = captureCodes(parseRealtimeRequestCodes(c))
 		row.Venue = captureAxis(c.Query("market"))
 	}
 	return row

@@ -249,7 +249,7 @@ func maybeSeedDomesticDaily(
 // 그 봉은 장중 계속 변한다 — 확정봉이 필요한 소비자는 이 경로를 쓰면 안 된다.
 func marketDailyLiveCandles(d *Deps) fiber.Handler {
 	return func(c *fiber.Ctx) error {
-		code := normalizeStockCode(c.Params("code"))
+		code := normalizeDomesticStockCode(c.Params("code"))
 		if code == "" {
 			return errJSON(c, fiber.StatusBadRequest, "stock code required")
 		}

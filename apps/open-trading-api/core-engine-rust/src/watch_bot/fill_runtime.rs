@@ -1516,11 +1516,11 @@ fn normalize_side(value: &str) -> Result<String, String> {
 }
 
 fn normalize_symbol(value: &str, market: &str) -> String {
-    let mut value = value.trim().to_ascii_uppercase();
-    if market == "kr" && value.len() == 7 && value.starts_with('A') {
-        value.remove(0);
+    if market == "kr" {
+        crate::domestic_stock_code::normalize(value).unwrap_or_default()
+    } else {
+        value.trim().to_ascii_uppercase()
     }
-    value
 }
 
 fn event_time_from_local_clock(

@@ -208,16 +208,19 @@ func rejectDomesticAftermarketETP(cap OrderCapability, dataRoot, stockCode strin
 	if err != nil {
 		return fiber.NewError(422, "domestic_instrument_classification_unavailable")
 	}
-	code := normalizeStockCode(stockCode)
+	code := normalizeDomesticOrderCode(stockCode)
+	// The serving KIS catalog normally stores numeric ETNs without Q.
 	for _, symbol := range list {
-		if normalizeStockCode(symbol.Code) != code {
+		catalogCode := normalizeDomesticOrderCode(symbol.Code)
+		_, instrumentType := normalizePortfolioCatalogSymbol(symbol)
+		if code == "" || (catalogCode != code &&
+			!(instrumentType == "ETN" && strings.TrimPrefix(catalogCode, "Q") == strings.TrimPrefix(code, "Q"))) {
 			continue
 		}
-		_, instrumentType := normalizePortfolioCatalogSymbol(symbol)
 		if instrumentType == "ETF" || instrumentType == "ETN" {
 			return fiber.NewError(422, "krx_aftermarket_etp_ineligible")
 		}
-		if instrumentType == "stock" {
+		if instrumentType == "stock" && !strings.HasPrefix(code, "Q") {
 			return nil
 		}
 		break
@@ -249,7 +252,7 @@ func (a *OrderAuthority) Resolve(c *fiber.Ctx, d *Deps, req OrderResolutionReque
 	if req.Operation != "new" && req.Operation != "modify" {
 		return r, fiber.NewError(400, "invalid_operation")
 	}
-	if req.StockCode == "" || req.Quantity <= 0 || (req.Action != "BUY" && req.Action != "SELL") {
+	if req.StockCode == "" || (req.Market == "kr" && !validDomesticOrderCode(provider, req.StockCode)) || req.Quantity <= 0 || (req.Action != "BUY" && req.Action != "SELL") {
 		return r, fiber.NewError(400, "invalid_order_snapshot")
 	}
 	if req.OrderType != "limit" && req.OrderType != "market" {

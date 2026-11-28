@@ -17,6 +17,8 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import requests
 
+from ...domestic_stock_code import domestic_code_from_ticker
+
 KST = ZoneInfo("Asia/Seoul")
 ET = ZoneInfo("America/New_York")
 
@@ -65,12 +67,10 @@ def map_daily_key(symbol: str) -> CandleStoreKey:
     mapped = _SYMBOLS.get(raw)
     if mapped:
         return CandleStoreKey(*mapped)
+    if code := domestic_code_from_ticker(symbol):
+        return CandleStoreKey("equity_kr", "krx", code)
     if raw.endswith((".KS", ".KQ")):
-        raw = raw[:-3]
-    if raw.startswith("A") and len(raw) == 7 and raw[1:].isdigit():
-        raw = raw[1:]
-    if len(raw) == 6 and raw.isdigit():
-        return CandleStoreKey("equity_kr", "krx", raw)
+        raise CandleStoreDataError(f"invalid KR symbol {symbol!r}")
     if raw and len(raw) <= 20 and all(
         c.isascii() and (c.isalnum() or c in ".-") for c in raw
     ):

@@ -85,13 +85,21 @@ export async function getDomesticTrendWatchlist(options?: ApiRequestOptions) {
   );
 }
 
+let watchlistRevision = 0;
+
+export function domesticWatchlistRevision() {
+  return watchlistRevision;
+}
+
 export async function syncDomesticTrendWatchlist(entries: WatchlistEntrySeed[]) {
-  return apiPost<ApiResponse<{ market: string; count: number }>>(
+  const response = await apiPost<ApiResponse<{ market: string; count: number }>>(
     "/api/markets/watchlists/domestic",
     {
-      entries,
+      entries: entries.map(({ code, name, exchange, exchange_name }) => ({ code, name, exchange, exchange_name })),
     },
   );
+  if (response.status === "success") watchlistRevision++;
+  return response;
 }
 
 export async function syncOverseasTrendWatchlist(

@@ -57,6 +57,7 @@ mod dsl;
 mod fundamentals;
 mod generated_intraday_bundle;
 mod graph_runtime;
+mod domestic_stock_code;
 mod history_cache;
 mod http_error;
 mod indicator_map;
@@ -797,12 +798,10 @@ async fn execute_strategy_at(
             break;
         }
         evaluated += 1;
-        let looks_domestic = code
-            .trim()
-            .trim_start_matches('A')
-            .bytes()
-            .all(|byte| byte.is_ascii_digit())
-            && code.trim().trim_start_matches('A').len() == 6;
+        let canonical = code.trim().to_ascii_uppercase();
+        let looks_domestic = domestic_stock_code::is_short_code(
+            canonical.strip_prefix('A').unwrap_or(&canonical),
+        );
         if looks_domestic == session_definition.is_us() {
             warnings.push(format!(
                 "{code}: 종목 시장과 market_session({selected_session})이 일치하지 않습니다."

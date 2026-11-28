@@ -21,7 +21,7 @@ const ctx = { code: "009150", session: "J", timeframe: "D" };
 test("D24/D54 cold closed-market membership survives zero prices; normal quote preserves identity", async () => {
   let present = false;
   await fixture(url => url.includes("watchlists") ? { status: "success", data: { entries: [
-    { code: "A000660", name: "SK하이닉스" }, { code: "A009150", name: "삼성전기" },
+    { code: "A000660", name: "SK하이닉스", symbol_verified: true }, { code: "A009150", name: "삼성전기", symbol_verified: true },
   ] } } : { quotes: [{ code: "009150", present, price: 1155000, change: -1000, change_pct: -1, feed_mode: "krx" }] }, async () => {
     const empty = await krDeskLiveAdapter.fetchQuote(ctx);
     assert.deepEqual(empty.overlay.watchlist?.map(x => [x.code, x.price]), [["000660", null], ["009150", null]]);
