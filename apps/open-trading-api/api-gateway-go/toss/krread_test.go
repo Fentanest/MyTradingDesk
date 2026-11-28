@@ -1,7 +1,6 @@
 package toss
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -44,7 +43,7 @@ func TestKRREADOrderHistoryRetryAfterAndBudget(t *testing.T) {
 			}))
 			defer server.Close()
 			client := testClient(server.URL)
-			_, _, err := client.Call(context.Background(), "prod", http.MethodGet, "/api/v1/orders?status=CLOSED", nil, false)
+			_, _, err := client.Call(fixtureOrderContext(), "prod", http.MethodGet, "/api/v1/orders?status=CLOSED", nil, false)
 			want := 2
 			if permanent {
 				want = 3

@@ -981,11 +981,8 @@ impl WatchBotManager {
         let current_revision = job.runtime.state_revision;
         mark_live_order_intent_unknown(&mut job.fills, intent_id, error)?;
         job.runtime.last_error = Some(error.to_string());
-        set_runtime_checkpoint(
-            &mut job.runtime,
-            "order_submission_unknown",
-            "주문 전송 결과를 알 수 없어 주문 내역을 확인할 때까지 다시 보내지 않습니다.",
-        );
+        let outcome = super::order_outcome::error_outcome(error);
+        set_runtime_checkpoint(&mut job.runtime, super::order_outcome::status(&outcome), super::order_outcome::message(&outcome));
         let revision = touch_workspace_job(workspace, job_id)?;
         workspace.updated_at = now_rfc3339();
         save_workspace_file_or_restore(data_root, workspace, durable_snapshot)?;

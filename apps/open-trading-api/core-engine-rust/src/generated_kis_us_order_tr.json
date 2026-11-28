@@ -1,0 +1,22 @@
+{
+  "/uapi/overseas-stock/v1/trading/order": {
+    "buy": {
+      "real": "TTTT1002U",
+      "paper": "VTTT1002U"
+    },
+    "sell": {
+      "real": "TTTT1006U",
+      "paper": "VTTT1001U"
+    }
+  },
+  "/uapi/overseas-stock/v1/trading/daytime-order": {
+    "buy": {
+      "real": "TTTS6036U",
+      "paper": "VTTS6036U"
+    },
+    "sell": {
+      "real": "TTTS6037U",
+      "paper": "VTTS6037U"
+    }
+  }
+}

@@ -1,7 +1,6 @@
 package kiwoom
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -29,7 +28,7 @@ func TestUS502KiwoomColdTokenSerialized(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			if _, err := client.token(context.Background(), "prod"); err != nil {
+			if _, err := client.token(fixtureOrderContext(), "prod"); err != nil {
 				t.Error(err)
 			}
 		}()
@@ -69,7 +68,7 @@ func TestKiwoomColdTokenTransportRecoverySharedByMarkets(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			if _, _, err := client.Call(context.Background(), "prod", tuple[0], tuple[1], map[string]any{}); err != nil {
+			if _, _, err := client.Call(fixtureOrderContext(), "prod", tuple[0], tuple[1], map[string]any{}); err != nil {
 				t.Error(err)
 			}
 		}()
@@ -100,7 +99,7 @@ func TestKiwoomTokenRecoveryIsBounded(t *testing.T) {
 			}))
 			defer server.Close()
 			client := NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: server.URL})
-			if _, err := client.token(context.Background(), "prod"); err == nil {
+			if _, err := client.token(fixtureOrderContext(), "prod"); err == nil {
 				t.Fatal("failed token issue became success")
 			}
 			want := int64(2)
@@ -129,10 +128,10 @@ func TestUS502KiwoomBuyingPowerReadExactTuple(t *testing.T) {
 	}))
 	defer server.Close()
 	client := NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: server.URL})
-	if _, _, err := client.Call(context.Background(), "prod", "/api/us/ordr", "ust31490", map[string]any{"stex_tp": "1", "stk_cd": "AAPL", "uv": "10"}); err != nil {
+	if _, _, err := client.Call(fixtureOrderContext(), "prod", "/api/us/ordr", "ust31490", map[string]any{"stex_tp": "1", "stk_cd": "AAPL", "uv": "10"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := client.Call(context.Background(), "prod", "/api/us/ordr", "ust31491", map[string]any{}); err == nil {
+	if _, _, err := client.Call(fixtureOrderContext(), "prod", "/api/us/ordr", "ust31491", map[string]any{}); err == nil {
 		t.Fatal("unknown order TR bypassed guard")
 	}
 	if calls.Load() != 1 {

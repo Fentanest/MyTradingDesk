@@ -24,12 +24,22 @@ func prepareOrderProxyPayload(
 			return nil, "", "", fmt.Errorf("invalid json body")
 		}
 	}
+	for key := range payload {
+		if strings.EqualFold(key, orderInputRPCField) {
+			return nil, "", "", orderguard.Invalid()
+		}
+	}
 	// Flatten once before dynamic TR selection; reject every outer/inner alias
 	// collision so downstream Rust cannot send a different selector or quantity.
 	if nested, exists := payload["request"]; exists {
 		inner, ok := nested.(map[string]any)
 		if !ok {
 			return nil, "", "", orderguard.Invalid()
+		}
+		for key := range inner {
+			if strings.EqualFold(key, orderInputRPCField) {
+				return nil, "", "", orderguard.Invalid()
+			}
 		}
 		for key, value := range inner {
 			for outer := range payload {
@@ -100,14 +110,11 @@ func resolveDynamicOrderTRIDs(
 		}
 
 	case "/uapi/overseas-stock/v1/trading/daytime-order":
-		switch strings.ToLower(stringValue(payload, "order_dv", "ord_dv")) {
-		case "buy":
-			return "TTTS6036U", "VTTS6036U", nil
-		case "sell":
-			return "TTTS6037U", "VTTS6037U", nil
-		default:
+		real, paper := kisUSOrderTRIDs(apiURL, strings.ToLower(stringValue(payload, "order_dv", "ord_dv")))
+		if real == "" {
 			return "", "", fmt.Errorf("order_dv must be buy or sell")
 		}
+		return real, paper, nil
 
 	case "/uapi/overseas-stock/v1/trading/order":
 		orderSide := strings.ToLower(stringValue(payload, "ord_dv", "order_dv"))
@@ -183,7 +190,7 @@ func overseasStockOrderTRIDs(orderSide string, exchange string) (string, string)
 	case "buy":
 		switch exchange {
 		case "NASD", "NYSE", "AMEX":
-			return "TTTT1002U", "VTTT1002U"
+			return kisUSOrderTRIDs("/uapi/overseas-stock/v1/trading/order", orderSide)
 		case "SEHK":
 			return "TTTS1002U", "VTTS1002U"
 		case "SHAA":
@@ -198,7 +205,7 @@ func overseasStockOrderTRIDs(orderSide string, exchange string) (string, string)
 	case "sell":
 		switch exchange {
 		case "NASD", "NYSE", "AMEX":
-			return "TTTT1006U", "VTTT1001U"
+			return kisUSOrderTRIDs("/uapi/overseas-stock/v1/trading/order", orderSide)
 		case "SEHK":
 			return "TTTS1001U", "VTTS1001U"
 		case "SHAA":

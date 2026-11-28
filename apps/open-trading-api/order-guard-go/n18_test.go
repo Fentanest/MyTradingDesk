@@ -113,7 +113,7 @@ func TestN18FinalWireRejectsAmbiguity(t *testing.T) {
 }
 func fixtureCommand(t *testing.T, i *Issuer, boot string) Command {
 	t.Helper()
-	c, e := i.Prepare(Command{Provider: "ls", Profile: "prod", Account: "fixture-account", Market: Domestic, Venue: "KRX", Phase: "after", Symbol: "005930", Side: "BUY", Operation: New, Quantity: "1", Price: "70000", OrderType: "00", Path: "/stock/order", TR: "CSPAT00601", BodyDigest: Digest([]byte(`{}`)), CredentialDigest: Digest([]byte("fixture-only")), Egress: "ls-coordinator", EgressBoot: boot, NamedExemption: "n18_supervised_legacy_phase_only"})
+	c, e := i.Prepare(Command{ExecutionWindow: &ExecutionWindow{StartUTC: i.clock.Wall().Add(-time.Hour).Unix(), EndUTC: i.clock.Wall().Add(time.Hour).Unix()}, Provider: "ls", Profile: "prod", Account: "fixture-account", Market: Domestic, Venue: "KRX", Phase: "after", Symbol: "005930", Side: "BUY", Operation: New, Quantity: "1", Price: "70000", OrderType: "00", Path: "/stock/order", TR: "CSPAT00601", BodyDigest: Digest([]byte(`{}`)), CredentialDigest: Digest([]byte("fixture-only")), Egress: "ls-coordinator", EgressBoot: boot, NamedExemption: "n18_supervised_legacy_phase_only"})
 	if e != nil {
 		t.Fatal(e)
 	}

@@ -12,12 +12,13 @@ test("토스 SOR 미설정 코드를 사용자 조치 문구로 번역한다", (
     formatMutationErrorMessage(
       {
         status: "error",
-        message: "upstream status=422 investor-exchange-not-integrated",
+        message: "증권사가 주문을 거절했습니다",
+        broker_code: "investor-exchange-not-integrated",
         error_code: "upstream_rejected",
       },
       "주문 접수에 실패했습니다",
     ),
-    `${SOR_MESSAGE}\n오류 코드: upstream_rejected`,
+    `${SOR_MESSAGE}\n오류 코드: upstream_rejected\n증권사 코드: investor-exchange-not-integrated`,
   );
   assert.equal(
     formatMutationErrorMessage(
@@ -71,4 +72,19 @@ test("표준 details 안의 legacy broker code도 기존 주문 분기로 전달
     ),
     `${SOR_MESSAGE}\n오류 코드: investor-exchange-not-integrated`,
   );
+});
+
+test("네 증권사의 구조화 거절 코드를 처리 코드와 구분해 보존한다", () => {
+  for (const broker_code of ["APBK0952", "1700", "01234", "investor-exchange-not-integrated"]) {
+    for (const nested of [false, true]) {
+      const detail = { status: "error", sent: true, outcome: "rejected", error_code: "upstream_rejected", broker_code, message: "증권사가 주문을 거절했습니다", retryable: false };
+      const payload = nested ? { code: "upstream_error", details: detail } : detail;
+      const rendered = formatMutationErrorMessage(payload, "주문 실패");
+      assert.match(rendered, /오류 코드: upstream_rejected/);
+      assert.ok(rendered.includes(`증권사 코드: ${broker_code}`));
+      if (broker_code === "investor-exchange-not-integrated") assert.ok(rendered.includes(SOR_MESSAGE));
+    }
+  }
+  const unknown = formatMutationErrorMessage({ error_code: "result_indeterminate", broker_code: "investor-exchange-not-integrated", message: "주문 결과를 확인하지 못했습니다" }, "");
+  assert.ok(!unknown.includes(SOR_MESSAGE));
 });

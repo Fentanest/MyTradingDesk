@@ -72,7 +72,14 @@ func callJSONWithAuthMutate(
 	}
 	token, err := d.Auth.Token(executionKISContext(c), userID, tradeMode)
 	if err != nil {
-		return 0, nil, "", fiber.NewError(fiber.StatusUnauthorized, err.Error())
+		code, hint := "auth_failed", "증권사 인증을 확인해 주세요."
+		cfg := d.Auth.Config()
+		if cfg == nil {
+			code, hint = "config_missing", "한국투자증권 연결 설정을 확인해 주세요."
+		} else if _, _, credentialErr := cfg.CredsFor(tradeMode); credentialErr != nil {
+			code, hint = "missing_credentials", "한국투자증권 앱키·시크릿 설정을 확인해 주세요."
+		}
+		return 0, nil, "", &mutationPreflightFailure{status: fiber.StatusUnauthorized, code: code, message: err.Error(), hint: hint}
 	}
 
 	payload["mode"] = tradeMode
@@ -81,6 +88,13 @@ func callJSONWithAuthMutate(
 	payload["execution_profile"] = executionProfile(c, d)
 	if mutate != nil {
 		mutate(payload)
+	}
+	// Public requests never supply proof. Only the authenticated internal
+	// receiver creates this Local; append after mutation/audit snapshots.
+	delete(payload, orderInputRPCField)
+	proof, hasProof := c.Locals(orderInputRoundtripKey{}).(orderInputRoundtrip)
+	if hasProof && path == "/api/orders/proxy" {
+		payload[orderInputRPCField] = proof
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -97,6 +111,9 @@ func callJSONWithAuthMutate(
 	}
 	req.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
 
+	if hasProof && path == "/api/orders/proxy" {
+		orderguard.MarkSubmissionDispatched(c.UserContext())
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return 0, nil, "", fiber.NewError(fiber.StatusBadGateway, err.Error())

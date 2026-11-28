@@ -1,0 +1,526 @@
+//! Admission owns calendar I/O; the physical sender receives only immutable UTC bounds.
+use crate::n18_order_guard::{self as guard, ExecutionWindow, Operation};
+use anyhow::{Context, Result};
+use chrono::{DateTime, NaiveDate, TimeZone, Utc};
+use serde_json::Value;
+#[path = "order_input_roundtrip.rs"]
+pub(crate) mod roundtrip;
+
+pub(crate) fn resolve(
+    root: &str,
+    path: &str,
+    tr: &str,
+    body: &Value,
+    now: DateTime<Utc>,
+) -> Result<Option<ExecutionWindow>> {
+    let (_, op) = guard::classify(path, tr, body)?;
+    match guard::window_requirement(path, tr, body)? {
+        guard::WindowRequirement::Cancel | guard::WindowRequirement::Undefined(_) => {
+            return Ok(None)
+        }
+        guard::WindowRequirement::Required => {}
+    }
+    if path == "/uapi/overseas-stock/v1/trading/order-resv"
+        && matches!(tr, "TTTT3014U" | "TTTT3016U")
+    {
+        return resolve_us_reservation(body, now)
+            .map(Some)
+            .map_err(|_| guard::session_denial(false));
+    }
+    resolve_inner(root, path, body, op, now)
+        .map(Some)
+        .map_err(|_| guard::session_denial(false))
+}
+
+// KIS US reservation admission is a different API session from execution.
+// The frontend consumes this same contract (through its generated exact copy).
+fn resolve_us_reservation(body: &Value, now: DateTime<Utc>) -> Result<ExecutionWindow> {
+    anyhow::ensure!(
+        matches!(
+            body["OVRS_EXCG_CD"].as_str(),
+            Some("NASD" | "NYSE" | "AMEX")
+        ),
+        "not a US reservation"
+    );
+    let date = now.with_timezone(&chrono_tz::Asia::Seoul).date_naive();
+    let raw =
+        std::fs::read(crate::calendar_contract::contract_dir().join("us-session-contract.json"))?;
+    let contract: Value = serde_json::from_slice(&raw)?;
+    let p: Value = serde_json::from_slice(&std::fs::read(
+        crate::calendar_contract::contract_dir().join("kis-us-reservation-contract.json"),
+    )?)?;
+    anyhow::ensure!(
+        p["version"] == 1
+            && p["timezone"] == "Asia/Seoul"
+            && p["regular_open_reference"]
+                == "us-session-contract.json#/projections/evaluation_sessions/regular/open_min",
+        "reservation contract unavailable"
+    );
+    let minute = |name: &str| -> Result<i64> {
+        p[name]
+            .as_i64()
+            .filter(|m| (0..1440).contains(m))
+            .context("reservation policy unavailable")
+    };
+    let open = minute("open_kst_min")?;
+    let pause = minute("blackout_start_kst_min")?;
+    let resume = minute("blackout_end_kst_min")?;
+    anyhow::ensure!(open < pause && pause < resume, "invalid reservation policy");
+    let regular = contract["projections"]["evaluation_sessions"]["regular"]["open_min"]
+        .as_i64()
+        .context("regular open")?;
+    let cutoff = minute("cutoff_before_regular_min")?;
+    anyhow::ensure!(
+        cutoff < regular && regular < 1440,
+        "invalid reservation cutoff"
+    );
+    let epoch = |zone: chrono_tz::Tz, min: i64| -> Result<i64> {
+        Ok(zone
+            .from_local_datetime(
+                &date
+                    .and_hms_opt((min / 60) as u32, (min % 60) as u32, 0)
+                    .context("clock")?,
+            )
+            .single()
+            .context("ambiguous clock")?
+            .timestamp())
+    };
+    let cutoff_min = regular - cutoff;
+    let end = crate::us_session::local_naive_to_epoch(
+        date.and_hms_opt((cutoff_min / 60) as u32, (cutoff_min % 60) as u32, 0)
+            .context("reservation cutoff clock")?,
+    );
+    let segments = [
+        ExecutionWindow::new(
+            epoch(chrono_tz::Asia::Seoul, open)?,
+            epoch(chrono_tz::Asia::Seoul, pause)?,
+        ),
+        ExecutionWindow::new(epoch(chrono_tz::Asia::Seoul, resume)?, end),
+    ];
+    segments
+        .into_iter()
+        .find(|w| w.check(now).is_ok())
+        .context("no active reservation window")
+}
+
+fn resolve_inner(
+    root: &str,
+    path: &str,
+    body: &Value,
+    op: Operation,
+    now: DateTime<Utc>,
+) -> Result<ExecutionWindow> {
+    anyhow::ensure!(
+        op != Operation::Reserve,
+        "reservation acceptance policy unavailable"
+    );
+    let domestic = path.starts_with("/uapi/domestic-stock/");
+    let us = path.starts_with("/uapi/overseas-stock/")
+        && matches!(
+            body["OVRS_EXCG_CD"].as_str(),
+            Some("NASD" | "NYSE" | "AMEX" | "NAS" | "NYS" | "AMS")
+        );
+    anyhow::ensure!(domestic || us, "unverified product session");
+    let market = if domestic { "kr" } else { "us" };
+    let zone = if domestic {
+        chrono_tz::Asia::Seoul
+    } else {
+        chrono_tz::America::New_York
+    };
+    let local = now.with_timezone(&zone);
+    let date = if domestic {
+        local.date_naive()
+    } else {
+        NaiveDate::parse_from_str(
+            &crate::us_session::at(now.timestamp()).trading_date,
+            "%Y-%m-%d",
+        )?
+    };
+    let snapshot = crate::wts_calendar::load(root)?;
+    let venue = body["EXCG_ID_DVSN_CD"].as_str().unwrap_or("KRX");
+    let axes: &[&str] = if !domestic {
+        &["regular"]
+    } else {
+        match venue {
+            "KRX" => &["krx"],
+            "NXT" => &["nxt"],
+            "SOR" => &["krx", "nxt"],
+            _ => anyhow::bail!("unknown venue"),
+        }
+    };
+    let raw = std::fs::read(crate::calendar_contract::contract_dir().join(if domestic {
+        "domestic-session-contract.json"
+    } else {
+        "us-session-contract.json"
+    }))?;
+    let document: Value = serde_json::from_slice(&raw)?;
+    let mut candidates = Vec::new();
+    for axis in axes {
+        let entry = snapshot.entry(market, axis, &date.format("%Y%m%d").to_string())?;
+        crate::wts_calendar::validate_live_entry(&snapshot.contract, &entry)?;
+        if !entry.state.is_open() {
+            continue;
+        }
+        anyhow::ensure!(
+            entry.boundary_overrides.is_some()
+                || if domestic {
+                    *axis == "nxt"
+                        || crate::wts_calendar::ordinary_kr_schedule(&entry)
+                        || crate::wts_calendar::import::ordinary(&entry)
+                        || !entry.state.is_confirmed()
+                } else {
+                    crate::wts_official_native::ordinary(&entry)
+                        || crate::wts_calendar::import::ordinary(&entry)
+                        || !entry.state.is_confirmed()
+                },
+            "unverified ordinary window"
+        );
+        let mut add = |code: &str, start: i64, end: i64| -> Result<()> {
+            if !allowed(domestic, axis, body, path, code) {
+                return Ok(());
+            }
+            let start_day = date
+                .checked_add_signed(chrono::Duration::days(start.div_euclid(86400)))
+                .context("date overflow")?;
+            let end_day = date
+                .checked_add_signed(chrono::Duration::days(end.div_euclid(86400)))
+                .context("date overflow")?;
+            let epoch = |day: NaiveDate, seconds: i64| -> Result<i64> {
+                Ok(zone
+                    .from_local_datetime(
+                        &day.and_hms_opt(
+                            (seconds.rem_euclid(86400) / 3600) as u32,
+                            ((seconds.rem_euclid(3600)) / 60) as u32,
+                            (seconds.rem_euclid(60)) as u32,
+                        )
+                        .context("clock")?,
+                    )
+                    .single()
+                    .context("ambiguous clock")?
+                    .timestamp())
+            };
+            let window = ExecutionWindow {
+                start_utc: epoch(start_day, start)?,
+                end_utc: epoch(end_day, end)?,
+                ..Default::default()
+            };
+            anyhow::ensure!(
+                window.start_utc > 0 && window.end_utc > window.start_utc,
+                "invalid window"
+            );
+            let group = if domestic {
+                "domestic"
+            } else if code.starts_with("daytime") {
+                "daytime"
+            } else {
+                code
+            };
+            candidates.push((group.to_owned(), window));
+            Ok(())
+        };
+        if let Some(overrides) = &entry.boundary_overrides {
+            for w in &overrides.windows {
+                if overrides.suppressed_windows.contains(&w.window_code) {
+                    continue;
+                }
+                let offset = if w.window_code == "daytime_previous" {
+                    -86400
+                } else {
+                    0
+                };
+                add(
+                    &w.window_code,
+                    crate::calendar_contract::clock_seconds(&w.start)? + offset,
+                    crate::calendar_contract::clock_seconds(&w.end)? + offset,
+                )?;
+            }
+        } else if domestic {
+            for w in document["official_windows"][axis]
+                .as_array()
+                .context("official windows")?
+            {
+                if w["code"] == "krx_aftermarket"
+                    && date.format("%Y-%m-%d").to_string().as_str()
+                        < document["effective_selector"]["rules"][0]["effective_from"]
+                            .as_str()
+                            .context("effective date")?
+                {
+                    continue;
+                }
+                let boundary = |key: &str| -> Result<i64> {
+                    document["boundaries"][w[key].as_str().context("boundary ref")?]
+                        .as_i64()
+                        .context("boundary")
+                };
+                add(
+                    w["code"].as_str().context("window code")?,
+                    boundary("start_boundary")?,
+                    boundary("end_boundary")?,
+                )?;
+            }
+        } else {
+            for (code, w) in document["projections"]["evaluation_sessions"]
+                .as_object()
+                .context("US windows")?
+            {
+                add(
+                    code,
+                    w["open_min"].as_i64().context("open")? * 60
+                        + w["open_trading_date_offset_days"]
+                            .as_i64()
+                            .context("open date")?
+                            * 86400,
+                    w["close_min"].as_i64().context("close")? * 60
+                        + w["close_trading_date_offset_days"]
+                            .as_i64()
+                            .context("close date")?
+                            * 86400,
+                )?;
+            }
+        }
+    }
+    anyhow::ensure!(snapshot.is_current()?, "calendar changed");
+    let active_group = if domestic {
+        None
+    } else {
+        Some(
+            candidates
+                .iter()
+                .find_map(|(code, w)| w.check(now).is_ok().then(|| code.clone()))
+                .context("no active US session")?,
+        )
+    };
+    let mut windows = candidates
+        .into_iter()
+        .filter(|(code, _)| active_group.as_ref().is_none_or(|active| active == code))
+        .map(|(_, w)| w)
+        .collect::<Vec<_>>();
+    windows.sort_by_key(|w| w.start_utc);
+    let mut merged: Vec<ExecutionWindow> = Vec::new();
+    for w in windows {
+        if let Some(previous) = merged.last_mut() {
+            if w.start_utc <= previous.end_utc {
+                previous.end_utc = previous.end_utc.max(w.end_utc);
+                continue;
+            }
+        }
+        merged.push(w);
+    }
+    merged
+        .into_iter()
+        .find(|w| w.check(now).is_ok())
+        .context("no active order window")
+}
+
+fn allowed(domestic: bool, axis: &str, body: &Value, path: &str, code: &str) -> bool {
+    if !domestic {
+        return if path.contains("daytime-") {
+            code.starts_with("daytime")
+        } else {
+            matches!(code, "premarket" | "regular" | "after")
+        };
+    }
+    match body["ORD_DVSN"].as_str().unwrap_or("") {
+        "05" => axis == "krx" && code == "pre_offhours_close",
+        "06" => axis == "krx" && code == "post_offhours_close",
+        "41" | "42" | "43" | "44" | "45" | "46" | "47" => {
+            axis == "krx" && code == "krx_aftermarket"
+        }
+        "27" | "28" | "29" => axis == "nxt" && code == "pre",
+        "00" | "01" | "02" | "03" | "04" | "11" | "12" | "13" | "14" | "15" | "16" => {
+            if axis == "krx" {
+                matches!(code, "opening_auction" | "regular" | "closing_auction")
+            } else {
+                matches!(
+                    code,
+                    "pre" | "main" | "after_order_entry" | "after_execution"
+                )
+            }
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn order_window_calendar_contract_ordinary_early_close_and_unknown() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("wts-order-window-{}-{unique}", std::process::id()));
+        std::fs::create_dir_all(root.join("shared")).unwrap();
+        std::fs::write(
+            root.join("shared/wts-calendar.json"),
+            include_bytes!("../../contracts/fixtures/wts-calendar/parity.json"),
+        )
+        .unwrap();
+        let path = "/uapi/domestic-stock/v1/trading/order-cash";
+        let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+        let body = serde_json::json!({"ORD_DVSN":"00","EXCG_ID_DVSN_CD":"NXT"});
+        let window = resolve(
+            root.to_str().unwrap(),
+            path,
+            "TTTC0802U",
+            &body,
+            at("2026-10-06T19:59:59+09:00"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(window.end_utc, at("2026-10-06T20:00:00+09:00").timestamp());
+        assert!(window.check(at("2026-10-06T20:00:01+09:00")).is_err());
+        let krx = serde_json::json!({"ORD_DVSN":"00","EXCG_ID_DVSN_CD":"KRX"});
+        let w = resolve(
+            root.to_str().unwrap(),
+            path,
+            "TTTC0802U",
+            &krx,
+            at("2026-10-06T15:19:59+09:00"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(w.end_utc, at("2026-10-06T15:30:00+09:00").timestamp());
+        let w = resolve(
+            root.to_str().unwrap(),
+            path,
+            "TTTC0802U",
+            &body,
+            at("2026-10-06T15:30:01+09:00"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(w.end_utc, at("2026-10-06T20:00:00+09:00").timestamp());
+        assert!(resolve(
+            root.to_str().unwrap(),
+            path,
+            "TTTC0802U",
+            &body,
+            at("2026-10-09T10:00:00+09:00")
+        )
+        .is_err());
+        let us = "/uapi/overseas-stock/v1/trading/order";
+        let body = serde_json::json!({"OVRS_EXCG_CD":"NASD"});
+        let window = resolve(
+            root.to_str().unwrap(),
+            us,
+            "TTTT1002U",
+            &body,
+            at("2026-11-27T12:59:59-05:00"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(window.end_utc, at("2026-11-27T13:00:00-05:00").timestamp());
+        assert!(window.check(at("2026-11-27T13:00:01-05:00")).is_err());
+        std::fs::remove_file(root.join("shared/wts-calendar.json")).unwrap();
+        assert!(resolve(
+            root.to_str().unwrap(),
+            us,
+            "TTTT1002U",
+            &body,
+            at("2026-11-27T12:59:59-05:00")
+        )
+        .is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+/// Admission cap before gateway/venue waits. The gateway independently narrows
+/// this signed session bound to its exact broker wire; it can never extend it.
+pub(crate) fn for_gateway(
+    root: &str,
+    market: &str,
+    order: &Value,
+    now: DateTime<Utc>,
+) -> Result<ExecutionWindow> {
+    let raw = order.get("request").unwrap_or(order);
+    let (path, tr, body) = match market {
+        "kr" => {
+            let venue = order["venue"]
+                .as_str()
+                .filter(|v| matches!(*v, "KRX" | "NXT" | "SOR"))
+                .unwrap_or("SOR");
+            (
+                "/uapi/domestic-stock/v1/trading/order-cash",
+                "TTTC0802U",
+                serde_json::json!({"ORD_DVSN":"00","EXCG_ID_DVSN_CD":venue}),
+            )
+        }
+        "us" => {
+            let exchange = raw["OVRS_EXCG_CD"]
+                .as_str()
+                .context("US order exchange missing")?;
+            let daytime = raw["session"] == "daytime";
+            (
+                if daytime {
+                    "/uapi/overseas-stock/v1/trading/daytime-order"
+                } else {
+                    "/uapi/overseas-stock/v1/trading/order"
+                },
+                if daytime { "TTTS6036U" } else { "TTTT1002U" },
+                serde_json::json!({"OVRS_EXCG_CD":exchange}),
+            )
+        }
+        _ => return Err(guard::invalid()),
+    };
+    resolve(root, path, tr, &body, now)?.context("stock session window missing")
+}
+
+/// Same existing shared key as fill/N18, with a distinct purpose domain.
+/// Callers sign and send these exact bytes; neither keys nor signatures are logged.
+fn gateway_order_input_mac(raw: &[u8]) -> Result<hmac::Hmac<sha2::Sha256>> {
+    use hmac::Mac;
+    let path = std::env::var("FILL_STREAM_SECRET_FILE")
+        .unwrap_or_else(|_| "/run/secrets/ls_coordinator_api_gateway".into());
+    let key = std::fs::read(path)?;
+    let key = key.trim_ascii();
+    anyhow::ensure!(
+        key.len() >= 32 && key.len() <= 4096,
+        "internal order authentication unavailable"
+    );
+    let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(key)
+        .map_err(|_| anyhow::anyhow!("internal order authentication unavailable"))?;
+    mac.update(b"mytradingdesk:n18:v1:watchbot-input:v1\0");
+    mac.update(raw);
+    Ok(mac)
+}
+pub(crate) fn sign_gateway_order_input(raw: &[u8]) -> Result<String> {
+    use hmac::Mac;
+    Ok(hex::encode(
+        gateway_order_input_mac(raw)?.finalize().into_bytes(),
+    ))
+}
+pub(crate) fn verify_gateway_order_input(raw: &[u8], signature: &str) -> Result<bool> {
+    use hmac::Mac;
+    let Ok(bytes) = hex::decode(signature) else {
+        return Ok(false);
+    };
+    Ok(gateway_order_input_mac(raw)?.verify_slice(&bytes).is_ok())
+}
+
+#[cfg(test)]
+mod signing_tests {
+    #[test]
+    fn gateway_input_signature_purpose_matches_go_fixture() {
+        let _guard = crate::history_cache::lock_owner_tests();
+        let dir = std::env::temp_dir().join(format!("wts-input-sign-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("fixture-key");
+        std::fs::write(&path, vec![b'k'; 64]).unwrap();
+        let old = std::env::var_os("FILL_STREAM_SECRET_FILE");
+        std::env::set_var("FILL_STREAM_SECRET_FILE", &path);
+        let result = super::sign_gateway_order_input(br#"{"fixture":true}"#).unwrap();
+        if let Some(old) = old {
+            std::env::set_var("FILL_STREAM_SECRET_FILE", old)
+        } else {
+            std::env::remove_var("FILL_STREAM_SECRET_FILE")
+        }
+        assert!(
+            result == "510a20a6c814941843759c9a3883f443bc8ae996e8662792c7406f5f04d3c21c",
+            "signature purpose fixture mismatch"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

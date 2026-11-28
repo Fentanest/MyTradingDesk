@@ -73,14 +73,14 @@ func TestN18KiwoomGTPAndBrokerStopRemainIndependent(t *testing.T) {
 			t.Fatal(err)
 		}
 		orderBodies = append(orderBodies, body)
-		_, _ = w.Write([]byte(`{"return_code":0,"ord_no":"fixture-order"}`))
+		_, _ = w.Write([]byte(`{"return_code":0,"ord_no":"0000017"}`))
 	}))
 	defer server.Close()
 	client := kiwoom.NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: server.URL})
 	client.OrderGuard = &orderguard.Gate{Policy: orderguard.DefaultPolicy(), Clock: n18OrderTestClock{now: now}}
 	app := fiber.New()
 	route := kiwoomRouting{DmstStex: "NXT", GTPAllowed: true}
-	deps := &Deps{Kiwoom: client}
+	deps := &Deps{Kiwoom: client, OrderAuthority: &OrderAuthority{Calendar: n6Calendar{}, Now: func() time.Time { return now }}}
 	app.Post("/routed/:kind", func(c *fiber.Ctx) error {
 		req := brokerOrderExecuteRequest{StockCode: "005930", Action: "BUY", OrderType: "limit", Price: 70000, Quantity: 1}
 		switch c.Params("kind") {

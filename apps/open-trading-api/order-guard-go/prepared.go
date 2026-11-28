@@ -40,6 +40,12 @@ func NewPreparedBook(store *EvidenceStore) *PreparedBook {
 }
 func (b *PreparedBook) Available() bool { return b != nil && b.store.Available() }
 func (b *PreparedBook) Prepare(draft Command, req *http.Request) (Prepared, error) {
+	draft.ExecutionWindow = WindowFromContext(req.Context())
+	if draft.Operation != Cancel {
+		if err := draft.ExecutionWindow.Check(b.clock.Wall()); err != nil {
+			return Prepared{}, err
+		}
+	}
 	if req.Method != http.MethodPost || req.GetBody == nil || !CleanPath(req.URL.RequestURI()) {
 		return Prepared{}, Invalid()
 	}
@@ -87,8 +93,8 @@ func (b *PreparedBook) Prepare(draft Command, req *http.Request) (Prepared, erro
 	frozen := req.Clone(context.Background())
 	frozen.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(raw)), nil }
 	frozen.Body, _ = frozen.GetBody()
-	b.wires[handle] = &frozenWire{draft: draft, request: frozen, deadline: b.clock.Mono() + 60*time.Second}
-	return Prepared{handle, draft}, nil
+	b.wires[handle] = &frozenWire{draft: cloneCommand(draft), request: frozen, deadline: b.clock.Mono() + 60*time.Second}
+	return Prepared{handle, cloneCommand(draft)}, nil
 }
 func wireFields(c Command) string {
 	c.ID = ""
