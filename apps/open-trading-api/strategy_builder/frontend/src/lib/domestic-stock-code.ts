@@ -15,6 +15,12 @@ export function normalizeDomesticStockCode(code: string | null | undefined) {
   return domesticShortCode.test(symbol) ? symbol : "";
 }
 
+// Some KIS/LS order rows carry the broker's Q-prefixed ETN identifier.
+export function normalizeDomesticOrderCode(code: string | null | undefined) {
+  const value = typeof code === "string" ? code.trim() : "";
+  return /^[Qq][0-9]{6}$/.test(value) ? value.toUpperCase() : normalizeDomesticStockCode(code);
+}
+
 export function normalizeDomesticStockCodeWithPrefix(
   code: string | null | undefined,
 ) {

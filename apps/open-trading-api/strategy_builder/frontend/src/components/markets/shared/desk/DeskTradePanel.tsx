@@ -9,7 +9,7 @@
  * `DeskOrderActivityPanel`이 같은 controller를 나눠 쓴다.
  */
 
-import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
+import { normalizeDomesticOrderCode, normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import {
   useCallback,
   useDeferredValue,
@@ -1053,7 +1053,7 @@ export function useDeskOrderController({
 
   const cancel = useCallback(async (order: DeskOrder) => {
     if (!order.orderNo || !requireMutationSafety("취소")) return;
-    const orderCode = market === "kr" ? normalizeDomesticStockCode(order.code) : order.code ?? code;
+    const orderCode = market === "kr" ? normalizeDomesticOrderCode(order.code) : order.code ?? code;
     if (market === "kr" && !orderCode) { setError("원주문 종목코드 확인 실패"); return; }
     if (market === "kr" && provider === "kis" && !order.orderVenue?.trim()) {
       setError("원주문 거래소 확인 실패"); return;
@@ -1104,7 +1104,7 @@ export function useDeskOrderController({
   }, [cano, capabilitySession, code, exchange, market, mutationOptions, productCode, brokerCapabilities?.overseas_session_field, refreshAfterMutation, requireMutationSafety, provider, setError, state.dryRun, usRoute.route]);
 
   const modify = useCallback(async (order: DeskOrder, nextQuantity: number, nextPrice: number) => {
-    const orderCode = market === "kr" ? normalizeDomesticStockCode(order.code) : order.code ?? code;
+    const orderCode = market === "kr" ? normalizeDomesticOrderCode(order.code) : order.code ?? code;
     if (market === "kr" && !orderCode) { setError("원주문 종목코드 확인 실패"); return; }
     if (readOrderResultLock(orderResultLockKey(provider, profile, market, orderCode))) { setError(ORDER_RESULT_LOCK_MESSAGE); return; }
     if (!order.orderNo || !requireMutationSafety("정정")) return;

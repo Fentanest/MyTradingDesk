@@ -14,7 +14,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { normalizeTrendEntries } from "@/lib/api/trend-recorder";
 import { ApiError } from "@/lib/api/client";
-import { normalizeDomesticStockCode, normalizeDomesticStockCodeWithPrefix } from "@/lib/domestic-stock-code";
+import { normalizeDomesticOrderCode, normalizeDomesticStockCode, normalizeDomesticStockCodeWithPrefix } from "@/lib/domestic-stock-code";
 import { executionBrokerLabel, normalizeExecutionBrokerProvider } from "@/types/execution";
 import { buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, mapDeskOrder, pendingDeskOrderStatus, orderTimeLabel, requireDeskOrderRows } from "./live/domain-factories";
 import { errorMessage } from "./live/types";
@@ -1355,6 +1355,9 @@ test("ENDUSER2: capability block remains authoritative before any preview or sen
 
 
 test("N32: domestic short codes preserve every character across watchlist storage and normalization", () => {
+  assert.equal(normalizeDomesticStockCode("Q500001"), "");
+  assert.equal(normalizeDomesticOrderCode("Q500001"), "Q500001");
+  assert.equal(normalizeDomesticOrderCode("Q50-001"), "");
   const cases: [string, string][] = JSON.parse(readFileSync("../../contracts/domestic-stock-code-cases.json", "utf8"));
   for (const [input, expected] of cases) {
     assert.equal(normalizeDomesticStockCode(input), expected, input);

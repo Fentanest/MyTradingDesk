@@ -73,7 +73,7 @@ import {
   getRecordedTrendHistory,
   normalizeTrendEntries,
 } from "@/lib/api/trend-recorder";
-import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
+import { normalizeDomesticOrderCode, normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import {
   formatPrice, formatShareCount, formatPercent, formatKstYmd,
   formatKstMinuteEpochMilliseconds,
@@ -1091,7 +1091,7 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       (balance.cash_state !== "actual" || balance.deposit == null);
     const rawHoldings = accountRes.holdings;
     const rows = rawHoldings.map((h) => ({
-      code: normalizeDomesticStockCode(h.stock_code),
+      code: normalizeDomesticStockCode(normalizeDomesticOrderCode(h.stock_code).replace(/^Q/, "")),
       name: h.stock_name,
       qty: h.quantity,
       avgPrice: h.avg_price ?? null,
@@ -1230,7 +1230,7 @@ async function fetchOrders(): Promise<DeskDomainPatch> {
       brokerPriceType: row.hogagb,
       priceTypeLabel: row.resolved_order_type_label,
       orgNo: row.org_no || undefined,
-      code: normalizeDomesticStockCode(row.stock_code),
+      code: normalizeDomesticOrderCode(row.stock_code),
     }),
     decodePending: (order) => ({
       time: order.order_time,
@@ -1248,7 +1248,7 @@ async function fetchOrders(): Promise<DeskDomainPatch> {
       brokerPriceType: order.hogagb,
       priceTypeLabel: order.resolved_order_type_label,
       orgNo: order.org_no || undefined,
-      code: normalizeDomesticStockCode(order.stock_code),
+      code: normalizeDomesticOrderCode(order.stock_code),
     }),
     timeLabel: () => nowTimeLabel(),
     partialNote: (pendingError, historyError) => pendingError

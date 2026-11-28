@@ -124,7 +124,7 @@ where
             "message": "스톱 조건가격과 주문 가격 조건을 함께 사용할 수 없습니다. 주문 조건을 확인해 주세요."
         }));
     }
-    let Some(code) = crate::domestic_stock_code::normalize(&req.code) else {
+    let Some(code) = crate::domestic_stock_code::normalize_order_code(&req.code) else {
         return Json(json!({"status":"error", "sent":false, "message":"종목코드를 확인해 주세요"}));
     };
     let Some(auth) = state.auth.as_ref() else {
@@ -426,7 +426,7 @@ pub(crate) async fn order_cancel(
         .unwrap_or("default");
     let stock_code = if req.stock_code.is_empty() {
         String::new()
-    } else if let Some(code) = crate::domestic_stock_code::normalize(&req.stock_code) {
+    } else if let Some(code) = crate::domestic_stock_code::normalize_order_code(&req.stock_code) {
         code
     } else {
         return Json(json!({"status":"error", "sent":false, "message":"원주문 종목코드 확인 실패"}));

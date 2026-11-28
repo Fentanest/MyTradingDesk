@@ -258,7 +258,7 @@ func lsFreshOriginalOrder(c *fiber.Ctx, d *Deps, profile string, req OrderResolu
 	}
 	o := matches[0]
 	side := lsSideLabel(asString(o["medosu"]))
-	if normalizeDomesticStockCode(asString(o["expcode"])) != normalizeDomesticStockCode(req.StockCode) || side != buySellLabel(req.Action) {
+	if normalizeDomesticOrderCode(asString(o["expcode"])) != normalizeDomesticOrderCode(req.StockCode) || side != buySellLabel(req.Action) {
 		return nil, fiber.NewError(400, "original_order_identity_mismatch")
 	}
 	venue := asString(o["exchname"])

@@ -246,6 +246,14 @@ func lsOrderAccount(c *fiber.Ctx, d *Deps, profile string) error {
 	return c.JSON(cloneMarketPayload(result))
 }
 
+func lsDomesticOrderSymbol(raw string) string {
+	code := normalizeDomesticOrderCode(raw)
+	if code == "" || strings.HasPrefix(code, "Q") {
+		return code
+	}
+	return "A" + code
+}
+
 func executeLSOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderExecuteRequest) (fiber.Map, error) {
 	if err := n18Check(d, orderguard.New); err != nil {
 		return nil, err
@@ -278,7 +286,7 @@ func executeLSOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderExecut
 	inBlock := map[string]any{
 		"AcntNo":        account,
 		"InptPwd":       password,
-		"IsuNo":         "A" + normalizeDomesticStockCode(req.StockCode),
+		"IsuNo":         lsDomesticOrderSymbol(req.StockCode),
 		"OrdQty":        req.Quantity,
 		"OrdPrc":        orderPrice,
 		"BnsTpCode":     sideCode,
@@ -345,7 +353,7 @@ func cancelLSOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCancelR
 			"OrgOrdNo": req.OrderNo,
 			"AcntNo":   account,
 			"InptPwd":  password,
-			"IsuNo":    "A" + normalizeDomesticStockCode(req.StockCode),
+			"IsuNo":    lsDomesticOrderSymbol(req.StockCode),
 			"OrdQty":   req.Qty,
 		},
 	}
@@ -363,7 +371,7 @@ func cancelLSOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCancelR
 				"OrgOrdNo":      req.OrderNo,
 				"AcntNo":        account,
 				"InptPwd":       password,
-				"IsuNo":         "A" + normalizeDomesticStockCode(req.StockCode),
+				"IsuNo":         lsDomesticOrderSymbol(req.StockCode),
 				"OrdQty":        req.Qty,
 				"OrdPrc":        orderPrice,
 				"OrdprcPtnCode": priceType,
@@ -440,7 +448,7 @@ func lsNormalizeBalance(raw map[string]any) ([]fiber.Map, fiber.Map, error) {
 			continue
 		}
 		holdings = append(holdings, fiber.Map{
-			"stock_code":    normalizeDomesticStockCode(mapFirstString(item, "expcode", "ExpCode", "stock_code")),
+			"stock_code":    normalizeDomesticOrderCode(mapFirstString(item, "expcode", "ExpCode", "stock_code")),
 			"stock_name":    mapFirstString(item, "hname", "Hname", "stock_name"),
 			"quantity":      quantity,
 			"avg_price":     mapFirstOptionalInt(item, "pamt", "Pamt", "avg_price"),
@@ -510,7 +518,7 @@ func lsNormalizeOrders(raw map[string]any, pendingOnly bool, requestDate ...stri
 			"resolved_order_type_label": lsOrderTypeLabel(asString(item["hogagb"])),
 			"exchname":                  asString(item["exchname"]),
 			"order_venue":               asString(item["exchname"]),
-			"stock_code":                normalizeDomesticStockCode(mapFirstString(item, "expcode", "ExpCode", "stock_code")),
+			"stock_code":                normalizeDomesticOrderCode(mapFirstString(item, "expcode", "ExpCode", "stock_code")),
 			"stock_name":                mapFirstString(item, "hname", "Hname", "stock_name"),
 			"order_type":                lsSideLabel(mapFirstString(item, "medosu", "Medosu", "order_type")),
 			"order_qty":                 orderQty,

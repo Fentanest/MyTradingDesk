@@ -90,6 +90,22 @@ func normalizeDomesticStockCode(code string) string {
 	return code
 }
 
+// KIS and LS also take the documented Q-prefixed ETN order identifier.
+var domesticETNOrderCode = regexp.MustCompile(`^[Qq][0-9]{6}$`)
+
+func normalizeDomesticOrderCode(code string) string {
+	code = strings.TrimSpace(code)
+	if domesticETNOrderCode.MatchString(code) {
+		return strings.ToUpper(code)
+	}
+	return normalizeDomesticStockCode(code)
+}
+
+func validDomesticOrderCode(provider, raw string) bool {
+	code := normalizeDomesticOrderCode(raw)
+	return code != "" && (code[0] != 'Q' || provider == "kis" || provider == "ls")
+}
+
 // normalizeStockCode strips the domestic A prefix only when its suffix is numeric.
 // Unconditional stripping was rejected because it corrupts US tickers such as AMZN.
 func normalizeStockCode(code string) string {
