@@ -361,6 +361,7 @@ async fn actual_empty_fetch_failure_and_partial_failure_preserve_received_facts(
     assert_eq!(partial.reason.as_deref(), Some("fixture_query_failed"));
     assert!(!partial.verified);
     assert!(partial.bars.iter().all(|b| b.provider_received), "the bar received before the failure is a real observation");
+    assert_eq!(partial.latest_received.as_ref().map(|l| l.ts), partial.bars.last().map(|b| b.candle.ts));
 }
 
 /// A year built from fewer months than expected must say so: its slot is Gap

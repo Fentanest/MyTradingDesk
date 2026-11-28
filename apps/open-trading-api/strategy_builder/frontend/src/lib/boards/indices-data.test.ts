@@ -271,3 +271,13 @@ test("B4 domestic closed-bar shortage still shows the received forming bar", asy
     assert.deepEqual(error.displayPoints.map((point: any) => [point.close, point.forming]), [[104, true]]);
   } finally { globalThis.fetch = original; }
 });
+
+test("N1 failed refresh with bars states the last confirmation time, or that it is unknown", async () => {
+  const candle = { ts: dateEpoch("20260103"), open: 5, high: 5, low: 5, close: 5, volume: 0 };
+  const known = await withFetch(() => ({ stale: true, cache_health: "query_failed", candles: [candle], observed_at: "2026-09-03T15:00:00Z" }),
+  () => fetchOverseasDailySeries(MAJOR_INDICES[3].code, undefined, "D").catch(error => error));
+  assert.equal(known.message, "조회 실패 · 마지막 확인 2026-09-03T15:00:00Z");
+  const unknown = await withFetch(() => ({ stale: true, unavailable: true, candles: [], display_bars: [candle] }),
+  () => fetchOverseasDailySeries(MAJOR_INDICES[3].code, undefined, "D").catch(error => error));
+  assert.equal(unknown.message, "조회 실패 · 마지막 확인 시각 미상");
+});

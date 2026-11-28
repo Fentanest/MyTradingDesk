@@ -28,13 +28,10 @@ type chartCacheBar struct {
 		Close  float64 `json:"close"`
 		Volume float64 `json:"volume"`
 	} `json:"candle"`
-	// ProviderReceived: the provider delivered this very bar in this call (a stored
-	// bar served back is false). Absent from older cores: then only health tells.
-	ProviderReceived *bool   `json:"provider_received"`
-	State            string  `json:"state"`
-	CurrentBar       bool    `json:"current_bar"`
-	Settlement       int64   `json:"settlement_at"`
-	QuotedAt         *string `json:"quoted_at,omitempty"`
+	State      string  `json:"state"`
+	CurrentBar bool    `json:"current_bar"`
+	Settlement int64   `json:"settlement_at"`
+	QuotedAt   *string `json:"quoted_at,omitempty"`
 }
 type chartCacheResponse struct {
 	CacheObservedAt   *string           `json:"cache_observed_at,omitempty"`
@@ -44,6 +41,12 @@ type chartCacheResponse struct {
 	MinuteDisplay     json.RawMessage   `json:"minute_display"`
 	BackfillBars      *int              `json:"-"` // Rows received before an interrupted history query ended.
 	ProviderCalls     int               `json:"provider_calls"`
+	// LatestReceived: the core states the newest returned bar was itself delivered in
+	// this call, with the receipt time of the page that carried it. Absent otherwise.
+	LatestReceived *struct {
+		Ts int64  `json:"ts"`
+		At string `json:"at"`
+	} `json:"latest_received"`
 	// Bars this call received from the provider (stored bars served back are not
 	// counted). Absent from older cores: then only the health tells a failed refresh.
 	ProviderBars *int                   `json:"provider_bars"`

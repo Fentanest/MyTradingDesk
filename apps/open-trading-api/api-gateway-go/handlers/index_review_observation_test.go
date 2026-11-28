@@ -1,23 +1,43 @@
 package handlers
 
-// 정식 검수(RV-WTS-UNCOVER-INDEX, merge-6e43eecc) 반례 R1~R3 + 정상 빈 결과 비발명.
+// 지수 마지막 확인 시각 — 정식 검수(RV-WTS-UNCOVER-INDEX)·Astra 설계(ASTRA-R2-DESIGN-20261128)의 판별 시험.
+// 시각의 주어는 화면에 남는 최신 봉 한 개: 그 봉의 값을 이번 호출에서 증권사 응답으로 받았다고
+// 코어가 말할 때(latest_received)만 그 시각을 기록한다. 이전 봉의 정정은 반영하되 최신 봉 시각은 유지.
 import (
 	"encoding/json"
-	"github.com/gofiber/fiber/v2"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/gofiber/fiber/v2"
 )
 
-func rrBar() chartCacheBar {
-	b := p3cBar(time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC).Unix(), 5, "Closed")
-	b.Settlement = time.Date(2025, 12, 31, 21, 0, 0, 0, time.UTC).Unix()
+const (
+	obsT0 = "2026-09-03T15:00:00Z" // 기존 최신 봉의 확인 시각
+	obsT1 = "2026-09-04T01:00:00Z" // 새 응답 페이지 수신 시각
+)
+
+// A = 이전 봉, B = 최종 표시(최신) 봉.
+func obsBar(day int, close float64) chartCacheBar {
+	b := p3cBar(time.Date(2025, 9, day, 0, 0, 0, 0, time.UTC).Unix(), 5, "Closed")
+	b.Candle.Open, b.Candle.High, b.Candle.Low, b.Candle.Close = close, close, close, close
+	b.Settlement = time.Date(2025, 9, day, 20, 0, 0, 0, time.UTC).Unix()
 	return b
 }
-func rrHistory(t *testing.T, reply func(int, map[string]any) (int, map[string]any)) (func() (int, map[string]any), string) {
+
+var (
+	obsA = obsBar(2, 100)
+	obsB = obsBar(3, 105)
+)
+
+func obsHistory(t *testing.T, reply func(int, map[string]any) (int, map[string]any)) (func() (int, map[string]any), string) {
+	return obsHistoryFor(t, "1d", reply)
+}
+
+func obsHistoryFor(t *testing.T, timeframe string, reply func(int, map[string]any) (int, map[string]any)) (func() (int, map[string]any), string) {
 	t.Helper()
-	key := marketCacheKey("overseas-index-history", "SPX", "1y", "20250101", "20251231", "50")
+	key := marketCacheKey("overseas-index-history", "SPX", timeframe, "20250902", "20250904", "50")
 	marketDataCache.mu.Lock()
 	delete(marketDataCache.items, key)
 	marketDataCache.mu.Unlock()
@@ -36,7 +56,7 @@ func rrHistory(t *testing.T, reply func(int, map[string]any) (int, map[string]an
 	app := fiber.New()
 	app.Get("/index/:code", marketOverseasIndexSeries(&Deps{RustEngine: server.URL}))
 	return func() (int, map[string]any) {
-		resp, err := app.Test(httptest.NewRequest("GET", "/index/SPX?timeframe=1y&from=20250101&to=20251231&count=50", nil), testWaitLimitMS(t))
+		resp, err := app.Test(httptest.NewRequest("GET", "/index/SPX?timeframe="+timeframe+"&from=20250902&to=20250904&count=50", nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -47,82 +67,220 @@ func rrHistory(t *testing.T, reply func(int, map[string]any) (int, map[string]an
 		return resp.StatusCode, out
 	}, key
 }
-func rrBody(in map[string]any) map[string]any {
-	return map[string]any{"key": in["key"], "as_of": in["as_of"], "source": "LS", "health": "healthy", "verified": true, "bars": []chartCacheBar{rrBar()}}
+
+// 코어 응답 본문. evidence != "" 이면 최신 봉(마지막 bars)을 그 시각에 받았다고 말한다.
+func obsBody(in map[string]any, health string, evidenceAt string, bars ...chartCacheBar) map[string]any {
+	if bars == nil {
+		bars = []chartCacheBar{}
+	}
+	out := map[string]any{"key": in["key"], "as_of": in["as_of"], "source": "LS", "health": health, "verified": health == "healthy", "bars": bars}
+	if health == "query_failed" {
+		out["reason"] = "fixture_provider_failure"
+	}
+	if evidenceAt != "" && len(bars) > 0 {
+		out["latest_received"] = map[string]any{"ts": bars[len(bars)-1].Candle.Ts, "at": evidenceAt}
+	}
+	return out
 }
-func TestIndexObservationHistoryApplicationFailureKeepsLastObservedBars(t *testing.T) {
-	read, _ := rrHistory(t, func(i int, in map[string]any) (int, map[string]any) {
-		out := rrBody(in)
-		if i > 0 {
-			out["health"] = "query_failed"
-			out["verified"] = false
-			out["reason"] = "fixture_provider_failure"
-			out["bars"] = []chartCacheBar{}
-			out["display_bars"] = []chartCacheBar{}
+
+func obsCloses(body map[string]any, field string) []float64 {
+	var closes []float64
+	for _, row := range asArray(body[field]) {
+		closes = append(closes, parseFloat64Loose(asMap(row)["close"]))
+	}
+	return closes
+}
+
+func obsSame(t *testing.T, got []float64, want ...float64) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("closes=%v want=%v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("closes=%v want=%v", got, want)
 		}
-		return 200, out
-	})
-	_, first := read()
-	if len(asArray(first["candles"])) != 1 {
-		t.Fatal("fixture first observation missing")
-	}
-	status, last := read()
-	if status != 200 || len(asArray(last["display_bars"])) != 1 || last["stale"] != true {
-		t.Error("HTTP 200 core query_failed lost known last observation")
 	}
 }
-func TestIndexObservationRetainedReadDoesNotAdvanceObservedClock(t *testing.T) {
-	const observed = "2026-09-03T15:00:00Z"
-	read, key := rrHistory(t, func(i int, in map[string]any) (int, map[string]any) {
+
+// 첫 성공(B 를 T0 에 받음) 다음에 코어 응답 mid 가 오고, 그 다음 호출은 503 이다.
+func obsScenario(t *testing.T, mid func(in map[string]any) map[string]any) (first, second, third map[string]any) {
+	t.Helper()
+	read, _ := obsHistory(t, func(i int, in map[string]any) (int, map[string]any) {
+		switch i {
+		case 0:
+			return 200, obsBody(in, "healthy", obsT0, obsA, obsB)
+		case 1:
+			return 200, mid(in)
+		}
+		return 503, map[string]any{"error": "fixture_transport_failed"}
+	})
+	_, first = read()
+	_, second = read()
+	_, third = read()
+	return
+}
+
+// 수신 0건: 코어가 저장 봉을 bars(와 display_bars)로 되돌려 준다 → 시각 T0 그대로, 반복 실패도 같은 문구.
+func TestIndexObservationReplayOfStoredBarsKeepsT0(t *testing.T) {
+	for name, build := range map[string]func(in map[string]any) map[string]any{
+		"bars_and_display": func(in map[string]any) map[string]any {
+			out := obsBody(in, "query_failed", "", obsA, obsB)
+			out["display_bars"] = []chartCacheBar{obsA, obsB}
+			return out
+		},
+		"display_only": func(in map[string]any) map[string]any {
+			out := obsBody(in, "query_failed", "")
+			out["display_bars"] = []chartCacheBar{obsA, obsB}
+			return out
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, second, third := obsScenario(t, build)
+			if name == "bars_and_display" && second["observed_at"] != obsT0 {
+				t.Errorf("immediate failure display lost T0: %v", second["observed_at"])
+			}
+			if third["observed_at"] != obsT0 || third["stale_reason"] != "조회 실패 · 마지막 확인 "+obsT0 {
+				t.Errorf("503 replay moved the time: %v / %v", third["observed_at"], third["stale_reason"])
+			}
+			obsSame(t, obsCloses(third, "display_bars"), 100, 105)
+		})
+	}
+}
+
+// 차가운 캐시: 재생(display 만)으로는 관측 캐시를 만들지 않는다. 뒤이은 503 에 보존분 0개.
+func TestIndexObservationColdReplayCreatesNoSnapshot(t *testing.T) {
+	read, _ := obsHistory(t, func(i int, in map[string]any) (int, map[string]any) {
 		if i > 0 {
 			return 503, map[string]any{"error": "fixture_transport_failed"}
 		}
-		out := rrBody(in)
-		out["health"] = "query_failed"
-		out["verified"] = false
-		out["reason"] = "fixture_provider_failure"
-		out["bars"] = []chartCacheBar{}
-		out["display_bars"] = []chartCacheBar{rrBar()}
-		out["cache_observed_at"] = observed
+		out := obsBody(in, "query_failed", "")
+		out["display_bars"] = []chartCacheBar{obsA, obsB}
 		return 200, out
 	})
-	storeMarketCache(key, "LS-index", fiber.Map{"candles": []any{rrBar().Candle}, "observed_at": observed}, -time.Hour, -time.Hour)
 	read()
 	_, last := read()
-	if last["observed_at"] != observed {
-		t.Errorf("failed retained read advanced observation time: expected=%s actual=%v", observed, last["observed_at"])
+	if len(asArray(last["display_bars"])) != 0 {
+		t.Errorf("a replay invented a snapshot: %v", last)
 	}
 }
-func TestIndexObservationHistoryFailurePreservesPartialYear(t *testing.T) {
-	read, _ := rrHistory(t, func(i int, in map[string]any) (int, map[string]any) {
+
+// 증거 없는 수신(범위 밖 이전 봉만 받음·구 코어·저장 응답 등): 건강 상태가 무엇이든 T0 유지.
+func TestIndexObservationNoEvidenceKeepsT0WhateverTheHealth(t *testing.T) {
+	for _, health := range []string{"query_failed", "healthy", "gap", "unverified"} {
+		t.Run(health, func(t *testing.T) {
+			_, second, third := obsScenario(t, func(in map[string]any) map[string]any {
+				return obsBody(in, health, "", obsB) // 반환 범위 안 저장 봉만, 수신 증거 없음
+			})
+			if third["observed_at"] != obsT0 {
+				t.Errorf("no evidence yet time moved: second=%v third=%v", second["observed_at"], third["observed_at"])
+			}
+		})
+	}
+}
+
+// 창 안 이전 봉 A 만 101 로 정정 수신, 최신 B=105 는 저장분 → 정정값은 반영(새 응답·503 재생 모두 [101,105]), B 시각 T0.
+func TestIndexObservationEarlierBarCorrectionKeepsNewestBarTime(t *testing.T) {
+	corrected := obsBar(2, 101)
+	_, second, third := obsScenario(t, func(in map[string]any) map[string]any {
+		return obsBody(in, "query_failed", "", corrected, obsB)
+	})
+	obsSame(t, obsCloses(second, "candles"), 101, 105)
+	if second["observed_at"] != obsT0 {
+		t.Errorf("newest bar time moved on an earlier bar's receipt: %v", second["observed_at"])
+	}
+	obsSame(t, obsCloses(third, "display_bars"), 101, 105)
+	if third["observed_at"] != obsT0 {
+		t.Errorf("replay time: %v", third["observed_at"])
+	}
+}
+
+// 최신 B 만 T1 에 재수신(가격 같아도 새 확인), 앞쪽 페이지는 뒤에 실패 → B@T1(처리 시각 T2 가 아님).
+func TestIndexObservationNewestBarReceivedAtT1IsRecordedNotTheFailureTime(t *testing.T) {
+	_, second, third := obsScenario(t, func(in map[string]any) map[string]any {
+		return obsBody(in, "query_failed", obsT1, obsA, obsB)
+	})
+	if second["observed_at"] != obsT1 || second["stale_reason"] != "조회 실패 · 마지막 확인 "+obsT1 {
+		t.Errorf("immediate display: %v / %v", second["observed_at"], second["stale_reason"])
+	}
+	if third["observed_at"] != obsT1 {
+		t.Errorf("replay time: %v", third["observed_at"])
+	}
+}
+
+// 최신 봉의 값·라벨이 바뀌었는데 수신 근거가 없다 → 다른 값에 T0 를 물려주지 않는다(시각 미상), 값 자체는 표시.
+func TestIndexObservationChangedNewestBarWithoutEvidenceHasNoTime(t *testing.T) {
+	changedValue, newLabel := obsBar(3, 999), obsBar(4, 105)
+	for name, newest := range map[string]chartCacheBar{"value": changedValue, "label": newLabel} {
+		t.Run(name, func(t *testing.T) {
+			_, second, third := obsScenario(t, func(in map[string]any) map[string]any {
+				return obsBody(in, "healthy", "", obsA, newest)
+			})
+			if second["observed_at"] != nil {
+				t.Errorf("time inherited by a different value: %v", second["observed_at"])
+			}
+			if third["observed_at"] != nil || third["stale_reason"] != "조회 실패 · 마지막 확인 시각 미상" {
+				t.Errorf("unknown time not stated as such: %v / %v", third["observed_at"], third["stale_reason"])
+			}
+			closes := obsCloses(third, "display_bars")
+			obsSame(t, closes, 100, parseFloat64Loose(newest.Candle.Close))
+		})
+	}
+}
+
+// 증거 없는 첫 성공은 스냅숏을 시작하지 않는다(구 코어 입력).
+func TestIndexObservationFirstSuccessWithoutEvidenceStartsNoSnapshot(t *testing.T) {
+	read, _ := obsHistory(t, func(i int, in map[string]any) (int, map[string]any) {
 		if i > 0 {
 			return 503, map[string]any{"error": "fixture_transport_failed"}
 		}
-		out := rrBody(in)
-		out["continuity"] = []any{map[string]any{"ts": rrBar().Candle.Ts, "state": "gap"}}
-		return 200, out
+		return 200, obsBody(in, "healthy", "", obsA, obsB)
+	})
+	_, first := read()
+	obsSame(t, obsCloses(first, "candles"), 100, 105)
+	if first["observed_at"] != nil {
+		t.Errorf("time made up: %v", first["observed_at"])
+	}
+	_, last := read()
+	if len(asArray(last["display_bars"])) != 0 {
+		t.Errorf("snapshot without evidence: %v", last)
+	}
+}
+
+// 부분 연봉: 최신 연도 부분값 표식과 시각 T1 이 빈 query_failed·503 뒤에도 보존된다.
+func TestIndexObservationPartialYearAndTimeSurviveFailures(t *testing.T) {
+	read, _ := obsHistoryFor(t, "1y", func(i int, in map[string]any) (int, map[string]any) {
+		switch i {
+		case 0:
+			out := obsBody(in, "healthy", obsT1, obsA, obsB)
+			out["continuity"] = []any{map[string]any{"ts": obsB.Candle.Ts, "state": "gap"}}
+			return 200, out
+		case 1:
+			return 200, obsBody(in, "query_failed", "")
+		}
+		return 503, map[string]any{"error": "fixture_transport_failed"}
 	})
 	_, first := read()
 	if len(asArray(first["partial_periods"])) != 1 {
-		t.Fatal("fixture partial period was not classified")
+		t.Fatalf("fixture partial year not classified: %v", first)
 	}
-	_, last := read()
-	if len(asArray(last["display_bars"])) != 1 {
-		t.Fatal("last bar lost")
-	}
-	if len(asArray(last["partial_periods"])) != 1 {
-		t.Error("known partial-year metadata lost on failed refresh")
+	for i := 0; i < 2; i++ {
+		_, last := read()
+		if last["observed_at"] != obsT1 || len(asArray(last["partial_periods"])) != 1 || len(asArray(last["display_bars"])) != 2 {
+			t.Errorf("partial year / time lost after failure %d: %v", i, last)
+		}
 	}
 }
+
+// 정상 빈 결과(gap)는 봉을 지어내지 않는다.
 func TestIndexObservationGenuineEmptyDoesNotInventBars(t *testing.T) {
-	read, _ := rrHistory(t, func(i int, in map[string]any) (int, map[string]any) {
-		out := rrBody(in)
-		if i > 0 {
-			out["bars"] = []chartCacheBar{}
-			out["display_bars"] = []chartCacheBar{}
-			out["health"] = "gap"
-			out["reason"] = "insufficient_closed_history"
+	read, _ := obsHistory(t, func(i int, in map[string]any) (int, map[string]any) {
+		if i == 0 {
+			return 200, obsBody(in, "healthy", obsT0, obsA, obsB)
 		}
+		out := obsBody(in, "gap", "")
+		out["reason"] = "insufficient_closed_history"
+		out["display_bars"] = []chartCacheBar{}
 		return 200, out
 	})
 	read()
@@ -132,79 +290,88 @@ func TestIndexObservationGenuineEmptyDoesNotInventBars(t *testing.T) {
 	}
 }
 
-// R2(2차 재검수): 새로 실패한 조회에서 코어가 저장 봉을 bars 에도 되돌려 주면(provider_bars=0)
-// 그것은 새 관측이 아니다 — 뒤이은 실패 응답의 마지막 확인 시각이 실패 시각으로 갱신되면 안 된다.
-func TestIndexObservationStoredBarsInBarsAfterFailedRefreshDoNotAdvanceClock(t *testing.T) {
-	const observed = "2026-09-03T15:00:00Z"
-	read, key := rrHistory(t, func(i int, in map[string]any) (int, map[string]any) {
-		if i > 0 {
-			return 503, map[string]any{"error": "fixture_transport_failed"}
-		}
-		out := rrBody(in)
-		out["health"], out["verified"], out["reason"] = "query_failed", false, "fixture_provider_failure"
-		stored := rrBar()
-		stored.ProviderReceived = new(bool) // 저장 봉을 되돌려 준 것: 이번 호출에서 받은 봉이 아니다
-		out["bars"] = []chartCacheBar{stored}
-		out["display_bars"] = []chartCacheBar{stored}
-		return 200, out
-	})
-	storeMarketCache(key, "LS-index", fiber.Map{"candles": []any{rrBar().Candle}, "observed_at": observed}, -time.Hour, -time.Hour)
-	read()
-	status, last := read()
-	if status != 200 || len(asArray(last["display_bars"])) != 1 || last["observed_at"] != observed {
-		t.Errorf("stored bars replayed after a failed refresh moved the observed time: expected=%s got=%v", observed, last["observed_at"])
+// 같은 키의 늦게 도착한 옛 응답이 더 최신 확인 근거를 덮지 않는다(한 잠금 안에서 처리).
+func TestIndexObservationLateOlderResponseDoesNotRollBackEvidence(t *testing.T) {
+	key := marketCacheKey("overseas-index-history", "SPX", "late")
+	t.Cleanup(func() { marketDataCache.mu.Lock(); delete(marketDataCache.items, key); marketDataCache.mu.Unlock() })
+	latest := indexCandle{Ts: 1, Close: 105}
+	recordIndexObservation(key, fiber.Map{"candles": []any{1}}, latest, obsT1, -time.Second)
+	recordIndexObservation(key, fiber.Map{"candles": []any{1}}, latest, obsT0, -time.Second)
+	if at := indexObservedAt(key); at != obsT1 {
+		t.Errorf("older evidence rolled the time back: %s", at)
 	}
 }
 
-// 실제로 일부 봉을 받은 뒤 끊긴 조회(provider_bars>0, query_failed)는 새 관측이므로 기록한다.
-func TestIndexObservationPartialReceiptBeforeFailureIsRecorded(t *testing.T) {
-	const old = "2026-09-03T15:00:00Z"
-	read, key := rrHistory(t, func(i int, in map[string]any) (int, map[string]any) {
-		if i > 0 {
-			return 503, map[string]any{"error": "fixture_transport_failed"}
-		}
-		out := rrBody(in)
-		out["health"], out["verified"], out["reason"] = "query_failed", false, "fixture_provider_failure"
-		received := rrBar()
-		yes := true
-		received.ProviderReceived = &yes
-		out["bars"] = []chartCacheBar{received}
-		return 200, out
-	})
-	storeMarketCache(key, "LS-index", fiber.Map{"candles": []any{rrBar().Candle}, "observed_at": old}, -time.Hour, -time.Hour)
-	read()
-	_, last := read()
-	if last["observed_at"] == old || last["observed_at"] == nil {
-		t.Errorf("bars received before the failure were not recorded as a new observation: %v", last["observed_at"])
+// 기본(t3518) 경로: 코어가 최신 봉의 첫 페이지 수신 시각을 말한다 → 응답·캐시 적중·실패 재생이 같은 시각 T1.
+// 증거가 없으면 시각을 만들지 않고 시각 미상으로 밝힌다. 다른 키(count)의 시각은 독립.
+func TestIndexObservationDefaultPathCarriesCoreReceiptTime(t *testing.T) {
+	failing := false
+	candle := func(ts int64, close float64) map[string]any {
+		return map[string]any{"ts": ts, "open": close, "high": close, "low": close, "close": close, "volume": 0}
 	}
-}
-
-// R2(3차 재확인): 코어가 요청 범위 밖의 이전 봉만 받고 실패해 범위 안 저장 봉만 되돌려 주면
-// (그 봉은 provider_received=false) 받은 봉 개수가 양수여도 저장 봉의 관측 시각은 그대로여야 한다.
-func TestIndexObservationOutOfWindowReceiptDoesNotAdvanceClock(t *testing.T) {
-	const observed = "2026-09-03T15:00:00Z"
-	// 실패(query_failed)뿐 아니라 실패 없이 범위 밖 봉만 받은 응답(healthy)도 같다.
-	for _, health := range []string{"query_failed", "healthy"} {
-		t.Run(health, func(t *testing.T) {
-			read, key := rrHistory(t, func(i int, in map[string]any) (int, map[string]any) {
-				if i > 0 {
-					return 503, map[string]any{"error": "fixture_transport_failed"}
-				}
-				out := rrBody(in)
-				out["health"], out["verified"], out["reason"] = health, health == "healthy", "fixture"
-				stored := rrBar()
-				stored.ProviderReceived = new(bool)
-				out["bars"] = []chartCacheBar{stored}
-				out["display_bars"] = []chartCacheBar{stored}
-				out["provider_calls"] = 1
-				return 200, out
-			})
-			storeMarketCache(key, "LS-index", fiber.Map{"candles": []any{rrBar().Candle}, "observed_at": observed}, -time.Hour, -time.Hour)
-			read()
-			_, last := read()
-			if last["observed_at"] != observed {
-				t.Errorf("out-of-window receipt moved the observed time of the stored bar: expected=%s got=%v", observed, last["observed_at"])
-			}
-		})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if failing {
+			w.WriteHeader(503)
+			_, _ = w.Write([]byte(`{"code":"provider_throttled","message":"rate limited"}`))
+			return
+		}
+		out := map[string]any{"source": "ls-t3518", "candles": []any{candle(86400, 100), candle(172800, 105)}, "pages": 2, "truncated": false}
+		if r.URL.Query().Get("count") == "50" {
+			out["latest_received"] = map[string]any{"ts": 172800, "at": obsT1}
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	defer server.Close()
+	for _, count := range []string{"50", "40"} {
+		key := marketCacheKey("overseas-index-ls", "SPX", "1d", count)
+		marketDataCache.mu.Lock()
+		delete(marketDataCache.items, key)
+		marketDataCache.mu.Unlock()
+		defer func(key string) {
+			marketDataCache.mu.Lock()
+			delete(marketDataCache.items, key)
+			marketDataCache.mu.Unlock()
+		}(key)
+	}
+	app := fiber.New()
+	app.Get("/index/:code", marketOverseasIndexSeries(&Deps{RustEngine: server.URL}))
+	read := func(count string) map[string]any {
+		resp, err := app.Test(httptest.NewRequest("GET", "/index/SPX?timeframe=1d&count="+count, nil), testWaitLimitMS(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		json.NewDecoder(resp.Body).Decode(&out)
+		return out
+	}
+	first, plain := read("50"), read("40")
+	if first["observed_at"] != obsT1 {
+		t.Fatalf("receipt time not carried: %v", first["observed_at"])
+	}
+	if plain["observed_at"] != nil {
+		t.Fatalf("time made up without evidence: %v", plain["observed_at"])
+	}
+	if hit := read("50"); hit["observed_at"] != obsT1 {
+		t.Fatalf("cache hit changed the time: %v", hit["observed_at"])
+	}
+	failing = true
+	for _, count := range []string{"50", "40"} {
+		marketDataCache.mu.Lock()
+		entry := marketDataCache.items[marketCacheKey("overseas-index-ls", "SPX", "1d", count)]
+		entry.expiresAt = time.Now().Add(-time.Hour)
+		marketDataCache.items[marketCacheKey("overseas-index-ls", "SPX", "1d", count)] = entry
+		marketDataCache.mu.Unlock()
+	}
+	for i := 0; i < 2; i++ {
+		down := read("50")
+		if down["observed_at"] != obsT1 || down["stale_reason"] != "조회 실패 · 마지막 확인 "+obsT1 {
+			t.Errorf("failure %d: %v / %v", i, down["observed_at"], down["stale_reason"])
+		}
+		unknown := read("40")
+		if unknown["observed_at"] != nil || unknown["stale_reason"] != "조회 실패 · 마지막 확인 시각 미상" {
+			t.Errorf("failure %d without evidence: %v / %v", i, unknown["observed_at"], unknown["stale_reason"])
+		}
 	}
 }

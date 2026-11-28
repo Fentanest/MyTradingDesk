@@ -1132,6 +1132,9 @@ impl LsAuth {
         let mut seen = std::collections::HashSet::new();
         let mut pages = 0;
         let mut complete = false;
+        // The newest bars arrive on the first page: its receipt time is when the
+        // latest value was confirmed, not the time the later pages finished.
+        let mut first_page: Option<(std::collections::HashSet<i64>, chrono::DateTime<chrono::Utc>)> = None;
         // Same UI bound as the equity chart: finite pages plus handler timeout.
         for _ in 0..3 {
             let page = self
@@ -1150,6 +1153,9 @@ impl LsAuth {
                 .await?;
             pages += 1;
             let candles = parse_t3518_candles(&page.payload, timeframe);
+            if first_page.is_none() {
+                first_page = Some((candles.iter().map(|c| c.ts).collect(), chrono::Utc::now()));
+            }
             let empty = candles.is_empty();
             for candle in candles {
                 // Pages run newest first: retain the first observation at an overlap.
@@ -1177,10 +1183,16 @@ impl LsAuth {
         if candles.len() > count {
             candles.drain(..candles.len() - count);
         }
+        // Said only when the newest returned bar was itself delivered by the first
+        // page of this call; a consumer records a confirmation time from this alone.
+        let latest_received = candles.last().and_then(|last| {
+            first_page.as_ref().filter(|(ts, _)| ts.contains(&last.ts))
+                .map(|(_, at)| serde_json::json!({"ts": last.ts, "at": at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)}))
+        });
         Ok(
             serde_json::json!({"source":"ls-t3518", "tr":"t3518", "symbol":symbol,
             "timeframe":timeframe, "count":candles.len(), "candles":candles,
-            "pages":pages, "truncated":!complete}),
+            "pages":pages, "truncated":!complete, "latest_received": latest_received}),
         )
     }
 
@@ -2348,6 +2360,9 @@ mod tests {
         assert!((series["candles"][0]["close"].as_f64().unwrap() - 13240.77).abs() < 1e-8);
         assert_eq!(series["candles"][0]["volume"], 42.0);
         assert!(series["candles"][0]["ts"].as_i64() < series["candles"][1]["ts"].as_i64());
+        // The newest bar came on the first page: its receipt time is stated once.
+        assert_eq!(series["latest_received"]["ts"], series["candles"][1]["ts"]);
+        assert!(series["latest_received"]["at"].as_str().is_some_and(|at| at.ends_with('Z')));
         let quote = ls.fetch_overseas_index_quote("USI@SOXX").await.unwrap();
         assert_eq!(quote["t3521OutBlock"]["price"], "13240.77");
         let seen = calls.lock().unwrap();

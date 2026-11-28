@@ -1,6 +1,6 @@
 /** 오류 원문은 거래 화면에 노출하지 않고 데이터 부재의 이유만 안내한다. */
 // 서버가 고정 문구로 내는 공개 상태(마지막 확인 시각·부분값)는 그대로 보여 준다. 오류 원문이 아니다.
-const FIXED_NOTICE = String.raw`(?:조회 실패 · 마지막 확인 \S+|연봉 [0-9·]+ 은\(는\) 받은 월봉만으로 만든 부분값입니다\(일부 월 누락\))`;
+const FIXED_NOTICE = String.raw`(?:조회 실패 · 마지막 확인 (?:시각 미상|\S+)|연봉 [0-9·]+ 은\(는\) 받은 월봉만으로 만든 부분값입니다\(일부 월 누락\))`;
 const FIXED_NOTICES = new RegExp(`^${FIXED_NOTICE}(?: · ${FIXED_NOTICE})*$`);
 
 export function indexDataNotice(reason: string | undefined, intraday: boolean, loading = false): string {

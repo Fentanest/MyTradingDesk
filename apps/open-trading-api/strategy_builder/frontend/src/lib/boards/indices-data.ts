@@ -294,6 +294,8 @@ type StoreIndexSeriesResponse = {
   forming_bars?: StoreIndexCandle[];
   /** 게이트웨이가 마지막으로 확인한 시각(RFC3339). 조회 실패 응답은 이 시각의 봉을 보여 준다. */
   observed_at?: string;
+  /** 게이트웨이가 코어에서 받은 캐시 상태. query_failed 이면 갱신이 실패한 채 보여 주는 값이다. */
+  cache_health?: string;
   /** 받은 월봉이 모자라 부분값으로 만든 연도들. */
   partial_periods?: string[];
   series_status?: string;
@@ -338,8 +340,10 @@ async function fetchStoreOverseasIndexSeries(
   const formingTs = new Set((Array.isArray(response.forming_bars) ? response.forming_bars : []).map(raw => epochSeconds(asRecord(raw)?.ts)));
   // 공개 상태(마지막 확인 시각·부분값)는 구조화된 필드에서 고정 문구로 만든다 — 서버 원문 사유를 쓰지 않는다.
   const notices: string[] = [];
-  if (response.unavailable === true && typeof response.observed_at === "string" && response.observed_at) {
-    notices.push(`${INDEX_FAILURE_NOTICE} ${response.observed_at}`);
+  if (response.unavailable === true || response.cache_health === "query_failed") {
+    // 실패 표시: 마지막 확인 시각을 아는 경우만 그 시각, 모르면 시각 미상(지어내지 않는다).
+    const at = typeof response.observed_at === "string" && response.observed_at ? response.observed_at : "시각 미상";
+    notices.push(`${INDEX_FAILURE_NOTICE} ${at}`);
   }
   const partial = Array.isArray(response.partial_periods) ? response.partial_periods.filter(year => /^\d{4}$/.test(String(year))) : [];
   if (partial.length) notices.push(`연봉 ${partial.join("·")} 은(는) 받은 월봉만으로 만든 부분값입니다(일부 월 누락)`);

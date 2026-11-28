@@ -92,6 +92,7 @@ test("fixed public notices (last observation time, partial year) reach the scree
   const failure = "조회 실패 · 마지막 확인 2026-09-03T15:00:00Z";
   const partial = "연봉 2026 은(는) 받은 월봉만으로 만든 부분값입니다(일부 월 누락)";
   assert.equal(indexDataNotice(failure, false), failure);
+  assert.equal(indexDataNotice("조회 실패 · 마지막 확인 시각 미상", false), "조회 실패 · 마지막 확인 시각 미상");
   assert.equal(indexDataNotice(partial, false), partial);
   assert.equal(indexDataNotice(`${failure} · ${partial}`, false), `${failure} · ${partial}`);
   assert.equal(indexDataNotice("조회 실패 · 마지막 확인 x · LS upstream HTTP 503: rate limited", false), "조회 실패");

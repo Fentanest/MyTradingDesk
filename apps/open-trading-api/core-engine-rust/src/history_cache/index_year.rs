@@ -87,6 +87,7 @@ pub(super) async fn read<P: provider::Provider>(request: &Request, p: &mut P) ->
         }
     };
     response.provider_calls = calls;
+    let fetched_at = batch.received_at.unwrap_or_else(Utc::now);
     let attributed = batch.confirmed_index_months.is_some();
     let rows: Vec<_> = match batch.confirmed_index_months {
         Some((_, rows)) => rows,
@@ -102,6 +103,8 @@ pub(super) async fn read<P: provider::Provider>(request: &Request, p: &mut P) ->
     };
     let missing: BTreeMap<i64, u32> = candles.iter().map(|(c, m)| (c.ts, *m)).collect();
     response.bars = candles.into_iter().map(|(candle, _)| observed_bar(request, candle).map(|mut bar| { bar.provider_received = true; bar })).collect::<Result<_>>()?;
+    // The latest year is aggregated from months this single fetch delivered.
+    response.latest_received = response.bars.last().map(|bar| LatestReceived { ts: bar.candle.ts, at: fetched_at });
     response.last_required_closed_ts = response.bars.iter().rev()
         .find(|b| b.state == PeriodState::Closed).map(|b| b.candle.ts);
     // A year built from fewer months than expected stays visible (received rows are

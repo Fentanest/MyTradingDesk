@@ -197,6 +197,13 @@ pub enum Health {
     QueryFailed,
     Unverified,
 }
+/// The newest returned bar was itself delivered by the provider; `at` is when the
+/// response page carrying it was received (not when later pages or failures ended).
+#[derive(Clone, Debug, Serialize)]
+pub struct LatestReceived {
+    pub ts: i64,
+    pub at: DateTime<Utc>,
+}
 #[derive(Clone, Debug, Serialize)]
 pub struct Bar {
     pub candle: Candle,
@@ -250,6 +257,8 @@ pub struct Response {
     pub discarded: bool,
     pub reason: Option<String>,
     pub provider_calls: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_received: Option<LatestReceived>,
     pub priority: &'static str,
 }
 #[derive(Clone, Deserialize, Serialize)]
@@ -504,6 +513,7 @@ impl Response {
             discarded: false,
             reason: None,
             provider_calls: 0,
+            latest_received: None,
             priority: if r.key.market == "kr" {
                 "prod_collection_share"
             } else {
@@ -844,6 +854,10 @@ async fn read_owned<P: provider::Provider>(
         Err(e) => provider::Batch { failure: Some(e), pending_before: Some(query.to), ..Default::default() },
     };
     let first_received_at=batch.received_at;
+    // The newest bars arrive on this first page; its receipt time is the time the
+    // latest value was confirmed (later pages or failures must not move it).
+    let first_page_at = batch.received_at.unwrap_or_else(Utc::now);
+    let first_page_ts: std::collections::BTreeSet<i64> = batch.bars.keys().copied().collect();
     response.provider_calls = calls;
     // KIS index minutes have no historical cursor. Once the entire saved
     // segment precedes the supplied window, overlap is impossible. Compare
@@ -978,6 +992,11 @@ async fn read_owned<P: provider::Provider>(
             bar.provider_received = batch.bars.contains_key(&c.ts);
             response.bars.push(bar);
             response.continuity.push(Continuity { ts: c.ts, state: Health::Healthy });
+        }
+    }
+    if let Some(last) = response.bars.last() {
+        if last.provider_received && first_page_ts.contains(&last.candle.ts) {
+            response.latest_received = Some(LatestReceived { ts: last.candle.ts, at: first_page_at });
         }
     }
     if watch_bot && request.key.timeframe.ends_with('m') && response.bars.len() > MAX_BARS {
