@@ -1,5 +1,4 @@
 import type { DeskCandle } from "../types";
-import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 // KRX D (2026-10-22): price = regular session, volume = whole trading day.
 // The regular view is the official bar. The after view combines the CURRENT official row with
 // the after-hours observation alone (after_obs, DESIGN-G4UI-ORDERING v2.2 §1): high = max,
@@ -27,13 +26,28 @@ export const krRowDate = (time: number) => new Date((time + 9 * 3600) * 1000).to
  *              stand; it carries no after-hours display (that needs the stock proven) and is no
  *              failure either.
  *  "proven":   stock, axis and period all match.
+ * The stock matches only when stock_code is exactly the code the gateway answers for the requested
+ * one (krGatewayStockCode): no further normalization — 0A5930 is another stock than 005930.
  * Used by every request that can carry after-hours displays (shared poll, history page, range).
  */
 export function krAnswerIdentity(response: { stock_code?: unknown; venue?: unknown; period?: unknown }, code: string, venue: string, period: string): "proven" | "unproven" | "other" {
   if (response.venue !== venue || response.period !== period) return "other";
   if (response.stock_code === undefined || response.stock_code === null) return "unproven";
-  return typeof response.stock_code === "string" && normalizeDomesticStockCode(response.stock_code) !== ""
-    && normalizeDomesticStockCode(response.stock_code) === normalizeDomesticStockCode(code) ? "proven" : "other";
+  const asked = krGatewayStockCode(code);
+  return asked !== "" && response.stock_code === asked ? "proven" : "other";
+}
+
+/**
+ * The stock_code the gateway answers for a requested code — its normalizeStockCode
+ * (api-gateway-go/handlers/market_support.go:70, echoed by market_daily_live.go): trim, upper case,
+ * drop a leading A only when the rest is all digits, left-pad all-digit codes to six (longer: none).
+ * Letters inside a code are kept: KRX short codes may be alphanumeric.
+ */
+export function krGatewayStockCode(code: string): string {
+  let c = code.trim().toUpperCase();
+  if (/^A\d+$/.test(c)) c = c.slice(1);
+  if (!/^\d+$/.test(c)) return c;
+  return c.length > 6 ? "" : c.padStart(6, "0");
 }
 
 /** Axis (venue) a KR session market's answers name. */

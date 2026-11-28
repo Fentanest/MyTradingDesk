@@ -30,6 +30,25 @@ test("AC6: another stock's answer is refused by the poll, history and range path
   await assert.rejects(getKrDailyDisplayRange("005930", "20261113", "20261113"));
 });
 
+// Astra r3 R3-1: a stock matches only when stock_code is exactly the code the gateway answers for
+// the request (handlers/market_support.go normalizeStockCode): letters are kept, so 0A5930 is
+// another stock than 005930 and its rows (close 901) are used on no path.
+test("AC6: the answered stock_code must equal the gateway's code for the request exactly", async (t) => {
+  const { krGatewayStockCode } = await import("./kr-daily-display");
+  assert.deepEqual(["005930", " a005930 ", "5930", "0a5930", "A0A5930", "1234567", "AMZN"].map(krGatewayStockCode),
+    ["005930", "005930", "005930", "0A5930", "A0A5930", "", "AMZN"]);
+  let answered = "0A5930";
+  serve(t, () => Response.json(body(answered, [bar(T, 901)])));
+  await assert.rejects(sharedKrDailyRequest("005930", "J", "D"));
+  await assert.rejects(getDeskHistorySeries({ code: "005930", market: "kr", session: "J", timeframe: "D", before: T + 86400 }));
+  await assert.rejects(getKrDailyDisplayRange("005930", "20261113", "20261113"));
+  answered = "A005930"; // never what the gateway answers for 005930
+  await assert.rejects(sharedKrDailyRequest("005930", "J", "D"));
+  answered = "005930";
+  assert.equal((await sharedKrDailyRequest("005930", "J", "D")).candles[0].daily_display?.after_close, 901);
+  assert.equal((await getKrDailyDisplayRange("005930", "20261113", "20261113")).byTime.get(T)?.after_close, 901);
+});
+
 // An answer that does not name its stock (a gateway before stock_code was sent) keeps its regular
 // rows but carries no after-hours display or boot; it is not a failure either — also for the range
 // request (Astra r2 R2-3: an older server's normal answer is no "장후 재조회 실패").
