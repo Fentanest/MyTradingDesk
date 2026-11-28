@@ -414,7 +414,15 @@ func (r *MarketTrendRecorder) todaySnapshotAt(now time.Time, userID, tradeMode, 
 					}
 					newest := candidate.Points[len(candidate.Points)-1].Timestamp
 					current := file.Points[len(file.Points)-1].Timestamp
-					if newest > current || (newest == current && candidate.Session == requestedSession && file.Session != requestedSession) {
+					candidateMatches := candidate.Session == requestedSession
+					currentMatches := file.Session == requestedSession
+					// Compare freshness across dates and preserve the requested session
+					// when both curves describe the same trading date.
+					preferCandidate := newest > current || (newest == current && candidateMatches && !currentMatches)
+					if candidate.Date == file.Date && candidateMatches != currentMatches {
+						preferCandidate = candidateMatches
+					}
+					if preferCandidate {
 						file = candidate
 					}
 					break
