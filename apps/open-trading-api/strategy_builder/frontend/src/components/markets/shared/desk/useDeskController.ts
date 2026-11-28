@@ -289,12 +289,17 @@ export function useDeskController(
           ? values.map((value, index) => ({ ts: times[index], v: value }))
           : values;
       const basis = live.sparkBasisByCode?.[item.code];
-      const requestedScope = ({J:"regular",NX:"nxt",UN:"integrated",pre:"premarket"} as Record<string,string>)[session] ?? (session || "regular");
-      const sourceName = ({integrated:"통합",nxt:"NXT",regular:presentation.id === "kr"?"KRX":"정규장",premarket:"프리마켓",after:"애프터",daytime:"주간"} as Record<string,string>)[basis?.session ?? ""];
-      const sparkLabel = basis && (basis.date !== quote?.priceDate || basis.session && basis.session !== requestedScope)
-        ? `추이 · ${basis.session && basis.session !== requestedScope ? `${sourceName ?? basis.session} 기록 · ` : ""}${basis.date}` : undefined;
+      const requestedScope = presentation.id === "us"
+        ? authority?.active_session ?? ""
+        : ({ J: "regular", NX: "nxt", UN: "integrated" } as Record<string, string>)[session] ?? session;
+      const sourceName = ({ integrated: "통합", nxt: "NXT", regular: presentation.id === "kr" ? "KRX" : "정규장",
+        premarket: "프리마켓", after: "애프터", daytime: "주간" } as Record<string, string>)[basis?.session ?? ""];
+      const otherSession = basis?.session !== undefined && basis.session !== requestedScope;
+      const basisLabel = basis && (basis.date !== quote?.priceDate || otherSession || basis.sourceNote)
+        ? ["추이", otherSession ? `${sourceName ?? "세션 미구분"} 기록` : undefined, basis.date, basis.sourceNote].filter(Boolean).join(" · ")
+        : undefined;
       return {
-        ...item, sparkLabel, quoteLabel: displayedQuoteSourceLabel(quote, item, presentation.id, rules.quoteAxisContext(session, authority).axis) ?? undefined,
+        ...item, sparkLabel: basisLabel, quoteLabel: displayedQuoteSourceLabel(quote, item, presentation.id, rules.quoteAxisContext(session, authority).axis) ?? undefined,
         ...(quote ? { price: quote.price, rate: quote.changeRate } : {}),
         ...(spark ? { spark } : {}),
       };

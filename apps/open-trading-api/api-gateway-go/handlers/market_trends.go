@@ -54,8 +54,9 @@ type OverseasTrendWatchlistEntry struct {
 }
 
 type MarketTrendPoint struct {
-	Timestamp int64   `json:"timestamp"`
-	Price     float64 `json:"price"`
+	Timestamp   int64   `json:"timestamp"`
+	Price       float64 `json:"price"`
+	SourceVenue string  `json:"source_venue,omitempty"`
 }
 
 type marketTrendSeriesFile struct {
@@ -102,9 +103,9 @@ type marketTrendHistory struct {
 }
 
 type trendBatchResult struct {
-	quotes    map[string]marketdata.Quote
-	err       error
-	venueMiss bool
+	quotes      map[string]marketdata.Quote
+	err         error
+	sourceVenue string
 }
 
 type MarketTrendRecorder struct {
@@ -391,7 +392,7 @@ func (r *MarketTrendRecorder) todaySnapshotAt(now time.Time, userID, tradeMode, 
 		configured[entry.symbol] = struct{}{}
 		file, ok := r.loadSeriesFile(userID, tradeMode, market, session, entry.exchange, entry.symbol, date)
 		if !ok || len(file.Points) < 2 {
-			// Display the last recorded session when today's requested window is empty.
+			// Show the newest available curve when the requested window lacks a curve.
 			// Each series retains its actual session/date; never relabel old points as today.
 			recordedSessions := map[string][]string{
 				"domestic": {"", "regular", "nxt", "integrated"},
@@ -407,10 +408,14 @@ func (r *MarketTrendRecorder) todaySnapshotAt(now time.Time, userID, tradeMode, 
 					if !found || len(candidate.Points) < 2 {
 						continue
 					}
-					if !ok || len(file.Points) < 2 ||
-						(candidate.Session == session && file.Session != session) ||
-						((candidate.Session == session) == (file.Session == session) && candidate.Points[len(candidate.Points)-1].Timestamp > file.Points[len(file.Points)-1].Timestamp) {
+					if !ok || len(file.Points) < 2 {
 						file, ok = candidate, true
+						break
+					}
+					newest := candidate.Points[len(candidate.Points)-1].Timestamp
+					current := file.Points[len(file.Points)-1].Timestamp
+					if newest > current || (newest == current && candidate.Session == requestedSession && file.Session != requestedSession) {
+						file = candidate
 					}
 					break
 				}
@@ -526,7 +531,7 @@ func (r *MarketTrendRecorder) recordOnce() {
 		return
 	}
 
-	now := time.Now()
+	now := lastKnownNow(r.deps)
 	regularOpen, nxtOpen := describeDomesticTrendSessions(now)
 	usSession := overseasTrendSession(now)
 	// 같은 30초 tick에서 prod/paper 또는 여러 사용자 config가 같은 종목 묶음을
@@ -537,17 +542,17 @@ func (r *MarketTrendRecorder) recordOnce() {
 	for _, cfg := range configs {
 		if len(cfg.Domestic) > 0 {
 			if regularOpen {
-				if err := r.recordDomesticBatch(cfg.User, cfg.Mode, "regular", "J", cfg.Domestic, batchCache); err != nil {
+				if err := r.recordDomesticBatch(now, cfg.User, cfg.Mode, "regular", "J", cfg.Domestic, batchCache); err != nil {
 					log.Printf("market trends domestic regular failed (%s/%s): %v", cfg.User, cfg.Mode, err)
 				}
 			}
 			if nxtOpen {
-				if err := r.recordDomesticBatch(cfg.User, cfg.Mode, "nxt", "NX", cfg.Domestic, batchCache); err != nil {
+				if err := r.recordDomesticBatch(now, cfg.User, cfg.Mode, "nxt", "NX", cfg.Domestic, batchCache); err != nil {
 					log.Printf("market trends domestic nxt failed (%s/%s): %v", cfg.User, cfg.Mode, err)
 				}
 			}
 			if regularOpen || nxtOpen {
-				if err := r.recordDomesticBatch(cfg.User, cfg.Mode, "integrated", "UN", cfg.Domestic, batchCache); err != nil {
+				if err := r.recordDomesticBatch(now, cfg.User, cfg.Mode, "integrated", "UN", cfg.Domestic, batchCache); err != nil {
 					log.Printf("market trends domestic integrated failed (%s/%s): %v", cfg.User, cfg.Mode, err)
 				}
 			}
@@ -557,7 +562,7 @@ func (r *MarketTrendRecorder) recordOnce() {
 		// 계열을 각자 열린 구간에만 적는 것과 같은 규약이고, 세션 코드는
 		// usSession 하나에서 나오므로 닫힌 세션에 값이 섞일 수 없다.
 		if usSession.Open && len(cfg.Overseas) > 0 {
-			if err := r.recordOverseasQuotes(cfg.User, cfg.Mode, cfg.Overseas, usSession, batchCache); err != nil {
+			if err := r.recordOverseasQuotes(now, cfg.User, cfg.Mode, cfg.Overseas, usSession, batchCache); err != nil {
 				log.Printf("market trends overseas failed (%s/%s): %v", cfg.User, cfg.Mode, err)
 			}
 		}
@@ -567,11 +572,9 @@ func (r *MarketTrendRecorder) recordOnce() {
 // recordDomesticBatch records one sparkline point per watchlist symbol for the given
 // session from the LS realtime bus. 누락 종목은 건너뛰며 KIS로 보강하지 않는다.
 //
-// 세션 규칙(11~13) 유지: 세션별 개장 게이트(describeDomesticTrendSessions)와 세션별
-// 시리즈 파일(regular/nxt/integrated)은 그대로다. LS 피드는 통합(UN) 단일 스냅샷이라
-// 열려 있는 세션들이 같은 스냅샷을 읽지만, 각 세션 시리즈는 그 세션이 열린 구간에만
-// 기록되므로 통합/NXT가 정규장으로 강등되거나 닫힌 세션에 값이 섞여 들어가지 않는다.
-func (r *MarketTrendRecorder) recordDomesticBatch(userID, tradeMode, session, market string, entries []DomesticTrendWatchlistEntry, batchCache map[string]trendBatchResult) error {
+// 각 계열은 열린 기록 창에서만 쓴다. 국내 피드가 통합 모드라면 곡선에 한해
+// 정규장·NXT 창도 그 스냅샷을 기록하며 점마다 실제 원천 축을 보존한다.
+func (r *MarketTrendRecorder) recordDomesticBatch(now time.Time, userID, tradeMode, session, market string, entries []DomesticTrendWatchlistEntry, batchCache map[string]trendBatchResult) error {
 	codes := make([]string, 0, len(entries))
 	names := make(map[string]DomesticTrendWatchlistEntry, len(entries))
 	for _, entry := range entries {
@@ -588,12 +591,12 @@ func (r *MarketTrendRecorder) recordDomesticBatch(userID, tradeMode, session, ma
 		return nil
 	}
 
-	targets := []trendRecordTarget{{session: session, date: currentSeoulTrendDate()}}
+	targets := []trendRecordTarget{{session: session, date: now.In(kstZone).Format("2006-01-02")}}
 	identities := make(map[string]trendSeriesEntry, len(names))
 	for code, entry := range names {
 		identities[strings.TrimPrefix(code, "A")] = trendSeriesEntry{symbol: code, name: entry.Name, exchange: entry.Exchange}
 	}
-	return r.recordTrendBatch(userID, tradeMode, "domestic", session, "domestic|"+market+"|"+strings.Join(codes, ","),
+	return r.recordTrendBatch(now, userID, tradeMode, "domestic", session, "domestic|"+strings.Join(codes, ","),
 		codes, identities, targets, venueForMarket(market), nil, batchCache)
 }
 
@@ -607,7 +610,7 @@ func (r *MarketTrendRecorder) recordDomesticBatch(userID, tradeMode, session, ma
 //  2. session=<code> … 신규. 세션별로 갈라 적고 날짜는 **거래일**을 쓴다.
 //     야간 주간거래는 ET 자정을 넘기므로 달력일로 적으면 한 세션이 두 파일로
 //     쪼개진다(월요일 21:00~24:00 과 화요일 00:00~04:00 이 다른 날짜가 된다).
-func (r *MarketTrendRecorder) recordOverseasQuotes(userID, tradeMode string, entries []OverseasTrendWatchlistEntry, sess ussession.State, batchCache map[string]trendBatchResult) error {
+func (r *MarketTrendRecorder) recordOverseasQuotes(now time.Time, userID, tradeMode string, entries []OverseasTrendWatchlistEntry, sess ussession.State, batchCache map[string]trendBatchResult) error {
 	codes := make([]string, 0, len(entries))
 	identities := make(map[string]trendSeriesEntry, len(entries))
 	for _, entry := range entries {
@@ -624,25 +627,24 @@ func (r *MarketTrendRecorder) recordOverseasQuotes(userID, tradeMode string, ent
 		identities[symbol] = trendSeriesEntry{symbol: symbol, name: entry.Name, exchange: entry.Exchange}
 	}
 	quoteSession := string(sess.Code)
-	targets := []trendRecordTarget{{date: currentNewYorkTrendDate()}}
+	targets := []trendRecordTarget{{date: now.In(ussession.Location()).Format("2006-01-02")}}
 	if sess.Open && sess.TradingDate != "" {
 		targets = append(targets, trendRecordTarget{session: string(sess.Code), date: sess.TradingDate})
 	}
-	return r.recordTrendBatch(userID, tradeMode, "overseas", "", "overseas|"+strings.Join(codes, ","),
+	return r.recordTrendBatch(now, userID, tradeMode, "overseas", "", "overseas|"+strings.Join(codes, ","),
 		codes, identities, targets, "", &quoteSession, batchCache)
 }
 
 type trendRecordTarget struct{ session, date string }
 
 // One cache read, common eligibility guards, and the same append pipeline for every target.
-// venue and quoteSession are source gates, never fallback permissions.
-func (r *MarketTrendRecorder) recordTrendBatch(userID, tradeMode, market, skipSession, cacheKey string,
+// Domestic venue is the recording window; overseas quoteSession is the source gate.
+func (r *MarketTrendRecorder) recordTrendBatch(recordedAt time.Time, userID, tradeMode, market, skipSession, cacheKey string,
 	codes []string, entries map[string]trendSeriesEntry, targets []trendRecordTarget,
 	venue string, quoteSession *string, batchCache map[string]trendBatchResult) error {
 	if len(codes) == 0 {
 		return nil
 	}
-	recordedAt := time.Now()
 	skip := func(code, reason string) {
 		if e, ok := entries[code]; ok {
 			code = e.symbol // 조회 쪽(TodaySnapshot)과 같은 표기(국장 A 접두)로 키를 맞춘다
@@ -650,19 +652,23 @@ func (r *MarketTrendRecorder) recordTrendBatch(userID, tradeMode, market, skipSe
 		r.noteTrendSkip(trendSkipKey(userID, tradeMode, market, skipSession, code), market, skipSession, code, reason)
 	}
 	batch, cached := batchCache[cacheKey]
+	var ctx context.Context
 	if !cached {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if venue != "" && !lsBusServesVenue(ctx, r.deps, venue) {
-			cancel()
-			batchCache[cacheKey] = trendBatchResult{venueMiss: true}
-			batch = batchCache[cacheKey]
-			for _, code := range codes {
-				skip(code, "bus_venue_not_served")
-			}
-			return nil
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if venue != "" {
+			batch.sourceVenue = lsBusVenue(ctx, r.deps)
 		}
+	}
+	if venue != "" && batch.sourceVenue != venue && batch.sourceVenue != "unified" {
+		for _, code := range codes {
+			skip(code, "bus_venue_not_served")
+		}
+		return nil
+	}
+	if !cached {
 		batch.quotes, batch.err = r.deps.MarketData.BatchLast(ctx, codes)
-		cancel()
 		batchCache[cacheKey] = batch
 	}
 	if batch.err != nil {
@@ -670,12 +676,6 @@ func (r *MarketTrendRecorder) recordTrendBatch(userID, tradeMode, market, skipSe
 			skip(code, "bus_read_failed")
 		}
 		return batch.err
-	}
-	if batch.venueMiss {
-		for _, code := range codes {
-			skip(code, "bus_venue_not_served")
-		}
-		return nil
 	}
 	for _, code := range codes {
 		quote := batch.quotes[code]
@@ -695,6 +695,17 @@ func (r *MarketTrendRecorder) recordTrendBatch(userID, tradeMode, market, skipSe
 			skip(code, "bus_quote_other_session")
 			continue
 		}
+		sourceVenue := ""
+		if venue != "" {
+			sourceVenue = normalizeFeedModeToVenue(quote.FeedMode)
+			// A persisted hash may predate a receiver mode change. Require the
+			// tick itself to confirm a cross-window unified observation.
+			if (sourceVenue != "" && sourceVenue != batch.sourceVenue) ||
+				(sourceVenue == "" && batch.sourceVenue != venue) {
+				skip(code, "bus_venue_not_served")
+				continue
+			}
+		}
 		entry, ok := entries[code]
 		if !ok {
 			skip(code, "symbol_normalize_failed")
@@ -702,7 +713,7 @@ func (r *MarketTrendRecorder) recordTrendBatch(userID, tradeMode, market, skipSe
 		}
 		skip(code, "")
 		for _, target := range targets {
-			if err := r.appendSeriesPoint(userID, tradeMode, market, target.session, entry.symbol, entry.name, entry.exchange, target.date, recordedAt, quote.Price); err != nil {
+			if err := r.appendSeriesPoint(userID, tradeMode, market, target.session, entry.symbol, entry.name, entry.exchange, target.date, recordedAt, quote.Price, sourceVenue); err != nil {
 				return err
 			}
 		}
@@ -710,7 +721,7 @@ func (r *MarketTrendRecorder) recordTrendBatch(userID, tradeMode, market, skipSe
 	return nil
 }
 
-func (r *MarketTrendRecorder) appendSeriesPoint(userID, tradeMode, market, session, symbol, name, exchange, date string, recordedAt time.Time, price float64) error {
+func (r *MarketTrendRecorder) appendSeriesPoint(userID, tradeMode, market, session, symbol, name, exchange, date string, recordedAt time.Time, price float64, sourceVenue string) error {
 	if price <= 0 {
 		return nil
 	}
@@ -735,8 +746,9 @@ func (r *MarketTrendRecorder) appendSeriesPoint(userID, tradeMode, market, sessi
 	}
 
 	normalizedPoint := MarketTrendPoint{
-		Timestamp: normalizeTrendTimestamp(recordedAt),
-		Price:     normalizeTrendPrice(market, price),
+		Timestamp:   normalizeTrendTimestamp(recordedAt),
+		Price:       normalizeTrendPrice(market, price),
+		SourceVenue: sourceVenue,
 	}
 	if normalizedPoint.Price <= 0 {
 		return nil
@@ -745,7 +757,7 @@ func (r *MarketTrendRecorder) appendSeriesPoint(userID, tradeMode, market, sessi
 	if size := len(series.Points); size > 0 {
 		last := series.Points[size-1]
 		if last.Timestamp == normalizedPoint.Timestamp {
-			if last.Price == normalizedPoint.Price {
+			if last == normalizedPoint {
 				return nil
 			}
 			series.Points[size-1] = normalizedPoint
@@ -993,14 +1005,6 @@ func overseasDaytimeExchange(exchange string) string {
 	default:
 		return "BAQ"
 	}
-}
-
-func currentSeoulTrendDate() string {
-	return convertToTimezone(time.Now(), "Asia/Seoul").Format("2006-01-02")
-}
-
-func currentNewYorkTrendDate() string {
-	return convertToTimezone(time.Now(), "America/New_York").Format("2006-01-02")
 }
 
 // overseasTrendDate 는 미장 계열 파일의 날짜 키를 고른다.

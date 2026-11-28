@@ -1389,12 +1389,6 @@ function fetchSparkSeed(ctx: DeskLiveStreamContext) {
     codes,
     // 레코더 응답 심볼은 `A005930` 표기다 — 데스크 6자리 키로 되돌린다.
     normalizeCode: normalizeDomesticStockCode,
-    // 규칙 11 이 요구하는 "폴백 근거와 적용 범위"를 주석에만 두지 않고 화면까지
-    // 내보낸다. J/NX 는 세션별 **기록 창**은 맞지만 값의 축은 통합 스냅샷이다.
-    axisNote:
-      ctx.session === "UN"
-        ? undefined
-        : "곡선 값은 통합(UN) 체결 기준 — 세션별 기록 창만 분리(축별 체결원 미제공)",
   });
 }
 

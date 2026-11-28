@@ -179,13 +179,16 @@ test("fetchRecordedSparkSeeds: 전 종목을 한 번에 묻고 A 접두를 벗�
       series: [
         {
           symbol: "A005930",
+          session: "regular",
           points: [
-            { timestamp: 1, price: 100 },
-            { timestamp: 2, price: 101 },
+            { timestamp: 1, price: 100, source_venue: "unified" },
+            { timestamp: 2, price: 101, source_venue: "unified" },
           ],
         },
         {
           symbol: "A000660",
+          session: "integrated",
+          date: "2026-07-31",
           points: [
             { timestamp: 1, price: 200 },
             { timestamp: 3, price: 202 },
@@ -208,7 +211,11 @@ test("fetchRecordedSparkSeeds: 전 종목을 한 번에 묻고 A 접두를 벗�
   // 이게 빠지면 미장에서 30초마다 1.2MB 를 받던 상태로 되돌아간다(규칙 7).
   assert.ok(calls[0].url.includes(`points=${SPARK_SEED_MAX_POINTS * 4}`));
   assert.deepEqual(result.seeds["005930"].values, [100, 101]);
+  assert.equal(applySparkSeed(emptySparkEntry(), result.seeds["005930"]).sourceNote, "체결 통합(UN)");
   assert.equal(result.seeds["000660"].endTs, 3);
+  assert.equal(result.seeds["000660"].date, "2026-07-31");
+  assert.equal(result.seeds["000660"].session, "integrated");
+  assert.equal(result.seeds["000660"].sourceNote, "체결 출처 미기록");
   // 기록이 없는 코드는 **키를 만들지 않고** 사유만 남긴다(지어내지 않는다).
   assert.equal(result.seeds["086520"], undefined);
   assert.ok(result.note?.includes("1종목"));
