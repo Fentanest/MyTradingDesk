@@ -484,7 +484,7 @@ function staleReads() {
   assert.equal(functions.length, 4);
   const deps = {
     buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, mapDeskOrder, pendingDeskOrderStatus, orderTimeLabel, errorMessage, requireDeskOrderRows,
-    ApiError, normalizeDomesticStockCode, executionBrokerLabel, normalizeExecutionBrokerProvider,
+    ApiError, normalizeDomesticOrderCode, normalizeDomesticStockCode, executionBrokerLabel, normalizeExecutionBrokerProvider,
     getOrdersAccount: api.getOrdersAccount, getPendingOrders: api.getPendingOrders, getOrderHistory: api.getOrderHistory,
     getAccountInfo: async () => ({ data: { account_no_full: "fixture", provider: "ls" } }),
     getStoredExecutionBroker: () => "ls", currentSeoulDateDigits: () => "20261020", nowTimeLabel: () => "10:00:00",
