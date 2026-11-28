@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -321,6 +322,19 @@ func TestIndexObservationLateOlderResponseDoesNotRollBackEvidence(t *testing.T) 
 	if !ok || asArray(failure["display_bars"])[0] != "newer" || failure["observed_at"] != "2026-09-04T01:00:00Z" {
 		t.Errorf("older response rolled the snapshot back: %v", failure)
 	}
+
+	// Recovered newest-bar confirmation time must not overwrite the bar-series author clock:
+	// cold gen=3 correction, then delayed gen=1@T0 and gen=2@T1 both keep gen=3's bars.
+	key2 := marketCacheKey("overseas-index-history", "SPX", "late-recovered-clock")
+	resetIndexObservation(key2)
+	t.Cleanup(func() { resetIndexObservation(key2) })
+	recordIndexObservation(key2, indexSnapshot{candles: []any{"gen3-corrected"}, latest: latest, generation: 3}, nil, true)
+	recordIndexObservation(key2, indexSnapshot{candles: []any{"gen1-stale"}, latest: latest, generation: 1}, at(obsT0), true)
+	recordIndexObservation(key2, indexSnapshot{candles: []any{"gen2-stale"}, latest: latest, generation: 2}, at(obsT1), true)
+	failure2, ok2 := withLastIndexObservation(key2, fiber.Map{})
+	if !ok2 || asArray(failure2["display_bars"])[0] != "gen3-corrected" || failure2["observed_at"] != obsT1 {
+		t.Errorf("recovered clock let older generation replace newer bar series: %v", failure2)
+	}
 }
 
 // 기본(t3518) 경로: 코어가 최신 봉의 첫 페이지 수신 시각을 말한다 → 응답·캐시 적중·실패 재생이 같은 시각 T1.
@@ -488,5 +502,144 @@ func TestIndexObservationCountCutsOffOnlyTheReceivedRow(t *testing.T) {
 		if i > 0 && body["observed_at"] != obsT0 {
 			t.Errorf("response %d: %v", i, body["observed_at"])
 		}
+	}
+}
+
+// Astra r6 B1·B2: 동일 키의 동시 요청이 역순 완료될 때
+// 1) 기본 경로의 60초 TTL 캐시와 실패 스냅숏이 같은 채택 결정을 공유해 옛 응답으로 되돌아가지 않고,
+// 2) 초 단위 동률 시각에서도 먼저 시작한 요청이 나중 요청을 덮지 않으며,
+// 3) 콜드 history에서 이전 봉 정정이 먼저 도착한 뒤 옛 요청이 늦게 끝나도 A=101 정정을 유지하고
+//    동일한 최신 봉(B=105)만 과거 확인 시각을 되찾는다(최신 봉 값이 다르면 시각을 물려주지 않음).
+func TestIndexObservationReorderedResponsesDoNotRevertCorrections(t *testing.T) {
+	cases := []struct {
+		name               string
+		history            bool
+		sameSecond         bool
+		changedNewestInNew bool
+	}{
+		{name: "default"},
+		{name: "default_equal_wire_seconds", sameSecond: true},
+		{name: "history_cold_earlier_correction", history: true},
+		{name: "history_cold_changed_newest_keeps_unknown_time", history: true, changedNewestInNew: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := "/index/SPX?timeframe=1d&count=50"
+			key := marketCacheKey("overseas-index-ls", "SPX", "1d", "50")
+			if tc.history {
+				path += "&from=20250902&to=20250904"
+				key = marketCacheKey("overseas-index-history", "SPX", "1d", "20250902", "20250904", "50")
+			}
+			resetIndexObservation(key)
+			t.Cleanup(func() { resetIndexObservation(key) })
+
+			var calls atomic.Int32
+			oldEntered, releaseOld := make(chan struct{}), make(chan struct{})
+			core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				i := calls.Add(1)
+				if i > 2 {
+					http.Error(w, "fixture", http.StatusServiceUnavailable)
+					return
+				}
+				if i == 1 {
+					close(oldEntered)
+					<-releaseOld
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if tc.history {
+					var in map[string]any
+					json.NewDecoder(r.Body).Decode(&in)
+					out := obsBody(in, "healthy", obsT0, obsA, obsB)
+					if i == 2 {
+						newest := obsB
+						if tc.changedNewestInNew {
+							newest = obsBar(3, 108)
+						}
+						out = obsBody(in, "query_failed", "", obsFlag(obsBar(2, 101), true), obsFlag(newest, false))
+					}
+					json.NewEncoder(w).Encode(out)
+					return
+				}
+				latest, at := obsBar(3, 105), obsT0
+				if i == 2 {
+					latest, at = obsBar(3, 109), obsT1
+				}
+				if tc.sameSecond {
+					at = obsT0
+				}
+				json.NewEncoder(w).Encode(fiber.Map{
+					"candles":         []any{obsA.Candle, latest.Candle},
+					"latest_received": fiber.Map{"ts": latest.Candle.Ts, "at": at},
+				})
+			}))
+			defer core.Close()
+
+			app := fiber.New()
+			app.Get("/index/:code", marketOverseasIndexSeries(&Deps{RustEngine: core.URL}))
+			read := func() map[string]any {
+				resp, err := app.Test(httptest.NewRequest("GET", path, nil), testWaitLimitMS(t))
+				if err != nil {
+					t.Errorf("route error: %v", err)
+					return nil
+				}
+				defer resp.Body.Close()
+				var out map[string]any
+				if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+					t.Error(err)
+				}
+				return out
+			}
+
+			oldDone := make(chan map[string]any, 1)
+			go func() { oldDone <- read() }()
+			<-oldEntered
+			newer := read()
+			close(releaseOld)
+			older := <-oldDone
+
+			// The delayed older request itself still gets its own payload and confirmation time.
+			if older["observed_at"] != obsT0 {
+				t.Errorf("older own observed_at=%v want %s", older["observed_at"], obsT0)
+			}
+			if !tc.history {
+				wantAt := obsT1
+				if tc.sameSecond {
+					wantAt = obsT0
+				}
+				if newer["observed_at"] != wantAt {
+					t.Errorf("newer observed_at=%v want %s", newer["observed_at"], wantAt)
+				}
+				hit := read()
+				obsSame(t, obsCloses(hit, "candles"), 100, 109)
+				if hit["observed_at"] != wantAt || calls.Load() != 2 {
+					t.Errorf("TTL hit regressed: closes=%v at=%v calls=%d", obsCloses(hit, "candles"), hit["observed_at"], calls.Load())
+				}
+				marketDataCache.mu.Lock()
+				e := marketDataCache.items[key]
+				e.expiresAt = time.Now().Add(-time.Second)
+				marketDataCache.items[key] = e
+				marketDataCache.mu.Unlock()
+
+				down := read()
+				obsSame(t, obsCloses(down, "display_bars"), 100, 109)
+				if down["observed_at"] != wantAt {
+					t.Errorf("503 replay observed_at=%v want %s", down["observed_at"], wantAt)
+				}
+				return
+			}
+
+			down := read()
+			if tc.changedNewestInNew {
+				obsSame(t, obsCloses(down, "display_bars"), 101, 108)
+				if down["observed_at"] != nil || down["stale_reason"] != "조회 실패 · 마지막 확인 시각 미상" {
+					t.Errorf("changed newest bar inherited older time: at=%v reason=%v", down["observed_at"], down["stale_reason"])
+				}
+				return
+			}
+			obsSame(t, obsCloses(down, "display_bars"), 101, 105)
+			if down["observed_at"] != obsT0 {
+				t.Errorf("identical newest bar lost confirmation time: at=%v", down["observed_at"])
+			}
+		})
 	}
 }

@@ -114,3 +114,111 @@ async fn latest_received_time_is_the_carrying_page_not_the_end_of_the_walk_daily
 async fn latest_received_time_is_the_carrying_page_not_the_end_of_the_walk_year() {
     page_clock("Y").await;
 }
+
+/// Astra r6 B3: an explicit-range overseas index N-minute query aggregates 1m source rows
+/// into N-minute buckets. A partial bucket whose first minute is absent (e.g. only 09:31 in
+/// the 09:30 3m bucket) must still carry the receipt time of its contributing source row.
+#[tokio::test]
+async fn three_minute_partial_bucket_keeps_contributing_row_receipt_time() {
+    use serde_json::{json, Value};
+    let root = FixtureRoot::new();
+    let app = axum::Router::new().route("/v2/execute", axum::routing::post(|Json(v): Json<Value>| async move {
+        assert_eq!(v["tr"], "t3518");
+        Json(json!({"status":200,"headers":{"tr_cont":"N"},"payload":{
+            "rsp_cd":"00000","t3518OutBlock":{"cts_date":""},
+            "t3518OutBlock1":[{"date":"20250303","time":"093100","open":1,"high":2,"low":1,"price":2,"volume":1}]},
+            "sent_at":"fixture","attempts":1,"result":"success","outcome_unknown":false,"error":null}))
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut p = provider::BrokerProvider {
+        http: provider::PAGE_HTTP.clone(),
+        gateway: String::new(),
+        coordinator: Some(crate::ls_coordinator::Client::test_fixture(url)),
+        deadline: None,
+    };
+    let mut r = request("3m");
+    r.key.market = "us".into();
+    r.key.symbol = "NAS@IXIC".into();
+    r.key.axis = "NAS".into();
+    r.key.session = "regular".into();
+    r.key.adjusted = true;
+    r.from = "2025-03-03".parse().unwrap();
+    r.to = r.from;
+    r.min_bars = 1;
+    let start = Utc::now();
+    let out = read(root.root(), &r, &mut p).await.unwrap();
+    server.abort();
+    assert_eq!(out.provider_calls, 1);
+    assert_eq!(out.bars.len(), 1);
+    let b = &out.bars[0];
+    assert_eq!(b.candle.ts, 1_741_012_200);
+    assert_eq!(b.candle.close, 200.0);
+    assert!(b.provider_received);
+    let evidence = out.latest_received.expect("the only contributing row was actually received");
+    assert_eq!(evidence.ts, b.candle.ts);
+    assert!(evidence.at >= start && evidence.at <= Utc::now());
+}
+
+/// Astra r6 B3 multi-page control: when two pages contribute to the same 3m bucket (09:34 on
+/// page 1, 09:33 on page 2 -> both in 09:33 bucket), the bucket's confirmation time is the
+/// later contributing page. When page 2 carries only an earlier bucket (09:31 -> 09:30 bucket),
+/// the newest bucket's confirmation time stays at page 1 (does not include page 2's wait).
+#[tokio::test]
+async fn three_minute_multi_page_receipt_follows_contributing_bucket_pages() {
+    use serde_json::{json, Value};
+    for (same_bucket, second_time) in [(true, "093300"), (false, "093100")] {
+        let root = FixtureRoot::new();
+        let second_start = Arc::new(std::sync::Mutex::new(None));
+        let marker = second_start.clone();
+        let app = axum::Router::new().route("/v2/execute", axum::routing::post(move |Json(v): Json<Value>| {
+            let second_start = second_start.clone();
+            async move {
+                let first = v["body"]["t3518InBlock"]["cts_date"].as_str() == Some("");
+                let time = if first { "093400" } else { second_time };
+                if !first {
+                    *second_start.lock().unwrap() = Some(Utc::now());
+                    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                }
+                Json(json!({"status":200,"headers":{"tr_cont":if first {"Y"} else {"N"},"tr_cont_key":"next"},"payload":{
+                    "rsp_cd":"00000","t3518OutBlock":{"cts_date":if first {"20250303"} else {""},"cts_time":if first {second_time} else {""}},
+                    "t3518OutBlock1":[{"date":"20250303","time":time,"open":1,"high":2,"low":1,"price":2,"volume":1}]},
+                    "sent_at":"fixture","attempts":1,"result":"success","outcome_unknown":false,"error":null}))
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut p = provider::BrokerProvider {
+            http: provider::PAGE_HTTP.clone(),
+            gateway: String::new(),
+            coordinator: Some(crate::ls_coordinator::Client::test_fixture(url)),
+            deadline: None,
+        };
+        let mut r = request("3m");
+        r.key.market = "us".into();
+        r.key.symbol = "NAS@IXIC".into();
+        r.key.axis = "NAS".into();
+        r.key.session = "regular".into();
+        r.key.adjusted = true;
+        r.from = "2025-03-03".parse().unwrap();
+        r.to = r.from;
+        r.min_bars = 1;
+        let out = read(root.root(), &r, &mut p).await.unwrap();
+        server.abort();
+        assert_eq!(out.provider_calls, 2);
+        let newest = out.bars.last().expect("newest bucket");
+        assert_eq!(newest.candle.ts, 1_741_012_380); // 2025-03-03 09:33 ET
+        let receipt = out.latest_received.expect("newest 3m bucket has receipt evidence");
+        assert_eq!(receipt.ts, newest.candle.ts);
+        let boundary = marker.lock().unwrap().unwrap();
+        if same_bucket {
+            assert_eq!(out.bars.len(), 1);
+            assert!(receipt.at >= boundary, "same-bucket page 2 determined the aggregated bar: got {} < {boundary}", receipt.at);
+        } else {
+            assert_eq!(out.bars.len(), 2);
+            assert!(receipt.at <= boundary, "earlier-bucket page 2 polluted newest bucket time: got {} > {boundary}", receipt.at);
+        }
+    }
+}

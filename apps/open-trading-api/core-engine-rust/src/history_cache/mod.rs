@@ -866,6 +866,7 @@ async fn read_owned<P: provider::Provider>(
             batch.bars.first_key_value().is_some_and(|(first, _)| last.ts < *first)
         });
     let received_source_bars = batch.bars.clone();
+    let received_source_times = batch.row_received.clone();
     if provider::normalize(root, &query, &mut batch).is_err() {
         return Ok(response.fail(Health::Unverified, "provider_response_invalid"));
     }
@@ -893,9 +894,9 @@ async fn read_owned<P: provider::Provider>(
                 let mut received = received_source_bars;
                 received.extend(fresh.bars);
                 fresh.bars = received;
-                // Receipt evidence follows the adopted value: the earlier walk's rows
-                // keep their page times, rows the fresh walk replaced take its own.
-                let mut times = std::mem::take(&mut batch.row_received);
+                // Receipt evidence follows the adopted value at the pre-normalize source
+                // level before normalize() aggregates both bars and receipt times together.
+                let mut times = received_source_times;
                 times.extend(std::mem::take(&mut fresh.row_received));
                 fresh.row_received = times;
                 fresh.received_at=fresh.received_at.into_iter().chain(first_received_at).min();

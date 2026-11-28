@@ -181,12 +181,22 @@ func marketOverseasIndexSeries(d *Deps) fiber.Handler {
 			evidence = parseIndexEvidence(int64(parseFloat64Loose(received["ts"])), asString(received["at"]))
 		}
 		// Every candle of this answer was delivered by the provider just now.
-		at := recordIndexObservation(cacheKey, indexSnapshot{candles: payload["candles"], latest: indexCandleFromMap(asMap(candles[len(candles)-1])),
-			generation: generation}, evidence, true)
-		if at != "" {
-			result["observed_at"] = at
-		}
-		storeMarketCache(cacheKey, "LS-index", result, overseasIndexSeriesCacheTTL, overseasIndexSeriesCacheStaleTTL)
+		// Bind snapshot adoption and TTL cache publication to the same atomic decision
+		// so a delayed older response never overwrites a newer cached correction.
+		recordIndexObservationAndCache(
+			cacheKey,
+			"LS-index",
+			indexSnapshot{
+				candles:    payload["candles"],
+				latest:     indexCandleFromMap(asMap(candles[len(candles)-1])),
+				generation: generation,
+			},
+			evidence,
+			true,
+			result,
+			overseasIndexSeriesCacheTTL,
+			overseasIndexSeriesCacheStaleTTL,
+		)
 		return c.JSON(cloneMarketPayload(result))
 	}
 }
@@ -199,9 +209,15 @@ func marketOverseasIndexSeries(d *Deps) fiber.Handler {
 //   - evidence names the newest bar -> its time; otherwise the stored time is kept only
 //     while the newest bar (ts and OHLCV) is unchanged; a changed bar has no known time;
 //   - earlier bars' corrections replace the snapshot's bars without renewing the time;
-//   - a response that is OLDER than the snapshot (older evidence, or an evidence-less
-//     response whose request started before the snapshot's writer) never overwrites it;
+//   - series snapshot ordering is separated from newest-bar clock proof: when both sides
+//     have newest-bar receipt timestamps, the later timestamp wins and request generation
+//     breaks ties; when either side lacks newest-bar receipt proof (e.g. cold earlier-bar
+//     correction), request generation orders the bar series so an older response never
+//     reverts newer bars (an older response can only supply the missing confirmation time
+//     for an identical newest bar);
 //   - a replay with no received bar never starts a snapshot; nothing is made up.
+//   - for the default t3518 route, TTL cache writes share the exact same atomic adoption
+//     decision under lock order marketDataCache.mu -> indexObservations.Mutex.
 //
 // Internal comparison state never appears in a public payload. The entry outlives the
 // cache stale limit because it is display-only.
@@ -220,6 +236,7 @@ type indexSnapshot struct {
 	latest                    indexCandle
 	observedAt                string
 	observedTime              time.Time
+	seriesEvidenceTime        time.Time
 	generation                uint64
 }
 
@@ -253,38 +270,102 @@ func formatObservedAt(at time.Time) string {
 	return at.UTC().Format(time.RFC3339)
 }
 
+// applyIndexObservationLocked decides under indexObservations.Mutex whether next
+// replaces the stored snapshot for key. Returns:
+//   - thisAt: confirmation time belonging to THIS response's newest bar ("" = unknown)
+//   - accepted: whether next replaced the snapshot's bar series
+//   - recoveredAt: non-empty only when next was rejected as an older bar series, yet
+//     proved a newer confirmation time for the identical newest bar kept in the snapshot.
+func applyIndexObservationLocked(key string, next indexSnapshot, evidence *indexEvidence, receivedAny bool) (thisAt string, accepted bool, recoveredAt string) {
+	previous, had := indexObservations.items[key]
+	var latestEvidenceAt time.Time
+	if evidence != nil && evidence.Ts == next.latest.Ts {
+		latestEvidenceAt = evidence.At
+	}
+	thisTime := latestEvidenceAt
+	if thisTime.IsZero() && had && previous.latest == next.latest {
+		thisTime = previous.observedTime
+	}
+	if !had {
+		if latestEvidenceAt.IsZero() && !receivedAny {
+			return "", false, "" // a replay does not start a snapshot
+		}
+		next.observedTime, next.observedAt = latestEvidenceAt, formatObservedAt(latestEvidenceAt)
+		next.seriesEvidenceTime = latestEvidenceAt
+		indexObservations.items[key] = next
+		return next.observedAt, true, ""
+	}
+	older := false
+	if !latestEvidenceAt.IsZero() && !previous.observedTime.IsZero() && latestEvidenceAt.Before(previous.observedTime) {
+		older = true
+	} else if !latestEvidenceAt.IsZero() && !previous.seriesEvidenceTime.IsZero() {
+		if latestEvidenceAt.Equal(previous.seriesEvidenceTime) && next.generation < previous.generation {
+			older = true
+		}
+	} else if next.generation < previous.generation {
+		older = true
+	}
+	if older {
+		if !latestEvidenceAt.IsZero() && previous.latest == next.latest && latestEvidenceAt.After(previous.observedTime) {
+			previous.observedTime = latestEvidenceAt
+			previous.observedAt = formatObservedAt(latestEvidenceAt)
+			indexObservations.items[key] = previous
+			recoveredAt = previous.observedAt
+		}
+		return formatObservedAt(thisTime), false, recoveredAt
+	}
+	if previous.generation > next.generation {
+		next.generation = previous.generation
+	}
+	snapshotTime := thisTime
+	if previous.latest == next.latest && previous.observedTime.After(snapshotTime) {
+		snapshotTime = previous.observedTime
+	}
+	next.observedTime, next.observedAt = snapshotTime, formatObservedAt(snapshotTime)
+	next.seriesEvidenceTime = latestEvidenceAt
+	indexObservations.items[key] = next
+	return formatObservedAt(thisTime), true, ""
+}
+
 // recordIndexObservation applies one response to the snapshot of key and returns the
 // confirmation time that belongs to THIS response's newest bar ("" = unknown).
 // receivedAny: the response carried at least one bar the provider delivered in this call.
 func recordIndexObservation(key string, next indexSnapshot, evidence *indexEvidence, receivedAny bool) string {
 	indexObservations.Lock()
 	defer indexObservations.Unlock()
-	previous, had := indexObservations.items[key]
-	var at time.Time
-	if evidence != nil && evidence.Ts == next.latest.Ts {
-		at = evidence.At
-	} else if had && previous.latest == next.latest {
-		at = previous.observedTime
+	at, _, _ := applyIndexObservationLocked(key, next, evidence, receivedAny)
+	return at
+}
+
+// recordIndexObservationAndCache applies one default-path response to both the display
+// snapshot and the short-lived TTL cache under one lock order (marketDataCache.mu ->
+// indexObservations.Mutex), so the adoption decision and TTL cache update are atomic.
+func recordIndexObservationAndCache(key, trID string, next indexSnapshot, evidence *indexEvidence, receivedAny bool, result fiber.Map, ttl, staleTTL time.Duration) string {
+	now := time.Now()
+	marketDataCache.mu.Lock()
+	defer marketDataCache.mu.Unlock()
+	indexObservations.Lock()
+	defer indexObservations.Unlock()
+	at, accepted, recoveredAt := applyIndexObservationLocked(key, next, evidence, receivedAny)
+	if at != "" {
+		result["observed_at"] = at
 	}
-	if had {
-		older := false
-		if evidence != nil && !previous.observedTime.IsZero() && evidence.At.Before(previous.observedTime) {
-			older = true
-		} else if evidence == nil && next.generation < previous.generation {
-			older = true
+	if accepted {
+		marketDataCache.items[key] = marketCacheEntry{
+			trID:       trID,
+			payload:    cloneMarketPayload(result),
+			expiresAt:  now.Add(ttl),
+			staleUntil: now.Add(staleTTL),
 		}
-		if older {
-			return formatObservedAt(at)
+	} else if recoveredAt != "" {
+		if entry, ok := marketDataCache.items[key]; ok {
+			updated := cloneMarketPayload(entry.payload)
+			updated["observed_at"] = recoveredAt
+			entry.payload = updated
+			marketDataCache.items[key] = entry
 		}
-		if previous.latest == next.latest && previous.observedTime.After(at) {
-			at = previous.observedTime
-		}
-	} else if at.IsZero() && !receivedAny {
-		return "" // a replay does not start a snapshot
 	}
-	next.observedTime, next.observedAt = at, formatObservedAt(at)
-	indexObservations.items[key] = next
-	return next.observedAt
+	return at
 }
 
 // indexObservationTime reads the known time for a newest bar without recording anything
