@@ -65,6 +65,8 @@ struct WireDenial {
     #[serde(default)]
     status: Option<WireDenialStatus>,
     #[serde(default)]
+    phase: Option<WireDenialPhase>,
+    #[serde(default)]
     trace_id: Option<String>,
     #[serde(default)]
     error_code: Option<String>,
@@ -81,6 +83,17 @@ enum WireDenialStatus {
     Blocked,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum WireDenialPhase {
+    AdmissionRejected,
+}
+
+pub(super) fn denial_code(payload: &Value) -> Option<String> {
+    let proof = serde_json::from_value::<WireDenial>(payload.clone()).ok()?;
+    (!proof.sent && proof.blocked).then_some(proof.code)
+}
+
 pub(super) fn outcome(payload: &Value) -> Outcome {
     if !payload.is_object() {
         return Outcome::Unknown;
@@ -94,9 +107,7 @@ pub(super) fn outcome(payload: &Value) -> Outcome {
     }
     // A structured pre-dispatch denial is a transport fact, not a broker
     // response decision. Missing/unknown evidence never becomes this variant.
-    if serde_json::from_value::<WireDenial>(payload.clone())
-        .is_ok_and(|proof| !proof.sent && proof.blocked)
-    {
+    if denial_code(payload).is_some() {
         return Outcome::NotSent;
     }
     Outcome::Unknown

@@ -439,3 +439,22 @@ async fn actual_live_evaluation_never_resubmits_after_an_unknown_response() {
     server.abort();
     std::fs::remove_dir_all(evidence).unwrap();
 }
+#[test]
+fn admission_rejection_requires_an_explicit_pre_dispatch_denial() {
+    let payload = serde_json::json!({
+        "status": "error",
+        "blocked": true,
+        "sent": false,
+        "phase": "admission_rejected",
+        "code": "order_input_expired",
+        "message": "expired before dispatch",
+    });
+    assert!(matches!(super::outcome(&payload), super::Outcome::NotSent));
+    assert_eq!(super::denial_code(&payload).as_deref(), Some("order_input_expired"));
+    for (field, value) in [("phase", serde_json::json!("dispatched")), ("sent", serde_json::json!(true))] {
+        let mut invalid = payload.clone();
+        invalid[field] = value;
+        assert!(matches!(super::outcome(&invalid), super::Outcome::Unknown));
+        assert_eq!(super::denial_code(&invalid), None);
+    }
+}

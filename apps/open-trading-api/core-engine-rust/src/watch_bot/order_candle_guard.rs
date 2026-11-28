@@ -28,6 +28,31 @@ pub(super) fn now() -> DateTime<Utc> {
     Utc::now()
 }
 
+enum CheckError {
+    Expired(String),
+    Unavailable(String),
+}
+
+impl From<String> for CheckError {
+    fn from(message: String) -> Self {
+        Self::Unavailable(message)
+    }
+}
+
+impl From<&str> for CheckError {
+    fn from(message: &str) -> Self {
+        message.to_string().into()
+    }
+}
+
+impl CheckError {
+    fn message(self) -> String {
+        match self {
+            Self::Expired(message) | Self::Unavailable(message) => message,
+        }
+    }
+}
+
 impl Inputs {
     pub(super) fn primary(timeframe: &str, candles: &[Candle], health: Result<(), String>) -> Self {
         Self {
@@ -76,14 +101,29 @@ impl Inputs {
         session: &str,
         at: DateTime<Utc>,
     ) -> Result<(), String> {
+        self.inspect(root, symbol, session, at, false)
+            .map(|_| ())
+            .map_err(CheckError::message)
+    }
+
+    pub(super) fn valid_until(
+        &self, root: &str, symbol: &str, session: &str, at: DateTime<Utc>,
+    ) -> Result<i64, String> {
+        self.inspect(root, symbol, session, at, true).map_err(CheckError::message)
+    }
+
+    fn inspect(
+        &self, root: &str, symbol: &str, session: &str, at: DateTime<Utc>, deadline: bool,
+    ) -> Result<i64, CheckError> {
         if let Some(reason) = &self.failure {
-            return Err(format!("봉 신선도 미확인 · {reason} · 주문 전송 안 됨"));
+            return Err(format!("봉 신선도 미확인 · {reason} · 주문 전송 안 됨").into());
         }
         if self.series.is_empty() {
             return Err("봉 신선도 미확인 · 판정 입력 없음 · 주문 전송 안 됨".into());
         }
         let engine = crate::history_cache::expectation_engine(root)
             .map_err(|e| format!("봉 신선도 미확인 · {e}"))?;
+        let mut valid_until = i64::MAX;
         for input in &self.series {
             let key =
                 super::history::coordinate(root, symbol, &input.target, &input.timeframe, session)?;
@@ -99,15 +139,15 @@ impl Inputs {
                 if end > at.timestamp() && !key.index() && bar.volume == 0.0 {
                     return Err("봉 신선도 미확인 · 형성 중 봉에 오늘 체결 없음".into());
                 }
-                if end > at.timestamp()
-                    && !input.observed_at_millis.is_some_and(|received| {
-                        super::gateway::gateway_price_is_fresh_at(received, at.timestamp_millis())
-                    })
-                {
-                    return Err(format!(
-                        "봉 신선도 미확인 · {}/{} 형성 중 봉의 실제 원천 수신 시각 없음·만료",
-                        input.target, input.timeframe
-                    ));
+                if end > at.timestamp() {
+                    let received = input.observed_at_millis
+                        .filter(|received| *received > 0 && *received <= at.timestamp_millis())
+                        .ok_or("봉 신선도 미확인 · 형성 중 봉의 원천 수신 시각 없음")?;
+                    let expires = received + super::gateway::WATCH_BOT_PRICE_MAX_AGE_MILLIS;
+                    if !super::gateway::gateway_price_is_fresh_at(received, at.timestamp_millis()) {
+                        return Err(CheckError::Expired("형성 중 봉의 원천 수신 시각 만료".into()));
+                    }
+                    valid_until = valid_until.min(expires.div_euclid(1000));
                 }
             }
             // The oldest supplied date only bounds the search. It never grants
@@ -135,9 +175,10 @@ impl Inputs {
                 at,
                 key.timeframe.ends_with('m'),
             )?;
+            let current_date = date;
             let required = loop {
                 if date < first {
-                    return Err("봉 신선도 미확인 · 필요한 최근 완성봉 없음".into());
+                    return Err(CheckError::Expired("필요한 최근 완성봉 없음".into()));
                 }
                 let (required, previous) = if key.timeframe.ends_with('m') {
                     let required = match engine
@@ -151,7 +192,7 @@ impl Inputs {
                             .max(),
                         SlotOutcome::KnownClosed { .. } => None,
                         SlotOutcome::Unavailable { reason, .. } => {
-                            return Err(format!("봉 신선도 미확인 · {reason}"))
+                            return Err(format!("봉 신선도 미확인 · {reason}").into())
                         }
                     };
                     (required, date.pred_opt())
@@ -186,7 +227,7 @@ impl Inputs {
                             .max(),
                         PeriodOutcome::KnownClosed { .. } => None,
                         PeriodOutcome::Unavailable { reason, .. } => {
-                            return Err(format!("봉 신선도 미확인 · {reason}"))
+                            return Err(format!("봉 신선도 미확인 · {reason}").into())
                         }
                     };
                     (required, start.pred_opt())
@@ -197,11 +238,71 @@ impl Inputs {
                 date = previous.ok_or("봉 신선도 미확인 · 날짜 범위 오류")?;
             };
             let bar = input.candles.iter().find(|c| c.ts == required);
-            if !bar.is_some_and(|c| crate::history_cache::valid_bar(c)) {
-                return Err(format!("봉 신선도 미확인 · {}/{} 필요한 최근 완성봉 {required} 없음·손상 · 주문 전송 안 됨", input.target, input.timeframe));
+            match bar {
+                None => return Err(CheckError::Expired(format!("필요한 최근 완성봉 {required} 없음"))),
+                Some(c) if !crate::history_cache::valid_bar(c) => {
+                    return Err("봉 신선도 미확인 · 필요한 최근 완성봉 손상".into());
+                }
+                Some(_) => {}
+            }
+            if deadline {
+                valid_until = valid_until.min(next_settlement(&engine, &key, current_date, at)?);
             }
         }
-        Ok(())
+        Ok(valid_until)
+    }
+}
+
+fn next_settlement(
+    engine: &crate::candle_expectations::ExpectationEngine<crate::history_cache::WtsCalendar>,
+    key: &crate::history_cache::Key,
+    mut date: chrono::NaiveDate,
+    at: DateTime<Utc>,
+) -> Result<i64, String> {
+    loop {
+        if key.timeframe.ends_with('m') {
+            match engine.expected_slots(&key.session, date, &key.timeframe).map_err(|e| e.to_string())? {
+                SlotOutcome::Available { slots, .. } => {
+                    if let Some(next) = slots.iter().map(|slot| slot.settled_at)
+                        .filter(|settled| *settled > at.timestamp()).min()
+                    {
+                        return Ok(next);
+                    }
+                }
+                SlotOutcome::KnownClosed { .. } => {}
+                SlotOutcome::Unavailable { reason, .. } => return Err(reason),
+            }
+        } else {
+            let (start, end) = Timeframe::parse(&key.timeframe).and_then(|tf| tf.bounds(date))
+                .map_err(|e| e.to_string())?;
+            // Read the entire period's known calendar, including dates after
+            // the decision instant. The projection uses no future candles.
+            let as_of = end.and_hms_opt(12, 0, 0).ok_or("기간 경계 오류")?.and_utc();
+            let range = DateRange { start, end, as_of };
+            let outcome = if key.market == "kr" && key.index() {
+                engine.expected_kr_index_periods(&key.timeframe, range)
+            } else {
+                let venue = if key.market == "us" { "regular" } else {
+                    crate::series_fetch::freshness::session_venue(&key.session)?
+                };
+                engine.expected_periods(&key.session, venue, &key.timeframe, range)
+            }.map_err(|e| e.to_string())?;
+            match outcome {
+                PeriodOutcome::Available { periods, .. } => {
+                    for period in periods {
+                        let (_, end) = crate::history_cache::bar_timing(key, period.physical_ts)
+                            .map_err(|e| e.to_string())?;
+                        if end > at.timestamp() {
+                            return Ok(end);
+                        }
+                    }
+                }
+                PeriodOutcome::KnownClosed { .. } => {}
+                PeriodOutcome::Unavailable { reason, .. } => return Err(reason),
+            }
+            date = end;
+        }
+        date = date.succ_opt().ok_or("봉 신선도 미확인 · 날짜 범위 오류")?;
     }
 }
 
@@ -261,6 +362,13 @@ pub(super) async fn protection_inputs(
     }
 }
 
+pub(super) fn expired_denial() -> String {
+    serde_json::json!({
+        "sent": false, "blocked": true, "code": "order_input_expired",
+        "message": "판정 입력 유효시간 만료",
+    }).to_string()
+}
+
 /// Recheck after intent persistence / prior broker responses. Constructing a
 /// future does not execute it: a denied future is dropped without polling.
 /// This is ordinary/initial-stop submission only; restoration of a confirmed
@@ -273,10 +381,14 @@ pub(super) async fn send<T>(
     send: impl std::future::Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
     inputs
-        .check(root, symbol, session, now())
-        .map_err(|message| {
+        .inspect(root, symbol, session, now(), false)
+        .map_err(|error| {
+            let code = match error {
+                CheckError::Expired(_) => "order_input_expired",
+                CheckError::Unavailable(_) => "order_input_unavailable",
+            };
             serde_json::json!({
-                "sent": false, "blocked": true, "code": "order_input_expired", "message": message,
+                "sent": false, "blocked": true, "code": code, "message": error.message(),
             })
             .to_string()
         })?;
