@@ -102,28 +102,15 @@
       "reason": "shared_contract"
     }
   ],
-  "implementation_routing": {
-    "tiers": {
-      "standard": "gpt-6.2-sol",
-      "moderate": "claude-sonnet-5-5",
-      "hard": "gpt-6.2-sol"
-    },
-    "note": "구현 담당 배정은 PROJECT_RULES.md의 「에이전트 배정·검수」를 따른다."
-  },
   "dispatch_surface": {
     "default": "Paseo agent (docs/agent-dispatch-runbook.md §0)",
     "fallback": "codex companion direct (scripts/codex_direct.py), agy -p"
   },
   "review_assignment": {
     "plan": "gpt-6.2-astra",
-    "default": "gpt-6.2-sol",
-    "by_implementer": {
-      "gpt-6.2-sol": "claude-sonnet",
-      "gpt-6.1-sol": "claude-sonnet",
-      "claude-sonnet": "gpt-6.2-sol",
-      "claude-opus-5-5": "gpt-6.2-sol"
-    },
-    "escalation_after_same_blocker_fixes": 3,
-    "escalation_model": "gpt-6.2-astra"
+    "result": "gemini-4-neon-high",
+    "neon_direct_fix_review": "claude-opus-5-5",
+    "neon_direct_fix_after_same_blocker_fixes": 5,
+    "design_review": "gpt-6.2-astra"
   }
 }
