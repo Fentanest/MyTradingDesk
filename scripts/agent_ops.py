@@ -21,7 +21,7 @@ from typing import Any
 
 from codex_direct import (DispatchError, atomic_json, digest, dispatch, find_plugin, git_env,
                           git, inspect_job, locked, plugin_contract, read_json,
-                          repo_root, require_codex_reviewer, review_model, run, state_home)
+                          repo_root, review_model, run, state_home)
 
 VERSION = 1
 MAX_FILE_BYTES = 5 * 1024 * 1024
@@ -170,8 +170,8 @@ def load_config(root: Path) -> dict:
     config = read_json(root / "docs/agent-ops-config.json")
     if not isinstance(config, dict) or config.get("schema_version") != VERSION:
         raise OpsError("MISSING_OR_INVALID_AGENT_OPS_CONFIG")
-    if config["models"].get("gemini") != "gemini-4-argon-high":
-        raise OpsError("GEMINI_MUST_BE_4_ARGON_HIGH")
+    if config["models"].get("gemini") != "gemini-4-hydrogen-high":
+        raise OpsError("GEMINI_MUST_BE_4_HYDROGEN_HIGH")
     for key in ("max_tasks", "max_lines"):
         value = config["review"][key]
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -490,9 +490,8 @@ def dispatch_review(root: Path, batch_id: str, review_workspace: str, plugin_arg
         assignment = {"review_kind": review_kind, "same_blocker_fixes": same_blocker_fixes,
                       "implemented_by": [t["task"]["implemented_by"] for t in batch["tasks"].values()
                                          if "implemented_by" in t["task"]]}
+        # Policy handoffs stop here before a launch record is created.
         model = review_model(assignment, config)
-        # A known unsupported route must not leave an unresolved launch reservation.
-        require_codex_reviewer(model)
         # The candidate must be a committed fixed source. A working commit is not a review approval.
         dirty = git_names(root, "status", "--porcelain", "-z", "--untracked-files=normal")
         if dirty: raise OpsError("FIXED_COMMITTED_CANDIDATE_REQUIRED; preserve changes on the work branch first")
@@ -546,10 +545,11 @@ def dispatch_review(root: Path, batch_id: str, review_workspace: str, plugin_arg
         text = json.dumps(packet, ensure_ascii=False, indent=2); reject_secrets(text)
         atomic_json(folder / "review-input.json", packet)
         prompt = folder / "review-prompt.txt"
+        review_title = "계획 기술 검토" if review_kind == "plan" else "5회 규칙 끝 단계의 원인·설계 검토"
         prompt.write_text(
-            f"역할: {model} {'계획 기술 검토' if review_kind == 'plan' else '정식 기술 검수'}. 총괄·감사·제품 구현·커밋·push·배포 금지.\n"
+            f"역할: {model} {review_title}. 총괄·감사·제품 구현·커밋·push·배포 금지.\n"
             f"작업 공간: {review}\n기준: {record['baseline']}\n고정 후보: {candidate}\n"
-            f"먼저 PROJECT_RULES.md와 AGENTS.md의 검수 역할을 읽고 {folder / 'review-input.json'}을 읽어라.\n"
+            f"먼저 PROJECT_RULES.md와 AGENTS.md의 Astra 역할을 읽고 {folder / 'review-input.json'}을 읽어라.\n"
             "묶음의 전체 요구사항·regression_requirements와 누적 diff 및 실제 소비 경로·검사 증거를 직접 대조해라.\n"
             "원본 증거를 확인하고 유효한 검사 결과는 재사용한다. 필수 미확인은 통과가 아니다.\n"
             "임시 빌드·테스트·캡처는 이 검수 worktree에서만 한다. 운영 데이터·실계좌·비밀값은 건드리지 않는다.\n"
@@ -606,7 +606,7 @@ def finish_review(root: Path, batch_id: str, job_id: str) -> dict:
         if verdict == "passed" and (report["missing_required"] or not report["evidence"] or any(f.get("blocking") is True for f in report["findings"] if isinstance(f, dict))):
             raise OpsError("INVALID_PASS_WITH_MISSING_OR_BLOCKING_EVIDENCE")
         rec.update({"status": verdict, "report_sha256": digest(Path(rec["report_path"]).read_bytes()), "finished_at": time.time()})
-        if verdict == "passed":
+        if verdict == "passed" and rec.get("review_kind", "result") == "result":
             for task_id, version in rec["task_versions"].items():
                 # C or a repaired version added during A+B review remains pending.
                 entry = batch["tasks"][task_id]
@@ -637,12 +637,12 @@ def main() -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("doctor"); p.add_argument("--plugin-root")
     p = sub.add_parser("check"); p.add_argument("--task", required=True); p.add_argument("--dispatch", action="store_true"); p.add_argument("--review-worktree"); p.add_argument("--plugin-root")
-    p.add_argument("--review-kind", choices=["plan", "result"], default="result")
+    p.add_argument("--review-kind", choices=["plan", "result", "design"], default="result")
     p.add_argument("--same-blocker-fixes", type=int, default=0)
     p = sub.add_parser("run-test"); p.add_argument("--task", required=True); p.add_argument("--id", required=True); p.add_argument("--kind", choices=["unit", "browser", "build", "static"], default="unit"); p.add_argument("--timeout", type=float, default=600); p.add_argument("command", nargs=argparse.REMAINDER)
     p = sub.add_parser("boundary"); p.add_argument("--batch", required=True); p.add_argument("--event", choices=["area", "final", "integrate", "deploy", "high-risk", "manual"], required=True); p.add_argument("--next-description", default="")
     p = sub.add_parser("dispatch-review"); p.add_argument("--batch", required=True); p.add_argument("--review-worktree", required=True); p.add_argument("--plugin-root")
-    p.add_argument("--review-kind", choices=["plan", "result"], default="result")
+    p.add_argument("--review-kind", choices=["plan", "result", "design"], default="result")
     p.add_argument("--same-blocker-fixes", type=int, default=0)
     p = sub.add_parser("finish-review"); p.add_argument("--batch", required=True); p.add_argument("--job", required=True)
     sub.add_parser("status")

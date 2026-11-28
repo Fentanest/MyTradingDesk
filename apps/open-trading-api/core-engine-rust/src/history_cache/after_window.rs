@@ -1,7 +1,8 @@
 //! KRX after-hours display read: ONE trading date and ONE time window of a stock's
 //! 30m bars. Used by the daily chart's after-hours display. It needs a few pages
 //! (or none, when the same axis' stored 1m series already covers the window)
-//! instead of the whole 09:00-20:00 day. Never stored; it certifies no continuity.
+//! instead of the whole 09:00-20:00 day. Observations are persisted separately;
+//! they never enter strategy/history rows and certify no continuity.
 use super::*;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -32,7 +33,7 @@ fn hms_ts(day: NaiveDate, hms: &str) -> Result<i64> {
 /// newest stored row at or after its end, and rows inside the window. Read only
 /// that date plus its nearest stored dates as boundary witnesses. The legacy
 /// file is bounded to 2048 rows; `first_supplied_ts` is never a coverage proof.
-fn stored_minutes(root: &str, key: &Key, lo: i64, hi: i64) -> Option<BTreeMap<i64, Candle>> {
+fn stored_minutes(root: &str, key: &Key, lo: i64, hi: i64, until: i64) -> Option<window_observation::Material> {
     let key_1m = Key { timeframe: "1m".into(), ..key.clone() };
     let path = Path::new(root).join("history-cache").join(format!("{}.json", key_1m.file_id().ok()?));
     let day=provider::bar_date(&key_1m,lo).ok()?;
@@ -44,7 +45,11 @@ fn stored_minutes(root: &str, key: &Key, lo: i64, hi: i64) -> Option<BTreeMap<i6
     }
     let rows: BTreeMap<i64, Candle> = saved.bars.iter().filter(|c| c.ts >= lo && c.ts < hi).map(|c| (c.ts, *c)).collect();
     // An empty window in storage is not evidence of "no data": ask the provider.
-    if rows.is_empty() { None } else { Some(rows) }
+    if rows.is_empty() { return None; }
+    Some(window_observation::Material {
+        id: segments::observation_id(root, &key_1m).ok()?,
+        rows: rows.into_values().filter(|c| c.ts <= until).collect(),
+    })
 }
 
 pub(super) async fn read(root: &str, input: &WindowInput, provider: &provider::BrokerProvider) -> Result<Response> {
@@ -62,22 +67,31 @@ pub(super) async fn read(root: &str, input: &WindowInput, provider: &provider::B
     }
     let request = Request { key: key.clone(), from: day, to: day, as_of: input.as_of, min_bars: 1 };
     let mut response = Response::new(&request);
-    // `covered`: the rows are every trade of [lo, hi) up to the query, by the provider
-    // walk's own proof. Stored rows never prove an empty window (see stored_minutes).
-    let (rows, covered, unparsed) = match stored_minutes(root, key, lo, hi) {
-        Some(rows) => (rows, false, 0),
-        None => {
-            let key_1m = Key { timeframe: "1m".into(), ..key.clone() };
-            let request_1m = Request { key: key_1m, ..request.clone() };
-            let mut calls = 0;
-            let result = provider
-                .kis_window(&request_1m, day, (&input.window_start, &input.window_end), &mut calls)
-                .await;
-            response.provider_calls = calls;
-            match result {
-                Ok(rows) => rows,
-                Err(failure) => return Ok(response.fail(failure.health, failure.reason)),
-            }
+    // Share acquisition + publication order with ALL producers of this native key.
+    // No global lock is held across a provider wait.
+    let native_key = Key { timeframe: "1m".into(), ..key.clone() };
+    let owner = ownership::owner(root, &native_key)?;
+    let _owner = owner.lock().await;
+    let _pin = segments::pin(root, &native_key)?;
+    let scope = window_observation::Scope { key: native_key.clone(), day, lo, hi,
+        until: input.as_of.timestamp().min(hi) };
+    let prior = window_observation::load(root, &native_key).map_err(window_observation::unavailable)?;
+    let native = stored_minutes(root, key, lo, hi, scope.until);
+    let reusable = prior.as_ref().zip(native.as_ref()).map(|(p,n)|p.reusable(&scope,n)).transpose()
+        .map_err(window_observation::unavailable)?.unwrap_or(false);
+    let (rows, covered, unparsed) = if reusable {
+        let prior = prior.as_ref().unwrap();
+        response.window_observation = Some(prior.revision().map_err(window_observation::unavailable)?);
+        (prior.frame.rows.iter().map(|c|(c.ts,*c)).collect(), prior.frame.covered, 0)
+    } else {
+        let request_1m = Request { key: native_key, ..request.clone() };
+        let mut calls = 0;
+        let result = provider.kis_window(&request_1m, day,
+            (&input.window_start, &input.window_end), &mut calls).await;
+        response.provider_calls = calls;
+        match result {
+            Ok(rows) => rows,
+            Err(failure) => return Ok(response.fail(failure.health, failure.reason)),
         }
     };
     let rows = rows.into_values().filter(|c| c.ts <= input.as_of.timestamp()).collect::<Vec<_>>();
@@ -96,6 +110,9 @@ pub(super) async fn read(root: &str, input: &WindowInput, provider: &provider::B
             response.health = Health::NoTrade;
             response.reason = Some("window_no_trade".into());
             response.verified = true;
+            response.window_observation = Some(window_observation::publish(root,
+                window_observation::Frame { scope, rows, covered },native.as_ref(),prior.as_ref())
+                .map_err(window_observation::unavailable)?);
             return Ok(response);
         }
         if covered {
@@ -111,6 +128,11 @@ pub(super) async fn read(root: &str, input: &WindowInput, provider: &provider::B
     response.verified = true;
     response.block_new_buy = false;
     response.block_additional_entry = false;
+    if response.window_observation.is_none() {
+        response.window_observation = Some(window_observation::publish(root,
+            window_observation::Frame { scope, rows, covered },native.as_ref(),prior.as_ref())
+            .map_err(window_observation::unavailable)?);
+    }
     Ok(response)
 }
 
@@ -126,7 +148,10 @@ pub async fn api(
         coordinator: None,
         deadline: Some(tokio::time::Instant::now() + std::time::Duration::from_secs(120)),
     };
-    read(&state.data_root, &input, &provider).await.map(Json).map_err(|_| {
+    read(&state.data_root, &input, &provider).await.map(Json).map_err(|error| {
+        if error.is::<window_observation::Unavailable>() {
+            return (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({"error":"window_observation_unavailable"})));
+        }
         (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": "invalid after-hours window request"})))
     })
 }

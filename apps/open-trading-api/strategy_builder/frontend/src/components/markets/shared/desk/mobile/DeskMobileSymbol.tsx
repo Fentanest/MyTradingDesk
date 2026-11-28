@@ -118,7 +118,7 @@ function DeskMobileTabContent({
     );
   }
   if (activeTab === "tape") {
-    return <DeskTape presentation={P} trades={controller.tape} status={controller.slot("tape")} />;
+    return <DeskTape presentation={P} trades={controller.tape} status={controller.slot("tape")} note={controller.tapeNote} />;
   }
   if (activeTab === "orders") return <DeskMobileOrders controller={controller} />;
   if (activeTab === "intraday") {

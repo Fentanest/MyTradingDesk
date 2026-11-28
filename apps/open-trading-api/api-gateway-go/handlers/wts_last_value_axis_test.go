@@ -119,8 +119,12 @@ func TestLastValueObservationCacheRefreshesWithoutReplacingConfirmedPolicy(t *te
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			t.Error(err)
 		}
-		prior := f1Bar(time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC), 1200000)
-		current := f1Bar(time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC), price)
+		// KR daily rows settle at the next day's 06:00 KST (date 21:00Z): at 11/12
+		// 10:00 KST the 11/11 row is final and the 11/12 row is still forming.
+		prior := f1Bar(time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC), 1200000)
+		current := f1Bar(time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC), price)
+		prior.Settlement += int64((21 * time.Hour) / time.Second)
+		current.Settlement += int64((21 * time.Hour) / time.Second)
 		current.CurrentBar, current.State = true, "Forming"
 		json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Health: "healthy", Verified: true, Bars: []chartCacheBar{prior, current}})
 	}))

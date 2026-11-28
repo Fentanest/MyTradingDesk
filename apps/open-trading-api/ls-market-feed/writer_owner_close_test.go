@@ -34,6 +34,7 @@ func TestWriterOwnerCloseFlushesObservedPrefix(t *testing.T) {
 					t.Fatal(err)
 				}
 				roller := newMinuteRollerWithObservations(rdb, newObservationStore())
+				configureTestLegacyCandleDefault(roller)
 				bus := &RedisBus{rdb: rdb, roller: roller, observations: roller.observations}
 				bus.AttachWriterAuthority(authority)
 				at := time.Now().Add(-time.Minute)
@@ -62,8 +63,12 @@ func TestWriterOwnerCloseFlushesObservedPrefix(t *testing.T) {
 					return bar
 				}
 				publish("100", old)
+				stateKey, err := roller.rollerStateKey(c.code, old)
+				if err != nil {
+					t.Fatal(err)
+				}
 				roller.mu.Lock()
-				roller.lastPublishedAt[c.code] = time.Now().Add(time.Hour)
+				roller.lastPublishedAt[stateKey] = time.Now().Add(time.Hour)
 				roller.mu.Unlock()
 				publish("103", old)
 				if bar := readBar(); bar.Cls != 100 || bar.CaptureCoverage != "complete" {
@@ -87,7 +92,7 @@ func TestWriterOwnerCloseFlushesObservedPrefix(t *testing.T) {
 					t.Fatal("owner close did not persist the last observed partial prefix before retirement")
 				}
 				roller.mu.Lock()
-				detached := roller.cur[c.code] == nil && !roller.captureAuthority[c.code].valid()
+				detached := roller.cur[stateKey] == nil && !roller.captureAuthority[stateKey].valid()
 				roller.mu.Unlock()
 				if !detached {
 					t.Fatal("retired owner still buffered")
@@ -153,14 +158,19 @@ func TestWriterOwnerCloseLeavesSuccessorBuffered(t *testing.T) {
 	}
 	roller := newMinuteRollerWithObservations(rdb, nil)
 	roller.authority = authority
+	configureTestLegacyCandleDefault(roller)
 	at := time.Now()
 	roller.MarkCaptureStartAuthorized(ctx, code, at, newer)
 	roller.observeWithAuthorityAt(ctx, code, 101, 1, at, at, "regular", observationRef{}, newer)
 	g := &writerGeneration{authority: authority, receipts: map[Sub]WriterReceipt{{TrCd: "US3", TrKey: code}: old}, active: map[string]bool{old.Token: true}}
 	g.retireAll(ctx, &RedisBus{roller: roller}, at)
+	stateKey, err := roller.rollerStateKey(code, newer)
+	if err != nil {
+		t.Fatal(err)
+	}
 	roller.mu.Lock()
 	defer roller.mu.Unlock()
-	if roller.cur[code] == nil || !roller.cur[code].authority.same(newer) || !roller.captureAuthority[code].same(newer) {
+	if roller.cur[stateKey] == nil || !roller.cur[stateKey].authority.same(newer) || !roller.captureAuthority[stateKey].same(newer) {
 		t.Fatal("late old close detached the successor")
 	}
 }

@@ -1375,6 +1375,13 @@ async fn r5_after_window_uses_only_its_date_and_boundary_dates() {
         window_start: "160000".into(),
         window_end: "200000".into(),
     };
+    let scope = window_observation::Scope { key:r.key.clone(),day,
+        lo:DateTime::parse_from_rfc3339("2026-11-12T16:00:00+09:00").unwrap().timestamp(),
+        hi:DateTime::parse_from_rfc3339("2026-11-12T20:00:00+09:00").unwrap().timestamp(),
+        until:DateTime::parse_from_rfc3339("2026-11-12T20:00:00+09:00").unwrap().timestamp() };
+    let rows=source.bars.values().filter(|c|c.ts>=scope.lo&&c.ts<scope.hi).copied().collect::<Vec<_>>();
+    let material=window_observation::Material {id:observation_id(&root.0,&r.key).unwrap(),rows:rows.clone()};
+    window_observation::publish(&root.0,window_observation::Frame {scope,rows,covered:false},Some(&material),None).unwrap();
     let broker = provider::BrokerProvider {
         http: reqwest::Client::new(),
         gateway: "http://127.0.0.1:1".into(),

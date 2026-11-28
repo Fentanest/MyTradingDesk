@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/koreainvestment/open-trading-api/api-gateway-go/handlers"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/handlers"
 )
 
 // Retained LS GSH example → local WebSocket → real receive/normalizer/bus.
@@ -18,31 +20,6 @@ func TestRealtimeSourcesGSHFramePublishesPrices(t *testing.T) {
 	t.Cleanup(func() { usCalendar = oldCalendar })
 	root := t.TempDir()
 	raw, err := os.ReadFile("../contracts/fixtures/wts-calendar/parity.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var doc map[string]any
-	if err = json.Unmarshal(raw, &doc); err != nil {
-		t.Fatal(err)
-	}
-	entries := doc["entries"].([]any)
-	// receive() takes the real receive clock; make its synthetic calendar explicit.
-	for _, at := range []time.Time{time.Now().Add(-24 * time.Hour), time.Now(), time.Now().Add(24 * time.Hour), time.Date(2026, 11, 12, 12, 0, 0, 0, nyLoc)} {
-		entries = append(entries, map[string]any{"status": "open", "entry": map[string]any{"market": "us", "venue": "regular", "date": at.In(nyLoc).Format("20060102"), "state": "rule_projected_open", "basis": "rule_projected", "source": "wts:official-calendar", "proof": map[string]any{"proof_id": "synthetic-realtime-sources"}}})
-	}
-	byDate := map[string]any{}
-	for _, entry := range entries {
-		row := entry.(map[string]any)
-		e := row["entry"].(map[string]any)
-		key := e["market"].(string) + ":" + e["venue"].(string) + ":" + e["date"].(string)
-		byDate[key] = row
-	}
-	entries = nil
-	for _, entry := range byDate {
-		entries = append(entries, entry)
-	}
-	doc["entries"] = entries
-	raw, err = json.Marshal(doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,6 +33,9 @@ func TestRealtimeSourcesGSHFramePublishesPrices(t *testing.T) {
 	bus, hook := observationTestBus(t, nil)
 	aapl := usSymbol("NAS", "AAPL")
 	shard := NewShard(0, Config{Subscribe: []string{"quote"}, FeedMode: "unified"}, "fixture-token", []Symbol{aapl}, bus, nil, false)
+	// October 5 is an ordinary US trading day in the parity fixture.
+	receivedAt := time.Date(2026, 10, 5, 12, 0, 0, 0, nyLoc)
+	shard.noticeClock = func() time.Time { return receivedAt }
 	client, peer := observationPair(t)
 	if _, err := shard.sendRegistration(context.Background(), client, 1, nil, Sub{TrCd: "GSH", TrKey: aapl.RealtimeKey}); err != nil {
 		t.Fatal(err)
@@ -96,12 +76,14 @@ func TestRealtimeSourcesGSHFramePublishesPrices(t *testing.T) {
 	if snap["session_code"] != "regular" || snap["hotime"] != "100001" || !strings.HasPrefix(snap["ask_prices"], "[251,") {
 		t.Fatalf("wrong GSH fields: %v", snap)
 	}
+	if snap["date"] != "20261005" || snap["recv_ts"] != strconv.FormatInt(receivedAt.UnixMilli(), 10) {
+		t.Fatalf("GSH did not use the frame receive clock: %v", snap)
+	}
 	// Session classification uses the source local clock with the same date authority,
 	// rather than relabelling one session's book as another one.
 	for _, row := range []struct{ clock, session string }{{"020001", "daytime"}, {"080001", "premarket"}, {"100001", "regular"}, {"170001", "after"}} {
 		frame.Response.Body["loctime"] = row.clock
-		now := time.Date(2026, 11, 12, 12, 0, 0, 0, nyLoc)
-		got := normalizeQuoteAt("AAPL", "us-nasdaq", frame.Response.Body, "unified", now)
+		got := normalizeQuoteAt("AAPL", "us-nasdaq", frame.Response.Body, "unified", receivedAt)
 		if got["session_code"] != row.session {
 			t.Fatalf("clock=%s session=%s", row.clock, got["session_code"])
 		}
