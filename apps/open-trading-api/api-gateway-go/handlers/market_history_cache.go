@@ -35,6 +35,10 @@ type chartCacheBar struct {
 	Settlement       int64   `json:"settlement_at"`
 	QuotedAt         *string `json:"quoted_at,omitempty"`
 }
+type chartObservationRevision struct {
+	CoreEpoch uint64 `json:"core_epoch"`
+	Serial    uint64 `json:"serial"`
+}
 type chartCacheResponse struct {
 	CacheObservedAt   *string           `json:"cache_observed_at,omitempty"`
 	Acquisition       *chartAcquisition `json:"chart_acquisition,omitempty"`
@@ -49,6 +53,9 @@ type chartCacheResponse struct {
 		Ts int64  `json:"ts"`
 		At string `json:"at"`
 	} `json:"latest_received"`
+	// ObservationRevision: monotonic adoption order issued by core inside the coordinate
+	// owner permit when this call adopted at least one received bar into the window.
+	ObservationRevision *chartObservationRevision `json:"observation_revision,omitempty"`
 	// Bars this call received from the provider (stored bars served back are not
 	// counted). Absent from older cores: then only the health tells a failed refresh.
 	ProviderBars *int                   `json:"provider_bars"`

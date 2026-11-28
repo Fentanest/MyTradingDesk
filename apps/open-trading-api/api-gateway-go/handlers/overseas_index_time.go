@@ -206,18 +206,16 @@ func marketOverseasIndexSeries(d *Deps) fiber.Handler {
 // holds the bars to show and ONE confirmation time whose subject is the newest shown
 // bar: when the provider response page carrying that bar's current value was received
 // (the core states it as latest_received). Rules, decided atomically under one lock:
-//   - evidence names the newest bar -> its time; otherwise the stored time is kept only
-//     while the newest bar (ts and OHLCV) is unchanged; a changed bar has no known time;
-//   - earlier bars' corrections replace the snapshot's bars without renewing the time;
-//   - series snapshot ordering is separated from newest-bar clock proof: when both sides
-//     have newest-bar receipt timestamps, the later timestamp wins and request generation
-//     breaks ties; when either side lacks newest-bar receipt proof (e.g. cold earlier-bar
-//     correction), request generation orders the bar series so an older response never
-//     reverts newer bars (an older response can only supply the missing confirmation time
-//     for an identical newest bar);
-//   - a replay with no received bar never starts a snapshot; nothing is made up.
-//   - for the default t3518 route, TTL cache writes share the exact same atomic adoption
-//     decision under lock order marketDataCache.mu -> indexObservations.Mutex.
+//   - history route: only responses with explicit per-bar provider_received booleans,
+//     at least one kept true row, a valid core-issued observation_revision (core_epoch,
+//     serial), and non-contradictory evidence may write to the snapshot. Pure replays
+//     (display-only or all kept rows false) and legacy/contradictory responses are
+//     strictly read-only on both cold and warm snapshots. Writers are ordered solely
+//     by core observation_revision; an older same-epoch writer can only supply a
+//     missing or newer confirmation time for an identical newest bar.
+//   - direct t3518 route: every non-empty response is freshly fetched from the provider;
+//     snapshot adoption and 60s TTL cache publication share one atomic decision under
+//     lock order marketDataCache.mu -> indexObservations.Mutex.
 //
 // Internal comparison state never appears in a public payload. The entry outlives the
 // cache stale limit because it is display-only.
@@ -236,8 +234,9 @@ type indexSnapshot struct {
 	latest                    indexCandle
 	observedAt                string
 	observedTime              time.Time
-	seriesEvidenceTime        time.Time
-	generation                uint64
+	seriesEvidenceTime        time.Time                // direct t3518 route only
+	generation                uint64                   // direct t3518 route only
+	revision                  chartObservationRevision // history route only (core-issued)
 }
 
 var (
@@ -245,8 +244,8 @@ var (
 		sync.Mutex
 		items map[string]indexSnapshot
 	}{items: map[string]indexSnapshot{}}
-	// indexGeneration orders requests by when they started, so a response that finishes
-	// late cannot be taken for a newer observation.
+	// indexGeneration orders concurrent direct t3518 requests on a timestamp tie.
+	// History responses never use indexGeneration: they use core observation_revision.
 	indexGeneration atomic.Uint64
 )
 
@@ -368,15 +367,216 @@ func recordIndexObservationAndCache(key, trID string, next indexSnapshot, eviden
 	return at
 }
 
-// indexObservationTime reads the known time for a newest bar without recording anything
-// (a retained/display-only replay shows the time it already knows for the same bar).
-func indexObservationTime(key string, latest indexCandle) string {
+type historyObservationKind int
+
+const (
+	historyObsPureReplay historyObservationKind = iota
+	historyObsLegacyOrInvalid
+	historyObsPartialReceipt
+	historyObsConfirmedNewest
+)
+
+type historyObservationInput struct {
+	snapshot          indexSnapshot
+	bars              []chartCacheBar
+	displayOnly       bool
+	rawLatestReceived *struct {
+		Ts int64  `json:"ts"`
+		At string `json:"at"`
+	}
+	rawRevision *chartObservationRevision
+}
+
+type historyObservationOutcome struct {
+	observedAt string
+	kind       historyObservationKind
+	canWrite   bool
+	wrote      bool
+	enriched   bool
+	revision   chartObservationRevision
+}
+
+func cmpObservationRevision(a, b chartObservationRevision) int {
+	if a.CoreEpoch != b.CoreEpoch {
+		if a.CoreEpoch < b.CoreEpoch {
+			return -1
+		}
+		return 1
+	}
+	if a.Serial != b.Serial {
+		if a.Serial < b.Serial {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
+func classifyHistoryObservation(in historyObservationInput) (kind historyObservationKind, canWrite bool, latestEvidenceAt time.Time, immediateEvidenceAt time.Time, rev chartObservationRevision) {
+	if in.displayOnly || len(in.bars) == 0 {
+		return historyObsPureReplay, false, time.Time{}, time.Time{}, chartObservationRevision{}
+	}
+	hasTrue, hasFalse, hasNil := false, false, false
+	for _, bar := range in.bars {
+		if bar.ProviderReceived == nil {
+			hasNil = true
+		} else if *bar.ProviderReceived {
+			hasTrue = true
+		} else {
+			hasFalse = true
+		}
+	}
+	latestTs := in.snapshot.latest.Ts
+	newestBar := in.bars[len(in.bars)-1]
+	newestExplicitTrue := newestBar.ProviderReceived != nil && *newestBar.ProviderReceived
+
+	var parsedEvidence *indexEvidence
+	hasRawEvidence := in.rawLatestReceived != nil
+	if hasRawEvidence {
+		parsedEvidence = parseIndexEvidence(in.rawLatestReceived.Ts, in.rawLatestReceived.At)
+	}
+	evidenceMatchesLatest := parsedEvidence != nil && parsedEvidence.Ts == latestTs
+
+	validRev := in.rawRevision != nil && in.rawRevision.CoreEpoch > 0 && in.rawRevision.Serial > 0
+	if validRev {
+		rev = *in.rawRevision
+	}
+
+	// Legacy core (all bars omit provider_received): strictly read-only on cold and warm.
+	// A transitional core that provides a valid latest_received without booleans/revision
+	// may still display that time on its immediate response without writing to the snapshot.
+	if hasNil && !hasTrue && !hasFalse {
+		if evidenceMatchesLatest {
+			immediateEvidenceAt = parsedEvidence.At
+		}
+		return historyObsLegacyOrInvalid, false, time.Time{}, immediateEvidenceAt, chartObservationRevision{}
+	}
+
+	// Mixed nil and explicit boolean contradicts the new-core contract: read-only.
+	if hasNil {
+		return historyObsLegacyOrInvalid, false, time.Time{}, time.Time{}, chartObservationRevision{}
+	}
+
+	// All kept bars explicitly false: pure replay (even if revision is present because
+	// received bars were cut off by count). Contradictory latest_received is ignored.
+	if !hasTrue {
+		if hasRawEvidence {
+			return historyObsLegacyOrInvalid, false, time.Time{}, time.Time{}, chartObservationRevision{}
+		}
+		return historyObsPureReplay, false, time.Time{}, time.Time{}, chartObservationRevision{}
+	}
+
+	// At least one kept bar is true and every kept bar stated a boolean.
+	if hasRawEvidence {
+		if !evidenceMatchesLatest || !newestExplicitTrue {
+			return historyObsLegacyOrInvalid, false, time.Time{}, time.Time{}, chartObservationRevision{}
+		}
+		latestEvidenceAt = parsedEvidence.At
+		immediateEvidenceAt = parsedEvidence.At
+	}
+
+	// Missing or zero core observation_revision cannot write to the ordered history snapshot.
+	if !validRev {
+		return historyObsLegacyOrInvalid, false, time.Time{}, immediateEvidenceAt, chartObservationRevision{}
+	}
+
+	if !latestEvidenceAt.IsZero() {
+		return historyObsConfirmedNewest, true, latestEvidenceAt, immediateEvidenceAt, rev
+	}
+	return historyObsPartialReceipt, true, time.Time{}, time.Time{}, rev
+}
+
+// recordHistoryIndexObservation classifies a history response and atomically decides,
+// under indexObservations.Mutex, whether it reads or updates the snapshot for key.
+func recordHistoryIndexObservation(key string, in historyObservationInput) historyObservationOutcome {
+	kind, canWrite, latestEvidenceAt, immediateEvidenceAt, rev := classifyHistoryObservation(in)
+
 	indexObservations.Lock()
 	defer indexObservations.Unlock()
-	if snapshot, ok := indexObservations.items[key]; ok && snapshot.latest == latest {
-		return snapshot.observedAt
+	previous, had := indexObservations.items[key]
+
+	// Read-only responses finish before any revision comparison and never mutate state.
+	if !canWrite {
+		thisTime := immediateEvidenceAt
+		if thisTime.IsZero() && had && previous.latest == in.snapshot.latest {
+			thisTime = previous.observedTime
+		}
+		return historyObservationOutcome{
+			observedAt: formatObservedAt(thisTime),
+			kind:       kind,
+			canWrite:   false,
+			revision:   previous.revision,
+		}
 	}
-	return ""
+
+	if !had {
+		next := in.snapshot
+		next.revision = rev
+		next.observedTime = latestEvidenceAt
+		next.observedAt = formatObservedAt(latestEvidenceAt)
+		indexObservations.items[key] = next
+		return historyObservationOutcome{
+			observedAt: next.observedAt,
+			kind:       kind,
+			canWrite:   true,
+			wrote:      true,
+			revision:   next.revision,
+		}
+	}
+
+	cmp := cmpObservationRevision(rev, previous.revision)
+	if cmp > 0 {
+		next := in.snapshot
+		next.revision = rev
+		thisTime := latestEvidenceAt
+		if thisTime.IsZero() && previous.latest == next.latest {
+			thisTime = previous.observedTime
+		}
+		snapshotTime := thisTime
+		if rev.CoreEpoch == previous.revision.CoreEpoch &&
+			previous.latest == next.latest &&
+			previous.observedTime.After(snapshotTime) {
+			snapshotTime = previous.observedTime
+		}
+		next.observedTime = snapshotTime
+		next.observedAt = formatObservedAt(snapshotTime)
+		indexObservations.items[key] = next
+		return historyObservationOutcome{
+			observedAt: formatObservedAt(thisTime),
+			kind:       kind,
+			canWrite:   true,
+			wrote:      true,
+			revision:   next.revision,
+		}
+	}
+
+	// Equal revision (idempotent; differing values on same revision never overwrite)
+	// or older revision: never overwrite bars or revision. An older writer within the
+	// same core boot epoch may enrich a missing/earlier confirmation time only for the
+	// identical newest bar.
+	enriched := false
+	if cmp < 0 &&
+		!latestEvidenceAt.IsZero() &&
+		rev.CoreEpoch == previous.revision.CoreEpoch &&
+		previous.latest == in.snapshot.latest &&
+		latestEvidenceAt.After(previous.observedTime) {
+		previous.observedTime = latestEvidenceAt
+		previous.observedAt = formatObservedAt(latestEvidenceAt)
+		indexObservations.items[key] = previous
+		enriched = true
+	}
+	thisTime := latestEvidenceAt
+	if thisTime.IsZero() && previous.latest == in.snapshot.latest {
+		thisTime = previous.observedTime
+	}
+	return historyObservationOutcome{
+		observedAt: formatObservedAt(thisTime),
+		kind:       kind,
+		canWrite:   true,
+		wrote:      false,
+		enriched:   enriched,
+		revision:   previous.revision,
+	}
 }
 
 func withLastIndexObservation(key string, failure fiber.Map) (fiber.Map, bool) {
@@ -412,7 +612,6 @@ func withLastIndexObservation(key string, failure fiber.Map) (fiber.Map, bool) {
 
 func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count int) error {
 	symbol := map[string]string{"SPX": "SPI@SPX", "COMP": "NAS@IXIC", "IXIC": "NAS@IXIC", "DJI": "DJI@DJI", "SOXX": "USI@SOXX"}[code]
-	generation := indexGeneration.Add(1)
 	now := time.Now()
 	from, to := c.Query("from"), c.Query("to")
 	period := map[string]string{"1d": "D", "1w": "W", "1mo": "M", "1y": "Y"}[timeframe]
@@ -488,29 +687,24 @@ func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count i
 	}
 	// The confirmation time belongs to the newest shown bar and only comes from the
 	// core's statement that this bar was delivered in this call (latest_received).
-	// A retained (display-only) read replays older values: it records nothing but still
-	// shows the time already known for the same newest bar.
+	// History snapshots are written only by responses that actually received at least
+	// one kept bar and carry a valid core observation_revision; replays and legacy or
+	// contradictory responses stay strictly read-only.
 	latestCandle := bars[len(bars)-1].Candle
 	latest := indexCandle{Ts: latestCandle.Ts, Open: latestCandle.Open, High: latestCandle.High,
 		Low: latestCandle.Low, Close: latestCandle.Close, Volume: latestCandle.Volume}
-	observedAt := ""
-	if displayOnly {
-		observedAt = indexObservationTime(observationKey, latest)
-	} else {
-		var evidence *indexEvidence
-		if received := cached.LatestReceived; received != nil {
-			evidence = parseIndexEvidence(received.Ts, received.At)
-		}
-		receivedAny := false
-		for _, bar := range bars {
-			receivedAny = receivedAny || (bar.ProviderReceived != nil && *bar.ProviderReceived)
-		}
-		snapshot := indexSnapshot{candles: candles, forming: forming, latest: latest, generation: generation}
-		if len(partial) > 0 {
-			snapshot.partial = partial
-		}
-		observedAt = recordIndexObservation(observationKey, snapshot, evidence, receivedAny)
+	snapshot := indexSnapshot{candles: candles, forming: forming, latest: latest}
+	if len(partial) > 0 {
+		snapshot.partial = partial
 	}
+	outcome := recordHistoryIndexObservation(observationKey, historyObservationInput{
+		snapshot:          snapshot,
+		bars:              bars,
+		displayOnly:       displayOnly,
+		rawLatestReceived: cached.LatestReceived,
+		rawRevision:       cached.ObservationRevision,
+	})
+	observedAt := outcome.observedAt
 	if observedAt != "" {
 		result["observed_at"] = observedAt
 	}

@@ -12,6 +12,7 @@ mod minute_display;
 pub(crate) mod traded_snapshot;
 use minute_display::MinuteDisplayInput;
 mod ownership;
+pub(crate) use ownership::reserve_observation_epoch;
 pub(crate) mod control;
 mod finality;
 pub(crate) mod display_acquisition;
@@ -204,6 +205,14 @@ pub struct LatestReceived {
     pub ts: i64,
     pub at: DateTime<Utc>,
 }
+/// Monotonic adoption order issued inside the coordinate owner permit after any
+/// required persistence succeeds, only when the returned window contains at least
+/// one bar actually received from the provider in this call.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ObservationRevision {
+    pub core_epoch: u64,
+    pub serial: u64,
+}
 #[derive(Clone, Debug, Serialize)]
 pub struct Bar {
     pub candle: Candle,
@@ -259,6 +268,8 @@ pub struct Response {
     pub provider_calls: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latest_received: Option<LatestReceived>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation_revision: Option<ObservationRevision>,
     pub priority: &'static str,
 }
 #[derive(Clone, Deserialize, Serialize)]
@@ -514,6 +525,7 @@ impl Response {
             reason: None,
             provider_calls: 0,
             latest_received: None,
+            observation_revision: None,
             priority: if r.key.market == "kr" {
                 "prod_collection_share"
             } else {
@@ -734,8 +746,28 @@ async fn read_with_intent<P: provider::Provider>(
     };
     let owner_wait = started.elapsed();
     let mut timed = ownership::TimedProvider::new(p);
-    let result = ownership::CACHE_ROOT.scope((root.to_owned(), request.key.clone()),
+    let mut result = ownership::CACHE_ROOT.scope((root.to_owned(), request.key.clone()),
         Box::pin(read_owned(root, request, &mut timed, watch_bot, periodic))).await;
+    if let Ok(response) = result.as_mut() {
+        if response.bars.iter().any(|b| b.provider_received) {
+            match ownership::next_observation_revision(root) {
+                Ok(rev) => response.observation_revision = Some(rev),
+                Err(err) => {
+                    tracing::error!(
+                        root,
+                        symbol = %request.key.symbol,
+                        timeframe = %request.key.timeframe,
+                        %err,
+                        "observation revision reservation failed; leaving revision unset"
+                    );
+                    if response.reason.is_none() {
+                        response.reason = Some("observation_revision_unavailable".into());
+                    }
+                }
+            }
+        }
+    }
+    drop(_owner);
     let total = started.elapsed();
     if total >= std::time::Duration::from_secs(1) {
     tracing::info!(symbol = %request.key.symbol, axis = %request.key.axis,
