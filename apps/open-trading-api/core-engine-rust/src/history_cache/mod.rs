@@ -557,7 +557,7 @@ fn observed_bar_received(request: &Request, candle: Candle, received_at: Option<
         current_bar: at >= start && at < settlement_at })
 }
 
-fn valid_bar(c: &Candle) -> bool {
+pub(crate) fn valid_bar(c: &Candle) -> bool {
     [c.open, c.high, c.low, c.close, c.volume]
         .iter()
         .all(|n| n.is_finite())

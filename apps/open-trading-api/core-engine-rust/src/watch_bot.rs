@@ -51,6 +51,7 @@ mod model;
 mod observation;
 mod observation_inputs;
 mod order_outcome;
+mod order_candle_guard;
 mod ownership;
 mod persistence;
 pub(crate) use persistence::checkpoint_workspace;

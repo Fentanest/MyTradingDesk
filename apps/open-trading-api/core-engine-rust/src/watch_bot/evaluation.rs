@@ -1494,6 +1494,16 @@ impl WatchBotManager {
                     || crate::series_fetch::freshness::check(&candles, &required_candle_end),
                     Err,
                 );
+                let mut order_candle_inputs = if protection_only {
+                    super::order_candle_guard::Inputs::default()
+                } else {
+                    super::order_candle_guard::Inputs::primary(
+                        &updated.config.signal_timeframe, signal_candles, candle_health.clone(),
+                    )
+                };
+                if let Some(tick) = &quote_tick {
+                    order_candle_inputs.observe_primary(tick.received_at_millis);
+                }
                 let candle_ts = signal_candles.last().map(|c| c.ts).unwrap_or_default();
                 let process_started_at = updated
                     .runtime
@@ -1731,6 +1741,7 @@ impl WatchBotManager {
                             .await
                             {
                                 Ok(series_context) => {
+                                    order_candle_inputs.extend_context(&series_context);
                                     let mut benchmark_errors = series_context
                                         .benchmark_errors
                                         .iter()
@@ -2545,6 +2556,7 @@ impl WatchBotManager {
                         note,
                     } => {
                         pending_orders.push(PendingOrderCandidate {
+                            candle_inputs: order_candle_inputs.clone(),
                             row_index,
                             stock_code: stock_code.clone(),
                             market_price,
@@ -3243,6 +3255,25 @@ impl WatchBotManager {
                 } else {
                     None
                 };
+                // W8-a: all live actions, including quote-only exits, share the
+                // candle gate before stop cancellation, approval or intent consumption.
+                let candle_inputs = if protection_only {
+                    super::order_candle_guard::protection_inputs(
+                        &state, &candidate.stock_code, &updated.config.signal_timeframe,
+                        candle_session, feed_batch.get(&candidate.stock_code),
+                    ).await
+                } else {
+                    candidate.candle_inputs.clone()
+                };
+                if let Err(reason) = candle_inputs.check(
+                    &state.data_root, &candidate.stock_code, candle_session,
+                    super::order_candle_guard::now(),
+                ) {
+                    record_blocked_attempt(row, candidate.signal_label, "stale_candles", &reason);
+                    push_event(&mut updated.events, new_event("risk", "warning",
+                        Some(&row.code), Some(&row.name), reason, false, None));
+                    continue;
+                }
                 // ROAD-LOOP-3: manual live approval is evaluated only after every
                 // ordinary sizing/risk/liquidity/session/routing guard above has
                 // passed. Approval never enlarges quantity. On the next cycle all
@@ -3361,7 +3392,9 @@ impl WatchBotManager {
                 super::protect_ledger::copy_runtime_projection(&mut updated, row);
                 ownership::compact_fill_history(&mut updated);
                 let _transport_stage = enter(Stage::OrderTransport);
-                let live_order = if execution_capabilities.submit == super::execution_policy::OrderAdapter::GatewayOverseas {
+                let live_order = super::order_candle_guard::send(
+                    &state.data_root, &candidate.stock_code, candle_session, &candle_inputs,
+                    async { if execution_capabilities.submit == super::execution_policy::OrderAdapter::GatewayOverseas {
                     submit_gateway_overseas_order(
                         &state.data_root,
                         &state.http,
@@ -3442,7 +3475,7 @@ impl WatchBotManager {
                     };
                     super::order_outcome::native(std::path::Path::new(&state.data_root),
                         kis_rest::submit_order(&state.http, execution_mode_enum, creds, &order).await)
-                };
+                } }).await;
                 let live_order_id = live_order.and_then(|payload| {
                     let order_id = extract_broker_order_id(&payload).ok_or_else(|| {
                         "접수 여부 미확인 · 유효한 주문번호가 없습니다".to_string()
@@ -3515,7 +3548,9 @@ impl WatchBotManager {
                                 let stop_stock_name = row.name.clone();
                                 let stop_quantity = quantity;
                                 let stop_limit = stop.round().max(1.0) as u64;
-                                let send = async {
+                                let send = super::order_candle_guard::send(
+                                    &state.data_root, &candidate.stock_code, candle_session, &candle_inputs,
+                                    async {
                                     if execution_provider
                                     == "kis"
                                 {
@@ -3563,7 +3598,7 @@ impl WatchBotManager {
                                         .ok_or_else(|| "보호 주문 접수 여부 미확인 · 유효한 주문번호가 없습니다".to_string()))
                                 }
 
-                                };
+                                });
                                 let scope = super::broker_stop_intent::Scope {
                                     data_root: &state.data_root, user_id, mode, workspace_kind, job_id,
                                     parent_intent_id: &intent_id,
