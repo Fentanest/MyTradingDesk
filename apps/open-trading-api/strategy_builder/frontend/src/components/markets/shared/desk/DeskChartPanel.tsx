@@ -46,9 +46,10 @@ import { normalizeCandleSeries } from "./live/candles";
  * 만들면 화면 숫자와 캔버스가 어긋난다.
  */
 
-import { KR_RANGE_FAILED, NO_KR_AFTER_KEPT, keepKrDailyDisplay, krAfterViewStatus, krDailyDisplay, krResponseBoot, krRowDate, krRowDisplays, krVisibleDateSpan, mergeKrDailyDisplay, nextKrDisplaySeq, type KrAfterKept } from "./live/kr-daily-display";
+import { KR_RANGE_FAILED, NO_KR_AFTER_KEPT, keepKrDailyDisplay, krAfterViewStatus, krDailyDisplay, krPollFailureSnapshot, krPollFailureSubscribe, krResponseBoot, krRowDate, krRowDisplays, krVisibleDateSpan, mergeKrDailyDisplay, nextKrDisplaySeq, type KrAfterKept, type KrPollFailure } from "./live/kr-daily-display";
 import { krAfterProtocolSnapshot, krAfterProtocolSubscribe, krEnsureAfterProtocol, krNoteAfterOrigin } from "./live/kr-after-protocol";
 import { getKrDailyDisplayRange } from "@/lib/api/market";
+import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import { candleAuthorityBadge, projectChartIndicators, selectIndicatorBars } from "./live/chart-projection";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Camera } from "@/generated/frontend-shared/ui/icons";
@@ -375,9 +376,19 @@ function DeskChartPanelImpl({
   const krProtocol = useSyncExternalStore(krAfterProtocolSubscribe, krAfterProtocolSnapshot, krAfterProtocolSnapshot);
   const krActiveBoot = krProtocol.kind === "supported" ? krProtocol.boot : null;
   useEffect(() => krAfterActive ? krEnsureAfterProtocol() : undefined, [krAfterActive]);
-  const [krKept, setKrKept] = useState<{ key: string; rows: DeskCandle[]; active: string | null; kept: KrAfterKept }>(() => ({ key: historyKey, rows: combined, active: krActiveBoot, kept: keepKrDailyDisplay(NO_KR_AFTER_KEPT, krRowDisplays(combined), krActiveBoot) }));
-  if (krKept.key !== historyKey || krKept.rows !== combined || krKept.active !== krActiveBoot) {
-    setKrKept(prev => ({ key: historyKey, rows: combined, active: krActiveBoot, kept: keepKrDailyDisplay(prev.key === historyKey ? prev.kept : NO_KR_AFTER_KEPT, krRowDisplays(combined), krActiveBoot) }));
+  // A failed shared-poll send (C) is folded once, like a failed range request, for this stock's
+  // dates its answers carry. A failure from before this chart key began is not this view's.
+  const krPollFailure = useSyncExternalStore(krPollFailureSubscribe, krPollFailureSnapshot, krPollFailureSnapshot);
+  const krPollFailed = (f: KrPollFailure | null) => f && hasKrDailyView && normalizeDomesticStockCode(f.code) === normalizeDomesticStockCode(instrument.code)
+    ? f.times.map(time => [time, KR_RANGE_FAILED, f.seq, null] as const) : [];
+  const [krKept, setKrKept] = useState<{ key: string; rows: DeskCandle[]; active: string | null; failure: KrPollFailure | null; kept: KrAfterKept }>(() => ({ key: historyKey, rows: combined, active: krActiveBoot, failure: krPollFailure, kept: keepKrDailyDisplay(NO_KR_AFTER_KEPT, krRowDisplays(combined), krActiveBoot) }));
+  if (krKept.key !== historyKey || krKept.rows !== combined || krKept.active !== krActiveBoot || krKept.failure !== krPollFailure) {
+    setKrKept(prev => {
+      const same = prev.key === historyKey;
+      const failed = same && prev.failure !== krPollFailure ? krPollFailed(krPollFailure) : [];
+      return { key: historyKey, rows: combined, active: krActiveBoot, failure: krPollFailure,
+        kept: keepKrDailyDisplay(same ? prev.kept : NO_KR_AFTER_KEPT, [...failed, ...krRowDisplays(combined)], krActiveBoot) };
+    });
   }
   const krSpanRowsRef = useRef<DeskCandle[]>(combined);
   const krSpanSetRef = useRef<(range: LogicalRange | null) => void>(() => {});

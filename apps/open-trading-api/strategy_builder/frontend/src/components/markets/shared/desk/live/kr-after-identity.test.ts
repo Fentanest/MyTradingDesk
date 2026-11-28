@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { sharedKrDailyRequest } from "./kr-daily-request";
-import type { KrDailyDisplay } from "./kr-daily-display";
+import { KR_RANGE_FAILED, NO_KR_AFTER_KEPT, keepKrDailyDisplay, krPollFailureSnapshot, type KrDailyDisplay } from "./kr-daily-display";
 import { getDeskHistorySeries } from "@/lib/api/desk-history";
 import { getKrDailyDisplayRange } from "@/lib/api/market";
 import { clearWebSessionCaches } from "@/lib/api/web-session";
 
-// AC6 for every request that carries after-hours displays (Astra 60f80b65 counterexamples):
-// the shared poll, history pages and the visible-range request check the same answer identity.
+// AC6 + C for every request that carries after-hours displays (Astra 60f80b65 counterexamples):
+// the shared poll, history pages and the visible-range request check the same answer identity,
+// and a failed poll send reaches the after view's failure state.
 const A = "a".repeat(32), T = Date.parse("2026-11-13T00:00:00Z") / 1000;
 const V = (close: number, ver: number): KrDailyDisplay => ({ after_high: close + 5, after_low: 85, after_close: close, reason: "", query_as_of: "2026-11-13T08:00:00Z", quoted_at: null, answer_version: ver, after_obs: { high: close + 5, low: 85, close, quoted_at: null } });
+const L: KrDailyDisplay = { after_high: null, after_low: null, after_close: null, reason: "미확보(불러오는 중)", query_as_of: null };
 const bar = (ts: number, close: number) => ({ ts, date: "", o: 300, h: 310, l: 290, c: 300, v: 100, unsettled: false, daily_display: V(close, 9) });
 const body = (stock: string, candles = [bar(T, 900)], extra: Record<string, unknown> = {}) =>
   ({ source: "synthetic", stock_code: stock, venue: "krx", period: "D", after_display_protocol: 2, boot_id: A, current_bar_state: "not_expected", candles, ...extra });
@@ -33,4 +35,43 @@ test("AC6: a history page uses displays only inside the dates it asked for", asy
   const page = await getDeskHistorySeries({ code: "005930", market: "kr", session: "J", timeframe: "D", before: T + 86400 });
   assert.equal(page.officialCandles.find(row => row.time === T)?.dailyDisplay?.after_close, 150);
   assert.equal(page.officialCandles.find(row => row.time === far)?.dailyDisplay, undefined);
+});
+
+test("C: a failed poll send is reported with its send number for the dates the poll answers", async (t) => {
+  let next: () => Response = () => Response.json(body("005930", [bar(T - 86400, 140), bar(T, 150)]));
+  serve(t, () => next());
+  const ok = await sharedKrDailyRequest("005930", "J", "D");
+  const before = krPollFailureSnapshot();
+  next = () => Response.json({ error: "synthetic poll failure" }, { status: 503 });
+  await assert.rejects(sharedKrDailyRequest("005930", "J", "D"));
+  const failure = krPollFailureSnapshot();
+  assert.notEqual(failure, before);
+  assert.deepEqual({ code: failure?.code, times: failure?.times }, { code: "005930", times: [T - 86400, T] });
+  assert.ok(failure!.seq > ok.displaySeq);
+  // Folded like a failed range request: marked over the shown value; a later in-progress range
+  // answer does not clear it, a later finished one does.
+  let kept = keepKrDailyDisplay(NO_KR_AFTER_KEPT, [[T, ok.candles[1].daily_display!, ok.displaySeq, A]], A);
+  kept = keepKrDailyDisplay(kept, failure!.times.map(time => [time, KR_RANGE_FAILED, failure!.seq, null] as const), A);
+  assert.equal(kept.refreshFailed.has(T), true);
+  assert.equal(kept.byTime.get(T)?.d.after_close, 150);
+  kept = keepKrDailyDisplay(kept, [[T, L, failure!.seq + 1, A]], A);
+  assert.equal(kept.refreshFailed.has(T), true);
+  kept = keepKrDailyDisplay(kept, [[T, V(150, 9), failure!.seq + 2, A]], A);
+  assert.equal(kept.refreshFailed.has(T), false);
+  // A wrong-stock answer and a failure answer are failed sends too; a consumer leaving is not.
+  next = () => Response.json(body("000660"));
+  await assert.rejects(sharedKrDailyRequest("005930", "J", "D"));
+  assert.ok(krPollFailureSnapshot()!.seq > failure!.seq);
+  const wrong = krPollFailureSnapshot();
+  next = () => Response.json(body("005930", [], { error: "core unavailable" }));
+  await sharedKrDailyRequest("005930", "J", "D");
+  assert.ok(krPollFailureSnapshot()!.seq > wrong!.seq);
+  assert.deepEqual(krPollFailureSnapshot()!.times, [T - 86400, T]);
+  const reported = krPollFailureSnapshot();
+  const leave = new AbortController();
+  globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) =>
+    (init?.signal as AbortSignal).addEventListener("abort", () => reject(new DOMException("cancelled", "AbortError")), { once: true }))) as typeof fetch;
+  const left = assert.rejects(sharedKrDailyRequest("005930", "J", "D", leave.signal), { name: "AbortError" });
+  leave.abort(); await left; await new Promise(resolve => setImmediate(resolve));
+  assert.equal(krPollFailureSnapshot(), reported);
 });

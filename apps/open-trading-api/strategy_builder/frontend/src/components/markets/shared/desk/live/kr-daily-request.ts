@@ -1,7 +1,7 @@
 import { getDailyLiveCandles, type SessionQuoteMarket } from "@/lib/api/market";
 import { registerWebSessionCache, webSessionGeneration } from "@/lib/api/web-session";
 import { waitForDeskRequest, withDeskRequestTimeout } from "./request-timeout";
-import { krAfterAnswerMatches, nextKrDisplaySeq } from "./kr-daily-display";
+import { krAfterAnswerMatches, krNotePollFailure, nextKrDisplaySeq } from "./kr-daily-display";
 
 type Read = {
   /** displaySeq: send number of this request (after-hours display order). */
@@ -10,6 +10,8 @@ type Read = {
   waiters: number;
 };
 const pending = new Map<string, Read>();
+/** Per stock: bar times the last valid krx D answer carried after-hours displays for. */
+const afterTimes = new Map<string, number[]>();
 registerWebSessionCache(() => {
   for (const read of pending.values()) read.controller.abort();
   pending.clear();
@@ -38,7 +40,15 @@ export async function sharedKrDailyRequest(
         if (!after) return { ...response, displaySeq };
         // AC6: another stock's (or axis'/period's) answer is a failed answer, never shown.
         if (!krAfterAnswerMatches(response, code)) throw new Error("일봉 응답 확인 실패");
+        // A failure answer (the hop got no answer: no displays attached) is a failed send too; the
+        // live path still shows its error as before.
+        if (response.error) krNotePollFailure({ code, seq: displaySeq, times: afterTimes.get(code) ?? [] });
+        else afterTimes.set(code, (response.candles ?? []).filter(bar => bar.daily_display).map(bar => bar.ts));
         return { ...response, displaySeq };
+      }).catch(error => {
+        // C: this send failed for every date the poll answers; its consumers leaving is no failure.
+        if (after && !controller.signal.aborted) krNotePollFailure({ code, seq: displaySeq, times: afterTimes.get(code) ?? [] });
+        throw error;
       }),
     };
     pending.set(key, read);

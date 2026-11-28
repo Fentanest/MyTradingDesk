@@ -58,6 +58,24 @@ const soFar = (d: KrDailyDisplay) => d.after_close == null && d.reason === "장�
 let krDisplaySeq = 0;
 export const nextKrDisplaySeq = () => ++krDisplaySeq;
 
+/**
+ * The latest failed send of the shared krx D poll — HTTP/transport failure or an answer that is not
+ * this stock's (AC6) — with the dates the poll's answers carry (its last valid answer). The after
+ * view folds it like a failed range request (C). Cancellation by its own consumers is no failure.
+ */
+export type KrPollFailure = { readonly code: string; readonly seq: number; readonly times: readonly number[] };
+let krPollFailure: KrPollFailure | null = null;
+const krPollFailureListeners = new Set<() => void>();
+export function krNotePollFailure(failure: KrPollFailure) {
+  krPollFailure = failure;
+  for (const listener of krPollFailureListeners) listener();
+}
+export const krPollFailureSnapshot = () => krPollFailure;
+export function krPollFailureSubscribe(listener: () => void) {
+  krPollFailureListeners.add(listener);
+  return () => { krPollFailureListeners.delete(listener); };
+}
+
 /** One answer folded into the view: [bar time, display, send number, boot id of its response]. */
 export type KrAnswer = readonly [number, KrDailyDisplay, number, string | null];
 
