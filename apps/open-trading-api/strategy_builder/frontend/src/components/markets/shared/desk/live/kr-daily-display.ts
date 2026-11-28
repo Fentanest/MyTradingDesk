@@ -1,4 +1,5 @@
 import type { DeskCandle } from "../types";
+import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 // KRX D (2026-10-22): price = regular session, volume = whole trading day.
 // The regular view is the official bar. The after view combines the CURRENT official row with
 // the after-hours observation alone (after_obs, DESIGN-G4UI-ORDERING v2.2 §1): high = max,
@@ -16,6 +17,18 @@ export type KrDailyDisplay = NonNullable<DeskCandle["dailyDisplay"]>;
 
 /** KST calendar date (YYYYMMDD) of a daily row's time. */
 export const krRowDate = (time: number) => new Date((time + 9 * 3600) * 1000).toISOString().slice(0, 10).replaceAll("-", "");
+
+/**
+ * AC6: one check for every request that carries after-hours displays (shared poll, history page,
+ * visible-range request). An answer is used — for values and for clearing a failure notice — only
+ * when it is for the asked stock on the krx axis and period D; any other answer is a failed one.
+ */
+export const krAfterAnswerMatches = (response: { stock_code?: unknown; venue?: unknown; period?: unknown }, code: string) =>
+  response.venue === "krx" && response.period === "D" && typeof response.stock_code === "string"
+  && normalizeDomesticStockCode(response.stock_code) !== "" && normalizeDomesticStockCode(response.stock_code) === normalizeDomesticStockCode(code);
+
+/** AC6: a bar's display is used only inside the dates the request asked for (YYYYMMDD, inclusive). */
+export const krInDateSpan = (time: number, from: string, to: string) => { const date = krRowDate(time); return date >= from && date <= to; };
 
 /** First and last date of the rows the chart shows (logical range clamped to the rows). */
 export function krVisibleDateSpan(rows: readonly DeskCandle[], range: { from: number; to: number } | null): { from: string; to: string } | null {

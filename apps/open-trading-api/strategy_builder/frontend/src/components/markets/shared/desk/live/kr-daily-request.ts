@@ -1,7 +1,7 @@
 import { getDailyLiveCandles, type SessionQuoteMarket } from "@/lib/api/market";
 import { registerWebSessionCache, webSessionGeneration } from "@/lib/api/web-session";
 import { waitForDeskRequest, withDeskRequestTimeout } from "./request-timeout";
-import { nextKrDisplaySeq } from "./kr-daily-display";
+import { krAfterAnswerMatches, nextKrDisplaySeq } from "./kr-daily-display";
 
 type Read = {
   /** displaySeq: send number of this request (after-hours display order). */
@@ -29,11 +29,17 @@ export async function sharedKrDailyRequest(
   if (!read) {
     const controller = new AbortController();
     const displaySeq = nextKrDisplaySeq();
+    const after = market === "J" && period === "D"; // the answer carries after-hours displays
     read = {
       controller,
       waiters: 0,
       promise: withDeskRequestTimeout(controller.signal, requestSignal =>
-        getDailyLiveCandles(code, market, period, undefined, { signal: requestSignal })).then(response => ({ ...response, displaySeq })),
+        getDailyLiveCandles(code, market, period, undefined, { signal: requestSignal })).then(response => {
+        if (!after) return { ...response, displaySeq };
+        // AC6: another stock's (or axis'/period's) answer is a failed answer, never shown.
+        if (!krAfterAnswerMatches(response, code)) throw new Error("일봉 응답 확인 실패");
+        return { ...response, displaySeq };
+      }),
     };
     pending.set(key, read);
     const current = read;

@@ -63,25 +63,30 @@ test("visible span follows the chart's logical range over the rows", async () =>
 });
 
 // The range request asks its own dates, returns the top-level boot meta (AC6: also with no rows),
-// and an answer for another venue/stock is refused.
-test("the visible span is asked with its own dates; meta and identity are checked", async (t) => {
+// an answer for another venue/stock is refused, and a bar outside the asked dates is not used.
+test("the visible span is asked with its own dates; meta, identity and dates are checked", async (t) => {
   const { getKrDailyDisplayRange } = await import("@/lib/api/market");
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
   let asked: URL | null = null;
+  const bar = (ts: number, close: number) => ({ ts, date: "", o: 1, h: 1, l: 1, c: 1, v: 1, unsettled: false, daily_display: V(close, 9) });
   let body: Record<string, unknown> = { venue: "krx", period: "D", stock_code: "005930", after_display_protocol: 2, boot_id: A,
-    candles: [{ ts: official.time, date: "20261002", o: 1, h: 1, l: 1, c: 1, v: 1, unsettled: false, daily_display: V(72000, 9) }] };
+    candles: [bar(official.time, 72000)] }; // 20261002
   globalThis.fetch = (async (input: RequestInfo | URL) => { asked = new URL(String(input)); return Response.json(body); }) as typeof fetch;
-  const fetched = await getKrDailyDisplayRange("005930", "20250514", "20251110");
+  const fetched = await getKrDailyDisplayRange("005930", "20260930", "20261002");
   const url = asked as URL | null;
   assert.equal(url?.pathname, "/api/markets/realtime/daily-candles/005930");
-  assert.deepEqual(Object.fromEntries(url!.searchParams), { market: "J", period: "D", from: "20250514", to: "20251110", daily_display_from: "20250514" });
+  assert.deepEqual(Object.fromEntries(url!.searchParams), { market: "J", period: "D", from: "20260930", to: "20261002", daily_display_from: "20260930" });
   assert.equal(krResponseBoot(fetched.meta), A);
   assert.equal(fetched.byTime.get(official.time)?.after_close, 72000);
+  body = { ...body, candles: [bar(official.time - 3 * 86400, 900), bar(official.time, 72000), bar(official.time + 86400, 900)] };
+  assert.deepEqual([...(await getKrDailyDisplayRange("005930", "20260930", "20261002")).byTime.keys()], [official.time]);
   body = { venue: "krx", period: "D", stock_code: "005930", candles: [] };
-  assert.equal(krResponseBoot((await getKrDailyDisplayRange("005930", "20250514", "20251110")).meta), null);
-  body = { venue: "nxt", period: "D", candles: [] };
-  await assert.rejects(getKrDailyDisplayRange("005930", "20250514", "20251110"));
+  assert.equal(krResponseBoot((await getKrDailyDisplayRange("005930", "20260930", "20261002")).meta), null);
+  for (const wrong of [{ venue: "nxt", period: "D", stock_code: "005930" }, { venue: "krx", period: "D", stock_code: "000660" }, { venue: "krx", period: "D" }]) {
+    body = { ...wrong, candles: [bar(official.time, 900)] };
+    await assert.rejects(getKrDailyDisplayRange("005930", "20260930", "20261002"));
+  }
 });
 
 // C1 G4UI-FLICKER (61s x2): the same observation redelivered with an in-progress answer between.
@@ -168,7 +173,7 @@ test("poll and range requests take their send numbers from one counter", async (
   const { nextKrDisplaySeq } = await import("./kr-daily-display");
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
-  globalThis.fetch = (async () => Response.json({ venue: "krx", period: "D", candles: [] })) as typeof fetch;
+  globalThis.fetch = (async () => Response.json({ venue: "krx", period: "D", stock_code: "005930", candles: [] })) as typeof fetch;
   const first = await sharedKrDailyRequest("005930", "J", "D");
   const range = nextKrDisplaySeq();
   const second = await sharedKrDailyRequest("005930", "J", "D");
