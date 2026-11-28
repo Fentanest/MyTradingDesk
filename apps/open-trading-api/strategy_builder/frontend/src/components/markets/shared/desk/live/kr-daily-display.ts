@@ -19,19 +19,25 @@ export type KrDailyDisplay = NonNullable<DeskCandle["dailyDisplay"]>;
 export const krRowDate = (time: number) => new Date((time + 9 * 3600) * 1000).toISOString().slice(0, 10).replaceAll("-", "");
 
 /**
- * AC6: one check for every request that carries after-hours displays (shared poll, history page,
- * visible-range request). Its displays are used — for values and for clearing a failure notice —
- * only when the answer proves it is for the asked stock on the krx axis and period D. An answer
- * naming another stock is not this request's answer at all (krAnswerOtherStock: a failed answer).
- * An answer that proves nothing (gateways before 2026-10-21 send no stock_code) keeps its regular
- * rows but carries no after-hours display.
+ * AC6: whose answer a daily-candles response is. Every answer names its axis (venue) and period —
+ * the gateway has always sent both — and since 2026-10-21 (e76cffb0) also its stock.
+ *  "other":    it names another stock, axis or period (or no axis/period): not this request's
+ *              answer. The request failed; none of its rows — official or after-hours — is shown.
+ *  "unproven": right axis and period but no stock_code (an older gateway): its official rows
+ *              stand; it carries no after-hours display (that needs the stock proven) and is no
+ *              failure either.
+ *  "proven":   stock, axis and period all match.
+ * Used by every request that can carry after-hours displays (shared poll, history page, range).
  */
-export const krAfterAnswerMatches = (response: { stock_code?: unknown; venue?: unknown; period?: unknown }, code: string) =>
-  response.venue === "krx" && response.period === "D" && typeof response.stock_code === "string"
-  && normalizeDomesticStockCode(response.stock_code) !== "" && normalizeDomesticStockCode(response.stock_code) === normalizeDomesticStockCode(code);
+export function krAnswerIdentity(response: { stock_code?: unknown; venue?: unknown; period?: unknown }, code: string, venue: string, period: string): "proven" | "unproven" | "other" {
+  if (response.venue !== venue || response.period !== period) return "other";
+  if (response.stock_code === undefined || response.stock_code === null) return "unproven";
+  return typeof response.stock_code === "string" && normalizeDomesticStockCode(response.stock_code) !== ""
+    && normalizeDomesticStockCode(response.stock_code) === normalizeDomesticStockCode(code) ? "proven" : "other";
+}
 
-export const krAnswerOtherStock = (response: { stock_code?: unknown }, code: string) =>
-  typeof response.stock_code === "string" && normalizeDomesticStockCode(response.stock_code) !== normalizeDomesticStockCode(code);
+/** Axis (venue) a KR session market's answers name. */
+export const KR_MARKET_VENUE: Readonly<Record<string, string>> = { J: "krx", NX: "nxt", UN: "unified" };
 
 /** AC6: a bar's display is used only inside the dates the request asked for (YYYYMMDD, inclusive). */
 export const krInDateSpan = (time: number, from: string, to: string) => { const date = krRowDate(time); return date >= from && date <= to; };
@@ -65,11 +71,13 @@ let krDisplaySeq = 0;
 export const nextKrDisplaySeq = () => ++krDisplaySeq;
 
 /**
- * The latest failed send of the shared krx D poll — HTTP/transport failure or an answer that is not
- * this stock's (AC6) — with the dates the poll's answers carry (its last valid answer). The after
- * view folds it like a failed range request (C). Cancellation by its own consumers is no failure.
+ * The latest failed send of the shared krx D poll, with the dates the poll's answers carry (its last
+ * proven answer). boot null: the request itself failed (HTTP/transport, or an answer that is not
+ * this request's, AC6) — folded like a failed range request (C). boot set: a proven HTTP 200
+ * failure answer of that boot — it counts only while that boot is the confirmed one (v2.2 §4.3).
+ * Cancellation by its own consumers is no failure.
  */
-export type KrPollFailure = { readonly code: string; readonly seq: number; readonly times: readonly number[] };
+export type KrPollFailure = { readonly code: string; readonly seq: number; readonly times: readonly number[]; readonly boot: string | null };
 let krPollFailure: KrPollFailure | null = null;
 const krPollFailureListeners = new Set<() => void>();
 export function krNotePollFailure(failure: KrPollFailure) {

@@ -377,10 +377,11 @@ function DeskChartPanelImpl({
   const krActiveBoot = krProtocol.kind === "supported" ? krProtocol.boot : null;
   useEffect(() => krAfterActive ? krEnsureAfterProtocol() : undefined, [krAfterActive]);
   // A failed shared-poll send (C) is folded once, like a failed range request, for this stock's
-  // dates its answers carry. A failure from before this chart key began is not this view's.
+  // dates its answers carry. A failure answer of a boot other than the confirmed one is not this
+  // view's (v2.2 §4.3); nor is a failure from before this chart key began.
   const krPollFailure = useSyncExternalStore(krPollFailureSubscribe, krPollFailureSnapshot, krPollFailureSnapshot);
   const krPollFailed = (f: KrPollFailure | null) => f && hasKrDailyView && normalizeDomesticStockCode(f.code) === normalizeDomesticStockCode(instrument.code)
-    ? f.times.map(time => [time, KR_RANGE_FAILED, f.seq, null] as const) : [];
+    && (f.boot === null || f.boot === krActiveBoot) ? f.times.map(time => [time, KR_RANGE_FAILED, f.seq, null] as const) : [];
   const [krKept, setKrKept] = useState<{ key: string; rows: DeskCandle[]; active: string | null; failure: KrPollFailure | null; kept: KrAfterKept }>(() => ({ key: historyKey, rows: combined, active: krActiveBoot, failure: krPollFailure, kept: keepKrDailyDisplay(NO_KR_AFTER_KEPT, krRowDisplays(combined), krActiveBoot) }));
   if (krKept.key !== historyKey || krKept.rows !== combined || krKept.active !== krActiveBoot || krKept.failure !== krPollFailure) {
     setKrKept(prev => {

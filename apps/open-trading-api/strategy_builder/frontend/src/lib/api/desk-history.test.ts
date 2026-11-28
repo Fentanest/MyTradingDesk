@@ -5,7 +5,7 @@ import { getDeskHistory, deskHistoryRange } from "./desk-history";
 
 test("NX history: a calendar-unverified reason no longer blocks; query failure and empty stay distinct", async () => {
   const original = globalThis.fetch;
-  let response: Record<string, unknown> = { candles: [], venue: "nxt", cache_reason: "calendar_unverified", empty_kind: "query_failed" };
+  let response: Record<string, unknown> = { candles: [], venue: "nxt", period: "D", cache_reason: "calendar_unverified", empty_kind: "query_failed" };
   const urls: string[] = [];
   globalThis.fetch = async input => { urls.push(String(input)); return new Response(JSON.stringify(response), { headers: { "Content-Type": "application/json" } }); };
   const args = { code: "005930", market: "kr" as const, session: "NX", timeframe: "D", before: Date.parse("2025-03-05T00:00:00Z") / 1000 };
@@ -13,14 +13,14 @@ test("NX history: a calendar-unverified reason no longer blocks; query failure a
     await assert.rejects(getDeskHistory(args), { message: "과거 시세 조회 실패" });
     assert.match(urls[0], /from=2024-09-05.*to=2025-03-04/);
     assert.equal(urls.length, 1, "no retry or wider-axis fallback");
-    response = { candles: [], venue: "nxt", error: "조회 실패", empty_kind: "fetch_failed" };
+    response = { candles: [], venue: "nxt", period: "D", error: "조회 실패", empty_kind: "fetch_failed" };
     await assert.rejects(getDeskHistory(args), { message: "과거 시세 조회 실패" });
-    response = { candles: [], venue: "nxt", empty_kind: "query_failed" };
+    response = { candles: [], venue: "nxt", period: "D", empty_kind: "query_failed" };
     await assert.rejects(getDeskHistory(args), { message: "과거 시세 조회 실패" });
-    response = { candles: [], venue: "nxt", empty_kind: "window" };
+    response = { candles: [], venue: "nxt", period: "D", empty_kind: "window" };
     assert.deepEqual(await getDeskHistory(args), []);
     // Received rows are returned even when the server still says calendar_unverified.
-    response = { candles: [{ ts: 1740000000, o: 1, h: 1, l: 1, c: 1, v: 1 }], venue: "nxt", cache_reason: "calendar_unverified" };
+    response = { candles: [{ ts: 1740000000, o: 1, h: 1, l: 1, c: 1, v: 1 }], venue: "nxt", period: "D", cache_reason: "calendar_unverified" };
     assert.equal((await getDeskHistory(args)).length, 1);
   } finally { globalThis.fetch = original; }
 });

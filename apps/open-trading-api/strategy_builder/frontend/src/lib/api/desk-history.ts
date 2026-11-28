@@ -6,7 +6,7 @@ import type { DeskCandle } from "@/components/markets/shared/desk/types";
 import { normalizeChartCandles, projectChartView, projectChartSeries } from "@/components/markets/shared/desk/live/chart-projection";
 import { planChartRequest } from "@/components/markets/shared/desk/live/chart-request";
 import { toDeskCandles, usMinuteGridExact } from "@/components/markets/shared/desk/live/us";
-import { krAfterAnswerMatches, krAnswerOtherStock, krInDateSpan, krResponseBoot, nextKrDisplaySeq } from "@/components/markets/shared/desk/live/kr-daily-display";
+import { KR_MARKET_VENUE, krAnswerIdentity, krInDateSpan, krResponseBoot, nextKrDisplaySeq } from "@/components/markets/shared/desk/live/kr-daily-display";
 import { krNoteAfterOrigin } from "@/components/markets/shared/desk/live/kr-after-protocol";
 
 export function deskHistoryRange(before: number, timeframe: string, market: "kr" | "us", tradingDate?: string) {
@@ -51,13 +51,15 @@ export async function getDeskHistorySeries(args: DeskHistoryRequest, options?: A
     `/api/markets/realtime/${minute ? "minute" : "daily"}-candles/${encodeURIComponent(args.code)}?${params}`, options);
   if (response.empty_kind === "history_backfill") throw new Error("과거 봉 채우는 중 — 다시 조회해 주세요");
   const input = minute && "minute_display" in response ? response.minute_display : undefined;
-  const expected = ({ J: "krx", NX: "nxt", UN: "unified" } as Record<string, string>)[args.session];
+  const expected = KR_MARKET_VENUE[args.session];
   if (response.venue !== expected) throw new Error("과거 시세 조회 실패");
+  // AC6: a daily page naming another stock or period is not this page: none of its rows is used.
+  const identity = minute ? null : krAnswerIdentity(response as DailyLiveCandlesResponse, args.code, expected, args.timeframe);
+  if (identity === "other") throw new Error("과거 시세 조회 실패");
   // krx D history pages carry the after-hours display too: the same answer check (AC6) and boot
   // check as the other paths; a display outside the asked dates is not used.
   const afterPage = !minute && args.session === "J" && args.timeframe === "D";
-  if (afterPage && krAnswerOtherStock(response as DailyLiveCandlesResponse, args.code)) throw new Error("과거 시세 조회 실패");
-  const proven = afterPage && krAfterAnswerMatches(response, args.code);
+  const proven = afterPage && identity === "proven";
   const afterBoot = proven ? krResponseBoot(response as DailyLiveCandlesResponse) : null;
   if (afterPage) krNoteAfterOrigin(afterBoot);
   const [spanFrom, spanTo] = [range.from.replaceAll("-", ""), range.to.replaceAll("-", "")];

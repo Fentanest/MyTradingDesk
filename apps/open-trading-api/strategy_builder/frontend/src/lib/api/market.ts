@@ -8,7 +8,7 @@ import { ApiError, apiGet, buildApiUrl, type ApiRequestOptions } from "./client"
 import { decodeTodayMinute, type TodayMinuteResponse } from "./today-minute";
 import { decodeAftermarketSupport, type AftermarketSupport } from "./aftermarket-support";
 import { decodePersistenceCoverage, type PersistenceCoverage } from "./n7s9-lrh";
-import { krAfterAnswerMatches, krInDateSpan } from "@/components/markets/shared/desk/live/kr-daily-display";
+import { krAnswerIdentity, krInDateSpan } from "@/components/markets/shared/desk/live/kr-daily-display";
 export async function getTodayMinuteCandles(stockCode: string, market: "J" | "NX" | "UN", options?: ApiRequestOptions): Promise<TodayMinuteResponse> {
   const query = new URLSearchParams({market, period: "3m", window: "today"});
   return decodeTodayMinute(await apiGetIntraday<unknown>(`/api/markets/realtime/minute-candles/${stockCode}?${query}`, options), stockCode, market);
@@ -1084,8 +1084,9 @@ export async function getDailyLiveCandles(
 
 /** KRX (J) daily after-hours display for the dates the chart shows (from..to, YYYYMMDD), by bar
  * time, with the top-level protocol meta of the answering boot (`after_display_protocol`/`boot_id`).
- * A response for another stock, venue or period is not this answer: it fails like any bad answer;
- * a bar outside the asked dates is not used (AC6). */
+ * A response naming another stock, venue or period is not this answer: it fails like any bad answer.
+ * One that names no stock (an older gateway) is no failure but proves nothing: no display, no meta.
+ * A bar outside the asked dates is not used (AC6). */
 export async function getKrDailyDisplayRange(
   stockCode: string,
   from: string,
@@ -1097,7 +1098,9 @@ export async function getKrDailyDisplayRange(
     `/api/markets/realtime/daily-candles/${stockCode}?${params.toString()}`,
     options,
   );
-  if (!krAfterAnswerMatches(response, stockCode)) throw new Error("장후 범위 응답 확인 실패");
+  const identity = krAnswerIdentity(response, stockCode, "krx", "D");
+  if (identity === "other") throw new Error("장후 범위 응답 확인 실패");
+  if (identity === "unproven") return { byTime: new Map(), meta: {} };
   return {
     byTime: new Map((response.candles ?? []).flatMap(bar => bar.daily_display && krInDateSpan(bar.ts, from, to) ? [[bar.ts, bar.daily_display] as const] : [])),
     meta: { after_display_protocol: response.after_display_protocol, boot_id: response.boot_id },

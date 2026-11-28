@@ -84,10 +84,13 @@ test("the visible span is asked with its own dates; meta, identity and dates are
   assert.deepEqual([...(await getKrDailyDisplayRange("005930", "20260930", "20261002")).byTime.keys()], [official.time]);
   body = { venue: "krx", period: "D", stock_code: "005930", candles: [] };
   assert.equal(krResponseBoot((await getKrDailyDisplayRange("005930", "20260930", "20261002")).meta), null);
-  for (const wrong of [{ venue: "nxt", period: "D", stock_code: "005930" }, { venue: "krx", period: "D", stock_code: "000660" }, { venue: "krx", period: "D" }]) {
+  for (const wrong of [{ venue: "nxt", period: "D", stock_code: "005930" }, { venue: "krx", period: "W", stock_code: "005930" }, { venue: "krx", period: "D", stock_code: "000660" }]) {
     body = { ...wrong, candles: [bar(official.time, 900)] };
     await assert.rejects(getKrDailyDisplayRange("005930", "20260930", "20261002"));
   }
+  // No stock_code (an older gateway): proves nothing, but is no failure (Astra r2 R2-3).
+  body = { venue: "krx", period: "D", candles: [bar(official.time, 900)] };
+  assert.deepEqual((await getKrDailyDisplayRange("005930", "20260930", "20261002")).byTime.size, 0);
 });
 
 // C1 G4UI-FLICKER (61s x2): the same observation redelivered with an in-progress answer between.
