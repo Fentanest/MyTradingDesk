@@ -337,7 +337,7 @@ func balanceParts(raw []byte) ([]fiber.Map, fiber.Map, error) {
 			continue
 		}
 		holdings = append(holdings, fiber.Map{
-			"stock_code":    asString(row["pdno"]),
+			"stock_code":    normalizeDomesticStockCode(asString(row["pdno"])),
 			"stock_name":    asString(row["prdt_name"]),
 			"quantity":      quantity,
 			"avg_price":     parseIntOptional(row["pchs_avg_pric"]),
@@ -457,7 +457,7 @@ func normalizedPending(trID string, raw []byte) (fiber.Map, error) {
 			"order_no":     orderNo,
 			"org_no":       asString(row["ord_orgno"]),
 			"venue":        mapString(row, "excg_id_dvsn_Cd", "excg_id_dvsn_cd", "EXCG_ID_DVSN_CD"),
-			"stock_code":   asString(row["pdno"]),
+			"stock_code":   normalizeDomesticStockCode(asString(row["pdno"])),
 			"stock_name":   asString(row["prdt_name"]),
 			"order_type":   asString(row["sll_buy_dvsn_cd_name"]),
 			"order_qty":    numbers[0],
@@ -498,7 +498,7 @@ func normalizedOrderHistory(trID string, raw []byte) (fiber.Map, error) {
 			"order_no":            orderNo,
 			"original_order_no":   asString(row["orgn_odno"]),
 			"org_no":              asString(row["ord_orgno"]),
-			"stock_code":          asString(row["pdno"]),
+			"stock_code":          normalizeDomesticStockCode(asString(row["pdno"])),
 			"stock_name":          asString(row["prdt_name"]),
 			"order_type":          asString(row["sll_buy_dvsn_cd_name"]),
 			"order_qty":           numbers[0],
@@ -632,7 +632,7 @@ func formatGrouped(n int64) string {
 // A cash ceiling without an order price cannot establish a market-order quantity.
 // A positive price yields an estimate, never a broker-confirmed hard limit.
 func domesticCashBuyable(code string, price int, amount float64, valid bool) fiber.Map {
-	out := fiber.Map{"stock_code": normalizeStockCode(code), "price": price,
+	out := fiber.Map{"stock_code": normalizeDomesticStockCode(code), "price": price,
 		"amount": nil, "quantity": nil, "amount_state": "unavailable", "quantity_state": "unavailable"}
 	if !valid || amount < 0 || math.IsNaN(amount) || math.IsInf(amount, 0) {
 		return out

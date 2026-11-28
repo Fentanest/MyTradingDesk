@@ -186,7 +186,7 @@ func parseBatchStockCodes(raw string) []string {
 	for _, field := range strings.FieldsFunc(raw, func(r rune) bool {
 		return r == ',' || r == ';' || r == '|' || r == '\n' || r == '\r' || r == '\t' || r == ' '
 	}) {
-		code := normalizeStockCode(field)
+		code := normalizeDomesticStockCode(field)
 		if code == "" {
 			continue
 		}

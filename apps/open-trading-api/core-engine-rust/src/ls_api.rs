@@ -182,10 +182,9 @@ pub(crate) async fn ls_domestic_fundamentals(
     Path(code): Path<String>,
     Query(q): Query<LsDomesticFundamentalsQuery>,
 ) -> Result<Json<Value>, LsApiError> {
-    let code = code.trim().trim_start_matches('A');
-    if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(wts_bad_input("stock code must be six digits"));
-    }
+    let code = crate::domestic_stock_code::normalize(&code)
+        .ok_or_else(|| wts_bad_input("invalid KR short code"))?;
+    let code = code.as_str();
     let exchange = ls_exchgubun(q.exchange.as_deref(), "U");
     let axis = kis_axis(&exchange);
     let (quote, basic) = tokio::join!(
@@ -323,8 +322,8 @@ pub(crate) async fn ls_investor_flow(
     Query(q): Query<LsInvestorFlowQuery>,
 ) -> Result<Json<Value>, LsApiError> {
     let code = code.trim();
-    if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(wts_bad_input("stock code must be six digits"));
+    if !crate::domestic_stock_code::is_short_code(code) {
+        return Err(wts_bad_input("invalid KR short code"));
     }
     let exchange = ls_exchgubun(q.exchange.as_deref(), "U");
     let unit = q.unit.as_deref().unwrap_or("value");
@@ -423,7 +422,7 @@ pub(crate) async fn ls_investor_ranking(
     let mut rows:Vec<Value>=value_rows(payload.get("output")).into_iter().take(q.limit.unwrap_or(30).clamp(1,500)).map(|r|json!({"code":r.get("mksc_shrn_iscd"),"name":r.get("hts_kor_isnm"),"net_value":value_f64(Some(&r),if subject=="institution"{"orgn_ntby_tr_pbmn"}else{"frgn_ntby_tr_pbmn"}),"close":value_f64(Some(&r),"stck_prpr"),"volume":value_f64(Some(&r),"acml_vol"),"sign":r.get("prdy_vrss_sign"),"change":kis_signed_change(Some(&r),"prdy_vrss"),"diff_pct":value_f64(Some(&r),"prdy_ctrt"),"value":value_f64(Some(&r),"acml_tr_pbmn").map(|v|v/1_000_000.0)})).collect();
     for row in &mut rows {
         let stock = value_text(row, "code").to_owned();
-        if stock.len() == 6 && stock.bytes().all(|b| b.is_ascii_digit()) {
+        if crate::domestic_stock_code::is_short_code(&stock) {
             match wts_kis(
                 &state,
                 "FHKST01010100",
@@ -759,8 +758,8 @@ pub(crate) async fn ls_short_loan(
     Path(code): Path<String>,
     Query(q): Query<LsShortLoanQuery>,
 ) -> Result<Json<Value>, LsApiError> {
-    if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(wts_bad_input("stock code must be six digits"));
+    if !crate::domestic_stock_code::is_short_code(&code) {
+        return Err(wts_bad_input("invalid KR short code"));
     }
     let from = ls_yyyymmdd_or_days_back(q.from.as_deref(), 30);
     let to = ls_yyyymmdd_or_days_back(q.to.as_deref(), 0);

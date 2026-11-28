@@ -208,9 +208,9 @@ func rejectDomesticAftermarketETP(cap OrderCapability, dataRoot, stockCode strin
 	if err != nil {
 		return fiber.NewError(422, "domestic_instrument_classification_unavailable")
 	}
-	code := normalizeStockCode(stockCode)
+	code := normalizeDomesticStockCode(stockCode)
 	for _, symbol := range list {
-		if normalizeStockCode(symbol.Code) != code {
+		if normalizeDomesticStockCode(symbol.Code) != code {
 			continue
 		}
 		_, instrumentType := normalizePortfolioCatalogSymbol(symbol)
@@ -249,7 +249,7 @@ func (a *OrderAuthority) Resolve(c *fiber.Ctx, d *Deps, req OrderResolutionReque
 	if req.Operation != "new" && req.Operation != "modify" {
 		return r, fiber.NewError(400, "invalid_operation")
 	}
-	if req.StockCode == "" || req.Quantity <= 0 || (req.Action != "BUY" && req.Action != "SELL") {
+	if req.StockCode == "" || (req.Market == "kr" && normalizeDomesticStockCode(req.StockCode) == "") || req.Quantity <= 0 || (req.Action != "BUY" && req.Action != "SELL") {
 		return r, fiber.NewError(400, "invalid_order_snapshot")
 	}
 	if req.OrderType != "limit" && req.OrderType != "market" {

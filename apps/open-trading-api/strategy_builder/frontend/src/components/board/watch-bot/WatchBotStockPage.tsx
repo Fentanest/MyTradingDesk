@@ -1,5 +1,6 @@
 "use client";
 
+import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, RefreshCw } from "@/generated/frontend-shared/ui/icons";
@@ -95,8 +96,8 @@ function StockDetail({
   const detailRef = useRef<WatchBotStockDetailData | null>(null);
   const inFlight = useRef<Promise<void> | null>(null);
   const activeVIs = useActiveVIs();
-  const viDigits = stockCode.replace(/[^0-9]/g, "").slice(-6);
-  const stockVI = activeVIs.byCode.get(stockCode) ?? activeVIs.byCode.get(viDigits) ?? null;
+  const viCode = normalizeDomesticStockCode(stockCode);
+  const stockVI = activeVIs.byCode.get(stockCode) ?? (viCode ? activeVIs.byCode.get(viCode) : null) ?? null;
 
   const refresh = useCallback(
     (background: boolean): Promise<void> => {

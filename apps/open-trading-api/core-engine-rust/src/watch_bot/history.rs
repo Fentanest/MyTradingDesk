@@ -66,8 +66,8 @@ pub(super) fn coordinate(
         ),
         "self" => {
             let code = symbol.trim().to_ascii_uppercase();
-            let domestic = code.trim_start_matches('A');
-            if domestic.len() == 6 && domestic.bytes().all(|b| b.is_ascii_digit()) {
+            let domestic = code.strip_prefix('A').unwrap_or(&code);
+            if crate::domestic_stock_code::is_short_code(domestic) {
                 ("kr", session.into(), domestic.into(), session)
             } else {
                 let exchange = crate::us_master::load_catalog(root)

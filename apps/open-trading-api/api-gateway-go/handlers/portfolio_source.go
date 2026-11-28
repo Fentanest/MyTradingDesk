@@ -1226,13 +1226,13 @@ func portfolioLSOverseasHoldings(raw map[string]any) []portfoliomodel.Holding {
 }
 
 func portfolioTossHolding(row map[string]any, observedAt time.Time) portfoliomodel.Holding {
-	symbol := normalizeStockCode(mapString(row, "symbol"))
+	rawSymbol := mapString(row, "symbol")
+	symbol := normalizeStockCode(rawSymbol)
 	market := "us"
 	currency := firstNonEmptyString(mapString(asMap(row["marketValue"]), "currency"), mapString(row, "currency"))
-	if looksDomesticStockCode(symbol) || strings.EqualFold(mapString(row, "marketCountry"), "KR") {
+	if !isTossUSRow(row) {
 		market, currency = "kr", "KRW"
-	} else {
-		symbol = strings.ToUpper(symbol)
+		symbol = normalizeDomesticStockCode(rawSymbol)
 	}
 	quantity := portfolioNumber(row["quantity"])
 	holding := portfoliomodel.Holding{

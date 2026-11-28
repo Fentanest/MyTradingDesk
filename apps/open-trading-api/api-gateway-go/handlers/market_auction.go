@@ -231,7 +231,7 @@ func refreshAuctionAuthority(authority *OrderAuthority, session map[string]any, 
 
 func marketAuctionIndication(d *Deps) fiber.Handler {
 	return func(c *fiber.Ctx) error {
-		codes := parseRealtimeCodes(c.Query("codes"))
+		codes := parseRealtimeRequestCodes(c)
 		if len(codes) == 0 {
 			return errJSON(c, 400, "codes query required")
 		}

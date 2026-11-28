@@ -12,6 +12,7 @@ from datetime import datetime
 
 import pandas as pd
 
+from ...domestic_stock_code import domestic_code_from_ticker
 from ..indicators import (
     build_technical_indicators_block,
     compute_technical_indicators,
@@ -28,8 +29,9 @@ def get_kr_technical_indicators(
     *,
     period: str = "6mo",
 ) -> str:
-    digits = "".join(ch for ch in ticker.strip() if ch.isdigit())
-    code = digits or ticker.strip().upper()
+    code = domestic_code_from_ticker(ticker)
+    if not code:
+        return "<KR technical indicators unavailable: invalid KR short code>"
     end = pd.Timestamp(curr_date or datetime.now(KST).date()).normalize()
     offsets = {"1mo": 1, "3mo": 3, "6mo": 6, "1y": 12, "2y": 24}
     months = offsets.get(period, 6)

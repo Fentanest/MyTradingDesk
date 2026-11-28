@@ -23,7 +23,7 @@ const (
 
 func marketInvestorFlow(d *Deps) fiber.Handler {
 	return func(c *fiber.Ctx) error {
-		code := normalizeStockCode(c.Params("code"))
+		code := normalizeDomesticStockCode(c.Params("code"))
 		if code == "" {
 			return errJSON(c, fiber.StatusBadRequest, "stock code required")
 		}

@@ -800,7 +800,7 @@ func normalizeTrendSymbol(market, value string) string {
 	if market == "overseas" {
 		return strings.ToUpper(trimmed)
 	}
-	trimmed = normalizeStockCode(trimmed)
+	trimmed = normalizeDomesticStockCode(trimmed)
 	if len(trimmed) != 6 {
 		return ""
 	}
@@ -847,9 +847,9 @@ func (r *MarketTrendRecorder) normalizeDomestic(entries []DomesticTrendWatchlist
 			if err != nil {
 				return ""
 			}
-			want := normalizeStockCode(code)
+			want := normalizeDomesticStockCode(code)
 			for _, sym := range list {
-				if normalizeStockCode(sym.Code) == want {
+				if normalizeDomesticStockCode(sym.Code) == want {
 					return normalizeExchange(sym.Market)
 				}
 			}

@@ -83,7 +83,7 @@ async fn degate_execute_calendar_and_evening_mock_sends() {
             state.http.clone(),
             root.join("tokens"),
         ));
-        let req = json!({"mode":"prod", "access_token":"fixture", "code":"005930", "side":"buy", "qty":1,"price":70000,"venue":venue,"order_type":kind});
+        let req = json!({"mode":"prod", "access_token":"fixture", "code":"A0005D0", "side":"buy", "qty":1,"price":70000,"venue":venue,"order_type":kind});
         let sends = Arc::new(AtomicUsize::new(0));
         let old = std::env::var("WTS_LIVE_ORDERS_ENABLED").ok();
         unsafe {
@@ -109,6 +109,7 @@ async fn degate_execute_calendar_and_evening_mock_sends() {
                         || fixed,
                         move |_, _, _, order| {
                             sends.fetch_add(1, Ordering::SeqCst);
+                            assert_eq!(order.code, "0005D0");
                             assert_eq!(order.excg_id, venue);
                             assert_eq!(order.qty, 1);
                             assert_eq!(order.price, 70000);
