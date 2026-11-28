@@ -7,8 +7,8 @@ from datetime import datetime
 import pandas as pd
 
 from ._clock import kst_now
-from .disclosure_ratios import ACCOUNTS, STOCK_KEYS
 from .dart_fiscal_periods import REPORT_QUARTERS, period_end, resolve_fiscal_calendar
+from .disclosure_ratios import ACCOUNTS, STOCK_KEYS
 from .kr_official import _api_key, _request_json, _resolve_corp_meta_or_raise
 
 _REPORT_CODES = REPORT_QUARTERS  # 회계 분기 순서. 달력 날짜는 공시 입력으로 결정한다.

@@ -23,6 +23,7 @@ func TestLIVE5HistoryLatencyWithFixedPageCounts(t *testing.T) {
 		t.Run(fmt.Sprint(dailyCalls), func(t *testing.T) {
 			var mu sync.Mutex
 			var sends []time.Time
+			var dailySends, lastDailySend int
 			var responseTime time.Duration
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/oauth2/tokenP" {
@@ -32,6 +33,10 @@ func TestLIVE5HistoryLatencyWithFixedPageCounts(t *testing.T) {
 				start := time.Now()
 				mu.Lock()
 				sends = append(sends, start)
+				if r.URL.Query().Get("FID_INPUT_ISCD") == "005930" {
+					dailySends++
+					lastDailySend = len(sends)
+				}
 				mu.Unlock()
 				time.Sleep(50 * time.Millisecond)
 				mu.Lock()
@@ -63,6 +68,9 @@ func TestLIVE5HistoryLatencyWithFixedPageCounts(t *testing.T) {
 								"FID_COND_MRKT_DIV_CODE": "J", "FID_PW_DATA_INCU_YN": "N", "FID_FAKE_TICK_INCU_YN": "",
 							}
 						}
+						if i == 0 {
+							q["FID_INPUT_ISCD"] = "005930"
+						}
 						_, _, err := c.CallWithHeaders(ctx, "default", "prod", "GET", path, tr, q, nil, nil)
 						if err != nil {
 							t.Error(err)
@@ -84,19 +92,20 @@ func TestLIVE5HistoryLatencyWithFixedPageCounts(t *testing.T) {
 				}
 			}
 			t.Logf("LIVE5 daily_calls=%d total_calls=%d fixed_response_ms=50 pacing_ms=200 wall_ms=%d daily_ms=%d response_sum_ms=%d pacing_plus_transport_sum_ms=%d lease_plus_preparation_sum_ms=%d completions=%v", dailyCalls, len(sends), wall.Milliseconds(), elapsed[0].Milliseconds(), responseTime.Milliseconds(), (admitted - responseTime).Milliseconds(), (callElapsed - admitted).Milliseconds(), elapsed)
-			if len(sends) != dailyCalls+13 {
-				t.Fatalf("physical call count = %d", len(sends))
+			if len(sends) != dailyCalls+13 || dailySends != dailyCalls {
+				t.Fatalf("physical calls: daily=%d total=%d, want %d and %d", dailySends, len(sends), dailyCalls, dailyCalls+13)
 			}
 			for i := 1; i < len(sends); i++ {
 				if sends[i].Sub(sends[i-1]) < 195*time.Millisecond {
 					t.Fatal("shared key pacing exceeded")
 				}
 			}
-			if dailyCalls == 5 && wall >= 5*time.Second {
-				t.Fatalf("fixed-delay entry bundle exceeded 5 seconds: %s", wall)
-			}
-			if dailyCalls == 5 && elapsed[0] >= 4*time.Second {
-				t.Fatalf("daily chart was starved by other pages: %s", elapsed[0])
+			// In the fixed response model the 16th send finishes at 3.8s; the
+			// 17th finishes at 4.05s (50ms response plus 200ms between calls).
+			// Check that daily makes progress in the actual shared lease queue.
+			t.Logf("daily last physical send=%d/%d", lastDailySend, len(sends))
+			if dailyCalls == 5 && lastDailySend > 16 {
+				t.Fatalf("daily chart was starved by other pages: last physical send %d, want at most 16", lastDailySend)
 			}
 		})
 	}

@@ -1,14 +1,18 @@
 """같은 공시 금액 → 같은 공용 함수 → 같은 수계산 결과. 외부 망은 conftest 차단."""
 
 import json
-from pathlib import Path
 from copy import deepcopy
+from pathlib import Path
 
 import pytest
 
 from service.providers.adapters import (
     statement_history,
+)
+from service.providers.adapters import (
     statement_history_kr_dart as dart,
+)
+from service.providers.adapters import (
     statement_history_us_sec as sec,
 )
 from service.providers.adapters.disclosure_ratios import (

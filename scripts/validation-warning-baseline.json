@@ -8,24 +8,18 @@
       "package": "apps/open-trading-api/core-engine-rust",
       "dead_code_allowlist": "clippy-dead-code-allowlist.json",
       "warning_counts": {
-        "clippy::collapsible_match": 2,
         "clippy::derivable_impls": 1,
         "clippy::doc_lazy_continuation": 3,
         "clippy::filter_map_bool_then": 1,
-        "clippy::iter_kv_map": 1,
-        "clippy::large_enum_variant": 3,
-        "clippy::legacy_numeric_constants": 105,
-        "clippy::manual_div_ceil": 1,
+        "clippy::large_enum_variant": 1,
+        "clippy::legacy_numeric_constants": 99,
         "clippy::manual_is_multiple_of": 1,
         "clippy::manual_map": 1,
         "clippy::map_entry": 1,
-        "clippy::map_identity": 1,
-        "clippy::needless_borrows_for_generic_args": 4,
+        "clippy::needless_borrows_for_generic_args": 3,
         "clippy::needless_range_loop": 13,
-        "clippy::nonminimal_bool": 1,
-        "clippy::too_many_arguments": 37,
-        "clippy::type_complexity": 1,
-        "clippy::unnecessary_map_or": 4
+        "clippy::too_many_arguments": 36,
+        "clippy::unnecessary_map_or": 1
       }
     },
     {

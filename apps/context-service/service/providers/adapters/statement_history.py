@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from datetime import datetime
 import re
+from datetime import datetime
 from typing import Any, Callable
 
 import pandas as pd
@@ -9,8 +9,8 @@ import yfinance as yf
 
 from .common_yfinance import yf_retry
 from .disclosure_ratios import calculate_disclosure_ratios
-from .statement_history_us_sec import get_us_sec_dataframes
 from .statement_history_kr_dart import get_kr_dart_dataframes
+from .statement_history_us_sec import get_us_sec_dataframes
 
 MetricResolver = Callable[[pd.DataFrame], pd.Series | None]
 

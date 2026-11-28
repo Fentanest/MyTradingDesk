@@ -1259,7 +1259,7 @@ impl WatchBotManager {
                 let protect_bull = advance_protection(&state, &updated, row, &protect_config, money, candle_session, through, protection_only, symbol_fill_deferred).await;
                 let (
                     candles,
-                    mut candle_source_error,
+                    candle_source_error,
                     required_candle_end,
                     boundary_evidence,
                 ) = if protection_only {
@@ -1387,20 +1387,18 @@ impl WatchBotManager {
                     } else {
                         Vec::new()
                     };
-                    if intraday_signal {
-                        if !feed_1m.is_empty() {
-                            candles = crate::merge_store_and_live_minute(
-                                candles,
-                                &feed_1m,
-                                &updated.config.signal_timeframe,
-                            );
-                            if candle_source_error.is_none() {
-                                if let Err(error) =
-                                    state.candles.put(&candle_cache_key, candles.clone())
-                                {
-                                    tracing::warn!(code = %stock_code, %error, "candle cache put failed");
-                                    candle_source_error = Some("분봉 임시 저장 실패".to_string());
-                                }
+                    if intraday_signal && !feed_1m.is_empty() {
+                        candles = crate::merge_store_and_live_minute(
+                            candles,
+                            &feed_1m,
+                            &updated.config.signal_timeframe,
+                        );
+                        if candle_source_error.is_none() {
+                            if let Err(error) =
+                                state.candles.put(&candle_cache_key, candles.clone())
+                            {
+                                tracing::warn!(code = %stock_code, %error, "candle cache put failed");
+                                candle_source_error = Some("분봉 임시 저장 실패".to_string());
                             }
                         }
                     }
@@ -1468,8 +1466,6 @@ impl WatchBotManager {
                         boundary_evidence,
                     )
                 };
-                let intraday_signal = !protection_only
-                    && crate::candle_time::minute_ncnt(&updated.config.signal_timeframe).is_some();
                 let market_price = resolve_runtime_price(
                     price_map.get(&normalized_code),
                     candles

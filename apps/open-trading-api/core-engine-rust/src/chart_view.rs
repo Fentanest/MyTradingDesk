@@ -60,7 +60,7 @@ pub(crate) fn observed_prefix(
 /// Preserve only observation fields, never identity, lifetime or completeness.
 /// A failed refresh keeps its own response and diagnostics. Received partial
 /// prefixes remain visible without granting completeness.
-pub(crate) fn observation_response(mut body: Value, plan: ObservationPlan<Value>) -> Result<Value, ()> {
+pub(crate) fn observation_response(body: Value, plan: ObservationPlan<Value>) -> Result<Value, ()> {
     match plan {
         ObservationPlan::Ready(value) => return Ok(value),
         ObservationPlan::Retained | ObservationPlan::Empty => {}

@@ -37,9 +37,9 @@ from .config import (
 )
 from .credential_observability import credential_status
 from .http_errors import error_response, install_error_handlers
+from .providers.adapters.dart_fiscal_periods import fiscal_context_from_text
 from .providers.adapters.kr_official import validate_opendart_credential
 from .providers.adapters.statement_history import build_statement_history_groups
-from .providers.adapters.dart_fiscal_periods import fiscal_context_from_text
 from .providers.adapters.us_cftc import get_cftc_weekly_positioning
 from .providers.adapters.us_finnhub import validate_finnhub_credential
 from .providers.adapters.us_sec import (

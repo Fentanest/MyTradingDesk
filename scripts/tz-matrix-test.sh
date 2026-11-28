@@ -75,10 +75,17 @@ run_python_suite() (
 	shift
 	source_dir=$(mktemp -d "${TMPDIR:-/tmp}/mytradingdesk-tz-source.XXXXXX") || return
 	trap 'rm -rf "$source_dir"' EXIT
-	tar -C "$ROOT/apps/$app" --exclude='.env*' --exclude='data' -cf - . |
-	    tar -C "$source_dir" -xf - || return
+	local app_dir="apps/$app"
+	mkdir -p "$source_dir/$app_dir" || return
+	tar -C "$ROOT/$app_dir" --exclude='.env*' --exclude='data' -cf - . |
+	    tar -C "$source_dir/$app_dir" -xf - || return
+	if [[ "$app" == context-service ]]; then
+		# The Python and E2E disclosure-ratio tests read the same tracked fixture.
+		local fixture=tests/e2e/fixtures/disclosure-ratios.json
+		install -D -m 0644 "$ROOT/$fixture" "$source_dir/$fixture" || return
+	fi
 	docker compose --env-file /dev/null -p verify -f "$ROOT/scripts/tz-matrix-compose.yml" \
-	    run --rm --no-deps --pull never -v "$source_dir:/src:ro" -w /src --entrypoint sh "$@"
+	    run --rm --no-deps --pull never -v "$source_dir:/src:ro" -w "/src/$app_dir" --entrypoint sh "$@"
 )
 
 # suite 이름 → 실행 명령. 새 서비스를 추가할 때 여기에 한 줄 늘린다.

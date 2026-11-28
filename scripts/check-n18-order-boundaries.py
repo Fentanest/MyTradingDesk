@@ -34,6 +34,7 @@ GROUPS = {
         "core-engine-rust/src/order_api.rs", "core-engine-rust/src/kis_rest.rs",
         "core-engine-rust/src/main.rs", "core-engine-rust/src/watch_bot/evaluation.rs",
         "core-engine-rust/src/n18_order_guard.rs", "core-engine-rust/src/n18_supervised.rs",
+        "core-engine-rust/src/live_orders.rs",  # Shared live-order consent; no transport.
         "ls-coordinator/egress.go", "ls-coordinator/n18_supervised.go", "ls-coordinator/main.go",
         "api-gateway-go/main.go", "api-gateway-go/handlers/orders.go",
         "api-gateway-go/handlers/kiwoom_domestic.go", "api-gateway-go/handlers/ls_domestic.go",
@@ -64,6 +65,8 @@ GROUPS = {
         "api-gateway-go/handlers/overseas_broker_test.go", "api-gateway-go/handlers/broker_products_test.go",
         "api-gateway-go/toss/n18_test.go",
         "api-gateway-go/toss/n18_supervised_test.go",
+        "api-gateway-go/handlers/degate_fix_test.go",
+        "api-gateway-go/toss/krread_test.go", "api-gateway-go/toss/us502_test.go",
         # SW-INT2 F2 review A §5: httptest fake Toss server answering the order-list GET only
         # (tossPending/tossOrderHistory reads); no order create/modify, production code unchanged.
         "api-gateway-go/handlers/domestic_f1_test.go",
