@@ -72,6 +72,7 @@ type Feed struct {
 
 func newFeed(cfg Config, bus *RedisBus, kst *time.Location) *Feed {
 	f := &Feed{cfg: cfg, bus: bus, kst: kst}
+	bus.configureDefaultRealtimeCoordinate(cfg.FeedMode)
 	f.label.Store("장마감")
 	f.session.Store(SessionState{CalendarState: "Unknown", KrxPhase: KrxClosed, NxtPhase: NxtClosed, Label: "세션 확인 불가"})
 	f.initState.Store("initializing")
@@ -764,6 +765,9 @@ func (f *Feed) run(parent context.Context) error {
 	}()
 	go f.sessionTicker(ctx)
 	go f.statusTicker(ctx)
+	if f.bus != nil && f.bus.roller != nil {
+		go f.bus.roller.runClock(ctx, f.bus.PublishSubscriptionFacts)
+	}
 	if err := f.connectInitialShards(ctx, f.startShards, initialFeedRetryDelay, maximumFeedRetryDelay); err != nil {
 		if ctx.Err() == nil {
 			log.Printf("feed initialization fail-closed until process restart: %v", err)

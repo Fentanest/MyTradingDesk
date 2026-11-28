@@ -468,6 +468,7 @@ func TestN17WriterReceiptOwnerSequenceOriginAndUnbound(t *testing.T) {
 	}
 	roller := newMinuteRollerWithObservations(rdb, nil)
 	roller.authority = authority
+	configureTestLegacyCandleDefault(roller)
 	firstBar := minuteBar{Ts: time.Now().Add(-time.Minute).Truncate(time.Minute).Unix(), Open: 1, High: 1, Low: 1, Cls: 1, Vol: 0, Finality: "final", observedTrade: true, authority: first}
 	roller.flush(ctx, first.Sink.Symbol, &firstBar)
 	if !authority.Retire(ctx, first) {
