@@ -42,6 +42,7 @@ pub(super) fn new_live_order_intent(
     StrategyFillOutcome {
         cash_delta: 0,
         fill: WatchBotFill {
+            broker_stop_intent: None,
             buy_slot: None,
             id: intent_id.clone(),
             timestamp: now_rfc3339(),
@@ -159,13 +160,10 @@ pub(super) fn mark_live_order_intent_unknown(
 
 pub(super) fn has_unresolved_live_order_intent(fills: &[WatchBotFill]) -> bool {
     fills.iter().any(|fill| {
-        !fill.dry_run
-            && fill.client_intent_id.is_some()
-            && fill.order_id.is_none()
-            && matches!(
-                fill.reconciliation_status.as_deref(),
-                Some("intent_persisted" | "submission_unknown")
-            )
+        !fill.dry_run && (fill.broker_stop_intent.as_ref().is_some_and(|child| child.unresolved())
+            || (fill.client_intent_id.is_some()
+                && fill.order_id.is_none()
+                && matches!(fill.reconciliation_status.as_deref(), Some("intent_persisted" | "submission_unknown"))))
     })
 }
 

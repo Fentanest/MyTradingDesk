@@ -3504,7 +3504,7 @@ impl WatchBotManager {
                                 .saturating_mul(quantity),
                             ));
                         }
-                        // B2 브래킷: 진입(BUY) 체결 후 브로커 잔류 보호 스톱 발주(opt-in·KIS).
+                        // B2 브래킷: 진입(BUY) 접수 뒤 잔류 보호 스톱을 별도 의도로 발주.
                         // 엔진/피드가 죽어도 브로커가 stop_price에서 자동 손절. 실패 시 D2
                         // 소프트스톱이 폴백(이벤트 기록).
                         if broker_stop_eligible
@@ -3512,8 +3512,11 @@ impl WatchBotManager {
                             && row.broker_stop_order_no.is_none()
                         {
                             if let Some(stop) = broker_stop_price {
-                                // 발주 결과 → (주문번호, org_no) 또는 실패 사유.
-                                let placed: Result<(String, String), String> = if execution_provider
+                                let stop_stock_name = row.name.clone();
+                                let stop_quantity = quantity;
+                                let stop_limit = stop.round().max(1.0) as u64;
+                                let send = async {
+                                    if execution_provider
                                     == "kis"
                                 {
                                     match (kis_creds.as_ref(), kis_account.as_ref()) {
@@ -3543,7 +3546,7 @@ impl WatchBotManager {
                                         user_id,
                                         &execution_profile,
                                         &candidate.stock_code,
-                                        &row.name,
+                                        &stop_stock_name,
                                         "SELL",
                                         quantity,
                                         &execution_provider,
@@ -3558,7 +3561,28 @@ impl WatchBotManager {
                                     .and_then(|payload| extract_broker_order_id(&payload)
                                         .map(|id| (id, String::new()))
                                         .ok_or_else(|| "보호 주문 접수 여부 미확인 · 유효한 주문번호가 없습니다".to_string()))
+                                }
+
                                 };
+                                let scope = super::broker_stop_intent::Scope {
+                                    data_root: &state.data_root, user_id, mode, workspace_kind, job_id,
+                                    parent_intent_id: &intent_id,
+                                };
+                                let (revision, child, placed) = self.submit_broker_stop_child(
+                                    &scope, expected_revision, row, stop_quantity, stop_limit, send,
+                                ).await?;
+                                expected_revision = revision;
+                                if let Some(parent) = updated.fills.iter_mut().find(|fill| fill.client_intent_id.as_deref() == Some(intent_id.as_str())) {
+                                    parent.broker_stop_intent = Some(child.clone());
+                                }
+                                // Publish the child status in the same row projection as the final cycle.
+                                if !updated.stocks.iter().any(|stored| stored.code == row.code) {
+                                    updated.stocks.push(row.clone());
+                                }
+                                super::protect_ledger::copy_runtime_projection(&mut updated, row);
+                                if child.unresolved() {
+                                    updated.runtime.last_error = child.response.as_ref().map(serde_json::Value::to_string);
+                                }
                                 match placed {
                                     Ok((ono, org)) => {
                                         row.broker_stop_order_no = Some(ono);
@@ -3577,17 +3601,15 @@ impl WatchBotManager {
                                             ),
                                         );
                                     }
-                                    Err(err) => {
+                                    Err(_err) => {
                                         push_event(
                                             &mut updated.events,
                                             new_event(
                                                 "risk",
-                                                "warning",
+                                                if child.unresolved() { "error" } else { "warning" },
                                                 Some(&row.code),
                                                 Some(&row.name),
-                                                format!(
-                                                "브로커 스톱 발주 실패({err}) — 소프트스톱으로 보호"
-                                            ),
+                                                row.last_order_message.clone().unwrap_or_else(|| "보호 주문 접수 미확인 · 추가 주문 보류".into()),
                                                 updated.config.dry_run,
                                                 None,
                                             ),

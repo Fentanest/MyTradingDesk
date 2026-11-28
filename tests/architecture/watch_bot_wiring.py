@@ -714,8 +714,13 @@ def test_watch_bot_durable_ownership_erasure_and_orphaning_writes_are_allowliste
     # its exact cfg(test) linkage and count; production writer counts stay fixed.
     outcome = (ROOT / "apps/open-trading-api/core-engine-rust/src/watch_bot/order_outcome.rs").read_text()
     assert normalize_source('#[cfg(test)]\n#[path = "order_outcome_tests.rs"]\nmod tests;', language="rust") in normalize_source(outcome, language="rust")
+    child = (ROOT / "apps/open-trading-api/core-engine-rust/src/watch_bot/broker_stop_intent.rs").read_text()
+    assert normalize_source('#[cfg(test)]\n#[path = "broker_stop_intent_tests.rs"]\nmod tests;', language="rust") in normalize_source(child, language="rust")
     # SPL-S4A/F1: offline intent-fsync bootstrap and two synthetic mismatch fixtures.
     assert writes == Counter({
+        ("apps/open-trading-api/core-engine-rust/src/watch_bot/broker_stop_intent_tests.rs", "workspace_map_insert"): 1,
+        # Select one job from the read-only replay result inside that cfg(test) fixture.
+        ("apps/open-trading-api/core-engine-rust/src/watch_bot/broker_stop_intent_tests.rs", "jobs_remove"): 1,
         ("apps/open-trading-api/core-engine-rust/src/watch_bot/order_outcome_tests.rs", "workspace_map_insert"): 1,
         ("apps/open-trading-api/core-engine-rust/src/watch_bot/protect_ledger_tests.rs", "workspace_map_insert"): 1,
         ("apps/open-trading-api/core-engine-rust/src/watch_bot/protect_ledger_tests.rs", "positions_insert"): 2,

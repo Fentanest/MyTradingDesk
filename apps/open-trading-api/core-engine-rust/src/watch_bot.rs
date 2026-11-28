@@ -15,6 +15,7 @@ use crate::strategy;
 mod analytics;
 mod api;
 mod approval;
+mod broker_stop_intent;
 mod control;
 mod cost_schedule;
 mod cycle;
