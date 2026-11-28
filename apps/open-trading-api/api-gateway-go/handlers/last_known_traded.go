@@ -116,7 +116,7 @@ func lastKnownTradedSnapshotAcquired(ctx context.Context, d *Deps, market, axis,
 
 	if cache != nil {
 		flightKey := ck
-		if storedOnly && closed && market == "kr" && period == "D" && before == "" {
+		if storedOnly && closed && market == "kr" && key.Axis == "J" && !adjusted && period == "D" && before == "" {
 			// A display poll that can revalidate an old tail must not join a
 			// bootstrap that can only return the old file.
 			flightKey.axis += ":stored-only"
@@ -170,7 +170,6 @@ func lastKnownTradedSnapshotAcquired(ctx context.Context, d *Deps, market, axis,
 	if before != "" {
 		input.Limit = 1
 	}
-	signed, _ := json.Marshal(input)
 	mode := struct {
 		Before string `json:"before,omitempty"`
 		Limit  int    `json:"limit"`
@@ -183,8 +182,11 @@ func lastKnownTradedSnapshotAcquired(ctx context.Context, d *Deps, market, axis,
 		MinBars  int           `json:"min_bars"`
 		Retained any           `json:"retained_snapshot"`
 	}{key, now.UTC().Format("2006-01-02"), now.UTC().Format("2006-01-02"), input.AsOf, 1, mode}
-	raw, _ := json.Marshal(wire)
-	readRetained := func() (chartCacheResponse, bool) {
+	readRetained := func(readKey chartCacheKey) (chartCacheResponse, bool) {
+		query, envelope := input, wire
+		query.Key, envelope.Key = readKey, readKey
+		signed, _ := json.Marshal(query)
+		raw, _ := json.Marshal(envelope)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.RetainedHistory.coreURL+"/api/history-cache", bytes.NewReader(raw))
 		if err != nil {
 			return chartCacheResponse{}, false
@@ -197,12 +199,12 @@ func lastKnownTradedSnapshotAcquired(ctx context.Context, d *Deps, market, axis,
 		}
 		defer response.Body.Close()
 		var out chartCacheResponse
-		if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&out) != nil || out.Key != key || out.Source != source || out.AsOf != input.AsOf || out.Reason != "retained_traded_observations" {
+		if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&out) != nil || out.Key != readKey || out.Source != source || out.AsOf != input.AsOf || out.Reason != "retained_traded_observations" {
 			return chartCacheResponse{}, false
 		}
 		return out, true
 	}
-	out, ok := readRetained()
+	out, ok := readRetained(key)
 	if !ok {
 		lastKnownReadFailed(ctx)
 		return chartCacheResponse{}, time.Time{}, false
@@ -222,8 +224,19 @@ func lastKnownTradedSnapshotAcquired(ctx context.Context, d *Deps, market, axis,
 		}
 		if target != nil {
 			observed := retainedFileObservation(out)
-			stale := time.Unix(latestTs, 0).UTC().Format("2006-01-02") < scope.end.In(kstZone).Format("2006-01-02") &&
+			stale := key.Axis == "J" && !adjusted &&
+				time.Unix(latestTs, 0).UTC().Format("2006-01-02") < scope.end.In(kstZone).Format("2006-01-02") &&
 				!observed.IsZero() && observed.Before(scope.end)
+			if stale {
+				// The adjusted canonical file may already cover this close.
+				// Check the signed observation before starting a collection.
+				canonicalKey := key
+				canonicalKey.Adjusted = true
+				if canonical, ok := readRetained(canonicalKey); ok && len(canonical.Bars) > 0 &&
+					!retainedFileObservation(canonical).Before(scope.end) {
+					stale = false
+				}
+			}
 			if stale && storedOnly {
 				out.staleDailyThrough = target.Candle.Ts
 			} else if target.State != "Closed" || stale {
@@ -231,7 +244,7 @@ func lastKnownTradedSnapshotAcquired(ctx context.Context, d *Deps, market, axis,
 				// stale tails, the signed read verifies the refreshed file clock.
 				fresh, ok := refreshRetainedDaily(ctx, d, key, *target, now, stale)
 				if ok && stale {
-					fresh, ok = readRetained()
+					fresh, ok = readRetained(key)
 					ok = ok && !retainedFileObservation(fresh).Before(scope.end)
 				}
 				if ok {
