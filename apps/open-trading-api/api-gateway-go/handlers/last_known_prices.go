@@ -155,10 +155,20 @@ func lastKnownDailyCloseDTOContext(ctx context.Context, d *Deps, market, axis, c
 	if d != nil {
 		cache = d.projectionCloses
 	}
-	date, price, bars, reason := cache.observation(ctx, d, portfoliomodel.Holding{Market: market, Symbol: code, Exchange: exchange}, cacheAxis, end, requireDate, now)
+	date, price, bars, _, reason, providerFailed := cache.dailyObserved(ctx, d, portfoliomodel.Holding{Market: market, Symbol: code, Exchange: exchange}, cacheAxis, end, requireDate, false, now, true)
 	if reason != "" {
 		return lastKnownPriceDTO{}, false, reason
 	}
+	out, ok, reason := lastKnownDailyCloseFromRows(ctx, d, market, axis, code, end, requireDate, date, price, bars, now)
+	if providerFailed {
+		// Rows a provider-failure answer carried keep the existing value rules,
+		// but the lookup is reported as failed rather than as a normal answer.
+		reason = "history_provider_query_failed"
+	}
+	return out, ok, reason
+}
+
+func lastKnownDailyCloseFromRows(ctx context.Context, d *Deps, market, axis, code, end, requireDate, date string, price float64, bars []chartCacheBar, now time.Time) (lastKnownPriceDTO, bool, string) {
 	if filtered, value, ok := lastKnownAdmitDailyRows(d, market, axis, end, date, price, bars, now, true); ok {
 		date, price = filtered, value
 	} else {
@@ -208,6 +218,67 @@ func lastKnownDailyCloseDTOContext(ctx context.Context, d *Deps, market, axis, c
 		out.regularBars = bars
 	}
 	return out, true, ""
+}
+
+// A daily lookup that was sent and did not come back (transport/HTTP error or
+// the shared deadline), or that the core answered with provider-failure health,
+// is a failed query; an empty or unusable healthy answer is not.
+func lastKnownDailyLookupFailed(reason string) bool {
+	return reason == "history_cache_query_failed" || reason == "history_search_time_budget_exhausted" || reason == "history_provider_query_failed"
+}
+
+// The prior regular close once the per-poll daily observation is skipped. Its
+// two real sources compete by one rule: the stored canonical regular daily read
+// in this poll (adjusted, the same read lastKnownRegularBasis falls back to) and
+// the confirmed lookup made once per symbol per trading day (the per-poll
+// observation's provider answer, without asking again every poll). Only closed,
+// settled, traded rows are candidates. The newer trading date wins; on the same
+// date the later-obtained data wins: the store's write time against the lookup
+// time; a stored answer without a write time counts from when it was read (a
+// cached reuse keeps its original read time). The store is read after the
+// lookup, so an equal clock means the store read came later.
+// A new trading date has its own confirmed lookup, so yesterday's is not held.
+func lastKnownSkippedPriorRegular(ctx context.Context, d *Deps, market, axis, code, referenceDate string, now time.Time) ([]chartCacheBar, string) {
+	var confirmed *chartCacheBar
+	var obtained time.Time
+	reason := "history_cache_unavailable"
+	if cacheAxis, end, exchange, valid := lastKnownDailySource(d, market, axis, code, "", now); valid {
+		var cache *projectionCloseCache
+		if d != nil {
+			cache = d.projectionCloses
+		}
+		var bars []chartCacheBar
+		var providerFailed bool
+		_, _, bars, obtained, reason, providerFailed = cache.dailyObserved(ctx, d, portfoliomodel.Holding{Market: market, Symbol: code, Exchange: exchange}, cacheAxis, end, "", false, now, false)
+		if reason == "" {
+			confirmed = lastKnownPriorRegularBar(bars, referenceDate, now)
+		}
+		if providerFailed {
+			reason = "history_provider_query_failed" // rows it carried stay candidates; the lookup still failed
+		}
+	}
+	regular := "regular"
+	if market == "kr" {
+		regular = "krx"
+	}
+	var stored *chartCacheBar
+	var storedAt time.Time
+	if response, acquired, ok := lastKnownTradedSnapshotAcquired(ctx, d, market, regular, code, "D", referenceDate, now, true); ok {
+		stored, storedAt = lastKnownPriorRegularBar(response.Bars, referenceDate, now), acquired
+		if response.CacheObservedAt != nil {
+			if at, err := time.Parse(time.RFC3339Nano, *response.CacheObservedAt); err == nil {
+				storedAt = at
+			}
+		}
+	}
+	chosen := confirmed
+	if stored != nil && (confirmed == nil || stored.Candle.Ts > confirmed.Candle.Ts || stored.Candle.Ts == confirmed.Candle.Ts && !storedAt.Before(obtained)) {
+		chosen = stored
+	}
+	if chosen == nil {
+		return nil, reason
+	}
+	return []chartCacheBar{*chosen}, reason
 }
 
 func lastKnownDailySource(d *Deps, market, axis, code, exchange string, now time.Time) (string, string, string, bool) {
@@ -680,7 +751,45 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		}
 	}
 	dailyCloseReason := ""
-	if withDaily && dailyAxis != "" && !(closed && d != nil && d.RetainedHistory != nil) {
+	axes := lastKnownPriceAxes(market)
+	liveAxis := map[string]string{"kr": live.FeedMode, "us": live.SessionCode}[market]
+	liveAxisKnown := false
+	for _, known := range axes {
+		liveAxisKnown = liveAxisKnown || known == liveAxis
+	}
+	var liveValue *lastKnownPriceDTO
+	if liveAxisKnown && live.Code == code && live.Present && finiteQuoteNumber(live.Price) && live.Price > 0 && formatLastKnownDate(live.Date) != "" && lastKnownQuoteMatches(live, market, liveAxis) {
+		value := lastKnownLiveDTO(live, market, liveAxis)
+		if !live.FromTradingDay(now) || live.RecvTs <= 0 || now.Sub(time.UnixMilli(live.RecvTs)) > domesticFeedStatusFreshness || time.UnixMilli(live.RecvTs).After(now.Add(5*time.Second)) {
+			value.Kind = "snapshot"
+			value.Source = "feed_snapshot"
+			value.StaleReason = "last_observation"
+		}
+		liveValue = &value
+	}
+	// An open axis whose requested-axis trade is fresh by the same display rule
+	// that ranks it against a daily observation (actual trade time, same trading
+	// date) always wins that ranking, so the per-poll daily observation (a broker
+	// query; US g3204 is throttled to one call/s) cannot change the answer.
+	// The prior regular close it supplied comes from lastKnownSkippedPriorRegular.
+	var skippedBars []chartCacheBar
+	skipDaily, useSkipped := false, false
+	if withDaily && dailyAxis != "" && liveValue != nil && liveValue.Kind == "live_tick" && liveAxis == axis && !closed && open && known && lastKnownDisplayFresh(*liveValue, now, lastKnownPollInterval(ctx)) {
+		if _, end, _, valid := lastKnownDailySource(d, market, dailyAxis, code, "", now); valid && liveValue.PriceDate == end {
+			skipDaily = true
+		}
+	}
+	if skipDaily {
+		// A stored raw prior regular bar decides, as before, when the newest raw
+		// row before the reference date is eligible. Raw rows without one (only
+		// the forming current day, an unverified or not-yet-final newest prior) do
+		// not: the skipped query's regular rows then come from stored vs confirmed.
+		referenceDate := lastKnownReferenceTradingDate(*liveValue)
+		if (market == "us" || axis == "krx") && (!regularRowsLoaded || lastKnownNewestPriorRegularBar(regularRows, referenceDate, now) == nil) {
+			useSkipped = true
+			skippedBars, dailyCloseReason = lastKnownSkippedPriorRegular(ctx, d, market, dailyAxis, code, referenceDate, now)
+		}
+	} else if withDaily && dailyAxis != "" && !(closed && d != nil && d.RetainedHistory != nil) {
 		value, ok, reason := lastKnownDailyCloseDTOContext(ctx, d, market, dailyAxis, code, "", "", now)
 		dailyCloseReason = reason
 		if ok {
@@ -694,20 +803,8 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		selected = retained
 	}
 
-	axes := lastKnownPriceAxes(market)
-	liveAxis := map[string]string{"kr": live.FeedMode, "us": live.SessionCode}[market]
-	liveAxisKnown := false
-	for _, known := range axes {
-		liveAxisKnown = liveAxisKnown || known == liveAxis
-	}
-
-	if liveAxisKnown && live.Code == code && live.Present && finiteQuoteNumber(live.Price) && live.Price > 0 && formatLastKnownDate(live.Date) != "" && lastKnownQuoteMatches(live, market, liveAxis) {
-		value := lastKnownLiveDTO(live, market, liveAxis)
-		if !live.FromTradingDay(now) || live.RecvTs <= 0 || now.Sub(time.UnixMilli(live.RecvTs)) > domesticFeedStatusFreshness || time.UnixMilli(live.RecvTs).After(now.Add(5*time.Second)) {
-			value.Kind = "snapshot"
-			value.Source = "feed_snapshot"
-			value.StaleReason = "last_observation"
-		}
+	if liveValue != nil {
+		value := *liveValue
 		if selected == nil || after(value, *selected) {
 			if selected != nil {
 				value.regularBars = selected.regularBars
@@ -745,7 +842,9 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		value := lastKnownUnavailableDTO(market, code, axis, reason)
 		selected = &value
 	}
-	if regularRowsLoaded {
+	if useSkipped {
+		selected.regularBars = skippedBars
+	} else if regularRowsLoaded {
 		selected.regularBars = regularRows
 	}
 	{
@@ -762,7 +861,7 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		}
 	}
 	lastKnownApplyRequestMetadata(d, selected, market, axis, now)
-	selected.QueryFailed = readFailed || selected.QueryFailed || state.failed || ctx.Err() != nil
+	selected.QueryFailed = readFailed || selected.QueryFailed || state.failed || ctx.Err() != nil || lastKnownDailyLookupFailed(dailyCloseReason)
 	selected.DisplayOnly = true
 	selected.DailyCloseReason = dailyCloseReason
 	lastKnownCacheClosed(ctx, d, market, axis, code, *selected, now)

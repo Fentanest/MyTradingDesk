@@ -468,6 +468,7 @@ func TestKISReceiveActivatesAtAckAndPublishesWithSource(t *testing.T) {
 	store := newObservationStore()
 	bus := &RedisBus{rdb: rdb, roller: newMinuteRollerWithObservations(rdb, store), observations: store}
 	bus.AttachWriterAuthority(authority)
+	configureTestLegacyCandleDefault(bus.roller)
 	shard := kisTestShard([]Symbol{symbol}, false)
 	shard.bus = bus
 	writers, err := newWriterGeneration(ctx, authority, shard)

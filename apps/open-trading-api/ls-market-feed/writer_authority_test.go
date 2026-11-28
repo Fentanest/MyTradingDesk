@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -44,10 +45,35 @@ func TestWriterAuthorityRequiresExplicitInitialization(t *testing.T) {
 func cleanupAuthorityRedis(t *testing.T, rdb *redis.Client, extra ...string) {
 	t.Helper()
 	keys := append([]string{writerAuthorityRedisRoot, writerAuthorityRedisActive, writerAuthorityRedisIncarnation}, extra...)
-	if err := rdb.Del(context.Background(), keys...).Err(); err != nil {
+	cleanup := func() error {
+		scoped := append([]string(nil), keys...)
+		for _, key := range extra {
+			symbol := ""
+			for _, prefix := range []string{"md:candle:", "md:last:", "md:orderbook:"} {
+				if strings.HasPrefix(key, prefix) {
+					symbol = strings.TrimSuffix(strings.TrimPrefix(key, prefix), ":1m")
+					break
+				}
+			}
+			if symbol == "" || strings.ContainsAny(symbol, ":*?[]\\") {
+				continue
+			}
+			iter := rdb.Scan(context.Background(), 0, "md:candle:*:*:"+strings.ToUpper(symbol)+":*:1m", 100).Iterator()
+			for iter.Next(context.Background()) {
+				scoped = append(scoped, iter.Val())
+			}
+			if err := iter.Err(); err != nil {
+				return err
+			}
+		}
+		return rdb.Del(context.Background(), scoped...).Err()
+	}
+	if err := cleanup(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = rdb.Del(context.Background(), keys...).Err() })
+	// Some crash fixtures deliberately close this client before teardown.
+	// Preserve the existing best-effort teardown; setup still fails on errors.
+	t.Cleanup(func() { _ = cleanup() })
 }
 
 func authorityTestSink(code string) WriterSink {
@@ -984,9 +1010,13 @@ func TestWriterAuthorityLateCallbackCannotMutateNewOwner(t *testing.T) {
 	if outcome, err := bus.publishTickAuthorized(ctx, oldSnap, observationRef{}, oldReceipt); outcome != WriterRejectedRetired || !errors.Is(err, errWriterRetired) {
 		t.Fatalf("late old callback: outcome=%s err=%v", outcome, err)
 	}
+	stateKey, err := roller.rollerStateKey(code, newReceipt)
+	if err != nil {
+		t.Fatal(err)
+	}
 	roller.mu.Lock()
-	current := *roller.cur[code]
-	capture := roller.captureAuthority[code]
+	current := *roller.cur[stateKey]
+	capture := roller.captureAuthority[stateKey]
 	roller.mu.Unlock()
 	if !current.authority.same(newReceipt) || current.Open != 200 || current.Cls != 200 || current.Vol != 2 {
 		t.Fatalf("late callback changed new owner bar: %+v", current)

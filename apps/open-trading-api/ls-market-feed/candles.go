@@ -162,6 +162,7 @@ type minuteBar struct {
 	observation   observationRef
 	observedTrade bool
 	authority     WriterReceipt
+	clockClosed   bool // local publication state; never a source/coverage assertion
 }
 
 // 봉 쓰기 판정 결과. Lua 스크립트의 첫 분기와 1:1 대응한다.
@@ -348,6 +349,8 @@ type MinuteRoller struct {
 	rdb              *redis.Client
 	authority        *WriterAuthority
 	mu               sync.Mutex
+	closedMinutes    map[string]closedMinute
+	boundaries       map[string]minuteBoundary
 	cur              map[string]*minuteBar
 	captureStartedAt map[string]time.Time
 	captureAuthority map[string]WriterReceipt
@@ -365,10 +368,11 @@ type MinuteRoller struct {
 	// 봉이 버려진 횟수. 경고는 키별 분당 1회로 눌러 놓았기 때문에, 로그만으로는
 	// "몇 개나 버려졌는가"를 셀 수 없다. 전종목 구독처럼 유량을 크게 올리는
 	// 변경에서는 이 수가 0 인지로만 봉의 무결성을 말할 수 있다.
-	drops        atomic.Int64
-	observations *observationStore
-	flushMu      sync.Mutex
-	flushSeq     map[string]uint64
+	legacySelector candleLegacySelector
+	drops          atomic.Int64
+	observations   *observationStore
+	flushMu        sync.Mutex
+	flushSeq       map[string]uint64
 }
 
 func NewMinuteRoller(rdb *redis.Client) *MinuteRoller {
@@ -376,8 +380,8 @@ func NewMinuteRoller(rdb *redis.Client) *MinuteRoller {
 }
 
 func newMinuteRollerWithObservations(rdb *redis.Client, observations *observationStore) *MinuteRoller {
-	return &MinuteRoller{
-		rdb: rdb, cur: make(map[string]*minuteBar),
+	r := &MinuteRoller{
+		rdb: rdb, cur: make(map[string]*minuteBar), boundaries: make(map[string]minuteBoundary), closedMinutes: make(map[string]closedMinute),
 		captureStartedAt: make(map[string]time.Time),
 		captureAuthority: make(map[string]WriterReceipt),
 		lastPublishedAt:  make(map[string]time.Time),
@@ -386,6 +390,10 @@ func newMinuteRollerWithObservations(rdb *redis.Client, observations *observatio
 		flushSeq:         make(map[string]uint64),
 		observations:     observations,
 	}
+	if observations != nil {
+		observations.MarkCandleDiscardTrackingReady()
+	}
+	return r
 }
 
 func (r *MinuteRoller) captureCoverageLocked(shcode string, bucketTs int64) string {
@@ -393,8 +401,12 @@ func (r *MinuteRoller) captureCoverageLocked(shcode string, bucketTs int64) stri
 }
 
 func (r *MinuteRoller) captureCoverageWithAuthorityLocked(shcode string, bucketTs int64, receipt WriterReceipt) string {
-	started, ok := r.captureStartedAt[shcode]
-	startedAuthority := r.captureAuthority[shcode]
+	stateKey, err := r.rollerStateKey(shcode, receipt)
+	if err != nil {
+		return "partial"
+	}
+	started, ok := r.captureStartedAt[stateKey]
+	startedAuthority := r.captureAuthority[stateKey]
 	ownerMatches := (!receipt.valid() && !startedAuthority.valid()) || receipt.same(startedAuthority)
 	if ok && ownerMatches && !started.After(time.Unix(bucketTs, 0)) {
 		return "complete"
@@ -418,14 +430,18 @@ func (r *MinuteRoller) markCaptureStart(ctx context.Context, shcode string, star
 		return
 	}
 	_ = ctx
+	stateKey, err := r.rollerStateKey(shcode, receipt)
+	if err != nil {
+		return
+	}
 	r.mu.Lock()
-	r.captureStartedAt[shcode] = startedAt
-	r.captureAuthority[shcode] = receipt
-	if current := r.cur[shcode]; current != nil && startedAt.After(time.Unix(current.Ts, 0)) {
+	r.captureStartedAt[stateKey] = startedAt
+	r.captureAuthority[stateKey] = receipt
+	if current := r.cur[stateKey]; current != nil && current.Finality != "final" && startedAt.After(time.Unix(current.Ts, 0)) {
 		current.CaptureCoverage = "partial"
 		current.Finality = "forming"
 		// Force the first post-ACK tick through the persistence throttle.
-		r.lastPublishedAt[shcode] = time.Time{}
+		r.lastPublishedAt[stateKey] = time.Time{}
 	}
 	r.mu.Unlock()
 }
@@ -449,23 +465,38 @@ func (r *MinuteRoller) closeOwner(ctx context.Context, receipt WriterReceipt) {
 		return
 	}
 	code := receipt.Sink.Symbol
+	stateKey, err := r.rollerStateKey(code, receipt)
+	if err != nil {
+		return
+	}
 	r.mu.Lock()
-	if receipt.same(r.captureAuthority[code]) {
-		delete(r.captureStartedAt, code)
-		delete(r.captureAuthority, code)
+	if receipt.same(r.captureAuthority[stateKey]) {
+		delete(r.captureStartedAt, stateKey)
+		delete(r.captureAuthority, stateKey)
 	}
 	var closing *minuteBar
-	if current := r.cur[code]; current != nil && receipt.same(current.authority) {
+	if current := r.cur[stateKey]; current != nil && receipt.same(current.authority) {
 		copy := *current
-		copy.CaptureCoverage, copy.Finality = "partial", "forming"
+		if current.Finality != "final" {
+			copy.CaptureCoverage, copy.Finality = "partial", "forming"
+		}
 		closing = &copy
-		delete(r.cur, code)
-		delete(r.lastPublishedAt, code)
-		delete(r.lastPublishedTs, code)
+		delete(r.cur, stateKey)
+		delete(r.lastPublishedAt, stateKey)
+		delete(r.lastPublishedTs, stateKey)
 	}
+	id := boundaryIdentity(code, receipt)
+	failed := r.closedMinutes[id]
+	delete(r.closedMinutes, id)
+	delete(r.boundaries, id)
 	r.mu.Unlock()
+	if failed.bar.Ts != 0 && !failed.accepted && (closing == nil || failed.bar.Ts != closing.Ts) {
+		r.recordCandleDiscard(failed.bar.observation, receipt, time.Now(), "retired_uncommitted_minute")
+	}
 	if closing != nil {
-		r.flush(ctx, code, closing)
+		if !r.flush(ctx, code, closing) {
+			r.recordCandleDiscard(closing.observation, receipt, time.Now(), "owner_closed_before_persist")
+		}
 	}
 }
 
@@ -475,20 +506,26 @@ func (r *MinuteRoller) markCaptureGap(ctx context.Context, shcode string, gapAt 
 	}
 	_ = ctx
 	_ = gapAt
+	stateKey, err := r.rollerStateKey(shcode, receipt)
+	if err != nil {
+		return
+	}
 	r.mu.Lock()
-	_, exists := r.captureStartedAt[shcode]
-	startedAuthority := r.captureAuthority[shcode]
+	_, exists := r.captureStartedAt[stateKey]
+	startedAuthority := r.captureAuthority[stateKey]
 	ownerMatches := (!receipt.valid() && !startedAuthority.valid()) || receipt.same(startedAuthority)
 	if exists && ownerMatches {
-		delete(r.captureStartedAt, shcode)
-		delete(r.captureAuthority, shcode)
+		delete(r.captureStartedAt, stateKey)
+		delete(r.captureAuthority, stateKey)
 	}
-	if current := r.cur[shcode]; current != nil && ((!receipt.valid() && !current.authority.valid()) || receipt.same(current.authority)) {
-		current.CaptureCoverage = "partial"
-		current.Finality = "forming"
+	if current := r.cur[stateKey]; current != nil && ((!receipt.valid() && !current.authority.valid()) || receipt.same(current.authority)) {
+		if current.Finality != "final" {
+			current.CaptureCoverage = "partial"
+			current.Finality = "forming"
+		}
 		// Avoid one Redis round-trip per symbol during a mass reconnect. The first
 		// post-gap tick is forced through and publishes this partial marker.
-		r.lastPublishedAt[shcode] = time.Time{}
+		r.lastPublishedAt[stateKey] = time.Time{}
 	}
 	r.mu.Unlock()
 }
@@ -533,7 +570,11 @@ func (r *MinuteRoller) observeWithAuthorityAt(ctx context.Context, shcode string
 }
 
 func (r *MinuteRoller) observe(ctx context.Context, shcode string, price, vol float64, tickTime, observedAt time.Time, session string, owner observationRef, receipt WriterReceipt) {
-	if r == nil || r.rdb == nil || shcode == "" || price <= 0 {
+	if r == nil {
+		return
+	}
+	if r.rdb == nil || shcode == "" || price <= 0 {
+		r.recordCandleDiscard(owner, receipt, time.Now(), "invalid_candle_input")
 		return
 	}
 	ts := minuteTsKST(tickTime)
@@ -542,15 +583,20 @@ func (r *MinuteRoller) observe(ctx context.Context, shcode string, price, vol fl
 	// 흘러간다(그 뒤 결과는 candleFutureSlack 주석). 시각을 못 믿는 프레임이므로
 	// 수신 시각으로 바꿔 달지 않는다 — 잘못된 분 버킷은 세션 라벨까지 틀린다.
 	if !candleTsAcceptable(ts, time.Now()) {
-		r.drops.Add(1)
+		r.recordCandleDiscard(owner, receipt, time.Now(), "future_tick_rejected")
 		r.warnf("future-ts:"+shcode, "candle tick dropped (%s): 프레임 시각 %s 가 현재보다 미래다", shcode, tickTime.Format(time.RFC3339))
 		return
 	}
+	stateKey, err := r.rollerStateKey(shcode, receipt)
+	if err != nil {
+		r.recordCandleDiscard(owner, receipt, time.Now(), "invalid_candle_coordinate")
+		return
+	}
 	r.mu.Lock()
-	prev := r.cur[shcode]
+	prev := r.cur[stateKey]
 	authorityChanged := prev != nil && ((receipt.valid() && !prev.authority.same(receipt)) || (!receipt.valid() && prev.authority.valid()))
 	if prev == nil || prev.Ts != ts || authorityChanged {
-		if prev != nil {
+		if prev != nil && !prev.clockClosed {
 			bar := *prev
 			// A later minute observation closes the prior atom. A generation
 			// rotation inside the same minute does not prove the minute ended.
@@ -563,8 +609,9 @@ func (r *MinuteRoller) observe(ctx context.Context, shcode string, price, vol fl
 				bar.ObservedAt = observedAt.UTC().Format(time.RFC3339Nano)
 			}
 			r.mu.Unlock()
-			r.flush(ctx, shcode, &bar)
+			accepted := r.flush(ctx, shcode, &bar)
 			r.mu.Lock()
+			r.rememberClosedLocked(shcode, bar, accepted)
 		}
 		current := &minuteBar{
 			Ts: ts, Open: price, High: price, Low: price, Cls: price, Vol: vol, Sess: session,
@@ -579,9 +626,9 @@ func (r *MinuteRoller) observe(ctx context.Context, shcode string, price, vol fl
 		if !observedAt.IsZero() {
 			current.ObservedAt = observedAt.UTC().Format(time.RFC3339Nano)
 		}
-		r.cur[shcode] = current
-		r.lastPublishedAt[shcode] = time.Now()
-		r.lastPublishedTs[shcode] = ts
+		r.cur[stateKey] = current
+		r.lastPublishedAt[stateKey] = time.Now()
+		r.lastPublishedTs[stateKey] = ts
 		publish := *current
 		r.mu.Unlock()
 		r.flush(ctx, shcode, &publish)
@@ -594,6 +641,7 @@ func (r *MinuteRoller) observe(ctx context.Context, shcode string, price, vol fl
 		prev.Low = price
 	}
 	prev.Cls = price
+	prev.clockClosed = false
 	prev.Vol += vol
 	prev.observation = mergeObservationOwner(prev.observation, owner)
 	prev.observedTrade = true
@@ -605,12 +653,14 @@ func (r *MinuteRoller) observe(ctx context.Context, shcode string, price, vol fl
 	}
 	var publish *minuteBar
 	now := time.Now()
-	if r.lastPublishedTs[shcode] != prev.Ts || now.Sub(r.lastPublishedAt[shcode]) >= formingBarPublishInterval {
+	// Closed-minute corrections must not wait for another trade/timer.
+	// Only still-forming snapshots use the existing publication throttle.
+	if prev.Finality == "final" || r.lastPublishedTs[stateKey] != prev.Ts || now.Sub(r.lastPublishedAt[stateKey]) >= formingBarPublishInterval {
+		// A late frame can update a closed atom, but cannot reopen it.
 		copy := *prev
-		copy.Finality = "forming"
 		publish = &copy
-		r.lastPublishedAt[shcode] = now
-		r.lastPublishedTs[shcode] = prev.Ts
+		r.lastPublishedAt[stateKey] = now
+		r.lastPublishedTs[stateKey] = prev.Ts
 	}
 	r.mu.Unlock()
 	if publish != nil {
@@ -618,15 +668,15 @@ func (r *MinuteRoller) observe(ctx context.Context, shcode string, price, vol fl
 	}
 }
 
-func (r *MinuteRoller) flush(ctx context.Context, shcode string, bar *minuteBar) {
+func (r *MinuteRoller) flush(ctx context.Context, shcode string, bar *minuteBar) bool {
 	now := time.Now()
 	// 저장소로 들어가는 **단 하나의 관문**이라 여기서도 막는다. Observe 가 이미
 	// 걸러내지만, 이 불변식("키에 미래 ts 봉은 없다")은 호출자가 누구든 성립해야
 	// 한다 — 깨지는 순간 그 종목의 봉이 키 TTL 까지 무음으로 멈춘다.
 	if !candleTsAcceptable(bar.Ts, now) {
-		r.drops.Add(1)
+		r.recordCandleDiscard(bar.observation, bar.authority, now, "future_bar_rejected")
 		r.warnf("future-ts:"+shcode, "candle bar dropped (%s): ts=%d 가 현재(%d)보다 미래다", shcode, bar.Ts, now.Unix())
-		return
+		return false
 	}
 	if bar.authority.valid() {
 		r.flushMu.Lock()
@@ -646,21 +696,40 @@ func (r *MinuteRoller) flush(ctx context.Context, shcode string, bar *minuteBar)
 	}
 	payload, err := json.Marshal(bar)
 	if err != nil {
-		return
+		r.recordCandleDiscard(bar.observation, bar.authority, now, "candle_encoding_failed")
+		return false
 	}
-	keys := []string{candleKey(shcode)}
+	dataKeys, keyErr := r.candleDataKeys(shcode, bar.authority)
+	if keyErr != nil {
+		r.recordCandleDiscard(bar.observation, bar.authority, now, "invalid_candle_coordinate")
+		return false
+	}
+	keys := []string{dataKeys[0]}
 	args := []any{payload, bar.Ts, candleCutoff(bar.Ts, now), int64(candleKeyTTL / time.Second), candleMaxBars}
 	if bar.authority.valid() {
 		if r.authority == nil {
 			if r.observations != nil {
 				r.observations.MarkStoreResult(passiveStoreAuthorityUnavailable)
 			}
-			return
+			return false
 		}
 		keys = append(keys, writerAuthorityRedisRoot, writerAuthorityRedisActive, writerAuthorityRedisIncarnation)
 		args = append(args, bar.authority.Namespace, bar.authority.Sink.key(), bar.authority.Token, r.authority.incarnation)
 	}
 	res, err := candleFlushScript.Run(ctx, r.rdb, keys, args...).Slice()
+	if mode, _, _, _, ok := candleFlushResult(res); err == nil && ok && (mode == candleWriteAppend || mode == candleWriteUpdate) {
+		for _, mirror := range dataKeys[1:] {
+			mirrorKeys := append([]string(nil), keys...)
+			mirrorKeys[0] = mirror
+			mirrorResult, mirrorErr := candleFlushScript.Run(ctx, r.rdb, mirrorKeys, args...).Slice()
+			mirrorMode, _, _, _, mirrorOK := candleFlushResult(mirrorResult)
+			if mirrorErr != nil || !mirrorOK || (mirrorMode != candleWriteAppend && mirrorMode != candleWriteUpdate) {
+				r.warnf("legacy-mirror:"+shcode, "candle legacy mirror failed (%s): key=%s mode=%s err=%v", shcode, mirror, mirrorMode, mirrorErr)
+				res, err = mirrorResult, mirrorErr
+				break
+			}
+		}
+	}
 	if err != nil {
 		if r.observations != nil {
 			r.observations.MarkStoreResult(passiveStoreCommitUnknown)
@@ -671,14 +740,16 @@ func (r *MinuteRoller) flush(ctx context.Context, shcode string, bar *minuteBar)
 		if bar.authority.valid() && r.authority != nil {
 			r.authority.RecordFlush(bar.authority, *bar, WriterCommitUnknown)
 		}
-		return
+		return false
 	}
 	// `stale` 은 Lua 의 **정상 반환값**이라 위 err 검사에 걸리지 않는다. 그대로 두면
 	// "이 종목만 봉이 멈췄다"가 로그 한 줄 없이 진행된다 — 실제로 그게 이 경로의
 	// 가장 관측하기 어려운 실패였다. 꼬리 ts 를 함께 찍어 "늦게 온 봉"(정상, 샤드
 	// 재구성)과 "꼬리가 미래로 오염됨"(사고)을 한눈에 가르게 한다.
+	accepted := false
 	if mode, _, _, tailTs, ok := candleFlushResult(res); ok {
 		if mode == candleWriteAppend || mode == candleWriteUpdate {
+			accepted = true
 			if bar.authority.valid() && r.authority != nil {
 				r.authority.RecordFlush(bar.authority, *bar, WriterAccepted)
 			}
@@ -733,6 +804,7 @@ func (r *MinuteRoller) flush(ctx context.Context, shcode string, bar *minuteBar)
 			r.authority.RecordFlush(bar.authority, *bar, WriterCommitUnknown)
 		}
 	}
+	return accepted
 }
 
 // warnf 는 같은 키의 경고를 분당 1회만 남긴다.

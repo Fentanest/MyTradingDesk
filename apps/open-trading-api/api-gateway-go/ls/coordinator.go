@@ -25,7 +25,9 @@ type executeV2Request struct {
 	Cursor          string                      `json:"cursor,omitempty"`
 	Profile         string                      `json:"profile"`
 	ContinuationKey string                      `json:"continuation_key,omitempty"`
-	Body            map[string]any              `json:"body"`
+	// 0 이면 조정기 기본(조회 3회). 1 이면 이 요청의 증권사 물리 시도를 1회로 제한한다.
+	MaxPhysicalAttempts int            `json:"max_physical_attempts,omitempty"`
+	Body                map[string]any `json:"body"`
 }
 
 type executeV2Response struct {
@@ -56,7 +58,8 @@ func (c *Client) sign(body []byte) (string, error) {
 	return hex.EncodeToString(mac.Sum(nil)), nil
 }
 
-func (c *Client) executeV2(ctx context.Context, profile, tr, lane, cursor, continuationKey string, body map[string]any) (*executeV2Response, error) {
+// maxPhysical 이 1 이면 조정기의 증권사 재시도와 이 클라이언트의 조정기 재전송을 모두 끈다(실패는 실패 그대로).
+func (c *Client) executeV2(ctx context.Context, profile, tr, lane, cursor, continuationKey string, body map[string]any, maxPhysical int) (*executeV2Response, error) {
 	if c.coordinatorURL == "" {
 		return nil, fmt.Errorf("LS coordinator URL is required; standalone LS REST is disabled")
 	}
@@ -68,7 +71,7 @@ func (c *Client) executeV2(ctx context.Context, profile, tr, lane, cursor, conti
 	if cursor != "" {
 		logicalWorkID += ":" + cursor
 	}
-	encoded, err := json.Marshal(executeV2Request{ExecutionWindow: orderguard.WindowFromContext(ctx), RequestID: requestID, Caller: "api-gateway", TR: tr, Lane: lane, LogicalWorkID: logicalWorkID, Cursor: cursor, Profile: normalizeProfile(profile), ContinuationKey: continuationKey, Body: body})
+	encoded, err := json.Marshal(executeV2Request{ExecutionWindow: orderguard.WindowFromContext(ctx), RequestID: requestID, Caller: "api-gateway", TR: tr, Lane: lane, LogicalWorkID: logicalWorkID, Cursor: cursor, Profile: normalizeProfile(profile), ContinuationKey: continuationKey, MaxPhysicalAttempts: maxPhysical, Body: body})
 	if err != nil {
 		return nil, fmt.Errorf("LS coordinator v2 encode: %w", err)
 	}
@@ -78,7 +81,7 @@ func (c *Client) executeV2(ctx context.Context, profile, tr, lane, cursor, conti
 	}
 	order := isLSOrderTR(tr)
 	maxAttempts := 3
-	if order {
+	if order || maxPhysical == 1 {
 		maxAttempts = 1
 	}
 	var lastErr error

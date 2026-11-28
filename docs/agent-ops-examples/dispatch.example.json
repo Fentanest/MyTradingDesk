@@ -1,6 +1,7 @@
 {
   "task_id": "implementation-search-v1",
   "role": "implementation",
+  "model": "gpt-6.2-sol",
   "execution": "implementation",
   "workspace": "/ABSOLUTE/APPROVED/WORKTREE",
   "prompt_file": "/ABSOLUTE/WORKTREE/docs/jobs/todo/search-instruction.txt",

@@ -548,13 +548,14 @@ func feedModeAxis(feedMode string) string {
 
 // RedisBus publishes ticks/session/status to Redis.
 type RedisBus struct {
-	factsPublishMu sync.Mutex
-	rdb            *redis.Client
-	roller         *MinuteRoller
-	observations   *observationStore
-	lastKnown      *LastKnownWriter
-	lastKnownError string
-	authority      *WriterAuthority
+	defaultRealtime realtimeDefault
+	factsPublishMu  sync.Mutex
+	rdb             *redis.Client
+	roller          *MinuteRoller
+	observations    *observationStore
+	lastKnown       *LastKnownWriter
+	lastKnownError  string
+	authority       *WriterAuthority
 }
 
 func (b *RedisBus) AttachWriterAuthority(authority *WriterAuthority) {

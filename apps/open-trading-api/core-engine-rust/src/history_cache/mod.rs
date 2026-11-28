@@ -7,6 +7,7 @@ mod provider;
 mod segments;
 pub(crate) use segments::{Pin as HistoryCachePin,pin as pin_history_coordinate,set_owner as set_history_owner,status as history_cache_status};
 pub(crate) mod after_window;
+mod window_observation;
 pub(crate) mod revalidation;
 mod minute_display;
 pub(crate) mod traded_snapshot;
@@ -220,6 +221,8 @@ pub struct Response {
     /// File observation time for readonly display snapshots; never a trade clock.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_observed_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_observation: Option<window_observation::Revision>,
     pub bars: Vec<Bar>,
     /// Last provider observations for charts only. Never strategy input and
     /// never evidence that an overlap or missing interval has been verified.
@@ -481,6 +484,7 @@ impl Response {
             source: if r.key.market == "kr" { "KIS" } else { "LS" }.into(),
             as_of: r.as_of,
             cache_observed_at: None,
+            window_observation: None,
             bars: vec![],
             display_bars: vec![],
             minute_display: None,

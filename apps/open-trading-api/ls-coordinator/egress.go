@@ -43,6 +43,7 @@ func officialTRContracts() map[string]trContract {
 		"t2111": "/futureoption/market-data", "t2112": "/futureoption/market-data", "t2424": "/futureoption/market-data", "t8434": "/futureoption/market-data", "t9943": "/futureoption/market-data",
 		"t1405": "/stock/market-data", "t1752": "/stock/exchange", "t1101": "/stock/market-data", "t1102": "/stock/market-data", "t3320": "/stock/investinfo", "t3518": "/stock/investinfo", "t3521": "/stock/investinfo",
 		"t1665": "/stock/chart", "t8412": "/stock/chart", "t8451": "/stock/chart", "t8452": "/stock/chart", "g3101": "/overseas-stock/market-data", "g3104": "/overseas-stock/market-data", "g3106": "/overseas-stock/market-data", "g3190": "/overseas-stock/market-data",
+		"g3102": "/overseas-stock/market-data", "t8454": "/stock/market-data",
 		"t9945": "/stock/market-data", "t1926": "/stock/etc", "t1927": "/stock/etc", "t1941": "/stock/etc", "t8430": "/stock/etc", "t8436": "/stock/etc",
 		"t1901": "/stock/etf", "t1904": "/stock/etf", "t1950": "/stock/elw", "t1971": "/stock/elw",
 		"CSPAQ12200": "/stock/accno", "t0424": "/stock/accno", "t0425": "/stock/accno", "CSPAT00601": "/stock/order", "CSPAT00701": "/stock/order", "CSPAT00801": "/stock/order",
