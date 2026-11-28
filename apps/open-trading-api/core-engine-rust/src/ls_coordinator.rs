@@ -110,6 +110,8 @@ struct WsTokenRequest<'a> {
     profile: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     rejected_token: Option<&'a str>,
+    ws_session_schema_version: u32,
+    process_boot_id: &'a str,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -187,6 +189,13 @@ impl Client {
             secret: Arc::new(vec![b'x'; 32]),
             sequence: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_core_fixture(base:String)->Self {
+        let mut client=Self::test_fixture(base);
+        client.caller="core-engine".into();
+        client
     }
 
     pub fn from_env() -> Option<Self> {
@@ -352,27 +361,37 @@ impl Client {
         Err(anyhow!("LS coordinator execute retries exhausted for {tr}"))
     }
 
+    pub(crate) fn caller(&self) -> &str { &self.caller }
+
+    async fn signed_socket_post(&self,path:&str,encoded:Vec<u8>)->Result<reqwest::Response> {
+        let mut mac=Hmac::<Sha256>::new_from_slice(&self.secret).map_err(|_|anyhow!("LS coordinator HMAC secret invalid"))?;
+        mac.update(&encoded);
+        self.http.post(format!("{}{path}",self.base)).header("content-type","application/json")
+            .header("X-LS-Signature",hex::encode(mac.finalize().into_bytes())).body(encoded)
+            .send().await.context("LS coordinator signed socket control")
+    }
+
+    pub(crate) async fn socket_session_rpc(&self,request:&Value)->Result<(bool,Value)> {
+        let encoded=serde_json::to_vec(request).context("LS socket reservation encode")?;
+        let response=self.signed_socket_post("/v2/ws-sessions",encoded).await?;
+        let success=response.status().is_success();
+        let value=response.json::<Value>().await.context("LS socket reservation response")?;
+        Ok((success,value))
+    }
+
     /// Secret feedback is signed in the existing request body, never logged.
     /// The coordinator invalidates only its matching token generation (CAS).
     pub async fn ws_token_after_rejection(&self, rejected_token: Option<&str>) -> Result<String> {
+        let boot = crate::ls_socket_sessions::process_boot_id().map_err(anyhow::Error::msg)?;
         let request = WsTokenRequest {
             caller: &self.caller,
             profile: "prod",
             rejected_token,
+            ws_session_schema_version: 1,
+            process_boot_id: boot,
         };
         let encoded = serde_json::to_vec(&request).context("LS coordinator ws-token encode")?;
-        let mut mac = Hmac::<Sha256>::new_from_slice(&self.secret)
-            .map_err(|_| anyhow!("LS coordinator HMAC secret invalid"))?;
-        mac.update(&encoded);
-        let response = self
-            .http
-            .post(format!("{}/v2/ws-token", self.base))
-            .header("content-type", "application/json")
-            .header("X-LS-Signature", hex::encode(mac.finalize().into_bytes()))
-            .body(encoded)
-            .send()
-            .await
-            .context("LS coordinator ws-token")?;
+        let response = self.signed_socket_post("/v2/ws-token", encoded).await.context("LS coordinator ws-token")?;
         let status = response.status();
         let text = response
             .text()

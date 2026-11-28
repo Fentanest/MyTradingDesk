@@ -38,7 +38,7 @@ func tokenRecoveryCoordinator(t *testing.T, mode string) (*atomic.Int64, *atomic
 			return
 		}
 		var request map[string]any
-		if r.URL.Path != "/v2/ws-token" || json.Unmarshal(body, &request) != nil || request["caller"] != "ls-market-feed" || request["profile"] != "prod" || len(request) != 3 || (mode != "new-rejected" && request["rejected_token"] != "fixture-old") {
+		if r.URL.Path != "/v2/ws-token" || json.Unmarshal(body, &request) != nil || request["caller"] != "ls-market-feed" || request["profile"] != "prod" || len(request) != 5 || request["ws_session_schema_version"] != float64(1) || request["process_boot_id"] == "" || (mode != "new-rejected" && request["rejected_token"] != "fixture-old") {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}

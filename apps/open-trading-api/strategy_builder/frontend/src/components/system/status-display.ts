@@ -1,3 +1,6 @@
+import type { SystemSocketReservations } from "@/lib/api/system-status";
+import { formatKstTimestamp } from "@/lib/markets/shared/desk-format";
+
 export function systemStateLabel(state?: string | null): string {
   // Feed startup states and gateway probes, including downstream readiness.
   // An unknown state cannot be treated as a normal startup wait.
@@ -124,4 +127,21 @@ export function systemHeaderState(
   if (credentialFailureCount(credentials, now) > 0) return "unhealthy";
   if (feedState === "degraded") return "degraded";
   return status;
+}
+
+
+/** Stable reservation facts: wall-clock age and the enclosing probe time do not alter this line. */
+export function socketReservationSummary(value?: SystemSocketReservations): string {
+  if (!value || value.state === "unconfirmed") return "LS 연결 예약 상태 미확인";
+  const last = value.last_observed;
+  const count = last?.complete ? `${last.occupied}/${last.limit}` : "수 미확인";
+  const phase: Record<string, string> = {
+    boot_unconfirmed: "기동 확인 대기", registered: "예약 전", reserve_pending: "예약 확인 대기",
+    reserved: "사용 중", released: "반환 확인", release_pending: "반환 미확인",
+    close_unconfirmed: "종료 확인 대기", unavailable: "새 예약 불가",
+  };
+  const label = !last?.complete && !["release_pending", "close_unconfirmed", "unavailable"].includes(value.state)
+    ? "기동 확인 대기" : phase[value.state] ?? "상태 미확인";
+  const observed = last?.observed_at ? formatKstTimestamp(last.observed_at, { date: true, seconds: true }) : "—";
+  return `LS 연결 예약 ${count} · ${label} · 마지막 관측 ${observed}`;
 }
