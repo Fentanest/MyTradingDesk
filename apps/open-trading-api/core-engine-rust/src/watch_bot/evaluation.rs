@@ -91,8 +91,7 @@ pub(super) fn protection_order_gate(
     }
 }
 
-/// The production submission path and harness share this gate AND intent
-/// creation boundary. A failed/unknown cancellation cannot create an intent.
+#[cfg(test)]
 pub(super) fn protected_live_intent(
     row: &mut WatchBotStockRuntime,
     cancellation: Option<super::protect_ledger::StopCancelResult>,
@@ -733,6 +732,21 @@ impl WatchBotManager {
             &mut updated, execution_settings.paper_starting_cash,
             balance_summary.as_ref(), account_has_holdings,
         );
+        use super::model::broker_stop::{self, Phase};
+        let stop_cycle = broker_stop::Cycle {
+            gateway: super::gateway::StopGateway {
+                state: &state, user_id, mode, provider: &execution_provider, profile: &execution_profile,
+                account: &execution_account, job_id,
+            },
+            workspace_kind, money, costs: &execution_settings.costs,
+        };
+        if !updated.config.dry_run {
+            for mut row in updated.stocks.clone() {
+                let allow_restore = !kill_switch && snapshot.runtime.status != "halted";
+                stop_cycle.reconcile_resting(self, &mut updated, &mut expected_revision, &mut row).await?;
+                stop_cycle.recover(self, &mut updated, &mut expected_revision, &mut row, allow_restore).await?;
+            }
+        }
         let mut close_transition = None::<(WatchBotRuntimeEventEnvelope, u64)>;
         let fills_before = updated.fills.clone();
         if !updated.config.dry_run {
@@ -1603,33 +1617,16 @@ impl WatchBotManager {
                 } else {
                     None
                 };
-                // B2 OCO: 포지션이 비면(스톱 체결 또는 외부 청산) 잔류 브로커 스톱을 취소·해제.
-                // 취소 실패/불명은 참조를 보존하고 다음 주기에 재시도한다. 고아 스톱이 재진입 시
-                // 공매도로 발동하는 사고를 막는다.
-                if decision_holding_qty == 0
+                // An orphan cancellation uses the same journal and proof,
+                // but carries no decision-input expiry.
+                if !updated.config.dry_run && decision_holding_qty == 0
                     && super::protect_ledger::mismatch(&updated, &stock_code).is_none()
-                    && (row.broker_stop_order_no.is_some() || row.broker_stop_org_no.is_some())
+                    && row.broker_stop_order_no.is_some()
                 {
-                    if let Some(ono) = row.broker_stop_order_no.clone() {
-                        if execution_provider == "kis" {
-                            n18_kis_credentials(&state, execution_mode_enum, &mut kis_creds)
-                                .await?;
-                        }
-                        let cancellation = cancel_broker_stop_any(
-                            &state,
-                            &execution_provider,
-                            &execution_profile,
-                            execution_mode_enum,
-                            user_id,
-                            kis_creds.as_ref(),
-                            kis_account.as_ref(),
-                            &row.code,
-                            &ono,
-                            row.broker_stop_org_no.clone().unwrap_or_default(),
-                        )
-                        .await;
-                        if !super::protect_ledger::accept_stop_cancel(row, cancellation) { continue; }
+                    if row.broker_stop_protection.as_ref().is_none_or(|state| !state.blocks_new_intents()) {
+                        stop_cycle.cancel(self, &mut updated, &mut expected_revision, row, "", 0, true).await?;
                     }
+                    continue;
                 }
                 row.pending_qty = Some(pending_qty);
                 let holding = holdings_map.get(&normalized_code);
@@ -3311,31 +3308,36 @@ impl WatchBotManager {
                         quantity = quantity.min(approved);
                     }
                 }
-                // Cancel only a candidate that passed every local/approval gate.
-                let mut stop_cancellation = None;
-                if matches!(candidate.side, Side::Sell) && row.broker_stop_order_no.is_some() {
-                    if let Some(ono) = row.broker_stop_order_no.clone() {
-                        if execution_provider == "kis" {
-                            n18_kis_credentials(&state, execution_mode_enum, &mut kis_creds)
-                                .await?;
-                        }
-                        let cancellation = cancel_broker_stop_any(
-                            &state,
-                            &execution_provider,
-                            &execution_profile,
-                            execution_mode_enum,
-                            user_id,
-                            kis_creds.as_ref(),
-                            kis_account.as_ref(),
-                            &row.code,
-                            &ono,
-                            row.broker_stop_org_no.clone().unwrap_or_default(),
-                        )
-                        .await;
-                        stop_cancellation = Some(cancellation);
+                let mut protected_deadline = None;
+                if matches!(candidate.side, Side::Sell) && row.broker_stop_order_no.is_some()
+                    && row.broker_stop_protection.as_ref().is_none_or(|state| !state.blocks_new_intents())
+                {
+                    let deadline = candle_inputs.valid_until(
+                        &state.data_root, &candidate.stock_code, candle_session, super::order_candle_guard::now(),
+                    )?;
+                    stop_cycle.cancel(self, &mut updated, &mut expected_revision, row, &candidate.signal_key, deadline, false).await?;
+                    stop_cycle.recover(self, &mut updated, &mut expected_revision, row, false).await?;
+                    if row.broker_stop_protection.as_ref().is_none_or(|stop| stop.phase != Phase::Ready) {
+                        continue;
                     }
                 }
-                let Some(mut intent) = protected_live_intent(row, stop_cancellation, |row| new_live_order_intent(
+                if let Some(stop) = row.broker_stop_protection.as_ref().filter(|stop| stop.blocks_new_intents()) {
+                    if !matches!(candidate.side, Side::Sell) || stop.phase != Phase::Ready
+                        || stop.signal_key != candidate.signal_key
+                    {
+                        continue;
+                    }
+                    let Some(cancelled_quantity) = stop.owner_ack.as_ref().and_then(|ack| ack.cancelled_quantity)
+                    else { continue; };
+                    let owned = super::ownership::owned_quantity_for_symbol(&updated, &row.code, money);
+                    quantity = quantity.min(cancelled_quantity).min(owned);
+                    if quantity == 0 { continue; }
+                    protected_deadline = Some(stop.input_valid_until_utc);
+                }
+                if matches!(candidate.side, Side::Sell) && row.broker_stop_order_no.is_some() {
+                    continue;
+                }
+                let mut intent = new_live_order_intent(
                     row,
                     candidate.side,
                     quantity,
@@ -3362,7 +3364,7 @@ impl WatchBotManager {
                         .unwrap_or_default(),
                     note.clone(),
                     candidate.graph_state_updates.clone(),
-                )) else { continue; };
+                )?;
                 super::protect_ledger::reserve(&mut intent.fill, money);
                 super::protect_ledger::copy_runtime_projection(&mut updated, row);
                 // Persist the latch/cursor and slot in the same pre-send intent boundary.
@@ -3371,6 +3373,25 @@ impl WatchBotManager {
                     .client_intent_id
                     .clone()
                     .ok_or_else(|| "주문 식별번호가 없어 주문을 보내지 않았습니다".to_string())?;
+                let mut protected_order = None;
+                if let Some(deadline) = protected_deadline {
+                    let stop = row.broker_stop_protection.as_mut().ok_or("보호 주문 상태 미확인")?;
+                    let scope = stop_cycle.gateway.scope(&row.code, &stop.trading_date);
+                    let command = serde_json::json!({
+                        "operation_id": intent_id, "scope": scope, "symbol": row.code,
+                        "trading_date": stop.trading_date, "purpose": "decision_input",
+                        "cancel_operation_id": stop.cancel_operation_id, "owner_ack": stop.owner_ack,
+                        "input_valid_until_utc": deadline, "quantity": quantity,
+                        "side": "SELL", "order_type": submission.order_type(),
+                        "limit_price": if order_is_limit { limit_price.round().max(1.0) as u64 } else { 0 },
+                        "venue": explicit_domestic_venue.as_ref().map(|choice| choice.0.as_str()),
+                    });
+                    stop_cycle.register(&command, &intent_id, &scope).await?;
+                    protected_order = Some(command);
+                    stop.phase = Phase::ExitPending;
+                    stop.exit_attempt_id = Some(intent_id.clone());
+                    intent.fill.cancel_operation_id = Some(stop.cancel_operation_id.clone());
+                }
                 expected_revision = self
                     .persist_live_order_intent(
                         &state.data_root,
@@ -3394,7 +3415,14 @@ impl WatchBotManager {
                 let _transport_stage = enter(Stage::OrderTransport);
                 let live_order = super::order_candle_guard::send(
                     &state.data_root, &candidate.stock_code, candle_session, &candle_inputs,
-                    async { if execution_capabilities.submit == super::execution_policy::OrderAdapter::GatewayOverseas {
+                    async {
+                    if let Some(command) = protected_order {
+                        if super::order_candle_guard::now().timestamp() >= protected_deadline.unwrap_or_default() {
+                            return Err(super::order_candle_guard::expired_denial());
+                        }
+                        return stop_cycle.gateway.dispatch("decision_input", command).await;
+                    }
+                    if execution_capabilities.submit == super::execution_policy::OrderAdapter::GatewayOverseas {
                     submit_gateway_overseas_order(
                         &state.data_root,
                         &state.http,
@@ -3498,6 +3526,9 @@ impl WatchBotManager {
                                 broker_org_no.as_deref(),
                             )
                             .await?;
+                        if let Some(stop) = row.broker_stop_protection.as_mut().filter(|stop| stop.exit_attempt_id.as_ref() == Some(&intent_id)) {
+                            broker_stop::exit_disposition(stop, None, expected_revision);
+                        }
                         bind_live_order_intent(&mut updated.fills, &intent_id, &order_id)?;
                         if let Some(fill) = updated
                             .fills
@@ -3565,7 +3596,9 @@ impl WatchBotManager {
                                                 prod,
                                                 &candidate.stock_code,
                                                 quantity,
-                                                stop.round().max(1.0) as u64,
+                                                stop_limit,
+                                                stop_limit,
+                                                "KRX",
                                             )
                                             .await
                                         }
@@ -3610,6 +3643,7 @@ impl WatchBotManager {
                                 if let Some(parent) = updated.fills.iter_mut().find(|fill| fill.client_intent_id.as_deref() == Some(intent_id.as_str())) {
                                     parent.broker_stop_intent = Some(child.clone());
                                 }
+                                super::broker_stop_intent::add_accepted_sell_ledger(&mut updated.fills, &intent_id, &child);
                                 // Publish the child status in the same row projection as the final cycle.
                                 if !updated.stocks.iter().any(|stored| stored.code == row.code) {
                                     updated.stocks.push(row.clone());
@@ -3689,6 +3723,7 @@ impl WatchBotManager {
                             .await?;
                     }
                     Err(err) => {
+                        let egress_revision = expected_revision;
                         mark_live_order_intent_unknown(&mut updated.fills, &intent_id, &err)?;
                         expected_revision = self
                             .mark_persisted_live_order_intent_unknown(
@@ -3702,6 +3737,9 @@ impl WatchBotManager {
                                 &err,
                             )
                             .await?;
+                        if let Some(stop) = row.broker_stop_protection.as_mut().filter(|stop| stop.exit_attempt_id.as_ref() == Some(&intent_id)) {
+                            broker_stop::exit_disposition(stop, Some(&err), egress_revision);
+                        }
                         row.last_order_action = Some(candidate.signal_label.to_string());
                         let outcome = super::order_outcome::error_outcome(&err);
                         row.last_order_status = Some(super::order_outcome::status(&outcome).into());
@@ -3880,7 +3918,7 @@ fn extract_broker_order_id(payload: &serde_json::Value) -> Option<String> {
     super::order_outcome::accepted_order_id(payload)
 }
 
-fn extract_broker_org_no(payload: &serde_json::Value) -> Option<String> {
+pub(super) fn extract_broker_org_no(payload: &serde_json::Value) -> Option<String> {
     let paths = [
         &["data", "org_no"][..],
         &["output", "KRX_FWDG_ORD_ORGNO"][..],
@@ -4060,7 +4098,7 @@ async fn n18_kis_credentials(
 }
 
 /// 진입 후 브로커 잔류 보호 스톱(SELL 스탑지정가)을 발주한다. KIS `CNDT_PRIC`(트리거)
-/// + 동일가 지정가. 응답에서 (주문번호 ODNO, 거래소조직번호 KRX_FWDG_ORD_ORGNO)를 돌려
+/// + 지정가. 응답에서 (주문번호 ODNO, 거래소조직번호 KRX_FWDG_ORD_ORGNO)를 돌려
 /// OCO 취소에 쓴다.
 async fn place_broker_stop(
     data_root: &str,
@@ -4071,7 +4109,9 @@ async fn place_broker_stop(
     product_code: &str,
     code: &str,
     qty: u64,
-    stop_price: u64,
+    trigger_price: u64,
+    limit_price: u64,
+    venue: &str,
 ) -> Result<(String, String), String> {
     crate::n18_order_guard::check(crate::n18_order_guard::Operation::New)
         .map_err(|e| e.to_string())?;
@@ -4083,10 +4123,10 @@ async fn place_broker_stop(
         code: code.to_string(),
         side: kis_rest::Side::Sell,
         qty,
-        price: stop_price,
+        price: limit_price,
         ord_dvsn: kis_rest::kis_stop_ord_dvsn(),
-        cndt_pric: Some(stop_price),
-        excg_id: "KRX".to_string(),
+        cndt_pric: Some(trigger_price),
+        excg_id: venue.to_string(),
     };
     let v = super::order_outcome::native(std::path::Path::new(data_root),
         kis_rest::submit_order(client, mode, creds, &order).await)?;
@@ -4130,33 +4170,6 @@ async fn cancel_broker_stop(
     let cancel = broker_stop_cancel_request(account, product_code, order_no, org_no);
     super::order_outcome::native(std::path::Path::new(data_root),
         kis_rest::submit_cancel(client, mode, creds, &cancel).await).map(|_| ())
-}
-
-/// 잔류 보호 스톱 취소(OCO)를 브로커별로 라우팅한다: KIS는 코어 직결(cancel_broker_stop),
-/// 키움은 게이트웨이 경유(cancel_gateway_broker_stop, kt10003). 확인 전에는 SELL 금지.
-#[allow(clippy::too_many_arguments)]
-async fn cancel_broker_stop_any(
-    state: &EngineState,
-    execution_provider: &str,
-    execution_profile: &str,
-    mode: kis_rest::Mode,
-    user_id: &str,
-    creds: Option<&kis_rest::Credentials>,
-    account: Option<&(String, String)>,
-    code: &str,
-    order_no: &str,
-    org_no: String,
-) -> super::protect_ledger::StopCancelResult {
-    let _transport_stage = enter(Stage::OrderTransport);
-    let result = if execution_provider == "kis" {
-        match (creds, account) {
-            (Some(creds), Some((acc, prod))) => cancel_broker_stop(&state.data_root, &state.http, mode, creds, acc, prod, order_no, &org_no).await,
-            _ => return super::protect_ledger::StopCancelResult::Failed("KIS 취소 자격/계좌 미확인".into()),
-        }
-    } else {
-        cancel_gateway_broker_stop(&state.data_root, &state.http, &state.gateway_internal_url, user_id, execution_profile, execution_provider, order_no, code, 0, &org_no).await
-    };
-    super::protect_ledger::StopCancelResult::from_result(result)
 }
 
 /// Live account exposure inputs. One unknown holding evaluation makes the

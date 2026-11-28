@@ -762,6 +762,9 @@ fn live_fill_reconciliation_rebuilds_strategy_ledger_from_actual_history() {
     let settings = super::cost_schedule::JobCostPolicy::explicit(0.1, 0.2, 0.0);
     let mut fills = vec![WatchBotFill {
         broker_stop_intent: None,
+        is_broker_stop_ledger: false,
+        parent_stop_order_id: None,
+        cancel_operation_id: None,
         buy_slot: None,
         id: "fill-live".to_string(),
         timestamp: now_rfc3339(),

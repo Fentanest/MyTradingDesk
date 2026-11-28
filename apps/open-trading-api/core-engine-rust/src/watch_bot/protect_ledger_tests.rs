@@ -257,7 +257,7 @@ async fn harness_a_f15_f17_actual_wts_path() {
                                 0,
                                 None,
                                 signal.post_fill_state_updates.clone(),
-                            )
+                            ).unwrap()
                             .fill;
                             intent.timestamp = at.to_rfc3339();
                             reserve(&mut intent, WatchBotMoney::KRW);
@@ -727,7 +727,7 @@ fn f1_evaluation_sell_gates_leave_no_intent_until_confirmed() {
         if let OrderDecision::Ready { side, quantity, signal_label, .. } = decision {
             let intent = evaluation::protected_live_intent(&mut row, Some(cancel), |row| super::super::reconcile::new_live_order_intent(
                 row, side, quantity, 100.0, WatchBotMoney::KRW, "ls", "prod", "fixture", signal_label,
-                "market", None, None, 0, None, BTreeMap::new()));
+                "market", None, None, 0, None, BTreeMap::new()).unwrap());
             if let Some(intent) = intent {
                 job.fills.push(intent.fill);
             } else {

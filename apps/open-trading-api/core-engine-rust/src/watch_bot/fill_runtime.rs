@@ -1208,6 +1208,9 @@ fn rest_gap_events(
             order.avg_price.saturating_mul(order.filled_qty)
         };
         let delta_gross = history_gross.saturating_sub(previous_gross);
+        if fill.is_broker_stop_ledger && history_gross <= previous_gross {
+            return Err(format!("보호 주문의 실제 체결 금액 없음 · 주문번호 {order_id}"));
+        }
         let delta_price = if delta_gross > 0 {
             spec.money.to_display(delta_gross / delta_qty.max(1))
         } else {
@@ -1309,6 +1312,7 @@ fn normalize_kis_notice(
         &fill_time,
         received_at_millis,
         expected_tr,
+        None,
     )
 }
 
@@ -1380,6 +1384,7 @@ fn normalize_ls_notice(
         &fill_time,
         received_at_millis,
         &tr_cd,
+        None,
     )
 }
 
@@ -1422,6 +1427,13 @@ fn normalize_kiwoom_notice(
         if order_id.is_empty() || symbol.is_empty() || !price.is_finite() || price <= 0.0 {
             return Err("키움증권 체결 알림에 주문번호·종목·가격 없음".to_string());
         }
+        // 주문체결(00) reports the cumulative amount and remaining quantity.
+        // A stop fill can join REST's cursor only when both are present.
+        let reported = |fid| text_at(values, &[fid]).trim().parse::<u64>().ok();
+        let stop_progress = reported("900").zip(reported("902")).zip(reported("903"))
+            .and_then(|((ordered, remaining), amount)| ordered.checked_sub(remaining)
+                .filter(|cumulative| *cumulative >= quantity && amount > 0)
+                .map(|cumulative| (cumulative, amount)));
         if let Some(event) = build_owned_native_event(
             snapshot,
             spec,
@@ -1434,6 +1446,7 @@ fn normalize_kiwoom_notice(
             &fill_time,
             received_at_millis,
             expected_type,
+            stop_progress,
         )? {
             events.push(event);
         }
@@ -1454,8 +1467,9 @@ fn build_owned_native_event(
     local_fill_time: &str,
     received_at_millis: i64,
     source_code: &str,
+    stop_progress: Option<(u64, u64)>,
 ) -> Result<Option<WatchBotRuntimeEventEnvelope>, String> {
-    let owned = snapshot.fills.iter().any(|fill| {
+    let owned = snapshot.fills.iter().find(|fill| {
         !fill.dry_run
             && fill.provider.eq_ignore_ascii_case(&spec.provider)
             && owned_scope_matches(fill, spec)
@@ -1467,8 +1481,12 @@ fn build_owned_native_event(
             && fill.side.eq_ignore_ascii_case(&side)
             && fill.quantity < fill.submitted_quantity.unwrap_or(fill.quantity)
     });
-    if !owned {
-        return Ok(None);
+    let Some(owned) = owned else { return Ok(None) };
+    let mut data = std::collections::BTreeMap::new();
+    if owned.is_broker_stop_ledger {
+        let Some((cumulative_qty, amount)) = stop_progress else { return Ok(None) };
+        data.insert("cumulative_filled_qty".into(), Value::from(cumulative_qty));
+        data.insert("cumulative_filled_amount".into(), Value::from(amount));
     }
     let received_at = rfc3339_from_millis(received_at_millis)?;
     let event_at = event_time_from_local_clock(local_fill_time, &spec.market, received_at_millis)
@@ -1488,6 +1506,7 @@ fn build_owned_native_event(
         event_at,
         received_at,
         source: format!("{}-{source_code}", native_source_name(&spec.provider)),
+        data,
         ..WatchBotRuntimeEventEnvelope::default()
     }))
 }

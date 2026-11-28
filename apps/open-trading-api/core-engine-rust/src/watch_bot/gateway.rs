@@ -2060,3 +2060,54 @@ mod b4_tests {
         server.abort();
     }
 }
+
+/// The N21 service verifies the account and operation against its durable
+/// registration. HTTP errors are never an order disposition.
+pub(in crate::watch_bot) struct StopGateway<'a> {
+    pub state: &'a crate::state::EngineState,
+    pub user_id: &'a str,
+    pub mode: &'a str,
+    pub provider: &'a str,
+    pub profile: &'a str,
+    pub account: &'a str,
+    pub job_id: &'a str,
+}
+
+impl StopGateway<'_> {
+    pub(in crate::watch_bot) fn scope(&self, symbol: &str, date: &str) -> String {
+        serde_json::json!([self.user_id, self.job_id, self.provider, self.profile, self.account, symbol, date]).to_string()
+    }
+
+    pub(in crate::watch_bot) async fn request(
+        &self, action: &str, mut payload: Value,
+    ) -> Result<reqwest::Response, String> {
+        payload["endpoint"] = Value::from(action);
+        let raw = serde_json::to_vec(&payload).map_err(|error| error.to_string())?;
+        let signature = crate::order_execution_window::sign_gateway_order_input(&raw)
+            .map_err(|_| "보호 주문 내부 인증을 사용할 수 없습니다".to_string())?;
+        self.state.http
+            .post(format!("{}/internal/watch-bot/stop/{action}", self.state.gateway_internal_url.trim_end_matches('/')))
+            .header("X-User-Id", sanitize_user_id(self.user_id))
+            .header("X-Trade-Mode", self.mode)
+            .header("X-Execution-Broker", self.provider)
+            .header("X-Execution-Profile", self.profile)
+            .header("Content-Type", "application/json")
+            .header("X-Order-Input-Signature", signature)
+            .body(raw)
+            .send().await.map_err(|error| error.to_string())
+    }
+
+    pub(in crate::watch_bot) async fn read<T: serde::de::DeserializeOwned>(
+        &self, action: &str, payload: Value,
+    ) -> Result<T, String> {
+        self.request(action, payload).await?
+            .error_for_status().map_err(|error| error.to_string())?
+            .json().await.map_err(|error| error.to_string())
+    }
+
+    pub(in crate::watch_bot) async fn dispatch(&self, purpose: &str, payload: Value) -> Result<Value, String> {
+        let bytes = self.request(purpose, payload).await?
+            .bytes().await.map_err(|error| error.to_string())?;
+        super::order_outcome::receive(std::path::Path::new(&self.state.data_root), &bytes)
+    }
+}

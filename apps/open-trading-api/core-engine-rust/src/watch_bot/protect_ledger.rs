@@ -560,12 +560,14 @@ pub(super) fn copy_runtime_projection(job: &mut WatchBotPersistedJob, row: &Watc
     }
 }
 
+#[cfg(test)]
 #[derive(Debug)]
 pub(super) enum StopCancelResult {
     Confirmed,
     Failed(String),
     Unknown(String),
 }
+#[cfg(test)]
 impl StopCancelResult {
     pub(super) fn from_result(result: Result<(), String>) -> Self {
         match result {
@@ -577,6 +579,7 @@ impl StopCancelResult {
         }
     }
 }
+#[cfg(test)]
 pub(super) fn accept_stop_cancel(row: &mut WatchBotStockRuntime, result: StopCancelResult) -> bool {
     match result {
         StopCancelResult::Confirmed => {

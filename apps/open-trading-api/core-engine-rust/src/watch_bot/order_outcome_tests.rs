@@ -30,7 +30,7 @@ fn intent() -> WatchBotFill {
         0,
         None,
         Default::default(),
-    )
+    ).unwrap()
     .fill;
     super::super::protect_ledger::reserve(&mut fill, super::super::WatchBotMoney::KRW);
     fill

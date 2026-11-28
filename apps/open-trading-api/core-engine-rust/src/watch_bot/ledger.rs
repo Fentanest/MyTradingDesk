@@ -174,6 +174,9 @@ pub(super) fn apply_strategy_fill_to_row(
         cash_delta,
         fill: WatchBotFill {
             broker_stop_intent: None,
+            is_broker_stop_ledger: false,
+            parent_stop_order_id: None,
+            cancel_operation_id: None,
             buy_slot: None,
             id: format!("fill_{}", Utc::now().timestamp_millis()),
             timestamp,

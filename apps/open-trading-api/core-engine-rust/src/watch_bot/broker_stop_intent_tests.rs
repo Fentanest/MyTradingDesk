@@ -120,7 +120,7 @@ async fn child_is_durable_before_send_unknown_survives_restart_and_never_reposts
         0,
         None,
         Default::default(),
-    )
+    ).unwrap()
     .fill;
     super::super::protect_ledger::reserve(&mut parent, WatchBotMoney::KRW);
     let parent_id = parent.client_intent_id.clone().unwrap();
@@ -360,7 +360,7 @@ async fn accepted_rejected_and_no_send_children_finish_without_changing_buy_iden
             0,
             None,
             Default::default(),
-        )
+        ).unwrap()
         .fill;
         let parent_id = parent.client_intent_id.clone().unwrap();
         let revision = state
@@ -418,9 +418,19 @@ async fn accepted_rejected_and_no_send_children_finish_without_changing_buy_iden
         assert_eq!(child.state, expected);
         assert_eq!(result.is_ok(), expected == State::Submitted);
         let persisted = read_job(text);
-        let parent = &persisted.fills[0];
+        let parent = persisted.fills.iter().find(|fill| fill.id == parent_id).unwrap();
         assert_eq!(parent.order_id.as_deref(), Some("7654321"));
         assert_eq!(parent.quantity, 0);
+        let ledger = persisted.fills.iter().find(|fill| fill.is_broker_stop_ledger);
+        if expected == State::Submitted {
+            let ledger = ledger.unwrap();
+            assert_eq!(ledger.side, "SELL");
+            assert_eq!(ledger.quantity, 0);
+            assert_eq!(ledger.submitted_quantity, Some(5));
+            assert_eq!(ledger.parent_stop_order_id.as_deref(), Some("1234567"));
+        } else {
+            assert!(ledger.is_none());
+        }
         assert_eq!(parent.broker_stop_intent.as_ref().unwrap().state, expected);
         assert!(!super::super::reconcile::has_unresolved_live_order_intent(
             &persisted.fills
@@ -469,7 +479,7 @@ async fn child_persistence_failure_never_polls_the_sender() {
         0,
         None,
         Default::default(),
-    )
+    ).unwrap()
     .fill;
     parent.order_id = Some("7654321".into());
     parent.reconciliation_status = Some("submitted".into());

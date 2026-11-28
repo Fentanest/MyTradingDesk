@@ -442,19 +442,20 @@ async fn stale_candles_preserve_stop_approval_and_create_no_intent_in_actual_eva
 #[test]
 fn valid_until_uses_the_earliest_settlement_or_forming_receipt() {
     let root = root();
-    let at = instant("2026-11-12T01:05:30Z");
+    let at = instant("2026-11-12T01:04:30Z");
     let mut inputs = Inputs::primary("3m", &[bar("2026-11-12T01:00:00Z")], Ok(()));
     let expires = |inputs: &Inputs| inputs.valid_until(root.to_str().unwrap(), "005930", "J", at).unwrap();
     let primary = expires(&inputs);
     inputs.series.push(Input {
         target: "self".into(),
         timeframe: "1m".into(),
-        candles: vec![bar("2026-11-12T01:04:00Z")],
+        candles: vec![bar("2026-11-12T01:03:00Z")],
         observed_at_millis: None,
     });
     let auxiliary = expires(&inputs);
-    assert!(auxiliary < primary);
-    inputs.series[1].candles.push(bar("2026-11-12T01:05:00Z"));
+    assert_eq!(primary, instant("2026-11-12T01:06:00Z").timestamp());
+    assert_eq!(auxiliary, instant("2026-11-12T01:05:00Z").timestamp());
+    inputs.series[1].candles.push(bar("2026-11-12T01:04:00Z"));
     inputs.series[1].observed_at_millis = Some(at.timestamp_millis() - 1_000);
     assert_eq!(expires(&inputs), at.timestamp() + 9);
     std::fs::remove_dir_all(root).unwrap();

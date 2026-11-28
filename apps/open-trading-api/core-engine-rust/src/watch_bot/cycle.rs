@@ -851,6 +851,19 @@ impl WatchBotManager {
         Ok(Some((revision, published)))
     }
 
+    pub(super) async fn persist_broker_stop_transition(
+        &self,
+        scope: &super::gateway::StopGateway<'_>,
+        workspace_kind: &str,
+        expected_revision: u64,
+        updated: WatchBotPersistedJob,
+    ) -> Result<u64, String> {
+        self.persist_job_update(
+            &scope.state.data_root, scope.user_id, scope.mode, workspace_kind,
+            expected_revision, scope.account, updated,
+        ).await
+    }
+
     /// B7/F5 durability boundary: this fsynced workspace write must complete
     /// before the caller performs any external order submit.
     #[allow(clippy::too_many_arguments)]
@@ -942,6 +955,7 @@ impl WatchBotManager {
                 .filter(|value| !value.is_empty())
                 .map(str::to_string);
         }
+        super::model::broker_stop::record_exit_disposition(job, intent_id, None, current_revision);
         set_runtime_checkpoint(
             &mut job.runtime,
             "broker_order_bound",
@@ -983,6 +997,7 @@ impl WatchBotManager {
         job.runtime.last_error = Some(error.to_string());
         let outcome = super::order_outcome::error_outcome(error);
         set_runtime_checkpoint(&mut job.runtime, super::order_outcome::status(&outcome), super::order_outcome::message(&outcome));
+        super::model::broker_stop::record_exit_disposition(job, intent_id, Some(error), current_revision);
         let revision = touch_workspace_job(workspace, job_id)?;
         workspace.updated_at = now_rfc3339();
         save_workspace_file_or_restore(data_root, workspace, durable_snapshot)?;

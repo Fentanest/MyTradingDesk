@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, io::Read};
 
 use chrono::{DateTime, Utc};
 
@@ -11,6 +11,14 @@ use super::{
     GatewayOrderHistoryOrder, JobExecutionCostSettings, Side, WatchBotFill, WatchBotMoney,
     WatchBotStockRuntime,
 };
+
+pub(super) fn new_attempt_id() -> Result<String, String> {
+    let mut bytes = [0; 16];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut source| source.read_exact(&mut bytes))
+        .map_err(|error| format!("주문 식별번호 생성 실패: {error}"))?;
+    Ok(format!("intent_{}", hex::encode(bytes)))
+}
 
 /// Build the job-owned intent that must be persisted before an external order
 /// request is allowed to leave the process. `id` and `client_intent_id` are the
@@ -33,16 +41,15 @@ pub(super) fn new_live_order_intent(
     cancel_replace_count: u32,
     note: Option<String>,
     graph_state_updates: BTreeMap<String, serde_json::Value>,
-) -> StrategyFillOutcome {
-    let intent_id = format!(
-        "intent_{}_{}",
-        Utc::now().timestamp_micros(),
-        row.code.trim().to_ascii_uppercase()
-    );
-    StrategyFillOutcome {
+) -> Result<StrategyFillOutcome, String> {
+    let intent_id = new_attempt_id()?;
+    Ok(StrategyFillOutcome {
         cash_delta: 0,
         fill: WatchBotFill {
             broker_stop_intent: None,
+            is_broker_stop_ledger: false,
+            parent_stop_order_id: None,
+            cancel_operation_id: None,
             buy_slot: None,
             id: intent_id.clone(),
             timestamp: now_rfc3339(),
@@ -83,7 +90,7 @@ pub(super) fn new_live_order_intent(
             fund_tax: None,
             cost_settled: false,
         },
-    }
+    })
 }
 
 pub(super) fn bind_live_order_intent(
@@ -183,7 +190,8 @@ pub(super) fn reconcile_unbound_live_order_intents(
     let mut bindings = Vec::<(String, String)>::new();
     for intent in fills
         .iter()
-        .filter(|fill| !fill.dry_run && fill.client_intent_id.is_some() && fill.order_id.is_none()
+        .filter(|fill| !fill.dry_run && !fill.is_broker_stop_ledger && fill.cancel_operation_id.is_none()
+            && fill.client_intent_id.is_some() && fill.order_id.is_none()
             && matches!(fill.reconciliation_status.as_deref(), Some("intent_persisted" | "submission_unknown")))
     {
         let intent_date = intent_order_date(&intent.timestamp, market, &intent.provider);
@@ -263,6 +271,9 @@ pub(super) fn apply_runtime_fill_event(
         .data
         .get("cumulative_filled_qty")
         .and_then(serde_json::Value::as_u64);
+    if fill.is_broker_stop_ledger && cumulative_qty.is_none() {
+        return Err("보호 주문의 누적 체결 수량이 없습니다".into());
+    }
     if cumulative_qty.is_some_and(|quantity| quantity > submitted) {
         return Err(format!(
             "누적 체결 수량 {}주가 주문 수량 {submitted}주보다 많습니다",
@@ -291,6 +302,11 @@ pub(super) fn apply_runtime_fill_event(
         .data
         .get("cumulative_filled_amount")
         .and_then(serde_json::Value::as_u64);
+    if fill.is_broker_stop_ledger && cumulative_qty.is_some()
+        && cumulative_gross.is_none_or(|gross| gross <= previous_gross)
+    {
+        return Err("보호 주문의 누적 실제 체결 금액이 없습니다".into());
+    }
     let event_price = cumulative_gross
         .filter(|gross| *gross > previous_gross)
         .map(|gross| gross.saturating_sub(previous_gross) / delta_qty.max(1))
@@ -376,6 +392,11 @@ pub(super) fn reconcile_live_fill_records(
         if history.filled_qty < fill.quantity {
             // A late REST response must not roll price/status/remaining back
             // after a newer native fill has already been committed.
+            continue;
+        }
+        if fill.is_broker_stop_ledger {
+            // Its exact execution cursor and terminal disposition come from
+            // the stop reconciliation path, which proves the original order.
             continue;
         }
         let status = match history.status.trim().to_ascii_uppercase().as_str() {
