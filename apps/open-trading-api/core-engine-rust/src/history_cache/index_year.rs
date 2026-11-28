@@ -95,14 +95,13 @@ pub(super) async fn read<P: provider::Provider>(request: &Request, p: &mut P) ->
         DateTime::from_timestamp(c.ts, 0)
             .is_none_or(|d| (request.from.year()..=request.to.year()).contains(&d.year()))
     }).collect();
-    response.provider_bars = rows.len();
     if !attributed { response.source = "legacy_unattributed".into(); }
     let candles = match received_years(&rows, local_year_month(request.as_of, market_zone(&request.key))) {
         Ok(candles) => candles,
         Err(error) => return Ok(response.fail(Health::Unverified, &error)),
     };
     let missing: BTreeMap<i64, u32> = candles.iter().map(|(c, m)| (c.ts, *m)).collect();
-    response.bars = candles.into_iter().map(|(candle, _)| observed_bar(request, candle)).collect::<Result<_>>()?;
+    response.bars = candles.into_iter().map(|(candle, _)| observed_bar(request, candle).map(|mut bar| { bar.provider_received = true; bar })).collect::<Result<_>>()?;
     response.last_required_closed_ts = response.bars.iter().rev()
         .find(|b| b.state == PeriodState::Closed).map(|b| b.candle.ts);
     // A year built from fewer months than expected stays visible (received rows are

@@ -204,6 +204,12 @@ pub struct Bar {
     pub settlement_at: i64,
     /// Live overlay authority, separate from next-day confirmation.
     pub current_bar: bool,
+    /// This very bar was delivered by the provider in this call. A stored bar served
+    /// back (after a failed refresh, or outside what the provider returned) is false,
+    /// so a consumer can tell a new observation of exactly the bars it keeps from a
+    /// replay of the saved series.
+    #[serde(default)]
+    pub provider_received: bool,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Continuity {
@@ -244,10 +250,6 @@ pub struct Response {
     pub discarded: bool,
     pub reason: Option<String>,
     pub provider_calls: usize,
-    /// Bars this call actually received from the provider. Stored bars served back
-    /// (also in `bars`) are not counted, so a consumer can tell a new observation
-    /// from a replay of the saved series after a failed refresh.
-    pub provider_bars: usize,
     pub priority: &'static str,
 }
 #[derive(Clone, Deserialize, Serialize)]
@@ -502,7 +504,6 @@ impl Response {
             discarded: false,
             reason: None,
             provider_calls: 0,
-            provider_bars: 0,
             priority: if r.key.market == "kr" {
                 "prod_collection_share"
             } else {
@@ -555,7 +556,7 @@ fn observed_bar_received(request: &Request, candle: Candle, received_at: Option<
         state: if at >= settlement_at && (!finality::applies(&request.key)
             || received_at.is_some_and(|received| received.timestamp() >= settlement_at))
             { PeriodState::Closed } else { PeriodState::Forming },
-        current_bar: at >= start && at < settlement_at })
+        current_bar: at >= start && at < settlement_at, provider_received: false })
 }
 
 fn valid_bar(c: &Candle) -> bool {
@@ -964,7 +965,6 @@ async fn read_owned<P: provider::Provider>(
     let mut merged: BTreeMap<i64, Candle> = saved
         .map(|s| s.bars.into_iter().map(|c| (c.ts, c)).collect())
         .unwrap_or_default();
-    response.provider_bars = batch.bars.len();
     merged.extend(batch.bars.iter().map(|(ts, c)| (*ts, *c)));
     let first_supplied = merged.keys().next().copied();
     let first_supplied_ts = match (known_first, first_supplied) {
@@ -974,7 +974,9 @@ async fn read_owned<P: provider::Provider>(
     for c in merged.values() {
         let date = provider::bar_date(&request.key, c.ts)?;
         if (request.from..=request.to).contains(&date) {
-            response.bars.push(observed_bar_received(request, *c, received_at.get(&c.ts).copied())?);
+            let mut bar = observed_bar_received(request, *c, received_at.get(&c.ts).copied())?;
+            bar.provider_received = batch.bars.contains_key(&c.ts);
+            response.bars.push(bar);
             response.continuity.push(Continuity { ts: c.ts, state: Health::Healthy });
         }
     }

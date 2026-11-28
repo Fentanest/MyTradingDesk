@@ -142,9 +142,10 @@ func TestIndexObservationStoredBarsInBarsAfterFailedRefreshDoNotAdvanceClock(t *
 		}
 		out := rrBody(in)
 		out["health"], out["verified"], out["reason"] = "query_failed", false, "fixture_provider_failure"
-		out["bars"] = []chartCacheBar{rrBar()}
-		out["display_bars"] = []chartCacheBar{rrBar()}
-		out["provider_bars"] = 0
+		stored := rrBar()
+		stored.ProviderReceived = new(bool) // 저장 봉을 되돌려 준 것: 이번 호출에서 받은 봉이 아니다
+		out["bars"] = []chartCacheBar{stored}
+		out["display_bars"] = []chartCacheBar{stored}
 		return 200, out
 	})
 	storeMarketCache(key, "LS-index", fiber.Map{"candles": []any{rrBar().Candle}, "observed_at": observed}, -time.Hour, -time.Hour)
@@ -164,7 +165,10 @@ func TestIndexObservationPartialReceiptBeforeFailureIsRecorded(t *testing.T) {
 		}
 		out := rrBody(in)
 		out["health"], out["verified"], out["reason"] = "query_failed", false, "fixture_provider_failure"
-		out["provider_bars"] = 1
+		received := rrBar()
+		yes := true
+		received.ProviderReceived = &yes
+		out["bars"] = []chartCacheBar{received}
 		return 200, out
 	})
 	storeMarketCache(key, "LS-index", fiber.Map{"candles": []any{rrBar().Candle}, "observed_at": old}, -time.Hour, -time.Hour)
@@ -172,5 +176,35 @@ func TestIndexObservationPartialReceiptBeforeFailureIsRecorded(t *testing.T) {
 	_, last := read()
 	if last["observed_at"] == old || last["observed_at"] == nil {
 		t.Errorf("bars received before the failure were not recorded as a new observation: %v", last["observed_at"])
+	}
+}
+
+// R2(3차 재확인): 코어가 요청 범위 밖의 이전 봉만 받고 실패해 범위 안 저장 봉만 되돌려 주면
+// (그 봉은 provider_received=false) 받은 봉 개수가 양수여도 저장 봉의 관측 시각은 그대로여야 한다.
+func TestIndexObservationOutOfWindowReceiptDoesNotAdvanceClock(t *testing.T) {
+	const observed = "2026-09-03T15:00:00Z"
+	// 실패(query_failed)뿐 아니라 실패 없이 범위 밖 봉만 받은 응답(healthy)도 같다.
+	for _, health := range []string{"query_failed", "healthy"} {
+		t.Run(health, func(t *testing.T) {
+			read, key := rrHistory(t, func(i int, in map[string]any) (int, map[string]any) {
+				if i > 0 {
+					return 503, map[string]any{"error": "fixture_transport_failed"}
+				}
+				out := rrBody(in)
+				out["health"], out["verified"], out["reason"] = health, health == "healthy", "fixture"
+				stored := rrBar()
+				stored.ProviderReceived = new(bool)
+				out["bars"] = []chartCacheBar{stored}
+				out["display_bars"] = []chartCacheBar{stored}
+				out["provider_calls"] = 1
+				return 200, out
+			})
+			storeMarketCache(key, "LS-index", fiber.Map{"candles": []any{rrBar().Candle}, "observed_at": observed}, -time.Hour, -time.Hour)
+			read()
+			_, last := read()
+			if last["observed_at"] != observed {
+				t.Errorf("out-of-window receipt moved the observed time of the stored bar: expected=%s got=%v", observed, last["observed_at"])
+			}
+		})
 	}
 }

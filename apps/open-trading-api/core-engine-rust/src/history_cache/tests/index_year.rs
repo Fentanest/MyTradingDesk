@@ -348,21 +348,19 @@ async fn actual_empty_fetch_failure_and_partial_failure_preserve_received_facts(
     let r = request();
     let empty = read(&r, &mut Input { rows: vec![], failure: false, transport: false }).await.unwrap();
     assert!(empty.bars.is_empty());
-    assert_eq!(empty.provider_bars, 0);
     assert_eq!(empty.last_required_closed_ts, None);
     assert_eq!(empty.reason.as_deref(), Some("insufficient_closed_history"));
     let failed = read(&r, &mut Input { rows: vec![], failure: false, transport: true }).await.unwrap();
     assert_eq!(failed.health, Health::QueryFailed);
     assert_eq!(failed.reason.as_deref(), Some("fixture_query_failed"));
     assert!(failed.bars.is_empty() && !failed.verified);
-    assert_eq!(failed.provider_bars, 0, "a failed fetch received nothing");
     let row = candle(&fixture()["months"][0]);
     let partial = read(&r, &mut Input { rows: vec![row], failure: true, transport: false }).await.unwrap();
     assert_eq!(partial.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), vec![row]);
     assert_eq!(partial.health, Health::QueryFailed);
     assert_eq!(partial.reason.as_deref(), Some("fixture_query_failed"));
     assert!(!partial.verified);
-    assert_eq!(partial.provider_bars, 1, "the bar received before the failure is a real observation");
+    assert!(partial.bars.iter().all(|b| b.provider_received), "the bar received before the failure is a real observation");
 }
 
 /// A year built from fewer months than expected must say so: its slot is Gap
