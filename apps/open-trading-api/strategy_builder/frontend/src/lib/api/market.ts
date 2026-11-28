@@ -8,6 +8,7 @@ import { ApiError, apiGet, buildApiUrl, type ApiRequestOptions } from "./client"
 import { decodeTodayMinute, type TodayMinuteResponse } from "./today-minute";
 import { decodeAftermarketSupport, type AftermarketSupport } from "./aftermarket-support";
 import { decodePersistenceCoverage, type PersistenceCoverage } from "./n7s9-lrh";
+import { krAnswerIdentity, krInDateSpan } from "@/components/markets/shared/desk/live/kr-daily-display";
 export async function getTodayMinuteCandles(stockCode: string, market: "J" | "NX" | "UN", options?: ApiRequestOptions): Promise<TodayMinuteResponse> {
   const query = new URLSearchParams({market, period: "3m", window: "today"});
   return decodeTodayMinute(await apiGetIntraday<unknown>(`/api/markets/realtime/minute-candles/${stockCode}?${query}`, options), stockCode, market);
@@ -1037,11 +1038,17 @@ export interface DailyLiveBar extends TsOhlcBar {
     /** as_of of the server query this value came from (kept finished values keep it); not a trade time. */
     query_as_of?: string | null;
     /** Trade time of the last after-hours row; null when the server does not know it. */
-    quoted_at?: string | null };
+    quoted_at?: string | null;
+    answer_version?: number;
+    after_obs?: { high: number; low: number; close: number; quoted_at: string | null } | null };
 }
 
 export interface DailyLiveCandlesResponse extends SeriesEmptyFacts {
+  /** krx D only: after-hours display protocol of the gateway boot that answered. */
+  after_display_protocol?: number;
+  boot_id?: string;
   source: string;
+  stock_code?: string;
   venue: string;
   period: string;
   unsettled_count: number;
@@ -1072,6 +1079,31 @@ export async function getDailyLiveCandles(
     persistenceCoverage: decodePersistenceCoverage(response.persistence_coverage, {
       asset: "equity_kr", market: "kr", symbol: stockCode, timeframe: period,
     }),
+  };
+}
+
+/** KRX (J) daily after-hours display for the dates the chart shows (from..to, YYYYMMDD), by bar
+ * time, with the top-level protocol meta of the answering boot (`after_display_protocol`/`boot_id`).
+ * A response naming another stock, venue or period is not this answer: it fails like any bad answer.
+ * One that names no stock (an older gateway) is no failure but proves nothing: no display, no meta.
+ * A bar outside the asked dates is not used (AC6). */
+export async function getKrDailyDisplayRange(
+  stockCode: string,
+  from: string,
+  to: string,
+  options?: ApiRequestOptions,
+): Promise<{ byTime: Map<number, NonNullable<DailyLiveBar["daily_display"]>>; meta: { after_display_protocol?: unknown; boot_id?: unknown } }> {
+  const params = new URLSearchParams({ market: "J", period: "D", from, to, daily_display_from: from });
+  const response = await apiGetIntraday<{ candles?: DailyLiveBar[]; venue?: string; period?: string; stock_code?: string; after_display_protocol?: unknown; boot_id?: unknown }>(
+    `/api/markets/realtime/daily-candles/${stockCode}?${params.toString()}`,
+    options,
+  );
+  const identity = krAnswerIdentity(response, stockCode, "krx", "D");
+  if (identity === "other") throw new Error("장후 범위 응답 확인 실패");
+  if (identity === "unproven") return { byTime: new Map(), meta: {} };
+  return {
+    byTime: new Map((response.candles ?? []).flatMap(bar => bar.daily_display && krInDateSpan(bar.ts, from, to) ? [[bar.ts, bar.daily_display] as const] : [])),
+    meta: { after_display_protocol: response.after_display_protocol, boot_id: response.boot_id },
   };
 }
 

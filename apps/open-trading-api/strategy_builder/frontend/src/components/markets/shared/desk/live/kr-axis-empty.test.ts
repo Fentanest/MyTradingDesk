@@ -205,9 +205,11 @@ test("A3: 국장 W/M/Y 공식 봉 부재는 빈 계열이고 D 폴백 호출은 
   const calls = installFetch((url) => {
     if (url.includes("/api/markets/watchlists")) return WATCHLIST;
     if (url.includes("/api/markets/realtime/daily-candles/")) {
+      // The answer names the axis it was asked for (the gateway echoes venueForMarket(market)).
+      const asked = new URL(url, "http://x").searchParams;
       return {
-        venue: "krx",
-        period: new URL(url, "http://x").searchParams.get("period"),
+        venue: ({ J: "krx", NX: "nxt", UN: "unified" } as Record<string, string>)[asked.get("market") ?? ""],
+        period: asked.get("period"),
         error: "",
         empty_reason: "공식 기간봉 미수신",
         empty_kind: "axis_empty",

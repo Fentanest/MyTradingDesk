@@ -3,6 +3,8 @@ import { createDeskOrderbookStream } from "./orderbook-stream";
 import { partialMinutePatch } from "./chart-projection";
 import { buildTodaySeriesPatch, projectTodayPoints } from "./today-intraday";
 import { sharedKrDailyRequest } from "./kr-daily-request";
+import { krResponseBoot } from "./kr-daily-display";
+import { krNoteAfterOrigin } from "./kr-after-protocol";
 import type { DailyLiveCandlesResponse, MinuteCandlesResponse } from "@/lib/api/market";
 import { fetchLastDeskOrderbook } from "./orderbook";
 import { registerWebSessionCache, webSessionChain } from "@/lib/api/web-session";
@@ -595,8 +597,11 @@ function krChartSeries(
 async function fetchDailyCandles(code: string, session: DeskLiveSession, period: "D" | "W" | "M" | "Y", signal?: AbortSignal): Promise<KrAxisSeries> {
   const market = selectedSessionMarket(session)[0];
   const live = await sharedKrDailyRequest(code, market, period, signal);
+  // krx D carries the after-hours display: its boot is checked by the one protocol executor.
+  const boot = market === "J" && period === "D" ? krResponseBoot(live) : null;
+  if (market === "J" && period === "D") krNoteAfterOrigin(boot);
   const rows = (live.candles ?? []).map(bar => ({time: bar.ts, open: bar.o, high: bar.h, low: bar.l,
-    close: bar.c, volume: bar.v, unsettled: bar.unsettled, provisional: bar.provisional, dailyDisplay: bar.daily_display}));
+    close: bar.c, volume: bar.v, unsettled: bar.unsettled, provisional: bar.provisional, dailyDisplay: bar.daily_display, dailyDisplaySeq: live.displaySeq, dailyDisplayBoot: boot}));
   return krChartSeries(market, ({D:"일봉", W:"주봉", M:"월봉", Y:"연봉"})[period], rows, live);
 }
 

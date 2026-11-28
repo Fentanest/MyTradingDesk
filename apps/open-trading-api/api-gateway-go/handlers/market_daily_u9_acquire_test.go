@@ -73,13 +73,13 @@ func TestDailyU9AppendCompletesAcrossRequestsPerDate(t *testing.T) {
 	stub.install(t)
 	d := &Deps{RustEngine: "http://core.invalid"}
 	rows := u9Rows("20261001", "20261002", "20261005")
-	applyDailyU9(d, "005930", rows, u9Now) // waits ~1s: only the newest date is finished
+	applyDailyU9(u9At(d, u9Now), "005930", rows) // waits ~1s: only the newest date is finished
 	if rows[2].DailyDisplay.AfterClose == nil || rows[0].DailyDisplay.AfterClose != nil || rows[0].DailyDisplay.Reason != "미확보(불러오는 중)" {
 		t.Fatalf("newest-first / pending state wrong: %+v %+v", rows[2].DailyDisplay, rows[0].DailyDisplay)
 	}
 	time.Sleep(1500 * time.Millisecond)
 	rows = u9Rows("20261001", "20261002", "20261005")
-	applyDailyU9(d, "005930", rows, u9Now)
+	applyDailyU9(u9At(d, u9Now), "005930", rows)
 	for _, r := range rows {
 		if r.DailyDisplay.AfterClose == nil || *r.DailyDisplay.AfterClose != 71500 || !r.DailyDisplay.DisplayOnly || r.C != 70500 {
 			t.Fatalf("append not completed or official price changed: %+v", r)
@@ -103,8 +103,8 @@ func TestDailyU9LooksUpOnlyVisibleDates(t *testing.T) {
 	}
 	rows := u9Rows(dates...)
 	dailyU9PerDateBudget = time.Minute
-	applyDailyU9Range(d, "005930", rows, day.AddDate(0, 0, 5), dates[len(dates)-5]) // only the last 5 dates are visible
-	applyDailyU9(d, "000660", u9Rows(dates...), day.AddDate(0, 0, 5))               // default: newest dailyU9VisibleBars
+	applyDailyU9Range(u9At(d, day.AddDate(0, 0, 5)), "005930", rows, dates[len(dates)-5]) // only the last 5 dates are visible
+	applyDailyU9(u9At(d, day.AddDate(0, 0, 5)), "000660", u9Rows(dates...))               // default: newest dailyU9VisibleBars
 	time.Sleep(500 * time.Millisecond)
 	if rows[0].DailyDisplay != nil || rows[len(rows)-6].DailyDisplay != nil || rows[len(rows)-1].DailyDisplay == nil {
 		t.Fatal("dates outside the visible range were handled")
@@ -134,25 +134,25 @@ func TestDailyU9ReacquiresAfterExpiryFailureAndNewDate(t *testing.T) {
 	stub.install(t)
 	d := &Deps{RustEngine: "http://core.invalid"}
 	rows := u9Rows("20261002", "20261005")
-	applyDailyU9(d, "005930", rows, u9Now)
+	applyDailyU9(u9At(d, u9Now), "005930", rows)
 	if rows[1].DailyDisplay.Reason != "미확보(시세 조회 실패)" || stub.count() != 2 {
 		t.Fatalf("failure not shown per date: %+v calls=%d", rows[1].DailyDisplay, stub.count())
 	}
 	failing.Store(false)
 	u9Backdate(dailyU9FailTTL + time.Second) // failure TTL over
 	rows = u9Rows("20261002", "20261005")
-	applyDailyU9(d, "005930", rows, u9Now)
+	applyDailyU9(u9At(d, u9Now), "005930", rows)
 	if rows[1].DailyDisplay.AfterClose == nil || stub.count() != 4 {
 		t.Fatalf("no new acquisition after a failure: %+v calls=%d", rows[1].DailyDisplay, stub.count())
 	}
 	u9Backdate(dailyU9FinalTTL + time.Second) // completed-date TTL over
 	rows = u9Rows("20261002", "20261005")
-	applyDailyU9(d, "005930", rows, u9Now)
+	applyDailyU9(u9At(d, u9Now), "005930", rows)
 	if rows[1].DailyDisplay.AfterClose == nil || stub.count() != 6 {
 		t.Fatalf("no new acquisition after TTL expiry: %+v calls=%d", rows[1].DailyDisplay, stub.count())
 	}
 	rows = u9Rows("20261001", "20261002", "20261005") // a new date
-	applyDailyU9(d, "005930", rows, u9Now)
+	applyDailyU9(u9At(d, u9Now), "005930", rows)
 	if rows[0].DailyDisplay.AfterClose == nil || stub.count() != 7 {
 		t.Fatalf("new date not acquired: %+v calls=%d", rows[0].DailyDisplay, stub.count())
 	}
@@ -179,7 +179,7 @@ func TestDailyU9AcquisitionStopsWhenNoLongerRequested(t *testing.T) {
 		return chartCacheResponse{}, "시세 조회 실패"
 	}
 	d := &Deps{RustEngine: "http://core.invalid"}
-	applyDailyU9(d, "005930", u9Rows("20261005"), u9Now)
+	applyDailyU9(u9At(d, u9Now), "005930", u9Rows("20261005"))
 	<-started
 	select {
 	case <-cancelled:
@@ -213,12 +213,13 @@ func TestDailyU9ConcurrentSymbolsAreCapped(t *testing.T) {
 		return chartCacheResponse{Health: "healthy", Verified: true, AsOf: asof.UTC().Format(time.RFC3339), Bars: []chartCacheBar{}}, ""
 	}
 	d := &Deps{RustEngine: "http://core.invalid"}
+	u9At(d, u9Now)
 	var wg sync.WaitGroup
 	for i := 0; i < 5; i++ {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			applyDailyU9(d, fmt.Sprintf("00593%d", i), u9Rows("20261005"), u9Now)
+			applyDailyU9(d, fmt.Sprintf("00593%d", i), u9Rows("20261005"))
 		}(i)
 	}
 	wg.Wait()
@@ -260,14 +261,14 @@ func TestDailyU9FinishedValueSurvivesUntilNextPoll(t *testing.T) {
 	d := &Deps{RustEngine: "http://core.invalid"}
 	now := time.Date(2026, 10, 6, 17, 0, 0, 0, kstZone) // the day is still forming
 	rows := u9Rows("20261006")
-	applyDailyU9(d, "005930", rows, now)
+	applyDailyU9(u9At(d, now), "005930", rows)
 	if rows[0].DailyDisplay.Reason != "미확보(불러오는 중)" {
 		t.Fatalf("first response should be pending: %+v", rows[0].DailyDisplay)
 	}
 	time.Sleep(1500 * time.Millisecond) // acquisition finishes
 	u9Backdate(60 * time.Second)        // next poll is 60s after the first response
 	rows = u9Rows("20261006")
-	applyDailyU9(d, "005930", rows, now.Add(time.Minute))
+	applyDailyU9(u9At(d, now.Add(time.Minute)), "005930", rows)
 	if rows[0].DailyDisplay.AfterClose == nil || stub.count() != 1 {
 		t.Fatalf("finished value expired before the next poll: %+v calls=%d", rows[0].DailyDisplay, stub.count())
 	}
@@ -288,7 +289,7 @@ func TestDailyU9VerifiedNoTradeWindowIsNotUnavailableAndIsReused(t *testing.T) {
 	d := &Deps{RustEngine: "http://core.invalid"}
 	for i := 0; i < 2; i++ {
 		rows := u9Rows("20261002")
-		applyDailyU9(d, "005930", rows, u9Now)
+		applyDailyU9(u9At(d, u9Now), "005930", rows)
 		got := rows[0].DailyDisplay
 		if got.Reason != "장후 거래 없음" || got.AfterClose != nil || got.AfterHigh != nil || got.RegularClose != nil {
 			t.Fatalf("verified no-trade window shown as %+v", got)
@@ -325,12 +326,12 @@ func TestDailyU9KeptValueCarriesItsQueryAsOf(t *testing.T) {
 	d := &Deps{RustEngine: server.URL}
 	queried := time.Date(2026, 11, 12, 18, 0, 0, 0, kstZone)
 	rows := u9Rows("20261112")
-	applyDailyU9(d, "005930", rows, queried)
+	applyDailyU9(u9At(d, queried), "005930", rows)
 	if rows[0].DailyDisplay.AfterClose == nil {
 		t.Fatalf("value not acquired: %+v", rows[0].DailyDisplay)
 	}
 	rows = u9Rows("20261112")
-	applyDailyU9(d, "005930", rows, queried.Add(2*time.Minute)) // kept value, delivered at 18:02
+	applyDailyU9(u9At(d, queried.Add(2*time.Minute)), "005930", rows) // kept value, delivered at 18:02
 	got := rows[0].DailyDisplay
 	want := queried.UTC().Format(time.RFC3339)
 	if got.AfterClose == nil || *got.AfterClose != 105 || got.QueryAsOf == nil || *got.QueryAsOf != want || got.QuotedAt != nil {
@@ -360,7 +361,7 @@ func TestDailyU9UnverifiedPastDateIsNotKeptAsFinished(t *testing.T) {
 	d := &Deps{RustEngine: "http://core.invalid"}
 	for poll := 0; poll < 4; poll++ {
 		rows := u9Rows("20261001", "20261002")
-		applyDailyU9(d, "005930", rows, u9Now.Add(time.Duration(poll)*time.Minute))
+		applyDailyU9(u9At(d, u9Now.Add(time.Duration(poll)*time.Minute)), "005930", rows)
 		if got := rows[1].DailyDisplay; !strings.HasPrefix(got.Reason, "미확보(") || got.AfterClose != nil || got.RegularClose != nil {
 			t.Fatalf("poll %d: unverified date shown as finished: %+v", poll, rows[1].DailyDisplay)
 		}
@@ -413,7 +414,7 @@ func TestDailyU9DateBeyondProviderRangeIsNotAskedAndSaysWhy(t *testing.T) {
 	now := time.Date(2026, 11, 12, 12, 0, 0, 0, kstZone)
 	for i := 0; i < 2; i++ {
 		rows := u9Rows("20251111", "20251112")
-		applyDailyU9Range(d, "005930", rows, now, "20251101")
+		applyDailyU9Range(u9At(d, now), "005930", rows, "20251101")
 		out, in := rows[0].DailyDisplay, rows[1].DailyDisplay
 		if out.Reason != dailyU9OutOfProviderRange || out.AfterClose != nil || out.RegularClose != nil || out.QueryAsOf != nil {
 			t.Fatalf("date beyond the provider range: %+v", out)
@@ -493,4 +494,10 @@ func TestDailyU9ProviderRangeBoundaryIncludesLeapDays(t *testing.T) {
 			}
 		}
 	}
+}
+
+// u9At gives d a clock fixed at now; the after-hours display reads it under its lock.
+func u9At(d *Deps, now time.Time) *Deps {
+	d.OrderAuthority = &OrderAuthority{Now: func() time.Time { return now }}
+	return d
 }
