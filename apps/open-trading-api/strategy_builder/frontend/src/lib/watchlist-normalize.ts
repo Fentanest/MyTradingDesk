@@ -11,12 +11,15 @@ import {
   type OverseasWatchlistEntry,
 } from "@/lib/overseas-stocks";
 
+export const WATCHLIST_SYMBOL_UNCONFIRMED = "종목 확인 필요";
+
 /** 국장 엔트리 정규화 — 코드는 `A`+6자리, 거래소는 kospi/kosdaq(모르면 null), 표시명은 KOSPI/KOSDAQ(모르면 빈 값). */
 export function normalizeWatchlistEntry(entry: WatchlistEntrySeed): WatchlistEntrySeed {
   const exchange = entry.exchange === "kosdaq" || entry.exchange === "kospi" ? entry.exchange : null;
   return {
     code: normalizeDomesticStockCodeWithPrefix(entry.code),
     name: entry.name.trim(),
+    symbol_verified: entry.symbol_verified,
     exchange,
     exchange_name: exchange === "kosdaq" ? "KOSDAQ" : exchange === "kospi" ? "KOSPI" : "",
   };

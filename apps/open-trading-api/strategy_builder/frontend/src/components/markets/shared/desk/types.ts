@@ -19,6 +19,7 @@ export type MarketId = "kr" | "us";
 export type DeskInstrument = {
   code: string;
   name: string;
+  symbolUnconfirmed?: boolean;
   /** 주문·상세 조회에 쓰는 원 거래소 코드(NAS/NYS/AMS 등). */
   exchange?: string;
   /** Selected-symbol master lookup, independent of saved watchlist metadata. */
