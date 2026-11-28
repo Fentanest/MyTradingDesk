@@ -36,6 +36,8 @@ func TestN18InterimIssuerEveryCommandFieldAndWireBinding(t *testing.T) {
 		_ = json.Unmarshal(raw, &values)
 		if field == "expires_at" {
 			values[field] = json.RawMessage(`"2026-09-14T07:00:59Z"`)
+		} else if field == "execution_window" {
+			values[field] = json.RawMessage(`{"start_utc":1,"end_utc":2}`)
 		} else {
 			values[field] = json.RawMessage(`"changed-by-review"`)
 		}

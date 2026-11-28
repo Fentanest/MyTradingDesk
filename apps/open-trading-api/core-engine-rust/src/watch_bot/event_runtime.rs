@@ -178,10 +178,9 @@ pub(super) fn validate_runtime_event(event: &WatchBotRuntimeEventEnvelope) -> Re
         if event.fill_qty.unwrap_or_default() == 0 {
             return Err("체결 사건의 체결 수량은 0보다 커야 합니다".to_string());
         }
-        if !event
+        if event
             .fill_price
-            .filter(|price| price.is_finite() && *price > 0.0)
-            .is_some()
+            .is_none_or(|price| !price.is_finite() || price <= 0.0)
         {
             return Err("체결 사건의 체결가는 0보다 커야 합니다".to_string());
         }

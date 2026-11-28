@@ -30,6 +30,7 @@ func RegisterMarketRedis(g fiber.Router, d *Deps) {
 	// 일/주/월/년봉 상세차트: 과거=DB 캔들스토어 + 오늘=LS t8451 미확정 봉.
 	// 무캐시 — /quote/daily의 6시간 캐시에 오늘 봉을 실으면 값이 얼어붙는다.
 	g.Get("/daily-candles/:code", marketDailyLiveCandles(d))
+	g.Get("/after-display/protocol", marketAfterDisplayProtocol())
 	g.Get("/stream", marketRedisStream(d))
 	g.Get("/orderbook", marketRedisOrderbook(d))
 	g.Get("/orderbook-stream", marketRedisOrderbookStream(d))

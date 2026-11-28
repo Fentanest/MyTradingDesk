@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"io"
 	"log"
 	"net/http"
@@ -15,6 +16,9 @@ import (
 )
 
 func main() {
+	if err := orderguard.CheckResponseContract(); err != nil {
+		log.Fatalf("order response contract startup validation failed: %v", err)
+	}
 	dataRoot := os.Getenv("DATA_ROOT")
 	if dataRoot == "" {
 		dataRoot = "/app/data"
@@ -87,6 +91,11 @@ func main() {
 		}
 		response, err := egress.Execute(r.Context(), request)
 		if err != nil {
+			var denial *orderguard.Denial
+			if errors.As(err, &denial) {
+				writeJSON(w, http.StatusOK, sessionBlocked(request, denial))
+				return
+			}
 			writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
 			return
 		}

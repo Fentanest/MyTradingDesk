@@ -153,6 +153,9 @@ func RegisterOrders(g fiber.Router, d *Deps) {
 	// Automated callers submit one immutable order snapshot. The gateway owns
 	// preview + revision revalidation; manual /execute still requires revision.
 	g.Post("/execute-prepared", func(c *fiber.Ctx) error {
+		if _, ok := c.Locals(orderInputKey{}).(trustedInputBounds); !ok {
+			return inputUnknown(c, 422, "order_input_unavailable")
+		}
 		c.Locals("prepare_execution", true)
 		return execute(c)
 	})

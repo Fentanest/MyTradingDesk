@@ -42,7 +42,16 @@ async fn n18_rust_supervised_physical_once_evidence_and_authenticated_consume() 
         "unauthorized",
         "rate_limit",
         "consume_denied",
+        "window_end",
         "response_storage",
+        "missing_rt",
+        "numeric_rt",
+        "server_other",
+        "server_quota",
+        "failure_flag_only",
+        "missing_rt_valid_id",
+        "numeric_rt_valid_id",
+        "contradictory_id",
         "utc_expired",
         "mono_expired",
         "wrong_boot",
@@ -73,13 +82,27 @@ async fn supervised_case(scenario: &'static str) {
         let path=req.uri().path().to_owned();let headers=req.headers().clone();let raw=axum::body::to_bytes(req.into_body(),MAX_BODY).await.unwrap();
         if path=="/internal/n18/consume"{
             assert!(verify(&k,"consume",&raw,headers["X-N18-Signature"].to_str().unwrap()));let claim:Value=serde_json::from_slice(&raw).unwrap();assert_eq!(claim["digest"],*e.lock().unwrap());
-            let ok=c.fetch_add(1,Ordering::SeqCst)==0 && scenario!="consume_denied";let payload=serde_json::to_vec(&json!({"request_digest":digest(&raw),"ok":ok,"payload":{"consumed":ok},"error":""})).unwrap();let signature=sign(&k,"consume:response",&payload);
+            let ok=c.fetch_add(1,Ordering::SeqCst)==0 && scenario!="consume_denied";if scenario=="window_end" { tokio::time::sleep(Duration::from_secs(3)).await; }let payload=serde_json::to_vec(&json!({"request_digest":digest(&raw),"ok":ok,"payload":{"consumed":ok},"error":""})).unwrap();let signature=sign(&k,"consume:response",&payload);
             return ([("X-N18-Signature",signature)],payload).into_response()
         }
         assert_eq!(path,kis_rest::order_path());assert_eq!(headers["tr_id"],"TTTC0802U");assert!(raw.windows(15).any(|w|w==b"fixture-account"));s.fetch_add(1,Ordering::SeqCst);
         if scenario=="response_storage" { for item in fs::read_dir(&response_root).unwrap() { let p=item.unwrap().path(); if p.is_dir() { fs::write(p.join("response.private.bin"),b"fixture collision").unwrap(); } } }
+        if ["missing_rt","numeric_rt","server_other","server_quota","failure_flag_only","missing_rt_valid_id","numeric_rt_valid_id","contradictory_id"].contains(&scenario) {
+            let (status,mut body)=match scenario {
+                "failure_flag_only"=>(200,serde_json::json!({"rt_cd":"1"})),
+                "contradictory_id"=>(200,serde_json::json!({"rt_cd":"1","msg_cd":"OTHER_CODE","output":{"ODNO":"0000000017"}})),
+                "missing_rt_valid_id"=>(200,serde_json::json!({"output":{"ODNO":"0000000017"}})),
+                "numeric_rt_valid_id"=>(200,serde_json::json!({"rt_cd":0,"output":{"ODNO":"0000000017"}})),
+                "missing_rt"=>(200,serde_json::json!({"output":{"ODNO":"fixture"}})),
+                "numeric_rt"=>(200,serde_json::json!({"rt_cd":0,"output":{"ODNO":"fixture"}})),
+                "server_quota"=>(500,serde_json::json!({"rt_cd":"1","msg_cd":"EGW00201"})),
+                _=>(500,serde_json::json!({"rt_cd":"1","msg_cd":"OTHER_CODE"})),
+            };
+            body["private_echo"]="fixture-secret".into();
+            return (axum::http::StatusCode::from_u16(status).unwrap(),axum::Json(body)).into_response();
+        }
         let status=match scenario { "redirect307"=>307,"redirect308"=>308,"unauthorized"=>401,"rate_limit"=>429,_=>200 };
-        (axum::http::StatusCode::from_u16(status).unwrap(),[("Location","/must-not-follow")],r#"{"rt_cd":"0","private_echo":"fixture-secret","output":{"ODNO":"fixture"}}"#).into_response()
+        (axum::http::StatusCode::from_u16(status).unwrap(),[("Location","/must-not-follow")],r#"{"rt_cd":"0","private_echo":"fixture-secret","output":{"ODNO":"0000000017"}}"#).into_response()
     }});
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let client = reqwest::Client::builder()
@@ -118,7 +141,15 @@ async fn supervised_case(scenario: &'static str) {
         egress: "core-engine".into(),
         egress_boot: "fixture-egress-boot".into(),
         named_exemption: "n18_supervised_legacy_phase_only".into(),
+        execution_window: Some(guard::ExecutionWindow {
+            start_utc: Utc::now().timestamp() - 60,
+            end_utc: Utc::now().timestamp() + 3600,
+            ..Default::default()
+        }),
     };
+    if scenario == "window_end" {
+        command.execution_window.as_mut().unwrap().end_utc = Utc::now().timestamp() + 2;
+    }
     if scenario == "utc_expired" {
         command.expires_at = (Utc::now() - chrono::Duration::seconds(1)).to_rfc3339();
     }
@@ -165,16 +196,52 @@ async fn supervised_case(scenario: &'static str) {
             successes += 1;
             let public = serde_json::to_string(&result).unwrap();
             assert!(!public.contains("fixture-secret"));
+            if scenario == "window_end" {
+                assert!(!result.sent);
+                assert_eq!(result.phase, "pre_send_rejected");
+                assert_eq!(result.code, "order_session_ended");
+                assert_eq!(result.outcome, "not_sent");
+                continue;
+            }
             assert!(result.sent);
             assert_eq!(
                 result.outcome,
-                if scenario == "response_storage" {
+                if [
+                    "response_storage",
+                    "missing_rt",
+                    "numeric_rt",
+                    "server_other",
+                    "contradictory_id"
+                ]
+                .contains(&scenario)
+                {
                     "outcome_unknown"
+                } else if ["server_quota","failure_flag_only"].contains(&scenario) {
+                    "rejected"
                 } else {
                     "observed"
                 }
             )
         }
+    }
+    if scenario == "window_end" {
+        assert_eq!(successes, 1);
+        assert_eq!(sends.load(Ordering::SeqCst), 0);
+        assert_eq!(consumes.load(Ordering::SeqCst), 1);
+        assert!(!evidence_halted(&root).unwrap());
+        assert!(!*supervisor.halted.lock().unwrap());
+        assert!(supervisor
+            .submit(Submission {
+                handle: handle.clone(),
+                command: command.clone()
+            })
+            .await
+            .is_err());
+        let marker: AttemptMarker =
+            evidence_json(&root.join(&command.id).join("attempt.json")).unwrap();
+        assert_eq!(marker.phase, "pre_send");
+        server.abort();
+        return;
     }
     if [
         "utc_expired",
@@ -198,14 +265,27 @@ async fn supervised_case(scenario: &'static str) {
         return;
     }
     assert_eq!(successes, 1);
+    if scenario=="contradictory_id" {
+        let result:Observed=evidence_json(&root.join(&command.id).join("result.json")).unwrap();
+        assert_eq!(result.order_response.unwrap().received_order_id,"0000000017");
+    }
     assert_eq!(sends.load(Ordering::SeqCst), 1);
     assert_eq!(consumes.load(Ordering::SeqCst), 1);
-    if scenario == "response_storage" {
+    if [
+        "response_storage",
+        "missing_rt",
+        "numeric_rt",
+        "server_other",
+        "contradictory_id",
+    ]
+    .contains(&scenario)
+    {
         assert!(*supervisor.halted.lock().unwrap());
         assert!(evidence_halted(&root).unwrap());
         server.abort();
         return;
     }
+    assert!(!*supervisor.halted.lock().unwrap());
     assert!(!evidence_halted(&root).unwrap());
     for name in [
         "command.private.json",
@@ -236,6 +316,26 @@ async fn supervised_case(scenario: &'static str) {
 // sender above. Restoring them must restore availability; a crafted happy JSON
 // fixture would miss a mismatch between writer and recovery reader.
 fn recovery_corruption_matrix(root: &Path, dir: &Path) {
+    // Old writers had observed/no Decision even when the received body had no
+    // acceptance or rejection proof. Match the raw hash so only semantic
+    // recovery validation can distinguish this from the positive receipt.
+    let response_path=dir.join("response.private.bin");
+    let result_path=dir.join("result.json");
+    let original_response=fs::read(&response_path).unwrap();
+    let original_result=fs::read(&result_path).unwrap();
+    let legacy_raw=br#"{"rt_cd":"0"}"#;
+    let mut legacy:Value=serde_json::from_slice(&original_result).unwrap();
+    legacy.as_object_mut().unwrap().remove("order_response");
+    legacy["outcome"]=json!("observed");
+    legacy["response_sha256"]=json!(digest(legacy_raw));
+    fs::write(&response_path,legacy_raw).unwrap();
+    fs::write(&result_path,serde_json::to_vec(&legacy).unwrap()).unwrap();
+    assert!(!root.join("HALTED").exists());
+    assert!(evidence_halted(root).unwrap(),"legacy observed unknown must halt on restart");
+    assert!(evidence_halted(root).unwrap(),"legacy unknown must remain halted on second restart");
+    fs::write(&response_path,&original_response).unwrap();
+    fs::write(&result_path,&original_result).unwrap();
+    assert!(!evidence_halted(root).unwrap(),"restored original accepted receipt readable");
     for name in [
         "command.private.json",
         "request.private.json",

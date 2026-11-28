@@ -77,6 +77,8 @@ struct Command {
     egress: String,
     egress_boot: String,
     named_exemption: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    execution_window: Option<guard::ExecutionWindow>,
 }
 impl Command {
     fn digest(&self) -> String {
@@ -120,6 +122,16 @@ struct Supervisor {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Observed {
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    order_response:Option<crate::order_response::Decision>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    phase: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    code: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session: Option<Value>,
     request_id: String,
     sent: bool,
     outcome: String,
@@ -133,6 +145,8 @@ struct Observed {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AttemptMarker {
+    #[serde(default)]
+    phase: String,
     request_id: String,
     digest: String,
     issuer_boot: String,
@@ -143,7 +157,7 @@ struct AttemptMarker {
 fn digest(raw: &[u8]) -> String {
     hex::encode(Sha256::digest(raw))
 }
-fn random_id() -> Result<String> {
+pub(crate) fn random_id() -> Result<String> {
     let mut bytes = [0u8; 32];
     fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(hex::encode(bytes))
@@ -170,7 +184,7 @@ fn sync_dir(path: &Path) -> Result<()> {
     fs::File::open(path)?.sync_all()?;
     Ok(())
 }
-fn private_dir(path: &Path) -> Result<()> {
+pub(crate) fn private_dir(path: &Path) -> Result<()> {
     if !path.exists() {
         fs::DirBuilder::new()
             .recursive(true)
@@ -186,7 +200,7 @@ fn private_dir(path: &Path) -> Result<()> {
     };
     Ok(())
 }
-fn exclusive(path: &Path, raw: &[u8]) -> Result<()> {
+pub(crate) fn exclusive(path: &Path, raw: &[u8]) -> Result<()> {
     let mut f = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -222,7 +236,7 @@ fn evidence_halted(root: &Path) -> Result<bool> {
     Ok(halted)
 }
 
-fn private_read(path: &Path, limit: usize) -> Result<Vec<u8>> {
+pub(crate) fn private_read(path: &Path, limit: usize) -> Result<Vec<u8>> {
     let before = fs::symlink_metadata(path)?;
     if !before.is_file()
         || before.permissions().mode() & 0o777 != 0o600
@@ -261,6 +275,44 @@ fn complete_evidence(dir: &Path) -> Result<()> {
     let binding = private_read(&dir.join("binding.private.json"), MAX_BODY)?;
     let response = private_read(&dir.join("response.private.bin"), MAX_RESPONSE)?;
     guard::strict_json(&request)?;
+    if observed.outcome == "not_sent" {
+        let completed = DateTime::parse_from_rfc3339(&observed.completed_at)?.with_timezone(&Utc);
+        let window = command.execution_window.context("missing no-send window")?;
+        anyhow::ensure!(
+            marker.phase == "pre_send"
+                && observed.phase == "pre_send_rejected"
+                && !observed.sent
+                && observed.sent_at.is_empty()
+                && observed.http_status == 0
+                && (observed.code == "order_session_ended"
+                    || observed.code == "order_input_expired")
+                && command.id.len() == 64
+                && command
+                    .id
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                && Some(command.id.as_str()) == dir.file_name().and_then(|s| s.to_str())
+                && !command.issuer_boot.is_empty()
+                && !command.egress_boot.is_empty()
+                && !command.policy_revision.is_empty()
+                && marker.request_id == command.id
+                && marker.digest == command.digest()
+                && marker.issuer_boot == command.issuer_boot
+                && marker.egress_boot == command.egress_boot
+                && completed >= marker.attempt_at
+                && window.start_utc > 0
+                && window.end_utc > window.start_utc
+                && window.expiry_code(completed) == Some(observed.code.as_str())
+                && observed.request_id == command.id
+                && observed.request_sha256 == command.body_digest
+                && digest(&request) == command.body_digest
+                && digest(&binding) == command.credential_digest
+                && response.is_empty()
+                && observed.response_sha256 == digest(&[]),
+            "invalid no-send evidence"
+        );
+        return Ok(());
+    }
     let sent = DateTime::parse_from_rfc3339(&observed.sent_at)?;
     let completed = DateTime::parse_from_rfc3339(&observed.completed_at)?;
     let expires = DateTime::parse_from_rfc3339(&command.expires_at)?;
@@ -283,7 +335,7 @@ fn complete_evidence(dir: &Path) -> Result<()> {
         || expires.signed_duration_since(marker.attempt_at) > chrono::Duration::seconds(60)
         || observed.request_id != command.id
         || !observed.sent
-        || observed.outcome != "observed"
+        || (observed.outcome != "observed" && observed.outcome != "rejected")
         || !(100..=599).contains(&observed.http_status)
         || observed.request_sha256 != command.body_digest
         || digest(&request) != command.body_digest
@@ -292,6 +344,10 @@ fn complete_evidence(dir: &Path) -> Result<()> {
     {
         bail!("n18 evidence invalid")
     }
+    let decision=crate::order_response::classify(&command.provider,&command.path,&command.tr,observed.http_status,&response,true);
+    anyhow::ensure!(decision.outcome!=crate::order_response::UNKNOWN,"n18 response unproven");
+    if observed.outcome=="rejected" {anyhow::ensure!(decision.outcome==crate::order_response::REJECTED,"n18 response mismatch");}
+    if let Some(saved)=observed.order_response {anyhow::ensure!(saved==decision,"n18 response decision mismatch");}
     Ok(())
 }
 impl Supervisor {
@@ -329,6 +385,7 @@ impl Supervisor {
         );
     }
     fn check_deadline(&self, c: &Command, deadline: Instant) -> Result<()> {
+        guard::check_window(Utc::now(), guard::Operation::New, c.execution_window)?;
         if *self.halted.lock().expect("halt mutex")
             || Instant::now() >= deadline
             || Utc::now() >= DateTime::parse_from_rfc3339(&c.expires_at)?.with_timezone(&Utc)
@@ -389,6 +446,7 @@ impl Supervisor {
             cndt_pric: None,
             excg_id: d.venue.clone(),
         };
+        let window = kis_rest::order_execution_window(&state.data_root, &order, Utc::now())?;
         let request = kis_rest::prepare_n18_request(&self.client, &creds, &order).await?;
         let raw = request
             .body()
@@ -422,6 +480,7 @@ impl Supervisor {
             egress: "core-engine".into(),
             egress_boot: self.boot.clone(),
             named_exemption: "n18_supervised_legacy_phase_only".into(),
+            execution_window: Some(window),
         };
         let handle = random_id()?;
         let mut wires = self.wires.lock().expect("prepared mutex");
@@ -466,10 +525,54 @@ impl Supervisor {
             bail!("n18 issuer response authentication failed")
         };
         let v = guard::strict_json(&body)?;
-        if v["request_digest"] != digest(&raw) || v["ok"] != true {
-            bail!("n18 issuer denied grant")
+        if v["request_digest"] != digest(&raw) {
+            bail!("n18 issuer denied grant");
+        }
+        if v["ok"] != true {
+            if let Ok(d) = serde_json::from_value::<guard::Denial>(v["denial"].clone()) {
+                if !d.sent {
+                    return Err(d.into());
+                }
+            }
+            bail!("n18 issuer denied grant");
         };
         Ok(())
+    }
+    fn finish_session_not_sent(&self, c: &Command, dir: &Path, entered: bool) -> Result<Observed> {
+        let now = Utc::now();
+        let window = c.execution_window.context("no-send window missing")?;
+        let code = window.expiry_code(now);
+        if entered || code.is_none() {
+            self.halt();
+            bail!("n18 no-send phase invalid");
+        }
+        let result = Observed {
+            order_response:None,
+            phase: "pre_send_rejected".into(),
+            code: code.unwrap().into(),
+            message: if code == Some("order_input_expired") {
+                "전송 안 됨(판정 입력 만료)"
+            } else {
+                "전송 안 됨(세션 종료)"
+            }
+            .into(),
+            session: None,
+            request_id: c.id.clone(),
+            sent: false,
+            outcome: "not_sent".into(),
+            http_status: 0,
+            request_sha256: c.body_digest.clone(),
+            response_sha256: digest(&[]),
+            sent_at: String::new(),
+            completed_at: now.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+        };
+        if let Err(e) = exclusive(&dir.join("response.private.bin"), &[])
+            .and_then(|_| exclusive(&dir.join("result.json"), &serde_json::to_vec(&result)?))
+        {
+            self.halt();
+            return Err(e);
+        }
+        Ok(result)
     }
     async fn submit(&self, s: Submission) -> Result<Observed> {
         let wire = self
@@ -512,14 +615,20 @@ impl Supervisor {
         exclusive(
             &dir.join("attempt.json"),
             &serde_json::to_vec(
-                &json!({"request_id":c.id,"digest":c.digest(),"issuer_boot":c.issuer_boot,"egress_boot":c.egress_boot,"attempt_at":Utc::now().to_rfc3339()}),
+                &json!({"request_id":c.id,"digest":c.digest(),"issuer_boot":c.issuer_boot,"egress_boot":c.egress_boot,"phase":"pre_send","attempt_at":Utc::now().to_rfc3339()}),
             )?,
         )?;
         if let Err(e) = self.consume(&c).await {
+            if session_rejected(&e) {
+                return self.finish_session_not_sent(&c, &dir, false);
+            }
             self.halt();
             return Err(e);
         };
         if let Err(e) = self.check_deadline(&c, wire.deadline) {
+            if session_rejected(&e) {
+                return self.finish_session_not_sent(&c, &dir, false);
+            }
             self.halt();
             return Err(e);
         };
@@ -538,11 +647,25 @@ impl Supervisor {
             }
             Err(_) => unknown = true,
         }
+        let decision=crate::order_response::classify(&c.provider,&c.path,&c.tr,status,&raw,!unknown);
+        unknown=decision.outcome==crate::order_response::UNKNOWN;
         let mut result = Observed {
+            order_response:Some(decision.clone()),
+            phase: "send_entered".into(),
+            code: decision.code.clone(),
+            message: decision.message.clone(),
+            session: guard::record_response(
+                c.execution_window,
+                Utc::now(),
+                status,
+                Some(&decision),
+            ),
             request_id: c.id.clone(),
             sent: true,
             outcome: if unknown {
                 "outcome_unknown"
+            } else if decision.outcome==crate::order_response::REJECTED {
+                "rejected"
             } else {
                 "observed"
             }
@@ -556,11 +679,14 @@ impl Supervisor {
         if exclusive(&dir.join("response.private.bin"), &raw).is_err() {
             self.halt();
             result.outcome = "outcome_unknown".into();
+            let mut unproven=decision.unproven();unproven.evidence_unavailable=true;
+            result.order_response=Some(unproven);
             return Ok(result);
         };
         if exclusive(&dir.join("result.json"), &serde_json::to_vec(&result)?).is_err() {
             self.halt();
             result.outcome = "outcome_unknown".into();
+            result.order_response=Some(decision.unproven());
             return Ok(result);
         };
         if unknown {
@@ -607,10 +733,36 @@ fn authorized<'a>(headers: &HeaderMap, body: &[u8], purpose: &str) -> Option<&'a
     };
     Some(s)
 }
+fn session_rejected(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<guard::Denial>().is_some_and(|d| {
+        !d.sent && (d.code == "order_session_ended" || d.code == "order_input_expired")
+    })
+}
+fn signed_denial_response(
+    s: &Supervisor,
+    purpose: &str,
+    request: &[u8],
+    denial: &guard::Denial,
+) -> Response {
+    let raw = serde_json::to_vec(&json!({"request_digest":digest(request),"ok":false,"error":"n18_internal_request_denied","denial":denial})).expect("denial JSON");
+    let sig = sign(&s.key, &format!("{purpose}:response"), &raw);
+    (
+        StatusCode::OK,
+        [
+            ("Content-Type", "application/json".to_string()),
+            ("X-N18-Signature", sig),
+        ],
+        raw,
+    )
+        .into_response()
+}
 fn response(s: &Supervisor, purpose: &str, request: &[u8], result: Result<Value>) -> Response {
     let value = match result {
         Ok(v) => json!({"request_digest":digest(request),"ok":true,"payload":v}),
-        Err(_) => {
+        Err(e) => {
+            if let Some(denial) = e.downcast_ref::<guard::Denial>() {
+                return signed_denial_response(s, purpose, request, denial);
+            }
             json!({"request_digest":digest(request),"ok":false,"error":"n18_internal_request_denied"})
         }
     };
@@ -654,7 +806,14 @@ pub(crate) async fn submit(headers: HeaderMap, body: Bytes) -> Response {
     };
     let result = async {
         let submission = serde_json::from_value(guard::strict_json(&body)?)?;
-        Ok(serde_json::to_value(s.submit(submission).await?)?)
+        let result=s.submit(submission).await?;
+        let mut public=serde_json::to_value(&result)?;
+        if let Some(decision)=&result.order_response {
+            let mut projected=decision.public_projection();if !projected.evidence_unavailable { projected.evidence_ref=format!("n18:{}",result.request_id); }
+            public["code"]=projected.code.clone().into();
+            public["order_response"]=serde_json::to_value(projected)?;
+        }
+        Ok(public)
     }
     .await;
     response(s, "submit", &body, result)

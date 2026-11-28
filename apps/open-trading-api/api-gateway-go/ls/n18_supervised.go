@@ -44,7 +44,7 @@ func (c *Client) PrepareSupervised(ctx context.Context, d orderguard.Draft) (ord
 		}
 	}
 	raw, _ := json.Marshal(map[string]any{tr + "InBlock1": block})
-	e = orderguard.CallRPC(ctx, c.coordinatorHTTP, c.coordinatorURL, "prepare", c.coordinatorSecret, orderguard.LSPreparation{Draft: d, TR: tr, Body: raw}, &out)
+	e = orderguard.CallRPC(ctx, c.coordinatorHTTP, c.coordinatorURL, "prepare", c.coordinatorSecret, orderguard.LSPreparation{Draft: d, TR: tr, Body: raw, ExecutionWindow: orderguard.WindowFromContext(ctx)}, &out)
 	return out, e
 }
 

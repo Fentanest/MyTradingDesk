@@ -969,8 +969,44 @@ pub struct WatchBotEquityTailPoint {
     pub equity: f64,
 }
 
+/// One broker-resident stop attempt, owned by its accepted BUY intent.
+/// This is not an executed SELL and never changes BUY fill accounting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchBotBrokerStopState {
+    Pending,
+    Submitted,
+    Rejected,
+    NotSent,
+    SubmissionUnknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchBotBrokerStopIntent {
+    pub id: String,
+    pub created_at: String,
+    pub quantity: u64,
+    pub trigger_price: u64,
+    pub limit_price: u64,
+    pub state: WatchBotBrokerStopState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broker_org_no: Option<String>,
+    /// Common public decision/evidence reference only; original bytes stay private.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<Value>,
+}
+impl WatchBotBrokerStopIntent {
+    pub fn unresolved(&self) -> bool {
+        matches!(self.state, WatchBotBrokerStopState::Pending | WatchBotBrokerStopState::SubmissionUnknown)
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WatchBotFill {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broker_stop_intent: Option<WatchBotBrokerStopIntent>,
     #[serde(default)]
     pub buy_slot: Option<WatchBotBuySlot>,
     #[serde(default)]

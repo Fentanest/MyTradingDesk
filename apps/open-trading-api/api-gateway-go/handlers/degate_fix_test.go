@@ -42,6 +42,7 @@ func TestDegateBrokerHTTPAdmissionAndPhysicalSends(t *testing.T) {
 					d = &Deps{DataRoot: t.TempDir(), Auth: auth.NewManager(&config.Config{})}
 					d.OrderAuthority = &OrderAuthority{Now: func() time.Time { return *now }, Membership: &NxtOrderMembership{snapshot: NxtMembershipSnapshot{MembershipAsOfTradingDate: "20260914", KSPComplete: true, KSDComplete: true, SnapshotRevision: "fixture", Codes: map[string]bool{"005930": true}}}}
 					app = fiber.New()
+					attachTrustedInputFixture(app, d)
 					RegisterOrders(app.Group("/api/domestic-stock/order"), d)
 				}
 				*now = time.Date(2026, 9, 14, 17, 0, 0, 0, kstZone)
@@ -90,7 +91,7 @@ func TestDegateBrokerHTTPAdmissionAndPhysicalSends(t *testing.T) {
 						if provider == "kiwoom" && (body["dmst_stex_tp"] != "NXT" || body["ord_qty"] != "1" || body["trde_tp"] != "0") {
 							t.Errorf("kiwoom wire=%v", body)
 						}
-						w.Write([]byte(`{"return_code":0,"ord_no":"mock","result":{"orderId":"mock"}}`))
+						w.Write([]byte(`{"return_code":0,"ord_no":"0000017","result":{"orderId":"mock"}}`))
 					default:
 						t.Errorf("unexpected upstream path %s", r.URL.Path)
 						w.WriteHeader(500)
@@ -99,9 +100,11 @@ func TestDegateBrokerHTTPAdmissionAndPhysicalSends(t *testing.T) {
 				defer upstream.Close()
 				if provider == "kiwoom" {
 					d.Kiwoom = kiwoom.NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: upstream.URL})
+					d.Kiwoom.OrderGuard.Clock = n18OrderTestClock{now: d.OrderAuthority.now()}
 				}
 				if provider == "toss" {
 					d.Toss = toss.NewClient(&config.Config{TossProdAppKey: "fixture", TossProdSecretKey: "fixture", TossProdURL: upstream.URL})
+					d.Toss.OrderGuard.Clock = n18OrderTestClock{now: d.OrderAuthority.now()}
 				}
 				if scenario != "unknown" {
 					krx, nxt := "closed", "after"
@@ -133,6 +136,9 @@ func TestDegateBrokerHTTPAdmissionAndPhysicalSends(t *testing.T) {
 					req := httptest.NewRequest("POST", "/api/domestic-stock/order/execute-prepared", bytes.NewReader(raw))
 					req.Header.Set("Content-Type", "application/json")
 					req.Header.Set("X-Execution-Broker", provider)
+					// Reach consent validation through the trusted fixture boundary.
+					// Consent assertions also remain in n18_a1f_compat_test.go and orders_test.go.
+					req.Header.Set("X-Unit-Trusted-Input", "yes")
 					resp, err := app.Test(req, testWaitLimitMS(t))
 					if err != nil {
 						t.Fatal(err)
@@ -216,6 +222,7 @@ func TestDegateTossCancelAndOverseasCalendar(t *testing.T) {
 				state = "Unknown"
 			}
 			d := &Deps{DataRoot: t.TempDir(), Toss: toss.NewClient(&config.Config{TossProdAppKey: "fixture", TossProdSecretKey: "fixture", TossProdURL: upstream.URL}), OrderAuthority: &OrderAuthority{Calendar: n6Calendar{state: map[string]string{"krx": state, "nxt": state, "regular": state}}, Now: func() time.Time { return now }}}
+			d.Toss.OrderGuard.Clock = n18OrderTestClock{now: now}
 			app := fiber.New()
 			RegisterOrders(app.Group("/domestic"), d)
 			RegisterOverseasStockOrderGenerated(app.Group("/us"), d)
