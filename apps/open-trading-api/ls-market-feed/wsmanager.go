@@ -1586,7 +1586,7 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 		if market == "" {
 			market = fallbackMarket(trCd)
 		}
-		ob := normalizeQuote(code, market, body, s.mode)
+		ob := normalizeQuoteAt(code, market, body, s.mode, now)
 		if isKISTR(trCd) {
 			ob["source"] = providerKIS
 		}
