@@ -433,6 +433,24 @@ func requestAsOf(body []byte) string {
 	return req.AsOf
 }
 
+// Clock the fixture's deadline from observed request arrival, independently of
+// how long the client takes to reach the loopback server.
+type dailyLookupFixtureDeadline struct {
+	context.Context
+	expired <-chan struct{}
+}
+
+func (d dailyLookupFixtureDeadline) Done() <-chan struct{} { return d.expired }
+
+func (d dailyLookupFixtureDeadline) Err() error {
+	select {
+	case <-d.expired:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 // A failed daily lookup is never kept as an observation, whether or not rows
 // came with it, so the next poll asks again and a recovered answer is seen; a
 // healthy answer is then reused. Provider-failure health (core HTTP 200) is
@@ -457,9 +475,12 @@ func TestDailyLookupFailureIsNotKeptAndRecoveryArrives(t *testing.T) {
 	for _, mode := range []string{"http", "transport", "deadline", "cancel", "health_empty", "health_zero_volume", "health_rows"} {
 		t.Run(mode, func(t *testing.T) {
 			var stage, calls atomic.Int32
+			expired := [2]chan struct{}{make(chan struct{}), make(chan struct{})}
+			var expire [2]sync.Once
 			core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
-				if stage.Load() >= 2 {
+				poll := stage.Load()
+				if poll >= 2 {
 					answer(w, r, "healthy", 360, 12000, false)
 					return
 				}
@@ -472,6 +493,7 @@ func TestDailyLookupFailureIsNotKeptAndRecoveryArrives(t *testing.T) {
 					}
 				case "deadline":
 					_, _ = io.Copy(io.Discard, r.Body)
+					expire[poll].Do(func() { close(expired[poll]) })
 					<-r.Context().Done()
 				case "health_empty":
 					answer(w, r, "query_failed", 355.53, 12000, true)
@@ -498,15 +520,18 @@ func TestDailyLookupFailureIsNotKeptAndRecoveryArrives(t *testing.T) {
 			for poll := 0; poll < 4; poll++ {
 				stage.Store(int32(poll))
 				now := start.Add(time.Duration(poll) * 6 * time.Second)
-				timeout := 8 * time.Second
+				parent := context.Background()
 				if mode == "deadline" && poll < 2 {
-					timeout = 100 * time.Millisecond
+					parent = dailyLookupFixtureDeadline{Context: parent, expired: expired[poll]}
 				}
-				ctx, cancel := context.WithTimeout(context.Background(), timeout)
+				ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 				if mode == "cancel" && poll < 2 {
 					cancel()
 				}
 				q := selectLastKnownPriceFromRecords(ctx, d, "us", "regular", "AAPL", priorMatrixLive("us", "AAPL", now), now, nil, nil, true)
+				if mode == "deadline" && poll < 2 && ctx.Err() != context.DeadlineExceeded {
+					t.Errorf("poll %d: expected the received request to expire, got %v", poll, ctx.Err())
+				}
 				cancel()
 				raw, _ := json.Marshal(q)
 				want := (int32(poll) + 1) * perFailed
