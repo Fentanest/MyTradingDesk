@@ -73,7 +73,6 @@ pub(crate) struct ChartView<'a, T> {
     pub rows: Vec<&'a T>,
     pub total: usize,
     pub matched: usize,
-    pub current: Option<&'a T>,
 }
 
 /// Acquisition/display transition only. Apply never grants storage admission,
@@ -134,10 +133,8 @@ pub(crate) fn empty_state(count: usize, total: usize, failed: bool, scoped: bool
 pub(crate) fn project<'a, T>(
     rows: &'a [T],
     include: impl Fn(&T) -> bool,
-    current: impl Fn(&T) -> bool,
     limit: usize,
 ) -> ChartView<'a, T> {
-    let current = current_authority(rows, current, |_| false, true).row;
     let mut selected: Vec<_> = rows.iter().filter(|row| include(row)).collect();
     let matched = selected.len();
     if matched > limit {
@@ -147,7 +144,6 @@ pub(crate) fn project<'a, T>(
         rows: selected,
         total: rows.len(),
         matched,
-        current,
     }
 }
 
@@ -234,12 +230,13 @@ mod tests {
                 (200, other, true),
                 (300, selected, false),
             ];
-            let view = project(&rows, |r| r.1 == selected, |r| r.2, 1);
+            let view = project(&rows, |r| r.1 == selected, 1);
             assert_eq!(view.total, 3);
             assert_eq!(view.matched, 2);
             assert_eq!(view.rows, vec![&rows[2]]);
-            assert_eq!(view.current, Some(&rows[1])); // authority is not the displayed tail
-            assert!(project(&rows, |_| false, |_| false, 1).rows.is_empty());
+            let authority = current_authority(&rows, |r| r.2, |_| false, true);
+            assert_eq!(authority.row, Some(&rows[1]));
+            assert!(project(&rows, |_| false, 1).rows.is_empty());
         }
     }
 
