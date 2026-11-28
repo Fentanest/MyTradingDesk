@@ -465,7 +465,7 @@ mod tests {
             let error=client.execute(ExecuteInput{tr:"CSPAT00601",lane:"execution/account-critical",cursor:"",work_unit:"unknown-proof",body:&request,continuation:Continuation::new("",false),execution_window:None,max_physical_attempts:Some(1)}).await.unwrap_err();
             let typed=error.downcast_ref::<crate::order_response::ResponseError>().expect("explicit unknown retains structured result");
             assert_eq!(typed.decision.outcome,crate::order_response::UNKNOWN);
-            assert!(typed.json()["sent"].is_null());
+            assert!(typed.decision.error_json()["sent"].is_null());
             if !rejected {assert_eq!(typed.decision.received_order_id,"17");assert!(typed.decision.order_id.is_empty());}
             server.abort();
         }

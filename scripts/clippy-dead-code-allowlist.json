@@ -176,6 +176,46 @@
       "owner": "neon/watchbot-stale-b-20261129",
       "purpose": "W8-b 에서 배선·대체 예정, 추적표 N36. 152548c6에서 제거된 봉 신선도 보호를 복원한다.",
       "release_condition": "W8-b가 주문 직전 봉 신선도 보호를 배선하거나 대체한 뒤 이 항목을 지운다."
+    },
+    {
+      "file": "src/order_response.rs",
+      "symbol": "sources",
+      "code": "dead_code",
+      "owner": "C1/N21-B2",
+      "purpose": "Profile.sources: contracts/order-response-contract.json profiles[].sources는 docs/broker-apis 근거를 담는 현재 공용 schema의 필수 필드다. order_response::Contract::parse는 deny_unknown_fields로 읽으므로 단순 삭제는 startup schema 검증 동작을 바꾼다. N21 DESIGN-sol.md §4의 C1 원문/근거 소비와 연결한다.",
+      "release_condition": "해당 공용 소비자가 배선돼 진단이 사라지면 이 정확 항목을 지운다. schema metadata 필드는 공용 계약 변경으로 제거되거나 provenance 소비가 연결된 때 함께 지운다."
+    },
+    {
+      "file": "src/order_response.rs",
+      "symbol": "sources",
+      "code": "dead_code",
+      "owner": "C1/N21-B2",
+      "purpose": "TimeoutException.sources: contracts/order-response-contract.json timeout_rejection_exceptions[].sources의 명세 근거를 strict schema로 보존한다. 계약상 정확한 timeout 거절 예외의 근거 필드를 지워 수신 schema를 바꾸지 않는다.",
+      "release_condition": "해당 공용 소비자가 배선돼 진단이 사라지면 이 정확 항목을 지운다. schema metadata 필드는 공용 계약 변경으로 제거되거나 provenance 소비가 연결된 때 함께 지운다."
+    },
+    {
+      "file": "src/order_response.rs",
+      "symbol": "rules",
+      "code": "dead_code",
+      "owner": "C1/N23",
+      "purpose": "Contract.rules: contracts/order-response-contract.json rules는 공용 판정 불변식의 required schema 필드다. Contract::parse/부팅 검증(main.rs)에서 strict 역직렬화되므로 결정 의미·계약 형식 불변을 위해 유지한다.",
+      "release_condition": "해당 공용 소비자가 배선돼 진단이 사라지면 이 정확 항목을 지운다. schema metadata 필드는 공용 계약 변경으로 제거되거나 provenance 소비가 연결된 때 함께 지운다."
+    },
+    {
+      "file": "src/order_execution_window.rs",
+      "symbol": "for_gateway",
+      "code": "dead_code",
+      "owner": "W8-b/C1",
+      "purpose": "RV-WTS-ORDER-SESSION-END/REPORT-A-r2.md 호출자 계약과 WTS-WATCHBOT-STALE-GUARD-sol.md B/C: gateway caller는 기존 TR/본문 정책으로 창을 산출해야 한다. 미연결 W8-b의 물리 입력 한계 배선에 쓰는 고정 C1 ABI이며 N23의 TR 선택을 복제하지 않는다.",
+      "release_condition": "해당 공용 소비자가 배선돼 진단이 사라지면 이 정확 항목을 지운다. schema metadata 필드는 공용 계약 변경으로 제거되거나 provenance 소비가 연결된 때 함께 지운다."
+    },
+    {
+      "file": "src/order_execution_window.rs",
+      "symbol": "sign_gateway_order_input",
+      "code": "dead_code",
+      "owner": "W8-b/C1",
+      "purpose": "RV-WTS-ORDER-SESSION-END/REPORT-B-r2.md 호출자 계약: 코어가 동결 envelope 원문 바이트를 watchbot-input:v1 purpose로 서명해 /internal/watch-bot/order에 보내는 공용 ABI. 실제 소비는 W8-b 배선 예정이며 기존 golden/roundtrip 시험이 소비한다.",
+      "release_condition": "해당 공용 소비자가 배선돼 진단이 사라지면 이 정확 항목을 지운다. schema metadata 필드는 공용 계약 변경으로 제거되거나 provenance 소비가 연결된 때 함께 지운다."
     }
   ]
 }
