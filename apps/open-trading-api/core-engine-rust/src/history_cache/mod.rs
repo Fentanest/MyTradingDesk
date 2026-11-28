@@ -244,6 +244,10 @@ pub struct Response {
     pub discarded: bool,
     pub reason: Option<String>,
     pub provider_calls: usize,
+    /// Bars this call actually received from the provider. Stored bars served back
+    /// (also in `bars`) are not counted, so a consumer can tell a new observation
+    /// from a replay of the saved series after a failed refresh.
+    pub provider_bars: usize,
     pub priority: &'static str,
 }
 #[derive(Clone, Deserialize, Serialize)]
@@ -498,6 +502,7 @@ impl Response {
             discarded: false,
             reason: None,
             provider_calls: 0,
+            provider_bars: 0,
             priority: if r.key.market == "kr" {
                 "prod_collection_share"
             } else {
@@ -959,6 +964,7 @@ async fn read_owned<P: provider::Provider>(
     let mut merged: BTreeMap<i64, Candle> = saved
         .map(|s| s.bars.into_iter().map(|c| (c.ts, c)).collect())
         .unwrap_or_default();
+    response.provider_bars = batch.bars.len();
     merged.extend(batch.bars.iter().map(|(ts, c)| (*ts, *c)));
     let first_supplied = merged.keys().next().copied();
     let first_supplied_ts = match (known_first, first_supplied) {

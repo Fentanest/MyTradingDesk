@@ -34,21 +34,24 @@ type chartCacheBar struct {
 	QuotedAt   *string `json:"quoted_at,omitempty"`
 }
 type chartCacheResponse struct {
-	CacheObservedAt   *string                `json:"cache_observed_at,omitempty"`
-	Acquisition       *chartAcquisition      `json:"chart_acquisition,omitempty"`
-	HTTPStatus        int                    `json:"-"`
-	DeskChartResponse json.RawMessage        `json:"desk_chart_response"`
-	MinuteDisplay     json.RawMessage        `json:"minute_display"`
-	BackfillBars      *int                   `json:"-"` // Rows received before an interrupted history query ended.
-	ProviderCalls     int                    `json:"provider_calls"`
-	Key               chartCacheKey          `json:"key"`
-	Source            string                 `json:"source"`
-	AsOf              string                 `json:"as_of"`
-	Bars              []chartCacheBar        `json:"bars"`
-	Health            string                 `json:"health"`
-	Verified          bool                   `json:"verified"`
-	Reason            string                 `json:"reason"`
-	Continuity        []chartCacheContinuity `json:"continuity"`
+	CacheObservedAt   *string           `json:"cache_observed_at,omitempty"`
+	Acquisition       *chartAcquisition `json:"chart_acquisition,omitempty"`
+	HTTPStatus        int               `json:"-"`
+	DeskChartResponse json.RawMessage   `json:"desk_chart_response"`
+	MinuteDisplay     json.RawMessage   `json:"minute_display"`
+	BackfillBars      *int              `json:"-"` // Rows received before an interrupted history query ended.
+	ProviderCalls     int               `json:"provider_calls"`
+	// Bars this call received from the provider (stored bars served back are not
+	// counted). Absent from older cores: then only the health tells a failed refresh.
+	ProviderBars *int                   `json:"provider_bars"`
+	Key          chartCacheKey          `json:"key"`
+	Source       string                 `json:"source"`
+	AsOf         string                 `json:"as_of"`
+	Bars         []chartCacheBar        `json:"bars"`
+	Health       string                 `json:"health"`
+	Verified     bool                   `json:"verified"`
+	Reason       string                 `json:"reason"`
+	Continuity   []chartCacheContinuity `json:"continuity"`
 }
 type chartCacheContinuity struct {
 	Ts    int64  `json:"ts"`

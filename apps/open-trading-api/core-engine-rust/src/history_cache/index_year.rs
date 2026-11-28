@@ -95,6 +95,7 @@ pub(super) async fn read<P: provider::Provider>(request: &Request, p: &mut P) ->
         DateTime::from_timestamp(c.ts, 0)
             .is_none_or(|d| (request.from.year()..=request.to.year()).contains(&d.year()))
     }).collect();
+    response.provider_bars = rows.len();
     if !attributed { response.source = "legacy_unattributed".into(); }
     let candles = match received_years(&rows, local_year_month(request.as_of, market_zone(&request.key))) {
         Ok(candles) => candles,

@@ -283,9 +283,15 @@ func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count i
 			}
 		}
 	}
-	// Only bars the core actually reported are a new observation. A retained
-	// (display-only) read replays an older value and must not move the observed time.
-	if !displayOnly {
+	// Only bars the provider actually delivered in this call are a new observation.
+	// A retained (display-only) read, or stored bars the core serves back after a
+	// failed refresh (they also appear in bars), replay an older value and must not
+	// move the observed time. An older core without provider_bars is judged by health.
+	freshObservation := cached.Health != "query_failed"
+	if cached.ProviderBars != nil {
+		freshObservation = *cached.ProviderBars > 0
+	}
+	if !displayOnly && freshObservation {
 		kept := fiber.Map{"candles": candles, "forming_bars": forming}
 		if len(partial) > 0 {
 			kept["partial_periods"] = partial

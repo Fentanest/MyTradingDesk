@@ -131,3 +131,46 @@ func TestIndexObservationGenuineEmptyDoesNotInventBars(t *testing.T) {
 		t.Error("genuine empty response invented bars")
 	}
 }
+
+// R2(2차 재검수): 새로 실패한 조회에서 코어가 저장 봉을 bars 에도 되돌려 주면(provider_bars=0)
+// 그것은 새 관측이 아니다 — 뒤이은 실패 응답의 마지막 확인 시각이 실패 시각으로 갱신되면 안 된다.
+func TestIndexObservationStoredBarsInBarsAfterFailedRefreshDoNotAdvanceClock(t *testing.T) {
+	const observed = "2026-09-03T15:00:00Z"
+	read, key := rrHistory(t, func(i int, in map[string]any) (int, map[string]any) {
+		if i > 0 {
+			return 503, map[string]any{"error": "fixture_transport_failed"}
+		}
+		out := rrBody(in)
+		out["health"], out["verified"], out["reason"] = "query_failed", false, "fixture_provider_failure"
+		out["bars"] = []chartCacheBar{rrBar()}
+		out["display_bars"] = []chartCacheBar{rrBar()}
+		out["provider_bars"] = 0
+		return 200, out
+	})
+	storeMarketCache(key, "LS-index", fiber.Map{"candles": []any{rrBar().Candle}, "observed_at": observed}, -time.Hour, -time.Hour)
+	read()
+	status, last := read()
+	if status != 200 || len(asArray(last["display_bars"])) != 1 || last["observed_at"] != observed {
+		t.Errorf("stored bars replayed after a failed refresh moved the observed time: expected=%s got=%v", observed, last["observed_at"])
+	}
+}
+
+// 실제로 일부 봉을 받은 뒤 끊긴 조회(provider_bars>0, query_failed)는 새 관측이므로 기록한다.
+func TestIndexObservationPartialReceiptBeforeFailureIsRecorded(t *testing.T) {
+	const old = "2026-09-03T15:00:00Z"
+	read, key := rrHistory(t, func(i int, in map[string]any) (int, map[string]any) {
+		if i > 0 {
+			return 503, map[string]any{"error": "fixture_transport_failed"}
+		}
+		out := rrBody(in)
+		out["health"], out["verified"], out["reason"] = "query_failed", false, "fixture_provider_failure"
+		out["provider_bars"] = 1
+		return 200, out
+	})
+	storeMarketCache(key, "LS-index", fiber.Map{"candles": []any{rrBar().Candle}, "observed_at": old}, -time.Hour, -time.Hour)
+	read()
+	_, last := read()
+	if last["observed_at"] == old || last["observed_at"] == nil {
+		t.Errorf("bars received before the failure were not recorded as a new observation: %v", last["observed_at"])
+	}
+}
