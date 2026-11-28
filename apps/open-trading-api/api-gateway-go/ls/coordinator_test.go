@@ -9,7 +9,7 @@ import (
 
 func TestMissingCoordinatorURLFailsClosed(t *testing.T) {
 	client := &Client{coordinatorSecret: []byte(strings.Repeat("x", 32))}
-	_, err := client.executeV2(context.Background(), "prod", "t1102", "interactive-market-data", "", "", map[string]any{"t1102InBlock": map[string]any{}})
+	_, err := client.executeV2(context.Background(), "prod", "t1102", "interactive-market-data", "", "", map[string]any{"t1102InBlock": map[string]any{}}, 0)
 	if err == nil || !strings.Contains(err.Error(), "standalone LS REST is disabled") {
 		t.Fatalf("missing coordinator did not fail closed: %v", err)
 	}

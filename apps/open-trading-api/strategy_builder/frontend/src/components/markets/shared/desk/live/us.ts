@@ -1,3 +1,4 @@
+import { fetchDeskRecentTrades } from "./recent-trades";
 import { createDeskOrderbookStream } from "./orderbook-stream";
 import { transientChartReason, chartTruncationNotice } from "@/lib/api/chart-series-state";
 import { buildTodaySeriesPatch, projectTodayPoints } from "./today-intraday";
@@ -1329,6 +1330,12 @@ export const usDeskLiveAdapter: DeskLiveAdapter = {
   fetchRelativeStrength,
   periodicChartCheck: true,
   fetchOrderbook,
+  fetchRecentTrades: async ctx => {
+    const symbol = normalizeSymbol(ctx.code);
+    const exchange = await actualExchangeOf(symbol, ctx.exchange);
+    if (!exchange) throw new Error("거래소 미확인");
+    return fetchDeskRecentTrades(ctx, "us", symbol, exchange);
+  },
   openOrderbookStream: createDeskOrderbookStream("us", normalizeSymbol),
   // openTapeStream 은 **의도적으로 없다.** 체결 테이프는 아래 openQuoteStream 의
   // 프레임에서 만들어진다 — 같은 md:tick 채널을 두 연결로 받으면 순서 역전으로

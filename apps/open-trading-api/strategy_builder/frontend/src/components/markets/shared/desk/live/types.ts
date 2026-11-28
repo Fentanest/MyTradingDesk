@@ -579,6 +579,8 @@ export type DeskLiveSnapshot = {
   book: DeskLiveBookSnapshot | null;
   /** 선택 종목 체결 테이프(최대 60행). 스트림 미개통이면 null. */
   tape: DeskTrade[] | null;
+  /** 초기 체결 목록 안내(정상 안내 notice / 조회 실패 failed, 고정 문구). 안내가 없으면 null. */
+  tapeNote: import("./recent-trades").TapeNote | null;
   /** 차트 틱 버스 — identity 고정. */
   ticks: DeskTickSource;
   /** 마지막으로 **적용한** 시세/호가 프레임 시각(ms). 0=아직 없음. */
@@ -768,6 +770,11 @@ export type DeskLiveAdapter = {
    * 콜백으로 준다. 반환값은 정리 함수. 연결 실패가 지속되면 콜백이 불리지
    * 않아 마지막 실데이터/빈 상태를 유지한다(EventSource 자체 재연결 + onDown 알림).
    */
+  /**
+   * 화면 진입(종목·세션 문맥 변경) 때 **한 번** 읽는 최근 체결 초기 목록. 실시간 체결과는
+   * `createTapeReducer().seed` 가 시각으로 잘라 합친다. 주기 조회가 아니다.
+   */
+  fetchRecentTrades?: (ctx: DeskLiveContext) => Promise<import("./recent-trades").RecentTradesResult>;
   openTapeStream?: (
     ctx: DeskLiveContext,
     onTrades: (trades: DeskTrade[], syncedAt: string) => void,

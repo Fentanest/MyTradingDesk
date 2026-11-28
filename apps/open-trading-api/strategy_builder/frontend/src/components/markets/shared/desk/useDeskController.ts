@@ -469,7 +469,9 @@ export function useDeskController(
   const retainedBookAfterFailure = Boolean(baseOrderbookMeta &&
     !freshBook && slot("orderbook").phase === "failed");
 
-  const tape = usCurrent ? live.tape ?? overlay.tape : undefined;
+  // 초기 목록·실시간 체결은 선택한 종목·세션 문맥에 묶인 기록이라 닫힌 장에서도 그 시각 그대로 보인다.
+  const tape = live.tape ?? (usCurrent ? overlay.tape : undefined);
+  const tapeNote = live.tapeNote;
   const domains = Object.keys(status) as DeskLiveDomain[];
   const liveDomains = domains.filter((domain) => status[domain].origin === "live");
   const lastSync = liveDomains
@@ -571,6 +573,7 @@ export function useDeskController(
     auctionMeta,
     retainedBookAfterFailure,
     tape,
+    tapeNote,
     domains,
     liveDomains,
     lastSync,

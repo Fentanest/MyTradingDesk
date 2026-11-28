@@ -1,3 +1,4 @@
+import { fetchDeskRecentTrades } from "./recent-trades";
 import { createDeskOrderbookStream } from "./orderbook-stream";
 import { partialMinutePatch } from "./chart-projection";
 import { buildTodaySeriesPatch, projectTodayPoints } from "./today-intraday";
@@ -1466,6 +1467,7 @@ export const krDeskLiveAdapter: DeskLiveAdapter = {
   fetchRelativeStrength,
   fetchOrderbook,
   fetchAuction,
+  fetchRecentTrades: ctx => fetchDeskRecentTrades(ctx, "kr", normalizeDomesticStockCode(ctx.code)),
   // openTapeStream 은 **의도적으로 구현하지 않는다.** 체결 테이프는 아래
   // openQuoteStream 의 프레임에서 만들어진다 — 같은 md:tick 채널을 두 연결로
   // 받으면 순서 역전으로 현재가가 뒤로 튄다(openKrQuoteStream 위 주석).

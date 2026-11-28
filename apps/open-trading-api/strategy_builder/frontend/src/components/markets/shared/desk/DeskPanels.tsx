@@ -1,5 +1,6 @@
 "use client";
 import type { DeskLiveQuoteSnapshot } from "./live/types";
+import type { TapeNote } from "./live/recent-trades";
 
 /**
  * 공용 데스크 패널 — 국장/미장이 같은 컴포넌트를 쓰고 데이터만 갈아끼운다.
@@ -691,15 +692,17 @@ export const DeskOrderBook = memo(DeskOrderBookImpl);
 
 /* ── 체결 tape ─────────────────────────────────────────────────────────── */
 function DeskTapeImpl({
-  presentation, trades, status = DESK_SLOT_PENDING,
+  presentation, trades, status = DESK_SLOT_PENDING, note,
 }: {
   presentation: MarketPresentation;
+  /** 초기 체결 목록 안내(고정 문구). 목록이 있어도 함께 보인다. 종류가 양식을 정한다. */
+  note?: TapeNote | null;
   /** 체결이 아직 없으면 `undefined`. 빈 배열은 "연결됐는데 체결이 없음"이다. */
   trades?: DeskTrade[];
   status?: DeskSlotStatus;
 }) {
   return (
-    <div className="ds-card ds-card--flush">
+    <div className="ds-card ds-card--flush" data-desk-tape>
       <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
         <span className="ds-data-lg" style={{ fontWeight: 600 }}>체결</span>
         {!trades && (
@@ -735,6 +738,11 @@ function DeskTapeImpl({
       {trades && trades.length === 0 && (
         <div className="ds-ob-note">아직 체결이 없습니다</div>
       )}
+      {/* 정상 안내는 중립 캡션(role=status), 조회 실패는 데스크 공용 실패 양식(DeskEmptyNote 의 실패와 같은
+          ds-data-md + --ds-down-text, role=alert) — 문구가 아니어도 두 상태가 구별된다. */}
+      {note && (note.kind === "failed"
+        ? <p className="ds-data-md" role="alert" data-desk-tape-note="failed" style={{ color: "var(--ds-down-text)", padding: "0 var(--ds-space-md) var(--ds-space-sm)" }}>{note.text}</p>
+        : <p className="ds-caption" role="status" data-desk-tape-note="notice" style={{ padding: "0 var(--ds-space-md) var(--ds-space-sm)" }}>{note.text}</p>)}
     </div>
   );
 }

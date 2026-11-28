@@ -77,6 +77,7 @@ import {
 import { deskPortfolioQuoteCodes } from "./account-live";
 import { deriveOrderbookStrength, ladderSpread } from "./orderbook";
 import { createTapeReducer } from "./stream";
+import { TAPE_SEED_FAILED, enterTapeContext, tapeNoteOf, tapeSeedNote, withTapeNote, type TapeNote, type TapeNotes } from "./recent-trades";
 import { quoteLookupErrorFor, useQuoteOnlyStream } from "./useQuoteOnlyStream";
 import { loadDeskRelativeStrength, mergeDeskRelativeStrength } from "./relative-strength-source";
 import { DESK_HTTP_TIMEOUT_MS, STOCK_INFO_HTTP_TIMEOUT_MS, US_CHART_HTTP_TIMEOUT_MS, deskDomainTimeoutMs, withDeskRequestTimeout } from "./request-timeout";
@@ -255,6 +256,8 @@ type LiveState = {
   sparkBasisByCode?: Record<string,{date:string;session?:string}>;
   book: DeskLiveBookSnapshot | null;
   tape: DeskTrade[] | null;
+  /** 문맥 키(거래소:종목:축)별 마지막 초기 목록 안내. 화면은 현재 키의 안내를 렌더 시점에 고른다. */
+  tapeNotes: TapeNotes;
   quoteFrameAt: number;
   bookFrameAt: number;
   bookReceivedOnConnection: boolean;
@@ -266,6 +269,7 @@ const EMPTY_LIVE_STATE: LiveState = {
   sparkBasisByCode: {},
   book: null,
   tape: null,
+  tapeNotes: {},
   quoteFrameAt: 0,
   bookFrameAt: 0,
   bookReceivedOnConnection: false,
@@ -535,6 +539,8 @@ export function useDeskLiveData({
     // 스파크라인 스냅샷은 구독 목록과 같은 수명이라 **종목 전환에는 살린다** —
     // 목록 전 종목의 곡선이 매 클릭마다 사라지고 다음 백필(최대 30초)까지 빈 칸이
     // 되면 안 된다. 가격/호가/테이프는 종전대로 비운다(직전 종목 값이 남으면 안 됨).
+    // 체결 목록 안내도 문맥 키별 기록이라 같은 수명으로 살린다 — 화면은 현재 키의 안내만 고르므로
+    // 직전 종목 안내는 보이지 않고, 같은 종목·축 재진입은 첫 렌더부터 그 안내가 보인다.
     setLiveState((prev) =>
       keepList
         ? {
@@ -542,6 +548,7 @@ export function useDeskLiveData({
             sparkByCode: prev.sparkByCode,
             sparkTimesByCode: prev.sparkTimesByCode,
             sparkBasisByCode: prev.sparkBasisByCode,
+            tapeNotes: prev.tapeNotes,
           }
         : EMPTY_LIVE_STATE,
     );
@@ -587,7 +594,7 @@ export function useDeskLiveData({
   if (lastSession !== session) {
     setLastSession(session);
     setLiveState(prev => ({ ...EMPTY_LIVE_STATE,
-      sparkByCode: prev.sparkByCode, sparkTimesByCode: prev.sparkTimesByCode, sparkBasisByCode:prev.sparkBasisByCode }));
+      sparkByCode: prev.sparkByCode, sparkTimesByCode: prev.sparkTimesByCode, sparkBasisByCode:prev.sparkBasisByCode, tapeNotes: prev.tapeNotes }));
     // Last recorded display stays visible until the next response, with its original times.
     // Preserve resets already queued by chart/selection changes in this render.
     setOverlay(prev => resetDomainsForSessionChange(prev, status, rules).overlay);
@@ -1398,7 +1405,7 @@ export function useDeskLiveData({
   // 새로 만든다. 안 그러면 업틱/다운틱 방향이 이전 종목 가격 기준으로 남고,
   // 이전 세션 체결 행이 새 탭에 섞인다(규칙 12). 연결을 끊지 않고 리듀서만
   // 갈아 끼우는 게 이 구조의 요점이다.
-  const [tapeStore] = useState(() => ({ key: "", reducer: createTapeReducer() }));
+  const [tapeStore] = useState(() => ({ key: "", seededKey: "", reducer: createTapeReducer() }));
 
 
   const applyQuoteFrames = useCallback(
@@ -1409,10 +1416,7 @@ export function useDeskLiveData({
 
       const contextKey = streamContextRef.current;
       const selected = selectedCodeRef.current;
-      if (tapeStore.key !== contextKey) {
-        tapeStore.key = contextKey;
-        tapeStore.reducer = createTapeReducer();
-      }
+      enterTapeContext(tapeStore, contextKey, createTapeReducer);
       const tape = tapeStore.reducer;
 
       // 테이프는 배치 안 **전 프레임을 순서대로** 소비한다(체결 순서가 의미다).
@@ -1426,6 +1430,7 @@ export function useDeskLiveData({
             price: frame.price,
             qty: frame.tradeVolume,
             tradeTime: frame.tradeTime,
+            tradingDate: frame.tradingDate,
           });
           tapeChanged = true;
         }
@@ -1732,6 +1737,52 @@ export function useDeskLiveData({
     };
   }, [streamReady, session, adapter, selectedCode]);
 
+  // 체결 목록 초기값 — 종목·세션 문맥에 들어올 때 **한 번만** 증권사의 최근 체결을 읽어
+  // 테이프 리듀서에 seed 한다(주기 조회 아님, 탭 가시성 복귀로 다시 읽지 않는다).
+  // 늦게 도착해도 리듀서가 시각으로 잘라 합치므로 그 사이 받은 실시간 체결을 덮지 않는다.
+  // 실패·미제공·기록 없음은 빈 목록을 정상처럼 두지 않고 고정 문구(tapeNote)로 밝힌다.
+  useEffect(() => {
+    if (!ready || !adapter.fetchRecentTrades) return;
+    const key = streamContextKey;
+    const entered = enterTapeContext(tapeStore, key, createTapeReducer);
+    if (entered === "skip") return;
+    // 문맥이 바뀌면 목록은 새로 채운다(B1). 안내는 문맥 키별로 남아 있어 같은 종목·축 재진입의 첫 렌더부터
+    // 그 키의 마지막 안내가 보이고(효과 뒤 채움이 아님), 새 결과가 오면 그 키의 안내만 바뀐다.
+    if (entered === "reset-and-fetch") setLiveState((prev) => ({ ...prev, tape: null }));
+    let cancelled = false;
+    const controller = new AbortController();
+    const withNote = (prev: LiveState, tapeNote: TapeNote | null): LiveState => ({ ...prev, tapeNotes: withTapeNote(prev.tapeNotes, key, tapeNote) });
+    const note = (tapeNote: TapeNote | null) => setLiveState((prev) => withNote(prev, tapeNote));
+    adapter
+      .fetchRecentTrades({ code, exchange, session: sessionRef.current, timeframe: timeframeRef.current, signal: controller.signal })
+      .then((result) => {
+        if (cancelled || tapeStore.key !== key) return;
+        tapeStore.seededKey = key;
+        const tapeNote = tapeSeedNote(result);
+        if (result.status === "unsupported") return note(tapeNote);
+        if (result.status === "empty") {
+          // 완전한 응답에 체결이 없다 — 빈 목록이되 사유를 밝힌다(이미 받은 실시간 체결은 그대로).
+          setLiveState((prev) => ({ ...withNote(prev, tapeNote), tape: tapeStore.reducer.rows() }));
+          return;
+        }
+        // 불완전(더 있음·연속 여부 불명)은 「체결 없음」으로 두지 않는다 — 얻은 행이 없으면 안내만 하고 목록을 비우지 않는다.
+        if (result.rows.length === 0) return note(tapeNote);
+        tapeStore.reducer.seed(result.rows);
+        const rows = tapeStore.reducer.rows();
+        setLiveState((prev) => ({ ...withNote(prev, tapeNote), tape: rows }));
+        setStatus((prev) => ({ ...prev, tape: { origin: "live", syncedAt: nowTimeLabel() } }));
+      })
+      .catch(() => {
+        if (cancelled || tapeStore.key !== key) return;
+        tapeStore.seededKey = key;
+        note(TAPE_SEED_FAILED);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [ready, adapter, streamContextKey, code, exchange, tapeStore]);
+
   // 체결 테이프 전용 스트림 — `openQuoteStream` 이 없는 시장(us)만 사용한다.
   // 둘 다 열면 같은 md:tick 채널을 두 연결로 받게 되므로 배타적이다.
   useEffect(() => {
@@ -2033,6 +2084,8 @@ export function useDeskLiveData({
   const live = useMemo<DeskLiveSnapshot>(
     () => ({
       ...liveState,
+      // 현재 문맥 키의 안내를 렌더 시점에 고른다 — 문맥이 바뀐 첫 렌더에도 이전 문맥 안내가 보이거나 비지 않는다.
+      tapeNote: tapeNoteOf(liveState.tapeNotes, streamContextKey),
       byCode: quoteStream.byCode,
       displayByCode: quoteStream.displayByCode,
       // 선택 종목 조회는 훅이 대신 한다 — 소비자가 어댑터 코드 정규화 규칙을
@@ -2053,6 +2106,7 @@ export function useDeskLiveData({
     }),
     [
       liveState,
+      streamContextKey,
       quoteStream.byCode,
       quoteStream.displayByCode,
       quoteStream.error,
