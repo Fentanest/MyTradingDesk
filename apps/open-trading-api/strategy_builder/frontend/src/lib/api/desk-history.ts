@@ -6,7 +6,7 @@ import type { DeskCandle } from "@/components/markets/shared/desk/types";
 import { normalizeChartCandles, projectChartView, projectChartSeries } from "@/components/markets/shared/desk/live/chart-projection";
 import { planChartRequest } from "@/components/markets/shared/desk/live/chart-request";
 import { toDeskCandles, usMinuteGridExact } from "@/components/markets/shared/desk/live/us";
-import { krAfterAnswerMatches, krInDateSpan, krResponseBoot, nextKrDisplaySeq } from "@/components/markets/shared/desk/live/kr-daily-display";
+import { krAfterAnswerMatches, krAnswerOtherStock, krInDateSpan, krResponseBoot, nextKrDisplaySeq } from "@/components/markets/shared/desk/live/kr-daily-display";
 import { krNoteAfterOrigin } from "@/components/markets/shared/desk/live/kr-after-protocol";
 
 export function deskHistoryRange(before: number, timeframe: string, market: "kr" | "us", tradingDate?: string) {
@@ -56,12 +56,13 @@ export async function getDeskHistorySeries(args: DeskHistoryRequest, options?: A
   // krx D history pages carry the after-hours display too: the same answer check (AC6) and boot
   // check as the other paths; a display outside the asked dates is not used.
   const afterPage = !minute && args.session === "J" && args.timeframe === "D";
-  if (afterPage && !krAfterAnswerMatches(response, args.code)) throw new Error("과거 시세 조회 실패");
-  const afterBoot = afterPage ? krResponseBoot(response as DailyLiveCandlesResponse) : null;
+  if (afterPage && krAnswerOtherStock(response as DailyLiveCandlesResponse, args.code)) throw new Error("과거 시세 조회 실패");
+  const proven = afterPage && krAfterAnswerMatches(response, args.code);
+  const afterBoot = proven ? krResponseBoot(response as DailyLiveCandlesResponse) : null;
   if (afterPage) krNoteAfterOrigin(afterBoot);
   const [spanFrom, spanTo] = [range.from.replaceAll("-", ""), range.to.replaceAll("-", "")];
   const official = normalizeChartCandles(response.candles.map(bar => ({ time: bar.ts, open: bar.o, high: bar.h, low: bar.l, close: bar.c, volume: bar.v,
-    ...("daily_display" in bar && afterPage && krInDateSpan(bar.ts, spanFrom, spanTo) ? { dailyDisplay: bar.daily_display, dailyDisplaySeq: displaySeq, dailyDisplayBoot: afterBoot } : {}),
+    ...("daily_display" in bar && proven && krInDateSpan(bar.ts, spanFrom, spanTo) ? { dailyDisplay: bar.daily_display, dailyDisplaySeq: displaySeq, dailyDisplayBoot: afterBoot } : {}),
     ...("finality" in bar ? { finality: bar.finality, evidenceState: bar.finality } : {}),
   })));
   return historyView(input ? input.minutes.map(({candle, session, trading_date, finality}) => ({

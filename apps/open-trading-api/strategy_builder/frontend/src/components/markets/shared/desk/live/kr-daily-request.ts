@@ -1,7 +1,7 @@
 import { getDailyLiveCandles, type SessionQuoteMarket } from "@/lib/api/market";
 import { registerWebSessionCache, webSessionGeneration } from "@/lib/api/web-session";
 import { waitForDeskRequest, withDeskRequestTimeout } from "./request-timeout";
-import { krAfterAnswerMatches, krNotePollFailure, nextKrDisplaySeq } from "./kr-daily-display";
+import { krAfterAnswerMatches, krAnswerOtherStock, krNotePollFailure, nextKrDisplaySeq } from "./kr-daily-display";
 
 type Read = {
   /** displaySeq: send number of this request (after-hours display order). */
@@ -38,8 +38,11 @@ export async function sharedKrDailyRequest(
       promise: withDeskRequestTimeout(controller.signal, requestSignal =>
         getDailyLiveCandles(code, market, period, undefined, { signal: requestSignal })).then(response => {
         if (!after) return { ...response, displaySeq };
-        // AC6: another stock's (or axis'/period's) answer is a failed answer, never shown.
-        if (!krAfterAnswerMatches(response, code)) throw new Error("일봉 응답 확인 실패");
+        // AC6: another stock's answer is a failed answer, never shown; an answer that does not prove
+        // stock, axis and period keeps its regular rows without any after-hours display.
+        if (krAnswerOtherStock(response, code)) throw new Error("일봉 응답 확인 실패");
+        if (!krAfterAnswerMatches(response, code)) return { ...response, after_display_protocol: undefined, boot_id: undefined,
+          candles: (response.candles ?? []).map(({ daily_display: _unproven, ...bar }) => bar), displaySeq };
         // A failure answer (the hop got no answer: no displays attached) is a failed send too; the
         // live path still shows its error as before.
         if (response.error) krNotePollFailure({ code, seq: displaySeq, times: afterTimes.get(code) ?? [] });

@@ -30,6 +30,18 @@ test("AC6: another stock's answer is refused by the poll, history and range path
   await assert.rejects(getKrDailyDisplayRange("005930", "20261113", "20261113"));
 });
 
+// An answer that proves nothing (a gateway before stock_code was sent) keeps its regular rows but
+// carries no after-hours display or boot; it is not a failure either.
+test("AC6: an answer without stock_code keeps its regular rows and no after-hours display", async (t) => {
+  const { stock_code: _none, ...unproven } = body("005930", [bar(T, 900)]);
+  serve(t, () => Response.json(unproven));
+  const poll = await sharedKrDailyRequest("005930", "J", "D");
+  assert.deepEqual({ rows: poll.candles.length, display: poll.candles[0].daily_display, protocol: poll.after_display_protocol }, { rows: 1, display: undefined, protocol: undefined });
+  const page = await getDeskHistorySeries({ code: "005930", market: "kr", session: "J", timeframe: "D", before: T + 86400 });
+  assert.deepEqual(page.officialCandles.map(row => [row.time, row.dailyDisplay]), [[T, undefined]]);
+  await assert.rejects(getKrDailyDisplayRange("005930", "20261113", "20261113"));
+});
+
 test("AC6: a history page uses displays only inside the dates it asked for", async (t) => {
   const far = T - 4000 * 86400;
   serve(t, () => Response.json(body("005930", [bar(far, 900), bar(T, 150)])));

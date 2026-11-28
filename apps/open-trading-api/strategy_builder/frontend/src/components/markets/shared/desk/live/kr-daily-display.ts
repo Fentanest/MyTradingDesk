@@ -20,12 +20,18 @@ export const krRowDate = (time: number) => new Date((time + 9 * 3600) * 1000).to
 
 /**
  * AC6: one check for every request that carries after-hours displays (shared poll, history page,
- * visible-range request). An answer is used — for values and for clearing a failure notice — only
- * when it is for the asked stock on the krx axis and period D; any other answer is a failed one.
+ * visible-range request). Its displays are used — for values and for clearing a failure notice —
+ * only when the answer proves it is for the asked stock on the krx axis and period D. An answer
+ * naming another stock is not this request's answer at all (krAnswerOtherStock: a failed answer).
+ * An answer that proves nothing (gateways before 2026-10-21 send no stock_code) keeps its regular
+ * rows but carries no after-hours display.
  */
 export const krAfterAnswerMatches = (response: { stock_code?: unknown; venue?: unknown; period?: unknown }, code: string) =>
   response.venue === "krx" && response.period === "D" && typeof response.stock_code === "string"
   && normalizeDomesticStockCode(response.stock_code) !== "" && normalizeDomesticStockCode(response.stock_code) === normalizeDomesticStockCode(code);
+
+export const krAnswerOtherStock = (response: { stock_code?: unknown }, code: string) =>
+  typeof response.stock_code === "string" && normalizeDomesticStockCode(response.stock_code) !== normalizeDomesticStockCode(code);
 
 /** AC6: a bar's display is used only inside the dates the request asked for (YYYYMMDD, inclusive). */
 export const krInDateSpan = (time: number, from: string, to: string) => { const date = krRowDate(time); return date >= from && date <= to; };
