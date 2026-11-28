@@ -715,7 +715,7 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 	// Read source facts first; optional collection cannot decide their validity.
 	state, _ := ctx.Value(lastKnownReadStateKey{}).(*lastKnownReadState)
 	if state == nil {
-		state = &lastKnownReadState{}
+		state = &lastKnownReadState{storedOnly: !withDaily}
 		ctx = context.WithValue(ctx, lastKnownReadStateKey{}, state)
 	}
 	closed := lastKnownEvaluationClosed(d, market, axis, now)
@@ -732,6 +732,7 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 	}
 	var retained *lastKnownPriceDTO
 	var regularRows []chartCacheBar
+	var staleRegularThrough int64
 	regularRowsLoaded := false
 	if d != nil && d.RetainedHistory != nil {
 		// These bounded reads are cache-only, including the first stored_only stage.
@@ -744,6 +745,7 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		}
 		if response, ok := lastKnownTradedSnapshot(ctx, d, market, regular, code, "D", "", now); ok {
 			regularRows = response.Bars
+			staleRegularThrough = response.staleDailyThrough
 			regularRowsLoaded = len(response.Bars) > 0 // Empty readonly cache cannot erase canonical regular rows.
 		}
 		if value, ok := lastKnownTradedDaily(ctx, d, market, axis, code, now); ok && (retained == nil || after(value, *retained)) {
@@ -852,7 +854,7 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		value.regularBars = selected.regularBars
 		selected = &value
 	}
-	lastKnownRegularBasis(ctx, d, selected, now)
+	lastKnownRegularBasis(ctx, d, selected, now, staleRegularThrough)
 	if selected.Price != nil && selected.PreviousCloseDate == "" {
 		if base := brokerBases[lastKnownReferenceTradingDate(*selected)]; base > 0 && finiteQuoteNumber(base) {
 			change := *selected.Price - base

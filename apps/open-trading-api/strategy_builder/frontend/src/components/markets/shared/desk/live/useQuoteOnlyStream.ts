@@ -213,6 +213,33 @@ function displayQuoteAfter(candidate:DeskLiveQuoteSnapshot,current:DeskLiveQuote
  return preferQuoteObservation(candidate,current,axis,pollMs,Date.now(),quoteFallbackAllowed(axis,proof,Date.now()))??quoteSnapshotAfter(candidate,current,state);
 }
 
+function sameQuoteObservation(current: DeskLiveQuoteSnapshot, candidate: DeskLiveQuoteSnapshot): boolean {
+  return current.axis === candidate.axis && current.priceDate === candidate.priceDate &&
+    current.quotedAt === candidate.quotedAt && current.price === candidate.price && current.source === candidate.source &&
+    (current.quotedAt != null || current.basisStart === candidate.basisStart);
+}
+
+function quoteBasis(quote: DeskLiveQuoteSnapshot) {
+  const { referenceTradingDate, previousCloseDate, previousClose, change, changeRate } = quote;
+  return { referenceTradingDate, previousCloseDate, previousClose, change, changeRate };
+}
+
+function withUpdatedQuoteBasis(current: DeskLiveQuoteSnapshot, candidate: DeskLiveQuoteSnapshot): DeskLiveQuoteSnapshot {
+  if (candidate.previousClose == null || !Number.isFinite(candidate.previousClose) || candidate.previousClose <= 0) return current;
+  const currentDate = current.previousCloseDate ?? "";
+  const candidateDate = candidate.previousCloseDate ?? "";
+  const fillsMissing = current.previousClose == null && candidateDate >= currentDate;
+  const correctsBasis = candidateDate === currentDate && candidate.referenceTradingDate != null &&
+    candidate.referenceTradingDate === current.referenceTradingDate &&
+    (candidate.previousClose !== current.previousClose || candidate.change !== current.change || candidate.changeRate !== current.changeRate);
+  if (candidateDate <= currentDate && !fillsMissing && !correctsBasis) return current;
+  return {
+    ...current,
+    ...quoteBasis(candidate),
+    referenceTradingDate: candidate.referenceTradingDate ?? current.referenceTradingDate,
+  };
+}
+
 export function quoteSourceLabel(
   quote: Pick<DeskLiveQuoteSnapshot, "axis" | "source" | "priceDate" | "quotedAt" | "basisStart" | "basisSession" | "cacheObservedAt" | "basisMinutes" | "requestedAxisIncomplete"> | null | undefined,
   market: MarketId,
@@ -336,18 +363,36 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
           !Number.isFinite(candidate.price) || !(candidate.price > 0)
         ) continue;
         const referenceDisplay=display[candidate.code];
-        if(referenceDisplay&&candidate.referenceTradingDate){display[candidate.code]=withQuoteReference(referenceDisplay,candidate);displayChanged=true;}
+        if (referenceDisplay) {
+          const merged = sameQuoteObservation(referenceDisplay, candidate)
+            ? withUpdatedQuoteBasis(referenceDisplay, candidate)
+            : candidate.referenceTradingDate ? withQuoteReference(referenceDisplay, candidate) : referenceDisplay;
+          if (merged !== referenceDisplay) {
+            display[candidate.code] = merged;
+            displayChanged = true;
+          }
+        }
         const previousDisplay=display[candidate.code];
         if(previousDisplay&&candidate.requestedAxis===axis&&(previousDisplay.requestedAxis!==axis||previousDisplay.requestedAxisOpen!==candidate.requestedAxisOpen||previousDisplay.requestedAxisDate!==candidate.requestedAxisDate||previousDisplay.requestedAxisStart!==candidate.requestedAxisStart)){
           display[candidate.code]={...previousDisplay,requestedAxis:axis,requestedAxisOpen:candidate.requestedAxisOpen,requestedAxisDate:candidate.requestedAxisDate,requestedAxisStart:candidate.requestedAxisStart};displayChanged=true;
         }
         const displayed=display[candidate.code];
         if(!displayed||displayQuoteAfter(candidate,displayed,axis,axisState,pollIntervalMs)){
-          display[candidate.code]={...withQuoteAxisProof(withQuoteReference(candidate,displayed),displayed),kind:"snapshot",ts:0};displayChanged=true;
+          const next = withQuoteAxisProof(withQuoteReference(candidate, displayed), displayed);
+          display[candidate.code] = { ...next, ...(displayed && sameQuoteObservation(displayed, candidate) ? quoteBasis(displayed) : {}), kind: "snapshot", ts: 0 };
+          displayChanged = true;
         }
         const current = latest[candidate.code];
-        if (current && !requestedQuoteAfter(candidate, current, axis, axisState)) continue;
-        latest[candidate.code] = current && current.axis === candidate.axis && current.priceDate === candidate.priceDate && current.price === candidate.price
+        const mergedBasis = current && sameQuoteObservation(current, candidate) ? withUpdatedQuoteBasis(current, candidate) : undefined;
+        if (current && !requestedQuoteAfter(candidate, current, axis, axisState)) {
+          if (mergedBasis && mergedBasis !== current) {
+            latest[candidate.code] = mergedBasis;
+            accepted += 1;
+          }
+          continue;
+        }
+        latest[candidate.code] = mergedBasis ? { ...candidate, ...quoteBasis(mergedBasis) }
+          : current && current.axis === candidate.axis && current.priceDate === candidate.priceDate && current.price === candidate.price
           ? { ...candidate, changeRate: candidate.changeRate ?? current.changeRate, change: candidate.change ?? current.change }
           : candidate;
         accepted += 1;

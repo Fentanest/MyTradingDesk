@@ -89,6 +89,49 @@ func TestDomesticReferenceDateHasNoOvernightShift(t *testing.T) {
 	}
 }
 
+func TestUnsettledNewestRegularTradeBlocksOlderBasis(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, kstZone)
+	old := preopenBar("2026-11-13T00:00:00Z", 172500, 100)
+	provisional := preopenBar("2026-11-26T00:00:00Z", 160200, 100)
+	provisional.State = "Forming"
+	price, previous, rate := 164000.0, 160200.0, 2.37
+	q := lastKnownPriceDTO{Market: "kr", QuoteAxis: "unified", PriceDate: "2026-11-27",
+		Price: &price, PreviousClose: &previous, ChangePct: &rate, regularBars: []chartCacheBar{old, provisional}}
+	lastKnownRegularBasis(context.Background(), nil, &q, now, 0)
+	if q.PreviousClose == nil || *q.PreviousClose != 160200 || q.PreviousCloseDate != "" || q.ChangePct == nil || *q.ChangePct != 2.37 {
+		t.Fatalf("provisional prior date let the older close overwrite the durable basis: %+v", q)
+	}
+	// A zero-volume row is not evidence of a newer regular trade.
+	q.regularBars[1].Candle.Volume, q.regularBars[1].State = 0, "Closed"
+	lastKnownRegularBasis(context.Background(), nil, &q, now, 0)
+	if q.PreviousClose == nil || *q.PreviousClose != 172500 || q.PreviousCloseDate != "2026-11-13" {
+		t.Fatalf("zero-volume row displaced the latest traded close: %+v", q)
+	}
+}
+
+func TestRegularBasisComparesRawAndCanonicalDates(t *testing.T) {
+	raw := chartCacheKey{Market: "kr", Axis: "J", Session: "J", Timeframe: "D"}
+	canonical := raw
+	canonical.Adjusted = true
+	old := preopenBar("2026-11-13T00:00:00Z", 172500, 100)
+	data := preopenSources{rows: map[string][]chartCacheBar{
+		preopenKey(raw):       {old},
+		preopenKey(canonical): {preopenBar("2026-11-26T00:00:00Z", 160200, 100)},
+	}}
+	core := httptest.NewServer(http.HandlerFunc(data.serve))
+	defer core.Close()
+	d := preopenDeps(t, "kr", core.URL)
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, kstZone)
+	price := 164000.0
+	q := lastKnownPriceDTO{Market: "kr", Symbol: "035420", QuoteAxis: "unified", PriceDate: "2026-11-27",
+		Price: &price, regularBars: []chartCacheBar{old}}
+	lastKnownRegularBasis(context.Background(), d, &q, now, 0)
+	if q.PreviousClose == nil || *q.PreviousClose != 160200 || q.PreviousCloseDate != "2026-11-26" ||
+		q.ChangePct == nil || math.Abs(*q.ChangePct-3800.0/160200*100) > 1e-12 {
+		t.Fatalf("newer canonical prior close was overlooked: %+v", q)
+	}
+}
+
 func TestNAVERReferenceBasisAcrossMidnight(t *testing.T) {
 	for _, tc := range []struct {
 		name, beforeBasisDate, afterBasisDate string

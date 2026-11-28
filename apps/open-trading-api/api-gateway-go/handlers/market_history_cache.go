@@ -34,6 +34,7 @@ type chartCacheBar struct {
 	QuotedAt   *string `json:"quoted_at,omitempty"`
 }
 type chartCacheResponse struct {
+	staleDailyThrough int64                  // Unrefreshed tail may still display its price, but is not prior-close evidence.
 	CacheObservedAt   *string                `json:"cache_observed_at,omitempty"`
 	Acquisition       *chartAcquisition      `json:"chart_acquisition,omitempty"`
 	HTTPStatus        int                    `json:"-"`
