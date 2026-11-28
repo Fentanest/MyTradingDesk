@@ -35,6 +35,10 @@ pub(super) static PAGE_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
 #[derive(Clone, Default)]
 pub(super) struct Batch {
     pub received_at: Option<DateTime<Utc>>,
+    /// Receipt time of the response page that carried each ADOPTED row (LS t3518
+    /// walks several physical pages in one fetch; the batch's end is not when the
+    /// newest bar was received). A row without an entry has no receipt evidence.
+    pub row_received: BTreeMap<i64, DateTime<Utc>>,
     pub failure: Option<Failure>,
     pub completed_minute_days: std::collections::BTreeSet<NaiveDate>,
     pub minute_display: Option<MinuteDisplayInput>,
@@ -818,6 +822,7 @@ impl BrokerProvider {
                 }
                 return Err(Failure::query());
             }
+            let page_at = Utc::now();
             super::display_acquisition::check_page(wire.raw_payload.len(), 0, *calls)?;
             let payload: Value =
                 serde_json::from_str(&wire.raw_payload).map_err(|_| Failure::invalid())?;
@@ -878,6 +883,10 @@ impl BrokerProvider {
                         index_months.push(c);
                     }
                     insert(&mut batch, c, &r.key)?;
+                    // Only a row actually adopted carries this page's receipt time.
+                    if batch.bars.get(&c.ts) == Some(&c) {
+                        batch.row_received.insert(c.ts, page_at);
+                    }
                 }
             } else {
                 let mut parsed = if minute {

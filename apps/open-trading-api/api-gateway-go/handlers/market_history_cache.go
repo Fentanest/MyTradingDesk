@@ -28,10 +28,12 @@ type chartCacheBar struct {
 		Close  float64 `json:"close"`
 		Volume float64 `json:"volume"`
 	} `json:"candle"`
-	State      string  `json:"state"`
-	CurrentBar bool    `json:"current_bar"`
-	Settlement int64   `json:"settlement_at"`
-	QuotedAt   *string `json:"quoted_at,omitempty"`
+	// ProviderReceived: the provider delivered this very bar in this call.
+	ProviderReceived *bool   `json:"provider_received"`
+	State            string  `json:"state"`
+	CurrentBar       bool    `json:"current_bar"`
+	Settlement       int64   `json:"settlement_at"`
+	QuotedAt         *string `json:"quoted_at,omitempty"`
 }
 type chartCacheResponse struct {
 	CacheObservedAt   *string           `json:"cache_observed_at,omitempty"`

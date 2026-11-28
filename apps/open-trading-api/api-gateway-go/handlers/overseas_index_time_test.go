@@ -36,10 +36,16 @@ func TestMarketOverseasIndexSeriesUsesLS(t *testing.T) {
 	cacheKey := marketCacheKey("overseas-index-ls", "SPX", "15m", "50")
 	marketDataCache.mu.Lock()
 	delete(marketDataCache.items, cacheKey)
+	indexObservations.Lock()
+	delete(indexObservations.items, cacheKey)
+	indexObservations.Unlock()
 	marketDataCache.mu.Unlock()
 	defer func() {
 		marketDataCache.mu.Lock()
 		delete(marketDataCache.items, cacheKey)
+		indexObservations.Lock()
+		delete(indexObservations.items, cacheKey)
+		indexObservations.Unlock()
 		marketDataCache.mu.Unlock()
 	}()
 
@@ -78,6 +84,9 @@ func TestMarketOverseasIndexSeriesLSFailureRetainsDisplayOnly(t *testing.T) {
 	cacheKey := marketCacheKey("overseas-index-ls", "SPX", "15m", "50")
 	marketDataCache.mu.Lock()
 	delete(marketDataCache.items, cacheKey)
+	indexObservations.Lock()
+	delete(indexObservations.items, cacheKey)
+	indexObservations.Unlock()
 	marketDataCache.mu.Unlock()
 	storeMarketCache(cacheKey, "LS-t3518", fiber.Map{"candles": []any{fiber.Map{"ts": 1, "close": 100}}}, -time.Second, time.Hour)
 
@@ -197,6 +206,9 @@ func TestMarketOverseasIndexSeriesFailureAfterStaleLimitKeepsLastObservedBar(t *
 	observed := time.Now().Add(-30 * time.Hour)
 	marketDataCache.mu.Lock()
 	delete(marketDataCache.items, cacheKey)
+	indexObservations.Lock()
+	delete(indexObservations.items, cacheKey)
+	indexObservations.Unlock()
 	marketDataCache.items[cacheKey] = marketCacheEntry{
 		trID:       "LS-t3518",
 		payload:    fiber.Map{"candles": []any{fiber.Map{"ts": 86400, "close": 100}}, "observed_at": observed.UTC().Format(time.RFC3339)},
@@ -207,6 +219,9 @@ func TestMarketOverseasIndexSeriesFailureAfterStaleLimitKeepsLastObservedBar(t *
 	defer func() {
 		marketDataCache.mu.Lock()
 		delete(marketDataCache.items, cacheKey)
+		indexObservations.Lock()
+		delete(indexObservations.items, cacheKey)
+		indexObservations.Unlock()
 		marketDataCache.mu.Unlock()
 	}()
 

@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -137,6 +139,7 @@ func marketOverseasIndexSeries(d *Deps) fiber.Handler {
 		if entry, ok := loadFreshMarketCache(cacheKey); ok {
 			return c.JSON(cloneMarketPayload(entry.payload))
 		}
+		generation := indexGeneration.Add(1)
 		path := "/api/ls/overseas-index-series/" + url.PathEscape(code) +
 			"?timeframe=" + url.QueryEscape(timeframe) + "&count=" + strconv.Itoa(count)
 		payload, err := fetchCoreLSPayload(d, c, path)
@@ -173,94 +176,147 @@ func marketOverseasIndexSeries(d *Deps) fiber.Handler {
 			"pages": payload["pages"], "truncated": payload["truncated"],
 		}
 		candles := asArray(payload["candles"])
-		latest := indexCandleFromMap(asMap(candles[len(candles)-1]))
-		evidenceAt := ""
-		if received := asMap(payload["latest_received"]); received != nil && int64(parseFloat64Loose(received["ts"])) == latest.Ts {
-			evidenceAt = normalizeObservedAt(asString(received["at"]))
+		var evidence *indexEvidence
+		if received := asMap(payload["latest_received"]); received != nil {
+			evidence = parseIndexEvidence(int64(parseFloat64Loose(received["ts"])), asString(received["at"]))
 		}
-		recordIndexObservation(cacheKey, result, latest, evidenceAt, overseasIndexSeriesCacheTTL)
+		// Every candle of this answer was delivered by the provider just now.
+		at := recordIndexObservation(cacheKey, indexSnapshot{candles: payload["candles"], latest: indexCandleFromMap(asMap(candles[len(candles)-1])),
+			generation: generation}, evidence, true)
+		if at != "" {
+			result["observed_at"] = at
+		}
+		storeMarketCache(cacheKey, "LS-index", result, overseasIndexSeriesCacheTTL, overseasIndexSeriesCacheStaleTTL)
 		return c.JSON(cloneMarketPayload(result))
 	}
 }
 
 // Every overseas index route keeps its last observation in one place: a refresh
-// that fails (503, rate limit, empty answer) never empties the chart. The snapshot
-// holds the bars to show and ONE confirmation time, whose subject is the newest
-// shown bar: it is the time the provider response carrying that bar's current value
-// was received (the core states it in latest_received). Re-receiving only earlier
-// bars corrects them in the snapshot but does not renew the newest bar's time; a
-// newest bar whose label or values changed without receipt evidence has no known
-// time; and a replay never creates a snapshot of its own. Nothing is made up.
-// The entry outlives the cache stale limit because it is display-only.
+// that fails (503, rate limit, empty answer) never empties the chart. A snapshot
+// holds the bars to show and ONE confirmation time whose subject is the newest shown
+// bar: when the provider response page carrying that bar's current value was received
+// (the core states it as latest_received). Rules, decided atomically under one lock:
+//   - evidence names the newest bar -> its time; otherwise the stored time is kept only
+//     while the newest bar (ts and OHLCV) is unchanged; a changed bar has no known time;
+//   - earlier bars' corrections replace the snapshot's bars without renewing the time;
+//   - a response that is OLDER than the snapshot (older evidence, or an evidence-less
+//     response whose request started before the snapshot's writer) never overwrites it;
+//   - a replay with no received bar never starts a snapshot; nothing is made up.
+//
+// Internal comparison state never appears in a public payload. The entry outlives the
+// cache stale limit because it is display-only.
 type indexCandle struct {
 	Ts                             int64
 	Open, High, Low, Close, Volume float64
 }
+
+type indexEvidence struct {
+	Ts int64
+	At time.Time
+}
+
+type indexSnapshot struct {
+	candles, forming, partial any
+	latest                    indexCandle
+	observedAt                string
+	observedTime              time.Time
+	generation                uint64
+}
+
+var (
+	indexObservations = struct {
+		sync.Mutex
+		items map[string]indexSnapshot
+	}{items: map[string]indexSnapshot{}}
+	// indexGeneration orders requests by when they started, so a response that finishes
+	// late cannot be taken for a newer observation.
+	indexGeneration atomic.Uint64
+)
 
 func indexCandleFromMap(m fiber.Map) indexCandle {
 	return indexCandle{Ts: int64(parseFloat64Loose(m["ts"])), Open: parseFloat64Loose(m["open"]), High: parseFloat64Loose(m["high"]),
 		Low: parseFloat64Loose(m["low"]), Close: parseFloat64Loose(m["close"]), Volume: parseFloat64Loose(m["volume"])}
 }
 
-// normalizeObservedAt renders a core-supplied receipt time as UTC RFC3339 seconds.
-func normalizeObservedAt(raw string) string {
-	at, err := time.Parse(time.RFC3339, raw)
+func parseIndexEvidence(ts int64, at string) *indexEvidence {
+	parsed, err := time.Parse(time.RFC3339Nano, at)
 	if err != nil {
+		return nil
+	}
+	return &indexEvidence{Ts: ts, At: parsed.UTC()}
+}
+
+func formatObservedAt(at time.Time) string {
+	if at.IsZero() {
 		return ""
 	}
 	return at.UTC().Format(time.RFC3339)
 }
 
-// recordIndexObservation replaces the snapshot of key under the cache lock, so a
-// late response of an older call cannot roll back newer confirmation evidence.
-func recordIndexObservation(key string, kept fiber.Map, latest indexCandle, evidenceAt string, freshTTL time.Duration) {
-	marketDataCache.mu.Lock()
-	defer marketDataCache.mu.Unlock()
-	previous, had := marketDataCache.items[key]
-	previousAt, previousLatest := "", indexCandle{}
+// recordIndexObservation applies one response to the snapshot of key and returns the
+// confirmation time that belongs to THIS response's newest bar ("" = unknown).
+// receivedAny: the response carried at least one bar the provider delivered in this call.
+func recordIndexObservation(key string, next indexSnapshot, evidence *indexEvidence, receivedAny bool) string {
+	indexObservations.Lock()
+	defer indexObservations.Unlock()
+	previous, had := indexObservations.items[key]
+	var at time.Time
+	if evidence != nil && evidence.Ts == next.latest.Ts {
+		at = evidence.At
+	} else if had && previous.latest == next.latest {
+		at = previous.observedTime
+	}
 	if had {
-		previousAt = asString(previous.payload["observed_at"])
-		if value, ok := previous.payload["latest"].(indexCandle); ok {
-			previousLatest = value
+		older := false
+		if evidence != nil && !previous.observedTime.IsZero() && evidence.At.Before(previous.observedTime) {
+			older = true
+		} else if evidence == nil && next.generation < previous.generation {
+			older = true
 		}
+		if older {
+			return formatObservedAt(at)
+		}
+		if previous.latest == next.latest && previous.observedTime.After(at) {
+			at = previous.observedTime
+		}
+	} else if at.IsZero() && !receivedAny {
+		return "" // a replay does not start a snapshot
 	}
-	observedAt := evidenceAt
-	if observedAt == "" && had && previousLatest == latest {
-		observedAt = previousAt
-	}
-	if had && previousLatest == latest && previousAt > observedAt {
-		observedAt = previousAt
-	}
-	if observedAt == "" && !had && freshTTL <= 0 {
-		return // a replay without evidence does not start a snapshot
-	}
-	if observedAt != "" {
-		kept["observed_at"] = observedAt
-	}
-	kept["latest"] = latest
-	now := time.Now()
-	marketDataCache.items[key] = marketCacheEntry{trID: "LS-index", payload: cloneMarketPayload(kept),
-		expiresAt: now.Add(freshTTL), staleUntil: now.Add(overseasIndexSeriesCacheStaleTTL)}
+	next.observedTime, next.observedAt = at, formatObservedAt(at)
+	indexObservations.items[key] = next
+	return next.observedAt
 }
 
-func indexObservedAt(key string) string {
-	if entry, ok := loadLastObservedMarketCache(key); ok {
-		return asString(entry.payload["observed_at"])
+// indexObservationTime reads the known time for a newest bar without recording anything
+// (a retained/display-only replay shows the time it already knows for the same bar).
+func indexObservationTime(key string, latest indexCandle) string {
+	indexObservations.Lock()
+	defer indexObservations.Unlock()
+	if snapshot, ok := indexObservations.items[key]; ok && snapshot.latest == latest {
+		return snapshot.observedAt
 	}
 	return ""
 }
 
 func withLastIndexObservation(key string, failure fiber.Map) (fiber.Map, bool) {
-	entry, ok := loadLastObservedMarketCache(key)
-	if !ok || len(asArray(entry.payload["candles"])) == 0 {
+	indexObservations.Lock()
+	snapshot, ok := indexObservations.items[key]
+	indexObservations.Unlock()
+	var candles, forming, partial any
+	observedAt := ""
+	if ok {
+		candles, forming, partial, observedAt = snapshot.candles, snapshot.forming, snapshot.partial, snapshot.observedAt
+	} else if entry, cached := loadLastObservedMarketCache(key); cached {
+		candles, forming, partial, observedAt = entry.payload["candles"], entry.payload["forming_bars"], entry.payload["partial_periods"], asString(entry.payload["observed_at"])
+	}
+	if len(asArray(candles)) == 0 {
 		return failure, false
 	}
-	observedAt := asString(entry.payload["observed_at"])
-	failure["display_bars"] = entry.payload["candles"]
-	if forming := entry.payload["forming_bars"]; forming != nil {
+	failure["display_bars"] = candles
+	if forming != nil {
 		failure["forming_bars"] = forming
 	}
-	if partial := entry.payload["partial_periods"]; partial != nil {
+	if partial != nil {
 		failure["partial_periods"] = partial
 	}
 	failure["stale"] = true
@@ -275,6 +331,7 @@ func withLastIndexObservation(key string, failure fiber.Map) (fiber.Map, bool) {
 
 func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count int) error {
 	symbol := map[string]string{"SPX": "SPI@SPX", "COMP": "NAS@IXIC", "IXIC": "NAS@IXIC", "DJI": "DJI@DJI", "SOXX": "USI@SOXX"}[code]
+	generation := indexGeneration.Add(1)
 	now := time.Now()
 	from, to := c.Query("from"), c.Query("to")
 	period := map[string]string{"1d": "D", "1w": "W", "1mo": "M", "1y": "Y"}[timeframe]
@@ -350,19 +407,31 @@ func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count i
 	}
 	// The confirmation time belongs to the newest shown bar and only comes from the
 	// core's statement that this bar was delivered in this call (latest_received).
-	// A retained (display-only) read replays older values: it records nothing.
-	if !displayOnly {
-		latest := bars[len(bars)-1].Candle
-		evidenceAt := ""
-		if received := cached.LatestReceived; received != nil && received.Ts == latest.Ts {
-			evidenceAt = normalizeObservedAt(received.At)
+	// A retained (display-only) read replays older values: it records nothing but still
+	// shows the time already known for the same newest bar.
+	latestCandle := bars[len(bars)-1].Candle
+	latest := indexCandle{Ts: latestCandle.Ts, Open: latestCandle.Open, High: latestCandle.High,
+		Low: latestCandle.Low, Close: latestCandle.Close, Volume: latestCandle.Volume}
+	observedAt := ""
+	if displayOnly {
+		observedAt = indexObservationTime(observationKey, latest)
+	} else {
+		var evidence *indexEvidence
+		if received := cached.LatestReceived; received != nil {
+			evidence = parseIndexEvidence(received.Ts, received.At)
 		}
-		kept := fiber.Map{"candles": candles, "forming_bars": forming}
+		receivedAny := false
+		for _, bar := range bars {
+			receivedAny = receivedAny || (bar.ProviderReceived != nil && *bar.ProviderReceived)
+		}
+		snapshot := indexSnapshot{candles: candles, forming: forming, latest: latest, generation: generation}
 		if len(partial) > 0 {
-			kept["partial_periods"] = partial
+			snapshot.partial = partial
 		}
-		recordIndexObservation(observationKey, kept, indexCandle{Ts: latest.Ts, Open: latest.Open, High: latest.High,
-			Low: latest.Low, Close: latest.Close, Volume: latest.Volume}, evidenceAt, -time.Second)
+		observedAt = recordIndexObservation(observationKey, snapshot, evidence, receivedAny)
+	}
+	if observedAt != "" {
+		result["observed_at"] = observedAt
 	}
 	if displayOnly || !cached.Verified || cached.Health != "healthy" {
 		result["stale"] = true
@@ -371,9 +440,8 @@ func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count i
 	if !displayOnly && cached.Health == "query_failed" {
 		// Valid bars shown next to a failed refresh: same structured time as the
 		// later 503 replay (unknown time is stated as such, never filled in).
-		if at := indexObservedAt(observationKey); at != "" {
-			result["observed_at"] = at
-			result["stale_reason"] = "조회 실패 · 마지막 확인 " + at
+		if observedAt != "" {
+			result["stale_reason"] = "조회 실패 · 마지막 확인 " + observedAt
 		} else {
 			result["stale_reason"] = "조회 실패 · 마지막 확인 시각 미상"
 		}

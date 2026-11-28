@@ -104,7 +104,7 @@ func TestIndexReviewBasicRepeatedFailureStable(t *testing.T) {
 	key := marketCacheKey("overseas-index-ls", "SPX", "1d", "50")
 	observed := "2026-09-03T15:00:00Z"
 	storeMarketCache(key, "LS-t3518", fiber.Map{"observed_at": observed, "candles": []any{fiber.Map{"ts": 1788393600, "open": 100, "high": 100, "low": 100, "close": 100, "volume": 0}}}, -time.Hour, -time.Hour)
-	defer func() { marketDataCache.mu.Lock(); delete(marketDataCache.items, key); marketDataCache.mu.Unlock() }()
+	defer resetIndexObservation(key)
 	app := fiber.New()
 	app.Get("/index/:code", marketOverseasIndexSeries(&Deps{RustEngine: server.URL}))
 	previous := ""

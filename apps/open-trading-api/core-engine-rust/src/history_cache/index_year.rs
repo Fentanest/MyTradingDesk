@@ -87,7 +87,8 @@ pub(super) async fn read<P: provider::Provider>(request: &Request, p: &mut P) ->
         }
     };
     response.provider_calls = calls;
-    let fetched_at = batch.received_at.unwrap_or_else(Utc::now);
+    let row_received = batch.row_received.clone();
+    let batch_received_at = batch.received_at;
     let attributed = batch.confirmed_index_months.is_some();
     let rows: Vec<_> = match batch.confirmed_index_months {
         Some((_, rows)) => rows,
@@ -103,8 +104,23 @@ pub(super) async fn read<P: provider::Provider>(request: &Request, p: &mut P) ->
     };
     let missing: BTreeMap<i64, u32> = candles.iter().map(|(c, m)| (c.ts, *m)).collect();
     response.bars = candles.into_iter().map(|(candle, _)| observed_bar(request, candle).map(|mut bar| { bar.provider_received = true; bar })).collect::<Result<_>>()?;
-    // The latest year is aggregated from months this single fetch delivered.
-    response.latest_received = response.bars.last().map(|bar| LatestReceived { ts: bar.candle.ts, at: fetched_at });
+    // The newest year's value is aggregated from its months: it was last determined
+    // when the latest of ITS month rows arrived. Pages carrying only other years (even
+    // if they finish later) do not count, and a month without receipt evidence leaves
+    // the time unstated.
+    if let Some(bar) = response.bars.last() {
+        let year = DateTime::from_timestamp(bar.candle.ts, 0).map(|d| d.year());
+        let months: Vec<i64> = rows.iter().map(|c| c.ts)
+            .filter(|ts| DateTime::from_timestamp(*ts, 0).map(|d| d.year()) == year).collect();
+        let times: Vec<DateTime<Utc>> = months.iter()
+            .filter_map(|ts| row_received.get(ts).copied().or_else(|| if row_received.is_empty() { batch_received_at } else { None }))
+            .collect();
+        if !months.is_empty() && times.len() == months.len() {
+            if let Some(at) = times.into_iter().max() {
+                response.latest_received = Some(LatestReceived { ts: bar.candle.ts, at });
+            }
+        }
+    }
     response.last_required_closed_ts = response.bars.iter().rev()
         .find(|b| b.state == PeriodState::Closed).map(|b| b.candle.ts);
     // A year built from fewer months than expected stays visible (received rows are

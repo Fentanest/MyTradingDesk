@@ -31,6 +31,21 @@ var (
 	obsB = obsBar(3, 105)
 )
 
+func resetIndexObservation(key string) {
+	marketDataCache.mu.Lock()
+	delete(marketDataCache.items, key)
+	marketDataCache.mu.Unlock()
+	indexObservations.Lock()
+	delete(indexObservations.items, key)
+	indexObservations.Unlock()
+}
+
+// 행 수준 수신 표식: true = 이번 호출에서 공급자가 이 봉을 줬다.
+func obsFlag(bar chartCacheBar, received bool) chartCacheBar {
+	bar.ProviderReceived = &received
+	return bar
+}
+
 func obsHistory(t *testing.T, reply func(int, map[string]any) (int, map[string]any)) (func() (int, map[string]any), string) {
 	return obsHistoryFor(t, "1d", reply)
 }
@@ -41,7 +56,8 @@ func obsHistoryFor(t *testing.T, timeframe string, reply func(int, map[string]an
 	marketDataCache.mu.Lock()
 	delete(marketDataCache.items, key)
 	marketDataCache.mu.Unlock()
-	t.Cleanup(func() { marketDataCache.mu.Lock(); delete(marketDataCache.items, key); marketDataCache.mu.Unlock() })
+	resetIndexObservation(key)
+	t.Cleanup(func() { resetIndexObservation(key) })
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in map[string]any
@@ -137,8 +153,8 @@ func TestIndexObservationReplayOfStoredBarsKeepsT0(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, second, third := obsScenario(t, build)
-			if name == "bars_and_display" && second["observed_at"] != obsT0 {
-				t.Errorf("immediate failure display lost T0: %v", second["observed_at"])
+			if second["observed_at"] != obsT0 {
+				t.Errorf("immediate display lost the known time of the same newest bar: %v", second["observed_at"])
 			}
 			if third["observed_at"] != obsT0 || third["stale_reason"] != "조회 실패 · 마지막 확인 "+obsT0 {
 				t.Errorf("503 replay moved the time: %v / %v", third["observed_at"], third["stale_reason"])
@@ -290,15 +306,20 @@ func TestIndexObservationGenuineEmptyDoesNotInventBars(t *testing.T) {
 	}
 }
 
-// 같은 키의 늦게 도착한 옛 응답이 더 최신 확인 근거를 덮지 않는다(한 잠금 안에서 처리).
+// 같은 키의 늦게 도착한 옛 응답이 더 최신 확인 근거(와 정정값)를 덮지 않는다 — 같은 초 안의 두 정정도 구별한다.
 func TestIndexObservationLateOlderResponseDoesNotRollBackEvidence(t *testing.T) {
 	key := marketCacheKey("overseas-index-history", "SPX", "late")
-	t.Cleanup(func() { marketDataCache.mu.Lock(); delete(marketDataCache.items, key); marketDataCache.mu.Unlock() })
+	resetIndexObservation(key)
+	t.Cleanup(func() { resetIndexObservation(key) })
 	latest := indexCandle{Ts: 1, Close: 105}
-	recordIndexObservation(key, fiber.Map{"candles": []any{1}}, latest, obsT1, -time.Second)
-	recordIndexObservation(key, fiber.Map{"candles": []any{1}}, latest, obsT0, -time.Second)
-	if at := indexObservedAt(key); at != obsT1 {
-		t.Errorf("older evidence rolled the time back: %s", at)
+	at := func(raw string) *indexEvidence { return parseIndexEvidence(1, raw) }
+	newer := indexSnapshot{candles: []any{"newer"}, latest: latest, generation: 2}
+	older := indexSnapshot{candles: []any{"older"}, latest: latest, generation: 1}
+	recordIndexObservation(key, newer, at("2026-09-04T01:00:00.200Z"), true)
+	recordIndexObservation(key, older, at("2026-09-04T01:00:00.100Z"), true) // 같은 초, 더 이른 관측
+	failure, ok := withLastIndexObservation(key, fiber.Map{})
+	if !ok || asArray(failure["display_bars"])[0] != "newer" || failure["observed_at"] != "2026-09-04T01:00:00Z" {
+		t.Errorf("older response rolled the snapshot back: %v", failure)
 	}
 }
 
@@ -372,6 +393,100 @@ func TestIndexObservationDefaultPathCarriesCoreReceiptTime(t *testing.T) {
 		unknown := read("40")
 		if unknown["observed_at"] != nil || unknown["stale_reason"] != "조회 실패 · 마지막 확인 시각 미상" {
 			t.Errorf("failure %d without evidence: %v / %v", i, unknown["observed_at"], unknown["stale_reason"])
+		}
+	}
+}
+
+// Astra R2.3: 같은 라벨의 종가 109@T1 응답 뒤에 더 일찍 관측한 105@T0 응답이 늦게 도착해도
+// 정정값과 시각이 되돌아가지 않는다(다음 503 재생이 [100,109]@T1).
+func TestIndexObservationLateChangedTailDoesNotOverwriteNewerCorrection(t *testing.T) {
+	latest := obsBar(3, 109)
+	read, _ := obsHistory(t, func(i int, in map[string]any) (int, map[string]any) {
+		switch i {
+		case 0:
+			return 200, obsBody(in, "healthy", obsT1, obsA, latest)
+		case 1:
+			return 200, obsBody(in, "healthy", obsT0, obsA, obsB)
+		}
+		return 503, fiber.Map{"error": "fixture"}
+	})
+	read()
+	_, second := read()
+	obsSame(t, obsCloses(second, "candles"), 100, 105) // 이번 응답 자신의 값은 그대로 보인다
+	if second["observed_at"] != obsT0 {
+		t.Errorf("the older response's own time: %v", second["observed_at"])
+	}
+	_, down := read()
+	obsSame(t, obsCloses(down, "display_bars"), 100, 109)
+	if down["observed_at"] != obsT1 {
+		t.Errorf("snapshot rolled back: %v", down["observed_at"])
+	}
+}
+
+// Astra R2.4: 콜드 게이트웨이에서 코어가 [(A,101,받음),(B,105,저장분)] 을 주면 실제로 받은 이전 봉
+// 정정은 스냅숏으로 남고(503 뒤에도 [101,105]) 최신 B 의 시각은 미상이다. 수신 0건 재생은 여전히 스냅숏 없음.
+func TestIndexObservationColdEarlierReceiptKeepsTheCorrectionWithUnknownTime(t *testing.T) {
+	read, _ := obsHistory(t, func(i int, in map[string]any) (int, map[string]any) {
+		if i > 0 {
+			return 503, fiber.Map{"error": "fixture"}
+		}
+		a, b := obsFlag(obsBar(2, 101), true), obsFlag(obsB, false)
+		out := obsBody(in, "query_failed", "", a, b)
+		out["display_bars"] = []chartCacheBar{a, b}
+		return 200, out
+	})
+	_, first := read()
+	obsSame(t, obsCloses(first, "candles"), 101, 105)
+	if first["observed_at"] != nil || first["stale_reason"] != "조회 실패 · 마지막 확인 시각 미상" {
+		t.Errorf("first: %v / %v", first["observed_at"], first["stale_reason"])
+	}
+	status, down := read()
+	obsSame(t, obsCloses(down, "display_bars"), 101, 105)
+	if status != 200 || down["observed_at"] != nil || down["stale_reason"] != "조회 실패 · 마지막 확인 시각 미상" {
+		t.Errorf("replay: %d %v / %v", status, down["observed_at"], down["stale_reason"])
+	}
+}
+
+// Astra R2.3/R3: count 로 잘린 앞 행만 증거가 있으면 유지하는 두 봉의 시각은 T0 그대로.
+func TestIndexObservationCountCutsOffOnlyTheReceivedRow(t *testing.T) {
+	c := obsBar(4, 110)
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls > 2 {
+			w.WriteHeader(503)
+			return
+		}
+		var in map[string]any
+		json.NewDecoder(r.Body).Decode(&in)
+		body := obsBody(in, "healthy", obsT0, obsA, obsB, c)
+		if calls == 2 {
+			body = obsBody(in, "query_failed", "", obsA, obsB, c)
+			body["latest_received"] = map[string]any{"ts": obsA.Candle.Ts, "at": obsT1}
+		}
+		json.NewEncoder(w).Encode(body)
+	}))
+	defer server.Close()
+	key := marketCacheKey("overseas-index-history", "SPX", "1d", "20250902", "20250904", "2")
+	resetIndexObservation(key)
+	t.Cleanup(func() { resetIndexObservation(key) })
+	app := fiber.New()
+	app.Get("/index/:code", marketOverseasIndexSeries(&Deps{RustEngine: server.URL}))
+	for i := 0; i < 3; i++ {
+		resp, err := app.Test(httptest.NewRequest("GET", "/index/SPX?timeframe=1d&from=20250902&to=20250904&count=2", nil), testWaitLimitMS(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body map[string]any
+		json.NewDecoder(resp.Body).Decode(&body)
+		resp.Body.Close()
+		field := "candles"
+		if i == 2 {
+			field = "display_bars"
+		}
+		obsSame(t, obsCloses(body, field), 105, 110)
+		if i > 0 && body["observed_at"] != obsT0 {
+			t.Errorf("response %d: %v", i, body["observed_at"])
 		}
 	}
 }

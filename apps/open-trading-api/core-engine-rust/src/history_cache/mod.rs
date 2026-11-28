@@ -854,10 +854,6 @@ async fn read_owned<P: provider::Provider>(
         Err(e) => provider::Batch { failure: Some(e), pending_before: Some(query.to), ..Default::default() },
     };
     let first_received_at=batch.received_at;
-    // The newest bars arrive on this first page; its receipt time is the time the
-    // latest value was confirmed (later pages or failures must not move it).
-    let first_page_at = batch.received_at.unwrap_or_else(Utc::now);
-    let first_page_ts: std::collections::BTreeSet<i64> = batch.bars.keys().copied().collect();
     response.provider_calls = calls;
     // KIS index minutes have no historical cursor. Once the entire saved
     // segment precedes the supplied window, overlap is impossible. Compare
@@ -897,6 +893,11 @@ async fn read_owned<P: provider::Provider>(
                 let mut received = received_source_bars;
                 received.extend(fresh.bars);
                 fresh.bars = received;
+                // Receipt evidence follows the adopted value: the earlier walk's rows
+                // keep their page times, rows the fresh walk replaced take its own.
+                let mut times = std::mem::take(&mut batch.row_received);
+                times.extend(std::mem::take(&mut fresh.row_received));
+                fresh.row_received = times;
                 fresh.received_at=fresh.received_at.into_iter().chain(first_received_at).min();
                 batch = fresh;
                 if provider::normalize(root, request, &mut batch).is_err() {
@@ -955,6 +956,7 @@ async fn read_owned<P: provider::Provider>(
                 backfill.failure = Some(provider::Failure { health: Health::Unverified, reason: "backfill_rights_changed" });
             }
             batch.bars.extend(backfill.bars);
+            batch.row_received.extend(backfill.row_received);
             batch.absences.extend(backfill.absences);
             batch.received_at = batch.received_at.zip(backfill.received_at).map(|(a, b)| a.min(b));
             batch.pending_before = backfill.pending_before;
@@ -994,9 +996,17 @@ async fn read_owned<P: provider::Provider>(
             response.continuity.push(Continuity { ts: c.ts, state: Health::Healthy });
         }
     }
+    // The newest returned bar's confirmation time is the receipt time of the response
+    // page that carried ITS adopted value. A provider without per-row evidence (KIS:
+    // newest-first walk, batch time = first page) states the batch time; a bar without
+    // any evidence states nothing — no end-of-walk time is made up.
     if let Some(last) = response.bars.last() {
-        if last.provider_received && first_page_ts.contains(&last.candle.ts) {
-            response.latest_received = Some(LatestReceived { ts: last.candle.ts, at: first_page_at });
+        if last.provider_received {
+            let at = batch.row_received.get(&last.candle.ts).copied()
+                .or_else(|| if batch.row_received.is_empty() { batch.received_at } else { None });
+            if let Some(at) = at {
+                response.latest_received = Some(LatestReceived { ts: last.candle.ts, at });
+            }
         }
     }
     if watch_bot && request.key.timeframe.ends_with('m') && response.bars.len() > MAX_BARS {

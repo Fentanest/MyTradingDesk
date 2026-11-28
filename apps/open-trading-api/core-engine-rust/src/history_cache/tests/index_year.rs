@@ -340,6 +340,7 @@ async fn actual_empty_fetch_failure_and_partial_failure_preserve_received_facts(
             if self.transport { return Err(provider::Failure { health: Health::QueryFailed, reason: "fixture_query_failed" }); }
             Ok(provider::Batch {
                 bars: self.rows.iter().map(|c| (c.ts, *c)).collect(),
+                row_received: self.rows.iter().map(|c| (c.ts, "2026-09-04T01:00:00Z".parse().unwrap())).collect(),
                 failure: self.failure.then_some(provider::Failure { health: Health::QueryFailed, reason: "fixture_query_failed" }),
                 ..Default::default()
             })
