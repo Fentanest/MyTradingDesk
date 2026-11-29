@@ -148,6 +148,12 @@ test("국장·미장 실제 normalizer가 시장 원문 체결 시각과 거래�
   assert.equal(usFrame({ kor_date: undefined }).tradeTs, null);
 });
 
+test("regular KR live tape excludes explicitly marked aftermarket trades", () => {
+  assert.equal(krFrame({ session_code: "regular" }).axis, "J");
+  assert.equal(krFrame({ session_code: "nxt_after", trade_time: "195959" }).axis, null);
+  assert.equal(krFrame({ feed_mode: "unified", session_code: "nxt_after", trade_time: "195959" }).axis, "UN");
+});
+
 test("금요일 공식 종가 뒤 월요일 SSE는 닫힘 상태에서도 더 늦은 거래일로 채택된다", () => {
   const store = createQuoteOnlyStore();
   store.reset("kr:J:005930");

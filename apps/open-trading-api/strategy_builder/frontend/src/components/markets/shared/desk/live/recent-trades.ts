@@ -11,7 +11,7 @@ import type { DeskLiveContext } from "./types";
  * incomplete 의 사유: 증권사가 이전 체결이 더 있다고 알림(more_available) / 연속 여부를 알 수 없음
  * (continuation_unknown — 헤더 누락·예상 밖 값). 어느 쪽도 「체결 없음」이 아니며, 얻은 행은 그대로 보인다.
  */
-export type RecentTradesIncompleteReason = "more_available" | "continuation_unknown";
+export type RecentTradesIncompleteReason = "more_available" | "continuation_unknown" | "regular_session_unverified" | "trade_venue_unverified" | "regular_trades_missing";
 export type RecentTradesResult =
   | { status: "ok" | "empty" | "unsupported"; rows: TapeRow[] }
   | { status: "incomplete"; reason: RecentTradesIncompleteReason; rows: TapeRow[] };
@@ -24,6 +24,9 @@ export const TAPE_SEED_NOTE = {
   // 획득 범위(2026-11-13 총괄 판정): 진입당 증권사 조회 1회로 얻은 범위까지만 채우고 그 뒤는 실시간 체결이 채운다.
   more_available: "초기 체결 목록은 한 번의 조회 범위까지입니다 — 증권사가 이전 체결이 더 있다고 알렸습니다. 이후는 새 체결로 이어집니다.",
   continuation_unknown: "증권사 응답의 연속 여부를 확인할 수 없어 초기 체결 목록이 전부인지 알 수 없습니다 — 이전 체결이 더 있을 수 있습니다. 이후는 새 체결로 이어집니다.",
+  regular_session_unverified: "정규장 시간을 확인할 수 없어 초기 체결 목록이 불완전합니다.",
+  trade_venue_unverified: "거래소를 확인할 수 없는 체결이 있어 초기 목록이 불완전합니다.",
+  regular_trades_missing: "첫 조회에서 정규장 체결을 확보하지 못했습니다. 초기 목록이 불완전합니다.",
 } as const;
 
 /**
@@ -45,7 +48,7 @@ type Wire = {
   trades: { time: string; price: number; qty: number; trading_date?: string }[];
 };
 
-const INCOMPLETE_REASONS: readonly string[] = ["more_available", "continuation_unknown"];
+const INCOMPLETE_REASONS: readonly string[] = ["more_available", "continuation_unknown", "regular_session_unverified", "trade_venue_unverified", "regular_trades_missing"];
 
 /**
  * 종목·세션 문맥 진입마다 초기 목록을 읽을지 정하는 순수 규칙. 문맥이 바뀌면(이전 문맥의

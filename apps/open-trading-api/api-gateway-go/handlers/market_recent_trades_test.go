@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
@@ -75,7 +76,9 @@ func recentFakeApp(t *testing.T, f *recentFake) *fiber.App {
 	t.Setenv("LS_COORDINATOR_URL", server.URL)
 	t.Setenv("LS_COORDINATOR_AUTH_SECRET_FILE", secret)
 	app := fiber.New()
-	app.Get("/recent-trades", marketRecentTrades(&Deps{LS: ls.NewClient(&config.Config{})}))
+	app.Get("/recent-trades", marketRecentTrades(&Deps{LS: ls.NewClient(&config.Config{}),
+		OrderAuthority: &OrderAuthority{Calendar: closedDisplayCalendar(),
+			Now: func() time.Time { return time.Date(2026, 11, 29, 12, 0, 0, 0, kstZone) }}}))
 	return app
 }
 
@@ -118,7 +121,7 @@ func TestRecentTradesKRSinglePhysicalCallAxisAndReuse(t *testing.T) {
 func TestRecentTradesConcurrentEntriesJoinOneCallAndAllReceiveRows(t *testing.T) {
 	f := &recentFake{
 		pages: []map[string]any{{"rsp_cd": "00000", "t8454OutBlock": map[string]any{"cts_time": ""}, "t8454OutBlock1": []any{
-			map[string]any{"chetime": "141715", "price": 60600, "cvolume": 1}}}},
+			map[string]any{"chetime": "141715", "price": 60600, "cvolume": 1, "exchname": "KRX"}}}},
 		heads: []map[string]string{{"tr_cont": "N"}},
 	}
 	app := recentFakeApp(t, f)
@@ -139,6 +142,37 @@ func TestRecentTradesConcurrentEntriesJoinOneCallAndAllReceiveRows(t *testing.T)
 	}
 	if len(f.bodies) != 1 {
 		t.Fatalf("8 concurrent entries made %d broker calls", len(f.bodies))
+	}
+}
+
+func TestRecentTradesClosedRegularReplayKeepsOnlyRegularKRX(t *testing.T) {
+	raw, err := os.ReadFile("testdata/closed-display/t8454-005930-k.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var page map[string]any
+	if err := json.Unmarshal(raw, &page); err != nil {
+		t.Fatal(err)
+	}
+	rows := page["t8454OutBlock1"].([]any)
+	f := &recentFake{pages: []map[string]any{page}, heads: []map[string]string{{"tr_cont": "Y"}}}
+	query := "code=005930&market=kr&venue=krx"
+	status, got := recentGet(t, recentFakeApp(t, f), query)
+	if status != 200 || got.Status != "incomplete" || got.Reason != "more_available" || len(got.Trades) != 0 || len(f.wires) != 1 {
+		t.Fatalf("after-market page became a regular tape or fetched a sequel: %+v status=%d calls=%d", got, status, len(f.wires))
+	}
+
+	// The captured page has only aftermarket rows. Keep those raw rows and
+	// add controlled boundary and unverified exchange counterexamples.
+	page["t8454OutBlock1"] = append(rows,
+		map[string]any{"chetime": "153000", "price": 178500, "cvolume": 4, "exchname": "KRX"},
+		map[string]any{"chetime": "153001", "price": 100, "cvolume": 4, "exchname": "KRX"},
+		map[string]any{"chetime": "152900", "price": 100, "cvolume": 4, "exchname": "???"})
+	f = &recentFake{pages: []map[string]any{page}, heads: []map[string]string{{"tr_cont": "N"}}}
+	status, got = recentGet(t, recentFakeApp(t, f), query)
+	if status != 200 || got.Status != "incomplete" || got.Reason != "trade_venue_unverified" ||
+		len(got.Trades) != 1 || got.Trades[0] != (recentTrade{Time: "15:30:00", Price: 178500, Qty: 4}) || len(f.wires) != 1 {
+		t.Fatalf("regular boundary or venue proof lost: %+v status=%d calls=%d", got, status, len(f.wires))
 	}
 }
 

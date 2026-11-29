@@ -668,12 +668,20 @@ func marketRedisLastKnownOrderbooks(c *fiber.Ctx, d *Deps) error {
 		failed = err != nil
 	}
 	stored, storeErr := lastKnownRequestRecords(d, market, codes, []string{axis}, "orderbook")
+	now := lastKnownNow(d)
+	var closed lastKnownClosedSession
+	if market == "kr" && d != nil {
+		closed, _ = lastKnownClosedSessionAt(d, market, axis, now)
+	}
 	redisFailed := failed
 	available := false
 	out := make([]lastKnownOrderbookDTO, 0, len(codes))
 	for _, code := range codes {
 		record, found := stored[strings.ToUpper(code)][axis]
 		value := selectLastKnownBookFromRecord(d, market, axis, code, books[code], record, found, storeErr)
+		if !closed.end.IsZero() {
+			value = lastKnownClosedBook(c.Context(), d, axis, code, value, closed, now)
+		}
 		value.QueryFailed = redisFailed || value.QueryFailed
 		failed = failed || value.QueryFailed
 		available = available || value.Present
@@ -719,6 +727,11 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		ctx = context.WithValue(ctx, lastKnownReadStateKey{}, state)
 	}
 	closed := lastKnownEvaluationClosed(d, market, axis, now)
+	regularClosed := closed && market == "kr" && axis == "krx"
+	var regularScope lastKnownClosedSession
+	if regularClosed {
+		regularScope, _ = lastKnownClosedSessionAt(d, market, axis, now)
+	}
 	dailyAxis := map[string]string{"kr": axis, "us": "regular"}[market]
 	var selected *lastKnownPriceDTO
 	open, known := lastKnownAxisContinuousState(d, market, axis, now)
@@ -748,8 +761,10 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 			staleRegularThrough = response.staleDailyThrough
 			regularRowsLoaded = len(response.Bars) > 0 // Empty readonly cache cannot erase canonical regular rows.
 		}
-		if value, ok := lastKnownTradedDaily(ctx, d, market, axis, code, now); ok && (retained == nil || after(value, *retained)) {
-			retained = &value
+		if !regularClosed {
+			if value, ok := lastKnownTradedDaily(ctx, d, market, axis, code, now); ok && (retained == nil || after(value, *retained)) {
+				retained = &value
+			}
 		}
 	}
 	dailyCloseReason := ""
@@ -767,7 +782,9 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 			value.Source = "feed_snapshot"
 			value.StaleReason = "last_observation"
 		}
-		liveValue = &value
+		if !regularClosed || lastKnownOwnClosedValue(value, market, axis, regularScope) {
+			liveValue = &value
+		}
 	}
 	// An open axis whose requested-axis trade is fresh by the same display rule
 	// that ranks it against a daily observation (actual trade time, same trading
@@ -791,7 +808,7 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 			useSkipped = true
 			skippedBars, dailyCloseReason = lastKnownSkippedPriorRegular(ctx, d, market, dailyAxis, code, referenceDate, now)
 		}
-	} else if withDaily && dailyAxis != "" && !(closed && d != nil && d.RetainedHistory != nil) {
+	} else if withDaily && dailyAxis != "" && !regularClosed && !(closed && d != nil && d.RetainedHistory != nil) {
 		value, ok, reason := lastKnownDailyCloseDTOContext(ctx, d, market, dailyAxis, code, "", "", now)
 		dailyCloseReason = reason
 		if ok {
@@ -827,7 +844,8 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 				if valid && durable.PreviousClose != nil && finiteQuoteNumber(*durable.PreviousClose) && lastKnownReferenceTradingDate(durable) == durable.PriceDate && !(durable.Market == "us" && durable.QuoteAxis == "daytime") {
 					brokerBases[durable.PriceDate] = *durable.PreviousClose
 				}
-				if valid && (selected == nil || after(durable, *selected)) {
+				if valid && (!regularClosed || lastKnownOwnClosedValue(durable, market, axis, regularScope)) &&
+					(selected == nil || after(durable, *selected)) {
 					if selected != nil {
 						durable.regularBars = selected.regularBars
 					}

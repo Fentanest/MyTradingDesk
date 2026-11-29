@@ -1,0 +1,168 @@
+package handlers
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gofiber/fiber/v2"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/kis"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
+)
+
+func closedDisplayCalendar() n14ICalendar {
+	calendar := n14ICalendar{}
+	for _, venue := range []string{"krx", "nxt"} {
+		n14IAddCalendarDays(calendar, "kr", venue, map[string]string{
+			"20261127": calendarRuleOpen, "20261128": calendarRuleClosed,
+			"20261129": calendarRuleClosed, "20261130": calendarRuleOpen,
+		})
+	}
+	return calendar
+}
+
+func closedDisplaySources() preopenSources {
+	base := chartCacheKey{Market: "kr", Axis: "J", Session: "J"}
+	base.Timeframe = "3m"
+	minute := preopenKey(base)
+	base.Timeframe = "D"
+	return preopenSources{rows: map[string][]chartCacheBar{
+		minute:           {preopenBar("2026-11-27T06:27:00Z", 1109000, 120), preopenBar("2026-11-27T06:30:00Z", 1110000, 300)},
+		preopenKey(base): {preopenBar("2026-11-27T00:00:00Z", 1111000, 3000)},
+	}}
+}
+
+func TestClosedKRXCardUsesClosingAuctionAcrossCacheOrderAndRestart(t *testing.T) {
+	data := closedDisplaySources()
+	core := httptest.NewServer(http.HandlerFunc(data.serve))
+	defer core.Close()
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, kstZone)
+	record := n14BRecord("kr", "000660", "krx", "2026-11-27", "2026-11-27T10:59:59Z", 1111000)
+	records := map[string]marketdata.LastKnownRecord{"krx": record}
+	for _, order := range [][]string{{"D", "3m"}, {"3m", "D"}, {}} {
+		d := preopenDeps(t, "kr", core.URL)
+		d.OrderAuthority.Calendar = closedDisplayCalendar()
+		for _, period := range order {
+			if response, ok := lastKnownTradedSnapshot(context.Background(), d, "kr", "krx", "000660", period, "", now); !ok || len(response.Bars) == 0 {
+				t.Fatalf("fixture warmup failed for %s", period)
+			}
+		}
+		q := selectLastKnownPriceFromRecords(context.Background(), d, "kr", "krx", "000660", marketdata.Quote{}, now, records, nil, true)
+		if q.Price == nil || *q.Price != 1110000 || q.Source != "daily_close" || q.PriceDate != "2026-11-27" ||
+			q.QuotedAt == nil || *q.QuotedAt != "2026-11-27T06:30:00Z" {
+			t.Fatalf("order %v changed the regular closing price: %+v", order, q)
+		}
+	}
+}
+
+func TestClosedBookValidatesKISPriceAndClockAndAttemptsOncePerDay(t *testing.T) {
+	for _, tc := range []struct {
+		name, providerPrice, clock, expected string
+		fail                                 bool
+	}{
+		{"verified", "1110000", "152959", closedBookVerified, false},
+		{"different price", "1111000", "152959", closedBookUnverified, false},
+		{"after the close", "1110000", "153001", closedBookUnverified, false},
+		{"provider failure", "1110000", "152959", closedBookFailed, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := closedDisplaySources()
+			core := httptest.NewServer(http.HandlerFunc(data.serve))
+			defer core.Close()
+			var calls atomic.Int32
+			kisServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/oauth2/tokenP" {
+					fmt.Fprintf(w, `{"access_token":"fixture-token","access_token_token_expired":%q}`, time.Now().In(kstZone).Add(2*time.Hour).Format("2006-01-02 15:04:05"))
+					return
+				}
+				calls.Add(1)
+				if r.Method != "GET" || r.URL.Path != "/uapi/domestic-stock/v1/quotations/inquire-asking-price-exp-ccn" ||
+					r.Header.Get("tr_id") != "FHKST01010200" || r.URL.Query().Get("FID_COND_MRKT_DIV_CODE") != "J" ||
+					r.URL.Query().Get("FID_INPUT_ISCD") != "000660" {
+					t.Errorf("wrong KIS tuple: %s %s %s", r.Method, r.URL, r.Header.Get("tr_id"))
+				}
+				if tc.fail {
+					http.Error(w, "synthetic upstream failure", http.StatusBadGateway)
+					return
+				}
+				book := map[string]string{"aspr_acpt_hour": tc.clock, "total_bidp_rsqn": "11", "total_askp_rsqn": "17"}
+				for i := 1; i <= 10; i++ {
+					suffix := strconv.Itoa(i)
+					book["askp"+suffix], book["bidp"+suffix] = "1111000", "1110000"
+					book["askp_rsqn"+suffix], book["bidp_rsqn"+suffix] = "17", "11"
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"rt_cd": "0", "output1": book,
+					"output2": map[string]string{"stck_prpr": tc.providerPrice, "stck_shrn_iscd": "000660"}})
+			}))
+			defer kisServer.Close()
+			cfg := &config.Config{MyApp: "closed-book-" + tc.name, MySec: "synthetic", ProdUrl: kisServer.URL}
+			d := preopenDeps(t, "kr", core.URL)
+			d.KIS = kis.NewClient(auth.NewManager(cfg))
+			d.OrderAuthority.Calendar = closedDisplayCalendar()
+			now := time.Date(2026, 11, 27, 14, 0, 0, 0, kstZone)
+			d.OrderAuthority.Now = func() time.Time { return now }
+			stored := swp12BookRecord()
+			stamp := "2026-11-16T06:56:53Z"
+			stored.Symbol, stored.PriceDate, stored.QuotedAt = "000660", "2026-11-16", &stamp
+			stored.ObservedAt, stored.DurableAt = stamp, stamp
+			stored.Payload["shcode"], stored.Payload["date"], stored.Payload["hotime"] = "000660", "20261116", "155653"
+			other := stored
+			other.QuoteAxis, other.Symbol = "nxt", "000661"
+			other.Payload = maps.Clone(stored.Payload)
+			other.Payload["shcode"] = "000661"
+			d.LastKnownQuotes = n14BWriteRecords(t, stored, other)
+			app := fiber.New()
+			app.Get("/book", func(c *fiber.Ctx) error { return marketRedisLastKnownOrderbooks(c, d) })
+			read := func(code string) lastKnownOrderbookDTO {
+				t.Helper()
+				resp, err := app.Test(httptest.NewRequest("GET", "/book?market=kr&venue=krx&codes="+code, nil), testWaitLimitMS(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				var out struct {
+					Orderbooks []lastKnownOrderbookDTO `json:"orderbooks"`
+				}
+				if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || len(out.Orderbooks) != 1 {
+					t.Fatalf("unexpected response status %d: %+v %v", resp.StatusCode, out, err)
+				}
+				return out.Orderbooks[0]
+			}
+			if q := read("000660"); q.StaleReason != "last_known_snapshot" || calls.Load() != 0 {
+				t.Fatalf("open request entered close lookup: %+v calls=%d", q, calls.Load())
+			}
+			now = time.Date(2026, 11, 28, 23, 59, 59, 0, kstZone)
+			for i := 0; i < 2; i++ {
+				got := read("000660")
+				if got.StaleReason != tc.expected || got.QuotedAt == nil || calls.Load() != 1 ||
+					got.QueryFailed != tc.fail {
+					t.Fatalf("attempt %d: %+v calls=%d", i, got, calls.Load())
+				}
+				if tc.expected == closedBookVerified {
+					if got.PriceDate != "2026-11-27" || *got.QuotedAt != "2026-11-27T06:29:59Z" ||
+						got.AskPrices[0] != 1111000 || got.QuoteAxis != "krx" || !got.DisplayOnly {
+						t.Fatalf("wrong close book: %+v", got)
+					}
+				} else if *got.QuotedAt != stamp || got.PriceDate != "2026-11-16" {
+					t.Fatalf("failed or unverified result lost the actual stored clock: %+v", got)
+				}
+				now = now.Add(2 * time.Second)
+			}
+			if tc.fail {
+				d.RetainedHistory = nil // no trusted closing price for this lookup
+				if got := read("000661"); got.Present || got.QuoteAxis != "krx" {
+					t.Fatalf("another axis's stored book was returned: %+v", got)
+				}
+			}
+		})
+	}
+}

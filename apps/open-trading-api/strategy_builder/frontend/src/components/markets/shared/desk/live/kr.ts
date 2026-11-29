@@ -1301,12 +1301,14 @@ async function fetchOrders(): Promise<DeskDomainPatch> {
 
 /**
  * LS `feed_mode` → 국장 거래소 축. 모르는 값이면 null(축 불명) — 요청 세션으로
- * 찍지 않는다. 프레임 전체를 받지만 국장이 보는 것은 `feed_mode` 하나다
- * (시각 창 축이 필요한 미장과 시그니처를 공유한다 — `live/stream.ts axisOf`).
+ * 찍지 않는다. 정규장 목록·시세의 KRX 축은 원문이 장외로 식별한 틱을 제외한다.
  */
 export function krFrameAxis(frame: LsTickFrame): DeskLiveAxis | null {
   const feedMode = frame.feed_mode;
-  if (feedMode === "krx") return "J";
+  if (feedMode === "krx") {
+    if (["krx_post_offhours", "nxt_after", "nxt_pre"].includes(frame.session_code ?? "")) return null;
+    return "J";
+  }
   if (feedMode === "nxt") return "NX";
   if (feedMode === "unified") return "UN";
   return null;

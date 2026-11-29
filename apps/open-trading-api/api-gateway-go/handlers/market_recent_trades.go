@@ -106,9 +106,14 @@ func marketRecentTrades(d *Deps) fiber.Handler {
 			return marketLookupFailure(c, fiber.StatusServiceUnavailable, "ls client not configured")
 		}
 		key := strings.Join([]string{market, axis, code, exchange}, "|")
+		var regular lastKnownSessionWindow
+		if market == "kr" && axis == "krx" {
+			regular = recentTradesRegularWindow(d, lastKnownNow(d))
+			key += "|" + regular.end.Format(time.RFC3339)
+		}
 		res, err := recentTradesJoin(c.Context(), key, func(ctx context.Context) (*recentTradesResult, error) {
 			if market == "kr" {
-				return fetchRecentTradesKR(ctx, d, code, axis)
+				return fetchRecentTradesKR(ctx, d, code, axis, regular)
 			}
 			return fetchRecentTradesUS(ctx, d, code, axis, exchange)
 		})
@@ -258,7 +263,22 @@ func recentTradesStatus(found int, cont lsContinuation) (status, reason string) 
 	}
 }
 
-func fetchRecentTradesKR(ctx context.Context, d *Deps, code, axis string) (*recentTradesResult, error) {
+func recentTradesRegularWindow(d *Deps, now time.Time) lastKnownSessionWindow {
+	if scope, closed := lastKnownClosedSessionAt(d, "kr", "krx", now); closed {
+		return lastKnownSessionWindow{axis: "krx", start: scope.start, end: scope.end}
+	}
+	if open, known := projectionAxisStateAt(projectionCalendarReader(d), "kr", "J", now); known && open {
+		windows, _ := lastKnownSessionWindows(d, "kr", now.In(kstZone).Format("2006-01-02"))
+		for _, window := range windows {
+			if window.axis == "krx" {
+				return window
+			}
+		}
+	}
+	return lastKnownSessionWindow{}
+}
+
+func fetchRecentTradesKR(ctx context.Context, d *Deps, code, axis string, regular lastKnownSessionWindow) (*recentTradesResult, error) {
 	gubun := map[string]string{"krx": "K", "nxt": "N", "unified": "U"}[axis]
 	if gubun == "" {
 		return nil, fmt.Errorf("unsupported kr axis %q", axis)
@@ -269,6 +289,7 @@ func fetchRecentTradesKR(ctx context.Context, d *Deps, code, axis string) (*rece
 	if err != nil {
 		return nil, err
 	}
+	unknownVenue, outsideRegular := false, false
 	for _, item := range p.rows {
 		row := asMap(item)
 		clock, ok := recentTradeClock(row["chetime"])
@@ -280,6 +301,24 @@ func fetchRecentTradesKR(ctx context.Context, d *Deps, code, axis string) (*rece
 		if qty == 0 {
 			continue // 실시간 경로와 같이 체결량 0 은 체결이 아니다.
 		}
+		if axis == "krx" {
+			if _, err := time.Parse("15:04:05", clock); err != nil {
+				return nil, fmt.Errorf("t8454 row malformed")
+			}
+			if asString(row["exchname"]) != "KRX" {
+				unknownVenue = true
+				continue
+			}
+			if regular.end.IsZero() {
+				continue
+			}
+			// The wire supplies a clock without a date. The calendar supplies
+			// the window, and the 15:30 closing-auction print is inclusive.
+			if clock < regular.start.Format("15:04:05") || clock > regular.end.Format("15:04:05") {
+				outsideRegular = true
+				continue
+			}
+		}
 		res.Trades = append(res.Trades, recentTrade{Time: clock, Price: price, Qty: qty})
 	}
 	// 한 쪽에 온 최신 체결이 목록이다(더 과거는 연속 조회로 받을 수 있으나 읽지 않는다).
@@ -288,6 +327,16 @@ func fetchRecentTradesKR(ctx context.Context, d *Deps, code, axis string) (*rece
 		res.Trades = res.Trades[:recentTradesMaxRows]
 	}
 	res.Status, res.Reason = recentTradesStatus(len(res.Trades), p.cont)
+	switch {
+	case axis == "krx" && regular.end.IsZero():
+		res.Status, res.Reason = "incomplete", "regular_session_unverified"
+	case unknownVenue:
+		res.Status, res.Reason = "incomplete", "trade_venue_unverified"
+	case outsideRegular && len(res.Trades) == 0 && res.Status != "incomplete":
+		// The existing one-physical-query budget prohibits walking the
+		// continuation to find an earlier regular-session execution.
+		res.Status, res.Reason = "incomplete", "regular_trades_missing"
+	}
 	return res, nil
 }
 

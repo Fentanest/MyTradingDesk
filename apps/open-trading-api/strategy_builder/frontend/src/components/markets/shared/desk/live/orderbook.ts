@@ -165,10 +165,14 @@ export async function fetchLastDeskOrderbook(ctx: DeskLiveContext, market: "kr" 
     response = { ...response, query_failed: true };
   }
   const axisMatches = response.market === market && response.quote_axis === axis;
-  const book = axisMatches
-    ? response.orderbooks?.find(row => row.stock_code === ctx.code && row.quote_axis === axis && row.present) : undefined;
+  const matching = axisMatches
+    ? response.orderbooks?.find(row => row.stock_code === ctx.code && row.quote_axis === axis) : undefined;
+  const book = matching?.present ? matching : undefined;
+  const closeFailure = matching?.stale_reason === "closed_book_failed" ? "마감 호가 조회 실패"
+    : matching?.stale_reason === "closed_book_unverified" ? "마감 호가 확인 불가" : null;
   if (!axisMatches && response.quote_axis != null) throw new Error(`호가 축 불일치(요청 ${market}/${axis} · 응답 ${response.market}/${response.quote_axis})`);
   if (!book) {
+    if (closeFailure) throw new Error(closeFailure);
     const absent = response.market === market && response.quote_axis === axis && !response.query_failed &&
       response.orderbooks?.some(row => row.stock_code === ctx.code && row.quote_axis === axis &&
         !row.present && !row.query_failed && row.stale_reason === "last_known_absent");
@@ -181,7 +185,7 @@ export async function fetchLastDeskOrderbook(ctx: DeskLiveContext, market: "kr" 
   if (!asks.length && !bids.length) throw new Error("호가 자료 없음(빈 호가)");
   // 저장된 마지막 호가는 보조 표시로 남기되, 조회·등록 실패 사실과 사유를 함께 싣는다.
   const failures = [
-    response.query_failed || book.query_failed ? "호가 조회 실패" : null,
+    closeFailure ?? (queryFailed ? "호가 조회 실패" : null),
     registrationFailures.has(regKey) ? `실시간 호가 등록 실패(${deskUserReason(registrationFailures.get(regKey))}) — 마지막 관측값을 표시 중` : null,
   ].filter((reason): reason is string => reason !== null);
   const zone = market === "us" ? "America/New_York" : "Asia/Seoul";
@@ -193,13 +197,14 @@ export async function fetchLastDeskOrderbook(ctx: DeskLiveContext, market: "kr" 
       tradeStrength: null, tradeStrengthStatus: "idle", orderbookStrength: market === "us" && [...asks, ...bids].every(level => level.qty === 0) ? null : deriveOrderbookStrength(book.total_bid_volume, book.total_ask_volume),
       expectedPrice: null, expectedVolume: null, spread: ladderSpread(asks, bids), origin: "live", connected: false,
       queryFailed, scopeKey: orderbookScope(market,ctx.session,ctx.code), clockKey: orderbookClock(book,market,book.quoted_at), requestedAt, totalAsk: book.total_ask_volume, totalBid: book.total_bid_volume,
+      ...(book.stale_reason === "closed_book_verified" ? { closingBook: true } : {}),
       syncedAt: `${when} ${market === "us" ? "ET" : "KST"}`, ts: book.recv_ts, receivedAt: performance.now(),
       orderEntryOnly: false, displayOnly: true, priceDate: book.price_date, quotedAt: book.quoted_at, source: book.source,
       sessionLabel: ({ krx: "KRX", nxt: "NXT", unified: "통합", regular: "정규장", premarket: "프리마켓", after: "애프터마켓", daytime: "주간거래" } as Record<string, string>)[axis],
       ...(market === "kr" ? { axis: ctx.session as "J" | "NX" | "UN" } : {}),
       error: failures.join(" · ") || null,
     } },
-    partialNote: queryFailed ? "호가 조회 실패 · 마지막 호가" : undefined,
+    partialNote: closeFailure ? `${closeFailure} · 마지막 저장 호가 ${when} KST` : queryFailed ? "호가 조회 실패 · 마지막 호가" : undefined,
   };
 }
 

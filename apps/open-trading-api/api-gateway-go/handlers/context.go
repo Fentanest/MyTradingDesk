@@ -47,6 +47,7 @@ type Deps struct {
 	CandleBatchPolicy *CandleBatchPolicy
 	// LastKnownQuotes reads only the feed-owned narrow durable mount.
 	LastKnownQuotes *marketdata.LastKnownReader
+	closedBooks     closedBookLookups
 	// Operator is the optional, startup-loaded control-plane principal. Its
 	// absence must not affect gateway readiness; protected mutations fail closed.
 	Operator                    *OperatorControl

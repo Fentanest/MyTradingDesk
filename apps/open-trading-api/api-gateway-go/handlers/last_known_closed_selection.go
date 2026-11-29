@@ -94,6 +94,9 @@ func lastKnownOwnClosedValue(q lastKnownPriceDTO, market, axis string, s lastKno
 		if e != nil || at.Before(s.start) || !at.Before(s.cutoff) {
 			return false
 		}
+		if market == "kr" && axis == "krx" && at.After(s.end) {
+			return false
+		}
 		if q.BasisEnd != nil {
 			end, e := time.Parse(time.RFC3339Nano, *q.BasisEnd)
 			if e != nil || end.After(s.cutoff) {
