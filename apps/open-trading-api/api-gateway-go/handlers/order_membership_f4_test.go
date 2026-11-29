@@ -61,3 +61,38 @@ func f4OriginalOrderCase(t *testing.T, cont, cts string, failSecond bool) {
 		t.Fatalf("status=%d calls=%d want success=%v calls=%d", resp.StatusCode, calls, valid, wantCalls)
 	}
 }
+
+func TestF4OriginalOrderMatchesAlphanumericCodeAcrossPrefix(t *testing.T) {
+	d, app, transport, _ := n6Harness(t)
+	transport.reply = func(req map[string]any) (map[string]any, map[string]string) {
+		if req["tr"] != "t0425" {
+			t.Fatal("non-read TR")
+		}
+		return map[string]any{
+			"rsp_cd":        "00000",
+			"t0425OutBlock": map[string]any{},
+			"t0425OutBlock1": []any{map[string]any{
+				"ordno": "123", "expcode": "A0005D0", "medosu": "매수", "exchname": "KRX", "hogagb": "00",
+			}},
+		}, map[string]string{"tr_cont": "0"}
+	}
+	app.Get("/original/:code", func(c *fiber.Ctx) error {
+		row, err := lsFreshOriginalOrder(c, d, "prod", OrderResolutionRequest{
+			OrderNo: "123", StockCode: c.Params("code"), Action: "BUY",
+		})
+		if err != nil {
+			return err
+		}
+		return c.JSON(row)
+	})
+	for code, want := range map[string]int{"0005D0": 200, "000050": 400} {
+		res, err := app.Test(httptest.NewRequest("GET", "/original/"+code, nil), testWaitLimitMS(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != want {
+			t.Errorf("%s status = %d, want %d", code, res.StatusCode, want)
+		}
+	}
+}

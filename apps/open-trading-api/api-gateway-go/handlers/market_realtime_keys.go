@@ -25,7 +25,7 @@ import (
 )
 
 var (
-	realtimeSymbolIDPattern = regexp.MustCompile(`^(kr:[0-9][0-9A-Z]{5}|us:[A-Z0-9][A-Z0-9.\-]{0,11})$`)
+	realtimeSymbolIDPattern = regexp.MustCompile(`^(kr:` + domesticShortCodePattern + `|us:[A-Z0-9][A-Z0-9.\-]{0,11})$`)
 	realtimeKeyIDPattern    = regexp.MustCompile(`^(ls|kis):[0-9]$`)
 	realtimeAssignmentsMu   sync.Mutex
 )

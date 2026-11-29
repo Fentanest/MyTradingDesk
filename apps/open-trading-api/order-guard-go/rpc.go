@@ -16,6 +16,7 @@ type RPCEnvelope struct {
 	OK            bool            `json:"ok"`
 	Payload       json.RawMessage `json:"payload,omitempty"`
 	Error         string          `json:"error,omitempty"`
+	Denial        *Denial         `json:"denial,omitempty"`
 }
 
 func RPCResponse(key []byte, purpose string, request []byte, payload any, err error) ([]byte, string) {
@@ -24,6 +25,10 @@ func RPCResponse(key []byte, purpose string, request []byte, payload any, err er
 		e.Payload, _ = json.Marshal(payload)
 	} else {
 		e.Error = "n18_internal_request_denied"
+		var denial *Denial
+		if errors.As(err, &denial) && !denial.Sent {
+			e.Denial = denial
+		}
 	}
 	raw, _ := json.Marshal(e)
 	return raw, Sign(key, purpose+":response", raw)
@@ -56,7 +61,13 @@ func CallRPC(ctx context.Context, client *http.Client, base, purpose string, key
 		return errors.New("n18_internal_auth_failed")
 	}
 	var envelope RPCEnvelope
-	if StrictDecode(body, &envelope) != nil || envelope.RequestDigest != Digest(raw) || !envelope.OK {
+	if StrictDecode(body, &envelope) != nil || envelope.RequestDigest != Digest(raw) {
+		return errors.New("n18_internal_request_denied")
+	}
+	if !envelope.OK {
+		if envelope.Denial != nil && !envelope.Denial.Sent {
+			return envelope.Denial
+		}
 		return errors.New("n18_internal_request_denied")
 	}
 	if output != nil {

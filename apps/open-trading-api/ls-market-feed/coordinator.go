@@ -167,7 +167,11 @@ func refreshCoordinatorWSToken(ctx context.Context, key int, rejectedToken strin
 		SharedWithOrder bool        `json:"shared_with_order"`
 		WSKeys          []WSKeyInfo `json:"ws_keys"`
 	}
-	request := map[string]any{"caller": "ls-market-feed", "profile": "prod"}
+	boot, bootErr := lsSocketBoot()
+	if bootErr != nil {
+		return Token{}, &coordinatorConfigError{message: "LS socket process boot identity unavailable"}
+	}
+	request := map[string]any{"caller": "ls-market-feed", "profile": "prod", "ws_session_schema_version": 1, "process_boot_id": boot}
 	if rejectedToken != "" {
 		request["rejected_token"] = rejectedToken // Secret signed body; never log.
 	}

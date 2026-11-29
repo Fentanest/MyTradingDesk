@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -175,13 +174,7 @@ func readWebSSEFrame(t *testing.T, r *bufio.Reader) string {
 }
 
 func TestWebSessionSSELifetime(t *testing.T) {
-	redisURL := os.Getenv("REDIS_TEST_URL")
-	if redisURL == "" {
-		t.Skip("REDIS_TEST_URL is required for isolated stream subscription test")
-	}
-	if redisURL != "redis://127.0.0.1:6416/15" {
-		t.Fatal("stream test requires the approved isolated Redis endpoint")
-	}
+	redisURL := f2RedisURL(t)
 	md, err := marketdata.New(redisURL)
 	if err != nil {
 		t.Fatal(err)

@@ -4,4 +4,6 @@ export interface WatchlistEntrySeed {
   name: string;
   exchange: "kospi" | "kosdaq" | null;
   exchange_name: string;
+  /** Read-only comparison supplied by the current domestic symbol catalog. */
+  symbol_verified?: boolean;
 }

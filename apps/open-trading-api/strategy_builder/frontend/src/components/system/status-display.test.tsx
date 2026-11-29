@@ -72,3 +72,13 @@ test("failure older than seven days no longer holds the header warning", async (
   const recent = [{ configured: true, last_result_class: "provider_failure", last_observed_at: "2026-11-03T12:00:00Z" }];
   assert.deepEqual(credentialSummary(recent, now), { text: "최근 실패 1건", tone: "negative" });
 });
+
+
+test("socket reservations keep unknown distinct and use the fixed fact observation time", async () => {
+  const { socketReservationSummary } = await import("./status-display");
+  assert.equal(socketReservationSummary(), "LS 연결 예약 상태 미확인");
+  const value = { state: "release_pending", last_observed: { complete: true, occupied: 3, limit: 3, observed_at: "2026-11-13T03:00:00Z" } };
+  assert.equal(socketReservationSummary(value), "LS 연결 예약 3/3 · 반환 미확인 · 마지막 관측 2026-11-13 12:00:00 KST");
+  assert.equal(socketReservationSummary(structuredClone(value)), socketReservationSummary(value));
+  assert.equal(socketReservationSummary({ state: "registered", last_observed: { ...value.last_observed, complete: false, occupied: 0 } }), "LS 연결 예약 수 미확인 · 기동 확인 대기 · 마지막 관측 2026-11-13 12:00:00 KST");
+});

@@ -59,7 +59,7 @@ type lastKnownPriceDTO struct {
 
 func marketRedisLastKnownPrices(c *fiber.Ctx, d *Deps) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
-	codes := parseRealtimeCodes(c.Query("codes"))
+	codes := parseRealtimeRequestCodes(c)
 	if len(codes) == 0 {
 		return errJSON(c, fiber.StatusBadRequest, "codes query required")
 	}
@@ -655,7 +655,7 @@ func selectLastKnownBookFromRecord(d *Deps, market, axis, code string, live mark
 
 func marketRedisLastKnownOrderbooks(c *fiber.Ctx, d *Deps) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
-	codes := parseRealtimeCodes(c.Query("codes"))
+	codes := parseRealtimeRequestCodes(c)
 	market, axis, ok := lastKnownRequestAxis(c)
 	if len(codes) == 0 || !ok {
 		return errJSON(c, fiber.StatusBadRequest, "codes and one explicit supported market axis required")

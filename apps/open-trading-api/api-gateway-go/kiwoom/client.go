@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"io"
@@ -232,6 +233,18 @@ func (c *Client) Call(
 		if err == nil {
 			return payload, parsed, nil
 		}
+		if n18OrderCandidate(resourceURL, apiID) {
+			var outcome *orderguard.ResponseError
+			if errors.As(err, &outcome) && outcome.Decision.Outcome == orderguard.ResponseRejected && outcome.Decision.Category == "quota" {
+				if code, parseErr := strconv.Atoi(outcome.Decision.Code); parseErr == nil {
+					c.registerRateCooldown(resourceURL, apiID, code, attempt)
+				}
+			}
+			if errors.As(err, &outcome) && outcome.Decision.Outcome == orderguard.ResponseRejected && outcome.Decision.Category == "token_invalid" {
+				err = c.refreshAfterOrderRejection(ctx, profile, err)
+			}
+			return payload, parsed, err
+		}
 		if kiwoomTokenInvalid(parsed) && !tokenRetried {
 			// 캐시 토큰이 키움 측에서 이미 만료됐을 수 있어 딱 한 번 재발급한다.
 			tokenRetried = true
@@ -272,6 +285,18 @@ func (c *Client) CallWithContinuation(
 		if err == nil {
 			return payload, parsed, continuation, nil
 		}
+		if n18OrderCandidate(resourceURL, apiID) {
+			var outcome *orderguard.ResponseError
+			if errors.As(err, &outcome) && outcome.Decision.Outcome == orderguard.ResponseRejected && outcome.Decision.Category == "quota" {
+				if code, parseErr := strconv.Atoi(outcome.Decision.Code); parseErr == nil {
+					c.registerRateCooldown(resourceURL, apiID, code, attempt)
+				}
+			}
+			if errors.As(err, &outcome) && outcome.Decision.Outcome == orderguard.ResponseRejected && outcome.Decision.Category == "token_invalid" {
+				err = c.refreshAfterOrderRejection(ctx, profile, err)
+			}
+			return payload, parsed, continuation, err
+		}
 		if kiwoomTokenInvalid(parsed) && !tokenRetried {
 			tokenRetried = true
 			c.invalidateToken(profile)
@@ -294,24 +319,35 @@ func (c *Client) invalidateToken(profile string) {
 	c.mu.Unlock()
 }
 
+// A confirmed order rejection is terminal. Refresh prepares the next request,
+// and its failure is surfaced without replacing the broker's known rejection.
+func (c *Client) refreshAfterOrderRejection(ctx context.Context, profile string, rejection error) error {
+	c.invalidateToken(profile)
+	if _, err := c.token(ctx, profile); err != nil {
+		return fmt.Errorf("%w (토큰 갱신 실패 · 연결 설정을 확인해 주세요)", rejection)
+	}
+	return rejection
+}
 func kiwoomTokenInvalid(parsed map[string]any) bool {
 	if parsed == nil {
 		return false
 	}
-	msg := fmt.Sprintf("%v", parsed["return_msg"])
-	return strings.Contains(msg, "8005") || strings.Contains(msg, "유효하지")
+	code, err := parseKiwoomReturnCode(parsed)
+	// Official error list: 8005 Token이 유효하지 않습니다. 8001/2 are app
+	// credential failures; 8003 is lookup failure, not the invalid-token code.
+	return err == nil && code == 8005
 }
-
 func kiwoomRateCode(parsed map[string]any) int {
 	if parsed == nil {
 		return 0
 	}
-	raw := strings.TrimSpace(fmt.Sprintf("%v", parsed["return_code"]))
-	raw = strings.TrimSuffix(raw, ".0")
-	for _, code := range []int{1700, 1701, 1702} {
-		if raw == fmt.Sprintf("%d", code) || strings.Contains(fmt.Sprintf("%v", parsed["return_msg"]), fmt.Sprintf("%d", code)) {
-			return code
-		}
+	code, err := parseKiwoomReturnCode(parsed)
+	if err != nil {
+		return 0
+	}
+	switch code {
+	case 1700, 1701, 1702:
+		return code
 	}
 	return 0
 }
@@ -401,7 +437,7 @@ func (c *Client) callOnce(
 	if json.Unmarshal(encodedBody, &body) != nil {
 		return nil, nil, Continuation{}, orderguard.Invalid()
 	}
-	if err := c.n18Gate(resourceURL, apiID, body); err != nil {
+	if err := c.n18Gate(ctx, resourceURL, apiID, body); err != nil {
 		return nil, nil, Continuation{}, err
 	}
 	tokenValue, err := c.token(ctx, profile)
@@ -443,7 +479,7 @@ func (c *Client) callOnce(
 		req.Header.Set("cont-yn", "Y")
 		req.Header.Set("next-key", continuationKey)
 	}
-	if err := c.n18Gate(resourceURL, apiID, body); err != nil {
+	if err := c.n18Gate(ctx, resourceURL, apiID, body); err != nil {
 		return nil, nil, Continuation{}, err
 	}
 	if n18OrderCandidate(resourceURL, apiID) && (req.URL.RequestURI() != resourceURL || req.Header.Get("api-id") != apiID) {
@@ -455,11 +491,29 @@ func (c *Client) callOnce(
 		copied.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		client = &copied
 	}
+	outcome := "unknown"
+	status := 0
+	recorded := false
+	if n18OrderCandidate(resourceURL, apiID) {
+		defer func() {
+			if !recorded {
+				orderguard.ObserveOrderResponse("kiwoom", orderguard.WindowFromContext(ctx), c.OrderGuard.Now(), status, outcome)
+			}
+		}()
+	}
+	if n18OrderCandidate(resourceURL, apiID) {
+		orderguard.MarkSubmissionDispatched(ctx)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		c.observeCredential(profile, "business", "transport_failure")
+		if n18OrderCandidate(resourceURL, apiID) {
+			d := orderguard.ClassifyOrderResponse("kiwoom", resourceURL, apiID, 0, nil, false)
+			return nil, nil, Continuation{}, d.Err("kiwoom")
+		}
 		return nil, nil, Continuation{}, err
 	}
+	status = resp.StatusCode
 	defer resp.Body.Close()
 	continuation := Continuation{
 		More:    strings.EqualFold(strings.TrimSpace(resp.Header.Get("cont-yn")), "Y"),
@@ -467,8 +521,25 @@ func (c *Client) callOnce(
 	}
 	payload, readErr := io.ReadAll(resp.Body)
 	if readErr != nil {
+		if n18OrderCandidate(resourceURL, apiID) {
+			d := orderguard.ClassifyOrderResponse("kiwoom", resourceURL, apiID, status, payload, false)
+			return payload, nil, continuation, d.Err("kiwoom")
+		}
 		c.observeCredential(profile, "business", "read_failure")
 		return nil, nil, continuation, fmt.Errorf("kiwoom response read failed: %w", readErr)
+	}
+	if n18OrderCandidate(resourceURL, apiID) {
+		decision := orderguard.ClassifyOrderResponse("kiwoom", resourceURL, apiID, status, payload, true)
+		var parsed map[string]any
+		_ = json.Unmarshal(payload, &parsed)
+		outcome = decision.Outcome
+		timing := orderguard.ObserveOrderResponse("kiwoom", orderguard.WindowFromContext(ctx), c.OrderGuard.Now(), status, outcome)
+		recorded = true
+		if parsed != nil {
+			parsed["_order_session"] = timing
+			parsed["_order_response"] = decision.PublicProjection()
+		}
+		return payload, parsed, continuation, decision.Err("kiwoom")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		c.observeCredential(profile, "business", "http_failure")
@@ -485,6 +556,7 @@ func (c *Client) callOnce(
 		return payload, parsed, continuation, err
 	}
 	if returnCode != 0 {
+		outcome = "rejected"
 		c.observeCredential(profile, "business", "broker_failure")
 		return payload, parsed, continuation, fmt.Errorf("kiwoom api error: return_code=%d %v", returnCode, parsed["return_msg"])
 	}
@@ -492,6 +564,8 @@ func (c *Client) callOnce(
 		c.observeCredential(profile, "business", "schema_failure")
 		return payload, parsed, continuation, fmt.Errorf("kiwoom continuation says more but next-key is missing")
 	}
+	outcome = "accepted"
+
 	c.observeCredential(profile, "business", "success")
 	return payload, parsed, continuation, nil
 }
@@ -518,7 +592,7 @@ func n18OrderCandidate(path, tr string) bool {
 	}
 	return strings.Contains(path, "ordr") || strings.HasPrefix(tr, "kt100") || strings.HasPrefix(tr, "ust200")
 }
-func (c *Client) n18Gate(path, tr string, body map[string]any) error {
+func (c *Client) n18Gate(ctx context.Context, path, tr string, body map[string]any) error {
 	if !n18OrderCandidate(path, tr) {
 		return nil
 	}
@@ -526,7 +600,7 @@ func (c *Client) n18Gate(path, tr string, body map[string]any) error {
 	if err != nil {
 		return orderguard.Invalid()
 	}
-	if err := c.OrderGuard.Wire("kiwoom", http.MethodPost, path, tr, raw); err != nil {
+	if err := c.OrderGuard.Wire("kiwoom", http.MethodPost, path, tr, raw, orderguard.WindowFromContext(ctx)); err != nil {
 		return err
 	}
 	// The policy window ending at 20:00 does not revive the abolished 62 code.

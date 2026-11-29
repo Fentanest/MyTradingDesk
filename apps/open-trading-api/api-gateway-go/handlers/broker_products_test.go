@@ -200,6 +200,16 @@ func TestPreparedExecutionPreservesLSCallAndRevisionRecheck(t *testing.T) {
 	_ = json.Unmarshal(after, &b)
 	delete(a, "trace_id")
 	delete(b, "trace_id")
+	// Business wire/result equivalence remains exact. The authenticated input
+	// deadline is new diagnostic metadata and is separately asserted.
+	window := asMap(transport.bodies[1]["execution_window"])
+	if window["input_valid_until_utc"] == nil || window["input_validity_reason"] != "decision_input" {
+		t.Fatal("authenticated input limit was lost before signed coordinator request")
+	}
+	for _, result := range []map[string]any{a, b} {
+		delete(asMap(asMap(asMap(result["ls"])["_ls_transport"])["session"]), "input_valid_until_utc")
+	}
+
 	if !reflect.DeepEqual(a, b) {
 		t.Fatalf("response changed: %s / %s", before, after)
 	}

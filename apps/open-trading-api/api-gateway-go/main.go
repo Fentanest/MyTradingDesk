@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
 	"github.com/gofiber/fiber/v2/middleware/logger"
@@ -37,6 +38,9 @@ import (
 )
 
 func main() {
+	if err := orderguard.CheckResponseContract(); err != nil {
+		log.Fatalf("order response contract startup validation failed: %v", err)
+	}
 	cfg, err := config.LoadConfig()
 	if err != nil {
 		if os.Getenv("API_GATEWAY_CREDENTIALS_DIR") != "" {
@@ -139,6 +143,7 @@ func main() {
 	// F2-1: 코어 전용 체결통보 SSE — /api 밖, HMAC(FILL_STREAM_SECRET_FILE).
 	handlers.ConfigureFillStream(deps)
 	handlers.RegisterFillStreamInternal(app, deps)
+	handlers.RegisterOrderInputInternal(app, deps)
 	handlers.RegisterHealth(app, deps, cfg != nil)
 	app.Get("/metrics", func(c *fiber.Ctx) error {
 		c.Set(fiber.HeaderContentType, "text/plain; version=0.0.4; charset=utf-8")

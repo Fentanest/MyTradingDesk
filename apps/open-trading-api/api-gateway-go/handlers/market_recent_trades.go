@@ -89,7 +89,10 @@ func marketRecentTrades(d *Deps) fiber.Handler {
 			return errJSON(c, fiber.StatusBadRequest, "market and one explicit axis required")
 		}
 		code := normalizeRealtimeCode(c.Query("code"))
-		if code == "" || (market == "kr" && !isSixDigits(code)) {
+		if market == "kr" {
+			code = normalizeDomesticStockCode(c.Query("code"))
+		}
+		if code == "" {
 			return errJSON(c, fiber.StatusBadRequest, "code required")
 		}
 		if market == "us" && axis == string(ussession.Daytime) {
@@ -114,18 +117,6 @@ func marketRecentTrades(d *Deps) fiber.Handler {
 		}
 		return c.JSON(res)
 	}
-}
-
-func isSixDigits(code string) bool {
-	if len(code) != 6 {
-		return false
-	}
-	for _, r := range code {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
 }
 
 // recentTradesJoin: 같은 키의 진행 중 조회에 합류하고, 직전 성공을 짧게 재사용한다.

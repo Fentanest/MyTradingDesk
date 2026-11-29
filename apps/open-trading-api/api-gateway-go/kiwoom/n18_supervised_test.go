@@ -2,7 +2,6 @@ package kiwoom
 
 // Existing official ka10075/kt10000/kt10002/kt10003 fields, loopback only.
 import (
-	"context"
 	"encoding/json"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
@@ -15,7 +14,7 @@ import (
 	"time"
 )
 
-func TestN18KiwoomSupervisedOriginalBindingAndNoTokenRetry(t *testing.T) {
+func TestN18KiwoomSupervisedOriginalBindingNoOrderRetryAndNextTokenRefresh(t *testing.T) {
 	var oauth, originals, posts atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -75,7 +74,7 @@ func TestN18KiwoomSupervisedOriginalBindingAndNoTokenRetry(t *testing.T) {
 		if operation == orderguard.Cancel {
 			draft.Price = 0
 		}
-		prepared, e := client.PrepareSupervised(context.Background(), book, draft)
+		prepared, e := client.PrepareSupervised(fixtureOrderContext(), book, draft)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -87,12 +86,12 @@ func TestN18KiwoomSupervisedOriginalBindingAndNoTokenRetry(t *testing.T) {
 			t.Fatal(e)
 		}
 		before := posts.Load()
-		result, e := client.SubmitSupervised(context.Background(), book, orderguard.Submission{Handle: prepared.Handle, Command: command}, issuer.Consume)
-		if e != nil || !result.Sent || posts.Load() != before+1 {
+		result, e := client.SubmitSupervised(fixtureOrderContext(), book, orderguard.Submission{Handle: prepared.Handle, Command: command}, issuer.Consume)
+		if e != nil || !result.Sent || posts.Load() != before+1 || result.Outcome != "rejected" || result.Code != "8005" {
 			t.Fatalf("one physical attempt result=%+v err=%v", result, e)
 		}
 	}
-	if posts.Load() != 3 || oauth.Load() != 1 || originals.Load() != 2 {
+	if posts.Load() != 3 || oauth.Load() != 4 || originals.Load() != 2 {
 		t.Fatalf("oauth=%d originals=%d posts=%d", oauth.Load(), originals.Load(), posts.Load())
 	}
 }

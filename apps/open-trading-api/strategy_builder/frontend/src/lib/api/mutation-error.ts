@@ -39,16 +39,16 @@ function mutationBaseMessage(
   fallback: string,
 ): string {
   const errorCode =
-    payload.error_code?.trim() ||
     payload.broker_code?.trim() ||
+    payload.error_code?.trim() ||
     payload.code?.trim() ||
     "";
   const rawMessage = payload.message?.trim() || "";
   // 토스 공식 주문·정정 422 계약. 게이트웨이가 원 broker code를 message에
   // 포함하거나 error_code로 보존하는 두 형태 모두 사용자 문구로 번역한다.
   if (
-    errorCode === TOSS_SOR_ERROR_CODE ||
-    rawMessage.includes(TOSS_SOR_ERROR_CODE)
+    errorCode === TOSS_SOR_ERROR_CODE &&
+    (payload.error_code === "upstream_rejected" || payload.error_code === TOSS_SOR_ERROR_CODE)
   ) {
     return TOSS_SOR_ERROR_MESSAGE;
   }
@@ -86,6 +86,12 @@ export function formatMutationErrorMessage(
     payload.code?.trim();
   if (displayCode) {
     lines.push(`오류 코드: ${displayCode}`);
+  }
+  // Keep the sender's outcome code and the supplier's rejection code separate.
+  // This is presentation of a classified result, not another outcome decision.
+  if (payload.error_code === "upstream_rejected" && payload.broker_code?.trim() &&
+      payload.broker_code.trim() !== payload.error_code) {
+    lines.push(`증권사 코드: ${payload.broker_code.trim()}`);
   }
   if (payload.upstream_status && payload.upstream_status.trim()) {
     lines.push(`Upstream HTTP: ${payload.upstream_status.trim()}`);

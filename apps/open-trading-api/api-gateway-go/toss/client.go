@@ -330,7 +330,7 @@ func (c *Client) Call(
 			return nil, nil, orderguard.Invalid()
 		}
 	}
-	if err := c.n18Gate(profile, method, path, body, ""); err != nil {
+	if err := c.n18GateWindow(ctx, profile, method, path, body, ""); err != nil {
 		return nil, nil, err
 	}
 	tokenValue, err := c.token(ctx, profile)
@@ -368,7 +368,7 @@ func (c *Client) Call(
 		if accountHeader != "" {
 			req.Header.Set("X-Tossinvest-Account", accountHeader)
 		}
-		if err := c.n18Gate(profile, method, path, body, accountHeader); err != nil {
+		if err := c.n18GateWindow(ctx, profile, method, path, body, accountHeader); err != nil {
 			return nil, nil, err
 		}
 		if method != http.MethodGet && req.URL.RequestURI() != path {
@@ -380,14 +380,36 @@ func (c *Client) Call(
 			copied.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 			client = &copied
 		}
+		outcome := "unknown"
+		status := 0
+		recorded := false
+		if method != http.MethodGet {
+			defer func() {
+				if !recorded {
+					orderguard.ObserveOrderResponse("toss", orderguard.WindowFromContext(ctx), c.OrderGuard.Now(), status, outcome)
+				}
+			}()
+		}
+		if method != http.MethodGet {
+			orderguard.MarkSubmissionDispatched(ctx)
+		}
 		resp, err := client.Do(req)
 		if err != nil {
 			c.observeCredential(profile, "business", "transport_failure")
+			if method != http.MethodGet {
+				d := orderguard.ClassifyOrderResponse("toss", req.URL.Path, "", 0, nil, false)
+				return nil, nil, d.Err("toss")
+			}
 			return nil, nil, err
 		}
+		status = resp.StatusCode
 		payload, readErr := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if readErr != nil {
+			if method != http.MethodGet {
+				d := orderguard.ClassifyOrderResponse("toss", req.URL.Path, "", status, payload, false)
+				return payload, nil, d.Err("toss")
+			}
 			c.observeCredential(profile, "business", "read_failure")
 			return nil, nil, fmt.Errorf("toss response read failed: %w", readErr)
 		}
@@ -420,6 +442,19 @@ func (c *Client) Call(
 				continue
 			}
 		}
+		if method != http.MethodGet {
+			decision := orderguard.ClassifyOrderResponse("toss", req.URL.Path, "", status, payload, true)
+			var parsed map[string]any
+			_ = json.Unmarshal(payload, &parsed)
+			outcome = decision.Outcome
+			timing := orderguard.ObserveOrderResponse("toss", orderguard.WindowFromContext(ctx), c.OrderGuard.Now(), status, outcome)
+			recorded = true
+			if parsed != nil {
+				parsed["_order_session"] = timing
+				parsed["_order_response"] = decision.PublicProjection()
+			}
+			return payload, parsed, decision.Err("toss")
+		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			c.observeCredential(profile, "business", "http_failure")
 			return payload, nil, fmt.Errorf("toss request failed: status=%d body=%s", resp.StatusCode, strings.TrimSpace(string(payload)))
@@ -439,6 +474,7 @@ func (c *Client) Call(
 			return payload, parsed, fmt.Errorf("toss response schema: exactly one of result or error is required")
 		}
 		if errorObject, ok := errorValue.(map[string]any); hasError && ok {
+			outcome = "rejected"
 			c.observeCredential(profile, "business", "broker_failure")
 			return payload, parsed, fmt.Errorf("toss api error: %s %s", looseString(errorObject["code"]), looseString(errorObject["message"]))
 		}
@@ -453,6 +489,8 @@ func (c *Client) Call(
 		if method == http.MethodGet {
 			c.n18Observe(profile, path, accountHeader, result)
 		}
+		outcome = "accepted"
+
 		c.observeCredential(profile, "business", "success")
 		return payload, parsed, nil
 	}

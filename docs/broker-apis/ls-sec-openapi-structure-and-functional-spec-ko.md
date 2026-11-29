@@ -149,6 +149,14 @@ POST https://openapi.ls-sec.co.kr:8080/oauth2/revoke
 
 - `IGW00121` — 「유효하지 않은 token 입니다.」(근거: **2026-08-03 실측**, `core-engine-rust/src/ls_rest.rs`의 `ls_token_invalid` 주석·`CHANGELOG.md` 2026-08-29 LS 무효 토큰 복구 이력; **보존 공식 LS 오류 코드 명세에는 미기재**).
 
+#### IGW00201 — 프로젝트 관측/기준 승계값, 공식 코드표 미확인
+
+- 공식 LS 오류 코드표 항목으로 확인한 값이라고 쓰지 않는다. 현재 로컬 LS 명세에서 코드 정의를 찾지 못했다.
+- 코드 이력: 확인 가능한 초기 스냅샷 b70f66c6(2026-10-14, 이력 재설정 커밋)의 ls-coordinator/egress.go classifyLS에 이미 포함돼 있다. 이를 최초 도입 일자로 단정하지 않는다.
+- 관측 출처: 2026-11-12 읽기 전용 원장 분석. 분석 구간 UTC 2026-11-11T23:52Z~2026-11-12T05:32Z, 경로 Coordinator DATA_ROOT/repair-ledger/ls-request-ledger.jsonl 및 .1/.2, 조회 TR g3204/g3203. 분석 보고 REPORT-pacing-analysis.md는 각각 거절436/60건을 IGW00201로 집계했다. 원장 개별 응답의 HTTP상태/rsp_cd 원문은 그 보고서에 모두 실리지 않았으므로 상태+코드별 미처리 보장 근거로 확대하지 않는다.
+- 추적 경로: 팀 검수 RV-WTS-US-PERIOD-ROOTCAUSE/REPORT-pacing-analysis.md(머리의 관측 범위) 및 REPORT-pacing.md(원장 경로와 거절 집계), WTS-US-PERIOD-ROOTCAUSE-sol.md의 원장 발생 사실. 이번 문서 보완은 이 기록 대조이며 새 증권사 요청/원장 재조회를 하지 않는다. 키·계좌·토큰·개별 주문번호를 옮기지 않는다.
+- 현재 주문 분류 정책은 총괄이 승인한 정확 rsp_cd+HTTP 조합이며, 위 조회 관측으로 주문 접수 여부·모든 상태를 증명하지 않는다. LS408 예외 없음, 504의 LS 확정 예외 없음. 가짜 서버 재현(2026-11-13)은 실제 LS 관측과 구분한다.
+
 ### 3.6 WebSocket 프로토콜
 
 ```json

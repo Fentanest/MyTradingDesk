@@ -21,6 +21,9 @@ use crate::observability;
 #[cfg(test)]
 #[path = "n18_kis_transport_tests.rs"]
 mod n18_transport_tests;
+#[cfg(test)]
+#[path = "restore_r6_kis_session_end_tests.rs"]
+mod restore_r6_tests;
 
 /// Trading mode — selects credentials, endpoint host, and TR-ID.
 ///
@@ -377,13 +380,20 @@ impl OrderTransport {
             policy: crate::n18_order_guard::policy().clone(),
         })
     }
-    fn check(&self, path: &str, tr: &str, body: &serde_json::Value) -> Result<()> {
+    fn check(
+        &self,
+        path: &str,
+        tr: &str,
+        body: &serde_json::Value,
+        window: Option<crate::n18_order_guard::ExecutionWindow>,
+    ) -> Result<()> {
         let now = (self.now)();
         if path == order_path() {
             validate_stop_order_body(body)?;
         }
         let (domestic, operation) = crate::n18_order_guard::classify(path, tr, body)?;
         self.policy.check(now, domestic, operation)?;
+        crate::n18_order_guard::check_wire_window(path, tr, body, now, window)?;
         if domestic
             && body["ORD_DVSN"] == "07"
             && now
@@ -404,91 +414,67 @@ impl OrderTransport {
         path: &str,
         tr: &str,
         body: &serde_json::Value,
-        max_attempts: u32,
+        window: Option<crate::n18_order_guard::ExecutionWindow>,
     ) -> Result<serde_json::Value> {
-        for attempt in 1..=max_attempts {
-            self.check(path, tr, body)?;
-            let started_at = std::time::Instant::now();
-            let hk = hashkey_at(hash_client, &self.base, creds, body).await.ok();
-            let mut request = self.client.post(format!("{}{}", self.base, path));
-            for (k, v) in common_headers(creds, tr, hk.as_deref()) {
-                request = request.header(k, v);
-            }
-            let request = request.json(body).build()?;
-            if request.url().path() != path
-                || request.url().query().is_some()
-                || request.url().fragment().is_some()
-            {
-                return Err(crate::n18_order_guard::invalid());
-            }
-            self.check(path, tr, body)?;
-            let response = self.client.execute(request).await.context("order send")?;
-            let status = response.status();
-            let text = response.text().await?;
-            observability::record_call(
-                "execution",
-                "prod",
-                "POST",
-                observability::infer_category(path),
-                tr,
-                status.as_u16(),
-                observability::rt_cd_from_text(&text).as_deref(),
-                started_at.elapsed(),
-            );
-            let rate_limited = text.contains("EGW00201") || text.contains("초당 거래건수를 초과");
-            if rate_limited && attempt < max_attempts {
-                tokio::time::sleep(std::time::Duration::from_millis(1100 * attempt as u64)).await;
-                continue;
-            }
-            if !status.is_success() {
-                anyhow::bail!("order failed: status={} body={}", status, text);
-            }
-            let value = serde_json::from_str(&text).context("parse order response")?;
-            ensure_kis_success("order", &value)?;
-            return Ok(value);
+        self.check(path, tr, body, window)?;
+        let started_at = std::time::Instant::now();
+        let hk = hashkey_at(hash_client, &self.base, creds, body).await.ok();
+        let mut request = self.client.post(format!("{}{}", self.base, path));
+        for (k, v) in common_headers(creds, tr, hk.as_deref()) {
+            request = request.header(k, v);
         }
-        anyhow::bail!("order failed after retries")
+        let request = request.json(body).build()?;
+        if request.url().path() != path
+            || request.url().query().is_some()
+            || request.url().fragment().is_some()
+        {
+            return Err(crate::n18_order_guard::invalid());
+        }
+        self.check(path, tr, body, window)?;
+        let response = match self.client.execute(request).await {
+            Ok(response) => response,
+            Err(_) => {
+                let decision = crate::order_response::classify("kis", path, tr, 0, &[], false);
+                crate::n18_order_guard::record_response(window, (self.now)(), 0, Some(&decision));
+                return Err(crate::order_response::ResponseError::new(decision, Vec::new()).into());
+            }
+        };
+        let status = response.status();
+        let text = match response.text().await {
+            Ok(text) => text,
+            Err(_) => {
+                let decision = crate::order_response::classify("kis", path, tr, status.as_u16(), &[], false);
+                crate::n18_order_guard::record_response(window, (self.now)(), status.as_u16(), Some(&decision));
+                return Err(crate::order_response::ResponseError::new(decision, Vec::new()).into());
+            }
+        };
+        let decision=crate::order_response::classify("kis",path,tr,status.as_u16(),text.as_bytes(),true);
+        let timing=crate::n18_order_guard::record_response(window,(self.now)(),status.as_u16(),Some(&decision))
+            .or_else(||crate::n18_order_guard::record_undefined_window(path,tr,body,(self.now)(),status.as_u16(),Some(&decision)));
+        observability::record_call(
+            "execution",
+            "prod",
+            "POST",
+            observability::infer_category(path),
+            tr,
+            status.as_u16(),
+            observability::rt_cd_from_text(&text).as_deref(),
+            started_at.elapsed(),
+        );
+        // The sole classifier result is carried to every consumer. Never replay
+        // an order after any HTTP response, including a known refusal.
+        if decision.outcome!=crate::order_response::ACCEPTED {
+            return Err(crate::order_response::ResponseError::new(decision,text.as_bytes().to_vec()).into());
+        }
+        let mut value:serde_json::Value=serde_json::from_str(&text)?;
+        value["_order_response"]=serde_json::to_value(&decision)?;
+        if let Some(timing) = timing {
+            value["_order_session"] = timing;
+        }
+        Ok(value)
     }
 }
 
-pub async fn submit_raw_post(
-    client: &reqwest::Client,
-    _mode: Mode,
-    creds: &Credentials,
-    api_url: &str,
-    tr_id: &str,
-    body: &serde_json::Value,
-) -> Result<serde_json::Value> {
-    crate::live_orders::require().map_err(anyhow::Error::msg)?;
-    OrderTransport::production()
-        .submit(client, creds, api_url, tr_id, body, 3)
-        .await
-}
-
-fn ensure_kis_success(operation: &str, value: &serde_json::Value) -> Result<()> {
-    let rt_cd = value.get("rt_cd").and_then(|v| v.as_str()).unwrap_or("0");
-    if rt_cd == "0" {
-        return Ok(());
-    }
-
-    let msg = value
-        .get("msg1")
-        .and_then(|v| v.as_str())
-        .unwrap_or("KIS request failed");
-    let msg_cd = value.get("msg_cd").and_then(|v| v.as_str()).unwrap_or("");
-    if msg_cd.is_empty() {
-        anyhow::bail!("{}: {} (rt_cd={})", operation, msg, rt_cd);
-    }
-    anyhow::bail!(
-        "{}: {} (msg_cd={}, rt_cd={})",
-        operation,
-        msg,
-        msg_cd,
-        rt_cd
-    );
-}
-
-/// Submit a stock order. Returns the raw KIS JSON response.
 // Operator preparation freezes hashkey/token headers before its digest is approved.
 pub(crate) async fn prepare_n18_request(
     client: &reqwest::Client,
@@ -508,11 +494,36 @@ pub(crate) async fn prepare_n18_request(
     Ok(request.json(&body).build()?)
 }
 
+pub(crate) fn order_execution_window(
+    root: &str,
+    req: &OrderRequest,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<crate::n18_order_guard::ExecutionWindow> {
+    crate::order_execution_window::resolve(
+        root,
+        order_path(),
+        order_tr_id(Mode::Prod, req.side),
+        &order_body(req),
+        now,
+    )?
+    .ok_or_else(|| crate::n18_order_guard::session_denial(false))
+}
+
 pub async fn submit_order(
+    _client: &reqwest::Client,
+    _mode: Mode,
+    _creds: &Credentials,
+    _req: &OrderRequest,
+) -> Result<serde_json::Value> {
+    Err(crate::n18_order_guard::session_denial(false))
+}
+
+pub(crate) async fn submit_order_in_window(
     client: &reqwest::Client,
     mode: Mode,
     creds: &Credentials,
     req: &OrderRequest,
+    window: crate::n18_order_guard::ExecutionWindow,
 ) -> Result<serde_json::Value> {
     crate::live_orders::require().map_err(anyhow::Error::msg)?;
     OrderTransport::production()
@@ -522,8 +533,23 @@ pub async fn submit_order(
             order_path(),
             order_tr_id(mode, req.side),
             &order_body(req),
-            1,
+            Some(window),
         )
+        .await
+}
+
+pub(crate) async fn submit_raw_post_in_window(
+    client: &reqwest::Client,
+    _mode: Mode,
+    creds: &Credentials,
+    api_url: &str,
+    tr_id: &str,
+    body: &serde_json::Value,
+    window: Option<crate::n18_order_guard::ExecutionWindow>,
+) -> Result<serde_json::Value> {
+    crate::live_orders::require().map_err(anyhow::Error::msg)?;
+    OrderTransport::production()
+        .submit(client, creds, api_url, tr_id, body, window)
         .await
 }
 
@@ -543,7 +569,7 @@ pub async fn submit_cancel(
             cancel_path(),
             cancel_tr_id(mode),
             &cancel_body(req)?,
-            1,
+            None,
         )
         .await
 }
@@ -893,7 +919,7 @@ mod tests {
                     order_path(),
                     order_tr_id(Mode::Prod, invalid.side),
                     &order_body(&invalid),
-                    1,
+                    Some(crate::n18_order_guard::ExecutionWindow::new(now.timestamp()-3600, now.timestamp()+3600)),
                 )
                 .await
                 .unwrap_err();
@@ -919,7 +945,7 @@ mod tests {
                     order_path(),
                     order_tr_id(Mode::Prod, request.side),
                     &order_body(&request),
-                    1,
+                    Some(crate::n18_order_guard::ExecutionWindow::new(now.timestamp()-3600, now.timestamp()+3600)),
                 )
                 .await
                 .unwrap();
@@ -1003,3 +1029,82 @@ mod tests {
         assert_eq!(candles[1].volume, 120.0);
     }
 }
+
+#[cfg(test)]
+#[path = "order_reservation_tests.rs"]
+mod order_reservation_tests;
+
+// Test-only factory: no credentials are loaded and only IP-literal loopback HTTP is allowed.
+#[cfg(test)]
+fn loopback_order_transport(
+    base: &str,
+    now: std::sync::Arc<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>,
+) -> Result<(OrderTransport, reqwest::Client, Credentials)> {
+    let url = reqwest::Url::parse(base)?;
+    let ip: std::net::IpAddr = url.host_str().context("fixture host")?.parse()?;
+    anyhow::ensure!(
+        url.scheme() == "http"
+            && ip.is_loopback()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.path() == "/",
+        "loopback fixture only"
+    );
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(2))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let transport = OrderTransport {
+        client: client.clone(),
+        base: base.trim_end_matches('/').into(),
+        now,
+        policy: crate::n18_order_guard::Policy::parse(include_bytes!(
+            "../../contracts/temporary-order-policy.json"
+        )),
+    };
+    let creds = Credentials {
+        app_key: "fixture-key".into(),
+        app_sec: "fixture-secret".into(),
+        access_token: "fixture-token".into(),
+    };
+    Ok((transport, client, creds))
+}
+#[cfg(test)]
+pub(crate) async fn submit_order_in_window_at_loopback(
+    base: &str,
+    now: std::sync::Arc<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>,
+    req: &OrderRequest,
+    window: crate::n18_order_guard::ExecutionWindow,
+) -> Result<serde_json::Value> {
+    let (transport, client, creds) = loopback_order_transport(base, now)?;
+    transport
+        .submit(
+            &client,
+            &creds,
+            order_path(),
+            order_tr_id(Mode::Prod, req.side),
+            &order_body(req),
+            Some(window),
+        )
+        .await
+}
+#[cfg(test)]
+pub(crate) async fn submit_raw_post_in_window_at_loopback(
+    base: &str,
+    now: std::sync::Arc<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>,
+    path: &str,
+    tr: &str,
+    body: &serde_json::Value,
+    window: Option<crate::n18_order_guard::ExecutionWindow>,
+) -> Result<serde_json::Value> {
+    let (transport, client, creds) = loopback_order_transport(base, now)?;
+    transport
+        .submit(&client, &creds, path, tr, body, window)
+        .await
+}
+
+#[cfg(test)]
+#[path = "order_input_roundtrip_tests.rs"]
+mod order_input_roundtrip_tests;

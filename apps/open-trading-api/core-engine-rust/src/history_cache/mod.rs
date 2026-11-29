@@ -110,8 +110,7 @@ impl Key {
                     {
                         bail!("KR index requires J");
                     }
-                } else if self.symbol.len() != 6 || !self.symbol.bytes().all(|b| b.is_ascii_digit())
-                {
+                } else if !crate::domestic_stock_code::is_short_code(&self.symbol) {
                     bail!("invalid KR symbol");
                 }
             }
@@ -557,7 +556,7 @@ fn observed_bar_received(request: &Request, candle: Candle, received_at: Option<
         current_bar: at >= start && at < settlement_at })
 }
 
-fn valid_bar(c: &Candle) -> bool {
+pub(crate) fn valid_bar(c: &Candle) -> bool {
     [c.open, c.high, c.low, c.close, c.volume]
         .iter()
         .all(|n| n.is_finite())

@@ -35,6 +35,9 @@ GROUPS = {
         "core-engine-rust/src/main.rs", "core-engine-rust/src/watch_bot/evaluation.rs",
         "core-engine-rust/src/n18_order_guard.rs", "core-engine-rust/src/n18_supervised.rs",
         "core-engine-rust/src/live_orders.rs",  # Shared live-order consent; no transport.
+        "core-engine-rust/src/ls_coordinator.rs",  # Signed read principal; coordinator denies order TRs.
+        "core-engine-rust/src/order_execution_window.rs",  # Computes the window consumed by N18 transport.
+        "order-guard-go/gate.go",  # Validates policy and wire window at callers' send boundaries.
         "ls-coordinator/egress.go", "ls-coordinator/n18_supervised.go", "ls-coordinator/main.go",
         "api-gateway-go/main.go", "api-gateway-go/handlers/orders.go",
         "api-gateway-go/handlers/kiwoom_domestic.go", "api-gateway-go/handlers/ls_domestic.go",
@@ -46,6 +49,9 @@ GROUPS = {
         "api-gateway-go/toss/n18_identity.go", "api-gateway-go/toss/n18_supervised.go",
         "order-guard-go/wire.go", "order-guard-go/prepared.go", "order-guard-go/draft.go",
         "order-guard-go/supervised.go", "order-guard-go/evidence.go",
+    ]),
+    "runtime_order_response": ("Codx: core order response", "Order response classification and reconciliation evidence", [
+        "core-engine-rust/src/order_response.rs",
     ]),
     "generated_registration": ("Codx: codegen inputs/registry", "Generated registration delegates to guarded proxyPostTR; never edit generated output", [
         "api-gateway-go/handlers/generated_domestic_stock_order.go",
@@ -67,6 +73,15 @@ GROUPS = {
         "api-gateway-go/toss/n18_supervised_test.go",
         "api-gateway-go/handlers/degate_fix_test.go",
         "api-gateway-go/toss/krread_test.go", "api-gateway-go/toss/us502_test.go",
+        "api-gateway-go/handlers/order_response_evidence_test.go",
+        "api-gateway-go/handlers/order_review_fixes_test.go",
+        "api-gateway-go/kis/order_response_regression_test.go",
+        "api-gateway-go/kiwoom/order_no_retry_test.go",
+        "api-gateway-go/kiwoom/restore_r6_session_end_test.go",
+        "api-gateway-go/toss/order_response_regression_test.go",
+        "api-gateway-go/toss/restore_r6_session_end_test.go",
+        "core-engine-rust/src/restore_r6_kis_session_end_tests.rs",
+        "core-engine-rust/src/watch_bot/order_outcome_tests.rs",
         # SW-INT2 F2 review A §5: httptest fake Toss server answering the order-list GET only
         # (tossPending/tossOrderHistory reads); no order create/modify, production code unchanged.
         "api-gateway-go/handlers/domestic_f1_test.go",
@@ -100,6 +115,10 @@ def main() -> int:
             assert full not in ownership and "*" not in full
             ownership[full] = {"category": category, "owner": owner, "purpose": purpose}
     ownership["scripts/check-n18-order-boundaries.py"] = {"category": "architecture_check", "owner": "Codx", "purpose": "This exact-path inventory and repository-wide search"}
+    ownership["tests/architecture/order_response_common.py"] = {
+        "category": "architecture_check", "owner": "Codx",
+        "purpose": "Reads source and fixtures to check shared order response semantics",
+    }
     tracked = subprocess.check_output(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=ROOT, env=_git_env()).decode().split("\0")
     found, failures = [], []
     checked = 0

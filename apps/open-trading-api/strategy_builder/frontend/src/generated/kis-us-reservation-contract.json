@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "source": "kis_api_collection-20261111.xlsx / 해외주식 예약주문접수 / B14",
+  "timezone": "Asia/Seoul",
+  "regular_open_reference": "us-session-contract.json#/projections/evaluation_sessions/regular/open_min",
+  "open_kst_min": 600,
+  "blackout_start_kst_min": 990,
+  "blackout_end_kst_min": 1005,
+  "cutoff_before_regular_min": 10
+}

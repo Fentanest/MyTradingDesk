@@ -6,6 +6,7 @@ package handlers
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/gofiber/fiber/v2"
 	"net/http"
@@ -167,6 +168,14 @@ func RegisterN18Supervised(g fiber.Router, d *Deps) {
 		if _, err := d.Operator.AllowOperation(operatorPrincipalFrom(ctx), "n18_supervised_order"); err != nil {
 			return operatorError(ctx, 429, "operator_rate_limited", "rate_limit", "감독 주문 준비 횟수 제한에 도달했습니다", false)
 		}
+		prepareContext := ctx.UserContext()
+		if input.Order.Provider != "kis" {
+			var err error
+			prepareContext, err = orderWindowContext(ctx, d, input.Order.Provider, "kr", input.Order.Venue, input.Order.OrderType, input.Order.Operation)
+			if err != nil {
+				return n18Error(ctx, err)
+			}
+		}
 		var p orderguard.Prepared
 		var err error
 		switch input.Order.Provider {
@@ -174,17 +183,17 @@ func RegisterN18Supervised(g fiber.Router, d *Deps) {
 			if d.Toss == nil {
 				return n18Unavailable(ctx)
 			}
-			p, err = d.Toss.PrepareSupervised(ctx.UserContext(), c.book, input.Order)
+			p, err = d.Toss.PrepareSupervised(prepareContext, c.book, input.Order)
 		case "kiwoom":
 			if d.Kiwoom == nil {
 				return n18Unavailable(ctx)
 			}
-			p, err = d.Kiwoom.PrepareSupervised(ctx.UserContext(), c.book, input.Order)
+			p, err = d.Kiwoom.PrepareSupervised(prepareContext, c.book, input.Order)
 		case "ls":
 			if d.LS == nil {
 				return n18Unavailable(ctx)
 			}
-			p, err = d.LS.PrepareSupervised(ctx.UserContext(), input.Order)
+			p, err = d.LS.PrepareSupervised(prepareContext, input.Order)
 		case "kis":
 			err = orderguard.CallRPC(ctx.UserContext(), c.http, d.RustEngine, "prepare", c.key, input.Order, &p)
 		default:
@@ -274,6 +283,23 @@ func RegisterN18Supervised(g fiber.Router, d *Deps) {
 		}
 		r.submitting = true
 		c.mu.Unlock()
+		if r.command.Operation != orderguard.Cancel {
+			if err := r.command.ExecutionWindow.Check(n18Now(d)); err != nil {
+				var denial *orderguard.Denial
+				if !errors.As(err, &denial) {
+					return n18Error(ctx, err)
+				}
+				result := orderguard.Result{ID: r.command.ID, Phase: "admission_rejected", Outcome: "not_sent", Code: denial.Code, Message: denial.Message, CompletedAt: n18Now(d).UTC().Format(time.RFC3339Nano)}
+				if c.bindings.SaveResult(result) != nil {
+					c.bindings.Halt()
+					return n18Unavailable(ctx)
+				}
+				c.mu.Lock()
+				r.result = &result
+				c.mu.Unlock()
+				return ctx.JSON(result)
+			}
+		}
 		requestID, replay, ok := authorizeOperatorOperation(ctx, d, binding, input.ChallengeID)
 		if !ok {
 			return nil
@@ -297,6 +323,11 @@ func RegisterN18Supervised(g fiber.Router, d *Deps) {
 			result, err = d.LS.SubmitSupervised(ctx.UserContext(), s)
 		case "kis":
 			err = orderguard.CallRPC(ctx.UserContext(), c.http, d.RustEngine, "submit", c.key, s, &result)
+		}
+		var denial *orderguard.Denial
+		if errors.As(err, &denial) && (denial.Code == "order_session_ended" || denial.Code == "order_session_unavailable" || denial.Code == "order_input_expired" || denial.Code == "order_input_unavailable") {
+			result = orderguard.Result{ID: r.command.ID, Phase: "pre_send_rejected", Outcome: "not_sent", Code: denial.Code, Message: denial.Message}
+			err = nil
 		}
 		if err != nil {
 			c.issuer.Halt()

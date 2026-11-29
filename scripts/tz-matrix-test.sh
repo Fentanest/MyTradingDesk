@@ -80,9 +80,12 @@ run_python_suite() (
 	tar -C "$ROOT/$app_dir" --exclude='.env*' --exclude='data' -cf - . |
 	    tar -C "$source_dir/$app_dir" -xf - || return
 	if [[ "$app" == context-service ]]; then
-		# The Python and E2E disclosure-ratio tests read the same tracked fixture.
-		local fixture=tests/e2e/fixtures/disclosure-ratios.json
-		install -D -m 0644 "$ROOT/$fixture" "$source_dir/$fixture" || return
+		# These tests resolve shared tracked fixtures from the repository layout.
+		local fixture
+		for fixture in tests/e2e/fixtures/disclosure-ratios.json \
+		    apps/open-trading-api/contracts/domestic-stock-code-cases.json; do
+			install -D -m 0644 "$ROOT/$fixture" "$source_dir/$fixture" || return
+		done
 	fi
 	docker compose --env-file /dev/null -p verify -f "$ROOT/scripts/tz-matrix-compose.yml" \
 	    run --rm --no-deps --pull never -v "$source_dir:/src:ro" -w "/src/$app_dir" --entrypoint sh "$@"

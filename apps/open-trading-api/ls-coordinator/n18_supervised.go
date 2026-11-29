@@ -85,6 +85,11 @@ func (e *Egress) n18Prepare(ctx context.Context, p orderguard.LSPreparation) (or
 			return orderguard.Prepared{}, orderguard.Invalid()
 		}
 	}
+	if p.Draft.Operation != orderguard.Cancel {
+		if err := p.ExecutionWindow.Check(e.orderGuard.Now()); err != nil {
+			return orderguard.Prepared{}, err
+		}
+	}
 	if err := e.Ready(); err != nil {
 		return orderguard.Prepared{}, err
 	}
@@ -101,6 +106,9 @@ func (e *Egress) n18Prepare(ctx context.Context, p orderguard.LSPreparation) (or
 	req.Header.Set("tr_cd", p.TR)
 	req.Header.Set("tr_cont", "N")
 	req.Header.Set("tr_cont_key", "")
+	if p.ExecutionWindow != nil {
+		req = req.WithContext(orderguard.WithExecutionWindow(ctx, *p.ExecutionWindow))
+	}
 	return e.n18Book.Prepare(p.Draft.Command(account, "/stock/order", p.TR), req)
 }
 func (e *Egress) n18Submit(ctx context.Context, s orderguard.Submission) (orderguard.Result, error) {
@@ -121,7 +129,7 @@ func (e *Egress) n18Submit(ctx context.Context, s orderguard.Submission) (orderg
 		return orderguard.Result{}, err
 	}
 	execution := &n18Execution{attempt: attempt, request: req}
-	request := ExecuteRequest{RequestID: s.Command.ID, Caller: "api-gateway", TR: s.Command.TR, Lane: "execution/account-critical", LogicalWorkID: s.Command.Digest(), Profile: s.Command.Profile, Body: body}
+	request := ExecuteRequest{RequestID: s.Command.ID, Caller: "api-gateway", TR: s.Command.TR, Lane: "execution/account-critical", LogicalWorkID: s.Command.Digest(), Profile: s.Command.Profile, Body: body, ExecutionWindow: s.Command.ExecutionWindow}
 	_, err = e.Execute(context.WithValue(ctx, n18ExecutionKey{}, execution), request)
 	return execution.result, err
 }
@@ -144,26 +152,44 @@ func (e *Egress) n18ExecuteOwned(ctx context.Context, req ExecuteRequest, finger
 	consume := func(q orderguard.Claim) error {
 		return orderguard.CallRPC(ctx, e.http, base, "consume", e.authSecrets["api-gateway"], q, nil)
 	}
-	client := *e.http
-	transport := client.Transport
-	if transport == nil {
-		transport = http.DefaultTransport
-	}
-	client.Transport = credentialTransport{base: transport, check: func(r *http.Request) error {
+	beforeSend := func() error {
 		e.mu.Lock()
 		entry := e.tokens[keyFingerprint(e.appKey)]
 		e.mu.Unlock()
-		return e.checkCredentialBoundary(permit, entry, r)
-	}}
-	result, sendErr := x.attempt.Send(&client, x.request, consume)
+		return e.checkCredentialBoundary(permit, entry, x.request)
+	}
+	result, sendErr := x.attempt.Send(e.http, x.request, consume, beforeSend)
 	if result.Status == 401 || result.Status == 403 || lsInvalidToken(result.Raw) {
 		e.coordinator.quarantine(permit.KeyID)
 	}
 	x.result = result
-	out := ExecuteResponse{KeyID: permit.KeyID, RequestID: req.RequestID, TR: req.TR, Status: result.Status, Headers: map[string]string{}, Payload: result.Raw, SentAt: result.SentAt, Result: classifyLS(result.Status, result.Raw, sendErr), OutcomeUnknown: sendErr != nil, Retryable: false, QueueWaitMS: permit.WaitMS}
+	out := ExecuteResponse{Decision: result.Decision, Session: result.Session, KeyID: permit.KeyID, RequestID: req.RequestID, TR: req.TR, Status: result.Status, Headers: map[string]string{}, Payload: result.Raw, SentAt: result.SentAt, Result: "outcome_unknown", OutcomeUnknown: true, Retryable: false, QueueWaitMS: permit.WaitMS}
+	if result.Decision != nil && sendErr == nil {
+		out.Code = result.Decision.Code
+		switch result.Decision.Outcome {
+		case orderguard.ResponseAccepted:
+			out.Result = "success"
+			out.OutcomeUnknown = false
+		case orderguard.ResponseRejected:
+			out.Result = "broker_rejected"
+			out.OutcomeUnknown = false
+		}
+	}
+	if result.Sent {
+		yes := true
+		out.Sent = &yes
+	}
+	policyResult := out.Result
+	if out.Decision != nil && out.Decision.Outcome == orderguard.ResponseRejected && out.Decision.Category == "quota" {
+		policyResult = "throttle"
+	}
 	if result.Sent {
 		out.Attempts = 1
 	}
+	if result.Outcome == "not_sent" && !result.Sent && (result.Phase == "pre_send_rejected" || result.Phase == "admission_rejected") {
+		out = sessionBlocked(req, &orderguard.Denial{Code: result.Code, Message: result.Message})
+	}
+
 	if sendErr != nil {
 		out.Error = "supervised order outcome or evidence is unavailable"
 	}
@@ -172,18 +198,31 @@ func (e *Egress) n18ExecuteOwned(ctx context.Context, req ExecuteRequest, finger
 		normalized = orderProjectionFailure(out)
 	}
 	out = normalized
-	e.coordinator.ReportTransport(ctx, sendErr, Report{KeyID: permit.KeyID, ID: permit.ID, Caller: req.Caller, TR: req.TR, Lane: permit.Lane, WorkUnit: req.LogicalWorkID, Sent: result.Sent, Result: out.Result, Done: true, Progress: out.Result == "success"})
+	if policyResult != "throttle" {
+		policyResult = out.Result
+	}
+	e.coordinator.ReportTransport(ctx, sendErr, Report{KeyID: permit.KeyID, ID: permit.ID, Caller: req.Caller, TR: req.TR, Lane: permit.Lane, WorkUnit: req.LogicalWorkID, Sent: result.Sent, Result: policyResult, Done: true, Progress: out.Result == "success"})
 	if err = e.orderJournal.appendTerminal(req, fingerprint, out); err != nil {
 		out.OutcomeUnknown = true
 		out.Result = "outcome_unknown"
+		if out.Decision != nil {
+			d := out.Decision.Unproven()
+			out.Decision = &d
+		}
 		x.attempt.MarkUnknown()
 		x.result.Outcome = "outcome_unknown"
+		x.result.Decision = out.Decision
 	}
 	if err = e.coordinator.AppendTransportTerminal(permit, time.Now().UTC(), req.RequestID, req.Caller, out); err != nil {
 		out.OutcomeUnknown = true
 		out.Result = "outcome_unknown"
+		if out.Decision != nil {
+			d := out.Decision.Unproven()
+			out.Decision = &d
+		}
 		x.attempt.MarkUnknown()
 		x.result.Outcome = "outcome_unknown"
+		x.result.Decision = out.Decision
 	}
 	return out, nil
 }

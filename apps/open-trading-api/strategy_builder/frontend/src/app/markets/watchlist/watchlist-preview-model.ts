@@ -72,6 +72,7 @@ export interface WatchRow {
   exchange: string;
   /** 미장 섹터. 국장 워치리스트 엔트리에는 없어 null. */
   sector: string | null;
+  symbolUnconfirmed?: boolean;
 }
 
 interface CandidateView {
@@ -175,6 +176,7 @@ export function domesticRow(entry: WatchlistEntrySeed): WatchRow {
     key: entry.code,
     code: displayDomesticStockCode(entry.code),
     name: entry.name,
+    symbolUnconfirmed: entry.symbol_verified !== true,
     exchange: exchangeDisplayName(entry.exchange_name) || "—",
     sector: null,
   };

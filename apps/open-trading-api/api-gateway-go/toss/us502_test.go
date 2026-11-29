@@ -1,7 +1,6 @@
 package toss
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -27,7 +26,7 @@ func TestUS502TossColdTokenSerialized(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			if _, err := client.token(context.Background(), "prod"); err != nil {
+			if _, err := client.token(fixtureOrderContext(), "prod"); err != nil {
 				t.Error(err)
 			}
 		}()
@@ -80,7 +79,7 @@ func TestUS502TossRevokedReadRecoveryIsBounded(t *testing.T) {
 			if tc.method == "POST" {
 				body = map[string]any{}
 			}
-			_, _, err := client.Call(context.Background(), "prod", tc.method, path, body, false)
+			_, _, err := client.Call(fixtureOrderContext(), "prod", tc.method, path, body, false)
 			if (err == nil) != tc.wantOK || int(calls.Load()) != tc.wantCalls || int(issues.Load()) != tc.wantIssues {
 				t.Fatalf("err=%v calls=%d issues=%d", err, calls.Load(), issues.Load())
 			}

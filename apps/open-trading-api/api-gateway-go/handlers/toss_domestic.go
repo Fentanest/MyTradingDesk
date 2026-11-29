@@ -231,7 +231,7 @@ func executeTossOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderExec
 	orderType := "MARKET"
 	body := map[string]any{
 		"clientOrderId":         tossClientOrderID(c),
-		"symbol":                normalizeStockCode(req.StockCode),
+		"symbol":                normalizeDomesticStockCode(req.StockCode),
 		"side":                  side,
 		"orderType":             orderType,
 		"timeInForce":           "DAY",
@@ -243,7 +243,12 @@ func executeTossOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderExec
 		body["orderType"] = orderType
 		body["price"] = strconv.Itoa(req.Price)
 	}
-	_, raw, err := d.Toss.Call(c.Context(), profile, http.MethodPost, "/api/v1/orders", body, true)
+	ctx, err := orderWindowContext(c, d, "toss", "kr", "SOR", orderType, orderguard.New)
+	if err != nil {
+		return nil, err
+	}
+	responseRaw, raw, err := d.Toss.Call(ctx, profile, http.MethodPost, "/api/v1/orders", body, true)
+	err = preserveCommonOrderResponse(d, responseRaw, err)
 	if err != nil {
 		return nil, err
 	}
@@ -293,7 +298,16 @@ func cancelTossOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCance
 		path = "/api/v1/orders/" + url.PathEscape(strings.TrimSpace(req.OrderNo)) + "/modify"
 		message = "주문이 정정되었습니다"
 	}
-	_, raw, err := d.Toss.Call(c.Context(), profile, http.MethodPost, path, body, true)
+	op := orderguard.Cancel
+	if req.IsModify {
+		op = orderguard.Revise
+	}
+	ctx, err := orderWindowContext(c, d, "toss", "kr", "SOR", asString(body["orderType"]), op)
+	if err != nil {
+		return nil, err
+	}
+	responseRaw, raw, err := d.Toss.Call(ctx, profile, http.MethodPost, path, body, true)
+	err = preserveCommonOrderResponse(d, responseRaw, err)
 	if err != nil {
 		return nil, err
 	}
@@ -419,8 +433,8 @@ func tossNormalizeHoldings(raw map[string]any, cash *int, cashErr error) ([]fibe
 		if row == nil {
 			continue
 		}
-		code := normalizeStockCode(asString(row["symbol"]))
-		if !looksDomesticStockCode(code) && !strings.EqualFold(asString(row["marketCountry"]), "KR") {
+		code := normalizeDomesticStockCode(asString(row["symbol"]))
+		if isTossUSRow(row) {
 			continue
 		}
 		quantity, err := requiredInt(row, "quantity")
@@ -491,8 +505,8 @@ func tossNormalizeOrders(raw map[string]any) ([]fiber.Map, error) {
 		if row == nil {
 			continue
 		}
-		code := normalizeStockCode(asString(row["symbol"]))
-		if !looksDomesticStockCode(code) && !strings.EqualFold(asString(row["marketCountry"]), "KR") {
+		code := normalizeDomesticStockCode(asString(row["symbol"]))
+		if isTossUSRow(row) {
 			continue
 		}
 		orderQty, err := requiredInt(row, "quantity")
@@ -604,18 +618,6 @@ func tossClientOrderID(c *fiber.Ctx) string {
 		return cleaned[:36]
 	}
 	return cleaned
-}
-
-func looksDomesticStockCode(code string) bool {
-	if len(code) != 6 {
-		return false
-	}
-	for _, ch := range code {
-		if ch < '0' || ch > '9' {
-			return false
-		}
-	}
-	return true
 }
 
 // tossBroker implements AccountBroker over the existing Toss adapter funcs.

@@ -12,5 +12,6 @@ RUN apk add --no-cache ca-certificates tzdata
 ENV TZ=Asia/Seoul
 COPY --from=build /out/ls-coordinator /usr/local/bin/ls-coordinator
 COPY contracts/temporary-order-policy.json /app/contracts/temporary-order-policy.json
+COPY contracts/order-response-contract.json /app/contracts/order-response-contract.json
 EXPOSE 2996
 ENTRYPOINT ["ls-coordinator"]

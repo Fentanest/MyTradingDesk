@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
@@ -24,8 +25,19 @@ const (
 // as `malformed HTTP status code "FULL\"}}"`, which hides the server's reason.
 type handshakeCapture struct {
 	net.Conn
-	mu  sync.Mutex
-	buf []byte
+	mu        sync.Mutex
+	buf       []byte
+	closeDone atomic.Bool
+}
+
+// TLS Close can report an alert-write error after closing the underlying TCP
+// socket. Track the actual net.Conn close, not the outer TLS return value.
+func (c *handshakeCapture) Close() error {
+	err := c.Conn.Close()
+	if err == nil || errors.Is(err, net.ErrClosed) {
+		c.closeDone.Store(true)
+	}
+	return err
 }
 
 func (c *handshakeCapture) Read(p []byte) (int, error) {
@@ -48,6 +60,11 @@ func (c *handshakeCapture) captured() []byte {
 // masked, length-limited copy of the server's reply and a reason label to the
 // error. The original error stays wrapped, so retry behaviour is unchanged.
 func (s *Shard) dialWS(ctx context.Context) (*websocket.Conn, error) {
+	conn, _, err := s.dialWSWithCloseProof(ctx)
+	return conn, err
+}
+
+func (s *Shard) dialWSWithCloseProof(ctx context.Context) (*websocket.Conn, *handshakeCapture, error) {
 	var capture *handshakeCapture
 	dialer := *websocket.DefaultDialer
 	netDial := dialer.NetDialContext
@@ -70,7 +87,7 @@ func (s *Shard) dialWS(ctx context.Context) (*websocket.Conn, error) {
 	}
 	conn, resp, err := dialer.DialContext(ctx, s.wsURL, nil)
 	if err == nil {
-		return conn, nil
+		return conn, capture, nil
 	}
 	var raw []byte
 	if resp != nil && resp.Body != nil {
@@ -81,9 +98,9 @@ func (s *Shard) dialWS(ctx context.Context) (*websocket.Conn, error) {
 	}
 	body := s.safeHandshakeBody(raw)
 	if body == "" {
-		return nil, err
+		return nil, capture, err
 	}
-	return nil, &handshakeRejectError{
+	return nil, capture, &handshakeRejectError{
 		cause: err,
 		text:  fmt.Sprintf("%s [handshake_reject=%s body=%q]", s.safeNoticeResponse(err.Error()), classifyHandshakeReject(raw), body),
 	}

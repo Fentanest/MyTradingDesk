@@ -417,9 +417,12 @@ def _run_tz_matrix(
         (fake_root / "apps" / app).mkdir(parents=True, exist_ok=True)
 
     if suite == "context-full":
-        fixture = Path("tests/e2e/fixtures/disclosure-ratios.json")
-        (fake_root / fixture).parent.mkdir(parents=True, exist_ok=True)
-        (fake_root / fixture).write_bytes((ROOT / fixture).read_bytes())
+        for fixture in (
+            "tests/e2e/fixtures/disclosure-ratios.json",
+            "apps/open-trading-api/contracts/domestic-stock-code-cases.json",
+        ):
+            (fake_root / fixture).parent.mkdir(parents=True, exist_ok=True)
+            (fake_root / fixture).write_bytes((ROOT / fixture).read_bytes())
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir(exist_ok=True)
     runner = fake_bin / tool
@@ -481,8 +484,10 @@ def test_tz_matrix_container_source_snapshot_follows_tmpdir(tmp_path: Path) -> N
     body = r'''printf '%s\n' "$@" >> "$COUNTER.args"
 for arg; do
     case "$arg" in *:/src:ro)
-        fixture=tests/e2e/fixtures/disclosure-ratios.json
-        cmp "$TZ_MATRIX_ROOT/$fixture" "${arg%:/src:ro}/$fixture" || exit 1;;
+        for fixture in tests/e2e/fixtures/disclosure-ratios.json \
+            apps/open-trading-api/contracts/domestic-stock-code-cases.json; do
+            cmp "$TZ_MATRIX_ROOT/$fixture" "${arg%:/src:ro}/$fixture" || exit 1
+        done;;
     esac
 done
 echo "3 passed in 0.1s"
