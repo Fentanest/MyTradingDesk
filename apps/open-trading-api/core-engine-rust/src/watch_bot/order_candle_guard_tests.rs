@@ -643,13 +643,14 @@ async fn approval_and_slot_persistence_on_nosend_vs_unknown() {
         ).unwrap().fill;
         protect_ledger::reserve(&mut intent, WatchBotMoney::KRW);
         let id = intent.client_intent_id.clone().unwrap();
-        let row = job.stocks[0].clone();
-        let initial_revision = job.runtime.state_revision;
         workspace.jobs.push(job);
         persistence::save_workspace_file_with_head(data_root, &mut workspace).unwrap();
-        manager.inner.lock().await.workspaces.insert(workspace_key("fixture", "prod", kind), workspace);
+        manager.bootstrap(state.clone()).await;
+        let loaded = manager.workspace_snapshot("fixture", "prod", kind).await;
+        let initial_revision = loaded.jobs[0].runtime.state_revision;
+        let row = &loaded.jobs[0].stocks[0];
         let revision = manager.persist_live_order_intent(
-            data_root, "fixture", "prod", kind, "approval", initial_revision, &intent, &row,
+            data_root, "fixture", "prod", kind, "approval", initial_revision, &intent, row,
         ).await.unwrap();
         let before = persistence::replay_workspace_after_publication_failure(data_root, &identity).unwrap();
         assert_eq!(before.jobs[0].approval_candidates[0].status, "approved", "{case}");
