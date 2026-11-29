@@ -64,6 +64,45 @@ func TestClosedKRXCardUsesClosingAuctionAcrossCacheOrderAndRestart(t *testing.T)
 	}
 }
 
+func TestClosedKRXCardWithoutClosingEvidenceDoesNotUseDailyPrice(t *testing.T) {
+	data := closedDisplaySources()
+	delete(data.rows, preopenKey(chartCacheKey{Market: "kr", Axis: "J", Session: "J", Timeframe: "3m"}))
+	data.rows[preopenKey(chartCacheKey{Market: "kr", Axis: "J", Session: "J", Timeframe: "30m"})] =
+		[]chartCacheBar{preopenBar("2026-11-27T06:00:00Z", 1109000, 120)}
+	core := httptest.NewServer(http.HandlerFunc(data.serve))
+	defer core.Close()
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, kstZone)
+	d := preopenDeps(t, "kr", core.URL)
+	d.OrderAuthority.Calendar = closedDisplayCalendar()
+	q := selectLastKnownPriceFromRecords(context.Background(), d, "kr", "krx", "000660", marketdata.Quote{}, now, nil, nil, true)
+	if q.Price != nil || q.Source != "unavailable" || q.DailyCloseReason != "regular_close_unavailable" || q.QueryFailed {
+		t.Fatalf("a daily row without closing-print evidence produced a card price: %+v", q)
+	}
+}
+
+func TestKRXTickWindowFollowsDatedOverride(t *testing.T) {
+	calendar := closedDisplayCalendar()
+	key := "kr:krx:20261127"
+	entry := calendar[key]
+	entry.BoundaryOverrides = &boundaryOverrides{Windows: []boundaryWindow{
+		{WindowCode: "regular", Start: "10:00:00", End: "16:20:00"},
+		{WindowCode: "closing_auction", Start: "16:20:00", End: "16:30:00"},
+	}}
+	calendar[key] = entry
+	d := &Deps{OrderAuthority: &OrderAuthority{Calendar: calendar}}
+	var session krxQuoteSession
+	for _, tc := range []struct {
+		clock string
+		want  bool
+	}{{"083559", false}, {"095959", false}, {"154500", true}, {"163000", true}, {"163001", false}} {
+		q := marketdata.Quote{FeedMode: "krx", Date: "20261127", TradeTime: tc.clock, TZ: "Asia/Seoul"}
+		got := session.regularWindow(d, q)
+		if got == nil || *got != tc.want {
+			t.Fatalf("%s: KRX classification %v, want %t", tc.clock, got, tc.want)
+		}
+	}
+}
+
 func TestClosedBookValidatesKISPriceAndClockAndAttemptsOncePerDay(t *testing.T) {
 	for _, tc := range []struct {
 		name, providerPrice, clock, expected, axis string

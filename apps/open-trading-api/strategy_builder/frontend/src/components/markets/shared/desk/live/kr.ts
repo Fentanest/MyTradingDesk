@@ -1,6 +1,5 @@
 import { fetchDeskRecentTrades } from "./recent-trades";
 import { createDeskOrderbookStream } from "./orderbook-stream";
-import domesticSessionContract from "@/generated/domestic-session-contract.json";
 import { partialMinutePatch } from "./chart-projection";
 import { buildTodaySeriesPatch, projectTodayPoints } from "./today-intraday";
 import { sharedKrDailyRequest } from "./kr-daily-request";
@@ -1307,12 +1306,8 @@ async function fetchOrders(): Promise<DeskDomainPatch> {
 export function krFrameAxis(frame: LsTickFrame): DeskLiveAxis | null {
   const feedMode = frame.feed_mode;
   if (feedMode === "krx") {
-    if (["krx_post_offhours", "nxt_after", "nxt_pre"].includes(frame.session_code ?? "")) return null;
-    const instant = krFrameInstant(frame);
-    if (!instant) return null;
-    const seconds = (instant.epochSeconds + 9 * 3_600) % 86_400;
-    const boundaries = domesticSessionContract.boundaries;
-    if (seconds < boundaries.krx_regular_open || seconds > boundaries.krx_session_close) return null;
+    if (frame.krx_regular_window !== undefined) return frame.krx_regular_window ? "J" : null;
+    if (["krx_pre_offhours", "pre_offhours", "krx_post_offhours", "nxt_after", "nxt_pre"].includes(frame.session_code ?? "")) return null;
     return "J";
   }
   if (feedMode === "nxt") return "NX";

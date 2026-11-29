@@ -30,6 +30,11 @@ type recentFake struct {
 
 func recentFakeApp(t *testing.T, f *recentFake) *fiber.App {
 	t.Helper()
+	return recentFakeAppWithClock(t, f, func() time.Time { return time.Date(2026, 11, 29, 12, 0, 0, 0, kstZone) })
+}
+
+func recentFakeAppWithClock(t *testing.T, f *recentFake, now func() time.Time) *fiber.App {
+	t.Helper()
 	recentTradesMu.Lock()
 	recentTradesCached = map[string]recentTradesCacheEntry{}
 	recentTradesMu.Unlock()
@@ -77,8 +82,7 @@ func recentFakeApp(t *testing.T, f *recentFake) *fiber.App {
 	t.Setenv("LS_COORDINATOR_AUTH_SECRET_FILE", secret)
 	app := fiber.New()
 	app.Get("/recent-trades", marketRecentTrades(&Deps{LS: ls.NewClient(&config.Config{}),
-		OrderAuthority: &OrderAuthority{Calendar: closedDisplayCalendar(),
-			Now: func() time.Time { return time.Date(2026, 11, 29, 12, 0, 0, 0, kstZone) }}}))
+		OrderAuthority: &OrderAuthority{Calendar: closedDisplayCalendar(), Now: now}}))
 	return app
 }
 
@@ -176,6 +180,31 @@ func TestRecentTradesClosedRegularReplayKeepsOnlyRegularKRX(t *testing.T) {
 	if status != 200 || got.Status != "incomplete" || got.Reason != "trade_venue_unverified" ||
 		len(got.Trades) != 1 || got.Trades[0] != (recentTrade{Time: "15:30:00", Price: 178500, Qty: 4}) || len(f.wires) != 1 {
 		t.Fatalf("regular boundary or venue proof lost: %+v status=%d calls=%d", got, status, len(f.wires))
+	}
+}
+
+func TestRecentTradesOpenKRXRequestLeavesTimeRangeEmpty(t *testing.T) {
+	page := map[string]any{"rsp_cd": "00000", "t8454OutBlock1": []any{
+		map[string]any{"chetime": "135959", "price": 178500, "cvolume": 4, "exchname": "KRX"},
+	}}
+	f := &recentFake{
+		pages: []map[string]any{page, page},
+		heads: []map[string]string{{"tr_cont": "N"}, {"tr_cont": "N"}},
+	}
+	now := time.Date(2026, 11, 27, 14, 0, 0, 0, kstZone)
+	app := recentFakeAppWithClock(t, f, func() time.Time { return now })
+	query := "code=005930&market=kr&venue=krx"
+	status, got := recentGet(t, app, query)
+	if status != 200 || got.Status != "ok" || len(got.Trades) != 1 || got.Trades[0].Time != "13:59:59" ||
+		len(f.wires) != 1 || f.bodies[0]["starttime"] != "" || f.bodies[0]["endtime"] != "" {
+		t.Fatalf("open KRX lookup changed its request or latest trade: %+v status=%d inputs=%+v", got, status, f.bodies)
+	}
+	// Closing the same calendar window must not reuse the unbounded answer.
+	now = now.Add(7 * time.Hour)
+	status, got = recentGet(t, app, query)
+	if status != 200 || got.Status != "ok" || len(f.wires) != 2 ||
+		f.bodies[1]["starttime"] != "0859" || f.bodies[1]["endtime"] != "1531" {
+		t.Fatalf("closed KRX lookup reused open data or lost its range: %+v status=%d inputs=%+v", got, status, f.bodies)
 	}
 }
 

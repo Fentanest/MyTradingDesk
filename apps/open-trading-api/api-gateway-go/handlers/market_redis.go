@@ -297,7 +297,7 @@ func serveSSEWithHeartbeat(c *fiber.Ctx, interval time.Duration, run func(ctx co
 // marketRedisStream is the push path: instead of polling /prices, a client opens an
 // SSE connection and receives each tick the instant the feed publishes it to
 // md:tick:{code}. Cuts the ~750ms poll staleness to ~0. One Redis pub/sub
-// subscription per connection; `data:` frames carry the same Quote JSON as /prices.
+// subscription per connection. KRX may carry an additional dated window check.
 func marketRedisStream(d *Deps) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		if d.MarketData == nil {
@@ -342,6 +342,7 @@ func marketRedisStream(d *Deps) fiber.Handler {
 			}
 			quotes, cleanup := md.TickStream(ctx, codes)
 			defer cleanup()
+			var krxSession krxQuoteSession
 			for {
 				select {
 				case <-ctx.Done():
@@ -350,10 +351,20 @@ func marketRedisStream(d *Deps) fiber.Handler {
 					if !ok {
 						return
 					}
-					if !s.Emit("", q) {
+					var payload any = q
+					if requested != "" && requestedVenue == "krx" {
+						if regular := krxSession.regularWindow(d, q); regular != nil {
+							payload = struct {
+								marketdata.Quote
+								RegularWindow *bool `json:"krx_regular_window"`
+							}{Quote: q, RegularWindow: regular}
+						}
+					}
+					if !s.Emit("", payload) {
 						return // client disconnected
 					}
 				case <-s.Heartbeat:
+					krxSession = krxQuoteSession{} // reload calendar facts after the existing heartbeat
 					if !s.Ping() {
 						return
 					}
@@ -361,6 +372,43 @@ func marketRedisStream(d *Deps) fiber.Handler {
 			}
 		})
 	}
+}
+
+// Cache the trade date's calendar window between heartbeats. An absent
+// calendar or unverified clock leaves the publisher's source fields intact.
+type krxQuoteSession struct {
+	date   string
+	window lastKnownSessionWindow
+}
+
+func (s *krxQuoteSession) regularWindow(d *Deps, q marketdata.Quote) *bool {
+	if q.FeedMode != "krx" || q.TZ != "Asia/Seoul" || strings.HasPrefix(q.Market, "us") {
+		return nil
+	}
+	date := formatLastKnownDate(q.Date)
+	clock := strings.ReplaceAll(strings.TrimSpace(q.TradeTime), ":", "")
+	if date == "" || len(clock) < 6 {
+		return nil
+	}
+	at, err := time.ParseInLocation("2006-01-02 150405", date+" "+clock[:6], kstZone)
+	if err != nil {
+		return nil
+	}
+	if s.date != date {
+		s.date, s.window = date, lastKnownSessionWindow{}
+		bounds, _ := lastKnownSessionWindows(d, "kr", date)
+		for _, window := range bounds {
+			if window.axis == "krx" {
+				s.window = window
+				break
+			}
+		}
+	}
+	if s.window.end.IsZero() {
+		return nil
+	}
+	regular := !at.Before(s.window.start) && !at.After(s.window.end)
+	return &regular
 }
 
 // marketRedisOrderbookStream is the push path for the 호가창: instead of polling

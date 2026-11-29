@@ -107,13 +107,17 @@ func marketRecentTrades(d *Deps) fiber.Handler {
 		}
 		key := strings.Join([]string{market, axis, code, exchange}, "|")
 		var regular lastKnownSessionWindow
+		var closed bool
 		if market == "kr" && axis == "krx" {
-			regular = recentTradesRegularWindow(d, lastKnownNow(d))
+			regular, closed = recentTradesRegularWindow(d, lastKnownNow(d))
 			key += "|" + regular.end.Format(time.RFC3339)
+			if closed {
+				key += "|closed"
+			}
 		}
 		res, err := recentTradesJoin(c.Context(), key, func(ctx context.Context) (*recentTradesResult, error) {
 			if market == "kr" {
-				return fetchRecentTradesKR(ctx, d, code, axis, regular)
+				return fetchRecentTradesKR(ctx, d, code, axis, regular, closed)
 			}
 			return fetchRecentTradesUS(ctx, d, code, axis, exchange)
 		})
@@ -263,28 +267,28 @@ func recentTradesStatus(found int, cont lsContinuation) (status, reason string) 
 	}
 }
 
-func recentTradesRegularWindow(d *Deps, now time.Time) lastKnownSessionWindow {
+func recentTradesRegularWindow(d *Deps, now time.Time) (lastKnownSessionWindow, bool) {
 	if scope, closed := lastKnownClosedSessionAt(d, "kr", "krx", now); closed {
-		return lastKnownSessionWindow{axis: "krx", start: scope.start, end: scope.end}
+		return lastKnownSessionWindow{axis: "krx", start: scope.start, end: scope.end}, true
 	}
 	if open, known := projectionAxisStateAt(projectionCalendarReader(d), "kr", "J", now); known && open {
 		windows, _ := lastKnownSessionWindows(d, "kr", now.In(kstZone).Format("2006-01-02"))
 		for _, window := range windows {
 			if window.axis == "krx" {
-				return window
+				return window, false
 			}
 		}
 	}
-	return lastKnownSessionWindow{}
+	return lastKnownSessionWindow{}, false
 }
 
-func fetchRecentTradesKR(ctx context.Context, d *Deps, code, axis string, regular lastKnownSessionWindow) (*recentTradesResult, error) {
+func fetchRecentTradesKR(ctx context.Context, d *Deps, code, axis string, regular lastKnownSessionWindow, closed bool) (*recentTradesResult, error) {
 	gubun := map[string]string{"krx": "K", "nxt": "N", "unified": "U"}[axis]
 	if gubun == "" {
 		return nil, fmt.Errorf("unsupported kr axis %q", axis)
 	}
 	input := map[string]any{"shcode": code, "cvolume": 0, "starttime": "", "endtime": "", "cts_time": "", "exchgubun": gubun}
-	if axis == "krx" && !regular.end.IsZero() {
+	if axis == "krx" && closed && !regular.end.IsZero() {
 		// LS defines four-character time limits without inclusive boundary
 		// semantics. Widen one minute on each end, then filter exact seconds.
 		input["starttime"] = regular.start.Add(-time.Minute).Format("1504")

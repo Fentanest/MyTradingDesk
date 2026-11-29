@@ -148,11 +148,13 @@ test("국장·미장 실제 normalizer가 시장 원문 체결 시각과 거래�
   assert.equal(usFrame({ kor_date: undefined }).tradeTs, null);
 });
 
-test("regular KR live tape excludes explicitly marked aftermarket trades", () => {
+test("regular KR live tape follows dated windows and explicit off-hours codes", () => {
   assert.equal(krFrame({ session_code: "regular" }).axis, "J");
-  assert.equal(krFrame({ trade_time: "085959" }).axis, null);
-  assert.equal(krFrame({ trade_time: "153000" }).axis, "J");
-  assert.equal(krFrame({ trade_time: "153001" }).axis, null);
+  assert.equal(krFrame({ trade_time: "154500", session_code: "regular" }).axis, "J");
+  assert.equal(krFrame({ trade_time: "154500", session_code: "krx_post_offhours", krx_regular_window: true }).axis, "J");
+  assert.equal(krFrame({ trade_time: "085959", krx_regular_window: false }).axis, null);
+  assert.equal(krFrame({ trade_time: "083559", session_code: "krx_pre_offhours" }).axis, null);
+  assert.equal(krFrame({ trade_time: "153000", krx_regular_window: true }).axis, "J");
   assert.equal(krFrame({ session_code: "nxt_after", trade_time: "195959" }).axis, null);
   assert.equal(krFrame({ feed_mode: "unified", session_code: "nxt_after", trade_time: "195959" }).axis, "UN");
 });
