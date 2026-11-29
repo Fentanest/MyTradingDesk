@@ -1063,7 +1063,9 @@ async fn review_forward_range_requeries_saved_anchors() {
         ) -> std::result::Result<Batch, Failure> {
             self.requests.push(r.clone());
             *calls += 1;
-            Ok(full(&self.root, r))
+            let mut batch = full(&self.root, r);
+            batch.row_received = batch.bars.keys().map(|ts| (*ts, r.as_of)).collect();
+            Ok(batch)
         }
     }
     let root = FixtureRoot::new();
