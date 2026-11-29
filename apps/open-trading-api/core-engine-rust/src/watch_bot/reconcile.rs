@@ -7,6 +7,7 @@ use crate::graph_runtime::state::{apply_graph_state_updates, sync_builtin_state_
 use super::execution_types::cost_unknown_note;
 use super::ledger::StrategyFillOutcome;
 use super::lifecycle::now_rfc3339;
+use super::model::WatchBotApprovalCandidate;
 use super::{
     GatewayOrderHistoryOrder, JobExecutionCostSettings, Side, WatchBotFill, WatchBotMoney,
     WatchBotStockRuntime,
@@ -174,11 +175,29 @@ pub(super) fn has_unresolved_live_order_intent(fills: &[WatchBotFill]) -> bool {
     })
 }
 
+/// Keep the recovered broker identity and its exact approval in the same job update.
+pub(super) fn bind_reconciled_live_order_intent(
+    fills: &mut [WatchBotFill],
+    approvals: &mut [WatchBotApprovalCandidate],
+    intent_id: &str,
+    broker_order_id: &str,
+) -> Result<(), String> {
+    bind_live_order_intent(fills, intent_id, broker_order_id)?;
+    if let Some(signal_key) = fills.iter()
+        .find(|fill| fill.client_intent_id.as_deref() == Some(intent_id))
+        .and_then(|fill| fill.signal_key.as_deref())
+    {
+        super::approval::consume_candidate(approvals, signal_key);
+    }
+    Ok(())
+}
+
 /// Bind a crash-surviving intent only when the scoped order-history response
 /// has exactly one same-day symbol/side/quantity candidate that is not already
 /// owned by another intent. Ambiguous or absent matches remain fail-closed.
 pub(super) fn reconcile_unbound_live_order_intents(
     fills: &mut [WatchBotFill],
+    approvals: &mut [WatchBotApprovalCandidate],
     order_history: &[GatewayOrderHistoryOrder],
     market: &str,
 ) -> usize {
@@ -219,7 +238,7 @@ pub(super) fn reconcile_unbound_live_order_intents(
     }
     let mut bound = 0usize;
     for (intent_id, order_id) in bindings {
-        if bind_live_order_intent(fills, &intent_id, &order_id).is_ok() {
+        if bind_reconciled_live_order_intent(fills, approvals, &intent_id, &order_id).is_ok() {
             bound += 1;
         }
     }
@@ -785,6 +804,7 @@ mod tests {
         assert_eq!(
             reconcile_unbound_live_order_intents(
                 std::slice::from_mut(&mut fill),
+                &mut [],
                 &[order.clone()],
                 "kr"
             ),
@@ -792,7 +812,7 @@ mod tests {
         );
         order.order_date = "20260825".into();
         assert_eq!(
-            reconcile_unbound_live_order_intents(std::slice::from_mut(&mut fill), &[order], "kr"),
+            reconcile_unbound_live_order_intents(std::slice::from_mut(&mut fill), &mut [], &[order], "kr"),
             1
         );
         assert_eq!(fill.order_id.as_deref(), Some("141"));
@@ -870,6 +890,7 @@ mod tests {
             assert_eq!(
                 reconcile_unbound_live_order_intents(
                     std::slice::from_mut(&mut fill),
+                    &mut [],
                     &[order.clone()],
                     "us"
                 ),
@@ -1053,7 +1074,7 @@ mod tests {
         };
         let mut fills = vec![unbound.clone()];
         assert_eq!(
-            reconcile_unbound_live_order_intents(&mut fills, std::slice::from_ref(&exact), "kr"),
+            reconcile_unbound_live_order_intents(&mut fills, &mut [], std::slice::from_ref(&exact), "kr"),
             1
         );
         assert_eq!(fills[0].order_id.as_deref(), Some("2001"));
@@ -1062,7 +1083,7 @@ mod tests {
         let mut second = exact.clone();
         second.order_no = "2002".to_string();
         assert_eq!(
-            reconcile_unbound_live_order_intents(&mut ambiguous, &[exact, second], "kr"),
+            reconcile_unbound_live_order_intents(&mut ambiguous, &mut [], &[exact, second], "kr"),
             0
         );
         assert!(ambiguous[0].order_id.is_none());

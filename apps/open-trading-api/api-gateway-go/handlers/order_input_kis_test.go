@@ -24,6 +24,7 @@ import (
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/kiwoom"
 	lsbroker "github.com/koreainvestment/open-trading-api/api-gateway-go/ls"
+	tossbroker "github.com/koreainvestment/open-trading-api/api-gateway-go/toss"
 )
 
 func TestOrderInputKISOriginalProofRoundtripAndReplay(t *testing.T) {
@@ -220,6 +221,31 @@ func newWave2GatewayFixture(t *testing.T, root string, key []byte, at time.Time,
 	}))
 	t.Cleanup(kiwoomPeer.Close)
 
+	tossPeer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/token":
+			io.WriteString(w, `{"access_token":"fixture-token","expires_in":3600}`)
+		case "/api/v1/accounts":
+			if f.late.Load() {
+				f.clock.set(f.clock.Wall().Add(time.Second))
+			}
+			io.WriteString(w, `{"result":[{"accountNo":"fixture","accountSeq":77,"accountType":"BROKERAGE"}]}`)
+		case "/api/v1/orders":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil ||
+				r.Method != http.MethodPost || body["symbol"] != "005930" || body["side"] != "SELL" ||
+				body["quantity"] != "5" || body["price"] != "92" {
+				t.Errorf("unexpected Toss order: %v (%v)", body, err)
+			}
+			f.posts.Add(1)
+			io.WriteString(w, `{"result":{"orderId":"fixture-order"}}`)
+		default:
+			t.Errorf("unexpected fixture path %s", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	t.Cleanup(tossPeer.Close)
+
 	// Stand in for the loopback coordinator endpoint. Its real own last-Do
 	// boundary is covered by the coordinator's R6 regression.
 	lsGate := orderguard.NewGate()
@@ -270,13 +296,16 @@ func newWave2GatewayFixture(t *testing.T, root string, key []byte, at time.Time,
 	t.Setenv("LS_COORDINATOR_URL", lsPeer.URL)
 	t.Setenv("LS_COORDINATOR_AUTH_SECRET_FILE", lsKey)
 	cfg := &config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: kiwoomPeer.URL,
-		KiwoomProdAccount: "1234567890", LSProdAccount: "1234567890", LSProdAccountPassword: "fixture"}
+		KiwoomProdAccount: "1234567890", LSProdAccount: "1234567890", LSProdAccountPassword: "fixture",
+		TossProdAppKey: "fixture", TossProdSecretKey: "fixture", TossProdURL: tossPeer.URL}
 	d := &Deps{Auth: authpkg.NewManager(cfg), DataRoot: root, FillStream: &FillStreamControl{key: key},
 		LS: lsbroker.NewClient(cfg), OrderAuthority: &OrderAuthority{Calendar: wave2OrderCalendar{&f.closed}, Now: f.clock.Wall}}
 	f.reset = func() {
 		f.clock.set(at)
 		d.Kiwoom = kiwoom.NewClient(cfg)
 		d.Kiwoom.OrderGuard.Clock = f.clock
+		d.Toss = tossbroker.NewClient(cfg)
+		d.Toss.OrderGuard.Clock = f.clock
 	}
 	f.reset()
 	f.app = fiber.New(fiber.Config{DisableStartupMessage: true})
@@ -300,10 +329,13 @@ func newWave2GatewayFixture(t *testing.T, root string, key []byte, at time.Time,
 			Quantity: frame.Quantity, Price: frame.Price, Venue: frame.Venue}
 		var result fiber.Map
 		var err error
-		if executionProvider(c, d) == "ls" {
+		switch executionProvider(c, d) {
+		case "ls":
 			req.Resolution = &OrderResolution{CapabilityRevision: "fixture", ResolvedVenue: "KRX", ResolvedOrderTypeCode: "81"}
 			result, err = executeLSOrder(c, d, "prod", req)
-		} else {
+		case "toss":
+			result, err = executeTossOrder(c, d, "prod", req)
+		default:
 			route := kiwoomRouting{DmstStex: "KRX", TrdeTp: "0"}
 			if offhours {
 				route.TrdeTp, route.ZeroPrice = "81", true
@@ -334,9 +366,13 @@ func TestWave2GatewayLoopbackPeer(t *testing.T) {
 	at := time.Date(2026, 10, 6, 15, 45, 59, 0, kstZone)
 	f := newWave2GatewayFixture(t, root, key, at, true)
 	f.app.Post("/fixture/:mode", func(c *fiber.Ctx) error {
-		f.closed.Store(c.Params("mode") == "closed")
-		f.late.Store(c.Params("mode") == "late")
+		mode := c.Params("mode")
+		f.closed.Store(mode == "closed")
+		f.late.Store(mode == "late" || mode == "regular-late")
 		f.reset()
+		if strings.HasPrefix(mode, "regular-") {
+			f.clock.set(time.Date(2026, 10, 6, 10, 0, 59, 0, kstZone))
+		}
 		return c.JSON(fiber.Map{"posts": f.posts.Load()})
 	})
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")

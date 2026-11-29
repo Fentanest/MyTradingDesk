@@ -779,13 +779,18 @@ impl WatchBotManager {
             }
         }
         let mut close_transition = None::<(WatchBotRuntimeEventEnvelope, u64)>;
-        let fills_before = updated.fills.clone();
         if !updated.config.dry_run {
             reconcile_unbound_live_order_intents(
                 &mut updated.fills,
+                &mut updated.approval_candidates,
                 &order_history,
                 if money.is_us() { "us" } else { "kr" },
             );
+        }
+        // A deferred fill can roll back quantity changes, but keeps recovered
+        // order identities and their consumed approvals together.
+        let fills_before = updated.fills.clone();
+        if !updated.config.dry_run {
             if has_job_wide_unresolved_order(&updated) {
                 set_runtime_checkpoint(
                     &mut updated.runtime,

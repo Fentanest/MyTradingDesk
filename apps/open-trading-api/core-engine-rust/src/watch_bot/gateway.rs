@@ -2837,8 +2837,29 @@ mod kis_stop_wire_tests {
             }
         }
 
-        // The ordinary typed KIS order constrains the real last-Do guard.
         let at = GatewayInputFixture::at();
+        for mode in ["regular-inside", "regular-late"] {
+            client.post(format!("{gateway}/fixture/{mode}"))
+                .send().await.unwrap().error_for_status().unwrap();
+            let request = super::super::reconcile::new_attempt_id().unwrap();
+            let result = TEST_CANDLE_NOW.scope(at, submit_gateway_live_order(
+                data_root, &client, &gateway, "fixture", "prod", "005930", "fixture", "SELL",
+                5, "toss", "limit", 92, None, 0, None, None,
+                GatewayOrderInput { request_id: &request, input_until: at.timestamp() + 1 },
+            )).await;
+            if mode == "regular-inside" {
+                result.unwrap();
+                sent += 1;
+            } else {
+                assert_eq!(crate::watch_bot::model::broker_stop::denial(&result.unwrap_err()).as_deref(),
+                    Some("order_input_expired"));
+            }
+            let actual: Value = client.post(format!("{gateway}/fixture/inside"))
+                .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+            assert_eq!(actual["posts"], sent, "Toss/{mode}");
+        }
+
+        // The ordinary typed KIS order constrains the real last-Do guard.
         let now = Arc::new(std::sync::atomic::AtomicI64::new(at.timestamp()));
         let posts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let late = Arc::new(AtomicBool::new(false));

@@ -531,8 +531,16 @@ impl Cycle<'_> {
                     && observation.input.operation == "new"
                     && observation.trading_date == state.trading_date =>
             {
-                super::super::reconcile::bind_live_order_intent(&mut job.fills, operation, &observation.order_no)?;
+                super::super::reconcile::bind_reconciled_live_order_intent(
+                    &mut job.fills, &mut job.approval_candidates, operation, &observation.order_no,
+                )?;
                 state.phase = Phase::Terminal;
+                state.waiting_for_session = false;
+                row.broker_stop_protection = Some(state);
+                self.save(manager, job, revision, row).await?;
+                // The cycle rebuilds rows from the owned runtime after this save.
+                ownership::sync_job_runtime(job, &self.gateway.state.data_root);
+                return Ok(());
             }
             Phase::RestorePending
                 if observation.receipt_operation_id.as_deref() == Some(operation)
