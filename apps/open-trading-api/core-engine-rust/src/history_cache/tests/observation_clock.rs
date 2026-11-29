@@ -153,6 +153,7 @@ async fn historical_success_preserves_latest_clock_until_the_tail_is_confirmed()
     let batch = Batch {
         bars: BTreeMap::from([(ts, candle(ts, 90.0))]),
         received_at: Some(old.as_of),
+        row_received: [(ts, old.as_of)].into(),
         ..Batch::default()
     };
     read(root.root(), &old, &mut Fixture::new(vec![Ok(batch)]))
@@ -168,6 +169,7 @@ async fn historical_success_preserves_latest_clock_until_the_tail_is_confirmed()
     let mut tail = full(root.root(), &r);
     let second = r.as_of + chrono::Duration::minutes(20);
     tail.received_at = Some(second);
+    tail.row_received = tail.bars.keys().map(|ts| (*ts, second)).collect();
     read(root.root(), &r, &mut Fixture::new(vec![Ok(tail)]))
         .await
         .unwrap();
@@ -192,6 +194,7 @@ async fn received_latest_rows_keep_their_success_clock_when_refetch_fails() {
     changed.bars.insert(latest, candle(latest, 200.0));
     let confirmed = r.as_of + chrono::Duration::minutes(10);
     changed.received_at = Some(confirmed);
+    changed.row_received = changed.bars.keys().map(|ts| (*ts, confirmed)).collect();
     let mut source = Fixture::new(vec![
         Ok(changed),
         Err(Failure {

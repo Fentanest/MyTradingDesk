@@ -656,13 +656,15 @@ fn candle(ts: i64, price: f64) -> Candle {
     Candle::new(ts, price, price + 1.0, price - 1.0, price, 10.0)
 }
 fn full(root: &str, r: &Request) -> Batch {
+    let bars: BTreeMap<_, _> = expected(root, r)
+        .unwrap()
+        .iter()
+        .map(|e| (e.ts, candle(e.ts, 100.0)))
+        .collect();
     Batch {
         received_at: Some(r.as_of),
-        bars: expected(root, r)
-            .unwrap()
-            .iter()
-            .map(|e| (e.ts, candle(e.ts, 100.0)))
-            .collect(),
+        row_received: bars.keys().map(|ts| (*ts, r.as_of)).collect(),
+        bars,
         ..Batch::default()
     }
 }
@@ -686,15 +688,9 @@ impl Provider for Fixture {
     ) -> std::result::Result<Batch, Failure> {
         self.requests.push(r.clone());
         *calls += 1;
-        let mut batch = self.responses
+        self.responses
             .pop_front()
-            .expect("unexpected provider call")?;
-        if batch.row_received.is_empty() {
-            if let Some(at) = batch.received_at {
-                batch.row_received.extend(batch.bars.keys().map(|ts| (*ts, at)));
-            }
-        }
-        Ok(batch)
+            .expect("unexpected provider call")
     }
 }
 #[tokio::test]
@@ -760,13 +756,21 @@ async fn forming_is_saved_and_replaced_once_after_session_close() {
     let mut r = request("D"); r.from=r.to; r.min_bars=1;
     r.as_of="2026-10-02T20:59:59Z".parse().unwrap();
     let ts=r.to.and_hms_opt(0,0,0).unwrap().and_utc().timestamp();
-    let mut p=Fixture::new(vec![Ok(Batch {bars:[(ts,candle(ts,100.0))].into(), received_at: Some(r.as_of), ..Default::default()})]);
+    let mut p=Fixture::new(vec![Ok(Batch {bars:[(ts,candle(ts,100.0))].into(), received_at: Some(r.as_of), row_received: [(ts, r.as_of)].into(), ..Default::default()})]);
     let forming=read(root.root(),&r,&mut p).await.unwrap();
     assert_eq!(forming.bars[0].state,PeriodState::Forming);
     assert!(forming.bars[0].current_bar);
     assert_eq!(load(&root.path(&r.key),&r.key).unwrap().unwrap().bars,vec![candle(ts,100.0)]);
     r.as_of="2026-10-02T21:00:00Z".parse().unwrap();
-    let mut p=Fixture::new(vec![Ok(Batch {bars:[(ts,candle(ts,200.0))].into(), received_at: Some(r.as_of), ..Default::default()})]);
+    let mut unclocked = Fixture::new(vec![Ok(Batch {
+        bars: [(ts, candle(ts, 100.0))].into(),
+        received_at: Some(r.as_of),
+        ..Default::default()
+    })]);
+    let unknown = read(root.root(), &r, &mut unclocked).await.unwrap();
+    assert_eq!(unknown.bars[0].bar_observed_at, None);
+    assert_eq!(unknown.bars[0].state, PeriodState::Forming);
+    let mut p=Fixture::new(vec![Ok(Batch {bars:[(ts,candle(ts,200.0))].into(), received_at: Some(r.as_of), row_received: [(ts, r.as_of)].into(), ..Default::default()})]);
     let closed=read(root.root(),&r,&mut p).await.unwrap();
     assert_eq!(closed.bars.len(),1);
     assert_eq!(closed.bars[0].state,PeriodState::Closed);
@@ -1063,9 +1067,7 @@ async fn review_forward_range_requeries_saved_anchors() {
         ) -> std::result::Result<Batch, Failure> {
             self.requests.push(r.clone());
             *calls += 1;
-            let mut batch = full(&self.root, r);
-            batch.row_received = batch.bars.keys().map(|ts| (*ts, r.as_of)).collect();
-            Ok(batch)
+            Ok(full(&self.root, r))
         }
     }
     let root = FixtureRoot::new();
@@ -2060,7 +2062,9 @@ async fn live4_krx_provider_values_survive_legacy_finality_version() {
     assert!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars.iter().any(|b| b.ts == latest));
     r.as_of = "2026-10-26T11:10:00Z".parse().unwrap();
     let mut stale = full(root.root(), &r);
-    stale.received_at = Some("2026-10-26T11:09:59Z".parse().unwrap());
+    let receipt = "2026-10-26T11:09:59Z".parse().unwrap();
+    stale.received_at = Some(receipt);
+    stale.row_received = stale.bars.keys().map(|ts| (*ts, receipt)).collect();
     let mut p = Fixture::new(vec![Ok(stale)]);
     let unchanged = read(root.root(), &r, &mut p).await.unwrap();
     assert_eq!(unchanged.bars.last().unwrap().state, PeriodState::Closed);

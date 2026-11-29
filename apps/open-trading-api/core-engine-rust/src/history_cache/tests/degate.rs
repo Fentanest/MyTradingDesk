@@ -277,7 +277,7 @@ async fn degate_calendar_import_failure_does_not_propagate_to_history() {
     assert!(crate::wts_calendar::load(root.root()).is_err());
     let mut r = request("M"); r.from = "2026-09-01".parse().unwrap(); r.min_bars = 1;
     let candle = Candle::new("2026-09-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp(),20.0,31.0,19.0,30.0,3.0);
-    let mut p = Fixture::new(vec![Ok(Batch { bars: [(candle.ts,candle)].into(), received_at: Some(r.as_of), ..Default::default() })]);
+    let mut p = Fixture::new(vec![Ok(Batch { bars: [(candle.ts,candle)].into(), received_at: Some(r.as_of), row_received: [(candle.ts, r.as_of)].into(), ..Default::default() })]);
     let response = read(root.root(), &r, &mut p).await.unwrap();
     assert_eq!(response.provider_calls, 1);
     assert!(response.verified);
