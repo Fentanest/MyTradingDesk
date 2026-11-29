@@ -72,6 +72,15 @@ pub(crate) fn calendar_bucket_key(ts: i64, signal_timeframe: &str) -> Option<(i3
     }
 }
 
+/// Epoch-aligned start timestamp of the `minutes`-minute bucket containing `ts`.
+pub fn minute_bucket_start(ts: i64, minutes: u32) -> i64 {
+    if minutes <= 1 {
+        return ts;
+    }
+    let width = minutes as i64 * 60;
+    ts.div_euclid(width) * width
+}
+
 /// Aggregate 1-minute bars into `minutes`-minute bars, bucketing by the bar `ts`
 /// using epoch-aligned buckets, exactly as the pre-split store reader did.
 /// Input must be sorted ascending by `ts`. `minutes<=1` returns a copy unchanged.
@@ -84,10 +93,9 @@ pub fn aggregate_minute_bars(
     if minutes <= 1 || bars.is_empty() {
         return bars.to_vec();
     }
-    let width = minutes as i64 * 60;
     let mut out: Vec<crate::candle::Candle> = Vec::new();
     for c in bars {
-        let bucket = c.ts.div_euclid(width) * width;
+        let bucket = minute_bucket_start(c.ts, minutes);
         match out.last_mut() {
             Some(b) if b.ts == bucket => {
                 if c.volume > 0.0 {

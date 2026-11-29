@@ -24,10 +24,10 @@ func TestTrendSnapshotReportsSkippedOnlyWhileAxisOpen(t *testing.T) {
 	openAt := time.Date(2026, 11, 10, 1, 0, 0, 0, time.UTC)    // 화 10:00 KST
 	closedAt := time.Date(2026, 11, 10, 11, 0, 0, 0, time.UTC) // 화 20:00 KST (NXT 마감)
 	// 000660 은 버스에 없어 건너뛰고, 005930 은 기록된다.
-	fresh := marketdata.Quote{Present: true, Price: 70000, RecvTs: time.Now().UnixMilli()}
-	batchCache := map[string]trendBatchResult{"domestic|J|005930,000660": {quotes: map[string]marketdata.Quote{"005930": fresh}}}
+	fresh := marketdata.Quote{Present: true, Price: 70000, RecvTs: openAt.UnixMilli()}
+	batchCache := map[string]trendBatchResult{"domestic|005930,000660": {quotes: map[string]marketdata.Quote{"005930": fresh}}}
 	entries := map[string]trendSeriesEntry{"005930": {symbol: "A005930"}, "000660": {symbol: "A000660"}}
-	if err := r.recordTrendBatch("u", "prod", "domestic", "regular", "domestic|J|005930,000660", []string{"005930", "000660"}, entries,
+	if err := r.recordTrendBatch(openAt, "u", "prod", "domestic", "regular", "domestic|005930,000660", []string{"005930", "000660"}, entries,
 		[]trendRecordTarget{{session: "regular", date: "2026-11-10"}}, "", nil, batchCache); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestTrendSnapshotReportsSkipEvenWithTwoPoints(t *testing.T) {
 	r.config[trendConfigKey("u", "prod")] = marketTrendWatchlistConfig{Domestic: []DomesticTrendWatchlistEntry{{Code: "005930"}}}
 	now := time.Date(2026, 11, 10, 1, 0, 0, 0, time.UTC)
 	for _, at := range []time.Time{now.Add(-time.Minute), now.Add(-30 * time.Second)} {
-		if err := r.appendSeriesPoint("u", "prod", "domestic", "regular", "A005930", "", "", "2026-11-10", at, 70000); err != nil {
+		if err := r.appendSeriesPoint("u", "prod", "domestic", "regular", "A005930", "", "", "2026-11-10", at, 70000, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -156,7 +156,7 @@ func TestHealthyReceiverWithoutTargetSubscriptionEvidenceIsNotWaiting(t *testing
 	r := &MarketTrendRecorder{deps: &Deps{}, root: t.TempDir(), config: map[string]marketTrendWatchlistConfig{}, cache: map[string]marketTrendSeriesFile{}}
 	r.config[trendConfigKey("u", "prod")] = marketTrendWatchlistConfig{Domestic: []DomesticTrendWatchlistEntry{{Code: "005930"}}}
 	for _, at := range []time.Time{now.Add(-time.Minute), now.Add(-30 * time.Second)} {
-		if err := r.appendSeriesPoint("u", "prod", "domestic", "regular", "A005930", "", "", "2026-11-10", at, 70000); err != nil {
+		if err := r.appendSeriesPoint("u", "prod", "domestic", "regular", "A005930", "", "", "2026-11-10", at, 70000, ""); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -304,3 +304,44 @@ test("same-price observations do not borrow another axis's change",()=>{
  store.applySnapshots([snapshot({axis:'J',price:71000,change:null,changeRate:null})],'J','open',key);
  assert.equal(store.getSnapshot().byCode['005930'].axis,'J');assert.equal(store.getSnapshot().byCode['005930'].change,null);assert.equal(store.getSnapshot().byCode['005930'].changeRate,null);
 });
+
+test("polls correct the prior close on the same displayed and latest observation", () => {
+  const store = createQuoteOnlyStore();
+  const key = "kr:UN:closed:2026-11-27:035420";
+  store.reset(key);
+  const old = snapshot({
+    code: "035420", axis: "UN", price: 164000, priceDate: "2026-11-27",
+    quotedAt: Date.parse("2026-11-27T10:59:59Z"), referenceTradingDate: "2026-11-27",
+    previousClose: 172500, previousCloseDate: "2026-11-13", change: -8500, changeRate: -4.93,
+  });
+  const fresh = { ...old, previousClose: 160200, previousCloseDate: "2026-11-26", change: 3800, changeRate: 2.37 };
+  const apply = (quote: DeskLiveQuoteSnapshot) => store.applySnapshots([quote], "UN", "closed", key);
+  const check = (base: number, rate: number) => {
+    for (const quotes of [store.getSnapshot().displayByCode, store.getSnapshot().byCode]) {
+      const quote = quotes?.["035420"];
+      assert.ok(quote);
+      assert.equal(quote.axis, "UN");
+      assert.equal(quote.quotedAt, old.quotedAt);
+      assert.equal(quote.price, 164000);
+      assert.equal(quote.previousClose, base);
+      assert.equal(quote.previousCloseDate, "2026-11-26");
+      assert.equal(quote.changeRate, rate);
+    }
+  };
+  apply(old);
+  apply(fresh);
+  check(160200, 2.37);
+  apply(old);
+  apply({ ...fresh, axis: "J", previousClose: 161000, changeRate: 1.86 });
+  check(160200, 2.37);
+  apply({ ...fresh, previousClose: 160000, change: 4000, changeRate: 2.5 });
+  check(160000, 2.5);
+
+  store.reset(key);
+  // Use an empty slot so the second snapshot supplies the missing basis.
+  const sparse = { ...old, code: "035421", previousClose: null, previousCloseDate: undefined, change: null, changeRate: null };
+  apply(sparse);
+  apply({ ...sparse, previousClose: 160200, change: 3800, changeRate: 2.37 });
+  assert.equal(store.getSnapshot().byCode["035421"].previousClose, 160200);
+  assert.equal(store.getSnapshot().displayByCode?.["035421"]?.changeRate, 2.37);
+});

@@ -14,6 +14,7 @@ mod first502_r2;
 mod degate;
 mod observation_clock;
 mod after_window_read;
+mod provider_received;
 
 #[tokio::test]
 async fn live2_f3_period_window_keeps_two_anchors_and_real_gaps() {

@@ -20,6 +20,12 @@ fn candle(row: &Value) -> Candle {
     )
 }
 
+/// Value-only view for the price-contribution tests; the missing-month count has its own test.
+fn received_years(rows: &[Candle]) -> Result<Vec<Candle>, String> {
+    super::received_years(rows, (2100, 1))
+        .map(|years| years.into_iter().map(|(candle, _)| candle).collect())
+}
+
 fn request() -> Request {
     Request {
         key: Key {
@@ -334,6 +340,7 @@ async fn actual_empty_fetch_failure_and_partial_failure_preserve_received_facts(
             if self.transport { return Err(provider::Failure { health: Health::QueryFailed, reason: "fixture_query_failed" }); }
             Ok(provider::Batch {
                 bars: self.rows.iter().map(|c| (c.ts, *c)).collect(),
+                row_received: self.rows.iter().map(|c| (c.ts, "2026-09-04T01:00:00Z".parse().unwrap())).collect(),
                 failure: self.failure.then_some(provider::Failure { health: Health::QueryFailed, reason: "fixture_query_failed" }),
                 ..Default::default()
             })
@@ -354,4 +361,49 @@ async fn actual_empty_fetch_failure_and_partial_failure_preserve_received_facts(
     assert_eq!(partial.health, Health::QueryFailed);
     assert_eq!(partial.reason.as_deref(), Some("fixture_query_failed"));
     assert!(!partial.verified);
+    assert!(partial.bars.iter().all(|b| b.provider_received), "the bar received before the failure is a real observation");
+    assert_eq!(partial.latest_received.as_ref().map(|l| l.ts), partial.bars.last().map(|b| b.candle.ts));
+}
+
+/// A year built from fewer months than expected must say so: its slot is Gap
+/// (the bar stays visible), while a complete year stays healthy. The request has no
+/// evidence of when a series began, so months before the first received month are
+/// missing too (a half-year series is not reported as a complete year).
+#[tokio::test]
+async fn year_built_from_missing_months_is_reported_partial() {
+    let _guard = lock_owner_tests();
+    let month = |y: i32, m: u32| Candle::new(Utc.with_ymd_and_hms(y, m, 1, 0, 0, 0).unwrap().timestamp(), 100.0, 110.0, 90.0, 105.0, 1.0);
+    // 2021: only July..December (no start evidence: 6 missing); 2022: complete;
+    // 2023: April and May missing; 2024: as_of is June, June missing.
+    let mut rows: Vec<_> = (7..=12).map(|m| month(2021, m)).collect();
+    rows.extend((1..=12).map(|m| month(2022, m)));
+    rows.extend((1..=12).filter(|m| *m != 4 && *m != 5).map(|m| month(2023, m)));
+    rows.extend((1..=5).map(|m| month(2024, m)));
+    let mut r = request();
+    r.from = "2021-01-01".parse().unwrap();
+    r.as_of = "2024-06-20T12:00:00Z".parse().unwrap();
+    let years = super::received_years(&rows, super::local_year_month(r.as_of, chrono_tz::America::New_York)).unwrap();
+    assert_eq!(years.iter().map(|(_, missing)| *missing).collect::<Vec<_>>(), vec![6, 0, 2, 1]);
+    let mut p = MonthlyFixture { rows, verified: true };
+    let response = read(&r, &mut p).await.unwrap();
+    assert_eq!(response.bars.len(), 4, "received years are never dropped");
+    assert_eq!(
+        response.continuity.iter().map(|c| c.state).collect::<Vec<_>>(),
+        vec![Health::Gap, Health::Healthy, Health::Gap, Health::Gap]
+    );
+}
+
+/// The current month is the market-local month: 2026-11-01T00:00Z is still
+/// October 31 20:00 in New York, so a full January..October series is complete.
+#[tokio::test]
+async fn expected_months_follow_the_market_local_month_not_utc() {
+    let _guard = lock_owner_tests();
+    let month = |m: u32| Candle::new(Utc.with_ymd_and_hms(2026, m, 1, 0, 0, 0).unwrap().timestamp(), 100.0, 110.0, 90.0, 105.0, 1.0);
+    let rows: Vec<_> = (1..=10).map(month).collect();
+    let as_of: DateTime<Utc> = "2026-11-01T00:00:00Z".parse().unwrap();
+    let ny = super::received_years(&rows, super::local_year_month(as_of, chrono_tz::America::New_York)).unwrap();
+    assert_eq!(ny.iter().map(|(_, m)| *m).collect::<Vec<_>>(), vec![0]);
+    // The same function with a zone already in November expects November.
+    let seoul = super::received_years(&rows, super::local_year_month(as_of, chrono_tz::Asia::Seoul)).unwrap();
+    assert_eq!(seoul.iter().map(|(_, m)| *m).collect::<Vec<_>>(), vec![1]);
 }
