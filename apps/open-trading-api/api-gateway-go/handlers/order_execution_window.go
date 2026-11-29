@@ -13,6 +13,16 @@ import (
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/ussession"
 )
 
+// This is the signed upper bound before the adapter resolves its exact venue.
+// The transport must still check the narrower, calendar-owned window.
+func (b trustedInputBounds) checkDecision(now time.Time) error {
+	if b.Reason != orderguard.DecisionInput || b.SessionEnd <= 0 || b.InputEnd <= 0 {
+		return orderguard.InputUnavailable()
+	}
+	window := orderguard.ExecutionWindow{StartUTC: 1, EndUTC: b.SessionEnd}.WithInputValidity(b.InputEnd)
+	return window.Check(now)
+}
+
 // orderWindowContext is the calendar-owning admission boundary, shared by all
 // gateway adapters. The browser supplies order intent, never window timestamps.
 func orderWindowContext(c *fiber.Ctx, d *Deps, provider, market, venue, kind string, op orderguard.Operation) (context.Context, error) {
@@ -32,6 +42,11 @@ func orderWindowContext(c *fiber.Ctx, d *Deps, provider, market, venue, kind str
 	}
 	if d == nil || d.OrderAuthority == nil {
 		return nil, orderguard.SessionUnavailable()
+	}
+	if bounded && bounds.Reason == orderguard.DecisionInput {
+		if err := bounds.checkDecision(n18Now(d)); err != nil {
+			return nil, err
+		}
 	}
 	w, err := d.OrderAuthority.executionWindow(provider, market, venue, kind, op, n18Now(d))
 	if err != nil {

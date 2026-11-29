@@ -77,6 +77,7 @@ GROUPS = {
         "api-gateway-go/handlers/order_response_evidence_test.go",
         "api-gateway-go/handlers/order_review_fixes_test.go",
         "api-gateway-go/handlers/order_input_internal_test.go",
+        "api-gateway-go/handlers/order_input_kis_test.go",
         "api-gateway-go/kis/order_response_regression_test.go",
         "api-gateway-go/kiwoom/order_no_retry_test.go",
         "api-gateway-go/kiwoom/restore_r6_session_end_test.go",

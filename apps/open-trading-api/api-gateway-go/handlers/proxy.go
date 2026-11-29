@@ -112,6 +112,13 @@ func callJSONWithAuthMutate(
 	req.Header.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSON)
 
 	if hasProof && path == "/api/orders/proxy" {
+		bounds, ok := c.Locals(orderInputKey{}).(trustedInputBounds)
+		if !ok {
+			return 0, nil, "", orderguard.InputUnavailable()
+		}
+		if err := bounds.checkDecision(n18Now(d)); err != nil {
+			return 0, nil, "", err
+		}
 		orderguard.MarkSubmissionDispatched(c.UserContext())
 	}
 	resp, err := http.DefaultClient.Do(req)
@@ -251,6 +258,10 @@ func proxyPostTR(d *Deps, apiURL string, trID TRID) fiber.Handler {
 				Message:    err.Error(),
 				Request:    requestSnapshot,
 			})
+			var denial *orderguard.Denial
+			if errors.As(err, &denial) {
+				return n18Error(c, denial)
+			}
 			return mutateErrJSON(c, err)
 		}
 		respBody = normalizeMutationPayloadBytes(respBody, statusCode, traceID)

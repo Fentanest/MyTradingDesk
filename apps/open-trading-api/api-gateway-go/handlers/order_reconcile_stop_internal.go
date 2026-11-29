@@ -775,7 +775,7 @@ func (s stopLedger) register(cmd stopCommand, now time.Time) error {
 		cancel, err := s.read(cmd.CancelOperationID)
 		if err != nil || cancel.Command.Scope != cmd.Scope || cancel.Command.Purpose != orderguard.DependentStopCancel ||
 			!stopObservationMatches(cancel.Observation, cmd.OwnerAck) || cancel.Command.InputEnd == nil ||
-			*cancel.Command.InputEnd != *cmd.InputEnd ||
+			*cmd.InputEnd > *cancel.Command.InputEnd ||
 			(cancel.ExitOperation != "" && cancel.ExitOperation != cmd.OperationID) {
 			return errors.New("unverified stop owner accounting or prior exit")
 		}

@@ -354,10 +354,15 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 		if orderguard.StrictJSON(envelope.Order) != nil || !bytes.HasPrefix(bytes.TrimSpace(envelope.Order), []byte("{")) {
 			return reject("order_input_unavailable", "주문 판정 입력의 유효 시각을 확인할 수 없어 전송하지 않았습니다")
 		}
+		bounds := trustedInputBounds{envelope.SessionEnd, envelope.InputEnd, envelope.Reason}
 		switch envelope.Reason {
 		case orderguard.DecisionInput:
-			if envelope.SessionEnd <= 0 || envelope.InputEnd <= 0 {
-				return reject("order_input_unavailable", "주문 판정 입력의 유효 시각을 확인할 수 없어 전송하지 않았습니다")
+			if err := bounds.checkDecision(n18Now(d)); err != nil {
+				var denial *orderguard.Denial
+				if errors.As(err, &denial) {
+					return reject(denial.Code, denial.Message)
+				}
+				return inputUnknown(c, 503, "order_input_evidence_unavailable")
 			}
 		case orderguard.DependentStopCancel, "orphan_cancel":
 			if envelope.Provider != "kiwoom" || envelope.Market != "kr" || envelope.OperationID == "" ||
@@ -395,7 +400,7 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 		ctx := orderguard.WithSubmissionState(c.UserContext(), state)
 		ctx = orderguard.WithSubmissionID(ctx, "watchbot-"+orderguard.Digest([]byte(envelope.RequestID)))
 		c.SetUserContext(ctx)
-		c.Locals(orderInputKey{}, trustedInputBounds{envelope.SessionEnd, envelope.InputEnd, envelope.Reason})
+		c.Locals(orderInputKey{}, bounds)
 		if envelope.Provider == "kis" {
 			c.Locals(orderInputRoundtripKey{}, orderInputRoundtrip{base64.StdEncoding.EncodeToString(raw), signature})
 		}
@@ -430,8 +435,22 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 		var body map[string]any
 		if json.Unmarshal(c.Response().Body(), &body) == nil && (c.Response().StatusCode() >= 400 || body["status"] == "error" || body["status"] == "blocked") {
 			if !state.Dispatched.Load() {
-				body["sent"] = false
-				body["phase"] = "admission_rejected"
+				code := asString(body["code"])
+				if code == "" {
+					code = asString(body["error_code"])
+				}
+				if code == "" {
+					code = "order_input_admission_rejected"
+				}
+				message := asString(body["message"])
+				if message == "" {
+					message = "주문 전송 전 점검에서 중단했습니다"
+				}
+				_ = c.Status(c.Response().StatusCode()).JSON(fiber.Map{
+					"status": "error", "sent": false, "blocked": true,
+					"phase": "admission_rejected", "code": code, "message": message,
+				})
+				return finish()
 			} else if _, exists := body["sent"]; !exists {
 				body["sent"] = nil
 				if _, kisProof := c.Locals(orderInputRoundtripKey{}).(orderInputRoundtrip); kisProof {
