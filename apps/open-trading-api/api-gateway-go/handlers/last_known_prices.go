@@ -732,6 +732,17 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 	if regularClosed {
 		regularScope, _ = lastKnownClosedSessionAt(d, market, axis, now)
 	}
+	admitPrice := func(q lastKnownPriceDTO) bool {
+		if !regularClosed {
+			return true
+		}
+		if regularScope.end.IsZero() {
+			// An incomplete calendar can still leave a timed same-axis
+			// observation available. It cannot certify a closing print.
+			return q.QuoteAxis == axis && q.QuotedAt != nil
+		}
+		return lastKnownOwnClosedValue(q, market, axis, regularScope)
+	}
 	dailyAxis := map[string]string{"kr": axis, "us": "regular"}[market]
 	var selected *lastKnownPriceDTO
 	open, known := lastKnownAxisContinuousState(d, market, axis, now)
@@ -782,7 +793,7 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 			value.Source = "feed_snapshot"
 			value.StaleReason = "last_observation"
 		}
-		if !regularClosed || lastKnownOwnClosedValue(value, market, axis, regularScope) {
+		if admitPrice(value) {
 			liveValue = &value
 		}
 	}
@@ -844,7 +855,7 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 				if valid && durable.PreviousClose != nil && finiteQuoteNumber(*durable.PreviousClose) && lastKnownReferenceTradingDate(durable) == durable.PriceDate && !(durable.Market == "us" && durable.QuoteAxis == "daytime") {
 					brokerBases[durable.PriceDate] = *durable.PreviousClose
 				}
-				if valid && (!regularClosed || lastKnownOwnClosedValue(durable, market, axis, regularScope)) &&
+				if valid && admitPrice(durable) &&
 					(selected == nil || after(durable, *selected)) {
 					if selected != nil {
 						durable.regularBars = selected.regularBars
@@ -881,6 +892,9 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		}
 	}
 	lastKnownApplyRequestMetadata(d, selected, market, axis, now)
+	if regularClosed && selected.Source != "daily_close" && dailyCloseReason == "" {
+		dailyCloseReason = "regular_close_unavailable"
+	}
 	selected.QueryFailed = readFailed || selected.QueryFailed || state.failed || ctx.Err() != nil || lastKnownDailyLookupFailed(dailyCloseReason)
 	selected.DisplayOnly = true
 	selected.DailyCloseReason = dailyCloseReason

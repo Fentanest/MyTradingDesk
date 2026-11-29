@@ -37,7 +37,7 @@ func TestW8BatchAndSingleShareOfficialCloseCache(t *testing.T) {
 	app.Get("/price/:code", marketQuotePriceLSFirst(deps))
 	codes := "005930,009150,035420,079550,086520,000660"
 	for _, path := range []string{"/prices?codes=" + codes, "/prices?codes=" + codes, "/price/005930?unused=1"} {
-		response, err := app.Test(httptest.NewRequest("GET", path+"&market=J&include_stale=true", nil), testWaitLimitMS(t))
+		response, err := app.Test(httptest.NewRequest("GET", path+"&market=NX&include_stale=true", nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}

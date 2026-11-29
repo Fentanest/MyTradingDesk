@@ -191,6 +191,15 @@ func TestClosedAxisFinalityUnaffectedByOpenAxisLookup(t *testing.T) {
 			before := f.general.Load()
 			d.OrderAuthority.Now = func() time.Time { return now }
 			v := selectLastKnownPriceFromRecords(context.Background(), d, "kr", "krx", "005930", marketdata.Quote{}, now, nil, nil, true)
+			if step > 0 {
+				acquired := f.general.Load()
+				rows, ok := lastKnownTradedSnapshot(context.Background(), d, "kr", "krx", "005930", "D", "", now)
+				if !ok || len(rows.Bars) == 0 ||
+					rows.Bars[len(rows.Bars)-1].State != "Closed" || rows.Bars[len(rows.Bars)-1].Candle.Close != 208000 ||
+					f.general.Load() != acquired {
+					t.Fatalf("closed D cache did not keep its settled price: %+v queries=%d", rows, f.general.Load()-acquired)
+				}
+			}
 			raw, _ := json.Marshal(v)
 			out, added = append(out, string(raw)), append(added, f.general.Load()-before)
 		}
@@ -203,20 +212,22 @@ func TestClosedAxisFinalityUnaffectedByOpenAxisLookup(t *testing.T) {
 			t.Errorf("step %v: closed tab alone %s (queries %d) vs after an open-axis lookup %s (queries %d)", steps[i], alone[i], aloneQueries[i], after[i], afterQueries[i])
 		}
 	}
-	// The finality contract itself: no query before the boundary, a refresh
-	// after it giving the Closed value, then reuse.
+	// The daily finality cache still refreshes after the boundary and reuses
+	// that result. A finalized daily value alone cannot prove the KRX close.
 	var refreshed, reused lastKnownPriceDTO
 	_ = json.Unmarshal([]byte(alone[1]), &refreshed)
 	_ = json.Unmarshal([]byte(alone[2]), &reused)
-	if aloneQueries[0] != 0 || aloneQueries[1] == 0 || aloneQueries[2] != 0 || refreshed.Price == nil || *refreshed.Price != 208000 || refreshed.Source != "daily_close" || refreshed.QueryFailed || reused.Price == nil || *reused.Price != 208000 {
+	if aloneQueries[0] != 0 || aloneQueries[1] == 0 || aloneQueries[2] != 0 ||
+		refreshed.Price != nil || refreshed.Source != "unavailable" || refreshed.QueryFailed ||
+		refreshed.DailyCloseReason != "regular_close_unavailable" || reused.Price != nil || reused.QueryFailed {
 		t.Errorf("finality sequence: %v queries %v", alone, aloneQueries)
 	}
 }
 
 // A failed normal daily query is reported and never kept on both paths: the
 // open-axis confirmed lookup and the closed-axis finality refresh, for a
-// transport/HTTP failure and a provider-failure health answer alike. The stored
-// value stays visible on the closed tab.
+// transport/HTTP failure and a provider-failure health answer alike. The KRX
+// card does not turn its stored provisional daily value into a closing print.
 func TestDailyFailureDeliveredAlikeOnOpenAndClosedPaths(t *testing.T) {
 	for _, mode := range []string{"http", "health"} {
 		t.Run(mode, func(t *testing.T) {
@@ -239,7 +250,7 @@ func TestDailyFailureDeliveredAlikeOnOpenAndClosedPaths(t *testing.T) {
 				now := boundary.Add(time.Duration(poll+1) * time.Minute)
 				d.OrderAuthority.Now = func() time.Time { return now }
 				v := selectLastKnownPriceFromRecords(context.Background(), d, "kr", "krx", "005930", marketdata.Quote{}, now, nil, nil, true)
-				if !v.QueryFailed || v.Price == nil || *v.Price != 206500 || f.general.Load() == before {
+				if !v.QueryFailed || v.Price != nil || v.DailyCloseReason != "regular_close_unavailable" || f.general.Load() == before {
 					raw, _ := json.Marshal(v)
 					t.Fatalf("closed poll %d: queries=%d %s", poll, f.general.Load()-before, raw)
 				}

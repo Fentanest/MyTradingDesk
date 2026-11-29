@@ -109,8 +109,8 @@ func f2JSON(t *testing.T, app *fiber.App, path string) (int, map[string]any) {
 	return resp.StatusCode, out
 }
 
-// W6: the official bootstrap close is independent of unavailable or different minute evidence.
-func TestSWP12F2MissingRegularCloseRetainsDailyValue(t *testing.T) {
+// The NXT bootstrap retains the official daily value independently of minute evidence.
+func TestSWP12F2NXTRetainsDailyValueWithoutMinuteEvidence(t *testing.T) {
 	day := time.Date(2026, 10, 20, 0, 0, 0, 0, kstZone)
 	minuteCalls := 0
 	quotedEvidence := false
@@ -147,7 +147,7 @@ func TestSWP12F2MissingRegularCloseRetainsDailyValue(t *testing.T) {
 		now := day.Add(time.Duration(minutes) * time.Minute)
 		deps.OrderAuthority.Now = func() time.Time { return now }
 		for _, path := range []string{"/prices?codes=009150", "/price/009150?x=1"} {
-			status, out := f2JSON(t, app, path+"&market=J&include_stale=true")
+			status, out := f2JSON(t, app, path+"&market=NX&include_stale=true")
 			row := out["data"]
 			if row == nil {
 				row = out["quotes"].([]any)[0]

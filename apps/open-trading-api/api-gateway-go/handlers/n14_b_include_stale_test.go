@@ -196,6 +196,12 @@ func TestN14BClosedDomesticAxesPreferTheirConfirmedDailyClose(t *testing.T) {
 	}}
 	for _, tc := range []struct{ market, venue string }{{"J", "krx"}, {"NX", "nxt"}, {"UN", "unified"}} {
 		quote := n14BQuote(t, n14BRequest(t, deps, "/api/markets/realtime/prices?codes=005930&market=kr&venue="+tc.venue+"&include_stale=true"))
+		if tc.venue == "krx" {
+			if quote["price"] != nil || quote["source"] != "unavailable" || quote["daily_close_reason"] != "regular_close_unavailable" {
+				t.Fatalf("untimed KRX daily row promoted to the regular close: %#v", quote)
+			}
+			continue
+		}
 		if quote["kind"] != "snapshot" || quote["source"] != "daily_close" || quote["quote_axis"] != tc.venue || quote["price_date"] != "2026-09-18" || quote["quoted_at"] != nil || quote["price"] != prices[tc.venue] {
 			t.Fatalf("%s daily close mismatch: %#v", tc.market, quote)
 		}
