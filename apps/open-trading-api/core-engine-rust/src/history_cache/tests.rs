@@ -1484,6 +1484,7 @@ async fn split_p3b_f1_b1_calendar_horizon() {
             .and_utc()
             .timestamp();
         b.bars.insert(old_ts, candle(old_ts, 88.0));
+        b.row_received.insert(old_ts, r.as_of);
         let mut provider = Fixture::new(vec![Ok(b)]);
         let response = read_for_consumer(root.root(), &r, &mut provider, true)
             .await
@@ -1620,6 +1621,7 @@ async fn split_p3b_f4_b1_calendar_prefix_and_progress() {
     for i in 0..2048 {
         let ts = prefix_end - i * 60;
         batch.bars.insert(ts, candle(ts, 123.0));
+        batch.row_received.insert(ts, r.as_of);
     }
     let received: Vec<_> = batch.bars.values().copied().collect();
     let mut all=received.clone();
@@ -2085,6 +2087,7 @@ async fn live4_krx_provider_values_survive_legacy_finality_version() {
     let mut older = full(root.root(), &r);
     let ts = r.from.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
     older.bars.insert(ts, candle(ts, 90.));
+    older.row_received.insert(ts, r.as_of);
     // A failure with no received rows does not persist a synthetic pending
     // cursor. The recovery therefore reads the complete requested range once.
     let mut p = Fixture::new(vec![Ok(older)]);
