@@ -12,7 +12,7 @@ mod minute_display;
 pub(crate) mod traded_snapshot;
 use minute_display::MinuteDisplayInput;
 mod ownership;
-pub(crate) use ownership::reserve_observation_epoch;
+pub(crate) use ownership::{log_epoch_reservation_failure_once, reserve_observation_epoch};
 pub(crate) mod control;
 mod finality;
 pub(crate) mod display_acquisition;
@@ -270,6 +270,9 @@ pub struct Response {
     pub latest_received: Option<LatestReceived>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub observation_revision: Option<ObservationRevision>,
+    /// Diagnostic for internal consumers only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation_revision_error: Option<String>,
     pub priority: &'static str,
 }
 #[derive(Clone, Deserialize, Serialize)]
@@ -526,6 +529,7 @@ impl Response {
             provider_calls: 0,
             latest_received: None,
             observation_revision: None,
+            observation_revision_error: None,
             priority: if r.key.market == "kr" {
                 "prod_collection_share"
             } else {
@@ -753,16 +757,9 @@ async fn read_with_intent<P: provider::Provider>(
             match ownership::next_observation_revision(root) {
                 Ok(rev) => response.observation_revision = Some(rev),
                 Err(err) => {
-                    tracing::error!(
-                        root,
-                        symbol = %request.key.symbol,
-                        timeframe = %request.key.timeframe,
-                        %err,
-                        "observation revision reservation failed; leaving revision unset"
-                    );
-                    if response.reason.is_none() {
-                        response.reason = Some("observation_revision_unavailable".into());
-                    }
+                    log_epoch_reservation_failure_once(root, "history_read", &err);
+                    response.observation_revision_error =
+                        Some("observation_revision_unavailable".into());
                 }
             }
         }

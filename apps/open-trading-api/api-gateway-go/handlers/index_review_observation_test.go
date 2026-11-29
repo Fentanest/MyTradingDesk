@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -564,10 +566,10 @@ func TestIndexObservationCountCutsOffOnlyTheReceivedRow(t *testing.T) {
 }
 
 // Astra r6 B1·B2: 동일 키의 동시 요청이 역순 완료될 때
-// 1) 기본 경로의 60초 TTL 캐시와 실패 스냅숏이 같은 채택 결정을 공유해 옛 응답으로 되돌아가지 않고,
-// 2) 초 단위 동률 시각에서도 먼저 시작한 요청이 나중 요청을 덮지 않으며,
-// 3) 콜드 history에서 이전 봉 정정이 먼저 도착한 뒤 옛 요청이 늦게 끝나도 A=101 정정을 유지하고
-//    동일한 최신 봉(B=105)만 과거 확인 시각을 되찾는다(최신 봉 값이 다르면 시각을 물려주지 않음).
+//  1. 기본 경로의 60초 TTL 캐시와 실패 스냅숏이 같은 채택 결정을 공유해 옛 응답으로 되돌아가지 않고,
+//  2. 초 단위 동률 시각에서도 먼저 시작한 요청이 나중 요청을 덮지 않으며,
+//  3. 콜드 history에서 이전 봉 정정이 먼저 도착한 뒤 옛 요청이 늦게 끝나도 A=101 정정을 유지하고
+//     동일한 최신 봉(B=105)만 과거 확인 시각을 되찾는다(최신 봉 값이 다르면 시각을 물려주지 않음).
 func TestIndexObservationReorderedResponsesDoNotRevertCorrections(t *testing.T) {
 	cases := []struct {
 		name               string
@@ -1032,10 +1034,13 @@ func TestIndexObservationV2ClockEnrichmentAndIdempotency(t *testing.T) {
 
 			b105 := indexCandle{Ts: obsB.Candle.Ts, Open: 105, High: 105, Low: 105, Close: 105, Volume: 5}
 			r10 := historyObservationInput{
-				snapshot:          indexSnapshot{candles: []any{obsA.Candle, obsB.Candle}, latest: b105},
-				bars:              []chartCacheBar{obsFlag(obsA, true), obsFlag(obsB, true)},
-				rawLatestReceived: &struct{ Ts int64 `json:"ts"`; At string `json:"at"` }{Ts: obsB.Candle.Ts, At: obsT0},
-				rawRevision:       &chartObservationRevision{CoreEpoch: 1, Serial: 10},
+				snapshot: indexSnapshot{candles: []any{obsA.Candle, obsB.Candle}, latest: b105},
+				bars:     []chartCacheBar{obsFlag(obsA, true), obsFlag(obsB, true)},
+				rawLatestReceived: &struct {
+					Ts int64  `json:"ts"`
+					At string `json:"at"`
+				}{Ts: obsB.Candle.Ts, At: obsT0},
+				rawRevision: &chartObservationRevision{CoreEpoch: 1, Serial: 10},
 			}
 			r11 := historyObservationInput{
 				snapshot:    indexSnapshot{candles: []any{obsBar(2, 101).Candle, obsB.Candle}, latest: b105},
@@ -1069,61 +1074,116 @@ func TestIndexObservationV2ClockEnrichmentAndIdempotency(t *testing.T) {
 		}
 	})
 
-	t.Run("no_enrichment_on_different_latest_same_rev_or_old_epoch", func(t *testing.T) {
+	t.Run("older_serial_and_equal_revision_keep_snapshot", func(t *testing.T) {
 		key := marketCacheKey("overseas-index-history", "SPX", "v2-idempotent")
 		resetIndexObservation(key)
 		t.Cleanup(func() { resetIndexObservation(key) })
 
-		b109 := indexCandle{Ts: obsB.Candle.Ts, Open: 109, High: 109, Low: 109, Close: 109, Volume: 5}
-		b105 := indexCandle{Ts: obsB.Candle.Ts, Open: 105, High: 105, Low: 105, Close: 105, Volume: 5}
-		// Seed with r=(2,1) [101, 109]@unknown
-		oSeed := recordHistoryIndexObservation(key, historyObservationInput{
-			snapshot:    indexSnapshot{candles: []any{obsBar(2, 101).Candle, obsBar(3, 109).Candle}, latest: b109},
-			bars:        []chartCacheBar{obsFlag(obsBar(2, 101), true), obsFlag(obsBar(3, 109), false)},
-			rawRevision: &chartObservationRevision{CoreEpoch: 2, Serial: 1},
-		})
-		if !oSeed.wrote || oSeed.observedAt != "" {
-			t.Fatalf("seed: %+v", oSeed)
+		var logs bytes.Buffer
+		writer := log.Writer()
+		log.SetOutput(&logs)
+		defer log.SetOutput(writer)
+
+		b109 := obsBar(3, 109)
+		seed := historyObservationInput{
+			snapshot: indexSnapshot{candles: []any{obsBar(2, 101).Candle, b109.Candle}, latest: indexCandle(b109.Candle)},
+			bars:     []chartCacheBar{obsFlag(obsBar(2, 101), true), obsFlag(b109, true)},
+			rawLatestReceived: &struct {
+				Ts int64  `json:"ts"`
+				At string `json:"at"`
+			}{Ts: b109.Candle.Ts, At: obsT0},
+			rawRevision: &chartObservationRevision{CoreEpoch: 2, Serial: 5},
 		}
-		// Different newest bar (105 != 109) in same epoch -> no enrichment
-		oDiff := recordHistoryIndexObservation(key, historyObservationInput{
-			snapshot:          indexSnapshot{candles: []any{obsA.Candle, obsB.Candle}, latest: b105},
-			bars:              []chartCacheBar{obsFlag(obsA, true), obsFlag(obsB, true)},
-			rawLatestReceived: &struct{ Ts int64 `json:"ts"`; At string `json:"at"` }{Ts: obsB.Candle.Ts, At: obsT0},
-			rawRevision:       &chartObservationRevision{CoreEpoch: 2, Serial: 0}, // invalid rev -> readonly
-		})
-		if oDiff.wrote || oDiff.enriched {
-			t.Fatalf("invalid rev mutated: %+v", oDiff)
+		if o := recordHistoryIndexObservation(key, seed); !o.wrote || o.observedAt != obsT0 {
+			t.Fatalf("seed: %+v", o)
 		}
-		// Older boot epoch (1, 99) with IDENTICAL newest bar 109@T0 -> MUST NOT enrich across boot epochs!
-		oOldEpoch := recordHistoryIndexObservation(key, historyObservationInput{
-			snapshot:          indexSnapshot{candles: []any{obsA.Candle, obsBar(3, 109).Candle}, latest: b109},
-			bars:              []chartCacheBar{obsFlag(obsA, true), obsFlag(obsBar(3, 109), true)},
-			rawLatestReceived: &struct{ Ts int64 `json:"ts"`; At string `json:"at"` }{Ts: obsB.Candle.Ts, At: obsT0},
-			rawRevision:       &chartObservationRevision{CoreEpoch: 1, Serial: 99},
-		})
-		if oOldEpoch.wrote || oOldEpoch.enriched || oOldEpoch.revision != (chartObservationRevision{2, 1}) {
-			t.Fatalf("old boot epoch enriched or overwrote new epoch: %+v", oOldEpoch)
+
+		older := historyObservationInput{
+			snapshot: indexSnapshot{candles: []any{obsA.Candle, obsB.Candle}, latest: indexCandle(obsB.Candle)},
+			bars:     []chartCacheBar{obsFlag(obsA, true), obsFlag(obsB, true)},
+			rawLatestReceived: &struct {
+				Ts int64  `json:"ts"`
+				At string `json:"at"`
+			}{Ts: obsB.Candle.Ts, At: obsT1},
+			rawRevision: &chartObservationRevision{CoreEpoch: 2, Serial: 4},
 		}
-		// Same revision (2, 1) with different array -> contract error, zero second write!
-		oSameRev := recordHistoryIndexObservation(key, historyObservationInput{
-			snapshot:          indexSnapshot{candles: []any{obsA.Candle, obsB.Candle}, latest: b105},
-			bars:              []chartCacheBar{obsFlag(obsA, true), obsFlag(obsB, true)},
-			rawLatestReceived: &struct{ Ts int64 `json:"ts"`; At string `json:"at"` }{Ts: obsB.Candle.Ts, At: obsT1},
-			rawRevision:       &chartObservationRevision{CoreEpoch: 2, Serial: 1},
-		})
-		if oSameRev.wrote || oSameRev.enriched {
-			t.Fatalf("same revision performed second write: %+v", oSameRev)
+		if o := recordHistoryIndexObservation(key, older); o.wrote || o.enriched || o.revision != *seed.rawRevision {
+			t.Fatalf("older serial changed snapshot: %+v", o)
+		}
+
+		conflict := seed
+		conflict.snapshot.candles = []any{obsA.Candle, b109.Candle}
+		conflict.bars = []chartCacheBar{obsFlag(obsA, true), obsFlag(b109, true)}
+		laterEvidence := *seed.rawLatestReceived
+		laterEvidence.At = obsT1
+		conflict.rawLatestReceived = &laterEvidence
+		if o := recordHistoryIndexObservation(key, conflict); o.wrote || o.enriched || o.revision != *seed.rawRevision {
+			t.Fatalf("conflicting duplicate revision changed snapshot: %+v", o)
+		}
+		if lines := strings.TrimSpace(logs.String()); strings.Count(lines, "\n") != 0 ||
+			!strings.Contains(lines, "contract error: duplicate revision (2,5) with differing bars for key="+key) {
+			t.Fatalf("expected one contract warning, got %q", lines)
+		}
+		logs.Reset()
+		if o := recordHistoryIndexObservation(key, seed); o.wrote || o.enriched || logs.Len() != 0 {
+			t.Fatalf("idempotent duplicate: outcome=%+v log=%q", o, logs.String())
 		}
 		down, ok := withLastIndexObservation(key, fiber.Map{})
-		if !ok || down["observed_at"] != nil {
-			t.Fatalf("unexpected final replay: %v", down)
+		if !ok || down["observed_at"] != obsT0 {
+			t.Fatalf("unexpected replay after duplicates: %v", down)
 		}
 		raw, _ := json.Marshal(down)
 		var decoded map[string]any
 		_ = json.Unmarshal(raw, &decoded)
 		obsSame(t, obsCloses(decoded, "display_bars"), 101, 109)
+
+		// The replacement root corrects the earlier bar but did not receive the same newest bar.
+		reset := conflict
+		reset.bars = []chartCacheBar{obsFlag(obsA, true), obsFlag(b109, false)}
+		reset.rawLatestReceived = nil
+		reset.rawRevision = &chartObservationRevision{CoreEpoch: 1, Serial: 1}
+		if o := recordHistoryIndexObservation(key, reset); !o.wrote || o.enriched || o.revision != *reset.rawRevision || o.observedAt != "" {
+			t.Fatalf("epoch reset must replace the snapshot without inheriting the clock: %+v", o)
+		}
+		down, ok = withLastIndexObservation(key, fiber.Map{})
+		if !ok || down["observed_at"] != nil || down["stale_reason"] != "조회 실패 · 마지막 확인 시각 미상" {
+			t.Fatalf("unexpected replay after reset: %v", down)
+		}
+		raw, _ = json.Marshal(down)
+		_ = json.Unmarshal(raw, &decoded)
+		obsSame(t, obsCloses(decoded, "display_bars"), 100, 109)
 	})
+}
+
+func TestIndexObservationRevisionErrorStaysInternal(t *testing.T) {
+	const diagnostic = "observation_revision_unavailable"
+	for _, tc := range []struct {
+		health    string
+		wantStale string
+	}{
+		{"query_failed", "조회 실패 · 마지막 확인 시각 미상"},
+		{"gap", "시세 캐시 미확보: gap"},
+	} {
+		t.Run(tc.health, func(t *testing.T) {
+			read, _ := obsHistory(t, func(_ int, in map[string]any) (int, map[string]any) {
+				out := obsBody(in, tc.health, "", obsFlag(obsA, true))
+				delete(out, "reason")
+				out["observation_revision_error"] = diagnostic
+				return 200, out
+			})
+			var decoded chartCacheResponse
+			wire := `{"health":"` + tc.health + `","observation_revision_error":"` + diagnostic + `"}`
+			if err := json.Unmarshal([]byte(wire), &decoded); err != nil || decoded.ObservationRevisionError != diagnostic {
+				t.Fatalf("internal diagnostic was not decoded: %+v / %v", decoded, err)
+			}
+			if note := chartCacheNote(decoded); note != "시세 캐시 미확보: "+tc.health {
+				t.Fatalf("chart cache note: %q", note)
+			}
+			if status, out := read(); status != 200 || out["stale_reason"] != tc.wantStale || out["observation_revision_error"] != nil {
+				t.Fatalf("public response: status=%d body=%v", status, out)
+			}
+		})
+	}
 }
 
 // Astra v2 표 5번(실제 Rust core-engine + 루프백 중계 + Go 핸들러 종단 시험) 및 7번(코어 재시작·키 격리):
@@ -1131,7 +1191,7 @@ func TestIndexObservationV2ClockEnrichmentAndIdempotency(t *testing.T) {
 // Go 핸들러와 실제 Rust /api/history-cache 사이에 루프백 중계를 두어
 // 1) GW 요청 시작 순서(X 먼저, Y 나중), 2) 코어 permit 확정 순서(Y=101 먼저, X=102 나중),
 // 3) HTTP 응답 방출 순서(Y->X 및 X->Y, 반대 코어 순서 대조 포함)를 독립 제어한다.
-// 이어서 같은 DATA_ROOT로 코어만 재시작해 낮은 serial의 새 core_epoch가 구 부팅 지연 응답을 차단함도 검증한다.
+// 이어서 같은 DATA_ROOT에서의 코어 재기동과 새 DATA_ROOT의 epoch 1 재시작을 검증한다.
 func TestIndexObservationV2RealRustCoreAndGatewayRelay(t *testing.T) {
 	rustDir, err := filepath.Abs("../../core-engine-rust")
 	if err != nil {
@@ -1171,7 +1231,8 @@ func TestIndexObservationV2RealRustCoreAndGatewayRelay(t *testing.T) {
 	// phase 0: seed S0 = [20250902:100, 20250903:105] (t3518 prices are scaled x100)
 	// phase 1: partial receipt A=101 (page 1 has 20250902@1.01 tr_cont=Y, page 2 returns 503)
 	// phase 2: partial receipt A=102 (page 1 has 20250902@1.02 tr_cont=Y, page 2 returns 503)
-	// phase 3: partial receipt A=103 (after core restart)
+	// phase 3: partial receipt A=103 (same data root after core restart)
+	// phase 4: partial receipt A=104 (new data root after core restart)
 	var phase atomic.Int32
 	coord := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req map[string]any
@@ -1201,7 +1262,7 @@ func TestIndexObservationV2RealRustCoreAndGatewayRelay(t *testing.T) {
 			})
 			return
 		}
-		price := map[int32]string{1: "1.01", 2: "1.02", 3: "1.03"}[p]
+		price := map[int32]string{1: "1.01", 2: "1.02", 3: "1.03", 4: "1.04"}[p]
 		json.NewEncoder(w).Encode(map[string]any{
 			"status": 200, "headers": map[string]any{"tr_cont": "Y", "tr_cont_key": "next"},
 			"payload": map[string]any{
@@ -1215,7 +1276,7 @@ func TestIndexObservationV2RealRustCoreAndGatewayRelay(t *testing.T) {
 	}))
 	defer coord.Close()
 
-	startCore := func(name string) (*exec.Cmd, string) {
+	startCore := func(name, dataRoot string) (*exec.Cmd, string) {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -1274,7 +1335,7 @@ func TestIndexObservationV2RealRustCoreAndGatewayRelay(t *testing.T) {
 		return nil, ""
 	}
 
-	coreCmd1, coreURL1 := startCore("core1")
+	coreCmd1, coreURL1 := startCore("core1", dataRoot)
 	var currentCoreURL atomic.Value
 	currentCoreURL.Store(coreURL1)
 
@@ -1293,9 +1354,7 @@ func TestIndexObservationV2RealRustCoreAndGatewayRelay(t *testing.T) {
 	// Run both HTTP response release orders (Y_then_X and X_then_Y) with GW starting X before Y
 	// while relay forwards Y to real Rust core first (phase 1 -> A=101, lower rev) and X second (phase 2 -> A=102, higher rev),
 	// plus the opposite core adoption order control (X forwarded first -> A=102, Y second -> A=101, so A=101 wins).
-	var savedCore1Bytes []byte
-	var seedT0 string
-	for idx, tc := range []struct {
+	for _, tc := range []struct {
 		name           string
 		xAdoptedSecond bool
 		releaseOrder   string
@@ -1359,9 +1418,6 @@ func TestIndexObservationV2RealRustCoreAndGatewayRelay(t *testing.T) {
 					} else {
 						revX = *decoded.ObservationRevision
 					}
-					if idx == 0 {
-						savedCore1Bytes = out
-					}
 					if tc.xAdoptedSecond {
 						close(secondCoreDone)
 					} else {
@@ -1418,7 +1474,7 @@ func TestIndexObservationV2RealRustCoreAndGatewayRelay(t *testing.T) {
 			}
 
 			seed := read()
-			seedT0 = asString(seed["observed_at"])
+			seedT0 := asString(seed["observed_at"])
 			if seedT0 == "" {
 				t.Fatalf("real core seed did not yield observed_at: %v", seed)
 			}
@@ -1471,14 +1527,13 @@ func TestIndexObservationV2RealRustCoreAndGatewayRelay(t *testing.T) {
 		})
 	}
 
-	// Restart core on the SAME dataRoot: epoch increments, serial restarts at 1.
-	// Delayed response from core1 must NOT overwrite core2's snapshot (and different count keys stay isolated).
+	// Restart on the same data root first to obtain an epoch-2 snapshot.
 	_ = coreCmd1.Process.Kill()
 	_, _ = coreCmd1.Process.Wait()
-	_, coreURL2 := startCore("core2")
+	coreCmd2, coreURL2 := startCore("core2", dataRoot)
 	currentCoreURL.Store(coreURL2)
 
-	t.Run("core_restart_new_epoch_beats_delayed_old_boot", func(t *testing.T) {
+	t.Run("core_restart_with_replacement_data_root_restarts_snapshot", func(t *testing.T) {
 		path50 := "/index/SPX?timeframe=1d&count=50&from=20250902&to=20250903"
 		path20 := "/index/SPX?timeframe=1d&count=20&from=20250902&to=20250903"
 		key50 := marketCacheKey("overseas-index-history", "SPX", "1d", "20250902", "20250903", "50")
@@ -1487,29 +1542,29 @@ func TestIndexObservationV2RealRustCoreAndGatewayRelay(t *testing.T) {
 		resetIndexObservation(key20)
 		t.Cleanup(func() { resetIndexObservation(key50); resetIndexObservation(key20) })
 
+		var logs bytes.Buffer
+		writer := log.Writer()
+		log.SetOutput(&logs)
+		defer log.SetOutput(writer)
+
 		var n atomic.Int32
 		relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch n.Add(1) {
+			case 1:
+				phase.Store(0) // A=100, B=105, confirmed newest.
+			case 2:
+				phase.Store(3) // A=103, same epoch and cached B.
+			case 3:
+				phase.Store(4) // Fresh root receives only A=104.
+			default:
+				http.Error(w, "down", http.StatusServiceUnavailable)
+				return
+			}
 			raw, _ := io.ReadAll(r.Body)
-			i := n.Add(1)
+			status, out := forwardToCore(raw)
 			w.Header().Set("Content-Type", "application/json")
-			if i == 1 {
-				phase.Store(3) // A=103 from core2 (core_epoch=2, serial=1)
-				status, out := forwardToCore(raw)
-				w.WriteHeader(status)
-				w.Write(out)
-				return
-			}
-			if i == 2 {
-				// Delayed old-boot response from core1 (core_epoch=1, higher serial, A=102)
-				// Match current request as_of so decoder accepts the delayed wire payload.
-				var reqIn, delayed map[string]any
-				_ = json.Unmarshal(raw, &reqIn)
-				_ = json.Unmarshal(savedCore1Bytes, &delayed)
-				delayed["as_of"] = reqIn["as_of"]
-				json.NewEncoder(w).Encode(delayed)
-				return
-			}
-			http.Error(w, "down", http.StatusServiceUnavailable)
+			w.WriteHeader(status)
+			w.Write(out)
 		}))
 		defer relay.Close()
 
@@ -1526,15 +1581,48 @@ func TestIndexObservationV2RealRustCoreAndGatewayRelay(t *testing.T) {
 			return resp.StatusCode, out
 		}
 
-		read(path50) // core2 writes (epoch=2, serial=1) A=103
-		read(path50) // delayed core1 (epoch=1, higher serial) A=102
-		_, down50 := read(path50)
-		obsSame(t, obsCloses(down50, "display_bars"), 103, 105)
+		status, seed := read(path50)
+		seedAt := asString(seed["observed_at"])
+		if status != 200 || seedAt == "" {
+			t.Fatalf("core2 seed: status=%d body=%v", status, seed)
+		}
+		obsSame(t, obsCloses(seed, "candles"), 100, 105)
+		status, partial := read(path50)
+		if status != 200 || partial["observed_at"] != seedAt {
+			t.Fatalf("core2 partial: status=%d body=%v", status, partial)
+		}
+		obsSame(t, obsCloses(partial, "candles"), 103, 105)
+		indexObservations.Lock()
+		prev := indexObservations.items[key50]
+		indexObservations.Unlock()
+		if prev.revision != (chartObservationRevision{CoreEpoch: 2, Serial: 2}) {
+			t.Fatalf("expected core2 revision (2,2), got %+v", prev.revision)
+		}
+
+		_ = coreCmd2.Process.Kill()
+		_, _ = coreCmd2.Process.Wait()
+		replacementRoot := filepath.Join(tmpDir, "replacement-data")
+		if err := os.Mkdir(replacementRoot, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_, coreURL3 := startCore("core3", replacementRoot)
+		currentCoreURL.Store(coreURL3)
+		status, fresh := read(path50)
+		if status != 200 {
+			t.Fatalf("replacement core: status=%d body=%v", status, fresh)
+		}
+		obsSame(t, obsCloses(fresh, "candles"), 104)
+
+		status, down50 := read(path50)
+		obsSame(t, obsCloses(down50, "display_bars"), 104)
 		indexObservations.Lock()
 		rev50 := indexObservations.items[key50].revision
 		indexObservations.Unlock()
-		if rev50.CoreEpoch < 2 || rev50.Serial != 1 {
-			t.Fatalf("expected core2 epoch>=2 serial=1, got %+v", rev50)
+		if status != 200 || rev50 != (chartObservationRevision{CoreEpoch: 1, Serial: 1}) {
+			t.Fatalf("expected 503 restoration from replacement core (1,1): status=%d rev=%+v body=%v", status, rev50, down50)
+		}
+		if got := strings.Count(logs.String(), "core epoch reset: key="+key50+" prev=(2,2) next=(1,1)"); got != 1 {
+			t.Fatalf("expected one core epoch reset diagnostic, got %d: %q", got, logs.String())
 		}
 		// Different count key must stay isolated (no snapshot copied from count=50).
 		status20, down20 := read(path20)

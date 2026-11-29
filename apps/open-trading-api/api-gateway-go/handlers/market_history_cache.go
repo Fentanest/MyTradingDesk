@@ -56,6 +56,8 @@ type chartCacheResponse struct {
 	// ObservationRevision: monotonic adoption order issued by core inside the coordinate
 	// owner permit when this call adopted at least one received bar into the window.
 	ObservationRevision *chartObservationRevision `json:"observation_revision,omitempty"`
+	// Internal diagnostic, separate from the history reason used in display notes.
+	ObservationRevisionError string `json:"observation_revision_error,omitempty"`
 	// Bars this call received from the provider (stored bars served back are not
 	// counted). Absent from older cores: then only the health tells a failed refresh.
 	ProviderBars *int                   `json:"provider_bars"`

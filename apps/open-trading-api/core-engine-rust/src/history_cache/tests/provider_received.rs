@@ -415,26 +415,35 @@ async fn observation_revision_owner_permit_and_restart_boundaries() {
     assert_eq!(rev_reboot, ObservationRevision { core_epoch: 2, serial: 1 });
     assert!(rev_reboot > ObservationRevision { core_epoch: 1, serial: 5 });
 
-    // 7. Corrupt .observation-epoch fails closed: no revision issued from 0, diagnostic surfaced,
-    //    and corrupt file is NOT overwritten with 0 or 1.
+    // 7. A corrupt epoch fails closed on every attempt and logs once across startup and reads.
     ownership::reset_epoch_cache_for_test(root.root());
     let epoch_file = Path::new(root.root()).join(".observation-epoch");
     std::fs::write(&epoch_file, "corrupt\n").unwrap();
-    let corrupt_out = read_with_intent(
-        root.root(),
-        &r,
-        &mut Fixture::new(vec![Ok(Batch {
-            bars: [(ts_a, c_a), (ts_b, c_b)].into_iter().collect(),
-            row_received: [(ts_a, r.as_of), (ts_b, r.as_of)].into_iter().collect(),
-            ..Batch::default()
-        })]),
-        false,
-        false,
-    )
-    .await
-    .unwrap();
-    assert_eq!(corrupt_out.observation_revision, None);
-    assert_eq!(corrupt_out.reason.as_deref(), Some("observation_revision_unavailable"));
+    let startup_error = ownership::reserve_observation_epoch(root.root()).unwrap_err();
+    assert!(ownership::log_epoch_reservation_failure_once(root.root(), "startup", &startup_error));
+    for _ in 0..2 {
+        let corrupt_out = read_with_intent(
+            root.root(),
+            &r,
+            &mut Fixture::new(vec![Ok(Batch {
+                bars: [(ts_a, c_a), (ts_b, c_b)].into_iter().collect(),
+                row_received: [(ts_a, r.as_of), (ts_b, r.as_of)].into_iter().collect(),
+                ..Batch::default()
+            })]),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(corrupt_out.observation_revision, None);
+        assert_eq!(corrupt_out.reason, None);
+        assert_eq!(
+            corrupt_out.observation_revision_error.as_deref(),
+            Some("observation_revision_unavailable")
+        );
+        let err = ownership::next_observation_revision(root.root()).unwrap_err();
+        assert!(!ownership::log_epoch_reservation_failure_once(root.root(), "history_read", &err));
+    }
     assert_eq!(std::fs::read_to_string(&epoch_file).unwrap(), "corrupt\n");
 }
 

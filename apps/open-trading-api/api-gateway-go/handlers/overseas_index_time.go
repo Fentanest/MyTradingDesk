@@ -3,7 +3,9 @@ package handlers
 // SPLIT-P3D: overseas indices use bounded LS queries through core-engine.
 
 import (
+	"log"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -210,9 +212,9 @@ func marketOverseasIndexSeries(d *Deps) fiber.Handler {
 //     at least one kept true row, a valid core-issued observation_revision (core_epoch,
 //     serial), and non-contradictory evidence may write to the snapshot. Pure replays
 //     (display-only or all kept rows false) and legacy/contradictory responses are
-//     strictly read-only on both cold and warm snapshots. Writers are ordered solely
-//     by core observation_revision; an older same-epoch writer can only supply a
-//     missing or newer confirmation time for an identical newest bar.
+//     strictly read-only on both cold and warm snapshots. A lower epoch starts a
+//     new snapshot after a core data root replacement. An older serial in the same
+//     epoch can only update the confirmation time of an identical newest bar.
 //   - direct t3518 route: every non-empty response is freshly fetched from the provider;
 //     snapshot adoption and 60s TTL cache publication share one atomic decision under
 //     lock order marketDataCache.mu -> indexObservations.Mutex.
@@ -509,6 +511,11 @@ func recordHistoryIndexObservation(key string, in historyObservationInput) histo
 		}
 	}
 
+	if had && rev.CoreEpoch < previous.revision.CoreEpoch {
+		log.Printf("overseas index observation core epoch reset: key=%s prev=(%d,%d) next=(%d,%d); discarding stale snapshot",
+			key, previous.revision.CoreEpoch, previous.revision.Serial, rev.CoreEpoch, rev.Serial)
+		had = false
+	}
 	if !had {
 		next := in.snapshot
 		next.revision = rev
@@ -550,10 +557,13 @@ func recordHistoryIndexObservation(key string, in historyObservationInput) histo
 		}
 	}
 
-	// Equal revision (idempotent; differing values on same revision never overwrite)
-	// or older revision: never overwrite bars or revision. An older writer within the
-	// same core boot epoch may enrich a missing/earlier confirmation time only for the
-	// identical newest bar.
+	if cmp == 0 && (previous.latest != in.snapshot.latest || !reflect.DeepEqual(previous.candles, in.snapshot.candles)) {
+		log.Printf("WARNING overseas index observation contract error: duplicate revision (%d,%d) with differing bars for key=%s; keeping existing snapshot",
+			rev.CoreEpoch, rev.Serial, key)
+	}
+
+	// Equal or older revisions never overwrite bars or revision. An older writer
+	// in the same epoch may enrich the confirmation time of the identical newest bar.
 	enriched := false
 	if cmp < 0 &&
 		!latestEvidenceAt.IsZero() &&

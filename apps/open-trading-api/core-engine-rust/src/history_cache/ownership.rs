@@ -1,6 +1,7 @@
 //! LIVE4-R1: serialize one cache identity, not every provider request.
 use super::*;
 use std::{
+    collections::BTreeSet,
     fs::{self, File, OpenOptions},
     io::Write,
     os::fd::AsRawFd,
@@ -26,7 +27,26 @@ static OWNERS: LazyLock<Mutex<BTreeMap<PathBuf, Weak<Owner>>>> =
 static ROOT_EPOCHS: LazyLock<Mutex<BTreeMap<PathBuf, (u64, Arc<AtomicU64>)>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 static EPOCH_RESERVE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+static LOGGED_EPOCH_FAILURES: LazyLock<Mutex<BTreeSet<PathBuf>>> =
+    LazyLock::new(|| Mutex::new(BTreeSet::new()));
 static EPOCH_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn log_epoch_reservation_failure_once(root: &str, context: &str, err: &anyhow::Error) -> bool {
+    let path = fs::canonicalize(root).unwrap_or_else(|_| PathBuf::from(root));
+    let first = LOGGED_EPOCH_FAILURES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(path);
+    if first {
+        tracing::error!(
+            data_root = root,
+            context,
+            %err,
+            "failed to reserve history observation epoch; history observation revisions unavailable"
+        );
+    }
+    first
+}
 
 fn lock_file_exclusive(lock: &File) -> std::io::Result<()> {
     loop {
@@ -112,6 +132,9 @@ pub(crate) fn reserve_observation_epoch(root: &str) -> Result<u64> {
     }
 
     let mut cache = ROOT_EPOCHS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut logged = LOGGED_EPOCH_FAILURES.lock().unwrap_or_else(|e| e.into_inner());
+    logged.remove(root_path);
+    logged.remove(&canonical);
     cache.insert(canonical, (next, Arc::new(AtomicU64::new(0))));
     Ok(next)
 }
@@ -153,9 +176,12 @@ pub(super) fn next_observation_revision(root: &str) -> Result<ObservationRevisio
 /// serial at 1.
 #[cfg(test)]
 pub(super) fn reset_epoch_cache_for_test(root: &str) {
+    let mut cache = ROOT_EPOCHS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut logged = LOGGED_EPOCH_FAILURES.lock().unwrap_or_else(|e| e.into_inner());
+    logged.remove(Path::new(root));
     if let Ok(canonical) = fs::canonicalize(root) {
-        let mut cache = ROOT_EPOCHS.lock().unwrap_or_else(|e| e.into_inner());
         cache.remove(&canonical);
+        logged.remove(&canonical);
     }
 }
 

@@ -40,11 +40,7 @@ impl EngineState {
             .to_owned();
         let owner = acquire_state_owner(Path::new(&data_root))?;
         if let Err(err) = crate::history_cache::reserve_observation_epoch(&data_root) {
-            tracing::error!(
-                data_root = %data_root,
-                %err,
-                "failed to reserve history observation epoch at startup; history observation revisions unavailable"
-            );
+            crate::history_cache::log_epoch_reservation_failure_once(&data_root, "startup", &err);
         }
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(15))
