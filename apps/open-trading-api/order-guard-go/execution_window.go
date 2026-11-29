@@ -8,6 +8,12 @@ import (
 	"time"
 )
 
+const (
+	DecisionInput       = "decision_input"
+	DependentStopCancel = "dependent_stop_cancel"
+	StopRestore         = "stop_restore"
+)
+
 // ExecutionWindow is minted by the calendar-owning admission layer. It never
 // comes from public JSON. Inter-service callers include it in their signed body.
 // Bounds are absolute UTC seconds and the end is exclusive.
@@ -39,7 +45,7 @@ func SessionUnavailable() error {
 func (w ExecutionWindow) WithInputValidity(until int64) ExecutionWindow {
 	if w.InputValidUntilUTC == 0 || until < w.InputValidUntilUTC {
 		w.InputValidUntilUTC = until
-		w.InputValidityReason = "decision_input"
+		w.InputValidityReason = DecisionInput
 	}
 	return w
 }
@@ -47,8 +53,12 @@ func (w *ExecutionWindow) Check(now time.Time) error {
 	if w == nil || w.StartUTC <= 0 || w.EndUTC <= w.StartUTC {
 		return SessionUnavailable()
 	}
-	if (w.InputValidUntilUTC != 0 || w.InputValidityReason != "") && (w.InputValidUntilUTC <= 0 || w.InputValidityReason != "decision_input") {
-		return &Denial{Code: "order_input_unavailable", Message: "주문 판정 입력의 유효 시각을 확인할 수 없어 전송하지 않았습니다"}
+	if w.InputValidityReason == StopRestore {
+		if w.InputValidUntilUTC != 0 {
+			return InputUnavailable()
+		}
+	} else if (w.InputValidUntilUTC != 0 || w.InputValidityReason != "") && (w.InputValidUntilUTC <= 0 || w.InputValidityReason != DecisionInput) {
+		return InputUnavailable()
 	}
 	if w.InputValidUntilUTC > 0 && w.InputValidUntilUTC < w.EndUTC && now.Unix() >= w.InputValidUntilUTC {
 		return &Denial{Code: "order_input_expired", Message: "전송 안 됨(판정 입력 만료)"}
@@ -133,7 +143,11 @@ func ObserveUndefinedWindow(provider, path, tr, reason string) {
 
 // The signed receiver tracks forwarding separately from per-socket outcome.
 // A coordinator response may subsequently prove that no physical send occurred.
-type SubmissionState struct{ Dispatched atomic.Bool }
+type SubmissionState struct {
+	Dispatched atomic.Bool
+	// PersistAttempt is installed only for a verified, registered stop operation.
+	PersistAttempt func() error
+}
 type submissionStateKey struct{}
 type submissionIDKey struct{}
 
@@ -144,6 +158,12 @@ func MarkSubmissionDispatched(ctx context.Context) {
 	if state, ok := ctx.Value(submissionStateKey{}).(*SubmissionState); ok {
 		state.Dispatched.Store(true)
 	}
+}
+func SubmissionEvidence(ctx context.Context) func() error {
+	if state, ok := ctx.Value(submissionStateKey{}).(*SubmissionState); ok {
+		return state.PersistAttempt
+	}
+	return nil
 }
 func WithSubmissionID(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, submissionIDKey{}, id)
@@ -160,11 +180,15 @@ func (w *ExecutionWindow) CheckInput(now time.Time) error {
 	if w.InputValidUntilUTC == 0 && w.InputValidityReason == "" {
 		return nil
 	}
-	if w.InputValidUntilUTC <= 0 || w.InputValidityReason != "decision_input" {
-		return &Denial{Code: "order_input_unavailable", Message: "주문 판정 입력의 유효 시각을 확인할 수 없어 전송하지 않았습니다"}
+	if w.InputValidUntilUTC <= 0 || (w.InputValidityReason != DecisionInput && w.InputValidityReason != DependentStopCancel) {
+		return InputUnavailable()
 	}
 	if now.Unix() >= w.InputValidUntilUTC {
 		return &Denial{Code: "order_input_expired", Message: "전송 안 됨(판정 입력 만료)"}
 	}
 	return nil
+}
+
+func InputUnavailable() error {
+	return &Denial{Code: "order_input_unavailable", Message: "주문 판정 입력의 유효 시각을 확인할 수 없어 전송하지 않았습니다"}
 }
