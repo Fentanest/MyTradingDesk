@@ -31,7 +31,7 @@ type closedBookLookup struct {
 
 // A display-only result (including failure) lives for one closing session.
 // Midnight on a holiday must not cause another provider attempt.
-func lastKnownClosedBook(ctx context.Context, d *Deps, axis, code string, stored lastKnownOrderbookDTO, scope lastKnownClosedSession, now time.Time) lastKnownOrderbookDTO {
+func lastKnownClosedBook(ctx context.Context, d *Deps, cache *closedBookLookups, axis, code string, stored lastKnownOrderbookDTO, scope lastKnownClosedSession, now time.Time) lastKnownOrderbookDTO {
 	date := scope.end.In(kstZone).Format("2006-01-02")
 	if stored.Present && stored.PriceDate == date && stored.QuotedAt != nil {
 		if at, err := time.Parse(time.RFC3339Nano, *stored.QuotedAt); err == nil && at.Equal(scope.end) {
@@ -41,7 +41,6 @@ func lastKnownClosedBook(ctx context.Context, d *Deps, axis, code string, stored
 	}
 
 	key := [2]string{axis, code}
-	cache := &d.closedBooks
 	cache.mu.Lock()
 	entry := cache.latest[key]
 	if entry != nil && entry.end.After(scope.end) {

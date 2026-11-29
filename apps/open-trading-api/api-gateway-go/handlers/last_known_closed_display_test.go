@@ -121,10 +121,10 @@ func TestClosedBookValidatesKISPriceAndClockAndAttemptsOncePerDay(t *testing.T) 
 			other.Payload["shcode"] = "000661"
 			d.LastKnownQuotes = n14BWriteRecords(t, stored, other)
 			app := fiber.New()
-			app.Get("/book", func(c *fiber.Ctx) error { return marketRedisLastKnownOrderbooks(c, d) })
+			app.Get("/book", marketRedisOrderbook(d))
 			read := func(code string) lastKnownOrderbookDTO {
 				t.Helper()
-				resp, err := app.Test(httptest.NewRequest("GET", "/book?market=kr&venue=krx&codes="+code, nil), testWaitLimitMS(t))
+				resp, err := app.Test(httptest.NewRequest("GET", "/book?market=kr&venue=krx&include_stale=true&codes="+code, nil), testWaitLimitMS(t))
 				if err != nil {
 					t.Fatal(err)
 				}

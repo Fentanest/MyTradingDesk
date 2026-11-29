@@ -653,7 +653,7 @@ func selectLastKnownBookFromRecord(d *Deps, market, axis, code string, live mark
 	return out
 }
 
-func marketRedisLastKnownOrderbooks(c *fiber.Ctx, d *Deps) error {
+func marketRedisLastKnownOrderbooks(c *fiber.Ctx, d *Deps, closedBooks *closedBookLookups) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
 	codes := parseRealtimeRequestCodes(c)
 	market, axis, ok := lastKnownRequestAxis(c)
@@ -680,7 +680,7 @@ func marketRedisLastKnownOrderbooks(c *fiber.Ctx, d *Deps) error {
 		record, found := stored[strings.ToUpper(code)][axis]
 		value := selectLastKnownBookFromRecord(d, market, axis, code, books[code], record, found, storeErr)
 		if !closed.end.IsZero() {
-			value = lastKnownClosedBook(c.Context(), d, axis, code, value, closed, now)
+			value = lastKnownClosedBook(c.Context(), d, closedBooks, axis, code, value, closed, now)
 		}
 		value.QueryFailed = redisFailed || value.QueryFailed
 		failed = failed || value.QueryFailed

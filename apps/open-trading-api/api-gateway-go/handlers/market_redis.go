@@ -553,13 +553,14 @@ func marketRedisPrices(d *Deps) fiber.Handler {
 // krx_/nxt_/unt_ 세 계열을 실어 오므로 세 탭이 추가 구독 없이 각자 축을 받는다.
 // 그 축이 없으면 다른 축으로 채우지 않고 `present:false` + `axes` 로 비운다.
 func marketRedisOrderbook(d *Deps) fiber.Handler {
+	closedBooks := &closedBookLookups{}
 	return func(c *fiber.Ctx) error {
 		includeStale := strings.ToLower(strings.TrimSpace(c.Query("include_stale")))
 		if includeStale != "" && includeStale != "true" && includeStale != "false" {
 			return errJSON(c, fiber.StatusBadRequest, "include_stale must be true or false")
 		}
 		if includeStale == "true" {
-			return marketRedisLastKnownOrderbooks(c, d)
+			return marketRedisLastKnownOrderbooks(c, d, closedBooks)
 		}
 		if d.MarketData == nil {
 			return redisUnavailable(c)
