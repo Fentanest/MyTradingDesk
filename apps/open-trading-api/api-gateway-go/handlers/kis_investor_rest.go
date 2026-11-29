@@ -99,7 +99,7 @@ func kisRestQuery(name, code, exchange, market, member, from, to string) (map[st
 		return nil, fmt.Errorf("알 수 없는 수급 조회")
 	}
 	if name == "member-ticks" || name == "member-daily" || name == "stock-program-ticks" || name == "stock-program-daily" || name == "trade-partition" {
-		if !sixDigitStockCode(code) {
+		if !domesticShortCode.MatchString(code) {
 			return nil, fmt.Errorf("종목 코드 6자리가 필요합니다")
 		}
 	}

@@ -1,3 +1,4 @@
+import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 /**
  * 데스크 SSE 공용 배선 — 연결/재연결 · 200ms 배치 · 체결 테이프 리듀서.
  *
@@ -72,8 +73,8 @@ export function toLastKnownQuoteSnapshot(
   const rules = marketRulesFor(market);
   const axis: DeskLiveAxis | null = rules.lastKnownAxis(raw.quote_axis);
   const symbol = raw.symbol.trim().toUpperCase();
-  if (!rules.lastKnownCodeAccepted(symbol)) return null;
-  const code = market === "kr" && /^A\d{6}$/.test(symbol) ? symbol.slice(1) : symbol;
+  if (!rules.lastKnownCodeAccepted(raw.symbol)) return null;
+  const code = market === "kr" ? normalizeDomesticStockCode(raw.symbol) : symbol;
   if (!axis || !code) return null;
   return {
     kind: raw.kind,

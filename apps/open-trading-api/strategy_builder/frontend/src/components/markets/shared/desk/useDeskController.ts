@@ -267,18 +267,19 @@ export function useDeskController(
   const displayWindow=quoteFallbackWindowOpen(displayAxis,Date.now());
   const displayQuotes=useMemo(()=>{
     const axis=rules.quoteAxisContext(session,authority).axis;
-    return Object.fromEntries((polledWatchlist??[]).map(item=>{
+    return Object.fromEntries((polledWatchlist??[]).filter(item => !item.symbolUnconfirmed).map(item=>{
       const base=chooseDisplayedQuote(live.displayByCode?.[item.code]??live.byCode[item.code],item,presentation.id,axis,adapter.intervals.candles??0,live.byCode[item.code]);
       const chart=item.code===selected?chartQuoteObservation(overlay,timeframe,item.code,axis,base,presentation.id):null;
       return [item.code,chooseDisplayedQuote(base,undefined,presentation.id,axis,adapter.intervals.candles??0,chart)];
     }));
   },[polledWatchlist,live.byCode,live.displayByCode,overlay.candles,overlay.officialCandles,overlay.candleAuthority,overlay.candleAxis,timeframe,selected,rules,session,authority,presentation.id,adapter.intervals.candles,displayWindow]);
-  const displayedSelected=displayQuotes[selected]??live.displayByCode?.[selected]??live.selected;
+  const listedSelectionUnconfirmed = polledWatchlist?.some(item => item.code === selected && item.symbolUnconfirmed);
+  const displayedSelected = listedSelectionUnconfirmed ? undefined : displayQuotes[selected] ?? live.displayByCode?.[selected] ?? live.selected;
   const watchlist = useMemo<DeskInstrument[] | undefined>(() => {
     if (!polledWatchlist) return polledWatchlist;
-    if (!feedEnabled) return polledWatchlist.map(item => ({...item, quoteLabel: displayedQuoteSourceLabel(null, item, presentation.id, rules.quoteAxisContext(session, authority).axis) ?? undefined}));
-    return polledWatchlist.map((stored) => {
-      const item = stored;
+    return polledWatchlist.map(item => {
+      if (item.symbolUnconfirmed) return { ...item, price: null, rate: null, spark: undefined, quoteLabel: undefined, sparkLabel: undefined };
+      if (!feedEnabled) return { ...item, quoteLabel: displayedQuoteSourceLabel(null, item, presentation.id, rules.quoteAxisContext(session, authority).axis) ?? undefined };
       const values = live.sparkByCode[item.code];
       const times = live.sparkTimesByCode[item.code];
       const sample = displayQuotes[item.code];
@@ -318,17 +319,15 @@ export function useDeskController(
 
   // 최초 선택만 성공 목록으로 채운다. 시세 누락·실제 빈 목록·오류가 기존
   // 선택/이름/원 거래소를 다른 첫 종목으로 바꾸어서는 안 된다(U7).
-  if (
-    !selected &&
-    watchlist &&
-    watchlist.length > 0
-  ) {
-    setSelected(watchlist[0].code);
-    const exchange = watchlist[0].exchange;
+  const firstConfirmed = watchlist?.find(item => !item.symbolUnconfirmed);
+  if (!selected && firstConfirmed) {
+    setSelected(firstConfirmed.code);
+    const exchange = firstConfirmed.exchange;
     setSelectedExchange(exchange === "NAS" || exchange === "NYS" || exchange === "AMS" ? exchange : null);
   }
 
   const selectCode = useCallback((code: string, selectedVenue?: string) => {
+    if (watchlist?.some(item => item.code === code && item.symbolUnconfirmed)) return;
     setSelected(code);
     const exchange = selectedVenue ?? watchlist?.find((item) => item.code === code)?.exchange;
     setSelectedExchange(exchange === "NAS" || exchange === "NYS" || exchange === "AMS" ? exchange : null);
@@ -414,7 +413,8 @@ export function useDeskController(
     (!rules.requiresSessionAuthority || usQuoteSampleCurrent(selectedQuote, session, authority));
   const currentPollQuote = !rules.requiresSessionAuthority || Boolean(polledMatched?.quoteFrame &&
     usCurrentQuoteAxis(polledMatched.quoteFrame, session, authority));
-  const displayEventPrice = !displayAuthorityCurrent ? null : currentStreamQuote
+  const symbolUnconfirmed = listedSelectionUnconfirmed || active?.symbolUnconfirmed === true;
+  const displayEventPrice = symbolUnconfirmed || !displayAuthorityCurrent ? null : currentStreamQuote
     ? selectedQuote!.price
     : currentPollQuote && !polledMatched?.quoteDisplayOnly ? polledMatched?.price ?? null : null;
   const eventPrice = deskOrderEventPrice({
@@ -432,10 +432,11 @@ export function useDeskController(
     market: presentation.id,
     code: selected,
     name: active?.name ?? selected,
+    symbolUnconfirmed,
     session,
     exchange: presentation.id === "us" ? active?.orderExchange : active?.exchange,
-    lastPrice: eventPrice,
-    prefilledPrice,
+    lastPrice: symbolUnconfirmed ? null : eventPrice,
+    prefilledPrice: symbolUnconfirmed ? null : prefilledPrice,
     account: merged.account,
     position: merged.myPosition,
     enabled: feedEnabled,

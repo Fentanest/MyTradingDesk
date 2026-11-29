@@ -211,6 +211,10 @@ func validateCandleBatchRequest(request candleBatchRequest, policy CandleBatchPo
 	if _, err := time.Parse(time.RFC3339, request.AsOf); err != nil {
 		return nil, nil, fmt.Errorf("as_of must be RFC3339")
 	}
+	normalizeCode := normalizeRealtimeCode
+	if venue == "krx" || venue == "nxt" || venue == "unified" {
+		normalizeCode = normalizeDomesticStockCode
+	}
 	seen := map[string]bool{}
 	invalid := map[string]bool{}
 	valid := make([]string, 0, len(request.Codes))
@@ -220,7 +224,7 @@ func validateCandleBatchRequest(request candleBatchRequest, policy CandleBatchPo
 			return nil, nil, fmt.Errorf("duplicate code")
 		}
 		seen[code] = true
-		if code == "" || len(code) > 24 || normalizeRealtimeCode(code) != code {
+		if code == "" || len(code) > 24 || normalizeCode(code) != code {
 			invalid[code] = true
 			continue
 		}

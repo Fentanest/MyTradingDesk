@@ -77,3 +77,41 @@ func TestTrendEntriesShareDedupOrderAndPreserveWire(t *testing.T) {
 		t.Fatal(string(usWire))
 	}
 }
+
+func TestDomesticTrendWatchlistVerificationUsesCurrentCatalog(t *testing.T) {
+	root := t.TempDir()
+	store := &symbolStore{root: root}
+	raw, err := json.Marshal([]Symbol{
+		{Code: "000050", Name: "경방"},
+		{Code: "A0005D0", Name: "SOL 전고체배터리&실리콘음극재"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(store.path()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(store.path(), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	entries := []DomesticTrendWatchlistEntry{
+		{Code: "A000050", Name: "SOL 전고체배터리&실리콘음극재"},
+		{Code: "A0005D0", Name: " sol  전고체배터리&실리콘음극재 "},
+		{Code: "A999999", Name: "마스터 밖"},
+		{Code: "A000050", Name: "경방"},
+	}
+	for i, row := range domesticTrendWatchlistRows(root, entries) {
+		want := i == 1 || i == 3
+		if row.SymbolVerified != want || row.DomesticTrendWatchlistEntry != entries[i] {
+			t.Fatalf("row %d = %#v, want saved values and verified=%v", i, row, want)
+		}
+	}
+	if err := os.Remove(store.path()); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range domesticTrendWatchlistRows(root, entries) {
+		if row.SymbolVerified {
+			t.Fatalf("unavailable catalog verified %#v", row)
+		}
+	}
+}

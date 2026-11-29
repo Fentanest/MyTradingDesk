@@ -1,0 +1,69 @@
+[
+  {
+    "name": "before-open",
+    "at": "2026-10-06T09:59:59+09:00",
+    "reservation": false
+  },
+  {
+    "name": "inside-edt",
+    "at": "2026-10-06T12:00:00+09:00",
+    "reservation": true,
+    "end": "2026-10-06T16:30:00+09:00"
+  },
+  {
+    "name": "blackout-start",
+    "at": "2026-10-06T16:30:00+09:00",
+    "reservation": false
+  },
+  {
+    "name": "blackout",
+    "at": "2026-10-06T16:35:00+09:00",
+    "reservation": false
+  },
+  {
+    "name": "blackout-end",
+    "at": "2026-10-06T16:45:00+09:00",
+    "reservation": true,
+    "end": "2026-10-06T22:20:00+09:00"
+  },
+  {
+    "name": "after-edt-cutoff",
+    "at": "2026-10-06T22:20:01+09:00",
+    "reservation": false
+  },
+  {
+    "name": "inside-est",
+    "at": "2026-11-19T22:45:00+09:00",
+    "reservation": true,
+    "end": "2026-11-19T23:20:00+09:00"
+  },
+  {
+    "name": "after-est-cutoff",
+    "at": "2026-11-19T23:20:01+09:00",
+    "reservation": false
+  },
+  {
+    "name": "saturday",
+    "at": "2026-10-10T12:00:00+09:00",
+    "reservation": true,
+    "end": "2026-10-10T16:30:00+09:00"
+  },
+  {
+    "name": "sunday-dst-transition",
+    "at": "2026-11-01T12:00:00+09:00",
+    "reservation": true,
+    "end": "2026-11-01T16:30:00+09:00"
+  },
+  {
+    "name": "holiday",
+    "at": "2027-01-01T12:00:00+09:00",
+    "reservation": true,
+    "end": "2027-01-01T16:30:00+09:00"
+  },
+  {
+    "name": "no-calendar-required",
+    "at": "2026-10-07T12:00:00+09:00",
+    "reservation": true,
+    "end": "2026-10-07T16:30:00+09:00"
+  }
+]

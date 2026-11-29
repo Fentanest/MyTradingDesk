@@ -834,7 +834,7 @@ func (c *Coordinator) retainState(raw []byte) {
 		KeyID string `json:"key_id"`
 		TR    string
 	}
-	if json.Unmarshal(raw, &event) != nil || (event.Kind != "rate_state" && event.Kind != "key_health") {
+	if json.Unmarshal(raw, &event) != nil || (event.Kind != "rate_state" && event.Kind != "key_health" && event.Kind != "ws_session_state") {
 		return
 	}
 	id := event.Kind + "|" + event.KeyID + "|" + event.TR

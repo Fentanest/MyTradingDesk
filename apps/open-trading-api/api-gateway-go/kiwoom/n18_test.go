@@ -1,7 +1,6 @@
 package kiwoom
 
 import (
-	"context"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
 	"net/http"
@@ -36,12 +35,12 @@ func TestN18KiwoomPreAuthAndPostTokenBoundary(t *testing.T) {
 			return
 		}
 		posts.Add(1)
-		w.Write([]byte(`{"return_code":0,"ord_no":"fixture-order"}`))
+		w.Write(acceptedOrderReply(r))
 	}))
 	defer server.Close()
 	client := NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: server.URL})
 	client.OrderGuard = &orderguard.Gate{Policy: orderguard.Policy{}, Clock: clock} // unsupported policy must stop before OAuth
-	ctx := context.Background()
+	ctx := fixtureOrderContext()
 	body := map[string]any{"stk_cd": "005930", "ord_qty": "1"}
 	for _, tr := range []string{"kt10000", "kt10001", "kt10002"} {
 		if _, _, e := client.Call(ctx, "prod", "/api/dostk/ordr", tr, body); e == nil {
@@ -74,4 +73,12 @@ func TestN18KiwoomPreAuthAndPostTokenBoundary(t *testing.T) {
 		t.Fatal("late mutation sent")
 	}
 	t.Logf("oauth=%d physical_mutations=%d; late request hash/token completed but mutation=0", oauth.Load(), posts.Load())
+}
+
+// Positive order mocks use the documented fixed widths (KR 7, US 9).
+func acceptedOrderReply(r *http.Request) []byte {
+	if r.URL.Path == "/api/us/ordr" {
+		return []byte(`{"return_code":0,"ord_no":"000000017"}`)
+	}
+	return []byte(`{"return_code":0,"ord_no":"0000017"}`)
 }

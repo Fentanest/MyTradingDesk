@@ -136,7 +136,7 @@ async fn harness_a_f15_f17_actual_wts_path() {
                     sync_slots(&mut row, &job.fills, date);
                     let regime = regimes.as_ref().map(|r| r[i]);
                     let bull = regime.and_then(|r| r.bull);
-                    let bars = candles[..=i].iter().enumerate().map(|(j, c)| crate::history_cache::Bar { current_bar: false,
+                    let bars = candles[..=i].iter().enumerate().map(|(j, c)| crate::history_cache::Bar { current_bar: false, provider_received: false,
                         candle: c.clone(), state: crate::candle_expectations::PeriodState::Closed,
                         settlement_at: rows[j]["settled_at"].as_i64().unwrap(),
                     }).collect::<Vec<_>>();
@@ -479,11 +479,11 @@ fn harness_b_reservation_latch_b2_mismatch_restart() {
     row.broker_stop_order_no = Some("stop".into());
     assert!(!accept_stop_cancel(
         &mut row,
-        StopCancelResult::Failed("reject".into())
+        StopCancelResult::from_result(Err(c1_cancel_error(true)))
     ));
     assert!(!accept_stop_cancel(
         &mut row,
-        StopCancelResult::Unknown("timeout".into())
+        StopCancelResult::from_result(Err(c1_cancel_error(false)))
     ));
     assert_eq!(row.broker_stop_order_no.as_deref(), Some("stop"));
     assert!(accept_stop_cancel(&mut row, StopCancelResult::Confirmed));
@@ -532,7 +532,7 @@ fn harness_b_received_bars_and_fill_order() {
         strategy_cost_amount: Some(1000), ..Default::default() };
     on_fill(&mut row, Side::Buy, 0, 100.0);
     row.protect.cursor_ts = Some(start - 180);
-    let mkbar = |ts, close| crate::history_cache::Bar { current_bar: false,
+    let mkbar = |ts, close| crate::history_cache::Bar { current_bar: false, provider_received: false,
         candle: crate::candle::Candle::new(ts, close, close, close, close, 100.0),
         state: crate::candle_expectations::PeriodState::Closed, settlement_at: ts + 180 };
     let first = mkbar(start, 111.0);
@@ -594,7 +594,7 @@ async fn f2_flat_stale_cursor_entry_is_applied() {
     assert!(!row.protect.latched);
 }
 fn f1_bar(ts: i64, close: f64) -> crate::history_cache::Bar {
-    crate::history_cache::Bar { current_bar: false, candle: crate::candle::Candle::new(ts, close, close, close, close, 1.0), state: crate::candle_expectations::PeriodState::Closed, settlement_at: ts + 60 }
+    crate::history_cache::Bar { current_bar: false, provider_received: false, candle: crate::candle::Candle::new(ts, close, close, close, close, 1.0), state: crate::candle_expectations::PeriodState::Closed, settlement_at: ts + 60 }
 }
 
 #[test]
@@ -717,7 +717,7 @@ fn f1_evaluation_sell_gates_leave_no_intent_until_confirmed() {
     for (code, latched, cancel, expected_count) in [
         ("X", false, StopCancelResult::Confirmed, 0),
         ("X", true, StopCancelResult::Confirmed, 0),
-        ("Y", true, StopCancelResult::Unknown("timeout".into()), 0),
+        ("Y", true, StopCancelResult::from_result(Err(c1_cancel_error(false))), 0),
         ("Y", true, StopCancelResult::Confirmed, 1),
     ] {
         let mut row = WatchBotStockRuntime { code: code.into(), strategy_qty: Some(10), broker_stop_order_no: Some("stop".into()), ..Default::default() };
@@ -859,4 +859,25 @@ async fn degate_duplicate_received_label_processes_first_price_once() {
         assert_eq!(row.protect.latch_bar_ts,Some(180));
         assert_eq!(row.protect.cursor_ts,Some(180));
     }).await;
+}
+
+
+fn c1_cancel_error(rejected: bool) -> String {
+    let raw = if rejected { br#"{"return_code":1}"#.as_slice() }
+        else { br#"{"return_code":0,"ord_no":null}"#.as_slice() };
+    crate::order_response::classify("kiwoom", "", "kt10003", 200, raw, true).error_json().to_string()
+}
+
+#[test]
+fn stop_cancel_uses_common_outcomes_never_error_prose() {
+    let rejected = c1_cancel_error(true);
+    let unknown = c1_cancel_error(false);
+    let denial = crate::n18_order_guard::error_json(&crate::n18_order_guard::input_denial(true)).to_string();
+    assert!(matches!(StopCancelResult::from_result(Ok(())), StopCancelResult::Confirmed));
+    for error in [rejected, denial] {
+        assert!(matches!(StopCancelResult::from_result(Err(error)), StopCancelResult::Failed(_)));
+    }
+    for error in [unknown, "RPC read failed (rt_cd=1)".into(), "reject timeout".into()] {
+        assert!(matches!(StopCancelResult::from_result(Err(error)), StopCancelResult::Unknown(_)));
+    }
 }

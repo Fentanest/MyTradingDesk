@@ -129,7 +129,7 @@ func (r *n14E0CountingReader) BatchCandlesBounded(ctx context.Context, codes []s
 func n14E0Codes(n int) []string {
 	codes := make([]string, n)
 	for i := range codes {
-		codes[i] = fmt.Sprintf("E%06d", i+1)
+		codes[i] = fmt.Sprintf("0E%04d", i+1)
 	}
 	return codes
 }
@@ -213,7 +213,7 @@ func TestN14E0PureTransformMeasure(t *testing.T) {
 		full[i] = n14E0Bar(0, i)
 	}
 	started := time.Now()
-	raw, err := json.Marshal(map[string][]marketdata.MinuteBar{"E000001": full})
+	raw, err := json.Marshal(map[string][]marketdata.MinuteBar{n14E0Codes(1)[0]: full})
 	if err != nil {
 		t.Fatal(err)
 	}

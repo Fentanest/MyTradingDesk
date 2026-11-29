@@ -3,6 +3,8 @@ import { createDeskOrderbookStream } from "./orderbook-stream";
 import { partialMinutePatch } from "./chart-projection";
 import { buildTodaySeriesPatch, projectTodayPoints } from "./today-intraday";
 import { sharedKrDailyRequest } from "./kr-daily-request";
+import { krResponseBoot } from "./kr-daily-display";
+import { krNoteAfterOrigin } from "./kr-after-protocol";
 import type { DailyLiveCandlesResponse, MinuteCandlesResponse } from "@/lib/api/market";
 import { fetchLastDeskOrderbook } from "./orderbook";
 import { registerWebSessionCache, webSessionChain } from "@/lib/api/web-session";
@@ -69,11 +71,12 @@ import {
   tradingAgentsReportHtmlPath,
 } from "@/lib/api/trading-agents";
 import {
+  domesticWatchlistRevision,
   getDomesticTrendWatchlist,
   getRecordedTrendHistory,
   normalizeTrendEntries,
 } from "@/lib/api/trend-recorder";
-import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
+import { normalizeDomesticOrderCode, normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import {
   formatPrice, formatShareCount, formatPercent, formatKstYmd,
   formatKstMinuteEpochMilliseconds,
@@ -162,16 +165,17 @@ function fallbackNote(
 // exchange 는 게이트웨이가 kospi|kosdaq 로 내려주며 모르면 빈 값이다
 // (market_trends.go normalizeDomesticTrendExchange). 수급(투자자 추이)의
 // 시장 축 판정에 그대로 쓰므로 시세용 code/name 과 함께 보존한다.
-type WatchlistEntryLite = { code: string; name: string; exchange: string };
-let watchlistCache: { at: number; entries: WatchlistEntryLite[] } | null = null;
+type WatchlistEntryLite = { code: string; name: string; exchange: string; symbolUnconfirmed: boolean };
+let watchlistCache: { at: number; revision: number; live: () => boolean; entries: WatchlistEntryLite[] } | null = null;
 const WATCHLIST_TTL_MS = 5 * 60_000;
 
 function checkFlowSignal(signal?: AbortSignal): void {
   if (signal?.aborted) throw Object.assign(new Error("조회 취소"), { name: "AbortError" });
 }
 
-async function loadWatchlistEntries(signal?: AbortSignal): Promise<WatchlistEntryLite[]> {
-  if (watchlistCache && Date.now() - watchlistCache.at < WATCHLIST_TTL_MS) {
+async function loadWatchlistEntries(signal?: AbortSignal, refresh = false): Promise<WatchlistEntryLite[]> {
+  const revision = domesticWatchlistRevision();
+  if (!refresh && watchlistCache?.revision === revision && watchlistCache.live() && Date.now() - watchlistCache.at < WATCHLIST_TTL_MS) {
     return watchlistCache.entries;
   }
   const chain = webSessionChain();
@@ -181,12 +185,12 @@ async function loadWatchlistEntries(signal?: AbortSignal): Promise<WatchlistEntr
   const entries = normalizeTrendEntries(response.data?.entries ?? [], {
     decode: entry => {
       const code = normalizeDomesticStockCode(entry.code);
-      return code.length === 6 ? { code, name: entry.name, exchange: entry.exchange ?? "" } : null;
+      return code ? { code, name: entry.name, exchange: entry.exchange ?? "", symbolUnconfirmed: entry.symbol_verified !== true } : null;
     },
     key: entry => entry.code,
     compare: (a, b) => a.code.localeCompare(b.code),
   });
-  if (chain.live()) watchlistCache = { at: Date.now(), entries };
+  if (chain.live() && revision === domesticWatchlistRevision()) watchlistCache = { at: Date.now(), revision, live: chain.live, entries };
   return entries;
 }
 
@@ -303,11 +307,9 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     void error;
   }
 
-  const selected = normalizeDomesticStockCode(ctx.code);
-  const codes = Array.from(
-    new Set([...entries.map((e) => e.code), selected].filter(Boolean)),
-  );
-  if (codes.length === 0) throw new Error("조회할 종목이 없습니다");
+  const selectedCode = normalizeDomesticStockCode(ctx.code);
+  const selected = entries.some((entry) => entry.code === selectedCode && entry.symbolUnconfirmed) ? "" : selectedCode;
+  const codes = Array.from(new Set([...entries.filter((entry) => !entry.symbolUnconfirmed).map((entry) => entry.code), selected].filter(Boolean)));
 
   const quotes = new Map<string, PriceData>();
   const quoteFrames = new Map<string, LsTickFrame>();
@@ -315,10 +317,10 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     // 활성 세션 축을 넘긴다 — 버스가 그 축을 싣지 않으면 게이트웨이가
     // present:false 로 비우고 그대로 unavailable로 남긴다.
     // 예전에는 축 없이 불러 통합값에 요청 세션 라벨만 찍혔다(규칙 12 위반).
-    const ls = await withDeskRequestTimeout(ctx.signal, (signal) =>
+    const ls = codes.length ? await withDeskRequestTimeout(ctx.signal, (signal) =>
       getLsRealtimePrices(codes, ctx.session as SessionQuoteMarket, { signal }),
-    );
-    for (const quote of ls.quotes ?? []) {
+    ) : undefined;
+    for (const quote of ls?.quotes ?? []) {
       // buildLsPriceData 는 LS feed_mode 를 그대로 축으로 쓴다 — 라벨 위조 없음.
       const built = buildLsPriceData(quote, ctx.session as SessionQuoteMarket);
       if (built) { quotes.set(built.code, built.data); quoteFrames.set(built.code, quote); }
@@ -336,7 +338,7 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   // Membership is independent of quote availability, including a cold closed-market visit.
   if (!watchlistError) {
     overlay.watchlist = entries.map((entry) => ({
-      code: entry.code, name: entry.name, exchange: entry.exchange,
+      ...entry,
       price: quotes.get(entry.code)?.price ?? null,
       rate: quotes.get(entry.code)?.change_rate ?? null,
       quoteFrame: quoteFrames.get(entry.code), quoteValidatedAt: quotes.has(entry.code) ? Date.now() : undefined,
@@ -354,11 +356,11 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       { label: "저가", value: formatPrice(picked.low), tone: "ds-down" },
       { label: "거래량", value: formatShareCount(picked.volume) },
     ];
-  } else {
+  } else if (selected) {
     notes.push("선택 종목 시세를 받지 못했습니다");
   }
 
-  return { overlay, quoteError: quotes.size === 0 ? "시세 조회 실패" : undefined, partialNote: notes.join(" · ") || undefined };
+  return { overlay, quoteError: codes.length > 0 && quotes.size === 0 ? "시세 조회 실패" : undefined, partialNote: notes.join(" · ") || undefined };
 }
 
 /* ── 종목 상단 요약 ─────────────────────────────────────────────────────── */
@@ -595,8 +597,11 @@ function krChartSeries(
 async function fetchDailyCandles(code: string, session: DeskLiveSession, period: "D" | "W" | "M" | "Y", signal?: AbortSignal): Promise<KrAxisSeries> {
   const market = selectedSessionMarket(session)[0];
   const live = await sharedKrDailyRequest(code, market, period, signal);
+  // krx D carries the after-hours display: its boot is checked by the one protocol executor.
+  const boot = market === "J" && period === "D" ? krResponseBoot(live) : null;
+  if (market === "J" && period === "D") krNoteAfterOrigin(boot);
   const rows = (live.candles ?? []).map(bar => ({time: bar.ts, open: bar.o, high: bar.h, low: bar.l,
-    close: bar.c, volume: bar.v, unsettled: bar.unsettled, provisional: bar.provisional, dailyDisplay: bar.daily_display}));
+    close: bar.c, volume: bar.v, unsettled: bar.unsettled, provisional: bar.provisional, dailyDisplay: bar.daily_display, dailyDisplaySeq: live.displaySeq, dailyDisplayBoot: boot}));
   return krChartSeries(market, ({D:"일봉", W:"주봉", M:"월봉", Y:"연봉"})[period], rows, live);
 }
 
@@ -1091,7 +1096,7 @@ async function fetchAccount(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       (balance.cash_state !== "actual" || balance.deposit == null);
     const rawHoldings = accountRes.holdings;
     const rows = rawHoldings.map((h) => ({
-      code: normalizeDomesticStockCode(h.stock_code),
+      code: normalizeDomesticStockCode(normalizeDomesticOrderCode(h.stock_code).replace(/^Q/, "")),
       name: h.stock_name,
       qty: h.quantity,
       avgPrice: h.avg_price ?? null,
@@ -1230,7 +1235,7 @@ async function fetchOrders(): Promise<DeskDomainPatch> {
       brokerPriceType: row.hogagb,
       priceTypeLabel: row.resolved_order_type_label,
       orgNo: row.org_no || undefined,
-      code: normalizeDomesticStockCode(row.stock_code),
+      code: normalizeDomesticOrderCode(row.stock_code),
     }),
     decodePending: (order) => ({
       time: order.order_time,
@@ -1248,7 +1253,7 @@ async function fetchOrders(): Promise<DeskDomainPatch> {
       brokerPriceType: order.hogagb,
       priceTypeLabel: order.resolved_order_type_label,
       orgNo: order.org_no || undefined,
-      code: normalizeDomesticStockCode(order.stock_code),
+      code: normalizeDomesticOrderCode(order.stock_code),
     }),
     timeLabel: () => nowTimeLabel(),
     partialNote: (pendingError, historyError) => pendingError
@@ -1454,7 +1459,7 @@ export const krDeskLiveAdapter: DeskLiveAdapter = {
     account: 30_000,
     orders: 15_000,
   },
-  fetchWatchlist: ctx => fetchDeskWatchlist(async()=>({entries:await loadWatchlistEntries(ctx.signal)}),entry=>({code:entry.code,name:entry.name,exchange:entry.exchange})),
+  fetchWatchlist: ctx => fetchDeskWatchlist(async () => ({ entries: await loadWatchlistEntries(ctx.signal, true) }), entry => entry),
   fetchQuote,
   fetchHero,
   fetchCandles,

@@ -26,8 +26,8 @@ use std::sync::{
 
 /// Signed as part of the exact `/v2/execute` JSON and therefore also bound to
 /// the coordinator's request fingerprint.  Epoch seconds are absolute UTC;
-/// the ET calendar that creates these bounds lives only in
-/// `weekend_period_queue`.
+/// read-queue and order admission calendars create these bounds upstream.
+/// The coordinator only compares the signed immutable window with its clock.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct ExecutionWindow {
     pub start_utc: i64,
@@ -110,6 +110,8 @@ struct WsTokenRequest<'a> {
     profile: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     rejected_token: Option<&'a str>,
+    ws_session_schema_version: u32,
+    process_boot_id: &'a str,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -119,6 +121,7 @@ struct WsTokenResponse {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ExecuteResponse {
+    pub order_response:Option<crate::order_response::Decision>,
     pub status: u16,
     pub headers: std::collections::HashMap<String, String>,
     /// Exact JSON token carried in the coordinator `payload` member. The parsed
@@ -142,6 +145,8 @@ pub(crate) struct CredentialUnavailable {
 #[derive(Debug, Deserialize)]
 struct ExecuteResponseWire {
     #[serde(default)]
+    order_response:Option<crate::order_response::Decision>,
+    #[serde(default)]
     all_eligible_unavailable: bool,
     status: u16,
     headers: std::collections::HashMap<String, String>,
@@ -162,6 +167,7 @@ impl TryFrom<ExecuteResponseWire> for ExecuteResponse {
         let raw_payload = wire.payload.get().to_string();
         let _: Value = serde_json::from_str(&raw_payload)?;
         Ok(Self {
+            order_response:wire.order_response,
             status: wire.status,
             headers: wire.headers,
             raw_payload,
@@ -183,6 +189,13 @@ impl Client {
             secret: Arc::new(vec![b'x'; 32]),
             sequence: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_core_fixture(base:String)->Self {
+        let mut client=Self::test_fixture(base);
+        client.caller="core-engine".into();
+        client
     }
 
     pub fn from_env() -> Option<Self> {
@@ -304,7 +317,12 @@ impl Client {
             let status = response.status();
             let text = if crate::history_cache::display_acquisition::active() {
                 crate::history_cache::display_acquisition::body(response).await?
-            } else { response.text().await.context("LS coordinator execute response body")? };
+            } else {
+                response
+                    .text()
+                    .await
+                    .context("LS coordinator execute response body")?
+            };
             if status.is_server_error() && attempt < transport_attempts {
                 tokio::time::sleep(coordinator_retry_delay(u32::from(attempt))).await;
                 continue;
@@ -328,6 +346,10 @@ impl Client {
             if parsed.result == "queued_outside_window" {
                 return Err(anyhow!("queued_outside_window"));
             }
+            if let Some(saved)=&parsed.order_response {
+                let decision=if !saved.supported(){crate::order_response::decide(crate::order_response::Input::default())}else if parsed.outcome_unknown{saved.unproven()}else{saved.clone()};
+                if decision.outcome!=crate::order_response::ACCEPTED {return Err(crate::order_response::ResponseError::new(decision,parsed.raw_payload.as_bytes().to_vec()).into());}
+            }
             if parsed.outcome_unknown {
                 return Err(anyhow!(
                     "LS {tr} outcome_unknown after central send: {}",
@@ -339,27 +361,37 @@ impl Client {
         Err(anyhow!("LS coordinator execute retries exhausted for {tr}"))
     }
 
+    pub(crate) fn caller(&self) -> &str { &self.caller }
+
+    async fn signed_socket_post(&self,path:&str,encoded:Vec<u8>)->Result<reqwest::Response> {
+        let mut mac=Hmac::<Sha256>::new_from_slice(&self.secret).map_err(|_|anyhow!("LS coordinator HMAC secret invalid"))?;
+        mac.update(&encoded);
+        self.http.post(format!("{}{path}",self.base)).header("content-type","application/json")
+            .header("X-LS-Signature",hex::encode(mac.finalize().into_bytes())).body(encoded)
+            .send().await.context("LS coordinator signed socket control")
+    }
+
+    pub(crate) async fn socket_session_rpc(&self,request:&Value)->Result<(bool,Value)> {
+        let encoded=serde_json::to_vec(request).context("LS socket reservation encode")?;
+        let response=self.signed_socket_post("/v2/ws-sessions",encoded).await?;
+        let success=response.status().is_success();
+        let value=response.json::<Value>().await.context("LS socket reservation response")?;
+        Ok((success,value))
+    }
+
     /// Secret feedback is signed in the existing request body, never logged.
     /// The coordinator invalidates only its matching token generation (CAS).
     pub async fn ws_token_after_rejection(&self, rejected_token: Option<&str>) -> Result<String> {
+        let boot = crate::ls_socket_sessions::process_boot_id().map_err(anyhow::Error::msg)?;
         let request = WsTokenRequest {
             caller: &self.caller,
             profile: "prod",
             rejected_token,
+            ws_session_schema_version: 1,
+            process_boot_id: boot,
         };
         let encoded = serde_json::to_vec(&request).context("LS coordinator ws-token encode")?;
-        let mut mac = Hmac::<Sha256>::new_from_slice(&self.secret)
-            .map_err(|_| anyhow!("LS coordinator HMAC secret invalid"))?;
-        mac.update(&encoded);
-        let response = self
-            .http
-            .post(format!("{}/v2/ws-token", self.base))
-            .header("content-type", "application/json")
-            .header("X-LS-Signature", hex::encode(mac.finalize().into_bytes()))
-            .body(encoded)
-            .send()
-            .await
-            .context("LS coordinator ws-token")?;
+        let response = self.signed_socket_post("/v2/ws-token", encoded).await.context("LS coordinator ws-token")?;
         let status = response.status();
         let text = response
             .text()
@@ -398,10 +430,7 @@ fn coordinator_retry_delay(attempt: u32) -> std::time::Duration {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        coordinator_retry_delay, ExecuteRequest, ExecuteResponse,
-        ExecuteResponseWire,
-    };
+    use super::{coordinator_retry_delay, ExecuteRequest, ExecuteResponse, ExecuteResponseWire};
     use serde_json::json;
 
     #[tokio::test]
@@ -437,6 +466,26 @@ mod tests {
                     .all_eligible_unavailable,
                 all
             );
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_unknown_preserves_typed_unknown_even_with_saved_known_decision() {
+        use super::*;
+        for rejected in [false,true] {
+            let body=if rejected {json!({"rsp_cd":"01234"})} else {json!({"CSPAT00601OutBlock2":{"OrdNo":17}})};
+            let decision=crate::order_response::classify("ls","/stock/order","CSPAT00601",200,body.to_string().as_bytes(),true);
+            assert_eq!(decision.outcome,if rejected{crate::order_response::REJECTED}else{crate::order_response::ACCEPTED});
+            let app=axum::Router::new().route("/v2/execute",axum::routing::post(move||{let body=body.clone();let decision=decision.clone();async move {axum::Json(json!({"status":200,"headers":{},"payload":body,"attempts":1,"result":"outcome_unknown","outcome_unknown":true,"order_response":decision}))}}));
+            let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let address=listener.local_addr().unwrap();assert!(address.ip().is_loopback());
+            let server=tokio::spawn(async move {axum::serve(listener,app).await.unwrap()});
+            let client=Client::test_fixture(format!("http://{address}"));let request=json!({"CSPAT00601InBlock1":{}});
+            let error=client.execute(ExecuteInput{tr:"CSPAT00601",lane:"execution/account-critical",cursor:"",work_unit:"unknown-proof",body:&request,continuation:Continuation::new("",false),execution_window:None,max_physical_attempts:Some(1)}).await.unwrap_err();
+            let typed=error.downcast_ref::<crate::order_response::ResponseError>().expect("explicit unknown retains structured result");
+            assert_eq!(typed.decision.outcome,crate::order_response::UNKNOWN);
+            assert!(typed.decision.error_json()["sent"].is_null());
+            if !rejected {assert_eq!(typed.decision.received_order_id,"17");assert!(typed.decision.order_id.is_empty());}
             server.abort();
         }
     }
@@ -487,10 +536,24 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let client = Client::test_fixture(format!("http://{address}"));
         let body = json!({"g3204InBlock":{"gubun":"3"}});
-        let response = client.execute(ExecuteInput { tr:"g3204", lane:"background-repair/backfill", cursor:"", work_unit:"week", body:&body,
-            continuation:Continuation::new("",false), execution_window:None, max_physical_attempts:Some(1) }).await.unwrap();
+        let response = client
+            .execute(ExecuteInput {
+                tr: "g3204",
+                lane: "background-repair/backfill",
+                cursor: "",
+                work_unit: "week",
+                body: &body,
+                continuation: Continuation::new("", false),
+                execution_window: None,
+                max_physical_attempts: Some(1),
+            })
+            .await
+            .unwrap();
         assert_eq!(response.status, 200);
-        assert_eq!(serde_json::from_str::<Value>(&response.raw_payload).unwrap()["close"], 123);
+        assert_eq!(
+            serde_json::from_str::<Value>(&response.raw_payload).unwrap()["close"],
+            123
+        );
         server.abort();
     }
 
@@ -519,6 +582,4 @@ mod tests {
         value["broker_wait_ms"] = serde_json::json!("unavailable");
         let _invalid: ExecuteResponseWire = serde_json::from_value(value).unwrap();
     }
-
-
 }

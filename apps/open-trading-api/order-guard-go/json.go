@@ -10,7 +10,11 @@ import (
 	"strings"
 )
 
-func StrictJSON(raw []byte) error {
+func StrictJSON(raw []byte) error { return strictJSONKeys(raw, true) }
+
+// Broker replies may carry distinct, documented case spellings. Their adapter
+// checks those paths; control/request JSON always keeps case-alias rejection.
+func strictJSONKeys(raw []byte, foldCase bool) error {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.UseNumber()
 	var walk func() error
@@ -42,7 +46,9 @@ func StrictJSON(raw []byte) error {
 						return Invalid()
 					}
 				}
-				s = strings.ToLower(s)
+				if foldCase {
+					s = strings.ToLower(s)
+				}
 				if seen[s] {
 					return fmt.Errorf("duplicate or aliased JSON key")
 				}

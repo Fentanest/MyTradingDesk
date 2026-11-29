@@ -5,7 +5,7 @@ import test from "node:test";
 import ts from "typescript";
 import { ApiError, screenText } from "@/lib/api/client";
 import { executionBrokerLabel, normalizeExecutionBrokerProvider } from "@/types/execution";
-import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
+import { normalizeDomesticOrderCode, normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import {
   buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, mapDeskOrder, pendingDeskOrderStatus, orderTimeLabel,
   requireDeskOrderRows,
@@ -34,7 +34,7 @@ function harness(market: Market) {
   };
   const deps = {
     buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, requireDeskOrderRows,
-    mapDeskOrder, pendingDeskOrderStatus, orderTimeLabel, errorMessage, ApiError, screenText, normalizeDomesticStockCode, normalizeExecutionBrokerProvider,
+    mapDeskOrder, pendingDeskOrderStatus, orderTimeLabel, errorMessage, ApiError, screenText, normalizeDomesticOrderCode, normalizeDomesticStockCode, normalizeExecutionBrokerProvider,
     getStoredExecutionBroker: () => market === "kr" ? "ls" : "fixture",
     executionBrokerLabel: market === "kr" ? executionBrokerLabel : () => "합성 브로커",
     nowTimeLabel: () => "10:11:12",

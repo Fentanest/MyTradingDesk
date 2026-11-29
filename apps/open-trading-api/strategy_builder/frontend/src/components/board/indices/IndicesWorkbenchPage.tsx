@@ -470,6 +470,7 @@ export function IndicesWorkbenchPage() {
               close: point.close,
               volume: point.volume,
               label: point.label,
+              ...(point.forming ? { forming: true } : {}),
             })),
           ),
         } satisfies OverlaySeries,
@@ -874,8 +875,8 @@ export function IndicesWorkbenchPage() {
                 {intradayEmpty ? overlaySeries.length ? `${activeMajor?.label} · ${indexDataNotice(intradayEmptyReason, true)}` : "" :
                   intradayCurrent ? `${fmtDate(intradayTile?.snap?.chartDataAsOf)} · 당일 · 한투` :
                   activeEntry?.points.length ? `${fmtDate(marketDate(activeEntry.points.at(-1)!.timestamp, timeframe === "intraday" ? (activeMarket === "us" ? "America/New_York" : "Asia/Seoul") : "UTC"))} · 마지막 조회 · ${activeMarket === "us" ? "LS" : "한투"}` : ""}
-                {(timeframe === "W" || timeframe === "M" || timeframe === "Y") && activeEntry?.points.length
-                  ? " · 진행 중인 기간은 마감 뒤 반영됩니다" : ""}
+                {timeframe !== "intraday" && activeEntry?.points.some(point => point.forming)
+                  ? " · 진행 중인 기간 봉은 확정 전 값(윤곽만 표시)입니다" : ""}
                 {intradayEmpty
                   ? `${intradayTile?.snap?.chartDataAsOf ? ` · 기준일 ${fmtDate(intradayTile.snap.chartDataAsOf)}` : ""}`
                   : activeEntry?.reason ? ` · ${indexDataNotice(activeEntry.reason, false)}` : ""}

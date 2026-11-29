@@ -1,0 +1,505 @@
+use super::*;
+use serde_json::json;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
+
+struct TestRoot(std::path::PathBuf);
+impl Drop for TestRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn install(state: &EngineState, workspace: WatchBotWorkspaceFile) {
+    state.watch_bot.inner.lock().await.workspaces.insert(
+        workspace_key("stop-fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER),
+        workspace,
+    );
+}
+fn fixture_job() -> WatchBotPersistedJob {
+    serde_json::from_value(json!({"config":{
+        "id":"child","name":"child","strategy_name":"fixture","strategy_kind":"graph",
+        "enabled":true,"dry_run":false,"execution_provider":"kiwoom","execution_profile":"prod",
+        "market_session":"J","signal_timeframe":"1d","allow_overnight":true,"stocks":[{"code":"005930"}],
+        "builder_state":{"algorithm":{"graph":{"entryTrigger":"bar_close","nodes":[
+            {"id":"trigger","kind":"trigger","data":{"trigger":"bar_close"}},
+            {"id":"buy","kind":"action","data":{"action":"buy"}}],"edges":[{"source":"trigger","target":"buy"}]}}}
+    }})).unwrap()
+}
+fn read_job(root: &str) -> WatchBotPersistedJob {
+    // Inspect an active writer without running startup migrations/checkpoints.
+    let identity = empty_workspace("stop-fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER);
+    super::super::persistence::replay_workspace_after_publication_failure(root, &identity)
+        .unwrap()
+        .jobs
+        .remove(0)
+}
+
+#[tokio::test]
+async fn child_is_durable_before_send_unknown_survives_restart_and_never_reposts() {
+    use axum::{
+        http::{Method, StatusCode},
+        response::IntoResponse,
+        Json, Router,
+    };
+    let _consent = super::super::tests::MockLiveConsent::enable();
+    let root = std::env::temp_dir().join(format!(
+        "n30-child-{}-{}",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let _cleanup = TestRoot(root.clone());
+    let root_text = root.to_str().unwrap().to_string();
+    let posts = Arc::new(AtomicUsize::new(0));
+    let count = posts.clone();
+    let persisted_root = root_text.clone();
+    let app = Router::new().fallback(move |request: axum::extract::Request| {
+        let count = count.clone();let persisted_root = persisted_root.clone();
+        async move {
+            if request.method() == Method::POST {
+                assert_eq!(request.uri().path(), "/api/domestic-stock/order/execute-prepared");
+                // This assertion observes the real fsynced file before the fake
+                // gateway may acknowledge (or lose) a broker submission.
+                let job = read_job(&persisted_root);
+                let parent = &job.fills[0];
+                assert_eq!(parent.order_id.as_deref(), Some("7654321"));
+                let child = parent.broker_stop_intent.as_ref().expect("durable child before send");
+                assert_eq!(child.state, State::Pending);
+                assert_eq!((child.quantity, child.trigger_price, child.limit_price), (5, 95, 95));
+                let raw = axum::body::to_bytes(request.into_body(), 65536).await.unwrap();
+                let wire: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+                assert_eq!(wire["stock_code"], "005930");
+                assert_eq!(wire["action"], "SELL");
+                assert_eq!(wire["quantity"], child.quantity);
+                assert_eq!(wire["price"], child.limit_price);
+                assert_eq!(wire["stop_price"], child.trigger_price);
+                assert!(super::super::reconcile::has_unresolved_live_order_intent(&job.fills));
+                count.fetch_add(1, Ordering::SeqCst);
+                return (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"sent":null}))).into_response();
+            }
+            assert_eq!(request.method(), Method::GET);
+            let body = match request.uri().path() {
+                "/api/markets/realtime/prices" => json!({"quotes":[{"code":"005930","price":100.0,"recv_ts":Utc::now().timestamp_millis()}]}),
+                "/api/domestic-stock/account/holdings" => json!({"data":[]}),
+                "/api/domestic-stock/account/balance" => json!({"data":{"deposit":10000,"settlement_deposit":10000,"total_eval":10000,"purchase_amount":0,"eval_amount":0}}),
+                "/api/domestic-stock/order/pending" | "/api/domestic-stock/order/history" => json!({"data":{"orders":[]}}),
+                _ => json!({}),
+            };
+            Json(body).into_response()
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let state = crate::series_fetch::tests::n7f_test_state(&root, &base);
+    let mut workspace =
+        empty_workspace("stop-fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER);
+    workspace.kill_switch = false;
+    workspace.jobs.push(fixture_job());
+    install(&state, workspace).await;
+    let mut row = WatchBotStockRuntime {
+        code: "005930".into(),
+        ..Default::default()
+    };
+    let mut parent = new_live_order_intent(
+        &row,
+        Side::Buy,
+        5,
+        100.0,
+        WatchBotMoney::KRW,
+        "kiwoom",
+        "prod",
+        "",
+        "BUY:child",
+        "limit",
+        Some("KRX"),
+        None,
+        0,
+        None,
+        Default::default(),
+    )
+    .fill;
+    super::super::protect_ledger::reserve(&mut parent, WatchBotMoney::KRW);
+    let parent_id = parent.client_intent_id.clone().unwrap();
+    let revision = state
+        .watch_bot
+        .persist_live_order_intent(
+            &root_text,
+            "stop-fixture",
+            "prod",
+            WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER,
+            "child",
+            0,
+            &parent,
+            &row,
+        )
+        .await
+        .unwrap();
+    let revision = state
+        .watch_bot
+        .bind_persisted_live_order_intent(
+            &root_text,
+            "stop-fixture",
+            "prod",
+            WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER,
+            "child",
+            revision,
+            &parent_id,
+            "7654321",
+            None,
+        )
+        .await
+        .unwrap();
+    let scope = Scope {
+        data_root: &root_text,
+        user_id: "stop-fixture",
+        mode: "prod",
+        workspace_kind: WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER,
+        job_id: "child",
+        parent_intent_id: &parent_id,
+    };
+    let send = async {
+        let payload = super::super::gateway::submit_gateway_live_order(
+            &root_text,
+            &state.http,
+            &base,
+            "stop-fixture",
+            "prod",
+            "005930",
+            "fixture",
+            "SELL",
+            5,
+            "kiwoom",
+            "limit",
+            95,
+            Some("KRX"),
+            95,
+            None,
+            None,
+        )
+        .await?;
+        Ok((
+            super::super::order_outcome::accepted_order_id(&payload).unwrap(),
+            String::new(),
+        ))
+    };
+    let (revision, child, result) = state
+        .watch_bot
+        .submit_broker_stop_child(&scope, revision, &mut row, 5, 95, send)
+        .await
+        .unwrap();
+    assert!(result.is_err());
+    assert_eq!(child.state, State::SubmissionUnknown);
+    assert!(child.order_id.is_none());
+    assert_eq!(posts.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        row.last_order_status.as_deref(),
+        Some("broker_stop_submission_unknown")
+    );
+    assert!(!row
+        .last_order_message
+        .as_deref()
+        .unwrap()
+        .contains("소프트스톱"));
+    let persisted = read_job(&root_text);
+    assert_eq!(persisted.fills[0].order_id.as_deref(), Some("7654321"));
+    assert_eq!(
+        persisted.fills[0].reconciliation_status.as_deref(),
+        Some("submitted")
+    );
+    assert_eq!(
+        persisted.fills[0]
+            .broker_stop_intent
+            .as_ref()
+            .unwrap()
+            .state,
+        State::SubmissionUnknown
+    );
+    assert!(persisted.fills[0]
+        .broker_stop_intent
+        .as_ref()
+        .unwrap()
+        .response
+        .as_ref()
+        .unwrap()["order_response"]["evidence_ref"]
+        .as_str()
+        .is_some());
+    assert!(super::super::reconcile::has_unresolved_live_order_intent(
+        &persisted.fills
+    ));
+    // A repeated attempt, even from a caller holding an old revision, cannot
+    // poll another sender future for this BUY's stop.
+    let resent = Arc::new(AtomicUsize::new(0));
+    let counter = resent.clone();
+    assert!(state
+        .watch_bot
+        .submit_broker_stop_child(&scope, revision, &mut row, 5, 95, async move {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Ok(("1234567".into(), String::new()))
+        })
+        .await
+        .is_err());
+    assert_eq!(resent.load(Ordering::SeqCst), 0);
+    let restarted = Arc::new(crate::series_fetch::tests::n7f_test_state(&root, &base));
+    let reloaded = super::super::persistence::load_all_workspaces(&root_text)
+        .workspaces
+        .remove(0);
+    install(&restarted, reloaded).await;
+    for _ in 0..2 {
+        let error = restarted
+            .watch_bot
+            .evaluate_job_once(
+                restarted.clone(),
+                "stop-fixture",
+                "prod",
+                WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER,
+                "child",
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error, "미결 주문 확인 실패 · 중복 주문 방지로 실행 차단");
+        assert_eq!(
+            posts.load(Ordering::SeqCst),
+            1,
+            "no new SELL or stop after restart"
+        );
+        assert!(read_job(&root_text).fills[0]
+            .broker_stop_intent
+            .as_ref()
+            .unwrap()
+            .unresolved());
+    }
+    // Retention must not confuse a fully filled BUY with its unresolved SELL child.
+    let mut filled = persisted.fills[0].clone();
+    let mut job: WatchBotPersistedJob = serde_json::from_value(json!({"config":{
+        "id":"retention", "name":"retention", "strategy_name":"fixture", "dry_run":false
+    }}))
+    .unwrap();
+    filled.reconciliation_status = Some("filled".into());
+    filled.remaining_quantity = Some(0);
+    filled.quantity = 5;
+    filled.buy_slot = None;
+    job.fills = vec![
+        WatchBotFill {
+            reconciliation_status: Some("filled".into()),
+            ..Default::default()
+        };
+        MAX_FILLS_PER_JOB + 1
+    ];
+    job.fills.push(filled);
+    job.ownership.status = super::super::ownership::OWNERSHIP_READY.into();
+    super::super::ownership::compact_fill_history(&mut job);
+    assert_eq!(
+        job.fills
+            .iter()
+            .filter(|f| f.broker_stop_intent.is_some())
+            .count(),
+        1
+    );
+    assert!(super::super::ownership::job_has_durable_ownership(&job));
+    assert_eq!(
+        super::super::ownership::protected_stock_codes(&job),
+        vec!["005930"]
+    );
+    server.abort();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn accepted_rejected_and_no_send_children_finish_without_changing_buy_identity() {
+    let rejected = crate::order_response::classify(
+        "kiwoom",
+        "",
+        "kt10001",
+        200,
+        br#"{"return_code":1}"#,
+        true,
+    )
+    .error_json()
+    .to_string();
+    let denied =
+        crate::n18_order_guard::error_json(&crate::n18_order_guard::input_denial(true)).to_string();
+    for (response, expected) in [
+        (Ok(("1234567".into(), "org".into())), State::Submitted),
+        (Err(rejected), State::Rejected),
+        (Err(denied), State::NotSent),
+    ] {
+        let root = std::env::temp_dir().join(format!(
+            "n30-child-control-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let _cleanup = TestRoot(root.clone());
+        let text = root.to_str().unwrap();
+        let state = crate::series_fetch::tests::n7f_test_state(&root, "http://127.0.0.1:1");
+        let mut workspace =
+            empty_workspace("stop-fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER);
+        workspace.jobs.push(fixture_job());
+        install(&state, workspace).await;
+        let mut row = WatchBotStockRuntime {
+            code: "005930".into(),
+            ..Default::default()
+        };
+        let parent = new_live_order_intent(
+            &row,
+            Side::Buy,
+            5,
+            100.0,
+            WatchBotMoney::KRW,
+            "kiwoom",
+            "prod",
+            "",
+            "BUY:control",
+            "limit",
+            Some("KRX"),
+            None,
+            0,
+            None,
+            Default::default(),
+        )
+        .fill;
+        let parent_id = parent.client_intent_id.clone().unwrap();
+        let revision = state
+            .watch_bot
+            .persist_live_order_intent(
+                text,
+                "stop-fixture",
+                "prod",
+                WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER,
+                "child",
+                0,
+                &parent,
+                &row,
+            )
+            .await
+            .unwrap();
+        let revision = state
+            .watch_bot
+            .bind_persisted_live_order_intent(
+                text,
+                "stop-fixture",
+                "prod",
+                WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER,
+                "child",
+                revision,
+                &parent_id,
+                "7654321",
+                None,
+            )
+            .await
+            .unwrap();
+        let scope = Scope {
+            data_root: text,
+            user_id: "stop-fixture",
+            mode: "prod",
+            workspace_kind: WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER,
+            job_id: "child",
+            parent_intent_id: &parent_id,
+        };
+        let (_, child, result) = state
+            .watch_bot
+            .submit_broker_stop_child(&scope, revision, &mut row, 5, 95, async {
+                assert_eq!(
+                    read_job(text).fills[0]
+                        .broker_stop_intent
+                        .as_ref()
+                        .unwrap()
+                        .state,
+                    State::Pending
+                );
+                response
+            })
+            .await
+            .unwrap();
+        assert_eq!(child.state, expected);
+        assert_eq!(result.is_ok(), expected == State::Submitted);
+        let persisted = read_job(text);
+        let parent = &persisted.fills[0];
+        assert_eq!(parent.order_id.as_deref(), Some("7654321"));
+        assert_eq!(parent.quantity, 0);
+        assert_eq!(parent.broker_stop_intent.as_ref().unwrap().state, expected);
+        assert!(!super::super::reconcile::has_unresolved_live_order_intent(
+            &persisted.fills
+        ));
+        assert_eq!(
+            row.broker_stop_order_no.as_deref(),
+            if expected == State::Submitted {
+                Some("1234567")
+            } else {
+                None
+            }
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn child_persistence_failure_never_polls_the_sender() {
+    let root = std::env::temp_dir().join(format!(
+        "n30-child-save-{}-{}",
+        std::process::id(),
+        Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let _cleanup = TestRoot(root.clone());
+    let text = root.to_str().unwrap();
+    let state = crate::series_fetch::tests::n7f_test_state(&root, "http://127.0.0.1:1");
+    let mut job = fixture_job();
+    let mut row = WatchBotStockRuntime {
+        code: "005930".into(),
+        ..Default::default()
+    };
+    let mut parent = new_live_order_intent(
+        &row,
+        Side::Buy,
+        5,
+        100.0,
+        WatchBotMoney::KRW,
+        "kiwoom",
+        "prod",
+        "",
+        "BUY:save",
+        "limit",
+        Some("KRX"),
+        None,
+        0,
+        None,
+        Default::default(),
+    )
+    .fill;
+    parent.order_id = Some("7654321".into());
+    parent.reconciliation_status = Some("submitted".into());
+    let parent_id = parent.client_intent_id.clone().unwrap();
+    job.fills.push(parent);
+    let mut workspace =
+        empty_workspace("stop-fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER);
+    workspace.jobs.push(job);
+    install(&state, workspace).await;
+    // A named isolated data root that is a file makes the real save fail.
+    let blocked = root.join("not-a-directory");
+    std::fs::write(&blocked, b"fixture").unwrap();
+    let scope = Scope {
+        data_root: blocked.to_str().unwrap(),
+        user_id: "stop-fixture",
+        mode: "prod",
+        workspace_kind: WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER,
+        job_id: "child",
+        parent_intent_id: &parent_id,
+    };
+    let sends = Arc::new(AtomicUsize::new(0));
+    let count = sends.clone();
+    assert!(state
+        .watch_bot
+        .submit_broker_stop_child(&scope, 0, &mut row, 5, 95, async move {
+            count.fetch_add(1, Ordering::SeqCst);
+            Ok(("1234567".into(), String::new()))
+        })
+        .await
+        .is_err());
+    assert_eq!(sends.load(Ordering::SeqCst), 0);
+    std::fs::remove_dir_all(root).unwrap();
+}

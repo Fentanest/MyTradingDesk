@@ -3,7 +3,6 @@
 package toss
 
 import (
-	"context"
 	"encoding/json"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"net/http"
@@ -73,7 +72,7 @@ func TestN18TossSupervisedOriginalAndWholeCancel(t *testing.T) {
 			if scenario == "partial_cancel" {
 				draft.Quantity = 1
 			}
-			prepared, err := client.PrepareSupervised(context.Background(), book, draft)
+			prepared, err := client.PrepareSupervised(fixtureOrderContext(), book, draft)
 			valid := scenario == "revise" || scenario == "cancel"
 			if (err == nil) != valid || originals.Load() != 1 || posts.Load() != 0 {
 				t.Fatalf("prepare err=%v originals=%d posts=%d", err, originals.Load(), posts.Load())
@@ -93,11 +92,11 @@ func TestN18TossSupervisedOriginalAndWholeCancel(t *testing.T) {
 				t.Fatal(err)
 			}
 			submission := orderguard.Submission{Handle: prepared.Handle, Command: command}
-			result, err := client.SubmitSupervised(context.Background(), book, submission, issuer.Consume)
+			result, err := client.SubmitSupervised(fixtureOrderContext(), book, submission, issuer.Consume)
 			if err != nil || !result.Sent || result.Status != 401 || posts.Load() != 1 {
 				t.Fatalf("submit err=%v result=%+v posts=%d", err, result, posts.Load())
 			}
-			if _, err = client.SubmitSupervised(context.Background(), book, submission, issuer.Consume); err == nil || posts.Load() != 1 {
+			if _, err = client.SubmitSupervised(fixtureOrderContext(), book, submission, issuer.Consume); err == nil || posts.Load() != 1 {
 				t.Fatal("retry")
 			}
 		})

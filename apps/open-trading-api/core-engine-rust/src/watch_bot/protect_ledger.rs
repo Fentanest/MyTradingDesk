@@ -571,8 +571,10 @@ impl StopCancelResult {
     pub(super) fn from_result(result: Result<(), String>) -> Self {
         match result {
             Ok(()) => Self::Confirmed,
-            Err(error) if error.contains("rt_cd=") => Self::Failed(error),
-            Err(error) => Self::Unknown(error),
+            Err(error) => match super::order_outcome::error_outcome(&error) {
+                super::order_outcome::Outcome::Rejected(_) | super::order_outcome::Outcome::NotSent => Self::Failed(error),
+                _ => Self::Unknown(error),
+            },
         }
     }
 }

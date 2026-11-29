@@ -22,6 +22,7 @@ import type { TapeNote } from "./live/recent-trades";
  */
 
 import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { WATCHLIST_SYMBOL_UNCONFIRMED } from "@/lib/watchlist-normalize";
 import { searchDeskSymbols, type DeskSymbol } from "@/lib/api/desk-symbols";
 import { outsideNames } from "./outside-names";
 import { usExchangeLabel } from "./presentation";
@@ -211,7 +212,7 @@ function DeskWatchlistSidebarImpl({
   // 중에 축이 흔들리지 않고, 필터가 바뀔 때마다 재계산하지 않는다.
   // (스칼라 두 개를 deps 로 써서 객체 identity 를 고정한다. 상위가 5Hz 로 새
   //  배열을 만들어도 곡선 memo 가 깨지지 않는다.)
-  const domain = sparkDomainOf(items?.map((w) => w.spark) ?? []);
+  const domain = sparkDomainOf(items?.filter(w => !w.symbolUnconfirmed).map(w => w.spark) ?? []);
   const domainT0 = domain?.t0 ?? 0;
   const domainT1 = domain?.t1 ?? 0;
   const sparkDomain = useMemo(
@@ -331,6 +332,7 @@ function DeskWatchlistSidebarImpl({
           key={`${w.exchange ?? ""}|${w.code}`}
           data-desk-symbol={w.code}
           data-desk-exchange={w.exchange}
+          disabled={w.symbolUnconfirmed}
           onClick={() => onSelect(w.code, w.exchange)}
           className={`ds-nav-row ${w.code === selected && (!selectedExchange || w.exchange === selectedExchange) ? "ds-nav-row--active" : ""}`}
           /* 종목명에 **한 줄을 통째로** 내어준다.
@@ -354,8 +356,11 @@ function DeskWatchlistSidebarImpl({
             {w.name}
             {/* 활성 VI 식별 — 해당 코드에 VI 가 없으면 자기침묵(null)이라
                 평시 행 레이아웃에 아무 영향이 없다. 표시 전용. */}
-            <VIBadge vi={viByCode?.get(w.code)} className="ml-1 align-middle" />
+            {!w.symbolUnconfirmed && <VIBadge vi={viByCode?.get(w.code)} className="ml-1 align-middle" />}
           </span>
+          {w.symbolUnconfirmed ? (
+            <span data-desk-list-value className="ds-data-sm">{w.code} · {WATCHLIST_SYMBOL_UNCONFIRMED}</span>
+          ) : <>
           <span style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: "var(--ds-space-sm)" }}>
             <span
               data-desk-list-value
@@ -380,6 +385,7 @@ function DeskWatchlistSidebarImpl({
             {w.quoteLabel && !/^(일봉|정규장) 종가/.test(w.quoteLabel) ? w.quoteLabel : null}
             {w.sparkLabel ? <span style={{display:"block"}}>{w.sparkLabel}</span> : null}
           </span>
+          </>}
         </button>
       ))}
     </aside>

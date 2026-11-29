@@ -27,7 +27,7 @@ test("the shared history input routes KR scope and US exchange without domestic 
   globalThis.fetch = async input => {
     const url = new URL(String(input), "http://local");
     urls.push(url);
-    return new Response(JSON.stringify({ venue: "nxt", candles: [{ ts: candle("2026-11-03").time, o: 190, h: 195, l: 189, c: 192.1234, v: 100 }] }));
+    return new Response(JSON.stringify({ venue: "nxt", period: "W", candles: [{ ts: candle("2026-11-03").time, o: 190, h: 195, l: 189, c: 192.1234, v: 100 }] }));
   };
   try {
     const common = { timeframe: "W", before: Date.parse("2026-11-05T00:00:00Z") / 1000 };

@@ -74,9 +74,33 @@ func TestOAuthDailyExpiryAndBoundaryReuse(t *testing.T) {
 	}
 }
 
+func negotiatedWSTokenFixtureBody(e *Egress, caller string) map[string]any {
+	// Prepare the negotiated process identities once, outside the request under
+	// test. Unauthorized requests still cross the unchanged signature/role gate.
+	e.mu.Lock()
+	if e.wsSessions == nil {
+		var err error
+		e.wsSessions, err = newWSSessions(e.coordinator, keyFingerprint(e.appKey))
+		if err != nil {
+			panic(err)
+		}
+	}
+	boots := map[string]string{"ls-market-feed": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "core-engine": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+	for owner, boot := range boots {
+		v := e.wsSessions.Snapshot()
+		if _, err := e.wsSessions.Apply(wsSessionRequest{SchemaVersion: 1, Caller: owner, Action: "start", BootID: boot, PreviousBootID: v.Owners[owner]}); err != nil {
+			panic(err)
+		}
+	}
+	e.mu.Unlock()
+	return map[string]any{"caller": caller, "profile": "prod", "ws_session_schema_version": 1, "process_boot_id": boots[caller]}
+}
+
 // Exercise the actual signed HTTP handler; never print request/response tokens.
 func rejectedWSTokenRequest(e *Egress, caller, rejected string, badSignature bool) (int, string) {
-	body, _ := json.Marshal(map[string]any{"caller": caller, "profile": "prod", "rejected_token": rejected})
+	request := negotiatedWSTokenFixtureBody(e, caller)
+	request["rejected_token"] = rejected
+	body, _ := json.Marshal(request)
 	r := httptest.NewRequest(http.MethodPost, "/v2/ws-token", bytes.NewReader(body))
 	principal, _ := authPrincipalForCaller(caller)
 	mac := hmac.New(sha256.New, e.authSecrets[principal])

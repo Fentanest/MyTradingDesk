@@ -1384,10 +1384,11 @@ export function useDeskLiveData({
     [adapter, code],
   );
   const streamCodesKey = useMemo(() => {
+    const watchlist = overlay.watchlist ?? [];
     return deskPortfolioQuoteCodes(
-      overlay.watchlist ?? [],
+      watchlist.filter(item => !item.symbolUnconfirmed),
       overlay.holdings ?? [],
-      selectedCode,
+      watchlist.some(item => item.code === selectedCode && item.symbolUnconfirmed) ? "" : selectedCode,
     ).join(",");
   }, [overlay.watchlist, overlay.holdings, selectedCode]);
 

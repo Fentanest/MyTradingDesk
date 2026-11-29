@@ -5,6 +5,7 @@
  * 제거는 곧바로 전량 치환 POST 라서 버튼 문구를 실서비스와 같은 "제거"로 둔다.
  */
 
+import { WATCHLIST_SYMBOL_UNCONFIRMED } from "@/lib/watchlist-normalize";
 import { Trash2 } from "@/generated/frontend-shared/ui/icons";
 import { useViewportMode } from "@/hooks/useViewportMode";
 import type { WatchRow, WatchlistMarketTab } from "./watchlist-preview-model";
@@ -72,7 +73,7 @@ export function WatchlistListPanel({
               <div style={{ minWidth: 0, flex: 1 }}>
                 <div style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{row.name}</div>
                 <div className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>
-                  {[row.code, row.exchange, row.sector].filter(Boolean).join(" · ")}
+                  {[row.code, row.exchange, row.sector, row.symbolUnconfirmed && WATCHLIST_SYMBOL_UNCONFIRMED].filter(Boolean).join(" · ")}
                 </div>
               </div>
               <button
@@ -110,7 +111,7 @@ export function WatchlistListPanel({
                   <td className="ds-num" style={{ fontWeight: 600 }}>
                     {row.code}
                   </td>
-                  <td>{row.name}</td>
+                  <td>{row.name}{row.symbolUnconfirmed && <div className="ds-data-sm">{WATCHLIST_SYMBOL_UNCONFIRMED}</div>}</td>
                   <td>
                     <span className="ds-badge ds-badge--muted">{row.exchange}</span>
                   </td>

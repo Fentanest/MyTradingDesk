@@ -63,8 +63,8 @@ test("마지막 스냅샷 축과 국장 코드의 엄격 허용 범위를 고정
   assert.deepEqual(["krx", "nxt", "unified", "bad"].map(KR_RULES.lastKnownAxis), ["J", "NX", "UN", null]);
   assert.deepEqual(["daytime", "premarket", "regular", "after", "bad"].map(US_RULES.lastKnownAxis),
     ["daytime", "premarket", "regular", "after", null]);
-  assert.deepEqual(["005930", "A005930", " a005930 ", "5930", "X005930", "A00593X"].map(KR_RULES.lastKnownCodeAccepted),
-    [true, true, true, false, false, false]);
+  assert.deepEqual(["005930", "A005930", " a005930 ", "5930", "X005930", "A00593X", "0005D0"].map(KR_RULES.lastKnownCodeAccepted),
+    [true, true, true, false, false, true, true]);
 });
 
 test("세션 변경 삭제·보존 필드와 입력 불변성을 유지한다", () => {

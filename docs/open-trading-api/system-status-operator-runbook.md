@@ -2,6 +2,8 @@
 
 이 문서는 WTS 웹 로그인 준비·분실 복구와 `/trading/system/status`·`/api/system/ops/*` 운영 계약을 설명한다. 웹 입구는 시스템 현황 읽기를 포함해 운영자 세션을 요구한다. 자격증명 수동 검증과 공식 장 달력 수동 수집의 challenge·실행 확인은 로그인 뒤에도 유지한다. 캔들 백필 제어(옛 E-CTL)는 캔들 저장소 분리 뒤 WTS 화면·Gateway에 없다(허용 operation class: `operator_security.go` `validOperatorOperationClass`). cookie 없는 내부 Bearer/HMAC 호출은 기존 경계를 유지하며 웹 인증 우회 접속 용도가 아니다.
 
+수동 `ls-socket-probe`·`ls-investor-trkey-verify`는 예약 계약 연결(N28) 전까지 소켓 토큰을 받을 수 없으며(「예약 계약 미지원 호출자」), 대체 확인은 시스템 현황의 기존 수신·예약 사실과 이미 보존된 `md:feed:status.subscription_facts`·수신기 기록의 읽기만 사용한다(예약은 수신 연속·coverage 증거가 아님).
+
 ## Docker 첫 기동 전 — 운영자 비밀·공개 주소·프록시
 
 Docker Engine·Compose 플러그인과 Python 3를 준비한 뒤 **컨테이너를 시작하기 전에** 아래를 수행한다. 운영 `.env` 변경·비밀 파일 준비·프록시 연결·기동은 [공개 배포 안내](../public-deploy.md#웹-입구와-첫-로그인)의 절차에 따라 운영자가 직접 판단해 한다. 이 문서는 운영 설정 완료 증거가 아니다.
@@ -117,5 +119,16 @@ mutation 한도는 operation class별 분당 6회, 자격증명 수동 검증은
 국장 과거 봉은 게이트웨이→코어 `POST /api/history-cache`의 공급자 API 캐시다. 캔들 저장소의 일일 수집기·CSV 원장·백필/재시도 스위치를 WTS에서 실행하지 않는다. 이전 KR-1~KR-6 복구 절차의 `CANDLE_INDEX_CALENDAR_EVIDENCE_AT`, `CANDLE_UPDATE_CALENDAR_RETRY_*`, `CANDLE_UPDATE_CALENDAR_WAIT_CRITICAL_DAYS`, `CANDLE_UPDATE_WINDOW_DAYS_D`는 현재 WTS 런타임 설정이 아니다.
 
 KRX 종목 D/W/M/Y는 가격 정규장·거래량 하루 전체이며 20:10(KST) 뒤 확정한다. `CANDLE_UPDATE_AT`·`CANDLE_UPDATE_AT_KRX`가 그보다 이르면 20:10으로 올려 쓰고 기동 때 경고한다. 국장 지수는 자체 정규장 종료+40분(평상일 16:10)으로 확정한다. 국장 공식 달력·선택 축을 확인할 수 없으면 캐시를 정상으로 승격하지 않는다. 옛 16:10 규칙으로 저장된 캐시와 출고 시 설정 확인은 [공개 배포 안내](../public-deploy.md)을 따른다.
+
+## 해외 지수 관측 순번(.observation-epoch) 운영·복구
+
+코어가 관측 순번을 예약하지 못하면 해당 데이터 루트에 대해 오류를 한 번 기록한다. 예약에 실패하는 동안 게이트웨이는 해당 응답을 새 관측 스냅숏으로 보존하지 않는다.
+
+1. 코어를 중지한다.
+2. `data_root/.observation-epoch`를 확인한다. 정상 파일은 양의 정수 한 줄이다.
+3. 손상된 파일을 기존에 확인된 최대 epoch보다 큰 양의 정수 한 줄로 교체하고 권한을 `chmod 600`으로 설정한다. 코어는 재기동 시 파일의 값에 1을 더해 예약하므로 증가 가능한 값을 사용한다.
+4. 코어를 재기동한다.
+
+코어 `data_root` 교체 등으로 유효한 새 응답의 epoch가 작아지면 게이트웨이가 해당 키의 보존분을 버리고 새 응답으로 다시 시작하며 진단 로그를 남긴다. 같은 epoch 안에서 작아진 순번의 봉 값은 계속 기각한다.
 
 서명: Codx

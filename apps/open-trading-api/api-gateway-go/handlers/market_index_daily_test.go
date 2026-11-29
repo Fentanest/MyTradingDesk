@@ -63,6 +63,10 @@ func TestP3K2IndexPeriodsUseKISCacheWithoutStoreOrSynthesis(t *testing.T) {
 		}
 		rows := asArray(body["output2"])
 		label := map[string]string{"D": "20260826", "W": "20260824", "M": "20260801", "Y": "20260101"}[period]
+		forming := asArray(body["forming_bars"])
+		if len(forming) != 1 || parseFloat64Loose(asMap(forming[0])["bstp_nmix_prpr"]) != 3999.9 || asString(asMap(forming[0])["stck_bsop_date"]) != "20260827" {
+			t.Fatalf("%s forming bar was dropped or mislabeled: %#v", period, body["forming_bars"])
+		}
 		if body["source"] != "history-cache:KIS" || body["freshness"] != "fresh" || len(rows) != 1 || asString(asMap(rows[0])["stck_bsop_date"]) != label || parseFloat64Loose(asMap(rows[0])["bstp_nmix_prpr"]) != 3225.5 {
 			t.Fatalf("%s provider output: %#v", period, body)
 		}

@@ -1,3 +1,4 @@
+import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import { parseUsSessionCode } from "@/components/markets/shared/us-session";
 import { formatRoundedKrwNumber } from "@/lib/markets/shared/desk-format";
 import type { SessionAuthority } from "@/lib/api/session-authority";
@@ -109,7 +110,8 @@ export const KR_RULES: DeskMarketRules = {
   fmt: { price: formatRoundedKrwNumber, qty: formatRoundedKrwNumber },
   lastKnownCodeAccepted: (code) => {
     const symbol = code.trim().toUpperCase();
-    return /^A\d{6}$/.test(symbol) || /^\d{6}$/.test(symbol);
+    const normalized = normalizeDomesticStockCode(code);
+    return normalized !== "" && (symbol === normalized || symbol === `A${normalized}`);
   },
 };
 

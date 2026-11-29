@@ -55,6 +55,10 @@ overseas_stock.daytime_order:
     dynamic_tr_id: true
     selector_fields: ["ord_dv"]
     description: "해외주식 주간주문은 ord_dv 에 따라 매수/매도 TR_ID가 달라집니다."
+    tr_id_matrix:
+      us:
+        buy: {real: "TTTS6036U", paper: "VTTS6036U"}
+        sell: {real: "TTTS6037U", paper: "VTTS6037U"}
 overseas_stock.dailyprice:
   param_overrides:
     AUTH: {required: false}

@@ -1,7 +1,6 @@
-// Package orderguard owns N18 admission and final-wire policy. A policy failure
-// closes domestic mutations, while verified cancellations retain their existing
-// checks. Session/slot calendars are intentionally not policy inputs: modifying
-// their historical meaning or routing blocked orders to NXT was rejected.
+// Package orderguard owns N18 admission and final-wire policy. Admission owns
+// calendar/session interpretation; physical sends additionally require immutable
+// UTC execution bounds. The sender never re-routes or imports candle calendars.
 package orderguard
 
 import (

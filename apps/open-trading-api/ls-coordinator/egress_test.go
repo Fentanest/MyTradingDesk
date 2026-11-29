@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -59,7 +60,7 @@ func testEgressWithLedgerFailure(t *testing.T, handler http.HandlerFunc, appendF
 
 func executeFixture(tr, lane string, body any) ExecuteRequest {
 	encoded, _ := json.Marshal(body)
-	return ExecuteRequest{RequestID: "req-1", Caller: "api-gateway", TR: tr, Lane: lane, LogicalWorkID: "work-1", Body: encoded}
+	return ExecuteRequest{ExecutionWindow: &ExecutionWindow{StartUTC: 1767225600, EndUTC: 1798761600}, RequestID: "req-1", Caller: "api-gateway", TR: tr, Lane: lane, LogicalWorkID: "work-1", Body: encoded}
 }
 
 func TestV2ReadRetriesCentrallyAndDeduplicatesRequestID(t *testing.T) {
@@ -161,11 +162,11 @@ func TestV2ReadRefreshesExactlyRejectedOAuthToken(t *testing.T) {
 }
 
 func TestBrokerBusinessErrorIsNotReportedAsTransportSuccess(t *testing.T) {
-	if got := classifyLS(http.StatusOK, []byte(`{"rsp_cd":"12345","rsp_msg":"rejected"}`), nil); got != "broker_rejected" {
+	if got := classifyLSRead(http.StatusOK, []byte(`{"rsp_cd":"12345","rsp_msg":"rejected"}`), nil); got != "broker_rejected" {
 		t.Fatalf("business rejection classification=%s", got)
 	}
 	for _, code := range []string{"00000", "00001", "00040", "00136", "00156"} {
-		if got := classifyLS(http.StatusOK, []byte(fmt.Sprintf(`{"rsp_cd":%q}`, code)), nil); got != "success" {
+		if got := classifyLSRead(http.StatusOK, []byte(fmt.Sprintf(`{"rsp_cd":%q}`, code)), nil); got != "success" {
 			t.Fatalf("documented LS success code %s classification=%s", code, got)
 		}
 	}
@@ -350,10 +351,9 @@ func TestAllOrderTRsNeverRetryAfterBrokerResponseLoss(t *testing.T) {
 func TestRepresentativeOrderThrottleAndPure5xxSendOnce(t *testing.T) {
 	for name, fixture := range map[string]struct {
 		payload string
-		result  string
 	}{
-		"throttle": {payload: `{"rsp_cd":"IGW00201"}`, result: "throttle"},
-		"pure-5xx": {payload: `{"error":"broker unavailable"}`, result: "http_5xx"},
+		"throttle": {payload: `{"rsp_cd":"IGW00201"}`},
+		"pure-5xx": {payload: `{"error":"broker unavailable"}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var orderCalls atomic.Int64
@@ -371,7 +371,7 @@ func TestRepresentativeOrderThrottleAndPure5xxSendOnce(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if orderCalls.Load() != 1 || result.Result != fixture.result || !result.OutcomeUnknown || result.Retryable {
+			if orderCalls.Load() != 1 || result.Result != "outcome_unknown" || result.Decision == nil || result.Decision.Outcome != orderguard.ResponseUnknown || !result.OutcomeUnknown || result.Retryable {
 				t.Fatalf("unsafe %s result: %+v calls=%d", name, result, orderCalls.Load())
 			}
 		})
@@ -940,5 +940,34 @@ func TestOfficialTRContractPathsMatchSpec(t *testing.T) {
 				t.Errorf("%s path=%q want official %q", tr, contract.Path, path)
 			}
 		})
+	}
+}
+
+// docs/broker-apis LS t8412/t8452: krx_mmk_gubun 은 2026-10-22 부터 필수 1자리 입력이다
+// ('Y' 정규장, 공백 등 그 밖은 전체). 항목이 없거나 자릿수가 틀린 요청은 보내기 전에 거절한다.
+func TestMinuteChartRequiresKrxMmkGubunBeforeSend(t *testing.T) {
+	for _, tr := range []string{"t8412", "t8452"} {
+		for _, bad := range []map[string]any{
+			{"shcode": "005930", "ncnt": 1},
+			{"shcode": "005930", "ncnt": 1, "krx_mmk_gubun": ""},
+			{"shcode": "005930", "ncnt": 1, "krx_mmk_gubun": "YY"},
+			{"shcode": "005930", "ncnt": 1, "krx_mmk_gubun": 1},
+			{"shcode": "005930", "ncnt": 1, "krx_mmk_gubun": "N"},
+		} {
+			req := executeFixture(tr, "background", map[string]any{tr + "InBlock": bad})
+			req.Caller = "repair-w2"
+			if err := validateExecuteRequest(req, officialTRContracts()[tr]); err == nil {
+				t.Errorf("%s body %v without a valid krx_mmk_gubun was accepted", tr, bad)
+			}
+		}
+		for _, gubun := range []string{"Y", " "} {
+			req := executeFixture(tr, "background", map[string]any{
+				tr + "InBlock": map[string]any{"shcode": "005930", "ncnt": 1, "krx_mmk_gubun": gubun},
+			})
+			req.Caller = "repair-w2"
+			if err := validateExecuteRequest(req, officialTRContracts()[tr]); err != nil {
+				t.Errorf("%s krx_mmk_gubun %q rejected: %v", tr, gubun, err)
+			}
+		}
 	}
 }

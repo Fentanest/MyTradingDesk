@@ -31,7 +31,10 @@ func n9Token(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(`{"access_token":"synthetic-only","expires_in":3600}`))
 }
 func n9PeerRequest(e *Egress, caller, peer string, badSignature bool) *httptest.ResponseRecorder {
-	body, _ := json.Marshal(map[string]string{"caller": caller, "profile": "prod", "peer": "172.30.0.10", "remote_addr": "172.30.0.10:1234"})
+	request := negotiatedWSTokenFixtureBody(e, caller)
+	request["peer"] = "172.30.0.10"
+	request["remote_addr"] = "172.30.0.10:1234"
+	body, _ := json.Marshal(request)
 	r := httptest.NewRequest(http.MethodPost, "http://coordinator.invalid/v2/ws-token", bytes.NewReader(body))
 	r.RemoteAddr = peer
 	r.Header.Set("X-Forwarded-For", "172.30.0.10")
@@ -94,8 +97,18 @@ func TestN9HTTPAuthenticationBeforeOAuth(t *testing.T) {
 
 func TestN9OtherCallersKeepExistingReadyContract(t *testing.T) {
 	e, calls := n9PeerEgress(t, n9Token)
-	for _, caller := range []string{"core-engine", "ls-socket-probe", "ls-investor-trkey-verify"} {
-		n9Expect(t, n9PeerRequest(e, caller, "172.30.0.99:1234", false), 200)
+	n9Expect(t, n9PeerRequest(e, "core-engine", "172.30.0.99:1234", false), 200)
+	// N6: authenticated manual probes retain REST readiness, but cannot open
+	// an unreserved socket until their N28 reservation-contract integration.
+	for _, caller := range []string{"ls-socket-probe", "ls-investor-trkey-verify"} {
+		response := n9PeerRequest(e, caller, "172.30.0.99:1234", false)
+		n9Expect(t, response, 503)
+		if !bytes.Contains(response.Body.Bytes(), []byte("예약 계약 미지원 호출자")) || !bytes.Contains(response.Body.Bytes(), []byte("unavailable")) {
+			t.Fatal(response.Body.String())
+		}
+		if err := e.Ready(); err != nil {
+			t.Fatal("probe rejection changed REST readiness", err)
+		}
 	}
 	n9Expect(t, n9PeerRequest(e, "api-gateway", "172.30.0.10:1234", false), 422)
 	e.coordinator.healthy.Store(false)

@@ -71,7 +71,7 @@ func kiwoomNormalizeTransactionsAt(raw map[string]any, receivedAt time.Time) ([]
 		transaction := portfoliomodel.Transaction{
 			ID: mapFirstString(row, "trde_no"), OccurredAt: occurredAt, Kind: kind,
 			Description: description, Currency: firstNonEmptyString(mapFirstString(row, "crnc_cd"), "KRW"),
-			Amount: amount, Symbol: normalizeStockCode(mapFirstString(row, "stk_cd")),
+			Amount: amount, Symbol: normalizeDomesticStockCode(mapFirstString(row, "stk_cd")),
 			Quantity: kiwoomLedgerNumber(row["trde_qty_jwa_cnt"]), UnitPrice: kiwoomLedgerNumber(row["trde_unit"]),
 			TaxBasisEvidence: portfoliomodel.PreserveRawTaxEvidence("kiwoom", "kt00015", "txon_base_pric", row, receivedAt),
 		}
@@ -167,7 +167,7 @@ func kiwoomNormalizeLedgerOrders(raw map[string]any) ([]fiber.Map, error) {
 	// A trade row without its quantity or unit price is unknown, not a 0-share order.
 	for _, row := range firstArrayObjectsByKeys(raw, "trst_ovrl_trde_prps_array") {
 		kind := kiwoomTransactionKind(mapFirstString(row, "rmrk_nm", "trde_kind_nm"), strings.TrimSpace(mapFirstString(row, "io_tp_nm")), mapFirstString(row, "trde_ocr_tp"))
-		if kind != "trade" || normalizeStockCode(mapFirstString(row, "stk_cd")) == "" {
+		if kind != "trade" || normalizeDomesticStockCode(mapFirstString(row, "stk_cd")) == "" {
 			continue
 		}
 		for _, key := range []string{"trde_qty_jwa_cnt", "trde_unit", "exct_amt"} {

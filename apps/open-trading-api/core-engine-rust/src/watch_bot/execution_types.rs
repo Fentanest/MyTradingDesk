@@ -142,6 +142,7 @@ pub(super) enum OrderDecision {
 
 #[derive(Debug, Clone)]
 pub(super) struct PendingOrderCandidate {
+    pub(super) candle_inputs: super::order_candle_guard::Inputs,
     pub(super) row_index: usize,
     pub(super) stock_code: String,
     /// Display-currency price (KRW or USD). Conversion to the integer ledger is

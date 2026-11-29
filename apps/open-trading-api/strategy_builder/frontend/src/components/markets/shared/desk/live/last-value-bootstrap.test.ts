@@ -8,7 +8,7 @@ import {applyDisplayQuoteBootstrap,createQuoteOnlyStore} from './useQuoteOnlyStr
 
 test('both membership loaders finish without a live quote/identity request',async t=>{
  const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original});const calls:string[]=[];
- globalThis.fetch=async input=>{const url=String(input);calls.push(url);if(url.includes('/watchlists/domestic'))return new Response(JSON.stringify({status:'success',data:{entries:[{code:'005930',name:'삼성전자',exchange:'kospi'}]}}));if(url.includes('/watchlists/overseas'))return new Response(JSON.stringify({status:'success',data:{entries:[{symbol:'AAPL',name:'Apple',exchange:'NAS'}]}}));throw new Error('unexpected non-membership request '+url)};
+ globalThis.fetch=async input=>{const url=String(input);calls.push(url);if(url.includes('/watchlists/domestic'))return new Response(JSON.stringify({status:'success',data:{entries:[{code:'005930',name:'삼성전자',exchange:'kospi',symbol_verified:true}]}}));if(url.includes('/watchlists/overseas'))return new Response(JSON.stringify({status:'success',data:{entries:[{symbol:'AAPL',name:'Apple',exchange:'NAS'}]}}));throw new Error('unexpected non-membership request '+url)};
  for(const adapter of [krDeskLiveAdapter,usDeskLiveAdapter]){const patch=await adapter.fetchWatchlist!({code:'',session:'UN',timeframe:'D'});assert.equal(patch.overlay.watchlist?.length,1);assert.equal(patch.overlay.watchlist?.[0].quoteDisplayOnly,true)}
  assert.equal(calls.length,2);
 });

@@ -9,6 +9,8 @@
  * `DeskOrderActivityPanel`이 같은 controller를 나눠 쓴다.
  */
 
+import { WATCHLIST_SYMBOL_UNCONFIRMED } from "@/lib/watchlist-normalize";
+import { normalizeDomesticOrderCode, normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import {
   useCallback,
   useDeferredValue,
@@ -180,17 +182,10 @@ export function orderResultIndeterminate(reason: string | null): boolean {
 function orderMutationError(value: unknown): string {
   const payload = value instanceof ApiError ? value.payload : value instanceof Error ? undefined : normalizeApiErrorPayload(value);
   const code = payload?.error_code;
-  const message = payload?.message ?? "";
   const rejected = code && ["upstream_rejected", "invalid_request", "confirmation_required", "upstream_not_configured",
     "config_missing", "missing_credentials", "auth_failed", "unauthorized", "forbidden", "upstream_rate_limited"].includes(code);
-  // Old gateways marked all timeouts/5xx/EOF as retryable. Only evidence of
-  // failure before sending allows that legacy classification through.
-  const notSent = code === "upstream_unreachable" && /connection refused|dial tcp/i.test(message) &&
-    !/response|body=|status=[5]\d{2}/i.test(message) && !/^5/.test(payload?.upstream_status ?? "");
-  const legacyRejection = code === "mutation_failed" && /[가-힣]/.test(message) &&
-    !/order send|parse order response|timeout|timed out|deadline|\beof\b|status=5\d{2}/i.test(message);
-  const plainRejection = !code && !!payload && value instanceof ApiError && value.statusCode >= 400 && value.statusCode < 500 && value.statusCode !== 408;
-  if (!rejected && !notSent && !legacyRejection && !plainRejection) return ORDER_RESULT_LOCK_MESSAGE;
+  const notSent = payload?.sent === false;
+  if (!rejected && !notSent) return ORDER_RESULT_LOCK_MESSAGE;
   return formatMutationErrorMessage(value, "주문 요청을 확인해 주세요.");
 }
 
@@ -213,7 +208,11 @@ export function orderUserReason(reason: string, beforeSubmission = false): strin
   const cleanReason = (line: string) => line.replace(/^(?:안내|order):\s*/i, "").replace(/\s*\([A-Z0-9][A-Z0-9_=-]*(?:,\s*[A-Za-z_]+=[A-Za-z0-9_-]+)*\)\s*$/i, "").replace(/\s*\(세션:\s*([^)]*)\)\s*$/, " · $1").trim();
   const userMessage = cleanReason(reason.split("\n")[0].trim());
   if (!/재시도 가능: 예/.test(reason) && /[가-힣]/.test(userMessage) &&
-      !/upstream|core-engine|broker bridge|Rust|UI 확인|확인 헤더|HTTP/i.test(userMessage)) return userMessage;
+      !/upstream|core-engine|broker bridge|Rust|UI 확인|확인 헤더|HTTP/i.test(userMessage)) {
+    const brokerCode = code === "upstream_rejected"
+      ? reason.split("\n").find(line => line.startsWith("증권사 코드: ")) : undefined;
+    return brokerCode ? `${userMessage}\n${brokerCode}` : userMessage;
+  }
   if (blocked[code]) return blocked[code];
   if (!beforeSubmission && /재시도 가능: 예/.test(reason)) return "주문 연결에 실패했습니다 · 잠시 후 다시 시도해 주세요.";
   const line = reason.split("\n").map(line => line.trim()).find(line =>
@@ -315,6 +314,7 @@ export type DeskOrderController = {
   venue: OrderRequest["venue"];
   brokerReady: boolean;
   disabledReason: string | null;
+  symbolUnconfirmed?: boolean;
   /** 현재 티켓 입력까지 포함한 제출 차단 사유. 정정·취소에는 적용하지 않는다. */
   submitDisabledReason: string | null;
   /** Display only: background read failures never dismiss the consent prompt. */
@@ -352,8 +352,9 @@ export type DeskPrefillRequest = { price: number };
 
 export function useDeskOrderController({
   market,
-  code,
+  code: selectedCode,
   name,
+  symbolUnconfirmed = false,
   session,
   exchange,
   lastPrice,
@@ -368,6 +369,7 @@ export function useDeskOrderController({
   market: MarketId;
   code: string;
   name: string;
+  symbolUnconfirmed?: boolean;
   session: string;
   exchange?: string;
   lastPrice?: number | null;
@@ -380,6 +382,7 @@ export function useDeskOrderController({
   onRefresh: () => void;
   onCheckOrders?: () => Promise<DeskOrderCheckResult>;
 }): DeskOrderController {
+  const code = market === "kr" ? normalizeDomesticStockCode(selectedCode) : selectedCode;
   const { authenticated, mode } = useAuth();
   const liveOrders = useLiveOrders();
   const { provider, profile, providerLabel, setProvider, hydrated, selectionRevision } = useExecutionBroker();
@@ -463,7 +466,7 @@ export function useDeskOrderController({
   }, [lastPrice, market, state.price, state.submitting, state.confirmation]);
 
   useEffect(() => {
-    if (!prefilledPrice || !(prefilledPrice.price > 0) || prefillRef.current === prefilledPrice) {
+    if (symbolUnconfirmed || !prefilledPrice || !(prefilledPrice.price > 0) || prefillRef.current === prefilledPrice) {
       return;
     }
     prefillRef.current = prefilledPrice;
@@ -472,7 +475,7 @@ export function useDeskOrderController({
       type: "patch",
       patch: { priceType: "limit", price: initialPrice(market, prefilledPrice.price), orderInputTouched: true },
     });
-  }, [market, prefilledPrice]);
+  }, [market, prefilledPrice, symbolUnconfirmed]);
 
   useEffect(() => {
     if (market !== "us" || !enabled) return;
@@ -717,7 +720,7 @@ export function useDeskOrderController({
   );
 
   useEffect(() => {
-    if (!enabled || keyboardShortcuts === false) return;
+    if (!enabled || symbolUnconfirmed || keyboardShortcuts === false) return;
     const handler = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
@@ -746,7 +749,7 @@ export function useDeskOrderController({
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [applyRatio, enabled, keyboardShortcuts, quantity]);
+  }, [symbolUnconfirmed, applyRatio, enabled, keyboardShortcuts, quantity]);
 
   const usRoute = usRouteAt(
     state.clockMs,
@@ -830,7 +833,11 @@ export function useDeskOrderController({
     setUnlockCheck(null);
   }, [lockKey, unlockCheck]);
 
+  const symbolUnconfirmedRef = useRef(symbolUnconfirmed);
+  symbolUnconfirmedRef.current = symbolUnconfirmed;
   const validate = useCallback((): string | null => {
+    if (symbolUnconfirmedRef.current) return WATCHLIST_SYMBOL_UNCONFIRMED;
+    if (market === "kr" && !code) return "종목코드를 확인해 주세요";
     if (!state.dryRun && !liveOrders.enabled) return liveOrders.message;
     if (readOrderResultLock(lockKey)) return ORDER_RESULT_LOCK_MESSAGE;
     if (!hydrated) return "실행 계좌 설정 복원 중";
@@ -857,7 +864,7 @@ export function useDeskOrderController({
       return "실전 주문 동의 또는 주문 점검을 선택해 주세요";
     }
     return null;
-  }, [liveOrders.enabled, liveOrders.message, lockKey, orderTypeInvalid, venueTypeInvalid, hydrated, market, brokerCapabilities, venue, state.orderCapability, state.venueInvalid, disabledReason, effectivePrice, lastPrice, maxQuantity, sellQuantityKnown, mode, quantity, currentBuyable, state.confirmLive, state.dryRun, state.priceType, state.side]);
+  }, [code, symbolUnconfirmed, liveOrders.enabled, liveOrders.message, lockKey, orderTypeInvalid, venueTypeInvalid, hydrated, market, brokerCapabilities, venue, state.orderCapability, state.venueInvalid, disabledReason, effectivePrice, lastPrice, maxQuantity, sellQuantityKnown, mode, quantity, currentBuyable, state.confirmLive, state.dryRun, state.priceType, state.side]);
   const submitDisabledReason = validate();
 
   const refreshAfterMutation = useCallback(async () => {
@@ -867,12 +874,12 @@ export function useDeskOrderController({
   }, [market, onRefresh]);
 
   const requestPrice = state.priceType === "market" ? 0 : effectivePrice;
-  const fingerprint = JSON.stringify([market, code, provider, profile, selectionRevision, hydrated, venue, state.side, state.priceType, quantity, requestPrice, state.dryRun, state.confirmLive, state.orderCapability?.capability_revision, usRoute.route, capabilitySession, state.usCapability?.key, state.usCapability?.value?.policy]);
+  const fingerprint = JSON.stringify([market, code, symbolUnconfirmed, provider, profile, selectionRevision, hydrated, venue, state.side, state.priceType, quantity, requestPrice, state.dryRun, state.confirmLive, state.orderCapability?.capability_revision, usRoute.route, capabilitySession, state.usCapability?.key, state.usCapability?.value?.policy]);
   const closedRevision = useRef<string | null>(null);
   useEffect(() => {
     // 기본 수량·실시간 현재가 시드는 주문 입력이 아니다(모바일 티켓이 닫혀 있어도 실행됨).
     if (!state.orderInputTouched) return;
-    if (!hydrated || market !== "kr" || state.orderCapability?.routing_mode !== "sor_supported" || !code || quantity <= 0 || (state.priceType === "limit" && requestPrice <= 0)) return;
+    if (symbolUnconfirmed || !hydrated || market !== "kr" || state.orderCapability?.routing_mode !== "sor_supported" || !code || quantity <= 0 || (state.priceType === "limit" && requestPrice <= 0)) return;
     const revision = state.orderCapability.capability_revision;
     if (closedRevision.current && closedRevision.current.split("|")[0] === revision) {
       // 장 마감 등 서버가 거절한 상태에서는 종목·주기를 바꿔도 같은 400 을 반복하지 않는다.
@@ -893,7 +900,7 @@ export function useDeskOrderController({
       });
     }, 250);
     return () => { window.clearTimeout(timer); abort.abort(); };
-  }, [code, requestPrice, fingerprint, hydrated, market, quantity, requestOptions, state.orderInputTouched, state.orderCapability?.routing_mode, state.orderCapability?.capability_revision, state.priceType, state.side, venue]);
+  }, [code, requestPrice, fingerprint, hydrated, market, quantity, symbolUnconfirmed, requestOptions, state.orderInputTouched, state.orderCapability?.routing_mode, state.orderCapability?.capability_revision, state.priceType, state.side, venue]);
   const latestFingerprint = useRef(fingerprint);
   latestFingerprint.current = fingerprint;
   const skipRef = useRef(false);
@@ -947,6 +954,7 @@ export function useDeskOrderController({
       const snapshot: OrderResolutionRequest = Object.freeze({ operation: "new", market, stock_code: code, action: state.side, quantity, price: state.priceType === "market" ? 0 : market === "kr" ? Math.round(effectivePrice) : Number(effectivePrice.toFixed(2)), order_type: state.priceType, requested_venue: market === "kr" ? venue : overseasOrderExchangeForRoute(exchange, usRoute.route!) });
       const resolution = await resolveAndConfirm(snapshot, "신규 주문 확인");
       if (!resolution) return;
+      if (symbolUnconfirmedRef.current) { setError(WATCHLIST_SYMBOL_UNCONFIRMED); return; }
       if (readOrderResultLock(orderResultLockKey(provider, profile, market, snapshot.stock_code))) { setError(ORDER_RESULT_LOCK_MESSAGE); return; }
       let dryRun = state.dryRun;
       if (market === "kr") {
@@ -1050,6 +1058,8 @@ export function useDeskOrderController({
 
   const cancel = useCallback(async (order: DeskOrder) => {
     if (!order.orderNo || !requireMutationSafety("취소")) return;
+    const orderCode = market === "kr" ? normalizeDomesticOrderCode(order.code) : order.code ?? code;
+    if (market === "kr" && !orderCode) { setError("원주문 종목코드 확인 실패"); return; }
     if (market === "kr" && provider === "kis" && !order.orderVenue?.trim()) {
       setError("원주문 거래소 확인 실패"); return;
     }
@@ -1058,7 +1068,7 @@ export function useDeskOrderController({
       let dryRun = state.dryRun;
       if (market === "kr") {
         const response = await cancelOrder(
-          { order_no: order.orderNo, org_no: order.orgNo ?? "", stock_code: order.code ?? code, venue: order.orderVenue, qty: order.openQty ?? 0 },
+          { order_no: order.orderNo, org_no: order.orgNo ?? "", stock_code: orderCode, venue: order.orderVenue, qty: order.openQty ?? 0 },
           mutationOptions,
         );
         if (!response.success) throw new Error(formatMutationErrorMessage(response, "주문 취소에 실패했습니다"));
@@ -1099,7 +1109,9 @@ export function useDeskOrderController({
   }, [cano, capabilitySession, code, exchange, market, mutationOptions, productCode, brokerCapabilities?.overseas_session_field, refreshAfterMutation, requireMutationSafety, provider, setError, state.dryRun, usRoute.route]);
 
   const modify = useCallback(async (order: DeskOrder, nextQuantity: number, nextPrice: number) => {
-    if (readOrderResultLock(orderResultLockKey(provider, profile, market, order.code ?? code))) { setError(ORDER_RESULT_LOCK_MESSAGE); return; }
+    const orderCode = market === "kr" ? normalizeDomesticOrderCode(order.code) : order.code ?? code;
+    if (market === "kr" && !orderCode) { setError("원주문 종목코드 확인 실패"); return; }
+    if (readOrderResultLock(orderResultLockKey(provider, profile, market, orderCode))) { setError(ORDER_RESULT_LOCK_MESSAGE); return; }
     if (!order.orderNo || !requireMutationSafety("정정")) return;
     if (market === "kr" && provider === "kis" && !order.orderVenue?.trim()) {
       setError("원주문 거래소 확인 실패"); return;
@@ -1111,7 +1123,7 @@ export function useDeskOrderController({
     dispatch({ type: "patch", patch: { actionBusy: order.orderNo, error: null, message: null } });
     let sent = false;
     try {
-      const snapshot: OrderResolutionRequest = { operation: "modify", market, stock_code: order.code ?? code, action: order.side === "매수" ? "BUY" : "SELL", quantity: nextQuantity, price: market === "kr" ? Math.round(nextPrice) : Number(nextPrice.toFixed(2)), order_type: "limit", order_no: order.orderNo, org_no: order.orgNo ?? "" };
+      const snapshot: OrderResolutionRequest = { operation: "modify", market, stock_code: orderCode, action: order.side === "매수" ? "BUY" : "SELL", quantity: nextQuantity, price: market === "kr" ? Math.round(nextPrice) : Number(nextPrice.toFixed(2)), order_type: "limit", order_no: order.orderNo, org_no: order.orgNo ?? "" };
       const resolution = await resolveAndConfirm(snapshot, "주문 정정 확인", order.orderVenue);
       if (!resolution) return;
       if (readOrderResultLock(orderResultLockKey(provider, profile, market, snapshot.stock_code))) { setError(ORDER_RESULT_LOCK_MESSAGE); return; }
@@ -1180,6 +1192,7 @@ export function useDeskOrderController({
     venue,
     brokerReady,
     disabledReason,
+    symbolUnconfirmed,
     submitDisabledReason,
     liveConsentRequired: mode === "prod" && !state.dryRun && !state.confirmLive,
     accountPending: !sellQuantityKnown || !!account.stale,
@@ -1234,6 +1247,12 @@ export function DeskTradePanel({
   controller: DeskOrderController;
   availableCash?: number | null;
 }) {
+  if (controller.symbolUnconfirmed) {
+    return <div className="ds-card ds-card--flush">
+      <div className="ds-card-head">주문</div>
+      <p className="ds-ob-note" role="status">{WATCHLIST_SYMBOL_UNCONFIRMED}</p>
+    </div>;
+  }
   const { state } = controller;
   const sideTone = state.side === "BUY" ? "var(--ds-up)" : "var(--ds-down)";
   const money = (value: number) => `${presentation.price(value)}${controller.market === "us" ? " USD" : ""}`;

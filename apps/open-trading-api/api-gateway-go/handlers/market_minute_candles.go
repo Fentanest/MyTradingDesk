@@ -498,7 +498,7 @@ func marketMinuteCandles(d *Deps) fiber.Handler {
 		if usMinuteCandlesRequested(c.Query("market", "")) {
 			return usMinuteCandles(d, c)
 		}
-		code := normalizeStockCode(c.Params("code"))
+		code := normalizeDomesticStockCode(c.Params("code"))
 		if code == "" {
 			return errJSON(c, fiber.StatusBadRequest, "stock code required")
 		}

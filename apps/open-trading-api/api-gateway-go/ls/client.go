@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
 )
 
@@ -51,10 +52,25 @@ func (c *Client) AccountIdentity(profile string) NonSecretAccountIdentity {
 	return identity
 }
 
+// BrokerRejectionError is an authoritative sent rejection, not a no-send or timeout.
+type BrokerRejectionError struct {
+	TR, Code, Message string
+	Decision          *orderguard.ResponseDecision
+}
+
+func (e *BrokerRejectionError) Unwrap() error {
+	if e.Decision == nil {
+		return nil
+	}
+	return &orderguard.ResponseError{Provider: "ls", Decision: *e.Decision}
+}
+func (e *BrokerRejectionError) Error() string { return "ls api error: " + e.Code + " " + e.Message }
+
 // ResultIndeterminateError means an order/amend/cancel request crossed the
 // HTTP send boundary, but no authoritative broker result came back. Callers
 // must surface this state and must not turn it into an automatic retry.
 type ResultIndeterminateError struct {
+	Decision       *orderguard.ResponseDecision
 	TR             string
 	Result         string
 	UpstreamStatus string
@@ -65,7 +81,12 @@ func (e *ResultIndeterminateError) Error() string {
 	return fmt.Sprintf("LS %s result is indeterminate after send (%s)", e.TR, e.Result)
 }
 
-func (e *ResultIndeterminateError) Unwrap() error { return e.Cause }
+func (e *ResultIndeterminateError) Unwrap() error {
+	if e.Decision != nil {
+		return &orderguard.ResponseError{Provider: "ls", Decision: *e.Decision}
+	}
+	return e.Cause
+}
 
 func NewClient(cfg *config.Config) *Client {
 	secretPath := strings.TrimSpace(os.Getenv("LS_COORDINATOR_AUTH_SECRET_FILE"))
@@ -164,7 +185,8 @@ func (c *Client) call(
 		return nil, nil, err
 	}
 	payload := []byte(result.Payload)
-	if result.Status < 200 || result.Status >= 300 {
+	observedOrder := isLSOrderTR(trCD) && result.Decision != nil && result.Decision.Outcome == orderguard.ResponseAccepted
+	if (result.Status < 200 || result.Status >= 300) && !observedOrder {
 		return payload, nil, fmt.Errorf("ls request failed: status=%d result=%s", result.Status, result.Result)
 	}
 	var parsed map[string]any
@@ -177,6 +199,7 @@ func (c *Client) call(
 	// Keep the broker payload intact while exposing coordinator latency separately.
 	// UI/API consumers can therefore distinguish queue pressure from LS response time.
 	parsed["_ls_transport"] = map[string]any{
+		"session":        result.Session,
 		"http_status":    result.Status,
 		"queue_wait_ms":  result.QueueWaitMS,
 		"broker_wait_ms": result.BrokerWaitMS,
@@ -184,6 +207,12 @@ func (c *Client) call(
 		"result":         result.Result,
 		"tr_cont":        result.Headers["tr_cont"],
 		"tr_cont_key":    result.Headers["tr_cont_key"],
+	}
+	// Preserve the proved order number for fill/cancel tracking; do not
+	// discard it because a supplementary rsp_cd is missing or inconsistent.
+	if observedOrder {
+		parsed["_order_response"] = result.Decision.PublicProjection()
+		return payload, parsed, nil
 	}
 	// LS는 조회 성공을 "00000" 외에 "00136"(조회가 완료되었습니다)으로도 응답한다.
 	if err := validateLSBusinessResponse(parsed, trCD); err != nil {

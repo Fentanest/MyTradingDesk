@@ -17,6 +17,7 @@ import { formatKstTimestamp } from "@/lib/markets/shared/desk-format";
 import {
   apiProviderLabel,
   feedSummaryState,
+  socketReservationSummary,
   credentialOperationLabel,
   credentialResultLabel,
   credentialSummary,
@@ -208,6 +209,7 @@ export function SystemStatusPanel() {
           ) : null)}
           {feed ? (<>
             <h3 style={{ marginBottom: 4 }}>실시간 시세 연결</h3>
+            <p data-ls-socket-reservations className="ds-muted" style={{ margin: "0 0 6px" }}>{socketReservationSummary(feed.ws_sessions)}</p>
             <p className="ds-muted" style={{ margin: "0 0 6px" }}>연결 {feed.connected_sockets ?? "—"}/{feed.total_sockets ?? "—"} · 구독 {feed.subscribed ?? "—"}종목 · 최근 오류 {feed.recent_errors ?? 0}건</p>
             <table className="ds-table" style={{ width: "100%", minWidth: 620 }}>
               <thead><tr><th>연결</th><th>시장</th><th>상태</th><th>구독</th><th>마지막 시세</th><th>재연결</th><th>전달 오류</th></tr></thead>

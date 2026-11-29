@@ -67,7 +67,9 @@ export function normalizeApiErrorPayload(value: unknown): ApiErrorPayload | unde
     legacyDetail?.error_code,
   );
   merged.broker_code = firstErrorString(
-    merged.error_code,
+    payload.broker_code,
+    details?.broker_code,
+    legacyDetail?.broker_code,
     payload.rsp_cd,
     payload.msg_cd,
     payload.rt_cd,
@@ -77,6 +79,7 @@ export function normalizeApiErrorPayload(value: unknown): ApiErrorPayload | unde
     legacyDetail?.rsp_cd,
     legacyDetail?.msg_cd,
     legacyDetail?.rt_cd,
+    merged.error_code,
   );
   return merged;
 }

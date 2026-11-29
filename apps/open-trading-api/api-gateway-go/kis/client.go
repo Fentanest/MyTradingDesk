@@ -27,6 +27,7 @@ import (
 	"sync"
 	"time"
 
+	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
 )
 
@@ -235,6 +236,10 @@ func (c *Client) callWithHeadersLimitHook(ctx context.Context, user, mode, metho
 	if RetiredFinancialTR(trID) {
 		return nil, nil, fmt.Errorf("한국투자증권 재무분석 API 서비스 종료 (2026-11-11)")
 	}
+	orderResponse := method == http.MethodPost && strings.Contains(path, "/trading/")
+	if orderResponse {
+		maxAttempts = 1
+	} // A response never triggers another order POST.
 	origin := auth.KISOrigin(ctx)
 	haltStatus := ctx.Value(haltStatusContextKey{}) == true && haltStatusTuple(origin, method, path, trID)
 	history := historyCollectionTuple(origin, method, path, trID)
@@ -380,6 +385,10 @@ func (c *Client) callWithHeadersLimitHook(ctx context.Context, user, mode, metho
 		if err != nil {
 			c.metrics.observeFailure(origin, mode, method, path, trID, "transport", time.Since(startedAt))
 			c.observeCredential(owner.CredentialLabel(), "business", "transport_failure")
+			if orderResponse {
+				d := orderguard.ClassifyOrderResponse("kis", path, trID, 0, nil, false)
+				return nil, nil, d.Err("kis")
+			}
 			return nil, nil, &TransportError{err: err}
 		}
 
@@ -388,7 +397,17 @@ func (c *Client) callWithHeadersLimitHook(ctx context.Context, user, mode, metho
 		if readErr != nil {
 			c.metrics.observeFailure(origin, mode, method, path, trID, "read", time.Since(startedAt))
 			c.observeCredential(owner.CredentialLabel(), "business", "read_failure")
+			if orderResponse {
+				d := orderguard.ClassifyOrderResponse("kis", path, trID, resp.StatusCode, respBody, false)
+				return respBody, nil, d.Err("kis")
+			}
 			return nil, nil, &ReadError{err: readErr}
+		}
+		if orderResponse {
+			headers := resp.Header.Clone()
+			headers.Set("X-MTD-HTTP-Status", strconv.Itoa(resp.StatusCode))
+			decision := orderguard.ClassifyOrderResponse("kis", path, trID, resp.StatusCode, respBody, true)
+			return respBody, headers, decision.Err("kis")
 		}
 		rtCD := extractRTCD(respBody)
 		responseHeaders := resp.Header.Clone()
