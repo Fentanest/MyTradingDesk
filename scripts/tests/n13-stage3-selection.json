@@ -80,7 +80,7 @@
         "TestResolverAddsFXOnlyWhenExplicitlyRequired",
         "TestResolverConservativeVenueUsesAmountMaxAndAllMarketCharges",
         "TestResolverObservedCoverageAndOpaqueTotalPreventReaddition",
-        "TestResolverSingleEligibleVenueKeepsUnverifiedPeerUnavailable",
+        "TestResolverUnverifiedPeerUsesItsPublishedRate",
         "TestResolverUsesCalculatedAtMarketDateNotProjectionAsOf",
         "TestStoreConcurrentSparseWritesKeepAllRowsAndUseNoFixedTempName",
         "TestStoreFingerprintMismatchLocksWritesButAllowsReads",

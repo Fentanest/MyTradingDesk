@@ -438,15 +438,22 @@ func projectionDisplayPrice(ctx context.Context, deps *Deps, account portfoliomo
 
 // Both valuation closes use the same axis and adjusted provider basis.
 func projectionDailyHistory(ctx context.Context, deps *Deps, holding portfoliomodel.Holding, axis, from, to string, at time.Time) (chartCacheResponse, bool) {
+	history, reason := projectionDailyHistoryQuery(ctx, deps, holding, axis, from, to, at)
+	return history, reason == ""
+}
+
+// reason: "" ok, history_cache_unavailable = nothing can be asked for this
+// holding/axis, history_cache_query_failed = the request was sent and failed.
+func projectionDailyHistoryQuery(ctx context.Context, deps *Deps, holding portfoliomodel.Holding, axis, from, to string, at time.Time) (chartCacheResponse, string) {
 	if deps == nil || deps.RustEngine == "" {
-		return chartCacheResponse{}, false
+		return chartCacheResponse{}, "history_cache_unavailable"
 	}
 	key := chartCacheKey{Market: strings.ToLower(holding.Market), Symbol: holding.Symbol, Timeframe: "D", Adjusted: true, Session: axis}
 	source := "KIS"
 	switch key.Market {
 	case "kr":
 		if axis != "J" && axis != "NX" && axis != "UN" {
-			return chartCacheResponse{}, false
+			return chartCacheResponse{}, "history_cache_unavailable"
 		}
 		key.Axis = axis
 	case "us":
@@ -462,13 +469,13 @@ func projectionDailyHistory(ctx context.Context, deps *Deps, holding portfoliomo
 		}
 		exchange, known := normalizeDeskChartExchange(exchange)
 		if _, sessionKnown := ussession.Parse(axis); !known || !sessionKnown {
-			return chartCacheResponse{}, false
+			return chartCacheResponse{}, "history_cache_unavailable"
 		}
 		key.Axis = exchange
 		key.Session = "regular" // Provider daily prices are regular-session observations on every display axis.
 		source = "LS"
 	default:
-		return chartCacheResponse{}, false
+		return chartCacheResponse{}, "history_cache_unavailable"
 	}
 	input := struct {
 		Key     chartCacheKey `json:"key"`
@@ -479,23 +486,23 @@ func projectionDailyHistory(ctx context.Context, deps *Deps, holding portfoliomo
 	}{key, from, to, at.UTC().Format(time.RFC3339), 1}
 	body, err := json.Marshal(input)
 	if err != nil {
-		return chartCacheResponse{}, false
+		return chartCacheResponse{}, "history_cache_query_failed"
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(deps.RustEngine, "/")+"/api/history-cache", bytes.NewReader(body))
 	if err != nil {
-		return chartCacheResponse{}, false
+		return chartCacheResponse{}, "history_cache_query_failed"
 	}
 	request.Header.Set("Content-Type", "application/json")
 	response, err := httpClientFactory(10 * time.Second).Do(request)
 	if err != nil {
-		return chartCacheResponse{}, false
+		return chartCacheResponse{}, "history_cache_query_failed"
 	}
 	defer response.Body.Close()
 	var history chartCacheResponse
 	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&history) != nil || history.Key != key || history.Source != source || history.AsOf != input.AsOf {
-		return chartCacheResponse{}, false
+		return chartCacheResponse{}, "history_cache_query_failed"
 	}
-	return history, true
+	return history, ""
 }
 
 // Search recent daily windows first. KIS uses 90-date pages; reserve at most
@@ -511,40 +518,58 @@ func projectionConfirmedClose(parent context.Context, deps *Deps, holding portfo
 
 // Display observations may include the received current daily row; valuation closes retain their existing fence.
 func projectionDailyValue(parent context.Context, deps *Deps, holding portfoliomodel.Holding, axis, end, requireDate string, before bool, at time.Time, includeCurrent bool) (string, float64, []chartCacheBar, string) {
+	date, close, bars, reason, _ := projectionDailySearch(parent, deps, holding, axis, end, requireDate, before, at, includeCurrent)
+	return date, close, bars, reason
+}
+
+// projectionDailySearch also reports the worst answer health it saw:
+// "query_failed" (the core could not ask the provider), "unverified" (an
+// incomplete or unverifiable answer), or "" — the same split the chart paths use
+// for caching (market_chart_series.go) and failure display (chartCacheFacts).
+func projectionDailySearch(parent context.Context, deps *Deps, holding portfoliomodel.Holding, axis, end, requireDate string, before bool, at time.Time, includeCurrent bool) (string, float64, []chartCacheBar, string, string) {
 	endDate, err := time.Parse("2006-01-02", end)
 	if err != nil {
-		return "", 0, nil, "history_date_invalid"
+		return "", 0, nil, "history_date_invalid", ""
 	}
 	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 	defer cancel()
 	const pageDays, maxPages = 90, 24
-	used, previousDays := 0, 0
+	used, previousDays, degraded := 0, 0, ""
+	// Rows of the last answer: a search that ends without a candidate still
+	// passes on what it observed (a first trading day's forming row and its
+	// finality boundary), for the cache's boundary rule; callers read rows only
+	// when no reason is set.
+	var observed []chartCacheBar
 	for days := 30; ; days *= 3 {
 		if ctx.Err() != nil {
-			return "", 0, nil, "history_search_time_budget_exhausted"
+			return "", 0, nil, "history_search_time_budget_exhausted", degraded
 		}
 		if days > (maxPages-used)*pageDays {
 			days = (maxPages - used) * pageDays
 		}
 		if days <= previousDays {
-			return "", 0, nil, "history_search_call_budget_exhausted"
+			return "", 0, observed, "history_search_call_budget_exhausted", degraded
 		}
 		from := endDate.AddDate(0, 0, 1-days).Format("2006-01-02")
 		if requireDate != "" && from < requireDate {
 			from = requireDate
 		}
-		history, ok := projectionDailyHistory(ctx, deps, holding, axis, from, end, at)
-		if !ok {
+		history, failure := projectionDailyHistoryQuery(ctx, deps, holding, axis, from, end, at)
+		if failure != "" {
 			if ctx.Err() != nil {
-				return "", 0, nil, "history_search_time_budget_exhausted"
+				return "", 0, nil, "history_search_time_budget_exhausted", degraded
 			}
-			return "", 0, nil, "history_cache_unavailable"
+			return "", 0, nil, failure, degraded
 		}
 		if includeCurrent && history.ProviderCalls > 0 && history.Health != "query_failed" {
 			for i := range history.Bars {
 				history.Bars[i].observedAt = &history.AsOf
 			}
 		}
+		if history.Health == "query_failed" || history.Health == "unverified" && degraded == "" {
+			degraded = history.Health
+		}
+		observed = history.Bars
 		used += max((days+pageDays-1)/pageDays, history.ProviderCalls)
 		var bestDate string
 		var bestClose float64
@@ -556,10 +581,10 @@ func projectionDailyValue(parent context.Context, deps *Deps, holding portfoliom
 			}
 		}
 		if bestDate != "" {
-			return bestDate, bestClose, history.Bars, ""
+			return bestDate, bestClose, history.Bars, "", degraded
 		}
 		if requireDate != "" {
-			return "", 0, nil, "required_daily_close_unavailable"
+			return "", 0, nil, "required_daily_close_unavailable", degraded
 		}
 		previousDays = days
 	}

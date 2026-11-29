@@ -1,17 +1,20 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
 import re
+from datetime import datetime, timedelta
 from typing import Any, Callable
 
 from .common import merge_markdown_blocks
 from .report_entry_enrichment import KR_REPORT_ENTRY_SPEC, enrich_report_entries
 
-
 _KR_NUMERIC_CODE_RE = re.compile(r"^\d{6}$")
 _KR_KIS_PREFIXED_CODE_RE = re.compile(r"^A(\d{6})$")
 
-from .bundle_builder import build_bundle_status, build_panel_sources, resolve_scope_groups
+from .bundle_builder import (
+    build_bundle_status,
+    build_panel_sources,
+    resolve_scope_groups,
+)
 
 
 def _enrich_kr_report_entries(

@@ -278,10 +278,6 @@ impl LsAuth {
     }
 
     /// LS 체결통보 WebSocket용 단기 토큰도 중앙 OAuth 소유권을 벗어나지 않는다.
-    pub async fn websocket_token(&self) -> Result<String> {
-        self.coordinator.ws_token().await
-    }
-
     pub async fn websocket_token_after_rejection(&self, rejected: Option<&str>) -> Result<String> {
         self.coordinator.ws_token_after_rejection(rejected).await
     }

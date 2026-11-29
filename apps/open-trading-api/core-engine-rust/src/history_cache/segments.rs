@@ -40,6 +40,9 @@ struct PartInfo {
 struct Index {
     format: u8,
     key: Key,
+    // Opaque cache mutation identity, never an ordered source revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observation_id: Option<String>,
     parts: BTreeMap<String, PartInfo>,
     coverage: Vec<Coverage>,
     observed_at: Option<DateTime<Utc>>,
@@ -919,6 +922,7 @@ fn write_with_limit(
     let mut index = recoverable_index(root, &dir, &r.key)?.unwrap_or(Index {
         format: FORMAT,
         key: r.key.clone(),
+        observation_id: None,
         parts: BTreeMap::new(),
         coverage: vec![],
         observed_at: None,
@@ -960,6 +964,7 @@ fn write_with_limit(
         .into_iter()
         .chain(batch.bars.keys().next().copied())
         .min();
+    index.observation_id = Some(window_observation::nonce()?);
     index.pending_before = batch.pending_before;
     index.last_used_at = Utc::now();
     if let Some(mut coverage) = coverage {
@@ -1134,3 +1139,10 @@ pub(super) fn discard_locked(path: &Path) -> Result<()> {
 #[cfg(test)]
 #[path = "tests/segments.rs"]
 mod tests;
+
+// Caller holds the native coordinate owner (and a pin). LRU reads do not change
+// this identity; every write_received commit does, including equal-valued rows.
+pub(super) fn observation_id(root: &str, key: &Key) -> Result<Option<String>> {
+    let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(recoverable_index(root, &directory(root,key)?, key)?.and_then(|i|i.observation_id))
+}

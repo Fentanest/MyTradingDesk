@@ -143,6 +143,7 @@ func TestN15CWriterCreatesAndStoresReceiptBackedBar(t *testing.T) {
 
 	roller := newMinuteRollerWithObservations(rdb, nil)
 	roller.authority = authority
+	configureTestLegacyCandleDefault(roller)
 	roller.MarkCaptureStartAuthorized(ctx, symbol, base.Add(-time.Second), receipt)
 	roller.observeWithAuthorityAt(ctx, symbol, 100, 3, base.Add(10*time.Second), now, "regular", observationRef{}, receipt)
 	roller.observeWithAuthorityAt(ctx, symbol, 102, 4, base.Add(70*time.Second), now.Add(time.Millisecond), "regular", observationRef{}, receipt)

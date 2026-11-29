@@ -82,8 +82,17 @@ async fn window_uses_covering_stored_minutes_first() {
         pending_before: None, covered_from: None, first_supplied_ts: None, krx_finality_version: 0, received_at: BTreeMap::new(),
     };
     save(&dir, &path, &stored("150000")).unwrap();
+    let mut rows = (kst("150000")..kst("200000")).step_by(60).map(|ts|json!({
+        "stck_bsop_date":DAY,"stck_cntg_hour":hms(ts),"stck_oprc":555,"stck_hgpr":556,
+        "stck_lwpr":554,"stck_prpr":555,"cntg_vol":7})).collect::<Vec<_>>();
+    rows.reverse();
+    let (fresh, _, fresh_server) = fixed_gateway(json!(rows)).await;
+    let observed = after_window::read(root.root(), &input, &provider(&fresh)).await.unwrap();
+    assert!(observed.verified && observed.provider_calls > 0);
+    fresh_server.abort();
     let out = after_window::read(root.root(), &input, &provider(&base)).await.unwrap();
     assert_eq!(out.provider_calls, 0);
+    assert_eq!(serde_json::to_value(&out.window_observation).unwrap(),serde_json::to_value(&observed.window_observation).unwrap());
     assert!(seen.lock().unwrap().is_empty());
     assert!(out.bars.len() == 9 && out.bars.iter().all(|b| b.candle.close == 555.0), "stored minutes not used");
     // Starts after the window start: not proof of coverage, so the provider is asked.
@@ -229,5 +238,114 @@ async fn window_with_a_damaged_coordinate_row_is_not_verified() {
     let (base, _, server) = fixed_gateway(json!([blank, row(DAY, "152900")])).await;
     let padded = after_window::read(root.root(), &input("153000", "200000"), &provider(&base)).await.unwrap();
     assert_eq!((padded.health, padded.verified), (Health::NoTrade, true), "blank padding is not damage");
+    server.abort();
+}
+
+// N22/D4: freeze the ordinary owned acquisition after receiving its old batch,
+// before it can return to read_owned and commit. The window uses the actual KIS
+// decoder against a fake gateway, and deliberately bypasses that owner in base.
+#[tokio::test]
+async fn n22_late_native_response_must_not_replace_a_newer_window() {
+    struct Held {
+        batch: Option<Batch>,
+        received: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+    impl Provider for Held {
+        async fn fetch(&mut self, _: &Request, calls: &mut usize) -> std::result::Result<Batch, Failure> {
+            *calls += 1;
+            let batch = self.batch.take().unwrap(); // old payload already received
+            self.received.notify_one();
+            self.release.notified().await;
+            Ok(batch)
+        }
+    }
+    let root = FixtureRoot::new();
+    let input = input("160000", "200000");
+    let native = Key { timeframe: "1m".into(), ..input.key.clone() };
+    let old = |h, price| Candle::new(kst(h), price, price, price, price, 10.);
+    let source = Batch {
+        bars: [old("155900",100.), old("160000",100.), old("170000",150.), old("200000",100.)].into_iter().map(|c|(c.ts,c)).collect(),
+        received_at: Some("2026-10-02T11:00:00Z".parse().unwrap()),
+        ..Default::default()
+    };
+    let received = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let mut held = Held { batch: Some(source), received:received.clone(), release:release.clone() };
+    let ordinary_root = root.root().to_owned();
+    let ordinary_request = Request { key:native, from:input.from,to:input.to,as_of:input.as_of,min_bars:1 };
+    let ordinary = tokio::spawn(async move { read(&ordinary_root,&ordinary_request,&mut held).await.unwrap() });
+    received.notified().await;
+    let wire = |hour, price| json!({"stck_bsop_date":DAY,"stck_cntg_hour":hour,"stck_oprc":price,"stck_hgpr":price,"stck_lwpr":price,"stck_prpr":price,"cntg_vol":10});
+    let (base,calls,server) = fixed_gateway(json!([wire("170000",180),wire("160000",100),wire("155900",100)])).await;
+    let broker = provider(&base);
+    let window = after_window::read(root.root(),&input,&broker);
+    tokio::pin!(window);
+    // One explicit poll queues the window behind the held native owner. No sleep.
+    assert!(futures::poll!(window.as_mut()).is_pending());
+    release.notify_one();
+    ordinary.await.unwrap();
+    let first = window.await.unwrap();
+    assert_eq!(first.bars.last().unwrap().candle.close,180.);
+    let second = after_window::read(root.root(),&input,&provider(&base)).await.unwrap();
+    println!("N22_REPRO first={} calls={} second={} calls={} physical_calls={}",first.bars.last().unwrap().candle.close,first.provider_calls,second.bars.last().unwrap().candle.close,second.provider_calls,*calls.lock().unwrap());
+    server.abort();
+    assert_eq!(second.bars.last().unwrap().candle.close,180.,"a pre-existing acquisition overwrote the newer published window");
+    assert_eq!((first.provider_calls,second.provider_calls),(1,0));
+    assert_eq!(serde_json::to_value(&first.window_observation).unwrap(),serde_json::to_value(&second.window_observation).unwrap());
+}
+
+#[tokio::test]
+async fn n22_restart_child() {
+    let Ok(root) = std::env::var("N22_CHILD_ROOT") else { return; };
+    let gateway = std::env::var("N22_CHILD_GATEWAY").unwrap();
+    let out = after_window::read(&root,&input("160000","200000"),&provider(&gateway)).await.unwrap();
+    println!("N22_CHILD {}",serde_json::to_string(&out).unwrap());
+}
+
+#[tokio::test]
+async fn n22_whole_contributors_and_process_restart_preserve_observation() {
+    let root = FixtureRoot::new();
+    let input = input("160000","200000");
+    let native = Key {timeframe:"1m".into(),..input.key.clone()};
+    let native_request = Request {key:native.clone(),from:input.from,to:input.to,as_of:input.as_of,min_bars:1};
+    let c=|h,price| Candle::new(kst(h),price,price,price,price,10.);
+    let old = Batch {bars:[c("155900",100.),c("160000",100.),c("170000",150.),c("200000",100.)].into_iter().map(|c|(c.ts,c)).collect(),..Default::default()};
+    segments::write_received(root.root(),&native_request,&old,None).unwrap();
+    let wire=|h,p|json!({"stck_bsop_date":DAY,"stck_cntg_hour":h,"stck_oprc":p,"stck_hgpr":p,"stck_lwpr":p,"stck_prpr":p,"cntg_vol":10});
+    let (base,calls,server)=fixed_gateway(json!([wire("170000",180),wire("160000",100),wire("155900",100)])).await;
+    let first=after_window::read(root.root(),&input,&provider(&base)).await.unwrap();
+    assert_eq!(first.bars.last().unwrap().candle.close,180.);
+    // Astra's max(n) counterexample: an earlier row is newly observed (same100),
+    // but the stored closing contributor is still the old150. Even an ABA of
+    // all prices must not make that mixed native frame a new window observation.
+    let partial=Batch {bars:[(kst("160000"),c("160000",100.))].into(),..Default::default()};
+    segments::write_received(root.root(),&native_request,&partial,None).unwrap();
+    let second=after_window::read(root.root(),&input,&provider(&base)).await.unwrap();
+    assert_eq!(second.provider_calls,1,"a changed native acquisition needs a whole-window observation");
+    assert_eq!(second.bars.last().unwrap().candle.close,180.);
+    let a=first.window_observation.as_ref().unwrap();let b=second.window_observation.as_ref().unwrap();
+    assert_eq!(a.lineage,b.lineage);assert!(b.counter.parse::<u64>().unwrap()>a.counter.parse::<u64>().unwrap());
+    assert_eq!(*calls.lock().unwrap(),2);
+    let output=tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact","history_cache::tests::after_window_read::n22_restart_child","--nocapture"])
+        .env("N22_CHILD_ROOT",root.root()).env("N22_CHILD_GATEWAY",&base).output().await.unwrap();
+    assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+    let text=String::from_utf8(output.stdout).unwrap();
+    let line=text.lines().find_map(|l|l.strip_prefix("N22_CHILD ")).unwrap();
+    let child:serde_json::Value=serde_json::from_str(line).unwrap();
+    assert_eq!(child["window_observation"],serde_json::to_value(b).unwrap());
+    assert_eq!(child["provider_calls"],0);assert_eq!(child["bars"].as_array().unwrap().last().unwrap()["candle"]["close"],180.);
+    assert_eq!(*calls.lock().unwrap(),2,"restart replays the same certified observation");
+    // Corrupt publication metadata must fail, never reset a counter/lineage.
+    let path=window_observation::path(root.root(),&native).unwrap();
+    let good=std::fs::read(&path).unwrap();std::fs::write(&path,b"{broken").unwrap();
+    assert!(after_window::read(root.root(),&input,&provider(&base)).await.unwrap_err().is::<window_observation::Unavailable>());
+    std::fs::write(&path,good).unwrap();
+    // An absent store is a NEW incomparable lineage, not a newer boot rank.
+    std::fs::remove_file(path).unwrap();
+    let new=after_window::read(root.root(),&input,&provider(&base)).await.unwrap();
+    assert_ne!(new.window_observation.as_ref().unwrap().lineage,b.lineage);
+    assert_eq!(new.window_observation.as_ref().unwrap().counter,"1");
     server.abort();
 }

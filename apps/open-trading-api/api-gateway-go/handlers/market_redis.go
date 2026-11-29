@@ -21,6 +21,7 @@ import (
 func RegisterMarketRedis(g fiber.Router, d *Deps) {
 	capture := newCandleRequestCaptureFromEnv()
 	g.Get("/prices", marketRedisPrices(d))
+	g.Get("/recent-trades", marketRecentTrades(d))
 	g.Get("/candles", capture.wrap("get", marketRedisCandles(d)))
 	g.Post("/candles/batch", capture.wrap("batch", marketRedisCandleBatch(d)))
 	// 분봉 상세차트: 과거=DB 캔들스토어 + 오늘=LS 피드 병합(KIS 미사용).

@@ -339,10 +339,6 @@ impl Client {
         Err(anyhow!("LS coordinator execute retries exhausted for {tr}"))
     }
 
-    pub async fn ws_token(&self) -> Result<String> {
-        self.ws_token_after_rejection(None).await
-    }
-
     /// Secret feedback is signed in the existing request body, never logged.
     /// The coordinator invalidates only its matching token generation (CAS).
     pub async fn ws_token_after_rejection(&self, rejected_token: Option<&str>) -> Result<String> {

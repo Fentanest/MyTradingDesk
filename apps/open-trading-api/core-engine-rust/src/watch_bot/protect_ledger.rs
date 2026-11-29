@@ -306,10 +306,11 @@ pub(super) fn consume_bars(
     bull
 }
 
+pub(super) type ProtectionHistory = (Vec<crate::history_cache::Bar>, Vec<(i64, i64)>);
+
 /// W1's calculation clock, applied to actual provider rows only. Verification
 /// flags and missing calendar entries do not grant or withhold these prices.
-pub(super) fn received_history(response: crate::history_cache::Response)
-    -> Result<(Vec<crate::history_cache::Bar>, Vec<(i64, i64)>), String> {
+pub(super) fn received_history(response: crate::history_cache::Response) -> Result<ProtectionHistory, String> {
     if response.health == crate::history_cache::Health::QueryFailed
         || response.reason.as_deref() == Some("provider_response_invalid") {
         return Err(response.reason.unwrap_or_else(|| "protection history fetch failed".into()));

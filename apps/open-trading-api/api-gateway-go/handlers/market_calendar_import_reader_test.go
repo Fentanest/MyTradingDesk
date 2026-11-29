@@ -2,14 +2,31 @@ package handlers
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
 
-// One synthetic bundle shared by the three readers; never fetched from production.
 func mcalReaderFixture(t *testing.T, root string, now time.Time) wtsCalendarDocument {
+	t.Helper()
+	return mcalReaderFixtureWithExpiryRow(t, root, now, time.Time{})
+}
+
+func mcalExpiryFixtureDay(now time.Time) time.Time {
+	// Keep the row future in New York even at the eight-day expiry check.
+	day := now.In(mcalMarketZone("us")).AddDate(0, 0, 10)
+	switch day.Format("20060102") {
+	case "20261005", "20261127":
+		// The shared fixture already has rows for these dates.
+		day = day.AddDate(0, 0, 1)
+	}
+	return day
+}
+
+// One synthetic bundle shared by the three readers; never fetched from production.
+func mcalReaderFixtureWithExpiryRow(t *testing.T, root string, now, expiryDay time.Time) wtsCalendarDocument {
 	t.Helper()
 	rows := []mcalRow{
 		mcalTestRow("krx", "20261005", "open", kst("closing_auction", "15:20:00", "15:30:00"), kst("opening_auction", "08:30:00", "09:00:00"), kst("regular", "09:00:00", "15:30:00")),
@@ -20,21 +37,47 @@ func mcalReaderFixture(t *testing.T, root string, now time.Time) wtsCalendarDocu
 	for _, venue := range []string{"nyse", "nasdaq"} {
 		rows = append(rows, mcalTestRow(venue, "20261005", "open", et("09:30:00", "16:00:00")), mcalTestRow(venue, "20261127", "open", et("09:30:00", "13:00:00")))
 	}
-	raw, _ := json.Marshal(rows)
-	manifest := mcalManifest{SchemaVersion: 1, GenerationID: "synthetic-p2"}
+	rowsByYear := map[int][]mcalRow{2026: rows}
+	years := []int{2026}
+	keys := [][3]string{{"kr", "krx", "20261005"}, {"kr", "nxt", "20261005"}, {"kr", "krx", "20260102"}, {"kr", "nxt", "20260102"}, {"us", "regular", "20261005"}, {"us", "regular", "20261127"}}
+	if !expiryDay.IsZero() {
+		year, date := expiryDay.Year(), expiryDay.Format("20060102")
+		if year != 2026 {
+			years = append(years, year)
+		}
+		for _, venue := range []string{"nyse", "nasdaq"} {
+			rowsByYear[year] = append(rowsByYear[year], mcalTestRow(venue, date, "open", et("09:30:00", "13:00:00")))
+		}
+		keys = append(keys, [3]string{"us", "regular", date})
+	}
+	files := map[string][]byte{}
+	descriptors := []map[string]any{}
+	for _, year := range years {
+		name := fmt.Sprintf("calendar-%d.json", year)
+		raw, _ := json.Marshal(rowsByYear[year])
+		files[name] = raw
+		descriptors = append(descriptors, map[string]any{"path": name, "year": year, "sha256": calendarHash(raw)})
+	}
 	// Decode the actual file descriptor to keep this fixture in the public wire format.
-	descriptor, _ := json.Marshal(map[string]any{"schema_version": 1, "generation_id": "synthetic-p2", "files": []any{map[string]any{"path": "calendar-2026.json", "year": 2026, "sha256": calendarHash(raw)}}})
+	descriptor, _ := json.Marshal(map[string]any{"schema_version": 1, "generation_id": "synthetic-p2", "files": descriptors})
+	var manifest mcalManifest
 	if err := json.Unmarshal(descriptor, &manifest); err != nil {
 		t.Fatal(err)
 	}
 	for _, venue := range []string{"krx", "nxt", "nyse", "nasdaq"} {
 		manifest.Scopes = append(manifest.Scopes, validScope(venue, 2026, now.Add(-time.Hour).UTC().Format(time.RFC3339Nano)))
 	}
+	if !expiryDay.IsZero() && expiryDay.Year() != 2026 {
+		for _, venue := range []string{"nyse", "nasdaq"} {
+			manifest.Scopes = append(manifest.Scopes, validScope(venue, expiryDay.Year(), now.Add(-time.Hour).UTC().Format(time.RFC3339Nano)))
+		}
+	}
 	rawManifest, _ := json.Marshal(manifest)
+	files["manifest.json"] = rawManifest
 	pointer := mcalPointer{ManifestSHA256: calendarHash(rawManifest), GenerationID: manifest.GenerationID, ReceivedAt: now.Add(-time.Minute).UTC().Format(time.RFC3339Nano)}
 	dir := filepath.Join(root, "shared/market-calendar-import")
 	importer := newMcalImporter(dir)
-	if err := importer.storeBundle(pointer, map[string][]byte{"manifest.json": rawManifest, "calendar-2026.json": raw}); err != nil {
+	if err := importer.storeBundle(pointer, files); err != nil {
 		t.Fatal(err)
 	}
 	fresh := mcalAdvanceFreshness(mcalFreshness{}, manifest, true, now)
@@ -58,7 +101,7 @@ func mcalReaderFixture(t *testing.T, root string, now time.Time) wtsCalendarDocu
 		t.Fatal(err)
 	}
 	doc := wtsCalendarDocument{SchemaVersion: 2, ContractSHA256: c.hash, GeneratedAt: now.UTC().Format(time.RFC3339Nano)}
-	for _, key := range [][3]string{{"kr", "krx", "20261005"}, {"kr", "nxt", "20261005"}, {"kr", "krx", "20260102"}, {"kr", "nxt", "20260102"}, {"us", "regular", "20261005"}, {"us", "regular", "20261127"}} {
+	for _, key := range keys {
 		doc.Entries = append(doc.Entries, out[key].Row)
 	}
 	if err := writeCalendarAtomic(filepath.Join(root, "shared/wts-calendar.json"), doc); err != nil {
@@ -69,7 +112,8 @@ func mcalReaderFixture(t *testing.T, root string, now time.Time) wtsCalendarDocu
 func TestMcalReaderAcceptanceAndIsolation(t *testing.T) {
 	now := time.Now().UTC()
 	root := t.TempDir()
-	doc := mcalReaderFixture(t, root, now)
+	expiryDay := mcalExpiryFixtureDay(now)
+	doc := mcalReaderFixtureWithExpiryRow(t, root, now, expiryDay)
 	reader := NewWTSCalendar(root)
 	for _, tc := range []struct{ market, date, clock, venue, phase string }{
 		{"kr", "20261005", "10:00:00", "krx", "regular"},
@@ -109,12 +153,19 @@ func TestMcalReaderAcceptanceAndIsolation(t *testing.T) {
 	}
 	// Clock-only expiration and warning; no file changes are required.
 	c, _ := loadSlotContract()
-	p := doc.Entries[5].Entry.Proof.Import
+	var expiryRow wtsDay
+	for _, row := range doc.Entries {
+		if row.Entry.Market == "us" && row.Entry.Date == expiryDay.Format("20060102") {
+			expiryRow = row
+			break
+		}
+	}
+	p := expiryRow.Entry.Proof.Import
 	replay, err := mcalLoadReplay(root, c, p, now, now.Add(49*time.Hour), map[string]os.FileInfo{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	stale := mcalReplayRow(doc.Entries[5], replay).Entry
+	stale := mcalReplayRow(expiryRow, replay).Entry
 	if !mcalAdmitted(stale) || mcalHealth(stale, now.Add(49*time.Hour))["stale"] != true {
 		t.Fatal("48h warning", stale)
 	}
@@ -122,7 +173,7 @@ func TestMcalReaderAcceptanceAndIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mcalReplayRow(doc.Entries[5], replay).Entry.State != calendarUnverified {
+	if mcalReplayRow(expiryRow, replay).Entry.State != calendarUnverified {
 		t.Fatal("expired scope admitted")
 	}
 	// Latest held downgrade invalidates an already cached normal row.

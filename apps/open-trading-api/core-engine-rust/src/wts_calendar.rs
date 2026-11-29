@@ -87,20 +87,6 @@ impl LiveSnapshot {
                         .all(|(p, s)| &file_state(p).ok() == s)))
     }
 
-    pub(crate) fn us_closed_dates(&self) -> std::collections::HashSet<NaiveDate> {
-        self.entries
-            .values()
-            .filter(|entry| {
-                entry.market == "us"
-                    && entry.venue == "regular"
-                    && matches!(
-                        entry.state,
-                        CalendarState::ConfirmedClosed | CalendarState::RuleProjectedClosed
-                    )
-            })
-            .filter_map(|entry| NaiveDate::parse_from_str(&entry.date, "%Y%m%d").ok())
-            .collect()
-    }
     #[cfg(test)]
     pub(crate) fn first_date(&self, market: &str, venue: &str) -> Result<NaiveDate> {
         self.entries

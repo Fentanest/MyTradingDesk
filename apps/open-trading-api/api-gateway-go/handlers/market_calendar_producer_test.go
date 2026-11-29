@@ -14,14 +14,18 @@ import (
 func mcalProducerFiles(t *testing.T, now time.Time) map[string][]byte {
 	t.Helper()
 	root := t.TempDir()
-	mcalReaderFixture(t, root, now)
+	mcalReaderFixtureWithExpiryRow(t, root, now, mcalExpiryFixtureDay(now))
 	dir := filepath.Join(root, "shared/market-calendar-import")
 	b, err := loadMcalBundle(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	files := map[string][]byte{}
-	for _, name := range []string{"manifest.json", "calendar-2026.json"} {
+	names := []string{"manifest.json"}
+	for _, file := range b.Manifest.Files {
+		names = append(names, file.Path)
+	}
+	for _, name := range names {
 		files[name], err = os.ReadFile(filepath.Join(dir, "bundles", b.Pointer.ManifestSHA256, name))
 		if err != nil {
 			t.Fatal(err)
@@ -79,12 +83,23 @@ func TestMcalProducerPublishesEachManifestAndP2Reads(t *testing.T) {
 	if p := ProjectMarketSession(s, "kr", at); p.Venues["krx"].State != "Unknown" {
 		t.Fatalf("missing external date: %+v", p)
 	}
-	raw, _ := os.ReadFile(s.path())
+	raw, err := os.ReadFile(s.path())
+	if err != nil {
+		t.Fatal(err)
+	}
 	var doc wtsCalendarDocument
-	_ = json.Unmarshal(raw, &doc)
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
 	c, _ := loadSlotContract()
+	expiryDate := mcalExpiryFixtureDay(now).Format("20060102")
+	found := false
 	for _, row := range doc.Entries {
-		if row.Entry.Date == "20261127" && row.Entry.Market == "us" {
+		if row.Entry.Date == expiryDate && row.Entry.Market == "us" {
+			found = true
+			if row.Entry.State != calendarConfirmedOpen {
+				t.Fatalf("future row was not published open: %+v", row)
+			}
 			replay, err := mcalLoadReplay(root, c, row.Entry.Proof.Import, now.Add(time.Second), now.Add(8*24*time.Hour), map[string]os.FileInfo{})
 			if err != nil {
 				t.Fatal(err)
@@ -94,6 +109,9 @@ func TestMcalProducerPublishesEachManifestAndP2Reads(t *testing.T) {
 				t.Fatal("expired future admitted")
 			}
 		}
+	}
+	if !found {
+		t.Fatalf("missing future row for %s", expiryDate)
 	}
 	for _, name := range []string{s.path(), filepath.Join(s.importer.dir, "freshness.json")} {
 		info, err := os.Stat(name)

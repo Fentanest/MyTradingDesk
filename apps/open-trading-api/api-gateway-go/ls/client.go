@@ -122,7 +122,7 @@ func (c *Client) Call(
 	trCD string,
 	body map[string]any,
 ) ([]byte, map[string]any, error) {
-	return c.call(ctx, profile, resourceURL, trCD, body, "")
+	return c.call(ctx, profile, resourceURL, trCD, body, "", 0)
 }
 
 func (c *Client) CallWithContinuation(
@@ -133,7 +133,20 @@ func (c *Client) CallWithContinuation(
 	body map[string]any,
 	continuationKey string,
 ) ([]byte, map[string]any, error) {
-	return c.call(ctx, profile, resourceURL, trCD, body, continuationKey)
+	return c.call(ctx, profile, resourceURL, trCD, body, continuationKey, 0)
+}
+
+// CallWithContinuationSingleAttempt 는 증권사 물리 시도를 정확히 1회로 제한한다(조정기 기본 재시도와
+// 이 클라이언트의 재전송 모두 없음). 화면 진입 조회처럼 「진입당 1회」 계약인 읽기 전용 조회용이다.
+func (c *Client) CallWithContinuationSingleAttempt(
+	ctx context.Context,
+	profile string,
+	resourceURL string,
+	trCD string,
+	body map[string]any,
+	continuationKey string,
+) ([]byte, map[string]any, error) {
+	return c.call(ctx, profile, resourceURL, trCD, body, continuationKey, 1)
 }
 
 func (c *Client) call(
@@ -143,9 +156,10 @@ func (c *Client) call(
 	trCD string,
 	body map[string]any,
 	continuationKey string,
+	maxPhysical int,
 ) ([]byte, map[string]any, error) {
 	_ = resourceURL // The coordinator's TR allowlist owns the broker path.
-	result, err := c.executeV2(ctx, profile, trCD, laneForTR(trCD), continuationKey, continuationKey, body)
+	result, err := c.executeV2(ctx, profile, trCD, laneForTR(trCD), continuationKey, continuationKey, body, maxPhysical)
 	if err != nil {
 		return nil, nil, err
 	}
