@@ -47,3 +47,13 @@ test("원문 raw 필드는 화면 문구에 나오지 않는다", () => {
   const leaked = { ...base({ phase: "Active" }), raw: "SECRET-RAW-BODY" } as State;
   assert.doesNotMatch(text(leaked)!, /SECRET-RAW-BODY/);
 });
+
+test("사유 코드는 한국어로 보이고 모르는 코드는 기타 사유로 표시되며 원문은 화면 문구에 없다", () => {
+  const known = view(base({ phase: "Gap", reason: "broker_rejected", owner_ack: { cancelled_quantity: 7 } }))!;
+  assert.match(known.detail, /증권사가 주문을 거절/);
+  assert.doesNotMatch(known.detail, /broker_rejected/);
+  const unknown = view(base({ phase: "RestoreDue", reason: "weird_new_code", owner_ack: { cancelled_quantity: 7 } }))!;
+  assert.match(unknown.detail, /기타 사유/);
+  assert.doesNotMatch(`${unknown.label}${unknown.detail}`, /weird_new_code/);
+  assert.equal(unknown.diagnostic, "weird_new_code");
+});

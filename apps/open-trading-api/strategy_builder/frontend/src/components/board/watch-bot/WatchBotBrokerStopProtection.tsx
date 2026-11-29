@@ -5,6 +5,19 @@ export interface BrokerStopView {
   kind: BrokerStopKind;
   label: string;
   detail: string;
+  /** 원문 사유 코드. 화면 텍스트에는 쓰지 않고 title 속성(진단)에만 둔다. */
+  diagnostic?: string;
+}
+
+const REASON_TEXT: Record<string, string> = {
+  broker_rejected: "증권사가 주문을 거절했습니다",
+  cancel_quantity_unverified: "취소 수량을 확인하지 못했습니다",
+  order_input_expired: "주문 입력 유효 시간이 지났습니다",
+  order_session_unavailable: "주문 가능한 세션이 아닙니다",
+};
+/** 알려진 코드는 한국어, 모르는 코드는 숨기지 않고 「기타 사유」로 표시한다. */
+function reasonText(reason: string) {
+  return REASON_TEXT[reason] ?? "기타 사유";
 }
 
 /** 확정된 수량만 보여 준다. 미확정은 초기 수량·0 으로 채우지 않는다. */
@@ -39,7 +52,8 @@ export function brokerStopProtectionView(
     return {
       kind: "gap",
       label: state.reason === "broker_rejected" ? "보호 공백 · 거절 유지" : "보호 공백 · 복원 대기",
-      detail: `${quantityText(confirmed)} · ${prices}${state.reason ? ` · ${state.reason}` : ""}`,
+      detail: `${quantityText(confirmed)} · ${prices}${state.reason ? ` · ${reasonText(state.reason)}` : ""}`,
+      diagnostic: state.reason ?? undefined,
     };
   }
   if (state.phase === "CancelUnknown" && state.reason === "cancel_quantity_unverified") {
@@ -55,7 +69,7 @@ export function WatchBotBrokerStopProtection({ state, ownershipMismatch }: { sta
   const view = brokerStopProtectionView(state, ownershipMismatch);
   if (!view) return null;
   return (
-    <div className="ds-caption" data-broker-stop={view.kind}>
+    <div className="ds-caption" data-broker-stop={view.kind} title={view.diagnostic}>
       <strong>{view.label}</strong> · {view.detail}
     </div>
   );
