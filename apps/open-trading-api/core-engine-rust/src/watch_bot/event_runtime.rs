@@ -14,6 +14,27 @@ const MAX_PROCESSED_RUNTIME_EVENTS: usize = 4_096;
 const MAX_RUNTIME_EVENT_ATTEMPTS: u32 = 5;
 pub(super) const MAX_RUNTIME_EVENT_QUEUE: usize = 1_024;
 
+pub(super) const MINUTE_WAKEUP: &str = "candle-boundary";
+pub(super) const REPAIR_WAKEUP: &str = "candle-repair";
+
+pub(super) fn continuity_wakeup(
+    source: &str, market: &str, session: &str, code: &str, end: i64, at: chrono::DateTime<chrono::Utc>,
+) -> Option<WatchBotRuntimeEventEnvelope> {
+    let boundary = chrono::DateTime::<chrono::Utc>::from_timestamp(end, 0)?;
+    if end <= 0 || end % 60 != 0 || boundary > at { return None; }
+    Some(WatchBotRuntimeEventEnvelope {
+        // Reuse the bar-close evaluator and its durable dedupe, never a quote
+        // tick or a different public graph trigger. The proof is read afresh.
+        kind: "bar_close".into(), market: market.into(), symbol: code.into(), session: Some(session.into()),
+        event_at: boundary.to_rfc3339(), received_at: at.to_rfc3339(), source: source.into(),
+        ..Default::default()
+    })
+}
+
+pub(super) fn is_continuity_wakeup(event: &WatchBotRuntimeEventEnvelope) -> bool {
+    event.kind == "bar_close" && matches!(event.source.as_str(), MINUTE_WAKEUP | REPAIR_WAKEUP)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RuntimeEventAccept {
     Accepted,

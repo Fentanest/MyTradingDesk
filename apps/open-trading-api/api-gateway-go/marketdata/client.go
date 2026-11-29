@@ -597,6 +597,37 @@ func (c *Client) TickStream(ctx context.Context, codes []string) (<-chan Quote, 
 	return out, func() { _ = sub.Close() }
 }
 
+// MinuteBoundaryStream relays a wake-up from the existing candle boundary
+// publisher. It carries no trading or coverage authority.
+func (c *Client) MinuteBoundaryStream(ctx context.Context) (<-chan int64, func()) {
+	sub := c.rdb.Subscribe(ctx, "md:wts:minute-boundary")
+	out := make(chan int64)
+	go func() {
+		defer close(out)
+		ch := sub.Channel()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case msg, ok := <-ch:
+				if !ok {
+					return
+				}
+				end, err := strconv.ParseInt(msg.Payload, 10, 64)
+				if err != nil || end <= 0 || end%60 != 0 {
+					continue
+				}
+				select {
+				case out <- end:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+	return out, func() { _ = sub.Close() }
+}
+
 // OrderbookStream subscribes to the per-symbol 호가 update channels (md:obtick:{code})
 // for the given codes and returns a channel of parsed Orderbooks plus a cleanup func.
 // The feed publishes each 호가 frame the moment it arrives, so this is the push path

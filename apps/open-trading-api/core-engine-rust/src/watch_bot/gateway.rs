@@ -123,6 +123,7 @@ pub(super) async fn connect_gateway_tick_stream(
     mode: &str,
     stock_codes: &[String],
     market: Option<&str>,
+    continuity: bool,
 ) -> Result<reqwest::Response, String> {
     if stock_codes.is_empty() {
         return Err("watch-bot tick stream requires at least one stock code".to_string());
@@ -135,6 +136,9 @@ pub(super) async fn connect_gateway_tick_stream(
         query.append_pair("codes", &stock_codes.join(","));
         if let Some(market) = market.map(str::trim).filter(|value| !value.is_empty()) {
             query.append_pair("market", market);
+        }
+        if continuity {
+            query.append_pair("continuity", "1");
         }
     }
     let response = client

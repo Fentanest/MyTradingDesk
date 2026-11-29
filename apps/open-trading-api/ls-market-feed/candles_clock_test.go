@@ -189,6 +189,45 @@ func TestRealMinuteClockClosesWithoutAnyFollowingTick(t *testing.T) {
 	t.Fatal("minute clock did not deliver the observed bar")
 }
 
+func TestMinuteWakeupFollowsSuccessfulBoundaryAndFacts(t *testing.T) {
+	rdb := testRedis(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	status := candleTestKey(t, rdb, fmt.Sprintf("wake_%d", time.Now().UnixNano()))
+	if err := rdb.HSet(ctx, status, "fixture", "ready").Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := rdb.Expire(ctx, status, time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	subscriber := rdb.Subscribe(ctx, "md:wts:minute-boundary")
+	defer subscriber.Close()
+	if _, err := subscriber.Receive(ctx); err != nil {
+		t.Fatal(err)
+	}
+	roller := NewMinuteRoller(rdb)
+	end := time.Now().Truncate(time.Minute)
+	if roller.publishClosedMinute(ctx, status, end, func(context.Context) error {
+		return errors.New("fixture facts write failed")
+	}) {
+		t.Fatal("failed facts were published as a wake-up")
+	}
+	if !roller.publishClosedMinute(ctx, status, end.Add(time.Minute), func(ctx context.Context) error {
+		return rdb.HSet(ctx, status, "subscription_facts", "fixture").Err()
+	}) {
+		t.Fatal("completed boundary did not publish a wake-up")
+	}
+	msg, err := subscriber.ReceiveMessage(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Payload != fmt.Sprint(end.Add(time.Minute).Unix()) ||
+		rdb.HGet(ctx, status, "minute_boundaries").Val() != "[]" ||
+		rdb.HGet(ctx, status, "subscription_facts").Val() != "fixture" {
+		t.Fatalf("wake-up without both successful writes: %+v", msg)
+	}
+}
+
 func TestLateFrameCannotReopenAClockClosedMinute(t *testing.T) {
 	hook := &observationRedisHook{flushResult: []any{"update", int64(1), int64(0), int64(0)}}
 	rdb := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1})
