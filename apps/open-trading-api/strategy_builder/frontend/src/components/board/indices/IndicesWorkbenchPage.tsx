@@ -341,7 +341,12 @@ export function IndicesWorkbenchPage() {
             seriesCacheRef.current.set(cacheKey, { at: Date.now(), promise });
           }
           if (!promise) throw new Error("차트 요청을 준비하지 못했습니다.");
-          const fetched = await promise;
+          let reason: string | undefined;
+          const fetched = await promise.catch((error: unknown) => {
+            if (!(error instanceof IndexSeriesUnavailable) || !error.latestFresh) throw error;
+            reason = screenText(error.message, "조회 실패");
+            return error.displayPoints;
+          });
           if (fetched.length === 0) throw new Error("차트 응답이 비어 있습니다.");
           const retained = olderPointsRef.current.get(cacheKey);
           const points = retained?.length
@@ -362,6 +367,7 @@ export function IndicesWorkbenchPage() {
               points,
               context: viewContext,
               source: "stored",
+              reason,
             } satisfies SeriesEntry,
           ] as const;
         }),
@@ -379,7 +385,7 @@ export function IndicesWorkbenchPage() {
           if (result.reason instanceof IndexSeriesUnavailable && result.reason.displayPoints.length) {
             const definition = MAJOR_INDICES.find(item => item.id === key.slice(6));
             next[key] = { label: definition?.label ?? key, region: definition?.region ?? "overseas",
-              context: viewContext, points: result.reason.displayPoints, source: result.reason.latestFresh ? "stored" : "stale", reason: screenText(result.reason.message, "조회 실패") };
+              context: viewContext, points: result.reason.displayPoints, source: "stale", reason: screenText(result.reason.message, "조회 실패") };
           } else if (existing?.points.length && existing.context === viewContext) {
             next[key] = { ...existing, source: "stale", reason: screenText(result.reason?.message, "조회 실패") };
           } else {
