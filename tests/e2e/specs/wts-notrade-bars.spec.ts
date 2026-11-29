@@ -10,7 +10,7 @@ test.use({ serviceWorkers: 'block', video:'off', trace:'off', launchOptions:{exe
 test('shared no-trade display: two sparse stocks and an active control, 1/3/60m', async ({page,isMobile}) => {
  test.setTimeout(180000); mkdirSync(output,{recursive:true}); const results: object[]=[];
  await page.route('**/auth/status',r=>r.fulfill({json:{configured:true,authenticated:true,time_anchor:{anchor_id:'a'.repeat(32),server_ms:Date.now()}}}));
- await page.route('**/api/markets/watchlists/domestic',r=>r.fulfill({json:{data:{configured:true,entries:stocks.map(([code,name])=>({code,name,exchange:'kospi'}))}}}));
+ await page.route('**/api/markets/watchlists/domestic',r=>r.fulfill({json:{data:{configured:true,entries:stocks.map(([code,name])=>({code,name,exchange:'kospi',symbol_verified:true}))}}}));
  await page.route('**/api/markets/realtime/minute-candles/cancel',r=>r.fulfill({json:{state:'cancelled',gate_closed:true,core_ack:true}}));
  await page.route('**/api/markets/realtime/minute-candles/*',r=>{
    const url=new URL(r.request().url()); if(url.searchParams.get('window')==='today') return r.fallback();

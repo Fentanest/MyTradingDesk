@@ -139,9 +139,20 @@ function fixtureFor(method: string, url: URL) {
     { symbol: "AAPL", name: "Apple", exchange: "NAS" },
     { symbol: "IBM", name: "IBM", exchange: "NYS" },
   ].filter(item => item.symbol === url.searchParams.get("q")?.toUpperCase()) }) };
-  if (pathname === "/api/markets/watchlists/domestic") return { kind: "fixture" as const, response: json({ status: "success", data: { market: "domestic", configured: true, count: 1, entries: [{ code: "005930", name: "삼성전자", exchange: "kospi" }] } }) };
+  if (pathname === "/api/markets/watchlists/domestic") return { kind: "fixture" as const, response: json({ status: "success", data: { market: "domestic", configured: true, count: 1, entries: [{ code: "005930", name: "삼성전자", exchange: "kospi", symbol_verified: true }] } }) };
   if (pathname === "/api/markets/watchlists/overseas") return { kind: "fixture" as const, response: json({ status: "success", data: { market: "overseas", configured: true, count: 1, entries: [{ symbol: "AAPL", name: "Apple", exchange: "NAS", daytimeExchange: "BAQ", orderExchange: "NASD", productTypeCode: "512", sector: "Technology", realtimeKey: "AAPL", daytimeRealtimeKey: "RBAQAAPL" }] } }) };
   if (pathname === "/api/markets/realtime/prices") return { kind: "fixture" as const, response: json(quoteFixture(url)) };
+  if (pathname === "/api/markets/realtime/recent-trades") {
+    const market = url.searchParams.get("market");
+    const code = url.searchParams.get("code");
+    const axis = url.searchParams.get(market === "kr" ? "venue" : "session");
+    const allowedAxes = market === "kr" ? ["krx", "nxt", "unified"] : ["daytime", "premarket", "regular", "after"];
+    if ((market !== "kr" && market !== "us") || !code || !axis || !allowedAxes.includes(axis)) {
+      return { kind: "fixture" as const, response: json({ error: "market, code and axis required" }, 400) };
+    }
+    const status = market === "us" && axis === "daytime" ? "unsupported" : "empty";
+    return { kind: "fixture" as const, response: json({ market, code, axis, status, trades: [] }) };
+  }
   if (pathname === "/api/markets/realtime/auction-indication") return { kind: "fixture" as const, response: json({ schema_version: 1, capabilities: [], items: [] }) };
   if (pathname === "/api/markets/realtime/orderbook") return { kind: "fixture" as const, response: json(orderbookFixture(url)) };
   if (pathname === "/api/markets/realtime/stream" || pathname === "/api/markets/realtime/orderbook-stream") return { kind: "fixture" as const, response: { status: 204, body: "" } };

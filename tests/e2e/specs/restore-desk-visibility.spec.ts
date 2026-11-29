@@ -13,7 +13,7 @@ test("hidden desk stops polling realtime reads and visible desk resumes them", a
   let reads = 0;
   const paths: string[] = [];
   await page.route("**/auth/status", r => r.fulfill({ json: { configured: true, authenticated: true } }));
-  await page.route("**/api/markets/watchlists/domestic", r => r.fulfill({ json: { data: { configured: true, entries: [{ code: "005930", name: "삼성전자", exchange: "kospi" }] } } }));
+  await page.route("**/api/markets/watchlists/domestic", r => r.fulfill({ json: { data: { configured: true, entries: [{ code: "005930", name: "삼성전자", exchange: "kospi", symbol_verified: true }] } } }));
   await page.route("**/api/markets/realtime/minute-candles/cancel", r => r.fulfill({ json: { state: "cancelled", gate_closed: true, core_ack: true } }));
   await page.route("**/api/markets/realtime/**", r => {
     // 장 상태·VI 알림 폴링은 이 요구(데스크 라이브 데이터 훅의 가시성 보호) 밖의 별도 전역 조회라 세지 않는다(보고서 관찰 사항).

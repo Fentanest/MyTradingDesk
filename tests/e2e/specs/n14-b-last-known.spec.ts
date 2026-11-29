@@ -13,6 +13,7 @@ const gateway = process.env.WEB_GATEWAY_URL ?? "http://127.0.0.1:18080";
 const artifactDir = process.env.N13_ARTIFACT_DIR ?? "/tmp/n13-step1-artifacts";
 
 test("N14 B 공식 종가 콜드 부트스트랩과 SSE 재연결", async ({ page, isMobile }, testInfo) => {
+  await page.clock.install({ time: new Date("2026-09-21T01:00:05Z") });
   await page.addInitScript(() => {
     type MockSource = {
       url: string;
@@ -66,11 +67,13 @@ test("N14 B 공식 종가 콜드 부트스트랩과 SSE 재연결", async ({ pag
     });
   });
 
+  let storedRequests = 0;
   let bootstrapRequests = 0;
   await page.route("**/api/markets/realtime/prices?**", async (route) => {
     const url = new URL(route.request().url());
     if (url.searchParams.get("include_stale") !== "true") return route.fallback();
-    bootstrapRequests += 1;
+    if (url.searchParams.get("stored_only") === "true") storedRequests += 1;
+    else bootstrapRequests += 1;
     expect(url.searchParams.get("market")).toBe("kr");
     expect(url.searchParams.get("venue")).toBe("unified");
     const codes = (url.searchParams.get("codes") ?? "").split(",").filter(Boolean);
@@ -100,6 +103,7 @@ test("N14 B 공식 종가 콜드 부트스트랩과 SSE 재연결", async ({ pag
 
   await page.goto(`${gateway}/trading/markets`, { waitUntil: "domcontentloaded" });
   await expect.poll(() => bootstrapRequests).toBeGreaterThan(0);
+  expect(storedRequests).toBeGreaterThan(0);
   if (isMobile) {
     await page.locator('[data-desk-symbol="005930"]').click();
   }
@@ -126,7 +130,7 @@ test("N14 B 공식 종가 콜드 부트스트랩과 SSE 재연결", async ({ pag
     date: "20260921",
     trade_time: "100000",
     tz: "Asia/Seoul",
-    recv_ts: Date.parse("2026-09-21T12:00:00Z"),
+    recv_ts: Date.parse("2026-09-21T01:00:04Z"),
     present: true,
   }));
   expect(emitted).toBe(true);
@@ -147,7 +151,7 @@ test("N14 B 공식 종가 콜드 부트스트랩과 SSE 재연결", async ({ pag
     date: "20260921",
     trade_time: "100000",
     tz: "Asia/Seoul",
-    recv_ts: Date.parse("2026-09-21T12:00:00.050Z"),
+    recv_ts: Date.parse("2026-09-21T01:00:04.050Z"),
     present: true,
   }));
   expect(followupEmitted).toBe(true);
@@ -165,11 +169,12 @@ test("N14 B 공식 종가 콜드 부트스트랩과 SSE 재연결", async ({ pag
   await expect(tape.locator("tbody tr").nth(0)).toContainText("72,100");
   await expect(tape.locator("tbody tr").nth(1)).toContainText("72,000");
 
+  const beforeReconnect = bootstrapRequests;
   const disconnected = await page.evaluate(() => (
     window as unknown as { __n14DisconnectQuote: () => boolean }
   ).__n14DisconnectQuote());
   expect(disconnected).toBe(true);
-  await expect.poll(() => bootstrapRequests).toBeGreaterThan(1);
+  await expect.poll(() => bootstrapRequests).toBeGreaterThan(beforeReconnect);
   await expect.poll(() => page.evaluate(() => (
     window as unknown as { __n14QuoteSourceCount: () => number }
   ).__n14QuoteSourceCount())).toBeGreaterThan(1);
@@ -190,7 +195,7 @@ test("N14 B 공식 종가 콜드 부트스트랩과 SSE 재연결", async ({ pag
     date: "20260921",
     trade_time: "100001",
     tz: "Asia/Seoul",
-    recv_ts: Date.parse("2026-09-21T12:00:00Z"),
+    recv_ts: Date.parse("2026-09-21T01:00:04Z"),
     present: true,
   }));
   expect(reemitted).toBe(true);
@@ -258,11 +263,13 @@ test("N14 B 미장 휴장 권위도 정규장 종가를 한 번 bootstrap", asyn
     });
   });
 
+  let storedRequests = 0;
   let bootstrapRequests = 0;
   await page.route("**/api/markets/realtime/prices?**", async (route) => {
     const url = new URL(route.request().url());
     if (url.searchParams.get("include_stale") !== "true") return route.fallback();
-    bootstrapRequests += 1;
+    if (url.searchParams.get("stored_only") === "true") storedRequests += 1;
+    else bootstrapRequests += 1;
     expect(url.searchParams.get("market")).toBe("us");
     expect(url.searchParams.get("session")).toBe("regular");
     const codes = (url.searchParams.get("codes") ?? "").split(",").filter(Boolean);
@@ -291,7 +298,7 @@ test("N14 B 미장 휴장 권위도 정규장 종가를 한 번 bootstrap", asyn
   });
 
   await page.goto(`${gateway}/trading/markets/overseas-stock`, { waitUntil: "domcontentloaded" });
-  await expect.poll(() => bootstrapRequests).toBe(1);
+  await expect.poll(() => [storedRequests, bootstrapRequests]).toEqual([1, 1]);
   if (isMobile) await page.locator('[data-desk-symbol="AAPL"]').click();
   await expect(page.locator("[data-desk-us-authority-state]")).toHaveAttribute("data-desk-us-authority-state", "closed");
   await expect(page.locator("[data-desk-current-price]")).toContainText("249.75");

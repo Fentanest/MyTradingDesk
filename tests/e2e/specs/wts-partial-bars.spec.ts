@@ -35,7 +35,7 @@ test("KR acquisition keeps zero-volume raw bars, MA5 and '-' for zero-volume and
   test.setTimeout(120_000);
   const start = Date.parse("2026-11-04T00:00:00Z") / 1000, end = start + 600;
   await page.route("**/auth/status", r => r.fulfill({ json: { configured: true, authenticated: true } }));
-  await page.route("**/api/markets/watchlists/domestic", r => r.fulfill({ json: { data: { configured: true, entries: [{ code: "005930", name: "삼성전자", exchange: "kospi" }] } } }));
+  await page.route("**/api/markets/watchlists/domestic", r => r.fulfill({ json: { data: { configured: true, entries: [{ code: "005930", name: "삼성전자", exchange: "kospi", symbol_verified: true }] } } }));
   await page.route("**/api/markets/realtime/minute-candles/cancel", r => r.fulfill({ json: { state: "cancelled", gate_closed: true, core_ack: true } }));
   await page.route("**/api/markets/realtime/minute-candles/*", r => {
     if (new URL(r.request().url()).searchParams.get("window") === "today") return r.fallback();
@@ -123,7 +123,7 @@ test("older history keeps loading when the server still reports calendar_unverif
   const start = Date.parse("2026-11-04T00:00:00Z") / 1000;
   let olderCalls = 0;
   await page.route("**/auth/status", r => r.fulfill({ json: { configured: true, authenticated: true } }));
-  await page.route("**/api/markets/watchlists/domestic", r => r.fulfill({ json: { data: { configured: true, entries: [{ code: "005930", name: "삼성전자", exchange: "kospi" }] } } }));
+  await page.route("**/api/markets/watchlists/domestic", r => r.fulfill({ json: { data: { configured: true, entries: [{ code: "005930", name: "삼성전자", exchange: "kospi", symbol_verified: true }] } } }));
   await page.route("**/api/markets/realtime/minute-candles/cancel", r => r.fulfill({ json: { state: "cancelled", gate_closed: true, core_ack: true } }));
   await page.route("**/api/markets/realtime/daily-candles/*", r => {
     const u = new URL(r.request().url());
@@ -158,7 +158,7 @@ test("a late response for a previous symbol never replaces the selected symbol's
   const served: string[] = [];
   await page.route("**/auth/status", r => r.fulfill({ json: { configured: true, authenticated: true } }));
   await page.route("**/api/markets/watchlists/domestic", r => r.fulfill({ json: { data: { configured: true, entries: [
-    { code: "005930", name: "삼성전자", exchange: "kospi" }, { code: "000660", name: "SK하이닉스", exchange: "kospi" }] } } }));
+    { code: "005930", name: "삼성전자", exchange: "kospi", symbol_verified: true }, { code: "000660", name: "SK하이닉스", exchange: "kospi", symbol_verified: true }] } } }));
   await page.route("**/api/markets/realtime/minute-candles/cancel", r => r.fulfill({ json: { state: "cancelled", gate_closed: true, core_ack: true } }));
   await page.route("**/api/markets/realtime/minute-candles/*", async r => {
     const u = new URL(r.request().url());
@@ -222,7 +222,7 @@ test("E-13 received ticks open a new minute and HTTP replaces it without rewriti
   let authoritative = false, reads = 0;
   const original = [0, 1].map(i => ({ ts: first + i * 60, o: 100 + i, h: 103 + i, l: 99 + i, c: 102 + i, v: 5 + i, finality: "final" }));
   await page.route("**/auth/status", r => r.fulfill({ json: { configured: true, authenticated: true } }));
-  await page.route("**/api/markets/watchlists/domestic", r => r.fulfill({ json: { data: { configured: true, entries: [{ code: "005930", name: "삼성전자", exchange: "kospi" }] } } }));
+  await page.route("**/api/markets/watchlists/domestic", r => r.fulfill({ json: { data: { configured: true, entries: [{ code: "005930", name: "삼성전자", exchange: "kospi", symbol_verified: true }] } } }));
   await page.route("**/api/markets/realtime/minute-candles/cancel", r => r.fulfill({ json: { state: "cancelled", gate_closed: true, core_ack: true } }));
   await page.route("**/api/markets/realtime/minute-candles/*", r => {
     const u = new URL(r.request().url());

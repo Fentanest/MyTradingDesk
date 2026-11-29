@@ -14,8 +14,11 @@ test("credential status explains the Kiwoom exclusion and disables its manual va
       })),
     },
   }));
+  await page.route("**/api/markets/realtime/keys", route => route.fulfill({
+    json: { keys: [], overflow: [], assignments: {}, demand: {}, apply: "" },
+  }));
   await page.goto(gateway + "/trading/system/status");
-  await page.getByText("관리자 진단", { exact: true }).click();
+  await page.getByText("관리자 도구 · 수집 및 인증 상세", { exact: true }).click();
   const kiwoom = page.getByRole("row").filter({ hasText: "kiwoom:prod" });
   const excluded = kiwoom.getByRole("button", { name: "실계좌 안전 경계 — 수동 검증 제외" });
   await expect(excluded).toBeVisible();
