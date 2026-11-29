@@ -41,6 +41,12 @@ func awaitRegularClose(ctx context.Context, d *Deps, code string, closeAt, now t
 		cache.mu.Unlock()
 		return &entry.close, &key.priceDate, ""
 	}
+	// A request that already ran out of budget before reaching the close
+	// lookup can still report its owned observations and the read failure.
+	if ctx.Err() != nil {
+		cache.mu.Unlock()
+		return nil, nil, "regular_close_query_failed"
+	}
 	flight := cache.regularFlights[flightKey]
 	if flight == nil {
 		// Both are completed outcomes. A current flight always takes priority.
