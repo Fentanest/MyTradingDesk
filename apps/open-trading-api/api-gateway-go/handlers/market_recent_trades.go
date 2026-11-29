@@ -111,7 +111,7 @@ func marketRecentTrades(d *Deps) fiber.Handler {
 		var closed bool
 		if market == "kr" && axis == "krx" {
 			regular, cutoff, closed = recentTradesRegularWindow(d, lastKnownNow(d))
-			key += "|" + regular.start.Format(time.RFC3339) + "|" + cutoff.Format(time.RFC3339)
+			key += "|" + regular.start.Format(time.RFC3339) + "|" + regular.end.Format(time.RFC3339) + "|" + cutoff.Format(time.RFC3339)
 			if closed {
 				key += "|closed"
 			}
@@ -279,11 +279,6 @@ func recentTradesRegularWindow(d *Deps, now time.Time) (lastKnownSessionWindow, 
 				cutoff = window.start
 			}
 		}
-		if cutoff.IsZero() {
-			// Without a later execution boundary, keep the proven window
-			// including the exact closing second.
-			cutoff = scope.end.Add(time.Second)
-		}
 		return lastKnownSessionWindow{axis: "krx", start: scope.start, end: scope.end}, cutoff, true
 	}
 	if open, known := projectionAxisStateAt(projectionCalendarReader(d), "kr", "J", now); known && open {
@@ -303,6 +298,11 @@ func fetchRecentTradesKR(ctx context.Context, d *Deps, code, axis string, regula
 		return nil, fmt.Errorf("unsupported kr axis %q", axis)
 	}
 	input := map[string]any{"shcode": code, "cvolume": 0, "starttime": "", "endtime": "", "cts_time": "", "exchgubun": gubun}
+	unknownCutoff := closed && cutoff.IsZero()
+	if unknownCutoff {
+		// Without a later execution boundary, keep the proven window through the closing second.
+		cutoff = regular.end.Add(time.Second)
+	}
 	if axis == "krx" && closed && !regular.end.IsZero() {
 		// LS time bounds have minute granularity. Cover the whole trading
 		// window on the wire and filter the returned rows at second precision.
@@ -314,7 +314,7 @@ func fetchRecentTradesKR(ctx context.Context, d *Deps, code, axis string, regula
 	if err != nil {
 		return nil, err
 	}
-	unknownVenue, outsideRegular := false, false
+	unknownVenue, outsideRegular, unverifiedAfterClose := false, false, false
 	startClock, cutoffClock := regular.start.Format("15:04:05"), cutoff.Format("15:04:05")
 	for _, item := range p.rows {
 		row := asMap(item)
@@ -340,6 +340,7 @@ func fetchRecentTradesKR(ctx context.Context, d *Deps, code, axis string, regula
 			}
 			if clock < startClock || clock >= cutoffClock {
 				outsideRegular = true
+				unverifiedAfterClose = unverifiedAfterClose || (unknownCutoff && clock >= cutoffClock)
 				continue
 			}
 		}
@@ -352,7 +353,7 @@ func fetchRecentTradesKR(ctx context.Context, d *Deps, code, axis string, regula
 	}
 	res.Status, res.Reason = recentTradesStatus(len(res.Trades), p.cont)
 	switch {
-	case axis == "krx" && regular.end.IsZero():
+	case axis == "krx" && (regular.end.IsZero() || unverifiedAfterClose):
 		res.Status, res.Reason = "incomplete", "regular_session_unverified"
 	case unknownVenue:
 		res.Status, res.Reason = "incomplete", "trade_venue_unverified"

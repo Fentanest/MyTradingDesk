@@ -2104,6 +2104,7 @@ export function useDeskLiveData({
       bookFrameSeen: streamReady && pageVisible && liveState.bookReceivedOnConnection,
       bookPipeNote,
       quoteLookupError: quoteLookupErrorFor(quoteStream, selectedCode),
+      pendingCloseCodes: quoteStream.pendingCloseCodes,
       ticks,
     }),
     [
@@ -2113,6 +2114,7 @@ export function useDeskLiveData({
       quoteStream.displayByCode,
       quoteStream.error,
       quoteStream.errorCodes,
+      quoteStream.pendingCloseCodes,
       selectedCode,
       streamAlive,
       ticks,

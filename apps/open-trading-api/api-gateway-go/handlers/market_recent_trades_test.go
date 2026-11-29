@@ -225,6 +225,28 @@ func TestRecentTradesOpenKRXRequestLeavesTimeRangeEmpty(t *testing.T) {
 	}
 }
 
+func TestRecentTradesMarksUnknownNextExecutionWithLaterKRXRow(t *testing.T) {
+	calendar := closedDisplayCalendar()
+	key := "kr:krx:20261127"
+	entry := calendar[key]
+	entry.BoundaryOverrides = &boundaryOverrides{Windows: []boundaryWindow{
+		{WindowCode: "regular", Start: "09:00:00", End: "15:20:00"},
+		{WindowCode: "closing_auction", Start: "15:20:00", End: "15:30:00"},
+	}}
+	calendar[key] = entry
+	page := map[string]any{"rsp_cd": "00000", "t8454OutBlock1": []any{
+		map[string]any{"chetime": "153004", "price": 179100, "cvolume": 1569764, "exchname": "KRX"},
+		map[string]any{"chetime": "152959", "price": 178500, "cvolume": 4, "exchname": "KRX"},
+	}}
+	f := &recentFake{pages: []map[string]any{page}, heads: []map[string]string{{"tr_cont": "N"}}}
+	app := recentFakeAppWithClock(t, f, calendar, func() time.Time { return time.Date(2026, 11, 27, 21, 0, 0, 0, kstZone) })
+	status, got := recentGet(t, app, "code=005930&market=kr&venue=krx")
+	if status != 200 || got.Status != "incomplete" || got.Reason != "regular_session_unverified" ||
+		!reflect.DeepEqual(got.Trades, []recentTrade{{Time: "15:29:59", Price: 178500, Qty: 4}}) {
+		t.Fatalf("unknown post-close boundary lost its incomplete status or the proven trade: %+v", got)
+	}
+}
+
 func TestRecentTradesUSSessionRunTradingDateAndDaytime(t *testing.T) {
 	f := &recentFake{
 		pages: []map[string]any{

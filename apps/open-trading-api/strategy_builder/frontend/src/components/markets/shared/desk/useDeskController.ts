@@ -274,11 +274,13 @@ export function useDeskController(
     }));
   },[polledWatchlist,live.byCode,live.displayByCode,overlay.candles,overlay.officialCandles,overlay.candleAuthority,overlay.candleAxis,timeframe,selected,rules,session,authority,presentation.id,adapter.intervals.candles,displayWindow]);
   const listedSelectionUnconfirmed = polledWatchlist?.some(item => item.code === selected && item.symbolUnconfirmed);
-  const displayedSelected = listedSelectionUnconfirmed ? undefined : displayQuotes[selected] ?? live.displayByCode?.[selected] ?? live.selected;
+  const closePending = live.pendingCloseCodes?.includes(selected);
+  const displayedSelected = listedSelectionUnconfirmed || closePending ? undefined : displayQuotes[selected] ?? live.displayByCode?.[selected] ?? live.selected;
   const watchlist = useMemo<DeskInstrument[] | undefined>(() => {
     if (!polledWatchlist) return polledWatchlist;
     return polledWatchlist.map(item => {
       if (item.symbolUnconfirmed) return { ...item, price: null, rate: null, spark: undefined, quoteLabel: undefined, sparkLabel: undefined };
+      if (live.pendingCloseCodes?.includes(item.code)) return { ...item, price: null, rate: null, quoteLabel: "정규장 종가 확인 중" };
       if (!feedEnabled) return { ...item, quoteLabel: displayedQuoteSourceLabel(null, item, presentation.id, rules.quoteAxisContext(session, authority).axis) ?? undefined };
       const values = live.sparkByCode[item.code];
       const times = live.sparkTimesByCode[item.code];
@@ -308,6 +310,7 @@ export function useDeskController(
   }, [
     feedEnabled,
     polledWatchlist,
+    live.pendingCloseCodes,
     quoteStreamFresh,
     live.byCode,
     displayQuotes,
@@ -394,12 +397,12 @@ export function useDeskController(
   if (matched && matched !== selectionMeta) setSelectionMeta(matched);
   const active = matched ?? (selectionMeta?.code === selected && (!selectedExchange || selectionMeta.exchange === selectedExchange) ? { ...selectionMeta, price: null, rate: null } : selected ? { code: selected, name: outsideNames.get(selected) ?? selected, exchange: selectedExchange ?? undefined, price: null, rate: null } : undefined);
   const selectedQuote = live.selected;
-  const livePrice = displayedSelected?.price ?? matched?.price ?? null;
-  const liveRate = displayedSelected
+  const livePrice = closePending ? null : displayedSelected?.price ?? matched?.price ?? null;
+  const liveRate = closePending ? null : displayedSelected
     ? displayedSelected.changeRate
     : matched?.rate ?? null;
   // 정식 조회 실패 문구는 선택 종목이 지금 표시하는 값의 종류로 뒷부분을 정한다.
-  const quoteNotice = quoteLookupNotice(live.quoteLookupError, displayedSelected);
+  const quoteNotice = closePending ? "정규장 종가 확인 중" : quoteLookupNotice(live.quoteLookupError, displayedSelected);
   const livePriceLabel = quoteLabelWithLookupError(
     displayedQuoteSourceLabel(displayedSelected, matched, presentation.id, rules.quoteAxisContext(session, authority).axis),
     quoteNotice,

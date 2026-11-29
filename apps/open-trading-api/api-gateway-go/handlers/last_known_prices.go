@@ -919,7 +919,10 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 	} else if regularRowsLoaded {
 		selected.regularBars = regularRows
 	}
-	{
+	if dailyCloseReason == regularClosePending {
+		value := lastKnownUnavailableDTO(market, code, axis, regularClosePending)
+		selected = &value
+	} else {
 		value, _ := lastKnownClosedFallback(ctx, d, market, axis, code, *selected, now)
 		value.regularBars = selected.regularBars
 		selected = &value
@@ -936,7 +939,8 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 	if regularClosed && selected.Source != "daily_close" && dailyCloseReason == "" {
 		dailyCloseReason = "regular_close_unavailable"
 	}
-	selected.QueryFailed = readFailed || selected.QueryFailed || state.failed || ctx.Err() != nil || lastKnownDailyLookupFailed(dailyCloseReason)
+	selected.QueryFailed = readFailed || selected.QueryFailed || state.failed ||
+		(ctx.Err() != nil && dailyCloseReason != regularClosePending) || lastKnownDailyLookupFailed(dailyCloseReason)
 	selected.DisplayOnly = true
 	selected.DailyCloseReason = dailyCloseReason
 	lastKnownCacheClosed(ctx, d, market, axis, code, *selected, now)
@@ -954,7 +958,7 @@ func lastKnownRegularClose(ctx context.Context, d *Deps, cache *projectionCloseC
 }
 
 func lastKnownRegularCloseDTO(ctx context.Context, d *Deps, code string, closeAt, now time.Time, collect bool) (lastKnownPriceDTO, bool, string) {
-	price, quoted, reason := lastKnownRegularCloseAt(ctx, d, d.projectionCloses, code, closeAt, now, collect, false)
+	price, quoted, reason := awaitRegularClose(ctx, d, code, closeAt, now, collect)
 	if price == nil {
 		return lastKnownPriceDTO{}, false, reason
 	}
@@ -982,9 +986,10 @@ func lastKnownRegularCloseDTO(ctx context.Context, d *Deps, code string, closeAt
 }
 
 func lastKnownRegularCloseAt(ctx context.Context, d *Deps, cache *projectionCloseCache, code string, closeAt, now time.Time, collect, rememberFailure bool) (*float64, *string, string) {
+	started := time.Now()
 	local := now.In(kstZone)
 	date := closeAt.In(kstZone).Format("2006-01-02")
-	key := projectionCloseKey{market: "kr", symbol: code, axis: "J:regular-close", priceDate: closeAt.UTC().Format(time.RFC3339), day: local.Format("2006-01-02")}
+	key := regularCloseKey(code, closeAt, local)
 	var minutes chartCacheResponse
 	if cache != nil {
 		cache.mu.Lock()
@@ -1026,6 +1031,8 @@ func lastKnownRegularCloseAt(ctx context.Context, d *Deps, cache *projectionClos
 		return nil, nil, "regular_close_unavailable"
 	}
 	if cache != nil && ctx.Err() == nil {
+		local = local.Add(time.Since(started))
+		key.day = local.Format("2006-01-02")
 		cache.mu.Lock()
 		if cache.entries == nil {
 			cache.entries = make(map[projectionCloseKey]projectionCloseEntry)

@@ -157,6 +157,63 @@ func TestClosedKRXCardsIsolateSlowCloseAndRetryFailedSymbol(t *testing.T) {
 	}
 }
 
+func TestClosedKRXCardContinuesAfterRequestDeadline(t *testing.T) {
+	var calls atomic.Int32
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in chartSeriesRequest
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		out := chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Health: "healthy", Verified: true, Bars: []chartCacheBar{}}
+		if in.Key.Timeframe == "30m" {
+			calls.Add(1)
+			timer := time.NewTimer(10 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+				out.Bars = append(out.Bars, preopenBar("2026-11-27T06:30:00Z", 1110000, 265592))
+			case <-r.Context().Done():
+				return
+			}
+		} else {
+			out.Reason, out.Verified = "retained_traded_observations", false
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	defer core.Close()
+	d := preopenDeps(t, "kr", core.URL)
+	d.OrderAuthority.Calendar = closedDisplayCalendar()
+	d.OrderAuthority.Now = func() time.Time { return time.Date(2026, 11, 29, 12, 0, 0, 0, kstZone) }
+	app := fiber.New()
+	app.Get("/prices", marketRedisPrices(d))
+	read := func(extra string) lastKnownPriceDTO {
+		t.Helper()
+		res, err := app.Test(httptest.NewRequest("GET", "/prices?market=kr&venue=krx&include_stale=true&codes=000660"+extra, nil), testWaitLimitMS(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var body struct{ Quotes []lastKnownPriceDTO }
+		if err := json.NewDecoder(res.Body).Decode(&body); err != nil || res.StatusCode != 200 || len(body.Quotes) != 1 {
+			t.Fatalf("status %d body %+v error %v", res.StatusCode, body, err)
+		}
+		return body.Quotes[0]
+	}
+	first := read("")
+	if first.Price != nil || first.QueryFailed || first.DailyCloseReason != "regular_close_pending" || calls.Load() != 1 {
+		t.Fatalf("first request should leave one pending close: card=%+v calls=%d", first, calls.Load())
+	}
+	for _, args := range []string{"", "&stored_only=true"} {
+		card := read(args)
+		if card.Price == nil || *card.Price != 1110000 || card.QueryFailed || card.Source != "daily_close" ||
+			card.QuotedAt == nil || *card.QuotedAt != "2026-11-27T06:30:00Z" || calls.Load() != 1 {
+			t.Fatalf("request %q did not reuse the completed close: card=%+v calls=%d", args, card, calls.Load())
+		}
+	}
+}
+
 func TestKRXTickWindowFollowsDatedOverride(t *testing.T) {
 	calendar := closedDisplayCalendar()
 	key := "kr:krx:20261127"
