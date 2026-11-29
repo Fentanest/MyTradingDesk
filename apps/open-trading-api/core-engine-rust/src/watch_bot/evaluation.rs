@@ -1776,7 +1776,7 @@ impl WatchBotManager {
                             );
                             let plan = &guarded_plan;
                             seed_graph_state_defaults(row, &plan.state_defaults);
-                            match super::history::context_with_observations(
+                            match super::history::context(
                                 &state,
                                 crate::series_fetch::RuntimeSeriesContextRequest {
                                     plan,

@@ -891,6 +891,7 @@ async fn execute_strategy_at(
                         now,
                     },
                     None,
+                    None,
                 )
                 .await
                 .and_then(|context| {

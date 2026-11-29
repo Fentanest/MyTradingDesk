@@ -830,14 +830,6 @@ pub(crate) async fn context(
     state: &EngineState,
     request: series::RuntimeSeriesContextRequest<'_>,
     deadline: Option<tokio::time::Instant>,
-) -> Result<RuntimeSeriesContext, String> {
-    context_with_observations(state, request, deadline, None).await
-}
-
-pub(super) async fn context_with_observations(
-    state: &EngineState,
-    request: series::RuntimeSeriesContextRequest<'_>,
-    deadline: Option<tokio::time::Instant>,
     mut inputs: Option<&mut Inputs>,
 ) -> Result<RuntimeSeriesContext, String> {
     let series::RuntimeSeriesContextRequest {

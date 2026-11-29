@@ -18,7 +18,7 @@ struct Input {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct Inputs {
+pub(crate) struct Inputs {
     series: Vec<Input>,
     failure: Option<String>,
 }
