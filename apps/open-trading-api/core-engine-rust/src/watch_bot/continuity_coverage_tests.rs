@@ -624,7 +624,7 @@ async fn live_minute_scenario(fault: Option<FailurePath>) {
         "kr",
         "J",
         "005930",
-        at.timestamp() - 61,
+        at.timestamp() - 121,
         at,
     )
     .unwrap();
