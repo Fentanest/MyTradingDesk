@@ -455,6 +455,21 @@ func validateExecuteRequest(req ExecuteRequest, contract trContract) error {
 			return errors.New("t8451 exchgubun must be K, N or U")
 		}
 	}
+	if req.TR == "t8412" || req.TR == "t8452" {
+		// docs/broker-apis LS t8412/t8452 (ls_t8412_detail_20261111.json:102,
+		// ls_t8452_detail_20261111.json:110, in force since 2026-10-22): krx_mmk_gubun
+		// is a required 1-character field (Y regular session only; a blank
+		// returns the whole series). Only those two values pass; the caller chooses which, but
+		// the coordinator never sends a minute-chart request that omits it.
+		var blocks map[string]map[string]any
+		if json.Unmarshal(req.Body, &blocks) != nil {
+			return fmt.Errorf("%s input block must be an object", req.TR)
+		}
+		gubun, ok := blocks[req.TR+"InBlock"]["krx_mmk_gubun"].(string)
+		if !ok || (gubun != "Y" && gubun != " ") {
+			return fmt.Errorf("%s krx_mmk_gubun is required: \"Y\" for the regular session or one blank for all", req.TR)
+		}
+	}
 	lane, err := parseLane(req.Lane)
 	if err != nil {
 		return err

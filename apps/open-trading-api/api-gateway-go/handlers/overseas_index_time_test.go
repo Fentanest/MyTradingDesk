@@ -36,10 +36,16 @@ func TestMarketOverseasIndexSeriesUsesLS(t *testing.T) {
 	cacheKey := marketCacheKey("overseas-index-ls", "SPX", "15m", "50")
 	marketDataCache.mu.Lock()
 	delete(marketDataCache.items, cacheKey)
+	indexObservations.Lock()
+	delete(indexObservations.items, cacheKey)
+	indexObservations.Unlock()
 	marketDataCache.mu.Unlock()
 	defer func() {
 		marketDataCache.mu.Lock()
 		delete(marketDataCache.items, cacheKey)
+		indexObservations.Lock()
+		delete(indexObservations.items, cacheKey)
+		indexObservations.Unlock()
 		marketDataCache.mu.Unlock()
 	}()
 
@@ -78,6 +84,9 @@ func TestMarketOverseasIndexSeriesLSFailureRetainsDisplayOnly(t *testing.T) {
 	cacheKey := marketCacheKey("overseas-index-ls", "SPX", "15m", "50")
 	marketDataCache.mu.Lock()
 	delete(marketDataCache.items, cacheKey)
+	indexObservations.Lock()
+	delete(indexObservations.items, cacheKey)
+	indexObservations.Unlock()
 	marketDataCache.mu.Unlock()
 	storeMarketCache(cacheKey, "LS-t3518", fiber.Map{"candles": []any{fiber.Map{"ts": 1, "close": 100}}}, -time.Second, time.Hour)
 
@@ -179,5 +188,61 @@ func TestSWP14OverseasNoDataIs200QueryFailedRemains503(t *testing.T) {
 		if resp.StatusCode != wantStatus || body["series_status"] != want || len(asArray(body["candles"])) != 0 {
 			t.Fatalf("%#v status=%d", body, resp.StatusCode)
 		}
+	}
+}
+
+// 감사 N1(나): 마지막으로 확인한 지수 봉(형성 중 포함)은 캐시 보관 한도(12시간)가 지난 뒤
+// 공급자 조회가 실패해도 화면에서 사라지면 안 된다. 값은 지어내지 않고 마지막 확인 시각과
+// 「조회 실패」 고정 문구로 밝힌다.
+func TestMarketOverseasIndexSeriesFailureAfterStaleLimitKeepsLastObservedBar(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"code":"provider_throttled","message":"rate limited"}`))
+	}))
+	defer server.Close()
+
+	cacheKey := marketCacheKey("overseas-index-ls", "SPX", "1d", "50")
+	observed := time.Now().Add(-30 * time.Hour)
+	marketDataCache.mu.Lock()
+	delete(marketDataCache.items, cacheKey)
+	indexObservations.Lock()
+	delete(indexObservations.items, cacheKey)
+	indexObservations.Unlock()
+	marketDataCache.items[cacheKey] = marketCacheEntry{
+		trID:       "LS-t3518",
+		payload:    fiber.Map{"candles": []any{fiber.Map{"ts": 86400, "close": 100}}, "observed_at": observed.UTC().Format(time.RFC3339)},
+		expiresAt:  observed.Add(time.Minute),
+		staleUntil: observed.Add(12 * time.Hour),
+	}
+	marketDataCache.mu.Unlock()
+	defer func() {
+		marketDataCache.mu.Lock()
+		delete(marketDataCache.items, cacheKey)
+		indexObservations.Lock()
+		delete(indexObservations.items, cacheKey)
+		indexObservations.Unlock()
+		marketDataCache.mu.Unlock()
+	}()
+
+	app := fiber.New()
+	app.Get("/index/:code", marketOverseasIndexSeries(&Deps{RustEngine: server.URL}))
+	response, err := app.Test(httptest.NewRequest(http.MethodGet, "/index/SPX?timeframe=1d&count=50", nil), testWaitLimitMS(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var body map[string]any
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != fiber.StatusOK || len(asArray(body["candles"])) != 0 || len(asArray(body["display_bars"])) != 1 || body["stale"] != true {
+		t.Fatalf("last observed bar vanished after the stale limit: status=%d %#v", response.StatusCode, body)
+	}
+	if body["observed_at"] != observed.UTC().Format(time.RFC3339) || !strings.HasPrefix(asString(body["stale_reason"]), "조회 실패 · 마지막 확인 ") {
+		t.Fatalf("failure notice or last-observed time missing: %#v", body)
+	}
+	if !strings.Contains(asString(body["diagnostic"]), "rate limited") {
+		t.Fatalf("upstream failure was hidden: %#v", body)
 	}
 }

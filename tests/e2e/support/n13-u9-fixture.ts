@@ -11,7 +11,7 @@ export function krRow(code: string, clock = "153000", date = "20260903") {
   const price = code === "1001" ? 850 : code === "2001" ? 340 : 3200;
   return {stck_bsop_date:date,bsop_hour:clock,bstp_nmix_prpr:String(price),bstp_nmix_oprc:String(price-1),bstp_nmix_hgpr:String(price+2),bstp_nmix_lwpr:String(price-2),cntg_vol:"0",acml_vol:"200"};
 }
-export async function installIndicesFixture(page: Page, options: {scenario?:Scenario; delayDaily?:()=>Promise<void>; dailyError?:boolean} = {}) {
+export async function installIndicesFixture(page: Page, options: {scenario?:Scenario; delayDaily?:()=>Promise<void>; dailyError?:boolean; forming?:boolean} = {}) {
   const requests: string[] = [];
   await page.route("**/api/**", async route => {
     const u = new URL(route.request().url());
@@ -27,7 +27,8 @@ export async function installIndicesFixture(page: Page, options: {scenario?:Scen
       const period = u.searchParams.get("FID_PERIOD_DIV_CODE");
       if (period === "D" && options.delayDaily) await options.delayDaily();
       if (period === "D" && options.dailyError) body = {status:"error",message:"synthetic late D failure"};
-      else body = {status:"success",data:{source:"candle-store",freshness:"fresh",output2:[krRow(code,"153000",period === "M" ? "20260803" : "20260903"),krRow(code,"153000",period === "M" ? "20260701" : "20260902")]}};
+      else body = {status:"success",data:{source:"candle-store",freshness:"fresh",output2:[krRow(code,"153000",period === "M" ? "20260803" : "20260903"),krRow(code,"153000",period === "M" ? "20260701" : "20260902")],
+        ...(options.forming ? {forming_bars:[krRow(code,"153000",period === "M" ? "20260901" : "20260904")]} : {})}};
     } else if (pathname === "/api/domestic-stock/quote/inquire-index-category-price") {
       body={status:"success",data:{source:"ls-t8424-catalog",detail_price_status:"unimplemented",output2:[]}};
     } else if (pathname.startsWith("/api/overseas-stock/quote/index-quote/")) {
@@ -36,7 +37,8 @@ export async function installIndicesFixture(page: Page, options: {scenario?:Scen
       const intraday = u.searchParams.get("timeframe") === "15m";
       const start = intraday ? US_START : DAILY;
       const candle = (ts:number|string) => ({ts,open:5500,high:5503,low:5499,close:5502,volume:0});
-      body={source:"candle-store",stale:false,unavailable:false,candles:intraday ? [candle(start+900),candle(start),candle(start)] : [candle(start),candle(start-86400)]};
+      body={source:"candle-store",stale:false,unavailable:false,candles:intraday ? [candle(start+900),candle(start),candle(start)] : options.forming ? [candle(start+86400),candle(start),candle(start-86400)] : [candle(start),candle(start-86400)],
+        ...(options.forming && !intraday ? {forming_bars:[candle(start+86400)]} : {})};
     } else return route.fallback();
     requests.push(`${pathname}${u.search}`);
     await route.fulfill({status:200,contentType:"application/json",body:JSON.stringify(body)});

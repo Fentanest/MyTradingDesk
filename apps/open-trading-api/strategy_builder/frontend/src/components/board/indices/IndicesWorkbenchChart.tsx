@@ -110,6 +110,23 @@ function formatSeriesValue(value: number, normalize: boolean) {
   });
 }
 
+/** 형성 중 봉은 속을 비운 윤곽만 그려 확정 봉과 구분한다(값은 그대로). */
+function candleData(rows: ChartRow[], direction: { up: string; down: string }) {
+  return rows.map((row) => ({
+    time: row.time,
+    open: row.open,
+    high: row.high,
+    low: row.low,
+    close: row.close,
+    ...(row.forming
+      ? (() => {
+          const tone = row.close >= row.open ? direction.up : direction.down;
+          return { color: withAlpha(tone, 0.15), borderColor: tone, wickColor: tone };
+        })()
+      : {}),
+  }));
+}
+
 function hasOhlc(point: OverlayPoint) {
   return (
     Number.isFinite(point.open) &&
@@ -162,6 +179,8 @@ export function IndicesWorkbenchChart({
   const toolRef = useRef(tool);
   const latestRowCountRef = useRef(0);
   const latestTimesRef = useRef<number[]>([]);
+  /** 확정 전(진행 중) 기간 봉의 시각 — 툴팁에서 확정 봉과 구분해 밝힌다. */
+  const formingTimesRef = useRef<Set<number>>(new Set());
   const lastFitKeyRef = useRef("");
   // 시리즈 "구조"(종류/옵션에 구워지는 값들)의 시그니처. 구조가 그대로면 5초
   // 데이터 갱신 때 시리즈를 파괴/재생성하지 않고 setData만 호출해 팬/줌·그린
@@ -351,6 +370,9 @@ export function IndicesWorkbenchChart({
             primaryData.close != null
           ) {
             const up = primaryData.close >= primaryData.open;
+            if (formingTimesRef.current.has(Number(param.time))) {
+              rows.push(`<div style="color:${TV_COLORS.muted};white-space:nowrap">형성 중 · 확정 전 값</div>`);
+            }
             rows.push(
               `<div style="display:grid;grid-template-columns:auto 1fr;gap:0 12px;color:${up ? directionRef.current.up : directionRef.current.down}">${[["시가", primaryData.open], ["고가", primaryData.high], ["저가", primaryData.low], ["종가", primaryData.close]].map(([label, value]) => `<span>${label}</span><b style="text-align:right">${formatSeriesValue(Number(value), normalizeRef.current)}</b>`).join("")}</div>`,
             );
@@ -459,6 +481,7 @@ export function IndicesWorkbenchChart({
       primary?.points.some(hasOhlc) && chartType === "candles" && !normalize,
     );
     const primaryRows = primary ? toChartRows(primary.points, normalize) : [];
+    formingTimesRef.current = new Set(primaryRows.filter(row => row.forming).map(row => Number(row.time)));
     const primaryLineData = primary
       ? toLineData(primary.points, normalize)
       : [];
@@ -518,13 +541,7 @@ export function IndicesWorkbenchChart({
       if (primarySeries) {
         if (hasPrimaryCandles) {
           (primarySeries as ISeriesApi<"Candlestick">).setData(
-            primaryRows.map((row) => ({
-              time: row.time,
-              open: row.open,
-              high: row.high,
-              low: row.low,
-              close: row.close,
-            })),
+            candleData(primaryRows, direction),
           );
         } else {
           (primarySeries as ISeriesApi<"Line">).setData(primaryLineData);
@@ -586,13 +603,7 @@ export function IndicesWorkbenchChart({
           title: primary.label,
         });
         candleSeries.setData(
-          primaryRows.map((row) => ({
-            time: row.time,
-            open: row.open,
-            high: row.high,
-            low: row.low,
-            close: row.close,
-          })),
+          candleData(primaryRows, direction),
         );
         primarySeriesRef.current = candleSeries;
       } else if (primary) {

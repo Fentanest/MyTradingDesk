@@ -28,27 +28,47 @@ type chartCacheBar struct {
 		Close  float64 `json:"close"`
 		Volume float64 `json:"volume"`
 	} `json:"candle"`
-	State      string  `json:"state"`
-	CurrentBar bool    `json:"current_bar"`
-	Settlement int64   `json:"settlement_at"`
-	QuotedAt   *string `json:"quoted_at,omitempty"`
+	// ProviderReceived: the provider delivered this very bar in this call.
+	ProviderReceived *bool   `json:"provider_received"`
+	State            string  `json:"state"`
+	CurrentBar       bool    `json:"current_bar"`
+	Settlement       int64   `json:"settlement_at"`
+	QuotedAt         *string `json:"quoted_at,omitempty"`
+}
+type chartObservationRevision struct {
+	CoreEpoch uint64 `json:"core_epoch"`
+	Serial    uint64 `json:"serial"`
 }
 type chartCacheResponse struct {
-	CacheObservedAt   *string                `json:"cache_observed_at,omitempty"`
-	Acquisition       *chartAcquisition      `json:"chart_acquisition,omitempty"`
-	HTTPStatus        int                    `json:"-"`
-	DeskChartResponse json.RawMessage        `json:"desk_chart_response"`
-	MinuteDisplay     json.RawMessage        `json:"minute_display"`
-	BackfillBars      *int                   `json:"-"` // Rows received before an interrupted history query ended.
-	ProviderCalls     int                    `json:"provider_calls"`
-	Key               chartCacheKey          `json:"key"`
-	Source            string                 `json:"source"`
-	AsOf              string                 `json:"as_of"`
-	Bars              []chartCacheBar        `json:"bars"`
-	Health            string                 `json:"health"`
-	Verified          bool                   `json:"verified"`
-	Reason            string                 `json:"reason"`
-	Continuity        []chartCacheContinuity `json:"continuity"`
+	CacheObservedAt   *string           `json:"cache_observed_at,omitempty"`
+	Acquisition       *chartAcquisition `json:"chart_acquisition,omitempty"`
+	HTTPStatus        int               `json:"-"`
+	DeskChartResponse json.RawMessage   `json:"desk_chart_response"`
+	MinuteDisplay     json.RawMessage   `json:"minute_display"`
+	BackfillBars      *int              `json:"-"` // Rows received before an interrupted history query ended.
+	ProviderCalls     int               `json:"provider_calls"`
+	// LatestReceived: the core states the newest returned bar was itself delivered in
+	// this call, with the receipt time of the page that carried it. Absent otherwise.
+	LatestReceived *struct {
+		Ts int64  `json:"ts"`
+		At string `json:"at"`
+	} `json:"latest_received"`
+	// ObservationRevision: monotonic adoption order issued by core inside the coordinate
+	// owner permit when this call adopted at least one received bar into the window.
+	ObservationRevision *chartObservationRevision `json:"observation_revision,omitempty"`
+	// Internal diagnostic, separate from the history reason used in display notes.
+	ObservationRevisionError string `json:"observation_revision_error,omitempty"`
+	// Bars this call received from the provider (stored bars served back are not
+	// counted). Absent from older cores: then only the health tells a failed refresh.
+	ProviderBars *int                   `json:"provider_bars"`
+	Key          chartCacheKey          `json:"key"`
+	Source       string                 `json:"source"`
+	AsOf         string                 `json:"as_of"`
+	Bars         []chartCacheBar        `json:"bars"`
+	Health       string                 `json:"health"`
+	Verified     bool                   `json:"verified"`
+	Reason       string                 `json:"reason"`
+	Continuity   []chartCacheContinuity `json:"continuity"`
 }
 type chartCacheContinuity struct {
 	Ts    int64  `json:"ts"`
