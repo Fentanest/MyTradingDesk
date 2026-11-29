@@ -66,16 +66,31 @@ func TestClosedKRXCardUsesClosingAuctionAcrossCacheOrderAndRestart(t *testing.T)
 
 func TestClosedBookValidatesKISPriceAndClockAndAttemptsOncePerDay(t *testing.T) {
 	for _, tc := range []struct {
-		name, providerPrice, clock, expected string
-		fail                                 bool
+		name, providerPrice, clock, expected, axis string
+		fail                                       bool
+		afterEvidence                              bool
 	}{
-		{"verified", "1110000", "152959", closedBookVerified, false},
-		{"different price", "1111000", "152959", closedBookUnverified, false},
-		{"after the close", "1110000", "153001", closedBookUnverified, false},
-		{"provider failure", "1110000", "152959", closedBookFailed, true},
+		{"verified", "1110000", "152959", closedBookVerified, "krx", false, false},
+		{"different price", "1111000", "152959", closedBookUnverified, "krx", false, false},
+		{"between sessions", "1110000", "153001", closedBookUnverified, "krx", false, false},
+		{"verified aftermarket", "1111000", "195959", closedBookVerified, "krx", false, true},
+		{"aftermarket wrong basis", "1110000", "195959", closedBookUnverified, "krx", false, true},
+		{"aftermarket missing evidence", "1110000", "195959", closedBookUnverified, "krx", false, false},
+		{"provider failure", "1110000", "152959", closedBookFailed, "krx", true, false},
+		{"NXT last session", "1112000", "195959", closedBookVerified, "nxt", false, false},
+		{"unified last session", "1113000", "195959", closedBookVerified, "unified", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := closedDisplaySources()
+			marketCode := map[string]string{"krx": "J", "nxt": "NX", "unified": "UN"}[tc.axis]
+			if tc.axis != "krx" {
+				price, err := strconv.ParseFloat(tc.providerPrice, 64)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data.rows[preopenKey(chartCacheKey{Market: "kr", Axis: marketCode, Session: marketCode, Timeframe: "D"})] =
+					[]chartCacheBar{preopenBar("2026-11-27T00:00:00Z", price, 300)}
+			}
 			core := httptest.NewServer(http.HandlerFunc(data.serve))
 			defer core.Close()
 			var calls atomic.Int32
@@ -86,7 +101,7 @@ func TestClosedBookValidatesKISPriceAndClockAndAttemptsOncePerDay(t *testing.T) 
 				}
 				calls.Add(1)
 				if r.Method != "GET" || r.URL.Path != "/uapi/domestic-stock/v1/quotations/inquire-asking-price-exp-ccn" ||
-					r.Header.Get("tr_id") != "FHKST01010200" || r.URL.Query().Get("FID_COND_MRKT_DIV_CODE") != "J" ||
+					r.Header.Get("tr_id") != "FHKST01010200" || r.URL.Query().Get("FID_COND_MRKT_DIV_CODE") != marketCode ||
 					r.URL.Query().Get("FID_INPUT_ISCD") != "000660" {
 					t.Errorf("wrong KIS tuple: %s %s %s", r.Method, r.URL, r.Header.Get("tr_id"))
 				}
@@ -113,18 +128,24 @@ func TestClosedBookValidatesKISPriceAndClockAndAttemptsOncePerDay(t *testing.T) 
 			stored := swp12BookRecord()
 			stamp := "2026-11-16T06:56:53Z"
 			stored.Symbol, stored.PriceDate, stored.QuotedAt = "000660", "2026-11-16", &stamp
+			stored.QuoteAxis = tc.axis
 			stored.ObservedAt, stored.DurableAt = stamp, stamp
 			stored.Payload["shcode"], stored.Payload["date"], stored.Payload["hotime"] = "000660", "20261116", "155653"
+			stored.Payload[tc.axis+"_ask_volumes"], stored.Payload[tc.axis+"_bid_volumes"] = "[3]", "[2]"
 			other := stored
 			other.QuoteAxis, other.Symbol = "nxt", "000661"
 			other.Payload = maps.Clone(stored.Payload)
 			other.Payload["shcode"] = "000661"
-			d.LastKnownQuotes = n14BWriteRecords(t, stored, other)
+			records := []marketdata.LastKnownRecord{stored, other}
+			if tc.afterEvidence {
+				records = append(records, n14BRecord("kr", "000660", "krx", "2026-11-27", "2026-11-27T10:59:59Z", 1111000))
+			}
+			d.LastKnownQuotes = n14BWriteRecords(t, records...)
 			app := fiber.New()
 			app.Get("/book", marketRedisOrderbook(d))
 			read := func(code string) lastKnownOrderbookDTO {
 				t.Helper()
-				resp, err := app.Test(httptest.NewRequest("GET", "/book?market=kr&venue=krx&include_stale=true&codes="+code, nil), testWaitLimitMS(t))
+				resp, err := app.Test(httptest.NewRequest("GET", "/book?market=kr&venue="+tc.axis+"&include_stale=true&codes="+code, nil), testWaitLimitMS(t))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -140,6 +161,10 @@ func TestClosedBookValidatesKISPriceAndClockAndAttemptsOncePerDay(t *testing.T) 
 			if q := read("000660"); q.StaleReason != "last_known_snapshot" || calls.Load() != 0 {
 				t.Fatalf("open request entered close lookup: %+v calls=%d", q, calls.Load())
 			}
+			now = now.Add(4 * time.Hour)
+			if q := read("000660"); q.StaleReason != "last_known_snapshot" || calls.Load() != 0 {
+				t.Fatalf("live aftermarket entered close lookup: %+v calls=%d", q, calls.Load())
+			}
 			now = time.Date(2026, 11, 28, 23, 59, 59, 0, kstZone)
 			for i := 0; i < 2; i++ {
 				got := read("000660")
@@ -148,8 +173,12 @@ func TestClosedBookValidatesKISPriceAndClockAndAttemptsOncePerDay(t *testing.T) 
 					t.Fatalf("attempt %d: %+v calls=%d", i, got, calls.Load())
 				}
 				if tc.expected == closedBookVerified {
-					if got.PriceDate != "2026-11-27" || *got.QuotedAt != "2026-11-27T06:29:59Z" ||
-						got.AskPrices[0] != 1111000 || got.QuoteAxis != "krx" || !got.DisplayOnly {
+					wantStamp, wantSession := "2026-11-27T06:29:59Z", "regular"
+					if tc.clock == "195959" {
+						wantStamp, wantSession = "2026-11-27T10:59:59Z", "after"
+					}
+					if got.PriceDate != "2026-11-27" || *got.QuotedAt != wantStamp ||
+						got.AskPrices[0] != 1111000 || got.QuoteAxis != tc.axis || got.ClosingSession != wantSession || !got.DisplayOnly {
 						t.Fatalf("wrong close book: %+v", got)
 					}
 				} else if *got.QuotedAt != stamp || got.PriceDate != "2026-11-16" {

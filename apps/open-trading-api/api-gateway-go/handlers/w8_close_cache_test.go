@@ -15,29 +15,40 @@ import (
 )
 
 func TestW8BatchAndSingleShareOfficialCloseCache(t *testing.T) {
-	var calls atomic.Int32
+	var days, minutes atomic.Int32
 	now := time.Date(2026, 11, 1, 12, 0, 0, 0, kstZone)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
 		var in struct {
 			Key  chartCacheKey
 			AsOf string `json:"as_of"`
 		}
 		json.NewDecoder(r.Body).Decode(&in)
-		if in.Key.Timeframe != "D" {
-			t.Error("bootstrap requested minute evidence")
+		var bars []chartCacheBar
+		switch in.Key.Timeframe {
+		case "D":
+			days.Add(1)
+			bars = []chartCacheBar{f1Bar(time.Date(2026, 10, 28, 0, 0, 0, 0, time.UTC), 90), f1Bar(time.Date(2026, 10, 29, 0, 0, 0, 0, time.UTC), 103)}
+		case "30m":
+			minutes.Add(1)
+			bars = []chartCacheBar{f1Bar(time.Date(2026, 10, 29, 15, 30, 0, 0, kstZone), 100)}
+		default:
+			t.Errorf("unexpected timeframe %s", in.Key.Timeframe)
 		}
-		bars := []chartCacheBar{f1Bar(time.Date(2026, 10, 28, 0, 0, 0, 0, time.UTC), 90), f1Bar(time.Date(2026, 10, 29, 0, 0, 0, 0, time.UTC), 100)}
 		json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Health: "healthy", Verified: true, Bars: bars})
 	}))
 	defer server.Close()
-	deps := &Deps{RustEngine: server.URL, projectionCloses: &projectionCloseCache{}, OrderAuthority: &OrderAuthority{Now: func() time.Time { return now }, Calendar: n6Calendar{state: map[string]string{"krx": "KnownClosed", "nxt": "KnownClosed"}}}}
+	calendar := n14ICalendar{}
+	n14IAddCalendarDays(calendar, "kr", "krx", map[string]string{
+		"20261029": calendarRuleOpen, "20261030": calendarRuleClosed,
+		"20261031": calendarRuleClosed, "20261101": calendarRuleClosed,
+	})
+	deps := &Deps{RustEngine: server.URL, projectionCloses: &projectionCloseCache{}, OrderAuthority: &OrderAuthority{Now: func() time.Time { return now }, Calendar: calendar}}
 	app := fiber.New()
 	app.Get("/prices", marketRedisPrices(deps))
 	app.Get("/price/:code", marketQuotePriceLSFirst(deps))
 	codes := "005930,009150,035420,079550,086520,000660"
 	for _, path := range []string{"/prices?codes=" + codes, "/prices?codes=" + codes, "/price/005930?unused=1"} {
-		response, err := app.Test(httptest.NewRequest("GET", path+"&market=NX&include_stale=true", nil), testWaitLimitMS(t))
+		response, err := app.Test(httptest.NewRequest("GET", path+"&market=J&include_stale=true", nil), testWaitLimitMS(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -50,12 +61,13 @@ func TestW8BatchAndSingleShareOfficialCloseCache(t *testing.T) {
 		}
 		for _, item := range rows {
 			row := item.(map[string]any)
-			if response.StatusCode != 200 || row["price"] != float64(100) || row["price_date"] != "2026-10-29" || row["source"] != "daily_close" || row["display_only"] != true || row["quoted_at"] != nil || row["change"] != float64(10) {
+			if response.StatusCode != 200 || row["price"] != float64(100) || row["price_date"] != "2026-10-29" || row["source"] != "daily_close" || row["display_only"] != true || row["quoted_at"] != "2026-10-29T06:30:00Z" || row["change"] != float64(10) {
 				t.Fatal(response.StatusCode, out)
 			}
 		}
-		if calls.Load() != int32(len(strings.Split(codes, ","))) {
-			t.Fatal("repeated lookup reached Core", calls.Load())
+		want := int32(len(strings.Split(codes, ",")))
+		if days.Load() != want || minutes.Load() != want {
+			t.Fatal("repeated close lookup reached Core", days.Load(), minutes.Load())
 		}
 	}
 }

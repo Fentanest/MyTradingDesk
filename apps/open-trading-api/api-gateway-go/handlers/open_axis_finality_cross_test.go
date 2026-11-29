@@ -90,6 +90,11 @@ func (f *finalityCrossCore) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	// Normal daily query (the open-axis confirmed lookup or the closed-axis
 	// finality refresh): the provider answer as received now.
+	if in.Key.Timeframe == "30m" {
+		out.Bars = []chartCacheBar{f1Bar(time.Date(2026, 11, 12, 15, 30, 0, 0, kstZone), 207000)}
+		_ = json.NewEncoder(w).Encode(out)
+		return
+	}
 	if in.Key.Timeframe != "D" { // minute evidence requests are not daily lookups
 		_ = json.NewEncoder(w).Encode(out)
 		return
@@ -212,22 +217,23 @@ func TestClosedAxisFinalityUnaffectedByOpenAxisLookup(t *testing.T) {
 			t.Errorf("step %v: closed tab alone %s (queries %d) vs after an open-axis lookup %s (queries %d)", steps[i], alone[i], aloneQueries[i], after[i], afterQueries[i])
 		}
 	}
-	// The daily finality cache still refreshes after the boundary and reuses
-	// that result. A finalized daily value alone cannot prove the KRX close.
+	// The daily finality cache still refreshes at the boundary. The independently
+	// evidenced 30-minute closing print controls the card across that refresh.
 	var refreshed, reused lastKnownPriceDTO
 	_ = json.Unmarshal([]byte(alone[1]), &refreshed)
 	_ = json.Unmarshal([]byte(alone[2]), &reused)
 	if aloneQueries[0] != 0 || aloneQueries[1] == 0 || aloneQueries[2] != 0 ||
-		refreshed.Price != nil || refreshed.Source != "unavailable" || refreshed.QueryFailed ||
-		refreshed.DailyCloseReason != "regular_close_unavailable" || reused.Price != nil || reused.QueryFailed {
+		refreshed.Price == nil || *refreshed.Price != 207000 || refreshed.Source != "daily_close" || refreshed.QueryFailed ||
+		refreshed.QuotedAt == nil || *refreshed.QuotedAt != "2026-11-12T06:30:00Z" ||
+		reused.Price == nil || *reused.Price != 207000 || reused.QueryFailed {
 		t.Errorf("finality sequence: %v queries %v", alone, aloneQueries)
 	}
 }
 
 // A failed normal daily query is reported and never kept on both paths: the
 // open-axis confirmed lookup and the closed-axis finality refresh, for a
-// transport/HTTP failure and a provider-failure health answer alike. The KRX
-// card does not turn its stored provisional daily value into a closing print.
+// transport/HTTP failure and a provider-failure health answer alike. The verified
+// regular closing print remains visible across daily finality failures.
 func TestDailyFailureDeliveredAlikeOnOpenAndClosedPaths(t *testing.T) {
 	for _, mode := range []string{"http", "health"} {
 		t.Run(mode, func(t *testing.T) {
@@ -250,7 +256,8 @@ func TestDailyFailureDeliveredAlikeOnOpenAndClosedPaths(t *testing.T) {
 				now := boundary.Add(time.Duration(poll+1) * time.Minute)
 				d.OrderAuthority.Now = func() time.Time { return now }
 				v := selectLastKnownPriceFromRecords(context.Background(), d, "kr", "krx", "005930", marketdata.Quote{}, now, nil, nil, true)
-				if !v.QueryFailed || v.Price != nil || v.DailyCloseReason != "regular_close_unavailable" || f.general.Load() == before {
+				if !v.QueryFailed || v.Price == nil || *v.Price != 207000 || v.Source != "daily_close" ||
+					v.QuotedAt == nil || *v.QuotedAt != "2026-11-12T06:30:00Z" || f.general.Load() == before {
 					raw, _ := json.Marshal(v)
 					t.Fatalf("closed poll %d: queries=%d %s", poll, f.general.Load()-before, raw)
 				}

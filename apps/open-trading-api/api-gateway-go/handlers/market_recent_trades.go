@@ -284,6 +284,12 @@ func fetchRecentTradesKR(ctx context.Context, d *Deps, code, axis string, regula
 		return nil, fmt.Errorf("unsupported kr axis %q", axis)
 	}
 	input := map[string]any{"shcode": code, "cvolume": 0, "starttime": "", "endtime": "", "cts_time": "", "exchgubun": gubun}
+	if axis == "krx" && !regular.end.IsZero() {
+		// LS defines four-character time limits without inclusive boundary
+		// semantics. Widen one minute on each end, then filter exact seconds.
+		input["starttime"] = regular.start.Add(-time.Minute).Format("1504")
+		input["endtime"] = regular.end.Add(time.Minute).Format("1504")
+	}
 	res := &recentTradesResult{Market: "kr", Axis: axis, Code: code, Status: "ok", Source: "ls-t8454", Trades: []recentTrade{}}
 	p, err := lsTradePageCall(ctx, d, "/stock/market-data", "t8454", input, "")
 	if err != nil {

@@ -161,6 +161,9 @@ func TestRecentTradesClosedRegularReplayKeepsOnlyRegularKRX(t *testing.T) {
 	if status != 200 || got.Status != "incomplete" || got.Reason != "more_available" || len(got.Trades) != 0 || len(f.wires) != 1 {
 		t.Fatalf("after-market page became a regular tape or fetched a sequel: %+v status=%d calls=%d", got, status, len(f.wires))
 	}
+	if f.bodies[0]["starttime"] != "0859" || f.bodies[0]["endtime"] != "1531" {
+		t.Fatalf("the single request does not include both regular-session boundaries: %+v", f.bodies[0])
+	}
 
 	// The captured page has only aftermarket rows. Keep those raw rows and
 	// add controlled boundary and unverified exchange counterexamples.

@@ -18,6 +18,7 @@ import (
 type lastKnownSessionWindow struct {
 	axis       string
 	start, end time.Time
+	phase      string
 }
 
 func lastKnownSessionWindows(d *Deps, market, date string) ([]lastKnownSessionWindow, []lastKnownSessionWindow) {
@@ -106,7 +107,7 @@ func lastKnownSessionWindows(d *Deps, market, date string) ([]lastKnownSessionWi
 				}
 			}
 			if trade {
-				execution = append(execution, lastKnownSessionWindow{axis, start, end})
+				execution = append(execution, lastKnownSessionWindow{axis: axis, start: start, end: end, phase: code})
 			}
 			target := market == "us" || venue == "krx" && (code == "regular" || code == "closing_auction") || venue == "nxt" && (code == "pre" || code == "main" || code == "after_execution")
 			if !target {
@@ -127,10 +128,10 @@ func lastKnownSessionWindows(d *Deps, market, date string) ([]lastKnownSessionWi
 					}
 				}
 				if !found {
-					bounds = append(bounds, lastKnownSessionWindow{axis, start, end})
+					bounds = append(bounds, lastKnownSessionWindow{axis: axis, start: start, end: end})
 				}
 			} else if venue == "nxt" {
-				bounds = append(bounds, lastKnownSessionWindow{venue, start, end})
+				bounds = append(bounds, lastKnownSessionWindow{axis: venue, start: start, end: end})
 			} else {
 				if first.IsZero() || start.Before(first) {
 					first = start
@@ -141,7 +142,7 @@ func lastKnownSessionWindows(d *Deps, market, date string) ([]lastKnownSessionWi
 			}
 		}
 		if market == "kr" && !first.IsZero() {
-			bounds = append(bounds, lastKnownSessionWindow{venue, first, last})
+			bounds = append(bounds, lastKnownSessionWindow{axis: venue, start: first, end: last})
 		}
 	}
 

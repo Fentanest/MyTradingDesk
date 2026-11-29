@@ -55,6 +55,7 @@ export type DeskLevel = { px: number; qty: number };
  */
 export type DeskOrderbookMeta = {
   closingBook?: boolean;
+  closingSession?: "regular" | "after";
   /** Display-only restored book; never a live trading input. */
   displayOnly?: boolean;
   priceDate?: string;

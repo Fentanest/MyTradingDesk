@@ -109,8 +109,8 @@ func f2JSON(t *testing.T, app *fiber.App, path string) (int, map[string]any) {
 	return resp.StatusCode, out
 }
 
-// The NXT bootstrap retains the official daily value independently of minute evidence.
-func TestSWP12F2NXTRetainsDailyValueWithoutMinuteEvidence(t *testing.T) {
+// KRX uses the 15:30 evidence rather than the untimed or after-hours D value.
+func TestSWP12F2KRXUsesRegularCloseInsteadOfDailyValue(t *testing.T) {
 	day := time.Date(2026, 10, 20, 0, 0, 0, 0, kstZone)
 	minuteCalls := 0
 	quotedEvidence := false
@@ -130,7 +130,6 @@ func TestSWP12F2NXTRetainsDailyValueWithoutMinuteEvidence(t *testing.T) {
 			bars = []chartCacheBar{f1Bar(time.Date(2026, 10, 19, 0, 0, 0, 0, time.UTC), 1100000), current}
 			health = "healthy"
 		} else if in.Key.Timeframe == "30m" {
-			// Even usable minute evidence with a different price is not a bootstrap prerequisite.
 			minuteCalls++
 			bars = []chartCacheBar{f1Bar(day.Add(15*time.Hour+30*time.Minute), 1155000)}
 			health = "healthy"
@@ -147,23 +146,23 @@ func TestSWP12F2NXTRetainsDailyValueWithoutMinuteEvidence(t *testing.T) {
 		now := day.Add(time.Duration(minutes) * time.Minute)
 		deps.OrderAuthority.Now = func() time.Time { return now }
 		for _, path := range []string{"/prices?codes=009150", "/price/009150?x=1"} {
-			status, out := f2JSON(t, app, path+"&market=NX&include_stale=true")
+			status, out := f2JSON(t, app, path+"&market=J&include_stale=true")
 			row := out["data"]
 			if row == nil {
 				row = out["quotes"].([]any)[0]
 			}
 			v := row.(map[string]any)
-			if status != 200 || v["price"] != float64(1125000) || v["source"] != "daily_close" || v["stale_reason"] != "official_daily_close" || (v["daily_close_reason"] != nil && v["daily_close_reason"] != "") || v["price_date"] != "2026-10-20" || v["observed_at"] != nil || v["durable_at"] != nil || v["kind"] != "snapshot" || v["display_only"] != true {
+			if status != 200 || v["price"] != float64(1155000) || v["source"] != "daily_close" || v["stale_reason"] != "official_daily_close" || (v["daily_close_reason"] != nil && v["daily_close_reason"] != "") || v["price_date"] != "2026-10-20" || v["observed_at"] != nil || v["durable_at"] != nil || v["kind"] != "snapshot" || v["display_only"] != true {
 				t.Fatal(out)
 			}
-			if (quotedEvidence && v["quoted_at"] != actual) || (!quotedEvidence && v["quoted_at"] != nil) || v["change"] != float64(25000) || v["previous_close"] != float64(1100000) || v["query_failed"] != false || minuteCalls != 0 {
+			if v["quoted_at"] != "2026-10-20T06:30:00Z" || v["change"] != float64(55000) || v["previous_close"] != float64(1100000) || v["query_failed"] != false || minuteCalls == 0 {
 				t.Fatal("official D DTO/minute request contract", out, minuteCalls)
 			}
 			rate := v["change_pct"]
 			if rate == nil {
 				rate = v["change_rate"]
 			}
-			if rate != float64(25000)/1100000*100 {
+			if rate != float64(55000)/1100000*100 {
 				t.Fatal("previous close was not derived from the same D response", out)
 			}
 		}
