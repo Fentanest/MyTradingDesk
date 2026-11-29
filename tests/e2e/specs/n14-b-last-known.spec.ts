@@ -153,6 +153,8 @@ test("N14 B 공식 종가 콜드 부트스트랩과 SSE 재연결", async ({ pag
   expect(followupEmitted).toBe(true);
   await expect(page.locator("[data-desk-current-price]")).toContainText("72,100");
   await expect(page.locator("[data-desk-price-source]")).toHaveText("마지막 체결 · 2026. 09. 21. 10:00:00 KST");
+  // 요구 8·32(복원): 가격 출처 문구가 실제 체결 시각을 밝히더라도 실시간 연결 상태는 따로 보인다.
+  if (!isMobile) await expect(page.locator(".ds-desk-live-status")).toContainText("실시간 연결됨");
   if (isMobile) {
     await page.getByRole("button", { name: "체결", exact: true }).click();
   }

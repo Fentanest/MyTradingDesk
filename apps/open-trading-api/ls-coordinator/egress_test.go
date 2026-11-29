@@ -20,6 +20,14 @@ import (
 	"time"
 )
 
+func setTestLSCredentials(t *testing.T, serverURL string) {
+	t.Helper()
+	t.Setenv("LS_COORDINATOR_AUTH_REQUIRED", "false")
+	t.Setenv("LS_PROD_URL", serverURL)
+	t.Setenv("LS_PROD_APP", "test-app")
+	t.Setenv("LS_PROD_SEC", "test-secret")
+}
+
 func testEgress(t *testing.T, handler http.HandlerFunc) (*Egress, *atomic.Int64) {
 	return testEgressWithLedgerFailure(t, handler, nil)
 }
@@ -32,10 +40,7 @@ func testEgressWithLedgerFailure(t *testing.T, handler http.HandlerFunc, appendF
 		handler(w, r)
 	}))
 	t.Cleanup(server.Close)
-	t.Setenv("LS_COORDINATOR_AUTH_REQUIRED", "false")
-	t.Setenv("LS_PROD_URL", server.URL)
-	t.Setenv("LS_PROD_APP", "test-app")
-	t.Setenv("LS_PROD_SEC", "test-secret")
+	setTestLSCredentials(t, server.URL)
 	coordinator := newCoordinator(filepath.Join(t.TempDir(), "repair-ledger", "ls-request-ledger.jsonl"), map[string]time.Duration{
 		"oauth2-token": time.Millisecond,
 		"t8451":        time.Millisecond,

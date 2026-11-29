@@ -186,17 +186,22 @@ func TestDegateBrokerHTTPAdmissionAndPhysicalSends(t *testing.T) {
 func TestDegateTossCancelAndOverseasCalendar(t *testing.T) {
 	t.Setenv("WTS_LIVE_ORDERS_ENABLED", "true")
 	for _, tc := range []struct {
-		name, at string
-		want     int64
+		name, at, session string
+		want              int64
 	}{
-		{"open", "2026-09-14T14:00:00Z", 1},
-		{"premarket", "2026-09-14T12:00:00Z", 1},
-		{"daytime", "2026-09-14T02:00:00Z", 1},
-		{"after", "2026-09-14T22:00:00Z", 1},
-		{"closed", "2026-09-19T14:00:00Z", 0},
-		{"holiday", "2026-09-14T14:00:00Z", 0},
-		{"unknown", "2026-09-14T14:00:00Z", 0},
-		{"cancel", "2026-09-14T14:00:00Z", 1},
+		{"open", "2026-09-14T14:00:00Z", "regular", 1},
+		{"premarket", "2026-09-14T12:00:00Z", "premarket", 1},
+		{"daytime", "2026-09-14T02:00:00Z", "daytime", 1},
+		{"after", "2026-09-14T22:00:00Z", "after", 1},
+		// R57-22: the physical send changes at both 20:00 ET weekend edges.
+		{"friday_1959_ET_open", "2026-09-18T23:59:00Z", "after", 1},
+		{"friday_2000_ET_closed", "2026-09-19T00:00:00Z", "regular", 0},
+		{"sunday_1959_ET_closed", "2026-09-20T23:59:00Z", "regular", 0},
+		{"sunday_2000_ET_open", "2026-09-21T00:00:00Z", "daytime", 1},
+		{"closed", "2026-09-19T14:00:00Z", "regular", 0},
+		{"holiday", "2026-09-14T14:00:00Z", "regular", 0},
+		{"unknown", "2026-09-14T14:00:00Z", "regular", 0},
+		{"cancel", "2026-09-14T14:00:00Z", "regular", 1},
 	} {
 		scenario := tc.name
 		t.Run(scenario, func(t *testing.T) {
@@ -227,10 +232,7 @@ func TestDegateTossCancelAndOverseasCalendar(t *testing.T) {
 			RegisterOrders(app.Group("/domestic"), d)
 			RegisterOverseasStockOrderGenerated(app.Group("/us"), d)
 			path := "/us/order"
-			body := map[string]any{"PDNO": "AAPL", "OVRS_EXCG_CD": "NAS", "ORD_QTY": "1", "OVRS_ORD_UNPR": "100", "ord_dv": "buy", "session": "regular"}
-			if scenario == "premarket" || scenario == "daytime" || scenario == "after" {
-				body["session"] = scenario
-			}
+			body := map[string]any{"PDNO": "AAPL", "OVRS_EXCG_CD": "NAS", "ORD_QTY": "1", "OVRS_ORD_UNPR": "100", "ord_dv": "buy", "session": tc.session}
 			if scenario == "cancel" {
 				path = "/domestic/cancel"
 				body = map[string]any{"order_no": "mock"}

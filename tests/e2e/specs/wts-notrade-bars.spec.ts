@@ -7,8 +7,7 @@ const output = process.env.N13_ARTIFACT_DIR!;
 const start = Date.parse('2026-11-04T00:00:00Z') / 1000;
 const stocks = [['010130','고려아연',1300000],['021240','코웨이',100000],['005930','삼성전자',80000]] as const;
 test.use({ serviceWorkers: 'block', video:'off', trace:'off', launchOptions:{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH} });
-test.beforeEach(async ({ isMobile }) => { test.skip(isMobile, "데스크톱 차트 조작 fixture — 모바일 전용 스펙에서 검증"); });
-test('shared no-trade display: two sparse stocks and an active control, 1/3/60m', async ({page}) => {
+test('shared no-trade display: two sparse stocks and an active control, 1/3/60m', async ({page,isMobile}) => {
  test.setTimeout(180000); mkdirSync(output,{recursive:true}); const results: object[]=[];
  await page.route('**/auth/status',r=>r.fulfill({json:{configured:true,authenticated:true,time_anchor:{anchor_id:'a'.repeat(32),server_ms:Date.now()}}}));
  await page.route('**/api/markets/watchlists/domestic',r=>r.fulfill({json:{data:{configured:true,entries:stocks.map(([code,name])=>({code,name,exchange:'kospi'}))}}}));
@@ -24,7 +23,10 @@ test('shared no-trade display: two sparse stocks and an active control, 1/3/60m'
  });
  await page.goto(base+'/trading/markets');
  for(const [code,name] of stocks){
+   // 모바일은 종목 목록에서 종목을 눌러 상세로 들어간다(목록으로 돌아가려면 다시 연다).
+   if(isMobile) await page.goto(base+'/trading/markets');
    await page.locator(`[data-desk-symbol="${code}"]`).click();
+   if(isMobile) await expect(page.getByTestId('desk-mobile-symbol')).toBeVisible();
    for(const period of ['1m','3m','60m']){
      await page.locator(`[data-desk-timeframe-option="${period}"]`).click();
      const chart=page.locator(`[data-desk-chart-code="${code}"][data-desk-chart-timeframe="${period}"]`);

@@ -1192,6 +1192,8 @@ pub(crate) fn load_symbol_name_map(data_root: &str) -> HashMap<String, String> {
 
 #[cfg(test)]
 mod strategy_preview_tests;
+#[cfg(test)]
+mod restore_r57_w1_preview_tests;
 
 #[cfg(test)]
 mod tests {

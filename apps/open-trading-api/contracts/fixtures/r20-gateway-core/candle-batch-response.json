@@ -1,0 +1,68 @@
+{
+  "as_of": "2026-09-18T20:00:00+00:00",
+  "capability_revision": "fixture-e0",
+  "market_session": "regular",
+  "results": [
+    {
+      "bars": [
+        {
+          "c": 2,
+          "capture_coverage": "complete",
+          "finality": "final",
+          "flush_seq": 16,
+          "h": 2,
+          "l": 1,
+          "o": 1,
+          "observed_at": "2026-09-18T19:01:00Z",
+          "origin": "observed",
+          "owner_id": "owner-old",
+          "s": "regular",
+          "source": "ls_realtime_capture",
+          "ts": 1789758000,
+          "v": 3
+        },
+        {
+          "c": 3,
+          "capture_coverage": "complete",
+          "finality": "final",
+          "flush_seq": 17,
+          "h": 3,
+          "l": 2,
+          "o": 2,
+          "observed_at": "2026-09-18T19:02:00Z",
+          "origin": "observed",
+          "owner_id": "owner-new",
+          "s": "regular",
+          "source": "ls_realtime_capture",
+          "ts": 1789758060,
+          "v": 4
+        },
+        {
+          "c": 4,
+          "capture_coverage": "complete",
+          "finality": "forming",
+          "h": 4,
+          "l": 3,
+          "o": 3,
+          "observed_at": "2026-09-18T19:03:00Z",
+          "s": "regular",
+          "source": "ls_realtime_capture",
+          "ts": 1789758120,
+          "v": 5
+        }
+      ],
+      "capture_coverage": "complete",
+      "code": "AAPL",
+      "finality": "mixed",
+      "newest_ts": 1789758120,
+      "observed_at": "2026-09-18T19:03:00Z",
+      "session": "regular",
+      "source": "ls_realtime_capture",
+      "status": "ok"
+    }
+  ],
+  "schema_version": 1,
+  "source": "ls-redis",
+  "trading_date": "2026-09-18",
+  "venue": "us"
+}

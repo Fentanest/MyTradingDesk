@@ -1304,6 +1304,10 @@ pub(crate) struct RuntimeSeriesContextRequest<'a> {
 
 
 #[cfg(test)]
+#[path = "series_fetch_restore_r20_tests.rs"]
+mod restore_r20_tests;
+
+#[cfg(test)]
 pub(super) mod tests {
     use super::*;
 
