@@ -1,5 +1,53 @@
 use super::*;
 
+#[tokio::test]
+async fn kis_index_year_preserves_provider_volume_across_saved_overlap() {
+    use axum::{extract::Query, http::StatusCode, response::IntoResponse, routing::get, Router};
+    use serde_json::json;
+    let root = FixtureRoot::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let received = calls.clone();
+    let app = Router::new().route("/internal/candle-ingestion/history-cache/0001",
+        get(move |Query(q): Query<BTreeMap<String, String>>| {
+            let call = received.fetch_add(1, Ordering::SeqCst);
+            async move {
+                assert_eq!(q["period"], "Y");
+                if call >= 2 { return StatusCode::SERVICE_UNAVAILABLE.into_response(); }
+                Json(json!({"rt_cd":"0", "output2":[
+                    {"stck_bsop_date":"20261127", "bstp_nmix_oprc":"4224.53", "bstp_nmix_hgpr":"9385.59",
+                     "bstp_nmix_lwpr":"4216.68", "bstp_nmix_prpr":"4915.68", "acml_vol":"128179359"},
+                    {"stck_bsop_date":"20251230", "bstp_nmix_oprc":"100", "bstp_nmix_hgpr":"110",
+                     "bstp_nmix_lwpr":"90", "bstp_nmix_prpr":"105", "acml_vol":"1000"}
+                ]})).into_response()
+            }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut p = BrokerProvider { http: provider::PAGE_HTTP.clone(),
+        gateway: format!("http://{}", listener.local_addr().unwrap()), coordinator: None, deadline: None };
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut r = request("Y");
+    r.key.symbol = "0001".into();
+    r.from = "2025-01-01".parse().unwrap();
+    r.to = "2026-11-29".parse().unwrap();
+    r.as_of = "2026-11-29T10:00:00Z".parse().unwrap();
+    r.min_bars = 1;
+    let ts = "2026-11-27T00:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp();
+    let expected = Candle::new(ts, 4224.53, 9385.59, 4216.68, 4915.68, 128179359.0);
+    for fresh in [true, true, false] {
+        let out = read(root.root(), &r, &mut p).await.unwrap();
+        assert_eq!(out.verified, fresh, "{:?}", out.reason);
+        for rows in [&out.bars, &out.display_bars] {
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0].state, PeriodState::Closed);
+            assert_eq!(rows[1].state, PeriodState::Forming);
+            assert_eq!(rows[1].candle, expected);
+            assert_eq!(rows[1].provider_received, fresh);
+        }
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    server.abort();
+}
+
 /// `provider_received` marks exactly the returned bars the provider delivered in
 /// this call. A failed refresh that only brought an earlier bar (outside the
 /// requested window) leaves the in-window stored bar unmarked, so a consumer never

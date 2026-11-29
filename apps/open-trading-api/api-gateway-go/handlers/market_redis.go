@@ -297,7 +297,7 @@ func serveSSEWithHeartbeat(c *fiber.Ctx, interval time.Duration, run func(ctx co
 // marketRedisStream is the push path: instead of polling /prices, a client opens an
 // SSE connection and receives each tick the instant the feed publishes it to
 // md:tick:{code}. Cuts the ~750ms poll staleness to ~0. One Redis pub/sub
-// subscription per connection; `data:` frames carry the same Quote JSON as /prices.
+// subscription per connection. KRX may carry an additional dated window check.
 func marketRedisStream(d *Deps) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		if d.MarketData == nil {
@@ -340,6 +340,7 @@ func marketRedisStream(d *Deps) fiber.Handler {
 				boundaries, cleanup = md.MinuteBoundaryStream(ctx)
 				defer cleanup()
 			}
+			var krxSession krxQuoteSession
 			for {
 				select {
 				case <-ctx.Done():
@@ -348,7 +349,16 @@ func marketRedisStream(d *Deps) fiber.Handler {
 					if !ok {
 						return
 					}
-					if !s.Emit("", q) {
+					var payload any = q
+					if requested != "" && requestedVenue == "krx" {
+						if regular := krxSession.regularWindow(d, q); regular != nil {
+							payload = struct {
+								marketdata.Quote
+								RegularWindow *bool `json:"krx_regular_window"`
+							}{Quote: q, RegularWindow: regular}
+						}
+					}
+					if !s.Emit("", payload) {
 						return // client disconnected
 					}
 				case end, ok := <-boundaries:
@@ -356,6 +366,7 @@ func marketRedisStream(d *Deps) fiber.Handler {
 						return
 					}
 				case <-s.Heartbeat:
+					krxSession = krxQuoteSession{} // reload calendar facts after the existing heartbeat
 					if !s.Ping() {
 						return
 					}
@@ -363,6 +374,43 @@ func marketRedisStream(d *Deps) fiber.Handler {
 			}
 		})
 	}
+}
+
+// Cache the trade date's calendar window between heartbeats. An absent
+// calendar or unverified clock leaves the publisher's source fields intact.
+type krxQuoteSession struct {
+	date   string
+	window lastKnownSessionWindow
+}
+
+func (s *krxQuoteSession) regularWindow(d *Deps, q marketdata.Quote) *bool {
+	if q.FeedMode != "krx" || q.TZ != "Asia/Seoul" || strings.HasPrefix(q.Market, "us") {
+		return nil
+	}
+	date := formatLastKnownDate(q.Date)
+	clock := strings.ReplaceAll(strings.TrimSpace(q.TradeTime), ":", "")
+	if date == "" || len(clock) < 6 {
+		return nil
+	}
+	at, err := time.ParseInLocation("2006-01-02 150405", date+" "+clock[:6], kstZone)
+	if err != nil {
+		return nil
+	}
+	if s.date != date {
+		s.date, s.window = date, lastKnownSessionWindow{}
+		bounds, _ := lastKnownSessionWindows(d, "kr", date)
+		for _, window := range bounds {
+			if window.axis == "krx" {
+				s.window = window
+				break
+			}
+		}
+	}
+	if s.window.end.IsZero() {
+		return nil
+	}
+	regular := !at.Before(s.window.start) && !at.After(s.window.end)
+	return &regular
 }
 
 // marketRedisOrderbookStream is the push path for the 호가창: instead of polling
@@ -555,13 +603,14 @@ func marketRedisPrices(d *Deps) fiber.Handler {
 // krx_/nxt_/unt_ 세 계열을 실어 오므로 세 탭이 추가 구독 없이 각자 축을 받는다.
 // 그 축이 없으면 다른 축으로 채우지 않고 `present:false` + `axes` 로 비운다.
 func marketRedisOrderbook(d *Deps) fiber.Handler {
+	closedBooks := &closedBookLookups{}
 	return func(c *fiber.Ctx) error {
 		includeStale := strings.ToLower(strings.TrimSpace(c.Query("include_stale")))
 		if includeStale != "" && includeStale != "true" && includeStale != "false" {
 			return errJSON(c, fiber.StatusBadRequest, "include_stale must be true or false")
 		}
 		if includeStale == "true" {
-			return marketRedisLastKnownOrderbooks(c, d)
+			return marketRedisLastKnownOrderbooks(c, d, closedBooks)
 		}
 		if d.MarketData == nil {
 			return redisUnavailable(c)

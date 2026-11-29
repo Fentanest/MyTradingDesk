@@ -149,6 +149,25 @@ test("Q11 no US depth suppresses strength even if aggregate totals are present",
 const uncoverBook = { stock_code: "009150", quote_axis: "krx", present: true, price_date: "2026-10-20", quoted_at: "2026-10-20T06:30:00Z",
   source: "feed_snapshot", ask_prices: [1156000], ask_volumes: [2], bid_prices: [1155000], bid_volumes: [3], total_bid_volume: 3, total_ask_volume: 2 };
 
+test("close book shows the verified session and preserves both lookup failures and the stored time", async () => {
+  let book = { ...uncoverBook, stale_reason: "closed_book_verified", price_date: "2026-11-27",
+    quoted_at: "2026-11-27T10:59:59Z", source: "kis-close-orderbook", closing_session: "after" as string | undefined };
+  let redisFailed = false;
+  await fixture(() => ({ market: "kr", quote_axis: "krx", orderbooks: [book],
+    redis_failed: redisFailed, query_failed: redisFailed }), async () => {
+    const verified = await fetchLastDeskOrderbook(ctx, "kr");
+    assert.equal(verified.overlay.orderbookMeta?.closingBook, true);
+    assert.equal(verified.overlay.orderbookMeta?.closingSession, "after");
+    assert.match(verified.overlay.orderbookMeta?.syncedAt ?? "", /2026.*11.*27.*19:59:59 KST/);
+    book = { ...uncoverBook, closing_session: undefined, stale_reason: "closed_book_failed" };
+    redisFailed = true;
+    const failed = await fetchLastDeskOrderbook(ctx, "kr");
+    assert.equal(failed.overlay.bids?.[0].px, 1155000);
+    assert.match(failed.partialNote ?? "", /마감 호가 조회 실패.*실시간 호가 조회 실패.*2026.*10.*20.*15:30:00 KST/);
+    assert.match(failed.overlay.orderbookMeta?.error ?? "", /마감 호가 조회 실패.*실시간 호가 조회 실패/);
+  });
+});
+
 test("UNCOVER 조회 오류 응답 + 저장 호가 → 호가는 표시하고 실패 사유를 함께 싣는다", async () => {
   await fixture(() => ({ market: "kr", quote_axis: "krx", query_failed: true, orderbooks: [uncoverBook] }), async () => {
     const patch = await fetchLastDeskOrderbook(ctx, "kr");

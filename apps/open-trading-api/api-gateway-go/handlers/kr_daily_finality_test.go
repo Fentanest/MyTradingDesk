@@ -29,6 +29,17 @@ func TestClosedKRDailyFinalityRefreshOnceAndRetryWithoutLosingValue(t *testing.T
 			t.Error(e)
 			return
 		}
+		if in.Key.Timeframe == "30m" {
+			bar := f1Bar(time.Date(2026, 11, 12, 15, 30, 0, 0, kstZone), 207000)
+			_ = json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS",
+				Health: "healthy", Verified: true, Bars: []chartCacheBar{bar}})
+			return
+		}
+		if in.Key.Timeframe != "D" {
+			_ = json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS",
+				Health: "healthy", Reason: "retained_traded_observations"})
+			return
+		}
 		at, _ := time.Parse(time.RFC3339, in.AsOf)
 		b := chartCacheBar{State: "Forming", Settlement: boundary.Unix(), CurrentBar: at.Before(boundary)}
 		b.Candle.Ts, b.Candle.Open, b.Candle.High, b.Candle.Low, b.Candle.Close, b.Candle.Volume = ts, 208500, 214000, 206000, 206500, 19721557
@@ -113,18 +124,20 @@ func TestClosedKRDailyFinalityRefreshOnceAndRetryWithoutLosingValue(t *testing.T
 	if calls.Load() != 6 {
 		t.Fatal("adjustment key not isolated", calls.Load())
 	}
-	// Exercise the actual closed-tab selector: failed collection cannot hide
-	// the stored price, and successful recovery replaces it on the next poll.
+	// The KRX card preserves the independently verified closing print while
+	// the stored daily bar fails and then recovers its finality refresh.
 	d.projectionCloses = &projectionCloseCache{}
 	d.LastKnownQuotes = n14BWriteRecords(t)
+	d.RustEngine = core.URL
 	fail.Store(true)
 	value := selectLastKnownPriceFromRecords(context.Background(), d, "kr", "krx", "005930", marketdata.Quote{}, boundary.Add(8*time.Minute), nil, nil, true)
-	if value.Price == nil || *value.Price != 206500 || !value.QueryFailed || value.Source != "daily_observation" {
-		t.Fatal("closed tab lost provisional value", value)
+	if value.Price == nil || *value.Price != 207000 || !value.QueryFailed || value.Source != "daily_close" ||
+		value.QuotedAt == nil || *value.QuotedAt != "2026-11-12T06:30:00Z" {
+		t.Fatal("closed tab lost the closing print during refresh failure", value)
 	}
 	fail.Store(false)
 	value = selectLastKnownPriceFromRecords(context.Background(), d, "kr", "krx", "005930", marketdata.Quote{}, boundary.Add(9*time.Minute), nil, nil, true)
-	if value.Price == nil || *value.Price != 208000 || value.QueryFailed || value.Source != "daily_close" {
+	if value.Price == nil || *value.Price != 207000 || value.QueryFailed || value.Source != "daily_close" {
 		t.Fatal("closed tab failed to recover", value)
 	}
 

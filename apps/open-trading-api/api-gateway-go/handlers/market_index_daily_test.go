@@ -76,6 +76,77 @@ func TestP3K2IndexPeriodsUseKISCacheWithoutStoreOrSynthesis(t *testing.T) {
 	}
 }
 
+func TestDomesticIndexYearUsesOneSetOfCoreBars(t *testing.T) {
+	closed := p3cBar(time.Date(2025, 12, 30, 0, 0, 0, 0, time.UTC).Unix(), 100, "Closed")
+	forming := p3cBar(time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC).Unix(), 128179359, "Forming")
+	forming.Candle.Open, forming.Candle.High, forming.Candle.Low = 4224.53, 9385.59, 4216.68
+	forming.Candle.Close = 4915.68
+	forming.Settlement = time.Date(2026, 12, 31, 16, 0, 0, 0, time.UTC).Unix()
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Key  chartCacheKey `json:"key"`
+			AsOf string        `json:"as_of"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			t.Error(err)
+			return
+		}
+		if r.URL.Path != "/api/history-cache" || in.Key.Symbol != "0001" || in.Key.Timeframe != "Y" {
+			t.Errorf("unexpected core request: %s %+v", r.URL.Path, in.Key)
+		}
+		rows := []chartCacheBar{closed, forming}
+		out := indexDisplayCache{
+			chartCacheResponse: chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Health: "healthy", Verified: true, Bars: rows},
+			DisplayBars:        rows, // Core also sends the merged rows for display.
+		}
+		if calls.Add(1) == 3 {
+			out.Bars = []chartCacheBar{}
+			out.Health, out.Verified = "query_failed", false
+		}
+		if err := json.NewEncoder(w).Encode(out); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	app := fiber.New()
+	app.Get("/index", marketIndexDailyChart(&Deps{RustEngine: server.URL, DataRoot: t.TempDir()}))
+	for _, tc := range []struct {
+		name  string
+		field string
+	}{
+		{"same rows in both core fields", "output2"},
+		{"repeated request with merged cache rows", "output2"},
+		{"retained display only", "display_bars"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const query = "/index?FID_COND_MRKT_DIV_CODE=U&FID_INPUT_ISCD=0001&FID_INPUT_DATE_1=20250101&FID_INPUT_DATE_2=20261129&FID_PERIOD_DIV_CODE=Y"
+			response, err := app.Test(httptest.NewRequest("GET", query, nil), testWaitLimitMS(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			var body map[string]any
+			if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			rows := asArray(body["forming_bars"])
+			if response.StatusCode != 200 || len(rows) != 1 {
+				t.Fatalf("status %d, want exactly one forming year: %#v", response.StatusCode, body)
+			}
+			row := asMap(rows[0])
+			if row["stck_bsop_date"] != "20261127" || row["bstp_nmix_oprc"] != 4224.53 || row["bstp_nmix_hgpr"] != 9385.59 || row["bstp_nmix_lwpr"] != 4216.68 || row["bstp_nmix_prpr"] != 4915.68 || row["acml_vol"] != float64(128179359) {
+				t.Fatalf("forming year differs from core OHLCV: %#v", row)
+			}
+			closedRows := asArray(body[tc.field])
+			if len(closedRows) != 1 || asMap(closedRows[0])["stck_bsop_date"] != "20251230" ||
+				(tc.field == "display_bars" && (len(asArray(body["output2"])) != 0 || body["freshness"] != "stale")) {
+				t.Fatalf("closed year was misplaced: %#v", body)
+			}
+		})
+	}
+}
+
 func TestLSUpcodeMappingMatchesOfficialT1511Specification(t *testing.T) {
 	want := map[string]string{
 		"0001": "001", // KIS 코스피 -> LS 코스피

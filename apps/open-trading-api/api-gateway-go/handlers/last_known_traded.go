@@ -300,6 +300,9 @@ func lastKnownTradedMinute(ctx context.Context, d *Deps, market, axis, code stri
 		}
 		if closed {
 			start, end := time.Unix(c.Ts, 0), time.Unix(bar.Settlement, 0)
+			if market == "kr" && axis == "krx" && start.After(scope.end) {
+				continue
+			}
 			if start.Before(scope.start) || !start.Before(scope.cutoff) || end.After(scope.cutoff) {
 				continue
 			}
@@ -334,6 +337,11 @@ func lastKnownTradedMinute(ctx context.Context, d *Deps, market, axis, code stri
 		source = "minute_close"
 	}
 	price := c.Close
+	if closed && market == "kr" && axis == "krx" && start.Equal(scope.end) &&
+		latest.State == "Closed" && !end.After(now) {
+		return lastKnownPriceDTO{Kind: "snapshot", Market: market, Symbol: code, QuoteAxis: axis,
+			Price: &price, PriceDate: date, QuotedAt: &a, Source: "daily_close", StaleReason: "official_daily_close", DisplayOnly: true}, true
+	}
 	return lastKnownPriceDTO{Kind: "snapshot", Market: market, Symbol: code, QuoteAxis: axis, Price: &price, PriceDate: date, Source: source, StaleReason: "last_traded_bar", BasisStart: &a, BasisEnd: &b, BasisSession: session, CacheObservedAt: rows.CacheObservedAt, PollIntervalMs: int64(lastKnownPollInterval(ctx) / time.Millisecond), DisplayOnly: true}, true
 }
 

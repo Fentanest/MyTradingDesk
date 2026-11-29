@@ -631,11 +631,17 @@ func dailyU9AcquireDate(d *Deps, code, wk, date string) {
 // a 15:00 aggregate or an incomplete auction is no substitute.
 func regularCloseFromMinutes(date string, r chartCacheResponse) (*float64, *string) {
 	day, err := time.ParseInLocation("20060102", date, kstZone)
-	asof, asofErr := time.Parse(time.RFC3339, r.AsOf)
-	if err != nil || asofErr != nil || !r.Verified || r.Health != "healthy" || r.Key.Axis != "J" {
+	if err != nil {
 		return nil, nil
 	}
-	closeAt := day.Add(15*time.Hour + 30*time.Minute)
+	return regularCloseFromBars(day.Add(15*time.Hour+30*time.Minute), r)
+}
+
+func regularCloseFromBars(closeAt time.Time, r chartCacheResponse) (*float64, *string) {
+	asof, err := time.Parse(time.RFC3339, r.AsOf)
+	if err != nil || !r.Verified || r.Health != "healthy" || r.Key.Axis != "J" {
+		return nil, nil
+	}
 	for _, bar := range r.Bars {
 		if bar.Candle.Ts == closeAt.Unix() && bar.State == "Closed" && bar.Settlement > 0 && bar.Settlement <= asof.Unix() && !closeAt.After(asof) && finiteQuoteNumber(bar.Candle.Close) && bar.Candle.Close > 0 {
 			price := bar.Candle.Close

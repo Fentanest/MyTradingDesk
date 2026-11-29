@@ -54,6 +54,8 @@ export type DeskLevel = { px: number; qty: number };
  * 가격/잔량만 그리면 체결강도·호가강도·예상체결가·연결상태가 통째로 빠진다.
  */
 export type DeskOrderbookMeta = {
+  closingBook?: boolean;
+  closingSession?: "regular" | "after";
   /** Display-only restored book; never a live trading input. */
   displayOnly?: boolean;
   priceDate?: string;
