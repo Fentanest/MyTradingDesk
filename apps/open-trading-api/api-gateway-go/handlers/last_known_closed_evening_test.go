@@ -95,11 +95,20 @@ func TestClosedEvening2137StoredReplayIsStable(t *testing.T) {
 				var normal, stored atomic.Int64
 				core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					var in struct {
+						Key      chartCacheKey   `json:"key"`
+						AsOf     string          `json:"as_of"`
 						Retained json.RawMessage `json:"retained_snapshot"`
 					}
 					raw, _ := io.ReadAll(r.Body)
 					r.Body = io.NopCloser(bytes.NewReader(raw))
 					_ = json.Unmarshal(raw, &in)
+					if in.Key.Timeframe == "30m" {
+						normal.Add(1)
+						close := f1Bar(time.Date(2026, 11, 12, 15, 30, 0, 0, kstZone), wants[axis][i])
+						_ = json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf,
+							Source: "KIS", Health: "healthy", Verified: true, Bars: []chartCacheBar{close}})
+						return
+					}
 					if len(in.Retained) > 0 {
 						stored.Add(1)
 					} else {
@@ -131,8 +140,12 @@ func TestClosedEvening2137StoredReplayIsStable(t *testing.T) {
 						t.Fatalf("attempt %d wrong closed value: %+v", attempt, q)
 					}
 				}
-				if normal.Load() != 0 {
-					t.Fatalf("closed value triggered %d normal/provider history reads", normal.Load())
+				wantNormal := int64(0)
+				if axis == "krx" && i != 0 {
+					wantNormal = 1 // only these captures lack the retained closing auction
+				}
+				if normal.Load() != wantNormal {
+					t.Fatalf("closed value made %d history reads, want %d", normal.Load(), wantNormal)
 				}
 				if stored.Load() != firstReads {
 					t.Fatalf("completed closed source queried again: first=%d total=%d", firstReads, stored.Load())

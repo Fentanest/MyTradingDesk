@@ -109,8 +109,8 @@ func f2JSON(t *testing.T, app *fiber.App, path string) (int, map[string]any) {
 	return resp.StatusCode, out
 }
 
-// W6: the official bootstrap close is independent of unavailable or different minute evidence.
-func TestSWP12F2MissingRegularCloseRetainsDailyValue(t *testing.T) {
+// KRX uses the 15:30 evidence rather than the untimed or after-hours D value.
+func TestSWP12F2KRXUsesRegularCloseInsteadOfDailyValue(t *testing.T) {
 	day := time.Date(2026, 10, 20, 0, 0, 0, 0, kstZone)
 	minuteCalls := 0
 	quotedEvidence := false
@@ -130,7 +130,6 @@ func TestSWP12F2MissingRegularCloseRetainsDailyValue(t *testing.T) {
 			bars = []chartCacheBar{f1Bar(time.Date(2026, 10, 19, 0, 0, 0, 0, time.UTC), 1100000), current}
 			health = "healthy"
 		} else if in.Key.Timeframe == "30m" {
-			// Even usable minute evidence with a different price is not a bootstrap prerequisite.
 			minuteCalls++
 			bars = []chartCacheBar{f1Bar(day.Add(15*time.Hour+30*time.Minute), 1155000)}
 			health = "healthy"
@@ -153,17 +152,17 @@ func TestSWP12F2MissingRegularCloseRetainsDailyValue(t *testing.T) {
 				row = out["quotes"].([]any)[0]
 			}
 			v := row.(map[string]any)
-			if status != 200 || v["price"] != float64(1125000) || v["source"] != "daily_close" || v["stale_reason"] != "official_daily_close" || (v["daily_close_reason"] != nil && v["daily_close_reason"] != "") || v["price_date"] != "2026-10-20" || v["observed_at"] != nil || v["durable_at"] != nil || v["kind"] != "snapshot" || v["display_only"] != true {
+			if status != 200 || v["price"] != float64(1155000) || v["source"] != "daily_close" || v["stale_reason"] != "official_daily_close" || (v["daily_close_reason"] != nil && v["daily_close_reason"] != "") || v["price_date"] != "2026-10-20" || v["observed_at"] != nil || v["durable_at"] != nil || v["kind"] != "snapshot" || v["display_only"] != true {
 				t.Fatal(out)
 			}
-			if (quotedEvidence && v["quoted_at"] != actual) || (!quotedEvidence && v["quoted_at"] != nil) || v["change"] != float64(25000) || v["previous_close"] != float64(1100000) || v["query_failed"] != false || minuteCalls != 0 {
+			if v["quoted_at"] != "2026-10-20T06:30:00Z" || v["change"] != float64(55000) || v["previous_close"] != float64(1100000) || v["query_failed"] != false || minuteCalls == 0 {
 				t.Fatal("official D DTO/minute request contract", out, minuteCalls)
 			}
 			rate := v["change_pct"]
 			if rate == nil {
 				rate = v["change_rate"]
 			}
-			if rate != float64(25000)/1100000*100 {
+			if rate != float64(55000)/1100000*100 {
 				t.Fatal("previous close was not derived from the same D response", out)
 			}
 		}
@@ -194,13 +193,17 @@ func TestSWP12F2RegularCloseNegativeCache(t *testing.T) {
 	if calls != 1 {
 		t.Fatal("negative result was not cached", calls)
 	}
-	// Expire the existing cache entry without sleeping; next request must recover.
-	key := marketCacheKey("regular-close-missing", server.URL, "000660", "2026-10-20", "2026-10-20")
+	// Expire the exact closing-window entry without sleeping: the next
+	// request must retry once and then store the successful response.
+	key := marketCacheKey("regular-close-missing", server.URL, "000660", "2026-10-20T06:30:00Z", "2026-10-20")
 	marketDataCache.mu.Lock()
-	entry := marketDataCache.items[key]
+	entry, exists := marketDataCache.items[key]
 	entry.expiresAt = time.Now().Add(-time.Second)
 	marketDataCache.items[key] = entry
 	marketDataCache.mu.Unlock()
+	if !exists {
+		t.Fatal("missing failure for the exact closing window")
+	}
 	failed = false
 	price, at, reason := lastKnownRegularClose(context.Background(), deps, cache, "000660", "2026-10-20", now)
 	if calls != 2 || price == nil || *price != 1223000 || at == nil || reason != "" {

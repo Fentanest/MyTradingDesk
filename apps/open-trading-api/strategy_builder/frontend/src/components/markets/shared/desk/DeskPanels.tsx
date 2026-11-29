@@ -551,6 +551,8 @@ function DeskOrderBookImpl({
   const askSum = asks ? asks.reduce((a, l) => a + l.qty, 0) : null;
   const bidSum = bids ? bids.reduce((a, l) => a + l.qty, 0) : null;
   const ladderMissing = !asks || !bids;
+  const closingBookLabel = meta?.closingSession === "after" ? "애프터마켓 마감 호가"
+    : meta?.closingSession === "regular" ? "정규장 마감 호가" : "마감 호가";
   const usBestOnly = presentation.id === "us" && asks && bids && asks.length > 0 && bids.length > 0 && asks.length + bids.length > 2 &&
     asks.slice(0, -1).every(level => level.qty === 0) && bids.slice(1).every(level => level.qty === 0);
   return (
@@ -563,8 +565,12 @@ function DeskOrderBookImpl({
             <span className={`ds-badge ds-direction-info ${status.phase === "failed" ? "ds-badge--down" : "ds-badge--muted"}`}>
               {status.phase === "pending" ? "연결 대기" : status.phase === "failed" ? "조회 실패" : "미제공"}
             </span>
-          ) : retainedBookAfterFailure ? (
-            <span className="ds-badge ds-direction-info ds-badge--down" data-desk-orderbook-source={meta.dataState === "stalled" ? "stalled" : "stale"}>{meta.dataState === "stalled" ? "호가 수신 멎음 · 보조 조회 실패" : "조회 실패 · 이전 호가"}</span>
+          ) : retainedBookAfterFailure || meta.queryFailed ? (
+            <span className="ds-badge ds-direction-info ds-badge--down" data-desk-orderbook-source={meta.dataState === "stalled" ? "stalled" : "stale"}>{meta.error ? deskUserReason(meta.error) : meta.dataState === "stalled" ? "호가 수신 멎음 · 보조 조회 실패" : "조회 실패 · 이전 호가"}</span>
+          ) : meta.closingBook ? (
+            <span className="ds-badge ds-badge--muted" data-desk-orderbook-source="rest-fallback">
+              {closingBookLabel} · {meta.syncedAt}
+            </span>
           ) : meta.origin === "sample" ? (
             <span className="ds-badge ds-badge--muted" title="예시 호가입니다">샘플</span>
           ) : (
@@ -577,7 +583,10 @@ function DeskOrderBookImpl({
               {meta.dataState === "live" || meta.connected && !meta.displayOnly ? "실시간" : meta.dataState === "stalled" ? "호가 수신 멎음 · 보조 조회" : "보조 조회 · 마지막 호가"}
             </span>
           )}
-          {meta && !(meta.connected && !meta.displayOnly) && isOldBookDate(meta.syncedAt) && (
+          {meta?.closingBook && (retainedBookAfterFailure || meta.queryFailed) && (
+            <span className="ds-badge ds-badge--muted">{closingBookLabel} · {meta.syncedAt}</span>
+          )}
+          {meta && !meta.closingBook && !(meta.connected && !meta.displayOnly) && isOldBookDate(meta.syncedAt) && (
             <span className="ds-badge ds-badge--warning" data-desk-orderbook-old="" title={`마지막으로 받은 호가는 ${meta.syncedAt} 기준입니다`}>
               오래된 호가 · {meta.syncedAt.slice(0, 14)}
             </span>

@@ -224,7 +224,8 @@ func lastKnownDailyCloseFromRows(ctx context.Context, d *Deps, market, axis, cod
 // the shared deadline), or that the core answered with provider-failure health,
 // is a failed query; an empty or unusable healthy answer is not.
 func lastKnownDailyLookupFailed(reason string) bool {
-	return reason == "history_cache_query_failed" || reason == "history_search_time_budget_exhausted" || reason == "history_provider_query_failed"
+	return reason == "history_cache_query_failed" || reason == "history_search_time_budget_exhausted" ||
+		reason == "history_provider_query_failed" || reason == "regular_close_query_failed"
 }
 
 // The prior regular close once the per-poll daily observation is skipped. Its
@@ -546,16 +547,17 @@ func finiteQuoteNumber(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v,
 // The persisted key is the requested symbol AND axis; timestamps survive reload.
 type lastKnownOrderbookDTO struct {
 	marketdata.Orderbook
-	Kind        string  `json:"kind"`
-	QuoteAxis   string  `json:"quote_axis"`
-	PriceDate   string  `json:"price_date"`
-	QuotedAt    *string `json:"quoted_at"`
-	ObservedAt  *string `json:"observed_at"`
-	DurableAt   *string `json:"durable_at"`
-	Source      string  `json:"source"`
-	StaleReason string  `json:"stale_reason"`
-	DisplayOnly bool    `json:"display_only"`
-	QueryFailed bool    `json:"query_failed"`
+	Kind           string  `json:"kind"`
+	QuoteAxis      string  `json:"quote_axis"`
+	PriceDate      string  `json:"price_date"`
+	QuotedAt       *string `json:"quoted_at"`
+	ObservedAt     *string `json:"observed_at"`
+	DurableAt      *string `json:"durable_at"`
+	Source         string  `json:"source"`
+	StaleReason    string  `json:"stale_reason"`
+	ClosingSession string  `json:"closing_session,omitempty"`
+	DisplayOnly    bool    `json:"display_only"`
+	QueryFailed    bool    `json:"query_failed"`
 }
 
 func lastKnownBookView(book marketdata.Orderbook, market, axis string) (marketdata.Orderbook, bool) {
@@ -653,7 +655,7 @@ func selectLastKnownBookFromRecord(d *Deps, market, axis, code string, live mark
 	return out
 }
 
-func marketRedisLastKnownOrderbooks(c *fiber.Ctx, d *Deps) error {
+func marketRedisLastKnownOrderbooks(c *fiber.Ctx, d *Deps, closedBooks *closedBookLookups) error {
 	c.Set(fiber.HeaderCacheControl, "no-store")
 	codes := parseRealtimeRequestCodes(c)
 	market, axis, ok := lastKnownRequestAxis(c)
@@ -668,12 +670,20 @@ func marketRedisLastKnownOrderbooks(c *fiber.Ctx, d *Deps) error {
 		failed = err != nil
 	}
 	stored, storeErr := lastKnownRequestRecords(d, market, codes, []string{axis}, "orderbook")
+	now := lastKnownNow(d)
+	var closed lastKnownClosedSession
+	if market == "kr" && d != nil {
+		closed, _ = lastKnownClosedSessionAt(d, market, axis, now)
+	}
 	redisFailed := failed
 	available := false
 	out := make([]lastKnownOrderbookDTO, 0, len(codes))
 	for _, code := range codes {
 		record, found := stored[strings.ToUpper(code)][axis]
 		value := selectLastKnownBookFromRecord(d, market, axis, code, books[code], record, found, storeErr)
+		if !closed.end.IsZero() {
+			value = lastKnownClosedBook(c.Context(), d, closedBooks, axis, code, value, closed, now)
+		}
 		value.QueryFailed = redisFailed || value.QueryFailed
 		failed = failed || value.QueryFailed
 		available = available || value.Present
@@ -682,7 +692,7 @@ func marketRedisLastKnownOrderbooks(c *fiber.Ctx, d *Deps) error {
 	if failed && !available {
 		c.Status(fiber.StatusBadGateway)
 	}
-	return c.JSON(fiber.Map{"market": market, "quote_axis": axis, "orderbooks": out, "query_failed": failed})
+	return c.JSON(fiber.Map{"market": market, "quote_axis": axis, "orderbooks": out, "query_failed": failed, "redis_failed": redisFailed})
 }
 
 func bootstrapDailyCloseAfter(candidate, current lastKnownPriceDTO) bool {
@@ -719,6 +729,22 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		ctx = context.WithValue(ctx, lastKnownReadStateKey{}, state)
 	}
 	closed := lastKnownEvaluationClosed(d, market, axis, now)
+	regularClosed := closed && market == "kr" && axis == "krx"
+	var regularScope lastKnownClosedSession
+	if regularClosed {
+		regularScope, _ = lastKnownClosedSessionAt(d, market, axis, now)
+	}
+	admitPrice := func(q lastKnownPriceDTO) bool {
+		if !regularClosed {
+			return true
+		}
+		if regularScope.end.IsZero() {
+			// An incomplete calendar can still leave a timed same-axis
+			// observation available. It cannot certify a closing print.
+			return q.QuoteAxis == axis && q.QuotedAt != nil
+		}
+		return lastKnownOwnClosedValue(q, market, axis, regularScope)
+	}
 	dailyAxis := map[string]string{"kr": axis, "us": "regular"}[market]
 	var selected *lastKnownPriceDTO
 	open, known := lastKnownAxisContinuousState(d, market, axis, now)
@@ -748,8 +774,10 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 			staleRegularThrough = response.staleDailyThrough
 			regularRowsLoaded = len(response.Bars) > 0 // Empty readonly cache cannot erase canonical regular rows.
 		}
-		if value, ok := lastKnownTradedDaily(ctx, d, market, axis, code, now); ok && (retained == nil || after(value, *retained)) {
-			retained = &value
+		if !regularClosed {
+			if value, ok := lastKnownTradedDaily(ctx, d, market, axis, code, now); ok && (retained == nil || after(value, *retained)) {
+				retained = &value
+			}
 		}
 	}
 	dailyCloseReason := ""
@@ -767,7 +795,9 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 			value.Source = "feed_snapshot"
 			value.StaleReason = "last_observation"
 		}
-		liveValue = &value
+		if admitPrice(value) {
+			liveValue = &value
+		}
 	}
 	// An open axis whose requested-axis trade is fresh by the same display rule
 	// that ranks it against a daily observation (actual trade time, same trading
@@ -790,6 +820,14 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		if (market == "us" || axis == "krx") && (!regularRowsLoaded || lastKnownNewestPriorRegularBar(regularRows, referenceDate, now) == nil) {
 			useSkipped = true
 			skippedBars, dailyCloseReason = lastKnownSkippedPriorRegular(ctx, d, market, dailyAxis, code, referenceDate, now)
+		}
+	} else if regularClosed {
+		if !regularScope.end.IsZero() && (retained == nil || retained.Source != "daily_close") && d != nil && d.RustEngine != "" {
+			value, ok, reason := lastKnownRegularCloseDTO(ctx, d, code, regularScope.end, now, withDaily)
+			dailyCloseReason = reason
+			if ok {
+				selected = &value
+			}
 		}
 	} else if withDaily && dailyAxis != "" && !(closed && d != nil && d.RetainedHistory != nil) {
 		value, ok, reason := lastKnownDailyCloseDTOContext(ctx, d, market, dailyAxis, code, "", "", now)
@@ -827,7 +865,8 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 				if valid && durable.PreviousClose != nil && finiteQuoteNumber(*durable.PreviousClose) && lastKnownReferenceTradingDate(durable) == durable.PriceDate && !(durable.Market == "us" && durable.QuoteAxis == "daytime") {
 					brokerBases[durable.PriceDate] = *durable.PreviousClose
 				}
-				if valid && (selected == nil || after(durable, *selected)) {
+				if valid && admitPrice(durable) &&
+					(selected == nil || after(durable, *selected)) {
 					if selected != nil {
 						durable.regularBars = selected.regularBars
 					}
@@ -863,6 +902,9 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		}
 	}
 	lastKnownApplyRequestMetadata(d, selected, market, axis, now)
+	if regularClosed && selected.Source != "daily_close" && dailyCloseReason == "" {
+		dailyCloseReason = "regular_close_unavailable"
+	}
 	selected.QueryFailed = readFailed || selected.QueryFailed || state.failed || ctx.Err() != nil || lastKnownDailyLookupFailed(dailyCloseReason)
 	selected.DisplayOnly = true
 	selected.DailyCloseReason = dailyCloseReason
@@ -873,8 +915,45 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 // Reuse the display projection's existing bounded cache and request deadline.
 // The minute-evidence key is separate from current/previous daily-bar keys.
 func lastKnownRegularClose(ctx context.Context, d *Deps, cache *projectionCloseCache, code, date string, now time.Time) (*float64, *string, string) {
+	day, err := time.ParseInLocation("2006-01-02", date, kstZone)
+	if err != nil {
+		return nil, nil, "regular_close_unavailable"
+	}
+	return lastKnownRegularCloseAt(ctx, d, cache, code, day.Add(15*time.Hour+30*time.Minute), now, true)
+}
+
+func lastKnownRegularCloseDTO(ctx context.Context, d *Deps, code string, closeAt, now time.Time, collect bool) (lastKnownPriceDTO, bool, string) {
+	price, quoted, reason := lastKnownRegularCloseAt(ctx, d, d.projectionCloses, code, closeAt, now, collect)
+	if price == nil {
+		return lastKnownPriceDTO{}, false, reason
+	}
+	date := closeAt.In(kstZone).Format("2006-01-02")
+	out := lastKnownPriceDTO{Kind: "snapshot", Market: "kr", Symbol: code, QuoteAxis: "krx",
+		Price: price, QuotedAt: quoted, PriceDate: date, Source: "daily_close", StaleReason: "official_daily_close", DisplayOnly: true}
+	if d.RetainedHistory == nil && collect {
+		// A D row can contribute the session summary and previous close.
+		// It cannot replace the price established by the auction bar.
+		daily, ok, lookupReason := lastKnownDailyCloseDTOContext(ctx, d, "kr", "krx", code, "", date, now)
+		if ok {
+			out.Open, out.High, out.Low, out.Volume = daily.Open, daily.High, daily.Low, daily.Volume
+			if daily.PreviousClose != nil {
+				previous := *daily.PreviousClose
+				change := *price - previous
+				rate := change / previous * 100
+				out.PreviousClose, out.Change, out.ChangePct = &previous, &change, &rate
+			}
+		}
+		if lastKnownDailyLookupFailed(lookupReason) {
+			reason = lookupReason
+		}
+	}
+	return out, true, reason
+}
+
+func lastKnownRegularCloseAt(ctx context.Context, d *Deps, cache *projectionCloseCache, code string, closeAt, now time.Time, collect bool) (*float64, *string, string) {
 	local := now.In(kstZone)
-	key := projectionCloseKey{market: "kr", symbol: code, axis: "J:regular-close", priceDate: date, day: local.Format("2006-01-02")}
+	date := closeAt.In(kstZone).Format("2006-01-02")
+	key := projectionCloseKey{market: "kr", symbol: code, axis: "J:regular-close", priceDate: closeAt.UTC().Format(time.RFC3339), day: local.Format("2006-01-02")}
 	var minutes chartCacheResponse
 	if cache != nil {
 		cache.mu.Lock()
@@ -888,8 +967,11 @@ func lastKnownRegularClose(ctx context.Context, d *Deps, cache *projectionCloseC
 	if d != nil {
 		engine = d.RustEngine
 	}
-	negativeKey := marketCacheKey("regular-close-missing", engine, code, date, key.day)
+	negativeKey := marketCacheKey("regular-close-missing", engine, code, key.priceDate, key.day)
 	if minutes.Bars == nil {
+		if !collect {
+			return nil, nil, "regular_close_unavailable"
+		}
 		if entry, hit := loadFreshMarketCache(negativeKey); hit {
 			return nil, nil, entry.payload["reason"].(string)
 		}
@@ -902,7 +984,7 @@ func lastKnownRegularClose(ctx context.Context, d *Deps, cache *projectionCloseC
 			return nil, nil, "regular_close_query_failed"
 		}
 	}
-	price, quoted := regularCloseFromMinutes(strings.ReplaceAll(date, "-", ""), minutes)
+	price, quoted := regularCloseFromBars(closeAt, minutes)
 	if price == nil {
 		if ctx.Err() == nil {
 			storeMarketCache(negativeKey, "", fiber.Map{"reason": "regular_close_unavailable"}, 20*time.Second, 20*time.Second)

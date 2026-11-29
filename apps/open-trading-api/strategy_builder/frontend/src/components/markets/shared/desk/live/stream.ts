@@ -384,6 +384,8 @@ export type LsTickFrame = {
    * 미장 세션 축의 1순위 근거다 — 수신 시각이 아니라 체결 시각으로 라벨링된다.
    */
   session_code?: string;
+  /** The gateway checked this KRX tick against its trade date's regular window. */
+  krx_regular_window?: boolean;
   /** 화면용 한글 세션 라벨. 축 판정에는 쓰지 않는다(문구 하나에 로직이 깨진다). */
   session?: string;
   /** `date`/`trade_time` 이 어느 현지 벽시계인지(`Asia/Seoul` | `America/New_York`). */
