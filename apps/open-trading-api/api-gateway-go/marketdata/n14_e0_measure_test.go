@@ -109,7 +109,7 @@ func n14E0FailureReason(status int, requestErr, readErr error, raw []byte) strin
 
 func TestN14E0HarnessRecordsActualHopsAndFailureReasons(t *testing.T) {
 	reader := &n14E0CountingReader{inner: (*marketdata.Client)(nil)}
-	_ = reader.BatchCandlesBounded(context.Background(), []string{"A"}, 1)
+	_ = reader.BatchCandlesBounded(context.Background(), []marketdata.RealtimeCoordinate{{Market: "us", ListingExchange: "us-nasdaq", Symbol: "A", FeedAxis: "us-nasdaq"}}, 1)
 	if reader.hops.Load() != 1 {
 		t.Fatalf("actual hops=%d", reader.hops.Load())
 	}
@@ -121,9 +121,9 @@ func TestN14E0HarnessRecordsActualHopsAndFailureReasons(t *testing.T) {
 	}
 }
 
-func (r *n14E0CountingReader) BatchCandlesBounded(ctx context.Context, codes []string, maxBars int) []marketdata.CandleBatchReadResult {
+func (r *n14E0CountingReader) BatchCandlesBounded(ctx context.Context, coords []marketdata.RealtimeCoordinate, maxBars int) []marketdata.CandleBatchReadResult {
 	r.hops.Add(1)
-	return r.inner.BatchCandlesBounded(ctx, codes, maxBars)
+	return r.inner.BatchCandlesBounded(ctx, coords, maxBars)
 }
 
 func n14E0Codes(n int) []string {

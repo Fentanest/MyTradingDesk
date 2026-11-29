@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -57,7 +58,7 @@ func TestBotDemandSkipsUniverseCodesAndUnknownSchema(t *testing.T) {
 	if len(overseas) != 1 || overseas[0] != "NYS:KO" || live["us:KO"] {
 		t.Fatalf("overseas=%v live=%v", overseas, live)
 	}
-	writeDemandFile(t, path, `{"schema_version":2,"symbols":[{"market":"kr","code":"005930"}]}`)
+	writeDemandFile(t, path, `{"schema_version":3,"symbols":[{"market":"kr","code":"005930"}]}`)
 	if d, o, _ := LoadBotDemand(path); len(d)+len(o) != 0 {
 		t.Fatal("unknown schema must be ignored, not guessed")
 	}
@@ -151,5 +152,149 @@ func TestDemandChangeAddsAndReleasesWithoutReconnect(t *testing.T) {
 	}
 	if feed.demand.overflow.Load() == 0 {
 		t.Fatal("symbols that did not fit must be reported")
+	}
+}
+
+func v2Row(market, key, code, listing, session, tier string) string {
+	return fmt.Sprintf(`{"market":%q,%q:%q,"confirmed_listing":%q,"market_session":%q,"tier":%q}`, market, key, code, listing, session, tier)
+}
+
+func v2File(rows ...string) string {
+	return `{"schema_version":2,"symbols":[` + strings.Join(rows, ",") + `]}`
+}
+
+func TestDemandV2OrdersByTierAndKeepsTuples(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bot-demand.json")
+	writeDemandFile(t, path, v2File(
+		v2Row("kr", "code", "000001", "kospi", "j", "non_required_holding"),
+		v2Row("kr", "code", "000002", "kospi", "un", "dry_required"),
+		v2Row("kr", "code", "000003", "kospi", "nx", "live_required"),
+		v2Row("kr", "code", "000002", "kospi", "j", "live_required"),    // same symbol: highest tier wins
+		`{"market":"kr","code":"000004","tier":"non_required_holding"}`, // non-required may omit axes
+	))
+	demand, err := ReadBotDemand(path)
+	if err != nil || len(demand.V2) != 4 || !demand.Live["kr:000002"] || !demand.Live["kr:000003"] || demand.Live["kr:000001"] {
+		t.Fatalf("demand=%+v err=%v", demand, err)
+	}
+	master := []Symbol{krSymbol("000001"), krSymbol("000002"), krSymbol("000003"), krSymbol("000004")}
+	in := demandInputs{botDomestic: demand.Domestic, botLive: demand.Live, v2: demand.V2, watchDomestic: []string{"000004"}}
+	plan := planSubscriptions(newDemandLookup(master, nil), in, []string{"trade"}, "unified", 0)
+	got := []string{}
+	for _, s := range plan.Symbols {
+		got = append(got, s.Shcode)
+	}
+	// live tier (first-seen order), then the watchlist, then the holding; no dry row is left.
+	if strings.Join(got, ",") != "000002,000003,000004,000001" {
+		t.Fatalf("order=%v", got)
+	}
+	// dry_required outranks watchlist and holding.
+	in = demandInputs{watchDomestic: []string{"000004"}, v2: []demandRow{
+		{ID: "kr:000001", Entry: "000001", Tuple: demandTuple{Market: "kr", Symbol: "000001", Tier: tierNonRequiredHolding}},
+		{ID: "kr:000002", Entry: "000002", Tuple: demandTuple{Market: "kr", Listing: "kospi", Symbol: "000002", Session: "j", Tier: tierDryRequired}},
+	}}
+	plan = planSubscriptions(newDemandLookup(master, nil), in, []string{"trade"}, "unified", 0)
+	if len(plan.Symbols) != 3 || plan.Symbols[0].Shcode != "000002" || plan.Symbols[2].Shcode != "000001" {
+		t.Fatalf("symbols=%+v", plan.Symbols)
+	}
+}
+
+func TestDemandV2ListingConflictIsUnknownNotSubscribed(t *testing.T) {
+	in := demandInputs{v2: []demandRow{{ID: "kr:000001", Entry: "000001",
+		Tuple: demandTuple{Market: "kr", Listing: "kosdaq", Symbol: "000001", Session: "j", Tier: tierLiveRequired}}}}
+	plan := planSubscriptions(newDemandLookup([]Symbol{krSymbol("000001")}, nil), in, []string{"trade"}, "unified", 0)
+	if len(plan.Symbols) != 0 || len(plan.Unknown) != 1 || len(plan.Conflicts) != 1 {
+		t.Fatalf("plan=%+v", plan)
+	}
+}
+
+func TestDemandV2InvalidRequiredAxisAndUnavailableAreErrorsNotEmpty(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"no listing":  v2File(v2Row("kr", "code", "000001", "", "j", "live_required")),
+		"bad session": v2File(v2Row("kr", "code", "000001", "kospi", "regular", "dry_required")),
+		"us listing":  v2File(v2Row("us", "symbol", "AAPL", "kospi", "regular", "live_required")),
+		"bad tier":    v2File(v2Row("kr", "code", "000001", "kospi", "j", "maybe")),
+		"unavailable": `{"schema_version":2,"status":"unavailable","unavailable":[{"market":"kr","symbol":"000001","missing":"market_session"}]}`,
+		"malformed":   `{"schema_version":2,"symbols":[`,
+		"v1 status":   `{"schema_version":1,"status":"unavailable"}`,
+	} {
+		path := filepath.Join(dir, strings.ReplaceAll(name, " ", "_")+".json")
+		writeDemandFile(t, path, body)
+		if _, err := ReadBotDemand(path); err == nil {
+			t.Fatalf("%s: accepted", name)
+		}
+	}
+	if _, err := ReadBotDemand(filepath.Join(dir, "missing.json")); err == nil {
+		t.Fatal("missing file is a read failure, not an empty demand")
+	}
+}
+
+// demand_v2_planner_apply_error_preserves_plan_and_empty_clears
+func TestDemandV2ApplyErrorPreservesPlanAndValidEmptyClears(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "bot-demand.json")
+	cfg := Config{Subscribe: []string{"trade"}, FeedMode: "unified", BotDemandPath: path}
+	shard := NewShard(0, cfg, "token", nil, nil, func() string { return "본장" }, true)
+	feed := newFeed(cfg, nil, kstZone)
+	shards := []*Shard{shard}
+	feed.shards.Store(&shards)
+	feed.demand.lookup = newDemandLookup([]Symbol{krSymbol("000001"), krSymbol("000002"), krSymbol("000003")}, nil)
+
+	writeDemandFile(t, path, v2File(
+		v2Row("kr", "code", "000001", "kospi", "j", "live_required"),
+		v2Row("kr", "code", "000002", "kospi", "j", "dry_required")))
+	feed.applyDemandChange(feed.loadDemandInputs())
+	if !shard.hasSymbol(krSymbol("000001")) || !shard.hasSymbol(krSymbol("000002")) || feed.demandStatus()["bot_demand_state"] != "ok" {
+		t.Fatal("valid v2 demand was not applied")
+	}
+	for name, body := range map[string]string{
+		"malformed": `{"schema_version":2,`, "unavailable": `{"schema_version":2,"status":"unavailable"}`,
+		"bad axis": v2File(v2Row("kr", "code", "000003", "", "j", "live_required")),
+	} {
+		writeDemandFile(t, path, body)
+		in := feed.loadDemandInputs()
+		feed.applyDemandChange(in)
+		status := feed.demandStatus()
+		if !shard.hasSymbol(krSymbol("000001")) || !shard.hasSymbol(krSymbol("000002")) || shard.hasSymbol(krSymbol("000003")) ||
+			status["bot_demand_state"] != "unavailable" || status["bot_demand_error"] == "" {
+			t.Fatalf("%s: plan not preserved (state=%q)", name, status["bot_demand_state"])
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	feed.applyDemandChange(feed.loadDemandInputs())
+	if !shard.hasSymbol(krSymbol("000001")) {
+		t.Fatal("a missing file released the plan")
+	}
+	writeDemandFile(t, path, `{"schema_version":2,"symbols":[]}`)
+	feed.applyDemandChange(feed.loadDemandInputs())
+	if shard.hasSymbol(krSymbol("000001")) || shard.hasSymbol(krSymbol("000002")) || feed.demandStatus()["bot_demand_state"] != "ok" {
+		t.Fatal("a valid empty demand must release the bot subscriptions")
+	}
+}
+
+func TestDemandV2OverflowExposesTuples(t *testing.T) {
+	var master []Symbol
+	var rows []string
+	for i := 1; i <= lsSessionSubscriptionBudget+3; i++ {
+		code := fmt.Sprintf("%06d", i)
+		master = append(master, krSymbol(code))
+		rows = append(rows, v2Row("kr", "code", code, "kospi", "un", "dry_required"))
+	}
+	path := filepath.Join(t.TempDir(), "bot-demand.json")
+	writeDemandFile(t, path, v2File(rows...))
+	cfg := Config{Subscribe: []string{"trade"}, FeedMode: "unified", BotDemandPath: path}
+	shard := NewShard(0, cfg, "token", nil, nil, func() string { return "본장" }, true)
+	feed := newFeed(cfg, nil, kstZone)
+	shards := []*Shard{shard}
+	feed.shards.Store(&shards)
+	feed.demand.lookup = newDemandLookup(master, nil)
+	feed.applyDemandChange(feed.loadDemandInputs())
+	status := feed.demandStatus()
+	if status["demand_overflow_symbols"] == "0" || !strings.Contains(status["demand_overflow_tuples"], `"tier":"dry_required"`) ||
+		!strings.Contains(status["demand_overflow_tuples"], `"confirmed_listing":"kospi"`) ||
+		!strings.Contains(status["demand_overflow_tuples"], `"market_session":"un"`) {
+		t.Fatalf("overflow=%s tuples=%s", status["demand_overflow_list"], status["demand_overflow_tuples"])
 	}
 }
