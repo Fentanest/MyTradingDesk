@@ -9,6 +9,8 @@ import (
 	"time"
 )
 
+const chartCoreTimeout = 30 * time.Second
+
 // A flight publishes the actual result to its attached readers, including a
 // partial or failed result. Only the existing completed-result cache has a TTL.
 type chartMinuteFlight struct {
@@ -41,7 +43,7 @@ func newChartMinuteFlight(ctx context.Context, d *Deps, in chartSeriesRequest) (
 	if err = json.Unmarshal(raw, &owned); err != nil {
 		return nil, in, err
 	}
-	deadline := time.Now().Add(30 * time.Second) // existing core transport limit
+	deadline := time.Now().Add(chartCoreTimeout)
 	var server *minuteEntry
 	if in.Control != nil {
 		wire := minuteWire{RequestID: minuteID(), OwnerID: minuteID(), Started: in.Control.Started, Deadline: in.Control.Deadline}

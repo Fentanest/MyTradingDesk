@@ -4,7 +4,37 @@ import test from 'node:test';
 import {krDeskLiveAdapter} from './kr';
 import {usDeskLiveAdapter} from './us';
 import {getLastKnownPrices} from '@/lib/api/market';
-import {applyDisplayQuoteBootstrap,createQuoteOnlyStore} from './useQuoteOnlyStream';
+import {applyDisplayQuoteBootstrap,createQuoteOnlyStore,quoteBootstrapDue} from './useQuoteOnlyStream';
+
+test('a pending regular close is scoped to its symbol and clears on the completed quote',async t=>{
+  const original=globalThis.fetch;
+  t.after(()=>{globalThis.fetch=original});
+  const code='000660';
+  const key='kr:J:D:2026-11-27:000660,005930';
+  const context={axis:'J' as const,state:'closed' as const,tradingDate:'2026-11-27'};
+  const store=createQuoteOnlyStore();
+  store.reset(key);
+  const row=(symbol:string,price:number|null)=>({
+    symbol, price, kind:'snapshot', market:'kr', quote_axis:'krx', source:price?'daily_close':'unavailable',
+    price_date:price?'2026-11-27':'', quoted_at:price?'2026-11-27T06:30:00Z':null,
+    observed_at:null, durable_at:null, stale_reason:price?'official_daily_close':'regular_close_pending',
+    daily_close_reason:price?'':'regular_close_pending',
+  });
+  let price:number|null=null;
+  globalThis.fetch=async()=>new Response(JSON.stringify({
+    source:'ls-last-known',market:'kr',quote_axis:'krx',quotes:[row(code,price),row('005930',179100)],
+  }));
+  const refresh=async()=>applyDisplayQuoteBootstrap(store,await getLastKnownPrices([code,'005930'],'kr','krx'),'kr',context,key);
+  await refresh();
+  assert.deepEqual(store.getSnapshot().pendingCloseCodes,[code]);
+  assert.equal(store.getSnapshot().error,null);
+  assert.equal(store.getSnapshot().byCode['005930'].price,179100);
+  assert.equal(quoteBootstrapDue({...store.getSnapshot(),lastFrameAt:1000},1000),true);
+  price=1110000;
+  await refresh();
+  assert.deepEqual(store.getSnapshot().pendingCloseCodes,[]);
+  assert.equal(store.getSnapshot().byCode[code].price,1110000);
+});
 
 test('both membership loaders finish without a live quote/identity request',async t=>{
  const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original});const calls:string[]=[];
