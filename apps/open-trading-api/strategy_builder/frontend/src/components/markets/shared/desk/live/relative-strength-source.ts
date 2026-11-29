@@ -50,14 +50,14 @@ export async function fetchRelativeStrengthIndex(
 
   try {
     const exact = indexChartPointsToCloses(
-      await fetchCachedIndexSeries(definition, period, mode),
+      (await fetchCachedIndexSeries(definition, period, mode)).filter(point => !point.forming),
     );
     if (exact.length > 0) return { points: exact };
     throw new Error(`${period} 지수 계열이 비어 있습니다`);
   } catch (error) {
     if (period === "D") throw error;
     const daily = indexChartPointsToCloses(
-      await fetchCachedIndexSeries(definition, "D", mode),
+      (await fetchCachedIndexSeries(definition, "D", mode)).filter(point => !point.forming),
     );
     const folded = foldIndexCloses(daily, period);
     if (folded.length === 0) throw error;

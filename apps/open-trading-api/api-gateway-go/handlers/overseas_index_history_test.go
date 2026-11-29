@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,7 +14,7 @@ import (
 
 func TestSWP14OverseasHistoryRangeAndAnnualContract(t *testing.T) {
 	var seen map[string]any
-	healthy := true
+	healthy, gapYear := true, false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/history-cache" {
 			t.Errorf("unexpected path %s", r.URL.Path)
@@ -40,10 +41,14 @@ func TestSWP14OverseasHistoryRangeAndAnnualContract(t *testing.T) {
 			}
 			settlement = time.Date(time.Unix(ts, 0).Year(), 12, 31, 16, 0, 0, 0, zone).Unix()
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		body := map[string]any{
 			"key": key, "as_of": seen["as_of"], "source": source, "health": health, "verified": healthy,
 			"bars": []any{map[string]any{"candle": map[string]any{"ts": ts, "open": 100, "high": 110, "low": 90, "close": 105, "volume": 0}, "state": state, "settlement_at": settlement}},
-		})
+		}
+		if gapYear {
+			body["continuity"] = []any{map[string]any{"ts": ts, "state": "gap"}}
+		}
+		_ = json.NewEncoder(w).Encode(body)
 	}))
 	defer server.Close()
 	app := fiber.New()
@@ -79,8 +84,21 @@ func TestSWP14OverseasHistoryRangeAndAnnualContract(t *testing.T) {
 			t.Fatalf("lost range: %v", seen)
 		}
 	}
-	healthy = false
+	// A year built from missing months keeps its received value but is labeled partial.
+	gapYear = true
 	response, err := app.Test(httptest.NewRequest("GET", "/index/SPX?timeframe=1y", nil), testWaitLimitMS(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gapBody map[string]any
+	json.NewDecoder(response.Body).Decode(&gapBody)
+	response.Body.Close()
+	if len(asArray(gapBody["candles"])) != 1 || len(asArray(gapBody["partial_periods"])) != 1 || gapBody["stale"] != true || !strings.Contains(asString(gapBody["stale_reason"]), "부분값") {
+		t.Fatalf("partial year was not labeled: %v", gapBody)
+	}
+	gapYear = false
+	healthy = false
+	response, err = app.Test(httptest.NewRequest("GET", "/index/SPX?timeframe=1y", nil), testWaitLimitMS(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,6 +107,9 @@ func TestSWP14OverseasHistoryRangeAndAnnualContract(t *testing.T) {
 	response.Body.Close()
 	if response.StatusCode != 200 || partial["cache_verified"] != false || len(asArray(partial["candles"])) != 1 || parseFloat64Loose(asMap(asArray(partial["candles"])[0])["close"]) != 105 {
 		t.Fatalf("unverified year lost received values: %v", partial)
+	}
+	if len(asArray(partial["forming_bars"])) != 1 {
+		t.Fatalf("forming year was not reported as forming: %v", partial)
 	}
 	response, err = app.Test(httptest.NewRequest("GET", "/index/SPX?timeframe=1d&from=bad&to=20250101", nil), testWaitLimitMS(t))
 	if err != nil {

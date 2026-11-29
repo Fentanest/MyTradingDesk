@@ -90,6 +90,7 @@ import {
   sparkSeries,
   sparkTimes,
   type SparkEntry,
+  type SparkBasis,
 } from "./spark";
 import {
   buildEmptyDeskLiveStatus,
@@ -253,7 +254,7 @@ type LiveState = {
    * 값만으로는 안 된다 — 균등 x축에서는 10분 공백이 30초 구간과 같은 폭이 된다.
    */
   sparkTimesByCode: Record<string, number[]>;
-  sparkBasisByCode?: Record<string,{date:string;session?:string}>;
+  sparkBasisByCode?: Record<string, SparkBasis>;
   book: DeskLiveBookSnapshot | null;
   tape: DeskTrade[] | null;
   /** 문맥 키(거래소:종목:축)별 마지막 초기 목록 안내. 화면은 현재 키의 안내를 렌더 시점에 고른다. */
@@ -287,16 +288,16 @@ const EMPTY_LIVE_STATE: LiveState = {
 function snapshotSparkSeries(store: Map<string, SparkEntry>): {
   values: Record<string, number[]>;
   times: Record<string, number[]>;
-  basis: Record<string,{date:string;session?:string}>;
+  basis: Record<string, SparkBasis>;
 } {
   const values: Record<string, number[]> = {};
   const times: Record<string, number[]> = {};
-  const basis: Record<string,{date:string;session?:string}> = {};
+  const basis: Record<string, SparkBasis> = {};
   for (const [code, entry] of store) {
     const series = sparkSeries(entry);
     if (series.length < 2) continue;
     values[code] = series;
-    basis[code] = {date:entry.date,session:entry.session};
+    basis[code] = { date: entry.date, session: entry.session, sourceNote: entry.sourceNote };
     // 시각은 값과 **길이가 같을 때만** 싣는다. 길이가 어긋난 채로 내보내면
     // 렌더가 엉뚱한 점에 시각을 붙여 없는 공백을 그리게 된다.
     const stamps = sparkTimes(entry);

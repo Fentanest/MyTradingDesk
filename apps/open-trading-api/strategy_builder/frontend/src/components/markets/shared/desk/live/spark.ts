@@ -17,12 +17,8 @@
  *   integrated 224점  08:00 시작
  * 즉 세션마다 실제로 다른 계열이다 — 이름만 다른 같은 파일이 아니다.
  *
- * 그 값 자체는 LS 통합(UN) 스냅샷 하나에서 온다 — 피드가 `unified` 단일 모드라
- * J/NX 전용 체결원이 아예 없다(handlers/market_trends.go recordDomesticBatch).
- * 즉 **세션별로 다른 것은 값의 축이 아니라 기록 창(window)이다.** 이 폴백의
- * 적용 범위는 사이드바 곡선 하나로 한정하고, 축을 J/NX 로 분해할 수 있는 원본
- * (축별 피드 샤드 또는 축별 REST)이 생기면 이 경로를 걷어낸다. 이 사실은
- * 주석에만 두지 않고 `sparkNote` 로 화면까지 내보낸다(규칙 11 "근거와 적용 범위").
+ * 통합(UN) 피드라면 정규장/NXT 기록 창도 통합 스냅샷으로 기록한다.
+ * 레코더가 각 점의 실제 체결 축을 보내고, 곡선 옆에 그 출처를 표시한다.
  *
  * 반대로 **LS 실시간 1분봉(`/api/markets/realtime/candles`)은 쓰지 않는다.**
  * 그쪽은 코드당 키가 하나(`md:candle:{code}:1m`)라 세션 축이 구조적으로 없고,
@@ -46,6 +42,7 @@
 import {
   getRecordedTrendToday,
   type RecordedTrendMarket,
+  type RecordedTrendPoint,
   type RecordedTrendSession,
 } from "@/lib/api/trend-recorder";
 
@@ -67,9 +64,10 @@ export const SPARK_SEED_MAX_POINTS = 72;
  * "오늘 곡선"으로 계속 그려지는 것을 막을 수 있다. 레코더 응답의 `date` 는
  * 서버가 정한 거래일이라 클라이언트 시계를 믿지 않아도 된다.
  */
-export type SparkSeed = { values: number[]; times: number[]; endTs: number; date: string; session?: string };
+export type SparkBasis = { date: string; session?: string; sourceNote?: string };
+export type SparkSeed = SparkBasis & { values: number[]; times: number[]; endTs: number };
 
-export type SparkEntry = {
+export type SparkEntry = SparkBasis & {
   seed: number[];
   /**
    * `times[i]` 는 `seed[i]` 의 관측 시각(ms epoch)이다. 값과 **같은 인덱스로**
@@ -85,9 +83,6 @@ export type SparkEntry = {
   times: number[];
   /** 시드가 덮는 마지막 시각(ms). 0 = 시드 없음. */
   seedEndTs: number;
-  /** 이 시드가 속한 거래일. 응답 거래일이 달라지면 곡선을 버린다. */
-  date: string;
-  session?: string;
 };
 
 export type SparkSeedResult = {
@@ -268,12 +263,16 @@ export function sparkSeedFromPoints(
 export function applySparkSeed(entry: SparkEntry, seed: SparkSeed): SparkEntry {
   if (
     entry.seedEndTs === seed.endTs &&
-    entry.date === seed.date && entry.session === seed.session &&
+    entry.date === seed.date && entry.session === seed.session && entry.sourceNote === seed.sourceNote &&
     sameNumbers(entry.seed, seed.values)
   ) {
     return entry;
   }
-  return { seed: seed.values, times: seed.times, seedEndTs: seed.endTs, date: seed.date, ...(seed.session ? {session:seed.session} : {}) };
+  return {
+    seed: seed.values, times: seed.times, seedEndTs: seed.endTs, date: seed.date,
+    ...(seed.session !== undefined ? { session: seed.session } : {}),
+    ...(seed.sourceNote ? { sourceNote: seed.sourceNote } : {}),
+  };
 }
 
 /**
@@ -321,10 +320,10 @@ export function trendSessionOf(session: string): RecordedTrendSession {
 export async function fetchSparkSeeds(args: {
   codes: string[];
   normalizeCode: (raw: string) => string;
-  load: (points: number) => Promise<{ date: string; sessionOpen?: boolean; skipped?: Record<string, string>; series: { symbol: string; date?: string; session?: string; points: { timestamp: number; price: number }[] }[] }>;
+  load: (points: number) => Promise<{ date: string; sessionOpen?: boolean; skipped?: Record<string, string>; series: { symbol: string; date?: string; session?: string; points: RecordedTrendPoint[] }[] }>;
   expectedDate?: string;
   budget?: number;
-  axisNote?: string;
+  reportDomesticSource?: boolean;
   missingNote: (missing: number, available: number) => string | undefined;
 }): Promise<SparkSeedResult> {
   if (args.codes.length === 0) return { seeds: {} };
@@ -337,8 +336,12 @@ export async function fetchSparkSeeds(args: {
   for (const series of dateMatches ? response.series : []) {
     const code = args.normalizeCode(series.symbol ?? "");
     if (!code) continue;
-    const seed = sparkSeedFromPoints(series.points ?? [], series.date?.trim() || date, budget);
-    if (seed) seeds[code] = {...seed, ...(series.session ? {session:series.session} : {})};
+    const points = series.points ?? [];
+    const seed = sparkSeedFromPoints(points, series.date?.trim() || date, budget);
+    if (!seed) continue;
+    const session = series.session ?? "";
+    const sourceNote = args.reportDomesticSource ? domesticSparkSource(points, session) : undefined;
+    seeds[code] = { ...seed, session, ...(sourceNote ? { sourceNote } : {}) };
   }
   const missing = args.codes.filter(code => !seeds[code]).length;
   const note = missing ? args.missingNote(missing, Object.keys(seeds).length) : undefined;
@@ -349,10 +352,23 @@ export async function fetchSparkSeeds(args: {
   }
   return {
     seeds,
-    note: [args.axisNote, note].filter(Boolean).join(" · ") || undefined,
+    note,
     ...(response.sessionOpen !== undefined ? { sessionOpen: response.sessionOpen } : {}),
     ...(Object.keys(skipped).length ? { skipped } : {}),
   };
+}
+
+function domesticSparkSource(points: RecordedTrendPoint[], session: string): string | undefined {
+  const axes = new Set(points.map(point => point.source_venue));
+  const windowVenue = ({ regular: "krx", nxt: "nxt", integrated: "unified" } as Record<string, string>)[session];
+  if (windowVenue && axes.size === 1 && axes.has(windowVenue)) return undefined;
+  const labels = new Set(Array.from(axes, axis => {
+    if (axis === "unified") return "통합(UN)";
+    if (axis === "krx") return "KRX";
+    if (axis === "nxt") return "NXT";
+    return "출처 미기록";
+  }));
+  return `체결 ${Array.from(labels).join(" / ")}`;
 }
 
 export async function fetchRecordedSparkSeeds(args: {
@@ -362,14 +378,10 @@ export async function fetchRecordedSparkSeeds(args: {
   codes: string[];
   normalizeCode: (raw: string) => string;
   budget?: number;
-  /**
-   * 축 사유(있으면 항상 표기). 값이 그 세션 전용 체결원에서 온 게 아닐 때,
-   * 그 사실을 주석에만 두지 않고 화면까지 내보내기 위한 통로다(규칙 11).
-   */
-  axisNote?: string;
 }): Promise<SparkSeedResult> {
   return fetchSparkSeeds({
     ...args,
+    reportDomesticSource: args.market === "domestic",
     load: async points => {
       const response = await getRecordedTrendToday(args.market, args.session, args.codes, points);
       return {

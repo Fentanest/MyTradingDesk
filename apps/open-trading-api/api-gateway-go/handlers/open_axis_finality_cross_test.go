@@ -347,8 +347,10 @@ func TestDailyLookupObtainedAfterFinalityIsReusedThatDayOnly(t *testing.T) {
 }
 
 // An answer whose newest settled row is not final yet (the normal query still
-// answers 11/12 unfinalized after its boundary) is not kept: the next poll asks
-// again and gets the finalized close, which is then reused.
+// answers 11/12 unfinalized after its boundary) is not kept. The publisher
+// delta shows without a confirmed date until the next poll gets a settled
+// close. Deliberately use a publisher basis different from the older 11/11
+// close so treating the older bar as confirmed fails this sequence.
 func TestDailyLookupNotFinalYetIsNotKept(t *testing.T) {
 	f := &finalityCrossCore{late: true}
 	d := finalityCrossDeps(t, f)
@@ -357,7 +359,7 @@ func TestDailyLookupNotFinalYetIsNotKept(t *testing.T) {
 		prior   float64
 		date    string
 		lookups int32
-	}{{1277000, "2026-11-11", 1}, {208000, "2026-11-12", 2}, {208000, "2026-11-12", 2}} {
+	}{{1280000, "", 1}, {208000, "2026-11-12", 2}, {208000, "2026-11-12", 2}} {
 		if poll == 1 {
 			f.mu.Lock()
 			f.late = false
@@ -365,7 +367,10 @@ func TestDailyLookupNotFinalYetIsNotKept(t *testing.T) {
 		}
 		now := open.Add(time.Duration(poll) * 6 * time.Second)
 		d.OrderAuthority.Now = func() time.Time { return now }
-		q := selectLastKnownPriceFromRecords(context.Background(), d, "kr", "krx", "005930", priorMatrixLive("kr", "005930", now), now, nil, nil, true)
+		live := priorMatrixLive("kr", "005930", now)
+		live.Change = live.Price - 1280000
+		live.ChangePct = live.Change / 1280000 * 100
+		q := selectLastKnownPriceFromRecords(context.Background(), d, "kr", "krx", "005930", live, now, nil, nil, true)
 		if q.PreviousClose == nil || *q.PreviousClose != want.prior || q.PreviousCloseDate != want.date || f.general.Load() != want.lookups {
 			raw, _ := json.Marshal(q)
 			t.Fatalf("poll %d: lookups=%d %s", poll, f.general.Load(), raw)

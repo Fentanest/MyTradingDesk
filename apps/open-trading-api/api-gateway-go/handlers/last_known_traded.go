@@ -98,14 +98,36 @@ func lastKnownTradedSnapshotAcquired(ctx context.Context, d *Deps, market, axis,
 		}
 	}
 
+	state, _ := ctx.Value(lastKnownReadStateKey{}).(*lastKnownReadState)
+	storedOnly := state != nil && state.storedOnly
+	if state != nil {
+		if stale, ok := state.staleDailyReads[ck]; ok {
+			return stale, now, true
+		}
+		defer func() {
+			if result.staleDailyThrough != 0 {
+				if state.staleDailyReads == nil {
+					state.staleDailyReads = make(map[projectionCloseKey]chartCacheResponse)
+				}
+				state.staleDailyReads[ck] = result
+			}
+		}()
+	}
+
 	if cache != nil {
+		flightKey := ck
+		if storedOnly && closed && market == "kr" && key.Axis == "J" && !adjusted && period == "D" && before == "" {
+			// A display poll that can revalidate an old tail must not join a
+			// bootstrap that can only return the old file.
+			flightKey.axis += ":stored-only"
+		}
 		cache.mu.Lock()
 		entry, hit := cache.entries[ck]
 		if hit && !now.Before(entry.observed) && now.Before(entry.expires) {
 			cache.mu.Unlock()
 			return chartCacheResponse{Key: key, Source: source, AsOf: requestAsOf.UTC().Format(time.RFC3339), CacheObservedAt: entry.cacheObservedAt, Bars: entry.bars}, entry.observed, true
 		}
-		if flight := cache.retainedFlights[ck]; flight != nil {
+		if flight := cache.retainedFlights[flightKey]; flight != nil {
 			cache.mu.Unlock()
 			select {
 			case <-ctx.Done():
@@ -122,7 +144,7 @@ func lastKnownTradedSnapshotAcquired(ctx context.Context, d *Deps, market, axis,
 		if cache.retainedFlights == nil {
 			cache.retainedFlights = map[projectionCloseKey]*retainedReadFlight{}
 		}
-		cache.retainedFlights[ck] = flight
+		cache.retainedFlights[flightKey] = flight
 		cache.mu.Unlock()
 		defer func() {
 			cache.mu.Lock()
@@ -130,7 +152,7 @@ func lastKnownTradedSnapshotAcquired(ctx context.Context, d *Deps, market, axis,
 			if state, ok := ctx.Value(lastKnownReadStateKey{}).(*lastKnownReadState); ok {
 				flight.failed = state.failed
 			}
-			delete(cache.retainedFlights, ck)
+			delete(cache.retainedFlights, flightKey)
 			close(flight.done)
 			cache.mu.Unlock()
 		}()
@@ -148,7 +170,6 @@ func lastKnownTradedSnapshotAcquired(ctx context.Context, d *Deps, market, axis,
 	if before != "" {
 		input.Limit = 1
 	}
-	signed, _ := json.Marshal(input)
 	mode := struct {
 		Before string `json:"before,omitempty"`
 		Limit  int    `json:"limit"`
@@ -161,48 +182,85 @@ func lastKnownTradedSnapshotAcquired(ctx context.Context, d *Deps, market, axis,
 		MinBars  int           `json:"min_bars"`
 		Retained any           `json:"retained_snapshot"`
 	}{key, now.UTC().Format("2006-01-02"), now.UTC().Format("2006-01-02"), input.AsOf, 1, mode}
-	raw, _ := json.Marshal(wire)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.RetainedHistory.coreURL+"/api/history-cache", bytes.NewReader(raw))
-	if err != nil {
-		lastKnownReadFailed(ctx)
-		return chartCacheResponse{}, time.Time{}, false
+	readRetained := func(readKey chartCacheKey) (chartCacheResponse, bool) {
+		query, envelope := input, wire
+		query.Key, envelope.Key = readKey, readKey
+		signed, _ := json.Marshal(query)
+		raw, _ := json.Marshal(envelope)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.RetainedHistory.coreURL+"/api/history-cache", bytes.NewReader(raw))
+		if err != nil {
+			return chartCacheResponse{}, false
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-MTD-Retained-Signature", retainedSignature(d.RetainedHistory.key, signed))
+		response, err := httpClientFactory(8 * time.Second).Do(req)
+		if err != nil {
+			return chartCacheResponse{}, false
+		}
+		defer response.Body.Close()
+		var out chartCacheResponse
+		if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&out) != nil || out.Key != readKey || out.Source != source || out.AsOf != input.AsOf || out.Reason != "retained_traded_observations" {
+			return chartCacheResponse{}, false
+		}
+		return out, true
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-MTD-Retained-Signature", retainedSignature(d.RetainedHistory.key, signed))
-	response, err := httpClientFactory(8 * time.Second).Do(req)
-	if err != nil {
-		lastKnownReadFailed(ctx)
-		return chartCacheResponse{}, time.Time{}, false
-	}
-	defer response.Body.Close()
-	var out chartCacheResponse
-	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&out) != nil || out.Key != key || out.Source != source || out.AsOf != input.AsOf || out.Reason != "retained_traded_observations" {
+	out, ok := readRetained(key)
+	if !ok {
 		lastKnownReadFailed(ctx)
 		return chartCacheResponse{}, time.Time{}, false
 	}
 	refreshFailed := false
 	if closed && market == "kr" && period == "D" && before == "" {
 		var target *chartCacheBar
+		var latestTs int64
 		for i := range out.Bars {
 			bar := &out.Bars[i]
+			if bar.Candle.Ts > latestTs {
+				latestTs = bar.Candle.Ts
+			}
 			if bar.Settlement > 0 && bar.Settlement <= now.Unix() && (target == nil || bar.Candle.Ts > target.Candle.Ts) {
 				target = bar
 			}
 		}
-		if target != nil && target.State != "Closed" {
-			// Core owns the finality clock and row receipt evidence. One normal
-			// cache read repairs this exact adjustment/session coordinate.
-			fresh, ok := refreshRetainedDaily(ctx, d, key, *target, now)
-			if ok {
-				out.Bars, out.CacheObservedAt = fresh.Bars, fresh.CacheObservedAt
-			} else {
-				refreshFailed = true
-				lastKnownReadFailed(ctx)
-				log.Printf("last-known daily finality refresh failed market=%s axis=%s symbol=%s adjusted=%t date=%d", market, key.Axis, code, adjusted, target.Candle.Ts)
+		if target != nil {
+			observed := retainedFileObservation(out)
+			stale := key.Axis == "J" && !adjusted &&
+				time.Unix(latestTs, 0).UTC().Format("2006-01-02") < scope.end.In(kstZone).Format("2006-01-02") &&
+				!observed.IsZero() && observed.Before(scope.end)
+			if stale {
+				// The adjusted canonical file may already cover this close.
+				// Check the signed observation before starting a collection.
+				canonicalKey := key
+				canonicalKey.Adjusted = true
+				if canonical, ok := readRetained(canonicalKey); ok && len(canonical.Bars) > 0 &&
+					!retainedFileObservation(canonical).Before(scope.end) {
+					stale = false
+				}
+			}
+			if stale && storedOnly {
+				out.staleDailyThrough = target.Candle.Ts
+			} else if target.State != "Closed" || stale {
+				// The normal query collects this exact native coordinate. For
+				// stale tails, the signed read verifies the refreshed file clock.
+				fresh, ok := refreshRetainedDaily(ctx, d, key, *target, now, stale)
+				if ok && stale {
+					fresh, ok = readRetained(key)
+					ok = ok && !retainedFileObservation(fresh).Before(scope.end)
+				}
+				if ok {
+					out.Bars, out.CacheObservedAt = fresh.Bars, fresh.CacheObservedAt
+				} else {
+					refreshFailed = true
+					if stale {
+						out.staleDailyThrough = target.Candle.Ts
+					}
+					lastKnownReadFailed(ctx)
+					log.Printf("last-known daily refresh failed market=%s axis=%s symbol=%s adjusted=%t date=%d", market, key.Axis, code, adjusted, target.Candle.Ts)
+				}
 			}
 		}
 	}
-	if cache != nil && ctx.Err() == nil && !refreshFailed {
+	if cache != nil && ctx.Err() == nil && !refreshFailed && out.staleDailyThrough == 0 {
 		cache.mu.Lock()
 		if cache.entries == nil {
 			cache.entries = map[projectionCloseKey]projectionCloseEntry{}
@@ -291,14 +349,15 @@ func lastKnownReferenceTradingDate(quote lastKnownPriceDTO) string {
 	return quote.PriceDate
 }
 
-// The newest closed, traded regular daily bar before the reference date.
-func lastKnownPriorRegularBar(bars []chartCacheBar, referenceDate string, now time.Time) *chartCacheBar {
+// Find the latest trade before testing finality. A newer provisional trade
+// supersedes older dates as evidence of which regular close is needed.
+func lastKnownPriorRegularTrade(bars []chartCacheBar, referenceDate string) *chartCacheBar {
 	var latest *chartCacheBar
 	for i := range bars {
 		bar := &bars[i]
 		c := bar.Candle
 		date := time.Unix(c.Ts, 0).UTC().Format("2006-01-02")
-		if date >= referenceDate || bar.State != "Closed" || bar.Settlement <= 0 || bar.Settlement > now.Unix() || !finiteQuoteNumber(c.Volume) || c.Volume <= 0 || !finiteQuoteNumber(c.Close) || c.Close <= 0 {
+		if date >= referenceDate || !finiteQuoteNumber(c.Volume) || c.Volume <= 0 || !finiteQuoteNumber(c.Close) || c.Close <= 0 {
 			continue
 		}
 		if latest == nil || c.Ts > latest.Candle.Ts {
@@ -306,6 +365,18 @@ func lastKnownPriorRegularBar(bars []chartCacheBar, referenceDate string, now ti
 		}
 	}
 	return latest
+}
+
+func lastKnownClosedPriorTrade(bar *chartCacheBar, now time.Time) bool {
+	return bar != nil && bar.State == "Closed" && bar.Settlement > 0 && bar.Settlement <= now.Unix()
+}
+
+func lastKnownPriorRegularBar(bars []chartCacheBar, referenceDate string, now time.Time) *chartCacheBar {
+	latest := lastKnownPriorRegularTrade(bars, referenceDate)
+	if lastKnownClosedPriorTrade(latest, now) {
+		return latest
+	}
+	return nil
 }
 
 // The newest stored row before the reference date, only if it is itself an
@@ -326,7 +397,7 @@ func lastKnownNewestPriorRegularBar(bars []chartCacheBar, referenceDate string, 
 	return newest
 }
 
-func lastKnownRegularBasis(ctx context.Context, d *Deps, quote *lastKnownPriceDTO, now time.Time) {
+func lastKnownRegularBasis(ctx context.Context, d *Deps, quote *lastKnownPriceDTO, now time.Time, staleThrough int64) {
 	if quote.Price == nil || quote.PriceDate == "" {
 		return
 	}
@@ -338,26 +409,30 @@ func lastKnownRegularBasis(ctx context.Context, d *Deps, quote *lastKnownPriceDT
 		quote.PreviousClose, quote.Change, quote.ChangePct = nil, nil, nil
 		quote.PreviousCloseDate = ""
 	}
-	choose := func(bars []chartCacheBar) *chartCacheBar { return lastKnownPriorRegularBar(bars, referenceDate, now) }
-	latest := choose(quote.regularBars)
-	if latest == nil {
-		axis := "regular"
-		if quote.Market == "kr" {
-			axis = "krx"
+	var latest *chartCacheBar
+	consider := func(bars []chartCacheBar) {
+		bar := lastKnownPriorRegularTrade(bars, referenceDate)
+		if bar == nil || (staleThrough != 0 && bar.Candle.Ts <= staleThrough) {
+			return
 		}
-		// Reuse the existing regular-history variants. Canonical D consumers
-		// already store adjusted=true; missing raw cache is not missing history.
-		for _, adjusted := range []bool{false, true} {
-			response, ok := lastKnownTradedSnapshotAdjusted(ctx, d, quote.Market, axis, quote.Symbol, "D", referenceDate, now, adjusted)
-			if ok {
-				latest = choose(response.Bars)
-			}
-			if latest != nil {
-				break
-			}
+		if latest == nil || bar.Candle.Ts > latest.Candle.Ts ||
+			(bar.Candle.Ts == latest.Candle.Ts && !lastKnownClosedPriorTrade(latest, now) && lastKnownClosedPriorTrade(bar, now)) {
+			latest = bar
 		}
 	}
-	if latest != nil {
+	consider(quote.regularBars)
+	axis := "regular"
+	if quote.Market == "kr" {
+		axis = "krx"
+	}
+	// Compare the raw and canonical variants even when the raw file had a
+	// candidate. At equal finality and date, the first (raw) result wins.
+	for _, adjusted := range []bool{false, true} {
+		if response, ok := lastKnownTradedSnapshotAdjusted(ctx, d, quote.Market, axis, quote.Symbol, "D", referenceDate, now, adjusted); ok {
+			consider(response.Bars)
+		}
+	}
+	if lastKnownClosedPriorTrade(latest, now) {
 		previous := latest.Candle.Close
 		change := *quote.Price - previous
 		rate := change / previous * 100
@@ -418,9 +493,17 @@ func lastKnownBarAfter(candidate, current lastKnownPriceDTO) (bool, bool) {
 	return a.After(b), true
 }
 
-// Return only an actual post-boundary Closed row. Failed collection keeps the
-// original observations visible and is retried by the next display request.
-func refreshRetainedDaily(ctx context.Context, d *Deps, key chartCacheKey, target chartCacheBar, now time.Time) (chartCacheResponse, bool) {
+func retainedFileObservation(response chartCacheResponse) time.Time {
+	if response.CacheObservedAt == nil {
+		return time.Time{}
+	}
+	at, _ := time.Parse(time.RFC3339Nano, *response.CacheObservedAt)
+	return at
+}
+
+// Finality repair requires the original row to have settled. Freshness repair
+// verifies the file clock separately because the collection response has no clock.
+func refreshRetainedDaily(ctx context.Context, d *Deps, key chartCacheKey, target chartCacheBar, now time.Time, stale bool) (chartCacheResponse, bool) {
 	date := time.Unix(target.Candle.Ts, 0).UTC().Format("2006-01-02")
 	input := struct {
 		Key     chartCacheKey `json:"key"`
@@ -443,6 +526,9 @@ func refreshRetainedDaily(ctx context.Context, d *Deps, key chartCacheKey, targe
 	var out chartCacheResponse
 	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&out) != nil || out.Key != key || out.Source != "KIS" || out.AsOf != input.AsOf || out.Health == "query_failed" {
 		return chartCacheResponse{}, false
+	}
+	if stale {
+		return out, out.Health == "healthy" && out.Verified
 	}
 	for _, bar := range out.Bars {
 		if bar.Candle.Ts == target.Candle.Ts && bar.State == "Closed" && bar.Settlement == target.Settlement && finiteQuoteNumber(bar.Candle.Close) && bar.Candle.Close > 0 {

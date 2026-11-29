@@ -35,6 +35,10 @@ pub(super) static PAGE_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
 #[derive(Clone, Default)]
 pub(super) struct Batch {
     pub received_at: Option<DateTime<Utc>>,
+    /// Receipt time of the response page that carried each ADOPTED row (LS t3518
+    /// walks several physical pages in one fetch; the batch's end is not when the
+    /// newest bar was received). A row without an entry has no receipt evidence.
+    pub row_received: BTreeMap<i64, DateTime<Utc>>,
     pub failure: Option<Failure>,
     pub completed_minute_days: std::collections::BTreeSet<NaiveDate>,
     pub minute_display: Option<MinuteDisplayInput>,
@@ -818,6 +822,7 @@ impl BrokerProvider {
                 }
                 return Err(Failure::query());
             }
+            let page_at = Utc::now();
             super::display_acquisition::check_page(wire.raw_payload.len(), 0, *calls)?;
             let payload: Value =
                 serde_json::from_str(&wire.raw_payload).map_err(|_| Failure::invalid())?;
@@ -877,7 +882,13 @@ impl BrokerProvider {
                     if r.key.timeframe == "M" && valid_bar(&c) {
                         index_months.push(c);
                     }
+                    let existed = batch.bars.contains_key(&c.ts);
                     insert(&mut batch, c, &r.key)?;
+                    // Only a row actually adopted from this page carries its receipt time.
+                    // Repeating the same boundary row on a later page keeps the first page's time.
+                    if !existed && batch.bars.get(&c.ts) == Some(&c) {
+                        batch.row_received.insert(c.ts, page_at);
+                    }
                 }
             } else {
                 let mut parsed = if minute {
@@ -1019,11 +1030,35 @@ pub(super) fn normalize(root: &str, r: &Request, batch: &mut Batch) -> Result<()
         batch.bars.retain(|ts, _| bar_date(&r.key, *ts).is_ok_and(|d| (r.from..=r.to).contains(&d))
             && (r.key.market != "us" || r.key.all_sessions() || (crate::us_session::at(*ts).code != "closed"
                 && crate::us_session::at(*ts).code == r.key.session)));
+        batch.row_received.retain(|ts, _| batch.bars.contains_key(ts));
         if r.key.timeframe != "1m" && !r.key.all_sessions()
             && !(r.key.market == "kr" && r.key.index() && r.key.timeframe == "5m")
         {
             let interval = crate::candle_time::minute_ncnt(&r.key.timeframe).context("minute interval")?;
             let rows = batch.bars.values().copied().collect::<Vec<_>>();
+            if !batch.row_received.is_empty() {
+                // Aggregate per-row receipt evidence into the same N-minute buckets:
+                // a bucket's value is last determined when the latest of its contributing
+                // source rows arrives; if any contributing row lacks evidence, omit it.
+                let mut bucket_times: BTreeMap<i64, Option<DateTime<Utc>>> = BTreeMap::new();
+                for c in &rows {
+                    let bucket = crate::candle_time::minute_bucket_start(c.ts, interval);
+                    let row_at = batch.row_received.get(&c.ts).copied();
+                    bucket_times
+                        .entry(bucket)
+                        .and_modify(|acc| {
+                            *acc = match (*acc, row_at) {
+                                (Some(a), Some(b)) => Some(a.max(b)),
+                                _ => None,
+                            };
+                        })
+                        .or_insert(row_at);
+                }
+                batch.row_received = bucket_times
+                    .into_iter()
+                    .filter_map(|(ts, at)| at.map(|at| (ts, at)))
+                    .collect();
+            }
             batch.bars = crate::candle_time::aggregate_minute_bars(&rows, interval)
                 .into_iter().map(|c| (c.ts, c)).collect();
             batch.absences.clear();

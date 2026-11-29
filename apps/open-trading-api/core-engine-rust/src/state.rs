@@ -39,6 +39,9 @@ impl EngineState {
             .ok_or_else(|| anyhow::anyhow!("nonUTF8 data root"))?
             .to_owned();
         let owner = acquire_state_owner(Path::new(&data_root))?;
+        if let Err(err) = crate::history_cache::reserve_observation_epoch(&data_root) {
+            crate::history_cache::log_epoch_reservation_failure_once(&data_root, "startup", &err);
+        }
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(15))
             .build()
