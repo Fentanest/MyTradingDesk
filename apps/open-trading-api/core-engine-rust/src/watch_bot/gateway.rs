@@ -1414,53 +1414,67 @@ pub(super) async fn fetch_gateway_benchmark_prices(
 }
 
 #[cfg(test)]
-pub(super) struct GatewayInputFixture {
-    root: std::path::PathBuf,
-    previous_key: Option<std::ffi::OsString>,
-    owns_root: bool,
-}
-
-#[cfg(test)]
-impl GatewayInputFixture {
-    fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "w8b-signed-order-{}-{}", std::process::id(), Utc::now().timestamp_nanos_opt().unwrap(),
-        ));
-        let mut fixture = Self::for_root(&root);
-        fixture.owns_root = true;
-        fixture
+mod signed_gateway_fixture {
+    use super::*;
+    pub(in crate::watch_bot) struct GatewayInputFixture {
+        pub(super) root: std::path::PathBuf,
+        previous_key: Option<std::ffi::OsString>,
+        owns_root: bool,
     }
 
-    pub(super) fn for_root(root: &std::path::Path) -> Self {
-        std::fs::create_dir_all(root.join("shared")).unwrap();
-        std::fs::write(root.join("shared/wts-calendar.json"),
-            include_bytes!("../../../contracts/fixtures/wts-calendar/parity.json")).unwrap();
-        let key = root.join("fixture-key");
-        std::fs::write(&key, [b'k'; 64]).unwrap();
-        let previous_key = std::env::var_os("FILL_STREAM_SECRET_FILE");
-        std::env::set_var("FILL_STREAM_SECRET_FILE", key);
-        Self { root: root.to_owned(), previous_key, owns_root: false }
-    }
+    impl GatewayInputFixture {
+        pub(super) fn new() -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "w8b-signed-order-{}-{}",
+                std::process::id(),
+                Utc::now().timestamp_nanos_opt().unwrap(),
+            ));
+            let mut fixture = Self::for_root(&root);
+            fixture.owns_root = true;
+            fixture
+        }
 
-    pub(super) fn at() -> DateTime<Utc> {
-        chrono::DateTime::parse_from_rfc3339("2026-10-06T10:00:59+09:00")
-            .unwrap().with_timezone(&Utc)
-    }
-}
-
-#[cfg(test)]
-impl Drop for GatewayInputFixture {
-    fn drop(&mut self) {
-        if let Some(key) = self.previous_key.take() {
+        pub(in crate::watch_bot) fn for_root(root: &std::path::Path) -> Self {
+            std::fs::create_dir_all(root.join("shared")).unwrap();
+            std::fs::write(
+                root.join("shared/wts-calendar.json"),
+                include_bytes!("../../../contracts/fixtures/wts-calendar/parity.json"),
+            )
+            .unwrap();
+            let key = root.join("fixture-key");
+            std::fs::write(&key, [b'k'; 64]).unwrap();
+            let previous_key = std::env::var_os("FILL_STREAM_SECRET_FILE");
             std::env::set_var("FILL_STREAM_SECRET_FILE", key);
-        } else {
-            std::env::remove_var("FILL_STREAM_SECRET_FILE");
+            Self {
+                root: root.to_owned(),
+                previous_key,
+                owns_root: false,
+            }
         }
-        if self.owns_root {
-            let _ = std::fs::remove_dir_all(&self.root);
+
+        pub(in crate::watch_bot) fn at() -> DateTime<Utc> {
+            chrono::DateTime::parse_from_rfc3339("2026-10-06T10:00:59+09:00")
+                .unwrap()
+                .with_timezone(&Utc)
+        }
+    }
+
+    impl Drop for GatewayInputFixture {
+        fn drop(&mut self) {
+            if let Some(key) = self.previous_key.take() {
+                std::env::set_var("FILL_STREAM_SECRET_FILE", key);
+            } else {
+                std::env::remove_var("FILL_STREAM_SECRET_FILE");
+            }
+            if self.owns_root {
+                let _ = std::fs::remove_dir_all(&self.root);
+            }
         }
     }
 }
+
+#[cfg(test)]
+pub(super) use signed_gateway_fixture::GatewayInputFixture;
 
 #[cfg(test)]
 mod tests {
