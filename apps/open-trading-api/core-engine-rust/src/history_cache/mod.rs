@@ -1040,7 +1040,7 @@ async fn read_owned<P: provider::Provider>(
     if let Some(last) = response.bars.last() {
         if last.provider_received {
             let at = batch.row_received.get(&last.candle.ts).copied()
-                .or_else(|| if batch.row_received.is_empty() { batch.received_at } else { None });
+                .or(if batch.row_received.is_empty() { batch.received_at } else { None });
             if let Some(at) = at {
                 response.latest_received = Some(LatestReceived { ts: last.candle.ts, at });
             }

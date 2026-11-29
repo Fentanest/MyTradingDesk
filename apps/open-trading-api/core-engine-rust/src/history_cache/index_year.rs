@@ -113,7 +113,7 @@ pub(super) async fn read<P: provider::Provider>(request: &Request, p: &mut P) ->
         let months: Vec<i64> = rows.iter().map(|c| c.ts)
             .filter(|ts| DateTime::from_timestamp(*ts, 0).map(|d| d.year()) == year).collect();
         let times: Vec<DateTime<Utc>> = months.iter()
-            .filter_map(|ts| row_received.get(ts).copied().or_else(|| if row_received.is_empty() { batch_received_at } else { None }))
+            .filter_map(|ts| row_received.get(ts).copied().or(if row_received.is_empty() { batch_received_at } else { None }))
             .collect();
         if !months.is_empty() && times.len() == months.len() {
             if let Some(at) = times.into_iter().max() {

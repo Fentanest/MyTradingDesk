@@ -21,10 +21,12 @@ type Owner = tokio::sync::Mutex<()>;
 static OWNERS: LazyLock<Mutex<BTreeMap<PathBuf, Weak<Owner>>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
+type RootEpochMap = BTreeMap<PathBuf, (u64, Arc<AtomicU64>)>;
+
 // Process-lifetime (core_epoch, serial_counter) per canonical data_root.
 // Kept outside Weak<Owner> so dropping and recreating a coordinate owner never
 // resets serials within the same boot.
-static ROOT_EPOCHS: LazyLock<Mutex<BTreeMap<PathBuf, (u64, Arc<AtomicU64>)>>> =
+static ROOT_EPOCHS: LazyLock<Mutex<RootEpochMap>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 static EPOCH_RESERVE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 static LOGGED_EPOCH_FAILURES: LazyLock<Mutex<BTreeSet<PathBuf>>> =
