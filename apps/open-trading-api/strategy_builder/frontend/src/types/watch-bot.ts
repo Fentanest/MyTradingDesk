@@ -349,7 +349,29 @@ export interface WatchBotFill {
   cost_settled?: boolean;
 }
 
+/** 코어 `watch_bot::broker_stop::State` 의 공개 직렬화(원문 `raw` 없음). */
+export type WatchBotBrokerStopPhase =
+  | "CancelPending" | "CancelAccepted" | "CancelUnknown" | "Ready" | "ExitPending"
+  | "RestoreDue" | "RestorePending" | "Active" | "Gap" | "Terminal";
+
+export interface WatchBotBrokerStopProtection {
+  phase: WatchBotBrokerStopPhase;
+  cancel_operation_id: string;
+  stop: {
+    order_no: string;
+    venue: string;
+    ordered: number;
+    trigger_price: number;
+    limit_price: number;
+  };
+  trading_date: string;
+  owner_ack?: { cancelled_quantity?: number | null } | null;
+  reason?: string | null;
+  waiting_for_session?: boolean;
+}
+
 export interface WatchBotStockRuntime extends WatchBotProtection {
+  broker_stop_protection?: WatchBotBrokerStopProtection | null;
   protect?: {
     cursor_ts?: number | null;
     gap?: { from_ts: number; to_ts?: number | null; reason: string; since: number } | null;

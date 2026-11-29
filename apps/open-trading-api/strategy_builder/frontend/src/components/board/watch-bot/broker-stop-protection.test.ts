@@ -1,0 +1,49 @@
+import "@/test-support/network-isolation";
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { WatchBotBrokerStopProtection as State } from "@/types/watch-bot";
+import { brokerStopProtectionView as view } from "./WatchBotBrokerStopProtection";
+
+const base = (patch: Partial<State>): State => ({
+  phase: "Ready", cancel_operation_id: "op", trading_date: "20261129",
+  stop: { order_no: "1", venue: "KRX", ordered: 10, trigger_price: 93, limit_price: 92 },
+  owner_ack: { cancelled_quantity: null }, ...patch,
+});
+const text = (s: State | null, mismatch = false) => { const v = view(s, mismatch); return v && `${v.label}|${v.detail}`; };
+
+test("수량 미확정이면 초기 수량 10·0 으로 채우지 않는다", () => {
+  const out = text(base({ phase: "CancelUnknown", reason: "cancel_quantity_unverified" }))!;
+  assert.match(out, /수량 미확정/);
+  assert.doesNotMatch(out, /10주|0주/);
+  assert.doesNotMatch(text(base({ phase: "Ready" }))!, /10주|0주/);
+});
+
+test("확정되면 실제 수량·조건가·지정가를 보인다", () => {
+  const out = text(base({ phase: "Active", stop: { order_no: "2", venue: "KRX", ordered: 7, trigger_price: 93, limit_price: 92 } }))!;
+  assert.equal(out, "보호 중|7주 · 조건가 93 · 지정가 92");
+  assert.match(text(base({ phase: "Ready", owner_ack: { cancelled_quantity: 7 } }))!, /^확인 중\|7주/);
+});
+
+test("보호 공백 다섯 상태와 복원 미확정을 서로 구별한다", () => {
+  const labels = [
+    text(base({ phase: "CancelUnknown", reason: "cancel_quantity_unverified" })),
+    text(base({ phase: "RestoreDue", waiting_for_session: true, owner_ack: { cancelled_quantity: 7 } })),
+    text(base({ phase: "Ready", owner_ack: { cancelled_quantity: 7 } }), true),
+    text(base({ phase: "Gap", reason: "broker_rejected", owner_ack: { cancelled_quantity: 7 } })),
+    text(base({ phase: "Terminal", owner_ack: { cancelled_quantity: 0 } })),
+    text(base({ phase: "RestorePending", owner_ack: { cancelled_quantity: 7 } })),
+  ].map((t) => t!.split("|")[0]);
+  assert.equal(new Set(labels).size, 6);
+  assert.deepEqual(labels.slice(0, 5).map((l) => l.startsWith("보호 공백")), [true, true, true, true, true]);
+  assert.equal(labels[5], "복원 미확정");
+});
+
+test("폴링 3회 동안 같은 상태의 문구는 바뀌지 않는다", () => {
+  const polls = [1, 2, 3].map(() => text(base({ phase: "RestoreDue", waiting_for_session: true, owner_ack: { cancelled_quantity: 7 } })));
+  assert.equal(new Set(polls).size, 1);
+});
+
+test("원문 raw 필드는 화면 문구에 나오지 않는다", () => {
+  const leaked = { ...base({ phase: "Active" }), raw: "SECRET-RAW-BODY" } as State;
+  assert.doesNotMatch(text(leaked)!, /SECRET-RAW-BODY/);
+});

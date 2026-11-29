@@ -1,0 +1,62 @@
+import type { WatchBotBrokerStopProtection as Protection } from "@/types/watch-bot";
+
+export type BrokerStopKind = "protected" | "checking" | "gap" | "unknown";
+export interface BrokerStopView {
+  kind: BrokerStopKind;
+  label: string;
+  detail: string;
+}
+
+/** 확정된 수량만 보여 준다. 미확정은 초기 수량·0 으로 채우지 않는다. */
+function quantityText(quantity: number | null | undefined) {
+  return typeof quantity === "number" ? `${quantity}주` : "수량 미확정";
+}
+
+/**
+ * 코어 공개 상태만 읽는 순수 함수. 같은 입력은 항상 같은 문구라
+ * 배경 폴링이 문구를 바꾸지 않는다. `raw` 등 알 수 없는 필드는 읽지 않는다.
+ */
+export function brokerStopProtectionView(
+  state: Protection | null | undefined,
+  ownershipMismatch = false,
+): BrokerStopView | null {
+  if (!state || state.phase === "Terminal" && state.owner_ack?.cancelled_quantity !== 0) return null;
+  const prices = `조건가 ${state.stop.trigger_price} · 지정가 ${state.stop.limit_price}`;
+  const confirmed = state.owner_ack?.cancelled_quantity;
+  if (state.phase === "Terminal") {
+    return { kind: "gap", label: "보호 공백 · 잔량 0", detail: "보호할 잔량이 없습니다" };
+  }
+  if (state.phase === "Active") {
+    return { kind: "protected", label: "보호 중", detail: `${quantityText(state.stop.ordered)} · ${prices}` };
+  }
+  if (ownershipMismatch) {
+    return { kind: "gap", label: "보호 공백 · 소유 불일치", detail: `${quantityText(confirmed)} · 자동 복원 보류` };
+  }
+  if (state.phase === "RestoreDue" && state.waiting_for_session) {
+    return { kind: "gap", label: "보호 공백 · 세션 종료", detail: `${quantityText(confirmed)} · 복원 의무 유지 · ${prices}` };
+  }
+  if (state.phase === "Gap" || state.phase === "RestoreDue") {
+    return {
+      kind: "gap",
+      label: state.reason === "broker_rejected" ? "보호 공백 · 거절 유지" : "보호 공백 · 복원 대기",
+      detail: `${quantityText(confirmed)} · ${prices}${state.reason ? ` · ${state.reason}` : ""}`,
+    };
+  }
+  if (state.phase === "CancelUnknown" && state.reason === "cancel_quantity_unverified") {
+    return { kind: "gap", label: "보호 공백 · 수량 미확정", detail: "취소 수량 확인 중 · 주문 보류" };
+  }
+  if (state.phase === "RestorePending") {
+    return { kind: "unknown", label: "복원 미확정", detail: `${quantityText(confirmed)} · 접수 확인 중 · ${prices}` };
+  }
+  return { kind: "checking", label: "확인 중", detail: `${quantityText(confirmed)} · ${prices}` };
+}
+
+export function WatchBotBrokerStopProtection({ state, ownershipMismatch }: { state?: Protection | null; ownershipMismatch?: boolean }) {
+  const view = brokerStopProtectionView(state, ownershipMismatch);
+  if (!view) return null;
+  return (
+    <div className="ds-caption" data-broker-stop={view.kind}>
+      <strong>{view.label}</strong> · {view.detail}
+    </div>
+  );
+}
