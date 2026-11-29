@@ -31,7 +31,7 @@ const (
 )
 
 type CandleBatchReader interface {
-	BatchCandlesBounded(context.Context, []string, int) []marketdata.CandleBatchReadResult
+	BatchCandlesBounded(context.Context, []marketdata.RealtimeCoordinate, int) []marketdata.CandleBatchReadResult
 }
 
 type CandleBatchPolicy struct {
@@ -78,6 +78,10 @@ type candleBatchRequest struct {
 	TradingDate   string   `json:"trading_date"`
 	AsOf          string   `json:"as_of"`
 	MaxBars       int      `json:"max_bars"`
+	// Listings optionally names each code's listing exchange (kr: kospi|kosdaq,
+	// us: us-nasdaq|us-nyse|us-amex). A code without one is looked up under every
+	// listing of its market; a single non-empty physical series decides it.
+	Listings map[string]string `json:"listings,omitempty"`
 }
 
 type candleBatchResultDTO struct {
@@ -146,12 +150,23 @@ func marketRedisCandleBatch(d *Deps) fiber.Handler {
 		ctx, cancel := context.WithTimeout(c.Context(), time.Duration(policy.TimeoutMillis)*time.Millisecond)
 		defer cancel()
 
-		requestedVenue := strings.ToLower(strings.TrimSpace(request.Venue))
-		axisMismatch := requestedVenue != "us" && requestedVenue != lsBusVenue(ctx, d)
+		// The feed writes one physical series per (market, listing, symbol, axis),
+		// so the requested axis selects the key itself. A different feed mode
+		// never makes another axis's series stand in for it. An axis the feed does
+		// not carry is not written any more, but its keys live 26h (candleKeyTTL),
+		// so rows from an earlier feed mode can remain readable until they expire;
+		// the consumer's freshness checks, not this read, reject them as old. A
+		// required tuple on such an axis is reported by markUnservedAxes.
+		coords, spans := candleBatchCoordinates(request, codes)
 		byCode := make(map[string]marketdata.CandleBatchReadResult, len(codes))
-		if !axisMismatch && len(codes) > 0 {
-			for _, result := range d.CandleBatchReader.BatchCandlesBounded(ctx, codes, request.MaxBars) {
-				byCode[result.Code] = result
+		if len(coords) > 0 {
+			reads := d.CandleBatchReader.BatchCandlesBounded(ctx, coords, request.MaxBars)
+			for code, span := range spans {
+				if span[1] > len(reads) {
+					byCode[code] = marketdata.CandleBatchReadResult{Code: code, Status: marketdata.CandleBatchRedisError}
+					continue
+				}
+				byCode[code] = resolveCandleListing(code, reads[span[0]:span[1]])
 			}
 		}
 		results := make([]candleBatchResultDTO, 0, len(request.Codes))
@@ -161,10 +176,6 @@ func marketRedisCandleBatch(d *Deps) fiber.Handler {
 				results = append(results, emptyCandleBatchResult(code, marketdata.CandleBatchInvalidCode))
 				continue
 			}
-			if axisMismatch {
-				results = append(results, emptyCandleBatchResult(code, marketdata.CandleBatchAxisMismatch))
-				continue
-			}
 			read, ok := byCode[code]
 			if !ok {
 				results = append(results, emptyCandleBatchResult(code, marketdata.CandleBatchRedisError))
@@ -172,12 +183,130 @@ func marketRedisCandleBatch(d *Deps) fiber.Handler {
 			}
 			results = append(results, projectCandleBatchResult(read, request, asOf))
 		}
+		markUnservedAxes(ctx, d, request, results)
 		payload, err := encodeCandleBatchResponse(policy, request, results)
 		if err != nil {
 			return errJSON(c, fiber.StatusInternalServerError, "batch response encoding failed")
 		}
 		c.Type("json")
 		return c.Send(payload)
+	}
+}
+
+var candleBatchListings = map[string][]string{
+	"kr": {"kospi", "kosdaq"},
+	"us": {"us-nasdaq", "us-nyse", "us-amex"},
+}
+
+// candleBatchCoordinates lists the physical series to read per valid code, in
+// request order. spans[code] is that code's [start,end) range in the list.
+func candleBatchCoordinates(request candleBatchRequest, codes []string) ([]marketdata.RealtimeCoordinate, map[string][2]int) {
+	market := "kr"
+	if request.Venue == "us" {
+		market = "us"
+	}
+	coords := make([]marketdata.RealtimeCoordinate, 0, len(codes))
+	spans := make(map[string][2]int, len(codes))
+	for _, code := range codes {
+		start := len(coords)
+		listings := candleBatchListings[market]
+		if given := strings.ToLower(strings.TrimSpace(request.Listings[code])); given != "" {
+			listings = []string{given}
+		}
+		for _, listing := range listings {
+			axis := request.Venue
+			if market == "us" {
+				axis = listing
+			}
+			coords = append(coords, marketdata.RealtimeCoordinate{Market: market, ListingExchange: listing, Symbol: code, FeedAxis: axis})
+		}
+		spans[code] = [2]int{start, len(coords)}
+	}
+	return coords, spans
+}
+
+// resolveCandleListing folds one code's per-listing reads into one result. Rows
+// in exactly one listing decide it; rows in several are ambiguous, and any
+// listing that could not be read keeps the answer from being called empty.
+func resolveCandleListing(code string, reads []marketdata.CandleBatchReadResult) marketdata.CandleBatchReadResult {
+	var found []marketdata.CandleBatchReadResult
+	failure := marketdata.CandleBatchStatus("")
+	for _, read := range reads {
+		switch read.Status {
+		case marketdata.CandleBatchEmpty:
+		case marketdata.CandleBatchRedisError, marketdata.CandleBatchInvalidCode:
+			if failure == "" {
+				failure = read.Status
+			}
+		default:
+			found = append(found, read)
+		}
+	}
+	switch {
+	case len(found) > 1:
+		return marketdata.CandleBatchReadResult{Code: code, Status: marketdata.CandleBatchListingAmbiguous}
+	case len(found) == 1:
+		return found[0]
+	case failure != "":
+		return marketdata.CandleBatchReadResult{Code: code, Status: failure}
+	case len(reads) > 0:
+		return marketdata.CandleBatchReadResult{Code: code, Status: marketdata.CandleBatchEmpty, Bars: []marketdata.MinuteBar{}}
+	}
+	return marketdata.CandleBatchReadResult{Code: code, Status: marketdata.CandleBatchRedisError}
+}
+
+// markUnservedAxes replaces an empty read with the feed's own reason when the
+// feed reports (md:feed:status demand_unserved_tuples) that it does not carry
+// this code's requested axis for a required tuple. Only empty reads change; a
+// status that cannot be read or parsed is itself the reason
+// (demand_state_unavailable), never a silent empty.
+func markUnservedAxes(ctx context.Context, d *Deps, request candleBatchRequest, results []candleBatchResultDTO) {
+	if request.Venue == "us" || d == nil || d.MarketData == nil {
+		return
+	}
+	hasEmpty := false
+	for _, result := range results {
+		hasEmpty = hasEmpty || result.Status == marketdata.CandleBatchEmpty
+	}
+	if !hasEmpty {
+		return
+	}
+	markAll := func(status marketdata.CandleBatchStatus) {
+		for i := range results {
+			if results[i].Status == marketdata.CandleBatchEmpty {
+				results[i].Status = status
+			}
+		}
+	}
+	status, err := d.MarketData.FeedStatus(ctx)
+	if err != nil {
+		markAll(marketdata.CandleBatchDemandStateUnavailable)
+		return
+	}
+	var unserved []struct {
+		Reason string `json:"reason"`
+		Tuple  struct {
+			Market  string `json:"market"`
+			Symbol  string `json:"symbol"`
+			Session string `json:"market_session"`
+		} `json:"tuple"`
+	}
+	if json.Unmarshal([]byte(status["demand_unserved_tuples"]), &unserved) != nil {
+		markAll(marketdata.CandleBatchDemandStateUnavailable)
+		return
+	}
+	axis := map[string]string{"j": "krx", "nx": "nxt", "un": "unified"}
+	for i := range results {
+		if results[i].Status != marketdata.CandleBatchEmpty {
+			continue
+		}
+		for _, row := range unserved {
+			if row.Reason == string(marketdata.CandleBatchSessionAxisUnavailable) && row.Tuple.Market == "kr" &&
+				row.Tuple.Symbol == results[i].Code && axis[row.Tuple.Session] == request.Venue {
+				results[i].Status = marketdata.CandleBatchSessionAxisUnavailable
+				break
+			}
+		}
 	}
 }
 
@@ -218,6 +347,15 @@ func validateCandleBatchRequest(request candleBatchRequest, policy CandleBatchPo
 	seen := map[string]bool{}
 	invalid := map[string]bool{}
 	valid := make([]string, 0, len(request.Codes))
+	for listed := range request.Listings {
+		found := false
+		for _, value := range request.Codes {
+			found = found || strings.TrimSpace(value) == listed
+		}
+		if !found {
+			return nil, nil, fmt.Errorf("listings names a code outside codes")
+		}
+	}
 	for _, value := range request.Codes {
 		code := strings.TrimSpace(value)
 		if seen[code] {

@@ -3,13 +3,20 @@
 //! From 2026-10-01 the LS feed subscribes only demanded symbols inside a fixed
 //! session budget, and it cannot read the job store (its only mount is
 //! `data/shared`, read-only). Core therefore publishes
-//! `shared/market-feed/bot-demand.json` (schema 1). A live job's symbols come
-//! first in the feed's priority because live entries are blocked without a
-//! fresh realtime orderbook (`execution_quality.rs`). Universe codes (`@...`)
-//! are never exported; they are being removed and must not expand into a
-//! subscription list.
+//! `shared/market-feed/bot-demand.json` (schema 2). Every row is one demand
+//! tuple `(market, confirmed_listing, symbol, market_session, tier)`; the tier
+//! orders the feed's budget: `live_required` (live entries are blocked without a
+//! fresh realtime orderbook, `execution_quality.rs`) > `dry_required` >
+//! `non_required_holding` (the feed ranks its own watchlists between the two). The v1 row fields (`code`/`symbol`,
+//! `exchange`, `live`) stay on every row. Universe codes (`@...`) are never
+//! exported; they are being removed and must not expand into a subscription list.
+//!
+//! A required (live or dry-run job) symbol whose listing or session axis is not
+//! explicitly known is never guessed: the document then carries
+//! `"status":"unavailable"` and no rows, so the feed keeps its last valid plan
+//! instead of replacing it with a smaller or wrong one.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,6 +27,7 @@ use super::execution_quality::domestic_watch_stock_supported;
 use super::WatchBotManager;
 
 pub(crate) const BOT_DEMAND_RELATIVE_PATH: &str = "shared/market-feed/bot-demand.json";
+pub(crate) const BOT_DEMAND_SCHEMA_VERSION: u64 = 2;
 const EXPORT_INTERVAL: Duration = Duration::from_secs(15);
 
 fn us_exchange(exchange: &str, exchange_name: &str) -> &'static str {
@@ -32,20 +40,92 @@ fn us_exchange(exchange: &str, exchange_name: &str) -> &'static str {
     pick(exchange).or_else(|| pick(exchange_name)).unwrap_or("")
 }
 
-/// One demanded symbol. `BTreeMap` keys keep the file byte-stable so an
+fn us_listing(exchange: &str) -> Option<&'static str> {
+    match exchange {
+        "NAS" => Some("us-nasdaq"),
+        "NYS" => Some("us-nyse"),
+        "AMS" => Some("us-amex"),
+        _ => None,
+    }
+}
+
+/// Only an explicit kospi/kosdaq value confirms a domestic listing.
+fn kr_listing(exchange: &str, exchange_name: &str) -> Option<&'static str> {
+    let pick = |value: &str| match value.trim().to_ascii_lowercase().as_str() {
+        "kospi" => Some("kospi"),
+        "kosdaq" => Some("kosdaq"),
+        _ => None,
+    };
+    pick(exchange).or_else(|| pick(exchange_name))
+}
+
+/// The job's explicit quote axis, validated for its market. It is never
+/// inferred from the clock or an empty feed.
+fn demand_session(value: Option<&str>, us: bool) -> Option<&'static str> {
+    let value = value?.trim().to_ascii_lowercase();
+    let allowed: &[&'static str] = if us {
+        &["daytime", "premarket", "regular", "after"]
+    } else {
+        &["j", "nx", "un"]
+    };
+    allowed.iter().copied().find(|candidate| *candidate == value)
+}
+
+/// Declaration order is the feed's budget priority.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Tier {
+    LiveRequired,
+    DryRequired,
+    NonRequiredHolding,
+}
+
+impl Tier {
+    fn name(self) -> &'static str {
+        match self {
+            Tier::LiveRequired => "live_required",
+            Tier::DryRequired => "dry_required",
+            Tier::NonRequiredHolding => "non_required_holding",
+        }
+    }
+}
+
+/// One demand tuple. The ordered set keeps the file byte-stable so an
 /// unchanged demand never rewrites it.
-#[derive(Default)]
-struct Demand {
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct DemandTuple {
     market: &'static str,
+    symbol: String,
+    tier: Tier,
+    listing: &'static str, // "" = unconfirmed (never required rows)
+    session: &'static str, // "" = unknown (never required rows)
     exchange: &'static str,
-    live: bool,
+}
+
+impl DemandTuple {
+    fn row(&self) -> serde_json::Value {
+        let mut row = if self.market == "kr" {
+            json!({"market": "kr", "code": self.symbol})
+        } else {
+            json!({"market": "us", "symbol": self.symbol, "exchange": self.exchange})
+        };
+        row["live"] = json!(self.tier == Tier::LiveRequired);
+        row["tier"] = json!(self.tier.name());
+        if !self.listing.is_empty() {
+            row["confirmed_listing"] = json!(self.listing);
+        }
+        if !self.session.is_empty() {
+            row["market_session"] = json!(self.session);
+        }
+        row
+    }
 }
 
 impl WatchBotManager {
     /// The demand document for the current in-memory workspaces.
     pub(crate) async fn realtime_demand_document(&self) -> serde_json::Value {
         let state = self.inner.lock().await;
-        let mut symbols = BTreeMap::<(String, String), Demand>::new();
+        let mut tuples = BTreeSet::<DemandTuple>::new();
+        let mut unavailable = BTreeSet::<(String, String, String)>::new();
         for workspace in state.workspaces.values() {
             let live_workspace =
                 super::workspace::normalize_workspace_kind(&workspace.workspace_kind)
@@ -54,46 +134,71 @@ impl WatchBotManager {
                 if !job.config.enabled {
                     continue;
                 }
-                let live = live_workspace && !job.config.dry_run;
+                let tier = if live_workspace && !job.config.dry_run {
+                    Tier::LiveRequired
+                } else {
+                    Tier::DryRequired
+                };
                 for stock in &job.config.stocks {
                     let code = stock.code.trim().to_ascii_uppercase();
                     if code.is_empty() || code.starts_with('@') {
                         continue;
                     }
-                    let (market, exchange) = if domestic_watch_stock_supported(
+                    let kr = domestic_watch_stock_supported(
                         &stock.code,
                         &stock.exchange,
                         &stock.exchange_name,
-                    ) {
-                        ("kr", "")
+                    );
+                    let exchange = if kr {
+                        ""
                     } else {
-                        ("us", us_exchange(&stock.exchange, &stock.exchange_name))
+                        us_exchange(&stock.exchange, &stock.exchange_name)
                     };
-                    let entry = symbols
-                        .entry((market.to_string(), code))
-                        .or_insert_with(|| Demand {
-                            market,
-                            exchange,
-                            live: false,
-                        });
-                    entry.live |= live;
-                    if entry.exchange.is_empty() {
-                        entry.exchange = exchange;
-                    }
+                    let listing = if kr {
+                        kr_listing(&stock.exchange, &stock.exchange_name)
+                    } else {
+                        us_listing(exchange)
+                    };
+                    let session = demand_session(job.config.market_session.as_deref(), !kr);
+                    let (Some(listing), Some(session)) = (listing, session) else {
+                        let missing = match (listing.is_some(), session.is_some()) {
+                            (false, false) => "confirmed_listing,market_session",
+                            (false, true) => "confirmed_listing",
+                            _ => "market_session",
+                        };
+                        unavailable.insert((
+                            if kr { "kr" } else { "us" }.to_string(),
+                            code,
+                            missing.to_string(),
+                        ));
+                        continue;
+                    };
+                    tuples.insert(DemandTuple {
+                        market: if kr { "kr" } else { "us" },
+                        symbol: code,
+                        listing,
+                        session,
+                        exchange,
+                        tier,
+                    });
                 }
             }
         }
-        let rows: Vec<_> = symbols
-            .into_iter()
-            .map(|((_, code), demand)| {
-                if demand.market == "kr" {
-                    json!({"market": "kr", "code": code, "live": demand.live})
-                } else {
-                    json!({"market": "us", "exchange": demand.exchange, "symbol": code, "live": demand.live})
-                }
-            })
-            .collect();
-        json!({"schema_version": 1, "symbols": rows})
+        if !unavailable.is_empty() {
+            let reasons: Vec<_> = unavailable
+                .into_iter()
+                .map(|(market, symbol, missing)| {
+                    json!({"market": market, "symbol": symbol, "missing": missing})
+                })
+                .collect();
+            return json!({
+                "schema_version": BOT_DEMAND_SCHEMA_VERSION,
+                "status": "unavailable",
+                "unavailable": reasons,
+            });
+        }
+        let rows: Vec<_> = tuples.iter().map(DemandTuple::row).collect();
+        json!({"schema_version": BOT_DEMAND_SCHEMA_VERSION, "symbols": rows})
     }
 }
 
@@ -111,7 +216,9 @@ struct HoldingDemand {
 }
 
 fn merge_holding_demand(document: &mut serde_json::Value, holdings: &[HoldingDemand]) {
-    let Some(rows) = document["symbols"].as_array_mut() else {
+    // An unavailable document has no rows: holdings must not turn it into a
+    // partial plan the feed would accept.
+    let Some(rows) = document.get_mut("symbols").and_then(|rows| rows.as_array_mut()) else {
         return;
     };
     for holding in holdings {
@@ -137,18 +244,21 @@ fn merge_holding_demand(document: &mut serde_json::Value, holdings: &[HoldingDem
         if market == "us" && exchange.is_empty() {
             continue;
         }
-        if let Some(row) = rows
-            .iter_mut()
-            .find(|r| r["market"] == market && r[key] == symbol)
+        // A symbol some job already demands keeps that tuple; a holding only
+        // adds trade demand for symbols nothing else asks for.
+        if rows
+            .iter()
+            .any(|r| r["market"] == market && r[key] == symbol)
         {
-            // A holding adds trade demand; keep a live job's orderbook demand unchanged.
-            if market == "us" {
-                row["exchange"] = json!(exchange);
-            }
-        } else if market == "kr" {
-            rows.push(json!({"market":"kr", "code":symbol, "live":false}));
-        } else {
-            rows.push(json!({"market":"us", "symbol":symbol, "exchange":exchange, "live":false}));
+            continue;
+        }
+        let tier = Tier::NonRequiredHolding.name();
+        if market == "kr" {
+            // The feed's KRX master resolves the listing of a non-required row.
+            rows.push(json!({"market":"kr", "code":symbol, "live":false, "tier":tier}));
+        } else if let Some(listing) = us_listing(exchange) {
+            rows.push(json!({"market":"us", "symbol":symbol, "exchange":exchange, "live":false,
+                "tier":tier, "confirmed_listing":listing}));
         }
     }
     rows.sort_by_key(|row| {
@@ -300,13 +410,16 @@ mod tests {
         assert_eq!(
             document["symbols"],
             json!([
-                {"market":"kr","code":"005930","live":false},
-                {"market":"us","symbol":"KO","exchange":"NYS","live":false}
+                {"market":"kr","code":"005930","live":false,"tier":"non_required_holding"},
+                {"market":"us","symbol":"KO","exchange":"NYS","live":false,
+                 "tier":"non_required_holding","confirmed_listing":"us-nyse"}
             ])
         );
-        let mut live_job = json!({"symbols":[{"market":"kr","code":"005930","live":true}]});
+        let mut live_job = json!({"symbols":[{"market":"kr","code":"005930","live":true,"tier":"live_required"}]});
         merge_holding_demand(&mut live_job, &holdings);
         assert_eq!(live_job["symbols"][0]["live"], true);
+        assert_eq!(live_job["symbols"][0]["tier"], "live_required");
+        assert_eq!(live_job["symbols"].as_array().unwrap().len(), 2, "held symbol already demanded adds no row");
         payload.lock().unwrap().0 = StatusCode::BAD_GATEWAY;
         assert!(refresh_holding_demand(&client, &base, &mut holdings)
             .await
@@ -332,10 +445,21 @@ mod tests {
         dry_run: bool,
         stocks: serde_json::Value,
     ) -> WatchBotPersistedJob {
+        job_in_session(id, enabled, dry_run, stocks, json!("J"))
+    }
+
+    fn job_in_session(
+        id: &str,
+        enabled: bool,
+        dry_run: bool,
+        stocks: serde_json::Value,
+        session: serde_json::Value,
+    ) -> WatchBotPersistedJob {
         serde_json::from_value(json!({
             "config": {
                 "id": id, "name": id, "strategy_name": "t",
-                "enabled": enabled, "dry_run": dry_run, "stocks": stocks
+                "enabled": enabled, "dry_run": dry_run, "stocks": stocks,
+                "market_session": session
             }
         }))
         .expect("minimal persisted job")
@@ -351,81 +475,125 @@ mod tests {
         }
     }
 
+    fn insert(manager: &WatchBotManager, kind: &str, jobs: Vec<WatchBotPersistedJob>) {
+        let mut state = manager.inner.try_lock().expect("test owns the manager");
+        state
+            .workspaces
+            .insert(workspace_key("u1", "prod", kind), workspace("u1", kind, jobs));
+    }
+
     #[tokio::test]
-    async fn demand_exports_enabled_symbols_marks_live_and_drops_universe_codes() {
+    async fn demand_exports_v2_tuples_with_tier_listing_and_session() {
         let manager = WatchBotManager::default();
-        {
-            let mut state = manager.inner.lock().await;
-            let dry = workspace(
-                "u1",
-                "dry-run",
-                vec![
-                    job(
-                        "a",
-                        true,
-                        true,
-                        json!([
-                            {"code": "005930", "exchange": "kospi"},
-                            {"code": "@KOSPI"},
-                            {"code": "AAPL", "exchange": "NAS"}
-                        ]),
-                    ),
-                    job(
-                        "off",
-                        false,
-                        true,
-                        json!([{"code": "000660", "exchange": "kospi"}]),
-                    ),
-                ],
-            );
-            let live = workspace(
-                "u1",
-                "live-order",
-                vec![job(
+        insert(
+            &manager,
+            "dry-run",
+            vec![
+                job(
+                    "a",
+                    true,
+                    true,
+                    json!([{"code": "005930", "exchange": "kospi"}, {"code": "@KOSPI"}]),
+                ),
+                job_in_session(
+                    "us",
+                    true,
+                    true,
+                    json!([{"code": "AAPL", "exchange": "NAS"}]),
+                    json!("regular"),
+                ),
+                job(
+                    "off",
+                    false,
+                    true,
+                    json!([{"code": "000660", "exchange": "kospi"}]),
+                ),
+            ],
+        );
+        insert(
+            &manager,
+            "live-order",
+            vec![
+                job_in_session(
                     "b",
                     true,
                     false,
-                    json!([
-                        {"code": "005930", "exchange": "kospi"},
-                        {"code": "KO", "exchange_name": "NYSE"}
-                    ]),
-                )],
-            );
-            state
-                .workspaces
-                .insert(workspace_key("u1", "prod", "dry-run"), dry);
-            state
-                .workspaces
-                .insert(workspace_key("u1", "prod", "live-order"), live);
-        }
+                    json!([{"code": "005930", "exchange": "kospi"}]),
+                    json!("NX"),
+                ),
+                job_in_session(
+                    "c",
+                    true,
+                    false,
+                    json!([{"code": "KO", "exchange_name": "NYSE"}]),
+                    json!("After"),
+                ),
+            ],
+        );
         let document = manager.realtime_demand_document().await;
-        assert_eq!(document["schema_version"], 1);
+        assert_eq!(document["schema_version"], 2);
+        assert!(document.get("status").is_none());
         let rows = document["symbols"].as_array().unwrap();
-        let find = |market: &str, key: &str, value: &str| {
-            rows.iter()
-                .find(|row| row["market"] == market && row[key] == value)
-                .cloned()
-        };
-        let samsung = find("kr", "code", "005930").expect("kr symbol");
+        // The same symbol in a live job (NX) and a dry-run job (J) stays two
+        // tuples; the feed ranks the symbol by its highest tier.
+        let samsung: Vec<_> = rows.iter().filter(|r| r["code"] == "005930").collect();
         assert_eq!(
-            samsung["live"], true,
-            "a live-order job makes the shared symbol live"
+            samsung,
+            [
+                &json!({"market":"kr","code":"005930","live":true,"tier":"live_required",
+                        "confirmed_listing":"kospi","market_session":"nx"}),
+                &json!({"market":"kr","code":"005930","live":false,"tier":"dry_required",
+                        "confirmed_listing":"kospi","market_session":"j"}),
+            ]
         );
-        let aapl = find("us", "symbol", "AAPL").expect("us symbol");
-        assert_eq!(
-            (aapl["exchange"].as_str(), aapl["live"].as_bool()),
-            (Some("NAS"), Some(false))
-        );
-        let ko = find("us", "symbol", "KO").expect("exchange from name");
-        assert_eq!(ko["exchange"], "NYS");
-        assert!(
-            find("kr", "code", "000660").is_none(),
-            "disabled job exported"
-        );
+        assert!(rows.contains(&json!({"market":"us","symbol":"AAPL","exchange":"NAS","live":false,
+            "tier":"dry_required","confirmed_listing":"us-nasdaq","market_session":"regular"})));
+        assert!(rows.contains(&json!({"market":"us","symbol":"KO","exchange":"NYS","live":true,
+            "tier":"live_required","confirmed_listing":"us-nyse","market_session":"after"})));
+        assert!(rows.iter().all(|r| r["code"] != "000660"), "disabled job exported");
         assert!(
             rows.iter().all(|row| !row.to_string().contains('@')),
             "universe code exported: {rows:?}"
         );
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn demand_with_an_unconfirmed_required_axis_is_unavailable_not_partial() {
+        // Each required row below lacks one axis; none may be guessed or dropped
+        // quietly, and the other symbols must not be published as the full plan.
+        for (stocks, session, missing) in [
+            (json!([{"code": "005930"}]), json!("J"), "confirmed_listing"),
+            (json!([{"code": "005930", "exchange": "kospi"}]), json!(null), "market_session"),
+            (json!([{"code": "005930", "exchange": "kospi"}]), json!("regular"), "market_session"),
+            (json!([{"code": "AAPL"}]), json!("regular"), "confirmed_listing"),
+            (json!([{"code": "AAPL", "exchange": "NAS"}]), json!("J"), "market_session"),
+        ] {
+            let manager = WatchBotManager::default();
+            insert(
+                &manager,
+                "live-order",
+                vec![
+                    job_in_session("ok", true, false, json!([{"code": "000660", "exchange": "kospi"}]), json!("J")),
+                    job_in_session("bad", true, false, stocks.clone(), session.clone()),
+                ],
+            );
+            let mut document = manager.realtime_demand_document().await;
+            assert_eq!(document["status"], "unavailable", "{stocks} {session}");
+            assert_eq!(document["unavailable"][0]["missing"], missing, "{stocks} {session}");
+            assert!(document.get("symbols").is_none(), "{stocks} {session}: rows published");
+            // A holding cannot turn the unavailable document into a plan.
+            merge_holding_demand(
+                &mut document,
+                &[HoldingDemand {
+                    market: "kr".into(),
+                    symbol: "035720".into(),
+                    exchange: String::new(),
+                    quantity: Some(1.0),
+                    quantity_decimal: None,
+                }],
+            );
+            assert!(document.get("symbols").is_none());
+        }
     }
 }

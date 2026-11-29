@@ -5,6 +5,7 @@ import { dateEpoch, domesticMinuteEpoch } from "./index-series";
 import {
   fetchCachedIndexSeries,
   fetchDomesticDailySeries,
+  fetchOverseasDailySeries,
   fetchDomesticTile,
   fetchOverseasTile,
   fetchOlderIndexSeries,
@@ -231,4 +232,52 @@ test("Q16 absent minute series uses a labelled daily spark without changing the 
     assert.deepEqual(tile.spark, [99, 100]);
     assert.deepEqual(tile.points, []);
   });
+});
+
+test("N1 both markets reach the chart as closed bars plus a marked forming bar", async () => {
+  // 국내: 확정 봉은 output2, 형성 중 봉은 forming_bars. 해외: 둘 다 candles 에 오고 forming_bars 가 형성 중을 알린다.
+  const candle = (date: string, close: number) => ({ ts: dateEpoch(date), open: close, high: close, low: close, close, volume: 10 });
+  const domestic = await withFetch(() => ({ status: "success", data: { freshness: "fresh", cache_verified: true,
+    output2: [row("20260903", "103")], forming_bars: [row("20260904", "104")] } }),
+  () => fetchDomesticDailySeries(MAJOR_INDICES[0].code, undefined, "D"));
+  const overseas = await withFetch(() => ({ stale: false, candles: [candle("20260903", 103), candle("20260904", 104)],
+    forming_bars: [candle("20260904", 104)] }),
+  () => fetchOverseasDailySeries(MAJOR_INDICES[3].code, undefined, "D"));
+  for (const points of [domestic, overseas]) {
+    assert.deepEqual(points.map(point => [point.close, point.forming === true]), [[103, false], [104, true]]);
+  }
+});
+
+test("B1 overseas failure and partial-year notices come from structured fields", async () => {
+  const candle = { ts: dateEpoch("20260103"), open: 5, high: 5, low: 5, close: 5, volume: 0 };
+  const observed = "2026-09-03T15:00:00Z";
+  const failure = await withFetch(() => ({ stale: true, unavailable: true, candles: [], display_bars: [candle], observed_at: observed,
+    stale_reason: "LS upstream HTTP 503: rate limited" }),
+  () => fetchOverseasDailySeries(MAJOR_INDICES[3].code, undefined, "D").catch(error => error));
+  assert.equal(failure.message, `조회 실패 · 마지막 확인 ${observed}`);
+  assert.equal(failure.displayPoints.length, 1);
+  const partial = await withFetch(() => ({ stale: true, candles: [candle], partial_periods: ["2026"], stale_reason: "history cache note" }),
+  () => fetchOverseasDailySeries(MAJOR_INDICES[3].code, undefined, "Y").catch(error => error));
+  assert.equal(partial.message, "연봉 2026 은(는) 받은 월봉만으로 만든 부분값입니다(일부 월 누락)");
+});
+
+test("B4 domestic closed-bar shortage still shows the received forming bar", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({ unavailable: true, output2: [], forming_bars: [row("20260904", "104")] }), {
+    status: 503, headers: { "content-type": "application/json" },
+  })) as typeof fetch;
+  try {
+    const error: any = await fetchDomesticDailySeries(MAJOR_INDICES[0].code, undefined, "D").catch(e => e);
+    assert.deepEqual(error.displayPoints.map((point: any) => [point.close, point.forming]), [[104, true]]);
+  } finally { globalThis.fetch = original; }
+});
+
+test("N1 failed refresh with bars states the last confirmation time, or that it is unknown", async () => {
+  const candle = { ts: dateEpoch("20260103"), open: 5, high: 5, low: 5, close: 5, volume: 0 };
+  const known = await withFetch(() => ({ stale: true, cache_health: "query_failed", candles: [candle], observed_at: "2026-09-03T15:00:00Z" }),
+  () => fetchOverseasDailySeries(MAJOR_INDICES[3].code, undefined, "D").catch(error => error));
+  assert.equal(known.message, "조회 실패 · 마지막 확인 2026-09-03T15:00:00Z");
+  const unknown = await withFetch(() => ({ stale: true, unavailable: true, candles: [], display_bars: [candle] }),
+  () => fetchOverseasDailySeries(MAJOR_INDICES[3].code, undefined, "D").catch(error => error));
+  assert.equal(unknown.message, "조회 실패 · 마지막 확인 시각 미상");
 });

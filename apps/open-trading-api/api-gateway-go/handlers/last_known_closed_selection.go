@@ -9,7 +9,11 @@ import (
 )
 
 type lastKnownReadStateKey struct{}
-type lastKnownReadState struct{ failed bool }
+type lastKnownReadState struct {
+	failed          bool
+	storedOnly      bool
+	staleDailyReads map[projectionCloseKey]chartCacheResponse
+}
 
 func lastKnownReadFailed(ctx context.Context) {
 	if state, ok := ctx.Value(lastKnownReadStateKey{}).(*lastKnownReadState); ok {

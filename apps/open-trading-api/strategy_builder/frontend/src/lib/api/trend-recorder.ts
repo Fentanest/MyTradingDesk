@@ -30,6 +30,7 @@ export type RecordedTrendHistorySession =
 export interface RecordedTrendPoint {
   timestamp: number;
   price: number;
+  source_venue?: string;
 }
 
 export interface RecordedTrendSeries {

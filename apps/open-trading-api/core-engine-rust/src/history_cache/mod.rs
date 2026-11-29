@@ -13,6 +13,7 @@ mod minute_display;
 pub(crate) mod traded_snapshot;
 use minute_display::MinuteDisplayInput;
 mod ownership;
+pub(crate) use ownership::{log_epoch_reservation_failure_once, reserve_observation_epoch};
 pub(crate) mod control;
 mod finality;
 pub(crate) mod display_acquisition;
@@ -197,6 +198,21 @@ pub enum Health {
     QueryFailed,
     Unverified,
 }
+/// The newest returned bar was itself delivered by the provider; `at` is when the
+/// response page carrying it was received (not when later pages or failures ended).
+#[derive(Clone, Debug, Serialize)]
+pub struct LatestReceived {
+    pub ts: i64,
+    pub at: DateTime<Utc>,
+}
+/// Monotonic adoption order issued inside the coordinate owner permit after any
+/// required persistence succeeds, only when the returned window contains at least
+/// one bar actually received from the provider in this call.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ObservationRevision {
+    pub core_epoch: u64,
+    pub serial: u64,
+}
 #[derive(Clone, Debug, Serialize)]
 pub struct Bar {
     pub candle: Candle,
@@ -204,6 +220,12 @@ pub struct Bar {
     pub settlement_at: i64,
     /// Live overlay authority, separate from next-day confirmation.
     pub current_bar: bool,
+    /// This very bar was delivered by the provider in this call. A stored bar served
+    /// back (after a failed refresh, or outside what the provider returned) is false,
+    /// so a consumer can tell a new observation of exactly the bars it keeps from a
+    /// replay of the saved series.
+    #[serde(default)]
+    pub provider_received: bool,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Continuity {
@@ -246,6 +268,13 @@ pub struct Response {
     pub discarded: bool,
     pub reason: Option<String>,
     pub provider_calls: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_received: Option<LatestReceived>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation_revision: Option<ObservationRevision>,
+    /// Diagnostic for internal consumers only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation_revision_error: Option<String>,
     pub priority: &'static str,
 }
 #[derive(Clone, Deserialize, Serialize)]
@@ -501,6 +530,9 @@ impl Response {
             discarded: false,
             reason: None,
             provider_calls: 0,
+            latest_received: None,
+            observation_revision: None,
+            observation_revision_error: None,
             priority: if r.key.market == "kr" {
                 "prod_collection_share"
             } else {
@@ -553,7 +585,7 @@ fn observed_bar_received(request: &Request, candle: Candle, received_at: Option<
         state: if at >= settlement_at && (!finality::applies(&request.key)
             || received_at.is_some_and(|received| received.timestamp() >= settlement_at))
             { PeriodState::Closed } else { PeriodState::Forming },
-        current_bar: at >= start && at < settlement_at })
+        current_bar: at >= start && at < settlement_at, provider_received: false })
 }
 
 pub(crate) fn valid_bar(c: &Candle) -> bool {
@@ -724,8 +756,21 @@ async fn read_with_intent<P: provider::Provider>(
     };
     let owner_wait = started.elapsed();
     let mut timed = ownership::TimedProvider::new(p);
-    let result = ownership::CACHE_ROOT.scope((root.to_owned(), request.key.clone()),
+    let mut result = ownership::CACHE_ROOT.scope((root.to_owned(), request.key.clone()),
         Box::pin(read_owned(root, request, &mut timed, watch_bot, periodic))).await;
+    if let Ok(response) = result.as_mut() {
+        if response.bars.iter().any(|b| b.provider_received) {
+            match ownership::next_observation_revision(root) {
+                Ok(rev) => response.observation_revision = Some(rev),
+                Err(err) => {
+                    log_epoch_reservation_failure_once(root, "history_read", &err);
+                    response.observation_revision_error =
+                        Some("observation_revision_unavailable".into());
+                }
+            }
+        }
+    }
+    drop(_owner);
     let total = started.elapsed();
     if total >= std::time::Duration::from_secs(1) {
     tracing::info!(symbol = %request.key.symbol, axis = %request.key.axis,
@@ -856,6 +901,7 @@ async fn read_owned<P: provider::Provider>(
             batch.bars.first_key_value().is_some_and(|(first, _)| last.ts < *first)
         });
     let received_source_bars = batch.bars.clone();
+    let received_source_times = batch.row_received.clone();
     if provider::normalize(root, &query, &mut batch).is_err() {
         return Ok(response.fail(Health::Unverified, "provider_response_invalid"));
     }
@@ -883,6 +929,11 @@ async fn read_owned<P: provider::Provider>(
                 let mut received = received_source_bars;
                 received.extend(fresh.bars);
                 fresh.bars = received;
+                // Receipt evidence follows the adopted value at the pre-normalize source
+                // level before normalize() aggregates both bars and receipt times together.
+                let mut times = received_source_times;
+                times.extend(std::mem::take(&mut fresh.row_received));
+                fresh.row_received = times;
                 fresh.received_at=fresh.received_at.into_iter().chain(first_received_at).min();
                 batch = fresh;
                 if provider::normalize(root, request, &mut batch).is_err() {
@@ -941,6 +992,7 @@ async fn read_owned<P: provider::Provider>(
                 backfill.failure = Some(provider::Failure { health: Health::Unverified, reason: "backfill_rights_changed" });
             }
             batch.bars.extend(backfill.bars);
+            batch.row_received.extend(backfill.row_received);
             batch.absences.extend(backfill.absences);
             batch.received_at = batch.received_at.zip(backfill.received_at).map(|(a, b)| a.min(b));
             batch.pending_before = backfill.pending_before;
@@ -974,8 +1026,23 @@ async fn read_owned<P: provider::Provider>(
     for c in merged.values() {
         let date = provider::bar_date(&request.key, c.ts)?;
         if (request.from..=request.to).contains(&date) {
-            response.bars.push(observed_bar_received(request, *c, received_at.get(&c.ts).copied())?);
+            let mut bar = observed_bar_received(request, *c, received_at.get(&c.ts).copied())?;
+            bar.provider_received = batch.bars.contains_key(&c.ts);
+            response.bars.push(bar);
             response.continuity.push(Continuity { ts: c.ts, state: Health::Healthy });
+        }
+    }
+    // The newest returned bar's confirmation time is the receipt time of the response
+    // page that carried ITS adopted value. A provider without per-row evidence (KIS:
+    // newest-first walk, batch time = first page) states the batch time; a bar without
+    // any evidence states nothing — no end-of-walk time is made up.
+    if let Some(last) = response.bars.last() {
+        if last.provider_received {
+            let at = batch.row_received.get(&last.candle.ts).copied()
+                .or(if batch.row_received.is_empty() { batch.received_at } else { None });
+            if let Some(at) = at {
+                response.latest_received = Some(LatestReceived { ts: last.candle.ts, at });
+            }
         }
     }
     if watch_bot && request.key.timeframe.ends_with('m') && response.bars.len() > MAX_BARS {

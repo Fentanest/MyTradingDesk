@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"strings"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -15,41 +16,77 @@ import (
 type CandleBatchStatus string
 
 const (
-	CandleBatchOK            CandleBatchStatus = "ok"
-	CandleBatchEmpty         CandleBatchStatus = "empty"
-	CandleBatchInvalidCode   CandleBatchStatus = "invalid_code"
-	CandleBatchAxisMismatch  CandleBatchStatus = "axis_mismatch"
-	CandleBatchRedisError    CandleBatchStatus = "redis_error"
-	CandleBatchDecodeError   CandleBatchStatus = "decode_error"
-	CandleBatchLimitExceeded CandleBatchStatus = "limit_exceeded"
+	CandleBatchOK           CandleBatchStatus = "ok"
+	CandleBatchEmpty        CandleBatchStatus = "empty"
+	CandleBatchInvalidCode  CandleBatchStatus = "invalid_code"
+	CandleBatchAxisMismatch CandleBatchStatus = "axis_mismatch"
+	// CandleBatchListingAmbiguous: no listing was given and more than one
+	// listing's physical series holds rows for the code. Never merged or picked.
+	CandleBatchListingAmbiguous CandleBatchStatus = "listing_ambiguous"
+	// CandleBatchSessionAxisUnavailable: the feed reports it does not carry the
+	// requested axis for a required tuple of this code, so an empty read is that
+	// known cause, not "no trades".
+	CandleBatchSessionAxisUnavailable CandleBatchStatus = "session_axis_unavailable"
+	// CandleBatchDemandStateUnavailable: an empty read could not be checked
+	// against the feed's demand state (status unreadable, field absent or not
+	// valid JSON), so it is not claimed to be "no trades".
+	CandleBatchDemandStateUnavailable CandleBatchStatus = "demand_state_unavailable"
+	CandleBatchRedisError             CandleBatchStatus = "redis_error"
+	CandleBatchDecodeError            CandleBatchStatus = "decode_error"
+	CandleBatchLimitExceeded          CandleBatchStatus = "limit_exceeded"
 )
 
 type CandleBatchReadResult struct {
-	Code   string
-	Status CandleBatchStatus
-	Bars   []MinuteBar
+	Code string
+	// Coordinate is the physical series this result was read from. Results are
+	// one-to-one, in order, with the coordinates passed to the reader.
+	Coordinate RealtimeCoordinate
+	Status     CandleBatchStatus
+	Bars       []MinuteBar
 }
 
-// BatchCandlesBounded returns exactly one result for every input code and never
-// performs an unbounded LRANGE. `maxBars+1` is deliberate: the extra row proves
-// whether returning the list would violate the declared cap.
-func (c *Client) BatchCandlesBounded(ctx context.Context, codes []string, maxBars int) []CandleBatchReadResult {
-	results := make([]CandleBatchReadResult, len(codes))
+// BatchCandlesBounded returns exactly one result for every input coordinate and
+// never performs an unbounded LRANGE. Each coordinate names one physical
+// series (`md:candle:{market}:{listing}:{symbol}:{feed_axis}:1m`, the key the
+// feed writes), so the same symbol on another axis is never read in its place.
+// `maxBars+1` is deliberate: the extra row proves whether returning the list
+// would violate the declared cap.
+func (c *Client) BatchCandlesBounded(ctx context.Context, coords []RealtimeCoordinate, maxBars int) []CandleBatchReadResult {
+	results := make([]CandleBatchReadResult, len(coords))
+	keys := make([]string, len(coords))
+	for i, coord := range coords {
+		code := strings.ToUpper(strings.TrimSpace(coord.Symbol))
+		results[i] = CandleBatchReadResult{Code: code, Coordinate: coord}
+		key, err := coord.CandleKey()
+		if err != nil {
+			results[i].Status = CandleBatchInvalidCode
+			continue
+		}
+		keys[i] = key
+	}
 	if c == nil || c.rdb == nil || maxBars <= 0 {
-		for i, code := range codes {
-			results[i] = CandleBatchReadResult{Code: code, Status: CandleBatchRedisError}
+		for i := range coords {
+			if keys[i] != "" {
+				results[i].Status = CandleBatchRedisError
+			}
 		}
 		return results
 	}
 	pipe := c.rdb.Pipeline()
-	cmds := make([]*redis.StringSliceCmd, len(codes))
-	for i, code := range codes {
+	cmds := make([]*redis.StringSliceCmd, len(coords))
+	for i := range coords {
+		if keys[i] == "" {
+			continue
+		}
 		// newest-last list: read only the newest maxBars+1 rows.
-		cmds[i] = pipe.LRange(ctx, "md:candle:"+code+":1m", int64(-maxBars-1), -1)
+		cmds[i] = pipe.LRange(ctx, keys[i], int64(-maxBars-1), -1)
 	}
-	_, _ = pipe.Exec(ctx) // command errors are classified per code below.
-	for i, code := range codes {
-		result := CandleBatchReadResult{Code: code}
+	_, _ = pipe.Exec(ctx) // command errors are classified per coordinate below.
+	for i := range coords {
+		if keys[i] == "" {
+			continue
+		}
+		result := results[i]
 		rows, err := cmds[i].Result()
 		if err != nil && err != redis.Nil {
 			result.Status = CandleBatchRedisError

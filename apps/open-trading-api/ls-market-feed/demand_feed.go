@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"path/filepath"
 	"strconv"
@@ -57,19 +58,81 @@ type demandState struct {
 	pendingRemovals atomic.Int64
 	pendingMoves    atomic.Int64
 	registrations   atomic.Int64
+	// lastBot is the last bot demand file that parsed as valid. While the file
+	// cannot be trusted the plan keeps using it, never an empty demand
+	// (guarded by mu). botState/botError publish which of the two is in force.
+	lastBot  botDemand
+	botError string
+	// unserved are valid schema-2 tuples this feed's axis cannot carry.
+	unserved []demandRow
+	// overflowTuples are the schema-2 tuples behind overflowIDs (guarded by mu).
+	overflowTuples []demandTuple
 }
 
 func (f *Feed) loadDemandInputs() demandInputs {
-	botDomestic, botOverseas, live := LoadBotDemand(f.cfg.BotDemandPath)
+	bot := f.currentBotDemand()
 	return demandInputs{
 		watchDomestic: LoadDomesticWatchlistCodes(f.cfg.WatchlistRoot),
 		watchOverseas: LoadOverseasWatchlistSymbols(f.cfg.WatchlistRoot),
-		botDomestic:   botDomestic,
-		botOverseas:   botOverseas,
-		botLive:       live,
+		botDomestic:   bot.Domestic,
+		botOverseas:   bot.Overseas,
+		botLive:       bot.Live,
+		v2:            bot.V2,
 		pins:          LoadAssignments(f.cfg.AssignmentPath),
 		desk:          LoadDeskOrderbookDemand(f.cfg.DeskDemandPath, time.Now()),
 	}
+}
+
+// currentBotDemand reads the bot demand file. A valid file replaces the kept
+// demand (a valid empty `symbols: []` included, which is the only way the bot's
+// subscriptions are released); a file that cannot be trusted leaves the last
+// valid demand in force and is reported as unavailable.
+func (f *Feed) currentBotDemand() botDemand {
+	demand, err := ReadBotDemand(f.cfg.BotDemandPath)
+	f.demand.mu.Lock()
+	defer f.demand.mu.Unlock()
+	if err == nil {
+		served, unserved := demand.servedBy(f.cfg.FeedMode)
+		f.demand.lastBot = served
+		f.demand.unserved = unserved
+		f.demand.botError = ""
+		if len(unserved) > 0 {
+			log.Printf("bot demand: %d required tuple(s) read an axis this feed (%s) does not carry: %s", len(unserved), f.cfg.FeedMode, unservedTuples(unserved))
+		}
+		return served
+	}
+	if message := err.Error(); message != f.demand.botError {
+		log.Printf("bot demand %s: %s; keeping the last valid demand (%d symbols)",
+			f.cfg.BotDemandPath, message, len(f.demand.lastBot.Domestic)+len(f.demand.lastBot.Overseas))
+		f.demand.botError = message
+	}
+	if f.demand.lastBot.Live == nil {
+		return botDemand{Live: map[string]bool{}}
+	}
+	return f.demand.lastBot
+}
+
+func unservedTuples(rows []demandRow) string {
+	out := make([]string, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.Tuple.String())
+	}
+	return strings.Join(out, " ")
+}
+
+// overflowTupleList maps overflow identities back to their schema-2 tuples.
+func overflowTupleList(in demandInputs, ids []string) []demandTuple {
+	wanted := map[string]bool{}
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	out := []demandTuple{}
+	for _, row := range in.v2 {
+		if wanted[row.ID] {
+			out = append(out, row.Tuple)
+		}
+	}
+	return out
 }
 
 func (f *Feed) recordDemandPlan(lookup demandLookup, in demandInputs, plan demandPlan, systemRegistrations int, keys []feedKeyStatus, specs []sessionSpec) {
@@ -84,6 +147,7 @@ func (f *Feed) recordDemandPlan(lookup demandLookup, in demandInputs, plan deman
 	f.demand.overflow.Store(int64(len(plan.Overflow)))
 	f.demand.mu.Lock()
 	f.demand.overflowIDs = append([]string(nil), plan.Overflow...)
+	f.demand.overflowTuples = overflowTupleList(in, plan.Overflow)
 	f.demand.mu.Unlock()
 	f.storeUnknown(plan, lookup)
 	f.demand.pendingRemovals.Store(0)
@@ -115,6 +179,9 @@ func (f *Feed) recordDemandPlan(lookup demandLookup, in demandInputs, plan deman
 	if len(plan.Unknown) > 0 {
 		log.Printf("demand: code(s) absent from the KRX master or the US manifest (loaded=%v) are skipped: %v",
 			lookup.manifestLoaded, plan.Unknown)
+	}
+	if len(plan.Conflicts) > 0 {
+		log.Printf("demand: confirmed listing disagrees with the master, not subscribed: %v", plan.Conflicts)
 	}
 	if len(plan.PinnedMissed) > 0 {
 		log.Printf("demand: pinned symbol(s) placed on another key because the pinned key has no room, no session, or does not carry that market: %v", plan.PinnedMissed)
@@ -298,6 +365,7 @@ func (f *Feed) applyDemandChange(in demandInputs) (added, pending, removals int)
 	f.demand.overflow.Store(int64(pending))
 	f.demand.mu.Lock()
 	f.demand.overflowIDs = pendingIDs
+	f.demand.overflowTuples = overflowTupleList(in, pendingIDs)
 	f.demand.mu.Unlock()
 	f.storeUnknown(plan, lookup)
 	f.demand.pendingRemovals.Store(0)
@@ -618,6 +686,27 @@ func (f *Feed) demandStatus() map[string]string {
 	f.demand.mu.Lock()
 	listed := f.demand.overflowIDs
 	overflow, _ := json.Marshal(append([]string{}, listed...))
+	tuples, _ := json.Marshal(append([]demandTuple{}, f.demand.overflowTuples...))
+	// ok = every required tuple is planned. unavailable = the file cannot be
+	// trusted (last valid demand kept). session_axis_unavailable = valid demand
+	// this feed's axis cannot serve; those tuples are listed with the reason.
+	botState, botError := "ok", f.demand.botError
+	type unservedReport struct {
+		Reason string      `json:"reason"`
+		Tuple  demandTuple `json:"tuple"`
+	}
+	unservedList := []unservedReport{}
+	for _, row := range f.demand.unserved {
+		unservedList = append(unservedList, unservedReport{Reason: reasonSessionAxisUnavailable, Tuple: row.Tuple})
+	}
+	unserved, _ := json.Marshal(unservedList)
+	switch {
+	case botError != "":
+		botState = "unavailable"
+	case len(unservedList) > 0:
+		botState = reasonSessionAxisUnavailable
+		botError = fmt.Sprintf("%d required tuple(s) read an axis the feed (%s) does not carry", len(unservedList), f.cfg.FeedMode)
+	}
 	f.demand.mu.Unlock()
 	// Before the first plan (startup retry, LS token/list failure) the manifest has
 	// not been read: publish "" (unknown, also overwrites a previous run's value in
@@ -642,5 +731,9 @@ func (f *Feed) demandStatus() map[string]string {
 		"keys":                          string(keys),
 		"demand_overflow_list":          string(overflow),
 		"demand_overflow_list_complete": "true",
+		"demand_overflow_tuples":        string(tuples),
+		"bot_demand_state":              botState,
+		"demand_unserved_tuples":        string(unserved),
+		"bot_demand_error":              botError,
 	}
 }

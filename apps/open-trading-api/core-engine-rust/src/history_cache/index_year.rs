@@ -19,8 +19,25 @@ pub(crate) fn visible_at(ts: i64) -> i64 {
         .unwrap_or(i64::MAX)
 }
 
+/// Market-local (year, month) of `as_of`. The same function serves every market;
+/// only the time zone input differs, so a month never starts at UTC midnight.
+fn local_year_month(as_of: DateTime<Utc>, zone: chrono_tz::Tz) -> (i32, u32) {
+    let local = as_of.with_timezone(&zone);
+    (local.year(), local.month())
+}
+
+fn market_zone(key: &Key) -> chrono_tz::Tz {
+    if key.market == "kr" { chrono_tz::Asia::Seoul } else { chrono_tz::America::New_York }
+}
+
 /// Only valid received months contribute; missing months/years are not prices.
-fn received_years(rows: &[Candle]) -> Result<Vec<Candle>, String> {
+/// Each year also reports how many of its expected months were not received:
+/// January..December, or ..the market-local current month for the current year.
+/// The request carries no evidence of when a series began (listing, index start,
+/// provider start), so months before the first received month are reported as
+/// missing rather than assumed to be a legitimate start; a partial year is never
+/// presented as a complete one.
+fn received_years(rows: &[Candle], now: (i32, u32)) -> Result<Vec<(Candle, u32)>, String> {
     let mut years: BTreeMap<i32, BTreeMap<u32, &Candle>> = BTreeMap::new();
     for row in rows {
         let Some(date) = DateTime::from_timestamp(row.ts, 0) else {
@@ -39,7 +56,9 @@ fn received_years(rows: &[Candle]) -> Result<Vec<Candle>, String> {
     for (year, months) in years {
         let traded: Vec<_> = months.values().filter(|c| c.volume > 0.0).collect();
         let last_close = months.values().next_back().unwrap().close;
-        result.push(Candle::new(
+        let expected = if year == now.0 { now.1 } else { 12 };
+        let missing = (1..=expected).filter(|m| !months.contains_key(m)).count() as u32;
+        result.push((Candle::new(
             Utc.with_ymd_and_hms(year, 1, 1, 0, 0, 0).single()
                 .ok_or("YEAR_PRICE_INVALID: invalid year label")?.timestamp(),
             traded.first().map_or(last_close, |c| c.open),
@@ -47,7 +66,7 @@ fn received_years(rows: &[Candle]) -> Result<Vec<Candle>, String> {
             traded.iter().map(|c| c.low).reduce(f64::min).unwrap_or(last_close),
             traded.last().map_or(last_close, |c| c.close),
             months.values().map(|c| c.volume).sum(),
-        ));
+        ), missing));
     }
     Ok(result)
 }
@@ -68,6 +87,8 @@ pub(super) async fn read<P: provider::Provider>(request: &Request, p: &mut P) ->
         }
     };
     response.provider_calls = calls;
+    let row_received = batch.row_received.clone();
+    let batch_received_at = batch.received_at;
     let attributed = batch.confirmed_index_months.is_some();
     let rows: Vec<_> = match batch.confirmed_index_months {
         Some((_, rows)) => rows,
@@ -77,14 +98,37 @@ pub(super) async fn read<P: provider::Provider>(request: &Request, p: &mut P) ->
             .is_none_or(|d| (request.from.year()..=request.to.year()).contains(&d.year()))
     }).collect();
     if !attributed { response.source = "legacy_unattributed".into(); }
-    let candles = match received_years(&rows) {
+    let candles = match received_years(&rows, local_year_month(request.as_of, market_zone(&request.key))) {
         Ok(candles) => candles,
         Err(error) => return Ok(response.fail(Health::Unverified, &error)),
     };
-    response.bars = candles.into_iter().map(|candle| observed_bar(request, candle)).collect::<Result<_>>()?;
+    let missing: BTreeMap<i64, u32> = candles.iter().map(|(c, m)| (c.ts, *m)).collect();
+    response.bars = candles.into_iter().map(|(candle, _)| observed_bar(request, candle).map(|mut bar| { bar.provider_received = true; bar })).collect::<Result<_>>()?;
+    // The newest year's value is aggregated from its months: it was last determined
+    // when the latest of ITS month rows arrived. Pages carrying only other years (even
+    // if they finish later) do not count, and a month without receipt evidence leaves
+    // the time unstated.
+    if let Some(bar) = response.bars.last() {
+        let year = DateTime::from_timestamp(bar.candle.ts, 0).map(|d| d.year());
+        let months: Vec<i64> = rows.iter().map(|c| c.ts)
+            .filter(|ts| DateTime::from_timestamp(*ts, 0).map(|d| d.year()) == year).collect();
+        let times: Vec<DateTime<Utc>> = months.iter()
+            .filter_map(|ts| row_received.get(ts).copied().or(if row_received.is_empty() { batch_received_at } else { None }))
+            .collect();
+        if !months.is_empty() && times.len() == months.len() {
+            if let Some(at) = times.into_iter().max() {
+                response.latest_received = Some(LatestReceived { ts: bar.candle.ts, at });
+            }
+        }
+    }
     response.last_required_closed_ts = response.bars.iter().rev()
         .find(|b| b.state == PeriodState::Closed).map(|b| b.candle.ts);
-    response.continuity = response.bars.iter().map(|b| Continuity { ts: b.candle.ts, state: Health::Healthy }).collect();
+    // A year built from fewer months than expected stays visible (received rows are
+    // never dropped) but its slot is Gap, so consumers can label it a partial value.
+    response.continuity = response.bars.iter().map(|b| Continuity {
+        ts: b.candle.ts,
+        state: if missing.get(&b.candle.ts).copied().unwrap_or(0) > 0 { Health::Gap } else { Health::Healthy },
+    }).collect();
     response.continuity_from = None;
     response.health = Health::Healthy;
     if response.bars.iter().filter(|b| b.state == PeriodState::Closed).count() < request.min_bars {

@@ -178,6 +178,18 @@ export type IndexTimeframe = "intraday" | "D" | "W" | "M" | "Y";
 
 export type DailyPoint = IndexChartPoint & { date: string };
 
+/**
+ * 두 시장이 같은 모양(확정 봉 목록 + 형성 중 봉)으로 이 함수에 들어온다.
+ * 형성 중 봉은 forming 으로 표시해 화면에서 확정 봉과 구분하고, 같은 시각의 확정 봉이 있으면 확정 봉이 이긴다.
+ */
+function joinPeriodSeries(closed: DailyPoint[], forming: DailyPoint[]): DailyPoint[] {
+  const closedTs = new Set(closed.map(point => point.timestamp));
+  return normalizeTimeline(
+    [...closed, ...forming.filter(point => !closedTs.has(point.timestamp)).map(point => ({ ...point, forming: true }))],
+    point => point.timestamp,
+  );
+}
+
 export type SectorRow = {
   code: string;
   name: string;
@@ -278,6 +290,14 @@ type StoreIndexSeriesResponse = {
   source?: string;
   candles?: StoreIndexCandle[];
   display_bars?: StoreIndexCandle[];
+  /** 기간봉 응답에서 아직 확정되지 않은 봉(candles 에도 들어 있다) — 확정 봉과 구분해 그린다. */
+  forming_bars?: StoreIndexCandle[];
+  /** 게이트웨이가 마지막으로 확인한 시각(RFC3339). 조회 실패 응답은 이 시각의 봉을 보여 준다. */
+  observed_at?: string;
+  /** 게이트웨이가 코어에서 받은 캐시 상태. query_failed 이면 갱신이 실패한 채 보여 주는 값이다. */
+  cache_health?: string;
+  /** 받은 월봉이 모자라 부분값으로 만든 연도들. */
+  partial_periods?: string[];
   series_status?: string;
   stale?: boolean;
   stale_reason?: string;
@@ -285,12 +305,14 @@ type StoreIndexSeriesResponse = {
   unavailable_reason?: string;
 };
 
+const INDEX_FAILURE_NOTICE = "조회 실패 · 마지막 확인";
+
 async function fetchStoreOverseasIndexSeries(
   code: string,
   timeframe: string,
   count: number,
   window?: { from: string; to: string },
-): Promise<{ candles: StoreIndexCandle[]; stale: boolean; reason?: string }> {
+): Promise<{ candles: StoreIndexCandle[]; formingTs: Set<number>; stale: boolean; reason?: string }> {
   const noData = timeframe.endsWith("m") ? "공급사 분봉 미제공 · 일봉을 선택하세요" : "데이터 없음";
   const params = new URLSearchParams({ timeframe, count: String(count) });
   if (window) { params.set("from", window.from); params.set("to", window.to); }
@@ -315,7 +337,20 @@ async function fetchStoreOverseasIndexSeries(
     const field = (key: string) => { const n = row[key]; if (typeof n !== "number" || !Number.isFinite(n)) throw dataError(key); return n; };
     return { ts, value: field("close"), open: field("open"), high: field("high"), low: field("low"), close: field("close"), volume: field("volume") };
   });
-  return { candles: normalizeTimeline(points, point => point.ts), stale: response.stale === true, reason: response.stale_reason ?? response.unavailable_reason };
+  const formingTs = new Set((Array.isArray(response.forming_bars) ? response.forming_bars : []).map(raw => epochSeconds(asRecord(raw)?.ts)));
+  // 공개 상태(마지막 확인 시각·부분값)는 구조화된 필드에서 고정 문구로 만든다 — 서버 원문 사유를 쓰지 않는다.
+  const notices: string[] = [];
+  if (response.unavailable === true || response.cache_health === "query_failed") {
+    // 실패 표시: 마지막 확인 시각을 아는 경우만 그 시각, 모르면 시각 미상(지어내지 않는다).
+    const at = typeof response.observed_at === "string" && response.observed_at ? response.observed_at : "시각 미상";
+    notices.push(`${INDEX_FAILURE_NOTICE} ${at}`);
+  }
+  const partial = Array.isArray(response.partial_periods) ? response.partial_periods.filter(year => /^\d{4}$/.test(String(year))) : [];
+  if (partial.length) notices.push(`연봉 ${partial.join("·")} 은(는) 받은 월봉만으로 만든 부분값입니다(일부 월 누락)`);
+  return {
+    candles: normalizeTimeline(points, point => point.ts), formingTs, stale: response.stale === true,
+    reason: notices.length ? notices.join(" · ") : response.stale_reason ?? response.unavailable_reason,
+  };
 }
 
 function storeIntradayIndexPoint(candle: StoreIndexCandle): IndexChartPoint {
@@ -332,7 +367,7 @@ function storeIntradayIndexPoint(candle: StoreIndexCandle): IndexChartPoint {
   };
 }
 
-function storeDailyIndexPoint(candle: StoreIndexCandle): DailyPoint {
+function storeDailyIndexPoint(candle: StoreIndexCandle, forming = false): DailyPoint {
   const date = new Date(candle.ts * 1000)
     .toISOString()
     .slice(0, 10)
@@ -347,6 +382,7 @@ function storeDailyIndexPoint(candle: StoreIndexCandle): DailyPoint {
     low: candle.low,
     close: candle.close,
     volume: candle.volume,
+    ...(forming ? { forming: true } : {}),
   };
 }
 
@@ -520,15 +556,36 @@ async function fetchDomesticDailyWindow(
     FID_INPUT_DATE_2: end,
     FID_PERIOD_DIV_CODE: period,
     mode,
+  }).catch((error: unknown) => {
+    // 확정 봉이 없어 조회 불가로 답해도 받은 형성 중 봉은 화면에 남긴다.
+    const forming = asRecord(asRecord(error)?.payload)?.forming_bars;
+    if (!Array.isArray(forming) || forming.length === 0) throw error;
+    const points = joinPeriodSeries([], forming.map(value => {
+      const row = asRecord(value);
+      if (!row || Array.isArray(value)) throw dataError("차트 행 형식");
+      const date = row.stck_bsop_date;
+      return { ...domesticPoint(row, dateEpoch(date), String(date)), date: String(date) };
+    }));
+    throw new IndexSeriesUnavailable("지수 조회 실패", points);
   });
   if (hasEnvelopeError(response))
     throw new Error("기간별 지수 데이터를 가져오지 못했습니다.");
   const metadata = unwrapEnvelopeData(response);
-  const points = normalizeTimeline(envelopeRows(response, true).map(row => {
+  const dailyPoint = (row: Row): DailyPoint => {
     const date = row.stck_bsop_date;
     const point = domesticPoint(row, dateEpoch(date), String(date));
     return { ...point, date: String(date) };
-  }), point => point.timestamp);
+  };
+  // 국내는 확정 봉이 output2, 형성 중 봉이 forming_bars 로 따로 온다(확정 output2 만 공식 입력).
+  const formingRows = Array.isArray(metadata?.forming_bars) ? metadata.forming_bars : [];
+  const points = joinPeriodSeries(
+    envelopeRows(response, true).map(dailyPoint),
+    formingRows.map(value => {
+      const row = asRecord(value);
+      if (!row || Array.isArray(value)) throw dataError("차트 행 형식");
+      return dailyPoint(row);
+    }),
+  );
   if (metadata?.freshness === "stale" || metadata?.freshness === "unavailable") {
     throw new IndexSeriesUnavailable(
       typeof metadata.stale_reason === "string"
@@ -560,8 +617,13 @@ async function fetchOverseasDailyWindow(
 ): Promise<DailyPoint[]> {
   const timeframe = period === "D" ? "1d" : period === "W" ? "1w" : period === "Y" ? "1y" : "1mo";
   const stored = await fetchStoreOverseasIndexSeries(code, timeframe, count, window);
-  if (stored.stale) throw new IndexSeriesUnavailable(stored.reason || "해외 지수 기간봉 조회 실패", stored.candles.map(storeDailyIndexPoint));
-  return stored.candles.map(storeDailyIndexPoint);
+  // 해외는 확정·형성 봉이 candles 에 함께 오고 forming_bars 가 어느 것이 형성 중인지 알려 준다.
+  const points = joinPeriodSeries(
+    stored.candles.filter(candle => !stored.formingTs.has(candle.ts)).map(candle => storeDailyIndexPoint(candle)),
+    stored.candles.filter(candle => stored.formingTs.has(candle.ts)).map(candle => storeDailyIndexPoint(candle)),
+  );
+  if (stored.stale) throw new IndexSeriesUnavailable(stored.reason || "해외 지수 기간봉 조회 실패", points);
+  return points;
 }
 
 /**

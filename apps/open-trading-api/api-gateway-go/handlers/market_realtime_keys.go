@@ -321,9 +321,16 @@ func marketRealtimeKeys(d *Deps) fiber.Handler {
 		}
 		// Unknown (field absent, empty before the feed's first plan) is omitted,
 		// never sent as "" which a reader could mistake for 0 / false.
-		for _, field := range []string{"demand_unknown_overseas", "us_manifest_loaded"} {
+		for _, field := range []string{"demand_unknown_overseas", "us_manifest_loaded", "bot_demand_state", "bot_demand_error"} {
 			if value := strings.TrimSpace(status[field]); value != "" {
 				demand[field] = value
+			}
+		}
+		// The feed's schema-2 tuple lists (overflow, and required tuples its axis
+		// cannot carry) are JSON; a value that is not valid JSON is left out.
+		for _, field := range []string{"demand_overflow_tuples", "demand_unserved_tuples"} {
+			if raw := strings.TrimSpace(status[field]); raw != "" && json.Valid([]byte(raw)) {
+				demand[field] = json.RawMessage(raw)
 			}
 		}
 		overflow := []string{}
