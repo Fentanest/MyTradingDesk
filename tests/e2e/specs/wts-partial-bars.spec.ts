@@ -35,7 +35,7 @@ test("KR acquisition keeps zero-volume raw bars, MA5 and '-' for zero-volume and
   test.setTimeout(120_000);
   const start = Date.parse("2026-11-04T00:00:00Z") / 1000, end = start + 600;
   await page.route("**/auth/status", r => r.fulfill({ json: { configured: true, authenticated: true } }));
-  await page.route("**/api/markets/watchlists/domestic", r => r.fulfill({ json: { data: { configured: true, entries: [{ code: "005930", name: "삼성전자", exchange: "kospi" }] } } }));
+  await page.route("**/api/markets/watchlists/domestic", r => r.fulfill({ json: { data: { configured: true, entries: [{ code: "005930", name: "삼성전자", exchange: "kospi", symbol_verified: true }] } } }));
   await page.route("**/api/markets/realtime/minute-candles/cancel", r => r.fulfill({ json: { state: "cancelled", gate_closed: true, core_ack: true } }));
   await page.route("**/api/markets/realtime/minute-candles/*", r => {
     if (new URL(r.request().url()).searchParams.get("window") === "today") return r.fallback();
@@ -66,7 +66,6 @@ test("KR acquisition keeps zero-volume raw bars, MA5 and '-' for zero-volume and
 });
 
 test("US failed acquisition keeps received bars and MA5; zero-volume and omitted minutes show '-'", async ({ page, isMobile }) => {
-  test.skip(isMobile, "데스크톱 차트 조작 fixture — 모바일 상세 열기 없음");
   test.setTimeout(120_000);
   const first = Date.parse("2026-09-09T13:30:00Z") / 1000, end = first + 600, date = "2026-09-09";
   const sessionDoc = (session: string) => { const regular = session === "regular";
@@ -107,6 +106,7 @@ test("US failed acquisition keeps received bars and MA5; zero-volume and omitted
     return r.fulfill({ json: period.endsWith("m") ? { ...f, period } : { ...f, period, candles: [], count: 0, desk_chart: null, chart_observation: null, chart_acquisition: undefined } });
   });
   await page.goto(base + usPath);
+  if (isMobile) { await page.locator("button[data-desk-symbol]").first().click(); await expect(page.getByTestId("desk-mobile-symbol")).toBeVisible(); }
   await page.locator('[data-desk-timeframe-option="1m"]').click();
   const chart = page.locator('[data-desk-chart-code="AAPL"][data-desk-chart-timeframe="1m"]');
   await expect.poll(async () => Number(await chart.getAttribute("data-desk-chart-count"))).toBe(8);
@@ -123,7 +123,7 @@ test("older history keeps loading when the server still reports calendar_unverif
   const start = Date.parse("2026-11-04T00:00:00Z") / 1000;
   let olderCalls = 0;
   await page.route("**/auth/status", r => r.fulfill({ json: { configured: true, authenticated: true } }));
-  await page.route("**/api/markets/watchlists/domestic", r => r.fulfill({ json: { data: { configured: true, entries: [{ code: "005930", name: "삼성전자", exchange: "kospi" }] } } }));
+  await page.route("**/api/markets/watchlists/domestic", r => r.fulfill({ json: { data: { configured: true, entries: [{ code: "005930", name: "삼성전자", exchange: "kospi", symbol_verified: true }] } } }));
   await page.route("**/api/markets/realtime/minute-candles/cancel", r => r.fulfill({ json: { state: "cancelled", gate_closed: true, core_ack: true } }));
   await page.route("**/api/markets/realtime/daily-candles/*", r => {
     const u = new URL(r.request().url());
@@ -151,7 +151,6 @@ test("older history keeps loading when the server still reports calendar_unverif
 });
 
 test("a late response for a previous symbol never replaces the selected symbol's chart", async ({ page, isMobile }) => {
-  test.skip(isMobile, "데스크톱 차트 조작 fixture — 모바일 상세 열기 없음");
   test.setTimeout(120_000);
   const start = Date.parse("2026-11-04T00:00:00Z") / 1000, end = start + 600;
   let release!: () => void;
@@ -159,7 +158,7 @@ test("a late response for a previous symbol never replaces the selected symbol's
   const served: string[] = [];
   await page.route("**/auth/status", r => r.fulfill({ json: { configured: true, authenticated: true } }));
   await page.route("**/api/markets/watchlists/domestic", r => r.fulfill({ json: { data: { configured: true, entries: [
-    { code: "005930", name: "삼성전자", exchange: "kospi" }, { code: "000660", name: "SK하이닉스", exchange: "kospi" }] } } }));
+    { code: "005930", name: "삼성전자", exchange: "kospi", symbol_verified: true }, { code: "000660", name: "SK하이닉스", exchange: "kospi", symbol_verified: true }] } } }));
   await page.route("**/api/markets/realtime/minute-candles/cancel", r => r.fulfill({ json: { state: "cancelled", gate_closed: true, core_ack: true } }));
   await page.route("**/api/markets/realtime/minute-candles/*", async r => {
     const u = new URL(r.request().url());
@@ -177,6 +176,8 @@ test("a late response for a previous symbol never replaces the selected symbol's
   await page.goto(base + krPath);
   await page.locator('[data-desk-symbol="005930"]').click();
   await page.locator('[data-desk-timeframe-option="1m"]').click();
+  // 모바일: 상세에서 목록으로 돌아가 다른 종목을 고른다(이전 종목의 응답은 아직 대기 중).
+  if (isMobile) await page.getByRole("button", { name: "관심 종목으로 돌아가기" }).click();
   await page.locator('[data-desk-symbol="000660"]').click();
   const second = page.locator('[data-desk-chart-code="000660"][data-desk-chart-timeframe="1m"]');
   await expect.poll(async () => Number(await second.getAttribute("data-desk-chart-count"))).toBeGreaterThan(0);
@@ -221,7 +222,7 @@ test("E-13 received ticks open a new minute and HTTP replaces it without rewriti
   let authoritative = false, reads = 0;
   const original = [0, 1].map(i => ({ ts: first + i * 60, o: 100 + i, h: 103 + i, l: 99 + i, c: 102 + i, v: 5 + i, finality: "final" }));
   await page.route("**/auth/status", r => r.fulfill({ json: { configured: true, authenticated: true } }));
-  await page.route("**/api/markets/watchlists/domestic", r => r.fulfill({ json: { data: { configured: true, entries: [{ code: "005930", name: "삼성전자", exchange: "kospi" }] } } }));
+  await page.route("**/api/markets/watchlists/domestic", r => r.fulfill({ json: { data: { configured: true, entries: [{ code: "005930", name: "삼성전자", exchange: "kospi", symbol_verified: true }] } } }));
   await page.route("**/api/markets/realtime/minute-candles/cancel", r => r.fulfill({ json: { state: "cancelled", gate_closed: true, core_ack: true } }));
   await page.route("**/api/markets/realtime/minute-candles/*", r => {
     const u = new URL(r.request().url());

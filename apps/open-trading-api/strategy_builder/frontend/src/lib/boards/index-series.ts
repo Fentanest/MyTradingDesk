@@ -10,7 +10,7 @@ export type IndexChartPoint = {
   /** 아직 확정되지 않은 진행 중 기간 봉(공급자가 준 실제 관측). 확정 봉과 화면에서 구분한다. */
   forming?: boolean;
 };
-/** Automatic series readers reject; the board alone may display these points. */
+/** Retains received points with a notice and indicates whether the latest data is fresh. */
 export class IndexSeriesUnavailable extends Error {
   constructor(message: string, public readonly displayPoints: IndexChartPoint[], public readonly latestFresh = false) { super(message); }
 }

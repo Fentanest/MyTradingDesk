@@ -1010,6 +1010,8 @@ test("fetchSparkSeed: 세션 권위가 없어도 마지막 기록을 조회한�
   assert.equal(trendCalls.length, 1);
   assert.deepEqual(result.seeds.AAPL.values, [100,101]);
   assert.equal(result.seeds.AAPL.date, "2026-08-07");
+  assert.equal(result.seeds.AAPL.session, "regular");
+  assert.equal(result.seeds.AAPL.endTs, 1786138230000);
   assert.equal(result.note, undefined);
 });
 

@@ -847,11 +847,10 @@ test("N15 B/C/F 세션 전환·closed/unknown·경계·공백 상태를 보존�
 
 
 test("N15 explicit manual past range survives the session data replacement", async ({ page, isMobile }, info) => {
-  test.skip(isMobile, "데스크톱 차트 범위 조작 fixture");
   await page.clock.install({ time: fixedNow });
   const state: MissingStateFixture = { mode: "transition-regular" };
   await installFixtures(page, [], state);
-  await openDesk(page, false);
+  await openDesk(page, Boolean(isMobile));
   await page.locator('[data-desk-timeframe-option="1m"]').click();
   const chart = page.locator('[data-desk-chart-code="AAPL"]');
   const canvas = page.locator("[data-desk-chart-canvas]");
@@ -877,7 +876,6 @@ test("N15 explicit manual past range survives the session data replacement", asy
 
 
 test("N15 symbol and timeframe changes keep the existing default window policy", async ({ page, isMobile }) => {
-  test.skip(isMobile, "데스크톱 차트 범위 조작 fixture");
   await page.clock.install({ time: fixedNow });
   await installFixtures(page, [], { mode: "transition-regular" });
   await page.route("**/api/markets/watchlists/overseas", route => route.fulfill(json({
@@ -885,7 +883,7 @@ test("N15 symbol and timeframe changes keep the existing default window policy",
       entries: ["AAPL", "IBM"].map(symbol => ({ symbol, name: symbol, exchange: "NAS",
         orderExchange: "NASD", productTypeCode: "512", realtimeKey: symbol })) },
   })));
-  await openDesk(page, false);
+  await openDesk(page, Boolean(isMobile));
   await page.locator('[data-desk-timeframe-option="1m"]').click();
   const input = page.getByLabel("최근 N봉만 표시");
   await expect(input).toHaveValue("6");
@@ -895,8 +893,13 @@ test("N15 symbol and timeframe changes keep the existing default window policy",
   await page.locator('[data-desk-timeframe-option="1m"]').click();
   await expect(input).toHaveValue("6");
   await input.fill("5"); await input.press("Enter"); await input.press("Tab");
-  await page.locator('button[data-desk-symbol="IBM"]').click();
+  // 모바일은 상세에서 목록으로 돌아가 종목을 다시 고른다.
+  const pickSymbol = async (symbol: string) => {
+    if (isMobile) await page.getByRole("button", { name: "관심 종목으로 돌아가기" }).click();
+    await page.locator(`button[data-desk-symbol="${symbol}"]`).click();
+  };
+  await pickSymbol("IBM");
   await expect(input).toHaveValue("6");
-  await page.locator('button[data-desk-symbol="AAPL"]').click();
+  await pickSymbol("AAPL");
   await expect(input).toHaveValue("6");
 });

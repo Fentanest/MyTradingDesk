@@ -12,7 +12,12 @@ const end = first + 6 * 60;
 const date = "2026-09-09";
 const json = (body: unknown) => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
 
-test.beforeEach(async ({ isMobile }) => { test.skip(isMobile, "데스크톱 차트 조작 fixture — 모바일 전용 스펙에서 검증"); });
+// 모바일은 목록에서 종목을 눌러 상세(차트)로 들어간다.
+async function enterDesk(page: import("@playwright/test").Page, isMobile: boolean) {
+  if (!isMobile) return;
+  await page.locator("button[data-desk-symbol]").first().click();
+  await expect(page.getByTestId("desk-mobile-symbol")).toBeVisible();
+}
 function completion(session: "daytime" | "premarket" | "regular" | "after") {
   const complete = session === "regular";
   return { session, trading_date: date, window_start: first, window_end: end,
@@ -68,7 +73,7 @@ function chartResponse(limit: number) {
 }
 
 
-for (const timeframe of ["1m","3m","60m"]) test(`US cold ${timeframe}: budget → pending → retry`, async ({page}) => {
+for (const timeframe of ["1m","3m","60m"]) test(`US cold ${timeframe}: budget → pending → retry`, async ({page,isMobile}) => {
   test.setTimeout(90_000);
   mkdirSync(output,{recursive:true});
   let selected=false, attempts=0, release=false;
@@ -93,6 +98,7 @@ for (const timeframe of ["1m","3m","60m"]) test(`US cold ${timeframe}: budget �
     return r.fulfill({json:{...f,period,desk_chart:{...f.desk_chart,request:{...f.desk_chart.request,period}}}});
   });
   await page.goto(gateway+"/trading/markets/overseas-stock");
+  await enterDesk(page,isMobile);
   await page.locator('[data-desk-timeframe-option="D"]').click();
   await expect(page.locator('[data-desk-chart-timeframe="D"]')).toBeAttached();
   selected=true;
@@ -120,14 +126,14 @@ for (const timeframe of ["1m","3m","60m"]) test(`US cold ${timeframe}: budget �
     // it; requiring another FIRSTWIN-limited query would require duplication.
     const expectedReads = ["/api/markets/overseas/candles/AAPL?period=1m&exchange=NAS&days=1&limit=20000&include_today=true&view=desk_all_sessions_v1&session=all"];
     await expect.poll(() => [...new Set(auxiliaryReads.map(read => read.url))].sort()).toEqual(expectedReads);
-    await page.getByRole("button", {name:"당일 3분봉",exact:true}).click();
+    await page.getByRole("button", {name:isMobile?"3분봉":"당일 3분봉",exact:true}).click();
     await expect(page.getByTestId("today-volume")).toHaveCount(2);
 
   }
   writeFileSync(path.join(output,`${timeframe}.json`),JSON.stringify({timeframe,phase:before?"before":"after",attempts,requests},null,2));
 });
 
-test("US pending stops at 60s; real failure stays a failure",async({page})=>{
+test("US pending stops at 60s; real failure stays a failure",async({page,isMobile})=>{
   test.skip(before,"candidate behavior");
   let attempts=0, fail=false;
   await page.clock.install();
@@ -139,6 +145,7 @@ test("US pending stops at 60s; real failure stays a failure",async({page})=>{
     return r.fulfill(fail?{status:502,json:{error:"조회 실패",empty_kind:"query_failed",candles:[]}}:{status:202,json:{empty_kind:"history_backfill",candles:[]}});
   });
   await page.goto(gateway+"/trading/markets/overseas-stock");
+  await enterDesk(page,isMobile);
   await page.locator('[data-desk-timeframe-option="60m"]').click();
   const empty=page.locator('[data-desk-chart-empty]');
   await expect(empty).toContainText("과거 봉 채우는 중");
