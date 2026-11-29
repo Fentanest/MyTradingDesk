@@ -934,12 +934,22 @@ async fn execute_strategy_at(
                                     "timestamp": crate::util::now_kst_naive().format("%H:%M:%S").to_string(),
                                 }));
                         }
-                        match history::preview_visibility(
-                            &state.data_root, code, selected_session, now, plan, &candles, &series_context,
-                        ).and_then(|(decisions, visible)| graph_runtime::replay::replay_execute_preview_with_visibility(
-                            plan, code, &candles, Some(&series_context), Some((&decisions, &visible)),
-                        )) {
+                        let preview = async {
+                            let (decisions, visible) = history::preview_visibility(
+                                &state.data_root, code, selected_session, now, plan, &candles, &series_context,
+                            )?;
+                            let subbars = history::preview_subbars(&state, code, selected_session, now, plan, &signal_timeframe).await?;
+                            let forming = history::preview_forming_rows(&state.data_root, code, selected_session,
+                                plan, &candles, &decisions, &series_context, &subbars)?;
+                            graph_runtime::replay::replay_execute_preview_with_visibility(
+                                plan, code, &candles, Some(&series_context), Some((&decisions, &visible)), Some(&forming),
+                            )
+                        }.await;
+                        match preview {
                             Ok(preview) => {
+                                if let Some(warning) = preview.forming_warning {
+                                    warnings.push(format!("{code}: {warning}"));
+                                }
                                 logs.push(json!({
                                 "type": "info",
                                 "message": format!(

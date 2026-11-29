@@ -93,7 +93,7 @@ fn run(
         "005930",
         &candles,
         Some(&original),
-        Some((&decisions, &visible)),
+        Some((&decisions, &visible)), None,
     )
     .map(|result| result.simulated_orders)
 }
@@ -320,6 +320,43 @@ fn forming_daily_cannot_see_final_close_at_1000_b1() {
 }
 
 #[test]
+fn r17_u3_historical_forming_missing_vs_present_subbars() {
+    use crate::watch_bot::history::{preview_forming_rows, preview_visibility};
+    let root = fixture("r17-forming");
+    let source = RuntimeSeriesRef::new("kospi", "1d");
+    let mut graph = plan("kospi", "1d", true, 0);
+    graph.nodes.get_mut("legacy_entry_condition_1").unwrap().data
+        .insert("candle_reference".into(), serde_json::json!("forming"));
+    let original = RuntimeSeriesContext { base_timeframe: "15m".into(), series: HashMap::from([
+        (source.clone(), vec![bar(day("2026-10-01"), 90.), bar(day("2026-10-02"), 400.)]),
+    ]), ..Default::default() };
+    let base = [bar(ts("2026-10-02T10:00:00+09:00"), 50.), bar(ts("2026-10-02T10:15:00+09:00"), 50.)];
+    let (decisions, visible) = preview_visibility(root.to_str().unwrap(), "005930", "J",
+        "2026-10-02T12:00:00Z".parse().unwrap(), &graph, &base, &original).unwrap();
+    let run = |subbars| {
+        let samples = preview_forming_rows(root.to_str().unwrap(), "005930", "J", &graph,
+            &base, &decisions, &original, &subbars).unwrap();
+        let result = replay_execute_preview_with_visibility(&graph, "005930", &base, Some(&original),
+            Some((&decisions, &visible)), Some(&samples)).unwrap();
+        (samples, result)
+    };
+    let (samples, missing) = run(HashMap::new());
+    assert_eq!(samples[&source], [None, None]);
+    assert_eq!(missing.simulated_orders, 0);
+    assert_eq!(missing.forming_warning.into_iter().count(), 1);
+    let (samples, present) = run(HashMap::from([("kospi".into(), vec![
+        bar(ts("2026-10-02T10:10:00+09:00"), 160.),
+        bar(ts("2026-10-02T10:20:00+09:00"), 170.),
+        bar(ts("2026-10-02T15:00:00+09:00"), 350.),
+    ])]));
+    assert_eq!(samples[&source].iter().map(|row| row.unwrap().close).collect::<Vec<_>>(), [160.,170.]);
+    assert_eq!(present.simulated_orders, 1);
+    assert!(present.forming_warning.is_none());
+    assert_eq!(original.series[&source][1].close, 400.);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn preview_keeps_original_evaluation_time_b2() {
     use crate::graph_runtime::interpreter::{
         evaluate_graph_plan_with_prepared_cache, evaluate_graph_plan_with_visibility,
@@ -502,7 +539,7 @@ fn degate_weekly_closed_value_appears_at_shared_period_end() {
         assert_eq!(visible.series[&source][0], bar(close, 200.));
         assert_eq!(visible.benchmarks["benchmark"].candles, vec![bar(close, 200.)]);
         let outcome = replay_execute_preview_with_visibility(&plan, "005930", &base,
-            Some(&original), Some((&decisions, &visible))).unwrap();
+            Some(&original), Some((&decisions, &visible)), None).unwrap();
         assert_eq!(outcome.simulated_orders, expected, "end={end}");
         assert_eq!(outcome.replayed_bars, 1);
     }

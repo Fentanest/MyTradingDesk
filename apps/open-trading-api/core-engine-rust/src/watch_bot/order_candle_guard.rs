@@ -3,15 +3,18 @@
 //! never the last row returned by history. No quote can authorize missing bars.
 use super::*;
 use crate::candle::Candle;
-use crate::candle_expectations::{DateRange, PeriodOutcome, PeriodState, SlotOutcome, Timeframe};
+use crate::candle_expectations::{DateRange, PeriodOutcome, SlotOutcome, Timeframe};
 use chrono::{DateTime, Utc};
+use std::collections::BTreeMap;
+
+pub(super) type RowClocks = BTreeMap<i64, i64>;
 
 #[derive(Clone, Debug)]
 struct Input {
     target: String,
     timeframe: String,
     candles: Vec<Candle>,
-    observed_at_millis: Option<i64>,
+    observed_at_millis: RowClocks,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -60,38 +63,27 @@ impl Inputs {
                 target: "self".into(),
                 timeframe: timeframe.into(),
                 candles: candles.to_vec(),
-                observed_at_millis: None,
+                observed_at_millis: RowClocks::new(),
             }],
             failure: health.err(),
         }
     }
 
-    pub(super) fn observe_primary(&mut self, received_at_millis: i64) {
+    pub(super) fn set_primary_clocks(&mut self, clocks: RowClocks) {
         if let Some(primary) = self.series.first_mut() {
-            primary.observed_at_millis = Some(received_at_millis);
+            primary.observed_at_millis = clocks;
         }
     }
 
-    pub(super) fn extend_context(
-        &mut self,
-        context: &crate::graph_runtime::model::RuntimeSeriesContext,
-    ) {
-        for (reference, candles) in &context.series {
-            self.series.push(Input {
-                target: reference.target.clone(),
-                timeframe: reference.timeframe.clone(),
-                candles: candles.clone(),
-                observed_at_millis: None,
-            });
-        }
-        for benchmark in context.benchmarks.values() {
-            self.series.push(Input {
-                target: benchmark.resolved_target.clone(),
-                timeframe: benchmark.timeframe.clone(),
-                candles: benchmark.candles.clone(),
-                observed_at_millis: None,
-            });
-        }
+    pub(super) fn mark_unavailable(&mut self, reason: String) {
+        self.failure.get_or_insert(reason);
+    }
+
+    pub(super) fn add_series(&mut self, target: &str, timeframe: &str, candles: &[Candle], clocks: RowClocks) {
+        self.series.push(Input {
+            target: target.into(), timeframe: timeframe.into(), candles: candles.to_vec(),
+            observed_at_millis: clocks,
+        });
     }
 
     pub(super) fn check(
@@ -140,7 +132,7 @@ impl Inputs {
                     return Err("봉 신선도 미확인 · 형성 중 봉에 오늘 체결 없음".into());
                 }
                 if end > at.timestamp() {
-                    let received = input.observed_at_millis
+                    let received = input.observed_at_millis.get(&bar.ts).copied()
                         .filter(|received| *received > 0 && *received <= at.timestamp_millis())
                         .ok_or("봉 신선도 미확인 · 형성 중 봉의 원천 수신 시각 없음")?;
                     let expires = received + super::gateway::WATCH_BOT_PRICE_MAX_AGE_MILLIS;
@@ -337,17 +329,12 @@ pub(super) async fn protection_inputs(
         )
         .await?;
         super::history::entry_health(&response)?;
-        let mut candles: Vec<_> = response
-            .bars
-            .into_iter()
-            .filter(|b| b.state == PeriodState::Closed)
-            .map(|b| b.candle)
-            .collect();
+        let (mut candles, mut clocks) = super::history::observed_history_rows(response.bars, false);
         if crate::candle_time::minute_ncnt(timeframe).is_some() {
             if let Some(Ok(feed)) = feed {
                 let raw = feed.clone().into_checked_bars()?;
                 let date = crate::series_fetch::freshness::trading_date(session, at, true)?;
-                let feed = crate::series_fetch::validate_auxiliary_feed_minutes(
+                let minutes = crate::series_fetch::validate_auxiliary_feed_minutes(
                     symbol,
                     session,
                     date,
@@ -355,14 +342,18 @@ pub(super) async fn protection_inputs(
                     timeframe,
                     at.timestamp(),
                 )?;
-                candles = crate::merge_store_and_live_minute(candles, &feed, timeframe);
+                candles = super::history::merge_observed_minutes(candles, &mut clocks, &minutes, timeframe, feed);
             }
         }
-        Ok::<_, String>(candles)
+        Ok::<_, String>((candles, clocks))
     }
     .await;
     match result {
-        Ok(candles) => Inputs::primary(timeframe, &candles, Ok(())),
+        Ok((candles, clocks)) => {
+            let mut inputs = Inputs::primary(timeframe, &candles, Ok(()));
+            inputs.set_primary_clocks(clocks);
+            inputs
+        }
         Err(reason) => Inputs {
             failure: Some(reason),
             ..Inputs::default()

@@ -2,6 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn per_row_clock_across_kr_minute_us_and_krx_0600_finality() {
+    let root = FixtureRoot::new();
     for (market, timeframe, at, prior, newest) in [
         ("kr", "1m", "2026-10-02T01:05:30Z", "2026-10-02T01:04:00Z", "2026-10-02T01:05:00Z"),
         ("us", "1m", "2026-10-02T14:05:30Z", "2026-10-02T14:04:00Z", "2026-10-02T14:05:00Z"),
@@ -9,7 +10,6 @@ async fn per_row_clock_across_kr_minute_us_and_krx_0600_finality() {
         ("kr", "D", "2026-10-02T20:59:59Z", "2026-10-01T00:00:00Z", "2026-10-02T00:00:00Z"),
         ("index", "D", "2026-10-02T01:05:30Z", "2026-10-01T00:00:00Z", "2026-10-02T00:00:00Z"),
     ] {
-        let root = FixtureRoot::new();
         let mut r = request(timeframe);
         if market == "us" {
             r.key.market = "us".into(); r.key.axis = "NAS".into();
@@ -34,13 +34,21 @@ async fn per_row_clock_across_kr_minute_us_and_krx_0600_finality() {
         let cached = read(root.root(), &r, &mut Fixture::new(vec![Err(Failure::query())])).await.unwrap();
         check(&cached.bars);
         if market == "kr" && timeframe == "D" {
+            let condition = crate::dsl::parse_condition("close > 90", crate::dsl::Logic::And).unwrap();
+            let entry = |bars| {
+                let (rows, _) = crate::watch_bot::history::observed_history_rows(bars, false);
+                crate::strategy::evaluate_staged("005930", &rows, Some(&condition), None, None, 0).action
+            };
+            assert!(matches!(entry(response.bars), crate::strategy::Action::Hold));
             r.as_of += chrono::Duration::seconds(2);
             let retained = observed(&root, &r);
             assert_eq!(retained.bars[1].state, PeriodState::Forming, "time passing alone cannot settle");
+            assert!(matches!(entry(retained.bars), crate::strategy::Action::Hold));
             let mut receipt = source();
             receipt.row_received.insert(newest, r.as_of);
             let confirmed = read(root.root(), &r, &mut Fixture::new(vec![Ok(receipt)])).await.unwrap();
             assert_eq!(confirmed.bars[1].state, PeriodState::Closed);
+            assert!(matches!(entry(confirmed.bars), crate::strategy::Action::Buy));
         }
     }
 }

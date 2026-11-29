@@ -155,7 +155,7 @@ fn missing_damaged_and_auxiliary_stale_inputs_cannot_be_authorized_by_a_current_
     input.series.push(Input {
         target: "self".into(),
         timeframe: "3m".into(),
-        observed_at_millis: None,
+        observed_at_millis: RowClocks::new(),
         candles: vec![bar("2026-11-12T01:00:00Z")],
     });
     assert!(input
@@ -183,7 +183,7 @@ fn missing_damaged_and_auxiliary_stale_inputs_cannot_be_authorized_by_a_current_
     assert!(forming
         .check(root.to_str().unwrap(), "005930", "J", at)
         .is_err());
-    forming.observe_primary(at.timestamp_millis());
+    forming.set_primary_clocks([(instant("2026-11-12T01:05:00Z").timestamp(), at.timestamp_millis())].into());
     assert!(forming
         .check(root.to_str().unwrap(), "005930", "J", at)
         .is_ok());
@@ -692,8 +692,8 @@ pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluati
     }
 }
 
-#[test]
-fn valid_until_uses_the_earliest_settlement_or_forming_receipt() {
+#[tokio::test]
+async fn valid_until_uses_the_earliest_settlement_or_forming_receipt() {
     let root = root();
     let at = instant("2026-11-12T01:04:30Z");
     let mut inputs = Inputs::primary("3m", &[bar("2026-11-12T01:00:00Z")], Ok(()));
@@ -703,14 +703,22 @@ fn valid_until_uses_the_earliest_settlement_or_forming_receipt() {
         target: "self".into(),
         timeframe: "1m".into(),
         candles: vec![bar("2026-11-12T01:03:00Z")],
-        observed_at_millis: None,
+        observed_at_millis: RowClocks::new(),
     });
     let auxiliary = expires(&inputs);
     assert_eq!(primary, instant("2026-11-12T01:06:00Z").timestamp());
     assert_eq!(auxiliary, instant("2026-11-12T01:05:00Z").timestamp());
     inputs.series[1].candles.push(bar("2026-11-12T01:04:00Z"));
-    inputs.series[1].observed_at_millis = Some(at.timestamp_millis() - 1_000);
+    inputs.series[1].observed_at_millis.insert(instant("2026-11-12T01:04:00Z").timestamp(), at.timestamp_millis() - 1_000);
     assert_eq!(expires(&inputs), at.timestamp() + 9);
+    let calls = AtomicUsize::new(0);
+    let expired = super::super::history::TEST_CANDLE_NOW.scope(at + chrono::Duration::seconds(10), send(
+        root.to_str().unwrap(), "005930", "J", &inputs, async {
+            calls.fetch_add(1, Ordering::SeqCst); Ok(())
+        },
+    )).await.unwrap_err();
+    assert!(expired.contains("order_input_expired"));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -898,4 +906,64 @@ async fn approval_is_not_reused_after_restart_reconciliation() {
 #[tokio::test]
 async fn approval_is_not_reused_after_restart_reconciliation_of_protected_sell() {
     run_stop_evaluation_fixture(StopEvaluation::CrashProtected).await;
+}
+
+#[tokio::test]
+async fn cursor_alignment_100_80_60_and_closed_only_80_and_missing_forming_zero_orders() {
+    use crate::graph_runtime::{interpreter::condition_cursor_index, model::*};
+    let nodes = ["forming", "last_closed", "closed_offset"].into_iter().map(|reference| {
+        let data = serde_json::json!({"candle_reference":reference,"candle_offset_bars":1});
+        (reference.into(), RuntimeGraphNode { id: reference.into(), title: reference.into(),
+            kind: "condition".into(), data: data.as_object().unwrap().clone() })
+    }).collect();
+    let mut plan = RuntimeGraphPlan { nodes, entrypoints: vec![], params: Default::default(),
+        state_defaults: Default::default(), risk: Default::default(), position_sizing: None,
+        incoming: Default::default(), outgoing: Default::default() };
+    let rows = [60, 80, 100].map(|close| Candle::new(close, close as f64, close as f64, close as f64, close as f64, 1.));
+    let read = |plan: &RuntimeGraphPlan, node: &str, candles: &[Candle]| {
+        candles[condition_cursor_index(&plan.nodes[node].data, candles).unwrap()].close
+    };
+    assert_eq!(read(&plan, "last_closed", &rows[..2]), 80.);
+    assert!(super::super::history::primary_forming_requested(&plan, "1m"));
+    let absent = super::super::history::require_primary_forming(true, &rows[..2], 2);
+    assert!(absent.is_err());
+    let root = root();
+    let calls = AtomicUsize::new(0);
+    let blocked = Inputs::primary("1m", &rows[..2], absent);
+    assert!(send(root.to_str().unwrap(), "005930", "J", &blocked, async {
+        calls.fetch_add(1, Ordering::SeqCst); Ok(())
+    }).await.is_err());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    super::super::history::align_primary_condition_cursors(&mut plan, "1m", &rows, 2);
+    assert_eq!([read(&plan,"forming",&rows), read(&plan,"last_closed",&rows),
+        read(&plan,"closed_offset",&rows)], [100., 80., 60.]);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn stock_forming_v0_to_first_trade_same_ts_and_index_closed_v0() {
+    let root = root();
+    let at = instant("2026-11-12T01:05:05Z");
+    let mut closed = bar("2026-11-12T01:04:00Z");
+    let mut forming = bar("2026-11-12T01:05:00Z");
+    closed.volume = 0.;
+    forming.volume = 0.;
+    let unchanged = [closed, forming];
+    let make = |target, forming: Candle| {
+        let mut inputs = Inputs::default();
+        inputs.add_series(target,"1m", &[closed, forming], [(forming.ts, at.timestamp_millis())].into());
+        inputs
+    };
+    let calls = AtomicUsize::new(0);
+    let submit = || async { calls.fetch_add(1, Ordering::SeqCst); Ok(()) };
+    super::super::history::TEST_CANDLE_NOW.scope(at, async {
+        assert!(send(root.to_str().unwrap(), "005930", "J", &make("self", forming), submit()).await.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let traded = Candle { volume: 1., ..forming };
+        send(root.to_str().unwrap(), "005930", "J", &make("self", traded), submit()).await.unwrap();
+        send(root.to_str().unwrap(), "005930", "J", &make("kospi", forming), submit()).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }).await;
+    assert_eq!([closed, forming], unchanged);
+    std::fs::remove_dir_all(root).unwrap();
 }

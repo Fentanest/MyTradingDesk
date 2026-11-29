@@ -140,7 +140,6 @@ async fn split_p3b_store_cache_signals_health_recovery_and_all_series() {
     ] {
         let condition = crate::dsl::parse_condition(expression, crate::dsl::Logic::And).unwrap();
         let evaluate = |input: &[crate::candle::Candle]| {
-            let selected = completed_signal_candles(input);
             let (entry, trading, exit) = if holding == 0 {
                 (Some(&condition), None, None)
             } else if expected == "SELL" {
@@ -148,10 +147,10 @@ async fn split_p3b_store_cache_signals_health_recovery_and_all_series() {
             } else {
                 (None, Some(&condition), None)
             };
-            strategy::evaluate_staged("005930", selected, entry, trading, exit, holding)
+            strategy::evaluate_staged("005930", input, entry, trading, exit, holding)
         };
         let old = evaluate(&baseline);
-        let new = evaluate(&cached);
+        let new = evaluate(&closed_candles);
         assert_eq!(
             serde_json::to_value(&old).unwrap(),
             serde_json::to_value(&new).unwrap()

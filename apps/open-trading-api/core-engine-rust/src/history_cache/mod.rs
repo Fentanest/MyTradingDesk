@@ -1110,7 +1110,7 @@ async fn read_owned<P: provider::Provider>(
     if bars.len() > MAX_BARS {
         bars.drain(..bars.len() - MAX_BARS);
     }
-    received_at.retain(|ts, _| bars.iter().any(|c| c.ts == *ts));
+    received_at.retain(|ts, _| bars.binary_search_by_key(ts, |c| c.ts).is_ok());
     if batch.failure.is_none() || !batch.bars.is_empty() {
     save_observed(
         &dir,
