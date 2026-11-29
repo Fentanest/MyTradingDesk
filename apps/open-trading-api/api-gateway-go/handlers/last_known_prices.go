@@ -8,6 +8,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -90,18 +91,48 @@ func marketRedisLastKnownPrices(c *fiber.Ctx, d *Deps) error {
 	if poll := c.QueryInt("chart_poll_ms"); poll > 0 && poll <= int(time.Hour/time.Millisecond) {
 		lookupContext = context.WithValue(lookupContext, lastKnownPollKey{}, time.Duration(poll)*time.Millisecond)
 	}
+	collectRegularClose := false
+	if market == "kr" && axis == "krx" && !storedOnly {
+		_, collectRegularClose = lastKnownClosedSessionAt(d, market, axis, now)
+	}
+	out := make([]lastKnownPriceDTO, len(codes))
+	selectPrice := func(i int, code string) {
+		out[i] = selectLastKnownPriceFromRecords(lookupContext, d, market, axis, code, quotes[code], now, stored[strings.ToUpper(code)], storeErr, !storedOnly)
+	}
+	if collectRegularClose {
+		// All readers start within the same request budget. A slow symbol's
+		// core lookup cannot consume the time available to the other symbols.
+		var readers sync.WaitGroup
+		for i, code := range codes {
+			readers.Add(1)
+			go func(i int, code string) {
+				defer readers.Done()
+				selectPrice(i, code)
+			}(i, code)
+		}
+		readers.Wait()
+	} else {
+		for i, code := range codes {
+			selectPrice(i, code)
+		}
+	}
+
 	redisFailed := readError
+	batchFailed := redisFailed || storeErr != nil
 	available := false
-	out := make([]lastKnownPriceDTO, 0, len(codes))
-	for _, code := range codes {
-		value := selectLastKnownPriceFromRecords(lookupContext, d, market, axis, code, quotes[code], now, stored[strings.ToUpper(code)], storeErr, !storedOnly)
+	for i := range out {
+		value := &out[i]
 		value.QueryFailed = redisFailed || value.QueryFailed
 		readError = readError || value.QueryFailed
 		available = available || value.Price != nil
-		out = append(out, value)
+		// A closing-print query failure is reported on its own card even
+		// when none of the requested symbols has a price.
+		if value.QueryFailed && (!collectRegularClose || value.DailyCloseReason != "regular_close_query_failed") {
+			batchFailed = true
+		}
 	}
 
-	if readError && !available {
+	if batchFailed && !available {
 		c.Status(fiber.StatusBadGateway)
 	}
 	return c.JSON(fiber.Map{"source": "ls-last-known", "market": market, "quote_axis": axis, "quotes": out, "query_failed": readError})
@@ -972,21 +1003,18 @@ func lastKnownRegularCloseAt(ctx context.Context, d *Deps, cache *projectionClos
 		if !collect {
 			return nil, nil, "regular_close_unavailable"
 		}
-		if entry, hit := loadFreshMarketCache(negativeKey); hit {
-			return nil, nil, entry.payload["reason"].(string)
+		if _, hit := loadFreshMarketCache(negativeKey); hit {
+			return nil, nil, "regular_close_unavailable"
 		}
 		var failure string
 		minutes, failure = fetchChartCacheContext(ctx, d, code, "krx", "30m", date, date, false, now)
-		if failure != "" {
-			if ctx.Err() == nil {
-				storeMarketCache(negativeKey, "", fiber.Map{"reason": "regular_close_query_failed"}, 20*time.Second, 20*time.Second)
-			}
+		if failure != "" || minutes.Health == "query_failed" {
 			return nil, nil, "regular_close_query_failed"
 		}
 	}
 	price, quoted := regularCloseFromBars(closeAt, minutes)
 	if price == nil {
-		if ctx.Err() == nil {
+		if ctx.Err() == nil && minutes.Verified && minutes.Health == "healthy" {
 			storeMarketCache(negativeKey, "", fiber.Map{"reason": "regular_close_unavailable"}, 20*time.Second, 20*time.Second)
 		}
 		return nil, nil, "regular_close_unavailable"

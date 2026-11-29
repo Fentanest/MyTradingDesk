@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
@@ -342,6 +343,7 @@ func lastKnownClosedFallback(ctx context.Context, d *Deps, market, axis, code st
 // One historical scan for all watchlist rows with the same session boundary.
 type lastKnownClosingReadsKey struct{}
 type lastKnownClosingReads struct {
+	mu      sync.Mutex
 	codes   []string
 	records map[int64]map[string]map[string]marketdata.LastKnownRecord
 	errors  map[int64]error
@@ -352,6 +354,8 @@ func lastKnownClosingRecords(ctx context.Context, d *Deps, market, code string, 
 	if cache == nil {
 		return d.LastKnownQuotes.ReadManyBefore("equity", market, []string{code}, axes, "trade", cutoff)
 	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
 	key := cutoff.UnixNano()
 	if records, ok := cache.records[key]; ok {
 		return records, cache.errors[key]
