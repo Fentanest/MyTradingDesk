@@ -849,6 +849,45 @@ func kiwoomPendingPages(ctx context.Context, client *kiwoom.Client, profile stri
 		map[string]any{"all_stk_tp": "0", "trde_tp": "0", "stex_tp": "0", "stk_cd": ""}, "oso")
 }
 
+// Stop reconciliation keeps each native side and order-number field, including
+// the acknowledgement quantity. The desktop aggregators normalize these rows
+// for display and are not evidence for an order mutation.
+func kiwoomStopPages(ctx context.Context, d *Deps, scope stopScope, history bool, venue string) ([][]byte, error) {
+	if d.Auth == nil || d.Auth.Config() == nil || d.Kiwoom == nil ||
+		d.Auth.Config().KiwoomProdAccount != scope.Account {
+		return nil, errors.New("Kiwoom execution account mismatch")
+	}
+	tr := "ka10075"
+	body := map[string]any{"all_stk_tp": "1", "trde_tp": "1", "stex_tp": "0", "stk_cd": scope.Symbol}
+	if history {
+		if venue != "KRX" && venue != "NXT" {
+			return nil, errors.New("Kiwoom stop history exchange unavailable")
+		}
+		tr = "kt00007"
+		body = map[string]any{"ord_dt": scope.TradingDate, "qry_tp": "1", "stk_bond_tp": "1",
+			"sell_tp": "1", "stk_cd": scope.Symbol, "fr_ord_no": "", "dmst_stex_tp": venue}
+	}
+	seen := map[string]bool{"": true}
+	key := ""
+	var pages [][]byte
+	for len(pages) < kisPortfolioMaxPages {
+		raw, _, next, err := d.Kiwoom.CallWithContinuation(ctx, "prod", "/api/dostk/acnt", tr, body, key)
+		if err != nil {
+			return nil, err
+		}
+		pages = append(pages, raw)
+		if !next.More {
+			return pages, nil
+		}
+		if seen[next.NextKey] {
+			return nil, errors.New("Kiwoom stop query repeated a cursor")
+		}
+		key = next.NextKey
+		seen[key] = true
+	}
+	return nil, errors.New("Kiwoom stop query incomplete")
+}
+
 // The result is complete or an error; a partial result is never returned.
 func kiwoomDomesticPages(ctx context.Context, client *kiwoom.Client, profile, tr string, body map[string]any, rowsKey string, onPage ...func()) (map[string]any, error) {
 	if client == nil {
