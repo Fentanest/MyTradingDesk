@@ -335,7 +335,7 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 			record.Phase = "complete"
 			record.Status = c.Response().StatusCode()
 			record.Body = append([]byte(nil), c.Response().Body()...)
-			if stopScope != "" && stops.finish(envelope.OperationID, stopScope, record.Body) != nil {
+			if stopScope != "" && stops.finish(envelope.OperationID, stopScope, record.Body, false) != nil {
 				return inputUnknown(c, 503, "stop_receipt_unavailable")
 			}
 			if completeInputRecord(path, record) != nil {

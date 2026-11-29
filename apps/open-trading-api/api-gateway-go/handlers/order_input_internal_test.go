@@ -325,4 +325,31 @@ func TestStopSignedCancelReplayKeepsNativeAckPrivate(t *testing.T) {
 		posts.Load() != 1 || !bytes.Equal(first, second) {
 		t.Fatalf("cancel attempt or private ACK was lost: err=%v posts=%d", err, posts.Load())
 	}
+
+	t.Run("orphan with unavailable registration", func(t *testing.T) {
+		orphan := cmd
+		orphan.OperationID, orphan.Purpose, orphan.Endpoint, orphan.InputEnd = "unregistered", "orphan_cancel", "orphan_cancel", nil
+		raw, err := json.Marshal(orphan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("POST", "/internal/watch-bot/stop/orphan_cancel", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-User-Id", "fixture")
+		req.Header.Set("X-Trade-Mode", "prod")
+		req.Header.Set("X-Execution-Broker", "kiwoom")
+		req.Header.Set("X-Execution-Profile", "prod")
+		req.Header.Set(orderInputSignature, orderguard.Sign(key, orderInputPurpose, raw))
+		res, err := app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != 200 || posts.Load() != 2 {
+			t.Fatalf("independent cancellation dispatch: HTTP %d, cumulative POSTs %d", res.StatusCode, posts.Load())
+		}
+		if _, err := ledger.read(orphan.OperationID); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected issued cancellation without a registration, got %v", err)
+		}
+	})
 }

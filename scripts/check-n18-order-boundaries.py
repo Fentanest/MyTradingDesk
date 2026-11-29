@@ -33,6 +33,7 @@ GROUPS = {
     "protected_runtime": ("Codx: gateway/core/central LS egress", "N18 actual transport and admission boundaries", [
         "core-engine-rust/src/order_api.rs", "core-engine-rust/src/kis_rest.rs",
         "core-engine-rust/src/main.rs", "core-engine-rust/src/watch_bot/evaluation.rs",
+        "core-engine-rust/src/watch_bot/gateway.rs",
         "core-engine-rust/src/n18_order_guard.rs", "core-engine-rust/src/n18_supervised.rs",
         "core-engine-rust/src/live_orders.rs",  # Shared live-order consent; no transport.
         "core-engine-rust/src/ls_coordinator.rs",  # Signed read principal; coordinator denies order TRs.

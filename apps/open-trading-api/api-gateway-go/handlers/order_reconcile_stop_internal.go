@@ -3,6 +3,7 @@
 package handlers
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -103,7 +104,15 @@ func (r stopFacts) kisExchange(requireName bool) *stopExchangeProof {
 	if proof.ID == "" {
 		proof.ID = alias
 	}
-	if proof.Division == "" || (alias != "" && proof.ID != alias) || (requireName && proof.Name == "") {
+	// The native division is the product market and the ID/name are the order
+	// venue. The domestic equity divisions are Korean securities, exchange and
+	// KOSDAQ. Keep the native division for comparison with the later order row.
+	switch proof.Division {
+	case "01", "02", "03":
+	default:
+		return nil
+	}
+	if (alias != "" && proof.ID != alias) || (requireName && proof.Name == "") {
 		return nil
 	}
 	switch proof.ID {
@@ -705,6 +714,15 @@ func (s stopLedger) registeredLink(cmd stopCommand) bool {
 	return true
 }
 
+func sameStopJSON(a, b any) (bool, error) {
+	left, err := json.Marshal(a)
+	if err != nil {
+		return false, err
+	}
+	right, err := json.Marshal(b)
+	return bytes.Equal(left, right), err
+}
+
 func (s stopLedger) register(cmd stopCommand, now time.Time) error {
 	if s.root == "" || cmd.OperationID == "" || len(cmd.OperationID) > 256 ||
 		cmd.Symbol == "" || cmd.TradingDate == "" {
@@ -717,9 +735,11 @@ func (s stopLedger) register(cmd stopCommand, now time.Time) error {
 	}
 	defer unlock()
 	if existing, err := s.read(cmd.OperationID); err == nil {
-		persisted, _ := json.Marshal(existing.Command)
-		incoming, _ := json.Marshal(cmd)
-		if string(persisted) != string(incoming) {
+		same, err := sameStopJSON(existing.Command, cmd)
+		if err != nil {
+			return err
+		}
+		if !same {
 			return errors.New("stop registration conflict")
 		}
 		if s.registeredLink(cmd) {
@@ -872,7 +892,12 @@ func (s stopLedger) observe(c *fiber.Ctx, d *Deps, contract reconcile.Contract, 
 	if scope.Provider == "kiwoom" && observation.FilledQty != nil && *observation.FilledQty > 0 &&
 		observation.CumulativeAmount == nil && observation.OrderNo != "" {
 		pending, err := readStopEvidence(c, d, contract, scope, request.Scope, false, "")
-		if err == nil {
+		if err != nil {
+			logBrokerReadFailure("kiwoom", "ka10075", err)
+			if _, saveErr := s.evidence(pending); saveErr != nil {
+				return stopObservation{}, saveErr
+			}
+		} else {
 			var amounts []*uint64
 			for _, page := range pending.Pages {
 				for _, native := range page.Rows {
@@ -911,9 +936,11 @@ func (s stopLedger) observe(c *fiber.Ctx, d *Deps, contract reconcile.Contract, 
 			observation.Revision = old.Revision
 			comparison := observation
 			comparison.EvidenceRef = old.EvidenceRef
-			before, _ := json.Marshal(old)
-			after, _ := json.Marshal(comparison)
-			if string(before) == string(after) {
+			same, err := sameStopJSON(old, comparison)
+			if err != nil {
+				return err
+			}
+			if same {
 				if _, err := s.evidence(evidence); err != nil {
 					return err
 				}
@@ -973,10 +1000,13 @@ func (s stopLedger) claimAttempt(id, scope string, now time.Time) error {
 	})
 }
 
-func (s stopLedger) finish(id, scope string, raw json.RawMessage) error {
+func (s stopLedger) finish(id, scope string, raw json.RawMessage, coreKiwoomNoSend bool) error {
 	return s.change(id, func(record *stopRecord) error {
 		if record.Command.Scope != scope || len(raw) == 0 || !s.registeredLink(record.Command) {
 			return errors.New("stop receipt scope unavailable")
+		}
+		if coreKiwoomNoSend && record.Attempted {
+			return errors.New("only the Kiwoom sender can report no send after egress was claimed")
 		}
 		if len(record.Receipt) != 0 {
 			recordedCode, recordedNoSend := stopNoSend(record.Receipt)
@@ -1003,7 +1033,11 @@ func (s stopLedger) finish(id, scope string, raw json.RawMessage) error {
 			}
 			if len(payload.Kiwoom) != 0 {
 				decision := stopReceiptDecision(raw)
-				raw, _ = json.Marshal(map[string]any{"order_response": decision.PublicProjection()})
+				projected, err := json.Marshal(map[string]any{"order_response": decision.PublicProjection()})
+				if err != nil {
+					return err
+				}
+				raw = projected
 			}
 		}
 		record.Receipt = raw
@@ -1067,13 +1101,14 @@ func registerStopReconciliation(app *fiber.App, d *Deps, s stopLedger) {
 		case "egress":
 			record, readErr := s.read(cmd.OperationID)
 			cmd.Endpoint = ""
-			persisted, _ := json.Marshal(record.Command)
-			submitted, _ := json.Marshal(cmd)
 			orphanWithoutRegistration := scope.Provider == "kis" && cmd.Purpose == "orphan_cancel" &&
 				cmd.InputEnd == nil && errors.Is(readErr, os.ErrNotExist) && s.verifiedCancellation(cmd)
-			if !orphanWithoutRegistration && (scope.Provider != "kis" || readErr != nil ||
-				string(persisted) != string(submitted) || s.claimAttempt(cmd.OperationID, cmd.Scope, now) != nil) {
-				return inputUnknown(c, 409, "stop_egress_evidence_unavailable")
+			if !orphanWithoutRegistration {
+				same, err := sameStopJSON(record.Command, cmd)
+				if scope.Provider != "kis" || readErr != nil || err != nil || !same ||
+					s.claimAttempt(cmd.OperationID, cmd.Scope, now) != nil {
+					return inputUnknown(c, 409, "stop_egress_evidence_unavailable")
+				}
 			}
 		case "receipt":
 			if scope.Provider == "kiwoom" {
@@ -1082,7 +1117,7 @@ func registerStopReconciliation(app *fiber.App, d *Deps, s stopLedger) {
 					return inputUnknown(c, 422, "stop_receipt_unverified")
 				}
 			}
-			if s.finish(cmd.OperationID, cmd.Scope, cmd.Receipt) != nil {
+			if s.finish(cmd.OperationID, cmd.Scope, cmd.Receipt, scope.Provider == "kiwoom") != nil {
 				return inputUnknown(c, 409, "stop_receipt_unverified")
 			}
 		case "reconcile":
@@ -1167,8 +1202,6 @@ func (s stopLedger) forwardKiwoom(c *fiber.Ctx, d *Deps, scope stopScope, reques
 	}
 	record, err := s.read(request.OperationID)
 	request.Endpoint = ""
-	persisted, _ := json.Marshal(record.Command)
-	incoming, _ := json.Marshal(request)
 	if scope.Provider == "kiwoom" && request.Purpose == "orphan_cancel" && request.InputEnd == nil &&
 		errors.Is(err, os.ErrNotExist) && s.verifiedCancellation(request) {
 		raw, encodeErr := request.orderJSON()
@@ -1184,7 +1217,8 @@ func (s stopLedger) forwardKiwoom(c *fiber.Ctx, d *Deps, scope stopScope, reques
 		c.Path("/api/domestic-stock/order/cancel")
 		return c.RestartRouting()
 	}
-	if err != nil || string(persisted) != string(incoming) || scope.Provider != "kiwoom" {
+	same, compareErr := sameStopJSON(record.Command, request)
+	if err != nil || compareErr != nil || !same || scope.Provider != "kiwoom" {
 		return inputUnknown(c, 409, "stop_registration_unverified")
 	}
 	now := n18Now(d)
@@ -1218,7 +1252,7 @@ func (s stopLedger) forwardKiwoom(c *fiber.Ctx, d *Deps, scope stopScope, reques
 		if window == nil || err != nil {
 			denial := fiber.Map{"status": "error", "sent": false, "blocked": true, "phase": "admission_rejected",
 				"code": "order_session_unavailable", "message": "주문 세션을 확인할 수 없어 전송하지 않았습니다"}
-			if raw, err := json.Marshal(denial); err != nil || s.finish(request.OperationID, request.Scope, raw) != nil {
+			if raw, err := json.Marshal(denial); err != nil || s.finish(request.OperationID, request.Scope, raw, false) != nil {
 				return inputUnknown(c, 503, "stop_receipt_unavailable")
 			}
 			return c.Status(422).JSON(denial)

@@ -1,7 +1,13 @@
 package handlers
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
+	"net"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -9,6 +15,7 @@ import (
 
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/fentanest/mytradingdesk/order-guard-go/reconcile"
+	"github.com/gofiber/fiber/v2"
 )
 
 const stopScopeFixture = `["fixture","job","kis","prod","12345678","005930","20261006"]`
@@ -41,6 +48,11 @@ func TestStopQueryProvesLegacyExchangeFromNativePage(t *testing.T) {
 		proof.Stop.TriggerPrice != 93 || proof.Stop.LimitPrice != 92 {
 		t.Fatalf("legacy stop identity and prices: %+v %v", proof, err)
 	}
+	page.Rows[0]["exchange_division"] = json.RawMessage(`"55"`)
+	if _, err := proveStopPreflight(scope, evidence, "0000011", ""); err == nil {
+		t.Fatal("US listing division accepted as a KRX order")
+	}
+	page.Rows[0]["exchange_division"] = json.RawMessage(`"01"`)
 	page.Rows[0]["exchange_name"] = json.RawMessage(`"NXT"`)
 	if _, err := proveStopPreflight(scope, evidence, "0000011", ""); err == nil {
 		t.Fatal("contradictory native exchange fields authorized cancellation")
@@ -147,5 +159,148 @@ func TestStopRegisterRestorePermitSingleUse(t *testing.T) {
 	reopened := stopLedger{root: ledger.root}
 	if reopened.register(makeCommand("after-restart"), now) == nil {
 		t.Fatal("restart repeated the consumed permit")
+	}
+}
+
+// This child exposes the production signed routes and file-backed ledger to
+// the Rust stop-wire test. Only the already-reconciled broker facts are seeded.
+func TestKisStopEgressServer(t *testing.T) {
+	root := os.Getenv("WTS_KIS_STOP_FIXTURE_ROOT")
+	if root == "" {
+		t.Skip("Rust KIS stop-wire fixture initializes this child")
+	}
+	key, err := os.ReadFile(filepath.Join(root, "fixture-key"))
+	if err != nil || len(key) != 64 {
+		t.Fatalf("fixture key unavailable: %v", err)
+	}
+	goRoot := filepath.Join(root, "gateway")
+	ledger := stopLedgerAt(goRoot)
+	now := time.Date(2026, 10, 6, 10, 0, 0, 0, kstZone)
+	commands := make(map[string]stopCommand)
+	for _, id := range []string{"restore", "storage-failure", "receipt-failure", "invalid-wire", "invalid-kind", "cancel"} {
+		stop := stopOrder{OrderNo: "0000011", OrganizationNo: "06010", Venue: "KRX",
+			ExchangeDivision: "02", Ordered: 10, TriggerPrice: 93, LimitPrice: 92}
+		if id == "invalid-wire" {
+			stop.Venue = "NXT"
+		}
+		cancelID := "cancel-" + id
+		if id == "cancel" {
+			preflight := stopPreflight{Scope: stopScopeFixture, Complete: true, PossibleQty: 5, Stop: stop}
+			ref, err := ledger.evidence(stopPreflightEvidence{preflight, stopEvidence{Scope: stopScopeFixture, Complete: true}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			until := now.Unix() + 60
+			cmd := stopCommand{OperationID: cancelID, Scope: stopScopeFixture, Symbol: "005930",
+				TradingDate: "20261006", Purpose: orderguard.DependentStopCancel, InputEnd: &until, Stop: &stop, EvidenceRef: ref}
+			if err := ledger.register(cmd, now); err != nil {
+				t.Fatal(err)
+			}
+			commands[id] = cmd
+			continue
+		}
+		qty, filled, amount := uint64(5), uint64(5), uint64(504)
+		observation := stopObservation{Input: reconcile.Input{OperationID: cancelID},
+			Decision: reconcile.Decision{Status: "confirmed"}, OrderNo: stop.OrderNo,
+			ChildrenComplete: true, FilledQty: &filled, CancelledQty: &qty, CumulativeAmount: &amount, Revision: 1}
+		ref, err := ledger.evidence(stopHistoryEvidence{stopEvidence{Scope: stopScopeFixture}, observation})
+		if err != nil {
+			t.Fatal(err)
+		}
+		observation.EvidenceRef = ref
+		exitID := "sell-" + id
+		if err := ledger.write(stopRecord{Command: stopCommand{Scope: stopScopeFixture, OperationID: cancelID,
+			Purpose: orderguard.DependentStopCancel, Stop: &stop}, ExitOperation: exitID, Observation: &observation}); err != nil {
+			t.Fatal(err)
+		}
+		if err := ledger.write(stopRecord{Command: stopCommand{Scope: stopScopeFixture, OperationID: exitID,
+			OwnerAck: &stopOwnerAck{OrderNo: stop.OrderNo, CancelledQuantity: &qty,
+				CumulativeCursor: filled, CumulativeAmount: amount, OwnerAccountingRevision: 1}},
+			Receipt: json.RawMessage(`{"sent":false,"blocked":true,"code":"order_input_expired"}`)}); err != nil {
+			t.Fatal(err)
+		}
+		cmd := stopCommand{OperationID: id, Purpose: orderguard.StopRestore, Scope: stopScopeFixture,
+			Symbol: "005930", TradingDate: "20261006", OwnerRevision: 1, EvidenceRef: ref,
+			Venue: stop.Venue, TriggerPrice: stop.TriggerPrice, LimitPrice: stop.LimitPrice, Quantity: qty,
+			Permit: &stopPermit{CancelOperationID: cancelID, ResolvedObservationRevision: 1}}
+		if err := ledger.register(cmd, now); err != nil {
+			t.Fatal(err)
+		}
+		if id == "invalid-kind" {
+			// Inject a mislabeled already-registered command to reach the
+			// independent Rust final-wire safeguard. Normal registration
+			// itself rejects a restore with these order fields.
+			cmd.TriggerPrice, cmd.OrderDivision = 0, "00"
+			if err := ledger.write(stopRecord{Command: cmd}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		commands[id] = cmd
+	}
+	app := fiber.New(fiber.Config{DisableStartupMessage: true})
+	RegisterOrderInputInternal(app, &Deps{DataRoot: goRoot, FillStream: &FillStreamControl{key: key},
+		OrderAuthority: &OrderAuthority{Now: func() time.Time { return now }}})
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ready, err := json.Marshal(map[string]any{"address": listener.Addr().String(), "commands": commands})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "gateway-ready.tmp"), ready, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(root, "gateway-ready.tmp"), filepath.Join(root, "gateway-ready.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Listener(listener); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStopReceiptRejectsCoreNoSendAfterKiwoomAttempt(t *testing.T) {
+	root := t.TempDir()
+	ledger := stopLedgerAt(root)
+	key := bytes.Repeat([]byte("k"), 64)
+	scope := `["fixture","job","kiwoom","prod","1234567890","005930","20261006"]`
+	app := fiber.New()
+	RegisterOrderInputInternal(app, &Deps{DataRoot: root, FillStream: &FillStreamControl{key: key}})
+	for _, attempted := range []bool{false, true} {
+		id := "unattempted"
+		want := 200
+		if attempted {
+			id, want = "attempted", 409
+		}
+		if err := ledger.write(stopRecord{Command: stopCommand{Scope: scope, OperationID: id},
+			Attempted: attempted}); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(stopCommand{Endpoint: "receipt", Scope: scope, OperationID: id,
+			Receipt: json.RawMessage(`{"sent":false,"blocked":true,"code":"stale_candles","phase":"admission_rejected"}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("POST", "/internal/watch-bot/stop/receipt", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-User-Id", "fixture")
+		req.Header.Set("X-Trade-Mode", "prod")
+		req.Header.Set("X-Execution-Broker", "kiwoom")
+		req.Header.Set("X-Execution-Profile", "prod")
+		req.Header.Set(orderInputSignature, orderguard.Sign(key, orderInputPurpose, raw))
+		res, err := app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil || res.StatusCode != want {
+			t.Fatalf("attempted=%t: HTTP %d, want %d: %s", attempted, res.StatusCode, want, body)
+		}
+		record, err := ledger.read(id)
+		if err != nil || (len(record.Receipt) == 0) != attempted {
+			t.Fatalf("attempted=%t: unexpected persisted receipt: %s (%v)", attempted, record.Receipt, err)
+		}
 	}
 }
