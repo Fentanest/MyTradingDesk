@@ -950,11 +950,11 @@ func lastKnownRegularClose(ctx context.Context, d *Deps, cache *projectionCloseC
 	if err != nil {
 		return nil, nil, "regular_close_unavailable"
 	}
-	return lastKnownRegularCloseAt(ctx, d, cache, code, day.Add(15*time.Hour+30*time.Minute), now, true)
+	return lastKnownRegularCloseAt(ctx, d, cache, code, day.Add(15*time.Hour+30*time.Minute), now, true, true)
 }
 
 func lastKnownRegularCloseDTO(ctx context.Context, d *Deps, code string, closeAt, now time.Time, collect bool) (lastKnownPriceDTO, bool, string) {
-	price, quoted, reason := lastKnownRegularCloseAt(ctx, d, d.projectionCloses, code, closeAt, now, collect)
+	price, quoted, reason := lastKnownRegularCloseAt(ctx, d, d.projectionCloses, code, closeAt, now, collect, false)
 	if price == nil {
 		return lastKnownPriceDTO{}, false, reason
 	}
@@ -981,7 +981,7 @@ func lastKnownRegularCloseDTO(ctx context.Context, d *Deps, code string, closeAt
 	return out, true, reason
 }
 
-func lastKnownRegularCloseAt(ctx context.Context, d *Deps, cache *projectionCloseCache, code string, closeAt, now time.Time, collect bool) (*float64, *string, string) {
+func lastKnownRegularCloseAt(ctx context.Context, d *Deps, cache *projectionCloseCache, code string, closeAt, now time.Time, collect, rememberFailure bool) (*float64, *string, string) {
 	local := now.In(kstZone)
 	date := closeAt.In(kstZone).Format("2006-01-02")
 	key := projectionCloseKey{market: "kr", symbol: code, axis: "J:regular-close", priceDate: closeAt.UTC().Format(time.RFC3339), day: local.Format("2006-01-02")}
@@ -1003,12 +1003,18 @@ func lastKnownRegularCloseAt(ctx context.Context, d *Deps, cache *projectionClos
 		if !collect {
 			return nil, nil, "regular_close_unavailable"
 		}
-		if _, hit := loadFreshMarketCache(negativeKey); hit {
-			return nil, nil, "regular_close_unavailable"
+		if entry, hit := loadFreshMarketCache(negativeKey); hit {
+			reason := entry.payload["reason"].(string)
+			if rememberFailure || reason == "regular_close_unavailable" {
+				return nil, nil, reason
+			}
 		}
 		var failure string
 		minutes, failure = fetchChartCacheContext(ctx, d, code, "krx", "30m", date, date, false, now)
 		if failure != "" || minutes.Health == "query_failed" {
+			if rememberFailure && ctx.Err() == nil {
+				storeMarketCache(negativeKey, "", fiber.Map{"reason": "regular_close_query_failed"}, 20*time.Second, 20*time.Second)
+			}
 			return nil, nil, "regular_close_query_failed"
 		}
 	}
