@@ -105,7 +105,7 @@ use self::gateway_types::{
     GatewayRealtimeStatusResponse, LsFeedPricesResponse,
 };
 use self::helpers::{
-    capture_runtime_state, completed_signal_candles, format_krw,
+    capture_runtime_state, format_krw,
     is_within_cooldown,
     refresh_runtime_context, runtime_state_transition_messages,
 };

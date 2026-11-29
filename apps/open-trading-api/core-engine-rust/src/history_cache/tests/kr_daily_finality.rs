@@ -27,6 +27,7 @@ async fn kr_daily_rollback_requires_a_post_boundary_provider_receipt_on_every_ax
             let batch = Batch {
                 bars: [(prior.ts, prior), (ts, row)].into(),
                 received_at: Some(r.as_of),
+                row_received: [(prior.ts, r.as_of), (ts, r.as_of)].into(),
                 ..Batch::default()
             };
             let mut p = Fixture::new(vec![Ok(batch)]);
@@ -102,6 +103,7 @@ async fn kr_daily_rollback_requires_a_post_boundary_provider_receipt_on_every_ax
         let batch = Batch {
             bars: [(prior.ts, prior), (ts, candle(ts, 208000.))].into(),
             received_at: Some(r.as_of),
+            row_received: [(prior.ts, r.as_of), (ts, r.as_of)].into(),
             ..Batch::default()
         };
         let mut provider = Fixture::new(vec![Ok(batch)]);

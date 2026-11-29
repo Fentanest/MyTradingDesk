@@ -656,13 +656,15 @@ fn candle(ts: i64, price: f64) -> Candle {
     Candle::new(ts, price, price + 1.0, price - 1.0, price, 10.0)
 }
 fn full(root: &str, r: &Request) -> Batch {
+    let bars: BTreeMap<_, _> = expected(root, r)
+        .unwrap()
+        .iter()
+        .map(|e| (e.ts, candle(e.ts, 100.0)))
+        .collect();
     Batch {
         received_at: Some(r.as_of),
-        bars: expected(root, r)
-            .unwrap()
-            .iter()
-            .map(|e| (e.ts, candle(e.ts, 100.0)))
-            .collect(),
+        row_received: bars.keys().map(|ts| (*ts, r.as_of)).collect(),
+        bars,
         ..Batch::default()
     }
 }
@@ -754,13 +756,21 @@ async fn forming_is_saved_and_replaced_once_after_session_close() {
     let mut r = request("D"); r.from=r.to; r.min_bars=1;
     r.as_of="2026-10-02T20:59:59Z".parse().unwrap();
     let ts=r.to.and_hms_opt(0,0,0).unwrap().and_utc().timestamp();
-    let mut p=Fixture::new(vec![Ok(Batch {bars:[(ts,candle(ts,100.0))].into(), received_at: Some(r.as_of), ..Default::default()})]);
+    let mut p=Fixture::new(vec![Ok(Batch {bars:[(ts,candle(ts,100.0))].into(), received_at: Some(r.as_of), row_received: [(ts, r.as_of)].into(), ..Default::default()})]);
     let forming=read(root.root(),&r,&mut p).await.unwrap();
     assert_eq!(forming.bars[0].state,PeriodState::Forming);
     assert!(forming.bars[0].current_bar);
     assert_eq!(load(&root.path(&r.key),&r.key).unwrap().unwrap().bars,vec![candle(ts,100.0)]);
     r.as_of="2026-10-02T21:00:00Z".parse().unwrap();
-    let mut p=Fixture::new(vec![Ok(Batch {bars:[(ts,candle(ts,200.0))].into(), received_at: Some(r.as_of), ..Default::default()})]);
+    let mut unclocked = Fixture::new(vec![Ok(Batch {
+        bars: [(ts, candle(ts, 100.0))].into(),
+        received_at: Some(r.as_of),
+        ..Default::default()
+    })]);
+    let unknown = read(root.root(), &r, &mut unclocked).await.unwrap();
+    assert_eq!(unknown.bars[0].bar_observed_at, None);
+    assert_eq!(unknown.bars[0].state, PeriodState::Forming);
+    let mut p=Fixture::new(vec![Ok(Batch {bars:[(ts,candle(ts,200.0))].into(), received_at: Some(r.as_of), row_received: [(ts, r.as_of)].into(), ..Default::default()})]);
     let closed=read(root.root(),&r,&mut p).await.unwrap();
     assert_eq!(closed.bars.len(),1);
     assert_eq!(closed.bars[0].state,PeriodState::Closed);
@@ -1474,6 +1484,7 @@ async fn split_p3b_f1_b1_calendar_horizon() {
             .and_utc()
             .timestamp();
         b.bars.insert(old_ts, candle(old_ts, 88.0));
+        b.row_received.insert(old_ts, r.as_of);
         let mut provider = Fixture::new(vec![Ok(b)]);
         let response = read_for_consumer(root.root(), &r, &mut provider, true)
             .await
@@ -1610,6 +1621,7 @@ async fn split_p3b_f4_b1_calendar_prefix_and_progress() {
     for i in 0..2048 {
         let ts = prefix_end - i * 60;
         batch.bars.insert(ts, candle(ts, 123.0));
+        batch.row_received.insert(ts, r.as_of);
     }
     let received: Vec<_> = batch.bars.values().copied().collect();
     let mut all=received.clone();
@@ -2052,7 +2064,9 @@ async fn live4_krx_provider_values_survive_legacy_finality_version() {
     assert!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars.iter().any(|b| b.ts == latest));
     r.as_of = "2026-10-26T11:10:00Z".parse().unwrap();
     let mut stale = full(root.root(), &r);
-    stale.received_at = Some("2026-10-26T11:09:59Z".parse().unwrap());
+    let receipt = "2026-10-26T11:09:59Z".parse().unwrap();
+    stale.received_at = Some(receipt);
+    stale.row_received = stale.bars.keys().map(|ts| (*ts, receipt)).collect();
     let mut p = Fixture::new(vec![Ok(stale)]);
     let unchanged = read(root.root(), &r, &mut p).await.unwrap();
     assert_eq!(unchanged.bars.last().unwrap().state, PeriodState::Closed);
@@ -2073,6 +2087,7 @@ async fn live4_krx_provider_values_survive_legacy_finality_version() {
     let mut older = full(root.root(), &r);
     let ts = r.from.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
     older.bars.insert(ts, candle(ts, 90.));
+    older.row_received.insert(ts, r.as_of);
     // A failure with no received rows does not persist a synthetic pending
     // cursor. The recovery therefore reads the complete requested range once.
     let mut p = Fixture::new(vec![Ok(older)]);

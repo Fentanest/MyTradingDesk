@@ -64,16 +64,6 @@ pub(super) fn is_within_cooldown(last_attempt: &str, cooldown_seconds: u64) -> b
     Utc::now() - parsed.with_timezone(&Utc) < chrono::Duration::seconds(cooldown_seconds as i64)
 }
 
-pub(super) fn completed_signal_candles(
-    candles: &[crate::candle::Candle],
-) -> &[crate::candle::Candle] {
-    if candles.len() <= 1 {
-        &[]
-    } else {
-        &candles[..candles.len() - 1]
-    }
-}
-
 pub(super) fn normalize_hhmm_value(raw: Option<&str>) -> Option<String> {
     let raw = raw?.trim();
     if raw.is_empty() {

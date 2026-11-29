@@ -155,7 +155,7 @@ fn missing_damaged_and_auxiliary_stale_inputs_cannot_be_authorized_by_a_current_
     input.series.push(Input {
         target: "self".into(),
         timeframe: "3m".into(),
-        observed_at_millis: None,
+        observed_at_millis: RowClocks::new(),
         candles: vec![bar("2026-11-12T01:00:00Z")],
     });
     assert!(input
@@ -183,7 +183,7 @@ fn missing_damaged_and_auxiliary_stale_inputs_cannot_be_authorized_by_a_current_
     assert!(forming
         .check(root.to_str().unwrap(), "005930", "J", at)
         .is_err());
-    forming.observe_primary(at.timestamp_millis());
+    forming.set_primary_clocks([(instant("2026-11-12T01:05:00Z").timestamp(), at.timestamp_millis())].into());
     assert!(forming
         .check(root.to_str().unwrap(), "005930", "J", at)
         .is_ok());
@@ -220,6 +220,23 @@ pub(in crate::watch_bot) enum StopEvaluation {
     CrashProtected,
 }
 
+struct RestoreEnvironment(&'static str, Option<std::ffi::OsString>);
+impl RestoreEnvironment {
+    fn set(name: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+        let previous = std::env::var_os(name);
+        std::env::set_var(name, value);
+        Self(name, previous)
+    }
+}
+impl Drop for RestoreEnvironment {
+    fn drop(&mut self) {
+        match &self.1 {
+            Some(value) => std::env::set_var(self.0, value),
+            None => std::env::remove_var(self.0),
+        }
+    }
+}
+
 pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluation) {
     use super::super::model::broker_stop::Phase;
     use super::super::*;
@@ -227,22 +244,6 @@ pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluati
     use serde_json::{json, Value};
     use std::sync::atomic::Ordering;
     let _consent = tests::MockLiveConsent::enable();
-    struct RestoreEnvironment(&'static str, Option<std::ffi::OsString>);
-    impl RestoreEnvironment {
-        fn set(name: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-            let previous = std::env::var_os(name);
-            std::env::set_var(name, value);
-            Self(name, previous)
-        }
-    }
-    impl Drop for RestoreEnvironment {
-        fn drop(&mut self) {
-            match &self.1 {
-                Some(value) => std::env::set_var(self.0, value),
-                None => std::env::remove_var(self.0),
-            }
-        }
-    }
     // MockLiveConsent owns the environment fixture lock.
     let _account = RestoreEnvironment::set("KIWOOM_PROD_ACCOUNT", "10000000");
     let fresh = case != StopEvaluation::Stale;
@@ -692,8 +693,8 @@ pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluati
     }
 }
 
-#[test]
-fn valid_until_uses_the_earliest_settlement_or_forming_receipt() {
+#[tokio::test]
+async fn valid_until_uses_the_earliest_settlement_or_forming_receipt() {
     let root = root();
     let at = instant("2026-11-12T01:04:30Z");
     let mut inputs = Inputs::primary("3m", &[bar("2026-11-12T01:00:00Z")], Ok(()));
@@ -703,14 +704,22 @@ fn valid_until_uses_the_earliest_settlement_or_forming_receipt() {
         target: "self".into(),
         timeframe: "1m".into(),
         candles: vec![bar("2026-11-12T01:03:00Z")],
-        observed_at_millis: None,
+        observed_at_millis: RowClocks::new(),
     });
     let auxiliary = expires(&inputs);
     assert_eq!(primary, instant("2026-11-12T01:06:00Z").timestamp());
     assert_eq!(auxiliary, instant("2026-11-12T01:05:00Z").timestamp());
     inputs.series[1].candles.push(bar("2026-11-12T01:04:00Z"));
-    inputs.series[1].observed_at_millis = Some(at.timestamp_millis() - 1_000);
+    inputs.series[1].observed_at_millis.insert(instant("2026-11-12T01:04:00Z").timestamp(), at.timestamp_millis() - 1_000);
     assert_eq!(expires(&inputs), at.timestamp() + 9);
+    let calls = AtomicUsize::new(0);
+    let expired = super::super::history::TEST_CANDLE_NOW.scope(at + chrono::Duration::seconds(10), send(
+        root.to_str().unwrap(), "005930", "J", &inputs, async {
+            calls.fetch_add(1, Ordering::SeqCst); Ok(())
+        },
+    )).await.unwrap_err();
+    assert!(expired.contains("order_input_expired"));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -898,4 +907,198 @@ async fn approval_is_not_reused_after_restart_reconciliation() {
 #[tokio::test]
 async fn approval_is_not_reused_after_restart_reconciliation_of_protected_sell() {
     run_stop_evaluation_fixture(StopEvaluation::CrashProtected).await;
+}
+
+#[tokio::test]
+async fn cursor_alignment_100_80_60_and_closed_only_80_and_missing_forming_zero_orders() {
+    use crate::graph_runtime::{interpreter::condition_cursor_index, model::*};
+    let nodes = ["forming", "last_closed", "closed_offset"].into_iter().map(|reference| {
+        let data = serde_json::json!({"candle_reference":reference,"candle_offset_bars":1});
+        (reference.into(), RuntimeGraphNode { id: reference.into(), title: reference.into(),
+            kind: "condition".into(), data: data.as_object().unwrap().clone() })
+    }).collect();
+    let mut plan = RuntimeGraphPlan { nodes, entrypoints: vec![], params: Default::default(),
+        state_defaults: Default::default(), risk: Default::default(), position_sizing: None,
+        incoming: Default::default(), outgoing: Default::default() };
+    let rows = [60, 80, 100].map(|close| Candle::new(close, close as f64, close as f64, close as f64, close as f64, 1.));
+    let read = |plan: &RuntimeGraphPlan, node: &str, candles: &[Candle]| {
+        candles[condition_cursor_index(&plan.nodes[node].data, candles).unwrap()].close
+    };
+    assert_eq!(read(&plan, "last_closed", &rows[..2]), 80.);
+    assert!(super::super::history::primary_forming_requested(&plan, "1m"));
+    let absent = super::super::history::require_primary_forming(true, &rows[..2], 2);
+    assert!(absent.is_err());
+    let root = root();
+    let calls = AtomicUsize::new(0);
+    let blocked = Inputs::primary("1m", &rows[..2], absent);
+    assert!(send(root.to_str().unwrap(), "005930", "J", &blocked, async {
+        calls.fetch_add(1, Ordering::SeqCst); Ok(())
+    }).await.is_err());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    super::super::history::align_primary_condition_cursors(&mut plan, "1m", &rows, 2);
+    assert_eq!([read(&plan,"forming",&rows), read(&plan,"last_closed",&rows),
+        read(&plan,"closed_offset",&rows)], [100., 80., 60.]);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn watch_bot_evaluation_uses_closed_and_forming_rows_and_the_quote_receipt() {
+    use super::super::*;
+    use axum::{http::Method, Json, Router};
+    use crate::c1_preparation::observation::{source_key, Anchor, Anchors, SourceIdentity};
+    use serde_json::json;
+    use std::sync::atomic::Ordering;
+
+    let _consent = tests::MockLiveConsent::enable();
+    let _account = RestoreEnvironment::set("KIWOOM_PROD_ACCOUNT", "10000000");
+    let root = root();
+    let at = instant("2026-11-12T01:05:30Z");
+    let cases = [
+        ("mixed", "005930", true, false, "SELL"),
+        ("closed", "000660", false, false, "SELL"),
+        ("missing", "035420", true, false, "HOLD"),
+        ("quote", "051910", true, true, "SELL"),
+    ];
+    let posts = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().fallback({
+        let posts = posts.clone();
+        move |request: axum::extract::Request| {
+            let posts = posts.clone();
+            async move {
+                if request.method() == Method::POST {
+                    posts.fetch_add(1, Ordering::SeqCst);
+                    return Json(json!({}));
+                }
+                Json(match request.uri().path() {
+                    "/api/markets/realtime/prices" => json!({"quotes":cases.map(|(_, code, ..)|
+                        json!({"code":code,"price":100,"recv_ts":Utc::now().timestamp_millis()}))}),
+                    "/api/domestic-stock/account/holdings" => json!({"data":cases.map(|(_, code, ..)|
+                        json!({"stock_code":code,"quantity":2,"avg_price":80,"current_price":100,"eval_amount":200}))}),
+                    "/api/domestic-stock/account/balance" => json!({"data":{"deposit":1000,"settlement_deposit":1000,
+                        "total_eval":1800,"purchase_amount":640,"eval_amount":800}}),
+                    "/api/domestic-stock/order/pending" | "/api/domestic-stock/order/history" => json!({"data":{"orders":[]}}),
+                    path if path.starts_with("/internal/candle-ingestion/history-cache/") => {
+                        let code = path.rsplit('/').next().unwrap();
+                        let url = reqwest::Url::parse(&format!("http://fixture{}", request.uri())).unwrap();
+                        let query: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+                        let mut rows = vec![("20261111", 80), (query["from"].as_str(), 60)];
+                        if matches!(code, "005930" | "000660") { rows.insert(0, ("20261112", 100)); }
+                        let rows = rows.into_iter().filter(|(date, _)| (query["from"].as_str()..=query["to"].as_str()).contains(date))
+                            .map(|(date, close)| json!({"stck_bsop_date":date,"stck_oprc":close,"stck_hgpr":close,
+                                "stck_lwpr":close,"stck_clpr":close,"acml_vol":10})).collect::<Vec<_>>();
+                        json!({"rt_cd":"0","output2":rows})
+                    }
+                    _ => json!({}),
+                })
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let state = Arc::new(crate::series_fetch::tests::n7f_test_state(&root, &base));
+    let kind = WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER;
+    let mut workspace = empty_workspace("fixture", "prod", kind);
+    workspace.kill_switch = false;
+    let mut quote = None;
+    for (id, code, include_forming, by_quote, _) in cases {
+        let trigger = if by_quote { "quote_tick" } else { "bar_close" };
+        let condition = |id, reference, operator, right| json!({"id":id,"kind":"condition","data":{
+            "left_type":"price","left_price_field":"close","operator":operator,"right_type":"value",
+            "right_value":right,"candle_reference":reference}});
+        let mut nodes = vec![json!({"id":"trigger","kind":"trigger","data":{"trigger":trigger}}),
+            condition("closed", "last_closed", "less_than", 90), json!({"id":"sell","kind":"action","data":{"action":"sell"}})];
+        let mut edges = vec![json!({"source":"trigger","target":"closed"})];
+        if include_forming {
+            nodes.push(condition("forming", "forming", "greater_than", 95));
+            edges.push(json!({"source":"closed","target":"forming","branch":"true"}));
+            edges.push(json!({"source":"forming","target":"sell","branch":"true"}));
+        } else {
+            edges.push(json!({"source":"closed","target":"sell","branch":"true"}));
+        }
+        let mut job: WatchBotPersistedJob = serde_json::from_value(json!({
+            "config":{"id":id,"name":id,"strategy_name":id,"strategy_kind":"graph","enabled":false,
+                "dry_run":false,"execution_provider":"kiwoom","execution_profile":"prod","approval_policy_version":1,
+                "approval_mode":"manual","market_session":"J","signal_timeframe":"1d","allow_overnight":true,
+                "auto_sell":true,"stocks":[{"code":code}],"builder_state":{"algorithm":{"graph":{
+                    "entryTrigger":trigger,"nodes":nodes,"edges":edges}}}},
+            "stocks":[{"code":code}],
+            "fills":[{"id":id,"timestamp":now_rfc3339(),"stock_code":code,"side":"BUY","provider":"kiwoom",
+                "profile":"prod","account":"10000000","client_intent_id":id,"order_id":id,"submitted_quantity":2,"quantity":2,
+                "price":80,"gross_amount":160,"net_amount":160,"remaining_quantity":0,"reconciliation_status":"filled"}]
+        })).unwrap();
+        // The graph's price operands require a retained C1 source anchor.
+        let identity = SourceIdentity { market: "kospi".into(), listing_exchange: "KOSPI".into(), symbol: code.into(),
+            venue: "J".into(), tr: "S3_".into(), source_period: "1m".into(), label: "interval_start.v1".into(), price: "trade".into() };
+        let source = source_key(&identity);
+        let start = instant("2026-11-11T00:00:00Z").timestamp_millis();
+        job.runtime.observation_sources = Some([(source.clone(), identity)].into());
+        job.runtime.observation_anchors = Some(Anchors([(source, Anchor {
+            first_valid_received_at_ms: start, effective_start_ms: start, source_generation: "fixture".into(),
+        })].into()));
+        if by_quote {
+            let event_at = at - chrono::Duration::seconds(12);
+            let received = at - chrono::Duration::seconds(11);
+            let event = serde_json::from_value(json!({"kind":"quote_tick","market":"kr","symbol":code,
+                "session":"J","source":"fixture","event_at":event_at.to_rfc3339(),"received_at":received.to_rfc3339(),
+                "data":{"price":100,"trade_volume":1,"event_epoch":event_at.timestamp(),
+                    "recv_ts":received.timestamp_millis(),"local_date":"20261112","timezone":"Asia/Seoul"}})).unwrap();
+            event_runtime::accept_runtime_event(&mut job, event).unwrap();
+            quote = job.runtime_events.first().cloned();
+        }
+        workspace.jobs.push(job);
+    }
+    persistence::save_workspace_file_with_head(root.to_str().unwrap(), &mut workspace).unwrap();
+    state.watch_bot.bootstrap(state.clone()).await;
+    super::super::history::TEST_CANDLE_NOW.scope(at, async {
+        for (id, _, _, by_quote, want) in cases {
+            if by_quote {
+                state.watch_bot.evaluate_job_event_once(state.clone(), "fixture", "prod", kind, id, quote.as_ref().unwrap()).await.unwrap();
+            } else {
+                state.watch_bot.evaluate_job_once(state.clone(), "fixture", "prod", kind, id).await.unwrap();
+            }
+            let snapshot = state.watch_bot.workspace_snapshot("fixture", "prod", kind).await;
+            let job = snapshot.jobs.iter().find(|job| job.config.id == id).unwrap();
+            let row = &job.stocks[0];
+            assert_eq!(row.last_signal_action.as_deref(), Some(want), "{id}: {:?}", row.last_signal_reason);
+            if id == "missing" {
+                assert_eq!(row.last_signal_reason.as_deref(), Some("필요한 기본 형성 봉이 없습니다"));
+            }
+            if by_quote {
+                assert_eq!(row.last_order_status.as_deref(), Some("stale_candles"));
+                assert_eq!(row.last_order_message.as_deref(), Some("형성 중 봉의 원천 수신 시각 만료"));
+            }
+        }
+    }).await;
+    assert_eq!(posts.load(Ordering::SeqCst), 0);
+    server.abort();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn stock_forming_v0_to_first_trade_same_ts_and_index_closed_v0() {
+    let root = root();
+    let at = instant("2026-11-12T01:05:05Z");
+    let mut closed = bar("2026-11-12T01:04:00Z");
+    let mut forming = bar("2026-11-12T01:05:00Z");
+    closed.volume = 0.;
+    forming.volume = 0.;
+    let unchanged = [closed, forming];
+    let make = |target, forming: Candle| {
+        let mut inputs = Inputs::default();
+        inputs.add_series(target,"1m", &[closed, forming], [(forming.ts, at.timestamp_millis())].into());
+        inputs
+    };
+    let calls = AtomicUsize::new(0);
+    let submit = || async { calls.fetch_add(1, Ordering::SeqCst); Ok(()) };
+    super::super::history::TEST_CANDLE_NOW.scope(at, async {
+        assert!(send(root.to_str().unwrap(), "005930", "J", &make("self", forming), submit()).await.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let traded = Candle { volume: 1., ..forming };
+        send(root.to_str().unwrap(), "005930", "J", &make("self", traded), submit()).await.unwrap();
+        send(root.to_str().unwrap(), "005930", "J", &make("kospi", forming), submit()).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }).await;
+    assert_eq!([closed, forming], unchanged);
+    std::fs::remove_dir_all(root).unwrap();
 }

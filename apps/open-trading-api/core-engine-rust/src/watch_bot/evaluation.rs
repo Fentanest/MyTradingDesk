@@ -1210,6 +1210,10 @@ impl WatchBotManager {
         let primary_minute_grid = crate::candle_time::minute_ncnt(&updated.config.signal_timeframe)
             .map(|_| minute_grid());
         let boundary_minute_grid = has_session_boundary_entrypoint.then(minute_grid);
+        let primary_forming = match &strategy_runtime {
+            ResolvedJobRuntime::Graph(plan) => super::history::primary_forming_requested(plan, &updated.config.signal_timeframe),
+            _ => false,
+        };
         let graph_needs_minute_self = match &strategy_runtime {
             ResolvedJobRuntime::Graph(plan) => {
                 crate::graph_runtime::model::collect_indicator_series_refs(
@@ -1317,12 +1321,16 @@ impl WatchBotManager {
                     candle_source_error,
                     required_candle_end,
                     boundary_evidence,
+                    primary_clocks,
+                    closed_count,
                 ) = if protection_only {
                     (
                         Vec::new(),
                         None,
                         Err("protection_only".to_string()),
                         None,
+                        super::order_candle_guard::RowClocks::new(),
+                        0,
                     )
                 } else {
                     let _history_stage = enter(Stage::StoreHistory);
@@ -1358,29 +1366,17 @@ impl WatchBotManager {
                         // The request consumed the budget; next untouched row gets priority.
                         updated.runtime.history_next_start = (row_index + 1) % row_count;
                     }
-                    let (mut candles, mut candle_source_error, required_candle_end) = match history
+                    let (mut candles, mut clocks, mut candle_source_error, required_candle_end) = match history
                     {
                         Ok(response) => {
                             let health = super::history::entry_health(&response);
                             let required = response.last_required_closed_ts.ok_or_else(|| {
                                 "필요한 확정 봉이 아직 없습니다".to_string()
                             });
-                            // Preserve the former confirmed-history input. Today's feed or
-                            // the exact quote event adds the forming leg below.
-                            (
-                                response
-                                    .bars
-                                    .into_iter()
-                                    .filter(|b| {
-                                        b.state == crate::candle_expectations::PeriodState::Closed
-                                    })
-                                    .map(|b| b.candle)
-                                    .collect::<Vec<_>>(),
-                                health.err(),
-                                required,
-                            )
+                            let (candles, clocks) = super::history::observed_history_rows(response.bars, primary_forming);
+                            (candles, clocks, health.err(), required)
                         }
-                        Err(error) => (Vec::new(), Some(error.clone()), Err(error)),
+                        Err(error) => (Vec::new(), super::order_candle_guard::RowClocks::new(), Some(error.clone()), Err(error)),
                     };
                     drop(_history_stage);
                     let _forming_stage = enter(Stage::FormingCandles);
@@ -1442,11 +1438,9 @@ impl WatchBotManager {
                     } else {
                         Vec::new()
                     };
-                    if intraday_signal && !feed_1m.is_empty() {
-                        candles = crate::merge_store_and_live_minute(
-                            candles,
-                            &feed_1m,
-                            &updated.config.signal_timeframe,
+                    if let Some(Ok(feed)) = feed_batch.get(&stock_code).filter(|_| !feed_1m.is_empty()) {
+                        candles = super::history::merge_observed_minutes(
+                            candles, &mut clocks, &feed_1m, &updated.config.signal_timeframe, feed,
                         );
                         if candle_source_error.is_none() {
                             if let Err(error) =
@@ -1498,12 +1492,25 @@ impl WatchBotManager {
                         }
                     }
 
-                    if let Some(tick) = quote_tick.as_ref() {
-                        super::quote_runtime::apply_quote_to_forming_bar(
-                            &mut candles,
-                            &updated.config.signal_timeframe,
-                            tick,
-                        )?;
+                    let key = match super::history::coordinate(
+                        &state.data_root, &stock_code, "self", &updated.config.signal_timeframe, candle_session,
+                    ) {
+                        Ok(key) => key,
+                        Err(error) => { row.last_signal_reason = Some(error); continue; }
+                    };
+                    let closed_count = super::history::closed_prefix_len(&key, &candles, candle_now)?;
+                    if let Some(tick) = quote_tick.as_ref().filter(|_| primary_forming) {
+                        let mut forming = candles.split_off(closed_count);
+                        super::quote_runtime::apply_quote_to_forming_bar(&mut forming, &updated.config.signal_timeframe, tick)?;
+                        for bar in forming {
+                            let (start, end) = crate::history_cache::bar_timing(&key, bar.ts).map_err(|e| e.to_string())?;
+                            if start <= candle_now.timestamp() && candle_now.timestamp() < end {
+                                if start <= tick.event_epoch && tick.event_epoch < end {
+                                    clocks.insert(bar.ts, tick.received_at_millis);
+                                }
+                                candles.push(bar);
+                            }
+                        }
                         if candle_source_error.is_none() {
                             if let Err(error) =
                                 state.candles.put(&candle_cache_key, candles.clone())
@@ -1513,12 +1520,18 @@ impl WatchBotManager {
                             }
                         }
                     }
+                    if !primary_forming { candles.truncate(closed_count); }
+                    if candle_source_error.is_none() {
+                        candle_source_error = super::history::require_primary_forming(primary_forming, &candles, closed_count).err();
+                    }
                     drop(_forming_stage);
                     (
                         candles,
                         candle_source_error,
                         required_candle_end,
                         boundary_evidence,
+                        clocks,
+                        closed_count,
                     )
                 };
                 let market_price = resolve_runtime_price(
@@ -1534,11 +1547,7 @@ impl WatchBotManager {
                     .get(&normalized_code)
                     .map(|q| gateway_price_is_fresh(q) && q.price.is_finite() && q.price > 0.0)
                     .unwrap_or(false);
-                let signal_candles = if quote_tick.is_some() {
-                    candles.as_slice()
-                } else {
-                    completed_signal_candles(&candles)
-                };
+                let signal_candles = candles.as_slice();
                 let candle_health = candle_source_error.map_or_else(
                     || crate::series_fetch::freshness::check(&candles, &required_candle_end),
                     Err,
@@ -1550,9 +1559,7 @@ impl WatchBotManager {
                         &updated.config.signal_timeframe, signal_candles, candle_health.clone(),
                     )
                 };
-                if let Some(tick) = &quote_tick {
-                    order_candle_inputs.observe_primary(tick.received_at_millis);
-                }
+                order_candle_inputs.set_primary_clocks(primary_clocks);
                 let candle_ts = signal_candles.last().map(|c| c.ts).unwrap_or_default();
                 let process_started_at = updated
                     .runtime
@@ -1714,6 +1721,11 @@ impl WatchBotManager {
                         reason: "보유 종목 보호 조건만 확인합니다".into(),
                         action: Action::Hold,
                     }
+                } else if primary_forming && closed_count == candles.len() {
+                    strategy::SignalResult {
+                        code: stock_code.clone(), name: row.name.clone(), strength: 0.0,
+                        reason: "필요한 기본 형성 봉이 없습니다".into(), action: Action::Hold,
+                    }
                 } else {
                     match &strategy_runtime {
                         ResolvedJobRuntime::Legacy {
@@ -1751,14 +1763,18 @@ impl WatchBotManager {
                             }
                         }
                         ResolvedJobRuntime::Graph(plan) => {
-                            let guarded_plan =
+                            let mut guarded_plan =
                                 crate::graph_runtime::interpreter::guard_observation_dependencies(
                                     plan,
                                     &updated.config.signal_timeframe,
                                     observed_signal_candles.as_ref().ok().copied(),
                                 );
-                            let plan = &guarded_plan;
                             let graph_candles = observed_signal_candles.unwrap_or(signal_candles);
+                            let trimmed = signal_candles.len() - graph_candles.len();
+                            super::history::align_primary_condition_cursors(
+                                &mut guarded_plan, &updated.config.signal_timeframe, graph_candles, closed_count.saturating_sub(trimmed),
+                            );
+                            let plan = &guarded_plan;
                             seed_graph_state_defaults(row, &plan.state_defaults);
                             match super::history::context(
                                 &state,
@@ -1772,11 +1788,11 @@ impl WatchBotManager {
                                     now: candle_now,
                                 },
                                 Some(history_deadline),
+                                Some(&mut order_candle_inputs),
                             )
                             .await
                             {
                                 Ok(series_context) => {
-                                    order_candle_inputs.extend_context(&series_context);
                                     let mut benchmark_errors = series_context
                                         .benchmark_errors
                                         .iter()
@@ -1787,6 +1803,7 @@ impl WatchBotManager {
                                         tracing::warn!(code = %stock_code, errors = %benchmark_errors.join("; "), "beta/alpha benchmark unavailable");
                                         let reason =
                                             "베타·알파 비교 지수 자료를 받지 못했습니다".to_string();
+                                        order_candle_inputs.mark_unavailable(reason.clone());
                                         push_event(
                                             &mut updated.events,
                                             new_event(
@@ -1880,6 +1897,7 @@ impl WatchBotManager {
                                     }
                                 }
                                 Err(err) => {
+                                    order_candle_inputs.mark_unavailable(err.clone());
                                     tracing::warn!(code = %stock_code, %err, "graph series context error");
                                     push_event(
                                         &mut updated.events,

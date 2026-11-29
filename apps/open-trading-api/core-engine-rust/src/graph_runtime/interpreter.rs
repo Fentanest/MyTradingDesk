@@ -832,7 +832,7 @@ fn operand_series_with_alignment<'cache>(
     }
 }
 
-fn condition_cursor_index(data: &Map<String, Value>, candles: &[Candle]) -> Option<usize> {
+pub(crate) fn condition_cursor_index(data: &Map<String, Value>, candles: &[Candle]) -> Option<usize> {
     if candles.is_empty() {
         return None;
     }
@@ -976,6 +976,10 @@ fn evaluate_condition_node_with_alignment(
     if mode == "expression" {
         let expression = read_string(&node.data, "expression")
             .ok_or_else(|| format!("수식 조건 {}이(가) 비어 있습니다", node.title))?;
+        let cursor = if candles.is_empty() { 0 } else {
+            let Some(cursor) = condition_cursor_index(&node.data, candles) else { return Ok(false); };
+            cursor
+        };
         return eval_to_bool(
             &expression,
             &ExpressionContext {
@@ -984,7 +988,7 @@ fn evaluate_condition_node_with_alignment(
                 params,
                 indicator_series: indicator_cache,
                 fundamentals,
-                cursor: candles.len().saturating_sub(1),
+                cursor,
             },
         );
     }
