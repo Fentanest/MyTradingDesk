@@ -348,7 +348,7 @@ impl WatchBotManager {
         let session_definition = super::market::validate_config_market_session(&snapshot.config)?;
         if let Some(record) = runtime_event {
             super::event_runtime::validate_runtime_event(&record.event)?;
-            if snapshot.config.dry_run && !super::event_runtime::is_continuity_wakeup(&record.event) {
+            if snapshot.config.dry_run {
                 return Err("모의 실행 작업은 실시간 사건을 평가하지 않습니다".to_string());
             }
             if matches!(record.event.kind.as_str(), "order_fill" | "position_closed") {
@@ -473,6 +473,10 @@ impl WatchBotManager {
             None
         };
         let strategy_runtime = resolve_job_runtime(&state, &snapshot.config)?;
+        let wake_on_repair = super::quote_runtime::uses_minute_wakeups(&snapshot.config, &strategy_runtime);
+        if !wake_on_repair && runtime_event.is_some_and(|record| super::event_runtime::is_continuity_wakeup(&record.event)) {
+            return Err("분 경계 사건을 평가할 실전 분봉 마감 전략이 아닙니다".into());
+        }
         let (protect_config, daily_buy_limit) = super::protect_ledger::settings(&strategy_runtime);
         if runtime_event.is_some() && !matches!(&strategy_runtime, ResolvedJobRuntime::Graph(_)) {
             return Err(
@@ -1259,7 +1263,8 @@ impl WatchBotManager {
             let scope = &scope;
             async move {
                 match coordinate {
-                    Some(coordinate) => self.minute_readiness(state, scope, &coordinate, feed, candle_now, deadline).await,
+                    Some(coordinate) => self.minute_readiness(state, scope, &coordinate, feed,
+                        super::history::MinuteEvaluation { at: candle_now, deadline, wake_on_repair }).await,
                     None => Ok(None),
                 }
             }
@@ -1334,6 +1339,27 @@ impl WatchBotManager {
                 super::protect_ledger::settle(row, &updated.fills);
                 let through = super::protect_ledger::pending_fill_cutoff(&updated, &stock_code, runtime_event.map(|r| r.dedupe_key.as_str()), candle_now);
                 let symbol_fill_deferred = protection_fill_deferred && runtime_event.is_none_or(|r| r.event.symbol.eq_ignore_ascii_case(&stock_code));
+                let intraday_signal = crate::candle_time::minute_ncnt(&updated.config.signal_timeframe).is_some();
+                if !protection_only && tokio::time::Instant::now() >= history_deadline && first_deferred.is_none() {
+                    first_deferred = Some(row_index);
+                    updated.runtime.history_next_start = row_index;
+                }
+                let minute_view = if !protection_only && (intraday_signal || graph_needs_minute_self) {
+                    if let Some(view) = minute_views.get(&stock_code) {
+                        view.clone()
+                    } else {
+                        let view = minute_for(&stock_code, history_deadline).await;
+                        minute_views.insert(stock_code.clone(), view.clone());
+                        view
+                    }
+                } else { Ok(None) };
+                if minute_view.as_ref().is_err_and(|error| error == super::history::MINUTE_BOUNDARY_PENDING) {
+                    row.last_signal_action = Some(action_label(&Action::Hold).into());
+                    row.last_signal_reason = Some("분봉 마감 확인 대기".into());
+                    row.last_signal_strength = Some(0.0);
+                    row.last_signal_at = Some(now_rfc3339());
+                    continue;
+                }
                 let protect_bull = advance_protection(&state, &updated, row, &protect_config, money, candle_session, through, protection_only, symbol_fill_deferred).await;
                 let (
                     candles,
@@ -1360,21 +1386,6 @@ impl WatchBotManager {
                         &stock_code,
                         &updated.config.signal_timeframe,
                     );
-                    let intraday_signal =
-                        crate::candle_time::minute_ncnt(&updated.config.signal_timeframe).is_some();
-                    if tokio::time::Instant::now() >= history_deadline && first_deferred.is_none() {
-                        first_deferred = Some(row_index);
-                        updated.runtime.history_next_start = row_index;
-                    }
-                    let minute_view = if intraday_signal || graph_needs_minute_self {
-                        if let Some(view) = minute_views.get(&stock_code) {
-                            view.clone()
-                        } else {
-                            let view = minute_for(&stock_code, history_deadline).await;
-                            minute_views.insert(stock_code.clone(), view.clone());
-                            view
-                        }
-                    } else { Ok(None) };
                     let readiness = minute_view.as_ref().ok().copied().flatten();
                     let history = super::history::fetch_for_minute_input(
                         &state,

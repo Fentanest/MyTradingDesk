@@ -1,5 +1,5 @@
 use super::*;
-use crate::series_fetch::freshness::{FeedContinuity, MinuteContinuity, MinuteCoordinate};
+use crate::series_fetch::freshness::{FeedContinuity, MinuteAdvanceError, MinuteContinuity, MinuteCoordinate};
 use axum::{
     http::{Method, StatusCode},
     Json, Router,
@@ -74,7 +74,7 @@ fn minute_proofs_reject_the_ten_missing_or_conflicting_facts() {
         *bad.pointer_mut(pointer).unwrap() = value;
         let mut cursor = seeded.clone();
         let approved = FeedContinuity::from_status(&wire_fields(&bad))
-            .and_then(|facts| cursor.advance(&coord, &facts, end, at, observed));
+            .and_then(|facts| cursor.advance(&coord, &facts, end, at, observed).ok());
         assert!(approved.is_none(), "{pointer}");
         assert_eq!(cursor.verified_no_trade_through, start);
     }
@@ -92,6 +92,16 @@ fn minute_proofs_reject_the_ten_missing_or_conflicting_facts() {
         MinuteContinuity::after_repair(0, baseline.clone(), baseline).is_none(),
         "repair did not complete"
     );
+
+    let mut pending = confirmed.clone();
+    pending["boundaries"] = wire_status(start, start)["boundaries"].clone();
+    let check = |wire| seeded.clone().advance(&coord,
+        &FeedContinuity::from_status(&wire_fields(wire)).unwrap(), end, at, observed);
+    assert_eq!(check(&pending), Err(MinuteAdvanceError::BoundaryPending));
+    let mut other = confirmed["boundaries"][0].clone();
+    other["sink"]["symbol"] = json!("000660");
+    pending["boundaries"].as_array_mut().unwrap().push(other);
+    assert_eq!(check(&pending), Err(MinuteAdvanceError::Unverified), "the clock already published the minute");
 }
 
 struct EnvGuard(&'static str, Option<std::ffi::OsString>);
@@ -285,12 +295,15 @@ async fn live_minute_scenario(fault: Option<FailurePath>) {
     let rest = Arc::new(AtomicUsize::new(0));
     let orders = Arc::new(AtomicUsize::new(0));
     let skew = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let boundary_pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let discard_during_repair = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let app = Router::new().fallback({
         let (now, rest, orders, skew) = (now.clone(), rest.clone(), orders.clone(), skew.clone());
+        let boundary_pending = boundary_pending.clone();
         let discard_during_repair = discard_during_repair.clone();
         move |request: axum::extract::Request| {
             let (now, rest, orders, skew, prior_label) = (now.clone(), rest.clone(), orders.clone(), skew.clone(), prior_label.clone());
+            let boundary_pending = boundary_pending.clone();
             let discard_during_repair = discard_during_repair.clone();
             async move {
                 let at = now.load(Ordering::SeqCst);
@@ -298,6 +311,9 @@ async fn live_minute_scenario(fault: Option<FailurePath>) {
                 let response = match request.uri().path() {
                     "/api/markets/realtime/status" => {
                         let mut wire = wire_status(start.timestamp(), end);
+                        if boundary_pending.load(Ordering::SeqCst) {
+                            wire["boundaries"] = wire_status(start.timestamp(), end - 60)["boundaries"].clone();
+                        }
                         if at > start.timestamp()+1 && matches!(fault, Some(FailurePath::Reconnect)) {
                             FailurePath::Reconnect.alter_wire(&mut wire, end);
                         }
@@ -424,8 +440,11 @@ async fn live_minute_scenario(fault: Option<FailurePath>) {
                 &scope,
                 &coordinate(),
                 feed.get("005930"),
-                at,
-                tokio::time::Instant::now() + std::time::Duration::from_secs(3),
+                history::MinuteEvaluation {
+                    at,
+                    deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(3),
+                    wake_on_repair: true,
+                },
             ),
         )
         .await
@@ -512,19 +531,45 @@ async fn live_minute_scenario(fault: Option<FailurePath>) {
     for (minute, expected_posts) in [(1, 1), (2, 2)] {
         let at = start + chrono::Duration::seconds(minute * 60 + 1);
         now.store(at.timestamp(), Ordering::SeqCst);
-        history::TEST_CANDLE_NOW
-            .scope(
-                at,
-                state.watch_bot.evaluate_job_once(
-                    state.clone(),
-                    scope.user_id,
-                    scope.mode,
-                    kind,
-                    scope.job_id,
-                ),
-            )
-            .await
-            .unwrap();
+        if minute == 2 {
+            boundary_pending.store(true, Ordering::SeqCst);
+            history::TEST_CANDLE_NOW.scope(at, state.watch_bot.evaluate_job_once(
+                state.clone(), scope.user_id, scope.mode, kind, scope.job_id,
+            )).await.unwrap();
+            let saved = state.watch_bot.workspace_snapshot(scope.user_id, scope.mode, kind).await;
+            let row = &saved.jobs[0].stocks[0];
+            assert_eq!(row.last_signal_action.as_deref(), Some("HOLD"));
+            assert_eq!(row.last_signal_reason.as_deref(), Some("분봉 마감 확인 대기"));
+            assert_eq!(rest.load(Ordering::SeqCst), seed_calls, "pending boundary caused REST");
+            assert_eq!(orders.load(Ordering::SeqCst), 1, "pending boundary allowed POST");
+            let key = runtime_key(scope.user_id, scope.mode, kind, scope.job_id);
+            let cell = state.watch_bot.minute_history.lock().await[&(key, coordinate())].clone();
+            let retained = cell.lock().await;
+            let ready = retained.ready.as_ref().unwrap();
+            assert_eq!(ready.repaired_through, start.timestamp());
+            assert_eq!(ready.verified_no_trade_through, start.timestamp() + 60);
+            drop(retained);
+            boundary_pending.store(false, Ordering::SeqCst);
+            let published_at = at + chrono::Duration::seconds(1);
+            now.store(published_at.timestamp(), Ordering::SeqCst);
+            let wakeup = event_runtime::continuity_wakeup(event_runtime::MINUTE_WAKEUP, "kr", "J",
+                "005930", at.timestamp() - 1, published_at).unwrap();
+            evaluate_wakeup(&state, &scope, wakeup, published_at).await;
+        } else {
+            history::TEST_CANDLE_NOW
+                .scope(
+                    at,
+                    state.watch_bot.evaluate_job_once(
+                        state.clone(),
+                        scope.user_id,
+                        scope.mode,
+                        kind,
+                        scope.job_id,
+                    ),
+                )
+                .await
+                .unwrap();
+        }
         let saved = state
             .watch_bot
             .workspace_snapshot(scope.user_id, scope.mode, kind)

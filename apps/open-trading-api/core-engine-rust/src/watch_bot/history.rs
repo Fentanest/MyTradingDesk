@@ -8,7 +8,7 @@ use crate::candle_time::{minute_ncnt, normalize_signal_timeframe};
 use crate::graph_runtime::model::{self, RuntimeBenchmarkSeries, RuntimeSeriesContext};
 use crate::history_cache::{Health, Key, Request, Response};
 use crate::series_fetch as series;
-use crate::series_fetch::freshness::{MinuteContinuity, MinuteCoordinate, NoTradeCoverage, RepairBaseline};
+use crate::series_fetch::freshness::{MinuteAdvanceError, MinuteContinuity, MinuteCoordinate, NoTradeCoverage, RepairBaseline};
 use super::order_candle_guard::{Inputs, RowClocks};
 use serde_json::Value;
 
@@ -697,6 +697,14 @@ pub(crate) struct MinuteReadiness {
     pub(super) no_trade: Option<NoTradeCoverage>,
 }
 
+pub(super) const MINUTE_BOUNDARY_PENDING: &str = "continuity_boundary_pending";
+
+pub(super) struct MinuteEvaluation {
+    pub(super) at: chrono::DateTime<Utc>,
+    pub(super) deadline: tokio::time::Instant,
+    pub(super) wake_on_repair: bool,
+}
+
 pub(super) struct MinuteInput {
     pub minimum_bars: usize,
     pub deadline: Option<tokio::time::Instant>,
@@ -768,8 +776,9 @@ impl WatchBotManager {
     pub(super) async fn minute_readiness(
         &self, state: &EngineState, scope: &super::cycle::ObservationScope<'_>,
         coordinate: &MinuteCoordinate, feed: Option<&Result<series::CheckedCandleBatchSeries, String>>,
-        at: chrono::DateTime<Utc>, deadline: tokio::time::Instant,
+        evaluation: MinuteEvaluation,
     ) -> Result<Option<MinuteReadiness>, String> {
+        let MinuteEvaluation { at, deadline, wake_on_repair } = evaluation;
         let Some((start, end)) = active_minute_window(&state.data_root, &coordinate.session, at)? else { return Ok(None); };
         let request = watch_request(state, &coordinate.symbol, "self", "1m", &coordinate.session, at, 1)?;
         if request.key.market != coordinate.market || request.key.symbol != coordinate.symbol
@@ -818,12 +827,15 @@ impl WatchBotManager {
                 && row.sink.provider == provider && row.finality.as_deref() == Some("final")).then_some(true)
         };
         if let Some(ready) = &mut window.ready {
-            if ready.advance(coordinate, &before, end, now, traded).is_some() {
-                let result = MinuteReadiness { no_trade: ready.no_trade() };
-                if repaired { self.enqueue_minute_repair(scope, coordinate, end, now).await; }
-                return Ok(Some(result));
+            match ready.advance(coordinate, &before, end, now, traded) {
+                Ok(()) => {
+                    let result = MinuteReadiness { no_trade: ready.no_trade() };
+                    if repaired && wake_on_repair { self.enqueue_minute_repair(scope, coordinate, end, now).await; }
+                    return Ok(Some(result));
+                }
+                Err(MinuteAdvanceError::BoundaryPending) => return Err(MINUTE_BOUNDARY_PENDING.into()),
+                Err(MinuteAdvanceError::Unverified) => window.invalidate(),
             }
-            window.invalidate();
         }
         let through = crate::history_cache::repair_watch_minutes(state, &request, window.repair_from, end, deadline)
             .await.map_err(|e| e.to_string())?;
@@ -841,9 +853,9 @@ impl WatchBotManager {
         }
         let mut ready = MinuteContinuity::after_repair(through, pending.before, after_baseline)
             .ok_or("continuity_repair_unverified")?;
-        ready.advance(coordinate, &after, through, now, traded).ok_or("continuity_repair_feed_mismatch")?;
+        ready.advance(coordinate, &after, through, now, traded).map_err(|_| "continuity_repair_feed_mismatch")?;
         window.ready = Some(ready);
-        self.enqueue_minute_repair(scope, coordinate, through, now).await;
+        if wake_on_repair { self.enqueue_minute_repair(scope, coordinate, through, now).await; }
         Ok(Some(MinuteReadiness { no_trade: None }))
     }
 }

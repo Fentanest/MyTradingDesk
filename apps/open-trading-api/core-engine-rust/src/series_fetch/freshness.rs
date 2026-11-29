@@ -113,6 +113,12 @@ pub(crate) struct RepairBaseline {
     generation_discard_count: u64,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum MinuteAdvanceError {
+    BoundaryPending,
+    Unverified,
+}
+
 impl FeedContinuity {
     pub(crate) fn from_status(status: &std::collections::HashMap<String, String>) -> Option<Self> {
         if !matches!(status.get("bot_demand_state").map(String::as_str), Some("ok" | "session_axis_unavailable"))
@@ -168,17 +174,38 @@ impl FeedContinuity {
         self.facts.observed_at_unix_ms >= instant.timestamp_millis()
     }
 
-    fn minute(&self, coordinate: &MinuteCoordinate, baseline: &RepairBaseline, end: i64, at: DateTime<Utc>, observed: bool) -> Option<()> {
-        let (registration, generation) = self.capture(coordinate, at)?;
-        let mut candidates = self.boundaries.iter().filter(|boundary| boundary.sink == baseline.sink
-            && boundary.owner_id == baseline.owner_id && boundary.minute_end_utc == end);
-        let boundary = candidates.next()?;
-        let read_at = generation.last_read_at?;
+    fn minute(&self, coordinate: &MinuteCoordinate, baseline: &RepairBaseline, end: i64, at: DateTime<Utc>, observed: bool, advancing: bool) -> Result<(), MinuteAdvanceError> {
+        use MinuteAdvanceError::{BoundaryPending, Unverified};
+        let (registration, generation) = self.capture(coordinate, at).ok_or(Unverified)?;
+        let start = end.checked_sub(60).ok_or(Unverified)?;
+        let minute_start = DateTime::from_timestamp(start, 0).ok_or(Unverified)?;
+        let read_at = generation.last_read_at.ok_or(Unverified)?;
+        if registration.confirmed_at.ok_or(Unverified)? > minute_start
+            || read_at.timestamp_millis() > self.facts.observed_at_unix_ms
+        {
+            return Err(Unverified);
+        }
+        let owned = self.boundaries.iter().filter(|boundary| boundary.sink == baseline.sink
+            && boundary.owner_id == baseline.owner_id);
+        let mut candidates = owned.clone().filter(|boundary| boundary.minute_end_utc == end);
+        let Some(boundary) = candidates.next() else {
+            // The clock replaces the active writers' boundaries together. Its
+            // previous minute can still be visible while this one is closing.
+            let mut previous = owned.filter(|boundary| boundary.minute_end_utc == start);
+            if advancing && read_at.timestamp() >= start
+                && self.boundaries.iter().all(|boundary| boundary.minute_end_utc < end)
+                && previous.next().is_some_and(|boundary| boundary.state == "emitted"
+                    && boundary.emitted_at >= minute_start
+                    && boundary.emitted_at.timestamp_millis() <= self.facts.observed_at_unix_ms)
+                && previous.next().is_none()
+            {
+                return Err(BoundaryPending);
+            }
+            return Err(Unverified);
+        };
         (candidates.next().is_none() && boundary.state == "emitted" && boundary.observed_trade == observed
-            && registration.confirmed_at? <= DateTime::from_timestamp(end.checked_sub(60)?, 0)?
-            && read_at.timestamp() >= end && read_at.timestamp_millis() <= self.facts.observed_at_unix_ms
-            && boundary.emitted_at.timestamp() >= end
-            && boundary.emitted_at.timestamp_millis() <= self.facts.observed_at_unix_ms).then_some(())
+            && read_at.timestamp() >= end && boundary.emitted_at.timestamp() >= end
+            && boundary.emitted_at.timestamp_millis() <= self.facts.observed_at_unix_ms).then_some(()).ok_or(Unverified)
     }
 }
 
@@ -201,32 +228,33 @@ impl MinuteContinuity {
     /// A failed proof never advances either cursor.
     pub fn advance(&mut self, coordinate: &MinuteCoordinate, facts: &FeedContinuity, end: i64, at: DateTime<Utc>,
         has_trade: impl Fn(i64, &str, &str) -> Option<bool>,
-    ) -> Option<()> {
+    ) -> Result<(), MinuteAdvanceError> {
+        use MinuteAdvanceError::Unverified;
         if facts.baseline(coordinate, at).as_ref() != Some(&self.baseline) || end > at.timestamp() || end % 60 != 0 {
-            return None;
+            return Err(Unverified);
         }
         if end == self.repaired_through && end == self.verified_no_trade_through {
-            has_trade(end.checked_sub(60)?, &self.baseline.owner_id, &self.baseline.sink.provider)?;
-            return Some(());
+            has_trade(end.checked_sub(60).ok_or(Unverified)?, &self.baseline.owner_id, &self.baseline.sink.provider).ok_or(Unverified)?;
+            return Ok(());
         }
         if end < self.verified_no_trade_through || end - self.verified_no_trade_through > 24 * 3600 {
-            return None;
+            return Err(Unverified);
         }
-        let start = end.checked_sub(60)?;
+        let start = end.checked_sub(60).ok_or(Unverified)?;
         let observed = |slot| has_trade(slot, &self.baseline.owner_id, &self.baseline.sink.provider);
         // A real, finalized row may bridge to the next empty minute. A blank
         // cannot be skipped, even if the latest boundary is otherwise valid.
         if (self.verified_no_trade_through..start).step_by(60).any(|slot| observed(slot) != Some(true)) {
-            return None;
+            return Err(Unverified);
         }
-        let traded = observed(start)?;
-        facts.minute(coordinate, &self.baseline, end, at, traded)?;
-        if end == self.verified_no_trade_through && traded { return None; }
+        let traded = observed(start).ok_or(Unverified)?;
+        facts.minute(coordinate, &self.baseline, end, at, traded, end > self.verified_no_trade_through)?;
+        if end == self.verified_no_trade_through && traded { return Err(Unverified); }
         if !traded {
             if start > self.verified_no_trade_through { self.no_trade_start = start; }
             self.verified_no_trade_through = end;
         }
-        Some(())
+        Ok(())
     }
 
     pub fn no_trade(&self) -> Option<NoTradeCoverage> {
