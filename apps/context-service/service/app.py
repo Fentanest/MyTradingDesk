@@ -36,10 +36,11 @@ from .config import (
     get_us_context_scope_profile,
 )
 from .credential_observability import credential_status
+from .domestic_stock_code import domestic_code_from_ticker
 from .http_errors import error_response, install_error_handlers
+from .providers.adapters.dart_fiscal_periods import fiscal_context_from_text
 from .providers.adapters.kr_official import validate_opendart_credential
 from .providers.adapters.statement_history import build_statement_history_groups
-from .providers.adapters.dart_fiscal_periods import fiscal_context_from_text
 from .providers.adapters.us_cftc import get_cftc_weekly_positioning
 from .providers.adapters.us_finnhub import validate_finnhub_credential
 from .providers.adapters.us_sec import (
@@ -150,9 +151,6 @@ LEGACY_SOURCE_LABEL_ALIASES: dict[str, str] = {
     "Toss community": "Toss 커뮤니티",
 }
 
-_KR_KIS_PREFIXED_CODE_RE = re.compile(r"^A(\d{6})$")
-_KR_NUMERIC_CODE_RE = re.compile(r"^\d{6}$")
-_KR_SUFFIXED_CODE_RE = re.compile(r"^(\d{6})\.(KS|KQ)$")
 TYPED_PANEL_META_KEYS = (
     "company_profile",
     "statement_format",
@@ -461,13 +459,7 @@ def _canonical_cache_ticker(market: str, ticker: str) -> str:
     normalized = _normalize_ticker(ticker)
     if market != "kr":
         return normalized
-    if match := _KR_KIS_PREFIXED_CODE_RE.fullmatch(normalized):
-        return match.group(1)
-    if match := _KR_SUFFIXED_CODE_RE.fullmatch(normalized):
-        return match.group(1)
-    if _KR_NUMERIC_CODE_RE.fullmatch(normalized):
-        return normalized
-    return normalized
+    return domestic_code_from_ticker(ticker) or normalized
 
 
 def _apply_requested_ticker_alias(bundle: dict[str, Any], requested_ticker: str) -> dict[str, Any]:

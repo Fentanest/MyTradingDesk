@@ -1133,9 +1133,13 @@ func overseasAmount(raw map[string]any) (float64, bool) {
 }
 
 func isTossUSRow(row map[string]any) bool {
-	if strings.EqualFold(mapString(row, "marketCountry"), "US") {
+	switch strings.ToUpper(strings.TrimSpace(mapString(row, "marketCountry"))) {
+	case "US":
 		return true
+	case "KR":
+		return false
+	default:
+		return normalizeDomesticStockCode(mapString(row, "symbol")) == ""
 	}
-	return !looksDomesticStockCode(mapString(row, "symbol"))
 }
 func isTossUSOrder(row map[string]any) bool { return isTossUSRow(row) }

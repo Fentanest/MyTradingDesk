@@ -1,3 +1,4 @@
+import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 /**
  * context-service 패널 공용 로더 — **국장/미장 공용 1개.**
  *
@@ -170,11 +171,12 @@ async function requestPanel(params: {
     );
     if (params.signal?.aborted) throw abortError();
     const normalize = (value: string) => params.market === "kr"
-      ? value.toUpperCase().replace(/^A(?=\d{6}$)/, "").replace(/\.(KS|KQ)$/, "")
+      ? normalizeDomesticStockCode(value.replace(/\.(KS|KQ)$/i, ""))
       : value.toUpperCase();
     const ticker = panel.ticker || panel.meta?.company_profile?.ticker || panel.company_profile?.ticker;
+    const reportedCode = ticker ? normalize(ticker) : null;
     if ((panel.market && panel.market !== params.market) ||
-        (ticker && normalize(ticker) !== normalize(params.ticker))) {
+        (reportedCode !== null && (!reportedCode || reportedCode !== normalize(params.ticker)))) {
       throw new Error("선택 종목과 다른 자료가 도착했습니다. 다시 조회해 주세요.");
     }
     return panel;

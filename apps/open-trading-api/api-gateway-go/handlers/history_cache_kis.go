@@ -71,11 +71,7 @@ func privateHistoryCacheKIS(d *Deps) fiber.Handler {
 		// rows cannot cover a full session. Other consumers retain their source.
 		nativeIndexMinutes := index && period == "5m"
 		minute := period == "1m" || nativeIndexMinutes
-		validSymbol := len(symbol) == 6
-		for _, ch := range symbol {
-			validSymbol = validSymbol && ch >= '0' && ch <= '9'
-		}
-		if (!index && !validSymbol) || (axis != "J" && axis != "NX" && axis != "UN") ||
+		if (!index && !domesticShortCode.MatchString(symbol)) || (axis != "J" && axis != "NX" && axis != "UN") ||
 			(index && axis != "J") || !validYYYYMMDD(from) || !validYYYYMMDD(to) || from > to ||
 			(adjusted != "true" && adjusted != "false") || (!index && period == "1m" && adjusted != "false") || (!nativeIndexMinutes && period != "1m" && period != "D" && period != "W" && period != "M" && period != "Y") {
 			return errJSON(c, fiber.StatusBadRequest, "invalid history-cache coordinate")

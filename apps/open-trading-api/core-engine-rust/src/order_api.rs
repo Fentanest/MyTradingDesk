@@ -127,6 +127,9 @@ where
             "message": "스톱 조건가격과 주문 가격 조건을 함께 사용할 수 없습니다. 주문 조건을 확인해 주세요."
         }));
     }
+    let Some(code) = crate::domestic_stock_code::normalize_order_code(&req.code) else {
+        return Json(json!({"status":"error", "sent":false, "message":"종목코드를 확인해 주세요"}));
+    };
     let Some(auth) = state.auth.as_ref() else {
         return Json(
             json!({"status": "error", "sent": false, "message": "한국투자증권 연결 정보가 없습니다. 계좌 설정을 확인해 주세요."}),
@@ -188,7 +191,7 @@ where
         _mode: req.mode.clone(),
         account: req.account.unwrap_or(cfg_account),
         product_code: req.product_code.unwrap_or(cfg_prod),
-        code: req.code,
+        code,
         side,
         qty: req.qty,
         price,
@@ -430,6 +433,13 @@ pub(crate) async fn order_cancel(
         .get("x-user-id")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("default");
+    let stock_code = if req.stock_code.is_empty() {
+        String::new()
+    } else if let Some(code) = crate::domestic_stock_code::normalize_order_code(&req.stock_code) {
+        code
+    } else {
+        return Json(json!({"status":"error", "sent":false, "message":"원주문 종목코드 확인 실패"}));
+    };
     let excg_id = match state
         .watch_bot
         .kis_cancel_venue(
@@ -438,7 +448,7 @@ pub(crate) async fn order_cancel(
             &cfg_account,
             order_no,
             org_no,
-            &req.stock_code,
+            &stock_code,
         )
         .await
     {

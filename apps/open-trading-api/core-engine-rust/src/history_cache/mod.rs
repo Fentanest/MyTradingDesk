@@ -82,7 +82,7 @@ impl Key {
         self.market == "us" && self.session == "all" && self.timeframe.ends_with('m') && !self.index()
     }
     fn validate(&self) -> Result<()> {
-        if !matches!(
+        if !(matches!(
             self.timeframe.as_str(),
             "1m" | "3m"
                 | "5m"
@@ -96,8 +96,8 @@ impl Key {
                 | "W"
                 | "M"
                 | "Y"
-        ) && !(self.all_sessions() && self.timeframe.strip_suffix('m')
-            .and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| (1..=240).contains(&n))) {
+        ) || (self.all_sessions() && self.timeframe.strip_suffix('m')
+            .and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| (1..=240).contains(&n)))) {
             bail!("unsupported timeframe");
         }
         match self.market.as_str() {
@@ -110,8 +110,7 @@ impl Key {
                     {
                         bail!("KR index requires J");
                     }
-                } else if self.symbol.len() != 6 || !self.symbol.bytes().all(|b| b.is_ascii_digit())
-                {
+                } else if !crate::domestic_stock_code::is_short_code(&self.symbol) {
                     bail!("invalid KR symbol");
                 }
             }
@@ -581,7 +580,9 @@ fn planning_prefix_needed<'a>(bars: impl Iterator<Item=&'a Candle>, key:&Key,fro
  for c in bars {if let Ok(date)=provider::bar_date(key,c.ts) {if (from..=to).contains(&date) {count+=1;starts|=date==from;}}}
  PLANNING_ANCHORS.saturating_sub(count).max(usize::from(!starts))
 }
-fn load_limited_report(path: &Path,key:&Key,limit:Option<usize>)->Result<(Option<Saved>,Vec<(NaiveDate,NaiveDate)>)> {
+type CacheLoadReport = (Option<Saved>, Vec<(NaiveDate, NaiveDate)>);
+
+fn load_limited_report(path: &Path,key:&Key,limit:Option<usize>)->Result<CacheLoadReport> {
  load_report(path,key,limit,None,false,false)
 }
 fn load_request(path:&Path,r:&Request)->Result<Option<Saved>> {
@@ -590,7 +591,7 @@ fn load_request(path:&Path,r:&Request)->Result<Option<Saved>> {
 fn load_window_edges(path:&Path,key:&Key,day:NaiveDate)->Result<Option<Saved>> {
  load_report(path,key,None,Some((day,day)),true,false).map(|(saved,_)|saved)
 }
-fn load_report(path:&Path,key:&Key,limit:Option<usize>,range:Option<(NaiveDate,NaiveDate)>,edges:bool,planning:bool)->Result<(Option<Saved>,Vec<(NaiveDate,NaiveDate)>)> {
+fn load_report(path:&Path,key:&Key,limit:Option<usize>,range:Option<(NaiveDate,NaiveDate)>,edges:bool,planning:bool)->Result<CacheLoadReport> {
  let mut legacy=load_legacy(path,key)?;
  if key.timeframe!="1m" {return Ok((legacy,vec![]))}
  let root=path.parent().and_then(Path::parent).context("invalid history cache path")?;
@@ -694,6 +695,7 @@ fn discard(path: &Path) -> Result<()> {
     }
 }
 
+#[cfg(test)]
 async fn read<P: provider::Provider>(root: &str, request: &Request, p: &mut P) -> Result<Response> {
     read_for_consumer(root, request, p, false).await
 }

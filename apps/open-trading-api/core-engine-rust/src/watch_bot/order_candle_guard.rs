@@ -239,9 +239,17 @@ impl Inputs {
             };
             let bar = input.candles.iter().find(|c| c.ts == required);
             match bar {
-                None => return Err(CheckError::Expired(format!("필요한 최근 완성봉 {required} 없음"))),
+                None => {
+                    return Err(CheckError::Expired(format!(
+                        "봉 신선도 미확인 · {}/{} 필요한 최근 완성봉 {required} 없음 · 주문 전송 안 됨",
+                        input.target, input.timeframe
+                    )));
+                }
                 Some(c) if !crate::history_cache::valid_bar(c) => {
-                    return Err("봉 신선도 미확인 · 필요한 최근 완성봉 손상".into());
+                    return Err(format!(
+                        "봉 신선도 미확인 · {}/{} 필요한 최근 완성봉 {required} 손상 · 주문 전송 안 됨",
+                        input.target, input.timeframe
+                    ).into());
                 }
                 Some(_) => {}
             }

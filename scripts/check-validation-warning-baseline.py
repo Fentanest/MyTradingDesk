@@ -7,9 +7,10 @@ cleanup does not require weakening the baseline. Replacing lint logic here was
 rejected because ``cargo clippy`` and TradingAgents' configured Ruff F/B rules
 already define the repository contracts.
 
-Cargo's dead_code allowlist matches exact file/symbol keys. Each entry excludes
-one occurrence after cross-target deduplication, so same-named diagnostics use
-the allowlist's multiplicity and any additional occurrence remains unallowed.
+Cargo's exact allowlist (the manifest's dead_code_allowlist key) admits
+dead_code and unused_imports by rule, file and symbol. Each entry excludes one
+occurrence after cross-target deduplication. Grouped diagnostics must match the
+whole symbol list.
 
 ``--tool ruff-upi`` (STOP5 ⑤) freezes the Ruff ``--select UP,I`` violations of
 one package as an exact set instead of per-code counts: each violation is keyed
@@ -46,6 +47,7 @@ ALLOWLIST_FIELDS = frozenset(
     {"file", "symbol", "code", "owner", "purpose", "release_condition"}
 )
 WILDCARD_CHARS = frozenset("*?[")
+RUST_EXACT_ALLOWLIST_CODES = ("dead_code", "unused_imports")
 RUFF_UPI_TOOL = "ruff-upi"
 RUFF_UPI_SELECT = ("UP", "I")
 RUFF_UPI_KEY_SEPARATOR = "|"
@@ -369,10 +371,10 @@ def _cargo_warnings(path: Path) -> list[dict[str, Any]]:
     return warnings
 
 
-def _dead_code_key(diagnostic: dict[str, Any]) -> tuple[str, str, str | None]:
+def _exact_rust_warning_key(diagnostic: dict[str, Any]) -> tuple[str, str, str | None]:
     code = (diagnostic.get("code") or {}).get("code")
-    if code != "dead_code":
-        raise ValueError(f"dead_code allowlist cannot match {code!r}")
+    if code not in RUST_EXACT_ALLOWLIST_CODES:
+        raise ValueError(f"exact Rust warning allowlist cannot match {code!r}")
     primary_files = {
         span.get("file_name")
         for span in diagnostic.get("spans", [])
@@ -380,46 +382,46 @@ def _dead_code_key(diagnostic: dict[str, Any]) -> tuple[str, str, str | None]:
     }
     if len(primary_files) != 1:
         raise ValueError(
-            "dead_code diagnostic must have exactly one primary file, "
+            f"{code} diagnostic must have exactly one primary file, "
             f"found {sorted(primary_files)}"
         )
     message = diagnostic.get("message")
     if not isinstance(message, str):
-        raise ValueError("dead_code diagnostic is missing its message")
+        raise ValueError(f"{code} diagnostic is missing its message")
     symbols = re.findall(r"`([^`]+)`", message)
     # Grouped Cargo warnings can have no quoted symbol; no allowlist entry
     # (whose symbol must be nonempty) can exclude them.
     return code, next(iter(primary_files)), ", ".join(symbols) if symbols else None
 
 
-def _load_dead_code_allowlist(
+def _load_exact_rust_warning_allowlist(
     path: Path,
 ) -> Counter[tuple[str, str, str]]:
     payload = json.loads(path.read_text(encoding="utf-8"))
     if payload.get("schema_version") != 1:
-        raise ValueError("dead_code allowlist schema_version must be 1")
+        raise ValueError("exact Rust warning allowlist schema_version must be 1")
     entries = payload.get("entries")
     if not isinstance(entries, list):
-        raise ValueError("dead_code allowlist entries must be a list")
+        raise ValueError("exact Rust warning allowlist entries must be a list")
     allowlist: Counter[tuple[str, str, str]] = Counter()
     for index, entry in enumerate(entries):
         if not isinstance(entry, dict) or set(entry) != ALLOWLIST_FIELDS:
             raise ValueError(
-                f"dead_code allowlist entry {index} must contain exactly "
+                f"exact Rust warning allowlist entry {index} must contain exactly "
                 f"{sorted(ALLOWLIST_FIELDS)}"
             )
         if any(
             not isinstance(entry[field], str) or not entry[field] for field in entry
         ):
-            raise ValueError(f"dead_code allowlist entry {index} has an empty field")
-        if entry["code"] != "dead_code":
+            raise ValueError(f"exact Rust warning allowlist entry {index} has an empty field")
+        if entry["code"] not in RUST_EXACT_ALLOWLIST_CODES:
             raise ValueError(
-                f"dead_code allowlist entry {index} has invalid code {entry['code']!r}"
+                f"exact Rust warning allowlist entry {index} has invalid code {entry['code']!r}"
             )
         for field in ("file", "symbol"):
             if any(char in entry[field] for char in WILDCARD_CHARS):
                 raise ValueError(
-                    f"dead_code allowlist entry {index} uses a wildcard in {field}"
+                    f"exact Rust warning allowlist entry {index} uses a wildcard in {field}"
                 )
         key = entry["code"], entry["file"], entry["symbol"]
         allowlist[key] += 1
@@ -431,7 +433,7 @@ def _cargo_counts(
 ) -> tuple[Counter[str], set[tuple[str, str, str]], set[tuple[str, str, str]]]:
     warnings = _cargo_warnings(path)
     allowlist = (
-        _load_dead_code_allowlist(allowlist_path)
+        _load_exact_rust_warning_allowlist(allowlist_path)
         if allowlist_path is not None
         else Counter()
     )
@@ -440,8 +442,8 @@ def _cargo_counts(
     counts: Counter[str] = Counter()
     for diagnostic in warnings:
         code = (diagnostic.get("code") or {}).get("code") or "uncoded"
-        if code == "dead_code" and allowlist:
-            key = _dead_code_key(diagnostic)
+        if code in RUST_EXACT_ALLOWLIST_CODES and allowlist:
+            key = _exact_rust_warning_key(diagnostic)
             if remaining[key] > 0:
                 remaining[key] -= 1
                 matched.add(key)
@@ -535,13 +537,17 @@ def main() -> int:
         f"actual={sum(actual.values())}, allowed={sum(allowed.values())}"
     )
     if args.tool == "cargo-clippy":
-        print(f"  dead_code allowlist exact matches: {len(matched)}")
+        for code in RUST_EXACT_ALLOWLIST_CODES:
+            matches = sum(key[0] == code for key in matched)
+            print(f"  {code} allowlist exact matches: {matches}")
     for code in sorted(set(actual) | set(allowed)):
         print(f"  {code}: {actual.get(code, 0)}/{allowed.get(code, 0)}")
-    if stale:
-        print("  stale dead_code allowlist entries:")
-        for code, file_name, symbol in sorted(stale):
-            print(f"    {code} {file_name}::{symbol}")
+    for code in RUST_EXACT_ALLOWLIST_CODES:
+        entries = sorted(key for key in stale if key[0] == code)
+        if entries:
+            print(f"  stale {code} allowlist entries:")
+            for _, file_name, symbol in entries:
+                print(f"    {code} {file_name}::{symbol}")
     if increased:
         for code, (count, limit) in increased.items():
             print(f"  증가: {code} actual={count} allowed={limit}")

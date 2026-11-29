@@ -1,8 +1,13 @@
 package handlers
 
 import (
+	"encoding/json"
+	"net/http/httptest"
+	"os"
 	"reflect"
 	"testing"
+
+	"github.com/gofiber/fiber/v2"
 )
 
 func TestNormalizeStockCode(t *testing.T) {
@@ -62,5 +67,56 @@ func TestParseRealtimeCodesPreservesOverseasTickers(t *testing.T) {
 func TestNormalizeTrendSymbolPadsLeadingZeros(t *testing.T) {
 	if got := normalizeTrendSymbol("domestic", "A3720"); got != "A003720" {
 		t.Fatalf("normalizeTrendSymbol() = %q, want %q", got, "A003720")
+	}
+}
+
+func TestDomesticStockCodeContract(t *testing.T) {
+	data, err := os.ReadFile("../../contracts/domestic-stock-code-cases.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases [][2]string
+	if err := json.Unmarshal(data, &cases); err != nil || len(cases) == 0 {
+		t.Fatalf("invalid domestic code cases: %v", err)
+	}
+	for _, row := range cases {
+		if got := normalizeDomesticStockCode(row[0]); got != row[1] {
+			t.Errorf("normalizeDomesticStockCode(%q) = %q, want %q", row[0], got, row[1])
+		}
+	}
+}
+
+func TestDomesticAlphanumericCodeRoundTripsThroughWatchlistAndBatch(t *testing.T) {
+	stored := normalizeTrendSymbol("domestic", "0005D0")
+	if stored != "A0005D0" {
+		t.Fatalf("stored code = %q, want A0005D0", stored)
+	}
+	if got := normalizeTrendSymbol("domestic", stored); got != stored {
+		t.Fatalf("read watchlist code = %q, want %q", got, stored)
+	}
+	got := parseBatchStockCodes(stored + ",000050,00-050")
+	want := []string{"0005D0", "000050"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("parseBatchStockCodes() = %#v, want %#v", got, want)
+	}
+}
+
+func TestDomesticRealtimeCodesPreserveIdentity(t *testing.T) {
+	app := fiber.New()
+	app.Get("/", func(c *fiber.Ctx) error {
+		return c.JSON(parseRealtimeRequestCodes(c))
+	})
+	res, err := app.Test(httptest.NewRequest("GET", "/?market=J&codes=A0005D0,000050,8200A0,00-050", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var got []string
+	if err := json.NewDecoder(res.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"0005D0", "000050", "8200A0"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("domestic realtime codes = %#v, want %#v", got, want)
 	}
 }

@@ -57,6 +57,7 @@ mod dsl;
 mod fundamentals;
 mod generated_intraday_bundle;
 mod graph_runtime;
+mod domestic_stock_code;
 mod history_cache;
 mod http_error;
 mod indicator_map;
@@ -71,6 +72,7 @@ mod kis_rest;
 mod kis_ws;
 mod ls_api;
 mod ls_coordinator;
+mod ls_socket_sessions;
 mod ls_overseas_chart;
 mod ls_rest;
 mod master;
@@ -187,6 +189,12 @@ async fn engine_main() -> i32 {
         }
     };
     let state = Arc::new(engine);
+    // Also register the zero-socket gateway mode after acquiring WTS ownership.
+    if let Some(auth) = &state.ls_auth {
+        if let Err(error) = auth.register_socket_boot().await {
+            tracing::warn!(%error, "LS socket owner boot remains unconfirmed");
+        }
+    }
     state.watch_bot.bootstrap(state.clone()).await;
     watch_bot::spawn_realtime_demand_export(state.clone());
 
@@ -790,12 +798,10 @@ async fn execute_strategy_at(
             break;
         }
         evaluated += 1;
-        let looks_domestic = code
-            .trim()
-            .trim_start_matches('A')
-            .bytes()
-            .all(|byte| byte.is_ascii_digit())
-            && code.trim().trim_start_matches('A').len() == 6;
+        let canonical = code.trim().to_ascii_uppercase();
+        let looks_domestic = domestic_stock_code::is_short_code(
+            canonical.strip_prefix('A').unwrap_or(&canonical),
+        );
         if looks_domestic == session_definition.is_us() {
             warnings.push(format!(
                 "{code}: 종목 시장과 market_session({selected_session})이 일치하지 않습니다."

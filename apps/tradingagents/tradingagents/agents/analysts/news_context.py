@@ -1,7 +1,6 @@
 """News collection plans and regional instructions; rendering never retrieves data."""
 from tradingagents.agents.utils.agent_utils import render_context_sections
 
-
 NEWS_CONTEXT_SPECS = {'kr': {'sources': [{'key': 'news_block',
                      'heading': 'Pre-fetched domestic media snapshot',
                      'unavailable': 'Context-service did not provide a domestic media snapshot.',

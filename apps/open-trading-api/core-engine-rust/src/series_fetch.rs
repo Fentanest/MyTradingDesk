@@ -1227,15 +1227,13 @@ pub(crate) fn benchmark_market_for_symbol(
     data_root: &str,
     symbol: &str,
 ) -> Result<RuntimeBenchmarkMarket, String> {
-    let normalized = symbol.trim().trim_start_matches('A');
+    let code = symbol.trim().to_ascii_uppercase();
+    let normalized = code.strip_prefix('A').unwrap_or(&code);
     // 국장 단축코드: 숫자로 시작하는 6자리 영숫자(예: 0030R0). 마스터에 없으면 미확인 오류.
-    if normalized.len() == 6
-        && normalized.as_bytes()[0].is_ascii_digit()
-        && normalized.bytes().all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())
-    {
+    if crate::domestic_stock_code::is_short_code(normalized) {
         let market = crate::master::load_symbols(data_root)
             .into_iter()
-            .find(|entry| entry.code.trim_start_matches('A') == normalized)
+            .find(|entry| entry.code.strip_prefix('A').unwrap_or(&entry.code) == normalized)
             .map(|entry| entry.market.to_ascii_uppercase())
             .ok_or_else(|| {
                 format!(
@@ -1250,8 +1248,8 @@ pub(crate) fn benchmark_market_for_symbol(
             )),
         };
     }
-    if !normalized.is_empty()
-        && normalized
+    if !code.is_empty()
+        && code
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'/' | b'_'))
     {

@@ -299,7 +299,7 @@ func TestReviewP3CU9KeepsKRXAxis(t *testing.T) {
 	}))
 	defer server.Close()
 	rows := []dailyLiveCandle{{Date: "20261002", O: 70000, H: 71000, L: 69000, C: 70500, V: 11501250}}
-	applyDailyU9(&Deps{RustEngine: server.URL}, "005930", rows, day.Add(21*time.Hour))
+	applyDailyU9(u9At(&Deps{RustEngine: server.URL}, day.Add(21*time.Hour)), "005930", rows)
 	d := rows[0].DailyDisplay
 	if d.AfterClose == nil {
 		t.Fatalf("unexpected unavailable: %+v", d)
@@ -312,7 +312,7 @@ func TestReviewP3CU9KeepsKRXAxis(t *testing.T) {
 	// regular-only J response must leave the U9 after price unavailable, with V intact.
 	missingAfter = true
 	resetDailyU9Store() // same date, different source response: do not reuse the earlier result
-	applyDailyU9(&Deps{RustEngine: server.URL}, "005930", rows, day.Add(21*time.Hour))
+	applyDailyU9(u9At(&Deps{RustEngine: server.URL}, day.Add(21*time.Hour)), "005930", rows)
 	if seen != "J" || rows[0].DailyDisplay.AfterClose != nil || rows[0].DailyDisplay.Reason == "" || rows[0].V != 11501250 {
 		t.Fatal("missing J after minutes replaced or treated as zero", seen, rows[0])
 	}

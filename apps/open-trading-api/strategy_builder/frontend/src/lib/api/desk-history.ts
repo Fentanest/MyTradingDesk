@@ -6,6 +6,8 @@ import type { DeskCandle } from "@/components/markets/shared/desk/types";
 import { normalizeChartCandles, projectChartView, projectChartSeries } from "@/components/markets/shared/desk/live/chart-projection";
 import { planChartRequest } from "@/components/markets/shared/desk/live/chart-request";
 import { toDeskCandles, usMinuteGridExact } from "@/components/markets/shared/desk/live/us";
+import { KR_MARKET_VENUE, krAnswerIdentity, krInDateSpan, krResponseBoot, nextKrDisplaySeq } from "@/components/markets/shared/desk/live/kr-daily-display";
+import { krNoteAfterOrigin } from "@/components/markets/shared/desk/live/kr-after-protocol";
 
 export function deskHistoryRange(before: number, timeframe: string, market: "kr" | "us", tradingDate?: string) {
   return planChartRequest({ market, timeframe, before, tradingDate, limit: 2000 }).range!;
@@ -44,14 +46,25 @@ export async function getDeskHistorySeries(args: DeskHistoryRequest, options?: A
   const params = new URLSearchParams({ market: args.session, period: args.timeframe, ...(!minute ? { from: range.from } : {}), to: range.to, limit: String(limit) });
   // With no from, the gateway selects its two preceding open dates from the
   // server calendar. A fixed calendar-day page can be entirely a holiday.
+  const displaySeq = nextKrDisplaySeq(); // after-hours display order: this request's send number
   const response = await apiGet<DailyLiveCandlesResponse | MinuteCandlesResponse>(
     `/api/markets/realtime/${minute ? "minute" : "daily"}-candles/${encodeURIComponent(args.code)}?${params}`, options);
   if (response.empty_kind === "history_backfill") throw new Error("과거 봉 채우는 중 — 다시 조회해 주세요");
   const input = minute && "minute_display" in response ? response.minute_display : undefined;
-  const expected = ({ J: "krx", NX: "nxt", UN: "unified" } as Record<string, string>)[args.session];
+  const expected = KR_MARKET_VENUE[args.session];
   if (response.venue !== expected) throw new Error("과거 시세 조회 실패");
+  // AC6: a daily page naming another stock or period is not this page: none of its rows is used.
+  const identity = minute ? null : krAnswerIdentity(response as DailyLiveCandlesResponse, args.code, expected, args.timeframe);
+  if (identity === "other") throw new Error("과거 시세 조회 실패");
+  // krx D history pages carry the after-hours display too: the same answer check (AC6) and boot
+  // check as the other paths; a display outside the asked dates is not used.
+  const afterPage = !minute && args.session === "J" && args.timeframe === "D";
+  const proven = afterPage && identity === "proven";
+  const afterBoot = proven ? krResponseBoot(response as DailyLiveCandlesResponse) : null;
+  if (afterPage) krNoteAfterOrigin(afterBoot);
+  const [spanFrom, spanTo] = [range.from.replaceAll("-", ""), range.to.replaceAll("-", "")];
   const official = normalizeChartCandles(response.candles.map(bar => ({ time: bar.ts, open: bar.o, high: bar.h, low: bar.l, close: bar.c, volume: bar.v,
-    ...("daily_display" in bar ? { dailyDisplay: bar.daily_display } : {}),
+    ...("daily_display" in bar && proven && krInDateSpan(bar.ts, spanFrom, spanTo) ? { dailyDisplay: bar.daily_display, dailyDisplaySeq: displaySeq, dailyDisplayBoot: afterBoot } : {}),
     ...("finality" in bar ? { finality: bar.finality, evidenceState: bar.finality } : {}),
   })));
   return historyView(input ? input.minutes.map(({candle, session, trading_date, finality}) => ({

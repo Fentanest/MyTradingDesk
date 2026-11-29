@@ -249,7 +249,7 @@ func maybeSeedDomesticDaily(
 // 그 봉은 장중 계속 변한다 — 확정봉이 필요한 소비자는 이 경로를 쓰면 안 된다.
 func marketDailyLiveCandles(d *Deps) fiber.Handler {
 	return func(c *fiber.Ctx) error {
-		code := normalizeStockCode(c.Params("code"))
+		code := normalizeDomesticStockCode(c.Params("code"))
 		if code == "" {
 			return errJSON(c, fiber.StatusBadRequest, "stock code required")
 		}
@@ -263,7 +263,7 @@ func marketDailyLiveCandles(d *Deps) fiber.Handler {
 
 		candles, unsettledSource, fetchError, facts := fetchDailyLiveCandles(d, code, venue, period, limit, from, to)
 		if venue == "krx" && period == "D" && fetchError == "" {
-			applyDailyU9Range(d, code, candles, lastKnownNow(d), strings.TrimSpace(c.Query("daily_display_from")))
+			applyDailyU9Range(d, code, candles, strings.TrimSpace(c.Query("daily_display_from")))
 		}
 		if candles == nil {
 			candles = []dailyLiveCandle{}
@@ -296,6 +296,7 @@ func marketDailyLiveCandles(d *Deps) fiber.Handler {
 		out["stock_code"] = code
 		if venue == "krx" && period == "D" {
 			out["aftermarket_support"] = domesticAftermarketDisplaySupport(candles)
+			dailyU9ResponseMeta(out)
 		}
 		// 홉이 실패한 회차에는 엔진 사유가 없다 — 계약 불변식(0행이면 사유 하나는
 		// 있다)을 지키려고 홉 실패 문장을 여기에도 싣는다(미장과 같은 모양).

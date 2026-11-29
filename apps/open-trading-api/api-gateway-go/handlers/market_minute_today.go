@@ -753,9 +753,9 @@ func overlayToday(payload map[string]any, dto todayEnvelope, bars []minuteOutCan
 }
 
 func marketTodayMinuteCandles(d *Deps, c *fiber.Ctx, session string) error {
-	code := c.Params("code")
-	if len(code) != 6 || strings.Trim(code, "0123456789") != "" {
-		return errJSON(c, 400, "today requires a six-digit KR symbol")
+	code := normalizeDomesticStockCode(c.Params("code"))
+	if code == "" {
+		return errJSON(c, 400, "today requires a valid KR short code")
 	}
 	now := lastKnownNow(d)
 	windows, status := cacheTodayWindows(d, session, now)

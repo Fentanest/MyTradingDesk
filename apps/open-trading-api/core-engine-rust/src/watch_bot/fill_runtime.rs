@@ -1535,11 +1535,11 @@ fn normalize_side(value: &str) -> Result<String, String> {
 }
 
 fn normalize_symbol(value: &str, market: &str) -> String {
-    let mut value = value.trim().to_ascii_uppercase();
-    if market == "kr" && value.len() == 7 && value.starts_with('A') {
-        value.remove(0);
+    if market == "kr" {
+        crate::domestic_stock_code::normalize(value).unwrap_or_default()
+    } else {
+        value.trim().to_ascii_uppercase()
     }
-    value
 }
 
 fn event_time_from_local_clock(
@@ -1639,7 +1639,10 @@ mod tests {
                 fundamentals: crate::fundamentals::FundamentalsStore::new(),
                 http: reqwest::Client::builder().no_proxy().build().unwrap(),
                 auth: None,
-                ls_auth: Some(crate::ls_rest::LsAuth::test_fixture_at(&central)),
+                ls_auth: Some(
+                    crate::ls_rest::LsAuth::from_env(reqwest::Client::new())
+                        .expect("fixture central client"),
+                ),
                 data_root: std::env::var("N5_RUNTIME_ROOT").unwrap(),
                 gateway_internal_url: central.clone(),
                 context_service_url: central,
@@ -1678,14 +1681,19 @@ mod tests {
         use axum::{body::Bytes, http::HeaderMap};
         use hmac::{Hmac, Mac};
         use sha2::Sha256;
+        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Mutex;
+        let held = Arc::new(AtomicUsize::new(0));
+        let token_held = held.clone();
         let requests = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
         let captured = requests.clone();
         let app = axum::Router::new().route(
             "/v2/ws-token",
             axum::routing::post(move |headers: HeaderMap, body: Bytes| {
                 let captured = captured.clone();
+                let held=token_held.clone();
                 async move {
+                    assert_eq!(held.load(Ordering::SeqCst),1,"token requested without reservation");
                     let mut mac = Hmac::<Sha256>::new_from_slice(&[b'x'; 32]).unwrap();
                     mac.update(&body);
                     assert_eq!(
@@ -1704,6 +1712,23 @@ mod tests {
                 }
             }),
         );
+        let control_held = held.clone();
+        let app = app.route("/v2/ws-sessions", axum::routing::post(move |headers:HeaderMap,body:Bytes| {
+                let held=control_held.clone();
+                async move {
+                let mut mac=Hmac::<Sha256>::new_from_slice(&[b'x';32]).unwrap();mac.update(&body);
+                assert_eq!(headers["X-LS-Signature"].to_str().unwrap(),hex::encode(mac.finalize().into_bytes()));
+                let q:Value=serde_json::from_slice(&body).unwrap();
+                let boot=q["boot_id"].as_str().unwrap();
+                let mut owners=json!({"ls-market-feed":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"});
+                let action=q["action"].as_str().unwrap();
+                if action!="status" {owners["core-engine"]=json!(boot)}
+                if action=="reserve" {assert_eq!(held.swap(1,Ordering::SeqCst),0,"second core reservation before return")}
+                if action=="release" {assert_eq!(held.swap(0,Ordering::SeqCst),1,"return without held reservation")}
+                let state=if action=="reserve" {"reserved"} else {"released"};
+                let slots=if matches!(action,"reserve"|"release") {json!([{"caller":"core-engine","boot_id":boot,"slot":"fills","revision":q["revision"],"state":state}])} else {json!([])};
+                axum::Json(json!({"schema_version":1,"limit":3,"occupied":if action=="reserve"{1}else{0},"complete":action!="status","owners":owners,"slots":slots}))
+            }}));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let central = format!("http://{}", listener.local_addr().unwrap());
         let http = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -1711,9 +1736,15 @@ mod tests {
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let registrations = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
         let observed = registrations.clone();
+        let socket_held = held.clone();
         let server = tokio::spawn(async move {
             for index in 0..2 {
                 let (stream, _) = listener.accept().await.unwrap();
+                assert_eq!(
+                    socket_held.load(Ordering::SeqCst),
+                    1,
+                    "physical socket opened without a reservation"
+                );
                 let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
                 let frame = socket.next().await.unwrap().unwrap().into_text().unwrap();
                 let frame: Value = serde_json::from_str(&frame).unwrap();
@@ -1766,6 +1797,7 @@ mod tests {
             .env("N5_RUNTIME_ROOT", &root)
             .env("LS_COORDINATOR_URL", &central)
             .env("LS_COORDINATOR_AUTH_SECRET_FILE", &secret)
+            .env("LS_COORDINATOR_INGESTION_AUTH_SECRET_FILE", &secret)
             .env("LS_COORDINATOR_CALLER", "core-engine")
             .env("NO_PROXY", "127.0.0.1,localhost")
             .output()
@@ -1792,7 +1824,6 @@ mod tests {
             ]
         );
     }
-
     #[tokio::test]
     async fn f2_fixture_kis_feed_decoder_gateway_equals_socket_and_reaches_ledger() {
         // This file is generated and SHA-pinned by the feed's

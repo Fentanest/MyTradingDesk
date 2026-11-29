@@ -109,7 +109,7 @@ func kiwoomBuyable(c *fiber.Ctx, d *Deps, profile string, code string, requestPr
 		"/api/dostk/acnt",
 		"kt00010",
 		map[string]any{
-			"stk_cd":  normalizeStockCode(code),
+			"stk_cd":  normalizeDomesticStockCode(code),
 			"trde_tp": "2",
 			"uv":      strconv.Itoa(price),
 		},
@@ -276,7 +276,7 @@ func executeKiwoomRoutedOrder(c *fiber.Ctx, d *Deps, profile string, req brokerO
 	}
 	body := map[string]any{
 		"dmst_stex_tp": route.DmstStex,
-		"stk_cd":       normalizeStockCode(req.StockCode),
+		"stk_cd":       normalizeDomesticStockCode(req.StockCode),
 		"ord_qty":      strconv.Itoa(req.Quantity),
 		"trde_tp":      route.TrdeTp,
 		"ord_uv":       strconv.Itoa(orderPrice),
@@ -409,7 +409,7 @@ func cancelKiwoomOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCan
 	body := map[string]any{
 		"dmst_stex_tp": venue,
 		"orig_ord_no":  req.OrderNo,
-		"stk_cd":       normalizeStockCode(req.StockCode),
+		"stk_cd":       normalizeDomesticStockCode(req.StockCode),
 		"cncl_qty":     strconv.Itoa(req.Qty),
 	}
 	message := "주문이 취소되었습니다"
@@ -418,7 +418,7 @@ func cancelKiwoomOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCan
 		body = map[string]any{
 			"dmst_stex_tp": venue,
 			"orig_ord_no":  req.OrderNo,
-			"stk_cd":       normalizeStockCode(req.StockCode),
+			"stk_cd":       normalizeDomesticStockCode(req.StockCode),
 			"mdfy_qty":     strconv.Itoa(req.Qty),
 			"mdfy_uv":      strconv.Itoa(req.Price),
 		}
@@ -512,7 +512,7 @@ func kiwoomNormalizeBalance(raw map[string]any) ([]fiber.Map, fiber.Map, error) 
 			return nil, nil, err
 		}
 		holdings = append(holdings, fiber.Map{
-			"stock_code":    normalizeStockCode(mapFirstString(item, "stk_cd", "stock_code")),
+			"stock_code":    normalizeDomesticStockCode(mapFirstString(item, "stk_cd", "stock_code")),
 			"stock_name":    mapFirstString(item, "stk_nm", "stock_name"),
 			"quantity":      quantity,
 			"avg_price":     mapFirstOptionalInt(item, "pur_pric", "avg_price"),
@@ -543,7 +543,7 @@ func kiwoomNormalizePendingOrders(raw map[string]any) ([]fiber.Map, error) {
 		orders = append(orders, fiber.Map{
 			"venue":        kiwoomOrderVenue(item),
 			"order_no":     mapFirstString(item, "ord_no", "order_no"),
-			"stock_code":   normalizeStockCode(mapFirstString(item, "stk_cd", "stock_code")),
+			"stock_code":   normalizeDomesticStockCode(mapFirstString(item, "stk_cd", "stock_code")),
 			"stock_name":   mapFirstString(item, "stk_nm", "stock_name"),
 			"order_type":   firstNonEmptyString(mapFirstString(item, "io_tp_nm", "order_type"), strings.TrimSpace(mapFirstString(item, "trde_tp", "order_side"))),
 			"order_qty":    numbers[0],
@@ -578,7 +578,7 @@ func kiwoomNormalizeOrderHistory(raw map[string]any) ([]fiber.Map, error) {
 		}
 		order := fiber.Map{
 			"order_no":            mapFirstString(item, "ord_no", "order_no"),
-			"stock_code":          normalizeStockCode(mapFirstString(item, "stk_cd", "stock_code")),
+			"stock_code":          normalizeDomesticStockCode(mapFirstString(item, "stk_cd", "stock_code")),
 			"stock_name":          mapFirstString(item, "stk_nm", "stock_name"),
 			"order_type":          firstNonEmptyString(mapFirstString(item, "io_tp_nm", "order_type"), strings.TrimSpace(mapFirstString(item, "trde_tp", "order_side"))),
 			"order_qty":           orderQty,
@@ -1039,7 +1039,7 @@ func kiwoomOrderVenue(row map[string]any) string {
 func kiwoomOriginalVenue(raw map[string]any, orderNo, stockCode string) (string, error) {
 	venue := ""
 	for _, row := range firstArrayObjectsByKeys(raw, "oso") {
-		if strings.TrimLeft(mapFirstString(row, "ord_no"), "0") != strings.TrimLeft(orderNo, "0") || normalizeStockCode(mapFirstString(row, "stk_cd")) != normalizeStockCode(stockCode) {
+		if strings.TrimLeft(mapFirstString(row, "ord_no"), "0") != strings.TrimLeft(orderNo, "0") || normalizeDomesticStockCode(mapFirstString(row, "stk_cd")) != normalizeDomesticStockCode(stockCode) {
 			continue
 		}
 		candidate := kiwoomOrderVenue(row)

@@ -26,6 +26,7 @@ def test_panel_identity_is_preserved_from_bundle():
 
 def test_kr_bundle_wires_existing_news_into_headlines(monkeypatch):
     from kr_macro_linkage_scope_support import patch_kr_macro_linkage_scope_dependencies
+
     from service.providers import kr as provider
     patch_kr_macro_linkage_scope_dependencies(monkeypatch, skip={'fetch_thinkpool_issue_news_report_snapshot'})
     monkeypatch.setattr(provider, 'fetch_thinkpool_issue_news_report_snapshot',

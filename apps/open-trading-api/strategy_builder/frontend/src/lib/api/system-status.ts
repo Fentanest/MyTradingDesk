@@ -36,6 +36,12 @@ export type OperatorScope = {
   request_id?: string;
 };
 
+export type SystemSocketReservations = {
+  state: string;
+  message?: string;
+  last_observed?: { observed_at: string; occupied: number; limit: number; complete: boolean };
+};
+
 export type SystemStatus = {
   official_calendar?: OfficialCalendarStatus;
   gateway?: {
@@ -77,6 +83,7 @@ export type SystemStatus = {
     recent_errors?: number;
     feed_mode?: string;
     session?: string;
+    ws_sessions?: SystemSocketReservations;
     sockets: Array<{
       id: number;
       market: "kr" | "us" | "mixed" | string;

@@ -199,10 +199,12 @@ export function DeskMobileSymbol({
   }, [fullscreen.open]);
 
   const openTicket = (side: "BUY" | "SELL") => {
+    if (controller.orderController.symbolUnconfirmed) return;
     controller.orderController.setSide(side);
     ticket.openSheet();
   };
   const openTicketAtPrice = (price: number) => {
+    if (controller.orderController.symbolUnconfirmed) return;
     controller.requestPrefill(price);
     ticket.openSheet();
   };
@@ -268,8 +270,8 @@ export function DeskMobileSymbol({
 
       <div className="ds-desk-mobile-cta ds-m-cta" data-testid="desk-mobile-cta">
         <span className="ds-mobile-position-chip">{positionPending ? "보유 확인 중" : position ? `보유 ${P.qty(position.qty)}주` : "미보유"}</span>
-        <button type="button" className="is-sell" onClick={() => openTicket("SELL")}>매도</button>
-        <button type="button" className="is-buy" onClick={() => openTicket("BUY")}>매수</button>
+        <button type="button" className="is-sell" disabled={controller.orderController.symbolUnconfirmed} onClick={() => openTicket("SELL")}>매도</button>
+        <button type="button" className="is-buy" disabled={controller.orderController.symbolUnconfirmed} onClick={() => openTicket("BUY")}>매수</button>
       </div>
 
       <DeskMobileTicketSheet controller={controller} open={ticket.open} onClose={ticket.closeSheet} />

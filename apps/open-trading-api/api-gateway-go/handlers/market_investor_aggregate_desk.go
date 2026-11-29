@@ -486,7 +486,7 @@ func buildInvestorAggregate0440Rows(items []any, metric string) []fiber.Map {
 		if row == nil {
 			continue
 		}
-		code := normalizeStockCode(asString(row["mksc_shrn_iscd"]))
+		code := normalizeDomesticStockCode(asString(row["mksc_shrn_iscd"]))
 		if code == "" {
 			continue
 		}
@@ -561,7 +561,7 @@ func buildInvestorAggregate0441Rows(items []any) []fiber.Map {
 		if row == nil {
 			continue
 		}
-		code := normalizeStockCode(asString(row["mksc_shrn_iscd"]))
+		code := normalizeDomesticStockCode(asString(row["mksc_shrn_iscd"]))
 		if code == "" {
 			continue
 		}

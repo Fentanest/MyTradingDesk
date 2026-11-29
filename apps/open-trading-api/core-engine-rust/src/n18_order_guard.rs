@@ -76,12 +76,11 @@ impl ExecutionWindow {
         if self.start_utc <= 0 || self.end_utc <= self.start_utc {
             return Err(session_denial(false));
         }
-        if self.input_valid_until_utc.is_some() || self.input_validity_reason.is_some() {
-            if self.input_valid_until_utc.is_none_or(|end| end <= 0)
-                || self.input_validity_reason != Some(InputValidityReason::DecisionInput)
-            {
-                return Err(input_denial(false));
-            }
+        if (self.input_valid_until_utc.is_some() || self.input_validity_reason.is_some())
+            && (self.input_valid_until_utc.is_none_or(|end| end <= 0)
+                || self.input_validity_reason != Some(InputValidityReason::DecisionInput))
+        {
+            return Err(input_denial(false));
         }
         if self
             .input_valid_until_utc

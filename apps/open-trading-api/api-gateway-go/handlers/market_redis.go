@@ -30,6 +30,7 @@ func RegisterMarketRedis(g fiber.Router, d *Deps) {
 	// 일/주/월/년봉 상세차트: 과거=DB 캔들스토어 + 오늘=LS t8451 미확정 봉.
 	// 무캐시 — /quote/daily의 6시간 캐시에 오늘 봉을 실으면 값이 얼어붙는다.
 	g.Get("/daily-candles/:code", marketDailyLiveCandles(d))
+	g.Get("/after-display/protocol", marketAfterDisplayProtocol())
 	g.Get("/stream", marketRedisStream(d))
 	g.Get("/orderbook", marketRedisOrderbook(d))
 	g.Get("/orderbook-stream", marketRedisOrderbookStream(d))
@@ -56,7 +57,7 @@ func marketRedisCandles(d *Deps) fiber.Handler {
 		if d.MarketData == nil {
 			return redisUnavailable(c)
 		}
-		codes := parseRealtimeCodes(c.Query("codes"))
+		codes := parseRealtimeRequestCodes(c)
 		if len(codes) == 0 {
 			return errJSON(c, fiber.StatusBadRequest, "codes query required")
 		}
@@ -302,7 +303,7 @@ func marketRedisStream(d *Deps) fiber.Handler {
 		if d.MarketData == nil {
 			return redisUnavailable(c)
 		}
-		codes := parseRealtimeCodes(c.Query("codes"))
+		codes := parseRealtimeRequestCodes(c)
 		if len(codes) == 0 {
 			return errJSON(c, fiber.StatusBadRequest, "codes query required")
 		}
@@ -377,7 +378,7 @@ func marketRedisOrderbookStream(d *Deps) fiber.Handler {
 		if d.MarketData == nil {
 			return redisUnavailable(c)
 		}
-		codes := parseRealtimeCodes(c.Query("codes"))
+		codes := parseRealtimeRequestCodes(c)
 		if len(codes) == 0 {
 			return errJSON(c, fiber.StatusBadRequest, "codes query required")
 		}
@@ -508,7 +509,7 @@ func marketRedisPrices(d *Deps) fiber.Handler {
 		if d.MarketData == nil {
 			return redisUnavailable(c)
 		}
-		codes := parseRealtimeCodes(c.Query("codes"))
+		codes := parseRealtimeRequestCodes(c)
 		if len(codes) == 0 {
 			return errJSON(c, fiber.StatusBadRequest, "codes query required")
 		}
@@ -563,7 +564,7 @@ func marketRedisOrderbook(d *Deps) fiber.Handler {
 		if d.MarketData == nil {
 			return redisUnavailable(c)
 		}
-		codes := parseRealtimeCodes(c.Query("codes"))
+		codes := parseRealtimeRequestCodes(c)
 		if len(codes) == 0 {
 			return errJSON(c, fiber.StatusBadRequest, "codes query required")
 		}
@@ -696,13 +697,26 @@ func marketRedisMarketStatus(d *Deps) fiber.Handler {
 	}
 }
 
+func parseRealtimeRequestCodes(c *fiber.Ctx) []string {
+	switch strings.ToLower(strings.TrimSpace(c.Query("market"))) {
+	case "kr", "j", "krx", "nx", "nxt", "un", "unified":
+		return parseRealtimeCodesWith(c.Query("codes"), normalizeDomesticStockCode)
+	default:
+		return parseRealtimeCodes(c.Query("codes"))
+	}
+}
+
 func parseRealtimeCodes(raw string) []string {
+	return parseRealtimeCodesWith(raw, normalizeRealtimeCode)
+}
+
+func parseRealtimeCodesWith(raw string, normalize func(string) string) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, field := range strings.FieldsFunc(raw, func(r rune) bool {
 		return r == ',' || r == '\n' || r == '\t' || r == ' '
 	}) {
-		code := normalizeRealtimeCode(field)
+		code := normalize(field)
 		if code == "" || seen[code] {
 			continue
 		}

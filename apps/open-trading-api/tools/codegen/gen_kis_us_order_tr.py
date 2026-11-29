@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Copy the registry's explicit US TR matrix into both isolated language builds."""
-import json,sys
+import json
+import sys
 from pathlib import Path
+
 ROOT=Path(__file__).resolve().parents[2]
 OUTPUTS=[ROOT/'api-gateway-go/handlers/generated_kis_us_order_tr.json', ROOT/'core-engine-rust/src/generated_kis_us_order_tr.json']
 def main():

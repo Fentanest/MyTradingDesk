@@ -46,9 +46,12 @@ import { normalizeCandleSeries } from "./live/candles";
  * 만들면 화면 숫자와 캔버스가 어긋난다.
  */
 
-import { krDailyDisplay } from "./live/kr-daily-display";
+import { KR_RANGE_FAILED, NO_KR_AFTER_KEPT, keepKrDailyDisplay, krAfterViewStatus, krDailyDisplay, krPollFailureSnapshot, krPollFailureSubscribe, krResponseBoot, krRowDate, krRowDisplays, krVisibleDateSpan, mergeKrDailyDisplay, nextKrDisplaySeq, type KrAfterKept, type KrPollFailure } from "./live/kr-daily-display";
+import { krAfterProtocolSnapshot, krAfterProtocolSubscribe, krEnsureAfterProtocol, krNoteAfterOrigin } from "./live/kr-after-protocol";
+import { getKrDailyDisplayRange } from "@/lib/api/market";
+import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import { candleAuthorityBadge, projectChartIndicators, selectIndicatorBars } from "./live/chart-projection";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Camera } from "@/generated/frontend-shared/ui/icons";
 import type { PersistenceCoverage } from "@/lib/api/n7s9-lrh";
 import {
@@ -362,7 +365,76 @@ function DeskChartPanelImpl({
   const combined = useMemo(() => normalizeCandleSeries([...historyRows, ...(candles ?? NO_CANDLES)]), [historyRows, candles]);
   const [krDailyView, setKrDailyView] = useState<"regular" | "after">("regular");
   const hasKrDailyView = presentation.id === "kr" && timeframe === "D" && candleAxis === "J";
-  const rows = useMemo(() => hasKrDailyView ? krDailyDisplay(combined, krDailyView) : combined, [combined,hasKrDailyView,krDailyView]);
+  const krAfterActive = hasKrDailyView && krDailyView === "after";
+  // R2-G4UI: the after view asks the server for the dates the chart shows (pan/zoom included)
+  // and refreshes them every 60s, so older/history rows get their after-hours values too.
+  const [krVisibleSpan, setKrVisibleSpan] = useState<{ key: string; from: string; to: string } | null>(null);
+  // Which gateway boot is current is decided only by the one protocol check (kr-after-protocol);
+  // data answers of any other boot are never shown. Values are ordered by the server's
+  // answer_version, the failure notice by send number (keepKrDailyDisplay). Rows keep their
+  // response's boot and send number, so folding them again changes nothing.
+  const krProtocol = useSyncExternalStore(krAfterProtocolSubscribe, krAfterProtocolSnapshot, krAfterProtocolSnapshot);
+  const krActiveBoot = krProtocol.kind === "supported" ? krProtocol.boot : null;
+  useEffect(() => krAfterActive ? krEnsureAfterProtocol() : undefined, [krAfterActive]);
+  // A failed shared-poll send (C) is folded once, like a failed range request, for this stock's
+  // dates its answers carry. A failure answer of a boot other than the confirmed one is not this
+  // view's (v2.2 §4.3); nor is a failure from before this chart key began.
+  const krPollFailure = useSyncExternalStore(krPollFailureSubscribe, krPollFailureSnapshot, krPollFailureSnapshot);
+  const krPollFailed = (f: KrPollFailure | null) => f && hasKrDailyView && normalizeDomesticStockCode(f.code) === normalizeDomesticStockCode(instrument.code)
+    && (f.boot === null || f.boot === krActiveBoot) ? f.times.map(time => [time, KR_RANGE_FAILED, f.seq, null] as const) : [];
+  const [krKept, setKrKept] = useState<{ key: string; rows: DeskCandle[]; active: string | null; failure: KrPollFailure | null; kept: KrAfterKept }>(() => ({ key: historyKey, rows: combined, active: krActiveBoot, failure: krPollFailure, kept: keepKrDailyDisplay(NO_KR_AFTER_KEPT, krRowDisplays(combined), krActiveBoot) }));
+  if (krKept.key !== historyKey || krKept.rows !== combined || krKept.active !== krActiveBoot || krKept.failure !== krPollFailure) {
+    setKrKept(prev => {
+      const same = prev.key === historyKey;
+      const failed = same && prev.failure !== krPollFailure ? krPollFailed(krPollFailure) : [];
+      return { key: historyKey, rows: combined, active: krActiveBoot, failure: krPollFailure,
+        kept: keepKrDailyDisplay(same ? prev.kept : NO_KR_AFTER_KEPT, [...failed, ...krRowDisplays(combined)], krActiveBoot) };
+    });
+  }
+  const krSpanRowsRef = useRef<DeskCandle[]>(combined);
+  const krSpanSetRef = useRef<(range: LogicalRange | null) => void>(() => {});
+  // Unsupported or not yet decided: no after-hours value is shown (regular candles).
+  const krAfterRows = useMemo(() => !krAfterActive ? combined
+    : mergeKrDailyDisplay(combined, krProtocol.kind === "supported" && krKept.key === historyKey ? krKept.kept.byTime : new Map()),
+  [combined, krAfterActive, krKept, historyKey, krProtocol]);
+  const rows = useMemo(() => hasKrDailyView ? krDailyDisplay(krAfterRows, krDailyView) : combined, [krAfterRows,combined,hasKrDailyView,krDailyView]);
+  useEffect(() => {
+    krSpanRowsRef.current = combined;
+    krSpanSetRef.current = (range) => {
+      const span = krVisibleDateSpan(krSpanRowsRef.current, range);
+      setKrVisibleSpan(prev => !span ? prev : prev && prev.key === historyKey && prev.from === span.from && prev.to === span.to ? prev : { key: historyKey, ...span });
+    };
+  }, [combined, historyKey]);
+  useEffect(() => {
+    if (!krAfterActive || !krVisibleSpan || krVisibleSpan.key !== historyKey) return;
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const load = () => {
+      const seq = nextKrDisplaySeq();
+      void getKrDailyDisplayRange(instrument.code, krVisibleSpan.from, krVisibleSpan.to, { signal: abort.signal })
+        .then(({ byTime, meta }) => {
+          const boot = krResponseBoot(meta);
+          krNoteAfterOrigin(boot);
+          setKrKept(prev => prev.key !== historyKey ? prev : { ...prev, kept: keepKrDailyDisplay(prev.kept, [...byTime].map(([time, d]) => [time, d, seq, boot] as const), prev.active) });
+        })
+        // A failed request is a failed re-query of every date it asked for: the dates are marked
+        // (shown answers stay), until a finished answer from a later request for each date.
+        .catch(() => { if (!abort.signal.aborted) setKrKept(prev => prev.key !== historyKey ? prev : { ...prev, kept: keepKrDailyDisplay(prev.kept,
+          prev.rows.filter(row => { const date = krRowDate(row.time); return date >= krVisibleSpan.from && date <= krVisibleSpan.to; }).map(row => [row.time, KR_RANGE_FAILED, seq, null] as const), prev.active) }); })
+        .finally(() => { if (!abort.signal.aborted) timer = setTimeout(load, 60_000); });
+    };
+    timer = setTimeout(load, 400); // a pan settles before asking
+    return () => { abort.abort(); clearTimeout(timer); };
+    // A newly confirmed boot (or protocol state) asks the visible dates again at once.
+  }, [krAfterActive, krVisibleSpan, historyKey, instrument.code, krActiveBoot]);
+  // Badge facts come from the rows on screen only, so a past row drawn with its regular
+  // candle (no after-hours value yet / unavailable / beyond the provider range) is counted.
+  const krAfterStatus = useMemo(() => {
+    if (!krAfterActive) return null;
+    const span = krVisibleSpan?.key === historyKey ? krVisibleSpan : null;
+    const shown = span ? krAfterRows.filter(row => { const date = krRowDate(row.time); return date >= span.from && date <= span.to; }) : krAfterRows;
+    return krAfterViewStatus(shown, krKept.kept.refreshFailed, krProtocol.kind);
+  }, [krAfterActive, krVisibleSpan, historyKey, krAfterRows, krKept, krProtocol]);
   // Received rows compute official indicators even while the acquisition is partial or failed.
   const acquisitionSettled = candleAuthority?.acquisition?.state !== "partial";
   const authorityBadge = candleAuthorityBadge(candleAuthority);
@@ -614,6 +686,7 @@ function DeskChartPanelImpl({
       }
       // E2E observes the chart's applied time scale, not a derived React prop.
       el.dataset.deskVisibleLogicalRange = range ? JSON.stringify(range) : "";
+      krSpanSetRef.current(range);
       // Keep observing the real scale, but a setData replay is not a user zoom:
       // its intermediate series times must not overwrite the chosen N/input.
       if (totalBarsRef.current === 0) return;
@@ -1434,7 +1507,8 @@ function DeskChartPanelImpl({
           {hasKrDailyView ? (
             <span data-desk-kr-daily-view="" style={{display:"flex",gap:6}}>
               {(["regular","after"] as const).map((view) => <button key={view} type="button" className="ds-badge" aria-pressed={krDailyView===view} onClick={() => setKrDailyView(view)}>{view==="regular"?"정규장 보기":"장후 시간외 보기"}</button>)}
-              {krDailyView==="after" && rows.some((row) => row.dailyDisplay?.reason) ? <span className="ds-badge ds-badge--warning" title={deskUserReason(Array.from(new Set(rows.map(row=>row.dailyDisplay?.reason).filter(Boolean))).join(" · "))}>장후 시간외 분봉 없음 · 장후 가격 미반영</span> : null}
+              {krAfterStatus?.warning ? <span className="ds-badge ds-badge--warning" title={deskUserReason(krAfterStatus.title)}>{krAfterStatus.warning}</span> : null}
+              {krAfterStatus?.basis ? <span className="ds-badge">{krAfterStatus.basis}</span> : null}
             </span>
           ) : null}
           {timeframe === "D" && sessionFormingBar ? (() => {

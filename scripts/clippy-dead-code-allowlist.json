@@ -72,6 +72,150 @@
       "owner": "W-F4",
       "purpose": "통합 3차 W-F4: 합산 캔들 캐시 예산의 resident·pin·축출 계측값을 표현한다.",
       "release_condition": "운영 계측 소비자가 합산 예산 metrics를 읽어 진단이 사라지면 삭제한다."
+    },
+    {
+      "file": "src/history_cache/mod.rs",
+      "symbol": "Pin as HistoryCachePin, pin as pin_history_coordinate, set_owner as set_history_owner, status as history_cache_status",
+      "code": "unused_imports",
+      "owner": "neon/watchbot-stale-b-20261129",
+      "purpose": "W8-b 에서 배선·대체 예정, 추적표 N36. 후속 API 근거 .team/briefs/RV-WTS-CHART-BUDGET-STORAGE-sonnet.md:20.",
+      "release_condition": "W8-b 워치봇 소비자 배선 또는 대체 후 이 항목을 지운다."
+    },
+    {
+      "file": "src/history_cache/mod.rs",
+      "symbol": "venue",
+      "code": "dead_code",
+      "owner": "총괄",
+      "purpose": "판정 대기 — 총괄. Key::venue의 제품 호출 제거 시점을 확인하지 못했다.",
+      "release_condition": "총괄이 소비자 또는 대체 경로를 판정하고 이 진단이 사라지면 항목을 지운다."
+    },
+    {
+      "file": "src/history_cache/segments.rs",
+      "symbol": "observed_at, coverage, observation",
+      "code": "dead_code",
+      "owner": "총괄",
+      "purpose": "판정 대기 — 총괄. 분할 저장 Snapshot의 세 관측·증명 필드가 삭제 대상인지 확인한다.",
+      "release_condition": "총괄이 소비자 또는 대체 경로를 판정하고 이 진단이 사라지면 항목을 지운다."
+    },
+    {
+      "file": "src/history_cache/segments.rs",
+      "symbol": "set_owner",
+      "code": "dead_code",
+      "owner": "총괄",
+      "purpose": "판정 대기 — 총괄. 차트 예산 워치봇 후속 진입점. RV-WTS-CHART-BUDGET-STORAGE-sonnet.md:20.",
+      "release_condition": "총괄이 소비자 또는 대체 경로를 판정하고 이 진단이 사라지면 항목을 지운다."
+    },
+    {
+      "file": "src/history_cache/segments.rs",
+      "symbol": "id",
+      "code": "dead_code",
+      "owner": "총괄",
+      "purpose": "판정 대기 — 총괄. 축출 스캔 Candidate의 저장 식별자. 기존 읽기 제거 이력이 확인되지 않았다.",
+      "release_condition": "총괄이 소비자 또는 대체 경로를 판정하고 이 진단이 사라지면 항목을 지운다."
+    },
+    {
+      "file": "src/ls_rest.rs",
+      "symbol": "fetch_overseas_minute_tail, fetch_overseas_daily_chart, fetch_overseas_daily_chart_inner",
+      "code": "dead_code",
+      "owner": "총괄",
+      "purpose": "판정 대기 — 총괄. f957bb91에서 공용 조회로 전환. 분봉 꼬리 시험 3건과 구 호출 예산의 계약 이전을 확인한다.",
+      "release_condition": "총괄이 소비자 또는 대체 경로를 판정하고 이 진단이 사라지면 항목을 지운다."
+    },
+    {
+      "file": "src/ls_rest.rs",
+      "symbol": "attempts",
+      "code": "dead_code",
+      "owner": "총괄",
+      "purpose": "판정 대기 — 총괄. OverseasPage의 물리 시도 수. f957bb91의 대체 조회와 구 호출 예산 확인이 남아 있다.",
+      "release_condition": "총괄이 소비자 또는 대체 경로를 판정하고 이 진단이 사라지면 항목을 지운다."
+    },
+    {
+      "file": "src/ls_rest.rs",
+      "symbol": "0",
+      "code": "dead_code",
+      "owner": "총괄",
+      "purpose": "판정 대기 — 총괄. OverseasPageOutcome::NoData의 물리 시도 수. 구 일봉 경로의 연결 이력과 현재 대체 경계를 함께 확인한다.",
+      "release_condition": "총괄이 소비자 또는 대체 경로를 판정하고 이 진단이 사라지면 항목을 지운다."
+    },
+    {
+      "file": "src/ls_rest.rs",
+      "symbol": "attempts",
+      "code": "dead_code",
+      "owner": "총괄",
+      "purpose": "판정 대기 — 총괄. OverseasPageOutcome::Throttled의 물리 시도 수. f957bb91의 대체 조회와 구 호출 예산 확인이 남아 있다.",
+      "release_condition": "총괄이 소비자 또는 대체 경로를 판정하고 이 진단이 사라지면 항목을 지운다."
+    },
+    {
+      "file": "src/series_fetch.rs",
+      "symbol": "state, collection_generation",
+      "code": "dead_code",
+      "owner": "총괄",
+      "purpose": "판정 대기 — 총괄. 152548c6에서 제거된 워치봇 영수증 판정 필드. 주문 신선도와 증명 게이트의 분리 범위를 확인한다.",
+      "release_condition": "총괄이 소비자 또는 대체 경로를 판정하고 이 진단이 사라지면 항목을 지운다."
+    },
+    {
+      "file": "src/series_fetch.rs",
+      "symbol": "writer_failure_windows",
+      "code": "dead_code",
+      "owner": "총괄",
+      "purpose": "판정 대기 — 총괄. 152548c6에서 읽기가 제거된 영수증 실패 표본. 수신 봉 소비의 회귀 시험이 이 필드를 보유한다.",
+      "release_condition": "총괄이 소비자 또는 대체 경로를 판정하고 이 진단이 사라지면 항목을 지운다."
+    },
+    {
+      "file": "src/chart_view.rs",
+      "symbol": "refresh",
+      "code": "dead_code",
+      "owner": "총괄",
+      "purpose": "판정 대기 — 총괄. RetainedView::refresh의 세대·identity 시험이 살아 있다. 예정된 제품 소비를 확인한다.",
+      "release_condition": "총괄이 소비자 또는 대체 경로를 판정하고 이 진단이 사라지면 항목을 지운다."
+    },
+    {
+      "file": "src/watch_bot/helpers.rs",
+      "symbol": "candles_need_refresh",
+      "code": "dead_code",
+      "owner": "neon/watchbot-stale-b-20261129",
+      "purpose": "W8-b 에서 배선·대체 예정, 추적표 N36. 152548c6에서 제거된 봉 신선도 보호를 복원한다.",
+      "release_condition": "W8-b가 주문 직전 봉 신선도 보호를 배선하거나 대체한 뒤 이 항목을 지운다."
+    },
+    {
+      "file": "src/order_response.rs",
+      "symbol": "sources",
+      "code": "dead_code",
+      "owner": "C1/N21-B2",
+      "purpose": "Profile.sources: contracts/order-response-contract.json profiles[].sources는 docs/broker-apis 근거를 담는 현재 공용 schema의 필수 필드다. order_response::Contract::parse는 deny_unknown_fields로 읽으므로 단순 삭제는 startup schema 검증 동작을 바꾼다. N21 DESIGN-sol.md §4의 C1 원문/근거 소비와 연결한다.",
+      "release_condition": "해당 공용 소비자가 배선돼 진단이 사라지면 이 정확 항목을 지운다. schema metadata 필드는 공용 계약 변경으로 제거되거나 provenance 소비가 연결된 때 함께 지운다."
+    },
+    {
+      "file": "src/order_response.rs",
+      "symbol": "sources",
+      "code": "dead_code",
+      "owner": "C1/N21-B2",
+      "purpose": "TimeoutException.sources: contracts/order-response-contract.json timeout_rejection_exceptions[].sources의 명세 근거를 strict schema로 보존한다. 계약상 정확한 timeout 거절 예외의 근거 필드를 지워 수신 schema를 바꾸지 않는다.",
+      "release_condition": "해당 공용 소비자가 배선돼 진단이 사라지면 이 정확 항목을 지운다. schema metadata 필드는 공용 계약 변경으로 제거되거나 provenance 소비가 연결된 때 함께 지운다."
+    },
+    {
+      "file": "src/order_response.rs",
+      "symbol": "rules",
+      "code": "dead_code",
+      "owner": "C1/N23",
+      "purpose": "Contract.rules: contracts/order-response-contract.json rules는 공용 판정 불변식의 required schema 필드다. Contract::parse/부팅 검증(main.rs)에서 strict 역직렬화되므로 결정 의미·계약 형식 불변을 위해 유지한다.",
+      "release_condition": "해당 공용 소비자가 배선돼 진단이 사라지면 이 정확 항목을 지운다. schema metadata 필드는 공용 계약 변경으로 제거되거나 provenance 소비가 연결된 때 함께 지운다."
+    },
+    {
+      "file": "src/order_execution_window.rs",
+      "symbol": "for_gateway",
+      "code": "dead_code",
+      "owner": "W8-b/C1",
+      "purpose": "RV-WTS-ORDER-SESSION-END/REPORT-A-r2.md 호출자 계약과 WTS-WATCHBOT-STALE-GUARD-sol.md B/C: gateway caller는 기존 TR/본문 정책으로 창을 산출해야 한다. 미연결 W8-b의 물리 입력 한계 배선에 쓰는 고정 C1 ABI이며 N23의 TR 선택을 복제하지 않는다.",
+      "release_condition": "해당 공용 소비자가 배선돼 진단이 사라지면 이 정확 항목을 지운다. schema metadata 필드는 공용 계약 변경으로 제거되거나 provenance 소비가 연결된 때 함께 지운다."
+    },
+    {
+      "file": "src/order_execution_window.rs",
+      "symbol": "sign_gateway_order_input",
+      "code": "dead_code",
+      "owner": "W8-b/C1",
+      "purpose": "RV-WTS-ORDER-SESSION-END/REPORT-B-r2.md 호출자 계약: 코어가 동결 envelope 원문 바이트를 watchbot-input:v1 purpose로 서명해 /internal/watch-bot/order에 보내는 공용 ABI. 실제 소비는 W8-b 배선 예정이며 기존 golden/roundtrip 시험이 소비한다.",
+      "release_condition": "해당 공용 소비자가 배선돼 진단이 사라지면 이 정확 항목을 지운다. schema metadata 필드는 공용 계약 변경으로 제거되거나 provenance 소비가 연결된 때 함께 지운다."
     }
   ]
 }

@@ -3,6 +3,7 @@ package handlers
 import (
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -63,6 +64,46 @@ func investorHistoryQueryDateKST(now time.Time) time.Time {
 	}
 
 	return previousBusinessDateKST(current)
+}
+
+// A canonical KR short code starts with a digit and keeps all six characters.
+const domesticShortCodePattern = `[0-9][0-9A-Z]{5}`
+
+var domesticShortCode = regexp.MustCompile(`^` + domesticShortCodePattern + `$`)
+
+func normalizeDomesticStockCode(code string) string {
+	code = strings.TrimSpace(code)
+	// Check ASCII before uppercasing so a Unicode letter cannot alias an ASCII code.
+	for _, r := range code {
+		if !(r >= '0' && r <= '9' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z') {
+			return ""
+		}
+	}
+	code = strings.ToUpper(code)
+	if withoutPrefix, prefixed := strings.CutPrefix(code, "A"); prefixed && domesticShortCode.MatchString(withoutPrefix) {
+		return withoutPrefix
+	}
+	code = normalizeStockCode(code)
+	if !domesticShortCode.MatchString(code) {
+		return ""
+	}
+	return code
+}
+
+// KIS and LS also take the documented Q-prefixed ETN order identifier.
+var domesticETNOrderCode = regexp.MustCompile(`^[Qq][0-9]{6}$`)
+
+func normalizeDomesticOrderCode(code string) string {
+	code = strings.TrimSpace(code)
+	if domesticETNOrderCode.MatchString(code) {
+		return strings.ToUpper(code)
+	}
+	return normalizeDomesticStockCode(code)
+}
+
+func validDomesticOrderCode(provider, raw string) bool {
+	code := normalizeDomesticOrderCode(raw)
+	return code != "" && (code[0] != 'Q' || provider == "kis" || provider == "ls")
 }
 
 // normalizeStockCode strips the domestic A prefix only when its suffix is numeric.

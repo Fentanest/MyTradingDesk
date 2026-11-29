@@ -54,10 +54,13 @@ func RegisterOrders(g fiber.Router, d *Deps) {
 		if err := c.BodyParser(&req); err != nil {
 			return errJSON(c, fiber.StatusBadRequest, "invalid json body")
 		}
+		provider := executionProvider(c, d)
+		if !validDomesticOrderCode(provider, req.StockCode) {
+			return errJSON(c, fiber.StatusBadRequest, "invalid_order_snapshot")
+		}
 		if err := rejectGTPStopConflict(req.Intent, req.StopPrice, req.UseBrokerStop); err != nil {
 			return gtpStopConflictJSON(c)
 		}
-		provider := executionProvider(c, d)
 		profile := executionProfile(c, d)
 		if d.OrderAuthority != nil {
 			capability := d.OrderAuthority.Capability(provider, profile, "kr", req.StockCode, req.Action, req.Intent)
@@ -200,6 +203,9 @@ func RegisterOrders(g fiber.Router, d *Deps) {
 		rawRequest["execution_profile"] = profile
 		requestSnapshot := mutationAuditRequestSnapshot(rawRequest)
 		cancelReq := brokerOrderCancelRequest{OrderNo: req.OrderNo, StockCode: asString(rawRequest["stock_code"]), Qty: int(kiwoomLooseInt(rawRequest["qty"])), Price: int(kiwoomLooseInt(rawRequest["price"])), IsModify: asString(rawRequest["rvse_cncl_dvsn_cd"]) == "01"}
+		if cancelReq.StockCode != "" && !validDomesticOrderCode(provider, cancelReq.StockCode) {
+			return errJSON(c, fiber.StatusBadRequest, "invalid_order_snapshot")
+		}
 		if cancelReq.IsModify {
 			resolution, err := d.OrderAuthority.Prepare(c, d, OrderResolutionRequest{Operation: "modify", Market: "kr", StockCode: cancelReq.StockCode, Action: asString(rawRequest["action"]), Intent: asString(rawRequest["intent"]), Quantity: cancelReq.Qty, Price: float64(cancelReq.Price), OrderType: asString(rawRequest["order_type"]), OrderNo: req.OrderNo, OrgNo: asString(rawRequest["org_no"])}, asString(rawRequest["capability_revision"]), false, hasOrderVenue(rawRequest), false)
 			if err != nil {

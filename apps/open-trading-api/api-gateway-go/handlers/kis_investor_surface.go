@@ -499,9 +499,9 @@ func validKISInvestorQuery(path, trID string, query map[string]string) bool {
 		sector := query["FID_INPUT_ISCD_2"]
 		return len(query) == 2 && ((query["FID_INPUT_ISCD"] == "KSP" && sector == "0001") || (query["FID_INPUT_ISCD"] == "KSQ" && sector == "1001"))
 	case path == kisForeignMemberTrendPath && trID == kisForeignMemberTrendTRID:
-		return len(query) == 3 && query["FID_COND_MRKT_DIV_CODE"] == "J" && sixDigitStockCode(query["FID_INPUT_ISCD"]) && query["FID_INPUT_ISCD_2"] == "99999"
+		return len(query) == 3 && query["FID_COND_MRKT_DIV_CODE"] == "J" && domesticShortCode.MatchString(query["FID_INPUT_ISCD"]) && query["FID_INPUT_ISCD_2"] == "99999"
 	case path == kisInvestorEstimatePath && trID == investorTrendEstimateTRID:
-		return len(query) == 1 && sixDigitStockCode(query["MKSC_SHRN_ISCD"])
+		return len(query) == 1 && domesticShortCode.MatchString(query["MKSC_SHRN_ISCD"])
 	case path == kisInvestorAggregatePath && trID == kisInvestorAggregateTRID:
 		inputCode := query["FID_INPUT_ISCD"]
 		return len(query) == 6 &&
@@ -514,16 +514,4 @@ func validKISInvestorQuery(path, trID string, query map[string]string) bool {
 	default:
 		return false
 	}
-}
-
-func sixDigitStockCode(value string) bool {
-	if len(value) != 6 {
-		return false
-	}
-	for _, char := range value {
-		if char < '0' || char > '9' {
-			return false
-		}
-	}
-	return true
 }

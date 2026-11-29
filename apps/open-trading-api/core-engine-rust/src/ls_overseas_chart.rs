@@ -2491,11 +2491,9 @@ fn render(
     }
     let unlabeled = data.candles.iter().filter(|c| c.session.is_none()).count();
 
-    // Filter/limit selection is common to normalized cache and forming views.
-    // Authority is supplied independently and is never selected by row position.
+    // Filter and limit displayed rows independently of current-bar authority.
     let view = crate::chart_view::project(&data.candles,
-        |c| session_filter.is_none_or(|want| c.session == Some(want)),
-        |c| Some(c.ts) == prov.current_bar_ts, limit);
+        |c| session_filter.is_none_or(|want| c.session == Some(want)), limit);
     let matched = view.matched;
     let rows = view.rows;
     let span_secs = ncnt.map(|n| n as i64 * 60);

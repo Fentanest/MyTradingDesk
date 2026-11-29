@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"github.com/gorilla/websocket"
 	"io"
 	"net"
@@ -50,6 +51,28 @@ func n9PeerMockStartup(t *testing.T, status func() int, dial func(context.Contex
 		code := 200
 		body := ""
 		switch r.URL.Path {
+		case "/v2/ws-sessions":
+			var q struct {
+				Action   string `json:"action"`
+				Boot     string `json:"boot_id"`
+				Slot     string `json:"slot"`
+				Revision uint64 `json:"revision"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+				return nil, err
+			}
+			state := "released"
+			occupied := 0
+			if q.Action == "reserve" {
+				state = "reserved"
+				occupied = 1
+			}
+			rows := []map[string]any{}
+			if q.Action == "reserve" || q.Action == "release" {
+				rows = append(rows, map[string]any{"caller": "ls-market-feed", "boot_id": q.Boot, "slot": q.Slot, "revision": q.Revision, "state": state})
+			}
+			payload, _ := json.Marshal(map[string]any{"schema_version": 1, "limit": 3, "occupied": occupied, "complete": true, "observed_at": "2026-11-13T03:00:00Z", "owners": map[string]string{"ls-market-feed": q.Boot, "core-engine": strings.Repeat("b", 32)}, "slots": rows})
+			body = string(payload)
 		case "/v2/ws-token":
 			code = status()
 			body = `{"access_token":"synthetic-only","expires_in":3600}`
@@ -67,7 +90,14 @@ func n9PeerMockStartup(t *testing.T, status func() int, dial func(context.Contex
 	oldStagger := connectStagger
 	connectStagger = time.Second
 	t.Cleanup(func() { http.DefaultTransport = oldRT; websocket.DefaultDialer = oldDial; connectStagger = oldStagger })
-	return newFeed(Config{WSURL: "ws://wire.invalid/websocket", Markets: []string{"kospi"}, IncludeNoncommon: true, OverseasUniverse: "off", WatchlistRoot: dir, DataRoot: dir}, nil, time.FixedZone("KST", 9*3600))
+	f := newFeed(Config{WSURL: "ws://wire.invalid/websocket", Markets: []string{"kospi"}, IncludeNoncommon: true, OverseasUniverse: "off", WatchlistRoot: dir, DataRoot: dir}, nil, time.FixedZone("KST", 9*3600))
+	// Control returns after Close must finish before restoring the fake transport.
+	t.Cleanup(func() {
+		if !f.stopShards(testWaitLimit(t)) {
+			t.Error("fixture shard shutdown incomplete")
+		}
+	})
+	return f
 }
 
 func TestN9PeerColdStartWaitsForAdmission(t *testing.T) {

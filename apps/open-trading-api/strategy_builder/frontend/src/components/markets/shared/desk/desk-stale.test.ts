@@ -12,14 +12,16 @@ import test from "node:test";
 import ts from "typescript";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { domesticWatchlistRevision, normalizeTrendEntries } from "@/lib/api/trend-recorder";
 import { ApiError } from "@/lib/api/client";
-import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
+import { normalizeDomesticOrderCode, normalizeDomesticStockCode, normalizeDomesticStockCodeWithPrefix } from "@/lib/domestic-stock-code";
 import { executionBrokerLabel, normalizeExecutionBrokerProvider } from "@/types/execution";
 import { buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, mapDeskOrder, pendingDeskOrderStatus, orderTimeLabel, requireDeskOrderRows } from "./live/domain-factories";
 import { errorMessage } from "./live/types";
 import { quoteLookupErrorFor } from "./live/useQuoteOnlyStream";
 import { KR_RULES, US_RULES } from "./live/market-rules";
 import { buildEmptyDeskLiveStatus } from "./live/types";
+import { DeskWatchlistSidebar } from "./DeskPanels";
 import { KR_PRESENTATION } from "./presentation";
 
 // Execute the actual hooks with deterministic hook scheduling and deferred read
@@ -123,7 +125,7 @@ function load(file: string, r: ReturnType<typeof runtime>, mocks: Record<string,
   );
   return exports as Value;
 }
-function orderHarness(market = "kr", preview = false, mutation?: () => Promise<Value>) {
+function orderHarness(market = "kr", preview = false, mutation?: (request: Value) => Promise<Value>) {
   const r = runtime();
   const broker = { provider: "ls", profile: "prod", selectionRevision: 0, hydrated: true, providerLabel: "합성", setProvider() {} };
   const auth = { authenticated: true, mode: "prod" };
@@ -349,15 +351,15 @@ test("additional: KR axis clears candles/technical/flow/book; US all-session min
   us.props.session = "after"; assert.equal(us.r.render().overlay.candles[0].close, 300);
 });
 
-function controllerHarness() {
+function controllerHarness(market = "us", watchlist = [{ code: "AAPL", exchange: "NAS" }, { code: "IBM", exchange: "NYS" }, { code: "SPY", exchange: "AMS" }], initialCode = "") {
   const r = runtime(), requests: Value[] = [];
   const data = {
-    overlay: { watchlist: [{ code: "AAPL", exchange: "NAS" }, { code: "IBM", exchange: "NYS" }, { code: "SPY", exchange: "AMS" }] },
+    overlay: { watchlist },
     entry: { quote: "pending" },
     status: buildEmptyDeskLiveStatus(), live: { byCode: {}, sparkByCode: {}, sparkTimesByCode: {} },
   };
   const hook = load("useDeskController.ts", r, {
-    "./live/registry": { deskLiveAdapterFor: () => ({ rules: US_RULES, intervals:{candles:US_CHART_CHECK_DEFAULT_MS} }) },
+    "./live/registry": { deskLiveAdapterFor: () => ({ rules: market === "kr" ? KR_RULES : US_RULES, intervals:{candles:US_CHART_CHECK_DEFAULT_MS} }) },
     "@/lib/api/session-authority": {
       SessionAuthorityLifetime: class {
         reset() {} value() { return { state: "unavailable", reason: "fixture" }; }
@@ -368,7 +370,7 @@ function controllerHarness() {
     "./live": { DESK_LIVE_DOMAIN_LABELS: {}, useDeskLiveData: () => data },
     "./DeskTradePanel": { useDeskOrderController: (props: Value) => props },
   }).useDeskController;
-  r.mount(() => hook("us"));
+  r.mount(() => hook(market, { initialCode }));
   const result = (exchange: string) => ({ state: "available", expiresMono: 999, authority: { exchange, state: "open", active_session: "regular", as_of: 1, authority_generation: exchange } });
   return { r, requests, result, data };
 }
@@ -483,7 +485,7 @@ function staleReads() {
   assert.equal(functions.length, 4);
   const deps = {
     buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, mapDeskOrder, pendingDeskOrderStatus, orderTimeLabel, errorMessage, requireDeskOrderRows,
-    ApiError, normalizeDomesticStockCode, executionBrokerLabel, normalizeExecutionBrokerProvider,
+    ApiError, normalizeDomesticOrderCode, normalizeDomesticStockCode, executionBrokerLabel, normalizeExecutionBrokerProvider,
     getOrdersAccount: api.getOrdersAccount, getPendingOrders: api.getPendingOrders, getOrderHistory: api.getOrderHistory,
     getAccountInfo: async () => ({ data: { account_no_full: "fixture", provider: "ls" } }),
     getStoredExecutionBroker: () => "ls", currentSeoulDateDigits: () => "20261020", nowTimeLabel: () => "10:00:00",
@@ -1350,6 +1352,173 @@ test("ENDUSER2: capability block remains authoritative before any preview or sen
   assert.equal(c.submitDisabledReason, reason);
   assert.equal(h.calls.preview.length, 0);
   assert.match(renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: c })), /현재 거래 시간에는 주문할 수 없습니다/);
+});
+
+test("N32: domestic short codes preserve every character across watchlist storage and normalization", () => {
+  assert.equal(normalizeDomesticStockCode("Q500001"), "");
+  assert.equal(normalizeDomesticOrderCode("Q500001"), "Q500001");
+  assert.equal(normalizeDomesticOrderCode("Q50-001"), "");
+  const cases: [string, string][] = JSON.parse(readFileSync("../../contracts/domestic-stock-code-cases.json", "utf8"));
+  for (const [input, expected] of cases) {
+    assert.equal(normalizeDomesticStockCode(input), expected, input);
+    const stored = normalizeDomesticStockCodeWithPrefix(input);
+    assert.equal(stored, expected ? `A${expected}` : "", input);
+    assert.equal(normalizeDomesticStockCode(stored), expected, input);
+  }
+});
+
+for (const selected of ["0005D0", "005930"]) {
+  test(`N32: domestic watchlist and order rows keep ${selected} through new, cancel, and modify requests`, async () => {
+    const orderRow = {
+      stock_code: `A${selected}`, order_no: "fixture-1", order_venue: "KRX",
+      order_time: "10:00:01", order_price: 100, order_qty: 2, filled_qty: 0, unfilled_qty: 2,
+      order_type: "매수", status: "pending",
+    };
+    const adapter = load("live/kr.ts", runtime(), {
+      "@/lib/api/trend-recorder": {
+        domesticWatchlistRevision,
+        normalizeTrendEntries,
+        getDomesticTrendWatchlist: async () => ({ data: { entries: [{ code: `A${selected}`, name: "합성 종목", exchange: "kospi", symbol_verified: true }] } }),
+      },
+      "@/lib/api/orders": {
+        getPendingOrders: async () => ({ data: { orders: [orderRow] } }),
+        getOrderHistory: async () => ({ data: { orders: [orderRow] } }),
+      },
+    }).krDeskLiveAdapter;
+    const watchlist = await adapter.fetchWatchlist({});
+    const orders = await adapter.fetchOrders({});
+    const order = orders.overlay.orders[0];
+    assert.equal(order.orderNo, "fixture-1");
+
+    const sent: Value[] = [];
+    const h = orderHarness("kr", true, async (request) => {
+      sent.push(request);
+      return { status: "success", success: true, dry_run: true };
+    });
+    h.props.code = watchlist.overlay.watchlist[0].code;
+    await h.r.settle();
+    h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1))); await h.r.settle();
+    h.calls.buyable.at(-1).resolve({ status: "success", data: { amount: 1000, quantity: 10 } });
+    await h.r.settle(); h.r.render().setConfirmLive(true); await h.r.settle();
+
+    const confirm = async (run: Promise<void>) => {
+      h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1))); await h.r.settle();
+      const resolution = { capability_revision: "fixture", normalized_price: 100, resolved_venue: "KRX", capability: {} };
+      const preview = h.calls.preview.at(-1);
+      assert.ok(preview, h.r.render().state.error);
+      preview.resolve(resolution); await h.r.settle();
+      assert.ok(h.r.render().state.confirmation, h.r.render().state.error);
+      h.r.render().confirmOrder(true); await h.r.settle();
+      h.calls.preview.at(-1).resolve(resolution); await h.r.settle();
+      await run;
+    };
+    await confirm(h.r.render().submit());
+    // Cancellation and revision target the order row even after a different symbol is selected.
+    h.props.code = "000050";
+    await h.r.settle();
+    h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1))); await h.r.settle();
+    h.r.render().setConfirmLive(true); await h.r.settle();
+    await h.r.render().cancel(order);
+    await confirm(h.r.render().modify(order, 1, 100));
+    assert.deepEqual(sent.map((body) => [body.order_no, body.stock_code]), [
+      [undefined, selected], ["fixture-1", selected], ["fixture-1", selected],
+    ]);
+    await h.r.render().cancel({ ...order, code: "00-050" });
+    await h.r.render().modify({ ...order, code: undefined }, 1, 100);
+    assert.equal(sent.length, 3);
+    assert.equal(h.r.render().state.error, "원주문 종목코드 확인 실패");
+  });
+}
+
+test("N32 R1: an unconfirmed saved row hides prices and cannot create an order; a verified row can", async () => {
+  let entries = [
+    { code: "A000050", name: "SOL 전고체배터리&실리콘음극재", exchange: "kospi", symbol_verified: false },
+    { code: "A0005D0", name: "SOL 전고체배터리&실리콘음극재", exchange: "kospi", symbol_verified: true },
+  ];
+  const adapter = load("live/kr.ts", runtime(), {
+    "@/lib/api/trend-recorder": {
+      domesticWatchlistRevision,
+      normalizeTrendEntries,
+      getDomesticTrendWatchlist: async () => ({ data: { entries } }),
+    },
+  }).krDeskLiveAdapter;
+  const watchlist = (await adapter.fetchWatchlist({})).overlay.watchlist.map((row: Value) => ({
+    ...row, price: row.code === "000050" ? 987654 : 112233, rate: 3.25,
+  }));
+  const desk = controllerHarness("kr", watchlist, "000050");
+  const selected = await desk.r.settle();
+  const sidebar = renderToStaticMarkup(createElement(DeskWatchlistSidebar, {
+    presentation: KR_PRESENTATION, selected: "000050", items: watchlist, onSelect() {},
+  }));
+  assert.match(sidebar, /data-desk-symbol="000050"[^>]*disabled=""/);
+  assert.match(sidebar, /종목 확인 필요/);
+  assert.doesNotMatch(sidebar, /987,654/);
+  assert.match(sidebar, /112,233/);
+
+  const sent: Value[] = [];
+  const h = orderHarness("kr", true, async request => {
+    sent.push(request);
+    return { status: "success", dry_run: true };
+  });
+  Object.assign(h.props, selected.orderController, { lastPrice: 100, enabled: true, account: h.props.account });
+  await h.r.settle();
+  h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1))); await h.r.settle();
+  h.calls.buyable.at(-1).resolve({ status: "success", data: { amount: 1000, quantity: 10 } });
+  await h.r.settle();
+  h.r.render().setDryRun(true); await h.r.settle();
+  assert.equal(h.r.render().submitDisabledReason, "종목 확인 필요");
+  const ticket = renderToStaticMarkup(createElement(h.Panel, { presentation: KR_PRESENTATION, controller: h.r.render() }));
+  assert.match(ticket, /종목 확인 필요/);
+  assert.doesNotMatch(ticket, /주문 수량|주문 전송/);
+  await h.r.render().submit();
+  assert.equal(h.calls.preview.length, 0);
+  assert.equal(sent.length, 0);
+
+  desk.r.render().setSelected("0005D0");
+  const verified = await desk.r.settle();
+  Object.assign(h.props, verified.orderController, { lastPrice: 100, enabled: true, account: h.props.account });
+  await h.r.settle();
+  h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1))); await h.r.settle();
+  h.calls.buyable.at(-1).resolve({ status: "success", data: { amount: 1000, quantity: 10 } });
+  await h.r.settle();
+  h.r.render().setDryRun(true); await h.r.settle();
+  assert.equal(h.r.render().submitDisabledReason, null);
+  const pending = h.r.render().submit();
+  h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1))); await h.r.settle();
+  h.calls.preview.at(-1).resolve({ capability_revision: "fixture", normalized_price: 100, resolved_venue: "KRX", capability: {} });
+  await pending;
+  assert.deepEqual(sent.map(request => request.stock_code), ["0005D0"]);
+
+  entries = [{ code: "A000050", name: "경방", exchange: "kospi", symbol_verified: true }];
+  const readded = await adapter.fetchWatchlist({});
+  assert.equal(readded.overlay.watchlist[0].name, "경방");
+  assert.equal(readded.overlay.watchlist[0].symbolUnconfirmed, false);
+});
+
+test("N32 R1: a watchlist row becoming unconfirmed after confirmation blocks transmission", async () => {
+  const sent: Value[] = [];
+  const h = orderHarness("kr", true, async request => {
+    sent.push(request);
+    return { status: "success", dry_run: true };
+  });
+  await h.r.settle();
+  h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1))); await h.r.settle();
+  h.calls.buyable.at(-1).resolve({ status: "success", data: { amount: 1000, quantity: 10 } });
+  await h.r.settle();
+  h.r.render().setConfirmLive(true); await h.r.settle();
+  const pending = h.r.render().submit();
+  h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1))); await h.r.settle();
+  const resolution = { capability_revision: "fixture", normalized_price: 100, resolved_venue: "KRX", capability: {} };
+  h.calls.preview.at(-1).resolve(resolution); await h.r.settle();
+  assert.ok(h.r.render().state.confirmation);
+  h.r.render().confirmOrder(true); await h.r.settle();
+  assert.equal(h.calls.preview.length, 2);
+  h.props.symbolUnconfirmed = true;
+  await h.r.settle();
+  h.calls.preview.at(-1).resolve(resolution);
+  await pending;
+  assert.equal(sent.length, 0);
+  assert.equal(h.r.render().submitDisabledReason, "종목 확인 필요");
 });
 
 test("C1 거절의 증권사 코드와 사유는 국장·미장 공용 화면에 남고 배경 조회가 지우지 않는다", async () => {

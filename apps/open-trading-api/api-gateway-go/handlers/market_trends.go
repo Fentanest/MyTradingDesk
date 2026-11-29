@@ -46,6 +46,31 @@ type DomesticTrendWatchlistEntry struct {
 	ExchangeName string `json:"exchange_name,omitempty"`
 }
 
+type domesticTrendWatchlistRow struct {
+	DomesticTrendWatchlistEntry
+	SymbolVerified bool `json:"symbol_verified"`
+}
+
+func domesticTrendWatchlistRows(root string, entries []DomesticTrendWatchlistEntry) []domesticTrendWatchlistRow {
+	names := map[string]string{}
+	if len(entries) > 0 {
+		if symbols, err := sharedCatalogStores(root).kr.loadCurrent(); err == nil {
+			for _, symbol := range symbols {
+				names[normalizeDomesticStockCode(symbol.Code)] = strings.Join(strings.Fields(symbol.Name), " ")
+			}
+		}
+	}
+	rows := make([]domesticTrendWatchlistRow, 0, len(entries))
+	for _, entry := range entries {
+		masterName := names[normalizeDomesticStockCode(entry.Code)]
+		rows = append(rows, domesticTrendWatchlistRow{
+			DomesticTrendWatchlistEntry: entry,
+			SymbolVerified:              masterName != "" && strings.EqualFold(strings.Join(strings.Fields(entry.Name), " "), masterName),
+		})
+	}
+	return rows
+}
+
 type OverseasTrendWatchlistEntry struct {
 	Symbol   string `json:"symbol"`
 	Name     string `json:"name"`
@@ -177,7 +202,7 @@ func RegisterMarketTrends(g fiber.Router, d *Deps) {
 			"market":     "domestic",
 			"configured": cfg.User != "" && cfg.Mode != "",
 			"count":      len(cfg.Domestic),
-			"entries":    d.Trends.normalizeDomestic(cfg.Domestic),
+			"entries":    domesticTrendWatchlistRows(d.DataRoot, d.Trends.normalizeDomestic(cfg.Domestic)),
 		}))
 	})
 
@@ -800,7 +825,7 @@ func normalizeTrendSymbol(market, value string) string {
 	if market == "overseas" {
 		return strings.ToUpper(trimmed)
 	}
-	trimmed = normalizeStockCode(trimmed)
+	trimmed = normalizeDomesticStockCode(trimmed)
 	if len(trimmed) != 6 {
 		return ""
 	}
@@ -847,9 +872,9 @@ func (r *MarketTrendRecorder) normalizeDomestic(entries []DomesticTrendWatchlist
 			if err != nil {
 				return ""
 			}
-			want := normalizeStockCode(code)
+			want := normalizeDomesticStockCode(code)
 			for _, sym := range list {
-				if normalizeStockCode(sym.Code) == want {
+				if normalizeDomesticStockCode(sym.Code) == want {
 					return normalizeExchange(sym.Market)
 				}
 			}
