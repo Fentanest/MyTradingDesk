@@ -1,3 +1,4 @@
+import "@/test-support/network-isolation";
 /**
  * R57 행 8·9 복원 — 국장 선택 세션(J/NX/UN) 축은 시세·상세 요약에서 다른 축 값으로 바뀌지 않고,
  * 20초 공유 캐시도 (종목|세션) 로 갈린다.
