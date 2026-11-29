@@ -116,6 +116,8 @@ struct CandleBatchRequest<'a> {
     trading_date: String,
     as_of: String,
     max_bars: usize,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    listings: HashMap<&'a str, &'static str>,
 }
 
 #[derive(serde::Deserialize)]
@@ -275,6 +277,36 @@ fn batch_axis(session: &str) -> Result<(&'static str, String), String> {
         "daytime" | "premarket" | "regular" | "after" => Ok(("us", session.into())),
         _ => Err(format!("unsupported batch session: {session}")),
     }
+}
+
+pub(crate) fn minute_coordinate(symbol: &str, confirmed_listing: &'static str, session: &str) -> Option<freshness::MinuteCoordinate> {
+    let (axis, _) = batch_axis(session).ok()?;
+    let (market, axis) = if axis == "us" {
+        if !matches!(confirmed_listing, "us-nasdaq" | "us-nyse" | "us-amex") { return None; }
+        ("us", confirmed_listing)
+    } else {
+        if !matches!(confirmed_listing, "kospi" | "kosdaq") { return None; }
+        ("kr", axis)
+    };
+    Some(freshness::MinuteCoordinate { market, listing: confirmed_listing, axis,
+        session: session.into(), symbol: symbol.trim().to_ascii_uppercase() })
+}
+
+pub(crate) async fn feed_continuity(
+    state: &EngineState, user_id: &str, mode: &str, deadline: tokio::time::Instant,
+) -> Result<freshness::FeedContinuity, String> {
+    #[derive(serde::Deserialize)]
+    struct FeedStatus { configured: bool, status: HashMap<String, String> }
+    tokio::time::timeout_at(deadline, async {
+        let response = state.http.get(format!("{}/api/markets/realtime/status", state.gateway_internal_url.trim_end_matches('/')))
+            .header("X-User-Id", user_id).header("X-Trade-Mode", mode)
+            .send().await.map_err(|error| format!("continuity_status_transport: {error}"))?;
+        if !response.status().is_success() { return Err(format!("continuity_status_http: {}", response.status())); }
+        let raw = read_capped_response(response, 8 * 1024 * 1024).await?;
+        let response: FeedStatus = serde_json::from_slice(&raw).map_err(|e| format!("continuity_status_decode: {e}"))?;
+        if !response.configured { return Err("continuity_status_unconfigured".into()); }
+        freshness::FeedContinuity::from_status(&response.status).ok_or_else(|| "continuity_facts_unverified".into())
+    }).await.map_err(|_| "continuity_status_deadline".to_string())?
 }
 
 #[cfg(test)]
@@ -926,6 +958,20 @@ async fn fetch_feed_minute_candles_batch_with_policy(
     now: chrono::DateTime<chrono::Utc>,
     policy: Result<CandleBatchPolicy, String>,
 ) -> HashMap<String, Result<CheckedCandleBatchSeries, String>> {
+    fetch_feed_minute_batch(state, codes, market_session, now, policy, &HashMap::new()).await
+}
+
+pub(crate) async fn fetch_scoped_feed_minute_batch(
+    state: &EngineState, codes: &[String], market_session: &str, now: chrono::DateTime<chrono::Utc>,
+    listings: &HashMap<String, &'static str>,
+) -> HashMap<String, Result<CheckedCandleBatchSeries, String>> {
+    fetch_feed_minute_batch(state, codes, market_session, now, candle_batch_policy(), listings).await
+}
+
+async fn fetch_feed_minute_batch(
+    state: &EngineState, codes: &[String], market_session: &str, now: chrono::DateTime<chrono::Utc>,
+    policy: Result<CandleBatchPolicy, String>, listings: &HashMap<String, &'static str>,
+) -> HashMap<String, Result<CheckedCandleBatchSeries, String>> {
     let mut output = HashMap::new();
     if codes.is_empty() {
         return output;
@@ -968,6 +1014,7 @@ async fn fetch_feed_minute_candles_batch_with_policy(
                 trading_date: trading_date.clone(),
                 as_of: as_of.clone(),
                 max_bars: policy.max_bars,
+                listings: chunk.iter().filter_map(|code| Some((code.as_str(), *listings.get(code)?))).collect(),
             };
             let chunk_work = async {
                 let response = state
@@ -1008,7 +1055,8 @@ async fn fetch_feed_minute_candles_batch_with_policy(
                 if result.code != *expected {
                     return Err("batch_result_code_mismatch".into());
                 }
-                if result.status != "ok" {
+                let empty = result.status == "empty" && result.bars.is_empty() && request.listings.contains_key(expected.as_str());
+                if result.status != "ok" && !empty {
                     chunk_output.insert(
                         expected.clone(),
                         Err(format!("batch_result_status:{}", result.status)),
@@ -1074,7 +1122,7 @@ async fn fetch_feed_minute_candles_batch_with_policy(
                     bars.push(bar);
                 }
                 let writer_failure_windows = Vec::new();
-                if bars.is_empty() {
+                if bars.is_empty() && !empty {
                     chunk_output.insert(expected.clone(), Err("batch_result_invalid_ohlcv".into()));
                 } else {
                     bars.sort_by_key(|bar| bar.ts);

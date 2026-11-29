@@ -38,6 +38,7 @@ pub(super) struct Batch {
     /// Receipt time of the response page that supplied each adopted row.
     /// A row without an entry has no receipt evidence.
     pub row_received: BTreeMap<i64, DateTime<Utc>>,
+    pub(super) damaged_rows: bool,
     pub failure: Option<Failure>,
     pub completed_minute_days: std::collections::BTreeSet<NaiveDate>,
     pub minute_display: Option<MinuteDisplayInput>,
@@ -139,6 +140,15 @@ impl Failure {
             reason: "provider_query_failed",
         }
     }
+
+    fn repair_http(status: u16) -> Self {
+        Self { health: Health::QueryFailed, reason: match status {
+            401 => "minute_repair_unauthorized",
+            403 => "minute_repair_forbidden",
+            429 => "minute_repair_rate_limited",
+            _ => "minute_repair_broker_response_failed",
+        } }
+    }
 }
 pub(super) trait Provider: Send {
     fn fetch_tail(
@@ -238,6 +248,7 @@ fn insert(batch: &mut Batch, c: Candle, key: &Key, received: DateTime<Utc>) -> s
         None
     };
     if let Some(reason) = reason {
+        batch.damaged_rows = true;
         tracing::warn!(market = %key.market, axis = %key.axis, symbol = %key.symbol, timeframe = %key.timeframe, ts = c.ts, reason, "history provider row quarantined");
         return Ok(());
     }
@@ -283,6 +294,7 @@ impl BrokerProvider {
         end: NaiveDate,
         at: &str,
         calls: &mut usize,
+        repair: bool,
     ) -> std::result::Result<Value, PageFailure> {
         reserve(calls)?;
         // The UTC anchor is captured first so conversion cannot extend the
@@ -350,7 +362,7 @@ impl BrokerProvider {
                 return Err(Failure::query().into());
             }
             if !response.status().is_success() {
-                return Err(Failure::query().into());
+                return Err(if repair { Failure::repair_http(response.status().as_u16()) } else { Failure::query() }.into());
             }
             let value: Value = if super::display_acquisition::active() { super::display_acquisition::json(response).await? } else { response.json().await.map_err(|error| local_failure(error, Failure::invalid()))? };
             if value["rt_cd"] != "0" {
@@ -375,6 +387,13 @@ impl BrokerProvider {
         win: (&str, &str),
         calls: &mut usize,
     ) -> std::result::Result<(BTreeMap<i64, Candle>, bool, usize), Failure> {
+        let (batch, covered, unparsed) = self.kis_window_received(r, day, win, calls, false).await?;
+        Ok((batch.bars, covered, unparsed))
+    }
+
+    async fn kis_window_received(
+        &self, r: &Request, day: NaiveDate, win: (&str, &str), calls: &mut usize, repair: bool,
+    ) -> std::result::Result<(Batch, bool, usize), Failure> {
         // (rows, covered, unparsed). covered is the walk's own coverage proof: a
         // successful page reached a row at or before the window start (or a previous
         // day's row). unparsed counts non-blank rows whose date or time could not be
@@ -384,18 +403,19 @@ impl BrokerProvider {
         let day_text = day.format("%Y%m%d").to_string();
         let (lo, hi) = (local_ts(&day_text, win.0, zone)?, local_ts(&day_text, win.1, zone)?);
         let expired = Failure { health: Health::QueryFailed, reason: "history_consumer_expired" };
-        let mut out = BTreeMap::new();
+        let mut batch = Batch::default();
         let mut at = win.1.to_string();
         let mut unparsed = 0;
         let covered = loop {
             if self.deadline.is_some_and(|end| tokio::time::Instant::now() >= end) {
                 return Err(expired);
             }
-            let payload = match self.within_budget(self.kis_page(r, day, day, &at, calls)).await {
+            let payload = match self.within_budget(self.kis_page(r, day, day, &at, calls, repair)).await {
                 Ok(Ok(payload)) => payload,
                 Ok(Err(PageFailure::Failed(failure))) => return Err(failure),
                 Ok(Err(PageFailure::ConsumerExpired)) | Err(_) => return Err(expired),
             };
+            let received = Utc::now();
             let rows = payload["output2"].as_array().ok_or_else(Failure::invalid)?;
             let mut oldest: Option<i64> = None;
             let mut before_day = false;
@@ -430,7 +450,12 @@ impl BrokerProvider {
                 })();
                 match parsed {
                     Ok(candle) if valid_bar(&candle) => {
-                        out.insert(ts, candle);
+                        if repair {
+                            if batch.bars.get(&ts).is_some_and(|prior| *prior != candle) { unparsed += 1; }
+                            insert(&mut batch, candle, &r.key, received)?;
+                        } else {
+                            batch.bars.insert(ts, candle);
+                        }
                     }
                     _ => unparsed += 1,
                 }
@@ -449,7 +474,34 @@ impl BrokerProvider {
             }
             at = next;
         };
-        Ok((out, covered, unparsed))
+        Ok((batch, covered, unparsed))
+    }
+
+    pub(super) async fn repair_minutes(&self, request: &Request, from: i64, until: i64) -> std::result::Result<Batch, Failure> {
+        let mut calls = 0;
+        let mut batch = if request.key.market == "kr" {
+            let local = |ts| DateTime::from_timestamp(ts, 0).map(|value| value.with_timezone(&chrono_tz::Asia::Seoul));
+            let (from, until) = (local(from).ok_or_else(Failure::invalid)?, local(until).ok_or_else(Failure::invalid)?);
+            if from.date_naive() != until.date_naive() { return Err(Failure::invalid()); }
+            let (rows, covered, damaged) = self.kis_window_received(request, from.date_naive(),
+                (&from.format("%H%M%S").to_string(), &until.format("%H%M%S").to_string()), &mut calls, true).await?;
+            if !covered || damaged != 0 { return Err(Failure { health: Health::Unverified, reason: "minute_repair_window_unverified" }); }
+            rows
+        } else {
+            let batch = self.ls_received(request, &mut calls, Some(from), MAX_CALLS, true).await?;
+            if let Some(failure) = batch.failure { return Err(failure); }
+            if batch.pending_before.is_some() || batch.damaged_rows
+                || batch.bars.first_key_value().is_none_or(|(ts, _)| *ts > from)
+                || batch.observation.as_ref().is_none_or(|obs| obs.truncated || obs.parse_errors != 0)
+            {
+                return Err(Failure { health: Health::Unverified, reason: "minute_repair_window_unverified" });
+            }
+            batch
+        };
+        batch.bars.retain(|ts, _| (from..until).contains(ts));
+        batch.row_received.retain(|ts, _| batch.bars.contains_key(ts));
+        batch.observation = None;
+        Ok(batch)
     }
     async fn kis(&self, r: &Request, calls: &mut usize) -> std::result::Result<Batch, Failure> {
         let mut batch = Batch::default();
@@ -527,7 +579,7 @@ impl BrokerProvider {
                 }
                 checkpoint(r, &batch, *calls).await?;
                 let payload = match self
-                    .within_budget(self.kis_page(r, supply_start, end, &at, calls))
+                    .within_budget(self.kis_page(r, supply_start, end, &at, calls, false))
                     .await
                 {
                     Ok(Ok(payload)) => payload,
@@ -698,9 +750,14 @@ impl BrokerProvider {
         Ok(batch)
     }
     pub(super) async fn ls(&self, r: &Request, calls: &mut usize, tail_since: Option<i64>, page_limit: usize) -> std::result::Result<Batch, Failure> {
+        self.ls_received(r, calls, tail_since, page_limit, false).await
+    }
+
+    async fn ls_received(&self, r: &Request, calls: &mut usize, tail_since: Option<i64>, page_limit: usize, repair: bool) -> std::result::Result<Batch, Failure> {
         let mut batch = Batch::default();
         let result = async {
-        let coordinator = self.coordinator.as_ref().ok_or_else(Failure::query)?;
+        let coordinator_failure = || if repair { Failure { health: Health::QueryFailed, reason: "minute_repair_coordinator_unavailable" }} else { Failure::query() };
+        let coordinator = self.coordinator.as_ref().ok_or_else(coordinator_failure)?;
         let minute = r.key.timeframe.ends_with('m');
         let source_start = if minute && matches!(r.key.session.as_str(), "daytime" | "all") {
             r.from.pred_opt().ok_or_else(Failure::invalid)?
@@ -782,7 +839,7 @@ impl BrokerProvider {
                 continuation: Continuation::new(&continuation_key, !cts_date.is_empty()),
                 execution_window: None,
                 max_physical_attempts: Some(1),
-                }).await.map_err(|e| if e.to_string().contains("display_acquisition_capacity") { super::display_acquisition::capacity() } else { Failure::query() })
+                }).await.map_err(|e| if e.to_string().contains("display_acquisition_capacity") { super::display_acquisition::capacity() } else { coordinator_failure() })
             };
             let wire = self
                 .within_budget(async {
@@ -823,7 +880,7 @@ impl BrokerProvider {
                 if let Some(observation) = batch.observation.as_mut() {
                     observation.failure_reason = Some(failure_detail(&payload));
                 }
-                return Err(Failure::query());
+                return Err(if repair { Failure::repair_http(wire.status) } else { Failure::query() });
             }
             let page_at = Utc::now();
             super::display_acquisition::check_page(wire.raw_payload.len(), 0, *calls)?;
@@ -869,6 +926,7 @@ impl BrokerProvider {
                 }
                 valid
             }).cloned().collect();
+            if valid_rows.len() != rows.len() { batch.damaged_rows = true; }
             let mut parse_payload = payload.clone();
             parse_payload[format!("{tr}OutBlock1")] = Value::Array(valid_rows.clone());
             if tr == "t3518" {
@@ -893,6 +951,8 @@ impl BrokerProvider {
                 } else {
                     crate::ls_rest::parse_g3204_candles(&parse_payload)
                 };
+                if parsed.len() != valid_rows.len() { batch.damaged_rows = true; }
+                let parsed_count = parsed.len();
                 parsed.retain(|c| {
                     let valid = valid_bar(&Candle::new(c.ts, c.open, c.high, c.low, c.close, c.volume));
                     if !valid {
@@ -900,6 +960,7 @@ impl BrokerProvider {
                     }
                     valid
                 });
+                if parsed.len() != parsed_count { batch.damaged_rows = true; }
                 if minute {
                     crate::ls_overseas_chart::relabel_minute_bars_to_interval_start(&mut parsed, n);
                 }
@@ -1064,6 +1125,10 @@ pub(super) fn normalize(root: &str, r: &Request, batch: &mut Batch) -> Result<()
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "tests/minute_repair.rs"]
+mod minute_repair_tests;
 
 #[cfg(test)]
 mod received_capacity_test {

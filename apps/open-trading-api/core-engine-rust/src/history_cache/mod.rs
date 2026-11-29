@@ -402,6 +402,61 @@ pub(crate) async fn fetch_for_watch_bot(
     read_for_consumer(&state.data_root, request, &mut provider, true).await
 }
 
+/// A bounded broker repair owns the same cache coordinate as normal history.
+/// Only a completed walk and successful publication can return its upper bound.
+pub(crate) async fn repair_watch_minutes(
+    state: &crate::state::EngineState, request: &Request, from: i64, until: i64, deadline: tokio::time::Instant,
+) -> Result<i64> {
+    request.validate()?;
+    anyhow::ensure!(request.key.timeframe == "1m" && !request.key.index()
+        && from > 0 && from <= until && from % 60 == 0 && until % 60 == 0
+        && until <= request.as_of.timestamp(), "invalid minute repair interval");
+    let mut bounded = request.clone();
+    bounded.from = provider::bar_date(&request.key, from)?;
+    bounded.to = provider::bar_date(&request.key, until)?;
+    let owner = ownership::owner(&state.data_root, &request.key)?;
+    let _guard = tokio::time::timeout_at(deadline, owner.lock()).await
+        .context("history_cycle_budget_exhausted")?;
+    let reader = provider::BrokerProvider {
+        http: provider::PAGE_HTTP.clone(), gateway: state.gateway_internal_url.clone(),
+        coordinator: provider::coordinator().or_else(|| state.ls_auth.as_ref().and_then(|ls| ls.history_coordinator())),
+        deadline: Some(deadline),
+    };
+    let batch = reader.repair_minutes(&bounded, from, until).await.map_err(|failure| anyhow::anyhow!("{}", failure.reason))?;
+    if !batch.bars.is_empty() {
+        segments::write_received(&state.data_root, &bounded, &batch, None)?;
+    }
+    Ok(until)
+}
+
+/// Actual warmed rows for an already proved continuity window. This function
+/// issues neither a broker read nor a continuity claim of its own.
+pub(crate) fn warmed_watch_minute_history(root: &str, request: &Request) -> Result<Response> {
+    request.validate()?;
+    anyhow::ensure!(request.key.timeframe.ends_with('m'), "minute history required");
+    let path = Path::new(root).join("history-cache").join(format!("{}.json", request.key.file_id()?));
+    let (saved, damaged) = load_report(&path, &request.key, Some(MAX_BARS), Some((request.from, request.to)), false, false)?;
+    anyhow::ensure!(damaged.is_empty(), "warmed minute history has missing segments");
+    let saved = saved.context("warmed minute history unavailable")?;
+    anyhow::ensure!(saved.pending_before.is_none(), "warmed minute history incomplete");
+    let mut out = Response::new(request);
+    for candle in saved.bars {
+        let date = provider::bar_date(&request.key, candle.ts)?;
+        if (request.from..=request.to).contains(&date) {
+            out.bars.push(observed_bar_received(request, candle, saved.received_at.get(&candle.ts).copied())?);
+        }
+    }
+    let closed = |bar: &&Bar| bar.state == PeriodState::Closed;
+    out.last_required_closed_ts = out.bars.iter().rev().find(closed).map(|bar| bar.candle.ts);
+    let enough = out.bars.iter().filter(closed).count() >= request.min_bars;
+    out.health = if enough { Health::Healthy } else { Health::Gap };
+    if !enough { out.reason = Some("insufficient_closed_history".into()); }
+    out.verified = true;
+    out.block_new_buy = !enough;
+    out.block_additional_entry = !enough;
+    Ok(out)
+}
+
 #[cfg(test)]
 fn continuity_start(root: &str, request: &Request) -> Result<NaiveDate> {
     let snapshot = crate::wts_calendar::load(root)?;
