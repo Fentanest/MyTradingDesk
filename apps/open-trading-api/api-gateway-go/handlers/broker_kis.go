@@ -34,15 +34,15 @@ func kisStopPages(ctx context.Context, d *Deps, scope stopScope, history bool, v
 	}
 	pages, end, err := kisAccountPages(ctx, d, scope.User, "prod", path, tr, params,
 		"CTX_AREA_FK100", "CTX_AREA_NK100", "ctx_area_fk100", "ctx_area_nk100")
-	if err != nil {
-		return nil, err
-	}
-	if end != "final" {
-		return nil, errors.New("KIS stop query incomplete: " + end)
-	}
 	raw := make([][]byte, 0, len(pages))
 	for _, page := range pages {
 		raw = append(raw, page.raw)
+	}
+	if err != nil {
+		return raw, err
+	}
+	if end != "final" {
+		return raw, errors.New("KIS stop query incomplete: " + end)
 	}
 	return raw, nil
 }

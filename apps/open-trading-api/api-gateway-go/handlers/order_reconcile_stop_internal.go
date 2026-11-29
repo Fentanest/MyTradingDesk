@@ -61,6 +61,7 @@ type stopEvidence struct {
 	QueryVenue string           `json:"query_venue,omitempty"`
 	ReceivedAt time.Time        `json:"received_at"`
 	Complete   bool             `json:"complete"`
+	Failure    string           `json:"failure,omitempty"`
 	PageHashes []string         `json:"page_sha256"`
 	Pages      []reconcile.Page `json:"pages"`
 }
@@ -163,28 +164,30 @@ func readStopEvidence(c *fiber.Ctx, d *Deps, contract reconcile.Contract, scope 
 		native, err = kiwoomStopPages(c.UserContext(), d, scope, history, venue)
 	}
 	evidence := stopEvidence{Scope: key, Selector: contract.Profiles[profile].Selector, QueryVenue: venue, ReceivedAt: n18Now(d)}
-	if err != nil {
-		return evidence, err
-	}
-	if len(native) == 0 {
-		return evidence, errors.New("stop query has no pages")
+	if len(native) == 0 && err == nil {
+		err = errors.New("stop query has no pages")
 	}
 	seen := make(map[string]bool, len(native))
 	for _, raw := range native {
 		digest := orderguard.Digest(raw)
 		if seen[digest] {
+			evidence.Failure = "repeated_page"
 			return evidence, errors.New("stop query repeated a page")
 		}
 		seen[digest] = true
-		page, err := reconcile.PreservePage(contract, profile, raw)
-		if err != nil {
-			return evidence, err
-		}
 		evidence.PageHashes = append(evidence.PageHashes, digest)
+		page, pageErr := reconcile.PreservePage(contract, profile, raw)
+		if pageErr != nil {
+			evidence.Failure = "invalid_native_page"
+			return evidence, pageErr
+		}
 		evidence.Pages = append(evidence.Pages, page)
 	}
-	evidence.Complete = true
-	return evidence, nil
+	evidence.Complete = err == nil
+	if err != nil {
+		evidence.Failure = "incomplete_query"
+	}
+	return evidence, err
 }
 
 type stopPreflight struct {
@@ -484,7 +487,11 @@ func assembleStopObservation(contract reconcile.Contract, scope stopScope, recor
 		Identity: "order_number", Operation: "stop_new"}
 	result := stopObservation{TradingDate: scope.TradingDate, Symbol: scope.Symbol,
 		Venue: evidence.QueryVenue, ReceiptOperationID: cmd.OperationID, Receipt: record.Receipt, ChildrenComplete: evidence.Complete}
-	target := stopReceiptDecision(record.Receipt).OrderID
+	receipt := stopReceiptDecision(record.Receipt)
+	target := receipt.OrderID
+	if target == "" && record.Attempted && receipt.Outcome == orderguard.ResponseUnknown && receipt.IdentifierValid {
+		target = receipt.ReceivedOrderID
+	}
 	if cmd.Purpose == orderguard.DecisionInput && cmd.TriggerPrice == 0 {
 		in.Operation = "new"
 	}
@@ -550,6 +557,15 @@ func assembleStopObservation(contract reconcile.Contract, scope stopScope, recor
 		}
 	}
 	in.Conflicting = in.Conflicting || !original.seller(scope.Provider) || !venueOK
+	if cmd.Stop == nil {
+		in.Conflicting = in.Conflicting || cmd.Quantity == 0 ||
+			in.Ordered != strconv.FormatUint(cmd.Quantity, 10)
+		if in.Operation == "stop_new" {
+			trigger, price := original.number("stop_price"), original.number("limit_price")
+			in.Conflicting = in.Conflicting || trigger == nil || price == nil ||
+				*trigger != cmd.TriggerPrice || *price != cmd.LimitPrice
+		}
+	}
 	if in.Operation == "stop_cancel" || in.Operation == "orphan_cancel" {
 		in.Conflicting = in.Conflicting || !in.StopVerified ||
 			(cmd.Stop.Ordered != 0 && in.Ordered != strconv.FormatUint(cmd.Stop.Ordered, 10))
@@ -665,4 +681,558 @@ func stopObservationMatches(obs *stopObservation, ack *stopOwnerAck) bool {
 		return ack.CumulativeAmount == 0
 	}
 	return obs.CumulativeAmount != nil && *obs.CumulativeAmount == ack.CumulativeAmount
+}
+
+func (s stopLedger) verifiedCancellation(cmd stopCommand) bool {
+	var pre stopPreflightEvidence
+	return s.readEvidence(cmd.EvidenceRef, &pre) == nil && pre.Proof.Scope == cmd.Scope &&
+		pre.Query.Scope == cmd.Scope && pre.Query.Complete && pre.Proof.Complete && pre.Proof.PossibleQty > 0 &&
+		cmd.Stop != nil && pre.Proof.Stop == *cmd.Stop
+}
+
+// A linked operation is registered only when the parent cancellation also
+// names it. A crash between fsyncs leaves an inert child, which the same
+// registration may finish. Such a child cannot reach the physical send.
+func (s stopLedger) registeredLink(cmd stopCommand) bool {
+	if cmd.Permit != nil {
+		parent, err := s.read(cmd.Permit.CancelOperationID)
+		return err == nil && parent.Command.Scope == cmd.Scope && parent.RestoreID == cmd.OperationID
+	}
+	if cmd.CancelOperationID != "" {
+		parent, err := s.read(cmd.CancelOperationID)
+		return err == nil && parent.Command.Scope == cmd.Scope && parent.ExitOperation == cmd.OperationID
+	}
+	return true
+}
+
+func (s stopLedger) register(cmd stopCommand, now time.Time) error {
+	if s.root == "" || cmd.OperationID == "" || len(cmd.OperationID) > 256 ||
+		cmd.Symbol == "" || cmd.TradingDate == "" {
+		return errors.New("stop registration unavailable")
+	}
+	cmd.Endpoint = ""
+	unlock, err := lockInputDir(s.root)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if existing, err := s.read(cmd.OperationID); err == nil {
+		persisted, _ := json.Marshal(existing.Command)
+		incoming, _ := json.Marshal(cmd)
+		if string(persisted) != string(incoming) {
+			return errors.New("stop registration conflict")
+		}
+		if s.registeredLink(cmd) {
+			return nil
+		}
+		if existing.Attempted {
+			return errors.New("prior stop registration already attempted")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	record := stopRecord{Command: cmd}
+	switch cmd.Purpose {
+	case orderguard.DependentStopCancel, "orphan_cancel":
+		if !s.verifiedCancellation(cmd) ||
+			(cmd.Purpose == orderguard.DependentStopCancel && (cmd.InputEnd == nil || *cmd.InputEnd <= 0)) ||
+			(cmd.Purpose == "orphan_cancel" && cmd.InputEnd != nil) {
+			return errors.New("unverified stop cancellation registration")
+		}
+	case orderguard.DecisionInput:
+		if cmd.InputEnd == nil || *cmd.InputEnd <= 0 {
+			return orderguard.InputUnavailable()
+		}
+		if cmd.CancelOperationID == "" {
+			scope, scopeErr := parseStopScope(cmd.Scope)
+			if scopeErr != nil || cmd.Quantity == 0 || cmd.Side != "SELL" || cmd.TriggerPrice == 0 || cmd.LimitPrice == 0 ||
+				(scope.Provider == "kis" && cmd.Venue != "KRX") ||
+				(scope.Provider == "kiwoom" && cmd.Venue != "" && cmd.Venue != "KRX" && cmd.Venue != "NXT") {
+				return errors.New("initial stop registration is incomplete")
+			}
+			break
+		}
+		cancel, err := s.read(cmd.CancelOperationID)
+		if err != nil || cancel.Command.Scope != cmd.Scope || cancel.Command.Purpose != orderguard.DependentStopCancel ||
+			!stopObservationMatches(cancel.Observation, cmd.OwnerAck) || cancel.Command.InputEnd == nil ||
+			*cancel.Command.InputEnd != *cmd.InputEnd ||
+			(cancel.ExitOperation != "" && cancel.ExitOperation != cmd.OperationID) {
+			return errors.New("unverified stop owner accounting or prior exit")
+		}
+		if len(cmd.NoSend) != 0 {
+			code, valid := stopNoSend(cmd.NoSend)
+			if !valid || code != "order_input_expired" || now.Unix() < *cmd.InputEnd {
+				return errors.New("unverified stop exit non-submission")
+			}
+			record.Receipt = cmd.NoSend
+		} else if cmd.Quantity == 0 || cmd.Quantity > *cmd.OwnerAck.CancelledQuantity || cmd.Side != "SELL" ||
+			(cmd.OrderType != "market" && cmd.OrderType != "limit") || (cmd.OrderType == "limit" && cmd.LimitPrice == 0 && cmd.OrderDivision != "05" && cmd.OrderDivision != "06") {
+			return errors.New("stop exit registration is incomplete")
+		}
+		cancel.ExitOperation = cmd.OperationID
+		if err := s.write(record); err != nil {
+			return err
+		}
+		return s.write(cancel)
+	case orderguard.StopRestore:
+		if cmd.Permit == nil || cmd.InputEnd != nil || cmd.Quantity == 0 || cmd.OwnerRevision == 0 {
+			return errors.New("stop restore permit unavailable")
+		}
+		cancel, err := s.read(cmd.Permit.CancelOperationID)
+		var ownerEvidence stopHistoryEvidence
+		if err != nil || s.readEvidence(cmd.EvidenceRef, &ownerEvidence) != nil ||
+			ownerEvidence.Query.Scope != cmd.Scope ||
+			ownerEvidence.Observation.Input.OperationID != cmd.Permit.CancelOperationID ||
+			ownerEvidence.Observation.Revision != cmd.OwnerRevision ||
+			cancel.Command.Scope != cmd.Scope || cancel.Command.Stop == nil ||
+			cancel.Command.Purpose != orderguard.DependentStopCancel || cancel.Observation == nil ||
+			cancel.Observation.Decision.Status != "confirmed" || !cancel.Observation.ChildrenComplete ||
+			cancel.Observation.CancelledQty == nil || *cancel.Observation.CancelledQty != cmd.Quantity ||
+			cancel.Command.Stop.TriggerPrice != cmd.TriggerPrice || cancel.Command.Stop.LimitPrice != cmd.LimitPrice ||
+			cancel.Command.Stop.Venue != cmd.Venue {
+			return errors.New("stop restore does not match the cancellation")
+		}
+		exit, err := s.read(cancel.ExitOperation)
+		if err != nil || !stopObservationMatches(&ownerEvidence.Observation, exit.Command.OwnerAck) ||
+			cancel.Observation.FilledQty == nil ||
+			*cancel.Observation.FilledQty != exit.Command.OwnerAck.CumulativeCursor {
+			return errors.New("stop restore owner accounting unavailable")
+		}
+		code, valid := stopNoSend(exit.Receipt)
+		if !valid || (code != "stale_candles" && code != "order_input_expired") {
+			return errors.New("stop restore requires proven stale exit non-submission")
+		}
+		if cmd.Permit.PreviousTerminalAttempt == nil {
+			if cancel.RestoreID != "" || cmd.Permit.ResolvedObservationRevision != cmd.OwnerRevision {
+				return errors.New("initial stop restore permit already claimed or invalid")
+			}
+		} else if cancel.RestoreID != *cmd.Permit.PreviousTerminalAttempt ||
+			cancel.Observation.ResolvedAttemptID != cancel.RestoreID ||
+			cancel.Observation.Revision != cmd.Permit.ResolvedObservationRevision ||
+			cancel.Observation.ResolvedReason == "" {
+			return errors.New("renewed stop restore permit unavailable")
+		}
+		cancel.RestoreID = cmd.OperationID
+		if err := s.write(record); err != nil {
+			return err
+		}
+		return s.write(cancel)
+	default:
+		return errors.New("unsupported stop operation")
+	}
+	return s.write(record)
+}
+
+type stopHistoryEvidence struct {
+	Query       stopEvidence    `json:"query"`
+	Observation stopObservation `json:"observation"`
+}
+
+func (s stopLedger) observe(c *fiber.Ctx, d *Deps, contract reconcile.Contract, scope stopScope, request stopCommand) (stopObservation, error) {
+	record, err := s.read(request.OperationID)
+	if err != nil || record.Command.Scope != request.Scope {
+		return stopObservation{}, errors.New("stop operation registration unavailable")
+	}
+	venue := record.Command.Venue
+	if record.WireVenue != "" {
+		venue = record.WireVenue
+	}
+	if record.Command.Stop != nil {
+		venue = record.Command.Stop.Venue
+	}
+	evidence, queryErr := readStopEvidence(c, d, contract, scope, record.Command.Scope, true, venue)
+	if queryErr != nil {
+		// Keep the exact query failure separately from any persisted receipt.
+		// A final NoSend or rejection is still reportable without a history page.
+		if _, err := s.evidence(evidence); err != nil {
+			return stopObservation{}, err
+		}
+	}
+	observation := assembleStopObservation(contract, scope, record, evidence)
+	now := n18Now(d)
+	if d.OrderAuthority != nil && now.In(kstZone).Format("20060102") == scope.TradingDate {
+		kind := "28"
+		if scope.Provider == "kis" {
+			kind = "22"
+		}
+		_, err := d.OrderAuthority.executionWindow(scope.Provider, "kr", venue, kind, orderguard.New, now)
+		observation.SessionOpen = err == nil
+	}
+	if observation.SessionOpen && record.RestoreID != "" {
+		previous, err := s.read(record.RestoreID)
+		if err != nil {
+			return stopObservation{}, err
+		}
+		code, notSent := stopNoSend(previous.Receipt)
+		if notSent && (code == "order_session_unavailable" || code == "order_session_ended") {
+			observation.ResolvedAttemptID, observation.ResolvedReason = record.RestoreID, code
+			observation.SessionChanged = true
+		}
+	}
+	if scope.Provider == "kiwoom" && observation.FilledQty != nil && *observation.FilledQty > 0 &&
+		observation.CumulativeAmount == nil && observation.OrderNo != "" {
+		pending, err := readStopEvidence(c, d, contract, scope, request.Scope, false, "")
+		if err == nil {
+			var amounts []*uint64
+			for _, page := range pending.Pages {
+				for _, native := range page.Rows {
+					row := stopFacts(native)
+					filled := row.number("filled_qty")
+					if sameStopOrder(row.text("order_no"), observation.OrderNo) &&
+						row.text("account_no") == scope.Account && row.seller(scope.Provider) &&
+						normalizeDomesticStockCode(row.text("symbol")) == scope.Symbol &&
+						filled != nil && *filled == *observation.FilledQty {
+						amounts = append(amounts, row.number("cumulative_filled_amount"))
+					}
+				}
+			}
+			if len(amounts) == 1 && amounts[0] != nil {
+				if _, err := s.evidence(pending); err != nil {
+					return stopObservation{}, err
+				}
+				observation.CumulativeAmount = amounts[0]
+			}
+		}
+	}
+	err = s.change(request.OperationID, func(current *stopRecord) error {
+		// A receipt may have arrived while this history request was in flight.
+		// Return the current receipt, but never retroactively use a new ACK
+		// to attest quantities from an earlier snapshot.
+		if string(current.Receipt) != string(record.Receipt) {
+			return errors.New("stop receipt changed during query")
+		}
+		observation.Revision = 1
+		if record.Command.OwnerAck != nil {
+			observation.Revision = record.Command.OwnerAck.OwnerAccountingRevision
+		}
+		if old := current.Observation; old != nil {
+			observation.Revision = old.Revision
+			comparison := observation
+			comparison.EvidenceRef = old.EvidenceRef
+			before, _ := json.Marshal(old)
+			after, _ := json.Marshal(comparison)
+			if string(before) == string(after) {
+				if _, err := s.evidence(evidence); err != nil {
+					return err
+				}
+				observation = *old
+				return nil
+			}
+			observation.Revision++
+		}
+		ref, err := s.evidence(stopHistoryEvidence{evidence, observation})
+		if err != nil {
+			return err
+		}
+		observation.EvidenceRef = ref
+		current.Observation = &observation
+		return nil
+	})
+	return observation, err
+}
+
+func (s stopLedger) claimAttempt(id, scope string, now time.Time) error {
+	return s.change(id, func(record *stopRecord) error {
+		cmd := record.Command
+		if cmd.Purpose != "orphan_cancel" && now.In(kstZone).Format("20060102") != cmd.TradingDate {
+			return orderguard.SessionUnavailable()
+		}
+		if cmd.Scope != scope || record.Attempted || len(record.Receipt) != 0 || !s.registeredLink(cmd) {
+			return errors.New("registered stop operation has no available send")
+		}
+		if cmd.CancelOperationID != "" || cmd.Permit != nil {
+			cancelID := cmd.CancelOperationID
+			ack := cmd.OwnerAck
+			if cmd.Permit != nil {
+				cancelID = cmd.Permit.CancelOperationID
+			}
+			parent, err := s.read(cancelID)
+			if err != nil || parent.Observation == nil {
+				return errors.New("latest stop accounting is unavailable")
+			}
+			if cmd.Permit != nil {
+				exit, err := s.read(parent.ExitOperation)
+				if err != nil {
+					return err
+				}
+				ack = exit.Command.OwnerAck
+			}
+			latest := *parent.Observation
+			if ack == nil || latest.Revision < ack.OwnerAccountingRevision {
+				return errors.New("latest stop accounting is unavailable")
+			}
+			latest.Revision = ack.OwnerAccountingRevision
+			if !stopObservationMatches(&latest, ack) {
+				return errors.New("latest stop accounting changed")
+			}
+		}
+		record.Attempted = true
+		return nil
+	})
+}
+
+func (s stopLedger) finish(id, scope string, raw json.RawMessage) error {
+	return s.change(id, func(record *stopRecord) error {
+		if record.Command.Scope != scope || len(raw) == 0 || !s.registeredLink(record.Command) {
+			return errors.New("stop receipt scope unavailable")
+		}
+		if len(record.Receipt) != 0 {
+			recordedCode, recordedNoSend := stopNoSend(record.Receipt)
+			code, suppliedNoSend := stopNoSend(raw)
+			if string(record.Receipt) == string(raw) || (recordedNoSend && suppliedNoSend && code == recordedCode) {
+				return nil
+			}
+			return errors.New("stop receipt conflict")
+		}
+		_, notSent := stopNoSend(raw)
+		if !record.Attempted && !notSent {
+			return errors.New("stop receipt has no egress evidence")
+		}
+		if record.Command.Purpose == orderguard.DependentStopCancel || record.Command.Purpose == "orphan_cancel" {
+			var payload struct {
+				Kiwoom json.RawMessage `json:"kiwoom"`
+			}
+			if json.Unmarshal(raw, &payload) != nil {
+				return errors.New("invalid stop receipt")
+			}
+			if len(payload.Kiwoom) != 0 && stopReceiptDecision(raw).Outcome == orderguard.ResponseAccepted &&
+				len(record.KiwoomAck) == 0 {
+				return errors.New("Kiwoom stop cancellation ACK was not recorded")
+			}
+			if len(payload.Kiwoom) != 0 {
+				decision := stopReceiptDecision(raw)
+				raw, _ = json.Marshal(map[string]any{"order_response": decision.PublicProjection()})
+			}
+		}
+		record.Receipt = raw
+		return nil
+	})
+}
+
+func registerStopReconciliation(app *fiber.App, d *Deps, s stopLedger) {
+	app.Post("/internal/watch-bot/stop/:action", func(c *fiber.Ctx) error {
+		raw := c.Body()
+		if len(raw) > orderguard.MaxCommandBytes || d.FillStream == nil || len(d.FillStream.key) < 32 ||
+			!orderguard.Verify(d.FillStream.key, orderInputPurpose, raw, c.Get(orderInputSignature)) {
+			return inputUnknown(c, 403, "stop_input_auth_failed")
+		}
+		var cmd stopCommand
+		if orderguard.StrictDecode(raw, &cmd) != nil || c.Params("action") != cmd.Endpoint {
+			return inputUnknown(c, 400, "stop_input_invalid")
+		}
+		scope, err := parseStopScope(cmd.Scope)
+		if err != nil || scope.User != user(c) || c.Get("X-Trade-Mode") != "prod" ||
+			scope.Provider != c.Get("X-Execution-Broker") || scope.Profile != c.Get("X-Execution-Profile") ||
+			(cmd.Symbol != "" && cmd.Symbol != scope.Symbol) ||
+			(cmd.TradingDate != "" && cmd.TradingDate != scope.TradingDate) {
+			return inputUnknown(c, 403, "stop_input_scope_mismatch")
+		}
+		now := n18Now(d)
+		switch cmd.Endpoint {
+		case "preflight":
+			if now.In(kstZone).Format("20060102") != scope.TradingDate {
+				return inputUnknown(c, 422, "stop_input_trading_date_mismatch")
+			}
+			contract, err := readStopContract()
+			if err != nil {
+				return inputUnknown(c, 503, "stop_contract_unavailable")
+			}
+			query, err := readStopEvidence(c, d, contract, scope, cmd.Scope, false, "")
+			if err != nil {
+				if _, err := s.evidence(query); err != nil {
+					return inputUnknown(c, 503, "stop_evidence_unavailable")
+				}
+				return inputUnknown(c, 502, "stop_preflight_read_unverified")
+			}
+			proof, err := proveStopPreflight(scope, query, cmd.OrderNo, cmd.OrganizationNo)
+			if err != nil {
+				return inputUnknown(c, 422, "stop_preflight_unverified")
+			}
+			proof.EvidenceRef, err = s.evidence(stopPreflightEvidence{proof, query})
+			if err != nil {
+				return inputUnknown(c, 503, "stop_evidence_unavailable")
+			}
+			return c.JSON(proof)
+		case "register":
+			if err := s.register(cmd, now); err != nil {
+				return inputUnknown(c, 422, "stop_registration_unverified")
+			}
+		case "registration":
+			result, err := s.read(cmd.OperationID)
+			if err != nil || result.Command.Scope != cmd.Scope || !s.registeredLink(result.Command) {
+				return inputUnknown(c, 409, "stop_registration_unverified")
+			}
+		case "egress":
+			record, readErr := s.read(cmd.OperationID)
+			cmd.Endpoint = ""
+			persisted, _ := json.Marshal(record.Command)
+			submitted, _ := json.Marshal(cmd)
+			orphanWithoutRegistration := scope.Provider == "kis" && cmd.Purpose == "orphan_cancel" &&
+				cmd.InputEnd == nil && errors.Is(readErr, os.ErrNotExist) && s.verifiedCancellation(cmd)
+			if !orphanWithoutRegistration && (scope.Provider != "kis" || readErr != nil ||
+				string(persisted) != string(submitted) || s.claimAttempt(cmd.OperationID, cmd.Scope, now) != nil) {
+				return inputUnknown(c, 409, "stop_egress_evidence_unavailable")
+			}
+		case "receipt":
+			if scope.Provider == "kiwoom" {
+				code, notSent := stopNoSend(cmd.Receipt)
+				if !notSent || (code != "stale_candles" && code != "order_input_expired") {
+					return inputUnknown(c, 422, "stop_receipt_unverified")
+				}
+			}
+			if s.finish(cmd.OperationID, cmd.Scope, cmd.Receipt) != nil {
+				return inputUnknown(c, 409, "stop_receipt_unverified")
+			}
+		case "reconcile":
+			contract, err := readStopContract()
+			if err != nil {
+				return inputUnknown(c, 503, "stop_contract_unavailable")
+			}
+			observation, err := s.observe(c, d, contract, scope, cmd)
+			if err != nil {
+				return inputUnknown(c, 502, "stop_observation_unverified")
+			}
+			return c.JSON(observation)
+		case orderguard.DependentStopCancel, "orphan_cancel", orderguard.DecisionInput, orderguard.StopRestore:
+			if cmd.Endpoint != cmd.Purpose {
+				return inputUnknown(c, 422, "stop_input_invalid")
+			}
+			return s.forwardKiwoom(c, d, scope, cmd)
+		default:
+			return inputUnknown(c, 400, "stop_input_invalid")
+		}
+		return c.JSON(fiber.Map{"registered": true, "operation_id": cmd.OperationID, "scope": cmd.Scope})
+	})
+}
+
+type stopEvidenceKey struct{}
+type stopEgress struct {
+	Ledger      stopLedger
+	OperationID string
+	Scope       string
+}
+
+func (cmd stopCommand) orderJSON() (json.RawMessage, error) {
+	if cmd.Stop != nil {
+		return json.Marshal(map[string]any{"order_no": cmd.Stop.OrderNo, "stock_code": cmd.Symbol,
+			"qty": 0, "rvse_cncl_dvsn_cd": "02"})
+	}
+	orderType, action := cmd.OrderType, cmd.Side
+	if cmd.TriggerPrice > 0 {
+		orderType, action = "limit", "SELL"
+	}
+	return json.Marshal(map[string]any{"stock_code": cmd.Symbol, "action": action, "order_type": orderType,
+		"quantity": cmd.Quantity, "price": cmd.LimitPrice, "venue": cmd.Venue, "stop_price": cmd.TriggerPrice})
+}
+
+func (s stopLedger) verifyEnvelope(envelope orderInputEnvelope, now time.Time) (string, error) {
+	if envelope.Provider != "kiwoom" || envelope.Market != "kr" ||
+		envelope.RequestID != envelope.OperationID {
+		return "", errors.New("registered stop envelope has wrong scope")
+	}
+	record, err := s.read(envelope.OperationID)
+	if err != nil {
+		return "", err
+	}
+	cmd := record.Command
+	scope, err := parseStopScope(cmd.Scope)
+	if err != nil || scope.User != envelope.UserID || scope.Provider != envelope.Provider ||
+		scope.TradingDate != now.In(kstZone).Format("20060102") || cmd.Purpose != envelope.Reason {
+		return "", errors.New("registered stop envelope scope mismatch")
+	}
+	var inputEnd int64
+	if cmd.InputEnd != nil {
+		inputEnd = *cmd.InputEnd
+	}
+	expected, err := cmd.orderJSON()
+	if err != nil || inputEnd != envelope.InputEnd {
+		return "", errors.New("registered stop envelope validity mismatch")
+	}
+	var order map[string]json.RawMessage
+	if json.Unmarshal(envelope.Order, &order) != nil {
+		return "", errors.New("registered stop envelope order unavailable")
+	}
+	canonical, err := json.Marshal(order)
+	if err != nil || string(expected) != string(canonical) {
+		return "", errors.New("registered stop envelope command mismatch")
+	}
+	return cmd.Scope, nil
+}
+
+func (s stopLedger) forwardKiwoom(c *fiber.Ctx, d *Deps, scope stopScope, request stopCommand) error {
+	if !kiwoomStopAccountMatches(d, scope) {
+		return inputUnknown(c, 409, "stop_account_unverified")
+	}
+	record, err := s.read(request.OperationID)
+	request.Endpoint = ""
+	persisted, _ := json.Marshal(record.Command)
+	incoming, _ := json.Marshal(request)
+	if scope.Provider == "kiwoom" && request.Purpose == "orphan_cancel" && request.InputEnd == nil &&
+		errors.Is(err, os.ErrNotExist) && s.verifiedCancellation(request) {
+		raw, encodeErr := request.orderJSON()
+		if encodeErr != nil {
+			return inputUnknown(c, 422, "stop_input_invalid")
+		}
+		c.Request().Header.Del(orderInputSignature)
+		c.Request().Header.Del("Cookie")
+		c.Request().Header.Del("Origin")
+		c.Request().Header.Set("X-Confirm-Live", "yes")
+		c.Request().URI().SetQueryString("execution_provider=kiwoom&execution_profile=prod")
+		c.Request().SetBody(raw)
+		c.Path("/api/domestic-stock/order/cancel")
+		return c.RestartRouting()
+	}
+	if err != nil || string(persisted) != string(incoming) || scope.Provider != "kiwoom" {
+		return inputUnknown(c, 409, "stop_registration_unverified")
+	}
+	now := n18Now(d)
+	envelope := orderInputEnvelope{Version: 1, RequestID: request.OperationID, OperationID: request.OperationID,
+		IssuedAt: now.Unix(), Market: "kr", Provider: scope.Provider, Profile: scope.Profile,
+		UserID: scope.User, Reason: request.Purpose}
+	if request.InputEnd != nil {
+		envelope.InputEnd = *request.InputEnd
+	}
+	if request.Stop == nil {
+		var window *orderguard.ExecutionWindow
+		if d.OrderAuthority != nil {
+			kind := "3"
+			if request.TriggerPrice > 0 {
+				kind = "28"
+			} else if request.OrderType == "limit" {
+				kind = "0"
+			}
+			venue := request.Venue
+			if venue == "" {
+				route := resolveKiwoomRouting(c, d, request.OrderType == "market")
+				if !route.Block {
+					venue = route.DmstStex
+					if request.TriggerPrice == 0 {
+						kind = route.TrdeTp
+					}
+				}
+			}
+			window, err = d.OrderAuthority.executionWindow("kiwoom", "kr", venue, kind, orderguard.New, now)
+		}
+		if window == nil || err != nil {
+			denial := fiber.Map{"status": "error", "sent": false, "blocked": true, "phase": "admission_rejected",
+				"code": "order_session_unavailable", "message": "주문 세션을 확인할 수 없어 전송하지 않았습니다"}
+			if raw, err := json.Marshal(denial); err != nil || s.finish(request.OperationID, request.Scope, raw) != nil {
+				return inputUnknown(c, 503, "stop_receipt_unavailable")
+			}
+			return c.Status(422).JSON(denial)
+		}
+		envelope.SessionEnd = window.EndUTC
+	}
+	envelope.Order, err = request.orderJSON()
+	if err != nil {
+		return inputUnknown(c, 422, "stop_input_invalid")
+	}
+	raw, err := json.Marshal(envelope)
+	if err != nil {
+		return inputUnknown(c, 422, "stop_input_invalid")
+	}
+	c.Request().SetBody(raw)
+	c.Request().Header.Set(orderInputSignature, orderguard.Sign(d.FillStream.key, orderInputPurpose, raw))
+	c.Path("/internal/watch-bot/order")
+	return c.RestartRouting()
 }

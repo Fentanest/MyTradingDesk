@@ -130,7 +130,7 @@ func ObserveOrderResponse(provider string, window *ExecutionWindow, now time.Tim
 	if window == nil {
 		return nil
 	}
-	t := &ResponseTiming{InputValidUntilUTC: window.InputValidUntilUTC, AfterInputExpiry: window.InputValidUntilUTC > 0 && now.Unix() >= window.InputValidUntilUTC, WindowEndUTC: window.EndUTC, ResponseUTC: now.Unix(), AfterSessionEnd: now.Unix() >= window.EndUTC, BrokerOutcome: outcome}
+	t := &ResponseTiming{InputValidUntilUTC: window.InputValidUntilUTC, AfterInputExpiry: window.InputValidUntilUTC > 0 && now.Unix() >= window.InputValidUntilUTC, WindowEndUTC: window.EndUTC, ResponseUTC: now.Unix(), AfterSessionEnd: window.EndUTC > 0 && now.Unix() >= window.EndUTC, BrokerOutcome: outcome}
 	if t.AfterSessionEnd || t.AfterInputExpiry {
 		log.Printf("order_session_response provider=%s window_end_utc=%d response_utc=%d http_status=%d broker_outcome=%s input_valid_until_utc=%d after_input_expiry=%t", provider, t.WindowEndUTC, t.ResponseUTC, status, outcome, t.InputValidUntilUTC, t.AfterInputExpiry)
 	}

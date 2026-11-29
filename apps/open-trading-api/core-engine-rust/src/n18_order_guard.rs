@@ -611,7 +611,7 @@ pub(crate) fn record_response(
 ) -> Option<Value> {
     let window = window?;
     let outcome = response.map(|d|d.outcome.as_str()).unwrap_or(crate::order_response::UNKNOWN);
-    let after = now.timestamp() >= window.end_utc;
+    let after = window.end_utc > 0 && now.timestamp() >= window.end_utc;
     let after_input = window
         .input_valid_until_utc
         .is_some_and(|end| now.timestamp() >= end);
