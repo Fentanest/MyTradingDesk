@@ -103,7 +103,13 @@ pub(super) async fn read<P: provider::Provider>(request: &Request, p: &mut P) ->
         Err(error) => return Ok(response.fail(Health::Unverified, &error)),
     };
     let missing: BTreeMap<i64, u32> = candles.iter().map(|(c, m)| (c.ts, *m)).collect();
-    response.bars = candles.into_iter().map(|(candle, _)| observed_bar(request, candle).map(|mut bar| { bar.provider_received = true; bar })).collect::<Result<_>>()?;
+    response.bars = candles.into_iter().map(|(candle, _)| {
+        let year = DateTime::from_timestamp(candle.ts, 0).map(|d| d.year());
+        let at = rows.iter().filter(|c| DateTime::from_timestamp(c.ts, 0).map(|d| d.year()) == year)
+            .map(|c| row_received.get(&c.ts).copied()).collect::<Option<Vec<_>>>()
+            .and_then(|times| times.into_iter().max());
+        observed_bar_received(request, candle, at).map(|mut bar| { bar.provider_received = true; bar })
+    }).collect::<Result<_>>()?;
     // The newest year's value is aggregated from its months: it was last determined
     // when the latest of ITS month rows arrived. Pages carrying only other years (even
     // if they finish later) do not count, and a month without receipt evidence leaves

@@ -35,9 +35,8 @@ pub(super) static PAGE_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
 #[derive(Clone, Default)]
 pub(super) struct Batch {
     pub received_at: Option<DateTime<Utc>>,
-    /// Receipt time of the response page that carried each ADOPTED row (LS t3518
-    /// walks several physical pages in one fetch; the batch's end is not when the
-    /// newest bar was received). A row without an entry has no receipt evidence.
+    /// Receipt time of the response page that supplied each adopted row.
+    /// A row without an entry has no receipt evidence.
     pub row_received: BTreeMap<i64, DateTime<Utc>>,
     pub failure: Option<Failure>,
     pub completed_minute_days: std::collections::BTreeSet<NaiveDate>,
@@ -230,7 +229,7 @@ pub(super) fn bar_date(key: &Key, ts: i64) -> Result<NaiveDate> {
         instant.date_naive()
     })
 }
-fn insert(batch: &mut Batch, c: Candle, key: &Key) -> std::result::Result<(), Failure> {
+fn insert(batch: &mut Batch, c: Candle, key: &Key, received: DateTime<Utc>) -> std::result::Result<(), Failure> {
     let reason = if !valid_bar(&c) {
         Some("invalid_ohlcv")
     } else if batch.bars.get(&c.ts).is_some_and(|old| !super::revalidation::same_anchor(old, &c)) {
@@ -242,7 +241,10 @@ fn insert(batch: &mut Batch, c: Candle, key: &Key) -> std::result::Result<(), Fa
         tracing::warn!(market = %key.market, axis = %key.axis, symbol = %key.symbol, timeframe = %key.timeframe, ts = c.ts, reason, "history provider row quarantined");
         return Ok(());
     }
-    batch.bars.insert(c.ts, c);
+    if let std::collections::btree_map::Entry::Vacant(row) = batch.bars.entry(c.ts) {
+        row.insert(c);
+        batch.row_received.insert(c.ts, received);
+    }
     Ok(())
 }
 
@@ -499,6 +501,7 @@ impl BrokerProvider {
                 if let Some(progress) = self.take_progress(r, Some(end)) {
                     recheck_anchors = progress_anchors(&progress.batch);
                     batch.bars.extend(progress.batch.bars);
+                    batch.row_received.extend(progress.batch.row_received);
                     batch.absences.extend(progress.batch.absences);
                     batch.received_at = batch.received_at.into_iter().chain(progress.batch.received_at).min();
                     batch.rights_changed |= progress.batch.rights_changed;
@@ -590,7 +593,7 @@ impl BrokerProvider {
                             number(row, c)?, number(row, v)?))
                     })();
                     match parsed {
-                        Ok(c) => insert(&mut batch, c, &r.key)?,
+                        Ok(c) => insert(&mut batch, c, &r.key, received)?,
                         Err(_) => tracing::warn!(market = %r.key.market, axis = %r.key.axis, symbol = %r.key.symbol, ts, reason = "invalid_number", "history provider row quarantined"),
                     }
                     let flag = text(row, "flng_cls_code");
@@ -882,13 +885,7 @@ impl BrokerProvider {
                     if r.key.timeframe == "M" && valid_bar(&c) {
                         index_months.push(c);
                     }
-                    let existed = batch.bars.contains_key(&c.ts);
-                    insert(&mut batch, c, &r.key)?;
-                    // Only a row actually adopted from this page carries its receipt time.
-                    // Repeating the same boundary row on a later page keeps the first page's time.
-                    if !existed && batch.bars.get(&c.ts) == Some(&c) {
-                        batch.row_received.insert(c.ts, page_at);
-                    }
+                    insert(&mut batch, c, &r.key, page_at)?;
                 }
             } else {
                 let mut parsed = if minute {
@@ -930,6 +927,7 @@ impl BrokerProvider {
                         &mut batch,
                         Candle::new(ts, c.open, c.high, c.low, c.close, c.volume),
                         &r.key,
+                        page_at,
                     )?;
                 }
             }
@@ -1074,7 +1072,8 @@ mod received_capacity_test {
     fn received_bars_survive_past_old_61440_cap() {
         let key=Key{market:"us".into(),axis:"NAS".into(),symbol:"CAP".into(),timeframe:"1m".into(),session:"all".into(),adjusted:false};
         let mut batch=Batch::default();
-        for n in 0..MAX_CALLS*500 { insert(&mut batch,Candle::new(1793900000+n as i64*60,100.,102.,99.,101.,10.),&key).unwrap(); }
+        let received = Utc::now();
+        for n in 0..MAX_CALLS*500 { insert(&mut batch,Candle::new(1793900000+n as i64*60,100.,102.,99.,101.,10.),&key,received).unwrap(); }
         assert_eq!(batch.bars.len(),64000);
         assert_eq!(batch.bars.last_key_value().unwrap().1.close,101.);
     }

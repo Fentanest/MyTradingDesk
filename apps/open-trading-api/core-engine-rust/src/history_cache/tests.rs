@@ -686,9 +686,15 @@ impl Provider for Fixture {
     ) -> std::result::Result<Batch, Failure> {
         self.requests.push(r.clone());
         *calls += 1;
-        self.responses
+        let mut batch = self.responses
             .pop_front()
-            .expect("unexpected provider call")
+            .expect("unexpected provider call")?;
+        if batch.row_received.is_empty() {
+            if let Some(at) = batch.received_at {
+                batch.row_received.extend(batch.bars.keys().map(|ts| (*ts, at)));
+            }
+        }
+        Ok(batch)
     }
 }
 #[tokio::test]

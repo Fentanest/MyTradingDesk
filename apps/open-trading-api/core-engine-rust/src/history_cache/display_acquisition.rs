@@ -72,6 +72,7 @@ pub(super) fn persist_received(root: &str, request: &Request, batch: &provider::
     let path = dir.join(format!("{}.json", request.key.file_id()?));
     let previous = load_request(&path, request)?;
     let first_supplied_ts = previous.as_ref().and_then(|s| s.first_supplied_ts);
+    let mut received_at = previous.as_ref().map(|s| s.received_at.clone()).unwrap_or_default();
     let mut bars = previous.map(|s| s.bars.into_iter().map(|c| (c.ts, c)).collect::<BTreeMap<_, _>>())
         .unwrap_or_default();
     bars.extend(normalized.bars.iter().map(|(ts,c)|(*ts,*c)));
@@ -85,8 +86,11 @@ pub(super) fn persist_received(root: &str, request: &Request, batch: &provider::
     }
     if bars.len() > MAX_BARS { bars.drain(..bars.len() - MAX_BARS); }
     if !bars.is_empty() {
+        for ts in normalized.bars.keys() { received_at.remove(ts); }
+        received_at.extend(normalized.row_received);
+        received_at.retain(|ts, _| bars.binary_search_by_key(ts, |c| c.ts).is_ok());
         save(&dir, &path, &Saved { key: request.key.clone(), bars: bars.clone(),
-            pending_before: pending, covered_from: None, first_supplied_ts, krx_finality_version: 0, received_at: BTreeMap::new(), })?;
+            pending_before: pending, covered_from: None, first_supplied_ts, krx_finality_version: 0, received_at, })?;
     }
     Ok(bars)
 }

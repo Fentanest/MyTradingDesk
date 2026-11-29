@@ -218,6 +218,8 @@ pub struct Bar {
     pub candle: Candle,
     pub state: PeriodState,
     pub settlement_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bar_observed_at: Option<DateTime<Utc>>,
     /// Live overlay authority, separate from next-day confirmation.
     pub current_bar: bool,
     /// This very bar was delivered by the provider in this call. A stored bar served
@@ -581,7 +583,7 @@ fn observed_bar(request: &Request, candle: Candle) -> Result<Bar> {
 fn observed_bar_received(request: &Request, candle: Candle, received_at: Option<DateTime<Utc>>) -> Result<Bar> {
     let at = request.as_of.timestamp();
     let (start, settlement_at) = bar_timing(&request.key, candle.ts)?;
-    Ok(Bar { candle, settlement_at,
+    Ok(Bar { candle, settlement_at, bar_observed_at: received_at,
         state: if at >= settlement_at && (!finality::applies(&request.key)
             || received_at.is_some_and(|received| received.timestamp() >= settlement_at))
             { PeriodState::Closed } else { PeriodState::Forming },
@@ -639,6 +641,10 @@ fn load_report(path:&Path,key:&Key,limit:Option<usize>,range:Option<(NaiveDate,N
  let (mut saved,missing)=if let Some(native)=native {
   let mut saved=native.saved;
   if let Some(old)=legacy {
+   let mut clocks = old.received_at;
+   for row in &saved.bars { clocks.remove(&row.ts); }
+   clocks.extend(std::mem::take(&mut saved.received_at));
+   saved.received_at = clocks;
    let mut bars=old.bars.into_iter().map(|c|(c.ts,c)).collect::<BTreeMap<_,_>>();
    bars.extend(saved.bars.into_iter().map(|c|(c.ts,c)));saved.bars=bars.into_values().collect();
    saved.first_supplied_ts=saved.first_supplied_ts.into_iter().chain(old.first_supplied_ts).min();
@@ -648,7 +654,13 @@ fn load_report(path:&Path,key:&Key,limit:Option<usize>,range:Option<(NaiveDate,N
  if let (Some(saved),Some((from,to)))=(saved.as_mut(),range.filter(|_|planning)) {
   let count=planning_prefix_needed(saved.bars.iter(),key,from,to);
   let mut bars=std::mem::take(&mut saved.bars).into_iter().map(|c|(c.ts,c)).collect::<BTreeMap<_,_>>();
-  if count>0 {bars.extend(segments::load_before(&root.to_string_lossy(),key,from,count)?.into_iter().map(|c|(c.ts,c)));}
+  if count>0 {
+   for (bar, receipt) in segments::load_before(&root.to_string_lossy(),key,from,count)? {
+    saved.received_at.remove(&bar.ts);
+    if let Some(at) = receipt { saved.received_at.insert(bar.ts, at); }
+    bars.insert(bar.ts, bar);
+   }
+  }
   let prefix=bars.values().rev().filter(|c|provider::bar_date(key,c.ts).is_ok_and(|d|d<from)).take(count).map(|c|c.ts).collect::<Vec<_>>();
   saved.bars=bars.into_values().filter(|c|provider::bar_date(key,c.ts).is_ok_and(|d|(from..=to).contains(&d))||prefix.contains(&c.ts)).collect();
  }
@@ -798,9 +810,11 @@ async fn read_owned<P: provider::Provider>(
         };
         response.provider_calls = calls;
         let bars = display_acquisition::persist_received(root, request, &batch, batch.pending_before)?;
+        let path = Path::new(root).join("history-cache").join(format!("{}.json", request.key.file_id()?));
+        let clocks = load_request(&path, request)?.map(|saved| saved.received_at).unwrap_or_default();
         response.bars = bars.into_iter().filter(|c|
             provider::bar_date(&request.key, c.ts).is_ok_and(|d| (request.from..=request.to).contains(&d)))
-            .map(|c| observed_bar(request, c)).collect::<Result<_>>()?;
+            .map(|c| observed_bar_received(request, c, clocks.get(&c.ts).copied())).collect::<Result<_>>()?;
         response.observation = batch.observation;
         response.observation_check = check;
         return Ok(if let Some(failure) = batch.failure {
@@ -926,14 +940,15 @@ async fn read_owned<P: provider::Provider>(
                     Ok(b) => b,
                     Err(e) => provider::Batch { failure: Some(e), pending_before: Some(request.to), ..Default::default() },
                 };
-                let mut received = received_source_bars;
-                received.extend(fresh.bars);
-                fresh.bars = received;
                 // Receipt evidence follows the adopted value at the pre-normalize source
                 // level before normalize() aggregates both bars and receipt times together.
                 let mut times = received_source_times;
+                for ts in fresh.bars.keys() { times.remove(ts); }
                 times.extend(std::mem::take(&mut fresh.row_received));
                 fresh.row_received = times;
+                let mut received = received_source_bars;
+                received.extend(fresh.bars);
+                fresh.bars = received;
                 fresh.received_at=fresh.received_at.into_iter().chain(first_received_at).min();
                 batch = fresh;
                 if provider::normalize(root, request, &mut batch).is_err() {
@@ -991,8 +1006,12 @@ async fn read_owned<P: provider::Provider>(
                 saved = None;
                 backfill.failure = Some(provider::Failure { health: Health::Unverified, reason: "backfill_rights_changed" });
             }
-            batch.bars.extend(backfill.bars);
-            batch.row_received.extend(backfill.row_received);
+            for (ts, bar) in backfill.bars {
+                if let std::collections::btree_map::Entry::Vacant(row) = batch.bars.entry(ts) {
+                    row.insert(bar);
+                    if let Some(at) = backfill.row_received.get(&ts) { batch.row_received.insert(ts, *at); }
+                }
+            }
             batch.absences.extend(backfill.absences);
             batch.received_at = batch.received_at.zip(backfill.received_at).map(|(a, b)| a.min(b));
             batch.pending_before = backfill.pending_before;
@@ -1008,11 +1027,9 @@ async fn read_owned<P: provider::Provider>(
         None
     };
     let mut received_at = saved.as_ref().map(|s| s.received_at.clone()).unwrap_or_default();
-    if finality::applies(&request.key) {
-        for ts in batch.bars.keys() {
-            received_at.remove(ts);
-            if let Some(received) = batch.received_at { received_at.insert(*ts, received); }
-        }
+    for ts in batch.bars.keys() {
+        received_at.remove(ts);
+        if let Some(at) = batch.row_received.get(ts) { received_at.insert(*ts, *at); }
     }
     let mut merged: BTreeMap<i64, Candle> = saved
         .map(|s| s.bars.into_iter().map(|c| (c.ts, c)).collect())

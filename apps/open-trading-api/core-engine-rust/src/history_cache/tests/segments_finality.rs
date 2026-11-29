@@ -18,6 +18,7 @@ fn received(candle: Candle, at: Option<DateTime<Utc>>) -> provider::Batch {
     provider::Batch {
         bars: [(candle.ts, candle)].into(),
         received_at: at,
+        row_received: at.map(|at| (candle.ts, at)).into_iter().collect(),
         ..Default::default()
     }
 }
