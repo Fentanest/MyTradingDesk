@@ -62,9 +62,9 @@ func marketIndexDailyChart(d *Deps) fiber.Handler {
 			bars = cached.DisplayBars
 		}
 		rows := indexCacheCandlesToKISOutput2(bars, period, from, to)
-		// A received forming bar is carried even when no closed bar exists and when
-		// the bars are retained display observations; it never enters output2.
-		forming := indexCacheStateRowsToKISOutput2(append(append([]chartCacheBar{}, cached.Bars...), cached.DisplayBars...), period, from, to, "Forming")
+		// Core may mirror bars into display_bars. Split the selected rows by state
+		// so forming observations stay out of output2 on both paths.
+		forming := indexCacheStateRowsToKISOutput2(bars, period, from, to, "Forming")
 		if len(rows) == 0 {
 			reason := chartCacheNote(cached.chartCacheResponse)
 			if reason == "" {
