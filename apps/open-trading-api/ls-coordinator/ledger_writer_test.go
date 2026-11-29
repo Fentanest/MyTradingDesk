@@ -28,6 +28,8 @@ func TestLedgerWriterSlowDiskKeepsHeartbeatAndDurableGrantOrder(t *testing.T) {
 			}
 			c := newCoordinatorWithSync(filepath.Join(t.TempDir(), "ledger.jsonl"), map[string]time.Duration{"order": time.Millisecond}, nil, syncFile)
 			defer c.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), testWaitLimit(t))
+			defer cancel()
 			if err := c.stateOp(func(_ map[string]*trState) {}); err != nil {
 				t.Fatal(err)
 			}
@@ -51,48 +53,75 @@ func TestLedgerWriterSlowDiskKeepsHeartbeatAndDurableGrantOrder(t *testing.T) {
 			first := make(chan answer, 1)
 			second := make(chan answer, 1)
 			go func() {
-				p, err := c.Acquire(context.Background(), AcquireRequest{Caller: "fixture", TR: "order", Lane: "execution", WorkUnit: "first"})
+				p, err := c.Acquire(ctx, AcquireRequest{Caller: "fixture", TR: "order", Lane: "execution", WorkUnit: "first"})
 				first <- answer{p, err}
 			}()
 			if mode == "fsync" {
 				select {
 				case <-entered:
-				case <-time.After(3 * time.Second):
+				case <-ctx.Done():
 					t.Fatal("sync not entered")
 				}
+			} else {
+				waitQueued(t, c, 1, "first grant did not enter the scheduler")
 			}
-			until := time.Now().Add(ledgerStallLimit + 300*time.Millisecond)
-			for time.Now().Before(until) {
+			firstGrant := c.ledgerTail()
+			// Measure the stall from the ledger job's enqueue event. The
+			// test goroutine can start earlier than the scheduler or writer.
+			stall := time.NewTimer(time.Until(firstGrant.at.Add(ledgerStallLimit)))
+			defer stall.Stop()
+			heartbeat := time.NewTicker(50 * time.Millisecond)
+			defer heartbeat.Stop()
+		waitForStall:
+			for {
 				select {
 				case got := <-first:
 					t.Fatalf("permit before durable fsync: %+v", got)
-				case <-time.After(50 * time.Millisecond):
-				}
-				if err := c.watchdogReady(); err != nil {
-					t.Fatalf("disk wait stopped heartbeat: %v", err)
+				case <-heartbeat.C:
+					if err := c.watchdogReady(); err != nil {
+						t.Fatalf("disk wait stopped heartbeat: %v", err)
+					}
+				case <-stall.C:
+					break waitForStall
+				case <-ctx.Done():
+					t.Fatal("ledger stall boundary not reached")
 				}
 			}
+			if err := c.watchdogReady(); err != nil {
+				t.Fatalf("disk wait stopped heartbeat: %v", err)
+			}
 			status := c.LedgerStatus()
-			if status.Pending != 1 || !status.Stalled || status.OldestMS < 5000 {
+			if status.Pending != 1 || !status.Stalled || !status.Durable || status.OldestMS < 5000 {
 				t.Fatalf("ledger status=%+v", status)
 			}
 			if err := c.Ready(); err == nil || !strings.Contains(err.Error(), "ledger delayed") {
 				t.Fatalf("ready=%v", err)
 			}
 			go func() {
-				p, err := c.Acquire(context.Background(), AcquireRequest{Caller: "fixture", TR: "order", Lane: "execution", WorkUnit: "second"})
+				p, err := c.Acquire(ctx, AcquireRequest{Caller: "fixture", TR: "order", Lane: "execution", WorkUnit: "second"})
 				second <- answer{p, err}
 			}()
+			waitQueued(t, c, 2, "second request did not queue while disk was blocked")
 			// A scheduler operation still completes while disk is blocked.
-			checked := make(chan struct{})
-			go func() { _ = c.stateOp(func(_ map[string]*trState) {}); close(checked) }()
+			checked := make(chan error, 1)
+			go func() { checked <- c.stateOp(func(_ map[string]*trState) {}) }()
 			select {
-			case <-checked:
-			case <-time.After(time.Second):
+			case err := <-checked:
+				if err != nil {
+					t.Fatalf("scheduler operation failed: %v", err)
+				}
+			case <-ctx.Done():
 				t.Fatal("scheduler blocked on disk")
 			}
 			if c.LedgerStatus().Pending != 1 {
 				t.Fatal("stalled ledger admitted another grant")
+			}
+			select {
+			case got := <-first:
+				t.Fatalf("first permit before disk release: %+v", got)
+			case got := <-second:
+				t.Fatalf("second permit before disk release: %+v", got)
+			default:
 			}
 			if mode == "ledger_lock" {
 				c.ledgerMu.Unlock()
@@ -103,12 +132,17 @@ func TestLedgerWriterSlowDiskKeepsHeartbeatAndDurableGrantOrder(t *testing.T) {
 			var a, b answer
 			select {
 			case a = <-first:
-			case <-time.After(3 * time.Second):
+			case <-ctx.Done():
 				t.Fatal("first grant not delivered")
 			}
 			select {
+			case <-firstGrant.done:
+			default:
+				t.Fatal("first permit arrived before durable ledger completion")
+			}
+			select {
 			case b = <-second:
-			case <-time.After(3 * time.Second):
+			case <-ctx.Done():
 				t.Fatal("second grant not delivered")
 			}
 			if a.err != nil || b.err != nil || a.p.ID == b.p.ID {
