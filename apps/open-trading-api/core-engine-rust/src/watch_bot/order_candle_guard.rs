@@ -21,6 +21,7 @@ struct Input {
 pub(crate) struct Inputs {
     series: Vec<Input>,
     failure: Option<String>,
+    minute_readiness: Option<super::history::MinuteReadiness>,
 }
 
 pub(super) fn now() -> DateTime<Utc> {
@@ -66,6 +67,7 @@ impl Inputs {
                 observed_at_millis: RowClocks::new(),
             }],
             failure: health.err(),
+            minute_readiness: None,
         }
     }
 
@@ -77,6 +79,14 @@ impl Inputs {
 
     pub(super) fn mark_unavailable(&mut self, reason: String) {
         self.failure.get_or_insert(reason);
+    }
+
+    pub(super) fn set_minute_readiness(&mut self, readiness: Option<super::history::MinuteReadiness>) {
+        self.minute_readiness = readiness;
+    }
+
+    pub(super) fn minute_readiness(&self) -> Option<super::history::MinuteReadiness> {
+        self.minute_readiness
     }
 
     pub(super) fn add_series(&mut self, target: &str, timeframe: &str, candles: &[Candle], clocks: RowClocks) {
@@ -180,8 +190,8 @@ impl Inputs {
                         SlotOutcome::Available { slots, .. } => slots
                             .into_iter()
                             .filter(|s| s.settled_at <= at.timestamp())
-                            .map(|s| s.ts)
-                            .max(),
+                            .map(|s| (s.ts, s.ts_end))
+                            .max_by_key(|slot| slot.0),
                         SlotOutcome::KnownClosed { .. } => None,
                         SlotOutcome::Unavailable { reason, .. } => {
                             return Err(format!("봉 신선도 미확인 · {reason}").into())
@@ -215,8 +225,8 @@ impl Inputs {
                                 crate::history_cache::bar_timing(&key, p.physical_ts)
                                     .is_ok_and(|(_, end)| end <= at.timestamp())
                             })
-                            .map(|p| p.physical_ts)
-                            .max(),
+                            .map(|p| (p.physical_ts, p.physical_ts))
+                            .max_by_key(|slot| slot.0),
                         PeriodOutcome::KnownClosed { .. } => None,
                         PeriodOutcome::Unavailable { reason, .. } => {
                             return Err(format!("봉 신선도 미확인 · {reason}").into())
@@ -229,13 +239,18 @@ impl Inputs {
                 }
                 date = previous.ok_or("봉 신선도 미확인 · 날짜 범위 오류")?;
             };
+            let (required, slot_end) = required;
+            let coverage = (input.target == "self" && key.timeframe.ends_with('m')).then(||
+                self.minute_readiness.and_then(|proof| proof.no_trade)).flatten();
             let bar = input.candles.iter().find(|c| c.ts == required);
             match bar {
                 None => {
-                    return Err(CheckError::Expired(format!(
-                        "봉 신선도 미확인 · {}/{} 필요한 최근 완성봉 {required} 없음 · 주문 전송 안 됨",
-                        input.target, input.timeframe
-                    )));
+                    if crate::series_fetch::freshness::check_window(&input.candles, required, slot_end, coverage).is_err() {
+                        return Err(CheckError::Expired(format!(
+                            "봉 신선도 미확인 · {}/{} 필요한 최근 완성봉 {required} 없음 · 주문 전송 안 됨",
+                            input.target, input.timeframe
+                        )));
+                    }
                 }
                 Some(c) if !crate::history_cache::valid_bar(c) => {
                     return Err(format!(
@@ -314,18 +329,23 @@ pub(super) async fn protection_inputs(
     timeframe: &str,
     session: &str,
     feed: Option<&Result<crate::series_fetch::CheckedCandleBatchSeries, String>>,
+    readiness: Result<Option<super::history::MinuteReadiness>, String>,
 ) -> Inputs {
     let at = now();
+    let readiness = match readiness {
+        Ok(proof) => proof,
+        Err(reason) => return Inputs { failure: Some(reason), ..Inputs::default() },
+    };
     let result = async {
-        let response = super::history::fetch(
+        let response = super::history::fetch_for_minute_input(
             state,
             symbol,
             "self",
             timeframe,
             session,
             at,
-            1,
-            Some(tokio::time::Instant::now() + super::history::CYCLE_HISTORY_BUDGET),
+            super::history::MinuteInput { minimum_bars: 1,
+                deadline: Some(tokio::time::Instant::now() + super::history::CYCLE_HISTORY_BUDGET), readiness },
         )
         .await?;
         super::history::entry_health(&response)?;
@@ -352,6 +372,7 @@ pub(super) async fn protection_inputs(
         Ok((candles, clocks)) => {
             let mut inputs = Inputs::primary(timeframe, &candles, Ok(()));
             inputs.set_primary_clocks(clocks);
+            inputs.set_minute_readiness(readiness);
             inputs
         }
         Err(reason) => Inputs {

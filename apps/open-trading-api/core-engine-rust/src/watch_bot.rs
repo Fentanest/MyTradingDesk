@@ -52,6 +52,9 @@ mod observation;
 mod observation_inputs;
 mod order_outcome;
 mod order_candle_guard;
+#[cfg(test)]
+#[path = "watch_bot/continuity_coverage_tests.rs"]
+mod continuity_coverage_tests;
 mod ownership;
 mod persistence;
 pub(crate) use persistence::checkpoint_workspace;
@@ -208,6 +211,7 @@ pub struct WatchBotManager {
     cycle_metrics: Arc<std::sync::Mutex<cycle_metrics::MetricsStore>>,
     tasks: Arc<tokio::sync::Mutex<HashMap<RuntimeKey, JoinHandle<()>>>>,
     event_senders: Arc<tokio::sync::Mutex<HashMap<RuntimeKey, RuntimeEventIngress>>>,
+    minute_history: Arc<tokio::sync::Mutex<history::MinuteHistoryByCoordinate>>,
     #[cfg(test)]
     runtime_event_publish_test_hook: Arc<std::sync::Mutex<Option<RuntimeEventPublishTestHook>>>,
 }

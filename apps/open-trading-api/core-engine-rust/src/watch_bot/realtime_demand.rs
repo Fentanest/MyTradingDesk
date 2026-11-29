@@ -59,6 +59,10 @@ fn kr_listing(exchange: &str, exchange_name: &str) -> Option<&'static str> {
     pick(exchange).or_else(|| pick(exchange_name))
 }
 
+pub(super) fn confirmed_listing(exchange: &str, exchange_name: &str, kr: bool) -> Option<&'static str> {
+    if kr { kr_listing(exchange, exchange_name) } else { us_listing(us_exchange(exchange, exchange_name)) }
+}
+
 /// The job's explicit quote axis, validated for its market. It is never
 /// inferred from the clock or an empty feed.
 fn demand_session(value: Option<&str>, us: bool) -> Option<&'static str> {
@@ -154,11 +158,7 @@ impl WatchBotManager {
                     } else {
                         us_exchange(&stock.exchange, &stock.exchange_name)
                     };
-                    let listing = if kr {
-                        kr_listing(&stock.exchange, &stock.exchange_name)
-                    } else {
-                        us_listing(exchange)
-                    };
+                    let listing = confirmed_listing(&stock.exchange, &stock.exchange_name, kr);
                     let session = demand_session(job.config.market_session.as_deref(), !kr);
                     let (Some(listing), Some(session)) = (listing, session) else {
                         let missing = match (listing.is_some(), session.is_some()) {

@@ -82,6 +82,26 @@ fn evaluation_contention_telemetry(
 }
 
 impl WatchBotManager {
+    pub(super) async fn enqueue_minute_repair(
+        &self, scope: &ObservationScope<'_>, coordinate: &crate::series_fetch::freshness::MinuteCoordinate,
+        through: i64, at: chrono::DateTime<chrono::Utc>,
+    ) {
+        let key = runtime_key(scope.user_id, scope.mode, scope.workspace_kind, scope.job_id);
+        let ingress = self.event_senders.lock().await.get(&key).cloned();
+        if let (Some(ingress), Some(event)) = (ingress, super::event_runtime::continuity_wakeup(
+            super::event_runtime::REPAIR_WAKEUP, coordinate.market, &coordinate.session, &coordinate.symbol, through, at,
+        )) {
+            // The current evaluation owns the receiver. It cannot wait for
+            // headroom in its own queue; the normal poll remains the fallback.
+            if let Err(error) = ingress.sender.try_send(event) {
+                if matches!(error, tokio::sync::mpsc::error::TrySendError::Full(_)) {
+                    ingress.saturations.fetch_add(1, Ordering::Relaxed);
+                }
+                tracing::warn!(job_id = scope.job_id, %error, "minute repair wake-up could not enter runtime queue");
+            }
+        }
+    }
+
     pub(super) async fn run_job_loop(
         &self,
         state: Arc<EngineState>,
@@ -412,6 +432,7 @@ impl WatchBotManager {
         }
 
         self.event_senders.lock().await.remove(&task_key);
+        self.minute_history.lock().await.retain(|(key, _), _| key != &task_key);
         self.tasks.lock().await.remove(&task_key);
     }
 
@@ -546,7 +567,7 @@ impl WatchBotManager {
             .map_err(|_| "작업이 멈춰 실시간 사건을 받을 수 없습니다".to_string())
     }
 
-    async fn accept_job_runtime_event(
+    pub(super) async fn accept_job_runtime_event(
         &self,
         data_root: &str,
         user_id: &str,

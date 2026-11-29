@@ -348,7 +348,7 @@ impl WatchBotManager {
         let session_definition = super::market::validate_config_market_session(&snapshot.config)?;
         if let Some(record) = runtime_event {
             super::event_runtime::validate_runtime_event(&record.event)?;
-            if snapshot.config.dry_run {
+            if snapshot.config.dry_run && !super::event_runtime::is_continuity_wakeup(&record.event) {
                 return Err("모의 실행 작업은 실시간 사건을 평가하지 않습니다".to_string());
             }
             if matches!(record.event.kind.as_str(), "order_fill" | "position_closed") {
@@ -372,7 +372,7 @@ impl WatchBotManager {
             if record.event.market != expected_market {
                 return Err("사건의 시장이 작업 시장과 다릅니다".to_string());
             }
-            if record.event.kind == "quote_tick" {
+            if record.event.kind == "quote_tick" || super::event_runtime::is_continuity_wakeup(&record.event) {
                 let selected = snapshot
                     .config
                     .market_session
@@ -1239,13 +1239,32 @@ impl WatchBotManager {
         } else {
             Vec::new()
         };
-        let feed_batch = crate::series_fetch::fetch_feed_minute_candles_batch_checked(
+        let listings: HashMap<_, _> = updated.config.stocks.iter().filter_map(|stock| {
+            let listing = super::realtime_demand::confirmed_listing(&stock.exchange, &stock.exchange_name, !money.is_us())?;
+            Some((stock.code.clone(), listing))
+        }).collect();
+        let feed_batch = crate::series_fetch::fetch_scoped_feed_minute_batch(
             &state,
             &feed_batch_codes,
             candle_session,
             candle_now,
+            &listings,
         )
         .await;
+        let scope = super::cycle::ObservationScope { data_root: &state.data_root, user_id, mode, workspace_kind, job_id };
+        let minute_for = |code: &str, deadline| {
+            let coordinate = listings.get(code).and_then(|listing| crate::series_fetch::minute_coordinate(code, listing, candle_session));
+            let feed = feed_batch.get(code);
+            let state = state.as_ref();
+            let scope = &scope;
+            async move {
+                match coordinate {
+                    Some(coordinate) => self.minute_readiness(state, scope, &coordinate, feed, candle_now, deadline).await,
+                    None => Ok(None),
+                }
+            }
+        };
+        let mut minute_views = HashMap::<String, Result<Option<super::history::MinuteReadiness>, String>>::new();
         let mut protection_alerts = HashSet::new();
         // F1: finish quote-only protection AND its existing order execution before
         // any symbol, auxiliary or correlation history can wait on broker/OWNER.
@@ -1323,6 +1342,7 @@ impl WatchBotManager {
                     boundary_evidence,
                     primary_clocks,
                     closed_count,
+                    readiness,
                 ) = if protection_only {
                     (
                         Vec::new(),
@@ -1331,6 +1351,7 @@ impl WatchBotManager {
                         None,
                         super::order_candle_guard::RowClocks::new(),
                         0,
+                        None,
                     )
                 } else {
                     let _history_stage = enter(Stage::StoreHistory);
@@ -1345,21 +1366,31 @@ impl WatchBotManager {
                         first_deferred = Some(row_index);
                         updated.runtime.history_next_start = row_index;
                     }
-                    let history = super::history::fetch(
+                    let minute_view = if intraday_signal || graph_needs_minute_self {
+                        if let Some(view) = minute_views.get(&stock_code) {
+                            view.clone()
+                        } else {
+                            let view = minute_for(&stock_code, history_deadline).await;
+                            minute_views.insert(stock_code.clone(), view.clone());
+                            view
+                        }
+                    } else { Ok(None) };
+                    let readiness = minute_view.as_ref().ok().copied().flatten();
+                    let history = super::history::fetch_for_minute_input(
                         &state,
                         &stock_code,
                         "self",
                         &updated.config.signal_timeframe,
                         candle_session,
                         candle_now,
-                        match super::history::runtime_minimum(&strategy_runtime, &updated.config) {
-                            Ok(minimum) => minimum,
-                            Err(error) => {
-                                row.last_signal_reason = Some(error);
-                                continue;
-                            }
+                        super::history::MinuteInput {
+                            minimum_bars: match super::history::runtime_minimum(&strategy_runtime, &updated.config) {
+                                Ok(minimum) => minimum,
+                                Err(error) => { row.last_signal_reason = Some(error); continue; }
+                            },
+                            deadline: Some(history_deadline),
+                            readiness,
                         },
-                        Some(history_deadline),
                     )
                     .await;
                     if first_deferred.is_none() && tokio::time::Instant::now() >= history_deadline {
@@ -1378,6 +1409,15 @@ impl WatchBotManager {
                         }
                         Err(error) => (Vec::new(), super::order_candle_guard::RowClocks::new(), Some(error.clone()), Err(error)),
                     };
+                    if let Err(error) = minute_view {
+                        candle_source_error = Some(match candle_source_error {
+                            Some(source_error) => format!("{error} · {source_error}"),
+                            None => error,
+                        });
+                    }
+                    if readiness.is_none() && runtime_event.is_some_and(|record| super::event_runtime::is_continuity_wakeup(&record.event)) {
+                        candle_source_error.get_or_insert_with(|| "continuity_wakeup_unverified".into());
+                    }
                     drop(_history_stage);
                     let _forming_stage = enter(Stage::FormingCandles);
                     // Merge the independently validated realtime minute leg over broker history.
@@ -1392,8 +1432,7 @@ impl WatchBotManager {
                                 Err(error) => {
                                     if intraday_signal {
                                         tracing::warn!(code = %stock_code, %error, "forming candle source error");
-                                        candle_source_error =
-                                            Some(super::observation_inputs::forming_failure_text(&error.to_string()));
+                                        candle_source_error.get_or_insert_with(|| super::observation_inputs::forming_failure_text(&error));
                                     }
                                     Vec::new()
                                 }
@@ -1401,8 +1440,7 @@ impl WatchBotManager {
                             Err(error) => {
                                 if intraday_signal {
                                     tracing::warn!(code = %stock_code, %error, "forming candle source error");
-                                    candle_source_error =
-                                        Some(super::observation_inputs::forming_failure_text(&error.to_string()));
+                                    candle_source_error.get_or_insert_with(|| super::observation_inputs::forming_failure_text(&error));
                                 }
                                 Vec::new()
                             }
@@ -1431,7 +1469,7 @@ impl WatchBotManager {
                         match validated {
                             Ok(bars) => bars,
                             Err(error) => {
-                                candle_source_error = Some(error);
+                                candle_source_error.get_or_insert(error);
                                 Vec::new()
                             }
                         }
@@ -1532,6 +1570,7 @@ impl WatchBotManager {
                         boundary_evidence,
                         clocks,
                         closed_count,
+                        readiness,
                     )
                 };
                 let market_price = resolve_runtime_price(
@@ -1548,18 +1587,24 @@ impl WatchBotManager {
                     .map(|q| gateway_price_is_fresh(q) && q.price.is_finite() && q.price > 0.0)
                     .unwrap_or(false);
                 let signal_candles = candles.as_slice();
-                let candle_health = candle_source_error.map_or_else(
-                    || crate::series_fetch::freshness::check(&candles, &required_candle_end),
-                    Err,
-                );
                 let mut order_candle_inputs = if protection_only {
                     super::order_candle_guard::Inputs::default()
                 } else {
                     super::order_candle_guard::Inputs::primary(
-                        &updated.config.signal_timeframe, signal_candles, candle_health.clone(),
+                        &updated.config.signal_timeframe, signal_candles, candle_source_error.clone().map_or(Ok(()), Err),
                     )
                 };
                 order_candle_inputs.set_primary_clocks(primary_clocks);
+                order_candle_inputs.set_minute_readiness(readiness);
+                let candle_health = candle_source_error.map_or_else(
+                    || if readiness.is_some() && crate::candle_time::minute_ncnt(&updated.config.signal_timeframe).is_some() {
+                        order_candle_inputs.check(&state.data_root, &stock_code, candle_session, candle_now)
+                    } else {
+                        crate::series_fetch::freshness::check(&candles, &required_candle_end)
+                    },
+                    Err,
+                );
+                if let Err(reason) = &candle_health { order_candle_inputs.mark_unavailable(reason.clone()); }
                 let candle_ts = signal_candles.last().map(|c| c.ts).unwrap_or_default();
                 let process_started_at = updated
                     .runtime
@@ -1721,6 +1766,11 @@ impl WatchBotManager {
                         reason: "보유 종목 보호 조건만 확인합니다".into(),
                         action: Action::Hold,
                     }
+                } else if let Some(reason) = candle_health.as_ref().err().filter(|_| {
+                    runtime_event.is_some_and(|record| super::event_runtime::is_continuity_wakeup(&record.event))
+                }) {
+                    strategy::SignalResult { code:stock_code.clone(), name:row.name.clone(), strength:0.0,
+                        reason:reason.clone(), action:Action::Hold }
                 } else if primary_forming && closed_count == candles.len() {
                     strategy::SignalResult {
                         code: stock_code.clone(), name: row.name.clone(), strength: 0.0,
@@ -2893,9 +2943,17 @@ impl WatchBotManager {
                 // Freeze the evaluated candle expiry before any broker venue
                 // lookup. Every later wait and every child uses the same bound.
                 let candle_inputs = if protection_only {
+                    let readiness = if primary_minute_grid.is_some() {
+                        if let Some(view) = minute_views.get(&candidate.stock_code) { view.clone() } else {
+                            let view = minute_for(&candidate.stock_code, history_deadline).await;
+                            minute_views.insert(candidate.stock_code.clone(), view.clone());
+                            view
+                        }
+                    } else { Ok(None) };
                     super::order_candle_guard::protection_inputs(
                         &state, &candidate.stock_code, &updated.config.signal_timeframe,
                         candle_session, feed_batch.get(&candidate.stock_code),
+                        readiness,
                     ).await
                 } else {
                     candidate.candle_inputs.clone()
