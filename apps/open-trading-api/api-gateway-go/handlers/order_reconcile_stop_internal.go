@@ -1005,13 +1005,16 @@ func (s stopLedger) finish(id, scope string, raw json.RawMessage, coreKiwoomNoSe
 		if record.Command.Scope != scope || len(raw) == 0 || !s.registeredLink(record.Command) {
 			return errors.New("stop receipt scope unavailable")
 		}
+		if bytes.Equal(record.Receipt, raw) {
+			return nil
+		}
 		if coreKiwoomNoSend && record.Attempted {
 			return errors.New("only the Kiwoom sender can report no send after egress was claimed")
 		}
 		if len(record.Receipt) != 0 {
 			recordedCode, recordedNoSend := stopNoSend(record.Receipt)
 			code, suppliedNoSend := stopNoSend(raw)
-			if string(record.Receipt) == string(raw) || (recordedNoSend && suppliedNoSend && code == recordedCode) {
+			if recordedNoSend && suppliedNoSend && code == recordedCode {
 				return nil
 			}
 			return errors.New("stop receipt conflict")

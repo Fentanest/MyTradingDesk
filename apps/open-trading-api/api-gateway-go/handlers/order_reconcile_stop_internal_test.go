@@ -177,7 +177,7 @@ func TestKisStopEgressServer(t *testing.T) {
 	ledger := stopLedgerAt(goRoot)
 	now := time.Date(2026, 10, 6, 10, 0, 0, 0, kstZone)
 	commands := make(map[string]stopCommand)
-	for _, id := range []string{"restore", "storage-failure", "receipt-failure", "invalid-wire", "invalid-kind", "cancel"} {
+	for _, id := range []string{"restore", "storage-failure", "receipt-failure", "unknown-receipt-failure", "invalid-wire", "invalid-kind", "cancel"} {
 		stop := stopOrder{OrderNo: "0000011", OrganizationNo: "06010", Venue: "KRX",
 			ExchangeDivision: "02", Ordered: 10, TriggerPrice: 93, LimitPrice: 92}
 		if id == "invalid-wire" {
@@ -267,18 +267,11 @@ func TestStopReceiptRejectsCoreNoSendAfterKiwoomAttempt(t *testing.T) {
 	scope := `["fixture","job","kiwoom","prod","1234567890","005930","20261006"]`
 	app := fiber.New()
 	RegisterOrderInputInternal(app, &Deps{DataRoot: root, FillStream: &FillStreamControl{key: key}})
-	for _, attempted := range []bool{false, true} {
-		id := "unattempted"
-		want := 200
-		if attempted {
-			id, want = "attempted", 409
-		}
-		if err := ledger.write(stopRecord{Command: stopCommand{Scope: scope, OperationID: id},
-			Attempted: attempted}); err != nil {
-			t.Fatal(err)
-		}
+	jsonReceipt := json.RawMessage(`{"sent":false,"blocked":true,"code":"stale_candles","phase":"admission_rejected"}`)
+	send := func(t *testing.T, id string, receipt json.RawMessage, want int) {
+		t.Helper()
 		raw, err := json.Marshal(stopCommand{Endpoint: "receipt", Scope: scope, OperationID: id,
-			Receipt: json.RawMessage(`{"sent":false,"blocked":true,"code":"stale_candles","phase":"admission_rejected"}`)})
+			Receipt: receipt})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -296,11 +289,37 @@ func TestStopReceiptRejectsCoreNoSendAfterKiwoomAttempt(t *testing.T) {
 		body, err := io.ReadAll(res.Body)
 		res.Body.Close()
 		if err != nil || res.StatusCode != want {
-			t.Fatalf("attempted=%t: HTTP %d, want %d: %s", attempted, res.StatusCode, want, body)
+			t.Fatalf("%s: HTTP %d, want %d: %s", id, res.StatusCode, want, body)
 		}
+	}
+	for _, attempted := range []bool{false, true} {
+		id := "unattempted"
+		want := 200
+		if attempted {
+			id, want = "attempted", 409
+		}
+		if err := ledger.write(stopRecord{Command: stopCommand{Scope: scope, OperationID: id},
+			Attempted: attempted}); err != nil {
+			t.Fatal(err)
+		}
+		send(t, id, jsonReceipt, want)
 		record, err := ledger.read(id)
 		if err != nil || (len(record.Receipt) == 0) != attempted {
 			t.Fatalf("attempted=%t: unexpected persisted receipt: %s (%v)", attempted, record.Receipt, err)
 		}
 	}
+	t.Run("exact replay after attempted egress", func(t *testing.T) {
+		const id = "recorded-by-gateway"
+		if err := ledger.write(stopRecord{Command: stopCommand{Scope: scope, OperationID: id},
+			Attempted: true, Receipt: jsonReceipt}); err != nil {
+			t.Fatal(err)
+		}
+		send(t, id, jsonReceipt, 200)
+		changed := json.RawMessage(`{"sent":false,"blocked":true,"code":"stale_candles","phase":"admission_rejected","message":"changed"}`)
+		send(t, id, changed, 409)
+		record, err := ledger.read(id)
+		if err != nil || !record.Attempted || !bytes.Equal(record.Receipt, jsonReceipt) {
+			t.Fatalf("replay changed the stored receipt: %s (%v)", record.Receipt, err)
+		}
+	})
 }

@@ -2207,12 +2207,9 @@ impl StopGateway<'_> {
         };
         if let Err(error) = self.publish_kis_receipt(&payload, &receipt).await {
             tracing::warn!(%error, "KIS stop receipt publication failed");
-            if let super::order_outcome::Outcome::Accepted(accepted) = super::order_outcome::outcome(&receipt) {
+            if let Some(pending) = pending_kis_receipt(&receipt) {
                 let path = self.kis_receipt_path(&payload);
                 let raw = serde_json::to_vec(&receipt).map_err(|error| error.to_string())?;
-                let mut pending = accepted.unproven();
-                pending.reason = "stop_receipt_unavailable".into();
-                pending.received_order_id = accepted.order_id;
                 match crate::n18_supervised::private_dir(path.parent().expect("receipt directory"))
                     .and_then(|()| crate::n18_supervised::exclusive(&path, &raw))
                 {
@@ -2291,6 +2288,35 @@ impl StopGateway<'_> {
     }
 }
 
+fn pending_kis_receipt(receipt: &Value) -> Option<crate::order_response::Decision> {
+    use super::order_outcome::Outcome;
+    let decision = match super::order_outcome::outcome(receipt) {
+        Outcome::Accepted(mut decision) => {
+            decision.received_order_id = std::mem::take(&mut decision.order_id);
+            decision
+        }
+        Outcome::Rejected(decision) => decision,
+        Outcome::Unknown => {
+            // native() already projected the producer's unknown result here.
+            let decision: crate::order_response::Decision =
+                serde_json::from_value(receipt["order_response"].clone()).ok()?;
+            if !decision.supported()
+                || decision.outcome != crate::order_response::UNKNOWN
+                || !decision.identifier_valid
+                || decision.invalid_identifier
+                || decision.received_order_id.is_empty()
+            {
+                return None;
+            }
+            decision
+        }
+        Outcome::NotSent => return None,
+    };
+    let mut pending = decision.unproven();
+    pending.reason = "stop_receipt_unavailable".into();
+    Some(pending)
+}
+
 #[cfg(test)]
 mod kis_stop_wire_tests {
     use super::*;
@@ -2301,7 +2327,7 @@ mod kis_stop_wire_tests {
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
     use std::sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
     };
     use std::time::Duration;
@@ -2403,7 +2429,7 @@ mod kis_stop_wire_tests {
 
         let ledger = root.0.join("gateway/order-reconcile");
         let orders = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
-        let fail_receipt = Arc::new(AtomicBool::new(false));
+        let fail_receipt = Arc::new(AtomicUsize::new(0));
         let app = axum::Router::new().fallback({
             let orders = orders.clone();
             let fail_receipt = fail_receipt.clone();
@@ -2421,8 +2447,13 @@ mod kis_stop_wire_tests {
                     assert!(matches!(parts.uri.path(), p if p == kis_rest::order_path() || p == kis_rest::cancel_path()));
                     let tr = parts.headers["tr_id"].to_str().unwrap().to_owned();
                     orders.lock().unwrap().push((tr, command));
-                    if fail_receipt.swap(false, Ordering::SeqCst) {
+                    let receipt_failure = fail_receipt.swap(0, Ordering::SeqCst);
+                    if receipt_failure != 0 {
                         std::fs::set_permissions(ledger, std::fs::Permissions::from_mode(0o500)).unwrap();
+                    }
+                    if receipt_failure == 2 {
+                        // A failure code with a valid identifier is contradictory.
+                        return axum::Json(serde_json::json!({"rt_cd":"1","output":{"ODNO":"0000000018"}}));
                     }
                     axum::Json(serde_json::json!({"rt_cd":"0","output":{"ODNO":"0000000017","KRX_FWDG_ORD_ORGNO":"06010"}}))
                 }
@@ -2555,37 +2586,53 @@ mod kis_stop_wire_tests {
                     "order_input_unavailable"
                 );
 
-                fail_receipt.store(true, Ordering::SeqCst);
-                let pending = gateway
-                    .dispatch_kis(
-                        "stop_restore",
-                        commands["receipt-failure"].clone(),
-                        connection(),
-                    )
-                    .await
-                    .unwrap_err();
-                std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o700)).unwrap();
-                let pending: Value = serde_json::from_str(&pending).unwrap();
-                assert_eq!(pending["code"], "stop_receipt_unavailable");
-                assert_eq!(pending["received_order_id"], "0000000017");
-                assert!(gateway
-                    .kis_receipt_path(&commands["receipt-failure"])
-                    .is_file());
-                let observation: Value = gateway.read("reconcile", serde_json::json!({
-                "scope": commands["receipt-failure"]["scope"], "operation_id": "receipt-failure",
-            })).await.unwrap();
-                assert_eq!(
-                    observation["receipt"]["_order_response"]["order_id"],
-                    "0000000017"
-                );
-                assert!(!gateway
-                    .kis_receipt_path(&commands["receipt-failure"])
-                    .exists());
-                assert_eq!(
-                    orders.lock().unwrap().len(),
-                    2,
-                    "receipt recovery resubmitted the stop"
-                );
+                for (failure, id, field, outcome, order) in [
+                    (
+                        1,
+                        "receipt-failure",
+                        "_order_response",
+                        "accepted",
+                        "0000000017",
+                    ),
+                    (
+                        2,
+                        "unknown-receipt-failure",
+                        "order_response",
+                        "outcome_unknown",
+                        "0000000018",
+                    ),
+                ] {
+                    let command = &commands[id];
+                    fail_receipt.store(failure, Ordering::SeqCst);
+                    let pending = gateway
+                        .dispatch_kis("stop_restore", command.clone(), connection())
+                        .await
+                        .unwrap_err();
+                    std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o700))
+                        .unwrap();
+                    let pending: Value = serde_json::from_str(&pending).unwrap();
+                    assert_eq!(pending["code"], "stop_receipt_unavailable");
+                    assert_eq!(pending["received_order_id"], order);
+                    assert!(gateway.kis_receipt_path(command).is_file());
+                    let observation: Value = gateway
+                        .read(
+                            "reconcile",
+                            serde_json::json!({
+                                "scope": command["scope"], "operation_id": id,
+                            }),
+                        )
+                        .await
+                        .unwrap();
+                    let decision = &observation["receipt"][field];
+                    assert_eq!(decision["outcome"], outcome);
+                    assert_eq!(decision["received_order_id"], order);
+                    assert!(!gateway.kis_receipt_path(command).exists());
+                    assert_eq!(
+                        orders.lock().unwrap().len(),
+                        failure + 1,
+                        "receipt recovery resubmitted the stop"
+                    );
+                }
 
                 gateway
                     .dispatch_kis(
@@ -2596,9 +2643,9 @@ mod kis_stop_wire_tests {
                     .await
                     .unwrap();
                 let captured = orders.lock().unwrap();
-                assert_eq!(captured.len(), 3);
-                assert_eq!(captured[2].0, kis_rest::cancel_tr_id(kis_rest::Mode::Prod));
-                assert_eq!(captured[2].1["ORGN_ODNO"], "0000011");
+                assert_eq!(captured.len(), 4);
+                assert_eq!(captured[3].0, kis_rest::cancel_tr_id(kis_rest::Mode::Prod));
+                assert_eq!(captured[3].1["ORGN_ODNO"], "0000011");
             })
             .await;
         server.abort();
