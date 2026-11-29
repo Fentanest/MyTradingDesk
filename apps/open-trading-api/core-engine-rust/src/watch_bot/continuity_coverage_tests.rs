@@ -95,7 +95,7 @@ fn minute_proofs_reject_the_ten_missing_or_conflicting_facts() {
 
     let mut pending = confirmed.clone();
     pending["boundaries"] = wire_status(start, start)["boundaries"].clone();
-    let check = |wire| seeded.clone().advance(&coord,
+    let check = |wire: &Value| seeded.clone().advance(&coord,
         &FeedContinuity::from_status(&wire_fields(wire)).unwrap(), end, at, observed);
     assert_eq!(check(&pending), Err(MinuteAdvanceError::BoundaryPending));
     let mut other = confirmed["boundaries"][0].clone();
