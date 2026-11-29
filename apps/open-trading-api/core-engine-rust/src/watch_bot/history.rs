@@ -175,15 +175,18 @@ pub(crate) fn preview_forming_rows(
             let &(start, end, label) = windows.get(windows.partition_point(|window| window.1 <= at))?;
             if at < start || at >= end || reference.timeframe == "1m" { return None; }
             let rows = &lower[lower.partition_point(|c| c.ts < start)..lower.partition_point(|c| c.ts < start || c.ts + 60 <= at)];
-            let first = rows.first()?;
+            // A zero-volume stock observation does not set prices for a traded
+            // prefix. Index prices remain observable independently of volume.
+            let mut rows = rows.iter().filter(|bar| key.index() || bar.volume > 0.0);
+            let first = rows.next()?;
             let mut partial = Candle::new(label, first.open, first.high, first.low, first.close, first.volume);
-            for bar in &rows[1..] {
+            for bar in rows {
                 partial.high = partial.high.max(bar.high);
                 partial.low = partial.low.min(bar.low);
                 partial.close = bar.close;
                 partial.volume += bar.volume;
             }
-            (key.index() || partial.volume > 0.0).then_some(partial)
+            Some(partial)
         }).collect();
         output.insert(reference, samples);
     }

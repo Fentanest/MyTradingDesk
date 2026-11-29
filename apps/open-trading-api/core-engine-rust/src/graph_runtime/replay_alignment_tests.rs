@@ -323,8 +323,8 @@ fn forming_daily_cannot_see_final_close_at_1000_b1() {
 fn r17_u3_historical_forming_missing_vs_present_subbars() {
     use crate::watch_bot::history::{preview_forming_rows, preview_visibility};
     let root = fixture("r17-forming");
-    let source = RuntimeSeriesRef::new("kospi", "1d");
-    let mut graph = plan("kospi", "1d", true, 0);
+    let source = RuntimeSeriesRef::new("self", "1d");
+    let mut graph = plan("self", "1d", true, 0);
     graph.nodes.get_mut("legacy_entry_condition_1").unwrap().data
         .insert("candle_reference".into(), serde_json::json!("forming"));
     let original = RuntimeSeriesContext { base_timeframe: "15m".into(), series: HashMap::from([
@@ -344,12 +344,15 @@ fn r17_u3_historical_forming_missing_vs_present_subbars() {
     assert_eq!(samples[&source], [None, None]);
     assert_eq!(missing.simulated_orders, 0);
     assert_eq!(missing.forming_warning.into_iter().count(), 1);
-    let (samples, present) = run(HashMap::from([("kospi".into(), vec![
+    let (samples, present) = run(HashMap::from([("self".into(), vec![
+        Candle { volume: 0., ..bar(ts("2026-10-02T10:05:00+09:00"), 500.) },
         bar(ts("2026-10-02T10:10:00+09:00"), 160.),
         bar(ts("2026-10-02T10:20:00+09:00"), 170.),
         bar(ts("2026-10-02T15:00:00+09:00"), 350.),
     ])]));
     assert_eq!(samples[&source].iter().map(|row| row.unwrap().close).collect::<Vec<_>>(), [160.,170.]);
+    assert_eq!(samples[&source][1].unwrap().open, 160.);
+    assert_eq!(samples[&source][1].unwrap().high, 170.);
     assert_eq!(present.simulated_orders, 1);
     assert!(present.forming_warning.is_none());
     assert_eq!(original.series[&source][1].close, 400.);
