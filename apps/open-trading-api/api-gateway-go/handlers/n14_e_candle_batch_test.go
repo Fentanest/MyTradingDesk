@@ -361,6 +361,22 @@ func TestN14EEmptyReadCarriesFeedSessionAxisUnavailableReason(t *testing.T) {
 	if got := post("nx", "nxt", "000660"); got.Status != marketdata.CandleBatchEmpty {
 		t.Fatalf("another code keeps its plain empty: %#v", got)
 	}
+	// The demand state itself cannot be checked: absent field, then bad JSON.
+	for _, value := range []string{"", "not json"} {
+		if err := rdb.Del(ctx, "md:feed:status").Err(); err != nil {
+			t.Fatal(err)
+		}
+		fields := []any{"feed_mode", "unified"}
+		if value != "" {
+			fields = append(fields, "demand_unserved_tuples", value)
+		}
+		if err := rdb.HSet(ctx, "md:feed:status", fields...).Err(); err != nil {
+			t.Fatal(err)
+		}
+		if got := post("un", "unified", "005930"); got.Status != marketdata.CandleBatchDemandStateUnavailable {
+			t.Fatalf("state %q: empty must carry the reason: %#v", value, got)
+		}
+	}
 }
 
 func mustRedisOptions(t *testing.T, url string) *redis.Options {

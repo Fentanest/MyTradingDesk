@@ -27,6 +27,10 @@ const (
 	// requested axis for a required tuple of this code, so an empty read is that
 	// known cause, not "no trades".
 	CandleBatchSessionAxisUnavailable CandleBatchStatus = "session_axis_unavailable"
+	// CandleBatchDemandStateUnavailable: an empty read could not be checked
+	// against the feed's demand state (status unreadable, field absent or not
+	// valid JSON), so it is not claimed to be "no trades".
+	CandleBatchDemandStateUnavailable CandleBatchStatus = "demand_state_unavailable"
 	CandleBatchRedisError             CandleBatchStatus = "redis_error"
 	CandleBatchDecodeError            CandleBatchStatus = "decode_error"
 	CandleBatchLimitExceeded          CandleBatchStatus = "limit_exceeded"

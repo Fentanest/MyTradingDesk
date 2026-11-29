@@ -57,7 +57,7 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/tmp/mtd-w-n15-target}"
 # 60 s stop timeout while it waits for the Rust client.
 (
   cd "$repo_root/apps/open-trading-api/core-engine-rust"
-  cargo test --no-run
+  cargo test --no-run -j 4
 )
 
 (

@@ -258,7 +258,8 @@ func resolveCandleListing(code string, reads []marketdata.CandleBatchReadResult)
 // markUnservedAxes replaces an empty read with the feed's own reason when the
 // feed reports (md:feed:status demand_unserved_tuples) that it does not carry
 // this code's requested axis for a required tuple. Only empty reads change; a
-// status that cannot be read leaves them empty.
+// status that cannot be read or parsed is itself the reason
+// (demand_state_unavailable), never a silent empty.
 func markUnservedAxes(ctx context.Context, d *Deps, request candleBatchRequest, results []candleBatchResultDTO) {
 	if request.Venue == "us" || d == nil || d.MarketData == nil {
 		return
@@ -270,8 +271,16 @@ func markUnservedAxes(ctx context.Context, d *Deps, request candleBatchRequest, 
 	if !hasEmpty {
 		return
 	}
+	markAll := func(status marketdata.CandleBatchStatus) {
+		for i := range results {
+			if results[i].Status == marketdata.CandleBatchEmpty {
+				results[i].Status = status
+			}
+		}
+	}
 	status, err := d.MarketData.FeedStatus(ctx)
 	if err != nil {
+		markAll(marketdata.CandleBatchDemandStateUnavailable)
 		return
 	}
 	var unserved []struct {
@@ -283,6 +292,7 @@ func markUnservedAxes(ctx context.Context, d *Deps, request candleBatchRequest, 
 		} `json:"tuple"`
 	}
 	if json.Unmarshal([]byte(status["demand_unserved_tuples"]), &unserved) != nil {
+		markAll(marketdata.CandleBatchDemandStateUnavailable)
 		return
 	}
 	axis := map[string]string{"j": "krx", "nx": "nxt", "un": "unified"}
