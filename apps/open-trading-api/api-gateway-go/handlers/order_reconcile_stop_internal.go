@@ -898,8 +898,10 @@ func (s stopLedger) observe(c *fiber.Ctx, d *Deps, contract reconcile.Contract, 
 		// A receipt may have arrived while this history request was in flight.
 		// Return the current receipt, but never retroactively use a new ACK
 		// to attest quantities from an earlier snapshot.
-		if string(current.Receipt) != string(record.Receipt) {
-			return errors.New("stop receipt changed during query")
+		if string(current.Receipt) != string(record.Receipt) || current.RestoreID != record.RestoreID ||
+			(current.Observation == nil) != (record.Observation == nil) ||
+			(current.Observation != nil && current.Observation.EvidenceRef != record.Observation.EvidenceRef) {
+			return errors.New("stop reconciliation input changed during query")
 		}
 		observation.Revision = 1
 		if record.Command.OwnerAck != nil {
