@@ -41,6 +41,15 @@ def _path_is_arch_scan_excluded(relative: str) -> bool:
     return relative in ARCH_SCAN_EXCLUDED_PATHS
 
 
+def test_watch_bot_reconciliation_contract_is_in_both_runtime_images():
+    context = ROOT / "apps/open-trading-api"
+    for service in ("core-engine-rust", "api-gateway-go"):
+        dockerfile = (context / service / "Dockerfile").read_text(encoding="utf-8")
+        runtime = re.split(r"(?m)^FROM ", dockerfile)[-1]
+        copies = [line.split()[1:] for line in runtime.splitlines() if line.startswith("COPY ")]
+        assert ["contracts/order-reconcile-v1.json", "/app/contracts/"] in copies, service
+
+
 def _rust_code_character_positions(source: str, start: int = 0):
     """Yield Rust code character offsets while skipping comments and literals."""
     index = start

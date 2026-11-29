@@ -16,7 +16,18 @@ import (
 // orderWindowContext is the calendar-owning admission boundary, shared by all
 // gateway adapters. The browser supplies order intent, never window timestamps.
 func orderWindowContext(c *fiber.Ctx, d *Deps, provider, market, venue, kind string, op orderguard.Operation) (context.Context, error) {
+	bounds, bounded := c.Locals(orderInputKey{}).(trustedInputBounds)
 	if op == orderguard.Cancel {
+		if bounded && bounds.Reason == orderguard.DependentStopCancel {
+			if provider != "kiwoom" || market != "kr" || bounds.InputEnd <= 0 {
+				return nil, orderguard.InputUnavailable()
+			}
+			w := orderguard.ExecutionWindow{InputValidUntilUTC: bounds.InputEnd, InputValidityReason: bounds.Reason}
+			if err := w.CheckInput(n18Now(d)); err != nil {
+				return nil, err
+			}
+			return orderguard.WithExecutionWindow(c.UserContext(), w), nil
+		}
 		return c.UserContext(), nil
 	}
 	if d == nil || d.OrderAuthority == nil {
@@ -26,12 +37,21 @@ func orderWindowContext(c *fiber.Ctx, d *Deps, provider, market, venue, kind str
 	if err != nil {
 		return nil, err
 	}
-	if bounds, ok := c.Locals(orderInputKey{}).(trustedInputBounds); ok {
+	if bounded {
 		if bounds.SessionEnd < w.EndUTC {
 			w.EndUTC = bounds.SessionEnd
 		}
-		bounded := w.WithInputValidity(bounds.InputEnd)
-		w = &bounded
+		if bounds.Reason == orderguard.StopRestore {
+			if provider != "kiwoom" || market != "kr" || kind != "28" || bounds.InputEnd != 0 || op != orderguard.New {
+				return nil, orderguard.InputUnavailable()
+			}
+			w.InputValidityReason = orderguard.StopRestore
+		} else if bounds.Reason == orderguard.DecisionInput {
+			boundedWindow := w.WithInputValidity(bounds.InputEnd)
+			w = &boundedWindow
+		} else {
+			return nil, orderguard.InputUnavailable()
+		}
 		if err := w.Check(n18Now(d)); err != nil {
 			return nil, err
 		}
@@ -173,6 +193,8 @@ func orderWindowPhaseAllowed(provider, market, axis, kind, phase string) bool {
 		return phase == "daytime" || phase == "premarket" || phase == "regular" || phase == "after"
 	}
 	switch provider {
+	case "kis":
+		return kind == "22" && axis == "krx" && phase == "regular"
 	case "kiwoom":
 		switch kind {
 		case "61":

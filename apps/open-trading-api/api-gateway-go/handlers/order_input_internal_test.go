@@ -2,9 +2,12 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/gofiber/fiber/v2"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/kiwoom"
 	"io"
@@ -148,7 +151,8 @@ func TestOrderInputSignedReplayAndDeadlineBoundary(t *testing.T) {
 	frame.InputEnd = now.Add(2 * time.Second).Unix()
 	expired, _ := json.Marshal(frame)
 	status, data = call(app, "/internal/watch-bot/order", expired, orderguard.Sign(key, orderInputPurpose, expired))
-	if status != 422 || posts.Load() != 1 || !bytes.Contains(data, []byte(`"code":"order_input_expired"`)) || !bytes.Contains(data, []byte(`"sent":false`)) {
+	if status != 422 || posts.Load() != 1 || !bytes.Contains(data, []byte(`"code":"order_input_expired"`)) ||
+		!bytes.Contains(data, []byte(`"sent":false`)) || !bytes.Contains(data, []byte(`"phase":"admission_rejected"`)) {
 		t.Fatalf("input end lost: status=%d posts=%d body=%s", status, posts.Load(), data)
 	}
 	status, again := call(makeApp(), "/internal/watch-bot/order", expired, orderguard.Sign(key, orderInputPurpose, expired))
@@ -177,4 +181,175 @@ func TestOrderInputPublicPreparedAndProxyBoundary(t *testing.T) {
 	if !bytes.Contains(raw, []byte("location ^~ /internal/")) || !bytes.Contains(raw, []byte("return 404;")) {
 		t.Fatal("public proxy exposes service-only input path")
 	}
+}
+
+func TestStopCancelPhysicalBoundaryAndDurableAttempt(t *testing.T) {
+	now := time.Date(2026, 10, 6, 10, 0, 0, 0, kstZone)
+	clock := &inputClock{now: now}
+	var posts atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/token":
+			_, _ = io.WriteString(w, `{"return_code":0,"token":"fixture","expires_in":3600}`)
+		case "/api/dostk/ordr":
+			posts.Add(1)
+			_, _ = io.WriteString(w, `{"return_code":0,"ord_no":"0000012","base_orig_ord_no":"0000011","cncl_qty":"+00000000007"}`)
+		default:
+			t.Errorf("unexpected broker path %s", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	client := kiwoom.NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: server.URL})
+	client.OrderGuard.Clock = clock
+	body := map[string]any{"stk_cd": "005930", "dmst_stex_tp": "KRX", "orig_ord_no": "0000011", "cncl_qty": "0"}
+	cancel := func(ctx context.Context) error {
+		_, _, err := client.Call(ctx, "prod", "/api/dostk/ordr", "kt10003", body)
+		return err
+	}
+	window := orderguard.ExecutionWindow{InputValidUntilUTC: now.Add(time.Second).Unix(), InputValidityReason: orderguard.DependentStopCancel}
+	state := &orderguard.SubmissionState{PersistAttempt: func() error {
+		clock.set(now.Add(time.Second))
+		return nil
+	}}
+	ctx := orderguard.WithSubmissionState(orderguard.WithExecutionWindow(context.Background(), window), state)
+	var denial *orderguard.Denial
+	if err := cancel(ctx); !errors.As(err, &denial) || denial.Code != "order_input_expired" ||
+		posts.Load() != 0 || state.Dispatched.Load() {
+		t.Fatalf("dependent cancel expired at the persisted send boundary: err=%v posts=%d", err, posts.Load())
+	}
+	if err := cancel(context.Background()); err != nil || posts.Load() != 1 {
+		t.Fatalf("independent cancellation must dispatch: err=%v posts=%d", err, posts.Load())
+	}
+	clock.set(now)
+	broken := &orderguard.SubmissionState{PersistAttempt: func() error { return errors.New("fsync fixture") }}
+	if err := cancel(orderguard.WithSubmissionState(context.Background(), broken)); err == nil ||
+		posts.Load() != 1 || broken.Dispatched.Load() {
+		t.Fatalf("failed attempt persistence permits no POST: err=%v posts=%d", err, posts.Load())
+	}
+}
+
+func TestStopSignedCancelReplayKeepsNativeAckPrivate(t *testing.T) {
+	now := time.Date(2026, 10, 6, 10, 0, 0, 0, kstZone)
+	var posts atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/token":
+			_, _ = io.WriteString(w, `{"return_code":0,"token":"fixture","expires_in":3600}`)
+		case "/api/dostk/acnt":
+			_, _ = io.WriteString(w, `{"return_code":0,"oso":[{"ord_no":"0000011","stk_cd":"005930","stex_tp":"1","oso_qty":"7"}]}`)
+		case "/api/dostk/ordr":
+			posts.Add(1)
+			var wire map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&wire); err != nil ||
+				r.Header.Get("api-id") != "kt10003" || wire["orig_ord_no"] != "0000011" ||
+				wire["dmst_stex_tp"] != "KRX" || wire["cncl_qty"] != "0" {
+				t.Errorf("native cancellation changed: %v %v", wire, err)
+			}
+			_, _ = io.WriteString(w, `{"return_code":0,"ord_no":"0000012","base_orig_ord_no":"0000011","cncl_qty":"+00000000007"}`)
+		default:
+			t.Errorf("unexpected broker request: %s", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	cfg := &config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: server.URL, KiwoomProdAccount: "9876543210"}
+	client := kiwoom.NewClient(cfg)
+	client.OrderGuard.Clock = &inputClock{now: now}
+	key := bytes.Repeat([]byte("k"), 64)
+	d := &Deps{DataRoot: t.TempDir(), FillStream: &FillStreamControl{key: key}, Kiwoom: client, Auth: auth.NewManager(cfg),
+		OrderAuthority: &OrderAuthority{Now: func() time.Time { return now }}}
+	ledger := stopLedgerAt(d.DataRoot)
+	scope := `["fixture","job","kiwoom","prod","9876543210","005930","20261006"]`
+	order := stopOrder{OrderNo: "0000011", Venue: "KRX", Ordered: 10, TriggerPrice: 93, LimitPrice: 92}
+	ref, err := ledger.evidence(stopPreflightEvidence{
+		Proof: stopPreflight{Scope: scope, Stop: order, Complete: true, PossibleQty: 7},
+		Query: stopEvidence{Scope: scope, Complete: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputEnd := now.Add(time.Second).Unix()
+	cmd := stopCommand{Scope: scope, Symbol: "005930", TradingDate: "20261006",
+		OperationID: "cancel-fixture-1", Purpose: orderguard.DependentStopCancel, InputEnd: &inputEnd,
+		Stop: &order, EvidenceRef: ref}
+	if err := ledger.register(cmd, now); err != nil {
+		t.Fatal(err)
+	}
+	app := fiber.New()
+	RegisterOrderInputInternal(app, d)
+	app.Post("/api/domestic-stock/order/cancel", func(c *fiber.Ctx) error {
+		var body struct {
+			OrderNo string `json:"order_no"`
+			Code    string `json:"stock_code"`
+		}
+		if c.BodyParser(&body) != nil {
+			return c.SendStatus(400)
+		}
+		result, err := cancelKiwoomOrder(c, d, "prod", brokerOrderCancelRequest{OrderNo: body.OrderNo, StockCode: body.Code})
+		if err != nil {
+			return formatBrokerErr(c, err)
+		}
+		return c.JSON(result)
+	})
+	brokerOrder, err := cmd.orderJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := json.Marshal(orderInputEnvelope{Version: 1, RequestID: cmd.OperationID, OperationID: cmd.OperationID,
+		IssuedAt: now.Unix(), Market: "kr", Provider: "kiwoom", Profile: "prod", UserID: "fixture",
+		Reason: orderguard.DependentStopCancel, InputEnd: inputEnd, Order: brokerOrder})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func() []byte {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/internal/watch-bot/order", bytes.NewReader(envelope))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(orderInputSignature, orderguard.Sign(key, orderInputPurpose, envelope))
+		res, err := app.Test(req, -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		raw, _ := io.ReadAll(res.Body)
+		if res.StatusCode != 200 || bytes.Contains(raw, []byte("cncl_qty")) ||
+			stopReceiptDecision(raw).Outcome != orderguard.ResponseAccepted {
+			t.Fatalf("invalid cancellation receipt: %d %s", res.StatusCode, raw)
+		}
+		return raw
+	}
+	first, second := send(), send()
+	record, err := ledger.read(cmd.OperationID)
+	if err != nil || !record.Attempted || !bytes.Contains(record.KiwoomAck, []byte("+00000000007")) ||
+		posts.Load() != 1 || !bytes.Equal(first, second) {
+		t.Fatalf("cancel attempt or private ACK was lost: err=%v posts=%d", err, posts.Load())
+	}
+
+	t.Run("orphan with unavailable registration", func(t *testing.T) {
+		orphan := cmd
+		orphan.OperationID, orphan.Purpose, orphan.Endpoint, orphan.InputEnd = "unregistered", "orphan_cancel", "orphan_cancel", nil
+		raw, err := json.Marshal(orphan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("POST", "/internal/watch-bot/stop/orphan_cancel", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-User-Id", "fixture")
+		req.Header.Set("X-Trade-Mode", "prod")
+		req.Header.Set("X-Execution-Broker", "kiwoom")
+		req.Header.Set("X-Execution-Profile", "prod")
+		req.Header.Set(orderInputSignature, orderguard.Sign(key, orderInputPurpose, raw))
+		res, err := app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != 200 || posts.Load() != 2 {
+			t.Fatalf("independent cancellation dispatch: HTTP %d, cumulative POSTs %d", res.StatusCode, posts.Load())
+		}
+		if _, err := ledger.read(orphan.OperationID); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected issued cancellation without a registration, got %v", err)
+		}
+	})
 }

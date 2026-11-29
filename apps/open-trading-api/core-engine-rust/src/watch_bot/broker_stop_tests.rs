@@ -229,7 +229,7 @@ async fn cancellation_ack_preserves_stop_and_restart_only_restores_after_proof()
                         stop.order_no = body["order_no"].as_str().unwrap().to_string();
                         json!({
                         "scope":body["scope"], "trading_date":body["trading_date"], "symbol":body["symbol"],
-                        "side":"SELL", "order_type":"22", "evidence_ref":"private:pre", "complete":true,
+                        "side":"SELL", "order_type":"스톱지정가", "evidence_ref":"private:pre", "complete":true,
                         "possible_qty":10, "stop":stop,
                         "kis_exchange":{"excg_id_dvsn_cd":"KRX","excg_dvsn_cd":"02","excg_id_dvsn_name":"한국거래소"},
                         })
@@ -265,11 +265,11 @@ async fn cancellation_ack_preserves_stop_and_restart_only_restores_after_proof()
     workspace.kill_switch = false;
     let job: WatchBotPersistedJob = serde_json::from_value(json!({
         "config":{"id":"job","name":"job","strategy_name":"fixture","enabled":false,"dry_run":false,
-            "execution_provider":"kis","execution_profile":"prod","market_session":"J","signal_timeframe":"1m",
+            "execution_provider":"kiwoom","execution_profile":"prod","market_session":"J","signal_timeframe":"1m",
             "stocks":[{"code":"005930"}]},
         "stocks":[{"code":"005930","broker_stop_order_no":"1234567"}],
         "fills":[{"id":"owned","timestamp":"2026-11-12T00:01:00Z","stock_code":"005930","side":"BUY",
-            "provider":"kis","profile":"prod","account":"12345678","order_id":"4567890",
+            "provider":"kiwoom","profile":"prod","account":"1234567890","order_id":"4567890",
             "submitted_quantity":10,"quantity":10,"price":100,"gross_amount":1000,"amount":1000,
             "remaining_quantity":0,"reconciliation_status":"filled"}]
     }))
@@ -284,9 +284,9 @@ async fn cancellation_ack_preserves_stop_and_restart_only_restores_after_proof()
                 state: engine,
                 user_id: "stop-fixture",
                 mode: "prod",
-                provider: "kis",
+                provider: "kiwoom",
                 profile: "prod",
-                account: "12345678",
+                account: "1234567890",
                 job_id: "job",
             },
             workspace_kind: WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER,
@@ -332,12 +332,12 @@ async fn cancellation_ack_preserves_stop_and_restart_only_restores_after_proof()
     let manager = &state.watch_bot;
     TEST_CANDLE_NOW
         .scope(start, async {
-            cycle.cancel(manager, &mut job, &mut revision, &mut row, "exit", start.timestamp(), false).await.unwrap();
+            cycle.cancel(manager, &mut job, &mut revision, &mut row, ("exit", start.timestamp()), false).await.unwrap();
             assert_eq!(row.broker_stop_order_no.as_deref(), Some("1234567"));
             assert_eq!(row.broker_stop_protection.as_ref().unwrap().phase, Phase::Active);
             assert!(!calls.lock().unwrap().iter().any(|(action, _)| action == "dependent_stop_cancel"));
             cycle
-                .cancel(manager, &mut job, &mut revision, &mut row, "exit", start.timestamp() + 1, false)
+                .cancel(manager, &mut job, &mut revision, &mut row, ("exit", start.timestamp() + 1), false)
                 .await
                 .unwrap();
         })
@@ -519,8 +519,7 @@ async fn cancellation_ack_preserves_stop_and_restart_only_restores_after_proof()
                     &mut recovered,
                     &mut recovered_revision,
                     &mut recovered_row,
-                    "exit",
-                    start.timestamp() + 30,
+                    ("exit", start.timestamp() + 30),
                     false
                 )
                 .await
@@ -537,8 +536,7 @@ async fn cancellation_ack_preserves_stop_and_restart_only_restores_after_proof()
                     &mut recovered,
                     &mut recovered_revision,
                     &mut recovered_row,
-                    "",
-                    start.timestamp(),
+                    ("", start.timestamp()),
                     true,
                 )
                 .await
@@ -582,9 +580,9 @@ async fn cancellation_ack_preserves_stop_and_restart_only_restores_after_proof()
         10,
         100.0,
         WatchBotMoney::KRW,
-        "kis",
+        "kiwoom",
         "prod",
-        "12345678",
+        "1234567890",
         "exit",
         "limit",
         Some("KRX"),

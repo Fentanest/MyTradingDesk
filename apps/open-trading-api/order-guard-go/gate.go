@@ -1,6 +1,9 @@
 package orderguard
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Gate is owned by a service/client, so barrier tests can advance its clock
 // without process-global time overrides or trusting browser-supplied time.
@@ -31,7 +34,22 @@ func (g *Gate) Wire(provider, method, path, tr string, body []byte, windows ...*
 		return err
 	}
 	if c.Operation == Cancel {
+		if len(windows) == 1 && windows[0] != nil && windows[0].InputValidityReason == DependentStopCancel {
+			if provider != "kiwoom" || path != "/api/dostk/ordr" || tr != "kt10003" || windows[0].InputValidUntilUTC <= 0 {
+				return InputUnavailable()
+			}
+			return windows[0].CheckInput(g.Now())
+		}
 		return nil
+	}
+	if len(windows) == 1 && windows[0] != nil && windows[0].InputValidityReason == StopRestore {
+		var stop struct {
+			Kind string `json:"trde_tp"`
+		}
+		if provider != "kiwoom" || path != "/api/dostk/ordr" || tr != "kt10001" ||
+			json.Unmarshal(body, &stop) != nil || stop.Kind != "28" {
+			return InputUnavailable()
+		}
 	}
 	if provider == "kis" && ((path == "/uapi/domestic-stock/v1/trading/order-resv" && tr == "CTSC0008U") || (path == "/uapi/domestic-stock/v1/trading/order-resv-rvsecncl" && tr == "CTSC0013U")) {
 		ObserveUndefinedWindow(provider, path, tr, "domestic_stock_reservation")

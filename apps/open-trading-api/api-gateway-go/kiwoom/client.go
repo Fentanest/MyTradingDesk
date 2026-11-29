@@ -502,6 +502,16 @@ func (c *Client) callOnce(
 		}()
 	}
 	if n18OrderCandidate(resourceURL, apiID) {
+		if persist := orderguard.SubmissionEvidence(ctx); persist != nil {
+			if err := persist(); err != nil {
+				return nil, nil, Continuation{}, err
+			}
+			// Persisting the attempt can wait on storage. Take a fresh reading
+			// of the same boundary before the actual HTTP call.
+			if err := c.n18Gate(ctx, resourceURL, apiID, body); err != nil {
+				return nil, nil, Continuation{}, err
+			}
+		}
 		orderguard.MarkSubmissionDispatched(ctx)
 	}
 	resp, err := client.Do(req)

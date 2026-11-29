@@ -321,6 +321,7 @@ fn allowed(domestic: bool, axis: &str, body: &Value, path: &str, code: &str) -> 
         };
     }
     match body["ORD_DVSN"].as_str().unwrap_or("") {
+        "22" => axis == "krx" && code == "regular" && body["EXCG_ID_DVSN_CD"] == "KRX",
         "05" => axis == "krx" && code == "pre_offhours_close",
         "06" => axis == "krx" && code == "post_offhours_close",
         "41" | "42" | "43" | "44" | "45" | "46" | "47" => {
@@ -344,6 +345,22 @@ fn allowed(domestic: bool, axis: &str, body: &Value, path: &str, code: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kis_stop_limit_uses_only_the_krx_regular_window() {
+        let path = "/uapi/domestic-stock/v1/trading/order-cash";
+        for (venue, axis, phase, expected) in [
+            ("KRX", "krx", "regular", true),
+            ("KRX", "krx", "opening_auction", false),
+            ("KRX", "krx", "closing_auction", false),
+            ("NXT", "nxt", "main", false),
+            ("SOR", "krx", "regular", false),
+        ] {
+            let body = serde_json::json!({"ORD_DVSN":"22", "EXCG_ID_DVSN_CD":venue});
+            assert_eq!(allowed(true, axis, &body, path, phase), expected, "{venue}/{phase}");
+        }
+    }
+
     #[test]
     fn order_window_calendar_contract_ordinary_early_close_and_unknown() {
         let unique = std::time::SystemTime::now()
