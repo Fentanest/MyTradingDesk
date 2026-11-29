@@ -173,7 +173,8 @@ impl Acquisition {
             let mut official = batch.clone();
             provider::normalize(&self.root, &self.request, &mut official)?;
             response.bars = official.bars.into_values()
-                .map(|c| observed_bar(&self.request, c)).collect::<Result<_>>()?;
+                .map(|c| observed_bar_received(&self.request, c, official.row_received.get(&c.ts).copied()))
+                .collect::<Result<_>>()?;
         }
         let rows = if self.request.key.timeframe == "1m" {
             batch.bars.into_values().filter(|c| valid_bar(c) && c.ts < before
@@ -230,7 +231,9 @@ impl Acquisition {
                             Ok(Some(saved)) => for c in saved.bars {
                                 if provider::bar_date(&self.request.key, c.ts).is_ok_and(|d|
                                     (self.request.from..=self.request.to).contains(&d)) {
-                                    if let Ok(bar) = observed_bar(&self.request, c) { bars.insert(c.ts, bar); }
+                                    if let Ok(bar) = observed_bar_received(&self.request, c, saved.received_at.get(&c.ts).copied()) {
+                                        bars.insert(c.ts, bar);
+                                    }
                                 }
                             },
                             Err(error) => tracing::warn!(%error, "partial history reload failed"),
@@ -423,7 +426,8 @@ pub(super) fn received_after_expiry(root: &str, request: &Request) -> Result<Res
     if let Some(saved) = load_request(&path, request)? {
         response.bars = saved.bars.into_iter().filter(|c|
             c.ts <= request.as_of.timestamp() && provider::bar_date(&request.key, c.ts).is_ok_and(|d| (request.from..=request.to).contains(&d)))
-            .map(|c| observed_bar(request, c)).collect::<Result<_>>()?;
+            .map(|c| observed_bar_received(request, c, saved.received_at.get(&c.ts).copied()))
+            .collect::<Result<_>>()?;
     }
     Ok(response)
 }
