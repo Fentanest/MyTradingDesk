@@ -320,13 +320,13 @@ impl Cycle<'_> {
         job: &mut WatchBotPersistedJob,
         revision: &mut u64,
         row: &mut WatchBotStockRuntime,
-        signal_key: &str,
-        valid_until: i64,
+        decision_input: (&str, i64),
         orphan: bool,
     ) -> Result<(), String> {
         if row.broker_stop_protection.as_ref().is_some_and(State::blocks_new_intents) {
             return Err("보호 주문 대사 진행 중".into());
         }
+        let (signal_key, valid_until) = decision_input;
         let date = self.date();
         let scope = self.gateway.scope(&row.code, &date);
         let pre: Preflight = self
@@ -588,7 +588,7 @@ impl Cycle<'_> {
             && observation.session_open
             && self.date() == state.trading_date
         {
-            self.restore(manager, job, revision, row, state, &scope, &observation).await?;
+            self.restore(manager, job, revision, row, state, &observation).await?;
         }
         Ok(())
     }
@@ -881,9 +881,9 @@ impl Cycle<'_> {
         revision: &mut u64,
         row: &mut WatchBotStockRuntime,
         mut state: State,
-        scope: &str,
         observation: &Observation,
     ) -> Result<(), String> {
+        let scope = self.gateway.scope(&row.code, &state.trading_date);
         let Some(ack) = state.owner_ack.as_ref() else {
             return Ok(());
         };
@@ -907,7 +907,7 @@ impl Cycle<'_> {
             "trigger_price": state.stop.trigger_price, "limit_price": state.stop.limit_price,
             "evidence_ref": state.evidence_ref, "owner_accounting_revision": ack.owner_accounting_revision,
         });
-        self.register(&command, &id, scope).await?;
+        self.register(&command, &id, &scope).await?;
         state.restore_attempt_id = Some(id);
         state.consumed_permit = Some(permit);
         state.phase = Phase::RestorePending;

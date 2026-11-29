@@ -763,7 +763,7 @@ impl WatchBotManager {
         let mut stop_blocked = HashSet::new();
         if !updated.config.dry_run {
             for mut row in updated.stocks.clone() {
-                let allow_restore = !kill_switch && snapshot.runtime.status != "halted";
+                let allow_restore = !kill_switch && snapshot.runtime.status != "halted" && scope_block_reason.is_none();
                 let result = async {
                     stop_cycle.reconcile_resting(self, &mut updated, &mut expected_revision, &mut row).await?;
                     stop_cycle.recover(self, &mut updated, &mut expected_revision, &mut row, allow_restore).await
@@ -1654,7 +1654,7 @@ impl WatchBotManager {
                     && row.broker_stop_order_no.is_some()
                 {
                     if row.broker_stop_protection.as_ref().is_none_or(|state| !state.blocks_new_intents()) {
-                        if let Err(error) = stop_cycle.cancel(self, &mut updated, &mut expected_revision, row, "", 0, true).await {
+                        if let Err(error) = stop_cycle.cancel(self, &mut updated, &mut expected_revision, row, ("", 0), true).await {
                             broker_stop::record_symbol_failure(row, error)?;
                             stop_blocked.insert(normalized_code.clone());
                         }
@@ -3352,7 +3352,7 @@ impl WatchBotManager {
                         let deadline = candle_inputs.valid_until(
                             &state.data_root, &candidate.stock_code, candle_session, super::order_candle_guard::now(),
                         )?;
-                        stop_cycle.cancel(self, &mut updated, &mut expected_revision, row, &candidate.signal_key, deadline, false).await?;
+                        stop_cycle.cancel(self, &mut updated, &mut expected_revision, row, (&candidate.signal_key, deadline), false).await?;
                         stop_cycle.recover(self, &mut updated, &mut expected_revision, row, false).await
                     }.await;
                     if let Err(error) = result {
@@ -3420,14 +3420,21 @@ impl WatchBotManager {
                 if let Some(deadline) = protected_deadline {
                     let stop = row.broker_stop_protection.as_mut().ok_or("보호 주문 상태 미확인")?;
                     let scope = stop_cycle.gateway.scope(&row.code, &stop.trading_date);
+                    let native_route = kis_domestic_route.as_ref();
+                    let exit_venue = native_route.map(|route| route.2.as_str())
+                        .or_else(|| explicit_domestic_venue.as_ref().map(|choice| choice.0.as_str()))
+                        .unwrap_or("");
+                    let exit_limit = if order_is_limit && !native_route.is_some_and(|route| route.1) {
+                        limit_price.round().max(1.0) as u64
+                    } else { 0 };
                     let command = serde_json::json!({
                         "operation_id": intent_id, "scope": scope, "symbol": row.code,
                         "trading_date": stop.trading_date, "purpose": "decision_input",
                         "cancel_operation_id": stop.cancel_operation_id, "owner_ack": stop.owner_ack,
                         "input_valid_until_utc": deadline, "quantity": quantity,
                         "side": "SELL", "order_type": submission.order_type(),
-                        "limit_price": if order_is_limit { limit_price.round().max(1.0) as u64 } else { 0 },
-                        "venue": explicit_domestic_venue.as_ref().map(|choice| choice.0.as_str()),
+                        "limit_price": exit_limit, "venue": exit_venue,
+                        "order_division": native_route.map(|route| route.0.as_str()),
                     });
                     if let Err(error) = stop_cycle.register(&command, &intent_id, &scope).await {
                         broker_stop::record_symbol_failure(row, error)?;
@@ -3460,6 +3467,7 @@ impl WatchBotManager {
                 super::protect_ledger::copy_runtime_projection(&mut updated, row);
                 ownership::compact_fill_history(&mut updated);
                 let _transport_stage = enter(Stage::OrderTransport);
+                let protected_scope = protected_order.as_ref().map(|command| command["scope"].clone());
                 let live_order = super::order_candle_guard::send(
                     &state.data_root, &candidate.stock_code, candle_session, &candle_inputs,
                     async {
@@ -3551,6 +3559,18 @@ impl WatchBotManager {
                     super::order_outcome::native(std::path::Path::new(&state.data_root),
                         kis_rest::submit_order(&state.http, execution_mode_enum, creds, &order).await)
                 } }).await;
+                let live_order = match (&live_order, protected_scope) {
+                    (Err(error), Some(scope))
+                        if matches!(broker_stop::denial(error).as_deref(), Some("stale_candles" | "order_input_expired")) =>
+                    {
+                        let proof = crate::n18_order_guard::strict_json(error.as_bytes()).map_err(|e| e.to_string())?;
+                        match stop_cycle.gateway.record_exit_no_send(&intent_id, scope, proof).await {
+                            Ok(()) => live_order,
+                            Err(error) => Err(error),
+                        }
+                    }
+                    _ => live_order,
+                };
                 let live_order_id = live_order.and_then(|payload| {
                     let order_id = extract_broker_order_id(&payload).ok_or_else(|| {
                         "접수 여부 미확인 · 유효한 주문번호가 없습니다".to_string()
@@ -3624,62 +3644,33 @@ impl WatchBotManager {
                             && row.broker_stop_order_no.is_none()
                         {
                             if let Some(stop) = broker_stop_price {
-                                let stop_stock_name = row.name.clone();
                                 let stop_quantity = quantity;
                                 let stop_limit = stop.round().max(1.0) as u64;
+                                let stop_venue = if execution_provider == "kis" {
+                                    "KRX"
+                                } else {
+                                    explicit_domestic_venue.as_ref().map_or("", |choice| choice.0.as_str())
+                                };
                                 let send = super::order_candle_guard::send(
                                     &state.data_root, &candidate.stock_code, candle_session, &candle_inputs,
                                     async {
-                                    if execution_provider
-                                    == "kis"
-                                {
-                                    match (kis_creds.as_ref(), kis_account.as_ref()) {
-                                        (Some(creds), Some((acc, prod))) => {
-                                            place_broker_stop(
-                                                &state.data_root,
-                                                &state.http,
-                                                execution_mode_enum,
-                                                creds,
-                                                acc,
-                                                prod,
-                                                &candidate.stock_code,
-                                                quantity,
-                                                stop_limit,
-                                                stop_limit,
-                                                "KRX",
-                                            )
-                                            .await
-                                        }
-                                        _ => Err("KIS 자격/계좌 미로딩".to_string()),
-                                    }
-                                } else {
-                                    // 키움: 게이트웨이 경유 보호 스톱 SELL(trde_tp=28 + cond_uv=stop).
-                                    // org_no는 없음(키움 취소는 종목+주문번호로 충분).
-                                    submit_gateway_live_order(
-                                        &state.data_root,
-                                        &state.http,
-                                        &state.gateway_internal_url,
-                                        user_id,
-                                        &execution_profile,
-                                        &candidate.stock_code,
-                                        &stop_stock_name,
-                                        "SELL",
-                                        quantity,
-                                        &execution_provider,
-                                        "limit",
-                                        stop.round().max(1.0) as u64,
-                                        None,
-                                        stop.round().max(1.0) as u64,
-                                        None,
-                                        None,
-                                    )
-                                    .await
-                                    .and_then(|payload| extract_broker_order_id(&payload)
-                                        .map(|id| (id, String::new()))
-                                        .ok_or_else(|| "보호 주문 접수 여부 미확인 · 유효한 주문번호가 없습니다".to_string()))
-                                }
-
-                                });
+                                        let at = super::order_candle_guard::now();
+                                        let deadline = candle_inputs.valid_until(
+                                            &state.data_root, &candidate.stock_code, candle_session, at,
+                                        )?;
+                                        let date = at.with_timezone(&chrono_tz::Asia::Seoul).format("%Y%m%d").to_string();
+                                        let operation = format!("{intent_id}:broker-stop");
+                                        let scope = stop_cycle.gateway.scope(&candidate.stock_code, &date);
+                                        let command = serde_json::json!({
+                                            "operation_id": operation, "scope": scope,
+                                            "symbol": candidate.stock_code, "trading_date": date,
+                                            "purpose": "decision_input", "side": "SELL", "order_type": "limit",
+                                            "input_valid_until_utc": deadline, "venue": stop_venue,
+                                            "quantity": stop_quantity, "trigger_price": stop_limit, "limit_price": stop_limit,
+                                        });
+                                        place_broker_stop(&stop_cycle, &operation, &scope, command).await
+                                    },
+                                );
                                 let scope = super::broker_stop_intent::Scope {
                                     data_root: &state.data_root, user_id, mode, workspace_kind, job_id,
                                     parent_intent_id: &intent_id,
@@ -3786,7 +3777,9 @@ impl WatchBotManager {
                             )
                             .await?;
                         if let Some(stop) = row.broker_stop_protection.as_mut().filter(|stop| stop.exit_attempt_id.as_ref() == Some(&intent_id)) {
-                            broker_stop::exit_disposition(stop, Some(&err), egress_revision);
+                            let observation_revision = stop.owner_ack.as_ref()
+                                .map_or(egress_revision, |ack| ack.owner_accounting_revision);
+                            broker_stop::exit_disposition(stop, Some(&err), observation_revision);
                             super::protect_ledger::copy_runtime_projection(&mut updated, row);
                         }
                         row.last_order_action = Some(candidate.signal_label.to_string());
@@ -4154,39 +4147,17 @@ async fn n18_kis_credentials(
 /// + 지정가. 응답에서 (주문번호 ODNO, 거래소조직번호 KRX_FWDG_ORD_ORGNO)를 돌려
 /// OCO 취소에 쓴다.
 async fn place_broker_stop(
-    data_root: &str,
-    client: &reqwest::Client,
-    mode: kis_rest::Mode,
-    creds: &kis_rest::Credentials,
-    account: &str,
-    product_code: &str,
-    code: &str,
-    qty: u64,
-    trigger_price: u64,
-    limit_price: u64,
-    venue: &str,
+    cycle: &super::model::broker_stop::Cycle<'_>,
+    operation: &str,
+    scope: &str,
+    command: serde_json::Value,
 ) -> Result<(String, String), String> {
-    crate::n18_order_guard::check(crate::n18_order_guard::Operation::New)
-        .map_err(|e| e.to_string())?;
-    let _transport_stage = enter(Stage::OrderTransport);
-    let order = kis_rest::OrderRequest {
-        _mode: "prod".to_string(),
-        account: account.to_string(),
-        product_code: product_code.to_string(),
-        code: code.to_string(),
-        side: kis_rest::Side::Sell,
-        qty,
-        price: limit_price,
-        ord_dvsn: kis_rest::kis_stop_ord_dvsn(),
-        cndt_pric: Some(trigger_price),
-        excg_id: venue.to_string(),
-    };
-    let v = super::order_outcome::native(std::path::Path::new(data_root),
-        kis_rest::submit_order(client, mode, creds, &order).await)?;
-    let odno = extract_broker_order_id(&v)
+    cycle.register(&command, operation, scope).await?;
+    let response = cycle.gateway.dispatch("decision_input", command).await?;
+    let id = extract_broker_order_id(&response)
         .ok_or_else(|| "보호 주문 접수 여부 미확인 · 유효한 주문번호가 없습니다".to_string())?;
-    let org = extract_broker_org_no(&v).unwrap_or_default();
-    Ok((odno, org))
+    let organization = extract_broker_org_no(&response).unwrap_or_default();
+    Ok((id, organization))
 }
 
 fn broker_stop_cancel_request(

@@ -321,6 +321,7 @@ fn allowed(domestic: bool, axis: &str, body: &Value, path: &str, code: &str) -> 
         };
     }
     match body["ORD_DVSN"].as_str().unwrap_or("") {
+        "22" => axis == "krx" && code == "regular" && body["EXCG_ID_DVSN_CD"] == "KRX",
         "05" => axis == "krx" && code == "pre_offhours_close",
         "06" => axis == "krx" && code == "post_offhours_close",
         "41" | "42" | "43" | "44" | "45" | "46" | "47" => {

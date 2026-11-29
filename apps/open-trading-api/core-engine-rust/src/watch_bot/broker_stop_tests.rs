@@ -332,12 +332,12 @@ async fn cancellation_ack_preserves_stop_and_restart_only_restores_after_proof()
     let manager = &state.watch_bot;
     TEST_CANDLE_NOW
         .scope(start, async {
-            cycle.cancel(manager, &mut job, &mut revision, &mut row, "exit", start.timestamp(), false).await.unwrap();
+            cycle.cancel(manager, &mut job, &mut revision, &mut row, ("exit", start.timestamp()), false).await.unwrap();
             assert_eq!(row.broker_stop_order_no.as_deref(), Some("1234567"));
             assert_eq!(row.broker_stop_protection.as_ref().unwrap().phase, Phase::Active);
             assert!(!calls.lock().unwrap().iter().any(|(action, _)| action == "dependent_stop_cancel"));
             cycle
-                .cancel(manager, &mut job, &mut revision, &mut row, "exit", start.timestamp() + 1, false)
+                .cancel(manager, &mut job, &mut revision, &mut row, ("exit", start.timestamp() + 1), false)
                 .await
                 .unwrap();
         })
@@ -519,8 +519,7 @@ async fn cancellation_ack_preserves_stop_and_restart_only_restores_after_proof()
                     &mut recovered,
                     &mut recovered_revision,
                     &mut recovered_row,
-                    "exit",
-                    start.timestamp() + 30,
+                    ("exit", start.timestamp() + 30),
                     false
                 )
                 .await
@@ -537,8 +536,7 @@ async fn cancellation_ack_preserves_stop_and_restart_only_restores_after_proof()
                     &mut recovered,
                     &mut recovered_revision,
                     &mut recovered_row,
-                    "",
-                    start.timestamp(),
+                    ("", start.timestamp()),
                     true,
                 )
                 .await

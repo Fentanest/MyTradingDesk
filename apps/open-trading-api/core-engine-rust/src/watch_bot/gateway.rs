@@ -2106,8 +2106,115 @@ impl StopGateway<'_> {
     }
 
     pub(in crate::watch_bot) async fn dispatch(&self, purpose: &str, payload: Value) -> Result<Value, String> {
+        if self.provider == "kis" {
+            #[cfg(test)]
+            if self.state.auth.is_none()
+                && reqwest::Url::parse(&self.state.gateway_internal_url)
+                    .is_ok_and(|url| url.host_str() == Some("127.0.0.1"))
+            {
+                // Core state-machine fixtures emulate the signed peer, while
+                // the KIS transport tests exercise the wire deadline and clock.
+                return self.dispatch_gateway(purpose, payload).await;
+            }
+            return self.dispatch_kis(purpose, payload).await;
+        }
+        self.dispatch_gateway(purpose, payload).await
+    }
+
+    async fn dispatch_gateway(&self, purpose: &str, payload: Value) -> Result<Value, String> {
         let bytes = self.request(purpose, payload).await?
             .bytes().await.map_err(|error| error.to_string())?;
         super::order_outcome::receive(std::path::Path::new(&self.state.data_root), &bytes)
+    }
+
+    pub(in crate::watch_bot) async fn record_exit_no_send(
+        &self, operation: &str, scope: Value, proof: Value,
+    ) -> Result<(), String> {
+        let receipt: Value = self.read("receipt", serde_json::json!({
+            "scope": scope, "operation_id": operation, "receipt": proof,
+        })).await?;
+        if receipt["operation_id"] != operation || receipt["scope"] != scope {
+            return Err("보호 주문 미전송 기록 불일치".into());
+        }
+        Ok(())
+    }
+
+    async fn dispatch_kis(&self, purpose: &str, payload: Value) -> Result<Value, String> {
+        let root = std::path::Path::new(&self.state.data_root);
+        let result = super::order_outcome::native(root, self.kis_stop_wire(purpose, &payload).await);
+        let receipt = match &result {
+            Ok(value) => value.clone(),
+            Err(error) => {
+                let Ok(receipt) = crate::n18_order_guard::strict_json(error.as_bytes()) else {
+                    return result;
+                };
+                receipt
+            }
+        };
+        self.read::<Value>("receipt", serde_json::json!({
+            "scope": payload["scope"], "operation_id": payload["operation_id"], "receipt": receipt,
+        })).await?;
+        result
+    }
+
+    async fn kis_stop_wire(&self, purpose: &str, payload: &Value) -> anyhow::Result<Value> {
+        use anyhow::Context;
+        use crate::kis_rest::{self, CancelRequest, Mode, OrderRequest, Side};
+        let auth = self.state.auth.as_ref().context("KIS execution account unavailable")?;
+        let (account, product_code) = auth.config().account_for(Mode::Prod);
+        anyhow::ensure!(account == self.account && !account.is_empty(), "KIS execution account mismatch");
+        let now = super::order_candle_guard::now();
+        let today = now.with_timezone(&chrono_tz::Asia::Seoul).format("%Y%m%d").to_string();
+        anyhow::ensure!(
+            payload["trading_date"].as_str() == Some(today.as_str()),
+            "KIS stop trading date mismatch"
+        );
+        let creds = auth.credentials(Mode::Prod, "execution").await?;
+        let client = &self.state.http;
+        let persist = Box::pin(async {
+            let confirmed = self.read::<Value>("egress", payload.clone()).await
+                .map_err(anyhow::Error::msg)?;
+            anyhow::ensure!(confirmed["operation_id"] == payload["operation_id"]
+                && confirmed["scope"] == payload["scope"], "KIS stop egress identity mismatch");
+            Ok(())
+        });
+        let until = payload["input_valid_until_utc"].as_i64();
+        if matches!(purpose, "dependent_stop_cancel" | "orphan_cancel") {
+            let stop = &payload["stop"];
+            let req = CancelRequest {
+                _mode: "prod".into(), account, product_code,
+                krx_fwdg_ord_orgno: stop["organization_no"].as_str().context("KIS stop organization unavailable")?.into(),
+                orgn_odno: stop["order_no"].as_str().context("KIS stop order number unavailable")?.into(),
+                excg_id: stop["venue"].as_str().context("KIS stop venue unavailable")?.into(),
+                ord_dvsn: kis_rest::kis_stop_ord_dvsn(), rvse_cncl_dvsn_cd: "02".into(),
+                qty_all_ord_yn: "Y".into(), qty: 0, price: 0,
+            };
+            if purpose == "dependent_stop_cancel" && until.is_none_or(|end| end <= 0) {
+                return Err(crate::n18_order_guard::input_denial(false));
+            }
+            return kis_rest::submit_cancel_with_input_window(client, &creds, &req, until, persist).await;
+        }
+        let cndt_pric = payload["trigger_price"].as_u64();
+        let ord_dvsn = if cndt_pric.is_some() {
+            kis_rest::kis_stop_ord_dvsn()
+        } else {
+            payload["order_division"].as_str().context("KIS exit order division unavailable")?.into()
+        };
+        let order = OrderRequest {
+            _mode: "prod".into(), account, product_code,
+            code: payload["symbol"].as_str().context("KIS stop symbol unavailable")?.into(),
+            side: Side::Sell,
+            qty: payload["quantity"].as_u64().context("KIS stop quantity unavailable")?,
+            price: payload["limit_price"].as_u64().context("KIS stop limit price unavailable")?,
+            ord_dvsn, cndt_pric,
+            excg_id: payload["venue"].as_str().context("KIS stop venue unavailable")?.into(),
+        };
+        let window = kis_rest::order_execution_window(&self.state.data_root, &order, now)?;
+        let window = match purpose {
+            "stop_restore" => window.for_stop_restore(),
+            "decision_input" => window.with_input_validity(until.ok_or_else(|| crate::n18_order_guard::input_denial(false))?),
+            _ => return Err(crate::n18_order_guard::invalid()),
+        };
+        kis_rest::submit_registered_stop_order(client, &creds, &order, window, persist).await
     }
 }

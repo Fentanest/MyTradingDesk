@@ -35,6 +35,8 @@ pub(crate) struct ExecutionWindow {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum InputValidityReason {
     DecisionInput,
+    DependentStopCancel,
+    StopRestore,
 }
 
 pub(crate) fn session_denial(ended: bool) -> anyhow::Error {
@@ -72,15 +74,25 @@ impl ExecutionWindow {
         }
         self
     }
+    pub(crate) fn dependent_stop_cancel(until: i64) -> Self {
+        Self {
+            input_valid_until_utc: Some(until),
+            input_validity_reason: Some(InputValidityReason::DependentStopCancel),
+            ..Default::default()
+        }
+    }
+    pub(crate) fn for_stop_restore(mut self) -> Self {
+        self.input_validity_reason = Some(InputValidityReason::StopRestore);
+        self
+    }
     pub(crate) fn check(&self, now: DateTime<Utc>) -> Result<()> {
         if self.start_utc <= 0 || self.end_utc <= self.start_utc {
             return Err(session_denial(false));
         }
-        if (self.input_valid_until_utc.is_some() || self.input_validity_reason.is_some())
-            && (self.input_valid_until_utc.is_none_or(|end| end <= 0)
-                || self.input_validity_reason != Some(InputValidityReason::DecisionInput))
-        {
-            return Err(input_denial(false));
+        match (self.input_validity_reason, self.input_valid_until_utc) {
+            (None | Some(InputValidityReason::StopRestore), None) => {}
+            (Some(InputValidityReason::DecisionInput), Some(end)) if end > 0 => {}
+            _ => return Err(input_denial(false)),
         }
         if self
             .input_valid_until_utc
@@ -98,7 +110,7 @@ impl ExecutionWindow {
             return Ok(());
         }
         if self.input_valid_until_utc.is_none_or(|end| end <= 0)
-            || self.input_validity_reason != Some(InputValidityReason::DecisionInput)
+            || !matches!(self.input_validity_reason, Some(InputValidityReason::DecisionInput | InputValidityReason::DependentStopCancel))
         {
             return Err(input_denial(false));
         }
@@ -196,7 +208,17 @@ pub(crate) fn check_wire_window(
     window: Option<ExecutionWindow>,
 ) -> Result<()> {
     match window_requirement(path, tr, body)? {
-        WindowRequirement::Cancel => Ok(()),
+        WindowRequirement::Cancel => {
+            if let Some(window) = window.filter(|w| w.input_validity_reason == Some(InputValidityReason::DependentStopCancel)) {
+                if path != "/uapi/domestic-stock/v1/trading/order-rvsecncl" || tr != "TTTC0013U"
+                    || body["ORD_DVSN"] != "22" || window.input_valid_until_utc.is_none_or(|until| until <= 0)
+                {
+                    return Err(input_denial(false));
+                }
+                window.check_input(now)?;
+            }
+            Ok(())
+        },
         WindowRequirement::Undefined(reason) => {
             tracing::info!(path, tr, reason, "세션 창 미정의 — 재판정 없음");
             if let Some(window) = window {
@@ -204,7 +226,16 @@ pub(crate) fn check_wire_window(
             }
             Ok(())
         }
-        WindowRequirement::Required => window.ok_or_else(|| session_denial(false))?.check(now),
+        WindowRequirement::Required => {
+            let window = window.ok_or_else(|| session_denial(false))?;
+            if window.input_validity_reason == Some(InputValidityReason::StopRestore)
+                && (path != "/uapi/domestic-stock/v1/trading/order-cash" || tr != "TTTC0801U"
+                    || body["ORD_DVSN"] != "22" || body["EXCG_ID_DVSN_CD"] != "KRX")
+            {
+                return Err(input_denial(false));
+            }
+            window.check(now)
+        },
     }
 }
 pub(crate) fn record_undefined_window(

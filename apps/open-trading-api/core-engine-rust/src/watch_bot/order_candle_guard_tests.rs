@@ -293,6 +293,11 @@ pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluati
                             "/internal/watch-bot/stop/register" => json!({
                                 "registered":true,"scope":request["scope"],"operation_id":request["operation_id"]
                             }),
+                            "/internal/watch-bot/stop/receipt" => {
+                                assert_eq!(request["receipt"]["code"], "order_input_expired");
+                                assert_eq!(request["receipt"]["sent"], false);
+                                json!({"scope": request["scope"], "operation_id": request["operation_id"]})
+                            }
                             "/internal/watch-bot/stop/dependent_stop_cancel" => {
                                 cancels.fetch_add(1, Ordering::SeqCst);
                                 json!({"kiwoom":{"_order_response":cancel_ack}})

@@ -360,6 +360,13 @@ async fn hashkey_at(
 // A dedicated immutable client disables redirects only for mutation sends.
 // The test constructor below is loopback-only; runtime endpoint overrides are
 // deliberately unavailable. All typed/raw methods use this same send path.
+pub(crate) type StopEgress<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>>;
+
+struct OrderAdmission<'a> {
+    window: Option<crate::n18_order_guard::ExecutionWindow>,
+    persist_attempt: Option<StopEgress<'a>>,
+}
+
 struct OrderTransport {
     client: reqwest::Client,
     base: String,
@@ -416,6 +423,22 @@ impl OrderTransport {
         body: &serde_json::Value,
         window: Option<crate::n18_order_guard::ExecutionWindow>,
     ) -> Result<serde_json::Value> {
+        self.submit_with_admission(hash_client, creds, path, tr, body, OrderAdmission {
+            window,
+            persist_attempt: None,
+        }).await
+    }
+
+    async fn submit_with_admission(
+        &self,
+        hash_client: &reqwest::Client,
+        creds: &Credentials,
+        path: &str,
+        tr: &str,
+        body: &serde_json::Value,
+        admission: OrderAdmission<'_>,
+    ) -> Result<serde_json::Value> {
+        let window = admission.window;
         self.check(path, tr, body, window)?;
         let started_at = std::time::Instant::now();
         let hk = hashkey_at(hash_client, &self.base, creds, body).await.ok();
@@ -431,6 +454,10 @@ impl OrderTransport {
             return Err(crate::n18_order_guard::invalid());
         }
         self.check(path, tr, body, window)?;
+        if let Some(persist_attempt) = admission.persist_attempt {
+            persist_attempt.await?;
+            self.check(path, tr, body, window)?;
+        }
         let response = match self.client.execute(request).await {
             Ok(response) => response,
             Err(_) => {
@@ -536,6 +563,38 @@ pub(crate) async fn submit_order_in_window(
             Some(window),
         )
         .await
+}
+
+pub(crate) async fn submit_registered_stop_order(
+    client: &reqwest::Client,
+    creds: &Credentials,
+    req: &OrderRequest,
+    window: crate::n18_order_guard::ExecutionWindow,
+    persist_attempt: StopEgress<'_>,
+) -> Result<serde_json::Value> {
+    crate::live_orders::require().map_err(anyhow::Error::msg)?;
+    OrderTransport::production().submit_with_admission(
+        client, creds, order_path(), order_tr_id(Mode::Prod, req.side),
+        &order_body(req),
+        OrderAdmission { window: Some(window), persist_attempt: Some(persist_attempt) },
+    ).await
+}
+
+pub(crate) async fn submit_cancel_with_input_window(
+    client: &reqwest::Client,
+    creds: &Credentials,
+    req: &CancelRequest,
+    until: Option<i64>,
+    persist_attempt: StopEgress<'_>,
+) -> Result<serde_json::Value> {
+    crate::live_orders::require().map_err(anyhow::Error::msg)?;
+    OrderTransport::production().submit_with_admission(
+        client, creds, cancel_path(), cancel_tr_id(Mode::Prod), &cancel_body(req)?,
+        OrderAdmission {
+            window: until.map(crate::n18_order_guard::ExecutionWindow::dependent_stop_cancel),
+            persist_attempt: Some(persist_attempt),
+        },
+    ).await
 }
 
 pub(crate) async fn submit_raw_post_in_window(
