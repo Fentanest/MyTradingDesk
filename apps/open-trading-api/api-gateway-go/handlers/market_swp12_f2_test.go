@@ -193,13 +193,17 @@ func TestSWP12F2RegularCloseNegativeCache(t *testing.T) {
 	if calls != 1 {
 		t.Fatal("negative result was not cached", calls)
 	}
-	// Expire the existing cache entry without sleeping; next request must recover.
-	key := marketCacheKey("regular-close-missing", server.URL, "000660", "2026-10-20", "2026-10-20")
+	// Expire the exact closing-window entry without sleeping: the next
+	// request must retry once and then store the successful response.
+	key := marketCacheKey("regular-close-missing", server.URL, "000660", "2026-10-20T06:30:00Z", "2026-10-20")
 	marketDataCache.mu.Lock()
-	entry := marketDataCache.items[key]
+	entry, exists := marketDataCache.items[key]
 	entry.expiresAt = time.Now().Add(-time.Second)
 	marketDataCache.items[key] = entry
 	marketDataCache.mu.Unlock()
+	if !exists {
+		t.Fatal("missing failure for the exact closing window")
+	}
 	failed = false
 	price, at, reason := lastKnownRegularClose(context.Background(), deps, cache, "000660", "2026-10-20", now)
 	if calls != 2 || price == nil || *price != 1223000 || at == nil || reason != "" {
