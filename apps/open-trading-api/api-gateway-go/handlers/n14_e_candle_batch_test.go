@@ -12,6 +12,7 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
+	"github.com/redis/go-redis/v9"
 )
 
 type n14EBatchReader struct {
@@ -303,4 +304,70 @@ func TestN14EUnlistedCodeProbesEveryListingAndNeverGuesses(t *testing.T) {
 	if results = n14EPost(t, reader, body); results[0].Status != marketdata.CandleBatchRedisError {
 		t.Fatalf("results=%#v", results)
 	}
+}
+
+// A required NX tuple on a UN-mode feed: the empty read carries the feed's
+// reason instead of looking like "no trades". Needs the isolated Redis (DB 15).
+func TestN14EEmptyReadCarriesFeedSessionAxisUnavailableReason(t *testing.T) {
+	url := os.Getenv("REDIS_TEST_URL")
+	if url == "" {
+		t.Skip("REDIS_TEST_URL is required for the isolated Redis status test")
+	}
+	client, err := marketdata.New(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	ctx := context.Background()
+	rdb := redis.NewClient(mustRedisOptions(t, url))
+	defer rdb.Close()
+	if rdb.Options().DB != 15 {
+		t.Fatal("REDIS_TEST_URL must select the isolated DB 15")
+	}
+	if err := rdb.Del(ctx, "md:feed:status").Err(); err != nil {
+		t.Fatal(err)
+	}
+	defer rdb.Del(context.Background(), "md:feed:status")
+	unserved := `[{"reason":"session_axis_unavailable","tuple":{"market":"kr","confirmed_listing":"kospi","symbol":"005930","market_session":"nx","tier":"live_required"}}]`
+	if err := rdb.HSet(ctx, "md:feed:status", "feed_mode", "unified", "demand_unserved_tuples", unserved).Err(); err != nil {
+		t.Fatal(err)
+	}
+	reader := &n14EBatchReader{}
+	policy := n14EPolicy()
+	app := fiber.New()
+	app.Post("/batch", marketRedisCandleBatch(&Deps{CandleBatchReader: reader, CandleBatchPolicy: &policy, MarketData: client}))
+	post := func(session, venue, code string) candleBatchResultDTO {
+		body := `{"codes":["` + code + `"],"market_session":"` + session + `","venue":"` + venue + `","trading_date":"2026-09-18","as_of":"2026-09-18T20:00:00Z","max_bars":10}`
+		req := httptest.NewRequest("POST", "/batch", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req, testWaitLimitMS(t))
+		if err != nil || resp.StatusCode != 200 {
+			t.Fatalf("status=%v err=%v", resp, err)
+		}
+		var payload struct {
+			Results []candleBatchResultDTO `json:"results"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil || len(payload.Results) != 1 {
+			t.Fatalf("payload=%v err=%v", payload, err)
+		}
+		return payload.Results[0]
+	}
+	if got := post("nx", "nxt", "005930"); got.Status != marketdata.CandleBatchSessionAxisUnavailable {
+		t.Fatalf("nxt read of the unserved tuple: %#v", got)
+	}
+	if got := post("un", "unified", "005930"); got.Status != marketdata.CandleBatchEmpty {
+		t.Fatalf("another axis keeps its plain empty: %#v", got)
+	}
+	if got := post("nx", "nxt", "000660"); got.Status != marketdata.CandleBatchEmpty {
+		t.Fatalf("another code keeps its plain empty: %#v", got)
+	}
+}
+
+func mustRedisOptions(t *testing.T, url string) *redis.Options {
+	t.Helper()
+	options, err := redis.ParseURL(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return options
 }

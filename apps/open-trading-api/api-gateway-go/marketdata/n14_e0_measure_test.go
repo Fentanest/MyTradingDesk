@@ -236,7 +236,7 @@ func TestN14E0TransportMeasure(t *testing.T) {
 	ctx := context.Background()
 	fixtureKeys := []string{"md:feed:status"}
 	for _, code := range n14E0Codes(n14E0Universe) {
-		fixtureKeys = append(fixtureKeys, "md:candle:"+code+":1m")
+		fixtureKeys = append(fixtureKeys, n14E0CandleKey(code))
 	}
 	if err := rdb.Del(ctx, fixtureKeys...).Err(); err != nil {
 		t.Fatal(err)
@@ -251,7 +251,7 @@ func TestN14E0TransportMeasure(t *testing.T) {
 			raw, _ := json.Marshal(n14E0Bar(i, j))
 			rows[j] = raw
 		}
-		if err := rdb.RPush(ctx, "md:candle:"+code+":1m", rows...).Err(); err != nil {
+		if err := rdb.RPush(ctx, n14E0CandleKey(code), rows...).Err(); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -407,7 +407,7 @@ func TestN14E0MaxCombinationMeasure(t *testing.T) {
 	codes := n14E0Codes(n14E0Universe)
 	fixtureKeys := []string{"md:feed:status"}
 	for _, code := range codes {
-		fixtureKeys = append(fixtureKeys, "md:candle:"+code+":1m")
+		fixtureKeys = append(fixtureKeys, n14E0CandleKey(code))
 	}
 	if err := rdb.Del(ctx, fixtureKeys...).Err(); err != nil {
 		t.Fatal(err)
@@ -431,7 +431,7 @@ func TestN14E0MaxCombinationMeasure(t *testing.T) {
 			}
 			rows[j] = raw
 		}
-		if err := rdb.RPush(ctx, "md:candle:"+code+":1m", rows...).Err(); err != nil {
+		if err := rdb.RPush(ctx, n14E0CandleKey(code), rows...).Err(); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -551,4 +551,14 @@ func TestN14E0MaxCombinationMeasure(t *testing.T) {
 	if limitExceeded == 0 && (acceptedRows != 312000 || okResults != 200 || unexpectedResults != 0) {
 		t.Fatalf("uncapped response incomplete: ok=%d rows=%d unexpected=%d", okResults, acceptedRows, unexpectedResults)
 	}
+}
+
+// n14E0CandleKey is the physical series the feed writes and the reader reads
+// for the unified-axis KOSPI fixture codes.
+func n14E0CandleKey(code string) string {
+	key, err := marketdata.RealtimeCoordinate{Market: "kr", ListingExchange: "kospi", Symbol: code, FeedAxis: "unified"}.CandleKey()
+	if err != nil {
+		panic(err)
+	}
+	return key
 }

@@ -7,7 +7,7 @@
 //! tuple `(market, confirmed_listing, symbol, market_session, tier)`; the tier
 //! orders the feed's budget: `live_required` (live entries are blocked without a
 //! fresh realtime orderbook, `execution_quality.rs`) > `dry_required` >
-//! `watchlist` > `non_required_holding`. The v1 row fields (`code`/`symbol`,
+//! `non_required_holding` (the feed ranks its own watchlists between the two). The v1 row fields (`code`/`symbol`,
 //! `exchange`, `live`) stay on every row. Universe codes (`@...`) are never
 //! exported; they are being removed and must not expand into a subscription list.
 //!
@@ -76,8 +76,6 @@ fn demand_session(value: Option<&str>, us: bool) -> Option<&'static str> {
 enum Tier {
     LiveRequired,
     DryRequired,
-    #[allow(dead_code)] // the feed also accepts watchlist rows; core exports none today
-    Watchlist,
     NonRequiredHolding,
 }
 
@@ -86,7 +84,6 @@ impl Tier {
         match self {
             Tier::LiveRequired => "live_required",
             Tier::DryRequired => "dry_required",
-            Tier::Watchlist => "watchlist",
             Tier::NonRequiredHolding => "non_required_holding",
         }
     }

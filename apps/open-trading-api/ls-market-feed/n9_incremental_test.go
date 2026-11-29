@@ -113,8 +113,8 @@ func TestN15CWriterCreatesAndStoresReceiptBackedBar(t *testing.T) {
 
 	const symbol = "N15C"
 	sink := WriterSink{
-		Provider: "ls", Market: "us", ListingExchange: "NAS", Symbol: symbol,
-		FeedAxis: "regular", TR: "GSC", Channel: "trade",
+		Provider: "ls", Market: "us", ListingExchange: "us-nasdaq", Symbol: symbol,
+		FeedAxis: "us-nasdaq", TR: "GSC", Channel: "trade",
 	}
 	receipt := allocateAuthorityReceipt(t, authority, sink)
 	if err := authority.BindOwner(receipt, writerOwnerBinding{

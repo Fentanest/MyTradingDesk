@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"path/filepath"
 	"strconv"
@@ -62,6 +63,8 @@ type demandState struct {
 	// (guarded by mu). botState/botError publish which of the two is in force.
 	lastBot  botDemand
 	botError string
+	// unserved are valid schema-2 tuples this feed's axis cannot carry.
+	unserved []demandRow
 	// overflowTuples are the schema-2 tuples behind overflowIDs (guarded by mu).
 	overflowTuples []demandTuple
 }
@@ -89,9 +92,14 @@ func (f *Feed) currentBotDemand() botDemand {
 	f.demand.mu.Lock()
 	defer f.demand.mu.Unlock()
 	if err == nil {
-		f.demand.lastBot = demand
+		served, unserved := demand.servedBy(f.cfg.FeedMode)
+		f.demand.lastBot = served
+		f.demand.unserved = unserved
 		f.demand.botError = ""
-		return demand
+		if len(unserved) > 0 {
+			log.Printf("bot demand: %d required tuple(s) read an axis this feed (%s) does not carry: %s", len(unserved), f.cfg.FeedMode, unservedTuples(unserved))
+		}
+		return served
 	}
 	if message := err.Error(); message != f.demand.botError {
 		log.Printf("bot demand %s: %s; keeping the last valid demand (%d symbols)",
@@ -104,16 +112,24 @@ func (f *Feed) currentBotDemand() botDemand {
 	return f.demand.lastBot
 }
 
+func unservedTuples(rows []demandRow) string {
+	out := make([]string, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.Tuple.String())
+	}
+	return strings.Join(out, " ")
+}
+
 // overflowTupleList maps overflow identities back to their schema-2 tuples.
 func overflowTupleList(in demandInputs, ids []string) []demandTuple {
-	byID := map[string]demandTuple{}
-	for _, row := range in.v2 {
-		byID[row.ID] = row.Tuple
+	wanted := map[string]bool{}
+	for _, id := range ids {
+		wanted[id] = true
 	}
 	out := []demandTuple{}
-	for _, id := range ids {
-		if tuple, ok := byID[id]; ok {
-			out = append(out, tuple)
+	for _, row := range in.v2 {
+		if wanted[row.ID] {
+			out = append(out, row.Tuple)
 		}
 	}
 	return out
@@ -671,9 +687,25 @@ func (f *Feed) demandStatus() map[string]string {
 	listed := f.demand.overflowIDs
 	overflow, _ := json.Marshal(append([]string{}, listed...))
 	tuples, _ := json.Marshal(append([]demandTuple{}, f.demand.overflowTuples...))
+	// ok = every required tuple is planned. unavailable = the file cannot be
+	// trusted (last valid demand kept). session_axis_unavailable = valid demand
+	// this feed's axis cannot serve; those tuples are listed with the reason.
 	botState, botError := "ok", f.demand.botError
-	if botError != "" {
+	type unservedReport struct {
+		Reason string      `json:"reason"`
+		Tuple  demandTuple `json:"tuple"`
+	}
+	unservedList := []unservedReport{}
+	for _, row := range f.demand.unserved {
+		unservedList = append(unservedList, unservedReport{Reason: reasonSessionAxisUnavailable, Tuple: row.Tuple})
+	}
+	unserved, _ := json.Marshal(unservedList)
+	switch {
+	case botError != "":
 		botState = "unavailable"
+	case len(unservedList) > 0:
+		botState = reasonSessionAxisUnavailable
+		botError = fmt.Sprintf("%d required tuple(s) read an axis the feed (%s) does not carry", len(unservedList), f.cfg.FeedMode)
 	}
 	f.demand.mu.Unlock()
 	// Before the first plan (startup retry, LS token/list failure) the manifest has
@@ -701,6 +733,7 @@ func (f *Feed) demandStatus() map[string]string {
 		"demand_overflow_list_complete": "true",
 		"demand_overflow_tuples":        string(tuples),
 		"bot_demand_state":              botState,
+		"demand_unserved_tuples":        string(unserved),
 		"bot_demand_error":              botError,
 	}
 }

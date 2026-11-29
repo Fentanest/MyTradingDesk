@@ -53,6 +53,13 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/tmp/mtd-w-n15-target}"
     go test . -run '^TestN15CWriterCreatesAndStoresReceiptBackedBar$' -count=1 -v
 )
 
+# Compile the Rust leg first: a cold build would outlast the gateway server's
+# 60 s stop timeout while it waits for the Rust client.
+(
+  cd "$repo_root/apps/open-trading-api/core-engine-rust"
+  cargo test --no-run
+)
+
 (
   cd "$repo_root/apps/open-trading-api/api-gateway-go"
   W_N15_C_GATEWAY_ADDRESS_FILE="$run_root/gateway.address" \
@@ -82,7 +89,7 @@ gateway_url="$(<"$run_root/gateway.address")"
   W_N15_C_GATEWAY_URL="$gateway_url" \
   W_N15_C_RECEIPT_ROOT="$run_root/receipt" \
   W_N15_C_METADATA_FILE="$run_root/writer-metadata.json" \
-  MARKET_CANDLE_BATCH_POLICY_JSON='{"revision":"fixture-e0","max_codes":200,"max_bars":10,"max_response_bytes":8192,"timeout_ms":500}' \
+  MARKET_CANDLE_BATCH_POLICY_JSON='{"revision":"fixture-e0","max_codes":200,"max_bars":10,"max_body_bytes":8192,"max_response_bytes":8192,"timeout_ms":500,"concurrency":1}' \
     cargo test ls_overseas_chart::label_boundary_tests::n15_c_writer_reader_gateway_projection_roundtrip -- --exact --nocapture
 )
 

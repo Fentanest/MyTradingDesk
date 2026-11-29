@@ -152,8 +152,11 @@ func marketRedisCandleBatch(d *Deps) fiber.Handler {
 
 		// The feed writes one physical series per (market, listing, symbol, axis),
 		// so the requested axis selects the key itself. A different feed mode
-		// never makes another axis's series stand in for it, and an axis the
-		// feed does not carry simply reads empty.
+		// never makes another axis's series stand in for it. An axis the feed does
+		// not carry is not written any more, but its keys live 26h (candleKeyTTL),
+		// so rows from an earlier feed mode can remain readable until they expire;
+		// the consumer's freshness checks, not this read, reject them as old. A
+		// required tuple on such an axis is reported by markUnservedAxes.
 		coords, spans := candleBatchCoordinates(request, codes)
 		byCode := make(map[string]marketdata.CandleBatchReadResult, len(codes))
 		if len(coords) > 0 {
@@ -180,6 +183,7 @@ func marketRedisCandleBatch(d *Deps) fiber.Handler {
 			}
 			results = append(results, projectCandleBatchResult(read, request, asOf))
 		}
+		markUnservedAxes(ctx, d, request, results)
 		payload, err := encodeCandleBatchResponse(policy, request, results)
 		if err != nil {
 			return errJSON(c, fiber.StatusInternalServerError, "batch response encoding failed")
@@ -249,6 +253,51 @@ func resolveCandleListing(code string, reads []marketdata.CandleBatchReadResult)
 		return marketdata.CandleBatchReadResult{Code: code, Status: marketdata.CandleBatchEmpty, Bars: []marketdata.MinuteBar{}}
 	}
 	return marketdata.CandleBatchReadResult{Code: code, Status: marketdata.CandleBatchRedisError}
+}
+
+// markUnservedAxes replaces an empty read with the feed's own reason when the
+// feed reports (md:feed:status demand_unserved_tuples) that it does not carry
+// this code's requested axis for a required tuple. Only empty reads change; a
+// status that cannot be read leaves them empty.
+func markUnservedAxes(ctx context.Context, d *Deps, request candleBatchRequest, results []candleBatchResultDTO) {
+	if request.Venue == "us" || d == nil || d.MarketData == nil {
+		return
+	}
+	hasEmpty := false
+	for _, result := range results {
+		hasEmpty = hasEmpty || result.Status == marketdata.CandleBatchEmpty
+	}
+	if !hasEmpty {
+		return
+	}
+	status, err := d.MarketData.FeedStatus(ctx)
+	if err != nil {
+		return
+	}
+	var unserved []struct {
+		Reason string `json:"reason"`
+		Tuple  struct {
+			Market  string `json:"market"`
+			Symbol  string `json:"symbol"`
+			Session string `json:"market_session"`
+		} `json:"tuple"`
+	}
+	if json.Unmarshal([]byte(status["demand_unserved_tuples"]), &unserved) != nil {
+		return
+	}
+	axis := map[string]string{"j": "krx", "nx": "nxt", "un": "unified"}
+	for i := range results {
+		if results[i].Status != marketdata.CandleBatchEmpty {
+			continue
+		}
+		for _, row := range unserved {
+			if row.Reason == string(marketdata.CandleBatchSessionAxisUnavailable) && row.Tuple.Market == "kr" &&
+				row.Tuple.Symbol == results[i].Code && axis[row.Tuple.Session] == request.Venue {
+				results[i].Status = marketdata.CandleBatchSessionAxisUnavailable
+				break
+			}
+		}
+	}
 }
 
 func validateCandleBatchRequest(request candleBatchRequest, policy CandleBatchPolicy) ([]string, map[string]bool, error) {

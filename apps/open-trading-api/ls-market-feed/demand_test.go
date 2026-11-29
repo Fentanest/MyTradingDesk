@@ -169,11 +169,11 @@ func TestDemandV2OrdersByTierAndKeepsTuples(t *testing.T) {
 		v2Row("kr", "code", "000001", "kospi", "j", "non_required_holding"),
 		v2Row("kr", "code", "000002", "kospi", "un", "dry_required"),
 		v2Row("kr", "code", "000003", "kospi", "nx", "live_required"),
-		v2Row("kr", "code", "000002", "kospi", "j", "live_required"),    // same symbol: highest tier wins
+		v2Row("kr", "code", "000002", "kospi", "j", "live_required"),    // same symbol, other axis and tier: both tuples are kept
 		`{"market":"kr","code":"000004","tier":"non_required_holding"}`, // non-required may omit axes
 	))
 	demand, err := ReadBotDemand(path)
-	if err != nil || len(demand.V2) != 4 || !demand.Live["kr:000002"] || !demand.Live["kr:000003"] || demand.Live["kr:000001"] {
+	if err != nil || len(demand.V2) != 5 || !demand.Live["kr:000002"] || !demand.Live["kr:000003"] || demand.Live["kr:000001"] {
 		t.Fatalf("demand=%+v err=%v", demand, err)
 	}
 	master := []Symbol{krSymbol("000001"), krSymbol("000002"), krSymbol("000003"), krSymbol("000004")}
@@ -184,7 +184,7 @@ func TestDemandV2OrdersByTierAndKeepsTuples(t *testing.T) {
 		got = append(got, s.Shcode)
 	}
 	// live tier (first-seen order), then the watchlist, then the holding; no dry row is left.
-	if strings.Join(got, ",") != "000002,000003,000004,000001" {
+	if strings.Join(got, ",") != "000003,000002,000004,000001" {
 		t.Fatalf("order=%v", got)
 	}
 	// dry_required outranks watchlist and holding.
@@ -241,15 +241,15 @@ func TestDemandV2ApplyErrorPreservesPlanAndValidEmptyClears(t *testing.T) {
 	feed.demand.lookup = newDemandLookup([]Symbol{krSymbol("000001"), krSymbol("000002"), krSymbol("000003")}, nil)
 
 	writeDemandFile(t, path, v2File(
-		v2Row("kr", "code", "000001", "kospi", "j", "live_required"),
-		v2Row("kr", "code", "000002", "kospi", "j", "dry_required")))
+		v2Row("kr", "code", "000001", "kospi", "un", "live_required"),
+		v2Row("kr", "code", "000002", "kospi", "un", "dry_required")))
 	feed.applyDemandChange(feed.loadDemandInputs())
 	if !shard.hasSymbol(krSymbol("000001")) || !shard.hasSymbol(krSymbol("000002")) || feed.demandStatus()["bot_demand_state"] != "ok" {
 		t.Fatal("valid v2 demand was not applied")
 	}
 	for name, body := range map[string]string{
 		"malformed": `{"schema_version":2,`, "unavailable": `{"schema_version":2,"status":"unavailable"}`,
-		"bad axis": v2File(v2Row("kr", "code", "000003", "", "j", "live_required")),
+		"bad axis": v2File(v2Row("kr", "code", "000003", "", "un", "live_required")),
 	} {
 		writeDemandFile(t, path, body)
 		in := feed.loadDemandInputs()
@@ -296,5 +296,40 @@ func TestDemandV2OverflowExposesTuples(t *testing.T) {
 		!strings.Contains(status["demand_overflow_tuples"], `"confirmed_listing":"kospi"`) ||
 		!strings.Contains(status["demand_overflow_tuples"], `"market_session":"un"`) {
 		t.Fatalf("overflow=%s tuples=%s", status["demand_overflow_list"], status["demand_overflow_tuples"])
+	}
+}
+
+// UN-mode feed + a required NX job: the tuple is not planned, the state is not
+// ok, and the reason is published; the servable tuple of the same symbol stays.
+func TestDemandV2SessionAxisTheFeedDoesNotCarryIsSurfaced(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bot-demand.json")
+	writeDemandFile(t, path, v2File(
+		v2Row("kr", "code", "000001", "kospi", "nx", "live_required"),
+		v2Row("kr", "code", "000002", "kospi", "nx", "dry_required"),
+		v2Row("kr", "code", "000002", "kospi", "un", "dry_required"),
+		v2Row("us", "symbol", "AAPL", "us-nasdaq", "premarket", "dry_required")))
+	cfg := Config{Subscribe: []string{"trade"}, FeedMode: "unified", BotDemandPath: path}
+	shard := NewShard(0, cfg, "token", nil, nil, func() string { return "본장" }, true)
+	feed := newFeed(cfg, nil, kstZone)
+	shards := []*Shard{shard}
+	feed.shards.Store(&shards)
+	feed.demand.lookup = newDemandLookup([]Symbol{krSymbol("000001"), krSymbol("000002")}, ParseOverseasSymbols([]string{"NAS:AAPL"}))
+	in := feed.loadDemandInputs()
+	feed.applyDemandChange(in)
+	status := feed.demandStatus()
+	if status["bot_demand_state"] != "session_axis_unavailable" || status["bot_demand_error"] == "" ||
+		!strings.Contains(status["demand_unserved_tuples"], `"reason":"session_axis_unavailable"`) ||
+		!strings.Contains(status["demand_unserved_tuples"], "000001") || strings.Count(status["demand_unserved_tuples"], `"symbol"`) != 2 {
+		t.Fatalf("status=%v", status)
+	}
+	if shard.hasSymbol(krSymbol("000001")) || !shard.hasSymbol(krSymbol("000002")) {
+		t.Fatal("only the symbol with a servable tuple may be subscribed")
+	}
+	// In an NXT feed the same file flips: the UN-only tuple is the unserved one.
+	cfg.FeedMode = "nxt"
+	feed.cfg.FeedMode = "nxt"
+	feed.loadDemandInputs()
+	if got := feed.demandStatus()["demand_unserved_tuples"]; !strings.Contains(got, `"market_session":"un"`) || strings.Contains(got, `"market_session":"nx"`) {
+		t.Fatalf("unserved=%s", got)
 	}
 }

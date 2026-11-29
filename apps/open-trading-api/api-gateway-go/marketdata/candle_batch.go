@@ -23,9 +23,13 @@ const (
 	// CandleBatchListingAmbiguous: no listing was given and more than one
 	// listing's physical series holds rows for the code. Never merged or picked.
 	CandleBatchListingAmbiguous CandleBatchStatus = "listing_ambiguous"
-	CandleBatchRedisError       CandleBatchStatus = "redis_error"
-	CandleBatchDecodeError      CandleBatchStatus = "decode_error"
-	CandleBatchLimitExceeded    CandleBatchStatus = "limit_exceeded"
+	// CandleBatchSessionAxisUnavailable: the feed reports it does not carry the
+	// requested axis for a required tuple of this code, so an empty read is that
+	// known cause, not "no trades".
+	CandleBatchSessionAxisUnavailable CandleBatchStatus = "session_axis_unavailable"
+	CandleBatchRedisError             CandleBatchStatus = "redis_error"
+	CandleBatchDecodeError            CandleBatchStatus = "decode_error"
+	CandleBatchLimitExceeded          CandleBatchStatus = "limit_exceeded"
 )
 
 type CandleBatchReadResult struct {

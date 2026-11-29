@@ -331,7 +331,7 @@ func ReadBotDemand(path string) (botDemand, error) {
 }
 
 func readBotDemandV2(file botDemandFile, demand botDemand) (botDemand, error) {
-	best := map[string]int{} // identity -> index in demand.V2
+	seen := map[string]bool{}
 	for index, item := range file.Symbols {
 		market := strings.ToLower(strings.TrimSpace(item.Market))
 		tier := strings.ToLower(strings.TrimSpace(item.Tier))
@@ -378,27 +378,64 @@ func readBotDemandV2(file botDemandFile, demand botDemand) (botDemand, error) {
 			}
 			return botDemand{Live: map[string]bool{}}, fmt.Errorf("bot demand row %d (%s) has a missing or invalid required axis", index, row.Tuple)
 		}
-		if at, ok := best[row.ID]; ok {
-			if rank < demandTierRank(demand.V2[at].Tuple.Tier) {
-				demand.V2[at] = row
-			}
-			continue
+		// Tuples of one symbol on different axes or tiers are all kept: which of
+		// them the feed can serve is decided per tuple (servedBy).
+		if !seen[row.Tuple.String()] {
+			seen[row.Tuple.String()] = true
+			demand.V2 = append(demand.V2, row)
 		}
-		best[row.ID] = len(demand.V2)
-		demand.V2 = append(demand.V2, row)
 	}
-	for _, row := range demand.V2 {
-		if row.Tuple.Market == "kr" {
-			demand.Domestic = append(demand.Domestic, row.Entry)
-		} else {
-			demand.Overseas = append(demand.Overseas, row.Entry)
-		}
-		demand.Live[row.ID] = row.Tuple.Tier == tierLiveRequired
-	}
+	demand.fillFromRows()
 	if demand.V2 == nil {
 		demand.V2 = []demandRow{} // a valid empty demand, distinct from "no schema 2"
 	}
 	return demand, nil
+}
+
+// fillFromRows derives the identity lists and live flags from V2: one entry per
+// subscription identity, live when any of its tuples is live_required.
+func (d *botDemand) fillFromRows() {
+	d.Domestic, d.Overseas, d.Live = nil, nil, map[string]bool{}
+	listed := map[string]bool{}
+	for _, row := range d.V2 {
+		if !listed[row.ID] {
+			listed[row.ID] = true
+			if row.Tuple.Market == "kr" {
+				d.Domestic = append(d.Domestic, row.Entry)
+			} else {
+				d.Overseas = append(d.Overseas, row.Entry)
+			}
+		}
+		d.Live[row.ID] = d.Live[row.ID] || row.Tuple.Tier == tierLiveRequired
+	}
+}
+
+// Reason a tuple is kept out of the plan although the file is valid.
+const reasonSessionAxisUnavailable = "session_axis_unavailable"
+
+// sessionFeedAxis is the physical domestic axis a market_session reads.
+var sessionFeedAxis = map[string]string{"j": "krx", "nx": "nxt", "un": "unified"}
+
+// servedBy splits a valid schema-2 demand by what this feed can carry. A feed
+// runs one domestic axis (its mode), so a required tuple whose session reads
+// another axis would never get its series written: it is returned as unserved
+// (never planned, never merged into a servable tuple of the same symbol) and
+// the caller reports it. US sessions share the listing's one series.
+func (d botDemand) servedBy(feedMode string) (served botDemand, unserved []demandRow) {
+	if d.V2 == nil {
+		return d, nil
+	}
+	served = botDemand{V2: []demandRow{}}
+	for _, row := range d.V2 {
+		axis := sessionFeedAxis[row.Tuple.Session]
+		if row.Tuple.Market == "kr" && axis != "" && axis != feedMode {
+			unserved = append(unserved, row)
+			continue
+		}
+		served.V2 = append(served.V2, row)
+	}
+	served.fillFromRows()
+	return served, unserved
 }
 
 // LoadBotDemand returns domestic codes, overseas EXCH:SYMBOL entries and the
