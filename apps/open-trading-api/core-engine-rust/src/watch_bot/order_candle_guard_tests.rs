@@ -487,7 +487,8 @@ pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluati
             assert_eq!(cancels.load(Ordering::SeqCst), 1, "fresh control must reach cancellation: {:?}", job.events);
             assert_eq!(orders.load(Ordering::SeqCst), usize::from(case == StopEvaluation::Accepted));
             assert_eq!(job.fills.iter().filter(|f| f.side == "SELL" && !f.is_broker_stop_ledger).count(), 1);
-            assert_eq!(job.approval_candidates[0].status, "consumed");
+            assert_eq!(job.approval_candidates[0].status,
+                if case == StopEvaluation::Accepted { "consumed" } else { "approved" });
             assert_eq!(job.stocks[0].broker_stop_order_no, None);
             let protection = durable.jobs[0].stocks[0].broker_stop_protection.as_ref().unwrap();
             if case == StopEvaluation::ExpiredAtDispatch {
@@ -543,4 +544,163 @@ fn valid_until_uses_the_earliest_settlement_or_forming_receipt() {
     inputs.series[1].observed_at_millis = Some(at.timestamp_millis() - 1_000);
     assert_eq!(expires(&inputs), at.timestamp() + 9);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn approval_and_slot_persistence_on_nosend_vs_unknown() {
+    use super::super::model::WatchBotBuySlotState;
+    use super::super::*;
+    use std::sync::atomic::Ordering;
+    use axum::{http::Method, Json, Router};
+    use serde_json::json;
+
+    let _consent = super::super::tests::MockLiveConsent::enable();
+    struct RestoreAccount(Option<std::ffi::OsString>);
+    impl Drop for RestoreAccount {
+        fn drop(&mut self) {
+            if let Some(value) = self.0.take() {
+                std::env::set_var("KIWOOM_PROD_ACCOUNT", value);
+            } else {
+                std::env::remove_var("KIWOOM_PROD_ACCOUNT");
+            }
+        }
+    }
+    let _account = RestoreAccount(std::env::var_os("KIWOOM_PROD_ACCOUNT"));
+    const ACCOUNT: &str = "10000000";
+    std::env::set_var("KIWOOM_PROD_ACCOUNT", ACCOUNT);
+
+    // Reuse the actual evaluation's normal account read replies after reload.
+    let posts = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().fallback({
+        let posts = posts.clone();
+        move |req: axum::extract::Request| {
+            let posts = posts.clone();
+            async move {
+                if req.method() == Method::POST {
+                    posts.fetch_add(1, Ordering::SeqCst);
+                }
+                Json(match req.uri().path() {
+                    "/api/markets/realtime/prices" => json!({"quotes":[{"code":"005930",
+                        "price":100,"recv_ts":Utc::now().timestamp_millis()}]}),
+                    "/api/domestic-stock/account/holdings" => json!({"data":[]}),
+                    "/api/domestic-stock/account/balance" => json!({"data":{"deposit":10000,
+                        "settlement_deposit":10000,"total_eval":10000,"purchase_amount":0,"eval_amount":0}}),
+                    "/api/domestic-stock/order/pending" | "/api/domestic-stock/order/history" =>
+                        json!({"data":{"orders":[]}}),
+                    _ => json!({}),
+                })
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let rejected = crate::order_response::classify(
+        "kiwoom", "", "kt10000", 200, br#"{"return_code":1}"#, true,
+    );
+    assert_eq!(rejected.outcome, crate::order_response::REJECTED);
+    let cases = [
+        ("not-sent", Some(expired_denial()), "approved", WatchBotBuySlotState::Released),
+        ("rejected", Some(rejected.error_json().to_string()), "approved", WatchBotBuySlotState::Released),
+        ("unknown", Some(json!({"sent":null}).to_string()), "consumed", WatchBotBuySlotState::Reserved),
+        ("accepted", None, "consumed", WatchBotBuySlotState::Reserved),
+    ];
+    for (case, wire_error, approval_status, slot_status) in cases {
+        let root = root();
+        struct Root(std::path::PathBuf);
+        impl Drop for Root {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let _root = Root(root.clone());
+        let data_root = root.to_str().unwrap();
+        let state = Arc::new(crate::series_fetch::tests::n7f_test_state(&root, &base));
+        let manager = &state.watch_bot;
+        let kind = WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER;
+        let identity = empty_workspace("fixture", "prod", kind);
+        let mut workspace = identity.clone();
+        workspace.kill_switch = false;
+        let mut job: WatchBotPersistedJob = serde_json::from_value(json!({
+            "config":{"id":"approval","name":"fixture","strategy_name":"fixture","strategy_kind":"graph",
+                "enabled":false,"dry_run":false,"execution_provider":"kiwoom","execution_profile":"prod",
+                "market_session":"J","signal_timeframe":"1d","allow_overnight":true,"approval_policy_version":1,
+                "stocks":[{"code":"005930"}],
+                "builder_state":{"algorithm":{"graph":{"entryTrigger":"bar_close","nodes":[
+                    {"id":"trigger","kind":"trigger","data":{"trigger":"bar_close"}},
+                    {"id":"buy","kind":"action","data":{"action":"buy"}}],
+                    "edges":[{"source":"trigger","target":"buy"}]}}}},
+            "stocks":[{"code":"005930"}]
+        })).unwrap();
+        for signal in ["submitted-signal", "unrelated-signal"] {
+            assert!(matches!(approval::gate_candidate(
+                &mut job.approval_candidates, signal, "005930", "BUY", 2,
+            ), approval::ApprovalGate::Awaiting));
+            let id = job.approval_candidates.last().unwrap().id.clone();
+            approval::decide_candidate(&mut job.approval_candidates, &id, "approve", Some(2), None).unwrap();
+        }
+        let mut intent = new_live_order_intent(&job.stocks[0], Side::Buy, 2, 100.0, WatchBotMoney::KRW,
+            "kiwoom", "prod", ACCOUNT, "submitted-signal", "limit", Some("KRX"), None, 0, None, Default::default(),
+        ).unwrap().fill;
+        protect_ledger::reserve(&mut intent, WatchBotMoney::KRW);
+        let id = intent.client_intent_id.clone().unwrap();
+        let row = job.stocks[0].clone();
+        let initial_revision = job.runtime.state_revision;
+        workspace.jobs.push(job);
+        persistence::save_workspace_file_with_head(data_root, &mut workspace).unwrap();
+        manager.inner.lock().await.workspaces.insert(workspace_key("fixture", "prod", kind), workspace);
+        let revision = manager.persist_live_order_intent(
+            data_root, "fixture", "prod", kind, "approval", initial_revision, &intent, &row,
+        ).await.unwrap();
+        let before = persistence::replay_workspace_after_publication_failure(data_root, &identity).unwrap();
+        assert_eq!(before.jobs[0].approval_candidates[0].status, "approved", "{case}");
+        assert!(before.jobs[0].stocks[0].daily_buys.reserved_ids.contains_key(&id), "{case}");
+
+        if case == "unknown" {
+            let mut competing = before.jobs[0].clone();
+            competing.approval_candidates[1].decision_note = Some("competing change".into());
+            let later = manager.persist_job_update(data_root, "fixture", "prod", kind,
+                revision, ACCOUNT, competing).await.unwrap();
+            assert!(later > revision);
+        }
+        match wire_error {
+            Some(error) => {
+                let result = manager.mark_persisted_live_order_intent_unknown(
+                    data_root, "fixture", "prod", kind, "approval", revision, &id, &error,
+                ).await;
+                if case == "unknown" {
+                    assert!(result.unwrap_err().starts_with(workspace::STALE_JOB_COMMIT_PREFIX));
+                } else {
+                    result.unwrap();
+                }
+            }
+            None => {
+                manager.bind_persisted_live_order_intent(
+                    data_root, "fixture", "prod", kind, "approval", revision, &id, "0000017", None,
+                ).await.unwrap();
+            }
+        };
+
+        // Terminate this actor immediately after the actual outcome fsync.
+        // Its subsequent whole-cycle memory publication never runs here.
+        drop(state);
+        let durable = persistence::replay_workspace_after_publication_failure(data_root, &identity).unwrap();
+        assert!(durable.persistence_head.as_ref().unwrap().delta_records >= 2, "{case}");
+        let job = &durable.jobs[0];
+        assert_eq!(job.approval_candidates[0].status, approval_status, "{case}");
+        assert_eq!(job.approval_candidates[1].status, "approved", "{case}");
+        assert_eq!(job.fills[0].buy_slot.as_ref().unwrap().state, slot_status, "{case}");
+        assert_eq!(job.stocks[0].daily_buys.reserved_ids.contains_key(&id),
+            slot_status == WatchBotBuySlotState::Reserved, "{case}");
+        if case == "unknown" {
+            assert_eq!(job.approval_candidates[1].decision_note.as_deref(), Some("competing change"));
+            assert!(evaluation::has_job_wide_unresolved_order(job));
+            let restarted = Arc::new(crate::series_fetch::tests::n7f_test_state(&root, &base));
+            restarted.watch_bot.bootstrap(restarted.clone()).await;
+            let err = restarted.watch_bot.evaluate_job_once(restarted.clone(), "fixture", "prod", kind, "approval")
+                .await.unwrap_err();
+            assert!(err.contains("미결 주문 확인 실패"), "{err}");
+        }
+        assert_eq!(posts.load(Ordering::SeqCst), 0, "{case}: reissued on replay");
+    }
+    server.abort();
 }

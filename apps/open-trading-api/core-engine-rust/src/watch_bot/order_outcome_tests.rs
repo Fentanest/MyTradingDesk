@@ -60,13 +60,15 @@ async fn http_failures_without_proof_preserve_the_pending_intent() {
     use axum::{http::StatusCode, routing::post, Json, Router};
     let _consent = super::super::tests::MockLiveConsent::enable();
     let evidence = root();
+    let _gateway_input = super::super::gateway::GatewayInputFixture::for_root(&evidence);
+    let at = super::super::gateway::GatewayInputFixture::at();
     for (status, payload) in [
         (422, json!({"sent":null})),
         (401, json!({"message":"denied"})),
         (200, json!({"status":"blocked"})),
     ] {
         let app = Router::new().route(
-            "/api/domestic-stock/order/execute-prepared",
+            "/internal/watch-bot/order",
             post(move || {
                 let payload = payload.clone();
                 async move { (StatusCode::from_u16(status).unwrap(), Json(payload)) }
@@ -75,7 +77,8 @@ async fn http_failures_without_proof_preserve_the_pending_intent() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let error = super::super::gateway::submit_gateway_live_order(
+        let id = reconcile::new_attempt_id().unwrap();
+        let error = super::super::history::TEST_CANDLE_NOW.scope(at, super::super::gateway::submit_gateway_live_order(
             evidence.to_str().unwrap(),
             &reqwest::Client::builder().no_proxy().build().unwrap(),
             &base,
@@ -92,8 +95,8 @@ async fn http_failures_without_proof_preserve_the_pending_intent() {
             0,
             None,
             None,
-        )
-        .await
+            super::super::gateway::GatewayOrderInput { request_id: &id, input_until: at.timestamp() + 1 },
+        )).await
         .unwrap_err();
         assert_unknown_preserves_reservation(&error);
         server.abort();
@@ -308,13 +311,15 @@ async fn actual_live_evaluation_never_resubmits_after_an_unknown_response() {
     };
     let _consent = tests::MockLiveConsent::enable();
     let evidence = root();
+    let _gateway_input = gateway::GatewayInputFixture::for_root(&evidence);
+    let at = gateway::GatewayInputFixture::at();
     std::fs::create_dir_all(&evidence).unwrap();
     let posts = Arc::new(AtomicUsize::new(0));
     let count = posts.clone();
     let app=Router::new().fallback(move|request:axum::extract::Request|{
         let count=count.clone();async move{
             if request.method()==Method::POST {
-                assert_eq!(request.uri().path(),"/api/domestic-stock/order/execute-prepared");
+                assert_eq!(request.uri().path(),"/internal/watch-bot/order");
                 count.fetch_add(1,Ordering::SeqCst);
                 return (StatusCode::UNPROCESSABLE_ENTITY,Json(json!({"sent":null}))).into_response();
             }
@@ -366,7 +371,7 @@ async fn actual_live_evaluation_never_resubmits_after_an_unknown_response() {
         )
         .await
         .unwrap();
-    let error = gateway::submit_gateway_live_order(
+    let error = history::TEST_CANDLE_NOW.scope(at, gateway::submit_gateway_live_order(
         evidence.to_str().unwrap(),
         &state.http,
         &base,
@@ -383,8 +388,8 @@ async fn actual_live_evaluation_never_resubmits_after_an_unknown_response() {
         0,
         None,
         None,
-    )
-    .await
+        gateway::GatewayOrderInput { request_id: &id, input_until: at.timestamp() + 1 },
+    )).await
     .unwrap_err();
     manager
         .mark_persisted_live_order_intent_unknown(

@@ -536,15 +536,6 @@ pub(crate) fn order_execution_window(
     .ok_or_else(|| crate::n18_order_guard::session_denial(false))
 }
 
-pub async fn submit_order(
-    _client: &reqwest::Client,
-    _mode: Mode,
-    _creds: &Credentials,
-    _req: &OrderRequest,
-) -> Result<serde_json::Value> {
-    Err(crate::n18_order_guard::session_denial(false))
-}
-
 pub(crate) async fn submit_order_in_window(
     client: &reqwest::Client,
     mode: Mode,

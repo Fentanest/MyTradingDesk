@@ -29,7 +29,7 @@ tokio::task_local! {
     pub(super) static TEST_STOP_EGRESS_SAVED: Box<dyn Fn() + Send>;
 }
 
-fn has_job_wide_unresolved_order(job: &WatchBotPersistedJob) -> bool {
+pub(super) fn has_job_wide_unresolved_order(job: &WatchBotPersistedJob) -> bool {
     job.fills.iter().any(|fill| {
         has_unresolved_live_order_intent(std::slice::from_ref(fill))
             && !job.stocks.iter().any(|row| {
@@ -2867,6 +2867,28 @@ impl WatchBotManager {
                     continue;
                 }
 
+                // Freeze the evaluated candle expiry before any broker venue
+                // lookup. Every later wait and every child uses the same bound.
+                let candle_inputs = if protection_only {
+                    super::order_candle_guard::protection_inputs(
+                        &state, &candidate.stock_code, &updated.config.signal_timeframe,
+                        candle_session, feed_batch.get(&candidate.stock_code),
+                    ).await
+                } else {
+                    candidate.candle_inputs.clone()
+                };
+                let input_until = match candle_inputs.valid_until(
+                    &state.data_root, &candidate.stock_code, candle_session,
+                    super::order_candle_guard::now(),
+                ) {
+                    Ok(until) => until,
+                    Err(reason) => {
+                        record_blocked_attempt(row, candidate.signal_label, "stale_candles", &reason);
+                        push_event(&mut updated.events, new_event("risk", "warning",
+                            Some(&row.code), Some(&row.name), reason, false, None));
+                        continue;
+                    }
+                };
                 // Read the exact J/NX/UN orderbook axis immediately before each live
                 // BUY. A cycle may spend time evaluating many symbols, so a snapshot
                 // captured at cycle start would already be stale here. SELL exits do
@@ -2887,6 +2909,7 @@ impl WatchBotManager {
                         },
                         &updated.config,
                         execution_settings.costs.venue_fee_bps(&candidate.stock_code),
+                        input_until,
                     )
                     .await
                     {
@@ -3288,23 +3311,11 @@ impl WatchBotManager {
                 } else {
                     None
                 };
-                // W8-a: all live actions, including quote-only exits, share the
-                // candle gate before stop cancellation, approval or intent consumption.
-                let candle_inputs = if protection_only {
-                    super::order_candle_guard::protection_inputs(
-                        &state, &candidate.stock_code, &updated.config.signal_timeframe,
-                        candle_session, feed_batch.get(&candidate.stock_code),
-                    ).await
-                } else {
-                    candidate.candle_inputs.clone()
-                };
-                if let Err(reason) = candle_inputs.check(
-                    &state.data_root, &candidate.stock_code, candle_session,
-                    super::order_candle_guard::now(),
-                ) {
+                if let Err(reason) = super::gateway::check_input_until(input_until).and_then(|()| {
+                    candle_inputs.check(&state.data_root, &candidate.stock_code, candle_session,
+                        super::order_candle_guard::now())
+                }) {
                     record_blocked_attempt(row, candidate.signal_label, "stale_candles", &reason);
-                    push_event(&mut updated.events, new_event("risk", "warning",
-                        Some(&row.code), Some(&row.name), reason, false, None));
                     continue;
                 }
                 // ROAD-LOOP-3: manual live approval is evaluated only after every
@@ -3349,10 +3360,8 @@ impl WatchBotManager {
                     && row.broker_stop_protection.as_ref().is_none_or(|state| !state.blocks_new_intents())
                 {
                     let result = async {
-                        let deadline = candle_inputs.valid_until(
-                            &state.data_root, &candidate.stock_code, candle_session, super::order_candle_guard::now(),
-                        )?;
-                        stop_cycle.cancel(self, &mut updated, &mut expected_revision, row, (&candidate.signal_key, deadline), false).await?;
+                        super::gateway::check_input_until(input_until)?;
+                        stop_cycle.cancel(self, &mut updated, &mut expected_revision, row, (&candidate.signal_key, input_until), false).await?;
                         stop_cycle.recover(self, &mut updated, &mut expected_revision, row, false).await
                     }.await;
                     if let Err(error) = result {
@@ -3375,7 +3384,7 @@ impl WatchBotManager {
                     let owned = super::ownership::owned_quantity_for_symbol(&updated, &row.code, money);
                     quantity = quantity.min(cancelled_quantity).min(owned);
                     if quantity == 0 { continue; }
-                    protected_deadline = Some(stop.input_valid_until_utc);
+                    protected_deadline = Some(stop.input_valid_until_utc.min(input_until));
                 }
                 if matches!(candidate.side, Side::Sell) && row.broker_stop_order_no.is_some() {
                     continue;
@@ -3458,10 +3467,6 @@ impl WatchBotManager {
                         row,
                     )
                     .await?;
-                super::approval::consume_candidate(
-                    &mut updated.approval_candidates,
-                    &candidate.signal_key,
-                );
                 push_fill(&mut updated.fills, intent);
                 super::protect_ledger::sync_slots(row, &updated.fills, &today);
                 super::protect_ledger::copy_runtime_projection(&mut updated, row);
@@ -3471,12 +3476,14 @@ impl WatchBotManager {
                 let live_order = super::order_candle_guard::send(
                     &state.data_root, &candidate.stock_code, candle_session, &candle_inputs,
                     async {
+                    super::gateway::check_input_until(input_until)?;
                     if let Some(command) = protected_order {
-                        if super::order_candle_guard::now().timestamp() >= protected_deadline.unwrap_or_default() {
-                            return Err(super::order_candle_guard::expired_denial());
-                        }
+                        let deadline = command["input_valid_until_utc"].as_i64().ok_or_else(||
+                            crate::n18_order_guard::error_json(&crate::n18_order_guard::input_denial(false)).to_string())?;
+                        super::gateway::check_input_until(deadline)?;
                         return stop_cycle.gateway.dispatch("decision_input", command).await;
                     }
+                    let gateway_input = super::gateway::GatewayOrderInput { request_id: &intent_id, input_until };
                     if execution_capabilities.submit == super::execution_policy::OrderAdapter::GatewayOverseas {
                     submit_gateway_overseas_order(
                         &state.data_root,
@@ -3491,6 +3498,7 @@ impl WatchBotManager {
                         action,
                         quantity,
                         submission,
+                        gateway_input,
                     )
                     .await
                 } else if execution_capabilities.submit == super::execution_policy::OrderAdapter::GatewayDomestic {
@@ -3517,6 +3525,7 @@ impl WatchBotManager {
                         0, // 일반 진입 주문(스톱 아님)
                         Some(&updated.config),
                         execution_settings.costs.venue_fee_bps(&candidate.stock_code),
+                        gateway_input,
                     )
                     .await
                 } else {
@@ -3556,8 +3565,13 @@ impl WatchBotManager {
                         cndt_pric: None,
                         excg_id: excg_id.clone(),
                     };
-                    super::order_outcome::native(std::path::Path::new(&state.data_root),
-                        kis_rest::submit_order(&state.http, execution_mode_enum, creds, &order).await)
+                    let root = std::path::Path::new(&state.data_root);
+                    let window = kis_rest::order_execution_window(
+                        &state.data_root, &order, super::order_candle_guard::now(),
+                    ).map_err(|error| super::order_outcome::from_anyhow(root, error))?
+                     .with_input_validity(input_until);
+                    super::order_outcome::native(root,
+                        kis_rest::submit_order_in_window(&state.http, execution_mode_enum, creds, &order, window).await)
                 } }).await;
                 let live_order = match (&live_order, protected_scope) {
                     (Err(error), Some(scope))
@@ -3597,6 +3611,7 @@ impl WatchBotManager {
                             broker_stop::exit_disposition(stop, None, expected_revision);
                             super::protect_ledger::copy_runtime_projection(&mut updated, row);
                         }
+                        super::approval::consume_candidate(&mut updated.approval_candidates, &candidate.signal_key);
                         bind_live_order_intent(&mut updated.fills, &intent_id, &order_id)?;
                         if let Some(fill) = updated
                             .fills
@@ -3655,9 +3670,7 @@ impl WatchBotManager {
                                     &state.data_root, &candidate.stock_code, candle_session, &candle_inputs,
                                     async {
                                         let at = super::order_candle_guard::now();
-                                        let deadline = candle_inputs.valid_until(
-                                            &state.data_root, &candidate.stock_code, candle_session, at,
-                                        )?;
+                                        super::gateway::check_input_until(input_until)?;
                                         let date = at.with_timezone(&chrono_tz::Asia::Seoul).format("%Y%m%d").to_string();
                                         let operation = format!("{intent_id}:broker-stop");
                                         let scope = stop_cycle.gateway.scope(&candidate.stock_code, &date);
@@ -3665,7 +3678,7 @@ impl WatchBotManager {
                                             "operation_id": operation, "scope": scope,
                                             "symbol": candidate.stock_code, "trading_date": date,
                                             "purpose": "decision_input", "side": "SELL", "order_type": "limit",
-                                            "input_valid_until_utc": deadline, "venue": stop_venue,
+                                            "input_valid_until_utc": input_until, "venue": stop_venue,
                                             "quantity": stop_quantity, "trigger_price": stop_limit, "limit_price": stop_limit,
                                         });
                                         place_broker_stop(&stop_cycle, &operation, &scope, command).await
@@ -3784,8 +3797,13 @@ impl WatchBotManager {
                         }
                         row.last_order_action = Some(candidate.signal_label.to_string());
                         let outcome = super::order_outcome::error_outcome(&err);
+                        if !matches!(outcome, super::order_outcome::Outcome::NotSent | super::order_outcome::Outcome::Rejected(_)) {
+                            super::approval::consume_candidate(&mut updated.approval_candidates, &candidate.signal_key);
+                        }
                         row.last_order_status = Some(super::order_outcome::status(&outcome).into());
                         row.last_order_message = Some(super::order_outcome::message(&outcome).into());
+                        super::protect_ledger::sync_slots(row, &updated.fills, &today);
+                        super::protect_ledger::copy_runtime_projection(&mut updated, row);
                         if let Some(status) = super::order_outcome::attempt_status(&outcome) {
                             updated.runtime.total_failures += 1;
                             super::portfolio_risk::push_order_attempt(

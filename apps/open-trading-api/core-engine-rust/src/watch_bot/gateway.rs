@@ -405,7 +405,11 @@ fn ensure_overseas_success(doc: &Value, label: &str) -> Result<(), String> {
 }
 
 fn overseas_session_now(require_open: bool) -> Result<&'static str, String> {
-    let session = crate::us_session::at(Utc::now().timestamp());
+    overseas_session_at(Utc::now(), require_open)
+}
+
+fn overseas_session_at(at: DateTime<Utc>, require_open: bool) -> Result<&'static str, String> {
+    let session = crate::us_session::at(at.timestamp());
     if require_open && !session.open {
         return Err(format!(
             "미국 시장 세션이 닫혀 있습니다(ET {} {}).",
@@ -782,6 +786,68 @@ pub(super) async fn fetch_gateway_overseas_holdings(
     Ok(holdings)
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct GatewayOrderInput<'a> {
+    pub request_id: &'a str,
+    pub input_until: i64,
+}
+
+fn admission_rejected(code: &str, message: &str) -> String {
+    serde_json::json!({"sent":false,"blocked":true,"phase":"admission_rejected",
+        "code":code,"message":message}).to_string()
+}
+
+pub(super) fn check_input_until(input_until: i64) -> Result<(), String> {
+    if input_until <= 0 {
+        return Err(admission_rejected("order_input_unavailable", "판정 입력 유효시간 미확인"));
+    }
+    if super::order_candle_guard::now().timestamp() >= input_until {
+        return Err(super::order_candle_guard::expired_denial());
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn submit_gateway_order_input(
+    data_root: &str,
+    client: &reqwest::Client,
+    gateway_base: &str,
+    user_id: &str,
+    profile: &str,
+    provider: &str,
+    market: &str,
+    order: Value,
+    input: GatewayOrderInput<'_>,
+) -> Result<Value, String> {
+    check_input_until(input.input_until)?;
+    let now = super::order_candle_guard::now();
+    let root = std::path::Path::new(data_root);
+    let window = crate::order_execution_window::for_gateway(data_root, market, provider, &order, now)
+        .map_err(|error| super::order_outcome::from_anyhow(root, error))?;
+    let envelope = serde_json::json!({
+        "schema_version":1, "request_id":input.request_id, "issued_at_utc":now.timestamp(),
+        "end_utc":window.end_utc, "market":market, "provider":provider, "profile":profile,
+        "user_id":sanitize_user_id(user_id), "input_valid_until_utc":input.input_until,
+        "input_validity_reason":"decision_input", "order":order,
+    });
+    let raw = serde_json::to_vec(&envelope).map_err(|error|
+        admission_rejected("order_input_unavailable", &error.to_string()))?;
+    let signature = crate::order_execution_window::sign_gateway_order_input(&raw).map_err(|error|
+        admission_rejected("order_input_auth_unavailable", &error.to_string()))?;
+    window.with_input_validity(input.input_until).check(super::order_candle_guard::now())
+        .map_err(|error| super::order_outcome::from_anyhow(root, error))?;
+    let response = client
+        .post(format!("{}/internal/watch-bot/order", gateway_base.trim_end_matches('/')))
+        .header("Content-Type", "application/json")
+        .header("X-Order-Input-Signature", signature)
+        .body(raw)
+        .send().await
+        .map_err(|error| super::order_outcome::from_anyhow(root, error.into()))?;
+    let payload = response.bytes().await
+        .map_err(|error| super::order_outcome::from_anyhow(root, error.into()))?;
+    super::order_outcome::receive(root, &payload)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn submit_gateway_overseas_order(
     data_root: &str,
@@ -794,36 +860,19 @@ pub(super) async fn submit_gateway_overseas_order(
     side: &str,
     quantity: u64,
     submission: super::execution_policy::OrderSubmission,
+    input: GatewayOrderInput<'_>,
 ) -> Result<Value, String> {
     crate::live_orders::require()?;
     let _metrics_stage = super::cycle_metrics::enter(super::cycle_metrics::Stage::OrderTransport);
-    let session = overseas_session_now(true)?;
-    let exchange = overseas_order_exchange(stock)?;
-    let payload = overseas_submission_payload(stock, side, quantity, submission, session, exchange)?;
-    let route = if session == "daytime" {
-        "daytime-order"
-    } else {
-        "order"
-    };
-    let url = format!(
-        "{}/api/overseas-stock/order/{}?mode={}&execution_provider={}&execution_profile={}",
-        gateway_base.trim_end_matches('/'),
-        route,
-        normalize_mode_str(execution_profile),
-        execution_provider,
-        execution_profile,
-    );
-    let response = client
-        .post(url)
-        .header("X-User-Id", sanitize_user_id(user_id))
-        .header("X-Trade-Mode", normalize_mode_str(execution_profile))
-        .header("X-Confirm-Live", "yes")
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|error| super::order_outcome::from_anyhow(std::path::Path::new(data_root), error.into()))?;
-    let payload = response.bytes().await.map_err(|error| super::order_outcome::from_anyhow(std::path::Path::new(data_root), error.into()))?;
-    super::order_outcome::receive(std::path::Path::new(data_root), &payload)
+    let session = overseas_session_at(super::order_candle_guard::now(), true)
+        .map_err(|reason| admission_rejected("order_session_ended", &reason))?;
+    let exchange = overseas_order_exchange(stock)
+        .map_err(|reason| admission_rejected("order_input_unavailable", &reason))?;
+    let payload = overseas_submission_payload(stock, side, quantity, submission, session, exchange)
+        .map_err(|reason| admission_rejected("order_input_unavailable", &reason))?;
+    submit_gateway_order_input(
+        data_root, client, gateway_base, user_id, execution_profile, execution_provider, "us", payload, input,
+    ).await
 }
 
 fn overseas_submission_payload(
@@ -969,6 +1018,7 @@ fn capability_failed(detail: String) -> String {
     "LS증권 주문 가능 거래소 조회 실패".to_string()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn select_gateway_ls_venue(
     client: &reqwest::Client,
     base: &str,
@@ -980,7 +1030,9 @@ pub(super) async fn select_gateway_ls_venue(
     // AU-W-COST: user-entered or official KRX/NXT commission in bp; None =
     // unknown, so the comparison is skipped and the fallback venue applies.
     fee_bps: Option<(f64, f64)>,
+    input_until: i64,
 ) -> Result<(String, String), String> {
+    check_input_until(input_until)?;
     validate_ls_venue_policy(config.market_session.as_deref(), &config.execution_policy)?;
     let response = client
         .get(format!(
@@ -996,6 +1048,7 @@ pub(super) async fn select_gateway_ls_venue(
         .map_err(|e| capability_failed(e.to_string()))?;
     let status = response.status();
     let cap: Value = response.json().await.map_err(|e| capability_failed(e.to_string()))?;
+    check_input_until(input_until)?;
     if !status.is_success() {
         return Err(capability_failed(format!("{status}: {cap}")));
     }
@@ -1008,7 +1061,9 @@ pub(super) async fn select_gateway_ls_venue(
         && config.execution_policy.venue_routing.as_deref() == Some("best_explicit")
     {
         let krx = fetch_gateway_orderbook(client, base, user, "prod", code, "J").await;
+        check_input_until(input_until)?;
         let nxt = fetch_gateway_orderbook(client, base, user, "prod", code, "NX").await;
+        check_input_until(input_until)?;
         comparison = match (krx, nxt, fee_bps) {
             (_, _, None) => Err("KRX·NXT 수수료 미확인".into()),
             (Ok(krx), Ok(nxt), Some((krx_fee_bps, nxt_fee_bps))) => {
@@ -1067,15 +1122,10 @@ pub(super) async fn submit_gateway_live_order(
     stop_price: u64,
     ls_config: Option<&WatchBotJobConfig>,
     ls_fee_bps: Option<(f64, f64)>,
+    input: GatewayOrderInput<'_>,
 ) -> Result<Value, String> {
     crate::live_orders::require()?;
     let _metrics_stage = super::cycle_metrics::enter(super::cycle_metrics::Stage::OrderTransport);
-    let url = format!(
-        "{}/api/domestic-stock/order/execute-prepared?execution_provider={}&execution_profile={}",
-        gateway_base.trim_end_matches('/'),
-        execution_provider,
-        execution_profile,
-    );
     let normalized_order_type = if order_type.eq_ignore_ascii_case("limit") && price > 0 {
         "limit"
     } else {
@@ -1090,9 +1140,9 @@ pub(super) async fn submit_gateway_live_order(
     let mut routing_evidence = None;
     if execution_provider == "ls" {
         if !matches!(venue, Some("KRX" | "NXT")) {
-            return Err("LS증권 주문 거래소 미확정".into());
+            return Err(admission_rejected("order_venue_unavailable", "LS증권 주문 거래소 미확정"));
         }
-        let config = ls_config.ok_or("LS증권 거래소 선택 설정 없음")?;
+        let config = ls_config.ok_or_else(|| admission_rejected("order_venue_unavailable", "LS증권 거래소 선택 설정 없음"))?;
         let choice = select_gateway_ls_venue(
             client,
             gateway_base,
@@ -1102,35 +1152,27 @@ pub(super) async fn submit_gateway_live_order(
             action,
             config,
             ls_fee_bps,
+            input.input_until,
         )
-        .await?;
+        .await.map_err(|error| {
+            if super::order_outcome::denial_code(
+                &crate::n18_order_guard::strict_json(error.as_bytes()).unwrap_or(Value::Null)
+            ).is_some() {
+                error
+            } else {
+                admission_rejected("order_venue_unavailable", &error)
+            }
+        })?;
         if venue.is_none_or(|v| v.is_empty() || v != choice.0) {
-            return Err("LS증권 주문 거래소가 바뀌어 다시 평가 필요".into());
+            return Err(admission_rejected("order_venue_changed", "LS증권 주문 거래소가 바뀌어 다시 평가 필요"));
         }
         // The gateway's prepared execution endpoint now owns the exact
         // snapshot preview and revision recheck for the selected adapter.
         routing_evidence = Some(choice.1);
     }
-    let response = client
-        .post(url)
-        .header("X-User-Id", sanitize_user_id(user_id))
-        .header(
-            "X-Trade-Mode",
-            if execution_profile.eq_ignore_ascii_case("paper") {
-                "vps"
-            } else {
-                "prod"
-            },
-        )
-        .header("X-Confirm-Live", "yes")
-        .header("X-Execution-Broker", execution_provider)
-        .header("X-Execution-Profile", execution_profile)
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|error| super::order_outcome::from_anyhow(std::path::Path::new(data_root), error.into()))?;
-    let payload = response.bytes().await.map_err(|error| super::order_outcome::from_anyhow(std::path::Path::new(data_root), error.into()))?;
-    let mut result = super::order_outcome::receive(std::path::Path::new(data_root), &payload)?;
+    let mut result = submit_gateway_order_input(
+        data_root, client, gateway_base, user_id, execution_profile, execution_provider, "kr", payload, input,
+    ).await?;
     if let Some(evidence) = routing_evidence {
         result["routing_evidence"] = Value::String(evidence);
     }
@@ -1369,6 +1411,55 @@ pub(super) async fn fetch_gateway_benchmark_prices(
         }
     }
     out
+}
+
+#[cfg(test)]
+pub(super) struct GatewayInputFixture {
+    root: std::path::PathBuf,
+    previous_key: Option<std::ffi::OsString>,
+    owns_root: bool,
+}
+
+#[cfg(test)]
+impl GatewayInputFixture {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "w8b-signed-order-{}-{}", std::process::id(), Utc::now().timestamp_nanos_opt().unwrap(),
+        ));
+        let mut fixture = Self::for_root(&root);
+        fixture.owns_root = true;
+        fixture
+    }
+
+    pub(super) fn for_root(root: &std::path::Path) -> Self {
+        std::fs::create_dir_all(root.join("shared")).unwrap();
+        std::fs::write(root.join("shared/wts-calendar.json"),
+            include_bytes!("../../../contracts/fixtures/wts-calendar/parity.json")).unwrap();
+        let key = root.join("fixture-key");
+        std::fs::write(&key, [b'k'; 64]).unwrap();
+        let previous_key = std::env::var_os("FILL_STREAM_SECRET_FILE");
+        std::env::set_var("FILL_STREAM_SECRET_FILE", key);
+        Self { root: root.to_owned(), previous_key, owns_root: false }
+    }
+
+    pub(super) fn at() -> DateTime<Utc> {
+        chrono::DateTime::parse_from_rfc3339("2026-10-06T10:00:59+09:00")
+            .unwrap().with_timezone(&Utc)
+    }
+}
+
+#[cfg(test)]
+impl Drop for GatewayInputFixture {
+    fn drop(&mut self) {
+        if let Some(key) = self.previous_key.take() {
+            std::env::set_var("FILL_STREAM_SECRET_FILE", key);
+        } else {
+            std::env::remove_var("FILL_STREAM_SECRET_FILE");
+        }
+        if self.owns_root {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1728,15 +1819,16 @@ mod n6_tests {
 
     #[tokio::test]
     async fn prepared_transport_preserves_slices_and_propagates_gateway_rejection() {
-        let evidence_root = std::env::temp_dir().join(format!("wts-c1-existing-n6-{}-{}", std::process::id(), Utc::now().timestamp_nanos_opt().unwrap()));
-    let _consent = super::super::tests::MockLiveConsent::enable();
+        let _consent = super::super::tests::MockLiveConsent::enable();
+        let fixture = GatewayInputFixture::new();
+        let at = GatewayInputFixture::at();
         use axum::http::StatusCode;
         for blocked in [false, true] {
             let orders = Arc::new(Mutex::new(Vec::<Value>::new()));
             let captured = orders.clone();
             let app=Router::new()
                 .route("/api/domestic-stock/order/capability",get(|| async { Json(serde_json::json!({"allowed_venues":["KRX"],"nxt_membership":"NotListed","capability_revision":"cap"})) }))
-                .route("/api/domestic-stock/order/execute-prepared",post(move |Json(body):Json<Value>| { let captured=captured.clone(); async move { captured.lock().unwrap().push(body); (if blocked {StatusCode::BAD_REQUEST} else {StatusCode::OK}, Json(if blocked {serde_json::json!({"status":"error"})} else {super::super::order_outcome::fixture_accepted("ls", "CSPAT00601", br#"{"rsp_cd":"00000","CSPAT00601OutBlock2":{"OrdNo":17}}"#)})) } }));
+                .route("/internal/watch-bot/order",post(move |Json(body):Json<Value>| { let captured=captured.clone(); async move { captured.lock().unwrap().push(body["order"].clone()); (if blocked {StatusCode::BAD_REQUEST} else {StatusCode::OK}, Json(if blocked {serde_json::json!({"status":"error"})} else {super::super::order_outcome::fixture_accepted("ls", "CSPAT00601", br#"{"rsp_cd":"00000","CSPAT00601OutBlock2":{"OrdNo":17}}"#)})) } }));
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());
             let task = tokio::spawn(async move {
@@ -1745,8 +1837,9 @@ mod n6_tests {
             let config:WatchBotJobConfig=serde_json::from_value(serde_json::json!({"id":"n6","name":"n6","strategy_name":"test","market_session":"J"})).unwrap();
             let client = reqwest::Client::builder().no_proxy().build().unwrap();
             for (side, quantity) in [("BUY", 3), ("SELL", 2), ("SELL", 1)] {
-                let result = submit_gateway_live_order(
-                    evidence_root.to_str().unwrap(),
+                let request_id = super::super::reconcile::new_attempt_id().unwrap();
+                let result = super::super::history::TEST_CANDLE_NOW.scope(at, submit_gateway_live_order(
+                    fixture.root.to_str().unwrap(),
                     &client,
                     &base,
                     "n6-test",
@@ -1762,8 +1855,8 @@ mod n6_tests {
                     0,
                     Some(&config),
                     None,
-                )
-                .await;
+                    GatewayOrderInput { request_id: &request_id, input_until: at.timestamp() + 1 },
+                )).await;
                 assert_eq!(result.is_err(), blocked);
             }
             let sent = orders.lock().unwrap();
@@ -1947,16 +2040,18 @@ mod b4_tests {
 
     #[tokio::test]
     async fn normalized_plan_matches_mock_submit_and_failed_cancel_keeps_pending() {
-        let evidence_root = std::env::temp_dir().join(format!("wts-c1-existing-{}-{}", std::process::id(), Utc::now().timestamp_nanos_opt().unwrap()));
-    let _consent = super::super::tests::MockLiveConsent::enable();
+        let _consent = super::super::tests::MockLiveConsent::enable();
+        let fixture = GatewayInputFixture::new();
+        let evidence_root = &fixture.root;
+        let at = GatewayInputFixture::at();
         use axum::{routing::post, Json, Router};
         use std::sync::{Arc, Mutex};
         let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
         let sink = sent.clone();
         let app = Router::new()
-            .route("/api/domestic-stock/order/execute-prepared", post(move |Json(body): Json<Value>| {
+            .route("/internal/watch-bot/order", post(move |Json(body): Json<Value>| {
                 let sink = sink.clone();
-                async move { sink.lock().unwrap().push(body); Json(super::super::order_outcome::fixture_accepted("kiwoom", "kt10000", br#"{"return_code":0,"ord_no":"1234567"}"#)) }
+                async move { sink.lock().unwrap().push(body["order"].clone()); Json(super::super::order_outcome::fixture_accepted("kiwoom", "kt10000", br#"{"return_code":0,"ord_no":"1234567"}"#)) }
             }))
             .route("/api/domestic-stock/order/cancel", post(|| async {
                 Json(serde_json::json!({"success":false}))
@@ -1967,8 +2062,12 @@ mod b4_tests {
         let client = reqwest::Client::new();
         for requested in [None, Some("market"), Some("default"), Some("limit")] {
             let plan = OrderSubmission::build(execution_capabilities("kiwoom", WatchBotMoney::KRW), requested, 50000.0, true, 0.5).unwrap();
-            submit_gateway_live_order(evidence_root.to_str().unwrap(), &client, &base, "fixture", "prod", "005930", "fixture", "BUY", 2,
-                "kiwoom", plan.order_type(), plan.price as u64, None, 0, None, None).await.unwrap();
+            let request_id = super::super::reconcile::new_attempt_id().unwrap();
+            super::super::history::TEST_CANDLE_NOW.scope(at, submit_gateway_live_order(
+                evidence_root.to_str().unwrap(), &client, &base, "fixture", "prod", "005930", "fixture", "BUY", 2,
+                "kiwoom", plan.order_type(), plan.price as u64, None, 0, None, None,
+                GatewayOrderInput { request_id: &request_id, input_until: at.timestamp() + 1 },
+            )).await.unwrap();
             let sent = sent.lock().unwrap();
             let wire = sent.last().unwrap();
             assert_eq!(wire["order_type"], plan.order_type());
@@ -2327,7 +2426,7 @@ mod kis_stop_wire_tests {
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
     use std::sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,
     };
     use std::time::Duration;
@@ -2349,6 +2448,34 @@ mod kis_stop_wire_tests {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
+    }
+
+    fn start_gateway_peer(root: &Path, selected: &str, root_env: &str) -> Handle {
+        let module = Path::new(env!("CARGO_MANIFEST_DIR")).join("../api-gateway-go");
+        let exe = root.join("gateway-fixture");
+        let compile = Command::new("go")
+            .current_dir(&module)
+            .args(["test", "-p", "1", "-c", "./handlers", "-o"])
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(
+            compile.status.success(),
+            "{}",
+            String::from_utf8_lossy(&compile.stderr)
+        );
+        let output = std::fs::File::create(root.join("gateway.log")).unwrap();
+        Handle(
+            Command::new(exe)
+                .current_dir(module)
+                .args(["-test.run", selected])
+                .env(root_env, root)
+                .stdin(Stdio::null())
+                .stdout(output.try_clone().unwrap())
+                .stderr(output)
+                .spawn()
+                .unwrap(),
+        )
     }
 
     struct KeyEnv(Option<std::ffi::OsString>);
@@ -2384,30 +2511,8 @@ mod kis_stop_wire_tests {
         let _secret = KeyEnv(std::env::var_os("FILL_STREAM_SECRET_FILE"));
         std::env::set_var("FILL_STREAM_SECRET_FILE", &secret);
 
-        let module = Path::new(env!("CARGO_MANIFEST_DIR")).join("../api-gateway-go");
-        let exe = root.0.join("gateway-fixture");
-        let compile = Command::new("go")
-            .current_dir(&module)
-            .args(["test", "-p", "1", "-c", "./handlers", "-o"])
-            .arg(&exe)
-            .output()
-            .unwrap();
-        assert!(
-            compile.status.success(),
-            "{}",
-            String::from_utf8_lossy(&compile.stderr)
-        );
-        let output = std::fs::File::create(root.0.join("gateway.log")).unwrap();
-        let mut peer = Handle(
-            Command::new(exe)
-                .current_dir(module)
-                .args(["-test.run", "^TestKisStopEgressServer$"])
-                .env("WTS_KIS_STOP_FIXTURE_ROOT", &root.0)
-                .stdin(Stdio::null())
-                .stdout(output.try_clone().unwrap())
-                .stderr(output)
-                .spawn()
-                .unwrap(),
+        let mut peer = start_gateway_peer(
+            &root.0, "^TestKisStopEgressServer$", "WTS_KIS_STOP_FIXTURE_ROOT",
         );
         let ready = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
@@ -2650,4 +2755,132 @@ mod kis_stop_wire_tests {
             .await;
         server.abort();
     }
+
+    #[tokio::test]
+    async fn minute_decision_59_blocked_after_adapter_wait_00_across_adapters() {
+        let _consent = MockLiveConsent::enable();
+        let fixture = GatewayInputFixture::new();
+        let mut peer = start_gateway_peer(
+            &fixture.root, "^TestWave2GatewayLoopbackPeer$", "WTS_WAVE2_PEER_ROOT",
+        );
+        let ready_path = fixture.root.join("wave2-ready");
+        let address = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Ok(raw) = std::fs::read_to_string(&ready_path) {
+                    break raw.parse::<std::net::SocketAddr>().unwrap();
+                }
+                assert!(peer.0.try_wait().unwrap().is_none(), "gateway fixture exited: {}",
+                    std::fs::read_to_string(fixture.root.join("gateway.log")).unwrap());
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        assert!(address.ip().is_loopback());
+        let gateway = format!("http://{address}");
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let at = chrono::DateTime::parse_from_rfc3339("2026-10-06T15:45:59+09:00")
+            .unwrap().with_timezone(&Utc);
+        let input_until = at.timestamp() + 1;
+        let data_root = fixture.root.to_str().unwrap();
+        let config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
+            "id":"fixture","name":"fixture","strategy_name":"fixture","market_session":"J"
+        })).unwrap();
+        let order = serde_json::json!({"venue":"KRX"});
+        let end = chrono::DateTime::parse_from_rfc3339("2026-10-06T16:00:00+09:00")
+            .unwrap().timestamp();
+        assert!(crate::order_execution_window::for_gateway(data_root, "kr", "kis", &order, at).is_err());
+
+        let mut sent = 0;
+        for provider in ["kiwoom", "ls"] {
+            let window = crate::order_execution_window::for_gateway(data_root, "kr", provider, &order, at).unwrap();
+            assert_eq!(window.end_utc, end);
+            assert_eq!(window.with_input_validity(input_until)
+                .expiry_code(chrono::DateTime::from_timestamp(input_until, 0).unwrap()),
+                Some("order_input_expired"));
+
+            for mode in ["inside", "late", "closed"] {
+                let initial: Value = client.post(format!("{gateway}/fixture/{mode}"))
+                    .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+                assert_eq!(initial["posts"], sent);
+                let request = super::super::reconcile::new_attempt_id().unwrap();
+                let result = TEST_CANDLE_NOW.scope(at, submit_gateway_live_order(
+                    data_root, &client, &gateway, "fixture", "prod", "005930", "fixture", "SELL",
+                    5, provider, "limit", 92, Some("KRX"), 0, Some(&config), None,
+                    GatewayOrderInput { request_id: &request, input_until },
+                )).await;
+                match mode {
+                    "inside" => {
+                        assert!(result.is_ok(), "{provider}: {result:?}");
+                        sent += 1;
+                    }
+                    "late" => assert_eq!(crate::watch_bot::model::broker_stop::denial(&result.unwrap_err()).as_deref(),
+                        Some("order_input_expired"), "{provider}"),
+                    _ => assert_eq!(crate::watch_bot::model::broker_stop::denial(&result.unwrap_err()).as_deref(),
+                        Some("order_session_unavailable"), "{provider}"),
+                }
+                let actual: Value = client.post(format!("{gateway}/fixture/inside"))
+                    .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+                assert_eq!(actual["posts"], sent, "{provider}/{mode}");
+            }
+        }
+
+        // The ordinary typed KIS order constrains the real last-Do guard.
+        let at = GatewayInputFixture::at();
+        let now = Arc::new(std::sync::atomic::AtomicI64::new(at.timestamp()));
+        let posts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let late = Arc::new(AtomicBool::new(false));
+        let app = axum::Router::new().fallback({
+            let (now, posts, late) = (now.clone(), posts.clone(), late.clone());
+            move |req: axum::extract::Request| {
+                let (now, posts, late) = (now.clone(), posts.clone(), late.clone());
+                async move {
+                    if req.uri().path() == kis_rest::hashkey_path() {
+                        if late.load(Ordering::SeqCst) {
+                            now.fetch_add(1, Ordering::SeqCst);
+                        }
+                        return axum::Json(serde_json::json!({"HASH":"fixture"}));
+                    }
+                    assert_eq!(req.uri().path(), kis_rest::order_path());
+                    posts.fetch_add(1, Ordering::SeqCst);
+                    axum::Json(serde_json::json!({"rt_cd":"0","output":{"ODNO":"0000000017"}}))
+                }
+            }
+        });
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let broker = format!("http://{}", socket.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let clock = now.clone();
+        let clock = Arc::new(move || chrono::DateTime::from_timestamp(clock.load(Ordering::SeqCst), 0).unwrap());
+        let mut order = OrderRequest {
+            _mode:"prod".into(), account:"12345678".into(), product_code:"01".into(),
+            code:"005930".into(), side:Side::Buy, qty:5, price:92,
+            ord_dvsn:"00".into(), cndt_pric:None, excg_id:"KRX".into(),
+        };
+        for (kind, side, trigger) in [("00", Side::Buy, None), ("22", Side::Sell, Some(93))] {
+            order.ord_dvsn = kind.into();
+            order.side = side;
+            order.cndt_pric = trigger;
+            let window = kis_rest::order_execution_window(data_root, &order, at).unwrap()
+                .with_input_validity(at.timestamp() + 1);
+            assert!(kis_rest::order_execution_window(data_root, &order,
+                chrono::DateTime::parse_from_rfc3339("2026-10-06T15:45:59+09:00")
+                    .unwrap().with_timezone(&Utc)).is_err());
+            for expire in [false, true] {
+                now.store(at.timestamp(), Ordering::SeqCst);
+                late.store(expire, Ordering::SeqCst);
+                let before = posts.load(Ordering::SeqCst);
+                let result = kis_rest::submit_order_in_window_at_loopback(&broker, clock.clone(), &order, window).await;
+                if expire {
+                    assert_eq!(posts.load(Ordering::SeqCst), before,
+                        "KIS {kind} reached POST after hashkey wait");
+                    assert_eq!(result.unwrap_err().downcast_ref::<crate::n18_order_guard::Denial>().unwrap().code,
+                        "order_input_expired");
+                } else {
+                    result.unwrap();
+                    assert_eq!(posts.load(Ordering::SeqCst), before + 1);
+                }
+            }
+        }
+        server.abort();
+    }
+
 }

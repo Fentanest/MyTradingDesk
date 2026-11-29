@@ -200,14 +200,6 @@
       "owner": "C1/N23",
       "purpose": "Contract.rules: contracts/order-response-contract.json rules는 공용 판정 불변식의 required schema 필드다. Contract::parse/부팅 검증(main.rs)에서 strict 역직렬화되므로 결정 의미·계약 형식 불변을 위해 유지한다.",
       "release_condition": "해당 공용 소비자가 배선돼 진단이 사라지면 이 정확 항목을 지운다. schema metadata 필드는 공용 계약 변경으로 제거되거나 provenance 소비가 연결된 때 함께 지운다."
-    },
-    {
-      "file": "src/order_execution_window.rs",
-      "symbol": "for_gateway",
-      "code": "dead_code",
-      "owner": "W8-b/C1",
-      "purpose": "RV-WTS-ORDER-SESSION-END/REPORT-A-r2.md 호출자 계약과 WTS-WATCHBOT-STALE-GUARD-sol.md B/C: gateway caller는 기존 TR/본문 정책으로 창을 산출해야 한다. 미연결 W8-b의 물리 입력 한계 배선에 쓰는 고정 C1 ABI이며 N23의 TR 선택을 복제하지 않는다.",
-      "release_condition": "해당 공용 소비자가 배선돼 진단이 사라지면 이 정확 항목을 지운다. schema metadata 필드는 공용 계약 변경으로 제거되거나 provenance 소비가 연결된 때 함께 지운다."
     }
   ]
 }

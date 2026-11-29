@@ -449,6 +449,7 @@ mod tests {
 pub(crate) fn for_gateway(
     root: &str,
     market: &str,
+    provider: &str,
     order: &Value,
     now: DateTime<Utc>,
 ) -> Result<ExecutionWindow> {
@@ -459,11 +460,23 @@ pub(crate) fn for_gateway(
                 .as_str()
                 .filter(|v| matches!(*v, "KRX" | "NXT" | "SOR"))
                 .unwrap_or("SOR");
-            (
-                "/uapi/domestic-stock/v1/trading/order-cash",
-                "TTTC0802U",
-                serde_json::json!({"ORD_DVSN":"00","EXCG_ID_DVSN_CD":venue}),
-            )
+            let active = |division, venue| {
+                resolve(root, "/uapi/domestic-stock/v1/trading/order-cash", "TTTC0802U",
+                    &serde_json::json!({"ORD_DVSN":division,"EXCG_ID_DVSN_CD":venue}), now)?
+                    .context("stock session window missing")
+            };
+            let regular = active("00", venue);
+            if matches!(provider, "kiwoom" | "ls") && matches!(venue, "KRX" | "SOR") {
+                // Go still selects the actual venue, order code and window.
+                // 61/81 are the only additional Go-approved KRX candidates.
+                let offhours = active("05", "KRX").or_else(|_| active("06", "KRX"));
+                return match (regular, offhours) {
+                    (Ok(a), Ok(b)) => Ok(if a.end_utc >= b.end_utc { a } else { b }),
+                    (result, Err(_)) => result,
+                    (Err(_), result @ Ok(_)) => result,
+                };
+            }
+            return regular;
         }
         "us" => {
             let exchange = raw["OVRS_EXCG_CD"]

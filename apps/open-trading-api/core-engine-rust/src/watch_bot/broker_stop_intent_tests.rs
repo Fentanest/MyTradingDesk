@@ -52,6 +52,8 @@ async fn child_is_durable_before_send_unknown_survives_restart_and_never_reposts
     ));
     std::fs::create_dir_all(&root).unwrap();
     let _cleanup = TestRoot(root.clone());
+    let _gateway_input = super::super::gateway::GatewayInputFixture::for_root(&root);
+    let at = super::super::gateway::GatewayInputFixture::at();
     let root_text = root.to_str().unwrap().to_string();
     let posts = Arc::new(AtomicUsize::new(0));
     let count = posts.clone();
@@ -60,7 +62,7 @@ async fn child_is_durable_before_send_unknown_survives_restart_and_never_reposts
         let count = count.clone();let persisted_root = persisted_root.clone();
         async move {
             if request.method() == Method::POST {
-                assert_eq!(request.uri().path(), "/api/domestic-stock/order/execute-prepared");
+                assert_eq!(request.uri().path(), "/internal/watch-bot/order");
                 // This assertion observes the real fsynced file before the fake
                 // gateway may acknowledge (or lose) a broker submission.
                 let job = read_job(&persisted_root);
@@ -70,7 +72,8 @@ async fn child_is_durable_before_send_unknown_survives_restart_and_never_reposts
                 assert_eq!(child.state, State::Pending);
                 assert_eq!((child.quantity, child.trigger_price, child.limit_price), (5, 95, 95));
                 let raw = axum::body::to_bytes(request.into_body(), 65536).await.unwrap();
-                let wire: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+                let envelope: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+                let wire = &envelope["order"];
                 assert_eq!(wire["stock_code"], "005930");
                 assert_eq!(wire["action"], "SELL");
                 assert_eq!(wire["quantity"], child.quantity);
@@ -162,7 +165,8 @@ async fn child_is_durable_before_send_unknown_survives_restart_and_never_reposts
         parent_intent_id: &parent_id,
     };
     let send = async {
-        let payload = super::super::gateway::submit_gateway_live_order(
+        let request_id = super::super::reconcile::new_attempt_id()?;
+        let payload = super::super::history::TEST_CANDLE_NOW.scope(at, super::super::gateway::submit_gateway_live_order(
             &root_text,
             &state.http,
             &base,
@@ -179,8 +183,8 @@ async fn child_is_durable_before_send_unknown_survives_restart_and_never_reposts
             95,
             None,
             None,
-        )
-        .await?;
+            super::super::gateway::GatewayOrderInput { request_id: &request_id, input_until: at.timestamp() + 1 },
+        )).await?;
         Ok((
             super::super::order_outcome::accepted_order_id(&payload).unwrap(),
             String::new(),

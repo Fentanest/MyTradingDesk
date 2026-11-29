@@ -954,6 +954,9 @@ impl WatchBotManager {
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .map(str::to_string);
+            if let Some(signal_key) = fill.signal_key.as_deref() {
+                super::approval::consume_candidate(&mut job.approval_candidates, signal_key);
+            }
         }
         super::model::broker_stop::record_exit_disposition(job, intent_id, None, current_revision);
         set_runtime_checkpoint(
@@ -996,6 +999,15 @@ impl WatchBotManager {
         mark_live_order_intent_unknown(&mut job.fills, intent_id, error)?;
         job.runtime.last_error = Some(error.to_string());
         let outcome = super::order_outcome::error_outcome(error);
+        if let Some(fill) = job.fills.iter().find(|fill| fill.client_intent_id.as_deref() == Some(intent_id)) {
+            if matches!(outcome, super::order_outcome::Outcome::NotSent | super::order_outcome::Outcome::Rejected(_)) {
+                for row in job.stocks.iter_mut().filter(|row| row.code.eq_ignore_ascii_case(&fill.stock_code)) {
+                    row.daily_buys.reserved_ids.remove(&fill.id);
+                }
+            } else if let Some(signal_key) = fill.signal_key.as_deref() {
+                super::approval::consume_candidate(&mut job.approval_candidates, signal_key);
+            }
+        }
         set_runtime_checkpoint(&mut job.runtime, super::order_outcome::status(&outcome), super::order_outcome::message(&outcome));
         super::model::broker_stop::record_exit_disposition(job, intent_id, Some(error), current_revision);
         let revision = touch_workspace_job(workspace, job_id)?;
