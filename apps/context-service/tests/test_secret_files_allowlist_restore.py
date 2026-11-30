@@ -6,7 +6,11 @@ import os
 
 import pytest
 
-from service.secret_files import CREDENTIAL_FILE_ALLOWLIST, SecretFileError, load_owner_secret_files
+from service.secret_files import (
+    CREDENTIAL_FILE_ALLOWLIST,
+    SecretFileError,
+    load_owner_secret_files,
+)
 
 
 def test_owner_secret_files_allowlist_is_exact_static_consumer_set():
