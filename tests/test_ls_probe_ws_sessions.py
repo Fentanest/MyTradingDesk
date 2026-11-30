@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -43,6 +44,8 @@ def peer(tmp_path):
                 self.connected = threading.Event()
                 self.full = False
                 self.lose_reserve_reply = False
+                self.reserve_persistence_failed = False
+                self.reset_after_ack = False
 
             @property
             def occupied(self):
@@ -117,6 +120,9 @@ def peer(tmp_path):
                     if action == "reserve" and state.lose_reserve_reply:
                         self.connection.shutdown(socket.SHUT_RDWR)
                         return
+                    if action == "reserve" and state.reserve_persistence_failed:
+                        self.deny("ws_session_persistence_unavailable", 503)
+                        return
                 self.respond(state.view())
 
             def do_GET(self):
@@ -152,6 +158,11 @@ def peer(tmp_path):
                         if message["header"]["tr_type"] == "3":
                             ack = json.dumps({"header": {"tr_cd": message["body"]["tr_cd"], "rsp_cd": "00000"}}).encode()
                             self.wfile.write(bytes([0x81, len(ack)]) + ack)
+                            if state.reset_after_ack:
+                                self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                                # Abort the TCP connection before HTTP-server teardown can send FIN.
+                                os.close(self.connection.detach())
+                                return
                 finally:
                     closed.set()
 
@@ -259,6 +270,28 @@ def test_lost_reserve_reply_is_fenced_without_dial(peer):
     with tool(peer, PROBE) as proc:
         assert "coordinator_transport_error" in finish(proc, ok=False)
     assert [event for event, _ in peer.events] == ["status", "start", "reserve", "release"]
+    assert peer.occupied == 0
+
+
+def test_reserve_persistence_error_with_snapshot_is_fenced_without_dial(peer):
+    peer.reserve_persistence_failed = True
+    with tool(peer, PROBE) as proc:
+        stderr = finish(proc, ok=False)
+    assert "ws_session_persistence_unavailable (HTTP 503)" in stderr
+    assert "occupied/limit=1/3" in stderr
+    assert [event for event, _ in peer.events] == ["status", "start", "reserve", "release"]
+    reserve, release = [q for _, q in peer.events[-2:]]
+    assert release == {**reserve, "action": "release", "close_completed": True}
+    assert peer.occupied == 0
+
+
+def test_tcp_reset_preserves_original_read_error_and_returns_slot(peer):
+    peer.reset_after_ack = True
+    with tool(peer, INVESTOR, "--minutes", "1", "--no-control", "--key", "UBT:U301") as proc:
+        stderr = finish(proc, ok=False)
+    assert "ConnectionResetError" in stderr
+    assert [event for event, _ in peer.events] == ["status", "start", "reserve", "ws-token", "connect", "release"]
+    assert peer.events[-1][1]["close_completed"] is True
     assert peer.occupied == 0
 
 

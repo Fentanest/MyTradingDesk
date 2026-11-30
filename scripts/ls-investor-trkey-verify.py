@@ -335,10 +335,13 @@ def observe(ws, token, targets, args):
         # ---- 해제 (tr_type 4)
         if not ws.closed:
             for t in registered:
-                ws.send_text(json.dumps({
-                    "header": {"token": token, "tr_type": "4"},
-                    "body": {"tr_cd": t.tr_cd, "tr_key": t.tr_key},
-                }))
+                try:
+                    ws.send_text(json.dumps({
+                        "header": {"token": token, "tr_type": "4"},
+                        "body": {"tr_cd": t.tr_cd, "tr_key": t.tr_key},
+                    }))
+                except OSError:
+                    break
                 time.sleep(0.03)
 
 

@@ -214,6 +214,20 @@ class Coordinator:
         )
 
 
+_RESERVATION_NOT_GRANTED = frozenset({
+    "ws_session_capacity_unavailable",
+    "owner_unconfirmed",
+    "owner_boot_mismatch",
+    "socket_close_unconfirmed",
+    "stale_socket_revision",
+    "socket_revision_already_closed",
+    "invalid_socket_slot",
+    "invalid_process_boot_id",
+    "unsupported_ws_session_contract",
+    "coordinator_unavailable",
+})
+
+
 class WSSessionManager:
     """Own one manual tool boot and its monotonically increasing slot revisions."""
 
@@ -277,9 +291,12 @@ class WSSessionManager:
             ):
                 raise WSSessionError(None, "reservation_unconfirmed", view if isinstance(view, dict) else None)
         except (WSSessionError, KeyboardInterrupt) as exc:
-            # A coordinator rejection carries the durable snapshot. A lost
-            # reply may have committed, so fence its revision before any dial.
-            if not isinstance(exc, WSSessionError) or exc.status is None or exc.snapshot is None:
+            # A snapshot alone cannot establish that a failed reserve did not commit.
+            not_granted = (
+                isinstance(exc, WSSessionError) and exc.status is not None and exc.snapshot is not None
+                and exc.code in _RESERVATION_NOT_GRANTED
+            )
+            if not not_granted:
                 self.release(slot, revision)
             raise
         return revision

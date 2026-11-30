@@ -165,7 +165,11 @@ class WSClient:
     def close(self):
         try:
             if self.upgraded and not self.closed:
-                self._send_frame(0x8, b"")
+                try:
+                    self._send_frame(0x8, b"")
+                except OSError:
+                    # A peer that already dropped TCP cannot receive the courtesy close.
+                    pass
         finally:
             if self.sock is not None:
                 self.sock.close()
