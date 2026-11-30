@@ -65,6 +65,16 @@ async fn order_input_kis_us_signed_roundtrip_physical_boundaries() {
                     raw_base64: base64::engine::general_purpose::STANDARD.encode(&raw),
                     signature,
                 };
+                for purpose in ["dependent_stop_cancel", "stop_restore"] {
+                    let mut other = frame.clone();
+                    other["input_validity_reason"] = purpose.into();
+                    let bytes = serde_json::to_vec(&other).unwrap();
+                    let other_proof = crate::order_execution_window::roundtrip::Proof {
+                        raw_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                        signature: crate::order_execution_window::sign_gateway_order_input(&bytes).unwrap(),
+                    };
+                    assert!(crate::order_execution_window::roundtrip::authenticate(&other_proof, now).is_err());
+                }
                 let mut body = order.clone();
                 let map = body.as_object_mut().unwrap();
                 map.remove("ord_dv");
@@ -203,4 +213,58 @@ async fn order_input_loopback_fixture_rejects_non_loopback_before_request() {
     )
     .await;
     assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn kis_dependent_cancel_rechecks_after_durable_egress() {
+    let now = chrono::DateTime::parse_from_rfc3339("2026-10-06T10:00:00+09:00")
+        .unwrap().with_timezone(&chrono::Utc);
+    let clock = Arc::new(AtomicI64::new(now.timestamp()));
+    let posts = Arc::new(AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let requests = posts.clone();
+    let router = axum::Router::new().fallback(move |r: axum::extract::Request| {
+        let requests = requests.clone();
+        async move {
+            if r.uri().path() == "/uapi/hashkey" {
+                return axum::Json(serde_json::json!({"HASH":"fixture"}));
+            }
+            assert_eq!(r.uri().path(), cancel_path());
+            requests.fetch_add(1, Ordering::SeqCst);
+            axum::Json(serde_json::json!({"rt_cd":"0","output":{"ODNO":"0000000017"}}))
+        }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let reader = clock.clone();
+    let transport = OrderTransport {
+        client: reqwest::Client::builder().no_proxy().build().unwrap(),
+        base: format!("http://{addr}"),
+        now: Arc::new(move || chrono::DateTime::from_timestamp(reader.load(Ordering::SeqCst), 0).unwrap()),
+        policy: crate::n18_order_guard::Policy::parse(include_bytes!("../../contracts/temporary-order-policy.json")),
+    };
+    let creds = Credentials {app_key:"fixture".into(), app_sec:"fixture".into(), access_token:"fixture".into()};
+    let request = CancelRequest {
+        _mode:"prod".into(), account:"fixture".into(), product_code:"01".into(),
+        krx_fwdg_ord_orgno:"06010".into(), orgn_odno:"0000000016".into(),
+        excg_id:"KRX".into(), ord_dvsn:kis_stop_ord_dvsn(), rvse_cncl_dvsn_cd:"02".into(),
+        qty_all_ord_yn:"Y".into(), qty:0, price:0,
+    };
+    let body = cancel_body(&request).unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let result = transport.submit_with_admission(
+        &client, &creds, cancel_path(), cancel_tr_id(Mode::Prod), &body,
+        OrderAdmission {
+            window: Some(crate::n18_order_guard::ExecutionWindow::dependent_stop_cancel(now.timestamp()+1)),
+            persist_attempt: Some(Box::pin(async {
+                clock.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })),
+        },
+    ).await.unwrap_err();
+    assert_eq!(result.downcast_ref::<crate::n18_order_guard::Denial>().unwrap().code, "order_input_expired");
+    assert_eq!(posts.load(Ordering::SeqCst), 0);
+    transport.submit(&client, &creds, cancel_path(), cancel_tr_id(Mode::Prod), &body, None).await.unwrap();
+    assert_eq!(posts.load(Ordering::SeqCst), 1);
+    server.abort();
 }

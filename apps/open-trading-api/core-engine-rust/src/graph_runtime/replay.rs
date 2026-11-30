@@ -25,6 +25,7 @@ pub struct ExecutePreviewOutcome {
     pub simulated_orders: usize,
     pub position_open: bool,
     pub position_state: Option<String>,
+    pub forming_warning: Option<&'static str>,
 }
 
 fn apply_execute_fill(
@@ -74,7 +75,7 @@ pub fn replay_execute_preview_with_context(
     candles: &[Candle],
     series_context: Option<&RuntimeSeriesContext>,
 ) -> Result<ExecutePreviewOutcome, String> {
-    replay_execute_preview_with_visibility(plan, symbol, candles, series_context, None)
+    replay_execute_preview_with_visibility(plan, symbol, candles, series_context, None, None)
 }
 
 pub(crate) fn replay_execute_preview_with_visibility(
@@ -83,6 +84,7 @@ pub(crate) fn replay_execute_preview_with_visibility(
     candles: &[Candle],
     series_context: Option<&RuntimeSeriesContext>,
     visibility: Option<(&[Candle], &RuntimeSeriesContext)>,
+    forming: Option<&crate::watch_bot::history::PreviewFormingRows>,
 ) -> Result<ExecutePreviewOutcome, String> {
     let mut row = WatchBotStockRuntime {
         code: symbol.to_string(),
@@ -92,7 +94,7 @@ pub(crate) fn replay_execute_preview_with_visibility(
     };
     seed_graph_state_defaults(&mut row, &plan.state_defaults);
 
-    let mut last_signal = RuntimeGraphSignal {
+    let hold = || RuntimeGraphSignal {
         action: Action::Hold,
         size: GraphOrderSize::Full,
         position_adjustment: false,
@@ -100,6 +102,11 @@ pub(crate) fn replay_execute_preview_with_visibility(
         immediate_state_updates: Default::default(),
         post_fill_state_updates: Default::default(),
     };
+    let mut last_signal = hold();
+    let mut forming_warning = None;
+    let forming_refs = visibility.map(|(_, context)| {
+        crate::watch_bot::history::forming_references(plan, &context.base_timeframe)
+    }).unwrap_or_default();
     let mut simulated_orders = 0_usize;
     // Every prefix-stable indicator series is computed once over the
     // full candle range up front; only prefix-dependent aliases (divergence
@@ -131,10 +138,24 @@ pub(crate) fn replay_execute_preview_with_visibility(
 
         let signal = if let (Some(original), Some((decisions, visible))) = (series_context, visibility) {
             let decisions = &decisions[..=index];
-            let cache = indicator_cache.for_visible_prefix(
-                plan, history, Some(original), Some(ReplayAlignment { context: visible, base: decisions, output: decisions }),
-            );
-            evaluate_graph_plan_with_visibility(plan, &row, decisions, (history, original), visible, cache)?
+            if !forming_refs.is_empty() {
+                let partials = forming_refs.iter().map(|reference| {
+                    Some((reference, forming?.get(reference)?.get(index)?.as_ref()?))
+                }).collect::<Option<Vec<_>>>();
+                let Some(partials) = partials else {
+                    let warning = "과거 형성 봉을 재현할 하위 봉이 없습니다";
+                    forming_warning = Some(warning);
+                    last_signal = hold();
+                    last_signal.reason = warning.into();
+                    continue;
+                };
+                evaluate_forming_preview(plan, &row, history, decisions, original, visible, &partials)?
+            } else {
+                let cache = indicator_cache.for_visible_prefix(
+                    plan, history, Some(original), Some(ReplayAlignment { context: visible, base: decisions, output: decisions }),
+                );
+                evaluate_graph_plan_with_visibility(plan, &row, decisions, (history, original), visible, cache)?
+            }
         } else {
             evaluate_graph_plan_with_prepared_cache(
                 plan, &row, history, series_context, &std::collections::BTreeMap::new(),
@@ -162,7 +183,42 @@ pub(crate) fn replay_execute_preview_with_visibility(
         simulated_orders,
         position_open: row.strategy_qty.unwrap_or_default() > 0,
         position_state,
+        forming_warning,
     })
+}
+
+fn evaluate_forming_preview(
+    plan: &RuntimeGraphPlan, row: &WatchBotStockRuntime, history: &[Candle], decisions: &[Candle],
+    original: &RuntimeSeriesContext, visible: &RuntimeSeriesContext,
+    partials: &[(&super::model::RuntimeSeriesRef, &Candle)],
+) -> Result<RuntimeGraphSignal, String> {
+    let mut original = original.clone();
+    let mut visible = visible.clone();
+    let mut history = history.to_vec();
+    let mut decisions = decisions.to_vec();
+    let at = decisions.last().expect("preview decision prefix").ts;
+    let primary = super::model::RuntimeSeriesRef::new("self", &original.base_timeframe);
+    let mut aligned;
+    let plan = if let Some((_, partial)) = partials.iter().find(|(reference, _)| **reference == primary) {
+        aligned = plan.clone();
+        let closed = history.len();
+        history.push(**partial);
+        decisions.push(Candle { ts: at, ..**partial });
+        crate::watch_bot::history::align_primary_condition_cursors(&mut aligned, &original.base_timeframe, &history, closed);
+        &aligned
+    } else { plan };
+    for &(reference, partial) in partials.iter().filter(|(reference, _)| **reference != primary) {
+        let axis = visible.series.entry(reference.clone()).or_default();
+        axis.truncate(axis.partition_point(|bar| bar.ts <= at));
+        let values = original.series.entry(reference.clone()).or_default();
+        values.truncate(axis.len());
+        values.push(*partial);
+        axis.push(Candle { ts: at, ..*partial });
+    }
+    let alignment = ReplayAlignment { context: &visible, base: &decisions, output: &decisions };
+    let mut cache = build_replay_indicator_cache_with_visibility(plan, &history, Some(&original), Some(alignment));
+    let cache = cache.for_visible_prefix(plan, &history, Some(&original), Some(alignment));
+    evaluate_graph_plan_with_visibility(plan, row, &decisions, (&history, &original), &visible, cache)
 }
 
 #[cfg(test)]

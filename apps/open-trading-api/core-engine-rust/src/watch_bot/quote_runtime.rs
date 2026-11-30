@@ -33,6 +33,8 @@ pub(super) struct QuoteSourceSpec {
     pub(super) session: String,
     pub(super) gateway_market: Option<String>,
     pub(super) signal_timeframe: String,
+    quotes: bool,
+    continuity: bool,
 }
 
 pub(super) struct QuoteSourceTask {
@@ -77,22 +79,35 @@ pub(super) fn source_refresh_interval() -> std::time::Duration {
     std::time::Duration::from_secs(QUOTE_SOURCE_REFRESH_SECONDS)
 }
 
+pub(super) fn uses_minute_wakeups(config: &WatchBotJobConfig, runtime: &ResolvedJobRuntime) -> bool {
+    let ResolvedJobRuntime::Graph(plan) = runtime else { return false; };
+    if config.dry_run || !plan.entrypoints.iter().any(|entrypoint| entrypoint.trigger == "bar_close") {
+        return false;
+    }
+    let timeframe = crate::normalize_signal_timeframe(&config.signal_timeframe);
+    let own_minutes = crate::candle_time::minute_ncnt(&timeframe).is_some()
+        || crate::graph_runtime::model::collect_indicator_series_refs(plan, &timeframe).iter()
+            .any(|series| series.target == "self" && crate::candle_time::minute_ncnt(&series.timeframe).is_some());
+    own_minutes && resolve_job_money(&config.stocks).is_ok_and(|money| {
+        config.stocks.iter().any(|stock| {
+            super::realtime_demand::confirmed_listing(&stock.exchange, &stock.exchange_name, !money.is_us()).is_some()
+        })
+    })
+}
+
 pub(super) async fn resolve_quote_source_spec(
     state: &EngineState,
     snapshot: &WatchBotPersistedJob,
 ) -> Result<Option<QuoteSourceSpec>, String> {
     let runtime = resolve_job_runtime(state, &snapshot.config)?;
-    let ResolvedJobRuntime::Graph(plan) = runtime else {
-        return Ok(None);
-    };
-    if !plan
-        .entrypoints
-        .iter()
-        .any(|entrypoint| entrypoint.trigger == "quote_tick")
-    {
+    let signal_timeframe = crate::normalize_signal_timeframe(&snapshot.config.signal_timeframe);
+    let quotes = matches!(&runtime, ResolvedJobRuntime::Graph(plan)
+        if plan.entrypoints.iter().any(|entrypoint| entrypoint.trigger == "quote_tick"));
+    let continuity = uses_minute_wakeups(&snapshot.config, &runtime);
+    if !quotes && !continuity {
         return Ok(None);
     }
-    if snapshot.config.dry_run {
+    if quotes && snapshot.config.dry_run {
         return Err("모의 작업은 실시간 시세 사건을 받지 않음".to_string());
     }
 
@@ -116,9 +131,8 @@ pub(super) async fn resolve_quote_source_spec(
             .to_string(),
         )
     };
-    let signal_timeframe = crate::normalize_signal_timeframe(&snapshot.config.signal_timeframe);
     let signature = format!(
-        "{}|{}|{}|{}",
+        "{}|{}|{}|{}|{quotes}|{continuity}",
         market,
         session,
         signal_timeframe,
@@ -131,6 +145,8 @@ pub(super) async fn resolve_quote_source_spec(
         session,
         gateway_market,
         signal_timeframe,
+        quotes,
+        continuity,
     }))
 }
 
@@ -239,6 +255,7 @@ async fn run_quote_source_connection(
         mode,
         &spec.codes,
         spec.gateway_market.as_deref(),
+        spec.continuity,
     )
     .await?;
     let allowed_codes = spec.codes.iter().cloned().collect::<HashSet<_>>();
@@ -257,7 +274,7 @@ async fn run_quote_source_connection(
             match parse_sse_frame(&frame)? {
                 SseFrame::Comment | SseFrame::Heartbeat => {}
                 SseFrame::Axis(axis) => {
-                    validate_axis(&axis, spec)?;
+                    if spec.quotes { validate_axis(&axis, spec)?; }
                     axis_proven = true;
                     let _ = manager
                         .set_event_source_status(
@@ -273,7 +290,18 @@ async fn run_quote_source_connection(
                         )
                         .await;
                 }
+                SseFrame::Boundary(end) if spec.continuity && axis_proven => {
+                    for code in &spec.codes {
+                        if let Some(event) = super::event_runtime::continuity_wakeup(
+                            super::event_runtime::MINUTE_WAKEUP, &spec.market, &spec.session, code, end, Utc::now(),
+                        ) {
+                            manager.publish_runtime_event(user_id, mode, workspace_kind, job_id, event).await?;
+                        }
+                    }
+                }
+                SseFrame::Boundary(_) => {}
                 SseFrame::Tick(tick) => {
+                    if !spec.quotes { continue; }
                     if !axis_proven {
                         return Err("gateway tick arrived before axis proof".to_string());
                     }
@@ -346,6 +374,7 @@ enum SseFrame {
     Heartbeat,
     Axis(GatewaySseAxis),
     Tick(Box<GatewayRealtimeTick>),
+    Boundary(i64),
 }
 
 #[derive(Debug, Deserialize)]
@@ -422,6 +451,12 @@ fn parse_sse_frame(frame: &[u8]) -> Result<SseFrame, String> {
             .map(SseFrame::Axis)
             .map_err(|err| format!("gateway axis JSON is invalid: {err}")),
         "hb" => Ok(SseFrame::Heartbeat),
+        "candle_boundary" => {
+            #[derive(Deserialize)]
+            struct Wakeup { minute_end_utc: i64 }
+            serde_json::from_str::<Wakeup>(&payload).map(|event| SseFrame::Boundary(event.minute_end_utc))
+                .map_err(|err| format!("gateway candle boundary JSON is invalid: {err}"))
+        }
         other => Err(format!("unexpected gateway SSE event: {other}")),
     }
 }
@@ -879,6 +914,65 @@ impl WatchBotManager {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn only_eligible_jobs_connect_and_quote_only_keeps_its_existing_stream() {
+        use serde_json::json;
+
+        let requests = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let app = axum::Router::new().route("/api/markets/realtime/stream", axum::routing::get({
+            let requests = requests.clone();
+            move |uri: axum::http::Uri| {
+                let requests = requests.clone();
+                async move {
+                    requests.lock().await.push(uri.query().unwrap().to_string());
+                    ([("content-type", "text/event-stream")],
+                        "event: axis\ndata: {\"bus_venue\":\"krx\",\"requested_venue\":\"krx\",\"serving\":true}\n\n")
+                }
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let root = std::env::temp_dir().join(format!("minute-stream-{}-{}",
+            std::process::id(), Utc::now().timestamp_nanos_opt().unwrap()));
+        let strategies = root.join("shared/strategies");
+        std::fs::create_dir_all(&strategies).unwrap();
+        std::fs::write(strategies.join("fixture_legacy.kis.yaml"),
+            "version: '1.2'\nmetadata:\n  name: fixture\nstrategy:\n  id: fixture_legacy\n").unwrap();
+        let state = crate::series_fetch::tests::n7f_test_state(&root, &base);
+
+        for (trigger, timeframe, dry_run, listing, want_connection) in [
+            ("legacy", "1m", false, "KOSPI", None),
+            ("bar_close", "1m", true, "KOSPI", None),
+            ("bar_close", "1m", false, "", None),
+            ("bar_close", "1d", false, "KOSPI", None),
+            ("quote_tick", "1m", false, "KOSPI", Some(false)),
+            ("bar_close", "1m", false, "KOSPI", Some(true)),
+        ] {
+            let builder = (trigger != "legacy").then(|| json!({"algorithm":{"graph":{
+                "entryTrigger":trigger,"nodes":[{"id":"start","kind":"trigger","data":{"trigger":trigger}},
+                {"id":"sell","kind":"action","data":{"action":"sell"}}],
+                "edges":[{"source":"start","target":"sell"}]}}}));
+            let job: WatchBotPersistedJob = serde_json::from_value(json!({"config":{
+                "id":trigger,"name":"fixture","strategy_id":"fixture_legacy","strategy_name":"fixture",
+                "dry_run":dry_run,"signal_timeframe":timeframe,"market_session":"J","builder_state":builder,
+                "stocks":[{"code":"005930","exchange_name":listing}]}})).unwrap();
+            if trigger == "legacy" {
+                assert!(matches!(resolve_job_runtime(&state, &job.config).unwrap(), ResolvedJobRuntime::Legacy { .. }));
+            }
+            let spec = resolve_quote_source_spec(&state, &job).await.unwrap();
+            assert_eq!(spec.as_ref().map(|spec| spec.continuity), want_connection,
+                "{trigger} / {timeframe} / dry={dry_run} / {listing}");
+            if let Some(spec) = spec {
+                run_quote_source_connection(&state.watch_bot, &state, "fixture", "prod",
+                    WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER, &job.config.id, &spec, 0).await.unwrap();
+            }
+        }
+        assert_eq!(*requests.lock().await, ["codes=005930&market=krx", "codes=005930&market=krx&continuity=1"]);
+        server.abort();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     fn spec(market: &str, session: &str, timeframe: &str) -> QuoteSourceSpec {
         let gateway_market = if market == "kr" {
             Some(
@@ -900,6 +994,8 @@ mod tests {
             session: session.to_string(),
             gateway_market,
             signal_timeframe: timeframe.to_string(),
+            quotes: true,
+            continuity: false,
         }
     }
 

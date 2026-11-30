@@ -1,13 +1,51 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
 )
+
+func kisStopPages(ctx context.Context, d *Deps, scope stopScope, history bool, venue string) ([][]byte, error) {
+	if d.Auth == nil || d.KIS == nil || d.Auth.Config() == nil {
+		return nil, errors.New("KIS execution account unavailable")
+	}
+	account, product := acctNumbers(d.Auth.Config(), "prod")
+	if err := validateConfiguredAccount("prod", account, product); err != nil || account != scope.Account {
+		return nil, errors.New("KIS execution account mismatch")
+	}
+	path, tr := "/uapi/domestic-stock/v1/trading/inquire-psbl-rvsecncl", "TTTC0084R"
+	params := map[string]string{
+		"CANO": account, "ACNT_PRDT_CD": product, "CTX_AREA_FK100": "", "CTX_AREA_NK100": "",
+		"INQR_DVSN_1": "0", "INQR_DVSN_2": "1",
+	}
+	if history {
+		if venue != "KRX" && venue != "NXT" && venue != "SOR" {
+			return nil, errors.New("KIS stop history exchange unavailable")
+		}
+		path, tr = "/uapi/domestic-stock/v1/trading/inquire-daily-ccld", "TTTC0081R"
+		params = kisDailyCcldParams(account, product, scope.TradingDate, scope.TradingDate, "00")
+		params["EXCG_ID_DVSN_CD"] = venue
+	}
+	pages, end, err := kisAccountPages(ctx, d, scope.User, "prod", path, tr, params,
+		"CTX_AREA_FK100", "CTX_AREA_NK100", "ctx_area_fk100", "ctx_area_nk100")
+	raw := make([][]byte, 0, len(pages))
+	for _, page := range pages {
+		raw = append(raw, page.raw)
+	}
+	if err != nil {
+		return raw, err
+	}
+	if end != "final" {
+		return raw, errors.New("KIS stop query incomplete: " + end)
+	}
+	return raw, nil
+}
 
 // kisBroker is the default AccountBroker: KIS via the Rust core-engine for
 // order placement/cancel, and KIS REST (through d.KIS) for account reads. This

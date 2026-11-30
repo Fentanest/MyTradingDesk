@@ -72,6 +72,7 @@ pub(super) fn persist_received(root: &str, request: &Request, batch: &provider::
     let path = dir.join(format!("{}.json", request.key.file_id()?));
     let previous = load_request(&path, request)?;
     let first_supplied_ts = previous.as_ref().and_then(|s| s.first_supplied_ts);
+    let mut received_at = previous.as_ref().map(|s| s.received_at.clone()).unwrap_or_default();
     let mut bars = previous.map(|s| s.bars.into_iter().map(|c| (c.ts, c)).collect::<BTreeMap<_, _>>())
         .unwrap_or_default();
     bars.extend(normalized.bars.iter().map(|(ts,c)|(*ts,*c)));
@@ -85,8 +86,11 @@ pub(super) fn persist_received(root: &str, request: &Request, batch: &provider::
     }
     if bars.len() > MAX_BARS { bars.drain(..bars.len() - MAX_BARS); }
     if !bars.is_empty() {
+        for ts in normalized.bars.keys() { received_at.remove(ts); }
+        received_at.extend(normalized.row_received);
+        received_at.retain(|ts, _| bars.binary_search_by_key(ts, |c| c.ts).is_ok());
         save(&dir, &path, &Saved { key: request.key.clone(), bars: bars.clone(),
-            pending_before: pending, covered_from: None, first_supplied_ts, krx_finality_version: 0, received_at: BTreeMap::new(), })?;
+            pending_before: pending, covered_from: None, first_supplied_ts, krx_finality_version: 0, received_at, })?;
     }
     Ok(bars)
 }
@@ -169,7 +173,8 @@ impl Acquisition {
             let mut official = batch.clone();
             provider::normalize(&self.root, &self.request, &mut official)?;
             response.bars = official.bars.into_values()
-                .map(|c| observed_bar(&self.request, c)).collect::<Result<_>>()?;
+                .map(|c| observed_bar_received(&self.request, c, official.row_received.get(&c.ts).copied()))
+                .collect::<Result<_>>()?;
         }
         let rows = if self.request.key.timeframe == "1m" {
             batch.bars.into_values().filter(|c| valid_bar(c) && c.ts < before
@@ -226,7 +231,9 @@ impl Acquisition {
                             Ok(Some(saved)) => for c in saved.bars {
                                 if provider::bar_date(&self.request.key, c.ts).is_ok_and(|d|
                                     (self.request.from..=self.request.to).contains(&d)) {
-                                    if let Ok(bar) = observed_bar(&self.request, c) { bars.insert(c.ts, bar); }
+                                    if let Ok(bar) = observed_bar_received(&self.request, c, saved.received_at.get(&c.ts).copied()) {
+                                        bars.insert(c.ts, bar);
+                                    }
                                 }
                             },
                             Err(error) => tracing::warn!(%error, "partial history reload failed"),
@@ -419,7 +426,8 @@ pub(super) fn received_after_expiry(root: &str, request: &Request) -> Result<Res
     if let Some(saved) = load_request(&path, request)? {
         response.bars = saved.bars.into_iter().filter(|c|
             c.ts <= request.as_of.timestamp() && provider::bar_date(&request.key, c.ts).is_ok_and(|d| (request.from..=request.to).contains(&d)))
-            .map(|c| observed_bar(request, c)).collect::<Result<_>>()?;
+            .map(|c| observed_bar_received(request, c, saved.received_at.get(&c.ts).copied()))
+            .collect::<Result<_>>()?;
     }
     Ok(response)
 }

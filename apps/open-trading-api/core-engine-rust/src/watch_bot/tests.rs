@@ -762,6 +762,9 @@ fn live_fill_reconciliation_rebuilds_strategy_ledger_from_actual_history() {
     let settings = super::cost_schedule::JobCostPolicy::explicit(0.1, 0.2, 0.0);
     let mut fills = vec![WatchBotFill {
         broker_stop_intent: None,
+        is_broker_stop_ledger: false,
+        parent_stop_order_id: None,
+        cancel_operation_id: None,
         buy_slot: None,
         id: "fill-live".to_string(),
         timestamp: now_rfc3339(),
@@ -1231,7 +1234,12 @@ fn completed_signal_candles_excludes_in_progress_latest_bar() {
         crate::candle::Candle::new(ts(2026, 6, 5, 9, 10), 11.5, 13.0, 11.0, 12.5, 140.0),
     ];
 
-    let completed = completed_signal_candles(&candles);
+    use crate::candle_expectations::PeriodState::{Closed, Forming};
+    let rows = candles.iter().copied().zip([Closed, Closed, Forming]).map(|(candle, state)| {
+        crate::history_cache::Bar { candle, state, settlement_at: candle.ts + 300,
+            bar_observed_at: None, current_bar: state == Forming, provider_received: false }
+    }).collect();
+    let (completed, _) = history::observed_history_rows(rows, false);
     assert_eq!(completed.len(), 2);
     assert_eq!(completed[0].ts, candles[0].ts);
     assert_eq!(completed[1].ts, candles[1].ts);

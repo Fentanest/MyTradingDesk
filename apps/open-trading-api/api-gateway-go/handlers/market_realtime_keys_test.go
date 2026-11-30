@@ -293,3 +293,21 @@ func TestP3JPublicRegistrationSlots(t *testing.T) {
 		t.Fatalf("public key slots: %d %s", status, raw)
 	}
 }
+
+func TestRealtimeKeysExposeBotDemandStateAndTupleLists(t *testing.T) {
+	app, _ := realtimeKeysApp(t, map[string]string{
+		"keys": realtimeKeysFixture, "bot_demand_state": "session_axis_unavailable", "bot_demand_error": "1 required tuple(s)",
+		"demand_unserved_tuples": `[{"reason":"session_axis_unavailable","tuple":{"market":"kr","symbol":"005930","market_session":"nx"}}]`,
+		"demand_overflow_tuples": `not json`,
+	}, "")
+	status, body := realtimeRequest(t, app, http.MethodGet, "/api/markets/realtime/keys", "")
+	demand, _ := body["demand"].(map[string]any)
+	unserved, _ := demand["demand_unserved_tuples"].([]any)
+	if status != http.StatusOK || demand["bot_demand_state"] != "session_axis_unavailable" || demand["bot_demand_error"] == nil ||
+		len(unserved) != 1 {
+		t.Fatalf("status=%d demand=%v", status, demand)
+	}
+	if _, present := demand["demand_overflow_tuples"]; present {
+		t.Fatal("a non-JSON tuple list must be left out, not sent as text")
+	}
+}

@@ -666,7 +666,7 @@ pub(super) fn load_before(
     key: &Key,
     from: NaiveDate,
     count: usize,
-) -> Result<Vec<Candle>> {
+) -> Result<Vec<(Candle, Option<DateTime<Utc>>)>> {
     let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = directory(root, key)?;
     let Some(index) = recoverable_index(root, &dir, key)? else {
@@ -698,7 +698,8 @@ pub(super) fn load_before(
                 .into_iter()
                 .rev()
                 .filter(|c| provider::bar_date(key, c.ts).is_ok_and(|d| d < from))
-                .take(count - before.len()),
+                .take(count - before.len())
+                .map(|c| (c, part.received_at.get(&c.ts).copied())),
         );
         if before.len() == count {
             break;
@@ -1008,9 +1009,7 @@ fn write_with_limit(
         for row in &rows {
             // Replacing a row without its actual clock must remove older proof.
             received_at.remove(&row.ts);
-            if finality::applies(&r.key) {
-                if let Some(at) = batch.received_at { received_at.insert(row.ts, at); }
-            }
+            if let Some(at) = batch.row_received.get(&row.ts) { received_at.insert(row.ts, *at); }
         }
         bars.extend(rows.into_iter().map(|c| (c.ts, c)));
         let mut obs = old.and_then(|p| p.observation);

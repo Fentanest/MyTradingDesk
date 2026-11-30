@@ -26,6 +26,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -79,6 +80,9 @@ type demandInputs struct {
 	botLive       map[string]bool      // subscription identity -> live
 	pins          map[string]string    // user moves: identity -> ls:<n> (F1 A1)
 	desk          map[string]time.Time // lowest-priority, expiring desk demand
+	// v2 is the schema-2 bot demand, one row per subscription identity at its
+	// highest tier (nil = schema 1: the legacy live/watchlist/dry ordering).
+	v2 []demandRow
 }
 
 func (in demandInputs) signature() string {
@@ -108,6 +112,12 @@ func (in demandInputs) signature() string {
 	}
 	sort.Strings(desk)
 	parts = append(parts, "desk="+strings.Join(desk, ","))
+	rows := make([]string, 0, len(in.v2))
+	for _, row := range in.v2 {
+		rows = append(rows, row.tuple().String())
+	}
+	sort.Strings(rows)
+	parts = append(parts, "v2="+strings.Join(rows, ","))
 	return strings.Join(parts, "|")
 }
 
@@ -177,37 +187,110 @@ func LoadDomesticWatchlistCodes(root string) []string {
 	return out
 }
 
+// Demand tiers of schema 2, highest priority first.
+const (
+	tierLiveRequired       = "live_required"
+	tierDryRequired        = "dry_required"
+	tierWatchlist          = "watchlist"
+	tierNonRequiredHolding = "non_required_holding"
+)
+
+var demandTierOrder = []string{tierLiveRequired, tierDryRequired, tierWatchlist, tierNonRequiredHolding}
+
+func demandTierRank(tier string) int {
+	for rank, name := range demandTierOrder {
+		if name == tier {
+			return rank
+		}
+	}
+	return -1
+}
+
+// demandTuple is the schema-2 demand identity
+// (market, confirmed_listing, symbol, market_session, tier). Listing and
+// session are empty only on non-required rows that did not state them.
+type demandTuple struct {
+	Market  string `json:"market"`
+	Listing string `json:"confirmed_listing,omitempty"`
+	Symbol  string `json:"symbol"`
+	Session string `json:"market_session,omitempty"`
+	Tier    string `json:"tier"`
+}
+
+func (t demandTuple) String() string {
+	return strings.Join([]string{t.Market, t.Listing, t.Symbol, t.Session, t.Tier}, "/")
+}
+
+// demandRow is one subscription identity of a schema-2 demand file.
+type demandRow struct {
+	ID    string // kr:CODE | us:TICKER, the identity pins/live/overflow use
+	Entry string // CODE, or EXCH:SYMBOL for the US lookup
+	Tuple demandTuple
+}
+
+func (r demandRow) tuple() demandTuple { return r.Tuple }
+
+// botDemand is one parsed bot demand file.
+type botDemand struct {
+	Domestic []string
+	Overseas []string
+	Live     map[string]bool
+	V2       []demandRow // schema 2 only
+}
+
 // botDemandFile is written by core-engine (watch_bot demand export). The feed
 // cannot read the job store: its only mount is data/shared, read-only.
 type botDemandFile struct {
-	SchemaVersion int `json:"schema_version"`
+	SchemaVersion int    `json:"schema_version"`
+	Status        string `json:"status"`
 	Symbols       []struct {
 		Market   string `json:"market"`
 		Code     string `json:"code"`
 		Exchange string `json:"exchange"`
 		Symbol   string `json:"symbol"`
 		Live     bool   `json:"live"`
+		// schema 2
+		Tier             string `json:"tier"`
+		ConfirmedListing string `json:"confirmed_listing"`
+		MarketSession    string `json:"market_session"`
 	} `json:"symbols"`
 }
 
-// LoadBotDemand returns domestic codes, overseas EXCH:SYMBOL entries and the
-// live flags keyed by the same strings. A missing or malformed file is an empty
-// demand, never an error: the watchlist must keep streaming. Universe codes
-// ("@...") are skipped — they are being removed and never expand here.
-func LoadBotDemand(path string) (domestic, overseas []string, live map[string]bool) {
-	live = map[string]bool{}
+var usListingExchange = map[string]string{"us-nasdaq": "NAS", "us-nyse": "NYS", "us-amex": "AMS"}
+
+// ReadBotDemand parses the bot demand file. Every way the file cannot be
+// trusted — missing or unreadable, malformed, unknown schema, core's explicit
+// `unavailable` status, an invalid required axis or tier — is an error, never
+// an empty demand: only a valid file with `symbols: []` releases the bot's
+// subscriptions. Universe codes ("@...") are skipped; they are being removed
+// and never expand here.
+func ReadBotDemand(path string) (botDemand, error) {
+	demand := botDemand{Live: map[string]bool{}}
 	path = strings.TrimSpace(path)
 	if path == "" {
-		return nil, nil, live
+		return demand, fmt.Errorf("bot demand path is not configured")
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, nil, live
+		return demand, fmt.Errorf("bot demand unreadable: %w", err)
 	}
 	var file botDemandFile
-	if json.Unmarshal(raw, &file) != nil || file.SchemaVersion != 1 {
-		log.Printf("bot demand %s: unreadable or unknown schema; ignored", path)
-		return nil, nil, live
+	if err := json.Unmarshal(raw, &file); err != nil {
+		return demand, fmt.Errorf("bot demand malformed: %w", err)
+	}
+	switch file.SchemaVersion {
+	case 1, 2:
+	default:
+		return demand, fmt.Errorf("bot demand has unknown schema %d", file.SchemaVersion)
+	}
+	if file.Status != "" {
+		if file.SchemaVersion != 2 || file.Status != "unavailable" {
+			return demand, fmt.Errorf("bot demand has unknown status %q", file.Status)
+		}
+		return demand, fmt.Errorf("bot demand unavailable: core could not confirm a required axis")
+	}
+	if file.SchemaVersion == 2 {
+		return readBotDemandV2(file, demand)
 	}
 	seen := map[string]bool{}
 	for _, item := range file.Symbols {
@@ -223,9 +306,9 @@ func LoadBotDemand(path string) (domestic, overseas []string, live map[string]bo
 			key := "kr:" + code
 			if !seen[key] {
 				seen[key] = true
-				domestic = append(domestic, code)
+				demand.Domestic = append(demand.Domestic, code)
 			}
-			live[key] = live[key] || item.Live
+			demand.Live[key] = demand.Live[key] || item.Live
 		case "us":
 			symbol := strings.ToUpper(strings.TrimSpace(item.Symbol))
 			if symbol == "" || strings.HasPrefix(symbol, "@") {
@@ -239,12 +322,133 @@ func LoadBotDemand(path string) (domestic, overseas []string, live map[string]bo
 			key := "us:" + symbol
 			if !seen[key] {
 				seen[key] = true
-				overseas = append(overseas, entry)
+				demand.Overseas = append(demand.Overseas, entry)
 			}
-			live[key] = live[key] || item.Live
+			demand.Live[key] = demand.Live[key] || item.Live
 		}
 	}
-	return domestic, overseas, live
+	return demand, nil
+}
+
+func readBotDemandV2(file botDemandFile, demand botDemand) (botDemand, error) {
+	seen := map[string]bool{}
+	for index, item := range file.Symbols {
+		market := strings.ToLower(strings.TrimSpace(item.Market))
+		tier := strings.ToLower(strings.TrimSpace(item.Tier))
+		rank := demandTierRank(tier)
+		if rank < 0 {
+			return botDemand{Live: map[string]bool{}}, fmt.Errorf("bot demand row %d has unknown tier %q", index, item.Tier)
+		}
+		required := rank <= demandTierRank(tierDryRequired)
+		listing := strings.ToLower(strings.TrimSpace(item.ConfirmedListing))
+		session := strings.ToLower(strings.TrimSpace(item.MarketSession))
+		var row demandRow
+		var valid bool
+		switch market {
+		case "kr":
+			code := strings.ToUpper(strings.TrimSpace(item.Code))
+			if strings.HasPrefix(code, "@") {
+				continue
+			}
+			code = normalizeDomesticCode(code)
+			valid = code != "" && (listing == "kospi" || listing == "kosdaq" || (listing == "" && !required)) &&
+				(session == "j" || session == "nx" || session == "un" || (session == "" && !required))
+			row = demandRow{ID: "kr:" + code, Entry: code,
+				Tuple: demandTuple{Market: "kr", Listing: listing, Symbol: code, Session: session, Tier: tier}}
+		case "us":
+			symbol := strings.ToUpper(strings.TrimSpace(item.Symbol))
+			if strings.HasPrefix(symbol, "@") {
+				continue
+			}
+			exchange, listed := usListingExchange[listing]
+			valid = symbol != "" && (listed || (listing == "" && !required)) &&
+				(session == "daytime" || session == "premarket" || session == "regular" || session == "after" || (session == "" && !required))
+			entry := symbol
+			if exchange != "" {
+				entry = exchange + ":" + symbol
+			}
+			row = demandRow{ID: "us:" + symbol, Entry: entry,
+				Tuple: demandTuple{Market: "us", Listing: listing, Symbol: symbol, Session: session, Tier: tier}}
+		default:
+			return botDemand{Live: map[string]bool{}}, fmt.Errorf("bot demand row %d has unknown market %q", index, item.Market)
+		}
+		if !valid {
+			if !required {
+				continue // a non-required row without a usable symbol or axis is not demand
+			}
+			return botDemand{Live: map[string]bool{}}, fmt.Errorf("bot demand row %d (%s) has a missing or invalid required axis", index, row.Tuple)
+		}
+		// Tuples of one symbol on different axes or tiers are all kept: which of
+		// them the feed can serve is decided per tuple (servedBy).
+		if !seen[row.Tuple.String()] {
+			seen[row.Tuple.String()] = true
+			demand.V2 = append(demand.V2, row)
+		}
+	}
+	demand.fillFromRows()
+	if demand.V2 == nil {
+		demand.V2 = []demandRow{} // a valid empty demand, distinct from "no schema 2"
+	}
+	return demand, nil
+}
+
+// fillFromRows derives the identity lists and live flags from V2: one entry per
+// subscription identity, live when any of its tuples is live_required.
+func (d *botDemand) fillFromRows() {
+	d.Domestic, d.Overseas, d.Live = nil, nil, map[string]bool{}
+	listed := map[string]bool{}
+	for _, row := range d.V2 {
+		if !listed[row.ID] {
+			listed[row.ID] = true
+			if row.Tuple.Market == "kr" {
+				d.Domestic = append(d.Domestic, row.Entry)
+			} else {
+				d.Overseas = append(d.Overseas, row.Entry)
+			}
+		}
+		d.Live[row.ID] = d.Live[row.ID] || row.Tuple.Tier == tierLiveRequired
+	}
+}
+
+// Reason a tuple is kept out of the plan although the file is valid.
+const reasonSessionAxisUnavailable = "session_axis_unavailable"
+
+// sessionFeedAxis is the physical domestic axis a market_session reads.
+var sessionFeedAxis = map[string]string{"j": "krx", "nx": "nxt", "un": "unified"}
+
+// servedBy splits a valid schema-2 demand by what this feed can carry. A feed
+// runs one domestic axis (its mode), so a required tuple whose session reads
+// another axis would never get its series written: it is returned as unserved
+// (never planned, never merged into a servable tuple of the same symbol) and
+// the caller reports it. US sessions share the listing's one series.
+func (d botDemand) servedBy(feedMode string) (served botDemand, unserved []demandRow) {
+	if d.V2 == nil {
+		return d, nil
+	}
+	served = botDemand{V2: []demandRow{}}
+	for _, row := range d.V2 {
+		axis := sessionFeedAxis[row.Tuple.Session]
+		if row.Tuple.Market == "kr" && axis != "" && axis != feedMode {
+			unserved = append(unserved, row)
+			continue
+		}
+		served.V2 = append(served.V2, row)
+	}
+	served.fillFromRows()
+	return served, unserved
+}
+
+// LoadBotDemand returns domestic codes, overseas EXCH:SYMBOL entries and the
+// live flags keyed by the same strings. A file that cannot be trusted yields an
+// empty demand here; the feed's own loader keeps the last valid demand instead
+// (Feed.loadDemandInputs).
+func LoadBotDemand(path string) (domestic, overseas []string, live map[string]bool) {
+	demand, err := ReadBotDemand(path)
+	if err != nil {
+		log.Printf("bot demand %s: %v; ignored", path, err)
+		return nil, nil, map[string]bool{}
+	}
+	return demand.Domestic, demand.Overseas, demand.Live
 }
 
 // demandLookup holds the lookup tables built at connect time.
@@ -360,6 +564,11 @@ type demandPlan struct {
 	Registrations int      // symbol session 0's registrations, system rows included
 	Wanted        int      // distinct symbols demanded
 	PinnedMissed  []string // pinned to a key that has no session with room
+	// Conflicts are schema-2 rows whose confirmed listing disagrees with the
+	// KRX master / US manifest. They are not subscribed (they are also in
+	// Unknown): the series a bot reads is keyed by its confirmed listing, which
+	// the feed would never write.
+	Conflicts []string
 }
 
 type demandCandidate struct {
@@ -442,6 +651,45 @@ func planSessions(lookup demandLookup, in demandInputs, kinds []string, mode str
 		append(domestic(in.watchDomestic, nil), overseas(in.watchOverseas, nil)...),
 		append(domestic(in.botDomestic, &no), overseas(in.botOverseas, &no)...),
 		deskCandidates,
+	}
+	if in.v2 != nil {
+		// Schema 2 ranks by the row's explicit tier: live_required >
+		// dry_required > watchlist (the feed's own watchlists first) >
+		// non_required_holding, then the expiring desk demand.
+		v2Tier := func(tier string) []demandCandidate {
+			out := []demandCandidate{}
+			for _, row := range in.v2 {
+				if row.Tuple.Tier != tier {
+					continue
+				}
+				var found []demandCandidate
+				if row.Tuple.Market == "kr" {
+					found = domestic([]string{row.Entry}, nil)
+				} else {
+					found = overseas([]string{row.Entry}, nil)
+				}
+				for _, candidate := range found {
+					if row.Tuple.Listing != "" && candidate.symbol.Market != row.Tuple.Listing {
+						plan.Conflicts = append(plan.Conflicts, row.Tuple.String()+" master="+candidate.symbol.Market)
+						id := strings.TrimPrefix(row.ID, "kr:")
+						if !unknown[id] {
+							unknown[id] = true
+							plan.Unknown = append(plan.Unknown, id)
+						}
+						continue
+					}
+					out = append(out, candidate)
+				}
+			}
+			return out
+		}
+		tiers = [][]demandCandidate{
+			v2Tier(tierLiveRequired),
+			v2Tier(tierDryRequired),
+			append(append(domestic(in.watchDomestic, nil), overseas(in.watchOverseas, nil)...), v2Tier(tierWatchlist)...),
+			v2Tier(tierNonRequiredHolding),
+			deskCandidates,
+		}
 	}
 	// A ticker another demand source (e.g. a bot with a stored exchange) makes
 	// subscribable is not unknown just because one source lacked an exchange.

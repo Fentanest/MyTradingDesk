@@ -52,6 +52,8 @@ async fn child_is_durable_before_send_unknown_survives_restart_and_never_reposts
     ));
     std::fs::create_dir_all(&root).unwrap();
     let _cleanup = TestRoot(root.clone());
+    let _gateway_input = super::super::gateway::GatewayInputFixture::for_root(&root);
+    let at = super::super::gateway::GatewayInputFixture::at();
     let root_text = root.to_str().unwrap().to_string();
     let posts = Arc::new(AtomicUsize::new(0));
     let count = posts.clone();
@@ -60,7 +62,7 @@ async fn child_is_durable_before_send_unknown_survives_restart_and_never_reposts
         let count = count.clone();let persisted_root = persisted_root.clone();
         async move {
             if request.method() == Method::POST {
-                assert_eq!(request.uri().path(), "/api/domestic-stock/order/execute-prepared");
+                assert_eq!(request.uri().path(), "/internal/watch-bot/order");
                 // This assertion observes the real fsynced file before the fake
                 // gateway may acknowledge (or lose) a broker submission.
                 let job = read_job(&persisted_root);
@@ -70,7 +72,8 @@ async fn child_is_durable_before_send_unknown_survives_restart_and_never_reposts
                 assert_eq!(child.state, State::Pending);
                 assert_eq!((child.quantity, child.trigger_price, child.limit_price), (5, 95, 95));
                 let raw = axum::body::to_bytes(request.into_body(), 65536).await.unwrap();
-                let wire: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+                let envelope: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+                let wire = &envelope["order"];
                 assert_eq!(wire["stock_code"], "005930");
                 assert_eq!(wire["action"], "SELL");
                 assert_eq!(wire["quantity"], child.quantity);
@@ -120,7 +123,7 @@ async fn child_is_durable_before_send_unknown_survives_restart_and_never_reposts
         0,
         None,
         Default::default(),
-    )
+    ).unwrap()
     .fill;
     super::super::protect_ledger::reserve(&mut parent, WatchBotMoney::KRW);
     let parent_id = parent.client_intent_id.clone().unwrap();
@@ -162,7 +165,8 @@ async fn child_is_durable_before_send_unknown_survives_restart_and_never_reposts
         parent_intent_id: &parent_id,
     };
     let send = async {
-        let payload = super::super::gateway::submit_gateway_live_order(
+        let request_id = super::super::reconcile::new_attempt_id()?;
+        let payload = super::super::history::TEST_CANDLE_NOW.scope(at, super::super::gateway::submit_gateway_live_order(
             &root_text,
             &state.http,
             &base,
@@ -179,8 +183,8 @@ async fn child_is_durable_before_send_unknown_survives_restart_and_never_reposts
             95,
             None,
             None,
-        )
-        .await?;
+            super::super::gateway::GatewayOrderInput { request_id: &request_id, input_until: at.timestamp() + 1 },
+        )).await?;
         Ok((
             super::super::order_outcome::accepted_order_id(&payload).unwrap(),
             String::new(),
@@ -360,7 +364,7 @@ async fn accepted_rejected_and_no_send_children_finish_without_changing_buy_iden
             0,
             None,
             Default::default(),
-        )
+        ).unwrap()
         .fill;
         let parent_id = parent.client_intent_id.clone().unwrap();
         let revision = state
@@ -418,9 +422,19 @@ async fn accepted_rejected_and_no_send_children_finish_without_changing_buy_iden
         assert_eq!(child.state, expected);
         assert_eq!(result.is_ok(), expected == State::Submitted);
         let persisted = read_job(text);
-        let parent = &persisted.fills[0];
+        let parent = persisted.fills.iter().find(|fill| fill.id == parent_id).unwrap();
         assert_eq!(parent.order_id.as_deref(), Some("7654321"));
         assert_eq!(parent.quantity, 0);
+        let ledger = persisted.fills.iter().find(|fill| fill.is_broker_stop_ledger);
+        if expected == State::Submitted {
+            let ledger = ledger.unwrap();
+            assert_eq!(ledger.side, "SELL");
+            assert_eq!(ledger.quantity, 0);
+            assert_eq!(ledger.submitted_quantity, Some(5));
+            assert_eq!(ledger.parent_stop_order_id.as_deref(), Some("1234567"));
+        } else {
+            assert!(ledger.is_none());
+        }
         assert_eq!(parent.broker_stop_intent.as_ref().unwrap().state, expected);
         assert!(!super::super::reconcile::has_unresolved_live_order_intent(
             &persisted.fills
@@ -469,7 +483,7 @@ async fn child_persistence_failure_never_polls_the_sender() {
         0,
         None,
         Default::default(),
-    )
+    ).unwrap()
     .fill;
     parent.order_id = Some("7654321".into());
     parent.reconciliation_status = Some("submitted".into());

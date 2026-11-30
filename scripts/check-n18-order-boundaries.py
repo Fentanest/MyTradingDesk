@@ -33,6 +33,7 @@ GROUPS = {
     "protected_runtime": ("Codx: gateway/core/central LS egress", "N18 actual transport and admission boundaries", [
         "core-engine-rust/src/order_api.rs", "core-engine-rust/src/kis_rest.rs",
         "core-engine-rust/src/main.rs", "core-engine-rust/src/watch_bot/evaluation.rs",
+        "core-engine-rust/src/watch_bot/gateway.rs",
         "core-engine-rust/src/n18_order_guard.rs", "core-engine-rust/src/n18_supervised.rs",
         "core-engine-rust/src/live_orders.rs",  # Shared live-order consent; no transport.
         "core-engine-rust/src/ls_coordinator.rs",  # Signed read principal; coordinator denies order TRs.
@@ -76,6 +77,8 @@ GROUPS = {
         "api-gateway-go/toss/krread_test.go", "api-gateway-go/toss/us502_test.go",
         "api-gateway-go/handlers/order_response_evidence_test.go",
         "api-gateway-go/handlers/order_review_fixes_test.go",
+        "api-gateway-go/handlers/order_input_internal_test.go",
+        "api-gateway-go/handlers/order_input_kis_test.go",
         "api-gateway-go/kis/order_response_regression_test.go",
         "api-gateway-go/kiwoom/order_no_retry_test.go",
         "api-gateway-go/kiwoom/restore_r6_session_end_test.go",

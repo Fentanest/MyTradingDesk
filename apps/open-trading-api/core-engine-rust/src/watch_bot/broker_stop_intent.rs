@@ -34,6 +34,39 @@ fn project(row: &mut WatchBotStockRuntime, child: &WatchBotBrokerStopIntent) {
     row.last_order_message = Some(message.into());
 }
 
+pub(super) fn add_accepted_sell_ledger(
+    fills: &mut Vec<WatchBotFill>,
+    parent_id: &str,
+    child: &WatchBotBrokerStopIntent,
+) {
+    if child.state != State::Submitted || fills.iter().any(|fill| fill.id == child.id) {
+        return;
+    }
+    let Some(parent) = fills.iter().find(|fill| fill.client_intent_id.as_deref() == Some(parent_id)) else {
+        return;
+    };
+    let ledger = WatchBotFill {
+        id: child.id.clone(),
+        client_intent_id: Some(child.id.clone()),
+        timestamp: child.created_at.clone(),
+        provider: parent.provider.clone(),
+        profile: parent.profile.clone(),
+        account: parent.account.clone(),
+        stock_code: parent.stock_code.clone(),
+        stock_name: parent.stock_name.clone(),
+        side: "SELL".into(),
+        price: child.limit_price,
+        submitted_quantity: Some(child.quantity),
+        remaining_quantity: Some(child.quantity),
+        reconciliation_status: Some("submitted".into()),
+        is_broker_stop_ledger: true,
+        parent_stop_order_id: child.order_id.clone(),
+        broker_org_no: child.broker_org_no.clone(),
+        ..Default::default()
+    };
+    fills.insert(0, ledger);
+}
+
 impl WatchBotManager {
     /// The production branch and fake-server test call this same send boundary.
     #[allow(clippy::too_many_arguments)]
@@ -151,6 +184,7 @@ impl WatchBotManager {
         fill.broker_stop_intent = Some(child.clone());
         let mut projection = row.clone();
         project(&mut projection, child);
+        add_accepted_sell_ledger(&mut job.fills, scope.parent_intent_id, child);
         if let Some(stored) = job
             .stocks
             .iter_mut()

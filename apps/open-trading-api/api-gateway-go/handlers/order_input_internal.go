@@ -36,17 +36,18 @@ type trustedInputBounds struct {
 	Reason     string
 }
 type orderInputEnvelope struct {
-	Version    int             `json:"schema_version"`
-	RequestID  string          `json:"request_id"`
-	IssuedAt   int64           `json:"issued_at_utc"`
-	SessionEnd int64           `json:"end_utc"`
-	Market     string          `json:"market"`
-	Provider   string          `json:"provider"`
-	Profile    string          `json:"profile"`
-	UserID     string          `json:"user_id"`
-	InputEnd   int64           `json:"input_valid_until_utc"`
-	Reason     string          `json:"input_validity_reason"`
-	Order      json.RawMessage `json:"order"`
+	Version     int             `json:"schema_version"`
+	RequestID   string          `json:"request_id"`
+	IssuedAt    int64           `json:"issued_at_utc"`
+	SessionEnd  int64           `json:"end_utc"`
+	Market      string          `json:"market"`
+	Provider    string          `json:"provider"`
+	Profile     string          `json:"profile"`
+	UserID      string          `json:"user_id"`
+	InputEnd    int64           `json:"input_valid_until_utc"`
+	Reason      string          `json:"input_validity_reason"`
+	OperationID string          `json:"operation_id,omitempty"`
+	Order       json.RawMessage `json:"order"`
 }
 type orderInputRecord struct {
 	RetainThrough int64  `json:"retain_through_utc,omitempty"`
@@ -241,6 +242,8 @@ func completeInputRecord(path string, r orderInputRecord) error {
 // /internal. Authentication covers the exact complete envelope, including both
 // limits, issuance time and the stable attempt ID. No key/signature is logged.
 func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
+	stops := stopLedgerAt(d.DataRoot)
+	registerStopReconciliation(app, d, stops)
 	control := &orderInputControl{}
 	if d.DataRoot == "" {
 		control.halted.Store(true)
@@ -321,6 +324,7 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 			control.halt()
 			return inputUnknown(c, 503, "order_input_evidence_unavailable")
 		}
+		var stopScope string
 		finish := func() error {
 			record.RetainThrough = n18Now(d).Unix()
 			for _, until := range []int64{envelope.IssuedAt + orderInputFreshnessSeconds, envelope.SessionEnd, envelope.InputEnd} {
@@ -331,6 +335,9 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 			record.Phase = "complete"
 			record.Status = c.Response().StatusCode()
 			record.Body = append([]byte(nil), c.Response().Body()...)
+			if stopScope != "" && stops.finish(envelope.OperationID, stopScope, record.Body, false) != nil {
+				return inputUnknown(c, 503, "stop_receipt_unavailable")
+			}
 			if completeInputRecord(path, record) != nil {
 				control.halt()
 				return inputUnknown(c, 503, "order_input_evidence_unavailable")
@@ -344,14 +351,56 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 		if envelope.Version != 1 || envelope.Profile != "prod" || (envelope.Provider != "kiwoom" && envelope.Provider != "ls" && envelope.Provider != "toss" && !(envelope.Provider == "kis" && envelope.Market == "us")) || (envelope.Market != "kr" && envelope.Market != "us") || envelope.UserID == "" || len(envelope.UserID) > 128 || strings.ContainsAny(envelope.UserID, "\r\n\x00") {
 			return reject("order_input_invalid", "내부 주문 요청을 확인할 수 없어 전송하지 않았습니다")
 		}
-		if envelope.SessionEnd <= 0 || envelope.InputEnd <= 0 || envelope.Reason != "decision_input" || orderguard.StrictJSON(envelope.Order) != nil || !bytes.HasPrefix(bytes.TrimSpace(envelope.Order), []byte("{")) {
+		if orderguard.StrictJSON(envelope.Order) != nil || !bytes.HasPrefix(bytes.TrimSpace(envelope.Order), []byte("{")) {
 			return reject("order_input_unavailable", "주문 판정 입력의 유효 시각을 확인할 수 없어 전송하지 않았습니다")
 		}
+		bounds := trustedInputBounds{envelope.SessionEnd, envelope.InputEnd, envelope.Reason}
+		switch envelope.Reason {
+		case orderguard.DecisionInput:
+			if err := bounds.checkDecision(n18Now(d)); err != nil {
+				var denial *orderguard.Denial
+				if errors.As(err, &denial) {
+					return reject(denial.Code, denial.Message)
+				}
+				return inputUnknown(c, 503, "order_input_evidence_unavailable")
+			}
+		case orderguard.DependentStopCancel, "orphan_cancel":
+			if envelope.Provider != "kiwoom" || envelope.Market != "kr" || envelope.OperationID == "" ||
+				(envelope.Reason == orderguard.DependentStopCancel && envelope.InputEnd <= 0) ||
+				(envelope.Reason == "orphan_cancel" && envelope.InputEnd != 0) {
+				return reject("order_input_invalid", "보호 주문 취소 요청을 확인할 수 없어 전송하지 않았습니다")
+			}
+		case orderguard.StopRestore:
+			if envelope.Provider != "kiwoom" || envelope.Market != "kr" || envelope.OperationID == "" ||
+				envelope.InputEnd != 0 || envelope.SessionEnd <= 0 {
+				return reject("order_input_invalid", "보호 주문 복원 요청을 확인할 수 없어 전송하지 않았습니다")
+			}
+		default:
+			return reject("order_input_invalid", "주문 판정 목적을 확인할 수 없어 전송하지 않았습니다")
+		}
 		state := &orderguard.SubmissionState{}
+		if envelope.OperationID != "" {
+			scope, err := stops.verifyEnvelope(envelope, n18Now(d))
+			if err != nil {
+				return reject("stop_registration_unverified", "보호 주문의 등록 근거를 확인할 수 없어 전송하지 않았습니다")
+			}
+			owner, err := parseStopScope(scope)
+			if err != nil || !kiwoomStopAccountMatches(d, owner) {
+				return reject("stop_account_unverified", "보호 주문의 실행 계좌를 확인할 수 없어 전송하지 않았습니다")
+			}
+			stopScope = scope
+			state.PersistAttempt = func() error {
+				if !kiwoomStopAccountMatches(d, owner) {
+					return orderguard.InputUnavailable()
+				}
+				return stops.claimAttempt(envelope.OperationID, stopScope, n18Now(d))
+			}
+			c.Locals(stopEvidenceKey{}, stopEgress{stops, envelope.OperationID, stopScope})
+		}
 		ctx := orderguard.WithSubmissionState(c.UserContext(), state)
 		ctx = orderguard.WithSubmissionID(ctx, "watchbot-"+orderguard.Digest([]byte(envelope.RequestID)))
 		c.SetUserContext(ctx)
-		c.Locals(orderInputKey{}, trustedInputBounds{envelope.SessionEnd, envelope.InputEnd, envelope.Reason})
+		c.Locals(orderInputKey{}, bounds)
 		if envelope.Provider == "kis" {
 			c.Locals(orderInputRoundtripKey{}, orderInputRoundtrip{base64.StdEncoding.EncodeToString(raw), signature})
 		}
@@ -367,6 +416,9 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 		c.Request().SetBody(envelope.Order)
 		c.Request().URI().SetQueryString("execution_provider=" + envelope.Provider + "&execution_profile=" + envelope.Profile)
 		target := "/api/domestic-stock/order/execute-prepared"
+		if envelope.Reason == orderguard.DependentStopCancel || envelope.Reason == "orphan_cancel" {
+			target = "/api/domestic-stock/order/cancel"
+		}
 		if envelope.Market == "us" {
 			target = "/api/overseas-stock/order/order"
 			var order map[string]any
@@ -383,8 +435,22 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 		var body map[string]any
 		if json.Unmarshal(c.Response().Body(), &body) == nil && (c.Response().StatusCode() >= 400 || body["status"] == "error" || body["status"] == "blocked") {
 			if !state.Dispatched.Load() {
-				body["sent"] = false
-				body["phase"] = "admission_rejected"
+				code := asString(body["code"])
+				if code == "" {
+					code = asString(body["error_code"])
+				}
+				if code == "" {
+					code = "order_input_admission_rejected"
+				}
+				message := asString(body["message"])
+				if message == "" {
+					message = "주문 전송 전 점검에서 중단했습니다"
+				}
+				_ = c.Status(c.Response().StatusCode()).JSON(fiber.Map{
+					"status": "error", "sent": false, "blocked": true,
+					"phase": "admission_rejected", "code": code, "message": message,
+				})
+				return finish()
 			} else if _, exists := body["sent"]; !exists {
 				body["sent"] = nil
 				if _, kisProof := c.Locals(orderInputRoundtripKey{}).(orderInputRoundtrip); kisProof {
@@ -395,6 +461,16 @@ func RegisterOrderInputInternal(app *fiber.App, d *Deps) {
 			}
 			status := c.Response().StatusCode()
 			_ = c.Status(status).JSON(body)
+		}
+		if stopScope != "" && json.Unmarshal(c.Response().Body(), &body) == nil {
+			// Native cancellation bytes stay in the private N21 record.
+			if envelope.Reason == orderguard.DependentStopCancel || envelope.Reason == "orphan_cancel" {
+				if decision := stopReceiptDecision(c.Response().Body()); decision.Supported() {
+					delete(body, "kiwoom")
+					body["order_response"] = decision.PublicProjection()
+					_ = c.Status(c.Response().StatusCode()).JSON(body)
+				}
+			}
 		}
 		return finish()
 	})

@@ -18,6 +18,7 @@ fn received(candle: Candle, at: Option<DateTime<Utc>>) -> provider::Batch {
     provider::Batch {
         bars: [(candle.ts, candle)].into(),
         received_at: at,
+        row_received: at.map(|at| (candle.ts, at)).into_iter().collect(),
         ..Default::default()
     }
 }
@@ -48,6 +49,7 @@ fn period_segment_receipts_survive_index_window_and_old_format_refetch() {
         let mut source = received(row(ts, 206500.), Some(early));
         if tf == "D" {
             source.bars.insert(ts - 86400, row(ts - 86400, 206000.));
+            source.row_received.insert(ts - 86400, early);
         }
         write_received(
             &root.0,

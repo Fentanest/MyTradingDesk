@@ -285,6 +285,22 @@ func executeKiwoomRoutedOrder(c *fiber.Ctx, d *Deps, profile string, req brokerO
 		return nil, err
 	}
 	applyKiwoomBrokerStop(body, req, orderPrice)
+	if stop, ok := c.Locals(stopEvidenceKey{}).(stopEgress); ok {
+		if err := stop.Ledger.change(stop.OperationID, func(record *stopRecord) error {
+			cmd := record.Command
+			if cmd.Scope != stop.Scope || record.Attempted || (cmd.Venue != "" && cmd.Venue != route.DmstStex) ||
+				(record.WireVenue != "" && record.WireVenue != route.DmstStex) ||
+				(cmd.TriggerPrice > 0 && (body["trde_tp"] != "28" || apiID != "kt10001" ||
+					body["cond_uv"] != strconv.FormatUint(cmd.TriggerPrice, 10) ||
+					body["ord_uv"] != strconv.FormatUint(cmd.LimitPrice, 10))) {
+				return orderguard.InputUnavailable()
+			}
+			record.WireVenue = route.DmstStex
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
 	ctx, err := orderWindowContext(c, d, "kiwoom", "kr", route.DmstStex, asString(body["trde_tp"]), orderguard.New)
 	if err != nil {
 		return nil, err
@@ -405,6 +421,14 @@ func cancelKiwoomOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCan
 	if err != nil {
 		return nil, brokerPreflightError(err)
 	}
+	stop, registeredStop := c.Locals(stopEvidenceKey{}).(stopEgress)
+	if registeredStop {
+		record, readErr := stop.Ledger.read(stop.OperationID)
+		if readErr != nil || record.Command.Scope != stop.Scope || record.Command.Stop == nil ||
+			record.Command.Stop.Venue != venue || !sameStopOrder(record.Command.Stop.OrderNo, req.OrderNo) {
+			return nil, orderguard.InputUnavailable()
+		}
+	}
 	apiID := "kt10003"
 	body := map[string]any{
 		"dmst_stex_tp": venue,
@@ -444,6 +468,17 @@ func cancelKiwoomOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderCan
 	err = preserveCommonOrderResponse(d, responseRaw, err)
 	if err != nil {
 		return nil, err
+	}
+	if registeredStop {
+		if err := stop.Ledger.change(stop.OperationID, func(record *stopRecord) error {
+			if record.Command.Scope != stop.Scope || !record.Attempted {
+				return errors.New("unverified Kiwoom cancellation attempt")
+			}
+			record.KiwoomAck = append(json.RawMessage(nil), responseRaw...)
+			return nil
+		}); err != nil {
+			return nil, err
+		}
 	}
 	return fiber.Map{
 		"status":   "success",
@@ -847,6 +882,52 @@ func kiwoomPageJobKey(client *kiwoom.Client, profile, tr, rowsKey string, body m
 func kiwoomPendingPages(ctx context.Context, client *kiwoom.Client, profile string) (map[string]any, error) {
 	return kiwoomDomesticPages(ctx, client, profile, "ka10075",
 		map[string]any{"all_stk_tp": "0", "trde_tp": "0", "stex_tp": "0", "stk_cd": ""}, "oso")
+}
+
+// Stop reconciliation keeps each native side and order-number field, including
+// the acknowledgement quantity. The desktop aggregators normalize these rows
+// for display and are not evidence for an order mutation.
+func kiwoomStopAccountMatches(d *Deps, scope stopScope) bool {
+	if d.Auth == nil || d.Kiwoom == nil || scope.Provider != "kiwoom" {
+		return false
+	}
+	cfg := d.Auth.Config()
+	return cfg != nil && cfg.KiwoomProdAccount == scope.Account
+}
+
+func kiwoomStopPages(ctx context.Context, d *Deps, scope stopScope, history bool, venue string) ([][]byte, error) {
+	if !kiwoomStopAccountMatches(d, scope) {
+		return nil, errors.New("Kiwoom execution account mismatch")
+	}
+	tr := "ka10075"
+	body := map[string]any{"all_stk_tp": "1", "trde_tp": "1", "stex_tp": "0", "stk_cd": scope.Symbol}
+	if history {
+		if venue != "KRX" && venue != "NXT" {
+			return nil, errors.New("Kiwoom stop history exchange unavailable")
+		}
+		tr = "kt00007"
+		body = map[string]any{"ord_dt": scope.TradingDate, "qry_tp": "1", "stk_bond_tp": "1",
+			"sell_tp": "1", "stk_cd": scope.Symbol, "fr_ord_no": "", "dmst_stex_tp": venue}
+	}
+	seen := map[string]bool{"": true}
+	key := ""
+	var pages [][]byte
+	for len(pages) < kisPortfolioMaxPages {
+		raw, _, next, err := d.Kiwoom.CallWithContinuation(ctx, "prod", "/api/dostk/acnt", tr, body, key)
+		if err != nil {
+			return pages, err
+		}
+		pages = append(pages, raw)
+		if !next.More {
+			return pages, nil
+		}
+		if seen[next.NextKey] {
+			return pages, errors.New("Kiwoom stop query repeated a cursor")
+		}
+		key = next.NextKey
+		seen[key] = true
+	}
+	return pages, errors.New("Kiwoom stop query incomplete")
 }
 
 // The result is complete or an error; a partial result is never returned.

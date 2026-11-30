@@ -8,6 +8,9 @@ use crate::candle_time::{minute_ncnt, normalize_signal_timeframe};
 use crate::graph_runtime::model::{self, RuntimeBenchmarkSeries, RuntimeSeriesContext};
 use crate::history_cache::{Health, Key, Request, Response};
 use crate::series_fetch as series;
+use crate::series_fetch::freshness::{MinuteAdvanceError, MinuteContinuity, MinuteCoordinate, NoTradeCoverage, RepairBaseline};
+use super::order_candle_guard::{Inputs, RowClocks};
+use serde_json::Value;
 
 // Calendar time for the two slow-provider tests; scoped to their evaluation
 // future so parallel tests and spawned tasks retain their ordinary clocks.
@@ -141,6 +144,68 @@ pub(crate) fn preview_visibility(
         shift(&benchmark.resolved_target, &benchmark.timeframe, &mut benchmark.candles)?;
     }
     Ok((decisions, visible))
+}
+
+pub(crate) fn forming_references(plan: &model::RuntimeGraphPlan, timeframe: &str) -> Vec<model::RuntimeSeriesRef> {
+    let mut seen = std::collections::HashSet::new();
+    plan.nodes.values().filter(|node| node.kind == "condition"
+        && node.data.get("candle_reference").and_then(serde_json::Value::as_str) == Some("forming"))
+        .map(|node| model::node_series_ref(node, timeframe))
+        .filter(|reference| seen.insert(reference.clone())).collect()
+}
+
+pub(crate) type PreviewFormingRows = HashMap<model::RuntimeSeriesRef, Vec<Option<Candle>>>;
+
+pub(crate) fn preview_forming_rows(
+    root: &str, symbol: &str, session: &str, plan: &model::RuntimeGraphPlan,
+    base: &[Candle], decisions: &[Candle], context: &RuntimeSeriesContext,
+    subbars: &HashMap<String, Vec<Candle>>,
+) -> Result<PreviewFormingRows, String> {
+    let mut output = HashMap::new();
+    for reference in forming_references(plan, &context.base_timeframe) {
+        let key = coordinate(root, symbol, &reference.target, &reference.timeframe, session)?;
+        let upper = context.series.get(&reference).map(Vec::as_slice).unwrap_or_else(|| {
+            if reference == model::RuntimeSeriesRef::new("self", &context.base_timeframe) { base } else { &[] }
+        });
+        let lower = subbars.get(&reference.target).map(Vec::as_slice).unwrap_or_default();
+        let windows = upper.iter().map(|bar| crate::history_cache::bar_timing(&key, bar.ts)
+            .map(|(start, end)| (start, end, bar.ts)).map_err(|err| err.to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let samples = decisions.iter().map(|decision| {
+            let at = decision.ts;
+            let &(start, end, label) = windows.get(windows.partition_point(|window| window.1 <= at))?;
+            if at < start || at >= end || reference.timeframe == "1m" { return None; }
+            let rows = &lower[lower.partition_point(|c| c.ts < start)..lower.partition_point(|c| c.ts < start || c.ts + 60 <= at)];
+            // A zero-volume stock observation does not set prices for a traded
+            // prefix. Index prices remain observable independently of volume.
+            let mut rows = rows.iter().filter(|bar| key.index() || bar.volume > 0.0);
+            let first = rows.next()?;
+            let mut partial = Candle::new(label, first.open, first.high, first.low, first.close, first.volume);
+            for bar in rows {
+                partial.high = partial.high.max(bar.high);
+                partial.low = partial.low.min(bar.low);
+                partial.close = bar.close;
+                partial.volume += bar.volume;
+            }
+            Some(partial)
+        }).collect();
+        output.insert(reference, samples);
+    }
+    Ok(output)
+}
+
+pub(crate) async fn preview_subbars(
+    state: &EngineState, symbol: &str, session: &str, now: chrono::DateTime<Utc>,
+    plan: &model::RuntimeGraphPlan, timeframe: &str,
+) -> Result<HashMap<String, Vec<Candle>>, String> {
+    let mut sources = HashMap::new();
+    let deadline = Some(tokio::time::Instant::now() + CYCLE_HISTORY_BUDGET);
+    for reference in forming_references(plan, timeframe) {
+        if reference.timeframe == "1m" || sources.contains_key(&reference.target) { continue; }
+        let rows = healthy_closed_rows(state, symbol, &reference.target, "1m", session, now, 1, deadline).await?;
+        sources.insert(reference.target, rows.into_iter().map(|row| row.candle).collect());
+    }
+    Ok(sources)
 }
 
 // F4: only capped minute inputs need convergence guards. Source: indicators.rs
@@ -592,14 +657,26 @@ pub(super) async fn fetch_from(
     now: chrono::DateTime<Utc>, minimum_bars: usize, deadline: Option<tokio::time::Instant>,
     cursor: Option<i64>,
 ) -> Result<Response, String> {
+    if deadline.is_some_and(|end| tokio::time::Instant::now() >= end) {
+        return Err("history_cycle_budget_exhausted".into());
+    }
+    let mut request = watch_request(state, symbol, target, timeframe, session, now, minimum_bars)?;
+    if let Some(at) = cursor.and_then(|ts| chrono::DateTime::from_timestamp(ts, 0)) {
+        let zone = if request.key.market == "us" { chrono_tz::America::New_York } else { chrono_tz::Asia::Seoul };
+        request.from = request.from.min(at.with_timezone(&zone).date_naive());
+    }
+    crate::history_cache::fetch_for_watch_bot(state, &request, deadline).await.map_err(|e| e.to_string())
+}
+
+fn watch_request(
+    state: &EngineState, symbol: &str, target: &str, timeframe: &str, session: &str,
+    now: chrono::DateTime<Utc>, minimum_bars: usize,
+) -> Result<Request, String> {
     if minute_ncnt(timeframe).is_some() && minimum_bars > crate::history_cache::MAX_BARS {
         return Err(format!(
             "과거 봉 한도로 준비 불가: 전략 요구 봉 수가 한도 초과: {minimum_bars} > {}",
             crate::history_cache::MAX_BARS
         ));
-    }
-    if deadline.is_some_and(|end| tokio::time::Instant::now() >= end) {
-        return Err("history_cycle_budget_exhausted".into());
     }
     let key = coordinate(&state.data_root, symbol, target, timeframe, session)?;
     if target != "self" {
@@ -611,22 +688,176 @@ pub(super) async fn fetch_from(
         series::validate_benchmark_session(market, timeframe, Some(session))?;
     }
     let to = series::freshness::trading_date(&key.session, now, minute_ncnt(timeframe).is_some())?;
-    let from = cursor.and_then(|ts| chrono::DateTime::from_timestamp(ts, 0))
-        .map(|at| at.with_timezone(&if key.market == "us" { chrono_tz::America::New_York } else { chrono_tz::Asia::Seoul }).date_naive())
-        .map_or_else(|| request_start(&key, to), |date| date.min(request_start(&key, to)));
-    crate::history_cache::fetch_for_watch_bot(
-        state,
-        &Request {
-            key,
-            from,
-            to,
-            as_of: now,
-            min_bars: minimum_bars.max(1),
-        },
-        deadline,
-    )
-    .await
-    .map_err(|e| e.to_string())
+    let from = request_start(&key, to);
+    Ok(Request { key, from, to, as_of: now, min_bars: minimum_bars.max(1) })
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MinuteReadiness {
+    pub(super) no_trade: Option<NoTradeCoverage>,
+}
+
+pub(super) const MINUTE_BOUNDARY_PENDING: &str = "continuity_boundary_pending";
+
+pub(super) struct MinuteEvaluation {
+    pub(super) at: chrono::DateTime<Utc>,
+    pub(super) deadline: tokio::time::Instant,
+    pub(super) wake_on_repair: bool,
+}
+
+pub(super) struct MinuteInput {
+    pub minimum_bars: usize,
+    pub deadline: Option<tokio::time::Instant>,
+    pub readiness: Option<MinuteReadiness>,
+}
+
+pub(super) async fn fetch_for_minute_input(
+    state: &EngineState, symbol: &str, target: &str, timeframe: &str, session: &str,
+    now: chrono::DateTime<Utc>, input: MinuteInput,
+) -> Result<Response, String> {
+    if input.readiness.is_some() && target == "self" && minute_ncnt(timeframe).is_some() {
+        let request = watch_request(state, symbol, target, timeframe, session, now, input.minimum_bars)?;
+        match crate::history_cache::warmed_watch_minute_history(&state.data_root, &request) {
+            Ok(rows) if entry_health(&rows).is_ok() => return Ok(rows),
+            Err(error) => tracing::debug!(%symbol, %timeframe, %error, "minute warmup requires provider read"),
+            _ => {}
+        }
+    }
+    fetch(state, symbol, target, timeframe, session, now, input.minimum_bars, input.deadline).await
+}
+
+struct PendingMinuteRepair {
+    before: RepairBaseline,
+    through: i64,
+    finished_at: chrono::DateTime<Utc>,
+}
+
+#[derive(Default)]
+pub(super) struct MinuteHistory {
+    session_start: i64,
+    repair_from: i64,
+    pub(super) ready: Option<MinuteContinuity>,
+    pending: Option<PendingMinuteRepair>,
+}
+
+pub(super) type MinuteHistoryByCoordinate = HashMap<(RuntimeKey, MinuteCoordinate), Arc<tokio::sync::Mutex<MinuteHistory>>>;
+
+impl MinuteHistory {
+    fn invalidate(&mut self) {
+        if let Some(previous) = self.ready.take() {
+            self.repair_from = previous.verified_no_trade_through;
+        }
+        self.pending = None;
+    }
+}
+
+fn active_minute_window(root: &str, session: &str, now: chrono::DateTime<Utc>) -> Result<Option<(i64, i64)>, String> {
+    use crate::candle_expectations::SlotOutcome;
+    let date = series::freshness::trading_date(session, now, true)?;
+    let engine = crate::history_cache::expectation_engine(root).map_err(|e| e.to_string())?;
+    let slots = match engine.expected_slots(session, date, "1m").map_err(|e| e.to_string())? {
+        SlotOutcome::Available { slots, .. } => slots,
+        SlotOutcome::KnownClosed { .. } => return Ok(None),
+        SlotOutcome::Unavailable { reason, .. } => return Err(reason),
+    };
+    let at = now.timestamp();
+    let Some(index) = slots.iter().position(|slot| slot.ts <= at && at < slot.ts_end && slot.ts_end - slot.ts == 60)
+        else { return Ok(None); };
+    let end = slots[index].ts;
+    let mut start = end;
+    for slot in slots[..index].iter().rev().take_while(|slot| slot.ts_end - slot.ts == 60) {
+        if slot.ts_end != start { break; }
+        start = slot.ts;
+    }
+    Ok(Some((start, end)))
+}
+
+impl WatchBotManager {
+    pub(super) async fn minute_readiness(
+        &self, state: &EngineState, scope: &super::cycle::ObservationScope<'_>,
+        coordinate: &MinuteCoordinate, feed: Option<&Result<series::CheckedCandleBatchSeries, String>>,
+        evaluation: MinuteEvaluation,
+    ) -> Result<Option<MinuteReadiness>, String> {
+        let MinuteEvaluation { at, deadline, wake_on_repair } = evaluation;
+        let Some((start, end)) = active_minute_window(&state.data_root, &coordinate.session, at)? else { return Ok(None); };
+        let request = watch_request(state, &coordinate.symbol, "self", "1m", &coordinate.session, at, 1)?;
+        if request.key.market != coordinate.market || request.key.symbol != coordinate.symbol
+            || (coordinate.market == "us" && super::realtime_demand::confirmed_listing(&request.key.axis, "", false) != Some(coordinate.listing))
+        {
+            return Err("continuity_repair_coordinate_mismatch".into());
+        }
+        let key = runtime_key(scope.user_id, scope.mode, scope.workspace_kind, scope.job_id);
+        let cell = self.minute_history.lock().await.entry((key, coordinate.clone())).or_default().clone();
+        let mut window = tokio::time::timeout_at(deadline, cell.lock()).await.map_err(|_| "continuity_owner_deadline".to_string())?;
+        if window.session_start != start {
+            *window = MinuteHistory { session_start: start, repair_from: start, ..MinuteHistory::default() };
+        }
+        let Some(Ok(feed)) = feed else {
+            window.invalidate();
+            return Err("continuity_candle_batch_unavailable".into());
+        };
+        let user = sanitize_user_id(scope.user_id);
+        let mode = normalize_mode_str(scope.mode);
+        let read_facts = || series::feed_continuity(state, &user, &mode, deadline);
+        let before = match read_facts().await {
+            Ok(facts) => facts,
+            Err(error) => { window.invalidate(); return Err(error); }
+        };
+        let now = super::order_candle_guard::now();
+        let Some(baseline) = before.baseline(coordinate, now) else {
+            window.invalidate();
+            return Err("continuity_registration_unverified".into());
+        };
+        let mut repaired = false;
+        if let Some(pending) = window.pending.take() {
+            if pending.before == baseline {
+                if !before.sampled_after(pending.finished_at) {
+                    window.pending = Some(pending);
+                    return Err("continuity_repair_waiting_for_facts".into());
+                }
+                window.ready = MinuteContinuity::after_repair(pending.through, pending.before, baseline.clone());
+                repaired = window.ready.is_some();
+            }
+        }
+        let traded = |ts, owner: &str, provider: &str| {
+            if !feed.bars.iter().any(|bar| bar.ts == ts) { return Some(false); }
+            let mut receipts = feed.writer_receipts.iter().filter(|row| row.ts == ts);
+            let row = receipts.next()?;
+            (receipts.next().is_none() && row.owner_id.as_deref() == Some(owner)
+                && row.sink.provider == provider && row.finality.as_deref() == Some("final")).then_some(true)
+        };
+        if let Some(ready) = &mut window.ready {
+            match ready.advance(coordinate, &before, end, now, traded) {
+                Ok(()) => {
+                    let result = MinuteReadiness { no_trade: ready.no_trade() };
+                    if repaired && wake_on_repair { self.enqueue_minute_repair(scope, coordinate, end, now).await; }
+                    return Ok(Some(result));
+                }
+                Err(MinuteAdvanceError::BoundaryPending) => return Err(MINUTE_BOUNDARY_PENDING.into()),
+                Err(MinuteAdvanceError::Unverified) => window.invalidate(),
+            }
+        }
+        let through = crate::history_cache::repair_watch_minutes(state, &request, window.repair_from, end, deadline)
+            .await.map_err(|e| e.to_string())?;
+        let finished_at = super::order_candle_guard::now();
+        window.pending = Some(PendingMinuteRepair { before: baseline, through, finished_at });
+        let after = read_facts().await?;
+        let now = super::order_candle_guard::now();
+        let pending = window.pending.take().expect("just recorded broker repair");
+        let Some(after_baseline) = after.baseline(coordinate, now).filter(|after| *after == pending.before) else {
+            return Err("continuity_repair_generation_or_discards_changed".into());
+        };
+        if !after.sampled_after(finished_at) {
+            window.pending = Some(pending);
+            return Err("continuity_repair_waiting_for_facts".into());
+        }
+        let mut ready = MinuteContinuity::after_repair(through, pending.before, after_baseline)
+            .ok_or("continuity_repair_unverified")?;
+        ready.advance(coordinate, &after, through, now, traded).map_err(|_| "continuity_repair_feed_mismatch")?;
+        window.ready = Some(ready);
+        if wake_on_repair { self.enqueue_minute_repair(scope, coordinate, through, now).await; }
+        Ok(Some(MinuteReadiness { no_trade: None }))
+    }
 }
 
 pub(super) async fn healthy_candles(
@@ -639,6 +870,14 @@ pub(super) async fn healthy_candles(
     minimum_bars: usize,
     deadline: Option<tokio::time::Instant>,
 ) -> Result<Vec<Candle>, String> {
+    Ok(healthy_closed_rows(state, symbol, target, timeframe, session, now, minimum_bars, deadline)
+        .await?.into_iter().map(|bar| bar.candle).collect())
+}
+
+async fn healthy_closed_rows(
+    state: &EngineState, symbol: &str, target: &str, timeframe: &str, session: &str,
+    now: chrono::DateTime<Utc>, minimum_bars: usize, deadline: Option<tokio::time::Instant>,
+) -> Result<Vec<crate::history_cache::Bar>, String> {
     if target != "self"
         && !matches!(model::normalize_series_target(target).as_str(), "spx" | "comp" | "dji")
         && normalize_signal_timeframe(timeframe) == "1y"
@@ -661,8 +900,73 @@ pub(super) async fn healthy_candles(
         .bars
         .into_iter()
         .filter(|b| b.state == PeriodState::Closed)
-        .map(|b| b.candle)
         .collect())
+}
+
+pub(crate) fn observed_history_rows(
+    rows: Vec<crate::history_cache::Bar>, include_forming: bool,
+) -> (Vec<Candle>, RowClocks) {
+    let mut clocks = RowClocks::new();
+    let candles = rows.into_iter()
+        .filter(|bar| bar.state == PeriodState::Closed || (include_forming && bar.current_bar))
+        .map(|bar| {
+            if let Some(at) = bar.bar_observed_at { clocks.insert(bar.candle.ts, at.timestamp_millis()); }
+            bar.candle
+        }).collect();
+    (candles, clocks)
+}
+
+pub(super) fn merge_observed_minutes(
+    store: Vec<Candle>, clocks: &mut RowClocks, minutes: &[Candle], timeframe: &str,
+    feed: &series::CheckedCandleBatchSeries,
+) -> Vec<Candle> {
+    let feed_clocks: RowClocks = feed.writer_receipts.iter().filter_map(|row| {
+        let observed = chrono::DateTime::parse_from_rfc3339(row.observed_at.as_deref()?).ok()?;
+        Some((row.ts, observed.timestamp_millis()))
+    }).collect();
+    let interval = minute_ncnt(timeframe).expect("minute feed uses a minute timeframe");
+    let mut buckets = std::collections::BTreeMap::<i64, Option<i64>>::new();
+    for bar in minutes {
+        let ts = crate::candle_time::minute_bucket_start(bar.ts, interval);
+        let observed = feed_clocks.get(&bar.ts).copied();
+        buckets.entry(ts).and_modify(|at| {
+            *at = at.zip(observed).map(|(a, b)| a.max(b));
+        }).or_insert(observed);
+    }
+    for (ts, at) in buckets {
+        clocks.remove(&ts);
+        if let Some(at) = at { clocks.insert(ts, at); }
+    }
+    crate::merge_store_and_live_minute(store, minutes, timeframe)
+}
+
+fn primary_condition(node: &model::RuntimeGraphNode, timeframe: &str) -> bool {
+    node.kind == "condition" && model::node_series_ref(node, timeframe)
+        == model::RuntimeSeriesRef::new("self", timeframe)
+}
+
+pub(super) fn primary_forming_requested(plan: &model::RuntimeGraphPlan, timeframe: &str) -> bool {
+    plan.nodes.values().any(|node| primary_condition(node, timeframe)
+        && node.data.get("candle_reference").and_then(Value::as_str) == Some("forming"))
+}
+
+pub(super) fn require_primary_forming(requested: bool, candles: &[Candle], closed: usize) -> Result<(), String> {
+    if requested && candles.len() == closed { Err("필요한 기본 형성 봉이 없습니다".into()) } else { Ok(()) }
+}
+
+/// Explicit forming rows stay visible to forming conditions. All other primary
+/// conditions keep the cursor they would have on just the actual closed prefix.
+pub(crate) fn align_primary_condition_cursors(
+    plan: &mut model::RuntimeGraphPlan, timeframe: &str, candles: &[Candle], closed: usize,
+) {
+    if candles.len() == closed { return; }
+    for node in plan.nodes.values_mut().filter(|node| primary_condition(node, timeframe)) {
+        if node.data.get("candle_reference").and_then(Value::as_str) == Some("forming") { continue; }
+        let offset = crate::graph_runtime::interpreter::condition_cursor_index(&node.data, &candles[..closed])
+            .map_or(candles.len(), |i| candles.len() - 1 - i);
+        node.data.insert("candle_reference".into(), Value::String("closed_offset".into()));
+        node.data.insert("candle_offset_bars".into(), serde_json::json!(offset));
+    }
 }
 
 /// Quote-appended daily bars use the same end time as fetched history.
@@ -674,8 +978,14 @@ fn closed_daily_prefix_len(
     let market = if series::freshness::session_venue(session)? == "us" { "us" } else { "kr" };
     let key = Key { market: market.into(), axis: session.into(), symbol: String::new(),
         adjusted: true, timeframe: "D".into(), session: session.into() };
+    closed_prefix_len(&key, candles, now)
+}
+
+pub(super) fn closed_prefix_len(
+    key: &Key, candles: &[Candle], now: chrono::DateTime<Utc>,
+) -> Result<usize, String> {
     for (i, bar) in candles.iter().enumerate() {
-        if crate::history_cache::bar_timing(&key, bar.ts)
+        if crate::history_cache::bar_timing(key, bar.ts)
             .map_err(|e| e.to_string())?.1 > now.timestamp() {
             return Ok(i);
         }
@@ -687,6 +997,7 @@ pub(crate) async fn context(
     state: &EngineState,
     request: series::RuntimeSeriesContextRequest<'_>,
     deadline: Option<tokio::time::Instant>,
+    mut inputs: Option<&mut Inputs>,
 ) -> Result<RuntimeSeriesContext, String> {
     let series::RuntimeSeriesContextRequest {
         plan,
@@ -699,6 +1010,7 @@ pub(crate) async fn context(
         ..
     } = request;
     let session = market_session.ok_or("시장 세션 확인 안 됨")?;
+    let readiness = inputs.as_ref().and_then(|inputs| inputs.minute_readiness());
     let base = normalize_signal_timeframe(base_timeframe);
     let mut context = RuntimeSeriesContext {
         base_timeframe: base.clone(),
@@ -725,15 +1037,14 @@ pub(crate) async fn context(
         if series_ref.target == "self" && series_ref.timeframe == base {
             continue;
         }
-        let response = fetch(
+        let response = fetch_for_minute_input(
             state,
             symbol,
             &series_ref.target,
             &series_ref.timeframe,
             session,
             now,
-            graph_minimum(plan, &base, &series_ref.target, &series_ref.timeframe)?,
-            deadline,
+            MinuteInput { minimum_bars: graph_minimum(plan, &base, &series_ref.target, &series_ref.timeframe)?, deadline, readiness },
         )
         .await?;
         entry_health(&response)?;
@@ -745,12 +1056,7 @@ pub(crate) async fn context(
             && base_candles.last().is_some_and(|base| b.candle.ts <= base.ts)).count();
         available_bars.insert(series_ref.clone(), closed_count);
         let forming = visibility.get(&series_ref) == Some(&model::SeriesVisibility::Forming);
-        let mut candles: Vec<_> = response
-            .bars
-            .into_iter()
-            .filter(|b| forming || b.state == PeriodState::Closed)
-            .map(|b| b.candle)
-            .collect();
+        let (mut candles, mut clocks) = observed_history_rows(response.bars, forming);
         if series_ref.target == "self" && minute_ncnt(&series_ref.timeframe).is_some() {
             let feed = feed_batch
                 .and_then(|batch| batch.get(symbol))
@@ -766,7 +1072,7 @@ pub(crate) async fn context(
                 &series_ref.timeframe,
                 now.timestamp(),
             )?;
-            candles = crate::merge_store_and_live_minute(candles, &checked, &series_ref.timeframe);
+            candles = merge_observed_minutes(candles, &mut clocks, &checked, &series_ref.timeframe, &feed);
             if !forming {
                 candles = series::retain_settled_auxiliary_minutes(
                     candles,
@@ -777,8 +1083,20 @@ pub(crate) async fn context(
 
         }
         series::freshness::check(&candles, &Ok(required))?;
+        if forming && inputs.is_some() {
+            let key = coordinate(&state.data_root, symbol, &series_ref.target, &series_ref.timeframe, session)?;
+            if closed_prefix_len(&key, &candles, now)? == candles.len() {
+                return Err("필요한 보조 형성 봉이 없습니다".into());
+            }
+        }
         let eligible = if series_ref.timeframe == "1d" { &candles[..closed_count] } else { &candles };
         graph_input_health(plan, &base, &series_ref, base_candles, eligible)?;
+        if let Some(inputs) = inputs.as_deref_mut() {
+            inputs.add_series(&series_ref.target, &series_ref.timeframe, &candles, clocks);
+            if readiness.is_some() && series_ref.target == "self" && minute_ncnt(&series_ref.timeframe).is_some() {
+                inputs.check(&state.data_root, symbol, session, now)?;
+            }
+        }
         context.series.insert(series_ref, candles);
     }
     model::validate_daily_moving_average_periods_with_bars(plan, &base, &available_bars)?;
@@ -787,7 +1105,8 @@ pub(crate) async fn context(
             let market = series::benchmark_market_for_symbol(&state.data_root, symbol)?;
             series::validate_benchmark_session(market, &request.timeframe, Some(session))?;
             let resolved = model::resolve_runtime_benchmark_target(&request.requested_target, market)?;
-            let candles = healthy_candles(state, symbol, &resolved, &request.timeframe, session, now, request.minimum_bars, deadline).await?;
+            let rows = healthy_closed_rows(state, symbol, &resolved, &request.timeframe, session, now, request.minimum_bars, deadline).await?;
+            let (candles, clocks) = observed_history_rows(rows, false);
             let source_ref = plan.nodes.get(&request.node_id).map(|n| model::node_series_ref(n, &base)).unwrap_or_else(|| model::RuntimeSeriesRef::new("self", &base));
             let source = context.series.get(&source_ref).map(Vec::as_slice).unwrap_or(base_candles);
             let required = model::retain_completed_bars(source.to_vec(), &request.timeframe, now.timestamp()).last().map(|c| c.ts);
@@ -798,10 +1117,13 @@ pub(crate) async fn context(
             if intersections < request.minimum_bars {
                 return Err(format!("벤치마크 봉 부족(종목과 시각이 맞는 봉 {intersections}/{}개)", request.minimum_bars));
             }
-            Ok(RuntimeBenchmarkSeries { requested_target: request.requested_target.clone(), resolved_target: resolved, timeframe: request.timeframe.clone(), candles })
+            Ok((RuntimeBenchmarkSeries { requested_target: request.requested_target.clone(), resolved_target: resolved, timeframe: request.timeframe.clone(), candles }, clocks))
         }.await;
         match result {
-            Ok(series) => {
+            Ok((series, clocks)) => {
+                if let Some(inputs) = inputs.as_deref_mut() {
+                    inputs.add_series(&series.resolved_target, &series.timeframe, &series.candles, clocks);
+                }
                 context.benchmarks.insert(request.node_id, series);
             }
             Err(error) => {

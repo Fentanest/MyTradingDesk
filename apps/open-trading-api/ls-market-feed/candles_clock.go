@@ -165,7 +165,33 @@ func (r *MinuteRoller) runClock(ctx context.Context, publishFacts ...func(contex
 	r.runClockForStatus(ctx, "md:feed:status", publishFacts...)
 }
 
+func (r *MinuteRoller) publishClosedMinute(ctx context.Context, statusKey string, closedAt time.Time, publishFacts func(context.Context) error) bool {
+	accepted := r.closeElapsed(ctx, closedAt)
+	published := r.publishBoundaries(ctx, statusKey)
+	if !published || publishFacts == nil {
+		return accepted && published
+	}
+	if err := publishFacts(ctx); err != nil {
+		r.warnf("boundary-facts", "candle boundary receiver facts publish failed: %v", err)
+		return false
+	}
+	if !accepted {
+		return false
+	}
+	// This is only a wake-up. Consumers read and join the two status
+	// fields again before relying on a minute boundary.
+	if err := r.rdb.Publish(ctx, "md:wts:minute-boundary", closedAt.Truncate(time.Minute).Unix()).Err(); err != nil {
+		r.warnf("boundary-wakeup", "candle boundary wake-up failed: %v", err)
+		return false
+	}
+	return true
+}
+
 func (r *MinuteRoller) runClockForStatus(ctx context.Context, statusKey string, publishFacts ...func(context.Context) error) {
+	var facts func(context.Context) error
+	if len(publishFacts) > 0 {
+		facts = publishFacts[0]
+	}
 	retry := false
 	for {
 		now := time.Now()
@@ -182,17 +208,8 @@ func (r *MinuteRoller) runClockForStatus(ctx context.Context, statusKey string, 
 			return
 		case <-timer.C:
 		}
-		accepted := r.closeElapsed(ctx, time.Now())
-		published := r.publishBoundaries(ctx, statusKey)
-		factsPublished := true
-		if published && len(publishFacts) > 0 && publishFacts[0] != nil {
-			if err := publishFacts[0](ctx); err != nil {
-				factsPublished = false
-				r.warnf("boundary-facts", "candle boundary receiver facts publish failed: %v", err)
-			}
-		}
 		// Reuse the existing forming publication cadence for failed writes;
 		// never turn a failed flush into a successful delivery assertion.
-		retry = !accepted || !published || !factsPublished
+		retry = !r.publishClosedMinute(ctx, statusKey, time.Now(), facts)
 	}
 }

@@ -1,4 +1,5 @@
 "use client";
+import { WatchBotBrokerStopProtection } from "./WatchBotBrokerStopProtection";
 import { useLiveOrders } from "@/hooks/useLiveOrders";
 
 import { watchBotAccountMoney, formatWatchBotTime as formatDateTime, watchBotSyncLabel, watchBotErrorMessage, watchBotStatusLabel, watchBotMessage } from "./workspace-display";
@@ -355,6 +356,7 @@ function Stocks({ job, mobile, refresh }: { job: WatchBotPersistedJob; mobile: b
                     <div className="ds-caption">
                       {watchBotStatusLabel(stock.current_regime)}
                       {stock.protect?.gap && <div>보호 주문 상태를 확인하지 못했습니다</div>}
+                      <WatchBotBrokerStopProtection state={stock.broker_stop_protection} ownershipMismatch={job.ownership?.positions?.[stock.code]?.diagnostic?.mismatch_status === "confirmed"} />
                       {job.ownership?.positions?.[stock.code]?.diagnostic?.mismatch_status === "confirmed" && <div>계좌 불일치: 자동 주문 보류</div>}
                       {job.runtime.buy_halt && <div>매수 보류</div>}
                       {stock.last_order_message && <div>{watchBotMessage(stock.last_order_message)}</div>}

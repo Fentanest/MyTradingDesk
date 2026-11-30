@@ -22,11 +22,35 @@ fn continuation(input: &mut control::HttpRequest, response: &Response) {
 async fn call(state: Arc<crate::state::EngineState>, input: control::HttpRequest) -> Response {
     api(State(state), Json(input)).await.unwrap().0
 }
-fn rows_equal(old: &Response, new: &Response) {
+fn rows_equal(old: &Response, new: &Response, replay: bool) {
     assert_eq!(old.provider_calls, new.provider_calls);
     assert_eq!(old.verified, new.verified);
-    assert_eq!(serde_json::to_value(&old.bars).unwrap(), serde_json::to_value(&new.bars).unwrap());
+    let values = |response: &Response| response.bars.iter().map(|bar| (
+        bar.candle, bar.state, bar.settlement_at, bar.current_bar, bar.provider_received,
+    )).collect::<Vec<_>>();
+    assert_eq!(values(old), values(new));
+    if replay {
+        let clocks = |response: &Response| response.bars.iter().map(|bar| bar.bar_observed_at).collect::<Vec<_>>();
+        assert_eq!(clocks(old), clocks(new));
+    }
     assert_eq!(serde_json::to_value(&old.minute_display).unwrap(), serde_json::to_value(&new.minute_display).unwrap());
+}
+
+fn row_clocks_match_store(
+    root: &FixtureRoot, request: &Request, response: &Response,
+    received: std::ops::RangeInclusive<DateTime<Utc>>, previous: Option<&Saved>,
+) {
+    assert!(!response.bars.is_empty());
+    let saved = load(&root.path(&request.key), &request.key).unwrap().unwrap();
+    for bar in &response.bars {
+        let at = bar.bar_observed_at.expect("received fixture row has a clock");
+        assert_eq!(saved.received_at.get(&bar.candle.ts), Some(&at));
+        if let Some(previous) = previous.filter(|_| !bar.provider_received) {
+            assert_eq!(previous.received_at.get(&bar.candle.ts), Some(&at));
+        } else {
+            assert!(received.contains(&at), "{} clock {at} outside {received:?}", bar.candle.ts);
+        }
+    }
 }
 async fn mock() -> (String, Arc<Mutex<Vec<(String, String)>>>, Arc<AtomicUsize>, Arc<tokio::sync::Notify>, tokio::task::JoinHandle<()>) {
     let seen = Arc::new(Mutex::new(vec![])); let mode = Arc::new(AtomicUsize::new(0));
@@ -74,12 +98,16 @@ async fn first_minute_exact_kis_ls_and_saved_same_execution() {
         if market == "us" {r.key.market="us".into();r.key.axis="NAS".into();r.key.symbol="AAPL".into();r.key.session="all".into();}
         let client = crate::ls_coordinator::Client::test_fixture(base.clone());
         let mut p = BrokerProvider {http:provider::PAGE_HTTP.clone(),gateway:base.clone(),coordinator:Some(client.clone()),deadline:None};
+        let start = Utc::now();
         let old = read(root.root(), &r, &mut p).await.unwrap();
+        row_clocks_match_store(&root, &r, &old, start..=Utc::now(), None);
         let old_observation = old.observation.clone();
         discard(&root.path(&r.key)).unwrap(); // Reset both legacy and received segments for the cold comparison.
         seen.lock().unwrap().clear();
         let consumer=control("consumer");let server=control("server"); let mut wire=input(&r,&server,&consumer);
+        let start = Utc::now();
         let partial=provider::TEST_COORDINATOR.scope(client.clone(),call(state.clone(),wire.clone())).await;
+        row_clocks_match_store(&root, &r, &partial, start..=Utc::now(), None);
         assert_eq!(seen.lock().unwrap().len(),1,"no second-page send before continue");
         let envelope=partial.chart_acquisition.as_ref().unwrap();
         assert_eq!(envelope.state,"partial");assert_eq!(envelope.revision,1);
@@ -94,9 +122,15 @@ async fn first_minute_exact_kis_ls_and_saved_same_execution() {
         let (a,b)=tokio::join!(call(state.clone(),wire.clone()),call(state.clone(),wire.clone()));
         assert_eq!(a.chart_acquisition.as_ref().unwrap().state,"finished");
         assert_eq!(a.chart_acquisition.as_ref().unwrap().acquisition_id,envelope.acquisition_id);
-        rows_equal(&old,&a);rows_equal(&a,&b);
+        row_clocks_match_store(&root, &r, &a, start..=Utc::now(), None);
+        rows_equal(&old,&a,false);rows_equal(&a,&b,true);
         assert_eq!(seen.lock().unwrap().len(),2);
-        let _replay=call(state.clone(),wire.clone()).await;
+        let replay=call(state.clone(),wire.clone()).await;
+        rows_equal(&a,&replay,true);
+        let retained = super::super::display_acquisition::received_after_expiry(root.root(), &r).unwrap();
+        row_clocks_match_store(&root, &r, &retained, start..=Utc::now(), None);
+        assert_eq!(a.bars.iter().map(|bar| (bar.candle.ts, bar.bar_observed_at)).collect::<Vec<_>>(),
+            retained.bars.iter().map(|bar| (bar.candle.ts, bar.bar_observed_at)).collect::<Vec<_>>());
         assert_eq!(seen.lock().unwrap().len(),2,"finished never re-fetches");
         if market=="kr" { assert_eq!(*seen.lock().unwrap(),[("20261002".into(),"235959".into()),("20261002".into(),"151859".into())]); }
         else {
@@ -120,20 +154,25 @@ async fn first_minute_exact_kis_ls_and_saved_same_execution() {
     discard(&root.path(&r.key)).unwrap();
     let mut seed=Fixture::new(vec![Ok(full(root.root(),&r))]);
     read(root.root(),&r,&mut seed).await.unwrap();
-    let saved=serde_json::to_vec(&load(&root.path(&r.key),&r.key).unwrap().unwrap()).unwrap();
+    let previous=load(&root.path(&r.key),&r.key).unwrap().unwrap();
+    let saved=serde_json::to_vec(&previous).unwrap();
     discard(&root.path(&r.key)).unwrap();
     std::fs::write(root.path(&r.key),&saved).unwrap();
     seen.lock().unwrap().clear();
     let mut p=BrokerProvider {http:provider::PAGE_HTTP.clone(),gateway:base,coordinator:None,deadline:None};
+    let start = Utc::now();
     let old=read(root.root(),&r,&mut p).await.unwrap();let old_query=seen.lock().unwrap().clone();
+    row_clocks_match_store(&root, &r, &old, start..=Utc::now(), Some(&previous));
     discard(&root.path(&r.key)).unwrap();
     std::fs::write(root.path(&r.key),&saved).unwrap();seen.lock().unwrap().clear();
     let c=control("saved");let mut wire=input(&r,&control("server-saved"),&c);
+    let start = Utc::now();
     let partial=call(state.clone(),wire.clone()).await;
     assert_eq!(load(&root.path(&r.key), &r.key).unwrap().unwrap().bars.len(),
         serde_json::from_slice::<Saved>(&saved).unwrap().bars.len());
     continuation(&mut wire,&partial);let new=call(state,wire).await;
-    rows_equal(&old,&new);assert_eq!(*seen.lock().unwrap(),old_query);
+    row_clocks_match_store(&root, &r, &new, start..=Utc::now(), Some(&previous));
+    rows_equal(&old,&new,false);assert_eq!(*seen.lock().unwrap(),old_query);
     assert_eq!(old_query.len(),2);assert!(old_query.iter().all(|q|q.0=="20261002"));
     control::cancel(Json(c)).await.unwrap();mock.abort();
 }

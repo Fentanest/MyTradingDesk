@@ -48,7 +48,7 @@ fn probe(after_settlement: bool) {
                 condition.data.insert("left_series_timeframe".into(), serde_json::json!("1d"));
             }
             let result = replay_execute_preview_with_visibility(
-                &plan, "005930", &candles, Some(&original), Some((&candles, &visible)),
+                &plan, "005930", &candles, Some(&original), Some((&candles, &visible)), None,
             ).unwrap();
             println!("SW-P25 {target} {as_of} direct_price={direct_price} orders={}", result.simulated_orders);
             assert_eq!(result.simulated_orders, usize::from(after_settlement), "{target} direct_price={direct_price}");

@@ -233,6 +233,7 @@ pub(super) fn timed_out_limit_orders(
         .iter()
         .filter_map(|fill| {
             if fill.dry_run
+                || fill.is_broker_stop_ledger
                 || fill.order_type.as_deref() != Some("limit")
                 || !matches!(
                     fill.reconciliation_status.as_deref(),

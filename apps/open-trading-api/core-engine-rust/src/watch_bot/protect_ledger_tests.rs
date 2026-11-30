@@ -136,7 +136,7 @@ async fn harness_a_f15_f17_actual_wts_path() {
                     sync_slots(&mut row, &job.fills, date);
                     let regime = regimes.as_ref().map(|r| r[i]);
                     let bull = regime.and_then(|r| r.bull);
-                    let bars = candles[..=i].iter().enumerate().map(|(j, c)| crate::history_cache::Bar { current_bar: false, provider_received: false,
+                    let bars = candles[..=i].iter().enumerate().map(|(j, c)| crate::history_cache::Bar { bar_observed_at: None, current_bar: false, provider_received: false,
                         candle: c.clone(), state: crate::candle_expectations::PeriodState::Closed,
                         settlement_at: rows[j]["settled_at"].as_i64().unwrap(),
                     }).collect::<Vec<_>>();
@@ -257,7 +257,7 @@ async fn harness_a_f15_f17_actual_wts_path() {
                                 0,
                                 None,
                                 signal.post_fill_state_updates.clone(),
-                            )
+                            ).unwrap()
                             .fill;
                             intent.timestamp = at.to_rfc3339();
                             reserve(&mut intent, WatchBotMoney::KRW);
@@ -532,7 +532,7 @@ fn harness_b_received_bars_and_fill_order() {
         strategy_cost_amount: Some(1000), ..Default::default() };
     on_fill(&mut row, Side::Buy, 0, 100.0);
     row.protect.cursor_ts = Some(start - 180);
-    let mkbar = |ts, close| crate::history_cache::Bar { current_bar: false, provider_received: false,
+    let mkbar = |ts, close| crate::history_cache::Bar { bar_observed_at: None, current_bar: false, provider_received: false,
         candle: crate::candle::Candle::new(ts, close, close, close, close, 100.0),
         state: crate::candle_expectations::PeriodState::Closed, settlement_at: ts + 180 };
     let first = mkbar(start, 111.0);
@@ -594,7 +594,7 @@ async fn f2_flat_stale_cursor_entry_is_applied() {
     assert!(!row.protect.latched);
 }
 fn f1_bar(ts: i64, close: f64) -> crate::history_cache::Bar {
-    crate::history_cache::Bar { current_bar: false, provider_received: false, candle: crate::candle::Candle::new(ts, close, close, close, close, 1.0), state: crate::candle_expectations::PeriodState::Closed, settlement_at: ts + 60 }
+    crate::history_cache::Bar { bar_observed_at: None, current_bar: false, provider_received: false, candle: crate::candle::Candle::new(ts, close, close, close, close, 1.0), state: crate::candle_expectations::PeriodState::Closed, settlement_at: ts + 60 }
 }
 
 #[test]
@@ -727,7 +727,7 @@ fn f1_evaluation_sell_gates_leave_no_intent_until_confirmed() {
         if let OrderDecision::Ready { side, quantity, signal_label, .. } = decision {
             let intent = evaluation::protected_live_intent(&mut row, Some(cancel), |row| super::super::reconcile::new_live_order_intent(
                 row, side, quantity, 100.0, WatchBotMoney::KRW, "ls", "prod", "fixture", signal_label,
-                "market", None, None, 0, None, BTreeMap::new()));
+                "market", None, None, 0, None, BTreeMap::new()).unwrap());
             if let Some(intent) = intent {
                 job.fills.push(intent.fill);
             } else {

@@ -321,27 +321,25 @@ func marketRedisStream(d *Deps) fiber.Handler {
 		if requested != "" {
 			requestedVenue = venueForMarket(requested)
 		}
+		continuity := c.Query("continuity") == "1"
 		return serveSSE(c, func(ctx context.Context, s *sseStream) {
 			if !s.Emit("axis", fiber.Map{
 				"bus_venue": busVenue, "requested_venue": requestedVenue, "serving": axisOK,
 			}) {
 				return
 			}
-			if !axisOK {
-				// 이 축은 이 스트림으로 줄 수 없다 — 하트비트만 유지하고 값은 안 준다.
-				for {
-					select {
-					case <-ctx.Done():
-						return
-					case <-s.Heartbeat:
-						if !s.Ping() {
-							return
-						}
-					}
-				}
+			var quotes <-chan marketdata.Quote
+			if axisOK {
+				var cleanup func()
+				quotes, cleanup = md.TickStream(ctx, codes)
+				defer cleanup()
 			}
-			quotes, cleanup := md.TickStream(ctx, codes)
-			defer cleanup()
+			var boundaries <-chan int64
+			if continuity {
+				var cleanup func()
+				boundaries, cleanup = md.MinuteBoundaryStream(ctx)
+				defer cleanup()
+			}
 			var krxSession krxQuoteSession
 			for {
 				select {
@@ -362,6 +360,10 @@ func marketRedisStream(d *Deps) fiber.Handler {
 					}
 					if !s.Emit("", payload) {
 						return // client disconnected
+					}
+				case end, ok := <-boundaries:
+					if !ok || !s.Emit("candle_boundary", fiber.Map{"minute_end_utc": end}) {
+						return
 					}
 				case <-s.Heartbeat:
 					krxSession = krxQuoteSession{} // reload calendar facts after the existing heartbeat

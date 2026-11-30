@@ -227,7 +227,7 @@ async fn ls_months_reach_shared_watch_bot_preview_aux_and_benchmark_only_after_c
             let context = crate::watch_bot::history::context(&state, crate::series_fetch::RuntimeSeriesContextRequest {
                 plan:&plan, symbol:"AAPL", base_timeframe:"1y", base_candles:&baseline,
                 market_session:Some("regular"), feed_batch:None, now
-            }, None).await.unwrap();
+            }, None, None).await.unwrap();
             assert!(context.benchmark_errors.is_empty(), "{:?}", context.benchmark_errors);
             let aux = &context.series[&RuntimeSeriesRef::new("spx", "1y")];
             assert_eq!(aux, &context.benchmarks["beta"].candles);

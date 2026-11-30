@@ -13,25 +13,60 @@ import (
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/ussession"
 )
 
+// This is the signed upper bound before the adapter resolves its exact venue.
+// The transport must still check the narrower, calendar-owned window.
+func (b trustedInputBounds) checkDecision(now time.Time) error {
+	if b.Reason != orderguard.DecisionInput || b.SessionEnd <= 0 || b.InputEnd <= 0 {
+		return orderguard.InputUnavailable()
+	}
+	window := orderguard.ExecutionWindow{StartUTC: 1, EndUTC: b.SessionEnd}.WithInputValidity(b.InputEnd)
+	return window.Check(now)
+}
+
 // orderWindowContext is the calendar-owning admission boundary, shared by all
 // gateway adapters. The browser supplies order intent, never window timestamps.
 func orderWindowContext(c *fiber.Ctx, d *Deps, provider, market, venue, kind string, op orderguard.Operation) (context.Context, error) {
+	bounds, bounded := c.Locals(orderInputKey{}).(trustedInputBounds)
 	if op == orderguard.Cancel {
+		if bounded && bounds.Reason == orderguard.DependentStopCancel {
+			if provider != "kiwoom" || market != "kr" || bounds.InputEnd <= 0 {
+				return nil, orderguard.InputUnavailable()
+			}
+			w := orderguard.ExecutionWindow{InputValidUntilUTC: bounds.InputEnd, InputValidityReason: bounds.Reason}
+			if err := w.CheckInput(n18Now(d)); err != nil {
+				return nil, err
+			}
+			return orderguard.WithExecutionWindow(c.UserContext(), w), nil
+		}
 		return c.UserContext(), nil
 	}
 	if d == nil || d.OrderAuthority == nil {
 		return nil, orderguard.SessionUnavailable()
 	}
+	if bounded && bounds.Reason == orderguard.DecisionInput {
+		if err := bounds.checkDecision(n18Now(d)); err != nil {
+			return nil, err
+		}
+	}
 	w, err := d.OrderAuthority.executionWindow(provider, market, venue, kind, op, n18Now(d))
 	if err != nil {
 		return nil, err
 	}
-	if bounds, ok := c.Locals(orderInputKey{}).(trustedInputBounds); ok {
+	if bounded {
 		if bounds.SessionEnd < w.EndUTC {
 			w.EndUTC = bounds.SessionEnd
 		}
-		bounded := w.WithInputValidity(bounds.InputEnd)
-		w = &bounded
+		if bounds.Reason == orderguard.StopRestore {
+			if provider != "kiwoom" || market != "kr" || kind != "28" || bounds.InputEnd != 0 || op != orderguard.New {
+				return nil, orderguard.InputUnavailable()
+			}
+			w.InputValidityReason = orderguard.StopRestore
+		} else if bounds.Reason == orderguard.DecisionInput {
+			boundedWindow := w.WithInputValidity(bounds.InputEnd)
+			w = &boundedWindow
+		} else {
+			return nil, orderguard.InputUnavailable()
+		}
 		if err := w.Check(n18Now(d)); err != nil {
 			return nil, err
 		}
@@ -173,6 +208,8 @@ func orderWindowPhaseAllowed(provider, market, axis, kind, phase string) bool {
 		return phase == "daytime" || phase == "premarket" || phase == "regular" || phase == "after"
 	}
 	switch provider {
+	case "kis":
+		return kind == "22" && axis == "krx" && phase == "regular"
 	case "kiwoom":
 		switch kind {
 		case "61":

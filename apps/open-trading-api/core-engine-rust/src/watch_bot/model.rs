@@ -2,6 +2,9 @@
 //! Rings and percentiles are excluded to preserve the delta write budget.
 //! N7-F persists quote protection independently of candle-backed display prices.
 //! Missing legacy state defaults to degraded; an old close never proves protection.
+#[path = "broker_stop.rs"]
+pub(super) mod broker_stop;
+
 use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
@@ -1007,6 +1010,12 @@ impl WatchBotBrokerStopIntent {
 pub struct WatchBotFill {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub broker_stop_intent: Option<WatchBotBrokerStopIntent>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_broker_stop_ledger: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_stop_order_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_operation_id: Option<String>,
     #[serde(default)]
     pub buy_slot: Option<WatchBotBuySlot>,
     #[serde(default)]
@@ -1407,6 +1416,8 @@ pub struct WatchBotStockRuntime {
     pub broker_stop_order_no: Option<String>,
     #[serde(default)]
     pub broker_stop_org_no: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broker_stop_protection: Option<broker_stop::State>,
     #[serde(default)]
     pub last_order_at: Option<String>,
     #[serde(default)]

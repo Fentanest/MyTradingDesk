@@ -1,0 +1,994 @@
+//! One durable cancellation chain per symbol. A receipt for a mutation and
+//! evidence of its effect are separate facts.
+use super::super::*;
+use core_engine_rust::order_reconcile::{self, Contract, Decision, Input};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Phase {
+    CancelPending,
+    CancelAccepted,
+    CancelUnknown,
+    Ready,
+    ExitPending,
+    RestoreDue,
+    RestorePending,
+    Active,
+    Gap,
+    Terminal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stop {
+    pub order_no: String,
+    pub organization_no: String,
+    pub venue: String,
+    #[serde(default)]
+    pub exchange_division: String,
+    pub ordered: u64,
+    pub trigger_price: u64,
+    pub limit_price: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnerAck {
+    pub order_no: String,
+    pub cumulative_cursor: u64,
+    pub cumulative_amount: u64,
+    pub cancelled_quantity: Option<u64>,
+    pub owner_accounting_revision: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Permit {
+    pub cancel_operation_id: String,
+    pub prev_terminal_attempt_id: Option<String>,
+    pub resolved_observation_revision: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct State {
+    pub phase: Phase,
+    pub cancel_operation_id: String,
+    pub stop: Stop,
+    pub trading_date: String,
+    pub evidence_ref: String,
+    pub signal_key: String,
+    pub input_valid_until_utc: i64,
+    pub owner_ack: Option<OwnerAck>,
+    pub exit_attempt_id: Option<String>,
+    pub exit_nosend_revision: Option<u64>,
+    pub restore_attempt_id: Option<String>,
+    pub consumed_permit: Option<Permit>,
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub waiting_for_session: bool,
+}
+
+impl State {
+    pub(in crate::watch_bot) fn blocks_new_intents(&self) -> bool {
+        !matches!(self.phase, Phase::Active | Phase::Terminal)
+    }
+
+    pub(in crate::watch_bot) fn permit(&self, observation: &Observation) -> Option<Permit> {
+        if self.phase != Phase::RestoreDue {
+            return None;
+        }
+        let base = self.exit_nosend_revision?;
+        let previous = self.restore_attempt_id.clone();
+        let revision = if previous.is_some() {
+            let consumed = self.consumed_permit.as_ref()?;
+            let reason = self.reason.as_deref()?;
+            if observation.resolved_attempt_id != previous
+                || observation.resolved_reason.as_deref() != Some(reason)
+                || observation.revision <= consumed.resolved_observation_revision
+                || (observation.session_changed
+                    && !matches!(reason, "order_session_unavailable" | "order_session_ended"))
+            {
+                return None;
+            }
+            observation.revision
+        } else {
+            base
+        };
+        let permit = Permit {
+            cancel_operation_id: self.cancel_operation_id.clone(),
+            prev_terminal_attempt_id: previous,
+            resolved_observation_revision: revision,
+        };
+        (self.consumed_permit.as_ref() != Some(&permit)).then_some(permit)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(in crate::watch_bot) struct VenueProof {
+    #[serde(rename = "excg_dvsn_cd")]
+    pub division: String,
+    #[serde(rename = "excg_id_dvsn_Cd", alias = "excg_id_dvsn_cd")]
+    pub id: String,
+    #[serde(default, rename = "excg_id_dvsn_name")]
+    pub name: String,
+}
+
+pub(in crate::watch_bot) fn venue_proven(expected: &str, proof: &VenueProof) -> bool {
+    let name_matches = match expected {
+        "KRX" => matches!(proof.name.trim(), "" | "KRX" | "한국거래소"),
+        "NXT" => matches!(proof.name.trim(), "" | "NXT" | "넥스트레이드" | "대체거래소"),
+        _ => false,
+    };
+    name_matches && proof.id == expected && !proof.division.trim().is_empty()
+}
+
+#[derive(Debug, Deserialize)]
+pub(in crate::watch_bot) struct Preflight {
+    pub scope: String,
+    pub trading_date: String,
+    pub symbol: String,
+    pub side: String,
+    pub order_type: String,
+    pub evidence_ref: String,
+    pub complete: bool,
+    pub possible_qty: u64,
+    pub stop: Stop,
+    pub kis_exchange: Option<VenueProof>,
+}
+
+impl Preflight {
+    pub(in crate::watch_bot) fn proves(&self, scope: &str, row: &WatchBotStockRuntime, provider: &str) -> bool {
+        self.scope == scope
+            && self.symbol == row.code
+            && self.complete
+            && !self.evidence_ref.is_empty()
+            && self.side == "SELL"
+            && match provider {
+                "kis" => {
+                    self.order_type == "22"
+                        && !self.stop.organization_no.is_empty()
+                        && self.kis_exchange.as_ref().is_some_and(|proof| {
+                            venue_proven(&self.stop.venue, proof)
+                                && !proof.name.is_empty()
+                                && proof.division == self.stop.exchange_division
+                        })
+                }
+                "kiwoom" => {
+                    matches!(self.order_type.trim(), "스톱지정가" | "stop_limit")
+                        && matches!(self.stop.venue.as_str(), "KRX" | "NXT")
+                }
+                _ => false,
+            }
+            && row.broker_stop_order_no.as_ref() == Some(&self.stop.order_no)
+            && row.broker_stop_org_no.as_ref().is_none_or(|org| org == &self.stop.organization_no)
+            && self.possible_qty > 0
+            && self.possible_qty <= self.stop.ordered
+            && self.stop.trigger_price > 0
+            && self.stop.limit_price > 0
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(in crate::watch_bot) struct Observation {
+    pub input: Input,
+    pub decision: Decision,
+    pub evidence_ref: String,
+    pub revision: u64,
+    pub trading_date: String,
+    pub symbol: String,
+    pub order_no: String,
+    pub original_order_no: String,
+    pub organization_no: String,
+    pub venue: String,
+    pub kis_exchange: Option<VenueProof>,
+    pub children_complete: bool,
+    pub child_order_no: Option<String>,
+    pub child_remaining: Option<u64>,
+    pub filled_qty: Option<u64>,
+    pub cancelled_qty: Option<u64>,
+    pub cumulative_amount: Option<u64>,
+    pub session_open: bool,
+    #[serde(default)]
+    pub session_changed: bool,
+    pub resolved_attempt_id: Option<String>,
+    pub resolved_reason: Option<String>,
+    pub receipt_operation_id: Option<String>,
+    pub receipt: Option<Value>,
+}
+
+impl Observation {
+    pub(in crate::watch_bot) fn verified(&self, operation: &str, scope: &str, symbol: &str) -> bool {
+        let path = crate::calendar_contract::contract_dir().join("order-reconcile-v1.json");
+        let Ok(raw) = std::fs::read(path) else { return false };
+        let Ok(contract) = serde_json::from_slice::<Contract>(&raw) else { return false };
+        !self.evidence_ref.is_empty()
+            && self.revision > 0
+            && self.symbol == symbol
+            && self.input.operation_id == operation
+            && self.input.expected_scope == scope
+            && self.input.expected_order_no == self.order_no
+            && self.input.resolution.is_none()
+            && order_reconcile::decide(&contract, &self.input) == self.decision
+            && self.decision.status == "confirmed"
+    }
+
+    pub(in crate::watch_bot) fn cancellation(
+        &self,
+        state: &State,
+        scope: &str,
+        symbol: &str,
+        provider: &str,
+    ) -> Option<OwnerAck> {
+        let stop = &state.stop;
+        if !self.verified(&state.cancel_operation_id, scope, symbol)
+            || self.input.operation != if state.signal_key.is_empty() { "orphan_cancel" } else { "stop_cancel" }
+            || self.trading_date != state.trading_date
+            || self.original_order_no != stop.order_no
+            || self.organization_no != stop.organization_no
+            || self.venue != stop.venue
+            || !self.children_complete
+            || (provider == "kis"
+                && !self
+                    .kis_exchange
+                    .as_ref()
+                    .is_some_and(|p| venue_proven(&stop.venue, p) && p.division == stop.exchange_division))
+            || self
+                .child_order_no
+                .as_ref()
+                .is_some_and(|child| child.is_empty() || child == &stop.order_no || self.child_remaining != Some(0))
+            || (self.order_no != stop.order_no && self.child_order_no.as_ref() != Some(&self.order_no))
+            || self.input.ordered.parse::<u64>().ok() != Some(stop.ordered)
+            || self.input.remaining.parse::<u64>().ok() != Some(0)
+        {
+            return None;
+        }
+        let filled = self.filled_qty?;
+        let cancelled = self.cancelled_qty?;
+        if self.input.filled.parse().ok() != Some(filled)
+            || (self.decision.order_state == "cancelled" && self.input.cancelled.parse().ok() != Some(cancelled))
+            || filled.checked_add(cancelled) != Some(stop.ordered)
+            || !matches!(self.decision.order_state.as_str(), "filled" | "cancelled")
+        {
+            return None;
+        }
+        let amount = if filled == 0 { 0 } else { self.cumulative_amount.filter(|amount| *amount >= filled)? };
+        Some(OwnerAck {
+            order_no: self.child_order_no.as_ref().unwrap_or(&stop.order_no).clone(),
+            cumulative_cursor: filled,
+            cumulative_amount: amount,
+            cancelled_quantity: Some(cancelled),
+            owner_accounting_revision: 0,
+        })
+    }
+}
+
+use super::super::{
+    gateway::StopGateway,
+    order_outcome::{self, Outcome},
+};
+
+pub(in crate::watch_bot) struct Cycle<'a> {
+    pub gateway: StopGateway<'a>,
+    pub workspace_kind: &'a str,
+    pub money: WatchBotMoney,
+    pub costs: &'a super::super::cost_schedule::JobCostPolicy,
+}
+
+const STOP_SAVE_ERROR: &str = "보호 주문 상태 저장 실패 · ";
+
+pub(in crate::watch_bot) fn record_symbol_failure(row: &mut WatchBotStockRuntime, error: String) -> Result<(), String> {
+    if error.starts_with(STOP_SAVE_ERROR) || super::super::workspace::is_stale_job_commit_error(&error) {
+        return Err(error);
+    }
+    tracing::warn!(symbol = %row.code, %error, "watch-bot stop reconciliation blocked");
+    row.last_order_status = Some("broker_stop_reconciliation_blocked".into());
+    row.last_order_message = Some(error);
+    Ok(())
+}
+
+impl Cycle<'_> {
+    fn date(&self) -> String {
+        super::super::order_candle_guard::now().with_timezone(&chrono_tz::Asia::Seoul).format("%Y%m%d").to_string()
+    }
+
+    pub(in crate::watch_bot) async fn save(
+        &self,
+        manager: &WatchBotManager,
+        job: &mut WatchBotPersistedJob,
+        revision: &mut u64,
+        row: &WatchBotStockRuntime,
+    ) -> Result<(), String> {
+        if !job.stocks.iter().any(|stored| stored.code.eq_ignore_ascii_case(&row.code)) {
+            return Err(format!("{STOP_SAVE_ERROR}보호 주문을 저장할 종목 상태가 없습니다"));
+        }
+        super::super::protect_ledger::copy_runtime_projection(job, row);
+        *revision = manager
+            .persist_broker_stop_transition(&self.gateway, self.workspace_kind, *revision, job.clone())
+            .await
+            .map_err(|error| {
+                if super::super::workspace::is_stale_job_commit_error(&error) {
+                    error
+                } else {
+                    format!("{STOP_SAVE_ERROR}{error}")
+                }
+            })?;
+        job.runtime.state_revision = *revision;
+        Ok(())
+    }
+
+    pub(in crate::watch_bot) async fn cancel(
+        &self,
+        manager: &WatchBotManager,
+        job: &mut WatchBotPersistedJob,
+        revision: &mut u64,
+        row: &mut WatchBotStockRuntime,
+        decision_input: (&str, i64),
+        orphan: bool,
+    ) -> Result<(), String> {
+        if row.broker_stop_protection.as_ref().is_some_and(State::blocks_new_intents) {
+            return Err("보호 주문 대사 진행 중".into());
+        }
+        let (signal_key, valid_until) = decision_input;
+        let date = self.date();
+        let scope = self.gateway.scope(&row.code, &date);
+        let pre: Preflight = self
+            .gateway
+            .read(
+                "preflight",
+                serde_json::json!({
+                    "scope": scope, "symbol": row.code, "trading_date": date,
+                    "order_no": row.broker_stop_order_no, "organization_no": row.broker_stop_org_no,
+                }),
+            )
+            .await?;
+        if !pre.proves(&scope, row, self.gateway.provider) || pre.trading_date != date {
+            return Err("보호 주문의 거래소·유형·귀속 미확인".into());
+        }
+
+        let mut state = State {
+            phase: Phase::CancelPending,
+            cancel_operation_id: super::super::reconcile::new_attempt_id()?,
+            stop: pre.stop,
+            trading_date: date,
+            evidence_ref: pre.evidence_ref,
+            signal_key: signal_key.into(),
+            input_valid_until_utc: valid_until,
+            owner_ack: None,
+            exit_attempt_id: None,
+            exit_nosend_revision: None,
+            restore_attempt_id: None,
+            consumed_permit: None,
+            reason: None,
+            waiting_for_session: false,
+        };
+        let command = serde_json::json!({
+            "operation_id": state.cancel_operation_id, "scope": scope, "symbol": row.code,
+            "trading_date": state.trading_date, "stop": state.stop, "evidence_ref": state.evidence_ref,
+            "input_valid_until_utc": (!orphan).then_some(valid_until),
+            "purpose": if orphan { "orphan_cancel" } else { "dependent_stop_cancel" },
+        });
+        if let Err(error) = self.register(&command, &state.cancel_operation_id, &scope).await {
+            if !orphan {
+                return Err(error);
+            }
+            tracing::warn!(operation = %state.cancel_operation_id, %error, "orphan stop cancellation registration failed");
+            state.reason = Some("orphan_cancel_registration_failed".into());
+        }
+        row.broker_stop_protection = Some(state.clone());
+        self.save(manager, job, revision, row).await?;
+        if !orphan && super::super::order_candle_guard::now().timestamp() >= valid_until {
+            state.phase = Phase::Active;
+        } else {
+            let purpose = if orphan { "orphan_cancel" } else { "dependent_stop_cancel" };
+            let result = self.gateway.dispatch(purpose, command).await;
+            state.phase = match result {
+                Ok(_) => Phase::CancelAccepted,
+                Err(ref error) => match order_outcome::error_outcome(error) {
+                    Outcome::NotSent => Phase::Active,
+                    _ => Phase::CancelUnknown,
+                },
+            };
+        }
+        row.broker_stop_protection = Some(state);
+        self.save(manager, job, revision, row).await
+    }
+
+    pub(in crate::watch_bot) async fn register(
+        &self,
+        command: &Value,
+        operation: &str,
+        scope: &str,
+    ) -> Result<(), String> {
+        let receipt = self.gateway.read::<Value>("register", command.clone()).await;
+        let receipt = match receipt {
+            Ok(value) => value,
+            Err(_) => {
+                self.gateway
+                    .read(
+                        "registration",
+                        serde_json::json!({
+                            "operation_id": operation, "scope": scope,
+                        }),
+                    )
+                    .await?
+            }
+        };
+        if receipt["operation_id"] != operation || receipt["scope"] != scope || receipt["registered"] != true {
+            return Err("N21 주문 작업 등록 미확인".into());
+        }
+        Ok(())
+    }
+
+    pub(in crate::watch_bot) async fn recover(
+        &self,
+        manager: &WatchBotManager,
+        job: &mut WatchBotPersistedJob,
+        revision: &mut u64,
+        row: &mut WatchBotStockRuntime,
+        allow_restore: bool,
+    ) -> Result<(), String> {
+        let Some(mut state) = row.broker_stop_protection.clone().filter(State::blocks_new_intents) else {
+            return Ok(());
+        };
+        let scope = self.gateway.scope(&row.code, &state.trading_date);
+        let operation = match state.phase {
+            Phase::ExitPending if state.exit_nosend_revision.is_none() => {
+                state.exit_attempt_id.as_deref().unwrap_or(&state.cancel_operation_id)
+            }
+            Phase::RestorePending => state.restore_attempt_id.as_deref().unwrap_or(&state.cancel_operation_id),
+            _ => &state.cancel_operation_id,
+        };
+        let raw: Value = self
+            .gateway
+            .read(
+                "reconcile",
+                serde_json::json!({
+                    "operation_id": operation, "scope": scope, "symbol": row.code,
+                    "trading_date": state.trading_date, "venue": state.stop.venue,
+                }),
+            )
+            .await?;
+        let observation = serde_json::from_value::<Observation>(raw).map_err(|err| err.to_string())?;
+        if observation.input.operation_id != operation
+            || observation.input.expected_scope != scope
+            || observation.symbol != row.code
+            || observation.trading_date != state.trading_date
+        {
+            return Err("보호 주문 대사 범위 불일치".into());
+        }
+        match state.phase {
+            Phase::CancelPending | Phase::CancelAccepted | Phase::CancelUnknown | Phase::Ready => {
+                if let Some(mut ack) = observation.cancellation(&state, &scope, &row.code, self.gateway.provider) {
+                    state.phase = if ack.cancelled_quantity == Some(0) { Phase::Terminal } else { Phase::Ready };
+                    state.reason = None;
+                    if state.owner_ack.as_ref().is_none_or(|old| {
+                        old.order_no != ack.order_no
+                            || old.cumulative_cursor != ack.cumulative_cursor
+                            || old.cumulative_amount != ack.cumulative_amount
+                            || old.cancelled_quantity != ack.cancelled_quantity
+                    }) {
+                        self.apply_accounting(job, row, &state, &ack, 0)?;
+                        ack.owner_accounting_revision = observation.revision;
+                        state.evidence_ref = observation.evidence_ref.clone();
+                        state.owner_ack = Some(ack);
+                        row.broker_stop_order_no = None;
+                        row.broker_stop_org_no = None;
+                    }
+                } else {
+                    if observation.receipt_operation_id.as_deref() == Some(operation)
+                        && observation
+                            .receipt
+                            .as_ref()
+                            .is_some_and(|receipt| matches!(order_outcome::outcome(receipt), Outcome::NotSent))
+                    {
+                        state.phase = Phase::Active;
+                    } else {
+                        state.phase = Phase::CancelUnknown;
+                        state.reason = Some("cancel_quantity_unverified".into());
+                    }
+                }
+                if state.phase == Phase::Ready
+                    && !state.signal_key.is_empty()
+                    && super::super::order_candle_guard::now().timestamp() >= state.input_valid_until_utc
+                {
+                    // Keep applied accounting and its receipt together even if
+                    // registration of the local NoSend record is unavailable.
+                    if row.broker_stop_protection.as_ref() != Some(&state) {
+                        row.broker_stop_protection = Some(state.clone());
+                        self.save(manager, job, revision, row).await?;
+                    }
+                    let id = super::super::reconcile::new_attempt_id()?;
+                    let proof: Value = serde_json::from_str(&super::super::order_candle_guard::expired_denial())
+                        .map_err(|error| error.to_string())?;
+                    self.register(
+                        &serde_json::json!({
+                            "operation_id": id, "scope": scope, "symbol": row.code,
+                            "trading_date": state.trading_date, "purpose": "decision_input",
+                            "cancel_operation_id": state.cancel_operation_id,
+                            "input_valid_until_utc": state.input_valid_until_utc,
+                            "owner_ack": state.owner_ack, "no_send": proof,
+                        }),
+                        &id,
+                        &scope,
+                    )
+                    .await?;
+                    state.exit_attempt_id = Some(id);
+                    state.exit_nosend_revision = Some(observation.revision);
+                    state.phase = Phase::ExitPending;
+                }
+            }
+            Phase::ExitPending if state.exit_nosend_revision.is_some() => state.phase = Phase::RestoreDue,
+            Phase::ExitPending
+                if observation.receipt_operation_id.as_deref() == Some(operation)
+                    && observation.receipt.as_ref().is_some_and(|receipt| {
+                        matches!(order_outcome::outcome(receipt), Outcome::NotSent | Outcome::Rejected(_))
+                    }) =>
+            {
+                let proof = observation.receipt.as_ref().unwrap().to_string();
+                super::super::reconcile::mark_live_order_intent_unknown(&mut job.fills, operation, &proof)?;
+                exit_disposition(&mut state, Some(&proof), observation.revision);
+            }
+            Phase::ExitPending
+                if observation.verified(operation, &scope, &row.code)
+                    && observation.input.operation == "new"
+                    && observation.trading_date == state.trading_date =>
+            {
+                super::super::reconcile::bind_reconciled_live_order_intent(
+                    &mut job.fills, &mut job.approval_candidates, operation, &observation.order_no,
+                )?;
+                state.phase = Phase::Terminal;
+                state.waiting_for_session = false;
+                row.broker_stop_protection = Some(state);
+                self.save(manager, job, revision, row).await?;
+                // The cycle rebuilds rows from the owned runtime after this save.
+                ownership::sync_job_runtime(job, &self.gateway.state.data_root);
+                return Ok(());
+            }
+            Phase::RestorePending
+                if observation.receipt_operation_id.as_deref() == Some(operation)
+                    && observation.receipt.as_ref().is_some_and(|receipt| {
+                        matches!(order_outcome::outcome(receipt), Outcome::NotSent | Outcome::Rejected(_))
+                    }) =>
+            {
+                Self::record_restore_failure(&mut state, observation.receipt.as_ref().unwrap());
+            }
+            Phase::RestorePending
+                if observation.verified(operation, &scope, &row.code)
+                    && observation.input.operation == "stop_new"
+                    && observation.input.ordered.parse().ok()
+                        == state.owner_ack.as_ref().and_then(|ack| ack.cancelled_quantity)
+                    && observation.trading_date == state.trading_date
+                    && observation.venue == state.stop.venue
+                    && (self.gateway.provider != "kis"
+                        || observation
+                            .kis_exchange
+                            .as_ref()
+                            .is_some_and(|proof| venue_proven(&state.stop.venue, proof))) =>
+            {
+                self.activate(job, row, &mut state, &observation.order_no, &observation.organization_no)?;
+            }
+            _ => {}
+        }
+        if state.phase == Phase::Ready && state.signal_key.is_empty() {
+            state.phase = Phase::Terminal;
+        }
+        state.waiting_for_session =
+            state.phase == Phase::RestoreDue && (!observation.session_open || self.date() != state.trading_date);
+        if state.waiting_for_session {
+            row.last_order_status = Some("broker_stop_protection_gap".into());
+            row.last_order_message = Some("보호 공백 · 거래 세션 종료 · 대사 대기".into());
+        }
+        if row.broker_stop_protection.as_ref() != Some(&state) {
+            row.broker_stop_protection = Some(state.clone());
+            self.save(manager, job, revision, row).await?;
+        }
+        if state.phase == Phase::RestoreDue
+            && observation.verified(&state.cancel_operation_id, &scope, &row.code)
+            && observation
+                .cancellation(&state, &scope, &row.code, self.gateway.provider)
+                .zip(state.owner_ack.as_ref())
+                .is_some_and(|(latest, stored)| {
+                    latest.order_no == stored.order_no
+                        && latest.cumulative_cursor == stored.cumulative_cursor
+                        && latest.cumulative_amount == stored.cumulative_amount
+                        && latest.cancelled_quantity == stored.cancelled_quantity
+                        && observation.revision >= stored.owner_accounting_revision
+                })
+            && allow_restore
+            && observation.session_open
+            && self.date() == state.trading_date
+        {
+            self.restore(manager, job, revision, row, state, &observation).await?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::watch_bot) async fn reconcile_resting(
+        &self,
+        manager: &WatchBotManager,
+        job: &mut WatchBotPersistedJob,
+        revision: &mut u64,
+        row: &mut WatchBotStockRuntime,
+    ) -> Result<(), String> {
+        let Some(order) = row.broker_stop_order_no.as_deref() else { return Ok(()) };
+        let cancelling = row.broker_stop_protection.as_ref().is_some_and(|state| {
+            matches!(state.phase, Phase::CancelPending | Phase::CancelAccepted | Phase::CancelUnknown)
+        });
+        if !cancelling && row.broker_stop_protection.as_ref().is_some_and(State::blocks_new_intents) {
+            return Ok(());
+        }
+        let Some(fill) = job.fills.iter().find(|fill| {
+            fill.is_broker_stop_ledger
+                && fill.stock_code == row.code
+                && fill.parent_stop_order_id.as_deref() == Some(order)
+                && fill.provider == self.gateway.provider
+                && fill.account == self.gateway.account
+        }) else {
+            return Ok(());
+        };
+        let Some(ordered) = fill.submitted_quantity else { return Err("보호 주문 원수량 미확인".into()) };
+        let operation = fill.id.clone();
+        let trading_date = super::super::reconcile::fill_order_date(fill);
+        let scope = self.gateway.scope(&row.code, &trading_date);
+        let observation: Observation = self
+            .gateway
+            .read(
+                "reconcile",
+                serde_json::json!({
+                    "operation_id": operation, "scope": scope, "symbol": row.code,
+                    "trading_date": trading_date, "order_no": order,
+                }),
+            )
+            .await?;
+        if !observation.verified(&operation, &scope, &row.code)
+            || observation.input.operation != "stop_new"
+            || observation.trading_date != trading_date
+            || observation.original_order_no != order
+            || !observation.children_complete
+            || (self.gateway.provider == "kis"
+                && (fill.broker_org_no.as_ref() != Some(&observation.organization_no)
+                    || !observation.kis_exchange.as_ref().is_some_and(|proof| venue_proven(&observation.venue, proof))))
+            || observation.input.ordered.parse().ok() != Some(ordered)
+            || observation.child_order_no.as_ref().is_some_and(|child| child != &observation.order_no)
+        {
+            return Ok(());
+        }
+        let (Some(filled), Ok(remaining)) = (observation.filled_qty, observation.input.remaining.parse::<u64>()) else {
+            return Ok(());
+        };
+        if observation.input.filled.parse().ok() != Some(filled) || filled.checked_add(remaining) != Some(ordered) {
+            return Ok(());
+        }
+        let Some(amount) = observation.cumulative_amount.filter(|amount| *amount >= filled) else { return Ok(()) };
+        if filled == 0
+            || filled < fill.quantity
+            || (filled == fill.quantity && fill.remaining_quantity == Some(remaining))
+        {
+            return Ok(());
+        }
+        let stop = Stop {
+            order_no: order.into(),
+            organization_no: observation.organization_no,
+            venue: observation.venue,
+            exchange_division: observation.kis_exchange.map_or_else(String::new, |proof| proof.division),
+            ordered,
+            trigger_price: 0,
+            limit_price: fill.price,
+        };
+        let original = State {
+            phase: Phase::Active,
+            cancel_operation_id: if cancelling {
+                row.broker_stop_protection.as_ref().unwrap().cancel_operation_id.clone()
+            } else {
+                operation
+            },
+            stop,
+            trading_date,
+            evidence_ref: observation.evidence_ref,
+            signal_key: String::new(),
+            input_valid_until_utc: 0,
+            owner_ack: None,
+            exit_attempt_id: None,
+            exit_nosend_revision: None,
+            restore_attempt_id: None,
+            consumed_permit: None,
+            reason: None,
+            waiting_for_session: false,
+        };
+        let ack = OwnerAck {
+            order_no: observation.child_order_no.unwrap_or(observation.order_no),
+            cumulative_cursor: filled,
+            cumulative_amount: amount,
+            cancelled_quantity: None,
+            owner_accounting_revision: observation.revision,
+        };
+        let protection = row.broker_stop_protection.clone();
+        self.apply_accounting(job, row, &original, &ack, remaining)?;
+        if cancelling {
+            row.broker_stop_protection = protection;
+            if let Some(state) = &mut row.broker_stop_protection {
+                state.owner_ack = Some(ack);
+            }
+        }
+        if remaining == 0 && !cancelling {
+            row.broker_stop_order_no = None;
+            row.broker_stop_org_no = None;
+        }
+        self.save(manager, job, revision, row).await
+    }
+
+    fn apply_accounting(
+        &self,
+        job: &mut WatchBotPersistedJob,
+        row: &mut WatchBotStockRuntime,
+        state: &State,
+        ack: &OwnerAck,
+        remaining: u64,
+    ) -> Result<(), String> {
+        let mut accounted = job.clone();
+        let mut projection = row.clone();
+        self.apply_accounting_checked(&mut accounted, &mut projection, state, ack, remaining)?;
+        *job = accounted;
+        *row = projection;
+        Ok(())
+    }
+
+    fn apply_accounting_checked(
+        &self,
+        job: &mut WatchBotPersistedJob,
+        row: &mut WatchBotStockRuntime,
+        state: &State,
+        ack: &OwnerAck,
+        remaining: u64,
+    ) -> Result<(), String> {
+        if !ownership::ownership_ready(job) {
+            return Err("보호 주문 체결의 작업 소유를 확인할 수 없습니다".into());
+        }
+        let before = ownership::owned_quantity_for_symbol(job, &row.code, self.money);
+        let index = job.fills.iter().position(|fill| {
+            fill.is_broker_stop_ledger
+                && fill.stock_code == row.code
+                && fill.parent_stop_order_id.as_ref() == Some(&state.stop.order_no)
+                && fill.account == self.gateway.account
+                && fill.provider == self.gateway.provider
+                && fill.profile == self.gateway.profile
+        });
+        let index = match index {
+            Some(index) => index,
+            None => {
+                let mut fill = self.ledger(row, &state.stop, &state.cancel_operation_id, state.stop.ordered);
+                let date = chrono::NaiveDate::parse_from_str(&state.trading_date, "%Y%m%d")
+                    .map_err(|error| error.to_string())?;
+                fill.timestamp = format!("{}T09:00:00+09:00", date.format("%Y-%m-%d"));
+                job.fills.insert(0, fill);
+                0
+            }
+        };
+        let fill = &mut job.fills[index];
+        if fill.quantity > ack.cumulative_cursor
+            || fill.submitted_quantity != Some(state.stop.ordered)
+            || (fill.quantity > 0 && fill.order_id.as_ref() != Some(&ack.order_no))
+            || (fill.quantity == ack.cumulative_cursor
+                && ack.cumulative_cursor > 0
+                && fill.gross_amount != Some(ack.cumulative_amount))
+        {
+            return Err("보호 주문 체결 누계 불일치".into());
+        }
+        if job.fills.iter().enumerate().any(|(candidate, fill)| {
+            candidate != index
+                && fill.stock_code == row.code
+                && fill.order_id.as_ref() == Some(&ack.order_no)
+                && super::super::reconcile::fill_order_date(fill) == state.trading_date
+        }) {
+            return Err("보호 주문 체결번호가 다른 주문에 기록되어 있습니다".into());
+        }
+        let fill = &mut job.fills[index];
+        fill.order_id = Some(ack.order_no.clone());
+        fill.cancel_operation_id = Some(state.cancel_operation_id.clone());
+        let delta = ack.cumulative_cursor - fill.quantity;
+        if delta > before {
+            return Err("보호 주문 체결이 작업 소유 수량을 초과합니다".into());
+        }
+        if delta > 0 {
+            let event = WatchBotRuntimeEventEnvelope {
+                kind: "order_fill".into(),
+                market: "kr".into(),
+                provider: self.gateway.provider.into(),
+                profile: self.gateway.profile.into(),
+                account: self.gateway.account.into(),
+                symbol: row.code.clone(),
+                order_id: Some(ack.order_no.clone()),
+                side: Some("SELL".into()),
+                event_at: now_rfc3339(),
+                data: [
+                    ("order_date".into(), Value::from(state.trading_date.clone())),
+                    ("cumulative_filled_qty".into(), Value::from(ack.cumulative_cursor)),
+                    ("cumulative_filled_amount".into(), Value::from(ack.cumulative_amount)),
+                ]
+                .into(),
+                ..Default::default()
+            };
+            super::super::reconcile::apply_runtime_fill_event(&mut job.fills, &event, self.costs, self.money)?;
+        }
+        let fill = &mut job.fills[index];
+        fill.remaining_quantity = Some(remaining);
+        fill.reconciliation_status = Some(
+            if remaining > 0 {
+                "partial"
+            } else if ack.cancelled_quantity.is_none_or(|qty| qty == 0) {
+                "filled"
+            } else if ack.cumulative_cursor == 0 {
+                "cancelled"
+            } else {
+                "partial_cancelled"
+            }
+            .into(),
+        );
+        ownership::rebuild_job_owned_state(job, std::slice::from_mut(row), &HashMap::new(), self.money);
+        if ownership::owned_quantity_for_symbol(job, &row.code, self.money) != before - delta {
+            return Err("보호 주문 체결 소유 적용 수량 불일치".into());
+        }
+        Ok(())
+    }
+
+    fn ledger(&self, row: &WatchBotStockRuntime, stop: &Stop, id: &str, quantity: u64) -> WatchBotFill {
+        WatchBotFill {
+            id: id.into(),
+            client_intent_id: Some(id.into()),
+            timestamp: now_rfc3339(),
+            stock_code: row.code.clone(),
+            stock_name: row.name.clone(),
+            side: "SELL".into(),
+            provider: self.gateway.provider.into(),
+            profile: self.gateway.profile.into(),
+            account: self.gateway.account.into(),
+            price: stop.limit_price,
+            venue: Some(stop.venue.clone()),
+            broker_org_no: Some(stop.organization_no.clone()).filter(|org| !org.is_empty()),
+            submitted_quantity: Some(quantity),
+            remaining_quantity: Some(quantity),
+            is_broker_stop_ledger: true,
+            parent_stop_order_id: Some(stop.order_no.clone()),
+            reconciliation_status: Some("submitted".into()),
+            ..Default::default()
+        }
+    }
+
+    fn activate(
+        &self,
+        job: &mut WatchBotPersistedJob,
+        row: &mut WatchBotStockRuntime,
+        state: &mut State,
+        order: &str,
+        org: &str,
+    ) -> Result<(), String> {
+        let id = state.restore_attempt_id.as_deref().ok_or("복원 시도 미확인")?;
+        let ack = state.owner_ack.as_ref().ok_or("보호 주문 취소량 미확인")?;
+        if order.is_empty() || order == state.stop.order_no || (self.gateway.provider == "kis" && org.is_empty()) {
+            return Err("복원 주문번호·조직 미확인".into());
+        }
+        let mut stop = state.stop.clone();
+        stop.order_no = order.into();
+        stop.organization_no = org.into();
+        let quantity = ack.cancelled_quantity.ok_or("보호 주문 취소량 미확인")?;
+        stop.ordered = quantity;
+        let mut fill = self.ledger(row, &stop, id, quantity);
+        fill.cancel_operation_id = Some(state.cancel_operation_id.clone());
+        job.fills.insert(0, fill);
+        row.broker_stop_order_no = Some(order.into());
+        row.broker_stop_org_no = Some(org.into()).filter(|org: &String| !org.is_empty());
+        state.stop = stop;
+        state.phase = Phase::Active;
+        state.reason = None;
+        state.waiting_for_session = false;
+        Ok(())
+    }
+
+    async fn restore(
+        &self,
+        manager: &WatchBotManager,
+        job: &mut WatchBotPersistedJob,
+        revision: &mut u64,
+        row: &mut WatchBotStockRuntime,
+        mut state: State,
+        observation: &Observation,
+    ) -> Result<(), String> {
+        let scope = self.gateway.scope(&row.code, &state.trading_date);
+        let Some(ack) = state.owner_ack.as_ref() else {
+            return Ok(());
+        };
+        let quantity = ownership::owned_quantity_for_symbol(job, &row.code, self.money);
+        if quantity == 0
+            || Some(quantity) != ack.cancelled_quantity
+            || super::super::protect_ledger::mismatch(job, &row.code).is_some()
+            || crate::n18_order_guard::policy()
+                .check(super::super::order_candle_guard::now(), true, crate::n18_order_guard::Operation::New)
+                .is_err()
+        {
+            return Ok(());
+        }
+        let Some(permit) = state.permit(observation) else {
+            return Ok(());
+        };
+        let id = super::super::reconcile::new_attempt_id()?;
+        let command = serde_json::json!({
+            "operation_id": id, "scope": scope, "symbol": row.code, "trading_date": state.trading_date,
+            "purpose": "stop_restore", "permit": permit, "quantity": quantity, "venue": state.stop.venue,
+            "trigger_price": state.stop.trigger_price, "limit_price": state.stop.limit_price,
+            "evidence_ref": state.evidence_ref, "owner_accounting_revision": ack.owner_accounting_revision,
+        });
+        self.register(&command, &id, &scope).await?;
+        state.restore_attempt_id = Some(id);
+        state.consumed_permit = Some(permit);
+        state.phase = Phase::RestorePending;
+        row.broker_stop_protection = Some(state.clone());
+        self.save(manager, job, revision, row).await?;
+        match self.gateway.dispatch("stop_restore", command).await {
+            Ok(payload) => {
+                let id = order_outcome::accepted_order_id(&payload).ok_or("복원 주문번호 미확인")?;
+                let org = super::super::evaluation::extract_broker_org_no(&payload).unwrap_or_default();
+                self.activate(job, row, &mut state, &id, &org)?;
+            }
+            Err(error) => {
+                if let Ok(receipt) = crate::n18_order_guard::strict_json(error.as_bytes()) {
+                    Self::record_restore_failure(&mut state, &receipt);
+                }
+            }
+        }
+        row.broker_stop_protection = Some(state);
+        self.save(manager, job, revision, row).await
+    }
+    fn record_restore_failure(state: &mut State, receipt: &Value) {
+        let reason = match order_outcome::outcome(receipt) {
+            Outcome::NotSent => order_outcome::denial_code(receipt),
+            Outcome::Rejected(rejected) => Some(if rejected.code.is_empty() { rejected.reason } else { rejected.code }),
+            _ => return,
+        };
+        state.phase = Phase::RestoreDue;
+        state.reason = reason;
+    }
+}
+
+pub(in crate::watch_bot) fn denial(error: &str) -> Option<String> {
+    order_outcome::denial_code(&crate::n18_order_guard::strict_json(error.as_bytes()).ok()?)
+}
+
+pub(in crate::watch_bot) fn exit_disposition(state: &mut State, error: Option<&str>, revision: u64) {
+    match error {
+        None => state.phase = Phase::Terminal,
+        Some(error) => match order_outcome::error_outcome(error) {
+            Outcome::NotSent => {
+                state.reason = denial(error);
+                if matches!(state.reason.as_deref(), Some("order_input_expired" | "stale_candles")) {
+                    state.exit_nosend_revision = Some(revision);
+                } else {
+                    state.phase = Phase::Gap;
+                }
+            }
+            Outcome::Rejected(_) => {
+                state.reason = Some("broker_rejected".into());
+                state.phase = Phase::Gap;
+            }
+            _ => {}
+        },
+    }
+}
+
+pub(in crate::watch_bot) fn record_exit_disposition(
+    job: &mut WatchBotPersistedJob,
+    attempt: &str,
+    error: Option<&str>,
+    revision: u64,
+) {
+    for row in &mut job.stocks {
+        if let Some(state) = row
+            .broker_stop_protection
+            .as_mut()
+            .filter(|state| state.phase == Phase::ExitPending && state.exit_attempt_id.as_deref() == Some(attempt))
+        {
+            exit_disposition(state, error, revision);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "broker_stop_tests.rs"]
+mod tests;
