@@ -3,11 +3,32 @@ package orderguard
 // Classify the exact outgoing URL/TR/body, never the public route's name.
 // Unknown mutation routes and ambiguous JSON fail before authentication.
 import (
+	_ "embed"
 	"encoding/json"
 	"net/url"
 	"path"
 	"strings"
 )
+
+//go:embed generated_kis_domestic_order_tr.json
+var kisDomesticOrderTRRaw []byte
+
+var kisDomesticOrderTRMatrix = func() map[string]map[string]struct{ Real string } {
+	var matrix map[string]map[string]struct{ Real string }
+	if err := json.Unmarshal(kisDomesticOrderTRRaw, &matrix); err != nil {
+		panic("invalid generated KIS domestic order TR matrix: " + err.Error())
+	}
+	return matrix
+}()
+
+func allowsKISDomesticOrderTR(resource, tr string) bool {
+	for _, row := range kisDomesticOrderTRMatrix[resource] {
+		if row.Real == tr {
+			return true
+		}
+	}
+	return false
+}
 
 type Classification struct {
 	Market    Market
@@ -108,25 +129,13 @@ func Classify(provider, method, resource, tr string, body []byte) (Classificatio
 		if !strings.HasPrefix(resource, prefix) {
 			return fail()
 		}
-		match := func(allowed ...string) bool {
-			for _, v := range allowed {
-				if tr == v {
-					return true
-				}
-			}
-			return false
-		}
 		switch strings.TrimPrefix(resource, prefix) {
-		case "order-cash":
-			if !match("TTTC0802U", "TTTC0801U", "TTTC0012U", "TTTC0011U") {
-				return fail()
-			}
-		case "order-credit":
-			if !match("TTTC0052U", "TTTC0051U") {
+		case "order-cash", "order-credit":
+			if !allowsKISDomesticOrderTR(resource, tr) {
 				return fail()
 			}
 		case "order-rvsecncl":
-			if !match("TTTC0013U", "TTTC0803U") {
+			if !allowsKISDomesticOrderTR(resource, tr) {
 				return fail()
 			}
 			var value string
@@ -142,7 +151,7 @@ func Classify(provider, method, resource, tr string, body []byte) (Classificatio
 				return fail()
 			}
 		case "order-resv":
-			if !match("CTSC0008U") {
+			if tr != "CTSC0008U" {
 				return fail()
 			}
 			c.Operation = Reserve

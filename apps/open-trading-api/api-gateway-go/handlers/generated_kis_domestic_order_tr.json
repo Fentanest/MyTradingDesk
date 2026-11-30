@@ -1,0 +1,48 @@
+{
+  "/uapi/domestic-stock/v1/trading/order-cash": {
+    "buy": {
+      "real": "TTTC0012U",
+      "paper": "VTTC0012U"
+    },
+    "sell": {
+      "real": "TTTC0011U",
+      "paper": "VTTC0011U"
+    }
+  },
+  "/uapi/domestic-stock/v1/trading/order-credit": {
+    "buy": {
+      "real": "TTTC0052U",
+      "paper": ""
+    },
+    "sell": {
+      "real": "TTTC0051U",
+      "paper": ""
+    }
+  },
+  "/uapi/domestic-stock/v1/trading/order-rvsecncl": {
+    "default": {
+      "real": "TTTC0013U",
+      "paper": "VTTC0013U"
+    }
+  },
+  "/uapi/domestic-futureoption/v1/trading/order": {
+    "day": {
+      "real": "TTTO1101U",
+      "paper": "VTTO1101U"
+    },
+    "night": {
+      "real": "STTN1101U",
+      "paper": ""
+    }
+  },
+  "/uapi/domestic-futureoption/v1/trading/order-rvsecncl": {
+    "day": {
+      "real": "TTTO1103U",
+      "paper": "VTTO1103U"
+    },
+    "night": {
+      "real": "STTN1103U",
+      "paper": ""
+    }
+  }
+}

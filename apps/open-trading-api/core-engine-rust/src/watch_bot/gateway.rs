@@ -2616,7 +2616,7 @@ mod kis_stop_wire_tests {
                     let captured = orders.lock().unwrap();
                     assert_eq!(captured.len(), 1);
                     let (tr, wire) = &captured[0];
-                    assert_eq!(tr, "TTTC0801U");
+                    assert_eq!(tr, "TTTC0011U");
                     assert_eq!(wire["ORD_DVSN"], "22");
                     assert_eq!(wire["EXCG_ID_DVSN_CD"], "KRX");
                     assert_eq!(wire["ORD_QTY"], "5");

@@ -40,11 +40,24 @@ domestic_stock.order_cash:
     dynamic_tr_id: true
     selector_fields: ["ord_dv"]
     description: "매수/매도( ord_dv )에 따라 현금주문 TR_ID가 동적으로 선택됩니다."
+    tr_id_matrix:
+      buy: {real: "TTTC0012U", paper: "VTTC0012U"}
+      sell: {real: "TTTC0011U", paper: "VTTC0011U"}
 domestic_stock.order_credit:
+  tr_id: {real: "TTTC0052U", paper: "", paper_inferred: false}
   routing:
     dynamic_tr_id: true
     selector_fields: ["ord_dv"]
     description: "매수/매도( ord_dv )에 따라 신용주문 TR_ID가 동적으로 선택됩니다."
+    tr_id_matrix:
+      buy: {real: "TTTC0052U", paper: ""}
+      sell: {real: "TTTC0051U", paper: ""}
+domestic_stock.order_rvsecncl:
+  tr_id: {real: "TTTC0013U", paper: "VTTC0013U", paper_inferred: false}
+  routing:
+    dynamic_tr_id: false
+    tr_id_matrix:
+      default: {real: "TTTC0013U", paper: "VTTC0013U"}
 domestic_stock.order_resv_rvsecncl:
   routing:
     dynamic_tr_id: true
@@ -134,8 +147,14 @@ domestic_futureoption.order:
     dynamic_tr_id: true
     selector_fields: ["day_dv", "ord_dv", "mode"]
     description: "국내선물옵션 주문은 주/야간, 매수/매도, mode 에 따라 TR_ID가 동적으로 선택됩니다."
+    tr_id_matrix:
+      day: {real: "TTTO1101U", paper: "VTTO1101U"}
+      night: {real: "STTN1101U", paper: ""}
 domestic_futureoption.order_rvsecncl:
   routing:
     dynamic_tr_id: true
     selector_fields: ["day_dv", "ord_dv", "mode"]
     description: "국내선물옵션 정정/취소는 주/야간, 정정/취소, mode 에 따라 TR_ID가 동적으로 선택됩니다."
+    tr_id_matrix:
+      day: {real: "TTTO1103U", paper: "VTTO1103U"}
+      night: {real: "STTN1103U", paper: ""}

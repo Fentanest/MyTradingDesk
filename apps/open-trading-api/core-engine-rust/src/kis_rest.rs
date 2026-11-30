@@ -11,7 +11,7 @@
 //! The required JSON `mode` fields remain as `_mode` compatibility inputs: deleting
 //! them would silently loosen deserialization even though routing reads mode earlier.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::OnceLock};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -176,19 +176,39 @@ fn default_qty_all() -> String {
     "Y".to_string()
 }
 
+#[derive(Deserialize)]
+struct DomesticOrderTR {
+    real: String,
+}
+
+type DomesticOrderTRMatrix = HashMap<String, HashMap<String, DomesticOrderTR>>;
+
+fn domestic_order_tr_matrix() -> &'static DomesticOrderTRMatrix {
+    static MATRIX: OnceLock<DomesticOrderTRMatrix> = OnceLock::new();
+    MATRIX.get_or_init(|| {
+        serde_json::from_slice(include_bytes!("generated_kis_domestic_order_tr.json"))
+            .expect("generated KIS domestic order TR matrix")
+    })
+}
+
+pub(crate) fn allows_domestic_order_tr(path: &str, tr: &str) -> bool {
+    domestic_order_tr_matrix()
+        .get(path)
+        .is_some_and(|rows| rows.values().any(|row| row.real == tr))
+}
+
 /// TR_ID lookup for domestic-stock cash orders.
-///   prod buy   → TTTC0802U
-///   prod sell  → TTTC0801U
 pub fn order_tr_id(mode: Mode, side: Side) -> &'static str {
-    match (mode, side) {
-        (Mode::Prod, Side::Buy) => "TTTC0802U",
-        (Mode::Prod, Side::Sell) => "TTTC0801U",
-    }
+    let selector = match (mode, side) {
+        (Mode::Prod, Side::Buy) => "buy",
+        (Mode::Prod, Side::Sell) => "sell",
+    };
+    &domestic_order_tr_matrix()[order_path()][selector].real
 }
 
 pub fn cancel_tr_id(mode: Mode) -> &'static str {
     match mode {
-        Mode::Prod => "TTTC0013U",
+        Mode::Prod => &domestic_order_tr_matrix()[cancel_path()]["default"].real,
     }
 }
 
@@ -262,6 +282,11 @@ pub fn cancel_body(req: &CancelRequest) -> Result<serde_json::Value> {
 pub fn order_path() -> &'static str {
     "/uapi/domestic-stock/v1/trading/order-cash"
 }
+
+pub fn credit_order_path() -> &'static str {
+    "/uapi/domestic-stock/v1/trading/order-credit"
+}
+
 pub fn cancel_path() -> &'static str {
     "/uapi/domestic-stock/v1/trading/order-rvsecncl"
 }
@@ -395,7 +420,7 @@ impl OrderTransport {
         window: Option<crate::n18_order_guard::ExecutionWindow>,
     ) -> Result<()> {
         let now = (self.now)();
-        if path == order_path() {
+        if path == order_path() || path == credit_order_path() {
             validate_stop_order_body(body)?;
         }
         let (domestic, operation) = crate::n18_order_guard::classify(path, tr, body)?;
@@ -774,8 +799,8 @@ mod tests {
 
     #[test]
     fn tr_ids_match_docs() {
-        assert_eq!(order_tr_id(Mode::Prod, Side::Buy), "TTTC0802U");
-        assert_eq!(order_tr_id(Mode::Prod, Side::Sell), "TTTC0801U");
+        assert_eq!(order_tr_id(Mode::Prod, Side::Buy), "TTTC0012U");
+        assert_eq!(order_tr_id(Mode::Prod, Side::Sell), "TTTC0011U");
         assert_eq!(cancel_tr_id(Mode::Prod), "TTTC0013U");
     }
 
@@ -1027,7 +1052,7 @@ mod tests {
             app_sec: "AS".into(),
             access_token: "TOK".into(),
         };
-        let h = common_headers(&creds, "TTTC0802U", Some("hash123"));
+        let h = common_headers(&creds, "TTTC0012U", Some("hash123"));
         assert_eq!(h["authorization"], "Bearer TOK");
         assert_eq!(h["appkey"], "AK");
         assert_eq!(h["hashkey"], "hash123");

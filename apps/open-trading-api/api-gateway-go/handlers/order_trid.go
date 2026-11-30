@@ -58,12 +58,8 @@ func prepareOrderProxyPayload(
 	if resolvedReal, resolvedPaper, err := resolveDynamicOrderTRIDs(apiURL, tradeMode, payload); err != nil {
 		return nil, "", "", err
 	} else if resolvedReal != "" || resolvedPaper != "" {
-		if resolvedReal != "" {
-			realTRID = resolvedReal
-		}
-		if resolvedPaper != "" {
-			paperTRID = resolvedPaper
-		}
+		// An empty paper TR in an explicit pair means the mode is unsupported.
+		realTRID, paperTRID = resolvedReal, resolvedPaper
 	}
 
 	for _, key := range []string{"env_dv", "ord_dv", "order_dv", "ord_type", "nat_dv", "day_dv"} {
@@ -79,25 +75,16 @@ func resolveDynamicOrderTRIDs(
 	payload map[string]any,
 ) (string, string, error) {
 	switch apiURL {
-	case "/uapi/domestic-stock/v1/trading/order-cash":
-		switch strings.ToLower(stringValue(payload, "ord_dv", "order_dv")) {
-		case "sell":
-			return "TTTC0011U", "VTTC0011U", nil
-		case "buy":
-			return "TTTC0012U", "VTTC0012U", nil
-		default:
+	case "/uapi/domestic-stock/v1/trading/order-cash", "/uapi/domestic-stock/v1/trading/order-credit":
+		if apiURL == "/uapi/domestic-stock/v1/trading/order-credit" && tradeMode != "prod" {
+			return "", "", fmt.Errorf("domestic stock credit orders are not supported in vps mode")
+		}
+		selector := strings.ToLower(stringValue(payload, "ord_dv", "order_dv"))
+		real, paper := kisDomesticOrderTRIDs(apiURL, selector)
+		if real == "" {
 			return "", "", fmt.Errorf("ord_dv must be buy or sell")
 		}
-
-	case "/uapi/domestic-stock/v1/trading/order-credit":
-		switch strings.ToLower(stringValue(payload, "ord_dv", "order_dv")) {
-		case "buy":
-			return "TTTC0052U", "VTTC0052U", nil
-		case "sell":
-			return "TTTC0051U", "VTTC0051U", nil
-		default:
-			return "", "", fmt.Errorf("ord_dv must be buy or sell")
-		}
+		return real, paper, nil
 
 	case "/uapi/domestic-stock/v1/trading/order-resv-rvsecncl":
 		switch strings.ToLower(stringValue(payload, "ord_type")) {
@@ -156,30 +143,26 @@ func resolveDynamicOrderTRIDs(
 		}
 
 	case "/uapi/domestic-futureoption/v1/trading/order":
-		switch strings.ToLower(stringValue(payload, "ord_dv", "day_dv")) {
-		case "day":
-			return "TTTO1101U", "VTTO1101U", nil
-		case "night":
-			if tradeMode != "prod" {
-				return "", "", fmt.Errorf("night domestic futureoption orders are not supported in vps mode")
-			}
-			return "STTN1101U", "", nil
-		default:
+		selector := strings.ToLower(stringValue(payload, "ord_dv", "day_dv"))
+		real, paper := kisDomesticOrderTRIDs(apiURL, selector)
+		if real == "" {
 			return "", "", fmt.Errorf("ord_dv must be day or night")
 		}
+		if paper == "" && tradeMode != "prod" {
+			return "", "", fmt.Errorf("night domestic futureoption orders are not supported in vps mode")
+		}
+		return real, paper, nil
 
 	case "/uapi/domestic-futureoption/v1/trading/order-rvsecncl":
-		switch strings.ToLower(stringValue(payload, "day_dv", "ord_dv")) {
-		case "day":
-			return "TTTO1103U", "VTTO1103U", nil
-		case "night":
-			if tradeMode != "prod" {
-				return "", "", fmt.Errorf("night domestic futureoption cancel/modify is not supported in vps mode")
-			}
-			return "TTTN1103U", "", nil
-		default:
+		selector := strings.ToLower(stringValue(payload, "day_dv", "ord_dv"))
+		real, paper := kisDomesticOrderTRIDs(apiURL, selector)
+		if real == "" {
 			return "", "", fmt.Errorf("day_dv must be day or night")
 		}
+		if paper == "" && tradeMode != "prod" {
+			return "", "", fmt.Errorf("night domestic futureoption cancel/modify is not supported in vps mode")
+		}
+		return real, paper, nil
 	}
 
 	return "", "", nil

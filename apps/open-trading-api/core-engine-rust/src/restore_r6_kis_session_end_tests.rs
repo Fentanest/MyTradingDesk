@@ -57,7 +57,7 @@ async fn restore_r6_kis_session_end_during_hash_wait_sends_nothing() {
             &client,
             &creds,
             order_path(),
-            "TTTC0802U",
+            "TTTC0012U",
             &serde_json::json!({"ORD_DVSN":"00"}),
             Some(crate::n18_order_guard::ExecutionWindow {
                 start_utc: open - 3600,
@@ -250,7 +250,7 @@ async fn order_window_kis_transport_controls() {
         } else {
             (
                 order_path(),
-                "TTTC0802U",
+                "TTTC0012U",
                 serde_json::json!({"ORD_DVSN":"00"}),
             )
         };

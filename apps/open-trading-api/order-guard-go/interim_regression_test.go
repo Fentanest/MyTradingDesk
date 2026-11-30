@@ -104,7 +104,7 @@ func TestN18InterimWireRejectsMismatchedOperationBody(t *testing.T) {
 		{"ls_cancel_tr_new_block", "ls", "POST", "/stock/order", "CSPAT00801", `{"CSPAT00601InBlock1":{"OrdQty":1}}`},
 		{"ls_conflicting_blocks", "ls", "POST", "/stock/order", "CSPAT00801", `{"CSPAT00801InBlock1":{"OrgOrdNo":1},"CSPAT00601InBlock1":{"OrdQty":1}}`},
 		{"kis_nested_operation_conflict", "kis", "POST", "/uapi/domestic-stock/v1/trading/order-rvsecncl", "TTTC0013U", `{"RVSE_CNCL_DVSN_CD":"02","request":{"RVSE_CNCL_DVSN_CD":"01"}}`},
-		{"get_mutation_path_invalid_body", "kis", "GET", "/uapi/domestic-stock/v1/trading/order-cash", "TTTC0802U", `not-json`},
+		{"get_mutation_path_invalid_body", "kis", "GET", "/uapi/domestic-stock/v1/trading/order-cash", "TTTC0012U", `not-json`},
 		{"get_unregistered_path", "unknown", "GET", "https://invalid.test/order?x=1", "UNKNOWN", `not-json`},
 	}
 	for _, c := range cases {

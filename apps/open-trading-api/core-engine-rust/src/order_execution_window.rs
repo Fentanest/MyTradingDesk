@@ -381,7 +381,7 @@ mod tests {
         let window = resolve(
             root.to_str().unwrap(),
             path,
-            "TTTC0802U",
+            "TTTC0012U",
             &body,
             at("2026-10-06T19:59:59+09:00"),
         )
@@ -393,7 +393,7 @@ mod tests {
         let w = resolve(
             root.to_str().unwrap(),
             path,
-            "TTTC0802U",
+            "TTTC0012U",
             &krx,
             at("2026-10-06T15:19:59+09:00"),
         )
@@ -403,7 +403,7 @@ mod tests {
         let w = resolve(
             root.to_str().unwrap(),
             path,
-            "TTTC0802U",
+            "TTTC0012U",
             &body,
             at("2026-10-06T15:30:01+09:00"),
         )
@@ -413,7 +413,7 @@ mod tests {
         assert!(resolve(
             root.to_str().unwrap(),
             path,
-            "TTTC0802U",
+            "TTTC0012U",
             &body,
             at("2026-10-09T10:00:00+09:00")
         )
@@ -461,7 +461,8 @@ pub(crate) fn for_gateway(
                 .filter(|v| matches!(*v, "KRX" | "NXT" | "SOR"))
                 .unwrap_or("SOR");
             let active = |division, venue| {
-                resolve(root, "/uapi/domestic-stock/v1/trading/order-cash", "TTTC0802U",
+                resolve(root, crate::kis_rest::order_path(),
+                    crate::kis_rest::order_tr_id(crate::kis_rest::Mode::Prod, crate::kis_rest::Side::Buy),
                     &serde_json::json!({"ORD_DVSN":division,"EXCG_ID_DVSN_CD":venue}), now)?
                     .context("stock session window missing")
             };

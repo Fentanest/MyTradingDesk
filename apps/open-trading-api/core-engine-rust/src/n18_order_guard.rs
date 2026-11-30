@@ -3,6 +3,7 @@
 //! Every send obtains a fresh UTC instant after hashkey/rate waits. A request
 //! timestamp, venue override, origin string or unregistered raw URL is not a
 //! permit. Verified cancellations keep their risk-reducing exemption.
+use crate::kis_rest::{self, allows_domestic_order_tr, Mode, Side};
 use anyhow::{bail, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -183,8 +184,8 @@ pub(crate) fn window_requirement(path: &str, tr: &str, body: &Value) -> Result<W
             "TTTS1002U" | "TTTS1001U" | "TTTS0202U" | "TTTS1005U" | "TTTS0305U" | "TTTS0304U"
             | "TTTS0308U" | "TTTS0307U" | "TTTS0311U" | "TTTS0310U",
         ) => Some("non_us_stock_session"),
-        ("/uapi/domestic-futureoption/v1/trading/order", "TTTO1101U" | "STTN1101U")
-        | ("/uapi/domestic-futureoption/v1/trading/order-rvsecncl", "TTTO1103U" | "TTTN1103U") => {
+        ("/uapi/domestic-futureoption/v1/trading/order", _)
+        | ("/uapi/domestic-futureoption/v1/trading/order-rvsecncl", _) => {
             Some("domestic_futureoption")
         }
         ("/uapi/overseas-futureoption/v1/trading/order", "OTFM3001U")
@@ -210,7 +211,7 @@ pub(crate) fn check_wire_window(
     match window_requirement(path, tr, body)? {
         WindowRequirement::Cancel => {
             if let Some(window) = window.filter(|w| w.input_validity_reason == Some(InputValidityReason::DependentStopCancel)) {
-                if path != "/uapi/domestic-stock/v1/trading/order-rvsecncl" || tr != "TTTC0013U"
+                if path != kis_rest::cancel_path() || tr != kis_rest::cancel_tr_id(Mode::Prod)
                     || body["ORD_DVSN"] != "22" || window.input_valid_until_utc.is_none_or(|until| until <= 0)
                 {
                     return Err(input_denial(false));
@@ -229,7 +230,7 @@ pub(crate) fn check_wire_window(
         WindowRequirement::Required => {
             let window = window.ok_or_else(|| session_denial(false))?;
             if window.input_validity_reason == Some(InputValidityReason::StopRestore)
-                && (path != "/uapi/domestic-stock/v1/trading/order-cash" || tr != "TTTC0801U"
+                && (path != kis_rest::order_path() || tr != kis_rest::order_tr_id(Mode::Prod, Side::Sell)
                     || body["ORD_DVSN"] != "22" || body["EXCG_ID_DVSN_CD"] != "KRX")
             {
                 return Err(input_denial(false));
@@ -419,13 +420,10 @@ pub(crate) fn classify(path: &str, tr: &str, body: &Value) -> Result<(bool, Oper
         return Ok((
             true,
             match tail {
-                "order-cash"
-                    if ["TTTC0802U", "TTTC0801U", "TTTC0012U", "TTTC0011U"].contains(&tr) =>
-                {
+                "order-cash" | "order-credit" if allows_domestic_order_tr(path, tr) => {
                     Operation::New
                 }
-                "order-credit" if ["TTTC0052U", "TTTC0051U"].contains(&tr) => Operation::New,
-                "order-rvsecncl" if ["TTTC0013U", "TTTC0803U"].contains(&tr) => {
+                "order-rvsecncl" if allows_domestic_order_tr(path, tr) => {
                     cancel_operation(body["RVSE_CNCL_DVSN_CD"].as_str().unwrap_or(""))?
                 }
                 "order-resv" if tr == "CTSC0008U" => Operation::Reserve,
@@ -459,9 +457,9 @@ pub(crate) fn classify(path: &str, tr: &str, body: &Value) -> Result<(bool, Oper
             ["TTTT3014U", "TTTT3016U", "TTTS3013U"].contains(&tr)
         }
         "/uapi/overseas-stock/v1/trading/order-resv-ccnl" => tr == "TTTT3017U",
-        "/uapi/domestic-futureoption/v1/trading/order" => ["TTTO1101U", "STTN1101U"].contains(&tr),
-        "/uapi/domestic-futureoption/v1/trading/order-rvsecncl" => {
-            ["TTTO1103U", "TTTN1103U"].contains(&tr)
+        "/uapi/domestic-futureoption/v1/trading/order"
+        | "/uapi/domestic-futureoption/v1/trading/order-rvsecncl" => {
+            allows_domestic_order_tr(path, tr)
         }
         "/uapi/overseas-futureoption/v1/trading/order" => tr == "OTFM3001U",
         "/uapi/overseas-futureoption/v1/trading/order-rvsecncl" => {

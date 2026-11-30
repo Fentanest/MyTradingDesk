@@ -88,7 +88,7 @@ func TestN18FinalWireRejectsAmbiguity(t *testing.T) {
 		}
 	}
 	for _, path := range []string{"/uapi/domestic-stock/v1/trading/../trading/order-cash", "/uapi/domestic-stock/v1/trading/order%2dcash", "/uapi/domestic-stock/v1/trading/order-cash?x=1", "/uapi/domestic-stock/v1/trading/order-cash#x"} {
-		if _, e := Classify("kis", "POST", path, "TTTC0802U", []byte(`{}`)); e == nil {
+		if _, e := Classify("kis", "POST", path, "TTTC0012U", []byte(`{}`)); e == nil {
 			t.Fatal(path)
 		}
 	}
@@ -211,5 +211,32 @@ func TestN18EvidenceDurableMarkerFailureAndRestart(t *testing.T) {
 	info, _ = os.Stat(a.directory)
 	if info.Mode().Perm() != 0700 {
 		t.Fatal(info.Mode())
+	}
+}
+
+func TestN18KISDomesticStockUsesOnlyCurrentTRs(t *testing.T) {
+	for _, tc := range []struct {
+		path, tr, body string
+		want           Operation
+	}{
+		{"order-cash", "TTTC0012U", `{}`, New},
+		{"order-cash", "TTTC0011U", `{}`, New},
+		{"order-credit", "TTTC0052U", `{}`, New},
+		{"order-credit", "TTTC0051U", `{}`, New},
+		{"order-rvsecncl", "TTTC0013U", `{"RVSE_CNCL_DVSN_CD":"02"}`, Cancel},
+		{"order-cash", "TTTC0802U", `{}`, ""},
+		{"order-cash", "TTTC0801U", `{}`, ""},
+		{"order-rvsecncl", "TTTC0803U", `{"RVSE_CNCL_DVSN_CD":"02"}`, ""},
+	} {
+		t.Run(tc.tr, func(t *testing.T) {
+			class, err := Classify("kis", "POST", "/uapi/domestic-stock/v1/trading/"+tc.path, tc.tr, []byte(tc.body))
+			if tc.want == "" {
+				if err == nil {
+					t.Fatal("accepted retired TR")
+				}
+			} else if err != nil || class.Market != Domestic || class.Operation != tc.want {
+				t.Fatalf("got %+v (%v), want domestic %s", class, err, tc.want)
+			}
+		})
 	}
 }

@@ -3699,7 +3699,17 @@
           "ord_dv",
           "mode"
         ],
-        "description": "국내선물옵션 주문은 주/야간, 매수/매도, mode 에 따라 TR_ID가 동적으로 선택됩니다."
+        "description": "국내선물옵션 주문은 주/야간, 매수/매도, mode 에 따라 TR_ID가 동적으로 선택됩니다.",
+        "tr_id_matrix": {
+          "day": {
+            "real": "TTTO1101U",
+            "paper": "VTTO1101U"
+          },
+          "night": {
+            "real": "STTN1101U",
+            "paper": ""
+          }
+        }
       }
     },
     "domestic_futureoption.order_rvsecncl": {
@@ -3799,7 +3809,17 @@
           "ord_dv",
           "mode"
         ],
-        "description": "국내선물옵션 정정/취소는 주/야간, 정정/취소, mode 에 따라 TR_ID가 동적으로 선택됩니다."
+        "description": "국내선물옵션 정정/취소는 주/야간, 정정/취소, mode 에 따라 TR_ID가 동적으로 선택됩니다.",
+        "tr_id_matrix": {
+          "day": {
+            "real": "TTTO1103U",
+            "paper": "VTTO1103U"
+          },
+          "night": {
+            "real": "STTN1103U",
+            "paper": ""
+          }
+        }
       }
     },
     "domestic_futureoption.stock_futures_realtime_conclusion": {
@@ -11890,7 +11910,17 @@
         "selector_fields": [
           "ord_dv"
         ],
-        "description": "매수/매도( ord_dv )에 따라 현금주문 TR_ID가 동적으로 선택됩니다."
+        "description": "매수/매도( ord_dv )에 따라 현금주문 TR_ID가 동적으로 선택됩니다.",
+        "tr_id_matrix": {
+          "buy": {
+            "real": "TTTC0012U",
+            "paper": "VTTC0012U"
+          },
+          "sell": {
+            "real": "TTTC0011U",
+            "paper": "VTTC0011U"
+          }
+        }
       }
     },
     "domestic_stock.order_credit": {
@@ -11907,7 +11937,7 @@
       "api_url": "/uapi/domestic-stock/v1/trading/order-credit",
       "tr_id": {
         "real": "TTTC0052U",
-        "paper": "TTTC0051U",
+        "paper": "",
         "paper_inferred": false
       },
       "params": [
@@ -12048,7 +12078,17 @@
         "selector_fields": [
           "ord_dv"
         ],
-        "description": "매수/매도( ord_dv )에 따라 신용주문 TR_ID가 동적으로 선택됩니다."
+        "description": "매수/매도( ord_dv )에 따라 신용주문 TR_ID가 동적으로 선택됩니다.",
+        "tr_id_matrix": {
+          "buy": {
+            "real": "TTTC0052U",
+            "paper": ""
+          },
+          "sell": {
+            "real": "TTTC0051U",
+            "paper": ""
+          }
+        }
       }
     },
     "domestic_stock.order_resv": {
@@ -12420,6 +12460,15 @@
       "source": {
         "file": "examples_llm/domestic_stock/order_rvsecncl/order_rvsecncl.py",
         "function": "order_rvsecncl"
+      },
+      "routing": {
+        "dynamic_tr_id": false,
+        "tr_id_matrix": {
+          "default": {
+            "real": "TTTC0013U",
+            "paper": "VTTC0013U"
+          }
+        }
       }
     },
     "domestic_stock.overtime_asking_price_krx": {

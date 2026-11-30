@@ -86,7 +86,7 @@ async fn n18_kis_physical_boundary_no_replay_redirect_and_positive_controls() {
         ..Default::default()
     });
     assert!(transport
-        .submit(&client, &creds, order_path(), "TTTC0802U", &body, window)
+        .submit(&client, &creds, order_path(), "TTTC0012U", &body, window)
         .await
         .is_ok());
     assert_eq!(hashes.load(Ordering::SeqCst), 1);
@@ -117,21 +117,21 @@ async fn n18_kis_physical_boundary_no_replay_redirect_and_positive_controls() {
     now.store(blocked - 1, Ordering::SeqCst);
     scenario.store(1, Ordering::SeqCst);
     assert!(transport
-        .submit(&client, &creds, order_path(), "TTTC0802U", &body, window)
+        .submit(&client, &creds, order_path(), "TTTC0012U", &body, window)
         .await
         .is_ok());
     assert_eq!(sends.load(Ordering::SeqCst), 4);
     now.store(blocked - 1, Ordering::SeqCst);
     scenario.store(2, Ordering::SeqCst);
     assert!(transport
-        .submit(&client, &creds, order_path(), "TTTC0802U", &body, window)
+        .submit(&client, &creds, order_path(), "TTTC0012U", &body, window)
         .await
         .is_err());
     assert_eq!(sends.load(Ordering::SeqCst), 5);
     now.store(blocked - 1, Ordering::SeqCst);
     scenario.store(3, Ordering::SeqCst);
     assert!(transport
-        .submit(&client, &creds, order_path(), "TTTC0802U", &body, window)
+        .submit(&client, &creds, order_path(), "TTTC0012U", &body, window)
         .await
         .is_err());
     assert_eq!(sends.load(Ordering::SeqCst), 6);
@@ -143,7 +143,7 @@ async fn n18_kis_physical_boundary_no_replay_redirect_and_positive_controls() {
             &client,
             &creds,
             order_path(),
-            "TTTC0802U",
+            "TTTC0012U",
             &serde_json::json!({"ORD_DVSN":"07"}),
             window
         )
@@ -151,5 +151,156 @@ async fn n18_kis_physical_boundary_no_replay_redirect_and_positive_controls() {
         .is_err());
     assert_eq!(hashes.load(Ordering::SeqCst), before);
     assert_eq!(sends.load(Ordering::SeqCst), 6);
+    task.abort();
+}
+
+#[tokio::test]
+async fn domestic_kis_order_tr_and_credit_stops_at_transport_boundary() {
+    use crate::n18_order_guard::{Denial, ExecutionWindow};
+    use serde_json::{json, Value};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (requests, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let router = axum::Router::new().fallback(move |req: axum::extract::Request| {
+        let requests = requests.clone();
+        async move {
+            let (parts, body) = req.into_parts();
+            let raw = axum::body::to_bytes(body, 8192).await.unwrap();
+            requests
+                .send((
+                    parts.uri.path().to_owned(),
+                    parts.headers.get("tr_id").cloned(),
+                    serde_json::from_slice::<Value>(&raw).unwrap(),
+                ))
+                .unwrap();
+            axum::Json(if parts.uri.path() == "/uapi/hashkey" {
+                json!({"HASH":"fixture-hash"})
+            } else {
+                json!({"rt_cd":"0","output":{"ODNO":"0000000017"}})
+            })
+        }
+    });
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let now = chrono::DateTime::parse_from_rfc3339("2026-09-14T01:00:00Z")
+        .unwrap()
+        .to_utc();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let transport = OrderTransport {
+        client: client.clone(),
+        base: format!("http://{addr}"),
+        now: Arc::new(move || now),
+        policy: crate::n18_order_guard::Policy::parse(include_bytes!(
+            "../../contracts/temporary-order-policy.json"
+        )),
+    };
+    let creds = Credentials {
+        app_key: "fixture-key".into(),
+        app_sec: "fixture-secret".into(),
+        access_token: "fixture-token".into(),
+    };
+    let window = Some(ExecutionWindow {
+        start_utc: now.timestamp() - 60,
+        end_utc: now.timestamp() + 60,
+        ..Default::default()
+    });
+    let normal = json!({"ORD_DVSN":"00","ORD_UNPR":"60000","ORD_QTY":"1"});
+    let cancel = json!({"RVSE_CNCL_DVSN_CD":"02","ORGN_ODNO":"0000000017"});
+    let krx_stop = json!({
+        "ORD_DVSN":"22","CNDT_PRIC":"59000","ORD_UNPR":"58000","EXCG_ID_DVSN_CD":"KRX"
+    });
+    let mut nxt_stop = krx_stop.clone();
+    nxt_stop["EXCG_ID_DVSN_CD"] = json!("NXT");
+    for (path, tr, expected_tr, body) in [
+        (
+            order_path(),
+            order_tr_id(Mode::Prod, Side::Buy),
+            "TTTC0012U",
+            &normal,
+        ),
+        (
+            order_path(),
+            order_tr_id(Mode::Prod, Side::Sell),
+            "TTTC0011U",
+            &normal,
+        ),
+        (
+            cancel_path(),
+            cancel_tr_id(Mode::Prod),
+            "TTTC0013U",
+            &cancel,
+        ),
+        (credit_order_path(), "TTTC0051U", "TTTC0051U", &krx_stop),
+        (credit_order_path(), "TTTC0052U", "TTTC0052U", &nxt_stop),
+        (credit_order_path(), "TTTC0052U", "TTTC0052U", &normal),
+    ] {
+        transport
+            .submit(&client, &creds, path, tr, body, window)
+            .await
+            .unwrap();
+        let (actual_path, header, actual_body) = received.try_recv().unwrap();
+        assert_eq!(actual_path, "/uapi/hashkey");
+        assert_eq!(header, None);
+        assert_eq!(&actual_body, body);
+        let (actual_path, header, actual_body) = received.try_recv().unwrap();
+        assert_eq!(actual_path, path);
+        assert_eq!(header.unwrap().to_str().unwrap(), expected_tr);
+        assert_eq!(&actual_body, body);
+    }
+
+    for (path, tr, body) in [
+        (order_path(), "TTTC0801U", &normal),
+        (order_path(), "TTTC0802U", &normal),
+        (cancel_path(), "TTTC0803U", &cancel),
+        (
+            "/uapi/domestic-futureoption/v1/trading/order-rvsecncl",
+            "TTTN1103U",
+            &cancel,
+        ),
+    ] {
+        let err = transport
+            .submit(&client, &creds, path, tr, body, window)
+            .await
+            .expect_err(tr);
+        let denial = err.downcast_ref::<Denial>().unwrap();
+        assert_eq!(denial.code, "n18_invalid_order_command");
+        assert!(!denial.sent);
+        assert!(matches!(
+            received.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+    }
+
+    for (field, value) in [
+        ("ORD_DVSN", "00"),
+        ("CNDT_PRIC", "0"),
+        ("ORD_UNPR", "0"),
+        ("EXCG_ID_DVSN_CD", "SOR"),
+    ] {
+        let mut body = krx_stop.clone();
+        body[field] = json!(value);
+        let err = transport
+            .submit(
+                &client,
+                &creds,
+                credit_order_path(),
+                "TTTC0051U",
+                &body,
+                window,
+            )
+            .await
+            .expect_err(field);
+        let denial = err.downcast_ref::<Denial>().unwrap();
+        assert_eq!(denial.code, "order_stop_invalid");
+        assert!(!denial.sent);
+        assert!(matches!(
+            received.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+    }
     task.abort();
 }

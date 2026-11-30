@@ -6,6 +6,7 @@
 
 - `apps/open-trading-api/api-gateway-go/handlers/generated_*.go`
 - `apps/open-trading-api/core-engine-rust/src/ws_generated.rs`
+- `apps/open-trading-api/{api-gateway-go/handlers,order-guard-go,core-engine-rust/src}/generated_kis_domestic_order_tr.json`
 - `apps/open-trading-api/*/frontend/src/lib/api/generated/*.ts`
 - `apps/open-trading-api/*/frontend/src/generated/frontend-shared/**`
 
@@ -27,7 +28,7 @@
 - Rust WS schema output: upstream schema/codegen 입력 경로 기준 재생성
 - Frontend shared mirror: `apps/open-trading-api/scripts/sync-frontend-shared.mjs`
 
-전체 판정은 86개 파일을 경로별로 명시한 허용목록에 한해서만
+전체 판정은 89개 파일을 경로별로 명시한 허용목록에 한해서만
 `git diff --exit-code -- <paths>`를 실행한다. 현재 파일 glob으로 기대 목록을 만들거나
 디렉터리 전체를 diff 범위로 승인하지 않는다. 삭제 유지 중인
 `apps/open-trading-api/docs/openapi.yaml`은 되살리지 않고

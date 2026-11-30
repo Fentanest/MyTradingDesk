@@ -85,7 +85,7 @@ async fn supervised_case(scenario: &'static str) {
             let ok=c.fetch_add(1,Ordering::SeqCst)==0 && scenario!="consume_denied";if scenario=="window_end" { tokio::time::sleep(Duration::from_secs(3)).await; }let payload=serde_json::to_vec(&json!({"request_digest":digest(&raw),"ok":ok,"payload":{"consumed":ok},"error":""})).unwrap();let signature=sign(&k,"consume:response",&payload);
             return ([("X-N18-Signature",signature)],payload).into_response()
         }
-        assert_eq!(path,kis_rest::order_path());assert_eq!(headers["tr_id"],"TTTC0802U");assert!(raw.windows(15).any(|w|w==b"fixture-account"));s.fetch_add(1,Ordering::SeqCst);
+        assert_eq!(path,kis_rest::order_path());assert_eq!(headers["tr_id"],"TTTC0012U");assert!(raw.windows(15).any(|w|w==b"fixture-account"));s.fetch_add(1,Ordering::SeqCst);
         if scenario=="response_storage" { for item in fs::read_dir(&response_root).unwrap() { let p=item.unwrap().path(); if p.is_dir() { fs::write(p.join("response.private.bin"),b"fixture collision").unwrap(); } } }
         if ["missing_rt","numeric_rt","server_other","server_quota","failure_flag_only","missing_rt_valid_id","numeric_rt_valid_id","contradictory_id"].contains(&scenario) {
             let (status,mut body)=match scenario {
@@ -111,7 +111,7 @@ async fn supervised_case(scenario: &'static str) {
         .unwrap();
     let request = client
         .post(format!("http://{address}{}", kis_rest::order_path()))
-        .header("tr_id", "TTTC0802U")
+        .header("tr_id", "TTTC0012U")
         .header("authorization", "Bearer fixture-token")
         .json(&json!({"CANO":"fixture-account","ORD_QTY":"1","ORD_DVSN":"00"}))
         .build()
@@ -132,7 +132,7 @@ async fn supervised_case(scenario: &'static str) {
         price: "70000".into(),
         order_type: "00".into(),
         path: kis_rest::order_path().into(),
-        tr: "TTTC0802U".into(),
+        tr: "TTTC0012U".into(),
         body_digest: digest(request.body().unwrap().as_bytes().unwrap()),
         credential_digest: wire_binding(&request),
         policy_revision: guard::policy().revision.clone(),

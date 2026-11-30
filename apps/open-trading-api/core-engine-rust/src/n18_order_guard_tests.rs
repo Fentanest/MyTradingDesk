@@ -116,7 +116,7 @@ fn order_window_undefined_products_are_explicit_and_new_tuples_fail_closed() {
     assert_eq!(
         window_requirement(
             "/uapi/domestic-stock/v1/trading/order-cash",
-            "TTTC0802U",
+            "TTTC0012U",
             &json!({})
         )
         .unwrap(),
@@ -124,7 +124,7 @@ fn order_window_undefined_products_are_explicit_and_new_tuples_fail_closed() {
     );
     assert!(check_wire_window(
         "/uapi/domestic-stock/v1/trading/order-cash",
-        "TTTC0802U",
+        "TTTC0012U",
         &json!({}),
         Utc::now(),
         None
@@ -166,4 +166,15 @@ fn decision_input_limit_has_earliest_bound_reason() {
         );
     }
     assert!(ExecutionWindow::new(1, 200).check(now).is_ok());
+}
+
+#[test]
+fn domestic_futureoption_night_revision_uses_registered_tr() {
+    let path = "/uapi/domestic-futureoption/v1/trading/order-rvsecncl";
+    let revise = json!({"RVSE_CNCL_DVSN_CD":"01"});
+    assert_eq!(
+        window_requirement(path, "STTN1103U", &revise).unwrap(),
+        WindowRequirement::Undefined("domestic_futureoption")
+    );
+    assert!(window_requirement(path, "TTTN1103U", &revise).is_err());
 }

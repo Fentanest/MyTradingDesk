@@ -62,6 +62,9 @@ EXPECTED_GENERATED_PATHS = (
     "apps/open-trading-api/tr_registry.json",
     "apps/open-trading-api/api-gateway-go/handlers/generated_kis_us_order_tr.json",
     "apps/open-trading-api/core-engine-rust/src/generated_kis_us_order_tr.json",
+    "apps/open-trading-api/api-gateway-go/handlers/generated_kis_domestic_order_tr.json",
+    "apps/open-trading-api/order-guard-go/generated_kis_domestic_order_tr.json",
+    "apps/open-trading-api/core-engine-rust/src/generated_kis_domestic_order_tr.json",
     "apps/open-trading-api/api-gateway-go/handlers/generated_domestic_bond_account.go",
     "apps/open-trading-api/api-gateway-go/handlers/generated_domestic_bond_order.go",
     "apps/open-trading-api/api-gateway-go/handlers/generated_domestic_bond_quote.go",
@@ -408,6 +411,9 @@ def collect_actual_outputs() -> set[str]:
         OPEN_API_ROOT / "tr_registry.json",
         OPEN_API_ROOT / "api-gateway-go/handlers/generated_kis_us_order_tr.json",
         OPEN_API_ROOT / "core-engine-rust/src/generated_kis_us_order_tr.json",
+        OPEN_API_ROOT / "api-gateway-go/handlers/generated_kis_domestic_order_tr.json",
+        OPEN_API_ROOT / "order-guard-go/generated_kis_domestic_order_tr.json",
+        OPEN_API_ROOT / "core-engine-rust/src/generated_kis_domestic_order_tr.json",
         OPEN_API_ROOT / "contracts/generated/intraday-evidence-policy-v1.json",
         OPEN_API_ROOT / "core-engine-rust/src/generated_intraday_bundle.rs",
         OPEN_API_ROOT / "api-gateway-go/intraday/generated_bundle.go",
@@ -468,6 +474,7 @@ def regenerate() -> None:
         "--pretty",
     )
     run("KIS US explicit TR mirrors", sys.executable, "tools/codegen/gen_kis_us_order_tr.py")
+    run("KIS domestic explicit TR mirrors", sys.executable, "tools/codegen/gen_kis_domestic_order_tr.py")
     for category, surface in GO_GENERATION_SPECS:
         run(
             f"Go handler: {category}/{surface}",

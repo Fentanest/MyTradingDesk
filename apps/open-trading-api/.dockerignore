@@ -4,6 +4,7 @@
 *
 !api-gateway-go/**
 !order-guard-go/go.mod
+!order-guard-go/generated_kis_domestic_order_tr.json
 !order-guard-go/*.go
 !order-guard-go/reconcile/*.go
 !ls-coordinator/go.mod
