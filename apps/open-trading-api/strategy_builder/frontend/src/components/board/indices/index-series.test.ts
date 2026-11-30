@@ -146,9 +146,9 @@ test("SW-P14-F2 KIS category responses retain four-digit rows in the requested m
 });
 
 
-test("domestic weekly: received points are never hidden by a missing-prefix or unverified cache", async () => {
+test("domestic weekly: cache verification does not control received points or freshness", async () => {
  for (const [verified, freshness] of [[true, "fresh"], [false, "fresh"], [true, "stale"], [false, "stale"]] as const) {
-  await mock(() => ({status:"success", data:{output2:[kr], freshness, cache_verified:verified, cache_health:"provider_not_provided",history_partial:verified}}), async () => {
+  await mock(() => ({status:"success", data:{output2:[kr], freshness, cache_verified:verified, cache_health:"provider_not_provided",history_partial:verified && freshness === "stale"}}), async () => {
    if (freshness === "fresh") {
     assert.equal((await fetchDomesticDailySeries("0001",undefined,"W")).length, 1);
     return;

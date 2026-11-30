@@ -594,6 +594,9 @@ async function fetchDomesticDailyWindow(
       points,
     );
   }
+  if (metadata?.freshness === "fresh" && metadata.history_partial === true) {
+    throw new IndexSeriesUnavailable("일부 과거 자료 없음", points, true);
+  }
   return points;
 }
 

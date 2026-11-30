@@ -618,6 +618,7 @@ export type DeskLiveSnapshot = {
    * 화면 문구는 `quoteLookupNotice`(값이 있으면 고정 「시세 조회 실패」, 없으면 지연 계열).
    */
   quoteLookupError: string | null;
+  pendingCloseCodes?: readonly string[];
 };
 
 /* ── 어댑터 계약 ───────────────────────────────────────────────────────── */

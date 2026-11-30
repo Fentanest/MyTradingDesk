@@ -212,7 +212,7 @@ func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now t
 		return out, "요청 생성 실패"
 	}
 	req.Header.Set("Content-Type", "application/json")
-	body, status, err := readChartResponse(req, 30*time.Second)
+	body, status, err := readChartResponse(req, chartCoreTimeout)
 	if err != nil {
 		return out, "시세 조회 실패"
 	}

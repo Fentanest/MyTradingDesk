@@ -60,6 +60,7 @@ export type QuoteOnlySnapshot = {
    * 그 종목이 지금 표시하는 값의 종류로 정한다.
    */
   errorCodes: readonly string[];
+  pendingCloseCodes?: readonly string[];
   connectionKey: string;
 };
 
@@ -81,6 +82,7 @@ export type QuoteOnlyStore = {
   ) => number;
   /** 정식 조회 성공 — `codes`(그 조회의 요청 대상)만 실패에서 해제한다. */
   settleBootstrap: (connectionKey: string, codes: readonly string[]) => void;
+  updateClosePending: (connectionKey: string, codes: readonly string[], pending: readonly string[]) => void;
   /** 정식 조회 실패 — `codes`(그 조회의 요청 대상, 생략 시 연결의 전 종목)를 실패로 등록한다. */
   fail: (error: string, codes?: readonly string[]) => void;
 };
@@ -295,8 +297,8 @@ export function quoteLookupErrorFor(snapshot: Pick<QuoteOnlySnapshot, "error" | 
 
 /** 주기 재조회 여부. 정식 조회 실패가 남은 종목이 있으면 다른 종목 체결이 이어져도(lastFrameAt 최신)
  * 건너뛰지 않는다 — 다른 종목의 체결은 이 종목의 회복 근거가 아니다. */
-export function quoteBootstrapDue(snapshot: Pick<QuoteOnlySnapshot, "errorCodes" | "lastFrameAt">, now: number): boolean {
-  return snapshot.errorCodes.length > 0 || now - snapshot.lastFrameAt > 30_000;
+export function quoteBootstrapDue(snapshot: Pick<QuoteOnlySnapshot, "errorCodes" | "lastFrameAt" | "pendingCloseCodes">, now: number): boolean {
+  return Boolean(snapshot.pendingCloseCodes?.length) || snapshot.errorCodes.length > 0 || now - snapshot.lastFrameAt > 30_000;
 }
 
 export function createQuoteOnlyStore(): QuoteOnlyStore {
@@ -324,6 +326,7 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
       const errorCodes = sameContext ? snapshot.errorCodes.filter(code => codes.has(code)) : [];
       snapshot = { ...EMPTY_QUOTE_ONLY_SNAPSHOT, connectionKey,
         errorCodes, error: errorCodes.length > 0 ? snapshot.error : null,
+        pendingCloseCodes: sameContext ? snapshot.pendingCloseCodes?.filter(code => codes.has(code)) : undefined,
         displayByCode: sameScope ? Object.fromEntries(Object.entries(snapshot.displayByCode??{}).filter(([code])=>codes.has(code)).map(([code,quote])=>[code,{...quote,kind:"snapshot" as const,ts:0}])) : {},
         byCode: sameScope ? Object.fromEntries(Object.entries(snapshot.byCode).filter(([code]) => codes.has(code)).map(([code, quote]) => [code, { ...quote, kind: "snapshot" as const, ts: 0, source: quote.ts > 0 ? "feed_snapshot" : quote.source, staleReason: quote.staleReason || "last_observation" }])) : {},
       };
@@ -411,6 +414,14 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
       snapshot = { ...snapshot, errorCodes, error: errorCodes.length > 0 ? snapshot.error : null };
       emit();
     },
+    updateClosePending(connectionKey, codes, pending) {
+      if (snapshot.connectionKey !== connectionKey) return;
+      const scope = new Set(codes);
+      const next = [...(snapshot.pendingCloseCodes ?? []).filter(code => !scope.has(code)), ...pending];
+      if (next.join(",") === (snapshot.pendingCloseCodes ?? []).join(",")) return;
+      snapshot = { ...snapshot, pendingCloseCodes: next };
+      emit();
+    },
     fail(error, codes) {
       // 요청 대상 종목 전부를 등록한다(과거 체결 이력으로 빼지 않는다). 이미 등록된 종목은 그대로 둔다.
       const connection = codesOf(snapshot.connectionKey);
@@ -418,8 +429,10 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
       const errorCodes = connection.length > 0
         ? connection.filter(code => requested.has(code) || snapshot.errorCodes.includes(code))
         : Array.from(new Set([...snapshot.errorCodes, ...requested]));
-      if (snapshot.error === error && errorCodes.join(",") === snapshot.errorCodes.join(",")) return;
-      snapshot = { ...snapshot, error, errorCodes };
+      const pendingCloseCodes = snapshot.pendingCloseCodes?.filter(code => !requested.has(code));
+      if (snapshot.error === error && errorCodes.join(",") === snapshot.errorCodes.join(",") &&
+          pendingCloseCodes?.length === snapshot.pendingCloseCodes?.length) return;
+      snapshot = { ...snapshot, error, errorCodes, pendingCloseCodes };
       emit();
     },
   };
@@ -444,9 +457,14 @@ export function applyDisplayQuoteBootstrap(
   // 실패는 연결 전 종목, 성공은 응답에 실린 종목으로 좁게 본다.
   const failed = response.query_failed || response.status === "error";
   const scope = response.requested_codes ?? (failed ? codesOf(connectionKey) : quotes.map(quote => quote.code));
+  const pendingScope = response.requested_codes ?? response.quotes.map(quote => quote.symbol);
+  const inScope = new Set(pendingScope);
+  const pending = response.quotes.filter(quote => quote.price === null &&
+    quote.daily_close_reason === "regular_close_pending" && inScope.has(quote.symbol)).map(quote => quote.symbol);
   const complete = scope.length > 0 && scope.every(code => store.getSnapshot().byCode[code]?.price > 0);
   if (failed) store.fail(complete ? QUOTE_LOOKUP_FAILED_STORED : "시세 조회 지연", scope);
   else store.settleBootstrap(connectionKey, scope);
+  store.updateClosePending(connectionKey, pendingScope, pending);
   return axisState;
 }
 
@@ -635,5 +653,8 @@ export function useQuoteOnlyStream({
     quoteContext.tradingDate,
   ]);
 
-  return enabled && (snapshot.connectionKey === connectionKey || snapshot.connectionKey.split(":")[0] === market) ? snapshot : EMPTY_QUOTE_ONLY_SNAPSHOT;
+  if (!enabled || snapshot.connectionKey.split(":")[0] !== market) return EMPTY_QUOTE_ONLY_SNAPSHOT;
+  return snapshot.connectionKey !== connectionKey && snapshot.pendingCloseCodes?.length
+    ? { ...snapshot, pendingCloseCodes: undefined }
+    : snapshot;
 }

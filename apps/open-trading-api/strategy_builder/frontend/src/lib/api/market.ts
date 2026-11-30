@@ -575,6 +575,7 @@ export type LastKnownPriceQuote = {
   quoted_at: string | null;
   observed_at: string | null;
   stale_reason: string;
+  daily_close_reason?: string;
   durable_at: string | null;
   /** Change belongs to this observation's trading date, never the request date. */
   change?: number;
@@ -644,6 +645,7 @@ export function decodeLastKnownPrices(value: unknown): LastKnownPricesResponse {
       !lastKnownTimestamp(quote.quoted_at) ||
       !lastKnownTimestamp(quote.observed_at) ||
       typeof quote.stale_reason !== "string" ||
+      (quote.daily_close_reason !== undefined && typeof quote.daily_close_reason !== "string") ||
       !lastKnownTimestamp(quote.durable_at) ||
       (quote.reference_trading_date !== undefined && typeof quote.reference_trading_date!=="string") ||
       (quote.requested_axis_date !== undefined && typeof quote.requested_axis_date!=="string") ||

@@ -68,8 +68,8 @@ function response(period: string, limit: number, corrected: boolean, asOf: numbe
       confirmed_session_counts: { regular: 2 }, unconfirmed_count: 0,
       forming: null, api_observation: observation,
       ...(corrected ? { periodic_check: { contract: "uc4_periodic_check_v1", state: "applied",
-        reason: "corrected", prior_request_generation: 20, prior_api_authority_before: first + 420,
-        request_generation: 21, api_authority_before: boundary, boundary_advanced: true,
+        reason: "corrected", prior_request_generation: 20, prior_api_authority_before: boundary,
+        request_generation: 21, api_authority_before: boundary, boundary_advanced: false, // 같은 두 봉: 경계는 앞선 응답과 같고 가격만 정정된다(요구 18).
         pages: 1, tail_reached_start: first, confirmed_from: first, confirmed_to: boundary,
         corrected: { matched: 1, price_mismatch: 1, api_only: 0, prior_only: 0 },
         newly_authoritative_rows: 0, journal_id: "pc-AAPL-21" } } : {}),

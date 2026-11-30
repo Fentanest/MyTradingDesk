@@ -55,6 +55,7 @@ import { deskLiveAdapterFor } from "./live/registry";
 
 /** `useDeskLiveData`의 미구현 도메인 사유 식별 조각. */
 const MISSING_DOMAIN_MARK = "이 시장은 지원하지 않습니다";
+const REGULAR_CLOSE_PENDING_LABEL = "종가 확인 중";
 
 function toSlotStatus(s: DeskLiveDomainStatus | undefined): DeskSlotStatus {
   if (!s) return { phase: "pending" };
@@ -274,11 +275,13 @@ export function useDeskController(
     }));
   },[polledWatchlist,live.byCode,live.displayByCode,overlay.candles,overlay.officialCandles,overlay.candleAuthority,overlay.candleAxis,timeframe,selected,rules,session,authority,presentation.id,adapter.intervals.candles,displayWindow]);
   const listedSelectionUnconfirmed = polledWatchlist?.some(item => item.code === selected && item.symbolUnconfirmed);
-  const displayedSelected = listedSelectionUnconfirmed ? undefined : displayQuotes[selected] ?? live.displayByCode?.[selected] ?? live.selected;
+  const closePending = live.pendingCloseCodes?.includes(selected);
+  const displayedSelected = listedSelectionUnconfirmed || closePending ? undefined : displayQuotes[selected] ?? live.displayByCode?.[selected] ?? live.selected;
   const watchlist = useMemo<DeskInstrument[] | undefined>(() => {
     if (!polledWatchlist) return polledWatchlist;
     return polledWatchlist.map(item => {
       if (item.symbolUnconfirmed) return { ...item, price: null, rate: null, spark: undefined, quoteLabel: undefined, sparkLabel: undefined };
+      if (live.pendingCloseCodes?.includes(item.code)) return { ...item, price: null, rate: null, quoteLabel: REGULAR_CLOSE_PENDING_LABEL };
       if (!feedEnabled) return { ...item, quoteLabel: displayedQuoteSourceLabel(null, item, presentation.id, rules.quoteAxisContext(session, authority).axis) ?? undefined };
       const values = live.sparkByCode[item.code];
       const times = live.sparkTimesByCode[item.code];
@@ -308,6 +311,7 @@ export function useDeskController(
   }, [
     feedEnabled,
     polledWatchlist,
+    live.pendingCloseCodes,
     quoteStreamFresh,
     live.byCode,
     displayQuotes,
@@ -394,13 +398,13 @@ export function useDeskController(
   if (matched && matched !== selectionMeta) setSelectionMeta(matched);
   const active = matched ?? (selectionMeta?.code === selected && (!selectedExchange || selectionMeta.exchange === selectedExchange) ? { ...selectionMeta, price: null, rate: null } : selected ? { code: selected, name: outsideNames.get(selected) ?? selected, exchange: selectedExchange ?? undefined, price: null, rate: null } : undefined);
   const selectedQuote = live.selected;
-  const livePrice = displayedSelected?.price ?? matched?.price ?? null;
-  const liveRate = displayedSelected
+  const livePrice = closePending ? null : displayedSelected?.price ?? matched?.price ?? null;
+  const liveRate = closePending ? null : displayedSelected
     ? displayedSelected.changeRate
     : matched?.rate ?? null;
   // 정식 조회 실패 문구는 선택 종목이 지금 표시하는 값의 종류로 뒷부분을 정한다.
   const quoteNotice = quoteLookupNotice(live.quoteLookupError, displayedSelected);
-  const livePriceLabel = quoteLabelWithLookupError(
+  const livePriceLabel = closePending ? REGULAR_CLOSE_PENDING_LABEL : quoteLabelWithLookupError(
     displayedQuoteSourceLabel(displayedSelected, matched, presentation.id, rules.quoteAxisContext(session, authority).axis),
     quoteNotice,
   );
@@ -446,12 +450,13 @@ export function useDeskController(
   });
 
   const quoteSlot = useMemo(() => {
+    if (closePending) return { phase: "pending", reason: REGULAR_CLOSE_PENDING_LABEL } satisfies DeskSlotStatus;
     const base = slot("quote");
     const notes = [base.reason, quoteNotice, live.sparkNote]
       .filter((note, i, all): note is string => Boolean(note) && all.indexOf(note) === i);
     if (notes.length === 0 || (notes.length === 1 && notes[0] === base.reason)) return base;
     return { ...base, reason: notes.join(" · ") };
-  }, [slot, quoteNotice, live.sparkNote]);
+  }, [slot, closePending, quoteNotice, live.sparkNote]);
 
   const usCurrent = !rules.requiresSessionAuthority || authority?.state === "open";
   const freshBook = usCurrent && bookStreamFresh ? live.book : null;

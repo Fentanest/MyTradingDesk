@@ -30,10 +30,10 @@ type recentFake struct {
 
 func recentFakeApp(t *testing.T, f *recentFake) *fiber.App {
 	t.Helper()
-	return recentFakeAppWithClock(t, f, func() time.Time { return time.Date(2026, 11, 29, 12, 0, 0, 0, kstZone) })
+	return recentFakeAppWithClock(t, f, closedDisplayCalendar(), func() time.Time { return time.Date(2026, 11, 29, 12, 0, 0, 0, kstZone) })
 }
 
-func recentFakeAppWithClock(t *testing.T, f *recentFake, now func() time.Time) *fiber.App {
+func recentFakeAppWithClock(t *testing.T, f *recentFake, calendar LiveCalendarReader, now func() time.Time) *fiber.App {
 	t.Helper()
 	recentTradesMu.Lock()
 	recentTradesCached = map[string]recentTradesCacheEntry{}
@@ -82,7 +82,7 @@ func recentFakeAppWithClock(t *testing.T, f *recentFake, now func() time.Time) *
 	t.Setenv("LS_COORDINATOR_AUTH_SECRET_FILE", secret)
 	app := fiber.New()
 	app.Get("/recent-trades", marketRecentTrades(&Deps{LS: ls.NewClient(&config.Config{}),
-		OrderAuthority: &OrderAuthority{Calendar: closedDisplayCalendar(), Now: now}}))
+		OrderAuthority: &OrderAuthority{Calendar: calendar, Now: now}}))
 	return app
 }
 
@@ -165,21 +165,24 @@ func TestRecentTradesClosedRegularReplayKeepsOnlyRegularKRX(t *testing.T) {
 	if status != 200 || got.Status != "incomplete" || got.Reason != "more_available" || len(got.Trades) != 0 || len(f.wires) != 1 {
 		t.Fatalf("after-market page became a regular tape or fetched a sequel: %+v status=%d calls=%d", got, status, len(f.wires))
 	}
-	if f.bodies[0]["starttime"] != "0859" || f.bodies[0]["endtime"] != "1531" {
-		t.Fatalf("the single request does not include both regular-session boundaries: %+v", f.bodies[0])
-	}
-
 	// The captured page has only aftermarket rows. Keep those raw rows and
-	// add controlled boundary and unverified exchange counterexamples.
+	// add the reported auction print, boundary and unverified exchange rows.
 	page["t8454OutBlock1"] = append(rows,
 		map[string]any{"chetime": "153000", "price": 178500, "cvolume": 4, "exchname": "KRX"},
-		map[string]any{"chetime": "153001", "price": 100, "cvolume": 4, "exchname": "KRX"},
+		map[string]any{"chetime": "153004", "price": 179100, "cvolume": 1569764, "exchname": "KRX"},
+		map[string]any{"chetime": "154000", "price": 179100, "cvolume": 4, "exchname": "KRX"},
 		map[string]any{"chetime": "152900", "price": 100, "cvolume": 4, "exchname": "???"})
 	f = &recentFake{pages: []map[string]any{page}, heads: []map[string]string{{"tr_cont": "N"}}}
 	status, got = recentGet(t, recentFakeApp(t, f), query)
 	if status != 200 || got.Status != "incomplete" || got.Reason != "trade_venue_unverified" ||
-		len(got.Trades) != 1 || got.Trades[0] != (recentTrade{Time: "15:30:00", Price: 178500, Qty: 4}) || len(f.wires) != 1 {
+		!reflect.DeepEqual(got.Trades, []recentTrade{
+			{Time: "15:30:04", Price: 179100, Qty: 1569764},
+			{Time: "15:30:00", Price: 178500, Qty: 4},
+		}) || len(f.wires) != 1 {
 		t.Fatalf("regular boundary or venue proof lost: %+v status=%d calls=%d", got, status, len(f.wires))
+	}
+	if f.bodies[0]["starttime"] != "0859" || f.bodies[0]["endtime"] != "1540" {
+		t.Fatalf("the single request does not cover the calendar's closing gap: %+v", f.bodies[0])
 	}
 }
 
@@ -187,12 +190,25 @@ func TestRecentTradesOpenKRXRequestLeavesTimeRangeEmpty(t *testing.T) {
 	page := map[string]any{"rsp_cd": "00000", "t8454OutBlock1": []any{
 		map[string]any{"chetime": "135959", "price": 178500, "cvolume": 4, "exchname": "KRX"},
 	}}
+	closedPage := map[string]any{"rsp_cd": "00000", "t8454OutBlock1": []any{
+		map[string]any{"chetime": "163019", "price": 179100, "cvolume": 30, "exchname": "KRX"},
+		map[string]any{"chetime": "164100", "price": 179100, "cvolume": 1, "exchname": "KRX"},
+	}}
 	f := &recentFake{
-		pages: []map[string]any{page, page},
+		pages: []map[string]any{page, closedPage},
 		heads: []map[string]string{{"tr_cont": "N"}, {"tr_cont": "N"}},
 	}
+	calendar := closedDisplayCalendar()
+	key := "kr:krx:20261127"
+	entry := calendar[key]
+	entry.BoundaryOverrides = &boundaryOverrides{Windows: []boundaryWindow{
+		{WindowCode: "regular", Start: "10:00:00", End: "16:20:00"},
+		{WindowCode: "closing_auction", Start: "16:20:00", End: "16:30:00"},
+		{WindowCode: "post_offhours_close", Start: "16:41:00", End: "17:00:00"},
+	}}
+	calendar[key] = entry
 	now := time.Date(2026, 11, 27, 14, 0, 0, 0, kstZone)
-	app := recentFakeAppWithClock(t, f, func() time.Time { return now })
+	app := recentFakeAppWithClock(t, f, calendar, func() time.Time { return now })
 	query := "code=005930&market=kr&venue=krx"
 	status, got := recentGet(t, app, query)
 	if status != 200 || got.Status != "ok" || len(got.Trades) != 1 || got.Trades[0].Time != "13:59:59" ||
@@ -203,8 +219,31 @@ func TestRecentTradesOpenKRXRequestLeavesTimeRangeEmpty(t *testing.T) {
 	now = now.Add(7 * time.Hour)
 	status, got = recentGet(t, app, query)
 	if status != 200 || got.Status != "ok" || len(f.wires) != 2 ||
-		f.bodies[1]["starttime"] != "0859" || f.bodies[1]["endtime"] != "1531" {
+		!reflect.DeepEqual(got.Trades, []recentTrade{{Time: "16:30:19", Price: 179100, Qty: 30}}) ||
+		f.bodies[1]["starttime"] != "0959" || f.bodies[1]["endtime"] != "1641" {
 		t.Fatalf("closed KRX lookup reused open data or lost its range: %+v status=%d inputs=%+v", got, status, f.bodies)
+	}
+}
+
+func TestRecentTradesMarksUnknownNextExecutionWithLaterKRXRow(t *testing.T) {
+	calendar := closedDisplayCalendar()
+	key := "kr:krx:20261127"
+	entry := calendar[key]
+	entry.BoundaryOverrides = &boundaryOverrides{Windows: []boundaryWindow{
+		{WindowCode: "regular", Start: "09:00:00", End: "15:20:00"},
+		{WindowCode: "closing_auction", Start: "15:20:00", End: "15:30:00"},
+	}}
+	calendar[key] = entry
+	page := map[string]any{"rsp_cd": "00000", "t8454OutBlock1": []any{
+		map[string]any{"chetime": "153004", "price": 179100, "cvolume": 1569764, "exchname": "KRX"},
+		map[string]any{"chetime": "152959", "price": 178500, "cvolume": 4, "exchname": "KRX"},
+	}}
+	f := &recentFake{pages: []map[string]any{page}, heads: []map[string]string{{"tr_cont": "N"}}}
+	app := recentFakeAppWithClock(t, f, calendar, func() time.Time { return time.Date(2026, 11, 27, 21, 0, 0, 0, kstZone) })
+	status, got := recentGet(t, app, "code=005930&market=kr&venue=krx")
+	if status != 200 || got.Status != "incomplete" || got.Reason != "regular_session_unverified" ||
+		!reflect.DeepEqual(got.Trades, []recentTrade{{Time: "15:29:59", Price: 178500, Qty: 4}}) {
+		t.Fatalf("unknown post-close boundary lost its incomplete status or the proven trade: %+v", got)
 	}
 }
 

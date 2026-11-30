@@ -121,7 +121,7 @@ func lastKnownClosedBookPrice(ctx context.Context, d *Deps, axis, code string, w
 		if ok && quote.Source == "daily_close" && quote.QuotedAt != nil && *quote.QuotedAt == window.end.UTC().Format(time.RFC3339) {
 			return *quote.Price, true
 		}
-		if price, _, _ := lastKnownRegularCloseAt(ctx, d, d.projectionCloses, code, window.end, now, false); price != nil {
+		if price, _, _ := lastKnownRegularCloseAt(ctx, d, d.projectionCloses, code, window.end, now, false, false); price != nil {
 			return *price, true
 		}
 		return 0, false
