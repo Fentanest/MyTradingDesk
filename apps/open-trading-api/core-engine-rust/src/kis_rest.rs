@@ -118,8 +118,8 @@ pub fn kis_stop_ord_dvsn() -> String {
     "22".to_string()
 }
 
-/// Validate the actual wire body, including raw/proxy submissions, before hashkey
-/// or order I/O. Normal orders retain their existing fields and behavior.
+/// Validate the actual wire body, including raw/proxy submissions, before
+/// order I/O. Normal orders retain their existing fields and behavior.
 fn validate_stop_order_body(body: &serde_json::Value) -> Result<()> {
     let division = body["ORD_DVSN"].as_str().unwrap_or("");
     let condition = body.get("CNDT_PRIC");
@@ -212,13 +212,8 @@ pub fn cancel_tr_id(mode: Mode) -> &'static str {
     }
 }
 
-/// Common header set for KIS REST. The /oauth2/hashkey endpoint generates the
-/// `hashkey` field for POST bodies — required by order endpoints.
-pub fn common_headers(
-    creds: &Credentials,
-    tr_id: &str,
-    hashkey: Option<&str>,
-) -> HashMap<&'static str, String> {
+/// Common headers for KIS order requests.
+pub fn common_headers(creds: &Credentials, tr_id: &str) -> HashMap<&'static str, String> {
     let mut h: HashMap<&'static str, String> = HashMap::new();
     h.insert(
         "content-type",
@@ -229,9 +224,6 @@ pub fn common_headers(
     h.insert("appsecret", creds.app_sec.clone());
     h.insert("tr_id", tr_id.to_string());
     h.insert("custtype", "P".to_string());
-    if let Some(hk) = hashkey {
-        h.insert("hashkey", hk.to_string());
-    }
     h
 }
 
@@ -290,10 +282,6 @@ pub fn credit_order_path() -> &'static str {
 pub fn cancel_path() -> &'static str {
     "/uapi/domestic-stock/v1/trading/order-rvsecncl"
 }
-pub fn hashkey_path() -> &'static str {
-    "/uapi/hashkey"
-}
-
 /// Core-engine KIS is an execution-only boundary. Compatibility/manual KIS
 /// routes live in the Go gateway; automatic market data must use LS/store.
 pub fn require_kis_execution_origin(origin: &str) -> Result<()> {
@@ -345,41 +333,6 @@ pub async fn issue_approval_key(
     }
     let v: serde_json::Value = serde_json::from_str(&txt)?;
     Ok(v["approval_key"].as_str().unwrap_or_default().to_string())
-}
-
-/// Request a hashkey for a POST body. Returns the hash string ready to be put
-/// into the `hashkey` header of the subsequent order call.
-async fn hashkey_at(
-    client: &reqwest::Client,
-    base: &str,
-    creds: &Credentials,
-    body: &serde_json::Value,
-) -> Result<String> {
-    let url = format!("{}{}", base, hashkey_path());
-    let started_at = std::time::Instant::now();
-    let resp = client
-        .post(&url)
-        .header("content-type", "application/json")
-        .header("appkey", &creds.app_key)
-        .header("appsecret", &creds.app_sec)
-        .json(body)
-        .send()
-        .await
-        .context("hashkey request")?;
-    let status = resp.status();
-    let text = resp.text().await?;
-    observability::record_call(
-        "execution",
-        "prod",
-        "POST",
-        "utility",
-        hashkey_path(),
-        status.as_u16(),
-        observability::rt_cd_from_text(&text).as_deref(),
-        started_at.elapsed(),
-    );
-    let v: serde_json::Value = serde_json::from_str(&text).context("parse hashkey response")?;
-    Ok(v["HASH"].as_str().unwrap_or_default().to_string())
 }
 
 // A dedicated immutable client disables redirects only for mutation sends.
@@ -441,14 +394,13 @@ impl OrderTransport {
     }
     async fn submit(
         &self,
-        hash_client: &reqwest::Client,
         creds: &Credentials,
         path: &str,
         tr: &str,
         body: &serde_json::Value,
         window: Option<crate::n18_order_guard::ExecutionWindow>,
     ) -> Result<serde_json::Value> {
-        self.submit_with_admission(hash_client, creds, path, tr, body, OrderAdmission {
+        self.submit_with_admission(creds, path, tr, body, OrderAdmission {
             window,
             persist_attempt: None,
         }).await
@@ -456,7 +408,6 @@ impl OrderTransport {
 
     async fn submit_with_admission(
         &self,
-        hash_client: &reqwest::Client,
         creds: &Credentials,
         path: &str,
         tr: &str,
@@ -466,9 +417,8 @@ impl OrderTransport {
         let window = admission.window;
         self.check(path, tr, body, window)?;
         let started_at = std::time::Instant::now();
-        let hk = hashkey_at(hash_client, &self.base, creds, body).await.ok();
         let mut request = self.client.post(format!("{}{}", self.base, path));
-        for (k, v) in common_headers(creds, tr, hk.as_deref()) {
+        for (k, v) in common_headers(creds, tr) {
             request = request.header(k, v);
         }
         let request = request.json(body).build()?;
@@ -527,20 +477,16 @@ impl OrderTransport {
     }
 }
 
-// Operator preparation freezes hashkey/token headers before its digest is approved.
-pub(crate) async fn prepare_n18_request(
+// Operator preparation freezes request headers before digest approval.
+pub(crate) fn prepare_n18_request(
     client: &reqwest::Client,
     creds: &Credentials,
     order: &OrderRequest,
 ) -> Result<reqwest::Request> {
     let body = order_body(order);
     validate_stop_order_body(&body)?;
-    let hk = hashkey_at(client, Mode::Prod.rest_host(), creds, &body).await?;
-    if hk.is_empty() {
-        anyhow::bail!("KIS hashkey unavailable")
-    }
     let mut request = client.post(format!("{}{}", Mode::Prod.rest_host(), order_path()));
-    for (k, v) in common_headers(creds, order_tr_id(Mode::Prod, order.side), Some(&hk)) {
+    for (k, v) in common_headers(creds, order_tr_id(Mode::Prod, order.side)) {
         request = request.header(k, v)
     }
     Ok(request.json(&body).build()?)
@@ -562,7 +508,6 @@ pub(crate) fn order_execution_window(
 }
 
 pub(crate) async fn submit_order_in_window(
-    client: &reqwest::Client,
     mode: Mode,
     creds: &Credentials,
     req: &OrderRequest,
@@ -571,7 +516,6 @@ pub(crate) async fn submit_order_in_window(
     crate::live_orders::require().map_err(anyhow::Error::msg)?;
     OrderTransport::production()
         .submit(
-            client,
             creds,
             order_path(),
             order_tr_id(mode, req.side),
@@ -584,7 +528,6 @@ pub(crate) async fn submit_order_in_window(
 impl OrderTransport {
     pub(crate) async fn submit_registered_stop_order(
         &self,
-        client: &reqwest::Client,
         creds: &Credentials,
         req: &OrderRequest,
         window: crate::n18_order_guard::ExecutionWindow,
@@ -592,7 +535,7 @@ impl OrderTransport {
     ) -> Result<serde_json::Value> {
         crate::live_orders::require().map_err(anyhow::Error::msg)?;
         self.submit_with_admission(
-            client, creds, order_path(), order_tr_id(Mode::Prod, req.side),
+            creds, order_path(), order_tr_id(Mode::Prod, req.side),
             &order_body(req),
             OrderAdmission { window: Some(window), persist_attempt: Some(persist_attempt) },
         ).await
@@ -600,7 +543,6 @@ impl OrderTransport {
 
     pub(crate) async fn submit_cancel_with_input_window(
         &self,
-        client: &reqwest::Client,
         creds: &Credentials,
         req: &CancelRequest,
         until: Option<i64>,
@@ -608,7 +550,7 @@ impl OrderTransport {
     ) -> Result<serde_json::Value> {
         crate::live_orders::require().map_err(anyhow::Error::msg)?;
         self.submit_with_admission(
-            client, creds, cancel_path(), cancel_tr_id(Mode::Prod), &cancel_body(req)?,
+            creds, cancel_path(), cancel_tr_id(Mode::Prod), &cancel_body(req)?,
             OrderAdmission {
                 window: until.map(crate::n18_order_guard::ExecutionWindow::dependent_stop_cancel),
                 persist_attempt: Some(persist_attempt),
@@ -618,8 +560,6 @@ impl OrderTransport {
 }
 
 pub(crate) async fn submit_raw_post_in_window(
-    client: &reqwest::Client,
-    _mode: Mode,
     creds: &Credentials,
     api_url: &str,
     tr_id: &str,
@@ -628,14 +568,13 @@ pub(crate) async fn submit_raw_post_in_window(
 ) -> Result<serde_json::Value> {
     crate::live_orders::require().map_err(anyhow::Error::msg)?;
     OrderTransport::production()
-        .submit(client, creds, api_url, tr_id, body, window)
+        .submit(creds, api_url, tr_id, body, window)
         .await
 }
 
 /// Typed cancellation already normalized its explicit 02 default upstream;
 /// raw cancellation never inherits that default.
 pub async fn submit_cancel(
-    client: &reqwest::Client,
     mode: Mode,
     creds: &Credentials,
     req: &CancelRequest,
@@ -643,7 +582,6 @@ pub async fn submit_cancel(
     crate::live_orders::require().map_err(anyhow::Error::msg)?;
     OrderTransport::production()
         .submit(
-            client,
             creds,
             cancel_path(),
             cancel_tr_id(mode),
@@ -905,7 +843,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stop_division_is_verified_before_hashkey_and_physical_order() {
+    async fn stop_division_is_verified_before_physical_order() {
         use std::sync::{Arc, Mutex};
         let received = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
         let calls = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -915,9 +853,8 @@ mod tests {
             async move {
                 let path = request.uri().path().to_string();
                 paths.lock().unwrap().push(path.clone());
-                if path == "/uapi/hashkey" {
-                    return axum::Json(serde_json::json!({"HASH":"fixture"}));
-                }
+                assert_ne!(path, "/uapi/hashkey");
+                assert!(!request.headers().contains_key("hashkey"));
                 assert_eq!(path, order_path());
                 let raw = axum::body::to_bytes(request.into_body(), 8192)
                     .await
@@ -944,8 +881,8 @@ mod tests {
             .build()
             .unwrap();
         let transport = OrderTransport {
-            client: client.clone(),
-            base: base.clone(),
+            client,
+            base,
             now: clock,
             policy: crate::n18_order_guard::Policy::parse(include_bytes!(
                 "../../contracts/temporary-order-policy.json"
@@ -993,7 +930,6 @@ mod tests {
         ] {
             let error = transport
                 .submit(
-                    &client,
                     &creds,
                     order_path(),
                     order_tr_id(Mode::Prod, invalid.side),
@@ -1009,7 +945,7 @@ mod tests {
             assert!(!denial.sent);
             assert!(
                 calls.lock().unwrap().is_empty(),
-                "invalid stops must not even request hashkey"
+                "invalid stops must make no broker requests"
             );
         }
         for venue in ["KRX", "NXT"] {
@@ -1019,7 +955,6 @@ mod tests {
             };
             let response = transport
                 .submit(
-                    &client,
                     &creds,
                     order_path(),
                     order_tr_id(Mode::Prod, request.side),
@@ -1039,7 +974,7 @@ mod tests {
             assert_eq!(body["ORD_QTY"], "5");
             assert_eq!(body["EXCG_ID_DVSN_CD"], venue);
         }
-        assert_eq!(calls.lock().unwrap().len(), 4);
+        assert_eq!(calls.lock().unwrap().as_slice(), [order_path(), order_path()]);
         drop(bodies);
         server.abort();
         let _ = server.await;
@@ -1052,10 +987,40 @@ mod tests {
             app_sec: "AS".into(),
             access_token: "TOK".into(),
         };
-        let h = common_headers(&creds, "TTTC0012U", Some("hash123"));
+        let h = common_headers(&creds, "TTTC0012U");
         assert_eq!(h["authorization"], "Bearer TOK");
         assert_eq!(h["appkey"], "AK");
-        assert_eq!(h["hashkey"], "hash123");
+        assert!(!h.contains_key("hashkey"));
+    }
+
+    #[test]
+    fn supervised_order_request_has_required_headers_without_hashkey() {
+        let creds = Credentials {
+            app_key: "fixture-key".into(),
+            app_sec: "fixture-secret".into(),
+            access_token: "fixture-token".into(),
+        };
+        let order = OrderRequest {
+            _mode: "prod".into(),
+            account: "12345678".into(),
+            product_code: "01".into(),
+            code: "005930".into(),
+            side: Side::Sell,
+            qty: 1,
+            price: 68000,
+            ord_dvsn: "00".into(),
+            cndt_pric: None,
+            excg_id: "KRX".into(),
+        };
+        let request = prepare_n18_request(&reqwest::Client::new(), &creds, &order).unwrap();
+        assert_eq!(request.method(), reqwest::Method::POST);
+        assert_eq!(request.url().path(), order_path());
+        let headers = request.headers();
+        assert_eq!(headers["tr_id"], "TTTC0011U");
+        assert_eq!(headers["authorization"], "Bearer fixture-token");
+        assert_eq!(headers["appkey"], "fixture-key");
+        assert_eq!(headers["appsecret"], "fixture-secret");
+        assert!(!headers.contains_key("hashkey"));
     }
 
     #[test]
@@ -1158,10 +1123,9 @@ pub(crate) async fn submit_order_in_window_at_loopback(
     req: &OrderRequest,
     window: crate::n18_order_guard::ExecutionWindow,
 ) -> Result<serde_json::Value> {
-    let (transport, client, creds) = loopback_order_transport(base, now)?;
+    let (transport, _, creds) = loopback_order_transport(base, now)?;
     transport
         .submit(
-            &client,
             &creds,
             order_path(),
             order_tr_id(Mode::Prod, req.side),
@@ -1179,9 +1143,9 @@ pub(crate) async fn submit_raw_post_in_window_at_loopback(
     body: &serde_json::Value,
     window: Option<crate::n18_order_guard::ExecutionWindow>,
 ) -> Result<serde_json::Value> {
-    let (transport, client, creds) = loopback_order_transport(base, now)?;
+    let (transport, _, creds) = loopback_order_transport(base, now)?;
     transport
-        .submit(&client, &creds, path, tr, body, window)
+        .submit(&creds, path, tr, body, window)
         .await
 }
 

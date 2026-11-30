@@ -447,7 +447,7 @@ impl Supervisor {
             excg_id: d.venue.clone(),
         };
         let window = kis_rest::order_execution_window(&state.data_root, &order, Utc::now())?;
-        let request = kis_rest::prepare_n18_request(&self.client, &creds, &order).await?;
+        let request = kis_rest::prepare_n18_request(&self.client, &creds, &order)?;
         let raw = request
             .body()
             .and_then(|b| b.as_bytes())

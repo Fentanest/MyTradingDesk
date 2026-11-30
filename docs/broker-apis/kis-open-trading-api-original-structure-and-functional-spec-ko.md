@@ -99,7 +99,6 @@ flowchart TD
     B --> B6[/uapi/overseas-stock/v1/*]
     B --> B7[/uapi/overseas-price/v1/*]
     B --> B8[/uapi/overseas-futureoption/v1/*]
-    B --> B9[/uapi/hashkey]
     B --> D[Strategy Builder]
     B --> E[Backtester]
     B --> F[MCP Tools]
@@ -151,7 +150,8 @@ flowchart TD
 - `tr_id`는 헤더로 전달
 - `custtype`은 고정 `P`
 - `tr_cont`는 연속조회 헤더
-- 주문 무결성용 `hashkey`는 `/uapi/hashkey`를 통해 받을 수 있음
+
+한투는 해시키 검증을 중단했으며 `/uapi/hashkey` 호출이 주문 장애를 유발할 수 있다고 안내했습니다. 주문 경로에서는 이 API 호출과 `hashkey` 헤더 사용을 중단했습니다. 첨부 명세 `kis_api_collection-20261111.xlsx`의 주문 요청 헤더 표에도 `hashkey` 항목이 없습니다. [2026-11-24 KIS Developers 긴급 공지 「Hashkey API 사용 중단 요청」](https://apiportal.koreainvestment.com/api/forums/10000000-0000-0011-0000-000000000001/posts/8e37b6d6-b3ef-4e32-acf7-d198e5a039f5)
 
 이 점은 Kiwoom과 매우 다릅니다.
 

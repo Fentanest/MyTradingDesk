@@ -63,7 +63,6 @@ async fn order_reservation_admission_and_final_send_boundary() {
         let at = chrono::DateTime::parse_from_rfc3339(at)
             .unwrap()
             .with_timezone(&chrono::Utc);
-        let now = Arc::new(AtomicI64::new(at.timestamp()));
         let posts = Arc::new(AtomicUsize::new(0));
         let path = "/uapi/overseas-stock/v1/trading/order-resv";
         let body = serde_json::json!({"OVRS_EXCG_CD":"NASD","PDNO":"AAPL","ORD_QTY":"1","OVRS_ORD_UNPR":"100"});
@@ -91,20 +90,19 @@ async fn order_reservation_admission_and_final_send_boundary() {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             assert!(addr.ip().is_loopback());
-            let (s, n) = (posts.clone(), now.clone());
+            let s = posts.clone();
             let router = axum::Router::new().fallback(move |req: axum::extract::Request| {
-                let (s, n) = (s.clone(), n.clone());
+                let s = s.clone();
                 async move {
-                    if req.uri().path() == "/uapi/hashkey" {
-                        n.fetch_add(delta, Ordering::SeqCst);
-                        return axum::Json(serde_json::json!({"HASH":"fixture"}));
-                    }
                     s.fetch_add(1, Ordering::SeqCst);
+                    assert_ne!(req.uri().path(), "/uapi/hashkey");
+                    assert_eq!(req.uri().path(), path);
+                    assert!(!req.headers().contains_key("hashkey"));
                     axum::Json(serde_json::json!({"rt_cd":"0","output":{"ODNO":"0000000017"}}))
                 }
             });
             let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-            let clock = now.clone();
+            let clock = AtomicI64::new(at.timestamp());
             let transport = OrderTransport {
                 client: reqwest::Client::builder()
                     .redirect(reqwest::redirect::Policy::none())
@@ -112,7 +110,7 @@ async fn order_reservation_admission_and_final_send_boundary() {
                     .unwrap(),
                 base: format!("http://{addr}"),
                 now: Arc::new(move || {
-                    chrono::DateTime::from_timestamp(clock.load(Ordering::SeqCst), 0).unwrap()
+                    chrono::DateTime::from_timestamp(clock.swap(at.timestamp() + delta, Ordering::SeqCst), 0).unwrap()
                 }),
                 policy: crate::n18_order_guard::Policy::parse(include_bytes!(
                     "../../contracts/temporary-order-policy.json"
@@ -123,10 +121,9 @@ async fn order_reservation_admission_and_final_send_boundary() {
                 app_sec: "fixture".into(),
                 access_token: "fixture".into(),
             };
-            now.store(at.timestamp(), Ordering::SeqCst);
             let before = posts.load(Ordering::SeqCst);
             let res = transport
-                .submit(&reqwest::Client::new(), &creds, path, tr, &body, window)
+                .submit(&creds, path, tr, &body, window)
                 .await;
             task.abort();
             assert_eq!(
