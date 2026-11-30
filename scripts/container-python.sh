@@ -32,6 +32,20 @@ case "${git_common}/" in
   *) mounts+=(-v "${git_common}:${git_common}") ;;
 esac
 tool_path=""
+go_env=()
+# Architecture contracts use the host Go toolchain and its downloaded modules
+# to resolve dependencies while this container stays offline.
+if command -v go >/dev/null 2>&1; then
+  go_root="$(go env GOROOT)"
+  go_mod_cache="$(go env GOMODCACHE)"
+  mounts+=(-v "${go_root}:${go_root}:ro")
+  # Distro Go packages can place the standard library outside GOROOT.
+  go_src="$(readlink -f "${go_root}/src")"
+  [[ "${go_src}" == "${go_root}/src" ]] || mounts+=(-v "${go_src}:${go_src}:ro")
+  [[ ! -d "${go_mod_cache}" ]] || mounts+=(-v "${go_mod_cache}:/opt/host-go-mod:ro")
+  tool_path="${go_root}/bin"
+  go_env=(-e "GOROOT=${go_root}" -e GOMODCACHE=/opt/host-go-mod -e GOTOOLCHAIN=local)
+fi
 single_tools=(rg docker)
 for tool in node gofmt rustfmt; do
   found="$(command -v "${tool}" || true)"
@@ -66,5 +80,6 @@ exec docker run --rm -i --network none -u "$(id -u):$(id -g)" \
   -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH="${ROOT}/apps/tradingagents" \
   -e RUSTUP_HOME="${RUSTUP_HOME:-${HOME}/.rustup}" -e CARGO_HOME="${CARGO_HOME:-${HOME}/.cargo}" \
   -e TZ -e GOCACHE=/tmp/go-build \
+  "${go_env[@]}" \
   -e PATH="${tool_path#:}:/usr/local/bin:/usr/bin:/bin" \
   --entrypoint python "${tag}" "$@"

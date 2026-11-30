@@ -11,5 +11,11 @@ if [[ ! -x "${MTD_TEST_PYTHON}" ]]; then
 fi
 
 cd "${REPO_ROOT}"
+if [[ "${MTD_TEST_PYTHON}" == "${REPO_ROOT}/scripts/container-python.sh" ]]; then
+    # Populate the cache used by the offline architecture test container.
+    for module in api-gateway-go ls-coordinator ls-market-feed; do
+        (cd "apps/open-trading-api/${module}" && GOWORK=off go mod download)
+    done
+fi
 "${MTD_TEST_PYTHON}" -m pytest tests/architecture -q
 (cd apps/open-trading-api/backtester && "${MTD_TEST_PYTHON}" -m pytest tests -q)

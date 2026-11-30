@@ -348,7 +348,8 @@ def _deploy_harness(tmp_path):
         dockerfile = service["build"].get("dockerfile", "Dockerfile")
         builds[name] = {"context": str(context), "dockerfile": dockerfile}
         for relative in (Path(service["build"]["context"]) / ".dockerignore",
-                         Path(service["build"]["context"]) / dockerfile):
+                         Path(service["build"]["context"]) / dockerfile,
+                         Path(service["build"]["context"]) / (dockerfile + ".dockerignore")):
             if (ROOT / relative).exists():
                 (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(ROOT / relative, tmp_path / relative)
@@ -454,6 +455,52 @@ def _run_script(tmp_path, env, script, *args):
 
 def _compose_tail(records, verb):
     return [r for r in records if r[0] == "compose" and r[r.index("docker-compose.yml") + 1:][:1] == [verb]]
+
+
+def test_go_build_dependencies_are_in_each_service_context(tmp_path):
+    builds_to_check = {
+        "api-gateway": ".",
+        "ls-coordinator": ".",
+        "ls-market-feed": "./...",
+    }
+    services = _load_compose()["services"]
+    go_env = dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOFLAGS="", GOWORK="off")
+    missing = {}
+    for service, target in builds_to_check.items():
+        build = services[service]["build"]
+        module = (ROOT / build["context"] / build["dockerfile"]).parent
+        listed = subprocess.check_output(
+            ["go", "list", "-buildvcs=false", "-mod=readonly", "-deps", "-f",
+             '{{range .GoFiles}}{{$.Dir}}/{{.}}{{"\\n"}}{{end}}', target],
+            cwd=module, env=go_env, text=True,
+        )
+        paths = map(Path, listed.splitlines())
+        files = sorted({p.relative_to(ROOT).as_posix() for p in paths if p.is_relative_to(ROOT)})
+        assert files, f"{service}: go list returned no repository Go files"
+
+        fixture = tmp_path / service
+        deploy = _deploy_harness(fixture)
+        builds = json.loads(deploy.env["MOCK_BUILDS"])
+        # Exercise the deploy guard for this context alone. Other services' mock
+        # contexts stay empty so their ignore rules cannot mask an exclusion.
+        empty = fixture / "empty-context"
+        empty.mkdir()
+        for name in builds.keys() - {service}:
+            builds[name] = {"context": str(empty), "dockerfile": "Dockerfile"}
+        for relative in files:
+            probe = fixture / relative
+            probe.parent.mkdir(parents=True, exist_ok=True)
+            probe.touch()
+        # Stage the probes so the guard reports each file instead of a directory.
+        _git(fixture, "add", "--force", "--", *files)
+        env = dict(deploy.env, MOCK_BUILDS=json.dumps(builds))
+        result, _ = _run_script(fixture, env, "deploy-compose.sh", "--build-only")
+        assert result.returncode == 2 and "빌드 입력이 revision" in result.stderr, result.stderr
+        excluded = sorted(set(files) - set(result.stderr.splitlines()))
+        if excluded:
+            missing[service] = excluded
+
+    assert not missing, f"Go dependencies excluded from their Docker build contexts: {missing}"
 
 
 def test_build_refuses_to_label_uncommitted_build_inputs_with_head(tmp_path):

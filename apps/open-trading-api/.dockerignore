@@ -5,6 +5,7 @@
 !api-gateway-go/**
 !order-guard-go/go.mod
 !order-guard-go/*.go
+!order-guard-go/reconcile/*.go
 !ls-coordinator/go.mod
 !ls-coordinator/*.go
 !core-engine-rust/Cargo.toml
