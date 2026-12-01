@@ -147,6 +147,33 @@ func lastKnownDisplayAfter(candidate, current lastKnownPriceDTO, axis string, no
 		return lastKnownDTOAfter(candidate, current)
 	}
 	a, b := lastKnownDisplayFresh(candidate, now, poll), lastKnownDisplayFresh(current, now, poll)
+	if candidate.QuoteAxis == current.QuoteAxis && candidate.PriceDate == current.PriceDate &&
+		(candidate.QuotedAt != nil) != (current.QuotedAt != nil) {
+		trade, other := candidate, current
+		candidateIsTrade := candidate.QuotedAt != nil
+		if !candidateIsTrade {
+			trade, other = current, candidate
+		}
+		tradedAt, tradedErr := time.Parse(time.RFC3339Nano, *trade.QuotedAt)
+		if other.BasisStart != nil && tradedErr == nil {
+			if other.BasisEnd != nil {
+				if end, err := time.Parse(time.RFC3339Nano, *other.BasisEnd); err == nil && !end.After(tradedAt) {
+					return candidateIsTrade
+				}
+			}
+			if a && b {
+				if start, err := time.Parse(time.RFC3339Nano, *other.BasisStart); err == nil {
+					return start.After(tradedAt) != candidateIsTrade
+				}
+			}
+		}
+		if a && b && tradedErr == nil && other.Source == "daily_observation" && other.CacheObservedAt != nil {
+			observedAt := lastKnownDisplayStamp(other)
+			if !observedAt.Equal(tradedAt) {
+				return observedAt.After(tradedAt) != candidateIsTrade
+			}
+		}
+	}
 	if a != b {
 		return a
 	}

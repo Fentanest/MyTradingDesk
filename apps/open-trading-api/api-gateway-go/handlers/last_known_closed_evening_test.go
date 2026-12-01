@@ -362,3 +362,147 @@ func TestClosedEveningUnifiedKeepsTheActualTradeClock(t *testing.T) {
 		t.Fatal("daily date hid the actual unified trade clock", q)
 	}
 }
+
+func TestClosedEveningMinuteGuardRejectsAfterRegularEnd(t *testing.T) {
+	now := time.Date(2026, 11, 12, 21, 37, 0, 0, kstZone)
+	d := eveningClosedDeps(t)
+	scope, ok := lastKnownClosedSessionAt(d, "kr", "krx", now)
+	if !ok || !scope.end.Add(2*time.Minute).Before(scope.cutoff) {
+		t.Fatal("fixture needs an interval between the regular close and the cutoff", scope)
+	}
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Key  chartCacheKey
+			AsOf string `json:"as_of"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		bar := f1Bar(scope.end.Add(time.Minute), 123)
+		bar.Settlement = scope.end.Add(2 * time.Minute).Unix()
+		_ = json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf,
+			Source: "KIS", Reason: "retained_traded_observations", Bars: []chartCacheBar{bar}})
+	}))
+	defer core.Close()
+	d.RetainedHistory = newRetainedHistoryReader(core.URL, []byte("synthetic-retained-secret-32-bytes"))
+	if got, ok := lastKnownTradedMinute(context.Background(), d, "kr", "krx", "000660", now); ok {
+		t.Fatalf("M4 admitted an after-regular minute still inside the broad window: %+v", got)
+	}
+}
+
+func TestClosedEveningOwnValueGuardRejectsOutOfWindow(t *testing.T) {
+	at := time.Date(2026, 11, 12, 15, 30, 0, 0, kstZone)
+	scope := lastKnownClosedSession{start: at.Add(-6 * time.Hour), end: at, cutoff: at.Add(30 * time.Minute)}
+	price := 123.0
+	inside, outside := scope.start.Format(time.RFC3339), scope.start.Add(-time.Second).Format(time.RFC3339)
+	q := lastKnownPriceDTO{Market: "kr", QuoteAxis: "krx", Price: &price, PriceDate: "2026-11-12", QuotedAt: &inside}
+	if !lastKnownOwnClosedValue(q, "kr", "krx", scope) {
+		t.Fatal("fixture's in-window value was rejected")
+	}
+	q.QuotedAt = &outside
+	if lastKnownOwnClosedValue(q, "kr", "krx", scope) {
+		t.Fatal("M5 admitted a trade before the window")
+	}
+}
+
+func TestClosedEveningSnapshotGuardCutsOffSignedMinuteRead(t *testing.T) {
+	now := time.Date(2026, 11, 12, 21, 37, 0, 0, kstZone)
+	d := eveningClosedDeps(t)
+	scope, ok := lastKnownClosedSessionAt(d, "kr", "krx", now)
+	if !ok || !scope.cutoff.Before(now) {
+		t.Fatal("fixture needs a cutoff before the request time", scope)
+	}
+	want := scope.cutoff.Add(-time.Nanosecond).UTC().Format(time.RFC3339)
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Key  chartCacheKey
+			AsOf string `json:"as_of"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if in.AsOf != want {
+			t.Errorf("M12 signed minute request as_of=%s, want %s", in.AsOf, want)
+		}
+		_ = json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf,
+			Source: "KIS", Reason: "retained_traded_observations"})
+	}))
+	defer core.Close()
+	d.RetainedHistory = newRetainedHistoryReader(core.URL, []byte("synthetic-retained-secret-32-bytes"))
+	if _, _, ok := lastKnownTradedSnapshotAcquired(context.Background(), d, "kr", "krx", "000660", "3m", "", now, false); !ok {
+		t.Fatal("signed minute read was rejected")
+	}
+}
+
+func TestClosedEveningFollowedCloseGuardRejectsEarlyTrade(t *testing.T) {
+	end := time.Date(2026, 11, 12, 15, 30, 0, 0, kstZone)
+	early, closeAt := end.Add(-domesticFeedStatusFreshness-time.Second).Format(time.RFC3339), end.Format(time.RFC3339)
+	q := lastKnownPriceDTO{Market: "kr", QuoteAxis: "krx", PriceDate: "2026-11-12", QuotedAt: &closeAt}
+	if !lastKnownFollowedClose(q, end, time.Second) {
+		t.Fatal("fixture's last trade reached the close")
+	}
+	q.QuotedAt = &early
+	if lastKnownFollowedClose(q, end, time.Second) {
+		t.Fatal("M14 admitted an observation before the close freshness window")
+	}
+}
+
+func TestClosedEveningUSStoreAndRetainedFailures(t *testing.T) {
+	now := time.Date(2026, 11, 12, 17, 30, 0, 0, lastKnownMarketLocation("us"))
+	var retainedFailed atomic.Bool
+	var normalCalls atomic.Int64
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Key      chartCacheKey
+			AsOf     string          `json:"as_of"`
+			Retained json.RawMessage `json:"retained_snapshot"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if len(in.Retained) == 0 {
+			normalCalls.Add(1)
+		}
+		if retainedFailed.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		out := chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "LS", Reason: "retained_traded_observations"}
+		if in.Key.Timeframe == "D" {
+			out.Bars = []chartCacheBar{preopenBar("2026-11-12T00:00:00Z", 110, 10)}
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	defer core.Close()
+	d := preopenDeps(t, "us", core.URL)
+	d.OrderAuthority.Calendar = n6Calendar{state: map[string]string{"regular": "KnownOpen"}}
+	trade := n14BRecord("us", "AAPL", "regular", "2026-11-12", "2026-11-12T20:48:00Z", 99)
+	store := n14BWriteRecords(t, trade)
+	lookup := func(at time.Time) lastKnownPriceDTO {
+		return selectLastKnownPrice(context.Background(), d, "us", "regular", "AAPL", marketdata.Quote{}, at)
+	}
+	d.LastKnownQuotes = marketdata.NewLastKnownReader(filepath.Join(t.TempDir(), "missing"))
+	q := lookup(now)
+	if q.Price == nil || *q.Price != 110 || q.Source != "daily_close" || !q.QueryFailed {
+		t.Fatalf("journal error erased or misreported the retained close: %+v", q)
+	}
+	d.LastKnownQuotes = store
+	q = lookup(now.Add(time.Second))
+	if q.Price == nil || *q.Price != 110 || q.QueryFailed {
+		t.Fatalf("healthy close was not ready to cache: %+v", q)
+	}
+
+	// Expire only retained snapshots to simulate a signed read outage while
+	// the previously verified display close remains available.
+	d.projectionCloses.mu.Lock()
+	for key, entry := range d.projectionCloses.entries {
+		if entry.lastKnown == nil {
+			delete(d.projectionCloses.entries, key)
+		}
+	}
+	d.projectionCloses.mu.Unlock()
+	retainedFailed.Store(true)
+	q = lookup(now.Add(2 * time.Second))
+	if q.Price == nil || *q.Price != 110 || !q.QueryFailed || q.DailyCloseReason != "history_cache_query_failed" {
+		t.Fatalf("signed read error lost the cached close or failure evidence: %+v", q)
+	}
+	d.projectionCloses = &projectionCloseCache{}
+	q = lookup(now.Add(3 * time.Second))
+	if q.Price == nil || *q.Price != 99 || !q.QueryFailed || q.DailyCloseReason != "history_cache_query_failed" || normalCalls.Load() != 0 {
+		t.Fatalf("signed error without cache should keep trade and failure, ordinary queries=%d: %+v", normalCalls.Load(), q)
+	}
+}

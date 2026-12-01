@@ -72,9 +72,9 @@ func TestClosedKRDailyFinalityRefreshOnceAndRetryWithoutLosingValue(t *testing.T
 		t.Fatal(rows, calls.Load())
 	}
 	fail.Store(true)
-	for i := 0; i < 2; i++ {
-		rows, ok, failed := read("krx", boundary.Add(time.Minute), false)
-		if !ok || !failed || rows.Bars[0].Candle.Close != 206500 || calls.Load() != int64(i+1) {
+	for _, elapsed := range []time.Duration{time.Minute, time.Minute + 5*time.Second} {
+		rows, ok, failed := read("krx", boundary.Add(elapsed), false)
+		if !ok || !failed || rows.Bars[0].Candle.Close != 206500 || calls.Load() != 1 {
 			t.Fatal("failed refresh changed stored value or hid failure", rows, calls.Load(), failed)
 		}
 	}
@@ -94,12 +94,12 @@ func TestClosedKRDailyFinalityRefreshOnceAndRetryWithoutLosingValue(t *testing.T
 	<-entered
 	close(release)
 	wg.Wait()
-	if calls.Load() != 3 {
+	if calls.Load() != 2 {
 		t.Fatal("concurrent refresh did not join", calls.Load())
 	}
 	for i := 0; i < 4; i++ {
 		rows, ok, _ = read("krx", boundary.Add(time.Duration(i+3)*time.Minute), false)
-		if !ok || rows.Bars[0].Candle.Close != 208000 || calls.Load() != 3 {
+		if !ok || rows.Bars[0].Candle.Close != 208000 || calls.Load() != 2 {
 			t.Fatal(rows, calls.Load())
 		}
 	}
@@ -112,7 +112,7 @@ func TestClosedKRDailyFinalityRefreshOnceAndRetryWithoutLosingValue(t *testing.T
 			}
 		}
 	}
-	if calls.Load() != 5 {
+	if calls.Load() != 4 {
 		t.Fatal("axis refresh count", calls.Load())
 	}
 	for i := 0; i < 2; i++ {
@@ -121,7 +121,7 @@ func TestClosedKRDailyFinalityRefreshOnceAndRetryWithoutLosingValue(t *testing.T
 			t.Fatal(rows)
 		}
 	}
-	if calls.Load() != 6 {
+	if calls.Load() != 5 {
 		t.Fatal("adjustment key not isolated", calls.Load())
 	}
 	// The KRX card preserves the independently verified closing print while
@@ -215,6 +215,108 @@ func TestClosedKRStaleRegularDailyRefreshPreservesDurableBasisOnFailure(t *testi
 	check(now, false, false, "", 0)
 	check(now.Add(time.Second), true, true, "", 1)
 	allowRefresh.Store(true)
-	check(now.Add(2*time.Second), true, false, "2026-11-26", 2)
-	check(now.Add(3*time.Second), true, false, "2026-11-26", 2)
+	check(now.Add(2*time.Second), true, true, "", 1)
+	check(now.Add(22*time.Second), true, false, "2026-11-26", 2)
+	check(now.Add(23*time.Second), true, false, "2026-11-26", 2)
+}
+
+func TestClosedKRDailyFinalityReturnsPendingThenReportsDetachedOutcome(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		name := "success"
+		if fail {
+			name = "503"
+		}
+		t.Run(name, func(t *testing.T) {
+			now := time.Date(2026, 11, 13, 6, 11, 0, 0, kstZone)
+			var calls atomic.Int32
+			var failing atomic.Bool
+			failing.Store(fail)
+			entered, release := make(chan struct{}), make(chan struct{})
+			ctx := newManualDeadline(context.Background())
+			var unblock sync.Once
+			openGate := func() { unblock.Do(func() { close(release) }) }
+			core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var in struct {
+					Key      chartCacheKey
+					AsOf     string          `json:"as_of"`
+					Retained json.RawMessage `json:"retained_snapshot"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&in)
+				out := chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Health: "healthy", Verified: true, Reason: "retained_traded_observations"}
+				if in.Key.Timeframe == "D" && in.Key.Axis == "NX" && !in.Key.Adjusted {
+					bar := preopenBar("2026-11-12T00:00:00Z", 100, 10)
+					bar.State = "Forming"
+					bar.Settlement = time.Date(2026, 11, 13, 6, 0, 0, 0, kstZone).Unix()
+					if len(in.Retained) == 0 {
+						if calls.Add(1) == 1 {
+							ctx.expire()
+							close(entered)
+							<-release
+						}
+						if failing.Load() {
+							w.WriteHeader(http.StatusServiceUnavailable)
+							return
+						}
+						out.Reason = ""
+						bar.State, bar.Candle.Close = "Closed", 101
+					}
+					out.Bars = []chartCacheBar{bar}
+				}
+				_ = json.NewEncoder(w).Encode(out)
+			}))
+			defer core.Close()
+			defer openGate()
+			d := preopenDeps(t, "kr", core.URL)
+			d.OrderAuthority.Calendar = n6Calendar{state: map[string]string{"krx": "KnownOpen", "nxt": "KnownOpen"}}
+			check := func(ctx context.Context, at time.Time, want float64, source, reason string, failed bool) {
+				t.Helper()
+				got := selectLastKnownPrice(ctx, d, "kr", "nxt", "005930", marketdata.Quote{}, at)
+				if got.Price == nil || *got.Price != want || got.Source != source || got.DailyCloseReason != reason || got.QueryFailed != failed {
+					t.Fatalf("price=%v source=%s reason=%s failed=%t, want %.0f/%s/%s/%t", got.Price, got.Source, got.DailyCloseReason, got.QueryFailed, want, source, reason, failed)
+				}
+			}
+			check(ctx, now, 100, "daily_observation", dailyFinalityPending, false)
+			select {
+			case <-entered:
+			case <-time.After(testWaitLimit(t)):
+				t.Fatal("detached collection never reached Core")
+			}
+			check(context.Background(), now.Add(time.Second), 100, "daily_observation", dailyFinalityPending, false)
+			if calls.Load() != 1 {
+				t.Fatalf("joined poll started %d collections", calls.Load())
+			}
+			d.projectionCloses.mu.Lock()
+			var done <-chan struct{}
+			for _, flight := range d.projectionCloses.finalityFlights {
+				done = flight.done
+			}
+			d.projectionCloses.mu.Unlock()
+			if done == nil {
+				t.Fatal("display cancellation stopped the detached collection")
+			}
+			openGate()
+			select {
+			case <-done:
+			case <-time.After(testWaitLimit(t)):
+				t.Fatal("detached collection did not finish")
+			}
+			if fail {
+				check(context.Background(), now.Add(2*time.Second), 100, "daily_observation", "history_cache_query_failed", true)
+				failing.Store(false)
+				check(context.Background(), now.Add(3*time.Second), 100, "daily_observation", "history_cache_query_failed", true)
+				if calls.Load() != 1 {
+					t.Fatal("failure was queried again inside its TTL")
+				}
+				check(context.Background(), now.Add(22*time.Second), 101, "daily_close", "", false)
+				if calls.Load() != 2 {
+					t.Fatal("expired failure did not refresh")
+				}
+			} else {
+				check(context.Background(), now.Add(2*time.Second), 101, "daily_close", "", false)
+				if calls.Load() != 1 {
+					t.Fatal("successful collection was repeated")
+				}
+			}
+		})
+	}
 }

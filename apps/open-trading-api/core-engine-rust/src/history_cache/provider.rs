@@ -8,6 +8,12 @@ use std::future::Future;
 
 pub(super) const LS_LANE: &str = "background-repair/backfill";
 pub(super) const MAX_CALLS: usize = 128;
+
+// The primary cache read may extend a KIS stock minute request to validate
+// saved overlap. The prefix outside the requested range needs only its anchors.
+tokio::task_local! {
+    pub(super) static MINUTE_OVERLAP: (NaiveDate, i64);
+}
 #[cfg(test)]
 tokio::task_local! {
     pub(crate) static TEST_COORDINATOR: Client;
@@ -509,6 +515,9 @@ impl BrokerProvider {
         let minute = r.key.timeframe.ends_with('m');
         let index = r.key.index();
         let stock_daily = !index && r.key.timeframe == "D";
+        let overlap = MINUTE_OVERLAP.try_with(|limit| *limit).ok();
+        let overlap_reached = |end, batch: &Batch| overlap.is_some_and(|(from, floor)| end < from
+            && batch.bars.first_key_value().is_some_and(|(ts, _)| *ts <= floor));
         let mut end = r.to;
         loop {
             let start = if minute {
@@ -662,7 +671,13 @@ impl BrokerProvider {
                     }
                     at = cursor;
                     boundary = previous;
-                    continue;
+                    if !overlap_reached(end, &batch) {
+                        continue;
+                    }
+                }
+                if overlap_reached(end, &batch) {
+                    // A prefix used for overlap is not a completed minute day.
+                    return Ok(());
                 }
                 // The official index minute endpoint has no date/time cursor.
                 // Its returned dates are retained as supplied; older unsupported
@@ -739,6 +754,9 @@ impl BrokerProvider {
             } else {
                 if start == r.from { break; }
                 end = start.pred_opt().ok_or_else(Failure::invalid)?;
+                if overlap_reached(end, &batch) {
+                    break;
+                }
             }
         }
         Ok(())

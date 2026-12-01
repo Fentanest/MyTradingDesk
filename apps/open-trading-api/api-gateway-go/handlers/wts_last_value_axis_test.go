@@ -147,7 +147,7 @@ func TestLastValueObservationCacheRefreshesWithoutReplacingConfirmedPolicy(t *te
 	if calls != 2 {
 		t.Fatalf("updated observation hidden: %d", calls)
 	}
-	_, confirmed, _, reason := d.projectionCloses.confirmed(context.Background(), d, portfoliomodel.Holding{Market: "kr", Symbol: "005930"}, "J", "2026-11-12", "", false, now.Add(6*time.Second))
+	_, confirmed, _, reason, _ := d.projectionCloses.confirmed(context.Background(), d, portfoliomodel.Holding{Market: "kr", Symbol: "005930"}, "J", "2026-11-12", "", false, now.Add(6*time.Second))
 	if reason != "" || confirmed != 1200000 || calls != 3 {
 		t.Fatalf("display cache leaked into confirmed close: %v %s %d", confirmed, reason, calls)
 	}
