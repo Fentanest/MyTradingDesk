@@ -461,6 +461,61 @@ func TestRT3UnifiedVIExchangeAndDamagedFrame(t *testing.T) {
 	}
 }
 
+func TestRT3DynamicVIResubscribeACK(t *testing.T) {
+	for _, tc := range []struct {
+		name, tr, axis string
+		lateFirstACK   bool
+	}{
+		{name: "after_confirmed_unsubscribe", tr: "H0NXVIC0", axis: "nxt"},
+		{name: "retired_ack_arrives_after_resubscribe", tr: "H0UNVIC0", axis: "unified", lateFirstACK: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shard := kisTestShard(nil, false)
+			shard.kis.entry = newKISEntryState(nil)
+			shard.resetKISEntry("20261202")
+			shard.beginKISSafetyGeneration(1)
+			sub := Sub{tc.tr, "005930"}
+			key := tc.axis + ":" + sub.TrKey
+			now := time.Date(2026, 12, 2, 9, 5, 0, 0, kstZone)
+			ack := func(at time.Time) {
+				shard.handleKISEntryACK(sub.TrCd, sub.TrKey, registerOK, at)
+			}
+			requireState := func(state string, revision uint64) {
+				t.Helper()
+				got := shard.kis.entry.vi[key]
+				if revision == 0 || got.RegistrationRevision != revision || got.State != state {
+					t.Fatalf("VI %s: got %+v, want %s at revision %d", key, got, state, revision)
+				}
+			}
+
+			shard.prepareKISSafetyRegistration(sub)
+			first := shard.kis.entry.vi[key].RegistrationRevision
+			requireState("unconfirmed", first)
+			if !tc.lateFirstACK {
+				ack(now)
+				requireState("confirmed", first)
+			}
+			shard.retireKISSafetyRegistration(sub)
+			if _, exists := shard.kis.entry.vi[key]; exists {
+				t.Fatal("retired VI confirmation remains visible")
+			}
+
+			shard.prepareKISSafetyRegistration(sub)
+			second := shard.kis.entry.vi[key].RegistrationRevision
+			if second <= first {
+				t.Fatalf("new registration revision %d must follow %d", second, first)
+			}
+			requireState("unconfirmed", second)
+			if tc.lateFirstACK {
+				ack(now.Add(time.Second))
+				requireState("unconfirmed", second)
+			}
+			ack(now.Add(2 * time.Second))
+			requireState("confirmed", second)
+		})
+	}
+}
+
 func TestRT3LeaseExpiryAndStatusMarker(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "desk-orderbook-demand.json")
 	now := time.Now()
