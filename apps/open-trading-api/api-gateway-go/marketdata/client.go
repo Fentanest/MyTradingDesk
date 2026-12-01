@@ -274,17 +274,31 @@ func ParseOrderbook(code string, h map[string]string) Orderbook {
 	ob.Axis = strings.TrimSpace(h["axis"])
 	ob.SessionCode = strings.TrimSpace(h["session_code"])
 
-	// 축별 분해(ls-market-feed normalizeQuote 가 UH1 의 krx_/nxt_/unt_ 를 보존한다).
+	rawAxes, hasAxes := h["axes"]
+	source := strings.ToLower(strings.TrimSpace(h["source"]))
+	declaredAxes := map[string]bool{}
+	if hasAxes {
+		for _, rawAxis := range strings.Split(rawAxes, ",") {
+			axis := strings.ToLower(strings.TrimSpace(rawAxis))
+			switch axis {
+			case "krx", "nxt", "unified":
+				declaredAxes[axis] = true
+			}
+		}
+	}
+	legacyAxes := !hasAxes && (source == "" || source == "ls" || source == "kis")
 	ob.perAxis = map[string]axisBook{}
 	for _, axis := range []string{"krx", "nxt", "unified"} {
-		rawAsk, okAsk := h[axis+"_ask_volumes"]
-		rawBid, okBid := h[axis+"_bid_volumes"]
-		if !okAsk || !okBid {
+		// Domestic KIS H0UNASP0 supplies only the unified orderbook.
+		if (source == "kis" && axis != "unified") || (!legacyAxes && !declaredAxes[axis]) {
 			continue
 		}
 		var book axisBook
-		_ = json.Unmarshal([]byte(rawAsk), &book.askVolumes)
-		_ = json.Unmarshal([]byte(rawBid), &book.bidVolumes)
+		if json.Unmarshal([]byte(h[axis+"_ask_volumes"]), &book.askVolumes) != nil ||
+			json.Unmarshal([]byte(h[axis+"_bid_volumes"]), &book.bidVolumes) != nil ||
+			len(book.askVolumes) == 0 || len(book.bidVolumes) == 0 {
+			continue
+		}
 		book.totalAsk = atoiSafe(h[axis+"_total_ask_volume"])
 		book.totalBid = atoiSafe(h[axis+"_total_bid_volume"])
 		ob.perAxis[axis] = book
