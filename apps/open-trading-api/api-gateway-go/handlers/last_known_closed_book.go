@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
+	portfoliomodel "github.com/koreainvestment/open-trading-api/api-gateway-go/portfolio"
 )
 
 const (
@@ -30,22 +32,31 @@ type closedBookLookup struct {
 	reason string
 }
 
-func closedBookWindows(d *Deps, axis string, scope lastKnownClosedSession) (lastKnownSessionWindow, lastKnownSessionWindow) {
-	regular := lastKnownSessionWindow{axis: axis, start: scope.start, end: scope.end}
-	final := regular
-	if axis != "krx" {
-		final = lastKnownSessionWindow{}
+func closedBookWindows(d *Deps, axis string, scope lastKnownClosedSession) (regular, postOffhours, final lastKnownSessionWindow, execution []lastKnownSessionWindow) {
+	regular = lastKnownSessionWindow{axis: axis, start: scope.start, end: scope.end}
+	if axis == "krx" {
+		final = regular
 	}
-	_, execution := lastKnownSessionWindows(d, "kr", scope.end.In(kstZone).Format("2006-01-02"))
-	for _, window := range execution {
-		if axis != "unified" && window.axis != axis || axis == "krx" && window.phase != "krx_aftermarket" {
+	_, windows := lastKnownSessionWindows(d, "kr", scope.end.In(kstZone).Format("2006-01-02"))
+	for _, window := range windows {
+		if axis != "unified" && window.axis != axis {
 			continue
+		}
+		if axis == "krx" {
+			if window.phase == "post_offhours_close" {
+				postOffhours = window
+			}
+			if window.phase != "krx_aftermarket" {
+				continue
+			}
+		} else {
+			execution = append(execution, window)
 		}
 		if window.end.After(final.end) || window.end.Equal(final.end) && window.start.Before(final.start) {
 			final = window
 		}
 	}
-	return regular, final
+	return regular, postOffhours, final, execution
 }
 
 func closedBookSession(window lastKnownSessionWindow) string {
@@ -58,7 +69,7 @@ func closedBookSession(window lastKnownSessionWindow) string {
 // A display-only result (including failure) lives for one closing session.
 // Midnight on a holiday must not cause another provider attempt.
 func lastKnownClosedBook(ctx context.Context, d *Deps, cache *closedBookLookups, axis, code string, stored lastKnownOrderbookDTO, scope lastKnownClosedSession, now time.Time) lastKnownOrderbookDTO {
-	regular, final := closedBookWindows(d, axis, scope)
+	regular, postOffhours, final, execution := closedBookWindows(d, axis, scope)
 	if final.end.IsZero() || now.Before(final.end) {
 		return stored
 	}
@@ -91,7 +102,7 @@ func lastKnownClosedBook(ctx context.Context, d *Deps, cache *closedBookLookups,
 	}
 	cache.mu.Unlock()
 	if fetch {
-		entry.book, entry.reason = fetchLastKnownClosedBook(ctx, d, axis, code, regular, final, now)
+		entry.book, entry.reason = fetchLastKnownClosedBook(ctx, d, axis, code, regular, postOffhours, final, execution, now)
 		if entry.reason == "" {
 			// No provider attempt happened. A later poll can use newly
 			// available close evidence for this same trading day.
@@ -129,50 +140,117 @@ func lastKnownClosedBookPrice(ctx context.Context, d *Deps, axis, code string, w
 		}
 		return 0, false
 	}
+	if now.Before(window.end) {
+		return 0, false
+	}
 	date := window.end.In(kstZone)
+	targetDate := date.Format("2006-01-02")
 	before := date.AddDate(0, 0, 1).Format("2006-01-02")
+	var observedClose float64
 	for _, adjusted := range []bool{false, true} {
 		response, ok := lastKnownTradedSnapshotAdjusted(ctx, d, "kr", axis, code, "D", before, now, adjusted)
 		if !ok {
 			continue
 		}
+		observed := retainedFileObservation(response)
 		for _, bar := range response.Bars {
 			day := time.Unix(bar.Candle.Ts, 0).UTC().Format("2006-01-02")
-			if day == date.Format("2006-01-02") && lastKnownClosedPriorTrade(&bar, now) &&
-				finiteQuoteNumber(bar.Candle.Close) && bar.Candle.Close > 0 {
+			if day != targetDate || !finiteQuoteNumber(bar.Candle.Close) || bar.Candle.Close <= 0 {
+				continue
+			}
+			if lastKnownClosedPriorTrade(&bar, now) {
 				return bar.Candle.Close, true
+			}
+			if observedClose == 0 && closedBookObservedAfter(bar, observed, window.end) {
+				observedClose = bar.Candle.Close
+			}
+		}
+	}
+	// A post-close observation can verify this display without promoting the
+	// forming daily bar to a settled close for any other consumer.
+	if observedClose > 0 {
+		return observedClose, true
+	}
+	if price, ok := lastKnownClosingTradePrice(d, axis, code, window, targetDate); ok {
+		return price, true
+	}
+	if d.RustEngine != "" {
+		cacheAxis, _, exchange, _ := lastKnownDailySource(d, "kr", axis, code, "", now)
+		_, _, bars, obtained, reason, providerFailed := d.projectionCloses.dailyObserved(ctx, d,
+			portfoliomodel.Holding{Market: "kr", Symbol: code, Exchange: exchange}, cacheAxis, targetDate, targetDate, false, now, true)
+		if !providerFailed && reason == "" {
+			for _, bar := range bars {
+				if time.Unix(bar.Candle.Ts, 0).UTC().Format("2006-01-02") == targetDate &&
+					finiteQuoteNumber(bar.Candle.Close) && bar.Candle.Close > 0 &&
+					closedBookObservedAfter(bar, obtained, window.end) {
+					return bar.Candle.Close, true
+				}
 			}
 		}
 	}
 	return 0, false
 }
 
-func lastKnownAfterBookPrice(d *Deps, code string, window lastKnownSessionWindow, now time.Time) (float64, bool) {
-	date := window.end.In(kstZone).Format("2006-01-02")
-	key := dailyU9Key(d, code, window.end.In(kstZone).Format("20060102"))
+func closedBookObservedAfter(bar chartCacheBar, observed, end time.Time) bool {
+	if !observed.Before(end) {
+		return true
+	}
+	if bar.BarObservedAt == nil {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339Nano, *bar.BarObservedAt)
+	return err == nil && !at.Before(end)
+}
+
+func lastKnownAfterBookPrice(ctx context.Context, d *Deps, code string, window lastKnownSessionWindow, now time.Time) (float64, bool, bool) {
+	day := window.end.In(kstZone)
+	date := day.Format("20060102")
+	key := dailyU9Key(d, code, date)
 	dailyU9Store.Lock()
 	entry, found := dailyU9Store.entries[key]
 	state := dailyU9Store.dates[key]
 	current := found && state != nil && entry.gen == state.gen
 	dailyU9Store.Unlock()
-	if current && entry.fail == "" && entry.r.Verified && entry.r.Health == "healthy" {
+	if current && entry.fail == "" {
 		if asOf, err := time.Parse(time.RFC3339Nano, entry.r.AsOf); err == nil && !asOf.Before(window.end) {
-			var latest chartCacheBar
-			for _, bar := range entry.r.Bars {
-				if bar.Candle.Ts >= window.start.Unix() && bar.Candle.Ts < window.end.Unix() &&
-					bar.Candle.Ts > latest.Candle.Ts && finiteQuoteNumber(bar.Candle.Volume) && bar.Candle.Volume > 0 &&
-					lastKnownClosedPriorTrade(&bar, now) && finiteQuoteNumber(bar.Candle.Close) && bar.Candle.Close > 0 {
-					latest = bar
-				}
-			}
-			if latest.Candle.Close > 0 {
-				return latest.Candle.Close, true
+			if price, ok, noTrade := closedBookWindowPrice(entry.r, window, now); ok || noTrade {
+				return price, ok, noTrade
 			}
 		}
 	}
+	if price, ok := lastKnownClosingTradePrice(d, "krx", code, window, day.Format("2006-01-02")); ok {
+		return price, true, false
+	}
+	if d.RustEngine != "" {
+		if response, failure := fetchDailyU9Window(ctx, d, code, date, window.end); failure == "" {
+			return closedBookWindowPrice(response, window, now)
+		}
+	}
+	return 0, false, false
+}
+
+func closedBookWindowPrice(response chartCacheResponse, window lastKnownSessionWindow, now time.Time) (float64, bool, bool) {
+	if response.Verified && response.Health == "no_trade" && response.Reason == "window_no_trade" {
+		return 0, false, true
+	}
+	if !response.Verified || response.Health != "healthy" {
+		return 0, false, false
+	}
+	var latest chartCacheBar
+	for _, bar := range response.Bars {
+		if bar.Candle.Ts >= window.start.Unix() && bar.Candle.Ts < window.end.Unix() &&
+			bar.Candle.Ts > latest.Candle.Ts && finiteQuoteNumber(bar.Candle.Volume) && bar.Candle.Volume > 0 &&
+			lastKnownClosedPriorTrade(&bar, now) && finiteQuoteNumber(bar.Candle.Close) && bar.Candle.Close > 0 {
+			latest = bar
+		}
+	}
+	return latest.Candle.Close, latest.Candle.Close > 0, false
+}
+
+func lastKnownClosingTradePrice(d *Deps, axis, code string, window lastKnownSessionWindow, date string) (float64, bool) {
 	if d.LastKnownQuotes != nil {
-		records, err := d.LastKnownQuotes.ReadManyBefore("equity", "kr", []string{code}, []string{"krx"}, "trade", window.end.Add(time.Nanosecond))
-		if record, ok := records[code]["krx"]; err == nil && ok {
+		records, err := d.LastKnownQuotes.ReadManyBefore("equity", "kr", []string{code}, []string{axis}, "trade", window.end.Add(time.Nanosecond))
+		if record, ok := records[code][axis]; err == nil && ok {
 			q, valid := lastKnownRecordDTO(record)
 			if valid && q.QuotedAt != nil && q.PriceDate == date {
 				if at, err := time.Parse(time.RFC3339Nano, *q.QuotedAt); err == nil && !at.Before(window.start) && !at.After(window.end) &&
@@ -185,16 +263,17 @@ func lastKnownAfterBookPrice(d *Deps, code string, window lastKnownSessionWindow
 	return 0, false
 }
 
-func fetchLastKnownClosedBook(ctx context.Context, d *Deps, axis, code string, regular, final lastKnownSessionWindow, now time.Time) (*lastKnownOrderbookDTO, string) {
+func fetchLastKnownClosedBook(ctx context.Context, d *Deps, axis, code string, regular, postOffhours, final lastKnownSessionWindow, execution []lastKnownSessionWindow, now time.Time) (*lastKnownOrderbookDTO, string) {
 	marketCode := map[string]string{"krx": "J", "nxt": "NX", "unified": "UN"}[axis]
 	if d.KIS == nil || marketCode == "" {
 		return nil, closedBookUnverified
 	}
 	var price, afterPrice float64
+	var noAfterTrade bool
 	if axis == "krx" {
 		price, _ = lastKnownClosedBookPrice(ctx, d, axis, code, regular, now)
 		if closedBookSession(final) == "after" {
-			afterPrice, _ = lastKnownAfterBookPrice(d, code, final, now)
+			afterPrice, _, noAfterTrade = lastKnownAfterBookPrice(ctx, d, code, final, now)
 		}
 	} else {
 		price, _ = lastKnownClosedBookPrice(ctx, d, axis, code, final, now)
@@ -224,17 +303,60 @@ func fetchLastKnownClosedBook(ctx context.Context, d *Deps, axis, code string, r
 	date := final.end.In(kstZone).Format("2006-01-02")
 	clock := payload.Book["aspr_acpt_hour"]
 	at, clockErr := time.ParseInLocation("2006-01-02 150405", date+" "+clock, kstZone)
-	window := final
+	unverified := func(reason string) (*lastKnownOrderbookDTO, string) {
+		loggedPrice := payload.Quote.Price
+		if err != nil {
+			loggedPrice = "invalid"
+		}
+		log.Printf("closed-book unverified axis=%s symbol=%s date=%s reason=%s clock=%q provider_price=%s expected_regular=%.6g expected_after=%.6g no_after_trade=%t provider_code=%q",
+			axis, code, date, reason, clock, loggedPrice, price, afterPrice, noAfterTrade, payload.Quote.Code)
+		return nil, closedBookUnverified
+	}
+	if normalizeDomesticStockCode(payload.Quote.Code) != code {
+		return unverified("symbol_mismatch")
+	}
+	if clockErr != nil || len(clock) != 6 || clock == "000000" {
+		return unverified("invalid_clock")
+	}
+	if err != nil || !finiteQuoteNumber(providerPrice) || providerPrice <= 0 {
+		return unverified("invalid_price")
+	}
+	var session string
 	if axis == "krx" {
-		if closedBookSession(final) == "after" && !at.Before(final.start) {
-			price = afterPrice
-		} else {
-			window = regular
+		switch {
+		case !at.Before(regular.start) && !at.After(regular.end),
+			!postOffhours.start.IsZero() && !at.Before(postOffhours.start) && at.Before(postOffhours.end):
+			if providerPrice == price {
+				session = "regular"
+			}
+		case closedBookSession(final) == "after" && !at.Before(final.start) && !at.After(final.end):
+			if providerPrice == afterPrice {
+				session = "after"
+			} else if at.Equal(final.start) && postOffhours.end.Equal(final.start) && providerPrice == price {
+				session = "regular"
+			} else if noAfterTrade && providerPrice == price {
+				session = "after"
+			}
+		default:
+			return unverified("clock_outside_session")
+		}
+	} else {
+		var matched lastKnownSessionWindow
+		for _, window := range execution {
+			if !at.Before(window.start) && !at.After(window.end) &&
+				(window.start.After(matched.start) || window.start.Equal(matched.start) && closedBookSession(window) == "after") {
+				matched = window
+			}
+		}
+		if matched.start.IsZero() {
+			return unverified("clock_outside_session")
+		}
+		if providerPrice == price {
+			session = closedBookSession(matched)
 		}
 	}
-	if err != nil || price <= 0 || providerPrice != price || normalizeDomesticStockCode(payload.Quote.Code) != code ||
-		clockErr != nil || len(clock) != 6 || at.Before(window.start) || at.After(window.end) {
-		return nil, closedBookUnverified
+	if session == "" {
+		return unverified("close_price_mismatch")
 	}
 
 	book := marketdata.Orderbook{Code: code, Market: "kr", Axis: axis, Axes: []string{axis},
@@ -246,7 +368,7 @@ func fetchLastKnownClosedBook(ctx context.Context, d *Deps, axis, code string, r
 		askQty, aqErr := strconv.ParseInt(payload.Book["askp_rsqn"+n], 10, 64)
 		bidQty, bqErr := strconv.ParseInt(payload.Book["bidp_rsqn"+n], 10, 64)
 		if askErr != nil || bidErr != nil || aqErr != nil || bqErr != nil {
-			return nil, closedBookUnverified
+			return unverified("invalid_level")
 		}
 		book.AskPrices, book.BidPrices = append(book.AskPrices, ask), append(book.BidPrices, bid)
 		book.AskVolumes, book.BidVolumes = append(book.AskVolumes, askQty), append(book.BidVolumes, bidQty)
@@ -254,11 +376,11 @@ func fetchLastKnownClosedBook(ctx context.Context, d *Deps, axis, code string, r
 	askTotal, askErr := strconv.ParseInt(payload.Book["total_askp_rsqn"], 10, 64)
 	bidTotal, bidErr := strconv.ParseInt(payload.Book["total_bidp_rsqn"], 10, 64)
 	if askErr != nil || bidErr != nil || askTotal < 0 || bidTotal < 0 || !validLastKnownBook(book) {
-		return nil, closedBookUnverified
+		return unverified("invalid_book")
 	}
 	book.TotalAskVolume, book.TotalBidVolume = askTotal, bidTotal
 	quotedAt, observedAt := at.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339Nano)
 	return &lastKnownOrderbookDTO{Orderbook: book, Kind: "snapshot", Source: "kis-close-orderbook",
 		QuoteAxis: axis, PriceDate: date, QuotedAt: &quotedAt, ObservedAt: &observedAt,
-		StaleReason: closedBookVerified, ClosingSession: closedBookSession(window), DisplayOnly: true}, closedBookVerified
+		StaleReason: closedBookVerified, ClosingSession: session, DisplayOnly: true}, closedBookVerified
 }

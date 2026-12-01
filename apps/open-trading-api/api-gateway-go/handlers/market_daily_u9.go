@@ -5,13 +5,16 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"math"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -91,17 +94,19 @@ type dailyU9Want struct {
 //     asks below it and no result read below it is adopted;
 //   - outVer: version of this generation's "beyond range" answer (repeats reuse it).
 //
-// What the version does NOT promise (until N22): the core may answer a window from its stored
-// 1m series (after_window.rs stored_minutes) chosen only by the file's first/last time and
-// pending state. That source can be older than an answer already adopted here, also for an
-// open as_of (clock step back, an existing file). The version orders what THIS gateway adopted;
-// it is not evidence that the core's source data is newer.
+// The version orders what THIS gateway adopted; it is not evidence that the core's source data
+// is newer. That evidence is the N22 window_observation (after_window_source_v1) the core
+// attaches to a verified window: fetchDailyU9Window checks its format and window/view hashes,
+// and dailyU9AcquireDate refuses an observation older than the one already adopted for the
+// same lineage/window/view (obs, obsAt).
 type dailyU9DateState struct {
 	seen    bool
 	inRange bool
 	gen     uint64
 	ceil    time.Time
 	outVer  uint64
+	obs     *windowObservationRevision // last adopted N22 observation of this date
+	obsAt   time.Time                  // when obs was adopted
 }
 
 var dailyU9Store = struct {
@@ -257,7 +262,102 @@ func fetchDailyU9Window(ctx context.Context, d *Deps, code, date string, asof ti
 	if json.Unmarshal(raw, &out) != nil || out.Key != key || out.Source != "KIS" || out.AsOf != asof.UTC().Format(time.RFC3339) || out.Bars == nil || out.Health == "" {
 		return chartCacheResponse{}, "시세 응답 확인 실패"
 	}
+	if !dailyU9ObservationValid(out, code, day, asof) {
+		return chartCacheResponse{}, "시세 응답 확인 실패"
+	}
 	return out, ""
+}
+
+func dailyU9Authenticated(r chartCacheResponse) bool {
+	return r.Verified && (r.Health == "healthy" || (r.Health == "no_trade" && r.Reason == "window_no_trade"))
+}
+
+func dailyU9IsLowerHex(s string, n int) bool {
+	if len(s) != n {
+		return false
+	}
+	for _, c := range []byte(s) {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// dailyU9ObservationValid checks the N22 contract on a core window answer: an authenticated
+// answer carries window_observation whose window/view hashes are those of the requested native
+// 1m key, day, [lo,hi) and until=min(as_of,hi) (same bytes as core window_observation.rs);
+// any other answer carries none.
+func dailyU9ObservationValid(r chartCacheResponse, code string, day time.Time, asof time.Time) bool {
+	o := r.WindowObservation
+	if !dailyU9Authenticated(r) {
+		return o == nil
+	}
+	if o == nil || o.Contract != "after_window_source_v1" || !dailyU9IsLowerHex(o.Lineage, 32) ||
+		!dailyU9IsLowerHex(o.Window, 64) || !dailyU9IsLowerHex(o.View, 64) || !dailyU9IsLowerHex(o.Fingerprint, 64) {
+		return false
+	}
+	if n, err := strconv.ParseUint(o.Counter, 10, 64); err != nil || n < 1 || strconv.FormatUint(n, 10) != o.Counter {
+		return false
+	}
+	window, view := dailyU9ExpectedObservation(code, day, asof)
+	return o.Window == window && o.View == view
+}
+
+func dailyU9ExpectedObservation(code string, day time.Time, asof time.Time) (window, view string) {
+	iso := day.Format("2006-01-02")
+	at := func(hms string) int64 {
+		h, _ := strconv.Atoi(hms[0:2])
+		m, _ := strconv.Atoi(hms[2:4])
+		sec, _ := strconv.Atoi(hms[4:6])
+		return time.Date(day.Year(), day.Month(), day.Day(), h, m, sec, 0, kstZone).Unix()
+	}
+	lo, hi := at(dailyU9WindowStart), at(dailyU9WindowEnd)
+	until := asof.Unix()
+	if until > hi {
+		until = hi
+	}
+	native := chartCacheKey{"kr", "J", code, "1m", false, "J"}
+	w, _ := json.Marshal([]any{native, iso, lo, hi})
+	v, _ := json.Marshal(struct {
+		Key   chartCacheKey `json:"key"`
+		Day   string        `json:"day"`
+		Lo    int64         `json:"lo"`
+		Hi    int64         `json:"hi"`
+		Until int64         `json:"until"`
+	}{native, iso, lo, hi, until})
+	return fmt.Sprintf("%x", sha256.Sum256(w)), fmt.Sprintf("%x", sha256.Sum256(v))
+}
+
+// dailyU9ObservationAdoptable decides whether a verified answer may replace what is adopted.
+// Same lineage + window + view: counter (uint64) below the adopted one is an older
+// observation, the same counter with another fingerprint is a protocol error; the same pair
+// is a re-delivery of the same observation. A different lineage has no order against the
+// adopted one: it is taken only if its read started after the adopted one was stored, so a
+// late answer of the earlier lineage cannot overwrite the current one.
+func dailyU9ObservationAdoptable(st *dailyU9DateState, o *windowObservationRevision, readStarted time.Time) (bool, string) {
+	if o == nil || st.obs == nil {
+		return true, ""
+	}
+	a := st.obs
+	if o.Lineage != a.Lineage {
+		if readStarted.Before(st.obsAt) {
+			return false, "late answer of another lineage"
+		}
+		return true, ""
+	}
+	if o.Window != a.Window || o.View != a.View {
+		return true, ""
+	}
+	n, _ := strconv.ParseUint(o.Counter, 10, 64)
+	cur, _ := strconv.ParseUint(a.Counter, 10, 64)
+	switch {
+	case n < cur:
+		return false, "older observation counter"
+	case n == cur && o.Fingerprint != a.Fingerprint:
+		return false, "protocol error: same counter, different fingerprint"
+	}
+	return true, ""
 }
 
 type dailyU9 struct {
@@ -603,6 +703,7 @@ func dailyU9AcquireDate(d *Deps, code, wk, date string) {
 			}
 		}
 	}()
+	readStarted := time.Now()
 	r, fail := dailyU9Fetch(ctx, d, code, date, want.asof)
 	dailyU9Store.Lock()
 	defer dailyU9Store.Unlock()
@@ -620,6 +721,16 @@ func dailyU9AcquireDate(d *Deps, code, wk, date string) {
 	}
 	if want.asof.Before(st.ceil) {
 		return // never adopt an observation read below one already adopted
+	}
+	if fail == "" {
+		if ok, why := dailyU9ObservationAdoptable(st, r.WindowObservation, readStarted); !ok {
+			log.Printf("daily after-hours window not adopted symbol=%s date=%s: %s", code, date, why)
+			return // the adopted observation stands
+		}
+		if r.WindowObservation != nil {
+			o := *r.WindowObservation
+			st.obs, st.obsAt = &o, time.Now()
+		}
 	}
 	dailyU9Store.ver++
 	dailyU9Store.entries[key] = dailyU9Entry{r: r, fail: fail, stored: time.Now(), asof: want.asof, ver: dailyU9Store.ver, gen: st.gen}

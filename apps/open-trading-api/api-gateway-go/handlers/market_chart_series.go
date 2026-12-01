@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -190,7 +191,7 @@ func storeChartSeriesResult(ctx context.Context, d *Deps, in chartSeriesRequest,
 func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now time.Time) (out chartCacheResponse, failure string) {
 	started := time.Now()
 	defer func() {
-		if failure == "" && out.Health != "query_failed" && (out.Acquisition == nil || out.Acquisition.State != "failed") {
+		if (failure == "" || failure == "조회 취소") && out.Health != "query_failed" && (out.Acquisition == nil || out.Acquisition.State != "failed") {
 			return
 		}
 		kind := "uncontrolled"
@@ -214,6 +215,9 @@ func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now t
 	req.Header.Set("Content-Type", "application/json")
 	body, status, err := readChartResponse(req, chartCoreTimeout)
 	if err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) && errors.Is(err, context.Canceled) && (status == 0 || status == http.StatusOK) {
+			return out, "조회 취소"
+		}
 		return out, "시세 조회 실패"
 	}
 	if status != http.StatusOK {

@@ -268,12 +268,39 @@ func TestProjectionFixF1ClosedPriceCacheKeepsDatePolicySeparate(t *testing.T) {
 		t.Fatal("current and previous closes collided")
 	}
 	// A pre-open permissive lookup and an after-close exact-date lookup are distinct.
-	_, _, _, _ = deps.projectionCloses.confirmed(context.Background(), deps, holding, "J", "2026-09-21", "2026-09-21", false, at)
+	_, _, _, _, _ = deps.projectionCloses.confirmed(context.Background(), deps, holding, "J", "2026-09-21", "2026-09-21", false, at)
 	if calls.Load() != 4 {
 		t.Fatal("required date policy collided")
 	}
 	_, _, _ = projectionDisplayPrice(context.Background(), deps, portfoliomodel.Account{}, holding, "J", axis, at.Add(6*time.Hour))
 	if calls.Load() != 6 {
 		t.Fatal("KST midnight did not expire display close")
+	}
+}
+
+func TestProjectionProviderFailureCarriesDailyRowsAndPreviousCloseReason(t *testing.T) {
+	now := time.Date(2026, 11, 12, 17, 30, 0, 0, lastKnownMarketLocation("us"))
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Key  chartCacheKey
+			AsOf string `json:"as_of"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		_ = json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "LS", Health: "query_failed", ProviderCalls: 1,
+			Bars: []chartCacheBar{preopenBar("2026-11-11T00:00:00Z", 100, 10), preopenBar("2026-11-12T00:00:00Z", 110, 12)}})
+	}))
+	defer core.Close()
+	d := preopenDeps(t, "us", core.URL)
+	d.OrderAuthority.Calendar = n6Calendar{state: map[string]string{"regular": "KnownOpen"}}
+	want := "history_provider_query_failed"
+	quote, ok, reason := cachedLastKnownDailyCloseDTO(context.Background(), d, d.projectionCloses, "us", "regular", "AAPL", "NAS", "", now)
+	if !ok || quote.Price == nil || *quote.Price != 110 || !quote.QueryFailed || reason != want || quote.DailyCloseReason != want {
+		t.Fatalf("confirmed close lost the value or provider status: %+v ok=%t reason=%q", quote, ok, reason)
+	}
+	holding := portfoliomodel.Holding{Market: "us", Symbol: "AAPL", Exchange: "NAS"}
+	prior, direction, reason := projectionPreviousClose(context.Background(), d, holding, "regular",
+		validatedProjectionPrice{Axis: "regular", PriceDate: "2026-11-12", Price: "110"}, now)
+	if prior != nil || direction != "unknown" || reason != want {
+		t.Fatalf("previous close disguised a provider failure: previous=%v direction=%q reason=%q", prior, direction, reason)
 	}
 }

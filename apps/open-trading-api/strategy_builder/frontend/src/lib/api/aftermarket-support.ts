@@ -5,7 +5,7 @@ export type AftermarketSupport = {
   effective_from: "20260914";
   trading_date: string | null;
   state: "not_effective" | "unavailable" | "available";
-  reason: "before_effective_date" | "contracts_pending" | "calendar_unverified" | "data_unavailable" | "applied";
+  reason: "before_effective_date" | "contracts_pending" | "calendar_unverified" | "data_unavailable" | "no_aftermarket_trades" | "pending" | "out_of_provider_range" | "applied";
 };
 
 const EFFECTIVE_FROM = "20260914";
@@ -36,7 +36,10 @@ export function decodeAftermarketSupport(value: unknown): AftermarketSupport | n
   }
   if (
     (support.state === "available" && support.reason === "applied") ||
-    (support.state === "unavailable" && (support.reason === "contracts_pending" || support.reason === "data_unavailable"))
+    (support.state === "unavailable" && (
+      support.reason === "contracts_pending" || support.reason === "data_unavailable" ||
+      support.reason === "no_aftermarket_trades" || support.reason === "pending" || support.reason === "out_of_provider_range"
+    ))
   ) {
     if (support.trading_date === null || support.trading_date < EFFECTIVE_FROM) return null;
     return support as AftermarketSupport;

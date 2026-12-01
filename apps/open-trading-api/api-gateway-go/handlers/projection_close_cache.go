@@ -1,8 +1,9 @@
 package handlers
 
 // Verified valuation closes and the latest display observations share bounded core reads.
-// No lock is held during I/O and failures are never cached (a completed, healthy
-// search without a candidate is kept like a found close). Confirmed closes expire
+// No lock is held during I/O. Retained finality failures have a short retry
+// interval. Otherwise, completed healthy searches are kept like found closes.
+// Confirmed closes expire
 // at market midnight (KR/J also at 20:10); display observations reuse at most five
 // seconds so an unconfirmed daily row or delayed history can advance.
 import (
@@ -29,6 +30,7 @@ type projectionCloseEntry struct {
 	date              string
 	bars              []chartCacheBar
 	reason            string // "" or a completed, healthy search without a candidate
+	staleDailyThrough int64
 	observed, expires time.Time
 }
 
@@ -37,20 +39,20 @@ type projectionCloseCache struct {
 	entries         map[projectionCloseKey]projectionCloseEntry
 	retainedFlights map[projectionCloseKey]*retainedReadFlight
 	regularFlights  map[projectionCloseKey]*regularCloseFlight
+	finalityFlights map[projectionCloseKey]*dailyFinalityFlight
 }
 
 func (cache *projectionCloseCache) previous(ctx context.Context, deps *Deps, holding portfoliomodel.Holding, axis, priceDate string, at time.Time) (float64, string) {
-	_, close, _, reason := cache.confirmed(ctx, deps, holding, axis, priceDate, "", true, at)
+	_, close, _, reason, providerFailed := cache.confirmed(ctx, deps, holding, axis, priceDate, "", true, at)
+	if providerFailed {
+		reason = "history_provider_query_failed"
+	}
 	return close, reason
 }
 
-func (cache *projectionCloseCache) confirmed(ctx context.Context, deps *Deps, holding portfoliomodel.Holding, axis, priceDate, requireDate string, before bool, at time.Time) (string, float64, []chartCacheBar, string) {
-	return cache.daily(ctx, deps, holding, axis, priceDate, requireDate, before, at, false)
-}
-
-func (cache *projectionCloseCache) daily(ctx context.Context, deps *Deps, holding portfoliomodel.Holding, axis, priceDate, requireDate string, before bool, at time.Time, observation bool) (string, float64, []chartCacheBar, string) {
-	date, close, bars, _, reason, _ := cache.dailyObserved(ctx, deps, holding, axis, priceDate, requireDate, before, at, observation)
-	return date, close, bars, reason
+func (cache *projectionCloseCache) confirmed(ctx context.Context, deps *Deps, holding portfoliomodel.Holding, axis, priceDate, requireDate string, before bool, at time.Time) (string, float64, []chartCacheBar, string, bool) {
+	date, close, bars, _, reason, providerFailed := cache.dailyObserved(ctx, deps, holding, axis, priceDate, requireDate, before, at, false)
+	return date, close, bars, reason, providerFailed
 }
 
 // Display observations (observation=true) can advance while the official close
