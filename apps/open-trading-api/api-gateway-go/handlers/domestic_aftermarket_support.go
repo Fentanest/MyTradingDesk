@@ -76,9 +76,20 @@ func domesticAftermarketDisplaySupport(bars []dailyLiveCandle) *DomesticAftermar
 		return out
 	}
 	out.Reason = "data_unavailable"
-	if last.DailyDisplay != nil && last.DailyDisplay.Reason == "" &&
-		last.DailyDisplay.AfterClose != nil {
+	if last.DailyDisplay == nil {
+		return out
+	}
+	// Only a real lookup failure stays data_unavailable. "No aftermarket trade (yet)", an
+	// acquisition still running and a date beyond the provider range are normal states.
+	switch reason := last.DailyDisplay.Reason; {
+	case reason == "" && last.DailyDisplay.AfterClose != nil:
 		out.State, out.Reason = "available", "applied"
+	case reason == "장후 거래 아직 없음" || reason == "장후 거래 없음":
+		out.Reason = "no_aftermarket_trades"
+	case reason == "미확보(불러오는 중)":
+		out.Reason = "pending"
+	case reason == dailyU9OutOfProviderRange:
+		out.Reason = "out_of_provider_range"
 	}
 	return out
 }

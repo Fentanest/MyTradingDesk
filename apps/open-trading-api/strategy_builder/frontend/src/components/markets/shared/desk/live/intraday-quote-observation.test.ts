@@ -56,3 +56,26 @@ test('display fallback never replaces the event owner or promotes a chart observ
  const shown=chooseDisplayedQuote(store.getSnapshot().displayByCode!['000660'],undefined,'kr','J',60000,polled,now)!;
  assert.equal(shown.price,1284000);assert.equal(shown.ts,0);assert.equal(store.getSnapshot().byCode['000660'].price,1271000);
 });
+
+test('N8 same axis/day: a bar starting after the trade beats a fresh trade; a past bar never beats a newer trade even once it lapsed; a newer daily poll beats an older trade',()=>{
+ const trade={...live(),axis:'J' as const,quotedAt:now-30000,priceDate:'2026-11-12'};
+ const base={...trade,quotedAt:null,source:'minute_close'};
+ // fresh trade (age 1s) vs bar whose window starts after the trade → bar wins, both orders
+ const t1={...trade,quotedAt:now-1000};
+ const newer={...base,basisStart:now-1000+1,basisEnd:now+59000,cacheObservedAt:now-500};
+ assert.equal(preferQuoteObservation(newer,t1,'J',60000,now,true),true);
+ assert.equal(preferQuoteObservation(t1,newer,'J',60000,now,true),false);
+ // same-minute bar (start<=trade<end) → exact trade wins
+ const same={...base,basisStart:now-20000,basisEnd:now+40000,cacheObservedAt:now-500};
+ assert.equal(preferQuoteObservation(same,t1,'J',60000,now,true),false);
+ // bar wholly before the trade; the trade's 20s window lapsed but the bar's poll stamp is newer → trade still wins
+ const expired={...trade,quotedAt:now-25000};
+ const past={...base,basisStart:now-90000,basisEnd:now-30000,cacheObservedAt:now-1000};
+ assert.equal(preferQuoteObservation(past,expired,'J',60000,now,true),false);
+ assert.equal(preferQuoteObservation(expired,past,'J',60000,now,true),true);
+ // daily observation polled after the trade beats it; polled before loses; tie → trade
+ const daily=(at:number)=>({...base,source:'daily_observation',cacheObservedAt:at});
+ assert.equal(preferQuoteObservation(daily(now-500),t1,'J',60000,now,true),true);
+ assert.equal(preferQuoteObservation(daily(now-2000),t1,'J',60000,now,true),false);
+ assert.equal(preferQuoteObservation(daily(now-1000),t1,'J',60000,now,true),false);
+});
