@@ -184,7 +184,7 @@ tr_key 접두(N/U)가 필요하며 `realtimeKey`가 처리(§11.4).
 - 매 영업일 장전 t8430 재로딩으로 기준가/상하한가/신규상장 반영.
 - 세션 타이밍은 시간 기반 모델이다. 시장 조치(사이드카·서킷·임시정지)는 한투 `H0STMKO0`·`H0NXMKO0`·`H0UNMKO0` 로 받는다.
 
-## WebSocket control ping 1단계 읽기 계약
+## WebSocket control ping과 소켓 재접속
 
 권위 있는 수신 사실은 기존 `md:feed:status.subscription_facts` 스냅샷
 (20초 수명)의 현재 세대와 nested 관측 시각으로만 읽는다.
@@ -192,10 +192,14 @@ tr_key 접두(N/U)가 필요하며 `realtimeKey`가 처리(§11.4).
 원 수신 시각이며, 선행 프레임의 처리 및 hand-off를 마친 뒤 공개한다.
 판정 구간 끝보다 이전이거나 없으면 수신 연속은 미확인이다.
 
-Control ping은 기존 상태 게시 주기(5초)와 분 경계 직후에 보내며,
+Control ping은 연결 직후, 상태 게시 주기(5초), 분 경계 직후에 보내며,
 쓰기 및 pong 관측 대기 한도는 기존 5초다. `pings_sent`,
 `ping_write_error_count`, `pong_missing_count`와 송수신 시각은 관측 사실이다.
-**Pong 미수신은 끊김 확정이 아니다.** 쓰기 실패 또는 pong 미수신만으로
-소켓을 닫거나 재접속하거나 소비자를 차단하지 않는다. 필드 누락이나
-`pings_sent=0`은 관측 없음이며 정상 연결의 증거로 사용하지 않는다.
-실제 서버의 pong 응답·지연 실측 후 종료/재접속 정책은 별도로 판정한다.
+Pong 미수신 또는 ping 쓰기 실패가 각각 3회 연속이면 그 소켓을 닫고
+기존 백오프로 재접속한다. 제어 ping/pong이나 데이터 수신은 pong 미수신
+연속 횟수를, 성공한 ping 쓰기는 쓰기 실패 연속 횟수를 초기화한다.
+1~2회 일시 실패는 소켓을 유지한다. LS·KIS reader는 20초 읽기 기한을
+적용하고 제어 프레임 수신과 다음 메시지 읽기에서 갱신한다. 기한이
+만료되면 소켓을 닫고 재접속한다. 세대 종료 사유는 각각
+`probe_timeout`, `probe_write_error`, `read_timeout`이다.
+필드 누락과 `pings_sent=0`은 관측 없음으로 표시한다.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -70,6 +71,8 @@ func lastKnownClosedBook(ctx context.Context, d *Deps, cache *closedBookLookups,
 		}
 	}
 
+	// Both the lookup key and a verified book can outlive this request.
+	axis, code = strings.Clone(axis), strings.Clone(code)
 	key := [2]string{axis, code}
 	cache.mu.Lock()
 	entry := cache.latest[key]

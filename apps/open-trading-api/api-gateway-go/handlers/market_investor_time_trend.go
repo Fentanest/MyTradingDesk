@@ -47,7 +47,7 @@ func marketInvestorTimeTrend(d *Deps) fiber.Handler {
 		if d.InvestorKIS == nil {
 			return c.JSON(successEnvelope(kisInvestorMarketTRID, unavailableKISInvestorSnapshot(market, "KIS investor recorder is unavailable")))
 		}
-		result := d.InvestorKIS.Snapshot(c.Context(), market)
+		result := d.InvestorKIS.Snapshot(c.Context(), strings.Clone(market))
 		storeMarketCache(cacheKey, kisInvestorMarketTRID, result, investorTimeTrendCacheTTL, investorTimeTrendStaleTTL)
 		return c.JSON(successEnvelope(kisInvestorMarketTRID, cloneMarketPayload(result)))
 	}

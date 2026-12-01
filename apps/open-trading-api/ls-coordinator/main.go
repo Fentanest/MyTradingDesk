@@ -188,10 +188,6 @@ func (e *Egress) serveWSToken(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "invalid LS caller signature"})
 		return
 	}
-	if request.Caller == "ls-socket-probe" || request.Caller == "ls-investor-trkey-verify" {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"code": "unsupported_ws_session_caller", "message": "예약 계약 미지원 호출자", "state": "unavailable", "details": map[string]any{"ws_sessions": e.wsSessionSnapshot()}})
-		return
-	}
 	if !validWSOwner(request.Caller) {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "caller is not authorized for an LS WS token"})
 		return

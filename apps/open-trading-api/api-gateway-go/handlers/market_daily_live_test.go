@@ -22,24 +22,26 @@ func TestDailyLiveRangeReturnsOfficialBarsWhenAftermarketStalls(t *testing.T) {
 	day, _ := time.Parse("20060102", "20261109")
 	first, _ := time.Parse("20060102", "20260513")
 	original := httpClientFactory
-	t.Cleanup(func() { httpClientFactory = original })
 	var calls []string
 	var callsMu sync.Mutex
 	resetDailyU9Store()
 	budget := dailyU9PerDateBudget
 	dailyU9PerDateBudget = 1500 * time.Millisecond
 	t.Cleanup(func() {
-		dailyU9PerDateBudget = budget
-		for i := 0; i < 200; i++ { // let the stalled acquisition worker end
+		// Restore both test overrides only after the worker stops using them.
+		for i := 0; i < 200; i++ {
 			dailyU9Store.Lock()
 			n := len(dailyU9Store.running)
 			dailyU9Store.Unlock()
 			if n == 0 {
-				break
+				dailyU9PerDateBudget = budget
+				httpClientFactory = original
+				resetDailyU9Store()
+				return
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
-		resetDailyU9Store()
+		t.Fatal("daily U9 worker did not exit")
 	})
 	httpClientFactory = func(timeout time.Duration) *http.Client {
 		return &http.Client{Timeout: timeout, Transport: webTransport(func(r *http.Request) (*http.Response, error) {
