@@ -74,7 +74,7 @@ func TestW8BatchAndSingleShareOfficialCloseCache(t *testing.T) {
 
 func TestW8KRXCloseUsesReceivedRowsAcrossCacheExpiry(t *testing.T) {
 	var calls atomic.Int32
-	fail := false
+	var fail atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		var in struct {
@@ -82,7 +82,7 @@ func TestW8KRXCloseUsesReceivedRowsAcrossCacheExpiry(t *testing.T) {
 			AsOf string `json:"as_of"`
 		}
 		json.NewDecoder(r.Body).Decode(&in)
-		if fail {
+		if fail.Load() {
 			w.WriteHeader(502)
 			return
 		}
@@ -107,7 +107,7 @@ func TestW8KRXCloseUsesReceivedRowsAcrossCacheExpiry(t *testing.T) {
 	holding := portfoliomodel.Holding{Market: "kr", Symbol: "005930"}
 	lookup := func(at time.Time, axis, required, want string, count int32) {
 		t.Helper()
-		date, _, _, reason := deps.projectionCloses.confirmed(context.Background(), deps, holding, axis, at.In(kstZone).Format("2006-01-02"), required, false, at)
+		date, _, _, reason, _ := deps.projectionCloses.confirmed(context.Background(), deps, holding, axis, at.In(kstZone).Format("2006-01-02"), required, false, at)
 		if date != want || (reason != "") != (want == "") || calls.Load() != count {
 			t.Fatalf("date=%s reason=%s calls=%d want=%s/%d", date, reason, calls.Load(), want, count)
 		}
@@ -126,12 +126,12 @@ func TestW8KRXCloseUsesReceivedRowsAcrossCacheExpiry(t *testing.T) {
 	lookup(monday, "UN", "", "2026-10-30", 7)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, _, _, reason := deps.projectionCloses.confirmed(ctx, deps, holding, "NX", "2026-11-02", "", false, monday)
+	_, _, _, reason, _ := deps.projectionCloses.confirmed(ctx, deps, holding, "NX", "2026-11-02", "", false, monday)
 	if reason == "" || calls.Load() != 7 {
 		t.Fatal("cancelled request was cached or fetched")
 	}
-	fail = true
+	fail.Store(true)
 	lookup(monday, "NX", "", "", 8)
-	fail = false
+	fail.Store(false)
 	lookup(monday, "NX", "", "2026-10-30", 9)
 }

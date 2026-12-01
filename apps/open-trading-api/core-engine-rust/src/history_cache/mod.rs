@@ -953,7 +953,15 @@ async fn read_owned<P: provider::Provider>(
         }
     }
     let mut calls = 0;
-    let mut batch = match p.fetch(&query, &mut calls).await {
+    let minute_overlap = anchors.last().filter(|_| request.key.market == "kr"
+        && request.key.timeframe.ends_with('m') && !request.key.index() && query.from < request.from);
+    let fetch = p.fetch(&query, &mut calls);
+    let fetched = if let Some(anchor) = minute_overlap {
+        provider::MINUTE_OVERLAP.scope((request.from, anchor.ts), fetch).await
+    } else {
+        fetch.await
+    };
+    let mut batch = match fetched {
         Ok(b) => b,
         Err(e) => provider::Batch { failure: Some(e), pending_before: Some(query.to), ..Default::default() },
     };
@@ -1156,7 +1164,8 @@ async fn read_owned<P: provider::Provider>(
         let mut received=batch.clone();
         // Only the original primary confirmation may renew the latest clock.
         received.received_at=latest_observed.map(DateTime::<Utc>::from);
-        let coverage=segments::Coverage{from:query.from,to:query.to,as_of:request.as_of,
+        let coverage_from = if minute_overlap.is_some() { request.from } else { query.from };
+        let coverage=segments::Coverage{from:coverage_from,to:query.to,as_of:request.as_of,
             complete:batch.pending_before.is_none() && batch.failure.is_none()};
         segments::write_received(root,request,&received,Some(coverage))?;
         return Ok(response);
