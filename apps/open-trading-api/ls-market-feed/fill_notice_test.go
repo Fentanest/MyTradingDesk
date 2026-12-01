@@ -61,7 +61,8 @@ func TestLSNoticeRegistrationAndReceiptIsolation(t *testing.T) {
 		t.Fatalf("account TR table changed: %v", lsAccountTROrder)
 	}
 	for _, trCd := range lsAccountTROrder {
-		if tradeTRs[trCd] || quoteTRs[trCd] || shard.carriesCode(trCd) {
+		_, carried := shard.carriesRegistration(trCd, "", trCd)
+		if tradeTRs[trCd] || quoteTRs[trCd] || carried {
 			t.Fatalf("%s entered symbol/N17 path", trCd)
 		}
 		msg := shard.registrationMessage(Sub{trCd, ""})

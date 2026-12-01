@@ -124,9 +124,8 @@ func LoadConfig() Config {
 		OverseasUniverse:      strings.ToLower(strings.TrimSpace(env("LS_FEED_OVERSEAS_UNIVERSE", "manifest"))),
 		DataRoot:              env("LS_FEED_DATA_ROOT", "/app/data/shared/catalog/us"),
 		OverseasSecurityTypes: csvUpper(env("LS_FEED_OVERSEAS_SECURITY_TYPES", "2,3")),
-		// Realtime feed scope. "unified" (통합 US3/UH1 = KRX+NXT) recommended; "krx"
-		// (S3_/K3_/H1_/HA_) or "nxt" (NS3/NH1). NXT/통합 need a market-prefixed tr_key
-		// (N/U + code padded to 10) — see realtimeKey.
+		// Default domestic axis for the legacy Redis mirror and v1 demand.
+		// Explicit registrations select their own KRX, NXT or unified TR.
 		FeedMode:          strings.ToLower(strings.TrimSpace(env("LS_FEED_MARKET_MODE", "unified"))),
 		IncludeNoncommon:  envBool("LS_FEED_INCLUDE_NONCOMMON", true),
 		RegisterIntervalM: envInt("LS_FEED_REGISTER_INTERVAL_MS", 30),

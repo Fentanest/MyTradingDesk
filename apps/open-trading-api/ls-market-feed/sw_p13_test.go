@@ -137,7 +137,7 @@ func TestSWP13KISLastValueSurvivesCloseMidnightAndFailedReceive(t *testing.T) {
 	shard := NewKISShard(1, Config{FeedMode: "unified"}, kisKey{ID: kisOrderKeyID}, nil, []Symbol{symbol}, nil, bus,
 		func() string { return sessionLabel(KrxAftermarket, NxtAfter, 19*3600) })
 	frame, err := shard.kisFrameFromRecord(kisDomesticTradeTR, map[string]string{
-		"MKSC_SHRN_ISCD": symbol.Shcode, "STCK_CNTG_HOUR": "195959", "STCK_PRPR": "320000", "CNTG_VOL": "1",
+		"MKSC_SHRN_ISCD": symbol.Shcode, "STCK_CNTG_HOUR": "195959", "STCK_PRPR": "320000", "CNTG_VOL": "1", "BSOP_DATE": "20261201",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -154,7 +154,7 @@ func TestSWP13KISLastValueSurvivesCloseMidnightAndFailedReceive(t *testing.T) {
 	for _, record := range writer.latest {
 		saved = record
 	}
-	if saved.Payload["source"] != providerKIS || saved.QuoteAxis != "unified" || saved.Payload["price"] != "320000" ||
+	if saved.PriceDate != "2026-12-01" || saved.Payload["source"] != providerKIS || saved.QuoteAxis != "unified" || saved.Payload["price"] != "320000" ||
 		saved.Payload["session_code"] != "nxt_after" || saved.Payload["session"] != "KRX + NXT 애프터마켓" {
 		t.Fatalf("KIS source/axis/value lost: %+v", saved)
 	}

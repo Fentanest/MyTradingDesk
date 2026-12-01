@@ -67,3 +67,11 @@ func (c RealtimeCoordinate) OrderbookKey() (string, error) {
 func (c RealtimeCoordinate) CandleKey() (string, error) {
 	return c.dataKey("candle", ":1m")
 }
+
+func (c RealtimeCoordinate) TickChannel() (string, error) {
+	return c.dataKey("tick", "")
+}
+
+func (c RealtimeCoordinate) OrderbookTickChannel() (string, error) {
+	return c.dataKey("obtick", "")
+}

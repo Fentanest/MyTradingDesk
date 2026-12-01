@@ -376,7 +376,8 @@ func (f *Feed) buildShards(ctx context.Context) ([]*Shard, map[string]time.Time,
 		}
 	}
 	lookup := newDemandLookup(selected, manifest)
-	inputs := f.loadDemandInputs()
+	inputs := f.readDemandInputs(true)
+	inputs.desk, inputs.leases = (&deskDemandCache{}).update(f.cfg.DeskDemandPath, time.Now())
 
 	// One symbol/system session. Shard 0 keeps the system role (IJ_, US index,
 	// LS account notices) even with no symbols, so market-wide rows never depend
@@ -436,7 +437,7 @@ func (f *Feed) buildShards(ctx context.Context) ([]*Shard, map[string]time.Time,
 	f.kisOrderKeyWanted.Store(orderKeyWanted)
 	for _, key := range f.cfg.KISKeys {
 		noticeKey := key.ID == kisOrderKeyID && key.SharedWithOrder && f.cfg.KISHTSID != ""
-		noticeOnly := feedModeAxis(f.cfg.FeedMode) != "unified"
+
 		status := feedKeyStatus{ID: key.ID, Provider: providerKIS, Name: key.Name, Order: key.Order, Active: key.Active,
 			SharedWithOrder: key.SharedWithOrder, SessionLimit: key.sessionLimit(), Error: key.Error,
 			SessionSubscriptionBudget: kisSessionSubscriptionBudget}
@@ -452,14 +453,11 @@ func (f *Feed) buildShards(ctx context.Context) ([]*Shard, map[string]time.Time,
 		}
 		for i := 0; i < status.SessionLimit; i++ {
 			spec := sessionSpec{Key: key.ID, Budget: kisSessionSubscriptionBudget, Provider: providerKIS,
-				NoticeOnly: noticeOnly, Reserved: kisSafetySlots}
-			if noticeKey {
-				spec.Reserved += kisOrderNoticeSlots
-			}
+				Reserved: kisSafetySlots + kisOrderNoticeSlots}
 			specs = append(specs, spec)
 		}
 		kisKeys[key.ID] = key
-		status.SessionSubscriptionBudget -= kisSafetySlots
+		status.SessionSubscriptionBudget = kisSessionSubscriptionBudget - kisSafetySlots - kisOrderNoticeSlots
 		keys = append(keys, status)
 	}
 	if len(kisKeys) > 0 && f.kisApprovals == nil {
@@ -467,44 +465,35 @@ func (f *Feed) buildShards(ctx context.Context) ([]*Shard, map[string]time.Time,
 	}
 	pins := LoadAssignments(f.cfg.AssignmentPath)
 	inputs.pins = pins
-	plan := planSessions(lookup, inputs, shard.kinds, shard.mode, systemRegistrations, specs, pins)
-	for _, symbol := range plan.Sessions[0].Symbols {
-		shard.quotes.setLive(symbolIdentityKey(symbol), inputs.botLive[symbolIdentityKey(symbol)])
-	}
-	shard.AddSymbols(plan.Sessions[0].Symbols)
+	inputs.activeAxes = activeDemandAxes(f.sessionState())
+	plan := planRealtimeRegistrations(lookup, inputs, shard.kinds, shard.mode, systemRegistrations, specs)
 	shards := []*Shard{shard}
+	shard.setPlannedRegistrations(plan.Sessions[0])
 	for _, session := range plan.Sessions[1:] {
-		if len(session.Symbols) == 0 && session.Spec.Reserved == 0 {
-			continue
-		}
+		id := len(shards)
+		var worker *Shard
 		if session.Spec.isKIS() {
-			quote := map[string]bool{}
-			for _, symbol := range session.Symbols {
-				if id := symbolIdentityKey(symbol); inputs.botLive[id] {
-					quote[id] = true
-				}
-			}
-			kisShard := NewKISShard(len(shards), f.cfg, kisKeys[session.Spec.Key], f.kisApprovals, session.Symbols, quote, f.bus, f.sessionLabel)
-			kisShard.domesticSession = f.sessionState
+			worker = NewKISShard(id, f.cfg, kisKeys[session.Spec.Key], f.kisApprovals, nil, nil, f.bus, f.sessionLabel)
 			for _, symbol := range selected {
-				kisShard.marketByCode[symbol.Shcode] = symbol.Market
+				worker.marketByCode[symbol.Shcode] = symbol.Market
 			}
-			kisShard.kis.entry = newKISEntryState(kisCandidates)
-			kisShard.resetKISEntry(kisShard.kisBusinessDate())
-			shards = append(shards, kisShard)
-			continue
+			worker.kis.entry = newKISEntryState(kisCandidates)
+		} else {
+			worker = NewShard(id, f.cfg, tokens[session.Spec.Key], nil, f.bus, f.sessionLabel, false)
+			worker.keyID = session.Spec.Key
 		}
-		extra := NewShard(len(shards), f.cfg, tokens[session.Spec.Key], session.Symbols, f.bus, f.sessionLabel, false)
-		extra.keyID = session.Spec.Key
-		extra.domesticSession = f.sessionState
-		for _, symbol := range session.Symbols {
-			extra.quotes.setLive(symbolIdentityKey(symbol), inputs.botLive[symbolIdentityKey(symbol)])
+		worker.domesticSession = f.sessionState
+		if worker.isKIS() {
+			worker.resetKISEntry(worker.kisBusinessDate())
 		}
-		shards = append(shards, extra)
+		worker.setPlannedRegistrations(session)
+		shards = append(shards, worker)
 	}
 	storm := newReconnectStormDetector(len(shards))
+	handoffs := &registrationHandoffs{claims: map[string]registrationClaim{}, shards: shards}
 	for _, symbolShard := range shards {
 		symbolShard.reconnectStorm = storm
+		symbolShard.handoffs = handoffs
 	}
 	f.recordDemandPlan(lookup, inputs, plan, systemRegistrations, keys, specs)
 	return shards, inputs.desk, nil
@@ -575,6 +564,17 @@ func (f *Feed) startShards(ctx context.Context) error {
 				case <-shardCtx.Done():
 					return
 				case <-time.After(delay):
+				}
+			}
+			// Reserve and open an additional LS socket only when the plan
+			// gives this worker a physical subscription.
+			if !shard.isKIS() && !shard.system {
+				for shard.symbolCount() == 0 {
+					select {
+					case <-shardCtx.Done():
+						return
+					case <-shard.registerWake:
+					}
 				}
 			}
 			shard.Run(shardCtx)

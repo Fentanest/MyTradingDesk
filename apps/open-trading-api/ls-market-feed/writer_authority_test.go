@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -58,12 +59,14 @@ func cleanupAuthorityRedis(t *testing.T, rdb *redis.Client, extra ...string) {
 			if symbol == "" || strings.ContainsAny(symbol, ":*?[]\\") {
 				continue
 			}
-			iter := rdb.Scan(context.Background(), 0, "md:candle:*:*:"+strings.ToUpper(symbol)+":*:1m", 100).Iterator()
-			for iter.Next(context.Background()) {
-				scoped = append(scoped, iter.Val())
-			}
-			if err := iter.Err(); err != nil {
-				return err
+			for _, pattern := range []string{"md:candle:*:*:%s:*:1m", "md:last:*:*:%s:*", "md:orderbook:*:*:%s:*"} {
+				iter := rdb.Scan(context.Background(), 0, fmt.Sprintf(pattern, strings.ToUpper(symbol)), 100).Iterator()
+				for iter.Next(context.Background()) {
+					scoped = append(scoped, iter.Val())
+				}
+				if err := iter.Err(); err != nil {
+					return err
+				}
 			}
 		}
 		return rdb.Del(context.Background(), scoped...).Err()
@@ -167,6 +170,7 @@ func TestWriterAuthorityDurabilityActivationAndAtomicCommit(t *testing.T) {
 	}
 	bus := &RedisBus{rdb: rdb, observations: newObservationStore()}
 	bus.AttachWriterAuthority(authority)
+	bus.defaultRealtime.axis.Store("unified")
 	snap := map[string]string{"shcode": code, "market": "kospi", "price": "70000", "trade_volume": "3"}
 	if outcome, err := bus.publishTickAuthorized(ctx, snap, observationRef{}, receipt); outcome != WriterAccepted || err != nil {
 		t.Fatalf("commit: outcome=%s err=%v", outcome, err)
@@ -236,6 +240,7 @@ func TestWriterAuthorityRedisLossRotatesDurableEpoch(t *testing.T) {
 	}
 	bus := &RedisBus{rdb: rdb, observations: newObservationStore()}
 	bus.AttachWriterAuthority(second)
+	bus.defaultRealtime.axis.Store("unified")
 	snap := map[string]string{"shcode": code, "market": "kospi", "price": "1", "trade_volume": "1"}
 	if outcome, err := bus.publishTickAuthorized(ctx, snap, observationRef{}, oldReceipt); outcome != WriterAuthorityUnavailable || !errors.Is(err, errWriterAuthorityUnavailable) {
 		t.Fatalf("old epoch token was not rejected locally: outcome=%s err=%v", outcome, err)
@@ -290,6 +295,7 @@ func TestWriterAuthorityReopenWithRetainedEpochRecoversStaleToken(t *testing.T) 
 	}
 	bus := &RedisBus{rdb: rdb, observations: newObservationStore()}
 	bus.AttachWriterAuthority(second)
+	bus.defaultRealtime.axis.Store("unified")
 	snap := map[string]string{"shcode": staleSink.Symbol, "market": "kospi", "price": "1", "trade_volume": "1"}
 	if outcome, err := bus.publishTickAuthorized(ctx, snap, observationRef{}, oldReceipt); outcome != WriterRejectedRetired || !errors.Is(err, errWriterRetired) {
 		t.Fatalf("old token after reopen: outcome=%s err=%v", outcome, err)
@@ -368,7 +374,7 @@ func TestWriterAuthorityLateActivateAfterReopenIsFenced(t *testing.T) {
 	result, err = authorizedTickCommitScript.Run(ctx, rdb,
 		[]string{writerAuthorityRedisRoot, writerAuthorityRedisActive, lastKey(protectedSink.Symbol), tickChannel(protectedSink.Symbol), writerAuthorityRedisIncarnation},
 		oldReceipts[0].Namespace, oldReceipts[0].Sink.key(), oldReceipts[0].Token,
-		int64(snapshotKeyTTL/time.Second), "{}", 4, oldIncarnation,
+		int64(snapshotKeyTTL/time.Second), "{}", 4, oldIncarnation, "trade",
 		"market", "kospi", "price", "1", "shcode", protectedSink.Symbol, "trade_volume", "1").Result()
 	assertRejectedIncarnation("late tick commit", result, err)
 	if exists, err := rdb.Exists(ctx, lastKey(protectedSink.Symbol)).Result(); err != nil || exists != 0 {
@@ -531,6 +537,7 @@ func TestWriterAuthorityEnsureReadyKeepsOtherShardTickAccepted(t *testing.T) {
 
 	bus := &RedisBus{rdb: rdb, observations: newObservationStore()}
 	bus.AttachWriterAuthority(authority)
+	bus.defaultRealtime.axis.Store("unified")
 	commitDone := make(chan struct {
 		outcome WriterCommitOutcome
 		err     error
@@ -938,7 +945,7 @@ func TestWriterAuthorityCommitUnknownDoesNotReplay(t *testing.T) {
 			controlTracker.armed.Store(true)
 			result, err := authorizedTickCommitScript.Run(ctx, controlRedis,
 				[]string{writerAuthorityRedisRoot, writerAuthorityRedisActive, lastKey(code), tickChannel(code), writerAuthorityRedisIncarnation},
-				receipt.Namespace, receipt.Sink.key(), receipt.Token, int64(snapshotKeyTTL/time.Second), "{}", 4, authority.incarnation,
+				receipt.Namespace, receipt.Sink.key(), receipt.Token, int64(snapshotKeyTTL/time.Second), "{}", 4, authority.incarnation, "trade",
 				"market", "kospi", "price", "70000", "shcode", code, "trade_volume", "1").Result()
 			status, _, ok := parseAuthorityPair(result)
 			if err != nil || !ok || status != string(WriterAccepted) {
@@ -956,6 +963,7 @@ func TestWriterAuthorityCommitUnknownDoesNotReplay(t *testing.T) {
 			tracker.armed.Store(true)
 			bus := &RedisBus{rdb: rdb, observations: newObservationStore()}
 			bus.AttachWriterAuthority(authority)
+			bus.defaultRealtime.axis.Store("unified")
 			snap := map[string]string{"shcode": code, "market": "kospi", "price": "71000", "trade_volume": "2"}
 			if outcome, err := bus.publishTickAuthorized(ctx, snap, observationRef{}, receipt); outcome != WriterCommitUnknown || !errors.Is(err, errWriterCommitUnknown) {
 				t.Fatalf("retryable error after exec: outcome=%s err=%v", outcome, err)
@@ -989,6 +997,7 @@ func TestWriterAuthorityLateCallbackCannotMutateNewOwner(t *testing.T) {
 	roller := newMinuteRollerWithObservations(rdb, newObservationStore())
 	bus := &RedisBus{rdb: rdb, roller: roller, observations: roller.observations}
 	bus.AttachWriterAuthority(authority)
+	bus.defaultRealtime.axis.Store("unified")
 	now := time.Now()
 	oldSnap := map[string]string{"shcode": code, "market": "kospi", "price": "100", "trade_volume": "5"}
 	if outcome, err := bus.publishTickAuthorized(ctx, oldSnap, observationRef{}, oldReceipt); outcome != WriterAccepted || err != nil {
@@ -1061,6 +1070,7 @@ func TestWriterAuthorityWrongTypeFailsBeforeMutation(t *testing.T) {
 			}
 			bus := &RedisBus{rdb: rdb, observations: newObservationStore()}
 			bus.AttachWriterAuthority(authority)
+			bus.defaultRealtime.axis.Store("unified")
 			snap := map[string]string{"shcode": code, "market": "kospi", "price": "9", "trade_volume": "1"}
 			if outcome, err := bus.publishTickAuthorized(ctx, snap, observationRef{}, receipt); outcome != WriterAuthorityUnavailable || !errors.Is(err, errWriterAuthorityUnavailable) {
 				t.Fatalf("WRONGTYPE commit: outcome=%s err=%v", outcome, err)
@@ -1139,6 +1149,7 @@ func TestWriterAuthorityQuiesceRemovesEpochAndFencesOldToken(t *testing.T) {
 	}
 	bus := &RedisBus{rdb: rdb, observations: newObservationStore()}
 	bus.AttachWriterAuthority(authority)
+	bus.defaultRealtime.axis.Store("unified")
 	snap := map[string]string{"shcode": code, "market": "kospi", "price": "3", "trade_volume": "1"}
 	if outcome, err := bus.publishTickAuthorized(ctx, snap, observationRef{}, receipt); outcome != WriterAuthorityUnavailable || !errors.Is(err, errWriterAuthorityUnavailable) {
 		t.Fatalf("quiesced token write: outcome=%s err=%v", outcome, err)

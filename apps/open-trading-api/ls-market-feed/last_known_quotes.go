@@ -481,6 +481,8 @@ func lastKnownRecords(snap map[string]string, now time.Time) ([]lastKnownRecord,
 			return nil, nil
 		}
 		axes = []string{axis}
+	} else if axis := snap["verified_axis"]; axis != "" {
+		axes = []string{axis}
 	} else if kind == "orderbook" {
 		for _, axis := range strings.Split(snap["axes"], ",") {
 			axis = strings.ToLower(strings.TrimSpace(axis))

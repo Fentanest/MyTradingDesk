@@ -464,10 +464,11 @@ func TestKISReceiveActivatesAtAckAndPublishesWithSource(t *testing.T) {
 	rdb := testRedis(t)
 	ctx := context.Background()
 	symbol := Symbol{Shcode: "005930", Market: "kospi"}
-	authority := openTestAuthority(t, rdb, lastKey(symbol.Shcode))
+	authority := openTestAuthority(t, rdb, lastKey(symbol.Shcode), candleKey(symbol.Shcode))
 	store := newObservationStore()
 	bus := &RedisBus{rdb: rdb, roller: newMinuteRollerWithObservations(rdb, store), observations: store}
 	bus.AttachWriterAuthority(authority)
+	bus.defaultRealtime.axis.Store("unified")
 	configureTestLegacyCandleDefault(bus.roller)
 	shard := kisTestShard([]Symbol{symbol}, false)
 	shard.bus = bus
@@ -530,6 +531,10 @@ func TestKISReceiveActivatesAtAckAndPublishesWithSource(t *testing.T) {
 	rows, err := rdb.LRange(ctx, candleKey("005930"), 0, -1).Result()
 	if err != nil || len(rows) == 0 || !strings.Contains(rows[len(rows)-1], `"source":"kis_realtime_capture"`) {
 		t.Fatalf("md:candle rows=%v err=%v", rows, err)
+	}
+	// The same coordinate must release its KIS token before LS can own it.
+	if !authority.Retire(ctx, receipt) {
+		t.Fatal("KIS retirement unconfirmed")
 	}
 	// Back on LS: the next LS tick drops source=kis.
 	lsReceipts, err := authority.AllocateBatch([]WriterSink{{Provider: providerLS, Market: "kr", ListingExchange: "kospi", Symbol: "005930", FeedAxis: "unified", TR: "US3", Channel: "trade"}})

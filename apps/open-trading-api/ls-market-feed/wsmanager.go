@@ -164,14 +164,16 @@ type Shard struct {
 	tokenRejected bool
 	symbolsMu     sync.RWMutex
 	symbols       []Symbol
-	// codes caches the carried codes for carriesCode; nil means rebuild.
-	codes        map[string]bool
-	kinds        []string
-	mode         string
-	bus          *RedisBus
-	regInterval  time.Duration
-	sessionLabel func() string
-	marketByCode map[string]string
+	planned       []plannedRegistration // nil for the symbol-based registration path
+	plannedKeys   map[Sub]Symbol
+	plannedCodes  map[Sub]Symbol
+	handoffs      *registrationHandoffs
+	kinds         []string
+	mode          string
+	bus           *RedisBus
+	regInterval   time.Duration
+	sessionLabel  func() string
+	marketByCode  map[string]string
 	// system shards additionally register market-wide TRs (IJ_, US index, LS
 	// account notices). Only one shard carries them to avoid duplicate processing.
 	system         bool
@@ -380,27 +382,33 @@ func (s *Shard) registrationSet(includeReserved bool) []Sub {
 	if s.isKIS() {
 		subs = append(subs, s.kisSafetySubscriptions()...)
 	}
-	for _, sym := range s.symbols {
-		id := symbolIdentityKey(sym)
-		quote := s.quotes.live[id]
-		if includeReserved {
-			quote = quote || s.quotes.desk[id]
+	if s.planned != nil {
+		for _, reg := range s.planned {
+			subs = append(subs, reg.Sub)
 		}
-		subs = append(subs, s.subscriptionsForQuote(sym, quote)...)
-	}
-	if includeReserved && !s.isKIS() {
-		for id, symbol := range s.quotes.overflow {
-			carried := false
-			for _, own := range s.symbols {
-				if symbolIdentityKey(own) == id {
-					carried = true
-					break
-				}
+	} else {
+		for _, sym := range s.symbols {
+			id := symbolIdentityKey(sym)
+			quote := s.quotes.live[id]
+			if includeReserved {
+				quote = quote || s.quotes.desk[id]
 			}
-			if !carried {
-				for _, sub := range s.subscriptionsForQuote(symbol, true) {
-					if quoteTRs[sub.TrCd] {
-						subs = append(subs, sub)
+			subs = append(subs, s.subscriptionsForQuote(sym, quote)...)
+		}
+		if includeReserved && !s.isKIS() {
+			for id, symbol := range s.quotes.overflow {
+				carried := false
+				for _, own := range s.symbols {
+					if symbolIdentityKey(own) == id {
+						carried = true
+						break
+					}
+				}
+				if !carried {
+					for _, sub := range s.subscriptionsForQuote(symbol, true) {
+						if quoteTRs[sub.TrCd] {
+							subs = append(subs, sub)
+						}
 					}
 				}
 			}
@@ -423,6 +431,15 @@ func (s *Shard) registrationSet(includeReserved bool) []Sub {
 // never sliced to guess a symbol. Multiple distinct candidates remain
 // ambiguous and are intentionally excluded from successful receive attribution.
 func (s *Shard) symbolsForRegistration(sub Sub) []Symbol {
+	s.symbolsMu.RLock()
+	if s.planned != nil {
+		defer s.symbolsMu.RUnlock()
+		if symbol, ok := s.plannedKeys[Sub{sub.TrCd, strings.TrimSpace(sub.TrKey)}]; ok {
+			return []Symbol{symbol}
+		}
+		return nil
+	}
+	s.symbolsMu.RUnlock()
 	symbols := s.symbolSnapshot()
 	if quoteTRs[sub.TrCd] {
 		s.quotes.mu.RLock()
@@ -502,7 +519,6 @@ func (s *Shard) RemoveSymbols(symbols []Symbol) int {
 		kept = append(kept, symbol)
 	}
 	s.symbols = kept
-	s.codes = nil
 	s.symbolsMu.Unlock()
 	for _, symbol := range symbols {
 		s.quotes.setLive(symbolIdentityKey(symbol), false)
@@ -527,27 +543,41 @@ func (s *Shard) noticeNow() time.Time {
 	return time.Now()
 }
 
-// carriesCode reports whether a frame's code belongs to a symbol this session
-// still carries. Frames for a released symbol can arrive after the release
-// and must be dropped, not activate its retired receipt.
-func (s *Shard) carriesCode(code string) bool {
-	code = strings.ToUpper(strings.TrimSpace(code))
+// carriesRegistration resolves both the physical TR/key and the symbol in
+// the payload. LS can omit the key on data frames; the TR and the resolved
+// symbol still have to identify exactly one registration.
+func (s *Shard) carriesRegistration(tr, key, code string) (Symbol, bool) {
+	key = strings.TrimSpace(key)
 	s.symbolsMu.RLock()
-	if s.codes != nil {
-		carried := s.codes[code]
-		s.symbolsMu.RUnlock()
-		return carried
+	if s.planned != nil {
+		defer s.symbolsMu.RUnlock()
+		if key == "" {
+			symbol, ok := s.plannedCodes[Sub{tr, code}]
+			return symbol, ok
+		}
+		symbol, ok := s.plannedKeys[Sub{tr, key}]
+		return symbol, ok && symbol.Shcode == code
 	}
 	s.symbolsMu.RUnlock()
-	s.symbolsMu.Lock()
-	defer s.symbolsMu.Unlock()
-	if s.codes == nil {
-		s.codes = make(map[string]bool, len(s.symbols))
-		for _, symbol := range s.symbols {
-			s.codes[strings.ToUpper(strings.TrimSpace(symbol.Shcode))] = true
+	symbols := s.symbolSnapshot()
+	if quoteTRs[tr] {
+		s.quotes.mu.RLock()
+		for _, symbol := range s.quotes.overflow {
+			symbols = append(symbols, symbol)
+		}
+		s.quotes.mu.RUnlock()
+	}
+	for _, symbol := range symbols {
+		if symbol.Shcode != code {
+			continue
+		}
+		for _, sub := range s.subscriptionsFor(symbol) {
+			if sub.TrCd == tr && (key == "" || strings.TrimSpace(sub.TrKey) == key) {
+				return symbol, true
+			}
 		}
 	}
-	return s.codes[code]
+	return Symbol{}, false
 }
 
 // waitRegistrationTurn keeps LS registrations and releases under the per-IP
@@ -573,7 +603,7 @@ func (s *Shard) waitRegistrationTurn(ctx context.Context) error {
 // or every registration of a removed or moved symbol. Trade releases retire
 // their writer receipt. LS release ACKs carry no tr_key (§12.1); nothing waits
 // on them — frames that still arrive for a released symbol are dropped by
-// carriesCode.
+// carriesRegistration.
 func (s *Shard) releaseRegistrations(ctx context.Context, conn *websocket.Conn, sent map[Sub]struct{}, writers *writerGeneration) error {
 	return s.releaseRegistrationSet(ctx, conn, sent, writers, s.registrations())
 }
@@ -599,6 +629,9 @@ func (s *Shard) releaseRegistrationSet(ctx context.Context, conn *websocket.Conn
 		if err := s.waitRegistrationTurn(ctx); err != nil {
 			return nil
 		}
+		if writers != nil && writerTR(sub.TrCd) && !writers.retireRegistration(ctx, s.bus, sub, time.Now()) {
+			return fmt.Errorf("writer retirement unconfirmed for %s", sub.TrCd)
+		}
 		var msg map[string]any
 		if s.isKIS() {
 			msg = s.kisMessage(sub, "2")
@@ -612,6 +645,9 @@ func (s *Shard) releaseRegistrationSet(ctx context.Context, conn *websocket.Conn
 		if err := s.writeText(conn, raw); err != nil {
 			return err
 		}
+		if s.isKIS() {
+			s.retireKISSafetyRegistration(sub)
+		}
 		if auctionIndicationTRs[sub.TrCd] {
 			s.retireAuction(ctx, sub, "demand_released")
 		}
@@ -622,8 +658,8 @@ func (s *Shard) releaseRegistrationSet(ctx context.Context, conn *websocket.Conn
 		if !s.isKIS() {
 			s.subscribed.Add(-1) // KIS counts its UNSUBSCRIBE reply instead
 		}
-		if tradeTRs[sub.TrCd] && writers != nil {
-			writers.retireRegistration(ctx, s.bus, sub, time.Now())
+		if s.handoffs != nil {
+			s.handoffs.release(s, sub)
 		}
 		if auctionIndicationTRs[sub.TrCd] {
 			select {
@@ -653,7 +689,6 @@ func (s *Shard) AddSymbols(symbols []Symbol) int {
 		}
 		existing[identity] = struct{}{}
 		s.symbols = append(s.symbols, symbol)
-		s.codes = nil
 		s.marketByCode[symbol.Shcode] = symbol.Market
 		added++
 	}
@@ -973,6 +1008,9 @@ func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn) (receiveErr
 	} else if s.auction.enabled {
 		generation = s.auctionGeneration.Add(1)
 	}
+	if s.isKIS() && s.kis.entry != nil {
+		s.beginKISSafetyGeneration(kisSafetySocketGeneration.Add(1))
+	}
 	if s.indexObservations != nil {
 		s.indexObservations.BeginGeneration(s.id, generation)
 	}
@@ -1053,7 +1091,11 @@ func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn) (receiveErr
 			s.indexObservations.EndGeneration(s.id, generation, reason, time.Now())
 		}
 		if writers != nil {
-			writers.retireAll(context.Background(), s.bus, time.Now())
+			if writers.retireAll(context.Background(), s.bus, time.Now()) && s.handoffs != nil {
+				s.handoffs.release(s, Sub{})
+			}
+		} else if s.handoffs != nil {
+			s.handoffs.release(s, Sub{})
 		}
 	}()
 
@@ -1223,7 +1265,18 @@ func (s *Shard) registerWithAuthority(ctx context.Context, conn *websocket.Conn,
 			} else {
 				break // the next account TR waits for the outstanding ACK or its deadline
 			}
+			if s.isKIS() {
+				if _, alreadySent := sent[sub]; !alreadySent && len(sent) >= kisSessionSubscriptionCap {
+					return fmt.Errorf("KIS wire capacity exceeded: %d", len(sent)+1)
+				}
+			}
+			if s.handoffs != nil && writerTR(sub.TrCd) && !s.handoffs.claim(s, sub) {
+				continue // the old socket wakes this writer after its UNSUB
+			}
 			stop, err := s.sendRegistration(ctx, conn, generation, writers, sub)
+			if errors.Is(err, errRegistrationSuperseded) {
+				continue
+			}
 			if err != nil {
 				return err
 			}
@@ -1263,10 +1316,20 @@ func (s *Shard) registerWithAuthority(ctx context.Context, conn *websocket.Conn,
 	}
 }
 
+var errRegistrationSuperseded = errors.New("registration superseded by demand")
+
 // sendRegistration writes one registration. stop reports a cancelled context.
 func (s *Shard) sendRegistration(ctx context.Context, conn *websocket.Conn, generation uint64, writers *writerGeneration, sub Sub) (bool, error) {
-	if writers != nil && tradeTRs[sub.TrCd] {
-		if _, err := writers.ensureRegistration(s, sub); err != nil {
+	symbols := s.symbolsForRegistration(sub)
+	if s.handoffs != nil && writerTR(sub.TrCd) && len(symbols) == 0 {
+		s.handoffs.release(s, sub)
+		return false, errRegistrationSuperseded
+	}
+	var receipt WriterReceipt
+	if writers != nil && writerTR(sub.TrCd) {
+		var err error
+		receipt, err = writers.ensureRegistration(s, sub, symbols...)
+		if err != nil {
 			log.Printf("shard %d authority allocation failed for %s/%q: %v", s.id, sub.TrCd, sub.TrKey, err)
 			_ = conn.Close()
 			if s.bus != nil && s.bus.observations != nil {
@@ -1281,8 +1344,8 @@ func (s *Shard) sendRegistration(ctx context.Context, conn *websocket.Conn, gene
 	}
 	var refs []observationRef
 	if s.bus != nil && s.bus.observations != nil {
-		refs = s.bus.observations.PrepareRegistration(s.id, generation, sub, s.mode, s.symbolsForRegistration(sub))
-		if writers != nil && tradeTRs[sub.TrCd] {
+		refs = s.bus.observations.PrepareRegistration(s.id, generation, sub, s.mode, symbols)
+		if writers != nil && writerTR(sub.TrCd) {
 			binding, ok := s.bus.observations.WriterOwnerBinding(refs)
 			if !ok {
 				s.bus.observations.MarkWriteError(refs, "writer_owner_identity_unavailable")
@@ -1292,7 +1355,6 @@ func (s *Shard) sendRegistration(ctx context.Context, conn *websocket.Conn, gene
 				s.bus.observations.MarkWriteError(refs, "writer_owner_binding_failed")
 				return false, &registrationWriteError{Kind: "authority_unavailable", Stage: "authority", Err: err}
 			}
-			receipt, _ := writers.ensureRegistration(s, sub)
 			s.bus.observations.BindSubscriptionOwner(refs, receipt)
 		}
 		s.bus.observations.MarkWriteStarted(refs)
@@ -1308,6 +1370,9 @@ func (s *Shard) sendRegistration(ctx context.Context, conn *websocket.Conn, gene
 		s.notice.mu.Lock()
 		s.notice.futuresSends[usIndexTR] = futuresSend{claimedAt: s.noticeNow(), inFlight: true}
 		s.notice.mu.Unlock()
+	}
+	if s.isKIS() {
+		s.prepareKISSafetyRegistration(sub)
 	}
 	send := func() error { return s.writeText(conn, raw) }
 	var writeErr error
@@ -1462,18 +1527,20 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 				now,
 			)
 		}
-		if tradeTRs[toStr(header["tr_cd"])] && toStr(header["rsp_cd"]) == registerOK {
+		if writerTR(trCd) && toStr(header["rsp_cd"]) == registerOK {
 			ackTR := toStr(header["tr_cd"])
 			ackKey := toStr(header["tr_key"])
 			code := codeFromFrame(ackTR, header, nil)
-			if code != "" && s.bus != nil {
+			if _, carried := s.carriesRegistration(ackTR, ackKey, code); code != "" && carried && s.bus != nil {
 				if writers != nil {
 					receipt, err := writers.activate(ctx, ackTR, ackKey, code)
 					if err != nil {
 						return &authorityFailure{fmt.Errorf("writer authority ACK activation %s/%s: %w", ackTR, code, err)}
 					}
-					s.bus.MarkCandleCaptureStartAuthorized(ctx, code, now, receipt)
-				} else {
+					if tradeTRs[ackTR] {
+						s.bus.MarkCandleCaptureStartAuthorized(ctx, code, now, receipt)
+					}
+				} else if tradeTRs[ackTR] {
 					s.bus.MarkCandleCaptureStart(ctx, code, now)
 				}
 			}
@@ -1565,113 +1632,121 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 	// tick frame. The registered tr_key is prefixed/padded for NXT/통합
 	// ("U005930   "), but frames carry the plain 6-digit code in body.shcode.
 	code := codeFromFrame(trCd, header, body)
-	overflowSymbol, overflowBook := s.quotes.overflowSymbol(code)
-	frameMarket := ""
+	key := toStr(header["tr_key"])
+	symbol, carried := s.carriesRegistration(trCd, key, code)
+	frameMarket := symbol.Market
 	if quoteTRs[trCd] {
-		frameMarket = s.marketForCode(code)
-		if frameMarket == "" && overflowBook {
-			frameMarket = overflowSymbol.Market
-		}
 		if frameMarket == "" {
 			frameMarket = s.marketForCode(codeFromFrame(trCd, header, nil))
+			if frameMarket == "" && !isOverseasTR(trCd) {
+				frameMarket = fallbackMarket(trCd)
+			}
 		}
 		s.bookFrames.add(trCd, frameMarket, "received")
 	}
-
-	if code != "" && (tradeTRs[trCd] || quoteTRs[trCd]) && !s.carriesCode(code) && !(quoteTRs[trCd] && overflowBook) {
-		// A released symbol (removed, moved, or its desk orderbook closed) can
-		// still send a few frames; they must not touch its retired receipt.
+	if code != "" && writerTR(trCd) && !carried {
 		s.releasedFrames.Add(1)
 		if s.bus != nil && s.bus.observations != nil {
-			s.bus.observations.MarkRegistrationDiscard(s.id, generation, trCd, toStr(header["tr_key"]), code, now, "released_registration_frame")
+			s.bus.observations.MarkRegistrationDiscard(s.id, generation, trCd, key, code, now, "released_registration_frame")
 		}
 		s.bookFrames.add(trCd, frameMarket, "discard_not_carried")
 		return nil
 	}
-	if tradeTRs[trCd] && code != "" {
-		s.lastTickAt.Store(now.UnixMilli())
-		market := s.marketForCode(code)
-		if market == "" {
-			market = fallbackMarket(trCd)
+	if writerTR(trCd) && code != "" {
+		trade := tradeTRs[trCd]
+		axis := registrationAxis(trCd, frameMarket)
+		mode := axis
+		if isOverseasTR(trCd) {
+			mode = s.mode // preserve the overseas legacy field
 		}
-		snap := normalizeTrade(code, market, body, s.tickSession(trCd, body), s.mode)
+		channel, observationChannel := "orderbook", "quote"
+		var snap map[string]string
+		if trade {
+			channel, observationChannel = "trade", "trade"
+			snap = normalizeTrade(code, frameMarket, body, s.tickSession(trCd, body), mode)
+		} else {
+			if trCd == unifiedQuoteTR {
+				// UH1 has one price ladder. Its split quantities are not a
+				// native KRX or NXT book.
+				book := make(map[string]any, len(body))
+				for field, value := range body {
+					if !strings.HasPrefix(field, "krx_") && !strings.HasPrefix(field, "nxt_") {
+						book[field] = value
+					}
+				}
+				body = book
+			}
+			snap = normalizeQuoteAt(code, frameMarket, body, mode, now)
+		}
+		snap["verified_axis"] = axis
 		if isKISTR(trCd) {
 			snap["source"] = providerKIS
 		}
-		owner := observationRef{state: observationOwnerUnknown}
-		if s.bus != nil && s.bus.observations != nil && validObservationPayload(trCd, body, snap) {
-			owner = s.bus.observations.MarkValidReceived(s.id, generation, market, code, trCd, "trade", toStr(header["tr_key"]))
-			if s.bus.observations.MarkSubscriptionFrame(owner, body, now) {
-				s.bus.publishSubscriptionTransition(ctx, owner)
+		valid := validObservationPayload(trCd, body, snap)
+		if !trade {
+			if valid {
+				s.bookFrames.add(trCd, frameMarket, "observation_valid")
+			} else {
+				s.bookFrames.add(trCd, frameMarket, "observation_payload_invalid")
 			}
+		}
+		observe := func() observationRef {
+			if s.bus.observations != nil && valid {
+				ref := s.bus.observations.MarkValidReceived(s.id, generation, frameMarket, code, trCd, observationChannel, key)
+				if s.bus.observations.MarkSubscriptionFrame(ref, body, now) {
+					s.bus.publishSubscriptionTransition(ctx, ref)
+				}
+				return ref
+			}
+			return observationRef{state: observationOwnerUnknown}
 		}
 		var publishErr error
 		if writers != nil {
-			receipt, ok := writers.find(trCd, toStr(header["tr_key"]), code, true)
+			receipt, ok := writers.find(trCd, key, code, true)
 			if !ok {
-				// LS registration ACKs carry no tr_key (broker spec §12.1, measured
-				// 2026-08-03), so the ACK branch above cannot name the receipt and
-				// skips activation. The first data frame names it exactly (tr_key
-				// echo + body symbol), so activate here and start capture from this
-				// frame. Guessing the ACK owner from send order was rejected: one
-				// socket carries many keys of the same tr_cd and a rejected
-				// registration would shift every later guess.
-				activated, err := writers.activate(ctx, trCd, toStr(header["tr_key"]), code)
-				if err != nil {
-					return &authorityFailure{fmt.Errorf("writer authority has no active receipt for %s/%s: %w", trCd, code, err)}
+				if _, exists := writers.find(trCd, key, code, false); !exists && s.handoffs != nil {
+					s.releasedFrames.Add(1)
+					return nil
 				}
-				s.bus.MarkCandleCaptureStartAuthorized(ctx, code, now, activated)
-				receipt = activated
+				// A keyless LS ACK cannot name a receipt. An attributed
+				// data frame can activate its exact physical registration.
+				var err error
+				receipt, err = writers.activate(ctx, trCd, key, code)
+				if err != nil {
+					return &authorityFailure{fmt.Errorf("writer activation for %s/%s: %w", trCd, code, err)}
+				}
+				if trade {
+					s.bus.MarkCandleCaptureStartAuthorized(ctx, code, now, receipt)
+				}
 			}
-			_, publishErr = s.bus.publishTickAuthorized(ctx, snap, owner, receipt)
+			if trade {
+				_, publishErr = s.bus.publishTickAuthorized(ctx, snap, observationRef{}, receipt, observe)
+			} else {
+				_, publishErr = s.bus.publishOrderbookAuthorized(ctx, snap, receipt, observe)
+			}
+		} else if trade {
+			publishErr = s.bus.publishTickObserved(ctx, snap, observe())
 		} else {
-			publishErr = s.bus.publishTickObserved(ctx, snap, owner)
+			observe()
+			publishErr = s.bus.PublishOrderbook(ctx, snap)
 		}
-		if publishErr == nil {
-			s.ticks.Add(1)
-		} else {
-			// 삼켜지던 자리다. 실패한 틱은 md:last 에도 봉에도 안 들어간다.
+		if publishErr != nil {
 			s.publishErrs.Add(1)
+			if !trade {
+				s.bookFrames.add(trCd, frameMarket, "publish_failed")
+			}
 			if s.bus.observations != nil {
-				s.bus.observations.MarkRegistrationDiscard(s.id, generation, trCd, toStr(header["tr_key"]), code, now, "trade_publish_failed")
+				s.bus.observations.MarkRegistrationDiscard(s.id, generation, trCd, key, code, now, channel+"_publish_failed")
 			}
 			if writers != nil {
 				return &authorityFailure{publishErr}
 			}
-		}
-	} else if quoteTRs[trCd] && code != "" {
-		market := s.marketForCode(code)
-		if symbol, ok := s.quotes.overflowSymbol(code); ok {
-			market = symbol.Market
-		}
-		if market == "" {
-			market = fallbackMarket(trCd)
-		}
-		ob := normalizeQuoteAt(code, market, body, s.mode, now)
-		if isKISTR(trCd) {
-			ob["source"] = providerKIS
-		}
-		validPayload := validObservationPayload(trCd, body, ob)
-		if validPayload {
-			s.bookFrames.add(trCd, market, "observation_valid")
+		} else if trade {
+			s.lastTickAt.Store(now.UnixMilli())
+			s.ticks.Add(1)
 		} else {
-			s.bookFrames.add(trCd, market, "observation_payload_invalid")
-		}
-		if s.bus != nil && s.bus.observations != nil && validPayload {
-			ref := s.bus.observations.MarkValidReceived(s.id, generation, market, code, trCd, "quote", toStr(header["tr_key"]))
-			if s.bus.observations.MarkSubscriptionFrame(ref, body, now) {
-				s.bus.publishSubscriptionTransition(ctx, ref)
-			}
-		}
-		if err := s.bus.PublishOrderbook(ctx, ob); err == nil {
 			s.obticks.Add(1)
-			s.bookFrames.add(trCd, market, "published")
-		} else {
-			s.publishErrs.Add(1)
-			s.bookFrames.add(trCd, market, "publish_failed")
-			if s.bus.observations != nil {
-				s.bus.observations.MarkRegistrationDiscard(s.id, generation, trCd, toStr(header["tr_key"]), code, now, "orderbook_publish_failed")
-			}
+			s.bookFrames.add(trCd, frameMarket, "published")
 		}
 	} else {
 		if quoteTRs[trCd] {

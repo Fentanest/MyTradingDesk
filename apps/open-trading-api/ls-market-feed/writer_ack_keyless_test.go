@@ -26,6 +26,7 @@ func TestWriterAuthorityKeylessAckActivatesOnFirstTradeFrame(t *testing.T) {
 			store := newObservationStore()
 			bus := &RedisBus{rdb: rdb, roller: newMinuteRollerWithObservations(rdb, store), observations: store}
 			bus.AttachWriterAuthority(authority)
+			bus.defaultRealtime.axis.Store("unified")
 			shard := NewShard(0, Config{Subscribe: []string{"trade"}, FeedMode: "unified"}, "fixture", []Symbol{tc.sym}, bus, func() string { return "본장" }, false)
 			writers, err := newWriterGeneration(ctx, authority, shard)
 			if err != nil {

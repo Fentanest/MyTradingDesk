@@ -22,6 +22,7 @@ func TestLSReleaseRetiresTheReceiptAndDropsLateFrames(t *testing.T) {
 	store := newObservationStore()
 	bus := &RedisBus{rdb: rdb, roller: newMinuteRollerWithObservations(rdb, store), observations: store}
 	bus.AttachWriterAuthority(authority)
+	bus.defaultRealtime.axis.Store("unified")
 	shard := NewShard(0, Config{Subscribe: []string{"trade", "quote"}, FeedMode: "unified"}, "fixture-token",
 		[]Symbol{keep, gone}, bus, func() string { return "본장" }, false)
 	shard.quotes.setLive("kr:000660", true) // trade + orderbook
