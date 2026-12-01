@@ -951,7 +951,6 @@ impl WatchBotManager {
             super::fingerprint::validate_duplicate(&state, &existing, &peers)?;
             if existing.config.enabled {
                 crate::live_orders::require_workspace(&workspace_kind)?;
-                super::fingerprint::validate_combination(&state, &existing.config)?;
                 super::decision::validate_session_activation(&state, &existing.config)?;
                 super::decision::validate_dry_run_live_only_activation(&state, &existing.config)?;
                 super::fill_runtime::validate_fill_entrypoint_startability(&state, &existing)?;
@@ -1107,7 +1106,6 @@ impl WatchBotManager {
             let money = resolve_job_money(&current.config.stocks)?;
             apply_job_execution_selection(&mut staged, job_id, execution_provider, execution_profile, &account, money.currency)?;
             let candidate = staged.jobs.iter().find(|job| job.config.id == job_id).unwrap().clone();
-            super::fingerprint::validate_combination(&state, &candidate.config)?;
             super::fingerprint::validate_duplicate(&state, &candidate, &peers)?;
             super::decision::validate_moving_average_periods(&state, &candidate.config)?;
             super::decision::validate_session_activation(&state, &candidate.config)?;

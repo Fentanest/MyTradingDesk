@@ -992,21 +992,6 @@ fn dashboard_dedupes_jobs_sharing_one_broker_account() {
 }
 
 #[test]
-fn candle_refresh_uses_unix_seconds_epoch() {
-    let fresh = crate::candle::Candle::new(Utc::now().timestamp(), 1.0, 1.0, 1.0, 1.0, 1.0);
-    let stale = crate::candle::Candle::new(
-        (Utc::now() - chrono::Duration::minutes(30)).timestamp(),
-        1.0,
-        1.0,
-        1.0,
-        1.0,
-        1.0,
-    );
-    assert!(!candles_need_refresh(&[fresh]));
-    assert!(candles_need_refresh(&[stale]));
-}
-
-#[test]
 fn gateway_price_freshness_uses_ten_second_receive_window() {
     let now = 1_800_000_000_000_i64;
     assert!(gateway::gateway_price_is_fresh_at(now - 10_000, now));

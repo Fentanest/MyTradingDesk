@@ -266,6 +266,9 @@ func executeKiwoomOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderEx
 // broker call together lets tests prove the exact transmitted code without a
 // Redis substitute or a real broker connection.
 func executeKiwoomRoutedOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderExecuteRequest, route kiwoomRouting, apiID string) (fiber.Map, error) {
+	if req.IsBrokerStop && !brokerStopSpecFor("kiwoom", "kr").Supported {
+		return nil, errBrokerStopUnsupported("kiwoom")
+	}
 	if err := rejectGTPStopConflict(req.Intent, req.StopPrice, req.IsBrokerStop); err != nil {
 		return nil, err
 	}
@@ -290,7 +293,7 @@ func executeKiwoomRoutedOrder(c *fiber.Ctx, d *Deps, profile string, req brokerO
 			cmd := record.Command
 			if cmd.Scope != stop.Scope || record.Attempted || (cmd.Venue != "" && cmd.Venue != route.DmstStex) ||
 				(record.WireVenue != "" && record.WireVenue != route.DmstStex) ||
-				(cmd.TriggerPrice > 0 && (body["trde_tp"] != "28" || apiID != "kt10001" ||
+				(cmd.TriggerPrice > 0 && (body["trde_tp"] != brokerStopSpecFor("kiwoom", "kr").OrderTypeCode || apiID != "kt10001" ||
 					body["cond_uv"] != strconv.FormatUint(cmd.TriggerPrice, 10) ||
 					body["ord_uv"] != strconv.FormatUint(cmd.LimitPrice, 10))) {
 				return orderguard.InputUnavailable()
@@ -354,8 +357,9 @@ func applyKiwoomGTPIntent(body map[string]any, intent string, route kiwoomRoutin
 // stop: trde_tp=28(스톱지정가) + cond_uv=트리거가. ord_uv는 발동 후 체결 한도가(지정가
 // 없으면 트리거가로). 응답 ord_no는 OCO 취소(kt10003)용. No-op for normal orders.
 func applyKiwoomBrokerStop(body map[string]any, req brokerOrderExecuteRequest, orderPrice int) {
-	if req.IsBrokerStop && req.StopPrice > 0 {
-		body["trde_tp"] = "28"
+	spec := brokerStopSpecFor("kiwoom", "kr")
+	if req.IsBrokerStop && req.StopPrice > 0 && spec.Supported {
+		body["trde_tp"] = spec.OrderTypeCode
 		body["cond_uv"] = strconv.Itoa(req.StopPrice)
 		if orderPrice == 0 {
 			body["ord_uv"] = strconv.Itoa(req.StopPrice)
@@ -369,7 +373,7 @@ type kiwoomBroker struct{}
 func (kiwoomBroker) Name() string { return "kiwoom" }
 
 func (kiwoomBroker) Capabilities() BrokerCapabilities {
-	return BrokerCapabilities{Products: productCapabilities(false, true), OverseasSessionField: true, OrderNotice: "키움은 실계좌입니다. dry-run 계약 점검 외 실주문 테스트를 금지합니다.", RoutingMode: "sor_supported", FillKind: "native", BrokerResidentStop: true, SessionRouting: true, Overseas: true}
+	return BrokerCapabilities{Products: productCapabilities(false, true), OverseasSessionField: true, OrderNotice: "키움은 실계좌입니다. dry-run 계약 점검 외 실주문 테스트를 금지합니다.", RoutingMode: "sor_supported", FillKind: "native", BrokerResidentStop: brokerStopSpecFor("kiwoom", "kr").Supported, SessionRouting: true, Overseas: true}
 }
 
 func (kiwoomBroker) PlaceOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderExecuteRequest) (brokerExecResult, error) {

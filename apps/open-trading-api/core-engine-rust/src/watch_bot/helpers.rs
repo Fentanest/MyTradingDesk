@@ -47,16 +47,6 @@ pub(super) fn format_krw(value: u64) -> String {
     out
 }
 
-pub(super) fn candles_need_refresh(candles: &[crate::candle::Candle]) -> bool {
-    let Some(last) = candles.last() else {
-        return true;
-    };
-    let Some(dt) = DateTime::<Utc>::from_timestamp(last.ts, 0) else {
-        return true;
-    };
-    Utc::now() - dt > chrono::Duration::minutes(10)
-}
-
 pub(super) fn is_within_cooldown(last_attempt: &str, cooldown_seconds: u64) -> bool {
     let Ok(parsed) = DateTime::parse_from_rfc3339(last_attempt) else {
         return false;

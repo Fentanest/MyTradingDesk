@@ -78,6 +78,10 @@ func TestLSTossRejectBrokerStop(t *testing.T) {
 // applyKiwoomBrokerStop must set trde_tp=28 + cond_uv only for a real broker stop,
 // and default ord_uv to the trigger price when no limit price was given.
 func TestApplyKiwoomBrokerStop(t *testing.T) {
+	spec := brokerStopSpecFor("kiwoom", "kr")
+	if !spec.Supported || !spec.RequiresTrigger || !spec.RequiresLimit {
+		t.Fatalf("Kiwoom stop contract unavailable: %+v", spec)
+	}
 	// Normal order: untouched.
 	normal := map[string]any{"trde_tp": "0", "ord_uv": "0"}
 	applyKiwoomBrokerStop(normal, brokerOrderExecuteRequest{}, 0)
@@ -91,8 +95,8 @@ func TestApplyKiwoomBrokerStop(t *testing.T) {
 	// Broker stop, market intent (orderPrice 0): ord_uv defaults to trigger.
 	mkt := map[string]any{"trde_tp": "3", "ord_uv": "0"}
 	applyKiwoomBrokerStop(mkt, brokerOrderExecuteRequest{IsBrokerStop: true, StopPrice: 70000}, 0)
-	if mkt["trde_tp"] != "28" {
-		t.Errorf("stop trde_tp = %v, want 28", mkt["trde_tp"])
+	if mkt["trde_tp"] != spec.OrderTypeCode {
+		t.Errorf("stop trde_tp = %v, want %s", mkt["trde_tp"], spec.OrderTypeCode)
 	}
 	if mkt["cond_uv"] != "70000" {
 		t.Errorf("stop cond_uv = %v, want 70000", mkt["cond_uv"])
@@ -104,7 +108,7 @@ func TestApplyKiwoomBrokerStop(t *testing.T) {
 	// Broker stop, limit intent (orderPrice>0): ord_uv keeps the limit price.
 	lim := map[string]any{"trde_tp": "0", "ord_uv": "69500"}
 	applyKiwoomBrokerStop(lim, brokerOrderExecuteRequest{IsBrokerStop: true, StopPrice: 70000}, 69500)
-	if lim["trde_tp"] != "28" || lim["cond_uv"] != "70000" {
+	if lim["trde_tp"] != spec.OrderTypeCode || lim["cond_uv"] != "70000" {
 		t.Errorf("stop limit: trde_tp=%v cond_uv=%v", lim["trde_tp"], lim["cond_uv"])
 	}
 	if lim["ord_uv"] != "69500" {

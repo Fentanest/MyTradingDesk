@@ -193,3 +193,13 @@ test("폼이 고른 세션은 저장 payload에 같은 값으로 남는다", () 
   });
   assert.equal(request.market_session, "UN");
 });
+
+test("영숫자 국내 단축코드와 명시적 미국 거래소를 구분한다", () => {
+  const stock = (code: string, exchange?: string) => ({ code, name: code, exchange });
+  assert.equal(watchBotMarketForStocks([stock("0068Y0")]), "kr");
+  assert.equal(watchBotMarketForStocks([stock("A0008Z0")]), "kr");
+  assert.equal(watchBotMarketForStocks([stock("005930"), stock("0068Y0")]), "kr");
+  assert.equal(watchBotMarketForStocks([stock("0068Y0", "NASDAQ")]), "us");
+  assert.equal(watchBotMarketForStocks([stock("AAPL")]), "us");
+  assert.equal(watchBotMarketForStocks([stock("A12345")]), "us");
+});

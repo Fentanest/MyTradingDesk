@@ -225,27 +225,30 @@ async fn f1_s4_persist_update_stops_finished_cleanup() {
 }
 
 #[tokio::test]
-async fn broker_fraction_rejected_at_start_save_restart() {
+async fn broker_fraction_allowed_at_start_save_restart() {
     let _consent = super::tests::MockLiveConsent::enable();
     let root = std::env::temp_dir().join(format!("spl-s4b-{}-combination", std::process::id()));
     let mut f = fixture();
     f["documents"]["D0"]["risk"]["regime_guard"] = json!({"enabled":true,"bull_floor":50,"regime_lookback":2,"rsi_period":2,"trend_period":2,"bull_sell_fraction":0.5});
-    let state = Arc::new(state(&root, &f));
+    let mut engine = state(&root, &f);
+    engine.gateway_internal_url = "http://127.0.0.1:1".into();
+    let state = Arc::new(engine);
     let mut candidate = job("J1", &f["fingerprint_inputs"]["D0@5m"]);
     candidate.config.use_broker_stop = true;
     let mut workspace = empty_workspace("s4b", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER);
     workspace.jobs.push(candidate.clone());
     state.watch_bot.inner.lock().await.workspaces.insert(workspace_key("s4b", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER), workspace.clone());
-    let error = state.watch_bot.start_job(state.clone(), "s4b", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER, "J1", true, "kis", "prod").await.unwrap_err();
-    assert!(error.contains("RISK_BROKER_STOP_FRACTION_UNSUPPORTED"), "{error}");
+    let started = state.watch_bot.start_job(state.clone(), "s4b", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER, "J1", true, "kis", "prod").await.unwrap();
+    assert!(started.config.enabled && started.config.use_broker_stop);
     let mut request = serde_json::to_value(&candidate.config).unwrap();
     request["live_confirmed"] = json!(true);
     request["user_id"] = json!("s4b"); request["mode"] = json!("prod"); request["workspace_kind"] = json!("live-order");
-    let error = state.watch_bot.upsert_job(state.clone(), serde_json::from_value(request).unwrap()).await.unwrap_err();
-    assert!(error.contains("RISK_BROKER_STOP_FRACTION_UNSUPPORTED"), "{error}");
+    let saved = state.watch_bot.upsert_job(state.clone(), serde_json::from_value(request).unwrap()).await.unwrap();
+    assert!(saved.config.enabled && saved.config.use_broker_stop);
     super::fingerprint::revalidate_restart(&state, &mut workspace.jobs);
-    assert!(!workspace.jobs[0].config.enabled);
-    assert!(workspace.jobs[0].runtime.last_error.as_ref().unwrap().contains("RISK_BROKER_STOP_FRACTION_UNSUPPORTED"));
+    assert!(workspace.jobs[0].config.enabled && workspace.jobs[0].config.use_broker_stop);
+    assert_eq!(workspace.jobs[0].runtime.last_error, None);
+    std::fs::remove_dir_all(root).unwrap();
 }
 #[tokio::test]
 async fn operator_rebase_preserves_protection_and_records_reason() {

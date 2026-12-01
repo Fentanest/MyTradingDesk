@@ -170,14 +170,6 @@
       "release_condition": "총괄이 소비자 또는 대체 경로를 판정하고 이 진단이 사라지면 항목을 지운다."
     },
     {
-      "file": "src/watch_bot/helpers.rs",
-      "symbol": "candles_need_refresh",
-      "code": "dead_code",
-      "owner": "neon/watchbot-stale-b-20261129",
-      "purpose": "W8-b 에서 배선·대체 예정, 추적표 N36. 152548c6에서 제거된 봉 신선도 보호를 복원한다.",
-      "release_condition": "W8-b가 주문 직전 봉 신선도 보호를 배선하거나 대체한 뒤 이 항목을 지운다."
-    },
-    {
       "file": "src/order_response.rs",
       "symbol": "sources",
       "code": "dead_code",

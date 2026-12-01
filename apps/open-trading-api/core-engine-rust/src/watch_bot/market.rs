@@ -181,6 +181,16 @@ mod tests {
     }
 
     #[test]
+    fn domestic_alphanumeric_short_codes_keep_market_and_currency() {
+        assert_eq!(resolve_job_money(&[stock("0068Y0", "")]).unwrap(), WatchBotMoney::KRW);
+        assert_eq!(resolve_job_money(&[stock("A0008Z0", "")]).unwrap(), WatchBotMoney::KRW);
+        assert_eq!(resolve_job_money(&[stock("005930", ""), stock("0068Y0", "")]).unwrap(), WatchBotMoney::KRW);
+        assert_eq!(resolve_job_money(&[stock("0068Y0", "NASDAQ")]).unwrap(), WatchBotMoney::USD);
+        assert_eq!(resolve_job_money(&[stock("AAPL", "")]).unwrap(), WatchBotMoney::USD);
+        assert_eq!(resolve_job_money(&[stock("A12345", "")]).unwrap(), WatchBotMoney::USD);
+    }
+
+    #[test]
     fn usd_ledger_keeps_four_decimal_prices() {
         assert_eq!(WatchBotMoney::USD.to_ledger(12.3456), 123_456);
         assert_eq!(WatchBotMoney::USD.to_display(123_456), 12.3456);

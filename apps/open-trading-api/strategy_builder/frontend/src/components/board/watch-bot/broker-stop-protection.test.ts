@@ -57,3 +57,12 @@ test("사유 코드는 한국어로 보이고 모르는 코드는 기타 사유�
   assert.doesNotMatch(`${unknown.label}${unknown.detail}`, /weird_new_code/);
   assert.equal(unknown.diagnostic, "weird_new_code");
 });
+
+test("매도 뒤 손절 미부착과 원래 가격을 표시한다", () => {
+  for (const reason of ["remaining_quantity_unverified", "reattach_failed", "reattach_unconfirmed", "reattach_waiting_for_session"]) {
+    const status = view(base({ phase: "Gap", reason, owner_ack: { cancelled_quantity: 10 } }))!;
+    assert.equal(status.label, "손절 미부착");
+    assert.match(status.detail, /조건가 93 · 지정가 92/);
+    assert.doesNotMatch(status.detail, /10주/);
+  }
+});

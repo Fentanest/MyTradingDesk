@@ -26,6 +26,7 @@ fn pending() -> State {
         consumed_permit: None,
         reason: None,
         waiting_for_session: false,
+        reattach: None,
     }
 }
 
@@ -646,7 +647,7 @@ async fn cancellation_ack_preserves_stop_and_restart_only_restores_after_proof()
 #[tokio::test]
 async fn real_evaluation_preserves_accepted_and_expired_sell_dispositions() {
     use super::super::super::order_candle_guard::{run_stop_evaluation_fixture, StopEvaluation};
-    for case in [StopEvaluation::Accepted, StopEvaluation::ExpiredAtDispatch] {
+    for case in [StopEvaluation::Accepted, StopEvaluation::AcceptedReattachUnknown, StopEvaluation::ExpiredAtDispatch] {
         run_stop_evaluation_fixture(case).await;
     }
 }
@@ -686,4 +687,65 @@ fn kiwoom_preflight_uses_the_query_stop_label() {
 async fn one_symbol_preflight_failure_does_not_stop_other_symbols() {
     use super::super::super::order_candle_guard::{run_stop_evaluation_fixture, StopEvaluation};
     run_stop_evaluation_fixture(StopEvaluation::PreflightUnavailable).await;
+}
+
+#[test]
+fn reattachment_requires_terminal_exit_and_a_confirmed_broker_holding() {
+    let mut state = pending();
+    state.phase = Phase::ExitPending;
+    state.exit_attempt_id = Some("exit".into());
+    let row = WatchBotStockRuntime { code: "005930".into(), ..Default::default() };
+    let job_with_remaining = |quantity, mismatch| -> WatchBotPersistedJob {
+        serde_json::from_value(json!({
+            "config": {"id":"job","name":"fixture","strategy_name":"fixture","dry_run":false},
+            "ownership": {"status":"ready","positions":{"005930":{
+                "stock":{"code":"005930"}, "runtime":{"code":"005930"},
+                "accounting":{"code":"005930","strategy_qty":quantity},
+                "diagnostic":{"mismatch_status":mismatch}
+            }}},
+            "fills":[{"id":"exit","client_intent_id":"exit","cancel_operation_id":"cancel-1",
+                "stock_code":"005930","timestamp":"2026-11-12T01:00:00Z","order_id":"7654321",
+                "side":"SELL","quantity":3,"submitted_quantity":3,"reconciliation_status":"filled"}]
+        })).unwrap()
+    };
+    let mut job = job_with_remaining(7, "clear");
+    let order: super::super::super::GatewayOrderHistoryOrder = serde_json::from_value(json!({
+        "order_no":"7654321","stock_code":"005930","order_type":"현금매도","order_date":"20261112",
+        "order_qty":3,"filled_qty":3,"unfilled_qty":0,"status":"filled"
+    })).unwrap();
+    let holdings = |qty| HashMap::from([(row.code.clone(), GatewayHolding {
+        stock_code: row.code.clone(), stock_name: String::new(), quantity: qty,
+        available_quantity: None, avg_price: None, current_price: None, eval_amount: None,
+    })]);
+    let remaining = |job: &WatchBotPersistedJob, history: &[super::super::super::GatewayOrderHistoryOrder],
+                     holdings: &HashMap<String, GatewayHolding>| {
+        remaining_quantity(job, &row, &state, history, holdings, WatchBotMoney::KRW)
+    };
+    let history = std::slice::from_ref(&order);
+    assert_eq!(remaining(&job, &[], &holdings(7)), Remaining::Unverified);
+    assert_eq!(remaining(&job, history, &HashMap::new()), Remaining::Unverified);
+    assert_eq!(remaining(&job, history, &holdings(6)), Remaining::Unverified);
+    assert_eq!(remaining(&job, history, &holdings(10)), Remaining::Confirmed(7));
+    for (reason, expected) in [
+        ("reattach_unconfirmed", None),
+        ("remaining_quantity_unverified", None),
+        ("reattach_rejected", Some(7)),
+    ] {
+        let mut gap = state.clone();
+        gap.phase = Phase::Gap;
+        gap.reason = Some(reason.into());
+        assert!(gap.blocks_new_intents());
+        let mut projected = row.clone();
+        projected.broker_stop_protection = Some(gap);
+        assert_eq!(confirmed_soft_stop_quantity(&job, &projected, history, &holdings(7), WatchBotMoney::KRW), expected);
+    }
+    job.fills.push(WatchBotFill {
+        id: "another-sell".into(), client_intent_id: Some("another-sell".into()),
+        stock_code: row.code.clone(), side: "SELL".into(), submitted_quantity: Some(1),
+        reconciliation_status: Some("submitted".into()), ..Default::default()
+    });
+    assert_eq!(remaining(&job, history, &holdings(7)), Remaining::Unverified);
+    let _ = job.fills.pop();
+    assert_eq!(remaining(&job_with_remaining(7, "confirmed"), history, &holdings(7)), Remaining::Unverified);
+    assert_eq!(remaining(&job_with_remaining(0, "clear"), history, &HashMap::new()), Remaining::Confirmed(0));
 }
