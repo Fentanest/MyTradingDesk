@@ -368,6 +368,9 @@ pub struct WatchBotJobConfig {
     /// and no live-order effect until a funded account verifies it. KIS only for now.
     #[serde(default)]
     pub use_broker_stop: bool,
+    /// VI·서킷·사이드카 발동 또는 미확인 시 신규 매수 차단 여부. 기본 false(꺼짐).
+    #[serde(default)]
+    pub block_buy_on_market_halt: bool,
     /// L4 — rebalance cadence (`weekly`/`monthly`/`quarterly`). When set, *new
     /// entries* are only allowed on the first cycle of each period (exits/risk run
     /// every cycle), so a value/quant portfolio rebalances on schedule instead of
@@ -1597,6 +1600,8 @@ pub struct UpsertWatchBotJobRequest {
     /// and no live-order effect until a funded account verifies it. KIS only for now.
     #[serde(default)]
     pub use_broker_stop: bool,
+    #[serde(default)]
+    pub block_buy_on_market_halt: Option<bool>,
     /// L4 — rebalance cadence (`weekly`/`monthly`/`quarterly`). When set, *new
     /// entries* are only allowed on the first cycle of each period (exits/risk run
     /// every cycle), so a value/quant portfolio rebalances on schedule instead of
@@ -2103,4 +2108,20 @@ pub struct ProtectRebaseRequest {
     #[serde(default)]
     pub workspace_kind: String,
     pub reason: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn legacy_persisted_job_defaults_market_halt_option_to_off() {
+        let job: WatchBotPersistedJob = serde_json::from_value(json!({
+            "config": {"id": "legacy", "name": "Legacy", "strategy_name": "fixture"},
+        }))
+        .unwrap();
+
+        assert!(!job.config.block_buy_on_market_halt);
+    }
 }

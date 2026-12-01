@@ -921,6 +921,7 @@ pub(super) fn build_upserted_job(
         protective_stop_price,
         protective_take_profit_price,
         use_broker_stop,
+        block_buy_on_market_halt,
         rebalance_cadence,
         order_price_type,
         limit_slippage_cap_pct,
@@ -980,6 +981,7 @@ pub(super) fn build_upserted_job(
             protective_stop_price: None,
             protective_take_profit_price: None,
             use_broker_stop: false,
+            block_buy_on_market_halt: false,
             rebalance_cadence: None,
             order_price_type: None,
             limit_slippage_cap_pct: None,
@@ -1062,6 +1064,10 @@ pub(super) fn build_upserted_job(
     existing.config.protective_take_profit_price =
         protective_take_profit_price.filter(|v| v.is_finite() && *v > 0.0);
     existing.config.use_broker_stop = use_broker_stop;
+    // An old client omitting the option must preserve the saved choice.
+    if let Some(value) = block_buy_on_market_halt {
+        existing.config.block_buy_on_market_halt = value;
+    }
     existing.config.rebalance_cadence = match rebalance_cadence.as_deref().map(str::trim) {
         Some("weekly") => Some("weekly".to_string()),
         Some("monthly") => Some("monthly".to_string()),
@@ -1217,6 +1223,62 @@ mod swp4f1_tests {
         rows[0].venue.clear();
         assert_eq!(pick(&[], &rows).unwrap_err(), "원주문 거래소 확인 실패");
         assert_eq!(pick(&[Some("KRX".into())], &rows).unwrap().as_deref(), Some("KRX"));
+    }
+}
+
+#[cfg(test)]
+mod market_halt_option_tests {
+    use serde_json::json;
+
+    use super::super::{workspace::workspace_key, WatchBotManager};
+    use super::*;
+
+    #[tokio::test]
+    async fn upsert_preserves_omitted_market_halt_option_and_applies_explicit_values() {
+        let now = "2026-12-01T00:00:00Z";
+        let request = |name, setting| {
+            let mut body = json!({
+                "id": "test", "name": name, "strategy_name": "fixture", "enabled": true,
+                "market_session": "NX", "stocks": [{"code": "005930", "exchange": "kospi"}],
+            });
+            if let Some(setting) = setting {
+                body["block_buy_on_market_halt"] = json!(setting);
+            }
+            serde_json::from_value(body).unwrap()
+        };
+        let manager = WatchBotManager::default();
+        let key = workspace_key("fixture", "prod", "live-order");
+        let mut existing = None;
+        for (name, setting, expected) in [
+            ("New", None, false),
+            ("Opted in", Some(true), true),
+            ("Renamed", None, true),
+            ("Opted out", Some(false), false),
+        ] {
+            let job = build_upserted_job(existing, request(name, setting), now);
+            assert_eq!(job.config.name, name);
+            assert_eq!(job.config.block_buy_on_market_halt, expected, "{name}");
+            let saved = serde_json::to_value(&job).unwrap();
+            assert_eq!(saved["config"]["block_buy_on_market_halt"], expected);
+            let reloaded: WatchBotPersistedJob = serde_json::from_value(saved).unwrap();
+            manager.inner.lock().await.workspaces.insert(
+                key.clone(),
+                WatchBotWorkspaceFile {
+                    workspace_kind: "live-order".into(),
+                    jobs: vec![reloaded.clone()],
+                    ..Default::default()
+                },
+            );
+            existing = Some(reloaded);
+            let document = manager.realtime_demand_document().await;
+            let row = &document["symbols"][0];
+            assert_eq!(row["code"], "005930");
+            assert_eq!(
+                row.get("required_vi_axes"),
+                expected.then(|| json!(["nxt"])).as_ref(),
+                "{name}"
+            );
+        }
     }
 }
 
