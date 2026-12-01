@@ -1,7 +1,11 @@
 //! UC-2 API observations, never completeness evidence or a persistence source.
 //! The API owns closed minutes before the FIRST request-minute; later minutes
 //! belong exclusively to the socket. No browser-local calendar participates.
-use crate::{ls_rest::OverseasChartFetch, us_session_authority::DeskSessionWindow};
+use crate::{
+    ls_overseas_chart::{expected_minute_bucket, next_et_minute_bucket},
+    ls_rest::OverseasChartFetch,
+    us_session_authority::DeskSessionWindow,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
 static GENERATION: AtomicU64 = AtomicU64::new(1);
@@ -100,6 +104,34 @@ pub(crate) fn minute_metadata(
         "provider_as_of":null,"provider_as_of_reason":"provider_asof_unknown", "completed_at":f.completed_at,
         "sessions":windows.iter().map(|w| completion(symbol,w,f)).collect::<Vec<_>>()})
 }
+
+/// A provider-native bucket has no intrabar as-of. The socket can own only
+/// buckets beyond both the first request's bucket and every received API row.
+pub(crate) fn native_bucket_metadata(
+    minutes: u32,
+    f: &OverseasChartFetch,
+) -> Option<serde_json::Value> {
+    if !matches!(minutes, 120 | 240) || f.parse_errors > 0 || f.request_generation == 0 {
+        return None;
+    }
+    let in_progress_bucket_start = expected_minute_bucket(f.first_page_requested_at?, minutes);
+    let last_api_bucket_start = f.candles.iter().map(|c| c.ts).max();
+    let blocked_bucket_start = last_api_bucket_start
+        .map_or(in_progress_bucket_start, |last| last.max(in_progress_bucket_start));
+    let socket_authority_from = next_et_minute_bucket(blocked_bucket_start, minutes);
+    Some(serde_json::json!({
+        "contract": "uc2_native_bucket_observation_v1",
+        "period_minutes": minutes,
+        "request_generation": f.request_generation,
+        "in_progress_bucket_start": in_progress_bucket_start,
+        "socket_authority_from": socket_authority_from,
+        "last_api_bucket_start": last_api_bucket_start,
+        "completed_at": f.completed_at?,
+        "provider_as_of": null,
+        "provider_as_of_reason": "provider_asof_unknown",
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,6 +170,60 @@ mod tests {
             },
         )
     }
+    #[test]
+    fn native_bucket_metadata_follows_et_and_blocks_late_api_rows() {
+        let (_, mut fetch) = fixture();
+        let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().timestamp();
+        for (requested, start, next_120, next_240) in [
+            ("2026-08-07T08:15:00Z", "2026-08-07T08:00:00Z", "2026-08-07T10:00:00Z", "2026-08-07T12:00:00Z"),
+            ("2026-11-12T09:15:00Z", "2026-11-12T09:00:00Z", "2026-11-12T11:00:00Z", "2026-11-12T13:00:00Z"),
+        ] {
+            fetch.first_page_requested_at = Some(at(requested));
+            fetch.completed_at = Some(at(requested) + 15);
+            fetch.candles[0].ts = at(start);
+            for (minutes, next) in [(120, next_120), (240, next_240)] {
+                assert_eq!(
+                    native_bucket_metadata(minutes, &fetch).unwrap(),
+                    serde_json::json!({
+                        "contract": "uc2_native_bucket_observation_v1",
+                        "period_minutes": minutes,
+                        "request_generation": 7,
+                        "in_progress_bucket_start": at(start),
+                        "socket_authority_from": at(next),
+                        "last_api_bucket_start": at(start),
+                        "completed_at": at(requested) + 15,
+                        "provider_as_of": null,
+                        "provider_as_of_reason": "provider_asof_unknown",
+                    })
+                );
+            }
+        }
+        fetch.candles[0].ts = at("2026-11-12T11:00:00Z");
+        let metadata = native_bucket_metadata(120, &fetch).unwrap();
+        assert_eq!(metadata["last_api_bucket_start"], at("2026-11-12T11:00:00Z"));
+        assert_eq!(metadata["socket_authority_from"], at("2026-11-12T13:00:00Z"));
+        fetch.candles.clear();
+        let metadata = native_bucket_metadata(120, &fetch).unwrap();
+        assert_eq!(metadata["last_api_bucket_start"], serde_json::Value::Null);
+        assert_eq!(metadata["socket_authority_from"], at("2026-11-12T11:00:00Z"));
+    }
+
+    #[test]
+    fn native_bucket_metadata_requires_valid_acquisition() {
+        let (_, fetch) = fixture();
+        for minutes in [1, 5, 60] {
+            assert!(native_bucket_metadata(minutes, &fetch).is_none());
+        }
+        for invalid in [
+            OverseasChartFetch { parse_errors: 1, ..fetch.clone() },
+            OverseasChartFetch { request_generation: 0, ..fetch.clone() },
+            OverseasChartFetch { first_page_requested_at: None, ..fetch.clone() },
+            OverseasChartFetch { completed_at: None, ..fetch },
+        ] {
+            assert!(native_bucket_metadata(120, &invalid).is_none());
+        }
+    }
+
     #[test]
     fn uc2_four_conditions_and_first_page_boundary() {
         let (w, f) = fixture();
