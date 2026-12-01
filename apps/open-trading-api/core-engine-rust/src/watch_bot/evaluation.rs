@@ -860,7 +860,6 @@ impl WatchBotManager {
                         }
                         cancel_broker_stop(
                             &state.data_root,
-                            &state.http,
                             execution_mode_enum,
                             creds,
                             account,
@@ -3663,7 +3662,7 @@ impl WatchBotManager {
                     ).map_err(|error| super::order_outcome::from_anyhow(root, error))?
                      .with_input_validity(input_until);
                     super::order_outcome::native(root,
-                        kis_rest::submit_order_in_window(&state.http, execution_mode_enum, creds, &order, window).await)
+                        kis_rest::submit_order_in_window(execution_mode_enum, creds, &order, window).await)
                 } }).await;
                 let live_order = match (&live_order, protected_scope) {
                     (Err(error), Some(scope))
@@ -4292,7 +4291,6 @@ fn broker_stop_cancel_request(
 /// 잔류 보호 스톱 취소 결과를 상위 SELL 게이트에 전달한다.
 async fn cancel_broker_stop(
     data_root: &str,
-    client: &reqwest::Client,
     mode: kis_rest::Mode,
     creds: &kis_rest::Credentials,
     account: &str,
@@ -4303,7 +4301,7 @@ async fn cancel_broker_stop(
     let _transport_stage = enter(Stage::OrderTransport);
     let cancel = broker_stop_cancel_request(account, product_code, order_no, org_no);
     super::order_outcome::native(std::path::Path::new(data_root),
-        kis_rest::submit_cancel(client, mode, creds, &cancel).await).map(|_| ())
+        kis_rest::submit_cancel(mode, creds, &cancel).await).map(|_| ())
 }
 
 /// Live account exposure inputs. One unknown holding evaluation makes the

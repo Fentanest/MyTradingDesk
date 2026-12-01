@@ -122,15 +122,13 @@ async fn order_input_kis_us_signed_roundtrip_physical_boundaries() {
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let addr = listener.local_addr().unwrap();
                 assert!(addr.ip().is_loopback());
-                let (s, c) = (posts.clone(), clock.clone());
+                let s = posts.clone();
                 let router = axum::Router::new().fallback(move |req: axum::extract::Request| {
-                    let (s, c) = (s.clone(), c.clone());
+                    let s = s.clone();
                     async move {
-                        if req.uri().path() == "/uapi/hashkey" {
-                            c.fetch_add(delta, Ordering::SeqCst);
-                            return axum::Json(serde_json::json!({"HASH":"fixture"}));
-                        }
                         s.fetch_add(1, Ordering::SeqCst);
+                        assert_ne!(req.uri().path(), "/uapi/hashkey");
+                        assert!(!req.headers().contains_key("hashkey"));
                         let bytes = axum::body::to_bytes(req.into_body(), 65536).await.unwrap();
                         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
                         assert!(value.get("_watch_bot_order_input").is_none());
@@ -148,7 +146,7 @@ async fn order_input_kis_us_signed_roundtrip_physical_boundaries() {
                         .unwrap(),
                     base: format!("http://{addr}"),
                     now: Arc::new(move || {
-                        chrono::DateTime::from_timestamp(c.load(Ordering::SeqCst), 0).unwrap()
+                        chrono::DateTime::from_timestamp(c.swap(now.timestamp() + delta, Ordering::SeqCst), 0).unwrap()
                     }),
                     policy: crate::n18_order_guard::Policy::parse(include_bytes!(
                         "../../contracts/temporary-order-policy.json"
@@ -160,7 +158,7 @@ async fn order_input_kis_us_signed_roundtrip_physical_boundaries() {
                     access_token: "fixture".into(),
                 };
                 let res = transport
-                    .submit(&reqwest::Client::new(), &creds, &path, tr, &body, window)
+                    .submit(&creds, &path, tr, &body, window)
                     .await;
                 task.abort();
                 assert_eq!(
@@ -227,11 +225,10 @@ async fn kis_dependent_cancel_rechecks_after_durable_egress() {
     let router = axum::Router::new().fallback(move |r: axum::extract::Request| {
         let requests = requests.clone();
         async move {
-            if r.uri().path() == "/uapi/hashkey" {
-                return axum::Json(serde_json::json!({"HASH":"fixture"}));
-            }
-            assert_eq!(r.uri().path(), cancel_path());
             requests.fetch_add(1, Ordering::SeqCst);
+            assert_ne!(r.uri().path(), "/uapi/hashkey");
+            assert_eq!(r.uri().path(), cancel_path());
+            assert!(!r.headers().contains_key("hashkey"));
             axum::Json(serde_json::json!({"rt_cd":"0","output":{"ODNO":"0000000017"}}))
         }
     });
@@ -251,9 +248,8 @@ async fn kis_dependent_cancel_rechecks_after_durable_egress() {
         qty_all_ord_yn:"Y".into(), qty:0, price:0,
     };
     let body = cancel_body(&request).unwrap();
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let result = transport.submit_with_admission(
-        &client, &creds, cancel_path(), cancel_tr_id(Mode::Prod), &body,
+        &creds, cancel_path(), cancel_tr_id(Mode::Prod), &body,
         OrderAdmission {
             window: Some(crate::n18_order_guard::ExecutionWindow::dependent_stop_cancel(now.timestamp()+1)),
             persist_attempt: Some(Box::pin(async {
@@ -264,7 +260,7 @@ async fn kis_dependent_cancel_rechecks_after_durable_egress() {
     ).await.unwrap_err();
     assert_eq!(result.downcast_ref::<crate::n18_order_guard::Denial>().unwrap().code, "order_input_expired");
     assert_eq!(posts.load(Ordering::SeqCst), 0);
-    transport.submit(&client, &creds, cancel_path(), cancel_tr_id(Mode::Prod), &body, None).await.unwrap();
+    transport.submit(&creds, cancel_path(), cancel_tr_id(Mode::Prod), &body, None).await.unwrap();
     assert_eq!(posts.load(Ordering::SeqCst), 1);
     server.abort();
 }
