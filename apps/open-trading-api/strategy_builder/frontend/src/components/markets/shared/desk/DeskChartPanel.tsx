@@ -87,6 +87,7 @@ import {
   type DeskLiveAxis,
   type DeskLiveBarPolicy,
   type DeskSessionFormingBar,
+  type DeskLiveTick,
   type DeskTickSource,
 } from "./live/types";
 import { sessionFormingBadge, sessionFormingTooltip } from "./live/session-forming";
@@ -94,6 +95,7 @@ import { formingSocketTail, formingTailKey, rebaseFormingSocketTail, type Formin
 import {
   deskChartEmptyState,
   deskFormingRender,
+  deskLiveBarRender,
   deskLiveTickUpdate,
   deskVisibleBarCount,
   deskVisibleLogicalRange,
@@ -515,6 +517,15 @@ function DeskChartPanelImpl({
   const readoutRef = useRef<HTMLDivElement | null>(null);
   const liveHeaderRef = useRef<HTMLSpanElement | null>(null);
   const attributionByTimeRef = useRef(new Map<number, DeskRenderCandle>());
+  // The held bar belongs to one server array and chart context.
+  const liveBarRef = useRef<{
+    src: DeskCandle[];
+    bar: DeskCandle;
+    candle: DeskRenderCandle;
+  } | null>(null);
+  const candleAxisRef = useRef(candleAxis);
+  const liveBarPolicyRef = useRef(liveBarPolicy);
+  const deskChartRef = useRef(deskChart);
 
   // "최근 N봉만 표시" — 양방향 동기화.
   //  · 입력 → 차트: Enter/blur 확정 시 timeScale 의 보이는 범위만 조절한다.
@@ -854,6 +865,17 @@ function DeskChartPanelImpl({
     const L = linesRef.current;
     if (!L || !candleRef.current || !volumeRef.current) return;
     const previous = priorData.current;
+    if (previous.key !== historyKey) formingTailHeldRef.current = null;
+    // Effect setup can recreate the series (including StrictMode). Restore a
+    // held bar from the same authority without folding its last tick again.
+    const held = liveBarRef.current;
+    if (held && (previous.key !== historyKey || held.src !== (officialCandles ?? rows) ||
+        liveBarPolicy !== liveBarPolicyRef.current || candleAxis !== candleAxisRef.current ||
+        deskChart?.requestGeneration !== deskChartRef.current?.requestGeneration ||
+        held.bar.time < (formingRender.candles.at(-1)?.time ?? -Infinity) ||
+        formingRender.slot.status === "appended")) {
+      liveBarRef.current = null;
+    }
     // Symbol/timeframe changes reset the first window in the existing UI.
     // Session authority may pass through unknown without changing that context.
     const sameContext = previous.key.split(":").slice(0, 2).join(":") === historyKey.split(":").slice(0, 2).join(":") &&
@@ -876,6 +898,20 @@ function DeskChartPanelImpl({
     // including the D today cell, come from the one pure render function.
     candleRef.current.setData(formingRender.candles as never);
     volumeRef.current.setData(formingRender.volumes as never);
+    const heldLive = liveBarRef.current;
+    let drawnTotal = formingRender.total;
+    if (heldLive) {
+      const shown = {
+        ...heldLive.bar,
+        estimate: heldLive.candle.estimate,
+        estimatedMinuteCount: heldLive.candle.estimatedMinuteCount,
+      };
+      const { candle, volume } = deskLiveBarRender(shown, heldLive.candle, theme, presentation.id);
+      candleRef.current.update(candle as never);
+      volumeRef.current.update(volume as never);
+      if (!attributionByTimeRef.current.has(candle.time)) drawnTotal++;
+      attributionByTimeRef.current.set(candle.time, candle);
+    }
     // A new API prefix owns earlier minutes; retain and repaint only socket
     // trades from its boundary onward. Expiry withdraws the display, but the
     // same session's held trades remain available for renewal.
@@ -930,15 +966,15 @@ function DeskChartPanelImpl({
     syncSegments("bbUpper", ind.bbUpper, L.bbUpper, palette.bb, 0);
     syncSegments("bbLower", ind.bbLower, L.bbLower, palette.bb, 0);
     syncSegments("rsi", ind.rsi14, L.rsi, palette.rsi, 2);
-    totalBarsRef.current = formingRender.total;
+    totalBarsRef.current = drawnTotal;
     // N봉 표시가 설정돼 있으면 갱신 후에도 재적용, 아니면 종전대로 전체 표시.
     // Prepending history keeps the viewed dates. At the tail, a new real bar or
     // display-only today slot must keep N visible at the right edge.
     if (firstMinuteWindow != null) {
       visibleBarsRef.current.bars = firstMinuteWindow;
-      applyVisibleBars(formingRender.total);
-    } else if (oldRange && added >= 0 && (previousTotal === formingRender.total || oldRange.to < previousTotal - 1)) chartRef.current?.timeScale().setVisibleLogicalRange({ from: oldRange.from + added, to: oldRange.to + added });
-    else applyVisibleBars(formingRender.total);
+      applyVisibleBars(drawnTotal);
+    } else if (oldRange && added >= 0 && (previousTotal === drawnTotal || oldRange.to < previousTotal - 1)) chartRef.current?.timeScale().setVisibleLogicalRange({ from: oldRange.from + added, to: oldRange.to + added });
+    else applyVisibleBars(drawnTotal);
     // E2E reads the points held by the actual line series after setData. This
     // catches an accidental F append even when the badge/indicator props agree.
     const canvas = containerRef.current;
@@ -956,7 +992,7 @@ function DeskChartPanelImpl({
       });
       canvas.dataset.deskCandlesGeneration = String(Number(canvas.dataset.deskCandlesGeneration ?? 0) + 1);
     }
-  }, [historyKey, formingRender, ind, applyVisibleBars, timeframe, sessionFormingBar, officialCandles, rows, theme, presentation.id, candleAuthority?.acquisition]);
+  }, [historyKey, formingRender, ind, applyVisibleBars, timeframe, sessionFormingBar, officialCandles, rows, theme, presentation, candleAuthority?.acquisition, liveBarPolicy, candleAxis, deskChart?.requestGeneration]);
 
   // RS completion never replays candles/MA or mints a chart application.
   useEffect(() => {
@@ -981,17 +1017,12 @@ function DeskChartPanelImpl({
    * 새 배열을 주면 누적 고/저를 **서버 봉에서 다시 시작**해 라이브 누적이
    * 서버 값을 영구히 덮어쓰지 않게 한다. 새 분봉은 해당 버킷의 실제 수신 틱만으로 연다.
    */
-  const liveBarRef = useRef<{ src: DeskCandle[]; bar: DeskCandle } | null>(null);
-
   // effect 콜백이 항상 최신 문맥을 읽도록 ref 경유 — 이 값들이 콜백 identity 에
   // 들어가면 캔들 폴(60초)마다 틱 구독이 끊겼다 붙는다. ref 쓰기는 effect 에서만
   // 한다(react-hooks/refs).
   const rowsRef = useRef(officialCandles ?? rows);
   /** The render data drawn over `rowsRef` (today-cell style and display slot). */
   const formingRenderRef = useRef(formingRender);
-  const candleAxisRef = useRef(candleAxis);
-  const liveBarPolicyRef = useRef(liveBarPolicy);
-  const deskChartRef = useRef(deskChart);
   const indicatorForTailRef = useRef(ind);
   const formingForTailRef = useRef(sessionFormingBar);
   useEffect(() => {
@@ -1012,7 +1043,7 @@ function DeskChartPanelImpl({
     (sample: DeskLiveSample) => {
       const series = candleRef.current;
       const vol = volumeRef.current;
-      if (!series || !vol) return;
+      if (!series || !vol) return false;
       if (timeframeRef.current === "D" && formingForTailRef.current?.kind === "own_feed_aggregate") {
         const forming = formingForTailRef.current;
         const tail = formingSocketTail(forming, formingTailHeldRef.current, sample, instrument.code);
@@ -1035,12 +1066,13 @@ function DeskChartPanelImpl({
               containerRef.current.dataset.deskFormingSocketVolume = String(tail.volume);
             }
             if (liveHeaderRef.current) {
-              liveHeaderRef.current.textContent = `시 ${presentation.price(tail.open)} · 고 ${presentation.price(tail.high)} · 저 ${presentation.price(tail.low)} · 종 ${presentation.price(tail.close)}`;
+              liveHeaderRef.current.textContent = deskOhlcHeaderText(tail, false, presentation.price);
               liveHeaderRef.current.dataset.deskChartLive = "true";
             }
+            return true;
           }
         }
-        if (forming?.kind === "own_feed_aggregate") return;
+        return false;
       }
       // The whole decision (policy/axis gate, all-session binding, bar plan,
       // merge, today-cell restyle) is the tested pure `deskLiveTickUpdate`.
@@ -1062,9 +1094,9 @@ function DeskChartPanelImpl({
         theme: themeRef.current,
         market: presentation.id,
       });
-      if (result.kind !== "update") return;
+      if (result.kind !== "update") return false;
       const { bar } = result;
-      liveBarRef.current = { src: rowsNow, bar };
+      liveBarRef.current = { src: rowsNow, bar, candle: result.candle };
       const scale = chartRef.current?.timeScale();
       const range = intradayRef.current ? scale?.getVisibleLogicalRange() : null;
       const previousTotal = totalBarsRef.current;
@@ -1099,6 +1131,7 @@ function DeskChartPanelImpl({
         liveHeaderRef.current.textContent = deskOhlcHeaderText(bar, isNoTradeRow(bar), presentation.price);
         liveHeaderRef.current.dataset.deskChartLive = "true";
       }
+      return true;
     },
     [instrument.code, presentation],
   );
@@ -1112,25 +1145,71 @@ function DeskChartPanelImpl({
    * `liveBarRef.src === rowsNow` 로 배열 identity 를 확인해, 폴이 새 배열을 주면
    * 누적을 서버 봉에서 자동으로 다시 시작한다.
    */
+  const busReplayRef = useRef<{
+    historyKey: string;
+    applied: WeakSet<DeskLiveTick>;
+    pending: DeskLiveTick | null;
+  } | null>(null);
+  const selectedTickCode = presentation.id === "kr"
+    ? normalizeDomesticStockCode(instrument.code)
+    : instrument.code.trim().toUpperCase();
+  const applyBusTick = useCallback((tick: DeskLiveTick) => {
+    const tickCode = presentation.id === "kr"
+      ? normalizeDomesticStockCode(tick.code)
+      : tick.code.trim().toUpperCase();
+    if (!tickCode || tickCode !== selectedTickCode) return;
+    if (busReplayRef.current?.historyKey !== historyKey) {
+      busReplayRef.current = { historyKey, applied: new WeakSet(), pending: null };
+    }
+    const replay = busReplayRef.current;
+    // The bus retains and returns the same published object. Include older
+    // deliveries still held by the bus/caller without retaining trade history.
+    if (replay.applied.has(tick)) return;
+    const applied = applyLiveSample({
+      price: tick.price,
+      batchOpen: tick.batchOpen,
+      high: tick.batchHigh,
+      low: tick.batchLow,
+      tsSec: Math.floor(tick.ts / 1000),
+      tradeVolume: tick.tradeVolume,
+      accVolume: tick.accVolume,
+      axis: tick.axis,
+      code: instrument.code,
+      tradeTs: tick.tradeTs,
+      priceBasis: tick.priceBasis,
+      requestGeneration: tick.requestGeneration,
+    });
+    if (applied) {
+      replay.applied.add(tick);
+      replay.pending = null;
+      return;
+    }
+    const waitingForBoundary =
+      (timeframeRef.current === "D" &&
+        (!formingForTailRef.current || formingForTailRef.current.kind === "own_feed_aggregate") &&
+        !formingTailKey(formingForTailRef.current)) ||
+      (presentation.id === "us" && intradayRef.current && !deskChartRef.current?.requestGeneration);
+    replay.pending = waitingForBoundary ? tick : null;
+  }, [applyLiveSample, historyKey, instrument.code, presentation.id, selectedTickCode]);
+
   useEffect(() => {
     if (!ticks) return;
-    return ticks.subscribe((tick) => {
-      applyLiveSample({
-        price: tick.price,
-        batchOpen: tick.batchOpen,
-        high: tick.batchHigh,
-        low: tick.batchLow,
-        tsSec: Math.floor(tick.ts / 1000),
-        tradeVolume: tick.tradeVolume,
-        accVolume: tick.accVolume,
-        axis: tick.axis,
-        code: tick.code,
-        tradeTs: tick.tradeTs,
-        priceBasis: tick.priceBasis,
-        requestGeneration: tick.requestGeneration,
-      });
-    });
-  }, [ticks, applyLiveSample]);
+    const unsubscribe = ticks.subscribe(applyBusTick);
+    const last = ticks.getLast();
+    if (last) applyBusTick(last);
+    return unsubscribe;
+  }, [ticks, applyBusTick]);
+
+  const formingReplayKey = timeframe === "D" ? formingTailKey(sessionFormingBar) : null;
+  const minuteReplayGeneration = liveBarPolicy === "desk_all_sessions" ? deskChart?.requestGeneration : null;
+  // Only retry a buffered tick that was rejected while its authority was
+  // absent. A fresh HTTP poll alone never replays a server-authority tick.
+  useEffect(() => {
+    if (!formingReplayKey && !minuteReplayGeneration) return;
+    const last = ticks?.getLast();
+    const replay = busReplayRef.current;
+    if (last && replay?.historyKey === historyKey && replay.pending === last) applyBusTick(last);
+  }, [ticks, historyKey, applyBusTick, formingReplayKey, minuteReplayGeneration]);
 
   /**
    * 폴백 입력 — 틱이 한 번도 오지 않은 소비자(목업 모드, 미장 폴 경로)용.
@@ -1260,24 +1339,37 @@ function DeskChartPanelImpl({
       : { kind: "skip" };
   const liveOk = readoutPlan.kind === "update";
   const last = formingRender.candles.at(-1) ?? serverLast;
+  const readoutSource = rows.find(row => row.time === last?.time);
+  const readoutText = deskOhlcHeaderText(last, isNoTradeRow(readoutSource), presentation.price);
   useEffect(() => {
-    const held = liveBarRef.current;
-    if (held?.src === rows && liveHeaderRef.current) {
-      const bar = held.bar;
-      liveHeaderRef.current.textContent = deskOhlcHeaderText(bar, isNoTradeRow(bar), presentation.price);
+    const header = liveHeaderRef.current;
+    if (!header) return;
+    const tail = formingTailHeldRef.current;
+    if (formingRender.slot.status === "appended" && tail && tail.formingTailKey === formingReplayKey) {
+      header.textContent = deskOhlcHeaderText(tail, false, presentation.price);
+      header.dataset.deskChartLive = "true";
+      return;
     }
+    const held = liveBarRef.current;
+    if (formingRender.slot.status !== "appended" && held?.src === (officialCandles ?? rows)) {
+      const bar = held.bar;
+      header.textContent = deskOhlcHeaderText(bar, isNoTradeRow(bar), presentation.price);
+      header.dataset.deskChartLive = "true";
+      return;
+    }
+    // React may leave the DOM alone when two successive API strings are equal.
+    if (header.textContent !== readoutText) header.textContent = readoutText;
+    delete header.dataset.deskChartLive;
   });
   const prev = rows[rows.length - 2] ?? serverLast;
   const chg = last?.close != null && prev ? last.close - prev.close : null;
   const readoutColor = chg == null ? TV.muted : chg >= 0 ? dirC.up : dirC.down;
-  const readoutSource = rows.find(row => row.time === last?.time);
   // U2: 일·주·월·년봉의 시/고/저/종은 공식 기간봉 그대로 두고(틱으로 덧칠하지 않는다),
   // 주기와 무관한 「현재가」를 별도 항목으로 함께 보여 준다 — 어느 주기에서도 같은 값.
   const periodPrice =
     ["D", "W", "M", "Y"].includes(timeframe) && livePrice != null && Number.isFinite(livePrice) && livePrice > 0
       ? livePrice
       : null;
-  const readoutBar = last;
   // R35-02: empty = nothing rendered. A today-cell slot without any official
   // row is drawn; the missing official history is its own notice.
   const { chartEmpty: staticChartEmpty, officialHistoryEmpty } = deskChartEmptyState(formingRender);
@@ -1426,7 +1518,7 @@ function DeskChartPanelImpl({
           </span>
           {/* 한 문자열로 렌더해야 라이브 textContent 갱신 뒤에도 React가 새 OHLC를 쓸 수 있다. */}
           <span key={historyKey} ref={liveHeaderRef} data-desk-chart-close="" style={{ fontSize: 12, color: readoutColor, fontVariantNumeric: "tabular-nums" }}>
-            {deskOhlcHeaderText(readoutBar, isNoTradeRow(readoutSource), presentation.price)}
+            {readoutText}
           </span>
           {periodPrice != null ? (
             <span data-desk-chart-current-price="" style={{ fontSize: 12, color: TV.text, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
