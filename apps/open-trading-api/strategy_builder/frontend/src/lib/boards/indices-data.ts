@@ -177,6 +177,7 @@ export type TileSnapshot = {
 const krIndexIDs = { "001": "kospi", "101": "kospi200", "301": "kosdaq" } as const;
 
 export type KRIndexLiveTick = {
+  event_kind: "snapshot" | "tick";
   upcode: keyof typeof krIndexIDs;
   index_id: (typeof krIndexIDs)[keyof typeof krIndexIDs];
   price: number;
@@ -189,17 +190,25 @@ export function parseKRIndexLiveTick(raw: unknown): KRIndexLiveTick | null {
   const row = asRecord(raw);
   const upcode = row?.upcode;
   if (!row || (upcode !== "001" && upcode !== "101" && upcode !== "301")) return null;
+  const event_kind = row.event_kind;
+  if (event_kind !== "snapshot" && event_kind !== "tick") return null;
   const price = toNumber(row.price);
   if (price === null || price <= 0) return null;
   const received_at = typeof row.received_at === "string" && Number.isFinite(Date.parse(row.received_at))
     ? row.received_at : undefined;
   return {
-    upcode, index_id: krIndexIDs[upcode], price,
+    event_kind, upcode, index_id: krIndexIDs[upcode], price,
     change: toNumber(row.change), change_pct: toNumber(row.change_pct), received_at,
   };
 }
 
 export function applyKRIndexLiveTick(prev: TileSnapshot | null, tick: KRIndexLiveTick): TileSnapshot {
+  if (tick.event_kind === "snapshot") {
+    return prev ?? {
+      price: tick.price, change: tick.change, changePct: tick.change_pct,
+      points: [], spark: [], dataAsOf: tick.received_at, quoteSource: "observed",
+    };
+  }
   const change = Number.isFinite(tick.change) ? tick.change : prev?.change ?? null;
   const changePct = Number.isFinite(tick.change_pct) ? tick.change_pct : prev?.changePct ?? null;
   if (prev?.price === tick.price && prev.change === change && prev.changePct === changePct

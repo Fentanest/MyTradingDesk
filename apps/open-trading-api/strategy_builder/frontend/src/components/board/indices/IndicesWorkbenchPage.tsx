@@ -276,15 +276,18 @@ export function IndicesWorkbenchPage() {
   useEffect(() => {
     let close: (() => void) | undefined;
     const onTick = (tick: KRIndexLiveTick) => {
-      const at = tick.received_at ? Date.parse(tick.received_at) : Date.now();
-      const last = liveArrival.current.get(tick.index_id);
-      if (last?.context === modeKey && (at < last.at || (tick.received_at && tick.received_at === last.receivedAt))) return;
-      liveArrival.current.set(tick.index_id, { context: modeKey, at, receivedAt: tick.received_at });
+      if (tick.event_kind === "tick") {
+        const last = liveArrival.current.get(tick.index_id);
+        if (last?.context === modeKey && last.receivedAt && tick.received_at
+          && (tick.received_at === last.receivedAt || Date.parse(tick.received_at) < Date.parse(last.receivedAt))) return;
+        liveArrival.current.set(tick.index_id, { context: modeKey, at: Date.now(), receivedAt: tick.received_at });
+      }
       setTiles((prev) => {
         const tile = prev[tick.index_id]?.context === modeKey ? prev[tick.index_id] : undefined;
         const snap = applyKRIndexLiveTick(tile?.snap ?? null, tick);
-        if (tile?.snap === snap && tile.source === "live") return prev;
-        return { ...prev, [tick.index_id]: { ...tile, snap, source: "live", context: modeKey } };
+        const source = snap.quoteSource === "observed" ? "observed" : "live";
+        if (tile?.snap === snap && (tick.event_kind === "snapshot" || tile.source === source)) return prev;
+        return { ...prev, [tick.index_id]: { ...tile, snap, source, context: modeKey } };
       });
     };
     const syncVisibility = () => {

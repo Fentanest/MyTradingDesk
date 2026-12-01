@@ -24,7 +24,7 @@ test("IJ_ updates exactly the three domestic tiles, preserving HTTP evidence and
   const overseasIDs = ["spx", "nasdaq", "dji"];
   const overseas = overseasIDs.map(id => tiles.get(id));
   for (const [upcode, id, price] of [["001", "kospi", 3821.25], ["101", "kospi200", 522.42], ["301", "kosdaq", 924.11]] as const) {
-    const tick = parseKRIndexLiveTick({ upcode, price, change: "-3.20", change_pct: "-0.08", received_at: receivedAt });
+    const tick = parseKRIndexLiveTick({ event_kind: "tick", upcode, price, change: "-3.20", change_pct: "-0.08", received_at: receivedAt });
     assert.ok(tick);
     assert.equal(tick.index_id, id);
     const previous = tiles.get(id)!;
@@ -37,7 +37,7 @@ test("IJ_ updates exactly the three domestic tiles, preserving HTTP evidence and
     assert.strictEqual(next.points, previous.points);
     assert.strictEqual(next.spark, previous.spark);
     assert.strictEqual(applyKRIndexLiveTick(next, tick), next);
-    const priceOnly = parseKRIndexLiveTick({ upcode, price, change: "", change_pct: "NaN" });
+    const priceOnly = parseKRIndexLiveTick({ event_kind: "tick", upcode, price, change: "", change_pct: "NaN" });
     assert.ok(priceOnly);
     assert.strictEqual(applyKRIndexLiveTick(next, priceOnly), next);
   }
@@ -45,11 +45,19 @@ test("IJ_ updates exactly the three domestic tiles, preserving HTTP evidence and
 });
 
 test("IJ_ requires a supported code and positive price, and never seeds a synthetic chart", () => {
-  for (const raw of [null, { upcode: "999", price: 100 }, { upcode: "001", price: 0 },
-    { upcode: "001", price: "-1" }, { upcode: "001", price: "NaN" }, { upcode: "301", price: Infinity }]) {
+  for (const raw of [
+    null,
+    { upcode: "001", price: 100 },
+    { event_kind: "other", upcode: "001", price: 100 },
+    { event_kind: "tick", upcode: "999", price: 100 },
+    { event_kind: "tick", upcode: "001", price: 0 },
+    { event_kind: "tick", upcode: "001", price: "-1" },
+    { event_kind: "tick", upcode: "001", price: "NaN" },
+    { event_kind: "tick", upcode: "301", price: Infinity },
+  ]) {
     assert.equal(parseKRIndexLiveTick(raw), null);
   }
-  const tick = parseKRIndexLiveTick({ upcode: "001", price: "3821.25", received_at: receivedAt });
+  const tick = parseKRIndexLiveTick({ event_kind: "tick", upcode: "001", price: "3821.25", received_at: receivedAt });
   assert.ok(tick);
   const seeded = applyKRIndexLiveTick(null, tick);
   assert.equal(seeded.price, 3821.25);
@@ -58,6 +66,28 @@ test("IJ_ requires a supported code and positive price, and never seeds a synthe
   assert.deepEqual(seeded.points, []);
   assert.deepEqual(seeded.spark, []);
   assert.equal(applyKRIndexLiveTick(null, { ...tick, received_at: undefined }).dataAsOf, undefined);
+});
+
+test("an old Redis snapshot only seeds an observed tile, and a tick makes it live", () => {
+  const snapshot = parseKRIndexLiveTick({
+    event_kind: "snapshot", upcode: "001", price: "3810.50", received_at: "2026-11-30T06:30:00Z",
+  });
+  const tick = parseKRIndexLiveTick({ event_kind: "tick", upcode: "001", price: "3821.25", received_at: receivedAt });
+  assert.ok(snapshot);
+  assert.ok(tick);
+  assert.equal(snapshot.event_kind, "snapshot");
+  assert.equal(tick.event_kind, "tick");
+  assert.strictEqual(applyKRIndexLiveTick(httpTile, snapshot), httpTile);
+  const observed = applyKRIndexLiveTick(null, snapshot);
+  assert.deepEqual(observed, {
+    price: 3810.5, change: null, changePct: null, dataAsOf: "2026-11-30T06:30:00Z",
+    quoteSource: "observed", points: [], spark: [],
+  });
+  const live = applyKRIndexLiveTick(observed, tick);
+  assert.equal(live.price, 3821.25);
+  assert.equal(live.quoteSource, "live");
+  assert.equal(live.freshness, "fresh");
+  assert.strictEqual(applyKRIndexLiveTick(live, snapshot), live);
 });
 
 test("opening, errors and reconnect preserve the last observation until a valid index event", t => {
@@ -114,9 +144,10 @@ test("opening, errors and reconnect preserve the last observation until a valid 
     const next = sources[1];
     next.onopen?.();
     next.onIndex?.({ data: "broken" });
-    next.onIndex?.({ data: '{"upcode":"001","price":0}' });
+    next.onIndex?.({ data: '{"event_kind":"tick","upcode":"001","price":0}' });
+    next.onIndex?.({ data: '{"event_kind":"snapshot","upcode":"001","price":3810.50}' });
     assert.strictEqual(current, httpTile);
-    next.onIndex?.({ data: '{"upcode":"001","price":3821.25}' });
+    next.onIndex?.({ data: '{"event_kind":"tick","upcode":"001","price":3821.25}' });
     assert.equal(current.price, 3821.25);
     assert.equal(current.dataAsOf, httpTile.dataAsOf);
     assert.strictEqual(current.points, httpTile.points);
