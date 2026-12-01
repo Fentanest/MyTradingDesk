@@ -116,6 +116,9 @@ func privateHistoryCacheKIS(d *Deps) fiber.Handler {
 			if errors.Is(context.Cause(callContext), historyPageExpired) {
 				return historyPageExpiry(c, string(pageDeadline[0]))
 			}
+			if entry != nil && entry.ctx.Err() != nil {
+				return errJSON(c, fiber.StatusRequestTimeout, "minute request ended")
+			}
 			return errJSON(c, fiber.StatusServiceUnavailable, "KIS history query failed")
 		}
 		payload, err := parseKISBody(raw)
