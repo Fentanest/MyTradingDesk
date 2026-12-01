@@ -3,7 +3,7 @@
  *
  * U9: chart points are numeric epoch seconds; no current-day prefix is
  * asserted by legacy store DTOs. Domestic current-prefix authority is explicit.
- * 국내 대표지수 카드·목록 현재값은 KIS root quote, 당일 점과 기간
+ * 국내 대표지수 시세는 LS IJ_와 KIS root quote, 당일 점과 기간
  * 차트는 core history-cache를 쓴다. 업종 가격은 한투 FHPUP02140000의
  * 시장·소속 구분 응답을 사용한다. 표시 전용 봉은 자동 계산용 배열과 분리한다.
  */
@@ -12,8 +12,8 @@ import {
   domesticStockQuote,
   type GeneratedApiEnvelope,
 } from "@/lib/api/generated";
-import { apiGet, screenText } from "@/lib/api/client";
-import { registerWebSessionCache, webSessionChain } from "@/lib/api/web-session";
+import { apiGet, buildApiUrl, screenText } from "@/lib/api/client";
+import { registerWebSessionCache, reportWebSessionSuspect, webSessionChain, webSessionEnded } from "@/lib/api/web-session";
 import { IndexSeriesUnavailable, IndexDataError, dataError, dateEpoch, domesticDateRange, domesticMinuteEpoch, epochSeconds, marketDate, normalizeTimeline, type IndexChartPoint } from "./index-series";
 export type { IndexChartPoint } from "./index-series";
 
@@ -173,6 +173,97 @@ export type TileSnapshot = {
   chartFreshness?: "fresh" | "stale" | "unavailable";
   chartStaleReason?: string;
 };
+
+const krIndexIDs = { "001": "kospi", "101": "kospi200", "301": "kosdaq" } as const;
+
+export type KRIndexLiveTick = {
+  upcode: keyof typeof krIndexIDs;
+  index_id: (typeof krIndexIDs)[keyof typeof krIndexIDs];
+  price: number;
+  change: number | null;
+  change_pct: number | null;
+  received_at?: string;
+};
+
+export function parseKRIndexLiveTick(raw: unknown): KRIndexLiveTick | null {
+  const row = asRecord(raw);
+  const upcode = row?.upcode;
+  if (!row || (upcode !== "001" && upcode !== "101" && upcode !== "301")) return null;
+  const price = toNumber(row.price);
+  if (price === null || price <= 0) return null;
+  const received_at = typeof row.received_at === "string" && Number.isFinite(Date.parse(row.received_at))
+    ? row.received_at : undefined;
+  return {
+    upcode, index_id: krIndexIDs[upcode], price,
+    change: toNumber(row.change), change_pct: toNumber(row.change_pct), received_at,
+  };
+}
+
+export function applyKRIndexLiveTick(prev: TileSnapshot | null, tick: KRIndexLiveTick): TileSnapshot {
+  const change = Number.isFinite(tick.change) ? tick.change : prev?.change ?? null;
+  const changePct = Number.isFinite(tick.change_pct) ? tick.change_pct : prev?.changePct ?? null;
+  if (prev?.price === tick.price && prev.change === change && prev.changePct === changePct
+    && prev.quoteSource === "live" && prev.freshness === "fresh"
+    && prev.staleReason === undefined && prev.unavailableReason === undefined) return prev;
+  return {
+    ...(prev ?? { points: [], spark: [], dataAsOf: tick.received_at }),
+    price: tick.price, change, changePct,
+    quoteSource: "live", freshness: "fresh", staleReason: undefined, unavailableReason: undefined,
+  };
+}
+
+export function realtimeKRIndexStreamUrl(upcodes?: string[]): string {
+  const path = "/api/markets/realtime/index-stream";
+  const query = upcodes?.length ? new URLSearchParams({ upcodes: upcodes.join(",") }) : null;
+  return buildApiUrl(query ? `${path}?${query}` : path);
+}
+
+export function openKRIndexStream(
+  onTick: (tick: KRIndexLiveTick) => void,
+  opts?: { upcodes?: string[] },
+): () => void {
+  if (typeof EventSource === "undefined" || webSessionEnded()) return () => {};
+
+  let source: EventSource | undefined;
+  let retryTimer: number | undefined;
+  let backoffMs = 1_000;
+  let closed = false;
+
+  const connect = () => {
+    if (closed || webSessionEnded()) return;
+    const connection = new EventSource(realtimeKRIndexStreamUrl(opts?.upcodes), { withCredentials: true });
+    source = connection;
+    connection.addEventListener("index", (event: MessageEvent<string>) => {
+      if (closed || source !== connection) return;
+      let raw: unknown;
+      try {
+        raw = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      const tick = parseKRIndexLiveTick(raw);
+      if (!tick) return;
+      backoffMs = 1_000;
+      onTick(tick);
+    });
+    connection.onerror = () => {
+      if (closed || source !== connection) return;
+      reportWebSessionSuspect();
+      if (connection.readyState !== EventSource.CLOSED) return;
+      connection.close();
+      source = undefined;
+      retryTimer = window.setTimeout(connect, backoffMs);
+      backoffMs = Math.min(backoffMs * 2, 30_000);
+    };
+  };
+
+  connect();
+  return () => {
+    closed = true;
+    source?.close();
+    if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+  };
+}
 
 export type IndexTimeframe = "intraday" | "D" | "W" | "M" | "Y";
 

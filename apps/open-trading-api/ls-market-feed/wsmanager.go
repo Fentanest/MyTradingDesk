@@ -1510,14 +1510,25 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 		return s.handleKISEntryFrame(ctx, trCd, body, now)
 	}
 	if trCd == indexObservationTR {
+		var counted bool
 		if s.indexObservations != nil {
 			session := SessionState{CalendarState: "Unknown", KrxPhase: KrxClosed, Label: "세션 확인 불가"}
 			if s.domesticSession != nil {
 				session = s.domesticSession()
 			}
-			if s.indexObservations.RecordFrame(generation, header, body, session, now) {
-				s.indexticks.Add(1)
+			counted = s.indexObservations.RecordFrame(generation, header, body, session, now)
+		}
+		if s.system && !s.isKIS() && s.bus != nil {
+			if snap, ok := normalizeKRIndex(header, body, now); ok {
+				if err := s.bus.publishKRIndex(ctx, snap); err != nil {
+					s.publishErrs.Add(1)
+				} else {
+					counted = true
+				}
 			}
+		}
+		if counted {
+			s.indexticks.Add(1)
 		}
 		return nil
 	}

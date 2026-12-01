@@ -32,6 +32,7 @@ func RegisterMarketRedis(g fiber.Router, d *Deps) {
 	g.Get("/daily-candles/:code", marketDailyLiveCandles(d))
 	g.Get("/after-display/protocol", marketAfterDisplayProtocol())
 	g.Get("/stream", marketRedisStream(d))
+	g.Get("/index-stream", marketRedisIndexStream(d))
 	g.Get("/orderbook", marketRedisOrderbook(d))
 	g.Get("/orderbook-stream", marketRedisOrderbookStream(d))
 	g.Get("/auction-indication", marketAuctionIndication(d))
