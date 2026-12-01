@@ -39,6 +39,17 @@ type chartObservationRevision struct {
 	CoreEpoch uint64 `json:"core_epoch"`
 	Serial    uint64 `json:"serial"`
 }
+
+// windowObservationRevision is the N22 after_window_source_v1 identity of one whole-window
+// observation (docs/after-window-observation-contract.md). Counter is a uint64 decimal string.
+type windowObservationRevision struct {
+	Contract    string `json:"contract"`
+	Lineage     string `json:"lineage"`
+	Window      string `json:"window"`
+	View        string `json:"view"`
+	Counter     string `json:"counter"`
+	Fingerprint string `json:"fingerprint"`
+}
 type chartCacheResponse struct {
 	staleDailyThrough int64             // Unrefreshed tail may still display its price, but is not prior-close evidence.
 	CacheObservedAt   *string           `json:"cache_observed_at,omitempty"`
@@ -57,6 +68,8 @@ type chartCacheResponse struct {
 	// ObservationRevision: monotonic adoption order issued by core inside the coordinate
 	// owner permit when this call adopted at least one received bar into the window.
 	ObservationRevision *chartObservationRevision `json:"observation_revision,omitempty"`
+	// WindowObservation: N22 identity of the whole after-hours window, only on a verified answer.
+	WindowObservation *windowObservationRevision `json:"window_observation,omitempty"`
 	// Internal diagnostic, separate from the history reason used in display notes.
 	ObservationRevisionError string `json:"observation_revision_error,omitempty"`
 	// Bars this call received from the provider (stored bars served back are not

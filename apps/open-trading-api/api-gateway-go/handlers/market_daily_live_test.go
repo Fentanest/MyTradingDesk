@@ -29,8 +29,7 @@ func TestDailyLiveRangeReturnsOfficialBarsWhenAftermarketStalls(t *testing.T) {
 	budget := dailyU9PerDateBudget
 	dailyU9PerDateBudget = 1500 * time.Millisecond
 	t.Cleanup(func() {
-		dailyU9PerDateBudget = budget
-		for i := 0; i < 200; i++ { // let the stalled acquisition worker end
+		for i := 0; i < 200; i++ { // let the stalled acquisition worker end (it reads the budget)
 			dailyU9Store.Lock()
 			n := len(dailyU9Store.running)
 			dailyU9Store.Unlock()
@@ -39,6 +38,7 @@ func TestDailyLiveRangeReturnsOfficialBarsWhenAftermarketStalls(t *testing.T) {
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
+		dailyU9PerDateBudget = budget
 		resetDailyU9Store()
 	})
 	httpClientFactory = func(timeout time.Duration) *http.Client {
@@ -98,7 +98,7 @@ func TestDailyLiveRangeReturnsOfficialBarsWhenAftermarketStalls(t *testing.T) {
 	}
 	// Dates not acquired yet are reported as their own state, not as a blanket failure.
 	if display := out.Candles[0].DailyDisplay; display == nil || display.Reason != "미확보(불러오는 중)" || display.AfterClose != nil ||
-		out.Support.State != "unavailable" || out.Support.Reason != "data_unavailable" {
+		out.Support.State != "unavailable" || out.Support.Reason != "pending" {
 		t.Fatalf("unavailable overlay was promoted: %+v", out)
 	}
 	callsMu.Lock()

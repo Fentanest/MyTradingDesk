@@ -528,6 +528,9 @@ export function DeskOrderbookMetaStrip({
 }
 
 /* ── 호가창 ────────────────────────────────────────────────────────────── */
+/** 호가 카드 폭(~280px)보다 긴 마감 호가·실패·오래된 호가 배지는 카드 안에서 줄바꿈한다(카드 overflow:hidden 에 잘리지 않게). */
+const ORDERBOOK_BADGE_FIT = { maxWidth: "100%", minWidth: 0, whiteSpace: "normal", overflowWrap: "anywhere" } as const;
+
 function DeskOrderBookImpl({
   presentation, asks, bids, lastPrice, meta, auction, retainedBookAfterFailure = false, onSelectPrice, status = DESK_SLOT_PENDING,
 }: {
@@ -558,17 +561,17 @@ function DeskOrderBookImpl({
   return (
     <div className="ds-card ds-card--flush">
       <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)", flexWrap: "wrap" }}>
-        <div className="ds-row" style={{ flex: "0 0 auto" }}>
+        <div className="ds-row" data-desk-orderbook-badges="" style={{ flex: "1 1 auto", minWidth: 0, maxWidth: "100%", flexWrap: "wrap" }}>
           <span className="ds-data-lg" style={{ fontWeight: 600 }}>호가</span>
           {/* 배지는 데이터 상태다. 하트비트만 살아 있으면 수신 멎음으로 표시한다. */}
           {!meta ? (
-            <span className={`ds-badge ds-direction-info ${status.phase === "failed" ? "ds-badge--down" : "ds-badge--muted"}`}>
+            <span style={ORDERBOOK_BADGE_FIT} className={`ds-badge ds-direction-info ${status.phase === "failed" ? "ds-badge--down" : "ds-badge--muted"}`}>
               {status.phase === "pending" ? "연결 대기" : status.phase === "failed" ? "조회 실패" : "미제공"}
             </span>
           ) : retainedBookAfterFailure || meta.queryFailed ? (
-            <span className="ds-badge ds-direction-info ds-badge--down" data-desk-orderbook-source={meta.dataState === "stalled" ? "stalled" : "stale"}>{meta.error ? deskUserReason(meta.error) : meta.dataState === "stalled" ? "호가 수신 멎음 · 보조 조회 실패" : "조회 실패 · 이전 호가"}</span>
+            <span style={ORDERBOOK_BADGE_FIT} className="ds-badge ds-direction-info ds-badge--down" data-desk-orderbook-source={meta.dataState === "stalled" ? "stalled" : "stale"}>{meta.error ? deskUserReason(meta.error) : meta.dataState === "stalled" ? "호가 수신 멎음 · 보조 조회 실패" : "조회 실패 · 이전 호가"}</span>
           ) : meta.closingBook ? (
-            <span className="ds-badge ds-badge--muted" data-desk-orderbook-source="rest-fallback">
+            <span style={ORDERBOOK_BADGE_FIT} className="ds-badge ds-badge--muted" data-desk-orderbook-source="rest-fallback">
               {closingBookLabel} · {meta.syncedAt}
             </span>
           ) : meta.origin === "sample" ? (
@@ -576,7 +579,7 @@ function DeskOrderBookImpl({
           ) : (
             <span
               className={`ds-badge ds-direction-info ${meta.connected ? "ds-badge--up" : "ds-badge--muted"}`}
-              style={{ flexShrink: 0, whiteSpace: "nowrap" }}
+              style={ORDERBOOK_BADGE_FIT}
               data-desk-orderbook-source={meta.dataState === "live" || meta.connected && !meta.displayOnly ? "stream" : meta.dataState === "stalled" ? "stalled" : "rest-fallback"}
               title={meta.error ? deskUserReason(meta.error) : `${meta.sessionLabel ?? ""} · ${meta.source === "feed_snapshot" ? "마지막 관측" : "호가 조회"} · ${meta.syncedAt}`}
             >
@@ -584,10 +587,10 @@ function DeskOrderBookImpl({
             </span>
           )}
           {meta?.closingBook && (retainedBookAfterFailure || meta.queryFailed) && (
-            <span className="ds-badge ds-badge--muted">{closingBookLabel} · {meta.syncedAt}</span>
+            <span style={ORDERBOOK_BADGE_FIT} className="ds-badge ds-badge--muted">{closingBookLabel} · {meta.syncedAt}</span>
           )}
           {meta && !meta.closingBook && !(meta.connected && !meta.displayOnly) && isOldBookDate(meta.syncedAt) && (
-            <span className="ds-badge ds-badge--warning" data-desk-orderbook-old="" title={`마지막으로 받은 호가는 ${meta.syncedAt} 기준입니다`}>
+            <span style={ORDERBOOK_BADGE_FIT} className="ds-badge ds-badge--warning" data-desk-orderbook-old="" title={`마지막으로 받은 호가는 ${meta.syncedAt} 기준입니다`}>
               오래된 호가 · {meta.syncedAt.slice(0, 14)}
             </span>
           )}
