@@ -26,6 +26,8 @@
 > **라이브 재검증 (2026-10-03, Gemini 조사):** canonical `https://openapi.tossinvest.com/openapi-docs/latest/openapi.json`의 `info.version`은 **1.2.19**로 판올림됐다. 경로 33개·스키마 90개 인벤토리는 유지되며, 조건주문 수정 `POST /api/v1/conditional-orders/{conditionalOrderId}/modify`의 description에 필수 전달 파라미터(`type`·`quantity`·`orderType`·`expireDate`·`first`/`second`)가 명시되었고, `POST /oauth2/token`의 400 에러 응답 및 4개 구체적 에러 예제가 보강되었다. `asyncapi.json`은 41,523바이트로 SHA-256 동일. 상세는 [`broker-api-changes-20261003-ko.md`](./broker-api-changes-20261003-ko.md) 참조.
 >
 > **라이브 재검증 (2026-11-11, Gemini 조사):** canonical `https://openapi.tossinvest.com/openapi-docs/latest/openapi.json`의 `info.version`은 **1.2.28**로 대폭 판올림되었다. **경로 40개(+7개 신설)**·**스키마 109개(+19개 신설)**로 확장되었다. 신설 엔드포인트는 섹터 정보/구성종목 3종(`/api/v1/sectors`, `/api/v1/sectors/{sectorCode}`, `/api/v1/sectors/{sectorCode}/stocks`), 섹터 랭킹 2종(`/api/v1/sectors/rankings/fluctuation-rate`, `/api/v1/sectors/rankings/market-capitalization`), 투자자별 매매동향 랭킹(`/api/v1/rankings/investor-trading`), 그리고 입출금/환전/수수료 등 계좌 거래내역 조회(`/api/v1/transactions`, 계좌헤더 필수)이다. 신규 논리 태그는 `Sector`, `Sector Ranking`, `Transaction` 3종이 추가되었고, 유량제어 그룹도 `TRANSACTION`(10 TPS), `SECTOR`(10 TPS), `SECTOR_RANKING`(10 TPS) 3종이 신설되어 총 21개 그룹으로 확대되었다. `asyncapi.json` 역시 **v1.2.3**으로 판올림되며 신규 채널 `realtime-conditional-order`(실시간 조건주문 접수·감시·발주·취소 이벤트 스트리밍)가 추가되었다. 상세는 [`broker-api-changes-20261111-ko.md`](./broker-api-changes-20261111-ko.md) 참조.
+>
+> **라이브 재검증 (2026-12-01, Hydrogen 조사):** `openapi.json`의 `info.version`이 **1.2.31**로 갱신되었다(경로 40개·스키마 109개·`asyncapi.json` v1.2.3 유지). `OrderCreateRequest.timeInForce` `DAY` 만료 기준(미국 주식 애프터마켓 종료까지, 국내 주식 늦어도 애프터마켓 종료 후 취소·정규장 체결 시장에 따라 정규장 종료 후 취소 가능)이 상세화되었고, 조건주문 상세/수정 409 `already-processing` 및 일반주문 정정 409 `opposite-pending-order-exists` 예시가 추가되었다. `overview.md` 409 `already-processing` 설명과 `faq.md`의 `409 opposite-pending-order-exists`(국내 한정 문구 제거)·`422 investor-exchange-not-integrated` FAQ 항목도 보강되었다. 상세는 [`broker-api-changes-20261201-ko.md`](./broker-api-changes-20261201-ko.md) 참조.
 
 이 문서의 목적은 마케팅 설명을 반복하는 것이 아니라, spec 에서 확인된 실제 전송 모델·리소스 버킷·엔드포인트 인벤토리·enum·에러모델을 구조적으로 고정해 두는 데 있습니다.
 
@@ -36,7 +38,7 @@
 | 항목 | 값 | 비고 |
 | --- | ---: | --- |
 | OpenAPI 버전 | 3.1.0 (REST) / 3.0.0 (AsyncAPI v1.2.3) | server-owned canonical spec |
-| spec 버전 | 1.2.28 | `info.version` (2026-11-11 포털 라이브 검증; 구 1.2.19) |
+| spec 버전 | 1.2.31 | `info.version` (2026-12-01 포털 라이브 검증; 구 1.2.28) |
 | 엔드포인트(경로) 수 | 40 | REST 40개 + WebSocket 1개 |
 | 논리 태그(API 그룹) 수 | 16 | 구 13 + Sector · Sector Ranking · Transaction (2026-11-11) |
 | 컴포넌트 스키마 수 | 109 | request/response/enum 포함 (구 90 → 현행 109) |
@@ -378,7 +380,7 @@ per-client, per-API-group, **초당 요청 수(TPS)** 기준.
   | `orderType` | `LIMIT`(지정가) / `MARKET`(시장가) |
   | `quantity` | 주 단위 수량. 기본은 양의 정수만. *(정정 2026-08-10 포털 라이브 검증: "소수점 불가" 는 낡음 —)* **소수점 수량은 US `MARKET`+`SELL` 조합에만 허용**(소수점 6자리까지, 초과 시 `400 fractional-quantity-scale-exceeded`; 그 외 매수/지정가/국내 소수점은 `400 invalid-request`). 소수점 매도는 **정규장 시작~정규장 종료 1시간 전까지만 접수**(그 외 `422 fractional-quantity-outside-regular-hours`, `data` 에 `regularHours`/`orderableHours`). 소수점 매수는 (B) `orderAmount` 사용 |
   | `price` | `LIMIT` 일 때 필수, `MARKET` 일 때 전달 불가. KR=정수(호가 단위 준수, 위반 시 `400` + `data` 에 올바른 단위), US=$1 미만 소수 4자리·$1 이상 2자리(초과 자릿수 절삭 — 2026-08-10 검증) |
-  | `timeInForce` | `DAY`(기본, 당일 — 정규장 종료까지 미체결분 자동 취소) / `CLS`(장 마감 At-the-Close, **US + LIMIT 조합만**) — `LIMIT`+`CLS`=LOC. **`OPG`(At-the-Opening)는 `Order` 응답 enum 에는 있으나 spec 이 "현재는 지원하지 않습니다" 라고 명시**(요청 enum 은 `DAY`/`CLS` 뿐, 2026-08-10 포털 라이브 검증) |
+  | `timeInForce` | `DAY`(기본, 당일 — 해당 거래일 장 종료 후 자동 취소: v1.2.31에서 US는 애프터마켓 종료까지, KR은 늦어도 애프터마켓 종료 후 취소되나 정규장 접수분은 체결 시장에 따라 정규장 종료 후 취소 가능으로 상세화) / `CLS`(장 마감 At-the-Close, **US + LIMIT 조합만**) — `LIMIT`+`CLS`=LOC. `OPG`(At-the-Opening, 국내 시가단일가, LIMIT/MARKET 모두 지원) |
   | `confirmHighValueOrder` | 기본 false. **1억원 이상 주문 시 true 아니면 `400 confirm-high-value-required`** |
   | `clientOrderId` | 멱등성 키(선택, 최대 36자, `[a-zA-Z0-9\-_]`). 동일 값 재요청 시 이전 결과 재반환. **10분간 유효**. 서버 자동생성 안 함 |
 
@@ -599,3 +601,16 @@ per-client, per-API-group, **초당 요청 수(TPS)** 기준.
 - `SECTOR`: 초당 10회 (`/api/v1/sectors/**`)
 - `SECTOR_RANKING`: 초당 10회 (`/api/v1/sectors/rankings/**`)
 - *(참고: `STOCK_ALL`은 초당 1회 명시)*
+
+## 12. OpenAPI v1.2.31 업데이트 (2026-12-01 전수 대조 반영)
+
+2026-12-01 공식 스펙(`openapi.json` v1.2.31, `asyncapi.json` v1.2.3, `overview.md`, `faq.md`) 재대조 결과 엔드포인트(40개)·스키마(109개)·웹소켓 채널 수 변경은 없으나 주문/에러 명세가 아래와 같이 보강되었다.
+1. **`OrderCreateRequest.timeInForce` (`DAY` 만료 기준 상세화):**
+   - 미국 주식: 데이마켓 접수분을 포함해 같은 거래일의 **애프터마켓 종료까지** 유효.
+   - 국내 주식: **늦어도 애프터마켓 종료 후** 취소되며, 정규장 접수분은 체결 시장에 따라 정규장 종료 후 취소될 수 있음.
+2. **409 충돌 예시 보강:**
+   - `GET /api/v1/conditional-orders/{conditionalOrderId}` 및 `POST /api/v1/conditional-orders/{conditionalOrderId}/modify`: `409 already-processing` (`retryAfterSeconds: 1`) 예시 추가. (`overview.md`에도 조건주문 상태 동시 변경 사유 추가)
+   - `POST /api/v1/orders/{orderId}/modify`: `409 opposite-pending-order-exists` 예시 추가.
+3. **`faq.md` 주문/거절 안내 갱신:**
+   - `409 opposite-pending-order-exists` 안내에서 "국내 주식에만 적용" 제한 문구가 제거됨.
+   - `422 investor-exchange-not-integrated` FAQ 항목 신설(국내주식 주문·정정은 계좌 투자자지시 거래소가 통합(SOR)일 때만 접수).
