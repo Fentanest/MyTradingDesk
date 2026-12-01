@@ -393,8 +393,31 @@ func TestAUGateAxisConfirmationFollowsACKFrameAndSocket(t *testing.T) {
 	if _, _, err := s.decodeKIS([]byte("0|H0UNVIC0|001|20261005^005930^fixture^1^Y^000000^170500^1^70000^69000^1^69000^1^1^2^N")); err != nil {
 		t.Fatalf("통합 VI 16-field layout: %v", err)
 	}
-	if _, _, err := s.decodeKIS([]byte("0|H0UNMKO0|001|N^^112^^^^00^N^N^1")); err == nil {
-		t.Fatal("통합 MKO record without a code was attributed to a market")
+	frames, _, err := s.decodeKIS([]byte("0|H0UNMKO0|001|N^^112^^^^00^N^N^1"))
+	if err != nil || len(frames) != 1 {
+		t.Fatalf("통합 MKO decode got %d frames: %v", len(frames), err)
+	}
+	frame := frames[0]
+	wantFields := map[string]string{
+		"TRHT_YN": "N", "MKOP_CLS_CODE": "112", "ISCD_STAT_CLS_CODE": "00",
+		"VI_CLS_CODE": "N", "OVTM_VI_CLS_CODE": "N", "EXCH_CLS_CODE": "1",
+	}
+	for name, want := range wantFields {
+		if value := frame.body[name]; value != want {
+			t.Errorf("통합 MKO %s = %q, want %q", name, value, want)
+		}
+	}
+	if _, exists := frame.body["MKSC_SHRN_ISCD"]; exists {
+		t.Fatal("통합 MKO contains a stock code field")
+	}
+	if err := s.handleFrame(context.Background(), 0, nil, frame.trCd, frame.header, frame.body, now); err != nil {
+		t.Fatal(err)
+	}
+	got = status()
+	for _, market := range []string{"unified:kospi", "unified:kosdaq"} {
+		if c := got.Markets[market]; c.State != "unconfirmed" {
+			t.Errorf("통합 MKO %s confirmation = %+v, want unconfirmed", market, c)
+		}
 	}
 	ack(s, "H0UNVIC0", "20261005", "1", "OPSP0008")
 	if c := status().VI["unified"]; confirmed(c) || c.Reason != "registration_refused:OPSP0008" {
@@ -424,5 +447,65 @@ func TestAUGateAxisConfirmationFollowsACKFrameAndSocket(t *testing.T) {
 	other.connected.Store(false)
 	if confirmed(status().VI["krx"]) {
 		t.Fatal("disconnected session's confirmation survived")
+	}
+}
+
+func TestKISUnifiedMarketOperationBatch(t *testing.T) {
+	frames, err := decodeKISEntryData("H0UNMKO0", "002", "N^^112^^^^00^N^N^1^Y^halt^164^311^1^2^55^Y^N^2")
+	if err != nil || len(frames) != 2 {
+		t.Fatalf("통합 MKO batch got %d frames: %v", len(frames), err)
+	}
+	want := []map[string]any{
+		{
+			"TRHT_YN": "N", "TR_SUSP_REAS_CNTT": "", "MKOP_CLS_CODE": "112",
+			"ANTC_MKOP_CLS_CODE": "", "MRKT_TRTM_CLS_CODE": "", "DIVI_APP_CLS_CODE": "",
+			"ISCD_STAT_CLS_CODE": "00", "VI_CLS_CODE": "N", "OVTM_VI_CLS_CODE": "N", "EXCH_CLS_CODE": "1",
+		},
+		{
+			"TRHT_YN": "Y", "TR_SUSP_REAS_CNTT": "halt", "MKOP_CLS_CODE": "164",
+			"ANTC_MKOP_CLS_CODE": "311", "MRKT_TRTM_CLS_CODE": "1", "DIVI_APP_CLS_CODE": "2",
+			"ISCD_STAT_CLS_CODE": "55", "VI_CLS_CODE": "Y", "OVTM_VI_CLS_CODE": "N", "EXCH_CLS_CODE": "2",
+		},
+	}
+	for i, frame := range frames {
+		if !reflect.DeepEqual(frame.body, want[i]) {
+			t.Errorf("통합 MKO batch record %d = %#v, want %#v", i+1, frame.body, want[i])
+		}
+	}
+}
+
+func TestKISMarketOperationRejectsInvalidRecords(t *testing.T) {
+	for _, tc := range []struct {
+		name, tr, count, payload string
+	}{
+		{"unified_invalid_flag_in_batch", "H0UNMKO0", "002", "N^^112^^^^00^N^N^1^005930^^112^^^^00^N^N^1"},
+		{"unified_truncated", "H0UNMKO0", "001", "N^^112^^^^00^N^N"},
+		{"unified_extra_column", "H0UNMKO0", "001", "N^^112^^^^00^N^N^1^extra"},
+		{"unified_stock_code_column", "H0UNMKO0", "001", "005930^N^^112^^^^00^N^N^1"},
+		{"nxt_truncated", "H0NXMKO0", "001", "396300^N^(null)^^311^^^55^N^N"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			frames, err := decodeKISEntryData(tc.tr, tc.count, tc.payload)
+			if err == nil || len(frames) != 0 {
+				t.Fatalf("got %d frames and error %v, want complete rejection", len(frames), err)
+			}
+		})
+	}
+}
+
+func TestKISKRXMarketOperationB37(t *testing.T) {
+	s := &Shard{}
+	frames, _, err := s.decodeKIS([]byte("0|H0STMKO0|001|396300^N^(null)^^311^^^55^N^N"))
+	if err != nil || len(frames) != 1 {
+		t.Fatalf("KRX MKO B37 decode got %d frames: %v", len(frames), err)
+	}
+	want := map[string]any{
+		"MKSC_SHRN_ISCD": "396300", "TRHT_YN": "N", "TR_SUSP_REAS_CNTT": "(null)",
+		"MKOP_CLS_CODE": "", "ANTC_MKOP_CLS_CODE": "311", "MRKT_TRTM_CLS_CODE": "",
+		"DIVI_APP_CLS_CODE": "", "ISCD_STAT_CLS_CODE": "55", "VI_CLS_CODE": "N",
+		"OVTM_VI_CLS_CODE": "N", "EXCH_CLS_CODE": "",
+	}
+	if got := frames[0].body; !reflect.DeepEqual(got, want) {
+		t.Errorf("KRX MKO B37 = %#v, want %#v", got, want)
 	}
 }
