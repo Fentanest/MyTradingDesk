@@ -38,7 +38,7 @@ func marketInvestorFlow(d *Deps) fiber.Handler {
 			cacheTTL = investorFlowOffHoursTTL
 		}
 		return serveCachedMarket(c, cacheKey, cacheTTL, investorFlowCacheStaleTTL, func() (fiber.Map, string, error) {
-			return buildInvestorFlowPayload(d, c, code, market, scope)
+			return buildInvestorFlowPayload(d, c, strings.Clone(code), strings.Clone(market), scope)
 		})
 	}
 }

@@ -90,12 +90,12 @@ func RegisterSymbols(g fiber.Router, d *Deps) {
 		}
 
 		url := strings.TrimRight(d.RustEngine, "/") + "/api/symbols/collect"
-		req, err := http.NewRequest(fiber.MethodPost, url, bytes.NewReader(c.Body()))
+		req, err := http.NewRequest(fiber.MethodPost, url, bytes.NewReader(bytes.Clone(c.Body())))
 		if err != nil {
 			return errJSON(c, fiber.StatusBadGateway, err.Error())
 		}
 		if contentType := c.Get(fiber.HeaderContentType); contentType != "" {
-			req.Header.Set(fiber.HeaderContentType, contentType)
+			req.Header.Set(fiber.HeaderContentType, strings.Clone(contentType))
 		}
 
 		resp, err := http.DefaultClient.Do(req)

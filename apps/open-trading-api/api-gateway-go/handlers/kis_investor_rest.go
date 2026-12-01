@@ -8,10 +8,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/gofiber/fiber/v2"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/gofiber/fiber/v2"
 )
 
 type kisRestColumn struct {
@@ -124,6 +126,10 @@ func marketKISRestBox(d *Deps) fiber.Handler {
 		query, err := kisRestQuery(name, c.Query("code"), exchange, market, c.Query("member"), c.Query("from"), c.Query("to"))
 		if err != nil {
 			return c.JSON(successEnvelope(box.tr, fiber.Map{"available": false, "unavailable_reason": err.Error(), "rows": []map[string]any{}, "columns": box.columns}))
+		}
+		// The cached payload retains the query values.
+		for key, value := range query {
+			query[key] = strings.Clone(value)
 		}
 		kisRestMu.Lock()
 		defer kisRestMu.Unlock()

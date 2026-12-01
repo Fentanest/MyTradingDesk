@@ -105,6 +105,9 @@ func marketRecentTrades(d *Deps) fiber.Handler {
 		if d == nil || d.LS == nil {
 			return marketLookupFailure(c, fiber.StatusServiceUnavailable, "ls client not configured")
 		}
+		// The flight and its cached result can outlive this request.
+		code = strings.Clone(code)
+		exchange = strings.Clone(exchange)
 		key := strings.Join([]string{market, axis, code, exchange}, "|")
 		var regular lastKnownSessionWindow
 		var cutoff time.Time

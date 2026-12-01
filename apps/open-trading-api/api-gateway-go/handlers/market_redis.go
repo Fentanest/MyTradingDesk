@@ -316,9 +316,10 @@ func marketRedisStream(d *Deps) fiber.Handler {
 		// goroutine retain fasthttp's pooled RequestCtx after this handler returns.
 		busVenue := lsBusVenue(c.UserContext(), d)
 		requested := strings.TrimSpace(c.Query("market"))
-		axisOK := requested == "" || venueForMarket(requested) == busVenue
+		hasRequestedVenue := requested != ""
+		axisOK := !hasRequestedVenue || venueForMarket(requested) == busVenue
 		requestedVenue := busVenue
-		if requested != "" {
+		if hasRequestedVenue {
 			requestedVenue = venueForMarket(requested)
 		}
 		continuity := c.Query("continuity") == "1"
@@ -350,7 +351,7 @@ func marketRedisStream(d *Deps) fiber.Handler {
 						return
 					}
 					var payload any = q
-					if requested != "" && requestedVenue == "krx" {
+					if hasRequestedVenue && requestedVenue == "krx" {
 						if regular := krxSession.regularWindow(d, q); regular != nil {
 							payload = struct {
 								marketdata.Quote
