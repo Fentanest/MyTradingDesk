@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -66,8 +67,94 @@ func TestMarketOverseasIndexSeriesUsesLS(t *testing.T) {
 	if body["source"] != "ls-t3518" || len(asArray(body["candles"])) != 1 {
 		t.Fatalf("unexpected response: %#v", body)
 	}
+	if _, exists := body["forming_bars"]; exists {
+		t.Fatalf("unexpected forming_bars in legacy intraday response: %#v", body)
+	}
 	if calls.Load() != 1 {
 		t.Fatalf("store calls=%d, want 1", calls.Load())
+	}
+}
+
+func TestMarketOverseasIndexSeriesPreservesFormingBars(t *testing.T) {
+	candles := []any{
+		map[string]any{"ts": 1780272000.0, "open": 6500.0, "high": 6520.0, "low": 6490.0, "close": 6510.25, "volume": 10.0},
+		map[string]any{"ts": 1780617600.0, "open": 6510.25, "high": 6540.0, "low": 6500.0, "close": 6530.5, "volume": 12.0},
+	}
+	const observedAt = "2026-06-05T19:40:51Z"
+	for _, tc := range []struct {
+		timeframe string
+		forming   []any
+	}{
+		{"1d", candles[1:]},
+		{"1w", candles[1:]},
+		{"1mo", []any{}},
+	} {
+		t.Run(tc.timeframe, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/ls/overseas-index-series/IXIC" ||
+					r.URL.Query().Get("timeframe") != tc.timeframe || r.URL.Query().Get("count") != "2" {
+					t.Errorf("unexpected core request: %s", r.URL)
+					http.Error(w, "unexpected core request", http.StatusBadRequest)
+					return
+				}
+				if calls.Add(1) > 1 {
+					http.Error(w, "rate limited", http.StatusServiceUnavailable)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"candles": candles, "forming_bars": tc.forming, "pages": 1, "truncated": false,
+					"latest_received": map[string]any{"ts": 1780617600, "at": "2026-06-05T19:40:51.123456789Z"},
+				})
+			}))
+			defer server.Close()
+
+			cacheKey := marketCacheKey("overseas-index-ls", "IXIC", tc.timeframe, "2")
+			clear := func() {
+				marketDataCache.mu.Lock()
+				defer marketDataCache.mu.Unlock()
+				delete(marketDataCache.items, cacheKey)
+				indexObservations.Lock()
+				defer indexObservations.Unlock()
+				delete(indexObservations.items, cacheKey)
+			}
+			clear()
+			t.Cleanup(clear)
+			app := fiber.New()
+			app.Get("/index/:code", marketOverseasIndexSeries(&Deps{RustEngine: server.URL}))
+			query := func(phase string) map[string]any {
+				t.Helper()
+				response, err := app.Test(httptest.NewRequest(http.MethodGet, "/index/IXIC?timeframe="+tc.timeframe+"&count=2", nil), testWaitLimitMS(t))
+				if err != nil {
+					t.Fatalf("%s: %v", phase, err)
+				}
+				defer response.Body.Close()
+				var body map[string]any
+				if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+					t.Fatalf("%s: %v", phase, err)
+				}
+				if response.StatusCode != http.StatusOK || !reflect.DeepEqual(body["forming_bars"], tc.forming) || body["observed_at"] != observedAt {
+					t.Fatalf("%s: status=%d, response=%#v, want forming_bars=%#v", phase, response.StatusCode, body, tc.forming)
+				}
+				return body
+			}
+			for _, phase := range []string{"cold reply", "cache hit"} {
+				body := query(phase)
+				if !reflect.DeepEqual(body["candles"], candles) || body["pages"] != 1.0 || body["truncated"] != false || calls.Load() != 1 {
+					t.Fatalf("%s: calls=%d, response=%#v", phase, calls.Load(), body)
+				}
+			}
+			// Evict the cache to require the next request to exercise the separate observation snapshot.
+			marketDataCache.mu.Lock()
+			delete(marketDataCache.items, cacheKey)
+			marketDataCache.mu.Unlock()
+			body := query("core failure")
+			if calls.Load() != 2 || !reflect.DeepEqual(body["display_bars"], candles) || !reflect.DeepEqual(body["candles"], []any{}) ||
+				body["unavailable"] != true || body["stale"] != true || body["series_status"] != "query_failed" ||
+				!strings.Contains(asString(body["diagnostic"]), "HTTP 503") {
+				t.Fatalf("core failure: calls=%d, response=%#v", calls.Load(), body)
+			}
+		})
 	}
 }
 
