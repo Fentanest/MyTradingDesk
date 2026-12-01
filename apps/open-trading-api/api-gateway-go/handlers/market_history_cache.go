@@ -34,6 +34,7 @@ type chartCacheBar struct {
 	CurrentBar       bool    `json:"current_bar"`
 	Settlement       int64   `json:"settlement_at"`
 	QuotedAt         *string `json:"quoted_at,omitempty"`
+	BarObservedAt    *string `json:"bar_observed_at,omitempty"`
 }
 type chartObservationRevision struct {
 	CoreEpoch uint64 `json:"core_epoch"`
