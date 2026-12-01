@@ -23,7 +23,7 @@ type regularCloseFlight struct {
 }
 
 func regularCloseKey(code string, closeAt, local time.Time) projectionCloseKey {
-	return projectionCloseKey{market: "kr", symbol: code, axis: "J:regular-close",
+	return projectionCloseKey{market: "kr", symbol: strings.Clone(code), axis: "J:regular-close",
 		priceDate: closeAt.UTC().Format(time.RFC3339), day: local.In(kstZone).Format("2006-01-02")}
 }
 

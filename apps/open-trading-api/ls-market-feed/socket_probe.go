@@ -1,7 +1,5 @@
 package main
 
-// Stage one observes control pings/pongs on the existing connection. Missing
-// pongs and write errors never close or reconnect a socket.
 import (
 	"context"
 	"strconv"
@@ -14,6 +12,11 @@ import (
 
 // Reuses the existing KIS control-pong write wait, without a new setting.
 const socketControlWriteWait = 5 * time.Second
+const socketProbeFailureThreshold = 3
+
+type socketProbeError struct{ reason string }
+
+func (e *socketProbeError) Error() string { return e.reason }
 
 type socketProbeStats struct {
 	lastPingSent, lastPongReceived, lastPongMissing atomic.Int64
@@ -27,17 +30,21 @@ type socketProbeRequest struct {
 	pongAt    time.Time
 }
 type socketProbe struct {
-	mu         sync.Mutex
-	generation string
-	sequence   uint64
-	pending    map[string]socketProbeRequest
-	stats      *socketProbeStats
-	now        func() time.Time
+	mu                     sync.Mutex
+	generation             string
+	sequence               uint64
+	pending                map[string]socketProbeRequest
+	stats                  *socketProbeStats
+	now                    func() time.Time
+	consecutivePongMissing int
+	consecutiveWriteErrors int
+	unhealthy              bool
+	onUnhealthy            func(error)
 	// Production uses Conn.WriteControl; no receiver/store lock spans this call.
 	sendControl func(payload []byte, deadline time.Time) error
 }
 
-func (p *socketProbe) send() {
+func (p *socketProbe) send() bool {
 	started := p.now()
 	p.mu.Lock()
 	p.sequence++
@@ -46,25 +53,36 @@ func (p *socketProbe) send() {
 	p.mu.Unlock()
 	err := p.sendControl([]byte(key), time.Now().Add(socketControlWriteWait))
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	request := p.pending[key]
 	if err != nil {
 		p.stats.writeErrors.Add(1)
 		delete(p.pending, key)
-		return
+		p.consecutiveWriteErrors++
+		return p.finishCheck(p.consecutiveWriteErrors, "probe_write_error")
 	}
+	p.consecutiveWriteErrors = 0
+	defer p.mu.Unlock()
 	p.stats.lastPingSent.Store(started.UnixNano())
 	p.stats.sent.Add(1)
 	if !request.pongAt.IsZero() {
 		delete(p.pending, key)
-		return
+		return true
 	}
 	request.deadline = p.now().Add(socketControlWriteWait)
 	p.pending[key] = request
+	return true
 }
+
+func (p *socketProbe) noteRead() {
+	p.mu.Lock()
+	p.consecutivePongMissing = 0
+	p.mu.Unlock()
+}
+
 func (p *socketProbe) pong(payload string, received time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.consecutivePongMissing = 0
 	p.stats.lastPongReceived.Store(received.UnixNano())
 	request, ok := p.pending[payload]
 	if !ok || !request.pongAt.IsZero() {
@@ -80,16 +98,30 @@ func (p *socketProbe) pong(payload string, received time.Time) {
 		delete(p.pending, payload)
 	}
 }
-func (p *socketProbe) expire(now time.Time) {
+func (p *socketProbe) expire(now time.Time) bool {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	for key, request := range p.pending {
 		if !request.deadline.IsZero() && !now.Before(request.deadline) {
 			delete(p.pending, key)
 			p.stats.missing.Add(1)
 			p.stats.lastPongMissing.Store(now.UnixNano())
+			p.consecutivePongMissing++
 		}
 	}
+	return p.finishCheck(p.consecutivePongMissing, "probe_timeout")
+}
+
+// finishCheck releases the probe mutex before notifying the socket owner.
+// It returns false once the probe has decided to end the generation.
+func (p *socketProbe) finishCheck(failures int, reason string) bool {
+	notify := !p.unhealthy && failures >= socketProbeFailureThreshold
+	p.unhealthy = p.unhealthy || notify
+	healthy := !p.unhealthy
+	p.mu.Unlock()
+	if notify && p.onUnhealthy != nil {
+		p.onUnhealthy(&socketProbeError{reason: reason})
+	}
+	return healthy
 }
 func (p *socketProbe) earliestDeadline() time.Time {
 	p.mu.Lock()
@@ -121,6 +153,10 @@ func (p *socketProbe) run(ctx context.Context) {
 	expiry := time.NewTimer(time.Hour)
 	stopProbeTimer(expiry)
 	defer expiry.Stop()
+	// Start the three-probe window before the reader's longer idle deadline.
+	if ctx.Err() != nil || !p.send() {
+		return
+	}
 	for {
 		var expiryC <-chan time.Time
 		if deadline := p.earliestDeadline(); !deadline.IsZero() {
@@ -138,20 +174,18 @@ func (p *socketProbe) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-periodic.C:
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || !p.expire(p.now()) || !p.send() {
 				return
 			}
-			p.expire(p.now())
-			p.send()
 		case <-boundary.C:
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || !p.expire(p.now()) || !p.send() {
 				return
 			}
-			p.expire(p.now())
-			p.send()
 			boundary.Reset(nextSocketProbeBoundary(p.now()).Sub(p.now()))
 		case <-expiryC:
-			p.expire(p.now())
+			if !p.expire(p.now()) {
+				return
+			}
 		}
 	}
 }

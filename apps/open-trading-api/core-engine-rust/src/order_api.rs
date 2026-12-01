@@ -89,10 +89,10 @@ pub(crate) async fn order_execute(
         state,
         req,
         || chrono::Utc::now().timestamp(),
-        move |http, mode, creds, order| async move {
+        move |mode, creds, order| async move {
             let window =
                 kis_rest::order_execution_window(&window_root, &order, chrono::Utc::now())?;
-            kis_rest::submit_order_in_window(&http, mode, &creds, &order, window).await
+            kis_rest::submit_order_in_window(mode, &creds, &order, window).await
         },
     )
     .await
@@ -107,7 +107,6 @@ async fn execute_with<F, Fut>(
 ) -> Json<Value>
 where
     F: FnOnce(
-        reqwest::Client,
         kis_rest::Mode,
         kis_rest::Credentials,
         kis_rest::OrderRequest,
@@ -199,7 +198,7 @@ where
         cndt_pric,
         excg_id: plan.excg_id.to_string(),
     };
-    match submit(state.http.clone(), mode, creds, order).await {
+    match submit(mode, creds, order).await {
         Ok(v) => {
             let order_id = v
                 .get("output")
@@ -499,8 +498,6 @@ pub(crate) async fn order_cancel(
         Err(e) => return Json(n18::error_json(&e)),
     };
     match kis_rest::submit_raw_post_in_window(
-        &state.http,
-        mode,
         &creds,
         kis_rest::cancel_path(),
         kis_rest::cancel_tr_id(mode),
@@ -551,19 +548,18 @@ pub(crate) async fn order_proxy(
     State(state): State<Arc<EngineState>>,
     raw: axum::body::Bytes,
 ) -> Json<Value> {
-    let client = state.http.clone();
     order_proxy_with(
         state,
         raw,
         chrono::Utc::now,
-        move |mode, creds, path, tr, body, window| async move {
-            kis_rest::submit_raw_post_in_window(&client, mode, &creds, &path, &tr, &body, window)
+        |_mode, creds, path, tr, body, window| async move {
+            kis_rest::submit_raw_post_in_window(&creds, &path, &tr, &body, window)
                 .await
         },
     )
     .await
 }
-// Same injection pattern as execute_with: production keeps its existing client,
+// Same injection pattern as execute_with: production uses the order transport,
 // while boundary tests can only choose an explicit loopback sender.
 async fn order_proxy_with<F, Fut>(
     state: Arc<EngineState>,

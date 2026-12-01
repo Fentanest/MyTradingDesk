@@ -117,16 +117,7 @@ func main() {
 	deps.RetiredRoutes = handlers.NewRetiredRoutes(os.Getenv("GATEWAY_UNUSED_TR_ROUTES"), dataRoot)
 	defer deps.RetiredRoutes.Close()
 
-	app := fiber.New(fiber.Config{
-		AppName:     "open-trading-api gateway",
-		ReadTimeout: 30 * time.Second,
-		// 실시간 시세·호가·투자자 SSE는 장중 내내 열린다. 전역 WriteTimeout을
-		// 30초로 두면 heartbeat가 정상이어도 fasthttp가 본문을 강제로 끊어
-		// 브라우저가 REST fallback/reconnect를 반복한다. 개별 상류 REST 호출의
-		// timeout은 handlers의 HTTP client에서 별도로 제한한다.
-		WriteTimeout:          0,
-		DisableStartupMessage: false,
-	})
+	app := fiber.New(gatewayFiberConfig())
 
 	app.Use(handlers.StandardizeHTTPErrors)
 	app.Use(recover.New())
@@ -243,6 +234,21 @@ func main() {
 	if err := app.Listen(":" + port); err != nil {
 		deps.RetiredRoutes.Close()
 		log.Fatal(err)
+	}
+}
+
+func gatewayFiberConfig() fiber.Config {
+	return fiber.Config{
+		// Request metadata can outlive the handler in workers and cache entries.
+		Immutable:   true,
+		AppName:     "open-trading-api gateway",
+		ReadTimeout: 30 * time.Second,
+		// 실시간 시세·호가·투자자 SSE는 장중 내내 열린다. 전역 WriteTimeout을
+		// 30초로 두면 heartbeat가 정상이어도 fasthttp가 본문을 강제로 끊어
+		// 브라우저가 REST fallback/reconnect를 반복한다. 개별 상류 REST 호출의
+		// timeout은 handlers의 HTTP client에서 별도로 제한한다.
+		WriteTimeout:          0,
+		DisableStartupMessage: false,
 	}
 }
 

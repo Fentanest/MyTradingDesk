@@ -2,6 +2,8 @@
 package handlers
 
 import (
+	"strings"
+
 	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/credentialstatus"
@@ -89,7 +91,8 @@ func user(c *fiber.Ctx) string {
 	if u == "" {
 		return "default"
 	}
-	return u
+	// Auth state retains this logical user ID as a map key.
+	return strings.Clone(u)
 }
 
 func errJSON(c *fiber.Ctx, status int, message string) error {

@@ -101,7 +101,6 @@ flowchart TD
     B --> B6[/uapi/overseas-stock/v1/*]
     B --> B7[/uapi/overseas-price/v1/*]
     B --> B8[/uapi/overseas-futureoption/v1/*]
-    B --> B9[/uapi/hashkey]
     B --> D[Strategy Builder]
     B --> E[Backtester]
     B --> F[MCP Tools]
@@ -153,7 +152,7 @@ flowchart TD
 - `tr_id`는 헤더로 전달
 - `custtype`은 고정 `P`
 - `tr_cont`는 연속조회 헤더
-- 주문 무결성용 `hashkey`는 `/uapi/hashkey`를 통해 받을 수 있음 *(🚨 2026-11-24 KIS 공지: 1년 전부터 명세 제거·미검증, 주문 시 비필수·장애 유발 가능성으로 호출 중단 요청 — 신규/유지 코드에서 호출 금지)*
+- 주문 무결성용 `hashkey`(`/uapi/hashkey`)는 **사용 중단** — 한투는 해시키 검증을 중단했으며 이 API 호출이 주문 장애를 유발할 수 있다고 안내했다(1년 전부터 명세에서 제거·주문 시 비필수). 첨부 명세 `kis_api_collection-20261111.xlsx`·`-20261201.xlsx` 의 주문 요청 헤더 표에도 `hashkey` 항목이 없다. 이 저장소의 주문 경로는 이 API 호출과 `hashkey` 헤더를 쓰지 않는다(2026-12-01 B-OS1b). [2026-11-24 KIS Developers 긴급 공지 「Hashkey API 사용 중단 요청」](https://apiportal.koreainvestment.com/api/forums/10000000-0000-0011-0000-000000000001/posts/8e37b6d6-b3ef-4e32-acf7-d198e5a039f5)
 
 이 점은 Kiwoom과 매우 다릅니다.
 

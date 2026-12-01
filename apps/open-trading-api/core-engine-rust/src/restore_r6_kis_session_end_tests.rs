@@ -1,4 +1,4 @@
-//! 요구 6(복원): KIS 해시키 대기 중 허용 세션(20:00 KST)이 끝나면 물리 주문을 내지 않는다.
+//! 요구 6(복원): KIS 송신 직전 허용 세션(20:00 KST)이 끝나면 물리 주문을 내지 않는다.
 //! 원문: bd782c5b `n18_kis_physical_boundary_retry_redirect_and_positive_controls` 의 시간 경계.
 use super::*;
 use std::sync::{
@@ -7,7 +7,7 @@ use std::sync::{
 };
 
 #[tokio::test]
-async fn restore_r6_kis_session_end_during_hash_wait_sends_nothing() {
+async fn restore_r6_kis_session_end_before_dispatch_sends_nothing() {
     let open = chrono::DateTime::parse_from_rfc3339("2026-09-14T19:59:59+09:00")
         .unwrap()
         .timestamp();
@@ -19,15 +19,13 @@ async fn restore_r6_kis_session_end_during_hash_wait_sends_nothing() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     assert!(addr.ip().is_loopback());
-    let (s, n) = (sends.clone(), now.clone());
+    let s = sends.clone();
     let router = axum::Router::new().fallback(move |req: axum::extract::Request| {
-        let (s, n) = (s.clone(), n.clone());
+        let s = s.clone();
         async move {
-            if req.uri().path() == "/uapi/hashkey" {
-                n.store(closed, Ordering::SeqCst); // 대기 중 세션 종료를 넘긴다
-                return axum::Json(serde_json::json!({"HASH":"fixture-hash"}));
-            }
             s.fetch_add(1, Ordering::SeqCst);
+            assert_ne!(req.uri().path(), "/uapi/hashkey");
+            assert!(!req.headers().contains_key("hashkey"));
             axum::Json(serde_json::json!({"rt_cd":"0","output":{"ODNO":"0000000017"}}))
         }
     });
@@ -40,7 +38,7 @@ async fn restore_r6_kis_session_end_during_hash_wait_sends_nothing() {
             .unwrap(),
         base: format!("http://{addr}"),
         now: Arc::new(move || {
-            chrono::DateTime::from_timestamp(clock.load(Ordering::SeqCst), 0).unwrap()
+            chrono::DateTime::from_timestamp(clock.swap(closed, Ordering::SeqCst), 0).unwrap()
         }),
         policy: crate::n18_order_guard::Policy::parse(include_bytes!(
             "../../contracts/temporary-order-policy.json"
@@ -51,10 +49,8 @@ async fn restore_r6_kis_session_end_during_hash_wait_sends_nothing() {
         app_sec: "fixture-secret".into(),
         access_token: "fixture-token".into(),
     };
-    let client = reqwest::Client::new();
     let res = transport
         .submit(
-            &client,
             &creds,
             order_path(),
             "TTTC0012U",
@@ -67,12 +63,11 @@ async fn restore_r6_kis_session_end_during_hash_wait_sends_nothing() {
         )
         .await;
     task.abort();
-    assert!(
-        res.is_err() && sends.load(Ordering::SeqCst) == 0,
-        "session ended during hash wait but order was sent: sends={} ok={}",
-        sends.load(Ordering::SeqCst),
-        res.is_ok()
-    );
+    assert_eq!(sends.load(Ordering::SeqCst), 0);
+    let err = res.unwrap_err();
+    let denial = err.downcast_ref::<crate::n18_order_guard::Denial>().unwrap();
+    assert_eq!(denial.code, "order_session_ended");
+    assert!(!denial.sent);
 }
 
 #[tokio::test]
@@ -183,11 +178,9 @@ async fn order_window_kis_transport_controls() {
         let router = axum::Router::new().fallback(move |req: axum::extract::Request| {
             let (s, n) = (s.clone(), n.clone());
             async move {
-                if req.uri().path() == "/uapi/hashkey" {
-                    n.store(open + delta, Ordering::SeqCst);
-                    return axum::Json(serde_json::json!({"HASH":"fixture"}));
-                }
                 s.fetch_add(1, Ordering::SeqCst);
+                assert_ne!(req.uri().path(), "/uapi/hashkey");
+                assert!(!req.headers().contains_key("hashkey"));
                 if name == "late-response-accepted" {
                     n.store(end + 1, Ordering::SeqCst);
                 }
@@ -204,7 +197,7 @@ async fn order_window_kis_transport_controls() {
                 .unwrap(),
             base: format!("http://{addr}"),
             now: Arc::new(move || {
-                chrono::DateTime::from_timestamp(clock.load(Ordering::SeqCst), 0).unwrap()
+                chrono::DateTime::from_timestamp(clock.fetch_max(open + delta, Ordering::SeqCst), 0).unwrap()
             }),
             policy: crate::n18_order_guard::Policy::parse(include_bytes!(
                 "../../contracts/temporary-order-policy.json"
@@ -255,7 +248,7 @@ async fn order_window_kis_transport_controls() {
             )
         };
         let result = transport
-            .submit(&reqwest::Client::new(), &creds, path, tr, &body, window)
+            .submit(&creds, path, tr, &body, window)
             .await;
         task.abort();
         let wanted = usize::from(

@@ -97,7 +97,6 @@ flowchart TD
     B --> B6[/uapi/overseas-stock/v1/*]
     B --> B7[/uapi/overseas-price/v1/*]
     B --> B8[/uapi/overseas-futureoption/v1/*]
-    B --> B9[/uapi/hashkey]
     B --> D[Strategy Builder]
     B --> E[Backtester]
     B --> F[MCP Tools]
@@ -148,8 +147,9 @@ Representative auth endpoints from `examples_llm/auth/`:
 - writes set `postFlag=True`,
 - `tr_id` is sent as a header,
 - `custtype` is fixed to `P`,
-- `tr_cont` is the continuation header,
-- `hashkey` can be requested through `/uapi/hashkey` for order integrity.
+- `tr_cont` is the continuation header.
+
+KIS discontinued hashkey verification and says calling `/uapi/hashkey` can cause order failures. The order path has stopped calling the endpoint and sending the `hashkey` header. The order request header tables in `kis_api_collection-20261111.xlsx` also omit the header. [November 24, 2026 KIS Developers urgent notice to stop using the Hashkey API](https://apiportal.koreainvestment.com/api/forums/10000000-0000-0011-0000-000000000001/posts/8e37b6d6-b3ef-4e32-acf7-d198e5a039f5)
 
 This is very different from Kiwoom:
 

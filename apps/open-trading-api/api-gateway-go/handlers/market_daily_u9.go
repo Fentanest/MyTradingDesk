@@ -375,6 +375,9 @@ func applyDailyU9Range(d *Deps, code string, bars []dailyLiveCandle, from string
 	if len(bars) == 0 {
 		return
 	}
+	// Keep request-backed strings independent of the acquisition worker.
+	code = strings.Clone(code)
+	from = strings.Clone(from)
 	first := 0
 	if from != "" {
 		for first < len(bars) && bars[first].Date < from {

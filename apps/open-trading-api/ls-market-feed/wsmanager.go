@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"math/rand"
+	"net"
 	"os"
 	"sort"
 	"strconv"
@@ -39,6 +40,8 @@ func (e *authorityFailure) Unwrap() error { return e.err }
 func generationEndReason(ctx context.Context, err error) string {
 	var registration *registrationWriteError
 	var authority *authorityFailure
+	var probe *socketProbeError
+	var network net.Error
 	switch {
 	case ctx.Err() != nil:
 		return "context_canceled"
@@ -50,6 +53,10 @@ func generationEndReason(ctx context.Context, err error) string {
 		return "write_error"
 	case errors.As(err, &authority):
 		return "authority_error"
+	case errors.As(err, &probe):
+		return probe.reason
+	case errors.As(err, &network) && network.Timeout():
+		return "read_timeout"
 	default:
 		return "read_error"
 	}
@@ -981,6 +988,10 @@ func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn) (receiveErr
 	}
 
 	probe := s.newSocketProbe(conn, generation)
+	probeFailed := make(chan error, 1)
+	if probe != nil {
+		probe.onUnhealthy = func(err error) { probeFailed <- err }
+	}
 	probeCtx, cancelProbe := context.WithCancel(ctx)
 	probeDone := make(chan struct{})
 	go func() {
@@ -1090,10 +1101,10 @@ func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn) (receiveErr
 	}
 	writerDone := make(chan error, 1)
 	readerDone := make(chan error, 1)
-	go func() {
-		writerDone <- s.registerWithAuthority(regCtx, conn, generation, writers)
+	go func(done chan<- error) {
+		done <- s.registerWithAuthority(regCtx, conn, generation, writers)
 		close(writerExited)
-	}()
+	}(writerDone)
 	go func() {
 		if s.isKIS() {
 			readerDone <- s.receiveKIS(ctx, conn, generation, writers, probe)
@@ -1101,29 +1112,39 @@ func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn) (receiveErr
 		}
 		readerDone <- s.receiveWithAuthority(ctx, conn, generation, writers, probe)
 	}()
-	select {
-	case err := <-writerDone:
-		if err != nil {
+	for {
+		select {
+		case err := <-probeFailed:
+			markClosed(err)
+			cancelReg()
+			_ = conn.Close()
+			<-readerDone
+			s.joinAuctionWriter(conn.Close, writerDone)
+			return err
+		case err := <-writerDone:
+			writerDone = nil
+			if err == nil {
+				continue
+			}
 			markClosed(err)
 			_ = conn.Close()
 			<-readerDone
 			return err
+		case err := <-readerDone:
+			markClosed(err) // before the auction writer join and any cleanup
+			cancelReg()
+			if errors.Is(err, errLSInvalidToken) {
+				// A refreshed token may only replace s.token after all writes
+				// using this rejected token have stopped.
+				_ = conn.Close()
+				if writerDone != nil {
+					<-writerDone
+				}
+			} else {
+				s.joinAuctionWriter(conn.Close, writerDone)
+			}
+			return err
 		}
-		err = <-readerDone
-		markClosed(err)
-		return err
-	case err := <-readerDone:
-		markClosed(err) // before the auction writer join and any cleanup
-		cancelReg()
-		if errors.Is(err, errLSInvalidToken) {
-			// A refreshed token may only replace s.token after all writes
-			// using this rejected token have stopped.
-			_ = conn.Close()
-			<-writerDone
-		} else {
-			s.joinAuctionWriter(conn.Close, writerDone)
-		}
-		return err
 	}
 }
 
@@ -1132,7 +1153,9 @@ func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn) (receiveErr
 func (s *Shard) joinAuctionWriter(closeConn func() error, writerDone <-chan error) {
 	if s.auction.enabled {
 		_ = closeConn()
-		<-writerDone
+		if writerDone != nil {
+			<-writerDone
+		}
 	}
 }
 
