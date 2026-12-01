@@ -454,14 +454,14 @@ func lastKnownRequestAxis(c *fiber.Ctx) (string, string, bool) {
 			return "", "", false
 		}
 		if venue == "krx" || venue == "nxt" || venue == "unified" {
-			return "kr", venue, true
+			return "kr", strings.Clone(venue), true
 		}
 	case "us":
 		if venue != "" {
 			return "", "", false
 		}
 		if session == "daytime" || session == "premarket" || session == "regular" || session == "after" {
-			return "us", session, true
+			return "us", strings.Clone(session), true
 		}
 	}
 	return "", "", false

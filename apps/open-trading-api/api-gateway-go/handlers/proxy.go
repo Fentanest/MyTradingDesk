@@ -396,7 +396,8 @@ func doForwardWithHTTPClient(
 	url, method string,
 	timeout time.Duration,
 ) (int, http.Header, []byte, bool, error) {
-	req, err := http.NewRequestWithContext(c.Context(), method, url, bytes.NewReader(c.Body()))
+	// net/http can finish sending the request body asynchronously.
+	req, err := http.NewRequestWithContext(c.Context(), method, url, bytes.NewReader(bytes.Clone(c.Body())))
 	if err != nil {
 		return 0, nil, nil, false, err
 	}
@@ -421,7 +422,7 @@ func doForwardWithHTTPClient(
 			}
 		default:
 			for _, value := range values {
-				req.Header.Add(canonicalKey, value)
+				req.Header.Add(strings.Clone(canonicalKey), strings.Clone(value))
 			}
 		}
 	}

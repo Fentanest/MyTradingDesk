@@ -129,7 +129,7 @@ func marketIndexCategoryQuote(d *Deps) fiber.Handler {
 			"source": "kis-FHPUP02100000",
 			"root":   root,
 			"output2": []any{map[string]any{
-				"bstp_cls_code":       upcode,
+				"bstp_cls_code":       strings.Clone(upcode),
 				"hts_kor_isnm":        asString(quote["name"]),
 				"bstp_nmix_prpr":      quote["index_value"],
 				"bstp_nmix_prdy_vrss": quote["change"],
