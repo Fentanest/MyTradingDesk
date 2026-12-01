@@ -1,8 +1,13 @@
 package marketdata
 
 import (
+	"context"
+	"encoding/json"
+	"os"
 	"reflect"
+	"slices"
 	"testing"
+	"time"
 )
 
 func TestParseOrderbook(t *testing.T) {
@@ -45,6 +50,9 @@ func TestParseOrderbookDecimalPrices(t *testing.T) {
 	h := map[string]string{
 		"shcode":           "TSLA",
 		"market":           "us-nasdaq",
+		"session_code":     "premarket",
+		"hotime":           "081502",
+		"axes":             "",
 		"ask_prices":       "[404.15,404.2]",
 		"ask_volumes":      "[300,200]",
 		"bid_prices":       "[403.9,403.85]",
@@ -58,6 +66,9 @@ func TestParseOrderbookDecimalPrices(t *testing.T) {
 	}
 	if !reflect.DeepEqual(ob.AskVolumes, []int64{300, 200}) {
 		t.Fatalf("volumes: %+v", ob.AskVolumes)
+	}
+	if ob.Market != "us-nasdaq" || ob.SessionCode != "premarket" || ob.Hotime != "081502" || len(ob.Axes) != 0 {
+		t.Fatalf("US session or axes changed: %+v", ob)
 	}
 }
 
@@ -115,9 +126,9 @@ func TestOrderbookAxisViewKeepsAxesSeparate(t *testing.T) {
 // 데이터 없음"으로 표시할 수 있도록. 다른 축으로 대신 채우면 안 된다.
 func TestOrderbookAxisViewReportsMissingAxis(t *testing.T) {
 	ob := ParseOrderbook("000660", map[string]string{
-		"ask_prices": "[1568000,0,0,0,0,0,0,0,0,0]",
-		"ask_volumes": "[2395,0,0,0,0,0,0,0,0,0]",
-		"axis":        "krx",
+		"ask_prices":      "[1568000,0,0,0,0,0,0,0,0,0]",
+		"ask_volumes":     "[2395,0,0,0,0,0,0,0,0,0]",
+		"axis":            "krx",
 		"krx_ask_volumes": "[2395,0,0,0,0,0,0,0,0,0]", "krx_bid_volumes": "[6220,0,0,0,0,0,0,0,0,0]",
 	})
 	if ob.HasAxis("nxt") {
@@ -128,5 +139,146 @@ func TestOrderbookAxisViewReportsMissingAxis(t *testing.T) {
 	}
 	if _, ok := ob.AxisView("krx"); !ok {
 		t.Fatal("있는 krx 축을 못 찾았다")
+	}
+}
+
+func splitOrderbookFields() map[string]string {
+	return map[string]string{
+		"market": "kospi", "axis": "unified", "hotime": "091913",
+		"ask_prices": "[55100]", "bid_prices": "[55000]",
+		"krx_ask_volumes": "[10]", "krx_bid_volumes": "[12]",
+		"krx_total_ask_volume": "100", "krx_total_bid_volume": "120",
+		"nxt_ask_volumes": "[20]", "nxt_bid_volumes": "[23]",
+		"nxt_total_ask_volume": "200", "nxt_total_bid_volume": "230",
+		"unified_ask_volumes": "[40]", "unified_bid_volumes": "[45]",
+		"unified_total_ask_volume": "400", "unified_total_bid_volume": "450",
+		"ask_volumes": "[40]", "bid_volumes": "[45]",
+		"total_ask_volume": "400", "total_bid_volume": "450",
+	}
+}
+
+func assertOrderbookAxisViews(t *testing.T, ob Orderbook, code string, axes []string) {
+	t.Helper()
+	if !ob.Present || ob.Code != code || !slices.Equal(ob.Axes, axes) {
+		t.Errorf("book %q present=%v axes=%v, want %q present with axes %v", ob.Code, ob.Present, ob.Axes, code, axes)
+	}
+	for _, axis := range []struct {
+		name                         string
+		ask, bid, totalAsk, totalBid int64
+	}{
+		{"krx", 10, 12, 100, 120},
+		{"nxt", 20, 23, 200, 230},
+		{"unified", 40, 45, 400, 450},
+	} {
+		view, ok := ob.AxisView(axis.name)
+		want := slices.Contains(axes, axis.name)
+		if has := ob.HasAxis(axis.name); ok != want || has != want {
+			t.Errorf("%s AxisView=%v HasAxis=%v, want %v", axis.name, ok, has, want)
+			continue
+		}
+		if want && (view.Axis != axis.name || view.Hotime != "091913" ||
+			!slices.Equal(view.AskPrices, []float64{55100}) || !slices.Equal(view.BidPrices, []float64{55000}) ||
+			!slices.Equal(view.AskVolumes, []int64{axis.ask}) || !slices.Equal(view.BidVolumes, []int64{axis.bid}) ||
+			view.TotalAskVolume != axis.totalAsk || view.TotalBidVolume != axis.totalBid) {
+			t.Errorf("%s has wrong price, volume, or clock: %+v", axis.name, view)
+		}
+	}
+}
+
+func TestParseOrderbookValidatesAxesAndSource(t *testing.T) {
+	all := []string{"krx", "nxt", "unified"}
+	unified := []string{"unified"}
+	cases := []struct {
+		name, code string
+		fields     map[string]string
+		want       []string
+	}{
+		{"kis_unified_with_stale_ls", "000660", map[string]string{"source": "kis", "axes": "unified"}, unified},
+		{"kis_conflicting_axes", "005930", map[string]string{"source": " KIS ", "axes": "krx,nxt,unified"}, unified},
+		{"kis_legacy", "000660", map[string]string{"source": "kis"}, unified},
+		{"kis_explicitly_empty", "000660", map[string]string{"source": "kis", "axes": ""}, nil},
+		{"empty_axes", "000660", map[string]string{"axes": ""}, nil},
+		{"invalid_volumes", "000660", map[string]string{
+			"axes": "krx,nxt,unified", "krx_ask_volumes": "[10,\"bad\"]", "nxt_bid_volumes": "[]",
+		}, unified},
+		{"ls_uh1_unlabeled_source", "000660", map[string]string{"axes": "krx,nxt,unified"}, all},
+		{"ls_uh1_explicit_source", "000660", map[string]string{"source": " LS ", "axes": " KRX , NxT, UNIFIED, unknown, krx"}, all},
+		{"ls_legacy", "000660", map[string]string{"source": "ls"}, all},
+		{"unknown_source_without_axes", "000660", map[string]string{"source": "other"}, nil},
+		{"ls_single_krx", "000660", map[string]string{"axes": "krx"}, []string{"krx"}},
+		{"ls_single_nxt", "000660", map[string]string{"axes": "nxt"}, []string{"nxt"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := splitOrderbookFields()
+			for name, value := range tc.fields {
+				h[name] = value
+			}
+			assertOrderbookAxisViews(t, ParseOrderbook(tc.code, h), tc.code, tc.want)
+		})
+	}
+}
+
+func TestOrderbookRedisReadersRejectStaleAxes(t *testing.T) {
+	url := os.Getenv("REDIS_TEST_URL")
+	if url == "" {
+		t.Skip("isolated REDIS_TEST_URL required")
+	}
+	client, err := New(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	const code = "000660"
+	const key = "md:orderbook:000660"
+	const topic = "md:obtick:000660"
+	defer client.rdb.Del(context.Background(), key)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	h := splitOrderbookFields()
+	h["source"], h["axes"] = "kis", "unified"
+	if err := client.rdb.HSet(ctx, key, h).Err(); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := client.BatchOrderbook(ctx, []string{code})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertOrderbookAxisViews(t, batch[code], code, []string{"unified"})
+
+	stream, stop := client.OrderbookStream(ctx, []string{code})
+	defer stop()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		subs, err := client.rdb.PubSubNumSub(ctx, topic).Result()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if subs[topic] > 0 {
+			break
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatal("orderbook subscription did not become ready")
+		}
+	}
+	payload, err := json.Marshal(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.rdb.Publish(ctx, topic, payload).Err(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case book, ok := <-stream:
+		if !ok {
+			t.Fatal("orderbook stream closed before delivering the update")
+		}
+		assertOrderbookAxisViews(t, book, code, []string{"unified"})
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for orderbook update")
 	}
 }
