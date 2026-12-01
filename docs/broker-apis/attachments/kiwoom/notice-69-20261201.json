@@ -1,0 +1,17 @@
+{
+  "noticeDetail": {
+    "scrnTp": "NOPAZ",
+    "ttl": "[국내주식] 소수점 및 예약주문 TR 제공 안내",
+    "prevSeqid": 68,
+    "nextTtl": null,
+    "makeTime": "2026.11.27",
+    "prevTtl": "국내주식 계좌 TR 유량제어 정책 변경 안내",
+    "dtlCntn": "<p>안녕하세요. 키움증권입니다.</p><p>키움 REST API를 이용해주시는 고객님께 감사드립니다.</p><p>&nbsp;</p><p>국내주식 소수점 및 예약주문 TR이 새로 추가되어 안내드립니다.</p><p>&nbsp;</p><p>1. 추가 API: 소수점 10종, 예약주문 9종</p><p><img class=\"optimized\" src=\"/bbs/VBbsNoticeImageView?apndnm=261127105446819BT6K.png\" style=\"height:auto; max-width:689px; width:100%\" /></p><p>&nbsp;</p><p>2. 유량 제어: 주문성 TR은 5회/초, 조회성 TR은 1회/초</p><p>&nbsp;</p><p>3. 유의 사항:&nbsp;</p><p>- 소수점 거래 API를 사용하시려면 [소수점 거래 서비스 신청]이 먼저 되어 있어야 합니다.</p><p><img class=\"optimized\" src=\"/bbs/VBbsNoticeImageView?apndnm=261127131003690OJLN.png\" style=\"height:auto; max-width:697px; width:100%\" /></p><p>- 소수점 주문은 &#39;실시간 체결이 아닌 주문취합 후 지정시간(10시, 11시, 13시, 15시) FOK 주문&#39; 방식입니다.</p><p>- 예약주문 가능시간: 16시 00분 ~ 익영업일 07시 30분</p><p>- 각 TR에 대한 더 자세한 설명은 [키움 REST API 홈페이지 &gt; API 가이드]를 참고해주시기 바랍니다.</p><p>&nbsp;</p><p>관련 문의는 키움 REST API 게시판으로 문의주시기 바랍니다.</p><p>감사합니다.</p>",
+    "custPsdn": "리테일전략팀",
+    "attcFile": [],
+    "readCnt": 1002,
+    "nextSeqid": null,
+    "maintp": "0",
+    "seqid": 69
+  }
+}

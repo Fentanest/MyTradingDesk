@@ -5,6 +5,8 @@
 > **라이브 포털 재검증 (2026-06-30, Claude):** 공식 개발자센터 `https://apiportal.koreainvestment.com/apiservice-summary` 를 headless Chrome 로 렌더해 카탈로그 구조 확인 — OAuth(접근토큰발급(P)/폐기(P)/실시간 접속키), [국내주식] 주문/계좌(주식주문(현금)·(신용)·(정정취소)…), 시세 등 본 문서 구조와 일치. **주문 코드 필드값은 repo `examples_llm/` + `tr_registry.json`(KIS 공식 GitHub 포팅분)이 1차 권위 소스**. 세션 라우팅용 확정값(2026-06-30): `order-cash` `ORD_DVSN` 00 지정가·01 시장가·05 장전시간외·06 장후시간외·07 시간외단일가, `EXCG_ID_DVSN_CD` KRX/NXT/SOR(필수), `CNDT_PRIC` 스탑지정가 조건가격 — [[order-session-routing]]에 반영·라이브 검증(APBK0952). 잔여 deep pass: 신용주문·정정취소 등 TR별 필드 전수 대조.
 >
 > **라이브 포털 전수 재대조 (2026-11-11, Gemini 조사):** 공식 개발자센터 엑셀 명세서(`kis_api_collection-20261111.xlsx`) 전수 분석 결과 총 354개 시트로 확인되었습니다. 🚨 **[P0 긴급] 국내주식 재무분석 API 7종(`FHKST66430100`~`66430600`, `FHKST66430800`)이 데이터 원천 제공처 라이선스 만료로 2026-11-11 16:00부로 공식 서비스 종료 및 호출 전면 차단**되었습니다(공식 엑셀에서도 7개 시트 영구 삭제됨). 또한 🚨 **[P1 중요] 결과값 내 민감정보(`acno10`, `cano` 등) 삭제(11/10 기시행, 11/13 추가 시행)** 및 `주식일별분봉조회` `FID_FAKE_TICK_INCU_YN`의 엑셀 **필수 여부 열(E35)이 N→Y**로 바뀌었습니다. **요청값 Y 지정이 아니며**, 비고(G35)는 기존과 동일한 **「공백 필수 입력」**입니다. 이 분봉 필수여부 변경의 별도 시행일은 해당 행과 민감정보 삭제 공지에 명시되어 있지 않습니다. 신규 API로 `위험고지유형별거래신청조회` 1종이 추가되었습니다. 상세는 [`broker-api-changes-20261111-ko.md`](./broker-api-changes-20261111-ko.md) 참조.
+>
+> **라이브 포털 전수 재대조 (2026-12-01, Hydrogen 조사):** 🚨 **[P0 긴급] 2026-11-24 공지 「Hashkey API 사용 중단 요청」**(`8e37b6d6-b3ef-4e32-acf7-d198e5a039f5`)으로 KIS가 Hashkey API 미검증·비필수·주문 장애 유발 가능성을 이유로 호출 중단을 공식 요청했습니다. 추가로 해외선물 VIX선물 API 시세 유료화(2027-01-01 시행) 및 해외선물/옵션 시세 서버 증설(11-28) 공지가 등록되었습니다. 엑셀(`kis_api_collection-20261201.xlsx`, 354시트 유지)에서는 `해외주식 시가총액순위`(`HHDFS76350100`) 입력 `CURR_GB` 추가, 해외선물옵션 6개 TR의 `cano`·`acnt_prdt_cd` 11/13 삭제분 실제 반영 등 12개 시트가 변경되었으며, 공식 GitHub(`open-trading-api`)에서는 웹소켓 구독 해제 `tr_type` 주석 `"0"`→`"2"` 교정(`b0a0d33b`) 및 `ccnl_nxt`·`HDFSASP0` 등 47개 파일이 수정되었습니다. 상세는 [`broker-api-changes-20261201-ko.md`](./broker-api-changes-20261201-ko.md) 참조.
 
 ## 범위
 
@@ -151,7 +153,7 @@ flowchart TD
 - `tr_id`는 헤더로 전달
 - `custtype`은 고정 `P`
 - `tr_cont`는 연속조회 헤더
-- 주문 무결성용 `hashkey`는 `/uapi/hashkey`를 통해 받을 수 있음
+- 주문 무결성용 `hashkey`는 `/uapi/hashkey`를 통해 받을 수 있음 *(🚨 2026-11-24 KIS 공지: 1년 전부터 명세 제거·미검증, 주문 시 비필수·장애 유발 가능성으로 호출 중단 요청 — 신규/유지 코드에서 호출 금지)*
 
 이 점은 Kiwoom과 매우 다릅니다.
 
@@ -174,7 +176,7 @@ WebSocket 헬퍼 계층은 KIS 특유의 아래 동작을 추가합니다.
 
 - approval-key 기반 WebSocket 인증
 - 구독별 `tr_id`
-- 등록/해제용 `tr_type` 헤더
+- 등록/해제용 `tr_type` 헤더 (`"1"` 등록, `"2"` 해제 — 2026-11-24 GitHub 커밋 `b0a0d33b`로 기존 일부 예제의 오기 `"0"`이 `"2"`로 정정됨)
 - 암호화된 통보 payload를 위한 AES-CBC Base64 복호화 지원
 - 내부 `open_map`, `data_map` 레지스트리
 - `KISWebSocket.start()`를 통한 자동 재구독 시작
@@ -452,3 +454,22 @@ KIS WebSocket 통보는 암호화될 수 있으므로:
 ### 8.3 신규 API 추가
 - `위험고지유형별거래신청조회` (`uapi/domestic-stock/v1/trading/inquire-risk-notice-status`):
   - 계좌별 파생상품 등 고위험 자산 거래신청 및 위험고지 수령 여부 조회.
+
+## 11. 2026-12-01 전수 대조 및 긴급 변경사항
+
+### 11.1 🚨 [P0 긴급] Hashkey API 사용 중단 요청 (2026-11-24 공지)
+- **공지 ID / 게시일:** `8e37b6d6-b3ef-4e32-acf7-d198e5a039f5` / 2026-11-24
+- **원문 요지:** 현재 Hashkey는 1년 전부터 API 명세 등이 모두 내려가 있으며 검증 절차를 수행하고 있지 않다. 주문 제출 시 Hashkey는 전혀 필수값이 아니며 오히려 주문 장애 유발 요소가 될 수 있으므로 `/uapi/hashkey` 호출을 중단할 것을 요청.
+- **우리 코드 영향 후보:** `apps/open-trading-api/core-engine-rust/src/kis_rest.rs`, `apps/open-trading-api/core-engine-rust/src/watch_bot/gateway.rs` 등(상세 경로는 [`broker-api-changes-20261201-ko.md`](./broker-api-changes-20261201-ko.md) 참조).
+
+### 11.2 엑셀 명세(`kis_api_collection-20261201.xlsx`, 354시트) 변경 12시트
+1. **해외선물옵션 6종 Output `cano`·`acnt_prdt_cd` 삭제 반영 (11/13 시행분):** `해외선물옵션 주문가능조회`, `해외선물옵션 기간계좌손익 일별`, `해외선물옵션 예수금현황`, `해외선물옵션 일별 주문내역`, `해외선물옵션 기간계좌거래내역`, `해외선물옵션 증거금상세`.
+2. **`해외주식 시가총액순위`(`HHDFS76350100`):** Query Parameter에 `CURR_GB` (`통화구분`, string Y 1, `1:외화기준 2:원화기준`) 신규 추가.
+3. **직원번호/직원명 민감정보 추가 삭제:** `당사 해외주식담보대출 가능 종목`(`CTLN4050R`) Output `stff_name` 삭제, `장내채권 발행정보`(`CTPF1101R`) Output `oprt_stfno`·`oprt_stff_name`·`frst_erlm_stfno` 삭제.
+4. **설명 보강 3시트:** `종목별 투자자매매동향(일별)` `FID_ORG_ADJ_PRC`(`0: 원주가 , 1: 수정주가`), `프로그램매매 종합현황(일별)`(`시간외 거래 데이터도 포함`), `관심종목(멀티종목) 시세조회`(`hour_cls_code` `0/B/A/C` 코드 및 `acml_vol`/`acml_tr_pbmn` 영업일 05:30~06:00 초기화 명시).
+
+### 11.3 공식 GitHub(`open-trading-api`) 및 기타 공지
+- **웹소켓 구독 해제 `tr_type` 교정 (`b0a0d33b`, 2026-11-24):** 30여 개 웹소켓 예제·MCP `data.csv` docstring에서 구독 해제 값을 `"0"`에서 `"2"`로 수정.
+- **실시간 응답 컬럼 수정 (`4a51f912`, `605df1cd`, `74b0a082`):** `ccnl_nxt.py`/`chk_ccnl_nxt.py`, `asking_price.py`(`HDFSASP0` 대문자 `RSYM..DASK10` 10호가), `delayed_asking_price_asia`, `delayed_ccnl` 수정.
+- **종목마스터정보 헤더(`f098dc73`, 2026-11-30):** 지수선물옵션 `N/O/P/Q/R/S/H/I`, 주식선물옵션 `7/8` `info_type` 주석 추가.
+- **기타 공지:** `해외선물 VIX선물 API시세비용 유료화 안내`(2027-01-01 시행, `01bdffcc`), `해외선물/옵션 시세 서버 증설`(11-28 작업, `f6182b23`).
