@@ -107,7 +107,7 @@ async fn degate_execute_calendar_and_evening_mock_sends() {
                         state,
                         req,
                         || fixed,
-                        move |_, _, _, order| {
+                        move |_, _, order| {
                             sends.fetch_add(1, Ordering::SeqCst);
                             assert_eq!(order.code, "0005D0");
                             assert_eq!(order.excg_id, venue);
@@ -284,11 +284,9 @@ async fn order_input_kis_us_actual_proxy_and_loopback_broker() {
             let (s, c) = (s.clone(), c.clone());
             async move {
                 use axum::response::IntoResponse;
-                if req.uri().path() == "/uapi/hashkey" {
-                    c.fetch_add(delta, Ordering::SeqCst);
-                    return Json(json!({"HASH":"fixture"})).into_response();
-                }
                 s.fetch_add(1, Ordering::SeqCst);
+                assert_ne!(req.uri().path(), "/uapi/hashkey");
+                assert!(!req.headers().contains_key("hashkey"));
                 let raw = axum::body::to_bytes(req.into_body(), 65536).await.unwrap();
                 let body: Value = serde_json::from_slice(&raw).unwrap();
                 assert!(body.get("_watch_bot_order_input").is_none());
@@ -341,7 +339,7 @@ async fn order_input_kis_us_actual_proxy_and_loopback_broker() {
                 kis_rest::submit_raw_post_in_window_at_loopback(
                     &base,
                     Arc::new(move || {
-                        chrono::DateTime::from_timestamp(c.load(Ordering::SeqCst), 0).unwrap()
+                        chrono::DateTime::from_timestamp(c.fetch_max(at.timestamp() + delta, Ordering::SeqCst), 0).unwrap()
                     }),
                     &path,
                     &tr,

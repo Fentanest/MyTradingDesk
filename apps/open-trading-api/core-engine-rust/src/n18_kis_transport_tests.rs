@@ -32,11 +32,9 @@ async fn n18_kis_physical_boundary_no_replay_redirect_and_positive_controls() {
             use axum::response::IntoResponse;
             if req.uri().path() == "/uapi/hashkey" {
                 h.fetch_add(1, Ordering::SeqCst);
-                if m.load(Ordering::SeqCst) == 1 {
-                    n.store(blocked, Ordering::SeqCst)
-                };
-                return axum::Json(serde_json::json!({"HASH":"fixture-hash"})).into_response();
+                panic!("unexpected KIS hashkey request");
             }
+            assert!(!req.headers().contains_key("hashkey"));
             if req.uri().path() == "/hop" {
                 j.fetch_add(1, Ordering::SeqCst)
             } else {
@@ -60,6 +58,7 @@ async fn n18_kis_physical_boundary_no_replay_redirect_and_positive_controls() {
     });
     let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let clock = now.clone();
+    let clock_scenario = scenario.clone();
     let transport = OrderTransport {
         client: reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -67,7 +66,12 @@ async fn n18_kis_physical_boundary_no_replay_redirect_and_positive_controls() {
             .unwrap(),
         base: format!("http://{addr}"),
         now: Arc::new(move || {
-            chrono::DateTime::from_timestamp(clock.load(Ordering::SeqCst), 0).unwrap()
+            let instant = if clock_scenario.load(Ordering::SeqCst) == 1 {
+                clock.swap(blocked, Ordering::SeqCst)
+            } else {
+                clock.load(Ordering::SeqCst)
+            };
+            chrono::DateTime::from_timestamp(instant, 0).unwrap()
         }),
         policy: crate::n18_order_guard::Policy::parse(include_bytes!(
             "../../contracts/temporary-order-policy.json"
@@ -78,7 +82,6 @@ async fn n18_kis_physical_boundary_no_replay_redirect_and_positive_controls() {
         app_sec: "fixture-secret".into(),
         access_token: "fixture-token".into(),
     };
-    let client = reqwest::Client::new();
     let body = serde_json::json!({"ORD_DVSN":"00"});
     let window = Some(crate::n18_order_guard::ExecutionWindow {
         start_utc: blocked - 86400,
@@ -86,14 +89,13 @@ async fn n18_kis_physical_boundary_no_replay_redirect_and_positive_controls() {
         ..Default::default()
     });
     assert!(transport
-        .submit(&client, &creds, order_path(), "TTTC0012U", &body, window)
+        .submit(&creds, order_path(), "TTTC0012U", &body, window)
         .await
         .is_ok());
-    assert_eq!(hashes.load(Ordering::SeqCst), 1);
+    assert_eq!(hashes.load(Ordering::SeqCst), 0);
     assert_eq!(sends.load(Ordering::SeqCst), 1);
     transport
         .submit(
-            &client,
             &creds,
             cancel_path(),
             "TTTC0013U",
@@ -104,7 +106,6 @@ async fn n18_kis_physical_boundary_no_replay_redirect_and_positive_controls() {
         .unwrap();
     transport
         .submit(
-            &client,
             &creds,
             "/uapi/overseas-stock/v1/trading/order",
             "TTTT1002U",
@@ -117,30 +118,28 @@ async fn n18_kis_physical_boundary_no_replay_redirect_and_positive_controls() {
     now.store(blocked - 1, Ordering::SeqCst);
     scenario.store(1, Ordering::SeqCst);
     assert!(transport
-        .submit(&client, &creds, order_path(), "TTTC0012U", &body, window)
+        .submit(&creds, order_path(), "TTTC0012U", &body, window)
         .await
         .is_ok());
     assert_eq!(sends.load(Ordering::SeqCst), 4);
     now.store(blocked - 1, Ordering::SeqCst);
     scenario.store(2, Ordering::SeqCst);
     assert!(transport
-        .submit(&client, &creds, order_path(), "TTTC0012U", &body, window)
+        .submit(&creds, order_path(), "TTTC0012U", &body, window)
         .await
         .is_err());
     assert_eq!(sends.load(Ordering::SeqCst), 5);
     now.store(blocked - 1, Ordering::SeqCst);
     scenario.store(3, Ordering::SeqCst);
     assert!(transport
-        .submit(&client, &creds, order_path(), "TTTC0012U", &body, window)
+        .submit(&creds, order_path(), "TTTC0012U", &body, window)
         .await
         .is_err());
     assert_eq!(sends.load(Ordering::SeqCst), 6);
     assert_eq!(hops.load(Ordering::SeqCst), 0);
     now.store(blocked + 4 * 3600, Ordering::SeqCst);
-    let before = hashes.load(Ordering::SeqCst);
     assert!(transport
         .submit(
-            &client,
             &creds,
             order_path(),
             "TTTC0012U",
@@ -149,7 +148,7 @@ async fn n18_kis_physical_boundary_no_replay_redirect_and_positive_controls() {
         )
         .await
         .is_err());
-    assert_eq!(hashes.load(Ordering::SeqCst), before);
+    assert_eq!(hashes.load(Ordering::SeqCst), 0);
     assert_eq!(sends.load(Ordering::SeqCst), 6);
     task.abort();
 }
@@ -171,14 +170,11 @@ async fn domestic_kis_order_tr_and_credit_stops_at_transport_boundary() {
                 .send((
                     parts.uri.path().to_owned(),
                     parts.headers.get("tr_id").cloned(),
+                    parts.headers.contains_key("hashkey"),
                     serde_json::from_slice::<Value>(&raw).unwrap(),
                 ))
                 .unwrap();
-            axum::Json(if parts.uri.path() == "/uapi/hashkey" {
-                json!({"HASH":"fixture-hash"})
-            } else {
-                json!({"rt_cd":"0","output":{"ODNO":"0000000017"}})
-            })
+            axum::Json(json!({"rt_cd":"0","output":{"ODNO":"0000000017"}}))
         }
     });
     let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -191,7 +187,7 @@ async fn domestic_kis_order_tr_and_credit_stops_at_transport_boundary() {
         .build()
         .unwrap();
     let transport = OrderTransport {
-        client: client.clone(),
+        client,
         base: format!("http://{addr}"),
         now: Arc::new(move || now),
         policy: crate::n18_order_guard::Policy::parse(include_bytes!(
@@ -239,17 +235,15 @@ async fn domestic_kis_order_tr_and_credit_stops_at_transport_boundary() {
         (credit_order_path(), "TTTC0052U", "TTTC0052U", &normal),
     ] {
         transport
-            .submit(&client, &creds, path, tr, body, window)
+            .submit(&creds, path, tr, body, window)
             .await
             .unwrap();
-        let (actual_path, header, actual_body) = received.try_recv().unwrap();
-        assert_eq!(actual_path, "/uapi/hashkey");
-        assert_eq!(header, None);
-        assert_eq!(&actual_body, body);
-        let (actual_path, header, actual_body) = received.try_recv().unwrap();
+        let (actual_path, header, has_hashkey, actual_body) = received.try_recv().unwrap();
+        assert!(!has_hashkey);
         assert_eq!(actual_path, path);
         assert_eq!(header.unwrap().to_str().unwrap(), expected_tr);
         assert_eq!(&actual_body, body);
+        assert!(received.try_recv().is_err(), "unexpected extra broker request");
     }
 
     for (path, tr, body) in [
@@ -263,7 +257,7 @@ async fn domestic_kis_order_tr_and_credit_stops_at_transport_boundary() {
         ),
     ] {
         let err = transport
-            .submit(&client, &creds, path, tr, body, window)
+            .submit(&creds, path, tr, body, window)
             .await
             .expect_err(tr);
         let denial = err.downcast_ref::<Denial>().unwrap();
@@ -285,7 +279,6 @@ async fn domestic_kis_order_tr_and_credit_stops_at_transport_boundary() {
         body[field] = json!(value);
         let err = transport
             .submit(
-                &client,
                 &creds,
                 credit_order_path(),
                 "TTTC0051U",

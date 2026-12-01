@@ -231,8 +231,6 @@ pub fn infer_category(path: &str) -> &'static str {
         "domestic_bond"
     } else if normalized.contains("/oauth2/") {
         "auth"
-    } else if normalized.contains("/hashkey") {
-        "utility"
     } else {
         "unknown"
     }

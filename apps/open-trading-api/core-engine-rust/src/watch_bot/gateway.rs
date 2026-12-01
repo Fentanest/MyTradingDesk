@@ -2362,7 +2362,6 @@ impl StopGateway<'_> {
             payload["trading_date"].as_str() == Some(today.as_str()),
             "KIS stop trading date mismatch"
         );
-        let client = &self.state.http;
         let persist = self.kis_egress(payload);
         let until = payload["input_valid_until_utc"].as_i64();
         if matches!(purpose, "dependent_stop_cancel" | "orphan_cancel") {
@@ -2378,7 +2377,7 @@ impl StopGateway<'_> {
             if purpose == "dependent_stop_cancel" && until.is_none_or(|end| end <= 0) {
                 return Err(crate::n18_order_guard::input_denial(false));
             }
-            return transport.submit_cancel_with_input_window(client, credentials, &req, until, persist).await;
+            return transport.submit_cancel_with_input_window(credentials, &req, until, persist).await;
         }
         let cndt_pric = payload["trigger_price"].as_u64();
         let ord_dvsn = if cndt_pric.is_some() {
@@ -2401,7 +2400,7 @@ impl StopGateway<'_> {
             "decision_input" => window.with_input_validity(until.ok_or_else(|| crate::n18_order_guard::input_denial(false))?),
             _ => return Err(crate::n18_order_guard::invalid()),
         };
-        transport.submit_registered_stop_order(client, credentials, &order, window, persist).await
+        transport.submit_registered_stop_order(credentials, &order, window, persist).await
     }
 }
 
@@ -2444,7 +2443,7 @@ mod kis_stop_wire_tests {
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
     use std::sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicI64, AtomicUsize, Ordering},
         Arc, Mutex,
     };
     use std::time::Duration;
@@ -2553,16 +2552,21 @@ mod kis_stop_wire_tests {
         let ledger = root.0.join("gateway/order-reconcile");
         let orders = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
         let fail_receipt = Arc::new(AtomicUsize::new(0));
+        let hash_requests = Arc::new(AtomicUsize::new(0));
         let app = axum::Router::new().fallback({
             let orders = orders.clone();
             let fail_receipt = fail_receipt.clone();
+            let hash_requests = hash_requests.clone();
             let ledger = ledger.clone();
             move |request: axum::extract::Request| {
                 let (orders, fail_receipt, ledger) = (orders.clone(), fail_receipt.clone(), ledger.clone());
+                let hash_requests = hash_requests.clone();
                 async move {
-                    if request.uri().path() == kis_rest::hashkey_path() {
-                        return axum::Json(serde_json::json!({"HASH":"fixture"}));
+                    if request.uri().path() == "/uapi/hashkey" {
+                        hash_requests.fetch_add(1, Ordering::SeqCst);
+                        panic!("unexpected KIS hashkey request");
                     }
+                    assert!(!request.headers().contains_key("hashkey"));
                     assert_eq!(request.method(), reqwest::Method::POST);
                     let (parts, body) = request.into_parts();
                     let raw = axum::body::to_bytes(body, 65_536).await.unwrap();
@@ -2585,8 +2589,12 @@ mod kis_stop_wire_tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let broker = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let (transport, client, credentials) =
-            kis_rest::loopback_order_transport(&broker, Arc::new(move || now)).unwrap();
+        let send_clock = Arc::new(AtomicI64::new(now.timestamp()));
+        let clock = send_clock.clone();
+        let (transport, client, credentials) = kis_rest::loopback_order_transport(
+            &broker,
+            Arc::new(move || chrono::DateTime::from_timestamp(clock.load(Ordering::SeqCst), 0).unwrap()),
+        ).unwrap();
         let mut engine =
             crate::series_fetch::tests::n7f_test_state(&root.0, &format!("http://{address}"));
         engine.http = client.clone();
@@ -2687,7 +2695,6 @@ mod kis_stop_wire_tests {
                 };
                 let rejected = transport
                     .submit_registered_stop_order(
-                        &client,
                         &credentials,
                         &invalid_venue,
                         ExecutionWindow::new(now.timestamp() - 1, now.timestamp() + 60)
@@ -2708,6 +2715,32 @@ mod kis_stop_wire_tests {
                         .code,
                     "order_input_unavailable"
                 );
+
+                // Advance time only after the gateway durably marks the attempt.
+                let restore = OrderRequest {
+                    excg_id: "KRX".into(),
+                    ..invalid_venue
+                };
+                let persist = gateway.kis_egress(&commands["storage-failure"]);
+                let expired = transport
+                    .submit_registered_stop_order(
+                        &credentials,
+                        &restore,
+                        ExecutionWindow::new(now.timestamp() - 1, now.timestamp() + 1)
+                            .for_stop_restore(),
+                        Box::pin(async {
+                            persist.await?;
+                            send_clock.store(now.timestamp() + 1, Ordering::SeqCst);
+                            Ok(())
+                        }),
+                    )
+                    .await
+                    .unwrap_err();
+                let denial = expired.downcast_ref::<crate::n18_order_guard::Denial>().unwrap();
+                assert_eq!(denial.code, "order_session_ended");
+                assert!(!denial.sent);
+                assert_eq!(send_clock.swap(now.timestamp(), Ordering::SeqCst), now.timestamp() + 1);
+                assert_eq!(orders.lock().unwrap().len(), 1, "expired restore reached POST");
 
                 for (failure, id, field, outcome, order) in [
                     (
@@ -2767,6 +2800,7 @@ mod kis_stop_wire_tests {
                     .unwrap();
                 let captured = orders.lock().unwrap();
                 assert_eq!(captured.len(), 4);
+                assert_eq!(hash_requests.load(Ordering::SeqCst), 0);
                 assert_eq!(captured[3].0, kis_rest::cancel_tr_id(kis_rest::Mode::Prod));
                 assert_eq!(captured[3].1["ORGN_ODNO"], "0000011");
             })
@@ -2864,22 +2898,16 @@ mod kis_stop_wire_tests {
         }
 
         // The ordinary typed KIS order constrains the real last-Do guard.
-        let now = Arc::new(std::sync::atomic::AtomicI64::new(at.timestamp()));
-        let posts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let late = Arc::new(AtomicBool::new(false));
+        let posts = Arc::new(AtomicUsize::new(0));
         let app = axum::Router::new().fallback({
-            let (now, posts, late) = (now.clone(), posts.clone(), late.clone());
+            let posts = posts.clone();
             move |req: axum::extract::Request| {
-                let (now, posts, late) = (now.clone(), posts.clone(), late.clone());
+                let posts = posts.clone();
                 async move {
-                    if req.uri().path() == kis_rest::hashkey_path() {
-                        if late.load(Ordering::SeqCst) {
-                            now.fetch_add(1, Ordering::SeqCst);
-                        }
-                        return axum::Json(serde_json::json!({"HASH":"fixture"}));
-                    }
-                    assert_eq!(req.uri().path(), kis_rest::order_path());
                     posts.fetch_add(1, Ordering::SeqCst);
+                    assert_ne!(req.uri().path(), "/uapi/hashkey");
+                    assert_eq!(req.uri().path(), kis_rest::order_path());
+                    assert!(!req.headers().contains_key("hashkey"));
                     axum::Json(serde_json::json!({"rt_cd":"0","output":{"ODNO":"0000000017"}}))
                 }
             }
@@ -2887,8 +2915,6 @@ mod kis_stop_wire_tests {
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let broker = format!("http://{}", socket.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
-        let clock = now.clone();
-        let clock = Arc::new(move || chrono::DateTime::from_timestamp(clock.load(Ordering::SeqCst), 0).unwrap());
         let mut order = OrderRequest {
             _mode:"prod".into(), account:"12345678".into(), product_code:"01".into(),
             code:"005930".into(), side:Side::Buy, qty:5, price:92,
@@ -2904,13 +2930,16 @@ mod kis_stop_wire_tests {
                 chrono::DateTime::parse_from_rfc3339("2026-10-06T15:45:59+09:00")
                     .unwrap().with_timezone(&Utc)).is_err());
             for expire in [false, true] {
-                now.store(at.timestamp(), Ordering::SeqCst);
-                late.store(expire, Ordering::SeqCst);
+                let clock = AtomicI64::new(at.timestamp());
+                let next = at.timestamp() + i64::from(expire);
+                let clock = Arc::new(move || {
+                    chrono::DateTime::from_timestamp(clock.swap(next, Ordering::SeqCst), 0).unwrap()
+                });
                 let before = posts.load(Ordering::SeqCst);
-                let result = kis_rest::submit_order_in_window_at_loopback(&broker, clock.clone(), &order, window).await;
+                let result = kis_rest::submit_order_in_window_at_loopback(&broker, clock, &order, window).await;
                 if expire {
                     assert_eq!(posts.load(Ordering::SeqCst), before,
-                        "KIS {kind} reached POST after hashkey wait");
+                        "KIS {kind} reached POST after input expiration");
                     assert_eq!(result.unwrap_err().downcast_ref::<crate::n18_order_guard::Denial>().unwrap().code,
                         "order_input_expired");
                 } else {
