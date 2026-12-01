@@ -99,10 +99,10 @@ func TestSocketProbeQuietBoundaryReadsAndPeriodicPing(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); f.probe.run(ctx) }()
 	firstDeadline := time.Now().Add(statusPublishInterval / 2)
-	for time.Now().Before(firstDeadline) && f.probe.stats.matched.Load() < 1 {
+	for time.Now().Before(firstDeadline) && f.probe.stats.matched.Load() < 2 {
 		time.Sleep(time.Millisecond)
 	}
-	if f.probe.stats.matched.Load() < 1 {
+	if f.probe.stats.matched.Load() < 2 {
 		cancel()
 		<-done
 		t.Fatal("minute-boundary ping did not precede the periodic tick")
@@ -111,12 +111,12 @@ func TestSocketProbeQuietBoundaryReadsAndPeriodicPing(t *testing.T) {
 	// The first boundary timer fires in milliseconds; a second boundary is still
 	// about a minute away. The next actual ping must be the five-second ticker.
 	until := time.Now().Add(statusPublishInterval + 2*time.Second)
-	for time.Now().Before(until) && f.probe.stats.matched.Load() < 2 {
+	for time.Now().Before(until) && f.probe.stats.matched.Load() < 3 {
 		time.Sleep(time.Millisecond)
 	}
 	cancel()
 	<-done
-	if f.probe.stats.matched.Load() < 2 || first.Before(boundary) || f.probe.stats.missing.Load() != 0 {
+	if f.probe.stats.matched.Load() < 3 || first.Before(boundary) || f.probe.stats.missing.Load() != 0 {
 		t.Fatal(probeWire(f.probe.stats))
 	}
 	second := waitReadFact(t, f.store, first)
@@ -135,13 +135,20 @@ func TestSocketProbeQuietBoundaryReadsAndPeriodicPing(t *testing.T) {
 }
 
 func TestSocketProbeNoPongKeepsConnectionAndFrameRead(t *testing.T) {
-	f := newProbeFixture(t, false, false)
+	var unhealthy atomic.Int64
+	f := newProbeFixture(t, false, false, func(f *probeFixture) {
+		f.probe.onUnhealthy = func(error) { unhealthy.Add(1) }
+	})
 	base := time.Unix(0, f.clock.Load()).UTC()
-	f.probe.send()
-	f.clock.Store(base.Add(socketControlWriteWait).UnixNano())
-	f.probe.expire(f.shard.noticeNow())
+	miss := func() {
+		f.probe.send()
+		f.clock.Add(int64(socketControlWriteWait))
+		f.probe.expire(f.shard.noticeNow())
+	}
+	miss()
+	miss()
 	generation := f.store.SubscriptionFacts().Generations[0]
-	if generation.LastReadAt != nil || generation.EndedAt != nil || generation.PongMissingCount != 1 || f.shard.reconnects.Load() != 0 {
+	if generation.LastReadAt != nil || generation.EndedAt != nil || generation.PongMissingCount != 2 || unhealthy.Load() != 0 || f.shard.reconnects.Load() != 0 {
 		t.Fatal(generation)
 	}
 	// The same socket still receives actual market data after a missed pong.
@@ -150,8 +157,10 @@ func TestSocketProbeNoPongKeepsConnectionAndFrameRead(t *testing.T) {
 	}
 	waitProbe(t, func() bool { return f.shard.ticks.Load() == 1 })
 	waitReadFact(t, f.store, base)
+	miss()
+	miss()
 	generation = f.store.SubscriptionFacts().Generations[0]
-	if generation.EndedAt != nil || generation.PongRepliesMatched != 0 || generation.PongMissingCount != 1 || f.shard.reconnects.Load() != 0 {
+	if generation.EndedAt != nil || generation.PongRepliesMatched != 0 || generation.PongMissingCount != 4 || unhealthy.Load() != 0 || f.shard.reconnects.Load() != 0 {
 		t.Fatal(generation)
 	}
 }

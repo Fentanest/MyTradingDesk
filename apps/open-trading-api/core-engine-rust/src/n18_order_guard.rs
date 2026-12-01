@@ -1,6 +1,6 @@
 //! N18 admission is separate from calendar I/O. Physical sends require an
 //! immutable execution window from the calendar-owning admission boundary.
-//! Every send obtains a fresh UTC instant after hashkey/rate waits. A request
+//! Every send obtains a fresh UTC instant immediately before dispatch. A request
 //! timestamp, venue override, origin string or unregistered raw URL is not a
 //! permit. Verified cancellations keep their risk-reducing exemption.
 use crate::kis_rest::{self, allows_domestic_order_tr, Mode, Side};

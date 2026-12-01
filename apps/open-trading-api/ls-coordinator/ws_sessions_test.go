@@ -162,3 +162,37 @@ func TestWSSessionHTTPAuthenticatesOwnerAndRejectsLegacyTokenRequests(t *testing
 		t.Fatal(w.Code, w.Body.String())
 	}
 }
+
+func TestManualOwnersShareCapacityAndReplaceOnlyTheirPreviousBoot(t *testing.T) {
+	c := NewCoordinator(filepath.Join(t.TempDir(), "ledger.jsonl"), nil)
+	defer c.Close()
+	r, err := newWSSessions(c, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(caller, boot, action, slot, previous, code string, occupied int, complete bool) {
+		t.Helper()
+		view, err := r.Apply(wsSessionRequest{
+			SchemaVersion: 1, Caller: caller, BootID: strings.Repeat(boot, 32),
+			Action: action, Slot: slot, Revision: 1, PreviousBootID: strings.Repeat(previous, 32),
+		})
+		if (code == "" && err != nil) || (code != "" && (err == nil || err.Error() != code)) ||
+			view.Occupied != occupied || view.Complete != complete {
+			t.Fatalf("%s %s/%s: got occupied=%d complete=%t err=%v", action, caller, slot, view.Occupied, view.Complete, err)
+		}
+	}
+	call("ls-market-feed", "a", "start", "", "", "", 0, false)
+	call("ls-socket-probe", "c", "start", "", "", "", 0, false)
+	call("ls-socket-probe", "c", "reserve", "0", "", "owner_unconfirmed", 0, false)
+	call("core-engine", "b", "start", "", "", "", 0, true)
+	call("ls-socket-probe", "c", "reserve", "2", "", "", 1, true)
+	call("ls-investor-trkey-verify", "d", "start", "", "", "", 1, true)
+	call("ls-investor-trkey-verify", "d", "reserve", "1", "", "invalid_socket_slot", 1, true)
+	call("ls-investor-trkey-verify", "d", "reserve", "0", "", "", 2, true)
+	call("core-engine", "b", "reserve", "fills", "", "", 3, true)
+	call("ls-market-feed", "a", "reserve", "0", "", "ws_session_capacity_unavailable", 3, true)
+	call("ls-socket-probe", "e", "start", "", "f", "owner_boot_mismatch", 3, true)
+	call("ls-socket-probe", "e", "start", "", "c", "", 2, true)
+	call("ls-socket-probe", "c", "reserve", "0", "", "owner_boot_mismatch", 2, true)
+	call("ls-market-feed", "a", "reserve", "0", "", "", 3, true)
+}

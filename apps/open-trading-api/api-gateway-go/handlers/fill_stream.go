@@ -274,7 +274,7 @@ func fillStreamHandler(d *Deps) fiber.Handler {
 		if !ctl.verify(c) {
 			return errJSON(c, fiber.StatusForbidden, "fill stream signature rejected")
 		}
-		provider := strings.TrimSpace(c.Query("provider"))
+		provider := strings.Clone(strings.TrimSpace(c.Query("provider")))
 		if !fillStreamProviderOK(provider) {
 			return errJSON(c, fiber.StatusBadRequest, "provider must be ls | kis")
 		}

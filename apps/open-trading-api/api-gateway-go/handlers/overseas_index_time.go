@@ -177,6 +177,10 @@ func marketOverseasIndexSeries(d *Deps) fiber.Handler {
 			"candles": payload["candles"], "count": len(asArray(payload["candles"])),
 			"pages": payload["pages"], "truncated": payload["truncated"],
 		}
+		forming, hasForming := payload["forming_bars"]
+		if hasForming {
+			result["forming_bars"] = forming
+		}
 		candles := asArray(payload["candles"])
 		var evidence *indexEvidence
 		if received := asMap(payload["latest_received"]); received != nil {
@@ -190,6 +194,7 @@ func marketOverseasIndexSeries(d *Deps) fiber.Handler {
 			"LS-index",
 			indexSnapshot{
 				candles:    payload["candles"],
+				forming:    forming,
 				latest:     indexCandleFromMap(asMap(candles[len(candles)-1])),
 				generation: generation,
 			},

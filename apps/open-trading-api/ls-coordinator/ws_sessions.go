@@ -56,9 +56,28 @@ type wsSessions struct {
 	now         func() time.Time
 }
 
-func validWSOwner(caller string) bool { return caller == "ls-market-feed" || caller == "core-engine" }
+func validWSOwner(caller string) bool {
+	switch caller {
+	case "ls-market-feed", "core-engine", "ls-socket-probe", "ls-investor-trkey-verify":
+		return true
+	}
+	return false
+}
+
 func validWSSlot(caller, slot string) bool {
-	return caller == "ls-market-feed" && (slot == "0" || slot == "1" || slot == "2") || caller == "core-engine" && slot == "fills"
+	switch caller {
+	case "ls-market-feed", "ls-socket-probe":
+		return slot == "0" || slot == "1" || slot == "2"
+	case "core-engine":
+		return slot == "fills"
+	case "ls-investor-trkey-verify":
+		return slot == "0"
+	}
+	return false
+}
+
+func requiredWSOwnersComplete(owners map[string]string) bool {
+	return owners["ls-market-feed"] != "" && owners["core-engine"] != ""
 }
 func validWSBoot(s string) bool {
 	if len(s) != 32 && len(s) != 36 {
@@ -144,7 +163,7 @@ func wsOccupied(s wsSessionState) int {
 }
 func (r *wsSessions) snapshotLocked() wsSessionSnapshot {
 	s := cloneWSSessionState(r.state)
-	view := wsSessionSnapshot{SchemaVersion: 1, ObservedAt: r.now().UTC().Format(time.RFC3339Nano), Limit: lsSocketLimit, Occupied: wsOccupied(s), Complete: len(s.Owners) == 2, Owners: s.Owners, Slots: []wsSessionSlot{}}
+	view := wsSessionSnapshot{SchemaVersion: 1, ObservedAt: r.now().UTC().Format(time.RFC3339Nano), Limit: lsSocketLimit, Occupied: wsOccupied(s), Complete: requiredWSOwnersComplete(s.Owners), Owners: s.Owners, Slots: []wsSessionSlot{}}
 	view.State = "available"
 	if !view.Complete {
 		view.State = "owner_unconfirmed"
@@ -211,7 +230,7 @@ func (r *wsSessions) Apply(q wsSessionRequest) (wsSessionSnapshot, error) {
 		at := r.now().UTC().Format(time.RFC3339Nano)
 		switch q.Action {
 		case "reserve":
-			if len(next.Owners) != 2 {
+			if !requiredWSOwnersComplete(next.Owners) {
 				return fail("owner_unconfirmed")
 			}
 			if err := r.coordinator.Ready(); err != nil {

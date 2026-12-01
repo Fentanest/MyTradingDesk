@@ -31,7 +31,9 @@ func n9Token(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(`{"access_token":"synthetic-only","expires_in":3600}`))
 }
 func n9PeerRequest(e *Egress, caller, peer string, badSignature bool) *httptest.ResponseRecorder {
-	request := negotiatedWSTokenFixtureBody(e, caller)
+	return n9PeerTokenRequest(e, caller, peer, negotiatedWSTokenFixtureBody(e, caller), badSignature)
+}
+func n9PeerTokenRequest(e *Egress, caller, peer string, request map[string]any, badSignature bool) *httptest.ResponseRecorder {
 	request["peer"] = "172.30.0.10"
 	request["remote_addr"] = "172.30.0.10:1234"
 	body, _ := json.Marshal(request)
@@ -97,19 +99,40 @@ func TestN9HTTPAuthenticationBeforeOAuth(t *testing.T) {
 
 func TestN9OtherCallersKeepExistingReadyContract(t *testing.T) {
 	e, calls := n9PeerEgress(t, n9Token)
-	n9Expect(t, n9PeerRequest(e, "core-engine", "172.30.0.99:1234", false), 200)
-	// N6: authenticated manual probes retain REST readiness, but cannot open
-	// an unreserved socket until their N28 reservation-contract integration.
-	for _, caller := range []string{"ls-socket-probe", "ls-investor-trkey-verify"} {
-		response := n9PeerRequest(e, caller, "172.30.0.99:1234", false)
+	peer := "172.30.0.99:1234"
+	negotiatedWSTokenFixtureBody(e, "core-engine")
+	callers := []string{"ls-socket-probe", "ls-investor-trkey-verify"}
+	boots := []string{"cccccccccccccccccccccccccccccccc", "dddddddddddddddddddddddddddddddd"}
+	for i, caller := range callers {
+		request := map[string]any{"caller": caller, "profile": "prod"}
+		response := n9PeerTokenRequest(e, caller, peer, request, false)
+		n9Expect(t, response, 409)
+		if !bytes.Contains(response.Body.Bytes(), []byte("unsupported_ws_session_contract")) {
+			t.Fatal("legacy probe token failed for wrong reason", response.Code)
+		}
+		request["ws_session_schema_version"] = 1
+		request["process_boot_id"] = boots[i]
+		response = n9PeerTokenRequest(e, caller, peer, request, false)
 		n9Expect(t, response, 503)
-		if !bytes.Contains(response.Body.Bytes(), []byte("예약 계약 미지원 호출자")) || !bytes.Contains(response.Body.Bytes(), []byte("unavailable")) {
-			t.Fatal(response.Body.String())
+		if !bytes.Contains(response.Body.Bytes(), []byte("ws_session_owner_unconfirmed")) || calls.Load() != 0 {
+			t.Fatal("unregistered probe reached OAuth or failed for wrong reason", response.Code, calls.Load())
 		}
 		if err := e.Ready(); err != nil {
 			t.Fatal("probe rejection changed REST readiness", err)
 		}
 	}
+	for i, caller := range callers {
+		q := wsSessionRequest{SchemaVersion: 1, Caller: caller, Action: "start", BootID: boots[i]}
+		if view, err := e.wsSessions.Apply(q); err != nil || !view.Complete {
+			t.Fatal("probe boot registration did not preserve completeness", err)
+		}
+		request := map[string]any{"caller": caller, "profile": "prod", "ws_session_schema_version": 1, "process_boot_id": q.BootID}
+		n9Expect(t, n9PeerTokenRequest(e, caller, peer, request, false), 200)
+		if err := e.Ready(); err != nil {
+			t.Fatal("probe registration changed REST readiness", err)
+		}
+	}
+	n9Expect(t, n9PeerRequest(e, "core-engine", peer, false), 200)
 	n9Expect(t, n9PeerRequest(e, "api-gateway", "172.30.0.10:1234", false), 422)
 	e.coordinator.healthy.Store(false)
 	n9Expect(t, n9PeerRequest(e, "core-engine", "172.30.0.99:1234", false), 422)

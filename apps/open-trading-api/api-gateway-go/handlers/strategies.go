@@ -458,7 +458,7 @@ func buildStrategyHandler(d *Deps) fiber.Handler {
 		req, err := http.NewRequest(
 			http.MethodPost,
 			strings.TrimRight(d.RustEngine, "/")+"/api/strategy/build",
-			bytes.NewReader(c.Body()),
+			bytes.NewReader(bytes.Clone(c.Body())),
 		)
 		if err != nil {
 			return errJSON(c, fiber.StatusBadGateway, err.Error())
