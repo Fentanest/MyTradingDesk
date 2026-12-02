@@ -235,7 +235,7 @@ NXT 달력은 외부 달력 가져오기로 `shared/wts-calendar.json`에 발행
 - LS 는 10/1 부터 **앱키당 실시간 세션 3·세션당 구독 200(TR×종목)**. F2 ①~③의 `FEED_FILL_BUDGET_MODE=legacy`에서는 주문 키 피드 2세션·코어 체결 소켓 1세션, ④의 `f2`에서는 피드 3세션이다. 시스템 세션은 두 모드 모두 SC1/AS1을 먼저 등록한다. 추가 LS 키(#2~)의 피드 3세션 예산은 그대로다.
 - 배포 뒤 확인: 피드 health 의 주문 키 세션 ≤ 3(`investor_shards` 는 0), `session_registrations` ≤ `session_subscription_budget`(195), `demand_overflow_symbols`(초과로 미구독된 종목 수), `demand_unknown_codes`, `demand_pending_removals`(다음 07:55 재접속 때 해제될 종목 수). #1의 `fill_notice` 등록 TR·상태·마지막 수신 시각과 코어 대사 로그도 함께 본다.
 - 피드를 띄울 때 `LS_FEED_MARKETS`·`LS_FEED_OVERSEAS_UNIVERSE` 를 셸 env 로 덮지 않는다 — 새 피드에서 둘은 조회표 범위일 뿐이고, `LS_FEED_MARKETS=none` 이면 국장 관심종목을 찾지 못한다(9/23 응급처치 때 쓴 설정).
-- `scripts/ls-socket-probe.py`·`ls-investor-trkey-verify.py`는 피드를 멈춘 수동 점검 창에서만 쓴다. 호출자별 `flock`을 잡고 중앙 조정기 `/v2/ws-sessions`에 기동을 등록한 뒤, 상시 소유자와 공유하는 3세션 한도에서 슬롯을 예약한다. 소켓 close 완료 뒤 슬롯을 명시적으로 반환한다. 상한이 차면 사유와 점유 수를 출력하고 즉시 종료한다. 비정상 종료 뒤 재실행하면 이전 `boot_id`를 확인하고 새 `boot_id`로 교체해 해당 도구의 이전 점유를 정리한다.
+- `scripts/ls-socket-probe.py`는 피드를 멈춘 수동 점검 창에서만 쓴다. 호출자별 `flock`을 잡고 중앙 조정기 `/v2/ws-sessions`에 기동을 등록한 뒤, 상시 소유자와 공유하는 3세션 한도에서 슬롯을 예약한다. 소켓 close 완료 뒤 슬롯을 명시적으로 반환한다. 상한이 차면 사유와 점유 수를 출력하고 즉시 종료한다. 비정상 종료 뒤 재실행하면 이전 `boot_id`를 확인하고 새 `boot_id`로 교체해 해당 도구의 이전 점유를 정리한다.
 
 ### F2 체결통보 단일 전환·되돌리기
 

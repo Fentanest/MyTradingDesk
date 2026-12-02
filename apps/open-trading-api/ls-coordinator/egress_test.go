@@ -244,6 +244,23 @@ func TestRepairCallersUseExactTRMatrix(t *testing.T) {
 	}
 }
 
+func TestRemovedInvestorTRKeyCallerIsRejectedEverywhere(t *testing.T) {
+	const removed = "ls-investor-trkey-verify"
+	if _, ok := authPrincipalForCaller(removed); ok {
+		t.Fatal("removed caller has an auth principal")
+	}
+	if err := authorizeCaller(removed, "t8451", LaneBackground, false); err == nil || !strings.Contains(err.Error(), "unknown LS coordinator caller") {
+		t.Fatalf("removed caller was not rejected as unknown: %v", err)
+	}
+	e := &Egress{}
+	if _, err := e.wsTokenForKey(context.Background(), removed, "prod", 0, ""); err == nil || !strings.Contains(err.Error(), "not authorized") {
+		t.Fatalf("removed caller got a WS token path: %v", err)
+	}
+	if validWSOwner(removed) || validWSSlot(removed, "0") {
+		t.Fatal("removed caller is still a WS owner")
+	}
+}
+
 func TestIngestionPrincipalUsesExactBackgroundChartMatrix(t *testing.T) {
 	allowed := []string{
 		"t8451", "t8452", "g3203", "g3204", "t8409", "t8429", "t3518", "t9943",
