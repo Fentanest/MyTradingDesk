@@ -242,7 +242,10 @@ func TestDailyU9AsksCoreForOneDateWindow(t *testing.T) {
 		}
 		raw, _ := json.Marshal(got)
 		json.Unmarshal(raw, &in)
-		json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Health: "healthy", Verified: true, Bars: []chartCacheBar{}})
+		asofAt, _ := time.Parse(time.RFC3339, in.AsOf)
+		dayAt := time.Date(2026, 10, 2, 0, 0, 0, 0, kstZone)
+		json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Health: "healthy", Verified: true, Bars: []chartCacheBar{},
+			WindowObservation: n22Observation(t, "005930", dayAt, asofAt, "1")})
 	}))
 	defer server.Close()
 	asof := time.Date(2026, 10, 2, 20, 30, 0, 0, kstZone)
@@ -317,10 +320,12 @@ func TestDailyU9KeptValueCarriesItsQueryAsOf(t *testing.T) {
 		var in map[string]any
 		json.NewDecoder(req.Body).Decode(&in)
 		day, _ := time.ParseInLocation("20060102", "20261112", kstZone)
+		asofAt, _ := time.Parse(time.RFC3339, in["as_of"].(string))
 		// The real core Bar has no quoted_at.
 		json.NewEncoder(w).Encode(map[string]any{"key": in["key"], "as_of": in["as_of"], "source": "KIS", "health": "healthy", "verified": true,
 			"bars": []any{map[string]any{"candle": map[string]any{"ts": day.Add(17*time.Hour + 30*time.Minute).Unix(), "open": 100, "high": 110, "low": 99, "close": 105, "volume": 7},
-				"settlement_at": day.Add(18 * time.Hour).Unix(), "state": "Closed", "current_bar": false}}})
+				"settlement_at": day.Add(18 * time.Hour).Unix(), "state": "Closed", "current_bar": false}},
+			"window_observation": n22Observation(t, "005930", day, asofAt, "1")})
 	}))
 	defer server.Close()
 	d := &Deps{RustEngine: server.URL}

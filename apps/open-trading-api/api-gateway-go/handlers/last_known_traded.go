@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"log"
 	"net/http"
 	"os"
 	"strconv"
@@ -60,10 +59,11 @@ func lastKnownTradedSnapshotAdjusted(ctx context.Context, d *Deps, market, axis,
 // One retained read per key at a time; joiners take its answer, its failure
 // state, and when it was obtained.
 type retainedReadFlight struct {
-	done       chan struct{}
-	response   chartCacheResponse
-	acquired   time.Time
-	ok, failed bool
+	done     chan struct{}
+	response chartCacheResponse
+	acquired time.Time
+	ok       bool
+	reason   string
 }
 
 // lastKnownTradedSnapshotAcquired also returns when this gateway obtained the
@@ -101,18 +101,30 @@ func lastKnownTradedSnapshotAcquired(ctx context.Context, d *Deps, market, axis,
 	state, _ := ctx.Value(lastKnownReadStateKey{}).(*lastKnownReadState)
 	storedOnly := state != nil && state.storedOnly
 	if state != nil {
-		if stale, ok := state.staleDailyReads[ck]; ok {
-			return stale, now, true
+		// The earlier read already supplied the value and pending status.
+		// Optional later reads cannot start after this display budget expires.
+		if state.dailyFinalityReason == dailyFinalityPending && ctx.Err() != nil {
+			return chartCacheResponse{}, time.Time{}, false
 		}
-		defer func() {
-			if result.staleDailyThrough != 0 {
-				if state.staleDailyReads == nil {
-					state.staleDailyReads = make(map[projectionCloseKey]chartCacheResponse)
-				}
-				state.staleDailyReads[ck] = result
-			}
-		}()
+		if pending, ok := state.pendingDailyReads[ck]; ok {
+			return pending, now, true
+		}
 	}
+	var finalityReason string
+	defer func() {
+		lastKnownFinalityOutcome(state, finalityReason)
+		if state == nil {
+			return
+		}
+		state.retainedFailed = state.retainedFailed || !validResult
+		state.failed = state.failed || !validResult
+		if finalityReason == dailyFinalityPending || result.staleDailyThrough != 0 {
+			if state.pendingDailyReads == nil {
+				state.pendingDailyReads = make(map[projectionCloseKey]chartCacheResponse)
+			}
+			state.pendingDailyReads[ck] = result
+		}
+	}()
 
 	if cache != nil {
 		flightKey := ck
@@ -125,18 +137,16 @@ func lastKnownTradedSnapshotAcquired(ctx context.Context, d *Deps, market, axis,
 		entry, hit := cache.entries[ck]
 		if hit && !now.Before(entry.observed) && now.Before(entry.expires) {
 			cache.mu.Unlock()
-			return chartCacheResponse{Key: key, Source: source, AsOf: requestAsOf.UTC().Format(time.RFC3339), CacheObservedAt: entry.cacheObservedAt, Bars: entry.bars}, entry.observed, true
+			finalityReason = entry.reason
+			return chartCacheResponse{Key: key, Source: source, AsOf: requestAsOf.UTC().Format(time.RFC3339), CacheObservedAt: entry.cacheObservedAt, Bars: entry.bars, staleDailyThrough: entry.staleDailyThrough}, entry.observed, true
 		}
 		if flight := cache.retainedFlights[flightKey]; flight != nil {
 			cache.mu.Unlock()
 			select {
 			case <-ctx.Done():
-				lastKnownReadFailed(ctx)
 				return chartCacheResponse{}, time.Time{}, false
 			case <-flight.done:
-				if flight.failed {
-					lastKnownReadFailed(ctx)
-				}
+				finalityReason = flight.reason
 				return flight.response, flight.acquired, flight.ok
 			}
 		}
@@ -149,16 +159,13 @@ func lastKnownTradedSnapshotAcquired(ctx context.Context, d *Deps, market, axis,
 		defer func() {
 			cache.mu.Lock()
 			flight.response, flight.acquired, flight.ok = result, acquired, validResult
-			if state, ok := ctx.Value(lastKnownReadStateKey{}).(*lastKnownReadState); ok {
-				flight.failed = state.failed
-			}
+			flight.reason = finalityReason
 			delete(cache.retainedFlights, flightKey)
 			close(flight.done)
 			cache.mu.Unlock()
 		}()
 	}
 	if ctx.Err() != nil {
-		lastKnownReadFailed(ctx)
 		return chartCacheResponse{}, time.Time{}, false
 	}
 	input := struct {
@@ -182,7 +189,7 @@ func lastKnownTradedSnapshotAcquired(ctx context.Context, d *Deps, market, axis,
 		MinBars  int           `json:"min_bars"`
 		Retained any           `json:"retained_snapshot"`
 	}{key, now.UTC().Format("2006-01-02"), now.UTC().Format("2006-01-02"), input.AsOf, 1, mode}
-	readRetained := func(readKey chartCacheKey) (chartCacheResponse, bool) {
+	readRetained := func(ctx context.Context, readKey chartCacheKey) (chartCacheResponse, bool) {
 		query, envelope := input, wire
 		query.Key, envelope.Key = readKey, readKey
 		signed, _ := json.Marshal(query)
@@ -204,12 +211,10 @@ func lastKnownTradedSnapshotAcquired(ctx context.Context, d *Deps, market, axis,
 		}
 		return out, true
 	}
-	out, ok := readRetained(key)
+	out, ok := readRetained(ctx, key)
 	if !ok {
-		lastKnownReadFailed(ctx)
 		return chartCacheResponse{}, time.Time{}, false
 	}
-	refreshFailed := false
 	if closed && market == "kr" && period == "D" && before == "" {
 		var target *chartCacheBar
 		var latestTs int64
@@ -232,7 +237,7 @@ func lastKnownTradedSnapshotAcquired(ctx context.Context, d *Deps, market, axis,
 				// Check the signed observation before starting a collection.
 				canonicalKey := key
 				canonicalKey.Adjusted = true
-				if canonical, ok := readRetained(canonicalKey); ok && len(canonical.Bars) > 0 &&
+				if canonical, ok := readRetained(ctx, canonicalKey); ok && len(canonical.Bars) > 0 &&
 					!retainedFileObservation(canonical).Before(scope.end) {
 					stale = false
 				}
@@ -242,25 +247,25 @@ func lastKnownTradedSnapshotAcquired(ctx context.Context, d *Deps, market, axis,
 			} else if target.State != "Closed" || stale {
 				// The normal query collects this exact native coordinate. For
 				// stale tails, the signed read verifies the refreshed file clock.
-				fresh, ok := refreshRetainedDaily(ctx, d, key, *target, now, stale)
-				if ok && stale {
-					fresh, ok = readRetained(key)
-					ok = ok && !retainedFileObservation(fresh).Before(scope.end)
+				if stale {
+					out.staleDailyThrough = target.Candle.Ts
 				}
-				if ok {
-					out.Bars, out.CacheObservedAt = fresh.Bars, fresh.CacheObservedAt
-				} else {
-					refreshFailed = true
-					if stale {
-						out.staleDailyThrough = target.Candle.Ts
+				refresh := func(lookup context.Context) (chartCacheResponse, bool) {
+					fresh, ok := refreshRetainedDaily(lookup, d, key, *target, now, stale)
+					if ok && stale {
+						fresh, ok = readRetained(lookup, key)
+						ok = ok && !retainedFileObservation(fresh).Before(scope.end)
 					}
-					lastKnownReadFailed(ctx)
-					log.Printf("last-known daily refresh failed market=%s axis=%s symbol=%s adjusted=%t date=%d", market, key.Axis, code, adjusted, target.Candle.Ts)
+					return fresh, ok
 				}
+				entry := awaitDailyFinality(ctx, cache, ck, out, now, scope.expires, refresh)
+				out.Bars, out.CacheObservedAt = entry.bars, entry.cacheObservedAt
+				out.staleDailyThrough, finalityReason = entry.staleDailyThrough, entry.reason
+				return out, entry.observed, true
 			}
 		}
 	}
-	if cache != nil && ctx.Err() == nil && !refreshFailed && out.staleDailyThrough == 0 {
+	if cache != nil && ctx.Err() == nil && out.staleDailyThrough == 0 {
 		cache.mu.Lock()
 		if cache.entries == nil {
 			cache.entries = map[projectionCloseKey]projectionCloseEntry{}
@@ -526,14 +531,17 @@ func refreshRetainedDaily(ctx context.Context, d *Deps, key chartCacheKey, targe
 		return chartCacheResponse{}, false
 	}
 	req.Header.Set("Content-Type", "application/json")
-	response, err := httpClientFactory(8 * time.Second).Do(req)
+	response, err := httpClientFactory(chartCoreTimeout).Do(req)
 	if err != nil {
 		return chartCacheResponse{}, false
 	}
 	defer response.Body.Close()
 	var out chartCacheResponse
-	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&out) != nil || out.Key != key || out.Source != "KIS" || out.AsOf != input.AsOf || out.Health == "query_failed" {
+	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&out) != nil || out.Key != key || out.Source != "KIS" || out.AsOf != input.AsOf {
 		return chartCacheResponse{}, false
+	}
+	if out.Health == "query_failed" {
+		return out, false
 	}
 	if stale {
 		return out, out.Health == "healthy" && out.Verified

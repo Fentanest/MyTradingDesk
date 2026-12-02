@@ -10,16 +10,20 @@ import (
 
 type lastKnownReadStateKey struct{}
 type lastKnownReadState struct {
-	failed          bool
-	storedOnly      bool
-	staleDailyReads map[projectionCloseKey]chartCacheResponse
+	failed              bool
+	storedOnly          bool
+	retainedFailed      bool
+	dailyFinalityReason string
+	pendingDailyReads   map[projectionCloseKey]chartCacheResponse
 }
 
-func lastKnownReadFailed(ctx context.Context) {
-	if state, ok := ctx.Value(lastKnownReadStateKey{}).(*lastKnownReadState); ok {
-		state.failed = true
+func lastKnownFinalityOutcome(state *lastKnownReadState, reason string) {
+	if state != nil && (state.dailyFinalityReason == "" || lastKnownDailyLookupFailed(reason)) {
+		state.dailyFinalityReason = reason
+		state.failed = state.failed || lastKnownDailyLookupFailed(reason)
 	}
 }
+
 func lastKnownEvaluationClosed(d *Deps, market, axis string, now time.Time) bool {
 	name := axis
 	if market == "kr" {
@@ -227,6 +231,11 @@ func lastKnownCachedClosed(d *Deps, market, axis, code string, records map[strin
 			continue
 		}
 		if q.QuoteAxis == axis || value.RequestedAxisIncomplete && q.QuoteAxis == value.QuoteAxis {
+			// A dated regular close may have no trade clock. An earlier
+			// native trade cannot invalidate that already established close.
+			if prefer, handled := lastKnownConfirmedClosePreference(d, market, axis, q, value, now); handled && !prefer {
+				continue
+			}
 			old := lastKnownDisplayStamp(value)
 			if at.After(old) || at.Equal(old) && value.Price != nil && *q.Price != *value.Price {
 				return lastKnownPriceDTO{}, false

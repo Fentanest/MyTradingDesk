@@ -308,7 +308,7 @@ func priorMatrixRun(t *testing.T, cell priorMatrixCell, shape string) {
 		if cell.market == "kr" {
 			holding.Exchange, cacheAxis, end = "", "J", at.In(kstZone).Format("2006-01-02")
 		}
-		if _, _, _, reason := d.projectionCloses.confirmed(context.Background(), d, holding, cacheAxis, end, "", false, at); reason != "" {
+		if _, _, _, reason, _ := d.projectionCloses.confirmed(context.Background(), d, holding, cacheAxis, end, "", false, at); reason != "" {
 			t.Fatal(reason)
 		}
 	}
@@ -411,7 +411,7 @@ func TestOpenAxisPriorCloseCachedStoreKeepsReadTime(t *testing.T) {
 		t.Fatal("snapshot read failed")
 	}
 	// A later confirmed lookup obtains 355.53; the store is updated too.
-	if _, _, _, reason := d.projectionCloses.confirmed(context.Background(), d, portfoliomodel.Holding{Market: "us", Symbol: "AAPL", Exchange: "NAS"}, "regular", "2026-11-12", "", false, now.Add(-500*time.Millisecond)); reason != "" {
+	if _, _, _, reason, _ := d.projectionCloses.confirmed(context.Background(), d, portfoliomodel.Holding{Market: "us", Symbol: "AAPL", Exchange: "NAS"}, "regular", "2026-11-12", "", false, now.Add(-500*time.Millisecond)); reason != "" {
 		t.Fatal(reason)
 	}
 	mu.Lock()

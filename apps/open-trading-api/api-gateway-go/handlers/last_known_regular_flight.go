@@ -10,8 +10,8 @@ import (
 
 const regularClosePending = "regular_close_pending"
 
-// Limit cold card lookups across batches. A full set of slots is retried by
-// the next display poll, without creating a queue of detached goroutines.
+// Limit cold card lookups across batches. Callers wait for capacity within
+// their request budget.
 var regularCloseSlots = make(chan struct{}, 4)
 
 type regularCloseFlight struct {
@@ -35,37 +35,71 @@ func awaitRegularClose(ctx context.Context, d *Deps, code string, closeAt, now t
 	key := regularCloseKey(code, closeAt, now)
 	flightKey := key
 	flightKey.day = ""
-	cache.mu.Lock()
-	entry, hit := cache.entries[key]
-	if hit && !now.Before(entry.observed) && now.Before(entry.expires) {
-		cache.mu.Unlock()
-		return &entry.close, &key.priceDate, ""
-	}
-	// A request that already ran out of budget before reaching the close
-	// lookup can still report its owned observations and the read failure.
-	if ctx.Err() != nil {
-		cache.mu.Unlock()
-		return nil, nil, "regular_close_query_failed"
-	}
-	flight := cache.regularFlights[flightKey]
-	if flight == nil {
-		// Both are completed outcomes. A current flight always takes priority.
-		failureKey := marketCacheKey("regular-close-card-failed", d.RustEngine, code, key.priceDate, key.day)
-		missingKey := marketCacheKey("regular-close-missing", d.RustEngine, code, key.priceDate, key.day)
-		if _, found := loadFreshMarketCache(failureKey); found {
+	var flight *regularCloseFlight
+	var failureKey string
+	haveSlot := false
+	for {
+		cache.mu.Lock()
+		entry, hit := cache.entries[key]
+		if hit && !now.Before(entry.observed) && now.Before(entry.expires) {
+			if haveSlot {
+				<-regularCloseSlots
+			}
 			cache.mu.Unlock()
+			return &entry.close, &key.priceDate, ""
+		}
+		if ctx.Err() != nil {
+			cache.mu.Unlock()
+			if haveSlot {
+				<-regularCloseSlots
+				return nil, nil, regularClosePending
+			}
+			// An expired request arriving at the close lookup reports a read failure.
 			return nil, nil, "regular_close_query_failed"
 		}
-		if entry, found := loadFreshMarketCache(missingKey); found && entry.payload["reason"] == "regular_close_unavailable" {
-			cache.mu.Unlock()
-			return nil, nil, "regular_close_unavailable"
+		flight = cache.regularFlights[flightKey]
+		if flight != nil {
+			if haveSlot {
+				<-regularCloseSlots
+			}
+			break
 		}
+		// Both are completed outcomes. A current flight always takes priority.
+		failureKey = marketCacheKey("regular-close-card-failed", d.RustEngine, code, key.priceDate, key.day)
+		missingKey := marketCacheKey("regular-close-missing", d.RustEngine, code, key.priceDate, key.day)
+		reason := ""
+		if _, found := loadFreshMarketCache(failureKey); found {
+			reason = "regular_close_query_failed"
+		} else if entry, found := loadFreshMarketCache(missingKey); found && entry.payload["reason"] == "regular_close_unavailable" {
+			reason = "regular_close_unavailable"
+		}
+		if reason != "" {
+			if haveSlot {
+				<-regularCloseSlots
+			}
+			cache.mu.Unlock()
+			return nil, nil, reason
+		}
+		if haveSlot {
+			break
+		}
+
 		select {
 		case regularCloseSlots <- struct{}{}:
 		default:
+			// The finishing flight needs this lock to publish its result and release a slot.
 			cache.mu.Unlock()
-			return nil, nil, regularClosePending
+			select {
+			case regularCloseSlots <- struct{}{}:
+				haveSlot = true
+				continue // Recheck the cache and flight after waiting outside the lock.
+			case <-ctx.Done():
+				return nil, nil, regularClosePending
+			}
 		}
+		break
+	}
+	if flight == nil {
 		if cache.regularFlights == nil {
 			cache.regularFlights = make(map[projectionCloseKey]*regularCloseFlight)
 		}

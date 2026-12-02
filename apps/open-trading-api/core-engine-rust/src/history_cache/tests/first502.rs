@@ -93,3 +93,101 @@ async fn first502_interrupted_overlap_is_pending_in_both_markets() {
         assert!(resumed.verified && !resumed.bars.is_empty());
     }
 }
+
+#[tokio::test]
+async fn preopen_kis_reads_only_the_pages_needed_for_saved_minute_anchors() {
+    use axum::extract::Query;
+    use std::sync::Mutex;
+
+    for (period, mode, want_calls) in [
+        ("3m", "same_page", 1),
+        ("1m", "same_page", 1),
+        ("3m", "prior_day", 3),
+        ("1m", "prior_day", 3),
+        ("3m", "changed", 2),
+        ("1m", "changed", 2),
+    ] {
+        let root = FixtureRoot::new();
+        let mut r = request(period);
+        r.key.symbol = "000660".into();
+        r.from = "2026-11-30".parse().unwrap();
+        r.to = r.from;
+        r.as_of = "2026-11-30T11:10:00Z".parse().unwrap();
+        r.min_bars = 1;
+        let prior = r.from;
+        let source = ["195400", "195500", "195600", "195700", "195800", "195900"];
+        let mut received = Batch::default();
+        for hour in source {
+            let time = chrono::NaiveTime::parse_from_str(hour, "%H%M%S").unwrap();
+            let stamp = prior.and_time(time).and_local_timezone(chrono_tz::Asia::Seoul).unwrap().timestamp();
+            received.bars.insert(stamp, candle(stamp, 100.0));
+        }
+        if period == "1m" {
+            // A received prefix is valid source data even without a full-day
+            // coverage claim. This isolates the new request's coverage record.
+            segments::write_received(root.root(), &r, &received, None).unwrap();
+        } else {
+            let seed = read(root.root(), &r, &mut Fixture::new(vec![Ok(received)])).await.unwrap();
+            assert!(seed.verified && seed.bars.len() >= 2, "{period} seed: {:?}", seed.reason);
+        }
+
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let captured = requests.clone();
+        let app = Router::new().route("/internal/candle-ingestion/history-cache/:symbol", get(
+            move |Query(query): Query<std::collections::HashMap<String, String>>| {
+                let mut seen = captured.lock().unwrap();
+                let day = query["to"].as_str();
+                let cursor = query["time"].as_str();
+                seen.push((day.to_owned(), cursor.to_owned()));
+                let times: &[&str] = match (mode, day, cursor) {
+                    ("same_page" | "changed", "20261201", "235959") => &source,
+                    ("prior_day", "20261201", "235959") => &[],
+                    ("prior_day", "20261130", "235959") => &source[5..],
+                    ("prior_day", "20261130", "195859") => &source,
+                    _ => &[],
+                };
+                let close = if mode == "changed" { 101 } else { 100 };
+                let rows: Vec<_> = times.iter().map(|time| json!({
+                    "stck_bsop_date":"20261130", "stck_cntg_hour":time,
+                    "stck_oprc":100, "stck_hgpr":101, "stck_lwpr":99, "stck_prpr":close, "cntg_vol":10
+                })).collect();
+                async move { Json(json!({"rt_cd":"0", "output2":rows})) }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut broker = provider::BrokerProvider {
+            http: provider::PAGE_HTTP.clone(), gateway, coordinator: None, deadline: None,
+        };
+        r.from = prior.succ_opt().unwrap();
+        r.to = r.from;
+        r.as_of = "2026-11-30T23:15:52Z".parse().unwrap();
+
+        let out = read(root.root(), &r, &mut broker).await.unwrap();
+        server.abort();
+        let seen = requests.lock().unwrap();
+        assert_eq!(out.provider_calls, want_calls, "{period}/{mode}: {seen:?}");
+        assert_eq!(seen.len(), want_calls);
+        assert!(out.verified && out.bars.is_empty(), "{period}/{mode}: {:?}", out.reason);
+        assert_eq!(out.health, Health::Gap);
+        assert_eq!(out.reason.as_deref(), Some("insufficient_closed_history"));
+        assert_eq!(out.discarded, mode == "changed");
+        if mode != "changed" {
+            let display = out.minute_display.as_ref().unwrap();
+            let prior_sessions: Vec<_> = display.sessions.iter()
+                .filter(|session| session.trading_date == prior.to_string()).collect();
+            assert!(!prior_sessions.is_empty(), "{period}/{mode}: expected the received prefix");
+            assert!(prior_sessions.iter().all(|session| !session.pagination_complete));
+        }
+        if period == "1m" {
+            let saved = segments::load_native(root.root(), &r.key, false).unwrap().unwrap();
+            let coverage: Vec<_> = saved.coverage.iter().filter(|c| c.as_of == r.as_of).collect();
+            assert_eq!(coverage.len(), 1, "{period}/{mode}: {:?}", saved.coverage);
+            assert_eq!(coverage[0].from, r.from, "{period}/{mode}: overlap is not complete coverage");
+            assert!(coverage[0].complete);
+        }
+        if mode == "changed" {
+            assert!(seen.iter().all(|(date, _)| date == "20261201"), "{seen:?}");
+        }
+    }
+}

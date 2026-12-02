@@ -21,17 +21,24 @@ func p3cCacheWire(t *testing.T, w http.ResponseWriter, r *http.Request, bars []c
 	}
 	var in struct {
 		Key  chartCacheKey `json:"key"`
+		From string        `json:"from"`
 		AsOf string        `json:"as_of"`
 	}
 	if json.NewDecoder(r.Body).Decode(&in) != nil {
 		t.Fatal("cache request")
 	}
-	json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Verified: health != "unverified", Health: health, Bars: bars, Reason: func() string {
+	out := chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Verified: health != "unverified", Health: health, Bars: bars, Reason: func() string {
 		if health != "healthy" {
 			return "provider_not_provided"
 		}
 		return ""
-	}()})
+	}()}
+	if r.URL.Path == "/api/history-cache/window" && dailyU9Authenticated(out) {
+		day, _ := time.ParseInLocation("2006-01-02", in.From, kstZone)
+		asof, _ := time.Parse(time.RFC3339, in.AsOf)
+		out.WindowObservation = n22Observation(t, in.Key.Symbol, day, asof, "1")
+	}
+	json.NewEncoder(w).Encode(out)
 }
 
 // p3cPinnedDeps fixes the handler clock (Deps.OrderAuthority.Now) at a mid-day
@@ -295,7 +302,9 @@ func TestReviewP3CU9KeepsKRXAxis(t *testing.T) {
 		if missingAfter {
 			b.Candle.Ts = day.Add(9 * time.Hour).Unix()
 		}
-		json.NewEncoder(w).Encode(chartCacheResponse{Key: input.Key, AsOf: input.AsOf, Source: "KIS", Health: "healthy", Verified: true, Bars: []chartCacheBar{b}})
+		asof, _ := time.Parse(time.RFC3339, input.AsOf)
+		json.NewEncoder(w).Encode(chartCacheResponse{Key: input.Key, AsOf: input.AsOf, Source: "KIS", Health: "healthy", Verified: true, Bars: []chartCacheBar{b},
+			WindowObservation: n22Observation(t, input.Key.Symbol, day, asof, "1")})
 	}))
 	defer server.Close()
 	rows := []dailyLiveCandle{{Date: "20261002", O: 70000, H: 71000, L: 69000, C: 70500, V: 11501250}}

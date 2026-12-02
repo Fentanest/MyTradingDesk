@@ -96,26 +96,17 @@ func marketRedisLastKnownPrices(c *fiber.Ctx, d *Deps) error {
 		_, collectRegularClose = lastKnownClosedSessionAt(d, market, axis, now)
 	}
 	out := make([]lastKnownPriceDTO, len(codes))
-	selectPrice := func(i int, code string) {
-		out[i] = selectLastKnownPriceFromRecords(lookupContext, d, market, axis, code, quotes[code], now, stored[strings.ToUpper(code)], storeErr, !storedOnly)
+	// Each reader owns its selection state and result slot. Shared records
+	// are read-only; closing finds and projection cache entries have locks.
+	var readers sync.WaitGroup
+	for i, code := range codes {
+		readers.Add(1)
+		go func(i int, code string) {
+			defer readers.Done()
+			out[i] = selectLastKnownPriceFromRecords(lookupContext, d, market, axis, code, quotes[code], now, stored[strings.ToUpper(code)], storeErr, !storedOnly)
+		}(i, code)
 	}
-	if collectRegularClose {
-		// All readers start within the same request budget. A slow symbol's
-		// core lookup cannot consume the time available to the other symbols.
-		var readers sync.WaitGroup
-		for i, code := range codes {
-			readers.Add(1)
-			go func(i int, code string) {
-				defer readers.Done()
-				selectPrice(i, code)
-			}(i, code)
-		}
-		readers.Wait()
-	} else {
-		for i, code := range codes {
-			selectPrice(i, code)
-		}
-	}
+	readers.Wait()
 
 	redisFailed := readError
 	batchFailed := redisFailed || storeErr != nil
@@ -343,16 +334,25 @@ func cachedLastKnownDailyCloseDTO(ctx context.Context, d *Deps, cache *projectio
 	if !valid {
 		return lastKnownPriceDTO{}, false, "history_cache_unavailable"
 	}
-	date, price, bars, reason := cache.confirmed(ctx, d, portfoliomodel.Holding{Market: market, Symbol: code, Exchange: exchange}, cacheAxis, end, requireDate, false, now)
+	date, price, bars, reason, providerFailed := cache.confirmed(ctx, d, portfoliomodel.Holding{Market: market, Symbol: code, Exchange: exchange}, cacheAxis, end, requireDate, false, now)
 	if reason != "" {
 		return lastKnownPriceDTO{}, false, reason
+	}
+	if providerFailed {
+		reason = "history_provider_query_failed"
 	}
 	if filtered, value, ok := lastKnownAdmitDailyRows(d, market, axis, end, date, price, bars, now, false); ok {
 		date, price = filtered, value
 	} else {
+		if providerFailed {
+			return lastKnownPriceDTO{}, false, reason
+		}
 		return lastKnownPriceDTO{}, false, "session_daily_close_unavailable"
 	}
 	if requireDate != "" && date != requireDate {
+		if providerFailed {
+			return lastKnownPriceDTO{}, false, reason
+		}
 		return lastKnownPriceDTO{}, false, "required_daily_close_unavailable"
 	}
 
@@ -399,6 +399,11 @@ func cachedLastKnownDailyCloseDTO(ctx context.Context, d *Deps, cache *projectio
 			rate := change / previousClose * 100
 			result.Change, result.ChangePct, result.PreviousClose = &change, &rate, &previousClose
 		}
+	}
+	if providerFailed {
+		result.QueryFailed = true
+		result.DailyCloseReason = reason
+		dailyReason = reason
 	}
 	lastKnownDailySummary(&result, bars)
 	return result, true, dailyReason
@@ -830,11 +835,9 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 			liveValue = &value
 		}
 	}
-	// An open axis whose requested-axis trade is fresh by the same display rule
-	// that ranks it against a daily observation (actual trade time, same trading
-	// date) always wins that ranking, so the per-poll daily observation (a broker
-	// query; US g3204 is throttled to one call/s) cannot change the answer.
-	// The prior regular close it supplied comes from lastKnownSkippedPriorRegular.
+	// A fresh requested-axis trade does not trigger a per-poll broker query
+	// (US g3204 is throttled to one call/s). Stored observations can still
+	// compete and the prior close comes from lastKnownSkippedPriorRegular.
 	var skippedBars []chartCacheBar
 	skipDaily, useSkipped := false, false
 	if withDaily && dailyAxis != "" && liveValue != nil && liveValue.Kind == "live_tick" && liveAxis == axis && !closed && open && known && lastKnownDisplayFresh(*liveValue, now, lastKnownPollInterval(ctx)) {
@@ -864,6 +867,12 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		value, ok, reason := lastKnownDailyCloseDTOContext(ctx, d, market, dailyAxis, code, "", "", now)
 		dailyCloseReason = reason
 		if ok {
+			selected = &value
+		}
+	}
+	if closed && state.retainedFailed {
+		if value, ok := lastKnownCachedClosed(d, market, axis, code, records, now); ok &&
+			(selected == nil || after(value, *selected)) {
 			selected = &value
 		}
 	}
@@ -936,14 +945,23 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 		}
 	}
 	lastKnownApplyRequestMetadata(d, selected, market, axis, now)
+	if state.dailyFinalityReason != "" && !lastKnownDailyLookupFailed(dailyCloseReason) &&
+		(dailyCloseReason != regularClosePending || state.dailyFinalityReason != dailyFinalityPending) {
+		dailyCloseReason = state.dailyFinalityReason
+	}
+	if state.retainedFailed && !lastKnownDailyLookupFailed(dailyCloseReason) {
+		dailyCloseReason = "history_cache_query_failed"
+	}
 	if regularClosed && selected.Source != "daily_close" && dailyCloseReason == "" {
 		dailyCloseReason = "regular_close_unavailable"
 	}
 	selected.QueryFailed = readFailed || selected.QueryFailed || state.failed ||
-		(ctx.Err() != nil && dailyCloseReason != regularClosePending) || lastKnownDailyLookupFailed(dailyCloseReason)
+		(ctx.Err() != nil && dailyCloseReason != regularClosePending && dailyCloseReason != dailyFinalityPending) || lastKnownDailyLookupFailed(dailyCloseReason)
 	selected.DisplayOnly = true
 	selected.DailyCloseReason = dailyCloseReason
-	lastKnownCacheClosed(ctx, d, market, axis, code, *selected, now)
+	if dailyCloseReason != dailyFinalityPending {
+		lastKnownCacheClosed(ctx, d, market, axis, code, *selected, now)
+	}
 	return *selected
 }
 
