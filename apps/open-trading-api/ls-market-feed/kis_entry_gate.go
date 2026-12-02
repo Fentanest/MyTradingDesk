@@ -485,20 +485,61 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 		return nil
 	}
 	key := axis + ":" + market
+	mkop := toStr(body["MKOP_CLS_CODE"])
 	snap := e.snapshots[key]
+	reason := "market_status_history_incomplete"
 	if snap == nil {
+		// First market frame of this process: the latches are unobserved. Never
+		// start from an empty row, which would erase a same-day "on".
+		if e.date == "" {
+			e.markets[key] = unconfirmed("business_date_unconfirmed")
+			return nil
+		}
+		restored, found, err := s.bus.LoadMarketStatus(ctx, axis, market, e.date)
+		if err != nil {
+			e.markets[key] = unconfirmed("market_status_restore_failed")
+			return err
+		}
 		snap = map[string]string{"market": market, "source": providerKIS, "axis": axis, "kind": "market_status"}
-		e.snapshots[key] = snap
+		switch {
+		case found:
+			for _, f := range kisLatchFields {
+				snap[f] = "unknown"
+				if restored[f] == "on" {
+					snap[f] = "on"
+				}
+			}
+			reason = "market_status_restart_unverified"
+		case kisPreOpenOrOpenMarketCode(mkop):
+			for _, f := range kisLatchFields {
+				snap[f] = "off"
+			}
+		default:
+			for _, f := range kisLatchFields {
+				snap[f] = "unknown"
+			}
+		}
+		snap["sidecar"] = kisSidecarState(snap["sidecar_sell"], snap["sidecar_buy"], "unknown")
 	}
 	snap["business_date"] = e.date
-	applyKISMarketCode(snap, toStr(body["MKOP_CLS_CODE"]))
+	applyKISMarketCode(snap, mkop)
 	snap["recv_ts"] = strconv.FormatInt(now.UnixMilli(), 10)
 	if e.date == "" {
 		e.markets[key] = unconfirmed("business_date_unconfirmed")
-	} else {
+		return nil
+	}
+	merged, err := s.bus.PublishMarketStatus(ctx, snap, body)
+	if err != nil {
+		e.markets[key] = unconfirmed("market_status_publish_failed")
+		return err
+	}
+	e.snapshots[key] = merged
+	if kisLatchObserved(merged) {
 		confirmation := confirmedAt(now, "market_operation_frame_on_live_socket")
 		confirmation.RegistrationRevision = e.registrations[Sub{tr, code}]
 		e.markets[key] = confirmation
+	} else {
+		e.markets[key] = unconfirmed(reason)
 	}
 	if toStr(body["TRHT_YN"]) == "Y" || toStr(body["ISCD_STAT_CLS_CODE"]) == "58" {
 		// Pick the next eligible master row and release the old registration on
@@ -509,7 +550,43 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 		}
 		s.wakeRegistrations()
 	}
-	return s.bus.PublishMarketStatus(ctx, snap, body)
+	return nil
+}
+
+// kisLatchFields are the market-operation latches a frame cannot fully restate.
+var kisLatchFields = []string{"temporary_halt", "circuit", "sidecar_sell", "sidecar_buy"}
+
+// kisLatchObserved is true only when halt, circuit and both sidecar sides are explicitly on/off.
+func kisLatchObserved(snap map[string]string) bool {
+	for _, f := range []string{"temporary_halt", "circuit", "sidecar", "sidecar_sell", "sidecar_buy"} {
+		if v := snap[f]; v != "on" && v != "off" {
+			return false
+		}
+	}
+	return true
+}
+
+// kisSidecarState folds the sell and buy sidecar latches: on > unknown > off.
+func kisSidecarState(sell, buy, fallback string) string {
+	switch {
+	case sell == "on" || buy == "on":
+		return "on"
+	case sell == "unknown" || buy == "unknown":
+		return "unknown"
+	case sell == "off" || buy == "off":
+		return "off"
+	}
+	return fallback
+}
+
+// kisPreOpenOrOpenMarketCode lists H0STMKO0 G27 pre-open/open codes, where a
+// process started on that code has seen the whole day from its start.
+func kisPreOpenOrOpenMarketCode(code string) bool {
+	switch code {
+	case "110", "112", "130", "139", "F01", "F06", "F07", "F08", "F09", "P01", "P06", "P07", "P08", "P09":
+		return true
+	}
+	return false
 }
 
 func validKISHour(v string) bool { _, err := time.Parse("150405", v); return err == nil }
@@ -544,11 +621,7 @@ func applyKISMarketCode(snap map[string]string, code string) {
 	case "398":
 		snap["sidecar_buy"] = "off"
 	}
-	if snap["sidecar_sell"] == "on" || snap["sidecar_buy"] == "on" {
-		snap["sidecar"] = "on"
-	} else if snap["sidecar_sell"] == "off" || snap["sidecar_buy"] == "off" {
-		snap["sidecar"] = "off"
-	}
+	snap["sidecar"] = kisSidecarState(snap["sidecar_sell"], snap["sidecar_buy"], snap["sidecar"])
 }
 
 func decodeKISEntryData(tr, countText, payload string) ([]kisFrame, error) {

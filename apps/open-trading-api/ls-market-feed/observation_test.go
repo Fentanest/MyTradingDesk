@@ -96,6 +96,8 @@ type observationRedisHook struct {
 	flushes       [][]any
 	pipelineCalls int
 	published     []string
+	statusRows    map[string]string
+	statusErr     error
 }
 
 func (h *observationRedisHook) DialHook(redis.DialHook) redis.DialHook {
@@ -108,8 +110,29 @@ func (h *observationRedisHook) ProcessHook(redis.ProcessHook) redis.ProcessHook 
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		switch cmd.Name() {
+		case "hget":
+			if h.statusErr != nil {
+				cmd.SetErr(h.statusErr)
+				return h.statusErr
+			}
+			if row, ok := h.statusRows[fmt.Sprint(cmd.Args()[2])]; ok {
+				cmd.(*redis.StringCmd).SetVal(row)
+				return nil
+			}
+			cmd.SetErr(redis.Nil)
+			return redis.Nil
 		case "evalsha", "eval":
 			args := append([]any(nil), cmd.Args()...)
+			if fmt.Sprint(args[3]) == marketStatusKey {
+				// Market-status merge script: the mock echoes the incoming row.
+				row := fmt.Sprint(args[5])
+				if h.statusRows == nil {
+					h.statusRows = map[string]string{}
+				}
+				h.statusRows[fmt.Sprint(args[4])] = row
+				cmd.(*redis.Cmd).SetVal(row)
+				return nil
+			}
 			if raw, ok := args[4].([]byte); ok {
 				args[4] = append([]byte(nil), raw...)
 			}
