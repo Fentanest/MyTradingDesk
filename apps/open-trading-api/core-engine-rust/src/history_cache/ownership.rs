@@ -199,24 +199,166 @@ pub(super) fn owner(root: &str, key: &Key) -> Result<Arc<Owner>> {
     Ok(owner)
 }
 
-pub(super) struct TimedProvider<'a, P> {
-    inner: &'a mut P,
-    pub elapsed: Duration,
+pub(super) const WAIT_EXPIRED: &str = "history_owner_wait_expired";
+pub(super) const STORAGE_CHANGED: &str = "history_cache_changed_during_acquisition";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Phase { Processing, OwnerWait, Provider, Idle }
+
+pub(super) struct Timing(Mutex<(Phase, Instant, [Duration; 4])>);
+impl Default for Timing {
+    fn default() -> Self {
+        Self(Mutex::new((Phase::Processing, Instant::now(), [Duration::ZERO; 4])))
+    }
 }
-impl<'a, P> TimedProvider<'a, P> {
-    pub fn new(inner: &'a mut P) -> Self {
-        Self {
-            inner,
-            elapsed: Duration::ZERO,
+impl Timing {
+    pub(super) fn phase(&self) -> Phase { self.0.lock().unwrap().0 }
+
+    pub(super) fn durations(&self) -> [Duration; 4] {
+        let t = self.0.lock().unwrap();
+        let mut durations = t.2;
+        durations[t.0 as usize] += t.1.elapsed();
+        durations
+    }
+
+    fn switch(&self, phase: Phase) -> Phase {
+        let mut t = self.0.lock().unwrap();
+        let previous = t.0;
+        let now = Instant::now();
+        let elapsed = now - t.1;
+        t.2[previous as usize] += elapsed;
+        t.0 = phase;
+        t.1 = now;
+        previous
+    }
+
+    pub(super) fn enter(&self, phase: Phase) -> PhaseGuard<'_> {
+        PhaseGuard(self, self.switch(phase))
+    }
+
+    pub(super) fn log(&self, request: &Request, calls: usize, ok: bool) {
+        let [processing, owner_wait, provider, idle] = self.durations();
+        let total = processing + owner_wait + provider + idle;
+        if total >= Duration::from_secs(1) {
+            tracing::info!(symbol = %request.key.symbol, axis = %request.key.axis,
+                timeframe = %request.key.timeframe, as_of = %request.as_of,
+                owner_wait_ms = owner_wait.as_millis() as u64, provider_ms = provider.as_millis() as u64,
+                idle_ms = idle.as_millis() as u64, processing_ms = processing.as_millis() as u64,
+                total_ms = total.as_millis() as u64, provider_calls = calls,
+                ok, "history_cache request timing");
         }
     }
 }
+
+pub(super) struct PhaseGuard<'a>(&'a Timing, Phase);
+impl Drop for PhaseGuard<'_> {
+    fn drop(&mut self) { self.0.switch(self.1); }
+}
+
+pub(super) struct Lease {
+    owner: Arc<Owner>,
+    permit: Mutex<Option<tokio::sync::OwnedMutexGuard<()>>>,
+    pub timing: Arc<Timing>,
+    interleaved: Mutex<Option<BTreeSet<i64>>>,
+    invalid: std::sync::atomic::AtomicBool,
+}
+
+tokio::task_local! {
+    pub(super) static LEASE: Arc<Lease>;
+    pub(super) static DISPLAY_TIMING: Arc<Timing>;
+}
+
+impl Lease {
+    pub(super) fn new(owner: Arc<Owner>, timing: Arc<Timing>) -> Self {
+        Self {
+            owner, timing, permit: Mutex::new(None), interleaved: Mutex::new(None),
+            invalid: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    pub(super) async fn acquire(&self, deadline: Option<tokio::time::Instant>) -> Result<()> {
+        let _wait = self.timing.enter(Phase::OwnerWait);
+        let lock = self.owner.clone().lock_owned();
+        let permit = match deadline {
+            Some(end) => tokio::time::timeout_at(end, lock).await.context(WAIT_EXPIRED)?,
+            None => lock.await,
+        };
+        *self.permit.lock().unwrap() = Some(permit);
+        Ok(())
+    }
+
+    pub(super) fn release(&self) { self.permit.lock().unwrap().take(); }
+
+    pub(super) fn validate_resume(
+        &self, root: &str, r: &Request, batch: &provider::Batch, durable: bool, before: StorageVersion,
+    ) -> Result<()> {
+        // Fail publication until the previously checkpointed span is accounted for.
+        self.invalid.store(true, Ordering::Relaxed);
+        if storage_version(root, &r.key)? == before {
+            self.invalid.store(false, Ordering::Relaxed);
+            return Ok(());
+        }
+        anyhow::ensure!(durable && r.key.timeframe == "1m", STORAGE_CHANGED);
+        let stored = segments::load_window(root, &r.key, r.from, r.to, false)?.context(STORAGE_CHANGED)?;
+        anyhow::ensure!(stored.missing.is_empty(), STORAGE_CHANGED);
+        let mut interleaved = self.interleaved.lock().unwrap();
+        let protected = interleaved.get_or_insert_with(BTreeSet::new);
+        for (&ts, row) in &batch.bars {
+            if !provider::in_minute_window(r, ts) { continue; }
+            let i = stored.saved.bars.binary_search_by_key(&ts, |c| c.ts)
+                .map_err(|_| anyhow::anyhow!(STORAGE_CHANGED))?;
+            if stored.saved.bars[i] != *row || stored.saved.received_at.get(&ts) > batch.row_received.get(&ts) {
+                protected.insert(ts);
+            }
+        }
+        self.invalid.store(false, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+type StorageVersion = (Option<String>, Option<(u64, i64, i64)>);
+
+pub(super) fn storage_version(root: &str, key: &Key) -> Result<StorageVersion> {
+    use std::os::unix::fs::MetadataExt;
+    let native = if key.timeframe == "1m" { segments::observation_id(root, key)? } else { None };
+    let path = Path::new(root).join("history-cache").join(format!("{}.json", key.file_id()?));
+    let legacy = match std::fs::metadata(path) {
+        Ok(m) => Some((m.ino(), m.ctime(), m.ctime_nsec())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    Ok((native, legacy))
+}
+
+pub(super) fn check_publication(replacing: bool) -> Result<()> {
+    LEASE.try_with(|lease| {
+        anyhow::ensure!(lease.permit.lock().unwrap().is_some(), WAIT_EXPIRED);
+        anyhow::ensure!(!lease.invalid.load(Ordering::Relaxed)
+            && (!replacing || lease.interleaved.lock().unwrap().is_none()), STORAGE_CHANGED);
+        Ok(())
+    }).unwrap_or(Ok(()))
+}
+
+pub(super) fn protect_interleaved(write: &mut provider::Batch) {
+    let _ = LEASE.try_with(|lease| {
+        if let Some(protected) = lease.interleaved.lock().unwrap().as_ref() {
+            write.bars.retain(|ts, _| !protected.contains(ts));
+            write.row_received.retain(|ts, _| !protected.contains(ts));
+        }
+    });
+}
+
+pub(super) struct TimedProvider<'a, P> {
+    inner: &'a mut P,
+    timing: &'a Timing,
+}
+impl<'a, P> TimedProvider<'a, P> {
+    pub fn new(inner: &'a mut P, timing: &'a Timing) -> Self { Self { inner, timing } }
+}
 impl<P: provider::Provider + Send> provider::Provider for TimedProvider<'_, P> {
     async fn fetch_tail(&mut self, r: &Request, calls: &mut usize, since: i64) -> std::result::Result<provider::Batch, provider::Failure> {
-        let start = Instant::now();
-        let result = self.inner.fetch_tail(r, calls, since).await;
-        self.elapsed += start.elapsed();
-        result
+        let _provider = self.timing.enter(Phase::Provider);
+        self.inner.fetch_tail(r, calls, since).await
     }
     fn deadline(&self) -> Option<tokio::time::Instant> {
         self.inner.deadline()
@@ -226,9 +368,7 @@ impl<P: provider::Provider + Send> provider::Provider for TimedProvider<'_, P> {
         r: &Request,
         calls: &mut usize,
     ) -> std::result::Result<provider::Batch, provider::Failure> {
-        let start = Instant::now();
-        let result = self.inner.fetch(r, calls).await;
-        self.elapsed += start.elapsed();
-        result
+        let _provider = self.timing.enter(Phase::Provider);
+        self.inner.fetch(r, calls).await
     }
 }

@@ -45,6 +45,8 @@ pub(super) async fn checkpoint(
 ) -> std::result::Result<(), provider::Failure> {
     let Ok(gate) = PAGE.try_with(Clone::clone) else { return Ok(()); };
     gate.calls.store(calls, Ordering::SeqCst);
+    let lease = ownership::LEASE.with(Clone::clone);
+    let _processing = lease.timing.enter(ownership::Phase::Processing);
     if batch.bars.len() + batch.absences.len() > MAX_SOURCE_ROWS
         || batch.observation.as_ref().is_some_and(|o| o.candles.len() > MAX_SOURCE_ROWS) {
         return Err(capacity());
@@ -58,8 +60,20 @@ pub(super) async fn checkpoint(
     if (1..provider::MAX_CALLS).contains(&calls) {
         let checkpoint = gate.checkpoint.lock().unwrap().take();
         if let Some(checkpoint) = checkpoint {
-            let _ = checkpoint.send(batch.clone());
-            gate.resume.notified().await;
+            let failure = |error: anyhow::Error| {
+                tracing::warn!(%error, "history checkpoint owner or storage unavailable");
+                provider::Failure::query()
+            };
+            let version = ownership::storage_version(&gate.root, &request.key).map_err(failure)?;
+            let publication = batch.clone();
+            {
+                let _idle = lease.timing.enter(ownership::Phase::Idle);
+                lease.release();
+                let _ = checkpoint.send(publication);
+                gate.resume.notified().await;
+            }
+            lease.acquire(control::deadline()).await.map_err(failure)?;
+            lease.validate_resume(&gate.root, request, batch, page.is_some(), version).map_err(failure)?;
         }
     }
     Ok(())
@@ -70,6 +84,7 @@ pub(super) fn persist_partial(root: &str, request: &Request, page: &provider::Ba
         return Ok(());
     }
     let mut page = page.clone();
+    ownership::protect_interleaved(&mut page);
     page.pending_before = Some(request.to);
     provider::normalize(root, request, &mut page)?;
     if !page.bars.is_empty() {
@@ -79,6 +94,7 @@ pub(super) fn persist_partial(root: &str, request: &Request, page: &provider::Ba
 }
 pub(super) fn persist_received(root: &str, request: &Request, batch: &provider::Batch, pending: Option<NaiveDate>) -> Result<Vec<Candle>> {
     let mut normalized = batch.pending_write();
+    ownership::protect_interleaved(&mut normalized);
     normalized.pending_before = pending;
     provider::normalize(root, request, &mut normalized)?;
     let dir = Path::new(root).join("history-cache");
@@ -125,6 +141,7 @@ pub(super) async fn json(response: reqwest::Response) -> std::result::Result<ser
 type Work = Pin<Box<dyn Future<Output = Result<Response>> + Send>>;
 struct Consumer {
     control: control::Control,
+    offered_server: control::Control,
     generation: u64,
     token: String,
     input: Option<String>,
@@ -162,6 +179,7 @@ struct Acquisition {
     stop: watch::Sender<bool>,
     changed: watch::Sender<u64>,
     gate: Arc<Gate>,
+    timing: Arc<ownership::Timing>,
     run: tokio::sync::Mutex<Run>,
 }
 pub(super) static ADMISSION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -173,10 +191,10 @@ fn opaque() -> String {
     std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).expect("OS randomness");
     hex::encode(bytes)
 }
-fn binding(root: &str, gateway: &str, r: &Request, desk: &Option<crate::ls_overseas_chart::DeskHistoryRequest>) -> Result<String> {
+fn binding(root: &str, gateway: &str, r: &Request, desk: &Option<crate::ls_overseas_chart::DeskHistoryRequest>, paged: bool) -> Result<String> {
     // Request identity and the original boundary survive calendar updates.
     Ok(crate::calendar_contract::hash(&serde_json::to_vec(&(root, gateway, &r.key, r.from, r.to,
-        r.min_bars, r.as_of.timestamp().div_euclid(60), desk))?))
+        r.min_bars, r.as_of.timestamp().div_euclid(60), paged.then_some(r.as_of), desk))?))
 }
 impl Acquisition {
     fn envelope(&self, response: &mut Response, run: &Run, consumer: &Consumer) {
@@ -235,6 +253,7 @@ impl Acquisition {
                     }
                 } else { (&mut work).await.map(|r| (r, false)) }
             };
+            let step = ownership::DISPLAY_TIMING.scope(self.timing.clone(), step);
             let step = control::CURRENT.scope(server.control.clone(), control::PAGE_END.scope(server.end, step));
             let stopped = *stop.borrow();
             if stopped { Err(anyhow::anyhow!("minute cancelled")) } else { tokio::select! { biased;
@@ -247,8 +266,18 @@ impl Acquisition {
         let mut response = match result {
             Ok((r, true)) => { run.work = Some(work); r }
             other => {
+                let owner_wait = self.timing.phase() == ownership::Phase::OwnerWait;
                 drop(work); // release owner/send permits before notification/ACK
-                let mut r = other.map(|(r, _)| r).unwrap_or_else(|_| Response::new(&self.request).fail(Health::QueryFailed, "display_acquisition_stopped"));
+                let mut r = other.map(|(r, _)| r).unwrap_or_else(|error| {
+                    let (health, reason) = match error.to_string().as_str() {
+                        ownership::WAIT_EXPIRED => (Health::QueryFailed, ownership::WAIT_EXPIRED),
+                        ownership::STORAGE_CHANGED => (Health::Unverified, ownership::STORAGE_CHANGED),
+                        "minute expired" if owner_wait => (Health::QueryFailed, ownership::WAIT_EXPIRED),
+                        _ => (Health::QueryFailed, "display_acquisition_stopped"),
+                    };
+                    self.timing.log(&self.request, self.gate.calls.load(Ordering::SeqCst), false);
+                    Response::new(&self.request).fail(health, reason)
+                });
                 r.provider_calls = r.provider_calls.max(self.gate.calls.load(Ordering::SeqCst));
                 if !r.verified {
                     let prior = run.response.take();
@@ -297,7 +326,9 @@ impl Acquisition {
         loop {
             let mut run = self.run.lock().await;
             if !run.running {
-                run.work.take();
+                if run.work.take().is_some() {
+                    self.timing.log(&self.request, self.gate.calls.load(Ordering::SeqCst), false);
+                }
                 self.gate.checkpoint.lock().unwrap().take();
                 control::finish(&run.server.control);
                 for consumer in run.consumers.values() { control::finish(&consumer.control); }
@@ -387,12 +418,11 @@ async fn execute(state: Arc<crate::state::EngineState>, r: Request, input: contr
     }
     control::validate(consumer)?;
     control::validate(wire)?;
-    let binding = binding(&state.data_root, &state.gateway_internal_url, &r, &input.desk)?;
+    let binding = binding(&state.data_root, &state.gateway_internal_url, &r, &input.desk, paged)?;
     let entries = ACQUISITIONS.lock().unwrap().clone();
     let found = entries.iter().find(|a| a.binding == binding && a.paged == paged && !*a.stop.borrow()).cloned();
     let created = found.is_none();
     let a = if let Some(a) = found {
-        anyhow::ensure!(!paged || a.request.as_of == r.as_of, "continuation scope mismatch");
         a
     } else {
         anyhow::ensure!(option.continuation.is_none(), "acquisition unavailable");
@@ -403,7 +433,10 @@ async fn execute(state: Arc<crate::state::EngineState>, r: Request, input: contr
         #[cfg(test)]
         let fixture_client = provider::coordinator();
         let work: Work = Box::pin(PAGE.scope(page, async move {
-            let mut response = fetch_chart(&owned_state, &request, false).await?;
+            let intent = desk.as_ref().and_then(|d| d.validation.as_deref());
+            let validation = matches!(intent, Some("periodic" | "reconnect" | "session_transition"));
+            let mut response = crate::us_chart_lane::VALIDATION.scope(validation,
+                fetch_chart(&owned_state, &request, intent == Some("periodic"))).await?;
             if let (Some(desk), Some(observation)) = (desk, response.observation.take()) {
                 response.desk_chart_response = Some(crate::ls_overseas_chart::render_history_observation(&owned_state,
                     &request, desk, observation, response.observation_check.take()).await);
@@ -413,20 +446,21 @@ async fn execute(state: Arc<crate::state::EngineState>, r: Request, input: contr
         #[cfg(test)]
         let work: Work = if let Some(client) = fixture_client { Box::pin(provider::TEST_COORDINATOR.scope(client, work)) } else { work };
         Arc::new(Acquisition { id: opaque(), binding, request: r, root: state.data_root.clone(), paged,
-            gate, stop, changed, run: tokio::sync::Mutex::new(Run { work: Some(work), response: None,
+            gate, stop, changed, timing: Arc::default(), run: tokio::sync::Mutex::new(Run { work: Some(work), response: None,
                 revision: 0, before: None, server: PageWire { control: wire.clone(), end: control::deadline_for(wire) },
                 consumers: BTreeMap::new(), running: false }) })
     };
     let mut run = a.run.lock().await;
     anyhow::ensure!(!*a.stop.borrow(), "acquisition cancelled");
     let prior = run.consumers.get(&key);
+    let joining = paged && !created && prior.is_none();
     let (target, replace) = if let Some(c) = prior {
         anyhow::ensure!(c.generation == option.request_generation, "consumer generation mismatch");
         if !paged {
             anyhow::ensure!(c.control == *consumer && option.continuation.as_ref().is_none_or(|t| t == &c.token), "consumer mismatch");
             (if option.continuation.is_some() { 2 } else { 1 }, false)
         } else if c.input == option.continuation {
-            anyhow::ensure!(c.control == *consumer, "page replay control mismatch");
+            anyhow::ensure!(c.control == *consumer && c.offered_server == *wire, "page replay control mismatch");
             (c.target, false)
         } else {
             anyhow::ensure!(option.continuation.as_ref() == Some(&c.token) && c.target <= run.revision
@@ -436,11 +470,12 @@ async fn execute(state: Arc<crate::state::EngineState>, r: Request, input: contr
     } else {
         anyhow::ensure!(option.continuation.is_none(), "consumer detached");
         anyhow::ensure!(run.consumers.len() < 1024, "display consumer capacity");
-        (1, true)
+        (if joining { (run.revision + u8::from(run.running)).max(1) } else { 1 }, true)
     };
     if paged {
-        anyhow::ensure!(target >= run.revision && target <= run.revision + 1
-            && (target == run.revision || !run.finished()), "invalid page revision");
+        let current = target == run.revision && !run.running;
+        let next = target == run.revision + 1 && !run.finished();
+        anyhow::ensure!(current || next, "invalid page revision");
     }
     let advance = paged && run.revision > 0 && target == run.revision + 1 && !run.running;
     if advance {
@@ -450,8 +485,12 @@ async fn execute(state: Arc<crate::state::EngineState>, r: Request, input: contr
         anyhow::ensure!(wire.deadline_ms <= consumer.deadline_ms
             && (created || wire_key(&run.server.control) != wire_key(wire)), "invalid page control");
     } else {
-        anyhow::ensure!(run.server.control == *wire, "shared page control mismatch");
-        anyhow::ensure!(run.server.end > tokio::time::Instant::now(), if paged { "page lifetime elapsed" } else { "acquisition expired" });
+        if !joining && (!paged || replace) {
+            anyhow::ensure!(run.server.control == *wire, "shared page control mismatch");
+        }
+        let cached = paged && target == run.revision && !run.running;
+        let end = if cached { run.server.end + PAGE_IDLE } else { run.server.end };
+        anyhow::ensure!(end > tokio::time::Instant::now(), if paged { "page lifetime elapsed" } else { "acquisition expired" });
     }
     if replace { control::register(consumer, false)?; }
     if created || advance {
@@ -468,7 +507,7 @@ async fn execute(state: Arc<crate::state::EngineState>, r: Request, input: contr
             let c = consumer.clone();
             tokio::spawn(async move { tokio::time::sleep_until(control::deadline_for(&c)).await; let _ = detach_inner(&c, true).await; }).abort_handle()
         });
-        if let Some(old) = run.consumers.insert(key.clone(), Consumer { control: consumer.clone(), generation: option.request_generation,
+        if let Some(old) = run.consumers.insert(key.clone(), Consumer { control: consumer.clone(), offered_server: wire.clone(), generation: option.request_generation,
             token: opaque(), input: option.continuation.clone(), target, timer }) {
             control::finish(&old.control);
         }
@@ -484,12 +523,13 @@ async fn execute(state: Arc<crate::state::EngineState>, r: Request, input: contr
         if target > 1 { a.gate.resume.notify_one(); }
         tokio::spawn(a.clone().drive(run.server.clone(), checkpoint));
     }
+    let active_wire = run.server.control.clone();
     drop(admission);
     let end = control::deadline_for(consumer);
     loop {
         anyhow::ensure!(!*a.stop.borrow(), "acquisition cancelled");
         let registered = run.consumers.get(&key).filter(|c| c.control == *consumer).context("consumer detached")?;
-        anyhow::ensure!(!paged || (run.server.control == *wire && run.revision <= target), "past page");
+        anyhow::ensure!(!paged || (run.server.control == active_wire && run.revision <= target), "past page");
         if run.revision >= target || run.finished() {
             let mut response = run.response.clone().context("page result missing")?;
             a.envelope(&mut response, &run, registered);
@@ -499,7 +539,7 @@ async fn execute(state: Arc<crate::state::EngineState>, r: Request, input: contr
         drop(run);
         tokio::select! {
             _ = changed.changed() => (),
-            _ = tokio::time::sleep_until(end) => {
+            _ = tokio::time::sleep_until(end), if consumer.deadline_ms < active_wire.deadline_ms => {
                 if !paged { detach(consumer).await?; }
                 bail!("acquisition expired");
             }
@@ -528,3 +568,7 @@ mod page_delta;
 #[cfg(test)]
 #[path = "tests/page_control.rs"]
 mod page_control;
+
+#[cfg(test)]
+#[path = "tests/owner_join.rs"]
+mod owner_join;

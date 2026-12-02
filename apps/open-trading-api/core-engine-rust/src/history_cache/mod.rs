@@ -813,21 +813,19 @@ async fn read_with_intent<P: provider::Provider>(
     root: &str, request: &Request, p: &mut P, watch_bot: bool, periodic: bool,
 ) -> Result<Response> {
     request.validate()?;
-    let started = std::time::Instant::now();
-    let owner = ownership::owner(root, &request.key)?;
-    let _owner = if let Some(deadline) = p.deadline() {
-        tokio::time::timeout_at(deadline, owner.lock())
-            .await
-            .map_err(|_| anyhow::anyhow!("history_cycle_budget_exhausted"))?
-    } else {
-        owner.lock().await
-    };
-    let owner_wait = started.elapsed();
-    // A live walk now relies on its earlier durable pages through finalization.
+    let timing = ownership::DISPLAY_TIMING.try_with(Clone::clone).unwrap_or_default();
+    let lease = Arc::new(ownership::Lease::new(ownership::owner(root, &request.key)?, timing.clone()));
+    if let Err(error) = lease.acquire(p.deadline()).await {
+        if display_acquisition::active() { return Err(error); }
+        bail!("history_cycle_budget_exhausted");
+    }
+    // The pin survives checkpoints; the owner permit only spans active pages.
     let _pin = (request.key.timeframe == "1m").then(|| segments::pin(root, &request.key)).transpose()?;
-    let mut timed = ownership::TimedProvider::new(p);
-    let mut result = ownership::CACHE_ROOT.scope((root.to_owned(), request.key.clone()),
-        Box::pin(read_owned(root, request, &mut timed, watch_bot, periodic))).await;
+    let mut timed = ownership::TimedProvider::new(p, &timing);
+    let mut result = ownership::LEASE.scope(lease.clone(), ownership::CACHE_ROOT.scope(
+        (root.to_owned(), request.key.clone()),
+        Box::pin(read_owned(root, request, &mut timed, watch_bot, periodic)),
+    )).await;
     if let Ok(response) = result.as_mut() {
         if response.bars.iter().any(|b| b.provider_received) {
             match ownership::next_observation_revision(root) {
@@ -840,18 +838,8 @@ async fn read_with_intent<P: provider::Provider>(
             }
         }
     }
-    drop(_owner);
-    let total = started.elapsed();
-    if total >= std::time::Duration::from_secs(1) {
-    tracing::info!(symbol = %request.key.symbol, axis = %request.key.axis,
-        timeframe = %request.key.timeframe, as_of = %request.as_of,
-        owner_wait_ms = owner_wait.as_millis() as u64,
-        provider_ms = timed.elapsed.as_millis() as u64,
-        processing_ms = total.saturating_sub(owner_wait + timed.elapsed).as_millis() as u64,
-        total_ms = total.as_millis() as u64,
-        provider_calls = result.as_ref().map_or(0, |r| r.provider_calls),
-        ok = result.is_ok(), "history_cache request timing");
-    }
+    lease.release();
+    timing.log(request, result.as_ref().map_or(0, |r| r.provider_calls), result.is_ok());
     result
 }
 
@@ -892,6 +880,7 @@ async fn read_owned<P: provider::Provider>(
         };
         let mut calls = 0;
         let acquired = Box::pin(revalidation::acquire(request, p, &mut calls, periodic, tail)).await;
+        ownership::check_publication(false)?;
         response.provider_calls = calls;
         let (batch, check) = match acquired {
             Ok(value) => value,
@@ -995,6 +984,7 @@ async fn read_owned<P: provider::Provider>(
     } else {
         fetch.await
     };
+    ownership::check_publication(false)?;
     let mut batch = match fetched {
         Ok(b) => b,
         Err(e) => provider::Batch { failure: Some(e), pending_before: Some(query.to), ..Default::default() },
@@ -1022,6 +1012,7 @@ async fn read_owned<P: provider::Provider>(
             .any(|old| batch.bars.get(&old.ts).is_some_and(|new| old != new));
         let absent = anchors.iter().any(|old| !batch.bars.contains_key(&old.ts));
         if mismatch || batch.rights_changed {
+            ownership::check_publication(true)?;
             response.display_bars.clear();
             discard(&path)?;
             response.discarded = true;
@@ -1037,6 +1028,7 @@ async fn read_owned<P: provider::Provider>(
                     Ok(b) => b,
                     Err(e) => provider::Batch { failure: Some(e), pending_before: Some(request.to), ..Default::default() },
                 };
+                ownership::check_publication(false)?;
                 // Receipt evidence follows the adopted value at the pre-normalize source
                 // level before normalize() aggregates both bars and receipt times together.
                 let mut times = received_source_times;
@@ -1103,10 +1095,12 @@ async fn read_owned<P: provider::Provider>(
                 Ok(b) => b,
                 Err(e) => provider::Batch { failure: Some(e), pending_before: Some(before), ..Default::default() },
             };
+            ownership::check_publication(false)?;
             if provider::normalize(root, &older, &mut backfill).is_err() {
                 return Ok(response.fail(Health::Unverified, "provider_response_invalid"));
             }
             if backfill.rights_changed {
+                ownership::check_publication(true)?;
                 discard(&path)?;
                 response.discarded = true;
                 saved = None;
@@ -1215,6 +1209,7 @@ async fn read_owned<P: provider::Provider>(
     if let Some(mut received) = native_write.filter(|_| batch.failure.is_none() || !batch.bars.is_empty()) {
         received.pending_before = batch.pending_before;
         received.failure = batch.failure.clone();
+        ownership::protect_interleaved(&mut received);
         // Only the original primary confirmation may renew the latest clock.
         received.received_at = latest_observed.map(|at| {
             received.bars.last_key_value().and_then(|(ts, _)| received.row_received.get(ts).copied())

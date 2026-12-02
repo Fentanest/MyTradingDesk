@@ -1183,7 +1183,7 @@ impl BrokerProvider {
     }
 }
 
-fn in_minute_window(r: &Request, ts: i64) -> bool {
+pub(super) fn in_minute_window(r: &Request, ts: i64) -> bool {
     bar_date(&r.key, ts).is_ok_and(|d| (r.from..=r.to).contains(&d))
         && (r.key.market != "us" || r.key.all_sessions()
             || crate::us_session::at(ts).code == r.key.session)
