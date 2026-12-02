@@ -814,6 +814,7 @@ async fn reattachment_crash_recovery_requires_explicit_unclaimed_egress() {
         ("after-send-history", Some(true), true, true, true, true, Phase::Active, None, 0),
         ("after-send-unknown", Some(true), false, true, true, true, Phase::Gap, Some("reattach_unconfirmed"), 0),
         ("legacy-observation", None, false, true, true, true, Phase::Gap, Some("reattach_unconfirmed"), 0),
+        ("legacy-deferred", None, false, true, true, false, Phase::Gap, Some("reattach_deferred"), 0),
     ] {
         let root = fixture.root.join(case);
         let mut saved = pending();
@@ -827,6 +828,10 @@ async fn reattachment_crash_recovery_requires_explicit_unclaimed_egress() {
             quantity: 7,
             input_valid_until_utc: end,
         });
+        if expected_reason == Some("reattach_deferred") {
+            saved.reason = Some("reattach_deferred".into());
+            saved.reattach = None;
+        }
         let root_str = root.to_str().unwrap();
         let mut workspace = empty_workspace("stop-fixture", "prod", kind);
         let job: WatchBotPersistedJob = serde_json::from_value(json!({
@@ -874,7 +879,8 @@ async fn reattachment_crash_recovery_requires_explicit_unclaimed_egress() {
         for _ in 0..2 {
             let engine = Arc::new(crate::series_fetch::tests::n7f_test_state(&root, &base));
             engine.watch_bot.bootstrap(engine.clone()).await;
-            let mut job = engine.watch_bot.workspace_snapshot("stop-fixture", "prod", kind).await.jobs.remove(0);
+            let snapshot = engine.watch_bot.workspace_snapshot("stop-fixture", "prod", kind).await;
+            let mut job = snapshot.jobs.into_iter().next().unwrap();
             let mut row = job.stocks[0].clone();
             let mut revision = job.runtime.state_revision;
             let cycle = Cycle {
@@ -898,7 +904,7 @@ async fn reattachment_crash_recovery_requires_explicit_unclaimed_egress() {
                 assert_eq!(row.broker_stop_order_no.as_deref(), Some("3456789"), "{case}");
                 assert!(state.reattach.is_none(), "{case}");
             } else {
-                let soft = expected_reason != Some("reattach_unconfirmed");
+                let soft = matches!(expected_reason, Some("reattach_failed" | "reattach_session_unavailable"));
                 assert_eq!(
                     confirmed_soft_stop_quantity(&job, &row, &history, &holdings, WatchBotMoney::KRW),
                     soft.then_some(7), "{case}",

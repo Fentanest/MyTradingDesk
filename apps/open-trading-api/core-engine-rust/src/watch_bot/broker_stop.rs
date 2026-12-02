@@ -459,6 +459,19 @@ impl Cycle<'_> {
         let Some(mut state) = row.broker_stop_protection.clone().filter(State::blocks_new_intents) else {
             return Ok(());
         };
+        // Old checkpoints can still carry the incorrect message alongside
+        // the current protection view, even before history can be queried.
+        if let Some(reason) = state.reason.as_deref().filter(|reason| {
+            state.phase == Phase::Gap
+                && (*reason == "reattach_unconfirmed" || state.awaits_exit_settlement())
+                && row.last_order_message.as_deref().is_some_and(|message| {
+                    message == "손절 미부착 · 재부착 접수 확인 중"
+                        || (message.starts_with("손절 미부착 · ") && message.ends_with(" · 감시형 손절 유지"))
+                })
+        }) {
+            event_reattach_gap(job, row, reason);
+            self.save(manager, job, revision, row).await?;
+        }
         if state.reattach.is_some() {
             if state.reason.as_deref() == Some("reattach_unconfirmed") {
                 return self.recover_reattach(manager, job, revision, row, state, allow_restore).await;
