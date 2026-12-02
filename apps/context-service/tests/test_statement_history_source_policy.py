@@ -26,7 +26,7 @@ def test_official_history_preserves_partial_data_and_failure_meaning(monkeypatch
     monkeypatch.setattr(history, 'yf_retry', lambda fn: fn())
 
     groups = history.build_statement_history_groups('EXAMPLE', curr_date='2026-10-20', market=market)
-    assert bool(fallback_calls) == (market == 'kr')
+    assert fallback_calls == []  # 과거 분석의 공식 무자료·장애·부분 자료 모두 Yahoo 금지.
     if outcome == 'empty':
         assert groups == []
     elif outcome == 'error':

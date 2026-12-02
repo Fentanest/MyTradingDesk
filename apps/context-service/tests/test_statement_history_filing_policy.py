@@ -1,0 +1,195 @@
+from datetime import datetime
+
+import pandas as pd
+import pytest
+import requests
+
+from service.providers.adapters import kr_official, statement_history as history
+from service.providers.adapters import statement_history_kr_dart as dart
+from service.providers.adapters import statement_history_us_sec as sec
+
+_REQUEST_DART_JSON = kr_official._request_json
+TODAY = "2026-12-03"
+ORIGINAL = {"report_nm": "분기보고서 (2024.09)", "rcept_dt": "20241114", "rcept_no": "first"}
+CORRECTION = {"report_nm": "[기재정정]분기보고서 (2024.09)", "rcept_dt": "20250510", "rcept_no": "fix"}
+LATE_ANNUAL = {"report_nm": "사업보고서 (2025.12)", "rcept_dt": "20260320", "rcept_no": "late"}
+
+
+def _row(receipt):
+    return {"rcept_no": receipt, "sj_nm": "재무상태표", "account_nm": "자산총계", "thstrm_amount": "9000000"}
+
+
+def _clock_and_yahoo(monkeypatch):
+    clock = lambda: datetime.fromisoformat(TODAY)
+    for module, name in ((history, "kst_now"), (history, "et_now"), (dart, "kst_now"), (sec, "et_now"), (kr_official, "kst_naive_now")):
+        monkeypatch.setattr(module, name, clock)
+    calls = []
+    revenue = pd.DataFrame({"2025-12-31": {"Total Revenue": 7_000_000}})
+
+    class Yahoo:
+        income_stmt = quarterly_income_stmt = revenue
+        balance_sheet = cashflow = quarterly_balance_sheet = quarterly_cashflow = pd.DataFrame()
+
+    def ticker(symbol):
+        calls.append(symbol)
+        return Yahoo()
+
+    monkeypatch.setattr(history.yf, "Ticker", ticker)
+    monkeypatch.setattr(history, "yf_retry", lambda fn: fn())
+    return calls
+
+
+def _dart(monkeypatch, reports, rows, *, broken_page=False, annual=False):
+    monkeypatch.setattr(kr_official, "_api_key", lambda: "dummy")
+    monkeypatch.setattr(dart, "_api_key", lambda: "dummy")
+    resolve = lambda _: {"corp_code": "fixture"}
+    monkeypatch.setattr(dart, "_resolve_corp_meta_or_raise", resolve)
+    monkeypatch.setattr(kr_official, "_resolve_corp_meta", resolve)
+    monkeypatch.setattr(kr_official, "_cached_fiscal_end_month", lambda _: 12)
+
+    def respond(endpoint, params, **kwargs):
+        if endpoint == "list.json":
+            assert (params["last_reprt_at"], params["pblntf_ty"]) == ("N", "A")
+            page = params["page_no"]
+            if page == 2 and broken_page:
+                return {"status": "013", "list": None}
+            return {"status": "000", "page_no": page, "total_page": len(reports),
+                    "total_count": len(reports), "list": [reports[page - 1]]}
+        assert endpoint == "fnlttSinglAcntAll.json"
+        expected = ("2025", "11011") if annual else ("2024", "11014")
+        if (params["bsns_year"], params["reprt_code"]) == expected:
+            return {"status": "000", "list": rows}
+        return {"status": "013"}
+
+    monkeypatch.setattr(kr_official, "_request_json", respond)
+    monkeypatch.setattr(dart, "_request_json", respond)
+    kr_official._find_latest_periodic_report_cached_raw.cache_clear()
+
+
+def _sec(monkeypatch, *facts):
+    monkeypatch.setattr(sec, "_resolve_company_meta", lambda _: {"cik": "1"})
+    monkeypatch.setattr(sec, "_finnhub_get", lambda *_: {})
+    payload = {"facts": {"us-gaap": {
+        "Revenues": {"units": {"USD": list(facts)}},
+    }}}
+    monkeypatch.setattr(sec, "_request_companyfacts", lambda _: payload)
+
+
+def _history(ticker, market, cutoff):
+    return history.build_statement_history_groups(ticker, market=market, curr_date=cutoff)
+
+
+@pytest.mark.parametrize("market", ["kr", "us"])
+def test_report_ending_before_cutoff_but_first_filed_after_is_excluded(monkeypatch, market):
+    yahoo = _clock_and_yahoo(monkeypatch)
+    if market == "kr":
+        ticker = "005930.KS"
+        _dart(monkeypatch, [LATE_ANNUAL], [_row("late")], annual=True)
+        assert kr_official.get_financial_statement_details_dart(ticker, "2026-01-15").startswith("<no OpenDART")
+    else:
+        ticker = "TEST"
+        _sec(monkeypatch, dict(start="2025-01-01", end="2025-12-31", filed="2026-03-20", form="10-K", val=9_000_000))
+    for cutoff in ("2026-01-15", "2026-03-19"):
+        groups = _history(ticker, market, cutoff)
+        assert [group["reason"] for group in groups] == ["not_yet_filed"]
+    assert any(group["granularity"] == "annual" for group in _history(ticker, market, "2026-03-20"))
+    assert yahoo == []
+
+
+@pytest.mark.parametrize("market,form,frame", [
+    ("kr", None, None), ("us", "10-Q/A", "CY2024Q3"), ("us", "10-Q", None),
+])
+def test_period_already_filed_uses_latest_correction_and_live_badge(monkeypatch, market, form, frame):
+    yahoo = _clock_and_yahoo(monkeypatch)
+    if market == "kr":
+        ticker, group_id = "005930.KS", "balance_quarterly"
+        _dart(monkeypatch, [CORRECTION, ORIGINAL], [_row("fix")])
+        past_details = kr_official.get_financial_statement_details_dart(ticker, "2025-01-15")
+        assert "자산총계 = 9000000 KRW" in past_details and "- Values receipt no: fix" in past_details
+        assert "정정 공시 반영" in kr_official.get_financial_statement_details_dart(ticker, TODAY)
+    else:
+        ticker, group_id = "TEST", "income_quarterly"
+        period = dict(start="2024-07-01", end="2024-09-30")
+        _sec(monkeypatch,
+             {**period, "filed": "2024-11-14", "form": "10-Q", "val": 2_000_000},
+             {**period, "filed": "2025-05-10", "form": form, "val": 9_000_000, "frame": frame})
+    for cutoff in ("2025-01-15", TODAY):
+        group = next(group for group in _history(ticker, market, cutoff) if group["id"] == group_id)
+        assert any(row["values"] == [9.0] for row in group["rows"])
+        badge = group["source_diagnostics"].get("source_badge")
+        assert badge == ("정정 공시 반영" if cutoff == TODAY else None)
+    assert yahoo == []
+
+
+@pytest.mark.parametrize("damage", ["missing_receipt", "mixed_receipts", "broken_page"])
+def test_dart_corruption_is_blocked_in_both_read_paths(monkeypatch, damage):
+    yahoo = _clock_and_yahoo(monkeypatch)
+    ticker = "005930.KS"
+    rows = [_row("fix")]
+    if damage == "missing_receipt":
+        rows += [_row(None)]
+    elif damage == "mixed_receipts":
+        rows += [_row("first")]
+    _dart(monkeypatch, [CORRECTION, ORIGINAL], rows, broken_page=damage == "broken_page")
+    groups = _history(ticker, "kr", "2025-01-15")
+    assert [group["status"] for group in groups] == ["failed"]
+    assert groups[0]["reason"] == ("fetch_failure" if damage == "broken_page" else "unconfirmed")
+    rendered = kr_official.get_financial_statement_details_dart(ticker, "2025-01-15")
+    assert rendered.startswith("<OpenDART financial statements")
+    assert "9000000" not in rendered
+    assert yahoo == []
+
+
+@pytest.mark.parametrize("market,ticker", [("kr", "005930.KS"), ("us", "TEST")])
+@pytest.mark.parametrize("failure", [503, 403, "connection"])
+def test_yahoo_requires_live_official_outage(monkeypatch, market, ticker, failure):
+    yahoo = _clock_and_yahoo(monkeypatch)
+
+    def fail(*args, **kwargs):
+        if failure == "connection":
+            raise requests.ConnectionError()
+        response = requests.Response()
+        response.status_code = failure
+        if market == "kr":
+            return response  # Exercise OpenDART's redacted HTTP error conversion.
+        response.raise_for_status()
+
+    if market == "kr":
+        _dart(monkeypatch, [LATE_ANNUAL], [_row("late")], annual=True)
+        monkeypatch.setattr(kr_official, "_request_json", _REQUEST_DART_JSON)
+        monkeypatch.setattr(kr_official.requests, "get", fail)
+    else:
+        _sec(monkeypatch)
+        monkeypatch.setattr(sec, "_request_companyfacts", fail)
+
+    assert _history(ticker, market, "2025-01-15")[0]["reason"] == "fetch_failure"
+    assert yahoo == []
+    for cutoff in (None, TODAY):
+        groups = _history(ticker, market, cutoff)
+        if failure == 403:
+            assert groups[0]["reason"] == "fetch_failure"
+            assert yahoo == []
+        else:
+            income = next(group for group in groups if group["id"] == "income_annual")
+            assert income["rows"][0]["values"] == [7.0]
+            assert income["source_diagnostics"]["source_badge"] == "비공식 출처(Yahoo)"
+    assert yahoo == ([] if failure == 403 else [ticker, ticker])
+
+@pytest.mark.parametrize("form", ["10-K", "20-F", "40-F"])
+def test_sec_annual_amendments_use_period_eligibility_across_metrics(monkeypatch, form):
+    yahoo = _clock_and_yahoo(monkeypatch)
+    period = dict(start="2024-01-01", end="2024-12-31")
+    _sec(monkeypatch, {**period, "filed": "2025-05-10", "form": form + "/A", "val": 9_000_000})
+    read_payload = sec._request_companyfacts
+
+    def payload(cik):
+        facts = read_payload(cik)["facts"]["us-gaap"]
+        facts["Assets"] = {"units": {"USD": [
+            {"end": period["end"], "filed": "2025-03-10", "form": form, "val": 99_000_000},
+        ]}}
+        return {"facts": {"us-gaap": facts}}
+
+    monkeypatch.setattr(sec, "_request_companyfacts", payload)
+    income = next(group for group in _history("TEST", "us", "2025-03-10") if group["id"] == "income_annual")
+    assert income["rows"][0]["values"] == [9.0]
+    assert yahoo == []
