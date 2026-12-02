@@ -41,9 +41,45 @@ pub(super) fn candidate_entry_halt_block_reason(
         return None;
     }
     match snapshot {
-        Ok(Some(snapshot)) => snapshot.buy_block_reason(config, code, listing.unwrap_or_default(), now),
+        Ok(Some(snapshot)) => snapshot.buy_block_reason(config, code.trim_start_matches('A'), listing.unwrap_or_default(), now),
         Ok(None) => None,
         Err(_) => super::execution_quality::entry_halt_block_reason(false, true, false, false, false),
+    }
+}
+
+pub(super) struct EntryHaltCycle<'a> {
+    client: &'a reqwest::Client,
+    gateway: &'a str,
+    user_id: &'a str,
+    snapshots: HashMap<String, Result<Option<GatewayEntryHaltSnapshot>, String>>,
+}
+
+impl<'a> EntryHaltCycle<'a> {
+    pub(super) fn new(client: &'a reqwest::Client, gateway: &'a str, user_id: &'a str) -> Self {
+        Self { client, gateway, user_id, snapshots: HashMap::new() }
+    }
+
+    pub(super) async fn read(
+        &mut self,
+        config: &WatchBotJobConfig,
+        money: WatchBotMoney,
+        decision: &OrderDecision,
+        code: &str,
+    ) -> Option<&Result<Option<GatewayEntryHaltSnapshot>, String>> {
+        if !config.block_buy_on_market_halt
+            || config.dry_run
+            || money.is_us()
+            || !matches!(decision, OrderDecision::Ready { side: Side::Buy, .. })
+        {
+            return None;
+        }
+        let code = code.trim_start_matches('A');
+        Some(match self.snapshots.entry(code.to_owned()) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                fetch_gateway_entry_halts(self.client, self.gateway, self.user_id, config, code).await,
+            ),
+        })
     }
 }
 
@@ -554,7 +590,7 @@ impl WatchBotManager {
             let quote = super::quote_runtime::quote_gateway_price(&record.event)?;
             price_map.insert(quote.stock_code.to_ascii_uppercase(), quote);
         }
-        let entry_halts = tokio::sync::OnceCell::new();
+        let mut entry_halts = EntryHaltCycle::new(&state.http, &state.gateway_internal_url, user_id);
         super::cycle_metrics::context(&snapshot.config);
         drop(_quotes_stage);
         let _account_stage = enter(Stage::AccountReconcile);
@@ -2454,50 +2490,23 @@ impl WatchBotManager {
                     }
                     other => other,
                 };
-                // Fetch once, on the first opted-in live BUY, and validate the
-                // snapshot against each candidate's listing and route at use.
-                let order_decision = match order_decision {
-                    OrderDecision::Ready {
-                        side,
-                        quantity,
+                let block_reason = entry_halts
+                    .read(&updated.config, money, &order_decision, &normalized_code)
+                    .await
+                    .and_then(|snapshot| candidate_entry_halt_block_reason(
+                        snapshot,
+                        &updated.config,
+                        &Side::Buy,
+                        &normalized_code,
+                        listings.get(&stock_code).copied(),
+                        Utc::now(),
+                    ));
+                let order_decision = match (order_decision, block_reason) {
+                    (OrderDecision::Ready { signal_label, .. }, Some(message)) => OrderDecision::Blocked {
                         signal_label,
-                        note,
-                    } => {
-                        let block_reason = if matches!(side, Side::Buy) {
-                            let snapshot = entry_halts.get_or_init(|| fetch_gateway_entry_halts(
-                                &state.http,
-                                &state.gateway_internal_url,
-                                user_id,
-                                "prod",
-                                updated.config.block_buy_on_market_halt
-                                    && !updated.config.dry_run
-                                    && !money.is_us(),
-                            )).await;
-                            candidate_entry_halt_block_reason(
-                                snapshot,
-                                &updated.config,
-                                &side,
-                                &normalized_code,
-                                listings.get(&stock_code).copied(),
-                                Utc::now(),
-                            )
-                        } else {
-                            None
-                        };
-                        match block_reason {
-                            Some(message) => OrderDecision::Blocked {
-                                signal_label,
-                                message: message.to_string(),
-                            },
-                            None => OrderDecision::Ready {
-                                side,
-                                quantity,
-                                signal_label,
-                                note,
-                            },
-                        }
-                    }
-                    other => other,
+                        message: message.to_string(),
+                    },
+                    (decision, _) => decision,
                 };
                 // A3: block opening a NEW symbol once the concurrent-position cap is
                 // hit (adds to an existing position pass through).

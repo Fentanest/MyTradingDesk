@@ -56,20 +56,8 @@ impl GatewayEntryHaltSnapshot {
             return unavailable();
         }
 
-        let policy = &config.execution_policy;
-        let session = config.market_session.as_deref().map(str::trim).map(str::to_ascii_uppercase);
-        let (vi_axis, venues): (&str, &[&str]) = match session.as_deref() {
-            Some("J") => ("krx", &["krx"]),
-            Some("NX") => ("nxt", &["nxt"]),
-            Some("UN") if policy.venue_routing.as_deref() == Some("fixed") => {
-                match policy.fixed_venue.as_deref() {
-                    Some("KRX") => ("unified", &["krx"]),
-                    Some("NXT") => ("unified", &["nxt"]),
-                    _ => return unavailable(),
-                }
-            }
-            Some("UN") => ("unified", &["krx", "nxt"]),
-            _ => return unavailable(),
+        let Some((vi_axis, venues)) = entry_halt_route(config) else {
+            return unavailable();
         };
         let dynamic_vi = vi_axis != "krx";
         let vi_key = if dynamic_vi { format!("{vi_axis}:{code}") } else { vi_axis.to_string() };
@@ -123,6 +111,22 @@ impl GatewayEntryHaltSnapshot {
             venues.contains(&vi_venue)
         });
         entry_halt_block_reason(false, true, true, vi_active, market_halt_active)
+    }
+}
+
+pub(super) fn entry_halt_route(config: &WatchBotJobConfig) -> Option<(&'static str, &'static [&'static str])> {
+    let policy = &config.execution_policy;
+    let session = config.market_session.as_deref().map(str::trim).map(str::to_ascii_uppercase);
+    match session.as_deref() {
+        Some("J") => Some(("krx", &["krx"])),
+        Some("NX") => Some(("nxt", &["nxt"])),
+        Some("UN") if policy.venue_routing.as_deref() == Some("fixed") => match policy.fixed_venue.as_deref() {
+            Some("KRX") => Some(("unified", &["krx"])),
+            Some("NXT") => Some(("unified", &["nxt"])),
+            _ => None,
+        },
+        Some("UN") => Some(("unified", &["krx", "nxt"])),
+        _ => None,
     }
 }
 
@@ -277,32 +281,36 @@ pub(super) async fn connect_gateway_tick_stream(
     Ok(response)
 }
 
-/// Read the three Redis-backed signals once per opted-in domestic live cycle.
-/// Keep the raw snapshots so each BUY validates its own listing and venue.
+/// Read the feed, scoped VI, and market status for one live BUY candidate.
 pub(super) async fn fetch_gateway_entry_halts(
     client: &reqwest::Client,
     gateway_base: &str,
     user_id: &str,
-    mode: &str,
-    enabled: bool,
+    config: &WatchBotJobConfig,
+    code: &str,
 ) -> Result<Option<GatewayEntryHaltSnapshot>, String> {
-    if !enabled {
-        return Ok(None);
-    }
+    let (axis, venues) = entry_halt_route(config)
+        .ok_or_else(|| "VI 조회 시장 경로 미확인".to_string())?;
     let base = gateway_base.trim_end_matches('/');
+    let mut vi_url = reqwest::Url::parse(&format!("{base}/api/markets/realtime/vi"))
+        .map_err(|error| error.to_string())?;
+    vi_url.query_pairs_mut()
+        .append_pair("axis", axis)
+        .append_pair("venues", &venues.join(","))
+        .append_pair("codes", code);
     let feed: GatewayRealtimeStatusResponse = gateway_get_json(
         client,
         format!("{base}/api/markets/realtime/status"),
         user_id,
-        mode,
+        "prod",
         "실시간 시세 상태",
     )
     .await?;
     let vi: GatewayActiveVIResponse = gateway_get_json(
         client,
-        format!("{base}/api/markets/realtime/vi"),
+        vi_url.to_string(),
         user_id,
-        mode,
+        "prod",
         "VI 발동 현황",
     )
     .await?;
@@ -310,7 +318,7 @@ pub(super) async fn fetch_gateway_entry_halts(
         client,
         format!("{base}/api/markets/realtime/market-status"),
         user_id,
-        mode,
+        "prod",
         "시장 운영 상태",
     )
     .await?;
@@ -1995,7 +2003,8 @@ mod n6_tests {
 #[cfg(test)]
 mod entry_halt_tests {
     use super::*;
-    use crate::watch_bot::evaluation::candidate_entry_halt_block_reason;
+    use crate::watch_bot::evaluation::{candidate_entry_halt_block_reason, EntryHaltCycle};
+    use crate::watch_bot::OrderDecision;
     use crate::watch_bot::Side;
     use axum::{extract::OriginalUri, http::HeaderMap, routing::get, Json, Router};
     use serde_json::json;
@@ -2050,7 +2059,7 @@ mod entry_halt_tests {
     }
 
     #[tokio::test]
-    async fn mixed_listing_cycle_and_disabled_read_count() {
+    async fn candidate_entry_halt_cycle_scopes_reads_and_caches_by_symbol() {
         let mut wire = wire();
         wire[1]["active"] = json!([
             {"code":X,"market":"kospi","axis":"nxt","active":true,"business_date":TODAY}
@@ -2062,7 +2071,7 @@ mod entry_halt_tests {
             let observed_paths = observed_paths.clone();
             async move {
                 assert_eq!(headers["X-MTD-Internal-Caller"], "watch-bot");
-                observed_paths.lock().unwrap().push(uri.path().to_string());
+                observed_paths.lock().unwrap().push(uri.to_string());
                 let index = match uri.path() {
                     "/api/markets/realtime/status" => 0,
                     "/api/markets/realtime/vi" => 1,
@@ -2078,23 +2087,54 @@ mod entry_halt_tests {
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let off = config("J", false, "selected_session", "");
         let on = config("J", true, "selected_session", "");
-        let read = |config: &WatchBotJobConfig| fetch_gateway_entry_halts(
-            &client, &base, "fixture", "prod", config.block_buy_on_market_halt,
-        );
-        let disabled = read(&off).await;
-        assert!(matches!(disabled, Ok(None)));
+        let mut paper = on.clone();
+        paper.dry_run = true;
+        let ready = |side| OrderDecision::Ready { side, quantity: 1, signal_label: "fixture", note: None };
+        let buy = ready(Side::Buy);
+        let sell = ready(Side::Sell);
+        let mut cycle = EntryHaltCycle::new(&client, &base, "fixture");
+        for (config, money, decision, code) in [
+            (&off, WatchBotMoney::KRW, &buy, X),
+            (&paper, WatchBotMoney::KRW, &buy, X),
+            (&on, WatchBotMoney::USD, &buy, "AAPL"),
+            (&on, WatchBotMoney::KRW, &sell, "000660"),
+            (&on, WatchBotMoney::KRW, &OrderDecision::None, "035420"),
+        ] {
+            assert!(cycle.read(config, money, decision, code).await.is_none());
+        }
         assert!(paths.lock().unwrap().is_empty());
-        assert_eq!(candidate_entry_halt_block_reason(&disabled, &off, &Side::Buy, Y, Some("kosdaq"), at()), None);
-        assert_eq!(candidate_entry_halt_block_reason(&disabled, &off, &Side::Buy, X, None, at()), None);
 
-        let snapshot = read(&on).await;
+        let snapshot = cycle.read(&on, WatchBotMoney::KRW, &buy, X).await.unwrap();
         let reason = |code, listing| candidate_entry_halt_block_reason(
-            &snapshot, &on, &Side::Buy, code, listing, at(),
+            snapshot, &on, &Side::Buy, code, listing, at(),
         );
         assert_eq!(reason(X, Some("kospi")), None, "KOSDAQ circuit or NXT VI leaked to KOSPI J");
         assert!(reason(Y, Some("kosdaq")).unwrap().contains("서킷브레이커"));
         assert!(reason(X, None).unwrap().contains("확인"));
-        assert_eq!(paths.lock().unwrap().len(), 3);
+        assert!(cycle.read(&on, WatchBotMoney::KRW, &buy, "A005930").await.unwrap().is_ok());
+        assert!(cycle.read(&on, WatchBotMoney::KRW, &buy, Y).await.unwrap().is_ok());
+
+        for (session, routing, venue) in [
+            ("NX", "selected_session", ""),
+            ("UN", "fixed", "KRX"),
+            ("UN", "fixed", "NXT"),
+            ("UN", "best_explicit", ""),
+        ] {
+            let mut cycle = EntryHaltCycle::new(&client, &base, "fixture");
+            let config = config(session, true, routing, venue);
+            assert!(cycle.read(&config, WatchBotMoney::KRW, &buy, X).await.unwrap().is_ok());
+        }
+        let reads = paths.lock().unwrap();
+        assert_eq!(reads.len(), 18);
+        let queries: Vec<_> = reads.iter().filter_map(|path| path.strip_prefix("/api/markets/realtime/vi?")).collect();
+        assert_eq!(queries, [
+            "axis=krx&venues=krx&codes=005930",
+            "axis=krx&venues=krx&codes=247540",
+            "axis=nxt&venues=nxt&codes=005930",
+            "axis=unified&venues=krx&codes=005930",
+            "axis=unified&venues=nxt&codes=005930",
+            "axis=unified&venues=krx%2Cnxt&codes=005930",
+        ]);
         server.abort();
     }
 

@@ -4,6 +4,7 @@ package kis
 // budget with MK-4 but does not extend MK-4's two key-selecting candle tuples.
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -29,17 +30,37 @@ func (c *Client) HaltStatusReady(ctx context.Context) error {
 }
 
 func (c *Client) HaltStatus(ctx context.Context, symbol string) ([]byte, error) {
+	raw, _, err := c.statusSnapshotResponse(ctx, "J", symbol)
+	return raw, err
+}
+
+// ErrVIStatusBudget marks a status read that hit the shared PROD rate limit.
+var ErrVIStatusBudget = errors.New("KIS VI snapshot rate limit")
+
+func (c *Client) VIStatusSnapshot(ctx context.Context, marketDivCode, symbol string) ([]byte, error) {
+	switch marketDivCode {
+	case "J", "NX", "UN":
+	default:
+		return nil, fmt.Errorf("invalid VI status market division")
+	}
+	raw, headers, err := c.statusSnapshotResponse(ctx, marketDivCode, symbol)
+	if headers.Get("X-MTD-HTTP-Status") == "429" || extractMsgCD(raw) == "EGW00201" {
+		return nil, ErrVIStatusBudget
+	}
+	return raw, err
+}
+
+func (c *Client) statusSnapshotResponse(ctx context.Context, marketDivCode, symbol string) ([]byte, http.Header, error) {
 	if len(symbol) != 6 {
-		return nil, fmt.Errorf("invalid status symbol")
+		return nil, nil, fmt.Errorf("invalid status symbol")
 	}
 	for _, ch := range symbol {
 		if !(ch >= '0' && ch <= '9' || ch >= 'A' && ch <= 'Z') {
-			return nil, fmt.Errorf("invalid status symbol")
+			return nil, nil, fmt.Errorf("invalid status symbol")
 		}
 	}
-	raw, _, err := c.callWithHeadersLimitHook(context.WithValue(auth.WithKISOrigin(ctx, "ingestion"), haltStatusContextKey{}, true), "default", "prod", http.MethodGet,
-		haltStatusPath, haltStatusTR, map[string]string{"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": symbol}, nil, nil, 1, nil)
-	return raw, err
+	return c.callWithHeadersLimitHook(context.WithValue(auth.WithKISOrigin(ctx, "ingestion"), haltStatusContextKey{}, true), "default", "prod", http.MethodGet,
+		haltStatusPath, haltStatusTR, map[string]string{"FID_COND_MRKT_DIV_CODE": marketDivCode, "FID_INPUT_ISCD": symbol}, nil, nil, 1, nil)
 }
 
 type haltStatusContextKey struct{}

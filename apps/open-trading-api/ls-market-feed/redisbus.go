@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -25,6 +26,7 @@ import (
 //   md:fill:{ls|kis}:recent LIST    newest 1000 notices, oldest first
 //   md:fill:status:{ls|kis} HASH    notice session liveness (TTL 20s)
 //   md:vi:active         HASH       code (KRX) or {axis}:code -> JSON for currently-active VIs
+//   md:vi:events:{date}  HASH       axis:code[:exchange] -> latest KIS WS receive time (TTL 24h)
 //                                   (발동 set / 해제 del; JSON carries shcode·axis·business_date)
 //   md:vi                Pub/Sub    every VI 발동/해제 event as JSON
 //   md:market-status     HASH       market (KRX) or {axis}:market -> normalized 장운영정보 JSON
@@ -943,7 +945,7 @@ func (b *RedisBus) PublishVI(ctx context.Context, snap map[string]string, raw ma
 	shcode := snap["shcode"]
 	payload := snapshotJSON(snap)
 	rawJSON, _ := json.Marshal(raw)
-	pipe := b.rdb.Pipeline()
+	pipe := b.rdb.TxPipeline()
 	field := axisField(snap["axis"], shcode)
 	if snap["axis"] == "unified" {
 		exchange := snap["kis_exch_cls_code"]
@@ -959,6 +961,13 @@ func (b *RedisBus) PublishVI(ctx context.Context, snap map[string]string, raw ma
 		pipe.HSet(ctx, viActiveKey, field, payload)
 	} else {
 		pipe.HDel(ctx, viActiveKey, field)
+	}
+	if snap["source"] == providerKIS && snap["business_date"] != "" && snap["recv_ts"] != "" {
+		date := snap["business_date"]
+		key := marketdata.VIEventKey(date)
+		event := snapshotJSON(map[string]string{"source": providerKIS, "business_date": date, "recv_ts": snap["recv_ts"]})
+		pipe.HSet(ctx, key, marketdata.VIEventField(snap["axis"], shcode, snap["kis_exch_cls_code"]), event)
+		pipe.Expire(ctx, key, 24*time.Hour)
 	}
 	pipe.Set(ctx, "md:vi:raw", rawJSON, 24*time.Hour)
 	pipe.Publish(ctx, viChannel, payload)
