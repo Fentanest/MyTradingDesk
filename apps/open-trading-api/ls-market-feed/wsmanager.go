@@ -83,21 +83,21 @@ const (
 var errLSInvalidToken = errors.New("LS websocket token rejected (IGW00121)")
 
 type reconnectStormDetector struct {
-	mu       sync.Mutex
-	expected int
-	events   map[int][]time.Time
-	warned   bool
+	mu     sync.Mutex
+	shards []*Shard
+	events map[int][]time.Time
+	warned bool
 }
 
-func newReconnectStormDetector(expected int) *reconnectStormDetector {
-	return &reconnectStormDetector{expected: expected, events: make(map[int][]time.Time, expected)}
+func newReconnectStormDetector(shards []*Shard) *reconnectStormDetector {
+	return &reconnectStormDetector{shards: shards, events: make(map[int][]time.Time, len(shards))}
 }
 
-// Observe reports true once per storm when every core shard has reconnected at
-// least reconnectStormThreshold times inside reconnectStormWindow.
-func (d *reconnectStormDetector) Observe(shardID int, at time.Time) bool {
-	if d == nil || d.expected <= 0 || shardID < 0 || shardID >= d.expected {
-		return false
+// Observe reports the number of affected core shards once per storm, when
+// every core shard crosses the reconnect threshold within the window.
+func (d *reconnectStormDetector) Observe(shard *Shard, at time.Time) int {
+	if d == nil || shard.isIdleStandby() {
+		return 0
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -116,26 +116,24 @@ func (d *reconnectStormDetector) Observe(shardID int, at time.Time) bool {
 			d.events[id] = kept
 		}
 	}
-	d.events[shardID] = append(d.events[shardID], at)
+	d.events[shard.id] = append(d.events[shard.id], at)
 
-	storm := len(d.events) == d.expected
-	if storm {
-		for id := 0; id < d.expected; id++ {
-			if len(d.events[id]) < reconnectStormThreshold {
-				storm = false
-				break
-			}
+	coreShards := 0
+	for _, core := range d.shards {
+		if core.isIdleStandby() {
+			continue
 		}
-	}
-	if !storm {
-		d.warned = false
-		return false
+		if len(d.events[core.id]) < reconnectStormThreshold {
+			d.warned = false
+			return 0
+		}
+		coreShards++
 	}
 	if d.warned {
-		return false
+		return 0
 	}
 	d.warned = true
-	return true
+	return coreShards
 }
 
 // Shard owns one WebSocket connection, registers its symbols' realtime TRs with
@@ -351,6 +349,16 @@ func NewShard(id int, cfg Config, token string, symbols []Symbol, bus *RedisBus,
 
 func (s *Shard) registrations() []Sub { return s.registrationSet(true) }
 
+// An unused LS worker waits without opening a socket or reserving an LS slot.
+func (s *Shard) isIdleStandby() bool {
+	if s.isKIS() || s.system || s.connected.Load() {
+		return false
+	}
+	s.symbolsMu.RLock()
+	defer s.symbolsMu.RUnlock()
+	return len(s.symbols) == 0 && len(s.registrationSetLocked(true)) == 0
+}
+
 // Planning excludes slots already reserved for desk books and indications.
 // Off and KIS retain their existing accounting.
 func (s *Shard) planningRegistrationCount() int {
@@ -360,6 +368,11 @@ func (s *Shard) planningRegistrationCount() int {
 func (s *Shard) registrationSet(includeReserved bool) []Sub {
 	s.symbolsMu.RLock()
 	defer s.symbolsMu.RUnlock()
+	return s.registrationSetLocked(includeReserved)
+}
+
+// Caller holds symbolsMu for reading.
+func (s *Shard) registrationSetLocked(includeReserved bool) []Sub {
 	// Read all live/desk books under one lock: a replacement must not appear
 	// as the old book on one symbol and the new book on a later symbol.
 	s.quotes.mu.RLock()
@@ -694,10 +707,7 @@ func (s *Shard) AddSymbols(symbols []Symbol) int {
 	}
 	s.symbolsMu.Unlock()
 	if added > 0 {
-		select {
-		case s.registerWake <- struct{}{}:
-		default:
-		}
+		s.wakeRegistrations()
 	}
 	return added
 }
@@ -849,9 +859,9 @@ func (s *Shard) Run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if s.reconnectStorm.Observe(s.id, time.Now()) {
+		if coreShards := s.reconnectStorm.Observe(s, time.Now()); coreShards > 0 {
 			log.Printf("TERMINAL WARNING: reconnect storm: all %d core shards reconnected at least %d times within %s",
-				s.reconnectStorm.expected, reconnectStormThreshold, reconnectStormWindow)
+				coreShards, reconnectStormThreshold, reconnectStormWindow)
 		}
 		// 대기에 들어가기 전에 센다 — 이 값이 "지금 같이 끊겨 있는 샤드 수"이고,
 		// 재접속 창을 그만큼만 넓힌다(reconnectWait).

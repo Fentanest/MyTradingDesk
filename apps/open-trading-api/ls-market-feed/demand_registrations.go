@@ -411,6 +411,7 @@ func registrationSymbols(rows []plannedRegistration) []Symbol {
 
 func (s *Shard) setPlannedRegistrations(plan sessionPlan) (added, removed int) {
 	s.symbolsMu.Lock()
+	addedSymbolDemand := len(s.symbols) == 0 && len(plan.Symbols) > 0
 	previous := make(map[Sub]bool, len(s.planned))
 	for _, reg := range s.planned {
 		previous[reg.Sub] = true
@@ -431,7 +432,7 @@ func (s *Shard) setPlannedRegistrations(plan sessionPlan) (added, removed int) {
 		s.plannedCodes[Sub{reg.Sub.TrCd, reg.Symbol.Shcode}] = reg.Symbol
 	}
 	s.symbolsMu.Unlock()
-	if added+removed > 0 {
+	if added+removed > 0 || addedSymbolDemand {
 		s.wakeRegistrations()
 	}
 	return added, removed

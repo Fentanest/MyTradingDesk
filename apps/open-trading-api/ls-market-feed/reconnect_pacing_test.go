@@ -125,32 +125,40 @@ func TestReconnectWaitKeepsLargeBackoff(t *testing.T) {
 }
 
 func TestReconnectStormWarnsWhenEveryCoreShardCrossesThreshold(t *testing.T) {
-	detector := newReconnectStormDetector(3)
+	system := &Shard{id: 0, system: true}
+	standby := &Shard{id: 1}
+	worker := &Shard{id: 2, symbols: []Symbol{usSymbol("NAS", "AAPL")}}
+	detector := newReconnectStormDetector([]*Shard{system, standby, worker})
 	start := time.Date(2026, 9, 3, 0, 0, 0, 0, time.UTC)
 	for attempt := 0; attempt < reconnectStormThreshold; attempt++ {
-		for shardID := 0; shardID < 3; shardID++ {
-			triggered := detector.Observe(shardID, start.Add(time.Duration(attempt*3+shardID)*time.Second))
-			want := attempt == reconnectStormThreshold-1 && shardID == 2
-			if triggered != want {
-				t.Fatalf("attempt=%d shard=%d triggered=%v want %v", attempt, shardID, triggered, want)
+		for _, shard := range []*Shard{system, worker} {
+			got := detector.Observe(shard, start.Add(time.Duration(attempt*3+shard.id)*time.Second))
+			want := 0
+			if attempt == reconnectStormThreshold-1 && shard == worker {
+				want = 2
+			}
+			if got != want {
+				t.Fatalf("attempt=%d shard=%d affected=%d want %d", attempt, shard.id, got, want)
 			}
 		}
 	}
-	if detector.Observe(0, start.Add(30*time.Second)) {
+	if detector.Observe(system, start.Add(30*time.Second)) != 0 {
 		t.Fatal("one storm must emit only one terminal warning")
 	}
 }
 
 func TestReconnectStormRequiresEventsInsideWindow(t *testing.T) {
-	detector := newReconnectStormDetector(2)
+	system := &Shard{id: 0, system: true}
+	worker := &Shard{id: 1, symbols: []Symbol{usSymbol("NAS", "AAPL")}}
+	detector := newReconnectStormDetector([]*Shard{system, worker})
 	start := time.Date(2026, 9, 3, 0, 0, 0, 0, time.UTC)
 	for attempt := 0; attempt < reconnectStormThreshold; attempt++ {
-		if detector.Observe(0, start.Add(time.Duration(attempt)*time.Second)) {
+		if detector.Observe(system, start.Add(time.Duration(attempt)*time.Second)) != 0 {
 			t.Fatal("partial fleet must not trigger")
 		}
 	}
 	for attempt := 0; attempt < reconnectStormThreshold; attempt++ {
-		if detector.Observe(1, start.Add(reconnectStormWindow+time.Duration(attempt+1)*time.Second)) {
+		if detector.Observe(worker, start.Add(reconnectStormWindow+time.Duration(attempt+1)*time.Second)) != 0 {
 			t.Fatal("non-overlapping shard reconnects must not trigger")
 		}
 	}
