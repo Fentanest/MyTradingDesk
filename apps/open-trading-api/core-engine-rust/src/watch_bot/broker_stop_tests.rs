@@ -186,11 +186,8 @@ async fn cancellation_ack_preserves_stop_and_restart_only_restores_after_proof()
     };
 
     let _consent = MockLiveConsent::enable();
-    let root = std::env::temp_dir().join(format!(
-        "w8b-stop-{}-{}",
-        std::process::id(),
-        Utc::now().timestamp_nanos_opt().unwrap()
-    ));
+    let test_temp = crate::test_temp::TestTempDir::new("w8b-stop");
+    let root = test_temp.path().to_path_buf();
     struct Root(std::path::PathBuf);
     impl Drop for Root {
         fn drop(&mut self) {

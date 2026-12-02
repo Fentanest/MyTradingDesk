@@ -216,8 +216,8 @@ mod tests {
     use super::*;
     #[test]
     fn state_owner_excludes_second_open_and_rejects_links() {
-        let root = std::env::temp_dir().join(format!("p4b-owner-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        let test_temp = crate::test_temp::TestTempDir::new("p4b-owner");
+        let root = test_temp.path().to_path_buf();
         let state = root.join("state");
         let first = acquire_state_owner(&state).unwrap();
         assert!(acquire_state_owner(&state).is_err());
@@ -229,6 +229,5 @@ mod tests {
         std::fs::create_dir_all(&other).unwrap();
         std::fs::hard_link(state.join("WTS-STATE.lock"), other.join("WTS-STATE.lock")).unwrap();
         assert!(acquire_state_owner(&other).is_err());
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

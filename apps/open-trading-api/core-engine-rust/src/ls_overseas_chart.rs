@@ -3804,8 +3804,8 @@ mod tests {
         let _serial = lock_chart_cache();
         reset_cache_for_test();
         let held = FETCH_SLOTS.acquire_many(FETCH_MAX_INFLIGHT as u32).await.unwrap();
-        let root = std::env::temp_dir().join("live2-f1-slot-budget");
-        std::fs::create_dir_all(&root).unwrap();
+        let test_temp = crate::test_temp::TestTempDir::new("live2-f1-slot-budget");
+        let root = test_temp.path().to_path_buf();
         let engine = Arc::new(crate::series_fetch::tests::n7f_test_state(&root, "http://127.0.0.1:1"));
         let mut q = uc4_query();
         q.period = Some("D".into()); q.view = None; q.validation = None;
@@ -3819,7 +3819,6 @@ mod tests {
         drop(held);
         assert_eq!(FETCH_SLOTS.available_permits(), FETCH_MAX_INFLIGHT);
         reset_cache_for_test();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -4011,12 +4010,8 @@ mod tests {
     async fn split_p3d_empty_data_root_serves_ls_daily_and_uc_minutes() {
         let _serial = lock_chart_cache();
         reset_cache_for_test();
-        let root = std::env::temp_dir().join(format!(
-            "split-p3d-chart-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
+        let test_temp = crate::test_temp::TestTempDir::new("split-p3d-chart");
+        let root = test_temp.path().to_path_buf();
         let calls = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
         let seen = calls.clone();
         let app = axum::Router::new().route("/v2/execute", axum::routing::post(
@@ -4133,19 +4128,14 @@ mod tests {
         assert_eq!(json!(saved), json!(received));
         server.abort();
         reset_cache_for_test();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
     async fn n7s9_2f_h_route_us_chart_calls_actual_handler() {
         let _serial = lock_chart_cache();
         reset_cache_for_test();
-        let root = std::env::temp_dir().join(format!(
-            "n7s9-2f-h-us-route-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
+        let test_temp = crate::test_temp::TestTempDir::new("n7s9-2f-h-us-route");
+        let root = test_temp.path().to_path_buf();
         let worker_starts = crate::backfill_util::test_watch_worker_starts(root.to_str().unwrap());
         let mut fixture = fetch_with(vec![bar("20260903", "160000")]);
         fixture.fetch.tr = "g3204".into();
@@ -4226,7 +4216,6 @@ mod tests {
         server.abort();
         reset_cache_for_test();
         drop(engine);
-        let _ = std::fs::remove_dir_all(root);
     }
 
     /// N15-R3-2 actual handler: the F block rides on a cached D body only when
@@ -4239,12 +4228,8 @@ mod tests {
     async fn n15_f_r32_actual_route_attaches_per_response_forming_block() {
         let _serial = lock_chart_cache();
         reset_cache_for_test();
-        let root = std::env::temp_dir().join(format!(
-            "n15-r32-route-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
+        let test_temp = crate::test_temp::TestTempDir::new("n15-r32-route");
+        let root = test_temp.path().to_path_buf();
         std::fs::create_dir_all(&root).unwrap();
         // Keep the route's date and cache fixture on one fixed axis. A forming
         // D request deliberately uses the t0 base during daytime/premarket,
@@ -4349,7 +4334,6 @@ mod tests {
         assert_eq!(n7s9_2f_h_tree_bytes(&root), before_files);
         reset_cache_for_test();
         drop(engine);
-        let _ = std::fs::remove_dir_all(root);
     }
 
     /// N15-R3-5 (F-6 (3)): the exception is the D today cell only. A forming
@@ -4360,12 +4344,8 @@ mod tests {
     async fn n15_f_r35_actual_route_wmy_keep_provider_period_bars_without_f() {
         let _serial = lock_chart_cache();
         reset_cache_for_test();
-        let root = std::env::temp_dir().join(format!(
-            "n15-r35-wmy-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
+        let test_temp = crate::test_temp::TestTempDir::new("n15-r35-wmy");
+        let root = test_temp.path().to_path_buf();
         std::fs::create_dir_all(&root).unwrap();
         let edate = us_session::trading_date_yyyymmdd(chrono::Utc::now().timestamp());
 
@@ -4441,7 +4421,6 @@ mod tests {
         assert_eq!(n7s9_2f_h_tree_bytes(&root), before_files);
         reset_cache_for_test();
         drop(engine);
-        let _ = std::fs::remove_dir_all(root);
     }
 
     /// N15-R3-5 (F-6 (2)): the quote seed's outcome is an authority field of
@@ -4539,15 +4518,8 @@ mod tests {
     /// 사유 없는 0봉으로 나간다(실측: IBM 0봉 / `&exchange=NYS` 200봉).
     #[test]
     fn exchange_axis_ignores_store_manifest() {
-        let dir = std::env::temp_dir().join(format!(
-            "ls-overseas-chart-exchcd-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let test_temp = crate::test_temp::TestTempDir::new("ls-overseas-chart-exchcd");
+        let dir = test_temp.path().to_path_buf();
         let root = dir.to_string_lossy().to_string();
         std::fs::create_dir_all(
             crate::us_master::universe_path(&root)
@@ -4585,7 +4557,6 @@ mod tests {
             ("82", exchange_basis::DEFAULT)
         );
 
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// 반대 축은 81 ↔ 82 두 값뿐이다(LS 해외 차트 TR 규약).
@@ -4603,10 +4574,8 @@ mod tests {
     #[test]
     fn probed_exchange_axis_is_remembered_for_later_requests() {
         // 매니페스트가 없는 임시 루트 — 프로브 기억이 유일한 단서가 되게 한다.
-        let root = std::env::temp_dir()
-            .join(format!("ls-overseas-chart-probe-{}", std::process::id()))
-            .to_string_lossy()
-            .to_string();
+        let test_temp = crate::test_temp::TestTempDir::new("ls-overseas-chart-probe");
+        let root = test_temp.path().to_string_lossy().into_owned();
         let symbol = format!("PROBE{}", std::process::id());
 
         assert_eq!(
@@ -5514,12 +5483,8 @@ mod tests {
 
     #[test]
     fn regular_quote_seed_is_durably_preserved_and_reused_only_for_the_same_date() {
-        let root = std::env::temp_dir().join(format!(
-            "us-regular-seed-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
+        let test_temp = crate::test_temp::TestTempDir::new("us-regular-seed");
+        let root = test_temp.path().to_path_buf();
         let payload = json!({"g3101OutBlock": {
             "price":"105.5", "open":"100", "high":"110", "low":"99", "volume":"1234"
         }});
@@ -5572,16 +5537,12 @@ mod tests {
         ] {
             assert!(!seed_helpers.contains(forbidden));
         }
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn regular_seed_ignores_legacy_and_missing_wts_does_not_block_new_seed() {
-        let root = std::env::temp_dir().join(format!(
-            "us-seed-copy-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
+        let test_temp = crate::test_temp::TestTempDir::new("us-seed-copy");
+        let root = test_temp.path().to_path_buf();
         let old = root.join("candle-store/_us_regular_daily_seeds.json");
         std::fs::create_dir_all(old.parent().unwrap()).unwrap();
         let bytes = br#"{"version":1,"seeds":{}}"#;
@@ -5599,7 +5560,6 @@ mod tests {
             load_regular_daily_seed(root.to_str().unwrap(), "82", "AAPL", "2026-09-03").is_some()
         );
         assert_eq!(std::fs::read(&old).unwrap(), bytes);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// 기대 현재 칸 = 공급자 ET 자정 기준 N분 격자. 세션(프리·정규·애프터·주간거래) × EST/EDT ×
@@ -5699,7 +5659,8 @@ mod tests {
                 ..Default::default()
             };
             // An absent calendar fixture suffices to exercise the real desk wire shape.
-            let root = std::env::temp_dir().join(format!("native-wire-no-calendar-{}", std::process::id()));
+            let test_temp = crate::test_temp::TestTempDir::new("native-wire-no-calendar");
+            let root = test_temp.path().to_path_buf();
             let body = with_desk_chart_at(
                 json!({"candles":[]}),
                 root.to_str().unwrap(),
@@ -6553,11 +6514,8 @@ mod label_boundary_tests {
             limit: 3000,
             include_today: true,
         };
-        let root = std::env::temp_dir().join(format!(
-            "n15-desk-missing-evidence-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap()
-        ));
+        let test_temp = crate::test_temp::TestTempDir::new("n15-desk-missing-evidence");
+        let root = test_temp.path().to_path_buf();
         let out = with_desk_chart_at(
             body,
             root.to_str().unwrap(),
@@ -6651,7 +6609,8 @@ mod label_boundary_tests {
         receipt.observed_at=as_of;
         for atom in &mut receipt.atoms {atom.bar.ts+=start-600;atom.observed_at=Some(as_of);}
         let request=DeskChartRequest {exchange:"NAS".into(),period:"3m".into(),days:Some(1),to:None,limit:3000,include_today:true};
-        let root=std::env::temp_dir().join(format!("receipt-display-only-{}",crate::us_chart_observation::next_generation()));
+        let test_temp = crate::test_temp::TestTempDir::new("receipt-display-only");
+        let root = test_temp.path().join("store");
         let out=with_desk_chart_at(json!({"candles":[],"verified":false}),root.to_str().unwrap(),"AAPL",Some(&request),false,as_of,Some(&receipt));
         assert_eq!(out["candles"],json!([]));assert_eq!(out["verified"],false);
         assert!(!out["desk_chart"]["rows"].as_array().unwrap().is_empty());

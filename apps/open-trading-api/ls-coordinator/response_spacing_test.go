@@ -166,23 +166,26 @@ func TestResponseGuardMissingCompletionUsesTransportDeadline(t *testing.T) {
 func TestCallerCanceledOnlyExcludesHealthAndRetainsReport(t *testing.T) {
 	for _, kind := range []string{"canceled", "deadline"} {
 		t.Run(kind, func(t *testing.T) {
-			var ctx context.Context
-			var cancel context.CancelFunc
-			if kind == "canceled" {
-				ctx, cancel = context.WithCancel(context.Background())
-			} else {
-				ctx, cancel = context.WithTimeout(context.Background(), time.Second)
-			}
-			defer cancel()
 			stopHandler := make(chan struct{})
+			defer close(stopHandler)
+			started := make(chan struct{})
+			parent, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var ctx context.Context = parent
+			endCall := func() { cancel() }
+			if kind == "deadline" {
+				deadline := newManualDeadline(parent)
+				ctx, endCall = deadline, deadline.expire
+			}
 			egress, _ := testEgress(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/oauth2/token" {
 					_, _ = w.Write([]byte(`{"access_token":"token","expires_in":3600}`))
 					return
 				}
-				if kind == "canceled" {
-					cancel()
-				}
+				// End the caller's budget only after preparation and dispatch have
+				// completed. This tests the in-flight transport outcome.
+				close(started)
+				endCall()
 				select {
 				case <-r.Context().Done():
 				case <-stopHandler:
@@ -194,7 +197,11 @@ func TestCallerCanceledOnlyExcludesHealthAndRetainsReport(t *testing.T) {
 			key := egress.pool.key.ID
 			egress.coordinator.stateOp(func(states map[string]*trState) { poolState(states, key, tr).failures = 11 })
 			result, _ := egress.Execute(ctx, req)
-			close(stopHandler)
+			select {
+			case <-started:
+			default:
+				t.Fatal("request expired before reaching the TR handler")
+			}
 			egress.coordinator.stateOp(func(states map[string]*trState) {
 				s := poolState(states, key, tr)
 				want := 11

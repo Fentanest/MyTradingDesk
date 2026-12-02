@@ -2380,7 +2380,8 @@ mod tests {
 
     #[test]
     fn workspace_checkpoint_roundtrips_computed_float_metrics() {
-        let root = isolated_path("float-checkpoint-roundtrip");
+        let test_temp = isolated_path("float-checkpoint-roundtrip");
+        let root = test_temp.path().join("data");
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("workspace.json");
         let reported_return = f64::from_bits((1200.0_f64 / 1_000_000.0).to_bits() + 1);
@@ -2403,22 +2404,18 @@ mod tests {
             let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
             assert_eq!(saved, value, "checkpoint {index} changed on reload");
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
-    fn isolated_path(label: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "mytradingdesk-{label}-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        ))
+    fn isolated_path(label: &str) -> crate::test_temp::TestTempDir {
+        crate::test_temp::TestTempDir::new(&format!("mytradingdesk-{label}"))
     }
 
     fn workspace_with_delta_chain(
         label: &str,
         records: u64,
-    ) -> (PathBuf, WatchBotWorkspaceFile, PathBuf) {
-        let root = isolated_path(label);
+    ) -> (crate::test_temp::TestTempDir, WatchBotWorkspaceFile, PathBuf) {
+        let test_temp = isolated_path(label);
+        let root = test_temp.path().join("data");
         let mut workspace = empty_workspace("operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
         save_workspace_file(root.to_str().unwrap(), &workspace).unwrap();
         for revision in 1..=records {
@@ -2433,7 +2430,7 @@ mod tests {
             "prod",
             WATCH_BOT_WORKSPACE_KIND_DRY_RUN,
         );
-        (root, workspace, path)
+        (test_temp, workspace, path)
     }
 
     fn ordered_delta_paths(path: &Path) -> Vec<PathBuf> {
@@ -2478,7 +2475,8 @@ mod tests {
 
     #[test]
     fn corrupt_workspace_is_unavailable_and_never_replaced_with_empty() {
-        let root = isolated_path("corrupt-workspace");
+        let test_temp = isolated_path("corrupt-workspace");
+        let root = test_temp.path().join("data");
         let file = root
             .join("auto-trading")
             .join("watch-jobs-live-order")
@@ -2509,12 +2507,12 @@ mod tests {
             std::fs::read_to_string(&file).unwrap(),
             "{ definitely-not-json"
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn corrupt_exact_workspace_does_not_block_another_user() {
-        let root = isolated_path("corrupt-exact-scope");
+        let test_temp = isolated_path("corrupt-exact-scope");
+        let root = test_temp.path().join("data");
         let good = empty_workspace("healthy-user", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER);
         save_workspace_file(root.to_str().unwrap(), &good).unwrap();
         let corrupt = workspace_file_path(
@@ -2544,12 +2542,12 @@ mod tests {
                 "prod",
                 WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER,
             )));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn encoded_user_directory_failure_blocks_only_that_user_and_kind() {
-        let root = isolated_path("encoded-user-directory-failure");
+        let test_temp = isolated_path("encoded-user-directory-failure");
+        let root = test_temp.path().join("data");
         let kind = WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER;
         let good = empty_workspace("healthy-user", "prod", kind);
         save_workspace_file(root.to_str().unwrap(), &good).unwrap();
@@ -2572,12 +2570,12 @@ mod tests {
                 .unavailable_workspaces
                 .contains_key(&super::super::workspace_key("healthy-user", mode, kind)));
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn encoded_user_invalid_mode_and_iterator_failure_are_user_scoped() {
-        let root = isolated_path("encoded-user-invalid-mode");
+        let test_temp = isolated_path("encoded-user-invalid-mode");
+        let root = test_temp.path().join("data");
         let kind = WATCH_BOT_WORKSPACE_KIND_DRY_RUN;
         let user_id = "mode-user";
         let user_dir = root
@@ -2609,7 +2607,6 @@ mod tests {
                 .unavailable_workspaces
                 .contains_key(&super::super::workspace_key(user_id, mode, kind)));
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2641,7 +2638,8 @@ mod tests {
 
     #[test]
     fn special_user_round_trip_preserves_workspace_identity() {
-        let root = isolated_path("encoded-round-trip");
+        let test_temp = isolated_path("encoded-round-trip");
+        let root = test_temp.path().join("data");
         let mut workspace = empty_workspace(
             "홍길동@example.com::desk",
             "prod",
@@ -2678,12 +2676,12 @@ mod tests {
         let second = load_all_workspaces(root.to_str().unwrap());
         assert_eq!(second.workspaces.len(), 1);
         assert_eq!(second.workspaces[0].user_id, workspace.user_id);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn safe_legacy_directory_migrates_atomically_and_idempotently() {
-        let root = isolated_path("legacy-migration");
+        let test_temp = isolated_path("legacy-migration");
+        let root = test_temp.path().join("data");
         let base = root.join("auto-trading").join("watch-jobs-live-order");
         let legacy = base.join("a_b_com");
         std::fs::create_dir_all(&legacy).unwrap();
@@ -2705,12 +2703,12 @@ mod tests {
         assert_eq!(second.workspaces.len(), 1);
         assert!(second.unavailable_workspaces.is_empty());
         assert_eq!(second.workspaces[0].user_id, "a@b.com");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn ambiguous_legacy_directory_is_fail_closed_without_mutation() {
-        let root = isolated_path("legacy-collision");
+        let test_temp = isolated_path("legacy-collision");
+        let root = test_temp.path().join("data");
         let legacy = root
             .join("auto-trading")
             .join("watch-jobs-live-order")
@@ -2730,12 +2728,12 @@ mod tests {
             .contains_key(WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER));
         assert_eq!(std::fs::read(legacy.join("prod.json")).unwrap(), prod_bytes);
         assert_eq!(std::fs::read(legacy.join("vps.json")).unwrap(), vps_bytes);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn monolithic_legacy_uses_body_identity_for_lossy_user_paths() {
-        let root = isolated_path("monolithic-legacy-identity");
+        let test_temp = isolated_path("monolithic-legacy-identity");
+        let root = test_temp.path().join("data");
         let legacy = root.join("auto-trading").join("watch-jobs").join("a_b_com");
         std::fs::create_dir_all(&legacy).unwrap();
         let mut workspace = empty_workspace("a@b.com", "prod", "legacy");
@@ -2782,12 +2780,12 @@ mod tests {
         assert!(restarted.unavailable_workspaces.is_empty());
         assert!(restarted.unavailable_workspace_kinds.is_empty());
         assert_eq!(restarted.workspaces.len(), 1);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn interrupted_monolithic_staging_completes_without_duplicate_lock() {
-        let root = isolated_path("monolithic-staged-recovery");
+        let test_temp = isolated_path("monolithic-staged-recovery");
+        let root = test_temp.path().join("data");
         let user_id = "staged@example.com";
         let staged = root
             .join("auto-trading")
@@ -2845,12 +2843,12 @@ mod tests {
         let restarted = load_all_workspaces(root.to_str().unwrap());
         assert_eq!(restarted.workspaces.len(), 2);
         assert!(restarted.unavailable_workspaces.is_empty());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn corrupt_monolithic_legacy_locks_unknown_raw_aliases_without_mutation() {
-        let root = isolated_path("monolithic-legacy-corrupt");
+        let test_temp = isolated_path("monolithic-legacy-corrupt");
+        let root = test_temp.path().join("data");
         let file = root
             .join("auto-trading")
             .join("watch-jobs")
@@ -2884,7 +2882,6 @@ mod tests {
         )
         .is_err());
         assert_eq!(std::fs::read(&file).unwrap(), original);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2901,7 +2898,8 @@ mod tests {
 
     #[test]
     fn failed_durable_commit_restores_in_memory_workspace() {
-        let root_file = isolated_path("write-fault");
+        let test_temp = isolated_path("write-fault");
+        let root_file = test_temp.path().join("data");
         std::fs::write(&root_file, b"not-a-directory").unwrap();
         let mut workspace =
             empty_workspace("operator", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER);
@@ -3005,7 +3003,8 @@ mod tests {
 
     #[test]
     fn incremental_workspace_commit_keeps_base_and_reloads_logical_state() {
-        let root = isolated_path("workspace-delta-round-trip");
+        let test_temp = isolated_path("workspace-delta-round-trip");
+        let root = test_temp.path().join("data");
         let mut workspace = empty_workspace("operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
         save_workspace_file(root.to_str().unwrap(), &workspace).unwrap();
         let path = workspace_file_path(
@@ -3039,12 +3038,12 @@ mod tests {
         assert!(!delta_dir.exists());
         let compacted = load_all_workspaces(root.to_str().unwrap());
         assert!(compacted.workspaces[0].kill_switch);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn full_checkpoint_refreshes_typed_head_before_next_delta() {
-        let root = isolated_path("workspace-full-checkpoint-head");
+        let test_temp = isolated_path("workspace-full-checkpoint-head");
+        let root = test_temp.path().join("data");
         let mut workspace = empty_workspace("operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
         save_workspace_file_with_head(root.to_str().unwrap(), &mut workspace).unwrap();
 
@@ -3075,7 +3074,6 @@ mod tests {
         assert!(loaded.unavailable_workspaces.is_empty());
         assert_eq!(loaded.workspaces[0].updated_at, "after-next-delta");
         assert!(loaded.workspaces[0].kill_switch);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -3106,7 +3104,8 @@ mod tests {
 
     #[test]
     fn workspace_recovery_memory_is_bounded_and_checkpoint_preserves_state() {
-        let root = isolated_path("bounded-recovery");
+        let test_temp = isolated_path("bounded-recovery");
+        let root = test_temp.path().join("data");
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("base.json");
         let mut value = serde_json::json!({"generation": 0, "blob": "initial"});
@@ -3157,12 +3156,12 @@ mod tests {
             .path()
             .extension()
             .is_some_and(|e| e == "archive")));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn oversized_workspace_delta_checkpoints_instead_of_accumulating() {
-        let root = isolated_path("oversized-delta");
+        let test_temp = isolated_path("oversized-delta");
+        let root = test_temp.path().join("data");
         let mut workspace = empty_workspace("operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
         save_workspace_file(root.to_str().unwrap(), &workspace).unwrap();
         let before = workspace.clone();
@@ -3179,7 +3178,6 @@ mod tests {
             load_workspace_value(&path).unwrap(),
             serde_json::to_value(&workspace).unwrap()
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
     fn chain_usage(path: &Path) -> (u64, usize) {
         match std::fs::read_dir(workspace_delta_dir(path)) {
@@ -3222,7 +3220,8 @@ mod tests {
 
     #[test]
     fn workspace_unchanged_does_not_write() {
-        let root = isolated_path("no-op");
+        let test_temp = isolated_path("no-op");
+        let root = test_temp.path().join("data");
         let mut workspace = empty_workspace("operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
         save_workspace_file(root.to_str().unwrap(), &workspace).unwrap();
         let path = workspace_file_path(
@@ -3238,12 +3237,12 @@ mod tests {
         }
         assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
         assert_eq!(chain_usage(&path), (0, 0));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn workspace_six_hours_growth_is_bounded_and_replays_identically() {
-        let root = isolated_path("six-hours");
+        let test_temp = isolated_path("six-hours");
+        let root = test_temp.path().join("data");
         // The full 2 MiB soak is run explicitly with N9_WORKSPACE_SOAK_BYTES.
         // Keep the same 2160 commits and disk/replay assertions in every TZ
         // run; singleton size and byte-pressure tests separately use 2 MiB.
@@ -3309,12 +3308,12 @@ mod tests {
             serde_json::to_value(&workspace).unwrap()
         );
         println!("P1 six hours: cycles=2160 base={} peak_delta_bytes={peak_bytes} peak_files={peak_files} total_written={written}", path.metadata().unwrap().len());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn workspace_single_save_latency_probe_compares_full_replay_and_byte_chain() {
-        let root = isolated_path("single-save-latency");
+        let test_temp = isolated_path("single-save-latency");
+        let root = test_temp.path().join("data");
         let mut workspace = empty_workspace("operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
         workspace.jobs.push(
             serde_json::from_value(serde_json::json!({"config": {
@@ -3375,12 +3374,12 @@ mod tests {
             full_elapsed.as_micros(),
             incremental_elapsed.as_micros()
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn workspace_byte_budget_compacts_before_crossing_limit() {
-        let root = isolated_path("byte-budget");
+        let test_temp = isolated_path("byte-budget");
+        let root = test_temp.path().join("data");
         let mut workspace = empty_workspace("operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
         save_workspace_file(root.to_str().unwrap(), &workspace).unwrap();
         let path = workspace_file_path(
@@ -3400,12 +3399,12 @@ mod tests {
             );
         }
         assert!(chain_usage(&path).1 < 18, "byte compaction never ran");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn workspace_failed_compaction_preserves_base_and_chain() {
-        let root = isolated_path("compaction-fault");
+        let test_temp = isolated_path("compaction-fault");
+        let root = test_temp.path().join("data");
         let mut workspace = empty_workspace("operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
         save_workspace_file(root.to_str().unwrap(), &workspace).unwrap();
         let before = workspace.clone();
@@ -3429,12 +3428,12 @@ mod tests {
             load_workspace_value(&path).unwrap(),
             serde_json::to_value(&workspace).unwrap()
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn workspace_startup_retires_active_and_p0_archived_chains() {
-        let root = isolated_path("startup-retirement");
+        let test_temp = isolated_path("startup-retirement");
+        let root = test_temp.path().join("data");
         let mut workspace = empty_workspace("operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
         save_workspace_file(root.to_str().unwrap(), &workspace).unwrap();
         let before = workspace.clone();
@@ -3476,17 +3475,17 @@ mod tests {
             load_all_workspaces(root.to_str().unwrap()).workspaces.len(),
             1
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn workspace_corrupt_chain_is_never_retired() {
         for archived in [false, true] {
-            let root = isolated_path(if archived {
+            let test_temp = isolated_path(if archived {
                 "corrupt-archive"
             } else {
                 "corrupt-active"
             });
+            let root = test_temp.path().join("data");
             let mut workspace =
                 empty_workspace("operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
             save_workspace_file(root.to_str().unwrap(), &workspace).unwrap();
@@ -3520,36 +3519,36 @@ mod tests {
             assert!(!path
                 .with_extension(format!("json.retired-{hash}.bak"))
                 .exists());
-            std::fs::remove_dir_all(root).unwrap();
         }
     }
 
     #[test]
     fn workspace_cached_head_rejects_middle_operation_byte_corruption() {
-        let (root, workspace, path) = workspace_with_delta_chain("middle-operation", 3);
+        let (test_temp, workspace, path) = workspace_with_delta_chain("middle-operation", 3);
+        let root = test_temp.path().join("data");
         let middle = ordered_delta_paths(&path)[1].clone();
         let mut record: Value = serde_json::from_slice(&std::fs::read(&middle).unwrap()).unwrap();
         record["operations"][0]["value"] = Value::String("tampered-operation".into());
         std::fs::write(&middle, serde_json::to_vec(&record).unwrap()).unwrap();
 
         assert_cached_append_fails_closed(&root, &workspace, "after-middle-corruption");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn workspace_cached_head_rejects_delta_file_replacement() {
-        let (root, workspace, path) = workspace_with_delta_chain("delta-replacement", 3);
+        let (test_temp, workspace, path) = workspace_with_delta_chain("delta-replacement", 3);
+        let root = test_temp.path().join("data");
         let ordered = ordered_delta_paths(&path);
         let replacement = std::fs::read(&ordered[2]).unwrap();
         std::fs::write(&ordered[1], replacement).unwrap();
 
         assert_cached_append_fails_closed(&root, &workspace, "after-delta-replacement");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn workspace_cached_head_rejects_delta_chain_reordering() {
-        let (root, workspace, path) = workspace_with_delta_chain("delta-reordering", 3);
+        let (test_temp, workspace, path) = workspace_with_delta_chain("delta-reordering", 3);
+        let root = test_temp.path().join("data");
         let ordered = ordered_delta_paths(&path);
         let first: WorkspaceDeltaRecord =
             serde_json::from_slice(&std::fs::read(&ordered[0]).unwrap()).unwrap();
@@ -3560,12 +3559,12 @@ mod tests {
         std::fs::write(&ordered[1], raw).unwrap();
 
         assert_cached_append_fails_closed(&root, &workspace, "after-delta-reordering");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn workspace_cached_head_rejects_same_count_external_branch() {
-        let (root, workspace, path) = workspace_with_delta_chain("same-count-branch", 3);
+        let (test_temp, workspace, path) = workspace_with_delta_chain("same-count-branch", 3);
+        let root = test_temp.path().join("data");
         let ordered = ordered_delta_paths(&path);
         let last_path = ordered.last().unwrap();
         let mut branch: WorkspaceDeltaRecord =
@@ -3585,12 +3584,12 @@ mod tests {
         assert_eq!(ordered_delta_paths(&path).len(), 3);
 
         assert_cached_append_fails_closed(&root, &workspace, "after-same-count-branch");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn workspace_compaction_replays_and_rejects_preexisting_corruption() {
-        let (root, mut workspace, path) = workspace_with_delta_chain("compaction-corrupt", 3);
+        let (test_temp, mut workspace, path) = workspace_with_delta_chain("compaction-corrupt", 3);
+        let root = test_temp.path().join("data");
         let ordered = ordered_delta_paths(&path);
         let first: WorkspaceDeltaRecord =
             serde_json::from_slice(&std::fs::read(&ordered[0]).unwrap()).unwrap();
@@ -3622,7 +3621,6 @@ mod tests {
         );
         assert_eq!(std::fs::read(&path).unwrap(), base_before);
         assert_eq!(ordered_delta_paths(&path).len(), 3);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -3656,7 +3654,8 @@ mod tests {
                 apply_workspace_delta_operation(&mut replay, operation).unwrap();
             }
             assert_eq!(replay, after);
-            let checkpoint = isolated_path("measured-checkpoint");
+            let test_temp = isolated_path("measured-checkpoint");
+            let checkpoint = test_temp.path().join("data");
             let typed: WatchBotWorkspaceFile = serde_json::from_value(after.clone()).unwrap();
             publish_workspace_checkpoint(&checkpoint, &serde_json::to_value(typed).unwrap())
                 .unwrap();
@@ -3673,7 +3672,8 @@ mod tests {
 
     #[test]
     fn c1_enabled_legacy_job_migrates_once_and_disabled_job_stays_none() {
-        let root = isolated_path("c1-legacy-bootstrap");
+        let test_temp = isolated_path("c1-legacy-bootstrap");
+        let root = test_temp.path().join("data");
         let mut workspace = empty_workspace("c1-user", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
         for (id, enabled) in [("enabled", true), ("disabled", false)] {
             let job: super::super::WatchBotPersistedJob =
@@ -3745,7 +3745,6 @@ mod tests {
                 .epoch_id,
             epoch
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -3807,7 +3806,8 @@ mod tests {
 
     #[test]
     fn c1_raw_delta_preserves_unknown_fields_and_readback_matches() {
-        let root = isolated_path("c1-raw-delta");
+        let test_temp = isolated_path("c1-raw-delta");
+        let root = test_temp.path().join("data");
         let mut before = empty_workspace("c1-user", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
         let job: super::super::WatchBotPersistedJob = serde_json::from_value(serde_json::json!({
         "config": {"id":"job","name":"job","strategy_name":"fixture","dry_run":true},
@@ -3891,6 +3891,5 @@ mod tests {
             second_readback["jobs"][0]["runtime"]["future_runtime"],
             serde_json::json!([1, 2, 3])
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

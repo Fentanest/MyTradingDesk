@@ -5,6 +5,7 @@ package handlers
 // 코어가 말할 때(latest_received)만 그 시각을 기록한다. 이전 봉의 정정은 반영하되 최신 봉 시각은 유지.
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log"
@@ -1197,9 +1198,20 @@ func TestIndexObservationV2RealRustCoreAndGatewayRelay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	binPath := filepath.Join(rustDir, "target", "debug", "core-engine-rust")
+	// Use the same artifact directory as an isolated prebuild. Cargo still
+	// checks freshness before the test starts the real core binary.
+	target := os.Getenv("CARGO_TARGET_DIR")
+	if !filepath.IsAbs(target) {
+		if target == "" {
+			target = "target"
+		}
+		target = filepath.Join(rustDir, target)
+	}
+	binPath := filepath.Join(target, "debug", "core-engine-rust")
 	if cargo, lookErr := exec.LookPath("cargo"); lookErr == nil {
-		cmd := exec.Command(cargo, "build", "--offline", "--locked", "-j", "4", "--bin", "core-engine-rust")
+		ctx, cancel := context.WithTimeout(context.Background(), testWaitLimit(t))
+		defer cancel()
+		cmd := exec.CommandContext(ctx, cargo, "build", "--offline", "--locked", "-j", "4", "--target-dir", target, "--bin", "core-engine-rust")
 		cmd.Dir = rustDir
 		if out, buildErr := cmd.CombinedOutput(); buildErr != nil {
 			t.Fatalf("cargo build core-engine-rust failed: %v\n%s", buildErr, out)

@@ -260,11 +260,8 @@ async fn live_minute_scenario(fault: Option<FailurePath>) {
     let start = instant("2026-11-12T00:00:00Z");
     let date = start.date_naive();
     let previous = date.pred_opt().unwrap();
-    let root = std::env::temp_dir().join(format!(
-        "w8b-continuity-{}-{}",
-        std::process::id(),
-        Utc::now().timestamp_nanos_opt().unwrap()
-    ));
+    let test_temp = crate::test_temp::TestTempDir::new("w8b-continuity");
+    let root = test_temp.path().to_path_buf();
     crate::wts_calendar::write_fixture(
         &root,
         vec![
@@ -524,7 +521,6 @@ async fn live_minute_scenario(fault: Option<FailurePath>) {
             warmed.bars.iter().map(|r| r.candle).collect::<Vec<_>>()
         );
         server.abort();
-        std::fs::remove_dir_all(root).unwrap();
         return;
     }
     let mut frontiers = Vec::new();
@@ -644,5 +640,4 @@ async fn live_minute_scenario(fault: Option<FailurePath>) {
         warmed.bars.iter().map(|r| r.candle).collect::<Vec<_>>()
     );
     server.abort();
-    std::fs::remove_dir_all(root).unwrap();
 }

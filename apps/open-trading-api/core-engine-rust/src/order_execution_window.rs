@@ -363,12 +363,8 @@ mod tests {
 
     #[test]
     fn order_window_calendar_contract_ordinary_early_close_and_unknown() {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root =
-            std::env::temp_dir().join(format!("wts-order-window-{}-{unique}", std::process::id()));
+        let test_temp = crate::test_temp::TestTempDir::new("wts-order-window");
+        let root = test_temp.path().to_path_buf();
         std::fs::create_dir_all(root.join("shared")).unwrap();
         std::fs::write(
             root.join("shared/wts-calendar.json"),
@@ -440,7 +436,6 @@ mod tests {
             at("2026-11-27T12:59:59-05:00")
         )
         .is_err());
-        std::fs::remove_dir_all(root).unwrap();
     }
 }
 
@@ -536,8 +531,8 @@ mod signing_tests {
     #[test]
     fn gateway_input_signature_purpose_matches_go_fixture() {
         let _guard = crate::history_cache::lock_owner_tests();
-        let dir = std::env::temp_dir().join(format!("wts-input-sign-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let test_temp = crate::test_temp::TestTempDir::new("wts-input-sign");
+        let dir = test_temp.path().to_path_buf();
         let path = dir.join("fixture-key");
         std::fs::write(&path, vec![b'k'; 64]).unwrap();
         let old = std::env::var_os("FILL_STREAM_SECRET_FILE");
@@ -552,6 +547,5 @@ mod signing_tests {
             result == "510a20a6c814941843759c9a3883f443bc8ae996e8662792c7406f5f04d3c21c",
             "signature purpose fixture mismatch"
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

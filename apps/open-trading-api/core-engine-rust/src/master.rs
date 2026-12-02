@@ -422,8 +422,8 @@ mod tests {
 
     #[test]
     fn lifecycle_preserves_absence_relisting_and_code_reuse() {
-        let dir = std::env::temp_dir().join(format!("symbol_lifecycle_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let test_temp = crate::test_temp::TestTempDir::new("symbol_lifecycle");
+        let dir = test_temp.path().to_path_buf();
         std::fs::create_dir_all(&dir).unwrap();
         let master_path = dir.join("symbols.json");
 
@@ -474,14 +474,12 @@ mod tests {
                 .map(|generation| generation.generation),
             Some(2)
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn lifecycle_corruption_and_duplicate_master_fail_closed() {
-        let dir =
-            std::env::temp_dir().join(format!("symbol_lifecycle_invalid_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let test_temp = crate::test_temp::TestTempDir::new("symbol_lifecycle_invalid");
+        let dir = test_temp.path().to_path_buf();
         std::fs::create_dir_all(&dir).unwrap();
         let master_path = dir.join("symbols.json");
         std::fs::write(dir.join("symbol-lifecycle.json"), "{broken").unwrap();
@@ -499,7 +497,6 @@ mod tests {
             "2026-01-01T00:00:00+00:00",
         )
         .is_err());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// 엔트리 1개짜리 STORED zip 조립(고정 픽스처 — 네트워크 비의존).
@@ -558,8 +555,8 @@ mod tests {
 
     #[test]
     fn write_json_keeps_existing_list_when_the_new_one_collapses() {
-        let dir = std::env::temp_dir().join(format!("kis_master_floor_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let test_temp = crate::test_temp::TestTempDir::new("kis_master_floor");
+        let dir = test_temp.path().to_path_buf();
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("symbols.json");
 
@@ -582,7 +579,6 @@ mod tests {
                 .len(),
             98
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -793,15 +789,14 @@ mod p3e_tests {
         )
         .unwrap();
         assert_eq!(rows[0].code, rows[1].code);
-        let dir = std::env::temp_dir().join(format!("p8-master-duplicate-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let test_temp = crate::test_temp::TestTempDir::new("p8-master-duplicate");
+        let dir = test_temp.path().to_path_buf();
         let path = dir.join("symbols.json");
         assert!(write_domestic_json(&path, &rows)
             .unwrap_err()
             .to_string()
             .contains("duplicate"));
         assert!(!path.exists());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -818,8 +813,8 @@ mod p3e_tests {
             security_group: "01".into(),
             ..row.clone()
         };
-        let dir = std::env::temp_dir().join(format!("p3e_f1_identity_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let test_temp = crate::test_temp::TestTempDir::new("p3e_f1_identity");
+        let dir = test_temp.path().to_path_buf();
         let path = dir.join("symbols.json");
         update_lifecycle_ledger(&path, &[old], "20261001").unwrap();
         update_lifecycle_ledger(&path, &[row], "20261002").unwrap();
@@ -827,7 +822,6 @@ mod p3e_tests {
             serde_json::from_slice(&std::fs::read(dir.join("symbol-lifecycle.json")).unwrap())
                 .unwrap();
         assert_eq!(ledger.symbols["005930"].generations.len(), 1);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -903,8 +897,8 @@ mod p3e_refresh_tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let root = std::env::temp_dir().join(format!("p3e-master-test-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        let test_temp = crate::test_temp::TestTempDir::new("p3e-master-test");
+        let root = test_temp.path().to_path_buf();
         let path = root.join("symbols.json");
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         assert_eq!(
@@ -925,7 +919,6 @@ mod p3e_refresh_tests {
             crate::util::today_kst_yyyymmdd()
         );
         server.abort();
-        std::fs::remove_dir_all(root).unwrap();
     }
 }
 

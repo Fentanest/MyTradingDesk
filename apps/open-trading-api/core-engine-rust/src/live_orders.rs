@@ -58,7 +58,8 @@ mod endpoint_tests {
             !enabled(),
             "run disabled endpoint test with WTS_LIVE_ORDERS_ENABLED=false"
         );
-        let root = std::env::temp_dir().join(format!("wts-live-lock-{}", std::process::id()));
+        let test_temp = crate::test_temp::TestTempDir::new("wts-live-lock");
+        let root = test_temp.path().to_path_buf();
         let state = Arc::new(crate::series_fetch::tests::n7f_test_state(
             &root,
             "http://127.0.0.1:1",
