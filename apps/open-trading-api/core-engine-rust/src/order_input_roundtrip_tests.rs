@@ -8,14 +8,8 @@ use std::sync::{
 #[tokio::test]
 async fn order_input_kis_us_signed_roundtrip_physical_boundaries() {
     let _guard = crate::history_cache::lock_owner_tests();
-    let root = std::env::temp_dir().join(format!(
-        "kis-us-input-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let test_temp = crate::test_temp::TestTempDir::new("kis-us-input");
+    let root = test_temp.path().to_path_buf();
     std::fs::create_dir_all(root.join("shared")).unwrap();
     std::fs::write(
         root.join("shared/wts-calendar.json"),

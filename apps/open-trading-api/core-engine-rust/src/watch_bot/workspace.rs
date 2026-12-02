@@ -765,7 +765,8 @@ mod spl_s8_ui_tests {
 
     #[test]
     fn s8ui_summary_effective_policy_values_and_sources() {
-        let root = std::env::temp_dir().join(format!("spl-s8ui-{}-view", std::process::id()));
+        let test_temp = crate::test_temp::TestTempDir::new("spl-s8ui");
+        let root = test_temp.path().to_path_buf();
         let dir = root.join("shared/strategies");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("s8ui.kis.yaml"), r#"
@@ -815,6 +816,5 @@ watch_bot:
         let job: WatchBotPersistedJob = serde_json::from_value(json!({"config": {"id": "j", "name": "j", "strategy_id": "s8ui", "strategy_name": "s8ui"}})).unwrap();
         let summary = job_summary(&job);
         assert_eq!((summary.quantity_per_trade, summary.allow_overnight), (None, None));
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

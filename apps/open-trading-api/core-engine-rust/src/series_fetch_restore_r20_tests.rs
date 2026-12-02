@@ -14,8 +14,8 @@ async fn restore_r20_gateway_serializer_body_survives_core_decoder() {
             GATEWAY_BODY.to_string(),
         )
     });
-    let root = std::env::temp_dir().join(format!("r20-{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
+    let test_temp = crate::test_temp::TestTempDir::new("r20");
+    let root = test_temp.path().to_path_buf();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -40,7 +40,6 @@ async fn restore_r20_gateway_serializer_body_survives_core_decoder() {
     )
     .await;
     server.abort();
-    let _ = std::fs::remove_dir_all(root);
     let series = result["AAPL"].as_ref().unwrap();
     assert_eq!(series.bars.len(), 3);
     assert_eq!(series.writer_receipts.len(), 3);

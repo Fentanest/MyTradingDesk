@@ -53,11 +53,8 @@ fn equal(expected: &Value, actual: &Value, path: &str) {
 
 #[tokio::test]
 async fn harness_a_f15_f17_actual_wts_path() {
-    let root = std::env::temp_dir().join(format!(
-        "spl-s4a-harness-{}-{}",
-        std::process::id(),
-        Utc::now().timestamp_micros()
-    ));
+    let test_temp = crate::test_temp::TestTempDir::new("spl-s4a-harness");
+    let root = test_temp.path().to_path_buf();
     let mut results = Vec::new();
     for name in [
         "F15-protect-exit",
@@ -375,7 +372,6 @@ async fn harness_a_f15_f17_actual_wts_path() {
     if let Ok(path) = std::env::var("SPL_TRACE_OUTPUT") {
         std::fs::write(path, serde_json::to_vec_pretty(&results).unwrap()).unwrap();
     }
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -568,7 +564,8 @@ fn f1_config() -> ProtectConfig {
 
 #[tokio::test]
 async fn f2_flat_stale_cursor_entry_is_applied() {
-    let root = std::env::temp_dir().join(format!("spl-f2-entry-{}", std::process::id()));
+    let test_temp = crate::test_temp::TestTempDir::new("spl-f2-entry");
+    let root = test_temp.path().to_path_buf();
     let state = crate::series_fetch::tests::n7f_test_state(&root, "http://127.0.0.1:1");
     let mut job = job("f2", &["X".into()], 10);
     job.stocks[0].strategy_qty = Some(0);
@@ -584,7 +581,6 @@ async fn f2_flat_stale_cursor_entry_is_applied() {
         apply_fill_changes(&state, &mut job, &[], &f1_config(), WatchBotMoney::KRW,
             "J", chrono::DateTime::from_timestamp(250, 0).unwrap()),
     ).await;
-    let _ = std::fs::remove_dir_all(root);
     assert!(result.is_ok(), "entry must ignore flat-period gaps: {result:?}");
     let row = &job.stocks[0];
     assert_eq!(row.strategy_qty, Some(10));
@@ -666,7 +662,8 @@ fn f1_operator_tracking_starts_at_adjustment_without_replay() {
 #[tokio::test]
 async fn f1_deferred_x_does_not_block_y_fill_or_protection() {
     use super::super::{evaluation, event_runtime};
-    let root = std::env::temp_dir().join(format!("spl-f1-events-{}", std::process::id()));
+    let test_temp = crate::test_temp::TestTempDir::new("spl-f1-events");
+    let root = test_temp.path().to_path_buf();
     let state = crate::series_fetch::tests::n7f_test_state(&root, "http://127.0.0.1:1");
     let mut job = job("f1", &["X".into(), "Y".into()], 10);
     let config = f1_config();
@@ -702,7 +699,6 @@ async fn f1_deferred_x_does_not_block_y_fill_or_protection() {
     event_runtime::mark_runtime_event_processed(&mut job, &next.dedupe_key).unwrap();
     excluded.clear();
     assert_eq!(event_runtime::next_pending_runtime_event_except(&job, &excluded).unwrap().dedupe_key, "X-130");
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -741,7 +737,8 @@ fn f1_evaluation_sell_gates_leave_no_intent_until_confirmed() {
 
 #[tokio::test]
 async fn degate_owned_received_zero_volume_restart_and_gapless_history() {
-    let root = std::env::temp_dir().join(format!("w4b-owned-{}",std::process::id()));
+    let test_temp = crate::test_temp::TestTempDir::new("w4b-owned");
+    let root = test_temp.path().to_path_buf();
     let state = crate::series_fetch::tests::n7f_test_state(&root,"http://127.0.0.1:1");
     let mut job = job("received", &["005930".into()],10);
     job.config.signal_timeframe="1m".into();
@@ -792,7 +789,8 @@ async fn degate_owned_received_zero_volume_restart_and_gapless_history() {
 async fn degate_unverified_received_price_and_real_failure_preserve_protection() {
     use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
     let _guard=crate::history_cache::lock_owner_tests();
-    let root=std::env::temp_dir().join(format!("w4b-fetch-{}",std::process::id()));
+    let test_temp = crate::test_temp::TestTempDir::new("w4b-fetch");
+    let root = test_temp.path().to_path_buf();
     let failed=Arc::new(AtomicBool::new(false));
     let app=axum::Router::new().route("/internal/candle-ingestion/history-cache/:symbol",axum::routing::get({
         let failed=failed.clone();move |axum::extract::Query(q):axum::extract::Query<std::collections::HashMap<String,String>>| {let failed=failed.clone();async move {
@@ -842,7 +840,7 @@ async fn degate_unverified_received_price_and_real_failure_preserve_protection()
     assert!(row.protect.latched);
     let sell=super::super::evaluation::protection_order_decision(row,&[],OrderDecision::None,"",&config,None,10,true,false,None,None);
     assert!(matches!(sell,OrderDecision::Ready{side:Side::Sell,quantity:10,..}));
-    server.abort();let _=server.await;std::fs::remove_dir_all(root).unwrap();
+    server.abort();let _=server.await;
 }
 
 #[tokio::test]

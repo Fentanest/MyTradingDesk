@@ -429,8 +429,8 @@ mod tests {
     }
     #[test]
     fn plain_reads_preserve_bytes_hash_errors_and_missing_file_errors() {
-        let root = std::env::temp_dir().join(format!("p4b-contract-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
+        let test_temp = crate::test_temp::TestTempDir::new("p4b-contract");
+        let root = test_temp.path().to_path_buf();
         for file in [
             "candle-slot-contract.json",
             "domestic-session-contract.json",
@@ -463,7 +463,6 @@ mod tests {
             .unwrap_err()
             .is::<serde_json::Error>());
         assert_eq!(readiness(root.to_str().unwrap())["status"], "unavailable");
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -548,8 +547,8 @@ mod tests {
     }
     #[test]
     fn contract_rejects_slot_duplicates_and_three_bad_merges() {
-        let temp = std::env::temp_dir().join(format!("n1-slot-contract-{}", std::process::id()));
-        fs::create_dir_all(&temp).unwrap();
+        let test_temp = crate::test_temp::TestTempDir::new("n1-slot-contract");
+        let temp = test_temp.path().to_path_buf();
         for file in ["domestic-session-contract.json", "us-session-contract.json"] {
             fs::copy(contract_dir().join(file), temp.join(file)).unwrap();
         }
@@ -586,7 +585,6 @@ mod tests {
             .unwrap();
             assert!(Contract::from_dir(&temp).is_err(), "case {case}");
         }
-        fs::remove_dir_all(temp).unwrap();
     }
 }
 

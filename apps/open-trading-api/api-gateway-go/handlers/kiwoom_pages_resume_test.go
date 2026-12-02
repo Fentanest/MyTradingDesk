@@ -2,17 +2,22 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gofiber/fiber/v2"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/kiwoom"
+	portfoliomodel "github.com/koreainvestment/open-trading-api/api-gateway-go/portfolio"
 )
 
 func resetKiwoomPageJobs() {
@@ -148,5 +153,170 @@ func TestKiwoomSharedPagesDeliverOriginalObservationTime(t *testing.T) {
 	}
 	if observed.Before(started) || time.Since(observed) < 800*time.Millisecond {
 		t.Fatalf("delivery time reported as observation: observed %v ago", time.Since(observed))
+	}
+}
+
+// The page endpoint keeps its real refresh coordinator and Kiwoom source. A
+// test controls parent expiry to exercise the same context path as its 25s cap.
+func TestPortfolioPageKiwoomResumesAfterRequestEnds(t *testing.T) {
+	const total = 3
+	const rowsKey = "acnt_evlt_remn_indv_tot"
+	for _, mode := range []string{"deadline", "canceled"} {
+		t.Run(mode, func(t *testing.T) {
+			var mu sync.Mutex
+			var fetched []int
+			secondPage := make(chan struct{}, 1)
+			releasePage := make(chan struct{})
+			var release sync.Once
+			unblock := func() { release.Do(func() { close(releasePage) }) }
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/oauth2/token":
+					fmt.Fprint(w, `{"return_code":0,"token":"fixture","expires_in":3600}`)
+				case r.URL.Path == "/api/dostk/acnt" && r.Header.Get("api-id") == "kt00018":
+					page := 1
+					if key := r.Header.Get("next-key"); key != "" {
+						page, _ = strconv.Atoi(key)
+					}
+					mu.Lock()
+					fetched = append(fetched, page)
+					mu.Unlock()
+					if page == 2 {
+						select {
+						case secondPage <- struct{}{}:
+						default:
+						}
+						select {
+						case <-releasePage:
+						case <-r.Context().Done():
+							return
+						}
+					}
+					if page < total {
+						w.Header().Set("cont-yn", "Y")
+						w.Header().Set("next-key", strconv.Itoa(page+1))
+					}
+					fmt.Fprintf(w, `{"return_code":0,"tot_evlt_amt":"300","%s":[{"stk_cd":"A%06d","rmnd_qty":"1","evlt_amt":"100","cur_prc":"100","pur_pric":"90"}]}`, rowsKey, page)
+				case r.URL.Path == "/api/dostk/acnt" && r.Header.Get("api-id") == "kt00001":
+					fmt.Fprint(w, `{"return_code":0,"d2_entra":"70"}`)
+				case r.URL.Path == "/api/us/acnt" && r.Header.Get("api-id") == "ust21070":
+					fmt.Fprint(w, `{"return_code":0,"result_list":[]}`)
+				case r.URL.Path == "/api/us/acnt" && r.Header.Get("api-id") == "ust21160":
+					fmt.Fprint(w, `{"return_code":0,"d0_usd_fx_entr":"0"}`)
+				default:
+					t.Errorf("unexpected mock call %s %s", r.URL.Path, r.Header.Get("api-id"))
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			}))
+			defer server.Close()
+			defer unblock()
+
+			cfg := &config.Config{
+				KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: server.URL,
+				KiwoomProdAccount: "00000000",
+			}
+			root := t.TempDir()
+			deps := &Deps{DataRoot: root, Kiwoom: kiwoom.NewClient(cfg), Auth: auth.NewManager(cfg)}
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			if err := deps.Kiwoom.Reconnect(ctx, "prod"); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			overview := portfoliomodel.NewOverviewStore(root)
+			service := portfoliomodel.NewService(newGatewayPortfolioSources(deps), []byte("0123456789abcdef0123456789abcdef"), nil)
+			deps.PortfolioSnapshots = portfoliomodel.NewStore(root)
+			deps.PortfolioRefresh = portfoliomodel.NewRefreshCoordinator(service, overview, func() time.Time { return now })
+
+			request := func(parent context.Context) portfolioPageDTO {
+				t.Helper()
+				app := fiber.New()
+				app.Use(func(c *fiber.Ctx) error {
+					c.SetUserContext(parent)
+					return c.Next()
+				})
+				RegisterPortfolioPublic(app.Group("/api/portfolio"), deps)
+				res, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/portfolio/overview", nil), testWaitLimitMS(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer res.Body.Close()
+				var body struct {
+					Data portfolioPageDTO `json:"data"`
+				}
+				if err := json.NewDecoder(res.Body).Decode(&body); err != nil || res.StatusCode != http.StatusOK {
+					t.Fatalf("portfolio page status=%d decode=%v", res.StatusCode, err)
+				}
+				return body.Data
+			}
+
+			var firstCtx context.Context
+			var endFirst func()
+			if mode == "deadline" {
+				deadline := newManualDeadline(ctx)
+				firstCtx, endFirst = deadline, deadline.expire
+			} else {
+				firstCtx, endFirst = context.WithCancel(ctx)
+				defer endFirst()
+			}
+			go func() {
+				select {
+				case <-secondPage:
+					endFirst()
+				case <-ctx.Done():
+				}
+			}()
+			first := request(firstCtx)
+			wantCause := context.Canceled
+			if mode == "deadline" {
+				wantCause = context.DeadlineExceeded
+			}
+			if firstCtx.Err() != wantCause {
+				t.Fatalf("first request ended with %v, want %v", firstCtx.Err(), wantCause)
+			}
+			wantProgress := portfolioPageBrokerError{Broker: "kiwoom", ErrorClass: "in_progress", Detail: "broker portfolio read in progress: 1 pages received"}
+			if len(first.BrokerErrors) != 1 || first.BrokerErrors[0] != wantProgress || len(first.Holdings) != 0 || len(first.Valuations) != 0 {
+				t.Fatalf("first page must show progress without a partial account: errors=%+v holdings=%+v valuations=%+v", first.BrokerErrors, first.Holdings, first.Valuations)
+			}
+
+			key := kiwoomPageJobKey(deps.Kiwoom, "prod", "kt00018", rowsKey, kiwoomBalanceBody)
+			kiwoomPageJobs.Lock()
+			job := kiwoomPageJobs.walks[key]
+			kiwoomPageJobs.Unlock()
+			if job == nil {
+				t.Fatal("background walk lost when the request ended")
+			}
+			unblock()
+			select {
+			case <-job.done:
+				if job.err != nil || job.pages.Load() != total {
+					t.Fatalf("background walk completed with %d pages: %v", job.pages.Load(), job.err)
+				}
+			case <-ctx.Done():
+				t.Fatal("background walk did not finish without a waiting request")
+			}
+
+			// The refresh cache remains in cooldown while the walk completes.
+			duringCooldown := request(ctx)
+			if len(duringCooldown.BrokerErrors) != 1 || duringCooldown.BrokerErrors[0] != wantProgress || len(duringCooldown.Holdings) != 0 {
+				t.Fatalf("cooldown did not retain the pending response: %+v", duringCooldown)
+			}
+			now = now.Add(portfoliomodel.FastBalanceCooldown + time.Second)
+			finished := request(ctx)
+			if len(finished.BrokerErrors) != 0 || len(finished.Valuations) != 1 || finished.Valuations[0].HoldingCount != total ||
+				len(finished.Valuations[0].InProgress) != 0 || len(finished.Holdings) != total {
+				t.Fatalf("next refresh did not deliver the completed account: %+v", finished)
+			}
+			for i, holding := range finished.Holdings {
+				if want := fmt.Sprintf("%06d", i+1); holding.Symbol != want || holding.Quantity == nil || *holding.Quantity != 1 {
+					t.Fatalf("holding %d = %+v, want symbol %s with quantity 1", i, holding, want)
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !reflect.DeepEqual(fetched, []int{1, 2, 3}) {
+				t.Fatalf("physical requests = %v, want each page exactly once in order", fetched)
+			}
+		})
 	}
 }

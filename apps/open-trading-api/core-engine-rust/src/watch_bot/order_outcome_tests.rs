@@ -2,12 +2,8 @@ use super::super::{model::WatchBotBuySlotState, reconcile, WatchBotFill};
 use super::*;
 use serde_json::json;
 
-fn root() -> std::path::PathBuf {
-    std::env::temp_dir().join(format!(
-        "wts-c1-caller-{}-{}",
-        std::process::id(),
-        chrono::Utc::now().timestamp_nanos_opt().unwrap()
-    ))
+fn root() -> crate::test_temp::TestTempDir {
+    crate::test_temp::TestTempDir::new("wts-c1-caller")
 }
 fn intent() -> WatchBotFill {
     let row = super::super::WatchBotStockRuntime {
@@ -59,7 +55,8 @@ fn projected(provider: &str, tr: &str, raw: &str) -> Value {
 async fn http_failures_without_proof_preserve_the_pending_intent() {
     use axum::{http::StatusCode, routing::post, Json, Router};
     let _consent = super::super::tests::MockLiveConsent::enable();
-    let evidence = root();
+    let test_temp = root();
+    let evidence = test_temp.path().join("evidence");
     let _gateway_input = super::super::gateway::GatewayInputFixture::for_root(&evidence);
     let at = super::super::gateway::GatewayInputFixture::at();
     for (status, payload) in [
@@ -101,7 +98,6 @@ async fn http_failures_without_proof_preserve_the_pending_intent() {
         assert_unknown_preserves_reservation(&error);
         server.abort();
     }
-    std::fs::remove_dir_all(evidence).unwrap();
 }
 #[test]
 fn words_never_determine_sent_or_rejection() {
@@ -118,7 +114,8 @@ fn words_never_determine_sent_or_rejection() {
 #[test]
 fn invalid_and_conflicting_ids_never_bind_and_original_is_private() {
     use std::os::unix::fs::PermissionsExt;
-    let evidence = root();
+    let test_temp = root();
+    let evidence = test_temp.path().join("evidence");
     for (provider, tr, raw) in [
         (
             "kiwoom",
@@ -167,7 +164,6 @@ fn invalid_and_conflicting_ids_never_bind_and_original_is_private() {
         );
         assert_unknown_preserves_reservation(&error);
     }
-    std::fs::remove_dir_all(evidence).unwrap();
 }
 #[test]
 fn accepted_id_and_missing_metadata_controls() {
@@ -257,7 +253,8 @@ async fn every_actual_dto_location_consumes_the_same_decision_and_cancel_ack() {
         outcome(&json!({"success":true,"rt_cd":"0"})),
         Outcome::Unknown
     ));
-    let evidence = root();
+    let test_temp = root();
+    let evidence = test_temp.path().join("evidence");
     let mut native_reply =
         json!({"output":{"ODNO":"0000000001","odno":"0000000001"},"_order_response":d});
     let accepted = receive(&evidence, &serde_json::to_vec(&native_reply).unwrap()).unwrap();
@@ -294,7 +291,6 @@ async fn every_actual_dto_location_consumes_the_same_decision_and_cancel_ack() {
         assert_eq!(result.is_ok(), accepted);
         server.abort();
     }
-    std::fs::remove_dir_all(evidence).unwrap();
 }
 
 #[tokio::test]
@@ -310,7 +306,8 @@ async fn actual_live_evaluation_never_resubmits_after_an_unknown_response() {
         Arc,
     };
     let _consent = tests::MockLiveConsent::enable();
-    let evidence = root();
+    let test_temp = root();
+    let evidence = test_temp.path().join("evidence");
     let _gateway_input = gateway::GatewayInputFixture::for_root(&evidence);
     let at = gateway::GatewayInputFixture::at();
     std::fs::create_dir_all(&evidence).unwrap();
@@ -442,7 +439,6 @@ async fn actual_live_evaluation_never_resubmits_after_an_unknown_response() {
         );
     }
     server.abort();
-    std::fs::remove_dir_all(evidence).unwrap();
 }
 #[test]
 fn admission_rejection_requires_an_explicit_pre_dispatch_denial() {

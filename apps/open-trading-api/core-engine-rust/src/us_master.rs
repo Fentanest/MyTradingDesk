@@ -1295,15 +1295,8 @@ mod tests {
 
     // ── 승격 병합 규약 ────────────────────────────────────────────────────
 
-    fn temp_root(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "us_master_test_{tag}_{}_{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        dir
+    fn temp_root(tag: &str) -> crate::test_temp::TestTempDir {
+        crate::test_temp::TestTempDir::new(&format!("us-master-test-{tag}"))
     }
 
     fn test_manifest_path(root: &Path) -> PathBuf {
@@ -1326,7 +1319,8 @@ mod tests {
 
     #[test]
     fn promotion_is_append_only_and_never_activates_master_only_symbols() {
-        let root = temp_root("append_only");
+        let test_temp = temp_root("append_only");
+        let root = test_temp.path().to_path_buf();
         let root_str = root.display().to_string();
         // 기존 매니페스트: 워치리스트/피드에서 온 활성 2종 + 마스터에 없는 1종.
         std::fs::write(
@@ -1391,12 +1385,12 @@ mod tests {
         assert_eq!(report.added, 2, "AAAP, A");
         assert_eq!(report.updated, 2, "AAPL, WMT");
         assert_eq!(report.manifest_total, 5);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn master_wins_exchcd_conflict_and_records_provenance() {
-        let root = temp_root("exchcd_conflict");
+        let test_temp = temp_root("exchcd_conflict");
+        let root = test_temp.path().to_path_buf();
         let root_str = root.display().to_string();
         std::fs::write(
             test_manifest_path(&root),
@@ -1424,12 +1418,12 @@ mod tests {
         assert_eq!(wmt["exchcd_source"], json!("master"));
         assert_eq!(wmt["exchcd_conflict"]["was"], json!("81"));
         assert_eq!(wmt["exchcd_conflict"]["was_from"], json!(["feed"]));
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn promotion_is_idempotent() {
-        let root = temp_root("idempotent");
+        let test_temp = temp_root("idempotent");
+        let root = test_temp.path().to_path_buf();
         let root_str = root.display().to_string();
         let catalog = catalog_from_fixtures();
         promote_to_universe(&root_str, &catalog).expect("first");
@@ -1439,12 +1433,12 @@ mod tests {
         assert_eq!(first, second, "두 번 돌려도 결과가 같아야 한다");
         assert_eq!(report.added, 0);
         assert_eq!(report.updated, 4);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn promotion_refuses_to_clobber_unparseable_manifest() {
-        let root = temp_root("clobber");
+        let test_temp = temp_root("clobber");
+        let root = test_temp.path().to_path_buf();
         let root_str = root.display().to_string();
         let broken = "{ 이건 배열이 아니다";
         std::fs::write(test_manifest_path(&root), broken).unwrap();
@@ -1455,30 +1449,29 @@ mod tests {
             broken,
             "기존 파일이 그대로 남아야 한다"
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn promotion_bootstraps_when_manifest_missing() {
-        let root = temp_root("bootstrap");
+        let test_temp = temp_root("bootstrap");
+        let root = test_temp.path().to_path_buf();
         let root_str = root.display().to_string();
         let catalog = catalog_from_fixtures();
         let report = promote_to_universe(&root_str, &catalog).expect("promote");
         assert_eq!(report.added, 4);
         assert_eq!(report.active_after, 0);
         assert!(test_manifest_path(&root).exists());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn catalog_round_trips_through_json() {
-        let root = temp_root("catalog_rt");
+        let test_temp = temp_root("catalog_rt");
+        let root = test_temp.path().to_path_buf();
         let root_str = root.display().to_string();
         let catalog = catalog_from_fixtures();
         write_catalog(&root_str, &catalog).expect("write");
         let loaded = load_catalog(&root_str).expect("load");
         assert_eq!(loaded, catalog);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// 실 네트워크 수집. 기본 `cargo test` 에서는 돌지 않는다(요구: 테스트는
@@ -1546,7 +1539,8 @@ mod tests {
     async fn missing_master_is_collected_once_even_when_requests_overlap() {
         use std::sync::atomic::Ordering;
         let (base, requests, server) = fake_master_server(true).await;
-        let root = temp_root("bootstrap_once");
+        let test_temp = temp_root("bootstrap_once");
+        let root = test_temp.path().to_path_buf();
         let root_str = root.display().to_string();
         // 기동 1회 수집과 화면 갱신이 겹친 경우: 둘 다 성공, 다운로드는 3파일 한 번뿐.
         let (boot, manual) = tokio::join!(
@@ -1569,7 +1563,6 @@ mod tests {
         assert!(collect_if_missing_at(&root_str, &base).await.is_none());
         assert_eq!(requests.load(Ordering::SeqCst), 3);
         server.abort();
-        let _ = std::fs::remove_dir_all(root);
     }
 
     /// QA-W-FIX-A-F2(Astra R2 반례): 카탈로그 저장 뒤 명단 승격이 실패하면, 같은 날 재시도도
@@ -1578,7 +1571,8 @@ mod tests {
     async fn failed_promotion_is_not_reported_as_fresh_and_startup_repairs_it() {
         use std::sync::atomic::Ordering;
         let (base, requests, server) = fake_master_server(true).await;
-        let root = temp_root("failed_promotion");
+        let test_temp = temp_root("failed_promotion");
+        let root = test_temp.path().to_path_buf();
         let root_str = root.display().to_string();
         std::fs::write(test_manifest_path(&root), "not-json").expect("corrupt manifest");
 
@@ -1606,13 +1600,13 @@ mod tests {
         assert!(collect_if_missing_at(&root_str, &base).await.is_none());
         assert_eq!(requests.load(Ordering::SeqCst), 3);
         server.abort();
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]
     async fn one_failed_exchange_writes_nothing() {
         let (base, _requests, server) = fake_master_server(false).await;
-        let root = temp_root("partial_failure");
+        let test_temp = temp_root("partial_failure");
+        let root = test_temp.path().to_path_buf();
         let root_str = root.display().to_string();
         assert!(collect_if_missing_at(&root_str, &base)
             .await
@@ -1621,13 +1615,13 @@ mod tests {
         assert!(load_catalog(&root_str).is_none());
         assert!(!universe_path(&root_str).exists());
         server.abort();
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]
     #[ignore = "실 네트워크 — KIS 정적 마스터 3파일을 실제로 받는다"]
     async fn live_collect_reports_distribution() {
-        let root = temp_root("live");
+        let test_temp = temp_root("live");
+        let root = test_temp.path().to_path_buf();
         let root_str = root.display().to_string();
         if let Ok(seed) = std::env::var("US_MASTER_LIVE_SEED_MANIFEST") {
             let text = std::fs::read_to_string(&seed).expect("seed manifest");

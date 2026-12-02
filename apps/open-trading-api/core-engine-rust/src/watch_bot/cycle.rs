@@ -1208,11 +1208,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn runtime_event_persistence_does_not_hold_manager_lock_during_delta_fsync() {
-        let root = std::env::temp_dir().join(format!(
-            "mytradingdesk-event-lock-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        ));
+        let test_temp = crate::test_temp::TestTempDir::new("mytradingdesk-event-lock");
+        let root = test_temp.path().to_path_buf();
         let root_text = root.to_str().unwrap().to_string();
         let user_id = "event-lock-user";
         let mode = "prod";
@@ -1278,16 +1275,12 @@ mod tests {
         let persisted_event = &persisted.workspaces[0].jobs[0].runtime_events[0].event;
         assert_eq!(persisted_event.event_at, "2026-09-21T00:00:00Z");
         assert_eq!(persisted_event.received_at, "2026-09-21T00:00:00.001Z");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn runtime_event_abort_after_save_still_publishes_and_next_save_succeeds() {
-        let root = std::env::temp_dir().join(format!(
-            "mytradingdesk-event-abort-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        ));
+        let test_temp = crate::test_temp::TestTempDir::new("mytradingdesk-event-abort");
+        let root = test_temp.path().to_path_buf();
         let root_text = root.to_str().unwrap().to_string();
         let user_id = "event-abort-user";
         let mode = "prod";
@@ -1394,17 +1387,13 @@ mod tests {
             serde_json::to_value(&memory_final).unwrap(),
             serde_json::to_value(&disk_final.workspaces[0]).unwrap()
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     // All cases stop at the actual save-complete / publication-pending boundary.
     // The stop case registers the real caller in tasks so the API aborts it.
     async fn publication_race_case(case: &str) {
-        let root = std::env::temp_dir().join(format!(
-            "mytradingdesk-w-r04-c-{case}-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap()
-        ));
+        let test_temp = crate::test_temp::TestTempDir::new("mytradingdesk-w-r04-c");
+        let root = test_temp.path().to_path_buf();
         let root_text = root.to_str().unwrap().to_string();
         let user = "publication-race-user";
         let mode = "prod";
@@ -1688,11 +1677,8 @@ mod tests {
 
     #[tokio::test]
     async fn c1_actual_manager_anchor_commit_is_durable_and_stale_safe() {
-        let root = std::env::temp_dir().join(format!(
-            "mytradingdesk-c1-manager-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        ));
+        let test_temp = crate::test_temp::TestTempDir::new("mytradingdesk-c1-manager");
+        let root = test_temp.path().to_path_buf();
         let root_text = root.to_str().unwrap().to_string();
         let user_id = "c1-manager-user";
         let mode = "prod";
@@ -1784,7 +1770,6 @@ mod tests {
             )
             .await
             .is_err());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn six_entrypoint_builder_state() -> serde_json::Value {
@@ -2561,11 +2546,8 @@ mod tests {
 
     #[tokio::test]
     async fn write_fault_rejects_commit_and_restores_live_memory_without_task_start() {
-        let root_file = std::env::temp_dir().join(format!(
-            "mytradingdesk-watch-write-fault-{}-{}",
-            std::process::id(),
-            Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        ));
+        let test_temp = crate::test_temp::TestTempDir::new("mytradingdesk-watch-write-fault");
+        let root_file = test_temp.path().join("fixture-file");
         std::fs::write(&root_file, b"not-a-directory").unwrap();
         let root_text = root_file.to_string_lossy().to_string();
         let manager = WatchBotManager::default();
@@ -2599,11 +2581,8 @@ mod tests {
 
     #[tokio::test]
     async fn live_order_intent_is_fsynced_before_binding_and_survives_reload() {
-        let root = std::env::temp_dir().join(format!(
-            "mytradingdesk-watch-intent-{}-{}",
-            std::process::id(),
-            Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        ));
+        let test_temp = crate::test_temp::TestTempDir::new("mytradingdesk-watch-intent");
+        let root = test_temp.path().to_path_buf();
         let root_text = root.to_string_lossy().to_string();
         let manager = WatchBotManager::default();
         let user_id = "intent-test-user";
@@ -2686,6 +2665,5 @@ mod tests {
             &rebound.workspaces[0].jobs[0].fills
         ));
 
-        std::fs::remove_dir_all(&root).expect("remove isolated intent test directory");
     }
 }
