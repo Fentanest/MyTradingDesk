@@ -597,26 +597,33 @@ impl FixtureRoot {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&root).unwrap();
-        let mut entries = Vec::new();
-        let mut day = NaiveDate::from_ymd_opt(2024, 12, 30).unwrap();
-        let end = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
-        while day <= end {
-            for (market, venue) in [("kr", "krx"), ("kr", "nxt"), ("us", "regular")] {
-                let e = if day.weekday().num_days_from_monday() < 5 {
-                    crate::candle_expectations::tests::ordinary(market, venue, day)
-                } else {
-                    crate::candle_expectations::tests::entry(
-                        market,
-                        venue,
-                        day,
-                        crate::candle_expectations::CalendarState::ConfirmedClosed,
-                    )
-                };
-                entries.push(e);
+        // The calendar input is identical across these fixtures. Each test
+        // still gets its own file and keeps the process-wide owner lock.
+        static ENTRIES: std::sync::OnceLock<Vec<crate::wts_calendar::types::MarketCalendarEntry>> =
+            std::sync::OnceLock::new();
+        let entries = ENTRIES.get_or_init(|| {
+            let mut entries = Vec::new();
+            let mut day = NaiveDate::from_ymd_opt(2024, 12, 30).unwrap();
+            let end = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+            while day <= end {
+                for (market, venue) in [("kr", "krx"), ("kr", "nxt"), ("us", "regular")] {
+                    let e = if day.weekday().num_days_from_monday() < 5 {
+                        crate::candle_expectations::tests::ordinary(market, venue, day)
+                    } else {
+                        crate::candle_expectations::tests::entry(
+                            market,
+                            venue,
+                            day,
+                            crate::candle_expectations::CalendarState::ConfirmedClosed,
+                        )
+                    };
+                    entries.push(e);
+                }
+                day = day.succ_opt().unwrap();
             }
-            day = day.succ_opt().unwrap();
-        }
-        crate::wts_calendar::write_fixture(&root, entries);
+            entries
+        });
+        crate::wts_calendar::write_fixture(&root, entries.clone());
         Self {
             root,
             _owner_test_guard: guard,
