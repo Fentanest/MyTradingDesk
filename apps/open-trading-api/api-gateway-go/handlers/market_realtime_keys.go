@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 )
 
 var (
@@ -328,7 +329,7 @@ func marketRealtimeKeys(d *Deps) fiber.Handler {
 		}
 		// The feed's schema-2 tuple lists (overflow, and required tuples its axis
 		// cannot carry) are JSON; a value that is not valid JSON is left out.
-		for _, field := range []string{"demand_overflow_tuples", "demand_unserved_tuples"} {
+		for _, field := range []string{"demand_overflow_tuples", "demand_unserved_tuples", "subscription_facts"} {
 			if raw := strings.TrimSpace(status[field]); raw != "" && json.Valid([]byte(raw)) {
 				demand[field] = json.RawMessage(raw)
 			}
@@ -427,5 +428,142 @@ func marketRealtimeReconnect(d *Deps) fiber.Handler {
 		c.Status(response.StatusCode)
 		c.Set("Content-Type", "application/json")
 		return c.Send(body)
+	}
+}
+
+type realtimeState struct {
+	Subscription string `json:"subscription_state"`
+	Data         string `json:"data_state"`
+}
+
+type realtimeDemandTuple struct {
+	Market  string `json:"market"`
+	Symbol  string `json:"symbol"`
+	Listing string `json:"confirmed_listing"`
+	Axis    string `json:"feed_axis"`
+	Session string `json:"market_session"`
+	Channel string `json:"channel"`
+}
+
+func (t realtimeDemandTuple) matches(coord marketdata.RealtimeCoordinate, channel, session string) bool {
+	// Channel-less legacy demand rows described trades only.
+	if t.Channel == "" {
+		t.Channel = "trade"
+	}
+	if t.Axis == "" {
+		t.Axis = normalizeFeedModeToVenue(t.Session)
+	}
+	if t.Market != coord.Market || t.Symbol != coord.Symbol || t.Channel != channel ||
+		(t.Listing != "" && coord.ListingExchange != "" && t.Listing != coord.ListingExchange) {
+		return false
+	}
+	if coord.Market == "us" && t.Axis == "" {
+		return session == "" || t.Session == "" || t.Session == session
+	}
+	return t.Axis == coord.FeedAxis
+}
+
+type realtimeRegistrationFacts struct {
+	SchemaVersion int `json:"schema_version"`
+	Generations   []struct {
+		ID      string  `json:"generation_id"`
+		EndedAt *string `json:"ended_at"`
+	} `json:"generations"`
+	Registrations []struct {
+		Sink struct {
+			marketdata.RealtimeCoordinate
+			Channel string `json:"channel"`
+		} `json:"sink"`
+		GenerationID string  `json:"generation_id"`
+		ApplyState   string  `json:"apply_state"`
+		EndedAt      *string `json:"ended_at"`
+	} `json:"registrations"`
+}
+
+func (f realtimeRegistrationFacts) evidence(coord marketdata.RealtimeCoordinate, channel string) string {
+	if f.SchemaVersion != 1 {
+		return subscriptionUnknown
+	}
+	result := subscriptionUnknown
+	for _, row := range f.Registrations {
+		sink := row.Sink.RealtimeCoordinate
+		if row.EndedAt != nil || row.Sink.Channel != channel || sink.Symbol != coord.Symbol ||
+			sink.Market != coord.Market || sink.FeedAxis != coord.FeedAxis ||
+			(coord.ListingExchange != "" && sink.ListingExchange != coord.ListingExchange) {
+			continue
+		}
+		for _, generation := range f.Generations {
+			if generation.ID != row.GenerationID || generation.EndedAt != nil {
+				continue
+			}
+			switch row.ApplyState {
+			case "confirmed":
+				return subscriptionApplied
+			case "failed":
+				result = subscriptionFailed
+			}
+		}
+	}
+	return result
+}
+
+func (r realtimeRead) state(d *Deps, code, channel string, present, live bool, now time.Time) realtimeState {
+	state := realtimeState{Subscription: "axis_pending", Data: "last_known_absent"}
+	switch {
+	case live:
+		state.Data = "live"
+	case present:
+		state.Data = "last_known"
+	}
+	coord := marketdata.RealtimeCoordinate{Market: r.market, Symbol: code, FeedAxis: r.venue}
+	if coord.Market == "" {
+		coord.Market = "kr"
+		if strings.HasPrefix(deskSymbolID(code), "us:") {
+			coord.Market = "us"
+		}
+	}
+	for _, known := range r.coords {
+		if known.Symbol == code {
+			coord = known
+			break
+		}
+	}
+	if !r.servesTrades() && channel == "trade" {
+		state.Subscription = "unsupported_venue"
+		return state
+	}
+	for _, row := range r.unserved {
+		if row.Tuple.matches(coord, channel, r.session) {
+			state.Subscription = "unsupported_venue"
+			return state
+		}
+	}
+	for _, tuple := range r.overflow {
+		if tuple.matches(coord, channel, r.session) {
+			state.Subscription = "demand_overflow"
+			return state
+		}
+	}
+	axis := map[string]string{"krx": "J", "nxt": "NX", "unified": "UN"}[r.venue]
+	if coord.Market == "us" {
+		axis = r.session
+	}
+	open, known := projectionAxisStateAt(projectionCalendarReader(d), coord.Market, axis, now)
+	switch {
+	case known && !open:
+		state.Subscription = "closed_session"
+	case !feedConnectionHealthy(r.status, now):
+		state.Subscription = "feed_disconnected"
+	case r.registrations.evidence(coord, channel) == subscriptionApplied:
+		state.Subscription = "subscribed_live"
+	}
+	return state
+}
+
+func addRealtimeStates(out fiber.Map, codes []string, states map[string]realtimeState) {
+	out["states"] = states
+	if len(codes) == 1 {
+		state := states[codes[0]]
+		out["subscription_state"], out["data_state"] = state.Subscription, state.Data
 	}
 }

@@ -62,29 +62,34 @@ func marketRedisCandles(d *Deps) fiber.Handler {
 		if len(codes) == 0 {
 			return errJSON(c, fiber.StatusBadRequest, "codes query required")
 		}
-		busVenue := lsBusVenue(c.Context(), d)
-		requested := strings.TrimSpace(c.Query("market"))
-		requestedVenue := busVenue
-		if requested != "" {
-			requestedVenue = venueForMarket(requested)
+		route, err := realtimeRequestRoute(c, d, codes)
+		bars := map[string][]marketdata.MinuteBar{}
+		if err == nil && route.servesTrades() {
+			if route.v2 {
+				var values map[marketdata.RealtimeCoordinate][]marketdata.MinuteBar
+				values, err = d.MarketData.BatchCandlesByCoordinate(c.Context(), route.coords)
+				bars = requestSymbols(values)
+			} else {
+				bars, err = d.MarketData.BatchCandles(c.Context(), codes)
+			}
 		}
-		serving := requested == "" || requestedVenue == busVenue
-		if !serving {
-			// A rolled candle has no per-row venue dimension. Returning the active
-			// bus under another requested axis would turn integrated trades into
-			// J/NX evidence, so an exact-axis consumer receives an empty payload.
-			return c.JSON(fiber.Map{
-				"source": "ls-redis", "candles": fiber.Map{}, "bus_venue": busVenue,
-				"requested_venue": requestedVenue, "serving": false,
-			})
-		}
-		bars, err := d.MarketData.BatchCandles(c.Context(), codes)
 		if err != nil {
 			return marketLookupFailure(c, fiber.StatusBadGateway, "redis market-data error: "+err.Error())
 		}
+		if route.session != "" {
+			for code, series := range bars {
+				filtered := series[:0]
+				for _, bar := range series {
+					if route.acceptsSession(bar.Session) {
+						filtered = append(filtered, bar)
+					}
+				}
+				bars[code] = filtered
+			}
+		}
 		return c.JSON(fiber.Map{
-			"source": "ls-redis", "candles": bars, "bus_venue": busVenue,
-			"requested_venue": requestedVenue, "serving": true,
+			"source": "ls-redis", "candles": bars, "bus_venue": route.busVenue,
+			"requested_venue": route.venue, "serving": route.servesTrades(),
 		})
 	}
 }
@@ -300,82 +305,7 @@ func serveSSEWithHeartbeat(c *fiber.Ctx, interval time.Duration, run func(ctx co
 // md:tick:{code}. Cuts the ~750ms poll staleness to ~0. One Redis pub/sub
 // subscription per connection. KRX may carry an additional dated window check.
 func marketRedisStream(d *Deps) fiber.Handler {
-	return func(c *fiber.Ctx) error {
-		if d.MarketData == nil {
-			return redisUnavailable(c)
-		}
-		codes := parseRealtimeRequestCodes(c)
-		if len(codes) == 0 {
-			return errJSON(c, fiber.StatusBadRequest, "codes query required")
-		}
-		md := d.MarketData
-		// 축 계약: 체결 스트림은 축 분해가 없는 단일 계열(버스 축 하나)이다.
-		// `?market=` 이 오면 그 축과 다를 때 **틱을 흘리지 않는다** — J 탭에 통합 틱을
-		// 밀어 넣던 것이 CLAUDE.md 12 위반이었다. 클라이언트가 사유를 알 수 있게
-		// 연결 직후 `axis` 이벤트로 버스 축과 요청 축을 알린다.
-		// FeedStatus creates a child timeout context; do not let its cancellation
-		// goroutine retain fasthttp's pooled RequestCtx after this handler returns.
-		busVenue := lsBusVenue(c.UserContext(), d)
-		requested := strings.TrimSpace(c.Query("market"))
-		hasRequestedVenue := requested != ""
-		axisOK := !hasRequestedVenue || venueForMarket(requested) == busVenue
-		requestedVenue := busVenue
-		if hasRequestedVenue {
-			requestedVenue = venueForMarket(requested)
-		}
-		continuity := c.Query("continuity") == "1"
-		return serveSSE(c, func(ctx context.Context, s *sseStream) {
-			if !s.Emit("axis", fiber.Map{
-				"bus_venue": busVenue, "requested_venue": requestedVenue, "serving": axisOK,
-			}) {
-				return
-			}
-			var quotes <-chan marketdata.Quote
-			if axisOK {
-				var cleanup func()
-				quotes, cleanup = md.TickStream(ctx, codes)
-				defer cleanup()
-			}
-			var boundaries <-chan int64
-			if continuity {
-				var cleanup func()
-				boundaries, cleanup = md.MinuteBoundaryStream(ctx)
-				defer cleanup()
-			}
-			var krxSession krxQuoteSession
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case q, ok := <-quotes:
-					if !ok {
-						return
-					}
-					var payload any = q
-					if hasRequestedVenue && requestedVenue == "krx" {
-						if regular := krxSession.regularWindow(d, q); regular != nil {
-							payload = struct {
-								marketdata.Quote
-								RegularWindow *bool `json:"krx_regular_window"`
-							}{Quote: q, RegularWindow: regular}
-						}
-					}
-					if !s.Emit("", payload) {
-						return // client disconnected
-					}
-				case end, ok := <-boundaries:
-					if !ok || !s.Emit("candle_boundary", fiber.Map{"minute_end_utc": end}) {
-						return
-					}
-				case <-s.Heartbeat:
-					krxSession = krxQuoteSession{} // reload calendar facts after the existing heartbeat
-					if !s.Ping() {
-						return
-					}
-				}
-			}
-		})
-	}
+	return marketRedisDataStream(d, false)
 }
 
 // Cache the trade date's calendar window between heartbeats. An absent
@@ -390,6 +320,9 @@ func (s *krxQuoteSession) regularWindow(d *Deps, q marketdata.Quote) *bool {
 		return nil
 	}
 	date := formatLastKnownDate(q.Date)
+	if q.BusinessDate != "" && formatLastKnownDate(q.BusinessDate) != date {
+		return nil
+	}
 	clock := strings.ReplaceAll(strings.TrimSpace(q.TradeTime), ":", "")
 	if date == "" || len(clock) < 6 {
 		return nil
@@ -412,79 +345,220 @@ func (s *krxQuoteSession) regularWindow(d *Deps, q marketdata.Quote) *bool {
 		return nil
 	}
 	regular := !at.Before(s.window.start) && !at.After(s.window.end)
+	if q.MarketClsCode != "" {
+		switch q.MarketClsCode {
+		case "2", "5":
+			if !regular {
+				return nil
+			}
+		case "1", "3":
+			if regular {
+				return nil
+			}
+		default:
+			return nil
+		}
+	}
 	return &regular
 }
 
-// marketRedisOrderbookStream is the push path for the 호가창: instead of polling
-// /orderbook, a client opens an SSE connection and receives every 호가 frame the
-// instant the feed publishes it to md:obtick:{code}. The same connection also relays
-// the trade ticks (md:tick:{code}) of the requested codes so the panel can keep 현재가
-// fresh without a second connection. Named SSE events:
-//
-//	event: orderbook  data: {Orderbook JSON — same shape as /orderbook entries}
-//	event: tick       data: {Quote JSON — same shape as /prices entries}
-//	event: hb         data: {"t":<epoch ms>} — 5초 하트비트. 파이프 생존 신호이며
-//	                  데이터 신선도와 별개다(빈 시장에도 계속 온다).
 func marketRedisOrderbookStream(d *Deps) fiber.Handler {
+	return marketRedisDataStream(d, true)
+}
+
+func marketRedisDataStream(d *Deps, orderbook bool) fiber.Handler {
 	return func(c *fiber.Ctx) error {
-		if d.MarketData == nil {
+		md := d.MarketData
+		if md == nil {
 			return redisUnavailable(c)
 		}
 		codes := parseRealtimeRequestCodes(c)
 		if len(codes) == 0 {
 			return errJSON(c, fiber.StatusBadRequest, "codes query required")
 		}
-		md := d.MarketData
-		// 호가는 축 분해가 되므로(UH1 krx_/nxt_/unt_) `?market=` 축으로 걸러 보낸다.
-		// 체결(tick)은 분해가 없어 버스 축과 같을 때만 흘린다 — 다른 축의 현재가가
-		// 호가창 헤더에 찍히면 CLAUDE.md 12 위반이다.
-		busVenue := lsBusVenue(c.UserContext(), d)
-		requested := strings.TrimSpace(c.Query("market"))
-		overseas := requested == "us"
-		requestedSession := strings.Clone(c.Query("session"))
-		if overseas && requestedSession != "premarket" && requestedSession != "regular" && requestedSession != "after" && requestedSession != "daytime" {
+		route, err := realtimeRequestRoute(c, d, codes)
+		if err != nil {
+			return marketLookupFailure(c, fiber.StatusBadGateway, "redis market-data error: "+err.Error())
+		}
+		if route.market == "us" && !validRealtimeUSSession(route.session) {
 			return errJSON(c, fiber.StatusBadRequest, "valid session query required")
 		}
-		requestedVenue := busVenue
-		if requested != "" && !overseas {
-			requestedVenue = venueForMarket(requested)
-		}
-		tickAxisOK := !overseas && requestedVenue == busVenue
+		// These values outlive Fiber's request buffer.
+		route.venue, route.market, route.session = strings.Clone(route.venue), strings.Clone(route.market), strings.Clone(route.session)
+		continuity := c.Query("continuity") == "1"
+		internal := internalRealtimeCaller(c, continuity)
+		lease := deskStreamLease(c, route, orderbook, internal)
 		return serveSSE(c, func(ctx context.Context, s *sseStream) {
-			if !s.Emit("axis", fiber.Map{
-				"bus_venue": busVenue, "requested_venue": requestedVenue, "tick_serving": tickAxisOK, "capabilities": auctionCapabilities(),
-			}) {
+			var quotes <-chan marketdata.Quote
+			var subscribeErr error
+			if route.servesTrades() {
+				var stop func()
+				if route.v2 {
+					quotes, stop, subscribeErr = md.TickStreamByCoordinates(ctx, route.coords)
+				} else {
+					quotes, stop, subscribeErr = md.SubscribeLegacyTicks(ctx, codes)
+				}
+				defer stop()
+				if subscribeErr != nil {
+					log.Printf("realtime stream subscribe failed: %v", subscribeErr)
+					return
+				}
+			}
+			var books <-chan marketdata.Orderbook
+			if orderbook {
+				var stop func()
+				if route.v2 {
+					books, stop, subscribeErr = md.OrderbookStreamByCoordinates(ctx, route.coords)
+				} else {
+					books, stop, subscribeErr = md.SubscribeLegacyOrderbooks(ctx, codes)
+				}
+				defer stop()
+				if subscribeErr != nil {
+					log.Printf("realtime stream subscribe failed: %v", subscribeErr)
+					return
+				}
+			}
+			var boundaries <-chan int64
+			if continuity {
+				var stop func()
+				boundaries, stop = md.MinuteBoundaryStream(ctx)
+				defer stop()
+			}
+			if lease != nil {
+				lease.update(d, time.Now(), false)
+				defer func() { lease.update(d, time.Now(), true) }()
+			}
+			channel := "trade"
+			if orderbook {
+				channel = "orderbook"
+			}
+			tickEvent := ""
+			meta := fiber.Map{"bus_venue": route.busVenue, "requested_venue": route.venue, "serving": route.servesTrades()}
+			if route.v2 {
+				meta["default_venue"] = route.busVenue
+				meta["bus_venue"] = route.venue
+			}
+			if orderbook {
+				tickEvent = "tick"
+				meta["tick_serving"], meta["capabilities"] = route.servesTrades(), auctionCapabilities()
+			}
+			states := make(map[string]realtimeState, len(codes))
+			// Capture the initial HASH after all subscriptions are acknowledged.
+			// A snapshot is never a replay cursor for the queued trade messages.
+			initialQuotes, err := route.quotes(ctx, md)
+			if err != nil {
 				return
 			}
-			var auctionChanges <-chan struct{}
-			if !overseas && auctionEnabled() {
-				noteDeskAuctionDemand(d, codes, requestedVenue, time.Now())
-				var cleanup func()
-				auctionChanges, cleanup = md.AuctionChanges(ctx, requestedVenue, codes)
-				defer cleanup()
+			initialBooks := map[string]marketdata.Orderbook{}
+			if orderbook {
+				initialBooks, err = route.books(ctx, md)
+				if err != nil {
+					return
+				}
 			}
-			emitter := auctionEmitter{}
-			emitAuctions := func() bool { return emitter.emit(s, readAuctions(ctx, d, codes, requestedVenue, time.Now())) }
-			var resetAuctionTimer func(time.Duration)
+			readStates := func() {
+				now := lastKnownNow(d)
+				for _, code := range codes {
+					if orderbook {
+						book := route.streamBook(initialBooks[code])
+						initialBooks[code] = book
+						states[code] = route.state(d, code, channel, book.Present, book.FromTradingDay(now), now)
+					} else {
+						quote := initialQuotes[code]
+						states[code] = route.state(d, code, channel, quote.Present, quote.FromTradingDay(now), now)
+					}
+				}
+			}
+			readStates()
+			addRealtimeStates(meta, codes, states)
+			if !s.Emit("axis", meta) {
+				return
+			}
+			for _, code := range codes {
+				if internal || (!initialQuotes[code].Present && !initialBooks[code].Present) {
+					continue
+				}
+				state := states[code]
+				snapshot := fiber.Map{"code": code, "subscription_state": state.Subscription, "data_state": state.Data}
+				if quote := initialQuotes[code]; quote.Present {
+					snapshot["quote"] = quote
+				}
+				if book := initialBooks[code]; book.Present {
+					snapshot["orderbook"] = book
+				}
+				if !s.Emit("snapshot", snapshot) {
+					return
+				}
+			}
+
+			var auctionChanges <-chan struct{}
 			var auctionTick <-chan time.Time
-			if !overseas && auctionEnabled() {
+			var resetAuctionTimer func(time.Duration)
+			emitter := auctionEmitter{}
+			emitAuctions := func() bool { return emitter.emit(s, readAuctions(ctx, d, codes, route.venue, time.Now())) }
+			auctions := orderbook && !internal && route.market != "us" && auctionEnabled()
+			if auctions {
+				noteDeskAuctionDemand(d, codes, route.venue, time.Now())
+				var stopChanges, stopTimer func()
+				auctionChanges, stopChanges = md.AuctionChanges(ctx, route.venue, codes)
+				defer stopChanges()
 				if !emitAuctions() {
 					return
 				}
-				initialSession, _ := md.Session(ctx)
-				var stopAuctionTimer func()
-				auctionTick, resetAuctionTimer, stopAuctionTimer = newAuctionWakeTimer(auctionWakeDelay(initialSession, requestedVenue, time.Now()))
-				defer stopAuctionTimer()
+				session, _ := md.Session(ctx)
+				auctionTick, resetAuctionTimer, stopTimer = newAuctionWakeTimer(auctionWakeDelay(session, route.venue, time.Now()))
+				defer stopTimer()
 			}
-			noteDeskOrderbookDemand(d, codes)
-			books, cleanupBooks := md.OrderbookStream(ctx, codes)
-			defer cleanupBooks()
-			quotes, cleanupTicks := md.TickStream(ctx, codes)
-			defer cleanupTicks()
+			var seq uint64
+			var krxSession krxQuoteSession
 			for {
 				select {
 				case <-ctx.Done():
 					return
+				case q, ok := <-quotes:
+					if !ok {
+						return
+					}
+					if !q.Present || !route.acceptsQuote(q) {
+						continue
+					}
+					seq++
+					state := realtimeState{Subscription: "subscribed_live", Data: "live"}
+					if !orderbook {
+						initialQuotes[q.Code] = q
+					}
+					var regular *bool
+					if route.venue == "krx" && (!route.v2 || q.Source != "kis" || q.BusinessDate != "" && q.MarketClsCode != "") {
+						regular = krxSession.regularWindow(d, q)
+					}
+					if !s.Emit(tickEvent, struct {
+						marketdata.Quote
+						realtimeState
+						Seq           uint64 `json:"seq"`
+						RegularWindow *bool  `json:"krx_regular_window,omitempty"`
+					}{q, state, seq, regular}) {
+						return
+					}
+				case book, ok := <-books:
+					if !ok {
+						return
+					}
+					book = route.streamBook(book)
+					if !book.Present {
+						continue
+					}
+					state := realtimeState{Subscription: "subscribed_live", Data: "live"}
+					initialBooks[book.Code] = book
+					if !s.Emit("orderbook", struct {
+						marketdata.Orderbook
+						realtimeState
+					}{book, state}) {
+						return
+					}
+				case end, ok := <-boundaries:
+					if !ok || !s.Emit("candle_boundary", fiber.Map{"minute_end_utc": end}) {
+						return
+					}
 				case _, ok := <-auctionChanges:
 					if !ok {
 						auctionChanges = nil
@@ -497,48 +571,54 @@ func marketRedisOrderbookStream(d *Deps) fiber.Handler {
 						return
 					}
 					session, _ := md.Session(ctx)
-					resetAuctionTimer(auctionWakeDelay(session, requestedVenue, time.Now()))
-				case book, ok := <-books:
-					if !ok {
-						return
-					}
-					if overseas {
-						if !strings.HasPrefix(book.Market, "us") || book.SessionCode != requestedSession {
-							continue
-						}
-					} else if requested != "" {
-						view := orderbookForVenue(book, book.Code, requestedVenue)
-						if !view.Present {
-							continue // 그 축이 없는 프레임은 흘리지 않는다
-						}
-						book = view
-					}
-					if !s.Emit("orderbook", book) {
-						return
-					}
-				case q, ok := <-quotes:
-					if !ok {
-						return
-					}
-					if !tickAxisOK {
-						continue
-					}
-					if !s.Emit("tick", q) {
-						return
-					}
+					resetAuctionTimer(auctionWakeDelay(session, route.venue, time.Now()))
 				case <-s.Heartbeat:
-					if !overseas && auctionEnabled() {
-						noteDeskAuctionDemand(d, codes, requestedVenue, time.Now())
+					krxSession = krxQuoteSession{}
+					status, incarnation, err := md.RealtimeBusStatus(ctx)
+					busVenue := normalizeFeedModeToVenue(status["feed_mode"])
+					if busVenue == "" {
+						busVenue = feedAxisFallback
 					}
-					// The open desk keeps its KIS reserved orderbook slot (F1 D3).
-					noteDeskOrderbookDemand(d, codes)
-					if !s.Ping() {
+					if err != nil || marketdata.BusContractV2Active(status, incarnation) != route.v2 ||
+						(route.v2 && incarnation != route.incarnation) || busVenue != route.busVenue {
+						return // EventSource reconnects using the current bus contract.
+					}
+					route.setStatus(status)
+					if lease != nil {
+						lease.update(d, time.Now(), false)
+					}
+					if auctions {
+						noteDeskAuctionDemand(d, codes, route.venue, time.Now())
+					}
+					readStates()
+					addRealtimeStates(meta, codes, states)
+					if (!internal && !s.Emit("subscription", meta)) || !s.Ping() {
 						return
 					}
 				}
 			}
 		})
 	}
+}
+
+func (r realtimeRead) streamBook(book marketdata.Orderbook) marketdata.Orderbook {
+	if !r.acceptsSession(book.SessionCode) ||
+		(r.market == "us" && !strings.HasPrefix(book.Market, "us")) ||
+		(r.market == "kr" && strings.HasPrefix(book.Market, "us")) {
+		return marketdata.Orderbook{Code: book.Code}
+	}
+	if !r.v2 && (r.market == "kr" || (r.market == "" && book.Axis != "" && !strings.HasPrefix(book.Market, "us"))) {
+		return orderbookForVenue(book, book.Code, r.venue)
+	}
+	return book
+}
+
+func validRealtimeUSSession(session string) bool {
+	switch session {
+	case "regular", "premarket", "after", "daytime":
+		return true
+	}
+	return false
 }
 
 func redisUnavailable(c *fiber.Ctx) error {
@@ -565,20 +645,11 @@ func marketRedisPrices(d *Deps) fiber.Handler {
 		if len(codes) == 0 {
 			return errJSON(c, fiber.StatusBadRequest, "codes query required")
 		}
-		busVenue := lsBusVenue(c.Context(), d)
-		requested := strings.TrimSpace(c.Query("market"))
-		if requested != "" && venueForMarket(requested) != busVenue {
-			out := make([]any, 0, len(codes))
-			for _, code := range codes {
-				out = append(out, marketdata.Quote{Code: code, Present: false})
-			}
-			return c.JSON(fiber.Map{
-				"source": "ls-redis", "quotes": out,
-				"bus_venue": busVenue, "requested_venue": venueForMarket(requested),
-				"status": "unavailable",
-			})
+		route, err := realtimeRequestRoute(c, d, codes)
+		if err != nil {
+			return marketLookupFailure(c, fiber.StatusBadGateway, "redis market-data error: "+err.Error())
 		}
-		quotes, err := d.MarketData.BatchLast(c.Context(), codes)
+		quotes, err := route.quotes(c.Context(), d.MarketData)
 		if err != nil {
 			return marketLookupFailure(c, fiber.StatusBadGateway, "redis market-data error: "+err.Error())
 		}
@@ -589,15 +660,23 @@ func marketRedisPrices(d *Deps) fiber.Handler {
 		// 내보내면 데스크가 어제 종가를 오늘 실시간으로 그린다. 종전 TTL(1h)에서
 		// 자연 만료로 없던 것과 같은 상태를 명시적으로 만든다.
 		now := lastKnownNow(d)
-		out := make([]any, 0, len(codes))
+		out := make([]marketdata.Quote, 0, len(codes))
+		states := make(map[string]realtimeState, len(codes))
 		for _, code := range codes {
 			quote := quotes[code]
-			if !quote.FromTradingDay(now) {
+			live := quote.FromTradingDay(now)
+			states[code] = route.state(d, code, "trade", quote.Present, live, now)
+			if !live {
 				quote = marketdata.Quote{Code: code}
 			}
 			out = append(out, quote)
 		}
-		return c.JSON(fiber.Map{"source": "ls-redis", "quotes": out, "bus_venue": busVenue})
+		result := fiber.Map{"source": "ls-redis", "quotes": out, "bus_venue": route.busVenue, "requested_venue": route.venue}
+		if !route.servesTrades() {
+			result["status"] = "unavailable"
+		}
+		addRealtimeStates(result, codes, states)
+		return c.JSON(result)
 	}
 }
 
@@ -621,28 +700,32 @@ func marketRedisOrderbook(d *Deps) fiber.Handler {
 		if len(codes) == 0 {
 			return errJSON(c, fiber.StatusBadRequest, "codes query required")
 		}
-		noteDeskOrderbookDemand(d, codes)
-		books, err := d.MarketData.BatchOrderbook(c.Context(), codes)
+		route, err := realtimeRequestRoute(c, d, codes)
 		if err != nil {
 			return marketLookupFailure(c, fiber.StatusBadGateway, "redis market-data error: "+err.Error())
 		}
-		requested := strings.TrimSpace(c.Query("market"))
-		obNow := lastKnownNow(d)
-		out := make([]any, 0, len(codes))
-		for _, code := range codes {
-			book := books[code]
-			// 시세와 같은 규약 — 전일 호가를 오늘 호가로 내보내지 않는다.
-			if !book.FromTradingDay(obNow) {
-				out = append(out, marketdata.Orderbook{Code: code})
-				continue
-			}
-			if requested == "" {
-				out = append(out, book)
-				continue
-			}
-			out = append(out, orderbookForVenue(book, code, venueForMarket(requested)))
+		if c.Query("tab_id") != "" && !internalRealtimeCaller(c, false) {
+			noteDeskOrderbookDemand(d, codes)
 		}
-		return c.JSON(fiber.Map{"source": "ls-redis", "orderbooks": out})
+		books, err := route.books(c.Context(), d.MarketData)
+		if err != nil {
+			return marketLookupFailure(c, fiber.StatusBadGateway, "redis market-data error: "+err.Error())
+		}
+		now := lastKnownNow(d)
+		out := make([]marketdata.Orderbook, 0, len(codes))
+		states := make(map[string]realtimeState, len(codes))
+		for _, code := range codes {
+			book := route.streamBook(books[code])
+			live := book.FromTradingDay(now)
+			states[code] = route.state(d, code, "orderbook", book.Present, live, now)
+			if !live {
+				book = marketdata.Orderbook{Code: code}
+			}
+			out = append(out, book)
+		}
+		result := fiber.Map{"source": "ls-redis", "orderbooks": out}
+		addRealtimeStates(result, codes, states)
+		return c.JSON(result)
 	}
 }
 
@@ -822,4 +905,204 @@ func normalizeRealtimeCode(field string) string {
 		return ""
 	}
 	return code
+}
+
+// One routing decision is shared by the snapshot and its Pub/Sub channels.
+type realtimeRead struct {
+	status        map[string]string
+	registrations realtimeRegistrationFacts
+	overflow      []realtimeDemandTuple
+	unserved      []struct {
+		Tuple realtimeDemandTuple `json:"tuple"`
+	}
+	incarnation string
+	v2          bool
+	busVenue    string
+	venue       string
+	market      string
+	session     string
+	codes       []string
+	coords      []marketdata.RealtimeCoordinate
+}
+
+func realtimeRoute(ctx context.Context, d *Deps, market, venue, session string, codes []string) (realtimeRead, error) {
+	status, incarnation, err := d.MarketData.RealtimeBusStatus(ctx)
+	route := realtimeRead{
+		incarnation: incarnation, v2: marketdata.BusContractV2Active(status, incarnation),
+		busVenue: normalizeFeedModeToVenue(status["feed_mode"]), venue: venue, market: market, session: session, codes: codes,
+	}
+	route.setStatus(status)
+	if route.busVenue == "" {
+		route.busVenue = feedAxisFallback
+	}
+	if route.venue == "" {
+		route.venue = route.busVenue
+	}
+	if route.v2 {
+		route.coords = realtimeCoordinates(d, market, route.venue, codes)
+	}
+	return route, err
+}
+
+func (r *realtimeRead) setStatus(status map[string]string) {
+	r.status = status
+	r.registrations, r.overflow, r.unserved = realtimeRegistrationFacts{}, nil, nil
+	if json.Unmarshal([]byte(status["subscription_facts"]), &r.registrations) != nil {
+		r.registrations = realtimeRegistrationFacts{}
+	}
+	if json.Unmarshal([]byte(status["demand_overflow_tuples"]), &r.overflow) != nil {
+		r.overflow = nil
+	}
+	if json.Unmarshal([]byte(status["demand_unserved_tuples"]), &r.unserved) != nil {
+		r.unserved = nil
+	}
+}
+
+func realtimeRequestRoute(c *fiber.Ctx, d *Deps, codes []string) (realtimeRead, error) {
+	market := strings.ToLower(strings.TrimSpace(c.Query("market")))
+	venue, session := "", strings.ToLower(strings.TrimSpace(c.Query("session")))
+	switch market {
+	case "":
+	case "us":
+		venue = "us"
+	case "kr":
+		venue = normalizeFeedModeToVenue(c.Query("venue"))
+	default:
+		venue = venueForMarket(market)
+		market = "kr"
+	}
+	return realtimeRoute(c.UserContext(), d, market, venue, session, codes)
+}
+
+func realtimeCoordinates(d *Deps, market, venue string, codes []string) []marketdata.RealtimeCoordinate {
+	stores := sharedCatalogStores(defaultDataRootValue(d.DataRoot))
+	listings := make(map[string]string, len(codes))
+	for _, code := range codes {
+		listings[code] = ""
+	}
+	setListing := func(code, listing string) {
+		if old, requested := listings[code]; requested && listing != "" {
+			switch {
+			case old == "":
+				listings[code] = listing
+			case old != listing:
+				listings[code] = "ambiguous"
+			}
+		}
+	}
+	if market != "us" {
+		domestic, _ := stores.kr.loadCurrent()
+		for _, row := range domestic {
+			setListing(normalizeDomesticStockCode(row.Code), normalizeExchange(row.Market))
+		}
+	}
+	if market != "kr" {
+		for _, row := range stores.us.loadCurrent() {
+			listing := strings.ToLower(lsOverseasExchangeName(row.Exchange))
+			if listing != "" {
+				setListing(strings.ToUpper(strings.TrimSpace(row.Symbol)), "us-"+listing)
+			}
+		}
+	}
+	coords := make([]marketdata.RealtimeCoordinate, 0, len(codes))
+	for _, code := range codes {
+		listing := listings[code]
+		coord := marketdata.RealtimeCoordinate{Market: "kr", ListingExchange: listing, Symbol: code, FeedAxis: venue}
+		if strings.HasPrefix(listing, "us-") {
+			coord.Market, coord.FeedAxis = "us", listing
+		}
+		if _, err := coord.Identity(); err == nil {
+			coords = append(coords, coord)
+		}
+	}
+	return coords
+}
+
+func (r realtimeRead) servesTrades() bool {
+	return r.v2 || r.market == "us" || r.busVenue == r.venue
+}
+
+func (r realtimeRead) acceptsSession(actual string) bool {
+	return r.session == "" || r.session == actual
+}
+
+func requestSymbols[T any](values map[marketdata.RealtimeCoordinate]T) map[string]T {
+	out := make(map[string]T, len(values))
+	for coord, value := range values {
+		out[coord.Symbol] = value
+	}
+	return out
+}
+
+func (r realtimeRead) acceptsQuote(q marketdata.Quote) bool {
+	us := strings.HasPrefix(q.Market, "us")
+	return r.acceptsSession(q.SessionCode) && !(r.market == "us" && !us || r.market == "kr" && us) &&
+		(r.v2 || us || q.FeedMode == "" || normalizeFeedModeToVenue(q.FeedMode) == r.venue)
+}
+
+func (r realtimeRead) quotes(ctx context.Context, md *marketdata.Client) (map[string]marketdata.Quote, error) {
+	var quotes map[string]marketdata.Quote
+	var err error
+	switch {
+	case !r.servesTrades():
+		return nil, nil
+	case r.v2:
+		var byCoordinate map[marketdata.RealtimeCoordinate]marketdata.Quote
+		byCoordinate, err = md.BatchQuotesByCoordinate(ctx, r.coords)
+		quotes = requestSymbols(byCoordinate)
+	default:
+		quotes, err = md.BatchLast(ctx, r.codes)
+	}
+	for code, quote := range quotes {
+		if !r.acceptsQuote(quote) {
+			delete(quotes, code)
+		}
+	}
+	return quotes, err
+}
+
+func (r realtimeRead) books(ctx context.Context, md *marketdata.Client) (map[string]marketdata.Orderbook, error) {
+	var books map[string]marketdata.Orderbook
+	var err error
+	if r.v2 {
+		var byCoordinate map[marketdata.RealtimeCoordinate]marketdata.Orderbook
+		byCoordinate, err = md.BatchOrderbooksByCoordinate(ctx, r.coords)
+		books = requestSymbols(byCoordinate)
+	} else {
+		// A legacy UH1 book can explicitly declare multiple views. Existing
+		// consumers still apply AxisView to this payload.
+		books, err = md.BatchOrderbook(ctx, r.codes)
+	}
+	for code, book := range books {
+		if !r.acceptsSession(book.SessionCode) ||
+			(r.market == "us" && !strings.HasPrefix(book.Market, "us")) ||
+			(r.market == "kr" && strings.HasPrefix(book.Market, "us")) {
+			delete(books, code)
+		}
+	}
+	return books, err
+}
+
+func realtimeQuotes(ctx context.Context, d *Deps, market, venue string, codes []string) (map[string]marketdata.Quote, error) {
+	session := ""
+	if market == "us" {
+		session = venue
+	}
+	route, err := realtimeRoute(ctx, d, market, venue, session, codes)
+	if err != nil {
+		return nil, err
+	}
+	return route.quotes(ctx, d.MarketData)
+}
+
+func realtimeBooks(ctx context.Context, d *Deps, market, venue string, codes []string) (map[string]marketdata.Orderbook, error) {
+	session := ""
+	if market == "us" {
+		session = venue
+	}
+	route, err := realtimeRoute(ctx, d, market, venue, session, codes)
+	if err != nil {
+		return nil, err
+	}
+	return route.books(ctx, d.MarketData)
 }

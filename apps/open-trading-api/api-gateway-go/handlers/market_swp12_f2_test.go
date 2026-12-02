@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -38,6 +39,7 @@ func f2Bus(t *testing.T, rows map[string][]string) *marketdata.Client {
 			go func() {
 				defer conn.Close()
 				r := bufio.NewReader(conn)
+				var queued []string
 				for {
 					line, err := r.ReadString('\n')
 					if err != nil {
@@ -57,30 +59,51 @@ func f2Bus(t *testing.T, rows map[string][]string) *marketdata.Client {
 						}
 						args[i] = string(raw[:n])
 					}
-					switch strings.ToLower(args[0]) {
-					case "hello":
-						fmt.Fprint(conn, "-ERR unknown command\r\n")
-					case "client":
+					command := strings.ToLower(args[0])
+					switch command {
+					case "multi":
+						queued = []string{}
 						fmt.Fprint(conn, "+OK\r\n")
+						continue
+					case "exec":
+						fmt.Fprintf(conn, "*%d\r\n", len(queued))
+						for _, response := range queued {
+							fmt.Fprint(conn, response)
+						}
+						queued = nil
+						continue
+					}
+					var response bytes.Buffer
+					switch command {
+					case "hello":
+						fmt.Fprint(&response, "-ERR unknown command\r\n")
+					case "client":
+						fmt.Fprint(&response, "+OK\r\n")
 					case "get":
 						data := rows[args[1]]
 						if len(data) == 0 {
-							fmt.Fprint(conn, "$-1\r\n")
+							fmt.Fprint(&response, "$-1\r\n")
 						} else {
-							fmt.Fprintf(conn, "$%d\r\n%s\r\n", len(data[0]), data[0])
+							fmt.Fprintf(&response, "$%d\r\n%s\r\n", len(data[0]), data[0])
 						}
 					case "hgetall", "lrange":
 						data, exists := rows[args[1]]
 						if exists && data == nil {
-							fmt.Fprint(conn, "-ERR fixture read failure\r\n")
-							continue
+							fmt.Fprint(&response, "-ERR fixture read failure\r\n")
+							break
 						}
-						fmt.Fprintf(conn, "*%d\r\n", len(data))
+						fmt.Fprintf(&response, "*%d\r\n", len(data))
 						for _, v := range data {
-							fmt.Fprintf(conn, "$%d\r\n%s\r\n", len(v), v)
+							fmt.Fprintf(&response, "$%d\r\n%s\r\n", len(v), v)
 						}
 					default:
-						fmt.Fprint(conn, "-ERR unexpected fixture command\r\n")
+						fmt.Fprint(&response, "-ERR unexpected fixture command\r\n")
+					}
+					if queued != nil {
+						queued = append(queued, response.String())
+						fmt.Fprint(conn, "+QUEUED\r\n")
+					} else {
+						_, _ = response.WriteTo(conn)
 					}
 				}
 			}()

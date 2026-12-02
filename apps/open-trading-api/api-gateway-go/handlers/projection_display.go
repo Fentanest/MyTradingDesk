@@ -356,7 +356,7 @@ func projectionDTOPrice(dto lastKnownPriceDTO, market, axis string) (validatedPr
 func projectionFeedSnapshot(ctx context.Context, deps *Deps, market, axis, symbol string) (lastKnownPriceDTO, bool) {
 	var selected *lastKnownPriceDTO
 	if deps != nil && deps.MarketData != nil {
-		if quotes, err := deps.MarketData.BatchLast(ctx, []string{symbol}); err == nil {
+		if quotes, err := realtimeQuotes(ctx, deps, market, axis, []string{symbol}); err == nil {
 			if quote := quotes[symbol]; quote.Present && quote.Price > 0 && lastKnownQuoteMatches(quote, market, axis) {
 				value := lastKnownLiveDTO(quote, market, axis)
 				value.Source = "feed_snapshot"
