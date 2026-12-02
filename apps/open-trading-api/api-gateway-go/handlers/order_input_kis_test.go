@@ -164,7 +164,7 @@ func TestOrderInputKISOriginalProofRoundtripAndReplay(t *testing.T) {
 func TestKISUSExplicitMatrixSharedDecisions(t *testing.T) {
 	for _, tc := range []struct{ path, side, real, paper string }{
 		{"order", "buy", "TTTT1002U", "VTTT1002U"}, {"order", "sell", "TTTT1006U", "VTTT1001U"},
-		{"daytime-order", "buy", "TTTS6036U", "VTTS6036U"}, {"daytime-order", "sell", "TTTS6037U", "VTTS6037U"},
+		{"daytime-order", "buy", "TTTS6036U", ""}, {"daytime-order", "sell", "TTTS6037U", ""},
 	} {
 		for _, exchange := range []string{"NASD", "NYSE", "AMEX"} {
 			raw, _ := json.Marshal(map[string]string{"ord_dv": tc.side, "OVRS_EXCG_CD": exchange})

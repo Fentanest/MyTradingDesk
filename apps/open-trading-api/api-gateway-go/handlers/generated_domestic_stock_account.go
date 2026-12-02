@@ -186,7 +186,7 @@ func RegisterDomesticStockAccountGenerated(g fiber.Router, d *Deps) {
 	// 주식예약주문조회 [v1_국내주식-020]
 	g.Get("/order-resv-ccnl", proxyGetTR(d, &TRSpec{
 		APIURL: "/uapi/domestic-stock/v1/trading/order-resv-ccnl",
-		TRID:   TRID{Real: "CTSC0004R", Paper: "CTSC0004R"},
+		TRID:   TRID{Real: "CTSC0004R", Paper: ""},
 		Params: map[string]ParamResolver{
 			"RSVN_ORD_ORD_DT":   RequiredQueryParam("RSVN_ORD_ORD_DT", "rsvn_ord_ord_dt"),
 			"RSVN_ORD_END_DT":   RequiredQueryParam("RSVN_ORD_END_DT", "rsvn_ord_end_dt"),
