@@ -44,6 +44,8 @@ type minuteEntry struct {
 	closed      bool
 	consumer    *minuteConsumer
 	chartWaiter *chartFlightWaiter
+	pageFlight  *minutePageFlight // Guarded by minuteRegistry.
+	pageReaders int               // Active Core reads on a producer wire, guarded by minuteRegistry.
 }
 type minuteContextKey struct{}
 
@@ -267,37 +269,23 @@ func cancelMinute(d *Deps) fiber.Handler {
 		}
 		minuteRegistry.Unlock()
 		if a != nil {
-			a.attach.Lock()
-			defer a.attach.Unlock()
-		}
-		ctx, done := context.WithDeadline(context.Background(), time.UnixMilli(e.wire.Deadline))
-		defer done()
-		e.mu.Lock()
-		shared := e.chartWaiter
-		e.mu.Unlock()
-		handled := false
-		if shared != nil {
-			handled, err = shared.confirmCancel(ctx)
+			err = a.confirmCancel(d, e)
+		} else {
+			ctx, done := context.WithDeadline(context.Background(), time.UnixMilli(e.wire.Deadline))
+			defer done()
+			e.mu.Lock()
+			shared := e.chartWaiter
+			e.mu.Unlock()
+			handled := false
+			if shared != nil {
+				handled, err = shared.confirmCancel(ctx)
+			}
+			if err == nil && !handled {
+				err = confirmMinuteCancel(d, e.wire)
+			}
 		}
 		if err != nil {
 			return errJSON(c, 503, "cancel unconfirmed")
-		}
-		if !handled {
-			if err = confirmMinuteCancel(d, e.wire); err != nil {
-				return errJSON(c, 503, "cancel unconfirmed")
-			}
-		}
-
-		if a != nil {
-			minuteRegistry.Lock()
-			if e.consumer.acquisition == a {
-				delete(a.consumers, e.consumer)
-				e.consumer.acquisition = nil
-				if len(a.consumers) == 0 {
-					a.expire()
-				}
-			}
-			minuteRegistry.Unlock()
 		}
 		ackAt := time.Now().UnixMilli()
 		log.Printf("minute-control request_id=%q event=cancel_ack at_ms=%d", q.RequestID, ackAt)
@@ -375,6 +363,7 @@ type minuteAcquisitionRequest struct {
 	LogicalConsumerID  string     `json:"logical_consumer_id,omitempty"`
 	scope              string
 	page               *minuteEntry
+	flight             *minutePageFlight
 	result             *chartCacheResponse
 }
 type chartAcquisition struct {
@@ -394,17 +383,18 @@ type chartAcquisition struct {
 
 // The registry lock protects the logical consumer and shared page state.
 type minuteConsumer struct {
-	id, owner, requestID, scope string
-	generation                  uint64
-	token, pageToken            string
-	revision                    int
-	cancelled                   bool
-	active, server              *minuteEntry
-	acquisition                 *minuteAcquisition
+	id, scope        string
+	generation       uint64
+	token, pageToken string
+	revision         int
+	cancelled        bool
+	active           *minuteEntry
+	acquisition      *minuteAcquisition
 }
 
 type minuteAcquisition struct {
-	attach    sync.Mutex // Register starts before a detach may remove the last core consumer.
+	cancelMu  sync.Mutex // Serialize detach acknowledgements and selection of the last consumer.
+	closing   bool       // Guarded by minuteRegistry. A producer cancel is pending.
 	cached    sync.Once
 	binding   string
 	server    *minuteEntry
@@ -413,6 +403,48 @@ type minuteAcquisition struct {
 	idleTimer *time.Timer
 	original  chartSeriesRequest
 	consumers map[*minuteConsumer]struct{}
+}
+
+type minutePageFlight struct {
+	once    sync.Once
+	out     chartCacheResponse
+	failure string
+}
+
+func (a *minuteAcquisition) confirmCancel(d *Deps, e *minuteEntry) error {
+	a.cancelMu.Lock()
+	defer a.cancelMu.Unlock()
+
+	minuteRegistry.Lock()
+	var server *minuteEntry
+	c := e.consumer
+	if c.acquisition == a && len(a.consumers) == 1 {
+		a.closing = true
+		server = a.server
+	}
+	minuteRegistry.Unlock()
+	if server != nil {
+		server.stop()
+	}
+	consumerErr := confirmMinuteCancel(d, e.wire)
+	if server != nil {
+		if err := confirmMinuteCancel(d, server.wire); err != nil {
+			return err
+		}
+	}
+	if consumerErr != nil {
+		return consumerErr
+	}
+	minuteRegistry.Lock()
+	defer minuteRegistry.Unlock()
+	if c.acquisition == a {
+		delete(a.consumers, c)
+		c.acquisition = nil
+		if server != nil {
+			a.expire()
+		}
+	}
+	return nil
 }
 
 func pruneMinuteRegistry(now int64) {
@@ -463,38 +495,47 @@ func acquisitionMinute(s *WebSessions, session *WebSession, q minuteInput, o *mi
 	defer minuteRegistry.Unlock()
 	pruneMinuteRegistry(now)
 	c := minuteRegistry.consumers[key]
-	if o.Continuation == "" {
-		if c != nil || minuteRegistry.entries[key] != nil {
-			return nil, 400, fmt.Errorf("minute request already registered")
-		}
-		c = &minuteConsumer{id: minuteID(), owner: owner, requestID: strings.Clone(q.RequestID), scope: o.scope, generation: o.RequestGeneration}
-		minuteRegistry.consumers[key] = c
-	} else {
-		if c == nil || c.cancelled || c.acquisition == nil {
+	if c == nil {
+		if o.Continuation != "" {
 			return nil, 410, fmt.Errorf("acquisition_expired")
 		}
-		if c.scope != o.scope || c.generation != o.RequestGeneration || c.token != o.Continuation {
+		if minuteRegistry.entries[key] != nil {
+			return nil, 400, fmt.Errorf("minute request already registered")
+		}
+		c = &minuteConsumer{id: minuteID(), scope: o.scope, generation: o.RequestGeneration}
+		minuteRegistry.consumers[key] = c
+	} else {
+		if c.scope != o.scope || c.generation != o.RequestGeneration {
 			return nil, 400, fmt.Errorf("acquisition_rejected")
 		}
+		if c.cancelled || (c.acquisition == nil && o.Continuation != "") {
+			return nil, 410, fmt.Errorf("acquisition_expired")
+		}
 		if c.pageToken == o.Continuation {
-			if c.active.ctx.Err() != nil {
+			if c.active.ctx.Err() != nil || c.active.pageFlight == nil {
 				return nil, 410, fmt.Errorf("acquisition_expired")
 			}
-			o.page = c.active
+			o.page, o.flight = c.active, c.active.pageFlight
 			return c.active, 0, nil
+		}
+		if o.Continuation == "" || c.token != o.Continuation || c.revision+1 < c.acquisition.page {
+			return nil, 400, fmt.Errorf("acquisition_rejected")
 		}
 		c.active.cancel()
 	}
 	c.pageToken = strings.Clone(o.Continuation)
-	c.server = nil
+	c.token = ""
 	c.active = registerAcquisitionWire(owner, now, c)
-	o.page = c.active
+	c.active.pageFlight = &minutePageFlight{}
+	o.page, o.flight = c.active, c.active.pageFlight
 	return c.active, 0, nil
 }
 
 func (a *minuteAcquisition) openPage(started int64, revision int) {
 	if a.server != nil {
-		a.server.cancel()
+		if a.server.pageReaders == 0 {
+			a.server.cancel()
+		}
 		a.idleTimer.Stop()
 	}
 	server := registerAcquisitionWire(minuteID(), started, nil)
@@ -514,7 +555,6 @@ func (a *minuteAcquisition) expire() {
 	a.server.cancel()
 	for c := range a.consumers {
 		c.active.cancel()
-		delete(minuteRegistry.consumers, minuteKey(minuteWire{OwnerID: c.owner, RequestID: c.requestID}))
 		c.acquisition = nil
 	}
 	delete(minuteRegistry.acquisitions, a.binding)
@@ -556,7 +596,30 @@ func minuteAcquisitionQuery(c *fiber.Ctx) (*minuteAcquisitionRequest, error) {
 func serveMinuteAcquisition(ctx context.Context, d *Deps, in chartSeriesRequest, now time.Time, o *minuteAcquisitionRequest) (out chartCacheResponse, failure string) {
 	defer func() { o.result = &out }()
 	e := o.page
+	flight := o.flight
+	flight.once.Do(func() {
+		flight.out, flight.failure = readMinuteAcquisition(ctx, d, in, now, o)
+		minuteRegistry.Lock()
+		c := e.consumer
+		if a := flight.out.Acquisition; a != nil && c.active == e && !c.cancelled && c.acquisition != nil {
+			c.revision = a.Revision
+			if a.State == "partial" && a.Continuation != nil {
+				c.token = *a.Continuation
+			}
+		}
+		// Requests already admitted retain the flight. A later replay cannot join it.
+		e.pageFlight = nil
+		minuteRegistry.Unlock()
+	})
+	return copyChartResult(flight.out), flight.failure
+}
+
+func readMinuteAcquisition(ctx context.Context, d *Deps, in chartSeriesRequest, now time.Time, o *minuteAcquisitionRequest) (out chartCacheResponse, failure string) {
+	e := o.page
 	c := e.consumer
+	if ctx.Err() != nil {
+		return chartCacheResponse{HTTPStatus: 410}, "acquisition_expired"
+	}
 	key := chartSeriesCacheKey(d, in, now)
 	if o.Continuation == "" {
 		chartMinuteCache.Lock()
@@ -587,7 +650,7 @@ func serveMinuteAcquisition(ctx context.Context, d *Deps, in chartSeriesRequest,
 			a.openPage(e.wire.Started, 1)
 			minuteRegistry.acquisitions[binding] = a
 		}
-		if a.server.ctx.Err() != nil {
+		if a.closing || a.server.ctx.Err() != nil {
 			minuteRegistry.Unlock()
 			return chartCacheResponse{HTTPStatus: 410}, "acquisition_expired"
 		}
@@ -598,23 +661,30 @@ func serveMinuteAcquisition(ctx context.Context, d *Deps, in chartSeriesRequest,
 		c.acquisition = a
 		a.consumers[c] = struct{}{}
 	}
-	if a == nil || c.cancelled || c.active != e || e.ctx.Err() != nil {
+	if a == nil || a.closing || c.cancelled || c.active != e || e.ctx.Err() != nil {
 		minuteRegistry.Unlock()
 		return chartCacheResponse{HTTPStatus: 410}, "acquisition_expired"
 	}
-	if c.server == nil {
-		if o.Continuation != "" && c.revision+1 > a.page {
+	if o.Continuation != "" {
+		if c.revision+1 < a.page {
+			minuteRegistry.Unlock()
+			return chartCacheResponse{HTTPStatus: 400}, "acquisition_rejected"
+		}
+		if c.revision+1 > a.page {
 			a.openPage(e.wire.Started, c.revision+1)
 		}
-		c.server = a.server
 	}
-	server := c.server
+	server := a.server
+	server.pageReaders++
 	minuteRegistry.Unlock()
-
-	if o.Continuation == "" {
-		a.attach.Lock()
-		defer a.attach.Unlock()
-	}
+	defer func() {
+		minuteRegistry.Lock()
+		server.pageReaders--
+		if server.pageReaders == 0 && a.server != server {
+			server.cancel()
+		}
+		minuteRegistry.Unlock()
+	}()
 	if e.ctx.Err() != nil || server.ctx.Err() != nil {
 		return chartCacheResponse{HTTPStatus: 410}, "acquisition_expired"
 	}
@@ -625,17 +695,11 @@ func serveMinuteAcquisition(ctx context.Context, d *Deps, in chartSeriesRequest,
 	option.AcquisitionControl = server.wire
 	option.LogicalConsumerID = c.id
 	in.DisplayAcquisition = &option
-	out, failure = serveChartSeries(server.ctx, d, in, mustChartAsOf(in.AsOf))
-	if out.Acquisition != nil {
-		minuteRegistry.Lock()
-		if c.active == e && !c.cancelled && c.acquisition == a {
-			c.revision = out.Acquisition.Revision
-			if out.Acquisition.Continuation != nil {
-				c.token = *out.Acquisition.Continuation
-			}
-		}
-		minuteRegistry.Unlock()
-	}
+	readCtx, cancel := context.WithCancel(server.ctx)
+	defer cancel()
+	stop := context.AfterFunc(e.ctx, cancel)
+	defer stop()
+	out, failure = serveChartSeries(readCtx, d, in, mustChartAsOf(in.AsOf))
 	if e.ctx.Err() != nil {
 		if len(out.Bars) == 0 {
 			return chartCacheResponse{HTTPStatus: 410}, "조회 시간이 지났습니다"

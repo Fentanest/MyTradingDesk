@@ -93,11 +93,11 @@ func chartSeriesReusable(entry chartMinuteCacheEntry, now time.Time) bool {
 }
 
 func serveChartSeriesCached(ctx context.Context, d *Deps, in chartSeriesRequest, now time.Time) (chartCacheResponse, string) {
-	if ctx.Err() != nil {
-		return chartCacheResponse{}, "조회 취소"
-	}
 	if option, ok := ctx.Value(minuteAcquisitionContextKey{}).(*minuteAcquisitionRequest); ok && d != nil {
 		return serveMinuteAcquisition(ctx, d, in, now, option)
+	}
+	if ctx.Err() != nil {
+		return chartCacheResponse{}, "조회 취소"
 	}
 	if d == nil || !strings.HasSuffix(in.Key.Timeframe, "m") || chartMinuteCacheTTL <= 0 {
 		return serveChartSeries(ctx, d, in, now)
