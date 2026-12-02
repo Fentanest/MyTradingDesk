@@ -240,6 +240,7 @@ async fn engine_main() -> i32 {
         .route("/api/history-cache", post(history_cache::api_with_retained))
         .route("/api/history-cache/window", post(history_cache::after_window::api))
         .route("/api/history-cache/cancel", post(history_cache::control::cancel))
+        .merge(history_cache::control::owner_routes(state.data_root.clone()))
         .route("/metrics", get(metrics))
         .route("/api/ws", get(ws::ws_handler))
         .route("/api/realtime/catalog", get(realtime_catalog))

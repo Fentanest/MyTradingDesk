@@ -15,14 +15,11 @@ impl Root {
 }
 impl Drop for Root {
     fn drop(&mut self) {
-        PINS.lock()
-            .unwrap()
-            .active
-            .retain(|(root, _), _| root != &self.0);
-        PINS.lock()
-            .unwrap()
-            .owners
-            .retain(|(root, _), _| root != &self.0);
+        let mut pins = PINS.lock().unwrap();
+        pins.active.retain(|(root, _), _| root != &self.0);
+        pins.views.retain(|(root, _), _| root != &self.0);
+        pins.job_owners.retain(|(root, _), _| root != &self.0);
+        drop(pins);
         STATUS.lock().unwrap().remove(&self.0);
         std::fs::remove_dir_all(&self.0).unwrap();
     }
@@ -82,6 +79,213 @@ fn batch(count: usize) -> provider::Batch {
     batch.observation = Some(observation);
     batch
 }
+
+fn sparse_legacy(root: &Root, key: &Key, bytes: u64) -> PathBuf {
+    let dir = Path::new(&root.0).join("history-cache");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{}.json", key.file_id().unwrap()));
+    std::fs::File::create(&path).unwrap().set_len(bytes).unwrap();
+    path
+}
+
+#[test]
+fn pin_and_owners_protect_only_the_resolved_source_and_existing_kr_legacy() {
+    let root = Root::new();
+    let now = Utc::now();
+    for (market, axis, symbol, session, adjusted, timeframe, expected) in [
+        ("kr", "NX", "005930", "NX", false, "5m", "1m"),
+        ("kr", "J", "0001", "J", true, "1m", "1m"),
+        ("kr", "J", "0001", "J", true, "5m", "5m"),
+        ("us", "SPI", "SPI@SPX", "regular", true, "Y", "M"),
+        ("us", "SPI", "SPI@SPX", "regular", true, "15m", "15m"),
+        ("us", "NAS", "AAPL", "all", false, "5m", "5m"),
+        ("kr", "UN", "005930", "UN", true, "Y", "Y"),
+    ] {
+        let key = Key { market: market.into(), axis: axis.into(), symbol: symbol.into(),
+            session: session.into(), adjusted, timeframe: timeframe.into() };
+        let source = Key { timeframe: expected.into(), ..key.clone() };
+        let expected_ids = BTreeSet::from([source.file_id().unwrap()]);
+        let pin = pin(&root.0, &key).unwrap();
+        assert_eq!(protected(&root.0, now), expected_ids, "{key:?}");
+        drop(pin);
+        let view = attach_view_owner_at(&root.0, "view:s:chart", 1, &[key], now).unwrap();
+        assert_eq!(view.protected_ids, expected_ids);
+        assert!(detach_view_owner_at(&root.0, "view:s:chart", 1, now).unwrap().detached);
+    }
+    let kr = Key { market: "kr".into(), axis: "UN".into(), symbol: "005930".into(),
+        timeframe: "5m".into(), adjusted: false, session: "UN".into() };
+    let source = Key { timeframe: "1m".into(), ..kr.clone() };
+    let legacy = sparse_legacy(&root, &kr, 100);
+    let native = sparse_legacy(&root, &source, 100);
+    let unused = sparse_legacy(&root, &Key { axis: "J".into(), session: "J".into(), ..source }, 100);
+    set_job_owner(&root.0, "bot", &[kr]).unwrap();
+    let _store = STORE.lock().unwrap();
+    let capacity = make_room_at(&root.0, 0, 200, now).unwrap();
+    assert_eq!(capacity.protected_bytes, 200);
+    assert!(native.exists() && legacy.exists() && !unused.exists());
+}
+
+#[test]
+fn view_generation_survives_pin_drop_and_rejects_late_operations() {
+    let root = Root::new();
+    let now = Utc::now();
+    let old = request("OLD").key;
+    let new = request("NEW").key;
+    let owner = "view:session:chart";
+    let old_file = sparse_legacy(&root, &old, 100);
+    let new_file = sparse_legacy(&root, &new, 100);
+    let pin = pin(&root.0, &new).unwrap();
+    attach_view_owner_at(&root.0, owner, 1, std::slice::from_ref(&old), now).unwrap();
+    attach_view_owner_at(&root.0, owner, 2, std::slice::from_ref(&new), now).unwrap();
+    drop(pin);
+    let stale = attach_view_owner_at(&root.0, owner, 1, &[old], now).unwrap();
+    assert!(!stale.attached && stale.stale);
+    assert_eq!(stale.generation, 2);
+    assert_eq!(stale.protected_ids, BTreeSet::from([new.file_id().unwrap()]));
+    let late = renew_view_owner_at(&root.0, owner, 1, now).unwrap();
+    assert!(!late.renewed && !late.expired && late.stale);
+    assert!(!detach_view_owner_at(&root.0, owner, 1, now).unwrap().detached);
+    {
+        let _store = STORE.lock().unwrap();
+        assert_eq!(make_room_at(&root.0, 0, 100, now).unwrap().protected_bytes, 100);
+    }
+    assert!(!old_file.exists() && new_file.exists());
+    assert!(detach_view_owner_at(&root.0, owner, 2, now).unwrap().detached);
+    let _store = STORE.lock().unwrap();
+    assert_eq!(make_room_at(&root.0, 0, 0, now).unwrap().protected_bytes, 0);
+    assert!(!new_file.exists());
+}
+
+#[test]
+fn view_lease_boundary_reclaims_only_the_disconnected_view() {
+    let root = Root::new();
+    let t: DateTime<Utc> = "2100-01-01T00:00:00Z".parse().unwrap();
+    let t179 = t + chrono::TimeDelta::seconds(179);
+    let t180 = t + chrono::TimeDelta::seconds(180);
+    let expired = request("EXPIRED").key;
+    let renewed = request("RENEWED").key;
+    let other = request("OTHER").key;
+    let job = request("JOB").key;
+    let expired_path = sparse_legacy(&root, &expired, 100);
+    for key in [&renewed, &other, &job] {
+        sparse_legacy(&root, key, 100);
+    }
+    // An identical owner string is allowed across the two disjoint lifetimes.
+    set_job_owner(&root.0, "view:s:tab", std::slice::from_ref(&job)).unwrap();
+    attach_view_owner_at(&root.0, "view:s:tab", 1, std::slice::from_ref(&expired), t).unwrap();
+    attach_view_owner_at(&root.0, "view:s:keep", 1, std::slice::from_ref(&renewed), t).unwrap();
+    attach_view_owner_at(&root.0, "view:s2:tab", 1, std::slice::from_ref(&other), t179).unwrap();
+    assert!(protected(&root.0, t179).contains(&expired.file_id().unwrap()));
+
+    // A heartbeat must succeed with no cache directory available to scan.
+    let dir = expired_path.parent().unwrap();
+    let parked = dir.with_extension("parked");
+    std::fs::rename(dir, &parked).unwrap();
+    std::fs::write(dir, b"not a directory").unwrap();
+    let live = renew_view_owner_at(&root.0, "view:s:keep", 1, t179).unwrap();
+    assert!(live.renewed && !live.expired && !live.stale);
+    assert_eq!(live.expires_at_ms, Some((t179 + chrono::TimeDelta::seconds(180)).timestamp_millis()));
+    std::fs::remove_file(dir).unwrap();
+    std::fs::rename(&parked, dir).unwrap();
+
+    {
+        let _store = STORE.lock().unwrap();
+        assert_eq!(make_room_at(&root.0, 0, 300, t180).unwrap().protected_bytes, 300);
+    }
+    assert!(!expired_path.exists());
+    let late = renew_view_owner_at(&root.0, "view:s:tab", 1, t180).unwrap();
+    assert!(!late.renewed && late.expired && !late.stale);
+    assert!(attach_view_owner_at(&root.0, "view:s:tab", 2, std::slice::from_ref(&expired), t180)
+        .unwrap().attached);
+    let ids = |keys: &[&Key]| keys.iter().map(|key| key.file_id().unwrap()).collect::<BTreeSet<_>>();
+    assert_eq!(protected(&root.0, t180), ids(&[&expired, &renewed, &other, &job]));
+    assert!(detach_view_prefix_at(&root.0, "view:s:", t180).unwrap().detached);
+    assert_eq!(protected(&root.0, t180), ids(&[&other, &job]));
+    set_job_owner(&root.0, "view:s:tab", &[]).unwrap();
+    assert_eq!(protected(&root.0, t180), ids(&[&other]));
+}
+
+#[test]
+fn legacy_file_count_evicts_unprotected_files_before_active_coordinates() {
+    let root = Root::new();
+    let key = Key { timeframe: "5m".into(), ..request("LARGE").key };
+    let legacy = sparse_legacy(&root, &key, 100);
+    std::fs::File::open(&legacy).unwrap().set_modified(SystemTime::UNIX_EPOCH).unwrap();
+    let dir = legacy.parent().unwrap();
+    for n in 1..MAX_FILES {
+        std::fs::write(dir.join(format!("unused-{n}.json")), b"unused").unwrap();
+    }
+    attach_view_owner(&root.0, "view:s:chart", 1, &[key]).unwrap();
+    let saved = Saved { key: request("NEW").key, bars: vec![], pending_before: None,
+        covered_from: None, first_supplied_ts: None, krx_finality_version: 0, received_at: BTreeMap::new() };
+    save(dir, &dir.join(format!("{}.json", saved.key.file_id().unwrap())), &saved).unwrap();
+    assert!(legacy.exists());
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), MAX_FILES);
+}
+
+#[tokio::test]
+async fn protection_http_retains_overflow_and_validates_view_boundaries() {
+    use serde_json::{json, Value};
+
+    let root = Root::new();
+    let key = request("LARGE").key;
+    let file = sparse_legacy(&root, &key, MAX_DISK_BYTES + 1);
+    let app = control::owner_routes::<()>(root.0.clone());
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/api/history-cache", socket.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    let client = reqwest::Client::new();
+    let post = |route: &str, body: Value| client.post(format!("{url}/owners/{route}")).json(&body);
+    let owner = "view:s:chart";
+    for (route, body) in [
+        ("attach", json!({"owner":"job:x","generation":1,"keys":[key]})),
+        ("attach", json!({"owner":owner,"generation":1,"keys":vec![key.clone(); 9]})),
+        ("renew", json!({"owner":"job:x","generation":1})),
+        ("detach", json!({"session_prefix":"view:"})),
+        ("detach", json!({"owner":owner,"generation":1,"session_prefix":"view:s:"})),
+    ] {
+        assert_eq!(post(route, body).send().await.unwrap().status(), StatusCode::BAD_REQUEST);
+    }
+    let attached: Value = post("attach", json!({"owner":owner,"generation":1,"keys":[key]}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(attached["attached"], true);
+    assert_eq!(attached["stale"], false);
+    assert_eq!(attached["generation"], 1);
+    assert_eq!(attached["protected_ids"], json!([key.file_id().unwrap()]));
+    assert_eq!(attached["status"]["protected_overflow"], true);
+    assert_eq!(attached["status"]["protected_bytes"], MAX_DISK_BYTES + 1);
+    assert_eq!(std::fs::metadata(&file).unwrap().len(), MAX_DISK_BYTES + 1);
+    let renewed: Value = post("renew", json!({"owner":owner,"generation":1}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(renewed["renewed"], true);
+    assert_eq!(renewed["expired"], false);
+    assert_eq!(renewed["stale"], false);
+    assert!(renewed["expires_at_ms"].as_i64().unwrap() >= attached["expires_at_ms"].as_i64().unwrap());
+    let status: Value = client.get(format!("{url}/status")).send().await.unwrap()
+        .error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(status, attached["status"]);
+    let stale: Value = post("detach", json!({"owner":owner,"generation":0}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(stale["detached"], false);
+    assert!(file.exists());
+    let detached: Value = post("detach", json!({"session_prefix":"view:s:"}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(detached["detached"], true);
+    assert_eq!(detached["status"]["protected_overflow"], false);
+    assert!(!file.exists());
+    post("attach", json!({"owner":owner,"generation":2,"keys":[key]}))
+        .send().await.unwrap().error_for_status().unwrap();
+    let empty: Value = post("attach", json!({"owner":owner,"generation":3,"keys":[]}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(empty["attached"], false);
+    assert_eq!(empty["protected_ids"], json!([]));
+    let late: Value = post("renew", json!({"owner":owner,"generation":2}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(late["expired"], true);
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+}
+
 #[test]
 fn segment_store_keeps_received_5000_and_legacy_bytes_unchanged() {
     let root = Root::new();
@@ -220,13 +424,13 @@ fn segment_store_lru_excludes_live_view_and_job_pins_and_reports_overflow() {
     );
     assert!(load_native(&root.0, &c.key, false).unwrap().is_some());
     STATUS.lock().unwrap().remove(&root.0); // A new process has no usage samples yet.
-    set_owner(&root.0, "view", std::slice::from_ref(&a.key)).unwrap();
+    attach_view_owner(&root.0, "view:session:first", 1, std::slice::from_ref(&a.key)).unwrap();
     assert!(
         status(&root.0).used_bytes > 0,
         "pin registration must account for existing disk data without a new provider write"
     );
-    set_owner(&root.0, "job", std::slice::from_ref(&c.key)).unwrap();
-    set_owner(&root.0, "second-view", std::slice::from_ref(&b.key)).unwrap();
+    set_history_owner(&root.0, "job", std::slice::from_ref(&c.key)).unwrap();
+    attach_view_owner(&root.0, "view:session:second", 1, std::slice::from_ref(&b.key)).unwrap();
     write_with_limit(&root.0, &b, &received, None, limit).unwrap();
     assert!(status(&root.0).protected_overflow);
     for r in [&a, &b, &c] {
@@ -237,9 +441,10 @@ fn segment_store_lru_excludes_live_view_and_job_pins_and_reports_overflow() {
     }
     let mut n = c.key.clone();
     n.timeframe = "3m".into();
-    set_owner(&root.0, "job", &[n.clone()]).unwrap();
-    assert!(protected(&root.0, &n.file_id().unwrap()));
-    assert!(protected(&root.0, &native_key(&n).file_id().unwrap()));
+    set_job_owner(&root.0, "job", std::slice::from_ref(&n)).unwrap();
+    let ids = protected(&root.0, Utc::now());
+    assert!(ids.contains(&n.file_id().unwrap()));
+    assert!(!ids.contains(&c.key.file_id().unwrap()), "US stock uses the requested minute source");
     assert!(
         write_received(&root.0, &Request { key: n, ..c }, &received, None).is_err(),
         "new storage must reject derived N-minute rows as native input"
@@ -334,7 +539,7 @@ fn rv_p1_corrupt_index_isolated_from_other_writes_and_owner() {
     let broken = index_at(&directory(&root.0, &a.key).unwrap());
     std::fs::write(&broken, b"{garbage").unwrap();
     write_received(&root.0, &b, &source, None).unwrap();
-    set_owner(&root.0, "watch-job", std::slice::from_ref(&b.key)).unwrap();
+    set_history_owner(&root.0, "watch-job", std::slice::from_ref(&b.key)).unwrap();
     assert_eq!(
         load_native(&root.0, &b.key, false)
             .unwrap()
@@ -922,7 +1127,7 @@ fn r3_rv2_c_quarantine_does_not_evict_all_healthy_coordinates() {
         std::fs::write(index_at(&broken_dir), vec![b'x'; 830408]).unwrap();
         write_received(&root.0, &h1, &source, None).unwrap();
         if pinned {
-            set_owner(&root.0, "view", std::slice::from_ref(&broken.key)).unwrap();
+            attach_view_owner(&root.0, "view:session:broken", 1, std::slice::from_ref(&broken.key)).unwrap();
         }
         write_with_limit(&root.0, &h2, &source, None, 1000).unwrap();
         let healthy = load_native(&root.0, &h1.key, false).unwrap();

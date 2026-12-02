@@ -1,4 +1,4 @@
-//! Screen-minute lifetime only. Host/network trust matches the existing internal history route.
+//! Screen request and view lifetimes. Host/network trust matches the existing internal history route.
 use super::*;
 use std::sync::Mutex;
 use tokio::sync::{watch, Notify};
@@ -138,6 +138,74 @@ pub(super) fn deadline_for(c: &Control) -> tokio::time::Instant {
     let mono = tokio::time::Instant::now();
     let remaining = DateTime::from_timestamp_millis(c.deadline_ms).unwrap() - Utc::now();
     mono + remaining.to_std().unwrap_or_default()
+}
+
+pub(crate) fn owner_routes<S: Clone + Send + Sync + 'static>(root: String) -> axum::Router<S> {
+    use axum::routing::{get, post};
+    axum::Router::new()
+        .route("/api/history-cache/owners/attach", post(attach_owner))
+        .route("/api/history-cache/owners/renew", post(renew_owner))
+        .route("/api/history-cache/owners/detach", post(detach_owner))
+        .route("/api/history-cache/status", get(cache_status))
+        .with_state(root)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachOwner {
+    owner: String,
+    generation: u64,
+    keys: Vec<Key>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenewOwner {
+    owner: String,
+    generation: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DetachOwner {
+    owner: Option<String>,
+    generation: Option<u64>,
+    session_prefix: Option<String>,
+}
+
+async fn attach_owner(
+    State(root): State<String>, Json(body): Json<AttachOwner>,
+) -> Result<Json<segments::Attached>, StatusCode> {
+    segments::attach_view_owner(&root, &body.owner, body.generation, &body.keys)
+        .map(Json).map_err(owner_error)
+}
+
+async fn renew_owner(
+    State(root): State<String>, Json(body): Json<RenewOwner>,
+) -> Result<Json<segments::Renewed>, StatusCode> {
+    segments::renew_view_owner(&root, &body.owner, body.generation).map(Json).map_err(owner_error)
+}
+
+async fn detach_owner(
+    State(root): State<String>, Json(body): Json<DetachOwner>,
+) -> Result<Json<segments::Detached>, StatusCode> {
+    match (body.owner, body.generation, body.session_prefix) {
+        (Some(owner), Some(generation), None) => segments::detach_view_owner(&root, &owner, generation),
+        (None, None, Some(prefix)) => segments::detach_view_prefix(&root, &prefix),
+        _ => return Err(StatusCode::BAD_REQUEST),
+    }.map(Json).map_err(owner_error)
+}
+
+async fn cache_status(State(root): State<String>) -> Json<segments::Status> {
+    Json(history_cache_status(&root))
+}
+
+fn owner_error(error: anyhow::Error) -> StatusCode {
+    if error.is::<segments::InvalidView>() {
+        return StatusCode::BAD_REQUEST;
+    }
+    tracing::error!(%error, "history cache protection update failed");
+    StatusCode::INTERNAL_SERVER_ERROR
 }
 
 #[derive(Clone, Deserialize)]

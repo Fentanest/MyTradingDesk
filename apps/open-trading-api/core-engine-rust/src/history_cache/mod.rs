@@ -6,7 +6,10 @@ pub(crate) use index_year::visible_at as index_year_visible_at;
 mod provider;
 mod segments;
 mod planning;
-pub(crate) use segments::{Pin as HistoryCachePin,pin as pin_history_coordinate,set_owner as set_history_owner,status as history_cache_status};
+pub(crate) use segments::{
+    pin as pin_history_coordinate, set_job_owner, set_job_owner as set_history_owner,
+    status as history_cache_status, Pin as HistoryCachePin,
+};
 pub(crate) mod after_window;
 mod window_observation;
 pub(crate) mod revalidation;
@@ -771,9 +774,16 @@ fn save_observed(dir:&Path,path:&Path,saved:&Saved,observed:Option<std::time::Sy
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
         .map(|e| (e.metadata().and_then(|m| m.modified()).ok(), e.path()))
         .collect::<Vec<_>>();
-    files.sort();
-    while files.len() >= MAX_FILES && !path.exists() {
-        std::fs::remove_file(files.remove(0).1)?;
+    if files.len() >= MAX_FILES && !path.exists() {
+        let root = dir.parent().and_then(Path::to_str).context("invalid history cache root")?;
+        let protected = segments::protected(root, Utc::now());
+        let excess = files.len() + 1 - MAX_FILES;
+        files.sort();
+        for (_, old) in files.into_iter().filter(|(_, old)| {
+            !old.file_stem().and_then(|stem| stem.to_str()).is_some_and(|id| protected.contains(id))
+        }).take(excess) {
+            std::fs::remove_file(old)?;
+        }
     }
     let raw = serde_json::to_vec(saved)?;
     if raw.len() as u64 > MAX_BYTES {
@@ -820,7 +830,7 @@ async fn read_with_intent<P: provider::Provider>(
         bail!("history_cycle_budget_exhausted");
     }
     // The pin survives checkpoints; the owner permit only spans active pages.
-    let _pin = (request.key.timeframe == "1m").then(|| segments::pin(root, &request.key)).transpose()?;
+    let _pin = segments::pin(root, &request.key)?;
     let mut timed = ownership::TimedProvider::new(p, &timing);
     let mut result = ownership::LEASE.scope(lease.clone(), ownership::CACHE_ROOT.scope(
         (root.to_owned(), request.key.clone()),

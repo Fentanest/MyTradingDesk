@@ -158,10 +158,18 @@ pub(crate) struct Status {
     pub budget_overflow: bool,
     pub issues: Vec<CacheIssue>,
 }
+pub(crate) const VIEW_LEASE_SECS: i64 = 180;
+
+struct View {
+    generation: u64,
+    ids: BTreeSet<String>,
+    expires_at: DateTime<Utc>,
+}
 #[derive(Default)]
 struct Pins {
     active: BTreeMap<(String, String), usize>,
-    owners: BTreeMap<(String, String), BTreeSet<String>>,
+    views: BTreeMap<(String, String), View>,
+    job_owners: BTreeMap<(String, String), BTreeSet<String>>,
 }
 static PINS: LazyLock<std::sync::Mutex<Pins>> =
     LazyLock::new(|| std::sync::Mutex::new(Pins::default()));
@@ -185,17 +193,32 @@ impl Drop for Pin {
         }
     }
 }
-// N-minute views and jobs pin the native coordinate, not seven duplicate files.
-pub(crate) fn native_key(key: &Key) -> Key {
-    let mut key = key.clone();
-    if key.timeframe.ends_with('m') {
-        key.timeframe = "1m".into();
+fn protect_key(key: &Key) -> Key {
+    Key {
+        timeframe: planning::resolve_source_spec(key).protect_key_timeframe.into(),
+        ..key.clone()
     }
-    key
 }
+// The old reader still consumes an existing legacy KR rollup during Stage A.
+// Do not reserve an absent rollup or a consumption-only yearly index.
+fn protection_ids(root: &str, keys: &[Key]) -> Result<BTreeSet<String>> {
+    let mut ids = BTreeSet::new();
+    for key in keys {
+        let source = protect_key(key);
+        ids.insert(source.file_id()?);
+        if key.market == "kr" && source != *key {
+            let id = key.file_id()?;
+            if Path::new(root).join("history-cache").join(format!("{id}.json")).try_exists()? {
+                ids.insert(id);
+            }
+        }
+    }
+    Ok(ids)
+}
+
 pub(crate) fn pin(root: &str, key: &Key) -> Result<Pin> {
     let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
-    let ids = BTreeSet::from([key.file_id()?, native_key(key).file_id()?])
+    let ids = protection_ids(root, std::slice::from_ref(key))?
         .into_iter()
         .collect::<Vec<_>>();
     let mut pins = PINS.lock().unwrap_or_else(|e| e.into_inner());
@@ -207,25 +230,20 @@ pub(crate) fn pin(root: &str, key: &Key) -> Result<Pin> {
         ids,
     })
 }
-// Owner lifetime belongs to the mounted view/job. Callers replace its exact
-// coordinates and release it on detach/stop; a watchlist is never an owner.
-pub(crate) fn set_owner(root: &str, owner: &str, keys: &[Key]) -> Result<()> {
+// The job's caller releases this owner when the job stops.
+pub(crate) fn set_job_owner(root: &str, owner: &str, keys: &[Key]) -> Result<()> {
     anyhow::ensure!(
         !owner.is_empty() && owner.len() <= 128,
         "invalid cache pin owner"
     );
     let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
-    let mut ids = BTreeSet::new();
-    for key in keys {
-        ids.insert(key.file_id()?);
-        ids.insert(native_key(key).file_id()?);
-    }
+    let ids = protection_ids(root, keys)?;
     let mut p = PINS.lock().unwrap_or_else(|e| e.into_inner());
     let id = (root.into(), owner.into());
     if ids.is_empty() {
-        p.owners.remove(&id);
+        p.job_owners.remove(&id);
     } else {
-        p.owners.insert(id, ids);
+        p.job_owners.insert(id, ids);
     }
     drop(p);
     // Registration also observes pre-existing files after a process restart;
@@ -233,12 +251,163 @@ pub(crate) fn set_owner(root: &str, owner: &str, keys: &[Key]) -> Result<()> {
     make_room(root, 0, MAX_DISK_BYTES)?;
     Ok(())
 }
-fn protected(root: &str, id: &str) -> bool {
-    let p = PINS.lock().unwrap_or_else(|e| e.into_inner());
-    p.active.contains_key(&(root.into(), id.into()))
-        || p.owners
-            .iter()
-            .any(|((r, _), ids)| r == root && ids.contains(id))
+fn prune_expired_views_locked(pins: &mut Pins, root: &str, now: DateTime<Utc>) {
+    pins.views.retain(|(r, _), view| Path::new(r) != Path::new(root) || view.expires_at > now);
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("invalid history cache view owner, prefix, or coordinates")]
+pub(super) struct InvalidView;
+
+fn validate_view_owner(owner: &str) -> Result<()> {
+    anyhow::ensure!(owner.starts_with("view:") && (6..=128).contains(&owner.len()), InvalidView);
+    Ok(())
+}
+
+#[derive(Serialize)]
+pub(super) struct Attached {
+    attached: bool,
+    stale: bool,
+    generation: u64,
+    expires_at_ms: Option<i64>,
+    protected_ids: BTreeSet<String>,
+    status: Status,
+}
+
+pub(super) fn attach_view_owner(root: &str, owner: &str, generation: u64, keys: &[Key]) -> Result<Attached> {
+    attach_view_owner_at(root, owner, generation, keys, Utc::now())
+}
+
+fn attach_view_owner_at(
+    root: &str, owner: &str, generation: u64, keys: &[Key], now: DateTime<Utc>,
+) -> Result<Attached> {
+    validate_view_owner(owner)?;
+    anyhow::ensure!(keys.len() <= 8 && keys.iter().all(|key| key.validate().is_ok()), InvalidView);
+    let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    let id = (root.into(), owner.into());
+    let mut pins = PINS.lock().unwrap_or_else(|e| e.into_inner());
+    prune_expired_views_locked(&mut pins, root, now);
+    if let Some(view) = pins.views.get(&id).filter(|view| view.generation > generation) {
+        return Ok(Attached {
+            attached: false,
+            stale: true,
+            generation: view.generation,
+            expires_at_ms: Some(view.expires_at.timestamp_millis()),
+            protected_ids: view.ids.clone(),
+            status: status(root),
+        });
+    }
+    drop(pins);
+    let ids = protection_ids(root, keys)?;
+    let mut pins = PINS.lock().unwrap_or_else(|e| e.into_inner());
+    let expires_at = now + chrono::TimeDelta::seconds(VIEW_LEASE_SECS);
+    let attached = !ids.is_empty();
+    let (expires_at_ms, changed) = if attached {
+        let expires_at = pins.views.get(&id).filter(|view| view.generation == generation)
+            .map_or(expires_at, |view| view.expires_at.max(expires_at));
+        pins.views.insert(id, View { generation, ids: ids.clone(), expires_at });
+        (Some(expires_at.timestamp_millis()), true)
+    } else {
+        (None, pins.views.remove(&id).is_some())
+    };
+    drop(pins);
+    Ok(Attached {
+        attached,
+        stale: false,
+        generation,
+        expires_at_ms,
+        protected_ids: ids,
+        status: if changed { make_room_at(root, 0, MAX_DISK_BYTES, now)? } else { status(root) },
+    })
+}
+
+#[derive(Serialize)]
+pub(super) struct Renewed {
+    renewed: bool,
+    expired: bool,
+    stale: bool,
+    expires_at_ms: Option<i64>,
+}
+
+pub(super) fn renew_view_owner(root: &str, owner: &str, generation: u64) -> Result<Renewed> {
+    renew_view_owner_at(root, owner, generation, Utc::now())
+}
+
+fn renew_view_owner_at(root: &str, owner: &str, generation: u64, now: DateTime<Utc>) -> Result<Renewed> {
+    validate_view_owner(owner)?;
+    let mut pins = PINS.lock().unwrap_or_else(|e| e.into_inner());
+    prune_expired_views_locked(&mut pins, root, now);
+    let view = pins.views.get_mut(&(root.into(), owner.into()));
+    let expired = view.is_none();
+    let mut result = Renewed { renewed: false, expired, stale: false, expires_at_ms: None };
+    if let Some(view) = view {
+        result.renewed = generation == view.generation;
+        result.stale = generation < view.generation;
+        if result.renewed {
+            view.expires_at = view.expires_at.max(now + chrono::TimeDelta::seconds(VIEW_LEASE_SECS));
+            result.expires_at_ms = Some(view.expires_at.timestamp_millis());
+        }
+    }
+    Ok(result)
+}
+
+#[derive(Serialize)]
+pub(super) struct Detached {
+    detached: bool,
+    status: Status,
+}
+
+pub(super) fn detach_view_owner(root: &str, owner: &str, generation: u64) -> Result<Detached> {
+    detach_view_owner_at(root, owner, generation, Utc::now())
+}
+
+fn detach_view_owner_at(root: &str, owner: &str, generation: u64, now: DateTime<Utc>) -> Result<Detached> {
+    validate_view_owner(owner)?;
+    detach_views_at(root, now, |name, view| name == owner && generation >= view.generation)
+}
+
+pub(super) fn detach_view_prefix(root: &str, prefix: &str) -> Result<Detached> {
+    detach_view_prefix_at(root, prefix, Utc::now())
+}
+
+fn detach_view_prefix_at(root: &str, prefix: &str, now: DateTime<Utc>) -> Result<Detached> {
+    anyhow::ensure!(prefix.len() < 128 && prefix.strip_prefix("view:")
+        .and_then(|rest| rest.strip_suffix(':'))
+        .is_some_and(|session| !session.is_empty() && !session.contains(':')), InvalidView);
+    detach_views_at(root, now, |name, _| name.starts_with(prefix))
+}
+
+fn detach_views_at(
+    root: &str, now: DateTime<Utc>, matches: impl Fn(&str, &View) -> bool,
+) -> Result<Detached> {
+    let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut pins = PINS.lock().unwrap_or_else(|e| e.into_inner());
+    prune_expired_views_locked(&mut pins, root, now);
+    let before = pins.views.len();
+    pins.views.retain(|(r, owner), view| r != root || !matches(owner, view));
+    let detached = pins.views.len() != before;
+    drop(pins);
+    let status = if detached { make_room_at(root, 0, MAX_DISK_BYTES, now)? } else { status(root) };
+    Ok(Detached { detached, status })
+}
+
+pub(super) fn protected(root: &str, now: DateTime<Utc>) -> BTreeSet<String> {
+    let mut pins = PINS.lock().unwrap_or_else(|e| e.into_inner());
+    prune_expired_views_locked(&mut pins, root, now);
+    let root = Path::new(root);
+    let mut ids = BTreeSet::new();
+    ids.extend(pins.active.keys().filter(|(r, _)| Path::new(r) == root).map(|(_, id)| id.clone()));
+    for ((r, _), view) in &pins.views {
+        if Path::new(r) == root {
+            ids.extend(view.ids.iter().cloned());
+        }
+    }
+    for ((r, _), job) in &pins.job_owners {
+        if Path::new(r) == root {
+            ids.extend(job.iter().cloned());
+        }
+    }
+    ids
 }
 pub(crate) fn status(root: &str) -> Status {
     STATUS
@@ -747,7 +916,12 @@ struct Candidate {
     quarantined: bool,
     reclaimable: bool,
 }
+#[cfg(test)]
 fn scan(root: &str) -> Result<Vec<Candidate>> {
+    scan_protected(root, &protected(root, Utc::now()))
+}
+
+fn scan_protected(root: &str, protected: &BTreeSet<String>) -> Result<Vec<Candidate>> {
     let mut entries = Vec::<Candidate>::new();
     let legacy = Path::new(root).join("history-cache");
     if legacy.exists() {
@@ -762,7 +936,7 @@ fn scan(root: &str) -> Result<Vec<Candidate>> {
                     paths: vec![path],
                     used: m.modified().unwrap_or(SystemTime::UNIX_EPOCH),
                     bytes: m.len(),
-                    pinned: protected(root, &id),
+                    pinned: protected.contains(&id),
                     quarantined: false,
                     reclaimable: true,
                 };
@@ -842,7 +1016,7 @@ fn scan(root: &str) -> Result<Vec<Candidate>> {
                 paths: vec![path],
                 used: used_at,
                 bytes,
-                pinned: protected(root, &id),
+                pinned: protected.contains(&id),
                 quarantined,
                 reclaimable,
             });
@@ -852,7 +1026,11 @@ fn scan(root: &str) -> Result<Vec<Candidate>> {
 }
 
 fn make_room(root: &str, incoming: u64, limit: u64) -> Result<Status> {
-    let mut candidates = scan(root)?;
+    make_room_at(root, incoming, limit, Utc::now())
+}
+
+fn make_room_at(root: &str, incoming: u64, limit: u64, now: DateTime<Utc>) -> Result<Status> {
+    let mut candidates = scan_protected(root, &protected(root, now))?;
     candidates.sort_by_key(|c| (!c.quarantined, c.used));
     let mut used = candidates.iter().map(|c| c.bytes).sum::<u64>();
     let protected_bytes = candidates
