@@ -84,6 +84,28 @@ impl MarketSession {
             _ => true,
         }
     }
+
+    pub(crate) fn minute_bucket_start(self, ts: i64, minutes: u32) -> i64 {
+        if self.zone() == New_York {
+            crate::ls_overseas_chart::expected_minute_bucket(ts, minutes)
+        } else {
+            let width = i64::from(minutes) * 60;
+            ts.div_euclid(width) * width
+        }
+    }
+
+    pub(crate) fn minute_bucket_end(self, start: i64, minutes: u32) -> i64 {
+        if self.zone() == New_York && !60_u32.is_multiple_of(minutes) {
+            crate::ls_overseas_chart::next_et_minute_bucket(start, minutes)
+        } else {
+            // Hour divisors keep both epochs of a repeated ET wall-clock label.
+            start + i64::from(minutes) * 60
+        }
+    }
+
+    pub(crate) fn uses_native_higher_minutes(self, minutes: u32) -> bool {
+        self.zone() == New_York && minutes > 1
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -113,7 +135,7 @@ pub struct SlotProvenance {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Slot {
     pub ts: i64,
-    /// Actual coverage end, not nominal bucket end (especially Partial/print).
+    /// Coverage end for session-derived slots, bucket end for native US long bars.
     pub ts_end: i64,
     pub kind: SlotKind,
     pub provenance: Vec<SlotProvenance>,
@@ -265,6 +287,7 @@ impl<C: Calendar> ExpectationEngine<C> {
         step: i64,
         entries: &[MarketCalendarEntry],
     ) -> Result<Vec<Slot>> {
+        let minutes = (step / 60) as u32;
         let mut labels: BTreeMap<i64, Accumulator> = BTreeMap::new();
         for entry in entries.iter().filter(|e| e.state.is_open()) {
             let axis = if session.market() == "us" {
@@ -296,13 +319,14 @@ impl<C: Calendar> ExpectationEngine<C> {
                     emission: w.emission.clone(),
                     provider: None,
                 };
-                for label in start.div_euclid(step)..=(end - 1).div_euclid(step) {
-                    let ts = label * step;
+                let mut ts = session.minute_bucket_start(start, minutes);
+                while ts < end {
+                    let bucket_end = session.minute_bucket_end(ts, minutes);
                     let mut acc = Accumulator::default();
                     acc.provenance.push(provenance.clone());
                     if w.emission == "Continuous" {
                         let a = start.max(ts);
-                        let b = end.min(ts + step);
+                        let b = end.min(bucket_end);
                         acc.coverage.push((a, b));
                         if b == end && b - a < step {
                             for rule in self.partial_rules.iter().filter(|r| {
@@ -337,6 +361,7 @@ impl<C: Calendar> ExpectationEngine<C> {
                     } else if axis_labels.insert(ts, acc).is_some() {
                         bail!("contract_error: duplicate effective slot");
                     }
+                    ts = bucket_end;
                 }
             }
             // Exchange opening print is merged only through N1's validated relationship.
@@ -353,8 +378,8 @@ impl<C: Calendar> ExpectationEngine<C> {
                 if print.start != continuous.start {
                     bail!("contract_error: effective merge boundaries differ");
                 }
-                let ts =
-                    local_epoch(trading_date, print.start, session.zone())?.div_euclid(step) * step;
+                let print_ts = local_epoch(trading_date, print.start, session.zone())?;
+                let ts = session.minute_bucket_start(print_ts, minutes);
                 if let Some(acc) = axis_labels.get_mut(&ts) {
                     acc.provenance.push(SlotProvenance {
                         venue: entry.venue.clone(),
@@ -390,9 +415,8 @@ impl<C: Calendar> ExpectationEngine<C> {
                     if let Some(print) = windows.iter().find(|p| {
                         p.emission == "SinglePrintAtBoundary" && clock_label(p.start) == *label
                     }) {
-                        let ts = local_epoch(trading_date, print.start, session.zone())?
-                            .div_euclid(step)
-                            * step;
+                        let print_ts = local_epoch(trading_date, print.start, session.zone())?;
+                        let ts = session.minute_bucket_start(print_ts, minutes);
                         if let Some(acc) = axis_labels.get_mut(&ts) {
                             provenance.provider = Some(provider.clone());
                             acc.provenance.push(provenance.clone());
@@ -408,7 +432,19 @@ impl<C: Calendar> ExpectationEngine<C> {
         }
         let slots = labels
             .into_iter()
-            .map(|(ts, acc)| acc.finish(ts, step, self.grace_seconds))
+            .map(|(ts, acc)| {
+                if session.uses_native_higher_minutes(minutes) && minutes > 60 {
+                    // A session can cover only part of a native bar. Its
+                    // direct label still settles at the native bucket end.
+                    let end = session.minute_bucket_end(ts, minutes);
+                    let mut slot = acc.finish(ts, end - ts, self.grace_seconds);
+                    slot.ts_end = end;
+                    slot.settled_at = end.saturating_add(self.grace_seconds);
+                    slot
+                } else {
+                    acc.finish(ts, step, self.grace_seconds)
+                }
+            })
             .collect();
         Ok(slots)
     }
