@@ -9,7 +9,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Lock } from "@/generated/frontend-shared/ui/icons";
-import { logoutWebSession, settleWebSessionMutations } from "@/lib/api/web-session";
+import { logoutWebSession, startWebSessionLoginNavigation } from "@/lib/api/web-session";
 
 export function SessionMenu() {
   const [open, setOpen] = useState(false);
@@ -39,8 +39,7 @@ export function SessionMenu() {
       setError("잠시 후 다시 시도하세요");
       return;
     }
-    await settleWebSessionMutations();
-    window.location.replace("/login");
+    startWebSessionLoginNavigation(() => window.location.replace("/login"));
   };
 
   return (

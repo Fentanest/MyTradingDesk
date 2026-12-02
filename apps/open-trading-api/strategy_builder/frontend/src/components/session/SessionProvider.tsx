@@ -9,16 +9,19 @@
  * 메모리 캐시가 새 세션 화면에 섞이지 않는다. 보안 권위는 서버이며 이 관문은 표시용이다.
  */
 
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { useDsTheme } from "@/components/board/use-ds-theme";
 import {
   checkWebSession,
   clearWebSessionCaches,
+  getServerWebSessionLoginNavigation,
   getServerWebSessionView,
+  getWebSessionLoginNavigation,
   getWebSessionView,
+  leaveWebSessionWhileWaiting,
   loginPageHref,
-  settleWebSessionMutations,
   startWebSession,
+  startWebSessionLoginNavigation,
   subscribeWebSession,
   type WebSessionView,
 } from "@/lib/api/web-session";
@@ -36,13 +39,10 @@ function noticeText(view: WebSessionView): string {
 
 function SessionNotice({ view }: { view: WebSessionView }) {
   const [theme] = useDsTheme();
-  const [leaving, setLeaving] = useState(false);
-  // 진행 중인 변경 요청의 결과 처리(주문 결과 미확정 기록 등)가 끝난 뒤에만 문서를 떠난다.
-  const goToLogin = async () => {
-    setLeaving(true);
-    await settleWebSessionMutations();
-    window.location.assign(loginPageHref());
-  };
+  const navigation = useSyncExternalStore(
+    subscribeWebSession, getWebSessionLoginNavigation, getServerWebSessionLoginNavigation,
+  );
+  const goToLogin = () => startWebSessionLoginNavigation(() => window.location.assign(loginPageHref()));
   return (
     <div
       className="ds-root"
@@ -57,15 +57,23 @@ function SessionNotice({ view }: { view: WebSessionView }) {
             다시 시도
           </button>
         ) : null}
-        {view.state === "ended" ? (
+        {view.state === "ended" && navigation === "stalled" ? (
+          <>
+            <p className="ds-hint">진행 중인 요청의 응답을 기다리고 있습니다. 응답이 오지 않으면 주문·작업 내역을 확인한 뒤 로그인 화면으로 이동할 수 있습니다.</p>
+            <button className="ds-btn ds-btn--secondary" type="button" onClick={leaveWebSessionWhileWaiting}>
+              대기 중단하고 로그인 화면으로 이동
+            </button>
+          </>
+        ) : null}
+        {view.state === "ended" && navigation !== "stalled" ? (
           <button
             className="ds-btn ds-btn--primary"
             type="button"
             style={{ marginTop: "var(--ds-space-md)" }}
-            disabled={leaving}
-            onClick={() => void goToLogin()}
+            disabled={navigation !== "idle"}
+            onClick={goToLogin}
           >
-            {leaving ? "요청 결과 확인 중" : view.reason === "unconfigured" ? "로그인 화면" : "다시 로그인"}
+            {navigation !== "idle" ? "요청 결과 확인 중" : view.reason === "unconfigured" ? "로그인 화면" : "다시 로그인"}
           </button>
         ) : null}
       </section>

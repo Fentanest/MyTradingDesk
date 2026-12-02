@@ -14,7 +14,13 @@ const origin = "https://127.0.0.1:18443";
 const password = "a".repeat(64); // fixed synthetic fixture input, never an operator file
 let server: ChildProcess;
 // Auth bodies/cookies must not enter trace, video or failed screenshots.
-test.use({ ignoreHTTPSErrors: true, trace: "off", video: "off", screenshot: "off", serviceWorkers: "block" });
+test.use({
+  launchOptions: {
+    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+    ignoreDefaultArgs: ["--disable-back-forward-cache"],
+  },
+  ignoreHTTPSErrors: true, trace: "off", video: "off", screenshot: "off", serviceWorkers: "block",
+});
 test.beforeAll(async ({}, info) => {
   test.setTimeout(120_000);
   artifacts = info.outputPath("fixture");
@@ -86,8 +92,10 @@ test("HTTPS 로그인·탭/새로고침·logout/all·만료·설정 안내", asy
   const stats = { external: 0, blockedLocalData: 0 };
   await isolate(context, stats);
   const posts: string[] = [];
+  const dataPosts: string[] = [];
   context.on("request", request => {
     const p = new URL(request.url()).pathname;
+    if (request.method() === "POST" && p.includes("/api/")) dataPosts.push(p);
     if (request.method() === "POST" && p.startsWith("/auth/")) {
       posts.push(p);
       expect(request.headers()["x-wts-request"]).toBe("1");
@@ -125,7 +133,23 @@ test("HTTPS 로그인·탭/새로고침·logout/all·만료·설정 안내", asy
   const otherPage = await other.newPage();
   try {
     await login(otherPage);
+    // Logout replaces the current document. Leave a protected entry behind it
+    // so traversal exercises both the authenticated document and the login entry.
+    await page.goto(`${origin}/trading/settings?history=logout`);
+    await expect(page.getByTestId("pricing-settings-panel")).toBeVisible();
     await logout(page);
+    const logoutBack = await page.goBack();
+    await expect(page).toHaveURL(`${origin}/trading/settings`);
+    // The isolated Go gate returns 401 on a document load. If Chromium
+    // restores the document from cache, the frontend gate must cover it.
+    if (logoutBack?.status() !== 401) {
+      await expect(page.locator("section[role=alert]")).toBeVisible();
+    }
+    await expect(page.getByTestId("pricing-settings-panel")).toHaveCount(0);
+    await page.goForward();
+    await expect(page).toHaveURL(/\/login/);
+    await expect(page.getByLabel("운영자 비밀")).toBeVisible();
+    await expect(page.getByTestId("pricing-settings-panel")).toHaveCount(0);
     await expect(tab.locator("section[role=alert]")).toContainText("로그아웃되었습니다");
     await expect(tab.getByTestId("pricing-settings-panel")).toHaveCount(0);
     expect((await context.cookies()).some(c => c.name === "__Host-wts-session")).toBe(false);
@@ -135,7 +159,7 @@ test("HTTPS 로그인·탭/새로고침·logout/all·만료·설정 안내", asy
     await expect(tab.getByTestId("pricing-settings-panel")).toBeVisible();
     await logout(page, true);
     await otherPage.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(otherPage.locator("section[role=alert]")).toContainText("세션이 만료되었습니다");
+    await expect(otherPage.locator("section[role=alert]")).toContainText("세션이 종료되었습니다");
     await expect(otherPage.getByTestId("pricing-settings-panel")).toHaveCount(0);
     await tab.close();
     await login(page);
@@ -143,22 +167,30 @@ test("HTTPS 로그인·탭/새로고침·logout/all·만료·설정 안내", asy
     // the browser's expiry response and persisted-pageshow cleanup without waiting 24h.
     await context.route(`${origin}/auth/status`, route => route.fulfill({ json: { configured: true, authenticated: false } }));
     await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
-    await expect(page.locator("section[role=alert]")).toContainText("세션이 만료되었습니다");
+    await expect(page.locator("section[role=alert]")).toContainText("세션이 종료되었습니다");
     await expect(page.getByTestId("pricing-settings-panel")).toHaveCount(0);
     await page.getByRole("button", { name: "다시 로그인" }).click();
     await expect(page.getByLabel("운영자 비밀")).toBeVisible();
+    await page.goBack();
+    await expect(page).toHaveURL(`${origin}/trading/settings`);
+    await expect(page.locator("section[role=alert]")).toContainText("세션이 종료되었습니다");
+    await expect(page.getByTestId("pricing-settings-panel")).toHaveCount(0);
+    await page.goForward();
+    await expect(page.getByLabel("운영자 비밀")).toBeVisible();
+    await expect(page.getByTestId("pricing-settings-panel")).toHaveCount(0);
     await context.route(`${origin}/auth/status`, route => route.fulfill({ json: { configured: false, authenticated: false } }));
     await page.reload();
     await expect(page.getByRole("alert")).toHaveText("운영자 비밀 설정이 필요합니다");
     await expect(page.getByLabel("운영자 비밀")).toBeHidden();
     // No automatic login/write retries after failure, logout or expiry.
     expect(posts).toEqual(["/auth/login", "/auth/login", "/auth/logout", "/auth/login", "/auth/logout-all", "/auth/login"]);
+    expect(dataPosts).toEqual([]);
     expect(stats.external).toBe(0);
     await page.screenshot({ path: path.join(artifacts, `${info.project.name}-setup.png`) });
   } finally {
     await other.close();
     // Only observed browser events: broker/order sends are not measured here.
     // The former upstreamApi counted an unused fixture URL, not upstream traffic.
-    writeFileSync(path.join(artifacts, `${info.project.name}-network.json`), JSON.stringify({ ...stats, authPosts: posts }, null, 2));
+    writeFileSync(path.join(artifacts, `${info.project.name}-network.json`), JSON.stringify({ ...stats, authPosts: posts, dataPosts }, null, 2));
   }
 });

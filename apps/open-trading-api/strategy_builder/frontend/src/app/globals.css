@@ -264,6 +264,17 @@ body {
   padding-top: var(--ds-space-xs);
   padding-bottom: var(--ds-space-xs);
 }
+/* 미장 종목명과 거래소·세션 정보는 줄을 넘겨도 끝까지 읽을 수 있게 한다. */
+.ds-desk-page-scope[data-market="us"] .ds-desk-topbar { overflow: visible; }
+.ds-desk-page-scope[data-market="us"] :is(.ds-desk-symbol-title, .ds-desk-symbol-meta) {
+  max-width: 100%;
+  white-space: normal;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  overflow: visible;
+  text-overflow: clip;
+}
+
 .ds-desk-rest-table { max-height: 360px; overflow: auto; }
 .ds-desk-rest-table .ds-table { border-collapse: separate; border-spacing: 0; }
 .ds-desk-rest-table thead th {
@@ -634,6 +645,15 @@ body {
   .ds-desk-mobile-symbol-title-row > .ds-icon-btn { width: 44px; height: 44px; }
   .ds-desk-mobile-symbol-title-row > .ds-badge { min-height: 44px; border: 1px solid var(--ds-hairline); }
   .ds-desk-mobile-symbol-title-row .ds-data-sm { color: var(--ds-ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ds-desk-page-scope[data-market="us"] .ds-desk-mobile-symbol-title-row > .ds-icon-btn { flex: none; }
+  .ds-desk-mobile-symbol-copy { min-width: 0; gap: 0; }
+  .ds-desk-page-scope[data-market="us"] .ds-desk-mobile-symbol-copy :is(.ds-prose-title, .ds-data-sm) {
+    white-space: normal;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+    overflow: visible;
+    text-overflow: clip;
+  }
   .ds-desk-mobile-price { font-size: clamp(26px, 8vw, 34px); font-variant-numeric: tabular-nums; line-height: 1.15; }
   /* 가격·등락·VI 는 한 덩어리로 줄을 넘기고(글자 단위로 꺾지 않는다), 긴 체결 시각 줄은
      좁은 열로 짜부라지지 않게 맨 아래 한 줄을 통째로 쓴다(LIVE2 W05). */
