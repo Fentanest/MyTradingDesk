@@ -990,25 +990,27 @@ async function fetchFlow(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
           ["other_corp", "기타법인", "기타"],
           ["state_org", "기타단체", "기타"],
         ] as const;
-        flow.marketInvestorToday = {
-          asOf: nowTimeLabel(),
-          rows: summarySpec.map(([field, label, group]) => ({
-            label,
-            group,
-            netAmtEok: trend.data!.summary[field] == null ? null : Math.round(trend.data!.summary[field]! / 100),
-          })),
-          note: `현재 누적 · ${INVESTOR_MARKET_LABEL[pick.market]} · KRX · 억원`,
-        };
+        const summary = trend.data.summary;
+        const summaryRows = summarySpec.map(([field, label, group]) => {
+          const amount = summary?.[field];
+          return { label, group, netAmtEok: amount != null && Number.isFinite(amount) ? Math.round(amount / 100) : null };
+        });
+        if (summaryRows.some(row => row.netAmtEok !== null)) {
+          flow.marketInvestorToday = {
+            asOf: nowTimeLabel(),
+            rows: summaryRows,
+            note: `현재 누적 · ${INVESTOR_MARKET_LABEL[pick.market]} · KRX · 억원`,
+          };
+        }
         const rows = trend.data?.rows ?? [];
         if (rows.length === 0) {
-          throw new Error(trend.message || "빈 응답");
+          flow.marketInvestorSeriesEmpty = true;
+        } else {
+          // 분 단위 다운샘플은 스토어가 처리한다. 누적 백만원은 그대로 넣고 카드에서 환산한다.
+          chain.check();
+          mergeInvestorBaseline(key, rows);
+          filled = true;
         }
-        // 30초 행(같은 HH:MM 2행)의 분 단위 다운샘플은 스토어가 라벨 키로 처리한다
-        // — 누적 계열이라 그 분의 마지막 행이 그 분의 값이다(rows 는 시간 오름차순
-        // 보장, core-engine 정렬). 금액은 백만원 그대로 넣고 카드에서만 억원 환산.
-        chain.check();
-        mergeInvestorBaseline(key, rows);
-        filled = true;
       } catch (error) {
         // 세션이 끝났으면 아래 시계열 단계로 가지 않고 바깥 catch 에서 멈춘다.
         checkFlowSignal(ctx.signal);
@@ -1017,13 +1019,14 @@ async function fetchFlow(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
         flow.marketInvestorUnavailableReason = `투자자 수급 조회 실패: ${reason}`;
         notes.push(flow.marketInvestorUnavailableReason);
       }
-      if (!filled) throw new Error("기준선 없음");
-      const patch = buildInvestorSeriesPatch(
-        key,
-        `${INVESTOR_MARKET_LABEL[pick.market]} 시장 전체 · KRX · 60초마다 조회 · 억원`,
-      );
-      if (!patch) throw new Error("시계열이 비어 있음");
-      flow.marketInvestorIntradaySeries = patch;
+      if (filled) {
+        const patch = buildInvestorSeriesPatch(
+          key,
+          `${INVESTOR_MARKET_LABEL[pick.market]} 시장 전체 · KRX · 60초마다 조회 · 억원`,
+        );
+        if (!patch) throw new Error("시계열이 비어 있음");
+        flow.marketInvestorIntradaySeries = patch;
+      }
     } catch {
       checkFlowSignal(ctx.signal);
       notes.push("시간대별 투자자 추이 없음");

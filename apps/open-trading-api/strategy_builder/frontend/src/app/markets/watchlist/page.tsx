@@ -17,7 +17,7 @@ import { BoardShell } from "@/components/board/BoardShell";
 import { formatSyncTime } from "@/lib/boards/live-boards";
 import { useDsTheme } from "@/components/board/use-ds-theme";
 import { WatchlistAddPanel } from "./WatchlistAddPanel";
-import { WatchlistListPanel } from "./WatchlistListPanel";
+import { WatchlistCapacityNotice, WatchlistListPanel } from "./WatchlistListPanel";
 import {
   filterRows,
   useWatchlistPreview,
@@ -63,7 +63,7 @@ export default function MarketsWatchlistPage() {
       )}
       <button
         className="ds-btn ds-btn--sm ds-btn--utility"
-        onClick={board.refresh}
+        onClick={state.refresh}
         disabled={board.loading || saving}
       >
         <RefreshCw className="ds-icon ds-icon--sm" />
@@ -117,8 +117,9 @@ export default function MarketsWatchlistPage() {
         <hr className="ds-divider" />
 
         <p className="ds-hint">
-          관심종목을 등록하면 실시간 시세를 모니터링할 수 있습니다. (최대 199개)
+          실시간 구독 용량을 넘는 관심종목은 시세를 실시간으로 받지 못하며 목록과 시스템 현황에 표시됩니다.
         </p>
+        <WatchlistCapacityNotice tab={tab} rows={state.rows} overflow={state.overflow} capacityUnavailable={state.capacityUnavailable} />
       </div>
 
       {state.notice && (
@@ -157,6 +158,7 @@ export default function MarketsWatchlistPage() {
       <WatchlistListPanel
         tab={tab}
         rows={visibleRows}
+        overflow={state.overflow}
         totalCount={state.rows.length}
         filter={state.filter}
         onFilterChange={state.setFilter}

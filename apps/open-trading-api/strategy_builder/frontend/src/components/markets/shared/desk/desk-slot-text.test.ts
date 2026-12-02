@@ -23,9 +23,8 @@ test("live 사유는 거짓 로딩이 아니며 내부 달력 진단은 사용�
 
 test("사유 없는 live는 응답 도착 뒤 빈 자료 상태다", () => {
   assert.equal(deskSlotText("일봉 차트", { phase: "live" }), "일봉 차트 데이터가 없습니다.");
-  const unsupported = deskSlotText("외국계 매매동향", { phase: "unsupported", reason: "현재 연동 미지원·공식 축 미확인 (0430은 J만 명시)" });
-  assert.match(unsupported, /제공되지 않는 자료/);
-  assert.doesNotMatch(unsupported, /0430|공식 축/);
+  const unsupported = deskSlotText("외국계 매매동향", { phase: "unsupported" });
+  assert.equal(unsupported, "외국계 매매동향 · 제공되지 않는 자료입니다.");
 });
 
 test("실패는 실패라고 말하며 필요한 지표 부족 사유를 유지한다", () => {

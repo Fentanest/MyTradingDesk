@@ -5,6 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { DeskInvestorRest, INVESTOR_REST_CARDS, programInvestorCurves, InvestorRestResult, formatInvestorRestCell } from "./DeskInvestorRest";
 import { DeskFlowPanel } from "./DeskFlowPanel";
+import { krDeskLiveAdapter } from "./live/kr";
 import { KR_PRESENTATION } from "./presentation";
 
 test("P3H1: REST cards keep selected exchange; KRX-only surfaces are hidden on NXT/통합", () => {
@@ -21,12 +22,12 @@ test("P3H1: REST cards keep selected exchange; KRX-only surfaces are hidden on N
   assert.doesNotMatch(html, /0454|0466|공식 축|원문/);
   assert.match(html, /종료일/);
   const unavailable = renderToStaticMarkup(createElement(DeskFlowPanel, {
-    data: { marketInvestorUnavailableReason: "현재 연동 미지원·공식 축 미확인" },
+    data: { marketInvestorUnavailableReason: "시장 미확인" },
     theme: "light", presentation: KR_PRESENTATION, resizable: false,
   }));
   assert.match(unavailable, /오늘 시장 전체 투자자별 누적/);
-  assert.match(unavailable, /제공되지 않는 자료/);
-  assert.doesNotMatch(unavailable, /공식 축 미확인/);
+  assert.match(unavailable, /시장 투자자 · 자료를 불러오지 못했습니다/);
+  assert.doesNotMatch(unavailable, /시장 미확인|시장 투자자 조회 실패/);
 });
 test("P3H1 F1: 0466 official -47 stays unscaled with missing-value gaps", () => {
   // Official workbook 0466 response example, row 62: 기타(7100), all_ntby_qty=-47.
@@ -66,4 +67,50 @@ test("AU-W-TEXT F1: 내부 시장 상태는 숨기고 자료 부재를 사용자
   }));
   assert.doesNotMatch(html, /시장 미확인|>미확인</);
   assert.match(html, /자료를 불러오지 못했습니다/);
+});
+
+test("W#42: 0403 summary만 있거나 빈 성공 응답이면 자료 없음으로, 요청 오류이면 조회 실패로 표시한다", async (t) => {
+  let trend: () => Response = () => Response.json({ status: "success", data: { available: true, rows: [], summary: { individual: 12500 } } });
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/investor-flow/005930")) return Response.json({ status: "success", data: { flows: [] } });
+    if (url.pathname.endsWith("/realtime/prices")) return Response.json({ quotes: [{ market: "KOSPI" }] });
+    assert.equal(url.pathname, "/api/markets/investor-time-trend");
+    assert.equal(url.searchParams.get("market"), "kospi");
+    return trend();
+  });
+  async function fetchAndRender() {
+    const patch = await krDeskLiveAdapter.fetchFlow!({ code: "005930", session: "J", timeframe: "D" });
+    const data = patch.overlay.flow!;
+    const html = renderToStaticMarkup(createElement(DeskFlowPanel, {
+      data, theme: "light", presentation: KR_PRESENTATION, resizable: false,
+    }));
+    return { data, html };
+  }
+
+  const summaryOnly = await fetchAndRender();
+  assert.ok(!summaryOnly.data.marketInvestorUnavailableReason);
+  assert.equal(summaryOnly.data.marketInvestorToday?.rows[0].netAmtEok, 125);
+  assert.match(summaryOnly.html, /\+125억/);
+  assert.match(summaryOnly.html, /시장 투자자 시간대별 자료 없음/);
+  assert.doesNotMatch(summaryOnly.html, /시장 투자자 조회 실패/);
+
+  trend = () => Response.json({ status: "success", data: { available: true, rows: [], summary: { individual: null } } });
+  const empty = await fetchAndRender();
+  assert.equal(empty.data.marketInvestorToday, undefined);
+  assert.match(empty.html, /시장 투자자 자료 없음/);
+  assert.doesNotMatch(empty.html, /시장 투자자 조회 실패/);
+
+  for (const failure of [
+    () => Response.json({ status: "error", message: "provider error" }),
+    () => Response.json({ status: "success" }),
+    () => Response.json({ status: "success", data: { available: false } }),
+    () => { throw new TypeError("Failed to fetch"); },
+  ]) {
+    trend = failure;
+    const failed = await fetchAndRender();
+    assert.match(failed.data.marketInvestorUnavailableReason ?? "", /^투자자 수급 조회 실패:/);
+    assert.match(failed.html, /시장 투자자 조회 실패/);
+    assert.doesNotMatch(failed.html, /시장 투자자(?: 시간대별)? 자료 없음|\+125억/);
+  }
 });
