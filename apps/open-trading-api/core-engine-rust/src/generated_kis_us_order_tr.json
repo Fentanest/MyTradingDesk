@@ -12,11 +12,11 @@
   "/uapi/overseas-stock/v1/trading/daytime-order": {
     "buy": {
       "real": "TTTS6036U",
-      "paper": "VTTS6036U"
+      "paper": ""
     },
     "sell": {
       "real": "TTTS6037U",
-      "paper": "VTTS6037U"
+      "paper": ""
     }
   }
 }

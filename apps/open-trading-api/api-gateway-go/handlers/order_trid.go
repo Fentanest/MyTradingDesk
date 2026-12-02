@@ -66,6 +66,12 @@ func prepareOrderProxyPayload(
 		delete(payload, key)
 	}
 
+	// KIS publishes some TRs without a paper (vps) counterpart; an empty paper
+	// TR means the mode is unsupported. Never fall back to the real-mode TR.
+	if paperTRID == "" && tradeMode != "prod" {
+		return nil, "", "", fmt.Errorf("this order API is not supported in vps mode")
+	}
+
 	return payload, realTRID, paperTRID, nil
 }
 
@@ -89,9 +95,9 @@ func resolveDynamicOrderTRIDs(
 	case "/uapi/domestic-stock/v1/trading/order-resv-rvsecncl":
 		switch strings.ToLower(stringValue(payload, "ord_type")) {
 		case "cancel":
-			return "CTSC0009U", "VTSC0009U", nil
+			return "CTSC0009U", "", nil
 		case "modify":
-			return "CTSC0013U", "VTSC0013U", nil
+			return "CTSC0013U", "", nil
 		default:
 			return "", "", fmt.Errorf("ord_type must be cancel or modify")
 		}
@@ -135,9 +141,9 @@ func resolveDynamicOrderTRIDs(
 	case "/uapi/overseas-futureoption/v1/trading/order-rvsecncl":
 		switch stringValue(payload, "ord_dv") {
 		case "0":
-			return "OTFM3002U", "OTFM3002U", nil
+			return "OTFM3002U", "", nil
 		case "1":
-			return "OTFM3003U", "OTFM3003U", nil
+			return "OTFM3003U", "", nil
 		default:
 			return "", "", fmt.Errorf("ord_dv must be 0 or 1")
 		}

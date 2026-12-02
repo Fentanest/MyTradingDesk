@@ -152,7 +152,7 @@ impl AuthManager {
             started_at.elapsed(),
         );
         if !status.is_success() {
-            anyhow::bail!("tokenP failed status={}: {}", status, text);
+            anyhow::bail!("{}", token_failure_message(status, &text));
         }
         let tr: TokenResponse = serde_json::from_str(&text).context("parse tokenP response")?;
         let expires_at = Utc::now() + Duration::seconds(tr.expires_in as i64);
@@ -302,10 +302,51 @@ fn remove_disk_token(cache_dir: &Path, mode: Mode) {
     }
 }
 
+/// tokenP failure message: HTTP status plus a short safe upstream code only.
+/// The upstream body is never included (it can echo credentials/account data).
+fn token_failure_message(status: reqwest::StatusCode, body: &str) -> String {
+    let code = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            ["error_code", "msg_cd", "code"].iter().find_map(|k| {
+                let c = v.get(*k)?.as_str()?;
+                let ok = !c.is_empty()
+                    && c.len() <= 64
+                    && c.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+                ok.then(|| c.to_string())
+            })
+        });
+    match code {
+        Some(c) => format!("tokenP failed status={} code={}", status.as_u16(), c),
+        None => format!("tokenP failed status={}", status.as_u16()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn token_failure_message_never_includes_upstream_body() {
+        let body = r#"{"error_code":"EGW00133","error_description":"secret-marker-xyz appsecret access_token CANO=12345678"}"#;
+        let m = token_failure_message(reqwest::StatusCode::FORBIDDEN, body);
+        assert_eq!(m, "tokenP failed status=403 code=EGW00133");
+        for bad in ["secret-marker-xyz", "appsecret", "access_token", "CANO"] {
+            assert!(!m.contains(bad), "{m}");
+        }
+        let m = token_failure_message(
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            "<html>secret-marker-xyz appsecret</html>",
+        );
+        assert_eq!(m, "tokenP failed status=500");
+        let m = token_failure_message(
+            reqwest::StatusCode::FORBIDDEN,
+            r#"{"error_code":"bad code secret-marker-xyz","msg_cd":"EGW00001"}"#,
+        );
+        assert_eq!(m, "tokenP failed status=403 code=EGW00001");
+    }
 
     #[tokio::test]
     #[ignore = "invoked by Go cross-process mock with isolated paths"]

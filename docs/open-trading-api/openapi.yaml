@@ -2040,9 +2040,15 @@ paths:
 
         - TR_ID(real): `TTTO1101U`
 
-        - TR_ID(paper): `STTN1101U`
+        - TR_ID(paper): `VTTO1101U`
 
-        - Source: `examples_llm/domestic_futureoption/order/order.py`'
+        - Source: `examples_llm/domestic_futureoption/order/order.py`
+
+        - Runtime TR routing: dynamic
+
+        - Selector fields: `day_dv, ord_dv, mode`
+
+        - Notes: 국내선물옵션 주문은 주/야간, 매수/매도, mode 에 따라 TR_ID가 동적으로 선택됩니다.'
       responses:
         '200':
           description: Normalized KIS envelope
@@ -2053,9 +2059,23 @@ paths:
       x-kis-api-url: /uapi/domestic-futureoption/v1/trading/order
       x-kis-tr-id:
         real: TTTO1101U
-        paper: STTN1101U
+        paper: VTTO1101U
         paper_inferred: false
       x-registry-key: domestic_futureoption.order
+      x-kis-runtime-routing:
+        dynamic_tr_id: true
+        selector_fields:
+        - day_dv
+        - ord_dv
+        - mode
+        description: 국내선물옵션 주문은 주/야간, 매수/매도, mode 에 따라 TR_ID가 동적으로 선택됩니다.
+        tr_id_matrix:
+          day:
+            real: TTTO1101U
+            paper: VTTO1101U
+          night:
+            real: STTN1101U
+            paper: ''
       requestBody:
         required: false
         content:
@@ -2074,9 +2094,15 @@ paths:
 
         - TR_ID(real): `TTTO1103U`
 
-        - TR_ID(paper): `TTTN1103U`
+        - TR_ID(paper): `VTTO1103U`
 
-        - Source: `examples_llm/domestic_futureoption/order_rvsecncl/order_rvsecncl.py`'
+        - Source: `examples_llm/domestic_futureoption/order_rvsecncl/order_rvsecncl.py`
+
+        - Runtime TR routing: dynamic
+
+        - Selector fields: `day_dv, ord_dv, mode`
+
+        - Notes: 국내선물옵션 정정/취소는 주/야간, 정정/취소, mode 에 따라 TR_ID가 동적으로 선택됩니다.'
       responses:
         '200':
           description: Normalized KIS envelope
@@ -2087,9 +2113,23 @@ paths:
       x-kis-api-url: /uapi/domestic-futureoption/v1/trading/order-rvsecncl
       x-kis-tr-id:
         real: TTTO1103U
-        paper: TTTN1103U
+        paper: VTTO1103U
         paper_inferred: false
       x-registry-key: domestic_futureoption.order_rvsecncl
+      x-kis-runtime-routing:
+        dynamic_tr_id: true
+        selector_fields:
+        - day_dv
+        - ord_dv
+        - mode
+        description: 국내선물옵션 정정/취소는 주/야간, 정정/취소, mode 에 따라 TR_ID가 동적으로 선택됩니다.
+        tr_id_matrix:
+          day:
+            real: TTTO1103U
+            paper: VTTO1103U
+          night:
+            real: STTN1103U
+            paper: ''
       requestBody:
         required: false
         content:
@@ -2428,9 +2468,9 @@ paths:
       description: 'Registry-backed KIS proxy for `/uapi/domestic-stock/v1/quotations/comp-interest`.
 
 
-        - TR_ID(real): `FHPST07020000`
+        - TR_ID(real): `HHPST070200C0`
 
-        - TR_ID(paper): `FHPST07020000`
+        - TR_ID(paper): ``
 
         - Source: `examples_llm/domestic_stock/comp_interest/comp_interest.py`'
       responses:
@@ -2442,8 +2482,8 @@ paths:
                 $ref: '#/components/schemas/GeneratedEnvelope'
       x-kis-api-url: /uapi/domestic-stock/v1/quotations/comp-interest
       x-kis-tr-id:
-        real: FHPST07020000
-        paper: FHPST07020000
+        real: HHPST070200C0
+        paper: ''
         paper_inferred: false
       x-registry-key: domestic_stock.comp_interest
       parameters:
@@ -2471,6 +2511,12 @@ paths:
         schema:
           type: string
         description: 'Registry source: fid_div_cls_code1'
+      - name: DATA_GB
+        in: query
+        required: true
+        schema:
+          type: string
+        description: 'Registry source: data_gb'
   /api/domestic-stock/quote/comp-program-trade-daily:
     get:
       tags:
@@ -4606,9 +4652,9 @@ paths:
       description: 'Registry-backed KIS proxy for `/uapi/domestic-stock/v1/trading/inquire-daily-ccld`.
 
 
-        - TR_ID(real): `CTSC9215R`
+        - TR_ID(real): `TTTC0081R`
 
-        - TR_ID(paper): `TTTC0081R`
+        - TR_ID(paper): `VTTC0081R`
 
         - Source: `examples_llm/domestic_stock/inquire_daily_ccld/inquire_daily_ccld.py`'
       responses:
@@ -4620,8 +4666,8 @@ paths:
                 $ref: '#/components/schemas/GeneratedEnvelope'
       x-kis-api-url: /uapi/domestic-stock/v1/trading/inquire-daily-ccld
       x-kis-tr-id:
-        real: CTSC9215R
-        paper: TTTC0081R
+        real: TTTC0081R
+        paper: VTTC0081R
         paper_inferred: false
       x-registry-key: domestic_stock.inquire_daily_ccld
       parameters:
@@ -7141,13 +7187,13 @@ paths:
         description: 'Registry source: fid_input_date_1'
       - name: FID_ORG_ADJ_PRC
         in: query
-        required: true
+        required: false
         schema:
           type: string
         description: 'Registry source: fid_org_adj_prc'
       - name: FID_ETC_CLS_CODE
         in: query
-        required: true
+        required: false
         schema:
           type: string
         description: 'Registry source: fid_etc_cls_code'
@@ -8334,9 +8380,15 @@ paths:
 
         - TR_ID(real): `TTTC0011U`
 
-        - TR_ID(paper): `TTTC0012U`
+        - TR_ID(paper): `VTTC0011U`
 
-        - Source: `examples_llm/domestic_stock/order_cash/order_cash.py`'
+        - Source: `examples_llm/domestic_stock/order_cash/order_cash.py`
+
+        - Runtime TR routing: dynamic
+
+        - Selector fields: `ord_dv`
+
+        - Notes: 매수/매도( ord_dv )에 따라 현금주문 TR_ID가 동적으로 선택됩니다.'
       responses:
         '200':
           description: Normalized KIS envelope
@@ -8347,9 +8399,21 @@ paths:
       x-kis-api-url: /uapi/domestic-stock/v1/trading/order-cash
       x-kis-tr-id:
         real: TTTC0011U
-        paper: TTTC0012U
+        paper: VTTC0011U
         paper_inferred: false
       x-registry-key: domestic_stock.order_cash
+      x-kis-runtime-routing:
+        dynamic_tr_id: true
+        selector_fields:
+        - ord_dv
+        description: 매수/매도( ord_dv )에 따라 현금주문 TR_ID가 동적으로 선택됩니다.
+        tr_id_matrix:
+          buy:
+            real: TTTC0012U
+            paper: VTTC0012U
+          sell:
+            real: TTTC0011U
+            paper: VTTC0011U
       requestBody:
         required: false
         content:
@@ -8368,9 +8432,15 @@ paths:
 
         - TR_ID(real): `TTTC0052U`
 
-        - TR_ID(paper): `TTTC0051U`
+        - TR_ID(paper): ``
 
-        - Source: `examples_llm/domestic_stock/order_credit/order_credit.py`'
+        - Source: `examples_llm/domestic_stock/order_credit/order_credit.py`
+
+        - Runtime TR routing: dynamic
+
+        - Selector fields: `ord_dv`
+
+        - Notes: 매수/매도( ord_dv )에 따라 신용주문 TR_ID가 동적으로 선택됩니다.'
       responses:
         '200':
           description: Normalized KIS envelope
@@ -8381,9 +8451,21 @@ paths:
       x-kis-api-url: /uapi/domestic-stock/v1/trading/order-credit
       x-kis-tr-id:
         real: TTTC0052U
-        paper: TTTC0051U
+        paper: ''
         paper_inferred: false
       x-registry-key: domestic_stock.order_credit
+      x-kis-runtime-routing:
+        dynamic_tr_id: true
+        selector_fields:
+        - ord_dv
+        description: 매수/매도( ord_dv )에 따라 신용주문 TR_ID가 동적으로 선택됩니다.
+        tr_id_matrix:
+          buy:
+            real: TTTC0052U
+            paper: ''
+          sell:
+            real: TTTC0051U
+            paper: ''
       requestBody:
         required: false
         content:
@@ -8436,7 +8518,7 @@ paths:
 
         - TR_ID(real): `CTSC0004R`
 
-        - TR_ID(paper): `CTSC0004R`
+        - TR_ID(paper): ``
 
         - Source: `examples_llm/domestic_stock/order_resv_ccnl/order_resv_ccnl.py`'
       responses:
@@ -8449,7 +8531,7 @@ paths:
       x-kis-api-url: /uapi/domestic-stock/v1/trading/order-resv-ccnl
       x-kis-tr-id:
         real: CTSC0004R
-        paper: CTSC0004R
+        paper: ''
         paper_inferred: false
       x-registry-key: domestic_stock.order_resv_ccnl
       parameters:
@@ -8536,9 +8618,15 @@ paths:
 
         - TR_ID(real): `CTSC0009U`
 
-        - TR_ID(paper): `CTSC0013U`
+        - TR_ID(paper): ``
 
-        - Source: `examples_llm/domestic_stock/order_resv_rvsecncl/order_resv_rvsecncl.py`'
+        - Source: `examples_llm/domestic_stock/order_resv_rvsecncl/order_resv_rvsecncl.py`
+
+        - Runtime TR routing: dynamic
+
+        - Selector fields: `ord_type`
+
+        - Notes: 예약 정정/취소는 ord_type(cancel/modify)에 따라 TR_ID가 달라지며 모의투자는 지원하지 않습니다.'
       responses:
         '200':
           description: Normalized KIS envelope
@@ -8549,9 +8637,22 @@ paths:
       x-kis-api-url: /uapi/domestic-stock/v1/trading/order-resv-rvsecncl
       x-kis-tr-id:
         real: CTSC0009U
-        paper: CTSC0013U
+        paper: ''
         paper_inferred: false
       x-registry-key: domestic_stock.order_resv_rvsecncl
+      x-kis-runtime-routing:
+        dynamic_tr_id: true
+        selector_fields:
+        - ord_type
+        description: 예약 정정/취소는 ord_type(cancel/modify)에 따라 TR_ID가 달라지며 모의투자는 지원하지
+          않습니다.
+        tr_id_matrix:
+          cancel:
+            real: CTSC0009U
+            paper: ''
+          modify:
+            real: CTSC0013U
+            paper: ''
       requestBody:
         required: false
         content:
@@ -13800,7 +13901,7 @@ paths:
 
         - TR_ID(real): `OTFM3001U`
 
-        - TR_ID(paper): `OTFM3001U`
+        - TR_ID(paper): ``
 
         - Source: `examples_llm/overseas_futureoption/order/order.py`'
       responses:
@@ -13813,7 +13914,7 @@ paths:
       x-kis-api-url: /uapi/overseas-futureoption/v1/trading/order
       x-kis-tr-id:
         real: OTFM3001U
-        paper: OTFM3001U
+        paper: ''
         paper_inferred: false
       x-registry-key: overseas_futureoption.order
       requestBody:
@@ -13834,9 +13935,15 @@ paths:
 
         - TR_ID(real): `OTFM3002U`
 
-        - TR_ID(paper): `OTFM3003U`
+        - TR_ID(paper): ``
 
-        - Source: `examples_llm/overseas_futureoption/order_rvsecncl/order_rvsecncl.py`'
+        - Source: `examples_llm/overseas_futureoption/order_rvsecncl/order_rvsecncl.py`
+
+        - Runtime TR routing: dynamic
+
+        - Selector fields: `ord_dv`
+
+        - Notes: 해외선물옵션 정정/취소는 ord_dv(0=정정,1=취소)에 따라 TR_ID가 선택되며 모의투자는 지원하지 않습니다.'
       responses:
         '200':
           description: Normalized KIS envelope
@@ -13847,9 +13954,21 @@ paths:
       x-kis-api-url: /uapi/overseas-futureoption/v1/trading/order-rvsecncl
       x-kis-tr-id:
         real: OTFM3002U
-        paper: OTFM3003U
+        paper: ''
         paper_inferred: false
       x-registry-key: overseas_futureoption.order_rvsecncl
+      x-kis-runtime-routing:
+        dynamic_tr_id: true
+        selector_fields:
+        - ord_dv
+        description: 해외선물옵션 정정/취소는 ord_dv(0=정정,1=취소)에 따라 TR_ID가 선택되며 모의투자는 지원하지 않습니다.
+        tr_id_matrix:
+          '0':
+            real: OTFM3002U
+            paper: ''
+          '1':
+            real: OTFM3003U
+            paper: ''
       requestBody:
         required: false
         content:
@@ -14607,7 +14726,7 @@ paths:
       parameters:
       - name: AUTH
         in: query
-        required: true
+        required: false
         schema:
           type: string
         description: 'Registry source: auth'
@@ -14652,9 +14771,15 @@ paths:
 
         - TR_ID(real): `TTTS6036U`
 
-        - TR_ID(paper): `TTTS6037U`
+        - TR_ID(paper): ``
 
-        - Source: `examples_llm/overseas_stock/daytime_order/daytime_order.py`'
+        - Source: `examples_llm/overseas_stock/daytime_order/daytime_order.py`
+
+        - Runtime TR routing: dynamic
+
+        - Selector fields: `ord_dv`
+
+        - Notes: 해외주식 주간주문은 ord_dv 에 따라 매수/매도 TR_ID가 달라지며 모의투자는 지원하지 않습니다.'
       responses:
         '200':
           description: Normalized KIS envelope
@@ -14665,9 +14790,22 @@ paths:
       x-kis-api-url: /uapi/overseas-stock/v1/trading/daytime-order
       x-kis-tr-id:
         real: TTTS6036U
-        paper: TTTS6037U
+        paper: ''
         paper_inferred: false
       x-registry-key: overseas_stock.daytime_order
+      x-kis-runtime-routing:
+        dynamic_tr_id: true
+        selector_fields:
+        - ord_dv
+        description: 해외주식 주간주문은 ord_dv 에 따라 매수/매도 TR_ID가 달라지며 모의투자는 지원하지 않습니다.
+        tr_id_matrix:
+          us:
+            buy:
+              real: TTTS6036U
+              paper: ''
+            sell:
+              real: TTTS6037U
+              paper: ''
       requestBody:
         required: false
         content:
@@ -14686,7 +14824,7 @@ paths:
 
         - TR_ID(real): `TTTS6038U`
 
-        - TR_ID(paper): `VTTS6038U`
+        - TR_ID(paper): ``
 
         - Source: `examples_llm/overseas_stock/daytime_order_rvsecncl/daytime_order_rvsecncl.py`'
       responses:
@@ -14699,8 +14837,8 @@ paths:
       x-kis-api-url: /uapi/overseas-stock/v1/trading/daytime-order-rvsecncl
       x-kis-tr-id:
         real: TTTS6038U
-        paper: VTTS6038U
-        paper_inferred: true
+        paper: ''
+        paper_inferred: false
       x-registry-key: overseas_stock.daytime_order_rvsecncl
       requestBody:
         required: false
@@ -14953,7 +15091,7 @@ paths:
       parameters:
       - name: AUTH
         in: query
-        required: true
+        required: false
         schema:
           type: string
         description: 'Registry source: auth'
@@ -15075,7 +15213,7 @@ paths:
         description: 'Registry source: acnt_prdt_cd'
       - name: PDNO
         in: query
-        required: true
+        required: false
         schema:
           type: string
         description: 'Registry source: pdno'
@@ -15117,19 +15255,19 @@ paths:
         description: 'Registry source: sort_sqn'
       - name: ORD_DT
         in: query
-        required: true
+        required: false
         schema:
           type: string
         description: 'Registry source: ord_dt'
       - name: ORD_GNO_BRNO
         in: query
-        required: true
+        required: false
         schema:
           type: string
         description: 'Registry source: ord_gno_brno'
       - name: ODNO
         in: query
-        required: true
+        required: false
         schema:
           type: string
         description: 'Registry source: odno'
@@ -15214,7 +15352,7 @@ paths:
 
         - TR_ID(real): `TTTS3018R`
 
-        - TR_ID(paper): `TTTS3018R`
+        - TR_ID(paper): `VTTS3018R`
 
         - Source: `examples_llm/overseas_stock/inquire_nccs/inquire_nccs.py`'
       responses:
@@ -15227,7 +15365,7 @@ paths:
       x-kis-api-url: /uapi/overseas-stock/v1/trading/inquire-nccs
       x-kis-tr-id:
         real: TTTS3018R
-        paper: TTTS3018R
+        paper: VTTS3018R
         paper_inferred: false
       x-registry-key: overseas_stock.inquire_nccs
       parameters:
@@ -15257,13 +15395,13 @@ paths:
         description: 'Registry source: sort_sqn'
       - name: CTX_AREA_FK200
         in: query
-        required: true
+        required: false
         schema:
           type: string
         description: 'Registry source: FK200'
       - name: CTX_AREA_NK200
         in: query
-        required: true
+        required: false
         schema:
           type: string
         description: 'Registry source: NK200'
@@ -15901,7 +16039,7 @@ paths:
       parameters:
       - name: AUTH
         in: query
-        required: true
+        required: false
         schema:
           type: string
         description: 'Registry source: auth'
@@ -15931,7 +16069,7 @@ paths:
         description: 'Registry source: pinc'
       - name: NEXT
         in: query
-        required: true
+        required: false
         schema:
           type: string
         description: 'Registry source: next'
@@ -15943,13 +16081,13 @@ paths:
         description: 'Registry source: nrec'
       - name: FILL
         in: query
-        required: true
+        required: false
         schema:
           type: string
         description: 'Registry source: fill'
       - name: KEYB
         in: query
-        required: true
+        required: false
         schema:
           type: string
         description: 'Registry source: keyb'
@@ -16162,9 +16300,15 @@ paths:
 
         - TR_ID(real): `TTTT1002U`
 
-        - TR_ID(paper): `TTTS1002U`
+        - TR_ID(paper): `VTTT1002U`
 
-        - Source: `examples_llm/overseas_stock/order/order.py`'
+        - Source: `examples_llm/overseas_stock/order/order.py`
+
+        - Runtime TR routing: dynamic
+
+        - Selector fields: `ovrs_excg_cd, ord_dv`
+
+        - Notes: 해외주식 주문은 거래소와 매수/매도에 따라 TR_ID가 동적으로 선택됩니다.'
       responses:
         '200':
           description: Normalized KIS envelope
@@ -16175,9 +16319,23 @@ paths:
       x-kis-api-url: /uapi/overseas-stock/v1/trading/order
       x-kis-tr-id:
         real: TTTT1002U
-        paper: TTTS1002U
+        paper: VTTT1002U
         paper_inferred: false
       x-registry-key: overseas_stock.order
+      x-kis-runtime-routing:
+        dynamic_tr_id: true
+        selector_fields:
+        - ovrs_excg_cd
+        - ord_dv
+        description: 해외주식 주문은 거래소와 매수/매도에 따라 TR_ID가 동적으로 선택됩니다.
+        tr_id_matrix:
+          us:
+            buy:
+              real: TTTT1002U
+              paper: VTTT1002U
+            sell:
+              real: TTTT1006U
+              paper: VTTT1001U
       requestBody:
         required: false
         content:
@@ -16196,9 +16354,15 @@ paths:
 
         - TR_ID(real): `TTTT3014U`
 
-        - TR_ID(paper): `TTTT3016U`
+        - TR_ID(paper): `VTTT3014U`
 
-        - Source: `examples_llm/overseas_stock/order_resv/order_resv.py`'
+        - Source: `examples_llm/overseas_stock/order_resv/order_resv.py`
+
+        - Runtime TR routing: dynamic
+
+        - Selector fields: `ord_dv`
+
+        - Notes: 해외주식 예약주문은 ord_dv(usBuy/usSell/asia)에 따라 TR_ID가 동적으로 선택됩니다.'
       responses:
         '200':
           description: Normalized KIS envelope
@@ -16209,9 +16373,24 @@ paths:
       x-kis-api-url: /uapi/overseas-stock/v1/trading/order-resv
       x-kis-tr-id:
         real: TTTT3014U
-        paper: TTTT3016U
+        paper: VTTT3014U
         paper_inferred: false
       x-registry-key: overseas_stock.order_resv
+      x-kis-runtime-routing:
+        dynamic_tr_id: true
+        selector_fields:
+        - ord_dv
+        description: 해외주식 예약주문은 ord_dv(usBuy/usSell/asia)에 따라 TR_ID가 동적으로 선택됩니다.
+        tr_id_matrix:
+          usbuy:
+            real: TTTT3014U
+            paper: VTTT3014U
+          ussell:
+            real: TTTT3016U
+            paper: VTTT3016U
+          asia:
+            real: TTTS3013U
+            paper: VTTS3013U
       requestBody:
         required: false
         content:
@@ -16232,7 +16411,13 @@ paths:
 
         - TR_ID(paper): `VTTT3017U`
 
-        - Source: `examples_llm/overseas_stock/order_resv_ccnl/order_resv_ccnl.py`'
+        - Source: `examples_llm/overseas_stock/order_resv_ccnl/order_resv_ccnl.py`
+
+        - Runtime TR routing: dynamic
+
+        - Selector fields: `nat_dv`
+
+        - Notes: 해외주식 예약취소는 nat_dv(us만 제공)에 따라 TR_ID가 선택됩니다.'
       responses:
         '200':
           description: Normalized KIS envelope
@@ -16246,6 +16431,15 @@ paths:
         paper: VTTT3017U
         paper_inferred: false
       x-registry-key: overseas_stock.order_resv_ccnl
+      x-kis-runtime-routing:
+        dynamic_tr_id: true
+        selector_fields:
+        - nat_dv
+        description: 해외주식 예약취소는 nat_dv(us만 제공)에 따라 TR_ID가 선택됩니다.
+        tr_id_matrix:
+          us:
+            real: TTTT3017U
+            paper: VTTT3017U
       requestBody:
         required: false
         content:
@@ -16264,9 +16458,15 @@ paths:
 
         - TR_ID(real): `TTTT3039R`
 
-        - TR_ID(paper): `TTTS3014R`
+        - TR_ID(paper): ``
 
-        - Source: `examples_llm/overseas_stock/order_resv_list/order_resv_list.py`'
+        - Source: `examples_llm/overseas_stock/order_resv_list/order_resv_list.py`
+
+        - Runtime TR routing: dynamic
+
+        - Selector fields: `nat_dv`
+
+        - Notes: 예약주문조회는 nat_dv(us/asia)로 TR을 선택하며 모의투자는 지원하지 않습니다.'
       responses:
         '200':
           description: Normalized KIS envelope
@@ -16277,9 +16477,21 @@ paths:
       x-kis-api-url: /uapi/overseas-stock/v1/trading/order-resv-list
       x-kis-tr-id:
         real: TTTT3039R
-        paper: TTTS3014R
+        paper: ''
         paper_inferred: false
       x-registry-key: overseas_stock.order_resv_list
+      x-kis-runtime-routing:
+        dynamic_tr_id: true
+        selector_fields:
+        - nat_dv
+        description: 예약주문조회는 nat_dv(us/asia)로 TR을 선택하며 모의투자는 지원하지 않습니다.
+        tr_id_matrix:
+          us:
+            real: TTTT3039R
+            paper: ''
+          asia:
+            real: TTTS3014R
+            paper: ''
       parameters:
       - name: CANO
         in: query
@@ -16475,7 +16687,7 @@ paths:
       parameters:
       - name: AUTH
         in: query
-        required: true
+        required: false
         schema:
           type: string
         description: 'Registry source: auth'
@@ -16521,7 +16733,7 @@ paths:
       parameters:
       - name: AUTH
         in: query
-        required: true
+        required: false
         schema:
           type: string
         description: 'Registry source: auth'
@@ -17286,6 +17498,16 @@ components:
           type: string
         data: {}
         message:
+          type: string
+        error_code:
+          type: string
+        retryable:
+          type: boolean
+        hint:
+          type: string
+        trace_id:
+          type: string
+        upstream_status:
           type: string
         warnings:
           type: array

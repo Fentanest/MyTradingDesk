@@ -897,22 +897,20 @@ impl LsAuth {
         } else {
             response.body
         };
-        if body_text.contains("IGW40011") {
+        if ls_rsp_cd_is(&body_text, "IGW40011") {
             return Ok(OverseasPageOutcome::NoData(attempts));
         }
         if ls_token_invalid(&body_text) {
             return Err(anyhow!(
-                "ls {tr_cd} token rejected by central egress: {}",
-                body_text.chars().take(160).collect::<String>()
+                "ls {tr_cd} token rejected by central egress: rsp_cd=IGW00121"
             ));
         }
         if network_err
             || !status_ok
-            || body_text.contains("IGW00201")
-            || body_text.contains("거래건수를 초과")
+            || ls_rsp_cd_is(&body_text, "IGW00201")
         {
             return Ok(OverseasPageOutcome::Throttled {
-                message: body_text.chars().take(120).collect::<String>(),
+                message: ls_safe_error_summary(&body_text),
                 attempts,
             });
         }
@@ -1019,7 +1017,7 @@ impl LsAuth {
         let body_text = response.body;
         let attempts = response.attempts;
         // Genuine "no data for this query" — never retried, empty result.
-        if body_text.contains("IGW40011") {
+        if ls_rsp_cd_is(&body_text, "IGW40011") {
             return Ok(OverseasPage {
                 payload: Value::Null,
                 tr_cont,
@@ -1031,18 +1029,16 @@ impl LsAuth {
         // 재전송으로 감추지 않고 명시 오류로 올린다.
         if ls_token_invalid(&body_text) {
             return Err(anyhow!(
-                "ls {tr_cd} token rejected by central egress: {}",
-                body_text.chars().take(160).collect::<String>()
+                "ls {tr_cd} token rejected by central egress: rsp_cd=IGW00121"
             ));
         }
         let throttled = network_err
             || !status_ok
-            || body_text.contains("IGW00201")
-            || body_text.contains("거래건수를 초과");
+            || ls_rsp_cd_is(&body_text, "IGW00201");
         if throttled {
             return Err(anyhow!(
                 "ls {tr_cd} throttled/errored after central retry policy: {}",
-                body_text.chars().take(160).collect::<String>()
+                ls_safe_error_summary(&body_text)
             ));
         }
         let payload: Value =
@@ -1246,7 +1242,33 @@ impl LsAuth {
 /// (ls-market-feed 는 07:55 KST 일일 재접속, api-gateway 는 `Reconnect` 로 이미
 /// 이 수명을 보정하고 있다 — 코어엔진에만 그 보정이 없었다.)
 fn ls_token_invalid(body: &str) -> bool {
-    body.contains("IGW00121") || body.contains("유효하지 않은 token")
+    ls_rsp_cd_is(body, "IGW00121")
+}
+
+/// 오류 문자열용 요약: 업스트림 원문 대신 안전한 `rsp_cd`(있으면)만 담는다.
+fn ls_safe_error_summary(body: &str) -> String {
+    let code = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v.get("rsp_cd").and_then(Value::as_str).map(str::to_owned))
+        .filter(|c| {
+            !c.is_empty()
+                && c.len() <= 64
+                && c.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        });
+    match code {
+        Some(c) => format!("rsp_cd={c}"),
+        None => "non-success response".to_string(),
+    }
+}
+
+/// 최상위 JSON `rsp_cd` 필드가 정확히 `code` 인지 판정한다. 메시지 문구나
+/// 본문 부분일치만으로는 분류하지 않는다(Go `ls/client.go` 와 동일).
+fn ls_rsp_cd_is(body: &str, code: &str) -> bool {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v.get("rsp_cd").and_then(Value::as_str).map(|c| c.trim() == code))
+        .unwrap_or(false)
 }
 
 
@@ -2537,6 +2559,16 @@ mod tests {
         ));
         // 네트워크 오류로 본문이 비면 인증 실패로 오인하지 않는다(throttle 경로 유지).
         assert!(!ls_token_invalid(""));
+        // message-only(rsp_cd 없음/다름)는 오분류하지 않는다.
+        assert!(!ls_token_invalid(r#"{"rsp_msg":"유효하지 않은 token (IGW00121)"}"#));
+        assert!(!ls_token_invalid(r#"{"rsp_cd":"X","rsp_msg":"유효하지 않은 token"}"#));
+        assert!(ls_rsp_cd_is(r#"{"rsp_cd":"IGW00201"}"#, "IGW00201"));
+        assert!(ls_rsp_cd_is(r#"{"rsp_cd":"IGW40011"}"#, "IGW40011"));
+        assert!(!ls_rsp_cd_is(r#"{"rsp_cd":"00000","rsp_msg":"거래건수를 초과 (IGW00201)"}"#, "IGW00201"));
+        assert!(!ls_rsp_cd_is(r#"{"rsp_msg":"거래건수를 초과 (IGW00201)"}"#, "IGW00201"));
+        assert!(!ls_rsp_cd_is("IGW00201 plain text", "IGW00201"));
+        assert_eq!(ls_safe_error_summary(r#"{"rsp_cd":"X1","a":"secret"}"#), "rsp_cd=X1");
+        assert_eq!(ls_safe_error_summary("secret html"), "non-success response");
     }
 
 

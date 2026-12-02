@@ -6,13 +6,13 @@ import "github.com/gofiber/fiber/v2"
 // RegisterOverseasStockOrderGenerated wires 6 registry-backed order routes.
 func RegisterOverseasStockOrderGenerated(g fiber.Router, d *Deps) {
 	// 해외주식 미국주간주문 [v1_해외주식-026]
-	g.Post("/daytime-order", brokerProductOrder(d, OverseasStock, "daytime-order", proxyPostTR(d, "/uapi/overseas-stock/v1/trading/daytime-order", TRID{Real: "TTTS6036U", Paper: "TTTS6037U"})))
+	g.Post("/daytime-order", brokerProductOrder(d, OverseasStock, "daytime-order", proxyPostTR(d, "/uapi/overseas-stock/v1/trading/daytime-order", TRID{Real: "TTTS6036U", Paper: ""})))
 
 	// 해외주식 미국주간정정취소 [v1_해외주식-027]
-	g.Post("/daytime-order-rvsecncl", brokerProductOrder(d, OverseasStock, "daytime-order-rvsecncl", proxyPostTR(d, "/uapi/overseas-stock/v1/trading/daytime-order-rvsecncl", TRID{Real: "TTTS6038U", Paper: "VTTS6038U"})))
+	g.Post("/daytime-order-rvsecncl", brokerProductOrder(d, OverseasStock, "daytime-order-rvsecncl", proxyPostTR(d, "/uapi/overseas-stock/v1/trading/daytime-order-rvsecncl", TRID{Real: "TTTS6038U", Paper: ""})))
 
 	// 해외주식 주문 [v1_해외주식-001]
-	g.Post("/order", brokerProductOrder(d, OverseasStock, "order", proxyPostTR(d, "/uapi/overseas-stock/v1/trading/order", TRID{Real: "TTTT1002U", Paper: "TTTS1002U"})))
+	g.Post("/order", brokerProductOrder(d, OverseasStock, "order", proxyPostTR(d, "/uapi/overseas-stock/v1/trading/order", TRID{Real: "TTTT1002U", Paper: "VTTT1002U"})))
 
 	// 해외주식 예약주문접수 [v1_해외주식-002]
 	g.Post("/order-resv", brokerProductOrder(d, OverseasStock, "order-resv", proxyPostTR(d, "/uapi/overseas-stock/v1/trading/order-resv", TRID{Real: "TTTT3014U", Paper: "VTTT3014U"})))
