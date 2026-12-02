@@ -115,6 +115,9 @@ func latestConfirmedKRXTradingDay(ctx context.Context, d *Deps, now time.Time) (
 			// The snapshot validated these as sorted, non-overlapping KRX
 			// windows with emissions. The last window has the latest close.
 			windows := day.BoundaryOverrides.Windows
+			if len(windows) == 0 {
+				return indexCalendarBoundary{}, fmt.Errorf("boundary override schedule unverified: %s", day.Date)
+			}
 			window := windows[len(windows)-1]
 			end, err := boundaryClock(window.End)
 			if err != nil {

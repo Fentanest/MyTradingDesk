@@ -252,7 +252,7 @@ async fn l80_index_minute_window_gap_blocks_watch_bot_entry() {
     let new_start = open + 210 * 60; // 12:30 KST
     let second = l80_index_minute_window(new_start);
     let expected: Vec<_> = second.bars.values().copied().collect();
-    let mut p = Fixture::new(vec![Ok(l80_index_minute_window(open)), Ok(second)]);
+    let mut p = Fixture::new(vec![Ok(l80_index_minute_window(open)), Ok(second.clone()), Ok(second)]);
     r.as_of = DateTime::from_timestamp(open + 102 * 60, 0).unwrap();
     let first = read_for_consumer(root.root(), &r, &mut p, true).await.unwrap();
     assert_eq!(first.bars.len(), 102);
@@ -263,6 +263,14 @@ async fn l80_index_minute_window_gap_blocks_watch_bot_entry() {
     assert!(out.discarded && out.block_new_buy && out.block_additional_entry);
     assert_eq!((out.health, out.reason.as_deref()), (Health::Gap, Some("insufficient_closed_history")));
     assert_eq!(crate::watch_bot::history::entry_health(&out), Err("봉 부족(확보 102봉)".into()));
+
+    let third = read_for_consumer(root.root(), &r, &mut p, true).await.unwrap();
+    assert_eq!(
+        (third.bars.len(), third.health, third.reason.as_deref()),
+        (102, Health::Gap, Some("insufficient_closed_history")),
+    );
+    assert!(third.block_new_buy && third.block_additional_entry);
+    assert_eq!(crate::watch_bot::history::entry_health(&third), Err("봉 부족(확보 102봉)".into()));
 }
 
 #[tokio::test]
@@ -382,7 +390,9 @@ fn analysis_index_keys_use_exact_provider_coordinates() {
     assert!(key.validate().is_err());
     key.axis = "USI".into();
     key.timeframe = "Y".into();
-    assert!(key.validate().is_err()); // t3518 has no annual query.
+    assert!(crate::ls_rest::ls_overseas_index_query("Y").is_none());
+    key.validate().unwrap();
+    assert!(key.consumed_index_year());
 }
 
 #[tokio::test]

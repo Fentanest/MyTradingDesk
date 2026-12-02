@@ -1024,8 +1024,10 @@ async fn read_owned<P: provider::Provider>(
                 && batch.pending_before.is_some() {
                 batch.failure = Some(provider::Failure { health: Health::Unverified, reason: "history_backfill_in_progress" });
             } else if starts_new_segment && !batch.bars.is_empty() {
-                // No old row is verified or merged. Atomically replace only
-                // through the normal save below, without fabricating missing rows.
+                if request.key.timeframe == "1m" {
+                    // The segmented writer merges any parts left on disk.
+                    discard(&path)?;
+                }
                 saved = None;
                 response.display_bars.clear();
                 response.discarded = true;
