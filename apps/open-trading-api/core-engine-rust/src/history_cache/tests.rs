@@ -693,6 +693,125 @@ impl Provider for Fixture {
             .expect("unexpected provider call")
     }
 }
+
+#[tokio::test]
+async fn s1_all_sessions_watch_health_uses_closed_depth_and_provider_state() {
+    let root = FixtureRoot::new();
+    let min_bars = 3;
+    let first = "2026-10-02T13:30:00Z".parse::<DateTime<Utc>>().unwrap().timestamp();
+    let as_of = "2026-10-02T13:33:30Z".parse::<DateTime<Utc>>().unwrap();
+    for (case, closed, pending, failure, health, reason) in [
+        ("GAP", min_bars - 1, false, false, Health::Gap, Some("insufficient_closed_history")),
+        ("READY", min_bars, false, false, Health::Healthy, None),
+        ("PENDING", min_bars, true, false, Health::Unverified, Some("history_backfill_in_progress")),
+        ("FAILED", min_bars, true, true, Health::QueryFailed, Some("provider_query_failed")),
+    ] {
+        for watch_bot in [false, true] {
+            let mut r = request("1m");
+            r.key.market = "us".into();
+            r.key.axis = "NAS".into();
+            r.key.session = "all".into();
+            r.key.symbol = format!("{case}{}", if watch_bot { "WATCH" } else { "SCREEN" });
+            r.from = r.to;
+            r.as_of = as_of;
+            r.min_bars = min_bars;
+            // Keep one forming row so total rows alone cannot authorize entry.
+            let bars = ((min_bars - closed)..=min_bars).map(|i| {
+                let ts = first + i as i64 * 60;
+                (ts, candle(ts, 100.0 + i as f64))
+            }).collect::<BTreeMap<_, _>>();
+            let row_at = as_of - chrono::Duration::seconds(5);
+            let batch = Batch {
+                row_received: bars.keys().map(|ts| (*ts, row_at)).collect(),
+                bars,
+                received_at: Some(as_of),
+                pending_before: pending.then_some(r.to),
+                failure: failure.then(Failure::query),
+                ..Default::default()
+            };
+            let expected_bars = batch.bars.values().copied().collect::<Vec<_>>();
+            let mut p = Fixture::new(vec![Ok(batch.clone()), Ok(batch)]);
+            assert!(!root.path(&r.key).exists());
+            for _ in 0..2 {
+                let result = read_for_consumer(root.root(), &r, &mut p, watch_bot).await.unwrap();
+                assert_eq!(result.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), expected_bars);
+                assert_eq!(result.bars.iter().filter(|b| b.state == PeriodState::Closed).count(), closed);
+                assert_eq!(result.bars.last().unwrap().state, PeriodState::Forming);
+                assert_eq!(result.verified, !pending && !failure);
+                assert!(result.protection_requires_fresh_realtime_quote);
+                if watch_bot {
+                    assert_eq!(result.health, health);
+                    assert_eq!(result.reason.as_deref(), reason);
+                    assert_eq!(result.block_new_buy, health != Health::Healthy);
+                    assert_eq!(result.block_additional_entry, result.block_new_buy);
+                    assert_eq!(result.last_required_closed_ts, Some(first + (min_bars as i64 - 1) * 60));
+                    let receipt = result.latest_received.unwrap();
+                    assert_eq!((receipt.ts, receipt.at), (first + min_bars as i64 * 60, row_at));
+                    assert!(result.bars.iter().all(|b| b.provider_received && b.bar_observed_at == Some(row_at)));
+                } else {
+                    assert_eq!(result.health, if health == Health::Gap { Health::Healthy } else { health });
+                    assert!(result.block_new_buy && result.block_additional_entry);
+                    assert!(result.last_required_closed_ts.is_none());
+                }
+                assert!(segments::load_native(root.root(), &r.key, false).unwrap().is_some());
+                assert!(!root.root.join("history-cache/segments-v2").exists());
+            }
+            assert_eq!(p.requests.len(), 2);
+        }
+    }
+}
+
+#[tokio::test]
+async fn s1_common_http_all_sessions_without_desk_keeps_desk_validation() {
+    use axum::{routing::post, Router};
+    use serde_json::json;
+
+    let root = FixtureRoot::new();
+    let app = Router::new().route("/v2/execute", post(|| async {
+        Json(json!({"status":200,"attempts":1,"result":"success","outcome_unknown":false,"error":null,
+            "headers":{"tr_cont":"N"},"payload":{"rsp_cd":"00000","g3203OutBlock":{"cts_date":""},
+            "g3203OutBlock1":[{"date":"20261002","loctime":"093100","open":100,"high":101,
+                "low":99,"close":100,"exevol":10}]}}))
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let state = Arc::new(crate::state::EngineState {
+        data_root: root.root().into(), gateway_internal_url: gateway.clone(), ..Default::default()
+    });
+    let mut input: control::HttpRequest = serde_json::from_value(json!({
+        "key":{"market":"us","axis":"NAS","symbol":"S1HTTP","timeframe":"1m","adjusted":false,"session":"all"},
+        "from":"2026-10-02","to":"2026-10-02","as_of":"2026-10-02T13:35:00Z","min_bars":3
+    })).unwrap();
+    let Json(result) = provider::TEST_COORDINATOR.scope(
+        crate::ls_coordinator::Client::test_fixture(gateway),
+        Box::pin(api(State(state.clone()), Json(input.clone()))),
+    ).await.unwrap();
+    assert_eq!(result.provider_calls, 1);
+    assert_eq!(result.health, Health::Healthy);
+    assert_eq!(result.bars.len(), 1);
+    assert_eq!(result.bars[0].candle.close, 100.0);
+    assert_eq!(result.key.session, "all");
+    assert!(result.desk_chart_response.is_none());
+    assert!(!root.root.join("history-cache/segments-v2").exists());
+
+    input.key.session = "regular".into();
+    input.desk = Some(crate::ls_overseas_chart::DeskHistoryRequest {
+        days: Some(1), to: Some("20261002".into()), limit: 100, include_today: true, validation: None
+    });
+    let (code, Json(body)) = api(State(state.clone()), Json(input.clone())).await.unwrap_err();
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "desk request requires all sessions");
+
+    input.key.session = "all".into();
+    input.desk.as_mut().unwrap().to = Some("invalid-date".into());
+    let (code, Json(body)) = api(State(state), Json(input)).await.unwrap_err();
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "invalid desk range");
+    server.abort();
+    let _ = server.await;
+}
+
 #[tokio::test]
 async fn overlap_discard_refetch_and_rights_detection() {
     let root = FixtureRoot::new();

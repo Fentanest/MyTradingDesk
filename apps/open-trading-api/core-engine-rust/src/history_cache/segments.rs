@@ -221,14 +221,19 @@ pub(crate) fn pin(root: &str, key: &Key) -> Result<Pin> {
     let ids = protection_ids(root, std::slice::from_ref(key))?
         .into_iter()
         .collect::<Vec<_>>();
+    Ok(pin_ids(root, ids))
+}
+
+// Callers hold STORE before registering the active pin.
+fn pin_ids(root: &str, ids: Vec<String>) -> Pin {
     let mut pins = PINS.lock().unwrap_or_else(|e| e.into_inner());
     for id in &ids {
         *pins.active.entry((root.into(), id.clone())).or_default() += 1;
     }
-    Ok(Pin {
+    Pin {
         root: root.into(),
         ids,
-    })
+    }
 }
 // The job's caller releases this owner when the job stops.
 pub(crate) fn set_job_owner(root: &str, owner: &str, keys: &[Key]) -> Result<()> {
@@ -422,6 +427,9 @@ pub(crate) fn status(root: &str) -> Status {
 }
 fn base(root: &str) -> PathBuf {
     Path::new(root).join("history-cache/segments-v1")
+}
+fn base_v2(root: &str) -> PathBuf {
+    Path::new(root).join("history-cache/segments-v2")
 }
 fn directory(root: &str, key: &Key) -> Result<PathBuf> {
     Ok(base(root).join(key.file_id()?))
@@ -671,17 +679,17 @@ fn load_locked_limit(
     touch: bool,
     limit: Option<usize>,
 ) -> Result<Option<Snapshot>> {
-    load_selected(root, key, touch, limit, None, false)
+    load_selected(root, key, directory(root, key)?, touch, limit, None, false)
 }
 fn load_selected(
     root: &str,
     key: &Key,
+    dir: PathBuf,
     touch: bool,
     limit: Option<usize>,
     range: Option<(NaiveDate, NaiveDate)>,
     edges: bool,
 ) -> Result<Option<Snapshot>> {
-    let dir = directory(root, key)?;
     let read = recoverable_index(root, &dir, key)?;
     let Some(mut index) = read else {
         return Ok(None);
@@ -834,7 +842,7 @@ fn load_window_locked(
     touch: bool,
 ) -> Result<Option<Snapshot>> {
     anyhow::ensure!(from <= to, "invalid cache read range");
-    load_selected(root, key, touch, None, Some((from, to)), false)
+    load_selected(root, key, directory(root, key)?, touch, None, Some((from, to)), false)
 }
 pub(super) fn load_window(
     root: &str,
@@ -855,7 +863,20 @@ pub(super) fn load_window_edges(
 ) -> Result<Option<Snapshot>> {
     anyhow::ensure!(from <= to, "invalid cache read range");
     let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
-    load_selected(root, key, true, None, Some((from, to)), true)
+    load_selected(root, key, directory(root, key)?, true, None, Some((from, to)), true)
+}
+
+// DirectNativeV1 selection is physically isolated from v1 and legacy JSON.
+#[allow(dead_code)] // M1 connects the direct-source reader.
+pub(super) fn load_v2(
+    root: &str,
+    key: &Key,
+    limit: Option<usize>,
+    range: Option<(NaiveDate, NaiveDate)>,
+) -> Result<Option<Snapshot>> {
+    anyhow::ensure!(range.is_none_or(|(from, to)| from <= to), "invalid cache read range");
+    let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    load_selected(root, key, base_v2(root).join(key.file_id()?), true, limit, range, false)
 }
 
 // Query planning needs actual preceding values, not the lifetime minimum in
@@ -956,8 +977,11 @@ fn scan_protected(root: &str, protected: &BTreeSet<String>) -> Result<Vec<Candid
             }
         }
     }
-    if base(root).exists() {
-        for e in std::fs::read_dir(base(root))? {
+    for base in [base(root), base_v2(root)] {
+        if !base.try_exists()? {
+            continue;
+        }
+        for e in std::fs::read_dir(base)? {
             let e = e?;
             if !e.file_type()?.is_dir() {
                 continue;
@@ -1128,6 +1152,34 @@ fn write_with_limit(
     let _pin = pin(root, &r.key)?;
     let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = directory(root, &r.key)?;
+    write_locked(root, r, batch, coverage, limit, dir, true)
+}
+
+#[allow(dead_code)] // M1 activates the first DirectNativeV1 TR write.
+pub(super) fn write_received_v2(
+    root: &str,
+    r: &Request,
+    batch: &provider::Batch,
+    coverage: Option<Coverage>,
+) -> Result<()> {
+    anyhow::ensure!(r.key.timeframe.ends_with('m')
+        && crate::candle_time::minute_ncnt(&r.key.timeframe).is_some(), "native minute source required");
+    let id = r.key.file_id()?;
+    let dir = base_v2(root).join(&id);
+    let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    let _pin = pin_ids(root, vec![id]);
+    write_locked(root, r, batch, coverage, MAX_DISK_BYTES, dir, false)
+}
+
+fn write_locked(
+    root: &str,
+    r: &Request,
+    batch: &provider::Batch,
+    coverage: Option<Coverage>,
+    limit: u64,
+    dir: PathBuf,
+    inherit_legacy: bool,
+) -> Result<()> {
     let mut index = recoverable_index(root, &dir, &r.key)?.unwrap_or(Index {
         format: FORMAT,
         key: r.key.clone(),
@@ -1143,7 +1195,7 @@ fn write_with_limit(
         krx_finality_version: 0,
         header: None,
     });
-    if index.latest_ts.is_none() {
+    if inherit_legacy && index.latest_ts.is_none() {
         let legacy_path = Path::new(root)
             .join("history-cache")
             .join(format!("{}.json", r.key.file_id()?));

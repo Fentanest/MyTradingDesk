@@ -607,6 +607,42 @@ impl Response {
         self.verified = false;
         self
     }
+
+    fn note_latest_received(&mut self, batch: &provider::Batch) {
+        // Use the receipt of the adopted row. Only a provider without any
+        // per-row evidence can use the batch's first-page receipt.
+        if let Some(last) = self.bars.last().filter(|bar| bar.provider_received) {
+            let ts = last.candle.ts;
+            let at = batch.row_received.get(&ts).copied()
+                .or(if batch.row_received.is_empty() { batch.received_at } else { None });
+            self.latest_received = at.map(|at| LatestReceived { ts, at });
+        }
+    }
+
+    fn finish_health(
+        &mut self,
+        min_bars: usize,
+        pending_before: Option<NaiveDate>,
+        failure: Option<&provider::Failure>,
+    ) {
+        self.last_required_closed_ts = self.bars.iter().rev()
+            .find(|bar| bar.state == PeriodState::Closed).map(|bar| bar.candle.ts);
+        let closed_count = self.bars.iter().filter(|bar| bar.state == PeriodState::Closed).count();
+        let (health, reason) = if let Some(failure) = failure {
+            (failure.health, Some(failure.reason))
+        } else if pending_before.is_some() {
+            (Health::Unverified, Some("history_backfill_in_progress"))
+        } else if closed_count < min_bars {
+            (Health::Gap, Some("insufficient_closed_history"))
+        } else {
+            (Health::Healthy, None)
+        };
+        self.health = health;
+        self.reason = reason.map(str::to_owned);
+        self.verified = pending_before.is_none() && failure.is_none();
+        self.block_new_buy = health != Health::Healthy;
+        self.block_additional_entry = self.block_new_buy;
+    }
 }
 pub(crate) fn bar_timing(key: &Key, ts: i64) -> Result<(i64, i64)> {
     let (start, settlement_at) = if key.timeframe.ends_with('m') {
@@ -724,6 +760,14 @@ fn load_report(path:&Path,key:&Key,limit:Option<usize>,range:Option<(NaiveDate,N
   saved.bars=bars.into_values().filter(|c|provider::bar_date(key,c.ts).is_ok_and(|d|(from..=to).contains(&d))||prefix.contains(&c.ts)).collect();
  }
  Ok((saved,missing))
+}
+
+#[allow(dead_code)] // M1 connects this only to the direct-native source.
+fn load_v2_report(root: &str, key: &Key, limit: Option<usize>, range: Option<(NaiveDate, NaiveDate)>)
+    -> Result<CacheLoadReport>
+{
+    Ok(segments::load_v2(root, key, limit, range)?
+        .map_or_else(|| (None, vec![]), |snapshot| (Some(snapshot.saved), snapshot.missing)))
 }
 
 fn load_legacy(path: &Path, key: &Key) -> Result<Option<Saved>> {
@@ -901,9 +945,25 @@ async fn read_owned<P: provider::Provider>(
         let clocks = load_request(&path, request)?.map(|saved| saved.received_at).unwrap_or_default();
         response.bars = bars.into_iter().filter(|c|
             provider::bar_date(&request.key, c.ts).is_ok_and(|d| (request.from..=request.to).contains(&d)))
-            .map(|c| observed_bar_received(request, c, clocks.get(&c.ts).copied())).collect::<Result<_>>()?;
+            .map(|c| {
+                let clock = clocks.get(&c.ts);
+                let mut bar = observed_bar_received(request, c, clock.copied())?;
+                bar.provider_received = watch_bot && batch.bars.get(&c.ts) == Some(&c)
+                    && batch.row_received.get(&c.ts) == clock;
+                Ok(bar)
+            }).collect::<Result<_>>()?;
+        if watch_bot {
+            if response.bars.len() > MAX_BARS {
+                response.bars.drain(..response.bars.len() - MAX_BARS);
+            }
+            response.note_latest_received(&batch);
+            response.finish_health(request.min_bars, batch.pending_before, batch.failure.as_ref());
+        }
         response.observation = batch.observation;
         response.observation_check = check;
+        if watch_bot {
+            return Ok(response);
+        }
         return Ok(if let Some(failure) = batch.failure {
             response.fail(failure.health, failure.reason)
         } else if batch.pending_before.is_some() {
@@ -1168,19 +1228,7 @@ async fn read_owned<P: provider::Provider>(
             response.continuity.push(Continuity { ts: c.ts, state: Health::Healthy });
         }
     }
-    // The newest returned bar's confirmation time is the receipt time of the response
-    // page that carried ITS adopted value. A provider without per-row evidence (KIS:
-    // newest-first walk, batch time = first page) states the batch time; a bar without
-    // any evidence states nothing — no end-of-walk time is made up.
-    if let Some(last) = response.bars.last() {
-        if last.provider_received {
-            let at = batch.row_received.get(&last.candle.ts).copied()
-                .or(if batch.row_received.is_empty() { batch.received_at } else { None });
-            if let Some(at) = at {
-                response.latest_received = Some(LatestReceived { ts: last.candle.ts, at });
-            }
-        }
-    }
+    response.note_latest_received(&batch);
     if watch_bot && request.key.timeframe.ends_with('m') && response.bars.len() > MAX_BARS {
         response.bars.drain(..response.bars.len() - MAX_BARS);
     }
@@ -1191,31 +1239,13 @@ async fn read_owned<P: provider::Provider>(
         } else {
             pending_before
         };
-    response.last_required_closed_ts = response.bars.iter().rev()
-        .find(|b| b.state == PeriodState::Closed).map(|b| b.candle.ts);
-    response.health = Health::Healthy;
-    let closed_count = response.bars.iter().filter(|b| b.state == PeriodState::Closed).count();
-    if closed_count < request.min_bars {
-        response.health = Health::Gap;
-        response.reason = Some("insufficient_closed_history".into());
-    }
-    if pending_before.is_some() {
-        response.health = Health::Unverified;
-        response.reason = Some("history_backfill_in_progress".into());
-    }
-    if let Some(failure) = &batch.failure {
-        response.health = failure.health;
-        response.reason = Some(failure.reason.into());
-    }
-    response.verified = pending_before.is_none() && batch.failure.is_none();
+    response.finish_health(request.min_bars, pending_before, batch.failure.as_ref());
     if !watch_bot && response.verified {
         response.minute_display = batch.minute_display.take();
     }
     if request.key.index() {
         response.display_bars = response.bars.clone();
     }
-    response.block_new_buy = response.health != Health::Healthy;
-    response.block_additional_entry = response.block_new_buy;
     if let Some(mut received) = native_write.filter(|_| batch.failure.is_none() || !batch.bars.is_empty()) {
         received.pending_before = batch.pending_before;
         received.failure = batch.failure.clone();
@@ -1276,8 +1306,8 @@ pub async fn api(
         return Err((StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"authenticated HTTP mode required"}))));
     }
     let mut request=input.request();
-    if request.key.all_sessions() != input.desk.is_some() {
-        return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"desk request required for all sessions"}))));
+    if input.desk.is_some() && !request.key.all_sessions() {
+        return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"desk request requires all sessions"}))));
     }
     if let Some(desk) = input.desk.as_ref() {
         crate::ls_overseas_chart::prepare_history_request(&state, &mut request, desk).map_err(|_| (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"invalid desk range"}))))?;

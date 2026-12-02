@@ -89,6 +89,100 @@ fn sparse_legacy(root: &Root, key: &Key, bytes: u64) -> PathBuf {
 }
 
 #[test]
+fn s1_direct_native_isolated_across_durable_reads_and_shared_budget() {
+    let root = Root::new();
+    let v1 = request("S1");
+    let mut v2 = v1.clone();
+    v2.key.timeframe = "60m".into();
+    let received = batch(1);
+    let bar = *received.bars.values().next().unwrap();
+    let old_bar = Candle::new(bar.ts + 3600, 90., 90., 90., 90., 10.);
+    let old_first = bar.ts - 86400 * 30;
+    let old_mtime = SystemTime::from(v2.as_of + chrono::Duration::days(1));
+    let legacy_path = sparse_legacy(&root, &v2.key, 0);
+    let legacy_bytes = serde_json::to_vec(&Saved {
+        key: v2.key.clone(),
+        bars: vec![old_bar],
+        first_supplied_ts: Some(old_first),
+        pending_before: None,
+        covered_from: None,
+        krx_finality_version: 0,
+        received_at: BTreeMap::new(),
+    }).unwrap();
+    std::fs::write(&legacy_path, &legacy_bytes).unwrap();
+    std::fs::File::open(&legacy_path).unwrap().set_modified(old_mtime).unwrap();
+
+    write_received(&root.0, &v1, &batch(2), None).unwrap();
+    let v1_dir = directory(&root.0, &v1.key).unwrap();
+    let v1_files = || std::fs::read_dir(&v1_dir).unwrap().map(|entry| {
+        let entry = entry.unwrap();
+        (entry.file_name(), std::fs::read(entry.path()).unwrap())
+    }).collect::<BTreeMap<_, _>>();
+    let v1_bytes = v1_files();
+    assert!(!base_v2(&root.0).exists());
+    assert!(load_v2_report(&root.0, &v2.key, None, None).unwrap().0.is_none());
+
+    write_received_v2(&root.0, &v2, &received, None).unwrap();
+    let v2_dir = Path::new(&root.0).join("history-cache/segments-v2").join(v2.key.file_id().unwrap());
+    let index = read_index(&v2_dir, &v2.key).unwrap().unwrap();
+    assert_eq!(index.latest_ts, Some(bar.ts));
+    assert_eq!(index.first_supplied_ts, Some(bar.ts));
+    assert_eq!(index.observed_at, received.received_at);
+    assert_eq!(std::fs::read(&legacy_path).unwrap(), legacy_bytes);
+    assert_eq!(std::fs::metadata(&legacy_path).unwrap().modified().unwrap(), old_mtime);
+    assert_eq!(v1_files(), v1_bytes);
+    assert!(!directory(&root.0, &v2.key).unwrap().exists());
+
+    STATUS.lock().unwrap().remove(&root.0);
+    for (limit, range) in [(None, None), (Some(1), None), (None, Some((v2.from, v2.to)))] {
+        let (saved, missing) = load_v2_report(&root.0, &v2.key, limit, range).unwrap();
+        assert_eq!(saved.unwrap().bars, vec![bar]);
+        assert!(missing.is_empty());
+    }
+    let outside = v2.from.pred_opt().unwrap();
+    assert!(load_v2_report(&root.0, &v2.key, None, Some((outside, outside)))
+        .unwrap().0.unwrap().bars.is_empty());
+    assert_eq!(load_native(&root.0, &v1.key, false).unwrap().unwrap().saved.bars,
+        batch(2).bars.into_values().collect::<Vec<_>>());
+    {
+        let _store = STORE.lock().unwrap();
+        let legacy = load_legacy_locked(&legacy_path, &v2.key).unwrap().unwrap();
+        assert_eq!(legacy.bars, vec![old_bar]);
+        assert_eq!(legacy.first_supplied_ts, Some(old_first));
+    }
+
+    let view = "view:s1:minute";
+    attach_view_owner(&root.0, view, 1, std::slice::from_ref(&v1.key)).unwrap();
+    set_job_owner(&root.0, "s1-direct", std::slice::from_ref(&v2.key)).unwrap();
+    let padding = v2_dir.join("sparse-budget-fixture");
+    std::fs::File::create(padding).unwrap().set_len(MAX_DISK_BYTES).unwrap();
+    let corrupt_path = index_at(&v2_dir);
+    std::fs::write(&corrupt_path, b"{garbage").unwrap();
+    assert!(load_v2_report(&root.0, &v2.key, None, None).unwrap().0.is_none());
+    let stats = attach_view_owner(&root.0, view, 1, std::slice::from_ref(&v1.key)).unwrap().status;
+    assert_eq!(stats.limit_bytes, 4 * 1024 * 1024 * 1024);
+    let v1_size = v1_bytes.values().map(|b| b.len() as u64).sum::<u64>();
+    assert!(stats.quarantined_bytes > MAX_DISK_BYTES);
+    assert_eq!(stats.protected_bytes, v1_size + legacy_bytes.len() as u64 + stats.quarantined_bytes);
+    assert_eq!(stats.used_bytes, stats.protected_bytes);
+    assert!(stats.protected_overflow && stats.budget_overflow);
+    assert!(v1_dir.exists() && v2_dir.exists() && legacy_path.exists());
+
+    set_job_owner(&root.0, "s1-direct", &[]).unwrap();
+    let stats = status(&root.0);
+    assert!(!stats.protected_overflow && !stats.budget_overflow);
+    assert_eq!(stats.quarantined_bytes, 0);
+    assert_eq!(stats.protected_bytes, v1_size);
+    assert_eq!(stats.used_bytes, v1_size + legacy_bytes.len() as u64);
+    assert!(stats.issues.iter().any(|i| i.path == corrupt_path.to_string_lossy()
+        && i.kind == "evicted_index"));
+    assert!(!v2_dir.exists());
+    assert_eq!(std::fs::read(&legacy_path).unwrap(), legacy_bytes);
+    assert_eq!(v1_files(), v1_bytes);
+    assert_eq!(detach_view_owner(&root.0, view, 1).unwrap().status.protected_bytes, 0);
+}
+
+#[test]
 fn pin_and_owners_protect_only_the_resolved_source_and_existing_kr_legacy() {
     let root = Root::new();
     let now = Utc::now();
