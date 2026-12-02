@@ -85,16 +85,16 @@ test("KR orderbook named hb/axis/orderbook/tick events, flush and cleanup", () =
     );
     const first = NamedEventSource.instances[0];
     assert.match(first.url, /orderbook-stream\?codes=005930&market=NX/);
-    assert.deepEqual([...first.events.keys()].sort(), ["auction", "axis", "hb", "orderbook", "tick"]);
+    assert.deepEqual([...first.events.keys()].sort(), ["auction", "axis", "hb", "orderbook", "snapshot", "subscription", "tick"]);
     first.emit("hb", {});
     first.emit("axis", { market: "NX" });
-    first.emit("tick", { code: "005930", strength: 127 });
-    first.emit("orderbook", { stock_code: "005930", ask_prices: [101], ask_volumes: [2], bid_prices: [99], bid_volumes: [3], recv_ts: 1 });
+    first.emit("tick", { code: "005930", feed_mode: "nxt", strength: 127 });
+    first.emit("orderbook", { stock_code: "005930", axis: "nxt", ask_prices: [101], ask_volumes: [2], bid_prices: [99], bid_volumes: [3], recv_ts: 1 });
     assert.equal(alive, 4);
     assert.equal(books.length, 0);
     env.run(200);
     assert.deepEqual(books, [{ price: 101, strength: 127 }]);
-    first.emit("orderbook", { stock_code: "005930", ask_prices: [102], ask_volumes: [2], bid_prices: [98], bid_volumes: [3] });
+    first.emit("orderbook", { stock_code: "005930", axis: "nxt", ask_prices: [102], ask_volumes: [2], bid_prices: [98], bid_volumes: [3] });
     first.failClosed();
     assert.match(down[0], /보조 조회/); // 단절 즉시 보조 경로를 깨운다.
     assert.match(down.at(-1)!, /거절됨/); // CLOSED의 확정 거절 사유도 유지한다.
@@ -130,7 +130,7 @@ test("U10 actual KR stream keeps auction independent and clears on first reconne
     source.emit("axis", { bus_venue: "unified", requested_venue: "krx", tick_serving: false, capabilities: ["auction_indication_v1"] });
     source.emit("auction", row);
     assert.deepEqual(rows.at(-1), row);
-    source.emit("orderbook", { stock_code: "005930", ask_prices: [72500], ask_volumes: [0], bid_prices: [72400], bid_volumes: [1] });
+    source.emit("orderbook", { stock_code: "005930", axis: "krx", ask_prices: [72500], ask_volumes: [0], bid_prices: [72400], bid_volumes: [1] });
     env.run(200);
     assert.equal(books.length, 1);
     assert.deepEqual(rows.at(-1), row);
@@ -140,4 +140,56 @@ test("U10 actual KR stream keeps auction independent and clears on first reconne
     assert.equal(rows.at(-1), null);
     close!();
   } finally { close?.(); env.restore(); }
+});
+
+test("RT3 quote SSE delivers same-ms trades once in seq order, with separate snapshot and states", async () => {
+  const { createQuoteOnlyStore } = await import("./useQuoteOnlyStream");
+  const env = installSseEnvironment();
+  const state = { subscription_state: "demand_overflow", data_state: "last_known_absent" } as const;
+  const store = createQuoteOnlyStore();
+  const key = "kr:J:open:2026-12-02:005930";
+  store.reset(key);
+  const tape: number[] = [], displayOnly: number[] = [];
+  let notifications = 0;
+  store.subscribe(() => { notifications++; });
+  let close: (() => void) | undefined;
+  try {
+    for (const [session, feed_mode] of [["J", "krx"], ["NX", "nxt"], ["UN", "unified"]] as const) {
+      close?.();
+      close = krDeskLiveAdapter.openQuoteStream!({
+        code: "005930", codes: ["005930", "000660"], session, timeframe: "1m",
+        deskDemand: { tabId: "synthetic-trade", selectedCode: "005930", sidebarCodes: ["000660"] },
+      }, frames => { frames.forEach(frame => tape.push(frame.price)); },
+      error => assert.fail(error), frames => { frames.forEach(frame => displayOnly.push(frame.price)); },
+      states => store.applyStates(states, key));
+      const source = NamedEventSource.instances.at(-1)!;
+      const q = new URL(source.url).searchParams;
+      assert.deepEqual([q.get("market"), q.get("tab_id"), q.get("selected_code"), q.get("sidebar_codes")],
+        [session, "synthetic-trade", "005930", "000660"]);
+      source.emit("axis", { states: { "005930": state } });
+      source.emit("subscription", { states: { "005930": state } });
+      assert.deepEqual(store.getSnapshot().states?.["005930"], state);
+      assert.equal(notifications, 1);
+      const quote = { code: "005930", feed_mode, trade_volume: 1, date: "20261202", trade_time: "100000",
+        tz: "Asia/Seoul", business_date: "20261202", market_cls_code: "2", krx_regular_window: true, recv_ts: 1234 };
+      source.emit("snapshot", { code: quote.code, ...state, quote: { ...quote, price: 90 } });
+      env.run(200);
+      assert.deepEqual(tape, []);
+      source.onmessage?.({ data: JSON.stringify({ ...quote, seq: 1, price: 100 }) } as MessageEvent);
+      source.onmessage?.({ data: JSON.stringify({ ...quote, seq: 2, price: 101 }) } as MessageEvent);
+      source.emit("tick", { ...quote, seq: 2, price: 999 });
+      env.run(200);
+      assert.deepEqual(tape, [100, 101]);
+      assert.deepEqual(displayOnly, [90]);
+      close();
+      source.emit("tick", { ...quote, seq: 3, price: 999 });
+      env.run(200);
+      assert.deepEqual(tape, [100, 101]);
+      tape.length = 0;
+      displayOnly.length = 0;
+    }
+  } finally {
+    close?.();
+    env.restore();
+  }
 });

@@ -8,6 +8,7 @@ package marketdata
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 
 // Quote is a normalized latest-snapshot for one symbol (from md:last:{code}).
 type Quote struct {
+	Source      string  `json:"-"`
 	Code        string  `json:"code"`
 	Market      string  `json:"market"`
 	FeedMode    string  `json:"feed_mode,omitempty"`
@@ -28,12 +30,14 @@ type Quote struct {
 	TradeVolume float64 `json:"trade_volume"`
 	AccVolume   float64 `json:"acc_volume"`
 	// Turnover is absent on frames without a value field (US GSC); nil, not 0.
-	Turnover  *float64 `json:"turnover"`
-	Open      float64  `json:"open"`
-	High      float64  `json:"high"`
-	Low       float64  `json:"low"`
-	TradeTime string   `json:"trade_time,omitempty"`
-	Session   string   `json:"session"`
+	Turnover      *float64 `json:"turnover"`
+	Open          float64  `json:"open"`
+	High          float64  `json:"high"`
+	Low           float64  `json:"low"`
+	BusinessDate  string   `json:"business_date,omitempty"`
+	MarketClsCode string   `json:"market_cls_code,omitempty"`
+	TradeTime     string   `json:"trade_time,omitempty"`
+	Session       string   `json:"session"`
 	// SessionCode 는 기계 판정용 세션 코드다(국장: regular|nxt_after…, 미장:
 	// daytime|premarket|regular|after|closed). Session 은 화면용 한글 라벨이라
 	// 문자열 비교로 세션을 가르면 라벨 문구 하나에 로직이 깨진다.
@@ -157,6 +161,9 @@ func ParseSnapshot(code string, h map[string]string) Quote {
 	q.Open = atof(h["open"])
 	q.High = atof(h["high"])
 	q.Low = atof(h["low"])
+	q.Source = h["source"]
+	q.BusinessDate = h["business_date"]
+	q.MarketClsCode = h["market_cls_code"]
 	q.TradeTime = h["trade_time"]
 	q.Session = h["session"]
 	q.SessionCode = strings.TrimSpace(h["session_code"])
@@ -286,11 +293,15 @@ func ParseOrderbook(code string, h map[string]string) Orderbook {
 			}
 		}
 	}
+	verifiedAxis := strings.TrimSpace(h["verified_axis"])
 	legacyAxes := !hasAxes && (source == "" || source == "ls" || source == "kis")
 	ob.perAxis = map[string]axisBook{}
 	for _, axis := range []string{"krx", "nxt", "unified"} {
-		// Domestic KIS H0UNASP0 supplies only the unified orderbook.
-		if (source == "kis" && axis != "unified") || (!legacyAxes && !declaredAxes[axis]) {
+		// Legacy KIS frames only carried the unified book. Native frames
+		// also require the writer-verified axis and the declared axes list.
+		if (verifiedAxis != "" && axis != verifiedAxis) ||
+			(source == "kis" && verifiedAxis == "" && axis != "unified") ||
+			(!declaredAxes[axis] && (!legacyAxes || verifiedAxis != "")) {
 			continue
 		}
 		var book axisBook
@@ -475,32 +486,36 @@ func currentEntryRow(fields map[string]string, today string) bool {
 // VI is a normalized 변동성완화장치(VI) snapshot for one symbol and axis
 // (md:vi:active).
 type VI struct {
-	Code       string `json:"code"`
-	Market     string `json:"market"`
-	Axis       string `json:"axis"` // krx | nxt | unified (KIS TR axis)
-	Active     bool   `json:"active"`
-	Kind       string `json:"kind"`        // 정적 | 동적 | 정적&동적
-	ViGubun    string `json:"vi_gubun"`    // raw 0/1/2/3
-	TrgPrice   string `json:"trg_price"`   // VI발동가
-	StaticRef  string `json:"static_ref"`  // 정적VI기준가
-	DynamicRef string `json:"dynamic_ref"` // 동적VI기준가
-	Time       string `json:"time"`
-	RecvTs     int64  `json:"recv_ts"`
+	BusinessDate   string `json:"business_date,omitempty"`
+	KisExchClsCode string `json:"kis_exch_cls_code,omitempty"`
+	Code           string `json:"code"`
+	Market         string `json:"market"`
+	Axis           string `json:"axis"` // krx | nxt | unified (KIS TR axis)
+	Active         bool   `json:"active"`
+	Kind           string `json:"kind"`        // 정적 | 동적 | 정적&동적
+	ViGubun        string `json:"vi_gubun"`    // raw 0/1/2/3
+	TrgPrice       string `json:"trg_price"`   // VI발동가
+	StaticRef      string `json:"static_ref"`  // 정적VI기준가
+	DynamicRef     string `json:"dynamic_ref"` // 동적VI기준가
+	Time           string `json:"time"`
+	RecvTs         int64  `json:"recv_ts"`
 }
 
 func parseVI(code string, m map[string]string) VI {
 	v := VI{
-		Code:       code,
-		Market:     m["market"],
-		Axis:       m["axis"],
-		Active:     strings.TrimSpace(m["active"]) == "true",
-		Kind:       m["vi_kind"],
-		ViGubun:    m["vi_gubun"],
-		TrgPrice:   m["trg_price"],
-		StaticRef:  m["static_ref"],
-		DynamicRef: m["dynamic_ref"],
-		Time:       m["vi_time"],
-		RecvTs:     atoiSafe(m["recv_ts"]),
+		BusinessDate:   m["business_date"],
+		KisExchClsCode: m["kis_exch_cls_code"],
+		Code:           code,
+		Market:         m["market"],
+		Axis:           m["axis"],
+		Active:         strings.TrimSpace(m["active"]) == "true",
+		Kind:           m["vi_kind"],
+		ViGubun:        m["vi_gubun"],
+		TrgPrice:       m["trg_price"],
+		StaticRef:      m["static_ref"],
+		DynamicRef:     m["dynamic_ref"],
+		Time:           m["vi_time"],
+		RecvTs:         atoiSafe(m["recv_ts"]),
 	}
 	return v
 }
@@ -532,6 +547,7 @@ func (c *Client) ActiveVIs(ctx context.Context) ([]VI, error) {
 // market -> JSON). Sidecar/Circuit are "on"/"off"/"" (not yet received). Jstatus
 // is the raw KIS MKOP_CLS_CODE (ls-market-feed applyKISMarketCode).
 type MarketStatus struct {
+	BusinessDate  string `json:"business_date,omitempty"`
 	Source        string `json:"source"`
 	Axis          string `json:"axis"`
 	TemporaryHalt string `json:"temporary_halt"`
@@ -560,16 +576,21 @@ func (c *Client) MarketStatuses(ctx context.Context) ([]MarketStatus, error) {
 		if market == "" {
 			market = field
 		}
-		out = append(out, MarketStatus{
-			Market: market,
-			Source: f["source"], Axis: f["axis"], TemporaryHalt: f["temporary_halt"],
-			Jstatus: f["jstatus"],
-			Sidecar: f["sidecar"],
-			Circuit: f["circuit"],
-			RecvTs:  atoiSafe(f["recv_ts"]),
-		})
+		out = append(out, parseMarketStatus(market, f))
 	}
 	return out, nil
+}
+
+func parseMarketStatus(market string, f map[string]string) MarketStatus {
+	return MarketStatus{
+		BusinessDate: f["business_date"],
+		Market:       market,
+		Source:       f["source"], Axis: f["axis"], TemporaryHalt: f["temporary_halt"],
+		Jstatus: f["jstatus"],
+		Sidecar: f["sidecar"],
+		Circuit: f["circuit"],
+		RecvTs:  atoiSafe(f["recv_ts"]),
+	}
 }
 
 // TickStream subscribes to the per-symbol tick channels (md:tick:{code}) for the
@@ -578,37 +599,12 @@ func (c *Client) MarketStatuses(ctx context.Context) ([]MarketStatus, error) {
 // path consumers use instead of polling md:last. The returned channel is closed when
 // ctx is cancelled or cleanup is called.
 func (c *Client) TickStream(ctx context.Context, codes []string) (<-chan Quote, func()) {
-	channels := make([]string, len(codes))
-	for i, code := range codes {
-		channels[i] = "md:tick:" + code
-	}
-	sub := c.rdb.Subscribe(ctx, channels...)
-	out := make(chan Quote, 256)
-	go func() {
-		defer close(out)
-		ch := sub.Channel()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case msg, ok := <-ch:
-				if !ok {
-					return
-				}
-				code := strings.TrimPrefix(msg.Channel, "md:tick:")
-				var fields map[string]string
-				if err := json.Unmarshal([]byte(msg.Payload), &fields); err != nil {
-					continue
-				}
-				select {
-				case out <- ParseSnapshot(code, fields):
-				case <-ctx.Done():
-					return
-				}
-			}
-		}
-	}()
-	return out, func() { _ = sub.Close() }
+	out, stop, _ := c.SubscribeLegacyTicks(ctx, codes)
+	return out, stop
+}
+
+func (c *Client) SubscribeLegacyTicks(ctx context.Context, codes []string) (<-chan Quote, func(), error) {
+	return subscribeSnapshots(ctx, c, legacyTopics(codes, "md:tick:"), ParseSnapshot)
 }
 
 // MinuteBoundaryStream relays a wake-up from the existing candle boundary
@@ -648,35 +644,180 @@ func (c *Client) MinuteBoundaryStream(ctx context.Context) (<-chan int64, func()
 // consumers use instead of polling md:orderbook — the 호가창 stays realtime without a
 // poll loop. The returned channel is closed when ctx is cancelled or cleanup is called.
 func (c *Client) OrderbookStream(ctx context.Context, codes []string) (<-chan Orderbook, func()) {
-	channels := make([]string, len(codes))
-	for i, code := range codes {
-		channels[i] = "md:obtick:" + code
+	out, stop, _ := c.SubscribeLegacyOrderbooks(ctx, codes)
+	return out, stop
+}
+
+func (c *Client) SubscribeLegacyOrderbooks(ctx context.Context, codes []string) (<-chan Orderbook, func(), error) {
+	return subscribeSnapshots(ctx, c, legacyTopics(codes, "md:obtick:"), ParseOrderbook)
+}
+
+// RealtimeBusStatus reads the marker and the current authority incarnation
+// in one Redis transaction. A legacy HSET leaves the marker fields behind.
+func (c *Client) RealtimeBusStatus(ctx context.Context) (map[string]string, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	pipe := c.rdb.TxPipeline()
+	status := pipe.HGetAll(ctx, "md:feed:status")
+	incarnation := pipe.Get(ctx, "md:writer-authority:incarnation")
+	if _, err := pipe.Exec(ctx); err != nil && err != redis.Nil {
+		return nil, "", err
 	}
+	return status.Val(), incarnation.Val(), nil
+}
+
+func BusContractV2Active(status map[string]string, incarnation string) bool {
+	return status["bus_contract_version"] == "2" &&
+		incarnation != "" && status["bus_contract_v2_incarnation"] == incarnation &&
+		status["bus_contract_v2_observed_at_unix_ms"] != "" &&
+		status["bus_contract_v2_observed_at_unix_ms"] == status["observed_at_unix_ms"]
+}
+
+func coordinateHashes[T any](ctx context.Context, c *Client, coords []RealtimeCoordinate,
+	keyFor func(RealtimeCoordinate) (string, error), parse func(RealtimeCoordinate, map[string]string) T,
+) (map[RealtimeCoordinate]T, error) {
+	pipe := c.rdb.Pipeline()
+	cmds := make(map[RealtimeCoordinate]*redis.MapStringStringCmd, len(coords))
+	for _, coord := range coords {
+		key, err := keyFor(coord)
+		if err != nil {
+			return nil, err
+		}
+		cmds[coord] = pipe.HGetAll(ctx, key)
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		return nil, err
+	}
+	out := make(map[RealtimeCoordinate]T, len(cmds))
+	for coord, cmd := range cmds {
+		out[coord] = parse(coord, cmd.Val())
+	}
+	return out, nil
+}
+
+func coordinateQuote(coord RealtimeCoordinate, fields map[string]string) Quote {
+	verified := fields["verified_axis"]
+	if (verified != "" && verified != coord.FeedAxis) ||
+		(coord.Market == "kr" && fields["feed_mode"] != coord.FeedAxis) {
+		return Quote{Code: coord.Symbol}
+	}
+	return ParseSnapshot(coord.Symbol, fields)
+}
+
+func coordinateOrderbook(coord RealtimeCoordinate, fields map[string]string) Orderbook {
+	book := ParseOrderbook(coord.Symbol, fields)
+	if verified := fields["verified_axis"]; verified != "" && verified != coord.FeedAxis {
+		return Orderbook{Code: coord.Symbol}
+	}
+	if coord.Market == "kr" && book.Present {
+		if view, ok := book.AxisView(coord.FeedAxis); ok {
+			// A coordinate series carries only its native book, even if a
+			// historical unified hash additionally holds split quantities.
+			view.Axes = []string{coord.FeedAxis}
+			view.perAxis = map[string]axisBook{coord.FeedAxis: book.perAxis[coord.FeedAxis]}
+			return view
+		}
+		return Orderbook{Code: coord.Symbol, Axis: coord.FeedAxis}
+	}
+	return book
+}
+
+func (c *Client) BatchQuotesByCoordinate(ctx context.Context, coords []RealtimeCoordinate) (map[RealtimeCoordinate]Quote, error) {
+	return coordinateHashes(ctx, c, coords, RealtimeCoordinate.LastKey, coordinateQuote)
+}
+
+func (c *Client) BatchOrderbooksByCoordinate(ctx context.Context, coords []RealtimeCoordinate) (map[RealtimeCoordinate]Orderbook, error) {
+	return coordinateHashes(ctx, c, coords, RealtimeCoordinate.OrderbookKey, coordinateOrderbook)
+}
+
+func (c *Client) BatchCandlesByCoordinate(ctx context.Context, coords []RealtimeCoordinate) (map[RealtimeCoordinate][]MinuteBar, error) {
+	// Same bound as the existing candle batch policy and feed retention.
+	out := make(map[RealtimeCoordinate][]MinuteBar, len(coords))
+	for _, result := range c.BatchCandlesBounded(ctx, coords, 1560) {
+		switch result.Status {
+		case CandleBatchOK, CandleBatchEmpty:
+			out[result.Coordinate] = result.Bars
+		default:
+			return nil, fmt.Errorf("realtime candles %s: %s", result.Code, result.Status)
+		}
+	}
+	return out, nil
+}
+
+func legacyTopics(codes []string, prefix string) map[string]string {
+	topics := make(map[string]string, len(codes))
+	for _, code := range codes {
+		topics[prefix+code] = code
+	}
+	return topics
+}
+
+func subscribeSnapshots[K, T any](ctx context.Context, c *Client, topics map[string]K,
+	parse func(K, map[string]string) T,
+) (<-chan T, func(), error) {
+	if len(topics) == 0 {
+		return nil, func() {}, nil
+	}
+	channels := make([]string, 0, len(topics))
+	for topic := range topics {
+		channels = append(channels, topic)
+	}
+	ctx, cancel := context.WithCancel(ctx)
 	sub := c.rdb.Subscribe(ctx, channels...)
-	out := make(chan Orderbook, 64)
+	stop := func() { cancel(); _ = sub.Close() }
+	out := make(chan T)
+	// Wait for every acknowledgement before allowing the caller to read a
+	// snapshot. Reading synchronously also avoids the library channel's
+	// timed message drop under backpressure.
+	for range channels {
+		reply, err := sub.ReceiveTimeout(ctx, 2*time.Second)
+		ack, ok := reply.(*redis.Subscription)
+		if err != nil || !ok || ack.Kind != "subscribe" {
+			stop()
+			close(out)
+			if err == nil {
+				err = fmt.Errorf("unexpected Redis SUBSCRIBE reply %T", reply)
+			}
+			return out, func() {}, err
+		}
+	}
 	go func() {
 		defer close(out)
-		ch := sub.Channel()
+		defer stop()
 		for {
+			msg, err := sub.ReceiveMessage(ctx)
+			if err != nil {
+				return
+			}
+			key, ok := topics[msg.Channel]
+			var fields map[string]string
+			if !ok || json.Unmarshal([]byte(msg.Payload), &fields) != nil {
+				continue
+			}
 			select {
+			case out <- parse(key, fields):
 			case <-ctx.Done():
 				return
-			case msg, ok := <-ch:
-				if !ok {
-					return
-				}
-				code := strings.TrimPrefix(msg.Channel, "md:obtick:")
-				var fields map[string]string
-				if err := json.Unmarshal([]byte(msg.Payload), &fields); err != nil {
-					continue
-				}
-				select {
-				case out <- ParseOrderbook(code, fields):
-				case <-ctx.Done():
-					return
-				}
 			}
 		}
 	}()
-	return out, func() { _ = sub.Close() }
+	return out, stop, nil
+}
+
+func coordinateTopics(coords []RealtimeCoordinate, keyFor func(RealtimeCoordinate) (string, error)) map[string]RealtimeCoordinate {
+	topics := make(map[string]RealtimeCoordinate, len(coords))
+	for _, coord := range coords {
+		if key, err := keyFor(coord); err == nil {
+			topics[key] = coord
+		}
+	}
+	return topics
+}
+
+func (c *Client) TickStreamByCoordinates(ctx context.Context, coords []RealtimeCoordinate) (<-chan Quote, func(), error) {
+	return subscribeSnapshots(ctx, c, coordinateTopics(coords, RealtimeCoordinate.TickChannel), coordinateQuote)
+}
+
+func (c *Client) OrderbookStreamByCoordinates(ctx context.Context, coords []RealtimeCoordinate) (<-chan Orderbook, func(), error) {
+	return subscribeSnapshots(ctx, c, coordinateTopics(coords, RealtimeCoordinate.OrderbookTickChannel), coordinateOrderbook)
 }

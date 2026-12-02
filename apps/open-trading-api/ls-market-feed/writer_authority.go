@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -63,7 +64,7 @@ const (
 	WriterCommitUnknown        WriterCommitOutcome = "commit_unknown"
 )
 
-// WriterSink is the complete identity of one physical trade output. Listing
+// WriterSink records the provenance of one physical output. Listing
 // exchange and feed axis are kept separate: a unified KRX/NXT feed can carry a
 // KOSPI listing, while a US GSC registration carries its actual listing venue.
 type WriterSink struct {
@@ -81,11 +82,13 @@ func (s WriterSink) valid() bool {
 		s.Symbol != "" && s.FeedAxis != "" && s.TR != "" && s.Channel != ""
 }
 
-// key is readable, collision-free JSON rather than a hash. That makes an
-// operator able to identify a retired field without a reverse lookup table.
+func (s WriterSink) coordinate() marketdata.RealtimeCoordinate {
+	return marketdata.RealtimeCoordinate{Market: s.Market, ListingExchange: s.ListingExchange, Symbol: s.Symbol, FeedAxis: s.FeedAxis}
+}
+
 func (s WriterSink) key() string {
-	raw, _ := json.Marshal(s)
-	return string(raw)
+	id, _ := s.coordinate().Identity()
+	return id + ":" + s.Channel
 }
 
 type WriterReceipt struct {
@@ -846,7 +849,7 @@ type writerOwnerBinding struct {
 
 func writerSinkFor(symbol Symbol, sub Sub, mode string) WriterSink {
 	market := "kr"
-	axis := mode
+	axis := registrationAxis(sub.TrCd, symbol.Market)
 	if isOverseasMarket(symbol.Market) {
 		market = "us"
 		axis = symbol.Market
@@ -855,9 +858,13 @@ func writerSinkFor(symbol Symbol, sub Sub, mode string) WriterSink {
 	if isKISTR(sub.TrCd) {
 		provider = providerKIS
 	}
+	channel := "trade"
+	if quoteTRs[sub.TrCd] {
+		channel = "orderbook"
+	}
 	return WriterSink{
 		Provider: provider, Market: market, ListingExchange: symbol.Market,
-		Symbol: symbol.Shcode, FeedAxis: axis, TR: sub.TrCd, Channel: "trade",
+		Symbol: symbol.Shcode, FeedAxis: axis, TR: sub.TrCd, Channel: channel,
 	}
 }
 
@@ -876,15 +883,25 @@ func newWriterGeneration(ctx context.Context, authority *WriterAuthority, shard 
 		sink WriterSink
 	}
 	items := make([]pending, 0)
-	for _, sub := range shard.registrations() {
-		if !tradeTRs[sub.TrCd] {
-			continue
+	if shard.handoffs != nil {
+		shard.symbolsMu.RLock()
+		for _, reg := range shard.planned {
+			if writerTR(reg.Sub.TrCd) {
+				items = append(items, pending{sub: reg.Sub, sink: writerSinkFor(reg.Symbol, reg.Sub, shard.mode)})
+			}
 		}
-		symbols := shard.symbolsForRegistration(sub)
-		if len(symbols) != 1 {
-			return nil, fmt.Errorf("trade registration identity is ambiguous: tr=%s key=%q candidates=%d", sub.TrCd, sub.TrKey, len(symbols))
+		shard.symbolsMu.RUnlock()
+	} else {
+		for _, sub := range shard.registrations() {
+			if !writerTR(sub.TrCd) {
+				continue
+			}
+			symbols := shard.symbolsForRegistration(sub)
+			if len(symbols) != 1 {
+				return nil, fmt.Errorf("registration identity is ambiguous: tr=%s key=%q candidates=%d", sub.TrCd, sub.TrKey, len(symbols))
+			}
+			items = append(items, pending{sub: sub, sink: writerSinkFor(symbols[0], sub, shard.mode)})
 		}
-		items = append(items, pending{sub: sub, sink: writerSinkFor(symbols[0], sub, shard.mode)})
 	}
 	sinks := make([]WriterSink, len(items))
 	for i := range items {
@@ -903,8 +920,8 @@ func newWriterGeneration(ctx context.Context, authority *WriterAuthority, shard 
 	return generation, nil
 }
 
-func (g *writerGeneration) ensureRegistration(shard *Shard, sub Sub) (WriterReceipt, error) {
-	if g == nil || !tradeTRs[sub.TrCd] {
+func (g *writerGeneration) ensureRegistration(shard *Shard, sub Sub, symbols ...Symbol) (WriterReceipt, error) {
+	if g == nil || !writerTR(sub.TrCd) {
 		return WriterReceipt{}, nil
 	}
 	g.mu.RLock()
@@ -913,7 +930,9 @@ func (g *writerGeneration) ensureRegistration(shard *Shard, sub Sub) (WriterRece
 	if ok {
 		return receipt, nil
 	}
-	symbols := shard.symbolsForRegistration(sub)
+	if len(symbols) == 0 {
+		symbols = shard.symbolsForRegistration(sub)
+	}
 	if len(symbols) != 1 {
 		return WriterReceipt{}, fmt.Errorf("trade registration identity is ambiguous: tr=%s key=%q candidates=%d", sub.TrCd, sub.TrKey, len(symbols))
 	}
@@ -936,7 +955,7 @@ func (g *writerGeneration) ensureRegistration(shard *Shard, sub Sub) (WriterRece
 }
 
 func (g *writerGeneration) bindRegistration(sub Sub, binding writerOwnerBinding) error {
-	if g == nil || !tradeTRs[sub.TrCd] {
+	if g == nil || !writerTR(sub.TrCd) {
 		return nil
 	}
 	g.mu.RLock()
@@ -954,6 +973,10 @@ func (g *writerGeneration) find(trCd, trKey, symbol string, activeOnly bool) (Wr
 	}
 	g.mu.RLock()
 	defer g.mu.RUnlock()
+	return g.findLocked(trCd, trKey, symbol, activeOnly)
+}
+
+func (g *writerGeneration) findLocked(trCd, trKey, symbol string, activeOnly bool) (WriterReceipt, bool) {
 	var found WriterReceipt
 	for sub, receipt := range g.receipts {
 		if sub.TrCd != trCd {
@@ -961,7 +984,7 @@ func (g *writerGeneration) find(trCd, trKey, symbol string, activeOnly bool) (Wr
 		}
 		keyMatches := trKey != "" && strings.TrimSpace(sub.TrKey) == strings.TrimSpace(trKey)
 		symbolMatches := symbol != "" && receipt.Sink.Symbol == symbol
-		if !keyMatches && !symbolMatches {
+		if (trKey != "" && !keyMatches) || (symbol != "" && !symbolMatches) || (trKey == "" && symbol == "") {
 			continue
 		}
 		if activeOnly && !g.active[receipt.Token] {
@@ -976,16 +999,16 @@ func (g *writerGeneration) find(trCd, trKey, symbol string, activeOnly bool) (Wr
 }
 
 func (g *writerGeneration) activate(ctx context.Context, trCd, trKey, symbol string) (WriterReceipt, error) {
-	receipt, ok := g.find(trCd, trKey, symbol, false)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	receipt, ok := g.findLocked(trCd, trKey, symbol, false)
 	if !ok {
 		return WriterReceipt{}, errors.New("authority receipt not found for ACK")
 	}
 	if err := g.authority.Activate(ctx, receipt); err != nil {
 		return WriterReceipt{}, err
 	}
-	g.mu.Lock()
 	g.active[receipt.Token] = true
-	g.mu.Unlock()
 	return receipt, nil
 }
 
@@ -993,60 +1016,50 @@ func (g *writerGeneration) activate(ctx context.Context, trCd, trKey, symbol str
 // while the socket keeps running: an active receipt is retired in Redis (and its
 // symbol's capture marked as a gap), a never-activated one is invalidated. The
 // receipt leaves this generation, so a late frame cannot find or re-activate it.
-func (g *writerGeneration) retireRegistration(ctx context.Context, bus *RedisBus, sub Sub, gapAt time.Time) {
-	if g == nil || !tradeTRs[sub.TrCd] {
-		return
+func (g *writerGeneration) retireRegistration(ctx context.Context, bus *RedisBus, sub Sub, gapAt time.Time) bool {
+	if g == nil || !writerTR(sub.TrCd) {
+		return true
 	}
 	g.mu.Lock()
+	defer g.mu.Unlock()
 	receipt, ok := g.receipts[sub]
-	active := ok && g.active[receipt.Token]
-	if ok {
-		delete(g.receipts, sub)
-		delete(g.active, receipt.Token)
-	}
-	g.mu.Unlock()
 	if !ok {
-		return
+		return true
 	}
-	if active {
-		g.retireOwner(ctx, bus, receipt)
-		return
+	if g.active[receipt.Token] {
+		if !g.retireOwner(ctx, bus, receipt) {
+			return false
+		}
+	} else {
+		g.authority.InvalidateOwner(receipt)
 	}
-	g.authority.InvalidateOwner(receipt)
+	delete(g.receipts, sub)
+	delete(g.active, receipt.Token)
+	return true
 }
 
-func (g *writerGeneration) retireAll(ctx context.Context, bus *RedisBus, gapAt time.Time) {
-	if g == nil {
-		return
-	}
+func (g *writerGeneration) retireAll(ctx context.Context, bus *RedisBus, gapAt time.Time) bool {
 	g.mu.RLock()
-	receipts := make([]WriterReceipt, 0, len(g.receipts))
-	active := make(map[string]bool, len(g.active))
-	for _, receipt := range g.receipts {
-		receipts = append(receipts, receipt)
-		active[receipt.Token] = g.active[receipt.Token]
+	subs := make([]Sub, 0, len(g.receipts))
+	for sub := range g.receipts {
+		subs = append(subs, sub)
 	}
 	g.mu.RUnlock()
-	for _, receipt := range receipts {
-		if active[receipt.Token] {
-			g.retireOwner(ctx, bus, receipt)
-		} else {
-			g.authority.InvalidateOwner(receipt)
+	ok := true
+	for _, sub := range subs {
+		if !g.retireRegistration(ctx, bus, sub, gapAt) {
+			ok = false
 		}
 	}
-	g.mu.Lock()
-	for _, receipt := range receipts {
-		delete(g.active, receipt.Token)
-	}
-	g.mu.Unlock()
+	return ok
 }
 
-func (g *writerGeneration) retireOwner(ctx context.Context, bus *RedisBus, receipt WriterReceipt) {
+func (g *writerGeneration) retireOwner(ctx context.Context, bus *RedisBus, receipt WriterReceipt) bool {
 	var roller *MinuteRoller
-	if bus != nil {
+	if bus != nil && receipt.Sink.Channel == "trade" {
 		roller = bus.roller
 	}
-	g.authority.retire(ctx, receipt, roller)
+	return g.authority.retire(ctx, receipt, roller)
 }
 
 func (a *WriterAuthority) InvalidateOwner(receipt WriterReceipt) {
@@ -1150,6 +1163,11 @@ func (a *WriterAuthority) Activate(ctx context.Context, receipt WriterReceipt) e
 		a.recordActivation(receipt, WriterAuthorityUnavailable)
 		return errWriterAuthorityUnavailable
 	}
+	for _, record := range a.ledger.Records {
+		if record.Token == receipt.Token && record.RetiredAt != "" {
+			return errWriterRetired
+		}
+	}
 	result, err := activateWriterTokenScript.Run(activateCtx, a.rdb,
 		[]string{writerAuthorityRedisRoot, writerAuthorityRedisActive, writerAuthorityRedisIncarnation},
 		receipt.Namespace, receipt.Sink.key(), receipt.Token, a.incarnation).Result()
@@ -1195,8 +1213,9 @@ if activeType ~= 'none' and activeType ~= 'hash' then return {'authority_unavail
 if incarnationType ~= 'string' then return {'authority_unavailable', incarnationType} end
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then return {'rejected_retired', 'epoch'} end
 if redis.call('GET', KEYS[3]) ~= ARGV[4] then return {'rejected_retired', 'incarnation'} end
-if redis.call('HGET', KEYS[2], ARGV[2]) ~= ARGV[3] then return {'rejected_retired', 'token'} end
-redis.call('HDEL', KEYS[2], ARGV[2])
+local current = redis.call('HGET', KEYS[2], ARGV[2])
+if current and current ~= ARGV[3] then return {'rejected_retired', 'token'} end
+if current then redis.call('HDEL', KEYS[2], ARGV[2]) end
 return {'accepted', ARGV[3]}
 `)
 

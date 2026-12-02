@@ -70,7 +70,11 @@ type demandState struct {
 }
 
 func (f *Feed) loadDemandInputs() demandInputs {
-	bot := f.currentBotDemand()
+	return f.readDemandInputs(false)
+}
+
+func (f *Feed) readDemandInputs(multiAxis bool) demandInputs {
+	bot := f.currentBotDemand(multiAxis)
 	return demandInputs{
 		watchDomestic: LoadDomesticWatchlistCodes(f.cfg.WatchlistRoot),
 		watchOverseas: LoadOverseasWatchlistSymbols(f.cfg.WatchlistRoot),
@@ -87,12 +91,16 @@ func (f *Feed) loadDemandInputs() demandInputs {
 // demand (a valid empty `symbols: []` included, which is the only way the bot's
 // subscriptions are released); a file that cannot be trusted leaves the last
 // valid demand in force and is reported as unavailable.
-func (f *Feed) currentBotDemand() botDemand {
+func (f *Feed) currentBotDemand(multiAxis bool) botDemand {
 	demand, err := ReadBotDemand(f.cfg.BotDemandPath)
 	f.demand.mu.Lock()
 	defer f.demand.mu.Unlock()
 	if err == nil {
-		served, unserved := demand.servedBy(f.cfg.FeedMode)
+		served := demand
+		var unserved []demandRow
+		if !multiAxis {
+			served, unserved = demand.servedBy(f.cfg.FeedMode)
+		}
 		f.demand.lastBot = served
 		f.demand.unserved = unserved
 		f.demand.botError = ""
@@ -147,7 +155,10 @@ func (f *Feed) recordDemandPlan(lookup demandLookup, in demandInputs, plan deman
 	f.demand.overflow.Store(int64(len(plan.Overflow)))
 	f.demand.mu.Lock()
 	f.demand.overflowIDs = append([]string(nil), plan.Overflow...)
-	f.demand.overflowTuples = overflowTupleList(in, plan.Overflow)
+	f.demand.overflowTuples = plan.OverflowTuples
+	if plan.OverflowTuples == nil {
+		f.demand.overflowTuples = overflowTupleList(in, plan.Overflow)
+	}
 	f.demand.mu.Unlock()
 	f.storeUnknown(plan, lookup)
 	f.demand.pendingRemovals.Store(0)
@@ -238,6 +249,9 @@ func (f *Feed) applyDemandChange(in demandInputs) (added, pending, removals int)
 	shards := f.symbolShards()
 	if len(shards) == 0 {
 		return 0, 0, 0
+	}
+	if shards[0].handoffs != nil {
+		return f.applyRealtimeDemand(shards, in)
 	}
 	f.demand.mu.Lock()
 	lookup := f.demand.lookup
@@ -390,6 +404,9 @@ func (f *Feed) applyDemandChange(in demandInputs) (added, pending, removals int)
 // KIS 1) to desks without a live-bot book. KIS trades keep their assignment;
 // excess domestic desk books use LS's existing reserved slots.
 func (f *Feed) applyDeskOrderbookDemand(demand map[string]time.Time) {
+	if shards := f.getShards(); len(shards) > 0 && shards[0].handoffs != nil {
+		return // desk demand is part of the physical plan
+	}
 	shards := f.symbolShards()
 	remaining := make(map[string]time.Time, len(demand))
 	for id, until := range demand {
@@ -499,42 +516,95 @@ func (f *Feed) applyKISOrderKeyYield(ctx context.Context, wanted bool) {
 // assignment file.
 func (f *Feed) watchlistTicker(ctx context.Context) {
 	interval := time.Duration(f.cfg.WatchlistPollSec) * time.Second
-	if interval < 5*time.Second {
-		interval = 5 * time.Second
+	if interval < time.Second {
+		interval = time.Second
 	}
-	t := time.NewTicker(interval)
+	t := time.NewTicker(time.Second)
 	defer t.Stop()
+	var desk deskDemandCache
+	var in demandInputs
+	var nextRead time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
-		}
-		if f.cfg.AuctionIndication {
-			demand := loadAuctionDemand(filepath.Join(filepath.Dir(f.cfg.DeskDemandPath), "desk-auction-demand.json"), time.Now())
-			for _, shard := range f.getShards() {
-				if shard != nil {
-					shard.setAuctionDemand(demand)
+		case now := <-t.C:
+			if !now.Before(nextRead) {
+				if f.cfg.AuctionIndication {
+					auction := loadAuctionDemand(filepath.Join(filepath.Dir(f.cfg.DeskDemandPath), "desk-auction-demand.json"), now)
+					for _, shard := range f.getShards() {
+						if shard != nil {
+							shard.setAuctionDemand(auction)
+						}
+					}
 				}
+				f.applyKISDaytime(now)
+				if f.cfg.FillBudgetMode != "f2" {
+					f.applyKISOrderKeyYield(ctx, LoadKISOrderKeyWanted(f.cfg.BotDemandPath))
+				}
+				in = f.readDemandInputs(true)
+				nextRead = now.Add(interval)
+			}
+			in.desk, in.leases = desk.update(f.cfg.DeskDemandPath, now)
+			in.activeAxes = activeDemandAxes(f.sessionState())
+			next := in.signature()
+			if current, _ := f.demand.signature.Load().(string); next != current {
+				f.rebuildMu.Lock()
+				if !f.stopping && len(f.getShards()) > 0 {
+					added, pending, removed := f.applyDemandChange(in)
+					f.demand.signature.Store(next)
+					log.Printf("demand plan changed: %d added, %d released, %d over budget", added, removed, pending)
+				}
+				f.rebuildMu.Unlock()
 			}
 		}
-		f.applyKISDaytime(time.Now())
-		if f.cfg.FillBudgetMode != "f2" {
-			f.applyKISOrderKeyYield(ctx, LoadKISOrderKeyWanted(f.cfg.BotDemandPath))
-		}
-		in := f.loadDemandInputs()
-		next := in.signature()
-		current, _ := f.demand.signature.Load().(string)
-		if next == current {
-			f.applyDeskOrderbookDemand(in.desk)
-			continue
-		}
-		added, pending, removals := f.applyDemandChange(in)
-		f.applyDeskOrderbookDemand(in.desk)
-		f.demand.signature.Store(next)
-		log.Printf("demand changed; %d symbol(s) registered incrementally, %d over the session budgets, %d no longer demanded, %d pinned elsewhere (removals and moves apply at next reconnect; socket reconnects=0)",
-			added, pending, removals, f.demand.pendingMoves.Load())
 	}
+}
+
+func activeDemandAxes(state SessionState) []string {
+	var axes []string
+	if state.KrxPhase != "" && state.KrxPhase != KrxClosed {
+		axes = append(axes, "krx")
+	}
+	if state.NxtPhase != "" && state.NxtPhase != NxtClosed {
+		axes = append(axes, "nxt")
+	}
+	if len(axes) != 0 {
+		axes = append(axes, "unified")
+	}
+	return axes
+}
+
+func (f *Feed) applyRealtimeDemand(shards []*Shard, in demandInputs) (added, pending, removed int) {
+	f.demand.mu.Lock()
+	lookup, system, keys := f.demand.lookup, f.demand.systemRegistrations, f.demand.keys
+	f.demand.mu.Unlock()
+	specs := make([]sessionSpec, 0, len(shards))
+	in.previousLive = make(map[[5]string]int)
+	for _, shard := range shards {
+		spec := sessionSpec{Key: shard.keyID, Provider: shard.provider, Budget: shard.subscriptionBudget()}
+		priority := 1
+		if shard.isKIS() {
+			spec.Reserved = kisSafetySlots + kisOrderNoticeSlots
+			priority = 2
+		}
+		specs = append(specs, spec)
+		shard.symbolsMu.RLock()
+		for _, reg := range shard.planned {
+			if reg.Demand.Tier == tierLiveRequired {
+				in.previousLive[reg.Demand.registrationKey()] = priority
+			}
+		}
+		shard.symbolsMu.RUnlock()
+	}
+	plan := planRealtimeRegistrations(lookup, in, shards[0].kinds, shards[0].mode, system, specs)
+	for i, shard := range shards {
+		a, r := shard.setPlannedRegistrations(plan.Sessions[i])
+		added += a
+		removed += r
+	}
+	f.recordDemandPlan(lookup, in, plan, system, keys, specs)
+	return added, len(plan.OverflowTuples), removed
 }
 
 type feedKeySymbol struct {
@@ -620,7 +690,7 @@ func (f *Feed) keyReports() []feedKeyReport {
 		reports = append(reports, feedKeyReport{feedKeyStatus: key})
 	}
 	for _, shard := range f.getShards() {
-		if shard == nil {
+		if shard == nil || (shard.handoffs != nil && !shard.system && !shard.connected.Load() && shard.symbolCount() == 0 && !shard.isKIS()) {
 			continue
 		}
 		at, ok := index[shard.keyID]
@@ -657,19 +727,16 @@ func (f *Feed) keyReports() []feedKeyReport {
 				session.TradeSlots++
 			case quoteTRs[sub.TrCd]:
 				session.OrderbookSlots++
-				orderbooks[strings.TrimSpace(sub.TrKey)] = true
+				for _, symbol := range shard.symbolsForRegistration(sub) {
+					orderbooks[symbolSubscriptionIdentity(symbol)] = true
+				}
 			default:
 				session.MarketSlots++
 			}
 		}
 		for _, symbol := range shard.symbolSnapshot() {
 			id := symbolIdentityKey(symbol)
-			hasBook := false
-			for _, sub := range shard.subscriptionsFor(symbol) {
-				if quoteTRs[sub.TrCd] {
-					hasBook = true
-				}
-			}
+			hasBook := orderbooks[symbolSubscriptionIdentity(symbol)]
 			session.Symbols = append(session.Symbols, feedKeySymbol{
 				ID: id, Code: symbol.Shcode, Name: symbol.Name, Market: symbol.Market,
 				Orderbook: hasBook, Bot: bot[id], Live: in.botLive[id], Pinned: in.pins[id],
@@ -696,6 +763,11 @@ func (f *Feed) demandStatus() map[string]string {
 		Tuple  demandTuple `json:"tuple"`
 	}
 	unservedList := []unservedReport{}
+	for _, tuple := range f.demand.overflowTuples {
+		if tuple.Channel == "vi" {
+			unservedList = append(unservedList, unservedReport{Reason: "registration_capacity_unavailable", Tuple: tuple})
+		}
+	}
 	for _, row := range f.demand.unserved {
 		unservedList = append(unservedList, unservedReport{Reason: reasonSessionAxisUnavailable, Tuple: row.Tuple})
 	}
@@ -703,7 +775,7 @@ func (f *Feed) demandStatus() map[string]string {
 	switch {
 	case botError != "":
 		botState = "unavailable"
-	case len(unservedList) > 0:
+	case len(f.demand.unserved) > 0:
 		botState = reasonSessionAxisUnavailable
 		botError = fmt.Sprintf("%d required tuple(s) read an axis the feed (%s) does not carry", len(unservedList), f.cfg.FeedMode)
 	}

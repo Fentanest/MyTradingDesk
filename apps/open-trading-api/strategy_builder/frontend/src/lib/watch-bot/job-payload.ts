@@ -196,6 +196,7 @@ export function buildWatchBotJobRequest({
     slippage_rate_pct: userRate(values.slippageRatePct),
     dry_run: kind === "dry-run",
     auto_sell: values.autoSell,
+    block_buy_on_market_halt: values.blockBuyOnMarketHalt,
     enabled,
     cooldown_seconds: values.cooldownSeconds,
     entry_allowed_after_hhmm: values.entryAllowedAfterHhmm || null,

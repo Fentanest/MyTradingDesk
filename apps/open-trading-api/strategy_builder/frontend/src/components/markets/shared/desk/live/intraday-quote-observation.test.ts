@@ -2,6 +2,7 @@ import "@/test-support/network-isolation";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chooseDisplayedQuote,chartQuoteObservation,displayedQuoteSourceLabel} from './quote-display-time';
+import {chooseDeskDisplayedQuote} from '../useDeskController';
 import {preferQuoteObservation} from './quote-observation';
 import {toLastKnownQuoteSnapshot} from './stream';
 import {createQuoteOnlyStore} from './useQuoteOnlyStream';
@@ -24,12 +25,15 @@ test('the selected fresh chart observation owns price, rate and clock, inside it
   assert.doesNotMatch(label,/19:57|09:15/);assert.equal(selected.ts,0);
  }
 });
-test('a stalled axis falls back to the actual fresh integrated trade with one honest source label',()=>{
- const native=live();const q=chartQuoteObservation(chart('J','2026-11-12T00:15:10Z'),'D','000660','J',native)!;
- const selected=chooseDisplayedQuote(native,undefined,'kr','J',60000,q,now)!;
- assert.equal(selected.price,1285000);assert.equal(selected.axis,'UN');
- const label=displayedQuoteSourceLabel(selected,undefined,'kr','J')!;assert.match(label,/통합 체결/);assert.match(label,/10:51:02/);assert.doesNotMatch(label,/일봉|19:57|09:15/);
- const placeholder=chart('J');placeholder.candles![0].volume=0;assert.equal(chartQuoteObservation(placeholder,'D','000660','J',native),null);
+test('a stalled KRX axis retains its own actual observation despite a fresh integrated trade',()=>{
+ const integrated=live();
+ const native=chartQuoteObservation(chart('J','2026-11-12T00:15:10Z'),'D','000660','J')!;
+ const selected=chooseDeskDisplayedQuote(integrated,undefined,'kr','J',60000,native,now)!;
+ assert.equal(selected.price,1284000);assert.equal(selected.axis,'J');
+ const label=displayedQuoteSourceLabel(selected,undefined,'kr','J')!;
+ assert.match(label,/09:15:10/);assert.doesNotMatch(label,/통합 체결|10:51:02/);
+ const placeholder=chart('J');placeholder.candles![0].volume=0;
+ assert.equal(chartQuoteObservation(placeholder,'D','000660','J',native),null);
 });
 test('the common source cadence boundary is inclusive and a 09:15 source that stopped acquiring loses',()=>{
  for(const [axis,other] of [['J','UN'],['premarket','regular']] as const){
@@ -41,13 +45,13 @@ test('the common source cadence boundary is inclusive and a 09:15 source that st
  }
 });
 
-test('display fallback never replaces the event owner or promotes a chart observation into an order tick',t=>{
+test('integrated observations are excluded from the KRX display and event owner',t=>{
  t.mock.method(Date,'now',()=>now);
  const store=createQuoteOnlyStore(),key='kr:J:open:2026-11-12:000660';store.reset(key,60000);
  const stale={...live(),axis:'J' as const,price:1271000,quotedAt:null,source:'minute_close',basisStart:Date.parse('2026-11-12T00:15:00Z'),basisEnd:Date.parse('2026-11-12T00:18:00Z')};
  store.applySnapshots([stale],'J','open',key);store.applySnapshots([live()],'J','open',key);
  assert.equal(store.getSnapshot().byCode['000660'].price,1271000);
- assert.equal(store.getSnapshot().displayByCode!['000660'].price,1285000);
+ assert.equal(store.getSnapshot().displayByCode!['000660'].price,1271000);
  const native=toKrQuoteFrame({code:'000660',price:1285000,feed_mode:'unified',date:'20261112',trade_time:'105102',tz:'Asia/Seoul',recv_ts:now})!;
  store.apply([native],'J','open',now);
  assert.equal(store.getSnapshot().byCode['000660'].price,1271000);

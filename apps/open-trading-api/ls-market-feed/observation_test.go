@@ -258,6 +258,7 @@ func TestObservationFactsSeparateSentReceivedPersisted(t *testing.T) {
 		quote := s.PrepareRegistration(0, gen, Sub{"UH1", "U005930   "}, "unified", []Symbol{sym})[0]
 		s.MarkWriteStarted([]observationRef{trade, quote})
 		shard := NewShard(0, Config{Subscribe: []string{"trade", "quote"}, FeedMode: "unified"}, "fixture", []Symbol{sym}, bus, func() string { return "본장" }, false)
+		shard.quotes.setLive(symbolIdentityKey(sym), true)
 		ack := map[string]any{"header": map[string]string{"tr_cd": "US3", "rsp_cd": "00000"}}
 		observationDeliver(t, shard, gen, ack, observationFixture(t, "UH1").Response)
 		tr := observationRecordCopy(t, s, trade)

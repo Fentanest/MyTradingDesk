@@ -90,6 +90,8 @@ struct DemandTuple {
     confirmed_listing: Option<String>,
     symbol: String,
     market_session: Option<String>,
+    #[serde(default)]
+    channel: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -142,6 +144,7 @@ impl FeedContinuity {
     fn capture(&self, coordinate: &MinuteCoordinate, at: DateTime<Utc>) -> Option<(&Registration, &Generation)> {
         if self.facts.observed_at_unix_ms > at.timestamp_millis() || self.unavailable.iter().any(|tuple| {
             tuple.market == coordinate.market && tuple.symbol == coordinate.symbol
+                && tuple.channel.as_deref().is_none_or(|ch| ch.eq_ignore_ascii_case("trade"))
                 && tuple.confirmed_listing.as_deref().is_none_or(|v| v == coordinate.listing)
                 && tuple.market_session.as_deref().is_none_or(|v| v.eq_ignore_ascii_case(&coordinate.session))
         }) {

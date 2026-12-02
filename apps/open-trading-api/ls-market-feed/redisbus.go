@@ -235,6 +235,11 @@ func normalizeTrade(shcode, market string, body map[string]any, sess sessionStam
 			snap[f.out] = v
 		}
 	}
+	if date, present := body["BSOP_DATE"]; present && !overseas {
+		snap["business_date"] = toStr(date)
+		snap["date"] = toStr(date)
+		snap["market_cls_code"] = toStr(body["MARKET_CLS_CODE"])
+	}
 	if overseas {
 		// LS 해외 체결(GSC)은 현지 쌍(ovsdate/trdtm → date/trade_time)과 한국 쌍을
 		// **함께** 준다. 한국 쌍은 KST 라 서머타임이 없어 절대 시각 환산이 무조건
@@ -635,7 +640,7 @@ func providerClearedFields(snap map[string]string) []string {
 	if snap["source"] == providerKIS {
 		return []string{"turnover", "last_trade_venue"}
 	}
-	return []string{"source"}
+	return []string{"source", "business_date", "market_cls_code"}
 }
 
 func (b *RedisBus) publishTickObserved(ctx context.Context, snap map[string]string, owner observationRef) error {
@@ -682,56 +687,81 @@ func (b *RedisBus) publishTickObserved(ctx context.Context, snap map[string]stri
 	return err
 }
 
-var authorizedTickCommitScript = redis.NewScript(`
+// Both channels use the same incarnation and coordinate-owner checks.
+const authorizedSnapshotLua = `
 local rootType = redis.call('TYPE', KEYS[1]).ok
 local activeType = redis.call('TYPE', KEYS[2]).ok
-local lastType = redis.call('TYPE', KEYS[3]).ok
 local incarnationType = redis.call('TYPE', KEYS[5]).ok
 if rootType ~= 'string' then return {'authority_unavailable', rootType} end
 if activeType ~= 'none' and activeType ~= 'hash' then return {'authority_unavailable', activeType} end
-if lastType ~= 'none' and lastType ~= 'hash' then return {'authority_unavailable', lastType} end
 if incarnationType ~= 'string' then return {'authority_unavailable', incarnationType} end
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then return {'rejected_retired', 'epoch'} end
 if redis.call('GET', KEYS[5]) ~= ARGV[7] then return {'rejected_retired', 'incarnation'} end
 if redis.call('HGET', KEYS[2], ARGV[2]) ~= ARGV[3] then return {'rejected_retired', 'token'} end
 local fieldCount = tonumber(ARGV[6])
 local fields = {}
-for i = 1, fieldCount * 2 do fields[i] = ARGV[7 + i] end
-redis.call('HSET', KEYS[3], unpack(fields))
-local clearAt = 8 + fieldCount * 2
+for i = 1, fieldCount * 2 do fields[i] = ARGV[8 + i] end
+local clearAt = 9 + fieldCount * 2
 local clearCount = tonumber(ARGV[clearAt]) or 0
-if clearCount > 0 then
-  local clears = {}
-  for i = 1, clearCount do clears[i] = ARGV[clearAt + i] end
-  redis.call('HDEL', KEYS[3], unpack(clears))
+local clears = {}
+for i = 1, clearCount do clears[i] = ARGV[clearAt + i] end
+local function validate(key)
+  local kind = redis.call('TYPE', key).ok
+  return ARGV[8] == 'orderbook' or kind == 'none' or kind == 'hash'
 end
-redis.call('EXPIRE', KEYS[3], tonumber(ARGV[4]))
-redis.call('PUBLISH', KEYS[4], ARGV[5])
+if not validate(KEYS[3]) or (KEYS[6] and not validate(KEYS[6])) then
+  return {'authority_unavailable', 'snapshot_type'}
+end
+local function commit(key, topic)
+  if ARGV[8] == 'orderbook' then redis.call('DEL', key) end
+  redis.call('HSET', key, unpack(fields))
+  if clearCount > 0 then redis.call('HDEL', key, unpack(clears)) end
+  redis.call('EXPIRE', key, tonumber(ARGV[4]))
+  redis.call('PUBLISH', topic, ARGV[5])
+end
+commit(KEYS[3], KEYS[4])
+if KEYS[6] then commit(KEYS[6], KEYS[7]) end
 return {'accepted', ARGV[3]}
-`)
+`
+
+var authorizedTickCommitScript = redis.NewScript(authorizedSnapshotLua)
+var authorizedOrderbookCommitScript = authorizedTickCommitScript
 
 // publishTickAuthorized is the sole production trade ingress. Active-token
 // validation, latest-snapshot mutation and the per-symbol fan-out happen in one Redis
 // script. A transport error is commit_unknown and is never replayed.
-func (b *RedisBus) publishTickAuthorized(ctx context.Context, snap map[string]string, owner observationRef, receipt WriterReceipt) (WriterCommitOutcome, error) {
+func (b *RedisBus) publishTickAuthorized(ctx context.Context, snap map[string]string, owner observationRef, receipt WriterReceipt, observe ...func() observationRef) (WriterCommitOutcome, error) {
+	return b.publishSnapshotAuthorized(ctx, snap, owner, receipt, "trade", observe...)
+}
+
+func (b *RedisBus) publishOrderbookAuthorized(ctx context.Context, snap map[string]string, receipt WriterReceipt, observe ...func() observationRef) (WriterCommitOutcome, error) {
+	return b.publishSnapshotAuthorized(ctx, snap, observationRef{}, receipt, "orderbook", observe...)
+}
+
+func (b *RedisBus) publishSnapshotAuthorized(ctx context.Context, snap map[string]string, owner observationRef, receipt WriterReceipt, channel string, observe ...func() observationRef) (WriterCommitOutcome, error) {
 	if b == nil || b.authority == nil || !receipt.valid() {
 		return WriterAuthorityUnavailable, errWriterAuthorityUnavailable
 	}
 	shcode := snap["shcode"]
 	market := snap["market"]
 	tickAt, tickAtOK := frameInstantKST(snap["kor_date"], snap["kor_time"])
+	if !tickAtOK && receipt.Sink.Market == "kr" {
+		tickAt, tickAtOK = frameInstantKST(snap["date"], snap["trade_time"])
+	}
 	if !tickAtOK {
 		tickAt = time.Now()
 	}
 	bucketTS := minuteTsKST(tickAt)
-	if shcode == "" || market == "" || shcode != receipt.Sink.Symbol {
-		b.authority.RecordTickFailure(receipt, bucketTS, WriterAuthorityUnavailable)
+	coordinate := receipt.Sink.coordinate()
+	if _, err := coordinate.Identity(); err != nil || shcode != receipt.Sink.Symbol || market != receipt.Sink.ListingExchange ||
+		channel != receipt.Sink.Channel || (snap["verified_axis"] != "" && snap["verified_axis"] != coordinate.FeedAxis) {
+		b.recordSnapshotFailure(receipt, bucketTS, WriterAuthorityUnavailable)
 		return WriterAuthorityUnavailable, writerCommitError(WriterAuthorityUnavailable, "snapshot/sink identity mismatch")
 	}
 	payload := snapshotJSON(snap)
 	fields := make([]any, 0, 7+len(snap)*2)
 	fields = append(fields, receipt.Namespace, receipt.Sink.key(), receipt.Token,
-		int64(snapshotKeyTTL/time.Second), payload, len(snap), b.authority.incarnation)
+		int64(snapshotKeyTTL/time.Second), payload, len(snap), b.authority.incarnation, channel)
 	keys := make([]string, 0, len(snap))
 	for key := range snap {
 		keys = append(keys, key)
@@ -740,7 +770,10 @@ func (b *RedisBus) publishTickAuthorized(ctx context.Context, snap map[string]st
 	for _, key := range keys {
 		fields = append(fields, key, snap[key])
 	}
-	clears := providerClearedFields(snap)
+	var clears []string
+	if channel == "trade" {
+		clears = providerClearedFields(snap)
+	}
 	fields = append(fields, len(clears))
 	for _, field := range clears {
 		fields = append(fields, field)
@@ -749,26 +782,39 @@ func (b *RedisBus) publishTickAuthorized(ctx context.Context, snap map[string]st
 	b.authority.transition.RLock()
 	defer b.authority.transition.RUnlock()
 	if !b.authority.Ready() || receipt.Namespace != b.authority.ledger.Namespace {
-		b.authority.RecordTickFailure(receipt, bucketTS, WriterAuthorityUnavailable)
+		b.recordSnapshotFailure(receipt, bucketTS, WriterAuthorityUnavailable)
 		return WriterAuthorityUnavailable, errWriterAuthorityUnavailable
 	}
 	// Use the authority's no-retry client. A timeout after Exec is
 	// commit_unknown; replaying here could publish the same trade twice.
-	result, err := authorizedTickCommitScript.Run(ctx, b.authority.rdb,
-		[]string{writerAuthorityRedisRoot, writerAuthorityRedisActive, lastKey(shcode), tickChannel(shcode), writerAuthorityRedisIncarnation},
+	dataKey, _ := coordinate.LastKey()
+	topic, _ := coordinate.TickChannel()
+	legacyKey, legacyTopic := lastKey(shcode), tickChannel(shcode)
+	script := authorizedTickCommitScript
+	if channel == "orderbook" {
+		dataKey, _ = coordinate.OrderbookKey()
+		topic, _ = coordinate.OrderbookTickChannel()
+		legacyKey, legacyTopic = orderbookKey(shcode), obChannel(shcode)
+		script = authorizedOrderbookCommitScript
+	}
+	redisKeys := []string{writerAuthorityRedisRoot, writerAuthorityRedisActive, dataKey, topic, writerAuthorityRedisIncarnation}
+	if b.IsDefaultRealtimeCoordinate(coordinate) {
+		redisKeys = append(redisKeys, legacyKey, legacyTopic)
+	}
+	result, err := script.Run(ctx, b.authority.rdb, redisKeys,
 		fields...).Result()
 	if err != nil {
 		b.authority.ready.Store(false)
 		if b.observations != nil {
 			b.observations.MarkPipeline(false)
 		}
-		b.authority.RecordTickFailure(receipt, bucketTS, WriterCommitUnknown)
+		b.recordSnapshotFailure(receipt, bucketTS, WriterCommitUnknown)
 		return WriterCommitUnknown, writerCommitError(WriterCommitUnknown, err.Error())
 	}
 	status, detail, ok := parseAuthorityPair(result)
 	if !ok {
 		b.authority.ready.Store(false)
-		b.authority.RecordTickFailure(receipt, bucketTS, WriterCommitUnknown)
+		b.recordSnapshotFailure(receipt, bucketTS, WriterCommitUnknown)
 		return WriterCommitUnknown, writerCommitError(WriterCommitUnknown, "malformed Redis result")
 	}
 	outcome := WriterCommitOutcome(status)
@@ -776,13 +822,16 @@ func (b *RedisBus) publishTickAuthorized(ctx context.Context, snap map[string]st
 		if outcome == WriterAuthorityUnavailable {
 			b.authority.ready.Store(false)
 		}
-		b.authority.RecordTickFailure(receipt, bucketTS, outcome)
+		b.recordSnapshotFailure(receipt, bucketTS, outcome)
 		return outcome, writerCommitError(outcome, detail)
 	}
 	if detail != receipt.Token {
 		b.authority.ready.Store(false)
-		b.authority.RecordTickFailure(receipt, bucketTS, WriterCommitUnknown)
+		b.recordSnapshotFailure(receipt, bucketTS, WriterCommitUnknown)
 		return WriterCommitUnknown, writerCommitError(WriterCommitUnknown, "token readback mismatch")
+	}
+	if len(observe) != 0 {
+		owner = observe[0]()
 	}
 	// Persist only the accepted owner. Retired/unknown commits above must
 	// never replace the last durable observation.
@@ -794,11 +843,17 @@ func (b *RedisBus) publishTickAuthorized(ctx context.Context, snap map[string]st
 	if b.observations != nil {
 		b.observations.MarkPipeline(true)
 	}
-	if b.roller != nil {
+	if channel == "trade" && b.roller != nil {
 		observedAt := snapshotObservedAt(snap)
 		b.roller.observeWithAuthorityAt(ctx, shcode, atofFeed(snap["price"]), atofFeed(snap["trade_volume"]), tickAt, observedAt, snap["session_code"], owner, receipt)
 	}
 	return WriterAccepted, nil
+}
+
+func (b *RedisBus) recordSnapshotFailure(receipt WriterReceipt, bucket int64, outcome WriterCommitOutcome) {
+	if receipt.Sink.Channel == "trade" {
+		b.authority.RecordTickFailure(receipt, bucket, outcome)
+	}
 }
 
 // snapshotObservedAt returns the receive instant stamped by normalizeTrade.
@@ -836,6 +891,9 @@ func (b *RedisBus) PublishSubscriptionStatus(ctx context.Context, event map[stri
 
 // PublishOrderbook writes the latest 10-level orderbook snapshot and fans it out.
 func (b *RedisBus) PublishOrderbook(ctx context.Context, snap map[string]string) error {
+	if b.authority != nil {
+		return errWriterAuthorityUnavailable
+	}
 	shcode := strings.TrimSpace(snap["shcode"])
 	if shcode == "" {
 		return fmt.Errorf("orderbook snapshot requires a shcode")
@@ -853,13 +911,30 @@ func (b *RedisBus) PublishOrderbook(ctx context.Context, snap map[string]string)
 	pipe.Expire(ctx, key, snapshotKeyTTL)
 	pipe.Publish(ctx, obChannel(shcode), snapshotJSON(snap))
 	_, err := pipe.Exec(ctx)
-	if b.lastKnown != nil {
+	if err == nil && b.lastKnown != nil {
 		if persistErr := b.lastKnown.Observe(snap); persistErr != nil {
 			b.lastKnown.reportAdmissionError()
 		}
 	}
 	return err
 }
+
+var updateUnifiedVIScript = redis.NewScript(`
+local legacy = redis.call('HGET', KEYS[1], ARGV[1])
+if legacy then
+  local ok, previous = pcall(cjson.decode, legacy)
+  if ok and type(previous) == 'table' and previous.source == 'kis'
+      and previous.business_date == ARGV[4] and previous.kis_exch_cls_code == ARGV[5] then
+    redis.call('HDEL', KEYS[1], ARGV[1])
+  end
+end
+if ARGV[3] == 'true' then
+  redis.call('HSET', KEYS[1], ARGV[2], ARGV[6])
+else
+  redis.call('HDEL', KEYS[1], ARGV[2])
+end
+return 1
+`)
 
 // PublishVI maintains the per-axis active-VI set (so the gateway can list
 // currently-halted symbols cheaply) and fans the event out. The raw KIS VI
@@ -870,7 +945,17 @@ func (b *RedisBus) PublishVI(ctx context.Context, snap map[string]string, raw ma
 	rawJSON, _ := json.Marshal(raw)
 	pipe := b.rdb.Pipeline()
 	field := axisField(snap["axis"], shcode)
-	if snap["active"] == "true" {
+	if snap["axis"] == "unified" {
+		exchange := snap["kis_exch_cls_code"]
+		if exchange != "1" && exchange != "2" {
+			return fmt.Errorf("unified VI requires a verified exchange")
+		}
+		exchangeField := field + ":" + exchange
+		// The old writer used a single field. Replace only a same-day row
+		// that positively names this exchange; preserve the other venue.
+		updateUnifiedVIScript.Eval(ctx, pipe, []string{viActiveKey}, field, exchangeField,
+			snap["active"], snap["business_date"], exchange, payload)
+	} else if snap["active"] == "true" {
 		pipe.HSet(ctx, viActiveKey, field, payload)
 	} else {
 		pipe.HDel(ctx, viActiveKey, field)
@@ -913,6 +998,12 @@ func (b *RedisBus) SetStatus(ctx context.Context, status map[string]string) erro
 	for k, v := range status {
 		fields[k] = v
 	}
+	fields["bus_contract_version"] = "2"
+	fields["bus_contract_v2_incarnation"] = ""
+	if b.authority != nil {
+		fields["bus_contract_v2_incarnation"] = b.authority.incarnation
+	}
+	fields["bus_contract_v2_observed_at_unix_ms"] = status["observed_at_unix_ms"]
 	pipe := b.rdb.Pipeline()
 	pipe.HSet(ctx, "md:feed:status", fields)
 	pipe.Expire(ctx, "md:feed:status", feedStatusTTL)

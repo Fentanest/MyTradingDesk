@@ -35,9 +35,9 @@ const (
 // KIS realtime TRs (F1 B, kis_ws.go) share the classes: their frames are
 // translated to LS body names before classification.
 var tradeTRs = map[string]bool{"S3_": true, "K3_": true, nxtTradeTR: true, unifiedTradeTR: true, overseasTradeTR: true,
-	kisDomesticTradeTR: true, kisOverseasTradeTR: true}
+	kisKRXTradeTR: true, kisNXTTradeTR: true, kisDomesticTradeTR: true, kisOverseasTradeTR: true}
 var quoteTRs = map[string]bool{"H1_": true, "HA_": true, nxtQuoteTR: true, unifiedQuoteTR: true, overseasQuoteTR: true,
-	kisDomesticQuoteTR: true, kisOverseasQuoteTR: true}
+	kisKRXQuoteTR: true, kisNXTQuoteTR: true, kisDomesticQuoteTR: true, kisOverseasQuoteTR: true}
 
 // gubunMarket maps the t8436 row-level gubun field to a market name.
 var gubunMarket = map[string]string{"1": "kospi", "2": "kosdaq"}

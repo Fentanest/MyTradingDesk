@@ -1,7 +1,7 @@
 "use client";
 
 import {usSessionAt} from "@/components/markets/shared/us-session";
-import {preferQuoteObservation,quoteFallbackAllowed,quoteFallbackWindowOpen,withQuoteReference,withQuoteAxisProof} from "./quote-observation";
+import {quoteMatchesVenue,preferQuoteObservation,quoteFallbackAllowed,quoteFallbackWindowOpen,withQuoteReference,withQuoteAxisProof} from "./quote-observation";
 
 /**
  * 데스크·포트폴리오 공용 quote-only 스트림 store/hook.
@@ -20,26 +20,29 @@ import {preferQuoteObservation,quoteFallbackAllowed,quoteFallbackWindowOpen,with
  */
 
 import { screenText } from "@/lib/api/client";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   getLastKnownPrices,
+  type DeskStreamDemand,
   type LastKnownPriceAxis,
   type LastKnownPricesResponse,
 } from "@/lib/api/market";
 import type { SessionAuthority } from "@/lib/api/session-authority";
 import type { MarketId } from "../types";
 import { marketRulesFor } from "./market-rules";
-import { toLastKnownQuoteSnapshot } from "./stream";
+import { sameRealtimeState, toLastKnownQuoteSnapshot } from "./stream";
 import type {
   DeskLiveAxis,
   DeskLiveQuoteFrame,
   DeskLiveQuoteSnapshot,
   DeskLiveSession,
-  DeskLiveStreamContext,
+  DeskLiveAdapter,
+  DeskRealtimeStates,
 } from "./types";
 
 export type QuoteOnlySnapshot = {
   byCode: Record<string, DeskLiveQuoteSnapshot>;
+  states?: DeskRealtimeStates;
   /** Display projection only; order/valuation owners continue to read byCode. */
   displayByCode?: Record<string, DeskLiveQuoteSnapshot>;
   lastFrameAt: number;
@@ -79,7 +82,9 @@ export type QuoteOnlyStore = {
     axis: DeskLiveAxis | null,
     axisState: QuoteAxisState,
     connectionKey: string,
+    displayOnly?: boolean,
   ) => number;
+  applyStates: (states: DeskRealtimeStates, connectionKey: string) => void;
   /** 정식 조회 성공 — `codes`(그 조회의 요청 대상)만 실패에서 해제한다. */
   settleBootstrap: (connectionKey: string, codes: readonly string[]) => void;
   updateClosePending: (connectionKey: string, codes: readonly string[], pending: readonly string[]) => void;
@@ -317,12 +322,12 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
     getSnapshot: () => snapshot,
     reset(connectionKey, pollMs=0) {
       pollIntervalMs=pollMs;
-      const sameScope = snapshot.connectionKey.split(":")[0] === connectionKey.split(":")[0];
-      const codes = new Set(connectionKey.split(":").slice(4).join(":").split(","));
+      const codes = new Set(codesOf(connectionKey));
       // 같은 시장·축·날짜에서 목록만 바뀌면 남은 종목의 확인된 실패는 그대로 둔다(빠진 종목만 제거).
       const [prevMarket, prevAxis, , prevDate] = snapshot.connectionKey.split(":");
       const [nextMarket, nextAxis, , nextDate] = connectionKey.split(":");
       const sameContext = prevMarket === nextMarket && prevAxis === nextAxis && prevDate === nextDate;
+      const sameScope = prevMarket === nextMarket && (nextMarket === "us" || prevAxis === nextAxis);
       const errorCodes = sameContext ? snapshot.errorCodes.filter(code => codes.has(code)) : [];
       snapshot = { ...EMPTY_QUOTE_ONLY_SNAPSHOT, connectionKey,
         errorCodes, error: errorCodes.length > 0 ? snapshot.error : null,
@@ -355,14 +360,14 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
       emit();
       return accepted;
     },
-    applySnapshots(quotes, axis, axisState, connectionKey) {
+    applySnapshots(quotes, axis, axisState, connectionKey, displayOnly = false) {
       if (!axis || snapshot.connectionKey !== connectionKey) return 0;
       const latest = { ...snapshot.byCode };
       const display={...snapshot.displayByCode};let displayChanged=false;
       let accepted = 0;
       for (const candidate of quotes) {
         if (
-          candidate.code.length === 0 ||
+          candidate.code.length === 0 || !quoteMatchesVenue(axis, candidate) ||
           !Number.isFinite(candidate.price) || !(candidate.price > 0)
         ) continue;
         const referenceDisplay=display[candidate.code];
@@ -385,6 +390,7 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
           display[candidate.code] = { ...next, ...(displayed && sameQuoteObservation(displayed, candidate) ? quoteBasis(displayed) : {}), kind: "snapshot", ts: 0 };
           displayChanged = true;
         }
+        if (displayOnly) continue;
         const current = latest[candidate.code];
         const mergedBasis = current && sameQuoteObservation(current, candidate) ? withUpdatedQuoteBasis(current, candidate) : undefined;
         if (current && !requestedQuoteAfter(candidate, current, axis, axisState)) {
@@ -405,6 +411,13 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
         emit();
       }
       return accepted;
+    },
+    applyStates(states, connectionKey) {
+      if (snapshot.connectionKey !== connectionKey) return;
+      const previous = snapshot.states ?? {};
+      if (Object.entries(states).every(([code, state]) => sameRealtimeState(previous[code], state))) return;
+      snapshot = { ...snapshot, states: { ...previous, ...states } };
+      emit();
     },
     settleBootstrap(connectionKey, codes) {
       if (snapshot.connectionKey !== connectionKey || snapshot.error == null) return;
@@ -446,7 +459,7 @@ export function applyDisplayQuoteBootstrap(
 ): QuoteAxisState {
   const quotes = response.quotes
     .map((quote) => toLastKnownQuoteSnapshot(quote, market))
-    .filter((quote): quote is DeskLiveQuoteSnapshot => quote != null);
+    .filter((quote): quote is DeskLiveQuoteSnapshot => quote != null && quoteMatchesVenue(quoteContext.axis, quote));
   const axisState = quoteContext.state ?? (
     quotes.some((quote) => (quote.source === "daily_close" || quote.source === "daily_close_full")) ? "closed" : "open"
   );
@@ -484,17 +497,13 @@ function quoteFramesForCurrentAxis(
   return frames.filter((frame) => quoteFrameMatchesCurrentAxis(frame, axis));
 }
 
-type OpenQuoteStream = (
-  ctx: DeskLiveStreamContext,
-  onFrames: (frames: DeskLiveQuoteFrame[], syncedAt: string) => void,
-  onDown: (error: string) => void,
-) => () => void;
 
 export function useQuoteOnlyStream({
   market,
   session,
   codes,
   selectedCode,
+  deskDemand,
   timeframe = "1m",
   pollIntervalMs = 0,
   usAuthority,
@@ -508,12 +517,13 @@ export function useQuoteOnlyStream({
   session: DeskLiveSession;
   codes: readonly string[];
   selectedCode?: string;
+  deskDemand?: DeskStreamDemand;
   timeframe?: string;
   pollIntervalMs?: number;
   /** Server-owned US session/calendar authority. Missing/expired stays unavailable. */
   usAuthority?: Readonly<SessionAuthority>;
   enabled: boolean;
-  openStream?: OpenQuoteStream;
+  openStream?: DeskLiveAdapter["openQuoteStream"];
   /** Current-axis trade frames in source arrival order; independent of quote-store adoption. */
   onFrames?: (frames: DeskLiveQuoteFrame[], syncedAt: string) => void;
   /** Raw self-described frames before the current-session quote filter. */
@@ -539,7 +549,8 @@ export function useQuoteOnlyStream({
     getServerPageVisibleSnapshot,
   );
 
-  useEffect(() => {
+  const scopeGen = useRef(0);
+  useLayoutEffect(() => {
     if (store.getSnapshot().connectionKey !== connectionKey) store.reset(connectionKey,pollIntervalMs);
     if (!enabled || !pageVisible || !openStream || !codesKey) return;
     const streamCodes = codesKey.split(",");
@@ -551,28 +562,29 @@ export function useQuoteOnlyStream({
       : axis === "NX" ? "nxt"
         : axis === "UN" ? "unified" : axis;
     const abort = new AbortController();
-    let stopped = false;
+    const generation = ++scopeGen.current;
+    const stopped = () => abort.signal.aborted || scopeGen.current !== generation;
     let bootstrapPending = false;
     // 국장은 별도 프런트 권위 DTO가 없다. include_stale 응답의 daily_close는
     // 닫힘의 충분한 증거이고, 그 외에는 실제 시각 순서를 유지한다.
     let inferredAxisState: QuoteAxisState = quoteContext.state ?? "open";
     const bootstrap = async () => {
-      if (stopped || bootstrapPending) return;
+      if (stopped() || bootstrapPending) return;
       bootstrapPending = true;
       try {
         // Restore durable observations before optional live/history reads can stall.
         try {
           const stored = await getLastKnownPrices(streamCodes,market,apiAxis,{signal:abort.signal,storedOnly:true,pollIntervalMs:QUOTE_SNAPSHOT_POLL_MS,chartPollIntervalMs:pollIntervalMs});
-          if (stopped) return;
+          if (stopped()) return;
           inferredAxisState=applyDisplayQuoteBootstrap(store,stored,market,quoteContext,connectionKey);
-        } catch { if (stopped || abort.signal.aborted) return; }
+        } catch { if (stopped() || abort.signal.aborted) return; }
         const response = await getLastKnownPrices(streamCodes, market, apiAxis, {
           signal: abort.signal, pollIntervalMs:QUOTE_SNAPSHOT_POLL_MS, chartPollIntervalMs:pollIntervalMs,
         });
-        if (stopped) return;
+        if (stopped()) return;
         inferredAxisState = applyDisplayQuoteBootstrap(store, response, market, quoteContext, connectionKey);
       } catch (error) {
-        if (!stopped && !abort.signal.aborted) {
+        if (!stopped() && !abort.signal.aborted) {
           // 저장값이 이미 다 있어도 조회 실패는 지우지 않는다 — 값은 그대로 두고 실패 사실을 함께 싣는다.
           const complete = streamCodes.every(code=>store.getSnapshot().byCode[code]?.price>0);
           store.fail(complete ? QUOTE_LOOKUP_FAILED_STORED
@@ -584,10 +596,12 @@ export function useQuoteOnlyStream({
     };
     void bootstrap();
     const close = openStream(
-      { code: primary, session, timeframe, codes: streamCodes },
+      { code: primary, session, timeframe, codes: streamCodes, deskDemand, signal: abort.signal },
       (frames, syncedAt) => {
-        if (stopped) return;
-        onRawFrames?.(frames, syncedAt);
+        if (stopped()) return;
+        onRawFrames?.(market === "kr"
+          ? frames.filter(frame => frame.axis === currentContext.axis)
+          : frames, syncedAt);
         const scoped = marketRulesFor(market).frameScope === "trading-date"
           ? frames.filter((frame) => quoteContext.tradingDate != null && frame.tradingDate === quoteContext.tradingDate)
           : frames;
@@ -610,12 +624,20 @@ export function useQuoteOnlyStream({
         if (tapeFrames.length > 0) onFrames?.(tapeFrames, syncedAt);
       },
       (error) => {
-        if (stopped) return;
+        if (stopped()) return;
         // 연결 끊김은 onDown(시세 상태)으로만 알린다. store.error 는 정식 조회 실패 전용이라
         // 여기서 섞으면 재연결 백오프마다 조회 성공이 지우고 다음 끊김이 다시 세워 문구가 흔들린다.
         onDown?.(error);
         void bootstrap();
       },
+      (frames) => {
+        if (stopped()) return;
+        store.applySnapshots(frames.filter(frame => frame.axis === axis).map(frame => ({
+          ...quoteSnapshot(frame), kind: "snapshot", ts: 0, source: "feed_snapshot",
+          staleReason: "last_known_snapshot",
+        })), axis, inferredAxisState, connectionKey, true);
+      },
+      (states) => { if (!stopped()) store.applyStates(states, connectionKey); },
     );
     const refresh = window.setInterval(() => {
       const snapshot=store.getSnapshot();
@@ -628,13 +650,14 @@ export function useQuoteOnlyStream({
     }, QUOTE_SNAPSHOT_POLL_MS);
     return () => {
       window.clearInterval(refresh);
-      stopped = true;
+      scopeGen.current += 1;
       abort.abort();
       close();
     };
   }, [
     codesKey,
     connectionKey,
+    deskDemand,
     enabled,
     market,
     onDown,
@@ -653,8 +676,6 @@ export function useQuoteOnlyStream({
     quoteContext.tradingDate,
   ]);
 
-  if (!enabled || snapshot.connectionKey.split(":")[0] !== market) return EMPTY_QUOTE_ONLY_SNAPSHOT;
-  return snapshot.connectionKey !== connectionKey && snapshot.pendingCloseCodes?.length
-    ? { ...snapshot, pendingCloseCodes: undefined }
-    : snapshot;
+  if (!enabled || snapshot.connectionKey !== connectionKey) return EMPTY_QUOTE_ONLY_SNAPSHOT;
+  return snapshot;
 }

@@ -4,7 +4,7 @@
  * 지수·업종 워크벤치. 6개 대표 지수의 배치 시세와 선택 업종만 조회하며,
  * 당일 분봉/기간봉·캔들/라인·SMA·거래량·수평선·다중 오버레이를 한 상태 경계에서
  * 관리한다. 폴링은 숨김 탭에서 중지하고 실패 시 마지막 성공값을 보존한다.
- * 국내 카드는 KIS 현재값을, 차트는 core 시세 캐시를 사용한다. 서버가 당일
+ * 국내 카드는 LS IJ_와 KIS 조회 시세를 사용하고 차트는 core 시세 캐시를 사용한다. 서버가 당일
  * 전체 경과 구간을 검증한 국내 지수만 당일로 표시한다. 마지막 관측 곡선은
  * 원래 거래일과 조회 상태를 표시하고 자동 계산에서 제외한다. 브라우저
  * 오늘·순차 시각 조립과 해외 월봉→연봉 OHLCV 합성은 기각한다.
@@ -48,13 +48,16 @@ import {
   SECTOR_GROUPS,
   SECTOR_REFRESH_MS,
   TILE_REFRESH_MS,
+  applyKRIndexLiveTick,
   fetchCachedIndexSeries,
   fetchOlderIndexSeries,
   fetchSectorRows,
   fetchSectorSeries,
+  openKRIndexStream,
   type IndexChartPoint,
   type IndexDef,
   type IndexTimeframe,
+  type KRIndexLiveTick,
   type SectorRow,
   type TileSnapshot,
 } from "@/lib/boards/indices-data";
@@ -163,6 +166,7 @@ export function IndicesWorkbenchPage() {
   } = useIndicesChartConfig();
 
   const [tiles, setTiles] = useState<Record<string, TileView>>(unavailableTiles);
+  const liveArrival = useRef(new Map<string, { context: string; at: number; receivedAt?: string }>());
   const currentTiles = useMemo(() => Object.fromEntries(Object.entries(tiles).filter(([, tile]) => tile.context === modeKey)), [tiles, modeKey]);
   const currentSeries = useMemo(() => Object.fromEntries(Object.entries(seriesView).filter(([, entry]) => entry.context === viewContext)), [seriesView, viewContext]);
   const [syncAt, setSyncAt] = useState<number | null>(null);
@@ -218,23 +222,38 @@ export function IndicesWorkbenchPage() {
       definitions: IndexDef[],
       results: PromiseSettledResult<TileSnapshot>[],
     ) => {
+      const now = Date.now();
+      const arrivals = new Map(liveArrival.current);
       setTiles((prevTiles) => {
         const next = { ...prevTiles };
         results.forEach((result, index) => {
           const def = definitions[index];
+          const previous = prevTiles[def.id];
+          const arrival = arrivals.get(def.id);
+          // Keep a recently received IJ_ quote through HTTP polling while
+          // accepting the independent chart data from that same response.
+          const age = now - (arrival?.at ?? 0);
+          const live = arrival?.context === modeKey && age >= 0 && age < TILE_REFRESH_MS
+            && previous?.context === modeKey && previous.source === "live" ? previous.snap : null;
           if (result.status === "fulfilled") {
+            const loaded = retainIndexChart(result.value, previous?.context === modeKey ? previous.snap : null);
+            const snap: TileSnapshot = live ? {
+              ...loaded, price: live.price, change: live.change ?? loaded.change, changePct: live.changePct ?? loaded.changePct,
+              dataAsOf: loaded.dataAsOf ?? live.dataAsOf, quoteSource: "live", freshness: "fresh",
+              staleReason: undefined, unavailableReason: undefined,
+            } : loaded;
             next[def.id] = {
-              snap: retainIndexChart(result.value, next[def.id]?.context === modeKey ? next[def.id].snap : null),
+              snap,
               context: modeKey,
               source:
-                result.value.freshness === "stale"
+                snap.freshness === "stale"
                   ? "stale"
-                  : result.value.freshness === "unavailable"
+                  : snap.freshness === "unavailable"
                     ? "unavailable"
-                    : result.value.quoteSource === "observed" ? "observed" : "live",
+                    : snap.quoteSource === "observed" ? "observed" : "live",
             };
           } else if (next[def.id]?.snap && next[def.id].context === modeKey) {
-            next[def.id] = { ...next[def.id], source: "stale", requestError: screenText(result.reason?.message, "조회 실패") };
+            next[def.id] = { ...next[def.id], source: live ? "live" : "stale", requestError: screenText(result.reason?.message, "조회 실패") };
           } else {
             next[def.id] = { snap: null, source: "unavailable", context: modeKey, requestError: screenText(result.reason?.message, "조회 실패") };
           }
@@ -253,6 +272,39 @@ export function IndicesWorkbenchPage() {
     ));
     return () => cancel.forEach(stop => stop());
   }, [mode, applyTileResults]);
+
+  useEffect(() => {
+    let close: (() => void) | undefined;
+    const onTick = (tick: KRIndexLiveTick) => {
+      if (tick.event_kind === "tick") {
+        const last = liveArrival.current.get(tick.index_id);
+        if (last?.context === modeKey && last.receivedAt && tick.received_at
+          && (tick.received_at === last.receivedAt || Date.parse(tick.received_at) < Date.parse(last.receivedAt))) return;
+        liveArrival.current.set(tick.index_id, { context: modeKey, at: Date.now(), receivedAt: tick.received_at });
+      }
+      setTiles((prev) => {
+        const tile = prev[tick.index_id]?.context === modeKey ? prev[tick.index_id] : undefined;
+        const snap = applyKRIndexLiveTick(tile?.snap ?? null, tick);
+        const source = snap.quoteSource === "observed" ? "observed" : "live";
+        if (tile?.snap === snap && (tick.event_kind === "snapshot" || tile.source === source)) return prev;
+        return { ...prev, [tick.index_id]: { ...tile, snap, source, context: modeKey } };
+      });
+    };
+    const syncVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        close?.();
+        close = undefined;
+      } else {
+        close ??= openKRIndexStream(onTick);
+      }
+    };
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", syncVisibility);
+      close?.();
+    };
+  }, [modeKey]);
 
   /* 3. 업종 시세 — 활성 탭 1건만 60초 폴. */
   useEffect(() => {
@@ -662,7 +714,9 @@ export function IndicesWorkbenchPage() {
               <div className="indices-tile-dates">
               {snap?.dataAsOf ? (
                 <div className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>
-                  시세 기준일 {fmtDate(snap.dataAsOf)}{snap.quoteSource === "observed" ? " · 마지막 제공값" : ""}
+                  {snap.dataAsOf.includes("T")
+                    ? `시세 수신 ${snap.dataAsOf}`
+                    : `시세 기준일 ${fmtDate(snap.dataAsOf)}${snap.quoteSource === "observed" ? " · 마지막 제공값" : ""}`}
                 </div>
               ) : null}
               {snap?.sparkDailyAsOf && <div className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>최근 일봉 · {fmtDate(snap.sparkDailyAsOf)}까지</div>}

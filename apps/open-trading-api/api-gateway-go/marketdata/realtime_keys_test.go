@@ -42,3 +42,18 @@ func TestRealtimeCoordinateIncompleteOrWrongAxisDoesNotBecomeDefault(t *testing.
 		}
 	}
 }
+
+func TestRealtimeCoordinateTickChannels(t *testing.T) {
+	for _, axis := range []string{"krx", "nxt", "unified"} {
+		c := RealtimeCoordinate{Market: "kr", ListingExchange: "kospi", Symbol: "005930", FeedAxis: axis}
+		if got, err := c.TickChannel(); err != nil || got != "md:tick:kr:kospi:005930:"+axis {
+			t.Fatalf("trade topic: %q %v", got, err)
+		}
+		if got, err := c.OrderbookTickChannel(); err != nil || got != "md:obtick:kr:kospi:005930:"+axis {
+			t.Fatalf("book topic: %q %v", got, err)
+		}
+	}
+	if _, err := (RealtimeCoordinate{}).TickChannel(); err == nil {
+		t.Fatal("empty coordinate produced a tick topic")
+	}
+}

@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
@@ -71,13 +72,19 @@ func kisSafetyTR(tr string) (axis string, vi bool, ok bool) {
 	return "", false, false
 }
 
+var kisSafetySocketGeneration atomic.Uint64
+var kisSafetyRegistrationRevision atomic.Uint64
+
 type kisEntryState struct {
-	mu         sync.Mutex
-	date       string
-	candidates map[string][]string
-	vi         map[string]marketdata.EntryConfirmation // axis
-	markets    map[string]marketdata.EntryConfirmation // axis:market
-	snapshots  map[string]map[string]string            // axis:market
+	generation    uint64
+	registrations map[Sub]uint64   // current registration revision
+	pending       map[Sub][]uint64 // SUBSCRIBE replies in send order
+	mu            sync.Mutex
+	date          string
+	candidates    map[string][]string
+	vi            map[string]marketdata.EntryConfirmation // axis
+	markets       map[string]marketdata.EntryConfirmation // axis:market
+	snapshots     map[string]map[string]string            // axis:market
 }
 
 // FetchUniverse already reads the KIS catalog written by the core collector
@@ -110,7 +117,7 @@ func newKISEntryState(candidates map[string][]string) *kisEntryState {
 	for market, codes := range candidates {
 		owned[market] = append([]string(nil), codes...)
 	}
-	return &kisEntryState{candidates: owned, vi: map[string]marketdata.EntryConfirmation{},
+	return &kisEntryState{candidates: owned, registrations: map[Sub]uint64{}, pending: map[Sub][]uint64{}, vi: map[string]marketdata.EntryConfirmation{},
 		markets: map[string]marketdata.EntryConfirmation{}, snapshots: map[string]map[string]string{}}
 }
 
@@ -154,6 +161,9 @@ func (s *Shard) resetKISEntry(date string) {
 
 // Caller holds e.mu. Calendar uncertainty alone does not reset socket liveness.
 func (e *kisEntryState) resetConfirmationLocked(date string) {
+	for key, previous := range e.vi {
+		e.vi[key] = marketdata.EntryConfirmation{State: "unconfirmed", Reason: "waiting_for_registration_ack", RegistrationRevision: previous.RegistrationRevision}
+	}
 	for _, a := range kisSafetyAxes {
 		e.vi[a.axis] = unconfirmed("waiting_for_registration_ack")
 		if date == "" {
@@ -168,6 +178,74 @@ func (e *kisEntryState) resetConfirmationLocked(date string) {
 			if date == "" {
 				e.markets[key] = unconfirmed("business_date_unconfirmed")
 			}
+		}
+	}
+}
+
+func (s *Shard) beginKISSafetyGeneration(generation uint64) {
+	e := s.kis.entry
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.generation = generation
+	e.registrations = map[Sub]uint64{}
+	e.pending = map[Sub][]uint64{}
+	for key := range e.vi {
+		if strings.Contains(key, ":") {
+			delete(e.vi, key)
+		}
+	}
+}
+
+func (s *Shard) prepareKISSafetyRegistration(sub Sub) {
+	e := s.kis.entry
+	axis, vi, ok := kisSafetyTR(sub.TrCd)
+	if e == nil || !ok {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	revision := kisSafetyRegistrationRevision.Add(1)
+	e.pending[sub] = append(e.pending[sub], revision)
+	e.registrations[sub] = revision
+	if vi {
+		key := axis
+		if validKRCode(sub.TrKey) {
+			key += ":" + sub.TrKey
+		}
+		e.vi[key] = marketdata.EntryConfirmation{State: "unconfirmed", Reason: "waiting_for_registration_ack", RegistrationRevision: revision}
+	}
+}
+
+func (s *Shard) retireKISSafetyRegistration(sub Sub) {
+	e := s.kis.entry
+	axis, vi, ok := kisSafetyTR(sub.TrCd)
+	if e == nil || !ok {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	// A late SUBSCRIBE reply still consumes the retired revision's place.
+	delete(e.registrations, sub)
+	if vi && validKRCode(sub.TrKey) {
+		delete(e.vi, axis+":"+sub.TrKey)
+	}
+}
+
+func (s *Shard) invalidateKISVI(tr, code, reason string) {
+	axis, vi, ok := kisSafetyTR(tr)
+	if !ok || !vi || s.kis == nil || s.kis.entry == nil {
+		return
+	}
+	e := s.kis.entry
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.invalidateVILocked(axis, code, reason)
+}
+
+func (e *kisEntryState) invalidateVILocked(axis, code, reason string) {
+	for key, c := range e.vi {
+		if key == axis || (code == "" && strings.HasPrefix(key, axis+":")) || key == axis+":"+code {
+			e.vi[key] = marketdata.EntryConfirmation{State: "unconfirmed", Reason: reason, RegistrationRevision: c.RegistrationRevision}
 		}
 	}
 }
@@ -237,6 +315,8 @@ func (f *Feed) entrySafetyStatus(now time.Time) string {
 		}
 		cur := dst[key]
 		switch {
+		case cur.State == "":
+			dst[key] = c
 		case c.State == "confirmed" && (cur.State != "confirmed" || c.LastConfirmedAt > cur.LastConfirmedAt):
 			dst[key] = c
 		case cur.State != "confirmed" && cur.Reason == "kis_session_unavailable":
@@ -251,6 +331,9 @@ func (f *Feed) entrySafetyStatus(now time.Time) string {
 		e := s.kis.entry
 		e.mu.Lock()
 		out.Connected = out.Connected || connected
+		if e.generation > out.SocketGeneration {
+			out.SocketGeneration = e.generation
+		}
 		if connected {
 			if at := s.kis.lastReceivedAt.Load(); at > out.LastReceivedAt {
 				out.LastReceivedAt = at
@@ -271,9 +354,8 @@ func (f *Feed) entrySafetyStatus(now time.Time) string {
 	return string(raw)
 }
 
-// handleKISEntryACK records the registration result of a safety TR. Only a
-// VI ACK for the current business-date key confirms (decision 8); a refusal
-// unconfirms the axis. A market-operation ACK confirms nothing by itself.
+// handleKISEntryACK applies a reply to the current revision of its registration.
+// A VI ACK can confirm a date or symbol key. Market operation still needs a frame.
 func (s *Shard) handleKISEntryACK(tr, key, rsp string, now time.Time) {
 	e := s.kis.entry
 	axis, vi, ok := kisSafetyTR(tr)
@@ -282,7 +364,34 @@ func (s *Shard) handleKISEntryACK(tr, key, rsp string, now time.Time) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	sub := Sub{tr, key}
+	currentRevision := e.registrations[sub]
+	revision := currentRevision
+	if e.generation != 0 {
+		pending := e.pending[sub]
+		if len(pending) == 0 {
+			return
+		}
+		revision = pending[0]
+		if len(pending) == 1 {
+			delete(e.pending, sub)
+		} else {
+			e.pending[sub] = pending[1:]
+		}
+		if revision == 0 || revision != currentRevision {
+			return
+		}
+	}
 	if vi {
+		if axis != "krx" && validKRCode(key) && revision != 0 {
+			confirmation := unconfirmed("registration_refused:" + rsp)
+			if rsp == registerOK && e.date != "" {
+				confirmation = confirmedAt(now, "registration_ack_on_live_socket")
+			}
+			confirmation.RegistrationRevision = revision
+			e.vi[axis+":"+key] = confirmation
+			return
+		}
 		if e.date == "" || key != e.date {
 			return
 		}
@@ -294,6 +403,9 @@ func (s *Shard) handleKISEntryACK(tr, key, rsp string, now time.Time) {
 		default:
 			e.vi[axis] = unconfirmed("registration_refused:" + rsp)
 		}
+		c := e.vi[axis]
+		c.RegistrationRevision = revision
+		e.vi[axis] = c
 		return
 	}
 	if rsp == registerOK {
@@ -301,7 +413,9 @@ func (s *Shard) handleKISEntryACK(tr, key, rsp string, now time.Time) {
 	}
 	for _, market := range kisSafetyMarkets {
 		if codes := e.candidates[market]; len(codes) > 0 && codes[0] == key {
-			e.markets[axis+":"+market] = unconfirmed("registration_refused:" + rsp)
+			confirmation := unconfirmed("registration_refused:" + rsp)
+			confirmation.RegistrationRevision = revision
+			e.markets[axis+":"+market] = confirmation
 		}
 	}
 }
@@ -316,6 +430,9 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 	defer e.mu.Unlock()
 	code := strings.TrimSpace(toStr(body["MKSC_SHRN_ISCD"]))
 	if !validKRCode(code) {
+		if isVI {
+			e.invalidateVILocked(axis, "", "damaged_vi_frame")
+		}
 		return nil
 	}
 	if isVI {
@@ -325,15 +442,20 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 		c := e.vi[axis]
 		c.LastReceivedAt = now.UnixMilli()
 		e.vi[axis] = c
+		key := axis + ":" + code
+		if dynamic, exists := e.vi[key]; exists {
+			dynamic.LastReceivedAt = now.UnixMilli()
+			e.vi[key] = dynamic
+		}
 		// VI_CLS_CODE has no legend in the VI sheets. Y/N follows the KRX MKO
 		// sheet G32 and the 2026-10-14 KRX frames (Y/000000 activation, N/hhmmss
 		// release); a release needs its cancellation time.
 		cls, cancel := toStr(body["VI_CLS_CODE"]), toStr(body["VI_CNCL_HOUR"])
 		active := cls == "Y" && (cancel == "" || cancel == "000000")
 		released := cls == "N" && validKISHour(cancel) && cancel != "000000"
-		if !active && !released {
+		if (!active && !released) || (axis == "unified" && toStr(body["EXCH_CLS_CODE"]) != "1" && toStr(body["EXCH_CLS_CODE"]) != "2") {
 			// Unknown meaning: VI absence on this axis is no longer a fact.
-			e.vi[axis] = unconfirmed("vi_interpretation_unconfirmed")
+			e.invalidateVILocked(axis, code, "vi_interpretation_unconfirmed")
 			return nil
 		}
 		// Keep legacy VI meanings: vi_gubun is 0/1/2/3 and vi_kind a label.
@@ -374,7 +496,9 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 	if e.date == "" {
 		e.markets[key] = unconfirmed("business_date_unconfirmed")
 	} else {
-		e.markets[key] = confirmedAt(now, "market_operation_frame_on_live_socket")
+		confirmation := confirmedAt(now, "market_operation_frame_on_live_socket")
+		confirmation.RegistrationRevision = e.registrations[Sub{tr, code}]
+		e.markets[key] = confirmation
 	}
 	if toStr(body["TRHT_YN"]) == "Y" || toStr(body["ISCD_STAT_CLS_CODE"]) == "58" {
 		// Pick the next eligible master row and release the old registration on
@@ -462,8 +586,8 @@ func decodeKISEntryData(tr, countText, payload string) ([]kisFrame, error) {
 			if flag := values[offset]; flag != "Y" && flag != "N" {
 				return nil, fmt.Errorf("%s: invalid TRHT_YN in record %d", tr, i+1)
 			}
-		} else if !isVI && !validKRCode(toStr(body["MKSC_SHRN_ISCD"])) {
-			return nil, fmt.Errorf("%s: market-operation record without a stock code (%d fields)", tr, len(values))
+		} else if !validKRCode(toStr(body["MKSC_SHRN_ISCD"])) {
+			return nil, fmt.Errorf("%s: safety record without a stock code (%d fields)", tr, len(values))
 		}
 		out = append(out, kisFrame{trCd: tr, header: map[string]any{"tr_cd": tr}, body: body})
 	}

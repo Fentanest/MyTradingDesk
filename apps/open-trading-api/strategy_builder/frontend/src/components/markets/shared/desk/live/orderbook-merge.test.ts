@@ -78,7 +78,7 @@ function receiver(t: TestContext) {
     sse(recvTs?: number) {
       const receivedAt = now;
       SyntheticSource.latest.handlers.get("orderbook")!({ data: JSON.stringify({
-        stock_code: stream.code, ask_prices: [72500], ask_volumes: [5],
+        stock_code: stream.code, axis: "unified", ask_prices: [72500], ask_volumes: [5],
         bid_prices: [72400], bid_volumes: [4], recv_ts: recvTs,
       }) } as MessageEvent);
       // Flush happens later; it must preserve event receipt time.

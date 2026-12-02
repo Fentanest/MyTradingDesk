@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -943,11 +944,11 @@ func TestN16C1A_StalledLossAccountingDoesNotStopSharedTrade(t *testing.T) {
 		channel, _, _ := strings.Cut(publication, "|")
 		publishedChannels = append(publishedChannels, channel)
 	}
-	// Market-wide md:ticks:* fan-out was removed; the per-symbol tick and
-	// accepted candle persistence still prove the actual shared path ran. The
-	// confirmed-key transition is now published before that same first tick.
-	if shard.ticks.Load() != 1 || fact.FirstPersistAcceptedAt.IsZero() || len(publishedChannels) != 2 || publishedChannels[0] != "md:subscription:status" || publishedChannels[1] != "md:tick:005930" {
-		t.Fatalf("fixture did not reach the actual shared trade/candle path: ticks=%d publications=%v accepted=%v", shard.ticks.Load(), publishedChannels, !fact.FirstPersistAcceptedAt.IsZero())
+	// The index frame publishes only to its display channel. The confirmed-key
+	// transition and symbol tick still follow, with candle persistence accepted.
+	wantChannels := []string{"md:indextick:kr:001", "md:subscription:status", "md:tick:005930"}
+	if shard.ticks.Load() != 1 || fact.FirstPersistAcceptedAt.IsZero() || !slices.Equal(publishedChannels, wantChannels) {
+		t.Fatalf("fixture did not reach the actual shared trade/candle path: ticks=%d publications=%v want=%v accepted=%v", shard.ticks.Load(), publishedChannels, wantChannels, !fact.FirstPersistAcceptedAt.IsZero())
 	}
 	if tradeTicksWhileStalled != 1 {
 		t.Fatalf("stalled index loss accounting blocked the shared trade/candle path: ticks=%d", tradeTicksWhileStalled)

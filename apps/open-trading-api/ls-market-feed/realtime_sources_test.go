@@ -33,6 +33,7 @@ func TestRealtimeSourcesGSHFramePublishesPrices(t *testing.T) {
 	bus, hook := observationTestBus(t, nil)
 	aapl := usSymbol("NAS", "AAPL")
 	shard := NewShard(0, Config{Subscribe: []string{"quote"}, FeedMode: "unified"}, "fixture-token", []Symbol{aapl}, bus, nil, false)
+	shard.quotes.setLive(symbolIdentityKey(aapl), true)
 	// October 5 is an ordinary US trading day in the parity fixture.
 	receivedAt := time.Date(2026, 10, 5, 12, 0, 0, 0, nyLoc)
 	shard.noticeClock = func() time.Time { return receivedAt }
@@ -93,7 +94,9 @@ func TestRealtimeSourcesGSHFramePublishesPrices(t *testing.T) {
 func TestOrderbookFrameDispositionsSeparateDiagnosticAndActualDiscard(t *testing.T) {
 	bus, hook := observationTestBus(t, nil)
 	nas, nys := usSymbol("NAS", "AAPL"), usSymbol("NYS", "GE")
-	shard := NewShard(0, Config{FeedMode: "unified"}, "fixture-token", []Symbol{nas, nys}, bus, nil, false)
+	shard := NewShard(0, Config{FeedMode: "unified", Subscribe: []string{"quote"}}, "fixture-token", []Symbol{nas, nys}, bus, nil, false)
+	shard.quotes.setLive(symbolIdentityKey(nas), true)
+	shard.quotes.setLive(symbolIdentityKey(nys), true)
 	send := func(symbol Symbol, invalid, fail bool) {
 		frame := observationFixture(t, "GSH")
 		frame.Response.Header["tr_key"] = symbol.RealtimeKey

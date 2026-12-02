@@ -239,7 +239,7 @@ export type DeskLiveOverlay = {
   deskChart?: OverseasDeskChart | null;
   /** N15-F display-only D object. This type is not accepted by any writer API. */
   sessionFormingBar?: DeskSessionFormingBar | null;
-  watchlist?: DeskInstrument[];
+  watchlist?: DeskWatchlistInstrument[];
   /** U7 list success/empty/stale/error is independent of quote availability. */
   watchlistStatus?: import("./us-watchlist").DeskListState;
   tiles?: DeskTile[];
@@ -545,6 +545,9 @@ export type DeskLiveBookSnapshot = {
  * 쓰면 된다 — 이 스냅샷은 **덮어쓰기 우선순위가 가장 높은 얇은 층**이다.
  */
 export type DeskLiveSnapshot = {
+  quoteStates?: DeskRealtimeStates;
+  bookState?: DeskRealtimeState;
+  bookSnapshot?: DeskLiveBookFrame | null;
   displayByCode?: Record<string,DeskLiveQuoteSnapshot>;
   /** 구독 전 종목의 최신 시세. 키는 어댑터 정규화 코드. */
   byCode: Record<string, DeskLiveQuoteSnapshot>;
@@ -623,7 +626,17 @@ export type DeskLiveSnapshot = {
 
 /* ── 어댑터 계약 ───────────────────────────────────────────────────────── */
 
+export type DeskRealtimeState = import("@/lib/api/market").RealtimeStreamState & { tradeUnconfirmed?: boolean };
+export type DeskRealtimeStates = Record<string, DeskRealtimeState>;
+
+export type DeskWatchlistInstrument = DeskInstrument & {
+  source?: "watchlist" | "watch_bot" | "both";
+  botTier?: "live" | "dry";
+  realtimeState?: DeskRealtimeState;
+};
+
 export type DeskLiveContext = {
+  deskDemand?: import("@/lib/api/market").DeskStreamDemand;
   minuteSource?: import("./minute-source").DeskMinuteSource;
   minuteAcquisition?: import("@/lib/api/minute-control").MinuteRead;
   minuteStartedAt?: number;
@@ -799,6 +812,8 @@ export type DeskLiveAdapter = {
     ctx: DeskLiveStreamContext,
     onFrames: (frames: DeskLiveQuoteFrame[], syncedAt: string) => void,
     onDown: (error: string) => void,
+    onSnapshot?: (frames: DeskLiveQuoteFrame[]) => void,
+    onStates?: (states: DeskRealtimeStates) => void,
   ) => () => void;
   /**
    * 사이드바 스파크라인 백필 — 구독 목록 **전 종목 1콜**(규칙 7). 반환은
@@ -857,6 +872,8 @@ export type DeskLiveAdapter = {
     onAlive?: () => void,
     onAuction?: (row: AuctionIndication | null) => void,
     onReceived?: (book: DeskLiveBookFrame, strength: number | null) => void,
+    onState?: (state: DeskRealtimeState) => void,
+    onSnapshot?: (book: DeskLiveBookFrame) => void,
   ) => () => void;
   fetchIntraday?: DeskDomainFetcher;
   /**

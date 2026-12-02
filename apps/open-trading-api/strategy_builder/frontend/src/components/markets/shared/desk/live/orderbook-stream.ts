@@ -1,11 +1,13 @@
 import { orderbookClock, orderbookScope } from "./orderbook-evidence";
-import { realtimeOrderbookStreamUrl, type SessionQuoteMarket, type AuctionIndication } from "@/lib/api/market";
+import { realtimeOrderbookStreamUrl, type SessionQuoteMarket, type AuctionIndication, type RealtimeStreamStates } from "@/lib/api/market";
 import { buildLsLadder, bookObservationLabel } from "./orderbook";
 import { createAuctionReceiver } from "./auction";
-import { createFlushBuffer, openDeskSse, type LsTickFrame } from "./stream";
-import type { DeskLiveContext, DeskLiveBookFrame } from "./types";
+import { createFlushBuffer, openDeskSse, streamStates, type LsTickFrame } from "./stream";
+import type { DeskLiveContext, DeskLiveBookFrame, DeskRealtimeState } from "./types";
 
-type BookFrame = {
+type BookFrame = RealtimeStreamStates & {
+  axis?: string;
+  present?: boolean;
   session_code?: string;
   date?: string; hotime?: string; tz?: string;
   stock_code?: string;
@@ -31,6 +33,8 @@ export function createDeskOrderbookStream(market: "kr" | "us", normalizeCode: (c
     onAlive?: () => void,
     onAuction?: (row: AuctionIndication | null) => void,
     onReceived?: (book: DeskLiveBookFrame, strength: number | null) => void,
+    onState?: (state: DeskRealtimeState) => void,
+    onSnapshot?: (book: DeskLiveBookFrame) => void,
   ): () => void {
     const code = normalizeCode(ctx.code);
     if (!code) {
@@ -46,50 +50,65 @@ export function createDeskOrderbookStream(market: "kr" | "us", normalizeCode: (c
       const latest = batch[batch.length - 1];
       if (latest) onBook(latest, strength, latest.quotedLabel ?? "호가 시각 없음");
     });
+    const axis = market === "kr" ? ({ J: "krx", NX: "nxt", UN: "unified" } as const)[ctx.session as SessionQuoteMarket]
+      : ctx.session === "pre" ? "premarket" : ctx.session;
+    const stateOf = (raw: RealtimeStreamStates) => {
+      const state = streamStates(raw, code)[code];
+      if (state) onState?.(state);
+    };
+    const bookOf = (raw: BookFrame): DeskLiveBookFrame | null => {
+      if (raw.present === false || normalizeCode(raw.stock_code ?? "") !== code ||
+          (market === "kr" ? raw.axis !== axis : raw.session_code !== axis)) return null;
+      const { asks, bids } = buildLsLadder(raw);
+      if (asks.length === 0 && bids.length === 0) return null;
+      return {
+        code, scopeKey: orderbookScope(market, ctx.session, code),
+        clockKey: orderbookClock(raw, market), asks, bids,
+        quotedLabel: bookObservationLabel(raw),
+        totalAsk: raw.total_ask_volume ?? 0, totalBid: raw.total_bid_volume ?? 0,
+        ts: Number.isFinite(raw.recv_ts) ? raw.recv_ts : undefined,
+        receivedAt: performance.now(),
+      };
+    };
+    const stateEvent = (data: string) => {
+      onAlive?.();
+      try { stateOf(JSON.parse(data)); } catch { /* malformed frame */ }
+    };
     const close = openDeskSse(
-      realtimeOrderbookStreamUrl([code], market === "kr" ? ctx.session as SessionQuoteMarket : "us", market === "us" ? ctx.session : undefined),
+      realtimeOrderbookStreamUrl([code], market === "kr" ? ctx.session as SessionQuoteMarket : "us",
+        market === "us" ? ctx.session : undefined, ctx.deskDemand),
       {
       events: {
-        // 게이트웨이 하트비트(5초). **데이터가 아니라 파이프**의 생존 신호다 —
-        // 빈 시장에도 계속 온다. 종전에는 `: ping` SSE **주석**이라 EventSource
-        // 가 이벤트를 발생시키지 않아 브라우저에서 볼 수 없었다.
         hb: () => onAlive?.(),
-        axis: (data) => { onAlive?.(); auction?.axis(data); },
+        axis: (data) => { stateEvent(data); auction?.axis(data); },
+        subscription: stateEvent,
         auction: (data) => { onAlive?.(); auction?.auction(data); },
+        snapshot: (data) => {
+          try {
+            const raw = JSON.parse(data) as RealtimeStreamStates & { code: string; orderbook?: BookFrame };
+            if (raw.code !== code) return;
+            stateOf(raw);
+            const book = raw.orderbook && bookOf(raw.orderbook);
+            if (book) onSnapshot?.(book);
+          } catch { /* malformed frame */ }
+        },
         orderbook: (data) => {
-          const receivedAt = performance.now();
           onAlive?.();
           try {
             const raw = JSON.parse(data) as BookFrame;
-            const frameCode = normalizeCode(raw.stock_code ?? "");
-            if (!frameCode || frameCode !== code) return;
-            if (market === "us" && raw.session_code !== (ctx.session === "pre" ? "premarket" : ctx.session)) return;
-            const { asks, bids } = buildLsLadder(raw);
-            if (asks.length === 0 && bids.length === 0) return;
-            const book: DeskLiveBookFrame = {
-              code,
-            scopeKey: orderbookScope(market, ctx.session, code),
-            clockKey: orderbookClock(raw, market),
-              asks,
-              bids,
-              quotedLabel: bookObservationLabel(raw),
-              totalAsk: raw.total_ask_volume ?? 0,
-              totalBid: raw.total_bid_volume ?? 0,
-              ts: Number.isFinite(raw.recv_ts) ? Number(raw.recv_ts) : undefined,
-              receivedAt,
-            };
+            const book = bookOf(raw);
+            if (!book) return;
+            stateOf(raw);
             onReceived?.(book, strength);
             buffer.push(book);
-          } catch {
-            // 손상 프레임은 버린다.
-          }
+          } catch { /* malformed frame */ }
         },
         tick: (data) => {
           onAlive?.();
           try {
             const raw = JSON.parse(data) as LsTickFrame;
             const frameCode = normalizeCode(raw.code ?? "");
-            if (frameCode && frameCode !== code) return;
+            if (frameCode !== code || (market === "kr" && raw.feed_mode !== axis)) return;
             // **가격은 취하지 않는다** — 이 파일 상단 (b) 주석 참고.
             if (typeof raw.strength === "number" && Number.isFinite(raw.strength)) {
               strength = raw.strength;
@@ -102,6 +121,7 @@ export function createDeskOrderbookStream(market: "kr" | "us", normalizeCode: (c
       onDown,
       onDisconnect: () => {
         auction?.reset();
+        strength = null;
         buffer.cancel();
         onDown("호가 스트림 재연결 중 — 보조 조회");
       },

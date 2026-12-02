@@ -82,7 +82,10 @@ type demandInputs struct {
 	desk          map[string]time.Time // lowest-priority, expiring desk demand
 	// v2 is the schema-2 bot demand, one row per subscription identity at its
 	// highest tier (nil = schema 1: the legacy live/watchlist/dry ordering).
-	v2 []demandRow
+	v2           []demandRow
+	leases       []deskDemandLease
+	activeAxes   []string
+	previousLive map[[5]string]int
 }
 
 func (in demandInputs) signature() string {
@@ -114,8 +117,12 @@ func (in demandInputs) signature() string {
 	parts = append(parts, "desk="+strings.Join(desk, ","))
 	rows := make([]string, 0, len(in.v2))
 	for _, row := range in.v2 {
-		rows = append(rows, row.tuple().String())
+		rows = append(rows, row.tuple().String()+":"+strings.Join(sortedCopy(row.OrderbookAxes), ",")+":"+strings.Join(sortedCopy(row.VIAxes), ","))
 	}
+	for _, lease := range in.leases {
+		rows = append(rows, fmt.Sprintf("lease/%s/%s/%s/%s/%t/%s", lease.TabID, lease.Market, lease.Axis, lease.Selected, lease.Orderbook, strings.Join(sortedCopy(lease.Sidebar), ",")))
+	}
+	parts = append(parts, "active="+strings.Join(in.activeAxes, ","))
 	sort.Strings(rows)
 	parts = append(parts, "v2="+strings.Join(rows, ","))
 	return strings.Join(parts, "|")
@@ -215,6 +222,8 @@ type demandTuple struct {
 	Symbol  string `json:"symbol"`
 	Session string `json:"market_session,omitempty"`
 	Tier    string `json:"tier"`
+	Axis    string `json:"feed_axis,omitempty"`
+	Channel string `json:"channel,omitempty"`
 }
 
 func (t demandTuple) String() string {
@@ -223,9 +232,11 @@ func (t demandTuple) String() string {
 
 // demandRow is one subscription identity of a schema-2 demand file.
 type demandRow struct {
-	ID    string // kr:CODE | us:TICKER, the identity pins/live/overflow use
-	Entry string // CODE, or EXCH:SYMBOL for the US lookup
-	Tuple demandTuple
+	ID            string // kr:CODE | us:TICKER, the identity pins/live/overflow use
+	Entry         string // CODE, or EXCH:SYMBOL for the US lookup
+	Tuple         demandTuple
+	OrderbookAxes []string
+	VIAxes        []string
 }
 
 func (r demandRow) tuple() demandTuple { return r.Tuple }
@@ -250,9 +261,11 @@ type botDemandFile struct {
 		Symbol   string `json:"symbol"`
 		Live     bool   `json:"live"`
 		// schema 2
-		Tier             string `json:"tier"`
-		ConfirmedListing string `json:"confirmed_listing"`
-		MarketSession    string `json:"market_session"`
+		Tier             string   `json:"tier"`
+		ConfirmedListing string   `json:"confirmed_listing"`
+		MarketSession    string   `json:"market_session"`
+		OrderbookAxes    []string `json:"required_orderbook_axes"`
+		VIAxes           []string `json:"required_vi_axes"`
 	} `json:"symbols"`
 }
 
@@ -331,7 +344,7 @@ func ReadBotDemand(path string) (botDemand, error) {
 }
 
 func readBotDemandV2(file botDemandFile, demand botDemand) (botDemand, error) {
-	seen := map[string]bool{}
+	seen := map[string]int{}
 	for index, item := range file.Symbols {
 		market := strings.ToLower(strings.TrimSpace(item.Market))
 		tier := strings.ToLower(strings.TrimSpace(item.Tier))
@@ -378,10 +391,21 @@ func readBotDemandV2(file botDemandFile, demand botDemand) (botDemand, error) {
 			}
 			return botDemand{Live: map[string]bool{}}, fmt.Errorf("bot demand row %d (%s) has a missing or invalid required axis", index, row.Tuple)
 		}
-		// Tuples of one symbol on different axes or tiers are all kept: which of
-		// them the feed can serve is decided per tuple (servedBy).
-		if !seen[row.Tuple.String()] {
-			seen[row.Tuple.String()] = true
+		row.OrderbookAxes, row.VIAxes = item.OrderbookAxes, item.VIAxes
+		if market == "kr" {
+			for _, axis := range append(append([]string(nil), row.OrderbookAxes...), row.VIAxes...) {
+				if feedModeAxis(axis) != axis || axis == "" {
+					return botDemand{}, fmt.Errorf("bot demand row %d has invalid required axis %q", index, axis)
+				}
+			}
+		}
+		key := row.Tuple.String()
+		if previous, ok := seen[key]; ok {
+			existing := &demand.V2[previous]
+			existing.OrderbookAxes = unionDemandAxes(existing.OrderbookAxes, row.OrderbookAxes)
+			existing.VIAxes = unionDemandAxes(existing.VIAxes, row.VIAxes)
+		} else {
+			seen[key] = len(demand.V2)
 			demand.V2 = append(demand.V2, row)
 		}
 	}
@@ -554,16 +578,18 @@ type sessionPlan struct {
 	Spec          sessionSpec
 	Symbols       []Symbol
 	Registrations int
+	Rows          []plannedRegistration
 }
 
 type demandPlan struct {
-	Symbols       []Symbol // every subscribed symbol, session order
-	Sessions      []sessionPlan
-	Overflow      []string // identities that did not fit
-	Unknown       []string // kr:/us: demand absent from the KRX master or the loaded US manifest
-	Registrations int      // symbol session 0's registrations, system rows included
-	Wanted        int      // distinct symbols demanded
-	PinnedMissed  []string // pinned to a key that has no session with room
+	Symbols        []Symbol // every subscribed symbol, session order
+	Sessions       []sessionPlan
+	OverflowTuples []demandTuple
+	Overflow       []string // identities that did not fit
+	Unknown        []string // kr:/us: demand absent from the KRX master or the loaded US manifest
+	Registrations  int      // symbol session 0's registrations, system rows included
+	Wanted         int      // distinct symbols demanded
+	PinnedMissed   []string // pinned to a key that has no session with room
 	// Conflicts are schema-2 rows whose confirmed listing disagrees with the
 	// KRX master / US manifest. They are not subscribed (they are also in
 	// Unknown): the series a bot reads is keyed by its confirmed listing, which
@@ -778,19 +804,25 @@ const defaultDeskDemandPath = "/app/data/shared/market-feed/desk-orderbook-deman
 type deskDemandFile struct {
 	SchemaVersion int               `json:"schema_version"`
 	Symbols       map[string]string `json:"symbols"` // kr:CODE|us:TICKER -> expires_at
+	Leases        []deskDemandLease `json:"leases"`
 }
 
 // LoadDeskOrderbookDemand returns the unexpired desk orderbook symbols with
 // their expiry. A missing or unreadable file means no desk demand.
 func LoadDeskOrderbookDemand(path string, now time.Time) map[string]time.Time {
+	return readDeskDemand(path).activeSymbols(now)
+}
+
+func readDeskDemand(path string) deskDemandFile {
 	raw, err := os.ReadFile(strings.TrimSpace(path))
-	if err != nil {
-		return nil
-	}
 	var file deskDemandFile
-	if json.Unmarshal(raw, &file) != nil || file.SchemaVersion != 1 {
-		return nil
+	if err != nil || json.Unmarshal(raw, &file) != nil || file.SchemaVersion != 1 {
+		return deskDemandFile{}
 	}
+	return file
+}
+
+func (file deskDemandFile) activeSymbols(now time.Time) map[string]time.Time {
 	out := map[string]time.Time{}
 	for id, value := range file.Symbols {
 		until, err := time.Parse(time.RFC3339, value)

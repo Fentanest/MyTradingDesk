@@ -62,6 +62,8 @@ function krFrameRaw(): LsTickFrame {
   return {
     code: "005930",
     feed_mode: "krx",
+    market_cls_code: "2",
+    krx_regular_window: true,
     price: 72_000,
     change: 900,
     change_pct: 1.27,
@@ -150,12 +152,12 @@ test("국장·미장 실제 normalizer가 시장 원문 체결 시각과 거래�
 
 test("regular KR live tape follows dated windows and explicit off-hours codes", () => {
   assert.equal(krFrame({ session_code: "regular" }).axis, "J");
-  assert.equal(krFrame({ trade_time: "154500", session_code: "regular" }).axis, "J");
+  assert.equal(krFrame({ trade_time: "154500", session_code: "regular", krx_regular_window: undefined }).axis, null);
   assert.equal(krFrame({ trade_time: "154500", session_code: "krx_post_offhours", krx_regular_window: true }).axis, "J");
   assert.equal(krFrame({ trade_time: "085959", krx_regular_window: false }).axis, null);
-  assert.equal(krFrame({ trade_time: "083559", session_code: "krx_pre_offhours" }).axis, null);
+  assert.equal(krFrame({ trade_time: "083559", session_code: "krx_pre_offhours", krx_regular_window: false }).axis, null);
   assert.equal(krFrame({ trade_time: "153000", krx_regular_window: true }).axis, "J");
-  assert.equal(krFrame({ session_code: "nxt_after", trade_time: "195959" }).axis, null);
+  assert.equal(krFrame({ session_code: "nxt_after", trade_time: "195959", krx_regular_window: false }).axis, null);
   assert.equal(krFrame({ feed_mode: "unified", session_code: "nxt_after", trade_time: "195959" }).axis, "UN");
 });
 
@@ -218,13 +220,14 @@ test("같은 거래일은 열린 축에서 timed SSE, 닫힌 축에서 daily_clo
 test("표시 snapshot은 실제 축을 보존하고 live 프레임·요청 세대는 격리한다", () => {
   const store = createQuoteOnlyStore();
   store.reset("kr:J:005930");
-  assert.equal(store.applySnapshots([snapshot({ axis: "NX" })], "J", "closed", "kr:J:005930"), 1);
-  assert.equal(store.getSnapshot().byCode["005930"].axis, "NX");
+  assert.equal(store.applySnapshots([snapshot({ axis: "NX" })], "J", "closed", "kr:J:005930"), 0);
+  assert.equal(store.getSnapshot().byCode["005930"], undefined);
   assert.equal(store.apply([krFrame({ feed_mode: "nxt" })], "J", "open", 1).length, 0);
   assert.equal(store.applySnapshots([snapshot({ price: 99_999 })], "J", "closed", "kr:J:000660"), 0);
   const close = snapshot({ source: "daily_close", quotedAt: null });
   assert.equal(close.ts, 0);
-  assert.equal(store.getSnapshot().byCode["005930"].axis, "NX");
+  assert.equal(store.applySnapshots([close], "J", "closed", "kr:J:005930"), 1);
+  assert.equal(store.getSnapshot().byCode["005930"].axis, "J");
   assert.equal(store.getSnapshot().byCode["005930"].ts, 0);
 });
 

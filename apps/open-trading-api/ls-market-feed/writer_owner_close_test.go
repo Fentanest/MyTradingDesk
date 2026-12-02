@@ -37,6 +37,7 @@ func TestWriterOwnerCloseFlushesObservedPrefix(t *testing.T) {
 				configureTestLegacyCandleDefault(roller)
 				bus := &RedisBus{rdb: rdb, roller: roller, observations: roller.observations}
 				bus.AttachWriterAuthority(authority)
+				bus.defaultRealtime.axis.Store("unified")
 				at := time.Now().Add(-time.Minute)
 				k := at.In(kstZone)
 				roller.MarkCaptureStartAuthorized(ctx, c.code, time.Unix(minuteTsKST(at), 0).Add(-time.Second), old)

@@ -684,25 +684,44 @@ func (r *MarketTrendRecorder) recordTrendBatch(recordedAt time.Time, userID, tra
 		}
 		r.noteTrendSkip(trendSkipKey(userID, tradeMode, market, skipSession, code), market, skipSession, code, reason)
 	}
-	batch, cached := batchCache[cacheKey]
-	var ctx context.Context
+	// Coordinate-backed windows require separate cache entries. A legacy
+	// unified snapshot can still serve the recorder's existing display windows.
+	exactKey := cacheKey + "|" + venue
+	batch, cached := batchCache[exactKey]
 	if !cached {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+		batch, cached = batchCache[cacheKey]
+	}
+	if !cached {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if venue != "" {
-			batch.sourceVenue = lsBusVenue(ctx, r.deps)
+		scope := "kr"
+		if quoteSession != nil {
+			scope = "us"
 		}
+		route, err := realtimeRoute(ctx, r.deps, scope, venue, "", codes)
+		if err != nil {
+			for _, code := range codes {
+				skip(code, "bus_read_failed")
+			}
+			return err
+		}
+		if route.v2 {
+			cacheKey = exactKey
+			batch.sourceVenue = venue
+		} else {
+			batch.sourceVenue = route.busVenue
+			if scope == "kr" {
+				route.venue = route.busVenue
+			}
+		}
+		batch.quotes, batch.err = route.quotes(ctx, r.deps.MarketData)
+		batchCache[cacheKey] = batch
 	}
 	if venue != "" && batch.sourceVenue != venue && batch.sourceVenue != "unified" {
 		for _, code := range codes {
 			skip(code, "bus_venue_not_served")
 		}
 		return nil
-	}
-	if !cached {
-		batch.quotes, batch.err = r.deps.MarketData.BatchLast(ctx, codes)
-		batchCache[cacheKey] = batch
 	}
 	if batch.err != nil {
 		for _, code := range codes {
@@ -1169,12 +1188,34 @@ const (
 	subscriptionUnknown = "unknown"
 )
 
-// trendSubscriptionEvidence 는 수신기 상태에서 시장/종목/축 키 하나의 「실제 적용」 근거를 읽는
-// 유일한 자리다. 수신기(ls-market-feed)가 현재 연결 세대의 종목별 적용 확인/실패를 아직 게시하지
-// 않으므로 지금은 항상 미확인이다. 계약(필드·경로)이 고정되면 이 함수만 채운다.
-// 변수인 것은 realtimeFeedStatus 와 같이 시험에서 근거를 주입하기 위해서다.
+// Kept injectable for the recorder's waiting-state tests.
 var trendSubscriptionEvidence = func(status map[string]string, market, code, session string) string {
-	return subscriptionUnknown
+	var facts realtimeRegistrationFacts
+	if json.Unmarshal([]byte(status["subscription_facts"]), &facts) != nil {
+		return subscriptionUnknown
+	}
+	if market == "overseas" {
+		for _, axis := range candleBatchListings["us"] {
+			coord := marketdata.RealtimeCoordinate{Market: "us", Symbol: code, ListingExchange: axis, FeedAxis: axis}
+			if evidence := facts.evidence(coord, "trade"); evidence != subscriptionUnknown {
+				return evidence
+			}
+		}
+		return subscriptionUnknown
+	}
+	axis := trendDomesticAxis(session)
+	return facts.evidence(marketdata.RealtimeCoordinate{Market: "kr", Symbol: code, FeedAxis: axis}, "trade")
+}
+
+func trendDomesticAxis(session string) string {
+	switch session {
+	case "regular":
+		return "krx"
+	case "nxt":
+		return "nxt"
+	default:
+		return "unified"
+	}
 }
 
 // refineWaitingSkips 는 「정상일 수 있는」 사유를 수신기 상태로 확인한다. 상태를 못 읽으면
@@ -1198,7 +1239,12 @@ func (r *MarketTrendRecorder) refineWaitingSkips(now time.Time, market, session 
 		cancel()
 	}
 	overflow := map[string]bool{}
-	if err == nil {
+	var tuples []realtimeDemandTuple
+	hasTuples := status["demand_overflow_tuples"] != ""
+	if hasTuples && json.Unmarshal([]byte(status["demand_overflow_tuples"]), &tuples) != nil {
+		tuples = nil
+	}
+	if err == nil && !hasTuples {
 		var listed []string
 		if raw := strings.TrimSpace(status["demand_overflow_list"]); raw != "" {
 			_ = json.Unmarshal([]byte(raw), &listed)
@@ -1215,6 +1261,16 @@ func (r *MarketTrendRecorder) refineWaitingSkips(now time.Time, market, session 
 		code := strings.TrimPrefix(symbol, "A")
 		if market == "overseas" {
 			prefix, code = "us:", symbol
+		}
+		if hasTuples {
+			coords := realtimeCoordinates(r.deps, strings.TrimSuffix(prefix, ":"), trendDomesticAxis(session), []string{code})
+			for _, coord := range coords {
+				for _, tuple := range tuples {
+					if tuple.matches(coord, "trade", session) {
+						overflow[prefix+code] = true
+					}
+				}
+			}
 		}
 		switch {
 		case err != nil:

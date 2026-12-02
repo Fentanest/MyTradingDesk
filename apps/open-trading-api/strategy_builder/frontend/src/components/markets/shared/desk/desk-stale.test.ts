@@ -70,6 +70,7 @@ function runtime() {
       const i = cursor++;
       if (!slots[i] || !same(slots[i].deps, deps)) effects.set(i, { fn, deps });
     },
+    useLayoutEffect: (fn: Value, deps: Value[]) => react.useEffect(fn, deps),
     useDeferredValue: (value: Value) => {
       const i = cursor++;
       if (!(i in slots) || !defer) slots[i] = value;
@@ -440,7 +441,7 @@ test("R6 권고3: a stream disconnect reaches onDown (quote status) only — it 
   assert.deepEqual(r.render().errorCodes, []);
 });
 
-test("additional: the last quote stays visible on the first render of a new axis; old stream callback cannot overwrite it", async () => {
+test("RT3: a new KR axis hides the old quote immediately and drops delayed frames and reads", async () => {
   const r = runtime(), requests: Value[] = [], streams: Value[] = [];
   const hook = load("live/useQuoteOnlyStream.ts", r, {
     "@/lib/api/market": { getLastKnownPrices: () => { const request = deferred(); requests.push(request); return request.promise; } },
@@ -450,13 +451,14 @@ test("additional: the last quote stays visible on the first render of a new axis
   r.mount(() => hook(props)); await r.settle();
   const frame = (axis: string, price: number) => ({ code: "005930", axis, price, ts: 1, tradingDate: "2026-10-20" });
   streams.at(-1)([frame("J", 100)], "fixture"); assert.equal(r.render().byCode["005930"].price, 100);
-  const old = streams.at(-1), prior = structuredClone(r.render().byCode["005930"]);
-  props.session = "NX"; assert.equal(r.render().byCode["005930"].price, 100);
-  await r.settle(); old([frame("J", 999)], "late");
-  const retained = r.render().byCode["005930"];
-  assert.equal(retained.price, 100); assert.equal(retained.axis, "J");
-  assert.equal(retained.kind, "snapshot"); assert.equal(retained.ts, 0);
-  assert.equal(retained.priceDate, prior.priceDate); assert.equal(retained.staleReason, "last_observation");
+  const old = streams.at(-1), request = requests.at(-1);
+  props.session = "NX";
+  assert.equal(r.render().byCode["005930"], undefined);
+  await r.settle();
+  old([frame("NX", 999)], "late");
+  request.resolve({ quotes: [{ market: "kr", symbol: "005930", quote_axis: "nxt", price: 999 }] });
+  await r.settle();
+  assert.equal(r.render().byCode["005930"], undefined);
   streams.at(-1)([frame("NX", 200)], "fixture"); assert.equal(r.render().byCode["005930"].price, 200);
 });
 

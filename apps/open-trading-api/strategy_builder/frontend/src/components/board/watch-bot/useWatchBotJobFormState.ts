@@ -106,6 +106,7 @@ export interface WatchBotJobFormStateValues {
   slippageRatePct: number | null;
   cooldownSeconds: number;
   autoSell: boolean;
+  blockBuyOnMarketHalt: boolean;
   marketSession: string;
 }
 
@@ -238,6 +239,7 @@ export function buildInitialFormState({
     slippageRatePct: null,
     cooldownSeconds: 600,
     autoSell: true,
+    blockBuyOnMarketHalt: false,
     marketSession: "",
   };
 }
@@ -427,6 +429,8 @@ export function useWatchBotJobFormState({
       setCooldownSeconds: (cooldownSeconds: number) =>
         patchFormState({ cooldownSeconds }),
       setAutoSell: (autoSell: boolean) => patchFormState({ autoSell }),
+      setBlockBuyOnMarketHalt: (blockBuyOnMarketHalt: boolean) =>
+        patchFormState({ blockBuyOnMarketHalt }),
       setMarketSession: (marketSession: string) =>
         patchFormState({ marketSession }),
     }),
@@ -574,6 +578,7 @@ export function watchBotJobConfigToFormValues(
     slippageRatePct: config.slippage_rate_pct ?? null,
     cooldownSeconds: config.cooldown_seconds,
     autoSell: config.auto_sell,
+    blockBuyOnMarketHalt: Boolean(config.block_buy_on_market_halt),
     marketSession: config.market_session || "",
   };
 }
@@ -1043,6 +1048,11 @@ const WATCH_BOT_JOB_FORM_FIELD_DESCRIPTORS: WatchBotJobFormFieldDescriptor[] = [
     key: "autoSell",
     label: "SELL 자동 청산",
     format: (v) => (v.autoSell ? "허용" : "차단"),
+  },
+  {
+    key: "blockBuyOnMarketHalt",
+    label: "VI·서킷·사이드카 때 매수 막기",
+    format: (v) => (v.blockBuyOnMarketHalt ? "켜짐" : "꺼짐"),
   },
 ];
 

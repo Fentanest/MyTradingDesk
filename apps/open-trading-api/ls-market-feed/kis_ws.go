@@ -12,7 +12,7 @@ package main
 // 체결통보 1)"은 비공식 자료뿐이다. 앱키당 세션 수는 공식 원문을 찾지 못해 1로 둔다.
 // 세션당 1건은 데스크 호가용으로 비워 둔다(D3) — 그래서 39.
 //
-// 범위: 국장은 통합 모드(H0UNCNT0/H0UNASP0)만. 미장은 모든 KIS 키가 받는다 — 공식
+// 범위: 국장은 KRX·NXT·통합 네이티브 TR을 사용한다. 미장은 모든 KIS 키가 받는다 — 공식
 // 문서상 미국은 주간·정규·프리·애프터 모두 무료 실시간이고 호가는 10호가다(2026-09-24).
 // 미장 tr_key 는 주간거래(ET 20:00–04:00)면 R+BAQ/BAY/BAA+종목, 그 밖에는
 // D+NAS/NYS/AMS+종목이다. 두 구간은 겹치지 않으므로 한 종목은 칸 1개만 쓰고, 경계에서
@@ -59,6 +59,10 @@ const (
 	// approval_key 는 24시간 유효하다(공식 예제 reAuth_ws 가 86400초마다 다시 받는다).
 	kisApprovalReuse = 23 * time.Hour
 
+	kisKRXTradeTR      = "H0STCNT0"
+	kisNXTTradeTR      = "H0NXCNT0"
+	kisKRXQuoteTR      = "H0STASP0"
+	kisNXTQuoteTR      = "H0NXASP0"
 	kisDomesticTradeTR = "H0UNCNT0"
 	kisDomesticQuoteTR = "H0UNASP0"
 	kisOverseasTradeTR = "HDFSCNT0"
@@ -83,6 +87,15 @@ func kisOrderStatusBudget(mode string) int {
 // 실시간종목코드(RSYM)가 한 칸 더 있다 — kisRecord 가 받는다.
 var kisDomesticTradeColumns = []string{"MKSC_SHRN_ISCD", "STCK_CNTG_HOUR", "STCK_PRPR", "PRDY_VRSS_SIGN", "PRDY_VRSS", "PRDY_CTRT", "WGHN_AVRG_STCK_PRC", "STCK_OPRC", "STCK_HGPR", "STCK_LWPR", "ASKP1", "BIDP1", "CNTG_VOL", "ACML_VOL", "ACML_TR_PBMN", "SELN_CNTG_CSNU", "SHNU_CNTG_CSNU", "NTBY_CNTG_CSNU", "CTTR", "SELN_CNTG_SMTN", "SHNU_CNTG_SMTN", "CNTG_CLS_CODE", "SHNU_RATE", "PRDY_VOL_VRSS_ACML_VOL_RATE", "OPRC_HOUR", "OPRC_VRSS_PRPR_SIGN", "OPRC_VRSS_PRPR", "HGPR_HOUR", "HGPR_VRSS_PRPR_SIGN", "HGPR_VRSS_PRPR", "LWPR_HOUR", "LWPR_VRSS_PRPR_SIGN", "LWPR_VRSS_PRPR", "BSOP_DATE", "NEW_MKOP_CLS_CODE", "TRHT_YN", "ASKP_RSQN1", "BIDP_RSQN1", "TOTAL_ASKP_RSQN", "TOTAL_BIDP_RSQN", "VOL_TNRT", "PRDY_SMNS_HOUR_ACML_VOL", "PRDY_SMNS_HOUR_ACML_VOL_RATE", "HOUR_CLS_CODE", "MRKT_TRTM_CLS_CODE", "VI_STND_PRC", "MARKET_CLS_CODE"}
 var kisDomesticQuoteColumns = []string{"MKSC_SHRN_ISCD", "BSOP_HOUR", "HOUR_CLS_CODE", "ASKP1", "ASKP2", "ASKP3", "ASKP4", "ASKP5", "ASKP6", "ASKP7", "ASKP8", "ASKP9", "ASKP10", "BIDP1", "BIDP2", "BIDP3", "BIDP4", "BIDP5", "BIDP6", "BIDP7", "BIDP8", "BIDP9", "BIDP10", "ASKP_RSQN1", "ASKP_RSQN2", "ASKP_RSQN3", "ASKP_RSQN4", "ASKP_RSQN5", "ASKP_RSQN6", "ASKP_RSQN7", "ASKP_RSQN8", "ASKP_RSQN9", "ASKP_RSQN10", "BIDP_RSQN1", "BIDP_RSQN2", "BIDP_RSQN3", "BIDP_RSQN4", "BIDP_RSQN5", "BIDP_RSQN6", "BIDP_RSQN7", "BIDP_RSQN8", "BIDP_RSQN9", "BIDP_RSQN10", "TOTAL_ASKP_RSQN", "TOTAL_BIDP_RSQN", "OVTM_TOTAL_ASKP_RSQN", "OVTM_TOTAL_BIDP_RSQN", "ANTC_CNPR", "ANTC_CNQN", "ANTC_VOL", "ANTC_CNTG_VRSS", "ANTC_CNTG_VRSS_SIGN", "ANTC_CNTG_PRDY_CTRT", "ACML_VOL", "TOTAL_ASKP_RSQN_ICDC", "TOTAL_BIDP_RSQN_ICDC", "OVTM_TOTAL_ASKP_ICDC", "OVTM_TOTAL_BIDP_ICDC", "STCK_DEAL_CLS_CODE", "KMID_PRC", "KMID_TOTAL_RSQN", "KMID_CLS_CODE", "NMID_PRC", "NMID_TOTAL_RSQN", "NMID_CLS_CODE", "ANTC_EXCH_CLS_CODE"}
+
+// The three quote TRs share fields through STCK_DEAL_CLS_CODE.
+func kisNativeQuoteColumns(tail ...string) []string {
+	return append(append([]string(nil), kisDomesticQuoteColumns[:59]...), tail...)
+}
+
+var kisKRXQuoteColumns = kisNativeQuoteColumns("MID_PRC", "MIDP_TOTAL_RSQN", "MIDP_CLS_CODE", "MARKET_CLS_CODE")
+var kisNXTQuoteColumns = kisNativeQuoteColumns("NMID_PRC", "NMID_TOTAL_RSQN", "NMID_CLS_CODE")
+
 var kisOverseasTradeColumns = []string{"SYMB", "ZDIV", "TYMD", "XYMD", "XHMS", "KYMD", "KHMS", "OPEN", "HIGH", "LOW", "LAST", "SIGN", "DIFF", "RATE", "PBID", "PASK", "VBID", "VASK", "EVOL", "TVOL", "TAMT", "BIVL", "ASVL", "STRN", "MTYP"}
 
 // 미장 실시간호가는 공식 문서(API 전체문서 엑셀 「해외주식 실시간호가」, 2026-09-24 받음)의
@@ -91,7 +104,7 @@ var kisOverseasQuoteColumns = []string{"SYMB", "ZDIV", "XYMD", "XHMS", "KYMD", "
 
 func isKISTR(trCd string) bool {
 	switch trCd {
-	case kisDomesticTradeTR, kisDomesticQuoteTR, kisOverseasTradeTR, kisOverseasQuoteTR,
+	case kisKRXTradeTR, kisNXTTradeTR, kisDomesticTradeTR, kisKRXQuoteTR, kisNXTQuoteTR, kisDomesticQuoteTR, kisOverseasTradeTR, kisOverseasQuoteTR,
 		"H0STCNI0", "H0GSCNI0":
 		return true
 	}
@@ -377,9 +390,6 @@ func (s *Shard) costFor(symbol Symbol, live bool) int {
 // subscriptionBudget is the registrations one session may carry.
 func (s *Shard) subscriptionBudget() int {
 	if s.isKIS() {
-		if s.kis.entry != nil {
-			return kisSessionSubscriptionBudget - kisSafetySlots + len(s.kisSafetySubscriptions())
-		}
 		return kisSessionSubscriptionBudget
 	}
 	return auctionPlanningBudget(s.auction.enabled)
@@ -389,9 +399,6 @@ func (s *Shard) subscriptionBudget() int {
 func (s *Shard) accepts(symbol Symbol) bool {
 	if !s.isKIS() {
 		return true
-	}
-	if feedModeAxis(s.mode) != "unified" {
-		return false
 	}
 	if isOverseasSymbol(symbol) {
 		return false // UC-1: live demand changes may only put US market data on LS
@@ -453,6 +460,10 @@ func (s *Shard) receiveKIS(ctx context.Context, conn *websocket.Conn, generation
 		frames, pong, err := s.decodeKIS(raw)
 		if err != nil {
 			s.kis.parseErrs++
+			parts := strings.SplitN(string(raw), "|", 3)
+			if len(parts) >= 2 && (parts[0] == "0" || parts[0] == "1") {
+				s.invalidateKISVI(parts[1], "", "damaged_vi_frame")
+			}
 			if s.bus != nil && s.bus.observations != nil {
 				s.bus.observations.MarkShardDiscard(s.id, generation, now, "kis_decode_failed")
 			}
@@ -653,8 +664,12 @@ func (s *Shard) decodeKISData(trID, countText, payload string) ([]kisFrame, erro
 	}
 	var columns []string
 	switch trID {
-	case kisDomesticTradeTR:
+	case kisKRXTradeTR, kisNXTTradeTR, kisDomesticTradeTR:
 		columns = kisDomesticTradeColumns
+	case kisKRXQuoteTR:
+		columns = kisKRXQuoteColumns
+	case kisNXTQuoteTR:
+		columns = kisNXTQuoteColumns
 	case kisDomesticQuoteTR:
 		columns = kisDomesticQuoteColumns
 	case kisOverseasTradeTR:
@@ -696,12 +711,6 @@ func kisRecord(trID string, values, columns []string) (map[string]string, error)
 	case extra == 0:
 	case extra == 1 && isKISOverseasTR(trID) && kisLooksLikeRealtimeSymbol(values[0]):
 		values = values[1:]
-	case extra > 0 && !isKISOverseasTR(trID):
-		// 국장 레코드 뒤에 붙는 새 컬럼은 무시한다. 앞 컬럼 순서는 첫 필드(종목코드)로 확인한다.
-		if len(strings.TrimSpace(values[0])) != 6 {
-			return nil, fmt.Errorf("%s: %d fields, first is not a code", trID, len(values))
-		}
-		values = values[:len(columns)]
 	default:
 		return nil, fmt.Errorf("%s: %d fields, expected %d", trID, len(values), len(columns))
 	}
@@ -737,7 +746,7 @@ func (s *Shard) kisFrameFromRecord(trID string, r map[string]string) (kisFrame, 
 	}
 	var code string
 	switch trID {
-	case kisDomesticTradeTR:
+	case kisKRXTradeTR, kisNXTTradeTR, kisDomesticTradeTR:
 		code = r["MKSC_SHRN_ISCD"]
 		body["shcode"] = code
 		set("chetime", "STCK_CNTG_HOUR")
@@ -752,20 +761,25 @@ func (s *Shard) kisFrameFromRecord(trID string, r map[string]string) (kisFrame, 
 		set("volume", "ACML_VOL")
 		set("opentime", "OPRC_HOUR")
 		set("chdegree", "CTTR")
-	case kisDomesticQuoteTR:
+		body["BSOP_DATE"] = r["BSOP_DATE"]
+		body["MARKET_CLS_CODE"] = r["MARKET_CLS_CODE"]
+	case kisKRXQuoteTR, kisNXTQuoteTR, kisDomesticQuoteTR:
 		code = r["MKSC_SHRN_ISCD"]
 		body["shcode"] = code
 		set("hotime", "BSOP_HOUR")
+		prefix := ""
+		if trID == kisDomesticQuoteTR {
+			prefix = "unt_"
+		}
 		for i := 1; i <= 10; i++ {
 			n := strconv.Itoa(i)
 			set("offerho"+n, "ASKP"+n)
 			set("bidho"+n, "BIDP"+n)
-			// 통합 호가의 잔량은 KRX+NXT 합산이라 LS UH1 의 unt_ 축과 같은 뜻이다.
-			set("unt_offerrem"+n, "ASKP_RSQN"+n)
-			set("unt_bidrem"+n, "BIDP_RSQN"+n)
+			set(prefix+"offerrem"+n, "ASKP_RSQN"+n)
+			set(prefix+"bidrem"+n, "BIDP_RSQN"+n)
 		}
-		set("unt_totofferrem", "TOTAL_ASKP_RSQN")
-		set("unt_totbidrem", "TOTAL_BIDP_RSQN")
+		set(prefix+"totofferrem", "TOTAL_ASKP_RSQN")
+		set(prefix+"totbidrem", "TOTAL_BIDP_RSQN")
 	case kisOverseasTradeTR, kisOverseasQuoteTR:
 		symbol, ok := s.kisOverseasSymbol(r["SYMB"])
 		if !ok {

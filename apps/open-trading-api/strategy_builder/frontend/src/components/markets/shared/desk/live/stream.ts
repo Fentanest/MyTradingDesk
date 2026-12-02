@@ -28,7 +28,9 @@ import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 
 import {
   realtimeQuoteStreamUrl,
+  type DeskStreamDemand,
   type LastKnownPriceQuote,
+  type RealtimeStreamStates,
   type SessionQuoteMarket,
 } from "@/lib/api/market";
 import { reportWebSessionSuspect, webSessionEnded } from "@/lib/api/web-session";
@@ -41,6 +43,8 @@ import {
   type DeskLiveAxis,
   type DeskLiveQuoteFrame,
   type DeskLiveQuoteSnapshot,
+  type DeskRealtimeState,
+  type DeskRealtimeStates,
 } from "./types";
 
 const ERROR_THRESHOLD = 5;
@@ -116,6 +120,7 @@ export type DeskSseHandlers = {
   events?: Record<string, (data: string) => void>;
   onDown: (error: string) => void;
   onDisconnect?: () => void;
+  onOpen?: () => void;
   /** onDown 문구. `rejected`=게이트웨이가 요청 자체를 거절, `retrying`=재연결 중. */
   labels: { connectFailed?: string; rejected: string; retrying: string };
 };
@@ -144,24 +149,28 @@ export function openDeskSse(url: string, handlers: DeskSseHandlers): () => void 
       handlers.onDown(handlers.labels.connectFailed ?? handlers.labels.retrying);
       return;
     }
+    const connection = source;
+    const current = () => !closed && source === connection;
     source.onopen = () => {
+      if (!current()) return;
+      handlers.onOpen?.();
       // 헤더만 왔을 뿐이므로 상태는 바꾸지 않는다(파일 상단 주석). 백오프만 초기화.
       errorStreak = 0;
       backoffMs = BACKOFF_BASE_MS;
     };
     if (handlers.onMessage) {
       const onMessage = handlers.onMessage;
-      source.onmessage = (event) => { if (!closed) onMessage(event.data as string); };
+      source.onmessage = (event) => { if (current()) onMessage(event.data as string); };
     }
     if (handlers.events) {
       for (const [name, handler] of Object.entries(handlers.events)) {
         source.addEventListener(name, (event) =>
-          { if (!closed) handler((event as MessageEvent).data as string); },
+          { if (current()) handler((event as MessageEvent).data as string); },
         );
       }
     }
     source.onerror = () => {
-      if (closed) return;
+      if (!current()) return;
       handlers.onDisconnect?.();
       // 로그인 세션이 끝나면 서버가 스트림을 종료 이벤트 없이 닫거나 401 로 거절한다.
       // 본문을 읽을 수 없으므로 status 확인을 요청하고, 끝났으면 다시 붙지 않는다.
@@ -367,6 +376,9 @@ export function frameTimeLabel(raw: string | undefined): string {
 export type LsTickFrame = {
   code?: string;
   feed_mode?: string;
+  seq?: number;
+  business_date?: string;
+  market_cls_code?: string;
   price?: number;
   change?: number;
   change_pct?: number;
@@ -385,7 +397,7 @@ export type LsTickFrame = {
    */
   session_code?: string;
   /** The gateway checked this KRX tick against its trade date's regular window. */
-  krx_regular_window?: boolean;
+  krx_regular_window?: boolean | null;
   /** 화면용 한글 세션 라벨. 축 판정에는 쓰지 않는다(문구 하나에 로직이 깨진다). */
   session?: string;
   /** `date`/`trade_time` 이 어느 현지 벽시계인지(`Asia/Seoul` | `America/New_York`). */
@@ -420,12 +432,15 @@ export type LsQuoteFrameOptions = {
 
 /** One subscription lifecycle; only wire identity/clock and request axis are market inputs. */
 export function createDeskQuoteStream(
-  config: LsQuoteFrameOptions & { marketOf?: (ctx: DeskLiveStreamContext) => SessionQuoteMarket },
+  config: LsQuoteFrameOptions & { marketOf?: (ctx: DeskLiveStreamContext) => SessionQuoteMarket | "us" },
 ): NonNullable<DeskLiveAdapter["openQuoteStream"]> {
-  return (ctx, onFrames, onDown) => openLsQuoteStream({
+  return (ctx, onFrames, onDown, onSnapshot, onStates) => openLsQuoteStream({
     ...config,
     codes: quoteStreamCodes(ctx, config.normalizeCode),
     market: config.marketOf?.(ctx),
+    demand: ctx.deskDemand,
+    onSnapshot,
+    onStates,
     onFrames,
     onDown,
   });
@@ -475,37 +490,88 @@ export function toLsQuoteFrame(
   };
 }
 
-/**
- * 시세 스트림 — **구독 전 종목 1연결**, 200ms 배치. 국장/미장이 같은 경로다.
- *
- * `market` 은 국장 세션 축(J/NX/UN)일 때만 넘긴다. 게이트웨이는 요청 축이 버스
- * 축과 다르면 틱을 흘리지 않는데(규칙 12 계약), 미장 세션 id(`pre`/`regular`/
- * `after`)를 그대로 넘기면 `venueForMarket` 이 전부 `krx` 로 읽어 통합 버스와
- * 불일치 판정 → **틱을 하나도 못 받는다.** 미장은 축 개념이 없으므로 생략한다.
- */
+/** Status fields describe different facts and travel together through every event. */
+export function streamStates(raw: RealtimeStreamStates, code?: string): DeskRealtimeStates {
+  if (raw.states) return raw.states;
+  const { subscription_state, data_state } = raw;
+  return code && subscription_state && data_state ? { [code]: { subscription_state, data_state } } : {};
+}
+
+export function sameRealtimeState(a: DeskRealtimeState | undefined, b: DeskRealtimeState): boolean {
+  return a?.subscription_state === b.subscription_state &&
+    a.data_state === b.data_state && a.tradeUnconfirmed === b.tradeUnconfirmed;
+}
+
 export function openLsQuoteStream(opts: {
   codes: string[];
-  market?: SessionQuoteMarket;
+  market?: SessionQuoteMarket | "us";
+  demand?: DeskStreamDemand;
   onFrames: (frames: DeskLiveQuoteFrame[], syncedAt: string) => void;
+  onSnapshot?: (frames: DeskLiveQuoteFrame[]) => void;
+  onStates?: (states: DeskRealtimeStates) => void;
   onDown: (error: string) => void;
-  onDisconnect?: () => void;
 } & LsQuoteFrameOptions): () => void {
   if (opts.codes.length === 0) {
     opts.onDown("구독 종목이 없어 시세 스트림을 열지 않습니다");
     return () => {};
   }
-  // 배치 안 순서를 보존해야 테이프의 업틱/다운틱 판정이 실제 체결 순서를 따른다.
+  const codes = new Set(opts.codes);
   const buffer = createFlushBuffer<DeskLiveQuoteFrame>((batch) =>
     opts.onFrames(batch, nowTimeLabel()),
   );
-  const close = openDeskSse(realtimeQuoteStreamUrl(opts.codes, opts.market), {
-    onMessage: (data) => {
-      try {
-        const frame = toLsQuoteFrame(JSON.parse(data) as LsTickFrame, opts);
-        if (frame) buffer.push(frame);
-      } catch {
-        // 손상 프레임은 버린다.
+  let lastSeq = 0;
+  const unconfirmed = new Set<string>();
+  const updateStates = (raw: RealtimeStreamStates, code?: string) => {
+    const states = streamStates(raw, code);
+    const rows = Object.entries(states).filter(([symbol]) => codes.has(symbol));
+    if (rows.length) opts.onStates?.(Object.fromEntries(rows.map(([symbol, state]) =>
+      [symbol, unconfirmed.has(symbol) ? { ...state, tradeUnconfirmed: true } : state])));
+  };
+  const meta = (data: string) => {
+    try { updateStates(JSON.parse(data)); } catch { /* malformed frame */ }
+  };
+  const expectedAxis = opts.market === "J" || opts.market === "NX" || opts.market === "UN"
+    ? opts.market : null;
+  const tick = (data: string) => {
+    try {
+      const raw = JSON.parse(data) as LsTickFrame & RealtimeStreamStates;
+      const code = opts.normalizeCode(raw.code ?? "");
+      if (!codes.has(code)) return;
+      if (raw.seq !== undefined) {
+        if (!Number.isSafeInteger(raw.seq) || raw.seq <= lastSeq) return;
+        lastSeq = raw.seq;
       }
+      const frame = toLsQuoteFrame(raw, opts);
+      if (expectedAxis && frame?.axis !== expectedAxis) {
+        if (expectedAxis === "J" && raw.feed_mode === "krx" && raw.krx_regular_window !== false) {
+          unconfirmed.add(code);
+          updateStates(raw, code);
+        }
+        return;
+      }
+      if (!frame) return;
+      unconfirmed.delete(code);
+      updateStates(raw, code);
+      buffer.push(frame);
+    } catch { /* malformed frame */ }
+  };
+  const close = openDeskSse(realtimeQuoteStreamUrl(opts.codes, opts.market, opts.demand), {
+    onOpen: () => { lastSeq = 0; },
+    onMessage: tick,
+    events: {
+      tick,
+      axis: meta,
+      subscription: meta,
+      snapshot: (data) => {
+        try {
+          const raw = JSON.parse(data) as RealtimeStreamStates & { code: string; quote?: LsTickFrame };
+          if (!codes.has(raw.code)) return;
+          updateStates(raw, raw.code);
+          const frame = raw.quote && toLsQuoteFrame(raw.quote, opts);
+          if (frame?.code === raw.code && frame.axis && (!expectedAxis || frame.axis === expectedAxis))
+            opts.onSnapshot?.([frame]);
+        } catch { /* malformed frame */ }
+      },
     },
     onDown: opts.onDown,
     labels: {
@@ -515,7 +581,6 @@ export function openLsQuoteStream(opts: {
   });
   return () => {
     close();
-    // 정리 이후 늦은 flush 가 죽은 구독의 프레임을 새 문맥에 흘리지 않게 한다.
     buffer.cancel();
   };
 }

@@ -110,10 +110,13 @@ func TestSubscriptionFactsNativeKRAndUSFramesKeepRawClockAndOwner(t *testing.T) 
 				market = "us-nasdaq"
 			}
 			cfg := Config{FeedMode: "unified", Subscribe: []string{"trade", "quote"}}
-			shard := NewShard(0, cfg, "fixture", []Symbol{{Market: market, Shcode: code}}, bus, func() string { return "본장" }, false)
+			symbol := Symbol{Market: market, Shcode: code}
+			shard := NewShard(0, cfg, "fixture", nil, bus, func() string { return "본장" }, false)
 			gen := s.BeginGeneration(0)
 			key := toStr(frame.Response.Header["tr_key"])
-			refs := s.PrepareRegistration(0, gen, Sub{tr, key}, "unified", []Symbol{{Market: market, Shcode: code}})
+			sub := Sub{tr, key}
+			shard.setPlannedRegistrations(sessionPlan{Rows: []plannedRegistration{{Sub: sub, Symbol: symbol}}, Symbols: []Symbol{symbol}})
+			refs := s.PrepareRegistration(0, gen, sub, "unified", []Symbol{symbol})
 			s.MarkWriteStarted(refs)
 			s.MarkWriteCompleted(refs)
 			if tr == "US3" || tr == "GSC" {

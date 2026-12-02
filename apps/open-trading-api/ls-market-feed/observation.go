@@ -73,8 +73,8 @@ var verifiedObservationChannels = map[string]string{
 	"H1_": "quote", "HA_": "quote", "NH1": "quote", "UH1": "quote", "GSH": "quote",
 	// KIS frames are checked after translation to the same LS body names; the
 	// fixtures are in kis_ws_test.go (F1 B).
-	kisDomesticTradeTR: "trade", kisOverseasTradeTR: "trade",
-	kisDomesticQuoteTR: "quote", kisOverseasQuoteTR: "quote",
+	kisKRXTradeTR: "trade", kisNXTTradeTR: "trade", kisDomesticTradeTR: "trade", kisOverseasTradeTR: "trade",
+	kisKRXQuoteTR: "quote", kisNXTQuoteTR: "quote", kisDomesticQuoteTR: "quote", kisOverseasQuoteTR: "quote",
 }
 
 type observationRecord struct {
@@ -406,13 +406,6 @@ func observationListingExchange(market string) string {
 	}
 }
 
-func observationFeedAxis(symbol Symbol, mode string) string {
-	if isOverseasMarket(symbol.Market) {
-		return strings.ToLower(symbol.Market)
-	}
-	return feedModeAxis(mode)
-}
-
 func observationSelector(market, code string) string {
 	return strings.ToLower(strings.TrimSpace(market)) + "|" + strings.ToUpper(strings.TrimSpace(code))
 }
@@ -438,7 +431,6 @@ func (s *observationStore) PrepareRegistration(shardID int, generation uint64, s
 	for _, symbol := range symbols {
 		s.nextRecordID++
 		sink := writerSinkFor(symbol, sub, mode)
-		sink.Channel = observationChannelForTR(sub.TrCd)
 		record := &observationRecord{
 			facts:                subscriptionRecordFacts{Sink: sink, RequestedAt: s.now(), LastFrameReceived: new(atomic.Int64)},
 			ID:                   s.nextRecordID,
@@ -449,7 +441,7 @@ func (s *observationStore) PrepareRegistration(shardID int, generation uint64, s
 			Market:               strings.ToLower(strings.TrimSpace(symbol.Market)),
 			Code:                 strings.ToUpper(strings.TrimSpace(symbol.Shcode)),
 			ListingExchange:      observationListingExchange(symbol.Market),
-			FeedAxis:             observationFeedAxis(symbol, mode),
+			FeedAxis:             registrationAxis(sub.TrCd, symbol.Market),
 			RegistrationKey:      strings.TrimSpace(sub.TrKey),
 			TR:                   strings.TrimSpace(sub.TrCd),
 			Channel:              observationChannelForTR(strings.TrimSpace(sub.TrCd)),
