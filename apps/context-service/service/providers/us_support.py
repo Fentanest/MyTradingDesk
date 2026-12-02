@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timedelta
-from typing import Any, Callable
+from typing import Any
 
 from .bundle_builder import (
     build_bundle_status,
@@ -58,21 +59,30 @@ def _build_us_markdown_blocks(
     official_note_sections_block: str,
     broker_reports_block: str,
 ) -> dict[str, str]:
+    community = merge_markdown_blocks(stocktwits_block, reddit_block)
+    unavailable = [
+        block.strip()
+        for block in (stocktwits_block, reddit_block)
+        if _is_social_unavailable(block)
+    ]
+    if community or len(unavailable) == 2:
+        community = "\n\n".join(filter(None, (community, *unavailable)))
     return {
         "filings_markdown": merge_markdown_blocks(
             official_filing_body_block,
             official_note_sections_block,
         ),
         "reports_markdown": broker_reports_block,
-        "community_markdown": merge_markdown_blocks(
-            stocktwits_block,
-            reddit_block,
-        ),
+        "community_markdown": community,
         "headlines_markdown": merge_markdown_blocks(
             company_news_block,
             global_news_block,
         ),
     }
+
+
+def _is_social_unavailable(block: str) -> bool:
+    return block.strip().lower().startswith(("<stocktwits unavailable", "<reddit unavailable for "))
 
 
 def _build_us_status_bundle(
@@ -128,7 +138,7 @@ def _build_us_panel_sources(
     stocktwits_block: str,
     reddit_block: str,
 ) -> dict[str, list[dict[str, Any]]]:
-    return build_panel_sources(
+    panel_sources = build_panel_sources(
         generated_at=generated_at, cache_ttl_seconds=cache_ttl_seconds,
         sources={
             'company_overview': [
@@ -155,3 +165,8 @@ def _build_us_panel_sources(
             ],
         },
     )
+    for source, block in zip(panel_sources["community"], (stocktwits_block, reddit_block), strict=True):
+        if _is_social_unavailable(block) or block.startswith(("StockTwits live collection failed", "Reddit live collection failed")):
+            source["status"] = "unavailable"
+            source["preview"] = block.strip().splitlines()[0]
+    return panel_sources

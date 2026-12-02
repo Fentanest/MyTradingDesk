@@ -12,9 +12,8 @@
 운영값을 바꿀 때마다 테스트가 깨지는 것은 **테스트가 코드가 아니라 배포 설정을 재고
 있다**는 뜻이다.
 
-`_apply_profile_env_overrides`(`service/scope_profiles.py`)가 읽는 네 접두만 지운다.
-`CONTEXT_SERVICE_*` 전체를 지우면 `CONTEXT_SERVICE_DATA_ROOT` 같은 경로 설정까지
-날아가 테스트가 다른 이유로 깨진다.
+스코프 프로필과 소셜 수집 설정 등 테스트 결과를 바꾸는 환경 변수만 지운다.
+`CONTEXT_SERVICE_DATA_ROOT` 같은 경로 설정은 보존한다.
 
 ## ② 바깥 망
 
@@ -38,15 +37,21 @@ import socket
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import pytest
 
-# 스코프 프로필 env 오버라이드 접두(`service/scope_profiles.py`). 여기만 지운다.
-_SCOPE_PROFILE_PREFIXES = (
+# 테스트 결과에 영향을 주는 호스트 설정. 임시 DATA_ROOT 등은 보존한다.
+_ISOLATED_ENV_PREFIXES = (
     "CONTEXT_SERVICE_KR_BUNDLE_",
     "CONTEXT_SERVICE_KR_PANEL_",
     "CONTEXT_SERVICE_US_BUNDLE_",
     "CONTEXT_SERVICE_US_PANEL_",
+    "CONTEXT_SERVICE_REDDIT_",
+    "CONTEXT_SERVICE_STOCKTWITS_",
+    "CONTEXT_SERVICE_SOCIAL_",
+    "REDDIT_",
 )
 
 # DB 를 물면 테스트가 개발 DB 상태를 읽는다. tz-matrix 하네스가 `-e` 로 비우고 있지만
@@ -60,7 +65,7 @@ _LOCAL_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "0.0.0.0", ""})
 def _scrub_host_env() -> list[str]:
     removed = []
     for key in list(os.environ):
-        if key.startswith(_SCOPE_PROFILE_PREFIXES) or key in _DB_ENV_KEYS:
+        if key.startswith(_ISOLATED_ENV_PREFIXES) or key in _DB_ENV_KEYS:
             del os.environ[key]
             removed.append(key)
     return removed
@@ -111,7 +116,7 @@ def isolate_host_env(monkeypatch: pytest.MonkeyPatch) -> None:
     `os.getenv` 를 읽기 때문이다 — 앞선 테스트가 흘린 값이 뒤 테스트를 바꾼다.
     """
     for key in list(os.environ):
-        if key.startswith(_SCOPE_PROFILE_PREFIXES) or key in _DB_ENV_KEYS:
+        if key.startswith(_ISOLATED_ENV_PREFIXES) or key in _DB_ENV_KEYS:
             monkeypatch.delenv(key, raising=False)
 
 
@@ -147,6 +152,19 @@ def block_outbound_network(monkeypatch: pytest.MonkeyPatch, request) -> None:
         )
 
     monkeypatch.setattr(socket.socket, "connect", guarded_connect)
+
+    # libcurl connects in C, outside the Python socket guard.
+    from curl_cffi import requests as curl_requests
+
+    real_curl_get = curl_requests.get
+
+    def guarded_curl_get(url: str, *args, **kwargs):
+        host = urlsplit(url).hostname
+        if host not in _LOCAL_HOSTS:
+            raise OSError(f"테스트에서 바깥 망 연결을 막았다: {host}")
+        return real_curl_get(url, *args, **kwargs)
+
+    monkeypatch.setattr(curl_requests, "get", guarded_curl_get)
 
 
 # 서비스가 테스트 도중 띄우는 배경 워커의 스레드 이름.
@@ -201,8 +219,11 @@ def pytest_configure(config: pytest.Config) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _clear_reddit_combined_cache():
-    from service.providers.adapters import us_reddit
+def isolate_us_social_sources(isolate_host_env, monkeypatch, tmp_path):
+    from service.providers.adapters import us_reddit, us_social_store
 
-    us_reddit._combined_cache.clear()
+    monkeypatch.setenv("CONTEXT_SERVICE_REDDIT_MIN_INTERVAL_SECONDS", "0")
+    monkeypatch.setattr(us_social_store, "get_settings", lambda: SimpleNamespace(data_root=tmp_path))
+    us_reddit._reset_request_state()
     yield
+    us_reddit._reset_request_state()

@@ -4,7 +4,11 @@ import os
 from dataclasses import dataclass, fields, replace
 from typing import Any, get_args, get_origin
 
-from .providers.context_scope_presets import KR_SCOPE_PROFILE_PRESETS, US_SCOPE_PROFILE_PRESETS
+from .providers.context_scope_presets import (
+    KR_SCOPE_PROFILE_PRESETS,
+    US_SCOPE_PROFILE_PRESETS,
+)
+
 
 def _parse_bool(raw: str) -> bool:
     lowered = raw.strip().lower()
@@ -142,8 +146,10 @@ class UsContextScopeProfile:
     company_news_limit: int
     global_news_limit: int
     global_news_look_back_days: int
+    stocktwits_look_back_days: int
     stocktwits_limit: int
     stocktwits_timeout_seconds: float
+    reddit_look_back_days: int
     reddit_limit_per_sub: int
     reddit_timeout_seconds: float
     reddit_inter_request_delay: float

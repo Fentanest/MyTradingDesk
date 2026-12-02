@@ -7,9 +7,9 @@ tripped 429s on the RSS fallback.
 
 from __future__ import annotations
 
-from service.providers.adapters import us_reddit
-
 from us_reddit_test_support import atom_response, patch_urlopen
+
+from service.providers.adapters import us_reddit
 
 
 def test_default_fetch_uses_rss_and_never_touches_the_json_endpoint(monkeypatch):
@@ -28,7 +28,7 @@ def test_one_combined_request_for_all_subreddits(monkeypatch):
     urls = patch_urlopen(monkeypatch, atom_response())
 
     us_reddit.fetch_reddit_posts(
-        "NVDA", subreddits=("stocks", "investing"), inter_request_delay=0
+        "NVDA", subreddits=("stocks", "investing"), inter_request_delay=0, access_mode="rss"
     )
 
     assert len(urls) == 1
