@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
+	"strconv"
 	"strings"
 )
 
@@ -66,7 +67,53 @@ func prepareOrderProxyPayload(
 		delete(payload, key)
 	}
 
+	// KIS publishes some TRs without a paper (vps) counterpart; an empty paper
+	// TR means the mode is unsupported. Never fall back to the real-mode TR.
+	if paperTRID == "" && tradeMode != "prod" {
+		return nil, "", "", fmt.Errorf("this order API is not supported in vps mode")
+	}
+
+	if err := validateOverseasCancelQuantity(apiURL, payload); err != nil {
+		return nil, "", "", err
+	}
+
 	return payload, realTRID, paperTRID, nil
+}
+
+// KIS overseas-stock cancel (RVSE_CNCL_DVSN_CD=02) requires ORD_QTY (Y) and
+// documents no "0 = cancel all" semantics, so a missing/non-positive quantity
+// is rejected here instead of being forwarded upstream.
+func validateOverseasCancelQuantity(apiURL string, payload map[string]any) error {
+	if apiURL != "/uapi/overseas-stock/v1/trading/order-rvsecncl" &&
+		apiURL != "/uapi/overseas-stock/v1/trading/daytime-order-rvsecncl" {
+		return nil
+	}
+	if payloadValue(payload, "RVSE_CNCL_DVSN_CD") != "02" {
+		return nil
+	}
+	qty := payloadValue(payload, "ORD_QTY")
+	n, err := strconv.ParseUint(qty, 10, 63)
+	if qty == "" || err != nil || n == 0 {
+		return fmt.Errorf("ORD_QTY must be a positive integer for overseas cancel orders")
+	}
+	return nil
+}
+
+// payloadValue returns the trimmed scalar for a case-insensitive key ("" if absent).
+func payloadValue(payload map[string]any, key string) string {
+	for k, v := range payload {
+		if !strings.EqualFold(k, key) {
+			continue
+		}
+		switch t := v.(type) {
+		case string:
+			return strings.TrimSpace(t)
+		case float64:
+			return strconv.FormatFloat(t, 'f', -1, 64)
+		}
+		return "?"
+	}
+	return ""
 }
 
 func resolveDynamicOrderTRIDs(
@@ -89,9 +136,9 @@ func resolveDynamicOrderTRIDs(
 	case "/uapi/domestic-stock/v1/trading/order-resv-rvsecncl":
 		switch strings.ToLower(stringValue(payload, "ord_type")) {
 		case "cancel":
-			return "CTSC0009U", "VTSC0009U", nil
+			return "CTSC0009U", "", nil
 		case "modify":
-			return "CTSC0013U", "VTSC0013U", nil
+			return "CTSC0013U", "", nil
 		default:
 			return "", "", fmt.Errorf("ord_type must be cancel or modify")
 		}
@@ -135,9 +182,9 @@ func resolveDynamicOrderTRIDs(
 	case "/uapi/overseas-futureoption/v1/trading/order-rvsecncl":
 		switch stringValue(payload, "ord_dv") {
 		case "0":
-			return "OTFM3002U", "OTFM3002U", nil
+			return "OTFM3002U", "", nil
 		case "1":
-			return "OTFM3003U", "OTFM3003U", nil
+			return "OTFM3003U", "", nil
 		default:
 			return "", "", fmt.Errorf("ord_dv must be 0 or 1")
 		}

@@ -20,7 +20,7 @@ func TestN18KiwoomSupervisedOriginalBindingNoOrderRetryAndNextTokenRefresh(t *te
 		switch r.URL.Path {
 		case "/oauth2/token":
 			oauth.Add(1)
-			w.Write([]byte(`{"token":"fixture-token","expires_dt":"20260915100000","return_code":0}`))
+			w.Write([]byte(`{"token":"fixture-token","expires_in":3600,"return_code":0}`))
 		case "/api/dostk/acnt":
 			originals.Add(1)
 			if r.Header.Get("api-id") != "ka10075" {

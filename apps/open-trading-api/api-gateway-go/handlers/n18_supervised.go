@@ -281,8 +281,21 @@ func RegisterN18Supervised(g fiber.Router, d *Deps) {
 			c.mu.Unlock()
 			return n18Error(ctx, orderguard.Invalid())
 		}
+		if result := r.result; result != nil {
+			// A concurrent submit can persist its result after our first disk lookup.
+			c.mu.Unlock()
+			return ctx.JSON(result)
+		}
 		r.submitting = true
 		c.mu.Unlock()
+		release := true
+		defer func() {
+			if release {
+				c.mu.Lock()
+				r.submitting = false
+				c.mu.Unlock()
+			}
+		}()
 		if r.command.Operation != orderguard.Cancel {
 			if err := r.command.ExecutionWindow.Check(n18Now(d)); err != nil {
 				var denial *orderguard.Denial
@@ -311,6 +324,8 @@ func RegisterN18Supervised(g fiber.Router, d *Deps) {
 			_ = d.Operator.RecordLedgerResult(operatorPrincipalFrom(ctx), binding, input.ChallengeID, requestID, "not_sent")
 			return n18Error(ctx, err)
 		}
+		// After arming, release the slot only once the terminal result is durable.
+		release = false
 		s := orderguard.Submission{Handle: r.prepared.Handle, Command: r.command}
 		var result orderguard.Result
 		var err error
@@ -349,6 +364,8 @@ func RegisterN18Supervised(g fiber.Router, d *Deps) {
 			c.issuer.Halt()
 			c.bindings.Halt()
 			result.Outcome = "outcome_unknown"
+		} else {
+			release = true
 		}
 		c.mu.Lock()
 		r.result = &result

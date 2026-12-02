@@ -26,7 +26,7 @@ func TestRestoreR6KiwoomSessionEndDuringTokenWaitSendsNothing(t *testing.T) {
 			clock.mu.Lock()
 			clock.wall = closed // 토큰 대기 중 세션 종료를 넘김
 			clock.mu.Unlock()
-			w.Write([]byte(`{"token":"fixture-token","expires_dt":"20260915100000","return_code":0}`))
+			w.Write([]byte(`{"token":"fixture-token","expires_in":3600,"return_code":0}`))
 			return
 		}
 		posts.Add(1)

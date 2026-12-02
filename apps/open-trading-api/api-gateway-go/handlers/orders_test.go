@@ -288,7 +288,7 @@ func TestProxyPostTRReturnsStructuredAuthErrorAndAudit(t *testing.T) {
 				DataRoot:   tmp,
 			},
 			"/uapi/overseas-stock/v1/trading/order",
-			TRID{Real: "TTTT1002U", Paper: "TTTS1002U"},
+			TRID{Real: "TTTT1002U", Paper: "VTTT1002U"},
 		),
 	)
 
@@ -328,7 +328,7 @@ func TestProxyPostTRStopsAt403WithoutConfirmation(t *testing.T) {
 		proxyPostTR(
 			&Deps{Auth: authpkg.NewManager(nil), RustEngine: "http://must-not-be-called.invalid"},
 			"/uapi/overseas-stock/v1/trading/order",
-			TRID{Real: "TTTT1002U", Paper: "TTTS1002U"},
+			TRID{Real: "TTTT1002U", Paper: "VTTT1002U"},
 		),
 	)
 	req := httptest.NewRequest(
@@ -362,7 +362,7 @@ func TestProxyPostTRDryRunReturnsSuccessWithoutLiveHeader(t *testing.T) {
 				DataRoot: tmp,
 			},
 			"/uapi/overseas-stock/v1/trading/order",
-			TRID{Real: "TTTT1002U", Paper: "TTTS1002U"},
+			TRID{Real: "TTTT1002U", Paper: "VTTT1002U"},
 		),
 	)
 

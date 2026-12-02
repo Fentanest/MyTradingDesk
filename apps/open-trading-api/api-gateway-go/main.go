@@ -54,9 +54,10 @@ func main() {
 	authMgr := auth.NewManagerWithTokenCache(cfg, filepath.Join(dataRoot, "kis-runtime-tokens"))
 	kisClient := kis.NewClient(authMgr)
 	authMgr.SetOutboundObserver(kisClient.ObserveAuthOutbound)
-	kiwoomClient := kiwoom.NewClient(cfg)
+	brokerTokenCacheDir := filepath.Join(dataRoot, "auth-cache")
+	kiwoomClient := kiwoom.NewClientWithTokenCache(cfg, brokerTokenCacheDir)
 	lsClient := lsbroker.NewClient(cfg)
-	tossClient := toss.NewClient(cfg)
+	tossClient := toss.NewClientWithTokenCache(cfg, brokerTokenCacheDir)
 	recordCredential := func(logicalCredential, operationClass, resultClass string) {
 		if err := credentialRecorder.Record("api-gateway", logicalCredential, operationClass, resultClass); err != nil {
 			log.Printf("credential observation recorder failed: %v", err)

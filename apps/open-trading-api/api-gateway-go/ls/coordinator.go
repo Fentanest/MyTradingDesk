@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/brokerauth"
 )
 
 type executeV2Request struct {
@@ -107,7 +109,7 @@ func (c *Client) executeV2(ctx context.Context, profile, tr, lane, cursor, conti
 				}
 				continue
 			}
-			return nil, fmt.Errorf("LS coordinator v2 execute: %w", err)
+			return nil, brokerauth.NewTransportError("LS coordinator v2 execute", err)
 		}
 		payload, readErr := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
@@ -132,7 +134,7 @@ func (c *Client) executeV2(ctx context.Context, profile, tr, lane, cursor, conti
 			continue
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, fmt.Errorf("LS coordinator v2 rejected %s: status=%d body=%s", tr, resp.StatusCode, strings.TrimSpace(string(payload)))
+			return nil, brokerauth.NewHTTPError("LS coordinator v2 rejected", resp.StatusCode, payload)
 		}
 		var result executeV2Response
 		if err := json.Unmarshal(payload, &result); err != nil {

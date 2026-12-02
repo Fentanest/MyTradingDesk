@@ -49,7 +49,7 @@ func officialTRContracts() map[string]trContract {
 		"CSPAQ12200": "/stock/accno", "t0424": "/stock/accno", "t0425": "/stock/accno", "CSPAT00601": "/stock/order", "CSPAT00701": "/stock/order", "CSPAT00801": "/stock/order",
 		"t1702": "/stock/frgr-itt", "t1514": "/indtp/market-data", "t8424": "/indtp/market-data", "t1511": "/indtp/market-data",
 		"t2541":      "/futureoption/investor",
-		"COSAT00301": "/overseas-stock/order", "COSAT00311": "/overseas-stock/order", "t8409": "/indtp/chart", "t8429": "/indtp/chart",
+		"COSAT00301": "/overseas-stock/order", "COSAT00311": "/overseas-stock/order", "t8429": "/indtp/chart",
 		"o3101": "/overseas-futureoption/market-data", "o3105": "/overseas-futureoption/market-data", "o3106": "/overseas-futureoption/market-data",
 		"COSAQ00102": "/overseas-stock/accno", "COSOQ00201": "/overseas-stock/accno", "COSOQ02701": "/overseas-stock/accno", "g3203": "/overseas-stock/chart", "g3204": "/overseas-stock/chart",
 		"t2216": "/futureoption/chart", "t8461": "/futureoption/chart", "t8464": "/futureoption/chart", "t8465": "/futureoption/chart", "t8466": "/futureoption/chart",
@@ -509,7 +509,7 @@ var repairTRAllowlist = map[string]map[string]struct{}{
 // non-order historical sources and cannot turn a manifest typo into another TR.
 var ingestionTRAllowlist = map[string]struct{}{
 	"t8451": {}, "t8452": {}, "g3203": {}, "g3204": {},
-	"t8409": {}, "t8429": {}, "t3518": {}, "t9943": {},
+	"t8429": {}, "t3518": {}, "t9943": {},
 	"t2216": {}, "t8461": {}, "t8464": {}, "t8465": {}, "t8466": {},
 	"o3103": {}, "o3108": {}, "o3117": {}, "o3139": {},
 }
@@ -1248,15 +1248,19 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 			result = classifyLSRead(status, payload, transportErr)
 		}
 		invalid := lsInvalidToken(payload)
-		credentialFailure := status == 401 || status == 403 || invalid
-		if credentialFailure {
+		credentialFailure := !contract.Order && (status == 401 || status == 403 || invalid)
+		if contract.Order {
+			if decision.Outcome == orderguard.ResponseRejected && decision.Category == "token_invalid" {
+				e.invalidateGeneration(entry)
+			}
+		} else if credentialFailure {
 			e.mu.Lock()
 			current := e.tokens[entry.keyID]
 			e.mu.Unlock()
 			stale := invalid && current.generation > entry.generation
 			if stale {
 				// A delayed old-generation rejection cannot evict or quarantine its successor.
-			} else if invalid && status != 401 && status != 403 && !refreshedKeys[entry.keyID] && !contract.Order {
+			} else if invalid && status != 401 && status != 403 && !refreshedKeys[entry.keyID] {
 				e.invalidateGeneration(entry)
 				refreshedKeys[entry.keyID] = true
 			} else {
@@ -1286,7 +1290,7 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 			out.OutcomeUnknown = decision.Outcome == orderguard.ResponseUnknown
 			out.Session = orderguard.ObserveOrderResponse("ls", req.ExecutionWindow, e.orderGuard.Now(), status, decision.Outcome)
 		}
-		if credentialFailure && !contract.Order {
+		if credentialFailure {
 			unavailable := e.credentialUnavailable(req, attempt)
 			unavailable.KeyID = permit.KeyID
 			unavailable.SentAt = out.SentAt
@@ -1349,7 +1353,7 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 			return out, transportLedgerErr
 		}
 		e.coordinator.Release(permit)
-		if credentialFailure && !contract.Order && attempt < maxAttempts && !out.AllEligibleUnavailable {
+		if credentialFailure && attempt < maxAttempts && !out.AllEligibleUnavailable {
 			continue
 		}
 		if !out.Retryable || attempt == maxAttempts {

@@ -95,6 +95,9 @@ GROUPS = {
         # SW-INT2 F2 review A §5: fake Toss server fails the test on any non-GET ("read-only fixture");
         # overseas order-history paging read only.
         "api-gateway-go/handlers/overseas_broker_orders_test.go",
+        # L1 order-response contracts: loopback httptest servers / synthetic vectors only; no real order send path.
+        "api-gateway-go/toss/order_token_test.go", "ls-coordinator/egress_test.go",
+        "order-guard-go/ls_response_test.go", "order-guard-go/order_response_test.go",
     ]),
     "excluded_library": ("Codx: strategy-builder/backtester", "N18 §3-5 explicitly excludes direct library execution; operational attachment requires new gate intake", [
         "strategy_builder/core/order_executor.py", "strategy_builder/core/data_fetcher.py",
