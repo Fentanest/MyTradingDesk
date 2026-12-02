@@ -429,6 +429,8 @@ func normalizedPending(trID string, raw []byte) (fiber.Map, error) {
 	rows := asArray(doc["output1"])
 	orders := make([]fiber.Map, 0, len(rows))
 	seen := map[string]struct{}{}
+	firstVenue := map[string]string{}
+	splitOrders := map[string]bool{}
 	for _, item := range rows {
 		row := asMap(item)
 		if row == nil {
@@ -438,10 +440,20 @@ func normalizedPending(trID string, raw []byte) (fiber.Map, error) {
 		if orderNo == "" {
 			continue
 		}
-		if _, ok := seen[orderNo]; ok {
+		venue := kisOrderVenue(row)
+		venueKey := strings.ToUpper(venue)
+		if venueKey != "" {
+			if first := firstVenue[orderNo]; first == "" {
+				firstVenue[orderNo] = venueKey
+			} else if first != venueKey {
+				splitOrders[orderNo] = true
+			}
+		}
+		key := orderNo + "\x00" + venueKey
+		if _, ok := seen[key]; ok {
 			continue
 		}
-		seen[orderNo] = struct{}{}
+		seen[key] = struct{}{}
 		unfilled, err := requiredInt(row, "rmn_qty")
 		if err != nil {
 			return nil, err
@@ -456,7 +468,7 @@ func normalizedPending(trID string, raw []byte) (fiber.Map, error) {
 		orders = append(orders, fiber.Map{
 			"order_no":     orderNo,
 			"org_no":       asString(row["ord_orgno"]),
-			"venue":        mapString(row, "excg_id_dvsn_Cd", "excg_id_dvsn_cd", "EXCG_ID_DVSN_CD"),
+			"venue":        venue,
 			"stock_code":   normalizeDomesticOrderCode(asString(row["pdno"])),
 			"stock_name":   asString(row["prdt_name"]),
 			"order_type":   asString(row["sll_buy_dvsn_cd_name"]),
@@ -467,10 +479,19 @@ func normalizedPending(trID string, raw []byte) (fiber.Map, error) {
 			"order_time":   asString(row["ord_tmd"]),
 		})
 	}
+	for _, order := range orders {
+		if splitOrders[asString(order["order_no"])] {
+			order["split_venues"] = true
+		}
+	}
 	return successEnvelope(trID, fiber.Map{
 		"orders":      orders,
 		"total_count": len(orders),
 	}), nil
+}
+
+func kisOrderVenue(row map[string]any) string {
+	return mapString(row, "excg_id_dvsn_Cd", "excg_id_dvsn_cd", "EXCG_ID_DVSN_CD")
 }
 
 func normalizedOrderHistory(trID string, raw []byte) (fiber.Map, error) {
@@ -479,7 +500,7 @@ func normalizedOrderHistory(trID string, raw []byte) (fiber.Map, error) {
 		return nil, err
 	}
 	rows := asArray(doc["output1"])
-	byOrderNo := map[string]fiber.Map{}
+	byOrderVenue := map[string]fiber.Map{}
 	for _, item := range rows {
 		row := asMap(item)
 		if row == nil {
@@ -512,18 +533,23 @@ func normalizedOrderHistory(trID string, raw []byte) (fiber.Map, error) {
 			"cancelled":           strings.EqualFold(asString(row["cncl_yn"]), "Y"),
 		}
 		candidate["status"] = orderHistoryStatus(candidate)
-		if existing, ok := byOrderNo[orderNo]; ok {
+		venue := kisOrderVenue(row)
+		if venue != "" {
+			candidate["order_venue"] = venue
+		}
+		key := orderNo + "\x00" + strings.ToUpper(venue)
+		if existing, ok := byOrderVenue[key]; ok {
 			if orderHistoryRowRank(candidate) < orderHistoryRowRank(existing) {
 				continue
 			}
 		}
-		byOrderNo[orderNo] = candidate
+		byOrderVenue[key] = candidate
 	}
-	orders := make([]fiber.Map, 0, len(byOrderNo))
+	orders := make([]fiber.Map, 0, len(byOrderVenue))
 	filledCount := 0
 	openCount := 0
 	cancelledCount := 0
-	for _, row := range byOrderNo {
+	for _, row := range byOrderVenue {
 		status := asString(row["status"])
 		switch status {
 		case "filled":
@@ -539,7 +565,11 @@ func normalizedOrderHistory(trID string, raw []byte) (fiber.Map, error) {
 		leftKey := asString(orders[i]["order_date"]) + asString(orders[i]["order_time"])
 		rightKey := asString(orders[j]["order_date"]) + asString(orders[j]["order_time"])
 		if leftKey == rightKey {
-			return asString(orders[i]["order_no"]) > asString(orders[j]["order_no"])
+			leftNo, rightNo := asString(orders[i]["order_no"]), asString(orders[j]["order_no"])
+			if leftNo == rightNo {
+				return asString(orders[i]["order_venue"]) < asString(orders[j]["order_venue"])
+			}
+			return leftNo > rightNo
 		}
 		return leftKey > rightKey
 	})
