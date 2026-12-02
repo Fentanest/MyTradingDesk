@@ -69,6 +69,7 @@ impl GatewayEntryHaltSnapshot {
         }
 
         let mut market_halt_active = false;
+        let mut flag_unknown = false;
         for &venue in venues {
             let key = format!("{venue}:{listing}");
             if !matching_entry_confirmation(
@@ -87,13 +88,17 @@ impl GatewayEntryHaltSnapshot {
                 return unavailable();
             }
             for flag in [&row.temporary_halt, &row.sidecar, &row.circuit] {
-                // The feed leaves untouched latches empty until a transition arrives.
+                // Only an explicit "off" is a fact; "" and "unknown" mean the
+                // feed has not observed the latch (e.g. after a receiver restart).
                 match flag.as_str() {
-                    "" | "off" => {}
+                    "off" => {}
                     "on" => market_halt_active = true,
-                    _ => return unavailable(),
+                    _ => flag_unknown = true,
                 }
             }
+        }
+        if !market_halt_active && flag_unknown {
+            return unavailable();
         }
 
         let vi_active = self.vi.active.iter().any(|row| {
@@ -2042,9 +2047,9 @@ mod entry_halt_tests {
             json!({"configured":true,"reachable":false,"entry_safety":safety}),
             json!({"active":[],"entry_safety":safety}),
             json!({"markets":[
-                {"source":"kis","axis":"krx","market":"kospi","business_date":TODAY},
-                {"source":"kis","axis":"krx","market":"kosdaq","business_date":TODAY,"circuit":"on"},
-                {"source":"kis","axis":"nxt","market":"kospi","business_date":TODAY}
+                {"source":"kis","axis":"krx","market":"kospi","business_date":TODAY,"temporary_halt":"off","sidecar":"off","circuit":"off"},
+                {"source":"kis","axis":"krx","market":"kosdaq","business_date":TODAY,"temporary_halt":"off","sidecar":"off","circuit":"on"},
+                {"source":"kis","axis":"nxt","market":"kospi","business_date":TODAY,"temporary_halt":"off","sidecar":"off","circuit":"off"}
             ],"entry_safety":safety}),
         ]
     }
@@ -2203,6 +2208,31 @@ mod entry_halt_tests {
                 assert_eq!(reason(active.clone(), route, &Side::Sell), None);
             }
         }
+    }
+
+    #[test]
+    fn n57_unobserved_market_latches_block_buys_but_not_sells_or_disabled_jobs() {
+        let on = config("J", true, "", "");
+        let off = config("J", false, "", "");
+        let reason = |snapshot: [Value; 3], config, side| candidate_entry_halt_block_reason(
+            &parse(snapshot), config, side, X, Some("kospi"), at(),
+        );
+        assert_eq!(reason(wire(), &on, &Side::Buy), None);
+        for flag in ["temporary_halt", "sidecar", "circuit"] {
+            for value in [json!(""), json!("unknown"), json!(null)] {
+                let mut w = wire();
+                w[2]["markets"][0][flag] = value.clone();
+                assert!(reason(w.clone(), &on, &Side::Buy).unwrap().contains("확인"), "{flag} {value}");
+                assert_eq!(reason(w.clone(), &on, &Side::Sell), None, "{flag} {value}");
+                // Option-off jobs never fetch the snapshot (Ok(None)).
+                assert_eq!(candidate_entry_halt_block_reason(&Ok(None), &off, &Side::Buy, X, Some("kospi"), at()), None);
+            }
+        }
+        // An active halt wins over an unobserved sibling latch.
+        let mut w = wire();
+        w[2]["markets"][0]["circuit"] = json!("on");
+        w[2]["markets"][0]["sidecar"] = json!("unknown");
+        assert!(!reason(w, &on, &Side::Buy).unwrap().contains("확인"));
     }
 
     #[test]
