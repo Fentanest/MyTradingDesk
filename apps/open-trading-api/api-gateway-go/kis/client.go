@@ -407,6 +407,11 @@ func (c *Client) callWithHeadersLimitHook(ctx context.Context, user, mode, metho
 			headers := resp.Header.Clone()
 			headers.Set("X-MTD-HTTP-Status", strconv.Itoa(resp.StatusCode))
 			decision := orderguard.ClassifyOrderResponse("kis", path, trID, resp.StatusCode, respBody, true)
+			// Older response contracts classify EGW00123 as rejected without a category.
+			if decision.Outcome == orderguard.ResponseRejected && (decision.Category == "token_invalid" || decision.Code == "EGW00123") &&
+				req.Header.Get("authorization") == "Bearer "+token {
+				owner.InvalidateTokenGeneration(mode, generation)
+			}
 			return respBody, headers, decision.Err("kis")
 		}
 		rtCD := extractRTCD(respBody)

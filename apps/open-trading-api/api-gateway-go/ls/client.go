@@ -14,6 +14,7 @@ import (
 
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/brokerauth"
 )
 
 type Client struct {
@@ -230,11 +231,7 @@ func validateLSBusinessResponse(parsed map[string]any, trCD string) error {
 		return nil
 	}
 	if !lsResponseCodeOK(code) {
-		msg := looseString(parsed["rsp_msg"])
-		if msg == "" {
-			msg = looseString(parsed["message"])
-		}
-		return fmt.Errorf("ls api error: %s %s", code, msg)
+		return fmt.Errorf("ls api error: %s", brokerauth.SafeCode(code))
 	}
 	if !hasLSOutBlock(parsed, trCD) {
 		return fmt.Errorf("ls response schema: expected %s OutBlock is missing", trCD)

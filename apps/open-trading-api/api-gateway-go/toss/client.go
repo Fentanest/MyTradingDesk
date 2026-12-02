@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 	"io"
@@ -21,12 +22,8 @@ import (
 	"time"
 
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/brokerauth"
 )
-
-type cachedToken struct {
-	Token     string
-	ExpiresAt time.Time
-}
 
 type Account struct {
 	AccountNo   string `json:"accountNo"`
@@ -48,7 +45,7 @@ type Client struct {
 	http         *http.Client
 	mu           sync.Mutex
 	tokenMu      sync.Mutex // One token issue per cold cache; a new issue revokes its predecessor.
-	tokens       map[string]cachedToken
+	cache        brokerauth.TokenCache
 	account      cachedAccount
 
 	observerMu sync.RWMutex
@@ -86,11 +83,15 @@ type tokenResponse struct {
 }
 
 func NewClient(cfg *config.Config) *Client {
+	return NewClientWithTokenCache(cfg, "")
+}
+
+func NewClientWithTokenCache(cfg *config.Config, cacheDir string) *Client {
 	return &Client{
 		OrderGuard:       orderguard.NewGate(),
 		cfg:              cfg,
 		http:             &http.Client{Timeout: 20 * time.Second},
-		tokens:           make(map[string]cachedToken),
+		cache:            brokerauth.NewTokenCache(cacheDir, "toss-prod.json"),
 		rateNext:         make(map[string]time.Time),
 		rateBlockedUntil: make(map[string]time.Time),
 		rateObserved:     make(map[string]RateLimitObservation),
@@ -137,10 +138,12 @@ func (c *Client) Reconnect(ctx context.Context, profile string) error {
 	if p == "" {
 		return fmt.Errorf("toss profile %q is disabled; only prod is accepted", profile)
 	}
-	c.mu.Lock()
-	delete(c.tokens, p)
-	c.mu.Unlock()
-	_, err := c.token(ctx, p)
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+	if err := c.cache.Reset(); err != nil {
+		return err
+	}
+	_, err := c.tokenLocked(ctx, p)
 	return err
 }
 
@@ -155,16 +158,16 @@ func (c *Client) token(ctx context.Context, profile string) (string, error) {
 
 	c.tokenMu.Lock()
 	defer c.tokenMu.Unlock()
-	c.mu.Lock()
-	if token, ok := c.tokens[profile]; ok && time.Now().Add(5*time.Minute).Before(token.ExpiresAt) {
-		c.mu.Unlock()
-		return token.Token, nil
-	}
-	c.mu.Unlock()
+	return c.tokenLocked(ctx, profile)
+}
 
+func (c *Client) tokenLocked(ctx context.Context, profile string) (string, error) {
 	clientID, clientSecret, err := c.cfg.TossCredsFor(profile)
 	if err != nil {
 		return "", err
+	}
+	if token, err := c.cache.Load(clientID, clientSecret); token != "" || err != nil {
+		return token, err
 	}
 	baseURL := strings.TrimRight(c.cfg.TossBaseURLFor(profile), "/")
 	if baseURL == "" {
@@ -182,7 +185,7 @@ func (c *Client) token(ctx context.Context, profile string) (string, error) {
 	resp, err := c.http.Do(req)
 	if err != nil {
 		c.observeCredential(profile, "token", "transport_failure")
-		return "", err
+		return "", brokerauth.NewTransportError("toss token request", err)
 	}
 	defer resp.Body.Close()
 	payload, readErr := io.ReadAll(resp.Body)
@@ -192,7 +195,7 @@ func (c *Client) token(ctx context.Context, profile string) (string, error) {
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		c.observeCredential(profile, "token", "http_failure")
-		return "", fmt.Errorf("toss token request failed: status=%d body=%s", resp.StatusCode, strings.TrimSpace(string(payload)))
+		return "", brokerauth.NewHTTPError("toss token request failed", resp.StatusCode, payload)
 	}
 	var parsed tokenResponse
 	if err := json.Unmarshal(payload, &parsed); err != nil {
@@ -208,14 +211,29 @@ func (c *Client) token(ctx context.Context, profile string) (string, error) {
 	if expiresIn <= 0 {
 		expiresIn = 24 * 60 * 60
 	}
-	c.mu.Lock()
-	c.tokens[profile] = cachedToken{
-		Token:     tokenValue,
-		ExpiresAt: time.Now().Add(time.Duration(expiresIn) * time.Second),
-	}
-	c.mu.Unlock()
 	c.observeCredential(profile, "token", "success")
+	if err := c.cache.Store(clientID, clientSecret, tokenValue, time.Now().Add(time.Duration(expiresIn)*time.Second)); err != nil {
+		return "", err
+	}
 	return tokenValue, nil
+}
+
+func tossTokenRevoked(payload []byte) bool {
+	var failure struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	return json.Unmarshal(payload, &failure) == nil && failure.Error.Code == "token-revoked"
+}
+
+func (c *Client) invalidateTokenIf(profile, token string) error {
+	if normalizeProfile(profile) != "prod" {
+		return nil
+	}
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+	return c.cache.InvalidateIf(token)
 }
 
 func (c *Client) Account(ctx context.Context, profile string) (Account, error) {
@@ -414,21 +432,14 @@ func (c *Client) Call(
 			return nil, nil, fmt.Errorf("toss response read failed: %w", readErr)
 		}
 		c.observeRateLimit(rateGroup, resp.Header)
-		// A revoked read token is safe to replace once. Never replay mutations,
-		// other auth failures, or a permanently revoked replacement.
-		if method == http.MethodGet && resp.StatusCode == http.StatusUnauthorized && !tokenRetried && attempt < 3 {
-			var failure struct {
-				Error struct {
-					Code string `json:"code"`
-				} `json:"error"`
+		// A confirmed revoked read token can be replaced once. Mutations
+		// use the order response decision below and never replay.
+		if method == http.MethodGet && status == http.StatusUnauthorized && tossTokenRevoked(payload) {
+			if err := c.invalidateTokenIf(profile, tokenValue); err != nil {
+				return payload, nil, errors.Join(brokerauth.NewHTTPError("toss request failed", status, payload), err)
 			}
-			if json.Unmarshal(payload, &failure) == nil && failure.Error.Code == "token-revoked" {
+			if !tokenRetried && attempt < 3 {
 				tokenRetried = true
-				c.mu.Lock()
-				if cached := c.tokens[normalizeProfile(profile)]; cached.Token == tokenValue {
-					delete(c.tokens, normalizeProfile(profile))
-				}
-				c.mu.Unlock()
 				tokenValue, err = c.token(ctx, profile)
 				if err != nil {
 					return nil, nil, err
@@ -453,11 +464,17 @@ func (c *Client) Call(
 				parsed["_order_session"] = timing
 				parsed["_order_response"] = decision.PublicProjection()
 			}
-			return payload, parsed, decision.Err("toss")
+			rejection := decision.Err("toss")
+			if decision.Outcome == orderguard.ResponseRejected && decision.Category == "token_invalid" {
+				if err := c.invalidateTokenIf(profile, tokenValue); err != nil {
+					return payload, parsed, errors.Join(rejection, err)
+				}
+			}
+			return payload, parsed, rejection
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			c.observeCredential(profile, "business", "http_failure")
-			return payload, nil, fmt.Errorf("toss request failed: status=%d body=%s", resp.StatusCode, strings.TrimSpace(string(payload)))
+			return payload, nil, brokerauth.NewHTTPError("toss request failed", resp.StatusCode, payload)
 		}
 		var parsed map[string]any
 		if err := json.Unmarshal(payload, &parsed); err != nil || parsed == nil {
@@ -473,10 +490,10 @@ func (c *Client) Call(
 			c.observeCredential(profile, "business", "schema_failure")
 			return payload, parsed, fmt.Errorf("toss response schema: exactly one of result or error is required")
 		}
-		if errorObject, ok := errorValue.(map[string]any); hasError && ok {
+		if _, ok := errorValue.(map[string]any); hasError && ok {
 			outcome = "rejected"
 			c.observeCredential(profile, "business", "broker_failure")
-			return payload, parsed, fmt.Errorf("toss api error: %s %s", looseString(errorObject["code"]), looseString(errorObject["message"]))
+			return payload, parsed, fmt.Errorf("toss api error: %s", brokerauth.ResponseCode(payload))
 		}
 		if hasError {
 			c.observeCredential(profile, "business", "schema_failure")
