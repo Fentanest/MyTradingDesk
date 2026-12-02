@@ -12,7 +12,6 @@ pub(super) struct GatewayRealtimeStatusResponse {
 pub(super) struct GatewayActiveVIResponse {
     #[serde(default)]
     pub(super) entry_safety: GatewayEntrySafety,
-    #[serde(default)]
     pub(super) active: Vec<GatewayVI>,
 }
 
@@ -21,19 +20,36 @@ pub(super) struct GatewayVI {
     #[serde(default)]
     pub(super) code: String,
     #[serde(default)]
+    #[allow(dead_code)] // Wire listing detail; candidate listing comes from its confirmed coordinate.
+    pub(super) market: String,
+    #[serde(default)]
+    pub(super) axis: String,
+    #[serde(default)]
     pub(super) active: bool,
+    #[serde(default)]
+    pub(super) kis_exch_cls_code: String,
+    #[serde(default)]
+    pub(super) business_date: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(super) struct GatewayMarketStatusResponse {
     #[serde(default)]
     pub(super) entry_safety: GatewayEntrySafety,
-    #[serde(default)]
     pub(super) markets: Vec<GatewayMarketStatus>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(super) struct GatewayMarketStatus {
+    #[serde(default)]
+    #[allow(dead_code)] // Wire provenance; the matching KIS entry_safety signal confirms the row.
+    pub(super) source: String,
+    #[serde(default)]
+    pub(super) axis: String,
+    #[serde(default)]
+    pub(super) market: String,
+    #[serde(default)]
+    pub(super) business_date: String,
     #[serde(default)]
     pub(super) temporary_halt: String,
     #[serde(default)]
@@ -273,15 +289,34 @@ pub(super) struct GatewayOrderbook {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(super) struct GatewayEntryConfirmation {
     #[serde(default)]
+    pub(super) registration_revision: u64,
+    #[serde(default)]
     pub(super) state: String,
     #[serde(default)]
     pub(super) measured: bool,
     #[serde(default)]
     pub(super) last_confirmed_at: i64,
+    #[serde(default)]
+    #[allow(dead_code)] // Wire diagnostics; liveness is measured from the socket's receive time.
+    pub(super) last_received_at: i64,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub(super) reason: String,
+}
+
+impl GatewayEntryConfirmation {
+    pub(super) fn confirmed_at(&self, observed_at: i64) -> bool {
+        self.state == "confirmed"
+            && self.measured
+            && self.last_confirmed_at > 0
+            && self.last_confirmed_at <= observed_at
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(super) struct GatewayEntrySafety {
+    #[serde(default)]
+    pub(super) socket_generation: u64,
     #[serde(default)]
     pub(super) provider: String,
     #[serde(default)]
@@ -299,29 +334,13 @@ pub(super) struct GatewayEntrySafety {
 }
 
 impl GatewayEntrySafety {
-    pub(super) fn confirmed_for(&self, axis: &str, now_ms: i64) -> bool {
+    pub(super) fn is_current(&self, today: &str, now_ms: i64) -> bool {
         let fresh = |ts: i64, limit| ts > 0 && ts <= now_ms && now_ms - ts <= limit;
-        let today = chrono::DateTime::from_timestamp_millis(now_ms).map(|now| {
-            now.with_timezone(&chrono_tz::Asia::Seoul)
-                .format("%Y%m%d")
-                .to_string()
-        });
-        let confirmed = |signal: Option<&GatewayEntryConfirmation>| {
-            signal.is_some_and(|s| {
-                s.state == "confirmed"
-                    && s.measured
-                    && s.last_confirmed_at > 0
-                    && s.last_confirmed_at <= self.observed_at
-            })
-        };
         self.provider == "kis"
             && self.connected
+            && self.socket_generation > 0
             && fresh(self.observed_at, 20_000)
             && fresh(self.last_received_at, 90_000)
-            && today.as_deref() == Some(self.business_date.as_str())
-            && confirmed(self.vi.get(axis))
-            && ["kospi", "kosdaq"]
-                .iter()
-                .all(|market| confirmed(self.markets.get(&format!("{axis}:{market}"))))
+            && self.business_date == today
     }
 }

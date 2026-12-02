@@ -29,6 +29,24 @@ tokio::task_local! {
     pub(super) static TEST_STOP_EGRESS_SAVED: Box<dyn Fn() + Send>;
 }
 
+pub(super) fn candidate_entry_halt_block_reason(
+    snapshot: &Result<Option<GatewayEntryHaltSnapshot>, String>,
+    config: &WatchBotJobConfig,
+    side: &Side,
+    code: &str,
+    listing: Option<&str>,
+    now: chrono::DateTime<Utc>,
+) -> Option<&'static str> {
+    if !matches!(side, Side::Buy) {
+        return None;
+    }
+    match snapshot {
+        Ok(Some(snapshot)) => snapshot.buy_block_reason(config, code, listing.unwrap_or_default(), now),
+        Ok(None) => None,
+        Err(_) => super::execution_quality::entry_halt_block_reason(false, true, false, false, false),
+    }
+}
+
 pub(super) fn has_job_wide_unresolved_order(job: &WatchBotPersistedJob) -> bool {
     job.fills.iter().any(|fill| {
         has_unresolved_live_order_intent(std::slice::from_ref(fill))
@@ -536,18 +554,7 @@ impl WatchBotManager {
             let quote = super::quote_runtime::quote_gateway_price(&record.event)?;
             price_map.insert(quote.stock_code.to_ascii_uppercase(), quote);
         }
-        let entry_halts = if snapshot.config.dry_run || money.is_us() {
-            Ok(GatewayEntryHaltSnapshot::default())
-        } else {
-            fetch_gateway_entry_halts(
-                &state.http,
-                &state.gateway_internal_url,
-                user_id,
-                "prod",
-                &session_definition.axis,
-            )
-            .await
-        };
+        let entry_halts = tokio::sync::OnceCell::new();
         super::cycle_metrics::context(&snapshot.config);
         drop(_quotes_stage);
         let _account_stage = enter(Stage::AccountReconcile);
@@ -2447,36 +2454,43 @@ impl WatchBotManager {
                     }
                     other => other,
                 };
-                // B4: active VI/market halt and the safety feed itself gate live
-                // entries. SELL exits always pass through.
+                // Fetch once, on the first opted-in live BUY, and validate the
+                // snapshot against each candidate's listing and route at use.
                 let order_decision = match order_decision {
                     OrderDecision::Ready {
-                        side: Side::Buy,
+                        side,
                         quantity,
                         signal_label,
                         note,
                     } => {
-                        let vi_active = entry_halts
-                            .as_ref()
-                            .map(|snapshot| snapshot.active_vi_codes.contains(&normalized_code))
-                            .unwrap_or(false);
-                        let market_halt_active = entry_halts
-                            .as_ref()
-                            .map(|snapshot| snapshot.market_halt_active)
-                            .unwrap_or(false);
-                        match super::execution_quality::entry_halt_block_reason(
-                            updated.config.dry_run,
-                            true,
-                            entry_halts.is_ok(),
-                            vi_active,
-                            market_halt_active,
-                        ) {
+                        let block_reason = if matches!(side, Side::Buy) {
+                            let snapshot = entry_halts.get_or_init(|| fetch_gateway_entry_halts(
+                                &state.http,
+                                &state.gateway_internal_url,
+                                user_id,
+                                "prod",
+                                updated.config.block_buy_on_market_halt
+                                    && !updated.config.dry_run
+                                    && !money.is_us(),
+                            )).await;
+                            candidate_entry_halt_block_reason(
+                                snapshot,
+                                &updated.config,
+                                &side,
+                                &normalized_code,
+                                listings.get(&stock_code).copied(),
+                                Utc::now(),
+                            )
+                        } else {
+                            None
+                        };
+                        match block_reason {
                             Some(message) => OrderDecision::Blocked {
                                 signal_label,
                                 message: message.to_string(),
                             },
                             None => OrderDecision::Ready {
-                                side: Side::Buy,
+                                side,
                                 quantity,
                                 signal_label,
                                 note,

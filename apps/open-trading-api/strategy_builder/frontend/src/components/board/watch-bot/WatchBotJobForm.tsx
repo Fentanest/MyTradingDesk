@@ -984,6 +984,20 @@ export function WatchBotJobForm({
               ) : null}
             </Field>
           ) : null}
+          {market === "kr" ? (
+            <div>
+              <Check
+                label="VI·서킷·사이드카 때 매수 막기"
+                checked={form.blockBuyOnMarketHalt}
+                onChange={form.setBlockBuyOnMarketHalt}
+              />
+              <p className="ds-caption">
+                실전에서 매수 후보의 상장시장 장 운영 또는 종목 VI가 발동 중이거나
+                확인되지 않으면 신규 매수를 막습니다. 매도에는 이 옵션을 적용하지
+                않으며, 매수·매도 모두 봉 신선도를 별도로 검사합니다.
+              </p>
+            </div>
+          ) : null}
           {market === "mixed" ? (
             <div className="ds-card ds-data-sm" style={{ color: "var(--ds-danger)", borderColor: "var(--ds-danger)" }}>
               국장과 미장 종목은 별도 작업으로 설정하세요.

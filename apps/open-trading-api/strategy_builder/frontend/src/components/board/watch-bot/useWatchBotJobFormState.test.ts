@@ -494,6 +494,29 @@ function s8uiRequest(values: ReturnType<typeof buildInitialFormState>) {
   }) as unknown as Record<string, unknown>;
 }
 
+test("국장 VI·장 운영 보호 옵션이 저장과 편집을 왕복한다", () => {
+  const serialize = (values: ReturnType<typeof buildInitialFormState>) =>
+    JSON.parse(JSON.stringify(buildWatchBotJobRequest({
+      kind: "live-order",
+      values,
+      strategy: S8UI_STRATEGY,
+      params: {},
+      enabled: false,
+      liveConfirmed: false,
+    })));
+  const defaults = buildInitialFormState();
+  assert.equal(serialize(defaults).block_buy_on_market_halt, false);
+  assert.equal(watchBotJobConfigToFormValues(makeConfig()).blockBuyOnMarketHalt, false);
+  const request = serialize({ ...defaults, blockBuyOnMarketHalt: true });
+  assert.equal(request.block_buy_on_market_halt, true);
+  const loaded = watchBotJobConfigToFormValues(makeConfig({
+    block_buy_on_market_halt: request.block_buy_on_market_halt,
+  }));
+  assert.equal(loaded.blockBuyOnMarketHalt, true);
+  assert.equal(serialize({ ...loaded, jobName: "다른 이름" }).block_buy_on_market_halt, true);
+  assert.equal(serialize({ ...loaded, blockBuyOnMarketHalt: false }).block_buy_on_market_halt, false);
+});
+
 test("SPL-S8-UI: 새 작업 기본은 진입 크기·오버나잇 키를 보내지 않는다", () => {
   const request = s8uiRequest(buildInitialFormState());
   for (const key of S8UI_POLICY_KEYS) {

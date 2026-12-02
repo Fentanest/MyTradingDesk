@@ -3,7 +3,7 @@
 //! N6: every LS slice/replacement resolves a nonempty venue, previews the exact
 //! snapshot through gateway preparation and revision revalidation. UI consent never applies to automation.
 //! Empty-string defaults and BUY-only best selection were rejected.
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -11,6 +11,7 @@ use serde_json::Value;
 use super::workspace::{
     infer_stock_exchange_name, normalize_mode_str, normalize_watch_stocks, sanitize_user_id,
 };
+use super::gateway_types::GatewayEntryConfirmation;
 use super::{
     overseas_order_exchange, GatewayActiveVIResponse, GatewayBalanceSummary,
     GatewayBalanceSummaryResponse, GatewayBatchPrice, GatewayHolding, GatewayHoldingsResponse,
@@ -23,10 +24,124 @@ use super::{
 pub(super) const WATCH_BOT_PRICE_MAX_AGE_MILLIS: i64 = 10_000;
 
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug)]
 pub(super) struct GatewayEntryHaltSnapshot {
-    pub(super) active_vi_codes: HashSet<String>,
-    pub(super) market_halt_active: bool,
+    feed: GatewayRealtimeStatusResponse,
+    vi: GatewayActiveVIResponse,
+    market: GatewayMarketStatusResponse,
+}
+
+impl GatewayEntryHaltSnapshot {
+    pub(super) fn buy_block_reason(
+        &self,
+        config: &WatchBotJobConfig,
+        code: &str,
+        listing: &str,
+        now: DateTime<Utc>,
+    ) -> Option<&'static str> {
+        use super::execution_quality::entry_halt_block_reason;
+
+        let unavailable = || entry_halt_block_reason(false, true, false, false, false);
+        let today = now.with_timezone(&chrono_tz::Asia::Seoul).format("%Y%m%d").to_string();
+        let feed = &self.feed.entry_safety;
+        let vi = &self.vi.entry_safety;
+        let market = &self.market.entry_safety;
+        if !self.feed.configured
+            || !matches!(listing, "kospi" | "kosdaq")
+            || ![feed, vi, market].into_iter().all(|safety| {
+                safety.socket_generation == feed.socket_generation
+                    && safety.is_current(&today, now.timestamp_millis())
+            })
+        {
+            return unavailable();
+        }
+
+        let policy = &config.execution_policy;
+        let session = config.market_session.as_deref().map(str::trim).map(str::to_ascii_uppercase);
+        let (vi_axis, venues): (&str, &[&str]) = match session.as_deref() {
+            Some("J") => ("krx", &["krx"]),
+            Some("NX") => ("nxt", &["nxt"]),
+            Some("UN") if policy.venue_routing.as_deref() == Some("fixed") => {
+                match policy.fixed_venue.as_deref() {
+                    Some("KRX") => ("unified", &["krx"]),
+                    Some("NXT") => ("unified", &["nxt"]),
+                    _ => return unavailable(),
+                }
+            }
+            Some("UN") => ("unified", &["krx", "nxt"]),
+            _ => return unavailable(),
+        };
+        let dynamic_vi = vi_axis != "krx";
+        let vi_key = if dynamic_vi { format!("{vi_axis}:{code}") } else { vi_axis.to_string() };
+        if !matching_entry_confirmation(
+            feed.vi.get(&vi_key), feed.observed_at,
+            vi.vi.get(&vi_key), vi.observed_at, dynamic_vi,
+        ) {
+            return unavailable();
+        }
+
+        let mut market_halt_active = false;
+        for &venue in venues {
+            let key = format!("{venue}:{listing}");
+            if !matching_entry_confirmation(
+                feed.markets.get(&key), feed.observed_at,
+                market.markets.get(&key), market.observed_at, false,
+            ) {
+                return unavailable();
+            }
+            let mut rows = self.market.markets.iter().filter(|row| {
+                row.axis == venue && row.market == listing && row.business_date == today
+            });
+            let Some(row) = rows.next() else {
+                return unavailable();
+            };
+            if rows.next().is_some() {
+                return unavailable();
+            }
+            for flag in [&row.temporary_halt, &row.sidecar, &row.circuit] {
+                // The feed leaves untouched latches empty until a transition arrives.
+                match flag.as_str() {
+                    "" | "off" => {}
+                    "on" => market_halt_active = true,
+                    _ => return unavailable(),
+                }
+            }
+        }
+
+        let vi_active = self.vi.active.iter().any(|row| {
+            if !row.active || !row.code.trim().eq_ignore_ascii_case(code) || row.axis != vi_axis
+                || (!row.business_date.is_empty() && row.business_date != today)
+            {
+                return false;
+            }
+            // Only a classified halt on the unused venue can be ignored for UN fixed.
+            let vi_venue = match (vi_axis, row.kis_exch_cls_code.as_str()) {
+                ("unified", "1") => "krx",
+                ("unified", "2") => "nxt",
+                _ => return true,
+            };
+            venues.contains(&vi_venue)
+        });
+        entry_halt_block_reason(false, true, true, vi_active, market_halt_active)
+    }
+}
+
+fn matching_entry_confirmation(
+    feed: Option<&GatewayEntryConfirmation>,
+    feed_observed_at: i64,
+    detail: Option<&GatewayEntryConfirmation>,
+    detail_observed_at: i64,
+    dynamic: bool,
+) -> bool {
+    match (feed, detail) {
+        (Some(feed), Some(detail)) => {
+            feed.confirmed_at(feed_observed_at)
+                && detail.confirmed_at(detail_observed_at)
+                && feed.registration_revision == detail.registration_revision
+                && (!dynamic || detail.registration_revision > 0)
+        }
+        _ => false,
+    }
 }
 
 /// A0 details are independent of the entry-halt Redis liveness read. The
@@ -69,19 +184,24 @@ async fn gateway_get_json<T: serde::de::DeserializeOwned>(
     mode: &str,
     error_label: &str,
 ) -> Result<T, String> {
-    let account_read = reqwest::Url::parse(&url)
-        .map(|url| url.path().starts_with("/api/domestic-stock/account/")
+    let parsed_url = reqwest::Url::parse(&url).ok();
+    let account_read = parsed_url
+        .as_ref()
+        .is_some_and(|url| url.path().starts_with("/api/domestic-stock/account/")
             || url.path().starts_with("/api/overseas-stock/account/")
-            || matches!(url.path(), "/api/domestic-stock/order/pending" | "/api/domestic-stock/order/history"))
-        .unwrap_or(false);
+            || matches!(url.path(), "/api/domestic-stock/order/pending" | "/api/domestic-stock/order/history"));
     let failed = |detail: String| {
         tracing::warn!(label = error_label, %detail, "watch-bot gateway read failed");
         format!("{error_label} 조회 실패")
     };
-    let response = client
+    let mut request = client
         .get(url)
         .header("X-User-Id", sanitize_user_id(user_id))
-        .header("X-Trade-Mode", normalize_mode_str(mode))
+        .header("X-Trade-Mode", normalize_mode_str(mode));
+    if parsed_url.as_ref().is_some_and(|url| url.path().starts_with("/api/markets/realtime/")) {
+        request = request.header("X-MTD-Internal-Caller", "watch-bot");
+    }
+    let response = request
         .send()
         .await
         .map_err(|err| failed(err.to_string()))?;
@@ -145,6 +265,7 @@ pub(super) async fn connect_gateway_tick_stream(
         .get(url)
         .header("X-User-Id", sanitize_user_id(user_id))
         .header("X-Trade-Mode", normalize_mode_str(mode))
+        .header("X-MTD-Internal-Caller", "watch-bot")
         .send()
         .await
         .map_err(|err| format!("gateway tick stream connect failed: {err}"))?;
@@ -156,17 +277,18 @@ pub(super) async fn connect_gateway_tick_stream(
     Ok(response)
 }
 
-/// Read the three Redis-backed signals that must be trustworthy before a live
-/// BUY: feed liveness, active VI symbols, and market-wide sidecar/circuit state.
-/// A failed liveness/read is returned as an error so the evaluation loop can
-/// fail closed. SELL exits do not consume this gate.
+/// Read the three Redis-backed signals once per opted-in domestic live cycle.
+/// Keep the raw snapshots so each BUY validates its own listing and venue.
 pub(super) async fn fetch_gateway_entry_halts(
     client: &reqwest::Client,
     gateway_base: &str,
     user_id: &str,
     mode: &str,
-    axis: &str,
-) -> Result<GatewayEntryHaltSnapshot, String> {
+    enabled: bool,
+) -> Result<Option<GatewayEntryHaltSnapshot>, String> {
+    if !enabled {
+        return Ok(None);
+    }
     let base = gateway_base.trim_end_matches('/');
     let feed: GatewayRealtimeStatusResponse = gateway_get_json(
         client,
@@ -176,14 +298,6 @@ pub(super) async fn fetch_gateway_entry_halts(
         "실시간 시세 상태",
     )
     .await?;
-    if !feed.configured
-        || !feed
-            .entry_safety
-            .confirmed_for(axis, chrono::Utc::now().timestamp_millis())
-    {
-        return Err("KIS entry safety is unconfirmed or stale".to_string());
-    }
-
     let vi: GatewayActiveVIResponse = gateway_get_json(
         client,
         format!("{base}/api/markets/realtime/vi"),
@@ -201,26 +315,7 @@ pub(super) async fn fetch_gateway_entry_halts(
     )
     .await?;
 
-    let now = chrono::Utc::now().timestamp_millis();
-    if !vi.entry_safety.confirmed_for(axis, now) || !market.entry_safety.confirmed_for(axis, now) {
-        return Err("KIS VI/market safety is unconfirmed".to_string());
-    }
-    Ok(GatewayEntryHaltSnapshot {
-        active_vi_codes: vi
-            .active
-            .into_iter()
-            .filter(|row| row.active)
-            .map(|row| row.code.trim().to_uppercase())
-            .filter(|code| !code.is_empty())
-            .collect(),
-        // Measurement and receive confirmation were checked above. All latched
-        // market halts block BUY; protective SELL bypasses this consumer.
-        market_halt_active: market.markets.into_iter().any(|row| {
-            row.sidecar.eq_ignore_ascii_case("on")
-                || row.circuit.eq_ignore_ascii_case("on")
-                || row.temporary_halt.eq_ignore_ascii_case("on")
-        }),
-    })
+    Ok(Some(GatewayEntryHaltSnapshot { feed, vi, market }))
 }
 
 pub(super) async fn fetch_gateway_holdings(
@@ -1898,97 +1993,295 @@ mod n6_tests {
 }
 
 #[cfg(test)]
-mod p3j_tests {
+mod entry_halt_tests {
     use super::*;
-    use axum::{routing::get, Json, Router};
+    use crate::watch_bot::evaluation::candidate_entry_halt_block_reason;
+    use crate::watch_bot::Side;
+    use axum::{extract::OriginalUri, http::HeaderMap, routing::get, Json, Router};
+    use serde_json::json;
     use std::sync::{Arc, Mutex};
 
+    const X: &str = "005930";
+    const Y: &str = "247540";
+    const TODAY: &str = "20261112";
+
+    fn at() -> DateTime<Utc> {
+        "2026-11-12T01:05:30Z".parse().unwrap()
+    }
+
+    fn config(session: &str, enabled: bool, routing: &str, venue: &str) -> WatchBotJobConfig {
+        serde_json::from_value(json!({
+            "id":"rt3", "name":"rt3", "strategy_name":"fixture",
+            "market_session":session, "dry_run":false,
+            "block_buy_on_market_halt":enabled,
+            "execution_policy":{"venue_routing":routing, "fixed_venue":venue}
+        })).unwrap()
+    }
+
+    fn wire() -> [Value; 3] {
+        let stamp = at().timestamp_millis();
+        let signal = json!({"state":"confirmed", "measured":true, "last_confirmed_at":stamp});
+        let mut dynamic = signal.clone();
+        dynamic["registration_revision"] = json!(17);
+        let safety = json!({
+            "provider":"kis","connected":true,"observed_at":stamp,
+            "last_received_at":stamp,"business_date":TODAY,"socket_generation":3,
+            "vi":{"krx":signal,"nxt:005930":dynamic,"unified:005930":dynamic},
+            "markets":{"krx:kospi":signal,"krx:kosdaq":signal,"nxt:kospi":signal}
+        });
+        [
+            json!({"configured":true,"reachable":false,"entry_safety":safety}),
+            json!({"active":[],"entry_safety":safety}),
+            json!({"markets":[
+                {"source":"kis","axis":"krx","market":"kospi","business_date":TODAY},
+                {"source":"kis","axis":"krx","market":"kosdaq","business_date":TODAY,"circuit":"on"},
+                {"source":"kis","axis":"nxt","market":"kospi","business_date":TODAY}
+            ],"entry_safety":safety}),
+        ]
+    }
+
+    fn parse([feed, vi, market]: [Value; 3]) -> Result<Option<GatewayEntryHaltSnapshot>, String> {
+        let parse_error = |e: serde_json::Error| e.to_string();
+        Ok(Some(GatewayEntryHaltSnapshot {
+            feed: serde_json::from_value(feed).map_err(parse_error)?,
+            vi: serde_json::from_value(vi).map_err(parse_error)?,
+            market: serde_json::from_value(market).map_err(parse_error)?,
+        }))
+    }
+
     #[tokio::test]
-    async fn entry_halt_kis_loopback_requires_measured_axis_and_preserves_sell() {
-        let now = chrono::Utc::now();
-        let stamp = now.timestamp_millis();
-        let signal =
-            serde_json::json!({"state":"confirmed", "measured":true, "last_confirmed_at":stamp});
-        let payload = Arc::new(Mutex::new(serde_json::json!({
-            "configured":true,"reachable":false,"active":[], "markets":[],
-            "entry_safety": {"provider":"kis","connected":true,"observed_at":stamp,
-                "last_received_at":stamp,"business_date":now.with_timezone(&chrono_tz::Asia::Seoul).format("%Y%m%d").to_string(),
-                "vi":{"krx":signal},"markets":{"krx:kospi":signal,"krx:kosdaq":signal}}
-        })));
-        let data = payload.clone();
-        let app = Router::new().fallback(get(move || {
-            let data = data.clone();
-            async move { Json(data.lock().unwrap().clone()) }
+    async fn mixed_listing_cycle_and_disabled_read_count() {
+        let mut wire = wire();
+        wire[1]["active"] = json!([
+            {"code":X,"market":"kospi","axis":"nxt","active":true,"business_date":TODAY}
+        ]);
+        let paths = Arc::new(Mutex::new(Vec::new()));
+        let observed_paths = paths.clone();
+        let app = Router::new().fallback(get(move |OriginalUri(uri): OriginalUri, headers: HeaderMap| {
+            let wire = wire.clone();
+            let observed_paths = observed_paths.clone();
+            async move {
+                assert_eq!(headers["X-MTD-Internal-Caller"], "watch-bot");
+                observed_paths.lock().unwrap().push(uri.path().to_string());
+                let index = match uri.path() {
+                    "/api/markets/realtime/status" => 0,
+                    "/api/markets/realtime/vi" => 1,
+                    "/api/markets/realtime/market-status" => 2,
+                    path => panic!("unexpected route: {path}"),
+                };
+                Json(wire[index].clone())
+            }
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let client = reqwest::Client::new();
-        // LS connectivity is not the KIS safety gate. This is a synthetic
-        // confirmed fixture; the feed confirms each axis on its own (KIS VI
-        // registration ACK / MKO frame on the live socket, AU-W-GATE).
-        assert!(
-            fetch_gateway_entry_halts(&client, &base, "fixture", "prod", "krx")
-                .await
-                .is_ok()
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let off = config("J", false, "selected_session", "");
+        let on = config("J", true, "selected_session", "");
+        let read = |config: &WatchBotJobConfig| fetch_gateway_entry_halts(
+            &client, &base, "fixture", "prod", config.block_buy_on_market_halt,
         );
-        assert!(
-            fetch_gateway_entry_halts(&client, &base, "fixture", "prod", "nxt")
-                .await
-                .is_err()
+        let disabled = read(&off).await;
+        assert!(matches!(disabled, Ok(None)));
+        assert!(paths.lock().unwrap().is_empty());
+        assert_eq!(candidate_entry_halt_block_reason(&disabled, &off, &Side::Buy, Y, Some("kosdaq"), at()), None);
+        assert_eq!(candidate_entry_halt_block_reason(&disabled, &off, &Side::Buy, X, None, at()), None);
+
+        let snapshot = read(&on).await;
+        let reason = |code, listing| candidate_entry_halt_block_reason(
+            &snapshot, &on, &Side::Buy, code, listing, at(),
         );
-        payload.lock().unwrap()["entry_safety"]["vi"]["krx"]["measured"] = false.into();
-        assert!(
-            fetch_gateway_entry_halts(&client, &base, "fixture", "prod", "krx")
-                .await
-                .is_err()
-        );
-        payload.lock().unwrap()["entry_safety"]["vi"]["krx"]["measured"] = true.into();
-        payload.lock().unwrap()["entry_safety"]["markets"]["krx:kospi"]["state"] =
-            "unconfirmed".into();
-        assert!(
-            fetch_gateway_entry_halts(&client, &base, "fixture", "prod", "krx")
-                .await
-                .is_err()
-        );
-        payload.lock().unwrap()["entry_safety"]["markets"]["krx:kospi"]["state"] =
-            "confirmed".into();
-        payload.lock().unwrap()["entry_safety"]["last_received_at"] = (stamp - 91_000).into();
-        assert!(
-            fetch_gateway_entry_halts(&client, &base, "fixture", "prod", "krx")
-                .await
-                .is_err()
-        );
-        payload.lock().unwrap()["entry_safety"]["last_received_at"] = stamp.into();
-        payload.lock().unwrap()["markets"] = serde_json::json!([{"temporary_halt":"on"}]);
-        let halt = fetch_gateway_entry_halts(&client, &base, "fixture", "prod", "krx")
-            .await
-            .unwrap();
-        assert!(halt.market_halt_active);
-        assert!(super::super::execution_quality::entry_halt_block_reason(
-            false,
-            true,
-            true,
-            false,
-            halt.market_halt_active
-        )
-        .is_some());
-        assert!(super::super::execution_quality::entry_halt_block_reason(
-            false, false, false, true, true
-        )
-        .is_none());
-        payload
-            .lock()
-            .unwrap()
-            .as_object_mut()
-            .unwrap()
-            .remove("entry_safety");
-        assert!(
-            fetch_gateway_entry_halts(&client, &base, "fixture", "prod", "krx")
-                .await
-                .is_err()
-        );
+        assert_eq!(reason(X, Some("kospi")), None, "KOSDAQ circuit or NXT VI leaked to KOSPI J");
+        assert!(reason(Y, Some("kosdaq")).unwrap().contains("서킷브레이커"));
+        assert!(reason(X, None).unwrap().contains("확인"));
+        assert_eq!(paths.lock().unwrap().len(), 3);
         server.abort();
+    }
+
+    #[test]
+    fn unified_routes_and_incomplete_safety_are_isolated() {
+        let route = |routing, venue| config("UN", true, routing, venue);
+        let fixed = route("fixed", "KRX");
+        let nxt_fixed = route("fixed", "NXT");
+        let best = route("best_explicit", "");
+        let time = route("selected_session", "");
+        let reason = |snapshot: [Value; 3], config, side| candidate_entry_halt_block_reason(
+            &parse(snapshot), config, side, X, Some("kospi"), at(),
+        );
+        let mut missing_nxt = wire();
+        for i in [0, 2] {
+            missing_nxt[i]["entry_safety"]["markets"]["nxt:kospi"]["state"] = json!("unconfirmed");
+            missing_nxt[i]["entry_safety"]["markets"]["unified:kospi"] =
+                wire()[i]["entry_safety"]["markets"]["krx:kospi"].clone();
+        }
+        assert_eq!(reason(missing_nxt.clone(), &fixed, &Side::Buy), None);
+        for route in [&best, &time, &nxt_fixed] {
+            assert!(reason(missing_nxt.clone(), route, &Side::Buy).is_some());
+        }
+        for route in [&best, &time, &nxt_fixed] {
+            assert_eq!(reason(wire(), route, &Side::Buy), None);
+        }
+
+        for (index, pointer, value) in [
+            (0, "/configured", json!(false)),
+            (1, "/entry_safety/connected", json!(false)),
+            (2, "/entry_safety/provider", json!("ls")),
+            (1, "/entry_safety/socket_generation", json!(4)),
+            (2, "/entry_safety/socket_generation", json!(0)),
+            (0, "/entry_safety/observed_at", json!(at().timestamp_millis() - 20_001)),
+            (1, "/entry_safety/last_received_at", json!(at().timestamp_millis() - 90_001)),
+            (2, "/entry_safety/business_date", json!("20261111")),
+            (1, "/entry_safety/vi/unified:005930/state", json!("unconfirmed")),
+            (0, "/entry_safety/vi/unified:005930/measured", json!(false)),
+            (1, "/entry_safety/vi", json!({})),
+            (1, "/entry_safety/vi/unified:005930/registration_revision", json!(18)),
+            (2, "/entry_safety/markets/krx:kospi", json!({
+                "state":"confirmed","measured":true,"last_confirmed_at":at().timestamp_millis(),
+                "registration_revision":1
+            })),
+            (2, "/markets", json!([])),
+            (2, "/markets/0/business_date", json!("20261111")),
+        ] {
+            let mut invalid = wire();
+            *invalid[index].pointer_mut(pointer).unwrap() = value;
+            assert!(reason(invalid.clone(), &fixed, &Side::Buy).unwrap().contains("확인"), "{pointer}");
+            assert_eq!(reason(invalid, &fixed, &Side::Sell), None, "{pointer}");
+        }
+        let mut revision_zero = wire();
+        for i in [0, 1] {
+            revision_zero[i]["entry_safety"]["vi"]["unified:005930"]["registration_revision"] = json!(0);
+        }
+        assert!(reason(revision_zero, &fixed, &Side::Buy).unwrap().contains("확인"));
+
+        for (exchange, krx, nxt) in [("1", true, false), ("2", false, true), ("", true, true)] {
+            let mut active = wire();
+            active[1]["active"] = json!([
+                {"code":X,"axis":"unified","active":true,"business_date":TODAY,"kis_exch_cls_code":exchange}
+            ]);
+            for (route, blocked) in [(&fixed, krx), (&nxt_fixed, nxt), (&best, true), (&time, true)] {
+                assert_eq!(reason(active.clone(), route, &Side::Buy).map(|r| r.contains("종목 VI")), blocked.then_some(true));
+                assert_eq!(reason(active.clone(), route, &Side::Sell), None);
+            }
+        }
+    }
+
+    #[test]
+    fn nx_vi_overflow_does_not_reach_unrelated_orders_or_candle_freshness() {
+        use crate::series_fetch::{freshness::FeedContinuity, minute_coordinate};
+        use crate::watch_bot::order_candle_guard::Inputs;
+
+        let mut overflow = wire();
+        for index in [0, 1] {
+            overflow[index]["entry_safety"]["vi"].as_object_mut().unwrap().remove("nxt:005930");
+        }
+        let snapshots = [Ok(None), parse(overflow)];
+        let jobs = [
+            config("NX", false, "selected_session", ""),
+            config("NX", true, "selected_session", ""),
+        ];
+        let coord = minute_coordinate(X, "kospi", "NX").unwrap();
+        let now = at();
+        let facts = json!({
+            "schema_version":1,"observed_at_unix_ms":now.timestamp_millis(),"complete":true,
+            "registrations_complete":true,"internal_discard_tracking_complete":true,
+            "registrations":[{
+                "sink":{"market":"kr","listing_exchange":"kospi","symbol":X,"feed_axis":"nxt",
+                    "provider":"kis","tr":"H0NXCNT0","channel":"trade"},
+                "owner_id":"nxt-owner","generation_id":"current","registration_revision":3,
+                "apply_state":"confirmed","confirmed_at":now - chrono::Duration::minutes(10),
+                "discard_count":0,"ended_at":null
+            }],
+            "generations":[{"generation_id":"current","ended_at":null,"last_read_at":now,"discard_count":0}]
+        });
+        let mut status = HashMap::from([
+            ("bot_demand_state".into(), "ok".into()),
+            ("demand_overflow_list_complete".into(), "true".into()),
+            ("subscription_facts".into(), facts.to_string()),
+            ("minute_boundaries".into(), "[]".into()),
+            ("demand_unserved_tuples".into(), "[]".into()),
+            ("demand_overflow_tuples".into(), "[]".into()),
+        ]);
+        let has_continuity = |status: &HashMap<String, String>| {
+            FeedContinuity::from_status(status).unwrap().baseline(&coord, now).is_some()
+        };
+        let mut tuple = json!({"market":"kr","confirmed_listing":"kospi","symbol":X,"market_session":"NX"});
+        for (channel, expected) in [(Some("vi"), true), (Some("orderbook"), true), (Some("trade"), false), (None, false)] {
+            if let Some(channel) = channel {
+                tuple["channel"] = json!(channel);
+            } else {
+                tuple.as_object_mut().unwrap().remove("channel");
+            }
+            status.insert("demand_overflow_tuples".into(), json!([tuple]).to_string());
+            assert_eq!(has_continuity(&status), expected, "{channel:?}");
+        }
+
+        let root = std::env::temp_dir().join(format!("rt3-nx-freshness-{}", std::process::id()));
+        let day = now.date_naive();
+        crate::wts_calendar::write_fixture(&root, vec![
+            crate::candle_expectations::tests::ordinary("kr", "krx", day),
+            crate::candle_expectations::tests::ordinary("kr", "nxt", day),
+        ]);
+        let mut decisions = Vec::new();
+        for (channel, extra_minutes) in [("vi", 0), ("trade", 0), ("vi", 1)] {
+            tuple["channel"] = json!(channel);
+            status.insert("demand_overflow_tuples".into(), json!([tuple]).to_string());
+            let health = if has_continuity(&status) { Ok(()) } else { Err("continuity_facts_unverified".into()) };
+            let ts = (now.timestamp() / 60 - 1 - extra_minutes) * 60;
+            let candle = crate::candle::Candle::new(ts, 100.0, 101.0, 99.0, 100.0, 10.0);
+            let inputs = Inputs::primary("1m", &[candle], health);
+            let fresh = inputs.check(root.to_str().unwrap(), X, "NX", now).is_ok();
+            for (job, snapshot) in jobs.iter().zip(snapshots.iter()) {
+                for side in [Side::Buy, Side::Sell] {
+                    let halt = candidate_entry_halt_block_reason(snapshot, job, &side, X, Some("kospi"), now);
+                    decisions.push(fresh && halt.is_none());
+                }
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(decisions, [
+            true, true, false, true, // VI-only overflow: off BUY/SELL, on BUY/SELL
+            false, false, false, false, // trade overflow
+            false, false, false, false, // actual stale candle
+        ]);
+    }
+
+    #[test]
+    fn legacy_core_requires_date_keys_and_reduced_budget_before_rollback() {
+        // The old consumer checks fixed VI keys plus both listing MKO keys.
+        // The prior 41-slot KIS setup reserves 1 desk book, 2 notices and
+        // 9 fixed safety registrations (7 after removing the two date keys).
+        let permits_legacy_buy = |safety: &super::super::gateway_types::GatewayEntrySafety, axis: &str| {
+            let confirmed = |field: Option<&GatewayEntryConfirmation>| {
+                field.is_some_and(|entry| entry.confirmed_at(safety.observed_at))
+            };
+            safety.is_current(TODAY, at().timestamp_millis())
+                && confirmed(safety.vi.get(axis))
+                && ["kospi", "kosdaq"].iter().all(|listing| {
+                    confirmed(safety.markets.get(&format!("{axis}:{listing}")))
+                })
+        };
+        let mut before = wire()[0]["entry_safety"].clone();
+        for axis in ["nxt", "unified"] {
+            before["vi"][axis] = before["vi"]["krx"].clone();
+            for listing in ["kospi", "kosdaq"] {
+                before["markets"][format!("{axis}:{listing}")] = before["markets"]["krx:kospi"].clone();
+            }
+        }
+        let mut reduced = before.clone();
+        for axis in ["nxt", "unified"] {
+            reduced["vi"].as_object_mut().unwrap().remove(axis);
+        }
+        let covered = |snapshot: Value, ordinary_registrations: usize| {
+            let fixed_vi = ["krx", "nxt", "unified"].iter().filter(|axis| snapshot["vi"].get(**axis).is_some()).count();
+            let total = fixed_vi + 6 + 1 + 2 + ordinary_registrations;
+            let decoded = serde_json::from_value(snapshot).unwrap();
+            ["nxt", "unified"].map(|axis| total <= 41 && permits_legacy_buy(&decoded, axis))
+        };
+        let baseline = covered(before.clone(), 29);
+        assert_eq!(baseline, [true, true]);
+        assert_eq!(covered(reduced, 31), [false, false], "fixed VI keys missing");
+        assert_eq!(covered(before.clone(), 31), [false, false], "budget not restored");
+        assert_eq!(covered(before, 29), baseline);
     }
 }
 
