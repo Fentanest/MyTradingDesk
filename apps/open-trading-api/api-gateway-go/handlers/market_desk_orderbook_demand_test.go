@@ -21,10 +21,10 @@ func readDeskDemand(t *testing.T, d *Deps) deskOrderbookDemandFile {
 }
 
 func TestDeskOrderbookDemandRecordsOpenSymbolsAndExpires(t *testing.T) {
-	deskOrderbookDemand.mu.Lock()
-	deskOrderbookDemand.until = map[string]time.Time{"us:OLD": time.Now().Add(-time.Second)}
-	deskOrderbookDemand.mu.Unlock()
 	d := &Deps{DataRoot: t.TempDir()}
+	updateDeskDemand(d, time.Now(), func(state *deskDemandState) {
+		state.until["us:OLD"] = time.Now().Add(-time.Second)
+	})
 	noteDeskOrderbookDemand(d, []string{"005930", "AAPL", "???"})
 	file := readDeskDemand(t, d)
 	if file.SchemaVersion != 1 || len(file.Symbols) != 2 || file.Symbols["kr:005930"] == "" || file.Symbols["us:AAPL"] == "" {

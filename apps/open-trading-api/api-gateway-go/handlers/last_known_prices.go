@@ -70,13 +70,15 @@ func marketRedisLastKnownPrices(c *fiber.Ctx, d *Deps) error {
 	}
 	storedOnly := c.Query("stored_only") == "true"
 	quotes := map[string]marketdata.Quote{}
+	route := realtimeRead{market: market, venue: axis, session: lastKnownUSSession(market, axis), busVenue: axis}
 	readError := false
 	if !storedOnly && d != nil && d.MarketData != nil {
-		if loaded, err := d.MarketData.BatchLast(c.Context(), codes); err == nil {
-			quotes = loaded
-		} else {
-			readError = true
+		var err error
+		route, err = realtimeRoute(c.Context(), d, market, axis, lastKnownUSSession(market, axis), codes)
+		if err == nil {
+			quotes, err = route.quotes(c.Context(), d.MarketData)
 		}
+		readError = err != nil
 	}
 	stored, storeErr := lastKnownRequestRecords(d, market, codes, lastKnownPriceAxes(market), "trade")
 	lookupContext, cancel := context.WithTimeout(c.Context(), 8*time.Second)
@@ -111,8 +113,10 @@ func marketRedisLastKnownPrices(c *fiber.Ctx, d *Deps) error {
 	redisFailed := readError
 	batchFailed := redisFailed || storeErr != nil
 	available := false
+	states := make(map[string]realtimeState, len(codes))
 	for i := range out {
 		value := &out[i]
+		states[codes[i]] = route.state(d, codes[i], "trade", value.Price != nil, value.Kind == "live_tick", now)
 		value.QueryFailed = redisFailed || value.QueryFailed
 		readError = readError || value.QueryFailed
 		available = available || value.Price != nil
@@ -126,7 +130,9 @@ func marketRedisLastKnownPrices(c *fiber.Ctx, d *Deps) error {
 	if batchFailed && !available {
 		c.Status(fiber.StatusBadGateway)
 	}
-	return c.JSON(fiber.Map{"source": "ls-last-known", "market": market, "quote_axis": axis, "quotes": out, "query_failed": readError})
+	result := fiber.Map{"source": "ls-last-known", "market": market, "quote_axis": axis, "quotes": out, "query_failed": readError}
+	addRealtimeStates(result, codes, states)
+	return c.JSON(result)
 }
 
 func lastKnownNow(d *Deps) time.Time {
@@ -472,6 +478,13 @@ func lastKnownRequestAxis(c *fiber.Ctx) (string, string, bool) {
 	return "", "", false
 }
 
+func lastKnownUSSession(market, axis string) string {
+	if market == "us" {
+		return axis
+	}
+	return ""
+}
+
 func lastKnownQuoteMatches(q marketdata.Quote, market, axis string) bool {
 	actualMarket := "kr"
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(q.Market)), "us") {
@@ -699,10 +712,14 @@ func marketRedisLastKnownOrderbooks(c *fiber.Ctx, d *Deps, closedBooks *closedBo
 		return errJSON(c, fiber.StatusBadRequest, "codes and one explicit supported market axis required")
 	}
 	books := map[string]marketdata.Orderbook{}
+	route := realtimeRead{market: market, venue: axis, session: lastKnownUSSession(market, axis), busVenue: axis}
 	failed := false
 	if d != nil && d.MarketData != nil {
 		var err error
-		books, err = d.MarketData.BatchOrderbook(c.Context(), codes)
+		route, err = realtimeRoute(c.Context(), d, market, axis, lastKnownUSSession(market, axis), codes)
+		if err == nil {
+			books, err = route.books(c.Context(), d.MarketData)
+		}
 		failed = err != nil
 	}
 	stored, storeErr := lastKnownRequestRecords(d, market, codes, []string{axis}, "orderbook")
@@ -714,6 +731,7 @@ func marketRedisLastKnownOrderbooks(c *fiber.Ctx, d *Deps, closedBooks *closedBo
 	redisFailed := failed
 	available := false
 	out := make([]lastKnownOrderbookDTO, 0, len(codes))
+	states := make(map[string]realtimeState, len(codes))
 	for _, code := range codes {
 		record, found := stored[strings.ToUpper(code)][axis]
 		value := selectLastKnownBookFromRecord(d, market, axis, code, books[code], record, found, storeErr)
@@ -723,12 +741,15 @@ func marketRedisLastKnownOrderbooks(c *fiber.Ctx, d *Deps, closedBooks *closedBo
 		value.QueryFailed = redisFailed || value.QueryFailed
 		failed = failed || value.QueryFailed
 		available = available || value.Present
+		states[code] = route.state(d, code, "orderbook", value.Present, value.Kind == "live_tick", now)
 		out = append(out, value)
 	}
 	if failed && !available {
 		c.Status(fiber.StatusBadGateway)
 	}
-	return c.JSON(fiber.Map{"market": market, "quote_axis": axis, "orderbooks": out, "query_failed": failed, "redis_failed": redisFailed})
+	result := fiber.Map{"market": market, "quote_axis": axis, "orderbooks": out, "query_failed": failed, "redis_failed": redisFailed}
+	addRealtimeStates(result, codes, states)
+	return c.JSON(result)
 }
 
 func bootstrapDailyCloseAfter(candidate, current lastKnownPriceDTO) bool {

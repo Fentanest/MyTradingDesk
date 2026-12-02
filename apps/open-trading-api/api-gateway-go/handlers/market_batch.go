@@ -29,7 +29,11 @@ const (
 // 이제 버스 축과 요청 축이 같을 때만 LS 를 쓰고, 다르면 unavailable 로 남긴다.
 func marketBatchPrices(d *Deps) fiber.Handler {
 	return func(c *fiber.Ctx) error {
+		market := strings.ToUpper(strings.TrimSpace(c.Query("market")))
 		codes := parseBatchStockCodes(c.Query("codes"))
+		if market == "US" {
+			codes = parseRealtimeCodes(c.Query("codes"))
+		}
 		if len(codes) == 0 {
 			return errJSON(c, fiber.StatusBadRequest, "codes query required")
 		}
@@ -37,16 +41,33 @@ func marketBatchPrices(d *Deps) fiber.Handler {
 			return errJSON(c, fiber.StatusBadRequest, fmt.Sprintf("up to %d codes per request", batchPriceMaxCodes))
 		}
 
-		market := strings.ToUpper(strings.TrimSpace(c.Query("market", "J")))
 		maxQuoteAge := parseBatchQuoteMaxAge(c.Query("max_age_ms"))
 
 		// 1) LS 실시간 버스(md:last) — 요청 축을 버스가 실제로 싣고 있을 때만.
 		lsRows := map[string]fiber.Map{}
-		if d.MarketData != nil && lsBusServesVenue(c.Context(), d, venueForMarket(market)) {
-			if quotes, err := d.MarketData.BatchLast(c.Context(), codes); err == nil {
-				now := time.Now()
+		venue := ""
+		if market != "" {
+			venue = venueForMarket(market)
+		}
+		if market == "US" {
+			venue = "us"
+		}
+		if d.MarketData != nil {
+			scope := "kr"
+			if market == "US" {
+				scope = "us"
+			}
+			route, routeErr := realtimeRoute(c.Context(), d, scope, venue, c.Query("session"), codes)
+			if market == "" {
+				market = map[string]string{"krx": "J", "nxt": "NX", "unified": "UN"}[route.venue]
+			}
+			if routeErr != nil {
+				return marketLookupFailure(c, fiber.StatusBadGateway, "redis market-data error: "+routeErr.Error())
+			}
+			if quotes, err := route.quotes(c.Context(), d.MarketData); err == nil && route.servesTrades() {
+				now := lastKnownNow(d)
 				books := map[string]marketdata.Orderbook{}
-				if fetched, obErr := d.MarketData.BatchOrderbook(c.Context(), codes); obErr == nil {
+				if fetched, obErr := route.books(c.Context(), d.MarketData); obErr == nil {
 					books = fetched
 				}
 				for _, code := range codes {

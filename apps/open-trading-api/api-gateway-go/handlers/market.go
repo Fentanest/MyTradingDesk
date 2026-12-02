@@ -67,13 +67,14 @@ func marketQuotePriceLSFirst(d *Deps) fiber.Handler {
 		if c.Query("raw") == "1" {
 			return errJSON(c, fiber.StatusBadRequest, "raw KIS quote is available only through the explicit generated API explorer")
 		}
+		route, routeErr := domesticQuoteRoute(c, d, code)
 		if c.Query("include_stale") == "true" {
 			c.Set(fiber.HeaderCacheControl, "no-store")
-			axis := venueForMarket(c.Query("market", "UN"))
+			axis := route.venue
 			var live marketdata.Quote
-			failed := false
-			if d.MarketData != nil {
-				quotes, err := d.MarketData.BatchLast(c.Context(), []string{code})
+			failed := routeErr != nil
+			if d.MarketData != nil && !failed {
+				quotes, err := route.quotes(c.Context(), d.MarketData)
 				live, failed = quotes[code], err != nil
 			}
 			value := selectLastKnownPrice(c.Context(), d, "kr", axis, code, live, lastKnownNow(d))
@@ -101,10 +102,13 @@ func marketQuotePriceLSFirst(d *Deps) fiber.Handler {
 		if d.MarketData == nil {
 			return marketDataUnavailable(c.Status(503), lsPriceSeedTRID, code, "LS market-data bus is unavailable")
 		}
-		if !lsBusServesVenue(c.Context(), d, venueForMarket(c.Query("market", "UN"))) {
+		if routeErr != nil {
+			return marketDataUnavailable(c.Status(502), lsPriceSeedTRID, code, routeErr.Error())
+		}
+		if !route.servesTrades() {
 			return marketDataUnavailable(c, lsPriceSeedTRID, code, "requested LS session is not served by the active feed")
 		}
-		quotes, err := d.MarketData.BatchLast(c.Context(), []string{code})
+		quotes, err := route.quotes(c.Context(), d.MarketData)
 		if err != nil {
 			return marketDataUnavailable(c.Status(502), lsPriceSeedTRID, code, "LS price snapshot is unavailable: "+err.Error())
 		}
@@ -273,15 +277,16 @@ func marketQuoteOrderbookLSFirst(d *Deps) fiber.Handler {
 		if c.Query("raw") == "1" {
 			return errJSON(c, fiber.StatusBadRequest, "raw KIS orderbook is available only through the explicit generated API explorer")
 		}
+		route, routeErr := domesticQuoteRoute(c, d, code)
 		if c.Query("include_stale") == "true" {
 			c.Set(fiber.HeaderCacheControl, "no-store")
 			var live marketdata.Orderbook
-			failed := false
-			if d.MarketData != nil {
-				books, err := d.MarketData.BatchOrderbook(c.Context(), []string{code})
+			failed := routeErr != nil
+			if d.MarketData != nil && !failed {
+				books, err := route.books(c.Context(), d.MarketData)
 				live, failed = books[code], err != nil
 			}
-			value := selectLastKnownBook(d, "kr", venueForMarket(c.Query("market", "UN")), code, live)
+			value := selectLastKnownBook(d, "kr", route.venue, code, live)
 			failed = failed || value.QueryFailed
 			value.QueryFailed = failed
 			if failed && !value.Present {
@@ -296,8 +301,11 @@ func marketQuoteOrderbookLSFirst(d *Deps) fiber.Handler {
 		if d.MarketData == nil {
 			return marketDataUnavailable(c.Status(503), lsOrderbookSeedTRID, code, "LS market-data bus is unavailable")
 		}
-		venue := venueForMarket(c.Query("market", "UN"))
-		books, err := d.MarketData.BatchOrderbook(c.Context(), []string{code})
+		if routeErr != nil {
+			return marketDataUnavailable(c.Status(502), lsOrderbookSeedTRID, code, routeErr.Error())
+		}
+		venue := route.venue
+		books, err := route.books(c.Context(), d.MarketData)
 		if err != nil {
 			return marketDataUnavailable(c.Status(502), lsOrderbookSeedTRID, code, "LS orderbook snapshot is unavailable: "+err.Error())
 		}
@@ -314,15 +322,13 @@ func marketQuoteOrderbookLSFirst(d *Deps) fiber.Handler {
 
 		currentPrice := 0
 		priceAxis := ""
-		if quotes, err := d.MarketData.BatchLast(c.Context(), []string{code}); err == nil {
+		if quotes, err := route.quotes(c.Context(), d.MarketData); err == nil {
 			if quote := quotes[code]; quote.Present && quote.Price > 0 && quote.FromTradingDay(lastKnownNow(d)) {
 				// 체결(US3/S3_/NS3)은 축 분해가 없다 — 버스 축과 요청 축이 같을 때만
 				// 현재가를 싣는다. 다르면 0으로 두고 `price_axis` 를 비워 프론트가
 				// "이 축 현재가 없음"으로 다루게 한다.
-				if lsBusServesVenue(c.Context(), d, venue) {
-					currentPrice = int(math.Round(quote.Price))
-					priceAxis = venue
-				}
+				currentPrice = int(math.Round(quote.Price))
+				priceAxis = venue
 			}
 		}
 
@@ -346,6 +352,20 @@ func marketQuoteOrderbookLSFirst(d *Deps) fiber.Handler {
 			"price_axis": priceAxis,
 		}))
 	}
+}
+
+func domesticQuoteRoute(c *fiber.Ctx, d *Deps, code string) (realtimeRead, error) {
+	venue := ""
+	if requested := c.Query("market"); requested != "" {
+		venue = venueForMarket(requested)
+	}
+	if d.MarketData != nil {
+		return realtimeRoute(c.Context(), d, "kr", venue, "", []string{code})
+	}
+	if venue == "" {
+		venue = feedAxisFallback
+	}
+	return realtimeRead{venue: venue}, nil
 }
 
 func marketLookupFailure(c *fiber.Ctx, status int, reason string) error {

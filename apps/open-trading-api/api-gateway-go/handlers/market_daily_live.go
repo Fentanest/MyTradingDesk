@@ -134,8 +134,9 @@ func expectedDomesticAxis(venue string) string {
 // feedStatusCanSeedDaily는 md:last가 살아 있는 exact 축의 스냅샷이라는 최소 증거다.
 // status hash 자체 TTL 외에도 마지막 게시시각을 확인해 멎은 피드의 오래된 hash를
 // 시드 권위로 승격하지 않는다.
-func feedStatusCanSeedDaily(status map[string]string, venue string, now time.Time) bool {
-	if strings.TrimSpace(status["feed_mode"]) != venue || status["startup_state"] != "streaming" {
+func feedStatusCanSeedDaily(status map[string]string, venue string, now time.Time, coordinateBus ...bool) bool {
+	v2 := len(coordinateBus) > 0 && coordinateBus[0]
+	if (!v2 && strings.TrimSpace(status["feed_mode"]) != venue) || status["startup_state"] != "streaming" {
 		return false
 	}
 	shards, shardErr := strconv.Atoi(strings.TrimSpace(status["shards"]))
@@ -174,12 +175,12 @@ func seedDomesticDailyFromSnapshot(
 	venue, period string,
 	limit int,
 	facts engineSeriesFacts,
-	now time.Time,
+	now time.Time, coordinateBus ...bool,
 ) ([]dailyLiveCandle, string, engineSeriesFacts, bool) {
 	if krCacheExpired(facts.Intraday) || period != "D" || facts.CurrentBarState != "missing_retryable" ||
 		(facts.LiveLegOutcome != "no_row" && facts.LiveLegOutcome != "error") ||
 		facts.ExpectedSourceAxis != expectedDomesticAxis(venue) ||
-		!feedStatusCanSeedDaily(status, venue, now) ||
+		!feedStatusCanSeedDaily(status, venue, now, coordinateBus...) ||
 		!validDomesticDailySnapshot(quote, venue, facts.TradingDate, now) {
 		return candles, "", facts, false
 	}
@@ -227,16 +228,16 @@ func maybeSeedDomesticDaily(
 	if krCacheExpired(facts.Intraday) || d == nil || d.MarketData == nil || period != "D" || facts.CurrentBarState != "missing_retryable" {
 		return candles, "", facts
 	}
-	status, err := d.MarketData.FeedStatus(ctx)
+	route, err := realtimeRoute(ctx, d, "kr", venue, "", []string{code})
 	if err != nil {
 		return candles, "", facts
 	}
-	quotes, err := d.MarketData.BatchLast(ctx, []string{code})
+	quotes, err := route.quotes(ctx, d.MarketData)
 	if err != nil {
 		return candles, "", facts
 	}
 	seeded, source, seededFacts, ok := seedDomesticDailyFromSnapshot(
-		candles, quotes[code], status, venue, period, limit, facts, now,
+		candles, quotes[code], route.status, venue, period, limit, facts, now, route.v2,
 	)
 	if !ok {
 		return candles, "", facts
