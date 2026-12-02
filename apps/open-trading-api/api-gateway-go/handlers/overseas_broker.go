@@ -211,6 +211,9 @@ func handleOverseasBrokerOrder(c *fiber.Ctx, d *Deps, broker AccountBroker, rout
 }
 
 func prepareOverseasCall(c *fiber.Ctx, provider, operation string, raw map[string]any) (overseasPreparedCall, error) {
+	if !brokerStopSpecFor(provider, "us").Supported && asString(raw["stop_price"]) != "" && asString(raw["stop_price"]) != "0" {
+		return overseasPreparedCall{}, errBrokerStopUnsupported(provider)
+	}
 	symbol := strings.ToUpper(strings.TrimSpace(mapString(raw, "PDNO", "symbol", "stock_code")))
 	exchange := mapString(raw, "OVRS_EXCG_CD", "exchange")
 	qty := mapString(raw, "ORD_QTY", "FT_ORD_QTY", "quantity")

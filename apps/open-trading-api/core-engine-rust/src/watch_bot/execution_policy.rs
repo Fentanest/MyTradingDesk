@@ -147,11 +147,12 @@ pub(crate) fn execution_capability_input(provider: &str, market: &str) -> Result
         _ => return Err("감시 종목의 시장을 확인해 주세요".into()),
     };
     let capabilities = execution_capabilities(provider, money);
+    let broker_stop = core_engine_rust::broker_stop_contract::is_supported(provider, market);
     Ok(serde_json::json!({
         // evaluation.rs broker_stop_eligible and cancel_broker_stop_any support
         // only these integrations. Scheduled orders have no watch-bot adapter.
-        "broker_stop": !money.is_us() && matches!(provider, "kis" | "kiwoom"),
-        "bracket_oco": !money.is_us() && matches!(provider, "kis" | "kiwoom"),
+        "broker_stop": broker_stop,
+        "bracket_oco": broker_stop,
         "scheduled_order": false,
         "slicing": capabilities.slicing,
         "cancel": capabilities.cancel != OrderAdapter::Unsupported,

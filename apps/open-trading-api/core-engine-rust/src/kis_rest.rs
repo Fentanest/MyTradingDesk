@@ -115,7 +115,8 @@ fn default_excg_id() -> String {
 /// Source: kis_api_collection-20261111.xlsx, 주식주문(현금), G34/G37.
 /// An environment override must never turn a protective stop into a normal sell.
 pub fn kis_stop_ord_dvsn() -> String {
-    "22".to_string()
+    core_engine_rust::broker_stop_contract::order_type_code("kis", "kr")
+        .expect("KIS domestic stop spec").to_string()
 }
 
 /// Validate the actual wire body, including raw/proxy submissions, before
@@ -124,7 +125,8 @@ fn validate_stop_order_body(body: &serde_json::Value) -> Result<()> {
     let division = body["ORD_DVSN"].as_str().unwrap_or("");
     let condition = body.get("CNDT_PRIC");
     let supplied = condition.is_some_and(|v| !v.is_null() && v.as_str() != Some(""));
-    if division != "22" && !supplied {
+    let spec = core_engine_rust::broker_stop_contract::spec("kis", "kr").expect("KIS domestic stop spec");
+    if division != spec.order_type_code && !supplied {
         return Ok(());
     }
     let positive_string = |v: &serde_json::Value| {
@@ -132,11 +134,12 @@ fn validate_stop_order_body(body: &serde_json::Value) -> Result<()> {
             .and_then(|v| v.parse::<u64>().ok())
             .is_some_and(|v| v > 0)
     };
-    let venue = body["EXCG_ID_DVSN_CD"].as_str().unwrap_or("KRX");
-    if division == "22"
-        && condition.is_some_and(positive_string)
-        && positive_string(&body["ORD_UNPR"])
-        && matches!(venue, "" | "KRX" | "NXT")
+    let venue = body["EXCG_ID_DVSN_CD"].as_str().filter(|v| !v.is_empty())
+        .unwrap_or(&spec.initial_default_venue);
+    if division == spec.order_type_code
+        && (!spec.requires_trigger_price || condition.is_some_and(positive_string))
+        && (!spec.requires_limit_price || positive_string(&body["ORD_UNPR"]))
+        && core_engine_rust::broker_stop_contract::venue_allowed("kis", "kr", venue)
     {
         return Ok(());
     }

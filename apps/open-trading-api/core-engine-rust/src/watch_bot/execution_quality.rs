@@ -262,7 +262,7 @@ pub(super) fn overseas_entry_orderbook_block_reason(
 
 /// The current watch-bot account/candle/order path is domestic-only. Codes that
 /// are explicitly tagged with a US venue, or cannot be represented as a Korean
-/// six-digit equity code, must not reach domestic KIS/gateway order submission.
+/// six-character equity code, must not reach domestic KIS/gateway order submission.
 pub(super) fn domestic_watch_stock_supported(
     code: &str,
     exchange: &str,
@@ -279,8 +279,8 @@ pub(super) fn domestic_watch_stock_supported(
     ) {
         return false;
     }
-    let code = code.trim().trim_start_matches('A');
-    code.len() == 6 && code.bytes().all(|byte| byte.is_ascii_digit())
+    let code = code.trim().to_ascii_uppercase();
+    crate::domestic_stock_code::is_short_code(code.strip_prefix('A').unwrap_or(&code))
 }
 
 /// D2 — job-level absolute protective stop/take-profit. Returns a force-exit

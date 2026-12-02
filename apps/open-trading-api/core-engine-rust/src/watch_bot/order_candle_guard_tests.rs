@@ -214,6 +214,7 @@ async fn stale_candles_preserve_stop_approval_and_create_no_intent_in_actual_eva
 pub(in crate::watch_bot) enum StopEvaluation {
     Stale,
     Accepted,
+    AcceptedReattachUnknown,
     ExpiredAtDispatch,
     PreflightUnavailable,
     CrashOrdinary,
@@ -243,9 +244,16 @@ pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluati
     use axum::{http::Method, Json, Router};
     use serde_json::{json, Value};
     use std::sync::atomic::Ordering;
+    async fn install_fixture_workspace(manager: &WatchBotManager, workspace: WatchBotWorkspaceFile) {
+        let key = workspace_key(&workspace.user_id, &workspace.mode, &workspace.workspace_kind);
+        manager.inner.lock().await.workspaces.insert(key, workspace);
+    }
+
     let _consent = tests::MockLiveConsent::enable();
     // MockLiveConsent owns the environment fixture lock.
     let _account = RestoreEnvironment::set("KIWOOM_PROD_ACCOUNT", "10000000");
+    let partial_exit = matches!(case, StopEvaluation::Accepted | StopEvaluation::AcceptedReattachUnknown);
+    let reattach_unknown = case == StopEvaluation::AcceptedReattachUnknown;
     let fresh = case != StopEvaluation::Stale;
     let isolated = case == StopEvaluation::PreflightUnavailable;
     let crash = matches!(case, StopEvaluation::CrashOrdinary | StopEvaluation::CrashProtected);
@@ -273,18 +281,22 @@ pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluati
         let cancels = Arc::new(AtomicUsize::new(0));
         let orders = Arc::new(AtomicUsize::new(0));
         let restores = Arc::new(AtomicUsize::new(0));
+        let reattachments = Arc::new(AtomicUsize::new(0));
         let history_reads = Arc::new(AtomicUsize::new(0));
         let other_history_reads = Arc::new(AtomicUsize::new(0));
         let exit_attempt = Arc::new(std::sync::Mutex::new(None::<Value>));
         let expose_order = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let order_cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let session_open = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let app = Router::new().fallback({
+            let (reattachments, session_open) = (reattachments.clone(), session_open.clone());
             let (exit_attempt, expose_order) = (exit_attempt.clone(), expose_order.clone());
             let order_cancelled = order_cancelled.clone();
             let cancels = cancels.clone(); let orders = orders.clone(); let restores = restores.clone(); let history_reads = history_reads.clone();
             let other_history_reads = other_history_reads.clone();
             let cancel_ack = cancel_ack.clone(); let order_ack = order_ack.clone();
             move |request: axum::extract::Request| {
+                let (reattachments, session_open) = (reattachments.clone(), session_open.clone());
                 let (exit_attempt, expose_order) = (exit_attempt.clone(), expose_order.clone());
                 let order_cancelled = order_cancelled.clone();
                 let cancels = cancels.clone(); let orders = orders.clone(); let restores = restores.clone(); let history_reads = history_reads.clone();
@@ -319,6 +331,21 @@ pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluati
                                 json!({"kiwoom":{"_order_response":cancel_ack}})
                             }
                             "/internal/watch-bot/stop/reconcile" => {
+                                if request["operation_id"].as_str().is_some_and(|id| id.ends_with(":reattach")) {
+                                    return Json(json!({
+                                        "input":{"version":1,"operation_id":request["operation_id"],"operation":"stop_new",
+                                            "expected_scope":request["scope"],"observed_scope":request["scope"],
+                                            "expected_order_no":"8765432","order_no":"8765432","read_ok":true,
+                                            "complete":true,"candidates":1,"identity":"order_number","state":"live",
+                                            "ordered":"1","filled":"0","remaining":"1","stop_verified":true},
+                                        "decision":{"status":"confirmed","reason":"broker_live","order_state":"live",
+                                            "ledger_effect":"bind_and_apply_cumulative_fill"},
+                                        "evidence_ref":"fixture:new-stop-history","revision":30,"trading_date":request["trading_date"],
+                                        "symbol":request["symbol"],"order_no":"8765432","original_order_no":"8765432",
+                                        "organization_no":"","venue":"KRX","children_complete":true,"session_open":true,
+                                        "filled_qty":0,"cancelled_qty":null
+                                    }));
+                                }
                                 if exit_attempt.lock().unwrap().as_ref()
                                     .is_some_and(|id| id == &request["operation_id"])
                                 {
@@ -360,6 +387,21 @@ pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluati
                                     "filled_qty":0,"cancelled_qty":ack["cncl_qty"].as_str().unwrap().parse::<u64>().unwrap()
                                 })
                             }
+                            "/internal/watch-bot/stop/stop_session" => json!({
+                                "session_end_utc": session_open.load(Ordering::SeqCst).then_some(at.timestamp() + 60)
+                            }),
+                            "/internal/watch-bot/stop/decision_input" if request["reattach_of"].is_string() => {
+                                reattachments.fetch_add(1, Ordering::SeqCst);
+                                assert_eq!(request["venue"], "KRX");
+                                assert_eq!((request["quantity"].as_u64(), request["trigger_price"].as_u64(),
+                                    request["limit_price"].as_u64()), (Some(1), Some(95), Some(94)));
+                                if reattach_unknown {
+                                    return Json(json!({}));
+                                }
+                                let ack = crate::order_response::classify("kiwoom", "", "kt10001", 200,
+                                    br#"{"return_code":0,"ord_no":"8765432"}"#, true);
+                                json!({"kiwoom":{"_order_response":ack}})
+                            }
                             "/internal/watch-bot/stop/decision_input" if case == StopEvaluation::ExpiredAtDispatch => {
                                 json!({"sent":false,"blocked":true,"code":"order_input_expired","message":"fixture admission expiry",
                                     "status":"error","phase":"admission_rejected"})
@@ -400,16 +442,17 @@ pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluati
                         assert_eq!(request.method(), Method::GET);
                         match request.uri().path() {
                             "/api/markets/realtime/prices" => json!({"quotes":[{"code":"005930","price":90.0,"recv_ts":Utc::now().timestamp_millis()}]}),
-                            "/api/domestic-stock/account/holdings" => json!({"data":[{"stock_code":"005930","quantity":2,"avg_price":100,"current_price":90,"eval_amount":180}]}),
+                            "/api/domestic-stock/account/holdings" => json!({"data":[{"stock_code":"005930","quantity":if partial_exit && expose_order.load(Ordering::SeqCst) {1} else {2},"avg_price":100,"current_price":90,"eval_amount":180}]}),
                             "/api/domestic-stock/account/balance" => json!({"data":{"deposit":1000,"settlement_deposit":1000,"total_eval":1180,"purchase_amount":200,"eval_amount":180}}),
                             "/api/domestic-stock/order/history" if expose_order.load(Ordering::SeqCst) => {
                                 let cancelled = order_cancelled.load(Ordering::SeqCst);
                                 json!({"data":{"orders":[{
                                     "order_no":"7654321","stock_code":"005930","order_type":"SELL",
                                     "order_date":crate::util::today_kst_date().format("%Y%m%d").to_string(),
-                                    "order_qty":2,"order_price":90,"filled_qty":0,
-                                    "unfilled_qty":if cancelled { 0 } else { 2 },
-                                    "cancelled":cancelled,"status":if cancelled { "cancelled" } else { "submitted" }
+                                    "order_qty":if partial_exit {1} else {2}, "order_price":90,
+                                    "filled_qty":u64::from(partial_exit),
+                                    "unfilled_qty":if cancelled || partial_exit { 0 } else { 2 },
+                                    "cancelled":cancelled,"status":if partial_exit { "filled" } else if cancelled { "cancelled" } else { "submitted" }
                                 }]}})
                             }
                             "/api/domestic-stock/order/pending" | "/api/domestic-stock/order/history" => json!({"data":{"orders":[]}}),
@@ -449,7 +492,7 @@ pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluati
             "config":{"id":"precheck","name":"fixture","strategy_name":"fixture","strategy_kind":"graph",
                 "enabled":!crash && case != StopEvaluation::ExpiredAtDispatch,"dry_run":false,"execution_provider":"kiwoom","execution_profile":"prod",
                 "market_session":"J","signal_timeframe":"1d","allow_overnight":true,"approval_policy_version":1,
-                "protective_stop_price":95.0,"auto_sell":true,"stocks":[{"code":"005930"}],
+                "protective_stop_price":95.0,"auto_sell":true,"use_broker_stop":partial_exit,"stocks":[{"code":"005930"}],
                 "builder_state":{"algorithm":{"graph":{"entryTrigger":"bar_close","nodes":[
                     {"id":"trigger","kind":"trigger","data":{"trigger":"bar_close"}},
                     {"id":"buy","kind":"action","data":{"action":"buy"}}],
@@ -478,7 +521,8 @@ pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluati
             approval::ApprovalGate::Awaiting
         ));
         let approval_id = job.approval_candidates[0].id.clone();
-        approval::decide_candidate(&mut job.approval_candidates, &approval_id, "approve", Some(2), None).unwrap();
+        let approved_qty = if partial_exit { 1 } else { 2 };
+        approval::decide_candidate(&mut job.approval_candidates, &approval_id, "approve", Some(approved_qty), None).unwrap();
         if crash {
             assert!(matches!(approval::gate_candidate(&mut job.approval_candidates, "other", "005930", "SELL", 2),
                 approval::ApprovalGate::Awaiting));
@@ -548,7 +592,9 @@ pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluati
             assert!(pending_fill.order_id.is_none());
             assert_eq!(pending_fill.reconciliation_status.as_deref(), Some("intent_persisted"));
             if with_stop {
-                assert_eq!(saved.jobs[0].stocks[0].broker_stop_protection.as_ref().unwrap().phase, Phase::ExitPending);
+                let protection = saved.jobs[0].stocks[0].broker_stop_protection.as_ref().unwrap();
+                assert_eq!(protection.phase, Phase::Gap);
+                assert_eq!(protection.reason.as_deref(), Some("remaining_quantity_unverified"));
             }
             assert_eq!(orders.load(Ordering::SeqCst), 1, "unproven history permitted a second POST");
 
@@ -564,7 +610,7 @@ pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluati
                 .find(|f| f.client_intent_id.as_deref() == Some(intent_id)).unwrap();
             assert_eq!(linked.order_id.as_deref(), Some("7654321"));
             if with_stop {
-                assert_eq!(recovered.jobs[0].stocks[0].broker_stop_protection.as_ref().unwrap().phase, Phase::Terminal);
+                assert_eq!(recovered.jobs[0].stocks[0].broker_stop_protection.as_ref().unwrap().phase, Phase::ExitPending);
             }
 
             // A later zero-fill cancellation ends the working order but leaves
@@ -582,12 +628,7 @@ pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluati
             server.abort();
             return;
         }
-        manager
-            .inner
-            .lock()
-            .await
-            .workspaces
-            .insert(workspace_key("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER), workspace);
+        install_fixture_workspace(manager, workspace).await;
         let identity = empty_workspace("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER);
         let observed = Arc::new(AtomicUsize::new(0));
         let inspect = {
@@ -599,7 +640,7 @@ pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluati
                     persistence::replay_workspace_after_publication_failure(root.to_str().unwrap(), &identity).unwrap();
                 let protection = recovered.jobs[0].stocks[0].broker_stop_protection.as_ref().unwrap();
                 match case {
-                    StopEvaluation::Accepted => assert_eq!(protection.phase, Phase::Terminal),
+                    StopEvaluation::Accepted | StopEvaluation::AcceptedReattachUnknown => assert_eq!(protection.phase, Phase::ExitPending),
                     StopEvaluation::ExpiredAtDispatch => {
                         assert_eq!(protection.phase, Phase::ExitPending);
                         assert!(
@@ -654,10 +695,10 @@ pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluati
             assert!(other_history_reads.load(Ordering::SeqCst) > 0, "another symbol must reach evaluation");
         } else if fresh {
             assert_eq!(cancels.load(Ordering::SeqCst), 1, "fresh control must reach cancellation: {:?}", job.events);
-            assert_eq!(orders.load(Ordering::SeqCst), usize::from(case == StopEvaluation::Accepted));
+            assert_eq!(orders.load(Ordering::SeqCst), usize::from(partial_exit));
             assert_eq!(job.fills.iter().filter(|f| f.side == "SELL" && !f.is_broker_stop_ledger).count(), 1);
             assert_eq!(job.approval_candidates[0].status,
-                if case == StopEvaluation::Accepted { "consumed" } else { "approved" });
+                if partial_exit { "consumed" } else { "approved" });
             assert_eq!(job.stocks[0].broker_stop_order_no, None);
             let protection = durable.jobs[0].stocks[0].broker_stop_protection.as_ref().unwrap();
             if case == StopEvaluation::ExpiredAtDispatch {
@@ -671,7 +712,51 @@ pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluati
                 assert_eq!(restores.load(Ordering::SeqCst), 1);
                 assert_eq!(orders.load(Ordering::SeqCst), 0);
             } else {
-                assert_eq!(protection.phase, Phase::Terminal);
+                assert_eq!(protection.phase, Phase::ExitPending);
+                assert_eq!(reattachments.load(Ordering::SeqCst), 0, "receipt alone cannot reattach");
+                let restarted = Arc::new(crate::series_fetch::tests::n7f_test_state(&root, &base));
+                // Replay the durable workspace without starting a competing scheduler.
+                install_fixture_workspace(&restarted.watch_bot, durable.clone()).await;
+                let evaluate_restarted = || super::super::history::TEST_CANDLE_NOW.scope(at,
+                    restarted.watch_bot.evaluate_job_once(restarted.clone(), "fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER, "precheck"));
+                evaluate_restarted().await.unwrap();
+                let unverified = restarted.watch_bot.workspace_snapshot("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER).await;
+                let stop = unverified.jobs[0].stocks[0].broker_stop_protection.as_ref().unwrap();
+                assert_eq!(stop.phase, Phase::Gap);
+                assert_eq!(stop.reason.as_deref(), Some("remaining_quantity_unverified"));
+                assert_eq!(reattachments.load(Ordering::SeqCst), 0);
+
+                expose_order.store(true, Ordering::SeqCst);
+                evaluate_restarted().await.unwrap();
+                let waiting = restarted.watch_bot.workspace_snapshot("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER).await;
+                let stop = waiting.jobs[0].stocks[0].broker_stop_protection.as_ref().unwrap();
+                assert_eq!(stop.phase, Phase::Gap);
+                assert!(stop.waiting_for_session, "{stop:?}");
+                assert_eq!(reattachments.load(Ordering::SeqCst), 0);
+
+                session_open.store(true, Ordering::SeqCst);
+                evaluate_restarted().await.unwrap();
+                if reattach_unknown {
+                    let pending = persistence::replay_workspace_after_publication_failure(root.to_str().unwrap(), &identity).unwrap();
+                    let stop = pending.jobs[0].stocks[0].broker_stop_protection.as_ref().unwrap();
+                    assert_eq!(stop.phase, Phase::Gap);
+                    assert_eq!(stop.reason.as_deref(), Some("reattach_unconfirmed"));
+                    let recovered = Arc::new(crate::series_fetch::tests::n7f_test_state(&root, &base));
+                    install_fixture_workspace(&recovered.watch_bot, pending).await;
+                    super::super::history::TEST_CANDLE_NOW.scope(at, recovered.watch_bot.evaluate_job_once(
+                        recovered.clone(), "fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER, "precheck",
+                    )).await.unwrap();
+                }
+                let reattached = persistence::replay_workspace_after_publication_failure(root.to_str().unwrap(), &identity).unwrap();
+                let job = &reattached.jobs[0];
+                let stop = job.stocks[0].broker_stop_protection.as_ref().unwrap();
+                assert_eq!(stop.phase, Phase::Active);
+                assert_eq!(job.stocks[0].broker_stop_order_no.as_deref(), Some("8765432"));
+                assert_eq!((stop.stop.ordered, stop.stop.trigger_price, stop.stop.limit_price), (1, 95, 94));
+                assert!(job.fills.iter().any(|fill| fill.is_broker_stop_ledger &&
+                    fill.parent_stop_order_id.as_deref() == Some("8765432") && fill.submitted_quantity == Some(1)));
+                assert_eq!(reattachments.load(Ordering::SeqCst), 1);
+                assert_eq!(orders.load(Ordering::SeqCst), 1);
             }
         } else {
             assert_eq!(

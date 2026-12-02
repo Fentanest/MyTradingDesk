@@ -18,6 +18,7 @@ RUN mkdir -p src \
 
 # 2단계: 실제 소스 복사 후 빌드
 COPY contracts/domestic-session-contract.json /usr/src/contracts/domestic-session-contract.json
+COPY contracts/broker-stop-contract.json /usr/src/contracts/broker-stop-contract.json
 COPY contracts/order-response-contract.json /usr/src/contracts/order-response-contract.json
 COPY core-engine-rust/src ./src
 RUN find src -name "*.rs" -exec touch {} + \
@@ -48,6 +49,7 @@ COPY contracts/fixtures/official-calendar/ /app/contracts/fixtures/official-cale
 COPY contracts/intraday-evidence-v1.schema.json contracts/generated/intraday-evidence-policy-v1.json /app/contracts/
 COPY contracts/index-observation-v1.schema.json /app/contracts/
 COPY contracts/order-reconcile-v1.json /app/contracts/
+COPY contracts/broker-stop-contract.json /app/contracts/
 COPY docker/runtime-entrypoint.sh /usr/local/bin/runtime-entrypoint.sh
 COPY backtester/templates /opt/mytradingdesk/default-templates
 

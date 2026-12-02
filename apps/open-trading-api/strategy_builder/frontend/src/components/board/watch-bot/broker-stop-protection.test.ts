@@ -57,3 +57,25 @@ test("사유 코드는 한국어로 보이고 모르는 코드는 기타 사유�
   assert.doesNotMatch(`${unknown.label}${unknown.detail}`, /weird_new_code/);
   assert.equal(unknown.diagnostic, "weird_new_code");
 });
+
+test("매도 뒤 손절 미부착 사유별 보호 상태와 원래 가격을 표시한다", () => {
+  const fallback = [
+    "reattach_rejected", "reattach_failed", "reattach_session_unavailable",
+  ];
+  const waiting = [
+    "awaiting_exit_settlement", "remaining_quantity_unverified", "reattach_waiting_for_session",
+    "reattach_deferred", "reattach_unconfirmed",
+  ];
+  for (const [reasons, protection] of [
+    [fallback, "감시형 손절 유지"],
+    [waiting, "보호 없음 · 확인 대기"],
+  ] as const) {
+    for (const reason of reasons) {
+      const phase = reason === "awaiting_exit_settlement" ? "ExitPending" : "Gap";
+      const status = view(base({ phase, reason, owner_ack: { cancelled_quantity: 10 } }))!;
+      assert.equal(status.label, "손절 미부착", reason);
+      assert.ok(status.detail.endsWith(` · ${protection} · 조건가 93 · 지정가 92`), reason);
+      assert.doesNotMatch(status.detail, /10주/);
+    }
+  }
+});

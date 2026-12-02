@@ -684,7 +684,7 @@ fn fill_scope_matches_event(
         && fill.profile.eq_ignore_ascii_case(&event.profile)
 }
 
-fn order_side(value: &str) -> Option<&'static str> {
+pub(super) fn order_side(value: &str) -> Option<&'static str> {
     let normalized = value.trim().to_ascii_uppercase();
     if normalized.contains("매도")
         || normalized.contains("SELL")

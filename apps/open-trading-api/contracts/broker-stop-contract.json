@@ -1,0 +1,57 @@
+{
+  "kis/kr": {
+    "supported": true,
+    "order_type_code": "22",
+    "allowed_venues": [
+      "KRX",
+      "NXT"
+    ],
+    "initial_default_venue": "KRX",
+    "open_order_type_labels": [
+      "22"
+    ],
+    "requires_trigger_price": true,
+    "requires_limit_price": true,
+    "requires_org_no": true
+  },
+  "kis/us": {
+    "supported": false,
+    "status": "unsupported"
+  },
+  "kiwoom/kr": {
+    "supported": true,
+    "order_type_code": "28",
+    "allowed_venues": [
+      "KRX",
+      "NXT"
+    ],
+    "initial_default_venue": "KRX",
+    "open_order_type_labels": [
+      "스톱지정가",
+      "stop_limit"
+    ],
+    "requires_trigger_price": true,
+    "requires_limit_price": true,
+    "requires_org_no": false
+  },
+  "kiwoom/us": {
+    "supported": false,
+    "status": "deferred"
+  },
+  "ls/kr": {
+    "supported": false,
+    "status": "unsupported"
+  },
+  "ls/us": {
+    "supported": false,
+    "status": "unsupported"
+  },
+  "toss/kr": {
+    "supported": false,
+    "status": "deferred"
+  },
+  "toss/us": {
+    "supported": false,
+    "status": "deferred"
+  }
+}
