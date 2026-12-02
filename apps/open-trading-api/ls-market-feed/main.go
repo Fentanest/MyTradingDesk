@@ -161,7 +161,7 @@ type feedSocketStatus struct {
 func socketStatuses(shards []*Shard) []feedSocketStatus {
 	out := make([]feedSocketStatus, 0, len(shards))
 	for _, shard := range shards {
-		if shard == nil {
+		if shard == nil || shard.isIdleStandby() {
 			continue
 		}
 		total := len(shard.registrations())
@@ -192,9 +192,11 @@ func socketStatuses(shards []*Shard) []feedSocketStatus {
 func countShards(shards []*Shard) feedCounters {
 	var c feedCounters
 	for _, s := range shards {
-		c.shards++
-		if s.connected.Load() {
-			c.connected++
+		if !s.isIdleStandby() {
+			c.shards++
+			if s.connected.Load() {
+				c.connected++
+			}
 		}
 		// 등록 건수/틱 카운터는 총량 지표라 합산한다(알람 신호가 아니다).
 		c.subscribed += s.subscribed.Load()
@@ -489,7 +491,7 @@ func (f *Feed) buildShards(ctx context.Context) ([]*Shard, map[string]time.Time,
 		worker.setPlannedRegistrations(session)
 		shards = append(shards, worker)
 	}
-	storm := newReconnectStormDetector(len(shards))
+	storm := newReconnectStormDetector(shards)
 	handoffs := &registrationHandoffs{claims: map[string]registrationClaim{}, shards: shards}
 	for _, symbolShard := range shards {
 		symbolShard.reconnectStorm = storm
@@ -568,13 +570,11 @@ func (f *Feed) startShards(ctx context.Context) error {
 			}
 			// Reserve and open an additional LS socket only when the plan
 			// gives this worker a physical subscription.
-			if !shard.isKIS() && !shard.system {
-				for shard.symbolCount() == 0 {
-					select {
-					case <-shardCtx.Done():
-						return
-					case <-shard.registerWake:
-					}
+			for shard.isIdleStandby() {
+				select {
+				case <-shardCtx.Done():
+					return
+				case <-shard.registerWake:
 				}
 			}
 			shard.Run(shardCtx)

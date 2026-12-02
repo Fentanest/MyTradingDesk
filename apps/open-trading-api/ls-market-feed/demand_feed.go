@@ -690,7 +690,7 @@ func (f *Feed) keyReports() []feedKeyReport {
 		reports = append(reports, feedKeyReport{feedKeyStatus: key})
 	}
 	for _, shard := range f.getShards() {
-		if shard == nil || (shard.handoffs != nil && !shard.system && !shard.connected.Load() && shard.symbolCount() == 0 && !shard.isKIS()) {
+		if shard == nil || shard.isIdleStandby() {
 			continue
 		}
 		at, ok := index[shard.keyID]
