@@ -58,7 +58,7 @@ type wsSessions struct {
 
 func validWSOwner(caller string) bool {
 	switch caller {
-	case "ls-market-feed", "core-engine", "ls-socket-probe", "ls-investor-trkey-verify":
+	case "ls-market-feed", "core-engine", "ls-socket-probe":
 		return true
 	}
 	return false
@@ -70,8 +70,6 @@ func validWSSlot(caller, slot string) bool {
 		return slot == "0" || slot == "1" || slot == "2"
 	case "core-engine":
 		return slot == "fills"
-	case "ls-investor-trkey-verify":
-		return slot == "0"
 	}
 	return false
 }

@@ -101,8 +101,8 @@ func TestN9OtherCallersKeepExistingReadyContract(t *testing.T) {
 	e, calls := n9PeerEgress(t, n9Token)
 	peer := "172.30.0.99:1234"
 	negotiatedWSTokenFixtureBody(e, "core-engine")
-	callers := []string{"ls-socket-probe", "ls-investor-trkey-verify"}
-	boots := []string{"cccccccccccccccccccccccccccccccc", "dddddddddddddddddddddddddddddddd"}
+	callers := []string{"ls-socket-probe"}
+	boots := []string{"cccccccccccccccccccccccccccccccc"}
 	for i, caller := range callers {
 		request := map[string]any{"caller": caller, "profile": "prod"}
 		response := n9PeerTokenRequest(e, caller, peer, request, false)
@@ -131,6 +131,10 @@ func TestN9OtherCallersKeepExistingReadyContract(t *testing.T) {
 		if err := e.Ready(); err != nil {
 			t.Fatal("probe registration changed REST readiness", err)
 		}
+	}
+	removed := map[string]any{"caller": "ls-investor-trkey-verify", "profile": "prod", "ws_session_schema_version": 1, "process_boot_id": "dddddddddddddddddddddddddddddddd"}
+	if code := n9PeerTokenRequest(e, "ls-investor-trkey-verify", peer, removed, false).Code; code == 200 {
+		t.Fatal("removed caller received a WS token")
 	}
 	n9Expect(t, n9PeerRequest(e, "core-engine", peer, false), 200)
 	n9Expect(t, n9PeerRequest(e, "api-gateway", "172.30.0.10:1234", false), 422)

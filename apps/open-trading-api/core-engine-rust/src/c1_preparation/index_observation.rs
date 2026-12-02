@@ -175,7 +175,6 @@ mod tests {
     use super::*;
     use std::fs;
     use std::process::Command;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn tick() -> Value {
         serde_json::json!({
@@ -290,14 +289,8 @@ mod tests {
 
     #[test]
     fn n16c1a_actual_go_reordered_merge_reaches_typed_consumer() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let output_path = std::env::temp_dir().join(format!(
-            "n16c1a-go-gap-{}-{unique}.json",
-            std::process::id()
-        ));
+        let test_temp = crate::test_temp::TestTempDir::new("n16c1a-go-gap");
+        let output_path = test_temp.path().join("gap.json");
         let feed_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
@@ -322,7 +315,6 @@ mod tests {
         );
 
         let actual = fs::read(&output_path).expect("read actual Go durable gap");
-        let _ = fs::remove_file(&output_path);
         let gap: Value = serde_json::from_slice(&actual).expect("decode actual Go durable gap");
         let mut value = batch(vec![]);
         value["observation_gaps"] = Value::Array(vec![gap]);

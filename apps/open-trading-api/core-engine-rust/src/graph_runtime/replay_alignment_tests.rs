@@ -13,8 +13,9 @@ fn bar(at: i64, price: f64) -> Candle {
 fn day(s: &str) -> i64 {
     ts(&format!("{s}T00:00:00Z"))
 }
-fn fixture(tag: &str) -> std::path::PathBuf {
-    let root = std::env::temp_dir().join(format!("sw-p25-f2-{tag}-{}", std::process::id()));
+fn fixture(tag: &str) -> crate::test_temp::TestTempDir {
+    let test_temp = crate::test_temp::TestTempDir::new(&format!("sw-p25-f2-{tag}"));
+    let root = test_temp.path().to_path_buf();
     let first = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
     let entries = (0..73)
         .flat_map(|n| {
@@ -36,7 +37,7 @@ fn fixture(tag: &str) -> std::path::PathBuf {
         })
         .collect();
     crate::wts_calendar::write_fixture(&root, entries);
-    root
+    test_temp
 }
 fn plan(target: &str, timeframe: &str, direct: bool, offset: usize) -> RuntimeGraphPlan {
     let reference = if offset == 0 {
@@ -100,7 +101,8 @@ fn run(
 
 #[test]
 fn swint2_auxiliary_index_year_uses_closed_years_only() {
-    let root = fixture("swint2-year");
+    let test_temp = fixture("swint2-year");
+    let root = test_temp.path().to_path_buf();
     let rows = vec![bar(day("2024-01-01"), 100.), bar(day("2025-01-01"), 200.), bar(day("2026-01-01"), 300.)];
     for (threshold, expected) in [(150., 1), (250., 0)] {
         let mut plan = plan("spx", "1y", false, 0);
@@ -109,12 +111,12 @@ fn swint2_auxiliary_index_year_uses_closed_years_only() {
             RuntimeSeriesRef::new("spx", "1y"), rows.clone(), &plan).unwrap(), expected,
             "annual visibility threshold={threshold}");
     }
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn kr_daily_base_sees_us_daily_only_after_both_closes_s1() {
-    let root = fixture("s1");
+    let test_temp = fixture("s1");
+    let root = test_temp.path().to_path_buf();
     for direct in [false, true] {
         let plan = plan("spx", "1d", direct, 0);
         let rows = vec![bar(day("2026-10-01"), 100.), bar(day("2026-10-02"), 200.)];
@@ -146,12 +148,12 @@ fn kr_daily_base_sees_us_daily_only_after_both_closes_s1() {
         // (UTC20:00 on this date). Calendar absence does not change either clock.
         assert_eq!(orders, 1, "missing calendar keeps the same price visibility");
     }
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn longer_auxiliary_minutes_wait_for_end_s2() {
-    let root = fixture("s2");
+    let test_temp = fixture("s2");
+    let root = test_temp.path().to_path_buf();
     for direct in [false, true] {
         for offset in [0, 1] {
             let mut plan = plan("self", "60m", direct, offset);
@@ -202,12 +204,12 @@ fn longer_auxiliary_minutes_wait_for_end_s2() {
             }
         }
     }
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn period_and_divergence_visibility_table_s3_s4() {
-    let root = fixture("table");
+    let test_temp = fixture("table");
+    let root = test_temp.path().to_path_buf();
     // One table covers weekly/monthly completion and a pivot confirmed by a future bar.
     // Period values use the last calendar date +16h UTC, shared with history_cache.
     for (tf, target, previous, current, before, after) in [
@@ -287,12 +289,12 @@ fn period_and_divergence_visibility_table_s3_s4() {
             assert_eq!(orders, expected, "{tf} {at}");
         }
     }
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn forming_daily_cannot_see_final_close_at_1000_b1() {
-    let root = fixture("b1");
+    let test_temp = fixture("b1");
+    let root = test_temp.path().to_path_buf();
     for direct in [false, true] {
         let mut plan = plan("kospi", "1d", direct, 0);
         plan.nodes
@@ -316,13 +318,13 @@ fn forming_daily_cannot_see_final_close_at_1000_b1() {
             "a historical forming reference cannot observe the final close"
         );
     }
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn r17_u3_historical_forming_missing_vs_present_subbars() {
     use crate::watch_bot::history::{preview_forming_rows, preview_visibility};
-    let root = fixture("r17-forming");
+    let test_temp = fixture("r17-forming");
+    let root = test_temp.path().to_path_buf();
     let source = RuntimeSeriesRef::new("self", "1d");
     let mut graph = plan("self", "1d", true, 0);
     graph.nodes.get_mut("legacy_entry_condition_1").unwrap().data
@@ -356,7 +358,6 @@ fn r17_u3_historical_forming_missing_vs_present_subbars() {
     assert_eq!(present.simulated_orders, 1);
     assert!(present.forming_warning.is_none());
     assert_eq!(original.series[&source][1].close, 400.);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -408,7 +409,8 @@ fn preview_keeps_original_evaluation_time_b2() {
         graph_state: BTreeMap::from([("position_state".into(), Value::from("in_position"))]),
         ..Default::default()
     };
-    let root = fixture("b2");
+    let test_temp = fixture("b2");
+    let root = test_temp.path().to_path_buf();
     let original = RuntimeSeriesContext {
         base_timeframe: "15m".into(),
         series: HashMap::from([(
@@ -513,14 +515,14 @@ fn preview_keeps_original_evaluation_time_b2() {
         signal.post_fill_state_updates.get("entry_time"),
         Some(&Value::from(candles[0].ts))
     );
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn degate_weekly_closed_value_appears_at_shared_period_end() {
     // No calendar files. A provider final weekly close is unavailable until
     // Sunday (the ISO week's last date) 16:00 UTC, not Friday or next Monday.
-    let root = std::env::temp_dir().join(format!("w4-weekly-no-calendar-{}", std::process::id()));
+    let test_temp = crate::test_temp::TestTempDir::new("w4-weekly-no-calendar");
+    let root = test_temp.path().to_path_buf();
     let close = ts("2026-10-04T16:00:00Z");
     let rows = vec![bar(day("2026-10-02"), 200.)];
     let source = RuntimeSeriesRef::new("kospi", "1w");

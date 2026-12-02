@@ -5,7 +5,8 @@ use crate::{state::EngineState, watch_bot::WatchBotJobConfig};
 #[test]
 fn u7_legacy_builder_activation() {
     let spec: Value = serde_json::from_str(include_str!("../../../../../contracts/strategy/fixtures/U7-legacy-builder-decoration.json")).unwrap();
-    let root = std::env::temp_dir().join(format!("u7-f2-activation-{}", std::process::id()));
+    let test_temp = crate::test_temp::TestTempDir::new("u7-f2-activation");
+    let root = test_temp.path().to_path_buf();
     std::fs::create_dir_all(root.join("shared/strategies")).unwrap();
     let state = EngineState {
         candles: crate::candle::CandleStore::new(),
@@ -40,5 +41,4 @@ fn u7_legacy_builder_activation() {
         println!("U7_F2_ACTIVATION={} yaml=accepted builder_state=accepted", case["id"]);
     }
     drop(state);
-    std::fs::remove_dir_all(root).unwrap();
 }

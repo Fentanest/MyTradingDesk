@@ -24,6 +24,7 @@ func TestOrderResponseIsTerminalAndReadRetryUsesExactCodes(t *testing.T) {
 		{"kr-token", "/api/dostk/ordr", "kt10000", 8005, false, 1, 2},
 		{"us-token", "/api/us/ordr", "ust20000", 8005, false, 1, 2},
 		{"kr-rate", "/api/dostk/ordr", "kt10000", 1700, false, 1, 1},
+		{"kr-unproved-token", "/api/dostk/ordr", "kt10000", 8005, false, 1, 1},
 		{"us-rate", "/api/us/ordr", "ust20000", 1700, false, 1, 1},
 		{"order-prose", "/api/dostk/ordr", "kt10000", 1902, false, 1, 1},
 		{"continuation-order", "/api/dostk/ordr", "kt10000", 8005, true, 1, 2},
@@ -52,6 +53,9 @@ func TestOrderResponseIsTerminalAndReadRetryUsesExactCodes(t *testing.T) {
 					msg := "fixture response"
 					if tc.code == 1902 {
 						msg = "유효하지 않은 종목 · 8005와 1700은 문구 안에만 있음"
+					}
+					if tc.name == "kr-unproved-token" {
+						w.WriteHeader(http.StatusGatewayTimeout)
 					}
 					fmt.Fprintf(w, `{"return_code":%d,"return_msg":%q}`, tc.code, msg)
 					return
@@ -89,10 +93,16 @@ func TestOrderResponseIsTerminalAndReadRetryUsesExactCodes(t *testing.T) {
 			} else if err != nil {
 				t.Fatal(err)
 			}
+			if tc.name == "kr-unproved-token" {
+				var response *orderguard.ResponseError
+				if !errors.As(err, &response) || response.Decision.Outcome != orderguard.ResponseUnknown {
+					t.Fatalf("unproved token rejection was promoted: %v", err)
+				}
+			}
 			if tc.code == 8005 {
 				token, e := client.token(ctx, "prod")
-				if e != nil || token != "fixture-2" || tokens.Load() != 2 {
-					t.Fatalf("next request token not refreshed: %s %v", token, e)
+				if e != nil || token != fmt.Sprintf("fixture-%d", tc.tokens) || tokens.Load() != tc.tokens {
+					t.Fatalf("next request used wrong token: issues=%d err=%v", tokens.Load(), e)
 				}
 			}
 		})

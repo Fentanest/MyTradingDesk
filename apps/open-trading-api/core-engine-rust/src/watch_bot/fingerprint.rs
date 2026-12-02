@@ -74,24 +74,6 @@ pub(super) fn digest(state: &EngineState, config: &WatchBotJobConfig) -> Result<
     document_digest(document, &config.params, &config.signal_timeframe, config.market_session.as_deref().unwrap_or_default())
 }
 
-pub(super) fn validate_combination(state: &EngineState, config: &WatchBotJobConfig) -> Result<(), String> {
-    if config.use_broker_stop {
-        let runtime = resolve_job_runtime(state, config)?;
-        let (settings, _) = super::protect_ledger::settings(&runtime);
-        // Presence is forbidden even for a disabled regime block.
-        let present = if let Some(builder) = &config.builder_state {
-            !builder["risk"]["regimeGuard"]["bullSellFraction"].is_null()
-        } else {
-            crate::load_strategy_doc(state, &config.strategy_id).map_err(|e| e.to_string())?
-                .risk.and_then(|r| r.regime_guard).is_some_and(|r| r.bull_sell_fraction.is_some())
-        };
-        if present || settings.regime.is_some_and(|r| r.bull_sell_fraction.is_some()) {
-            return Err("RISK_BROKER_STOP_FRACTION_UNSUPPORTED: regime_guard.bull_sell_fraction + use_broker_stop: '브로커 잔류 보호스톱'과 '강세장 일반 매도 비율'은 함께 쓸 수 없습니다 — 둘 중 하나를 빼세요".into());
-        }
-    }
-    Ok(())
-}
-
 fn same_scope(a: &WatchBotJobConfig, b: &WatchBotJobConfig) -> bool {
     // Account selection is server-owned per provider. Live peers include other
     // workspaces; simulated workspaces remain separate virtual accounts.
@@ -119,13 +101,15 @@ pub(super) fn revalidate_restart(state: &EngineState, jobs: &mut [WatchBotPersis
     for index in indices {
         let job = &mut jobs[index];
         // Disabled saved jobs also need the strategy's read-only display limit.
-        if let Ok(runtime) = resolve_job_runtime(state, &job.config) {
-            let limit = super::protect_ledger::settings(&runtime).1;
+        let runtime = resolve_job_runtime(state, &job.config);
+        if let Ok(runtime) = &runtime {
+            let limit = super::protect_ledger::settings(runtime).1;
             changed |= job.runtime.max_daily_buys_per_symbol != limit;
             job.runtime.max_daily_buys_per_symbol = limit;
         }
         if !job.config.enabled { continue; }
-        if let Err(error) = validate_combination(state, &job.config).and_then(|_| digest(state, &job.config).map(|_| ())) {
+        let validation = if job.config.use_broker_stop { runtime.map(|_| ()) } else { Ok(()) };
+        if let Err(error) = validation.and_then(|_| digest(state, &job.config).map(|_| ())) {
             job.config.enabled = false;
             job.runtime.status = "error".into();
             job.runtime.last_error = Some(error);

@@ -26,6 +26,7 @@ fn pending() -> State {
         consumed_permit: None,
         reason: None,
         waiting_for_session: false,
+        reattach: None,
     }
 }
 
@@ -172,6 +173,35 @@ fn only_a_verified_expired_sell_creates_a_restoration_basis() {
     assert_eq!(reloaded, state);
 }
 
+struct StopTestWorkspace {
+    root: std::path::PathBuf,
+    previous_secret: Option<std::ffi::OsString>,
+    // Declared last so the secret is restored before the directory is removed.
+    _dir: crate::test_temp::TestTempDir,
+}
+
+impl StopTestWorkspace {
+    fn new() -> Self {
+        let dir = crate::test_temp::TestTempDir::new("w8b-stop");
+        let root = dir.path().to_path_buf();
+        let key = root.join("fixture-key");
+        std::fs::write(&key, [b'k'; 64]).unwrap();
+        let previous_secret = std::env::var_os("FILL_STREAM_SECRET_FILE");
+        std::env::set_var("FILL_STREAM_SECRET_FILE", key);
+        Self { root, previous_secret, _dir: dir }
+    }
+}
+
+impl Drop for StopTestWorkspace {
+    fn drop(&mut self) {
+        if let Some(previous) = &self.previous_secret {
+            std::env::set_var("FILL_STREAM_SECRET_FILE", previous);
+        } else {
+            std::env::remove_var("FILL_STREAM_SECRET_FILE");
+        }
+    }
+}
+
 #[tokio::test]
 async fn cancellation_ack_preserves_stop_and_restart_only_restores_after_proof() {
     use super::super::super::{history::TEST_CANDLE_NOW, persistence, tests::MockLiveConsent};
@@ -186,33 +216,8 @@ async fn cancellation_ack_preserves_stop_and_restart_only_restores_after_proof()
     };
 
     let _consent = MockLiveConsent::enable();
-    let root = std::env::temp_dir().join(format!(
-        "w8b-stop-{}-{}",
-        std::process::id(),
-        Utc::now().timestamp_nanos_opt().unwrap()
-    ));
-    struct Root(std::path::PathBuf);
-    impl Drop for Root {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let _cleanup = Root(root.clone());
-    std::fs::create_dir_all(&root).unwrap();
-    let key = root.join("fixture-key");
-    std::fs::write(&key, [b'k'; 64]).unwrap();
-    struct SecretEnv(Option<std::ffi::OsString>);
-    impl Drop for SecretEnv {
-        fn drop(&mut self) {
-            if let Some(previous) = &self.0 {
-                std::env::set_var("FILL_STREAM_SECRET_FILE", previous);
-            } else {
-                std::env::remove_var("FILL_STREAM_SECRET_FILE");
-            }
-        }
-    }
-    let _secret = SecretEnv(std::env::var_os("FILL_STREAM_SECRET_FILE"));
-    std::env::set_var("FILL_STREAM_SECRET_FILE", key);
+    let fixture = StopTestWorkspace::new();
+    let root = fixture.root.clone();
     let root_path = root.to_str().unwrap();
     let calls = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
     let facts = Arc::new(Mutex::new(None::<Value>));
@@ -646,7 +651,7 @@ async fn cancellation_ack_preserves_stop_and_restart_only_restores_after_proof()
 #[tokio::test]
 async fn real_evaluation_preserves_accepted_and_expired_sell_dispositions() {
     use super::super::super::order_candle_guard::{run_stop_evaluation_fixture, StopEvaluation};
-    for case in [StopEvaluation::Accepted, StopEvaluation::ExpiredAtDispatch] {
+    for case in [StopEvaluation::Accepted, StopEvaluation::AcceptedReattachUnknown, StopEvaluation::ExpiredAtDispatch] {
         run_stop_evaluation_fixture(case).await;
     }
 }
@@ -686,4 +691,234 @@ fn kiwoom_preflight_uses_the_query_stop_label() {
 async fn one_symbol_preflight_failure_does_not_stop_other_symbols() {
     use super::super::super::order_candle_guard::{run_stop_evaluation_fixture, StopEvaluation};
     run_stop_evaluation_fixture(StopEvaluation::PreflightUnavailable).await;
+}
+
+#[test]
+fn reattachment_requires_terminal_exit_and_a_confirmed_broker_holding() {
+    let mut state = pending();
+    state.phase = Phase::ExitPending;
+    state.exit_attempt_id = Some("exit".into());
+    let row = WatchBotStockRuntime { code: "005930".into(), ..Default::default() };
+    let job_with_remaining = |quantity, mismatch| -> WatchBotPersistedJob {
+        serde_json::from_value(json!({
+            "config": {"id":"job","name":"fixture","strategy_name":"fixture","dry_run":false},
+            "ownership": {"status":"ready","positions":{"005930":{
+                "stock":{"code":"005930"}, "runtime":{"code":"005930"},
+                "accounting":{"code":"005930","strategy_qty":quantity},
+                "diagnostic":{"mismatch_status":mismatch}
+            }}},
+            "fills":[{"id":"exit","client_intent_id":"exit","cancel_operation_id":"cancel-1",
+                "stock_code":"005930","timestamp":"2026-11-12T01:00:00Z","order_id":"7654321",
+                "side":"SELL","quantity":3,"submitted_quantity":3,"reconciliation_status":"filled"}]
+        })).unwrap()
+    };
+    let mut job = job_with_remaining(7, "clear");
+    let order: super::super::super::GatewayOrderHistoryOrder = serde_json::from_value(json!({
+        "order_no":"7654321","stock_code":"005930","order_type":"현금매도","order_date":"20261112",
+        "order_qty":3,"filled_qty":3,"unfilled_qty":0,"status":"filled"
+    })).unwrap();
+    let holdings = |qty| HashMap::from([(row.code.clone(), GatewayHolding {
+        stock_code: row.code.clone(), stock_name: String::new(), quantity: qty,
+        available_quantity: None, avg_price: None, current_price: None, eval_amount: None,
+    })]);
+    let remaining = |job: &WatchBotPersistedJob, history: &[super::super::super::GatewayOrderHistoryOrder],
+                     holdings: &HashMap<String, GatewayHolding>| {
+        remaining_quantity(job, &row, &state, history, holdings, WatchBotMoney::KRW)
+    };
+    let history = std::slice::from_ref(&order);
+    assert_eq!(remaining(&job, &[], &holdings(7)), Remaining::Unverified);
+    assert_eq!(remaining(&job, history, &HashMap::new()), Remaining::Unverified);
+    assert_eq!(remaining(&job, history, &holdings(6)), Remaining::Unverified);
+    assert_eq!(remaining(&job, history, &holdings(10)), Remaining::Confirmed(7));
+    for (reason, expected) in [
+        ("reattach_rejected", Some(7)),
+        ("reattach_failed", Some(7)),
+        ("reattach_session_unavailable", Some(7)),
+        ("remaining_quantity_unverified", None),
+        ("reattach_waiting_for_session", None),
+        ("reattach_deferred", None),
+        ("reattach_unconfirmed", None),
+    ] {
+        let mut gap = state.clone();
+        gap.phase = Phase::Gap;
+        gap.reason = Some(reason.into());
+        assert!(gap.blocks_new_intents());
+        let mut projected = row.clone();
+        projected.broker_stop_protection = Some(gap);
+        assert_eq!(confirmed_soft_stop_quantity(&job, &projected, history, &holdings(7), WatchBotMoney::KRW), expected);
+        let mut event_job = job.clone();
+        event_reattach_gap(&mut event_job, &mut projected, reason);
+        let message = &event_job.events.last().unwrap().message;
+        assert_eq!(projected.last_order_message.as_ref(), Some(message));
+        assert_eq!(message.contains("감시형 손절 유지"), expected.is_some(), "{reason}");
+        assert_eq!(message.contains("보호 없음"), expected.is_none(), "{reason}");
+    }
+    job.fills.push(WatchBotFill {
+        id: "another-sell".into(), client_intent_id: Some("another-sell".into()),
+        stock_code: row.code.clone(), side: "SELL".into(), submitted_quantity: Some(1),
+        reconciliation_status: Some("submitted".into()), ..Default::default()
+    });
+    assert_eq!(remaining(&job, history, &holdings(7)), Remaining::Unverified);
+    let _ = job.fills.pop();
+    assert_eq!(remaining(&job_with_remaining(7, "confirmed"), history, &holdings(7)), Remaining::Unverified);
+    assert_eq!(remaining(&job_with_remaining(0, "clear"), history, &HashMap::new()), Remaining::Confirmed(0));
+}
+
+#[tokio::test]
+async fn reattachment_crash_recovery_requires_explicit_unclaimed_egress() {
+    use super::super::super::{history::TEST_CANDLE_NOW, persistence, tests::MockLiveConsent};
+    use axum::{extract::State as AxumState, routing::post, Json, Router};
+    use std::sync::{Arc, Mutex};
+
+    let _consent = MockLiveConsent::enable();
+    let fixture = StopTestWorkspace::new();
+    let observation = Arc::new(Mutex::new(Value::Null));
+    let sends = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new()
+        .route("/internal/watch-bot/stop/reconcile", post({
+            let observation = observation.clone();
+            move || async move { Json(observation.lock().unwrap().clone()) }
+        }))
+        .route("/internal/watch-bot/stop/decision_input", post(
+            |AxumState(sends): AxumState<Arc<Mutex<Vec<Value>>>>, Json(command): Json<Value>| async move {
+                assert!(sends.lock().unwrap().is_empty(), "duplicate reattachment request");
+                sends.lock().unwrap().push(command);
+                Json(order_outcome::fixture_accepted("kiwoom", "kt10000", br#"{"return_code":0,"ord_no":"3456789"}"#))
+            },
+        ))
+        .with_state(sends.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let now: DateTime<Utc> = "2026-11-12T01:00:00Z".parse().unwrap();
+    let kind = WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER;
+    let costs = super::super::super::cost_schedule::JobCostPolicy::explicit(0.0, 0.0, 0.0);
+    let contract: Contract = serde_json::from_str(include_str!("../../../contracts/order-reconcile-v1.json")).unwrap();
+    let history = [serde_json::from_value(json!({
+        "order_no":"7654321","stock_code":"005930","order_type":"현금매도","order_date":"20261112",
+        "order_qty":3,"filled_qty":3,"unfilled_qty":0,"status":"filled"
+    })).unwrap()];
+    let holdings = HashMap::from([("005930".into(), GatewayHolding {
+        stock_code: "005930".into(), stock_name: String::new(), quantity: 7,
+        available_quantity: None, avg_price: None, current_price: None, eval_amount: None,
+    })]);
+    for (case, attempted, in_history, session_open, valid, allow_restore, expected_phase, expected_reason, send_count) in [
+        ("before-send", Some(false), false, true, true, true, Phase::Active, None, 1),
+        ("expired", Some(false), false, true, false, true, Phase::Gap, Some("reattach_failed"), 0),
+        ("closed", Some(false), false, false, true, true, Phase::Gap, Some("reattach_session_unavailable"), 0),
+        ("halted", Some(false), false, true, true, false, Phase::Gap, Some("reattach_failed"), 0),
+        ("after-send-history", Some(true), true, true, true, true, Phase::Active, None, 0),
+        ("after-send-unknown", Some(true), false, true, true, true, Phase::Gap, Some("reattach_unconfirmed"), 0),
+        ("legacy-observation", None, false, true, true, true, Phase::Gap, Some("reattach_unconfirmed"), 0),
+        ("legacy-deferred", None, false, true, true, false, Phase::Gap, Some("reattach_deferred"), 0),
+    ] {
+        let root = fixture.root.join(case);
+        let mut saved = pending();
+        saved.phase = Phase::Gap;
+        saved.exit_attempt_id = Some("exit".into());
+        saved.reason = Some("reattach_unconfirmed".into());
+        let end = now.timestamp() + if valid { 60 } else { 0 };
+        saved.reattach = Some(ReattachIntent {
+            trading_date: saved.trading_date.clone(),
+            created_at: now.to_rfc3339(),
+            quantity: 7,
+            input_valid_until_utc: end,
+        });
+        if expected_reason == Some("reattach_deferred") {
+            saved.reason = Some("reattach_deferred".into());
+            saved.reattach = None;
+        }
+        let root_str = root.to_str().unwrap();
+        let mut workspace = empty_workspace("stop-fixture", "prod", kind);
+        let job: WatchBotPersistedJob = serde_json::from_value(json!({
+            "config":{"id":"job","name":"job","strategy_name":"fixture","enabled":false,"dry_run":false,
+                "execution_provider":"kiwoom","execution_profile":"prod","market_session":"J","signal_timeframe":"1m",
+                "stocks":[{"code":"005930"}]},
+            "stocks":[{"code":"005930","broker_stop_protection":saved,
+                "last_order_message":"손절 미부착 · 재부착 접수 미확인 · 감시형 손절 유지"}],
+            "fills":[
+                {"id":"owned","timestamp":"2026-11-12T00:01:00Z","stock_code":"005930","side":"BUY",
+                    "provider":"kiwoom","profile":"prod","account":"1234567890","order_id":"4567890",
+                    "submitted_quantity":10,"quantity":10,"price":100,"gross_amount":1000,"amount":1000,
+                    "remaining_quantity":0,"reconciliation_status":"filled"},
+                {"id":"exit","client_intent_id":"exit","cancel_operation_id":"cancel-1",
+                    "timestamp":"2026-11-12T00:30:00Z","stock_code":"005930","side":"SELL",
+                    "provider":"kiwoom","profile":"prod","account":"1234567890","order_id":"7654321",
+                    "submitted_quantity":3,"quantity":3,"price":100,"gross_amount":300,"amount":300,
+                    "remaining_quantity":0,"reconciliation_status":"filled"}
+            ]
+        })).unwrap();
+        workspace.jobs.push(job);
+        persistence::save_workspace_file(root_str, &workspace).unwrap();
+        sends.lock().unwrap().clear();
+
+        let scope = json!(["stop-fixture","job","kiwoom","prod","1234567890","005930","20261112"]).to_string();
+        let order_no = if in_history { "3456789" } else { "" };
+        let input = json!({
+            "operation_id":"exit:reattach", "operation":"stop_new", "version":1,
+            "expected_scope":scope, "observed_scope":scope, "read_ok":true, "complete":true,
+            "candidates":u64::from(in_history), "identity":"order_number",
+            "expected_order_no":order_no, "order_no":order_no,
+            "state":"live", "ordered":"7", "filled":"0", "remaining":"7", "stop_verified":in_history,
+        });
+        let decision = order_reconcile::decide(&contract, &serde_json::from_value(input.clone()).unwrap());
+        let mut facts = json!({
+            "input":input, "decision":decision, "evidence_ref":"private:reattach", "revision":1,
+            "trading_date":"20261112", "symbol":"005930", "order_no":order_no,
+            "original_order_no":order_no, "organization_no":"", "venue":"KRX",
+            "children_complete":true, "session_open":session_open, "receipt_operation_id":"exit:reattach", "receipt":null,
+        });
+        if let Some(attempted) = attempted {
+            facts["attempted"] = attempted.into();
+        }
+        *observation.lock().unwrap() = facts;
+        for _ in 0..2 {
+            let engine = Arc::new(crate::series_fetch::tests::n7f_test_state(&root, &base));
+            engine.watch_bot.bootstrap(engine.clone()).await;
+            let snapshot = engine.watch_bot.workspace_snapshot("stop-fixture", "prod", kind).await;
+            let mut job = snapshot.jobs.into_iter().next().unwrap();
+            let mut row = job.stocks[0].clone();
+            let mut revision = job.runtime.state_revision;
+            let cycle = Cycle {
+                gateway: StopGateway {
+                    state: &engine, user_id: "stop-fixture", mode: "prod", provider: "kiwoom",
+                    profile: "prod", account: "1234567890", job_id: "job",
+                },
+                workspace_kind: kind,
+                money: WatchBotMoney::KRW,
+                costs: &costs,
+            };
+            assert_eq!(ownership::owned_quantity_for_symbol(&job, &row.code, WatchBotMoney::KRW), 7, "{case}");
+            TEST_CANDLE_NOW
+                .scope(now, cycle.recover(&engine.watch_bot, &mut job, &mut revision, &mut row, allow_restore))
+                .await.unwrap();
+            let state = row.broker_stop_protection.as_ref().unwrap();
+            assert_eq!(state.phase, expected_phase, "{case}");
+            assert_eq!(state.reason.as_deref(), expected_reason, "{case}");
+            assert_eq!(sends.lock().unwrap().len(), send_count, "{case}");
+            if state.phase == Phase::Active {
+                assert_eq!(row.broker_stop_order_no.as_deref(), Some("3456789"), "{case}");
+                assert!(state.reattach.is_none(), "{case}");
+            } else {
+                let soft = matches!(expected_reason, Some("reattach_failed" | "reattach_session_unavailable"));
+                assert_eq!(
+                    confirmed_soft_stop_quantity(&job, &row, &history, &holdings, WatchBotMoney::KRW),
+                    soft.then_some(7), "{case}",
+                );
+                assert!(row.last_order_message.as_deref().unwrap().contains(
+                    if soft { "감시형 손절 유지" } else { "보호 없음" }
+                ), "{case}");
+            }
+        }
+        if send_count == 1 {
+            assert_eq!(sends.lock().unwrap()[0], json!({
+                "endpoint":"decision_input", "operation_id":"exit:reattach", "scope":scope,
+                "symbol":"005930", "trading_date":"20261112", "purpose":"decision_input", "side":"SELL",
+                "order_type":"limit", "reattach_of":"exit", "input_valid_until_utc":end, "venue":"KRX",
+                "quantity":7, "trigger_price":93, "limit_price":92,
+            }));
+        }
+    }
+    server.abort();
 }

@@ -156,6 +156,15 @@ func TestCostFixTAFPeriodsAndNoCustomerPassThrough(t *testing.T) {
 			if err != nil || formatCurrency(v, "USD") != tc.amount {
 				t.Fatal(tc, row, v, err)
 			}
+			if tc.at == "2027-01-01T05:00:00Z" {
+				if row.RowID != "us.finra.taf.resume-2027" || stringValue(row.PerShare) != "0.000195" || stringValue(row.Cap) != "9.79" {
+					t.Fatalf("2027 TAF resumption row: %+v", row)
+				}
+				capped, err := calculateCharge(row.ChargeFields, mustRat(t, "10000000"), mustRat(t, "100000"))
+				if err != nil || formatCurrency(capped, "USD") != "9.79" {
+					t.Fatalf("2027 TAF cap: %v, %v", capped, err)
+				}
+			}
 		}
 		if count != 1 {
 			t.Fatalf("%s active TAF rows=%d", tc.at, count)

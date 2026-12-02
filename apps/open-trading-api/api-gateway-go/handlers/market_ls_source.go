@@ -16,7 +16,7 @@ package handlers
 //   - FHPTJ04400000 0440 전 축 + 같은 TR의 ETC=2 기관 순위(0441 재구성)
 // 그 밖의 LS 등가 없는 축은 KIS로 되살리지 않고 unsupported로 비운다:
 //   - FHPUP02140000 업종 목록+시세(전 업종 일괄 — LS는 t1511 단건×1.1s라 불가)
-//   - FHPUP02110200 업종 분봉(대표 지수 001/301/101은 t8409 LS-only로 전환됨)
+//   - FHPUP02110200 업종 분봉
 // P4d에서 대표 지수 가격 시계열은 core-engine candle-store reader로 옮겼다. 이 파일의
 // 공용 HTTP decoder는 store와 live LS 양쪽에 쓰되, LS wrapper만 `/api/ls/*`를 허용한다.
 

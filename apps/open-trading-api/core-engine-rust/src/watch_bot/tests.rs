@@ -30,13 +30,8 @@ impl Drop for MockLiveConsent {
 
 #[tokio::test]
 async fn sw_p17_saved_daily_invalid_period_rejects_preview_start_and_run_now() {
-    let root = std::env::temp_dir().join(format!(
-        "split-p3k5-f1-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let test_temp = crate::test_temp::TestTempDir::new("split-p3k5-f1");
+    let root = test_temp.path().to_path_buf();
     let state = Arc::new(crate::series_fetch::tests::n7f_test_state(
         &root,
         "http://127.0.0.1:1",
@@ -103,9 +98,6 @@ async fn sw_p17_saved_daily_invalid_period_rejects_preview_start_and_run_now() {
     assert!(manager.tasks.lock().await.is_empty());
     assert!(!root.join("watch-bot").exists());
     drop(state);
-    if root.exists() {
-        std::fs::remove_dir_all(root).unwrap();
-    }
 }
 
 fn ts(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> i64 {
@@ -993,21 +985,6 @@ fn dashboard_dedupes_jobs_sharing_one_broker_account() {
     assert_eq!(dashboard.portfolio_positions.len(), 1);
     assert_eq!(dashboard.account.available_cash, Some(2_000));
     assert_eq!(dashboard.portfolio_positions[0].quantity, 2);
-}
-
-#[test]
-fn candle_refresh_uses_unix_seconds_epoch() {
-    let fresh = crate::candle::Candle::new(Utc::now().timestamp(), 1.0, 1.0, 1.0, 1.0, 1.0);
-    let stale = crate::candle::Candle::new(
-        (Utc::now() - chrono::Duration::minutes(30)).timestamp(),
-        1.0,
-        1.0,
-        1.0,
-        1.0,
-        1.0,
-    );
-    assert!(!candles_need_refresh(&[fresh]));
-    assert!(candles_need_refresh(&[stale]));
 }
 
 #[test]

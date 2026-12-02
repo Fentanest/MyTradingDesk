@@ -632,7 +632,7 @@ func (tossBroker) Capabilities() BrokerCapabilities {
 }
 
 func (tossBroker) PlaceOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderExecuteRequest) (brokerExecResult, error) {
-	if req.IsBrokerStop {
+	if req.IsBrokerStop && !brokerStopSpecFor("toss", "kr").Supported {
 		return brokerExecResult{}, errBrokerStopUnsupported("toss")
 	}
 	return brokerBodyResult(executeTossOrder(c, d, profile, req))

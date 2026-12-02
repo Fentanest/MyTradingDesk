@@ -123,5 +123,12 @@ func (c *Client) SubmitSupervised(ctx context.Context, book *orderguard.Prepared
 	if e = c.waitRateGroup(ctx, tossRateGroup(req.Method, req.URL.Path)); e != nil {
 		return orderguard.Result{}, e
 	}
-	return a.Send(c.http, req, consume)
+	result, err := a.Send(c.http, req, consume)
+	if err == nil && result.Decision != nil && result.Decision.Outcome == orderguard.ResponseRejected && result.Decision.Category == "token_invalid" {
+		token := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
+		if err := c.invalidateTokenIf(s.Command.Profile, token); err != nil {
+			result.Message += " · 토큰 캐시 무효화 실패"
+		}
+	}
+	return result, err
 }

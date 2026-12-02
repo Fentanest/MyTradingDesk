@@ -585,7 +585,7 @@ func (lsBroker) Capabilities() BrokerCapabilities {
 }
 
 func (lsBroker) PlaceOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderExecuteRequest) (brokerExecResult, error) {
-	if req.IsBrokerStop {
+	if req.IsBrokerStop && !brokerStopSpecFor("ls", "kr").Supported {
 		return brokerExecResult{}, errBrokerStopUnsupported("ls")
 	}
 	return brokerBodyResult(executeLSOrder(c, d, profile, req))

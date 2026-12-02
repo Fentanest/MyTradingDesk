@@ -113,7 +113,7 @@ use self::helpers::{
     refresh_runtime_context, runtime_state_transition_messages,
 };
 #[cfg(test)]
-use self::helpers::{candles_need_refresh, should_skip_duplicate_signal, signal_dedup_key,
+use self::helpers::{should_skip_duplicate_signal, signal_dedup_key,
     is_force_exit_due_at_minutes, is_new_entry_window_open_at_minutes};
 use self::ledger::{apply_strategy_fill_to_row, refresh_strategy_row_metrics};
 #[cfg(test)]

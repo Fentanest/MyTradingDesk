@@ -311,6 +311,55 @@ func overseasDailyResponse(provider string, rows any) map[string]any {
 	return map[string]any{"return_code": 0, "result_list": rows}
 }
 
+func TestOverseasOrdersLSMarketScope(t *testing.T) {
+	var scopes []string
+	failNYSE := false
+	app := overseasDailyFixture(t, "ls", func(body map[string]any, cursor string) (map[string]any, bool) {
+		market := mapString(body, "OrdMktCode")
+		scopes = append(scopes, market+"/"+cursor)
+		if market == "81" && failNYSE {
+			return map[string]any{"rsp_cd": "99999"}, false
+		}
+		response := overseasDailyResponse("ls", []any{map[string]any{
+			"OrdNo": 17, "OrdMktCode": market, "OrdQty": 2, "UnercQty": 1,
+		}})
+		response["fixture_cursor"] = "page-2"
+		return response, cursor == ""
+	})
+	for _, tc := range []struct {
+		query, scopes, exchanges string
+	}{
+		{"", "82/,82/page-2,81/,81/page-2", "NAS,NYS"},
+		{"&OVRS_EXCG_CD=%25", "82/,82/page-2,81/,81/page-2", "NAS,NYS"},
+		{"&OVRS_EXCG_CD=ALL", "82/,82/page-2,81/,81/page-2", "NAS,NYS"},
+		{"&OVRS_EXCG_CD=NASD", "82/,82/page-2", "NAS"},
+		{"&OVRS_EXCG_CD=NYSE", "81/,81/page-2", "NYS"},
+	} {
+		scopes = nil
+		status, result := overseasHistoryRequest(t, app, "ls", "ORD_STRT_DT=20261018"+tc.query)
+		var exchanges []string
+		for _, row := range firstArrayObjectsByKeys(result, "output") {
+			if row["odno"] != "17" {
+				t.Fatalf("order number lost: %v", row)
+			}
+			exchanges = append(exchanges, mapString(row, "ovrs_excg_cd"))
+		}
+		if status != 200 || strings.Join(scopes, ",") != tc.scopes || strings.Join(exchanges, ",") != tc.exchanges {
+			t.Fatalf("%q: HTTP %d scopes=%v result=%v", tc.query, status, scopes, result)
+		}
+	}
+	scopes = nil
+	status, result := overseasHistoryRequest(t, app, "ls", "OVRS_EXCG_CD=unknown")
+	if status != 400 || len(scopes) != 0 || result["message"] != "조회 거래소 확인" || result["output"] != nil {
+		t.Fatalf("unknown exchange reached broker: HTTP %d scopes=%v result=%v", status, scopes, result)
+	}
+	failNYSE = true
+	status, result = overseasHistoryRequest(t, app, "ls", "ORD_STRT_DT=20261018")
+	if status != 502 || strings.Join(scopes, ",") != "82/,82/page-2,81/" || result["output"] != nil {
+		t.Fatalf("NYSE failure exposed a partial result: HTTP %d scopes=%v result=%v", status, scopes, result)
+	}
+}
+
 func TestOverseasOrdersRequestWideLimits(t *testing.T) {
 	for _, provider := range []string{"ls", "kiwoom"} {
 		t.Run(provider, func(t *testing.T) {
@@ -326,7 +375,15 @@ func TestOverseasOrdersRequestWideLimits(t *testing.T) {
 			if status != 422 || calls != 0 || body["output"] != nil || body["message"] != "조회 기간을 줄여 주세요" {
 				t.Fatalf("long range must reject before upstream: HTTP %d calls=%d %v", status, calls, body)
 			}
-			status, body = overseasHistoryRequest(t, app, provider, "ORD_STRT_DT=20261014&ORD_END_DT=20261021")
+			start := "20261014"
+			if provider == "ls" {
+				status, body = overseasHistoryRequest(t, app, provider, "ORD_STRT_DT=20261016&ORD_END_DT=20261021")
+				if status != 422 || calls != 0 || body["output"] != nil {
+					t.Fatalf("six dates across two markets cannot fit: HTTP %d calls=%d %v", status, calls, body)
+				}
+				start = "20261017" // Five dates across two markets fit before pagination.
+			}
+			status, body = overseasHistoryRequest(t, app, provider, "ORD_STRT_DT="+start+"&ORD_END_DT=20261021")
 			if status != 422 || calls != 10 || body["output"] != nil || body["rt_cd"] == "0" {
 				t.Fatalf("request-wide page cap: HTTP %d calls=%d %v", status, calls, body)
 			}
@@ -353,11 +410,11 @@ func TestOverseasOrdersKiwoomImplicitDate(t *testing.T) {
 func TestKiwoomOrderReadsPairSymbolAndExchange(t *testing.T) {
 	for _, pending := range []bool{false, true} {
 		t.Run(fmt.Sprint(pending), func(t *testing.T) {
-			calls := 0
+			var ledgerDates []string
 			app := overseasDailyFixture(t, "kiwoom", func(body map[string]any, _ string) (map[string]any, bool) {
-				calls++
-				if body["stk_cd"] == "AAPL" && body["stex_tp"] != "ND" || body["stk_cd"] == "" && body["stex_tp"] != "" {
-					return map[string]any{"return_code": 2, "return_msg": "fixture invalid stex_tp"}, false
+				ledgerDates = append(ledgerDates, mapString(body, "ord_dt"))
+				if (body["stk_cd"] != "AAPL" || body["stex_tp"] != "ND") && (body["stk_cd"] != "" || body["stex_tp"] != "") {
+					return map[string]any{"return_code": 2, "return_msg": "fixture invalid symbol/exchange pair"}, false
 				}
 				return map[string]any{"return_code": 20, "return_msg": "[2000](571758:fixture no history)"}, false
 			})
@@ -383,13 +440,18 @@ func TestKiwoomOrderReadsPairSymbolAndExchange(t *testing.T) {
 				}
 				return resp.StatusCode
 			}
-			for _, query := range []string{"PDNO=AAPL&OVRS_EXCG_CD=NASD", "OVRS_EXCG_CD=NASD"} {
+			for _, query := range []string{"PDNO=AAPL&OVRS_EXCG_CD=NASD&ORD_STRT_DT=20261020&ORD_END_DT=20261021", "OVRS_EXCG_CD=NASD"} {
 				if status := request(query); status != 200 {
 					t.Fatalf("read returned HTTP %d", status)
 				}
 			}
-			if status := request("PDNO=AAPL&OVRS_EXCG_CD=unknown"); status != 400 || calls != 2 {
-				t.Fatalf("invalid exchange reached broker: HTTP %d calls=%d", status, calls)
+			for _, query := range []string{"PDNO=AAPL&OVRS_EXCG_CD=unknown", "PDNO=AAPL"} {
+				if status := request(query); status != 400 {
+					t.Fatalf("invalid or missing exchange accepted: HTTP %d", status)
+				}
+			}
+			if strings.Join(ledgerDates, ",") != "20261020,20261021," {
+				t.Fatalf("requested ledger dates changed or invalid request reached broker: %q", ledgerDates)
 			}
 		})
 	}
@@ -462,7 +524,11 @@ func TestOverseasOrdersLSNoHistoryResponse(t *testing.T) {
 					t.Fatalf("unverified response exposed as empty/raw error: %v", body)
 				}
 			}
-			if calls != 2 {
+			wantCalls := 2
+			if tc.want == 200 {
+				wantCalls = 4 // Two routes, each requiring both markets.
+			}
+			if calls != wantCalls {
 				t.Fatalf("unexpected retry/page calls: %d", calls)
 			}
 		})
@@ -480,16 +546,19 @@ func TestOverseasOrdersLSNoHistoryRange(t *testing.T) {
 		if fail {
 			return map[string]any{"rsp_cd": "99999", "rsp_msg": "fixture failure"}, false
 		}
+		if mapString(body, "OrdMktCode") == "81" {
+			return overseasDailyResponse("ls", []any{}), false
+		}
 		return overseasDailyResponse("ls", []any{map[string]any{"OrdNo": 1, "ShtnIsuNo": "AAPL", "OrdQty": 1}}), false
 	})
 	status, body := overseasHistoryRequest(t, app, "ls", "ORD_STRT_DT=20261018&ORD_END_DT=20261019")
 	rows := firstArrayObjectsByKeys(body, "output")
-	if status != 200 || len(rows) != 1 || rows[0]["ord_dt"] != "20261019" || calls != 2 {
+	if status != 200 || len(rows) != 1 || rows[0]["ord_dt"] != "20261019" || calls != 4 {
 		t.Fatalf("empty day stopped range or lost date: HTTP %d calls=%d %v", status, calls, body)
 	}
 	fail, calls = true, 0
 	status, body = overseasHistoryRequest(t, app, "ls", "ORD_STRT_DT=20261018&ORD_END_DT=20261019")
-	if status != 502 || body["output"] != nil || calls != 2 {
+	if status != 502 || body["output"] != nil || calls != 3 {
 		t.Fatalf("later failure converted to empty success: HTTP %d calls=%d %v", status, calls, body)
 	}
 }
@@ -637,7 +706,7 @@ func TestOverseasOrdersDeadlineStopsUpstream(t *testing.T) {
 	}
 	RegisterOverseasStockAccountGenerated(app.Group("/api/overseas-stock/account"), d)
 	start := time.Now()
-	status, body := overseasHistoryRequest(t, app, "ls", "ORD_STRT_DT=20261014&ORD_END_DT=20261021")
+	status, body := overseasHistoryRequest(t, app, "ls", "ORD_STRT_DT=20261014&ORD_END_DT=20261021&OVRS_EXCG_CD=NASD")
 	elapsed := time.Since(start)
 	if status != 504 || elapsed >= 15*time.Second || transport.calls.Load() != 1 || body["output"] != nil ||
 		body["message"] != "주문 조회 시간 초과. 다시 조회해 주세요" {

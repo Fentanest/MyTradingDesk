@@ -32,16 +32,11 @@ async fn preview_replay_must_not_use_year_close_before_year_settlement() {
         as_of: DateTime::from_timestamp(f["as_of"].as_i64().unwrap(), 0).unwrap(),
         min_bars: 1,
     };
-    let result = crate::history_cache::read(
-        std::env::temp_dir()
-            .join("independent-replay-no-store")
-            .to_str()
-            .unwrap(),
-        &r,
-        &mut p,
-    )
-    .await
-    .unwrap();
+    let test_temp = crate::test_temp::TestTempDir::new("independent-replay-no-store");
+    let store = test_temp.path().join("store");
+    let result = crate::history_cache::read(store.to_str().unwrap(), &r, &mut p)
+        .await
+        .unwrap();
     assert!(result.verified);
     let instant: DateTime<Utc> = "2024-07-01T16:00:00Z".parse().unwrap();
     let base = [Candle::new(instant.timestamp(), 100., 101., 99., 100., 10.)];

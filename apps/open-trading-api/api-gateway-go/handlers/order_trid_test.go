@@ -1,6 +1,12 @@
 package handlers
 
-import "testing"
+import (
+	"encoding/json"
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+)
 
 func TestPrepareOrderProxyPayloadDomesticStockOrderCashBuy(t *testing.T) {
 	t.Parallel()
@@ -88,7 +94,7 @@ func TestPrepareOrderProxyPayloadOverseasFutureOptionCancelUsesOrdDv(t *testing.
 	if err != nil {
 		t.Fatalf("prepareOrderProxyPayload returned error: %v", err)
 	}
-	if realTRID != "OTFM3003U" || paperTRID != "OTFM3003U" {
+	if realTRID != "OTFM3003U" || paperTRID != "" {
 		t.Fatalf("unexpected TRIDs: real=%s paper=%s", realTRID, paperTRID)
 	}
 }
@@ -120,5 +126,147 @@ func TestPrepareOrderProxyPayloadDomesticTRMatrix(t *testing.T) {
 				t.Fatalf("got %q/%q (%v), want %q/%q", real, paper, err, tc.real, tc.paper)
 			}
 		})
+	}
+}
+
+// Static TR metadata guard: KIS (xlsx 20261201) publishes no paper TR for these
+// APIs, so vps must be rejected and the real TR must never appear as paper.
+func TestPrepareOrderProxyPayloadPaperUnsupportedRejectedInVps(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ path, body, real string }{
+		{"/uapi/domestic-stock/v1/trading/order-resv-rvsecncl", `{"ord_type":"cancel"}`, "CTSC0009U"},
+		{"/uapi/domestic-stock/v1/trading/order-resv-rvsecncl", `{"ord_type":"modify"}`, "CTSC0013U"},
+		{"/uapi/overseas-futureoption/v1/trading/order-rvsecncl", `{"ord_dv":"0"}`, "OTFM3002U"},
+		{"/uapi/overseas-futureoption/v1/trading/order-rvsecncl", `{"ord_dv":"1"}`, "OTFM3003U"},
+		{"/uapi/overseas-stock/v1/trading/daytime-order", `{"ord_dv":"buy","OVRS_EXCG_CD":"NASD"}`, "TTTS6036U"},
+		{"/uapi/overseas-stock/v1/trading/daytime-order", `{"ord_dv":"sell","OVRS_EXCG_CD":"NASD"}`, "TTTS6037U"},
+	} {
+		_, real, paper, err := prepareOrderProxyPayload([]byte(tc.body), tc.path, "prod", TRID{})
+		if err != nil || real != tc.real || paper != "" {
+			t.Fatalf("%s %s prod: real=%s paper=%q err=%v", tc.path, tc.body, real, paper, err)
+		}
+		if _, _, _, err := prepareOrderProxyPayload([]byte(tc.body), tc.path, "vps", TRID{}); err == nil {
+			t.Fatalf("%s %s: vps must be rejected", tc.path, tc.body)
+		}
+	}
+	// Non-dynamic default with empty paper (daytime-order-rvsecncl) is rejected too.
+	if _, _, _, err := prepareOrderProxyPayload([]byte(`{}`), "/uapi/overseas-stock/v1/trading/daytime-order-rvsecncl", "vps", TRID{Real: "TTTS6038U"}); err == nil {
+		t.Fatal("daytime-order-rvsecncl vps must be rejected")
+	}
+}
+
+// Registry (tr_registry.json) and order_trid.go must agree, and a paper column
+// must never hold a real-mode TR.
+func TestTRRegistryMatchesOrderTRIDResolver(t *testing.T) {
+	raw, err := os.ReadFile("../../tr_registry.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reg struct {
+		Entries map[string]struct {
+			APIURL  string                       `json:"api_url"`
+			TRID    struct{ Real, Paper string } `json:"tr_id"`
+			Routing *struct {
+				Matrix map[string]json.RawMessage `json:"tr_id_matrix"`
+			} `json:"routing"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(raw, &reg); err != nil {
+		t.Fatal(err)
+	}
+	realPrefix := regexp.MustCompile(`^(TTT[CTSO]|CTSC|OTFM|STTN|TTTO|JTT|CTT)`)
+	check := func(where, paper string) {
+		if paper != "" && realPrefix.MatchString(paper) {
+			t.Errorf("%s: paper column holds a real-mode TR %q", where, paper)
+		}
+	}
+	type row struct{ Real, Paper string }
+	for key, e := range reg.Entries {
+		if !strings.Contains(e.APIURL, "/trading/order") && !strings.Contains(e.APIURL, "/trading/daytime-order") {
+			continue
+		}
+		check(key, e.TRID.Paper)
+		if e.Routing == nil {
+			continue
+		}
+		for sel, m := range e.Routing.Matrix {
+			var r row
+			if json.Unmarshal(m, &r) == nil && r.Real != "" {
+				check(key+"."+sel, r.Paper)
+				continue
+			}
+			var sub map[string]row
+			if json.Unmarshal(m, &sub) == nil {
+				for side, rr := range sub {
+					check(key+"."+sel+"."+side, rr.Paper)
+				}
+			}
+		}
+	}
+	for _, tc := range []struct{ key, body, real, paper string }{
+		{"domestic_stock.order_resv_rvsecncl", `{"ord_type":"cancel"}`, "CTSC0009U", ""},
+		{"domestic_stock.order_resv_rvsecncl", `{"ord_type":"modify"}`, "CTSC0013U", ""},
+		{"overseas_futureoption.order_rvsecncl", `{"ord_dv":"0"}`, "OTFM3002U", ""},
+		{"overseas_futureoption.order_rvsecncl", `{"ord_dv":"1"}`, "OTFM3003U", ""},
+		{"overseas_stock.daytime_order", `{"ord_dv":"buy"}`, "TTTS6036U", ""},
+		{"overseas_stock.daytime_order", `{"ord_dv":"sell"}`, "TTTS6037U", ""},
+		{"overseas_stock.order_resv", `{"ord_dv":"usBuy"}`, "TTTT3014U", "VTTT3014U"},
+		{"overseas_stock.order_resv", `{"ord_dv":"usSell"}`, "TTTT3016U", "VTTT3016U"},
+		{"overseas_stock.order_resv", `{"ord_dv":"asia"}`, "TTTS3013U", "VTTS3013U"},
+		{"overseas_stock.order_resv_ccnl", `{"nat_dv":"us"}`, "TTTT3017U", "VTTT3017U"},
+	} {
+		e := reg.Entries[tc.key]
+		_, real, paper, err := prepareOrderProxyPayload([]byte(tc.body), e.APIURL, "prod", TRID{})
+		if err != nil || real != tc.real || paper != tc.paper {
+			t.Errorf("%s %s resolver real=%s paper=%q err=%v", tc.key, tc.body, real, paper, err)
+		}
+		if e.Routing == nil || len(e.Routing.Matrix) == 0 {
+			t.Errorf("%s: registry has no tr_id_matrix", tc.key)
+		}
+	}
+	for key, want := range map[string]struct{ real, paper string }{
+		"domestic_stock.order_resv_rvsecncl":    {"CTSC0009U", ""},
+		"overseas_futureoption.order_rvsecncl":  {"OTFM3002U", ""},
+		"overseas_stock.daytime_order":          {"TTTS6036U", ""},
+		"overseas_stock.daytime_order_rvsecncl": {"TTTS6038U", ""},
+		"overseas_stock.order":                  {"TTTT1002U", "VTTT1002U"},
+	} {
+		got := reg.Entries[key].TRID
+		if got.Real != want.real || got.Paper != want.paper {
+			t.Errorf("%s registry tr_id=%+v want %+v", key, got, want)
+		}
+	}
+}
+
+func TestOverseasCancelRequiresPositiveQuantity(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{
+		"/uapi/overseas-stock/v1/trading/order-rvsecncl",
+		"/uapi/overseas-stock/v1/trading/daytime-order-rvsecncl",
+	} {
+		for _, tc := range []struct {
+			body string
+			ok   bool
+		}{
+			{`{"RVSE_CNCL_DVSN_CD":"02","ORD_QTY":"0"}`, false},
+			{`{"RVSE_CNCL_DVSN_CD":"02"}`, false},
+			{`{"RVSE_CNCL_DVSN_CD":"02","ORD_QTY":""}`, false},
+			{`{"RVSE_CNCL_DVSN_CD":"02","ORD_QTY":"-3"}`, false},
+			{`{"RVSE_CNCL_DVSN_CD":"02","ORD_QTY":"abc"}`, false},
+			{`{"rvse_cncl_dvsn_cd":"02","ord_qty":"0"}`, false},
+			{`{"RVSE_CNCL_DVSN_CD":"02","ORD_QTY":"5"}`, true},
+			{`{"rvse_cncl_dvsn_cd":"02","ord_qty":"5"}`, true},
+			{`{"RVSE_CNCL_DVSN_CD":"01","ORD_QTY":"0"}`, true},
+		} {
+			_, _, _, err := prepareOrderProxyPayload([]byte(tc.body), path, "prod", TRID{Real: "TTTT1004U"})
+			if (err == nil) != tc.ok {
+				t.Errorf("%s %s: ok=%v err=%v", path, tc.body, tc.ok, err)
+			}
+		}
+	}
+	// vps unsupported check still takes precedence for the daytime API.
+	_, _, _, err := prepareOrderProxyPayload([]byte(`{"RVSE_CNCL_DVSN_CD":"02","ORD_QTY":"5"}`), "/uapi/overseas-stock/v1/trading/daytime-order-rvsecncl", "vps", TRID{Real: "TTTS6038U"})
+	if err == nil || !strings.Contains(err.Error(), "vps") {
+		t.Errorf("daytime cancel vps must be rejected as unsupported, got %v", err)
 	}
 }

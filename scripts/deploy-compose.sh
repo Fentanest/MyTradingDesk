@@ -408,6 +408,87 @@ verify_running_containers() {
   done
 }
 
+single_container_id() {
+  local service="$1" container_id
+  container_id="$(compose ps --all --quiet "${service}")"
+  if [[ -z "${container_id}" || "${container_id}" == *$'\n'* ]]; then
+    echo "실행 source container를 하나로 확정할 수 없습니다: ${service}" >&2
+    return 1
+  fi
+  printf '%s\n' "${container_id}"
+}
+
+# Compose가 선언한 bind 마운트가 실제 실행 컨테이너에 살아 있는지 서비스별로 대조한다.
+# 재부팅·재생성 뒤 중첩 bind(예: api-gateway의 /app/data/shared/last-known-quotes)가 빠진 채
+# 컨테이너가 running 으로 보이는 사고를 잡는다. docker inspect 의 .Mounts(종류·RW)와 컨테이너
+# 안 /proc/1/mountinfo(실제 마운트 지점·ro/rw)를 둘 다 본다.
+verify_container_mounts() {
+  local service container_id mounts_json mountinfo target read_only want_rw failed=0 line
+  local -a declared=()
+  for service in "${BUILD_SERVICES[@]}"; do
+    container_id="$(single_container_id "${service}")" || exit 1
+    mapfile -t declared < <(
+      jq -r --arg service "${service}" \
+        '.services[$service].volumes // [] | .[] | select(.type == "bind") | "\(.target)\t\(.read_only // false)"' <<<"${COMPOSE_JSON}"
+    )
+    (( ${#declared[@]} > 0 )) || continue
+    mounts_json="$(docker inspect --format '{{json .Mounts}}' "${container_id}")"
+    if ! mountinfo="$(docker exec "${container_id}" cat /proc/1/mountinfo)"; then
+      echo "컨테이너 마운트 검증 실패: ${service}: /proc/1/mountinfo를 읽을 수 없습니다" >&2
+      exit 1
+    fi
+    for line in "${declared[@]}"; do
+      target="${line%%$'\t'*}"
+      read_only="${line#*$'\t'}"
+      want_rw=true
+      [[ "${read_only}" != "true" ]] || want_rw=false
+      if ! jq -e --arg target "${target}" --argjson rw "${want_rw}" \
+        'any(.[]; .Destination == $target and .Type == "bind" and .RW == $rw)' <<<"${mounts_json}" >/dev/null; then
+        echo "컨테이너 마운트 누락 또는 모드 불일치: ${service}: ${target} (ro=${read_only}, docker inspect .Mounts)" >&2
+        failed=1
+        continue
+      fi
+      if ! awk -v target="${target}" -v ro="${read_only}" '
+        $5 == target { found = 1; n = split($6, opts, ","); mode = "rw"
+          for (i = 1; i <= n; i++) if (opts[i] == "ro") mode = "ro"
+          if ((ro == "true") == (mode == "ro")) ok = 1 }
+        END { exit !(found && ok) }' <<<"${mountinfo}"; then
+        echo "컨테이너 마운트 누락 또는 모드 불일치: ${service}: ${target} (ro=${read_only}, /proc/1/mountinfo)" >&2
+        failed=1
+      fi
+    done
+  done
+  (( failed == 0 )) || exit 1
+}
+
+# 달력 소비자(api-gateway·core-engine·ls-market-feed)가 컨테이너 안에서 달력 자료를 실제로 읽는지 본다.
+# 호스트 사용자의 data root 권한이 아니라 서비스 컨테이너 UID 기준이다(docker exec). 세 이미지 모두
+# 셸·wget 이 있다(distroless 아님). core-engine 은 달력 실패를 health 게이트가 아니라 진단으로만
+# 두므로 calendar_reader.status 를 직접 읽어야 한다. WTS reader 에는 reader_revision 이 없다.
+verify_calendar_visibility() {
+  local service container_id health_url status
+  for service in api-gateway core-engine ls-market-feed; do
+    container_id="$(single_container_id "${service}")" || exit 1
+    if ! docker exec "${container_id}" test -r /app/data/shared/wts-calendar.json; then
+      echo "달력 자료 가시성 검증 실패: ${service}: 컨테이너 안에서 /app/data/shared/wts-calendar.json을 읽을 수 없습니다" >&2
+      exit 1
+    fi
+    case "${service}" in
+      api-gateway) health_url="http://127.0.0.1:2997/health/ready" ;;
+      core-engine) health_url="http://127.0.0.1:2998/health/ready" ;;
+      ls-market-feed) health_url="http://127.0.0.1:8010/health/ready" ;;
+    esac
+    if ! status="$(docker exec "${container_id}" wget -qO- "${health_url}")"; then
+      echo "달력 자료 가시성 검증 실패: ${service}: ${health_url} 준비 응답을 받지 못했습니다" >&2
+      exit 1
+    fi
+    if [[ "${service}" != "ls-market-feed" && "$(jq -r '.calendar_reader.status // empty' <<<"${status}")" != "healthy" ]]; then
+      echo "달력 자료 가시성 검증 실패: ${service}: calendar_reader.status != healthy" >&2
+      exit 1
+    fi
+  done
+}
+
 wait_for_coordinator_ready() {
   local container_id health deadline
   deadline=$((SECONDS + ${COMPOSE_WAIT_TIMEOUT:-600}))
@@ -469,6 +550,8 @@ case "${MODE}" in
   verify)
     verify_images
     verify_running_containers
+    verify_container_mounts
+    verify_calendar_visibility
     echo "배포 revision 확인 완료: revision=${EXPECTED_REVISION} images=9 containers=9"
     ;;
   deploy)
@@ -497,6 +580,8 @@ case "${MODE}" in
     compose up -d --wait --wait-timeout "${COMPOSE_WAIT_TIMEOUT:-600}"
     verify_images
     verify_running_containers
+    verify_container_mounts
+    verify_calendar_visibility
     echo "Compose 배포 완료: revision=${EXPECTED_REVISION} images=9 containers=9"
     ;;
 esac

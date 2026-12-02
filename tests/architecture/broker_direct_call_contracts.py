@@ -90,7 +90,7 @@ REFERENCE_SOURCES = (
 )
 MANUAL_DIAGNOSTICS = {
     # Operations owner: manual only, with feed stopped under deployment runbook.
-    "scripts/ls-socket-probe.py", "scripts/ls-investor-trkey-verify.py",
+    "scripts/ls-socket-probe.py",
     "scripts/toss-web-login.py", # TOSSWEB operator QR login only; no unattended renewal.
 }
 NON_RUNTIME_SOURCES = (

@@ -2285,7 +2285,8 @@ mod entry_halt_tests {
             assert_eq!(has_continuity(&status), expected, "{channel:?}");
         }
 
-        let root = std::env::temp_dir().join(format!("rt3-nx-freshness-{}", std::process::id()));
+        let test_temp = crate::test_temp::TestTempDir::new("rt3-nx-freshness");
+        let root = test_temp.path().to_path_buf();
         let day = now.date_naive();
         crate::wts_calendar::write_fixture(&root, vec![
             crate::candle_expectations::tests::ordinary("kr", "krx", day),
@@ -2307,7 +2308,6 @@ mod entry_halt_tests {
                 }
             }
         }
-        std::fs::remove_dir_all(root).unwrap();
         assert_eq!(decisions, [
             true, true, false, true, // VI-only overflow: off BUY/SELL, on BUY/SELL
             false, false, false, false, // trade overflow

@@ -6,8 +6,8 @@ import "github.com/gofiber/fiber/v2"
 // RegisterOverseasFutureoptionOrderGenerated wires 2 registry-backed order routes.
 func RegisterOverseasFutureoptionOrderGenerated(g fiber.Router, d *Deps) {
 	// 해외선물옵션 주문 [v1_해외선물-001]
-	g.Post("/order", brokerProductOrder(d, OverseasFutureOption, "order", proxyPostTR(d, "/uapi/overseas-futureoption/v1/trading/order", TRID{Real: "OTFM3001U", Paper: "OTFM3001U"})))
+	g.Post("/order", brokerProductOrder(d, OverseasFutureOption, "order", proxyPostTR(d, "/uapi/overseas-futureoption/v1/trading/order", TRID{Real: "OTFM3001U", Paper: ""})))
 
 	// 해외선물옵션 정정취소주문 [v1_해외선물-002, 003]
-	g.Post("/order-rvsecncl", brokerProductOrder(d, OverseasFutureOption, "order-rvsecncl", proxyPostTR(d, "/uapi/overseas-futureoption/v1/trading/order-rvsecncl", TRID{Real: "OTFM3002U", Paper: "OTFM3003U"})))
+	g.Post("/order-rvsecncl", brokerProductOrder(d, OverseasFutureOption, "order-rvsecncl", proxyPostTR(d, "/uapi/overseas-futureoption/v1/trading/order-rvsecncl", TRID{Real: "OTFM3002U", Paper: ""})))
 }

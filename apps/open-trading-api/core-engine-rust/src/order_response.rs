@@ -465,6 +465,23 @@ pub(crate) fn classify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kis_expired_token_keeps_timeout_unproven() {
+        let raw = br#"{"rt_cd":"1","msg_cd":"EGW00123"}"#;
+        let decision = classify(
+            "kis",
+            "/uapi/overseas-stock/v1/trading/order-rvsecncl",
+            "TTTT1004U",
+            504,
+            raw,
+            true,
+        );
+        assert_eq!(decision.outcome, UNKNOWN);
+        assert_eq!(decision.category, "token_invalid");
+        assert_eq!(decision.reason, "response_timeout_unproven");
+    }
+
     #[test]
     fn response_envelope_reader_preserves_aliases_without_reclassifying() {
         let raw = br#"{"order_response":{"version":1,"outcome":"outcome_unknown","reason":"response_contradiction"},"kis":{"output":{"ODNO":"0000000001","odno":"0000000002"}}}"#;
@@ -481,10 +498,8 @@ mod tests {
     #[test]
     fn private_original_and_bounded_public_projection() {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!(
-            "c1-response-{}",
-            crate::n18_supervised::random_id().unwrap()
-        ));
+        let test_temp = crate::test_temp::TestTempDir::new("c1-response");
+        let root = test_temp.path().to_path_buf();
         crate::n18_supervised::private_dir(&root).unwrap();
         let raw =
             br#"{"rt_cd":"0","output":{"ODNO":"private-invalid-candidate"},"msg1":"private-body"}"#;

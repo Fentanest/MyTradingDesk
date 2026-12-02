@@ -56,10 +56,13 @@ type kisBroker struct{}
 func (kisBroker) Name() string { return "kis" }
 
 func (kisBroker) Capabilities() BrokerCapabilities {
-	return BrokerCapabilities{Products: productCapabilities(true, true), RequiresAccountAuth: true, OverseasReference: true, RoutingMode: "sor_supported", FillKind: "native", BrokerResidentStop: true, Overseas: true, OverseasReservation: true}
+	return BrokerCapabilities{Products: productCapabilities(true, true), RequiresAccountAuth: true, OverseasReference: true, RoutingMode: "sor_supported", FillKind: "native", BrokerResidentStop: brokerStopSpecFor("kis", "kr").Supported, Overseas: true, OverseasReservation: true}
 }
 
 func (kisBroker) PlaceOrder(c *fiber.Ctx, d *Deps, profile string, req brokerOrderExecuteRequest) (brokerExecResult, error) {
+	if req.IsBrokerStop && !brokerStopSpecFor("kis", "kr").Supported {
+		return brokerExecResult{}, errBrokerStopUnsupported("kis")
+	}
 	if err := rejectGTPStopConflict(req.Intent, req.StopPrice, req.IsBrokerStop); err != nil {
 		return brokerExecResult{}, err
 	}
@@ -462,7 +465,7 @@ func (kisBroker) Buyable(c *fiber.Ctx, d *Deps, profile, code string, requestPri
 // broker-resident stop. The core-engine (order_api.rs) turns a non-zero
 // stop_price into KIS CNDT_PRIC (ord_dvsn forced). No-op for normal orders.
 func applyKisBrokerStop(payload map[string]any, req brokerOrderExecuteRequest) {
-	if req.IsBrokerStop && req.StopPrice > 0 {
+	if req.IsBrokerStop && req.StopPrice > 0 && brokerStopSpecFor("kis", "kr").Supported {
 		payload["stop_price"] = req.StopPrice
 	}
 }
