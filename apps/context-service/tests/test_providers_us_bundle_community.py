@@ -51,3 +51,11 @@ def test_reddit_failure_is_visible_without_a_fake_community_entry(monkeypatch):
     assert is_placeholder(panel["markdown"])
     assert panel["status"] == "empty"
     assert panel["meta"]["community_entries"] == []
+
+    for healthy_empty in ("", "<no StockTwits messages found for $NVDA in this window>"):
+        stocktwits[0] = healthy_empty
+        panel = us_provider.build_us_bundle("NVDA", "2026-05-23", scope="community")["panels"]["community"]
+        assert panel["markdown"] == reddit
+        assert is_placeholder(panel["markdown"])
+        assert panel["status"] == "empty"
+        assert panel["meta"]["community_entries"] == []

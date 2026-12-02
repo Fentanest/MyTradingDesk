@@ -65,7 +65,7 @@ def _build_us_markdown_blocks(
         for block in (stocktwits_block, reddit_block)
         if _is_social_unavailable(block)
     ]
-    if community or len(unavailable) == 2:
+    if unavailable:
         community = "\n\n".join(filter(None, (community, *unavailable)))
     return {
         "filings_markdown": merge_markdown_blocks(

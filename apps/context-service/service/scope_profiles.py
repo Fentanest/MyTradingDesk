@@ -19,6 +19,13 @@ def _parse_bool(raw: str) -> bool:
     raise ValueError(f"Unsupported boolean literal: {raw}")
 
 
+def parse_nonnegative_int(raw: str | None, default: int) -> int:
+    try:
+        return max(0, int(raw)) if raw is not None else default
+    except ValueError:
+        return default
+
+
 def _parse_env_value(raw: str, annotation: Any, current: Any) -> Any:
     if current is not None:
         if isinstance(current, bool):
@@ -55,7 +62,11 @@ def _apply_profile_env_overrides(prefix: str, profile: Any) -> Any:
         raw = os.getenv(env_key)
         if raw in (None, ""):
             continue
-        overrides[field.name] = _parse_env_value(raw, field.type, getattr(profile, field.name))
+        current = getattr(profile, field.name)
+        if field.name in {"reddit_look_back_days", "stocktwits_look_back_days"}:
+            overrides[field.name] = parse_nonnegative_int(raw, current)
+        else:
+            overrides[field.name] = _parse_env_value(raw, field.type, current)
     if not overrides:
         return profile
     return replace(profile, **overrides)

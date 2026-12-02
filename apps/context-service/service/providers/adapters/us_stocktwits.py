@@ -9,7 +9,7 @@ from __future__ import annotations
 import http.client
 import json
 import logging
-from datetime import date, timedelta
+from datetime import UTC, date, timedelta
 from typing import Any
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -85,16 +85,20 @@ def fetch_stocktwits_messages(
     today = _clock.et_now().date()
     messages: list[dict] = []
     live_error = None
+    stream_is_empty = False
+    observed_day = None
     if day is None or day >= today - timedelta(days=us_social_store.DEFAULT_SOCIAL_LOOKBACK_DAYS):
         try:
             payload = fetch_stocktwits_payload(ticker, timeout=timeout)
             raw_messages = payload.get("messages", [] if day is None else None)
             if not isinstance(raw_messages, list):
                 raise ValueError("unexpected StockTwits stream payload")
+            stream_is_empty = not raw_messages
             messages = [_message_record(message) for message in raw_messages if isinstance(message, dict)]
         except Exception as exc:
             live_error = _format_stocktwits_fetch_error(exc)
         else:
+            observed_day = _clock.et_now().astimezone(UTC).date()
             us_social_store.append_records("stocktwits", symbol, messages)
 
     if day is None:
@@ -106,15 +110,22 @@ def fetch_stocktwits_messages(
 
     start, lower, upper = us_social_store.publication_window("stocktwits", day, look_back_days)
     window = f"{start} through {day} UTC"
-    messages = us_social_store.read_window("stocktwits", symbol, lower, upper)
-    if not messages:
+    stored = us_social_store.read_window("stocktwits", symbol, lower, upper)
+    if not stored:
+        if observed_day is not None and today <= day <= observed_day and (
+            stream_is_empty or any(
+                (created := message["created_utc"]) is not None and created <= lower
+                for message in messages
+            )
+        ):
+            return f"<no StockTwits messages found for ${symbol} in {window}>"
         return live_error or f"<StockTwits unavailable for ${symbol}: no observations stored for {window}>"
 
     header = f"StockTwits publication window: {window}"
     if live_error and day >= today:
         reason = live_error.removeprefix("<stocktwits unavailable: ").removesuffix(">")
         header = f"StockTwits live collection failed ({reason}). Showing locally stored messages for {window}."
-    return header + "\n\n" + _render_messages(messages[:limit], timed=True)
+    return header + "\n\n" + _render_messages(stored[:limit], timed=True)
 
 
 def _message_record(message: dict) -> dict:

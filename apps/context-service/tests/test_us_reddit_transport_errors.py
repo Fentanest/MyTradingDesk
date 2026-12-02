@@ -59,7 +59,7 @@ def test_partial_failure_keeps_the_per_subreddit_placeholder_line(monkeypatch):
     monkeypatch.setattr(
         us_reddit,
         "_fetch_combined_rss",
-        lambda *args: {"stocks": [], "investing": [
+        lambda *args: us_reddit._SearchPage({"stocks": [], "investing": [
             {
                 "title": "NVDA pops",
                 "score": None,
@@ -68,7 +68,7 @@ def test_partial_failure_keeps_the_per_subreddit_placeholder_line(monkeypatch):
                 "selftext": "",
                 "source": "rss",
             }
-        ]},
+        ]}, True, us_reddit._clock.et_now()),
     )
 
     payload = us_reddit.fetch_reddit_posts(

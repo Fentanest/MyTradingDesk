@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 
 import pytest
+from us_reddit_test_support import bytes_response, patch_urlopen
 
 from service.providers.adapters import _clock, us_reddit, us_social_store, us_stocktwits
 from service.providers.panel_meta_content import extract_community_entries
+from service.scope_profiles import get_us_context_scope_profile
 
 
 def _reddit_listing(posts):
@@ -157,3 +159,82 @@ def test_lookback_overrides_from_specific_to_shared_to_default(monkeypatch):
     assert start("stocktwits") == "2026-06-08"
     assert start("reddit") == "2026-06-10"
     assert start("reddit", -1) == "2026-06-11"
+
+
+@pytest.mark.parametrize(
+    ("day", "days", "listing", "confirmed_empty"),
+    [
+        ("2026-06-11", 6, {"children": []}, True),
+        ("2026-06-11", 7, {"children": []}, False),
+        ("2026-06-10", 1, {"children": []}, False),
+        ("2026-06-11", 1, {"children": [], "after": "next"}, False),
+        ("2026-06-11", 1, {"children": [{}, {}, {}]}, False),
+    ],
+)
+def test_reddit_empty_requires_current_window_and_exhausted_week(monkeypatch, day, days, listing, confirmed_empty):
+    monkeypatch.setattr(_clock, "et_now", lambda: datetime(2026, 6, 11, 12, tzinfo=_clock.ET))
+    monkeypatch.setattr(us_reddit, "_fetch_browser_json_via_curl_cffi", lambda *args: {"data": listing})
+    result = us_reddit.fetch_reddit_posts(
+        "NVDA", subreddits=("stocks",), limit_per_sub=1, analysis_date=day, look_back_days=days,
+    )
+    expected = "<no Reddit posts found mentioning NVDA across r/stocks in " if confirmed_empty else "<Reddit unavailable"
+    assert result.startswith(expected)
+
+
+def test_rss_empty_page_and_next_link_have_different_coverage(monkeypatch):
+    monkeypatch.setattr(_clock, "et_now", lambda: datetime(2026, 6, 11, 12, tzinfo=_clock.ET))
+    feed = b'<feed xmlns="http://www.w3.org/2005/Atom">'
+    patch_urlopen(
+        monkeypatch,
+        bytes_response(feed + b"</feed>"),
+        bytes_response(feed + b'<link rel="next" href="https://example.test/next" /></feed>'),
+    )
+    options = dict(access_mode="rss", analysis_date="2026-06-11", look_back_days=1, inter_request_delay=0)
+    assert us_reddit.fetch_reddit_posts("NVDA", **options).startswith("<no Reddit posts found")
+    assert us_reddit.fetch_reddit_posts("AAPL", **options).startswith("<Reddit unavailable")
+
+
+@pytest.mark.parametrize(
+    ("day", "stamps", "confirmed_empty"),
+    [
+        ("2026-06-11", [], True),
+        ("2026-06-11", ["2026-06-09T23:59:59Z"], True),
+        ("2026-06-11", ["2026-06-12T00:00:00Z"], False),
+        ("2026-06-11", [None], False),
+        ("2026-06-10", [], False),
+    ],
+)
+def test_stocktwits_empty_requires_current_window_and_feed_coverage(monkeypatch, day, stamps, confirmed_empty):
+    monkeypatch.setattr(_clock, "et_now", lambda: datetime(2026, 6, 11, 12, tzinfo=_clock.ET))
+    monkeypatch.setattr(us_stocktwits, "fetch_stocktwits_payload", lambda *args, **kwargs: {
+        "messages": [{"id": idx, "created_at": stamp, "body": "outside"} for idx, stamp in enumerate(stamps)],
+    })
+    result = us_stocktwits.fetch_stocktwits_messages("NVDA", analysis_date=day, look_back_days=1)
+    expected = "<no StockTwits messages found for $NVDA in " if confirmed_empty else "<StockTwits unavailable"
+    assert result.startswith(expected)
+    assert "outside" not in result
+
+
+def test_empty_live_window_uses_observed_utc_day_after_et_evening_rollover(monkeypatch):
+    monkeypatch.setattr(_clock, "et_now", lambda: datetime(2026, 6, 11, 23, 30, tzinfo=_clock.ET))
+    monkeypatch.setattr(us_reddit, "_fetch_browser_json_via_curl_cffi", lambda *args: {"data": {"children": []}})
+    monkeypatch.setattr(us_stocktwits, "fetch_stocktwits_payload", lambda *args, **kwargs: {"messages": []})
+
+    for fetch in (us_reddit.fetch_reddit_posts, us_stocktwits.fetch_stocktwits_messages):
+        assert fetch("NVDA", analysis_date="2026-06-12", look_back_days=1).startswith("<no ")
+        assert "unavailable" in fetch("NVDA", analysis_date="2026-06-13", look_back_days=1)
+
+
+def test_invalid_lookback_env_uses_next_default_and_published_time_allows_spaces(monkeypatch):
+    day = datetime(2026, 6, 11, tzinfo=UTC).date()
+    monkeypatch.setenv("CONTEXT_SERVICE_SOCIAL_LOOKBACK_DAYS", "3")
+    for invalid in ("", " ", "abc", "NaN", "inf"):
+        monkeypatch.setenv("CONTEXT_SERVICE_REDDIT_LOOKBACK_DAYS", invalid)
+        monkeypatch.setenv("CONTEXT_SERVICE_US_PANEL_REDDIT_LOOK_BACK_DAYS", invalid)
+        assert us_social_store.publication_window("reddit", day, None)[0].isoformat() == "2026-06-08"
+        assert get_us_context_scope_profile("community").reddit_look_back_days == 7
+    monkeypatch.setenv("CONTEXT_SERVICE_SOCIAL_LOOKBACK_DAYS", "NaN")
+    monkeypatch.setenv("CONTEXT_SERVICE_US_PANEL_REDDIT_LOOK_BACK_DAYS", "-1")
+    assert us_social_store.publication_window("reddit", day, None)[0].isoformat() == "2026-06-04"
+    assert get_us_context_scope_profile("community").reddit_look_back_days == 0
+    assert us_social_store.parse_published_timestamp("  2026-06-11T00:00:00Z\n") == datetime(2026, 6, 11, tzinfo=UTC).timestamp()

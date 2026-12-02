@@ -28,7 +28,10 @@ def _listing():
     }
 
 
-def test_default_browser_uses_one_combined_request_and_no_redirects(monkeypatch):
+@pytest.mark.parametrize("mode", [None, "", " "])
+def test_default_browser_uses_one_combined_request_and_no_redirects(monkeypatch, mode):
+    if mode is not None:
+        monkeypatch.setenv("CONTEXT_SERVICE_REDDIT_ACCESS_MODE", mode)
     calls = []
 
     def get(url, **kwargs):
@@ -127,3 +130,46 @@ def test_official_cold_start_token_cache_secret_handling_and_hourly_budget(monke
     stored = (tmp_path / "social-history/reddit/NVDA.jsonl").read_text()
     for secret in (*credentials, token):
         assert secret not in stored + result + failed + caplog.text
+
+
+@pytest.mark.parametrize("invalid", ["", " ", "abc", "NaN", "inf", "-1"])
+def test_bad_rate_settings_keep_safe_defaults_or_clamp_negative_values(monkeypatch, invalid):
+    monkeypatch.setenv("CONTEXT_SERVICE_REDDIT_MAX_REQUESTS_PER_HOUR", invalid)
+    monkeypatch.setenv("CONTEXT_SERVICE_REDDIT_MIN_INTERVAL_SECONDS", invalid)
+    monkeypatch.setattr(us_reddit.time, "monotonic", lambda: 1000.0)
+    monkeypatch.setattr(curl_requests, "get", lambda *args, **kwargs: _response(payload=_listing()))
+
+    def fetch(symbol):
+        return us_reddit.fetch_reddit_posts(symbol, timeout=1, inter_request_delay=0)
+
+    if invalid == "-1":
+        assert "hourly Reddit rate budget exhausted" in fetch("NVDA")
+        monkeypatch.setenv("CONTEXT_SERVICE_REDDIT_MAX_REQUESTS_PER_HOUR", "2")
+        assert "sample post" in fetch("NVDA")
+        assert "sample post" in fetch("AMD")
+    else:
+        assert "sample post" in fetch("NVDA")
+        assert "minimum Reddit request interval" in fetch("AMD")
+
+
+def test_official_search_401_discards_token_and_renews_it_on_next_call(monkeypatch):
+    monkeypatch.setenv("REDDIT_CLIENT_ID", "test-client")
+    monkeypatch.setenv("REDDIT_CLIENT_SECRET", "test-secret")
+    calls = []
+    tokens = iter(("rejected-token", "renewed-token"))
+
+    def send(session, method, url, **kwargs):
+        calls.append(method)
+        if method == "POST":
+            return _response(payload={"access_token": next(tokens), "expires_in": 3600})
+        if kwargs["headers"]["Authorization"] == "Bearer rejected-token":
+            return _response(status=401)
+        assert kwargs["headers"]["Authorization"] == "Bearer renewed-token"
+        return _response(payload=_listing())
+
+    monkeypatch.setattr(requests.Session, "request", send)
+    options = dict(access_mode="official", inter_request_delay=0)
+    assert "HTTP 401" in us_reddit.fetch_reddit_posts("NVDA", **options)
+    assert calls == ["POST", "GET"]
+    assert "sample post" in us_reddit.fetch_reddit_posts("NVDA", **options)
+    assert calls == ["POST", "GET", "POST", "GET"]

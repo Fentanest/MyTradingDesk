@@ -15,6 +15,7 @@ import time
 import xml.etree.ElementTree as ET
 from collections import deque
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -24,6 +25,7 @@ from urllib.request import Request, urlopen
 
 import requests
 
+from ...scope_profiles import parse_nonnegative_int
 from . import _clock, us_social_store
 from .us_symbols import crypto_base
 
@@ -44,6 +46,7 @@ _ATOM_NS = {"atom": "http://www.w3.org/2005/Atom"}
 _RETRY_AFTER_CAP_SECONDS = 30.0
 _DEFAULT_BACKOFF_SECONDS = 5.0
 _BODY_EXCERPT_LIMIT = 240
+_REDDIT_SEARCH_WINDOW = timedelta(days=7)
 
 DEFAULT_SUBREDDITS = ("wallstreetbets", "stocks", "investing")
 
@@ -162,7 +165,28 @@ def _entry_to_post(entry: ET.Element) -> dict:
 
 _CACHE_TTL_SECONDS = 1200.0
 _EMPTY_CACHE_TTL_SECONDS = 120.0
-_combined_cache: dict[tuple, tuple[float, dict[str, list[dict]]]] = {}
+
+
+@dataclass(frozen=True)
+class _SearchPage:
+    posts: dict[str, list[dict]]
+    exhausted: bool
+    observed_at: datetime
+
+    def covers(self, day: date, lower: float) -> bool:
+        return (
+            self.exhausted
+            and self.observed_at.date() >= day
+            and (self.observed_at - _REDDIT_SEARCH_WINDOW).timestamp() <= lower
+            and all(
+                post["created_utc"] is not None
+                for posts in self.posts.values()
+                for post in posts
+            )
+        )
+
+
+_combined_cache: dict[tuple, tuple[float, _SearchPage]] = {}
 _combined_lock = threading.Lock()
 _request_times: deque[float] = deque()
 _last_search_at: float | None = None
@@ -172,8 +196,12 @@ _official_token: tuple[str, str, float] | None = None
 
 
 class _RedditFetchError(ValueError):
-    def __init__(self, reason: str, *, blocked: bool = False, retry_after: str | None = None):
+    def __init__(
+        self, reason: str, *, status: int | None = None, blocked: bool = False,
+        retry_after: str | None = None,
+    ):
         super().__init__(reason)
+        self.status = status
         self.blocked = blocked
         self.retry_after = retry_after
 
@@ -182,6 +210,7 @@ def _response_error(status: int, retry_after: str | None) -> _RedditFetchError:
     classification = {403: " (request blocked)", 429: " (rate limited)"}.get(status, "")
     return _RedditFetchError(
         f"HTTP {status}{classification}",
+        status=status,
         blocked=status in (403, 429),
         retry_after=retry_after,
     )
@@ -211,7 +240,7 @@ def _reddit_request(
     now = time.monotonic()
     if now < _cooldown_until:
         raise _RedditFetchError(f"{_cooldown_reason} (cooldown active)")
-    hour_limit = max(0, int(os.getenv("CONTEXT_SERVICE_REDDIT_MAX_REQUESTS_PER_HOUR", "30")))
+    hour_limit = parse_nonnegative_int(os.getenv("CONTEXT_SERVICE_REDDIT_MAX_REQUESTS_PER_HOUR"), 30)
     while _request_times and now - _request_times[0] >= 3600:
         _request_times.popleft()
     if len(_request_times) >= hour_limit:
@@ -237,9 +266,9 @@ def _reddit_request(
 
 
 def _fetch_combined_rss(
-    ticker: str, subs: tuple[str, ...], limit_per_sub: int, timeout: float
-) -> dict[str, list[dict]]:
-    qs = _search_qs(ticker, min(100, limit_per_sub * len(subs) * 3))
+    ticker: str, subs: tuple[str, ...], page_limit: int, timeout: float
+) -> _SearchPage:
+    qs = _search_qs(ticker, page_limit)
     url = _RSS.format(sub=quote("+".join(subs), safe="+"), qs=qs)
     try:
         with urlopen(Request(url, headers={"User-Agent": _UA}), timeout=timeout) as response:
@@ -261,13 +290,15 @@ def _fetch_combined_rss(
 
     wanted = {sub.lower(): sub for sub in subs}
     grouped: dict[str, list[dict]] = {sub: [] for sub in subs}
-    for entry in root.findall("atom:entry", _ATOM_NS):
+    entries = root.findall("atom:entry", _ATOM_NS)
+    for entry in entries:
         category = entry.find("atom:category", _ATOM_NS)
         term = category.get("term", "") if category is not None else ""
         sub = wanted.get(term.strip().lower())
         if sub:
             grouped[sub].append(_entry_to_post(entry))
-    return grouped
+    exhausted = len(entries) < page_limit and root.find("atom:link[@rel='next']", _ATOM_NS) is None
+    return _SearchPage(grouped, exhausted, _clock.et_now().astimezone(UTC))
 
 
 def _json_response(response: Any) -> dict:
@@ -342,7 +373,7 @@ def _official_access_token(
     return token
 
 
-def _group_json_posts(payload: dict, subs: tuple[str, ...], mode: str) -> dict[str, list[dict]]:
+def _group_json_posts(payload: dict, subs: tuple[str, ...], mode: str, page_limit: int) -> _SearchPage:
     data = payload.get("data")
     children = data.get("children") if isinstance(data, dict) else None
     if not isinstance(children, list):
@@ -367,12 +398,23 @@ def _group_json_posts(payload: dict, subs: tuple[str, ...], mode: str) -> dict[s
             "num_comments": post["num_comments"] if type(post.get("num_comments")) is int else None,
             "collection_mode": mode,
         })
-    return grouped
+    exhausted = len(children) < page_limit and not data.get("after")
+    return _SearchPage(grouped, exhausted, _clock.et_now().astimezone(UTC))
+
+
+def _minimum_search_interval(delay: float) -> float:
+    default = 15.0
+    try:
+        configured = float(os.getenv("CONTEXT_SERVICE_REDDIT_MIN_INTERVAL_SECONDS", ""))
+    except ValueError:
+        configured = default
+    return max(0.0, delay, configured if math.isfinite(configured) else default)
 
 
 def _fetch_live(
     symbol: str, subs: tuple[str, ...], limit: int, timeout: float, delay: float, mode: str
-) -> dict[str, list[dict]]:
+) -> _SearchPage:
+    global _official_token
     credentials = None
     identity = ""
     if mode == "official":
@@ -390,41 +432,47 @@ def _fetch_live(
     try:
         cached = _combined_cache.get(key)
         if cached:
-            cached_at, grouped = cached
-            ttl = _CACHE_TTL_SECONDS if any(grouped.values()) else _EMPTY_CACHE_TTL_SECONDS
+            cached_at, page = cached
+            ttl = _CACHE_TTL_SECONDS if any(page.posts.values()) else _EMPTY_CACHE_TTL_SECONDS
             if time.monotonic() - cached_at < ttl:
-                return grouped
+                return page
 
-        interval = max(delay, float(os.getenv("CONTEXT_SERVICE_REDDIT_MIN_INTERVAL_SECONDS", "15.0")))
+        interval = _minimum_search_interval(delay)
+        page_limit = min(100, limit * len(subs) * 3)
         if mode == "rss":
-            grouped = _reddit_request(
-                lambda seconds: _fetch_combined_rss(symbol, subs, limit, seconds), timeout, interval,
+            page = _reddit_request(
+                lambda seconds: _fetch_combined_rss(symbol, subs, page_limit, seconds), timeout, interval,
             )
         else:
-            qs = _search_qs(symbol, min(100, limit * len(subs) * 3), raw_json=True)
+            qs = _search_qs(symbol, page_limit, raw_json=True)
             combined_subs = quote("+".join(subs), safe="+")
             if credentials:
                 token = _official_access_token(credentials, identity, timeout, interval)
                 url = _OAUTH_SEARCH.format(sub=combined_subs, qs=qs)
-                payload = _reddit_request(
-                    lambda seconds: _official_json(
-                        "GET", url, seconds, headers={
-                            "Authorization": f"Bearer {token}",
-                            "User-Agent": credentials[2],
-                        },
-                    ),
-                    timeout, interval,
-                )
+                try:
+                    payload = _reddit_request(
+                        lambda seconds: _official_json(
+                            "GET", url, seconds, headers={
+                                "Authorization": f"Bearer {token}",
+                                "User-Agent": credentials[2],
+                            },
+                        ),
+                        timeout, interval,
+                    )
+                except _RedditFetchError as exc:
+                    if exc.status == 401:
+                        _official_token = None
+                    raise
             else:
                 url = _API.format(sub=combined_subs, qs=qs)
                 payload = _reddit_request(
                     lambda seconds: _fetch_browser_json_via_curl_cffi(url, seconds), timeout, interval,
                 )
-            grouped = _group_json_posts(payload, subs, mode)
-        _combined_cache[key] = (time.monotonic(), grouped)
+            page = _group_json_posts(payload, subs, mode, page_limit)
+        _combined_cache[key] = (time.monotonic(), page)
         while len(_combined_cache) > 256:
             _combined_cache.pop(next(iter(_combined_cache)))
-        return grouped
+        return page
     finally:
         _combined_lock.release()
 
@@ -496,7 +544,8 @@ def _fetch_subreddit(
     """
     subs = DEFAULT_SUBREDDITS if sub in DEFAULT_SUBREDDITS else (sub,)
     try:
-        return _fetch_live(ticker, tuple(subs), limit, timeout, 0.0, "rss").get(sub, [])[:limit]
+        page = _fetch_live(ticker, tuple(subs), limit, timeout, 0.0, "rss")
+        return page.posts.get(sub, [])[:limit]
     except _RedditFetchError:
         return []
 
@@ -513,7 +562,9 @@ def fetch_reddit_posts(
     access_mode: str | None = None,
 ) -> str:
     symbol = (crypto_base(ticker) or ticker).upper().strip()
-    mode = access_mode if access_mode is not None else os.getenv("CONTEXT_SERVICE_REDDIT_ACCESS_MODE", "browser")
+    mode = access_mode
+    if mode is None:
+        mode = os.getenv("CONTEXT_SERVICE_REDDIT_ACCESS_MODE", "").strip() or "browser"
     mode = mode.strip().lower()
     if mode not in {"browser", "official", "rss"}:
         return f"<Reddit unavailable for {symbol}: invalid Reddit access mode>"
@@ -521,24 +572,24 @@ def fetch_reddit_posts(
     subs = tuple(subreddits)
     day = date.fromisoformat(analysis_date) if isinstance(analysis_date, str) else analysis_date
     today = _clock.et_now().date()
-    grouped: dict[str, list[dict]] = {}
+    page = None
     live_error = None
     if subs and (day is None or day >= today - timedelta(days=us_social_store.DEFAULT_SOCIAL_LOOKBACK_DAYS)):
         try:
-            grouped = _fetch_live(symbol, subs, limit_per_sub, timeout, inter_request_delay, mode)
+            page = _fetch_live(symbol, subs, limit_per_sub, timeout, inter_request_delay, mode)
         except _RedditFetchError as exc:
             live_error = str(exc)
         else:
             us_social_store.append_records("reddit", symbol, [
                 {**post, "subreddit": sub.lower(), "collection_mode": mode}
-                for sub, posts in grouped.items()
+                for sub, posts in page.posts.items()
                 for post in posts
             ])
 
     if day is None:
         if live_error:
             return f"<Reddit unavailable for {symbol}: {live_error}>"
-        return _render_posts(symbol, subs, grouped, limit_per_sub, "the past 7 days")
+        return _render_posts(symbol, subs, page.posts if page else {}, limit_per_sub, "the past 7 days")
 
     start, lower, upper = us_social_store.publication_window("reddit", day, look_back_days)
     window = f"{start} through {day} UTC"
@@ -550,6 +601,8 @@ def fetch_reddit_posts(
         if sub:
             grouped[sub].append(post)
     if not any(grouped.values()):
+        if day >= today and page is not None and page.covers(day, lower):
+            return _render_posts(symbol, subs, grouped, limit_per_sub, window)
         reason = live_error or "no observations stored for this window"
         return f"<Reddit unavailable for {symbol}: {reason} ({window})>"
 

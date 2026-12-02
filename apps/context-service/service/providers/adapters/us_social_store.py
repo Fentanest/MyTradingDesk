@@ -13,6 +13,7 @@ from typing import Literal
 from urllib.parse import quote
 
 from ...config import get_settings
+from ...scope_profiles import parse_nonnegative_int
 
 DEFAULT_SOCIAL_LOOKBACK_DAYS = 7
 type SocialSource = Literal["reddit", "stocktwits"]
@@ -24,7 +25,7 @@ def parse_published_timestamp(value: object) -> float | None:
     if not isinstance(value, str):
         return None
     try:
-        parsed = datetime.fromisoformat(value)
+        parsed = datetime.fromisoformat(value.strip())
         return parsed.timestamp() if parsed.tzinfo is not None else None
     except (ValueError, OverflowError, OSError):
         return None
@@ -48,10 +49,11 @@ def publication_window(
     source: SocialSource, analysis_date: date, look_back_days: int | None
 ) -> tuple[date, float, float]:
     if look_back_days is None:
-        look_back_days = (
-            os.getenv(f"CONTEXT_SERVICE_{source.upper()}_LOOKBACK_DAYS")
-            or os.getenv("CONTEXT_SERVICE_SOCIAL_LOOKBACK_DAYS")
-            or DEFAULT_SOCIAL_LOOKBACK_DAYS
+        shared_days = parse_nonnegative_int(
+            os.getenv("CONTEXT_SERVICE_SOCIAL_LOOKBACK_DAYS"), DEFAULT_SOCIAL_LOOKBACK_DAYS,
+        )
+        look_back_days = parse_nonnegative_int(
+            os.getenv(f"CONTEXT_SERVICE_{source.upper()}_LOOKBACK_DAYS"), shared_days,
         )
     start = date.fromordinal(max(1, analysis_date.toordinal() - max(0, int(look_back_days))))
     lower = datetime.combine(start, time.min, UTC).timestamp()
