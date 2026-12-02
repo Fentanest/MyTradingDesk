@@ -1,4 +1,3 @@
-export const DEFAULT_API_BASE = "http://127.0.0.1:2997";
 export const TRADE_MODE_STORAGE_KEY = "kis-auth-mode";
 export const USER_ID_STORAGE_KEY = "kis-auth-user-id";
 
@@ -114,9 +113,9 @@ function inferBrowserApiBase(): string {
   return "";
 }
 
-export function inferApiBase(apiBase: string): string {
+export function inferApiBase(apiBase: string, defaultPort: number): string {
   if (apiBase) return normalizeApiBase(apiBase);
-  if (typeof window === "undefined") return DEFAULT_API_BASE;
+  if (typeof window === "undefined") return `http://127.0.0.1:${defaultPort}`;
   return inferBrowserApiBase();
 }
 
@@ -130,18 +129,16 @@ export function resolveApiUrl(apiBase: string, path: string): string {
   return `${inferBrowserApiBase()}${path}`;
 }
 
-export function inferWsBase(apiBase: string): string {
+export function inferWsBase(apiBase: string, defaultPort: number): string {
   if (apiBase) return normalizeApiBase(apiBase).replace(/^http/, "ws");
-  if (typeof window === "undefined") return "ws://127.0.0.1:2997";
+  if (typeof window === "undefined") return `ws://127.0.0.1:${defaultPort}`;
 
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  // 단일 포트 게이트웨이 뒤에서는 2997 이 호스트에 열려 있지 않다. 같은
-  // origin(`/api/realtime`)으로 붙어야 하고, nginx 가 업그레이드를 넘긴다.
-  // 게이트웨이를 안 거치는 개발 실행은 종전대로 2997 직결이다.
+  // 단일 포트 게이트웨이는 같은 origin의 `/api/realtime` 업그레이드를 넘긴다.
   if (process.env.NEXT_PUBLIC_SAME_ORIGIN_WS === "1") {
     return `${protocol}//${window.location.host}`;
   }
-  return `${protocol}//${window.location.hostname}:2997`;
+  return `${protocol}//${window.location.hostname}:${defaultPort}`;
 }
 
 export function getStoredValue(key: string): string | null {
@@ -186,14 +183,14 @@ export function mergeJsonHeaders(
 
 export async function extractErrorMessage(
   response: Response,
-  fallbackPrefix = "요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+  fallbackMessage: string,
 ): Promise<string> {
   const raw = await response.text().catch(() => "");
-  if (!raw) return fallbackPrefix;
+  if (!raw) return fallbackMessage;
 
   try {
     const parsed = normalizeApiErrorPayload(JSON.parse(raw));
-    return apiErrorMessage(parsed, raw, fallbackPrefix);
+    return apiErrorMessage(parsed, raw, fallbackMessage);
   } catch {
     return raw;
   }
@@ -202,10 +199,10 @@ export async function extractErrorMessage(
 export async function parseJsonResponse<T>(
   response: Response,
   {
-    fallbackPrefix = "요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+    fallbackMessage = response.statusText || String(response.status),
     useApiHttpError = false,
   }: {
-    fallbackPrefix?: string;
+    fallbackMessage?: string;
     useApiHttpError?: boolean;
   } = {},
 ): Promise<T> {
@@ -222,7 +219,7 @@ export async function parseJsonResponse<T>(
     const message = apiErrorMessage(
       parsed,
       raw,
-      fallbackPrefix,
+      fallbackMessage,
     );
     if (useApiHttpError) {
       throw new ApiHttpError(response.status, message, parsed);
