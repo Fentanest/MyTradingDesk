@@ -52,10 +52,13 @@ export function brokerStopProtectionView(
   }
   const reason = state.reason;
   if (reason && (reason === "remaining_quantity_unverified" || reason === "awaiting_exit_settlement" || reason.startsWith("reattach_"))) {
+    const protection = state.phase === "Gap" && (
+      reason === "reattach_rejected" || reason === "reattach_failed" || reason === "reattach_session_unavailable"
+    ) ? "감시형 손절 유지" : "보호 없음 · 확인 대기";
     return {
       kind: "gap",
       label: "손절 미부착",
-      detail: `${reasonText(reason)} · ${prices}`,
+      detail: `${reasonText(reason)} · ${protection} · ${prices}`,
       diagnostic: reason,
     };
   }

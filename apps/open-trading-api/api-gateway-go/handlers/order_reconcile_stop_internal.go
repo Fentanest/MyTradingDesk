@@ -332,6 +332,7 @@ type stopObservation struct {
 	ResolvedAttemptID  string             `json:"resolved_attempt_id,omitempty"`
 	ResolvedReason     string             `json:"resolved_reason,omitempty"`
 	ReceiptOperationID string             `json:"receipt_operation_id,omitempty"`
+	Attempted          bool               `json:"attempted"`
 	Receipt            json.RawMessage    `json:"receipt,omitempty"`
 }
 
@@ -496,7 +497,8 @@ func assembleStopObservation(contract reconcile.Contract, scope stopScope, recor
 		ObservedScope: evidence.Scope, ReadOK: evidence.Complete, Complete: evidence.Complete,
 		Identity: "order_number", Operation: "stop_new"}
 	result := stopObservation{TradingDate: scope.TradingDate, Symbol: scope.Symbol,
-		Venue: evidence.QueryVenue, ReceiptOperationID: cmd.OperationID, Receipt: record.Receipt, ChildrenComplete: evidence.Complete}
+		Venue: evidence.QueryVenue, ReceiptOperationID: cmd.OperationID, Attempted: record.Attempted,
+		Receipt: record.Receipt, ChildrenComplete: evidence.Complete}
 	receipt := stopReceiptDecision(record.Receipt)
 	target := receipt.OrderID
 	if target == "" && record.Attempted && receipt.Outcome == orderguard.ResponseUnknown && receipt.IdentifierValid {
@@ -964,10 +966,9 @@ func (s stopLedger) observe(c *fiber.Ctx, d *Deps, contract reconcile.Contract, 
 		}
 	}
 	err = s.change(request.OperationID, func(current *stopRecord) error {
-		// A receipt may have arrived while this history request was in flight.
-		// Return the current receipt, but never retroactively use a new ACK
-		// to attest quantities from an earlier snapshot.
-		if string(current.Receipt) != string(record.Receipt) || current.RestoreID != record.RestoreID ||
+		// Reject any observation built before a concurrent send claim or receipt.
+		if current.Attempted != record.Attempted ||
+			string(current.Receipt) != string(record.Receipt) || current.RestoreID != record.RestoreID ||
 			(current.Observation == nil) != (record.Observation == nil) ||
 			(current.Observation != nil && current.Observation.EvidenceRef != record.Observation.EvidenceRef) {
 			return errors.New("stop reconciliation input changed during query")

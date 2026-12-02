@@ -1,11 +1,14 @@
 package handlers
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
 	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
+	"github.com/gofiber/fiber/v2"
+	"github.com/valyala/fasthttp"
 )
 
 func TestBrokerStopContract(t *testing.T) {
@@ -74,9 +77,56 @@ func TestStopReattachmentRegistrationRetainsOriginalVenueAndPrices(t *testing.T)
 	if err := ledger.register(cmd, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := ledger.claimAttempt(cmd.OperationID, cmd.Scope, now); err != nil {
+	contract, err := readStopContract()
+	if err != nil {
 		t.Fatal(err)
 	}
+	scope, err := parseStopScope(cmd.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := fiber.New()
+	ctx := app.AcquireCtx(&fasthttp.RequestCtx{})
+	defer app.ReleaseCtx(ctx)
+	deps := &Deps{}
+	checkObservation := func(want bool) {
+		t.Helper()
+		observation, err := ledger.observe(ctx, deps, contract, scope, cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(observation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wire struct {
+			Attempted *bool `json:"attempted"`
+		}
+		if err := json.Unmarshal(raw, &wire); err != nil || wire.Attempted == nil || *wire.Attempted != want ||
+			observation.ReceiptOperationID != cmd.OperationID || len(observation.Receipt) != 0 ||
+			observation.OrderNo != "" || observation.Input.Operation != "stop_new" {
+			t.Fatalf("wanted attempted=%t, got %s (%v)", want, raw, err)
+		}
+	}
+	checkObservation(false)
+
+	// Claim during observation assembly, after observe has read the ledger.
+	// No broker client is configured, so the history query stays offline.
+	var claimed bool
+	deps.OrderAuthority = &OrderAuthority{Now: func() time.Time {
+		if !claimed {
+			claimed = true
+			if err := ledger.claimAttempt(cmd.OperationID, cmd.Scope, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return now
+	}}
+	if _, err := ledger.observe(ctx, deps, contract, scope, cmd); err == nil ||
+		err.Error() != "stop reconciliation input changed during query" {
+		t.Fatalf("stale unattempted observation was not rejected: %v", err)
+	}
+	checkObservation(true)
 	if ledger.claimAttempt(cmd.OperationID, cmd.Scope, now) == nil {
 		t.Fatal("duplicate reattachment egress accepted")
 	}

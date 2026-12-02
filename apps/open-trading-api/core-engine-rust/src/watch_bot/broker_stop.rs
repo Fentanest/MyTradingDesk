@@ -73,6 +73,14 @@ pub struct ReattachIntent {
     trading_date: String,
     created_at: String,
     quantity: u64,
+    #[serde(default)]
+    input_valid_until_utc: i64,
+}
+
+fn allows_soft_stop_fallback(reason: Option<&str>) -> bool {
+    matches!(reason, Some(
+        "reattach_rejected" | "reattach_failed" | "reattach_session_unavailable"
+    ))
 }
 
 impl State {
@@ -91,10 +99,7 @@ impl State {
     }
 
     fn definitive_reattach_failure(&self) -> bool {
-        self.phase == Phase::Gap
-            && matches!(self.reason.as_deref(), Some(
-                "reattach_rejected" | "reattach_failed" | "reattach_session_unavailable"
-            ))
+        self.phase == Phase::Gap && allows_soft_stop_fallback(self.reason.as_deref())
     }
 
     pub(in crate::watch_bot) fn permit(&self, observation: &Observation) -> Option<Permit> {
@@ -211,6 +216,8 @@ pub(in crate::watch_bot) struct Observation {
     pub resolved_attempt_id: Option<String>,
     pub resolved_reason: Option<String>,
     pub receipt_operation_id: Option<String>,
+    #[serde(default)]
+    pub attempted: Option<bool>,
     pub receipt: Option<Value>,
 }
 
@@ -452,9 +459,9 @@ impl Cycle<'_> {
         let Some(mut state) = row.broker_stop_protection.clone().filter(State::blocks_new_intents) else {
             return Ok(());
         };
-        if let Some(attempt) = state.reattach.clone() {
+        if state.reattach.is_some() {
             if state.reason.as_deref() == Some("reattach_unconfirmed") {
-                return self.recover_reattach(manager, job, revision, row, state, attempt).await;
+                return self.recover_reattach(manager, job, revision, row, state, allow_restore).await;
             }
             return Ok(());
         }
@@ -715,12 +722,13 @@ impl Cycle<'_> {
             state.waiting_for_session = true;
             return self.save_reattach_gap(manager, job, revision, row, state, "reattach_waiting_for_session").await;
         };
-        let command = serde_json::json!({
-            "operation_id": id, "scope": scope, "symbol": row.code, "trading_date": date,
-            "purpose": "decision_input", "side": "SELL", "order_type": "limit",
-            "reattach_of": exit, "input_valid_until_utc": end, "venue": state.stop.venue,
-            "quantity": quantity, "trigger_price": state.stop.trigger_price, "limit_price": state.stop.limit_price,
-        });
+        let attempt = ReattachIntent {
+            trading_date: date,
+            created_at: super::super::order_candle_guard::now().to_rfc3339(),
+            quantity,
+            input_valid_until_utc: end,
+        };
+        let command = reattach_command(exit, &id, &scope, &row.code, &state.stop, &attempt);
         state.waiting_for_session = false;
         if let Err(error) = self.register(&command, &id, &scope).await {
             tracing::warn!(symbol = %row.code, %error, "watch-bot stop reattachment registration failed");
@@ -728,18 +736,26 @@ impl Cycle<'_> {
         }
 
         // The workspace owns the attempt before the transport can claim it.
-        // On restart an unknown result is only reconciled, never resent.
-        state.reattach = Some(ReattachIntent {
-            trading_date: date,
-            created_at: super::super::order_candle_guard::now().to_rfc3339(),
-            quantity,
-        });
+        state.reattach = Some(attempt);
         state.phase = Phase::Gap;
         state.reason = Some("reattach_unconfirmed".into());
         row.broker_stop_protection = Some(state.clone());
         row.last_order_status = Some("broker_stop_protection_gap".into());
-        row.last_order_message = Some("손절 미부착 · 재부착 접수 확인 중".into());
+        row.last_order_message = Some(reattach_gap_message("reattach_unconfirmed"));
         self.save(manager, job, revision, row).await?;
+        self.send_reattach(manager, job, revision, row, state, (id, command)).await
+    }
+
+    async fn send_reattach(
+        &self,
+        manager: &WatchBotManager,
+        job: &mut WatchBotPersistedJob,
+        revision: &mut u64,
+        row: &mut WatchBotStockRuntime,
+        mut state: State,
+        (id, command): (String, Value),
+    ) -> Result<(), String> {
+        let quantity = state.reattach.as_ref().ok_or("재부착 의도 미확인")?.quantity;
         match super::super::evaluation::send_registered_broker_stop(self, command).await {
             Ok((order, org)) => {
                 if let Err(error) = self.activate_stop(job, row, &mut state, (id, quantity), (&order, &org)) {
@@ -789,8 +805,9 @@ impl Cycle<'_> {
         revision: &mut u64,
         row: &mut WatchBotStockRuntime,
         mut state: State,
-        attempt: ReattachIntent,
+        allow_restore: bool,
     ) -> Result<(), String> {
+        let attempt = state.reattach.as_ref().ok_or("재부착 의도 미확인")?;
         let exit = state.exit_attempt_id.as_deref().ok_or("재부착 매도 의도 미확인")?;
         let id = format!("{exit}:reattach");
         let scope = self.gateway.scope(&row.code, &attempt.trading_date);
@@ -810,21 +827,50 @@ impl Cycle<'_> {
             && (self.gateway.provider != "kis" || observation.kis_exchange.as_ref()
                 .is_some_and(|proof| venue_proven(&state.stop.venue, proof)))
         {
-            self.activate_stop(job, row, &mut state, (id, attempt.quantity),
+            let quantity = attempt.quantity;
+            self.activate_stop(job, row, &mut state, (id, quantity),
                 (&observation.order_no, &observation.organization_no))?;
             finish_reattach(job, row, state);
             self.save(manager, job, revision, row).await?;
             self.reconcile_resting(manager, job, revision, row).await?;
             // Evaluation rebuilds the runtime rows from the owned checkpoint.
             ownership::sync_job_runtime(job, &self.gateway.state.data_root);
-        } else if observation.receipt_operation_id.as_deref() == Some(&id) {
+            return Ok(());
+        }
+        if observation.receipt_operation_id.as_deref() == Some(&id) {
             if let Some(receipt) = observation.receipt {
                 let reason = reattach_failure(&receipt.to_string());
-                if reason != "reattach_unconfirmed" {
+                if allows_soft_stop_fallback(Some(reason)) {
                     self.save_reattach_gap(manager, job, revision, row, state, reason).await?;
                     ownership::sync_job_runtime(job, &self.gateway.state.data_root);
+                    return Ok(());
                 }
+            } else if observation.attempted == Some(false)
+                && observation.order_no.is_empty()
+                && observation.input.operation == "stop_new"
+            {
+                // The gateway fsyncs its one-shot claim before broker egress.
+                // Only an explicit unclaimed record can resume the saved command.
+                let session_open = self.date() == attempt.trading_date && observation.session_open;
+                let valid = attempt.input_valid_until_utc > super::super::order_candle_guard::now().timestamp();
+                let owned = ownership::owned_quantity_for_symbol(job, &row.code, self.money);
+                if allow_restore && session_open && valid && owned == attempt.quantity
+                    && super::super::protect_ledger::mismatch(job, &row.code).is_none()
+                {
+                    let command = reattach_command(exit, &id, &scope, &row.code, &state.stop, attempt);
+                    self.send_reattach(manager, job, revision, row, state, (id, command)).await?;
+                } else {
+                    let reason = if session_open { "reattach_failed" } else { "reattach_session_unavailable" };
+                    self.save_reattach_gap(manager, job, revision, row, state, reason).await?;
+                }
+                ownership::sync_job_runtime(job, &self.gateway.state.data_root);
+                return Ok(());
             }
+        }
+        let message = reattach_gap_message("reattach_unconfirmed");
+        if row.last_order_message.as_deref() != Some(&message) {
+            event_reattach_gap(job, row, "reattach_unconfirmed");
+            self.save(manager, job, revision, row).await?;
         }
         Ok(())
     }
@@ -1293,16 +1339,35 @@ fn reattach_failure(error: &str) -> &'static str {
     }
 }
 
-fn event_reattach_gap(job: &mut WatchBotPersistedJob, row: &mut WatchBotStockRuntime, reason: &str) {
+fn reattach_command(exit: &str, id: &str, scope: &str, symbol: &str, stop: &Stop, attempt: &ReattachIntent) -> Value {
+    serde_json::json!({
+        "operation_id": id, "scope": scope, "symbol": symbol, "trading_date": attempt.trading_date,
+        "purpose": "decision_input", "side": "SELL", "order_type": "limit",
+        "reattach_of": exit, "input_valid_until_utc": attempt.input_valid_until_utc, "venue": stop.venue,
+        "quantity": attempt.quantity, "trigger_price": stop.trigger_price, "limit_price": stop.limit_price,
+    })
+}
+
+fn reattach_gap_message(reason: &str) -> String {
     let detail = match reason {
         "remaining_quantity_unverified" => "남은 보유 수량 미확인",
-        "reattach_waiting_for_session" | "reattach_session_unavailable" => "주문 세션 확인 대기",
+        "reattach_waiting_for_session" => "주문 세션 확인 대기",
+        "reattach_session_unavailable" => "주문 세션 사용 불가",
         "reattach_deferred" => "재부착 실행 보류",
         "reattach_rejected" => "재부착 주문 거절",
         "reattach_unconfirmed" => "재부착 접수 미확인",
         _ => "재부착 실패",
     };
-    let message = format!("손절 미부착 · {detail} · 감시형 손절 유지");
+    let protection = if allows_soft_stop_fallback(Some(reason)) {
+        "감시형 손절 유지"
+    } else {
+        "보호 없음(확인 대기)"
+    };
+    format!("손절 미부착 · {detail} · {protection}")
+}
+
+fn event_reattach_gap(job: &mut WatchBotPersistedJob, row: &mut WatchBotStockRuntime, reason: &str) {
+    let message = reattach_gap_message(reason);
     row.last_order_status = Some("broker_stop_protection_gap".into());
     row.last_order_message = Some(message.clone());
     push_event(&mut job.events, new_event("risk", "warning", Some(&row.code), Some(&row.name),
