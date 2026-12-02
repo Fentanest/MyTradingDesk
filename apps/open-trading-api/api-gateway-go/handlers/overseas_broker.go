@@ -317,9 +317,16 @@ func prepareOverseasCall(c *fiber.Ctx, provider, operation string, raw map[strin
 		if (isModify || isCancel) && original == "" {
 			return overseasPreparedCall{}, fmt.Errorf("ORGN_ODNO is required")
 		}
-		orderQty := int64(overseasLooseFloat(qty))
-		if isModify { // COSAT00311 official field guide requires 0.
-			orderQty = 0
+		var orderQty int64 // COSAT00311 official field guide requires 0.
+		if !isModify {
+			parsed := overseasLooseFloat(qty)
+			orderQty = int64(parsed)
+			if orderQty <= 0 {
+				return overseasPreparedCall{}, fmt.Errorf("ORD_QTY must be greater than 0")
+			}
+			if float64(orderQty) != parsed {
+				return overseasPreparedCall{}, fmt.Errorf("ORD_QTY must be a positive whole number")
+			}
 		}
 		body := map[string]any{block: map[string]any{
 			"RecCnt": 1, "OrdPtnCode": ordPattern, "OrgOrdNo": original,
@@ -440,7 +447,7 @@ func handleOverseasBrokerAccount(c *fiber.Ctx, d *Deps, broker AccountBroker, op
 				status = e.Code
 				switch status {
 				case fiber.StatusBadRequest:
-					message = "조회 기간 확인"
+					message = e.Message
 				case fiber.StatusUnprocessableEntity:
 					message = "조회 기간을 줄여 주세요"
 				}
@@ -702,27 +709,46 @@ func overseasOrders(c *fiber.Ctx, d *Deps, provider, profile string, pending boo
 		if provider == "ls" && (d.LS == nil || !d.LS.Available(profile)) {
 			return nil, fmt.Errorf("ls credentials not configured")
 		}
-		market := ""
+		markets := []string{""}
 		if provider == "ls" {
-			market, err = lsOverseasMarket(c.Query("OVRS_EXCG_CD"))
-			if err != nil {
-				market = "82"
+			exchange := strings.ToUpper(strings.TrimSpace(c.Query("OVRS_EXCG_CD")))
+			switch exchange {
+			case "", "%", "ALL":
+				markets = []string{"82", "81"}
+			default:
+				market, exchangeErr := lsOverseasMarket(exchange)
+				if exchangeErr != nil {
+					return nil, fiber.NewError(fiber.StatusBadRequest, "조회 거래소 확인")
+				}
+				markets = []string{market}
 			}
 			if dates[0] == "" {
 				dates[0] = usTradeDate()
 			}
 		}
-		calls := 0
+		const maxCalls = 10
+		if len(dates)*len(markets) > maxCalls {
+			return nil, fiber.NewError(fiber.StatusUnprocessableEntity, "조회 기간을 줄여 주세요")
+		}
+		type ledgerScope struct{ date, market string }
+		scopes := make([]ledgerScope, 0, len(dates)*len(markets))
 		for _, date := range dates {
+			for _, market := range markets {
+				scopes = append(scopes, ledgerScope{date, market})
+			}
+		}
+		calls := 0
+		seenLSOrders := map[[3]string]bool{}
+		for _, scope := range scopes {
+			date, market := scope.date, scope.market
 			cursor := ""
 			seen := map[string]bool{}
 			for {
 				if err := ctx.Err(); err != nil {
 					return nil, err
 				}
-				// Request-wide bound, including the one rate retry per page:
-				// eight days plus at most two extra pages/retries.
-				if calls >= 10 {
+				// Request-wide bound across dates, markets, pages and rate retries.
+				if calls >= maxCalls {
 					return nil, fiber.NewError(fiber.StatusUnprocessableEntity, "조회 기간을 줄여 주세요")
 				}
 				calls++
@@ -750,7 +776,7 @@ func overseasOrders(c *fiber.Ctx, d *Deps, provider, profile string, pending boo
 					// These two read TRs are outside the client's read-retry
 					// allowlist. Reuse its registered cooldown, same date/cursor,
 					// and retry once within this request's total call/time budget.
-					if code := mapString(response, "return_code"); callErr != nil && calls < 10 &&
+					if code := mapString(response, "return_code"); callErr != nil && calls < maxCalls &&
 						(code == "1700" || code == "1701" || code == "1702") {
 						calls++
 						_, response, continuation, callErr = d.Kiwoom.CallWithContinuation(ctx, profile, "/api/us/acnt", apiID, body, cursor)
@@ -829,7 +855,25 @@ func overseasOrders(c *fiber.Ctx, d *Deps, provider, profile string, pending boo
 								continue
 							}
 						}
-						mapped = append(mapped, kisOrderRow(date, mapString(row, "OrdNo"), mapString(row, "OrgOrdNo"), mapString(row, "ShtnIsuNo", "IsuNo"), mapString(row, "JpnMktHanglIsuNm"), mapString(row, "OrdPtnCode", "OrdPtnNm"), mapString(row, "OrdQty"), mapString(row, "ExecQty"), mapString(row, "UnercQty"), mapString(row, "OvrsOrdPrc"), mapString(row, "OvrsExecPrc"), mapString(row, "OrdTime"), mapString(row, "OrdTrxPtnNm"), mapString(row, "MktNm"), mapString(row, "CrcyCode"), ""))
+						orderNo := mapString(row, "OrdNo")
+						marketCode := mapString(row, "OrdMktCode")
+						if orderNo != "" && marketCode != "" {
+							key := [3]string{date, orderNo, marketCode}
+							if seenLSOrders[key] {
+								continue
+							}
+							seenLSOrders[key] = true
+						}
+						lsRow := kisOrderRow(date, orderNo, mapString(row, "OrgOrdNo"), mapString(row, "ShtnIsuNo", "IsuNo"), mapString(row, "JpnMktHanglIsuNm"), mapString(row, "OrdPtnCode", "OrdPtnNm"), mapString(row, "OrdQty"), mapString(row, "ExecQty"), mapString(row, "UnercQty"), mapString(row, "OvrsOrdPrc"), mapString(row, "OvrsExecPrc"), mapString(row, "OrdTime"), mapString(row, "OrdTrxPtnNm"), mapString(row, "MktNm"), mapString(row, "CrcyCode"), "")
+						switch marketCode {
+						case "81":
+							lsRow["ovrs_excg_cd"] = "NYS"
+						case "82":
+							lsRow["ovrs_excg_cd"] = "NAS"
+						default:
+							lsRow["ovrs_excg_cd"] = ""
+						}
+						mapped = append(mapped, lsRow)
 					}
 				}
 				if !more {
