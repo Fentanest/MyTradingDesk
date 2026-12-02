@@ -841,8 +841,8 @@ pub(crate) struct OverseasChartQuery {
     exchange: Option<String>,
     /// 1m|3m|…|240m | D|W|M|Y (기본 1m)
     period: Option<String>,
-    /// all|pre|regular|after|daytime (기본 all). **표시 필터일 뿐 조회 축이 아니다** —
-    /// LS 해외 차트 TR 에는 세션 파라미터가 없고 `exchcd` 도 81/82 두 값뿐이다.
+    /// all|pre|regular|after|daytime (기본 all). 주간 분봉 표시는 시간순과
+    /// 코어 조회를 분리한다. LS 해외 차트 TR에는 세션 파라미터가 없다.
     session: Option<String>,
     /// 분봉: 최근 몇 거래일(주기별 기본/상한 — `default_minute_days`/`max_minute_days`).
     ///
@@ -1023,7 +1023,7 @@ pub(crate) async fn render_history_observation(state: &Arc<EngineState>, request
     // Projection reuses the existing range and authority guards, with a supplied
     // acquisition: this call has no second provider leg or market-specific timer.
     let data = Box::pin(build_chart(state, None, symbol, exchange, period, n, &edate,
-        desk.days, desk.include_today, MINUTE_BUDGET, Some(acquisition))).await;
+        desk.days, desk.include_today, MINUTE_BUDGET, Some(MinuteChartInput::Received(acquisition)))).await;
     let Ok(data) = data else { return json!({"error":"chart projection failed"}); };
     let view = DeskChartRequest { exchange: request.key.axis.clone(), period: request.key.timeframe.clone(),
         days: desk.days, to: desk.to, limit: desk.limit, include_today: desk.include_today };
@@ -1039,9 +1039,8 @@ pub(crate) async fn render_history_observation(state: &Arc<EngineState>, request
     } else { body }
 }
 
-/// N15's dispatch vocabulary is deliberately closed.  The own set consumes a
-/// verified one-minute grid; every other minute width requires a direct native
-/// receipt and must remain unavailable when that receipt is absent.
+/// The live one-minute receipt supplements the 1m display. Wider charts use
+/// the provider's native timeframe.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DeskMinuteDispatch {
     Own,
@@ -1050,7 +1049,7 @@ enum DeskMinuteDispatch {
 
 impl DeskMinuteDispatch {
     fn for_period(period: &str) -> Self {
-        if matches!(period, "1m" | "3m" | "5m" | "10m" | "15m" | "30m") {
+        if period == "1m" {
             Self::Own
         } else {
             Self::Native
@@ -1194,8 +1193,9 @@ async fn ls_overseas_candles_inner(
         ));
     }
     // 세션 토큰 해석은 계약본 판정기에 위임한다(데스크 탭 id `pre` 와 버스 코드
-    // `premarket` 을 모두 받는다). 미상/`all` 은 None = 전체.
+    // `premarket` 을 모두 받는다). 미상/`all` 은 None = 시간순 분봉.
     let session_filter = us_session::parse_session_token(q.session.as_deref());
+    let daytime_minutes = ncnt.is_some() && session_filter == Some(us_session::DAYTIME);
     // 기본 상한은 주기 계열마다 다르다(`default_limit`) — 일봉 계열에서 종전 3,000
     // 은 15년치를 적재해 놓고 12년만 내보내는 값이었다.
     let limit = q
@@ -1243,7 +1243,7 @@ async fn ls_overseas_candles_inner(
         let chart_namespace = desk_request
             .as_ref()
             .map(|request| format!("desk_all_sessions_v1:{}", request.exchange))
-            .unwrap_or_else(|| "legacy".to_string());
+            .unwrap_or_else(|| if daytime_minutes { "daytime" } else { "legacy" }.into());
         match ncnt {
             Some(n) => {
                 let days = normalize_minute_days(q.days, n);
@@ -1278,7 +1278,7 @@ async fn ls_overseas_candles_inner(
     // the UC budget; the official base keeps its cache (no extra g3204 walk).
     let bypass_cache = crate::us_chart_lane::validation() && !(periodic && ncnt.is_none());
 
-    // 1) 신선한 캐시. 세션 필터/limit 은 캐시 뒤에 적용하므로 세션 탭 전환은 LS 콜 0.
+    // 1) 신선한 캐시. 주간 분봉은 자체 캐시를 사용하고 표시 필터와 limit은 나중에 적용한다.
     //    스토어 읽기(디스크 파싱)도 이 캐시가 흡수한다.
     if let Some(hit) = load_cache(&cache_key, false).filter(|_| !bypass_cache) {
         return Ok(Json(with_exchange_basis(
@@ -1369,7 +1369,7 @@ async fn ls_overseas_candles_inner(
         q.days,
         base_include_today,
         budget,
-        None,
+        daytime_minutes.then_some(MinuteChartInput::Daytime),
     )
     .await;
 
@@ -1406,7 +1406,7 @@ async fn ls_overseas_candles_inner(
                         q.days,
                         base_include_today,
                         budget,
-                        None,
+                        daytime_minutes.then_some(MinuteChartInput::Daytime),
                     )
                     .await
                     .map(|d| {
@@ -1590,6 +1590,11 @@ fn merge_daily_by_bucket(
     out
 }
 
+enum MinuteChartInput {
+    Received(OverseasChartFetch),
+    Daytime,
+}
+
 /// SPLIT-P3D: bounded LS history and the existing current display objects.
 #[allow(clippy::too_many_arguments)]
 async fn build_chart(
@@ -1603,7 +1608,7 @@ async fn build_chart(
     days_arg: Option<u32>,
     include_today: bool,
     budget: std::time::Duration,
-    live_override: Option<OverseasChartFetch>,
+    minute_input: Option<MinuteChartInput>,
 ) -> Result<ChartResult, String> {
     let now = chrono::Utc::now().timestamp();
     let intraday = crate::intraday_adapter::begin_us(&state.data_root, edate, days_arg, ncnt, now);
@@ -1617,25 +1622,32 @@ async fn build_chart(
                 include_today,
                 ..Default::default()
             };
-            let live = match (live_override, ls) {
-                (Some(joined), _) => Ok(joined),
-                (None, Some(_)) => {
+            let live = match (minute_input, ls) {
+                (Some(MinuteChartInput::Received(joined)), _) => Ok(joined),
+                (input, Some(_)) => {
+                    let daytime_minutes = matches!(input, Some(MinuteChartInput::Daytime));
                     // Legacy wire adapters use the same owner, cursor, deadline
                     // and observation-only branch as the desk/history endpoint.
                     let request = crate::history_cache::Request {
                         key: crate::history_cache::Key { market: "us".into(),
                             axis: exchange_label(exchcd).into(), symbol: symbol.into(),
-                            timeframe: format!("{n}m"), adjusted: false, session: "all".into() },
+                            timeframe: format!("{n}m"), adjusted: false,
+                            session: if daytime_minutes { us_session::DAYTIME } else { "all" }.into() },
                         from: range.from, to: range.to,
                         as_of: chrono::DateTime::from_timestamp(now, 0).ok_or("invalid chart clock")?,
                         min_bars: 1,
                     };
-                    tokio::time::timeout(budget, Box::pin(crate::history_cache::fetch(state, &request))).await
-                        .map_err(|_| format!("LS 예산({budget:?}) 초과"))
-                        .and_then(|r| r.map_err(|e| e.to_string()))
-                        .and_then(|r| r.observation.ok_or_else(|| r.reason.unwrap_or_else(|| "provider_query_failed".into())))
+                    if daytime_minutes {
+                        Box::pin(crate::history_cache::fetch_daytime_observation(state, &request, budget))
+                            .await.map_err(|e| e.to_string())
+                    } else {
+                        tokio::time::timeout(budget, Box::pin(crate::history_cache::fetch(state, &request))).await
+                            .map_err(|_| format!("LS 예산({budget:?}) 초과"))
+                            .and_then(|r| r.map_err(|e| e.to_string()))
+                            .and_then(|r| r.observation.ok_or_else(|| r.reason.unwrap_or_else(|| "provider_query_failed".into())))
+                    }
                 }
-                (None, None) => Err(
+                (_, None) => Err(
                     "LS central egress is not configured; 분봉 provider leg를 실행할 수 없다"
                         .to_string(),
                 ),
@@ -2091,6 +2103,22 @@ pub(crate) fn next_et_minute_bucket(ts: i64, minutes: u32) -> i64 {
     }
 }
 
+pub(crate) fn chronological_minute_end(start: i64, minutes: u32) -> i64 {
+    if 60 % minutes == 0 {
+        start + i64::from(minutes) * 60
+    } else {
+        next_et_minute_bucket(start, minutes)
+    }
+}
+
+pub(crate) fn is_us_chronological_minute_bar(start: i64, minutes: u32) -> bool {
+    let end = chronological_minute_end(start, minutes);
+    let first = us_session::at(start);
+    let last = us_session::at(end - 1);
+    let chronological = |code| matches!(code, us_session::PREMARKET | us_session::REGULAR | us_session::AFTER);
+    chronological(first.code) && chronological(last.code) && first.trading_date == last.trading_date
+}
+
 /// 현재 봉 없음 진단 로그로 이미 남긴 상태 집합(주기·세션·기대 칸·마지막 봉·조회 결과). 종목이
 /// 섞여 번갈아 와도 같은 상태는 다시 찍지 않는다. 집합이 커지면 비운다(진단용, 상한 512).
 static MISSING_LOGGED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
@@ -2519,7 +2547,10 @@ fn render(
 
     // Filter and limit displayed rows independently of current-bar authority.
     let view = crate::chart_view::project(&data.candles,
-        |c| session_filter.is_none_or(|want| c.session == Some(want)), limit);
+        |c| match session_filter {
+            Some(want) => c.session == Some(want),
+            None => ncnt.is_none_or(|minutes| is_us_chronological_minute_bar(c.ts, minutes)),
+        }, limit);
     let matched = view.matched;
     let rows = view.rows;
     let span_secs = ncnt.map(|n| n as i64 * 60);
@@ -2811,7 +2842,7 @@ async fn with_desk_chart(
         let session = us_session::at(as_of.timestamp()).code;
         if matches!(
             session,
-            us_session::DAYTIME | us_session::PREMARKET | us_session::REGULAR | us_session::AFTER
+            us_session::PREMARKET | us_session::REGULAR | us_session::AFTER
         ) {
             let code = symbol.to_string();
             crate::series_fetch::fetch_feed_minute_candles_batch_checked(
@@ -3377,7 +3408,7 @@ fn with_desk_chart_at(
     {
         Ok(context) => (
             context.authority,
-            context.windows,
+            context.windows.into_iter().filter(|w| w.session != us_session::DAYTIME).collect(),
             Some(context.calendar_generation),
             Some(context.slot_generation),
             None,
@@ -4112,9 +4143,7 @@ mod tests {
                     .iter()
                     .filter_map(|row| row["session"].as_str())
                     .collect::<std::collections::HashSet<_>>();
-                for session in ["daytime", "premarket", "regular", "after"] {
-                    assert!(sessions.contains(session), "{body:#}");
-                }
+                assert_eq!(sessions, ["premarket", "regular", "after"].into_iter().collect(), "{body:#}");
             } else {
                 assert_eq!(body["candles"][0]["close"], 104.0);
                 assert_eq!(body["count"], 2);
@@ -4122,14 +4151,27 @@ mod tests {
             }
         }
         assert_eq!(calls.lock().unwrap().len(), 3);
-        assert!(calls.lock().unwrap().iter().filter(|r|r["tr"]=="g3203").count() <= minute_max_pages(1,1) as usize);
+        assert_eq!(calls.lock().unwrap().iter().filter(|r|r["tr"]=="g3203").count(), 1);
+        let mut daytime_query = uc4_query();
+        daytime_query.view = None;
+        daytime_query.session = Some("daytime".into());
+        daytime_query.to = Some("20260903".into());
+        daytime_query.validation = None;
+        let Json(daytime) =
+            ls_overseas_candles(State(engine), Path("P3DFIX".into()), Query(daytime_query))
+                .await.unwrap();
+        assert_eq!(daytime["count"], 1);
+        assert_eq!(daytime["candles"][0]["local_time"], "210000");
+        assert_eq!(daytime["candles"][0]["session"], "daytime");
+        assert_eq!(daytime["session_counts"]["daytime"], 1);
+        assert_eq!(calls.lock().unwrap().len(), 4);
         let files = n7s9_2f_h_tree_bytes(&data_root);
         assert!(!files.is_empty());
         assert!(files.keys().all(|path|path.starts_with("history-cache/")),"only the received history cache is written");
         let mut saved=files.values().filter_map(|bytes|serde_json::from_slice::<Value>(bytes).ok())
             .filter_map(|value|value["bars"].as_array().cloned()).flatten().collect::<Vec<_>>();
         saved.sort_by_key(|row|row["ts"].as_i64());
-        assert_eq!(received.len(), 4);
+        assert_eq!(received.len(), 3);
         assert_eq!(json!(saved), json!(received));
         server.abort();
         reset_cache_for_test();
@@ -4991,16 +5033,15 @@ mod tests {
             }
         }
         let all = render("AAPL", "82", "1m", Some(1), None, 3000, &data, false, None);
-        assert_eq!(all["count"], 5);
+        assert_eq!(all["count"], 4);
         assert_eq!(all["session_counts"]["regular"], 2);
         assert_eq!(all["session_counts"]["after"], 1);
         assert_eq!(all["session_counts"]["daytime"], 1);
         assert_eq!(all["session_counts"]["closed"], 0);
         assert_eq!(all["session_unlabeled"], 0);
-        // 야간 봉의 거래일은 익일이다 — 이 값으로 잘라야 오버나이트 곡선이
-        // 자정에서 두 조각 나지 않는다.
-        assert_eq!(all["candles"][0]["trading_date"], "2026-08-07");
-        assert_eq!(all["candles"][0]["local_date"], "20260806");
+        let daytime = render("AAPL", "82", "1m", Some(1), Some(us_session::DAYTIME), 3000, &data, false, None);
+        assert_eq!(daytime["candles"][0]["trading_date"], "2026-08-07");
+        assert_eq!(daytime["candles"][0]["local_date"], "20260806");
     }
 
     /// 봉이 없을 때 **왜** 없는지가 항상 실린다. 조용한 빈 배열은 프론트가
@@ -6481,15 +6522,10 @@ mod label_boundary_tests {
     }
 
     #[test]
-    fn n15_desk_dispatch_has_a_closed_own_set_and_never_calls_sixty_native_by_aggregation() {
-        for period in ["1m", "3m", "5m", "10m", "15m", "30m"] {
-            assert_eq!(
-                DeskMinuteDispatch::for_period(period),
-                DeskMinuteDispatch::Own
-            );
-            assert_eq!(DeskMinuteDispatch::for_period(period).wire(), "own");
-        }
-        for period in ["2m", "60m", "120m", "240m"] {
+    fn m1a_desk_dispatch_uses_receipt_only_for_one_minute() {
+        assert_eq!(DeskMinuteDispatch::for_period("1m"), DeskMinuteDispatch::Own);
+        assert_eq!(DeskMinuteDispatch::for_period("1m").wire(), "own");
+        for period in ["2m", "3m", "5m", "10m", "15m", "30m", "60m", "90m", "120m", "240m"] {
             assert_eq!(
                 DeskMinuteDispatch::for_period(period),
                 DeskMinuteDispatch::Native
@@ -6572,7 +6608,7 @@ mod label_boundary_tests {
         assert_eq!(desk["view"], "desk_all_sessions_v1");
         assert_eq!(desk["state"], "available");
         assert_eq!(desk["content_generation"], Value::Null);
-        assert_eq!(desk["dispatch"], "own");
+        assert_eq!(desk["dispatch"], "native");
         assert_eq!(desk["request"]["exchange"], "NAS");
         assert_eq!(desk["request"]["session"], "all");
         assert_eq!(desk["rows"][0]["state"], "forming");
@@ -6650,8 +6686,11 @@ mod label_boundary_tests {
         let mut receipt=n15_receipt_fixture(&[ReceiptBacked,ReceiptBacked,ReceiptBacked,ReceiptBacked]);
         receipt.observed_at=as_of;
         for atom in &mut receipt.atoms {atom.bar.ts+=start-600;atom.observed_at=Some(as_of);}
-        let request=DeskChartRequest {exchange:"NAS".into(),period:"3m".into(),days:Some(1),to:None,limit:3000,include_today:true};
+        let mut request=DeskChartRequest {exchange:"NAS".into(),period:"3m".into(),days:Some(1),to:None,limit:3000,include_today:true};
         let root=std::env::temp_dir().join(format!("receipt-display-only-{}",crate::us_chart_observation::next_generation()));
+        let direct = with_desk_chart_at(json!({"candles":[],"verified":false}),root.to_str().unwrap(),"AAPL",Some(&request),false,as_of,Some(&receipt));
+        assert_eq!(direct["desk_chart"]["rows"], json!([]));
+        request.period = "1m".into();
         let out=with_desk_chart_at(json!({"candles":[],"verified":false}),root.to_str().unwrap(),"AAPL",Some(&request),false,as_of,Some(&receipt));
         assert_eq!(out["candles"],json!([]));assert_eq!(out["verified"],false);
         assert!(!out["desk_chart"]["rows"].as_array().unwrap().is_empty());

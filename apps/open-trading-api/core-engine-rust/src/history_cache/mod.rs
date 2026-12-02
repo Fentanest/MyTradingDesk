@@ -101,7 +101,8 @@ impl Key {
                 | "W"
                 | "M"
                 | "Y"
-        ) || (self.all_sessions() && self.timeframe.strip_suffix('m')
+        ) || ((self.all_sessions() || (self.market == "us" && !self.index() && self.session == "daytime"))
+            && self.timeframe.strip_suffix('m')
             .and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| (1..=240).contains(&n)))) {
             bail!("unsupported timeframe");
         }
@@ -363,6 +364,22 @@ pub(crate) async fn fetch_period_observation(
         || request.key.timeframe.ends_with('m') || request.from > request.to
         || max_pages == 0 || max_pages as usize > provider::MAX_CALLS
     { bail!("invalid period observation"); }
+    fetch_provider_observation(state, request, max_pages as usize, budget).await
+}
+
+pub(crate) async fn fetch_daytime_observation(
+    state: &crate::state::EngineState, request: &Request, budget: std::time::Duration,
+) -> Result<crate::ls_rest::OverseasChartFetch> {
+    request.validate()?;
+    anyhow::ensure!(request.key.market == "us" && !request.key.index()
+        && request.key.timeframe.ends_with('m') && request.key.session == "daytime",
+        "invalid daytime observation");
+    fetch_provider_observation(state, request, provider::MAX_CALLS, budget).await
+}
+
+async fn fetch_provider_observation(
+    state: &crate::state::EngineState, request: &Request, max_pages: usize, budget: std::time::Duration,
+) -> Result<crate::ls_rest::OverseasChartFetch> {
     let deadline = control::deadline().map_or(tokio::time::Instant::now() + budget,
         |end| end.min(tokio::time::Instant::now() + budget));
     let owner = ownership::owner(&state.data_root, &request.key)?;
@@ -372,7 +389,7 @@ pub(crate) async fn fetch_period_observation(
         coordinator: provider::coordinator().or_else(|| state.ls_auth.as_ref().and_then(|ls| ls.history_coordinator())),
         deadline: Some(deadline),
     };
-    let batch = provider.ls(request, &mut 0, None, max_pages as usize).await
+    let batch = provider.ls(request, &mut 0, None, max_pages).await
         .map_err(|e| anyhow::anyhow!(e.reason))?;
     let mut observation = batch.observation.ok_or_else(|| anyhow::anyhow!(
         batch.failure.as_ref().map_or("provider observation missing", |f| f.reason)))?;
@@ -647,7 +664,12 @@ impl Response {
 pub(crate) fn bar_timing(key: &Key, ts: i64) -> Result<(i64, i64)> {
     let (start, settlement_at) = if key.timeframe.ends_with('m') {
         let minutes = crate::candle_time::minute_ncnt(&key.timeframe).context("minute interval")?;
-        (ts, ts + i64::from(minutes) * 60)
+        let end = if key.all_sessions() {
+            crate::ls_overseas_chart::chronological_minute_end(ts, minutes)
+        } else {
+            ts + i64::from(minutes) * 60
+        };
+        (ts, end)
     } else {
         let date = provider::bar_date(key, ts)?;
         let (start, end) = crate::candle_expectations::Timeframe::parse(&key.timeframe)?.bounds(date)?;
@@ -721,6 +743,10 @@ fn load_window_edges(path:&Path,key:&Key,day:NaiveDate)->Result<Option<Saved>> {
  load_report(path,key,None,Some((day,day)),true,false).map(|(saved,_)|saved)
 }
 fn load_report(path:&Path,key:&Key,limit:Option<usize>,range:Option<(NaiveDate,NaiveDate)>,edges:bool,planning:bool)->Result<CacheLoadReport> {
+ if planning::uses_direct_v2(key) {
+  let root=path.parent().and_then(Path::parent).context("invalid history cache path")?;
+  return load_v2_report(&root.to_string_lossy(),key,limit,range);
+ }
  let mut legacy=load_legacy(path,key)?;
  if key.timeframe!="1m" {return Ok((legacy,vec![]))}
  let root=path.parent().and_then(Path::parent).context("invalid history cache path")?;
@@ -762,7 +788,6 @@ fn load_report(path:&Path,key:&Key,limit:Option<usize>,range:Option<(NaiveDate,N
  Ok((saved,missing))
 }
 
-#[allow(dead_code)] // M1 connects this only to the direct-native source.
 fn load_v2_report(root: &str, key: &Key, limit: Option<usize>, range: Option<(NaiveDate, NaiveDate)>)
     -> Result<CacheLoadReport>
 {
@@ -902,18 +927,9 @@ async fn read_owned<P: provider::Provider>(
 ) -> Result<Response> {
     if request.key.all_sessions() {
         let mut response = Response::new(request);
-        let source = planning::resolve_source_spec(&request.key);
         // The existing multi-page display protocol keeps its own acquisition
         // intent and lifecycle. C1 applies to the common desk history read.
-        let planned = !watch_bot && !display_acquisition::active()
-            && request.key.timeframe == "1m"
-            && source == (planning::SourceSpec {
-                provider: planning::SourceProvider::LsOverseasMinute,
-                source_timeframe: "1m",
-                storage_key_timeframe: "1m",
-                protect_key_timeframe: "1m",
-                assemble_in_core: false,
-            });
+        let planned = !watch_bot && !display_acquisition::active();
         let tail = if planned {
             match planning::desk_minute(root, request, periodic || crate::us_chart_lane::validation())? {
                 planning::DeskMinutePlan::Reuse(snapshot) => {
@@ -943,8 +959,7 @@ async fn read_owned<P: provider::Provider>(
         let bars = display_acquisition::persist_received(root, request, &batch, batch.pending_before)?;
         let path = Path::new(root).join("history-cache").join(format!("{}.json", request.key.file_id()?));
         let clocks = load_request(&path, request)?.map(|saved| saved.received_at).unwrap_or_default();
-        response.bars = bars.into_iter().filter(|c|
-            provider::bar_date(&request.key, c.ts).is_ok_and(|d| (request.from..=request.to).contains(&d)))
+        response.bars = bars.into_iter().filter(|c| provider::in_minute_window(request, c.ts))
             .map(|c| {
                 let clock = clocks.get(&c.ts);
                 let mut bar = observed_bar_received(request, c, clock.copied())?;
@@ -959,7 +974,12 @@ async fn read_owned<P: provider::Provider>(
             response.note_latest_received(&batch);
             response.finish_health(request.min_bars, batch.pending_before, batch.failure.as_ref());
         }
-        response.observation = batch.observation;
+        response.observation = batch.observation.map(|mut observation| {
+            let minutes = crate::candle_time::minute_ncnt(&request.key.timeframe)
+                .expect("validated US minute interval");
+            observation.candles.retain(|c| crate::ls_overseas_chart::is_us_chronological_minute_bar(c.ts, minutes));
+            observation
+        });
         response.observation_check = check;
         if watch_bot {
             return Ok(response);
@@ -982,6 +1002,7 @@ async fn read_owned<P: provider::Provider>(
     let mut response = Response::new(request);
     let dir = Path::new(root).join("history-cache");
     let path = dir.join(format!("{}.json", request.key.file_id()?));
+    let direct_v2 = planning::uses_direct_v2(&request.key);
     let storage_limit=(watch_bot && request.key.timeframe.ends_with('m')).then_some(MAX_BARS);
     // Read I/O is never evidence that received prices are corrupt. In
     // particular a failed LRU update must not invalidate either store.
@@ -1084,7 +1105,7 @@ async fn read_owned<P: provider::Provider>(
         if mismatch || batch.rights_changed {
             ownership::check_publication(true)?;
             response.display_bars.clear();
-            discard(&path)?;
+            if !direct_v2 { discard(&path)?; }
             response.discarded = true;
             saved = None;
             // LIVE5-R1/W9: a wider KR stock/index D query read a complete fresh
@@ -1137,7 +1158,7 @@ async fn read_owned<P: provider::Provider>(
     // A successful historical-only continuation cannot renew the saved tail.
     let latest_observed=batch.bars.last_key_value().filter(|(ts,_)|previous_latest.is_none_or(|old|**ts>=old))
         .map(|_|batch.received_at.map(std::time::SystemTime::from).unwrap_or_else(std::time::SystemTime::now));
-    let mut native_write = if request.key.timeframe == "1m" {
+    let mut native_write = if request.key.timeframe == "1m" || direct_v2 {
         let mut write = batch.pending_write();
         if batch.pending_page.is_some() {
             provider::normalize(root, &query, &mut write)?;
@@ -1171,7 +1192,7 @@ async fn read_owned<P: provider::Provider>(
             }
             if backfill.rights_changed {
                 ownership::check_publication(true)?;
-                discard(&path)?;
+                if !direct_v2 { discard(&path)?; }
                 response.discarded = true;
                 saved = None;
                 if native_write.is_some() {
@@ -1258,7 +1279,7 @@ async fn read_owned<P: provider::Provider>(
         let coverage_from = if minute_overlap.is_some() { request.from } else { query.from };
         let coverage=segments::Coverage{from:coverage_from,to:query.to,as_of:request.as_of,
             complete:batch.pending_before.is_none() && batch.failure.is_none()};
-        segments::write_received(root,request,&received,Some(coverage))?;
+        write_minute_received(root, request, &received, Some(coverage))?;
         return Ok(response);
     }
     let mut bars = merged.into_values().collect::<Vec<_>>();
@@ -1283,6 +1304,14 @@ async fn read_owned<P: provider::Provider>(
     )?;
     }
     Ok(response)
+}
+
+fn write_minute_received(root: &str, request: &Request, batch: &provider::Batch, coverage: Option<segments::Coverage>) -> Result<()> {
+    if planning::uses_direct_v2(&request.key) {
+        segments::write_received_v2(root, request, batch, coverage)
+    } else {
+        segments::write_received(root, request, batch, coverage)
+    }
 }
 
 // HTTP-only retained mode is authenticated before any filesystem read. Normal
@@ -1348,4 +1377,210 @@ pub async fn api(
             Json(serde_json::json!({"error":"history_cache_unavailable","message":"과거 시세를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요."})),
         )
     })
+}
+
+#[cfg(test)]
+mod m1a_tests {
+    use super::*;
+    use axum::{routing::post, Router};
+    use serde_json::{json, Value};
+    use std::sync::Mutex;
+
+    struct Root(std::path::PathBuf);
+
+    impl Root {
+        fn new() -> Self {
+            Self(std::env::temp_dir().join(format!("w5-m1a-{}", window_observation::nonce().unwrap())))
+        }
+
+        fn path(&self) -> &str {
+            self.0.to_str().unwrap()
+        }
+    }
+
+    impl Drop for Root {
+        fn drop(&mut self) {
+            if self.0.exists() { std::fs::remove_dir_all(&self.0).unwrap(); }
+        }
+    }
+
+    fn request(minutes: u32, symbol: &str, as_of: DateTime<Utc>) -> Request {
+        let day = "2026-10-02".parse().unwrap();
+        Request {
+            key: Key { market: "us".into(), axis: "NAS".into(), symbol: symbol.into(),
+                timeframe: format!("{minutes}m"), adjusted: false, session: "all".into() },
+            from: day, to: day, as_of, min_bars: 1,
+        }
+    }
+
+    async fn mock() -> (String, Arc<Mutex<Vec<(u64, String)>>>, tokio::task::JoinHandle<()>) {
+        let calls = Arc::new(Mutex::new(Vec::<(u64, String)>::new()));
+        let seen = calls.clone();
+        let app = Router::new().route("/v2/execute", post(move |Json(body): Json<Value>| {
+            let block = &body["body"]["g3203InBlock"];
+            let n = block["ncnt"].as_u64().unwrap();
+            let cursor = block["cts_time"].as_str().unwrap();
+            let mut seen = seen.lock().unwrap();
+            let tail = seen.iter().any(|(minutes, _)| *minutes == n);
+            seen.push((n, cursor.into()));
+            let (rows, more): (&[&str], bool) = match (n, cursor.is_empty(), tail) {
+                (5, _, false) => (&["093500", "094000"], false),
+                (5, _, true) => (&["093500", "094000", "094500"], true),
+                (60, _, false) => (&["090000", "100000"], false),
+                (60, _, true) => (&["090000", "100000", "110000"], true),
+                (240, true, _) => (&["000000", "080000", "120000", "200000"], true),
+                (240, false, _) => (&["080000"], false),
+                (90, true, _) => (&["043000", "090000", "210000"], true),
+                (90, false, _) => (&["090000"], false),
+                _ => panic!("unexpected g3203 ncnt {n}"),
+            };
+            async move {
+                Json(json!({
+                    "status":200, "attempts":1, "result":"success", "outcome_unknown":false, "error":null,
+                    "headers":{"tr_cont":if more {"Y"} else {"N"}, "tr_cont_key":"next"},
+                    "payload":{"rsp_cd":"00000","g3203OutBlock":{"cts_date":"20261002","cts_time":"080000"},
+                        "g3203OutBlock1":rows.iter().enumerate().map(|(i, time)| json!({
+                            "date":"20261002", "loctime":time, "open":100, "high":105,
+                            "low":98, "close":103, "exevol":if n >= 90 {10} else {10+i}
+                        })).collect::<Vec<_>>()
+                    }
+                }))
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, calls, server)
+    }
+
+    fn utc(clock: &str) -> i64 {
+        format!("2026-10-02T{clock}Z").parse::<DateTime<Utc>>().unwrap().timestamp()
+    }
+
+    fn starts(response: &Response) -> Vec<i64> {
+        response.bars.iter().map(|b| b.candle.ts).collect()
+    }
+
+    #[tokio::test]
+    async fn direct_native_minutes_write_only_v2_and_reuse_zero_or_one_physical_page() {
+        let root = Root::new();
+        let (url, calls, server) = mock().await;
+        let mut broker = provider::BrokerProvider {
+            http: provider::PAGE_HTTP.clone(), gateway: url.clone(),
+            coordinator: Some(crate::ls_coordinator::Client::test_fixture(url)), deadline: None,
+        };
+        let one_minute = request(1, "NATIVE", Utc::now());
+        let older = Candle::new(utc("08:00:00"), 1., 1., 1., 1., 0.);
+        let page = provider::Batch { bars: [(older.ts, older)].into(), ..Default::default() };
+        segments::write_received(root.path(), &one_minute, &page, None).unwrap();
+        let cache = root.0.join("history-cache");
+        let v1 = cache.join("segments-v1").join(one_minute.key.file_id().unwrap());
+        let old_v1: Vec<_> = std::fs::read_dir(&v1).unwrap().map(|entry| {
+            let p = entry.unwrap().path();
+            let bytes = std::fs::read(&p).unwrap();
+            (p, bytes)
+        }).collect();
+
+        for (minutes, first, second, added) in [
+            (5, "13:30:00", "13:35:00", "13:40:00"),
+            (60, "12:00:00", "13:00:00", "14:00:00"),
+        ] {
+            let mut r = request(minutes, "NATIVE", Utc::now());
+            let legacy = cache.join(format!("{}.json", r.key.file_id().unwrap()));
+            let old = Saved { key: r.key.clone(), bars: vec![older], pending_before: None,
+                covered_from: None, first_supplied_ts: Some(older.ts), krx_finality_version: 0,
+                received_at: BTreeMap::new() };
+            save(&cache, &legacy, &old).unwrap();
+            let legacy_bytes = std::fs::read(&legacy).unwrap();
+            let legacy_clock = std::fs::metadata(&legacy).unwrap().modified().unwrap();
+
+            r.as_of = Utc::now();
+            let cold = read(root.path(), &r, &mut broker).await.unwrap();
+            assert!(cold.verified);
+            assert_eq!(cold.provider_calls, 1);
+            assert_eq!(starts(&cold), [utc(first), utc(second)]);
+            assert_eq!(cold.bars[1].candle, Candle::new(utc(second), 100., 105., 98., 103., 11.));
+            let id = r.key.file_id().unwrap();
+            assert!(cache.join("segments-v2").join(&id).join("index.json").is_file());
+            assert!(!cache.join("segments-v1").join(&id).exists());
+            let persisted = load_request(&legacy, &r).unwrap().unwrap();
+            assert_eq!(persisted.first_supplied_ts, Some(utc(first)));
+            assert_eq!(persisted.bars, cold.bars.iter().map(|b| b.candle).collect::<Vec<_>>());
+
+            let warm = read(root.path(), &r, &mut broker).await.unwrap();
+            assert_eq!(warm.provider_calls, 0);
+            assert_eq!(starts(&warm), starts(&cold));
+            r.as_of += chrono::Duration::minutes(1);
+            let tail = read(root.path(), &r, &mut broker).await.unwrap();
+            assert_eq!(tail.provider_calls, 1);
+            let check = tail.observation_check.as_ref().unwrap();
+            assert_eq!((check.state, check.pages, check.corrected.matched), ("applied", 1, 2));
+            assert_eq!(starts(&tail), [utc(first), utc(second), utc(added)]);
+            assert_eq!(std::fs::read(&legacy).unwrap(), legacy_bytes);
+            assert_eq!(std::fs::metadata(&legacy).unwrap().modified().unwrap(), legacy_clock);
+        }
+        assert_eq!(*calls.lock().unwrap(), [(5, String::new()), (5, String::new()), (60, String::new()), (60, String::new())]);
+        for (path, bytes) in old_v1 { assert_eq!(std::fs::read(path).unwrap(), bytes); }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn chronological_intervals_filter_official_partial_display_and_observation() {
+        let root = Root::new();
+        let (url, calls, server) = mock().await;
+        let client = crate::ls_coordinator::Client::test_fixture(url.clone());
+        let state = Arc::new(crate::state::EngineState {
+            data_root: root.path().into(), gateway_internal_url: url,
+            ..Default::default()
+        });
+        let as_of = "2026-10-05T19:00:00Z".parse().unwrap();
+        let desk = crate::ls_overseas_chart::DeskHistoryRequest {
+            days: Some(1), to: Some("20261002".into()), limit: 100,
+            include_today: true, validation: None,
+        };
+
+        for (minutes, expected) in [
+            (240, vec![utc("08:00:00"), utc("12:00:00"), utc("20:00:00")]),
+            (90, vec![utc("11:30:00")]),
+        ] {
+            let r = request(minutes, "BOUNDARY", as_of);
+            let now = Utc::now().timestamp_millis();
+            let control = |kind| control::Control {
+                request_id: format!("m1a-{minutes}-{kind}"), owner_id: "m1a-boundary".into(),
+                started_at_ms: now, deadline_ms: now + 20_000,
+            };
+            let consumer = control("consumer");
+            let mut input: control::HttpRequest = serde_json::from_value(json!({
+                "key":r.key, "from":r.from, "to":r.to, "as_of":r.as_of, "min_bars":1,
+                "control":consumer, "desk":desk,
+                "display_acquisition":{"request_generation":42,"acquisition_control":control("server")}
+            })).unwrap();
+            let Json(partial) = provider::TEST_COORDINATOR.scope(
+                client.clone(), Box::pin(api(State(state.clone()), Json(input.clone()))),
+            ).await.unwrap();
+            let acquisition = partial.chart_acquisition.as_ref().unwrap();
+            assert_eq!((acquisition.state, partial.provider_calls), ("partial", 1));
+            assert_eq!(starts(&partial), expected);
+            assert_eq!(acquisition.display_rows.iter().map(|c| c.ts).collect::<Vec<_>>(), expected);
+            input.display_acquisition.as_mut().unwrap().continuation = acquisition.continuation.clone();
+            let Json(final_response) = provider::TEST_COORDINATOR.scope(
+                client.clone(), Box::pin(api(State(state.clone()), Json(input))),
+            ).await.unwrap();
+            assert!(final_response.verified);
+            assert_eq!((final_response.provider_calls, starts(&final_response)), (2, expected.clone()));
+            let observation = segments::load_v2(root.path(), &r.key, None, Some((r.from, r.to)))
+                .unwrap().unwrap().observation.unwrap();
+            assert_eq!(observation.parse_errors, 0);
+            assert_eq!(observation.candles.iter().map(|c| c.ts).collect::<Vec<_>>(), expected);
+            let display = final_response.desk_chart_response.unwrap();
+            for rows in [&display["candles"], &display["desk_chart"]["rows"]] {
+                assert_eq!(rows.as_array().unwrap().iter().map(|row| row["ts"].as_i64().unwrap())
+                    .collect::<Vec<_>>(), expected);
+            }
+            control::cancel(Json(consumer)).await.unwrap();
+        }
+        assert_eq!(calls.lock().unwrap().iter().filter(|(_, cursor)| cursor == "080000").count(), 2);
+        server.abort();
+    }
+
 }

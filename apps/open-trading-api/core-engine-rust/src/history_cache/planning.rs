@@ -43,6 +43,10 @@ pub(super) fn resolve_source_spec(key: &Key) -> SourceSpec<'_> {
     }
 }
 
+pub(super) fn uses_direct_v2(key: &Key) -> bool {
+    key.timeframe != "1m" && resolve_source_spec(key).provider == SourceProvider::LsOverseasMinute
+}
+
 pub(super) enum DeskMinutePlan {
     Reuse(Box<segments::Snapshot>),
     Tail(Box<OverseasChartFetch>, [Candle; PLANNING_ANCHORS]),
@@ -55,10 +59,19 @@ pub(super) fn desk_minute(
     revalidate: bool,
 ) -> Result<DeskMinutePlan> {
     use DeskMinutePlan::*;
-    let Some(snapshot) = segments::load_window(root, &request.key, request.from, request.to, true)?
-    else {
+    let range = Some((request.from, request.to));
+    let snapshot = if uses_direct_v2(&request.key) {
+        segments::load_v2(root, &request.key, None, range)?
+    } else {
+        segments::load_window(root, &request.key, request.from, request.to, true)?
+    };
+    let Some(mut snapshot) = snapshot else {
         return Ok(Fetch);
     };
+    snapshot.saved.bars.retain(|c| provider::in_minute_window(request, c.ts));
+    if let Some(observation) = &mut snapshot.observation {
+        observation.candles.retain(|c| provider::in_minute_window(request, c.ts));
+    }
     let Some((observation, before)) = snapshot.desk_minute_evidence(request) else {
         return Ok(Fetch);
     };
@@ -72,7 +85,9 @@ pub(super) fn desk_minute(
         return Ok(Reuse(Box::new(snapshot)));
     }
 
-    let mut closed = snapshot.saved.bars.iter().rev().filter(|c| c.ts < before);
+    let mut closed = snapshot.saved.bars.iter().rev().filter(|c| {
+        bar_timing(&request.key, c.ts).is_ok_and(|(_, end)| end <= before)
+    });
     let (Some(newest), Some(older)) = (closed.next(), closed.next()) else {
         return Ok(Fetch);
     };

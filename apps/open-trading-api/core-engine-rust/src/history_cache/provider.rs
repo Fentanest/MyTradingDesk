@@ -871,6 +871,9 @@ impl BrokerProvider {
         } else {
             "g3204"
         };
+        let n = if tr == "g3203" {
+            crate::candle_time::minute_ncnt(&r.key.timeframe).ok_or_else(Failure::invalid)?
+        } else if minute { 1 } else { 0 };
         let exchange = crate::ls_overseas_chart::normalize_exchcd(Some(&r.key.axis));
         if !r.key.index() {
             batch.observation = Some(crate::ls_rest::OverseasChartFetch {
@@ -904,9 +907,6 @@ impl BrokerProvider {
             let mut block = json!({"delaygb":"R", "keysymbol":format!("{exchange}{}",r.key.symbol), "exchcd":exchange,
                 "symbol":r.key.symbol, "qrycnt":500, "comp_yn":"N", "sdate":wire_from.format("%Y%m%d").to_string(),
                 "edate":wire_to.format("%Y%m%d").to_string(), "cts_date":cts_date});
-            // Higher minutes use the same complete 1m grid as KIS. Never
-            // accept a provider aggregate that conceals missing source minutes.
-            let n = if r.key.all_sessions() { crate::candle_time::minute_ncnt(&r.key.timeframe).ok_or_else(Failure::invalid)? } else if minute { 1 } else { 0 };
             if minute {
                 block["ncnt"] = json!(n);
                 block["cts_time"] = json!(cts_tail);
@@ -1014,6 +1014,7 @@ impl BrokerProvider {
             let mut page = Batch { received_at: Some(page_at), ..Default::default() };
             batch.received_at.get_or_insert(page_at);
             let mut supplied = std::collections::BTreeSet::new();
+            let mut tail_reached = false;
             let fields: &[&str] = if tr == "t3518" {
                 &["open", "high", "low", "price", "volume"]
             } else {
@@ -1066,13 +1067,23 @@ impl BrokerProvider {
                 if minute {
                     crate::ls_overseas_chart::relabel_minute_bars_to_interval_start(&mut parsed, n);
                 }
+                // Cursor progress follows the source page, including rows
+                // outside the chronological session. Overlap still needs
+                // actual eligible anchors in the published batch.
+                tail_reached = tail_since.is_some_and(|since| parsed.iter().any(|c| c.ts <= since));
+                let parse_errors = rows.len().saturating_sub(parsed.len());
+                let empty_page = parsed.is_empty();
+                if r.key.all_sessions() {
+                    parsed.retain(|c| crate::ls_overseas_chart::is_us_chronological_minute_bar(c.ts, n));
+                }
                 if let Some(observation) = batch.observation.as_mut() {
                     // Rechecked head rows validate saved anchors; their new values
                     // must not extend the older acquisition's authority boundary.
                     if recheck.is_none() {
                         if minute && matches!(n, 120 | 240) {
-                            observation.parse_errors += rows.len().saturating_sub(parsed.len());
+                            observation.parse_errors += parse_errors;
                         }
+                        observation.genuine_empty = (observation.pages == 0 || observation.genuine_empty) && empty_page;
                         observation.absorb_header(&payload, &format!("{tr}OutBlock"));
                         observation.pages += 1;
                         let mut prefix = std::mem::replace(&mut observation.candles, parsed.clone());
@@ -1141,7 +1152,7 @@ impl BrokerProvider {
                 return Err(Failure::invalid());
             }
             if let Some(observation) = batch.observation.as_mut() {
-                if tail_since.is_some_and(|since| observation.candles.iter().any(|c| c.ts <= since)) {
+                if tail_reached {
                     observation.reached_floor = true;
                     break;
                 }
@@ -1165,7 +1176,7 @@ impl BrokerProvider {
         }
         if let Some(observation) = batch.observation.as_mut() {
             observation.completed_at = Some(Utc::now().timestamp());
-            observation.genuine_empty = observation.candles.is_empty();
+            observation.genuine_empty |= observation.pages == 0 && observation.end_signal.is_some();
             // Provider rows were relabelled once above, before anchor checking.
             observation.candles.sort_by_key(|bar| bar.ts);
             observation.candles.dedup_by_key(|bar| bar.ts);
@@ -1185,8 +1196,12 @@ impl BrokerProvider {
 
 pub(super) fn in_minute_window(r: &Request, ts: i64) -> bool {
     bar_date(&r.key, ts).is_ok_and(|d| (r.from..=r.to).contains(&d))
-        && (r.key.market != "us" || r.key.all_sessions()
-            || crate::us_session::at(ts).code == r.key.session)
+        && if r.key.all_sessions() {
+            crate::candle_time::minute_ncnt(&r.key.timeframe)
+                .is_some_and(|n| crate::ls_overseas_chart::is_us_chronological_minute_bar(ts, n))
+        } else {
+            r.key.market != "us" || crate::us_session::at(ts).code == r.key.session
+        }
 }
 
 // Keep provider labels and aggregate only rows actually received, without
@@ -1203,7 +1218,7 @@ pub(super) fn normalize(root: &str, r: &Request, batch: &mut Batch) -> Result<()
     if r.key.timeframe.ends_with('m') {
         batch.bars.retain(|ts, _| in_minute_window(r, *ts));
         batch.row_received.retain(|ts, _| batch.bars.contains_key(ts));
-        if r.key.timeframe != "1m" && !r.key.all_sessions()
+        if r.key.timeframe != "1m" && !(r.key.market == "us" && !r.key.index())
             && !(r.key.market == "kr" && r.key.index() && r.key.timeframe == "5m")
         {
             let interval = crate::candle_time::minute_ncnt(&r.key.timeframe).context("minute interval")?;

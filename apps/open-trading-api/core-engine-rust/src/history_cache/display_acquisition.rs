@@ -83,7 +83,7 @@ pub(super) fn persist_partial(root: &str, request: &Request, page: &provider::Ba
     if page.bars.is_empty() {
         return Ok(());
     }
-    if request.key.timeframe != "1m" {
+    if request.key.timeframe != "1m" && !planning::uses_direct_v2(&request.key) {
         return persist_received(root, request, page, Some(request.to)).map(|_| ());
     }
     let mut page = page.clone();
@@ -91,7 +91,7 @@ pub(super) fn persist_partial(root: &str, request: &Request, page: &provider::Ba
     page.pending_before = Some(request.to);
     provider::normalize(root, request, &mut page)?;
     if !page.bars.is_empty() {
-        segments::write_received(root, request, &page, None)?;
+        write_minute_received(root, request, &page, None)?;
     }
     Ok(())
 }
@@ -102,10 +102,10 @@ pub(super) fn persist_received(root: &str, request: &Request, batch: &provider::
     provider::normalize(root, request, &mut normalized)?;
     let dir = Path::new(root).join("history-cache");
     let path = dir.join(format!("{}.json", request.key.file_id()?));
-    if request.key.timeframe == "1m" {
+    if request.key.timeframe == "1m" || planning::uses_direct_v2(&request.key) {
         let coverage = segments::Coverage { from: request.from, to: request.to, as_of: request.as_of,
             complete: pending.is_none() && normalized.failure.is_none() };
-        segments::write_received(root, request, &normalized, Some(coverage))?;
+        write_minute_received(root, request, &normalized, Some(coverage))?;
         return Ok(load_request(&path, request)?.map_or_else(Vec::new, |saved| saved.bars));
     }
     let previous = load_request(&path, request)?;
@@ -217,7 +217,8 @@ impl Acquisition {
         response.provider_calls = self.gate.calls.load(Ordering::SeqCst);
         let before = batch.observation.as_ref().and_then(revalidation::boundary_of)
             .unwrap_or(self.request.as_of.timestamp().div_euclid(60) * 60);
-        if !batch.bars.is_empty() {
+        let direct_v2 = planning::uses_direct_v2(&self.request.key);
+        if !direct_v2 && !batch.bars.is_empty() {
             let mut base = self.request.clone(); base.key.timeframe = "1m".into();
             provider::normalize(&self.root, &base, &mut batch)?;
         }
@@ -228,7 +229,11 @@ impl Acquisition {
                 .map(|c| observed_bar_received(&self.request, c, official.row_received.get(&c.ts).copied()))
                 .collect::<Result<_>>()?;
         }
-        let rows = if self.request.key.timeframe == "1m" {
+        let rows = if self.request.key.all_sessions() || direct_v2 {
+            batch.bars.into_values().filter(|c| valid_bar(c)
+                && provider::in_minute_window(&self.request, c.ts)
+                && bar_timing(&self.request.key, c.ts).is_ok_and(|(_, end)| end <= before)).collect()
+        } else if self.request.key.timeframe == "1m" {
             batch.bars.into_values().filter(|c| valid_bar(c) && c.ts < before
                 && (self.request.key.market != "us" || {
                     let session = crate::us_session::at(c.ts);
@@ -290,7 +295,7 @@ impl Acquisition {
                         .join(format!("{}.json", self.request.key.file_id().expect("validated key")));
                     match load_request(&path, &self.request) {
                         Ok(Some(saved)) => for c in saved.bars {
-                            if provider::bar_date(&self.request.key, c.ts).is_ok_and(|d| (self.request.from..=self.request.to).contains(&d)) {
+                            if provider::in_minute_window(&self.request, c.ts) {
                                 if let Ok(bar) = observed_bar_received(&self.request, c, saved.received_at.get(&c.ts).copied()) {
                                     bars.insert(c.ts, bar);
                                 }
@@ -557,7 +562,7 @@ pub(super) fn received_after_expiry(root: &str, request: &Request) -> Result<Res
     let path = Path::new(root).join("history-cache").join(format!("{}.json", request.key.file_id()?));
     if let Some(saved) = load_request(&path, request)? {
         response.bars = saved.bars.into_iter().filter(|c|
-            c.ts <= request.as_of.timestamp() && provider::bar_date(&request.key, c.ts).is_ok_and(|d| (request.from..=request.to).contains(&d)))
+            c.ts <= request.as_of.timestamp() && provider::in_minute_window(request, c.ts))
             .map(|c| observed_bar_received(request, c, saved.received_at.get(&c.ts).copied()))
             .collect::<Result<_>>()?;
     }
