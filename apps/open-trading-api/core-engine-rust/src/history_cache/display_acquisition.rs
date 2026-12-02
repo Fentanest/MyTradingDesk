@@ -83,6 +83,9 @@ pub(super) fn persist_partial(root: &str, request: &Request, page: &provider::Ba
     if page.bars.is_empty() {
         return Ok(());
     }
+    if request.key.timeframe != "1m" {
+        return persist_received(root, request, page, Some(request.to)).map(|_| ());
+    }
     let mut page = page.clone();
     ownership::protect_interleaved(&mut page);
     page.pending_before = Some(request.to);

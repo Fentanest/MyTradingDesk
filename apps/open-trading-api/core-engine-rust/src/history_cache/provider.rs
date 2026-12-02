@@ -82,7 +82,7 @@ impl Batch {
 tokio::task_local! { pub(super) static DEFER_PAGE_WRITES: (); }
 
 fn native_read(r: &Request) -> Batch {
-    let stream = r.key.timeframe == "1m"
+    let stream = r.key.timeframe.ends_with('m')
         && DEFER_PAGE_WRITES.try_with(|_| ()).is_err()
         && super::ownership::CACHE_ROOT.try_with(|(_, key)| *key == r.key).unwrap_or(false);
     Batch { pending_page: stream.then(Box::default), ..Default::default() }
