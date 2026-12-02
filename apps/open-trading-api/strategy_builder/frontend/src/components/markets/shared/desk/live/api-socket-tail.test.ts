@@ -99,6 +99,44 @@ test("direct 5m/60m socket tail uses the native anchor and cannot merge an API-o
   }
 });
 
+for (const minutes of [5, 60]) {
+  test(`direct ${minutes}m socket tail preserves OHLCV from one trade batch`, () => {
+    const anchor = Date.parse("2026-11-12T15:00:00Z") / 1000;
+    const span = minutes * 60;
+    const period = `${minutes}m`;
+    const view: OverseasDeskChart = {
+      ...chart, period,
+      nativeBucketObservation: {
+        contract: "uc2_native_bucket_observation_v1", period_minutes: minutes,
+        request_generation: 7, in_progress_bucket_start: anchor - span,
+        socket_authority_from: anchor, last_api_bucket_start: anchor - span,
+        completed_at: anchor, provider_as_of: null, provider_as_of_reason: "provider_asof_unknown",
+      },
+      windows: [{ ...chart.windows![0], session: "regular", tradingDate: "2026-11-12",
+        sessionStartTs: anchor - 1800, endTs: anchor + span }],
+    };
+    const frames: DeskLiveQuoteFrame[] = [
+      [5, 105, 2, 1002], [10, 112, 3, 1005], [15, 101, 1, 1006], [20, 108, 3, 1009],
+    ].map(([offset, price, tradeVolume, accVolume]) => ({
+      code: "AAPL", price, tradeVolume, accVolume, change: 0, changeRate: 0,
+      open: null, high: null, low: null, strength: null, tradeTime: "",
+      ts: (anchor + offset) * 1000, tradeTs: anchor + offset,
+      tradingDate: "2026-11-12", axis: "regular", priceBasis: "raw",
+    }));
+    const trades = chartTicksForBatch(frames, period, view.requestGeneration, true);
+    let held: DeskCandle | null = null;
+    for (const trade of trades) {
+      held = socketTail(view, "AAPL", period, held, { ...trade, tsSec: trade.ts / 1000 });
+      assert.ok(held);
+    }
+    assert.ok(held);
+    assert.equal(held.time, anchor);
+    assert.deepEqual([held.open, held.high, held.low, held.close, held.volume], [105, 112, 101, 108, 9]);
+    assert.deepEqual(trades.map(({tradeTs, price, tradeVolume}) => [tradeTs, price, tradeVolume]),
+      frames.map(({tradeTs, price, tradeVolume}) => [tradeTs, price, tradeVolume]));
+  });
+}
+
 test("UC5 direct 5m gap stays display-only while the next socket bucket uses actual trades", () => {
  const first = Date.parse("2026-09-09T13:30:00Z") / 1000;
  const boundary = first + 900;

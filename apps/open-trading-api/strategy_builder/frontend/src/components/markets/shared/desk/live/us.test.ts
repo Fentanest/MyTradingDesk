@@ -472,12 +472,12 @@ test("UC-4 failed periodic response retains displayed rows; next common read is 
   assert.equal(chartCalls(calls).length, 3, "the later ordinary read is fresh, as in KR");
 });
 
-test("fetchCandles: desk view는 원천 1m와 session=all만 서버에 보낸다", async () => {
+test("fetchCandles: desk view는 선택한 3m와 session=all을 서버에 보낸다", async () => {
   const calls = installFetch(chartRoute({ minute: chartPayload(AAPL_3M_BARS) }));
   await usDeskLiveAdapter.fetchCandles(ctx("PARAM1", "regular"));
   const url = chartCalls(calls)[0].url;
   assert.ok(url.includes("/api/markets/overseas/candles/PARAM1"));
-  assert.ok(url.includes("period=1m"));
+  assert.equal(new URL(url, "http://fixture").searchParams.get("period"), "3m");
   // 분봉은 최근 1 거래일 — days=2 부터 코어엔진 LS 페이지 예산이 3→5 로 뛴다.
   assert.ok(url.includes("days=1"));
   assert.ok(url.includes("view=desk_all_sessions_v1"), url);

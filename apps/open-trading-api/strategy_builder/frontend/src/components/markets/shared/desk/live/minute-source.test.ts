@@ -9,7 +9,7 @@ import {
 } from "./minute-source";
 import { ChartCacheSettingsPanel, ChartCacheUsage, saveChartCachePolicy } from "@/components/settings/ChartCacheSettingsPanel";
 import { krDeskLiveAdapter } from "./kr";
-import { usDeskLiveAdapter, usMinuteGridExact } from "./us";
+import { usDeskLiveAdapter } from "./us";
 import type { DeskLiveContext } from "./types";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
@@ -179,17 +179,17 @@ test("chart cache switches coordinates and fences a late attach with its old gen
   assert.equal(env.calls.filter(call => call.method === "GET").length, 1);
 });
 
-test("chart cache desk binding protects both the US history period and its live 1m source", () => {
+test("chart cache desk binding protects the selected direct US period", () => {
   const start = hook.indexOf("  const [chartProtection]");
   const effect = hook.slice(start, hook.indexOf("  const makeCtx", start));
-  const bind = new Function("useState", "useEffect", "DeskChartProtection", "chartCacheKey", "usMinuteGridExact",
+  const bind = new Function("useState", "useEffect", "DeskChartProtection", "chartCacheKey",
     "market", "code", "exchange", "session", "timeframe", "enabled", "entryVisible", "webSession", effect);
   const selected: unknown[] = [];
   bind(() => [{ open: (keys: unknown) => selected.push(keys) }], (fn: () => void) => fn(),
-    DeskChartProtection, chartCacheKey, usMinuteGridExact, "us", "AAPL", "NYS", "after", "5m", true, true,
+    DeskChartProtection, chartCacheKey, "us", "AAPL", "NYS", "after", "5m", true, true,
     { state: "authenticated" });
   const key = { market: "us", symbol: "AAPL", axis: "NYS", session: "all", timeframe: "5m", adjusted: false };
-  assert.deepEqual(selected, [[key, { ...key, timeframe: "1m" }]]);
+  assert.deepEqual(selected, [[key]]);
 });
 
 test("chart cache settings load and save through the session challenge and show Korean usage states", async t => {
@@ -230,11 +230,14 @@ for (const market of ["kr", "us"] as const) test(`${market} three regular-sessio
     const o=i===10?999:100+i, c=o+(minute>=2&&i===239?7:0);
     return {ts:first+i*60,ts_end:first+(i+1)*60,o,h:Math.max(o,c)+2,l:o-2,c,v:i===10?0:1,finality:"final",trading_date:"2026-11-06",session:"regular"};
   }).filter((_,i)=>i!==100); // A real omission must remain distinct from the provider V=0 row.
-  // Independent provider fixture: emulate its 3m response, including V0 and an in-bucket omission.
-  const three = (input = raw()) => {
+  // The mock provider builds its own requested-period response from the fixture trades.
+  const providerBars = (input: ReturnType<typeof raw>, span: number) => {
     const buckets=new Map<number,ReturnType<typeof raw>>();
-    for(const row of input){const ts=Math.floor(row.ts/180)*180;buckets.set(ts,[...(buckets.get(ts)??[]),row]);}
-    return [...buckets].map(([ts,rows])=>{const traded=rows.filter(r=>r.v>0), priced=traded.length?traded:[rows.at(-1)!];return {ts,o:priced[0].o,h:Math.max(...priced.map(r=>r.h)),l:Math.min(...priced.map(r=>r.l)),c:priced.at(-1)!.c,v:rows.reduce((n,r)=>n+r.v,0)};});
+    for(const row of input){const ts=Math.floor(row.ts/span)*span;buckets.set(ts,[...(buckets.get(ts)??[]),row]);}
+    return [...buckets].map(([ts,rows])=>{
+      const traded=rows.filter(r=>r.v>0), priced=traded.length?traded:[rows.at(-1)!];
+      return {...rows[0],ts,ts_end:ts+span,o:priced[0].o,h:Math.max(...priced.map(r=>r.h)),l:Math.min(...priced.map(r=>r.l)),c:priced.at(-1)!.c,v:rows.reduce((n,r)=>n+r.v,0)};
+    });
   };
   const context = () => ({as_of:new Date(asOf()*1000).toISOString(),trading_date:"2026-11-06",
     window:{start_ts:first,end_ts:first+23400},execution_windows:[{venue:"krx",window_ref:"regular",start_ts:first,end_ts:first+22800,emission:"Continuous"}],
@@ -252,8 +255,8 @@ for (const market of ["kr", "us"] as const) test(`${market} three regular-sessio
       minute_display:{api_authority_before:end,sessions:[win],minutes:observed.map(b=>({candle:{ts:b.ts,open:b.o,high:b.h,low:b.l,close:b.c,volume:b.v},session:"regular",trading_date:"2026-11-06",finality:"final"}))},
       today_context:context(),
       desk_chart:{schema_version:1,view:"desk_all_sessions_v1",state:"available",reason:"raw_source_observation",
-        request:{symbol,exchange:"NAS",period:"1m",days:1,to:null,limit,include_today:true,session:"all",view:"desk_all_sessions_v1"},
-        request_generation:hash,content_generation:null,as_of:end,valid_until:null,retry_at:null,dispatch:"own",range:null,windows:[],forming:null,
+        request:{symbol,exchange:"NAS",period:market==="kr"?"1m":period,days:1,to:null,limit,include_today:true,session:"all",view:"desk_all_sessions_v1"},
+        request_generation:hash,content_generation:null,as_of:end,valid_until:null,retry_at:null,dispatch:market==="kr"?"own":"native",range:null,windows:[],forming:null,
         authority:{schema_version:1,market:"us",exchange:"NAS",state:"unknown",reason:"calendar_unverified",as_of:end,valid_until:end+30,
           active_session:null,trading_date:null,session_start_ts:null,calendar_state:"unverified",basis:"unverified",slot_generation:hash,calendar_generation:null,authority_generation:null},
         generations:{calendar:null,slot:null,source:null,evidence:null,policy:"fixture"},rows:[],unconfirmed_count:0,confirmed_session_counts:{regular:bars.length},api_observation:observation,
@@ -273,36 +276,43 @@ for (const market of ["kr", "us"] as const) test(`${market} three regular-sessio
     const u=new URL(String(input),"http://fixture");
     if(!u.pathname.includes("candles"))return Response.json({data:{configured:true,entries:[]}});
     const symbol=u.pathname.split("/").at(-1)!;
-    if(u.searchParams.get("period")==="D")return Response.json({symbol,period:"D",candles:[],error:"",current_bar_state:"not_expected",live_leg_outcome:"no_row"});
+    const period=u.searchParams.get("period")!;
+    if(period==="D")return Response.json({symbol,period:"D",candles:[],error:"",current_bar_state:"not_expected",live_leg_outcome:"no_row"});
     const periodic=u.searchParams.get("validation")==="periodic";
     // The fixture invokes its provider page reader and consumes those rows;
     // counts do not come from an HTTP provider_calls field or a fixed formula.
     const today=u.searchParams.get("window")==="today";
-    const available=periodic?raw().slice(-3):raw().filter(b=>market!=="kr"||today||minute===0||b.ts!==first+5*60);
+    if (market === "us") assert.ok(period === "3m" || period === "5m", period);
+    const span = Number.parseInt(period, 10) * 60;
+    const rows = market === "us" ? providerBars(raw(), span).filter(bar => bar.ts_end <= asOf()) : raw();
+    const available=periodic?rows.slice(-3):rows.filter(b=>market!=="kr"||today||minute===0||b.ts!==first+5*60);
     const received:ReturnType<typeof raw>=[];let pages=0,cursor:number|null=0;
     while(cursor!=null){const page=providerPage(available,cursor);pages++;received.push(...page.rows);cursor=page.next;}
-    events.push({phase,reader,minute,kind:periodic?"connected-tail":today?"today-full":"full-1m",pages});
-    if(market==="kr"&&today)return Response.json({...wire(symbol,400,"3m",false),...context(),candles:three(received)});
-    const id=`${phase}:${symbol}`;
+    events.push({phase,reader,minute,kind:periodic?"connected-tail":today?"today-full":`full-${period}`,pages});
+    if(market==="kr"&&today){
+      const candles=providerBars(received,180).map(({ts,o,h,l,c,v})=>({ts,o,h,l,c,v}));
+      return Response.json({...wire(symbol,400,"3m",false),...context(),candles});
+    }
+    const id=`${phase}:${symbol}:${period}`;
     const prior=prefixes.get(id)??[];
     if(periodic)assert.ok(received.some(row=>row.ts===prior.at(-1)?.ts),"the fixture tail must reach its previous prefix");
     const merged=[...new Map([...prior,...received].map(row=>[row.ts,row])).values()].sort((a,b)=>a.ts-b.ts);
     if(!periodic||(!omitCheck&&tailState==="applied"))prefixes.set(id,merged);
-    return Response.json(wire(symbol,Number(u.searchParams.get("limit")??400),u.searchParams.get("period")!,periodic,merged,received));
+    return Response.json(wire(symbol,Number(u.searchParams.get("limit")??400),period,periodic,merged,received));
   };
   const adapter=market==="kr"?krDeskLiveAdapter:usDeskLiveAdapter;
   const results: unknown[][]=[];const counts: {aux:number;total:number}[]=[];
   for(const reuse of [false,true]){
     elapsed=0;minute=0;reader="main";phase=reuse?"after":"before";
     const source=new DeskMinuteSource(market);
-    const ctx:DeskLiveContext={code:market==="kr"?(reuse?"081112":"081111"):(reuse?"AUXAFT":"AUXBEF"),exchange:"NAS",session:market==="kr"?"J":"regular",timeframe:"1m",candleLimit:400,...(reuse?{minuteSource:source}:{})};
+    const ctx:DeskLiveContext={code:market==="kr"?(reuse?"081112":"081111"):(reuse?"AUXAFT":"AUXBEF"),exchange:"NAS",session:market==="kr"?"J":"regular",timeframe:market==="kr"?"1m":"3m",candleLimit:400,...(reuse?{minuteSource:source}:{})};
     let interval!:()=>void, applied=0;const failures:unknown[]=[];
     const deps={domainScopeSession,useCallback:(f:unknown)=>f,adapter:{market,rules:adapter.rules,intervals:{candles:market==="kr"?60000:180000}},
       makeCtx:()=>({...ctx,...(market==="us"&&minute===3?{chartValidation:"periodic" as const}:{})}),
       apply:()=>applied++,fail:(_d:unknown,e:unknown)=>failures.push(e),TodayResponseFence,responseStillCurrent,performance,
       window:{setInterval:(f:()=>void)=>{interval=f;return 1;},clearInterval:()=>{},clearTimeout:()=>{},addEventListener:()=>{},removeEventListener:()=>{}},
       document:{visibilityState:"visible",addEventListener:()=>{},removeEventListener:()=>{}},HIDDEN_VISIBILITY_STATE:"hidden",
-      requestScope:{current:{identity:ctx.code,session:ctx.session,chartIdentity:"1m",executionIdentity:""}},hasDisplayedCandlesRef:{get current(){return applied>0;}},
+      requestScope:{current:{identity:ctx.code,session:ctx.session,chartIdentity:ctx.timeframe,executionIdentity:""}},hasDisplayedCandlesRef:{get current(){return applied>0;}},
       DESK_HTTP_TIMEOUT_MS,deskDomainTimeoutMs,withDeskRequestTimeout,consumedMinuteIntent:{current:undefined},
       createMinuteAcquisition:()=>({cancel:()=>{},read:(url:string,options:unknown,read:(url:string,options:unknown)=>Promise<unknown>)=>read(url,options)}),HistoryBackfillPending,lastRecordedIntradayPatch,setOverlay:()=>{}};
     const runner=new Function(...Object.keys(deps),runnerJS+";return runDomain;")(...Object.values(deps));
@@ -315,6 +325,7 @@ for (const market of ["kr", "us"] as const) test(`${market} three regular-sessio
       if(market==="kr"||minute===3){reader="main";const previous:number=applied;interval();for(let i=0;i<30&&applied===previous&&!failures.length;i++)await flush();assert.deepEqual(failures,[]);assert.equal(applied,previous+1);}
       const prior=calls;reader="aux";
       const patch=await adapter.fetchIntraday!(ctx);
+      if(market==="us"&&reuse&&minute===3)assert.equal(calls,prior,"the 3m panel reuses the latest main response");
       aux+=calls-prior;samples.push(patch.overlay.intraday?.points);
     }
     counts.push({aux,total:calls-baseline});results.push(samples);
@@ -364,8 +375,22 @@ for (const market of ["kr", "us"] as const) test(`${market} three regular-sessio
     reader="no-main";const prior=calls;await adapter.fetchIntraday!(ctx);assert.ok(calls>prior,"no main owner must keep the original provider route");
   }
   assert.deepEqual(results[1],results[0],"all OHLCV, time, gap and point values remain identical across all three minutes");
-  assert.ok(counts[0].aux>=12,JSON.stringify(counts));
-  assert.ok(counts[1].aux<=3,JSON.stringify(counts));
+  if (market === "kr") {
+    assert.ok(counts[0].aux>=12,JSON.stringify(counts));
+    assert.ok(counts[1].aux<=3,JSON.stringify(counts));
+  } else {
+    assert.deepEqual(counts, [{aux:6,total:7}, {aux:2,total:3}]);
+    const source = new DeskMinuteSource("us");
+    const ctx: DeskLiveContext = {code:"AUXSPLIT",exchange:"NAS",session:"regular",timeframe:"5m",candleLimit:400,minuteSource:source};
+    const stop = source.activate(ctx);
+    const before = events.length;
+    const main = await source.trackMain(ctx, () => usDeskLiveAdapter.fetchCandles(ctx));
+    const aux = await usDeskLiveAdapter.fetchIntraday!(ctx);
+    assert.deepEqual(events.slice(before).map(event => event.kind), ["full-5m", "full-3m"]);
+    assert.equal(main.overlay.candles?.[1].time, first + 300);
+    assert.equal(aux.overlay.intraday?.points?.length, providerBars(raw(), 180).filter(bar => bar.ts_end <= asOf()).length);
+    stop();
+  }
   assert.ok(counts[1].total<counts[0].total,JSON.stringify(counts));
   t.diagnostic(JSON.stringify({market,counts,events}));
 });
