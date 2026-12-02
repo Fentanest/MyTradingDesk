@@ -1080,7 +1080,7 @@ impl BrokerProvider {
                     // Rechecked head rows validate saved anchors; their new values
                     // must not extend the older acquisition's authority boundary.
                     if recheck.is_none() {
-                        if minute && matches!(n, 120 | 240) {
+                        if minute && n > 1 {
                             observation.parse_errors += parse_errors;
                         }
                         observation.genuine_empty = (observation.pages == 0 || observation.genuine_empty) && empty_page;
@@ -1291,7 +1291,7 @@ async fn native_bucket_observation_counts_quarantined_g3203_rows() {
     };
     let as_of: DateTime<Utc> = "2026-12-01T22:00:00Z".parse().unwrap();
     let day = as_of.date_naive();
-    for (minutes, errors) in [(120, 2), (240, 2), (1, 0), (60, 0)] {
+    for (minutes, errors) in [(1, 0), (5, 2), (60, 2), (120, 2), (240, 2)] {
         let request = Request {
             key: Key {
                 market: "us".into(), axis: "NAS".into(), symbol: "AAPL".into(),

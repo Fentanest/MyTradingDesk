@@ -195,7 +195,7 @@ struct ChartResult {
 struct Provenance {
     /// N16 unknown acquisition descriptor, frozen with the cached source rows.
     intraday: Option<Value>,
-    api_observation: Option<OverseasChartFetch>,
+    api_observation: Option<(u32, OverseasChartFetch)>,
     native_bucket_observation: Option<(u32, OverseasChartFetch)>,
     /// `store+live` | `store+quote_seed` | `store` | `ls_g3203` | `ls_g3204`
     source: String,
@@ -1653,9 +1653,8 @@ async fn build_chart(
                 ),
             };
             let mut fetch = live?;
-            if n == 1 {
-                prov.api_observation = Some(fetch.clone());
-            } else if matches!(n, 120 | 240) {
+            prov.api_observation = Some((n, fetch.clone()));
+            if n > 1 {
                 prov.native_bucket_observation = Some((n, fetch.clone()));
             }
             let assessment = assess_minute_provider_fetch(
@@ -2087,6 +2086,10 @@ pub(crate) fn expected_minute_bucket(now: i64, minutes: u32) -> i64 {
 }
 
 pub(crate) fn next_et_minute_bucket(ts: i64, minutes: u32) -> i64 {
+    if minutes == 1 {
+        // Preserve the next elapsed minute even in the repeated fall-back hour.
+        return ts + 60;
+    }
     let base = expected_minute_bucket(ts, minutes);
     let local = us_session::local_naive_from_epoch(base);
     let slot = (local.hour() * 60 + local.minute()) / minutes;
@@ -2877,7 +2880,7 @@ fn attach_observations(mut body: Value, symbol: &str, stale: bool, prov: &Proven
     if stale {
         return body;
     }
-    if let Some(acquisition) = &prov.api_observation {
+    if let Some((minutes, acquisition)) = &prov.api_observation {
         let windows: Vec<crate::us_session_authority::DeskSessionWindow> = body["desk_chart"]
             ["windows"]
             .as_array()
@@ -2897,8 +2900,9 @@ fn attach_observations(mut body: Value, symbol: &str, stale: bool, prov: &Proven
                     .collect()
             })
             .unwrap_or_default();
-        body["chart_observation"] =
-            crate::us_chart_observation::minute_metadata(symbol, &windows, acquisition);
+        body["chart_observation"] = crate::us_chart_observation::minute_metadata_for_period(
+            symbol, *minutes, &windows, acquisition,
+        );
         body["desk_chart"]["api_observation"] = body["chart_observation"].clone();
     }
     if let Some(desk) = body.get_mut("desk_chart").and_then(Value::as_object_mut) {
@@ -5697,6 +5701,7 @@ mod tests {
         assert_eq!(expected_minute_bucket(at, 1), at);
         assert_eq!(expected_minute_bucket(at, 60), at - 1800);
         assert_eq!(expected_minute_bucket(at + 59, 1), at);
+        assert_eq!(next_et_minute_bucket(at, 1), at + 60);
     }
 
     #[test]
@@ -5718,14 +5723,22 @@ mod tests {
     }
 
     #[test]
-    fn desk_chart_wire_keeps_native_and_minute_observations_separate() {
+    fn desk_chart_wire_attaches_period_observations_to_fresh_responses() {
+        let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().timestamp();
         let fetch = OverseasChartFetch {
-            first_page_requested_at: Some(1786080125),
-            completed_at: Some(1786080190),
+            first_page_requested_at: Some(at("2026-11-12T15:17:05Z")),
+            completed_at: Some(at("2026-11-12T15:17:15Z")),
             request_generation: 7,
             ..Default::default()
         };
-        for (minutes, stale) in [(120, false), (240, false), (120, true), (1, false), (60, false)] {
+        for (minutes, stale, boundary) in [
+            (1, false, "15:17:00"),
+            (5, false, "15:15:00"),
+            (60, false, "15:00:00"),
+            (120, false, "15:00:00"),
+            (240, false, "13:00:00"),
+            (5, true, "15:15:00"),
+        ] {
             let request = DeskChartRequest {
                 exchange: "NAS".into(),
                 period: format!("{minutes}m"),
@@ -5735,8 +5748,8 @@ mod tests {
                 include_today: true,
             };
             let prov = Provenance {
-                api_observation: (minutes == 1).then(|| fetch.clone()),
-                native_bucket_observation: matches!(minutes, 120 | 240).then(|| (minutes, fetch.clone())),
+                api_observation: Some((minutes, fetch.clone())),
+                native_bucket_observation: (minutes > 1).then(|| (minutes, fetch.clone())),
                 ..Default::default()
             };
             // An absent calendar fixture suffices to exercise the real desk wire shape.
@@ -5752,14 +5765,18 @@ mod tests {
             );
             let wire = attach_observations(body, "AAPL", stale, &prov);
             let desk = &wire["desk_chart"];
-            if matches!(minutes, 120 | 240) && !stale {
+            if minutes > 1 && !stale {
                 assert_eq!(desk["native_bucket_observation"]["contract"], "uc2_native_bucket_observation_v1");
                 assert_eq!(desk["native_bucket_observation"]["period_minutes"], minutes);
             } else {
                 assert!(desk.get("native_bucket_observation").is_none());
             }
-            if minutes == 1 {
+            if !stale {
                 assert_eq!(desk["api_observation"]["contract"], "uc2_api_observation_v1");
+                assert_eq!(
+                    desk["api_observation"]["api_authority_before"],
+                    at(&format!("2026-11-12T{boundary}Z"))
+                );
                 assert_eq!(wire["chart_observation"], desk["api_observation"]);
             } else {
                 assert!(desk.get("api_observation").is_none());
