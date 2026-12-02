@@ -1,8 +1,11 @@
 /** One mounted desk's received 1m source. Estimates/socket rows never enter it. */
 import type { MinuteCandlesResponse } from "@/lib/api/market";
 import type { OverseasLsChartSeries } from "@/lib/api/overseas-market";
+import { apiGet, apiPost } from "@/lib/api/client";
+import { webSessionChain } from "@/lib/api/web-session";
+import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import type { DeskLiveContext } from "./types";
-import { waitForDeskRequest } from "./request-timeout";
+import { waitForDeskRequest, withDeskRequestTimeout } from "./request-timeout";
 
 const FRESH_MS = 55_000; // Reuse the current 60s poll; an older US prefix needs a connected tail check.
 type Source = { market: "kr"; value: MinuteCandlesResponse } | {
@@ -99,5 +102,141 @@ export class DeskMinuteSource {
     if (this.owner !== owner || !this.current(ctx)) return;
     this.offer({...ctx, minuteStartedAt:requestedAt}, next);
     return this.source?.value;
+  }
+}
+
+export const CHART_CACHE_SETTINGS = "/api/settings/chart-cache";
+const VIEW_API = "/api/markets/chart-cache/views";
+const HEARTBEAT_MS = 30_000;
+export type ChartCachePolicy = {
+  release_policy: "close_only" | "on_hide" | "idle_ttl";
+  idle_ttl_sec: 300 | 900 | 1800 | null;
+};
+export const DEFAULT_CHART_CACHE_POLICY: ChartCachePolicy = { release_policy: "close_only", idle_ttl_sec: null };
+export type ChartCacheSettings = ChartCachePolicy & {
+  disconnect_reclaim_sec: number;
+  heartbeat_interval_sec: number;
+  status: { used_bytes: number; protected_bytes: number; limit_bytes: number; protected_overflow: boolean } | null;
+  status_unavailable: boolean;
+};
+
+export function getChartCacheSettings(signal?: AbortSignal) {
+  return withDeskRequestTimeout(signal, requestSignal =>
+    apiGet<ChartCacheSettings>(CHART_CACHE_SETTINGS, { signal: requestSignal }));
+}
+
+type ChartCacheKey = { market: "kr" | "us"; symbol: string; axis: string; session: string; timeframe: string; adjusted: boolean };
+
+export function chartCacheKey(market: "kr" | "us", code: string, exchange: string | undefined, session: string, timeframe: string): ChartCacheKey | null {
+  const minute = /^\d+m$/.test(timeframe);
+  if (!minute && !["D", "W", "M", "Y"].includes(timeframe)) return null;
+  if (market === "kr") {
+    const symbol = normalizeDomesticStockCode(code);
+    if (!symbol || !["J", "NX", "UN"].includes(session)) return null;
+    // The current KR Gateway composes the remaining minute intervals from 1m.
+    const source = minute && !["1m", "3m", "5m", "15m", "30m", "60m"].includes(timeframe) ? "1m" : timeframe;
+    return { market, symbol, axis: session, session, timeframe: source, adjusted: false };
+  }
+  const symbol = code.trim().toUpperCase();
+  if (!exchange || !["NAS", "NYS", "AMS"].includes(exchange) || !/^[A-Z0-9.\-]{1,20}$/.test(symbol)) return null;
+  return { market, symbol, axis: exchange, session: minute ? "all" : "regular", timeframe, adjusted: !minute };
+}
+
+/** The metadata lifetime is explicit and independent of the received 1m source. */
+export class DeskChartProtection {
+  private viewID?: string;
+  private generation = 0;
+  private policy?: Promise<ChartCachePolicy>;
+
+  open(keys: readonly ChartCacheKey[]) {
+    const view_id = this.viewID ??= crypto.randomUUID();
+    const session = webSessionChain();
+    let policy: ChartCachePolicy | undefined;
+    let generation: number | null = null;
+    let closed = false, paused = false, busy = false, attached = false;
+    let heartbeat: ReturnType<typeof setInterval> | undefined;
+    let idle: ReturnType<typeof setTimeout> | undefined;
+
+    const detach = (old: number) => {
+      if (!session.live()) return;
+      void fetch(`${VIEW_API}/detach`, {
+        method: "POST", keepalive: true, credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-WTS-Request": "1" },
+        body: JSON.stringify({ view_id, generation: old }),
+      }).catch(() => { /* An unreachable Core reclaims the lease. */ });
+    };
+    const release = () => {
+      clearInterval(heartbeat);
+      heartbeat = undefined;
+      const old = generation;
+      generation = null;
+      if (old !== null) detach(old);
+    };
+    const clearIdle = () => { clearTimeout(idle); idle = undefined; };
+    const send = <T,>(action: "attach" | "renew", body: object) =>
+      withDeskRequestTimeout(undefined, signal => apiPost<T>(`${VIEW_API}/${action}`, body, { signal }));
+
+    const attach = async () => {
+      if (!session.live() || closed || paused) return;
+      const next = ++this.generation;
+      generation = next;
+      attached = false;
+      busy = true;
+      try {
+        const result = await send<{ attached: boolean }>("attach", { view_id, generation: next, keys });
+        if (generation === next) attached = result.attached === true;
+        else if (result.attached) detach(next); // The old attach may have crossed its first detach.
+      } catch {
+        // The next heartbeat or reconnect can reattach this view.
+      } finally {
+        if (generation === next) busy = false;
+      }
+    };
+    const renew = async () => {
+      const current = generation;
+      if (!session.live() || current === null || busy) return;
+      if (!attached) { await attach(); return; }
+      busy = true;
+      try {
+        const result = await send<{ expired: boolean }>("renew", { view_id, generation: current });
+        if (generation === current && result.expired) await attach();
+      } catch {
+        // Retry at the next heartbeat; an expired lease is signaled by Core.
+      } finally {
+        if (generation === current) busy = false;
+      }
+    };
+    const visibility = () => {
+      if (closed || paused || !policy || !session.live()) return;
+      const hidden = document.visibilityState === "hidden";
+      if (!hidden) clearIdle();
+      if (hidden && policy.release_policy === "on_hide") { release(); return; }
+      if (hidden && idle !== undefined && generation === null) return;
+      if (generation === null) {
+        void attach();
+        heartbeat = setInterval(renew, HEARTBEAT_MS);
+      }
+      if (hidden && policy.release_policy === "idle_ttl" && policy.idle_ttl_sec != null && idle === undefined) {
+        idle = setTimeout(release, policy.idle_ttl_sec * 1000);
+      }
+    };
+    const reconnect = () => { if (generation !== null) void attach(); };
+    const hidePage = () => { paused = true; clearIdle(); release(); };
+    const showPage = () => { if (paused) { paused = false; visibility(); } };
+    document.addEventListener("visibilitychange", visibility);
+    window.addEventListener("online", reconnect);
+    window.addEventListener("pagehide", hidePage);
+    window.addEventListener("pageshow", showPage);
+    this.policy ??= getChartCacheSettings().catch(() => DEFAULT_CHART_CACHE_POLICY);
+    void this.policy.then(value => { policy = value; visibility(); });
+    return () => {
+      closed = true;
+      clearIdle();
+      release();
+      document.removeEventListener("visibilitychange", visibility);
+      window.removeEventListener("online", reconnect);
+      window.removeEventListener("pagehide", hidePage);
+      window.removeEventListener("pageshow", showPage);
+    };
   }
 }

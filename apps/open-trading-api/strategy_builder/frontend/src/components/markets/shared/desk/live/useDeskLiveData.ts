@@ -1,5 +1,6 @@
 "use client";
-import { DeskMinuteSource } from "./minute-source";
+import { chartCacheKey, DeskChartProtection, DeskMinuteSource } from "./minute-source";
+import { usMinuteGridExact } from "./us";
 import { createMinuteAcquisition } from "@/lib/api/minute-control";
 
 import type { DeskOrderCheckResult } from "./types";
@@ -714,6 +715,15 @@ export function useDeskLiveData({
   }, [session, timeframe, usAuthority]);
   const consumedMinuteIntent=useRef<number | undefined>(undefined);
   const minuteSource = useMemo(() => new DeskMinuteSource(market), [market]);
+  const [chartProtection] = useState(() => new DeskChartProtection());
+  useEffect(() => {
+    if (!enabled || !entryVisible || webSession.state !== "authenticated") return;
+    const key = chartCacheKey(market, code, exchange, session, timeframe);
+    if (!key) return;
+    // US history uses the selected native period; the main desk also reads 1m to compose its aligned intervals.
+    const composed = market === "us" && timeframe !== "1m" && timeframe.endsWith("m") && usMinuteGridExact(Number.parseInt(timeframe, 10));
+    return chartProtection.open(composed ? [key, { ...key, timeframe: "1m" }] : [key]);
+  }, [chartProtection, market, code, exchange, session, timeframe, enabled, entryVisible, webSession.state]);
   const makeCtx = useCallback(
     (): DeskLiveContext => {
       return {
