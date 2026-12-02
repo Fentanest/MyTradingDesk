@@ -402,7 +402,7 @@ func TestRT3CoordinateHandoffAndUH1Journal(t *testing.T) {
 func TestRT3UnifiedVIExchangeAndDamagedFrame(t *testing.T) {
 	ctx := context.Background()
 	rdb := testRedis(t)
-	t.Cleanup(func() { rdb.Del(ctx, viActiveKey, "md:vi:raw") })
+	t.Cleanup(func() { rdb.Del(ctx, viActiveKey, "md:vi:raw", marketdata.VIEventKey("20261201")) })
 	s := kisTestShard([]Symbol{{Shcode: "005930", Market: "kospi"}}, false)
 	s.bus = &RedisBus{rdb: rdb}
 	s.kis.entry = newKISEntryState(nil)

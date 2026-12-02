@@ -45,7 +45,8 @@ func TestKISSidecarSurvivesLSJIFFrameAndLegacyRows(t *testing.T) {
 	}
 	defer bus.rdb.Close()
 	ctx := context.Background()
-	owned := []string{marketStatusKey, marketStatusRaw, viActiveKey, "md:vi:raw"}
+	today := marketdata.TodayKST(time.Now())
+	owned := []string{marketStatusKey, marketStatusRaw, viActiveKey, "md:vi:raw", marketdata.VIEventKey(today)}
 	// This database is the isolated test Redis. Remove only the keys this test owns.
 	bus.rdb.Del(ctx, owned...)
 	defer bus.rdb.Del(ctx, owned...)
@@ -60,7 +61,6 @@ func TestKISSidecarSurvivesLSJIFFrameAndLegacyRows(t *testing.T) {
 	yesterdayVI, _ := json.Marshal(map[string]string{"source": "kis", "shcode": "035720", "axis": "krx", "business_date": "20000101", "active": "true"})
 	bus.rdb.HSet(ctx, marketStatusKey, "nxt:kosdaq", yesterday)
 	bus.rdb.HSet(ctx, viActiveKey, "nxt:035720", yesterdayVI)
-	today := marketdata.TodayKST(time.Now())
 
 	kis := NewKISShard(1, Config{FeedMode: "unified"}, kisKey{ID: kisOrderKeyID, Active: true}, nil, nil, nil, bus, nil)
 	kis.domesticSession = func() SessionState {
