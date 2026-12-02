@@ -1032,6 +1032,8 @@ async fn loopback_ls_and_kis_raw_sources_lane_and_one_attempt() {
                 if tail.is_empty() { json!({"rsp_cd":"00000","g3203OutBlock":{"cts_date":"20260927","cts_time":"220000"},"g3203OutBlock1":[{"date":"20260928","loctime":"030100","open":100,"high":101,"low":99,"close":100,"exevol":10}]}) }
                 else { json!({"rsp_cd":"00000","g3203OutBlock":{"cts_date":""},"g3203OutBlock1":[{"date":"20260927","loctime":"200100","open":100,"high":101,"low":99,"close":100,"exevol":10}]}) }
             } else {match tr {
+                "g3203" if v["body"]["g3203InBlock"]["ncnt"] == 240 =>
+                    json!({"rsp_cd":"00000","g3203OutBlock":{"cts_date":""},"g3203OutBlock1":[{"date":"20261002","loctime":"160000","open":200,"high":205,"low":196,"close":203,"exevol":1234}]}),
                 "g3203"=>json!({"rsp_cd":"00000","g3203OutBlock":{"cts_date":""},"g3203OutBlock1":[{"date":"20261002","loctime":"093100","open":100,"high":101,"low":99,"close":100,"exevol":10}]}),
                 "t3518"=>json!({"rsp_cd":"00000","t3518OutBlock":{"cts_date":""},"t3518OutBlock1":[{"date":"20261002","time":"000000","open":1,"high":1.01,"low":0.99,"price":1,"volume":10}]}),
                 _=>json!({"rsp_cd":"00000","g3204OutBlock":{"cts_date":""},"g3204OutBlock1":[{"date":"20261002","open":100,"high":101,"low":99,"close":100,"volume":10}]})
@@ -1068,7 +1070,12 @@ async fn loopback_ls_and_kis_raw_sources_lane_and_one_attempt() {
             .timestamp()
     );
     r.key.timeframe = "240m".into();
-    assert_eq!(p.fetch(&r, &mut calls).await.unwrap().bars, minute.bars);
+    let native_start = "2026-10-02T16:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp();
+    let native = Candle::new(native_start, 200., 205., 196., 203., 1234.);
+    assert_eq!(
+        p.fetch(&r, &mut calls).await.unwrap().bars,
+        [(native_start, native)].into()
+    );
     r.key.timeframe = "1m".into();
     r.key.session = "daytime".into();
     r.from = NaiveDate::from_ymd_opt(2026, 9, 28).unwrap();
@@ -1098,20 +1105,25 @@ async fn loopback_ls_and_kis_raw_sources_lane_and_one_attempt() {
             .close,
         100.0
     );
-    for v in observed.lock().unwrap().iter() {
-        if v["tr"] == "g3203" {
-            assert_eq!(v["body"]["g3203InBlock"]["ncnt"], 1);
+    let ls_sends = {
+        let observed = observed.lock().unwrap();
+        let widths: Vec<_> = observed.iter().filter(|v| v["tr"] == "g3203")
+            .map(|v| v["body"]["g3203InBlock"]["ncnt"].as_u64().unwrap()).collect();
+        assert_eq!(widths, [1, 240, 1, 1]);
+        for v in observed.iter() {
+            assert_eq!(v["lane"], provider::LS_LANE);
+            assert_eq!(v["max_physical_attempts"], 1);
+            assert_eq!(v["profile"], "prod");
         }
-        assert_eq!(v["lane"], provider::LS_LANE);
-        assert_eq!(v["max_physical_attempts"], 1);
-        assert_eq!(v["profile"], "prod");
-    }
+        observed.len()
+    };
     // Hard bound applies across overlap and refetch, not per page/walk.
     let mut exhausted = provider::MAX_CALLS;
     assert_eq!(
         p.fetch(&r, &mut exhausted).await.unwrap().failure.unwrap().health,
         Health::QueryFailed
     );
+    assert_eq!(observed.lock().unwrap().len(), ls_sends);
     server.abort();
     let _ = server.await;
 }
@@ -1379,8 +1391,7 @@ async fn review_r2_week_and_day_keep_provider_rows_with_unknown_calendar() {
     assert_eq!(p.requests.len(), 1);
 }
 
-// SPLIT-P3B: each formerly supported large interval uses the calendar's 1m
-// grid, including KR closing print and US partial opening/closing buckets.
+// Keep the calendar grid checks while comparing KR 1m assembly and US native rows.
 #[test]
 fn split_p3b_large_minutes_share_complete_source_grid() {
     let root = FixtureRoot::new();
@@ -1407,15 +1418,43 @@ fn split_p3b_large_minutes_share_complete_source_grid() {
             }
             let grid = expected(root.root(), &r).unwrap();
             assert_eq!(grid.len(), groups.len(), "{market} {tf}");
-            let mut raw = full(root.root(), &source);
-            provider::normalize(root.root(), &r, &mut raw).unwrap();
             for bucket in &grid {
                 assert_eq!(bucket.settled_at, groups[&bucket.ts].1, "{market} {tf}");
-                assert_eq!(
-                    raw.bars[&bucket.ts].volume,
-                    groups[&bucket.ts].0 as f64 * 10.0,
-                    "{market} {tf}"
-                );
+            }
+            if market == "kr" {
+                let mut raw = full(root.root(), &source);
+                provider::normalize(root.root(), &r, &mut raw).unwrap();
+                for bucket in &grid {
+                    assert_eq!(
+                        raw.bars[&bucket.ts].volume,
+                        groups[&bucket.ts].0 as f64 * 10.0,
+                        "{market} {tf}"
+                    );
+                }
+            } else {
+                let date = r.to.format("%Y%m%d").to_string();
+                let ts = crate::us_session::local_yyyymmdd_hhmmss_to_epoch(&date, "120000");
+                let outside = crate::us_session::local_yyyymmdd_hhmmss_to_epoch(&date, "160000");
+                let native = Candle::new(ts, 100., 109., 97., 104., 37.);
+                let mut raw = Batch {
+                    bars: [(ts, native), (outside, candle(outside, 9999.))].into(),
+                    ..Default::default()
+                };
+                provider::normalize(root.root(), &r, &mut raw).unwrap();
+                assert_eq!(raw.bars, [(ts, native)].into(), "{market} {tf}");
+                if tf == "240m" {
+                    let zero = Candle { volume: 0., ..native };
+                    raw.bars.insert(ts, zero);
+                    provider::normalize(root.root(), &r, &mut raw).unwrap();
+                    assert_eq!(raw.bars, [(ts, zero)].into());
+                    raw.bars.remove(&ts);
+                    for absence in [None, Some(Health::NoTrade)] {
+                        raw.absences = absence.into_iter().map(|state| (ts, state)).collect();
+                        provider::normalize(root.root(), &r, &mut raw).unwrap();
+                        assert!(raw.bars.is_empty());
+                        assert_eq!(raw.absences.get(&ts).copied(), absence);
+                    }
+                }
             }
             // A continuous bucket forms until actual settlement. A standalone
             // closing print has ts == settled_at and cannot form before it exists.
@@ -1430,7 +1469,7 @@ fn split_p3b_large_minutes_share_complete_source_grid() {
                 expected(root.root(), &r).unwrap().last().unwrap().state,
                 PeriodState::Closed
             );
-            if tf != "240m" {
+            if market != "kr" || tf != "240m" {
                 continue;
             }
             let first = grid[0].ts;
@@ -1780,7 +1819,7 @@ async fn split_p3b_f5_pre_calendar_higher_minutes() {
         ]
     );
 
-    // Build provider 1m observations with a separate, deeper fixture calendar.
+    // Build KR 1m and US direct 60m observations using a deeper fixture calendar.
     // The cache under test will only have the operational 2026–2027 calendar.
     let snapshot = crate::wts_calendar::load(root.root()).unwrap();
     let engine = ExpectationEngine::with_calendar(
@@ -1807,19 +1846,26 @@ async fn split_p3b_f5_pre_calendar_higher_minutes() {
                 engine.expected_slots(&r.key.session, day, "1m").unwrap()
             {
                 for slot in slots {
-                    batch.bars.insert(
-                        slot.ts,
-                        candle(slot.ts, 100.0 + (slot.ts.rem_euclid(17) as f64)),
-                    );
+                    let price = 100.0 + slot.ts.rem_euclid(17) as f64;
+                    if market == "kr" {
+                        batch.bars.insert(slot.ts, candle(slot.ts, price));
+                    } else if slot.ts.rem_euclid(3600) == 0 {
+                        // LS 60m fixtures start at whole ET hours in the selected session.
+                        batch.bars.insert(slot.ts, Candle::new(slot.ts, price, price + 2., price - 1., price + 1., 37.));
+                    }
                 }
             }
             day = day.succ_opt().unwrap();
         }
         let input = batch.bars.values().copied().collect::<Vec<_>>();
-        let legacy = crate::candle_time::aggregate_minute_bars(
-            &input,
-            crate::candle_time::minute_ncnt(tf).unwrap(),
-        );
+        let supplied = if market == "kr" {
+            crate::candle_time::aggregate_minute_bars(
+                &input,
+                crate::candle_time::minute_ncnt(tf).unwrap(),
+            )
+        } else {
+            input
+        };
         // Include an extended-hours LS row: it must not warm up regular hours.
         if market == "us" {
             let outside = "2025-12-31T22:00:00Z"
@@ -1828,7 +1874,7 @@ async fn split_p3b_f5_pre_calendar_higher_minutes() {
                 .timestamp();
             batch.bars.insert(outside, candle(outside, 9999.0));
         }
-        sources.push((r, batch, legacy));
+        sources.push((r, batch, supplied));
     }
     drop(engine);
     let first = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
@@ -1850,7 +1896,7 @@ async fn split_p3b_f5_pre_calendar_higher_minutes() {
         day = day.succ_opt().unwrap();
     }
     crate::wts_calendar::write_fixture(&root.root, entries);
-    for (r, batch, legacy) in sources {
+    for (r, batch, supplied) in sources {
         let mut p = Fixture::new(vec![Ok(Batch {
             bars: batch.bars.clone(),
             ..Batch::default()
@@ -1867,10 +1913,12 @@ async fn split_p3b_f5_pre_calendar_higher_minutes() {
             response.reason
         );
         assert!(!response.block_new_buy && !response.block_additional_entry);
+        assert_eq!((response.provider_calls, p.requests.len()), (1, 1));
         assert_eq!(p.requests[0].from, r.from);
+        assert_eq!(p.requests[0].key.timeframe, r.key.timeframe);
         assert_eq!(response.continuity_from, None);
         assert!(response.continuity.iter().any(|c| provider::bar_date(&r.key, c.ts).unwrap() < first));
-        let wanted = &legacy[legacy.len().saturating_sub(MAX_BARS)..];
+        let wanted = &supplied[supplied.len().saturating_sub(MAX_BARS)..];
         assert_eq!(
             response.bars.iter().map(|b| b.candle).collect::<Vec<_>>(),
             wanted
@@ -1880,12 +1928,12 @@ async fn split_p3b_f5_pre_calendar_higher_minutes() {
             wanted
         );
         println!(
-            "F5 {}/{}: from={} bars={} legacy={} continuity_from={} entry=true",
+            "F5 {}/{}: from={} bars={} supplied={} continuity_from={} entry=true",
             r.key.market,
             r.key.timeframe,
             r.from,
             response.bars.len(),
-            legacy.len(),
+            supplied.len(),
             first
         );
         if r.key.timeframe == "240m" {

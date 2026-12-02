@@ -249,15 +249,27 @@ fn first_minute_floor_keeps_real_rows_and_indicator_eligibility() {
     // Official/MA array selection is W3's existing frontend function; core
     // neither nulls these five source rows nor grants UC-5 authority here.
     assert_eq!(fetch.candles.len(),5);
-    // The desk's October 2 range includes the previous ET evening session.
+    // Both rows belong to the October 2 trading date before session filtering.
     let root = FixtureRoot::new();
     let mut r = request("1m"); r.from=r.to;
     r.key.market="us".into();r.key.axis="NAS".into();r.key.symbol="FRESH".into();r.key.session="all".into();
-    let ts = "2026-10-02T00:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp();
-    let candle = Candle::new(ts, 10.0,10.0,10.0,10.0,0.0);
-    let mut batch = Batch {bars:[(ts,candle)].into(),..Default::default()};
+    let zero = |iso: &str| Candle::new(
+        iso.parse::<DateTime<Utc>>().unwrap().timestamp(), 10.0, 10.0, 10.0, 10.0, 0.0,
+    );
+    let premarket = zero("2026-10-02T08:00:00Z"); // 04:00 EDT
+    let daytime = zero("2026-10-02T00:00:00Z"); // 20:00 EDT on the previous local date
+    assert_eq!(provider::bar_date(&r.key, daytime.ts).unwrap(), r.to);
+    let input = Batch {bars:[(premarket.ts,premarket), (daytime.ts,daytime)].into(),..Default::default()};
+    let mut batch = input.clone();
     provider::normalize(root.root(), &r, &mut batch).unwrap();
-    assert_eq!(batch.bars.into_values().collect::<Vec<_>>(), vec![candle]);
+    assert_eq!(batch.bars.into_values().collect::<Vec<_>>(), [premarket]);
+
+    r.key.session = "daytime".into();
+    r.from = r.from.pred_opt().unwrap(); // This explicit scope uses ET local dates.
+    r.to = r.from;
+    let mut batch = input;
+    provider::normalize(root.root(), &r, &mut batch).unwrap();
+    assert_eq!(batch.bars.into_values().collect::<Vec<_>>(), [daytime]);
 }
 
 #[tokio::test]

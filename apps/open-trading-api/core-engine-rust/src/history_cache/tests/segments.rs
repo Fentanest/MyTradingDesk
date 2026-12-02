@@ -42,6 +42,10 @@ fn request(symbol: &str) -> Request {
 }
 fn batch(count: usize) -> provider::Batch {
     let start = crate::us_session::local_yyyymmdd_hhmmss_to_epoch("20261105", "100000");
+    batch_from(start, count)
+}
+
+fn batch_from(start: i64, count: usize) -> provider::Batch {
     let mut batch = provider::Batch::default();
     batch.received_at = Some("2026-11-13T00:00:00Z".parse().unwrap());
     let mut observation = crate::ls_rest::OverseasChartFetch {
@@ -1439,7 +1443,15 @@ fn r4_healthy_legacy_file_is_not_bundled_with_damaged_native_directory() {
 fn r5_window_and_display_consumers_skip_unrequested_unreadable_parts() {
     let root = Root::new();
     let mut r = request("WINDOW");
-    let source = batch(5000);
+    let mut source = batch(4920);
+    let latest_start = crate::us_session::local_yyyymmdd_hhmmss_to_epoch("20261109", "100000");
+    let latest = batch_from(latest_start, 80);
+    source.bars.extend(latest.bars);
+    let mut observation = latest.observation.unwrap();
+    let mut older = source.observation.unwrap().candles;
+    older.append(&mut observation.candles);
+    observation.candles = older;
+    source.observation = Some(observation);
     write_received(
         &root.0,
         &r,
@@ -1454,9 +1466,11 @@ fn r5_window_and_display_consumers_skip_unrequested_unreadable_parts() {
     .unwrap();
     let dir = directory(&root.0, &r.key).unwrap();
     let index = read_index(&dir, &r.key).unwrap().unwrap();
-    let day = bucket_span(&r.key, index.parts.last_key_value().unwrap().0)
-        .unwrap()
-        .0;
+    let (bucket, latest_part) = index.parts.last_key_value().unwrap();
+    let day = bucket_span(&r.key, bucket).unwrap().0;
+    assert_eq!(day, "2026-11-09".parse::<NaiveDate>().unwrap());
+    let latest_file = dir.join(&latest_part.file);
+    let latest_bytes = std::fs::read(&latest_file).unwrap();
     r.from = day;
     r.to = day;
     let bad = index.parts.first_key_value().unwrap().1;
@@ -1469,6 +1483,7 @@ fn r5_window_and_display_consumers_skip_unrequested_unreadable_parts() {
         .filter(|c| provider::bar_date(&r.key, c.ts).unwrap() == day)
         .copied()
         .collect::<Vec<_>>();
+    assert_eq!(expected.len(), 80);
     let value = load_window(&root.0, &r.key, day, day, false)
         .unwrap()
         .unwrap();
@@ -1507,6 +1522,8 @@ fn r5_window_and_display_consumers_skip_unrequested_unreadable_parts() {
         expected
     );
     assert!(!expired.verified);
+    assert_eq!(std::fs::read(latest_file).unwrap(), latest_bytes);
+    assert!(blocked.is_dir());
 }
 #[test]
 fn r5_window_merge_keeps_new_values_and_all_other_stored_rows() {
