@@ -5,7 +5,6 @@ package handlers
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -15,26 +14,26 @@ import (
 
 // Cache dates are trading dates; the public API still filters ET calendar dates.
 // Calendar admission does not bound the requested source range.
-func usMinuteCacheWindow(d *Deps, selected, from, to, daysRaw string, now time.Time) (time.Time, time.Time, string, error) {
+func usMinuteCacheWindow(selected, from, to, daysRaw string, now time.Time) (time.Time, time.Time, error) {
 	end, err := chartDate(to, now)
 	if to == "" {
 		end, err = time.Parse("2006-01-02", now.In(ussession.Location()).Format("2006-01-02"))
 	}
 	if err != nil {
-		return time.Time{}, time.Time{}, "", err
+		return time.Time{}, time.Time{}, err
 	}
 	start, err := chartDate(from, end)
 	if err != nil || start.After(end) {
-		return start, end, "", fmt.Errorf("조회 날짜 범위 오류")
+		return start, end, fmt.Errorf("조회 날짜 범위 오류")
 	}
 	minutes := 0
 	for _, w := range ussession.Windows {
-		if string(w.Code) == selected {
+		if string(w.Code) == selected || (selected == "all" && w.Code != ussession.Daytime) {
 			minutes += w.EndMin - w.StartMin
 		}
 	}
 	if minutes == 0 {
-		return start, end, "", fmt.Errorf("미지원 세션")
+		return start, end, fmt.Errorf("미지원 세션")
 	}
 	if selected == string(ussession.Daytime) {
 		end = end.AddDate(0, 0, 1)
@@ -58,14 +57,25 @@ func usMinuteCacheWindow(d *Deps, selected, from, to, daysRaw string, now time.T
 		}
 		start = anchor.AddDate(0, 0, 1-lookback)
 	}
-	return start, end, "", nil
+	return start, end, nil
 }
 
 func readUSCacheMinuteCandles(d *Deps, symbol, exchange, session, from, to, daysRaw string, now time.Time) ([]minuteOutCandle, string, bool) {
-	return readUSCacheMinuteCandlesContext(context.Background(), d, symbol, exchange, session, from, to, daysRaw, now)
+	return readUSCacheMinuteCandlesContext(context.Background(), d, symbol, exchange, "1m", session, from, to, daysRaw, now)
 }
 
-func readUSCacheMinuteCandlesContext(ctx context.Context, d *Deps, symbol, exchange, session, from, to, daysRaw string, now time.Time) ([]minuteOutCandle, string, bool) {
+func isUSDaytimeMinute(at time.Time) bool {
+	et := at.In(ussession.Location())
+	minute := et.Hour()*60 + et.Minute()
+	for _, w := range ussession.Windows {
+		if w.Code == ussession.Daytime && minute >= w.StartMin && minute < w.EndMin {
+			return true
+		}
+	}
+	return false
+}
+
+func readUSCacheMinuteCandlesContext(ctx context.Context, d *Deps, symbol, exchange, period, session, from, to, daysRaw string, now time.Time) ([]minuteOutCandle, string, bool) {
 	if d == nil || d.RustEngine == "" {
 		return nil, "미장 분봉 미설정", false
 	}
@@ -73,70 +83,52 @@ func readUSCacheMinuteCandlesContext(ctx context.Context, d *Deps, symbol, excha
 	if !ok {
 		return nil, "거래소 미지정", false
 	}
-	sessions := []string{session}
-	if session == "" {
-		sessions = []string{"daytime", "premarket", "regular", "after"}
+	if period == "" {
+		period = "1m"
 	}
-	out := []minuteOutCandle{}
+	selected := session
+	if selected == "" {
+		selected = "all"
+	}
+	start, end, err := usMinuteCacheWindow(selected, from, to, daysRaw, now)
+	if err != nil {
+		return nil, err.Error(), false
+	}
+	key := chartCacheKey{"us", axis, symbol, period, false, selected}
+	input := planChartRequest(ctx, key, start, end, now)
+	result, failure := serveChartSeriesCached(ctx, d, input, now)
+	if failure != "" {
+		return nil, failure, false
+	}
+
+	from, to = strings.ReplaceAll(from, "-", ""), strings.ReplaceAll(to, "-", "")
+	bars := make([]minuteOutCandle, 0, len(result.Bars))
+	for _, bar := range result.Bars {
+		c := bar.Candle
+		at := time.Unix(c.Ts, 0)
+		if selected == "all" && isUSDaytimeMinute(at) {
+			continue
+		}
+		date := at.In(ussession.Location()).Format("20060102")
+		if from != "" && date < from || to != "" && date > to {
+			continue
+		}
+		finality := "final"
+		if bar.State == "Forming" {
+			finality = "forming"
+		}
+		bars = append(bars, minuteOutCandle{Ts: c.Ts, O: c.Open, H: c.High, L: c.Low, C: c.Close, V: c.Volume, Finality: finality, Source: "history-cache:LS"})
+	}
+	if from == "" && to == "" {
+		bars = usMinuteTradingDayTail(bars, daysRaw)
+	}
+
 	notes := []string{}
-	available := false
-	for _, selected := range sessions {
-		start, end, windowNote, err := usMinuteCacheWindow(d, selected, from, to, daysRaw, now)
-		if err != nil {
-			notes = append(notes, ussession.LabelFor(ussession.Code(selected))+": "+err.Error())
-			continue
-		}
-		if windowNote != "" {
-			notes = append(notes, windowNote)
-		}
-		key := chartCacheKey{"us", axis, symbol, "1m", false, selected}
-		input := planChartRequest(ctx, key, start, end, now)
-		result, failure := serveChartSeries(ctx, d, input, now)
-		if failure != "" {
-			notes = append(notes, ussession.LabelFor(ussession.Code(selected))+": "+failure)
-			continue
-		}
-		bars := []minuteOutCandle{}
-		for _, bar := range result.Bars {
-			c := bar.Candle
-			state := ussession.At(time.Unix(c.Ts, 0))
-			date := strings.ReplaceAll(state.ETDate, "-", "")
-			if from != "" && date < strings.ReplaceAll(from, "-", "") || to != "" && date > strings.ReplaceAll(to, "-", "") {
-				continue
-			}
-			finality := "final"
-			if bar.State == "Forming" {
-				finality = "forming"
-			}
-			bars = append(bars, minuteOutCandle{Ts: c.Ts, O: c.Open, H: c.High, L: c.Low, C: c.Close, V: c.Volume, Finality: finality, Source: "history-cache:LS"})
-		}
-		if from == "" && to == "" {
-			if wanted, err := strconv.Atoi(strings.TrimSpace(daysRaw)); err == nil && wanted > 0 {
-				date, dates, first := "", 0, len(bars)
-				for i := len(bars) - 1; i >= 0; i-- {
-					day := ussession.At(time.Unix(bars[i].Ts, 0)).TradingDate
-					if day != date {
-						dates++
-						date = day
-					}
-					if dates > wanted {
-						break
-					}
-					first = i
-				}
-				bars = bars[first:]
-			}
-		}
-		available = true
-		if len(result.Bars) >= 2048 && windowNote == "" {
-			notes = append(notes, "최근 2,048봉을 받았습니다")
-		}
-		out = append(out, bars...)
-		if note := chartCacheDisplayNote(result); note != "" {
-			notes = append(notes, ussession.LabelFor(ussession.Code(selected))+": "+note)
-		}
+	if len(result.Bars) >= 2048 {
+		notes = append(notes, "최근 2,048봉을 받았습니다")
 	}
-	// All-session legs may interleave; aggregation needs chronological input.
-	sort.Slice(out, func(i, j int) bool { return out[i].Ts < out[j].Ts })
-	return out, strings.Join(notes, " / "), available
+	if note := chartCacheDisplayNote(result); note != "" {
+		notes = append(notes, note)
+	}
+	return bars, strings.Join(notes, " / "), true
 }
