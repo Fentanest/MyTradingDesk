@@ -47,13 +47,14 @@ type WebSession struct {
 }
 
 type WebSessions struct {
-	operator *OperatorControl
-	origin   string
-	now      func() time.Time
-	random   io.Reader
-	mu       sync.Mutex
-	sessions map[[32]byte]*WebSession
-	attempts []time.Time // rolling hour, bounded by the 30-attempt limit
+	operator     *OperatorControl
+	origin       string
+	now          func() time.Time
+	random       io.Reader
+	mu           sync.Mutex
+	sessions     map[[32]byte]*WebSession
+	onSessionEnd func(string)
+	attempts     []time.Time // rolling hour, bounded by the 30-attempt limit
 	// WTS_AUTH_DISABLED=true (development only): every web request is treated as
 	// the single administrator. Login, cookie, Origin and CSRF checks are skipped.
 	disabled bool
@@ -118,6 +119,12 @@ func (s *WebSessions) Configured() bool {
 	return s != nil && s.origin != "" && s.operator.Available()
 }
 
+func (s *WebSessions) SetOnSessionEnd(callback func(string)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onSessionEnd = callback
+}
+
 // Parse the raw cookie list: Fiber's single-value Cookies accessor cannot
 // establish uniqueness. Never accept quoted, truncated or duplicate IDs.
 func webSessionID(c *fiber.Ctx) (id string, present, valid bool) {
@@ -174,6 +181,14 @@ func (s *WebSessions) remove(key [32]byte) {
 	if session, ok := s.sessions[key]; ok {
 		close(session.done)
 		delete(s.sessions, key)
+		if callback, owner := s.onSessionEnd, session.minuteOwner; callback != nil && owner != "" {
+			go func() {
+				// Wait for the removal's lock holder, including stream expiry.
+				s.mu.Lock()
+				s.mu.Unlock()
+				callback(owner)
+			}()
+		}
 	}
 }
 
