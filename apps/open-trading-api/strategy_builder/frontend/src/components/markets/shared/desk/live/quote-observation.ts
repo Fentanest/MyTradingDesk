@@ -60,6 +60,24 @@ export function withQuoteAxisProof(price:DeskLiveQuoteSnapshot,proof?:DeskLiveQu
  return {...price,requestedAxis:proof.requestedAxis,requestedAxisOpen:proof.requestedAxisOpen,requestedAxisDate:proof.requestedAxisDate,
   requestedAxisStart:proof.requestedAxisStart,requestedAxisIncomplete:proof.requestedAxisIncomplete&&!healed,requestedAxisEnd:proof.requestedAxisEnd,requestedAxisFallbackBefore:healed?null:proof.requestedAxisFallbackBefore};
 }
+/** Same axis and trading day, one exact trade vs one 1m bar / daily observation. Returns the
+ * winner (true = candidate) or null when the freshness rules below must decide. Same rule as
+ * the backend last_known_freshness: a bar wholly at or before the trade cannot beat it, even
+ * once the trade's window lapsed; a bar starting after the trade, or a newer daily poll, wins. */
+function tradeVersusObservation(candidate:DeskLiveQuoteSnapshot,current:DeskLiveQuoteSnapshot,fresh:boolean):boolean|null{
+ if(candidate.axis!==current.axis||candidate.priceDate!==current.priceDate||(candidate.quotedAt!=null)===(current.quotedAt!=null))return null;
+ const tradeIsCandidate=candidate.quotedAt!=null,trade=tradeIsCandidate?candidate:current,other=tradeIsCandidate?current:candidate;
+ const at=trade.quotedAt as number;
+ if(other.basisStart!=null){
+  if(other.basisEnd!=null&&other.basisEnd<=at)return tradeIsCandidate;
+  if(!fresh)return null;
+  return other.basisStart>at?!tradeIsCandidate:tradeIsCandidate;
+ }
+ if(fresh&&other.source==='daily_observation'&&other.cacheObservedAt!=null){
+  return other.cacheObservedAt>at?!tradeIsCandidate:tradeIsCandidate;
+ }
+ return null;
+}
 /** Source cadence is an adapter input, never a new freshness setting. */
 export function preferQuoteObservation(candidate:DeskLiveQuoteSnapshot,current:DeskLiveQuoteSnapshot,axis:DeskLiveAxis|null,pollMs:number,now:number,continuous=false):boolean|null {
  const proof=current.requestedAxis===axis&&current.requestedAxisStart!=null?current:candidate.requestedAxis===axis?candidate:null;
@@ -77,6 +95,7 @@ export function preferQuoteObservation(candidate:DeskLiveQuoteSnapshot,current:D
  const closed=closedAxisPreference(candidate,current,axis,pollMs);if(closed!=null)return closed;
  if(!continuous){if((candidate.axis===axis)!==(current.axis===axis))return candidate.axis===axis;return null;}
  const a=quoteObservationFresh(candidate,now,pollMs),b=quoteObservationFresh(current,now,pollMs);
+ const traded=tradeVersusObservation(candidate,current,a&&b);if(traded!=null)return traded;
  if(a!==b)return a;
  if(a&&b&&candidate.priceDate!==current.priceDate)return candidate.priceDate>current.priceDate;
  if((candidate.axis===axis)!==(current.axis===axis))return candidate.axis===axis;

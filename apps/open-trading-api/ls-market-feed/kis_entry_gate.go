@@ -56,6 +56,7 @@ var kisSafetySlots = len(kisSafetyAxes) * (1 + len(kisSafetyMarkets))
 var kisVIColumns = []string{"BSOP_DATE", "MKSC_SHRN_ISCD", "HTS_KOR_ISNM", "MRKT_DIV_CLS_CODE", "VI_CLS_CODE", "VI_CNCL_HOUR", "CNTG_VI_HOUR", "VI_KIND_CODE", "VI_PRC", "VI_STND_PRC", "VI_DPRT", "VI_DMC_STND_PRC", "VI_DMC_DPRT", "VI_COUNT", "ETP_YN"}
 var kisUnifiedVIColumns = []string{"BSOP_DATE", "MKSC_SHRN_ISCD", "HTS_KOR_ISNM", "MRKT_DIV_CLS_CODE", "VI_CLS_CODE", "VI_CNCL_HOUR", "CNTG_VI_HOUR", "VI_KIND_CODE", "VI_PRC", "VI_STND_PRC", "VI_DPRT", "VI_DMC_STND_PRC", "VI_DMC_DPRT", "VI_COUNT", "EXCH_CLS_CODE", "ETP_YN"}
 var kisMarketColumns = []string{"MKSC_SHRN_ISCD", "TRHT_YN", "TR_SUSP_REAS_CNTT", "MKOP_CLS_CODE", "ANTC_MKOP_CLS_CODE", "MRKT_TRTM_CLS_CODE", "DIVI_APP_CLS_CODE", "ISCD_STAT_CLS_CODE", "VI_CLS_CODE", "OVTM_VI_CLS_CODE", "EXCH_CLS_CODE"}
+var kisUnifiedMarketColumns = []string{"TRHT_YN", "TR_SUSP_REAS_CNTT", "MKOP_CLS_CODE", "ANTC_MKOP_CLS_CODE", "MRKT_TRTM_CLS_CODE", "DIVI_APP_CLS_CODE", "ISCD_STAT_CLS_CODE", "VI_CLS_CODE", "OVTM_VI_CLS_CODE", "EXCH_CLS_CODE"}
 
 // kisSafetyTR returns the axis of a VI or market-operation TR.
 func kisSafetyTR(tr string) (axis string, vi bool, ok bool) {
@@ -432,32 +433,36 @@ func decodeKISEntryData(tr, countText, payload string) ([]kisFrame, error) {
 		return nil, fmt.Errorf("%s: not a safety TR", tr)
 	}
 	columns := kisMarketColumns
+	unifiedMarket := tr == "H0UNMKO0"
 	if isVI {
 		columns = kisVIColumns
 		if axis == "unified" {
 			columns = kisUnifiedVIColumns
 		}
+	} else if unifiedMarket {
+		columns = kisUnifiedMarketColumns
 	}
 	count, err := strconv.Atoi(countText)
 	values := strings.Split(payload, "^")
-	// MKO official KRX example omits the trailing exchange field. Accept that
-	// exact shape, not arbitrary prefixes or guessed field positions.
-	if !isVI && count == 1 && len(values) == len(columns)-1 {
+	// The official KRX B37 single-record example omits EXCH_CLS_CODE.
+	if tr == kisMarketTR && count == 1 && len(values) == len(kisMarketColumns)-1 {
 		values = append(values, "")
 	}
-	if err != nil || count < 1 || len(values) != count*len(columns) {
+	if err != nil || count < 1 || len(values)%len(columns) != 0 || len(values)/len(columns) != count {
 		return nil, fmt.Errorf("%s: invalid safety record shape (%d fields)", tr, len(values))
 	}
 	var out []kisFrame
 	for i := 0; i < count; i++ {
+		offset := i * len(columns)
 		body := map[string]any{}
 		for j, name := range columns {
-			body[name] = strings.TrimSpace(values[i*len(columns)+j])
+			body[name] = strings.TrimSpace(values[offset+j])
 		}
-		// A market-operation record is attributed to KOSPI/KOSDAQ by its
-		// representative code. The 통합 sheet B24:B33 (and the official example)
-		// lists no code; such a record cannot be attributed and stays rejected.
-		if !isVI && !validKRCode(toStr(body["MKSC_SHRN_ISCD"])) {
+		if unifiedMarket {
+			if flag := values[offset]; flag != "Y" && flag != "N" {
+				return nil, fmt.Errorf("%s: invalid TRHT_YN in record %d", tr, i+1)
+			}
+		} else if !isVI && !validKRCode(toStr(body["MKSC_SHRN_ISCD"])) {
 			return nil, fmt.Errorf("%s: market-operation record without a stock code (%d fields)", tr, len(values))
 		}
 		out = append(out, kisFrame{trCd: tr, header: map[string]any{"tr_cd": tr}, body: body})

@@ -402,6 +402,7 @@ func projectionDisplayPrice(ctx context.Context, deps *Deps, account portfoliomo
 					// A later recorded day wins over an older close on either market.
 					if feed, found := projectionFeedSnapshot(ctx, deps, market, lastKnownAxis, holding.Symbol); found && feed.PriceDate > dto.PriceDate {
 						if newer, valid := projectionDTOPrice(feed, holding.Market, axis.Axis); valid {
+							newer.DailyCloseReason = dailyCloseReason
 							return newer, actualState, ""
 						}
 					}
@@ -417,15 +418,16 @@ func projectionDisplayPrice(ctx context.Context, deps *Deps, account portfoliomo
 		}
 	}
 	if holding.CurrentPrice <= 0 || math.IsNaN(holding.CurrentPrice) || math.IsInf(holding.CurrentPrice, 0) {
-		if deps != nil {
-			dto, ok, _ := cachedLastKnownDailyCloseDTO(ctx, deps, deps.projectionCloses, strings.ToLower(holding.Market), lastKnownAxis, holding.Symbol, holding.Exchange, "", at)
+		if deps != nil && dailyCloseReason == "" {
+			dto, ok, reason := cachedLastKnownDailyCloseDTO(ctx, deps, deps.projectionCloses, strings.ToLower(holding.Market), lastKnownAxis, holding.Symbol, holding.Exchange, "", at)
+			dailyCloseReason = reason
 			if ok {
 				if price, valid := projectionDTOPrice(dto, holding.Market, axis.Axis); valid {
 					return price, actualState, ""
 				}
 			}
 		}
-		return validatedProjectionPrice{}, actualState, "price_missing"
+		return validatedProjectionPrice{DailyCloseReason: dailyCloseReason}, actualState, "price_missing"
 	}
 	price := holdingSnapshotProjectionPrice(holding, account, venue)
 	price.Axis = axis.Axis

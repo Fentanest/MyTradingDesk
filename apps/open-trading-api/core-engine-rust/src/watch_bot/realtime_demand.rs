@@ -10,13 +10,15 @@
 //! `non_required_holding` (the feed ranks its own watchlists between the two). The v1 row fields (`code`/`symbol`,
 //! `exchange`, `live`) stay on every row. Universe codes (`@...`) are never
 //! exported; they are being removed and must not expand into a subscription list.
+//! Domestic live tuples union execution orderbook and opt-in dynamic VI axes
+//! across jobs without changing the strategy session on the row.
 //!
 //! A required (live or dry-run job) symbol whose listing or session axis is not
 //! explicitly known is never guessed: the document then carries
 //! `"status":"unavailable"` and no rows, so the feed keeps its last valid plan
 //! instead of replacing it with a smaller or wrong one.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,7 +26,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use super::execution_quality::domestic_watch_stock_supported;
-use super::WatchBotManager;
+use super::{WatchBotExecutionPolicy, WatchBotManager};
 
 pub(crate) const BOT_DEMAND_RELATIVE_PATH: &str = "shared/market-feed/bot-demand.json";
 pub(crate) const BOT_DEMAND_SCHEMA_VERSION: u64 = 2;
@@ -93,8 +95,7 @@ impl Tier {
     }
 }
 
-/// One demand tuple. The ordered set keeps the file byte-stable so an
-/// unchanged demand never rewrites it.
+/// One demand coordinate. Ordering preserves the existing row order.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct DemandTuple {
     market: &'static str,
@@ -106,7 +107,7 @@ struct DemandTuple {
 }
 
 impl DemandTuple {
-    fn row(&self) -> serde_json::Value {
+    fn row(&self, axes: &RequiredAxes) -> serde_json::Value {
         let mut row = if self.market == "kr" {
             json!({"market": "kr", "code": self.symbol})
         } else {
@@ -120,7 +121,37 @@ impl DemandTuple {
         if !self.session.is_empty() {
             row["market_session"] = json!(self.session);
         }
+        if !axes.orderbook.is_empty() {
+            row["required_orderbook_axes"] = json!(axes.orderbook);
+        }
+        if !axes.vi.is_empty() {
+            row["required_vi_axes"] = json!(axes.vi);
+        }
         row
+    }
+}
+
+#[derive(Default)]
+struct RequiredAxes {
+    orderbook: BTreeSet<&'static str>,
+    vi: BTreeSet<&'static str>,
+}
+
+fn execution_orderbook_axes(
+    session: &str,
+    policy: &WatchBotExecutionPolicy,
+) -> &'static [&'static str] {
+    // Match gateway venue selection and the two-book comparison in evaluation.
+    match (
+        session,
+        policy.venue_routing.as_deref(),
+        policy.fixed_venue.as_deref(),
+    ) {
+        ("j", _, _) | ("un", Some("fixed"), Some("KRX")) => &["krx"],
+        ("nx", _, _) | ("un", Some("fixed"), Some("NXT")) => &["nxt"],
+        ("un", Some("best_explicit"), _) => &["krx", "nxt"],
+        // Reserve the execution axes of watch_bot_orderbook_axis_at across sessions.
+        _ => &["krx", "nxt", "unified"],
     }
 }
 
@@ -128,7 +159,7 @@ impl WatchBotManager {
     /// The demand document for the current in-memory workspaces.
     pub(crate) async fn realtime_demand_document(&self) -> serde_json::Value {
         let state = self.inner.lock().await;
-        let mut tuples = BTreeSet::<DemandTuple>::new();
+        let mut tuples = BTreeMap::<DemandTuple, RequiredAxes>::new();
         let mut unavailable = BTreeSet::<(String, String, String)>::new();
         for workspace in state.workspaces.values() {
             let live_workspace =
@@ -173,14 +204,30 @@ impl WatchBotManager {
                         ));
                         continue;
                     };
-                    tuples.insert(DemandTuple {
-                        market: if kr { "kr" } else { "us" },
-                        symbol: code,
-                        listing,
-                        session,
-                        exchange,
-                        tier,
-                    });
+                    let axes = tuples
+                        .entry(DemandTuple {
+                            market: if kr { "kr" } else { "us" },
+                            symbol: code,
+                            listing,
+                            session,
+                            exchange,
+                            tier,
+                        })
+                        .or_default();
+                    if kr && tier == Tier::LiveRequired {
+                        axes.orderbook.extend(execution_orderbook_axes(
+                            session,
+                            &job.config.execution_policy,
+                        ));
+                        if job.config.block_buy_on_market_halt {
+                            axes.vi.extend(match session {
+                                "nx" => Some("nxt"),
+                                "un" => Some("unified"),
+                                // J is covered by the fixed H0STVIC0 subscription.
+                                _ => None,
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -197,7 +244,7 @@ impl WatchBotManager {
                 "unavailable": reasons,
             });
         }
-        let rows: Vec<_> = tuples.iter().map(DemandTuple::row).collect();
+        let rows: Vec<_> = tuples.iter().map(|(tuple, axes)| tuple.row(axes)).collect();
         json!({"schema_version": BOT_DEMAND_SCHEMA_VERSION, "symbols": rows})
     }
 }
@@ -541,7 +588,8 @@ mod tests {
             samsung,
             [
                 &json!({"market":"kr","code":"005930","live":true,"tier":"live_required",
-                        "confirmed_listing":"kospi","market_session":"nx"}),
+                        "confirmed_listing":"kospi","market_session":"nx",
+                        "required_orderbook_axes":["nxt"]}),
                 &json!({"market":"kr","code":"005930","live":false,"tier":"dry_required",
                         "confirmed_listing":"kospi","market_session":"j"}),
             ]
@@ -556,6 +604,116 @@ mod tests {
             "universe code exported: {rows:?}"
         );
         assert_eq!(rows.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn domestic_live_demand_exports_execution_books_and_opt_in_vi() {
+        let manager = WatchBotManager::default();
+        for (session, routing, fixed, books, vi) in [
+            ("J", None, None, json!(["krx"]), None),
+            ("NX", None, None, json!(["nxt"]), Some("nxt")),
+            (
+                "UN",
+                Some("fixed"),
+                Some("KRX"),
+                json!(["krx"]),
+                Some("unified"),
+            ),
+            (
+                "UN",
+                Some("fixed"),
+                Some("NXT"),
+                json!(["nxt"]),
+                Some("unified"),
+            ),
+            (
+                "UN",
+                Some("best_explicit"),
+                None,
+                json!(["krx", "nxt"]),
+                Some("unified"),
+            ),
+            (
+                "UN",
+                Some("selected_session"),
+                None,
+                json!(["krx", "nxt", "unified"]),
+                Some("unified"),
+            ),
+        ] {
+            let mut job = job_in_session(
+                "fixture",
+                true,
+                false,
+                json!([{"code": "005930", "exchange": "kospi"}]),
+                json!(session),
+            );
+            job.config.execution_policy.venue_routing = routing.map(str::to_owned);
+            job.config.execution_policy.fixed_venue = fixed.map(str::to_owned);
+            for enabled in [false, true] {
+                job.config.block_buy_on_market_halt = enabled;
+                insert(&manager, "live-order", vec![job.clone()]);
+                let document = manager.realtime_demand_document().await;
+                let row = &document["symbols"][0];
+                assert_eq!(
+                    row["required_orderbook_axes"], books,
+                    "{session} {routing:?} {fixed:?}"
+                );
+                assert_eq!(
+                    row.get("required_vi_axes").cloned(),
+                    vi.filter(|_| enabled).map(|axis| json!([axis])),
+                    "{session} {routing:?} {fixed:?} halt option {enabled}",
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn domestic_live_demand_unions_axes_per_tuple_and_tracks_active_jobs() {
+        let manager = WatchBotManager::default();
+        let mut first = job_in_session(
+            "a",
+            true,
+            false,
+            json!([{"code": "005930", "exchange": "kospi"}]),
+            json!("NX"),
+        );
+        let mut second = first.clone();
+        second.config.id = "b".into();
+        second.config.block_buy_on_market_halt = true;
+        insert(&manager, "live-order", vec![first.clone(), second.clone()]);
+        let document = manager.realtime_demand_document().await;
+        assert_eq!(document["symbols"].as_array().unwrap().len(), 1);
+        assert_eq!(document["symbols"][0]["required_vi_axes"], json!(["nxt"]));
+
+        first.config.enabled = false;
+        insert(&manager, "live-order", vec![first.clone(), second.clone()]);
+        assert_eq!(manager.realtime_demand_document().await, document);
+        second.config.block_buy_on_market_halt = false;
+        insert(&manager, "live-order", vec![first.clone(), second.clone()]);
+        let document = manager.realtime_demand_document().await;
+        assert!(document["symbols"][0].get("required_vi_axes").is_none());
+
+        first.config.enabled = true;
+        for (job, venue) in [(&mut first, "NXT"), (&mut second, "KRX")] {
+            job.config.market_session = Some("UN".into());
+            job.config.execution_policy.venue_routing = Some("fixed".into());
+            job.config.execution_policy.fixed_venue = Some(venue.into());
+        }
+        insert(&manager, "live-order", vec![first.clone(), second.clone()]);
+        let document = manager.realtime_demand_document().await;
+        assert_eq!(document["symbols"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            document["symbols"][0]["required_orderbook_axes"],
+            json!(["krx", "nxt"])
+        );
+
+        insert(&manager, "live-order", vec![second, first]);
+        let reordered = manager.realtime_demand_document().await;
+        assert_eq!(
+            serde_json::to_vec_pretty(&reordered).unwrap(),
+            serde_json::to_vec_pretty(&document).unwrap()
+        );
     }
 
     #[tokio::test]

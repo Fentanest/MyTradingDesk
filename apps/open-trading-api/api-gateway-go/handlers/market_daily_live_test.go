@@ -100,7 +100,7 @@ func TestDailyLiveRangeReturnsOfficialBarsWhenAftermarketStalls(t *testing.T) {
 	}
 	// Dates not acquired yet are reported as their own state, not as a blanket failure.
 	if display := out.Candles[0].DailyDisplay; display == nil || display.Reason != "미확보(불러오는 중)" || display.AfterClose != nil ||
-		out.Support.State != "unavailable" || out.Support.Reason != "data_unavailable" {
+		out.Support.State != "unavailable" || out.Support.Reason != "pending" {
 		t.Fatalf("unavailable overlay was promoted: %+v", out)
 	}
 	callsMu.Lock()

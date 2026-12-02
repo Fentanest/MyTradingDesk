@@ -82,3 +82,14 @@ test("n18-a1f validates calendar dates without the process timezone", () => {
   assert.notEqual(decodeAftermarketSupport({ ...base, trading_date: "20280229", state: "unavailable", reason: "contracts_pending" }), null);
   assert.equal(decodeAftermarketSupport({ ...base, trading_date: "20270229", state: "unavailable", reason: "contracts_pending" }), null);
 });
+
+test("n50 normal no-trade/pending/out-of-range states show no failure badge; real failure still does", () => {
+  for (const reason of ["no_aftermarket_trades", "pending", "out_of_provider_range"] as const) {
+    const support = decodeAftermarketSupport({ ...base, trading_date: "20261201", state: "unavailable", reason });
+    assert.ok(support, reason);
+    assert.equal(aftermarketSupportMessage("J", support), null, reason);
+  }
+  assert.equal(decodeAftermarketSupport({ ...base, trading_date: "20260913", state: "unavailable", reason: "pending" }), null);
+  const failed = decodeAftermarketSupport({ ...base, trading_date: "20261201", state: "unavailable", reason: "data_unavailable" });
+  assert.equal(aftermarketSupportMessage("J", failed), "장후 시간외 시세 조회 실패");
+});

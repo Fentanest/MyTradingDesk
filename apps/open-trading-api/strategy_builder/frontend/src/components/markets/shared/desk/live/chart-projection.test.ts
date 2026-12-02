@@ -322,8 +322,8 @@ test('older history slots shift the user range without changing pan or zoom', as
   const rangeStart=panel.indexOf('    if (firstMinuteWindow != null) {');
   const rangeBlock=ts.transpile(panel.slice(rangeStart,panel.indexOf('    // E2E reads',rangeStart)),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None});
   let moved:unknown;
-  const preserve=new Function('firstMinuteWindow','visibleBarsRef','applyVisibleBars','formingRender','oldRange','added','previousTotal','candleAuthority','chartRef',rangeBlock);
-  preserve(null,{},()=>assert.fail('must preserve the user range'),{total:10},{from:1.25,to:3.75},2,6,
+  const preserve=new Function('firstMinuteWindow','visibleBarsRef','applyVisibleBars','drawnTotal','oldRange','added','previousTotal','candleAuthority','chartRef',rangeBlock);
+  preserve(null,{},()=>assert.fail('must preserve the user range'),10,{from:1.25,to:3.75},2,6,
     {acquisition:{state:'finished'}},{current:{timeScale:()=>({setVisibleLogicalRange:(range:unknown)=>{moved=range;}})}});
   assert.deepEqual(moved,{from:3.25,to:5.75},'new older slots shift the range without changing pan/zoom');
 });

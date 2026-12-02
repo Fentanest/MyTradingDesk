@@ -129,7 +129,7 @@ func TestW9HistoryPageDeadlineCancelsLeaseWaitAndTransport(t *testing.T) {
 	parent.RequestURI = parent.URL.RequestURI() // Fiber Test dumps the server-side RequestURI.
 	parent.Header.Set(historyPageDeadlineHeader, strconv.FormatInt(time.Now().Add(2*time.Second).UnixMilli(), 10))
 	parentDone := make(chan struct{})
-	go func() { defer close(parentDone); read(parent, 503, false) }()
+	go func() { defer close(parentDone); read(parent, http.StatusRequestTimeout, false) }()
 	<-parentActive
 	entry.stop()
 	<-parentDone

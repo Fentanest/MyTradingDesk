@@ -1195,11 +1195,26 @@ impl LsAuth {
                 })
             })
         });
-        Ok(
+        let mut response =
             serde_json::json!({"source":"ls-t3518", "tr":"t3518", "symbol":symbol,
             "timeframe":timeframe, "count":candles.len(), "candles":candles,
-            "pages":pages, "truncated":!complete, "latest_received": latest_received}),
-        )
+            "pages":pages, "truncated":!complete, "latest_received": latest_received});
+        let period = match jgbn {
+            "0" => Some("D"),
+            "1" => Some("W"),
+            "2" => Some("M"),
+            _ => None,
+        };
+        if let Some(period) = period {
+            let forming_bars = overseas_index_forming_bars(
+                symbol,
+                period,
+                &candles,
+                chrono::Utc::now().timestamp(),
+            )?;
+            response["forming_bars"] = serde_json::json!(forming_bars);
+        }
+        Ok(response)
     }
 
     /// The official local t3521 catalog defines the request but no output field
@@ -1234,6 +1249,31 @@ fn ls_token_invalid(body: &str) -> bool {
     body.contains("IGW00121") || body.contains("유효하지 않은 token")
 }
 
+
+fn overseas_index_forming_bars(
+    symbol: &str,
+    period: &str,
+    candles: &[Candle],
+    as_of_ts: i64,
+) -> Result<Vec<Candle>> {
+    let (axis, _) = symbol.split_once('@').context("invalid US index coordinate")?;
+    let key = crate::history_cache::Key {
+        market: "us".into(),
+        axis: axis.into(),
+        symbol: symbol.into(),
+        timeframe: period.into(),
+        adjusted: true,
+        session: "regular".into(),
+    };
+    let mut forming_bars = Vec::new();
+    for candle in candles {
+        let (_, settlement_at) = crate::history_cache::bar_timing(&key, candle.ts)?;
+        if settlement_at > as_of_ts {
+            forming_bars.push(*candle);
+        }
+    }
+    Ok(forming_bars)
+}
 
 /// t3518 조회구분: 0=일, 1=주, 2=월, 3=N분.
 pub(crate) fn ls_overseas_index_query(timeframe: &str) -> Option<(&'static str, u32)> {
@@ -2363,9 +2403,17 @@ mod tests {
         assert_eq!(series["count"], 2);
         assert_eq!(series["pages"], 2);
         assert_eq!(series["truncated"], false);
-        assert!((series["candles"][0]["close"].as_f64().unwrap() - 13240.77).abs() < 1e-8);
-        assert_eq!(series["candles"][0]["volume"], 42.0);
-        assert!(series["candles"][0]["ts"].as_i64() < series["candles"][1]["ts"].as_i64());
+        assert_eq!(series["forming_bars"], json!([]));
+        let candles = series["candles"].as_array().unwrap();
+        assert_eq!(candles.len(), 2);
+        for (row, date) in candles.iter().zip(["20260601", "20260602"]) {
+            assert_eq!(row["ts"], parse_yyyymmdd(date));
+            assert_eq!(row["open"], 13200.0);
+            assert_eq!(row["high"], 13300.0);
+            assert_eq!(row["low"], 13100.0);
+            assert!((row["close"].as_f64().unwrap() - 13240.77).abs() < 1e-8);
+            assert_eq!(row["volume"], 42.0);
+        }
         // The newest bar came on the first page: its receipt time is stated once with subsecond precision.
         assert_eq!(series["latest_received"]["ts"], series["candles"][1]["ts"]);
         assert!(series["latest_received"]["at"].as_str().is_some_and(|at| {
@@ -2373,6 +2421,7 @@ mod tests {
                 && at.contains('.')
                 && chrono::DateTime::parse_from_rfc3339(at).is_ok()
         }));
+        assert_eq!(calls.lock().unwrap().len(), 2);
         let quote = ls.fetch_overseas_index_quote("USI@SOXX").await.unwrap();
         assert_eq!(quote["t3521OutBlock"]["price"], "13240.77");
         let seen = calls.lock().unwrap();
@@ -2387,6 +2436,36 @@ mod tests {
         assert_eq!(seen[1]["continuation_key"], "index-next");
         assert_eq!(seen[2]["body"]["t3521InBlock"]["symbol"], "USI@SOXX");
         server.abort();
+    }
+
+    #[test]
+    fn overseas_index_forming_bars_use_et_period_close() {
+        for (period, date, as_of, is_forming) in [
+            ("D", "20261125", "2026-11-25T15:59:00-05:00", true),
+            ("D", "20261125", "2026-11-25T16:00:00-05:00", false),
+            ("D", "20261127", "2026-11-27T13:30:00-05:00", true),
+            ("D", "20261127", "2026-11-27T16:00:00-05:00", false),
+            ("W", "20260605", "2026-06-05T17:00:00-04:00", true),
+            ("W", "20260605", "2026-06-07T15:59:00-04:00", true),
+            ("W", "20260605", "2026-06-07T16:00:00-04:00", false),
+            ("M", "20260601", "2026-06-30T15:59:00-04:00", true),
+            ("M", "20260601", "2026-06-30T16:00:00-04:00", false),
+        ] {
+            let previous = Candle::new(
+                parse_yyyymmdd("20260501"), 13100.0, 13150.0, 13000.0, 13125.0, 20.0,
+            );
+            let current = Candle::new(
+                parse_yyyymmdd(date), 13200.0, 13300.0, 13100.0, 13240.77, 42.0,
+            );
+            let as_of_ts = chrono::DateTime::parse_from_rfc3339(as_of).unwrap().timestamp();
+            let expected = if is_forming { vec![current] } else { vec![] };
+            assert_eq!(
+                overseas_index_forming_bars("NAS@IXIC", period, &[previous, current], as_of_ts)
+                    .unwrap(),
+                expected,
+                "{period} candle {date} at {as_of}",
+            );
+        }
     }
 
     #[test]

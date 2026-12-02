@@ -60,3 +60,17 @@ test("OS-1 off 표시에는 별도 예상체결 입력이 영향을 주지 않�
   assert.doesNotMatch(strip, /72,400원|0주/);
   assert.match(strip, /예상체결가<\/span><span[^>]*>―/);
 });
+
+test("N48 긴 호가 배지는 카드 안에서 줄바꿈되고 잘리지 않는다", () => {
+  const closing = card({ ...prior, closingBook: true, closingSession: "after", syncedAt: "2026. 11. 30. 20:00:00 KST" } as DeskOrderbookMeta);
+  const old = card({ ...prior, syncedAt: "2026. 11. 11. 15:30:00" });
+  const failedBadge = card(undefined);
+  assert.match(closing, /애프터마켓 마감 호가 · 2026\. 11\. 30\. 20:00:00 KST/);
+  assert.match(old, /오래된 호가 · 2026\. 11\. 11\./);
+  for (const html of [closing, old, failedBadge]) {
+    assert.match(html, /data-desk-orderbook-badges="" style="[^"]*flex-wrap:wrap[^"]*"/);
+    assert.match(html, /data-desk-orderbook-badges="" style="[^"]*max-width:100%/);
+  }
+  assert.match(closing, /<span style="max-width:100%;min-width:0;white-space:normal;overflow-wrap:anywhere" class="ds-badge ds-badge--muted"|class="ds-badge ds-badge--muted"[^>]*style="[^"]*white-space:normal/);
+  assert.doesNotMatch(old, /white-space:nowrap[^>]*data-desk-orderbook-old|data-desk-orderbook-old[^>]*white-space:nowrap/);
+});

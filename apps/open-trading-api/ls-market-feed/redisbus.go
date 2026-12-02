@@ -836,13 +836,19 @@ func (b *RedisBus) PublishSubscriptionStatus(ctx context.Context, event map[stri
 
 // PublishOrderbook writes the latest 10-level orderbook snapshot and fans it out.
 func (b *RedisBus) PublishOrderbook(ctx context.Context, snap map[string]string) error {
-	shcode := snap["shcode"]
+	shcode := strings.TrimSpace(snap["shcode"])
+	if shcode == "" {
+		return fmt.Errorf("orderbook snapshot requires a shcode")
+	}
 	key := orderbookKey(shcode)
-	pipe := b.rdb.Pipeline()
+	pipe := b.rdb.TxPipeline()
 	fields := make(map[string]any, len(snap))
 	for k, v := range snap {
 		fields[k] = v
 	}
+	// Each frame owns the entire hash. Replace it atomically so fields from
+	// the previous provider or axis cannot survive a switch.
+	pipe.Del(ctx, key)
 	pipe.HSet(ctx, key, fields)
 	pipe.Expire(ctx, key, snapshotKeyTTL)
 	pipe.Publish(ctx, obChannel(shcode), snapshotJSON(snap))
