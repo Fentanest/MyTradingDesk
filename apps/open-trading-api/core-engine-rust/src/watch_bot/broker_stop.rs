@@ -769,6 +769,7 @@ impl Cycle<'_> {
         (id, command): (String, Value),
     ) -> Result<(), String> {
         let quantity = state.reattach.as_ref().ok_or("재부착 의도 미확인")?.quantity;
+        // decisions.md의 2026-12-02 사용자 결정에 따라 원래 손절가·지정가·거래소를 유지하는 재부착은 order_candle_guard::send의 봉 낡음 검사 예외다.
         match super::super::evaluation::send_registered_broker_stop(self, command).await {
             Ok((order, org)) => {
                 if let Err(error) = self.activate_stop(job, row, &mut state, (id, quantity), (&order, &org)) {
@@ -1223,6 +1224,7 @@ impl Cycle<'_> {
         state.phase = Phase::RestorePending;
         row.broker_stop_protection = Some(state.clone());
         self.save(manager, job, revision, row).await?;
+        // decisions.md의 2026-12-02 사용자 결정에 따라 원래 손절가·지정가·거래소를 유지하는 복원은 order_candle_guard::send의 봉 낡음 검사 예외다.
         match self.gateway.dispatch("stop_restore", command).await {
             Ok(payload) => {
                 let id = order_outcome::accepted_order_id(&payload).ok_or("복원 주문번호 미확인")?;
