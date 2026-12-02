@@ -5,6 +5,7 @@ import { decodeDeskChart, type OverseasDeskChart, type OverseasLsChartBar } from
 import { decodeChartObservation, decodeNativeBucketObservation, type ChartObservation } from "@/lib/api/chart-observation";
 import { socketTail } from "./api-socket-tail";
 import { chartTicksForBatch } from "./chart-tick-batch";
+import { projectMinuteDisplay } from "./chart-projection";
 import { deskFormingRender, deskLiveTickUpdate, type DeskLiveSample } from "./forming-render";
 import { minuteEstimateTooltip, minuteDisplayArrays } from "./minute-display-candles";
 import { toDeskCandles } from "./us";
@@ -61,87 +62,85 @@ test("UC2 decoder refuses false completion and retains all four session observat
  assert.equal(decodeChartObservation({...raw,sessions:[{...session,verified_no_trade_count:1}]}),null);
 });
 
-test("UC5 3m/5m socket tail updates current and next buckets without recounting API minutes", () => {
- const api = (time:number, volume:number): DeskCandle => ({time,open:100,high:101,low:99,close:100,volume,
-   tradingDate:"2026-09-09",marketSession:"premarket",attribution:"confirmed",evidenceState:"final",finality:"final"});
- const update = (minutes:number, boundary:number, rows:DeskCandle[], held:DeskCandle|null, tradeTs:number, tradeVolume:number) => {
-   const selected = `${minutes}m`;
-   const arrays = minuteDisplayArrays(rows,null,minutes);
-   const observation = {...chart.apiObservation!,api_authority_before:boundary};
-   const deskChart = {...chart,apiObservation:observation};
-   return deskLiveTickUpdate({rows:arrays.official,held,
-     render:deskFormingRender({rows:arrays.display,indicators:arrays.indicators,forming:null,timeframe:selected,theme:"light",market:"us"}),
-     policy:"desk_all_sessions",candleAxis:null,deskChart,code:"AAPL",timeframe:selected,
-     sample:{...tick,tradeTs,tsSec:tradeTs,tradeVolume,price:105+tradeVolume},theme:"light",market:"us"});
- };
- for (const [minutes,boundary,baseTime] of [[3,1140,1080],[5,1260,1200]]) {
-   const rows=[api(baseTime,7)];
-   const first=update(minutes,boundary,rows,null,boundary+10,2);
-   assert.equal(first.kind,"update");
-   if (first.kind!=="update") continue;
-   assert.equal(first.bar.time,Math.floor(boundary/(minutes*60))*minutes*60);
-   assert.equal(first.bar.volume,9,"closed API volume is seeded exactly once");
-   const again=update(minutes,boundary,rows,first.bar,boundary+20,3);
-   assert.equal(again.kind,"update");
-   if (again.kind!=="update") continue;
-   assert.equal(again.bar.volume,12);
-   const nextTs=Math.floor(boundary/(minutes*60))*minutes*60+minutes*60+5;
-   const next=update(minutes,boundary,rows,again.bar,nextTs,4);
-   assert.equal(next.kind,"update");
-   if (next.kind!=="update") continue;
-   assert.equal(next.bar.volume,4,"next bucket cannot inherit the prior bucket");
-   assert.equal(update(minutes,nextTs+60,rows,next.bar,nextTs,4).kind,"none","correction boundary rejects a late tick");
- }
+test("direct 5m/60m socket tail uses the native anchor and cannot merge an API-owned bucket", () => {
+  const anchor = Date.parse("2026-11-12T14:00:00Z") / 1000;
+  for (const minutes of [5, 60]) {
+    const span = minutes * 60;
+    const period = `${minutes}m`;
+    const base: DeskCandle = {time:anchor-span,open:90,high:120,low:80,close:100,volume:999,origin:"ls"};
+    const nativeBucketObservation = {
+      contract:"uc2_native_bucket_observation_v1", period_minutes:minutes, request_generation:7,
+      in_progress_bucket_start:base.time, socket_authority_from:anchor, last_api_bucket_start:base.time,
+      completed_at:anchor, provider_as_of:null, provider_as_of_reason:"provider_asof_unknown",
+    } as const;
+    const view: OverseasDeskChart = {
+      ...chart, period, nativeBucketObservation, apiObservation:{...chart.apiObservation!,api_authority_before:anchor-60},
+      windows:[{...chart.windows![0],sessionStartTs:base.time,endTs:anchor+3*span}],
+    };
+    assert.equal(socketTail(view,"AAPL",period,null,{...tick,tradeTs:anchor-1},base),null,period);
+    assert.equal(socketTail(view,"AAPL",period,null,{...tick,tradeTs:anchor+5},{...base,time:anchor}),null,period);
+    assert.equal(socketTail({...view,nativeBucketObservation:null},"AAPL",period,null,{...tick,tradeTs:anchor+5},base),null,period);
+
+    // Both observations are present. The 1m boundary would reject this trade.
+    const laterApi = {...view,apiObservation:{...view.apiObservation!,api_authority_before:anchor+120}};
+    const first = socketTail(laterApi,"AAPL",period,null,{...tick,tradeTs:anchor+5},base);
+    assert.ok(first,period);
+    assert.deepEqual([first.time,first.open,first.high,first.low,first.close,first.volume], [anchor,105,105,105,105,2]);
+    assert.equal(first.origin,"socket_partial");
+    assert.equal(first.socketGeneration,7);
+    assert.equal(socketTail(laterApi,"AAPL",period,first,{...tick,tradeTs:anchor+5},base),null);
+    const second = socketTail(laterApi,"AAPL",period,first,{...tick,tradeTs:anchor+10,price:107,tradeVolume:3},base);
+    assert.ok(second,period);
+    assert.deepEqual([second.time,second.open,second.high,second.low,second.close,second.volume], [anchor,105,107,105,107,5]);
+
+    const next = socketTail(laterApi,"AAPL",period,second,{...tick,tradeTs:anchor+span+5,price:101,tradeVolume:4},base);
+    assert.ok(next,period);
+    assert.deepEqual([next.time,next.open,next.volume], [anchor+span,101,4]);
+  }
 });
 
-test("UC5 estimate-only 5m bucket becomes mixed on its first and later socket trades", () => {
- const first = Date.parse("2026-09-09T13:34:00Z") / 1000;
- const boundary = first + 120; // 09:36 ET, inside the 09:35 bucket
- const real: DeskCandle[] = [{time:first,open:99,high:101,low:98,close:100,volume:7,
-   tradingDate:"2026-09-09",marketSession:"regular",attribution:"confirmed",evidenceState:"final",finality:"final"}];
- const session = {session:"regular" as const,trading_date:"2026-09-09",window_start:first-240,window_end:boundary,
-   first_trade_ts:first,reached_start:first,reached_end:first+60,pagination_complete:true,
+test("UC5 direct 5m gap stays display-only while the next socket bucket uses actual trades", () => {
+ const first = Date.parse("2026-09-09T13:30:00Z") / 1000;
+ const boundary = first + 900;
+ const real: DeskCandle[] = [first,first+600].map(time => ({time,open:99,high:101,low:98,close:100,volume:7,
+   tradingDate:"2026-09-09",marketSession:"regular",attribution:"confirmed",evidenceState:"final",finality:"final"}));
+ const session = {session:"regular" as const,trading_date:"2026-09-09",window_start:first,window_end:boundary,
+   first_trade_ts:first,reached_start:first,reached_end:boundary,pagination_complete:true,
    session_start_reached:true,supply_policy_clear:true,parsing_ok:true,complete:true,
    reason:"api_observed",api_authority_before:boundary,request_generation:2,provider_as_of:null,
-   provider_as_of_reason:"provider_asof_unknown" as const,completed_at:boundary,observed_one_minute_count:1,
+   provider_as_of_reason:"provider_asof_unknown" as const,completed_at:boundary,observed_one_minute_count:2,
    verified_no_trade_count:0 as const};
  const observation: ChartObservation = {...chart.apiObservation!,api_authority_before:boundary,sessions:[session]};
- const deskChart = {...chart,apiObservation:observation,
-   windows:[{session:"regular" as const,tradingDate:"2026-09-09",sessionStartTs:first-240,endTs:boundary+3600,
+ const deskChart: OverseasDeskChart = {...chart,period:"5m",apiObservation:observation,
+   nativeBucketObservation:{contract:"uc2_native_bucket_observation_v1",period_minutes:5,request_generation:3,
+     in_progress_bucket_start:first+600,socket_authority_from:boundary,last_api_bucket_start:first+600,
+     completed_at:boundary,provider_as_of:null,provider_as_of_reason:"provider_asof_unknown"},
+   windows:[{session:"regular",tradingDate:"2026-09-09",sessionStartTs:first,endTs:boundary+3600,
      calendarGeneration:"calendar",slotGeneration:"slot"}]};
- const arrays = minuteDisplayArrays(real,observation,5);
+ const arrays = projectMinuteDisplay({rows:real,observation,minutes:5,native:true});
  const render = deskFormingRender({rows:arrays.display,indicators:arrays.indicators,forming:null,
    timeframe:"5m",theme:"light",market:"us"});
- const inferred = render.candles.at(-1)!;
+ const inferred = render.candles.find(row => row.time === first+300)!;
  assert.equal(inferred.estimate,"no_trade_display");
  assert.equal(inferred.color,"transparent");
+ assert.equal(minuteEstimateTooltip(inferred),"무거래 · 표시용 분봉 · 지표에서 제외");
  const update = (held:DeskCandle|null, tradeTs:number, price:number, tradeVolume:number) =>
    deskLiveTickUpdate({rows:arrays.official,held,render,policy:"desk_all_sessions",candleAxis:null,
      deskChart,code:"AAPL",timeframe:"5m",theme:"light",market:"us",
      sample:{...tick,axis:"regular",tradeTs,tsSec:tradeTs,price,tradeVolume}});
+ assert.deepEqual(update(null,first+310,105,2),{kind:"none"});
  const firstTrade = update(null,boundary+10,105,2);
  assert.equal(firstTrade.kind,"update");
- if (firstTrade.kind!=="update") return;
+ assert.equal(firstTrade.bar.time,boundary);
  assert.deepEqual([firstTrade.bar.open,firstTrade.bar.high,firstTrade.bar.low,firstTrade.bar.close,firstTrade.bar.volume],
-   [105,105,105,105,2],"inferred close must not seed actual OHLCV");
- assert.equal(firstTrade.bar.estimate,undefined,"official socket bar stays free of display metadata");
- assert.equal(firstTrade.candle.estimate,"contains_estimated_minutes");
- assert.equal(firstTrade.candle.estimatedMinuteCount,1);
- assert.notEqual(firstTrade.candle.color,"transparent");
- const crosshairRows = new Map(render.candles.map(row => [row.time,row]));
- crosshairRows.set(firstTrade.candle.time,firstTrade.candle);
- assert.equal(minuteEstimateTooltip(crosshairRows.get(firstTrade.candle.time)),
-   "표시용 분봉 포함 1분 · 실거래 기준");
+   [105,105,105,105,2],"the displayed gap cannot seed actual OHLCV");
+ assert.equal(firstTrade.bar.estimate,undefined);
+ assert.equal(firstTrade.candle.estimate,undefined);
  const later = update(firstTrade.bar,boundary+20,107,3);
  assert.equal(later.kind,"update");
- if (later.kind!=="update") return;
  assert.deepEqual([later.bar.open,later.bar.high,later.bar.low,later.bar.close,later.bar.volume],
    [105,107,105,107,5]);
- assert.equal(later.candle.estimate,"contains_estimated_minutes");
- assert.equal(later.candle.estimatedMinuteCount,1);
- crosshairRows.set(later.candle.time,later.candle);
- assert.equal(minuteEstimateTooltip(crosshairRows.get(later.candle.time)),
-   "표시용 분봉 포함 1분 · 실거래 기준");
+ assert.equal(later.candle.estimate,undefined);
 });
 
 test("UC5 first real trade replaces a 1m inferred bar with an ordinary bar", () => {
@@ -176,7 +175,7 @@ test("UC5 first real trade replaces a 1m inferred bar with an ordinary bar", () 
  assert.equal(minuteEstimateTooltip(result.candle),null);
 });
 
-test("UC5 boundary receipt never seeds 1m or 5m socket OHLCV, including after correction", () => {
+test("UC5 boundary receipt never seeds 1m socket OHLCV, including after correction", () => {
  const boundary = Date.parse("2026-09-09T13:36:00Z") / 1000;
  const apiBar = {startTs:boundary-60,open:98,high:101,low:97,close:100,volume:7,
    tradingDate:"2026-09-09",finality:"final",origin:"ls"} as Parameters<typeof toDeskCandles>[0][number];
@@ -189,12 +188,12 @@ test("UC5 boundary receipt never seeds 1m or 5m socket OHLCV, including after co
      volume:9,tradingDate:"2026-09-09",marketSession:"regular",attribution:"confirmed",
      reason:"verified_prefix",origin:"observed"}],
  }) as unknown as OverseasDeskChart;
- const update = (minutes:number, deskChart:OverseasDeskChart, held:DeskCandle|null, offset:number, volume:number) => {
+ const update = (deskChart:OverseasDeskChart, held:DeskCandle|null, offset:number, volume:number) => {
    const real = toDeskCandles([apiBar],null,deskChart,"",true);
    assert.deepEqual(real.map(row => [row.time,row.volume]),[[boundary-60,7]],
      "the current receipt is not an API-authority minute");
-   const arrays = minuteDisplayArrays(real,deskChart.apiObservation,minutes);
-   const timeframe = `${minutes}m`;
+   const arrays = minuteDisplayArrays(real,deskChart.apiObservation,1);
+   const timeframe = "1m";
    return deskLiveTickUpdate({rows:arrays.official,held,
      render:deskFormingRender({rows:arrays.display,indicators:arrays.indicators,forming:null,
        timeframe,theme:"light",market:"us"}),
@@ -203,21 +202,21 @@ test("UC5 boundary receipt never seeds 1m or 5m socket OHLCV, including after co
        tradeTs:boundary+offset,tsSec:boundary+offset,price:105+offset/10,tradeVolume:volume},
      theme:"light",market:"us"});
  };
- for (const minutes of [1,5]) for (const state of ["final","forming"] as const) {
+ for (const state of ["final","forming"] as const) {
    const initial = makeChart(2,state);
-   const first = update(minutes,initial,null,10,2);
+   const first = update(initial,null,10,2);
    assert.equal(first.kind,"update");
    if (first.kind!=="update") continue;
-   assert.equal(first.bar.volume,minutes===1?2:9);
-   assert.equal(first.bar.open,minutes===1?106:98);
-   const second = update(minutes,initial,first.bar,20,3);
+   assert.equal(first.bar.volume,2);
+   assert.equal(first.bar.open,106);
+   const second = update(initial,first.bar,20,3);
    assert.equal(second.kind,"update");
    if (second.kind!=="update") continue;
-   assert.equal(second.bar.volume,minutes===1?5:12,"socket volume accumulates once");
-   const corrected = update(minutes,makeChart(3,state),second.bar,30,4);
+   assert.equal(second.bar.volume,5,"socket volume accumulates once");
+   const corrected = update(makeChart(3,state),second.bar,30,4);
    assert.equal(corrected.kind,"update");
    if (corrected.kind!=="update") continue;
-   assert.equal(corrected.bar.volume,minutes===1?4:11,"a new generation drops the old socket tail");
+   assert.equal(corrected.bar.volume,4,"a new generation drops the old socket tail");
  }
 });
 
@@ -379,9 +378,13 @@ test("native wire drops wrong sessions and old generations and starts fresh on A
 test("native observation decoder validates its contract and rejects a mismatched desk period", () => {
   const { raw, decode, anchor } = nativeFixture(120, "2026-11-12", "-05:00");
   const obs = raw.native_bucket_observation;
-  assert.deepEqual(decodeNativeBucketObservation(obs), obs);
+  for (const period_minutes of [3, 5, 10, 15, 30, 60, 120, 240]) {
+    const observed = {...obs, period_minutes};
+    assert.deepEqual(decodeNativeBucketObservation(observed), observed);
+  }
   for (const invalid of [
-    { contract: "uc2_api_observation_v1" }, { period_minutes: 60 }, { request_generation: 0 },
+    { contract: "uc2_api_observation_v1" }, { period_minutes: 1 }, { period_minutes: 0 },
+    { period_minutes: 3.5 }, { period_minutes: Number.MAX_SAFE_INTEGER + 1 }, { request_generation: 0 },
     { in_progress_bucket_start: -1 }, { socket_authority_from: obs.in_progress_bucket_start },
     { last_api_bucket_start: anchor }, { completed_at: NaN }, { provider_as_of: anchor },
     { provider_as_of_reason: "other" },

@@ -5,7 +5,7 @@ import type { DailyLiveCandlesResponse, MinuteCandlesResponse } from "./market";
 import type { DeskCandle } from "@/components/markets/shared/desk/types";
 import { normalizeChartCandles, projectChartView, projectChartSeries } from "@/components/markets/shared/desk/live/chart-projection";
 import { planChartRequest } from "@/components/markets/shared/desk/live/chart-request";
-import { toDeskCandles, usMinuteGridExact } from "@/components/markets/shared/desk/live/us";
+import { toDeskCandles } from "@/components/markets/shared/desk/live/us";
 import { KR_MARKET_VENUE, krAnswerIdentity, krInDateSpan, krResponseBoot, nextKrDisplaySeq } from "@/components/markets/shared/desk/live/kr-daily-display";
 import { krNoteAfterOrigin } from "@/components/markets/shared/desk/live/kr-after-protocol";
 
@@ -40,8 +40,11 @@ export async function getDeskHistorySeries(args: DeskHistoryRequest, options?: A
       to: range.to.replaceAll("-", ""), days: range.days, limit,
       includeToday: false, ...(minute ? { view: "desk_all_sessions_v1" as const } : {}),
     }, options);
-    const rows = toDeskCandles(series.bars, null, series.deskChart, series.deskChartReason, minute);
-    return historyView(rows, rows, minutes === 1 ? series.deskChart?.apiObservation : null, {error: series.error, liveError: series.liveError, liveLegOutcome: series.liveLegFailed ? "error" : undefined, emptyKind: series.emptyKind, incomplete: series.truncated, native: minutes != null && !usMinuteGridExact(minutes)});
+    const rows = toDeskCandles(series.bars, null, series.deskChart, series.deskChartReason, minute, minute);
+    return historyView(rows, rows, minute ? series.deskChart?.apiObservation : null, {
+      error: series.error, liveError: series.liveError, liveLegOutcome: series.liveLegFailed ? "error" : undefined,
+      emptyKind: series.emptyKind, incomplete: series.truncated, native: minute,
+    });
   }
   const params = new URLSearchParams({ market: args.session, period: args.timeframe, ...(!minute ? { from: range.from } : {}), to: range.to, limit: String(limit) });
   // With no from, the gateway selects its two preceding open dates from the

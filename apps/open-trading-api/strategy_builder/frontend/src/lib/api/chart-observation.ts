@@ -36,7 +36,7 @@ export function decodeChartObservation(raw: unknown): ChartObservation | null {
 
 export type NativeBucketObservation = {
   contract: "uc2_native_bucket_observation_v1";
-  period_minutes: 120 | 240;
+  period_minutes: number;
   request_generation: number;
   in_progress_bucket_start: number;
   socket_authority_from: number;
@@ -50,7 +50,7 @@ export function decodeNativeBucketObservation(raw: unknown): NativeBucketObserva
   if (!raw || typeof raw !== "object") return null;
   const v = raw as NativeBucketObservation;
   if (v.contract !== "uc2_native_bucket_observation_v1" ||
-      (v.period_minutes !== 120 && v.period_minutes !== 240) ||
+      !Number.isSafeInteger(v.period_minutes) || v.period_minutes <= 1 ||
       !Number.isSafeInteger(v.request_generation) || v.request_generation <= 0 ||
       !Number.isSafeInteger(v.in_progress_bucket_start) || v.in_progress_bucket_start < 0 ||
       !Number.isSafeInteger(v.socket_authority_from) || v.socket_authority_from <= v.in_progress_bucket_start ||
