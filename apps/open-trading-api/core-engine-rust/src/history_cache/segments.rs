@@ -61,6 +61,36 @@ pub(super) struct Snapshot {
     pub observation: Option<crate::ls_rest::OverseasChartFetch>,
     pub missing: Vec<(NaiveDate, NaiveDate)>,
 }
+impl Snapshot {
+    pub(super) fn desk_minute_evidence(
+        &self,
+        request: &Request,
+    ) -> Option<(&crate::ls_rest::OverseasChartFetch, i64)> {
+        let observation = self.observation.as_ref()?;
+        let before = revalidation::boundary_of(observation)?;
+        let source_start = request.from.pred_opt()?.format("%Y%m%d").to_string();
+        if !self.missing.is_empty()
+            || self.saved.pending_before.is_some()
+            || observation.tr != "g3203"
+            || observation.requested_start_date != source_start
+            || observation.parse_errors != 0
+            || observation.truncated
+            || observation.completed_at.is_none_or(|at| at < before)
+            || !(observation.reached_floor || observation.end_signal.is_some())
+            || self.saved.bars.is_empty()
+            || self.saved.bars.len() != observation.candles.len()
+            || self.saved.bars.iter().zip(&observation.candles).any(|(row, wire)| {
+                !self.saved.received_at.contains_key(&row.ts)
+                    || !revalidation::same_anchor(row, &Candle::new(
+                        wire.ts, wire.open, wire.high, wire.low, wire.close, wire.volume,
+                    ))
+            })
+        {
+            return None;
+        }
+        Some((observation, before))
+    }
+}
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct CacheIssue {
     pub path: String,
@@ -968,16 +998,6 @@ fn write_with_limit(
     index.observation_id = Some(window_observation::nonce()?);
     index.pending_before = batch.pending_before;
     index.last_used_at = Utc::now();
-    if let Some(mut coverage) = coverage {
-        coverage.complete &= batch.failure.is_none()
-            && batch.pending_before.is_none()
-            && batch
-                .observation
-                .as_ref()
-                .is_none_or(|o| o.parse_errors == 0);
-        index.coverage.push(coverage);
-        compact_coverage(&mut index.coverage);
-    }
     let mut grouped = BTreeMap::<String, Vec<Candle>>::new();
     for c in batch.bars.values() {
         anyhow::ensure!(valid_bar(c), "invalid received native row");
@@ -990,6 +1010,12 @@ fn write_with_limit(
                 Ok(part) => Some(part),
                 Err(e) if unavailable(&e) => {
                     issue(root, &dir.join(&info.file), "segment_replacement", &e);
+                    if r.key.all_sessions() {
+                        // A replacement page does not repair an older full
+                        // coverage claim for the lost bucket.
+                        let missing = bucket_span(&r.key, &bucket)?;
+                        index.coverage = subtract_missing(std::mem::take(&mut index.coverage), &[missing]);
+                    }
                     None
                 }
                 Err(e) => return Err(e),
@@ -1065,6 +1091,16 @@ fn write_with_limit(
             },
         );
         pending.push((dir.join(file), raw));
+    }
+    if let Some(mut coverage) = coverage {
+        coverage.complete &= batch.failure.is_none()
+            && batch.pending_before.is_none()
+            && (!r.key.all_sessions() || !batch.damaged_rows)
+            && batch
+                .observation
+                .as_ref()
+                .is_none_or(|o| o.parse_errors == 0);
+        index.coverage.push(coverage);
     }
     // The complete source window is retained. No 2048-row tail truncation.
     let count = index.parts.values().map(|p| p.rows).sum::<usize>();

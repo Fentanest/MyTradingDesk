@@ -5,6 +5,7 @@ mod index_year;
 pub(crate) use index_year::visible_at as index_year_visible_at;
 mod provider;
 mod segments;
+mod planning;
 pub(crate) use segments::{Pin as HistoryCachePin,pin as pin_history_coordinate,set_owner as set_history_owner,status as history_cache_status};
 pub(crate) mod after_window;
 mod window_observation;
@@ -855,15 +856,46 @@ async fn read_with_intent<P: provider::Provider>(
 async fn read_owned<P: provider::Provider>(
     root: &str, request: &Request, p: &mut P, watch_bot: bool, periodic: bool,
 ) -> Result<Response> {
-    // U35 is consumption only: never load/save a synthetic Y snapshot.
     if request.key.all_sessions() {
         let mut response = Response::new(request);
+        let source = planning::resolve_source_spec(&request.key);
+        // The existing multi-page display protocol keeps its own acquisition
+        // intent and lifecycle. C1 applies to the common desk history read.
+        let planned = !watch_bot && !display_acquisition::active()
+            && request.key.timeframe == "1m"
+            && source == (planning::SourceSpec {
+                provider: planning::SourceProvider::LsOverseasMinute,
+                source_timeframe: "1m",
+                storage_key_timeframe: "1m",
+                protect_key_timeframe: "1m",
+                assemble_in_core: false,
+            });
+        let _pin = planned.then(|| segments::pin(root, &request.key)).transpose()?;
+        let tail = if planned {
+            match planning::desk_minute(root, request, periodic || crate::us_chart_lane::validation())? {
+                planning::DeskMinutePlan::Reuse(snapshot) => {
+                    response.bars = snapshot.saved.bars.into_iter()
+                        .map(|c| observed_bar_received(request, c, snapshot.saved.received_at.get(&c.ts).copied()))
+                        .collect::<Result<_>>()?;
+                    response.cache_observed_at = snapshot.observed_at;
+                    response.observation = snapshot.observation;
+                    response.health = Health::Healthy;
+                    response.verified = true;
+                    return Ok(response);
+                }
+                planning::DeskMinutePlan::Tail(prior, anchors) => Some((prior, anchors)),
+                planning::DeskMinutePlan::Fetch => None,
+            }
+        } else {
+            None
+        };
         let mut calls = 0;
-        let (batch, check) = match Box::pin(revalidation::acquire(root, request, p, &mut calls, periodic)).await {
+        let acquired = Box::pin(revalidation::acquire(request, p, &mut calls, periodic, tail)).await;
+        response.provider_calls = calls;
+        let (batch, check) = match acquired {
             Ok(value) => value,
             Err(e) => return Ok(response.fail(e.health, e.reason)),
         };
-        response.provider_calls = calls;
         let bars = display_acquisition::persist_received(root, request, &batch, batch.pending_before)?;
         let path = Path::new(root).join("history-cache").join(format!("{}.json", request.key.file_id()?));
         let clocks = load_request(&path, request)?.map(|saved| saved.received_at).unwrap_or_default();
@@ -883,6 +915,7 @@ async fn read_owned<P: provider::Provider>(
         });
     }
 
+    // U35 is consumption only: never load/save a synthetic Y snapshot.
     if request.key.consumed_index_year() {
         return index_year::read(request, p).await;
     }
