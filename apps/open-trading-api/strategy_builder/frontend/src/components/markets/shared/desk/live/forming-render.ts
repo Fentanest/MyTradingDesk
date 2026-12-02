@@ -391,7 +391,7 @@ export function deskLiveTickUpdate(input: {
   market: MarketId;
 }): DeskLiveTickResult {
   const { rows, sample, timeframe } = input;
-  if (input.policy === "desk_all_sessions" && input.deskChart?.apiObservation) {
+  if (input.policy === "desk_all_sessions" && (input.deskChart?.apiObservation || input.deskChart?.nativeBucketObservation)) {
     const bar = socketTail(input.deskChart, input.code, timeframe, input.held, sample, rows.at(-1));
     if (!bar || (rows.at(-1)?.time ?? 0) > bar.time) return { kind: "none" };
     const displayed = input.render.candles.find(row => row.time === bar.time);

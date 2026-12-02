@@ -34,6 +34,33 @@ export function decodeChartObservation(raw: unknown): ChartObservation | null {
   return v;
 }
 
+export type NativeBucketObservation = {
+  contract: "uc2_native_bucket_observation_v1";
+  period_minutes: 120 | 240;
+  request_generation: number;
+  in_progress_bucket_start: number;
+  socket_authority_from: number;
+  last_api_bucket_start: number | null;
+  completed_at: number;
+  provider_as_of: null;
+  provider_as_of_reason: "provider_asof_unknown";
+};
+
+export function decodeNativeBucketObservation(raw: unknown): NativeBucketObservation | null {
+  if (!raw || typeof raw !== "object") return null;
+  const v = raw as NativeBucketObservation;
+  if (v.contract !== "uc2_native_bucket_observation_v1" ||
+      (v.period_minutes !== 120 && v.period_minutes !== 240) ||
+      !Number.isSafeInteger(v.request_generation) || v.request_generation <= 0 ||
+      !Number.isSafeInteger(v.in_progress_bucket_start) || v.in_progress_bucket_start < 0 ||
+      !Number.isSafeInteger(v.socket_authority_from) || v.socket_authority_from <= v.in_progress_bucket_start ||
+      (v.last_api_bucket_start !== null && (!Number.isSafeInteger(v.last_api_bucket_start) ||
+        v.last_api_bucket_start < 0 || v.last_api_bucket_start >= v.socket_authority_from)) ||
+      !Number.isSafeInteger(v.completed_at) || v.completed_at < 0 ||
+      v.provider_as_of !== null || v.provider_as_of_reason !== "provider_asof_unknown") return null;
+  return v;
+}
+
 /** Minimal, market-common UC-5 input; adapters own session IDs and wire formats. */
 export type MinuteDisplayObservation = {
   api_authority_before: number;
