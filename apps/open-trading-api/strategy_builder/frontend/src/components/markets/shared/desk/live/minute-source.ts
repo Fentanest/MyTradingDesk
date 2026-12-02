@@ -1,4 +1,4 @@
-/** One mounted desk's received 1m source. Estimates/socket rows never enter it. */
+/** One mounted desk's received minute source. Estimates/socket rows never enter it. */
 import type { MinuteCandlesResponse } from "@/lib/api/market";
 import type { OverseasLsChartSeries } from "@/lib/api/overseas-market";
 import { apiGet, apiPost } from "@/lib/api/client";
@@ -20,8 +20,10 @@ function usable(source: Source) {
   if (value.chart_acquisition && value.chart_acquisition.state !== "finished") return false;
   if (source.market === "kr") return !source.value.error && !["query_failed", "fetch_failed"].includes(source.value.empty_kind ?? "") &&
     !!source.value.minute_display && !!source.value.today_context && /^\d{4}-\d{2}-\d{2}$/.test(source.value.today_context.trading_date);
-  const check = source.value.deskChart?.periodicCheck;
-  return !source.value.error && !source.value.liveError && !source.value.liveLegFailed && !["query_failed", "fetch_failed"].includes(source.value.emptyKind ?? "") && !source.value.truncated && !!source.value.deskChart?.apiObservation &&
+  const chart = source.value.deskChart;
+  const check = chart?.periodicCheck;
+  return source.value.period === "3m" && chart?.period === "3m" && chart.asOf > 0 && chart.state !== "stale" && !source.value.stale &&
+    !source.value.error && !source.value.liveError && !source.value.liveLegFailed && !["query_failed", "fetch_failed"].includes(source.value.emptyKind ?? "") && !source.value.truncated &&
     (!check || check.state === "applied" || check.state === "full_recompletion");
 }
 
@@ -39,8 +41,7 @@ export class DeskMinuteSource {
   followsMain(ctx: DeskLiveContext) { return this.market === "kr" && !!this.onMain && this.current(ctx) && this.source != null; }
   constructor(private market: "kr" | "us") {}
   activate(ctx: DeskLiveContext) {
-    const minutes = /^([0-9]+)m$/.exec(ctx.timeframe);
-    if (!minutes || (this.market === "us" && 60 % Number(minutes[1]) !== 0)) return () => {};
+    if (this.market === "us" ? ctx.timeframe !== "3m" : !/^\d+m$/.test(ctx.timeframe)) return () => {};
     const owner = Symbol();
     this.owner = owner; this.scope = key(ctx); this.source = null; this.pending = undefined;
     return () => { if (this.owner === owner) { this.owner = null; this.source = null; this.pending = undefined; } };
@@ -142,7 +143,7 @@ export function chartCacheKey(market: "kr" | "us", code: string, exchange: strin
   return { market, symbol, axis: exchange, session: minute ? "all" : "regular", timeframe, adjusted: !minute };
 }
 
-/** The metadata lifetime is explicit and independent of the received 1m source. */
+/** The metadata lifetime is explicit and independent of received rows. */
 export class DeskChartProtection {
   private viewID?: string;
   private generation = 0;

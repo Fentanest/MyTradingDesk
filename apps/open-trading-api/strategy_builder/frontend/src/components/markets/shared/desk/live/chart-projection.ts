@@ -33,12 +33,43 @@ export function projectMinuteDisplay(input: {
   minutes: number;
   officialRows?: DeskCandle[];
   limit?: number;
-  /** Rows are provider-aggregated N-minute bars that must not be re-bucketed. */
+  /** Rows are received at the requested provider interval. */
   native?: boolean;
 }) {
   if (input.native) {
-    const rows = normalizeChartCandles(input.rows);
-    return { official: rows, display: rows, indicators: projectChartIndicators(rows, rows, input.minutes) };
+    const official = normalizeChartCandles(input.rows.filter(row => row.estimate == null));
+    const gaps: DeskCandle[] = [];
+    const span = input.minutes * 60;
+    const observation = input.observation;
+    if (observation && Number.isSafeInteger(span) && span > 0) {
+      for (const session of observation.sessions) {
+        if (!["premarket", "regular", "after"].includes(session.session) ||
+            !session.session_start_reached || !session.pagination_complete ||
+            !session.supply_policy_clear || !session.parsing_ok) continue;
+        const end = Math.min(session.window_end, session.api_authority_before, observation.api_authority_before,
+          Number.isFinite(input.asOf) ? input.asOf! : Infinity);
+        let previous: DeskCandle | undefined;
+        for (const row of official) {
+          if (row.time < session.window_start) continue;
+          if (row.time >= end) break;
+          // Anchor each candidate to received timestamps. An off-grid row
+          // cannot establish a whole missing slot between itself and its neighbor.
+          if (previous && (row.time - previous.time) % span === 0) {
+            const close = previous.close;
+            for (let time = previous.time + span; time < row.time; time += span) {
+              gaps.push({
+                time, open: close, high: close, low: close, close, volume: 0,
+                tradingDate: session.trading_date, marketSession: previous.marketSession,
+                displaySession: session.session, attribution: "confirmed", estimate: "no_trade_display",
+              });
+            }
+          }
+          previous = row;
+        }
+      }
+    }
+    const display = normalizeChartCandles([...gaps, ...official]);
+    return { official, display, indicators: projectChartIndicators(official, display, input.minutes) };
   }
   return minuteDisplayArrays(normalizeChartCandles(input.rows), input.observation, input.minutes, input.officialRows, input.limit, input.asOf);
 }
@@ -147,14 +178,17 @@ export function projectChartSeries<T extends ChartSeriesFacts = ChartSeriesFacts
  * become official input or live accumulation; official partial `bars` use the
  * normal projection and carry only the partial-basis marker. */
 export function partialMinutePatch(acquisition: import("@/lib/api/chart-observation").MinuteAcquisition,
-  minutes: number, axis: DeskLiveOverlay["candleAxis"], sessionKey: (time: number) => string | null): DeskDomainPatch {
-  const rows = minutes === 1 ? normalizeChartCandles(acquisition.display_rows.map(({ts,...row}) => ({time:ts,...row}))) : [];
+  minutes: number, axis: DeskLiveOverlay["candleAxis"], sessionKey: (time: number) => string | null,
+  native = false): DeskDomainPatch {
+  const span = minutes * 60;
+  const rows = (minutes === 1 || native) && Number.isSafeInteger(span) && span > 0
+    ? normalizeChartCandles(acquisition.display_rows.map(({ts,...row}) => ({time:ts,...row}))) : [];
   const timeSlots: {time:number}[] = [];
   for (let i = 1; i < rows.length; i++) {
     const first = rows[i-1].time, last = rows[i].time, key = sessionKey(first);
-    if (!key || sessionKey(last) !== key || last-first > 86400) continue;
+    if (!key || sessionKey(last) !== key || last-first > 86400 || (last-first) % span !== 0) continue;
     const gap: {time:number}[] = [];
-    for (let time = first+60; time < last; time += 60) {
+    for (let time = first+span; time < last; time += span) {
       if (sessionKey(time) !== key) { gap.length = 0; break; }
       gap.push({time});
     }

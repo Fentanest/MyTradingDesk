@@ -26,7 +26,7 @@ import type { PersistenceCoverage } from "@/lib/api/n7s9-lrh";
  * 반환 계약은 `kr.ts` 와 동일한 `DeskLiveAdapter` — 이것이 국장/미장
  * 공용화의 핵심이다. 소비자는 시장을 구분하지 않는다.
  *
- * N15 데스크 분봉은 `desk_all_sessions_v1` 한 축으로 주간·프리·정규·애프터를
+ * 데스크 분봉은 `desk_all_sessions_v1` 한 축으로 프리·정규·애프터를
  * 함께 받는다. 세션 탭이나 클라이언트 시각 필터는 없고, 서버가 같은 세대의
  * 캘린더로 확정한 행만 지표·현재 봉 입력에 쓴다. 귀속 미정 원문은 화면에 남기되
  * 지표 구간을 잇지 않는다. D는 공급자 응답을 표시 전용으로만 쓰며 W/M/Y로
@@ -298,7 +298,7 @@ const CHART_DAILY_TTL_MS = 300_000;
 // 캐시 상한 — 종목·주기 조합이 늘어도 맵이 무한히 자라지 않게 한다.
 const CHART_CACHE_MAX = 24;
 
-/** Whether N-minute buckets can be built from 1m rows on the shared UTC grid. */
+/** Legacy grid predicate for the history and protection consumers. */
 export const usMinuteGridExact = (minutes: number) => Number.isSafeInteger(minutes) && minutes > 0 && 60 % minutes === 0;
 
 async function loadUsChart(
@@ -313,12 +313,8 @@ async function loadUsChart(
   acquisition?: DeskLiveContext["minuteAcquisition"],
   sourceContext?: DeskLiveContext,
 ): Promise<OverseasLsChartSeries> {
-  const requestedPeriod = overseasLsChartPeriod(timeframe);
-  const minute = /m$/.test(requestedPeriod);
-  // Observation metadata is attached to 1m. A period that does not divide the hour
-  // keeps the provider's native N bars (their ET grid differs from the UTC grid).
-  const exactGrid = minute && usMinuteGridExact(Number.parseInt(requestedPeriod, 10));
-  const period = exactGrid ? "1m" : requestedPeriod;
+  const period = overseasLsChartPeriod(timeframe);
+  const minute = /m$/.test(period);
   const actualExchange = await actualExchangeOf(symbol, exchange);
   if (!actualExchange) {
     throw new Error("거래소 확인 필요");
@@ -327,7 +323,7 @@ async function loadUsChart(
     const args = {symbol, exchange:actualExchange, period, days:1,
       limit:candleLimit, includeToday:true, view:"desk_all_sessions_v1" as const};
     const series = await getOverseasLsChart({...args, validation, startedAt, acquisition}, {signal:consumerSignal});
-    if (period === "1m" && sourceContext) sourceContext.minuteSource?.offer(sourceContext, {
+    if (period === "3m" && sourceContext) sourceContext.minuteSource?.offer(sourceContext, {
       market:"us", value:series,
       refresh: signal => getOverseasLsChart({...args, validation:"periodic"}, {signal}),
     });
@@ -550,10 +546,13 @@ export function toDeskCandles(
   deskChart: OverseasLsChartSeries["deskChart"] = null,
   deskChartReason = "desk_chart_missing",
   allSessions = false,
+  native = false,
 ): DeskCandle[] {
   const observed = new Map(deskChart?.observedRows.map(row => [row.baseIndex, row]) ?? []);
   const projected = new Map(deskChart?.rows.map(row => [row.ts, row]) ?? []);
   const consumed = new Set<number>();
+  const apiOwned = deskChart?.apiObservation != null;
+  const useReceiptPrices = !native && !apiOwned;
   const base = bars
     .map((bar, index): DeskCandle | null => {
       if (deskChart?.apiObservation && bar.startTs >= deskChart.apiObservation.api_authority_before) return null;
@@ -563,9 +562,8 @@ export function toDeskCandles(
       // A receipt describes evidence, but a present API observation owns every
       // minute before its G3 boundary. A stale receipt cannot replace a
       // corrected API price or turn a real API row into "no trade".
-      const apiOwned = deskChart?.apiObservation != null;
       // A received provider row stays official input even if a receipt calls it no-trade.
-      const priceBearing = !apiOwned && (projection?.state === "final" || projection?.state === "forming");
+      const priceBearing = useReceiptPrices && (projection?.state === "final" || projection?.state === "forming");
       const open = priceBearing ? projection.open : bar.open;
       const high = priceBearing ? projection.high : bar.high;
       const low = priceBearing ? projection.low : bar.low;
@@ -589,7 +587,8 @@ export function toDeskCandles(
               marketSession: projection?.marketSession ?? binding?.marketSession ?? null,
               attribution: projection?.attribution ?? binding?.attribution ?? "unconfirmed",
               attributionReason: projection?.reason ?? binding?.reason ?? deskChartReason,
-              evidenceState: apiOwned || projection?.state === "no_trade" ? bar.finality : projection?.state ?? "unavailable",
+              evidenceState: apiOwned || projection?.state === "no_trade" || (native && !projection)
+                ? bar.finality : projection?.state ?? "unavailable",
               evidenceReason: projection?.reason ?? deskChartReason,
             }
           : {}),
@@ -599,7 +598,7 @@ export function toDeskCandles(
   const receiptOnly = [...projected.values()]
     // G3 gives every minute from the first request minute onward to the
     // socket. Receipt rows may describe that minute, but cannot seed its OHLCV.
-    .filter((row) => !consumed.has(row.ts) && !deskChart?.apiObservation &&
+    .filter((row) => useReceiptPrices && !consumed.has(row.ts) &&
       (row.state === "final" || row.state === "forming"))
     .map((row): DeskCandle | null => {
       if (row.open == null || row.high == null || row.low == null || row.close == null || row.volume == null) return null;
@@ -747,10 +746,11 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     ctx.minuteAcquisition,
     ctx,
   );
-  if (series.chart_acquisition?.state === "partial" && !series.bars.length) return partialMinutePatch(series.chart_acquisition, Number.parseInt(ctx.timeframe,10), null, time => {
+  const minutes = Number.parseInt(ctx.timeframe, 10);
+  if (series.chart_acquisition?.state === "partial" && !series.bars.length) return partialMinutePatch(series.chart_acquisition, minutes, null, time => {
     const s = usSessionAt(new Date(time*1000));
-    return s.code === "closed" ? null : `${s.tradingDate}:${s.code}`;
-  });
+    return s.code === "closed" || s.code === "daytime" ? null : `${s.tradingDate}:${s.code}`;
+  }, true);
   const sourceNote = chartSourceNote(series);
   const periodic = periodicOutcome(series.deskChart?.periodicCheck, ctx.chartValidation, null, true);
 
@@ -760,7 +760,6 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   // 추가 provider 호출이나 다른 축 폴백은 만들지 않는다.
   if (series.minute) {
     const axis: DeskLiveAxis | null = null;
-    const minutes = Number.parseInt(ctx.timeframe, 10);
     const notes: string[] = [];
     if (sourceNote) notes.push(sourceNote);
     if (periodic.note) notes.push(periodic.note);
@@ -785,10 +784,11 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       series.deskChart,
       series.deskChartReason,
       true,
+      true,
     );
     const view = projectChartSeries({
       rows: realMinutes, observation: series.deskChart?.apiObservation, minutes,
-      asOf: series.deskChart?.asOf ?? (series.stateAsOf ? Date.parse(series.stateAsOf) / 1000 : undefined), native: !usMinuteGridExact(minutes),
+      asOf: series.deskChart?.asOf ?? (series.stateAsOf ? Date.parse(series.stateAsOf) / 1000 : undefined), native: true,
       facts: candleAuthority(series), error: series.error, liveError: series.liveError,
       incompleteReason: series.truncated ? series.truncatedReason : undefined,
       hasDisplayedCandles: ctx.hasDisplayedCandles,
@@ -797,8 +797,7 @@ async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     });
     const { official, display, indicators } = view;
     const inferred = display.filter(row => row.estimate === "no_trade_display").length;
-    const mixed = display.filter(row => row.estimate === "contains_estimated_minutes").length;
-    if (inferred || mixed) notes.push(`표시용 ${inferred}봉 · 표시용 분봉 포함 ${mixed}봉 · 계산값`);
+    if (inferred) notes.push(`무거래 표시용 ${inferred}봉`);
     return buildChartSeriesPatch({ candles: display, authority: {...view.authority, acquisition:series.chart_acquisition},
       persistenceCoverage: series.persistenceCoverage }, {
       axis,
@@ -900,8 +899,7 @@ async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   }
 
   // Server-fixed trading-date response is already bounded by days=1. Keep the
-  // complete all-session chronology; a browser row cap would silently remove
-  // daytime/premarket history.
+  // complete chronology; a browser row cap would silently remove early rows.
   const recent = minuteSeries.bars;
   const bindings = new Map(
     minuteSeries.deskChart?.observedRows.map((row) => [row.baseIndex, row]) ?? [],

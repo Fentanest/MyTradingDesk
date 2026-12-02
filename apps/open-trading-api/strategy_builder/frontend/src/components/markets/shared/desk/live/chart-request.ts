@@ -17,13 +17,12 @@ export function planFirstChartWindow(args: {
   // entire contiguous segment (and its exact RSI seed), not an approximation.
   const warmupBars = Math.max((args.lookback ?? CHART_INDICATOR_LOOKBACK) - 1,
     Math.ceil(24 * 60 / minutes));
-  // The US exact-grid adapter requests 1m source rows for N-minute display.
   const sourceMinutes = args.sourceMinutes ?? minutes;
   return { visibleBars, warmupBars, limit: (visibleBars + warmupBars) * minutes / sourceMinutes };
 }
 const CHART_REQUEST_INPUTS = {
   kr: { zone: "Asia/Seoul", minuteSource: "native" },
-  us: { zone: "America/New_York", minuteSource: "exact-grid-1m" },
+  us: { zone: "America/New_York", minuteSource: "native" },
 };
 
 export function planChartRequest(args: {
