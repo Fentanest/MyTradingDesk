@@ -45,7 +45,7 @@ func marketIndexDailyChart(d *Deps) fiber.Handler {
 		upcode := lsUpcodeForKISIndexCode(code)
 		periodSupported := period == "D" || period == "W" || period == "M" || period == "Y"
 		if upcode == "" || !periodSupported || params["FID_COND_MRKT_DIV_CODE"] != "U" {
-			return indexCacheUnavailable(c, "KIS index code, market or period is unsupported; no stored or synthesized replacement", nil)
+			return indexCacheUnavailable(c, "KIS index code, market or period is unsupported; no stored or synthesized replacement", nil, nil, nil)
 		}
 
 		from := params["FID_INPUT_DATE_1"]
@@ -54,13 +54,10 @@ func marketIndexDailyChart(d *Deps) fiber.Handler {
 		boundary, _ := latestConfirmedKRXTradingDay(c.UserContext(), d, time.Now())
 		cached, note := fetchIndexChartCache(d, code, period, from, to, time.Now())
 		if note != "" {
-			return indexCacheUnavailable(c, note, &boundary)
+			return indexCacheUnavailable(c, note, &boundary, nil, nil)
 		}
-		bars := cached.Bars
-		displayOnly := len(bars) == 0 && len(cached.DisplayBars) > 0
-		if displayOnly {
-			bars = cached.DisplayBars
-		}
+		bars, displayOnly := selectIndexHistoryBars(cached)
+		partial := indexHistoryPartialYears(cached.chartCacheResponse, period)
 		rows := indexCacheCandlesToKISOutput2(bars, period, from, to)
 		// Core may mirror bars into display_bars. Split the selected rows by state
 		// so forming observations stay out of output2 on both paths.
@@ -70,7 +67,7 @@ func marketIndexDailyChart(d *Deps) fiber.Handler {
 			if reason == "" {
 				reason = "KIS index cache has no closed provider bars"
 			}
-			return indexCacheUnavailable(c, reason, &boundary, forming...)
+			return indexCacheUnavailable(c, reason, &boundary, forming, partial)
 		}
 		result := fiber.Map{
 			"rt_cd": "0", "msg_cd": "CACHE000", "msg1": "KIS-index-history-cache",
@@ -83,12 +80,15 @@ func marketIndexDailyChart(d *Deps) fiber.Handler {
 		if len(forming) > 0 {
 			result["forming_bars"] = forming
 		}
+		if len(partial) > 0 {
+			result["partial_periods"] = partial
+		}
 		if displayOnly {
 			// Keep retained observations out of the benchmark's official input.
 			result["output2"] = []any{}
 			result["display_bars"] = rows
 		}
-		if displayOnly || !cached.Verified || (cached.Health != "healthy" && cached.Health != "provider_not_provided") {
+		if indexHistoryIsStale(cached.chartCacheResponse, displayOnly, true) {
 			result["freshness"] = "stale"
 			result["stale"] = true
 			result["stale_reason"] = chartCacheNote(cached.chartCacheResponse)
@@ -160,7 +160,7 @@ func indexCacheStateRowsToKISOutput2(bars []chartCacheBar, period, from, to, sta
 }
 
 // Keep cache failure provenance accurate without changing the intraday helper.
-func indexCacheUnavailable(c *fiber.Ctx, reason string, boundary *indexCalendarBoundary, forming ...any) error {
+func indexCacheUnavailable(c *fiber.Ctx, reason string, boundary *indexCalendarBoundary, forming []any, partial []string) error {
 	payload := fiber.Map{
 		"rt_cd": "1", "msg_cd": "CACHE_UNAVAILABLE", "msg1": reason,
 		"source": "history-cache:KIS", "output2": []any{}, "unavailable": true,
@@ -168,6 +168,9 @@ func indexCacheUnavailable(c *fiber.Ctx, reason string, boundary *indexCalendarB
 	}
 	if len(forming) > 0 {
 		payload["forming_bars"] = forming
+	}
+	if len(partial) > 0 {
+		payload["partial_periods"] = partial
 	}
 	if boundary != nil {
 		payload["calendar_source"] = boundary.Source

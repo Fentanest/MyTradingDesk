@@ -120,3 +120,81 @@ func TestSWP14OverseasHistoryRangeAndAnnualContract(t *testing.T) {
 		t.Fatal("invalid history range must be rejected")
 	}
 }
+
+func TestOverseasIndexSOXXHistoryPeriods(t *testing.T) {
+	for _, tc := range []struct {
+		timeframe, period, health string
+		retained, stale           bool
+	}{
+		{"1d", "D", "healthy", false, false},
+		{"1w", "W", "provider_not_provided", false, true},
+		{"1mo", "M", "gap", false, true},
+		{"1y", "Y", "healthy", false, true},
+		{"1y", "Y", "query_failed", true, true},
+	} {
+		t.Run(tc.period+"/"+tc.health, func(t *testing.T) {
+			closed := p3cBar(time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC).Unix(), 100, "Closed")
+			forming := p3cBar(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Unix(), 200, "Forming")
+			key := chartCacheKey{"us", "USI", "USI@SOXX", tc.period, true, "regular"}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var in struct {
+					Key  chartCacheKey `json:"key"`
+					AsOf string        `json:"as_of"`
+					From string        `json:"from"`
+					To   string        `json:"to"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+					t.Error(err)
+					return
+				}
+				if r.Method != http.MethodPost || r.URL.Path != "/api/history-cache" || in.Key != key ||
+					in.From != "2025-01-01" || in.To != "2026-12-31" {
+					t.Errorf("unexpected SOXX request: %s %s %+v", r.Method, r.URL.Path, in)
+				}
+				rows := []chartCacheBar{closed, forming}
+				cache := indexDisplayCache{
+					chartCacheResponse: chartCacheResponse{
+						Key: in.Key, AsOf: in.AsOf, Source: "LS", Health: tc.health, Verified: !tc.retained, Bars: rows,
+						Continuity: []chartCacheContinuity{{Ts: closed.Candle.Ts, State: "healthy"}, {Ts: forming.Candle.Ts, State: "gap"}},
+					},
+					DisplayBars: rows,
+				}
+				if tc.retained {
+					cache.Bars = []chartCacheBar{}
+				}
+				if err := json.NewEncoder(w).Encode(cache); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer server.Close()
+			app := fiber.New()
+			app.Get("/index/:code", marketOverseasIndexSeries(&Deps{RustEngine: server.URL}))
+			query := "/index/SOXX?from=20250101&to=20261231&timeframe=" + tc.timeframe
+			response, err := app.Test(httptest.NewRequest("GET", query, nil), testWaitLimitMS(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			var body map[string]any
+			if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			field, empty := "candles", "display_bars"
+			if tc.retained {
+				field, empty = empty, field
+			}
+			bars, formingBars := asArray(body[field]), asArray(body["forming_bars"])
+			if response.StatusCode != 200 || body["source"] != "history-cache:LS" || body["display_only"] != true ||
+				len(bars) != 2 || len(asArray(body[empty])) != 0 ||
+				len(formingBars) != 1 || asMap(formingBars[0])["ts"] != float64(forming.Candle.Ts) ||
+				(body["stale"] == true) != tc.stale {
+				t.Fatalf("wrong SOXX bar or freshness state: %#v", body)
+			}
+			partial := asArray(body["partial_periods"])
+			if (tc.period == "Y" && (len(partial) != 1 || partial[0] != "2026")) ||
+				(tc.period != "Y" && len(partial) != 0) {
+				t.Fatalf("wrong SOXX partial periods: %#v", body)
+			}
+		})
+	}
+}
