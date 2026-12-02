@@ -6,16 +6,16 @@ use chrono::{Datelike, TimeZone};
 #[path = "tests/index_year.rs"]
 mod tests;
 
-fn closed_at(year: i32) -> Result<i64, String> {
+fn closed_at_for(key: &Key, year: i32) -> Result<i64, String> {
     let ts = Utc.with_ymd_and_hms(year, 1, 1, 0, 0, 0).single()
         .ok_or("YEAR_PRICE_INVALID: invalid year")?.timestamp();
-    let key = Key { market: "us".into(), axis: "SPI".into(), symbol: "SPI@SPX".into(),
-        timeframe: "Y".into(), adjusted: true, session: "regular".into() };
-    super::bar_timing(&key, ts).map(|(_, end)| end).map_err(|e| e.to_string())
+    super::bar_timing(key, ts).map(|(_, end)| end).map_err(|e| e.to_string())
 }
 
 pub(crate) fn visible_at(ts: i64) -> i64 {
-    DateTime::from_timestamp(ts, 0).and_then(|date| closed_at(date.year()).ok())
+    let key = Key { market: "us".into(), axis: "SPI".into(), symbol: "SPI@SPX".into(),
+        timeframe: "Y".into(), adjusted: true, session: "regular".into() };
+    DateTime::from_timestamp(ts, 0).and_then(|date| closed_at_for(&key, date.year()).ok())
         .unwrap_or(i64::MAX)
 }
 

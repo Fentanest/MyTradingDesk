@@ -100,9 +100,21 @@ func TestDomesticIndexYearUsesOneSetOfCoreBars(t *testing.T) {
 			chartCacheResponse: chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Health: "healthy", Verified: true, Bars: rows},
 			DisplayBars:        rows, // Core also sends the merged rows for display.
 		}
-		if calls.Add(1) == 3 {
+		switch calls.Add(1) {
+		case 2:
+			out.Health = "provider_not_provided"
+			out.Continuity = []chartCacheContinuity{
+				{Ts: time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).Unix(), State: "provider_not_provided"},
+				{Ts: closed.Candle.Ts, State: "healthy"},
+			}
+		case 3:
 			out.Bars = []chartCacheBar{}
 			out.Health, out.Verified = "query_failed", false
+			out.Continuity = []chartCacheContinuity{{Ts: forming.Candle.Ts, State: "gap"}}
+		case 4:
+			out.Bars, out.DisplayBars = rows[1:], nil
+			out.Health = "gap"
+			out.Continuity = []chartCacheContinuity{{Ts: closed.Candle.Ts, State: "gap"}}
 		}
 		if err := json.NewEncoder(w).Encode(out); err != nil {
 			t.Error(err)
@@ -112,15 +124,17 @@ func TestDomesticIndexYearUsesOneSetOfCoreBars(t *testing.T) {
 	app := fiber.New()
 	app.Get("/index", marketIndexDailyChart(&Deps{RustEngine: server.URL, DataRoot: t.TempDir()}))
 	for _, tc := range []struct {
-		name  string
-		field string
+		name, field, partialYear string
+		prefixMissing            bool
+		status                   int
 	}{
-		{"same rows in both core fields", "output2"},
-		{"repeated request with merged cache rows", "output2"},
-		{"retained display only", "display_bars"},
+		{"same rows in both core fields", "output2", "", false, 200},
+		{"older supply absent", "output2", "2024", true, 200},
+		{"retained display only with a gap", "display_bars", "2026", false, 200},
+		{"only forming with a gap", "output2", "2025", false, 503},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			const query = "/index?FID_COND_MRKT_DIV_CODE=U&FID_INPUT_ISCD=0001&FID_INPUT_DATE_1=20250101&FID_INPUT_DATE_2=20261129&FID_PERIOD_DIV_CODE=Y"
+			const query = "/index?FID_COND_MRKT_DIV_CODE=U&FID_INPUT_ISCD=0001&FID_INPUT_DATE_1=20240101&FID_INPUT_DATE_2=20261129&FID_PERIOD_DIV_CODE=Y"
 			response, err := app.Test(httptest.NewRequest("GET", query, nil), testWaitLimitMS(t))
 			if err != nil {
 				t.Fatal(err)
@@ -131,7 +145,7 @@ func TestDomesticIndexYearUsesOneSetOfCoreBars(t *testing.T) {
 				t.Fatal(err)
 			}
 			rows := asArray(body["forming_bars"])
-			if response.StatusCode != 200 || len(rows) != 1 {
+			if response.StatusCode != tc.status || len(rows) != 1 {
 				t.Fatalf("status %d, want exactly one forming year: %#v", response.StatusCode, body)
 			}
 			row := asMap(rows[0])
@@ -139,9 +153,19 @@ func TestDomesticIndexYearUsesOneSetOfCoreBars(t *testing.T) {
 				t.Fatalf("forming year differs from core OHLCV: %#v", row)
 			}
 			closedRows := asArray(body[tc.field])
-			if len(closedRows) != 1 || asMap(closedRows[0])["stck_bsop_date"] != "20251230" ||
+			if tc.status == 503 {
+				if len(closedRows) != 0 || body["unavailable"] != true {
+					t.Fatalf("forming year entered the closed result: %#v", body)
+				}
+			} else if len(closedRows) != 1 || asMap(closedRows[0])["stck_bsop_date"] != "20251230" ||
 				(tc.field == "display_bars" && (len(asArray(body["output2"])) != 0 || body["freshness"] != "stale")) {
 				t.Fatalf("closed year was misplaced: %#v", body)
+			}
+			partial := asArray(body["partial_periods"])
+			if (tc.status == 200 && body["history_partial"] != tc.prefixMissing) ||
+				(tc.partialYear == "" && len(partial) != 0) ||
+				(tc.partialYear != "" && (len(partial) != 1 || partial[0] != tc.partialYear)) {
+				t.Fatalf("year continuity was lost or mistaken for a supply prefix: %#v", body)
 			}
 		})
 	}

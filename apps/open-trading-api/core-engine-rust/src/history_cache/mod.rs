@@ -69,9 +69,7 @@ pub struct Key {
 }
 impl Key {
     pub(crate) fn consumed_index_year(&self) -> bool {
-        self.market == "us"
-            && self.timeframe == "Y"
-            && matches!(self.symbol.as_str(), "SPI@SPX" | "NAS@IXIC" | "DJI@DJI")
+        self.market == "us" && self.timeframe == "Y" && self.index()
     }
     pub(crate) fn index(&self) -> bool {
         matches!(
