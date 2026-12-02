@@ -27,26 +27,122 @@ func p3jShard(t *testing.T) (*Shard, *RedisBus) {
 	return s, bus
 }
 
-func TestP3JRegistrationDateBudgetAndPublicSlots(t *testing.T) {
+func Test6B4FixedKISRegistrations(t *testing.T) {
 	s, _ := p3jShard(t)
 	subs := s.registrations()
 	want := []Sub{{"H0STCNI0", "fixture-private-id"}, {"H0GSCNI0", "fixture-private-id"},
 		{"H0STVIC0", "20261005"}, {"H0STMKO0", "005930"}, {"H0STMKO0", "035900"},
-		{"H0NXVIC0", "20261005"}, {"H0NXMKO0", "005930"}, {"H0NXMKO0", "035900"},
-		{"H0UNVIC0", "20261005"}, {"H0UNMKO0", "005930"}, {"H0UNMKO0", "035900"}}
+		{"H0NXMKO0", "005930"}, {"H0NXMKO0", "035900"},
+		{"H0UNMKO0", "005930"}, {"H0UNMKO0", "035900"}}
 	if !reflect.DeepEqual(subs, want) {
 		t.Fatalf("safety registration order: %v", subs)
 	}
+	if kisSafetySlots != 7 || s.subscriptionBudget()-kisSafetySlots-kisOrderNoticeSlots != 31 {
+		t.Fatalf("expected 7 safety slots and 31 dynamic slots, got safety=%d planning=%d notices=%d",
+			kisSafetySlots, s.subscriptionBudget(), kisOrderNoticeSlots)
+	}
+}
+
+func Test6B4ActiveVIRowsSurviveStartupAndReconnect(t *testing.T) {
+	ctx := context.Background()
+	rdb := testRedis(t)
+	date := marketdata.TodayKST(time.Now())
+	fields := []string{"nxt:005930", "unified:005930:2"}
+	nxt := fmt.Sprintf(`{"axis":"nxt","shcode":"005930","business_date":%q,"source":"kis","active":"true"}`, date)
+	unified := fmt.Sprintf(`{"axis":"unified","shcode":"005930","business_date":%q,"source":"kis","active":"true","kis_exch_cls_code":"2"}`, date)
+	if err := rdb.HSet(ctx, viActiveKey, fields[0], nxt, fields[1], unified).Err(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { rdb.HDel(ctx, viActiveKey, fields...) })
+
+	s := kisTestShard(nil, false)
+	s.bus = &RedisBus{rdb: rdb}
+	s.regInterval = time.Nanosecond
+	s.kis.entry = newKISEntryState(map[string][]string{"kospi": {"005930"}, "kosdaq": {"035900"}})
+	s.domesticSession = func() SessionState {
+		return SessionState{CalendarState: "KnownOpen", IsTradingDay: true, MarketTradingDate: date}
+	}
+	s.resetKISEntry(s.kisBusinessDate())
+	for _, phase := range []string{"startup", "reconnect"} {
+		t.Run(phase, func(t *testing.T) {
+			client, peer := observationPair(t)
+			done := make(chan error, 1)
+			go func() { done <- s.serveConn(ctx, client) }()
+			defer func() {
+				_ = peer.Close()
+				select {
+				case <-done:
+				case <-time.After(testWaitLimit(t)):
+					t.Error("local KIS connection did not stop")
+				}
+			}()
+			// Wait until this socket has sent its initial safety registrations.
+			if err := peer.SetReadDeadline(time.Now().Add(testWaitLimit(t))); err != nil {
+				t.Fatal(err)
+			}
+			for range s.kisSafetySubscriptions() {
+				if _, _, err := peer.ReadMessage(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := rdb.HMGet(ctx, viActiveKey, fields...).Result()
+			if err != nil || !reflect.DeepEqual(got, []any{nxt, unified}) {
+				t.Fatalf("existing same-day VI rows changed: %v, %v", got, err)
+			}
+		})
+	}
+}
+
+func Test6B4OnlySymbolACKConfirmsNXTAndUnifiedVI(t *testing.T) {
+	s, _ := p3jShard(t)
+	s.beginKISSafetyGeneration(1)
+	s.connected.Store(true)
+	f := &Feed{}
+	shards := []*Shard{s}
+	f.shards.Store(&shards)
+	now := time.Now()
+	status := func() map[string]marketdata.EntryConfirmation {
+		return marketdata.ParseEntrySafety(map[string]string{"entry_safety": f.entrySafetyStatus(now)}).VI
+	}
+	assertUnconfirmed := func(axis, reason string) {
+		t.Helper()
+		if c := status()[axis]; c.State != "unconfirmed" || c.Measured || c.LastConfirmedAt != 0 || c.Reason != reason {
+			t.Fatalf("axis-wide VI %s = %+v, want unconfirmed (%s)", axis, c, reason)
+		}
+	}
+	for _, sub := range []Sub{{"H0NXVIC0", "005930"}, {"H0UNVIC0", "005930"}} {
+		axis, _, _ := kisSafetyTR(sub.TrCd)
+		assertUnconfirmed(axis, "vi_symbol_key_required")
+		// Model a pending legacy date registration as well as a symbol ACK.
+		// The axis must stay unchecked even if the date ACK has a valid revision.
+		dateSub := Sub{sub.TrCd, s.kisBusinessDate()}
+		s.prepareKISSafetyRegistration(dateSub)
+		s.handleKISEntryACK(dateSub.TrCd, dateSub.TrKey, registerOK, now)
+		assertUnconfirmed(axis, "vi_symbol_key_required")
+
+		s.prepareKISSafetyRegistration(sub)
+		s.handleKISEntryACK(sub.TrCd, sub.TrKey, registerOK, now)
+		if c := status()[axis+":"+sub.TrKey]; c.State != "confirmed" || !c.Measured ||
+			c.LastConfirmedAt != now.UnixMilli() || c.RegistrationRevision == 0 {
+			t.Fatalf("symbol VI %s = %+v, want confirmed on the current registration", axis, c)
+		}
+		assertUnconfirmed(axis, "vi_symbol_key_required")
+	}
+	s.connected.Store(false)
+	for _, axis := range []string{"nxt", "unified"} {
+		assertUnconfirmed(axis, "socket_disconnected")
+	}
+}
+
+func TestP3JRegistrationDateAndPublicSlots(t *testing.T) {
+	s, _ := p3jShard(t)
 	f := newFeed(Config{}, s.bus, kstZone)
 	shards := []*Shard{s}
 	f.shards.Store(&shards)
 	f.demand.keys = []feedKeyStatus{{ID: kisOrderKeyID, Provider: providerKIS}}
 	raw, _ := json.Marshal(f.keyReports())
-	if strings.Contains(string(raw), "fixture-private-id") || !strings.Contains(string(raw), "H0UNVIC0") || !strings.Contains(string(raw), "H0STCNI0") {
+	if strings.Contains(string(raw), "fixture-private-id") || !strings.Contains(string(raw), "H0UNMKO0") || !strings.Contains(string(raw), "H0STCNI0") {
 		t.Fatalf("public slots: %s", raw)
-	}
-	if len(subs)+29 != s.subscriptionBudget() {
-		t.Fatal("three-axis VI and market slots did not reduce symbol capacity to 29")
 	}
 	dropped := false
 	s.kis.dropConn = func() { dropped = true }
@@ -175,9 +271,8 @@ func TestP8U25ObservedCatalogRegistersAndReplacesRepresentatives(t *testing.T) {
 	s.kis.entry = newKISEntryState(candidates)
 	s.resetKISEntry("20261014")
 	wantFor := func(kospi, kosdaq string) []Sub {
-		want := []Sub{{"H0STCNI0", "fixture-private-id"}, {"H0GSCNI0", "fixture-private-id"}}
+		want := []Sub{{"H0STCNI0", "fixture-private-id"}, {"H0GSCNI0", "fixture-private-id"}, {"H0STVIC0", "20261014"}}
 		for _, a := range kisSafetyAxes {
-			want = append(want, Sub{a.viTR, "20261014"})
 			for _, code := range []string{kospi, kosdaq} {
 				if code != "" {
 					want = append(want, Sub{a.marketTR, code})
@@ -317,15 +412,11 @@ func TestP3JF1ConcurrentShardRepresentatives(t *testing.T) {
 	if len(candidates["kospi"]) != len(codes) {
 		t.Fatal("shard mutated shared catalog candidates")
 	}
+	last := codes[len(codes)-1]
+	want := []Sub{{"H0STVIC0", "20261005"}, {"H0STMKO0", last}, {"H0NXMKO0", last}, {"H0UNMKO0", last}}
 	for _, s := range shards {
-		subs := s.kisSafetySubscriptions()
-		if len(subs) != 2*len(kisSafetyAxes) {
+		if subs := s.kisSafetySubscriptions(); !reflect.DeepEqual(subs, want) {
 			t.Fatalf("session failed to rotate independently: %v", subs)
-		}
-		for i := 1; i < len(subs); i += 2 {
-			if subs[i].TrKey != codes[len(codes)-1] {
-				t.Fatalf("session failed to rotate independently: %v", subs)
-			}
 		}
 	}
 }
@@ -382,11 +473,10 @@ func TestAUGateAxisConfirmationFollowsACKFrameAndSocket(t *testing.T) {
 	if got = status(); !confirmed(got.Markets["krx:kospi"]) || confirmed(got.Markets["krx:kosdaq"]) || confirmed(got.Markets["nxt:kospi"]) {
 		t.Fatalf("MKO frame must confirm only its axis and market: %+v", got)
 	}
-	// NX session: the NXT VI key is unmeasured, so its ACK confirms nothing
-	// (F1 B1); its frames still go to the NXT axis's own Redis field.
+	// A NXT date-key ACK confirms nothing. NXT frames still go to its own Redis field.
 	ack(s, "H0NXVIC0", "20261005", "0", "OPSP0000")
 	deliver(s, "0|H0NXVIC0|001|20261005^005930^fixture^1^Y^000000^170500^1^70000^69000^1^69000^1^1^N")
-	if c := status().VI["nxt"]; confirmed(c) || c.Reason != "vi_key_unmeasured" || c.LastReceivedAt == 0 ||
+	if c := status().VI["nxt"]; c.State != "unconfirmed" || c.Measured || c.Reason != "vi_symbol_key_required" || c.LastReceivedAt == 0 ||
 		axisField("nxt", "005930") != "nxt:005930" || axisField("krx", "005930") != "005930" {
 		t.Fatalf("NXT VI axis or field: %+v", c)
 	}
@@ -419,10 +509,11 @@ func TestAUGateAxisConfirmationFollowsACKFrameAndSocket(t *testing.T) {
 			t.Errorf("통합 MKO %s confirmation = %+v, want unconfirmed", market, c)
 		}
 	}
-	ack(s, "H0UNVIC0", "20261005", "1", "OPSP0008")
-	if c := status().VI["unified"]; confirmed(c) || c.Reason != "registration_refused:OPSP0008" {
+	ack(s, "H0STVIC0", "20261005", "1", "OPSP0008")
+	if c := status().VI["krx"]; c.State != "unconfirmed" || c.Measured || c.Reason != "registration_refused:OPSP0008" {
 		t.Fatalf("refused registration: %+v", c)
 	}
+	ack(s, "H0STVIC0", "20261005", "0", "OPSP0000")
 	// Disconnect: immediately unconfirmed, then a reconnect starts over.
 	s.connected.Store(false)
 	if got = status(); got.Connected || confirmed(got.VI["krx"]) || confirmed(got.Markets["krx:kospi"]) || got.VI["krx"].Reason != "socket_disconnected" {

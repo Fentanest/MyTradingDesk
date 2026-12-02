@@ -21,16 +21,16 @@ LS증권(이베스트) OpenAPI WebSocket으로 **봇·관심종목이 쓰는 국
 
 - 수요 우선순위: 실전 봇 종목 > 관심종목(국장·미장) > 모의 봇 종목. 운영자가 env 에 종목을 고정하지 않는다(2026-10-21). 미장 종목의 거래소는 미장 종목 마스터(core-engine 이 KIS 정적 마스터로 만든 `symbols.json`)가 정하며, 로드된 마스터에 없는 티커는 구독하지 않고 미확인(`demand_unknown_overseas`)으로 센다. 마스터를 못 읽었거나 `LS_FEED_OVERSEAS_UNIVERSE=off` 이면(`us_manifest_loaded=false`) 사용자가 저장한 거래소가 있는 항목만 저장값으로 구독하고 거래소가 빈 항목은 미확인이다.
   실전 봇 종목은 체결+호가로 2칸, 나머지는 체결 1칸이다 — LS·한투 같음(LS 호가 방식 B, 9/24, `orderbook_slots.go`).
-- LS 세션당 **195건**을 계획하고 5칸은 데스크에서 연 종목의 호가용으로 남긴다. 한투는 #1 종목 38건(+통보 2·데스크 1), 추가 키 종목 40건(+데스크 1)이다. 넘치는 종목은 보내지 않고 `md:feed:status` 에 넘침으로 보고한다.
+- LS 세션당 **195건**을 계획하고 5칸은 데스크에서 연 종목의 호가용으로 남긴다. 한투 주문 키는 동적 종목 시세·VI에 **31칸**을 쓴다. 넘치는 등록은 보내지 않고 `md:feed:status` 에 보고한다.
 - 등록·해제는 모든 LS 세션이 합쳐 초당 80회 이하(LS 공인 IP 단위 초당 100회 제한, 2025-03-17 공지).
 - 주문 키(`ls:0`)는 피드 3세션을 쓴다. 시스템 세션에 LS 계좌 TR 16종(SC1·AS1 먼저, 이어 SC0·SC2~SC4·AS0·AS2~AS4·O01·C01·H01·TC1~TC3; `tr_type "1"`·`tr_key ""`)을 먼저 등록한다(F2-18). `md:fill:ls`에는 주식 체결 SC1/AS1만 게시하고, 코어는 게이트웨이 SSE로 체결통보를 소비한다. 나머지 계좌 TR(접수·정정·취소·거부·선물 응답·코어 원장이 없는 선물 체결 C01/TC3)은 등록 확인·헤더 진단에만 쓰고 피드에서 버린다.
 - LS 계좌등록 ACK 는 `tr_type "1"`·`tr_cd null`(2026-09-26 운영 실측)이라 TR 을 지명하지 않는다. 그래서 계좌등록은 한 번에 하나만 미결로 보내고, `tr_type "1"` ACK 를 그 미결 TR 에 귀속한다. 시세 등록(`tr_type "3"`, ACK 가 tr_cd 를 지명)은 기다리는 동안에도 같은 페이서로 계속 나간다. 미결이 없을 때 온 ACK 는 기록만 하고 귀속하지 않는다. 한 연결에서 계좌 ACK 기한(5초)이 한 번이라도 지나면 늦은 무명 ACK 와 다음 TR 의 ACK 를 구분할 수 없으므로, 재연결 전까지 `tr_type "1"` ACK(성공·거절 모두)를 귀속하지 않고 남은 계좌 TR 은 기다리지 않고 보내 `unconfirmed`(`ack_ambiguous`)로 두며 각자의 첫 데이터 프레임으로만 확인한다. 같은 연결에서 재송신·재시도는 없다. 선물 계좌 TR(O01·C01·H01·TC1~TC3)을 보낸 뒤 10초 안에 확인 전 시스템 소켓이 끊기면 그 TR 은 프로세스 수명 동안 등록에서 뺀다(`unavailable`·`socket_closed`, `breaker_excluded`); 주식 TR 은 제외되지 않는다.
-- 한투 주문 키(`kis:0`)는 `KIS_HTS_ID`가 있으면 H0STCNI0/H0GSCNI0을 먼저 등록하며 종목 0개여도 연다. 두 통보가 40칸 계획 예산에 포함되어 이 세션의 종목 배치는 최대 38칸이다.
+- 한투 주문 키(`kis:0`)는 `KIS_HTS_ID`가 있으면 H0STCNI0/H0GSCNI0을 먼저 등록하며 종목 0개여도 연다. 40칸 계획 예산에는 통보 2칸과 고정 VI·장운영 7칸이 포함된다.
   WTS는 증권사당 PROD 키 1개를 쓴다. LS 키의 세션 3개는 코디네이터가 발급한 토큰을 공유한다.
 - 사용자가 종목을 다른 키로 옮기면 `subscription-assignments.json` 에 고정된다. 빼기·옮기기는 재접속 없이
   한 건씩 해제·등록한다(`releaseRegistrations`, 체결 해제는 영수증 은퇴). 옮길 키의 세션이 아직 없으면 다음 재접속 때.
 - **한투 키(`kis_ws.go`)**: PROD 키(`KIS_ORDER_APP/SEC` 별칭)가 `한투 #1`(`kis:0`)이다.
-  세션 1개·41칸(9/24 실측)에서 통보 2·호가 1을 예약해 종목 시세 38칸을 쓴다. 코어 수요 파일의 옛 양보 필드는 무시한다.
+  세션 1개·물리 상한 41칸(9/24 실측)에서 통보 2칸, 고정 VI·장운영 7칸, 데스크 호가 1칸을 예약한다. 코어 수요 파일의 옛 양보 필드는 무시한다.
   LS도 PROD 키 `LS #1` 하나다. LS 키가 다 찬 종목과
   사용자가 한투 키로 옮긴 종목만 받는다. 프레임(`0|TR|건수|f^f`)을 LS 본문 이름으로 옮겨 적어 같은
   정규화·쓰기 권한·관측 경로를 타고, `md:last` 에 `source=kis`, 분봉에 `source=kis_realtime_capture`,
@@ -74,7 +74,7 @@ main.go        # 오케스트레이터 + /health + 세션/상태 ticker
 | `md:orderbook:{shcode}` | HASH | 10단계 통합 호가 스냅샷. 필드: `ask_prices/ask_volumes/bid_prices/bid_volumes`(JSON 배열), `total_ask_volume/total_bid_volume`, `hotime`. 해외 호가 가격은 달러 소수점을 보존한다. |
 | `md:obtick:{shcode}` | Pub/Sub | 종목별 호가 갱신 스트림(JSON) |
 | `md:session` | STRING(JSON) + Pub/Sub | 현재 세션 상태(`detect_session` 결과: krx_phase/nxt_phase/label/flags) |
-| `md:vi:active` / `md:vi` | HASH / Pub/Sub | VI 발동·해제. **기록자는 한투 VI 실시간 `H0STVIC0`(KRX)·`H0NXVIC0`(NXT)·`H0UNVIC0`(통합)**(`kis_entry_gate.go`, `source=kis`). KRX 행 필드는 종목코드, NXT·통합은 `{axis}:{종목코드}`. 행에 `axis`·`business_date` 가 있고 게이트웨이는 오늘 행만 읽는다. LS VI(VI_/NVI/UVI)는 등록하지 않는다(U21). |
+| `md:vi:active` / `md:vi` | HASH / Pub/Sub | VI 발동·해제. **기록자는 한투 VI 실시간 `H0STVIC0`(KRX)·`H0NXVIC0`(NXT)·`H0UNVIC0`(통합)**(`kis_entry_gate.go`, `source=kis`). 행 필드는 KRX `{종목코드}`, NXT `nxt:{종목코드}`, 통합 `unified:{종목코드}:{EXCH_CLS_CODE}`다. 행에 `axis`·`business_date` 가 있고 게이트웨이는 오늘 행만 읽는다. LS VI(VI_/NVI/UVI)는 등록하지 않는다(U21). |
 | `md:market-status` | HASH + Pub/Sub | 축·시장별 장운영(사이드카·서킷·임시정지). **기록자는 한투 `H0STMKO0`·`H0NXMKO0`·`H0UNMKO0`**(`source=kis`, 시장별 대표 종목 등록). KRX 행 필드는 시장, NXT·통합은 `{axis}:{market}`. 164 임시정지는 해제 코드가 없어 그 영업일 끝까지 유지된다. LS JIF 는 등록하지 않는다(U21). 게이트웨이는 `source=kis` 이고 오늘 `business_date` 인 행만 읽는다. |
 | `md:feed:status` | HASH | 피드 헬스(shards, connected_shards, subscribed, ticks, obticks, vicks, session, unclassified_frames) + 키별 현황 `keys`(JSON)·`demand_*` |
 | `md:fill:ls` | Pub/Sub | LS SC1/AS1 통보 JSON(다른 계좌 TR 은 게시하지 않음): `provider,tr_cd,recv_ts,seq,session_id,body`. `body`는 원본 LS 맵이며 계좌 정보가 있으므로 로그에 쓰지 않는다. |
@@ -121,11 +121,13 @@ trade_volume, acc_volume, turnover, open, high, low, trade_time`.
 ### LS 시장 단위 TR 제거(U20·U21, 2026-10-04 사용자 결정)
 
 LS 장운영(JIF)·VI(VI_/NVI/UVI)·투자자 매매추이(BMT/UBT/NBT)는 등록하지 않는다. 운영 `.env` 의
-`LS_FEED_SUBSCRIBE` 에 `vi` 가 남아 있어도 무시된다. 시장 단위 VI·장운영은 한투 `H0ST/NX/UNVIC0`·`H0ST/NX/UNMKO0`
-(`kis_entry_gate.go`, 세션당 9칸)만 `md:vi*`·`md:market-status` 에 쓴다. 워치봇 매수 관문(`entry_safety`)은 VI 축을
-등록 ACK(실측된 KRX 축만, NXT·통합은 키 미실측이라 `vi_key_unmeasured`)로, 장운영 축을 현 소켓의 MKO 프레임으로 확인하며
-연결이 끊기면 즉시 미확인이다. 국장 시장 전체 투자자 추이는 게이트웨이의
-한투 0403 기록기(KRX 축)만 쓴다.
+`LS_FEED_SUBSCRIBE` 에 `vi` 가 남아 있어도 무시된다. 한투는 KRX VI `H0STVIC0(BSOP_DATE)` 1칸과
+장운영 `H0STMKO0`·`H0NXMKO0`·`H0UNMKO0`의 KOSPI·KOSDAQ 대표 종목 6칸을 고정 등록한다.
+NXT·통합 VI는 수요에 따라 `H0NXVIC0(종목코드)`·`H0UNVIC0(종목코드)`로 등록한다.
+`entry_safety.vi`는 등록 ACK로 KRX 축과 NXT·통합의 종목별 키를 확인한다. NXT·통합 축 전체는
+`unconfirmed`(`measured: false`, `vi_symbol_key_required`)로 유지된다. 장운영은 현 소켓의 MKO 프레임으로
+확인하며, 연결이 끊기면 확인 상태를 즉시 잃는다. 기동과 재연결에서 기존 당일 `md:vi:active` 행은 보존한다.
+국장 시장 전체 투자자 추이는 게이트웨이의 한투 0403 기록기(KRX 축)만 쓴다.
 
 ### KIS → Redis 전환 가이드 (소비자 측)
 

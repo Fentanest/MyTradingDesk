@@ -10,12 +10,9 @@ package main
 //
 // VI tr_key: H0STVIC0 G22 says business date while C22/F22 and B40/B41 say
 // stock code; the date key was measured live on 2026-10-14 (intraday-measure-
-// 20261014.md: multi-symbol frames). The NXT/통합 sheets (G31) say stock code;
-// they are registered with the same business-date key only to observe it live.
-// KIS ACKs both key forms, so an ACK does not prove the key: those axes stay
-// unconfirmed (vi_key_unmeasured) until a reviewed change adds them to
-// kisMeasuredVIAxes. MKO tr_key is a stock code on all three sheets (one
-// representative per market).
+// 20261014.md: multi-symbol frames). NXT/통합 use the stock code (G31);
+// #32 (6B-4) removes their date-key probes and keeps axis-wide VI unconfirmed.
+// MKO tr_key is a stock code on all three sheets (one representative per market).
 //
 // Confirmation (decision 8): a measured VI axis is confirmed by its registration
 // ACK on the live socket; a market-operation axis by an MKO frame on the live
@@ -47,12 +44,12 @@ const kisMarketTR = "H0STMKO0"
 
 var kisSafetyMarkets = []string{"kospi", "kosdaq"}
 
-// kisMeasuredVIAxes lists the VI axes whose registration key was measured live
-// (KRX date key, 2026-10-14). Only these axes may be confirmed by an ACK.
+// kisMeasuredVIAxes lists the VI axes with a measured date key
+// (KRX, 2026-10-14). Only these axes may be confirmed axis-wide.
 var kisMeasuredVIAxes = map[string]bool{"krx": true}
 
-// Per axis: VI 1 + KOSPI/KOSDAQ market operations 2, before symbols.
-var kisSafetySlots = len(kisSafetyAxes) * (1 + len(kisSafetyMarkets))
+// Measured date-key VI plus KOSPI/KOSDAQ market operations on every axis.
+var kisSafetySlots = len(kisMeasuredVIAxes) + len(kisSafetyAxes)*len(kisSafetyMarkets)
 
 var kisVIColumns = []string{"BSOP_DATE", "MKSC_SHRN_ISCD", "HTS_KOR_ISNM", "MRKT_DIV_CLS_CODE", "VI_CLS_CODE", "VI_CNCL_HOUR", "CNTG_VI_HOUR", "VI_KIND_CODE", "VI_PRC", "VI_STND_PRC", "VI_DPRT", "VI_DMC_STND_PRC", "VI_DMC_DPRT", "VI_COUNT", "ETP_YN"}
 var kisUnifiedVIColumns = []string{"BSOP_DATE", "MKSC_SHRN_ISCD", "HTS_KOR_ISNM", "MRKT_DIV_CLS_CODE", "VI_CLS_CODE", "VI_CNCL_HOUR", "CNTG_VI_HOUR", "VI_KIND_CODE", "VI_PRC", "VI_STND_PRC", "VI_DPRT", "VI_DMC_STND_PRC", "VI_DMC_DPRT", "VI_COUNT", "EXCH_CLS_CODE", "ETP_YN"}
@@ -166,7 +163,9 @@ func (e *kisEntryState) resetConfirmationLocked(date string) {
 	}
 	for _, a := range kisSafetyAxes {
 		e.vi[a.axis] = unconfirmed("waiting_for_registration_ack")
-		if date == "" {
+		if !kisMeasuredVIAxes[a.axis] {
+			e.vi[a.axis] = unconfirmed("vi_symbol_key_required")
+		} else if date == "" {
 			e.vi[a.axis] = unconfirmed("business_date_unconfirmed")
 		}
 		for _, market := range kisSafetyMarkets {
@@ -211,6 +210,8 @@ func (s *Shard) prepareKISSafetyRegistration(sub Sub) {
 		key := axis
 		if validKRCode(sub.TrKey) {
 			key += ":" + sub.TrKey
+		} else if !kisMeasuredVIAxes[axis] {
+			return
 		}
 		e.vi[key] = marketdata.EntryConfirmation{State: "unconfirmed", Reason: "waiting_for_registration_ack", RegistrationRevision: revision}
 	}
@@ -259,7 +260,7 @@ func (s *Shard) kisSafetySubscriptions() []Sub {
 	defer e.mu.Unlock()
 	var subs []Sub
 	for _, a := range kisSafetyAxes {
-		if e.date != "" {
+		if e.date != "" && kisMeasuredVIAxes[a.axis] {
 			subs = append(subs, Sub{a.viTR, e.date})
 		}
 		for _, market := range kisSafetyMarkets {
@@ -392,20 +393,15 @@ func (s *Shard) handleKISEntryACK(tr, key, rsp string, now time.Time) {
 			e.vi[axis+":"+key] = confirmation
 			return
 		}
-		if e.date == "" || key != e.date {
+		if !kisMeasuredVIAxes[axis] || e.date == "" || key != e.date {
 			return
 		}
-		switch {
-		case rsp == registerOK && kisMeasuredVIAxes[axis]:
-			e.vi[axis] = confirmedAt(now, "registration_ack_on_live_socket")
-		case rsp == registerOK:
-			e.vi[axis] = marketdata.EntryConfirmation{State: "unconfirmed", Reason: "vi_key_unmeasured", LastReceivedAt: now.UnixMilli()}
-		default:
-			e.vi[axis] = unconfirmed("registration_refused:" + rsp)
+		confirmation := unconfirmed("registration_refused:" + rsp)
+		if rsp == registerOK {
+			confirmation = confirmedAt(now, "registration_ack_on_live_socket")
 		}
-		c := e.vi[axis]
-		c.RegistrationRevision = revision
-		e.vi[axis] = c
+		confirmation.RegistrationRevision = revision
+		e.vi[axis] = confirmation
 		return
 	}
 	if rsp == registerOK {

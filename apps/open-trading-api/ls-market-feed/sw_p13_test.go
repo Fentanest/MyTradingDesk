@@ -11,7 +11,7 @@ import (
 )
 
 // testKISSymbolCap is the order-key session's symbol capacity: 40 slots minus
-// the three-axis safety registrations and two account notices (29).
+// seven safety registrations and two account notices (31).
 var testKISSymbolCap = kisSessionSubscriptionBudget - kisSafetySlots - kisOrderNoticeSlots
 
 func TestSWP13KISReservationsAndPartialCapacity(t *testing.T) {
@@ -24,9 +24,9 @@ func TestSWP13KISReservationsAndPartialCapacity(t *testing.T) {
 	}
 	plan := planSessions(newDemandLookup(master, []Symbol{usSymbol("NAS", "AAPL")}), in, []string{"trade", "quote"}, "unified", 27, specs, nil)
 	kis := plan.Sessions[1]
-	if kis.Registrations != 40 || len(kis.Symbols) != 27 || len(plan.Sessions[0].Symbols) != 10 ||
-		plan.Sessions[0].Registrations != 37 || len(plan.Overflow) != 0 {
-		t.Fatalf("reserved 11 + live 4 + watch 25; remainder on LS: %+v", plan)
+	if kis.Registrations != 40 || len(kis.Symbols) != 29 || len(plan.Sessions[0].Symbols) != 8 ||
+		plan.Sessions[0].Registrations != 35 || len(plan.Overflow) != 0 {
+		t.Fatalf("reserved 9 + live 4 + watch 27; remainder on LS: %+v", plan)
 	}
 	for _, symbol := range kis.Symbols {
 		if isOverseasSymbol(symbol) {

@@ -78,7 +78,7 @@ func TestRT3DemandMergesNativeRegistrations(t *testing.T) {
 	input := demandInputs{watchDomestic: []string{symbol.Shcode}, activeAxes: []string{"nxt"},
 		v2:     []demandRow{{Entry: symbol.Shcode, Tuple: demandTuple{Market: "kr", Listing: "kospi", Session: "nx", Tier: tierLiveRequired}, OrderbookAxes: []string{"krx"}}},
 		leases: []deskDemandLease{{Market: "kr", Axis: "krx", Selected: symbol.Shcode, Orderbook: true}}}
-	kis := sessionSpec{Key: "kis:0", Provider: providerKIS, Budget: 40, Reserved: 11}
+	kis := sessionSpec{Key: "kis:0", Provider: providerKIS, Budget: 40, Reserved: 9}
 	ls := sessionSpec{Key: "ls:0", Budget: 200}
 	plan := planRealtimeRegistrations(lookup, input, []string{"trade", "quote"}, "unified", 0, []sessionSpec{ls, kis})
 	want := map[string]int{"H0STCNT0": 1, "H0NXCNT0": 1, "H0UNCNT0": 1, "H0STASP0": 1}
@@ -145,15 +145,15 @@ func TestRT3DynamicVIUnionAndCapacity(t *testing.T) {
 			t.Fatalf("multi-job union lost after edit: %v", got)
 		}
 	}
-	for _, symbol := range symbols[:30] {
+	for _, symbol := range symbols {
 		demands = append(demands, row(symbol.Shcode, []string{"nxt"}))
 	}
-	boundary := planFor(demands[:29])
+	boundary := planFor(demands[:31])
 	s.setPlannedRegistrations(boundary.Sessions[1])
 	overflow := planFor(demands)
-	if len(s.kisSafetySubscriptions()) != 9 || s.subscriptionBudget() != 40 ||
-		boundary.Sessions[1].Registrations != 41 || len(dynamic(boundary)) != 29 ||
-		overflow.Sessions[1].Registrations != 41 || len(dynamic(overflow)) != 29 ||
+	if len(s.kisSafetySubscriptions()) != 7 || s.subscriptionBudget() != 40 ||
+		boundary.Sessions[1].Registrations != 41 || len(dynamic(boundary)) != 31 || len(boundary.OverflowTuples) != 0 ||
+		overflow.Sessions[1].Registrations != 41 || len(dynamic(overflow)) != 31 ||
 		len(overflow.Sessions[0].Rows) != 0 || len(overflow.OverflowTuples) != 1 {
 		t.Fatalf("41/42 boundary: 41=%+v 42=%+v", boundary.Sessions, overflow)
 	}
@@ -163,10 +163,10 @@ func TestRT3DynamicVIUnionAndCapacity(t *testing.T) {
 			previous[r.Demand.registrationKey()] = 2
 		}
 	}
-	newFirst := append([]demandRow{demands[29]}, demands[:29]...)
+	newFirst := append([]demandRow{demands[31]}, demands[:31]...)
 	replanned := planRealtimeRegistrations(lookup, demandInputs{v2: newFirst, previousLive: previous}, []string{"quote"}, "unified", 0,
 		[]sessionSpec{ls, boundary.Sessions[1].Spec})
-	if len(replanned.OverflowTuples) != 1 || replanned.OverflowTuples[0].Symbol != "000030" {
+	if len(replanned.OverflowTuples) != 1 || replanned.OverflowTuples[0].Symbol != "000032" {
 		t.Fatalf("new demand displaced admitted live VI: %+v", replanned.OverflowTuples)
 	}
 
@@ -179,7 +179,7 @@ func TestRT3DynamicVIUnionAndCapacity(t *testing.T) {
 	wireDone := make(chan error, 1)
 	// Inject one extra desired row to test the independent wire guard.
 	tooMany := boundary.Sessions[1]
-	tooMany.Rows = append(append([]plannedRegistration(nil), tooMany.Rows...), plannedRegistration{Sub: Sub{"H0NXVIC0", "000030"}, Symbol: symbols[29]})
+	tooMany.Rows = append(append([]plannedRegistration(nil), tooMany.Rows...), plannedRegistration{Sub: Sub{"H0NXVIC0", "000032"}, Symbol: symbols[31]})
 	s.setPlannedRegistrations(tooMany)
 	go func() { wireDone <- s.register(ctx, client, 1) }()
 	seen := map[Sub]bool{}
@@ -214,9 +214,14 @@ func TestRT3DynamicVIUnionAndCapacity(t *testing.T) {
 	case <-time.After(testWaitLimit(t)):
 		t.Fatal("failed to stop the 42nd wire registration")
 	}
-	for _, row := range []Sub{{"H0NXVIC0", "20261201"}, {"H0UNVIC0", "20261201"}, {"H0UNASP0", "000032"}} {
+	for _, row := range []Sub{{"H0STVIC0", "20261201"}, {"H0NXVIC0", "000031"}, {"H0UNASP0", "000032"}} {
 		if !seen[row] {
-			t.Fatalf("reserved wire registration absent: %+v", row)
+			t.Fatalf("expected wire registration absent: %+v", row)
+		}
+	}
+	for _, row := range []Sub{{"H0NXVIC0", "20261201"}, {"H0UNVIC0", "20261201"}, {"H0NXVIC0", "000032"}} {
+		if seen[row] {
+			t.Fatalf("unexpected wire registration: %+v", row)
 		}
 	}
 
@@ -224,7 +229,7 @@ func TestRT3DynamicVIUnionAndCapacity(t *testing.T) {
 	feed.recordDemandPlan(lookup, demandInputs{}, overflow, 0, nil, nil)
 	status := feed.demandStatus()
 	for _, name := range []string{"demand_overflow_tuples", "demand_unserved_tuples"} {
-		if !strings.Contains(status[name], `"channel":"vi"`) || !strings.Contains(status[name], `"symbol":"000030"`) {
+		if !strings.Contains(status[name], `"channel":"vi"`) || !strings.Contains(status[name], `"symbol":"000032"`) {
 			t.Fatalf("%s=%s", name, status[name])
 		}
 	}
