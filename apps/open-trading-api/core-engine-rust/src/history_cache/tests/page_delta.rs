@@ -3,17 +3,17 @@ use axum::routing::{get, post};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 
-struct Scratch(std::path::PathBuf);
+pub(super) struct Scratch(std::path::PathBuf);
 
 impl Scratch {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let root =
             std::env::temp_dir().join(format!("w5-c2-{}", window_observation::nonce().unwrap()));
         std::fs::create_dir(&root).unwrap();
         Self(root)
     }
 
-    fn root(&self) -> &str {
+    pub(super) fn root(&self) -> &str {
         self.0.to_str().unwrap()
     }
 }
@@ -24,7 +24,7 @@ impl Drop for Scratch {
     }
 }
 
-fn request(market: &str, axis: &str, symbol: &str, session: &str) -> Request {
+pub(super) fn request(market: &str, axis: &str, symbol: &str, session: &str) -> Request {
     Request {
         key: Key {
             market: market.into(),
@@ -45,7 +45,7 @@ fn gate(root: &str) -> (Arc<Gate>, oneshot::Receiver<provider::Batch>) {
     let (tx, rx) = oneshot::channel();
     let gate = Arc::new(Gate {
         root: root.into(),
-        first: Mutex::new(Some(tx)),
+        checkpoint: Mutex::new(Some(tx)),
         resume: Notify::new(),
         calls: AtomicUsize::new(0),
     });

@@ -10,7 +10,10 @@ pub(crate) struct Control {
     pub started_at_ms: i64,
     pub deadline_ms: i64,
 }
-tokio::task_local! { pub(super) static CURRENT: Control; }
+tokio::task_local! {
+    pub(super) static CURRENT: Control;
+    pub(super) static PAGE_END: tokio::time::Instant;
+}
 struct Entry {
     wire: Control,
     stop: watch::Sender<bool>,
@@ -65,6 +68,7 @@ pub(super) fn finish(c: &Control) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get_mut(&(c.owner_id.clone(), c.request_id.clone()))
+        .filter(|entry| entry.wire == *c)
     {
         e.active = false;
         e.stop.send_replace(true);
@@ -72,7 +76,7 @@ pub(super) fn finish(c: &Control) {
     }
 }
 pub(super) fn deadline() -> Option<tokio::time::Instant> {
-    CURRENT.try_with(deadline_for).ok()
+    PAGE_END.try_with(|end| *end).ok().or_else(|| CURRENT.try_with(deadline_for).ok())
 }
 
 struct Running(Control);
@@ -105,10 +109,12 @@ pub(super) async fn controlled(
     result
 }
 pub(crate) async fn cancel(Json(c): Json<Control>) -> Result<Json<serde_json::Value>, StatusCode> {
+    let admission = super::display_acquisition::ADMISSION.lock().await;
     if super::display_acquisition::detach(&c).await.map_err(|_| StatusCode::BAD_REQUEST)? {
         return Ok(Json(serde_json::json!({"cancelled":true})));
     }
     let (_, done, active) = register(&c, true).map_err(|_| StatusCode::BAD_REQUEST)?;
+    drop(admission);
     if active {
         // Register the notification before checking active, avoiding a lost completion wakeup.
         let notified = done.notified();

@@ -355,8 +355,14 @@ fn end_of_received(r: &Request, batch: &Batch) -> NaiveDate {
 }
 
 impl BrokerProvider {
-    async fn within_budget<T>(&self, work: impl Future<Output = T>) -> Result<T, ()> {
-        match self.deadline {
+    fn page_deadline(&self, r: &Request) -> Option<tokio::time::Instant> {
+        super::control::PAGE_END.try_with(|&end| {
+            if r.key.all_sessions() { end - std::time::Duration::from_millis(500) } else { end }
+        }).ok().or(self.deadline)
+    }
+
+    async fn within_budget<T>(&self, r: &Request, work: impl Future<Output = T>) -> Result<T, ()> {
+        match self.page_deadline(r) {
             Some(end) if tokio::time::Instant::now() >= end => Err(()),
             Some(end) => tokio::time::timeout_at(end, work).await.map_err(|_| ()),
             None => Ok(work.await),
@@ -378,8 +384,9 @@ impl BrokerProvider {
         let wall = Utc::now();
         let now = tokio::time::Instant::now();
         let cap = std::time::Duration::from_secs(if r.key.timeframe == "D" { 18 } else { 15 });
-        let consumer_limited = self.deadline.is_some_and(|end| end <= now + cap);
-        let page_end = self.deadline.map_or(now + cap, |end| end.min(now + cap));
+        let deadline = self.page_deadline(r);
+        let consumer_limited = deadline.is_some_and(|end| end <= now + cap);
+        let page_end = deadline.map_or(now + cap, |end| end.min(now + cap));
         let remaining = page_end.saturating_duration_since(now);
         if remaining.is_zero() {
             return Err(PageFailure::ConsumerExpired);
@@ -423,7 +430,7 @@ impl BrokerProvider {
             let request=if let Ok(c)=super::control::CURRENT.try_with(Clone::clone) {request.query(&c)} else {request};
             let response=request.send().await.map_err(|error| local_failure(error, Failure::query()))?;
             let bound_expiry = (consumer_limited
-                || (r.key.timeframe.ends_with('m') && self.deadline.is_some()))
+                || (r.key.timeframe.ends_with('m') && deadline.is_some()))
                 && response.status() == reqwest::StatusCode::REQUEST_TIMEOUT
                 && response.headers().get(PAGE_DEADLINE_HEADER)
                     .and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok()) == Some(deadline_ms);
@@ -483,10 +490,10 @@ impl BrokerProvider {
         let mut at = win.1.to_string();
         let mut unparsed = 0;
         let covered = loop {
-            if self.deadline.is_some_and(|end| tokio::time::Instant::now() >= end) {
+            if self.page_deadline(r).is_some_and(|end| tokio::time::Instant::now() >= end) {
                 return Err(expired);
             }
-            let payload = match self.within_budget(self.kis_page(r, day, day, &at, calls, repair)).await {
+            let payload = match self.within_budget(r, self.kis_page(r, day, day, &at, calls, repair)).await {
                 Ok(Ok(payload)) => payload,
                 Ok(Err(PageFailure::Failed(failure))) => return Err(failure),
                 Ok(Err(PageFailure::ConsumerExpired)) | Err(_) => return Err(expired),
@@ -644,9 +651,7 @@ impl BrokerProvider {
             }
             loop {
                 if (minute && !index && *calls >= MAX_CALLS)
-                    || self
-                        .deadline
-                        .is_some_and(|end| tokio::time::Instant::now() >= end)
+                    || self.page_deadline(r).is_some_and(|end| tokio::time::Instant::now() >= end)
                 {
                     if minute && !index {
                         if let Some(page) = batch.pending_page.as_mut() {
@@ -662,7 +667,7 @@ impl BrokerProvider {
                 }
                 checkpoint(r, &mut batch, *calls).await?;
                 let payload = match self
-                    .within_budget(self.kis_page(r, supply_start, end, &at, calls, false))
+                    .within_budget(r, self.kis_page(r, supply_start, end, &at, calls, false))
                     .await
                 {
                     Ok(Ok(payload)) => payload,
@@ -937,7 +942,7 @@ impl BrokerProvider {
                 }).await.map_err(|e| if e.to_string().contains("display_acquisition_capacity") { super::display_acquisition::capacity() } else { coordinator_failure() })
             };
             let wire = self
-                .within_budget(async {
+                .within_budget(r, async {
                     if tr == "g3204" {
                         crate::ls_coordinator::us_equity_period_scope(send).await
                     } else {
