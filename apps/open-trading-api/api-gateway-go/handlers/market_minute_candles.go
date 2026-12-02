@@ -138,18 +138,9 @@ func fetchStoreMinuteCandles(d *Deps, code, venue, period string, limit int, fro
 	return fetchStoreMinuteCandlesContext(context.Background(), d, code, venue, period, limit, from, to)
 }
 func fetchStoreMinuteCandlesContext(ctx context.Context, d *Deps, code, venue, period string, limit int, from, to string) ([]minuteOutCandle, string, engineSeriesFacts) {
-	sourcePeriod := period
-	switch period {
-	case "1m", "3m", "5m", "15m", "30m", "60m":
-	default:
-		sourcePeriod = "1m"
-	}
 	now := lastKnownNow(d)
-	r, err := fetchChartCacheContext(ctx, d, code, venue, sourcePeriod, from, to, false, now)
+	r, err := fetchChartCacheContext(ctx, d, code, venue, period, from, to, false, now)
 	out := chartCacheMinutes(r)
-	if sourcePeriod != period {
-		out = aggregateMinuteOutBars(out, parsePeriodMinutes(period))
-	}
 
 	if limit > 0 && len(out) > limit {
 		out = out[len(out)-limit:]
@@ -157,7 +148,7 @@ func fetchStoreMinuteCandlesContext(ctx context.Context, d *Deps, code, venue, p
 	facts := chartCacheFacts(r)
 	// Provider input only. Both markets project through minuteDisplayArrays in
 	// the shared UI; official rows, storage and cache health stay untouched.
-	if err == "" && r.Verified && sourcePeriod == period && len(r.MinuteDisplay) > 0 && string(r.MinuteDisplay) != "null" {
+	if err == "" && r.Verified && len(r.MinuteDisplay) > 0 && string(r.MinuteDisplay) != "null" {
 		facts.MinuteDisplay = r.MinuteDisplay
 		facts.TodayContext = chartSourceTodayContext(d, r, now, err)
 	}

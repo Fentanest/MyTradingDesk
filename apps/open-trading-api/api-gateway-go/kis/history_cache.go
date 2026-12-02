@@ -15,7 +15,12 @@ func historyCollectionTuple(origin, method, path, tr string) bool {
 }
 func historyCollectionPeriod(tr string, q map[string]string) bool {
 	if tr == "FHKUP03500200" {
-		return q["FID_COND_MRKT_DIV_CODE"] == "U" && (q["FID_INPUT_HOUR_1"] == "60" || q["FID_INPUT_HOUR_1"] == "300") && q["FID_ETC_CLS_CODE"] == "1" && q["FID_PW_DATA_INCU_YN"] == "Y"
+		switch q["FID_INPUT_HOUR_1"] {
+		case "60", "300", "600", "3600":
+			return q["FID_COND_MRKT_DIV_CODE"] == "U" && q["FID_ETC_CLS_CODE"] == "1" && q["FID_PW_DATA_INCU_YN"] == "Y"
+		default:
+			return false
+		}
 	}
 	if tr == "FHKST03010230" {
 		return (q["FID_COND_MRKT_DIV_CODE"] == "J" || q["FID_COND_MRKT_DIV_CODE"] == "NX" || q["FID_COND_MRKT_DIV_CODE"] == "UN") && q["FID_PW_DATA_INCU_YN"] == "N" && q["FID_FAKE_TICK_INCU_YN"] == ""
