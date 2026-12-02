@@ -202,6 +202,69 @@ async fn sw_p14_expired_index_window_starts_fresh_without_invented_days() {
     assert!(!same_day.block_new_buy);
 }
 
+fn l80_index_minute_window(start: i64) -> Batch {
+    Batch {
+        bars: (0..102).map(|minute| {
+            let ts = start + minute * 60;
+            (ts, candle(ts, 100.0))
+        }).collect(),
+        ..Batch::default()
+    }
+}
+
+fn l80_index_minute_request() -> Request {
+    let mut r = request("1m");
+    r.key.symbol = "0001".into();
+    r.key.adjusted = true;
+    r.from = "2026-10-20".parse().unwrap();
+    r.to = r.from;
+    r.min_bars = 120;
+    r
+}
+
+#[tokio::test]
+async fn l80_index_minute_overlap_accumulates_closed_bars_for_watch_bot() {
+    let root = FixtureRoot::new();
+    let mut r = l80_index_minute_request();
+    let open = r.from.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp(); // 09:00 KST
+    let first = l80_index_minute_window(open);
+    let second = l80_index_minute_window(open + 30 * 60);
+    let mut p = Fixture::new(vec![Ok(first), Ok(second)]);
+    r.as_of = DateTime::from_timestamp(open + 102 * 60, 0).unwrap();
+    let first = read_for_consumer(root.root(), &r, &mut p, true).await.unwrap();
+    assert_eq!(first.bars.len(), 102);
+
+    r.as_of = DateTime::from_timestamp(open + 132 * 60, 0).unwrap();
+    let out = read_for_consumer(root.root(), &r, &mut p, true).await.unwrap();
+    let expected: Vec<_> = (0..132).map(|minute| candle(open + minute * 60, 100.0)).collect();
+    assert_eq!(out.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), expected);
+    assert!(out.bars.iter().all(|b| b.state == PeriodState::Closed));
+    assert_eq!(out.health, Health::Healthy);
+    assert!(out.verified && !out.discarded && !out.block_new_buy && !out.block_additional_entry);
+    assert_eq!(crate::watch_bot::history::entry_health(&out), Ok(()));
+}
+
+#[tokio::test]
+async fn l80_index_minute_window_gap_blocks_watch_bot_entry() {
+    let root = FixtureRoot::new();
+    let mut r = l80_index_minute_request();
+    let open = r.from.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp(); // 09:00 KST
+    let new_start = open + 210 * 60; // 12:30 KST
+    let second = l80_index_minute_window(new_start);
+    let expected: Vec<_> = second.bars.values().copied().collect();
+    let mut p = Fixture::new(vec![Ok(l80_index_minute_window(open)), Ok(second)]);
+    r.as_of = DateTime::from_timestamp(open + 102 * 60, 0).unwrap();
+    let first = read_for_consumer(root.root(), &r, &mut p, true).await.unwrap();
+    assert_eq!(first.bars.len(), 102);
+
+    r.as_of = DateTime::from_timestamp(new_start + 102 * 60, 0).unwrap();
+    let out = read_for_consumer(root.root(), &r, &mut p, true).await.unwrap();
+    assert_eq!(out.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), expected);
+    assert!(out.discarded && out.block_new_buy && out.block_additional_entry);
+    assert_eq!((out.health, out.reason.as_deref()), (Health::Gap, Some("insufficient_closed_history")));
+    assert_eq!(crate::watch_bot::history::entry_health(&out), Err("봉 부족(확보 102봉)".into()));
+}
+
 #[tokio::test]
 async fn sw_p14_index_overlap_failure_preserves_received_rows() {
     let root = FixtureRoot::new();
