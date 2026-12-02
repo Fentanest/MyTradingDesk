@@ -298,8 +298,13 @@ impl Lease {
             self.invalid.store(false, Ordering::Relaxed);
             return Ok(());
         }
-        anyhow::ensure!(durable && r.key.timeframe == "1m", STORAGE_CHANGED);
-        let stored = segments::load_window(root, &r.key, r.from, r.to, false)?.context(STORAGE_CHANGED)?;
+        let direct_v2 = planning::uses_direct_v2(&r.key);
+        anyhow::ensure!(durable && (r.key.timeframe == "1m" || direct_v2), STORAGE_CHANGED);
+        let stored = if direct_v2 {
+            segments::load_v2(root, &r.key, None, Some((r.from, r.to)))?
+        } else {
+            segments::load_window(root, &r.key, r.from, r.to, false)?
+        }.context(STORAGE_CHANGED)?;
         anyhow::ensure!(stored.missing.is_empty(), STORAGE_CHANGED);
         let mut interleaved = self.interleaved.lock().unwrap();
         let protected = interleaved.get_or_insert_with(BTreeSet::new);
@@ -320,6 +325,9 @@ type StorageVersion = (Option<String>, Option<(u64, i64, i64)>);
 
 pub(super) fn storage_version(root: &str, key: &Key) -> Result<StorageVersion> {
     use std::os::unix::fs::MetadataExt;
+    if planning::uses_direct_v2(key) {
+        return Ok((segments::observation_id(root, key)?, None));
+    }
     let native = if key.timeframe == "1m" { segments::observation_id(root, key)? } else { None };
     let path = Path::new(root).join("history-cache").join(format!("{}.json", key.file_id()?));
     let legacy = match std::fs::metadata(path) {
@@ -346,6 +354,74 @@ pub(super) fn protect_interleaved(write: &mut provider::Batch) {
             write.row_received.retain(|ts, _| !protected.contains(ts));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::m1a_tests::{mock, request, starts, utc, Root};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn m1a2_v2_continuation_preserves_a_newer_write() {
+        let root = Root::new();
+        let (url, calls, server) = mock().await;
+        let client = crate::ls_coordinator::Client::test_fixture(url.clone());
+        let state = Arc::new(crate::state::EngineState {
+            data_root: root.path().into(), gateway_internal_url: url.clone(), ..Default::default()
+        });
+        let r = request(5, "V2INTERLEAVED", "2026-10-02T20:00:00Z".parse().unwrap());
+        let now = Utc::now().timestamp_millis();
+        let control = |id: &str| control::Control {
+            request_id: id.into(), owner_id: "v2-interleaved".into(),
+            started_at_ms: now, deadline_ms: now + 20_000,
+        };
+        let consumer = control("v2-a-consumer");
+        let mut input: control::HttpRequest = serde_json::from_value(json!({
+            "key":r.key, "from":r.from, "to":r.to, "as_of":r.as_of, "min_bars":1,
+            "control":consumer, "display_acquisition":{"request_generation":1,
+                "acquisition_control":control("v2-a-owner")}
+        })).unwrap();
+        let Json(partial) = provider::TEST_COORDINATOR.scope(
+            client.clone(), Box::pin(api(State(state.clone()), Json(input.clone()))),
+        ).await.unwrap();
+        let first = partial.chart_acquisition.unwrap();
+        assert_eq!((first.state, partial.provider_calls), ("partial", 1));
+        assert_eq!(partial.bars[0].candle.close, 101.);
+        let before = storage_version(root.path(), &r.key).unwrap();
+
+        let mut b = provider::BrokerProvider { http: provider::PAGE_HTTP.clone(), gateway: url,
+            coordinator: Some(client.clone()), deadline: None };
+        let interim = read(root.path(), &r, &mut b).await.unwrap();
+        let ts = utc("13:35:00");
+        assert_eq!(starts(&interim), [ts]);
+        assert_eq!(interim.bars[0].candle.close, 102.);
+        let t2 = interim.bars[0].bar_observed_at.unwrap();
+        assert!(t2 > partial.bars[0].bar_observed_at.unwrap());
+        let generation = interim.observation.unwrap().request_generation;
+        let after = storage_version(root.path(), &r.key).unwrap();
+
+        input.display_acquisition.as_mut().unwrap().continuation = first.continuation;
+        let Json(final_response) = provider::TEST_COORDINATOR.scope(
+            client, Box::pin(api(State(state), Json(input))),
+        ).await.unwrap();
+        assert!(final_response.verified);
+        assert_eq!(final_response.provider_calls, 2);
+        assert_eq!(starts(&final_response), [utc("13:30:00"), ts]);
+        let latest = final_response.bars.last().unwrap();
+        assert_eq!((latest.candle.close, latest.bar_observed_at), (102., Some(t2)));
+        assert_ne!(after, before);
+        let saved = segments::load_v2(root.path(), &r.key, None, Some((r.from, r.to))).unwrap().unwrap();
+        assert_eq!(saved.saved.bars.last().unwrap().close, 102.);
+        assert_eq!(saved.saved.received_at[&ts], t2);
+        assert_eq!(saved.observed_at, Some(t2));
+        let observation = saved.observation.unwrap();
+        assert_eq!(observation.request_generation, generation);
+        assert_eq!(observation.candles.last().unwrap().close, 102.);
+        assert_eq!(*calls.lock().unwrap(), [(5, String::new()), (5, String::new()), (5, "080000".to_owned())]);
+        control::cancel(Json(consumer)).await.unwrap();
+        server.abort();
+    }
 }
 
 pub(super) struct TimedProvider<'a, P> {

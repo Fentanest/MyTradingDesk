@@ -1057,18 +1057,11 @@ fn make_room_at(root: &str, incoming: u64, limit: u64, now: DateTime<Utc>) -> Re
     let mut candidates = scan_protected(root, &protected(root, now))?;
     candidates.sort_by_key(|c| (!c.quarantined, c.used));
     let mut used = candidates.iter().map(|c| c.bytes).sum::<u64>();
-    let protected_bytes = candidates
+    let fixed_bytes = candidates
         .iter()
-        .filter(|c| c.pinned)
+        .filter(|c| c.pinned || !c.reclaimable)
         .map(|c| c.bytes)
-        .sum::<u64>();
-    let unreclaimable_bytes = candidates
-        .iter()
-        .filter(|c| !c.pinned && !c.reclaimable)
-        .map(|c| c.bytes)
-        .sum::<u64>();
-    let fixed_bytes = protected_bytes
-        .saturating_add(unreclaimable_bytes)
+        .sum::<u64>()
         .saturating_add(incoming);
     for c in candidates.iter_mut().filter(|c| !c.pinned && c.reclaimable) {
         if used.saturating_add(incoming) <= limit {
@@ -1097,19 +1090,20 @@ fn make_room_at(root: &str, incoming: u64, limit: u64, now: DateTime<Utc>) -> Re
             }
         }
     }
-    let quarantined_bytes = candidates
-        .iter()
-        .filter(|c| c.quarantined)
-        .map(|c| c.bytes)
-        .sum();
+    Ok(publish_budget_status(root, &candidates, incoming, limit))
+}
+
+fn publish_budget_status(root: &str, candidates: &[Candidate], incoming: u64, limit: u64) -> Status {
+    let used_bytes = candidates.iter().map(|c| c.bytes).sum::<u64>().saturating_add(incoming);
+    let protected_bytes = candidates.iter().filter(|c| c.pinned).map(|c| c.bytes).sum::<u64>();
     let status = Status {
-        used_bytes: used.saturating_add(incoming),
+        used_bytes,
         limit_bytes: limit,
         protected_bytes,
         protected_overflow: protected_bytes.saturating_add(incoming) > limit,
-        quarantined_bytes,
-        unreclaimable_bytes,
-        budget_overflow: used.saturating_add(incoming) > limit,
+        quarantined_bytes: candidates.iter().filter(|c| c.quarantined).map(|c| c.bytes).sum(),
+        unreclaimable_bytes: candidates.iter().filter(|c| !c.pinned && !c.reclaimable).map(|c| c.bytes).sum(),
+        budget_overflow: used_bytes > limit,
         issues: status(root).issues,
     };
     if status.budget_overflow {
@@ -1117,8 +1111,8 @@ fn make_room_at(root: &str, incoming: u64, limit: u64, now: DateTime<Utc>) -> Re
             used_bytes = status.used_bytes,
             limit_bytes = limit,
             protected_bytes,
-            quarantined_bytes,
-            unreclaimable_bytes,
+            quarantined_bytes = status.quarantined_bytes,
+            unreclaimable_bytes = status.unreclaimable_bytes,
             "history cache pinned or quarantined coordinates exceed disk budget; retained"
         );
     }
@@ -1126,7 +1120,7 @@ fn make_room_at(root: &str, incoming: u64, limit: u64, now: DateTime<Utc>) -> Re
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(root.into(), status.clone());
-    Ok(status)
+    status
 }
 // Only actually received rows enter the new format. Saved/merged legacy rows
 // must never be passed as a newly received batch or migrated implicitly.
@@ -1394,18 +1388,38 @@ pub(super) fn discard_locked(path: &Path) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
-    let dir = base(&root.to_string_lossy()).join(id);
-    if dir.exists() {
-        for file in std::fs::read_dir(&dir)? {
-            let file = file?;
-            anyhow::ensure!(
-                file.file_type()?.is_file(),
-                "unexpected cache segment directory"
-            );
-            std::fs::remove_file(file.path())?;
-        }
-        std::fs::remove_dir(dir)?;
+    discard_directory(&base(&root.to_string_lossy()).join(id))
+}
+
+pub(super) fn discard_v2(root: &str, key: &Key) -> Result<()> {
+    anyhow::ensure!(planning::uses_direct_v2(key), "direct v2 coordinate required");
+    let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    let base = base_v2(root);
+    if !base.try_exists()? { return Ok(()); }
+    anyhow::ensure!(base.symlink_metadata()?.is_dir(), "invalid v2 cache directory");
+    let dir = base.join(key.file_id()?);
+    discard_directory(&dir)?;
+    if let Some(status) = STATUS.lock().unwrap_or_else(|e| e.into_inner()).get_mut(root) {
+        status.issues.retain(|issue| !Path::new(&issue.path).starts_with(&dir));
     }
+    let candidates = scan_protected(root, &protected(root, Utc::now()))?;
+    publish_budget_status(root, &candidates, 0, MAX_DISK_BYTES);
+    Ok(())
+}
+
+fn discard_directory(dir: &Path) -> Result<()> {
+    let metadata = match dir.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    anyhow::ensure!(metadata.is_dir(), "invalid cache segment directory");
+    let files = std::fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
+    for file in &files {
+        anyhow::ensure!(file.file_type()?.is_file(), "unexpected cache segment directory entry");
+    }
+    for file in files { std::fs::remove_file(file.path())?; }
+    std::fs::remove_dir(dir)?;
     Ok(())
 }
 
@@ -1417,5 +1431,10 @@ mod tests;
 // this identity; every write_received commit does, including equal-valued rows.
 pub(super) fn observation_id(root: &str, key: &Key) -> Result<Option<String>> {
     let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
-    Ok(recoverable_index(root, &directory(root,key)?, key)?.and_then(|i|i.observation_id))
+    let dir = if planning::uses_direct_v2(key) {
+        base_v2(root).join(key.file_id()?)
+    } else {
+        directory(root, key)?
+    };
+    Ok(recoverable_index(root, &dir, key)?.and_then(|i| i.observation_id))
 }

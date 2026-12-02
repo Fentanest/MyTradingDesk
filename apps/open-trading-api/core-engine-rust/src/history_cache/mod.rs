@@ -1105,7 +1105,11 @@ async fn read_owned<P: provider::Provider>(
         if mismatch || batch.rights_changed {
             ownership::check_publication(true)?;
             response.display_bars.clear();
-            if !direct_v2 { discard(&path)?; }
+            if direct_v2 {
+                segments::discard_v2(root, &request.key)?;
+            } else {
+                discard(&path)?;
+            }
             response.discarded = true;
             saved = None;
             // LIVE5-R1/W9: a wider KR stock/index D query read a complete fresh
@@ -1192,7 +1196,11 @@ async fn read_owned<P: provider::Provider>(
             }
             if backfill.rights_changed {
                 ownership::check_publication(true)?;
-                if !direct_v2 { discard(&path)?; }
+                if direct_v2 {
+                    segments::discard_v2(root, &request.key)?;
+                } else {
+                    discard(&path)?;
+                }
                 response.discarded = true;
                 saved = None;
                 if native_write.is_some() {
@@ -1386,14 +1394,14 @@ mod m1a_tests {
     use serde_json::{json, Value};
     use std::sync::Mutex;
 
-    struct Root(std::path::PathBuf);
+    pub(super) struct Root(std::path::PathBuf);
 
     impl Root {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             Self(std::env::temp_dir().join(format!("w5-m1a-{}", window_observation::nonce().unwrap())))
         }
 
-        fn path(&self) -> &str {
+        pub(super) fn path(&self) -> &str {
             self.0.to_str().unwrap()
         }
     }
@@ -1404,7 +1412,7 @@ mod m1a_tests {
         }
     }
 
-    fn request(minutes: u32, symbol: &str, as_of: DateTime<Utc>) -> Request {
+    pub(super) fn request(minutes: u32, symbol: &str, as_of: DateTime<Utc>) -> Request {
         let day = "2026-10-02".parse().unwrap();
         Request {
             key: Key { market: "us".into(), axis: "NAS".into(), symbol: symbol.into(),
@@ -1413,7 +1421,7 @@ mod m1a_tests {
         }
     }
 
-    async fn mock() -> (String, Arc<Mutex<Vec<(u64, String)>>>, tokio::task::JoinHandle<()>) {
+    pub(super) async fn mock() -> (String, Arc<Mutex<Vec<(u64, String)>>>, tokio::task::JoinHandle<()>) {
         let calls = Arc::new(Mutex::new(Vec::<(u64, String)>::new()));
         let seen = calls.clone();
         let app = Router::new().route("/v2/execute", post(move |Json(body): Json<Value>| {
@@ -1421,17 +1429,24 @@ mod m1a_tests {
             let n = block["ncnt"].as_u64().unwrap();
             let cursor = block["cts_time"].as_str().unwrap();
             let mut seen = seen.lock().unwrap();
+            let prior_calls = seen.len();
             let tail = seen.iter().any(|(minutes, _)| *minutes == n);
             seen.push((n, cursor.into()));
-            let (rows, more): (&[&str], bool) = match (n, cursor.is_empty(), tail) {
-                (5, _, false) => (&["093500", "094000"], false),
-                (5, _, true) => (&["093500", "094000", "094500"], true),
-                (60, _, false) => (&["090000", "100000"], false),
-                (60, _, true) => (&["090000", "100000", "110000"], true),
-                (240, true, _) => (&["000000", "080000", "120000", "200000"], true),
-                (240, false, _) => (&["080000"], false),
-                (90, true, _) => (&["043000", "090000", "210000"], true),
-                (90, false, _) => (&["090000"], false),
+            let symbol = block["symbol"].as_str().unwrap();
+            let (rows, more, close): (&[&str], bool, u32) = match (symbol, n, cursor.is_empty(), tail) {
+                ("V2INTERLEAVED", 5, true, false) => (&["094000"], true, 101),
+                ("V2INTERLEAVED", 5, true, true) if prior_calls == 1 => (&["094000"], false, 102),
+                ("V2INTERLEAVED", 5, false, true) => (&["094000", "093500"], false, 101),
+                ("V2REPLACE", 5, true, false) => (&["094500"], false, 104),
+                ("V2REPLACE", 5, true, true) => (&["094500", "095000"], false, 104),
+                (_, 5, _, false) => (&["093500", "094000"], false, 103),
+                (_, 5, _, true) => (&["093500", "094000", "094500"], true, 103),
+                (_, 60, _, false) => (&["090000", "100000"], false, 103),
+                (_, 60, _, true) => (&["090000", "100000", "110000"], true, 103),
+                (_, 240, true, _) => (&["000000", "080000", "120000", "200000"], true, 103),
+                (_, 240, false, _) => (&["080000"], false, 103),
+                (_, 90, true, _) => (&["043000", "090000", "210000"], true, 103),
+                (_, 90, false, _) => (&["090000"], false, 103),
                 _ => panic!("unexpected g3203 ncnt {n}"),
             };
             async move {
@@ -1441,7 +1456,7 @@ mod m1a_tests {
                     "payload":{"rsp_cd":"00000","g3203OutBlock":{"cts_date":"20261002","cts_time":"080000"},
                         "g3203OutBlock1":rows.iter().enumerate().map(|(i, time)| json!({
                             "date":"20261002", "loctime":time, "open":100, "high":105,
-                            "low":98, "close":103, "exevol":if n >= 90 {10} else {10+i}
+                            "low":98, "close":close, "exevol":if n >= 90 {10} else {10+i}
                         })).collect::<Vec<_>>()
                     }
                 }))
@@ -1453,11 +1468,11 @@ mod m1a_tests {
         (url, calls, server)
     }
 
-    fn utc(clock: &str) -> i64 {
+    pub(super) fn utc(clock: &str) -> i64 {
         format!("2026-10-02T{clock}Z").parse::<DateTime<Utc>>().unwrap().timestamp()
     }
 
-    fn starts(response: &Response) -> Vec<i64> {
+    pub(super) fn starts(response: &Response) -> Vec<i64> {
         response.bars.iter().map(|b| b.candle.ts).collect()
     }
 
@@ -1583,4 +1598,58 @@ mod m1a_tests {
         server.abort();
     }
 
+    #[tokio::test]
+    async fn m1a2_v2_overlap_replacement_preserves_v1_and_legacy() {
+        let root = Root::new();
+        let (url, calls, server) = mock().await;
+        let mut p = provider::BrokerProvider { http: provider::PAGE_HTTP.clone(), gateway: url.clone(),
+            coordinator: Some(crate::ls_coordinator::Client::test_fixture(url)), deadline: None };
+        let mut r = request(5, "V2REPLACE", "2026-10-02T20:00:00Z".parse().unwrap());
+        r.key.session = "regular".into();
+        let old: Vec<_> = ["13:30:00", "13:35:00", "13:40:00"].into_iter()
+            .map(|clock| Candle::new(utc(clock), 80., 82., 79., 81., 10.)).collect();
+        let batch = provider::Batch { bars: old.iter().map(|c| (c.ts, *c)).collect(), ..Default::default() };
+        segments::write_received_v2(root.path(), &r, &batch, None).unwrap();
+        let cache = root.0.join("history-cache");
+        let id = r.key.file_id().unwrap();
+        let native = cache.join("segments-v2").join(&id);
+        let v1 = cache.join("segments-v1").join(&id);
+        std::fs::create_dir_all(&v1).unwrap();
+        let old_native_files: Vec<_> = std::fs::read_dir(&native).unwrap().map(|entry| {
+            let path = entry.unwrap().path();
+            let copy = v1.join(path.file_name().unwrap());
+            let bytes = std::fs::read(path).unwrap();
+            std::fs::write(&copy, &bytes).unwrap();
+            (copy, bytes)
+        }).collect();
+        let legacy = cache.join(format!("{id}.json"));
+        save(&cache, &legacy, &Saved { key: r.key.clone(), bars: old, pending_before: None,
+            covered_from: None, first_supplied_ts: None, krx_finality_version: 0,
+            received_at: BTreeMap::new() }).unwrap();
+        let legacy_bytes = std::fs::read(&legacy).unwrap();
+        let legacy_mtime = std::fs::metadata(&legacy).unwrap().modified().unwrap();
+
+        let response = read(root.path(), &r, &mut p).await.unwrap();
+        assert!(response.verified && response.discarded);
+        assert_eq!(response.provider_calls, 2);
+        let fresh = [Candle::new(utc("13:40:00"), 100., 105., 98., 104., 10.),
+            Candle::new(utc("13:45:00"), 100., 105., 98., 104., 11.)];
+        assert_eq!(response.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), fresh);
+        let saved = segments::load_v2(root.path(), &r.key, None, None).unwrap().unwrap().saved;
+        assert_eq!(saved.bars, fresh);
+        assert_eq!(saved.first_supplied_ts, Some(fresh[0].ts));
+        assert_eq!(*calls.lock().unwrap(), [(5, String::new()), (5, String::new())]);
+
+        segments::discard_v2(root.path(), &r.key).unwrap();
+        let mut expected_bytes = legacy_bytes.len() as u64;
+        assert_eq!(std::fs::read(&legacy).unwrap(), legacy_bytes);
+        assert_eq!(std::fs::metadata(&legacy).unwrap().modified().unwrap(), legacy_mtime);
+        for (path, bytes) in old_native_files {
+            assert_eq!(std::fs::read(path).unwrap(), bytes);
+            expected_bytes += bytes.len() as u64;
+        }
+        assert!(!native.exists());
+        assert_eq!(segments::status(root.path()).used_bytes, expected_bytes);
+        server.abort();
+    }
 }
