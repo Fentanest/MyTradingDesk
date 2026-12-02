@@ -1,13 +1,15 @@
 import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { OverseasDeskChart } from "@/lib/api/overseas-market";
-import { decodeChartObservation, type ChartObservation } from "@/lib/api/chart-observation";
+import { decodeDeskChart, type OverseasDeskChart, type OverseasLsChartBar } from "@/lib/api/overseas-market";
+import { decodeChartObservation, decodeNativeBucketObservation, type ChartObservation } from "@/lib/api/chart-observation";
 import { socketTail } from "./api-socket-tail";
+import { chartTicksForBatch } from "./chart-tick-batch";
 import { deskFormingRender, deskLiveTickUpdate, type DeskLiveSample } from "./forming-render";
 import { minuteEstimateTooltip, minuteDisplayArrays } from "./minute-display-candles";
 import { toDeskCandles } from "./us";
 import type { DeskCandle } from "../types";
+import type { DeskLiveQuoteFrame } from "./types";
 
 const chart = {
  symbol:"AAPL", period:"1m", requestGeneration:"request-2", authority:{state:"open"},
@@ -217,4 +219,172 @@ test("UC5 boundary receipt never seeds 1m or 5m socket OHLCV, including after co
    if (corrected.kind!=="update") continue;
    assert.equal(corrected.bar.volume,minutes===1?4:11,"a new generation drops the old socket tail");
  }
+});
+
+function nativeFixture(minutes: 120 | 240, date: string, offset: "-04:00" | "-05:00") {
+  const at = (time: string) => Date.parse(`${date}T${time}:00${offset}`) / 1000;
+  const start = at("04:00");
+  const anchor = at(minutes === 120 ? "06:00" : "08:00");
+  const regularStart = at("09:30");
+  const regularEnd = at("16:00");
+  const asOf = at("05:00");
+  const hash = "a".repeat(64);
+  const period = `${minutes}m`;
+  const expected = { symbol: "AAPL", exchange: "NAS", period };
+  const bars: OverseasLsChartBar[] = [{
+    startTs: start, endTs: anchor, localDate: date.replaceAll("-", ""),
+    localTime: "040000", localTimeEnd: minutes === 120 ? "060000" : "080000",
+    tradingDate: date, serverSession: "premarket", open: 90, high: 120, low: 80,
+    close: 100, volume: 999, amount: 0, origin: "ls_g3203", finality: "forming",
+  }];
+  const window = (session: string, sessionStartTs: number, endTs: number) => ({
+    trading_date: date, session, session_start_ts: sessionStartTs, end_ts: endTs,
+    calendar_generation: hash, slot_generation: hash,
+  });
+  const raw = {
+    schema_version: 1, view: "desk_all_sessions_v1", state: "available",
+    reason: "raw_source_observation", dispatch: "native",
+    request: { ...expected, view: "desk_all_sessions_v1", session: "all",
+      days: null, to: null, limit: 3000, include_today: true },
+    request_generation: hash, content_generation: null, as_of: asOf,
+    valid_until: null, retry_at: null, forming: null,
+    generations: { calendar: hash, slot: hash, source: null, evidence: null, policy: null },
+    range: { from_ts: start, to_ts: regularEnd, observed_to_ts: asOf, trading_dates: [date] },
+    windows: [window("premarket", start, regularStart), window("regular", regularStart, regularEnd)],
+    authority: {
+      schema_version: 1, market: "us", exchange: "NAS", state: "open", reason: "session_open",
+      active_session: "premarket", calendar_state: "confirmed_open", trading_date: date,
+      basis: "confirmed", as_of: asOf, valid_until: asOf + 30, session_start_ts: start,
+      calendar_generation: hash, slot_generation: hash, authority_generation: hash,
+    },
+    observed_rows: [{
+      base_index: 0, row_content_generation: hash, ts: start, ts_end: anchor,
+      market_session: "premarket", attribution: "confirmed", reason: "raw_source_observation",
+      native_verified: false, price_basis: null,
+    }],
+    rows: [{
+      ts: start, ts_end: anchor, trading_date: date, market_session: "premarket",
+      attribution: "confirmed", kind: "native", state: "forming", reason: "raw_source_observation",
+      price_basis: "raw", o: 90, h: 120, l: 80, c: 100, v: 999, origin: "ls_g3203",
+      data_as_of: null, required_count: null, verified_trade_count: null,
+      verified_no_trade_count: null, source_generation: null, evidence_generation: null,
+    }],
+    confirmed_session_counts: { premarket: 1 }, unconfirmed_count: 0,
+    native_bucket_observation: {
+      contract: "uc2_native_bucket_observation_v1", period_minutes: minutes,
+      request_generation: 7, in_progress_bucket_start: start, socket_authority_from: anchor,
+      last_api_bucket_start: start, completed_at: asOf, provider_as_of: null,
+      provider_as_of_reason: "provider_asof_unknown",
+    },
+  };
+  const decode = (wire: unknown = raw) => {
+    const result = decodeDeskChart(JSON.parse(JSON.stringify(wire)), bars, expected);
+    assert.ok(result.chart, result.reason);
+    return result.chart;
+  };
+  const frame = (tradeTs: number, price = 105, tradeVolume = 2, accVolume = 1002): DeskLiveQuoteFrame => ({
+    code: "AAPL", price, tradeVolume, accVolume, change: 0, changeRate: 0,
+    open: null, high: null, low: null, strength: null, tradeTime: "", ts: tradeTs * 1000,
+    tradeTs, tradingDate: date, axis: tradeTs < regularStart ? "premarket" : "regular", priceBasis: "raw",
+  });
+  const update = (chart: OverseasDeskChart, held: DeskCandle | null, sample: DeskLiveSample) => {
+    const rows = toDeskCandles(bars, null, chart, "", true);
+    return deskLiveTickUpdate({
+      rows, held, render: deskFormingRender({ rows, forming: null, timeframe: period, theme: "light", market: "us" }),
+      policy: "desk_all_sessions", candleAxis: null, deskChart: chart,
+      code: expected.symbol, timeframe: period, sample, theme: "light", market: "us",
+    });
+  };
+  const batch = (frames: DeskLiveQuoteFrame[], requestGeneration: string) =>
+    chartTicksForBatch(frames, period, requestGeneration, true).map(tick => ({
+      ...tick, tsSec: Math.floor(tick.ts / 1000),
+    }));
+  return { raw, decode, frame, update, batch, anchor, regularEnd };
+}
+
+for (const [date, offset, anchors] of [
+  ["2026-08-07", "-04:00", ["10:00", "12:00"]],
+  ["2026-11-12", "-05:00", ["11:00", "13:00"]],
+] as const) {
+  for (const minutes of [120, 240] as const) {
+    test(`native wire ${minutes}m ${offset}: overlapping API tick adds zero, next ET bucket keeps individual trades`, () => {
+      const { decode, frame, update, batch, anchor } = nativeFixture(minutes, date, offset);
+      const chart = decode();
+      const [overlap] = batch([frame(anchor - 1)], chart.requestGeneration);
+      assert.deepEqual(update(chart, null, overlap), { kind: "none" }, "overlapping API bucket adds zero socket volume");
+
+      const at = anchor + 300;
+      const trades = batch([
+        frame(at), frame(at, 108, 3, 1005), frame(at, 108, 3, 1008),
+        // In EST this trade lies past a UTC floor boundary but still in the same ET bucket.
+        frame(anchor + minutes * 60 - 60, 97, 1, 1009),
+      ], chart.requestGeneration);
+      let held: DeskCandle | null = null;
+      const expected = [[105,105,105,105,2], [105,108,105,108,5], [105,108,105,108,8], [105,108,97,97,9]];
+      const bucket = Date.parse(`${date}T${anchors[minutes === 120 ? 0 : 1]}:00Z`) / 1000;
+      for (const [index, ohlcv] of expected.entries()) {
+        const sample = trades[index];
+        assert.ok(sample, "the original trade survived batch handling");
+        const result = update(chart, held, sample);
+        assert.equal(result.kind, "update", "the decoded observation authorizes the next bucket");
+        held = result.bar;
+        assert.equal(held.time, bucket);
+        assert.deepEqual([held.open, held.high, held.low, held.close, held.volume], ohlcv);
+        assert.equal(result.volume.value, held.volume);
+        assert.equal(result.candle.time, bucket);
+        assert.deepEqual(update(chart, held, { ...sample }), { kind: "none" }, "replayed last trade adds zero volume");
+      }
+    });
+  }
+}
+
+test("native wire drops wrong sessions and old generations and starts fresh on API re-fetch", () => {
+  const { raw, decode, frame, update, batch, anchor, regularEnd } = nativeFixture(120, "2026-11-12", "-05:00");
+  const chart = decode();
+  const next = anchor + 120 * 60;
+  const [old] = batch([frame(next + 10)], chart.requestGeneration);
+  const first = update(chart, null, old);
+  assert.equal(first.kind, "update");
+  assert.deepEqual(update(chart, first.bar, { ...old, tradeTs: next + 9 }), { kind: "none" });
+  assert.deepEqual(update(chart, first.bar, { ...old, tradeTs: anchor + 5 }), { kind: "none" });
+
+  const [outside] = batch([frame(regularEnd)], chart.requestGeneration);
+  for (const [view, sample] of [
+    [chart, outside],
+    [chart, { ...old, axis: "regular" as const }],
+    [chart, { ...old, code: "MSFT" }],
+    [chart, { ...old, priceBasis: null }],
+    [decode({ ...raw, authority: { ...raw.authority, state: "closed", active_session: null, session_start_ts: null } }), old],
+    [decode({ ...raw, state: "stale" }), old],
+  ] as const) {
+    assert.deepEqual(update(view, null, sample), { kind: "none" });
+  }
+  const refreshed = decode({
+    ...raw, state: "unavailable", rows: [], request_generation: "b".repeat(64), native_bucket_observation: {
+      ...raw.native_bucket_observation, request_generation: 8,
+      in_progress_bucket_start: anchor, socket_authority_from: next,
+    },
+  });
+  assert.deepEqual(update(refreshed, first.bar, old), { kind: "none" });
+  const [overlap, fresh] = batch([frame(next - 1), frame(next + 10, 108, 3)], refreshed.requestGeneration);
+  assert.deepEqual(update(refreshed, first.bar, overlap), { kind: "none" });
+  const result = update(refreshed, first.bar, fresh);
+  assert.equal(result.kind, "update");
+  assert.equal(result.bar.time, first.bar.time);
+  assert.equal(result.bar.open, 108);
+  assert.equal(result.bar.volume, 3, "a prior acquisition cannot seed this bucket");
+  assert.equal(result.bar.socketGeneration, 8);
+});
+
+test("native observation decoder validates its contract and rejects a mismatched desk period", () => {
+  const { raw, decode, anchor } = nativeFixture(120, "2026-11-12", "-05:00");
+  const obs = raw.native_bucket_observation;
+  assert.deepEqual(decodeNativeBucketObservation(obs), obs);
+  for (const invalid of [
+    { contract: "uc2_api_observation_v1" }, { period_minutes: 60 }, { request_generation: 0 },
+    { in_progress_bucket_start: -1 }, { socket_authority_from: obs.in_progress_bucket_start },
+    { last_api_bucket_start: anchor }, { completed_at: NaN }, { provider_as_of: anchor },
+    { provider_as_of_reason: "other" },
+  ]) assert.equal(decodeNativeBucketObservation({ ...obs, ...invalid }), null);
+  assert.equal(decode({ ...raw, native_bucket_observation: { ...obs, period_minutes: 240 } }).nativeBucketObservation, null);
 });

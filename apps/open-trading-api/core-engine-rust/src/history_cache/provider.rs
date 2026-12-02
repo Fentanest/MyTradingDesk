@@ -986,6 +986,9 @@ impl BrokerProvider {
                     // Rechecked head rows validate saved anchors; their new values
                     // must not extend the older acquisition's authority boundary.
                     if recheck.is_none() {
+                        if minute && matches!(n, 120 | 240) {
+                            observation.parse_errors += rows.len().saturating_sub(parsed.len());
+                        }
                         observation.absorb_header(&payload, &format!("{tr}OutBlock"));
                         observation.pages += 1;
                         observation.candles.extend(parsed.iter().cloned());
@@ -1147,6 +1150,59 @@ pub(super) fn normalize(root: &str, r: &Request, batch: &mut Batch) -> Result<()
 #[cfg(test)]
 #[path = "tests/minute_repair.rs"]
 mod minute_repair_tests;
+
+#[cfg(test)]
+#[tokio::test]
+async fn native_bucket_observation_counts_quarantined_g3203_rows() {
+    use axum::{routing::post, Json, Router};
+    use serde_json::json;
+
+    let app = Router::new().route("/v2/execute", post(|Json(input): Json<Value>| async move {
+        assert_eq!(input["tr"], "g3203");
+        Json(json!({
+            "status": 200, "headers": {"tr_cont": "N"},
+            "payload": {
+                "rsp_cd": "00000", "g3203OutBlock": {"cts_date": ""},
+                "g3203OutBlock1": [
+                    {"date":"20261201","loctime":"120000","open":100,"high":101,"low":99,"close":100,"exevol":10},
+                    {"date":"20261201","loctime":"160000","open":100,"high":"invalid","low":99,"close":100,"exevol":11},
+                    {"date":"20261201","loctime":"200000","open":-100,"high":101,"low":99,"close":100,"exevol":12}
+                ]
+            },
+            "sent_at": "fixture", "attempts": 1, "result": "success",
+            "outcome_unknown": false, "error": null
+        }))
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let provider = BrokerProvider {
+        http: PAGE_HTTP.clone(),
+        gateway: base.clone(),
+        coordinator: Some(Client::test_fixture(base)),
+        deadline: None,
+    };
+    let as_of: DateTime<Utc> = "2026-12-01T22:00:00Z".parse().unwrap();
+    let day = as_of.date_naive();
+    for (minutes, errors) in [(120, 2), (240, 2), (1, 0), (60, 0)] {
+        let request = Request {
+            key: Key {
+                market: "us".into(), axis: "NAS".into(), symbol: "AAPL".into(),
+                timeframe: format!("{minutes}m"), session: "all".into(), adjusted: false,
+            },
+            from: day, to: day, as_of, min_bars: 1,
+        };
+        let batch = provider.ls(&request, &mut 0, None, 1).await.unwrap();
+        assert!(batch.failure.is_none());
+        assert!(batch.damaged_rows);
+        let observation = batch.observation.unwrap();
+        assert_eq!(observation.parse_errors, errors);
+        assert_eq!(observation.candles.len(), 1);
+        assert_eq!(observation.candles[0].volume, 10.0);
+        assert!(crate::us_chart_observation::native_bucket_metadata(minutes, &observation).is_none());
+    }
+    server.abort();
+}
 
 #[cfg(test)]
 mod received_capacity_test {

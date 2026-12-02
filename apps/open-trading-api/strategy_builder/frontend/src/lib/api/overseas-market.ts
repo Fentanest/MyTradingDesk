@@ -1,6 +1,9 @@
 import { chartSeriesFailed, periodicOutcome, transientChartReason, chartTruncationNotice } from "./chart-series-state";
 import { readMinuteHistory } from "./minute-control";
-import { decodeChartObservation, type ChartObservation } from "./chart-observation";
+import {
+  decodeChartObservation, decodeNativeBucketObservation,
+  type ChartObservation, type NativeBucketObservation,
+} from "./chart-observation";
 import { decodePeriodicCheck, type PeriodicCheck } from "./periodic-check";
 import { apiGetIntraday, type IntradayCarrier } from "./intraday-http";
 import { registerWebSessionCache } from "@/lib/api/web-session";
@@ -972,6 +975,7 @@ export type OverseasDeskMinuteRow = {
 
 export type OverseasDeskChart = {
   apiObservation?: ChartObservation | null;
+  nativeBucketObservation?: NativeBucketObservation | null;
   /** UC-4: verdict of a `validation=periodic` request (absent otherwise). */
   periodicCheck?: PeriodicCheck | null;
   schemaVersion: 1;
@@ -1329,6 +1333,7 @@ export function decodeDeskChart(
       validUntil: f.valid_until,
     };
   }
+  const nativeBucketObservation = decodeNativeBucketObservation(v.native_bucket_observation);
   return {
     reason: v.reason,
     chart: {
@@ -1340,6 +1345,8 @@ export function decodeDeskChart(
       period: expected.period,
       requestGeneration: v.request_generation,
       apiObservation: decodeChartObservation(v.api_observation),
+      nativeBucketObservation: nativeBucketObservation && `${nativeBucketObservation.period_minutes}m` === expected.period
+        ? nativeBucketObservation : null,
       periodicCheck: decodePeriodicCheck(v.periodic_check),
       contentGeneration: v.content_generation,
       asOf: v.as_of,

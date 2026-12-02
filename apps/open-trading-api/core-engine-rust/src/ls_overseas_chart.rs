@@ -196,6 +196,7 @@ struct Provenance {
     /// N16 unknown acquisition descriptor, frozen with the cached source rows.
     intraday: Option<Value>,
     api_observation: Option<OverseasChartFetch>,
+    native_bucket_observation: Option<(u32, OverseasChartFetch)>,
     /// `store+live` | `store+quote_seed` | `store` | `ls_g3203` | `ls_g3204`
     source: String,
     store_rows: usize,
@@ -1027,7 +1028,7 @@ pub(crate) async fn render_history_observation(state: &Arc<EngineState>, request
     let view = DeskChartRequest { exchange: request.key.axis.clone(), period: request.key.timeframe.clone(),
         days: desk.days, to: desk.to, limit: desk.limit, include_today: desk.include_today };
     let body = with_exchange_basis(with_desk_chart(render(symbol, exchange, period, n, None, desk.limit,
-        &data, false, None), state, symbol, Some(&view), false, data.prov.api_observation.as_ref()).await,
+        &data, false, None), state, symbol, Some(&view), false, &data.prov).await,
         exchange_basis::QUERY);
     if let Some(check) = check {
         let mut body = body;
@@ -1298,7 +1299,7 @@ async fn ls_overseas_candles_inner(
                     &symbol,
                     desk_request.as_ref(),
                     false,
-                    hit.prov.api_observation.as_ref(),
+                    &hit.prov,
                 )
                 .await,
                 &state,
@@ -1333,7 +1334,7 @@ async fn ls_overseas_candles_inner(
                     &symbol,
                     desk_request.as_ref(),
                     false,
-                    hit.prov.api_observation.as_ref(),
+                    &hit.prov,
                 )
                 .await,
                 &state,
@@ -1463,7 +1464,7 @@ async fn ls_overseas_candles_inner(
                         &symbol,
                         desk_request.as_ref(),
                         false,
-                        data.prov.api_observation.as_ref(),
+                        &data.prov,
                     )
                     .await,
                     &state,
@@ -1497,7 +1498,7 @@ async fn ls_overseas_candles_inner(
                             &symbol,
                             desk_request.as_ref(),
                             true,
-                            hit.prov.api_observation.as_ref(),
+                            &hit.prov,
                         )
                         .await,
                         &state,
@@ -1642,6 +1643,8 @@ async fn build_chart(
             let mut fetch = live?;
             if n == 1 {
                 prov.api_observation = Some(fetch.clone());
+            } else if matches!(n, 120 | 240) {
+                prov.native_bucket_observation = Some((n, fetch.clone()));
             }
             let assessment = assess_minute_provider_fetch(
                 &range,
@@ -2055,14 +2058,37 @@ fn daily_authority_retry(now: i64, ttl: std::time::Duration) -> (i64, bool) {
 /// (프런트 live/us.ts 도 120·240분을 ET 원문 격자로 받는다). epoch 기준으로 내림하면
 /// 1~60분(60의 약수)은 ET 오프셋이 정시 단위라 같지만, 120·240분은 겨울(EST)에 한 시간
 /// 어긋나 실제 현재 봉을 영영 못 찾는다(05:00 ET 120분 → 기대 05:00, 실제 04:00).
-fn expected_minute_bucket(now: i64, minutes: u32) -> i64 {
+pub(crate) fn expected_minute_bucket(now: i64, minutes: u32) -> i64 {
     let step = i64::from(minutes.max(1));
     let local = us_session::local_naive_from_epoch(now);
     let minute_of_day = i64::from(local.time().hour() * 60 + local.time().minute());
-    let into_bucket = (minute_of_day - minute_of_day.div_euclid(step) * step) * 60 + i64::from(local.time().second());
+    let start_minute = minute_of_day.div_euclid(step) * step;
+    if matches!(minutes, 120 | 240) {
+        // A native bucket can start on the other side of the DST transition.
+        let midnight = local.date().and_hms_opt(0, 0, 0).unwrap();
+        return us_session::local_naive_to_epoch(midnight + chrono::Duration::minutes(start_minute));
+    }
+    let into_bucket = (minute_of_day - start_minute) * 60 + i64::from(local.time().second());
     // 현지 시각을 다시 epoch 로 되돌리지 않고 실제 경과 시간만큼 빼 — 가을 전환의 두 번째 01:xx(EST)
     // 처럼 현지 시각이 모호한 구간에서도 값이 어긋나지 않는다.
     now - into_bucket
+}
+
+pub(crate) fn next_et_minute_bucket(ts: i64, minutes: u32) -> i64 {
+    let base = expected_minute_bucket(ts, minutes);
+    let local = us_session::local_naive_from_epoch(base);
+    let slot = (local.hour() * 60 + local.minute()) / minutes;
+    let span = chrono::Duration::minutes(i64::from(minutes));
+    let midnight = local.date().and_hms_opt(0, 0, 0).unwrap();
+    let next_local = midnight + span * (slot + 1) as i32;
+    let next = us_session::local_naive_to_epoch(next_local);
+    // The spring gap maps nominal 02:00 to 01:00 EST. If that is the
+    // blocked bucket itself, advance to the next wall-clock slot.
+    if next <= ts {
+        us_session::local_naive_to_epoch(next_local + span)
+    } else {
+        next
+    }
 }
 
 /// 현재 봉 없음 진단 로그로 이미 남긴 상태 집합(주기·세션·기대 칸·마지막 봉·조회 결과). 종목이
@@ -2775,7 +2801,7 @@ async fn with_desk_chart(
     symbol: &str,
     request: Option<&DeskChartRequest>,
     stale: bool,
-    acquisition: Option<&OverseasChartFetch>,
+    prov: &Provenance,
 ) -> Value {
     let as_of = chrono::Utc::now();
     let receipt = if !stale
@@ -2804,7 +2830,7 @@ async fn with_desk_chart(
     } else {
         None
     };
-    let mut body = with_desk_chart_at(
+    let body = with_desk_chart_at(
         body,
         &state.data_root,
         symbol,
@@ -2813,7 +2839,14 @@ async fn with_desk_chart(
         as_of.timestamp(),
         receipt.as_ref(),
     );
-    if let Some(acquisition) = acquisition.filter(|_| !stale) {
+    attach_observations(body, symbol, stale, prov)
+}
+
+fn attach_observations(mut body: Value, symbol: &str, stale: bool, prov: &Provenance) -> Value {
+    if stale {
+        return body;
+    }
+    if let Some(acquisition) = &prov.api_observation {
         let windows: Vec<crate::us_session_authority::DeskSessionWindow> = body["desk_chart"]
             ["windows"]
             .as_array()
@@ -2836,6 +2869,13 @@ async fn with_desk_chart(
         body["chart_observation"] =
             crate::us_chart_observation::minute_metadata(symbol, &windows, acquisition);
         body["desk_chart"]["api_observation"] = body["chart_observation"].clone();
+    }
+    if let Some(desk) = body.get_mut("desk_chart").and_then(Value::as_object_mut) {
+        if let Some((minutes, fetch)) = &prov.native_bucket_observation {
+            if let Some(observation) = crate::us_chart_observation::native_bucket_metadata(*minutes, fetch) {
+                desk.insert("native_bucket_observation".into(), observation);
+            }
+        }
     }
     body
 }
@@ -5616,6 +5656,75 @@ mod tests {
         assert_eq!(expected_minute_bucket(at, 1), at);
         assert_eq!(expected_minute_bucket(at, 60), at - 1800);
         assert_eq!(expected_minute_bucket(at + 59, 1), at);
+    }
+
+    #[test]
+    fn native_et_bucket_successor_across_midnight_and_dst() {
+        let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().timestamp();
+        for (minutes, local_slot, expected_start, expected_next) in [
+            (120, "2026-11-13T03:05:00Z", "2026-11-13T03:00:00Z", "2026-11-13T05:00:00Z"),
+            (240, "2026-11-13T03:05:00Z", "2026-11-13T01:00:00Z", "2026-11-13T05:00:00Z"),
+            // Nominal spring 02:00 uses the shared gap normalization.
+            (120, "2026-03-08T05:00:00Z", "2026-03-08T05:00:00Z", "2026-03-08T06:00:00Z"),
+            (120, "2026-03-08T07:10:00Z", "2026-03-08T06:00:00Z", "2026-03-08T08:00:00Z"),
+            (240, "2026-03-08T07:10:00Z", "2026-03-08T05:00:00Z", "2026-03-08T08:00:00Z"),
+            (120, "2026-11-01T06:30:00Z", "2026-11-01T04:00:00Z", "2026-11-01T07:00:00Z"),
+            (240, "2026-11-01T06:30:00Z", "2026-11-01T04:00:00Z", "2026-11-01T09:00:00Z"),
+        ] {
+            assert_eq!(expected_minute_bucket(at(local_slot), minutes), at(expected_start));
+            assert_eq!(next_et_minute_bucket(at(expected_start), minutes), at(expected_next));
+        }
+    }
+
+    #[test]
+    fn desk_chart_wire_keeps_native_and_minute_observations_separate() {
+        let fetch = OverseasChartFetch {
+            first_page_requested_at: Some(1786080125),
+            completed_at: Some(1786080190),
+            request_generation: 7,
+            ..Default::default()
+        };
+        for (minutes, stale) in [(120, false), (240, false), (120, true), (1, false), (60, false)] {
+            let request = DeskChartRequest {
+                exchange: "NAS".into(),
+                period: format!("{minutes}m"),
+                days: Some(1),
+                to: None,
+                limit: 3000,
+                include_today: true,
+            };
+            let prov = Provenance {
+                api_observation: (minutes == 1).then(|| fetch.clone()),
+                native_bucket_observation: matches!(minutes, 120 | 240).then(|| (minutes, fetch.clone())),
+                ..Default::default()
+            };
+            // An absent calendar fixture suffices to exercise the real desk wire shape.
+            let root = std::env::temp_dir().join(format!("native-wire-no-calendar-{}", std::process::id()));
+            let body = with_desk_chart_at(
+                json!({"candles":[]}),
+                root.to_str().unwrap(),
+                "AAPL",
+                Some(&request),
+                stale,
+                fetch.completed_at.unwrap(),
+                None,
+            );
+            let wire = attach_observations(body, "AAPL", stale, &prov);
+            let desk = &wire["desk_chart"];
+            if matches!(minutes, 120 | 240) && !stale {
+                assert_eq!(desk["native_bucket_observation"]["contract"], "uc2_native_bucket_observation_v1");
+                assert_eq!(desk["native_bucket_observation"]["period_minutes"], minutes);
+            } else {
+                assert!(desk.get("native_bucket_observation").is_none());
+            }
+            if minutes == 1 {
+                assert_eq!(desk["api_observation"]["contract"], "uc2_api_observation_v1");
+                assert_eq!(wire["chart_observation"], desk["api_observation"]);
+            } else {
+                assert!(desk.get("api_observation").is_none());
+                assert!(wire.get("chart_observation").is_none());
+            }
+        }
     }
 
     /// 종목이 번갈아 와도(A→B→A) 같은 진단 상태는 한 번만 기록 대상이 된다.
