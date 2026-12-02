@@ -2,7 +2,7 @@ import "@/test-support/network-isolation";
 import {US_CHART_CHECK_DEFAULT_MS} from "./live/chart-check";
 import { HistoryBackfillPending } from "./live/history-backfill";
 import { deskDomainTimeoutMs, DESK_HTTP_TIMEOUT_MS, US_CHART_HTTP_TIMEOUT_MS } from "./live/request-timeout";
-import { lockOrderResult, clearOrderResultLock, readOrderResultLock, orderResultLockKey } from "./order-result-lock";
+import { ORDER_RESULT_LOCK_MESSAGE, lockOrderResult, clearOrderResultLock, readOrderResultLock, orderResultLockKey } from "./order-result-lock";
 import { formatMutationErrorMessage } from "@/lib/api/mutation-error";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -14,6 +14,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { domesticWatchlistRevision, normalizeTrendEntries } from "@/lib/api/trend-recorder";
 import { ApiError } from "@/lib/api/client";
+import { executeOrder, modifyOrder } from "@/lib/api/orders";
+import { checkWebSession, endWebSession } from "@/lib/api/web-session";
 import { normalizeDomesticOrderCode, normalizeDomesticStockCode, normalizeDomesticStockCodeWithPrefix } from "@/lib/domestic-stock-code";
 import { executionBrokerLabel, normalizeExecutionBrokerProvider } from "@/types/execution";
 import { buildAccountPatch, buildOrdersPatch, mapAccountHoldings, mergeOrderRows, mapDeskOrder, pendingDeskOrderStatus, orderTimeLabel, requireDeskOrderRows } from "./live/domain-factories";
@@ -968,8 +970,12 @@ for (const [operation, failure] of [
   } finally { clearOrderResultLock(key, readOrderResultLock(key)); }
 });
 
-async function failedMutation(operation: "submit" | "modify", failure: Error) {
-  const h = orderHarness("kr", true, async () => { throw failure; });
+function failedMutation(operation: "submit" | "modify", failure: Error) {
+  return confirmedMutation(operation, async () => { throw failure; });
+}
+
+async function confirmedMutation(operation: "submit" | "modify", send: (request: Value) => Promise<Value>) {
+  const h = orderHarness("kr", true, send);
   await h.r.settle();
   h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1))); await h.r.settle();
   h.calls.buyable.at(-1).resolve({ status: "success", data: { amount: 1000, quantity: 10 } });
@@ -983,6 +989,54 @@ async function failedMutation(operation: "submit" | "modify", failure: Error) {
   h.calls.preview.at(-1).resolve(resolution); await h.r.settle();
   return { h, run, key: orderResultLockKey(h.broker.provider, h.broker.profile, "kr", h.props.code) };
 }
+
+test("W#35 신규·정정은 미전송 세션 거절만 잠금 없이 처리한다", async (t) => {
+  const abortMessage = "세션이 종료되어 요청을 보내지 않았습니다";
+  let response = deferred();
+  const fetchPaths: string[] = [];
+  t.mock.method(globalThis, "fetch", (input: string, init?: RequestInit) => {
+    if (input === "/auth/status") return Promise.resolve(Response.json({ configured: true, authenticated: true }));
+    assert.equal(init?.method, "POST");
+    fetchPaths.push(new URL(input).pathname);
+    return response.promise;
+  });
+
+  const operations = [
+    ["submit", executeOrder, "/api/domestic-stock/order/execute"],
+    ["modify", modifyOrder, "/api/domestic-stock/order/cancel"],
+  ] as const;
+  for (const [operation, send, expectedPath] of operations) {
+    response = deferred();
+    await checkWebSession();
+    const sent = await confirmedMutation(operation, send);
+    try {
+      assert.deepEqual(fetchPaths.splice(0), [expectedPath]);
+      response.reject(new DOMException(abortMessage, "AbortError"));
+      await sent.run;
+      assert.equal(sent.h.r.render().state.error, ORDER_RESULT_LOCK_MESSAGE);
+      assert.ok(readOrderResultLock(sent.key) > 0);
+    } finally {
+      clearOrderResultLock(sent.key, readOrderResultLock(sent.key));
+    }
+
+    endWebSession("logout");
+    let attempts = 0;
+    const refused = await confirmedMutation(operation, request => {
+      attempts += 1;
+      return send(request);
+    });
+    try {
+      await refused.run;
+      assert.equal(attempts, 1);
+      assert.deepEqual(fetchPaths, []);
+      assert.equal(refused.h.r.render().state.error, `${abortMessage}. 다시 로그인해 주세요.`);
+      assert.equal(readOrderResultLock(refused.key), 0);
+    } finally {
+      clearOrderResultLock(refused.key, readOrderResultLock(refused.key));
+      await checkWebSession();
+    }
+  }
+});
 
 test("F5 B1/N3: classified rejection stays unlocked and preserves Korean server message", async () => {
   for (const message of ["upstream denied", "주문가능금액을 초과했습니다", "주문가능금액 500원을 초과했습니다"]) {

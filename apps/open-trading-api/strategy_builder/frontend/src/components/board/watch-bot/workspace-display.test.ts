@@ -1,6 +1,8 @@
 import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { computeWorkspaceRisk } from "@/lib/watch-bot/risk";
+import type { WatchBotDashboardData } from "@/types/watch-bot";
 import { watchBotAccountMoney, totalProfitLabel, readGapLabel, formatWatchBotTime, watchBotSyncLabel, profitColor, watchBotErrorMessage, watchBotStrategyName, watchBotSearchNotice, watchBotFormMessage, watchBotMessage } from "./workspace-display";
 import { formatKstTimestamp } from "../../../lib/markets/shared/desk-format";
 import { systemStateLabel } from "../../system/status-display";
@@ -134,10 +136,33 @@ test("B2: 한국어 서버·검증 사유는 유지하고 망·HTTP·영문 오�
   assert.equal(watchBotErrorMessage(new Error(`HTTP 400: ${reason}`), "작업 처리 실패"), reason);
 });
 
-test("P4: 계좌 미확인과 확인된 0을 구분한다", () => {
-  assert.equal(watchBotAccountMoney(null, "KRW"), "—");
-  assert.equal(watchBotAccountMoney(0, "KRW"), "0원");
-  assert.equal(watchBotAccountMoney(123, "KRW"), "123원");
+test("W#51 작업 0개 대시보드의 가용 현금은 미확인과 확인된 금액을 구분한다", () => {
+  const dashboard: WatchBotDashboardData = {
+    user_id: "fixture", mode: "prod", workspace_kind: "live-order",
+    currency: "KRW", money_scale: 1, kill_switch: false,
+    settings: { paper_starting_cash: 0 },
+    account: {
+      source: "", basis: "", available_cash: null, total_equity: null,
+      deposit: null, purchase_amount: null, eval_amount: null, total_eval: null,
+    },
+    account_sources: [], portfolio_positions: [],
+    performance: {
+      initial_capital: 0, current_equity: 0, cash_balance: 0, position_value: 0,
+      realized_pnl: 0, unrealized_pnl: 0, total_pnl: 0,
+      closed_trades: 0, winning_trades: 0, losing_trades: 0,
+    },
+    jobs: [], stocks: [],
+  };
+  const cashView = (input: WatchBotDashboardData) => ({
+    label: watchBotAccountMoney(input.account.available_cash, input.currency),
+    cash: computeWorkspaceRisk(input).exposure.cash,
+  });
+  assert.deepEqual(cashView(dashboard), { label: "—", cash: null });
+  assert.equal(computeWorkspaceRisk(dashboard).exposure.exposurePct, null);
+  for (const [cash, label] of [[0, "0원"], [125_000, "125,000원"]] as const) {
+    const confirmed = { ...dashboard, account: { ...dashboard.account, source: "fixture", available_cash: cash } };
+    assert.deepEqual(cashView(confirmed), { label, cash });
+  }
 });
 
 test("SW-INT2-F2 N7: 저장된 옛 승인 방식 문구는 현재 문구로 보인다", () => {

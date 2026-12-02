@@ -47,6 +47,7 @@ import {
 } from "@/lib/api/generated/overseasStockOrder";
 import type { GeneratedApiEnvelope } from "@/lib/api/generated/base";
 import { ApiError, normalizeApiErrorPayload, screenText } from "@/lib/api/client";
+import { isWebSessionUnsentAbort } from "@/lib/api/web-session";
 import type { DeskOrderCheckResult } from "./live/types";
 import { formatMutationErrorMessage } from "@/lib/api/mutation-error";
 import {
@@ -177,9 +178,9 @@ export function orderResultIndeterminate(reason: string | null): boolean {
   return reason === ORDER_RESULT_LOCK_MESSAGE || !!reason && /(?:오류 코드:\s*result_indeterminate(?:\s|$)|^주문 결과 미확정)/.test(reason);
 }
 
-// Only a server classification can establish a rejected/retryable mutation.
 // A transport failure after sending cannot tell us whether the broker accepted it.
 function orderMutationError(value: unknown): string {
+  if (isWebSessionUnsentAbort(value)) return "세션이 종료되어 요청을 보내지 않았습니다. 다시 로그인해 주세요.";
   const payload = value instanceof ApiError ? value.payload : value instanceof Error ? undefined : normalizeApiErrorPayload(value);
   const code = payload?.error_code;
   const rejected = code && ["upstream_rejected", "invalid_request", "confirmation_required", "upstream_not_configured",

@@ -312,14 +312,8 @@ export default function DeskPage({
               놓아 둔다. 미장은 폴이 꺼져 있어 Map 이 항상 비므로 저절로 침묵.
               표시 전용 — 주문 차단 같은 동작은 없다(전송은 계속 disabled). */}
           <VIBadge vi={activeVIs.byCode.get(selected)} unverified={isKrDesk && viUnverifiedFor(activeVIs, session)} className="flex-none" />
-          {/* 거래소 표기는 **활성 세션 축**이다. 종전에는 시장 상수(`P.exchange`
-              = "KRX")를 세션과 무관하게 찍어서, 바로 옆 현재가가 통합/NXT 값인데
-              라벨만 "KRX"인 상태가 됐다(제보의 한 갈래). 국장은 세션 탭이 곧 축이다.
-
-              미장은 종전에 `P.id === "kr"` 로 아예 제외돼 어느 탭을 눌러도 "NASDAQ"
-              고정이었다. 미장 축은 거래소가 아니라 **ET 시각 창**이라 창까지 함께
-              적는다("NASDAQ · 정규장 09:30~16:00 ET"). 라벨은 시장이 아니라
-              세션 계약(`DeskSession.axisLabel`)에서 오므로 두 시장이 같은 코드다. */}
+          {/* 국장은 선택한 세션의 시세 축을, 미장은 확인된 종목 거래소와 현재
+              세션을 표시한다. 미장 거래소가 미확인이면 확인 필요를 그대로 보여 준다. */}
           <span
             className="ds-data-md ds-desk-symbol-meta"
             data-desk-selected-code={selected}

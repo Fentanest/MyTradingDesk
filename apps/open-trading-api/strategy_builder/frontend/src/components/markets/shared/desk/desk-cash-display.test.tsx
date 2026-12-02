@@ -15,7 +15,14 @@ const base: DeskAccount = {
   buyAmount: 100, evalAmount: 150, totalEval: 150, unrealized: 50, unrealizedRate: 50, realized: 0,
 };
 
-test("OPS-5 계좌 카드에서 조회 실패와 실제 0원을 구별하고 부분 총액을 알린다", () => {
+test("W#51 계좌 카드에서 양수, 실제 0원, 미조회와 부분 총액을 구별한다", () => {
+  const positive = renderToStaticMarkup(createElement(DeskAccountPanel, {
+    presentation,
+    account: { ...base, cash: 125_000 },
+    holdings: [],
+  }));
+  assert.match(positive, /주문가능 현금<\/span><span[^>]*>125,000원<\/span>/);
+
   const actual = renderToStaticMarkup(createElement(DeskAccountPanel, { presentation, account: base, holdings: [] }));
   assert.match(actual, /주문가능 현금<\/span><span[^>]*>0원<\/span>/);
   assert.match(actual, /총 평가<\/span>/);

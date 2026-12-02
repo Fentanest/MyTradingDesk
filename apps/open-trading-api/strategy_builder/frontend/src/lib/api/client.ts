@@ -24,6 +24,7 @@ import {
 } from "@/types/execution";
 import {
   assertWebSessionGeneration,
+  markWebSessionUnsentAbort,
   registerWebSessionCache,
   reportWebSessionSuspect,
   trackWebSessionMutation,
@@ -241,7 +242,8 @@ function sendApiRequest(method: string, path: string, options?: ApiRequestOption
  */
 function sendMutation<T>(method: string, path: string, options: ApiRequestOptions | undefined, body: string | undefined, after?: () => void): Promise<T> {
   if (webSessionEnded()) {
-    return Promise.reject(new DOMException("세션이 종료되어 요청을 보내지 않았습니다", "AbortError"));
+    const error = new DOMException("세션이 종료되어 요청을 보내지 않았습니다", "AbortError");
+    return Promise.reject(markWebSessionUnsentAbort(error));
   }
   return trackWebSessionMutation((async () => {
     const result = await handleResponse<T>(await sendApiRequest(method, path, options, body));
