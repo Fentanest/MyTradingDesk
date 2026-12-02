@@ -1,5 +1,8 @@
 ## 2026-10-25 — WTS 감사·운영자 인증 묶음의 살아 있는 후속 (Codx)
 
+> **2026-12-02 부터 살아 있는 후속·부채는 GitHub 이슈로 관리한다**: https://github.com/Fentanest/MyTradingDesk/issues (사용자 지시). 이 파일은 그 시점 기록으로 동결한다 — 새 항목을 여기에 쓰지 말고 이슈로 등록한다. 추적 ID → 이슈 대응표는 팀 기록 `.team/reviews/GH-ISSUES-20261202/REPORT.md`.
+
+
 기준 `25972166`. 검수 정본은 `docs/jobs/todo/session-audit-20261022/reviews/`와 `docs/jobs/todo/plan-auth-20261023/reviews/`다. 아래는 현재 코드에 남은 비차단·이월이며 출고 실행 완료를 뜻하지 않는다. 운영 설정·캐시 정리·워치봇 초기화는 [출고 런북](deployment-runbook.md)의 확인 목록으로 관리한다.
 
 - [ ] **N1-F3-US-chain** — `live/us.ts`의 목록 조회 catch가 AbortError를 흡수해 옛 체인이 새 세션의 실제 응답으로 차트 캐시 새 항목을 만들 수 있다. `loadUsChart` 진입 전 시작 세대를 확인한다. 검수 재현에서 옛 데이터 혼입·옛 화면 표시는 없었고 Claude가 정비 이월을 확정했다(`review-AUTH-04-F3-astra.md` 총괄 판정).
