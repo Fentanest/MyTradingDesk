@@ -233,9 +233,13 @@ func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now t
 	}
 	if in.DisplayAcquisition != nil && !(out.Acquisition == nil && !out.Verified && out.Reason == "history_consumer_expired") {
 		a := out.Acquisition
+		maxRevision := 2
+		if in.DisplayAcquisition.LogicalConsumerID != "" {
+			maxRevision = 128 // Core's shared provider call budget for paged acquisitions.
+		}
 		if a == nil || a.Contract != "minute_first_page_v1" || !oneOf(a.State, "partial", "finished", "failed", "expired") ||
 			a.Generation != in.DisplayAcquisition.RequestGeneration || a.Deadline != in.DisplayAcquisition.AcquisitionControl.Deadline ||
-			a.Revision < 1 || a.Revision > 2 || a.ID == "" || a.Calls != out.ProviderCalls ||
+			a.Revision < 1 || a.Revision > maxRevision || a.ID == "" || a.Calls != out.ProviderCalls ||
 			(a.State == "partial" && (a.Continuation == nil || out.Verified ||
 				a.Complete || a.PaginationComplete || (len(out.MinuteDisplay) > 0 && string(out.MinuteDisplay) != "null"))) {
 			return chartCacheResponse{}, "시세 응답 확인 실패"

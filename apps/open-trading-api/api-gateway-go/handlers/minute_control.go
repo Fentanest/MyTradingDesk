@@ -37,23 +37,26 @@ const minuteLimit = 20 * time.Second
 var minuteFields = []string{"request_id"}
 
 type minuteEntry struct {
-	wire         minuteWire
-	input        minuteInput
-	ctx          context.Context
-	cancel       context.CancelFunc
-	mu           sync.Mutex // Serializes transport dispatch against the close barrier.
-	closed       bool
-	acquisition  *minuteAcquisition
-	chartWaiter  *chartFlightWaiter
-	scope, token string
-	generation   uint64
+	wire        minuteWire
+	ctx         context.Context
+	cancel      context.CancelFunc
+	mu          sync.Mutex // Serializes transport dispatch against the close barrier.
+	closed      bool
+	consumer    *minuteConsumer
+	chartWaiter *chartFlightWaiter
 }
 type minuteContextKey struct{}
 
 var minuteRegistry = struct {
 	sync.Mutex
-	entries map[string]*minuteEntry
-}{entries: map[string]*minuteEntry{}}
+	entries      map[string]*minuteEntry
+	consumers    map[string]*minuteConsumer
+	acquisitions map[string]*minuteAcquisition
+}{
+	entries:      map[string]*minuteEntry{},
+	consumers:    map[string]*minuteConsumer{},
+	acquisitions: map[string]*minuteAcquisition{},
+}
 
 func minuteID() string {
 	b := make([]byte, 16)
@@ -83,31 +86,32 @@ func minuteContext(c *fiber.Ctx) context.Context {
 	}
 	return context.Background()
 }
-func minuteRegister(s *WebSessions, session *WebSession, q minuteInput, cancel bool) (*minuteEntry, error) {
-	now := s.now()
+func minuteOwner(s *WebSessions, session *WebSession) string {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if session.minuteOwner == "" {
 		session.minuteOwner = minuteID()
 	}
-	owner := session.minuteOwner
-	s.mu.Unlock()
+	return session.minuteOwner
+}
+
+func minuteRegister(s *WebSessions, session *WebSession, q minuteInput, cancel bool) (*minuteEntry, error) {
+	now := s.now().UnixMilli()
+	owner := minuteOwner(s, session)
 	if owner == "" || q.RequestID == "" || len(q.RequestID) > 64 {
 		return nil, fmt.Errorf("minute control invalid")
 	}
-	started := now.UnixMilli()
-	wire := minuteWire{q.RequestID, owner, started, started + minuteLimit.Milliseconds()}
+	wire := minuteWire{q.RequestID, owner, now, now + minuteLimit.Milliseconds()}
 	key := minuteKey(wire)
 	minuteRegistry.Lock()
 	defer minuteRegistry.Unlock()
-	for k, e := range minuteRegistry.entries {
-		if e.wire.Deadline <= now.UnixMilli() {
-			e.cancel()
-			// Keep the original session/request key for one more server limit.
-			// Late reads cannot acquire a new deadline; records remain bounded.
-			if e.wire.Deadline+minuteLimit.Milliseconds() <= now.UnixMilli() {
-				delete(minuteRegistry.entries, k)
-			}
+	pruneMinuteRegistry(now)
+	if c := minuteRegistry.consumers[key]; c != nil {
+		if !cancel {
+			return nil, fmt.Errorf("minute request already registered")
 		}
+		c.cancelled = true
+		return c.active, nil
 	}
 	if e := minuteRegistry.entries[key]; e != nil {
 		if !cancel {
@@ -116,7 +120,7 @@ func minuteRegister(s *WebSessions, session *WebSession, q minuteInput, cancel b
 		return e, nil
 	}
 	ctx, done := context.WithDeadline(context.Background(), time.UnixMilli(wire.Deadline))
-	e := &minuteEntry{wire: wire, input: q, ctx: ctx, cancel: done, closed: cancel}
+	e := &minuteEntry{wire: wire, ctx: ctx, cancel: done, closed: cancel}
 	if cancel {
 		done()
 	}
@@ -171,45 +175,29 @@ func controlledMinute(d *Deps, next fiber.Handler) fiber.Handler {
 			return err
 		}
 		var e *minuteEntry
-		if option != nil && option.Continuation != "" {
-			d.WebSessions.mu.Lock()
-			owner := session.minuteOwner
-			d.WebSessions.mu.Unlock()
-			minuteRegistry.Lock()
-			e = minuteRegistry.entries[minuteKey(minuteWire{OwnerID: owner, RequestID: q.RequestID})]
-			minuteRegistry.Unlock()
-			if e == nil || e.wire.Deadline <= d.WebSessions.now().UnixMilli() {
-				return errJSON(c, 410, "acquisition_expired")
+		if option != nil {
+			var status int
+			e, status, err = acquisitionMinute(d.WebSessions, session, q, option)
+			if err != nil {
+				return errJSON(c, status, err.Error())
 			}
-			e.mu.Lock()
-			valid := e.input == q && e.scope == option.scope && e.generation == option.RequestGeneration && e.token == option.Continuation
-			ended := e.closed || e.ctx.Err() != nil
-			e.mu.Unlock()
-			if !valid {
-				return errJSON(c, 400, "acquisition_rejected")
-			}
-			if ended {
-				return errJSON(c, 410, "acquisition_expired")
-			}
+			c.Locals("minute-acquisition", option)
+			defer func() {
+				minuteRegistry.Lock()
+				attached := e.consumer.acquisition != nil
+				minuteRegistry.Unlock()
+				if !attached {
+					e.stop()
+				}
+			}()
 		} else {
 			e, err = minuteRegister(d.WebSessions, session, q, false)
-		}
-		if err != nil {
-			return errJSON(c, 400, err.Error())
-		}
-		defer func() {
-			e.mu.Lock()
-			attached := e.acquisition != nil
-			e.mu.Unlock()
-			if option == nil || !attached {
-				e.stop()
+			if err != nil {
+				return errJSON(c, 400, err.Error())
 			}
-		}()
-		c.Locals("minute-control", e)
-		if option != nil {
-			option.consumer = e
-			c.Locals("minute-acquisition", option)
+			defer e.stop()
 		}
+		c.Locals("minute-control", e)
 		if err := next(c); err != nil {
 			return err
 		}
@@ -272,9 +260,12 @@ func cancelMinute(d *Deps) fiber.Handler {
 		accepted := time.Now().UnixMilli()
 		log.Printf("minute-control request_id=%q event=cancel_accepted at_ms=%d", q.RequestID, accepted)
 		e.stop()
-		e.mu.Lock()
-		a := e.acquisition
-		e.mu.Unlock()
+		minuteRegistry.Lock()
+		var a *minuteAcquisition
+		if e.consumer != nil {
+			a = e.consumer.acquisition
+		}
+		minuteRegistry.Unlock()
 		if a != nil {
 			a.attach.Lock()
 			defer a.attach.Unlock()
@@ -298,12 +289,15 @@ func cancelMinute(d *Deps) fiber.Handler {
 		}
 
 		if a != nil {
-			minuteAcquisitions.Lock()
-			delete(a.consumers, e)
-			if len(a.consumers) == 0 {
-				a.server.stop()
+			minuteRegistry.Lock()
+			if e.consumer.acquisition == a {
+				delete(a.consumers, e.consumer)
+				e.consumer.acquisition = nil
+				if len(a.consumers) == 0 {
+					a.expire()
+				}
 			}
-			minuteAcquisitions.Unlock()
+			minuteRegistry.Unlock()
 		}
 		ackAt := time.Now().UnixMilli()
 		log.Printf("minute-control request_id=%q event=cancel_ack at_ms=%d", q.RequestID, ackAt)
@@ -378,8 +372,9 @@ type minuteAcquisitionRequest struct {
 	RequestGeneration  uint64     `json:"request_generation"`
 	Continuation       string     `json:"continuation,omitempty"`
 	AcquisitionControl minuteWire `json:"acquisition_control"`
+	LogicalConsumerID  string     `json:"logical_consumer_id,omitempty"`
 	scope              string
-	consumer           *minuteEntry
+	page               *minuteEntry
 	result             *chartCacheResponse
 }
 type chartAcquisition struct {
@@ -396,18 +391,134 @@ type chartAcquisition struct {
 	Complete           bool            `json:"complete"`
 	PaginationComplete bool            `json:"pagination_complete"`
 }
+
+// The registry lock protects the logical consumer and shared page state.
+type minuteConsumer struct {
+	id, owner, requestID, scope string
+	generation                  uint64
+	token, pageToken            string
+	revision                    int
+	cancelled                   bool
+	active, server              *minuteEntry
+	acquisition                 *minuteAcquisition
+}
+
 type minuteAcquisition struct {
 	attach    sync.Mutex // Register starts before a detach may remove the last core consumer.
 	cached    sync.Once
+	binding   string
 	server    *minuteEntry
+	page      int
+	idleUntil int64
+	idleTimer *time.Timer
 	original  chartSeriesRequest
-	consumers map[*minuteEntry]bool
+	consumers map[*minuteConsumer]struct{}
 }
 
-var minuteAcquisitions = struct {
-	sync.Mutex
-	entries map[string]*minuteAcquisition
-}{entries: map[string]*minuteAcquisition{}}
+func pruneMinuteRegistry(now int64) {
+	for _, a := range minuteRegistry.acquisitions {
+		if a.idleUntil <= now {
+			a.expire()
+		}
+	}
+	for k, c := range minuteRegistry.consumers {
+		if c.acquisition == nil && c.active.wire.Deadline+minuteLimit.Milliseconds() <= now {
+			delete(minuteRegistry.consumers, k)
+		}
+	}
+	for k, e := range minuteRegistry.entries {
+		if e.wire.Deadline <= now {
+			e.cancel()
+			// Ordinary request IDs remain reserved for one more server limit.
+			if e.wire.Deadline+minuteLimit.Milliseconds() <= now {
+				delete(minuteRegistry.entries, k)
+			}
+		}
+	}
+}
+
+func registerAcquisitionWire(owner string, started int64, c *minuteConsumer) *minuteEntry {
+	wire := minuteWire{minuteID(), owner, started, started + minuteLimit.Milliseconds()}
+	ctx, cancel := context.WithDeadline(context.Background(), time.UnixMilli(wire.Deadline))
+	e := &minuteEntry{wire: wire, ctx: ctx, cancel: cancel, consumer: c}
+	key := minuteKey(wire)
+	minuteRegistry.entries[key] = e
+	context.AfterFunc(ctx, func() {
+		minuteRegistry.Lock()
+		if minuteRegistry.entries[key] == e {
+			delete(minuteRegistry.entries, key)
+		}
+		minuteRegistry.Unlock()
+	})
+	return e
+}
+
+func acquisitionMinute(s *WebSessions, session *WebSession, q minuteInput, o *minuteAcquisitionRequest) (*minuteEntry, int, error) {
+	owner, now := minuteOwner(s, session), s.now().UnixMilli()
+	if owner == "" || q.RequestID == "" || len(q.RequestID) > 64 {
+		return nil, 400, fmt.Errorf("minute control invalid")
+	}
+	key := minuteKey(minuteWire{OwnerID: owner, RequestID: q.RequestID})
+	minuteRegistry.Lock()
+	defer minuteRegistry.Unlock()
+	pruneMinuteRegistry(now)
+	c := minuteRegistry.consumers[key]
+	if o.Continuation == "" {
+		if c != nil || minuteRegistry.entries[key] != nil {
+			return nil, 400, fmt.Errorf("minute request already registered")
+		}
+		c = &minuteConsumer{id: minuteID(), owner: owner, requestID: strings.Clone(q.RequestID), scope: o.scope, generation: o.RequestGeneration}
+		minuteRegistry.consumers[key] = c
+	} else {
+		if c == nil || c.cancelled || c.acquisition == nil {
+			return nil, 410, fmt.Errorf("acquisition_expired")
+		}
+		if c.scope != o.scope || c.generation != o.RequestGeneration || c.token != o.Continuation {
+			return nil, 400, fmt.Errorf("acquisition_rejected")
+		}
+		if c.pageToken == o.Continuation {
+			if c.active.ctx.Err() != nil {
+				return nil, 410, fmt.Errorf("acquisition_expired")
+			}
+			o.page = c.active
+			return c.active, 0, nil
+		}
+		c.active.cancel()
+	}
+	c.pageToken = strings.Clone(o.Continuation)
+	c.server = nil
+	c.active = registerAcquisitionWire(owner, now, c)
+	o.page = c.active
+	return c.active, 0, nil
+}
+
+func (a *minuteAcquisition) openPage(started int64, revision int) {
+	if a.server != nil {
+		a.server.cancel()
+		a.idleTimer.Stop()
+	}
+	server := registerAcquisitionWire(minuteID(), started, nil)
+	a.server, a.page = server, revision
+	a.idleUntil = server.wire.Deadline + minuteLimit.Milliseconds()
+	a.idleTimer = time.AfterFunc(time.Until(time.UnixMilli(a.idleUntil)), func() {
+		minuteRegistry.Lock()
+		defer minuteRegistry.Unlock()
+		if minuteRegistry.acquisitions[a.binding] == a && a.server == server {
+			a.expire()
+		}
+	})
+}
+
+func (a *minuteAcquisition) expire() {
+	a.idleTimer.Stop()
+	a.server.cancel()
+	for c := range a.consumers {
+		c.active.cancel()
+		delete(minuteRegistry.consumers, minuteKey(minuteWire{OwnerID: c.owner, RequestID: c.requestID}))
+		c.acquisition = nil
+	}
+	delete(minuteRegistry.acquisitions, a.binding)
+}
 
 func minuteAcquisitionQuery(c *fiber.Ctx) (*minuteAcquisitionRequest, error) {
 	q, err := url.ParseQuery(string(c.Request().URI().QueryString()))
@@ -444,7 +555,8 @@ func minuteAcquisitionQuery(c *fiber.Ctx) (*minuteAcquisitionRequest, error) {
 
 func serveMinuteAcquisition(ctx context.Context, d *Deps, in chartSeriesRequest, now time.Time, o *minuteAcquisitionRequest) (out chartCacheResponse, failure string) {
 	defer func() { o.result = &out }()
-	e := o.consumer
+	e := o.page
+	c := e.consumer
 	key := chartSeriesCacheKey(d, in, now)
 	if o.Continuation == "" {
 		chartMinuteCache.Lock()
@@ -456,76 +568,73 @@ func serveMinuteAcquisition(ctx context.Context, d *Deps, in chartSeriesRequest,
 			return out, ""
 		}
 	}
-	minuteAcquisitions.Lock()
-	e.mu.Lock()
-	a := e.acquisition
-	if a == nil && o.Continuation == "" {
+	minuteRegistry.Lock()
+	a := c.acquisition
+	if a == nil && o.Continuation == "" && !c.cancelled && e.ctx.Err() == nil {
 		binding := d.DataRoot + "|" + key
-		a = minuteAcquisitions.entries[binding]
+		a = minuteRegistry.acquisitions[binding]
 		if a == nil {
-			if len(minuteAcquisitions.entries) >= 8 {
-				e.mu.Unlock()
-				minuteAcquisitions.Unlock()
+			if len(minuteRegistry.acquisitions) >= 8 {
+				minuteRegistry.Unlock()
 				return chartCacheResponse{HTTPStatus: 503}, "획득 용량 초과"
 			}
-			wire := minuteWire{RequestID: minuteID(), OwnerID: minuteID(), Started: e.wire.Started, Deadline: e.wire.Deadline}
-			serverCtx, cancel := context.WithDeadline(context.Background(), time.UnixMilli(wire.Deadline))
-			server := &minuteEntry{wire: wire, ctx: serverCtx, cancel: cancel}
-			minuteRegistry.Lock()
-			minuteRegistry.entries[minuteKey(wire)] = server
-			minuteRegistry.Unlock()
 			// Fiber query/param strings borrow a reusable request buffer. Retain owned DTO bytes.
+			in.Control, in.DisplayAcquisition = nil, nil
 			encoded, _ := json.Marshal(in)
 			var original chartSeriesRequest
 			_ = json.Unmarshal(encoded, &original)
-			a = &minuteAcquisition{server: server, original: original, consumers: map[*minuteEntry]bool{}}
-			minuteAcquisitions.entries[binding] = a
-			go func() {
-				<-serverCtx.Done()
-				server.stop()
-				minuteAcquisitions.Lock()
-				delete(minuteAcquisitions.entries, binding)
-				minuteAcquisitions.Unlock()
-				minuteRegistry.Lock()
-				delete(minuteRegistry.entries, minuteKey(wire))
-				minuteRegistry.Unlock()
-			}()
+			a = &minuteAcquisition{binding: binding, original: original, consumers: map[*minuteConsumer]struct{}{}}
+			a.openPage(e.wire.Started, 1)
+			minuteRegistry.acquisitions[binding] = a
 		}
-		e.acquisition, e.scope, e.generation = a, o.scope, o.RequestGeneration
+		if a.server.ctx.Err() != nil {
+			minuteRegistry.Unlock()
+			return chartCacheResponse{HTTPStatus: 410}, "acquisition_expired"
+		}
+		if len(a.consumers) >= 1024 {
+			minuteRegistry.Unlock()
+			return chartCacheResponse{HTTPStatus: 503}, "획득 용량 초과"
+		}
+		c.acquisition = a
+		a.consumers[c] = struct{}{}
 	}
-	e.mu.Unlock()
-	if a == nil || a.server.ctx.Err() != nil || e.ctx.Err() != nil {
-		minuteAcquisitions.Unlock()
+	if a == nil || c.cancelled || c.active != e || e.ctx.Err() != nil {
+		minuteRegistry.Unlock()
 		return chartCacheResponse{HTTPStatus: 410}, "acquisition_expired"
 	}
-	minuteAcquisitions.Unlock()
+	if c.server == nil {
+		if o.Continuation != "" && c.revision+1 > a.page {
+			a.openPage(e.wire.Started, c.revision+1)
+		}
+		c.server = a.server
+	}
+	server := c.server
+	minuteRegistry.Unlock()
+
 	if o.Continuation == "" {
 		a.attach.Lock()
 		defer a.attach.Unlock()
 	}
-	if e.ctx.Err() != nil || a.server.ctx.Err() != nil {
+	if e.ctx.Err() != nil || server.ctx.Err() != nil {
 		return chartCacheResponse{HTTPStatus: 410}, "acquisition_expired"
 	}
-	minuteAcquisitions.Lock()
-	if !a.consumers[e] && len(a.consumers) >= 1024 {
-		minuteAcquisitions.Unlock()
-		return chartCacheResponse{HTTPStatus: 503}, "획득 용량 초과"
-	}
-	a.consumers[e] = true
-	minuteAcquisitions.Unlock()
 	// Restore B0/range/as_of after a browser round trip, even across a minute.
 	in = a.original
 	in.Control = &e.wire
 	option := *o
-	option.AcquisitionControl = a.server.wire
+	option.AcquisitionControl = server.wire
+	option.LogicalConsumerID = c.id
 	in.DisplayAcquisition = &option
-	out, failure = serveChartSeries(a.server.ctx, d, in, mustChartAsOf(in.AsOf))
+	out, failure = serveChartSeries(server.ctx, d, in, mustChartAsOf(in.AsOf))
 	if out.Acquisition != nil {
-		e.mu.Lock()
-		if out.Acquisition.Continuation != nil {
-			e.token = *out.Acquisition.Continuation
+		minuteRegistry.Lock()
+		if c.active == e && !c.cancelled && c.acquisition == a {
+			c.revision = out.Acquisition.Revision
+			if out.Acquisition.Continuation != nil {
+				c.token = *out.Acquisition.Continuation
+			}
 		}
-		e.mu.Unlock()
+		minuteRegistry.Unlock()
 	}
 	if e.ctx.Err() != nil {
 		if len(out.Bars) == 0 {
@@ -539,7 +648,7 @@ func serveMinuteAcquisition(ctx context.Context, d *Deps, in chartSeriesRequest,
 		}
 	}
 	if out.Acquisition != nil && out.Acquisition.State == "finished" {
-		a.cached.Do(func() { storeChartSeriesResult(a.server.ctx, d, in, mustChartAsOf(in.AsOf), out, failure) })
+		a.cached.Do(func() { storeChartSeriesResult(server.ctx, d, in, mustChartAsOf(in.AsOf), out, failure) })
 	}
 	return out, failure
 }

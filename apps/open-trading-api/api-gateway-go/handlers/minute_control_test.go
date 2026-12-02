@@ -214,11 +214,15 @@ func TestMinuteFirstPageSharedLifetimeAndReplay(t *testing.T) {
 				if calls == 0 {
 					server, originalAsOf, calls = in.DisplayAcquisition.AcquisitionControl, in.AsOf, 1
 				}
-				if server != in.DisplayAcquisition.AcquisitionControl || server == *in.Control || in.AsOf != originalAsOf {
+				if in.DisplayAcquisition.Continuation != "" {
+					server = in.DisplayAcquisition.AcquisitionControl
+				}
+				activeServer := server
+				if activeServer != in.DisplayAcquisition.AcquisitionControl || activeServer == *in.Control || in.AsOf != originalAsOf {
 					t.Error("owner or original clock changed")
 				}
 				mu.Unlock()
-				checkBarrier(server, 200)
+				checkBarrier(activeServer, 200)
 				if in.DisplayAcquisition.Continuation != "" {
 					entered <- struct{}{}
 					<-release
@@ -233,7 +237,7 @@ func TestMinuteFirstPageSharedLifetimeAndReplay(t *testing.T) {
 				done, total := finished, calls
 				mu.Unlock()
 				token := strings.Repeat(in.Control.RequestID[:1], 64)
-				a := &chartAcquisition{Contract: "minute_first_page_v1", State: "partial", ID: "shared", Revision: 1, Continuation: &token, Authority: time.Now().Unix() / 60 * 60, Generation: in.DisplayAcquisition.RequestGeneration, Deadline: server.Deadline, Calls: total, Rows: json.RawMessage(fmt.Sprintf(`[{"ts":%d,"open":100,"high":100,"low":100,"close":100,"volume":1}]`, time.Now().Unix()/60*60-60))}
+				a := &chartAcquisition{Contract: "minute_first_page_v1", State: "partial", ID: "shared", Revision: 1, Continuation: &token, Authority: time.Now().Unix() / 60 * 60, Generation: in.DisplayAcquisition.RequestGeneration, Deadline: activeServer.Deadline, Calls: total, Rows: json.RawMessage(fmt.Sprintf(`[{"ts":%d,"open":100,"high":100,"low":100,"close":100,"volume":1}]`, time.Now().Unix()/60*60-60))}
 				out := chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: chartSeriesPolicies[market].provider, Bars: []chartCacheBar{}, Health: "unverified", Acquisition: a, ProviderCalls: total}
 				if done {
 					a.State, a.Revision, a.Continuation = "finished", 2, nil
@@ -260,13 +264,13 @@ func TestMinuteFirstPageSharedLifetimeAndReplay(t *testing.T) {
 			RegisterMarketRedis(app.Group("/api/markets/realtime"), d)
 			RegisterOverseasChart(app.Group("/api/markets/overseas"), d)
 			defer func() {
-				minuteAcquisitions.Lock()
-				for _, a := range minuteAcquisitions.entries {
-					if a.original.Key.Market == market {
-						a.server.cancel()
+				minuteRegistry.Lock()
+				for _, a := range minuteRegistry.acquisitions {
+					if strings.HasPrefix(a.binding, "|"+core.URL+"|") {
+						a.expire()
 					}
 				}
-				minuteAcquisitions.Unlock()
+				minuteRegistry.Unlock()
 			}()
 			q := minuteInput{RequestID: minuteID()}
 			base := "/api/markets/realtime/minute-candles/005930"
@@ -310,19 +314,6 @@ func TestMinuteFirstPageSharedLifetimeAndReplay(t *testing.T) {
 			if cached != 0 {
 				t.Fatal("partial cached")
 			}
-			// An attached, idle partial control cannot renew its original deadline.
-			clock := *now
-			mu.Lock()
-			beforeDeadline := reads
-			mu.Unlock()
-			*now = now.Add(21 * time.Second)
-			read(path(q, token), 410)
-			mu.Lock()
-			if reads != beforeDeadline {
-				t.Error("expired partial dispatched")
-			}
-			mu.Unlock()
-			*now = clock
 			if lastCancel {
 				result := make(chan map[string]any, 1)
 				go func() { result <- read(path(q, token), 410) }()
@@ -409,6 +400,116 @@ func TestMinuteFirstPageSharedLifetimeAndReplay(t *testing.T) {
 			}
 			mu.Unlock()
 		})
+	}
+}
+
+func TestMinuteAcquisitionRenewsPageWiresAndPreservesOriginal(t *testing.T) {
+	app, sessions, now := webSessionFixture(t)
+	*now = time.Now().UTC()
+	cookie := webLogin(t, app, "")
+	firstStart := *now
+	authority := firstStart.Unix() / 60 * 60
+
+	barrier := fiber.New()
+	barrier.Get("/send", func(c *fiber.Ctx) error {
+		e, err := internalMinute(c)
+		if err != nil || e == nil {
+			return c.SendStatus(410)
+		}
+		return c.SendStatus(204)
+	})
+	checkWire := func(w minuteWire, status int) {
+		t.Helper()
+		q := url.Values{"request_id": {w.RequestID}, "owner_id": {w.OwnerID}, "started_at_ms": {fmt.Sprint(w.Started)}, "deadline_ms": {fmt.Sprint(w.Deadline)}}
+		webDo(t, barrier, httptest.NewRequest("GET", "/send?"+q.Encode(), nil), status).Body.Close()
+	}
+
+	var original, previous chartSeriesRequest
+	reads := 0
+	ids := map[string]bool{}
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in chartSeriesRequest
+		if json.NewDecoder(r.Body).Decode(&in) != nil || in.Control == nil || in.DisplayAcquisition == nil {
+			t.Error("missing page controls")
+			w.WriteHeader(400)
+			return
+		}
+		o := in.DisplayAcquisition
+		reads++
+		wireStart := firstStart.Add(time.Duration(reads-1) * 21 * time.Second).UnixMilli()
+		for _, wire := range []minuteWire{*in.Control, o.AcquisitionControl} {
+			if wire.Started != wireStart || wire.Deadline-wire.Started != 20_000 || ids[wire.RequestID] || wire.RequestID == "public-request" {
+				t.Errorf("page %d has an invalid or reused wire: %+v", reads, wire)
+			}
+			ids[wire.RequestID] = true
+			checkWire(wire, 204)
+		}
+		if reads == 1 {
+			original = in
+		} else {
+			checkWire(*previous.Control, 410)
+			checkWire(previous.DisplayAcquisition.AcquisitionControl, 410)
+			if in.Key != original.Key || in.From != original.From || in.To != original.To || in.AsOf != original.AsOf ||
+				in.MinBars != original.MinBars || in.Control.OwnerID != original.Control.OwnerID ||
+				o.LogicalConsumerID != original.DisplayAcquisition.LogicalConsumerID ||
+				o.Continuation != fmt.Sprintf("%064x", reads-1) {
+				t.Error("continuation changed the original request or logical consumer")
+			}
+		}
+		previous = in
+		if o.LogicalConsumerID == "" || o.LogicalConsumerID == "browser-id" || o.RequestGeneration != 7 {
+			t.Error("missing server logical identity or original generation")
+		}
+		token := fmt.Sprintf("%064x", reads)
+		a := &chartAcquisition{Contract: "minute_first_page_v1", State: "partial", ID: "fixture", Revision: reads, Continuation: &token,
+			Authority: authority, Generation: 7, Deadline: o.AcquisitionControl.Deadline, Calls: reads}
+		json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Health: "unverified",
+			Bars: []chartCacheBar{}, ProviderCalls: reads, Acquisition: a})
+	}))
+	defer core.Close()
+	defer func() {
+		minuteRegistry.Lock()
+		for _, a := range minuteRegistry.acquisitions {
+			if strings.HasPrefix(a.binding, "|"+core.URL+"|") {
+				a.expire()
+			}
+		}
+		minuteRegistry.Unlock()
+	}()
+	d := &Deps{WebSessions: sessions, RustEngine: core.URL}
+	app.Get("/minutes", controlledMinute(d, func(c *fiber.Ctx) error {
+		ctx := minuteContext(c)
+		// Every browser round trip would otherwise rebuild a newer range and as_of.
+		planned := firstStart.AddDate(0, 0, int(now.Sub(firstStart)/(21*time.Second)))
+		key := chartCacheKey{Market: "kr", Axis: "J", Symbol: "005930", Timeframe: "1m"}
+		in := planChartRequest(ctx, key, planned.AddDate(0, 0, -2), planned, planned)
+		serveChartSeriesCached(ctx, d, in, planned)
+		return nil
+	}))
+	base := "/minutes?period=1m&request_id=public-request&request_generation=7&acquisition=first_page_v1&logical_consumer_id=browser-id"
+	path := base
+	for page := 1; page <= 4; page++ {
+		res := webDo(t, app, webRequest("GET", path, "", cookie), 200)
+		var body struct {
+			Acquisition chartAcquisition `json:"chart_acquisition"`
+		}
+		err := json.NewDecoder(res.Body).Decode(&body)
+		res.Body.Close()
+		a := body.Acquisition
+		if err != nil || a.Revision != page || a.Authority != authority || a.Continuation == nil || a.Deadline != now.UnixMilli()+20_000 {
+			t.Fatalf("page %d lost its envelope: %+v (decode error %v)", page, a, err)
+		}
+		path = base + "&continuation=" + *a.Continuation
+		if page < 4 {
+			*now = now.Add(21 * time.Second)
+		}
+	}
+	*now = now.Add(40 * time.Second)
+	webDo(t, app, webRequest("GET", path, "", cookie), 410).Body.Close()
+	checkWire(*previous.Control, 410)
+	checkWire(previous.DisplayAcquisition.AcquisitionControl, 410)
+	if reads != 4 || len(ids) != 8 {
+		t.Fatalf("got %d Core requests and %d wire IDs", reads, len(ids))
 	}
 }
 
