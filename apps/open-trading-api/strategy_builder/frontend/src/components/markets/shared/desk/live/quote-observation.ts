@@ -18,6 +18,11 @@ export function quoteFallbackAllowed(axis:DeskLiveAxis|null,proof:Pick<DeskLiveQ
  return proof.requestedAxisDate===date&&quoteFallbackWindowOpen(axis,now);
 }
 
+/** Korean venue axes have independent trade and observation histories. */
+export function quoteMatchesVenue(axis: DeskLiveAxis | null, quote: Pick<DeskLiveQuoteSnapshot, "axis">): boolean {
+ return axis !== "J" && axis !== "NX" && axis !== "UN" || quote.axis === axis;
+}
+
 export function quoteObservationTime(q:DeskLiveQuoteSnapshot):number {
  return q.quotedAt??((q.basisStart!=null||q.source==='daily_observation')?q.cacheObservedAt:null)??q.basisStart??0;
 }

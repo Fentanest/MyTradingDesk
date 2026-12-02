@@ -301,8 +301,9 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   let entries: WatchlistEntryLite[] = [];
   let watchlistError: string | undefined;
   try {
-    entries = await loadWatchlistEntries();
+    entries = await loadWatchlistEntries(ctx.signal);
   } catch (error) {
+    if (ctx.signal?.aborted) throw error;
     watchlistError = "구독 종목 목록 조회 실패 — 기존 목록 유지";
     void error;
   }
@@ -323,7 +324,8 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
     for (const quote of ls?.quotes ?? []) {
       // buildLsPriceData 는 LS feed_mode 를 그대로 축으로 쓴다 — 라벨 위조 없음.
       const built = buildLsPriceData(quote, ctx.session as SessionQuoteMarket);
-      if (built) { quotes.set(built.code, built.data); quoteFrames.set(built.code, quote); }
+      const expectedFeed = ctx.session === "J" ? "krx" : ctx.session === "NX" ? "nxt" : "unified";
+      if (built && quote.feed_mode === expectedFeed) { quotes.set(built.code, built.data); quoteFrames.set(built.code, quote); }
     }
   } catch (error) {
     if (ctx.signal?.aborted) throw error;
@@ -341,7 +343,9 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
       ...entry,
       price: quotes.get(entry.code)?.price ?? null,
       rate: quotes.get(entry.code)?.change_rate ?? null,
-      quoteFrame: quoteFrames.get(entry.code), quoteValidatedAt: quotes.has(entry.code) ? Date.now() : undefined,
+      quoteFrame: quoteFrames.get(entry.code),
+      quoteDisplayOnly: ctx.session === "J" && quoteFrames.has(entry.code) && krFrameAxis(quoteFrames.get(entry.code)!) !== "J",
+      quoteValidatedAt: quotes.has(entry.code) ? Date.now() : undefined,
     }));
     overlay.watchlistStatus = { state: entries.length ? "ready" : "empty" };
   } else {
@@ -1282,17 +1286,9 @@ async function fetchOrders(): Promise<DeskDomainPatch> {
  * ── 세션 축 (규칙 12) ──────────────────────────────────────────────────
  * 두 엔드포인트 모두 **활성 세션을 `market=` 으로 넘긴다.**
  *
- *   호가: 통합(UH1) 프레임은 가격 사다리 하나 위에 `krx_`/`nxt_`/`unt_` 세 계열을
- *         함께 싣는다. 게이트웨이가 요청 축 잔량만 골라 보내므로 J/NX/UN 탭이
- *         **추가 구독 없이** 각자 축 호가를 실시간으로 받는다.
- *   체결: `md:tick` 은 축 분해가 없는 단일 계열(배포 기본 `feed_mode=unified`)이다.
- *         요청 축과 버스 축이 다르면 게이트웨이가 틱을 흘리지 않고 `axis` 이벤트로
- *         사유만 알린다. 예전에는 통합 틱을 J/NX 탭에도 그대로 밀어 넣었고, 그게
- *         "다른 세션 값을 그 세션인 척" 보여주는 규칙 12 위반이었다.
- *
- * 축이 끊긴 탭은 다른 세션 값으로 채우지 않고 unavailable 사유를 표시한다.
- * 세 탭 모두 푸시를 받으려면 피드가 축별 TR 을 함께 구독해야 한다
- * (`LS_FEED_MARKET_MODE` — 운영 변경 사항이라 여기서 손대지 않는다).
+ *   호가: 게이트웨이가 요청 축의 호가만 전달한다.
+ *   체결: 게이트웨이가 요청한 거래소 축을 선택하고, KRX 정규창 판정을
+ *         프레임에 싣는다. 좌표가 없거나 축이 미지원이면 상태만 전달한다.
  *
  * 프레임의 축은 여전히 `feed_mode` 로 자기서술하며(`frameAxis`), 요청 세션으로
  * 라벨을 찍지 않는다. 소비자는 세션 집계(시/고/저/누적거래량)와 봉 거래량을
@@ -1306,8 +1302,11 @@ async function fetchOrders(): Promise<DeskDomainPatch> {
 export function krFrameAxis(frame: LsTickFrame): DeskLiveAxis | null {
   const feedMode = frame.feed_mode;
   if (feedMode === "krx") {
-    if (frame.krx_regular_window !== undefined) return frame.krx_regular_window ? "J" : null;
-    if (["krx_pre_offhours", "pre_offhours", "krx_post_offhours", "nxt_after", "nxt_pre"].includes(frame.session_code ?? "")) return null;
+    if (frame.krx_regular_window !== true || !krFrameInstant(frame)) return null;
+    if (frame.business_date !== undefined &&
+        (!/^\d{8}$|^\d{4}-\d{2}-\d{2}$/.test(frame.business_date) ||
+         frame.business_date.replaceAll("-", "") !== frame.date?.replaceAll("-", ""))) return null;
+    if (frame.market_cls_code !== undefined && !["2", "5"].includes(frame.market_cls_code)) return null;
     return "J";
   }
   if (feedMode === "nxt") return "NX";
@@ -1346,7 +1345,7 @@ function krFrameInstant(frame: LsTickFrame): { epochSeconds: number; tradingDate
 }
 
 export function krFrameTradeTs(frame: LsTickFrame): number | null {
-  return krFrameInstant(frame)?.epochSeconds ?? null;
+  return krFrameAxis(frame) ? krFrameInstant(frame)?.epochSeconds ?? null : null;
 }
 
 export function krFrameTradingDate(frame: LsTickFrame): string | null {

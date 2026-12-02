@@ -783,35 +783,47 @@ export async function getLsRealtimeOrderbook(
   );
 }
 
-/* ── 실시간 SSE 엔드포인트 URL ─────────────────────────────────────────────
- * 게이트웨이 SSE 는 `apiGet` 을 태울 수 없어(EventSource 가 직접 붙는다) URL 만
- * 여기서 만든다. 두 스트림 모두 `codes` 콤마 목록 하나가 계약의 전부이고,
- * **세션 파라미터가 없다** — LS 피드는 통합(feed_mode:"unified") 단일 채널이라
- * 요청 세션으로 축을 고를 수 없기 때문이다. 축은 프레임의 `feed_mode` 가
- * 자기서술하므로 소비자가 그 값으로만 판정해야 한다(규칙 12).
- *
- * URL 문자열을 각 소비자가 손으로 짜면 엔드포인트가 바뀔 때 누락이 생긴다 —
- * 실제로 체결(tape)·호가(OrderbookPanel)·연속시세(useContinuousTicker)가 각자
- * 같은 경로를 중복 작성하고 있었다. 신규 배선은 이 헬퍼만 쓴다.
- */
+export type RealtimeSubscriptionState =
+  | "subscribed_live" | "axis_pending" | "demand_overflow"
+  | "unsupported_venue" | "feed_disconnected" | "closed_session";
 
-/** 체결/시세 스트림(md:tick) — 기본 `message` 이벤트로 `LsRealtimeQuote` 프레임. */
+export type RealtimeDataState = "live" | "last_known" | "last_known_absent";
+
+export type RealtimeStreamState = {
+  subscription_state: RealtimeSubscriptionState;
+  data_state: RealtimeDataState;
+};
+
+export type RealtimeStreamStates = Partial<RealtimeStreamState> & {
+  states?: Record<string, RealtimeStreamState>;
+};
+
+export type DeskStreamDemand = {
+  tabId: string;
+  selectedCode: string;
+  sidebarCodes: readonly string[];
+};
+
+function addDeskStreamDemand(params: URLSearchParams, demand?: DeskStreamDemand) {
+  if (!demand) return;
+  params.set("tab_id", demand.tabId);
+  params.set("selected_code", demand.selectedCode);
+  params.set("sidebar_codes", demand.sidebarCodes.join(","));
+}
+
 export function realtimeQuoteStreamUrl(
   stockCodes: string[],
-  market?: SessionQuoteMarket,
+  market?: SessionQuoteMarket | "us",
+  demand?: DeskStreamDemand,
+  session?: string,
 ): string {
-  const params = new URLSearchParams();
-  params.set("codes", stockCodes.join(","));
-  // 축을 넘기면 게이트웨이가 버스 축과 다를 때 틱을 흘리지 않고 `axis` 이벤트로
-  // 사유만 알린다 — J 탭에 통합 틱이 새어 들어가지 않게 하는 계약(규칙 12).
+  const params = new URLSearchParams({ codes: stockCodes.join(",") });
   if (market) params.set("market", market);
+  if (session) params.set("session", session === "pre" ? "premarket" : session);
+  addDeskStreamDemand(params, demand);
   return buildApiUrl(`/api/markets/realtime/stream?${params.toString()}`);
 }
 
-/**
- * 호가 스트림(md:obtick + md:tick) — 네임드 이벤트 `orderbook`(10단계)과
- * `tick`(체결, 체결강도 포함)이 한 연결로 온다.
- */
 /**
  * LS 실시간 피드 자체의 건강 상태(`md:feed:status`).
  *
@@ -844,12 +856,14 @@ export function realtimeOrderbookStreamUrl(
   stockCodes: string[],
   market?: SessionQuoteMarket | "us",
   session?: string,
+  demand?: DeskStreamDemand,
 ): string {
   const params = new URLSearchParams();
   params.set("codes", stockCodes.join(","));
   // 호가는 축별로 걸러 오고, 체결(tick)은 버스 축과 같을 때만 온다.
   if (market) params.set("market", market);
   if (session) params.set("session", session === "pre" ? "premarket" : session);
+  addDeskStreamDemand(params, demand);
   return buildApiUrl(`/api/markets/realtime/orderbook-stream?${params.toString()}`);
 }
 

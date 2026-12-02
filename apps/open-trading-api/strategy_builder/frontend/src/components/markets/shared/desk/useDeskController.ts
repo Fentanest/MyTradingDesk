@@ -46,12 +46,24 @@ import type {
 import { deskOrderEventPrice } from "./live/order-event-price";
 import { usCurrentQuoteAxis, usQuoteSampleCurrent } from "./live/us-watchlist";
 import { revalueDeskPortfolio } from "./live/account-live";
-import {quoteFallbackWindowOpen} from "./live/quote-observation";
-import { chooseDisplayedQuote,chartQuoteObservation,displayedQuoteSourceLabel,quoteLabelWithLookupError,quoteLookupNotice } from "./live/quote-display-time";
+import {quoteFallbackWindowOpen, quoteMatchesVenue} from "./live/quote-observation";
+import { chooseDisplayedQuote,polledQuoteObservation,chartQuoteObservation,displayedQuoteSourceLabel,quoteLabelWithLookupError,quoteLookupNotice } from "./live/quote-display-time";
 import { intradayQuoteBasis } from "./live/today-intraday";
 import { deskSummary } from "./desk-summary";
 import { outsideNames } from "./outside-names";
+import type { DeskRealtimeState, DeskWatchlistInstrument } from "./live/types";
+import { ladderSpread } from "./live/orderbook";
 import { deskLiveAdapterFor } from "./live/registry";
+
+export function chooseDeskDisplayedQuote(...[live, item, market, axis, pollMs, chart, now]: Parameters<typeof chooseDisplayedQuote>) {
+  if (!axis || market === "us") return chooseDisplayedQuote(live, item, market, axis, pollMs, chart, now);
+  const polled = polledQuoteObservation(item, market);
+  return chooseDisplayedQuote(
+    live && quoteMatchesVenue(axis, live) ? live : null,
+    polled && quoteMatchesVenue(axis, polled) ? item : undefined,
+    market, axis, pollMs, chart && quoteMatchesVenue(axis, chart) ? chart : null, now,
+  );
+}
 
 /** `useDeskLiveData`의 미구현 도메인 사유 식별 조각. */
 const MISSING_DOMAIN_MARK = "이 시장은 지원하지 않습니다";
@@ -246,8 +258,11 @@ export function useDeskController(
   });
 
   const slot = useCallback(
-    (domain: DeskLiveDomain): DeskSlotStatus => toSlotStatus(status[domain]),
-    [status],
+    (domain: DeskLiveDomain): DeskSlotStatus & { realtimeState?: DeskRealtimeState } => {
+      const slot = toSlotStatus(status[domain]);
+      return domain === "orderbook" && live.bookState ? { ...slot, realtimeState: live.bookState } : slot;
+    },
+    [status, live.bookState],
   );
   const activeSession = presentation.sessions.find((item) => item.id === session);
   const officialPeriod = ["D", "W", "M", "Y"].includes(timeframe);
@@ -269,17 +284,20 @@ export function useDeskController(
   const displayQuotes=useMemo(()=>{
     const axis=rules.quoteAxisContext(session,authority).axis;
     return Object.fromEntries((polledWatchlist??[]).filter(item => !item.symbolUnconfirmed).map(item=>{
-      const base=chooseDisplayedQuote(live.displayByCode?.[item.code]??live.byCode[item.code],item,presentation.id,axis,adapter.intervals.candles??0,live.byCode[item.code]);
+      const base=chooseDeskDisplayedQuote(live.displayByCode?.[item.code]??live.byCode[item.code],item,presentation.id,axis,adapter.intervals.candles??0,live.byCode[item.code]);
       const chart=item.code===selected?chartQuoteObservation(overlay,timeframe,item.code,axis,base,presentation.id):null;
-      return [item.code,chooseDisplayedQuote(base,undefined,presentation.id,axis,adapter.intervals.candles??0,chart)];
+      return [item.code,chooseDeskDisplayedQuote(base,undefined,presentation.id,axis,adapter.intervals.candles??0,chart)];
     }));
   },[polledWatchlist,live.byCode,live.displayByCode,overlay.candles,overlay.officialCandles,overlay.candleAuthority,overlay.candleAxis,timeframe,selected,rules,session,authority,presentation.id,adapter.intervals.candles,displayWindow]);
   const listedSelectionUnconfirmed = polledWatchlist?.some(item => item.code === selected && item.symbolUnconfirmed);
   const closePending = live.pendingCloseCodes?.includes(selected);
-  const displayedSelected = listedSelectionUnconfirmed || closePending ? undefined : displayQuotes[selected] ?? live.displayByCode?.[selected] ?? live.selected;
-  const watchlist = useMemo<DeskInstrument[] | undefined>(() => {
+  const selectedObservation = displayQuotes[selected] ?? live.displayByCode?.[selected] ?? live.selected;
+  const displayedSelected = !listedSelectionUnconfirmed && !closePending && selectedObservation &&
+    quoteMatchesVenue(displayAxis, selectedObservation) ? selectedObservation : undefined;
+  const watchlist = useMemo<DeskWatchlistInstrument[] | undefined>(() => {
     if (!polledWatchlist) return polledWatchlist;
-    return polledWatchlist.map(item => {
+    return polledWatchlist.map(row => {
+      const item = { ...row, realtimeState: live.quoteStates?.[row.code] };
       if (item.symbolUnconfirmed) return { ...item, price: null, rate: null, spark: undefined, quoteLabel: undefined, sparkLabel: undefined };
       if (live.pendingCloseCodes?.includes(item.code)) return { ...item, price: null, rate: null, quoteLabel: REGULAR_CLOSE_PENDING_LABEL };
       if (!feedEnabled) return { ...item, quoteLabel: displayedQuoteSourceLabel(null, item, presentation.id, rules.quoteAxisContext(session, authority).axis) ?? undefined };
@@ -311,6 +329,7 @@ export function useDeskController(
   }, [
     feedEnabled,
     polledWatchlist,
+    live.quoteStates,
     live.pendingCloseCodes,
     quoteStreamFresh,
     live.byCode,
@@ -461,7 +480,7 @@ export function useDeskController(
   const usCurrent = !rules.requiresSessionAuthority || authority?.state === "open";
   const freshBook = usCurrent && bookStreamFresh ? live.book : null;
   const [bookEvidence, setBookEvidence] = useState<OrderbookEvidence | null>(null);
-  const { asks: askLevels, bids: bidLevels, meta: baseOrderbookMeta, evidence: nextBookEvidence } = mergeDeskOrderbook(live.book, overlay, {
+  const { asks: liveAsks, bids: liveBids, meta: liveBookMeta, evidence: nextBookEvidence } = mergeDeskOrderbook(live.book, overlay, {
         connected: bookStreamFresh,
         pipeAlive: bookPipeAlive, hasFrame: live.bookFrameSeen,
         scopeKey: orderbookScope(presentation.id,session,selected),
@@ -471,6 +490,17 @@ export function useDeskController(
           ? session : undefined,
       }, bookEvidence);
   useEffect(() => { if (nextBookEvidence !== bookEvidence) setBookEvidence(nextBookEvidence); }, [nextBookEvidence, bookEvidence]);
+
+  const initialBook = !liveBookMeta && live.bookSnapshot?.scopeKey === orderbookScope(presentation.id, session, selected)
+    ? live.bookSnapshot : undefined;
+  const askLevels = liveAsks ?? initialBook?.asks;
+  const bidLevels = liveBids ?? initialBook?.bids;
+  const baseOrderbookMeta: DeskOrderbookMeta | undefined = liveBookMeta ?? (initialBook ? {
+    origin: "live", connected: false, displayOnly: true, orderEntryOnly: false,
+    syncedAt: initialBook.quotedLabel ?? "호가 시각 없음", source: "feed_snapshot",
+    tradeStrength: null, tradeStrengthStatus: "idle", orderbookStrength: null,
+    expectedPrice: null, expectedVolume: null, spread: ladderSpread(initialBook.asks, initialBook.bids),
+  } : undefined);
 
   const auctionMeta = presentation.id === "kr" ? auctionPresentation(overlay.auction, selected, session) : null;
   // 예상체결은 호가와 독립적으로 도착한다. 호가 원천이 없을 때 메타를

@@ -22,6 +22,7 @@ import type { TapeNote } from "./live/recent-trades";
  */
 
 import { memo, useEffect, useMemo, useRef, useState } from "react";
+import type { DeskRealtimeState, DeskWatchlistInstrument } from "./live/types";
 import { WATCHLIST_SYMBOL_UNCONFIRMED } from "@/lib/watchlist-normalize";
 import { searchDeskSymbols, type DeskSymbol } from "@/lib/api/desk-symbols";
 import { outsideNames } from "./outside-names";
@@ -173,6 +174,18 @@ export function DeskSparkline({
  * 60행을 포함한 ~20개 패널 JSX 전체 재조정으로 번진다(CLAUDE.md 규칙 14 —
  * 훅을 쪼개는 대신 **리렌더를 격리**한다).
  */
+function RealtimeStateBadges({ state }: { state?: DeskRealtimeState }) {
+  if (!state) return null;
+  const subscription = {
+    subscribed_live: null, axis_pending: "구독 대기", demand_overflow: "한도 초과",
+    unsupported_venue: "거래소 미지원", feed_disconnected: "연결 끊김", closed_session: "장 마감",
+  }[state.subscription_state];
+  return <span data-subscription-state={state.subscription_state} data-data-state={state.data_state}>
+    {subscription && <span className="ds-badge ds-badge--muted">{subscription}</span>}
+    {state.tradeUnconfirmed && <span className="ds-badge ds-badge--muted">체결 불완전</span>}
+  </span>;
+}
+
 function DeskWatchlistSidebarImpl({
   presentation, items, selected, selectedExchange, onSelect, icon,
   filterVisible = false, filter = "", onFilterChange,
@@ -180,7 +193,7 @@ function DeskWatchlistSidebarImpl({
 }: {
   presentation: MarketPresentation;
   /** 구독 목록이 아직 없으면 `undefined` — **목업 목록으로 채우지 않는다.** */
-  items?: DeskInstrument[];
+  items?: DeskWatchlistInstrument[];
   selected: string;
   selectedExchange?: string | null;
   onSelect: (code: string, exchange?: string) => void;
@@ -332,6 +345,7 @@ function DeskWatchlistSidebarImpl({
           key={`${w.exchange ?? ""}|${w.code}`}
           data-desk-symbol={w.code}
           data-desk-exchange={w.exchange}
+          data-desk-list-source={w.source}
           disabled={w.symbolUnconfirmed}
           onClick={() => onSelect(w.code, w.exchange)}
           className={`ds-nav-row ${w.code === selected && (!selectedExchange || w.exchange === selectedExchange) ? "ds-nav-row--active" : ""}`}
@@ -356,6 +370,7 @@ function DeskWatchlistSidebarImpl({
             {w.name}
             {/* 활성 VI 식별 — 해당 코드에 VI 가 없으면 자기침묵(null)이라
                 평시 행 레이아웃에 아무 영향이 없다. 표시 전용. */}
+            {w.botTier && <span className="ds-badge ds-badge--muted ml-1">{w.botTier === "live" ? "실전봇" : "모의봇"}</span>}
             {!w.symbolUnconfirmed && <VIBadge vi={viByCode?.get(w.code)} className="ml-1 align-middle" />}
           </span>
           {w.symbolUnconfirmed ? (
@@ -383,6 +398,7 @@ function DeskWatchlistSidebarImpl({
           </span>
           <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)", minHeight: "2.8em" }}>
             {w.quoteLabel && !/^(일봉|정규장) 종가/.test(w.quoteLabel) ? w.quoteLabel : null}
+            <RealtimeStateBadges state={w.realtimeState} />
             {w.sparkLabel ? <span style={{display:"block"}}>{w.sparkLabel}</span> : null}
           </span>
           </>}
@@ -545,7 +561,7 @@ function DeskOrderBookImpl({
   retainedBookAfterFailure?: boolean;
   /** 실제 카드처럼 가격을 눌러 주문 가격으로 넣을 수 있다 */
   onSelectPrice?: (price: number) => void;
-  status?: DeskSlotStatus;
+  status?: DeskSlotStatus & { realtimeState?: DeskRealtimeState };
 }) {
   // 막대 기준은 표시된 20행의 최대 잔량이다(`ladderPeakQty` 주석 참고).
   const peakQty = ladderPeakQty(asks ?? [], bids ?? []);
@@ -586,6 +602,7 @@ function DeskOrderBookImpl({
               {meta.dataState === "live" || meta.connected && !meta.displayOnly ? "실시간" : meta.dataState === "stalled" ? "호가 수신 멎음 · 보조 조회" : "보조 조회 · 마지막 호가"}
             </span>
           )}
+          <RealtimeStateBadges state={status.realtimeState} />
           {meta?.closingBook && (retainedBookAfterFailure || meta.queryFailed) && (
             <span style={ORDERBOOK_BADGE_FIT} className="ds-badge ds-badge--muted">{closingBookLabel} · {meta.syncedAt}</span>
           )}

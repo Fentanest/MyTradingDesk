@@ -43,16 +43,21 @@ import { planChartRequest } from "./chart-request";
  * postponed server midnight when a response crossed the date boundary.
  */
 
-import { clearSharedExecutionReads } from "@/lib/api/client";
+import { clearSharedExecutionReads, getStoredUserId, getStoredTradeMode } from "@/lib/api/client";
 
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
+import { getWatchBotJob, listWatchBotJobs } from "@/lib/api/watch-bot";
+import { getServerWebSessionView, getWebSessionView, subscribeWebSession, webSessionChain, webSessionGeneration } from "@/lib/api/web-session";
+import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
+import { normalizeOverseasExchangeCode } from "@/lib/overseas-stocks";
 import { newDeskEntry, deskEntryReady, settleDeskEntry, acceptDeskEntryDisplay, type DeskEntryState, type DeskEntryDisplay } from "./entry-load";
 import { getDeskHistorySeries } from "@/lib/api/desk-history";
 import { TodayResponseFence, resetTodayIntraday, lastRecordedIntradayPatch, retainLastIntraday } from "./today-intraday";
@@ -63,8 +68,9 @@ import {
   MINUTE_CANDLES_DEEP_LIMIT,
   fetchRealtimeFeedStatus,
   type RealtimeFeedStatus,
+  type DeskStreamDemand,
 } from "@/lib/api/market";
-import type { DeskOrder, DeskTrade, MarketId } from "../types";
+import type { DeskInstrument, DeskOrder, DeskTrade, MarketId } from "../types";
 import { deskLiveAdapterFor } from "./registry";
 import { resetDomainsForSessionChange } from "./session-overlay";
 import { acceptsApiGeneration, chartRunDecision, formingRenewEligible, responseStillCurrent, usChartCheckIntervalMs } from "./chart-check";
@@ -76,7 +82,7 @@ import {
 } from "./session-forming";
 import { deskPortfolioQuoteCodes } from "./account-live";
 import { deriveOrderbookStrength, ladderSpread } from "./orderbook";
-import { createTapeReducer } from "./stream";
+import { createTapeReducer, sameRealtimeState } from "./stream";
 import { TAPE_SEED_FAILED, enterTapeContext, tapeNoteOf, tapeSeedNote, withTapeNote, type TapeNote, type TapeNotes } from "./recent-trades";
 import { quoteLookupErrorFor, useQuoteOnlyStream } from "./useQuoteOnlyStream";
 import { loadDeskRelativeStrength, mergeDeskRelativeStrength } from "./relative-strength-source";
@@ -108,6 +114,8 @@ import {
   type DeskLiveSnapshot,
   type DeskLiveStatus,
   type DeskLiveTick,
+  type DeskRealtimeState,
+  type DeskWatchlistInstrument,
   type DeskIntradayHistoryResult,
   type DeskOrderNotice,
   type DeskTickSource,
@@ -256,6 +264,8 @@ type LiveState = {
   sparkTimesByCode: Record<string, number[]>;
   sparkBasisByCode?: Record<string, SparkBasis>;
   book: DeskLiveBookSnapshot | null;
+  bookState?: DeskRealtimeState;
+  bookSnapshot?: DeskLiveBookFrame;
   tape: DeskTrade[] | null;
   /** 문맥 키(거래소:종목:축)별 마지막 초기 목록 안내. 화면은 현재 키의 안내를 렌더 시점에 고른다. */
   tapeNotes: TapeNotes;
@@ -407,6 +417,66 @@ export function mergeOrderNotice(rows: DeskOrder[], notice: DeskOrderNotice): De
   ];
 }
 
+function sameBook(previous: DeskLiveBookSnapshot | DeskLiveBookFrame | null | undefined, next: DeskLiveBookSnapshot | DeskLiveBookFrame): boolean {
+  if (!previous || previous.scopeKey !== next.scopeKey || previous.clockKey !== next.clockKey ||
+      previous.totalAsk !== next.totalAsk || previous.totalBid !== next.totalBid) return false;
+  return (["asks", "bids"] as const).every(side => previous[side].length === next[side].length &&
+    previous[side].every((level, i) => level.px === next[side][i].px && level.qty === next[side][i].qty));
+}
+
+const deskWatchBotScope = () => JSON.stringify([webSessionGeneration(), getStoredUserId(), getStoredTradeMode()]);
+
+export async function loadDeskWatchBotRows(market: MarketId, signal: AbortSignal): Promise<DeskWatchlistInstrument[]> {
+  const chain = webSessionChain();
+  const scope = deskWatchBotScope();
+  const check = () => {
+    chain.check();
+    signal.throwIfAborted();
+    if (scope !== deskWatchBotScope()) throw new DOMException("조회 범위가 변경되었습니다", "AbortError");
+  };
+  const tiers = await Promise.all((["live-order", "dry-run"] as const).map(async workspace => {
+    const summaries = await listWatchBotJobs(workspace).catch(() => []);
+    check();
+    const details = await Promise.all(summaries.filter(job => job.enabled).map(job =>
+      getWatchBotJob(workspace, job.id).catch(() => null)));
+    check();
+    return details.flatMap(job => {
+      if (!job?.config.enabled) return [];
+      const botTier = workspace === "live-order" && !job.config.dry_run ? "live" : "dry";
+      return job.config.stocks.flatMap((stock): DeskWatchlistInstrument[] => {
+        const overseas = normalizeOverseasExchangeCode(stock.exchange) ?? normalizeOverseasExchangeCode(stock.exchange_name);
+        const domestic = overseas ? "" : normalizeDomesticStockCode(stock.code);
+        const code = market === "kr" ? domestic : overseas ? stock.code.trim().toUpperCase() : "";
+        if (!code || code.startsWith("@")) return [];
+        return [{
+          code, name: stock.name || code, exchange: overseas ?? stock.exchange,
+          price: null, rate: null, source: "watch_bot", botTier, quoteDisplayOnly: true,
+        }];
+      });
+    });
+  }));
+  check();
+  return tiers.flat();
+}
+
+export function mergeDeskWatchlist(
+  market: MarketId, manual: DeskInstrument[] | undefined, bots: readonly DeskWatchlistInstrument[],
+): DeskWatchlistInstrument[] | undefined {
+  if (!manual && bots.length === 0) return undefined;
+  const key = (row: DeskInstrument) => market === "kr" ? row.code : `${row.exchange ?? ""}:${row.code}`;
+  const rows = new Map<string, DeskWatchlistInstrument>();
+  for (const row of manual ?? []) rows.set(key(row), { ...row, source: "watchlist" });
+  for (const bot of bots) {
+    const id = key(bot);
+    const current = rows.get(id);
+    const botTier = current?.botTier === "live" ? "live" : bot.botTier;
+    rows.set(id, current && current.source !== "watch_bot"
+      ? { ...current, source: "both", botTier }
+      : { ...bot, botTier });
+  }
+  return [...rows.values()];
+}
+
 export function useDeskLiveData({
   market,
   code,
@@ -451,7 +521,36 @@ export function useDeskLiveData({
     getServerPageVisibleSnapshot,
   );
 
+  const webSession = useSyncExternalStore(subscribeWebSession, getWebSessionView, getServerWebSessionView);
+  const botScope = JSON.stringify([market, deskWatchBotScope(), mode, realtimeUserId, executionBroker, webSession.state]);
+  const [botList, setBotList] = useState<{ scope: string; rows: DeskWatchlistInstrument[] }>();
+  useLayoutEffect(() => {
+    if (!enabled || !hydrated || webSession.state !== "authenticated") return;
+    const controller = new AbortController();
+    let pending = false;
+    const read = async () => {
+      if (pending || document.hidden) return;
+      pending = true;
+      try {
+        const rows = await loadDeskWatchBotRows(market, controller.signal);
+        if (controller.signal.aborted) return;
+        setBotList(previous => previous?.scope === botScope && JSON.stringify(previous.rows) === JSON.stringify(rows)
+          ? previous : { scope: botScope, rows });
+      } catch (error) {
+        if (!controller.signal.aborted && !(error instanceof Error && error.name === "AbortError"))
+          setBotList({ scope: botScope, rows: [] });
+      } finally {
+        pending = false;
+      }
+    };
+    void read();
+    const timer = window.setInterval(read, 30_000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [botScope, enabled, hydrated, market, webSession.state]);
+
   const [overlay, setOverlay] = useState<DeskLiveOverlay>({});
+  const watchlist = useMemo(() => mergeDeskWatchlist(market, overlay.watchlist,
+    botList?.scope === botScope ? botList.rows : []), [market, overlay.watchlist, botList, botScope]);
   const auctionRevision = useRef(0);
   /** N15-R3-2: bumps when the server F lifetime ends so D asks for a new snapshot. */
   const [candleRefreshTick, setCandleRefreshTick] = useState(0);
@@ -1384,29 +1483,34 @@ export function useDeskLiveData({
     [adapter, code],
   );
   const streamCodesKey = useMemo(() => {
-    const watchlist = overlay.watchlist ?? [];
+    const rows = watchlist ?? [];
     return deskPortfolioQuoteCodes(
-      watchlist.filter(item => !item.symbolUnconfirmed),
+      rows.filter(item => !item.symbolUnconfirmed),
       overlay.holdings ?? [],
-      watchlist.some(item => item.code === selectedCode && item.symbolUnconfirmed) ? "" : selectedCode,
+      rows.some(item => item.code === selectedCode && item.symbolUnconfirmed) ? "" : selectedCode,
     ).join(",");
-  }, [overlay.watchlist, overlay.holdings, selectedCode]);
+  }, [watchlist, overlay.holdings, selectedCode]);
+  const sidebarCodesKey = Array.from(new Set((watchlist ?? []).filter(row => !row.symbolUnconfirmed).map(row => row.code))).sort().join(",");
+  const [tabId] = useState(() => typeof window === "undefined" ? "" : Array.from(crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, "0")).join(""));
+  // Each stream owns one lease. Sharing a key would let the later connection
+  // replace the other stream's lease and its channel-specific demand.
+  const quoteDemand = useMemo<DeskStreamDemand>(() => ({
+    tabId: `${tabId}-trade`, selectedCode, sidebarCodes: sidebarCodesKey.split(",").filter(Boolean),
+  }), [tabId, selectedCode, sidebarCodesKey]);
+  const bookDemand = useMemo(() => ({ ...quoteDemand, tabId: `${tabId}-book` }), [quoteDemand, tabId]);
 
-  // 선택 종목·세션은 **ref 로** 읽는다. 콜백 identity 를 종목에 묶으면 종목을
-  // 바꿀 때마다 SSE 가 끊겼다 붙어(위 주석의 "재연결 없음"이 무너진다) 그 사이
-  // 프레임이 통째로 유실된다.
+  // 선택 종목·축은 연결의 리스 문맥이다. 배치 콜백은 최신 선택을 ref로 읽는다.
   const streamContextKey = `${exchange ?? ""}:${selectedCode}:${session}`;
   const selectedCodeRef = useRef(selectedCode);
   const streamContextRef = useRef(streamContextKey);
-  useEffect(() => {
+  useLayoutEffect(() => {
     selectedCodeRef.current = selectedCode;
     streamContextRef.current = streamContextKey;
   }, [selectedCode, streamContextKey]);
 
   // 테이프 리듀서는 문맥(종목·세션)에 묶인 누적 상태다 — 문맥이 바뀌면 통째로
   // 새로 만든다. 안 그러면 업틱/다운틱 방향이 이전 종목 가격 기준으로 남고,
-  // 이전 세션 체결 행이 새 탭에 섞인다(규칙 12). 연결을 끊지 않고 리듀서만
-  // 갈아 끼우는 게 이 구조의 요점이다.
+  // 이전 세션 체결 행이 새 탭에 섞인다(규칙 12).
   const [tapeStore] = useState(() => ({ key: "", seededKey: "", reducer: createTapeReducer() }));
 
 
@@ -1502,8 +1606,8 @@ export function useDeskLiveData({
     }));
   }, []);
 
-  // 데스크와 포트폴리오가 같은 quote-only owner를 쓴다. 종목 전환은 정렬된
-  // codesKey가 실제로 바뀔 때만, 세션 전환은 축이 바뀌므로 반드시 재연결한다.
+  // 데스크와 포트폴리오가 같은 quote-only owner를 쓴다. 데스크는 선택/축과
+  // 사이드바 수요가 바뀔 때 리스 연결을 갱신한다.
   // 프레임 자기서술 축 검사는 공용 store에서 먼저 끝나며, 이 콜백은 같은 축의
   // 프레임만 받아 테이프/차트 틱/status를 갱신한다.
   const quoteStream = useQuoteOnlyStream({
@@ -1511,6 +1615,7 @@ export function useDeskLiveData({
     session,
     codes: streamCodesKey.split(",").filter(Boolean),
     selectedCode,
+    deskDemand: quoteDemand,
     timeframe,
     usAuthority: rules.requiresSessionAuthority ? usAuthority : undefined,
     enabled: streamReady,
@@ -1675,9 +1780,7 @@ export function useDeskLiveData({
   // ── 호가 스트림(SSE) ──────────────────────────────────────────────────
   // 연결은 **선택 종목 1개**. 이 연결의 체결(tick) 이벤트에서는 체결강도만
   // 취한다 — 가격 권위는 위 시세 스트림 하나로 고정한다(kr.ts 주석 참고).
-  const bookContextRef = useRef(makeCtx);
-  useEffect(() => { bookContextRef.current = makeCtx; }, [makeCtx]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!streamReady || !adapter.openOrderbookStream) return;
     receivedBookRef.current = null;
     setLiveState(prev => !prev.bookReceivedOnConnection ? prev : { ...prev, bookFrameAt: 0, bookReceivedOnConnection: false });
@@ -1692,22 +1795,24 @@ export function useDeskLiveData({
       gapTimer = window.setTimeout(() => { gapTimer = null; orderbookPollRef.current?.(); }, Math.max(0,book.receivedAt+ORDERBOOK_STREAM_FRESHNESS_MS-performance.now()));
     };
     const close = adapter.openOrderbookStream(
-      bookContextRef.current(),
+      { ...makeCtx(), session, deskDemand: bookDemand },
       (book, tradeStrength, syncedAt) => {
         const now = Date.now();
         touch(book);
         const native = snapshot(book,tradeStrength,syncedAt);
         if (!receivedBookRef.current || receivedBookRef.current.receivedAt <= native.receivedAt) receivedBookRef.current = native;
-        setLiveState(prev => ({ ...prev, book: native, bookFrameAt: now, bookReceivedOnConnection: true }));
+        setLiveState(prev => prev.bookReceivedOnConnection && sameBook(prev.book, native) &&
+          prev.book?.tradeStrength === native.tradeStrength ? prev
+          : { ...prev, book: native, bookFrameAt: now, bookReceivedOnConnection: true });
         // 사다리·강도는 위 `live.book` 하나로 끝났다(소비자가 5Hz 로 읽는다).
         // 여기서는 status 칩만 1Hz 로 갱신한다 — overlay 미러는 두지 않는다.
         // 예상체결은 별도 auction 이벤트/상태가 소유한다.
         if (now - statusThrottleRef.current.bookAt >= STATUS_THROTTLE_MS) {
           statusThrottleRef.current.bookAt = now;
-          setStatus((prev) => ({
-            ...prev,
-            orderbook: { origin: "live", syncedAt, error: undefined },
-          }));
+          setStatus((prev) => prev.orderbook.origin === "live" && prev.orderbook.syncedAt === syncedAt &&
+            prev.orderbook.error === undefined ? prev : {
+              ...prev, orderbook: { origin: "live", syncedAt },
+            });
         }
       },
       (error) => {
@@ -1732,12 +1837,14 @@ export function useDeskLiveData({
         receivedBookRef.current = native; touch(book);
         if (first) setLiveState(prev => ({ ...prev, book: native, bookFrameAt: Date.now(), bookReceivedOnConnection: true }));
       },
+      (bookState) => setLiveState(prev => sameRealtimeState(prev.bookState, bookState) ? prev : { ...prev, bookState }),
+      (bookSnapshot) => setLiveState(prev => sameBook(prev.bookSnapshot, bookSnapshot) ? prev : { ...prev, bookSnapshot }),
     );
     return () => {
       close();
       if (gapTimer != null) window.clearTimeout(gapTimer);
     };
-  }, [streamReady, session, adapter, selectedCode]);
+  }, [streamReady, session, adapter, makeCtx, bookDemand]);
 
   // 체결 목록 초기값 — 종목·세션 문맥에 들어올 때 **한 번만** 증권사의 최근 체결을 읽어
   // 테이프 리듀서에 seed 한다(주기 조회 아님, 탭 가시성 복귀로 다시 읽지 않는다).
@@ -2089,6 +2196,7 @@ export function useDeskLiveData({
       // 현재 문맥 키의 안내를 렌더 시점에 고른다 — 문맥이 바뀐 첫 렌더에도 이전 문맥 안내가 보이거나 비지 않는다.
       tapeNote: tapeNoteOf(liveState.tapeNotes, streamContextKey),
       byCode: quoteStream.byCode,
+      quoteStates: quoteStream.states,
       displayByCode: quoteStream.displayByCode,
       // 선택 종목 조회는 훅이 대신 한다 — 소비자가 어댑터 코드 정규화 규칙을
       // 알 필요가 없다(`normalizeCode` 는 어댑터 사정이다).
@@ -2111,6 +2219,7 @@ export function useDeskLiveData({
       liveState,
       streamContextKey,
       quoteStream.byCode,
+      quoteStream.states,
       quoteStream.displayByCode,
       quoteStream.error,
       quoteStream.errorCodes,
@@ -2125,8 +2234,9 @@ export function useDeskLiveData({
     ],
   );
 
-  const displayedOverlay = useMemo(() => market === "kr" && !flowReady
-    ? { ...overlay, flow: undefined, peers: undefined } : overlay, [market, flowReady, overlay]);
+  const displayedOverlay = useMemo(() => ({
+    ...overlay, watchlist, ...(market === "kr" && !flowReady ? { flow: undefined, peers: undefined } : {}),
+  }), [market, flowReady, overlay, watchlist]);
   const displayedStatus = useMemo<DeskLiveStatus>(() => market === "kr" && !flowReady
     ? { ...status, flow: { origin: "sample", idle: true } } : status, [market, flowReady, status]);
   return {
