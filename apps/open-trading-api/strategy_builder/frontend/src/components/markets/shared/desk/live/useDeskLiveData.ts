@@ -1041,11 +1041,41 @@ export function useDeskLiveData({
           }).catch(() => { /* The adapter returns an empty indication on lookup failure. */ });
         }
         try {
-          let patch = await withDeskRequestTimeout(controller.signal, async signal => {
-            const read = async () => {
-              if (domain === "candles" && context.minuteStartedAt != null && !context.chartValidation) {
-                context.minuteAcquisition = createMinuteAcquisition(signal, context.minuteStartedAt, generation);
+          const minuteStartedAt = domain === "candles" && !context.chartValidation ? context.minuteStartedAt : undefined;
+          const pageCurrent = (signal: AbortSignal) => {
+            const current = makeCtx();
+            return scopeCurrent() && !signal.aborted && responseStillCurrent(
+              {code:context.code,session:responseSession(context),generation},
+              {code:current.code,session:responseSession(current),generation:requestGeneration}, cancelled);
+          };
+          const discardMinute = (): DeskDomainPatch => {
+            context.minuteAcquisition?.cancel();
+            return {overlay:{}, retainOverlay:true};
+          };
+          const read = async () => {
+            if (minuteStartedAt != null) {
+              context.minuteAcquisition = createMinuteAcquisition(controller.signal, minuteStartedAt, generation);
+              let currentPatch = await withDeskRequestTimeout(controller.signal, signal => fetcher({...context, signal}),
+                Math.max(0, DESK_HTTP_TIMEOUT_MS - (performance.now() - minuteStartedAt)));
+              let pages = 1;
+              while (currentPatch.overlay.candleAuthority?.acquisition?.state === "partial") {
+                if (!pageCurrent(controller.signal)) return discardMinute();
+                const hasRows = !!currentPatch.overlay.candles?.length;
+                partialApplied = partialApplied || hasRows;
+                if (hasRows) apply(domain, chartFailure
+                  ? { ...currentPatch, partialNote: errorMessage(chartFailure, "조회 실패") } : currentPatch);
+                if (pages === 128) throw new Error("과거 봉 조회 쪽수 한도 초과");
+                currentPatch = await withDeskRequestTimeout(controller.signal, async signal => {
+                  // Give React a paint before each continuation, including empty partials.
+                  await new Promise<void>(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())));
+                  if (!pageCurrent(signal)) return discardMinute();
+                  return fetcher({...context, signal});
+                }, DESK_HTTP_TIMEOUT_MS);
+                pages++;
               }
+              return currentPatch;
+            }
+            return withDeskRequestTimeout(controller.signal, async signal => {
               let initial = await fetcher({...context, signal});
               if (domain === "intraday") initial = lastRecordedIntradayPatch(initial,[],adapter.rules.timeZone);
               if (domain === "intraday" && !initial.overlay.intraday?.points?.length && adapter.fetchSparkSeed) {
@@ -1056,25 +1086,10 @@ export function useDeskLiveData({
                   return lastRecordedIntradayPatch(initial,rows.officialCandles,adapter.rules.timeZone);
                 }
               }
-              if (initial.overlay.candleAuthority?.acquisition?.state !== "partial") return initial;
-              const current = makeCtx();
-              if (!scopeCurrent() || signal.aborted || !responseStillCurrent(
-                {code:context.code,session:responseSession(context),generation},
-                {code:current.code,session:responseSession(current),generation:requestGeneration}, cancelled)) {
-                context.minuteAcquisition?.cancel(); return {overlay:{}, retainOverlay:true};
-              }
-              partialApplied = !!initial.overlay.candles?.length;
-              if (partialApplied) apply(domain, chartFailure
-                ? { ...initial, partialNote: errorMessage(chartFailure, "조회 실패") } : initial);
-              // Let the received rows paint before starting the remaining pages (also for empty/N-minute partials).
-              await new Promise<void>(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())));
-              if (!scopeCurrent() || signal.aborted) { context.minuteAcquisition?.cancel(); return {overlay:{}, retainOverlay:true}; }
-              return fetcher({...context, signal});
-            };
-            return domain === "candles" && context.minuteSource ? context.minuteSource.trackMain(context, read) : read();
-          }, domain === "candles" && context.minuteStartedAt != null && !context.chartValidation
-            ? Math.max(0, DESK_HTTP_TIMEOUT_MS - (performance.now() - context.minuteStartedAt))
-            : deskDomainTimeoutMs(adapter.market, domain));
+              return initial;
+            }, deskDomainTimeoutMs(adapter.market, domain));
+          };
+          let patch = await (domain === "candles" && context.minuteSource ? context.minuteSource.trackMain(context, read) : read());
           if (domain === "orderbook" && patch.overlay.orderbookMeta) {
             const meta = patch.overlay.orderbookMeta;
             const native = receivedBookRef.current;
@@ -1107,7 +1122,8 @@ export function useDeskLiveData({
             }, todayFence.delay(performance.now()));
           }
           clearBackfill();
-          const failedChart = domain === "candles" && (patch.overlay.candleAuthority?.acquisition?.state === "failed" ||
+          const acquisition = patch.overlay.candleAuthority?.acquisition;
+          const failedChart = domain === "candles" && (acquisition?.state === "failed" || acquisition?.state === "expired" ||
             patch.overlay.candleAuthority?.providerErrorClass === "query_failed");
           if (failedChart && patch.overlay.candleAuthority?.providerFailureReason?.startsWith("일부만 받음")) {
             partialFailureNotice ??= patch.overlay.candleAuthority.providerFailureReason;
@@ -1117,6 +1133,12 @@ export function useDeskLiveData({
             chartFailure = new Error(notice);
           }
           if (failedChart) chartFailure ??= new Error(patch.partialNote || "차트 조회 실패");
+          if (failedChart && partialApplied && !patch.overlay.candles?.length) {
+            patch = { ...patch, retainOverlay: true };
+            if (acquisition) setOverlay(prev => prev.candleAuthority?.acquisition?.acquisition_id !== acquisition.acquisition_id ? prev : ({...prev,
+              candleAuthority:{...prev.candleAuthority, acquisition, providerFailureReason: errorMessage(chartFailure, "조회 실패")},
+            }));
+          }
           if (domain === "candles" && !patch.retainOverlay && !failedChart) {
             clearChartRetry(); chartRetryCount = 0; chartFailure = null; partialFailureNotice = undefined;
           }
@@ -1175,7 +1197,8 @@ export function useDeskLiveData({
               if (domain === "candles") chartFailure ??= error;
               fail(domain, domain === "candles" ? chartFailure : error);
               if (domain === "candles" && partialApplied) setOverlay(prev => prev.candleAuthority?.acquisition?.state !== "partial" ? prev : ({...prev,
-                candleAuthority:{...prev.candleAuthority, acquisition:{...prev.candleAuthority.acquisition, state:"failed"}},
+                candleAuthority:{...prev.candleAuthority, acquisition:{...prev.candleAuthority.acquisition, state:"failed", continuation:null},
+                  providerFailureReason: errorMessage(chartFailure, "조회 실패")},
               }));
             }
           }

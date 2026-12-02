@@ -438,8 +438,11 @@ function DeskChartPanelImpl({
     return krAfterViewStatus(shown, krKept.kept.refreshFailed, krProtocol.kind);
   }, [krAfterActive, krVisibleSpan, historyKey, krAfterRows, krKept, krProtocol]);
   // Received rows compute official indicators even while the acquisition is partial or failed.
-  const acquisitionSettled = candleAuthority?.acquisition?.state !== "partial";
-  const authorityBadge = candleAuthorityBadge(candleAuthority);
+  const acquisitionState = candleAuthority?.acquisition?.state;
+  const acquisitionSettled = acquisitionState !== "partial";
+  const acquisitionFailed = acquisitionState === "failed" || acquisitionState === "expired";
+  // A paged preview has no current-bar lookup outcome yet. The history status owns the acquisition result.
+  const authorityBadge = acquisitionSettled && !acquisitionFailed ? candleAuthorityBadge(candleAuthority) : null;
   const indicatorInput = useMemo(() => normalizeCandleSeries([
     ...selectIndicatorBars(historyOfficialRows),
     ...selectIndicatorBars(officialCandles ?? rows),
@@ -1375,6 +1378,8 @@ function DeskChartPanelImpl({
   const { chartEmpty: staticChartEmpty, officialHistoryEmpty } = deskChartEmptyState(formingRender);
   const chartEmpty = staticChartEmpty && socketTailRender !== formingRender;
   const displayed = displayedCandleFacts(rows);
+  const providerFailure = (!officialHistoryEmpty || acquisitionFailed) ? candleAuthority?.providerFailureReason : undefined;
+  const historyEmpty = officialHistoryEmpty && !(displayed.count && (acquisitionState === "partial" || acquisitionFailed));
   const unconfirmedRows = rows.filter((row) => row.attribution === "unconfirmed");
   const unavailableRows = rows.filter((row) => row.evidenceState === "unavailable" || row.evidenceState === "conflict");
   const expectedSpan = (deskIntervalMinutes(timeframe) ?? 0) * 60;
@@ -1525,18 +1530,17 @@ function DeskChartPanelImpl({
               현재가 {presentation.price(periodPrice)}
             </span>
           ) : null}
-          {!officialHistoryEmpty && candleAuthority?.providerFailureReason && (
-            <span role="status" data-desk-provider-failure="" className="ds-caption">{candleAuthority.providerFailureReason}</span>
-          )}
-          {candleAuthority?.acquisition && candleAuthority.acquisition.state !== "finished" && (
+          {acquisitionState === "partial" ? (
             <span role="status" className="ds-caption">
-              {candleAuthority.acquisition.state === "partial" ? "불러오는 중 · 부분 자료 기준" : "통신 오류 · 부분 자료 기준"}
+              과거 구간 받는 중 · 부분 자료 기준
             </span>
+          ) : (providerFailure || acquisitionFailed) && (
+            <span role="status" data-desk-provider-failure="" className="ds-caption">{providerFailure || "통신 오류 · 부분 자료 기준"}</span>
           )}
           {/* 적재 범위 — 실 데스크는 DB 캔들스토어에서 과거 전체를 받아 온다.
               몇 봉이 실려 있는지 보이지 않으면 "과거가 있는지" 확인이 안 된다. */}
           <span style={{ fontSize: 11, color: TV.muted, fontVariantNumeric: "tabular-nums" }}>
-            {officialHistoryEmpty ? status.phase === "pending" ? "조회 중" : "자료 없음" : `${displayed.count.toLocaleString("ko-KR")}봉`}
+            {historyEmpty ? status.phase === "pending" ? "조회 중" : "자료 없음" : `${displayed.count.toLocaleString("ko-KR")}봉`}
             {displayed.from != null && displayed.to != null
               ? ` · ${isoDay(displayed.from)} ~ ${isoDay(displayed.to)}`
               : ""} · 과거 시세

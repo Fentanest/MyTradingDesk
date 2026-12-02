@@ -13,8 +13,9 @@ import { KR_PRESENTATION } from '../presentation';
 import { krDeskLiveAdapter } from './kr';
 import { TodayResponseFence } from './today-intraday';
 import { responseStillCurrent } from './chart-check';
+import { normalizeCandleAuthority } from './chart-projection';
 import { DESK_HTTP_TIMEOUT_MS, deskDomainTimeoutMs, withDeskRequestTimeout } from './request-timeout';
-import { errorMessage, type DeskLiveOverlay } from './types';
+import { errorMessage, type DeskDomainPatch, type DeskLiveContext, type DeskLiveOverlay } from './types';
 const source = readFileSync(new URL('./useDeskLiveData.ts', import.meta.url), 'utf8');
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 
@@ -108,7 +109,7 @@ test('peer and flow consumers distinguish unrequested, loading, empty and failed
   assert.match(flow, /자료 없음/);
 });
 
-test('common candle runner applies before one continuation, including empty/3m partials; late finished drops and failure keeps partial', async () => {
+test('common candle runner applies before continuation, including empty/3m partials; late finished drops and failure keeps partial', async () => {
   const {HistoryBackfillPending}=await import('./history-backfill');
   const start=source.indexOf('  const runDomain = useCallback(');
   const js=ts.transpile(source.slice(start,source.indexOf('\n  // 정식 경로',start)),{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None});
@@ -129,9 +130,9 @@ test('common candle runner applies before one continuation, including empty/3m p
       (f:unknown)=>f,()=>{},settleDeskEntry,setOverlay,()=>{},errorMessage,KR_RULES,{market:'kr'});
     const deps={domainScopeSession,useCallback:(f:unknown)=>f,adapter:{market:'kr',rules:KR_RULES,intervals:{candles:60000}},
       apply:(_d:unknown,p:{overlay:DeskLiveOverlay})=>{patches.push(p);overlay={...overlay,...p.overlay};},fail:(domain:unknown,error:unknown)=>{failed++;actualFail(domain,error);},makeCtx:()=>({code:scope.identity,session:scope.session,timeframe:scenario==='3m'?'3m':'1m'}),
-      TodayResponseFence,responseStillCurrent,performance,window:browser,document:doc,HIDDEN_VISIBILITY_STATE:'hidden',requestScope:{get current(){return scope;}},
+      TodayResponseFence,responseStillCurrent,errorMessage,performance,window:browser,document:doc,HIDDEN_VISIBILITY_STATE:'hidden',requestScope:{get current(){return scope;}},
       DESK_HTTP_TIMEOUT_MS,deskDomainTimeoutMs,withDeskRequestTimeout: (signal:AbortSignal, request:(s:AbortSignal)=>Promise<unknown>, timeout:number) => {
-        assert.ok(timeout<=DESK_HTTP_TIMEOUT_MS,'paint and continuation share the original budget');
+        assert.ok(timeout<=DESK_HTTP_TIMEOUT_MS,'each page including paint has a bounded budget');
         return withDeskRequestTimeout(signal, request, scenario==='paint-timeout'?10:timeout);
       },consumedMinuteIntent:{current:undefined},createMinuteAcquisition:()=>({cancel:()=>{cancelled++;}}),
       HistoryBackfillPending,setOverlay,hasDisplayedCandlesRef:{current:false}};
@@ -140,7 +141,7 @@ test('common candle runner applies before one continuation, including empty/3m p
     const cleanup=runner('candles',async(ctx:typeof first)=>{
       calls++;
       if(calls===1){first=ctx;return partial;}
-      assert.equal(ctx?.minuteAcquisition,first?.minuteAcquisition);assert.equal(ctx?.signal,first?.signal);assert.equal(ctx?.minuteStartedAt,first?.minuteStartedAt);
+      assert.equal(ctx?.minuteAcquisition,first?.minuteAcquisition);assert.notEqual(ctx?.signal,first?.signal);assert.equal(ctx?.minuteStartedAt,first?.minuteStartedAt);
       return new Promise((r,j)=>{resolve=r;reject=j;});
     });
     for(let i=0;i<4;i++)await flush();
@@ -160,6 +161,92 @@ test('common candle runner applies before one continuation, including empty/3m p
       interval();await flush();assert.equal(calls,2,'ordinary polling waits for the scheduled retry');
     }
     if(scenario!=='late')cleanup();assert.ok(cancelled>=1);
+  }
+});
+
+test('eight minute pages paint successively; a third-page failure or scope change retains earlier bars', async t => {
+  const { HistoryBackfillPending } = await import('./history-backfill');
+  const start = source.indexOf('  const runDomain = useCallback(');
+  const js = ts.transpile(source.slice(start, source.indexOf('\n  // 정식 경로', start)), {target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None});
+  t.mock.timers.enable({apis:['setTimeout']});
+  const bars = Array.from({length:4_000}, (_, i) => ({time:6_000 + i * 60,open:1,high:1,low:1,close:1,volume:1}));
+  for (const scenario of ['finished','failed','late']) {
+    let scope = {identity:'005930',session:'UN',chartIdentity:'1m',executionIdentity:'',minuteIntentAt:100};
+    let elapsed = 600, calls = 0, frames = 0, cancels = 0;
+    let stopped = false;
+    let overlay: DeskLiveOverlay = {};
+    let failure: unknown;
+    const budgets: number[] = [];
+    const painted: number[] = [];
+    const signals = new Set<AbortSignal>();
+    const authoritative = normalizeCandleAuthority({});
+    const deps = {
+      domainScopeSession, useCallback:(f:unknown)=>f, adapter:{market:'kr',rules:KR_RULES,intervals:{}},
+      apply: (_domain:unknown, patch:DeskDomainPatch) => {
+        if (patch.retainOverlay) return;
+        overlay = {...overlay,...patch.overlay};
+        painted.push(overlay.candles?.length ?? 0);
+      },
+      fail: (_domain:unknown, error:unknown) => { failure = error; },
+      makeCtx:()=>({code:scope.identity,session:scope.session,timeframe:scope.chartIdentity}),
+      TodayResponseFence, responseStillCurrent, errorMessage, performance:{now:()=>elapsed},
+      window:{setTimeout:()=>1,clearTimeout:()=>{},addEventListener:()=>{},removeEventListener:()=>{},
+        requestAnimationFrame:(f:()=>void)=>{frames++;return setImmediate(f);}},
+      document:{visibilityState:'visible',addEventListener:()=>{},removeEventListener:()=>{}},
+      HIDDEN_VISIBILITY_STATE:'hidden', requestScope:{get current(){return scope;}}, hasDisplayedCandlesRef:{current:false},
+      DESK_HTTP_TIMEOUT_MS, deskDomainTimeoutMs, consumedMinuteIntent:{current:undefined},
+      withDeskRequestTimeout:(signal:AbortSignal, read:(s:AbortSignal)=>Promise<DeskDomainPatch>, budget:number) => {
+        budgets.push(budget);
+        return withDeskRequestTimeout(signal, read, budget);
+      },
+      createMinuteAcquisition:(signal:AbortSignal) => {
+        const cancel = () => { if (!stopped) { stopped = true; cancels++; } };
+        signal.addEventListener('abort', cancel, {once:true});
+        return {cancel};
+      },
+      setOverlay:(update:(prev:DeskLiveOverlay)=>DeskLiveOverlay)=>{overlay=update(overlay);}, HistoryBackfillPending,
+    };
+    const runner = new Function(...Object.keys(deps),js+';return runDomain;')(...Object.values(deps));
+    const cleanup = runner('candles', (ctx:DeskLiveContext) => {
+      const revision = ++calls;
+      assert.ok(ctx.signal);
+      signals.add(ctx.signal);
+      const state = revision === 8 || (scenario === 'late' && revision === 3) ? 'finished' :
+        scenario === 'failed' && revision === 3 ? 'failed' : 'partial';
+      const patch: DeskDomainPatch = {overlay:{
+        candles:state==='failed'?[]:bars.slice(0,revision*500),
+        candleAuthority:{...authoritative,acquisition:{contract:'minute_first_page_v1',state,revision,
+          acquisition_id:'paged',continuation:state==='partial'?String(revision).padStart(64,'a'):null,
+          request_generation:1,api_authority_before:250_000,deadline_ms:elapsed+20_000,provider_calls_total:revision,
+          display_rows:[],complete:false,pagination_complete:false}},
+      },partialNote:state==='failed'?'공급자 조회 실패':undefined};
+      return new Promise(resolve=>setTimeout(()=>resolve(patch),3_200));
+    });
+    const limit = scenario === 'finished' ? 8 : 3;
+    for (let revision=1; revision<=limit; revision++) {
+      assert.equal(calls,revision,'every page must start before advancing the test clock');
+      if (scenario==='late' && revision===3) {
+        scope={...scope,identity:'000660'};
+        cleanup();
+        assert.equal(cancels,1,'effect cleanup cancels while page three is pending');
+      }
+      elapsed+=3_200;
+      t.mock.timers.tick(3_200);
+      for(let i=0;i<4;i++) await flush();
+      assert.equal(overlay.candles?.length,scenario!=='finished'&&revision===3?1_000:revision*500);
+    }
+    assert.deepEqual(budgets,[19_500,...Array(limit-1).fill(20_000)]);
+    assert.equal(signals.size,limit);
+    assert.equal(frames,2*(limit-1));
+    assert.deepEqual(painted,scenario==='finished'?[500,1_000,1_500,2_000,2_500,3_000,3_500,4_000]:[500,1_000]);
+    assert.equal(overlay.candleAuthority?.acquisition?.state,scenario==='late'?'partial':scenario);
+    if (scenario==='failed') {
+      assert.match(String(failure),/공급자 조회 실패/);
+      assert.equal(overlay.candleAuthority?.providerFailureReason,'공급자 조회 실패');
+    } else assert.equal(failure,undefined);
+    if (scenario==='finished') assert.equal(elapsed-600,25_600);
+    cleanup();
+    assert.equal(cancels,1);
   }
 });
 
