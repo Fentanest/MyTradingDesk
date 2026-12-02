@@ -34,8 +34,11 @@ func TestOrderInputKISOriginalProofRoundtripAndReplay(t *testing.T) {
 	key := bytes.Repeat([]byte("k"), 64)
 	var coreCalls atomic.Int64
 	var failRPC atomic.Bool
-	var expectedRaw []byte
-	var expectedSignature string
+	type expectedProof struct {
+		raw       []byte
+		signature string
+	}
+	var expected atomic.Pointer[expectedProof]
 	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		coreCalls.Add(1)
 		var req map[string]json.RawMessage
@@ -45,7 +48,8 @@ func TestOrderInputKISOriginalProofRoundtripAndReplay(t *testing.T) {
 			t.Errorf("private proof missing: %v", err)
 		}
 		raw, err := base64.StdEncoding.DecodeString(proof.RawBase64)
-		if err != nil || !bytes.Equal(raw, expectedRaw) || proof.Signature != expectedSignature || !orderguard.Verify(key, orderInputPurpose, raw, proof.Signature) {
+		want := expected.Load()
+		if err != nil || want == nil || !bytes.Equal(raw, want.raw) || proof.Signature != want.signature || !orderguard.Verify(key, orderInputPurpose, raw, proof.Signature) {
 			t.Error("original bytes/signature rewritten")
 		}
 		var tr string
@@ -74,8 +78,9 @@ func TestOrderInputKISOriginalProofRoundtripAndReplay(t *testing.T) {
 	RegisterOrderInputInternal(app, d)
 	RegisterOverseasStockOrderGenerated(app.Group("/api/overseas-stock/order"), d)
 	order := json.RawMessage(`{"PDNO":"AAPL","OVRS_EXCG_CD":"NASD","ORD_QTY":"1","OVRS_ORD_UNPR":"100.0000","ORD_DVSN":"00","ORD_SVR_DVSN_CD":"0","CTAC_TLNO":"","MGCO_APTM_ODNO":"","SLL_TYPE":"00","ord_dv":"sell","order_dv":"sell","session":"pre"}`)
-	expectedRaw, _ = json.MarshalIndent(orderInputEnvelope{Version: 1, RequestID: "kis-us-fixture", IssuedAt: now.Unix(), SessionEnd: now.Add(time.Hour).Unix(), InputEnd: now.Add(time.Second).Unix(), Reason: "decision_input", Market: "us", Provider: "kis", Profile: "prod", UserID: "fixture", Order: order}, "", " ")
-	expectedSignature = orderguard.Sign(key, orderInputPurpose, expectedRaw)
+	expectedRaw, _ := json.MarshalIndent(orderInputEnvelope{Version: 1, RequestID: "kis-us-fixture", IssuedAt: now.Unix(), SessionEnd: now.Add(time.Hour).Unix(), InputEnd: now.Add(time.Second).Unix(), Reason: "decision_input", Market: "us", Provider: "kis", Profile: "prod", UserID: "fixture", Order: order}, "", " ")
+	expectedSignature := orderguard.Sign(key, orderInputPurpose, expectedRaw)
+	expected.Store(&expectedProof{raw: expectedRaw, signature: expectedSignature})
 	call := func(raw []byte, sig string) (int, []byte) {
 		req := httptest.NewRequest("POST", "/internal/watch-bot/order", bytes.NewReader(raw))
 		req.Header.Set("Content-Type", "application/json")
@@ -111,6 +116,7 @@ func TestOrderInputKISOriginalProofRoundtripAndReplay(t *testing.T) {
 	frame.RequestID = "kis-us-rpc-unknown"
 	expectedRaw, _ = json.MarshalIndent(frame, "", " ")
 	expectedSignature = orderguard.Sign(key, orderInputPurpose, expectedRaw)
+	expected.Store(&expectedProof{raw: expectedRaw, signature: expectedSignature})
 	_, unknown := call(expectedRaw, expectedSignature)
 	if coreCalls.Load() != 2 || !bytes.Contains(unknown, []byte(`"sent":null`)) || !bytes.Contains(unknown, []byte("outcome_unknown")) {
 		t.Fatalf("RPC entry became no-send: %s calls=%d", unknown, coreCalls.Load())
@@ -153,6 +159,7 @@ func TestOrderInputKISOriginalProofRoundtripAndReplay(t *testing.T) {
 	frame.RequestID = "kis-us-token-window-expired"
 	expectedRaw, _ = json.Marshal(frame)
 	expectedSignature = orderguard.Sign(key, orderInputPurpose, expectedRaw)
+	expected.Store(&expectedProof{raw: expectedRaw, signature: expectedSignature})
 	status, expired := call(expectedRaw, expectedSignature)
 	if status != 422 || coreCalls.Load() != 2 ||
 		!bytes.Contains(expired, []byte(`"code":"order_input_expired"`)) ||

@@ -10,12 +10,9 @@ fn instant(value: &str) -> DateTime<Utc> {
 fn bar(value: &str) -> Candle {
     Candle::new(instant(value).timestamp(), 100.0, 101.0, 99.0, 100.0, 10.0)
 }
-fn root() -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!(
-        "w8-a-{}-{}",
-        std::process::id(),
-        Utc::now().timestamp_nanos_opt().unwrap()
-    ));
+fn root() -> crate::test_temp::TestTempDir {
+    let test_temp = crate::test_temp::TestTempDir::new("w8-a");
+    let path = test_temp.path();
     let date = chrono::NaiveDate::from_ymd_opt(2026, 11, 12).unwrap();
     let mut entries = Vec::new();
     for date in [date.pred_opt().unwrap(), date] {
@@ -28,7 +25,7 @@ fn root() -> std::path::PathBuf {
             "kr", "nxt", date, crate::candle_expectations::CalendarState::ConfirmedClosed,
         ));
     }
-    crate::wts_calendar::write_fixture(&path, entries);
+    crate::wts_calendar::write_fixture(path, entries);
     let master = crate::us_master::catalog_path(path.to_str().unwrap());
     std::fs::create_dir_all(master.parent().unwrap()).unwrap();
     std::fs::write(master, serde_json::to_vec(&serde_json::json!({
@@ -38,12 +35,13 @@ fn root() -> std::path::PathBuf {
             "currency":"USD","industry_code":"","tick_size_type":"","classification":"",
             "exchcd":"82","eligible":true}]
     })).unwrap()).unwrap();
-    path
+    test_temp
 }
 
 #[tokio::test]
 async fn final_submission_rechecks_the_independent_clock_and_never_polls_stale_send() {
-    let root = root();
+    let test_temp = root();
+    let root = test_temp.path().to_path_buf();
     let posts = Arc::new(AtomicUsize::new(0));
     let app = axum::Router::new().fallback({
         let posts = posts.clone();
@@ -126,12 +124,12 @@ async fn final_submission_rechecks_the_independent_clock_and_never_polls_stale_s
         );
     }
     server.abort();
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn missing_damaged_and_auxiliary_stale_inputs_cannot_be_authorized_by_a_current_primary() {
-    let root = root();
+    let test_temp = root();
+    let root = test_temp.path().to_path_buf();
     let at = instant("2026-11-12T01:05:30Z");
     let good = bar("2026-11-12T01:04:00Z");
     for input in [
@@ -200,7 +198,6 @@ fn missing_damaged_and_auxiliary_stale_inputs_cannot_be_authorized_by_a_current_
         .check(root.to_str().unwrap(), "005930", "J", at)
         .unwrap_err()
         .contains("형성 중 봉에 오늘 체결 없음"));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
@@ -259,14 +256,8 @@ pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluati
     let crash = matches!(case, StopEvaluation::CrashOrdinary | StopEvaluation::CrashProtected);
     let with_stop = case != StopEvaluation::CrashOrdinary;
     let at = instant("2026-11-12T01:05:30Z");
-    let root = root();
-    struct TestRoot(std::path::PathBuf);
-    impl Drop for TestRoot {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let _root = TestRoot(root.clone());
+    let test_temp = root();
+    let root = test_temp.path().to_path_buf();
     let key = root.join("fixture-key");
     std::fs::write(&key, [b'k'; 64]).unwrap();
     let _key = RestoreEnvironment::set("FILL_STREAM_SECRET_FILE", key);
@@ -780,7 +771,8 @@ pub(in crate::watch_bot) async fn run_stop_evaluation_fixture(case: StopEvaluati
 
 #[tokio::test]
 async fn valid_until_uses_the_earliest_settlement_or_forming_receipt() {
-    let root = root();
+    let test_temp = root();
+    let root = test_temp.path().to_path_buf();
     let at = instant("2026-11-12T01:04:30Z");
     let mut inputs = Inputs::primary("3m", &[bar("2026-11-12T01:00:00Z")], Ok(()));
     let expires = |inputs: &Inputs| inputs.valid_until(root.to_str().unwrap(), "005930", "J", at).unwrap();
@@ -805,7 +797,6 @@ async fn valid_until_uses_the_earliest_settlement_or_forming_receipt() {
     )).await.unwrap_err();
     assert!(expired.contains("order_input_expired"));
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
@@ -869,12 +860,8 @@ async fn approval_and_slot_persistence_on_nosend_vs_unknown() {
         ("accepted", None, "consumed", WatchBotBuySlotState::Reserved),
     ];
     for (case, wire_error, approval_status, slot_status) in cases {
-        let root = root();
-        struct Root(std::path::PathBuf);
-        impl Drop for Root {
-            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
-        }
-        let _root = Root(root.clone());
+        let test_temp = root();
+        let root = test_temp.path().to_path_buf();
         let data_root = root.to_str().unwrap();
         let state = Arc::new(crate::series_fetch::tests::n7f_test_state(&root, &base));
         let manager = &state.watch_bot;
@@ -1013,7 +1000,8 @@ async fn cursor_alignment_100_80_60_and_closed_only_80_and_missing_forming_zero_
     assert!(super::super::history::primary_forming_requested(&plan, "1m"));
     let absent = super::super::history::require_primary_forming(true, &rows[..2], 2);
     assert!(absent.is_err());
-    let root = root();
+    let test_temp = root();
+    let root = test_temp.path().to_path_buf();
     let calls = AtomicUsize::new(0);
     let blocked = Inputs::primary("1m", &rows[..2], absent);
     assert!(send(root.to_str().unwrap(), "005930", "J", &blocked, async {
@@ -1023,7 +1011,6 @@ async fn cursor_alignment_100_80_60_and_closed_only_80_and_missing_forming_zero_
     super::super::history::align_primary_condition_cursors(&mut plan, "1m", &rows, 2);
     assert_eq!([read(&plan,"forming",&rows), read(&plan,"last_closed",&rows),
         read(&plan,"closed_offset",&rows)], [100., 80., 60.]);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
@@ -1036,7 +1023,8 @@ async fn watch_bot_evaluation_uses_closed_and_forming_rows_and_the_quote_receipt
 
     let _consent = tests::MockLiveConsent::enable();
     let _account = RestoreEnvironment::set("KIWOOM_PROD_ACCOUNT", "10000000");
-    let root = root();
+    let test_temp = root();
+    let root = test_temp.path().to_path_buf();
     let at = instant("2026-11-12T01:05:30Z");
     let cases = [
         ("mixed", "005930", true, false, "SELL"),
@@ -1157,12 +1145,12 @@ async fn watch_bot_evaluation_uses_closed_and_forming_rows_and_the_quote_receipt
     }).await;
     assert_eq!(posts.load(Ordering::SeqCst), 0);
     server.abort();
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
 async fn stock_forming_v0_to_first_trade_same_ts_and_index_closed_v0() {
-    let root = root();
+    let test_temp = root();
+    let root = test_temp.path().to_path_buf();
     let at = instant("2026-11-12T01:05:05Z");
     let mut closed = bar("2026-11-12T01:04:00Z");
     let mut forming = bar("2026-11-12T01:05:00Z");
@@ -1185,5 +1173,4 @@ async fn stock_forming_v0_to_first_trade_same_ts_and_index_closed_v0() {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }).await;
     assert_eq!([closed, forming], unchanged);
-    std::fs::remove_dir_all(root).unwrap();
 }

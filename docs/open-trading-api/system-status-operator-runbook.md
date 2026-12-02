@@ -2,7 +2,7 @@
 
 이 문서는 WTS 웹 로그인 준비·분실 복구와 `/trading/system/status`·`/api/system/ops/*` 운영 계약을 설명한다. 웹 입구는 시스템 현황 읽기를 포함해 운영자 세션을 요구한다. 자격증명 수동 검증과 공식 장 달력 수동 수집의 challenge·실행 확인은 로그인 뒤에도 유지한다. 캔들 백필 제어(옛 E-CTL)는 캔들 저장소 분리 뒤 WTS 화면·Gateway에 없다(허용 operation class: `operator_security.go` `validOperatorOperationClass`). cookie 없는 내부 Bearer/HMAC 호출은 기존 경계를 유지하며 웹 인증 우회 접속 용도가 아니다.
 
-수동 `ls-socket-probe`·`ls-investor-trkey-verify`는 예약 계약 연결(N28) 전까지 소켓 토큰을 받을 수 없으며(「예약 계약 미지원 호출자」), 대체 확인은 시스템 현황의 기존 수신·예약 사실과 이미 보존된 `md:feed:status.subscription_facts`·수신기 기록의 읽기만 사용한다(예약은 수신 연속·coverage 증거가 아님).
+수동 `ls-socket-probe`는 예약 계약 연결(N28) 전까지 소켓 토큰을 받을 수 없으며(「예약 계약 미지원 호출자」), 대체 확인은 시스템 현황의 기존 수신·예약 사실과 이미 보존된 `md:feed:status.subscription_facts`·수신기 기록의 읽기만 사용한다(예약은 수신 연속·coverage 증거가 아님).
 
 ## Docker 첫 기동 전 — 운영자 비밀·공개 주소·프록시
 

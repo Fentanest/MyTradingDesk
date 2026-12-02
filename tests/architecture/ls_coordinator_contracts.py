@@ -299,7 +299,9 @@ def test_repair_caller_tr_matrix_and_executable_entrypoints_are_exact():
     assert set(callers) == {"repair-f4", "repair-w2"}
     assert callers["repair-f4"] == {"t8452"}
     assert callers["repair-w2"] == {"t8412", "t8452"}
-    assert normalize_source('case "ls-socket-probe", "ls-investor-trkey-verify"') in normalize_source(egress)
+    assert normalize_source('case "ls-socket-probe":') in normalize_source(egress)
+    assert "ls-investor-trkey-verify" not in egress
+    assert "ls-investor-trkey-verify" not in (ROOT / "apps/open-trading-api/ls-coordinator/ws_sessions.go").read_text()
     assert "LS probe caller may request only /v2/ws-token" in egress
     assert '"us-backfill"' not in egress
 
@@ -318,7 +320,7 @@ def test_repair_caller_tr_matrix_and_executable_entrypoints_are_exact():
         "tests",
     }
     direct_pattern = re.compile(
-        r'(?:Coordinator\(|caller=)"(?:repair-(?:f1|f4|w2|f6)|us-backfill|ls-socket-probe|ls-investor-trkey-verify)"'
+        r'(?:Coordinator\(|caller=)"(?:repair-(?:f1|f4|w2|f6)|us-backfill|ls-socket-probe)"'
     )
     owners = {
         path.relative_to(ROOT).as_posix()
@@ -330,7 +332,6 @@ def test_repair_caller_tr_matrix_and_executable_entrypoints_are_exact():
         and direct_pattern.search(path.read_text(encoding="utf-8", errors="ignore"))
     }
     assert owners == {
-        "scripts/ls-investor-trkey-verify.py",
         "scripts/ls-socket-probe.py",
     }
 

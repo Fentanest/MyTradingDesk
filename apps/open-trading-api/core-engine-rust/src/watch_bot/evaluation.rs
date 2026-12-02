@@ -4401,8 +4401,8 @@ mod tests {
     async fn swp4f2_cycle(confirmed: bool, fill_event: bool) -> WatchBotPersistedJob {
         use axum::{Json, Router};
         use serde_json::json;
-        let root = std::env::temp_dir().join(format!("swp4f2-{}-{}", std::process::id(), Utc::now().timestamp_nanos_opt().unwrap()));
-        std::fs::create_dir_all(&root).unwrap();
+        let test_temp = crate::test_temp::TestTempDir::new("swp4f2");
+        let root = test_temp.path().to_path_buf();
         let app = Router::new().fallback(move |request: axum::extract::Request| async move {
             assert_eq!(request.method(), axum::http::Method::GET, "no order calls");
             let value = match request.uri().path() {
@@ -4455,7 +4455,6 @@ mod tests {
         )).await.expect("cash unknown must not sleep/retry the head event").unwrap();
         let job = manager.workspace_snapshot("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER).await.jobs.remove(0);
         server.abort();
-        std::fs::remove_dir_all(root).unwrap();
         job
     }
 

@@ -28,7 +28,8 @@ fn assert_preflight_rejected(yaml: &str, overrides: BTreeMap<String, Value>, nat
     assert_eq!(crate::graph_runtime::model::build_plan_from_strategy(&graph_doc, &overrides).unwrap_err(), graph_error);
 
     // Isolated synthetic storage only. No EngineState::new, env credentials, or worker startup.
-    let root = std::env::temp_dir().join(format!("u36-preflight-{}-{}", std::process::id(), indicator.id));
+    let test_temp = crate::test_temp::TestTempDir::new("u36-preflight");
+    let root = test_temp.path().to_path_buf();
     std::fs::create_dir_all(root.join("shared/strategies")).unwrap();
     std::fs::write(root.join("shared/strategies/invalid.kis.yaml"), yaml).unwrap();
     let state = EngineState {
@@ -50,7 +51,6 @@ fn assert_preflight_rejected(yaml: &str, overrides: BTreeMap<String, Value>, nat
     assert_eq!(super::validate_session_activation(&state, &config).unwrap_err(), graph_error);
     println!("{}: WTS graph/legacy/custom/watch-bot rejected before execution: {error}", indicator.id);
     drop(state);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

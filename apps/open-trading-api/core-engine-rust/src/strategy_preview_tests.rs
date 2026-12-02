@@ -80,13 +80,8 @@ async fn split_p3k4_execute_all_series_zero_store_parity_and_recovery() {
     let now = "2026-10-03T00:00:00Z"
         .parse::<chrono::DateTime<chrono::Utc>>()
         .unwrap();
-    let root = std::env::temp_dir().join(format!(
-        "split-p3k4-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let test_temp = crate::test_temp::TestTempDir::new("split-p3k4");
+    let root = test_temp.path().to_path_buf();
     let path = root.join("candle-store/krx/D/005930.csv");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(
@@ -330,5 +325,4 @@ async fn split_p3k4_execute_all_series_zero_store_parity_and_recovery() {
     assert_eq!(calls.lock().unwrap().len(), count);
     println!("SPLIT-P3K4 base/aux/benchmark store IO=0; same-bars signal parity <=1e-6; request window, failure/recovery, shortage and convergence cap verified");
     server.abort();
-    std::fs::remove_dir_all(root).unwrap();
 }

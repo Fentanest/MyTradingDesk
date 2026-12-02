@@ -202,11 +202,8 @@ mod tests {
             atomic::{AtomicBool, AtomicUsize, Ordering},
             Arc,
         };
-        let root = std::env::temp_dir().join(format!(
-            "n7f-cycle-{}-{}",
-            std::process::id(),
-            Utc::now().timestamp_nanos_opt().unwrap()
-        ));
+        let test_temp = crate::test_temp::TestTempDir::new("n7f-cycle");
+        let root = test_temp.path().to_path_buf();
         let quotes_enabled = Arc::new(AtomicBool::new(false));
         let non_get = Arc::new(AtomicUsize::new(0));
         let app = axum::Router::new().fallback({
@@ -448,7 +445,6 @@ mod tests {
         assert_eq!(non_get.load(Ordering::SeqCst), 0);
         println!("N7-F actual fresh store+quote mock on N2 ConfirmedClosed: entry_signals=0, protective_dry_fills=1, broker_requests=0");
         server.abort();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -538,11 +534,8 @@ mod tests {
                 _ => {}
             }
         }
-        let root = std::env::temp_dir().join(format!(
-            "n7f-legacy-{}-{}",
-            std::process::id(),
-            Utc::now().timestamp_nanos_opt().unwrap()
-        ));
+        let test_temp = crate::test_temp::TestTempDir::new("n7f-legacy");
+        let root = test_temp.path().to_path_buf();
         let mut workspace = empty_workspace("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
         workspace.jobs.push(fixture_job());
         workspace.jobs[0]
@@ -579,16 +572,12 @@ mod tests {
             reloaded.workspaces[0].jobs[0].runtime.protection.since,
             loaded.jobs[0].runtime.protection.since
         );
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn n7f_stale_store_no_quote_is_durable_and_quote_recovery_keeps_protection() {
-        let root = std::env::temp_dir().join(format!(
-            "n7f-stale-{}-{}",
-            std::process::id(),
-            Utc::now().timestamp_nanos_opt().unwrap()
-        ));
+        let test_temp = crate::test_temp::TestTempDir::new("n7f-stale");
+        let root = test_temp.path().to_path_buf();
         // Fixed stale-history input; the remaining assertions exercise WTS safety.
         let health = Err("historical_data_unavailable: stale candle fixture".to_string());
         let buy = || strategy::SignalResult {
@@ -683,6 +672,5 @@ mod tests {
             strategy::Action::Sell
         ));
         println!("N7-F stale fixture: entry_signals=0, protective_decisions=0, critical=1/cycle, native_stop=unchanged; fresh_quote_only: entry_signals=0, protective_decisions=1; external_requests=0");
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

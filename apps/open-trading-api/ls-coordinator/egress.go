@@ -210,7 +210,7 @@ func authPrincipalForCaller(caller string) (string, bool) {
 	switch strings.TrimSpace(caller) {
 	case "api-gateway", "core-engine", "ingestion", "ls-market-feed":
 		return strings.TrimSpace(caller), true
-	case "repair-f4", "repair-w2", "ls-socket-probe", "ls-investor-trkey-verify":
+	case "repair-f4", "repair-w2", "ls-socket-probe":
 		return "repair-operator", true
 	default:
 		return "", false
@@ -554,7 +554,7 @@ func authorizeCaller(caller, tr string, lane Lane, order bool) error {
 			return fmt.Errorf("repair caller %s is not authorized for TR %s", caller, tr)
 		}
 		return nil
-	case "ls-socket-probe", "ls-investor-trkey-verify":
+	case "ls-socket-probe":
 		return errors.New("LS probe caller may request only /v2/ws-token")
 	default:
 		return fmt.Errorf("unknown LS coordinator caller %q", caller)
@@ -1378,7 +1378,7 @@ func (e *Egress) WSTokenForKey(ctx context.Context, caller, profile string, key 
 }
 
 func (e *Egress) wsTokenForKey(ctx context.Context, caller, profile string, key int, rejectedToken string) (map[string]any, error) {
-	if caller != "ls-market-feed" && caller != "core-engine" && caller != "ls-socket-probe" && caller != "ls-investor-trkey-verify" {
+	if caller != "ls-market-feed" && caller != "core-engine" && caller != "ls-socket-probe" {
 		return nil, errors.New("caller is not authorized for an LS WS token")
 	}
 	if key != 0 && caller != "ls-market-feed" {

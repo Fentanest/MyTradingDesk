@@ -380,7 +380,8 @@ mod tests {
             app_key_fingerprint("abc"),
             "ba7816bf8f01cfea414140de5dae2223"
         );
-        let dir = test_cache_dir("mk4-reservation");
+        let test_temp = test_cache_dir("mk4-reservation");
+        let dir = test_temp.path().join("cache");
         let lease = crate::kis_issuance::Reservation::acquire(&dir, "abc").unwrap();
         assert!(crate::kis_issuance::Reservation::acquire(&dir, "abc").is_err());
         drop(lease); // failure/cancellation also keeps the minute reservation
@@ -390,20 +391,16 @@ mod tests {
         let path = dir.join(format!("{}.json", app_key_fingerprint("abc")));
         fs::write(&path, b"broken").unwrap();
         assert!(crate::kis_issuance::Reservation::acquire(&dir, "abc").is_err());
-        fs::remove_dir_all(dir).unwrap();
     }
 
-    fn test_cache_dir(label: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "mytradingdesk-kis-token-{label}-{}-{}",
-            std::process::id(),
-            Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        ))
+    fn test_cache_dir(label: &str) -> crate::test_temp::TestTempDir {
+        crate::test_temp::TestTempDir::new(&format!("mytradingdesk-kis-token-{label}"))
     }
 
     #[test]
     fn disk_token_cache_restores_only_matching_fresh_app_slot() {
-        let cache_dir = test_cache_dir("restore");
+        let test_temp = test_cache_dir("restore");
+        let cache_dir = test_temp.path().join("cache");
         let cached = CachedToken {
             token: "TOKEN-PERSISTED".to_string(),
             expires_at: Utc::now() + Duration::hours(2),
@@ -447,12 +444,12 @@ mod tests {
 
         manager.invalidate(Some(Mode::Prod));
         assert!(!path.exists());
-        fs::remove_dir_all(cache_dir).unwrap();
     }
 
     #[test]
     fn expired_disk_token_is_not_restored() {
-        let cache_dir = test_cache_dir("expired");
+        let test_temp = test_cache_dir("expired");
+        let cache_dir = test_temp.path().join("cache");
         let expired = CachedToken {
             token: "TOKEN-OLD".to_string(),
             expires_at: Utc::now() + Duration::minutes(5),
@@ -468,6 +465,5 @@ mod tests {
             AuthManager::new_with_cache_dir(cfg, reqwest::Client::new(), cache_dir.clone());
 
         assert!(manager.cache.lock().unwrap().is_empty());
-        fs::remove_dir_all(cache_dir).unwrap();
     }
 }

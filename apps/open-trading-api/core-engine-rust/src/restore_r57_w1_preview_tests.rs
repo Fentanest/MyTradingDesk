@@ -27,8 +27,8 @@ async fn restore_r57_live_only_preview_is_rejected_before_any_outbound_read() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let root = std::env::temp_dir().join(format!("r57-w1-preview-{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
+    let test_temp = crate::test_temp::TestTempDir::new("r57-w1-preview");
+    let root = test_temp.path().to_path_buf();
     let state = series_fetch::tests::n7f_test_state(&root, &url);
     let now = "2026-10-03T00:00:00Z"
         .parse::<chrono::DateTime<chrono::Utc>>()
@@ -44,7 +44,6 @@ async fn restore_r57_live_only_preview_is_rejected_before_any_outbound_read() {
     let response = execute_strategy_at(Arc::new(state), live_only, now).await.0;
     server.abort();
     let _ = server.await;
-    std::fs::remove_dir_all(root).unwrap();
     assert_eq!(response["status"], "error", "{response}");
     assert_eq!(
         response["error_code"], "live_only_preview_unsupported",

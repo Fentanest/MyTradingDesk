@@ -450,7 +450,8 @@ fn n18_rust_restart_rejects_incomplete_terminal_evidence() {
 
 #[test]
 fn review_recovery_does_not_accept_unsubstantiated_terminal() {
-    let root = std::env::temp_dir().join(format!("n18-rust-review-{}", std::process::id()));
+    let test_temp = crate::test_temp::TestTempDir::new("n18-rust-review");
+    let root = test_temp.path().to_path_buf();
     fs::create_dir_all(root.join("fixture")).unwrap();
     fs::write(root.join("fixture/attempt.json"), b"{}").unwrap();
     fs::write(
@@ -459,7 +460,6 @@ fn review_recovery_does_not_accept_unsubstantiated_terminal() {
     )
     .unwrap();
     let halted = evidence_halted(&root).unwrap();
-    fs::remove_dir_all(&root).unwrap();
     eprintln!(
         "Rust recovery: command/request/response absent; terminal only3fields; halted={halted}"
     );
@@ -467,10 +467,10 @@ fn review_recovery_does_not_accept_unsubstantiated_terminal() {
 }
 #[test]
 fn review_recovery_unresolved_control() {
-    let root = std::env::temp_dir().join(format!("n18-rust-review-control-{}", std::process::id()));
+    let test_temp = crate::test_temp::TestTempDir::new("n18-rust-review-control");
+    let root = test_temp.path().to_path_buf();
     fs::create_dir_all(root.join("fixture")).unwrap();
     fs::write(root.join("fixture/attempt.json"), b"{}").unwrap();
     let halted = evidence_halted(&root).unwrap();
-    fs::remove_dir_all(&root).unwrap();
     assert!(halted);
 }

@@ -1770,15 +1770,8 @@ mod tests {
                 }
             }
         });
-        let root = std::env::temp_dir().join(format!(
-            "n5-runtime-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
+        let test_temp = crate::test_temp::TestTempDir::new("n5-runtime");
+        let root = test_temp.path().to_path_buf();
         let secret = root.join("fixture-secret");
         std::fs::write(&secret, [b'x'; 32]).unwrap();
         // Fresh process: the production global hub's source is fixed once. Isolate
@@ -2599,18 +2592,8 @@ mod tests {
                 request_tx.send((index, requested_at)).unwrap();
             }
         });
-        let fixture_base = std::env::var_os("CARGO_TARGET_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"));
-        let root = fixture_base.join(format!(
-            "f2-fixture-reconcile-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
+        let test_temp = crate::test_temp::TestTempDir::new("f2-fixture-reconcile");
+        let root = test_temp.path().to_path_buf();
         let manager = WatchBotManager::default();
         let user = "synthetic-user";
         let mode = "prod";
@@ -2758,7 +2741,6 @@ mod tests {
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
         server.await.unwrap();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test(start_paused = true)]
@@ -2873,18 +2855,8 @@ mod tests {
             std::env::var("F2_E2E_FEED_BINARY").expect("compiled feed Go test binary required");
         let gateway_bin = std::env::var("F2_E2E_GATEWAY_BINARY")
             .expect("compiled gateway Go test binary required");
-        let root = std::env::var_os("CARGO_TARGET_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"))
-            .join(format!(
-                "f2-e2e-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-        std::fs::create_dir_all(&root).unwrap();
+        let test_temp = crate::test_temp::TestTempDir::new("f2-e2e");
+        let root = test_temp.path().to_path_buf();
         let secret_path = root.join("secret");
         std::fs::write(&secret_path, b"f2-e2e-synthetic-hmac-key-32bytes-minimum").unwrap();
         let secret = secret_path.to_str().unwrap();

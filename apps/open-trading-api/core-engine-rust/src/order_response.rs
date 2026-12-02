@@ -498,10 +498,8 @@ mod tests {
     #[test]
     fn private_original_and_bounded_public_projection() {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!(
-            "c1-response-{}",
-            crate::n18_supervised::random_id().unwrap()
-        ));
+        let test_temp = crate::test_temp::TestTempDir::new("c1-response");
+        let root = test_temp.path().to_path_buf();
         crate::n18_supervised::private_dir(&root).unwrap();
         let raw =
             br#"{"rt_cd":"0","output":{"ODNO":"private-invalid-candidate"},"msg1":"private-body"}"#;

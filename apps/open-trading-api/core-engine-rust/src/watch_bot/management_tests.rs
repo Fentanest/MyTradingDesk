@@ -53,8 +53,8 @@ fn f19_fingerprints_and_jcs() {
 }
 #[tokio::test]
 async fn swint2_event_source_status_keeps_transport_details_out_of_snapshot() {
-    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let root = std::env::temp_dir().join(format!("swint2-event-{}-{nonce}", std::process::id()));
+    let test_temp = crate::test_temp::TestTempDir::new("swint2-event");
+    let root = test_temp.path().to_path_buf();
     let manager = WatchBotManager::default();
     let f = fixture();
     let mut workspace = empty_workspace("status-test", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER);
@@ -79,14 +79,13 @@ async fn swint2_event_source_status_keeps_transport_details_out_of_snapshot() {
         assert_eq!(source.status, status);
         assert_eq!(source.reconnects, 2);
     }
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
 async fn f19_save_start_restart_and_halt_lifecycle() {
     let _consent = super::tests::MockLiveConsent::enable();
-    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let root = std::env::temp_dir().join(format!("spl-s4b-{}-f19-{nonce}", std::process::id()));
+    let test_temp = crate::test_temp::TestTempDir::new("spl-s4b");
+    let root = test_temp.path().to_path_buf();
     let f = fixture();
     let state = Arc::new(state(&root, &f));
     let first = job("J1", &f["fingerprint_inputs"]["D0@5m"]);
@@ -157,11 +156,11 @@ async fn f19_save_start_restart_and_halt_lifecycle() {
     assert!(super::fingerprint::finish_halted(later));
     assert!(!later.config.enabled);
     assert_eq!(later.runtime.last_error.as_deref(), Some("DUPLICATE_STRATEGY_FINGERPRINT"));
-    std::fs::remove_dir_all(root).unwrap();
 }
 #[tokio::test]
 async fn f1_n2_duplicate_cleanup_does_not_block_original_job() {
-    let root = std::env::temp_dir().join(format!("spl-s4b-f1-{}-n2", std::process::id()));
+    let test_temp = crate::test_temp::TestTempDir::new("spl-s4b-f1");
+    let root = test_temp.path().to_path_buf();
     let f = fixture();
     let state = state(&root, &f);
     let mut jobs = vec![job("J1", &f["fingerprint_inputs"]["D0@5m"]), job("J2", &f["fingerprint_inputs"]["D1@5m"])];
@@ -175,12 +174,12 @@ async fn f1_n2_duplicate_cleanup_does_not_block_original_job() {
     super::fingerprint::validate_duplicate(&state, &jobs[0], &jobs[1..]).unwrap();
     jobs[1].runtime.buy_halt.as_mut().unwrap().reason = "OTHER_REASON".into();
     assert!(super::fingerprint::validate_duplicate(&state, &jobs[0], &jobs[1..]).unwrap_err().contains("STRATEGY_DUPLICATE_ACTIVE"));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
 async fn f1_s10_bootstrap_revalidates_live_fingerprints() {
-    let root = std::env::temp_dir().join(format!("spl-s4b-f1-{}-s10", std::process::id()));
+    let test_temp = crate::test_temp::TestTempDir::new("spl-s4b-f1");
+    let root = test_temp.path().to_path_buf();
     let f = fixture();
     let state = Arc::new(state(&root, &f));
     let kind = WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER;
@@ -197,12 +196,12 @@ async fn f1_s10_bootstrap_revalidates_live_fingerprints() {
     assert!(jobs[0].config.enabled);
     assert_eq!(jobs[0].runtime.buy_halt.as_ref().unwrap().reason, "DUPLICATE_STRATEGY_FINGERPRINT");
     assert!(state.watch_bot.tasks.lock().await.is_empty());
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
 async fn f1_s4_persist_update_stops_finished_cleanup() {
-    let root = std::env::temp_dir().join(format!("spl-s4b-f1-{}-s4", std::process::id()));
+    let test_temp = crate::test_temp::TestTempDir::new("spl-s4b-f1");
+    let root = test_temp.path().to_path_buf();
     let f = fixture();
     let state = state(&root, &f);
     let kind = WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER;
@@ -221,13 +220,13 @@ async fn f1_s4_persist_update_stops_finished_cleanup() {
     assert!(!saved.config.enabled);
     assert_eq!(saved.runtime.status, "stopped");
     assert_eq!(saved.runtime.last_error.as_deref(), Some("DUPLICATE_STRATEGY_FINGERPRINT"));
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
 async fn broker_fraction_allowed_at_start_save_restart() {
     let _consent = super::tests::MockLiveConsent::enable();
-    let root = std::env::temp_dir().join(format!("spl-s4b-{}-combination", std::process::id()));
+    let test_temp = crate::test_temp::TestTempDir::new("spl-s4b");
+    let root = test_temp.path().to_path_buf();
     let mut f = fixture();
     f["documents"]["D0"]["risk"]["regime_guard"] = json!({"enabled":true,"bull_floor":50,"regime_lookback":2,"rsi_period":2,"trend_period":2,"bull_sell_fraction":0.5});
     let mut engine = state(&root, &f);
@@ -271,7 +270,8 @@ async fn operator_rebase_preserves_protection_and_records_reason() {
     let restored: WatchBotPersistedJob = serde_json::from_slice(&serde_json::to_vec(&job).unwrap()).unwrap();
     assert_eq!(restored.stocks[0].protect_rebases[0].reason,"공급원 복원 불가");
     // Exercise the operator API's real CAS and durable save; only history is synthetic.
-    let root = std::env::temp_dir().join(format!("spl-s4b-{}-rebase", std::process::id()));
+    let test_temp = crate::test_temp::TestTempDir::new("spl-s4b");
+    let root = test_temp.path().to_path_buf();
     let state = Arc::new(EngineState { data_root: root.to_string_lossy().into_owned(), ..Default::default() });
     let mut workspace = empty_workspace("operator", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER);
     workspace.jobs.push(original);
@@ -284,5 +284,4 @@ async fn operator_rebase_preserves_protection_and_records_reason() {
     let loaded = load_all_workspaces(&state.data_root);
     assert!(loaded.unavailable_workspaces.is_empty());
     assert_eq!(loaded.workspaces[0].jobs[0].stocks[0].protect_rebases[0].reason, "공급원 복원 불가");
-    std::fs::remove_dir_all(root).unwrap();
 }

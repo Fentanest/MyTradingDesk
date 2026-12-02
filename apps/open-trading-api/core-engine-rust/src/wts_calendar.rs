@@ -516,7 +516,8 @@ mod tests {
     use super::*;
     #[test]
     fn p2b_f1_cache_reuses_and_refreshes_generation() {
-        let root = std::env::temp_dir().join(format!("p2b-f1-cache-{}", std::process::id()));
+        let test_temp = crate::test_temp::TestTempDir::new("p2b-f1-cache");
+        let root = test_temp.path().to_path_buf();
         fs::create_dir_all(root.join("shared")).unwrap();
         let path = root.join("shared/wts-calendar.json");
         let raw =
@@ -558,12 +559,12 @@ mod tests {
         assert_ne!(fresh.digest, first.digest);
         fs::write(&path, b"{invalid").unwrap();
         assert!(load(root.to_str().unwrap()).is_err());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn p3g_live_and_intraday_consumers_preserve_legacy_decisions() {
-        let root = std::env::temp_dir().join(format!("p3g-parity-{}", std::process::id()));
+        let test_temp = crate::test_temp::TestTempDir::new("p3g-parity");
+        let root = test_temp.path().to_path_buf();
         fs::create_dir_all(root.join("shared")).unwrap();
         let raw =
             fs::read(calendar_contract::contract_dir().join("fixtures/wts-calendar/parity.json"))
@@ -628,6 +629,5 @@ mod tests {
         assert!(
             crate::calendar_rules::market_live_entry(root_str, "us", "regular", "20261127").is_ok()
         );
-        fs::remove_dir_all(root).unwrap();
     }
 }

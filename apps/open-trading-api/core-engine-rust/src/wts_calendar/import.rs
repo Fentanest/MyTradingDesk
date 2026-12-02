@@ -769,7 +769,8 @@ mod tests {
 
     #[test]
     fn import_replay_slots_isolation_and_clock_expiry() {
-        let root = std::env::temp_dir().join(format!("calimp-p2-rust-{}", std::process::id()));
+        let test_temp = crate::test_temp::TestTempDir::new("calimp-p2-rust");
+        let root = test_temp.path().to_path_buf();
         copy_tree(
             &calendar_contract::contract_dir().join("fixtures/market-calendar-import"),
             &root,
@@ -893,6 +894,5 @@ mod tests {
         doc.entries.clear();
         fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
         assert!(super::super::load_at(root.to_str().unwrap(), now).is_err());
-        fs::remove_dir_all(root).unwrap();
     }
 }

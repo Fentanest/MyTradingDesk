@@ -1686,8 +1686,8 @@ mod p3e_tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let root = std::env::temp_dir().join(format!("p3e2-history-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        let test_temp = crate::test_temp::TestTempDir::new("p3e2-history");
+        let root = test_temp.path().to_path_buf();
         let state = Arc::new(crate::series_fetch::tests::n7f_test_state(&root, &base));
         let (raw, pages, complete, error) =
             kis_stock_investor_history(&state, "005930", "N", "20200101", "20261002")
@@ -1866,7 +1866,6 @@ mod p3e_tests {
             .iter()
             .any(|(tr, q, _)| tr == "FHPIF05030200" && q["FID_COND_MRKT_CLS_CODE"] == ""));
         server.abort();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     use super::*;
@@ -1893,8 +1892,8 @@ mod p3e_tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let root = std::env::temp_dir().join(format!("p3e-test-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        let test_temp = crate::test_temp::TestTempDir::new("p3e-test");
+        let root = test_temp.path().to_path_buf();
         // An old LS CSV must neither satisfy a query nor be rewritten by it.
         let stored = root.join("candle-store/investor-flow/krx/005930.csv");
         std::fs::create_dir_all(stored.parent().unwrap()).unwrap();
@@ -2045,7 +2044,6 @@ mod p3e_tests {
             && q.get("FID_DIV_CLS_CODE").map(String::as_str) == Some("1")));
         assert_eq!(std::fs::read(&stored).unwrap(), b"old LS history\n");
         server.abort();
-        std::fs::remove_dir_all(root).unwrap();
     }
 }
 

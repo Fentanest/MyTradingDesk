@@ -176,21 +176,19 @@ fn only_a_verified_expired_sell_creates_a_restoration_basis() {
 struct StopTestWorkspace {
     root: std::path::PathBuf,
     previous_secret: Option<std::ffi::OsString>,
+    // Declared last so the secret is restored before the directory is removed.
+    _dir: crate::test_temp::TestTempDir,
 }
 
 impl StopTestWorkspace {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "w8b-stop-{}-{}",
-            std::process::id(),
-            Utc::now().timestamp_nanos_opt().unwrap()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
+        let dir = crate::test_temp::TestTempDir::new("w8b-stop");
+        let root = dir.path().to_path_buf();
         let key = root.join("fixture-key");
         std::fs::write(&key, [b'k'; 64]).unwrap();
         let previous_secret = std::env::var_os("FILL_STREAM_SECRET_FILE");
         std::env::set_var("FILL_STREAM_SECRET_FILE", key);
-        Self { root, previous_secret }
+        Self { root, previous_secret, _dir: dir }
     }
 }
 
@@ -201,7 +199,6 @@ impl Drop for StopTestWorkspace {
         } else {
             std::env::remove_var("FILL_STREAM_SECRET_FILE");
         }
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 

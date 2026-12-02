@@ -85,7 +85,8 @@ async fn f14_cache_years_and_required_errors() {
     let r = request();
     // A nonexistent root proves this branch needs no candle data/calendar files
     // and never reaches load/save. The provider fixture is its only authority.
-    let root = std::env::temp_dir().join(format!("wp3-no-store-{}", std::process::id()));
+    let test_temp = crate::test_temp::TestTempDir::new("wp3-no-store");
+    let root = test_temp.path().join("store");
     assert!(!root.exists());
     let response = super::super::read(root.to_str().unwrap(), &r, &mut p)
         .await
@@ -198,7 +199,8 @@ async fn ls_months_reach_shared_watch_bot_preview_aux_and_benchmark_only_after_c
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let root = std::env::temp_dir().join(format!("wp3-consumers-{}", std::process::id()));
+    let test_temp = crate::test_temp::TestTempDir::new("wp3-consumers");
+    let root = test_temp.path().join("store");
     assert!(!root.exists());
     let state = crate::series_fetch::tests::n7f_test_state(&root, "http://127.0.0.1:1");
     let nodes = [

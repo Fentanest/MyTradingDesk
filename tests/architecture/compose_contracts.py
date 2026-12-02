@@ -16,6 +16,7 @@ import pytest
 import yaml
 
 from .conftest import normalize_source
+from .dockerfile_include_contracts import _production_includes
 import shlex
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -264,7 +265,8 @@ if args[0] == "compose":
         sys.exit(1)
     if tail[-3:] == ["config", "--format", "json"]:
         builds = json.loads(os.environ["MOCK_BUILDS"])
-        print(json.dumps({"services": {s: {"image": f"local/{o}:t",
+        volumes = json.loads(os.environ.get("MOCK_VOLUMES", "{}"))
+        print(json.dumps({"services": {s: {"image": f"local/{o}:t", "volumes": volumes.get(s, []),
                                            "build": {"args": {"VCS_REF": revision}, **builds[s]}}
                                        for s, o, _ in rows}}))
     elif tail[:3] == ["ps", "--all", "--quiet"]:
@@ -272,11 +274,32 @@ if args[0] == "compose":
     sys.exit(0)
 if args[:2] == ["buildx", "bake"] and "--push" not in args and os.environ.get("MOCK_EDIT_DURING_BUILD"):
     open(os.environ["MOCK_EDIT_DURING_BUILD"], "a").close()  # source changes while baking
+def live_mounts(service):
+    declared = json.loads(os.environ.get("MOCK_VOLUMES", "{}")).get(service, [])
+    missing = os.environ.get("MOCK_MISSING_MOUNT", "")  # "service:target"
+    return [v for v in declared if f"{service}:{v['target']}" != missing]
+
+
 if args[:2] == ["image", "inspect"]:
     print("stale-revision" if args[-1] == os.environ.get("MOCK_STALE_IMAGE") else revision)
 elif args[0] == "inspect":
     fmt = args[2]
-    print("healthy" if "Health" in fmt else "running" if "State.Status" in fmt else revision)
+    if "json .Mounts" in fmt:
+        print(json.dumps([{"Type": "bind", "Source": "/host" + v["target"], "Destination": v["target"],
+                           "RW": not v.get("read_only", False)} for v in live_mounts(args[3][4:])]))
+    else:
+        print("healthy" if "Health" in fmt else "running" if "State.Status" in fmt else revision)
+elif args[0] == "exec":
+    service, command = args[1][4:], args[2:]
+    if command[:2] == ["cat", "/proc/1/mountinfo"]:
+        for n, v in enumerate(live_mounts(service)):
+            mode = "ro" if v.get("read_only") else "rw"
+            print(f"{n + 40} 30 8:1 /host{v['target']} {v['target']} {mode},relatime - ext4 /dev/sda1 rw")
+    elif command[:1] == ["test"]:
+        sys.exit(1 if os.environ.get("MOCK_NO_CALENDAR_FILE") == service else 0)
+    elif command[:2] == ["wget", "-qO-"]:
+        bad = os.environ.get("MOCK_CALENDAR_UNHEALTHY") == service
+        print(json.dumps({"status": "ready", "calendar_reader": {"status": "unavailable" if bad else "healthy"}}))
 '''
 
 
@@ -365,9 +388,16 @@ def _deploy_harness(tmp_path):
     (bin_dir / "docker").write_text(_DEPLOY_DOCKER_MOCK)
     (bin_dir / "docker").chmod(0o755)
     calls = tmp_path / "calls.jsonl"
+    volumes = {}
+    for name, service in _load_compose()["services"].items():
+        for entry in service.get("volumes", []):
+            match = re.search(r":(/[^:]*)(?::(ro|rw))?$", entry) if isinstance(entry, str) else None
+            if match and entry.startswith(("$", ".", "/")):
+                volumes.setdefault(name, []).append(
+                    {"type": "bind", "target": match.group(1), "read_only": match.group(2) == "ro"})
     env = _git_env()
     env.update(
-        PATH=f"{bin_dir}:{env['PATH']}", MOCK_CALL_LOG=str(calls),
+        PATH=f"{bin_dir}:{env['PATH']}", MOCK_CALL_LOG=str(calls), MOCK_VOLUMES=json.dumps(volumes),
         MOCK_TSV=str(tmp_path / "scripts/source-build-images.tsv"),
         MOCK_BUILDS=json.dumps(builds),
         MOCK_FAIL_WAIT=str(tmp_path / "fail-wait-once"),
@@ -501,6 +531,246 @@ def test_go_build_dependencies_are_in_each_service_context(tmp_path):
             missing[service] = excluded
 
     assert not missing, f"Go dependencies excluded from their Docker build contexts: {missing}"
+
+
+# --- W#62: 9개 소스 빌드 서비스의 이미지 빌드 문맥 게이트 -------------------------------------
+# Dockerfile COPY 원천과 빌드에 꼭 필요한 계약·잠금·소스 파일이 그 문맥의 .dockerignore 에 가려지지
+# 않는지 정적으로 확인한다. 이미지 빌드를 돌리지 않으므로 호스트에서 다 보이는 파일이 Docker 문맥에서
+# 빠져 빌드만 깨지는 사고(N46류)를 전체 검사에서 잡는다. ignore 해석은 배포 스크립트의 것을 그대로 쓴다.
+def _ignore_matcher():
+    text = (ROOT / "scripts/deploy-compose.sh").read_text(encoding="utf-8")
+    body = text.split("<<'PY'\n", 1)[1].split("\ndef first_included", 1)[0]
+    namespace: dict = {}
+    exec(compile(body, "deploy-compose.sh:ignore-matcher", "exec"), namespace)  # noqa: S102 - 저장소 자체 코드
+    return namespace["compile_pattern"], namespace["excluded"]
+
+
+def _parse_ignore(text, compile_pattern):
+    patterns = []
+    for line in text.splitlines():
+        if line.startswith("#"):
+            continue
+        line = line.strip()
+        if not line:
+            continue
+        negated = line[0] == "!"
+        if negated:
+            line = line[1:].strip()
+        if line:
+            line = os.path.normpath(line)
+            if len(line) > 1 and line[0] == "/":
+                line = line[1:]
+        patterns.append((negated, line, compile_pattern(line)))
+    return patterns
+
+
+def _copy_sources(dockerfile_text):
+    """비-`--from` COPY/ADD 의 원천 인자. 줄 이음과 `--chown` 같은 옵션은 처리한다."""
+    sources = []
+    for line in re.sub(r"\\\r?\n", " ", dockerfile_text).splitlines():
+        parts = line.split()
+        if len(parts) < 3 or parts[0].upper() not in ("COPY", "ADD"):
+            continue
+        flags = [p for p in parts[1:] if p.startswith("--")]
+        args = [p for p in parts[1:] if not p.startswith("--")]
+        if any(f.startswith("--from=") for f in flags) or any(a.startswith("<<") for a in args):
+            continue
+        sources.extend(args[:-1])
+    return sources
+
+
+def _glob_regex(pattern):
+    out, i = "", 0
+    while i < len(pattern):
+        ch = pattern[i]
+        i += 1
+        if ch == "*":
+            out += "[^/]*"
+        elif ch == "?":
+            out += "[^/]"
+        elif ch == "[":
+            end = pattern.find("]", i)
+            out += re.escape(ch) if end < 0 else "[" + pattern[i:end] + "]"
+            i = i if end < 0 else end + 1
+        else:
+            out += re.escape(ch)
+    return re.compile(out + "$")
+
+
+def _expand_source(context_rel, source, tracked):
+    """COPY 원천 하나가 가리키는 저장소 상대 경로(추적 파일)들. 디렉터리는 그 아래 전부."""
+    rel = os.path.normpath(source.lstrip("/"))
+    prefix = "" if context_rel in ("", ".") else context_rel.rstrip("/") + "/"
+    base = prefix if rel == "." else prefix + rel
+    if rel == ".":
+        return sorted(p for p in tracked if p.startswith(prefix))
+    regex = _glob_regex(base)
+    hits = set()
+    for path in tracked:
+        parts = path.split("/")
+        if any(regex.match("/".join(parts[:k])) for k in range(1, len(parts) + 1)):
+            hits.add(path)
+    return sorted(hits)
+
+
+def _context_violations(service, context_rel, dockerfile_text, ignore_text, tracked, required, tree_required=()):
+    """빌드 문맥에서 누락되는 필수 입력 목록(서비스·경로 지목). 비면 통과."""
+    compile_pattern, excluded = _ignore_matcher()
+    patterns = _parse_ignore(ignore_text, compile_pattern)
+    prefix = "" if context_rel in ("", ".") else context_rel.rstrip("/") + "/"
+
+    def kept(path):
+        return path.startswith(prefix) and not excluded(patterns, path[len(prefix):])
+
+    problems = []
+    for source in _copy_sources(dockerfile_text):
+        files = _expand_source(context_rel, source, tracked)
+        if not files:
+            problems.append(f"{service}: COPY 원천이 저장소에 없음: {source}")
+        elif not any(kept(p) for p in files):
+            problems.append(f"{service}: COPY 원천이 .dockerignore 로 모두 제외됨: {source}")
+    for path in required:
+        if path not in tracked:
+            problems.append(f"{service}: 필수 입력이 저장소에 없음: {path}")
+        elif not kept(path):
+            problems.append(f"{service}: 필수 입력이 빌드 문맥에서 제외됨: {path}")
+    for tree in tree_required:
+        for path in sorted(p for p in tracked if p.startswith(tree.rstrip("/") + "/")):
+            if not kept(path):
+                problems.append(f"{service}: 필수 입력이 빌드 문맥에서 제외됨: {path}")
+    return problems
+
+
+_GO_EMBED = re.compile(r"^//go:embed\s+(.+)$", re.M)
+
+
+def _go_embed_targets(tracked):
+    """운영 .go 파일의 //go:embed 패턴이 가리키는 추적 파일 경로."""
+    targets = set()
+    for path in tracked:
+        if not path.endswith(".go") or path.endswith("_test.go") or not (ROOT / path).is_file():
+            continue
+        for match in _GO_EMBED.finditer((ROOT / path).read_text(encoding="utf-8")):
+            for pattern in shlex.split(match.group(1)):
+                found = _expand_source("", os.path.normpath(os.path.join(os.path.dirname(path), pattern)), tracked)
+                targets.update(found or [os.path.join(os.path.dirname(path), pattern)])
+    return targets
+
+
+def _service_requirements(service, tracked):
+    """서비스별로 Dockerfile COPY 만으로는 안 드러나는 빌드 필수 입력(저장소 상대 경로)."""
+    oa = "apps/open-trading-api/"
+    required, trees = [], []
+    if service in ("api-gateway", "ls-coordinator", "ls-market-feed"):
+        module = {"api-gateway": "api-gateway-go", "ls-coordinator": "ls-coordinator",
+                  "ls-market-feed": "ls-market-feed"}[service]
+        for name in (module, "order-guard-go"):
+            required += [p for p in (f"{oa}{name}/go.mod", f"{oa}{name}/go.sum") if p in tracked or p.endswith("go.mod")]
+        embeds = {p for p in _go_embed_targets(tracked)
+                  if p.startswith(f"{oa}{module}/") or p.startswith(f"{oa}order-guard-go/")}
+        required += sorted(embeds)
+    elif service == "core-engine":
+        required += [f"{oa}core-engine-rust/Cargo.toml", f"{oa}core-engine-rust/Cargo.lock"]
+        trees += [f"{oa}core-engine-rust/src"]
+        required += [t.relative_to(ROOT).as_posix() for _s, _l, t in _production_includes()]
+    elif service in ("workspace-ui", "watch-bot-live-ui"):
+        fe = f"{oa}strategy_builder/frontend/"
+        required += [fe + n for n in ("package.json", "package-lock.json", "next.config.ts", "tsconfig.json",
+                                      "middleware.ts", "postcss.config.mjs")]
+        trees += [fe + "src"]
+    elif service == "tradingagents-web":
+        ta = "apps/tradingagents/"
+        required += [ta + n for n in ("pyproject.toml", "docker-entrypoint.sh", "LICENSE", "NOTICE")]
+        trees += [ta + "tradingagents", ta + "cli"]
+    elif service == "context-service":
+        required += ["apps/tradingagents/pyproject.toml", "apps/context-service/pyproject.toml"]
+        trees += ["apps/tradingagents/tradingagents", "apps/tradingagents/cli", "apps/context-service/service"]
+    elif service == "web-gateway":
+        required += ["apps/web-gateway/nginx.conf"]
+        trees += ["apps/web-gateway/html", f"{oa}frontend-shared/src/design"]
+    return sorted(set(required)), trees
+
+
+def _tracked_files():
+    out = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT, env=_git_env()).decode("utf-8", "surrogateescape")
+    return {p for p in out.split("\0") if p}
+
+
+def _real_context_inputs(service, build):
+    context = (ROOT / build["context"]).resolve()
+    dockerfile = context / build.get("dockerfile", "Dockerfile")
+    ignore = Path(str(dockerfile) + ".dockerignore")
+    if not ignore.exists():
+        ignore = context / ".dockerignore"
+    ignore_text = ignore.read_text(encoding="utf-8") if ignore.exists() else ""
+    return context.relative_to(ROOT).as_posix(), dockerfile.read_text(encoding="utf-8"), ignore_text
+
+
+def test_every_source_build_context_contains_its_dockerfile_and_required_inputs():
+    services = _load_compose()["services"]
+    rows = [line.split("\t") for line in (ROOT / "scripts/source-build-images.tsv").read_text().splitlines()]
+    build_services = sorted(r[0] for r in rows if r[2] == "build")
+    assert len(build_services) == 9, build_services
+    tracked = _tracked_files()
+    problems = []
+    for service in build_services:
+        context_rel, dockerfile_text, ignore_text = _real_context_inputs(service, services[service]["build"])
+        required, trees = _service_requirements(service, tracked)
+        assert required, f"{service}: 필수 입력 목록이 비었다(검사기 0건)"
+        problems += _context_violations(service, context_rel, dockerfile_text, ignore_text, tracked, required, trees)
+    assert not problems, "이미지 빌드 문맥 누락:\n" + "\n".join(problems)
+
+
+def test_build_context_gate_names_the_service_and_path_when_a_required_input_is_ignored():
+    # 합성 문맥: 저장소 루트가 문맥, ignore 가 `*` 뒤에 필요한 파일만 다시 넣는다.
+    tracked = {"app/Cargo.toml", "app/Cargo.lock", "app/src/main.rs", "contracts/a.json"}
+    dockerfile = "COPY app/Cargo.toml app/Cargo.lock ./\nCOPY contracts/a.json /app/\nCOPY app/src ./src\n"
+    good = "*\n!app/Cargo.toml\n!app/Cargo.lock\n!app/src/**\n!contracts/**\n"
+    required = ["app/Cargo.lock", "contracts/a.json"]
+    assert _context_violations("svc", ".", dockerfile, good, tracked, required, ["app/src"]) == []
+
+    # 필수 계약 파일을 다시 넣는 줄을 뺀다 → COPY 원천과 필수 입력 양쪽에서 서비스·경로를 지목한다.
+    bad = good.replace("!contracts/**\n", "")
+    found = _context_violations("svc", ".", dockerfile, bad, tracked, required, ["app/src"])
+    assert found == ["svc: COPY 원천이 .dockerignore 로 모두 제외됨: contracts/a.json",
+                     "svc: 필수 입력이 빌드 문맥에서 제외됨: contracts/a.json"], found
+    # 잠금 파일 하나만 빠져도 그 경로가 지목된다.
+    found = _context_violations("svc", ".", dockerfile, good.replace("!app/Cargo.lock\n", ""), tracked, required, [])
+    assert "svc: 필수 입력이 빌드 문맥에서 제외됨: app/Cargo.lock" in found, found
+    # 소스 트리의 파일 하나가 제외돼도 지목된다.
+    found = _context_violations("svc", ".", dockerfile, good + "app/src/main.rs\n", tracked, [], ["app/src"])
+    assert "svc: 필수 입력이 빌드 문맥에서 제외됨: app/src/main.rs" in found, found
+    # 저장소에 없는 COPY 원천도 지목된다.
+    assert _context_violations("svc", ".", "COPY missing.json /x\n", good, tracked, [], []) == [
+        "svc: COPY 원천이 저장소에 없음: missing.json"]
+
+
+def test_verify_checks_live_bind_mounts_and_calendar_visibility_inside_containers(tmp_path):
+    # W#64: 정상 → 통과. 중첩 마운트 유실·달력 미가시·core 달력 미준비는 서비스와 경로를 지목하고 실패한다.
+    deploy = _deploy_harness(tmp_path)
+    volumes = json.loads(deploy.env["MOCK_VOLUMES"])
+    assert {"/app/data/shared", "/app/data/shared/last-known-quotes", "/app/data/diagnostics",
+            "/app/data/strategy-builder"} <= {v["target"] for v in volumes["api-gateway"]}, volumes["api-gateway"]
+    assert "/app/data/operations" in {v["target"] for v in volumes["core-engine"]}
+
+    ok, records = _run_script(tmp_path, deploy.env, "deploy-compose.sh", "--verify")
+    assert ok.returncode == 0, ok.stderr
+    assert any(r[:1] == ["exec"] and r[2:4] == ["cat", "/proc/1/mountinfo"] for r in records)
+    assert any(r[:1] == ["exec"] and r[2] == "wget" for r in records)
+
+    lost = dict(deploy.env, MOCK_MISSING_MOUNT="api-gateway:/app/data/shared/last-known-quotes")
+    result, _ = _run_script(tmp_path, lost, "deploy-compose.sh", "--verify")
+    assert result.returncode == 1, result.stdout
+    assert "api-gateway: /app/data/shared/last-known-quotes" in result.stderr, result.stderr
+    assert "배포 revision 확인 완료" not in result.stdout
+
+    no_file = dict(deploy.env, MOCK_NO_CALENDAR_FILE="core-engine")
+    result, _ = _run_script(tmp_path, no_file, "deploy-compose.sh", "--verify")
+    assert result.returncode == 1 and "core-engine" in result.stderr and "wts-calendar.json" in result.stderr, result.stderr
+
+    unhealthy = dict(deploy.env, MOCK_CALENDAR_UNHEALTHY="core-engine")
+    result, _ = _run_script(tmp_path, unhealthy, "deploy-compose.sh", "--verify")
+    assert result.returncode == 1 and "core-engine: calendar_reader.status" in result.stderr, result.stderr
 
 
 def test_build_refuses_to_label_uncommitted_build_inputs_with_head(tmp_path):

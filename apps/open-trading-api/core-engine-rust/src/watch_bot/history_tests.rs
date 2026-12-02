@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 async fn split_p3b_store_cache_signals_health_recovery_and_all_series() {
     let _owner_test_guard = crate::history_cache::lock_owner_tests();
     let now: chrono::DateTime<Utc> = "2026-10-03T00:00:00Z".parse().unwrap();
-    let root = std::env::temp_dir().join(format!("split-p3b-history-{}", std::process::id()));
+    let test_temp = crate::test_temp::TestTempDir::new("split-p3b-history");
+    let root = test_temp.path().to_path_buf();
     std::fs::create_dir_all(root.join("candle-store/krx/D")).unwrap();
     let csv = include_str!("../../tests/fixtures/split-p3b/store-daily.csv");
     let path = root.join("candle-store/krx/D/005930.csv");
@@ -342,7 +343,6 @@ async fn split_p3b_store_cache_signals_health_recovery_and_all_series() {
     );
     println!("SPLIT-P3B primary/aux/benchmark/held: cache only; failure blocks entry, live stop remains, next evaluation recovers");
     server.abort();
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -377,12 +377,8 @@ fn split_p3b_benchmark_coordinates_and_session() {
 async fn split_p3b_f2_b2_protection_between_slow_history_cycles() {
     let _owner_test_guard = crate::history_cache::lock_owner_tests();
     use std::sync::atomic::{AtomicI64, AtomicUsize};
-    let root = std::env::temp_dir().join(format!(
-        "p3b-f2-protection-{}-{}",
-        std::process::id(),
-        Utc::now().timestamp_nanos_opt().unwrap()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let test_temp = crate::test_temp::TestTempDir::new("p3b-f2-protection");
+    let root = test_temp.path().to_path_buf();
     let now: chrono::DateTime<Utc> = "2026-10-02T01:00:00Z".parse().unwrap();
     let today = now.with_timezone(&crate::util::kst_offset()).date_naive();
     let mut entries = Vec::new();
@@ -556,14 +552,14 @@ async fn split_p3b_f2_b2_protection_between_slow_history_cycles() {
     println!("R2-B2 protection timestamps={protection_times:?}; cycle history budget=3s; multiple slow symbols; writes=0");
     server.abort();
     let _ = server.await;
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
 async fn split_p3b_f2_b1_recursive_warmup_matches_store() {
     let _owner_test_guard = crate::history_cache::lock_owner_tests();
     let now: chrono::DateTime<Utc> = "2026-10-03T00:00:00Z".parse().unwrap();
-    let root = std::env::temp_dir().join(format!("split-p3b-f2-warmup-{}", std::process::id()));
+    let test_temp = crate::test_temp::TestTempDir::new("split-p3b-f2-warmup");
+    let root = test_temp.path().to_path_buf();
     std::fs::create_dir_all(root.join("candle-store/krx/D")).unwrap();
     let path = root.join("candle-store/krx/D/005930.csv");
     let mut csv = String::new();
@@ -731,7 +727,6 @@ async fn split_p3b_f2_b1_recursive_warmup_matches_store() {
     }
     server.abort();
     let _ = server.await;
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
@@ -739,11 +734,8 @@ async fn split_p3b_f3_minute_signal_tolerance() {
     let _owner_test_guard = crate::history_cache::lock_owner_tests();
     const RELATIVE_TOLERANCE: f64 = 1e-6;
     let now: chrono::DateTime<Utc> = "2026-10-03T00:00:00Z".parse().unwrap();
-    let root = std::env::temp_dir().join(format!(
-        "p3b-f3-parity-{}-{}",
-        std::process::id(),
-        Utc::now().timestamp_nanos_opt().unwrap()
-    ));
+    let test_temp = crate::test_temp::TestTempDir::new("p3b-f3-parity");
+    let root = test_temp.path().to_path_buf();
     let key = coordinate(root.to_str().unwrap(), "005930", "self", "1m", "J").unwrap();
     // The old reader requires physical coverage at the requested midnight.
     // Include the preceding trading day, as a real long store would.
@@ -895,18 +887,14 @@ async fn split_p3b_f3_minute_signal_tolerance() {
     println!("F3 EMA200 full={} cache={} minimum={minimum} values={full_value:.12}/{cache_value:.12} relative_error={relative_error:e} tolerance={RELATIVE_TOLERANCE:e} signal=BUY cutoff={cutoff_date}", baseline.len(), cached.len());
     server.abort();
     let _ = server.await;
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
 async fn split_p3b_f3_strategy_above_capacity_blocks_entry_only() {
     let _owner_test_guard = crate::history_cache::lock_owner_tests();
     let now = Utc::now();
-    let root = std::env::temp_dir().join(format!(
-        "p3b-f3-limit-{}-{}",
-        std::process::id(),
-        now.timestamp_nanos_opt().unwrap()
-    ));
+    let test_temp = crate::test_temp::TestTempDir::new("p3b-f3-limit");
+    let root = test_temp.path().to_path_buf();
     // No calendar or provider exists: the explicit requirement guard must run first.
     let state = crate::series_fetch::tests::n7f_test_state(&root, "http://127.0.0.1:0");
     let config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
@@ -974,12 +962,8 @@ async fn split_p3b_f4_b2_budget_rotation() {
     let _owner_test_guard = crate::history_cache::lock_owner_tests();
     use std::sync::atomic::AtomicUsize;
     let now: chrono::DateTime<Utc> = "2026-10-02T01:00:00Z".parse().unwrap();
-    let root = std::env::temp_dir().join(format!(
-        "p3b-f4-rotation-{}-{}",
-        std::process::id(),
-        Utc::now().timestamp_nanos_opt().unwrap()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let test_temp = crate::test_temp::TestTempDir::new("p3b-f4-rotation");
+    let root = test_temp.path().to_path_buf();
     let today = now.with_timezone(&crate::util::kst_offset()).date_naive();
     let mut entries = Vec::new();
     for ago in (0..20).rev() {
@@ -1097,13 +1081,13 @@ async fn split_p3b_f4_b2_budget_rotation() {
     }
     assert_eq!(seen.iter().find(|(c, _)| *c == 1).unwrap().1, "035420");
     server.abort();
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[tokio::test]
 async fn split_p3b_f4_b3_convergence_table() {
     const RELATIVE_TOLERANCE: f64 = 1e-6;
-    let root = std::env::temp_dir().join(format!("p3b-f4-convergence-{}", std::process::id()));
+    let test_temp = crate::test_temp::TestTempDir::new("p3b-f4-convergence");
+    let root = test_temp.path().to_path_buf();
     let state = crate::series_fetch::tests::n7f_test_state(&root, "http://127.0.0.1:0");
     let mut config: WatchBotJobConfig = serde_json::from_value(serde_json::json!({
         "id":"f4", "name":"f4", "strategy_name":"fixture", "signal_timeframe":"1m"
@@ -1390,7 +1374,8 @@ fn spl_s7c_f1_auxiliary_closed_offset_requires_earlier_checkpoint() {
 
 #[tokio::test]
 async fn sw_p17_daily_context_actual_count_warmup_and_session_close() {
-    let root = std::env::temp_dir().join(format!("sw-p17-daily-context-{}", std::process::id()));
+    let test_temp = crate::test_temp::TestTempDir::new("sw-p17-daily-context");
+    let root = test_temp.path().to_path_buf();
     let date = NaiveDate::from_ymd_opt(2026, 10, 2).unwrap();
     crate::wts_calendar::write_fixture(&root, vec![
         crate::candle_expectations::tests::ordinary("kr", "krx", date),
@@ -1428,13 +1413,13 @@ async fn sw_p17_daily_context_actual_count_warmup_and_session_close() {
     assert!(graph_minimum(&warmup, "1d", "self", "1d").unwrap() > 265);
     assert_eq!(run(&warmup, &bars, closed).await.unwrap_err(), "봉 부족(확보 265봉)");
     drop(state);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
 async fn degate_current_period_stays_forming_for_history_consumer() {
     let _guard=crate::history_cache::lock_owner_tests();
-    let root=std::env::temp_dir().join(format!("w4b-forming-{}",std::process::id()));
+    let test_temp = crate::test_temp::TestTempDir::new("w4b-forming");
+    let root = test_temp.path().to_path_buf();
     let app=axum::Router::new().route("/internal/candle-ingestion/history-cache/:symbol",axum::routing::get(|axum::extract::Query(q):axum::extract::Query<HashMap<String,String>>|async move {
         let rows=vec![serde_json::json!({"stck_bsop_date":"20261002",
             "stck_oprc":200,"stck_hgpr":200,"stck_lwpr":200,"stck_clpr":200,"acml_vol":5}),
@@ -1451,7 +1436,7 @@ async fn degate_current_period_stays_forming_for_history_consumer() {
     assert_eq!(healthy_candles(&state,"005930","self","1d","J",before,1,None).await.unwrap(),vec![previous]);
     let closed=healthy_candles(&state,"005930","self","1d","J","2026-10-02T21:00:00Z".parse().unwrap(),1,None).await.unwrap();
     assert_eq!(closed,vec![previous,Candle::new("2026-10-02T00:00:00Z".parse::<chrono::DateTime<Utc>>().unwrap().timestamp(),200.0,200.0,200.0,200.0,5.0)]);
-    server.abort();let _=server.await;std::fs::remove_dir_all(root).unwrap();
+    server.abort();let _=server.await;
 }
 
 #[test]
