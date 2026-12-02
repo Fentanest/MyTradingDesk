@@ -109,6 +109,63 @@ pub(super) fn coordinate(
     })
 }
 
+pub(super) fn job_protection_keys(state: &EngineState, config: &WatchBotJobConfig) -> Vec<Key> {
+    let Some(session) = config.market_session.as_deref() else { return vec![] };
+    let base = normalize_signal_timeframe(&config.signal_timeframe);
+    let mut refs = vec![model::RuntimeSeriesRef::new("self", &base)];
+    let benchmarks = match super::resolve_job_runtime(state, config) {
+        Ok(super::ResolvedJobRuntime::Graph(plan)) => {
+            refs.extend(model::collect_indicator_series_refs(&plan, &base));
+            model::collect_runtime_benchmark_requests(&plan, &base)
+        }
+        Ok(super::ResolvedJobRuntime::Legacy { .. }) => vec![],
+        Err(error) => {
+            tracing::warn!(job_id = %config.id, %error, "chart cache job strategy coordinates unavailable");
+            vec![]
+        }
+    };
+    if refs.iter().any(|r| r.target == "self" && minute_ncnt(&r.timeframe).is_some()) {
+        // The repair reader still consumes its own 1m selected-session key.
+        refs.push(model::RuntimeSeriesRef::new("self", "1m"));
+    }
+    let mut keys = Vec::new();
+    let mut add = |symbol: &str, target: &str, timeframe: &str| {
+        match coordinate(&state.data_root, symbol, target, timeframe, session) {
+            Ok(key) if !keys.contains(&key) => keys.push(key),
+            Ok(_) => {}
+            Err(error) => tracing::warn!(job_id = %config.id, %symbol, %target, %timeframe, %error,
+                "chart cache job coordinate unavailable"),
+        }
+    };
+    for stock in &config.stocks {
+        for r in &refs {
+            add(&stock.code, &r.target, &r.timeframe);
+        }
+        if !benchmarks.is_empty() {
+            match series::benchmark_market_for_symbol(&state.data_root, &stock.code) {
+                Ok(market) => for request in &benchmarks {
+                    if let Ok(target) = model::resolve_runtime_benchmark_target(&request.requested_target, market) {
+                        add(&stock.code, &target, &request.timeframe);
+                    }
+                },
+                Err(error) => tracing::warn!(job_id = %config.id, symbol = %stock.code, %error,
+                    "chart cache job benchmark coordinate unavailable"),
+            }
+        }
+    }
+    keys
+}
+
+pub(super) fn sync_job_protection(data_root: &str, job_id: &str, keys: &[Key]) {
+    if let Err(error) = crate::history_cache::set_job_owner(data_root, &format!("job:{job_id}"), keys) {
+        tracing::warn!(%job_id, %error, "chart cache job protection update failed");
+    }
+}
+
+pub(super) fn release_job_protection(data_root: &str, job_id: &str) {
+    sync_job_protection(data_root, job_id, &[]);
+}
+
 /// Project replay copies onto the same non-calendar end times as history bars.
 /// Stored labels and OHLCV remain intact; final period values never appear early.
 pub(crate) fn preview_visibility(
