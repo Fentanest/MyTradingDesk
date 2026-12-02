@@ -168,6 +168,9 @@ def test_existing_history_response_carries_official_ratios(monkeypatch):
         return dart_records() if (year, code) == ("2025", "11011") else []
 
     monkeypatch.setattr(dart, "_fetch_dart_period", fetch)
+    monkeypatch.setattr(dart, "_list_periodic_reports", lambda *_: [
+        {"report_nm": "사업보고서 (2025.12)", "rcept_dt": "20260301", "rcept_no": "20260301000001"},
+    ])
     monkeypatch.setitem(statement_history._HISTORY_SOURCE_SPECS["kr"], "fallback", None)
     groups = statement_history.build_statement_history_groups(
         "005930", curr_date="2026-11-12", market="kr"
@@ -176,4 +179,4 @@ def test_existing_history_response_carries_official_ratios(monkeypatch):
         group for group in groups if group["id"] == "disclosure_ratios_annual"
     )
     assert ratios["rows"][0]["values"] == [10]
-    assert len(calls) == 28 and len(set(calls)) == 28  # 기존 수집만, 추가 호출 없음.
+    assert len(calls) == 28 and len(set(calls)) == 28  # 기존 7개 사업연도 조회 범위 유지.

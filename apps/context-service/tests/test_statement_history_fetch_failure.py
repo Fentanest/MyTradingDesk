@@ -48,8 +48,8 @@ def _details(monkeypatch, *, selected: str, filed: list[str], values_no: str) ->
     return kr_official.get_financial_statement_details_dart("009150.KS", "2024-03-20")
 
 
-def test_values_from_later_correction_are_not_attributed(monkeypatch):
-    # 반례: 분석일 2024-03-20, 고른 보고서 20240312…, 재무 응답은 20240329… 정정본.
+def test_values_from_unknown_receipt_are_not_attributed(monkeypatch):
+    # 반례: 새 접수번호가 공시 목록에서 동일 보고기간으로 확인되지 않았다.
     rendered = _details(monkeypatch, selected="20240312000001", filed=["20240312000001"], values_no="20240329000002")
     assert rendered.startswith("<OpenDART financial statements unconfirmed")
     assert "1000" not in rendered
@@ -74,6 +74,7 @@ class _EmptyYahoo:
 
 def _kr_history(monkeypatch, fetch_result, yahoo):
     monkeypatch.setattr(kr_dart, "_resolve_corp_meta_or_raise", lambda _t: {"corp_code": "00000000"})
+    monkeypatch.setattr(kr_dart, "_list_periodic_reports", lambda *_: [])
     monkeypatch.setattr(kr_dart, "_fetch_dart_period", lambda *_a: fetch_result)
     monkeypatch.setattr(statement_history.yf, "Ticker", yahoo)
     monkeypatch.setattr(statement_history, "yf_retry", lambda fn: fn())
@@ -85,13 +86,13 @@ def _yahoo_down(_ticker):
 
 
 def test_history_total_fetch_failure_is_reported_as_failed(monkeypatch):
-    # 반례: DART 전부 조회 실패 + 폴백 실패 → 종전 [](자료 없음과 같음).
+    # 반례: 과거 분석에서 DART 전부 조회 실패 → 상태 항목 유지.
     groups = _kr_history(monkeypatch, None, _yahoo_down)
     assert [(g["id"], g["status"]) for g in groups] == [("fetch_failed", "failed")]
 
 
 def test_history_genuine_no_data_stays_empty(monkeypatch):
-    # 대조: DART 무자료([]) + 폴백도 빈 표 → 자료 없음 [].
+    # 대조: DART 무자료([]) → 자료 없음 [].
     assert _kr_history(monkeypatch, [], lambda _t: _EmptyYahoo()) == []
 
 

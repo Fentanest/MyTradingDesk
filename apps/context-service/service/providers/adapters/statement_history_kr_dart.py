@@ -9,7 +9,15 @@ import pandas as pd
 from ._clock import kst_now
 from .dart_fiscal_periods import REPORT_QUARTERS, period_end, resolve_fiscal_calendar
 from .disclosure_ratios import ACCOUNTS, STOCK_KEYS
-from .kr_official import _api_key, _request_json, _resolve_corp_meta_or_raise
+from .kr_official import (
+    _api_key,
+    _list_periodic_reports,
+    _periodic_report_key,
+    _request_json,
+    _resolve_corp_meta_or_raise,
+    _statement_receipt,
+    is_source_outage,
+)
 
 _REPORT_CODES = REPORT_QUARTERS  # 회계 분기 순서. 달력 날짜는 공시 입력으로 결정한다.
 
@@ -35,7 +43,9 @@ def _fetch_dart_period(corp_code: str, bsns_year: str, reprt_code: str) -> list[
             timeout_seconds=10,
         )
         return payload.get("list") or []
-    except Exception:
+    except Exception as exc:
+        if is_source_outage(exc):
+            raise
         return None
 
 # 같은 계정이 연도/보고서에 따라 표기만 바뀌는 알려진 변형(005930 실측).
@@ -154,13 +164,23 @@ def get_kr_dart_dataframes(
         return {}, {}, {}
         
     corp_code = corp_meta["corp_code"]
-    base_year = datetime.strptime(curr_date, "%Y-%m-%d").year if curr_date else kst_now().year
+    today = kst_now().date().isoformat()
+    cutoff = curr_date or today
+    base_year = datetime.strptime(cutoff, "%Y-%m-%d").year
     
     # 분기 20개(5개년)·반기 10개·연 5개를 채우려면 최근 보고서가 아직 미제출인
     # 연초(예: 3월 사업보고서 제출 전)에도 5개년치 분기가 나와야 하므로
     # base_year-6 부터 7개 사업연도를 돈다(종목당 최대 28회, 병렬 호출).
     # 미상장/미제출 연도는 DART 가 no-data 를 반환해 그대로 비워진다.
     years = [str(y) for y in range(base_year - 6, base_year + 1)]
+
+    reports = _list_periodic_reports(corp_code, f"{years[0]}-01-01", today)
+    by_receipt = {item["rcept_no"]: item for item in reports}
+    first_filed: dict[tuple[str, str], str] = {}
+    for item in reports:
+        period = _periodic_report_key(item)
+        filed = item["rcept_dt"]
+        first_filed[period] = min(filed, first_filed.get(period, filed))
 
     tasks = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
@@ -170,17 +190,50 @@ def get_kr_dart_dataframes(
                     (year, code, executor.submit(_fetch_dart_period, corp_code, year, code))
                 )
 
-    fetched = {(year, code): future.result() for year, code, future in tasks}
+    fetched = {}
+    outages = set()
+    for year, code, future in tasks:
+        try:
+            fetched[year, code] = future.result()
+        except Exception as exc:
+            if not is_source_outage(exc):
+                raise
+            outages.add((year, code))
+            fetched[year, code] = None
     fiscal = resolve_fiscal_calendar(fiscal_context, {key: rows for key, rows in fetched.items() if rows})
     ratio_observations = {}
     results_by_period = {}
     failed_reports: set[str] = set()
-    for year, code, future in tasks:
-        records = fetched[(year, code)]
+    unconfirmed = set()
+    other_failures = set()
+    corrected = set()
+    not_yet_filed = set()
+    for (year, code), records in fetched.items():
         period_key = period_end(year, code, fiscal)
         if records is None:
             failed_reports.add(period_key)
+            if (year, code) not in outages:
+                other_failures.add(code)
         elif records:
+            report = by_receipt.get(_statement_receipt(records))
+            if report is None or any(
+                str(row.get("bsns_year", year)) != year or str(row.get("reprt_code", code)) != code
+                for row in records
+            ):
+                failed_reports.add(period_key)
+                unconfirmed.add(code)
+                continue
+            kind, reported_end = _periodic_report_key(report)
+            expected_kind = {"11011": "사업보고서", "11012": "반기보고서"}.get(code, "분기보고서")
+            if kind != expected_kind or (fiscal.get("year_offset") is not None and period_key[:7].replace("-", "") != reported_end):
+                failed_reports.add(period_key)
+                unconfirmed.add(code)
+                continue
+            if first_filed[kind, reported_end] > cutoff.replace("-", ""):
+                not_yet_filed.add(code)
+                continue
+            if "정정" in report["report_nm"].split(kind, 1)[0]:
+                corrected.add(code)
             if code == "11011":
                 observations = _disclosure_observations(records, year)
                 if fiscal.get("year_offset") is not None:
@@ -264,4 +317,14 @@ def get_kr_dart_dataframes(
     for frame in [*annual_sets.values(), *quarterly_sets.values()]:
         frame.attrs["fiscal_calendar"] = fiscal
     annual_sets.setdefault("income", pd.DataFrame()).attrs["disclosure_observations"] = ratio_observations
+    quarterly_sets.setdefault("income", pd.DataFrame())
+    for granularity, datasets in (("annual", annual_sets), ("quarterly", quarterly_sets)):
+        codes = {"11011"} if granularity == "annual" else set(_REPORT_CODES)
+        diagnostics = datasets["income"].attrs
+        diagnostics["outage"] = any(code in codes for _, code in outages) and not (
+            codes & (unconfirmed | other_failures)
+        )
+        diagnostics["unconfirmed"] = bool(codes & unconfirmed)
+        diagnostics["corrected"] = bool(codes & corrected)
+        diagnostics["not_yet_filed"] = bool(codes & not_yet_filed)
     return annual_sets, quarterly_sets, failed_periods
