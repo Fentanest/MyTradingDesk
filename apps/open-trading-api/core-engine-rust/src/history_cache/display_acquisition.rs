@@ -21,7 +21,6 @@ const PAGE_ROWS: usize = 500; // LS non-compressed qrycnt; also above KIS page s
 const MAX_SOURCE_ROWS: usize = provider::MAX_CALLS * PAGE_ROWS;
 struct Gate {
     root: String,
-    request: Request,
     first: Mutex<Option<oneshot::Sender<provider::Batch>>>,
     resume: Notify,
     calls: AtomicUsize,
@@ -38,20 +37,22 @@ pub(super) fn check_page(bytes: usize, rows: usize, calls: usize) -> std::result
     if bytes > PAGE_BYTES || rows > PAGE_ROWS { return Err(capacity()); }
     Ok(())
 }
-pub(super) async fn checkpoint(batch: &provider::Batch, calls: usize) -> std::result::Result<(), provider::Failure> {
+pub(super) async fn checkpoint(
+    request: &Request, batch: &provider::Batch, page: Option<&provider::Batch>, calls: usize,
+) -> std::result::Result<(), provider::Failure> {
     let Ok(gate) = PAGE.try_with(Clone::clone) else { return Ok(()); };
     gate.calls.store(calls, Ordering::SeqCst);
     if batch.bars.len() + batch.absences.len() > MAX_SOURCE_ROWS
         || batch.observation.as_ref().is_some_and(|o| o.candles.len() > MAX_SOURCE_ROWS) {
         return Err(capacity());
     }
+    if let Some(page) = page {
+        persist_partial(&gate.root, request, page).map_err(|error| {
+            tracing::warn!(%error, "partial history save failed");
+            provider::Failure::query()
+        })?;
+    }
     if calls > 0 {
-        if !batch.bars.is_empty() {
-            persist_partial(&gate.root, &gate.request, batch).map_err(|error| {
-                tracing::warn!(%error, "partial history save failed");
-                provider::Failure::query()
-            })?;
-        }
         let first = gate.first.lock().unwrap().take();
         if let Some(first) = first {
             let _ = first.send(batch.clone());
@@ -61,15 +62,30 @@ pub(super) async fn checkpoint(batch: &provider::Batch, calls: usize) -> std::re
     Ok(())
 }
 // The provider future already owns this coordinate's existing owner permit.
-pub(super) fn persist_partial(root: &str, request: &Request, batch: &provider::Batch) -> Result<()> {
-    persist_received(root, request, batch, Some(request.to)).map(|_| ())
+pub(super) fn persist_partial(root: &str, request: &Request, page: &provider::Batch) -> Result<()> {
+    if page.bars.is_empty() {
+        return Ok(());
+    }
+    let mut page = page.clone();
+    page.pending_before = Some(request.to);
+    provider::normalize(root, request, &mut page)?;
+    if !page.bars.is_empty() {
+        segments::write_received(root, request, &page, None)?;
+    }
+    Ok(())
 }
 pub(super) fn persist_received(root: &str, request: &Request, batch: &provider::Batch, pending: Option<NaiveDate>) -> Result<Vec<Candle>> {
-    let mut normalized = batch.clone();
+    let mut normalized = batch.pending_write();
     normalized.pending_before = pending;
     provider::normalize(root, request, &mut normalized)?;
     let dir = Path::new(root).join("history-cache");
     let path = dir.join(format!("{}.json", request.key.file_id()?));
+    if request.key.timeframe == "1m" {
+        let coverage = segments::Coverage { from: request.from, to: request.to, as_of: request.as_of,
+            complete: pending.is_none() && normalized.failure.is_none() };
+        segments::write_received(root, request, &normalized, Some(coverage))?;
+        return Ok(load_request(&path, request)?.map_or_else(Vec::new, |saved| saved.bars));
+    }
     let previous = load_request(&path, request)?;
     let first_supplied_ts = previous.as_ref().and_then(|s| s.first_supplied_ts);
     let mut received_at = previous.as_ref().map(|s| s.received_at.clone()).unwrap_or_default();
@@ -78,12 +94,6 @@ pub(super) fn persist_received(root: &str, request: &Request, batch: &provider::
     bars.extend(normalized.bars.iter().map(|(ts,c)|(*ts,*c)));
     let first_supplied_ts = first_supplied_ts.into_iter().chain(bars.keys().next().copied()).min();
     let mut bars = bars.into_values().collect::<Vec<_>>();
-    if request.key.timeframe=="1m" {
-        let coverage=segments::Coverage{from:request.from,to:request.to,as_of:request.as_of,
-            complete:pending.is_none() && normalized.failure.is_none()};
-        segments::write_received(root,request,&normalized,Some(coverage))?;
-        return Ok(bars);
-    }
     if bars.len() > MAX_BARS { bars.drain(..bars.len() - MAX_BARS); }
     if !bars.is_empty() {
         for ts in normalized.bars.keys() { received_at.remove(ts); }
@@ -339,7 +349,7 @@ async fn execute(state: Arc<crate::state::EngineState>, r: Request, input: contr
     if option.continuation.is_some() && found.is_none() { bail!("acquisition unavailable"); }
     let a = if let Some(a) = found { a } else {
         let (tx, rx) = oneshot::channel();
-        let gate = Arc::new(Gate { root: state.data_root.clone(), request: r.clone(), first: Mutex::new(Some(tx)), resume: Notify::new(), calls: AtomicUsize::new(0) });
+        let gate = Arc::new(Gate { root: state.data_root.clone(), first: Mutex::new(Some(tx)), resume: Notify::new(), calls: AtomicUsize::new(0) });
         let (stop, _) = watch::channel(false); let (changed, _) = watch::channel(0);
         let server = option.acquisition_control.clone();
         anyhow::ensure!(server.deadline_ms <= consumer.deadline_ms, "acquisition may not extend original deadline");
@@ -431,3 +441,7 @@ pub(super) fn received_after_expiry(root: &str, request: &Request) -> Result<Res
     }
     Ok(response)
 }
+
+#[cfg(test)]
+#[path = "tests/page_delta.rs"]
+mod page_delta;

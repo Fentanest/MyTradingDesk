@@ -981,9 +981,17 @@ fn write_with_limit(
         }
     }
     let received_latest = batch.bars.last_key_value().map(|(ts, _)| *ts);
-    if received_latest.is_some_and(|ts| index.latest_ts.is_none_or(|old| ts >= old)) {
+    let received_head = received_latest.filter(|ts| index.latest_ts.is_none_or(|old| *ts >= old));
+    if received_head.is_some() {
         index.observed_at = batch.received_at.or(index.observed_at);
-        if let Some(obs) = &batch.observation {
+    }
+    if let Some(obs) = &batch.observation {
+        // The final page can finish the current head's acquisition metadata.
+        // An older acquisition cannot replace another producer's newer head.
+        let same_acquisition = index.header.as_ref().is_some_and(|saved| {
+            saved.request_generation == obs.request_generation
+        });
+        if received_head.is_some() || same_acquisition {
             let mut h = obs.clone();
             h.candles.clear();
             index.header = Some(h);

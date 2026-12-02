@@ -40,6 +40,9 @@ pub(super) static PAGE_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
 });
 #[derive(Clone, Default)]
 pub(super) struct Batch {
+    // Native reads carry only the most recent page until its checkpoint.
+    // Some(empty) means earlier pages are already on disk.
+    pub pending_page: Option<Box<Batch>>,
     pub received_at: Option<DateTime<Utc>>,
     /// Receipt time of the response page that supplied each adopted row.
     /// A row without an entry has no receipt evidence.
@@ -56,6 +59,33 @@ pub(super) struct Batch {
     // Fresh t3518 M rows, including duplicate keys, bound to one request.
     // Set only after validated pagination completes; never serialized.
     pub confirmed_index_months: Option<(Key, Vec<Candle>)>,
+}
+
+impl Batch {
+    pub(super) fn pending_write(&self) -> Self {
+        let Some(page) = &self.pending_page else { return self.clone() };
+        let mut write = (**page).clone();
+        write.pending_before = self.pending_before;
+        write.failure = self.failure.clone();
+        write.damaged_rows = self.damaged_rows;
+        // Keep the finished acquisition metadata and only the unwritten wire rows.
+        write.observation = self.observation.as_ref().map(|observation| {
+            let mut header = observation.clone();
+            header.candles = write.observation.take().map_or_else(Vec::new, |p| p.candles);
+            header
+        });
+        write
+    }
+}
+
+// Replacement and repair rows are published together after overlap checks.
+tokio::task_local! { pub(super) static DEFER_PAGE_WRITES: (); }
+
+fn native_read(r: &Request) -> Batch {
+    let stream = r.key.timeframe == "1m"
+        && DEFER_PAGE_WRITES.try_with(|_| ()).is_err()
+        && super::ownership::CACHE_ROOT.try_with(|(_, key)| *key == r.key).unwrap_or(false);
+    Batch { pending_page: stream.then(Box::default), ..Default::default() }
 }
 
 // Resume cursors are disposable; received rows also enter the normal cache.
@@ -79,20 +109,39 @@ fn progress_anchors(batch: &Batch) -> Vec<i64> {
 
 impl BrokerProvider {
     fn progress_id(&self, r: &Request) -> String {
-        format!("{}:{}", self.gateway, r.key.file_id().expect("validated history key"))
+        let root = super::ownership::CACHE_ROOT.try_with(|(root, _)| root.clone()).ok();
+        let deferred = DEFER_PAGE_WRITES.try_with(|_| ()).is_ok();
+        format!("{root:?}:{deferred}:{}:{}", self.gateway, r.key.file_id().expect("validated history key"))
     }
-    fn take_progress(&self, r: &Request, day: Option<NaiveDate>) -> Option<MinuteProgress> {
+    fn take_progress(&self, r: &Request, day: Option<NaiveDate>) -> std::result::Result<Option<MinuteProgress>, Failure> {
         let mut store = MINUTE_PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
         store.retain(|_, p| p.updated.elapsed() < std::time::Duration::from_secs(60));
         let id = self.progress_id(r);
-        let p = store.get(&id)?;
+        let Some(p) = store.get(&id) else { return Ok(None) };
         if p.day < r.from || p.day > r.to || day.is_some_and(|d| d != p.day)
             || matches!(&p.cursor, MinuteCursor::Ls { from, .. }
                 if Some(*from) != if matches!(r.key.session.as_str(), "daytime" | "all") { r.from.pred_opt() } else { Some(r.from) })
         {
-            return None;
+            return Ok(None);
         }
-        store.remove(&id)
+        let progress = store.remove(&id).expect("cursor held under progress lock");
+        drop(store);
+        if progress.batch.pending_page.is_some() {
+            // The cursor may outlive the request pin. Reacquire if the durable
+            // prefix was evicted or damaged since the intervening checkpoint.
+            let present = super::ownership::CACHE_ROOT.with(|(root, _)| {
+                super::segments::load_window(root, &r.key, r.from, r.to, false)
+            }).map_err(|error| {
+                tracing::warn!(%error, "minute continuation storage read failed");
+                Failure::query()
+            })?;
+            if present.is_none_or(|s| !s.missing.is_empty() || progress.batch.bars.keys().any(|&ts| {
+                in_minute_window(r, ts) && s.saved.bars.binary_search_by_key(&ts, |bar| bar.ts).is_err()
+            })) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(progress))
     }
     fn keep_progress(&self, r: &Request, day: NaiveDate, batch: &Batch, cursor: MinuteCursor) {
         if batch.bars.is_empty() && batch.absences.is_empty() { return; }
@@ -265,19 +314,40 @@ fn insert(batch: &mut Batch, c: Candle, key: &Key, received: DateTime<Utc>) -> s
     Ok(())
 }
 
-// Share the existing partial writer; no new lock, file format or admission proof.
-async fn checkpoint(r: &Request, batch: &Batch, calls: usize) -> std::result::Result<(), Failure> {
-    if !super::display_acquisition::active() && !batch.bars.is_empty() {
-        if let Ok(result) = super::ownership::CACHE_ROOT.try_with(|(root, owned_key)|
-            if *owned_key == r.key { super::display_acquisition::persist_partial(root, r, batch) }
-            else { Ok(()) }) {
-            result.map_err(|error| {
-                tracing::warn!(%error, "partial history save failed");
-                Failure::query()
-            })?;
+fn insert_page(
+    batch: &mut Batch, page: &mut Batch, c: Candle, key: &Key, received: DateTime<Utc>,
+) -> std::result::Result<(), Failure> {
+    insert(batch, c, key, received)?;
+    if batch.bars.get(&c.ts) == Some(&c) {
+        // An identical overlap really arrived on this page. A conflicting
+        // duplicate was quarantined by insert and never enters the delta.
+        page.bars.insert(c.ts, c);
+        page.row_received.insert(c.ts, received);
+        if batch.pending_page.is_some() {
+            batch.row_received.insert(c.ts, received);
         }
     }
-    super::display_acquisition::checkpoint(batch, calls).await
+    Ok(())
+}
+
+fn checkpoint_owned(r: &Request, page: &Batch) -> std::result::Result<(), Failure> {
+    super::ownership::CACHE_ROOT.with(|(root, _)| {
+        super::display_acquisition::persist_partial(root, r, page).map_err(|error| {
+            tracing::warn!(%error, "partial history save failed");
+            Failure::query()
+        })
+    })
+}
+
+async fn checkpoint(r: &Request, batch: &mut Batch, calls: usize) -> std::result::Result<(), Failure> {
+    let page = batch.pending_page.take();
+    let result = if super::display_acquisition::active() {
+        super::display_acquisition::checkpoint(r, batch, page.as_deref(), calls).await
+    } else {
+        page.as_deref().map_or(Ok(()), |page| checkpoint_owned(r, page))
+    };
+    batch.pending_page = if result.is_ok() { page.map(|_| Box::default()) } else { page };
+    result
 }
 
 fn end_of_received(r: &Request, batch: &Batch) -> NaiveDate {
@@ -510,7 +580,7 @@ impl BrokerProvider {
         Ok(batch)
     }
     async fn kis(&self, r: &Request, calls: &mut usize) -> std::result::Result<Batch, Failure> {
-        let mut batch = Batch::default();
+        let mut batch = native_read(r);
         let result = async {
         let minute = r.key.timeframe.ends_with('m');
         let index = r.key.index();
@@ -559,7 +629,7 @@ impl BrokerProvider {
             let mut recheck = None;
             let mut recheck_anchors = Vec::new();
             if minute && !index {
-                if let Some(progress) = self.take_progress(r, Some(end)) {
+                if let Some(progress) = self.take_progress(r, Some(end))? {
                     recheck_anchors = progress_anchors(&progress.batch);
                     batch.bars.extend(progress.batch.bars);
                     batch.row_received.extend(progress.batch.row_received);
@@ -579,6 +649,10 @@ impl BrokerProvider {
                         .is_some_and(|end| tokio::time::Instant::now() >= end)
                 {
                     if minute && !index {
+                        if let Some(page) = batch.pending_page.as_mut() {
+                            checkpoint_owned(r, page)?;
+                            **page = Batch::default();
+                        }
                         self.keep_progress(r, end, &batch, recheck.take().unwrap_or_else(||
                             MinuteCursor::Kis { at: at.clone(), boundary: boundary.clone() }));
                     }
@@ -586,7 +660,7 @@ impl BrokerProvider {
                     batch.failure = Some(Failure { health: Health::QueryFailed, reason: if *calls >= MAX_CALLS { "history_call_budget_exhausted" } else { "history_consumer_expired" } });
                     return Ok(());
                 }
-                checkpoint(r, &batch, *calls).await?;
+                checkpoint(r, &mut batch, *calls).await?;
                 let payload = match self
                     .within_budget(self.kis_page(r, supply_start, end, &at, calls, false))
                     .await
@@ -609,6 +683,7 @@ impl BrokerProvider {
                 if super::display_acquisition::active() {
                     super::display_acquisition::check_page(serde_json::to_vec(&payload).map_err(|_| Failure::invalid())?.len(), rows.len(), *calls)?;
                 }
+                let mut page = Batch { received_at: Some(received), ..Default::default() };
                 let rows_before = batch.bars.len() + batch.absences.len();
                 let mut oldest: Option<(NaiveDate, String)> = None;
                 let mut oldest_row = None;
@@ -654,17 +729,19 @@ impl BrokerProvider {
                             number(row, c)?, number(row, v)?))
                     })();
                     match parsed {
-                        Ok(c) => insert(&mut batch, c, &r.key, received)?,
+                        Ok(c) => insert_page(&mut batch, &mut page, c, &r.key, received)?,
                         Err(_) => tracing::warn!(market = %r.key.market, axis = %r.key.axis, symbol = %r.key.symbol, ts, reason = "invalid_number", "history provider row quarantined"),
                     }
                     let flag = text(row, "flng_cls_code");
-                    batch.rights_changed |= !flag.is_empty() && flag.bytes().any(|b| b != b'0');
+                    page.rights_changed |= !flag.is_empty() && flag.bytes().any(|b| b != b'0');
                     let candidate = (d, t.to_string());
                     if oldest.as_ref().is_none_or(|old| candidate < *old) {
                         oldest = Some(candidate);
                         oldest_row = Some(i);
                     }
                 }
+                batch.rights_changed |= page.rights_changed;
+                if let Some(pending) = batch.pending_page.as_mut() { **pending = page; }
                 if let Some(MinuteCursor::Kis { at: cursor, boundary: previous }) = recheck.take() {
                     if recheck_anchors.iter().any(|ts| !supplied.contains(ts)) {
                         return Err(Failure::invalid());
@@ -772,7 +849,7 @@ impl BrokerProvider {
     }
 
     async fn ls_received(&self, r: &Request, calls: &mut usize, tail_since: Option<i64>, page_limit: usize, repair: bool) -> std::result::Result<Batch, Failure> {
-        let mut batch = Batch::default();
+        let mut batch = if tail_since.is_none() && !repair { native_read(r) } else { Batch::default() };
         let result = async {
         let coordinator_failure = || if repair { Failure { health: Health::QueryFailed, reason: "minute_repair_coordinator_unavailable" }} else { Failure::query() };
         let coordinator = self.coordinator.as_ref().ok_or_else(coordinator_failure)?;
@@ -803,7 +880,7 @@ impl BrokerProvider {
         let mut recheck = None;
         let mut recheck_anchors = Vec::new();
         if minute && !r.key.index() && tail_since.is_none() {
-            if let Some(progress) = self.take_progress(r, None) {
+            if let Some(progress) = self.take_progress(r, None)? {
                 if let MinuteCursor::Ls { from, to, .. } = &progress.cursor {
                     wire_from = *from;
                     wire_to = *to;
@@ -817,7 +894,7 @@ impl BrokerProvider {
         let mut index_months = Vec::new();
         let mut index_month_keys = std::collections::BTreeSet::new();
         loop {
-            checkpoint(r, &batch, *calls).await?;
+            checkpoint(r, &mut batch, *calls).await?;
             reserve(calls)?;
             let mut block = json!({"delaygb":"R", "keysymbol":format!("{exchange}{}",r.key.symbol), "exchcd":exchange,
                 "symbol":r.key.symbol, "qrycnt":500, "comp_yn":"N", "sdate":wire_from.format("%Y%m%d").to_string(),
@@ -929,6 +1006,8 @@ impl BrokerProvider {
                 .as_array()
                 .ok_or_else(Failure::invalid)?;
             super::display_acquisition::check_page(wire.raw_payload.len(), rows.len(), *calls)?;
+            let mut page = Batch { received_at: Some(page_at), ..Default::default() };
+            batch.received_at.get_or_insert(page_at);
             let mut supplied = std::collections::BTreeSet::new();
             let fields: &[&str] = if tr == "t3518" {
                 &["open", "high", "low", "price", "volume"]
@@ -961,7 +1040,7 @@ impl BrokerProvider {
                     if r.key.timeframe == "M" && valid_bar(&c) {
                         index_months.push(c);
                     }
-                    insert(&mut batch, c, &r.key, page_at)?;
+                    insert_page(&mut batch, &mut page, c, &r.key, page_at)?;
                 }
             } else {
                 let mut parsed = if minute {
@@ -991,7 +1070,10 @@ impl BrokerProvider {
                         }
                         observation.absorb_header(&payload, &format!("{tr}OutBlock"));
                         observation.pages += 1;
-                        observation.candles.extend(parsed.iter().cloned());
+                        let mut prefix = std::mem::replace(&mut observation.candles, parsed.clone());
+                        page.observation = Some(observation.clone());
+                        prefix.append(&mut observation.candles);
+                        observation.candles = prefix;
                     }
                 }
                 for c in parsed {
@@ -1005,14 +1087,15 @@ impl BrokerProvider {
                             .timestamp()
                     };
                     supplied.insert(ts);
-                    insert(
-                        &mut batch,
+                    insert_page(
+                        &mut batch, &mut page,
                         Candle::new(ts, c.open, c.high, c.low, c.close, c.volume),
                         &r.key,
                         page_at,
                     )?;
                 }
             }
+            if let Some(pending) = batch.pending_page.as_mut() { **pending = page; }
             if let Some(MinuteCursor::Ls { date, tail, key, .. }) = recheck.take() {
                 if recheck_anchors.iter().any(|ts| !supplied.contains(ts)) {
                     return Err(Failure::invalid());
@@ -1095,6 +1178,12 @@ impl BrokerProvider {
     }
 }
 
+fn in_minute_window(r: &Request, ts: i64) -> bool {
+    bar_date(&r.key, ts).is_ok_and(|d| (r.from..=r.to).contains(&d))
+        && (r.key.market != "us" || r.key.all_sessions()
+            || crate::us_session::at(ts).code == r.key.session)
+}
+
 // Keep provider labels and aggregate only rows actually received, without
 // requiring calendar slots or dropping zero-volume source rows.
 pub(super) fn normalize(root: &str, r: &Request, batch: &mut Batch) -> Result<()> {
@@ -1107,9 +1196,7 @@ pub(super) fn normalize(root: &str, r: &Request, batch: &mut Batch) -> Result<()
         }
     };
     if r.key.timeframe.ends_with('m') {
-        batch.bars.retain(|ts, _| bar_date(&r.key, *ts).is_ok_and(|d| (r.from..=r.to).contains(&d))
-            && (r.key.market != "us" || r.key.all_sessions() || (crate::us_session::at(*ts).code != "closed"
-                && crate::us_session::at(*ts).code == r.key.session)));
+        batch.bars.retain(|ts, _| in_minute_window(r, *ts));
         batch.row_received.retain(|ts, _| batch.bars.contains_key(ts));
         if r.key.timeframe != "1m" && !r.key.all_sessions()
             && !(r.key.market == "kr" && r.key.index() && r.key.timeframe == "5m")

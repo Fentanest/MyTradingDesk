@@ -823,6 +823,8 @@ async fn read_with_intent<P: provider::Provider>(
         owner.lock().await
     };
     let owner_wait = started.elapsed();
+    // A live walk now relies on its earlier durable pages through finalization.
+    let _pin = (request.key.timeframe == "1m").then(|| segments::pin(root, &request.key)).transpose()?;
     let mut timed = ownership::TimedProvider::new(p);
     let mut result = ownership::CACHE_ROOT.scope((root.to_owned(), request.key.clone()),
         Box::pin(read_owned(root, request, &mut timed, watch_bot, periodic))).await;
@@ -870,7 +872,6 @@ async fn read_owned<P: provider::Provider>(
                 protect_key_timeframe: "1m",
                 assemble_in_core: false,
             });
-        let _pin = planned.then(|| segments::pin(root, &request.key)).transpose()?;
         let tail = if planned {
             match planning::desk_minute(root, request, periodic || crate::us_chart_lane::validation())? {
                 planning::DeskMinutePlan::Reuse(snapshot) => {
@@ -1032,7 +1033,7 @@ async fn read_owned<P: provider::Provider>(
             let kr_daily = request.key.market == "kr" && request.key.timeframe == "D";
             if !(kr_daily && query.from <= request.from && query.to >= request.to
                 && batch.pending_before.is_none()) {
-                let mut fresh = match p.fetch(request, &mut calls).await {
+                let mut fresh = match provider::DEFER_PAGE_WRITES.scope((), p.fetch(request, &mut calls)).await {
                     Ok(b) => b,
                     Err(e) => provider::Batch { failure: Some(e), pending_before: Some(request.to), ..Default::default() },
                 };
@@ -1074,6 +1075,15 @@ async fn read_owned<P: provider::Provider>(
     // A successful historical-only continuation cannot renew the saved tail.
     let latest_observed=batch.bars.last_key_value().filter(|(ts,_)|previous_latest.is_none_or(|old|**ts>=old))
         .map(|_|batch.received_at.map(std::time::SystemTime::from).unwrap_or_else(std::time::SystemTime::now));
+    let mut native_write = if request.key.timeframe == "1m" {
+        let mut write = batch.pending_write();
+        if batch.pending_page.is_some() {
+            provider::normalize(root, &query, &mut write)?;
+        }
+        Some(write)
+    } else {
+        None
+    };
     // Revalidate the newest two bars first; use the remaining SAME page budget
     // to resume older whole days. No saved bar bypasses overlap validation.
     // With no saved anchors the first query already covers the full request.
@@ -1089,7 +1099,7 @@ async fn read_owned<P: provider::Provider>(
             let mut older = request.clone();
             older.from = from;
             older.to = before;
-            let mut backfill = match p.fetch(&older, &mut calls).await {
+            let mut backfill = match provider::DEFER_PAGE_WRITES.scope((), p.fetch(&older, &mut calls)).await {
                 Ok(b) => b,
                 Err(e) => provider::Batch { failure: Some(e), pending_before: Some(before), ..Default::default() },
             };
@@ -1100,12 +1110,21 @@ async fn read_owned<P: provider::Provider>(
                 discard(&path)?;
                 response.discarded = true;
                 saved = None;
+                if native_write.is_some() {
+                    // The earlier checkpoints were removed with the invalidated snapshot.
+                    native_write = Some(batch.clone());
+                }
                 backfill.failure = Some(provider::Failure { health: Health::Unverified, reason: "backfill_rights_changed" });
             }
             for (ts, bar) in backfill.bars {
                 if let std::collections::btree_map::Entry::Vacant(row) = batch.bars.entry(ts) {
                     row.insert(bar);
-                    if let Some(at) = backfill.row_received.get(&ts) { batch.row_received.insert(ts, *at); }
+                    let at = backfill.row_received.get(&ts).copied();
+                    if let Some(at) = at { batch.row_received.insert(ts, at); }
+                    if let Some(write) = &mut native_write {
+                        write.bars.insert(ts, bar);
+                        if let Some(at) = at { write.row_received.insert(ts, at); }
+                    }
                 }
             }
             batch.absences.extend(backfill.absences);
@@ -1193,10 +1212,14 @@ async fn read_owned<P: provider::Provider>(
     }
     response.block_new_buy = response.health != Health::Healthy;
     response.block_additional_entry = response.block_new_buy;
-    if request.key.timeframe=="1m" && (batch.failure.is_none() || !batch.bars.is_empty()) {
-        let mut received=batch.clone();
+    if let Some(mut received) = native_write.filter(|_| batch.failure.is_none() || !batch.bars.is_empty()) {
+        received.pending_before = batch.pending_before;
+        received.failure = batch.failure.clone();
         // Only the original primary confirmation may renew the latest clock.
-        received.received_at=latest_observed.map(DateTime::<Utc>::from);
+        received.received_at = latest_observed.map(|at| {
+            received.bars.last_key_value().and_then(|(ts, _)| received.row_received.get(ts).copied())
+                .unwrap_or_else(|| DateTime::<Utc>::from(at))
+        });
         let coverage_from = if minute_overlap.is_some() { request.from } else { query.from };
         let coverage=segments::Coverage{from:coverage_from,to:query.to,as_of:request.as_of,
             complete:batch.pending_before.is_none() && batch.failure.is_none()};
