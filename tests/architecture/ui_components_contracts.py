@@ -46,6 +46,16 @@ def extract_ts_functions(source_path: Path | str, *, jsx: bool = False, template
     return parsed if from_stdin else parsed["functions"]
 
 
+def extract_ts_objects(source_path: Path | str) -> dict[str, dict[str, str]]:
+    """Top-level object-literal constants and their property initializer text."""
+    result = subprocess.run(
+        ["node", str(ROOT / "tests/architecture/ts_ast_extract.mjs"), str(source_path)],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, f"TypeScript AST extraction failed: {result.stderr}"
+    return json.loads(result.stdout)["objects"]
+
+
 def assert_market_rules_reset_contract(source_path: Path) -> None:
     functions = extract_ts_functions(source_path)
     kr_reset = functions.get("resetKrOverlay")
@@ -53,10 +63,33 @@ def assert_market_rules_reset_contract(source_path: Path) -> None:
     assert kr_reset is not None, "missing resetKrOverlay declaration"
     assert common_reset is not None, "missing resetCommonOverlay declaration"
     assert "resetCommonOverlay" in kr_reset["calls"], "KR reset must call common reset"
-    assert "next.orderbookMeta" in common_reset["deletes"], (
+
+    # The common reset result must be what KR reset returns (bound variable or direct).
+    kr_returns = kr_reset["returns"]
+    assert len(kr_returns) == 1, "KR reset must have a single reachable return"
+    kr_return = kr_returns[0]
+    if kr_return["callee"] != "resetCommonOverlay":
+        last_binding = next(
+            (b for b in reversed(kr_reset["bindings"]) if b["name"] == kr_return["text"]), None
+        )
+        assert last_binding and last_binding["callee"] == "resetCommonOverlay", (
+            "KR reset must return the common reset result"
+        )
+
+    common_returns = common_reset["returns"]
+    assert len(common_returns) == 1 and common_returns[0]["callee"] is None, (
+        "common reset must have a single reachable return of its object"
+    )
+    returned = common_returns[0]["text"]
+    assert f"{returned}.orderbookMeta" in common_reset["deletes"], (
         "common reset must delete orderbookMeta"
     )
-    assert "next.tiles" in common_reset["deletes"], "common reset must delete tiles"
+    assert f"{returned}.tiles" in common_reset["deletes"], "common reset must delete tiles"
+
+    wired = extract_ts_objects(source_path).get("KR_RULES", {})
+    assert wired.get("resetOverlayOnSessionChange") == "resetKrOverlay", (
+        "KR_RULES must wire resetKrOverlay"
+    )
 
 
 def css_declarations(source: str, selector: str) -> dict[str, str]:
@@ -102,6 +135,10 @@ MARKET_RULES_DISCRIMINATION_CASES = (
     ("nested_template_kr_call", False),
     ("nested_template_tiles", False),
     ("template_interpolation_tiles", True),
+    ("dead_nested_function_call", False),
+    ("dead_arrow_delete", False),
+    ("discarded_common_result", False),
+    ("delete_other_object", False),
 )
 
 MARKET_RULES_FAILURE_MESSAGES = {
@@ -114,6 +151,10 @@ MARKET_RULES_FAILURE_MESSAGES = {
     "remove_orderbook_meta": "common reset must delete orderbookMeta",
     "comment_orderbook_meta": "common reset must delete orderbookMeta",
     "regex_orderbook_meta": "common reset must delete orderbookMeta",
+    "dead_nested_function_call": "KR reset must call common reset",
+    "discarded_common_result": "KR reset must return the common reset result",
+    "dead_arrow_delete": "common reset must delete tiles",
+    "delete_other_object": "common reset must delete tiles",
     "remove_tiles": "common reset must delete tiles",
     "comment_tiles": "common reset must delete tiles",
     "nested_template_tiles": "common reset must delete tiles",
@@ -195,6 +236,27 @@ def market_rules_discrimination_source(source: str, case: str) -> str:
             "  const next = { ...overlay };",
         )
         replace_once("function krExpectedAxis(", "void /[}]/;\nfunction krExpectedAxis(")
+    if case == "dead_nested_function_call":
+        replace_once(
+            "  const next = resetCommonOverlay(overlay);",
+            "  function dead() { resetCommonOverlay(overlay); }\n"
+            "  const next = { ...overlay };",
+        )
+    if case == "discarded_common_result":
+        replace_once(
+            "  const next = resetCommonOverlay(overlay);",
+            "  resetCommonOverlay(overlay);\n  const next = { ...overlay };",
+        )
+    if case == "dead_arrow_delete":
+        replace_once(
+            "  delete next.tiles;",
+            "  const dead = () => { delete next.tiles; };\n  void dead;",
+        )
+    if case == "delete_other_object":
+        replace_once(
+            "  delete next.tiles;",
+            "  const other = { ...overlay };\n  delete other.tiles;",
+        )
     assert case in {name for name, _ in MARKET_RULES_DISCRIMINATION_CASES}
     return source
 
@@ -215,6 +277,30 @@ def market_rules_discrimination_source(source: str, case: str) -> str:
 
 
 
+
+
+MARKET_RULES_SOURCE = (
+    ROOT / "apps/open-trading-api/strategy_builder/frontend/src/components/markets"
+    / "shared/desk/live/market-rules.ts"
+)
+
+
+def test_market_rules_reset_contract_holds_for_real_source():
+    assert_market_rules_reset_contract(MARKET_RULES_SOURCE)
+
+
+@pytest.mark.parametrize(("case", "passes"), MARKET_RULES_DISCRIMINATION_CASES)
+def test_market_rules_reset_contract_discriminates_syntax_cases(tmp_path, case, passes):
+    mutated = tmp_path / f"{case}.ts"
+    mutated.write_text(
+        market_rules_discrimination_source(MARKET_RULES_SOURCE.read_text(encoding="utf-8"), case),
+        encoding="utf-8",
+    )
+    if passes:
+        assert_market_rules_reset_contract(mutated)
+    else:
+        with pytest.raises(AssertionError, match=re.escape(MARKET_RULES_FAILURE_MESSAGES[case])):
+            assert_market_rules_reset_contract(mutated)
 
 
 def test_frontend_test_script_collects_every_tracked_typescript_test():
