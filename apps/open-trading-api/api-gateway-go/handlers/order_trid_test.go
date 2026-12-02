@@ -237,3 +237,36 @@ func TestTRRegistryMatchesOrderTRIDResolver(t *testing.T) {
 		}
 	}
 }
+
+func TestOverseasCancelRequiresPositiveQuantity(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{
+		"/uapi/overseas-stock/v1/trading/order-rvsecncl",
+		"/uapi/overseas-stock/v1/trading/daytime-order-rvsecncl",
+	} {
+		for _, tc := range []struct {
+			body string
+			ok   bool
+		}{
+			{`{"RVSE_CNCL_DVSN_CD":"02","ORD_QTY":"0"}`, false},
+			{`{"RVSE_CNCL_DVSN_CD":"02"}`, false},
+			{`{"RVSE_CNCL_DVSN_CD":"02","ORD_QTY":""}`, false},
+			{`{"RVSE_CNCL_DVSN_CD":"02","ORD_QTY":"-3"}`, false},
+			{`{"RVSE_CNCL_DVSN_CD":"02","ORD_QTY":"abc"}`, false},
+			{`{"rvse_cncl_dvsn_cd":"02","ord_qty":"0"}`, false},
+			{`{"RVSE_CNCL_DVSN_CD":"02","ORD_QTY":"5"}`, true},
+			{`{"rvse_cncl_dvsn_cd":"02","ord_qty":"5"}`, true},
+			{`{"RVSE_CNCL_DVSN_CD":"01","ORD_QTY":"0"}`, true},
+		} {
+			_, _, _, err := prepareOrderProxyPayload([]byte(tc.body), path, "prod", TRID{Real: "TTTT1004U"})
+			if (err == nil) != tc.ok {
+				t.Errorf("%s %s: ok=%v err=%v", path, tc.body, tc.ok, err)
+			}
+		}
+	}
+	// vps unsupported check still takes precedence for the daytime API.
+	_, _, _, err := prepareOrderProxyPayload([]byte(`{"RVSE_CNCL_DVSN_CD":"02","ORD_QTY":"5"}`), "/uapi/overseas-stock/v1/trading/daytime-order-rvsecncl", "vps", TRID{Real: "TTTS6038U"})
+	if err == nil || !strings.Contains(err.Error(), "vps") {
+		t.Errorf("daytime cancel vps must be rejected as unsupported, got %v", err)
+	}
+}
