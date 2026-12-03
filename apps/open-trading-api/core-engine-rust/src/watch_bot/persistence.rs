@@ -567,6 +567,31 @@ pub(super) fn load_all_workspaces(data_root: &str) -> WorkspaceLoadReport {
     report
 }
 
+fn workspace_persistence_value(workspace: &WatchBotWorkspaceFile) -> serde_json::Result<Value> {
+    fn omit_protection_text(row: &mut Value) {
+        if let Some(stop) = row.get_mut("broker_stop_protection").and_then(Value::as_object_mut) {
+            stop.remove("protection_text");
+        }
+    }
+
+    // The API derives this text from the current phase and reason. Keep it
+    // out of persistence so a transition cannot remove a key that was never
+    // present in an older checkpoint.
+    let mut value = serde_json::to_value(workspace)?;
+    for job in value["jobs"].as_array_mut().into_iter().flatten() {
+        for row in job["stocks"].as_array_mut().into_iter().flatten() {
+            omit_protection_text(row);
+        }
+        if let Some(positions) = job["ownership"]["positions"].as_object_mut() {
+            for position in positions.values_mut() {
+                omit_protection_text(&mut position["accounting"]);
+                omit_protection_text(&mut position["runtime"]);
+            }
+        }
+    }
+    Ok(value)
+}
+
 pub(super) fn save_workspace_file(
     data_root: &str,
     workspace: &WatchBotWorkspaceFile,
@@ -581,7 +606,7 @@ pub(super) fn save_workspace_file(
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let raw_value = serde_json::to_value(workspace)?;
+    let raw_value = workspace_persistence_value(workspace)?;
     publish_workspace_checkpoint(&path, &raw_value)?;
     cleanup_workspace_deltas(&path);
     Ok(())
@@ -595,7 +620,7 @@ pub(super) fn save_workspace_file_with_head(
     data_root: &str,
     workspace: &mut WatchBotWorkspaceFile,
 ) -> std::io::Result<()> {
-    let raw_value = serde_json::to_value(&*workspace)?;
+    let raw_value = workspace_persistence_value(workspace)?;
     let typed_sha256 = workspace_value_hash(&raw_value)?;
     let chain_sha256 = bytes_sha256(&serde_json::to_vec_pretty(&raw_value)?);
     save_workspace_file(data_root, workspace)?;
@@ -1262,7 +1287,7 @@ fn confirmed_workspace_head(
                 format!("workspace raw projection is invalid: {error}"),
             )
         })?;
-    if serde_json::to_value(recovered)? != *before_value {
+    if workspace_persistence_value(&recovered)? != *before_value {
         return Err(std::io::Error::new(
             ErrorKind::InvalidData,
             "workspace typed precondition mismatch",
@@ -1307,7 +1332,7 @@ pub(super) fn replay_workspace_after_publication_failure(
             "workspace publication recovery identity mismatch",
         ));
     }
-    let typed_value = serde_json::to_value(&recovered)?;
+    let typed_value = workspace_persistence_value(&recovered)?;
     recovered.persistence_head = Some(confirmed_workspace_head(&path, &recovered, &typed_value)?);
     Ok(recovered)
 }
@@ -1366,8 +1391,8 @@ fn save_workspace_delta_at(
     if !path.exists() {
         return save_workspace_file_with_head(data_root, after);
     }
-    let before_value = serde_json::to_value(before)?;
-    let after_value = serde_json::to_value(&*after)?;
+    let before_value = workspace_persistence_value(before)?;
+    let after_value = workspace_persistence_value(after)?;
     // The base and delta chain may contain fields written by a newer binary.
     // Replay once when no confirmed process-local head exists; later appends
     // validate that head's tail record and apply only this binary's typed
@@ -1405,7 +1430,7 @@ fn save_workspace_delta_at(
                 format!("workspace updated raw projection is invalid: {error}"),
             )
         })?;
-    if serde_json::to_value(projected)? != after_value {
+    if workspace_persistence_value(&projected)? != after_value {
         return Err(std::io::Error::new(
             ErrorKind::InvalidData,
             "workspace updated typed projection mismatch",
@@ -2187,7 +2212,7 @@ fn workspace_file_matches(path: &Path, expected: &WatchBotWorkspaceFile) -> bool
     load_workspace_value(path)
         .ok()
         .and_then(|actual| {
-            serde_json::to_value(expected)
+            workspace_persistence_value(expected)
                 .ok()
                 .map(|expected| actual == expected)
         })

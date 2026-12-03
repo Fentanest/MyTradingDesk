@@ -730,19 +730,27 @@ fn reattachment_requires_terminal_exit_and_a_confirmed_broker_holding() {
     assert_eq!(remaining(&job, history, &HashMap::new()), Remaining::Unverified);
     assert_eq!(remaining(&job, history, &holdings(6)), Remaining::Unverified);
     assert_eq!(remaining(&job, history, &holdings(10)), Remaining::Confirmed(7));
-    for (reason, expected) in [
-        ("reattach_rejected", Some(7)),
-        ("reattach_failed", Some(7)),
-        ("reattach_session_unavailable", Some(7)),
-        ("remaining_quantity_unverified", None),
-        ("reattach_waiting_for_session", None),
-        ("reattach_deferred", None),
-        ("reattach_unconfirmed", None),
+    for (phase, reason, expected) in [
+        (Phase::Gap, "reattach_rejected", Some(7)),
+        (Phase::Gap, "reattach_failed", Some(7)),
+        (Phase::Gap, "reattach_session_unavailable", Some(7)),
+        (Phase::Gap, "remaining_quantity_unverified", None),
+        (Phase::Gap, "reattach_waiting_for_session", None),
+        (Phase::Gap, "reattach_deferred", None),
+        (Phase::Gap, "reattach_unconfirmed", None),
+        (Phase::ExitPending, "awaiting_exit_settlement", None),
     ] {
         let mut gap = state.clone();
-        gap.phase = Phase::Gap;
+        gap.phase = phase;
         gap.reason = Some(reason.into());
         assert!(gap.blocks_new_intents());
+        let protection = if expected.is_some() { "감시형 손절 유지" } else { "보호 없음 · 확인 대기" };
+        let mut wire = serde_json::to_value(&gap).unwrap();
+        assert_eq!(wire["protection_text"], protection, "{reason}");
+        let reloaded: State = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(reloaded, gap, "{reason}");
+        wire["protection_text"] = json!("저장된 문구는 무시");
+        assert_eq!(serde_json::from_value::<State>(wire).unwrap(), gap, "{reason}");
         let mut projected = row.clone();
         projected.broker_stop_protection = Some(gap);
         assert_eq!(confirmed_soft_stop_quantity(&job, &projected, history, &holdings(7), WatchBotMoney::KRW), expected);
@@ -750,9 +758,12 @@ fn reattachment_requires_terminal_exit_and_a_confirmed_broker_holding() {
         event_reattach_gap(&mut event_job, &mut projected, reason);
         let message = &event_job.events.last().unwrap().message;
         assert_eq!(projected.last_order_message.as_ref(), Some(message));
-        assert_eq!(message.contains("감시형 손절 유지"), expected.is_some(), "{reason}");
-        assert_eq!(message.contains("보호 없음"), expected.is_none(), "{reason}");
+        assert_eq!(message, &reattach_gap_message(reason), "{reason}");
+        assert!(message.ends_with(&format!(" · {protection}")), "{reason}: {message}");
     }
+    let wire = serde_json::to_value(&state).unwrap();
+    assert!(wire.get("protection_text").is_none());
+    assert_eq!(serde_json::from_value::<State>(wire).unwrap(), state);
     job.fills.push(WatchBotFill {
         id: "another-sell".into(), client_intent_id: Some("another-sell".into()),
         stock_code: row.code.clone(), side: "SELL".into(), submitted_quantity: Some(1),
@@ -831,12 +842,17 @@ async fn reattachment_crash_recovery_requires_explicit_unclaimed_egress() {
         }
         let root_str = root.to_str().unwrap();
         let mut workspace = empty_workspace("stop-fixture", "prod", kind);
+        let saved_message = if case == "legacy-deferred" {
+            "손절 미부착 · 재부착 실행 보류 · 보호 없음(확인 대기)"
+        } else {
+            "손절 미부착 · 재부착 접수 미확인 · 감시형 손절 유지"
+        };
         let job: WatchBotPersistedJob = serde_json::from_value(json!({
             "config":{"id":"job","name":"job","strategy_name":"fixture","enabled":false,"dry_run":false,
                 "execution_provider":"kiwoom","execution_profile":"prod","market_session":"J","signal_timeframe":"1m",
                 "stocks":[{"code":"005930"}]},
             "stocks":[{"code":"005930","broker_stop_protection":saved,
-                "last_order_message":"손절 미부착 · 재부착 접수 미확인 · 감시형 손절 유지"}],
+                "last_order_message":saved_message}],
             "fills":[
                 {"id":"owned","timestamp":"2026-11-12T00:01:00Z","stock_code":"005930","side":"BUY",
                     "provider":"kiwoom","profile":"prod","account":"1234567890","order_id":"4567890",
@@ -851,6 +867,9 @@ async fn reattachment_crash_recovery_requires_explicit_unclaimed_egress() {
         })).unwrap();
         workspace.jobs.push(job);
         persistence::save_workspace_file(root_str, &workspace).unwrap();
+        let checkpoint = persistence::workspace_file_path(root_str, "stop-fixture", "prod", kind);
+        let stored: Value = serde_json::from_slice(&std::fs::read(checkpoint).unwrap()).unwrap();
+        assert!(stored["jobs"][0]["stocks"][0]["broker_stop_protection"].get("protection_text").is_none(), "{case}");
         sends.lock().unwrap().clear();
 
         let scope = json!(["stop-fixture","job","kiwoom","prod","1234567890","005930","20261112"]).to_string();
@@ -906,9 +925,8 @@ async fn reattachment_crash_recovery_requires_explicit_unclaimed_egress() {
                     confirmed_soft_stop_quantity(&job, &row, &history, &holdings, WatchBotMoney::KRW),
                     soft.then_some(7), "{case}",
                 );
-                assert!(row.last_order_message.as_deref().unwrap().contains(
-                    if soft { "감시형 손절 유지" } else { "보호 없음" }
-                ), "{case}");
+                let suffix = if soft { " · 감시형 손절 유지" } else { " · 보호 없음 · 확인 대기" };
+                assert!(row.last_order_message.as_deref().unwrap().ends_with(suffix), "{case}");
             }
         }
         if send_count == 1 {

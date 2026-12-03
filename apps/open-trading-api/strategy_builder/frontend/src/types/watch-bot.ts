@@ -368,6 +368,7 @@ export interface WatchBotBrokerStopProtection {
   trading_date: string;
   owner_ack?: { cancelled_quantity?: number | null } | null;
   reason?: string | null;
+  protection_text?: string | null;
   waiting_for_session?: boolean;
 }
 

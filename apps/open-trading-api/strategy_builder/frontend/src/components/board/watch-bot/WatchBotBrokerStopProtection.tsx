@@ -51,10 +51,11 @@ export function brokerStopProtectionView(
     return { kind: "protected", label: "보호 중", detail: `${quantityText(state.stop.ordered)} · ${prices}` };
   }
   const reason = state.reason;
-  if (reason && (reason === "remaining_quantity_unverified" || reason === "awaiting_exit_settlement" || reason.startsWith("reattach_"))) {
-    const protection = state.phase === "Gap" && (
+  const protectionText = state.protection_text?.trim();
+  if (reason && (protectionText || reason === "remaining_quantity_unverified" || reason === "awaiting_exit_settlement" || reason.startsWith("reattach_"))) {
+    const protection = protectionText || (state.phase === "Gap" && (
       reason === "reattach_rejected" || reason === "reattach_failed" || reason === "reattach_session_unavailable"
-    ) ? "감시형 손절 유지" : "보호 없음 · 확인 대기";
+    ) ? "감시형 손절 유지" : "보호 없음 · 확인 대기");
     return {
       kind: "gap",
       label: "손절 미부착",
