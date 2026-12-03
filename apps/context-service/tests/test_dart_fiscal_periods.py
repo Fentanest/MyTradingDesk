@@ -1,4 +1,5 @@
 from copy import deepcopy
+from datetime import date, timedelta
 
 import pandas as pd
 import pytest
@@ -36,7 +37,7 @@ def inputs(month):
     return records, context
 
 
-def patch_records(monkeypatch, records):
+def patch_records(monkeypatch, records, dates):
     monkeypatch.setattr(
         dart, "_resolve_corp_meta_or_raise", lambda _: {"corp_code": "fixture"}
     )
@@ -45,6 +46,16 @@ def patch_records(monkeypatch, records):
         "_fetch_dart_period",
         lambda _, year, code: deepcopy(records.get((year, code), [])),
     )
+    kinds = {1: "분기보고서", 2: "반기보고서", 3: "분기보고서", 4: "사업보고서"}
+    reports = [
+        {
+            "report_nm": f"{kinds[quarter]} ({end[:7].replace('-', '.')})",
+            "rcept_no": f"fixture-{code}",
+            "rcept_dt": (date.fromisoformat(end) + timedelta(days=30)).strftime("%Y%m%d"),
+        }
+        for (code, quarter), end in zip(dart.REPORT_QUARTERS.items(), dates, strict=True)
+    ]
+    monkeypatch.setattr(dart, "_list_periodic_reports", lambda *_: reports)
     monkeypatch.setitem(history._HISTORY_SOURCE_SPECS["kr"], "fallback", None)
 
 
@@ -59,7 +70,7 @@ def patch_records(monkeypatch, records):
 )
 def test_fiscal_dates_values_and_half_years(monkeypatch, month, expected):
     records, context = inputs(month)
-    patch_records(monkeypatch, records)
+    patch_records(monkeypatch, records, expected)
     annual, quarterly, failures = dart.get_kr_dart_dataframes(
         "fixture", "2027-01-01", fiscal_context=context
     )
@@ -93,7 +104,7 @@ def test_fiscal_dates_values_and_half_years(monkeypatch, month, expected):
 
 def test_unknown_dates_keep_fiscal_labels_without_invented_calendar(monkeypatch):
     records, _ = inputs(3)
-    patch_records(monkeypatch, records)
+    patch_records(monkeypatch, records, ["2025-06-30", "2025-09-30", "2025-12-31", "2026-03-31"])
     groups = history.build_statement_history_groups(
         "fixture", curr_date="2027-01-01", market="kr"
     )

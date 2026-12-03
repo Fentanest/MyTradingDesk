@@ -53,6 +53,20 @@ class OpenDartRequestError(RuntimeError):
     """OpenDART 요청 실패를 인증키가 없는 형태로 전달한다."""
 
 
+class OpenDartUnavailable(OpenDartRequestError):
+    """OpenDART 5xx or transport failure."""
+
+
+class OpenDartIncompleteReportList(OpenDartRequestError):
+    """The filing list cannot establish the full revision history."""
+
+
+def is_source_outage(exc: Exception) -> bool:
+    if isinstance(exc, requests.HTTPError):
+        return exc.response is not None and 500 <= exc.response.status_code < 600
+    return isinstance(exc, (OpenDartUnavailable, requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError))
+
+
 def validate_opendart_credential() -> None:
     """Perform the fixed read-only corp-code request without caching payloads."""
     key = _api_key()
@@ -126,7 +140,8 @@ def _request_response(
         result_class = "http_failure" if isinstance(exc, requests.HTTPError) else "transport_failure"
         record_credential_observation("opendart-context", "business", result_class)
         # requests 예외는 crtfc_key가 든 최종 URL을 포함할 수 있다.
-        raise OpenDartRequestError(
+        error = OpenDartUnavailable if is_source_outage(exc) else OpenDartRequestError
+        raise error(
             f"OpenDART request failed at {endpoint}: {type(exc).__name__}"
         ) from None
     record_credential_observation("opendart-context", "business", "success")
@@ -175,7 +190,7 @@ def _log_request_issue(message: str, ticker: str, exc: Exception) -> None:
         logger.warning("%s for %s: %s", message, ticker, exc)
 
 
-def _ensure_corp_codes(*, force_refresh: bool = False) -> dict[str, dict]:
+def _ensure_corp_codes(*, force_refresh: bool = False, raise_on_failure: bool = False) -> dict[str, dict]:
     path = _cache_path()
     cached = _load_cached_corp_codes()
     if cached and not force_refresh and not _is_cache_stale(path):
@@ -216,6 +231,8 @@ def _ensure_corp_codes(*, force_refresh: bool = False) -> dict[str, dict]:
         if cached:
             logger.warning("OpenDART corp-code refresh failed; reusing cached mapping: %s", exc)
             return cached
+        if raise_on_failure:
+            raise
         logger.warning("OpenDART corp-code refresh failed without cache: %s", exc)
         return {}
 
@@ -232,8 +249,12 @@ def _resolve_corp_meta(ticker: str) -> dict | None:
 def _resolve_corp_meta_or_raise(ticker: str) -> dict | None:
     """``None`` = DART 에 없는 종목. 고유번호 매핑 자체를 못 받았으면(빈 매핑) 조회 실패로 올린다."""
     corp_meta = _resolve_corp_meta(ticker)
-    if corp_meta is None and stock_code_from_ticker(ticker) and not _ensure_corp_codes():
-        raise OpenDartRequestError("OpenDART corp-code mapping unavailable")
+    stock_code = stock_code_from_ticker(ticker)
+    if corp_meta is None and stock_code:
+        mapping = _ensure_corp_codes(raise_on_failure=True)
+        if not mapping:
+            raise OpenDartRequestError("OpenDART corp-code mapping unavailable")
+        return mapping.get(stock_code)
     return corp_meta
 
 
@@ -366,61 +387,133 @@ def get_recent_disclosures_dart(ticker: str, start_date: str, end_date: str, *, 
 
 def _periodic_lookup_window(curr_date: str | None = None) -> tuple[str, str]:
     end = datetime.strptime(curr_date, "%Y-%m-%d") if curr_date else kst_naive_now()
-    start = end.replace(year=end.year - 1)
+    start = end.replace(year=end.year - 1, day=28 if end.month == 2 and end.day == 29 else end.day)
     return start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d")
+
+
+def _periodic_report_key(item: dict) -> tuple[str, str]:
+    name = _base_report_name(item.get("report_nm") or "")
+    kind = next(prefix for prefix in _PERIODIC_REPORT_NAMES if name.startswith(prefix))
+    return kind, _periodic_report_sort_key(item)[0]
+
+
+def _list_periodic_reports(corp_code: str, start: str, end: str) -> list[dict]:
+    key = _api_key()
+    if not key:
+        raise OpenDartRequestError("OPENDART_API_KEY not set")
+    params = {
+        "crtfc_key": key, "corp_code": corp_code, "bgn_de": start.replace("-", ""),
+        "end_de": end.replace("-", ""), "last_reprt_at": "N", "pblntf_ty": "A",
+        "page_count": 100,
+    }
+    items = []
+    total = None
+    page, pages = 1, 1
+    while page <= pages:
+        try:
+            payload = _request_json("list.json", {**params, "page_no": page}, allow_no_data=True)
+        except Exception:
+            if page == 1:
+                raise
+            raise OpenDartIncompleteReportList(f"OpenDART periodic report list failed on page {page}") from None
+        if page == 1 and payload.get("status") == "013":
+            return []
+        try:
+            rows = payload["list"]
+            returned_page = int(payload["page_no"])
+            count = int(payload["total_page"])
+            page_total = int(payload["total_count"])
+        except (KeyError, TypeError, ValueError):
+            raise OpenDartIncompleteReportList("OpenDART periodic report list has invalid pagination") from None
+        if page == 1:
+            total = page_total
+        if (
+            not isinstance(rows, list) or not rows or returned_page != page
+            or count < page or (page > 1 and count != pages) or total != page_total
+        ):
+            raise OpenDartIncompleteReportList("OpenDART periodic report list is incomplete")
+        items.extend(rows)
+        pages = count
+        page += 1
+    if (
+        any(not isinstance(row, dict) or not row.get("rcept_no") for row in items)
+        or len({row["rcept_no"] for row in items}) != len(items)
+        or len(items) != total
+    ):
+        raise OpenDartIncompleteReportList("OpenDART periodic report list has missing or duplicate receipts")
+
+    if any(not isinstance(item.get("report_nm"), str) or not item["report_nm"].strip() for item in items):
+        raise OpenDartIncompleteReportList("OpenDART periodic report list has missing report names")
+
+    periodic = [
+        item for item in items
+        if _base_report_name(item["report_nm"]).startswith(_PERIODIC_REPORT_NAMES)
+        and "철" not in (item.get("rm") or "")
+    ]
+    for item in periodic:
+        try:
+            filed = item.get("rcept_dt") or ""
+            datetime.strptime(filed, "%Y%m%d")
+            datetime.strptime(_periodic_report_key(item)[1], "%Y%m")
+            if len(filed) != 8 or not item.get("rcept_no"):
+                raise ValueError
+        except (TypeError, ValueError):
+            raise OpenDartIncompleteReportList("OpenDART periodic report has invalid filing metadata") from None
+    return periodic
+
+
+def _latest_statement_correction(reports: list[dict]) -> str | None:
+    # Attachment-only amendments do not supersede the structured financial values.
+    corrections = [
+        item for item in reports
+        if "[기재정정]" in item["report_nm"].split(_periodic_report_key(item)[0], 1)[0]
+    ]
+    latest = max(corrections, key=_periodic_report_sort_key, default=None)
+    return latest["rcept_no"] if latest else None
+
+
+def _statement_rows(payload: dict) -> list[dict]:
+    if payload.get("status") == "013":
+        return []
+    rows = payload.get("list")
+    if not isinstance(rows, list) or not rows:
+        raise OpenDartRequestError("OpenDART financial statement rows are missing or invalid")
+    return rows
+
+
+def _statement_receipt(rows: list[dict]) -> str | None:
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        return None
+    receipts = {str(row.get("rcept_no") or "").strip() for row in rows}
+    return next(iter(receipts)) if len(receipts) == 1 and "" not in receipts else None
 
 
 @lru_cache(maxsize=256)
 def _find_latest_periodic_report_cached_raw(ticker: str, curr_date: str | None = None) -> dict | None:
-    """분석일까지의 최신 정기보고서. ``None`` = 정기보고서 없음, 조회 실패는 예외로 올린다
-    (lru_cache 는 예외를 저장하지 않으므로 일시 실패가 '보고서 없음'으로 굳지 않는다)."""
-    key = _api_key()
-    if not key:
+    """Select the report available by the analysis date and retain its revision history."""
+    if not _api_key():
         raise OpenDartRequestError("OPENDART_API_KEY not set")
     corp_meta = _resolve_corp_meta_or_raise(ticker)
     if not corp_meta:
         return None
 
-    start_date, end_date = _periodic_lookup_window(curr_date)
+    start, cutoff = _periodic_lookup_window(curr_date)
     try:
-        payload = _request_json(
-            "list.json",
-            {
-                "crtfc_key": key,
-                "bgn_de": start_date.replace("-", ""),
-                "end_de": end_date.replace("-", ""),
-                # 'Y'(최종보고서만)는 오늘 기준이라, 분석일 뒤에 정정된 보고서의 원본이
-                # 빠져 그 기간 보고서가 통째로 사라진다. 전부 받아 분석일까지의 최신본을 고른다.
-                "last_reprt_at": "N",
-                "page_count": 100,
-                "corp_code": corp_meta["corp_code"],
-                "pblntf_ty": "A",
-            },
-            allow_no_data=True,
-        )
+        periodic = _list_periodic_reports(corp_meta["corp_code"], start, kst_naive_now().date().isoformat())
     except Exception as exc:
         _log_request_issue("OpenDART periodic-report lookup failed", ticker, exc)
         raise
 
-    items = payload.get("list") or []
-    # 정정본도 원 보고서와 같은 기간이다. 가장 최근 보고 기간을 고르고, 같은 기간이면
-    # 가장 늦게 접수된 정정본을 쓴다. 비고 '철'(철회·철회간주)은 제외한다.
-    periodic = [
-        item
-        for item in items
-        if _base_report_name(item.get("report_nm") or "").startswith(_PERIODIC_REPORT_NAMES)
-        and "철" not in (item.get("rm") or "")
-    ]
-    periodic.sort(key=_periodic_report_sort_key, reverse=True)
-    if not periodic:
+    eligible = [item for item in periodic if item["rcept_dt"] <= cutoff.replace("-", "")]
+    if not eligible:
         return None
-    chosen = dict(periodic[0])
-    # 같은 보고서(원본·정정본)로 분석일까지 접수된 접수번호. 재무 값의 접수번호 대조에 쓴다.
-    chosen_name = _base_report_name(chosen.get("report_nm") or "")
-    chosen["period_rcept_nos"] = [
-        item.get("rcept_no")
-        for item in periodic
-        if item.get("rcept_no") and _base_report_name(item.get("report_nm") or "") == chosen_name
+    chosen = dict(max(eligible, key=_periodic_report_sort_key))
+    key = _periodic_report_key(chosen)
+    history = [item for item in periodic if _periodic_report_key(item) == key]
+    chosen["period_rcept_nos"] = [item["rcept_no"] for item in history]
+    chosen["latest_statement_correction"] = _latest_statement_correction(history)
+    chosen["corrected_rcept_nos"] = [
+        item["rcept_no"] for item in history if "정정" in item["report_nm"].split(key[0], 1)[0]
     ]
     return chosen
 
@@ -461,8 +554,11 @@ def _find_latest_periodic_report_cached(ticker: str, curr_date: str | None = Non
                 inflight.set()
 
 
-def _find_latest_periodic_report(ticker: str, curr_date: str | None = None) -> dict | None:
-    report = _find_latest_periodic_report_cached(ticker, curr_date)
+def _find_latest_periodic_report(
+    ticker: str, curr_date: str | None = None, *, fresh: bool = False
+) -> dict | None:
+    lookup = _find_latest_periodic_report_cached_raw.__wrapped__ if fresh else _find_latest_periodic_report_cached
+    report = lookup(ticker, curr_date)
     return dict(report) if report else None
 
 
@@ -598,7 +694,7 @@ def get_financial_statement_details_dart(
         return "<OpenDART financial statements unavailable: OPENDART_API_KEY not set>"
 
     try:
-        report = _find_latest_periodic_report(ticker, curr_date)
+        report = _find_latest_periodic_report(ticker, curr_date, fresh=True)
     except Exception as exc:
         return f"<OpenDART financial statements unavailable: {type(exc).__name__}>"
     if not report:
@@ -624,28 +720,26 @@ def get_financial_statement_details_dart(
             },
             allow_no_data=True,
         )
+        rows = _statement_rows(payload)
     except Exception as exc:
         logger.warning("OpenDART financial statements failed for %s: %s", ticker, exc)
         return f"<OpenDART financial statements unavailable: {type(exc).__name__}>"
 
-    rows = payload.get("list") or []
     if not rows:
         return f"<no OpenDART financial statement rows found for {ticker}>"
 
-    # 재무 API 는 사업연도·보고서코드로 조회해 그때의 최신 접수본 값을 준다. 응답 접수번호가
-    # 고른 보고서와 다르면 그 값을 고른 보고서 값으로 쓰지 않는다. 분석일까지 접수된 같은
-    # 보고서(원본·정정본)면 그 접수번호로 밝혀 싣고, 아니면(분석일 뒤 정정본 등) 싣지 않는다.
-    selected_no = report.get("rcept_no") or ""
-    values_nos = sorted({str(row.get("rcept_no")) for row in rows if row.get("rcept_no")})
-    values_no_line = ""
-    if selected_no and values_nos and values_nos != [selected_no]:
-        filed_by_date = set(report.get("period_rcept_nos") or [selected_no])
-        if not set(values_nos) <= filed_by_date:
-            return (
-                f"<OpenDART financial statements unconfirmed for {ticker}: values are from filing "
-                f"{', '.join(values_nos)}, not one filed for {report_name} by the analysis date>"
-            )
-        values_no_line = f"- Values receipt no: {', '.join(values_nos)}"
+    selected_no = report.get("rcept_no")
+    values_no = _statement_receipt(rows)
+    confirmed = report.get("period_rcept_nos") or [selected_no]
+    latest_correction = report.get("latest_statement_correction")
+    if (
+        not selected_no or not values_no or values_no not in confirmed
+        or (latest_correction and values_no != latest_correction)
+    ):
+        return f"<OpenDART financial statements unconfirmed for {ticker}: receipt mismatch for {report_name}>"
+    values_no_line = f"- Values receipt no: {values_no}" if values_no != selected_no else ""
+    live = curr_date is None or curr_date == kst_naive_now().date().isoformat()
+    corrected = live and values_no in report.get("corrected_rcept_nos", [])
 
     key_account_names = {
         "자산총계",
@@ -672,6 +766,7 @@ def get_financial_statement_details_dart(
         f"- Receipt date: {report.get('rcept_dt') or '?'}",
         f"- Receipt no: {report.get('rcept_no') or '?'}",
         *([values_no_line] if values_no_line else []),
+        *(["- 정정 공시 반영"] if corrected else []),
         "",
         "### Key financial lines",
     ]

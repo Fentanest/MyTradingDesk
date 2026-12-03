@@ -24,7 +24,7 @@ def test_finnhub_default_date_is_et_and_explicit_date_wins(fixed_clock):
 
 def test_sec_default_cutoff_is_et_and_explicit_date_wins(fixed_clock, monkeypatch):
     cutoffs = []
-    monkeypatch.setattr(sec, "_resolve_company_meta", lambda _: {"cik": "123"})
+    monkeypatch.setattr(sec, "_resolve_company_meta", lambda _, **kwargs: {"cik": "123"})
     monkeypatch.setattr(sec, "_request_companyfacts", lambda _: {})
     build_frames = sec._build_frames
 
