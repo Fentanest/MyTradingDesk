@@ -309,8 +309,18 @@ func TestMcalHistoricalProjection(t *testing.T) {
 	if err != nil || !mcalAdmitted(historical) {
 		t.Fatalf("historical replay with archive: %v", err)
 	}
-	frozen, err := installed.MarketLiveEntry("kr", "krx", "20251224")
-	if err != nil || mcalTagged(frozen) || !officialAdmitted(frozen) {
+	c, err := loadSlotContract()
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive, _, err := loadWTSFrozen(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := [3]string{"kr", "krx", "20251224"}
+	want, ok := wtsFrozenRows(archive)[key]
+	frozen, err := installed.MarketLiveEntry(key[0], key[1], key[2])
+	if err != nil || !ok || !oe(frozen, want.Entry) {
 		t.Fatalf("frozen coordinate overwritten: %+v %v", frozen, err)
 	}
 	if err := os.Remove(path); err != nil {
