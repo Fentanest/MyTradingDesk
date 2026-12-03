@@ -748,7 +748,11 @@ fn load_report(path:&Path,key:&Key,limit:Option<usize>,range:Option<(NaiveDate,N
   return load_v2_report(&root.to_string_lossy(),key,limit,range);
  }
  let mut legacy=load_legacy(path,key)?;
- if key.timeframe!="1m" {return Ok((legacy,vec![]))}
+ let period=matches!(key.timeframe.as_str(), "D" | "W" | "M" | "Y");
+ if key.timeframe!="1m" && !period {return Ok((legacy,vec![]))}
+ // Period refresh still rewrites the legacy snapshot. Keep its full input,
+ // including rows outside the requested window and their receipt evidence.
+ let range=range.filter(|_| !period);
  let root=path.parent().and_then(Path::parent).context("invalid history cache path")?;
  if let (Some(saved),Some((from,to)))=(legacy.as_mut(),range.filter(|_|!edges && !planning)) {
   saved.bars.retain(|c|provider::bar_date(key,c.ts).is_ok_and(|d|(from..=to).contains(&d)));
@@ -769,6 +773,8 @@ fn load_report(path:&Path,key:&Key,limit:Option<usize>,range:Option<(NaiveDate,N
    let mut bars=old.bars.into_iter().map(|c|(c.ts,c)).collect::<BTreeMap<_,_>>();
    bars.extend(saved.bars.into_iter().map(|c|(c.ts,c)));saved.bars=bars.into_values().collect();
    saved.first_supplied_ts=saved.first_supplied_ts.into_iter().chain(old.first_supplied_ts).min();
+   saved.covered_from=saved.covered_from.into_iter().chain(old.covered_from).min();
+   saved.krx_finality_version=saved.krx_finality_version.max(old.krx_finality_version);
   }
   (Some(saved),native.missing)
  } else {(legacy,vec![])};

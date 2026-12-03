@@ -92,6 +92,201 @@ fn sparse_legacy(root: &Root, key: &Key, bytes: u64) -> PathBuf {
     path
 }
 
+fn period_request(axis: &str, timeframe: &str, label: &str) -> Request {
+    let mut r = request("005930");
+    r.key = Key {
+        market: "kr".into(),
+        axis: axis.into(),
+        symbol: "005930".into(),
+        timeframe: timeframe.into(),
+        adjusted: true,
+        session: axis.into(),
+    };
+    r.from = label.parse().unwrap();
+    r.to = r.from;
+    r
+}
+
+fn period_row(r: &Request, close: f64) -> Candle {
+    let ts = r.to.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
+    Candle::new(ts, close, close + 1., close - 1., close, 10.)
+}
+
+fn received_period(row: Candle, receipt: Option<DateTime<Utc>>) -> provider::Batch {
+    provider::Batch {
+        bars: [(row.ts, row)].into(),
+        received_at: receipt,
+        row_received: receipt.into_iter().map(|at| (row.ts, at)).collect(),
+        ..Default::default()
+    }
+}
+
+fn read_period_bar(root: &Root, r: &Request) -> (Saved, Bar) {
+    let path = Path::new(&root.0)
+        .join("history-cache")
+        .join(format!("{}.json", r.key.file_id().unwrap()));
+    let (saved, missing) =
+        super::super::load_report(&path, &r.key, None, Some((r.from, r.to)), false, true).unwrap();
+    assert!(missing.is_empty());
+    let saved = saved.unwrap();
+    let label = r.to.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
+    let row = saved.bars.iter().find(|c| c.ts == label).unwrap();
+    let bar = observed_bar_received(r, *row, saved.received_at.get(&row.ts).copied()).unwrap();
+    (saved, bar)
+}
+
+#[test]
+fn period_native_price_never_borrows_the_legacy_row_receipt() {
+    let root = Root::new();
+    let mut r = period_request("J", "D", "2026-11-12");
+    r.as_of = "2026-11-12T22:00:00Z".parse().unwrap(); // 07:00 KST
+    let row = period_row(&r, 100.);
+    let old_row = Candle {
+        ts: row.ts - 86400,
+        ..row
+    };
+    let coverage_start = r.from.pred_opt();
+    let late = "2026-11-12T21:30:00Z".parse().unwrap(); // 06:30 KST
+    let early = "2026-11-12T20:38:00Z".parse().unwrap(); // 05:38 KST
+    let legacy = Saved {
+        key: r.key.clone(),
+        bars: vec![old_row, row],
+        pending_before: None,
+        covered_from: coverage_start,
+        first_supplied_ts: Some(old_row.ts),
+        krx_finality_version: 2,
+        received_at: [(old_row.ts, late), (row.ts, late)].into(),
+    };
+    let path = sparse_legacy(&root, &r.key, 0);
+    std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    std::fs::File::open(&path)
+        .unwrap()
+        .set_modified(r.as_of.into())
+        .unwrap();
+    let fresh = period_row(&r, 105.);
+    for receipt in [Some(early), None] {
+        write_received(&root.0, &r, &received_period(fresh, receipt), None).unwrap();
+        let (saved, bar) = read_period_bar(&root, &r);
+        assert_eq!(bar.candle, fresh);
+        assert_eq!(bar.bar_observed_at, receipt);
+        assert_eq!(bar.state, PeriodState::Forming);
+        assert_eq!(saved.bars, [old_row, fresh]);
+        assert_eq!(saved.received_at.get(&old_row.ts), Some(&late));
+        assert_eq!(saved.covered_from, coverage_start);
+        assert_eq!(saved.krx_finality_version, 2);
+        let native = load_native(&root.0, &r.key, false).unwrap().unwrap();
+        assert_eq!(native.saved.covered_from, coverage_start);
+        assert_eq!(native.saved.received_at.get(&row.ts).copied(), receipt);
+    }
+}
+
+#[test]
+fn period_file_mtime_cannot_close_rows_without_receipts() {
+    for native in [false, true] {
+        let root = Root::new();
+        let mut r = period_request("UN", "D", "2026-11-12");
+        r.as_of = "2026-11-12T22:00:00Z".parse().unwrap(); // 07:00 KST
+        let row = period_row(&r, 100.);
+        let path = if native {
+            write_received(&root.0, &r, &received_period(row, None), None).unwrap();
+            let dir = directory(&root.0, &r.key).unwrap();
+            let index = read_index(&dir, &r.key).unwrap().unwrap();
+            dir.join(&index.parts["2026"].file)
+        } else {
+            let path = sparse_legacy(&root, &r.key, 0);
+            let old = serde_json::json!({"key": r.key, "bars": [row]});
+            std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+            path
+        };
+        let old: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(old.get("received_at").is_none());
+        let file = std::fs::File::open(path).unwrap();
+        file.set_modified(r.as_of.into()).unwrap();
+        assert_eq!(
+            file.metadata().unwrap().modified().unwrap(),
+            SystemTime::from(r.as_of)
+        );
+        let (_, bar) = read_period_bar(&root, &r);
+        assert_eq!(bar.candle, row);
+        assert_eq!(bar.bar_observed_at, None);
+        assert_eq!(bar.state, PeriodState::Forming);
+        assert!(!bar.current_bar);
+    }
+}
+
+#[test]
+fn period_receipts_follow_the_six_am_kst_boundary_on_each_axis() {
+    for axis in ["J", "NX", "UN"] {
+        for (tf, label, end) in [
+            ("D", "2026-11-12", "2026-11-12T21:00:00Z"),
+            ("W", "2026-11-13", "2026-11-15T21:00:00Z"),
+            ("M", "2026-11-30", "2026-11-30T21:00:00Z"),
+            ("Y", "2026-12-31", "2026-12-31T21:00:00Z"),
+        ] {
+            let root = Root::new();
+            let mut r = period_request(axis, tf, label);
+            let boundary = end.parse::<DateTime<Utc>>().unwrap();
+            for (minutes, close, state) in [
+                (-506, 206500., PeriodState::Forming), // 21:34 KST
+                (-207, 206600., PeriodState::Forming), // 02:33 KST
+                (-22, 208000., PeriodState::Forming),  // 05:38 KST
+                (-1, 208000., PeriodState::Forming),   // 05:59 KST
+                (1, 208500., PeriodState::Closed),     // 06:01 KST
+            ] {
+                r.as_of = boundary + chrono::Duration::minutes(minutes);
+                let row = period_row(&r, close);
+                let coverage = (minutes == -506).then_some(Coverage {
+                    from: r.from,
+                    to: r.to,
+                    as_of: r.as_of,
+                    complete: true,
+                });
+                write_received(&root.0, &r, &received_period(row, Some(r.as_of)), coverage)
+                    .unwrap();
+                let (saved, bar) = read_period_bar(&root, &r);
+                assert_eq!(saved.covered_from, Some(r.from), "{axis}/{tf}");
+                assert_eq!(saved.krx_finality_version, 2, "{axis}/{tf}");
+                assert_eq!(bar.candle, row, "{axis}/{tf}/{minutes}");
+                assert_eq!(bar.bar_observed_at, Some(r.as_of), "{axis}/{tf}/{minutes}");
+                assert_eq!(
+                    bar.settlement_at,
+                    boundary.timestamp(),
+                    "{axis}/{tf}/{minutes}"
+                );
+                assert_eq!(bar.state, state, "{axis}/{tf}/{minutes}");
+                if minutes == -22 {
+                    let later = Request {
+                        as_of: boundary + chrono::Duration::hours(1),
+                        ..r.clone()
+                    };
+                    let (_, stale) = read_period_bar(&root, &later);
+                    assert_eq!(stale.candle, row);
+                    assert_eq!(stale.bar_observed_at, Some(r.as_of));
+                    assert_eq!(stale.state, PeriodState::Forming);
+                }
+            }
+            let row = period_row(&r, 208500.);
+            let year = &label[..4];
+            assert_eq!(date_bucket(&r.key, &row).unwrap(), year);
+            let (start, end) = bucket_span(&r.key, year).unwrap();
+            assert_eq!(start, format!("{year}-01-01").parse::<NaiveDate>().unwrap());
+            assert_eq!(end, format!("{year}-12-31").parse::<NaiveDate>().unwrap());
+            for snapshot in [
+                load_window(&root.0, &r.key, r.from, r.to, false),
+                load_native(&root.0, &r.key, false),
+                load_recent(&root.0, &r.key, 1),
+            ] {
+                let saved = snapshot.unwrap().unwrap().saved;
+                assert_eq!(saved.bars, [row], "{axis}/{tf}");
+                assert_eq!(saved.received_at, [(row.ts, r.as_of)].into(), "{axis}/{tf}");
+            }
+            let before = load_before(&root.0, &r.key, r.to.succ_opt().unwrap(), 1).unwrap();
+            assert_eq!(before, [(row, Some(r.as_of))], "{axis}/{tf}");
+        }
+    }
+}
+
 #[test]
 fn s1_direct_native_isolated_across_durable_reads_and_shared_budget() {
     let root = Root::new();

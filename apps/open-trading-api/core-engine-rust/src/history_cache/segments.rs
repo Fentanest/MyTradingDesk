@@ -1198,11 +1198,18 @@ fn write_locked(
             index.first_supplied_ts = legacy
                 .first_supplied_ts
                 .or_else(|| legacy.bars.first().map(|c| c.ts));
-            index.observed_at = std::fs::metadata(&legacy_path)
-                .and_then(|m| m.modified())
-                .ok()
-                .map(DateTime::<Utc>::from);
+            index.covered_from = index.covered_from.into_iter().chain(legacy.covered_from).min();
+            index.krx_finality_version = index.krx_finality_version.max(legacy.krx_finality_version);
+            if r.key.timeframe == "1m" {
+                index.observed_at = std::fs::metadata(&legacy_path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .map(DateTime::<Utc>::from);
+            }
         }
+    }
+    if finality::applies(&r.key) {
+        index.krx_finality_version = index.krx_finality_version.max(2);
     }
     let received_latest = batch.bars.last_key_value().map(|(ts, _)| *ts);
     let received_head = received_latest.filter(|ts| index.latest_ts.is_none_or(|old| *ts >= old));
@@ -1332,6 +1339,9 @@ fn write_locked(
                 .observation
                 .as_ref()
                 .is_none_or(|o| o.parse_errors == 0);
+        if !r.key.timeframe.ends_with('m') && coverage.complete && coverage.from <= coverage.to {
+            index.covered_from = index.covered_from.into_iter().chain(Some(coverage.from)).min();
+        }
         index.coverage.push(coverage);
     }
     // The complete source window is retained. No 2048-row tail truncation.
