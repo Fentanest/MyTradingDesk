@@ -346,7 +346,16 @@ func chartObservedDate(now time.Time, zone *time.Location, openingMinute int, re
 	return day
 }
 
+const httpStatusClientClosedRequest = 499
+
+func isClientCancelFailure(failure string) bool {
+	return failure == "조회 취소"
+}
+
 func chartSeriesHTTPStatus(failure, emptyKind string, count int) int {
+	if count == 0 && isClientCancelFailure(failure) {
+		return httpStatusClientClosedRequest
+	}
 	if count == 0 && (failure != "" || emptyKind == "query_failed") {
 		return fiber.StatusBadGateway
 	}

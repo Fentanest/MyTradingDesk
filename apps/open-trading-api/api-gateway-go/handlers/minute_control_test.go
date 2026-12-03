@@ -148,6 +148,106 @@ func TestMinuteAuthenticatedHTTPWireAndConfirmedAck(t *testing.T) {
 	}
 }
 
+func TestMinuteCancelHTTPStatus(t *testing.T) {
+	routes := []struct{ name, path, market, axis, period string }{
+		{"kr", "/api/markets/realtime/minute-candles/005930?", "kr", "UN", "1m"},
+		{"kr-today", "/api/markets/realtime/minute-candles/005930?window=today&market=J&period=3m&", "kr", "J", "3m"},
+		{"us-desk", "/api/markets/overseas/candles/AAPL?exchange=NAS&period=5m&view=desk_all_sessions_v1&session=all&", "us", "NAS", "5m"},
+	}
+	for _, route := range routes {
+		for _, outcome := range []string{"cancel", "core-500", "query-failed"} {
+			t.Run(route.name+"/"+outcome, func(t *testing.T) {
+				app, sessions, now := webSessionFixture(t)
+				*now = time.Now().UTC()
+				cookie := webLogin(t, app, "")
+				q := minuteInput{RequestID: minuteID()}
+				entered, release := make(chan struct{}, 1), make(chan struct{})
+				core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/api/history-cache/cancel" {
+						fmt.Fprint(w, `{"cancelled":true}`)
+						return
+					}
+					var in chartSeriesRequest
+					if r.URL.Path != "/api/history-cache" || json.NewDecoder(r.Body).Decode(&in) != nil ||
+						in.Control == nil || in.Key.Market != route.market || in.Key.Axis != route.axis || in.Key.Timeframe != route.period {
+						t.Error("unexpected Core history request")
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					entered <- struct{}{}
+					switch outcome {
+					case "cancel":
+						select {
+						case <-r.Context().Done():
+						case <-release:
+						}
+					case "core-500":
+						w.WriteHeader(http.StatusInternalServerError)
+					case "query-failed":
+						json.NewEncoder(w).Encode(chartCacheResponse{
+							Key: in.Key, AsOf: in.AsOf, Source: chartSeriesPolicies[in.Key.Market].provider,
+							Bars: []chartCacheBar{}, Health: "query_failed", Reason: "provider_query_failed",
+						})
+					}
+				}))
+				defer core.Close()
+				defer close(release)
+				d := &Deps{WebSessions: sessions, RustEngine: core.URL}
+				RegisterMarketRedis(app.Group("/api/markets/realtime"), d)
+				RegisterOverseasChart(app.Group("/api/markets/overseas"), d)
+				req := webRequest("GET", route.path+"request_id="+q.RequestID, "", cookie)
+				if outcome != "cancel" {
+					resp := webDo(t, app, req, http.StatusBadGateway)
+					select {
+					case <-entered:
+					default:
+						t.Fatal("query did not reach Core")
+					}
+					if outcome == "query-failed" {
+						var body struct {
+							Details struct {
+								ProviderErrorClass string `json:"provider_error_class"`
+							} `json:"details"`
+						}
+						if json.NewDecoder(resp.Body).Decode(&body) != nil || body.Details.ProviderErrorClass != "query_failed" {
+							t.Fatal("response lost Core's query_failed classification")
+						}
+					}
+					return
+				}
+				type result struct {
+					resp *http.Response
+					err  error
+				}
+				done := make(chan result, 1)
+				go func() {
+					resp, err := app.Test(req, -1)
+					done <- result{resp, err}
+				}()
+				select {
+				case <-entered:
+				case <-time.After(5 * time.Second):
+					t.Fatal("query did not reach Core before cancel")
+				}
+				raw, _ := json.Marshal(q)
+				webDo(t, app, webRequest("POST", "/api/markets/realtime/minute-candles/cancel", string(raw), cookie), 200)
+				select {
+				case out := <-done:
+					if out.err != nil {
+						t.Fatal(out.err)
+					}
+					defer out.resp.Body.Close()
+					if out.resp.StatusCode != 499 {
+						t.Fatalf("cancelled GET status=%d want=499", out.resp.StatusCode)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("cancelled GET did not return")
+				}
+			})
+		}
+	}
+}
+
 // The two mock physical pages mirror W1's LS/KIS split. Core owns the
 // idempotent revision snapshot; this test exercises the real authenticated GW
 // ingress, response decoder, consumer detach and internal KIS send barrier.
