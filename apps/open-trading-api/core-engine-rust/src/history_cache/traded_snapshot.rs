@@ -15,6 +15,15 @@ pub(crate) struct Input {
     limit: usize,
 }
 
+fn legacy_clock(path: &Path, before: Option<std::fs::Metadata>) -> Option<DateTime<Utc>> {
+    let before = before?;
+    let after = std::fs::metadata(path).ok()?;
+    let modified = after.modified().ok()?;
+    // A concurrent replacement must not give older bytes a newer clock.
+    (before.len() == after.len() && before.modified().ok() == Some(modified))
+        .then(|| modified.into())
+}
+
 fn read(root: &str, input: &Input) -> Result<Response> {
     input.key.validate()?;
     if !matches!(input.key.timeframe.as_str(), "D" | "3m") || !(1..=2).contains(&input.limit) {
@@ -29,11 +38,47 @@ fn read(root: &str, input: &Input) -> Result<Response> {
     };
     let mut response = Response::new(&request);
     response.reason = Some("retained_traded_observations".into());
-    let path = Path::new(root)
-        .join("history-cache")
-        .join(format!("{}.json", input.key.file_id()?));
-    let before = std::fs::metadata(&path).ok();
-    if let Some(saved) = load(&path, &input.key)? {
+    let id = input.key.file_id()?;
+    let dir = Path::new(root).join("history-cache");
+    let path = dir.join(format!("{id}.json"));
+    let (saved, observed_at) = if input.key.timeframe == "D" {
+        let before = segments::observation_id(root, &input.key)?;
+        let (legacy, legacy_observed, native) = {
+            let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+            let meta = std::fs::metadata(&path).ok();
+            let legacy = load_legacy_locked(&path, &input.key)?;
+            let observed = legacy_clock(&path, meta);
+            let native = segments::load_locked(root, &input.key, false)?;
+            // The writable history path treats an invalid index as a cold read.
+            // Retained observations distinguish damage from an absent coordinate.
+            anyhow::ensure!(
+                native.is_some()
+                    || !dir
+                        .join("segments-v1")
+                        .join(&id)
+                        .join("index.json")
+                        .try_exists()?,
+                "invalid native retained index"
+            );
+            (legacy, observed, native)
+        };
+        if let Some(native) = native {
+            anyhow::ensure!(native.missing.is_empty(), "invalid native retained segment");
+            let after = segments::observation_id(root, &input.key)?;
+            let observed = if before == after {
+                native.observed_at
+            } else {
+                None
+            };
+            (Some(merge_saved(native.saved, legacy)), observed)
+        } else {
+            (legacy, legacy_observed)
+        }
+    } else {
+        let before = std::fs::metadata(&path).ok();
+        (load(&path, &input.key)?, legacy_clock(&path, before))
+    };
+    if let Some(saved) = saved {
         for candle in saved.bars.iter().rev() {
             if candle.volume <= 0.0 || !candle.volume.is_finite() {
                 continue;
@@ -45,18 +90,17 @@ fn read(root: &str, input: &Input) -> Result<Response> {
             if input.before.is_some_and(|before| date >= before) {
                 continue;
             }
-            response.bars.push(observed_bar_received(&request, *candle, saved.received_at.get(&candle.ts).copied())?);
+            response.bars.push(observed_bar_received(
+                &request,
+                *candle,
+                saved.received_at.get(&candle.ts).copied(),
+            )?);
             if response.bars.len() == input.limit {
                 break;
             }
         }
         response.bars.reverse();
-        // A concurrent replacement must not give older bytes a newer clock.
-        if let (Some(before), Ok(after)) = (before, std::fs::metadata(&path)) {
-            if before.len() == after.len() && before.modified().ok() == after.modified().ok() {
-                response.cache_observed_at = after.modified().ok().map(DateTime::<Utc>::from);
-            }
-        }
+        response.cache_observed_at = observed_at;
     }
     Ok(response)
 }

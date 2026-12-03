@@ -56,6 +56,48 @@ pub(super) fn uses_direct_v2(key: &Key) -> bool {
         }
 }
 
+pub(super) fn daily_window(root: &str, request: &Request) -> Result<Option<segments::Snapshot>> {
+    // Coverage is clipped to the window it is read through. Read one day past
+    // the request so a clipped end beyond request.to proves the verified tail
+    // lies strictly after it; the newest verified day keeps its overlap recheck.
+    let Some(after) = request.to.succ_opt() else {
+        return Ok(None);
+    };
+    let Some(mut snapshot) = segments::load_window(root, &request.key, request.from, after, true)?
+    else {
+        return Ok(None);
+    };
+    let key = &request.key;
+    snapshot
+        .saved
+        .bars
+        .retain(|c| provider::bar_date(key, c.ts).is_ok_and(|d| d <= request.to));
+    if !snapshot.missing.is_empty()
+        || snapshot.saved.pending_before.is_some()
+        || snapshot.saved.bars.len() < request.min_bars
+        || !snapshot.coverage.iter().any(|c| {
+            c.complete && c.from <= request.from && c.to > request.to && c.as_of >= request.as_of
+        })
+    {
+        return Ok(None);
+    }
+    if finality::applies(&request.key) {
+        for row in &snapshot.saved.bars {
+            let (_, boundary) = bar_timing(&request.key, row.ts)?;
+            if boundary <= request.as_of.timestamp()
+                && snapshot
+                    .saved
+                    .received_at
+                    .get(&row.ts)
+                    .is_none_or(|at| at.timestamp() < boundary)
+            {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(snapshot))
+}
+
 pub(super) enum DeskMinutePlan {
     Reuse(Box<segments::Snapshot>),
     Tail(Box<OverseasChartFetch>, [Candle; PLANNING_ANCHORS]),

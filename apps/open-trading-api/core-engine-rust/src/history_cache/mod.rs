@@ -733,6 +733,24 @@ fn planning_prefix_needed<'a>(bars: impl Iterator<Item=&'a Candle>, key:&Key,fro
 }
 type CacheLoadReport = (Option<Saved>, Vec<(NaiveDate, NaiveDate)>);
 
+fn merge_saved(mut saved: Saved, legacy: Option<Saved>) -> Saved {
+    if let Some(old) = legacy {
+        let mut clocks = old.received_at;
+        for row in &saved.bars {
+            clocks.remove(&row.ts);
+        }
+        clocks.append(&mut saved.received_at);
+        saved.received_at = clocks;
+        let mut bars: BTreeMap<_, _> = old.bars.into_iter().map(|c| (c.ts, c)).collect();
+        bars.extend(saved.bars.into_iter().map(|c| (c.ts, c)));
+        saved.bars = bars.into_values().collect();
+        saved.first_supplied_ts = saved.first_supplied_ts.into_iter().chain(old.first_supplied_ts).min();
+        saved.covered_from = saved.covered_from.into_iter().chain(old.covered_from).min();
+        saved.krx_finality_version = saved.krx_finality_version.max(old.krx_finality_version);
+    }
+    saved
+}
+
 fn load_limited_report(path: &Path,key:&Key,limit:Option<usize>)->Result<CacheLoadReport> {
  load_report(path,key,limit,None,false,false)
 }
@@ -750,9 +768,8 @@ fn load_report(path:&Path,key:&Key,limit:Option<usize>,range:Option<(NaiveDate,N
  let mut legacy=load_legacy(path,key)?;
  let period=matches!(key.timeframe.as_str(), "D" | "W" | "M" | "Y");
  if key.timeframe!="1m" && !period {return Ok((legacy,vec![]))}
- // Period refresh still rewrites the legacy snapshot. Keep its full input,
- // including rows outside the requested window and their receipt evidence.
- let range=range.filter(|_| !period);
+ // Higher periods still rewrite their whole legacy snapshot.
+ let range=range.filter(|_| !matches!(key.timeframe.as_str(), "W" | "M" | "Y"));
  let root=path.parent().and_then(Path::parent).context("invalid history cache path")?;
  if let (Some(saved),Some((from,to)))=(legacy.as_mut(),range.filter(|_|!edges && !planning)) {
   saved.bars.retain(|c|provider::bar_date(key,c.ts).is_ok_and(|d|(from..=to).contains(&d)));
@@ -764,19 +781,7 @@ fn load_report(path:&Path,key:&Key,limit:Option<usize>,range:Option<(NaiveDate,N
   _=>segments::load_native(&root.to_string_lossy(),key,true)?,
  };
  let (mut saved,missing)=if let Some(native)=native {
-  let mut saved=native.saved;
-  if let Some(old)=legacy {
-   let mut clocks = old.received_at;
-   for row in &saved.bars { clocks.remove(&row.ts); }
-   clocks.extend(std::mem::take(&mut saved.received_at));
-   saved.received_at = clocks;
-   let mut bars=old.bars.into_iter().map(|c|(c.ts,c)).collect::<BTreeMap<_,_>>();
-   bars.extend(saved.bars.into_iter().map(|c|(c.ts,c)));saved.bars=bars.into_values().collect();
-   saved.first_supplied_ts=saved.first_supplied_ts.into_iter().chain(old.first_supplied_ts).min();
-   saved.covered_from=saved.covered_from.into_iter().chain(old.covered_from).min();
-   saved.krx_finality_version=saved.krx_finality_version.max(old.krx_finality_version);
-  }
-  (Some(saved),native.missing)
+  (Some(merge_saved(native.saved,legacy)),native.missing)
  } else {(legacy,vec![])};
  if let (Some(saved),Some((from,to)))=(saved.as_mut(),range.filter(|_|planning)) {
   let count=planning_prefix_needed(saved.bars.iter(),key,from,to);
@@ -1006,6 +1011,22 @@ async fn read_owned<P: provider::Provider>(
         return index_year::read(request, p).await;
     }
     let mut response = Response::new(request);
+    let daily = request.key.timeframe == "D";
+    if daily && !watch_bot && !periodic {
+        if let Some(snapshot) = planning::daily_window(root, request)? {
+            response.cache_observed_at = snapshot.observed_at;
+            for candle in snapshot.saved.bars {
+                let receipt = snapshot.saved.received_at.get(&candle.ts).copied();
+                response.bars.push(observed_bar_received(request, candle, receipt)?);
+                response.continuity.push(Continuity { ts: candle.ts, state: Health::Healthy });
+            }
+            if request.key.index() {
+                response.display_bars = response.bars.clone();
+            }
+            response.finish_health(request.min_bars, None, None);
+            return Ok(response);
+        }
+    }
     let dir = Path::new(root).join("history-cache");
     let path = dir.join(format!("{}.json", request.key.file_id()?));
     let direct_v2 = planning::uses_direct_v2(&request.key);
@@ -1168,7 +1189,9 @@ async fn read_owned<P: provider::Provider>(
     // A successful historical-only continuation cannot renew the saved tail.
     let latest_observed=batch.bars.last_key_value().filter(|(ts,_)|previous_latest.is_none_or(|old|**ts>=old))
         .map(|_|batch.received_at.map(std::time::SystemTime::from).unwrap_or_else(std::time::SystemTime::now));
-    let mut native_write = if request.key.timeframe == "1m" || direct_v2 {
+    let daily_observed = batch.bars.last_key_value()
+        .and_then(|(ts, _)| batch.row_received.get(ts).copied().or(batch.received_at));
+    let mut native_write = if request.key.timeframe == "1m" || daily || direct_v2 {
         let mut write = batch.pending_write();
         if batch.pending_page.is_some() {
             provider::normalize(root, &query, &mut write)?;
@@ -1286,11 +1309,11 @@ async fn read_owned<P: provider::Provider>(
         received.failure = batch.failure.clone();
         ownership::protect_interleaved(&mut received);
         // Only the original primary confirmation may renew the latest clock.
-        received.received_at = latest_observed.map(|at| {
+        received.received_at = if daily { daily_observed } else { latest_observed.map(|at| {
             received.bars.last_key_value().and_then(|(ts, _)| received.row_received.get(ts).copied())
                 .unwrap_or_else(|| DateTime::<Utc>::from(at))
-        });
-        let coverage_from = if minute_overlap.is_some() { request.from } else { query.from };
+        }) };
+        let coverage_from = if minute_overlap.is_some() || (daily && response.discarded) { request.from } else { query.from };
         let coverage=segments::Coverage{from:coverage_from,to:query.to,as_of:request.as_of,
             complete:batch.pending_before.is_none() && batch.failure.is_none()};
         write_minute_received(root, request, &received, Some(coverage))?;

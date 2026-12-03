@@ -290,7 +290,7 @@ async fn observation_revision_owner_permit_and_restart_boundaries() {
 
     let ts_a = "2025-09-02T00:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp();
     let ts_b = "2025-09-03T00:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp();
-    let c_a = Candle::new(ts_a, 100.0, 100.0, 100.0, 100.0, 5.0);
+    let c_a = Candle::new(ts_a, 100.0, 110.0, 90.0, 100.0, 5.0);
     let c_b = Candle::new(ts_b, 105.0, 105.0, 105.0, 105.0, 5.0);
 
     // 1. Seed initial observation -> rev (1, 1).
@@ -466,14 +466,17 @@ async fn observation_revision_owner_permit_and_restart_boundaries() {
     let startup_error = ownership::reserve_observation_epoch(root.root()).unwrap_err();
     assert!(ownership::log_epoch_reservation_failure_once(root.root(), "startup", &startup_error));
     for _ in 0..2 {
+        // The partial rows kept natively by the earlier reads differ from this
+        // value, so the overlap mismatch costs one extra full refetch.
+        let full = Batch {
+            bars: [(ts_a, c_a), (ts_b, c_b)].into_iter().collect(),
+            row_received: [(ts_a, r.as_of), (ts_b, r.as_of)].into_iter().collect(),
+            ..Batch::default()
+        };
         let corrupt_out = read_with_intent(
             root.root(),
             &r,
-            &mut Fixture::new(vec![Ok(Batch {
-                bars: [(ts_a, c_a), (ts_b, c_b)].into_iter().collect(),
-                row_received: [(ts_a, r.as_of), (ts_b, r.as_of)].into_iter().collect(),
-                ..Batch::default()
-            })]),
+            &mut Fixture::new(vec![Ok(full.clone()), Ok(full)]),
             false,
             false,
         )

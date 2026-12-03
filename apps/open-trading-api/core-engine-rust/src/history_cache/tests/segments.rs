@@ -287,6 +287,282 @@ fn period_receipts_follow_the_six_am_kst_boundary_on_each_axis() {
     }
 }
 
+struct DailyFixture {
+    source: provider::Batch,
+    requests: Vec<(NaiveDate, NaiveDate)>,
+}
+
+impl provider::Provider for DailyFixture {
+    async fn fetch(
+        &mut self,
+        r: &Request,
+        calls: &mut usize,
+    ) -> Result<provider::Batch, provider::Failure> {
+        *calls += 1;
+        self.requests.push((r.from, r.to));
+        let mut batch = self.source.clone();
+        batch.bars.retain(|ts, _| {
+            let date = provider::bar_date(&r.key, *ts).unwrap();
+            (r.from..=r.to).contains(&date)
+        });
+        batch
+            .row_received
+            .retain(|ts, _| batch.bars.contains_key(ts));
+        Ok(batch)
+    }
+}
+
+#[tokio::test]
+async fn daily_native_window_keeps_2500_rows_and_rechecks_only_the_tail() {
+    use chrono::{Datelike, Duration, Weekday};
+    let root = Root::new();
+    let mut r = period_request("J", "D", "2016-01-04");
+    let trading_day = |day: &NaiveDate| !matches!(day.weekday(), Weekday::Sat | Weekday::Sun);
+    let days: Vec<_> = r.from.iter_days().filter(trading_day).take(2501).collect();
+    r.to = days[2499];
+    r.as_of =
+        r.to.succ_opt()
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc();
+    let rows: Vec<_> = days
+        .iter()
+        .enumerate()
+        .map(|(i, day)| {
+            let ts = day.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
+            let close = 100. + i as f64;
+            Candle::new(ts, close, close + 1., close - 1., close, 10.)
+        })
+        .collect();
+    let at = r.as_of;
+    let mut p = DailyFixture {
+        source: provider::Batch {
+            bars: rows[..2500].iter().map(|row| (row.ts, *row)).collect(),
+            row_received: rows[..2500].iter().map(|row| (row.ts, at)).collect(),
+            received_at: Some(at),
+            ..Default::default()
+        },
+        requests: vec![],
+    };
+    let cold = super::super::read(&root.0, &r, &mut p).await.unwrap();
+    assert_eq!(cold.provider_calls, 1);
+    assert!(cold.verified);
+    let path = Path::new(&root.0)
+        .join("history-cache")
+        .join(format!("{}.json", r.key.file_id().unwrap()));
+    let stored = super::super::load(&path, &r.key).unwrap().unwrap();
+    assert_eq!(stored.bars.len(), 2500);
+    assert_eq!(stored.bars, rows[..2500]);
+    assert!(!path.exists());
+    let native = load_native(&root.0, &r.key, false).unwrap().unwrap();
+    assert_eq!(native.saved.bars, rows[..2500]);
+
+    let old_json = serde_json::to_vec(&serde_json::json!({"key":r.key, "bars":[rows[0]]})).unwrap();
+    std::fs::write(&path, &old_json).unwrap();
+    let old_mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let dir = directory(&root.0, &r.key).unwrap();
+    let index = read_index(&dir, &r.key).unwrap().unwrap();
+    let untouched = dir.join(&index.parts.first_key_value().unwrap().1.file);
+    let held = Path::new(&root.0).join("held-part");
+    std::fs::rename(&untouched, &held).unwrap();
+    std::fs::create_dir(&untouched).unwrap();
+    r.from = days[2495];
+    // Scrollback strictly before the verified tail needs no provider call.
+    r.to = days[2498];
+    let warm = super::super::read(&root.0, &r, &mut p).await.unwrap();
+    assert_eq!(warm.provider_calls, 0);
+    assert!(warm.verified);
+    assert_eq!(
+        warm.bars.iter().map(|b| b.candle).collect::<Vec<_>>(),
+        rows[2495..2499]
+    );
+    assert!(warm
+        .bars
+        .iter()
+        .all(|b| b.bar_observed_at == Some(at) && !b.provider_received));
+    assert_eq!(p.requests.len(), 1);
+
+    r.to = days[2500];
+    r.as_of =
+        r.to.succ_opt()
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc()
+            + Duration::minutes(1);
+    p.source.bars.insert(rows[2500].ts, rows[2500]);
+    p.source.received_at = Some(r.as_of);
+    p.source
+        .row_received
+        .values_mut()
+        .for_each(|receipt| *receipt = r.as_of);
+    p.source.row_received.insert(rows[2500].ts, r.as_of);
+    let updated = super::super::read(&root.0, &r, &mut p).await.unwrap();
+    assert_eq!(updated.provider_calls, 1);
+    assert!(updated.verified);
+    assert_eq!(p.requests[1], (days[2498], days[2500]));
+    assert_eq!(
+        updated.bars.iter().map(|b| b.candle).collect::<Vec<_>>(),
+        rows[2495..]
+    );
+    assert_eq!(updated.bars.last().unwrap().bar_observed_at, Some(r.as_of));
+    assert!(untouched.is_dir());
+    assert_eq!(std::fs::read(&path).unwrap(), old_json);
+    assert_eq!(
+        std::fs::metadata(path).unwrap().modified().unwrap(),
+        old_mtime
+    );
+    std::fs::remove_dir(&untouched).unwrap();
+    std::fs::rename(held, untouched).unwrap();
+    assert_eq!(
+        load_native(&root.0, &r.key, false)
+            .unwrap()
+            .unwrap()
+            .saved
+            .bars,
+        rows
+    );
+}
+
+#[tokio::test]
+async fn daily_covered_krx_window_requires_a_receipt_after_six_am() {
+    let root = Root::new();
+    let mut r = period_request("J", "D", "2026-11-12");
+    r.as_of = "2026-11-12T22:00:00Z".parse().unwrap(); // 07:00 KST
+    let early = "2026-11-12T20:38:00Z".parse().unwrap();
+    let row = period_row(&r, 100.);
+    let source = received_period(row, Some(early));
+    let coverage = Coverage {
+        from: r.from,
+        to: r.to,
+        as_of: r.as_of,
+        complete: true,
+    };
+    write_received(&root.0, &r, &source, Some(coverage)).unwrap();
+    let mut p = DailyFixture {
+        source,
+        requests: vec![],
+    };
+    let old = super::super::read(&root.0, &r, &mut p).await.unwrap();
+    assert_eq!(old.provider_calls, 1);
+    assert_eq!(old.bars[0].state, PeriodState::Forming);
+    assert_eq!(old.bars[0].bar_observed_at, Some(early));
+    p.source = received_period(row, Some(r.as_of));
+    let fresh = super::super::read(&root.0, &r, &mut p).await.unwrap();
+    assert_eq!(fresh.provider_calls, 1);
+    assert_eq!(fresh.bars[0].state, PeriodState::Closed);
+    assert_eq!(fresh.bars[0].bar_observed_at, Some(r.as_of));
+    // The newest verified day is always rechecked once.
+    let tail = super::super::read(&root.0, &r, &mut p).await.unwrap();
+    assert_eq!(tail.provider_calls, 1);
+    let next = Coverage {
+        from: r.from,
+        to: r.to.succ_opt().unwrap(),
+        as_of: r.as_of,
+        complete: true,
+    };
+    write_received(&root.0, &r, &p.source, Some(next)).unwrap();
+    let cached = super::super::read(&root.0, &r, &mut p).await.unwrap();
+    assert_eq!(cached.provider_calls, 0);
+    for (watch, periodic) in [(true, false), (false, true)] {
+        let fresh = read_with_intent(&root.0, &r, &mut p, watch, periodic)
+            .await
+            .unwrap();
+        assert_eq!(fresh.provider_calls, 1);
+        assert!(fresh.verified && fresh.bars[0].provider_received);
+        assert_eq!(fresh.bars[0].state, PeriodState::Closed);
+    }
+}
+
+#[test]
+fn traded_daily_uses_segment_prices_and_clocks_without_writing() {
+    let root = Root::new();
+    let mut r = period_request("J", "D", "2026-11-12");
+    r.key.adjusted = false;
+    r.as_of = "2026-11-12T22:00:00Z".parse().unwrap();
+    let empty = Candle {
+        volume: 0.,
+        ..period_row(&r, 107.)
+    };
+    let latest = Candle {
+        ts: empty.ts - 86400,
+        ..period_row(&r, 105.)
+    };
+    let prior = Candle {
+        ts: latest.ts - 86400,
+        ..period_row(&r, 101.)
+    };
+    let row_at = r.as_of - chrono::Duration::minutes(1);
+    let mut source = received_period(latest, Some(row_at));
+    source.bars.extend([(prior.ts, prior), (empty.ts, empty)]);
+    source.row_received.insert(prior.ts, row_at);
+    source.received_at = Some(r.as_of);
+    write_received(&root.0, &r, &source, None).unwrap();
+    let native = directory(&root.0, &r.key).unwrap();
+    let inventory = || {
+        std::fs::read_dir(&native)
+            .unwrap()
+            .map(|e| {
+                let path = e.unwrap().path();
+                (
+                    path.clone(),
+                    (
+                        std::fs::read(&path).unwrap(),
+                        std::fs::metadata(path).unwrap().modified().unwrap(),
+                    ),
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let before = inventory();
+    let read = |key: &Key, before, limit| {
+        super::super::traded_snapshot::read_for_test(
+            &root.0,
+            serde_json::json!({"key":key,"as_of":r.as_of,"before":before,"limit":limit}),
+        )
+    };
+    let path = Path::new(&root.0)
+        .join("history-cache")
+        .join(format!("{}.json", r.key.file_id().unwrap()));
+    let check = |snapshot: Response| {
+        assert_eq!(
+            snapshot
+                .bars
+                .iter()
+                .map(|b| (b.candle, b.bar_observed_at))
+                .collect::<Vec<_>>(),
+            [(prior, Some(row_at)), (latest, Some(row_at))]
+        );
+        assert_eq!(snapshot.cache_observed_at, Some(r.as_of));
+        assert_eq!(snapshot.provider_calls, 0);
+    };
+    assert!(!path.exists());
+    check(read(&r.key, None::<NaiveDate>, 2).unwrap());
+    assert!(!path.exists());
+    let older = read(&r.key, r.to.pred_opt(), 1).unwrap();
+    assert_eq!(older.bars[0].candle, prior);
+    let mut adjusted = r.key.clone();
+    adjusted.adjusted = true;
+    assert!(read(&adjusted, None, 2).unwrap().bars.is_empty());
+
+    let legacy_row = Candle::new(latest.ts, 99., 99., 99., 99., 10.);
+    let legacy = serde_json::json!({"key":r.key, "bars":[legacy_row],
+        "received_at":{(latest.ts.to_string()):r.as_of - chrono::Duration::hours(3)}});
+    let bytes = serde_json::to_vec(&legacy).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let meta = std::fs::File::open(&path).unwrap();
+    let mtime = SystemTime::from(r.as_of - chrono::Duration::hours(2));
+    meta.set_modified(mtime).unwrap();
+    check(read(&r.key, None, 2).unwrap());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(meta.metadata().unwrap().modified().unwrap(), mtime);
+    assert_eq!(inventory(), before);
+    assert!(!Path::new(&root.0).join("history-cache/usage-v1").exists());
+    std::fs::write(index_at(&native), b"torn").unwrap();
+    assert!(read(&r.key, None, 2).is_err());
+}
+
 #[test]
 fn s1_direct_native_isolated_across_durable_reads_and_shared_budget() {
     let root = Root::new();
