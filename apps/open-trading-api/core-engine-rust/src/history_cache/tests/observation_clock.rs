@@ -120,7 +120,21 @@ async fn failed_queries_without_received_rows_never_renew_the_value_clock() {
     read(root.root(), &r, &mut Fixture::new(vec![Ok(initial)]))
         .await
         .unwrap();
-    let bytes = std::fs::read(root.path(&r.key)).unwrap();
+    // Daily rows live in segments-v1; the legacy single file is never created.
+    let index = Path::new(root.root())
+        .join("history-cache/segments-v1")
+        .join(r.key.file_id().unwrap())
+        .join("index.json");
+    assert!(!root.path(&r.key).exists());
+    // Reads only refresh the LRU stamp; every stored value and clock stays identical.
+    let stored = || {
+        let mut index: serde_json::Value = serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+        assert!(index.as_object_mut().unwrap().remove("last_used_at").is_some());
+        index
+    };
+    let bytes = stored();
+    let id = segments::observation_id(root.root(), &r.key).unwrap();
+    assert!(id.is_some());
     assert_eq!(observed(&root, &r).cache_observed_at, Some(time));
     for _ in 0..3 {
         let mut failed = Fixture::new(vec![Err(Failure {
@@ -129,7 +143,9 @@ async fn failed_queries_without_received_rows_never_renew_the_value_clock() {
         })]);
         let result = read(root.root(), &r, &mut failed).await.unwrap();
         assert_eq!(result.health, Health::QueryFailed);
-        assert_eq!(std::fs::read(root.path(&r.key)).unwrap(), bytes);
+        assert_eq!(stored(), bytes);
+        assert_eq!(segments::observation_id(root.root(), &r.key).unwrap(), id);
+        assert!(!root.path(&r.key).exists());
         let snapshot = observed(&root, &r);
         assert_eq!(snapshot.cache_observed_at, Some(time));
         assert_eq!(snapshot.bars.last().unwrap().candle.close, 100.0);

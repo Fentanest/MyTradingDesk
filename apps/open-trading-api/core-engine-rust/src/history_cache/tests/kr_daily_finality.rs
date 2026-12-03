@@ -63,6 +63,8 @@ async fn kr_daily_rollback_requires_a_post_boundary_provider_receipt_on_every_ax
         assert_eq!(previous.unwrap().bars.last().unwrap().candle.close, 208000.);
         // Replaying a pre-rollback snapshot at 07:00 cannot manufacture finality.
         let mut stored = load(&root.path(&r.key), &r.key).unwrap().unwrap();
+        // Segment rows outrank a legacy file: start from a legacy-only state.
+        discard(&root.path(&r.key)).unwrap();
         *stored.bars.last_mut().unwrap() = candle(ts, 206500.);
         stored
             .received_at
