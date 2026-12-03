@@ -71,24 +71,41 @@ pub struct State {
 
 impl Serialize for State {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let protection_text = reattach_protection_text(&self.phase, self.reason.as_deref());
-        let fields = 14 + usize::from(self.reattach.is_some()) + usize::from(protection_text.is_some());
+        let Self {
+            phase,
+            cancel_operation_id,
+            stop,
+            trading_date,
+            evidence_ref,
+            signal_key,
+            input_valid_until_utc,
+            owner_ack,
+            exit_attempt_id,
+            exit_nosend_revision,
+            restore_attempt_id,
+            consumed_permit,
+            reason,
+            waiting_for_session,
+            reattach,
+        } = self;
+        let protection_text = reattach_protection_text(phase, reason.as_deref());
+        let fields = 14 + usize::from(reattach.is_some()) + usize::from(protection_text.is_some());
         let mut state = serializer.serialize_struct("State", fields)?;
-        state.serialize_field("phase", &self.phase)?;
-        state.serialize_field("cancel_operation_id", &self.cancel_operation_id)?;
-        state.serialize_field("stop", &self.stop)?;
-        state.serialize_field("trading_date", &self.trading_date)?;
-        state.serialize_field("evidence_ref", &self.evidence_ref)?;
-        state.serialize_field("signal_key", &self.signal_key)?;
-        state.serialize_field("input_valid_until_utc", &self.input_valid_until_utc)?;
-        state.serialize_field("owner_ack", &self.owner_ack)?;
-        state.serialize_field("exit_attempt_id", &self.exit_attempt_id)?;
-        state.serialize_field("exit_nosend_revision", &self.exit_nosend_revision)?;
-        state.serialize_field("restore_attempt_id", &self.restore_attempt_id)?;
-        state.serialize_field("consumed_permit", &self.consumed_permit)?;
-        state.serialize_field("reason", &self.reason)?;
-        state.serialize_field("waiting_for_session", &self.waiting_for_session)?;
-        if let Some(reattach) = &self.reattach {
+        state.serialize_field("phase", phase)?;
+        state.serialize_field("cancel_operation_id", cancel_operation_id)?;
+        state.serialize_field("stop", stop)?;
+        state.serialize_field("trading_date", trading_date)?;
+        state.serialize_field("evidence_ref", evidence_ref)?;
+        state.serialize_field("signal_key", signal_key)?;
+        state.serialize_field("input_valid_until_utc", input_valid_until_utc)?;
+        state.serialize_field("owner_ack", owner_ack)?;
+        state.serialize_field("exit_attempt_id", exit_attempt_id)?;
+        state.serialize_field("exit_nosend_revision", exit_nosend_revision)?;
+        state.serialize_field("restore_attempt_id", restore_attempt_id)?;
+        state.serialize_field("consumed_permit", consumed_permit)?;
+        state.serialize_field("reason", reason)?;
+        state.serialize_field("waiting_for_session", waiting_for_session)?;
+        if let Some(reattach) = reattach {
             state.serialize_field("reattach", reattach)?;
         }
         if let Some(text) = protection_text {
