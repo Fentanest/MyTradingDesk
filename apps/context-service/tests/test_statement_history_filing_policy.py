@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 import requests
 
-from service.providers.adapters import kr_official
+from service.providers.adapters import kr_official, us_sec
 from service.providers.adapters import statement_history as history
 from service.providers.adapters import statement_history_kr_dart as dart
 from service.providers.adapters import statement_history_us_sec as sec
@@ -260,3 +260,35 @@ def test_dart_statement_payload_distinguishes_no_data_from_damage(monkeypatch, p
         assert [group["reason"] for group in groups] == ["fetch_failure"]
         assert details.startswith("<OpenDART financial statements unavailable")
     assert yahoo == []
+
+
+@pytest.mark.parametrize("error", ["503", "connection"])
+def test_sec_ticker_map_outage_is_not_an_unregistered_symbol(monkeypatch, tmp_path, error):
+    yahoo = _clock_and_yahoo(monkeypatch)
+    monkeypatch.setattr(us_sec, "_cache_path", lambda: tmp_path / "ticker-map.json")
+
+    def fail(_url):
+        if error == "connection":
+            raise requests.ConnectionError()
+        response = requests.Response()
+        response.status_code = 503
+        response.raise_for_status()
+
+    monkeypatch.setattr(us_sec, "_request_json", fail)
+    assert us_sec._resolve_company_meta("TEST") is None  # Existing caller contract.
+    assert [group["reason"] for group in _history("TEST", "us", "2025-01-15")] == ["fetch_failure"]
+    assert yahoo == []
+    income = next(group for group in _history("TEST", "us", TODAY) if group["id"] == "income_annual")
+    assert income["source_diagnostics"]["source_badge"] == "비공식 출처(Yahoo)"
+    assert yahoo == ["TEST"]
+
+    monkeypatch.setattr(us_sec, "_SEC_TICKER_MAP_MIN_ENTRIES", 1)
+    monkeypatch.setattr(us_sec, "_request_json", lambda _: {
+        "fields": ["cik", "name", "ticker", "exchange"], "data": [[1, "Other", "OTHER", "Nasdaq"]],
+    })
+    assert _history("TEST", "us", TODAY) == []
+    # A valid cached map also distinguishes an unregistered ticker during an outage.
+    monkeypatch.setattr(us_sec, "_request_json", fail)
+    monkeypatch.setattr(us_sec, "_is_cache_stale", lambda *_: True)
+    assert _history("TEST", "us", TODAY) == []
+    assert yahoo == ["TEST"]

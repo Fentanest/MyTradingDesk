@@ -1299,7 +1299,7 @@ def mark_sec_recovery_diagnostic_completed(
     return True
 
 
-def _ensure_company_ticker_map(force_refresh: bool = False) -> Dict[str, Dict[str, Any]]:
+def _ensure_company_ticker_map(force_refresh: bool = False, *, raise_on_failure: bool = False) -> Dict[str, Dict[str, Any]]:
     with _SEC_TICKER_MAP_LOCK:
         path = _cache_path()
         cached = _load_cached_company_tickers()
@@ -1311,6 +1311,8 @@ def _ensure_company_ticker_map(force_refresh: bool = False) -> Dict[str, Dict[st
             if cached:
                 logger.warning("SEC ticker-map refresh failed; using valid stale cache: %s", exc)
                 return cached
+            if raise_on_failure:
+                raise
             logger.warning("SEC ticker-map refresh failed without valid cache: %s", exc)
             return {}
 
@@ -1321,13 +1323,16 @@ def _ensure_company_ticker_map(force_refresh: bool = False) -> Dict[str, Dict[st
                 len(mapping),
                 _SEC_TICKER_MAP_MIN_ENTRIES,
             )
+            if raise_on_failure and not cached:
+                raise ValueError("SEC ticker map is incomplete")
             return cached
         _save_cached_company_tickers(mapping)
         return mapping
 
 
-def _resolve_company_meta(ticker: str) -> Optional[Dict[str, Any]]:
-    return _ensure_company_ticker_map().get(_normalize_us_ticker(ticker))
+def _resolve_company_meta(ticker: str, *, raise_on_failure: bool = False) -> Optional[Dict[str, Any]]:
+    mapping = _ensure_company_ticker_map(raise_on_failure=True) if raise_on_failure else _ensure_company_ticker_map()
+    return mapping.get(_normalize_us_ticker(ticker))
 
 
 def _recent_filing_rows(submissions_payload: Dict[str, Any]) -> List[Dict[str, Any]]:

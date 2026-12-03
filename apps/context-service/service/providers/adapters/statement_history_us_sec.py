@@ -12,7 +12,7 @@ from typing import Any
 import pandas as pd
 
 from ._clock import et_now
-from .disclosure_ratios import ACCOUNTS, STOCK_KEYS
+from .disclosure_ratios import ACCOUNTS
 from .us_finnhub import _get as _finnhub_get
 from .us_sec import _request_companyfacts, _resolve_company_meta
 
@@ -80,6 +80,23 @@ _ACCOUNT_TAGS: dict[str, dict[str, tuple[str, ...]]] = {
     },
 }
 
+_DISCLOSURE_METRICS = {
+    "revenue": ("income", "Total Revenue"),
+    "operating_income": ("income", "Operating Income"),
+    "net_income": ("income", "Net Income"),
+    "gross_profit": ("income", "Gross Profit"),
+    "assets": ("balance", "Total Assets"),
+    "liabilities": ("balance", "Total Liabilities"),
+    "equity": ("balance", "Stockholders Equity"),
+    "current_assets": ("balance", "Current Assets"),
+    "current_liabilities": ("balance", "Current Liabilities"),
+    "inventory": ("balance", "Inventory"),
+    "capital_surplus": ("balance", "Capital Surplus"),
+    "retained_earnings": ("balance", "Retained Earnings"),
+    "paid_capital": ("balance", "Paid Capital"),
+}
+_MetricVersions = dict[tuple[str, str], dict[str, list[dict[str, Any]]]]
+
 _DURATION_KINDS = frozenset({"income", "cashflow"})
 _ANNUAL_FORMS = frozenset({"10-K", "20-F", "40-F"})
 _REPORT_FORMS = _ANNUAL_FORMS | {"10-Q"}
@@ -111,10 +128,10 @@ def _facts_for_tag(companyfacts: dict[str, Any], tag: str) -> list[dict[str, Any
     for unit in preferred:
         values = units.get(unit)
         if isinstance(values, list):
-            return [item for item in values if isinstance(item, dict)]
-    for values in units.values():
+            return [{**item, "_unit": unit} for item in values if isinstance(item, dict)]
+    for unit, values in units.items():
         if isinstance(values, list):
-            return [item for item in values if isinstance(item, dict)]
+            return [{**item, "_unit": unit} for item in values if isinstance(item, dict)]
     return []
 
 
@@ -129,14 +146,12 @@ def _period_facts(facts: list[dict], kind: str, granularity: str):
                 continue
         except (TypeError, ValueError):
             continue
-        if granularity == "annual" and form not in _ANNUAL_FORMS:
-            continue
         if kind in _DURATION_KINDS:
             duration = _days(fact) or 0
             lower, upper = (330, 380) if granularity == "annual" else (70, 110)
             if not lower <= duration <= upper:
                 continue
-        elif fact.get("start") or (granularity == "quarterly" and form not in {"10-Q", "10-K"}):
+        elif fact.get("start"):
             continue
         yield fact
 
@@ -145,39 +160,52 @@ def _filing_rank(fact: dict) -> tuple[str, bool, str]:
     return fact["filed"], fact["form"].endswith("/A"), str(fact.get("accn") or "")
 
 
-def _build_frames(companyfacts: dict[str, Any], granularity: str, cutoff: str) -> dict[str, pd.DataFrame]:
+def _eligible_versions(
+    companyfacts: dict[str, Any], granularity: str, cutoff: str,
+) -> tuple[_MetricVersions, set[str]]:
+    metrics = {(kind, label): tags for kind, accounts in _ACCOUNT_TAGS.items() for label, tags in accounts.items()}
+    metrics.update({metric: ACCOUNTS[key][1] for key, metric in _DISCLOSURE_METRICS.items()})
     first_filed: dict[str, str] = {}
-    facts_by_metric = {}
-    for kind, accounts in _ACCOUNT_TAGS.items():
-        for label, tags in accounts.items():
-            facts = [
-                fact for tag in tags
-                for fact in _period_facts(_facts_for_tag(companyfacts, tag), kind, granularity)
-            ]
-            facts_by_metric[kind, label] = facts
-            for fact in facts:
+    candidates: _MetricVersions = {}
+    for (kind, label), tags in metrics.items():
+        by_end: dict[str, list[dict]] = {}
+        for tag in tags:
+            for fact in _period_facts(_facts_for_tag(companyfacts, tag), kind, granularity):
                 end, filed = fact["end"], fact["filed"]
-                first_filed[end] = min(filed, first_filed.get(end, filed))
+                if granularity == "quarterly" or fact["form"].removesuffix("/A") in _ANNUAL_FORMS:
+                    first_filed[end] = min(filed, first_filed.get(end, filed))
+                if _fact_value(fact) is not None:
+                    by_end.setdefault(end, []).append(fact)
+        candidates[kind, label] = by_end
 
-    # Eligibility belongs to the reporting period. A tag may first appear in its amendment.
+    # A later quarterly comparative can revise an annual period once an annual filing
+    # has established it. A 10-Q alone cannot make the annual period eligible.
     not_yet_filed = {end for end, filed in first_filed.items() if end <= cutoff < filed}
+    for by_end in candidates.values():
+        for end in list(by_end):
+            first = first_filed.get(end)
+            if first and first <= cutoff:
+                versions = [fact for fact in by_end[end] if fact["filed"] >= first]
+                if versions:
+                    by_end[end] = sorted(versions, key=_filing_rank, reverse=True)
+                    continue
+            del by_end[end]
+    return candidates, not_yet_filed
+
+
+def _build_frames(companyfacts: dict[str, Any], granularity: str, cutoff: str) -> dict[str, pd.DataFrame]:
+    candidates, not_yet_filed = _eligible_versions(companyfacts, granularity, cutoff)
     corrected_periods = set()
     rows_by_kind: dict[str, dict] = {kind: {} for kind in _ACCOUNT_TAGS}
-    for (kind, label), facts in facts_by_metric.items():
-        by_end: dict[str, list[tuple[dict, float]]] = {}
-        for fact in facts:
-            end = fact["end"]
-            value = _fact_value(fact)
-            if first_filed[end] <= cutoff and value is not None:
-                by_end.setdefault(end, []).append((fact, value))
-        if by_end:
-            rows = rows_by_kind[kind].setdefault(label, {})
-            for end, versions in by_end.items():
-                latest, value = max(versions, key=lambda item: _filing_rank(item[0]))
-                rows[end] = value
+    for kind, accounts in _ACCOUNT_TAGS.items():
+        for label in accounts:
+            for end, versions in candidates[kind, label].items():
+                latest = versions[0]
+                value = _fact_value(latest)
+                rows_by_kind[kind].setdefault(label, {})[end] = value
                 if latest["form"].endswith("/A") or any(
-                    prior["filed"] < latest["filed"] and old_value != value
-                    for prior, old_value in versions
+                    prior["filed"] < latest["filed"] and _fact_value(prior) != value
+                    for prior in versions[1:]
                 ):
                     corrected_periods.add(end)
 
@@ -194,6 +222,8 @@ def _build_frames(companyfacts: dict[str, Any], granularity: str, cutoff: str) -
         frame.attrs["identity_failures"] = identity_failures
         frame.attrs["not_yet_filed"] = bool(not_yet_filed)
         frame.attrs["corrected"] = bool(corrected_periods - identity_failures.keys())
+    if granularity == "annual":
+        frames["income"].attrs["disclosure_observations"] = _observations_from_versions(candidates)
     return frames
 
 
@@ -343,48 +373,44 @@ def _finnhub_aux_diagnostics(
     }
 
 
-def _disclosure_observations(companyfacts: dict, cutoff: str) -> dict[str, dict[str, dict]]:
-    """공시 원문의 기간과 USD 단위를 유지한다(다른 통화 태그와 혼합하지 않음)."""
+def _observations_from_versions(candidates: _MetricVersions) -> dict[str, dict[str, dict]]:
+    """Use the same selected SEC fact as the trend. Ratios require USD and a filing ID."""
     observations: dict[str, dict[str, dict]] = {}
-    taxonomy = ((companyfacts.get("facts") or {}).get("us-gaap") or {})
-    facts_by_tag = {
-        (key, tag): list(_period_facts(
-            ((taxonomy.get(tag) or {}).get("units") or {}).get("USD", []),
-            "balance" if key in STOCK_KEYS else "income",
-            "annual",
-        ))
-        for key, (_, tags) in ACCOUNTS.items() for tag in tags
-    }
-    eligible = {fact["end"] for facts in facts_by_tag.values() for fact in facts if fact["filed"] <= cutoff}
-    for (key, _tag), facts in facts_by_tag.items():
-        by_end: dict[str, dict] = {}
-        for fact in facts:
-            end = fact["end"]
-            if end in eligible and (end not in by_end or _filing_rank(fact) > _filing_rank(by_end[end])):
-                by_end[end] = fact
-        for end, fact in by_end.items():
-            context = {"currency": "USD", "basis": "연결", "accounting": "US GAAP", "source": "SEC", "report_id": fact.get("accn"), "report_kind": fact["form"], "period_kind": "annual"}
+    for key, metric in _DISCLOSURE_METRICS.items():
+        by_end = candidates[metric]
+        for end, versions in by_end.items():
+            fact = versions[0]
+            accession = fact.get("accn")
+            if fact["_unit"] != "USD" or not accession:
+                continue
+            context = {"currency": "USD", "basis": "연결", "accounting": "US GAAP", "source": "SEC", "report_id": accession, "report_kind": fact["form"], "period_kind": "annual"}
             observation = {**context, "value": _fact_value(fact), "start": fact.get("start"), "end": end, "period_id": end}
-            previous = [prior for prior in facts if prior["end"] < end and prior["end"] in eligible and prior.get("accn") == fact.get("accn")]
+            previous = next((
+                prior for prior_end in sorted(by_end, reverse=True) if prior_end < end
+                for prior in by_end[prior_end] if prior.get("accn") == accession and prior["_unit"] == "USD"
+            ), None)
             if previous:
-                prior = max(previous, key=lambda item: (item["end"], _filing_rank(item)))
-                observation["previous"] = {**context, "value": _fact_value(prior), "start": prior.get("start"), "end": prior["end"], "period_id": prior["end"]}
-            observations.setdefault(end, {}).setdefault(key, observation)
+                observation["previous"] = {**context, "value": _fact_value(previous), "start": previous.get("start"), "end": previous["end"], "period_id": previous["end"]}
+            observations.setdefault(end, {})[key] = observation
     return observations
+
+
+def _disclosure_observations(companyfacts: dict, cutoff: str) -> dict[str, dict[str, dict]]:
+    candidates, _ = _eligible_versions(companyfacts, "annual", cutoff)
+    return _observations_from_versions(candidates)
 
 
 def get_us_sec_dataframes(
     ticker: str,
     curr_date: str | None = None,
 ) -> tuple[dict[str, pd.DataFrame], dict[str, pd.DataFrame]]:
-    company = _resolve_company_meta(ticker)
+    company = _resolve_company_meta(ticker, raise_on_failure=True)
     if not company:
         return {}, {}
     payload = _request_companyfacts(company["cik"])
     cutoff = curr_date or et_now().strftime("%Y-%m-%d")
     annual = _build_frames(payload, "annual", cutoff)
     quarterly = _build_frames(payload, "quarterly", cutoff)
-    annual["income"].attrs["disclosure_observations"] = _disclosure_observations(payload, cutoff)
     aux = {
         "annual": _finnhub_aux_diagnostics(ticker, payload, "annual", cutoff),
         "quarterly": _finnhub_aux_diagnostics(ticker, payload, "quarterly", cutoff),
