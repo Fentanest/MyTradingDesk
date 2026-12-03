@@ -2,6 +2,7 @@
 //! evidence of its effect are separate facts.
 use super::super::*;
 use core_engine_rust::order_reconcile::{self, Contract, Decision, Input};
+use serde::ser::SerializeStruct;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -47,7 +48,7 @@ pub struct Permit {
     pub resolved_observation_revision: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct State {
     pub phase: Phase,
     pub cancel_operation_id: String,
@@ -64,8 +65,37 @@ pub struct State {
     pub reason: Option<String>,
     #[serde(default)]
     pub waiting_for_session: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub reattach: Option<ReattachIntent>,
+}
+
+impl Serialize for State {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let protection_text = reattach_protection_text(&self.phase, self.reason.as_deref());
+        let fields = 14 + usize::from(self.reattach.is_some()) + usize::from(protection_text.is_some());
+        let mut state = serializer.serialize_struct("State", fields)?;
+        state.serialize_field("phase", &self.phase)?;
+        state.serialize_field("cancel_operation_id", &self.cancel_operation_id)?;
+        state.serialize_field("stop", &self.stop)?;
+        state.serialize_field("trading_date", &self.trading_date)?;
+        state.serialize_field("evidence_ref", &self.evidence_ref)?;
+        state.serialize_field("signal_key", &self.signal_key)?;
+        state.serialize_field("input_valid_until_utc", &self.input_valid_until_utc)?;
+        state.serialize_field("owner_ack", &self.owner_ack)?;
+        state.serialize_field("exit_attempt_id", &self.exit_attempt_id)?;
+        state.serialize_field("exit_nosend_revision", &self.exit_nosend_revision)?;
+        state.serialize_field("restore_attempt_id", &self.restore_attempt_id)?;
+        state.serialize_field("consumed_permit", &self.consumed_permit)?;
+        state.serialize_field("reason", &self.reason)?;
+        state.serialize_field("waiting_for_session", &self.waiting_for_session)?;
+        if let Some(reattach) = &self.reattach {
+            state.serialize_field("reattach", reattach)?;
+        }
+        if let Some(text) = protection_text {
+            state.serialize_field("protection_text", text)?;
+        }
+        state.end()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +111,24 @@ fn allows_soft_stop_fallback(reason: Option<&str>) -> bool {
     matches!(reason, Some(
         "reattach_rejected" | "reattach_failed" | "reattach_session_unavailable"
     ))
+}
+
+const NO_PROTECTION_TEXT: &str = "보호 없음 · 확인 대기";
+
+fn reattach_protection_text(phase: &Phase, reason: Option<&str>) -> Option<&'static str> {
+    let reason = reason?;
+    if reason == "awaiting_exit_settlement"
+        || reason == "remaining_quantity_unverified"
+        || reason.starts_with("reattach_")
+    {
+        Some(if *phase == Phase::Gap && allows_soft_stop_fallback(Some(reason)) {
+            "감시형 손절 유지"
+        } else {
+            NO_PROTECTION_TEXT
+        })
+    } else {
+        None
+    }
 }
 
 impl State {
@@ -463,10 +511,14 @@ impl Cycle<'_> {
         // the current protection view, even before history can be queried.
         if let Some(reason) = state.reason.as_deref().filter(|reason| {
             state.phase == Phase::Gap
-                && (*reason == "reattach_unconfirmed" || state.awaits_exit_settlement())
                 && row.last_order_message.as_deref().is_some_and(|message| {
-                    message == "손절 미부착 · 재부착 접수 확인 중"
-                        || (message.starts_with("손절 미부착 · ") && message.ends_with(" · 감시형 손절 유지"))
+                    let is_gap_message = message.starts_with("손절 미부착 · ");
+                    let old_spelling = is_gap_message && message.ends_with(" · 보호 없음(확인 대기)")
+                        && reattach_protection_text(&state.phase, Some(reason)).is_some();
+                    let old_confirmation = (*reason == "reattach_unconfirmed" || state.awaits_exit_settlement())
+                        && (message == "손절 미부착 · 재부착 접수 확인 중"
+                            || (is_gap_message && message.ends_with(" · 감시형 손절 유지")));
+                    old_spelling || old_confirmation
                 })
         }) {
             event_reattach_gap(job, row, reason);
@@ -1365,6 +1417,7 @@ fn reattach_command(exit: &str, id: &str, scope: &str, symbol: &str, stop: &Stop
 
 fn reattach_gap_message(reason: &str) -> String {
     let detail = match reason {
+        "awaiting_exit_settlement" => "매도 체결·취소 확인 중",
         "remaining_quantity_unverified" => "남은 보유 수량 미확인",
         "reattach_waiting_for_session" => "주문 세션 확인 대기",
         "reattach_session_unavailable" => "주문 세션 사용 불가",
@@ -1373,11 +1426,7 @@ fn reattach_gap_message(reason: &str) -> String {
         "reattach_unconfirmed" => "재부착 접수 미확인",
         _ => "재부착 실패",
     };
-    let protection = if allows_soft_stop_fallback(Some(reason)) {
-        "감시형 손절 유지"
-    } else {
-        "보호 없음(확인 대기)"
-    };
+    let protection = reattach_protection_text(&Phase::Gap, Some(reason)).unwrap_or(NO_PROTECTION_TEXT);
     format!("손절 미부착 · {detail} · {protection}")
 }
 
