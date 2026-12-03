@@ -264,12 +264,16 @@ func (v *viSnapshotVerifier) budgetFailure() viSnapshotResult {
 func (d *Deps) verifyInitialVI(ctx context.Context, status map[string]string, safety marketdata.EntrySafety, targets []viSnapshotTarget) (map[viSnapshotTarget]viSnapshotCheck, []string) {
 	results := make(map[viSnapshotTarget]viSnapshotCheck)
 	var fields []string
+	verifier := d.viSnapshots
+	if verifier == nil {
+		verifier = &viSnapshotVerifier{}
+	}
 	for _, target := range targets {
 		key, ready := initialVIKey(status, safety, target)
 		if !ready {
 			continue
 		}
-		result := d.viSnapshots.verify(ctx, d.KIS, key, safety.ObservedAt)
+		result := verifier.verify(ctx, d.KIS, key, safety.ObservedAt)
 		results[target] = viSnapshotCheck{key, result}
 		if result.state == "Y" {
 			fields = append(fields, target.eventField())

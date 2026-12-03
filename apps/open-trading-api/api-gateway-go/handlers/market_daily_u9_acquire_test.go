@@ -430,6 +430,38 @@ func TestDailyU9UnverifiedPastDateIsNotKeptAsFinished(t *testing.T) {
 	}
 }
 
+func TestDailyU9IncompleteWindowIsUnavailableAndExpiresBeforeFinalTTL(t *testing.T) {
+	day := time.Date(2026, 10, 2, 0, 0, 0, 0, kstZone)
+	asof := day.Add(20*time.Hour + 30*time.Minute)
+	bar := p3cBar(day.Add(18*time.Hour).Unix(), 10, "Closed")
+	bar.Candle.High, bar.Candle.Low, bar.Candle.Close = 72000, 68000, 71500
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		json.NewEncoder(w).Encode(chartCacheResponse{
+			Key: chartCacheKey{"kr", "J", "005930", "30m", false, "J"}, Source: "KIS",
+			AsOf: asof.UTC().Format(time.RFC3339), Health: "unverified", Reason: "window_rows_incomplete",
+			Bars: []chartCacheBar{bar},
+		})
+	}))
+	defer server.Close()
+	r, fail := fetchDailyU9Window(context.Background(), &Deps{RustEngine: server.URL}, "005930", "20261002", asof)
+	if fail != "" || len(r.Bars) != 1 || r.Bars[0].Candle.Close != bar.Candle.Close {
+		t.Fatalf("incomplete response was rejected or lost its bar: %+v failure=%q", r, fail)
+	}
+	got := dailyU9FromMinutes(u9Rows("20261002")[0], r, "")
+	if got.AfterHigh != nil || got.AfterLow != nil || got.AfterClose != nil || got.AfterObs != nil ||
+		!strings.HasPrefix(got.Reason, "미확보(") || !strings.Contains(got.Reason, "window_rows_incomplete") {
+		t.Fatalf("incomplete response promoted to a finished price or lost its reason: %+v", got)
+	}
+	e := dailyU9Entry{r: r, asof: asof, stored: time.Now()}
+	if !dailyU9EntryFresh(e, asof) {
+		t.Fatal("incomplete response should be briefly reusable")
+	}
+	e.stored = e.stored.Add(-dailyU9UndeliveredTTL)
+	if dailyU9EntryFresh(e, asof) {
+		t.Fatal("incomplete response remained fresh after the unverified TTL")
+	}
+}
+
 // R4-G4-V0: a zero-volume after-hours bar is the provider's no-trade row. Its price is
 // never an after-hours trade value: an all-zero window is "장후 거래 없음" with no value,
 // and in a partly traded window only the traded bars make high/low/close.

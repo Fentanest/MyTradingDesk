@@ -91,9 +91,12 @@ func newN58VIFixture(t *testing.T, reply func(http.ResponseWriter, *http.Request
 	}))
 	d := &Deps{MarketData: bus, KIS: kisClient}
 	if verifier != nil {
-		verifier(&d.viSnapshots)
+		d.viSnapshots = &viSnapshotVerifier{}
+		verifier(d.viSnapshots)
 	}
 	f.app.Get("/vi", marketRedisVI(d))
+	copied := *d
+	f.app.Get("/vi-copied", marketRedisVI(&copied))
 	return f
 }
 
@@ -357,6 +360,20 @@ func TestN58VIConcurrentRequestsSharePhysicalSend(t *testing.T) {
 	for range readers {
 		if err := <-errs; err != nil {
 			t.Fatal(err)
+		}
+	}
+	f.sent(t, []string{"NX:005930"})
+}
+
+func TestN58DepsCopySharesVISnapshotVerifier(t *testing.T) {
+	f := newN58VIFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"rt_cd":"0","output":{"vi_cls_code":"N"}}`)
+	}, nil)
+	f.status(t, 1, 1, "feed-a", true)
+	for _, path := range []string{"/vi?axis=nxt&codes=" + n58Code, "/vi-copied?axis=nxt&codes=" + n58Code} {
+		out := f.read(t, path, "watch-bot")
+		if out.Safety.VI["nxt:"+n58Code].State != "confirmed" {
+			t.Fatalf("%s: unexpected safety %+v", path, out.Safety.VI)
 		}
 	}
 	f.sent(t, []string{"NX:005930"})

@@ -3,7 +3,7 @@ import { createDeskOrderbookStream } from "./orderbook-stream";
 import { transientChartReason, chartTruncationNotice } from "@/lib/api/chart-series-state";
 import { buildTodaySeriesPatch, projectTodayPoints } from "./today-intraday";
 import { fetchLastDeskOrderbook } from "./orderbook";
-import { registerWebSessionCache } from "@/lib/api/web-session";
+import { registerWebSessionCache, webSessionChain } from "@/lib/api/web-session";
 import { getOverseasOrderbookSnapshot } from "@/lib/api/overseas-market";
 import { receiveDisplaySessionAuthority } from "@/lib/api/session-authority";
 import { US_RULES } from "./market-rules";
@@ -170,10 +170,28 @@ export async function loadUsWatchlist(signal?: AbortSignal) {
   return result;
 }
 
-async function loadWatchlistEntries() {
-  const result = await loadUsWatchlist();
+async function loadWatchlistEntries(signal?: AbortSignal) {
+  const result = await loadUsWatchlist(signal);
   if (!result.entries) throw new Error(result.status.reason);
   return result.entries;
+}
+
+/**
+ * 관심종목 목록 실패는 차트 조회를 막지 않는다. 단 AbortError(세션 종료·소비자 취소)와
+ * 세션 세대 변경은 삼키지 않고 체인을 멈춘다(W#20).
+ */
+async function loadWatchlistEntriesTolerant(
+  signal: AbortSignal | undefined,
+  session: { live(): boolean; check(): void },
+): Promise<void> {
+  try {
+    await loadWatchlistEntries(signal);
+  } catch (error) {
+    if (signal?.aborted || (error as { name?: string } | null)?.name === "AbortError") throw error;
+    session.check();
+    return;
+  }
+  session.check();
 }
 
 async function actualExchangeOf(symbol: string, selectedExchange?: string): Promise<"NAS" | "NYS" | "AMS" | null> {
@@ -319,7 +337,10 @@ async function loadUsChart(
   // keeps the provider's native N bars (their ET grid differs from the UTC grid).
   const exactGrid = minute && usMinuteGridExact(Number.parseInt(requestedPeriod, 10));
   const period = exactGrid ? "1m" : requestedPeriod;
+  const session = webSessionChain();
+  session.check();
   const actualExchange = await actualExchangeOf(symbol, exchange);
+  session.check();
   if (!actualExchange) {
     throw new Error("거래소 확인 필요");
   }
@@ -327,6 +348,7 @@ async function loadUsChart(
     const args = {symbol, exchange:actualExchange, period, days:1,
       limit:candleLimit, includeToday:true, view:"desk_all_sessions_v1" as const};
     const series = await getOverseasLsChart({...args, validation, startedAt, acquisition}, {signal:consumerSignal});
+    session.check();
     if (period === "1m" && sourceContext) sourceContext.minuteSource?.offer(sourceContext, {
       market:"us", value:series,
       refresh: signal => getOverseasLsChart({...args, validation:"periodic"}, {signal}),
@@ -349,6 +371,7 @@ async function loadUsChart(
   // 공유 HTTP는 개별 도메인의 signal에 소유권을 주지 않는다. 요청 자체는 독립
   // 40초 타이머가 끊고, 각 소비자는 아래 waitForDeskRequest로 자기 대기만 끝낸다.
   const restorePrior = () => {
+    if (!session.live()) return;
     if (chartCache.get(key)?.promise !== promise) return;
     if (cached && sessionFormingCacheUsable(cached.forming)) chartCache.set(key, cached);
     else chartCache.delete(key);
@@ -368,6 +391,7 @@ async function loadUsChart(
     US_CHART_HTTP_TIMEOUT_MS,
   )
     .then((series) => {
+      session.check();
       const periodic = periodicOutcome(series.deskChart?.periodicCheck, validation,
         series.sessionForming?.reason, minute);
       chartSeriesState({count: series.bars.length, error: series.error, liveError: series.liveError,
@@ -390,6 +414,7 @@ async function loadUsChart(
       throw error;
     });
   // at=0은 single-flight 진행 중. 완료 시 절대 만료 epoch(ms)로 치환한다.
+  session.check();
   chartCache.set(key, { at: 0, promise });
   if (chartCache.size > CHART_CACHE_MAX) {
     // 가장 오래된 항목부터 버린다(Map 은 삽입 순서를 보존한다).
@@ -717,7 +742,7 @@ async function loadUsPeriodCandles(
 
 async function fetchCandles(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const symbol = normalizeSymbol(ctx.code);
-  await loadWatchlistEntries().catch(() => []);
+  await loadWatchlistEntriesTolerant(ctx.signal, webSessionChain());
   const period = (["D", "W", "M", "Y"].includes(ctx.timeframe)
     ? ctx.timeframe
     : null) as RelativeStrengthPeriod | null;
@@ -884,7 +909,7 @@ function prevTradingClose(daily: OverseasLsChartBar[], tradingDate: string): num
 
 async function fetchIntraday(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   const symbol = normalizeSymbol(ctx.code);
-  await loadWatchlistEntries().catch(() => null);
+  await loadWatchlistEntriesTolerant(ctx.signal, webSessionChain());
   const [minuteSeries, dailySeries] = await Promise.all([
     ctx.minuteSource?.read(ctx, "us").then(shared => shared ?? loadUsChart(symbol, "3m", ctx.signal, ctx.candleLimit, undefined, false, undefined, ctx.exchange))
       ?? loadUsChart(symbol, "3m", ctx.signal, ctx.candleLimit, undefined, false, undefined, ctx.exchange),
@@ -939,7 +964,7 @@ async function fetchIntradayHistory(
   date?: string,
 ): Promise<DeskIntradayHistoryResult> {
   const symbol = normalizeSymbol(ctx.code);
-  await loadWatchlistEntries();
+  await loadWatchlistEntries(ctx.signal);
   const session = activeUsSession(ctx.session);
   if (!session) throw new Error("미국 주식 저장 기록 세션을 확인할 수 없습니다");
   const exchange = await actualExchangeOf(symbol, ctx.exchange);
@@ -959,7 +984,7 @@ async function fetchIntradayHistory(
 function fetchTechnical(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   return fetchTechnicalPatch(async () => {
     const symbol = normalizeSymbol(ctx.code);
-    await loadWatchlistEntries().catch(() => null);
+    await loadWatchlistEntriesTolerant(ctx.signal, webSessionChain());
     const series = await loadUsChart(symbol, "D", ctx.signal, undefined, undefined, false, undefined, ctx.exchange);
     return { candles: toDeskCandles(series.bars), error: series.error };
   }, usFmt);

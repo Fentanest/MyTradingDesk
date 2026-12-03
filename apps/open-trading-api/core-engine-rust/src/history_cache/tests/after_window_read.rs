@@ -23,15 +23,16 @@ fn kst(hms: &str) -> i64 {
 fn hms(ts: i64) -> String {
     DateTime::from_timestamp(ts, 0).unwrap().with_timezone(&chrono_tz::Asia::Seoul).format("%H%M%S").to_string()
 }
-/// Dense minutes 09:00..19:59, 120 rows per page, newest first, like the KIS TR.
-async fn gateway() -> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+/// Dense minutes through 19:59, 120 rows per page, newest first, like the KIS TR.
+async fn gateway(first: &str) -> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
     let seen = Arc::new(Mutex::new(vec![]));
     let log = seen.clone();
+    let first = kst(first);
     let app = Router::new().route("/internal/candle-ingestion/history-cache/:symbol", get(
         move |Query(q): Query<HashMap<String, String>>| {
             log.lock().unwrap().push(q["time"].clone());
             let cursor = kst(&q["time"]);
-            let minutes: Vec<i64> = (kst("090000")..kst("200000")).step_by(60).collect();
+            let minutes: Vec<i64> = (first..kst("200000")).step_by(60).collect();
             let rows: Vec<_> = minutes.into_iter().rev()
                 .filter(|ts| *ts <= cursor).take(120)
                 .map(|ts| json!({"stck_bsop_date":DAY,"stck_cntg_hour":hms(ts),"stck_oprc":100,"stck_hgpr":101,
@@ -50,7 +51,7 @@ fn provider(base: &str) -> BrokerProvider {
 #[tokio::test]
 async fn window_reads_only_the_time_window_pages() {
     let root = FixtureRoot::new();
-    let (base, seen, server) = gateway().await;
+    let (base, seen, server) = gateway("090000").await;
     let out = after_window::read(root.root(), &input("153000", "200000"), &provider(&base)).await.unwrap();
     assert!(out.verified && out.health == Health::Healthy, "{:?}", out.reason);
     // 15:30..19:59 = 270 minutes = 3 pages of 120; a full day (660 minutes) is 6.
@@ -65,12 +66,56 @@ async fn window_reads_only_the_time_window_pages() {
     server.abort();
 }
 
+#[tokio::test]
+async fn window_incomplete_walk_keeps_bars_without_verifying() {
+    let root = FixtureRoot::new();
+    let (base, seen, server) = gateway("180000").await;
+    let out = after_window::read(root.root(), &input("153000", "200000"), &provider(&base)).await.unwrap();
+    server.abort();
+    assert_eq!(*seen.lock().unwrap(), ["200000", "175959"]);
+    assert_eq!((out.health, out.verified, out.reason.as_deref()), (Health::Unverified, false, Some("window_rows_incomplete")));
+    assert!(out.block_new_buy && out.block_additional_entry);
+    assert!(out.window_observation.is_none());
+    let expected: Vec<_> = ["180000", "183000", "190000", "193000"].into_iter()
+        .map(|start| Candle::new(kst(start), 100.0, 101.0, 99.0, 100.0, 300.0)).collect();
+    assert_eq!(out.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), expected);
+}
+
+#[tokio::test]
+async fn window_reacquires_a_legacy_incomplete_observation() {
+    let root = FixtureRoot::new();
+    let input = input("153000", "200000");
+    let key = Key { timeframe: "1m".into(), ..input.key.clone() };
+    let (lo, hi) = (kst("153000"), kst("200000"));
+    let only_row = candle(kst("180000"), 555.0);
+    let path = root.path(&key);
+    save(path.parent().unwrap(), &path, &Saved {
+        key: key.clone(), bars: vec![candle(lo - 60, 555.0), only_row, candle(hi, 555.0)],
+        pending_before: None, covered_from: None, first_supplied_ts: None,
+        krx_finality_version: 0, received_at: BTreeMap::new(),
+    }).unwrap();
+    let prior = window_observation::publish(root.root(), window_observation::Frame {
+        scope: window_observation::Scope { key, day: input.from, lo, hi, until: hi },
+        rows: vec![only_row], covered: false,
+    }, None, None).unwrap();
+
+    let (base, _, server) = gateway("090000").await;
+    let out = after_window::read(root.root(), &input, &provider(&base)).await.unwrap();
+    server.abort();
+    assert_eq!(out.provider_calls, 3);
+    assert_eq!(out.health, Health::Healthy);
+    assert!(out.verified);
+    let adopted = out.window_observation.unwrap();
+    assert_eq!(adopted.lineage, prior.lineage);
+    assert_eq!(adopted.counter, "2");
+}
+
 // A stored 1m series of the same axis that provably covers the window is used
 // and no provider page is requested; a stored series that does not cover it is not.
 #[tokio::test]
 async fn window_uses_covering_stored_minutes_first() {
     let root = FixtureRoot::new();
-    let (base, seen, server) = gateway().await;
+    let (base, seen, server) = gateway("090000").await;
     let input = input("153000", "200000");
     let key_1m = Key { timeframe: "1m".into(), ..input.key.clone() };
     let path = root.path(&key_1m);
@@ -108,7 +153,7 @@ async fn window_uses_covering_stored_minutes_first() {
 #[tokio::test]
 async fn window_does_not_trust_first_supplied_ts_over_stored_rows() {
     let root = FixtureRoot::new();
-    let (base, seen, server) = gateway().await;
+    let (base, seen, server) = gateway("090000").await;
     let input = input("153000", "200000");
     let key_1m = Key { timeframe: "1m".into(), ..input.key.clone() };
     let path = root.path(&key_1m);
@@ -138,7 +183,7 @@ async fn window_does_not_trust_first_supplied_ts_over_stored_rows() {
 #[tokio::test]
 async fn window_partly_trimmed_from_storage_is_requeried() {
     let root = FixtureRoot::new();
-    let (base, seen, server) = gateway().await;
+    let (base, seen, server) = gateway("090000").await;
     let input = input("153000", "200000");
     let key_1m = Key { timeframe: "1m".into(), ..input.key.clone() };
     let path = root.path(&key_1m);

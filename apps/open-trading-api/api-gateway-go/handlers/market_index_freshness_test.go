@@ -96,6 +96,52 @@ func TestLatestConfirmedKRXTradingDayFailsClosedWithoutCalendar(t *testing.T) {
 	}
 }
 
+func TestLatestConfirmedKRXTradingDayHonorsNonOfficialLateClose(t *testing.T) {
+	contract, err := loadSlotContract()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		windows []boundaryWindow
+	}{
+		{"regular", []boundaryWindow{{"regular", "10:00:00", "16:30:00"}}},
+		{"closing_auction", []boundaryWindow{{"regular", "10:00:00", "16:20:00"}, {"closing_auction", "16:20:00", "16:30:00"}}},
+		{"single_print", []boundaryWindow{{"regular", "10:00:00", "16:20:00"}, {"closing_auction", "16:30:00", "16:30:01"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			previous := marketCalendarLedgerEntry{Market: "kr", Venue: "krx", Date: "20261118",
+				State: calendarConfirmedOpen, Source: "kis:CTCA0903R/opnd_yn"}
+			previous.Proof.ProofID = "fixture-ordinary-day"
+			late := previous
+			late.Date = "20261119"
+			late.Proof.ProofID = "fixture-late-close"
+			late.Proof.SourceRefs = []string{"fixture-schedule"}
+			late.Proof.SourceRowHashes = []string{calendarHash([]byte(tc.name))}
+			late.BoundaryOverrides = &boundaryOverrides{
+				Timezone: "Asia/Seoul", Windows: tc.windows, ContractSHA256: contract.hash,
+			}
+			late.BoundaryOverrides.ProofID = boundaryProofID(late.Market, late.Venue, late.Date, late.BoundaryOverrides, late.Proof.SourceRefs, late.Proof.SourceRowHashes)
+			writeP3GIndexArtifact(t, root, []marketCalendarLedgerEntry{previous, late})
+
+			deps := &Deps{DataRoot: root}
+			closeAt := time.Date(2026, 11, 19, 16, 30, 0, 0, kstZone)
+			settledAt := time.Date(2026, 11, 19, 17, 10, 0, 0, kstZone)
+			for _, now := range []time.Time{settledAt.Add(-time.Hour), settledAt.Add(-time.Second)} {
+				got, err := latestConfirmedKRXTradingDay(context.Background(), deps, now)
+				if err != nil || got.Date != previous.Date {
+					t.Fatalf("%s boundary=%+v error=%v, want %s", now, got, err, previous.Date)
+				}
+			}
+			got, err := latestConfirmedKRXTradingDay(context.Background(), deps, settledAt)
+			if err != nil || got.Date != late.Date || !got.CloseAt.Equal(closeAt) {
+				t.Fatalf("%s boundary=%+v error=%v, want %s close %s", settledAt, got, err, late.Date, closeAt)
+			}
+		})
+	}
+}
+
 func TestCompletionDateSeparatesDisplayCeilingFromCalendarRequirement(t *testing.T) {
 	boundary := indexCalendarBoundary{Date: "20260902"}
 	if got := completionDate("20260903", boundary); got != "20260902" {

@@ -43,7 +43,7 @@ type Deps struct {
 	// MarketData is the LS realtime bus (Redis). Nil when REDIS_URL is unset;
 	// market-data routes then fail closed while explicit broker execution remains.
 	MarketData  *marketdata.Client
-	viSnapshots viSnapshotVerifier
+	viSnapshots *viSnapshotVerifier
 	// The POST candle batch remains unavailable until an E0-reviewed policy is
 	// explicitly loaded; the legacy GET contract does not depend on this seam.
 	CandleBatchReader CandleBatchReader

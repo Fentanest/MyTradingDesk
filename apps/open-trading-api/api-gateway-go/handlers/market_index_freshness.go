@@ -94,10 +94,8 @@ func latestConfirmedKRXTradingDay(ctx context.Context, d *Deps, now time.Time) (
 				}
 				continue
 			}
-		}
-		// Imported special sessions carry normalized regular + closing-auction
-		// windows. The index settles after the auction, not regular's 15:20 end.
-		if mcalAdmitted(day) && day.BoundaryOverrides != nil {
+		} else if mcalAdmitted(day) && day.BoundaryOverrides != nil {
+			// Imported special sessions require their normalized closing auction.
 			found := false
 			for _, window := range day.BoundaryOverrides.Windows {
 				if window.WindowCode == "closing_auction" {
@@ -113,6 +111,28 @@ func latestConfirmedKRXTradingDay(ctx context.Context, d *Deps, now time.Time) (
 			if !found {
 				return indexCalendarBoundary{}, fmt.Errorf("import schedule unverified: %s", day.Date)
 			}
+		} else if day.BoundaryOverrides != nil {
+			// The snapshot validated these as sorted, non-overlapping KRX
+			// windows with emissions. The last window has the latest close.
+			windows := day.BoundaryOverrides.Windows
+			if len(windows) == 0 {
+				return indexCalendarBoundary{}, fmt.Errorf("boundary override schedule unverified: %s", day.Date)
+			}
+			window := windows[len(windows)-1]
+			end, err := boundaryClock(window.End)
+			if err != nil {
+				return indexCalendarBoundary{}, err
+			}
+			if window.WindowCode == "closing_auction" || window.WindowCode == "opening_auction" {
+				start, err := boundaryClock(window.Start)
+				if err != nil {
+					return indexCalendarBoundary{}, err
+				}
+				if end-start == 1 { // Core interprets this interval as a single print at Start.
+					end = start
+				}
+			}
+			closeAt = date.Add(time.Duration(end) * time.Second)
 		}
 		if now.Before(closeAt.Add(indexCalendarFinalityWait)) {
 			continue
