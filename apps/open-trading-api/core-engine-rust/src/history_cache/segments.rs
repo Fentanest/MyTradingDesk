@@ -681,6 +681,18 @@ fn load_locked_limit(
 ) -> Result<Option<Snapshot>> {
     load_selected(root, key, directory(root, key)?, touch, limit, None, false)
 }
+pub(super) fn period_window(
+    key: &Key,
+    (from, to): (NaiveDate, NaiveDate),
+) -> Result<(NaiveDate, NaiveDate)> {
+    if matches!(key.timeframe.as_str(), "W" | "M" | "Y") {
+        let tf = crate::candle_expectations::Timeframe::parse(&key.timeframe)?;
+        Ok((tf.bounds(from)?.0, tf.bounds(to)?.1))
+    } else {
+        Ok((from, to))
+    }
+}
+
 fn load_selected(
     root: &str,
     key: &Key,
@@ -696,7 +708,8 @@ fn load_selected(
     };
     // A window coverage consumer may need the nearest stored dates on either
     // side as boundary witnesses. It never needs the whole coordinate.
-    let range = range.map(|(from, to)| {
+    let selection = range.map(|window| period_window(key, window)).transpose()?;
+    let selection = selection.map(|(from, to)| {
         if !edges {
             return (from, to);
         }
@@ -725,7 +738,7 @@ fn load_selected(
         .iter()
         .filter_map(|(bucket, part)| {
             let (first, last) = bucket_span(key, bucket).expect("index buckets validated");
-            range
+            selection
                 .is_none_or(|(from, to)| first <= to && last >= from)
                 .then_some((bucket, part))
         })
@@ -754,7 +767,7 @@ fn load_selected(
                     &e,
                 );
                 let (from, to) = bucket_span(key, bucket)?;
-                missing.push(range.map_or((from, to), |(lo, hi)| (from.max(lo), to.min(hi))));
+                missing.push(selection.map_or((from, to), |(lo, hi)| (from.max(lo), to.min(hi))));
                 continue;
             }
             Err(e) => {
@@ -769,7 +782,7 @@ fn load_selected(
             wire.extend(obs.candles.into_iter().map(|c| (c.ts, c)));
         }
     }
-    if let Some((from, to)) = range {
+    if let Some((from, to)) = selection {
         bars.retain(|_, c| provider::bar_date(key, c.ts).is_ok_and(|d| (from..=to).contains(&d)));
         wire.retain(|ts, _| bars.contains_key(ts));
     }
@@ -811,7 +824,7 @@ fn load_selected(
         coverage: subtract_missing(index.coverage, &missing)
             .into_iter()
             .filter_map(|mut c| {
-                if let Some((from, to)) = range {
+                if let Some((from, to)) = if edges { selection } else { range } {
                     c.from = c.from.max(from);
                     c.to = c.to.min(to);
                 }
@@ -887,6 +900,7 @@ pub(super) fn load_before(
     from: NaiveDate,
     count: usize,
 ) -> Result<Vec<(Candle, Option<DateTime<Utc>>)>> {
+    let (from, _) = period_window(key, (from, from))?;
     let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = directory(root, key)?;
     let Some(index) = recoverable_index(root, &dir, key)? else {

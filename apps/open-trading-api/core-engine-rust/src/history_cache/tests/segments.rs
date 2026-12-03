@@ -281,7 +281,14 @@ fn period_receipts_follow_the_six_am_kst_boundary_on_each_axis() {
                 assert_eq!(saved.bars, [row], "{axis}/{tf}");
                 assert_eq!(saved.received_at, [(row.ts, r.as_of)].into(), "{axis}/{tf}");
             }
-            let before = load_before(&root.0, &r.key, r.to.succ_opt().unwrap(), 1).unwrap();
+            let next_period = crate::candle_expectations::Timeframe::parse(tf)
+                .unwrap()
+                .bounds(r.to)
+                .unwrap()
+                .1
+                .succ_opt()
+                .unwrap();
+            let before = load_before(&root.0, &r.key, next_period, 1).unwrap();
             assert_eq!(before, [(row, Some(r.as_of))], "{axis}/{tf}");
         }
     }
@@ -309,6 +316,216 @@ impl provider::Provider for DailyFixture {
             .row_received
             .retain(|ts, _| batch.bars.contains_key(ts));
         Ok(batch)
+    }
+}
+
+// The first and last labels sit outside the requested periods.
+fn check_official_period_window(tf: &str, labels: &[&str], from: &str, to: &str) {
+    let root = Root::new();
+    let mut r = period_request("J", tf, labels[0]);
+    r.to = labels.last().unwrap().parse().unwrap();
+    let rows = labels
+        .iter()
+        .enumerate()
+        .map(|(i, label)| period_row(&period_request("J", tf, label), 100. + i as f64))
+        .collect::<Vec<_>>();
+    let receipt = Some(r.as_of);
+    let mut source = provider::Batch {
+        received_at: receipt,
+        ..Default::default()
+    };
+    for &row in &rows {
+        source.bars.insert(row.ts, row);
+        source.row_received.insert(row.ts, r.as_of);
+    }
+    let coverage = Coverage {
+        from: r.from,
+        to: r.to,
+        as_of: r.as_of,
+        complete: true,
+    };
+    write_received(&root.0, &r, &source, Some(coverage)).unwrap();
+    r.from = from.parse().unwrap();
+    r.to = to.parse().unwrap();
+    let selected = &rows[1..rows.len() - 1];
+    let snapshot = load_window(&root.0, &r.key, r.from, r.to, false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(snapshot.saved.bars, selected);
+    assert_eq!(
+        snapshot.saved.received_at,
+        selected
+            .iter()
+            .map(|c| (c.ts, r.as_of))
+            .collect::<BTreeMap<_, _>>()
+    );
+    let [clipped] = snapshot.coverage.as_slice() else {
+        panic!("expected one coverage range")
+    };
+    assert_eq!((clipped.from, clipped.to), (r.from, r.to));
+    assert_eq!(clipped.as_of, r.as_of);
+    assert!(clipped.complete);
+    assert_eq!(
+        load_before(&root.0, &r.key, r.from, 2).unwrap(),
+        [(rows[0], receipt)]
+    );
+
+    let legacy = Root::new();
+    let legacy_path = sparse_legacy(&legacy, &r.key, 0);
+    let mut saved = snapshot.saved;
+    saved.bars = rows;
+    saved.received_at = source.row_received;
+    std::fs::write(&legacy_path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let native_path = Path::new(&root.0)
+        .join("history-cache")
+        .join(format!("{}.json", r.key.file_id().unwrap()));
+    for planning in [false, true] {
+        let load = |path| {
+            super::super::load_report(path, &r.key, None, Some((r.from, r.to)), false, planning)
+                .unwrap()
+                .0
+                .unwrap()
+                .bars
+        };
+        assert_eq!(load(&legacy_path), load(&native_path));
+    }
+}
+
+#[test]
+fn official_period_window_cross_year_week_keeps_the_provider_label() {
+    check_official_period_window(
+        "W",
+        &["2025-12-22", "2025-12-29", "2026-01-05", "2026-01-12"],
+        "2026-01-01",
+        "2026-01-10",
+    );
+}
+
+#[test]
+fn official_period_window_mid_month_keeps_start_and_end_labels() {
+    check_official_period_window(
+        "M",
+        &["2026-04-01", "2026-05-01", "2026-06-01", "2026-07-01"],
+        "2026-05-15",
+        "2026-06-15",
+    );
+    check_official_period_window(
+        "M",
+        &["2025-12-31", "2026-01-30", "2026-02-27"],
+        "2026-01-01",
+        "2026-01-15",
+    );
+}
+
+#[test]
+fn official_period_window_mid_year_keeps_the_year_start_label() {
+    check_official_period_window(
+        "Y",
+        &["2025-01-01", "2026-01-01", "2027-01-01"],
+        "2026-06-01",
+        "2026-11-01",
+    );
+}
+
+#[tokio::test]
+async fn official_weekly_read_persists_all_2100_rows() {
+    let root = Root::new();
+    let mut r = period_request("J", "W", "2026-11-13");
+    r.from = r.to - chrono::Duration::weeks(2099);
+    let rows = (0..2100)
+        .map(|week| {
+            period_row(
+                &Request {
+                    to: r.from + chrono::Duration::weeks(week),
+                    ..r.clone()
+                },
+                100. + week as f64,
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut p = DailyFixture {
+        source: provider::Batch {
+            bars: rows.iter().map(|c| (c.ts, *c)).collect(),
+            row_received: rows.iter().map(|c| (c.ts, r.as_of)).collect(),
+            received_at: Some(r.as_of),
+            ..Default::default()
+        },
+        requests: vec![],
+    };
+    // Each request remains inside Request::validate's 20-year limit.
+    for window in rows.chunks(700) {
+        r.from = provider::bar_date(&r.key, window[0].ts).unwrap();
+        r.to = provider::bar_date(&r.key, window.last().unwrap().ts).unwrap();
+        let response = super::super::read(&root.0, &r, &mut p).await.unwrap();
+        assert!(response.verified);
+        assert_eq!(response.provider_calls, 1);
+        assert_eq!(
+            response.bars.iter().map(|b| b.candle).collect::<Vec<_>>(),
+            window
+        );
+    }
+    assert_eq!(
+        load_native(&root.0, &r.key, false)
+            .unwrap()
+            .unwrap()
+            .saved
+            .bars,
+        rows
+    );
+    let legacy_path = Path::new(&root.0)
+        .join("history-cache")
+        .join(format!("{}.json", r.key.file_id().unwrap()));
+    assert!(!legacy_path.exists());
+}
+
+#[tokio::test]
+async fn official_wmy_read_persists_the_actual_post_boundary_receipt() {
+    for axis in ["J", "NX", "UN"] {
+        for (tf, label, end) in [
+            ("W", "2026-11-13", "2026-11-15T21:00:00Z"),
+            ("M", "2026-11-30", "2026-11-30T21:00:00Z"),
+            ("Y", "2026-12-31", "2026-12-31T21:00:00Z"),
+        ] {
+            let root = Root::new();
+            let mut r = period_request(axis, tf, label);
+            let boundary: DateTime<Utc> = end.parse().unwrap();
+            let early = boundary - chrono::Duration::minutes(22);
+            let late = boundary + chrono::Duration::minutes(1);
+            let row = period_row(&r, 100.);
+            r.as_of = early;
+            let mut p = DailyFixture {
+                source: received_period(row, Some(early)),
+                requests: vec![],
+            };
+            let first = super::super::read(&root.0, &r, &mut p).await.unwrap();
+            assert_eq!(first.bars[0].state, PeriodState::Forming, "{axis}/{tf}");
+            assert_eq!(first.bars[0].bar_observed_at, Some(early));
+
+            r.as_of = boundary + chrono::Duration::hours(1);
+            p.source = provider::Batch::default();
+            let stale = super::super::read(&root.0, &r, &mut p).await.unwrap();
+            assert_eq!(stale.provider_calls, 1);
+            assert!(!stale.verified);
+            assert_eq!(stale.bars[0].candle, row);
+            assert_eq!(stale.bars[0].state, PeriodState::Forming, "{axis}/{tf}");
+            assert_eq!(stale.bars[0].bar_observed_at, Some(early));
+
+            p.source = received_period(row, Some(late));
+            p.source.received_at = Some(boundary - chrono::Duration::minutes(1));
+            let fresh = super::super::read(&root.0, &r, &mut p).await.unwrap();
+            assert!(fresh.verified && fresh.bars[0].provider_received);
+            assert_eq!(fresh.bars[0].state, PeriodState::Closed, "{axis}/{tf}");
+            let snapshot = load_window(&root.0, &r.key, r.from, r.to, false)
+                .unwrap()
+                .unwrap();
+            assert_eq!(snapshot.observed_at, Some(late));
+            assert_eq!(snapshot.saved.krx_finality_version, 2);
+            assert_eq!(snapshot.saved.received_at, [(row.ts, late)].into());
+            let (_, reloaded) = read_period_bar(&root, &r);
+            assert_eq!(reloaded.candle, row);
+            assert_eq!(reloaded.bar_observed_at, Some(late));
+            assert_eq!(reloaded.state, PeriodState::Closed, "{axis}/{tf}");
+        }
     }
 }
 
