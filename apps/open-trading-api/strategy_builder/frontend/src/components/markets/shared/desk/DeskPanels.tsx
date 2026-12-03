@@ -25,6 +25,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { DeskRealtimeState, DeskWatchlistInstrument } from "./live/types";
 import { WATCHLIST_SYMBOL_UNCONFIRMED } from "@/lib/watchlist-normalize";
 import { searchDeskSymbols, type DeskSymbolSearch } from "@/lib/api/desk-symbols";
+import { searchResultNotice } from "@/lib/api/search-results";
 import { outsideNames } from "./outside-names";
 import { usExchangeLabel } from "./presentation";
 import type { LsRealtimeVI } from "@/lib/api/market";
@@ -251,7 +252,7 @@ function DeskWatchlistSidebarImpl({
     return () => { live = false; window.clearTimeout(timer); };
   }, [keyword, market]);
   const outsideItems = outsideResult?.items.filter((o) => !items?.some((w) => w.code === o.code && (!o.exchange || w.exchange === o.exchange))) ?? [];
-  const searchNotice = outsideResult?.warning || (outsideResult?.partial ? "일부 결과만 표시" : null);
+  const searchNotice = searchResultNotice(outsideResult);
   const visibleItems = !items
     ? []
     : keyword
