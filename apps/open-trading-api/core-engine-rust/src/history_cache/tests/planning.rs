@@ -23,24 +23,34 @@ fn request() -> Request {
 fn source_spec_resolves_storage_and_protection_to_the_real_source() {
     use SourceProvider::*;
     let cases = [
-        ("kr", "005930", "1m", KisStock1m, "1m", false),
-        ("kr", "005930", "5m", KisStock1m, "1m", true),
-        ("kr", "005930", "10m", KisStock1m, "1m", true),
-        ("kr", "005930", "240m", KisStock1m, "1m", true),
-        ("kr", "0001", "1m", KisIndexMinute, "1m", false),
-        ("kr", "0001", "5m", KisIndexMinute, "5m", false),
-        ("kr", "0001", "3m", KisIndexMinute, "1m", true),
-        ("us", "AAPL", "1m", LsOverseasMinute, "1m", false),
-        ("us", "AAPL", "5m", LsOverseasMinute, "5m", false),
-        ("us", "AAPL", "60m", LsOverseasMinute, "60m", false),
-        ("us", "SPI@SPX", "15m", LsOverseasIndex, "15m", false),
-        ("us", "SPI@SPX", "Y", LsOverseasIndex, "M", true),
-        ("kr", "005930", "D", OfficialPeriod, "D", false),
-        ("us", "AAPL", "W", OfficialPeriod, "W", false),
-        ("us", "SPI@SPX", "M", OfficialPeriod, "M", false),
-        ("kr", "0001", "Y", OfficialPeriod, "Y", false),
+        ("kr", "005930", "1m", KisStock1m, "1m", false, false),
+        ("kr", "005930", "3m", KisStock1m, "1m", true, false),
+        ("kr", "005930", "5m", KisStock1m, "1m", true, false),
+        ("kr", "005930", "10m", KisStock1m, "1m", true, false),
+        ("kr", "005930", "240m", KisStock1m, "1m", true, false),
+        ("kr", "0001", "1m", KisIndexMinute, "1m", false, false),
+        ("kr", "0001", "5m", KisIndexMinute, "5m", false, false),
+        ("kr", "0001", "10m", KisIndexMinute, "10m", false, true),
+        ("kr", "0001", "60m", KisIndexMinute, "60m", false, true),
+        ("kr", "0001", "3m", KisIndexMinute, "1m", true, false),
+        ("kr", "0001", "15m", KisIndexMinute, "1m", true, false),
+        ("kr", "0001", "30m", KisIndexMinute, "1m", true, false),
+        ("kr", "0001", "120m", KisIndexMinute, "1m", true, false),
+        ("kr", "0001", "240m", KisIndexMinute, "1m", true, false),
+        ("us", "AAPL", "1m", LsOverseasMinute, "1m", false, false),
+        ("us", "AAPL", "5m", LsOverseasMinute, "5m", false, true),
+        ("us", "AAPL", "60m", LsOverseasMinute, "60m", false, true),
+        ("us", "SPI@SPX", "1m", LsOverseasIndex, "1m", false, false),
+        ("us", "SPI@SPX", "5m", LsOverseasIndex, "5m", false, true),
+        ("us", "SPI@SPX", "15m", LsOverseasIndex, "15m", false, true),
+        ("us", "SPI@SPX", "60m", LsOverseasIndex, "60m", false, true),
+        ("us", "SPI@SPX", "Y", LsOverseasIndex, "M", true, false),
+        ("kr", "005930", "D", OfficialPeriod, "D", false, false),
+        ("us", "AAPL", "W", OfficialPeriod, "W", false, false),
+        ("us", "SPI@SPX", "M", OfficialPeriod, "M", false, false),
+        ("kr", "0001", "Y", OfficialPeriod, "Y", false, false),
     ];
-    for (market, symbol, timeframe, provider, source, assemble) in cases {
+    for (market, symbol, timeframe, provider, source, assemble, direct_v2) in cases {
         let key = Key {
             market: market.into(),
             symbol: symbol.into(),
@@ -56,6 +66,11 @@ fn source_spec_resolves_storage_and_protection_to_the_real_source() {
                 protect_key_timeframe: source,
                 assemble_in_core: assemble,
             },
+            "{market}/{symbol}/{timeframe}"
+        );
+        assert_eq!(
+            uses_direct_v2(&key),
+            direct_v2,
             "{market}/{symbol}/{timeframe}"
         );
     }
@@ -80,6 +95,260 @@ impl Drop for Root {
     fn drop(&mut self) {
         std::fs::remove_dir_all(&self.0).unwrap();
     }
+}
+
+async fn loopback(app: axum::Router) -> (BrokerProvider, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let provider = BrokerProvider {
+        http: provider::PAGE_HTTP.clone(),
+        coordinator: Some(crate::ls_coordinator::Client::test_fixture(gateway.clone())),
+        gateway,
+        deadline: None,
+    };
+    (provider, server)
+}
+
+fn epoch(utc: &str) -> i64 {
+    utc.parse::<DateTime<Utc>>().unwrap().timestamp()
+}
+
+#[tokio::test]
+async fn kis_index_minutes_preserve_native_rows_and_isolate_legacy_cache() {
+    use axum::{extract::Query, response::IntoResponse, routing::get, Router};
+    use serde_json::json;
+    use std::sync::Mutex;
+
+    for (requested, sent_period, time, offset, unavailable) in [
+        ("10m", "10m", "091000", 600, false),
+        ("60m", "60m", "100000", 3600, false),
+        ("3m", "1m", "090100", 0, false),
+        ("3m", "1m", "090100", 0, true),
+    ] {
+        let root = Root::new();
+        let mut r = request();
+        r.key = Key {
+            market: "kr".into(),
+            axis: "J".into(),
+            symbol: "0001".into(),
+            timeframe: requested.into(),
+            adjusted: true,
+            session: "J".into(),
+        };
+        r.from = r.to;
+        let start = epoch("2026-10-02T00:00:00Z");
+        let dir = root.0.join("history-cache");
+        let legacy = dir.join(format!("{}.json", r.key.file_id().unwrap()));
+        let native = requested != "3m";
+        let prior = json!({"key": r.key, "bars": [Candle::new(start, 1., 2., 1., 2., 99.)]});
+        if native {
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(&legacy, prior.to_string()).unwrap();
+            assert!(load(&legacy, &r.key).unwrap().is_none());
+        }
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let calls = seen.clone();
+        let app = Router::new().route(
+            "/internal/candle-ingestion/history-cache/0001",
+            get(move |Query(q): Query<BTreeMap<String, String>>| {
+                calls.lock().unwrap().push(q["period"].clone());
+                async move {
+                    if unavailable {
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    // Native zero-volume OHLC would be flattened by reassembly.
+                    let first = json!({"stck_bsop_date":"20261002", "stck_cntg_hour":time,
+                        "bstp_nmix_oprc":100, "bstp_nmix_hgpr":105, "bstp_nmix_lwpr":98,
+                        "bstp_nmix_prpr":103, "cntg_vol":0});
+                    let mut rows = vec![first];
+                    if !native {
+                        rows.insert(
+                            0,
+                            json!({"stck_bsop_date":"20261002", "stck_cntg_hour":"090200",
+                            "bstp_nmix_oprc":110, "bstp_nmix_hgpr":115, "bstp_nmix_lwpr":109,
+                            "bstp_nmix_prpr":114, "cntg_vol":7}),
+                        );
+                    }
+                    Json(json!({"rt_cd":"0", "output2":rows})).into_response()
+                }
+            }),
+        );
+        let (mut p, server) = loopback(app).await;
+        let response = read(root.path(), &r, &mut p).await.unwrap();
+        assert_eq!(response.provider_calls, 1, "{requested}");
+        assert_eq!(*seen.lock().unwrap(), [sent_period]);
+        if unavailable {
+            assert_eq!(response.health, Health::QueryFailed);
+            assert_eq!(response.reason.as_deref(), Some("provider_query_failed"));
+            assert!(!response.verified && response.bars.is_empty());
+        } else {
+            let expected = if native {
+                Candle::new(start + offset, 100., 105., 98., 103., 0.)
+            } else {
+                Candle::new(start, 110., 115., 109., 114., 7.)
+            };
+            assert!(response.verified, "{requested}: {:?}", response.reason);
+            assert_eq!(
+                response.bars.iter().map(|b| b.candle).collect::<Vec<_>>(),
+                [expected]
+            );
+            if native {
+                assert_eq!(
+                    std::fs::read(&legacy).unwrap(),
+                    prior.to_string().as_bytes()
+                );
+                let stored = segments::load_v2(root.path(), &r.key, None, None)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(stored.saved.bars, [expected]);
+            }
+        }
+        server.abort();
+        let _ = server.await;
+    }
+}
+
+#[tokio::test]
+async fn t3518_index_15m_uses_native_period_and_distinguishes_page_endings() {
+    use axum::{body::Body, response::IntoResponse, routing::post, Router};
+    use serde_json::{json, Value};
+    use std::sync::Mutex;
+
+    for (case, expected_health, expected_reason, page_count) in [
+        ("terminal", Health::Healthy, None, 1),
+        ("empty", Health::Healthy, None, 2),
+        (
+            "repeat",
+            Health::Unverified,
+            Some("provider_response_invalid"),
+            2,
+        ),
+        (
+            "transport",
+            Health::QueryFailed,
+            Some("provider_query_failed"),
+            2,
+        ),
+        ("year", Health::Healthy, None, 1),
+    ] {
+        let root = Root::new();
+        let year = case == "year";
+        let mut r = request();
+        r.key = Key {
+            axis: "SPI".into(),
+            symbol: "SPI@SPX".into(),
+            timeframe: if year { "Y" } else { "15m" }.into(),
+            adjusted: true,
+            session: "regular".into(),
+            ..r.key
+        };
+        r.as_of = if year {
+            "2027-01-02T00:00:00Z"
+        } else {
+            "2026-10-02T14:15:00Z"
+        }
+        .parse()
+        .unwrap();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let seen = captured.clone();
+        let app = Router::new().route("/v2/execute", post(move |Json(input): Json<Value>| {
+            let mut seen = seen.lock().unwrap();
+            let page = seen.len();
+            seen.push(input);
+            async move {
+                if case == "transport" && page == 1 {
+                    let broken = Err::<String, _>(std::io::Error::other("fixture disconnect"));
+                    return Body::from_stream(futures::stream::iter([broken])).into_response();
+                }
+                let rows = if case == "empty" && page == 1 {
+                    vec![]
+                } else {
+                    vec![json!({"date":"20261002", "time":"094500", "open":1, "high":2,
+                        "low":0.5, "price":1.5, "volume":if year { 17 } else { 0 }})]
+                };
+                Json(json!({
+                    "status":200, "headers":{"tr_cont":if year || case == "terminal" { "N" } else { "Y" },
+                        "tr_cont_key":"next"},
+                    "payload":{"rsp_cd":"00000", "t3518OutBlock":{"cts_date":"20261002",
+                        "cts_time":"094500"}, "t3518OutBlock1":rows},
+                    "attempts":1, "result":"success", "outcome_unknown":false, "error":null
+                })).into_response()
+            }
+        }));
+        let (mut p, server) = loopback(app).await;
+        let response = read(root.path(), &r, &mut p).await.unwrap();
+        assert_eq!(response.provider_calls, page_count, "{case}");
+        {
+            let inputs = captured.lock().unwrap();
+            assert_eq!(inputs.len(), page_count, "{case}");
+            for (page, input) in inputs.iter().enumerate() {
+                assert_eq!(input["tr"], "t3518");
+                assert_eq!(input["continuation"], page != 0);
+                assert_eq!(
+                    input["continuation_key"].as_str(),
+                    (page != 0).then_some("next")
+                );
+                assert_eq!(
+                    input["body"]["t3518InBlock"],
+                    json!({
+                        "kind":"S", "symbol":"SPI@SPX", "cnt":500,
+                        "jgbn": if year { "2" } else { "3" }, "nmin": if year { 0 } else { 15 },
+                        "cts_date":if page == 0 { "" } else { "20261002" },
+                        "cts_time":if page == 0 { "" } else { "094500" }
+                    }),
+                    "{case} page {page}"
+                );
+            }
+        }
+        assert_eq!(
+            response.health, expected_health,
+            "{case}: {:?}",
+            response.reason
+        );
+        assert_eq!(response.reason.as_deref(), expected_reason, "{case}");
+        assert_eq!(response.verified, expected_reason.is_none(), "{case}");
+        let expected = if year {
+            assert_eq!(response.continuity[0].state, Health::Gap);
+            assert!(!root
+                .0
+                .join("history-cache")
+                .join(format!("{}.json", r.key.file_id().unwrap()))
+                .exists());
+            Candle::new(epoch("2026-01-01T00:00:00Z"), 100., 200., 50., 150., 17.)
+        } else {
+            Candle::new(epoch("2026-10-02T13:45:00Z"), 100., 200., 50., 150., 0.)
+        };
+        assert_eq!(
+            response.bars.iter().map(|b| b.candle).collect::<Vec<_>>(),
+            [expected],
+            "{case}"
+        );
+        server.abort();
+        let _ = server.await;
+    }
+}
+
+#[test]
+fn kr_stock_three_minute_assembly_matches_desk_intraday_fixture() {
+    // Keep these received rows and expected buckets in sync with kr-intraday-cache.test.ts.
+    let start = epoch("2026-10-02T00:00:00Z");
+    let input = [
+        Candle::new(start, 80., 150., 50., 75., 0.),
+        Candle::new(start + 120, 100., 106., 98., 104., 7.),
+        Candle::new(start + 180, 104., 110., 103., 109., 5.),
+        Candle::new(start + 240, 109., 113., 101., 107., 3.),
+        Candle::new(start + 360, 107., 120., 90., 108., 0.),
+    ];
+    assert_eq!(
+        crate::candle_time::aggregate_minute_bars(&input, 3),
+        [
+            Candle::new(start, 100., 106., 98., 104., 7.),
+            Candle::new(start + 180, 104., 113., 101., 107., 8.),
+            Candle::new(start + 360, 108., 108., 108., 108., 0.),
+        ]
+    );
 }
 
 fn source_batch(r: &Request) -> Batch {

@@ -413,12 +413,7 @@ impl BrokerProvider {
                     ("axis", r.key.axis.as_str()),
                     (
                         "period",
-                        if r.key.timeframe.ends_with('m') && !(r.key.index() && r.key.timeframe == "5m")
-                        {
-                            "1m"
-                        } else {
-                            &r.key.timeframe
-                        },
+                        super::planning::resolve_source_spec(&r.key).source_timeframe,
                     ),
                     ("from", &start.format("%Y%m%d").to_string()),
                     ("to", &end.format("%Y%m%d").to_string()),
@@ -916,11 +911,9 @@ impl BrokerProvider {
                 block["cts_info"] = json!(cts_tail);
             }
             if tr == "t3518" {
-                let (jgbn, nmin) = crate::ls_rest::ls_overseas_index_query(if minute {
-                    "1m"
-                } else {
-                    &r.key.timeframe
-                })
+                let (jgbn, nmin) = crate::ls_rest::ls_overseas_index_query(
+                    super::planning::resolve_source_spec(&r.key).source_timeframe,
+                )
                 .ok_or_else(Failure::invalid)?;
                 block = json!({"kind":"S", "symbol":r.key.symbol,"cnt":500,"jgbn":jgbn,"nmin":nmin,"cts_date":cts_date,"cts_time":cts_tail});
             }
@@ -1218,9 +1211,7 @@ pub(super) fn normalize(root: &str, r: &Request, batch: &mut Batch) -> Result<()
     if r.key.timeframe.ends_with('m') {
         batch.bars.retain(|ts, _| in_minute_window(r, *ts));
         batch.row_received.retain(|ts, _| batch.bars.contains_key(ts));
-        if r.key.timeframe != "1m" && !(r.key.market == "us" && !r.key.index())
-            && !(r.key.market == "kr" && r.key.index() && r.key.timeframe == "5m")
-        {
+        if super::planning::resolve_source_spec(&r.key).assemble_in_core {
             let interval = crate::candle_time::minute_ncnt(&r.key.timeframe).context("minute interval")?;
             let rows = batch.bars.values().copied().collect::<Vec<_>>();
             if !batch.row_received.is_empty() {

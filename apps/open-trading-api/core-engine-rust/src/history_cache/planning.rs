@@ -29,7 +29,7 @@ pub(super) fn resolve_source_spec(key: &Key) -> SourceSpec<'_> {
         ("us", true, "Y") if key.consumed_index_year() => (LsOverseasIndex, "M", true),
         (_, _, "Y") => (OfficialPeriod, requested, false),
         ("kr", false, _) => (KisStock1m, "1m", requested != "1m"),
-        ("kr", true, "1m" | "5m") => (KisIndexMinute, requested, false),
+        ("kr", true, "1m" | "5m" | "10m" | "60m") => (KisIndexMinute, requested, false),
         ("kr", true, _) => (KisIndexMinute, "1m", true),
         ("us", true, _) => (LsOverseasIndex, requested, false),
         _ => (LsOverseasMinute, requested, false),
@@ -44,7 +44,16 @@ pub(super) fn resolve_source_spec(key: &Key) -> SourceSpec<'_> {
 }
 
 pub(super) fn uses_direct_v2(key: &Key) -> bool {
-    key.timeframe != "1m" && resolve_source_spec(key).provider == SourceProvider::LsOverseasMinute
+    use SourceProvider::*;
+    let spec = resolve_source_spec(key);
+    key.timeframe.ends_with('m')
+        && key.timeframe != "1m"
+        && !spec.assemble_in_core
+        && match spec.provider {
+            LsOverseasMinute | LsOverseasIndex => true,
+            KisIndexMinute => matches!(key.timeframe.as_str(), "10m" | "60m"),
+            _ => false,
+        }
 }
 
 pub(super) enum DeskMinutePlan {
