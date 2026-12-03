@@ -1023,7 +1023,7 @@ pub(crate) async fn render_history_observation(state: &Arc<EngineState>, request
     // Projection reuses the existing range and authority guards, with a supplied
     // acquisition: this call has no second provider leg or market-specific timer.
     let data = Box::pin(build_chart(state, None, symbol, exchange, period, n, &edate,
-        desk.days, desk.include_today, MINUTE_BUDGET, Some(MinuteChartInput::Received(acquisition)))).await;
+        desk.days, desk.include_today, MINUTE_BUDGET, Some(MinuteChartInput::Received(Box::new(acquisition))))).await;
     let Ok(data) = data else { return json!({"error":"chart projection failed"}); };
     let view = DeskChartRequest { exchange: request.key.axis.clone(), period: request.key.timeframe.clone(),
         days: desk.days, to: desk.to, limit: desk.limit, include_today: desk.include_today };
@@ -1591,7 +1591,7 @@ fn merge_daily_by_bucket(
 }
 
 enum MinuteChartInput {
-    Received(OverseasChartFetch),
+    Received(Box<OverseasChartFetch>),
     Daytime,
 }
 
@@ -1623,7 +1623,7 @@ async fn build_chart(
                 ..Default::default()
             };
             let live = match (minute_input, ls) {
-                (Some(MinuteChartInput::Received(joined)), _) => Ok(joined),
+                (Some(MinuteChartInput::Received(joined)), _) => Ok(*joined),
                 (input, Some(_)) => {
                     let daytime_minutes = matches!(input, Some(MinuteChartInput::Daytime));
                     // Legacy wire adapters use the same owner, cursor, deadline

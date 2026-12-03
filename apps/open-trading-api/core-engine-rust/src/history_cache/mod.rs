@@ -6,10 +6,9 @@ pub(crate) use index_year::visible_at as index_year_visible_at;
 mod provider;
 mod segments;
 mod planning;
-pub(crate) use segments::{
-    pin as pin_history_coordinate, set_job_owner, set_job_owner as set_history_owner,
-    status as history_cache_status, Pin as HistoryCachePin,
-};
+#[cfg(test)]
+pub(crate) use segments::set_job_owner as set_history_owner;
+pub(crate) use segments::{set_job_owner, status as history_cache_status};
 pub(crate) mod after_window;
 mod window_observation;
 pub(crate) mod revalidation;
