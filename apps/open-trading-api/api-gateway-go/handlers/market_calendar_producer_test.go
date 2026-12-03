@@ -297,7 +297,7 @@ func TestMcalHistoricalProjection(t *testing.T) {
 			{"2026-11-25T10:00:00-05:00", "KnownOpen", "regular"},
 			{"2026-11-25T03:00:00-05:00", "Unknown", "unknown"},
 			{"2026-11-25T07:00:00-05:00", "Unknown", "unknown"},
-			{"2026-11-25T15:00:00-05:00", "Unknown", "unknown"},
+			{"2026-11-25T17:00:00-05:00", "Unknown", "unknown"},
 			{"2026-11-27T10:00:00-05:00", "KnownOpen", "regular"},
 			{"2026-11-27T15:00:00-05:00", "KnownOpen", "after"},
 		} {
