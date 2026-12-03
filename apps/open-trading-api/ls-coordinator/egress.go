@@ -384,7 +384,7 @@ type executeInvalid struct{ error }
 
 func (e executeInvalid) Unwrap() error { return e.error }
 
-// executeUnavailable marks a service failure before a broker business send.
+// executeUnavailable marks a readiness, credential issuance, or durability failure.
 type executeUnavailable struct{ error }
 
 func (e executeUnavailable) Unwrap() error { return e.error }
@@ -1379,7 +1379,7 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 			return out, nil
 		}
 		if !contract.Order && transportLedgerErr != nil {
-			return out, transportLedgerErr
+			return out, executeUnavailable{transportLedgerErr}
 		}
 		e.coordinator.Release(permit)
 		if credentialFailure && attempt < maxAttempts && !out.AllEligibleUnavailable {
