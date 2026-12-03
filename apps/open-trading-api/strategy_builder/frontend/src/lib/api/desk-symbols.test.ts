@@ -39,3 +39,17 @@ test('partial retry replaces with success, stops after second partial, and drops
   await searchWithPartialRetry(load, { isCancelled: () => cancelled }, async () => { cancelled = true; });
   assert.equal(calls, 1);
 });
+
+test('us search keeps an NYSE listing (KO) from the single market=us route', async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = async input => {
+    const url = new URL(String(input));
+    assert.equal(url.pathname, '/api/symbols/search');
+    assert.equal(url.searchParams.get('market'), 'us');
+    return new Response(JSON.stringify({ items: [{ symbol: 'KO', name: 'Coca-Cola', exchange: 'NYS' }] }), { headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    const result = await searchDeskSymbols('us', 'KO', 8);
+    assert.deepEqual(result.items.map(i => [i.code, i.exchange]), [['KO', 'NYS']]);
+  } finally { globalThis.fetch = original; }
+});
