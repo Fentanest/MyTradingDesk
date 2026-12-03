@@ -796,9 +796,6 @@ func realtimeFeedReachable(status map[string]string) bool {
 // by the feed's KIS H0ST/NX/UNVIC0 gate (the only md:vi writer, U21), with the
 // per-axis entry_safety that says whether an empty list is a fact.
 func marketRedisVI(d *Deps) fiber.Handler {
-	if d != nil && d.viSnapshots == nil {
-		d.viSnapshots = &viSnapshotVerifier{}
-	}
 	return func(c *fiber.Ctx) error {
 		if d.MarketData == nil {
 			return redisUnavailable(c)

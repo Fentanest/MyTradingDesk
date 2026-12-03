@@ -128,7 +128,7 @@ type viSnapshotFlight struct {
 	result viSnapshotResult
 }
 
-type viSnapshotVerifier struct {
+type VISnapshotVerifier struct {
 	init sync.Once
 	mu   sync.Mutex
 	// Only the latest feed generation and one revision per target are cached.
@@ -143,7 +143,11 @@ type viSnapshotVerifier struct {
 	cooldown    time.Duration
 }
 
-func (v *viSnapshotVerifier) verify(ctx context.Context, client *kis.Client, key viSnapshotKey, observedAt int64) viSnapshotResult {
+func NewVISnapshotVerifier() *VISnapshotVerifier {
+	return &VISnapshotVerifier{}
+}
+
+func (v *VISnapshotVerifier) verify(ctx context.Context, client *kis.Client, key viSnapshotKey, observedAt int64) viSnapshotResult {
 	v.init.Do(func() {
 		v.cache = make(map[viSnapshotTarget]viSnapshotCheck)
 		v.flights = make(map[viSnapshotKey]*viSnapshotFlight)
@@ -205,7 +209,7 @@ func (v *viSnapshotVerifier) verify(ctx context.Context, client *kis.Client, key
 	return result
 }
 
-func (v *viSnapshotVerifier) check(ctx context.Context, client *kis.Client, key viSnapshotKey) viSnapshotResult {
+func (v *VISnapshotVerifier) check(ctx context.Context, client *kis.Client, key viSnapshotKey) viSnapshotResult {
 	select {
 	case <-ctx.Done():
 		return v.budgetFailure()
@@ -251,7 +255,7 @@ func (v *viSnapshotVerifier) check(ctx context.Context, client *kis.Client, key 
 	}
 }
 
-func (v *viSnapshotVerifier) budgetFailure() viSnapshotResult {
+func (v *VISnapshotVerifier) budgetFailure() viSnapshotResult {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	// Waiters timing out during an existing cooldown cannot prolong it.
@@ -264,16 +268,16 @@ func (v *viSnapshotVerifier) budgetFailure() viSnapshotResult {
 func (d *Deps) verifyInitialVI(ctx context.Context, status map[string]string, safety marketdata.EntrySafety, targets []viSnapshotTarget) (map[viSnapshotTarget]viSnapshotCheck, []string) {
 	results := make(map[viSnapshotTarget]viSnapshotCheck)
 	var fields []string
-	verifier := d.viSnapshots
-	if verifier == nil {
-		verifier = &viSnapshotVerifier{}
-	}
 	for _, target := range targets {
 		key, ready := initialVIKey(status, safety, target)
 		if !ready {
 			continue
 		}
-		result := verifier.verify(ctx, d.KIS, key, safety.ObservedAt)
+		if d == nil || d.VISnapshots == nil {
+			results[target] = viSnapshotCheck{key, viSnapshotResult{reason: viSnapshotUnverified}}
+			continue
+		}
+		result := d.VISnapshots.verify(ctx, d.KIS, key, safety.ObservedAt)
 		results[target] = viSnapshotCheck{key, result}
 		if result.state == "Y" {
 			fields = append(fields, target.eventField())

@@ -37,7 +37,7 @@ type n58VIFixture struct {
 	sends []string
 }
 
-func newN58VIFixture(t *testing.T, reply func(http.ResponseWriter, *http.Request), verifier func(*viSnapshotVerifier)) *n58VIFixture {
+func newN58VIFixture(t *testing.T, reply func(http.ResponseWriter, *http.Request), verifier func(*VISnapshotVerifier)) *n58VIFixture {
 	t.Helper()
 	redisURL := os.Getenv("REDIS_TEST_URL")
 	if redisURL == "" {
@@ -89,14 +89,15 @@ func newN58VIFixture(t *testing.T, reply func(http.ResponseWriter, *http.Request
 	kisClient := kis.NewClient(auth.NewManager(&config.Config{
 		MyApp: "vi-prod-fixture", MySec: "fixture", ProdUrl: server.URL,
 	}))
-	d := &Deps{MarketData: bus, KIS: kisClient}
+	d := &Deps{MarketData: bus, KIS: kisClient, VISnapshots: NewVISnapshotVerifier()}
 	if verifier != nil {
-		d.viSnapshots = &viSnapshotVerifier{}
-		verifier(d.viSnapshots)
+		verifier(d.VISnapshots)
 	}
 	f.app.Get("/vi", marketRedisVI(d))
 	copied := *d
 	f.app.Get("/vi-copied", marketRedisVI(&copied))
+	nilVerifierDeps := &Deps{MarketData: bus, KIS: kisClient}
+	f.app.Get("/vi-nil", marketRedisVI(nilVerifierDeps))
 	return f
 }
 
@@ -255,7 +256,7 @@ func TestN58VIActiveAndNewerWSWinsOnlyForMatchingSymbolAndVenue(t *testing.T) {
 func TestN58VIActiveResultExpires(t *testing.T) {
 	f := newN58VIFixture(t, func(w http.ResponseWriter, _ *http.Request) {
 		io.WriteString(w, `{"rt_cd":"0","output":{"vi_cls_code":"Y"}}`)
-	}, func(v *viSnapshotVerifier) { v.activeTTL = 20 * time.Millisecond })
+	}, func(v *VISnapshotVerifier) { v.activeTTL = 20 * time.Millisecond })
 	f.status(t, 1, 1, "feed-a", true)
 	path := "/vi?axis=unified&venues=krx&codes=" + n58Code
 	for range 2 {
@@ -309,7 +310,7 @@ func TestN58VIBudgetCooldownAcrossKeys(t *testing.T) {
 				case "timeout":
 					<-r.Context().Done()
 				}
-			}, func(v *viSnapshotVerifier) { v.timeout = 200 * time.Millisecond })
+			}, func(v *VISnapshotVerifier) { v.timeout = 200 * time.Millisecond })
 			f.status(t, 1, 1, "feed-a", true)
 			for _, axis := range []string{"krx", "krx", "nxt", "unified"} {
 				out := f.read(t, "/vi?axis="+axis+"&codes="+n58Code, "watch-bot")
@@ -377,4 +378,28 @@ func TestN58DepsCopySharesVISnapshotVerifier(t *testing.T) {
 		}
 	}
 	f.sent(t, []string{"NX:005930"})
+}
+
+func TestN58NilVerifierFailsClosedWithoutKISCall(t *testing.T) {
+	f := newN58VIFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("KIS REST should not be called when VISnapshots verifier is nil")
+		io.WriteString(w, `{"rt_cd":"0","output":{"vi_cls_code":"N"}}`)
+	}, nil)
+	f.status(t, 1, 1, "feed-a", true)
+	for _, tc := range []struct {
+		query, key string
+	}{
+		{"axis=krx&codes=" + n58Code, "krx"},
+		{"axis=nxt&codes=" + n58Code, "nxt:" + n58Code},
+		{"axis=unified&venues=krx,nxt&codes=" + n58Code, "unified:" + n58Code},
+	} {
+		for range 2 {
+			out := f.read(t, "/vi-nil?"+tc.query, "watch-bot")
+			conf := out.Safety.VI[tc.key]
+			if conf.State != "unconfirmed" || conf.Reason != viSnapshotUnverified {
+				t.Fatalf("%s: expected fail-closed unverified, got %+v", tc.query, conf)
+			}
+		}
+	}
+	f.sent(t, nil)
 }
