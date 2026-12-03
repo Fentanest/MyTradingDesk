@@ -58,7 +58,17 @@ test("사유 코드는 한국어로 보이고 모르는 코드는 기타 사유�
   assert.equal(unknown.diagnostic, "weird_new_code");
 });
 
-test("매도 뒤 손절 미부착 사유별 보호 상태와 원래 가격을 표시한다", () => {
+test("손절 미부착 보호 표기는 서버 문구를 우선한다", () => {
+  const status = view(base({
+    phase: "Gap",
+    reason: "reattach_rejected",
+    protection_text: " 보호 없음 · 확인 대기 ",
+  }))!;
+  assert.equal(status.label, "손절 미부착");
+  assert.equal(status.detail, "증권사가 재부착 주문을 거절했습니다 · 보호 없음 · 확인 대기 · 조건가 93 · 지정가 92");
+});
+
+test("서버 문구가 없는 구 응답에서 손절 미부착 사유별 보호 상태와 원래 가격을 표시한다", () => {
   const fallback = [
     "reattach_rejected", "reattach_failed", "reattach_session_unavailable",
   ];

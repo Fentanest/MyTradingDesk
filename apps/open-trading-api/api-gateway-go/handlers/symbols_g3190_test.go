@@ -97,8 +97,11 @@ func TestG3190ProductionFixtureFillsCacheAndSearchesNames(t *testing.T) {
 			}
 		}
 		// The names are ticker-like, so g3104 is asked; its no-data reply is
-		// unconfirmed (F7), so the master answer is marked partial, no warning.
-		if response.StatusCode != 200 || !body.Partial || body.Warning != "" || !found {
+		// unconfirmed (F7), so the master answer is marked partial. A row whose
+		// venue is unconfirmed (NET: no venue name in g3190, no assist entry)
+		// adds the unconfirmed-venue warning; the others carry no warning.
+		wantWarning := query.symbol == "NET"
+		if response.StatusCode != 200 || !body.Partial || (body.Warning != "") != wantWarning || !found {
 			t.Fatalf("%s: status=%d body=%+v", query.name, response.StatusCode, body)
 		}
 	}
@@ -111,7 +114,7 @@ func TestG3190ProductionFixtureFillsCacheAndSearchesNames(t *testing.T) {
 	if items, _, ok := store.loadDisk("US", "0"); !ok || len(items) != 3 {
 		t.Fatalf("disk cache: ok=%v items=%d", ok, len(items))
 	}
-	t.Log("seagate=STX apple=AAPL cloudflare=NET; partial (unconfirmed g3104), no warning; memory+disk cache=3; master calls 2=1,1=1,0=0")
+	t.Log("seagate=STX apple=AAPL cloudflare=NET; partial (unconfirmed g3104), NET adds unconfirmed-venue warning; memory+disk cache=3; master calls 2=1,1=1,0=0")
 }
 
 func TestG3190FailureCodeStillRejectsPopulatedOutBlock(t *testing.T) {
