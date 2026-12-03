@@ -472,6 +472,12 @@ fn verify(
         hashes.push(sha.clone());
         let mut regular = None;
         if r.status == "closed" && r.sessions.is_empty() {
+            if r.notes
+                .iter()
+                .any(|note| note.starts_with(&b.projection.krx_regular_break_note_prefix))
+            {
+                bail!("closed with regular_break")
+            }
             status = "closed"
         } else if r.status == "open" && e.market == "kr" {
             windows = normalized(r, &b.projection)?;
@@ -525,11 +531,11 @@ fn verify(
             if s.start != "09:30:00" || s.end != "16:00:00" {
                 status = "early_close";
                 windows.clear();
-                if s.start == "09:30:00" {
+                let after = &b.projection.us_early_close_after;
+                if s.start == "09:30:00" && s.end == after.start {
                     windows.push(window("premarket", "04:00:00", "09:30:00"))
                 }
                 windows.push(window("regular", &s.start, &s.end));
-                let after = &b.projection.us_early_close_after;
                 if s.end == after.start {
                     windows.push(window("after", &after.start, &after.end))
                 }
@@ -845,6 +851,14 @@ mod tests {
             if e.state == CalendarState::Unverified {
                 assert!(!e.proof.import.is_some_and(|p| p.admitted));
                 continue;
+            }
+            if case.get("unverified_windows").is_some() {
+                for session in ["premarket", "after", "daytime"] {
+                    assert!(
+                        super::super::unverified_us_session(&e, session),
+                        "{case}: {session}"
+                    );
+                }
             }
             let windows = e.boundary_overrides.map(|b| b.windows).unwrap_or_default();
             assert_eq!(

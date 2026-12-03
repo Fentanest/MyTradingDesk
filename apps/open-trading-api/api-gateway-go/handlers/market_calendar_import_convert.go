@@ -288,6 +288,10 @@ func mcalSpecial(r mcalRow) string {
 	return *r.Special
 }
 
+func mcalHasRegularBreak(notes []string, prefix string) bool {
+	return slices.ContainsFunc(notes, func(note string) bool { return strings.HasPrefix(note, prefix) })
+}
+
 func mcalConvertKR(d mcalDeclaration, venue string, r mcalRow) mcalOut {
 	o := mcalOut{Special: mcalSpecial(r)}
 	if venue == "nxt" && r.Date < "20250304" {
@@ -298,6 +302,10 @@ func mcalConvertKR(d mcalDeclaration, venue string, r mcalRow) mcalOut {
 	case "closed":
 		if len(r.Sessions) != 0 {
 			o.Reason = "closed_with_sessions"
+			return o
+		}
+		if mcalHasRegularBreak(r.Notes, d.Projection.BreakPrefix) {
+			o.Reason = "closed_with_regular_break"
 			return o
 		}
 		o.Row.Status = "closed"
@@ -351,7 +359,7 @@ func mcalUSRow(contract mcalProjectionContract, r mcalRow) (mcalUSView, bool) {
 	v := mcalUSView{status: r.Status}
 	switch r.Status {
 	case "closed":
-		return v, len(r.Sessions) == 0
+		return v, len(r.Sessions) == 0 && !mcalHasRegularBreak(r.Notes, contract.BreakPrefix)
 	case "open":
 		for _, s := range r.Sessions {
 			if s.TZ != "America/New_York" {
@@ -425,7 +433,7 @@ func mcalConvertUS(contract mcalProjectionContract, index map[[2]string]mcalRow,
 	default:
 		o.Row.Status = "early_close"
 		windows := []boundaryWindow{}
-		if view.start == "09:30:00" {
+		if view.start == "09:30:00" && view.end == contract.After.Start {
 			windows = append(windows, boundaryWindow{"premarket", "04:00:00", "09:30:00"})
 		}
 		windows = append(windows, boundaryWindow{"regular", view.start, view.end})
