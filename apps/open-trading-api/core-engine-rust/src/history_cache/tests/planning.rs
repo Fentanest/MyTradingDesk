@@ -68,11 +68,7 @@ fn source_spec_resolves_storage_and_protection_to_the_real_source() {
             },
             "{market}/{symbol}/{timeframe}"
         );
-        assert_eq!(
-            uses_direct_v2(&key),
-            direct_v2,
-            "{market}/{symbol}/{timeframe}"
-        );
+        assert_eq!(uses_direct_v2(&key), direct_v2, "{key:?}");
     }
 }
 
