@@ -24,7 +24,7 @@ import type { TapeNote } from "./live/recent-trades";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { DeskRealtimeState, DeskWatchlistInstrument } from "./live/types";
 import { WATCHLIST_SYMBOL_UNCONFIRMED } from "@/lib/watchlist-normalize";
-import { searchDeskSymbols, type DeskSymbol } from "@/lib/api/desk-symbols";
+import { searchDeskSymbols, type DeskSymbolSearch } from "@/lib/api/desk-symbols";
 import { outsideNames } from "./outside-names";
 import { usExchangeLabel } from "./presentation";
 import type { LsRealtimeVI } from "@/lib/api/market";
@@ -234,21 +234,24 @@ function DeskWatchlistSidebarImpl({
   );
 
   const keyword = filter.trim().toLowerCase();
+  const market = presentation.id;
   // 관심 종목 밖 검색도 같은 결과·취소·선택 경로를 쓴다.
-  const [outside, setOutside] = useState<DeskSymbol[]>([]);
+  const [outside, setOutside] = useState<{ market: typeof market; keyword: string; result: DeskSymbolSearch } | null>(null);
+  const outsideResult = outside?.market === market && outside.keyword === keyword ? outside.result : null;
   useEffect(() => {
-    if (!keyword) { setOutside([]); return; }
+    setOutside(null);
+    if (!keyword) return;
     let live = true;
-    setOutside([]);
     const timer = window.setTimeout(() => {
-      void searchDeskSymbols(presentation.id, keyword, 8, {
-        onResult: result => { if (live) setOutside(result.items); },
+      void searchDeskSymbols(market, keyword, 8, {
+        onResult: result => { if (live) setOutside({ market, keyword, result }); },
         isCancelled: () => !live,
-      }).catch(() => { if (live) setOutside([]); });
+      }).catch(() => { if (live) setOutside(null); });
     }, 250);
     return () => { live = false; window.clearTimeout(timer); };
-  }, [keyword, presentation.id]);
-  const outsideItems = outside.filter((o) => !items?.some((w) => w.code === o.code && (!o.exchange || w.exchange === o.exchange)));
+  }, [keyword, market]);
+  const outsideItems = outsideResult?.items.filter((o) => !items?.some((w) => w.code === o.code && (!o.exchange || w.exchange === o.exchange))) ?? [];
+  const searchNotice = outsideResult?.warning || (outsideResult?.partial ? "일부 결과만 표시" : null);
   const visibleItems = !items
     ? []
     : keyword
@@ -325,7 +328,12 @@ function DeskWatchlistSidebarImpl({
           구독 중인 종목이 없습니다
         </div>
       )}
-      {keyword && items && items.length > 0 && visibleItems.length === 0 && (
+      {searchNotice && (
+        <div className="ds-data-sm" role="status" style={{ color: "var(--ds-ink-muted)", padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
+          {searchNotice}
+        </div>
+      )}
+      {outsideResult && !searchNotice && items && items.length > 0 && visibleItems.length === 0 && outsideItems.length === 0 && (
         <div className="ds-data-sm" style={{ color: "var(--ds-ink-muted)", padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
           일치하는 종목이 없습니다
         </div>

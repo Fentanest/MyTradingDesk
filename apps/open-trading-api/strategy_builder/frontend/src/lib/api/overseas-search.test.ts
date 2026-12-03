@@ -82,9 +82,12 @@ test("cold 시게이트 partial survives API -> watchlist hook -> rendered statu
 
 test("watch bot search displays partial status instead of 검색 결과 없음", async () => {
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input) => String(input).includes("/overseas/search")
-    ? Response.json({ items: [], partial: true, warning: "ls overseas symbol master loading" })
-    : Response.json({ items: [], total: 0, needs_update: false, total_count: 100 });
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input));
+    return url.pathname === "/api/symbols/search" && url.searchParams.get("market") === "us"
+      ? Response.json({ items: [], partial: true, warning: "ls overseas symbol master loading" })
+      : Response.json({ items: [], total: 0, needs_update: false, total_count: 100 });
+  };
   try {
     await withSearchHooks(async (render, settle) => {
       const field = () => WatchBotStockField({ value: [], onChange: () => {} });

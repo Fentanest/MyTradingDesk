@@ -16,8 +16,9 @@ for (const market of ['kr', 'us'] as const) {
     });
     let searches = 0;
     const code = market === 'kr' ? '000660' : 'IBM';
-    await page.route(market === 'kr' ? '**/api/symbols/search?*' : '**/api/symbols/overseas/search?*', route => {
-      if (new URL(route.request().url()).searchParams.get('q')?.toUpperCase() !== code) return route.fallback();
+    await page.route('**/api/symbols/search?*', route => {
+      const params = new URL(route.request().url()).searchParams;
+      if (params.get('q')?.toUpperCase() !== code || (params.get('market') === 'us') !== (market === 'us')) return route.fallback();
       searches++;
       return route.fulfill({ json: { items: [market === 'kr' ? { code, name: 'SK하이닉스', exchange: 'kospi' } : { symbol: code, name: 'IBM', exchange: 'NYS' }], partial: searches === 1 } });
     });

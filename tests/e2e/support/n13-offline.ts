@@ -135,9 +135,10 @@ function fixtureFor(method: string, url: URL) {
   if (pathname === "/api/auth/status") return { kind: "fixture" as const, response: json({ authenticated: false, mode: "prod", mode_display: "실전투자", can_switch_mode: false, cooldown_remaining: 0 }) };
   if (pathname === "/api/strategies") return { kind: "fixture" as const, response: json({ strategies: [] }) };
   if (pathname === "/api/files/templates") return { kind: "fixture" as const, response: json({ success: true, data: [], templates: [], total: 0 }) };
-  if (pathname === "/api/symbols/overseas/search") return { kind: "fixture" as const, response: json({ items: [
+  if (pathname === "/api/symbols/overseas/search" || (pathname === "/api/symbols/search" && url.searchParams.get("market") === "us")) return { kind: "fixture" as const, response: json({ items: [
     { symbol: "AAPL", name: "Apple", exchange: "NAS" },
     { symbol: "IBM", name: "IBM", exchange: "NYS" },
+    { symbol: "KO", name: "Coca-Cola", exchange: "NYS" },
   ].filter(item => item.symbol === url.searchParams.get("q")?.toUpperCase()) }) };
   if (pathname === "/api/markets/watchlists/domestic") return { kind: "fixture" as const, response: json({ status: "success", data: { market: "domestic", configured: true, count: 1, entries: [{ code: "005930", name: "삼성전자", exchange: "kospi", symbol_verified: true }] } }) };
   if (pathname === "/api/markets/watchlists/overseas") return { kind: "fixture" as const, response: json({ status: "success", data: { market: "overseas", configured: true, count: 1, entries: [{ symbol: "AAPL", name: "Apple", exchange: "NAS", daytimeExchange: "BAQ", orderExchange: "NASD", productTypeCode: "512", sector: "Technology", realtimeKey: "AAPL", daytimeRealtimeKey: "RBAQAAPL" }] } }) };

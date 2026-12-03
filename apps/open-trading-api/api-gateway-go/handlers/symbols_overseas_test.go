@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 )
@@ -178,14 +179,16 @@ func TestLSOverseasSearchProbesTickerMissingFromMaster(t *testing.T) {
 	}
 }
 
-// D18: feed-list and assist rows obey the exchange group like the master.
+// Supplemental, master and probe rows obey the requested listing venue.
 func TestLSOverseasSearchSupplementalRowsObeyExchangeFilter(t *testing.T) {
-	store := &lsOverseasSymbolStore{root: t.TempDir(), client: &fakeLSOverseasBlankVerifiedTickerClient{}}
-	// Groups are filtered from the all-exchanges master once it is loaded.
-	preloadLSOverseasMaster(t, store, "0")
+	store := &lsOverseasSymbolStore{root: t.TempDir(), client: &fakeLSOverseasArcaProbeClient{}}
+	store.storeMemory("US:0", []lsOverseasSymbol{
+		{Symbol: "F1NY", Exchange: "NYS", EnglishName: "F1 fixture"},
+		{Symbol: "F1AM", Exchange: "AMS", EnglishName: "F1 fixture"},
+	}, time.Now())
 	app := fiber.New()
 	app.Get("/search", lsOverseasSymbolSearchHandler(store))
-	exchanges := func(query, exchange string) map[string]string {
+	exchanges := func(query, exchange, venue string) map[string]string {
 		t.Helper()
 		resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/search?q="+url.QueryEscape(query)+"&exchange="+exchange+"&limit=50", nil), -1)
 		if err != nil {
@@ -200,26 +203,30 @@ func TestLSOverseasSearchSupplementalRowsObeyExchangeFilter(t *testing.T) {
 		}
 		out := map[string]string{}
 		for _, item := range body.Items {
+			if venue != "" && item.Exchange != venue {
+				t.Fatalf("q=%s exchange=%s leaked %s on %s", query, exchange, item.Symbol, item.Exchange)
+			}
 			out[item.Symbol] = item.Exchange
 		}
 		return out
 	}
-	for _, tc := range []struct{ query, exchange, symbol, want string }{
-		{"KO", "nasdaq", "KO", ""},
-		{"SPY", "nasdaq", "SPY", ""},
-		{"애플", "nyse", "AAPL", ""},
-		{"KO", "all", "KO", "NYS"},
-		{"SPY", "nyse", "SPY", "AMS"},
-		{"애플", "nasdaq", "AAPL", "NAS"},
+	for _, tc := range []struct{ query, exchange, symbol, want, venue string }{
+		{"KO", "nasdaq", "KO", "", "NAS"},
+		{"SPY", "nasdaq", "SPY", "", "NAS"},
+		{"애플", "nyse", "AAPL", "", "NYS"},
+		{"KO", "all", "KO", "NYS", ""},
+		{"SPY", "nyse", "SPY", "", "NYS"},
+		{"SPY", "amex", "SPY", "AMS", "AMS"},
+		{"SPY", "81", "SPY", "AMS", ""},
+		{"KO", "amex", "KO", "", "AMS"},
+		{"KO", "nyse", "KO", "NYS", "NYS"},
+		{"애플", "nasdaq", "AAPL", "NAS", "NAS"},
+		{"F1 fixture", "nyse", "F1NY", "NYS", "NYS"},
+		{"F1 fixture", "amex", "F1AM", "AMS", "AMS"},
 	} {
-		got := exchanges(tc.query, tc.exchange)
+		got := exchanges(tc.query, tc.exchange, tc.venue)
 		if got[tc.symbol] != tc.want {
 			t.Fatalf("q=%s exchange=%s %s=%q want %q (all=%v)", tc.query, tc.exchange, tc.symbol, got[tc.symbol], tc.want, got)
-		}
-		for symbol, exchange := range got {
-			if tc.exchange != "all" && lsOverseasExchangeGroup(exchange) != lsOverseasExchangeGroup(tc.exchange) {
-				t.Fatalf("q=%s exchange=%s leaked %s on %s", tc.query, tc.exchange, symbol, exchange)
-			}
 		}
 	}
 }
@@ -400,6 +407,43 @@ func TestLSOverseasAssistAndFeedRowsMatchLSVenue(t *testing.T) {
 	for name, want := range map[string]string{"아멕스": "AMS", "나스닥": "NAS", "뉴욕": "NYS"} {
 		if got := lsOverseasExchangeFromCodes("81", "", name); got != want {
 			t.Fatalf("%s -> %s want %s", name, got, want)
+		}
+	}
+}
+
+func TestSymbolSearchDispatchesByMarket(t *testing.T) {
+	root := t.TempDir()
+	fetchedAt := time.Now().UTC().Truncate(time.Second)
+	store := &lsOverseasSymbolStore{root: root}
+	if err := store.storeDisk("US", "0", []lsOverseasSymbol{{Symbol: "F1US", Exchange: "NYS"}}, fetchedAt); err != nil {
+		t.Fatal(err)
+	}
+	app := fiber.New()
+	RegisterSymbols(app.Group("/api/symbols"), &Deps{DataRoot: root})
+	for _, tc := range []struct {
+		path, code, timestamp string
+		partial               bool
+	}{
+		{"/search?market=us&q=F1US", "F1US", fetchedAt.Format(time.RFC3339), false},
+		{"/overseas/search?q=F1US", "F1US", fetchedAt.Format(time.RFC3339), false},
+		{"/search?q=005930", "005930", "", true},
+		{"/search?market=kr&q=207940", "207940", "", true},
+	} {
+		res, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/symbols"+tc.path, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body struct {
+			Partial   bool                    `json:"partial"`
+			Stale     bool                    `json:"stale"`
+			FetchedAt string                  `json:"master_fetched_at"`
+			Items     []struct{ Code string } `json:"items"`
+		}
+		err = json.NewDecoder(res.Body).Decode(&body)
+		res.Body.Close()
+		if err != nil || res.StatusCode != 200 || body.Partial != tc.partial || body.Stale ||
+			body.FetchedAt != tc.timestamp || len(body.Items) != 1 || body.Items[0].Code != tc.code {
+			t.Fatalf("%s status=%d body=%+v err=%v", tc.path, res.StatusCode, body, err)
 		}
 	}
 }
