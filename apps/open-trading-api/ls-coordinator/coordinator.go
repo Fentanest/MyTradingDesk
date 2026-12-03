@@ -405,6 +405,16 @@ func compactCanceled(queue []*pending) []*pending {
 	return out
 }
 
+func (c *Coordinator) permitAdmissionError(req AcquireRequest) error {
+	if !c.healthy.Load() {
+		return errors.New("LS coordinator ledger is not durable")
+	}
+	if c.pool != nil && req.targetKey == "" && c.pool.allUnavailable(req.TR, req.Lane) {
+		return errCredentialUnavailable
+	}
+	return nil
+}
+
 func (c *Coordinator) run() {
 	defer close(c.done)
 	states := map[string]*trState{}
@@ -423,17 +433,15 @@ func (c *Coordinator) run() {
 		c.heartbeat.Store(time.Now().UnixNano())
 		now := time.Now()
 		queue = compactCanceled(queue)
-		if c.pool != nil {
-			live := queue[:0]
-			for _, p := range queue {
-				if p.request.targetKey == "" && c.pool.allUnavailable(p.request.TR, p.request.Lane) {
-					p.response <- permitResult{err: errCredentialUnavailable}
-				} else {
-					live = append(live, p)
-				}
+		live := queue[:0]
+		for _, p := range queue {
+			if err := c.permitAdmissionError(p.request); err != nil {
+				p.response <- permitResult{err: err}
+			} else {
+				live = append(live, p)
 			}
-			queue = live
 		}
+		queue = live
 		for {
 			// Failed durability closes admission. Slow durability pauses new grants,
 			// while this loop continues processing completions, reports and shutdown.
@@ -524,8 +532,8 @@ func (c *Coordinator) run() {
 				job.complete(job.err)
 			}
 		case p := <-c.requests:
-			if c.pool != nil && p.request.targetKey == "" && c.pool.allUnavailable(p.request.TR, p.request.Lane) {
-				p.response <- permitResult{err: errCredentialUnavailable}
+			if err := c.permitAdmissionError(p.request); err != nil {
+				p.response <- permitResult{err: err}
 				continue
 			}
 			c.registerExpectedWork(p.request, p.enqueued)

@@ -403,6 +403,13 @@ func (e *Egress) admissionReady() error {
 	return e.dependenciesReady()
 }
 
+func (e *Egress) executeReady(order bool) error {
+	if order {
+		return e.Ready()
+	}
+	return e.admissionReady()
+}
+
 func (e *Egress) dependenciesReady() error {
 	if err := e.orderJournal.Ready(); err != nil {
 		return err
@@ -1039,11 +1046,7 @@ func (e *Egress) Execute(ctx context.Context, req ExecuteRequest) (ExecuteRespon
 	if err := validateExecuteRequest(req, contract); err != nil {
 		return ExecuteResponse{}, executeInvalid{err}
 	}
-	ready := e.admissionReady
-	if contract.Order {
-		ready = e.Ready
-	}
-	if err := ready(); err != nil {
+	if err := e.executeReady(contract.Order); err != nil {
 		if errors.Is(err, errCredentialUnavailable) {
 			return e.credentialUnavailable(req, 0), nil
 		}
@@ -1104,6 +1107,17 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 		return ExecuteResponse{}, err
 	}
 	e.recoverCredentials(ctx, !contract.Order)
+	if err := ctx.Err(); err != nil {
+		return ExecuteResponse{}, err
+	}
+	// A recovery probe may have waited while the scheduler or ledger failed.
+	// Recheck readiness before interpreting the still-quarantined key.
+	if err := e.executeReady(contract.Order); err != nil {
+		if errors.Is(err, errCredentialUnavailable) {
+			return e.credentialUnavailable(req, 0), nil
+		}
+		return ExecuteResponse{}, executeUnavailable{err}
+	}
 	maxAttempts := 3
 	if contract.Order {
 		maxAttempts = 1
@@ -1120,7 +1134,8 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 		if err != nil {
 			return ExecuteResponse{}, executeUnavailable{err}
 		}
-		defer e.coordinator.Release(permit)
+		release := sync.OnceFunc(func() { e.coordinator.Release(permit) })
+		defer release()
 		credential, ok := e.pool.credential(permit.KeyID)
 		if !ok {
 			return ExecuteResponse{}, executeUnavailable{errors.New("unknown permit credential")}
@@ -1131,7 +1146,7 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 		}
 		entry, tokenErr := e.tokenLease(ctx, credential.App, credential.Sec, logical, false, !contract.Order)
 		if tokenErr != nil {
-			e.coordinator.Release(permit)
+			release()
 			if ctx.Err() != nil {
 				return ExecuteResponse{}, ctx.Err()
 			}
@@ -1210,7 +1225,7 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 		}
 		if err := e.checkCredentialBoundary(permit, entry, httpReq); err != nil {
 			if errors.Is(err, errCredentialUnavailable) {
-				e.coordinator.Release(permit)
+				release()
 				if !contract.Order && !e.pool.allUnavailable(req.TR, req.Lane) {
 					attempt-- // quarantine raced token preparation; no physical send consumed
 					continue
@@ -1381,7 +1396,7 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 		if !contract.Order && transportLedgerErr != nil {
 			return out, executeUnavailable{transportLedgerErr}
 		}
-		e.coordinator.Release(permit)
+		release()
 		if credentialFailure && attempt < maxAttempts && !out.AllEligibleUnavailable {
 			continue
 		}

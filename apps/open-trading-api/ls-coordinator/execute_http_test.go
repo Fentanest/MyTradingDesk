@@ -44,11 +44,14 @@ func assertHTTPError(t *testing.T, response *httptest.ResponseRecorder, status i
 }
 
 func TestExecuteHTTPStalledLedger(t *testing.T) {
-	for _, mode := range []string{"recover", "refresh", "deadline", "failed", "stopped", "canceled"} {
+	for _, mode := range []string{"recover", "refresh", "deadline", "failed", "stopped", "canceled", "refresh-deadline", "refresh-canceled", "probe-failed"} {
 		t.Run(mode, func(t *testing.T) {
+			refresh := strings.HasPrefix(mode, "refresh")
+			probe := mode == "probe-failed"
+			refreshInterrupted := refresh && mode != "refresh"
 			entered, release := make(chan struct{}), make(chan struct{})
 			e, calls := testEgressWithLedgerFailure(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/oauth2/token" && mode == "refresh" {
+				if r.URL.Path == "/oauth2/token" && refresh {
 					_, _ = w.Write([]byte(`{"access_token":"fixture-token","expires_in":3600}`))
 					return
 				}
@@ -62,7 +65,7 @@ func TestExecuteHTTPStalledLedger(t *testing.T) {
 				}
 				close(entered)
 				<-release
-				if mode == "failed" {
+				if mode == "failed" || probe {
 					return errors.New("fixture fsync failure")
 				}
 				return nil
@@ -96,7 +99,12 @@ func TestExecuteHTTPStalledLedger(t *testing.T) {
 					t.Errorf("fixture ledger = %+v", status)
 				}
 			}
-			if mode == "refresh" {
+			if probe {
+				e.pool.mu.Lock()
+				e.pool.health[keyFingerprint(e.appKey)] = keyHealth{Until: time.Now().Add(-time.Minute)}
+				e.pool.mu.Unlock()
+			}
+			if refresh {
 				// After the t8454 grant, make the next write stall before
 				// the uncached OAuth call attempts its own permit.
 				afterGrant := sync.OnceFunc(stall)
@@ -138,9 +146,12 @@ func TestExecuteHTTPStalledLedger(t *testing.T) {
 			case "deadline":
 				readCtx, cancel = context.WithTimeout(ctx, time.Second)
 				defer cancel()
-			case "canceled":
+			case "canceled", "refresh-canceled":
 				readCtx, cancel = context.WithCancel(ctx)
 				defer cancel()
+			case "refresh-deadline":
+				deadline := newManualDeadline(ctx)
+				readCtx, cancel = deadline, deadline.expire
 			}
 			request := readHTTPFixture()
 			ended := make(chan *httptest.ResponseRecorder, 1)
@@ -175,12 +186,26 @@ func TestExecuteHTTPStalledLedger(t *testing.T) {
 			if calls.Load() != 0 {
 				t.Fatalf("upstream called before ledger recovery: %d", calls.Load())
 			}
+			if probe {
+				e.pool.mu.Lock()
+				probing := e.pool.health[keyFingerprint(e.appKey)].Probing
+				e.pool.mu.Unlock()
+				if !probing {
+					t.Fatal("expired quarantine did not start OAuth recovery")
+				}
+			}
+			var responseLimit <-chan time.Time
+			if mode == "recover" || refreshInterrupted {
+				timer := time.NewTimer(500 * time.Millisecond)
+				defer timer.Stop()
+				responseLimit = timer.C
+			}
 			switch mode {
-			case "recover", "refresh", "failed":
+			case "recover", "refresh", "failed", "probe-failed":
 				unblock()
 			case "stopped":
 				c.stopScheduling()
-			case "canceled":
+			case "canceled", "refresh-canceled", "refresh-deadline":
 				cancel()
 			}
 			select {
@@ -196,20 +221,120 @@ func TestExecuteHTTPStalledLedger(t *testing.T) {
 						out.Result != "success" || out.Attempts != 1 || calls.Load() != wantCalls {
 						t.Fatalf("recovered t8454 = %d %s, upstream calls=%d", result.Code, result.Body, calls.Load())
 					}
-				case "deadline":
+				case "deadline", "refresh-deadline":
 					assertHTTPError(t, result, http.StatusGatewayTimeout, "upstream_timeout", "context deadline exceeded")
-				case "failed":
+				case "failed", "probe-failed":
 					assertHTTPError(t, result, http.StatusServiceUnavailable, "service_unavailable", "ledger is not durable")
 				case "stopped":
 					assertHTTPError(t, result, http.StatusServiceUnavailable, "service_unavailable", "coordinator stopped")
-				case "canceled":
+				case "canceled", "refresh-canceled":
 					assertHTTPError(t, result, http.StatusServiceUnavailable, "service_unavailable", "context canceled")
 				}
+			case <-responseLimit:
+				t.Fatal("queued t8454 did not respond within 500ms")
 			case <-ctx.Done():
 				t.Fatal("queued t8454 did not resolve")
 			}
 			if mode != "recover" && mode != "refresh" && calls.Load() != 0 {
 				t.Fatalf("upstream called during %s: %d", mode, calls.Load())
+			}
+			if refreshInterrupted {
+				key := keyFingerprint(e.appKey)
+				var owner string
+				if err := c.stateOp(func(states map[string]*trState) {
+					owner = poolState(states, key, request.TR).owner
+				}); err != nil || owner != "" {
+					t.Fatalf("interrupted OAuth left the business permit held: owner=%q err=%v", owner, err)
+				}
+				unblock()
+				request.RequestID += "-after-release"
+				result := executeHTTP(t, handler, ctx, request)
+				var out ExecuteResponse
+				if err := json.Unmarshal(result.Body.Bytes(), &out); err != nil || result.Code != http.StatusOK ||
+					out.Result != "success" || calls.Load() != 2 {
+					t.Fatalf("next t8454 = %d %s, upstream calls=%d", result.Code, result.Body, calls.Load())
+				}
+				assertBusinessReleaseOrder(t, c.ledger, request.TR)
+			}
+			if probe {
+				e.mu.Lock()
+				_, cached := e.completed[orderKey(request.Caller, request.RequestID)]
+				e.mu.Unlock()
+				if cached {
+					t.Fatal("durability failure polluted the completed-response cache")
+				}
+				_, err := c.Acquire(ctx, AcquireRequest{Caller: request.Caller, TR: request.TR, Lane: request.Lane})
+				if err == nil || !strings.Contains(err.Error(), "ledger is not durable") {
+					t.Fatalf("non-durable scheduler returned %v for quarantined key", err)
+				}
+			}
+		})
+	}
+}
+
+// The first grant was for the canceled read. Its release must be durable before
+// the next business grant can authorize a send.
+func assertBusinessReleaseOrder(t *testing.T, ledger, tr string) {
+	t.Helper()
+	file, err := os.ReadFile(ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var grants int
+	var released bool
+	for _, line := range bytes.Split(file, []byte("\n")) {
+		var row struct {
+			TR   string `json:"tr"`
+			Kind string `json:"kind"`
+		}
+		if json.Unmarshal(line, &row) != nil || row.TR != tr {
+			continue
+		}
+		switch row.Kind {
+		case "grant":
+			grants++
+			if grants == 2 {
+				if !released {
+					t.Fatal("next grant preceded the canceled permit's durable rate_state")
+				}
+				return
+			}
+		case "rate_state":
+			released = grants == 1
+		}
+	}
+	t.Fatalf("expected two durable business grants, found %d", grants)
+}
+
+func TestExecuteHTTPCredentialUnavailable(t *testing.T) {
+	for _, status := range []int{0, http.StatusUnauthorized, http.StatusForbidden} {
+		name := http.StatusText(status)
+		if status == 0 {
+			name = "missing key"
+		}
+		t.Run(name, func(t *testing.T) {
+			e, calls := testEgress(t, func(w http.ResponseWriter, r *http.Request) {
+				if status == 0 || r.URL.Path != "/oauth2/token" {
+					t.Errorf("unexpected upstream request: %s", r.URL.Path)
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				w.WriteHeader(status)
+			})
+			wantCalls := int64(1)
+			if status == 0 {
+				// Set an empty fixture pool before any request, on the scheduler.
+				pool := newProdCredentialState("", "")
+				e.coordinator.setPool(pool)
+				e.pool = pool
+				wantCalls = 0
+			}
+			result := executeHTTP(t, coordinatorHandler(e.coordinator, e), context.Background(), readHTTPFixture())
+			var out ExecuteResponse
+			if err := json.Unmarshal(result.Body.Bytes(), &out); err != nil || result.Code != http.StatusOK ||
+				out.Result != "credential_unavailable" || !out.AllEligibleUnavailable || out.Attempts != 0 ||
+				calls.Load() != wantCalls {
+				t.Fatalf("credential response = %d %s, upstream calls=%d", result.Code, result.Body, calls.Load())
 			}
 		})
 	}

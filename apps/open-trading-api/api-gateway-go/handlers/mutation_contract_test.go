@@ -105,8 +105,10 @@ func TestF7BrokerOutcomes(t *testing.T) {
 			if res.StatusCode != tc.status || got["error_code"] != tc.code || got["retryable"] != false {
 				t.Fatalf("status=%d payload=%v", res.StatusCode, got)
 			}
-			if _, coordinatorHTTPError := tc.err.(*brokerauth.HTTPError); coordinatorHTTPError && got["sent"] != nil {
-				t.Fatalf("coordinator error claimed known send status: %v", got)
+			if _, coordinatorHTTPError := tc.err.(*brokerauth.HTTPError); coordinatorHTTPError {
+				if sent, exists := got["sent"]; !exists || sent != nil {
+					t.Fatalf("coordinator error must report an explicit null send status: %v", got)
+				}
 			}
 			if tc.message != "" && got["message"] != tc.message {
 				t.Fatalf("lost reason: %v", got)
