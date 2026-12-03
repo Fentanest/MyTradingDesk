@@ -73,7 +73,9 @@ func TestExecuteHTTPStalledLedger(t *testing.T) {
 			handler := coordinatorHandler(c, e)
 			ctx, done := context.WithTimeout(context.Background(), testWaitLimit(t))
 			defer done()
+			stallReady := make(chan struct{})
 			stall := func() {
+				defer close(stallReady)
 				job, err := c.queueLedger(map[string]any{"kind": "fixture_stall"}, nil)
 				if err != nil {
 					t.Error(err)
@@ -143,6 +145,15 @@ func TestExecuteHTTPStalledLedger(t *testing.T) {
 			request := readHTTPFixture()
 			ended := make(chan *httptest.ResponseRecorder, 1)
 			go func() { ended <- executeHTTP(t, handler, readCtx, request) }()
+			// The refresh case has an earlier business grant. Observe the
+			// OAuth queue only after the fixture has stalled the next write.
+			select {
+			case <-stallReady:
+			case early := <-ended:
+				t.Fatalf("t8454 returned before the ledger stall: %d %s", early.Code, early.Body)
+			case <-ctx.Done():
+				t.Fatal("ledger stall was not armed")
+			}
 			ticker := time.NewTicker(time.Millisecond)
 			defer ticker.Stop()
 		waiting:
