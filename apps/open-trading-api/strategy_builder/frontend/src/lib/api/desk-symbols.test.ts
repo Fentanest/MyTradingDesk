@@ -7,19 +7,19 @@ import { searchDeskSymbols, mergeSearchResults } from './desk-symbols';
 // One counterexample per adapter: nonempty partial followed by a failed refresh.
 for (const market of ['kr', 'us'] as const) test(`${market} nonempty partial is published, retried once and retained on failure`, async () => {
   const original = globalThis.fetch;
-  let calls = 0;
+  const paths: string[] = [];
   const shown: string[][] = [];
   globalThis.fetch = async input => {
-    calls++;
-    assert.match(String(input), market === 'kr' ? /\/symbols\/search\?/ : /\/symbols\/overseas\/search\?/);
-    if (calls === 2) throw new Error('refresh offline');
+    const url = new URL(String(input));
+    paths.push(`${url.pathname}?market=${url.searchParams.get('market')}`);
+    if (paths.length === 2) throw new Error('refresh offline');
     return new Response(JSON.stringify({ partial: true, items: [market === 'kr'
       ? { code: '000660', name: 'SK하이닉스', exchange: 'kospi' }
       : { symbol: 'IBM', name: 'IBM', exchange: 'NYS' }] }), { headers: { 'content-type': 'application/json' } });
   };
   try {
     const result = await searchDeskSymbols(market, 'test', 8, { onResult: r => shown.push(r.items.map(i => i.code)) });
-    assert.equal(calls, 2);
+    assert.deepEqual(paths, Array(2).fill(`/api/symbols/search?market=${market === 'us' ? 'us' : null}`));
     assert.equal(result.partial, true);
     assert.deepEqual(shown, [[market === 'kr' ? '000660' : 'IBM']]);
     assert.equal(result.items[0].exchange, market === 'kr' ? 'kospi' : 'NYS');
