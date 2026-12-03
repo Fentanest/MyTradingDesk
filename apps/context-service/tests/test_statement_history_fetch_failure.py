@@ -124,7 +124,8 @@ def test_periodic_lookup_failure_is_not_no_report_and_not_cached(monkeypatch):
         calls["n"] += 1
         if calls["n"] == 1:
             raise kr_official.OpenDartRequestError("ReadTimeout")
-        return {"status": "000", "list": [{"report_nm": "반기보고서 (2026.06)", "rcept_dt": "20260814", "rcept_no": "1"}]}
+        return {"status": "000", "page_no": 1, "total_page": 1, "total_count": 1,
+                "list": [{"report_nm": "반기보고서 (2026.06)", "rcept_dt": "20260814", "rcept_no": "1"}]}
 
     monkeypatch.setattr(kr_official, "_request_json", _flaky)
     kr_official._find_latest_periodic_report_cached_raw.cache_clear()
