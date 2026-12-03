@@ -4,7 +4,8 @@ import pandas as pd
 import pytest
 import requests
 
-from service.providers.adapters import kr_official, statement_history as history
+from service.providers.adapters import kr_official
+from service.providers.adapters import statement_history as history
 from service.providers.adapters import statement_history_kr_dart as dart
 from service.providers.adapters import statement_history_us_sec as sec
 
@@ -12,6 +13,7 @@ _REQUEST_DART_JSON = kr_official._request_json
 TODAY = "2026-12-03"
 ORIGINAL = {"report_nm": "분기보고서 (2024.09)", "rcept_dt": "20241114", "rcept_no": "first"}
 CORRECTION = {"report_nm": "[기재정정]분기보고서 (2024.09)", "rcept_dt": "20250510", "rcept_no": "fix"}
+PRIOR_ANNUAL = {"report_nm": "사업보고서 (2023.12)", "rcept_dt": "20240320", "rcept_no": "prior"}
 LATE_ANNUAL = {"report_nm": "사업보고서 (2025.12)", "rcept_dt": "20260320", "rcept_no": "late"}
 
 
@@ -39,7 +41,7 @@ def _clock_and_yahoo(monkeypatch):
     return calls
 
 
-def _dart(monkeypatch, reports, rows, *, broken_page=False, annual=False):
+def _dart(monkeypatch, reports, rows, *, page_error=None, report_key=("2024", "11014"), statement_payload=None):
     monkeypatch.setattr(kr_official, "_api_key", lambda: "dummy")
     monkeypatch.setattr(dart, "_api_key", lambda: "dummy")
     resolve = lambda _: {"corp_code": "fixture"}
@@ -51,14 +53,17 @@ def _dart(monkeypatch, reports, rows, *, broken_page=False, annual=False):
         if endpoint == "list.json":
             assert (params["last_reprt_at"], params["pblntf_ty"]) == ("N", "A")
             page = params["page_no"]
-            if page == 2 and broken_page:
+            if page == 1 and page_error == "missing_pagination":
+                return {"status": "000", "list": reports[:1]}
+            if page == 2 and page_error == "connection":
+                raise requests.ConnectionError()
+            if page == 2 and page_error == "no_data":
                 return {"status": "013", "list": None}
             return {"status": "000", "page_no": page, "total_page": len(reports),
                     "total_count": len(reports), "list": [reports[page - 1]]}
         assert endpoint == "fnlttSinglAcntAll.json"
-        expected = ("2025", "11011") if annual else ("2024", "11014")
-        if (params["bsns_year"], params["reprt_code"]) == expected:
-            return {"status": "000", "list": rows}
+        if (params["bsns_year"], params["reprt_code"]) == report_key:
+            return statement_payload if statement_payload is not None else {"status": "000", "list": rows}
         return {"status": "013"}
 
     monkeypatch.setattr(kr_official, "_request_json", respond)
@@ -67,7 +72,7 @@ def _dart(monkeypatch, reports, rows, *, broken_page=False, annual=False):
 
 
 def _sec(monkeypatch, *facts):
-    monkeypatch.setattr(sec, "_resolve_company_meta", lambda _: {"cik": "1"})
+    monkeypatch.setattr(sec, "_resolve_company_meta", lambda _, **kw: {"cik": "1"})
     monkeypatch.setattr(sec, "_finnhub_get", lambda *_: {})
     payload = {"facts": {"us-gaap": {
         "Revenues": {"units": {"USD": list(facts)}},
@@ -84,7 +89,7 @@ def test_report_ending_before_cutoff_but_first_filed_after_is_excluded(monkeypat
     yahoo = _clock_and_yahoo(monkeypatch)
     if market == "kr":
         ticker = "005930.KS"
-        _dart(monkeypatch, [LATE_ANNUAL], [_row("late")], annual=True)
+        _dart(monkeypatch, [LATE_ANNUAL], [_row("late")], report_key=("2025", "11011"))
         assert kr_official.get_financial_statement_details_dart(ticker, "2026-01-15").startswith("<no OpenDART")
     else:
         ticker = "TEST"
@@ -103,7 +108,7 @@ def test_period_already_filed_uses_latest_correction_and_live_badge(monkeypatch,
     yahoo = _clock_and_yahoo(monkeypatch)
     if market == "kr":
         ticker, group_id = "005930.KS", "balance_quarterly"
-        _dart(monkeypatch, [CORRECTION, ORIGINAL], [_row("fix")])
+        _dart(monkeypatch, [CORRECTION, ORIGINAL, PRIOR_ANNUAL], [_row("fix")])
         past_details = kr_official.get_financial_statement_details_dart(ticker, "2025-01-15")
         assert "자산총계 = 9000000 KRW" in past_details and "- Values receipt no: fix" in past_details
         assert "정정 공시 반영" in kr_official.get_financial_statement_details_dart(ticker, TODAY)
@@ -130,10 +135,11 @@ def test_dart_corruption_is_blocked_in_both_read_paths(monkeypatch, damage):
         rows += [_row(None)]
     elif damage == "mixed_receipts":
         rows += [_row("first")]
-    _dart(monkeypatch, [CORRECTION, ORIGINAL], rows, broken_page=damage == "broken_page")
+    page_error = "no_data" if damage == "broken_page" else None
+    _dart(monkeypatch, [CORRECTION, ORIGINAL, PRIOR_ANNUAL], rows, page_error=page_error)
     groups = _history(ticker, "kr", "2025-01-15")
     assert [group["status"] for group in groups] == ["failed"]
-    assert groups[0]["reason"] == ("fetch_failure" if damage == "broken_page" else "unconfirmed")
+    assert groups[0]["reason"] == ("incomplete_filing_list" if damage == "broken_page" else "unconfirmed")
     rendered = kr_official.get_financial_statement_details_dart(ticker, "2025-01-15")
     assert rendered.startswith("<OpenDART financial statements")
     assert "9000000" not in rendered
@@ -155,7 +161,7 @@ def test_yahoo_requires_live_official_outage(monkeypatch, market, ticker, failur
         response.raise_for_status()
 
     if market == "kr":
-        _dart(monkeypatch, [LATE_ANNUAL], [_row("late")], annual=True)
+        _dart(monkeypatch, [LATE_ANNUAL], [_row("late")], report_key=("2025", "11011"))
         monkeypatch.setattr(kr_official, "_request_json", _REQUEST_DART_JSON)
         monkeypatch.setattr(kr_official.requests, "get", fail)
     else:
@@ -192,4 +198,65 @@ def test_sec_annual_amendments_use_period_eligibility_across_metrics(monkeypatch
     monkeypatch.setattr(sec, "_request_companyfacts", payload)
     income = next(group for group in _history("TEST", "us", "2025-03-10") if group["id"] == "income_annual")
     assert income["rows"][0]["values"] == [9.0]
+    assert yahoo == []
+
+
+@pytest.mark.parametrize("page_error", ["missing_pagination", "connection"])
+def test_incomplete_dart_list_stays_a_failure_even_live(monkeypatch, page_error):
+    yahoo = _clock_and_yahoo(monkeypatch)
+    ticker = "005930.KS"
+    _dart(monkeypatch, [ORIGINAL, CORRECTION], [_row("first")], page_error=page_error)
+    for cutoff in ("2025-01-15", TODAY):
+        groups = _history(ticker, "kr", cutoff)
+        assert [group["reason"] for group in groups] == ["incomplete_filing_list"]
+        details = kr_official.get_financial_statement_details_dart(ticker, cutoff)
+        assert "OpenDartIncompleteReportList" in details
+    assert yahoo == []
+
+
+@pytest.mark.parametrize("stale_receipt", ["first", "intermediate"])
+def test_confirmed_dart_correction_disallows_stale_statement_receipts(monkeypatch, stale_receipt):
+    yahoo = _clock_and_yahoo(monkeypatch)
+    middle = {**CORRECTION, "rcept_dt": "20250401", "rcept_no": "intermediate"}
+    ticker = "005930.KS"
+    _dart(monkeypatch, [ORIGINAL, middle, CORRECTION, PRIOR_ANNUAL], [_row(stale_receipt)])
+    for cutoff in ("2025-01-15", TODAY):
+        assert [group["reason"] for group in _history(ticker, "kr", cutoff)] == ["unconfirmed"]
+        details = kr_official.get_financial_statement_details_dart(ticker, cutoff)
+        assert details.startswith("<OpenDART financial statements unconfirmed")
+    assert yahoo == []
+
+
+@pytest.mark.parametrize("code,include_annual", [("11013", True), ("11014", False), ("11014", True)])
+def test_dart_binds_march_year_end_quarter_to_list_dates_without_context(monkeypatch, code, include_annual):
+    yahoo = _clock_and_yahoo(monkeypatch)
+    quarter = {**ORIGINAL, "report_nm": "분기보고서 (2024.12)", "rcept_dt": "20250210"}
+    year_end = {**LATE_ANNUAL, "report_nm": "사업보고서 (2025.03)", "rcept_dt": "20250630"}
+    reports = [quarter, year_end] if include_annual else [quarter]
+    _dart(monkeypatch, reports, [_row("first")], report_key=("2024", code))
+    groups = _history("005930.KS", "kr", "2025-02-11")
+    if code == "11014" and include_annual:
+        balance = next(group for group in groups if group["id"] == "balance_quarterly")
+        assert balance["periods"] == ["사업연도 2024 Q3"]
+        assert any(row["values"] == [9] for row in balance["rows"])
+    else:
+        assert [group["reason"] for group in groups] == ["unconfirmed"]
+    assert yahoo == []
+
+
+@pytest.mark.parametrize("payload", [
+    {"status": "013"}, {"status": "000"}, {"status": "000", "list": {"rcept_no": "late"}},
+])
+def test_dart_statement_payload_distinguishes_no_data_from_damage(monkeypatch, payload):
+    yahoo = _clock_and_yahoo(monkeypatch)
+    ticker = "005930.KS"
+    _dart(monkeypatch, [LATE_ANNUAL], [], report_key=("2025", "11011"), statement_payload=payload)
+    groups = _history(ticker, "kr", TODAY)
+    details = kr_official.get_financial_statement_details_dart(ticker, TODAY)
+    if payload["status"] == "013":
+        assert groups == []
+        assert details.startswith("<no OpenDART financial statement rows")
+    else:
+        assert [group["reason"] for group in groups] == ["fetch_failure"]
+        assert details.startswith("<OpenDART financial statements unavailable")
     assert yahoo == []

@@ -10,7 +10,7 @@ import yfinance as yf
 from ._clock import et_now, kst_now
 from .common_yfinance import yf_retry
 from .disclosure_ratios import calculate_disclosure_ratios
-from .kr_official import is_source_outage
+from .kr_official import OpenDartIncompleteReportList, is_source_outage
 from .statement_history_kr_dart import get_kr_dart_dataframes
 from .statement_history_us_sec import get_us_sec_dataframes
 
@@ -893,6 +893,8 @@ def build_statement_history_groups(
     except Exception as exc:
         fetch_failed = True
         source_down = is_source_outage(exc)
+        if isinstance(exc, OpenDartIncompleteReportList):
+            failure_reason = "incomplete_filing_list"
     if any(item.get("unconfirmed") for item in source_diagnostics.values()):
         failure_reason = "unconfirmed"
     if any(periods for by_kind in kr_failed.values() for periods in by_kind.values()):

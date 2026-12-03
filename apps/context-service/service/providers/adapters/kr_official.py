@@ -57,6 +57,10 @@ class OpenDartUnavailable(OpenDartRequestError):
     """OpenDART 5xx or transport failure."""
 
 
+class OpenDartIncompleteReportList(OpenDartRequestError):
+    """The filing list cannot establish the full revision history."""
+
+
 def is_source_outage(exc: Exception) -> bool:
     if isinstance(exc, requests.HTTPError):
         return exc.response is not None and 500 <= exc.response.status_code < 600
@@ -406,28 +410,37 @@ def _list_periodic_reports(corp_code: str, start: str, end: str) -> list[dict]:
     total = None
     page, pages = 1, 1
     while page <= pages:
-        payload = _request_json("list.json", {**params, "page_no": page}, allow_no_data=True)
+        try:
+            payload = _request_json("list.json", {**params, "page_no": page}, allow_no_data=True)
+        except Exception:
+            if page == 1:
+                raise
+            raise OpenDartIncompleteReportList(f"OpenDART periodic report list failed on page {page}") from None
         if page == 1 and payload.get("status") == "013":
             return []
-        rows = payload.get("list")
-        count = int(payload.get("total_page", 1))
-        page_total = int(payload["total_count"]) if "total_count" in payload else None
+        try:
+            rows = payload["list"]
+            returned_page = int(payload["page_no"])
+            count = int(payload["total_page"])
+            page_total = int(payload["total_count"])
+        except (KeyError, TypeError, ValueError):
+            raise OpenDartIncompleteReportList("OpenDART periodic report list has invalid pagination") from None
         if page == 1:
             total = page_total
         if (
-            not isinstance(rows, list) or not rows or int(payload.get("page_no", page)) != page
+            not isinstance(rows, list) or not rows or returned_page != page
             or count < page or (page > 1 and count != pages) or total != page_total
         ):
-            raise OpenDartRequestError("OpenDART periodic report list is incomplete")
+            raise OpenDartIncompleteReportList("OpenDART periodic report list is incomplete")
         items.extend(rows)
         pages = count
         page += 1
     if (
         any(not isinstance(row, dict) or not row.get("rcept_no") for row in items)
         or len({row["rcept_no"] for row in items}) != len(items)
-        or (total is not None and len(items) != total)
+        or len(items) != total
     ):
-        raise OpenDartRequestError("OpenDART periodic report list has missing or duplicate receipts")
+        raise OpenDartIncompleteReportList("OpenDART periodic report list has missing or duplicate receipts")
 
     periodic = [
         item for item in items
@@ -438,11 +451,31 @@ def _list_periodic_reports(corp_code: str, start: str, end: str) -> list[dict]:
         try:
             filed = item.get("rcept_dt") or ""
             datetime.strptime(filed, "%Y%m%d")
-            if len(filed) != 8 or not item.get("rcept_no") or not _periodic_report_key(item)[1]:
+            datetime.strptime(_periodic_report_key(item)[1], "%Y%m")
+            if len(filed) != 8 or not item.get("rcept_no"):
                 raise ValueError
         except (TypeError, ValueError):
-            raise OpenDartRequestError("OpenDART periodic report has invalid filing metadata") from None
+            raise OpenDartIncompleteReportList("OpenDART periodic report has invalid filing metadata") from None
     return periodic
+
+
+def _latest_statement_correction(reports: list[dict]) -> str | None:
+    # Attachment-only amendments do not supersede the structured financial values.
+    corrections = [
+        item for item in reports
+        if "[기재정정]" in item["report_nm"].split(_periodic_report_key(item)[0], 1)[0]
+    ]
+    latest = max(corrections, key=_periodic_report_sort_key, default=None)
+    return latest["rcept_no"] if latest else None
+
+
+def _statement_rows(payload: dict) -> list[dict]:
+    if payload.get("status") == "013":
+        return []
+    rows = payload.get("list")
+    if not isinstance(rows, list) or not rows:
+        raise OpenDartRequestError("OpenDART financial statement rows are missing or invalid")
+    return rows
 
 
 def _statement_receipt(rows: list[dict]) -> str | None:
@@ -475,6 +508,7 @@ def _find_latest_periodic_report_cached_raw(ticker: str, curr_date: str | None =
     key = _periodic_report_key(chosen)
     history = [item for item in periodic if _periodic_report_key(item) == key]
     chosen["period_rcept_nos"] = [item["rcept_no"] for item in history]
+    chosen["latest_statement_correction"] = _latest_statement_correction(history)
     chosen["corrected_rcept_nos"] = [
         item["rcept_no"] for item in history if "정정" in item["report_nm"].split(key[0], 1)[0]
     ]
@@ -517,8 +551,11 @@ def _find_latest_periodic_report_cached(ticker: str, curr_date: str | None = Non
                 inflight.set()
 
 
-def _find_latest_periodic_report(ticker: str, curr_date: str | None = None) -> dict | None:
-    report = _find_latest_periodic_report_cached(ticker, curr_date)
+def _find_latest_periodic_report(
+    ticker: str, curr_date: str | None = None, *, fresh: bool = False
+) -> dict | None:
+    lookup = _find_latest_periodic_report_cached_raw.__wrapped__ if fresh else _find_latest_periodic_report_cached
+    report = lookup(ticker, curr_date)
     return dict(report) if report else None
 
 
@@ -654,7 +691,7 @@ def get_financial_statement_details_dart(
         return "<OpenDART financial statements unavailable: OPENDART_API_KEY not set>"
 
     try:
-        report = _find_latest_periodic_report(ticker, curr_date)
+        report = _find_latest_periodic_report(ticker, curr_date, fresh=True)
     except Exception as exc:
         return f"<OpenDART financial statements unavailable: {type(exc).__name__}>"
     if not report:
@@ -680,27 +717,22 @@ def get_financial_statement_details_dart(
             },
             allow_no_data=True,
         )
+        rows = _statement_rows(payload)
     except Exception as exc:
         logger.warning("OpenDART financial statements failed for %s: %s", ticker, exc)
         return f"<OpenDART financial statements unavailable: {type(exc).__name__}>"
 
-    rows = payload.get("list") or []
     if not rows:
         return f"<no OpenDART financial statement rows found for {ticker}>"
 
     selected_no = report.get("rcept_no")
     values_no = _statement_receipt(rows)
     confirmed = report.get("period_rcept_nos") or [selected_no]
-    if values_no and values_no not in confirmed and "corrected_rcept_nos" in report:
-        # A newly corrected receipt can arrive after the cached list was read.
-        try:
-            updated = _find_latest_periodic_report_cached_raw.__wrapped__(ticker, curr_date)
-        except Exception:
-            updated = None
-        if updated and _periodic_report_key(updated) == _periodic_report_key(report):
-            confirmed = updated["period_rcept_nos"]
-            report["corrected_rcept_nos"] = updated["corrected_rcept_nos"]
-    if not selected_no or not values_no or values_no not in confirmed:
+    latest_correction = report.get("latest_statement_correction")
+    if (
+        not selected_no or not values_no or values_no not in confirmed
+        or (latest_correction and values_no != latest_correction)
+    ):
         return f"<OpenDART financial statements unconfirmed for {ticker}: receipt mismatch for {report_name}>"
     values_no_line = f"- Values receipt no: {values_no}" if values_no != selected_no else ""
     live = curr_date is None or curr_date == kst_naive_now().date().isoformat()
