@@ -1076,7 +1076,7 @@ func (e *Egress) Execute(ctx context.Context, req ExecuteRequest) (ExecuteRespon
 		response, err := e.executeOwned(ctx, req, contract, fingerprint)
 		e.mu.Lock()
 		delete(e.inflight, key)
-		if err == nil || (contract.Order && response.OutcomeUnknown) {
+		if err == nil {
 			e.completed[key] = dedupeEntry{fingerprint: fingerprint, fingerprintKnown: true, response: response}
 			if len(e.completed) > 10_000 {
 				for oldKey, oldEntry := range e.completed {
@@ -1186,7 +1186,7 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 				if journalErr := e.orderJournal.appendTerminal(req, fingerprint, out); journalErr != nil {
 					out.Error = "order transport ledger and terminal dedupe journal failed before broker send; reconcile before a new request ID"
 				}
-				return out, executeUnavailable{errors.New(out.Error)}
+				return out, nil
 			}
 			return ExecuteResponse{}, executeUnavailable{err}
 		}

@@ -599,9 +599,10 @@ func TestOrderLedgerFailureBeforeBrokerSendStaysDeduplicatedAcrossRestart(t *tes
 	egress.mu.Unlock()
 	req := executeFixture("CSPAT00601", "execution/account-critical", map[string]any{"CSPAT00601InBlock1": map[string]any{"OrdQty": 1}})
 	req.RequestID = "ledger-failed-before-send"
-	response := executeHTTP(t, coordinatorHandler(egress.coordinator, egress), context.Background(), req)
-	assertHTTPError(t, response, http.StatusServiceUnavailable, "service_unavailable", "order transport ledger failed before broker send")
-	first := egress.completed[orderKey(req.Caller, req.RequestID)].response
+	first, err := egress.Execute(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if requests.Load() != 0 || first.Result != "outcome_unknown" || !first.OutcomeUnknown || first.Retryable {
 		t.Fatalf("unsafe pre-send ledger result: %+v requests=%d", first, requests.Load())
 	}
