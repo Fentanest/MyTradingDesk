@@ -1299,7 +1299,7 @@ def mark_sec_recovery_diagnostic_completed(
     return True
 
 
-def _ensure_company_ticker_map(force_refresh: bool = False, *, raise_on_failure: bool = False) -> Dict[str, Dict[str, Any]]:
+def _ensure_company_ticker_map(force_refresh: bool = False, *, raise_on_failure: bool = False) -> dict[str, dict[str, Any]]:
     with _SEC_TICKER_MAP_LOCK:
         path = _cache_path()
         cached = _load_cached_company_tickers()
@@ -1330,7 +1330,7 @@ def _ensure_company_ticker_map(force_refresh: bool = False, *, raise_on_failure:
         return mapping
 
 
-def _resolve_company_meta(ticker: str, *, raise_on_failure: bool = False) -> Optional[Dict[str, Any]]:
+def _resolve_company_meta(ticker: str, *, raise_on_failure: bool = False) -> dict[str, Any] | None:
     mapping = _ensure_company_ticker_map(raise_on_failure=True) if raise_on_failure else _ensure_company_ticker_map()
     return mapping.get(_normalize_us_ticker(ticker))
 
