@@ -34,6 +34,7 @@ type mcalManifest struct {
 	Scopes []mcalScope `json:"scopes"`
 }
 type mcalScope struct {
+	Basis              string  `json:"basis,omitempty"`
 	Venue              string  `json:"venue"`
 	Year               int     `json:"year"`
 	Included           bool    `json:"included"`
@@ -60,6 +61,7 @@ type mcalRow struct {
 	Venue    string        `json:"venue"`
 	Status   string        `json:"status"`
 	Sessions []mcalSession `json:"sessions"`
+	Notes    []string      `json:"notes,omitempty"`
 	Special  *string       `json:"special"`
 	Reason   *string       `json:"reason"`
 	hash     string        // 원본 행 바이트의 sha256
