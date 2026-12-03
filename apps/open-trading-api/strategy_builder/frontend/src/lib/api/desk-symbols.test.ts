@@ -53,3 +53,14 @@ test('us search keeps an NYSE listing (KO) from the single market=us route', asy
     assert.deepEqual(result.items.map(i => [i.code, i.exchange]), [['KO', 'NYS']]);
   } finally { globalThis.fetch = original; }
 });
+
+test('us search with only an unconfirmed-venue row is partial with a warning, not "no result"', async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ items: [{ symbol: 'NET', name: '클라우드플레어', exchange: '' }] }), { headers: { 'content-type': 'application/json' } });
+  try {
+    const result = await searchDeskSymbols('us', '클라우드플레어', 8);
+    assert.equal(result.items.length, 0);
+    assert.equal(result.partial, true);
+    assert.ok(result.warning && result.warning.includes('NET'));
+  } finally { globalThis.fetch = original; }
+});

@@ -57,6 +57,7 @@ export async function searchDeskSymbols(
       const { items = [], partial, warning, stale, master_fetched_at } =
         await apiGet<OverseasSearchResponse>(`/api/symbols/search?${params}`);
       const entries = new Map<string, OverseasWatchlistEntry>();
+      const unconfirmed: string[] = [];
       for (const item of items) {
         const symbol = item.symbol ?? item.code ?? '';
         if (!symbol.trim()) continue;
@@ -67,12 +68,18 @@ export async function searchDeskSymbols(
           sector: item.sector || item.industry,
         });
         if (entry) entries.set(entry.symbol, entry);
+        else unconfirmed.push(symbol.trim().toUpperCase());
       }
       const lowerKeyword = keyword.toLowerCase();
       const ranked = [...entries.values()].sort((left, right) =>
         rankOverseasEntry(left, lowerKeyword) - rankOverseasEntry(right, lowerKeyword) ||
         left.symbol.localeCompare(right.symbol, 'en'));
-      return { partial: partial === true, warning, stale: stale === true, master_fetched_at,
+      // Listings whose venue LS has not confirmed cannot be shown; that is not "no result".
+      const hidden = unconfirmed.length > 0;
+      const hiddenWarning = hidden
+        ? `거래소 미확인 종목(${unconfirmed.slice(0, 3).join(', ')}${unconfirmed.length > 3 ? ' 등' : ''} ${unconfirmed.length}건) — 티커로 검색해 주세요`
+        : undefined;
+      return { partial: partial === true || hidden, warning: warning || hiddenWarning, stale: stale === true, master_fetched_at,
         items: ranked.slice(0, limit).map(entry => ({
           market: 'us' as const, entry, code: entry.symbol, name: entry.name,
           exchange: entry.exchange, exchange_name: entry.exchange,
