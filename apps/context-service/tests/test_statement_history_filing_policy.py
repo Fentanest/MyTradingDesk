@@ -382,3 +382,44 @@ def test_sec_first_filing_can_be_proven_by_an_undisplayed_fact(monkeypatch, orig
     else:
         assert [group["reason"] for group in groups] == ["not_yet_filed"]
     assert yahoo == []
+
+
+# 10-K cover-page dei facts are instants at non-fiscal-year-end dates.
+def _sec_payload_with_public_float(monkeypatch):
+    monkeypatch.setattr(sec, "_resolve_company_meta", lambda _, **kw: {"cik": "1"})
+    monkeypatch.setattr(sec, "_finnhub_get", lambda *_: {})
+    def dur(start, end, filed, form, accn, val):
+        return {"start": start, "end": end, "filed": filed, "form": form, "accn": accn, "val": val}
+    def inst(end, filed, form, accn, val):
+        return {"end": end, "filed": filed, "form": form, "accn": accn, "val": val}
+    payload = {"facts": {
+        "dei": {"EntityPublicFloat": {"units": {"USD": [
+            inst("2023-06-30", "2024-02-20", "10-K", "K23", 5_000_000_000)]}}},
+        "us-gaap": {
+            "Revenues": {"units": {"USD": [
+                dur("2022-01-01", "2022-12-31", "2023-02-20", "10-K", "K22", 900),
+                dur("2023-01-01", "2023-12-31", "2024-02-20", "10-K", "K23", 1000)]}},
+            "StockholdersEquity": {"units": {"USD": [
+                inst("2022-12-31", "2023-02-20", "10-K", "K22", 400),
+                inst("2023-06-30", "2023-08-05", "10-Q", "Q223", 450),
+                inst("2023-12-31", "2024-02-20", "10-K", "K23", 500),
+                inst("2023-06-30", "2024-08-05", "10-Q", "Q224", 450),
+            ]}},
+        },
+    }}
+    monkeypatch.setattr(sec, "_request_companyfacts", lambda _: payload)
+
+
+@pytest.mark.parametrize("cutoff", ["2023-09-01", "2024-09-01"])
+def test_sec_cover_page_instant_does_not_create_annual_period(monkeypatch, cutoff):
+    yahoo = _clock_and_yahoo(monkeypatch)
+    _sec_payload_with_public_float(monkeypatch)
+    groups = _history("TEST", "us", cutoff)
+    annual, _ = sec.get_us_sec_dataframes("TEST", cutoff)
+    assert "not_yet_filed" not in [g.get("reason") for g in groups]
+    periods = {g["id"]: g.get("periods") for g in groups}
+    assert "2023-06-30" not in str(periods)
+    assert yahoo == []
+    if cutoff == "2024-09-01":
+        assert periods["balance_annual"] == ["2022", "2023"]
+        assert any(g["id"] == "growth_annual" for g in groups)

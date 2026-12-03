@@ -165,8 +165,10 @@ def _filing_rank(fact: dict) -> tuple[str, bool, str]:
 def _first_filed_dates(companyfacts: dict[str, Any], granularity: str) -> dict[str, str]:
     first_filed: dict[str, str] = {}
     annual = granularity == "annual"
-    for taxonomy in (companyfacts.get("facts") or {}).values():
-        if not isinstance(taxonomy, dict):
+    for taxonomy_name, taxonomy in (companyfacts.get("facts") or {}).items():
+        # Cover-page dei facts (EntityPublicFloat, shares outstanding) are instants at
+        # non-fiscal dates; they are not evidence of a period's first filing.
+        if taxonomy_name == "dei" or not isinstance(taxonomy, dict):
             continue
         for concept in taxonomy.values():
             units = concept.get("units") if isinstance(concept, dict) else None
