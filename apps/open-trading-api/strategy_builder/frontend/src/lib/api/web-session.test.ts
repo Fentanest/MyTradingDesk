@@ -8,12 +8,16 @@ import { apiGet, apiPost } from "./client";
 import {
   checkWebSession,
   endWebSession,
+  getWebSessionLoginNavigation,
   getWebSessionView,
+  isWebSessionUnsentAbort,
+  leaveWebSessionWhileWaiting,
   logoutWebSession,
   registerWebSessionCache,
   reportWebSessionSuspect,
   settleWebSessionMutations,
   startWebSession,
+  startWebSessionLoginNavigation,
 } from "./web-session";
 import { collectOfficialCalendarNow } from "./system-status";
 import { lockOrderResult, readOrderResultLock } from "../../components/markets/shared/desk/order-result-lock";
@@ -149,7 +153,12 @@ test("AUTH-04-F1 R3 챌린지를 받는 동안 세션이 바뀌면 실행 단계
   // Session ends, then another tab logs in again: this tab is authenticated with a new cookie.
   endWebSession("logout");
   // Any not-yet-sent write is refused while this tab knows the session ended.
-  await assert.rejects(apiPost("/api/after-end", {}), { name: "AbortError" });
+  await assert.rejects(apiPost("/api/after-end", {}), (error: DOMException) => {
+    assert.equal(error.name, "AbortError");
+    assert.equal(isWebSessionUnsentAbort(error), true);
+    assert.equal(isWebSessionUnsentAbort(new DOMException(error.message, error.name)), false);
+    return true;
+  });
   assert.equal(afterEndSent, false);
   await checkWebSession();
   assert.equal(getWebSessionView().state, "authenticated");
@@ -193,4 +202,38 @@ test("AUTH-04-F2 세션 종료 뒤 미장 구독 목록 캐시를 다시 쓰지 
   // The old list is gone; in the ended session no new read is sent either (F3).
   await assert.rejects(loadUsWatchlist(), { name: "AbortError" });
   assert.equal(calls, 1);
+});
+
+test("W#35 무응답 변경 요청에는 안내만 표시하고 명시적 이동은 한 번만 한다", async (t) => {
+  const response = deferred();
+  let sends = 0;
+  t.mock.method(globalThis, "fetch", async (input: string, init?: RequestInit) => {
+    if (input === "/auth/status") return Response.json({ configured: true, authenticated: true });
+    assert.ok(input.endsWith("/api/fixture-write"));
+    assert.equal(init?.method, "POST");
+    sends += 1;
+    await response.promise;
+    return Response.json({});
+  });
+  await checkWebSession();
+  const pending = apiPost("/api/fixture-write", {});
+  endWebSession("expired");
+
+  let navigations = 0;
+  startWebSessionLoginNavigation(() => { navigations += 1; }, 0);
+  assert.equal(getWebSessionLoginNavigation(), "waiting");
+  leaveWebSessionWhileWaiting();
+  await new Promise<void>(resolve => setTimeout(resolve, 0));
+  assert.equal(getWebSessionLoginNavigation(), "stalled");
+  assert.equal(navigations, 0);
+  assert.equal(getWebSessionView().state, "ended");
+
+  leaveWebSessionWhileWaiting();
+  assert.equal(getWebSessionLoginNavigation(), "leaving");
+  assert.equal(navigations, 1);
+  response.release();
+  await pending;
+  await new Promise<void>(resolve => setTimeout(resolve, 0));
+  assert.equal(navigations, 1);
+  assert.equal(sends, 1);
 });

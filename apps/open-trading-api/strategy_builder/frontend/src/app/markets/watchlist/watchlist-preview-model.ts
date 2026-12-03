@@ -38,6 +38,7 @@ import {
   syncOverseasTrendWatchlist,
 } from "@/lib/api/trend-recorder";
 import { searchDeskSymbols } from "@/lib/api/desk-symbols";
+import { getRealtimeKeys } from "@/lib/api/realtime-keys";
 import { ApiError } from "@/lib/api/client";
 import {
   displayDomesticStockCode,
@@ -200,6 +201,19 @@ export function overseasRow(entry: OverseasWatchlistEntry): WatchRow {
   };
 }
 
+/** 수신기 키는 저장·삭제에 쓰는 행 키와 별개다. */
+export function watchlistOverflowKey(
+  row: WatchRow,
+  tab: WatchlistMarketTab,
+  overflow: ReadonlySet<string> | null,
+): string | null {
+  if (!overflow || row.symbolUnconfirmed || row.key.startsWith("hidden:")) return null;
+  const symbol = tab === "domestic" ? displayDomesticStockCode(row.key) : row.code.trim().toUpperCase();
+  if (!symbol) return null;
+  const key = `${tab === "domestic" ? "kr" : "us"}:${symbol}`;
+  return overflow.has(key) ? key : null;
+}
+
 /**
  * 목록 필터 — 실서비스 filterDomesticWatchlist/filterOverseasWatchlist 규칙.
  * 국장은 종목명·6자리 코드, 미장은 종목명·티커·섹터를 본다.
@@ -225,6 +239,9 @@ export interface WatchlistPreviewState {
   setTab: (next: WatchlistMarketTab) => void;
   rows: WatchRow[];
   configured: boolean;
+  overflow: ReadonlySet<string> | null;
+  capacityUnavailable: boolean;
+  refresh: () => void;
   filter: string;
   setFilter: (next: string) => void;
   query: string;
@@ -245,6 +262,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
     load: loadWatchlists,
     retryMs: 20_000,
   });
+  const capacity = useLiveBoard({ load: getRealtimeKeys, intervalMs: 15_000, retryMs: 15_000 });
 
   const [tab, setTab] = useState<WatchlistMarketTab>("domestic");
   const [filter, setFilter] = useState("");
@@ -366,6 +384,7 @@ export function useWatchlistPreview(): WatchlistPreviewState {
       setNotice({ tone: "ok", text: successText });
       // 저장 후 목록 재조회 — 서버가 정규화·정렬한 결과로 화면을 맞춘다.
       await board.refresh();
+      void capacity.refresh();
     } catch (error) {
       setNotice({ tone: "error", text: `저장 실패 — ${watchlistErrorText(error)}` });
     } finally {
@@ -443,6 +462,12 @@ export function useWatchlistPreview(): WatchlistPreviewState {
     setTab: changeTab,
     rows,
     configured,
+    overflow: capacity.ok ? new Set(capacity.data?.overflow ?? []) : null,
+    capacityUnavailable: !capacity.ok && capacity.error !== null,
+    refresh: () => {
+      void board.refresh();
+      void capacity.refresh();
+    },
     filter,
     setFilter,
     query,

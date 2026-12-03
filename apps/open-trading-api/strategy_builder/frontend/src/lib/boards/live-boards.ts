@@ -50,7 +50,7 @@ export function useLiveBoard<T>({
   load: () => Promise<T>;
   /** 조회 파라미터 직렬화 — 바뀌면 즉시 재조회. 이전 key 의 데이터는 내보내지 않는다. */
   key?: string;
-  /** 성공 후 다음 조회까지 ms. null 이면 폴링 없음. 함수면 최신 응답 기준으로 결정(예: NPS building 20s). */
+  /** 성공 후 다음 조회까지 ms. null 이면 폴링 없음. 함수면 최신 응답 기준으로 결정. */
   intervalMs?: number | null | ((latest: T) => number | null);
   /** 실패 후 재시도까지 ms. null 이면 재시도 없음. */
   retryMs?: number | null;
