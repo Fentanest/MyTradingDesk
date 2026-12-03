@@ -423,3 +423,22 @@ def test_sec_cover_page_instant_does_not_create_annual_period(monkeypatch, cutof
     if cutoff == "2024-09-01":
         assert periods["balance_annual"] == ["2022", "2023"]
         assert any(g["id"] == "growth_annual" for g in groups)
+
+
+# Regression: undimensioned us-gaap instant at a quarter-end date inside a 10-K
+# (e.g. single acquisition closing on 2023-06-30), no dei facts.
+@pytest.mark.parametrize("cutoff", ["2023-09-01", "2024-09-01"])
+def test_sec_usgaap_event_instant_does_not_create_annual_period(monkeypatch, cutoff):
+    _clock_and_yahoo(monkeypatch)
+    _sec_payload_with_public_float(monkeypatch)
+    payload = sec._request_companyfacts("1")
+    payload["facts"].pop("dei")
+    payload["facts"]["us-gaap"]["BusinessCombinationRecognizedIdentifiableAssetsAcquiredAndLiabilitiesAssumedNet"] = {
+        "units": {"USD": [{"end": "2023-06-30", "filed": "2024-02-20", "form": "10-K", "accn": "K23", "val": 77}]}}
+    groups = _history("TEST", "us", cutoff)
+    periods = {g["id"]: g.get("periods") for g in groups}
+    assert "not_yet_filed" not in [g.get("reason") for g in groups]
+    assert "2023-06-30" not in str(periods)
+    if cutoff == "2024-09-01":
+        assert periods["balance_annual"] == ["2022", "2023"]
+        assert any(g["id"] == "growth_annual" for g in groups)

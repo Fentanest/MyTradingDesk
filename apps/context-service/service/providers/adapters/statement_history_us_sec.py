@@ -162,15 +162,26 @@ def _filing_rank(fact: dict) -> tuple[str, bool, str]:
     return fact["filed"], fact["form"].endswith("/A"), str(fact.get("accn") or "")
 
 
+def _balance_tags() -> frozenset[str]:
+    tags = {tag for group in _ACCOUNT_TAGS["balance"].values() for tag in group}
+    tags.update(tag for key, (kind, _) in _DISCLOSURE_METRICS.items() if kind == "balance" for tag in ACCOUNTS[key][1])
+    return frozenset(tags)
+
+
 def _first_filed_dates(companyfacts: dict[str, Any], granularity: str) -> dict[str, str]:
+    """First-filing evidence per period end.
+
+    Duration facts (annual-length in annual forms) count from any concept; instant facts
+    count only for displayed balance-sheet concepts, so cover-page dei facts or event dates
+    (acquisition closings) can never mint a fake fiscal period end.
+    """
     first_filed: dict[str, str] = {}
     annual = granularity == "annual"
-    for taxonomy_name, taxonomy in (companyfacts.get("facts") or {}).items():
-        # Cover-page dei facts (EntityPublicFloat, shares outstanding) are instants at
-        # non-fiscal dates; they are not evidence of a period's first filing.
-        if taxonomy_name == "dei" or not isinstance(taxonomy, dict):
+    balance = _balance_tags()
+    for taxonomy in (companyfacts.get("facts") or {}).values():
+        if not isinstance(taxonomy, dict):
             continue
-        for concept in taxonomy.values():
+        for tag, concept in taxonomy.items():
             units = concept.get("units") if isinstance(concept, dict) else None
             if not isinstance(units, dict):
                 continue
@@ -179,6 +190,8 @@ def _first_filed_dates(companyfacts: dict[str, Any], granularity: str) -> dict[s
                     continue
                 for fact in _period_facts(rows, None, granularity):
                     if annual and fact["form"].removesuffix("/A") not in _ANNUAL_FORMS:
+                        continue
+                    if fact.get("start") is None and tag not in balance:
                         continue
                     if _fact_value(fact) is not None:
                         end, filed = fact["end"], fact["filed"]
