@@ -451,6 +451,8 @@ export type DeskFlow = {
    * 전 주체 합 ≈ 0 항등식으로 대금 분류 의미 검증 완료).
    */
   marketInvestorUnavailableReason?: string;
+  /** 정상 응답에 시계열 행이 없다. 누적 스냅샷은 별도로 제공될 수 있다. */
+  marketInvestorSeriesEmpty?: boolean;
   marketInvestorToday?: {
     asOf: string;
     rows: { label: string; group: "주체" | "기관 세부" | "기타"; netAmtEok: number | null }[];

@@ -29,6 +29,7 @@ export type WebSessionView =
 const STATUS_PATH = "/auth/status";
 const CHANNEL_NAME = "wts-session";
 const MAX_TIMER_MS = 2_147_000_000;
+const LOGIN_NAVIGATION_NOTICE_MS = 5_000;
 
 const CHECKING: WebSessionView = { state: "checking" };
 
@@ -46,6 +47,10 @@ let detach: (() => void) | null = null;
 let reloadScheduled = false;
 const listeners = new Set<() => void>();
 const mutations = new Set<Promise<unknown>>();
+const unsentAborts = new WeakSet<object>();
+type LoginNavigation = "idle" | "waiting" | "stalled" | "leaving";
+let loginNavigation: LoginNavigation = "idle";
+let completeLoginNavigation: (() => void) | null = null;
 const sessionCaches = new Set<() => void>();
 
 function publish(next: WebSessionView): void {
@@ -75,6 +80,15 @@ export function webSessionGeneration(): number {
 
 export function webSessionEnded(): boolean {
   return view.state === "ended";
+}
+
+export function markWebSessionUnsentAbort(error: DOMException): DOMException {
+  unsentAborts.add(error);
+  return error;
+}
+
+export function isWebSessionUnsentAbort(error: unknown): boolean {
+  return typeof error === "object" && error !== null && unsentAborts.has(error);
 }
 
 /**
@@ -130,6 +144,39 @@ export async function settleWebSessionMutations(): Promise<void> {
     // 호출자의 catch/then(잠금 기록)은 마이크로태스크로 이어진다. 한 번 양보해 끝까지 돌게 한다.
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
   }
+}
+
+export function getWebSessionLoginNavigation(): LoginNavigation {
+  return loginNavigation;
+}
+
+export function getServerWebSessionLoginNavigation(): LoginNavigation {
+  return "idle";
+}
+
+function publishLoginNavigation(next: LoginNavigation): void {
+  loginNavigation = next;
+  listeners.forEach((listener) => listener());
+}
+
+/** 인증 화면이 내려간 뒤에도 결과를 기다린다. 타이머는 수동 이동 안내만 연다. */
+export function startWebSessionLoginNavigation(navigate: () => void, noticeMs = LOGIN_NAVIGATION_NOTICE_MS): void {
+  if (!webSessionEnded() || loginNavigation !== "idle") return;
+  const notice = setTimeout(() => publishLoginNavigation("stalled"), noticeMs);
+  const complete = () => {
+    if (completeLoginNavigation !== complete) return;
+    completeLoginNavigation = null;
+    clearTimeout(notice);
+    publishLoginNavigation("leaving");
+    navigate();
+  };
+  completeLoginNavigation = complete;
+  publishLoginNavigation("waiting");
+  void settleWebSessionMutations().then(complete);
+}
+
+export function leaveWebSessionWhileWaiting(): void {
+  if (loginNavigation === "stalled") completeLoginNavigation?.();
 }
 
 /** 세션이 끝나거나 화면을 다시 가릴 때 지울 모듈 수준 계좌·시세 캐시. */
@@ -258,7 +305,10 @@ function runCheck(loggedOutElsewhere: boolean): Promise<void> {
         // 변경 요청의 결과 처리(미확정 기록)가 끝난 뒤에만 문서를 떠난다(F2-R2).
         if (!reloadScheduled) {
           reloadScheduled = true;
-          void settleWebSessionMutations().then(() => window.location.reload());
+          void settleWebSessionMutations().then(() => {
+            if (loginNavigation === "idle") window.location.reload();
+            else reloadScheduled = false;
+          });
         }
         return;
       }
@@ -324,6 +374,7 @@ export function startWebSession(): () => void {
   };
   const onPageShow = (event: PageTransitionEvent) => {
     if (!event.persisted) return;
+    if (loginNavigation === "leaving") publishLoginNavigation("idle");
     // 뒤로 가기 캐시에서 돌아온 화면은 서버 확인 전까지 데이터를 가리고, 멈춰 있던
     // 읽기·다단계 작업과 캐시를 무효화한다.
     if (view.state !== "ended") {
