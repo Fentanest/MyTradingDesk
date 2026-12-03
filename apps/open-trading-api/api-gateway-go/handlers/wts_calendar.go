@@ -208,7 +208,7 @@ func (s *WTSCalendar) sessionSnapshotLocked() (LiveCalendarReader, error) {
 		for _, row := range d.Entries {
 			if mcalTagged(row.Entry) {
 				imported = true
-			} else if officialTagged(row.Entry) && !(d.FrozenHistorySHA256 != "" && row.Entry.Date <= wtsHistoryCutoff) {
+			} else if _, frozenRow := frozen[[3]string{row.Entry.Market, row.Entry.Venue, row.Entry.Date}]; officialTagged(row.Entry) && !frozenRow {
 				return nil, fmt.Errorf("official generation required")
 			}
 		}
@@ -243,8 +243,8 @@ func (s *WTSCalendar) sessionSnapshotLocked() (LiveCalendarReader, error) {
 	}
 	for _, row := range d.Entries {
 		e := row.Entry
-		if d.FrozenHistorySHA256 != "" && e.Date <= wtsHistoryCutoff {
-			if expected, ok := frozen[[3]string{e.Market, e.Venue, e.Date}]; !ok || !oe(row, expected) {
+		if expected, ok := frozen[[3]string{e.Market, e.Venue, e.Date}]; ok {
+			if !oe(row, expected) {
 				return nil, fmt.Errorf("wts_frozen_row_mismatch")
 			}
 			if e.Proof.Official != nil {
@@ -286,6 +286,8 @@ func (s *WTSCalendar) sessionSnapshotLocked() (LiveCalendarReader, error) {
 				row = mcalReplayRow(row, replay)
 			}
 			e = row.Entry
+		} else if frozenInfo != nil && e.Date <= wtsHistoryCutoff {
+			return nil, fmt.Errorf("wts_frozen_row_mismatch")
 		} else if officialTagged(e) {
 			if d.SchemaVersion != 2 || e.Proof.Official == nil {
 				return nil, fmt.Errorf("official schema/proof")
@@ -515,12 +517,12 @@ func (s *WTSCalendar) publish(now time.Time) error {
 		return err
 	}
 	d := wtsCalendarDocument{SchemaVersion: 2, ContractSHA256: c.hash, GeneratedAt: now.UTC().Format(time.RFC3339Nano)}
+	var old wtsCalendarDocument
 	previous, err := os.ReadFile(s.path())
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	if err == nil {
-		var old wtsCalendarDocument
 		if err := json.Unmarshal(previous, &old); err != nil {
 			return err
 		}
@@ -537,21 +539,40 @@ func (s *WTSCalendar) publish(now time.Time) error {
 		sort.Strings(d.PreviousImportBundles)
 	}
 
+	// Absence is allowed only when no previous publication depends on the archive.
+	// A present file (including a broken symlink) must pass exact validation.
+	frozenPath := filepath.Join(slotContractDir(), wtsFrozenFile)
+	if _, err := os.Lstat(frozenPath); err == nil {
+		history, _, err := loadWTSFrozen(c)
+		if err != nil {
+			return err
+		}
+		d.FrozenHistorySHA256 = wtsFrozenSHA256
+		for key, row := range wtsFrozenRows(history) {
+			delete(out, key)
+			d.Entries = append(d.Entries, row)
+		}
+		if err := writeCalendarAtomic(filepath.Join(s.root, "shared/wts-calendar-history-report.json"), map[string]any{
+			"status": "ready", "observed_at": d.GeneratedAt, "input_sha256": wtsFrozenSHA256,
+			"cutoff": wtsHistoryCutoff, "imported": len(history.Entries), "conflicts": []string{},
+		}); err != nil {
+			return err
+		}
+	} else {
+		if !os.IsNotExist(err) || old.FrozenHistorySHA256 != "" {
+			return err
+		}
+		for _, row := range old.Entries {
+			e := row.Entry
+			if e.Date <= wtsHistoryCutoff && !mcalTagged(e) && (e.State == calendarConfirmedOpen || e.State == calendarConfirmedClosed || officialAdmitted(e)) {
+				return fmt.Errorf("wts_frozen_required_for_existing_history: %w", err)
+			}
+		}
+	}
 	for _, row := range out {
 		d.Entries = append(d.Entries, row.Row)
 	}
-	history, _, err := loadWTSFrozen(c)
-	if err != nil {
-		return err
-	} // Preserve the last publication if the migration input is unavailable.
-	d.FrozenHistorySHA256 = wtsFrozenSHA256
-	d.Entries = append(d.Entries, history.Entries...)
-	if err := writeCalendarAtomic(filepath.Join(s.root, "shared/wts-calendar-history-report.json"), map[string]any{
-		"status": "ready", "observed_at": d.GeneratedAt, "input_sha256": wtsFrozenSHA256,
-		"cutoff": wtsHistoryCutoff, "imported": len(history.Entries), "conflicts": []string{},
-	}); err != nil {
-		return err
-	}
+
 	sort.Slice(d.Entries, func(i, j int) bool {
 		a, b := d.Entries[i].Entry, d.Entries[j].Entry
 		return a.Market+"/"+a.Venue+"/"+a.Date < b.Market+"/"+b.Venue+"/"+b.Date
@@ -562,11 +583,14 @@ func (s *WTSCalendar) publish(now time.Time) error {
 		}
 	}
 	// Current rows and the prior publication's references change atomically.
-	raw, err := json.MarshalIndent(d, "", "  ")
+	raw, err := json.Marshal(d)
 	if err != nil {
 		return err
 	}
 
+	if len(d.Entries) > maxMarketLedgerEntries || len(raw)+1 > maxMarketLedgerBytes {
+		return fmt.Errorf("wts_calendar_publication_cap")
+	}
 	return writeCalendarBytesAtomicMode(s.path(), append(raw, '\n'), 0o644)
 }
 

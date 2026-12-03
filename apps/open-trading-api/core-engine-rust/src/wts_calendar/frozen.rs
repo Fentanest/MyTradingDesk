@@ -49,19 +49,19 @@ pub(super) fn load(contract: &Contract) -> Result<History> {
     Ok(History { path, state, rows })
 }
 impl History {
-    pub fn validate(&self, row: &Day) -> Result<()> {
+    pub fn validate(&self, row: &Day) -> Result<bool> {
         let key = (
             row.entry.market.clone(),
             row.entry.venue.clone(),
             row.entry.date.clone(),
         );
         let Some(expected) = self.rows.get(&key) else {
-            bail!("wts_frozen_row_missing")
+            return Ok(false);
         };
         if serde_json::to_value(row)? != serde_json::to_value(expected)? {
             bail!("wts_frozen_row_mismatch");
         }
-        Ok(())
+        Ok(true)
     }
 }
 
