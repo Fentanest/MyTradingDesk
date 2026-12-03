@@ -211,3 +211,112 @@ func TestMcalProducerReceiveSchedule(t *testing.T) {
 		}
 	}
 }
+
+func TestMcalHistoricalProjection(t *testing.T) {
+	contractDir, err := filepath.Abs(slotContractDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(contractDir, "fixtures/market-calendar/projection-history-test.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Now   time.Time
+		Files map[string]string
+		Cases []struct {
+			Market, Venue, Date, State string
+			Windows                    []boundaryWindow
+			SourceGrades               map[string]string `json:"source_grades"`
+			RegularBreak               string            `json:"regular_break"`
+		}
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if path := os.Getenv("L7_D_WTS_EXPORT"); path != "" {
+		root = path
+	}
+	contracts := t.TempDir()
+	for _, name := range []string{"candle-slot-contract.json", "domestic-session-contract.json", "us-session-contract.json", "calendar-projection-contract.json"} {
+		if err := os.Symlink(filepath.Join(contractDir, name), filepath.Join(contracts, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("CANDLE_SLOT_CONTRACT_DIR", contracts)
+	s := NewWTSCalendar(root)
+	if _, err := s.MarketLiveEntry("kr", "krx", "19851226"); err == nil {
+		t.Fatal("missing calendar acquired authority")
+	}
+	var manifest mcalManifest
+	if err := json.Unmarshal([]byte(fixture.Files["manifest.json"]), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{}
+	for name, file := range fixture.Files {
+		files[name] = []byte(file)
+	}
+	pointer := mcalPointer{ManifestSHA256: calendarHash(files["manifest.json"]), GenerationID: manifest.GenerationID, ReceivedAt: fixture.Now.Format(time.RFC3339)}
+	importDir := filepath.Join(root, "shared/market-calendar-import")
+	if err := newMcalImporter(importDir).storeBundle(pointer, files); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeCalendarAtomic(filepath.Join(importDir, "freshness.json"), mcalAdvanceFreshness(mcalFreshness{}, manifest, true, fixture.Now)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.publish(fixture.Now); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range fixture.Cases {
+		e, err := s.MarketLiveEntry(tc.Market, tc.Venue, tc.Date)
+		if tc.State == calendarUnverified {
+			if err == nil && e.State != calendarUnverified {
+				t.Fatalf("%s: unverified row acquired authority: %+v", tc.Date, e)
+			}
+			continue
+		}
+		if err != nil || e.State != tc.State || !mcalAdmitted(e) {
+			t.Fatalf("%s: %+v %v", tc.Date, e, err)
+		}
+		var ws []boundaryWindow
+		if e.BoundaryOverrides != nil {
+			ws = e.BoundaryOverrides.Windows
+		}
+		if !sameWindows(ws, tc.Windows) || !oe(e.Proof.Import.SourceGrades, tc.SourceGrades) || e.Proof.Import.RegularBreak != tc.RegularBreak {
+			t.Fatalf("%s: windows=%+v proof=%+v", tc.Date, ws, e.Proof.Import)
+		}
+	}
+	t.Logf("%d historical projection cases passed", len(fixture.Cases))
+
+	// Publish the same source with an installed archive. Frozen coordinates keep
+	// their original proofs, while out-of-archive historical coordinates replay.
+	path := filepath.Join(contracts, wtsFrozenFile)
+	if err := os.Symlink(filepath.Join(contractDir, wtsFrozenFile), path); err != nil {
+		t.Fatal(err)
+	}
+	installed := NewWTSCalendar(t.TempDir())
+	if err := os.MkdirAll(filepath.Join(installed.root, "shared"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(importDir, filepath.Join(installed.root, "shared/market-calendar-import")); err != nil {
+		t.Fatal(err)
+	}
+	if err := installed.publish(fixture.Now); err != nil {
+		t.Fatal(err)
+	}
+	historical, err := installed.MarketLiveEntry("kr", "krx", "19851226")
+	if err != nil || !mcalAdmitted(historical) {
+		t.Fatalf("historical replay with archive: %v", err)
+	}
+	frozen, err := installed.MarketLiveEntry("kr", "krx", "20251224")
+	if err != nil || mcalTagged(frozen) || !officialAdmitted(frozen) {
+		t.Fatalf("frozen coordinate overwritten: %+v %v", frozen, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := installed.publish(fixture.Now); err == nil {
+		t.Fatal("missing previously pinned archive permitted publication")
+	}
+}
