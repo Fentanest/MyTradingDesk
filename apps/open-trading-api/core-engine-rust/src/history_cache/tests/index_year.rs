@@ -254,6 +254,11 @@ async fn ls_months_reach_shared_watch_bot_preview_aux_and_benchmark_only_after_c
 #[path = "year_replay.rs"]
 mod year_replay;
 
+// The SPX replay fixture logs its settlement alongside the replay cutoff.
+fn closed_at(year: i32) -> Result<i64, String> {
+    closed_at_for(&request().key, year)
+}
+
 // Consume the shared received_cases explicitly; older negative_cases no longer
 // include partial/forming/unattributed source as whole-series rejections.
 async fn shared_received_case(id: &str) {
@@ -315,6 +320,33 @@ fn f14_year_visibility_uses_shared_period_end_clock() {
 }
 
 #[test]
+fn index_year_boundary_uses_the_market_coordinate() {
+    let us = request().key;
+    let kr = Key {
+        market: "kr".into(),
+        axis: "J".into(),
+        symbol: "0001".into(),
+        timeframe: "Y".into(),
+        adjusted: true,
+        session: "J".into(),
+    };
+    kr.validate().unwrap();
+    assert!(!kr.consumed_index_year());
+
+    // Already January 1 at 00:30 in Seoul, still December 31 in New York.
+    let as_of = "2026-12-31T15:30:00Z".parse::<DateTime<Utc>>().unwrap();
+    assert_eq!(local_year_month(as_of, market_zone(&kr)), (2027, 1));
+    assert_eq!(local_year_month(as_of, market_zone(&us)), (2026, 12));
+
+    // Core's existing KIS index settlement is 01:00 KST on January 1;
+    // the US index settlement is 16:00 ET on December 31.
+    let kr_close = "2026-12-31T16:00:00Z".parse::<DateTime<Utc>>().unwrap();
+    let us_close = "2026-12-31T21:00:00Z".parse::<DateTime<Utc>>().unwrap();
+    assert_eq!(closed_at_for(&kr, 2026).unwrap(), kr_close.timestamp());
+    assert_eq!(closed_at_for(&us, 2026).unwrap(), us_close.timestamp());
+}
+
+#[test]
 fn received_months_quarantine_bad_rows_keep_gaps_and_zero_volume_meaning() {
     let rows = fixture()["months"].as_array().unwrap().iter().take(4).map(candle).collect::<Vec<_>>();
     let mut bad_price = rows[1]; bad_price.close = f64::NAN;
@@ -372,27 +404,61 @@ async fn actual_empty_fetch_failure_and_partial_failure_preserve_received_facts(
 /// evidence of when a series began, so months before the first received month are
 /// missing too (a half-year series is not reported as a complete year).
 #[tokio::test]
-async fn year_built_from_missing_months_is_reported_partial() {
+async fn soxx_year_built_from_missing_months_is_reported_partial() {
     let _guard = lock_owner_tests();
+    struct SoxxMonths(Vec<Candle>);
+    impl provider::Provider for SoxxMonths {
+        async fn fetch(
+            &mut self,
+            r: &Request,
+            calls: &mut usize,
+        ) -> Result<provider::Batch, provider::Failure> {
+            assert_eq!(r.key.timeframe, "M");
+            assert_eq!(r.key.symbol, "USI@SOXX");
+            assert_eq!(r.key.axis, "USI");
+            assert!(r.key.adjusted);
+            assert_eq!((r.from.month(), r.from.day()), (1, 1));
+            assert_eq!((r.to.month(), r.to.day()), (12, 31));
+            *calls += 1;
+            Ok(provider::Batch {
+                confirmed_index_months: Some((r.key.clone(), std::mem::take(&mut self.0))),
+                ..Default::default()
+            })
+        }
+    }
     let month = |y: i32, m: u32| Candle::new(Utc.with_ymd_and_hms(y, m, 1, 0, 0, 0).unwrap().timestamp(), 100.0, 110.0, 90.0, 105.0, 1.0);
     // 2021: only July..December (no start evidence: 6 missing); 2022: complete;
     // 2023: April and May missing; 2024: as_of is June, June missing.
     let mut rows: Vec<_> = (7..=12).map(|m| month(2021, m)).collect();
     rows.extend((1..=12).map(|m| month(2022, m)));
     rows.extend((1..=12).filter(|m| *m != 4 && *m != 5).map(|m| month(2023, m)));
-    rows.extend((1..=5).map(|m| month(2024, m)));
+    rows.extend((1..=4).map(|m| month(2024, m)));
+    let may = month(2024, 5);
+    rows.push(Candle::new(may.ts, 999.0, 999.0, 999.0, 999.0, 0.0));
     let mut r = request();
+    r.key.axis = "USI".into();
+    r.key.symbol = "USI@SOXX".into();
     r.from = "2021-01-01".parse().unwrap();
     r.as_of = "2024-06-20T12:00:00Z".parse().unwrap();
     let years = super::received_years(&rows, super::local_year_month(r.as_of, chrono_tz::America::New_York)).unwrap();
     assert_eq!(years.iter().map(|(_, missing)| *missing).collect::<Vec<_>>(), vec![6, 0, 2, 1]);
-    let mut p = MonthlyFixture { rows, verified: true };
-    let response = read(&r, &mut p).await.unwrap();
+    let mut p = SoxxMonths(rows);
+    let root = std::env::temp_dir().join(format!("w11-soxx-no-store-{}", std::process::id()));
+    assert!(!root.exists());
+    let response = super::super::read(root.to_str().unwrap(), &r, &mut p).await.unwrap();
+    assert!(r.key.consumed_index_year());
+    assert_eq!(response.provider_calls, 1);
     assert_eq!(response.bars.len(), 4, "received years are never dropped");
     assert_eq!(
         response.continuity.iter().map(|c| c.state).collect::<Vec<_>>(),
         vec![Health::Gap, Health::Healthy, Health::Gap, Health::Gap]
     );
+    assert!(response.bars[..3].iter().all(|b| b.state == PeriodState::Closed));
+    let current = &response.bars[3];
+    assert_eq!(current.state, PeriodState::Forming);
+    assert_eq!(current.settlement_at, closed_at_for(&r.key, 2024).unwrap());
+    assert_eq!(current.candle, Candle::new(month(2024, 1).ts, 100.0, 110.0, 90.0, 105.0, 4.0));
+    assert!(!root.exists(), "synthetic Y must not be stored");
 }
 
 /// The current month is the market-local month: 2026-11-01T00:00Z is still

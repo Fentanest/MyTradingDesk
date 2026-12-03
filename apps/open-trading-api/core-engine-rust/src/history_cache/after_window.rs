@@ -77,7 +77,10 @@ pub(super) async fn read(root: &str, input: &WindowInput, provider: &provider::B
         until: input.as_of.timestamp().min(hi) };
     let prior = window_observation::load(root, &native_key).map_err(window_observation::unavailable)?;
     let native = stored_minutes(root, key, lo, hi, scope.until);
-    let reusable = prior.as_ref().zip(native.as_ref()).map(|(p,n)|p.reusable(&scope,n)).transpose()
+    // Older builds published partially walked windows. Keep their revision
+    // lineage, but require a fresh, covered walk before reusing any rows.
+    let reusable = prior.as_ref().filter(|p| p.frame.covered).zip(native.as_ref())
+        .map(|(p,n)|p.reusable(&scope,n)).transpose()
         .map_err(window_observation::unavailable)?.unwrap_or(false);
     let (rows, covered, unparsed) = if reusable {
         let prior = prior.as_ref().unwrap();
@@ -124,6 +127,9 @@ pub(super) async fn read(root: &str, input: &WindowInput, provider: &provider::B
     }
     let bars = crate::candle_time::aggregate_minute_bars(&rows, 30);
     response.bars = bars.into_iter().map(|c| observed_bar(&request, c)).collect::<Result<_>>()?;
+    if !covered {
+        return Ok(response.fail(Health::Unverified, "window_rows_incomplete"));
+    }
     response.health = Health::Healthy;
     response.verified = true;
     response.block_new_buy = false;
