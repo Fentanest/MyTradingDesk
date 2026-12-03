@@ -24,6 +24,9 @@ export function searchResultNotice(result: {
   let notice: string | null = null;
   if (warning === "ls overseas symbol master loading") {
     notice = "일부 결과만 표시 · 종목 목록을 불러오는 중입니다";
+  } else if (warning?.startsWith("거래소 미확인 ")) {
+    // In this user-facing warning, words like GAP can be ticker symbols.
+    notice = warning;
   } else if (warning) {
     notice = koreanOnlyText(warning) ?? (partial && stale ? "일부 결과만 표시" : "조회 실패 · 일부 결과만 표시");
   } else if (partial) {

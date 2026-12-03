@@ -253,6 +253,7 @@ function DeskWatchlistSidebarImpl({
   }, [keyword, market]);
   const outsideItems = outsideResult?.items.filter((o) => !items?.some((w) => w.code === o.code && (!o.exchange || w.exchange === o.exchange))) ?? [];
   const searchNotice = searchResultNotice(outsideResult);
+  const searchPartial = outsideResult?.partial || Boolean(outsideResult?.warning);
   const visibleItems = !items
     ? []
     : keyword
@@ -334,7 +335,7 @@ function DeskWatchlistSidebarImpl({
           {searchNotice}
         </div>
       )}
-      {outsideResult && !searchNotice && items && items.length > 0 && visibleItems.length === 0 && outsideItems.length === 0 && (
+      {outsideResult && !searchPartial && items && items.length > 0 && visibleItems.length === 0 && outsideItems.length === 0 && (
         <div className="ds-data-sm" style={{ color: "var(--ds-ink-muted)", padding: "var(--ds-space-xs) var(--ds-space-md)" }}>
           일치하는 종목이 없습니다
         </div>
