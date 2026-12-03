@@ -185,6 +185,8 @@ func RegisterSymbols(g fiber.Router, d *Deps) {
 }
 
 const (
+	// v2: v1 caches guessed NYS for venue-less exchcd 81 rows; they are not reused.
+	lsOverseasCacheSource    = "ls-g3190-v2"
 	lsOverseasSymbolCacheTTL = 24 * time.Hour
 	lsOverseasReadCount      = 500
 	// 2026-10-20: NAS 11 pages/5,191 rows; NYS 6 pages/2,813 rows.
@@ -291,7 +293,13 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 			if venue != "" {
 				return row.Exchange == venue
 			}
-			return exgubun == "0" || lsOverseasExchangeGroup(row.Exchange) == exgubun
+			if exgubun == "0" {
+				return true
+			}
+			if row.Exchange != "" {
+				return lsOverseasExchangeGroup(row.Exchange) == exgubun
+			}
+			return lsOverseasExchangeGroup(row.ExchCD) == exgubun
 		}
 		profile := "prod"
 
@@ -738,7 +746,7 @@ func (s *lsOverseasSymbolStore) loadDisk(natcode string, exgubun string) ([]lsOv
 		return nil, time.Time{}, false
 	}
 	var payload lsOverseasSymbolCacheFile
-	if err := json.Unmarshal(raw, &payload); err != nil {
+	if err := json.Unmarshal(raw, &payload); err != nil || payload.Source != lsOverseasCacheSource {
 		return nil, time.Time{}, false
 	}
 	fetchedAt := info.ModTime()
@@ -753,7 +761,7 @@ func (s *lsOverseasSymbolStore) storeDisk(natcode string, exgubun string, items 
 		return err
 	}
 	payload := lsOverseasSymbolCacheFile{
-		Source:    "ls-g3190",
+		Source:    lsOverseasCacheSource,
 		Natcode:   natcode,
 		Exgubun:   exgubun,
 		FetchedAt: fetchedAt.Format(time.RFC3339),
@@ -954,7 +962,7 @@ func enrichLSOverseasSymbol(row lsOverseasSymbol) lsOverseasSymbol {
 		if len(row.Aliases) == 0 {
 			row.Aliases = append([]string(nil), assist.Aliases...)
 		}
-		if row.ExchangeName == "" {
+		if row.ExchangeName == "" && rowExchange != "" {
 			row.ExchangeName = assist.ExchangeName
 		}
 		return row
@@ -988,9 +996,9 @@ func lsOverseasExchangeFromCodes(exchcd string, rawExchange string, exchangeName
 	switch strings.TrimSpace(exchcd) {
 	case "82":
 		return "NAS"
-	case "81":
-		return "NYS"
 	default:
+		// 81 is one LS group for NYSE and AMEX: without a venue name it stays
+		// unconfirmed ("") and only a named venue is ever reported.
 		return "" // unknown exchange: not guessed
 	}
 }
