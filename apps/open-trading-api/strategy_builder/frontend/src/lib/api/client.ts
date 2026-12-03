@@ -35,6 +35,8 @@ import {
 
 // P1: Frontend 3000 → API Gateway 2997
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
+const DEFAULT_API_PORT = 2997;
+const REQUEST_FAILED_MESSAGE = "요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.";
 export const TRADE_MODE_STORAGE_KEY = "kis-auth-mode";
 export const USER_ID_STORAGE_KEY = "kis-auth-user-id";
 export const REALTIME_USER_ID_STORAGE_KEY = "kis-realtime-user-id";
@@ -201,12 +203,15 @@ function responseErrorMessage(message: string, payload?: ApiErrorPayload): strin
     ? (nested as Record<string, unknown>).message : undefined;
   return typeof inner === "string" && inner.trim()
     ? inner.trim()
-    : "요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.";
+    : REQUEST_FAILED_MESSAGE;
 }
 
 async function handleResponse<T>(response: Response): Promise<T> {
   try {
-    return await parseJsonResponse<T>(response, { useApiHttpError: true });
+    return await parseJsonResponse<T>(response, {
+      fallbackMessage: REQUEST_FAILED_MESSAGE,
+      useApiHttpError: true,
+    });
   } catch (error) {
     if (error instanceof ApiHttpError) {
       // WTS 로그인 세션 거절만 세션 확인으로 보낸다. 증권사 401 은 다른 코드다.
@@ -227,7 +232,7 @@ function sendApiRequest(method: string, path: string, options?: ApiRequestOption
   const read = method === "GET";
   const headers = mergeHeaders(options) as Record<string, string>;
   if (!read) headers["X-WTS-Request"] = "1";
-  return fetch(`${inferApiBase(API_BASE)}${path}`, {
+  return fetch(`${inferApiBase(API_BASE, DEFAULT_API_PORT)}${path}`, {
     method,
     headers,
     body,
@@ -391,7 +396,7 @@ export async function apiDelete<T>(
  *    NEXT_PUBLIC_API_URL=http://localhost:2997
  */
 export function getWsBase(): string {
-  return inferWsBase(API_BASE);
+  return inferWsBase(API_BASE, DEFAULT_API_PORT);
 }
 
 export { ApiError };
