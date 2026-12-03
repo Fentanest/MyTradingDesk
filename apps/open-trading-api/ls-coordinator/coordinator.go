@@ -267,10 +267,7 @@ func newCoordinatorWithSync(ledger string, rates map[string]time.Duration, appen
 }
 
 func (c *Coordinator) Ready() error {
-	if !c.healthy.Load() {
-		return errors.New("LS coordinator ledger is not durable")
-	}
-	if err := c.schedulerReady(); err != nil {
+	if err := c.admissionReady(); err != nil {
 		return err
 	}
 	status := c.LedgerStatus()
@@ -278,6 +275,16 @@ func (c *Coordinator) Ready() error {
 		return fmt.Errorf("LS coordinator ledger delayed: pending_records=%d oldest_pending_ms=%d", status.Pending, status.OldestMS)
 	}
 	return nil
+}
+
+func (c *Coordinator) admissionReady() error {
+	if !c.healthy.Load() {
+		return errors.New("LS coordinator ledger is not durable")
+	}
+	if stopped(c.stop) {
+		return errors.New("LS coordinator stopped")
+	}
+	return c.schedulerReady()
 }
 
 func (c *Coordinator) Close() {
@@ -513,7 +520,9 @@ func (c *Coordinator) run() {
 		case fn := <-c.stateOps:
 			fn(states)
 		case job := <-c.ledgerCompleted:
-			job.complete(job.err)
+			if job.complete != nil {
+				job.complete(job.err)
+			}
 		case p := <-c.requests:
 			if c.pool != nil && p.request.targetKey == "" && c.pool.allUnavailable(p.request.TR, p.request.Lane) {
 				p.response <- permitResult{err: errCredentialUnavailable}

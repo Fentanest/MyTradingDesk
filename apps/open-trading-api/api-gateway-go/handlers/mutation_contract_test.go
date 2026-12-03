@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/gofiber/fiber/v2"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/brokerauth"
 	lspkg "github.com/koreainvestment/open-trading-api/api-gateway-go/ls"
 	"net/http/httptest"
 	"testing"
@@ -82,6 +83,8 @@ func TestF7BrokerOutcomes(t *testing.T) {
 		{"Toss rejection", errors.New("toss api error: order-not-found 주문을 찾을 수 없습니다"), 502, "result_indeterminate", ""},
 		{"Toss HTTP rejection", errors.New(`toss request failed: status=422 body={
 "error":{"code":"invalid-request","message":"주문 조건을 확인해 주세요"}}`), 502, "result_indeterminate", ""},
+		{"LS coordinator unavailable", brokerauth.NewHTTPError("LS coordinator v2 rejected", 503, []byte(`{"code":"service_unavailable"}`)), 502, "result_indeterminate", ""},
+		{"LS coordinator deadline", brokerauth.NewHTTPError("LS coordinator v2 rejected", 504, []byte(`{"code":"upstream_timeout"}`)), 502, "result_indeterminate", ""},
 		{"LS timeout", &lspkg.ResultIndeterminateError{Result: "coordinator_transport_error", Cause: errors.New("context deadline exceeded")}, 502, "result_indeterminate", ""},
 		{"Kiwoom timeout", errors.New("Post kiwoom: context deadline exceeded"), 502, "result_indeterminate", ""},
 		{"Toss timeout", errors.New("Post toss: context deadline exceeded"), 502, "result_indeterminate", ""},
@@ -101,6 +104,9 @@ func TestF7BrokerOutcomes(t *testing.T) {
 			json.NewDecoder(res.Body).Decode(&got)
 			if res.StatusCode != tc.status || got["error_code"] != tc.code || got["retryable"] != false {
 				t.Fatalf("status=%d payload=%v", res.StatusCode, got)
+			}
+			if _, coordinatorHTTPError := tc.err.(*brokerauth.HTTPError); coordinatorHTTPError && got["sent"] != nil {
+				t.Fatalf("coordinator error claimed known send status: %v", got)
 			}
 			if tc.message != "" && got["message"] != tc.message {
 				t.Fatalf("lost reason: %v", got)
