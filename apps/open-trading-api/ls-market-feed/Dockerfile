@@ -18,6 +18,7 @@ RUN addgroup -g 65532 feed && adduser -D -H -u 65532 -G feed feed
 COPY --from=build /out/ls-market-feed /usr/local/bin/ls-market-feed
 # Existing reader validates these same contracts at runtime.
 COPY contracts/candle-slot-contract.json contracts/domestic-session-contract.json contracts/us-session-contract.json /app/contracts/
+COPY contracts/calendar-projection-contract.json /app/contracts/
 COPY contracts/wts-calendar-history-frozen-20261019.json /app/contracts/
 COPY contracts/official-calendar-v1.schema.json /app/contracts/
 COPY contracts/fixtures/official-calendar/catalog.json contracts/fixtures/official-calendar/source-manifest.json /app/contracts/fixtures/official-calendar/
