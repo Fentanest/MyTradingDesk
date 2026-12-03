@@ -442,9 +442,12 @@ def _list_periodic_reports(corp_code: str, start: str, end: str) -> list[dict]:
     ):
         raise OpenDartIncompleteReportList("OpenDART periodic report list has missing or duplicate receipts")
 
+    if any(not isinstance(item.get("report_nm"), str) or not item["report_nm"].strip() for item in items):
+        raise OpenDartIncompleteReportList("OpenDART periodic report list has missing report names")
+
     periodic = [
         item for item in items
-        if _base_report_name(item.get("report_nm") or "").startswith(_PERIODIC_REPORT_NAMES)
+        if _base_report_name(item["report_nm"]).startswith(_PERIODIC_REPORT_NAMES)
         and "철" not in (item.get("rm") or "")
     ]
     for item in periodic:

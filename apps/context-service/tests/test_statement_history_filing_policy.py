@@ -62,7 +62,10 @@ def _dart(monkeypatch, reports, rows, *, page_error=None, report_key=("2024", "1
             return {"status": "000", "page_no": page, "total_page": len(reports),
                     "total_count": len(reports), "list": [reports[page - 1]]}
         assert endpoint == "fnlttSinglAcntAll.json"
-        if (params["bsns_year"], params["reprt_code"]) == report_key:
+        key = params["bsns_year"], params["reprt_code"]
+        if isinstance(rows, dict) and key in rows:
+            return {"status": "000", "list": rows[key]}
+        if not isinstance(rows, dict) and key == report_key:
             return statement_payload if statement_payload is not None else {"status": "000", "list": rows}
         return {"status": "013"}
 
@@ -292,3 +295,90 @@ def test_sec_ticker_map_outage_is_not_an_unregistered_symbol(monkeypatch, tmp_pa
     monkeypatch.setattr(us_sec, "_is_cache_stale", lambda *_: True)
     assert _history("TEST", "us", TODAY) == []
     assert yahoo == ["TEST"]
+
+
+@pytest.mark.parametrize("title", [None, " \t ", "투자설명서"])
+def test_dart_list_requires_report_title_before_filtering(monkeypatch, title):
+    yahoo = _clock_and_yahoo(monkeypatch)
+    ticker = "005930.KS"
+    report = {key: value for key, value in CORRECTION.items() if key != "report_nm"}
+    if title is not None:
+        report["report_nm"] = title
+    _dart(monkeypatch, [ORIGINAL, report, PRIOR_ANNUAL], [_row("first")])
+    for cutoff in ("2025-01-15", TODAY):
+        groups = _history(ticker, "kr", cutoff)
+        details = kr_official.get_financial_statement_details_dart(ticker, cutoff)
+        if title and title.strip():
+            assert "자산총계 = 9000000 KRW" in details
+            balance = next(group for group in groups if group["id"] == "balance_quarterly")
+            assert any(row["values"] == [9] for row in balance["rows"])
+        else:
+            assert [group["reason"] for group in groups] == ["incomplete_filing_list"]
+            assert "OpenDartIncompleteReportList" in details and "9000000" not in details
+    assert yahoo == []
+
+
+def test_dart_mixed_fiscal_calendars_keep_verified_statement_and_ratio_dates(monkeypatch):
+    yahoo = _clock_and_yahoo(monkeypatch)
+    reports = [
+        {"report_nm": "분기보고서 (2022.09)", "rcept_dt": "20221114", "rcept_no": "old-q3"},
+        {"report_nm": "사업보고서 (2022.12)", "rcept_dt": "20230320", "rcept_no": "old"},
+        {"report_nm": "사업보고서 (2023.12)", "rcept_dt": "20240320", "rcept_no": "previous"},
+        {"report_nm": "분기보고서 (2024.12)", "rcept_dt": "20250210", "rcept_no": "new-q3"},
+        {"report_nm": "사업보고서 (2025.03)", "rcept_dt": "20250630", "rcept_no": "new"},
+    ]
+    _dart(monkeypatch, reports, {
+        ("2022", "11014"): [{**_row("old-q3"), "thstrm_amount": "7000000", "currency": "KRW"}],
+        ("2022", "11011"): [{**_row("old"), "thstrm_amount": "8000000", "currency": "KRW"}],
+        ("2024", "11014"): [{**_row("new-q3"), "thstrm_amount": "6000000", "currency": "KRW"}],
+        ("2024", "11011"): [{**_row("new"), "currency": "KRW", "frmtrm_amount": "8500000"}],
+    })
+    context = {"fiscal_end_month": 3, "reports": {"new": {"year": 2025, "month": 3, "name": "사업보고서"}}}
+    cutoff = "2025-07-01"
+    groups = history.build_statement_history_groups("005930.KS", curr_date=cutoff, fiscal_context=context)
+    by_id = {group["id"]: group for group in groups}
+    for key in ("balance_annual", "balance_semiannual"):
+        assert by_id[key]["periods"] == ["2022-12-31", "2025-03-31"]
+        assert any(row["values"] == [8, 9] for row in by_id[key]["rows"])
+    assert by_id["balance_quarterly"]["periods"] == ["2022-09-30", "2022-12-31", "2024-12-31", "2025-03-31"]
+    annual, _, _ = dart.get_kr_dart_dataframes("005930.KS", cutoff, fiscal_context=context)
+    raw = annual["income"].attrs["disclosure_observations"]
+    assert raw["2022"]["assets"]["end"] == "2022-12-31"
+    assert raw["2024"]["assets"]["previous"]["end"] == "2023-12-31"
+    disclosure = by_id["disclosure_ratios_annual"]
+    assert disclosure["periods"] == ["2024"]
+    assert disclosure["ratio_basis"]["period_end"] == "2025-03-31"
+    assert yahoo == []
+
+
+@pytest.mark.parametrize("original_variant", ["eligible", "dimensioned", "quarter_form", "short_period"])
+def test_sec_first_filing_can_be_proven_by_an_undisplayed_fact(monkeypatch, original_variant):
+    yahoo = _clock_and_yahoo(monkeypatch)
+    common = {"start": "2024-01-01", "end": "2024-12-31"}
+    _sec(monkeypatch, {**common, "filed": "2025-05-10", "form": "10-K/A", "accn": "B", "val": 120_000_000})
+    read_payload = sec._request_companyfacts
+    original = {**common, "filed": "2025-03-12", "form": "10-K", "accn": "A", "val": 50_000_000}
+    if original_variant == "dimensioned":
+        original["segment"] = {"dimension": "segment"}
+    elif original_variant == "quarter_form":
+        original["form"] = "10-Q"
+    elif original_variant == "short_period":
+        original["start"] = "2024-10-01"
+
+    def read_with_filing_evidence(cik):
+        payload = read_payload(cik)
+        payload["facts"]["us-gaap"]["AdvertisingExpense"] = {"units": {"USD": [original]}}
+        return payload
+
+    monkeypatch.setattr(sec, "_request_companyfacts", read_with_filing_evidence)
+    cutoff = "2025-03-20"
+    groups = _history("TEST", "us", cutoff)
+    if original_variant == "eligible":
+        income = next(group for group in groups if group["id"] == "income_annual")
+        assert any(row["values"] == [120] for row in income["rows"])
+        annual, _ = sec.get_us_sec_dataframes("TEST", cutoff)
+        raw = annual["income"].attrs["disclosure_observations"]["2024-12-31"]
+        assert raw["revenue"]["report_id"] == "B" and raw["revenue"]["value"] == 120_000_000
+    else:
+        assert [group["reason"] for group in groups] == ["not_yet_filed"]
+    assert yahoo == []

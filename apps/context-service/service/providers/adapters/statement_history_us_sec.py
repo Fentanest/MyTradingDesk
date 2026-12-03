@@ -135,8 +135,10 @@ def _facts_for_tag(companyfacts: dict[str, Any], tag: str) -> list[dict[str, Any
     return []
 
 
-def _period_facts(facts: list[dict], kind: str, granularity: str):
+def _period_facts(facts: list[dict], kind: str | None, granularity: str):
     for fact in facts:
+        if not isinstance(fact, dict):
+            continue
         form = str(fact.get("form") or "").removesuffix("/A")
         if form not in _REPORT_FORMS or not _is_dimensionless(fact):
             continue
@@ -146,7 +148,7 @@ def _period_facts(facts: list[dict], kind: str, granularity: str):
                 continue
         except (TypeError, ValueError):
             continue
-        if kind in _DURATION_KINDS:
+        if kind in _DURATION_KINDS or (kind is None and fact.get("start") is not None):
             duration = _days(fact) or 0
             lower, upper = (330, 380) if granularity == "annual" else (70, 110)
             if not lower <= duration <= upper:
@@ -160,27 +162,47 @@ def _filing_rank(fact: dict) -> tuple[str, bool, str]:
     return fact["filed"], fact["form"].endswith("/A"), str(fact.get("accn") or "")
 
 
+def _first_filed_dates(companyfacts: dict[str, Any], granularity: str) -> dict[str, str]:
+    first_filed: dict[str, str] = {}
+    annual = granularity == "annual"
+    for taxonomy in (companyfacts.get("facts") or {}).values():
+        if not isinstance(taxonomy, dict):
+            continue
+        for concept in taxonomy.values():
+            units = concept.get("units") if isinstance(concept, dict) else None
+            if not isinstance(units, dict):
+                continue
+            for rows in units.values():
+                if not isinstance(rows, list):
+                    continue
+                for fact in _period_facts(rows, None, granularity):
+                    if annual and fact["form"].removesuffix("/A") not in _ANNUAL_FORMS:
+                        continue
+                    if _fact_value(fact) is not None:
+                        end, filed = fact["end"], fact["filed"]
+                        first_filed[end] = min(filed, first_filed.get(end, filed))
+    return first_filed
+
+
 def _eligible_versions(
     companyfacts: dict[str, Any], granularity: str, cutoff: str,
 ) -> tuple[_MetricVersions, set[str]]:
     metrics = {(kind, label): tags for kind, accounts in _ACCOUNT_TAGS.items() for label, tags in accounts.items()}
     metrics.update({metric: ACCOUNTS[key][1] for key, metric in _DISCLOSURE_METRICS.items()})
-    first_filed: dict[str, str] = {}
+    first_filed = _first_filed_dates(companyfacts, granularity)
     candidates: _MetricVersions = {}
     for (kind, label), tags in metrics.items():
         by_end: dict[str, list[dict]] = {}
         for tag in tags:
             for fact in _period_facts(_facts_for_tag(companyfacts, tag), kind, granularity):
-                end, filed = fact["end"], fact["filed"]
-                if granularity == "quarterly" or fact["form"].removesuffix("/A") in _ANNUAL_FORMS:
-                    first_filed[end] = min(filed, first_filed.get(end, filed))
                 if _fact_value(fact) is not None:
-                    by_end.setdefault(end, []).append(fact)
+                    by_end.setdefault(fact["end"], []).append(fact)
         candidates[kind, label] = by_end
 
     # A later quarterly comparative can revise an annual period once an annual filing
     # has established it. A 10-Q alone cannot make the annual period eligible.
-    not_yet_filed = {end for end, filed in first_filed.items() if end <= cutoff < filed}
+    candidate_ends = {end for by_end in candidates.values() for end in by_end}
+    not_yet_filed = {end for end, filed in first_filed.items() if end in candidate_ends and end <= cutoff < filed}
     for by_end in candidates.values():
         for end in list(by_end):
             first = first_filed.get(end)
