@@ -60,7 +60,7 @@
     "TestAstraF1USFeedParity: special-day quote and stream consumers use calendar authority",
     "UC-4 failed periodic response retains displayed rows; next common read is fresh",
     "US chart trade time requires agreeing original KST and ET pairs",
-    "fetchCandles: desk view는 원천 1m와 session=all만 서버에 보낸다",
+    "fetchCandles: desk view는 선택한 3m와 session=all을 서버에 보낸다",
     "fetchCandles: legacy LS header note is not promoted to scoped supply policy",
     "fetchCandles: 애프터 원문 첫 봉의 절대 시각을 전 세션 계열에서 유지한다",
     "fetchCandles: 이전 세션 선택값이 바뀌어도 전 세션 계열 identity는 같다",
