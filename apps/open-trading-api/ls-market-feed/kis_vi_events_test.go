@@ -85,12 +85,16 @@ func TestN58VIEventsTrackLiveFramesAcrossReconnect(t *testing.T) {
 	}
 }
 
-func TestIssue85KRXVIFailClosedAndRecoversOnFreshSocket(t *testing.T) {
+func TestIssue85KRXVIFailClosedAcrossReconnectAndShardReplacement(t *testing.T) {
 	ctx := context.Background()
 	rdb := testRedis(t)
 	const date, code = "20261204", "005930"
 	const activation = "0|H0STVIC0|001|" + date + "^" + code + "^fixture^1^Y^000000^090019^1^100^90^10^95^5^1^N"
+	const oldRelease = "0|H0STVIC0|001|" + date + "^" + code + "^fixture^1^N^090010^090001^1^100^90^10^95^5^1^N"
+	const tiedRelease = "0|H0STVIC0|001|" + date + "^" + code + "^fixture^1^N^090019^090018^1^100^90^10^95^5^1^N"
+	const mismatchedRelease = "0|H0STVIC0|001|" + date + "^" + code + "^fixture^1^N^090220^090001^1^100^90^10^95^5^1^N"
 	const release = "0|H0STVIC0|001|" + date + "^" + code + "^fixture^1^N^090219^090019^1^100^90^10^95^5^1^N"
+	const nxtActivation = "0|H0NXVIC0|001|" + date + "^000660^fixture^1^Y^000000^090025^1^100^90^10^95^5^1^N"
 
 	for _, tc := range []struct{ name, damaged string }{
 		{"missing_stock_code_15_fields", strings.Replace(activation, "^"+code+"^", "^^", 1)},
@@ -98,12 +102,16 @@ func TestIssue85KRXVIFailClosedAndRecoversOnFreshSocket(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Cleanup(func() { rdb.Del(ctx, viActiveKey, "md:vi:raw", marketdata.VIEventKey(date)) })
-			s := kisTestShard(nil, false)
-			s.bus = &RedisBus{rdb: rdb}
-			s.kis.entry = newKISEntryState(nil)
-			s.domesticSession = func() SessionState {
-				return SessionState{CalendarState: "KnownOpen", IsTradingDay: true, MarketTradingDate: date}
+			newShard := func() *Shard {
+				s := kisTestShard(nil, false)
+				s.bus = &RedisBus{rdb: rdb}
+				s.kis.entry = newKISEntryState(nil)
+				s.domesticSession = func() SessionState {
+					return SessionState{CalendarState: "KnownOpen", IsTradingDay: true, MarketTradingDate: date}
+				}
+				return s
 			}
+			s := newShard()
 			feed := &Feed{}
 			shards := []*Shard{s}
 			feed.shards.Store(&shards)
@@ -124,10 +132,10 @@ func TestIssue85KRXVIFailClosedAndRecoversOnFreshSocket(t *testing.T) {
 				t.Helper()
 				client, peer := observationPair(t)
 				done := make(chan error, 1)
-				go func() {
+				go func(worker *Shard) {
 					defer close(done)
-					done <- s.serveConn(ctx, client)
-				}()
+					done <- worker.serveConn(ctx, client)
+				}(s)
 				t.Cleanup(func() {
 					_ = peer.Close()
 					select {
@@ -165,7 +173,7 @@ func TestIssue85KRXVIFailClosedAndRecoversOnFreshSocket(t *testing.T) {
 
 			peer, done := connect()
 			ack(peer, date)
-			before := waitFor("registration_ack_on_live_socket")
+			before := waitFor(marketdata.KRXVIWaitingForSnapshot)
 			send(peer, activation)
 			send(peer, tc.damaged)
 			select {
@@ -183,25 +191,63 @@ func TestIssue85KRXVIFailClosedAndRecoversOnFreshSocket(t *testing.T) {
 				t.Fatalf("damaged frame changed active VI rows: count=%d", got)
 			}
 
+			transitionKey := marketdata.VIEventKey(date)
+			transitionField := marketdata.VIEventField("krx", code, "")
+			beforeTransition, err := rdb.HGet(ctx, transitionKey, transitionField).Result()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				next, nextDone := connect()
+				ack(next, "20261203")
+				if got := status(); got.SocketGeneration <= before.SocketGeneration || got.VI["krx"].RegistrationAckAt != 0 {
+					t.Fatalf("wrong-date ACK opened candidate verification: %+v", got)
+				}
+				ack(next, date)
+				pending := waitFor(marketdata.KRXVIWaitingForSnapshot).VI["krx"]
+				if pending.State != "unconfirmed" || pending.RegistrationAckAt == 0 ||
+					pending.RegistrationRevision == before.VI["krx"].RegistrationRevision {
+					t.Fatalf("quiet reconnect must expose only fresh registration evidence: %+v", pending)
+				}
+				_ = next.Close()
+				select {
+				case <-nextDone:
+				case <-time.After(testWaitLimit(t)):
+					t.Fatal("quiet socket did not stop")
+				}
+			}
+
+			// Rebuilding every shard loses process-local VI history. The new
+			// ACK still exposes registration evidence only.
+			s = newShard()
+			replacement := []*Shard{s}
+			feed.shards.Store(&replacement)
 			next, _ := connect()
-			ack(next, "20261203")
-			send(next, activation)
+			ack(next, date)
+			pending := waitFor(marketdata.KRXVIWaitingForSnapshot).VI["krx"]
+			if pending.Measured || pending.State != "unconfirmed" || s.vicks.Load() != 0 {
+				t.Fatalf("fresh shard ACK claimed verification: %+v", pending)
+			}
+			send(next, oldRelease)
+			send(next, tiedRelease)
+			send(next, mismatchedRelease)
+			send(next, nxtActivation) // processed after the rejected KRX releases
+			for until := time.Now().Add(testWaitLimit(t)); s.vicks.Load() == 0 && time.Now().Before(until); {
+				time.Sleep(time.Millisecond)
+			}
+			afterTransition, err := rdb.HGet(ctx, transitionKey, transitionField).Result()
+			if err != nil || afterTransition != beforeTransition || !rdb.HExists(ctx, viActiveKey, code).Val() || s.vicks.Load() != 1 {
+				t.Fatalf("old or equal-time release mutated the latest VI: before=%s after=%s count=%d err=%v",
+					beforeTransition, afterTransition, s.vicks.Load(), err)
+			}
+
+			send(next, release)
 			for until := time.Now().Add(testWaitLimit(t)); s.vicks.Load() != 2 && time.Now().Before(until); {
 				time.Sleep(time.Millisecond)
 			}
-			if got := status(); s.vicks.Load() != 2 || got.VI["krx"].State != "unconfirmed" || got.SocketGeneration <= before.SocketGeneration {
-				t.Fatalf("normal VI plus wrong-date ACK must leave the new socket unconfirmed: %+v", got)
-			}
-			ack(next, date)
-			pending := waitFor(waitingForKRXVIRecoveryFrame).VI["krx"]
-			if pending.State != "unconfirmed" || pending.RegistrationRevision == before.VI["krx"].RegistrationRevision {
-				t.Fatalf("recovery ACK must await the event on a new registration: %+v", pending)
-			}
-			send(next, release)
-			after := waitFor("vi_recovery_frame_on_live_socket").VI["krx"]
-			if after.State != "confirmed" || !after.Measured || after.RegistrationRevision != pending.RegistrationRevision ||
+			if after := status().VI["krx"]; s.vicks.Load() != 2 || after.State != "unconfirmed" || after.Measured ||
 				rdb.HExists(ctx, viActiveKey, code).Val() {
-				t.Fatalf("recovery failed to confirm after persisting VI release: %+v", after)
+				t.Fatalf("newer release should update the stock only: %+v", after)
 			}
 		})
 	}

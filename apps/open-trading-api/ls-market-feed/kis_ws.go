@@ -560,9 +560,9 @@ func (s *Shard) decodeKIS(raw []byte) ([]kisFrame, bool, error) {
 		return nil, false, nil
 	}
 	rsp := msgCd
-	if rtCd == "0" {
+	if rtCd == "0" && (trID != kisVITR || msgCd == "OPSP0000") {
 		rsp = registerOK
-	} else if rsp == "" {
+	} else if rsp == "" || (trID == kisVITR && rsp == registerOK) {
 		rsp = "kis:" + rtCd
 	}
 	if rtCd != "0" {

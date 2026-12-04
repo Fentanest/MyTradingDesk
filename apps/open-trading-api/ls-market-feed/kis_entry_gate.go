@@ -14,10 +14,9 @@ package main
 // #32 (6B-4) removes their date-key probes and keeps axis-wide VI unconfirmed.
 // MKO tr_key is a stock code on all three sheets (one representative per market).
 //
-// Confirmation (decision 8): a measured VI axis is confirmed by its registration
-// ACK on the live socket; a market-operation axis by an MKO frame on the live
-// socket. A disconnect, reconnect or new business date clears both immediately.
-// After KRX VI damage, recovery also needs a valid VI event committed to Redis.
+// The KRX date-key ACK identifies the live subscription for candidate REST
+// verification. Dynamic VI uses its symbol ACK, and market operation needs a
+// frame on the live socket.
 import (
 	"context"
 	"encoding/json"
@@ -43,7 +42,6 @@ var kisSafetyAxes = []kisSafetyAxis{
 
 const kisVITR = "H0STVIC0"
 const kisMarketTR = "H0STMKO0"
-const waitingForKRXVIRecoveryFrame = "waiting_for_vi_recovery_frame"
 
 var errKISVIRecoveryRequired = errors.New("KRX VI recovery requires fresh registration")
 
@@ -83,7 +81,6 @@ type kisEntryState struct {
 	pending       map[Sub][]uint64 // SUBSCRIBE replies in send order
 	mu            sync.Mutex
 	date          string
-	krxVIDamaged  bool // retained across socket generations for this business date
 	candidates    map[string][]string
 	vi            map[string]marketdata.EntryConfirmation // axis
 	markets       map[string]marketdata.EntryConfirmation // axis:market
@@ -156,7 +153,6 @@ func (s *Shard) resetKISEntry(date string) {
 	// latched halts. Only a known new business date retires those snapshots.
 	if date != "" && date != e.date {
 		e.snapshots = map[string]map[string]string{}
-		e.krxVIDamaged = false
 		e.date = date
 	}
 	e.resetConfirmationLocked(date)
@@ -259,7 +255,6 @@ func (e *kisEntryState) invalidateVILocked(axis, code, reason string) error {
 	if axis == "krx" {
 		// An unidentified event may have changed another stock's VI. A later
 		// event on this socket cannot fill that gap. Let Run re-register.
-		e.krxVIDamaged = true
 		return errKISVIRecoveryRequired
 	}
 	return nil
@@ -312,18 +307,21 @@ func (f *Feed) refreshKISEntryDate() {
 	}
 }
 
-// entrySafetyStatus merges every KIS session per axis: an axis is confirmed
-// when any connected session confirmed it. A disconnected session contributes
-// nothing but its reason, so a later session never overwrites a confirmation
-// with its own stale value or the other way round.
+// entrySafetyStatus binds KRX VI, its socket generation, date and liveness
+// to one session. Other safety signals can merge across sessions of that date.
 func (f *Feed) entrySafetyStatus(now time.Time) string {
-	out := marketdata.EntrySafety{Provider: providerKIS, ObservedAt: now.UnixMilli(), VI: map[string]marketdata.EntryConfirmation{}, Markets: map[string]marketdata.EntryConfirmation{}}
-	for _, a := range kisSafetyAxes {
-		out.VI[a.axis] = unconfirmed("kis_session_unavailable")
-		for _, market := range kisSafetyMarkets {
-			out.Markets[a.axis+":"+market] = unconfirmed("kis_session_unavailable")
+	out := marketdata.EntrySafety{Provider: providerKIS, ObservedAt: now.UnixMilli()}
+	resetSignals := func() {
+		out.VI = map[string]marketdata.EntryConfirmation{}
+		out.Markets = map[string]marketdata.EntryConfirmation{}
+		for _, a := range kisSafetyAxes {
+			out.VI[a.axis] = unconfirmed("kis_session_unavailable")
+			for _, market := range kisSafetyMarkets {
+				out.Markets[a.axis+":"+market] = unconfirmed("kis_session_unavailable")
+			}
 		}
 	}
+	resetSignals()
 	merge := func(dst map[string]marketdata.EntryConfirmation, key string, c marketdata.EntryConfirmation, connected bool) {
 		if !connected {
 			c = unconfirmed("socket_disconnected")
@@ -342,23 +340,32 @@ func (f *Feed) entrySafetyStatus(now time.Time) string {
 		if !s.isKIS() || s.kis.entry == nil {
 			continue
 		}
-		connected := s.connected.Load()
 		e := s.kis.entry
 		e.mu.Lock()
-		out.Connected = out.Connected || connected
-		if e.generation > out.SocketGeneration {
-			out.SocketGeneration = e.generation
+		if e.date < out.BusinessDate {
+			e.mu.Unlock()
+			continue
 		}
-		if connected {
-			if at := s.kis.lastReceivedAt.Load(); at > out.LastReceivedAt {
-				out.LastReceivedAt = at
-			}
-			if e.date > out.BusinessDate {
-				out.BusinessDate = e.date
+		newDate := e.date > out.BusinessDate
+		if newDate {
+			resetSignals()
+		}
+		connected := s.connected.Load()
+		if newDate || e.generation > out.SocketGeneration {
+			out.BusinessDate = e.date
+			out.SocketGeneration = e.generation
+			out.Connected = connected
+			out.LastReceivedAt = 0
+			out.VI["krx"] = unconfirmed("socket_disconnected")
+			if connected {
+				out.LastReceivedAt = s.kis.lastReceivedAt.Load()
+				out.VI["krx"] = e.vi["krx"]
 			}
 		}
 		for axis, c := range e.vi {
-			merge(out.VI, axis, c, connected)
+			if axis != "krx" {
+				merge(out.VI, axis, c, connected)
+			}
 		}
 		for key, c := range e.markets {
 			merge(out.Markets, key, c, connected)
@@ -370,7 +377,7 @@ func (f *Feed) entrySafetyStatus(now time.Time) string {
 }
 
 // handleKISEntryACK applies a reply to the current revision of its registration.
-// A VI ACK can confirm a date or symbol key. Market operation still needs a frame.
+// The date-key ACK allows the gateway to start KRX candidate verification.
 func (s *Shard) handleKISEntryACK(tr, key, rsp string, now time.Time) {
 	e := s.kis.entry
 	axis, vi, ok := kisSafetyTR(tr)
@@ -407,16 +414,13 @@ func (s *Shard) handleKISEntryACK(tr, key, rsp string, now time.Time) {
 			e.vi[axis+":"+key] = confirmation
 			return
 		}
-		if !kisMeasuredVIAxes[axis] || e.date == "" || key != e.date {
+		if !kisMeasuredVIAxes[axis] || key != e.date || key != s.kisBusinessDate() || revision == 0 {
 			return
 		}
 		confirmation := unconfirmed("registration_refused:" + rsp)
 		if rsp == registerOK {
-			if e.krxVIDamaged {
-				confirmation = unconfirmed(waitingForKRXVIRecoveryFrame)
-			} else {
-				confirmation = confirmedAt(now, "registration_ack_on_live_socket")
-			}
+			confirmation = unconfirmed(marketdata.KRXVIWaitingForSnapshot)
+			confirmation.RegistrationAckAt = now.UnixMilli()
 		}
 		confirmation.RegistrationRevision = revision
 		e.vi[axis] = confirmation
@@ -478,20 +482,16 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 		if released {
 			gubun, eventTime = "0", cancel
 		}
+		if axis == "krx" && (eventTime == "000000" || !validKISHour(eventTime)) {
+			return e.invalidateVILocked(axis, code, "vi_interpretation_unconfirmed")
+		}
 		snap := map[string]string{"shcode": code, "market": s.marketForCode(code), "source": providerKIS, "axis": axis, "feed_mode": axis, "kind": "vi",
 			"business_date": e.date, "active": strconv.FormatBool(active), "vi_gubun": gubun, "vi_kind": "", "vi_time": eventTime,
 			"kis_vi_cls_code": cls, "kis_vi_kind_code": toStr(body["VI_KIND_CODE"]), "kis_exch_cls_code": toStr(body["EXCH_CLS_CODE"]),
 			"trg_price": toStr(body["VI_PRC"]), "static_ref": toStr(body["VI_STND_PRC"]), "dynamic_ref": toStr(body["VI_DMC_STND_PRC"]), "recv_ts": strconv.FormatInt(now.UnixMilli(), 10)}
-		err := s.bus.PublishVI(ctx, snap, body)
-		if err == nil {
+		accepted, err := s.bus.PublishVI(ctx, snap, body)
+		if accepted {
 			s.vicks.Add(1)
-			if axis == "krx" && c.Reason == waitingForKRXVIRecoveryFrame && c.RegistrationRevision != 0 &&
-				eventTime != "000000" && validKISHour(eventTime) {
-				confirmation := confirmedAt(now, "vi_recovery_frame_on_live_socket")
-				confirmation.RegistrationRevision = c.RegistrationRevision
-				e.vi[axis] = confirmation
-				e.krxVIDamaged = false
-			}
 		}
 		return err
 	}

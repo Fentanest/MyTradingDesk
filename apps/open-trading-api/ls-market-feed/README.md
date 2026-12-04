@@ -124,9 +124,11 @@ LS 장운영(JIF)·VI(VI_/NVI/UVI)·투자자 매매추이(BMT/UBT/NBT)는 등�
 `LS_FEED_SUBSCRIBE` 에 `vi` 가 남아 있어도 무시된다. 한투는 KRX VI `H0STVIC0(BSOP_DATE)` 1칸과
 장운영 `H0STMKO0`·`H0NXMKO0`·`H0UNMKO0`의 KOSPI·KOSDAQ 대표 종목 6칸을 고정 등록한다.
 NXT·통합 VI는 수요에 따라 `H0NXVIC0(종목코드)`·`H0UNVIC0(종목코드)`로 등록한다.
-`entry_safety.vi`는 등록 ACK로 KRX 축과 NXT·통합의 종목별 키를 확인한다. NXT·통합 축 전체는
-`unconfirmed`(`measured: false`, `vi_symbol_key_required`)로 유지된다. 장운영은 현 소켓의 MKO 프레임으로
-확인하며, 연결이 끊기면 확인 상태를 즉시 잃는다. 기동과 재연결에서 기존 당일 `md:vi:active` 행은 보존한다.
+KRX의 당일 구독 ACK는 워치봇 후보별 VI 스냅샷 조회를 시작할 근거로 기록한다. 게이트웨이는 현행 등록에서
+후보의 비발동을 확인하면 해당 종목의 VI 확인값을 반환한다. KRX VI가 손상되면 소켓을 재연결해 같은 절차를
+거친다. Redis의 당일 KRX VI는 종목별 이벤트 시각 순서를 적용하며, 기동과 재연결에서도 기존 활성 행을
+보존한다. NXT·통합은 등록 ACK로 종목별 키를 확인하고 축 전체는 `unconfirmed`(`measured: false`,
+`vi_symbol_key_required`)로 유지한다. 장운영은 현 소켓의 MKO 프레임으로 확인한다.
 국장 시장 전체 투자자 추이는 게이트웨이의 한투 0403 기록기(KRX 축)만 쓴다.
 
 ### KIS → Redis 전환 가이드 (소비자 측)

@@ -289,6 +289,8 @@ pub(super) struct GatewayOrderbook {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(super) struct GatewayEntryConfirmation {
     #[serde(default)]
+    pub(super) registration_ack_at: i64,
+    #[serde(default)]
     pub(super) registration_revision: u64,
     #[serde(default)]
     pub(super) state: String,
@@ -300,11 +302,18 @@ pub(super) struct GatewayEntryConfirmation {
     #[allow(dead_code)] // Wire diagnostics; liveness is measured from the socket's receive time.
     pub(super) last_received_at: i64,
     #[serde(default)]
-    #[allow(dead_code)]
     pub(super) reason: String,
 }
 
 impl GatewayEntryConfirmation {
+    pub(super) fn krx_vi_registration_at(&self, observed_at: i64) -> bool {
+        self.state == "unconfirmed"
+            && self.reason == "waiting_for_vi_snapshot"
+            && self.registration_revision > 0
+            && self.registration_ack_at > 0
+            && self.registration_ack_at <= observed_at
+    }
+
     pub(super) fn confirmed_at(&self, observed_at: i64) -> bool {
         self.state == "confirmed"
             && self.measured

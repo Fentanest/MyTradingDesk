@@ -2,11 +2,13 @@ package marketdata
 
 import "encoding/json"
 
-// EntryConfirmation is one axis signal of the feed's KIS entry-safety gate
-// (decision 8, 2026-10-22): VI is confirmed by its registration ACK on the live
-// socket, market operation by an MKO frame on the live socket; a disconnect or
-// reconnect unconfirms both at once.
+const KRXVIWaitingForSnapshot = "waiting_for_vi_snapshot"
+
+// EntryConfirmation carries evidence for one KIS safety signal. KRX VI's
+// RegistrationAckAt attests to the subscription only. The gateway verifies
+// the candidate separately.
 type EntryConfirmation struct {
+	RegistrationAckAt    int64  `json:"registration_ack_at,omitempty"`
 	RegistrationRevision uint64 `json:"registration_revision,omitempty"`
 	State                string `json:"state"`
 	LastConfirmedAt      int64  `json:"last_confirmed_at"`
