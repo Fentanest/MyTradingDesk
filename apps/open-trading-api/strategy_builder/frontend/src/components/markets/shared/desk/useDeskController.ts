@@ -194,10 +194,27 @@ export function useDeskController(
       }
     };
     const tick = () => {
-      if (inFlight) return;
-      const current = authorityLifetime.value();
-      publish(current, authorityLifetime.orderValue());
       const now = performance.now();
+      const current = authorityLifetime.value();
+      if (inFlight) {
+        // The lifetime reports "loading" during refresh, while consumers still
+        // hold the previous publication. Check its own expiry and the clock fence.
+        const expired = { state: "unavailable", reason: "authority_expired_or_clock_anomaly" } as const;
+        const clockAnomaly = !Number.isFinite(now) ||
+          (current.state === "unavailable" && current.reason === expired.reason);
+        const expire = (result: AuthorityResult) =>
+          result.state === "available" && (clockAnomaly || now >= result.expiresMono) ? expired : result;
+        setAuthoritySnapshot((snapshot) => {
+          if (snapshot.exchange !== authorityExchange) return snapshot;
+          const result = expire(snapshot.result);
+          const orderResult = expire(snapshot.orderResult);
+          return result === snapshot.result && orderResult === snapshot.orderResult
+            ? snapshot
+            : { exchange: authorityExchange, result, orderResult };
+        });
+        return;
+      }
+      publish(current, authorityLifetime.orderValue());
       if (sessionAuthorityRefreshDue(current, now, lastRefresh)) void refresh();
     };
     void refresh();
