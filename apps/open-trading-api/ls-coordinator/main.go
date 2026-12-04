@@ -31,6 +31,40 @@ func main() {
 		log.Fatalf("LS central egress initialization failed: %v", err)
 	}
 
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "2996"
+	}
+	server := &http.Server{Addr: ":" + port, Handler: coordinatorHandler(coordinator, egress), ReadHeaderTimeout: 5 * time.Second}
+	log.Printf("LS provider-wide coordinator listening on :%s (ledger=%s)", port, ledger)
+	serverErrors := make(chan error, 1)
+	go func() {
+		serverErrors <- server.ListenAndServe()
+	}()
+	watchdogErrors := startWatchdog(coordinator.stop, 2*time.Second, coordinator.watchdogReady)
+	signalContext, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stopSignals()
+	select {
+	case err := <-serverErrors:
+		if !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("LS coordinator server stopped: %v", err)
+		}
+	case err := <-watchdogErrors:
+		log.Printf("LS coordinator watchdog terminating unhealthy process: %v", err)
+		os.Exit(70)
+	case <-signalContext.Done():
+		// Resolve queued permits first so active HTTP handlers can return a
+		// controlled error while Server.Shutdown drains them.
+		coordinator.stopScheduling()
+		shutdownContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownContext); err != nil {
+			log.Printf("LS coordinator graceful shutdown: %v", err)
+		}
+	}
+}
+
+func coordinatorHandler(coordinator *Coordinator, egress *Egress) http.Handler {
 	mux := http.NewServeMux()
 	egress.registerN18(mux)
 	egress.registerWSSessions(mux)
@@ -96,44 +130,24 @@ func main() {
 				writeJSON(w, http.StatusOK, sessionBlocked(request, denial))
 				return
 			}
-			writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
+			var unavailable executeUnavailable
+			var invalid executeInvalid
+			status := http.StatusInternalServerError
+			switch {
+			case errors.Is(err, context.DeadlineExceeded):
+				status = http.StatusGatewayTimeout
+			case errors.Is(err, context.Canceled), errors.As(err, &unavailable):
+				status = http.StatusServiceUnavailable
+			case errors.As(err, &invalid):
+				status = http.StatusUnprocessableEntity
+			}
+			writeJSON(w, status, map[string]string{"error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, response)
 	})
 	mux.HandleFunc("POST /v2/ws-token", egress.serveWSToken)
-
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "2996"
-	}
-	server := &http.Server{Addr: ":" + port, Handler: standardizeHTTPErrors(mux), ReadHeaderTimeout: 5 * time.Second}
-	log.Printf("LS provider-wide coordinator listening on :%s (ledger=%s)", port, ledger)
-	serverErrors := make(chan error, 1)
-	go func() {
-		serverErrors <- server.ListenAndServe()
-	}()
-	watchdogErrors := startWatchdog(coordinator.stop, 2*time.Second, coordinator.watchdogReady)
-	signalContext, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stopSignals()
-	select {
-	case err := <-serverErrors:
-		if !errors.Is(err, http.ErrServerClosed) {
-			log.Printf("LS coordinator server stopped: %v", err)
-		}
-	case err := <-watchdogErrors:
-		log.Printf("LS coordinator watchdog terminating unhealthy process: %v", err)
-		os.Exit(70)
-	case <-signalContext.Done():
-		// Resolve queued permits first so active HTTP handlers can return a
-		// controlled error while Server.Shutdown drains them.
-		coordinator.stopScheduling()
-		shutdownContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := server.Shutdown(shutdownContext); err != nil {
-			log.Printf("LS coordinator graceful shutdown: %v", err)
-		}
-	}
+	return standardizeHTTPErrors(mux)
 }
 
 func startWatchdog(stop <-chan struct{}, interval time.Duration, ready func() error) <-chan error {

@@ -938,19 +938,83 @@ end
 return 1
 `)
 
+// Keep the broker's transition order across sockets and shards. An activation
+// wins an ambiguous equal-second pair so a release can't erase a possible VI.
+var updateKRXVIScript = redis.NewScript(`
+local function knownTime(value)
+  return type(value) == 'string' and string.match(value, '^%d%d%d%d%d%d$') and value ~= '000000'
+    and string.sub(value, 1, 2) <= '23' and string.sub(value, 3, 4) <= '59' and string.sub(value, 5, 6) <= '59'
+end
+
+local incomingTime = ARGV[4]
+local activates = ARGV[5] == 'true'
+if not knownTime(incomingTime) or (not activates and (not knownTime(ARGV[6]) or ARGV[6] > incomingTime)) then
+  return redis.error_reply('invalid KRX VI event times')
+end
+local latest = redis.call('HGET', KEYS[2], ARGV[2])
+if latest then
+  local ok, previous = pcall(cjson.decode, latest)
+  if ok and type(previous) == 'table' and knownTime(previous.vi_time) then
+    if incomingTime < previous.vi_time or
+        (incomingTime == previous.vi_time and (not activates or previous.active == 'true')) then
+      return 0
+    end
+  end
+end
+
+-- Legacy event rows contain receipt time only. The same-day active row can
+-- still supply the activation time and protect it from a delayed release.
+local active = redis.call('HGET', KEYS[1], ARGV[1])
+if active then
+  local ok, previous = pcall(cjson.decode, active)
+  if not ok or type(previous) ~= 'table' then
+    if not activates then return 0 end
+  elseif previous.business_date == ARGV[3] then
+    if not knownTime(previous.vi_time) then
+      if not activates then return 0 end
+    elseif incomingTime <= previous.vi_time or
+        (not activates and ARGV[6] < previous.vi_time) then
+      return 0
+    end
+  elseif type(previous.business_date) == 'string' and previous.business_date > ARGV[3] then
+    return 0
+  end
+end
+
+if activates then
+  redis.call('HSET', KEYS[1], ARGV[1], ARGV[7])
+else
+  redis.call('HDEL', KEYS[1], ARGV[1])
+end
+redis.call('HSET', KEYS[2], ARGV[2], ARGV[8])
+redis.call('EXPIRE', KEYS[2], ARGV[11])
+redis.call('SET', KEYS[3], ARGV[9], 'EX', ARGV[11])
+redis.call('PUBLISH', ARGV[10], ARGV[7])
+return 1
+`)
+
 // PublishVI maintains the per-axis active-VI set (so the gateway can list
 // currently-halted symbols cheaply) and fans the event out. The raw KIS VI
 // frame is also kept at md:vi:raw.
-func (b *RedisBus) PublishVI(ctx context.Context, snap map[string]string, raw map[string]any) error {
+func (b *RedisBus) PublishVI(ctx context.Context, snap map[string]string, raw map[string]any) (bool, error) {
 	shcode := snap["shcode"]
 	payload := snapshotJSON(snap)
 	rawJSON, _ := json.Marshal(raw)
-	pipe := b.rdb.TxPipeline()
 	field := axisField(snap["axis"], shcode)
+	if snap["source"] == providerKIS && snap["axis"] == "krx" {
+		date := snap["business_date"]
+		event := snapshotJSON(map[string]string{"source": providerKIS, "business_date": date,
+			"recv_ts": snap["recv_ts"], "vi_time": snap["vi_time"], "active": snap["active"]})
+		result, err := updateKRXVIScript.Run(ctx, b.rdb, []string{viActiveKey, marketdata.VIEventKey(date), "md:vi:raw"},
+			field, marketdata.VIEventField("krx", shcode, ""), date, snap["vi_time"], snap["active"],
+			toStr(raw["CNTG_VI_HOUR"]), payload, event, rawJSON, viChannel, int64((24*time.Hour)/time.Second)).Int()
+		return result == 1, err
+	}
+	pipe := b.rdb.TxPipeline()
 	if snap["axis"] == "unified" {
 		exchange := snap["kis_exch_cls_code"]
 		if exchange != "1" && exchange != "2" {
-			return fmt.Errorf("unified VI requires a verified exchange")
+			return false, fmt.Errorf("unified VI requires a verified exchange")
 		}
 		exchangeField := field + ":" + exchange
 		// The old writer used a single field. Replace only a same-day row
@@ -972,7 +1036,7 @@ func (b *RedisBus) PublishVI(ctx context.Context, snap map[string]string, raw ma
 	pipe.Set(ctx, "md:vi:raw", rawJSON, 24*time.Hour)
 	pipe.Publish(ctx, viChannel, payload)
 	_, err := pipe.Exec(ctx)
-	return err
+	return err == nil, err
 }
 
 // LoadMarketStatus reads the same-day KIS market-operation row of one axis and

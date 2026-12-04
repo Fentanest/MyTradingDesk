@@ -84,6 +84,7 @@ func main() {
 		DataRoot:           dataRoot,
 		Operator:           handlers.NewOperatorControl(operatorTokenFile, dataRoot),
 		CredentialRecorder: credentialRecorder,
+		VISnapshots:        handlers.NewVISnapshotVerifier(),
 	}
 	deps.RetainedHistory = handlers.NewRetainedHistoryReader(deps.RustEngine)
 	deps.LastKnownQuotes = marketdata.NewLastKnownReader(envDefault("LAST_KNOWN_QUOTES_DIR", filepath.Join(dataRoot, "shared", "last-known-quotes")))

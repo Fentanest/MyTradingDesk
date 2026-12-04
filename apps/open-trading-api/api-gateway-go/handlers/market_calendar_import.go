@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -333,16 +335,105 @@ func mcalReadPointer(dir string) (mcalPointer, error) {
 	return p, nil
 }
 
+// Check decoded key spellings before unmarshalling into Go structs, which also
+// match case variants. Read keys in order so duplicates cannot be overwritten.
+func mcalObject(raw []byte, required, optional []string) (map[string]json.RawMessage, error) {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if token, err := d.Token(); err != nil || token != json.Delim('{') {
+		return nil, fmt.Errorf("mcal expected object")
+	}
+	fields := make(map[string]json.RawMessage, len(required)+len(optional))
+	for d.More() {
+		token, err := d.Token()
+		if err != nil {
+			return nil, err
+		}
+		key := token.(string) // JSON object names are strings.
+		if _, exists := fields[key]; exists || !slices.Contains(required, key) && !slices.Contains(optional, key) {
+			return nil, fmt.Errorf("mcal unexpected or duplicate key %q", key)
+		}
+		var value json.RawMessage
+		if err := d.Decode(&value); err != nil {
+			return nil, err
+		}
+		fields[key] = value
+	}
+	for _, key := range required {
+		if fields[key] == nil || bytes.Equal(fields[key], []byte("null")) {
+			return nil, fmt.Errorf("mcal missing required key %q", key)
+		}
+	}
+	return fields, nil
+}
+
+func mcalDecodeRow(raw []byte, row *mcalRow) error {
+	fields, err := mcalObject(raw, []string{"date", "venue", "status", "sessions"}, []string{"special", "reason", "sources", "notes"})
+	if err != nil {
+		return err
+	}
+	var sessions []json.RawMessage
+	if err := json.Unmarshal(fields["sessions"], &sessions); err != nil {
+		return err
+	}
+	for _, session := range sessions {
+		if _, err := mcalObject(session, []string{"code", "start", "end", "tz"}, nil); err != nil {
+			return err
+		}
+	}
+	if rawNotes := fields["notes"]; rawNotes != nil {
+		var notes []*string
+		if err := json.Unmarshal(rawNotes, &notes); err != nil {
+			return err
+		}
+		if slices.Contains(notes, nil) {
+			return fmt.Errorf("mcal note must be a string")
+		}
+	}
+	return json.Unmarshal(raw, row)
+}
+
+// A uniquely spelled case variant helps locate a damaged row for quarantine.
+// Only an exact key can participate in successful decoding.
+func mcalCoordinate(fields map[string]json.RawMessage, name string) string {
+	value, exact := fields[name]
+	if !exact {
+		for key, field := range fields {
+			if strings.EqualFold(key, name) {
+				if value != nil {
+					return ""
+				}
+				value = field
+			}
+		}
+	}
+	var result string
+	_ = json.Unmarshal(value, &result)
+	return result
+}
+
 func mcalParseRows(raw []byte, file, fileHash string) ([]mcalRow, error) {
 	var items []json.RawMessage
 	if err := json.Unmarshal(raw, &items); err != nil {
 		return nil, err
 	}
+	if items == nil {
+		return nil, fmt.Errorf("mcal expected row array")
+	}
 	rows := make([]mcalRow, 0, len(items))
 	for _, item := range items {
 		var r mcalRow
-		if err := json.Unmarshal(item, &r); err != nil {
-			return nil, err
+		if err := mcalDecodeRow(item, &r); err != nil {
+			// Keep the damaged row's coordinate and raw proof so only that day fails.
+			var fields map[string]json.RawMessage
+			if json.Unmarshal(item, &fields) != nil {
+				return nil, err
+			}
+			date, venue := mcalCoordinate(fields, "date"), mcalCoordinate(fields, "venue")
+			if date == "" || venue == "" {
+				return nil, err
+			}
+			reason := "malformed_row"
+			r = mcalRow{Date: date, Venue: venue, Status: "unknown", Reason: &reason}
 		}
 		r.hash, r.file, r.fileHash = calendarHash(item), file, fileHash
 		rows = append(rows, r)

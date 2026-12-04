@@ -119,6 +119,14 @@ func (d mcalDeclaration) required(venue, date string) []boundaryWindow {
 	return out
 }
 
+// Supplemental windows stay in the hashed source row. Only overnight may cross midnight.
+func mcalValidSupplementalWindow(s mcalSession) bool {
+	start, e1 := boundaryClock(s.Start)
+	end, e2 := boundaryClock(s.End)
+	return e1 == nil && e2 == nil && start < 86400 && start != end &&
+		(s.Code == "overnight" || start < end)
+}
+
 // 정규화: NXT after→after_execution, KRX regular 끝을 closing_auction 시작으로 절단,
 // 시간순 정렬. 모르는 코드·시간대·겹침은 오류(→ 미확인).
 func mcalNormalizeKR(contract mcalProjectionContract, venue string, sessions []mcalSession) ([]boundaryWindow, error) {
@@ -130,6 +138,9 @@ func mcalNormalizeKR(contract mcalProjectionContract, venue string, sessions []m
 	closingStart := ""
 	for _, s := range sessions {
 		if s.TZ == "Asia/Seoul" && slices.Contains(contract.IgnoredSourceSessions[venue], s.Code) {
+			if !mcalValidSupplementalWindow(s) {
+				return nil, fmt.Errorf("invalid_session_window %s", s.Code)
+			}
 			continue
 		}
 		code := s.Code
@@ -361,18 +372,26 @@ func mcalUSRow(contract mcalProjectionContract, r mcalRow) (mcalUSView, bool) {
 	case "closed":
 		return v, len(r.Sessions) == 0 && !mcalHasRegularBreak(r.Notes, contract.BreakPrefix)
 	case "open":
+		var regular *mcalSession
 		for _, s := range r.Sessions {
 			if s.TZ != "America/New_York" {
 				return v, false
 			}
 			if slices.Contains(contract.IgnoredSourceSessions[r.Venue], s.Code) {
+				if !mcalValidSupplementalWindow(s) {
+					return v, false
+				}
 				continue
 			}
-			if s.Code != "regular" || v.start != "" {
+			if s.Code != "regular" || regular != nil {
 				return v, false
 			}
-			v.start, v.end = s.Start, s.End
+			regular = &s
 		}
+		if regular == nil {
+			return v, false
+		}
+		v.start, v.end = regular.Start, regular.End
 		start, e1 := boundaryClock(v.start)
 		end, e2 := boundaryClock(v.end)
 		return v, e1 == nil && e2 == nil && start < end
@@ -380,8 +399,9 @@ func mcalUSRow(contract mcalProjectionContract, r mcalRow) (mcalUSView, bool) {
 	return v, false
 }
 
-// 미장(계획 §3·§7 결정 2): 두 거래소 모두 사용 가능하면 일치할 때만, 한쪽이 미공표
-// held 이면 발행된 쪽을 사용(사용 거래소 기록), 불일치·그 밖의 held/stale/누락은 미확인.
+// 미장(계획 §3·§7 결정 2): 두 거래소의 휴장 여부와 정규장 시각이 일치할 때만 확정.
+// 한쪽이 미공표 held 이면 발행된 쪽을 사용(사용 거래소 기록).
+// 불일치·그 밖의 held/stale/누락은 미확인.
 func mcalConvertUS(contract mcalProjectionContract, index map[[2]string]mcalRow, scope map[string]mcalVenueYear, date string) (mcalOut, []mcalRow) {
 	o := mcalOut{}
 	venues := []string{}
