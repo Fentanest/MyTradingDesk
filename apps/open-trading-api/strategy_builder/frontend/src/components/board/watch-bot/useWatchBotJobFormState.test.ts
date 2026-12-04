@@ -494,7 +494,7 @@ function s8uiRequest(values: ReturnType<typeof buildInitialFormState>) {
   }) as unknown as Record<string, unknown>;
 }
 
-test("국장 VI·장 운영 보호 옵션이 저장과 편집을 왕복한다", () => {
+test("국장 종목 VI 옵션과 이관 안내를 저장과 편집으로 전달한다", () => {
   const serialize = (values: ReturnType<typeof buildInitialFormState>) =>
     JSON.parse(JSON.stringify(buildWatchBotJobRequest({
       kind: "live-order",
@@ -505,16 +505,20 @@ test("국장 VI·장 운영 보호 옵션이 저장과 편집을 왕복한다", 
       liveConfirmed: false,
     })));
   const defaults = buildInitialFormState();
-  assert.equal(serialize(defaults).block_buy_on_market_halt, false);
-  assert.equal(watchBotJobConfigToFormValues(makeConfig()).blockBuyOnMarketHalt, false);
-  const request = serialize({ ...defaults, blockBuyOnMarketHalt: true });
-  assert.equal(request.block_buy_on_market_halt, true);
+  assert.equal(serialize(defaults).block_buy_on_vi, false);
+  assert.equal(watchBotJobConfigToFormValues(makeConfig()).blockBuyOnVi, false);
+  const request = serialize({ ...defaults, blockBuyOnVi: true });
+  assert.equal(request.block_buy_on_vi, true);
   const loaded = watchBotJobConfigToFormValues(makeConfig({
-    block_buy_on_market_halt: request.block_buy_on_market_halt,
+    block_buy_on_vi: request.block_buy_on_vi,
+    vi_block_migrated_from_market_halt: true,
   }));
-  assert.equal(loaded.blockBuyOnMarketHalt, true);
-  assert.equal(serialize({ ...loaded, jobName: "다른 이름" }).block_buy_on_market_halt, true);
-  assert.equal(serialize({ ...loaded, blockBuyOnMarketHalt: false }).block_buy_on_market_halt, false);
+  assert.equal(loaded.blockBuyOnVi, true);
+  assert.equal(loaded.viBlockMigratedFromMarketHalt, true);
+  assert.equal("vi_block_migrated_from_market_halt" in serialize(loaded), false);
+  assert.equal("block_buy_on_market_halt" in serialize(loaded), false);
+  assert.equal(serialize({ ...loaded, jobName: "다른 이름" }).block_buy_on_vi, true);
+  assert.equal(serialize({ ...loaded, blockBuyOnVi: false }).block_buy_on_vi, false);
 });
 
 test("SPL-S8-UI: 새 작업 기본은 진입 크기·오버나잇 키를 보내지 않는다", () => {

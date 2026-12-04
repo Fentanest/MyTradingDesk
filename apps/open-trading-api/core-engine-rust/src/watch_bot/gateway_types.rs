@@ -32,32 +32,6 @@ pub(super) struct GatewayVI {
     pub(super) business_date: String,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-pub(super) struct GatewayMarketStatusResponse {
-    #[serde(default)]
-    pub(super) entry_safety: GatewayEntrySafety,
-    pub(super) markets: Vec<GatewayMarketStatus>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-pub(super) struct GatewayMarketStatus {
-    #[serde(default)]
-    #[allow(dead_code)] // Wire provenance; the matching KIS entry_safety signal confirms the row.
-    pub(super) source: String,
-    #[serde(default)]
-    pub(super) axis: String,
-    #[serde(default)]
-    pub(super) market: String,
-    #[serde(default)]
-    pub(super) business_date: String,
-    #[serde(default)]
-    pub(super) temporary_halt: String,
-    #[serde(default)]
-    pub(super) sidecar: String,
-    #[serde(default)]
-    pub(super) circuit: String,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct GatewayHoldingsResponse {
     pub(super) data: Vec<GatewayHolding>,
@@ -364,8 +338,6 @@ pub(super) struct GatewayEntrySafety {
     pub(super) business_date: String,
     #[serde(default)]
     pub(super) vi: std::collections::HashMap<String, GatewayEntryConfirmation>,
-    #[serde(default)]
-    pub(super) markets: std::collections::HashMap<String, GatewayEntryConfirmation>,
 }
 
 impl GatewayEntrySafety {

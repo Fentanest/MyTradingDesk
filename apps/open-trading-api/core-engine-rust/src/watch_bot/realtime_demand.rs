@@ -219,7 +219,7 @@ impl WatchBotManager {
                             session,
                             &job.config.execution_policy,
                         ));
-                        if job.config.block_buy_on_market_halt {
+                        if job.config.vi_guard.block_buy_on_vi {
                             axes.vi.extend(match session {
                                 "nx" => Some("nxt"),
                                 "un" => Some("unified"),
@@ -651,7 +651,7 @@ mod tests {
             job.config.execution_policy.venue_routing = routing.map(str::to_owned);
             job.config.execution_policy.fixed_venue = fixed.map(str::to_owned);
             for enabled in [false, true] {
-                job.config.block_buy_on_market_halt = enabled;
+                job.config.vi_guard.block_buy_on_vi = enabled;
                 insert(&manager, "live-order", vec![job.clone()]);
                 let document = manager.realtime_demand_document().await;
                 let row = &document["symbols"][0];
@@ -680,7 +680,7 @@ mod tests {
         );
         let mut second = first.clone();
         second.config.id = "b".into();
-        second.config.block_buy_on_market_halt = true;
+        second.config.vi_guard.block_buy_on_vi = true;
         insert(&manager, "live-order", vec![first.clone(), second.clone()]);
         let document = manager.realtime_demand_document().await;
         assert_eq!(document["symbols"].as_array().unwrap().len(), 1);
@@ -689,7 +689,7 @@ mod tests {
         first.config.enabled = false;
         insert(&manager, "live-order", vec![first.clone(), second.clone()]);
         assert_eq!(manager.realtime_demand_document().await, document);
-        second.config.block_buy_on_market_halt = false;
+        second.config.vi_guard.block_buy_on_vi = false;
         insert(&manager, "live-order", vec![first.clone(), second.clone()]);
         let document = manager.realtime_demand_document().await;
         assert!(document["symbols"][0].get("required_vi_axes").is_none());

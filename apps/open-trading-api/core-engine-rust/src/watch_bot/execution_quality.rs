@@ -141,7 +141,7 @@ pub(super) fn order_quote_block_reason(
     stale_quote_block_reason(config.dry_run, price_is_live, order_is_limit)
 }
 
-/// B4 — active volatility interruption / market halt gate. Only new BUYs are
+/// B4 — active volatility interruption gate. Only new BUYs are
 /// blocked: exits must remain available to reduce risk. The Redis-backed safety
 /// snapshot is mandatory for live entries, while dry-run remains deterministic
 /// and independent of feed availability.
@@ -150,16 +150,12 @@ pub(super) fn entry_halt_block_reason(
     is_buy: bool,
     safety_snapshot_available: bool,
     vi_active: bool,
-    market_halt_active: bool,
 ) -> Option<&'static str> {
     if is_dry_run || !is_buy {
         return None;
     }
     if !safety_snapshot_available {
-        return Some("실시간 VI·서킷 상태를 확인할 수 없어 신규 진입을 차단합니다.");
-    }
-    if market_halt_active {
-        return Some("시장 임시정지·사이드카·서킷브레이커 발동 중이라 신규 진입을 차단합니다.");
+        return Some("후보 종목의 VI 상태를 확인할 수 없어 신규 진입을 차단합니다.");
     }
     if vi_active {
         return Some("종목 VI 발동 중이라 신규 진입을 차단합니다.");
@@ -374,12 +370,11 @@ mod tests {
 
     #[test]
     fn entry_halt_gate_blocks_only_live_buys() {
-        assert!(entry_halt_block_reason(false, true, false, false, false).is_some());
-        assert!(entry_halt_block_reason(false, true, true, true, false).is_some());
-        assert!(entry_halt_block_reason(false, true, true, false, true).is_some());
-        assert!(entry_halt_block_reason(false, true, true, false, false).is_none());
-        assert!(entry_halt_block_reason(false, false, false, true, true).is_none());
-        assert!(entry_halt_block_reason(true, true, false, true, true).is_none());
+        assert!(entry_halt_block_reason(false, true, false, false).is_some());
+        assert!(entry_halt_block_reason(false, true, true, true).is_some());
+        assert!(entry_halt_block_reason(false, true, true, false).is_none());
+        assert!(entry_halt_block_reason(false, false, false, true).is_none());
+        assert!(entry_halt_block_reason(true, true, false, true).is_none());
     }
 
     fn orderbook(axis: &str, recv_ts: i64) -> GatewayOrderbook {

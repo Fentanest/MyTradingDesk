@@ -43,7 +43,7 @@ pub(super) fn candidate_entry_halt_block_reason(
     match snapshot {
         Ok(Some(snapshot)) => snapshot.buy_block_reason(config, code.trim_start_matches('A'), listing.unwrap_or_default(), now),
         Ok(None) => None,
-        Err(_) => super::execution_quality::entry_halt_block_reason(false, true, false, false, false),
+        Err(_) => super::execution_quality::entry_halt_block_reason(false, true, false, false),
     }
 }
 
@@ -66,7 +66,7 @@ impl<'a> EntryHaltCycle<'a> {
         decision: &OrderDecision,
         code: &str,
     ) -> Option<&Result<Option<GatewayEntryHaltSnapshot>, String>> {
-        if !config.block_buy_on_market_halt
+        if !config.vi_guard.block_buy_on_vi
             || config.dry_run
             || money.is_us()
             || !matches!(decision, OrderDecision::Ready { side: Side::Buy, .. })

@@ -921,66 +921,75 @@ func (b *RedisBus) PublishOrderbook(ctx context.Context, snap map[string]string)
 	return err
 }
 
-var updateUnifiedVIScript = redis.NewScript(`
-local legacy = redis.call('HGET', KEYS[1], ARGV[1])
-if legacy then
-  local ok, previous = pcall(cjson.decode, legacy)
-  if ok and type(previous) == 'table' and previous.source == 'kis'
-      and previous.business_date == ARGV[4] and previous.kis_exch_cls_code == ARGV[5] then
-    redis.call('HDEL', KEYS[1], ARGV[1])
-  end
-end
-if ARGV[3] == 'true' then
-  redis.call('HSET', KEYS[1], ARGV[2], ARGV[6])
-else
-  redis.call('HDEL', KEYS[1], ARGV[2])
-end
-return 1
-`)
-
-// Keep the broker's transition order across sockets and shards. An activation
-// wins an ambiguous equal-second pair so a release can't erase a possible VI.
-var updateKRXVIScript = redis.NewScript(`
+// Atomically order symbol/venue transitions by the broker's business date,
+// trigger time and release time. An activation wins an ambiguous equal second.
+var updateKISVIScript = redis.NewScript(`
 local function knownTime(value)
   return type(value) == 'string' and string.match(value, '^%d%d%d%d%d%d$') and value ~= '000000'
     and string.sub(value, 1, 2) <= '23' and string.sub(value, 3, 4) <= '59' and string.sub(value, 5, 6) <= '59'
 end
 
-local incomingTime = ARGV[4]
-local activates = ARGV[5] == 'true'
-if not knownTime(incomingTime) or (not activates and (not knownTime(ARGV[6]) or ARGV[6] > incomingTime)) then
-  return redis.error_reply('invalid KRX VI event times')
-end
-local latest = redis.call('HGET', KEYS[2], ARGV[2])
-if latest then
-  local ok, previous = pcall(cjson.decode, latest)
-  if ok and type(previous) == 'table' and knownTime(previous.vi_time) then
-    if incomingTime < previous.vi_time or
-        (incomingTime == previous.vi_time and (not activates or previous.active == 'true')) then
-      return 0
-    end
-  end
+local function validDate(date)
+  if type(date) ~= 'string' or not string.match(date, '^%d%d%d%d%d%d%d%d$') then return false end
+  local year = tonumber(string.sub(date, 1, 4))
+  local month = tonumber(string.sub(date, 5, 6))
+  local day = tonumber(string.sub(date, 7, 8))
+  local days = {31,28,31,30,31,30,31,31,30,31,30,31}
+  if year % 4 == 0 and (year % 100 ~= 0 or year % 400 == 0) then days[2] = 29 end
+  return year > 0 and days[month] ~= nil and day >= 1 and day <= days[month]
 end
 
--- Legacy event rows contain receipt time only. The same-day active row can
--- still supply the activation time and protect it from a delayed release.
-local active = redis.call('HGET', KEYS[1], ARGV[1])
-if active then
-  local ok, previous = pcall(cjson.decode, active)
-  if not ok or type(previous) ~= 'table' then
-    if not activates then return 0 end
-  elseif previous.business_date == ARGV[3] then
-    if not knownTime(previous.vi_time) then
-      if not activates then return 0 end
-    elseif incomingTime <= previous.vi_time or
-        (not activates and ARGV[6] < previous.vi_time) then
-      return 0
-    end
-  elseif type(previous.business_date) == 'string' and previous.business_date > ARGV[3] then
+local function readRow(key, field)
+  local raw = redis.call('HGET', key, field)
+  if not raw then return nil, true end
+  local ok, row = pcall(cjson.decode, raw)
+  if not ok or type(row) ~= 'table' or not string.match(raw, '^%s*{') then return nil, false end
+  for _, value in pairs(row) do
+    if type(value) ~= 'string' then return nil, false end
+  end
+  if (row.source == 'kis' or row.business_date ~= nil) and not validDate(row.business_date) then
+    return nil, false
+  end
+  return row, true
+end
+
+local date, incomingTime, origin = ARGV[3], ARGV[4], ARGV[6]
+local activates = ARGV[5] == 'true'
+if not knownTime(incomingTime) or (not activates and (not knownTime(origin) or origin > incomingTime)) then
+  return redis.error_reply('invalid KIS VI event times')
+end
+local latest, valid = readRow(KEYS[2], ARGV[2])
+if not valid or (latest and (latest.source ~= 'kis' or latest.business_date ~= date)) then
+  return redis.error_reply('invalid stored KIS VI event')
+end
+if latest and knownTime(latest.vi_time) then
+  if incomingTime < latest.vi_time or
+      (incomingTime == latest.vi_time and (not activates or latest.active == 'true')) then
     return 0
   end
 end
 
+-- Older rows can lack the ordered event tombstone. Protect their active
+-- membership using the original activation and the release's matching origin.
+local function canChange(active)
+  if not active or active.source ~= 'kis' then return true end
+  if active.business_date ~= date then return active.business_date < date end
+  if not knownTime(active.vi_time) then return activates end
+  return incomingTime > active.vi_time and (activates or origin >= active.vi_time)
+end
+local active, activeValid = readRow(KEYS[1], ARGV[1])
+if not activeValid then return redis.error_reply('invalid stored KIS VI activation') end
+if not canChange(active) then return 0 end
+
+local legacyField, exchange = ARGV[12], ARGV[13]
+if legacyField ~= '' then
+  local legacy, legacyValid = readRow(KEYS[1], legacyField)
+  if not legacyValid then return redis.error_reply('invalid stored unified VI activation') end
+  if legacy and legacy.source == 'kis' and legacy.business_date == date and legacy.kis_exch_cls_code == exchange then
+    if not canChange(legacy) then return 0 end
+    redis.call('HDEL', KEYS[1], legacyField)
+  end
+end
 if activates then
   redis.call('HSET', KEYS[1], ARGV[1], ARGV[7])
 else
@@ -993,50 +1002,26 @@ redis.call('PUBLISH', ARGV[10], ARGV[7])
 return 1
 `)
 
-// PublishVI maintains the per-axis active-VI set (so the gateway can list
-// currently-halted symbols cheaply) and fans the event out. The raw KIS VI
-// frame is also kept at md:vi:raw.
+// PublishVI applies one KIS VI event to the symbol and venue's active row and
+// transition clock, including releases that remove active membership.
 func (b *RedisBus) PublishVI(ctx context.Context, snap map[string]string, raw map[string]any) (bool, error) {
-	shcode := snap["shcode"]
-	payload := snapshotJSON(snap)
-	rawJSON, _ := json.Marshal(raw)
-	field := axisField(snap["axis"], shcode)
-	if snap["source"] == providerKIS && snap["axis"] == "krx" {
-		date := snap["business_date"]
-		event := snapshotJSON(map[string]string{"source": providerKIS, "business_date": date,
-			"recv_ts": snap["recv_ts"], "vi_time": snap["vi_time"], "active": snap["active"]})
-		result, err := updateKRXVIScript.Run(ctx, b.rdb, []string{viActiveKey, marketdata.VIEventKey(date), "md:vi:raw"},
-			field, marketdata.VIEventField("krx", shcode, ""), date, snap["vi_time"], snap["active"],
-			toStr(raw["CNTG_VI_HOUR"]), payload, event, rawJSON, viChannel, int64((24*time.Hour)/time.Second)).Int()
-		return result == 1, err
-	}
-	pipe := b.rdb.TxPipeline()
-	if snap["axis"] == "unified" {
-		exchange := snap["kis_exch_cls_code"]
+	axis, code, date := snap["axis"], snap["shcode"], snap["business_date"]
+	exchange := snap["kis_exch_cls_code"]
+	field, legacyField := axisField(axis, code), ""
+	if axis == "unified" {
 		if exchange != "1" && exchange != "2" {
 			return false, fmt.Errorf("unified VI requires a verified exchange")
 		}
-		exchangeField := field + ":" + exchange
-		// The old writer used a single field. Replace only a same-day row
-		// that positively names this exchange; preserve the other venue.
-		updateUnifiedVIScript.Eval(ctx, pipe, []string{viActiveKey}, field, exchangeField,
-			snap["active"], snap["business_date"], exchange, payload)
-	} else if snap["active"] == "true" {
-		pipe.HSet(ctx, viActiveKey, field, payload)
-	} else {
-		pipe.HDel(ctx, viActiveKey, field)
+		legacyField, field = field, field+":"+exchange
 	}
-	if snap["source"] == providerKIS && snap["business_date"] != "" && snap["recv_ts"] != "" {
-		date := snap["business_date"]
-		key := marketdata.VIEventKey(date)
-		event := snapshotJSON(map[string]string{"source": providerKIS, "business_date": date, "recv_ts": snap["recv_ts"]})
-		pipe.HSet(ctx, key, marketdata.VIEventField(snap["axis"], shcode, snap["kis_exch_cls_code"]), event)
-		pipe.Expire(ctx, key, 24*time.Hour)
-	}
-	pipe.Set(ctx, "md:vi:raw", rawJSON, 24*time.Hour)
-	pipe.Publish(ctx, viChannel, payload)
-	_, err := pipe.Exec(ctx)
-	return err == nil, err
+	event := snapshotJSON(map[string]string{"source": providerKIS, "business_date": date,
+		"recv_ts": snap["recv_ts"], "vi_time": snap["vi_time"], "active": snap["active"]})
+	rawJSON, _ := json.Marshal(raw)
+	result, err := updateKISVIScript.Run(ctx, b.rdb, []string{viActiveKey, marketdata.VIEventKey(date), "md:vi:raw"},
+		field, marketdata.VIEventField(axis, code, exchange), date, snap["vi_time"], snap["active"],
+		toStr(raw["CNTG_VI_HOUR"]), snapshotJSON(snap), event, rawJSON, viChannel,
+		int64((24*time.Hour)/time.Second), legacyField, exchange).Int()
+	return result == 1, err
 }
 
 // LoadMarketStatus reads the same-day KIS market-operation row of one axis and

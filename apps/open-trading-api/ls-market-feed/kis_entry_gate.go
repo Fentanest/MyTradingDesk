@@ -492,10 +492,14 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 			"kis_vi_cls_code": cls, "kis_vi_kind_code": toStr(body["VI_KIND_CODE"]), "kis_exch_cls_code": toStr(body["EXCH_CLS_CODE"]),
 			"trg_price": toStr(body["VI_PRC"]), "static_ref": toStr(body["VI_STND_PRC"]), "dynamic_ref": toStr(body["VI_DMC_STND_PRC"]), "recv_ts": strconv.FormatInt(now.UnixMilli(), 10)}
 		accepted, err := s.bus.PublishVI(ctx, snap, body)
+		if err != nil {
+			e.invalidateVILocked(axis, code, "vi_state_publish_failed")
+			return err
+		}
 		if accepted {
 			s.vicks.Add(1)
 		}
-		return err
+		return nil
 	}
 	market := ""
 	for m, codes := range e.candidates {
