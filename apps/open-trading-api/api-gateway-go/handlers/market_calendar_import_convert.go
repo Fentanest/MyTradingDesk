@@ -311,6 +311,11 @@ func mcalUSRow(r mcalRow) (mcalUSView, bool) {
 			s := &r.Sessions[i]
 			// Overnight stays in the hashed source row, outside WTS order windows.
 			if s.Code == "overnight" {
+				start, e1 := boundaryClock(s.Start)
+				end, e2 := boundaryClock(s.End)
+				if e1 != nil || e2 != nil || start == end || start == 86400 || s.TZ != "America/New_York" {
+					return v, false
+				}
 				continue
 			}
 			if s.Code != "regular" || regular != nil {

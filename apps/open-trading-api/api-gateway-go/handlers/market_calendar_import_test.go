@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -219,17 +220,7 @@ func TestMcalConvertUSOvernight(t *testing.T) {
 		}
 	}
 	key := [3]string{"us", "regular", "20261207"}
-	entry := mcalReplayRow(out[key].Row, replay).Entry
-	authority := &OrderAuthority{Calendar: wtsCalendarSnapshot{key: entry}}
-	regular := mcalPastAt("2026-12-07T09:30:00-05:00")
-	if _, err := authority.executionWindow("ls", "us", "", "00", orderguard.New, regular); err != nil {
-		t.Fatalf("LS regular window unavailable: %v", err)
-	}
-	for _, at := range []string{"2026-12-06T22:00:00-05:00", "2026-12-07T02:00:00-05:00"} {
-		if _, err := authority.executionWindow("ls", "us", "", "00", orderguard.New, mcalPastAt(at)); err == nil {
-			t.Fatalf("LS overnight window admitted at %s", at)
-		}
-	}
+	testMcalUSOrdinaryOrderWindows(t, replay)
 	for _, r := range rows {
 		if r.Date != key[2] || r.Venue != "nasdaq" {
 			continue
@@ -246,6 +237,86 @@ func TestMcalConvertUSOvernight(t *testing.T) {
 		return
 	}
 	t.Fatal("missing Nasdaq overnight fixture row")
+}
+
+func testMcalUSOrdinaryOrderWindows(t *testing.T, replay mcalReplay) {
+	t.Helper()
+	// The gateway's US admission is broker-based. Rust also tests the separate KIS wire routes.
+	et := mcalMarketZone("us")
+	for _, day := range []int{4, 7} {
+		date := time.Date(2026, 12, day, 0, 0, 0, 0, et)
+		key := [3]string{"us", "regular", date.Format("20060102")}
+		entry := mcalReplayRow(replay.published[key].Row, replay).Entry
+		authority := &OrderAuthority{Calendar: wtsCalendarSnapshot{key: entry}}
+		for _, provider := range []string{"kis", "kiwoom", "toss", "ls"} {
+			for _, tc := range []struct{ minute, start, end int }{
+				{-210, -240, 240}, // 20:30 ET, before Nasdaq overnight starts
+				{120, -240, 240},
+				{237, -240, 240}, // 03:57 ET, after Nasdaq overnight ends
+				{240, 240, 570},
+				{570, 570, 960},
+				{960, 960, 1200},
+			} {
+				at := func(min int) time.Time { return date.Add(time.Duration(min) * time.Minute) }
+				window, err := authority.executionWindow(provider, "us", "", "00", orderguard.New, at(tc.minute))
+				if provider == "ls" && tc.start < 0 {
+					if err == nil {
+						t.Fatalf("%s %s: LS daytime window admitted", key[2], at(tc.minute))
+					}
+					continue
+				}
+				if err != nil || window.StartUTC != at(tc.start).Unix() || window.EndUTC != at(tc.end).Unix() {
+					t.Fatalf("%s %s: got %+v, %v; want [%s,%s)", provider, at(tc.minute), window, err, at(tc.start), at(tc.end))
+				}
+			}
+		}
+	}
+}
+
+func TestMcalUSMalformedOvernightQuarantinesOneDate(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(slotContractDir(), "fixtures/market-calendar-import/us-overnight-2026.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, old, new string }{
+		{"missing_end", `"end": "03:55:00",`, ""},
+		{"invalid_end_type", `"end": "03:55:00",`, `"end": 355,`},
+		{"invalid_start", `"start": "21:00:00",`, `"start": "25:00:00",`},
+		{"invalid_zone", "\"end\": \"03:55:00\",\n        \"tz\": \"America/New_York\"", "\"end\": \"03:55:00\",\n        \"tz\": \"UTC\""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			damaged := bytes.Replace(raw, []byte(tc.old), []byte(tc.new), 1)
+			if bytes.Equal(raw, damaged) {
+				t.Fatal("fixture mutation did not apply")
+			}
+			now := mcalPastAt("2026-12-04T09:01:00Z")
+			root := t.TempDir()
+			mcalF3BundleRaw(t, root, damaged, now, now)
+			b, err := loadMcalBundle(filepath.Join(root, "shared/market-calendar-import"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, err := loadSlotContract()
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := &mcalEvidence{
+				ManifestSHA256: b.Pointer.ManifestSHA256, ConverterVersion: mcalConverterVersion,
+				GenerationID: b.Pointer.GenerationID, ReceivedAt: b.Pointer.ReceivedAt,
+			}
+			replay, err := mcalLoadReplay(root, c, p, now, now, map[string]os.FileInfo{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for date, want := range map[string]string{"20261204": calendarConfirmedOpen, "20261207": calendarUnverified} {
+				out := replay.published[[3]string{"us", "regular", date}]
+				entry := mcalReplayRow(out.Row, replay).Entry
+				if entry.State != want || mcalAdmitted(entry) != (want == calendarConfirmedOpen) {
+					t.Fatalf("%s got %+v (%s), want %s", date, entry, out.Reason, want)
+				}
+			}
+		})
+	}
 }
 
 func TestMcalShadowCompareKinds(t *testing.T) {

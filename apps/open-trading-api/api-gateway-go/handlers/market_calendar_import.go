@@ -340,7 +340,16 @@ func mcalParseRows(raw []byte, file, fileHash string) ([]mcalRow, error) {
 	for _, item := range items {
 		var r mcalRow
 		if err := json.Unmarshal(item, &r); err != nil {
-			return nil, err
+			// Keep the damaged row's coordinate and raw proof so only that day fails.
+			var key struct {
+				Date  string `json:"date"`
+				Venue string `json:"venue"`
+			}
+			if json.Unmarshal(item, &key) != nil || key.Date == "" || key.Venue == "" {
+				return nil, err
+			}
+			reason := "malformed_row"
+			r = mcalRow{Date: key.Date, Venue: key.Venue, Status: "unknown", Reason: &reason}
 		}
 		r.hash, r.file, r.fileHash = calendarHash(item), file, fileHash
 		rows = append(rows, r)
