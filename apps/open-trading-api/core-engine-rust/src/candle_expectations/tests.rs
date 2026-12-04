@@ -773,10 +773,20 @@ fn kr_index_settles_on_its_own_clock_and_equity_floor_holds() {
     );
     assert_eq!(equity[0].state, PeriodState::Forming);
     // An old 16:10 setting cannot pull the equity settlement before 20:10.
+    static KRX_UPDATE_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _lock = KRX_UPDATE_ENV.lock().unwrap_or_else(|err| err.into_inner());
+    struct RestoreKrxUpdate(Option<std::ffi::OsString>);
+    impl Drop for RestoreKrxUpdate {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(value) => std::env::set_var("CANDLE_UPDATE_AT_KRX", value),
+                None => std::env::remove_var("CANDLE_UPDATE_AT_KRX"),
+            }
+        }
+    }
+    let _restore = RestoreKrxUpdate(std::env::var_os("CANDLE_UPDATE_AT_KRX"));
     std::env::set_var("CANDLE_UPDATE_AT_KRX", "16:10");
-    let floored = crate::candle_time::venue_settle_hhmm("krx");
-    std::env::remove_var("CANDLE_UPDATE_AT_KRX");
-    assert_eq!(floored, (20, 10));
+    assert_eq!(crate::candle_time::venue_settle_hhmm("krx"), (20, 10));
 }
 
 #[test]
@@ -941,8 +951,8 @@ fn periods_iso_year_holiday_week_and_month_end_keys() {
 #[test]
 fn slot_contract_overlap_rejected_by_existing_n1_loader() {
     let source = crate::calendar_contract::contract_dir();
-    let dir = std::env::temp_dir().join(format!("n2-overlap-{}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
+    let test_temp = crate::test_temp::TestTempDir::new("n2-overlap");
+    let dir = test_temp.path().to_path_buf();
     for name in [
         "candle-slot-contract.json",
         "candle-slot-fixtures.json",
@@ -965,7 +975,6 @@ fn slot_contract_overlap_rejected_by_existing_n1_loader() {
     )
     .unwrap();
     assert!(ExpectationEngine::with_calendar(MemoryCalendar::default(), &dir, 60).is_err());
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

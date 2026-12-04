@@ -1262,17 +1262,28 @@ fn macd_divergence_signal(
 ) -> Vec<f64> {
     let n = values.len();
     let mut out = vec![NAN; n];
-    if n == 0 || fast == 0 || slow == 0 || signal_p == 0 || pivot_span == 0 || lookback < 2 {
+    if n == 0 || fast == 0 || slow == 0 || signal_p == 0 || pivot_span == 0 || lookback == 0 {
         return out;
     }
+    let Ok(required) = crate::c1_preparation::requirements::macd_divergence(
+        lookback as u64,
+        pivot_span as u64,
+        (fast.max(slow) - 1) as u64,
+    ) else {
+        return out;
+    };
     let macd_line = macd(values, fast, slow, signal_p).macd;
     for i in 0..n {
-        if i + 1 < lookback || i < pivot_span * 2 {
+        if (i + 1) < required as usize || i < pivot_span * 2 {
             continue;
         }
         let start = i + 1 - lookback;
+        if macd_line[start..=i].iter().any(|v| !v.is_finite()) {
+            continue;
+        }
         let mut pivots: Vec<usize> = Vec::new();
-        for index in start..=i {
+        // Both confirmation sides are inside this evaluation's known prefix.
+        for index in start..=i - pivot_span {
             let pivot_hit = if bullish {
                 is_local_pivot_low(values, index, pivot_span)
             } else {
@@ -2278,4 +2289,73 @@ pub fn high_breakout_level(
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod macd_divergence_contract_tests {
+    use super::{macd_divergence_bear, macd_divergence_bull, NAN};
+    use crate::c1_preparation::requirements;
+    type Divergence = fn(&[f64], usize, usize, usize, usize, usize) -> Vec<f64>;
+
+    #[test]
+    fn macd_divergence_matches_c2_readiness_and_confirmed_pivots() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../contracts/strategy/macd-divergence-c1.json"
+        ))
+        .unwrap();
+
+        for case in fixture["requirements_cases"].as_array().unwrap() {
+            let params = ["fast", "slow", "signal", "pivot_span", "lookback_bars"]
+                .map(|key| case["params"][key].as_f64().unwrap());
+            for output in ["macd_divergence_bull", "macd_divergence_bear"] {
+                let required = requirements::native(output, &params, 0).unwrap();
+                assert_eq!(required.bars, case["bars"].as_u64().unwrap());
+            }
+        }
+
+        for case in std::iter::once(&fixture).chain(fixture["edge_cases"].as_array().unwrap()) {
+            let params = &case["params"];
+            let param = |key: &str| params[key].as_u64().unwrap() as usize;
+            let prices = case["prices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|price| price.as_f64().unwrap())
+                .collect::<Vec<_>>();
+            for (name, indicator) in [
+                ("bull", macd_divergence_bull as Divergence),
+                ("bear", macd_divergence_bear),
+            ] {
+                let calculate = |values: &[f64]| {
+                    indicator(
+                        values,
+                        param("fast"),
+                        param("slow"),
+                        param("signal"),
+                        param("pivot_span"),
+                        param("lookback_bars"),
+                    )
+                };
+                let full = calculate(&prices);
+                for (index, value) in full.into_iter().enumerate() {
+                    let expected = case[name][index].as_f64().unwrap_or(NAN);
+                    assert_eq!(value.to_bits(), expected.to_bits(), "{name} at {index}");
+                    assert_eq!(value.to_bits(), calculate(&prices[..=index])[index].to_bits());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn macd_divergence_stays_unavailable_with_zero_lookback_or_nonfinite_line() {
+        let prices = [10.0; 8];
+        let mut missing = prices;
+        missing[6] = NAN;
+        for indicator in [macd_divergence_bull as Divergence, macd_divergence_bear] {
+            assert!(indicator(&prices, 2, 3, 2, 1, 0).iter().all(|v| v.is_nan()));
+            let output = indicator(&missing, 2, 3, 2, 1, 1);
+            assert_eq!(output[5], 0.0);
+            assert!(output[6..].iter().all(|v| v.is_nan()));
+        }
+    }
 }

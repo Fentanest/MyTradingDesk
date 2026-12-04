@@ -2,6 +2,7 @@ package kis
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -57,5 +58,26 @@ func TestHALT1StatusUsesProdSharedBudgetAndOnePhysicalSend(t *testing.T) {
 	}
 	if sends.Load() != 1 {
 		t.Fatal("order sent")
+	}
+}
+
+func TestN58VIStatusWaitsForOccupiedHistoryBudget(t *testing.T) {
+	var sends atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sends.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	c := NewClient(auth.NewManager(&config.Config{MyApp: "prod", MySec: "fixture", ProdUrl: server.URL}))
+	c.historyOnce.Do(func() { c.historyBudget = newHistoryBudget(c.auth) })
+	c.historyBudget.lease <- struct{}{}
+	defer func() { <-c.historyBudget.lease }()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := c.VIStatusSnapshot(ctx, "NX", "005930"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("occupied lease error = %v", err)
+	}
+	if got := sends.Load(); got != 0 {
+		t.Fatalf("physical requests while PROD lease held = %d", got)
 	}
 }

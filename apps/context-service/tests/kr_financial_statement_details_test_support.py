@@ -25,6 +25,7 @@ def render_financial_statement_details_dart(monkeypatch) -> str:
         lambda *args, **kwargs: {
             "list": [
                 {
+                    "rcept_no": "12345",
                     "sj_nm": "재무상태표",
                     "account_nm": "자산총계",
                     "thstrm_amount": "1000",
@@ -32,6 +33,7 @@ def render_financial_statement_details_dart(monkeypatch) -> str:
                     "account_detail": "",
                 },
                 {
+                    "rcept_no": "12345",
                     "sj_nm": "손익계산서",
                     "account_nm": "매출액",
                     "thstrm_amount": "500",

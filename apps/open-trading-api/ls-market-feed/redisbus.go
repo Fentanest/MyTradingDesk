@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -25,6 +26,7 @@ import (
 //   md:fill:{ls|kis}:recent LIST    newest 1000 notices, oldest first
 //   md:fill:status:{ls|kis} HASH    notice session liveness (TTL 20s)
 //   md:vi:active         HASH       code (KRX) or {axis}:code -> JSON for currently-active VIs
+//   md:vi:events:{date}  HASH       axis:code[:exchange] -> latest KIS WS receive time (TTL 24h)
 //                                   (발동 set / 해제 del; JSON carries shcode·axis·business_date)
 //   md:vi                Pub/Sub    every VI 발동/해제 event as JSON
 //   md:market-status     HASH       market (KRX) or {axis}:market -> normalized 장운영정보 JSON
@@ -936,19 +938,83 @@ end
 return 1
 `)
 
+// Keep the broker's transition order across sockets and shards. An activation
+// wins an ambiguous equal-second pair so a release can't erase a possible VI.
+var updateKRXVIScript = redis.NewScript(`
+local function knownTime(value)
+  return type(value) == 'string' and string.match(value, '^%d%d%d%d%d%d$') and value ~= '000000'
+    and string.sub(value, 1, 2) <= '23' and string.sub(value, 3, 4) <= '59' and string.sub(value, 5, 6) <= '59'
+end
+
+local incomingTime = ARGV[4]
+local activates = ARGV[5] == 'true'
+if not knownTime(incomingTime) or (not activates and (not knownTime(ARGV[6]) or ARGV[6] > incomingTime)) then
+  return redis.error_reply('invalid KRX VI event times')
+end
+local latest = redis.call('HGET', KEYS[2], ARGV[2])
+if latest then
+  local ok, previous = pcall(cjson.decode, latest)
+  if ok and type(previous) == 'table' and knownTime(previous.vi_time) then
+    if incomingTime < previous.vi_time or
+        (incomingTime == previous.vi_time and (not activates or previous.active == 'true')) then
+      return 0
+    end
+  end
+end
+
+-- Legacy event rows contain receipt time only. The same-day active row can
+-- still supply the activation time and protect it from a delayed release.
+local active = redis.call('HGET', KEYS[1], ARGV[1])
+if active then
+  local ok, previous = pcall(cjson.decode, active)
+  if not ok or type(previous) ~= 'table' then
+    if not activates then return 0 end
+  elseif previous.business_date == ARGV[3] then
+    if not knownTime(previous.vi_time) then
+      if not activates then return 0 end
+    elseif incomingTime <= previous.vi_time or
+        (not activates and ARGV[6] < previous.vi_time) then
+      return 0
+    end
+  elseif type(previous.business_date) == 'string' and previous.business_date > ARGV[3] then
+    return 0
+  end
+end
+
+if activates then
+  redis.call('HSET', KEYS[1], ARGV[1], ARGV[7])
+else
+  redis.call('HDEL', KEYS[1], ARGV[1])
+end
+redis.call('HSET', KEYS[2], ARGV[2], ARGV[8])
+redis.call('EXPIRE', KEYS[2], ARGV[11])
+redis.call('SET', KEYS[3], ARGV[9], 'EX', ARGV[11])
+redis.call('PUBLISH', ARGV[10], ARGV[7])
+return 1
+`)
+
 // PublishVI maintains the per-axis active-VI set (so the gateway can list
 // currently-halted symbols cheaply) and fans the event out. The raw KIS VI
 // frame is also kept at md:vi:raw.
-func (b *RedisBus) PublishVI(ctx context.Context, snap map[string]string, raw map[string]any) error {
+func (b *RedisBus) PublishVI(ctx context.Context, snap map[string]string, raw map[string]any) (bool, error) {
 	shcode := snap["shcode"]
 	payload := snapshotJSON(snap)
 	rawJSON, _ := json.Marshal(raw)
-	pipe := b.rdb.Pipeline()
 	field := axisField(snap["axis"], shcode)
+	if snap["source"] == providerKIS && snap["axis"] == "krx" {
+		date := snap["business_date"]
+		event := snapshotJSON(map[string]string{"source": providerKIS, "business_date": date,
+			"recv_ts": snap["recv_ts"], "vi_time": snap["vi_time"], "active": snap["active"]})
+		result, err := updateKRXVIScript.Run(ctx, b.rdb, []string{viActiveKey, marketdata.VIEventKey(date), "md:vi:raw"},
+			field, marketdata.VIEventField("krx", shcode, ""), date, snap["vi_time"], snap["active"],
+			toStr(raw["CNTG_VI_HOUR"]), payload, event, rawJSON, viChannel, int64((24*time.Hour)/time.Second)).Int()
+		return result == 1, err
+	}
+	pipe := b.rdb.TxPipeline()
 	if snap["axis"] == "unified" {
 		exchange := snap["kis_exch_cls_code"]
 		if exchange != "1" && exchange != "2" {
-			return fmt.Errorf("unified VI requires a verified exchange")
+			return false, fmt.Errorf("unified VI requires a verified exchange")
 		}
 		exchangeField := field + ":" + exchange
 		// The old writer used a single field. Replace only a same-day row
@@ -960,27 +1026,95 @@ func (b *RedisBus) PublishVI(ctx context.Context, snap map[string]string, raw ma
 	} else {
 		pipe.HDel(ctx, viActiveKey, field)
 	}
+	if snap["source"] == providerKIS && snap["business_date"] != "" && snap["recv_ts"] != "" {
+		date := snap["business_date"]
+		key := marketdata.VIEventKey(date)
+		event := snapshotJSON(map[string]string{"source": providerKIS, "business_date": date, "recv_ts": snap["recv_ts"]})
+		pipe.HSet(ctx, key, marketdata.VIEventField(snap["axis"], shcode, snap["kis_exch_cls_code"]), event)
+		pipe.Expire(ctx, key, 24*time.Hour)
+	}
 	pipe.Set(ctx, "md:vi:raw", rawJSON, 24*time.Hour)
 	pipe.Publish(ctx, viChannel, payload)
 	_, err := pipe.Exec(ctx)
-	return err
+	return err == nil, err
 }
+
+// LoadMarketStatus reads the same-day KIS market-operation row of one axis and
+// market. A missing, old-day or legacy-LS row is (nil, false, nil); a Redis or
+// JSON failure is returned so the caller never replaces unknown history with an
+// empty state.
+func (b *RedisBus) LoadMarketStatus(ctx context.Context, axis, market, businessDate string) (map[string]string, bool, error) {
+	raw, err := b.rdb.HGet(ctx, marketStatusKey, axisField(axis, market)).Result()
+	if err == redis.Nil {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	fields := map[string]string{}
+	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+		return nil, false, fmt.Errorf("market status row is damaged: %w", err)
+	}
+	if fields["source"] != providerKIS || fields["business_date"] != businessDate {
+		return nil, false, nil
+	}
+	return fields, true, nil
+}
+
+// updateMarketStatusScript merges an incoming market-operation snapshot into the
+// same-day KIS row atomically: a latched "on" (and a temporary halt, which has no
+// release) is never overwritten by an empty or unknown flag.
+var updateMarketStatusScript = redis.NewScript(`
+local incoming = cjson.decode(ARGV[2])
+local merged = incoming
+local ok, old = pcall(cjson.decode, redis.call('HGET', KEYS[1], ARGV[1]) or '{}')
+if ok and type(old) == 'table' and old.source == 'kis' and old.business_date == incoming.business_date then
+  local function flag(o, n)
+    if n == 'on' or n == 'off' then return n end
+    if o == 'on' then return 'on' end
+    if o == 'unknown' or n == 'unknown' then return 'unknown' end
+    if o == 'off' then return 'off' end
+    return n or o or ''
+  end
+  if old.temporary_halt == 'on' then
+    merged.temporary_halt = 'on'
+  elseif incoming.temporary_halt == nil or incoming.temporary_halt == '' then
+    merged.temporary_halt = old.temporary_halt
+  end
+  merged.circuit = flag(old.circuit, incoming.circuit)
+  merged.sidecar_sell = flag(old.sidecar_sell, incoming.sidecar_sell)
+  merged.sidecar_buy = flag(old.sidecar_buy, incoming.sidecar_buy)
+  local a, b = merged.sidecar_sell, merged.sidecar_buy
+  if a == 'on' or b == 'on' then merged.sidecar = 'on'
+  elseif a == 'unknown' or b == 'unknown' then merged.sidecar = 'unknown'
+  elseif a == 'off' or b == 'off' then merged.sidecar = 'off'
+  else merged.sidecar = old.sidecar or incoming.sidecar end
+end
+local payload = cjson.encode(merged)
+redis.call('HSET', KEYS[1], ARGV[1], payload)
+redis.call('SET', KEYS[1] .. ':raw', ARGV[3], 'EX', 86400)
+redis.call('PUBLISH', KEYS[1], payload)
+return payload
+`)
 
 // PublishMarketStatus stores the latest 장운영정보 per market plus the raw frame
 // (for jstatus-legend confirmation against live data) and fans the event out.
-func (b *RedisBus) PublishMarketStatus(ctx context.Context, snap map[string]string, raw map[string]any) error {
-	payload := snapshotJSON(snap)
-	rawJSON, _ := json.Marshal(raw)
+// It returns the merged row so the caller mirrors Redis' truth.
+func (b *RedisBus) PublishMarketStatus(ctx context.Context, snap map[string]string, raw map[string]any) (map[string]string, error) {
 	market := snap["market"]
 	if market == "" {
 		market = "unknown"
 	}
-	pipe := b.rdb.Pipeline()
-	pipe.HSet(ctx, marketStatusKey, axisField(snap["axis"], market), payload)
-	pipe.Set(ctx, marketStatusRaw, rawJSON, 24*time.Hour)
-	pipe.Publish(ctx, marketStatusTopic, payload)
-	_, err := pipe.Exec(ctx)
-	return err
+	rawJSON, _ := json.Marshal(raw)
+	text, err := updateMarketStatusScript.Run(ctx, b.rdb, []string{marketStatusKey}, axisField(snap["axis"], market), snapshotJSON(snap), string(rawJSON)).Text()
+	if err != nil {
+		return nil, err
+	}
+	merged := map[string]string{}
+	if err := json.Unmarshal([]byte(text), &merged); err != nil {
+		return nil, err
+	}
+	return merged, nil
 }
 
 // SetSession stores and publishes the current session state.

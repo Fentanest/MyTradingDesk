@@ -244,15 +244,35 @@ func TestRepairCallersUseExactTRMatrix(t *testing.T) {
 	}
 }
 
+func TestRemovedInvestorTRKeyCallerIsRejectedEverywhere(t *testing.T) {
+	const removed = "ls-investor-trkey-verify"
+	if _, ok := authPrincipalForCaller(removed); ok {
+		t.Fatal("removed caller has an auth principal")
+	}
+	if err := authorizeCaller(removed, "t8451", LaneBackground, false); err == nil || !strings.Contains(err.Error(), "unknown LS coordinator caller") {
+		t.Fatalf("removed caller was not rejected as unknown: %v", err)
+	}
+	e := &Egress{}
+	if _, err := e.wsTokenForKey(context.Background(), removed, "prod", 0, ""); err == nil || !strings.Contains(err.Error(), "not authorized") {
+		t.Fatalf("removed caller got a WS token path: %v", err)
+	}
+	if validWSOwner(removed) || validWSSlot(removed, "0") {
+		t.Fatal("removed caller is still a WS owner")
+	}
+}
+
 func TestIngestionPrincipalUsesExactBackgroundChartMatrix(t *testing.T) {
 	allowed := []string{
-		"t8451", "t8452", "g3203", "g3204", "t8409", "t8429", "t3518", "t9943",
+		"t8451", "t8452", "g3203", "g3204", "t8429", "t3518", "t9943",
 		"t2216", "t8461", "t8464", "t8465", "t8466", "o3103", "o3108", "o3117", "o3139",
 	}
 	for _, tr := range allowed {
 		if err := authorizeCaller("ingestion", tr, LaneBackground, false); err != nil {
 			t.Fatalf("ingestion/%s rejected: %v", tr, err)
 		}
+	}
+	if authorizeCaller("ingestion", "t8409", LaneBackground, false) == nil {
+		t.Fatal("retired t8409 remains in the ingestion principal's allowlist")
 	}
 	for _, fixture := range []struct {
 		tr    string
@@ -974,5 +994,69 @@ func TestMinuteChartRequiresKrxMmkGubunBeforeSend(t *testing.T) {
 				t.Errorf("%s krx_mmk_gubun %q rejected: %v", tr, gubun, err)
 			}
 		}
+	}
+}
+
+func TestRetiredT8409CannotReachLSEgress(t *testing.T) {
+	egress, requests := testEgress(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	for _, caller := range []string{"ingestion", "core-engine"} {
+		req := executeFixture("t8409", "background", map[string]any{"t8409InBlock": map[string]any{}})
+		req.Caller = caller
+		if _, err := egress.Execute(context.Background(), req); err == nil || !strings.Contains(err.Error(), "no transport allowlist entry") {
+			t.Fatalf("retired t8409 found a transport route for %s: %v", caller, err)
+		}
+	}
+	if requests.Load() != 0 {
+		t.Fatal("retired t8409 reached the broker")
+	}
+}
+
+func TestLSOrderResponsesSendOnceAndInvalidateOnlyConfirmedRevocation(t *testing.T) {
+	for _, tc := range []struct {
+		name, code, outcome string
+		status              int
+		wantIssues          int64
+	}{
+		{"rate", "IGW00201", orderguard.ResponseRejected, 429, 1},
+		{"revoked", "IGW00121", orderguard.ResponseRejected, 401, 2},
+		{"unknown", "IGW00121", orderguard.ResponseUnknown, 504, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var issues, sends atomic.Int64
+			egress, _ := testEgress(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/oauth2/token":
+					fmt.Fprintf(w, `{"access_token":"fixture-%d","expires_in":3600}`, issues.Add(1))
+				case "/stock/order":
+					sends.Add(1)
+					w.WriteHeader(tc.status)
+					fmt.Fprintf(w, `{"rsp_cd":%q}`, tc.code)
+				case "/stock/chart":
+					if r.Header.Get("Authorization") != fmt.Sprintf("Bearer fixture-%d", tc.wantIssues) {
+						t.Error("follow-up read used the wrong token")
+					}
+					fmt.Fprint(w, `{"rsp_cd":"00000","t8451OutBlock":{}}`)
+				default:
+					t.Errorf("unexpected fixture path: %s", r.URL.Path)
+				}
+			})
+			ctx := context.Background()
+			order := executeFixture("CSPAT00601", "execution/account-critical", map[string]any{"CSPAT00601InBlock1": map[string]any{"IsuNo": "A005930", "OrdQty": 1}})
+			result, err := egress.Execute(ctx, order)
+			if err != nil || result.Decision == nil || result.Decision.Outcome != tc.outcome ||
+				result.Retryable || result.Attempts != 1 || sends.Load() != 1 || issues.Load() != 1 {
+				t.Fatalf("unexpected order result: decision=%v attempts=%d sends=%d issues=%d err=%v",
+					result.Decision, result.Attempts, sends.Load(), issues.Load(), err)
+			}
+			read := executeFixture("t8451", "interactive-market-data", map[string]any{"t8451InBlock": map[string]any{"shcode": "005930", "exchgubun": "K"}})
+			read.RequestID = "follow-up"
+			followup, err := egress.Execute(ctx, read)
+			if err != nil || followup.Attempts != 1 || followup.Result != "success" || issues.Load() != tc.wantIssues || sends.Load() != 1 {
+				t.Fatalf("follow-up not recovered: result=%s attempts=%d issues=%d sends=%d err=%v",
+					followup.Result, followup.Attempts, issues.Load(), sends.Load(), err)
+			}
+		})
 	}
 }

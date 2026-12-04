@@ -974,7 +974,6 @@ impl WatchBotManager {
             super::fingerprint::validate_duplicate(&state, &existing, &peers)?;
             if existing.config.enabled {
                 crate::live_orders::require_workspace(&workspace_kind)?;
-                super::fingerprint::validate_combination(&state, &existing.config)?;
                 super::decision::validate_session_activation(&state, &existing.config)?;
                 super::decision::validate_dry_run_live_only_activation(&state, &existing.config)?;
                 super::fill_runtime::validate_fill_entrypoint_startability(&state, &existing)?;
@@ -1131,7 +1130,6 @@ impl WatchBotManager {
             let money = resolve_job_money(&current.config.stocks)?;
             apply_job_execution_selection(&mut staged, job_id, execution_provider, execution_profile, &account, money.currency)?;
             let candidate = staged.jobs.iter().find(|job| job.config.id == job_id).unwrap().clone();
-            super::fingerprint::validate_combination(&state, &candidate.config)?;
             super::fingerprint::validate_duplicate(&state, &candidate, &peers)?;
             super::decision::validate_moving_average_periods(&state, &candidate.config)?;
             super::decision::validate_session_activation(&state, &candidate.config)?;
@@ -1525,12 +1523,8 @@ mod journal_reference_tests {
 mod runtime_safety_tests {
     use super::*;
 
-    fn isolated_path(label: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!(
-            "mytradingdesk-{label}-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        ))
+    fn isolated_path(label: &str) -> crate::test_temp::TestTempDir {
+        crate::test_temp::TestTempDir::new(&format!("mytradingdesk-{label}"))
     }
 
     fn enabled_job(job_id: &str) -> WatchBotPersistedJob {
@@ -1556,7 +1550,8 @@ mod runtime_safety_tests {
     async fn wb_base_job_owns_its_period_and_repair_cache_until_task_exit() {
         use serde_json::json;
 
-        let root = isolated_path("wb-base-chart-protection");
+        let test_temp = isolated_path("wb-base-chart-protection");
+        let root = test_temp.path().join("data");
         let data = root.to_str().unwrap();
         let state = Arc::new(EngineState {
             data_root: data.into(),
@@ -1638,12 +1633,12 @@ mod runtime_safety_tests {
             }
         }).await.unwrap();
         check_released();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
     async fn kind_unavailable_bootstrap_keeps_known_state_but_starts_no_jobs() {
-        let root = isolated_path("kind-bootstrap-gate");
+        let test_temp = isolated_path("kind-bootstrap-gate");
+        let root = test_temp.path().join("data");
         let mut workspace =
             empty_workspace("operator", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER);
         workspace.jobs.push(enabled_job("blocked-bootstrap"));
@@ -1672,12 +1667,12 @@ mod runtime_safety_tests {
         assert!(loaded.jobs[0].config.enabled);
         assert_eq!(loaded.jobs[0].runtime.status, "running");
         drop(guard);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
     async fn exact_alias_ambiguity_starts_no_jobs_and_selects_no_ledger() {
-        let root = isolated_path("exact-alias-bootstrap-gate");
+        let test_temp = isolated_path("exact-alias-bootstrap-gate");
+        let root = test_temp.path().join("data");
         let user_id = "a@b.com";
         let kind = WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER;
         let mut workspace = empty_workspace(user_id, "prod", kind);
@@ -1705,12 +1700,12 @@ mod runtime_safety_tests {
         assert!(guard.unavailable_workspaces.contains_key(&key));
         assert!(!guard.workspaces.contains_key(&key));
         drop(guard);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
     async fn emergency_stop_persists_disabled_state_and_clears_intent() {
-        let root = isolated_path("emergency-stop");
+        let test_temp = isolated_path("emergency-stop");
+        let root = test_temp.path().join("data");
         let manager = WatchBotManager::default();
         let user_id = "operator";
         let mode = "prod";
@@ -1745,12 +1740,12 @@ mod runtime_safety_tests {
         assert_eq!(reloaded.workspaces.len(), 1);
         assert!(!reloaded.workspaces[0].jobs[0].config.enabled);
         assert!(!has_emergency_stop_intent(root.to_str().unwrap(), &task_key).unwrap());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
     async fn emergency_stop_rejects_unknown_job_before_marker_or_task_change() {
-        let root = isolated_path("emergency-stop-unknown-job");
+        let test_temp = isolated_path("emergency-stop-unknown-job");
+        let root = test_temp.path().join("data");
         let manager = WatchBotManager::default();
         let user_id = "operator";
         let mode = "prod";
@@ -1780,12 +1775,12 @@ mod runtime_safety_tests {
 
         let handle = manager.tasks.lock().await.remove(&task_key).unwrap();
         handle.abort();
-        std::fs::remove_dir_all(root).unwrap_or(());
     }
 
     #[tokio::test]
     async fn emergency_stop_continues_when_marker_fails_but_workspace_saves() {
-        let root = isolated_path("emergency-stop-marker-failure");
+        let test_temp = isolated_path("emergency-stop-marker-failure");
+        let root = test_temp.path().join("data");
         let root_text = root.to_string_lossy().to_string();
         let manager = WatchBotManager::default();
         let user_id = "operator";
@@ -1827,12 +1822,12 @@ mod runtime_safety_tests {
             .await
             .unavailable_workspaces
             .contains_key(&workspace_key(user_id, mode, kind)));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
     async fn emergency_stop_reports_durability_failure_without_restarting_task() {
-        let root_file = isolated_path("emergency-stop-write-failure");
+        let test_temp = isolated_path("emergency-stop-write-failure");
+        let root_file = test_temp.path().join("data");
         std::fs::write(&root_file, b"not a directory").unwrap();
         let manager = WatchBotManager::default();
         let user_id = "operator";
@@ -1876,7 +1871,8 @@ mod runtime_safety_tests {
 
     #[tokio::test]
     async fn emergency_stop_intent_survives_workspace_crash_window_until_state_is_durable() {
-        let root = isolated_path("emergency-stop-intent");
+        let test_temp = isolated_path("emergency-stop-intent");
+        let root = test_temp.path().join("data");
         let root_text = root.to_string_lossy().to_string();
         let user_id = "operator";
         let mode = "prod";
@@ -1933,6 +1929,5 @@ mod runtime_safety_tests {
         let reloaded = load_all_workspaces(&root_text);
         assert_eq!(reloaded.workspaces.len(), 1);
         assert!(!reloaded.workspaces[0].jobs[0].config.enabled);
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

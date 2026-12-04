@@ -1,4 +1,5 @@
 "use client";
+import { resolveDeskOrderbookStreamSession } from "./orderbook-stream";
 import { chartCacheKey, DeskChartProtection, DeskMinuteSource } from "./minute-source";
 import { createMinuteAcquisition } from "@/lib/api/minute-control";
 
@@ -707,7 +708,7 @@ export function useDeskLiveData({
   const sessionRef = useRef(session);
   const timeframeRef = useRef(timeframe);
   const usAuthorityRef = useRef(usAuthority);
-  useEffect(() => {
+  useLayoutEffect(() => {
     sessionRef.current = session;
     timeframeRef.current = timeframe;
     usAuthorityRef.current = usAuthority;
@@ -1286,6 +1287,8 @@ export function useDeskLiveData({
   // 스트림 연결 여부의 단일 상수. false로 바뀌는 렌더에서 모든 SSE와 체결통보
   // WS effect cleanup이 즉시 실행되고, true 복귀 렌더에서 같은 문맥으로 재연결된다.
   const streamReady = ready && pageVisible;
+  const orderbookStreamSession = resolveDeskOrderbookStreamSession(market, session, usAuthority);
+  const orderbookStreamReady = streamReady && Boolean(adapter.openOrderbookStream) && orderbookStreamSession != null;
   const flowReady = ready && flowActive;
   // The selected today panel owns an independent read. A hidden chart cannot
   // acknowledge display while this tab is open; waiting for it strands loading.
@@ -1360,9 +1363,9 @@ export function useDeskLiveData({
     const id = window.setInterval(() => {
       const now = Date.now();
       const quote = now - freshRef.current.quoteAt < QUOTE_STREAM_FRESHNESS_MS;
-      const book = freshRef.current.bookAt != null &&
+      const book = orderbookStreamReady && freshRef.current.bookAt != null &&
         performance.now() - freshRef.current.bookAt < ORDERBOOK_STREAM_FRESHNESS_MS;
-      const bookPipe =
+      const bookPipe = orderbookStreamReady &&
         now - freshRef.current.bookPipeAt < ORDERBOOK_PIPE_FRESHNESS_MS;
       setStreamAlive((prev) =>
         prev.quote === quote && prev.book === book && prev.bookPipe === bookPipe
@@ -1371,7 +1374,7 @@ export function useDeskLiveData({
       );
     }, STREAM_ALIVE_TICK_MS);
     return () => window.clearInterval(id);
-  }, [streamReady]);
+  }, [streamReady, orderbookStreamReady]);
 
   /**
    * 호가 파이프가 죽어 있는 동안에만 피드 상태를 묻는다.
@@ -1382,7 +1385,7 @@ export function useDeskLiveData({
    * 한 번씩 나가기 때문이다.
    */
   useEffect(() => {
-    if (!streamReady || !adapter.openOrderbookStream) return;
+    if (!orderbookStreamReady) return;
     if (streamAlive.bookPipe) {
       setBookPipeNote(null);
       return;
@@ -1407,7 +1410,7 @@ export function useDeskLiveData({
       window.clearTimeout(first);
       window.clearInterval(repeat);
     };
-  }, [streamReady, adapter, streamAlive.bookPipe]);
+  }, [orderbookStreamReady, streamAlive.bookPipe]);
 
   // 어댑터가 구현하지 않은 도메인은 실데이터 부재 사유를 status 에 명시한다
   // (예: 미장 수급/재무). "왜 폴백인지"가 상태 칩 title 에 보여야 한다.
@@ -1811,9 +1814,15 @@ export function useDeskLiveData({
   // 연결은 **선택 종목 1개**. 이 연결의 체결(tick) 이벤트에서는 체결강도만
   // 취한다 — 가격 권위는 위 시세 스트림 하나로 고정한다(kr.ts 주석 참고).
   useLayoutEffect(() => {
-    if (!streamReady || !adapter.openOrderbookStream) return;
     receivedBookRef.current = null;
     setLiveState(prev => !prev.bookReceivedOnConnection ? prev : { ...prev, bookFrameAt: 0, bookReceivedOnConnection: false });
+    if (!orderbookStreamReady || orderbookStreamSession == null || !adapter.openOrderbookStream) {
+      freshRef.current.bookAt = null;
+      freshRef.current.bookPipeAt = 0;
+      setStreamAlive(prev => prev.book || prev.bookPipe ? { ...prev, book: false, bookPipe: false } : prev);
+      setBookPipeNote(null);
+      return;
+    }
     let gapTimer: number | null = null;
     const snapshot = (book: DeskLiveBookFrame, tradeStrength: number | null, syncedAt = book.quotedLabel ?? "호가 시각 없음"): DeskLiveBookSnapshot => ({
       ...book, tradeStrength, syncedAt, orderbookStrength: deriveOrderbookStrength(book.totalBid,book.totalAsk), spread: ladderSpread(book.asks,book.bids),
@@ -1825,7 +1834,7 @@ export function useDeskLiveData({
       gapTimer = window.setTimeout(() => { gapTimer = null; orderbookPollRef.current?.(); }, Math.max(0,book.receivedAt+ORDERBOOK_STREAM_FRESHNESS_MS-performance.now()));
     };
     const close = adapter.openOrderbookStream(
-      { ...makeCtx(), session, deskDemand: bookDemand },
+      { ...makeCtx(), session: orderbookStreamSession, deskDemand: bookDemand },
       (book, tradeStrength, syncedAt) => {
         const now = Date.now();
         touch(book);
@@ -1874,7 +1883,7 @@ export function useDeskLiveData({
       close();
       if (gapTimer != null) window.clearTimeout(gapTimer);
     };
-  }, [streamReady, session, adapter, makeCtx, bookDemand]);
+  }, [orderbookStreamReady, orderbookStreamSession, adapter, makeCtx, bookDemand]);
 
   // 체결 목록 초기값 — 종목·세션 문맥에 들어올 때 **한 번만** 증권사의 최근 체결을 읽어
   // 테이프 리듀서에 seed 한다(주기 조회 아님, 탭 가시성 복귀로 다시 읽지 않는다).
@@ -2236,11 +2245,11 @@ export function useDeskLiveData({
       // 즉시 false를 노출한다. 복귀 후 새 프레임/heartbeat가 다시 살린다.
       quoteStreamAlive: pageVisible && streamAlive.quote,
       // 2초 프레임 공백은 보조 조회 조건이며 배지의 장애 증거가 아니다.
-      bookStreamAlive: pageVisible && streamAlive.book,
+      bookStreamAlive: orderbookStreamReady && streamAlive.book,
       // 파이프 생존 + 실제 첫 수신 + 보조 조회 시각/내용의 대조로 배지를 정한다.
-      bookPipeAlive: pageVisible && streamAlive.bookPipe,
-      bookFrameSeen: streamReady && pageVisible && liveState.bookReceivedOnConnection,
-      bookPipeNote,
+      bookPipeAlive: orderbookStreamReady && streamAlive.bookPipe,
+      bookFrameSeen: orderbookStreamReady && liveState.bookReceivedOnConnection,
+      bookPipeNote: orderbookStreamReady ? bookPipeNote : null,
       quoteLookupError: quoteLookupErrorFor(quoteStream, selectedCode),
       pendingCloseCodes: quoteStream.pendingCloseCodes,
       ticks,
@@ -2259,7 +2268,7 @@ export function useDeskLiveData({
       ticks,
       sparkNote,
       pageVisible,
-      streamReady,
+      orderbookStreamReady,
       bookPipeNote,
     ],
   );

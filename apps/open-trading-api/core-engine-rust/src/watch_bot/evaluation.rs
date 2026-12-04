@@ -41,9 +41,45 @@ pub(super) fn candidate_entry_halt_block_reason(
         return None;
     }
     match snapshot {
-        Ok(Some(snapshot)) => snapshot.buy_block_reason(config, code, listing.unwrap_or_default(), now),
+        Ok(Some(snapshot)) => snapshot.buy_block_reason(config, code.trim_start_matches('A'), listing.unwrap_or_default(), now),
         Ok(None) => None,
         Err(_) => super::execution_quality::entry_halt_block_reason(false, true, false, false, false),
+    }
+}
+
+pub(super) struct EntryHaltCycle<'a> {
+    client: &'a reqwest::Client,
+    gateway: &'a str,
+    user_id: &'a str,
+    snapshots: HashMap<String, Result<Option<GatewayEntryHaltSnapshot>, String>>,
+}
+
+impl<'a> EntryHaltCycle<'a> {
+    pub(super) fn new(client: &'a reqwest::Client, gateway: &'a str, user_id: &'a str) -> Self {
+        Self { client, gateway, user_id, snapshots: HashMap::new() }
+    }
+
+    pub(super) async fn read(
+        &mut self,
+        config: &WatchBotJobConfig,
+        money: WatchBotMoney,
+        decision: &OrderDecision,
+        code: &str,
+    ) -> Option<&Result<Option<GatewayEntryHaltSnapshot>, String>> {
+        if !config.block_buy_on_market_halt
+            || config.dry_run
+            || money.is_us()
+            || !matches!(decision, OrderDecision::Ready { side: Side::Buy, .. })
+        {
+            return None;
+        }
+        let code = code.trim_start_matches('A');
+        Some(match self.snapshots.entry(code.to_owned()) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                fetch_gateway_entry_halts(self.client, self.gateway, self.user_id, config, code).await,
+            ),
+        })
     }
 }
 
@@ -53,7 +89,7 @@ pub(super) fn has_job_wide_unresolved_order(job: &WatchBotPersistedJob) -> bool 
             && !job.stocks.iter().any(|row| {
                 fill.stock_code.eq_ignore_ascii_case(&row.code)
                     && row.broker_stop_protection.as_ref().is_some_and(|stop| {
-                        stop.phase == super::model::broker_stop::Phase::ExitPending
+                        stop.awaits_exit_settlement()
                             && stop.exit_attempt_id.is_some()
                             && stop.exit_attempt_id == fill.client_intent_id
                             && Some(&stop.cancel_operation_id) == fill.cancel_operation_id.as_ref()
@@ -475,12 +511,10 @@ impl WatchBotManager {
             .config
             .protective_stop_price
             .filter(|v| v.is_finite() && *v > 0.0);
-        // B2 잔류 스톱은 KIS(코어 직결 CNDT_PRIC)·키움(게이트웨이 trde_tp=28+cond_uv)만.
-        // LS·토스는 오픈API 미지원이라 D2 소프트스톱이 보호. dry-run은 발주 안 함.
-        let broker_stop_eligible = broker_stop_use
-            && !money.is_us()
-            && (execution_provider == "kis" || execution_provider == "kiwoom")
-            && !snapshot.config.dry_run;
+        let execution_market = if money.is_us() { "us" } else { "kr" };
+        let broker_stop_spec = core_engine_rust::broker_stop_contract::spec(&execution_provider, execution_market);
+        let broker_stop_eligible = broker_stop_use && !snapshot.config.dry_run
+            && core_engine_rust::broker_stop_contract::is_supported(&execution_provider, execution_market);
         let kis_account: Option<(String, String)> = if execution_provider == "kis" && !money.is_us()
         {
             state
@@ -554,7 +588,7 @@ impl WatchBotManager {
             let quote = super::quote_runtime::quote_gateway_price(&record.event)?;
             price_map.insert(quote.stock_code.to_ascii_uppercase(), quote);
         }
-        let entry_halts = tokio::sync::OnceCell::new();
+        let mut entry_halts = EntryHaltCycle::new(&state.http, &state.gateway_internal_url, user_id);
         super::cycle_metrics::context(&snapshot.config);
         drop(_quotes_stage);
         let _account_stage = enter(Stage::AccountReconcile);
@@ -574,83 +608,102 @@ impl WatchBotManager {
                 crate::util::today_kst_date().format("%Y%m%d").to_string(),
             )
         };
-        let (holdings_map, balance_summary, _pending_map, order_history) = if snapshot.config.dry_run
-        {
-            (
-                HashMap::<String, GatewayHolding>::new(),
-                Some(GatewayBalanceSummary::default()),
-                HashMap::<String, u64>::new(),
-                Vec::<GatewayOrderHistoryOrder>::new(),
-            )
-        } else {
-            let (holdings, balance_summary, pending, order_history) = if money.is_us() {
-                fetch_gateway_overseas_account(
-                    &state.http,
-                    &state.gateway_internal_url,
-                    user_id,
-                    &execution_profile,
-                    &execution_provider,
-                    &execution_profile,
-                    &snapshot.config.stocks,
-                    &price_map,
-                    &history_start_date,
-                    &history_end_date,
-                    money,
-                )
-                .await?
+        let account = async {
+            if snapshot.config.dry_run {
+                Ok((
+                    HashMap::<String, GatewayHolding>::new(),
+                    Some(GatewayBalanceSummary::default()),
+                    HashMap::<String, u64>::new(),
+                    Vec::<GatewayOrderHistoryOrder>::new(),
+                ))
             } else {
-                let holdings = fetch_gateway_holdings(
-                    &state.http,
-                    &state.gateway_internal_url,
-                    user_id,
-                    &execution_profile,
-                    &execution_provider,
-                    &execution_profile,
-                )
-                .await?;
-                let balance_summary = fetch_gateway_balance_summary(
-                    &state.http,
-                    &state.gateway_internal_url,
-                    user_id,
-                    &execution_profile,
-                    &execution_provider,
-                    &execution_profile,
-                )
-                .await?;
-                let pending = fetch_gateway_pending(
-                    &state.http,
-                    &state.gateway_internal_url,
-                    user_id,
-                    &execution_profile,
-                    &execution_provider,
-                    &execution_profile,
-                )
-                .await?;
-                let order_history = fetch_gateway_order_history(
-                    &state.http,
-                    &state.gateway_internal_url,
-                    user_id,
-                    &execution_profile,
-                    &execution_provider,
-                    &execution_profile,
-                    &history_start_date,
-                    &history_end_date,
-                )
-                .await?;
-                (holdings, balance_summary, pending, order_history)
-            };
-            let holdings_map: HashMap<String, GatewayHolding> = holdings
-                .into_iter()
-                .map(|holding| (holding.stock_code.to_uppercase(), holding))
-                .collect();
-            let pending_map: HashMap<String, u64> =
-                pending.into_iter().fold(HashMap::new(), |mut acc, order| {
-                    let key = order.stock_code.to_uppercase();
-                    let entry = acc.entry(key).or_insert(0);
-                    *entry += order.unfilled_qty;
-                    acc
-                });
-            (holdings_map, balance_summary, pending_map, order_history)
+                let (holdings, balance_summary, pending, order_history) = if money.is_us() {
+                    fetch_gateway_overseas_account(
+                        &state.http,
+                        &state.gateway_internal_url,
+                        user_id,
+                        &execution_profile,
+                        &execution_provider,
+                        &execution_profile,
+                        &snapshot.config.stocks,
+                        &price_map,
+                        &history_start_date,
+                        &history_end_date,
+                        money,
+                    )
+                    .await?
+                } else {
+                    let order_history = fetch_gateway_order_history(
+                        &state.http,
+                        &state.gateway_internal_url,
+                        user_id,
+                        &execution_profile,
+                        &execution_provider,
+                        &execution_profile,
+                        &history_start_date,
+                        &history_end_date,
+                    )
+                    .await?;
+                    let holdings = fetch_gateway_holdings(
+                        &state.http,
+                        &state.gateway_internal_url,
+                        user_id,
+                        &execution_profile,
+                        &execution_provider,
+                        &execution_profile,
+                    )
+                    .await?;
+                    let balance_summary = fetch_gateway_balance_summary(
+                        &state.http,
+                        &state.gateway_internal_url,
+                        user_id,
+                        &execution_profile,
+                        &execution_provider,
+                        &execution_profile,
+                    )
+                    .await?;
+                    let pending = fetch_gateway_pending(
+                        &state.http,
+                        &state.gateway_internal_url,
+                        user_id,
+                        &execution_profile,
+                        &execution_provider,
+                        &execution_profile,
+                    )
+                    .await?;
+                    (holdings, balance_summary, pending, order_history)
+                };
+                let holdings_map: HashMap<String, GatewayHolding> = holdings
+                    .into_iter()
+                    .map(|holding| (holding.stock_code.to_uppercase(), holding))
+                    .collect();
+                let pending_map: HashMap<String, u64> =
+                    pending.into_iter().fold(HashMap::new(), |mut acc, order| {
+                        let key = order.stock_code.to_uppercase();
+                        let entry = acc.entry(key).or_insert(0);
+                        *entry += order.unfilled_qty;
+                        acc
+                    });
+                Ok((holdings_map, balance_summary, pending_map, order_history))
+            }
+        }.await;
+        let (holdings_map, balance_summary, _pending_map, order_history) = match account {
+            Ok(account) => account,
+            Err(error) => {
+                let mut updated = snapshot.clone();
+                let mut changed = false;
+                for mut row in snapshot.stocks.clone() {
+                    if super::model::broker_stop::mark_remaining_unverified(&mut updated, &mut row) {
+                        super::protect_ledger::copy_runtime_projection(&mut updated, &row);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.persist_job_update(&state.data_root, user_id, mode, workspace_kind,
+                        expected_revision, &execution_account, updated).await?;
+                }
+                return Err(error);
+            }
         };
 
         if balance_summary.is_none() {
@@ -1019,6 +1072,13 @@ impl WatchBotManager {
                 }
                 super::protect_ledger::settle(row, &updated.fills);
             }
+            let allow_reattach = broker_stop_eligible && !kill_switch
+                && snapshot.runtime.status != "halted" && scope_block_reason.is_none();
+            let settled_history = if protection_fill_deferred { &[][..] } else { order_history.as_slice() };
+            for row in &mut next_rows {
+                stop_cycle.settle_exit(self, &mut updated, &mut expected_revision, row,
+                    (settled_history, &holdings_map), allow_reattach).await?;
+            }
             if let Some((fill_event, strategy_qty_before)) = close_transition {
                 let strategy_qty_after = next_rows
                     .iter()
@@ -1063,7 +1123,7 @@ impl WatchBotManager {
         // working set's fundamentals once and add cross-sectional `_pct`/`_z` keys
         // so universe value screens (top-decile ROE, cheapest PER) resolve.
         let working_set_fundamentals = if wants_fundamentals {
-            load_working_set_fundamentals(&state, &next_rows).await
+            load_working_set_fundamentals(&state, execution_market, &next_rows).await
         } else {
             HashMap::new()
         };
@@ -2455,50 +2515,23 @@ impl WatchBotManager {
                     }
                     other => other,
                 };
-                // Fetch once, on the first opted-in live BUY, and validate the
-                // snapshot against each candidate's listing and route at use.
-                let order_decision = match order_decision {
-                    OrderDecision::Ready {
-                        side,
-                        quantity,
+                let block_reason = entry_halts
+                    .read(&updated.config, money, &order_decision, &normalized_code)
+                    .await
+                    .and_then(|snapshot| candidate_entry_halt_block_reason(
+                        snapshot,
+                        &updated.config,
+                        &Side::Buy,
+                        &normalized_code,
+                        listings.get(&stock_code).copied(),
+                        Utc::now(),
+                    ));
+                let order_decision = match (order_decision, block_reason) {
+                    (OrderDecision::Ready { signal_label, .. }, Some(message)) => OrderDecision::Blocked {
                         signal_label,
-                        note,
-                    } => {
-                        let block_reason = if matches!(side, Side::Buy) {
-                            let snapshot = entry_halts.get_or_init(|| fetch_gateway_entry_halts(
-                                &state.http,
-                                &state.gateway_internal_url,
-                                user_id,
-                                "prod",
-                                updated.config.block_buy_on_market_halt
-                                    && !updated.config.dry_run
-                                    && !money.is_us(),
-                            )).await;
-                            candidate_entry_halt_block_reason(
-                                snapshot,
-                                &updated.config,
-                                &side,
-                                &normalized_code,
-                                listings.get(&stock_code).copied(),
-                                Utc::now(),
-                            )
-                        } else {
-                            None
-                        };
-                        match block_reason {
-                            Some(message) => OrderDecision::Blocked {
-                                signal_label,
-                                message: message.to_string(),
-                            },
-                            None => OrderDecision::Ready {
-                                side,
-                                quantity,
-                                signal_label,
-                                note,
-                            },
-                        }
-                    }
-                    other => other,
+                        message: message.to_string(),
+                    },
+                    (decision, _) => decision,
                 };
                 // A3: block opening a NEW symbol once the concurrent-position cap is
                 // hit (adds to an existing position pass through).
@@ -3480,17 +3513,29 @@ impl WatchBotManager {
                     }
                 }
                 if let Some(stop) = row.broker_stop_protection.as_ref().filter(|stop| stop.blocks_new_intents()) {
-                    if !matches!(candidate.side, Side::Sell) || stop.phase != Phase::Ready
-                        || stop.signal_key != candidate.signal_key
-                    {
-                        continue;
+                    let soft_stop = matches!(candidate.side, Side::Sell)
+                        && !protection_fill_deferred
+                        && matches!(candidate.signal_label, "PROTECTIVE_SELL" | "PROTECT_TRAIL" | "PROTECT_PROFIT");
+                    let confirmed_fallback = if soft_stop {
+                        broker_stop::confirmed_soft_stop_quantity(&updated, row, &order_history, &holdings_map, money)
+                    } else {
+                        None
+                    };
+                    if let Some(owned) = confirmed_fallback {
+                        quantity = quantity.min(owned);
+                    } else {
+                        if !matches!(candidate.side, Side::Sell) || stop.phase != Phase::Ready
+                            || stop.signal_key != candidate.signal_key
+                        {
+                            continue;
+                        }
+                        let Some(cancelled_quantity) = stop.owner_ack.as_ref().and_then(|ack| ack.cancelled_quantity)
+                        else { continue; };
+                        let owned = super::ownership::owned_quantity_for_symbol(&updated, &row.code, money);
+                        quantity = quantity.min(cancelled_quantity).min(owned);
+                        if quantity == 0 { continue; }
+                        protected_deadline = Some(stop.input_valid_until_utc.min(input_until));
                     }
-                    let Some(cancelled_quantity) = stop.owner_ack.as_ref().and_then(|ack| ack.cancelled_quantity)
-                    else { continue; };
-                    let owned = super::ownership::owned_quantity_for_symbol(&updated, &row.code, money);
-                    quantity = quantity.min(cancelled_quantity).min(owned);
-                    if quantity == 0 { continue; }
-                    protected_deadline = Some(stop.input_valid_until_utc.min(input_until));
                 }
                 if matches!(candidate.side, Side::Sell) && row.broker_stop_order_no.is_some() {
                     continue;
@@ -3768,7 +3813,7 @@ impl WatchBotManager {
                                 let stop_quantity = quantity;
                                 let stop_limit = stop.round().max(1.0) as u64;
                                 let stop_venue = if execution_provider == "kis" {
-                                    "KRX"
+                                    broker_stop_spec.map_or("", |spec| spec.initial_default_venue.as_str())
                                 } else {
                                     explicit_domestic_venue.as_ref().map_or("", |choice| choice.0.as_str())
                                 };
@@ -4125,17 +4170,13 @@ fn json_value_mentions_fund(value: &serde_json::Value) -> bool {
     }
 }
 
-/// Get-or-fetch per-symbol fundamentals (cached per KST day). KR 6-digit codes use
-/// the `kr` context-service profile, everything else `us`.
+/// Get-or-fetch per-symbol fundamentals using the job's resolved market.
 async fn load_symbol_fundamentals(
     state: &EngineState,
+    market: &str,
     code: &str,
 ) -> std::collections::BTreeMap<String, f64> {
-    let market = if code.len() == 6 && code.chars().all(|c| c.is_ascii_digit()) {
-        "kr"
-    } else {
-        "us"
-    };
+    let code = if market == "kr" { code.strip_prefix('A').unwrap_or(code) } else { code };
     let today = crate::util::today_kst_date().format("%Y-%m-%d").to_string();
     let cache_key = format!("{market}:{code}");
     if let Some(cached) = state.fundamentals.get_fresh(&cache_key, &today) {
@@ -4161,6 +4202,7 @@ async fn load_symbol_fundamentals(
 /// `fund.*` operand path — no new operand type. Returns code(upper) -> map.
 async fn load_working_set_fundamentals(
     state: &EngineState,
+    market: &str,
     rows: &[WatchBotStockRuntime],
 ) -> HashMap<String, BTreeMap<String, f64>> {
     let _metrics_stage = enter(Stage::QuotesPrefilter);
@@ -4182,7 +4224,7 @@ async fn load_working_set_fundamentals(
     // irrelevant and the merged result is identical to the sequential version.
     let mut per_symbol: HashMap<String, BTreeMap<String, f64>> =
         futures::stream::iter(codes.into_iter().map(|code| async move {
-            let values = load_symbol_fundamentals(state, &code).await;
+            let values = load_symbol_fundamentals(state, market, &code).await;
             (code, values)
         }))
         .buffer_unordered(6)
@@ -4277,6 +4319,13 @@ async fn place_broker_stop(
     command: serde_json::Value,
 ) -> Result<(String, String), String> {
     cycle.register(&command, operation, scope).await?;
+    send_registered_broker_stop(cycle, command).await
+}
+
+pub(super) async fn send_registered_broker_stop(
+    cycle: &super::model::broker_stop::Cycle<'_>,
+    command: serde_json::Value,
+) -> Result<(String, String), String> {
     let response = cycle.gateway.dispatch("decision_input", command).await?;
     let id = extract_broker_order_id(&response)
         .ok_or_else(|| "보호 주문 접수 여부 미확인 · 유효한 주문번호가 없습니다".to_string())?;
@@ -4362,8 +4411,8 @@ mod tests {
     async fn swp4f2_cycle(confirmed: bool, fill_event: bool) -> WatchBotPersistedJob {
         use axum::{Json, Router};
         use serde_json::json;
-        let root = std::env::temp_dir().join(format!("swp4f2-{}-{}", std::process::id(), Utc::now().timestamp_nanos_opt().unwrap()));
-        std::fs::create_dir_all(&root).unwrap();
+        let test_temp = crate::test_temp::TestTempDir::new("swp4f2");
+        let root = test_temp.path().to_path_buf();
         let app = Router::new().fallback(move |request: axum::extract::Request| async move {
             assert_eq!(request.method(), axum::http::Method::GET, "no order calls");
             let value = match request.uri().path() {
@@ -4416,7 +4465,6 @@ mod tests {
         )).await.expect("cash unknown must not sleep/retry the head event").unwrap();
         let job = manager.workspace_snapshot("fixture", "prod", WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER).await.jobs.remove(0);
         server.abort();
-        std::fs::remove_dir_all(root).unwrap();
         job
     }
 

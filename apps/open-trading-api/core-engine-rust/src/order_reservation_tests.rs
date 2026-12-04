@@ -7,15 +7,8 @@ use std::sync::{
 
 #[tokio::test]
 async fn order_reservation_admission_and_final_send_boundary() {
-    let root = std::env::temp_dir().join(format!(
-        "wts-reservation-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let test_temp = crate::test_temp::TestTempDir::new("wts-reservation");
+    let root = test_temp.path().to_path_buf();
     // No calendar file: reservations follow the broker reception-time contract.
     let shared: serde_json::Value = serde_json::from_slice(include_bytes!(
         "../../contracts/fixtures/kis-us-reservation-cases.json"

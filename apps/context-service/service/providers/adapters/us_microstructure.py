@@ -20,7 +20,8 @@ import logging
 import math
 import os
 import re
-from concurrent.futures import ThreadPoolExecutor
+import time
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -599,6 +600,7 @@ def get_market_microstructure_overview(
     curr_date: str | None = None,
     *,
     options_expiries_limit: int = 2,
+    timeout_seconds: float = 30.0,
 ) -> str:
     task_specs = [
         ("orderbook", get_realtime_quote_orderbook),
@@ -615,16 +617,24 @@ def get_market_microstructure_overview(
         ("short_interest", lambda symbol, analysis_date: get_short_interest_data(symbol, analysis_date)),
     ]
     rendered_blocks: dict[str, str] = {}
-    with ThreadPoolExecutor(max_workers=len(task_specs)) as executor:
-        future_map = {
-            name: executor.submit(func, ticker, curr_date)
-            for name, func in task_specs
-        }
+    deadline = time.monotonic() + max(0.001, float(timeout_seconds))
+    executor = ThreadPoolExecutor(max_workers=len(task_specs))
+    try:
+        future_map = {name: executor.submit(func, ticker, curr_date) for name, func in task_specs}
+        done, pending = wait(future_map.values(), timeout=max(0, deadline - time.monotonic()))
+        for future in pending:
+            future.cancel()
         for name, future in future_map.items():
+            if future not in done:
+                rendered_blocks[name] = f"<{name} unavailable: TimeBudgetExceeded>"
+                continue
             try:
                 rendered_blocks[name] = str(future.result() or "").strip()
             except Exception as exc:
                 rendered_blocks[name] = f"<{name} unavailable: {type(exc).__name__}>"
+    finally:
+        # Running threads finish under their own source timeouts.
+        executor.shutdown(wait=False, cancel_futures=True)
 
     ordered_blocks = [
         rendered_blocks.get(name, "").strip()

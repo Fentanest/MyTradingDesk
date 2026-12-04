@@ -208,6 +208,61 @@ func TestOverseasLSBalancePreservesKRWConvertedAndUSDFields(t *testing.T) {
 	}
 }
 
+func TestPrepareOverseasCancelQuantity(t *testing.T) {
+	app := fiber.New()
+	app.Post("/prepare", func(c *fiber.Ctx) error {
+		raw := map[string]any{
+			"PDNO": "AAPL", "OVRS_EXCG_CD": "NASD", "ORGN_ODNO": "17", "RVSE_CNCL_DVSN_CD": "02",
+		}
+		for _, qty := range []string{"", "0", "-2", "1.5", "unknown"} {
+			raw["ORD_QTY"] = qty
+			_, err := prepareOverseasCall(c, "ls", "revise-cancel", raw)
+			want := "ORD_QTY must be greater than 0"
+			if qty == "1.5" {
+				want = "ORD_QTY must be a positive whole number"
+			}
+			if err == nil || err.Error() != want {
+				t.Errorf("LS cancel quantity %q: got %v, want %s", qty, err, want)
+			}
+		}
+		raw["ORD_QTY"] = "3"
+		ls, err := prepareOverseasCall(c, "ls", "revise-cancel", raw)
+		block := asMap(ls.Body["COSAT00301InBlock1"])
+		if err != nil || ls.Selector != "COSAT00301" || block["OrdPtnCode"] != "08" || block["OrdQty"] != int64(3) {
+			t.Fatalf("LS cancel request: %+v, %v", ls, err)
+		}
+		delete(raw, "ORD_QTY")
+		for _, route := range []struct{ provider, selector, path string }{
+			{"kiwoom", "ust20003", "/api/us/ordr"},
+			{"toss", "", "/api/v1/orders/17/cancel"},
+		} {
+			call, err := prepareOverseasCall(c, route.provider, "revise-cancel", raw)
+			if err != nil || call.Selector != route.selector || call.Resource != route.path {
+				t.Fatalf("%s cancel without quantity: %+v, %v", route.provider, call, err)
+			}
+			if len(call.Body) != 0 && (route.provider == "toss" || len(call.Body) != 3 || call.Body["orig_ord_no"] != "17") {
+				t.Fatalf("%s cancel body must omit quantity: %v", route.provider, call.Body)
+			}
+		}
+		raw["RVSE_CNCL_DVSN_CD"] = "01"
+		raw["OVRS_ORD_UNPR"] = "10"
+		ls, err = prepareOverseasCall(c, "ls", "revise-cancel", raw)
+		block = asMap(ls.Body["COSAT00311InBlock1"])
+		if err != nil || ls.Selector != "COSAT00311" || block["OrdPtnCode"] != "07" || block["OrdQty"] != int64(0) {
+			t.Fatalf("LS modify request: %+v, %v", ls, err)
+		}
+		return c.SendStatus(http.StatusOK)
+	})
+	resp, err := app.Test(httptest.NewRequest(http.MethodPost, "/prepare", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("prepare fixture returned HTTP %d", resp.StatusCode)
+	}
+}
+
 func TestPrepareOverseasCallsUseDocumentedBrokerFields(t *testing.T) {
 	t.Parallel()
 

@@ -177,8 +177,8 @@ mod tests {
 
     #[test]
     fn progress_roundtrips_and_falls_back_to_default() {
-        let dir = std::env::temp_dir().join(format!("bfu-progress-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let test_temp = crate::test_temp::TestTempDir::new("bfu-progress");
+        let dir = test_temp.path().to_path_buf();
         let path = dir.join("store").join("_progress.json");
         // Missing file → Default.
         assert_eq!(
@@ -200,13 +200,12 @@ mod tests {
             load_progress_json::<DemoProgress>(&path),
             DemoProgress::default()
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn write_atomic_creates_parents_and_replaces_content() {
-        let dir = std::env::temp_dir().join(format!("bfu-atomic-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let test_temp = crate::test_temp::TestTempDir::new("bfu-atomic");
+        let dir = test_temp.path().to_path_buf();
         let path = dir.join("krx").join("005930.csv");
         write_atomic(&path, "1,2\n").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "1,2\n");
@@ -217,7 +216,6 @@ mod tests {
             tmp_path(&path).file_name().and_then(|n| n.to_str()),
             Some("005930.csv.tmp")
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

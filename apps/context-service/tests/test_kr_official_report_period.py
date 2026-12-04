@@ -48,7 +48,7 @@ def _pick(monkeypatch, items: list[dict], curr_date: str) -> tuple[dict | None, 
 
     def _fake(endpoint, params, **_k):
         seen.update(params)
-        return {"status": "000", "list": items}
+        return {"status": "000", "list": items, "page_no": 1, "total_page": 1, "total_count": len(items)}
 
     monkeypatch.setattr(kr_official, "_request_json", _fake)
     kr_official._find_latest_periodic_report_cached_raw.cache_clear()
@@ -121,7 +121,7 @@ def test_corrected_quarter_and_half_reports_replace_stale_annual(monkeypatch):
 )
 def test_snapshot_query_reuses_cached_company_fiscal_month(monkeypatch, month, report_nm, expected_year, expected_code):
     monkeypatch.setenv("OPENDART_API_KEY", "dummy")
-    monkeypatch.setattr(kr_official, "_find_latest_periodic_report", lambda *_a: {"report_nm": report_nm, "rcept_dt": "20261112", "rcept_no": "fixture"})
+    monkeypatch.setattr(kr_official, "_find_latest_periodic_report", lambda *_a, **_k: {"report_nm": report_nm, "rcept_dt": "20261112", "rcept_no": "fixture"})
     monkeypatch.setattr(kr_official, "_resolve_corp_meta", lambda *_a: {"corp_code": "fixture"})
     cached_reads, requests = [], []
     def cached(*args, **kwargs):

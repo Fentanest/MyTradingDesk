@@ -31,8 +31,8 @@ async fn degate_execute_calendar_and_evening_mock_sends() {
             "KRX 애프터마켓에서 지원하지 않는 가격조건",
         ),
     ] {
-        let root = std::env::temp_dir().join(format!("w5-execute-{}-{case}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        let test_temp = crate::test_temp::TestTempDir::new("w5-execute");
+        let root = test_temp.path().to_path_buf();
         let day = chrono::NaiveDate::from_ymd_opt(2026, 10, 9).unwrap();
         if case != "unknown" {
             let mut entries = Vec::new();
@@ -140,7 +140,6 @@ async fn degate_execute_calendar_and_evening_mock_sends() {
                 std::env::remove_var("WTS_LIVE_ORDERS_ENABLED");
             }
         }
-        std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(sends.load(Ordering::SeqCst), expected, "{case}: {response}");
         if expected == 0 {
             assert_eq!(response["sent"], false);
@@ -171,14 +170,8 @@ async fn order_input_kis_us_actual_proxy_and_loopback_broker() {
     use base64::Engine;
     use std::sync::atomic::AtomicI64;
     let _guard = crate::history_cache::lock_owner_tests();
-    let root = std::env::temp_dir().join(format!(
-        "kis-us-rpc-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let test_temp = crate::test_temp::TestTempDir::new("kis-us-rpc");
+    let root = test_temp.path().to_path_buf();
     std::fs::create_dir_all(root.join("shared")).unwrap();
     std::fs::write(
         root.join("shared/wts-calendar.json"),

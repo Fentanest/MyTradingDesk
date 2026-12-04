@@ -937,8 +937,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let root = std::env::temp_dir().join(format!("minute-stream-{}-{}",
-            std::process::id(), Utc::now().timestamp_nanos_opt().unwrap()));
+        let test_temp = crate::test_temp::TestTempDir::new("minute-stream");
+        let root = test_temp.path().to_path_buf();
         let strategies = root.join("shared/strategies");
         std::fs::create_dir_all(&strategies).unwrap();
         std::fs::write(strategies.join("fixture_legacy.kis.yaml"),
@@ -974,7 +974,6 @@ mod tests {
         }
         assert_eq!(*requests.lock().await, ["codes=005930&market=krx", "codes=005930&market=krx&continuity=1"]);
         server.abort();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn spec(market: &str, session: &str, timeframe: &str) -> QuoteSourceSpec {

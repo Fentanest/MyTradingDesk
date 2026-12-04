@@ -527,7 +527,10 @@ func (c *Client) ActiveVIs(ctx context.Context) ([]VI, error) {
 	if err != nil && err != redis.Nil {
 		return nil, err
 	}
-	today := TodayKST(time.Now())
+	return activeVIs(h, TodayKST(time.Now())), nil
+}
+
+func activeVIs(h map[string]string, today string) []VI {
 	out := make([]VI, 0, len(h))
 	for field, payload := range h {
 		var fields map[string]string
@@ -540,7 +543,7 @@ func (c *Client) ActiveVIs(ctx context.Context) ([]VI, error) {
 		}
 		out = append(out, parseVI(code, fields))
 	}
-	return out, nil
+	return out
 }
 
 // MarketStatus is a normalized 장운영정보 entry per market (md:market-status hash:

@@ -80,20 +80,91 @@ if (templates) {
   output = elements;
 } else {
   const functions = {};
+  const isFunctionLike = (node) => ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)
+    || ts.isArrowFunction(node) || ts.isMethodDeclaration(node)
+    || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node);
+  const unwrap = (node) => {
+    while (ts.isParenthesizedExpression(node)) node = node.expression;
+    return node;
+  };
+  const constantCondition = (node) => {
+    const expression = unwrap(node);
+    if (expression.kind === ts.SyntaxKind.TrueKeyword) return true;
+    if (expression.kind === ts.SyntaxKind.FalseKeyword) return false;
+    return null;
+  };
   for (const statement of source.statements) {
     if (!ts.isFunctionDeclaration(statement) || !statement.name || !statement.body) continue;
     const name = statement.name.text;
     if (Object.hasOwn(functions, name)) throw new Error(`duplicate function body: ${name}`);
     const calls = [];
     const deletes = [];
+    const bindings = [];
+    const returns = [];
+    const calleeOf = (node) => {
+      const value = node && unwrap(node);
+      return value && ts.isCallExpression(value) ? value.expression.getText(source) : null;
+    };
+    // Only code the function itself can execute: nested function bodies run only
+    // when called (IIFEs excepted), statements after return/throw and constant-false
+    // branches never run.
     function visit(node) {
-      if (ts.isCallExpression(node)) calls.push(node.expression.getText(source));
+      if (isFunctionLike(node)) return;
+      if (ts.isBlock(node) || ts.isSourceFile(node)) {
+        for (const child of node.statements) {
+          visit(child);
+          if (ts.isReturnStatement(child) || ts.isThrowStatement(child)) break;
+        }
+        return;
+      }
+      if (ts.isIfStatement(node)) {
+        visit(node.expression);
+        const condition = constantCondition(node.expression);
+        if (condition !== false) visit(node.thenStatement);
+        if (condition !== true && node.elseStatement) visit(node.elseStatement);
+        return;
+      }
+      if (ts.isCallExpression(node)) {
+        calls.push(node.expression.getText(source));
+        const callee = unwrap(node.expression);
+        if (ts.isFunctionExpression(callee) || ts.isArrowFunction(callee)) {
+          visit(callee.body);
+        }
+      }
       if (ts.isDeleteExpression(node)) deletes.push(node.expression.getText(source));
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+        bindings.push({ name: node.name.text, callee: calleeOf(node.initializer) });
+      }
+      if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+          && ts.isIdentifier(node.left)) {
+        bindings.push({ name: node.left.text, callee: calleeOf(node.right) });
+      }
+      if (ts.isReturnStatement(node)) {
+        returns.push({
+          text: node.expression ? node.expression.getText(source) : "",
+          callee: calleeOf(node.expression),
+        });
+      }
       ts.forEachChild(node, visit);
     }
     visit(statement.body);
-    functions[name] = { calls, deletes };
+    functions[name] = { calls, deletes, bindings, returns };
   }
-  output = { functions };
+  // Wiring of object-literal properties on top-level constants (e.g. KR_RULES).
+  const objects = {};
+  for (const statement of source.statements) {
+    if (!ts.isVariableStatement(statement)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      const initializer = declaration.initializer && unwrap(declaration.initializer);
+      if (!ts.isIdentifier(declaration.name) || !initializer || !ts.isObjectLiteralExpression(initializer)) continue;
+      const properties = {};
+      for (const property of initializer.properties) {
+        if (ts.isPropertyAssignment(property)) properties[property.name.getText(source)] = property.initializer.getText(source);
+        else if (ts.isShorthandPropertyAssignment(property)) properties[property.name.text] = property.name.text;
+      }
+      objects[declaration.name.text] = properties;
+    }
+  }
+  output = { functions, objects };
 }
 process.stdout.write(JSON.stringify(output) + "\n");

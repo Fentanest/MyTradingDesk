@@ -490,6 +490,72 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn execute_http_failure_obeys_retry_budget() {
+        use super::*;
+        use axum::http::StatusCode;
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        for (status, code, limit, calls_expected) in [
+            (StatusCode::SERVICE_UNAVAILABLE, "service_unavailable", None, 3),
+            (StatusCode::GATEWAY_TIMEOUT, "upstream_timeout", None, 3),
+            (StatusCode::SERVICE_UNAVAILABLE, "service_unavailable", Some(1), 1),
+            (StatusCode::GATEWAY_TIMEOUT, "upstream_timeout", Some(1), 1),
+            (StatusCode::UNPROCESSABLE_ENTITY, "validation_error", None, 1),
+        ] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let observed = Arc::clone(&calls);
+            let app = axum::Router::new().route(
+                "/v2/execute",
+                axum::routing::post(move || {
+                    let call = observed.fetch_add(1, Ordering::Relaxed) + 1;
+                    async move {
+                        if call == 3 {
+                            return (
+                                StatusCode::OK,
+                                axum::Json(json!({
+                                    "status": 200, "headers": {}, "payload": {}, "attempts": 1,
+                                    "result": "success", "outcome_unknown": false
+                                })),
+                            );
+                        }
+                        (status, axum::Json(json!({"code": code})))
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let client = Client::test_fixture(format!("http://{address}"));
+            let body = json!({"t8454InBlock": {}});
+            let result = client
+                .execute(ExecuteInput {
+                    tr: "t8454",
+                    lane: "interactive-market-data",
+                    cursor: "",
+                    work_unit: "retry-budget",
+                    body: &body,
+                    continuation: Continuation::new("", false),
+                    execution_window: None,
+                    max_physical_attempts: limit,
+                })
+                .await;
+            server.abort();
+
+            assert_eq!(calls.load(Ordering::Relaxed), calls_expected, "{status}");
+            if calls_expected == 3 {
+                assert_eq!(result.unwrap().status, 200);
+            } else {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains(&format!("status={}", status.as_u16())), "{error}");
+                assert!(error.contains(code), "{error}");
+            }
+        }
+    }
+
     #[test]
     fn retry_delay_is_exponential_jittered_and_bounded() {
         for attempt in 1..=8 {

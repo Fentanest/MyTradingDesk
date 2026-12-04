@@ -31,7 +31,7 @@ _RECORDS = {
             "자본 총계": 7756573443277,
         }
     ),
-    # 연간 축이 비면 Yahoo 폴백으로 빠지므로 사업보고서 1건을 둔다. 유동 항목 행은 없다.
+    # 연간 축의 표준 계정 대조군이다. 유동 항목 행은 없다.
     ("2024", "11011"): _bs(
         {
             "자산총계": 12792402920000,
@@ -82,6 +82,21 @@ def _groups(monkeypatch, failed: frozenset = frozenset()) -> list[dict]:
         "_fetch_dart_period",
         lambda _corp, year, code: None if (year, code) in failed else _RECORDS.get((year, code), []),
     )
+    report_names = {
+        "11013": ("분기보고서", "03", "0515"),
+        "11012": ("반기보고서", "06", "0814"),
+        "11011": ("사업보고서", "12", "0331"),
+    }
+    filings = []
+    for (year, code), records in _RECORDS.items():
+        kind, month, due = report_names[code]
+        filed_year = str(int(year) + 1) if code == "11011" else year
+        filings.append({
+            "report_nm": f"{kind} ({year}.{month})",
+            "rcept_dt": filed_year + due,
+            "rcept_no": records[0]["rcept_no"],
+        })
+    monkeypatch.setattr(kr_dart, "_list_periodic_reports", lambda *_: filings)
     return statement_history.build_statement_history_groups(
         "009150", curr_date="2026-10-20", market="kr",
         fiscal_context={"fiscal_end_month": 12, "reports": {"fixture-2024-11011": {"year": 2024, "month": 12, "name": "사업보고서"}}}

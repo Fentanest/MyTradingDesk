@@ -645,8 +645,9 @@ func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count i
 		return errJSON(c, fiber.StatusBadRequest, "from/to must be YYYYMMDD")
 	}
 	cached, note := fetchIndexChartCache(d, symbol, period, from, to, now)
+	bars, displayOnly := selectIndexHistoryBars(cached)
 	observationKey := marketCacheKey("overseas-index-history", code, timeframe, from, to, strconv.Itoa(count))
-	if note != "" || (len(cached.Bars) == 0 && len(cached.DisplayBars) == 0) {
+	if note != "" || len(bars) == 0 {
 		failure := fiber.Map{
 			"source": "history-cache:LS", "unavailable": true, "candles": []any{},
 			"cache_health": cached.Health, "diagnostic": note, "cache_reason": cached.Reason,
@@ -661,11 +662,6 @@ func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count i
 			}
 		}
 		return c.Status(fiber.StatusServiceUnavailable).JSON(failure)
-	}
-	bars := cached.Bars
-	displayOnly := len(bars) == 0 && len(cached.DisplayBars) > 0
-	if displayOnly {
-		bars = cached.DisplayBars
 	}
 	truncated := len(bars) > count
 	if truncated {
@@ -692,14 +688,7 @@ func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count i
 	}
 	// A yearly bar built from fewer months than expected keeps its received values
 	// but is labeled a partial value; core marks such a year's continuity slot.
-	var partial []string
-	if timeframe == "1y" {
-		for _, slot := range cached.Continuity {
-			if slot.State != "healthy" {
-				partial = append(partial, time.Unix(slot.Ts, 0).UTC().Format("2006"))
-			}
-		}
-	}
+	partial := indexHistoryPartialYears(cached.chartCacheResponse, period)
 	// The confirmation time belongs to the newest shown bar and only comes from the
 	// core's statement that this bar was delivered in this call (latest_received).
 	// History snapshots are written only by responses that actually received at least
@@ -723,7 +712,7 @@ func overseasIndexHistory(c *fiber.Ctx, d *Deps, code, timeframe string, count i
 	if observedAt != "" {
 		result["observed_at"] = observedAt
 	}
-	if displayOnly || !cached.Verified || cached.Health != "healthy" {
+	if indexHistoryIsStale(cached.chartCacheResponse, displayOnly, false) {
 		result["stale"] = true
 		result["stale_reason"] = chartCacheNote(cached.chartCacheResponse)
 	}

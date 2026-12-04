@@ -1,3 +1,4 @@
+import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import type { BuilderGraphTrigger } from "@/types/builder";
 import type { ExecutionBrokerProvider } from "@/types/execution";
 import { executionBrokerLabel } from "@/types/execution";
@@ -30,7 +31,11 @@ export const WATCH_BOT_SESSION_OPTIONS: Record<"kr" | "us", readonly WatchBotSes
 function stockMarket(stock: WatchBotStock): "kr" | "us" | "unknown" {
   const code = stock.code.trim().toUpperCase();
   const exchange = `${stock.exchange ?? ""} ${stock.exchange_name ?? ""}`.toUpperCase();
-  if (/^\d{6}$/.test(code)) {
+  if (/\b(NAS|NASD|NASDAQ|NYS|NYSE|AMS|AMEX|ARCA|US)\b/.test(exchange)) {
+    return "us";
+  }
+  const shortCode = code.replace(/^A/, "");
+  if (shortCode.length === 6 && normalizeDomesticStockCode(code) === shortCode) {
     return "kr";
   }
   if (/(KOSPI|KOSDAQ|KRX|NXT)/.test(exchange)) {

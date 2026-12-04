@@ -8,11 +8,43 @@
 import { WATCHLIST_SYMBOL_UNCONFIRMED } from "@/lib/watchlist-normalize";
 import { Trash2 } from "@/generated/frontend-shared/ui/icons";
 import { useViewportMode } from "@/hooks/useViewportMode";
-import type { WatchRow, WatchlistMarketTab } from "./watchlist-preview-model";
+import Link from "next/link";
+import { watchlistOverflowKey, type WatchRow, type WatchlistMarketTab } from "./watchlist-preview-model";
+
+export function WatchlistCapacityNotice({
+  tab, rows, overflow, capacityUnavailable,
+}: {
+  tab: WatchlistMarketTab;
+  rows: WatchRow[];
+  overflow: ReadonlySet<string> | null;
+  capacityUnavailable: boolean;
+}) {
+  if (capacityUnavailable) {
+    return <p className="ds-hint" role="status">실시간 구독 용량을 확인하지 못했습니다.</p>;
+  }
+  if (!overflow?.size) return null;
+  const current = new Set(rows.flatMap((row) => {
+    const key = watchlistOverflowKey(row, tab, overflow);
+    return key ? [key] : [];
+  }));
+  return (
+    <p className="ds-hint" role="status">
+      <span className="ds-badge ds-badge--down">실시간 용량 초과</span>{" "}
+      현재 목록 {current.size}종목 · 시스템 전체 {overflow.size}종목 미구독 · <Link href="/system">시스템 현황</Link>
+    </p>
+  );
+}
+
+function WatchlistOverflowBadge({ row, tab, overflow }: Pick<WatchlistListPanelProps, "tab" | "overflow"> & { row: WatchRow }) {
+  return watchlistOverflowKey(row, tab, overflow)
+    ? <span className="ds-badge ds-badge--down">실시간 미구독 (용량 초과)</span>
+    : null;
+}
 
 interface WatchlistListPanelProps {
   tab: WatchlistMarketTab;
   rows: WatchRow[];
+  overflow: ReadonlySet<string> | null;
   totalCount: number;
   filter: string;
   onFilterChange: (next: string) => void;
@@ -25,6 +57,7 @@ interface WatchlistListPanelProps {
 export function WatchlistListPanel({
   tab,
   rows,
+  overflow,
   totalCount,
   filter,
   onFilterChange,
@@ -75,6 +108,7 @@ export function WatchlistListPanel({
                 <div className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>
                   {[row.code, row.exchange, row.sector, row.symbolUnconfirmed && WATCHLIST_SYMBOL_UNCONFIRMED].filter(Boolean).join(" · ")}
                 </div>
+                <WatchlistOverflowBadge row={row} tab={tab} overflow={overflow} />
               </div>
               <button
                 type="button"
@@ -111,7 +145,10 @@ export function WatchlistListPanel({
                   <td className="ds-num" style={{ fontWeight: 600 }}>
                     {row.code}
                   </td>
-                  <td>{row.name}{row.symbolUnconfirmed && <div className="ds-data-sm">{WATCHLIST_SYMBOL_UNCONFIRMED}</div>}</td>
+                  <td>
+                    {row.name}{row.symbolUnconfirmed && <div className="ds-data-sm">{WATCHLIST_SYMBOL_UNCONFIRMED}</div>}
+                    <WatchlistOverflowBadge row={row} tab={tab} overflow={overflow} />
+                  </td>
                   <td>
                     <span className="ds-badge ds-badge--muted">{row.exchange}</span>
                   </td>

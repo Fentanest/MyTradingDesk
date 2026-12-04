@@ -800,16 +800,32 @@ func marketRedisVI(d *Deps) fiber.Handler {
 		if d.MarketData == nil {
 			return redisUnavailable(c)
 		}
-		active, err := d.MarketData.ActiveVIs(c.Context())
-		if err != nil {
-			return marketLookupFailure(c, fiber.StatusBadGateway, "redis vi error: "+err.Error())
-		}
+		targets := watchBotVITargets(c)
 		status, err := d.MarketData.FeedStatus(c.Context())
+		safety := marketdata.ParseEntrySafety(status)
+		results, eventFields := d.verifyInitialVI(c.UserContext(), status, safety, targets)
+		if len(results) != 0 {
+			// An ACK may have changed while the snapshot was in flight.
+			status, err = d.MarketData.FeedStatus(c.Context())
+			safety = marketdata.ParseEntrySafety(status)
+		}
 		if err != nil {
 			log.Printf("market safety lookup failed path=%s reason=%q", c.Path(), err.Error())
-			status = nil // unknown safety must never become permission to enter.
+			safety = marketdata.EntrySafety{}
 		}
-		return c.JSON(fiber.Map{"source": "redis", "active": active, "entry_safety": marketdata.ParseEntrySafety(status), "entry_safety_query_failed": err != nil})
+		var active []marketdata.VI
+		var events map[string]int64
+		var activeErr error
+		if len(eventFields) == 0 {
+			active, activeErr = d.MarketData.ActiveVIs(c.Context())
+		} else {
+			active, events, activeErr = d.MarketData.ActiveVIsWithEvents(c.Context(), eventFields)
+		}
+		if activeErr != nil {
+			return marketLookupFailure(c, fiber.StatusBadGateway, "redis vi error: "+activeErr.Error())
+		}
+		active = applyInitialVI(status, &safety, targets, results, active, events)
+		return c.JSON(fiber.Map{"source": "redis", "active": active, "entry_safety": safety, "entry_safety_query_failed": err != nil})
 	}
 }
 

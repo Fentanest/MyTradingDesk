@@ -31,7 +31,7 @@ func TestN18KiwoomPreAuthAndPostTokenBoundary(t *testing.T) {
 				clock.wall = blocked
 				clock.mu.Unlock()
 			}
-			w.Write([]byte(`{"token":"fixture-token","expires_dt":"20260915100000","return_code":0}`))
+			w.Write([]byte(`{"token":"fixture-token","expires_in":3600,"return_code":0}`))
 			return
 		}
 		posts.Add(1)
@@ -59,7 +59,9 @@ func TestN18KiwoomPreAuthAndPostTokenBoundary(t *testing.T) {
 	if posts.Load() != 2 {
 		t.Fatal("cancel/foreign missing")
 	}
-	client.invalidateToken("prod")
+	if err := client.invalidateTokenIf("prod", "fixture-token"); err != nil {
+		t.Fatal(err)
+	}
 	clock.mu.Lock()
 	clock.wall = time.Date(2026, 9, 13, 14, 59, 59, 0, time.UTC)
 	clock.mu.Unlock()

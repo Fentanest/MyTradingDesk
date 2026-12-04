@@ -15,7 +15,7 @@ func RegisterDomesticStockOrderGenerated(g fiber.Router, d *Deps) {
 	g.Post("/order-resv", proxyPostTR(d, "/uapi/domestic-stock/v1/trading/order-resv", TRID{Real: "CTSC0008U", Paper: "VTSC0008U"}))
 
 	// 주식예약주문정정취소 [v1_국내주식-018,019]
-	g.Post("/order-resv-rvsecncl", proxyPostTR(d, "/uapi/domestic-stock/v1/trading/order-resv-rvsecncl", TRID{Real: "CTSC0009U", Paper: "CTSC0013U"}))
+	g.Post("/order-resv-rvsecncl", proxyPostTR(d, "/uapi/domestic-stock/v1/trading/order-resv-rvsecncl", TRID{Real: "CTSC0009U", Paper: ""}))
 
 	// 주식주문(정정취소) [v1_국내주식-003]
 	g.Post("/order-rvsecncl", proxyPostTR(d, "/uapi/domestic-stock/v1/trading/order-rvsecncl", TRID{Real: "TTTC0013U", Paper: "VTTC0013U"}))

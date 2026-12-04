@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime
 from typing import Any, Callable
 
 import pandas as pd
 import yfinance as yf
 
+from ._clock import et_now, kst_now
 from .common_yfinance import yf_retry
 from .disclosure_ratios import calculate_disclosure_ratios
+from .kr_official import OpenDartIncompleteReportList, is_source_outage
 from .statement_history_kr_dart import get_kr_dart_dataframes
 from .statement_history_us_sec import get_us_sec_dataframes
 
@@ -181,25 +182,27 @@ _STATEMENT_GROUP_SPECS: dict[str, dict[str, Any]] = {
 def _filter_by_date(data: pd.DataFrame, curr_date: str | None) -> pd.DataFrame:
     if not curr_date or data.empty:
         return data
-    if any(str(column).startswith("사업연도 ") for column in data.columns):
-        return data  # 접수된 원문 값은 보존하되 확인 못 한 결산일로 잘라내지 않는다.
     cutoff = pd.Timestamp(curr_date)
-    mask = pd.to_datetime(data.columns, errors="coerce") <= cutoff
+    mask = [
+        str(column).startswith("사업연도 ") or pd.to_datetime(column, errors="coerce") <= cutoff
+        for column in data.columns
+    ]
     return data.loc[:, mask]
+
+
+def _period_sort_key(value: Any) -> tuple[int, int, int]:
+    # Undated fiscal labels can coexist with confirmed dates when the closing month changes.
+    if str(value).startswith("사업연도 "):
+        year, *quarter = str(value).split()[1:]
+        return int(year), int(quarter[0][1:]) * 3 if quarter else 12, 0
+    stamp = pd.Timestamp(value)
+    return (stamp.year, stamp.month, stamp.day) if not pd.isna(stamp) else (0, 0, 0)
 
 
 def _sort_columns_ascending(data: pd.DataFrame) -> pd.DataFrame:
     if data.empty:
         return data
-    columns = list(data.columns)
-    def sort_key(value):
-        if str(value).startswith("사업연도 "):
-            return str(value)
-        stamp = pd.Timestamp(value)
-        return stamp.to_pydatetime() if not pd.isna(stamp) else datetime.min
-
-    ordered = sorted(columns, key=sort_key)
-    return data.loc[:, ordered]
+    return data.loc[:, sorted(data.columns, key=_period_sort_key)]
 
 
 def _prepare_dataset(
@@ -247,7 +250,7 @@ def _unify_statement_columns(
     if not timestamps:
         return {key: pd.DataFrame() for key in datasets}, []
     timestamps.update(failed_columns or ())
-    unified = sorted(timestamps)[-max_periods:]
+    unified = sorted(timestamps, key=_period_sort_key)[-max_periods:]
     aligned = {
         key: (frame.reindex(columns=unified) if not frame.empty else pd.DataFrame())
         for key, frame in normalized.items()
@@ -665,6 +668,13 @@ def _fiscal_year(value: Any, fiscal_end_month: int) -> int:
     return stamp.year + int(stamp.month > fiscal_end_month)
 
 
+def _fiscal_quarter(value: Any, fiscal_end_month: int, fiscal_quarters: dict) -> tuple[int, int]:
+    label = str(value) if str(value).startswith("사업연도 ") else pd.Timestamp(value).date().isoformat()
+    if label in fiscal_quarters:
+        return fiscal_quarters[label]
+    return _fiscal_year(value, fiscal_end_month), _quarter_number(value, fiscal_end_month)
+
+
 def _build_semiannual_frame(
     data: pd.DataFrame,
     *,
@@ -677,17 +687,15 @@ def _build_semiannual_frame(
     columns = list(quarterly.columns)
     semiannual_columns: list[Any] = []
     semiannual_series: list[pd.Series] = []
+    fiscal_quarters = data.attrs.get("fiscal_quarters", {})
 
     for index, column in enumerate(columns):
-        quarter = _quarter_number(column, fiscal_end_month)
+        year, quarter = _fiscal_quarter(column, fiscal_end_month, fiscal_quarters)
         if quarter not in (2, 4) or index == 0:
             continue
         previous_column = columns[index - 1]
-        previous_quarter = _quarter_number(previous_column, fiscal_end_month)
-        same_year = _fiscal_year(column, fiscal_end_month) == _fiscal_year(previous_column, fiscal_end_month)
-        if quarter == 2 and (not same_year or previous_quarter != 1):
-            continue
-        if quarter == 4 and (not same_year or previous_quarter != 3):
+        previous_year, previous_quarter = _fiscal_quarter(previous_column, fiscal_end_month, fiscal_quarters)
+        if year != previous_year or previous_quarter != quarter - 1:
             continue
 
         current_series = _coerce_numeric_series(quarterly[column])
@@ -715,6 +723,8 @@ def _failed_columns_by_granularity(
     kr_failed: dict[str, dict[str, set[str]]],
     curr_date: str | None,
     fiscal_end_month: int = 12,
+    *,
+    fiscal_quarters: dict | None = None,
 ) -> dict[str, dict[str, set[pd.Timestamp]]]:
     """DART 조회 실패 기간을 축 날짜로. 반기는 그 반기를 이루는 분기가 실패하면 실패다.
     분석일 이후 기간(아직 올 수 없는 보고서)은 넣지 않는다."""
@@ -727,7 +737,7 @@ def _failed_columns_by_granularity(
         return value if str(value).startswith("사업연도 ") else pd.Timestamp(value)
 
     def _half_end(stamp):
-        quarter = _quarter_number(stamp, fiscal_end_month)
+        _, quarter = _fiscal_quarter(stamp, fiscal_end_month, fiscal_quarters or {})
         if str(stamp).startswith("사업연도 "):
             return re.sub(r"Q[1-4]$", "Q2" if quarter <= 2 else "Q4", str(stamp))
         return stamp + pd.offsets.MonthEnd(3 if quarter in (1, 3) else 0)
@@ -764,23 +774,20 @@ def _mark_failed_periods(
     return group
 
 
-def _fetch_failed_groups() -> list[dict[str, Any]]:
-    """원천 조회가 실패해 시계열을 만들지 못했음을 알리는 상태 항목 하나.
-
-    빈 목록(``[]``)은 '원천이 자료 없음'만 뜻한다. 이 항목은 ``granularity`` 가 없어
-    기간 축을 읽는 소비자는 건너뛰고, 상태를 읽는 소비자는 ``status == "failed"`` 로 가른다."""
-    return [
-        {
-            "id": "fetch_failed",
-            "title": "재무 추이",
-            "group_kind": "status",
-            "status": "failed",
-            "granularity": None,
-            "periods": [],
-            "series": [],
-            "rows": [],
-        }
-    ]
+def _history_status_group(reason: str) -> dict[str, Any]:
+    """시계열 밖에 원천 상태를 싣는다. 기존 소비자는 status로 조회 실패를 구분한다."""
+    failed = reason != "not_yet_filed"
+    return {
+        "id": "fetch_failed" if failed else reason,
+        "title": "재무 추이",
+        "group_kind": "status",
+        "status": "failed" if failed else reason,
+        "reason": reason,
+        "granularity": None,
+        "periods": [],
+        "series": [],
+        "rows": [],
+    }
 
 
 def build_growth_change_markdown(groups: list[dict[str, Any]] | None) -> dict[str, str]:
@@ -810,6 +817,9 @@ def build_growth_change_markdown(groups: list[dict[str, Any]] | None) -> dict[st
             later_failed = [period for period in periods[index + 1 :] if period in failed]
             if later_failed:
                 line += f" — 이후 {', '.join(later_failed)} 조회 실패"
+            badge = (group.get("source_diagnostics") or {}).get("source_badge")
+            if badge:
+                line += f" — {badge}"
             if "(QoQ)" in label:
                 qoq_lines.append(line)
             else:
@@ -821,12 +831,15 @@ def build_growth_change_markdown(groups: list[dict[str, Any]] | None) -> dict[st
 
 def _load_sec_history(ticker, curr_date, fiscal_context=None):
     annual, quarterly = get_us_sec_dataframes(ticker, curr_date)
-    diagnostics = {"canonical_source": "SEC companyfacts"}
+    diagnostics = {}
     for name, datasets in (("annual", annual), ("quarterly", quarterly)):
-        sample = next(iter(datasets.values()), pd.DataFrame())
+        attrs = datasets.get("income", pd.DataFrame()).attrs
         diagnostics[name] = {
-            "identity_failures": sample.attrs.get("identity_failures", {}),
-            "finnhub_as_reported": sample.attrs.get("finnhub_as_reported", {}),
+            "canonical_source": "SEC companyfacts",
+            "identity_failures": attrs.get("identity_failures", {}),
+            "finnhub_as_reported": attrs.get("finnhub_as_reported", {}),
+            "corrected": attrs.get("corrected", False),
+            "not_yet_filed": attrs.get("not_yet_filed", False),
         }
     return annual, quarterly, {}, diagnostics
 
@@ -834,7 +847,14 @@ def _load_sec_history(ticker, curr_date, fiscal_context=None):
 def _load_dart_history(ticker, curr_date, fiscal_context=None):
     kwargs = {"fiscal_context": fiscal_context} if fiscal_context else {}
     annual, quarterly, failed = get_kr_dart_dataframes(ticker, curr_date, **kwargs)
-    return annual, quarterly, failed, {}
+    diagnostics = {}
+    for name, datasets in (("annual", annual), ("quarterly", quarterly)):
+        attrs = datasets.get("income", pd.DataFrame()).attrs
+        diagnostics[name] = {
+            "canonical_source": "OpenDART",
+            **{key: attrs.get(key, False) for key in ("corrected", "not_yet_filed", "unconfirmed", "outage")},
+        }
+    return annual, quarterly, failed, diagnostics
 
 
 def _load_yahoo_history(ticker, missing):
@@ -855,10 +875,9 @@ def _load_yahoo_history(ticker, missing):
     return datasets.get("annual", {}), datasets.get("quarterly", {})
 
 
-# Retain the existing DART fallback permission; SEC never falls back to a vendor.
 _HISTORY_SOURCE_SPECS = {
     "kr": {"load": _load_dart_history, "fallback": _load_yahoo_history, "unit_label": "백만원"},
-    "us": {"load": _load_sec_history, "fallback": None, "unit_label": "백만USD"},
+    "us": {"load": _load_sec_history, "fallback": _load_yahoo_history, "unit_label": "백만USD"},
 }
 
 
@@ -872,43 +891,67 @@ def build_statement_history_groups(
     spec = _HISTORY_SOURCE_SPECS[market]
     unit_label = spec["unit_label"]
     annual_sets, quarterly_sets, kr_failed, source_diagnostics = {}, {}, {}, {}
+    today = (kst_now() if market == "kr" else et_now()).date().isoformat()
+    live = curr_date is None or curr_date == today
     fetch_failed = False
+    failure_reason = "fetch_failure"
+    source_down = False
     try:
         annual_sets, quarterly_sets, kr_failed, source_diagnostics = spec["load"](ticker, curr_date, fiscal_context)
-    except Exception:
+    except Exception as exc:
         fetch_failed = True
+        source_down = is_source_outage(exc)
+        if isinstance(exc, OpenDartIncompleteReportList):
+            failure_reason = "incomplete_filing_list"
+    if any(item.get("unconfirmed") for item in source_diagnostics.values()):
+        failure_reason = "unconfirmed"
     if any(periods for by_kind in kr_failed.values() for periods in by_kind.values()):
         fetch_failed = True
 
     fiscal = next((frame.attrs["fiscal_calendar"] for frame in [*annual_sets.values(), *quarterly_sets.values()] if "fiscal_calendar" in frame.attrs), {})
+    fiscal_quarters = next((
+        frame.attrs["fiscal_quarters"] for frame in quarterly_sets.values() if "fiscal_quarters" in frame.attrs
+    ), {})
     # 날짜 없는 사업연도 축에서는 회계 Q 번호만 사용한다. 실제 날짜를 합성하지 않는다.
     fiscal_end_month = fiscal.get("fiscal_end_month") or 12
 
     # 공식 원천의 관측치만 보존: 아래 Yahoo fallback은 공시 비율에 사용하지 않는다.
     ratio_observations = annual_sets.get("income", pd.DataFrame()).attrs.get("disclosure_observations", {})
 
-    # Source permission is input. Empty/error handling never branches on market,
-    # and one missing granularity must not erase another's official observations.
+    not_yet_filed = any(item.get("not_yet_filed") for item in source_diagnostics.values())
     missing = {
         name for name, datasets in (("annual", annual_sets), ("quarterly", quarterly_sets))
-        if not datasets or all(frame.empty for frame in datasets.values())
+        if (source_down or source_diagnostics.get(name, {}).get("outage"))
+        and all(frame.empty for frame in datasets.values())
     }
     fallback = spec["fallback"]
-    if missing and fallback is not None:
+    if live and missing and fallback is not None:
         try:
             fallback_annual, fallback_quarterly = fallback(ticker, missing)
-            if "annual" in missing:
-                annual_sets = fallback_annual
-            if "quarterly" in missing:
-                quarterly_sets = fallback_quarterly
-            # Failure labels belong to the original source, not replacement cells.
-            replaced = {
-                name for name, datasets in (("annual", fallback_annual), ("quarterly", fallback_quarterly))
-                if name in missing and any(not frame.empty for frame in datasets.values())
-            }
-            kr_failed = {key: value for key, value in kr_failed.items() if key not in replaced}
+            for name, datasets in (("annual", fallback_annual), ("quarterly", fallback_quarterly)):
+                if name not in missing or not any(not frame.empty for frame in datasets.values()):
+                    continue
+                if name == "annual":
+                    annual_sets = datasets
+                else:
+                    quarterly_sets = datasets
+                kr_failed.pop(name, None)
+                missing.remove(name)
+                source_diagnostics[name] = {
+                    "canonical_source": "Yahoo Finance",
+                    "source_badge": "비공식 출처(Yahoo)",
+                    "reason": "fetch_failure",
+                }
         except Exception:
             fetch_failed = True
+
+    def group_diagnostics(granularity):
+        name = "annual" if granularity == "annual" else "quarterly"
+        metadata = dict(source_diagnostics.get(name, {}))
+        corrected = metadata.pop("corrected", False)
+        if live and corrected:
+            metadata["source_badge"] = "정정 공시 반영"
+        return metadata
 
     annual_sets = {
         "income": _prepare_dataset(
@@ -941,9 +984,10 @@ def build_statement_history_groups(
         )
         for key, dataset in raw_quarterly_sets.items()
     }
+    quarterly_fiscal_month = 12 if source_diagnostics.get("quarterly", {}).get("canonical_source") == "Yahoo Finance" else fiscal_end_month
     semiannual_sets = {
         key: _prepare_dataset(
-            _build_semiannual_frame(dataset, statement_kind=key, fiscal_end_month=fiscal_end_month),
+            _build_semiannual_frame(dataset, statement_kind=key, fiscal_end_month=quarterly_fiscal_month),
             curr_date=curr_date,
             max_periods=_fetch_periods_for("semiannual"),
         )
@@ -961,13 +1005,20 @@ def build_statement_history_groups(
         "quarterly": quarterly_sets,
     }
 
-    failed_by_granularity = _failed_columns_by_granularity(kr_failed, curr_date, fiscal_end_month)
+    failed_by_granularity = _failed_columns_by_granularity(
+        kr_failed, curr_date, fiscal_end_month, fiscal_quarters=fiscal_quarters
+    )
 
     rendered_groups: list[dict[str, Any]] = []
     for granularity, datasets in datasets_by_granularity.items():
         period_labeler = periods_by_granularity[granularity]
-        if fiscal.get("year_offset") is not None and fiscal_end_month != 12:
-            period_labeler = lambda value: pd.Timestamp(value).date().isoformat()
+        diagnostics = group_diagnostics(granularity)
+        official = diagnostics.get("canonical_source") != "Yahoo Finance"
+        if official and (fiscal.get("mixed_year_ends") or (fiscal.get("year_offset") is not None and fiscal_end_month != 12)):
+            def period_labeler(value):
+                if str(value).startswith("사업연도 "):
+                    return periods_by_granularity[granularity](value)
+                return pd.Timestamp(value).date().isoformat()
         failed_by_kind = failed_by_granularity.get(granularity, {})
         aligned, unified_columns = _unify_statement_columns(
             datasets,
@@ -1007,13 +1058,9 @@ def build_statement_history_groups(
                 failed_by_kind.get(group_id, set()),
                 period_labeler,
             )
-            if source_diagnostics:
-                source_key = "annual" if granularity == "annual" else "quarterly"
-                rendered["source_diagnostics"] = {
-                    "canonical_source": source_diagnostics["canonical_source"],
-                    **source_diagnostics[source_key],
-                }
-            if fiscal:
+            if diagnostics:
+                rendered["source_diagnostics"] = diagnostics
+            if fiscal and official:
                 rendered["fiscal_calendar"] = fiscal
             rendered_groups.append(rendered)
 
@@ -1028,16 +1075,15 @@ def build_statement_history_groups(
                 set().union(*failed_by_kind.values()) if failed_by_kind else set(),
                 period_labeler,
             )
-            if source_diagnostics:
-                source_key = "annual" if granularity == "annual" else "quarterly"
-                rendered["source_diagnostics"] = {
-                    "canonical_source": source_diagnostics["canonical_source"],
-                    **source_diagnostics[source_key],
-                }
+            if diagnostics:
+                rendered["source_diagnostics"] = diagnostics
             rendered_groups.append(rendered)
 
     disclosure_ratios = calculate_disclosure_ratios(ratio_observations, curr_date=curr_date)
     if disclosure_ratios:
+        diagnostics = group_diagnostics("annual")
+        if diagnostics and diagnostics.get("canonical_source") != "Yahoo Finance":
+            disclosure_ratios["source_diagnostics"] = diagnostics
         rendered_groups.append(disclosure_ratios)
 
     unrepresented_failure = any(
@@ -1045,6 +1091,8 @@ def build_statement_history_groups(
         and not any(group.get("granularity") == granularity for group in rendered_groups)
         for granularity, by_kind in kr_failed.items()
     )
-    if fetch_failed and (not rendered_groups or unrepresented_failure):
-        return rendered_groups + _fetch_failed_groups()
+    if fetch_failed and (not rendered_groups or unrepresented_failure or (source_down and missing)):
+        rendered_groups.append(_history_status_group(failure_reason))
+    if not_yet_filed:
+        rendered_groups.append(_history_status_group("not_yet_filed"))
     return rendered_groups

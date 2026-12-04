@@ -152,7 +152,7 @@ impl AuthManager {
             started_at.elapsed(),
         );
         if !status.is_success() {
-            anyhow::bail!("tokenP failed status={}: {}", status, text);
+            anyhow::bail!("{}", token_failure_message(status, &text));
         }
         let tr: TokenResponse = serde_json::from_str(&text).context("parse tokenP response")?;
         let expires_at = Utc::now() + Duration::seconds(tr.expires_in as i64);
@@ -302,10 +302,51 @@ fn remove_disk_token(cache_dir: &Path, mode: Mode) {
     }
 }
 
+/// tokenP failure message: HTTP status plus a short safe upstream code only.
+/// The upstream body is never included (it can echo credentials/account data).
+fn token_failure_message(status: reqwest::StatusCode, body: &str) -> String {
+    let code = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            ["error_code", "msg_cd", "code"].iter().find_map(|k| {
+                let c = v.get(*k)?.as_str()?;
+                let ok = !c.is_empty()
+                    && c.len() <= 64
+                    && c.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+                ok.then(|| c.to_string())
+            })
+        });
+    match code {
+        Some(c) => format!("tokenP failed status={} code={}", status.as_u16(), c),
+        None => format!("tokenP failed status={}", status.as_u16()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn token_failure_message_never_includes_upstream_body() {
+        let body = r#"{"error_code":"EGW00133","error_description":"secret-marker-xyz appsecret access_token CANO=12345678"}"#;
+        let m = token_failure_message(reqwest::StatusCode::FORBIDDEN, body);
+        assert_eq!(m, "tokenP failed status=403 code=EGW00133");
+        for bad in ["secret-marker-xyz", "appsecret", "access_token", "CANO"] {
+            assert!(!m.contains(bad), "{m}");
+        }
+        let m = token_failure_message(
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            "<html>secret-marker-xyz appsecret</html>",
+        );
+        assert_eq!(m, "tokenP failed status=500");
+        let m = token_failure_message(
+            reqwest::StatusCode::FORBIDDEN,
+            r#"{"error_code":"bad code secret-marker-xyz","msg_cd":"EGW00001"}"#,
+        );
+        assert_eq!(m, "tokenP failed status=403 code=EGW00001");
+    }
 
     #[tokio::test]
     #[ignore = "invoked by Go cross-process mock with isolated paths"]
@@ -339,7 +380,8 @@ mod tests {
             app_key_fingerprint("abc"),
             "ba7816bf8f01cfea414140de5dae2223"
         );
-        let dir = test_cache_dir("mk4-reservation");
+        let test_temp = test_cache_dir("mk4-reservation");
+        let dir = test_temp.path().join("cache");
         let lease = crate::kis_issuance::Reservation::acquire(&dir, "abc").unwrap();
         assert!(crate::kis_issuance::Reservation::acquire(&dir, "abc").is_err());
         drop(lease); // failure/cancellation also keeps the minute reservation
@@ -349,20 +391,16 @@ mod tests {
         let path = dir.join(format!("{}.json", app_key_fingerprint("abc")));
         fs::write(&path, b"broken").unwrap();
         assert!(crate::kis_issuance::Reservation::acquire(&dir, "abc").is_err());
-        fs::remove_dir_all(dir).unwrap();
     }
 
-    fn test_cache_dir(label: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "mytradingdesk-kis-token-{label}-{}-{}",
-            std::process::id(),
-            Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        ))
+    fn test_cache_dir(label: &str) -> crate::test_temp::TestTempDir {
+        crate::test_temp::TestTempDir::new(&format!("mytradingdesk-kis-token-{label}"))
     }
 
     #[test]
     fn disk_token_cache_restores_only_matching_fresh_app_slot() {
-        let cache_dir = test_cache_dir("restore");
+        let test_temp = test_cache_dir("restore");
+        let cache_dir = test_temp.path().join("cache");
         let cached = CachedToken {
             token: "TOKEN-PERSISTED".to_string(),
             expires_at: Utc::now() + Duration::hours(2),
@@ -406,12 +444,12 @@ mod tests {
 
         manager.invalidate(Some(Mode::Prod));
         assert!(!path.exists());
-        fs::remove_dir_all(cache_dir).unwrap();
     }
 
     #[test]
     fn expired_disk_token_is_not_restored() {
-        let cache_dir = test_cache_dir("expired");
+        let test_temp = test_cache_dir("expired");
+        let cache_dir = test_temp.path().join("cache");
         let expired = CachedToken {
             token: "TOKEN-OLD".to_string(),
             expires_at: Utc::now() + Duration::minutes(5),
@@ -427,6 +465,5 @@ mod tests {
             AuthManager::new_with_cache_dir(cfg, reqwest::Client::new(), cache_dir.clone());
 
         assert!(manager.cache.lock().unwrap().is_empty());
-        fs::remove_dir_all(cache_dir).unwrap();
     }
 }

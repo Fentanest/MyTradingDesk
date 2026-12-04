@@ -14,7 +14,7 @@ def main():
         entry=registry[key];rows=entry['routing']['tr_id_matrix']['us']
         assert set(rows)=={'buy','sell'}
         for side,row in rows.items():
-            assert set(row)=={'real','paper'} and all(isinstance(v,str) and v for v in row.values())
+            assert set(row)=={'real','paper'} and isinstance(row['real'],str) and row['real'] and isinstance(row['paper'],str)  # paper '' = KIS has no paper TR
         matrix[entry['api_url']]=rows
     raw=(json.dumps(matrix,indent=2)+'\n').encode()
     check='--check' in sys.argv

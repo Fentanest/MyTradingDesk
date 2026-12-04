@@ -23,16 +23,30 @@ import (
 // Symbols catalog is loaded from DataRoot/shared/catalog/kr/symbols.json.
 func RegisterSymbols(g fiber.Router, d *Deps) {
 	store := sharedCatalogStores(d.DataRoot).kr
-	overseasStore := &lsOverseasSymbolStore{root: d.DataRoot, client: d.LS}
-	// Warm the default master without making startup or a search wait for LS.
-	_, _, _, _ = overseasStore.load(context.Background(), "prod", "US", "0")
+	overseasStore := &lsOverseasSymbolStore{root: d.DataRoot}
+	if d.LS != nil {
+		overseasStore.client = d.LS
+		// Warm the default master without making startup or a search wait for LS.
+		_, _, _, _ = overseasStore.load(context.Background(), "prod", "US", "0")
+	}
 
+	overseasSearch := lsOverseasSymbolSearchHandler(overseasStore)
 	g.Get("/search", func(c *fiber.Ctx) error {
+		switch strings.ToLower(strings.TrimSpace(c.Query("market", "kr"))) {
+		case "us":
+			return overseasSearch(c)
+		case "kr":
+		default:
+			return errJSON(c, fiber.StatusBadRequest, "시장을 확인해 주세요.")
+		}
 		q := strings.TrimSpace(c.Query("q"))
 		if q == "" {
 			q = strings.TrimSpace(c.Query("query"))
 		}
 		limit := c.QueryInt("limit", 30)
+		if limit < 1 {
+			limit = 30
+		}
 		exchange := strings.ToLower(strings.TrimSpace(c.Query("exchange")))
 		all, err := store.load()
 		if err != nil {
@@ -47,7 +61,7 @@ func RegisterSymbols(g fiber.Router, d *Deps) {
 		out := make([]Symbol, 0, limit)
 		query := strings.ToLower(q)
 		for _, s := range all {
-			if exchange != "" && exchange != normalizeExchange(s.Market) {
+			if exchange != "" && exchange != "all" && exchange != normalizeExchange(s.Market) {
 				continue
 			}
 			if strings.Contains(strings.ToLower(s.Code), query) || strings.Contains(strings.ToLower(s.Name), query) {
@@ -61,7 +75,7 @@ func RegisterSymbols(g fiber.Router, d *Deps) {
 		return c.JSON(state)
 	})
 
-	g.Get("/overseas/search", lsOverseasSymbolSearchHandler(overseasStore))
+	g.Get("/overseas/search", overseasSearch)
 
 	g.Get("/status", func(c *fiber.Ctx) error {
 		all, err := store.load()
@@ -171,6 +185,8 @@ func RegisterSymbols(g fiber.Router, d *Deps) {
 }
 
 const (
+	// v2: v1 caches guessed NYS for venue-less exchcd 81 rows; they are not reused.
+	lsOverseasCacheSource    = "ls-g3190-v2"
 	lsOverseasSymbolCacheTTL = 24 * time.Hour
 	lsOverseasReadCount      = 500
 	// 2026-10-20: NAS 11 pages/5,191 rows; NYS 6 pages/2,813 rows.
@@ -272,10 +288,20 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 		}
 		exchangeFilter := strings.TrimSpace(c.Query("exchange", "all"))
 		exgubun := lsOverseasExchangeGroup(exchangeFilter)
+		venue := lsOverseasSearchVenue(exchangeFilter)
+		matchesExchange := func(row lsOverseasSymbol) bool {
+			if venue != "" {
+				return row.Exchange == venue
+			}
+			if exgubun == "0" {
+				return true
+			}
+			return lsOverseasRowGroup(row) == exgubun
+		}
 		profile := "prod"
 
 		scored := make([]scoredLSOverseasSymbol, 0, limit)
-		seen := map[string]bool{}
+		seen := map[string]int{}
 		add := func(row lsOverseasSymbol, score int) {
 			row.Symbol = strings.ToUpper(strings.TrimSpace(row.Symbol))
 			if row.Symbol == "" {
@@ -285,9 +311,8 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 				row.Exchange = lsOverseasExchangeFromCodes(row.ExchCD, "", "")
 			}
 			row = enrichLSOverseasSymbol(row)
-			// Every source (master, probe, assist table) obeys the
-			// requested exchange group, the same NAS / NYS+AMS split as g3190.
-			if exgubun != "0" && lsOverseasExchangeGroup(row.Exchange) != exgubun {
+			// Every source (master, probe, assist table) obeys the requested venue.
+			if !matchesExchange(row) {
 				return
 			}
 			key := strings.TrimSpace(row.KeySymbol)
@@ -295,10 +320,18 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 				key = row.Exchange + ":" + row.Symbol
 			}
 			key = strings.ToUpper(key)
-			if seen[key] {
+			if at, dup := seen[key]; dup {
+				// A confirmed venue completes an unconfirmed row with the same key.
+				if scored[at].row.Exchange == "" && row.Exchange != "" {
+					scored[at].row.Exchange = row.Exchange
+					scored[at].row.ExchangeName = row.ExchangeName
+					if score > scored[at].score {
+						scored[at].score = score
+					}
+				}
 				return
 			}
-			seen[key] = true
+			seen[key] = len(scored)
 			scored = append(scored, scoredLSOverseasSymbol{score: score, row: row})
 		}
 
@@ -320,7 +353,7 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 		// in the answer (this does not prove the other venue has none).
 		probeIncomplete, probeFound := false, false
 		for _, row := range items {
-			if strings.EqualFold(row.Symbol, upperQuery) {
+			if strings.EqualFold(row.Symbol, upperQuery) && row.Exchange != "" && matchesExchange(row) {
 				masterHasTicker = true
 				break
 			}
@@ -354,7 +387,12 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 					probeIncomplete = true
 					continue
 				}
-				probeFound = true
+				if confirmed := enrichLSOverseasSymbol(probe.row); confirmed.Exchange == "" {
+					// g3104 named no venue: the listing exists but its venue is unconfirmed.
+					probeIncomplete = true
+				} else {
+					probeFound = probeFound || matchesExchange(confirmed)
+				}
 				add(probe.row, lsOverseasScoreExactSymbol+lsOverseasScoreSubstring)
 			}
 		}
@@ -408,6 +446,19 @@ func lsOverseasSymbolSearchHandler(store *lsOverseasSymbolStore) fiber.Handler {
 		} else if probeIncomplete && !probeFound {
 			response["partial"] = true
 		}
+		// Rows without a confirmed venue are listings, not misses: say so.
+		unconfirmed := 0
+		for _, item := range scored {
+			if item.row.Exchange == "" {
+				unconfirmed++
+			}
+		}
+		if unconfirmed > 0 {
+			response["partial"] = true
+			if response["warning"] == nil {
+				response["warning"] = fmt.Sprintf("거래소 미확인 %d건 — 티커로 검색하면 거래소를 확인합니다", unconfirmed)
+			}
+		}
 		return c.JSON(response)
 	}
 }
@@ -457,6 +508,7 @@ func (s *lsOverseasSymbolStore) probe(profile string, exchcd string, symbol stri
 	}
 	probe := &lsOverseasProbe{done: make(chan struct{})}
 	s.probes[key] = probe
+	symbol = strings.Clone(symbol) // Fiber query storage is request-scoped.
 	go func() {
 		probe.row, probe.err = s.probeTicker(context.Background(), profile, exchcd, symbol)
 		probe.at = time.Now()
@@ -543,7 +595,7 @@ func (s *lsOverseasSymbolStore) load(_ context.Context, profile string, natcode 
 			all, fetchedAt, stale, err := s.loadLocked(profile, natcode, "0")
 			group := make([]lsOverseasSymbol, 0, len(all))
 			for _, row := range all {
-				if lsOverseasExchangeGroup(row.Exchange) == exgubun {
+				if lsOverseasRowGroup(row) == exgubun {
 					group = append(group, row)
 				}
 			}
@@ -578,6 +630,7 @@ func (s *lsOverseasSymbolStore) loadLocked(profile string, natcode string, exgub
 	state := s.refresh[key]
 	if !state.loading && !now.Before(state.retryAt) {
 		s.refresh[key] = lsOverseasSymbolRefresh{loading: true}
+		natcode = strings.Clone(natcode) // The refresh can outlive the HTTP request.
 		go func() {
 			items, err := s.fetch(context.Background(), profile, natcode, exgubun)
 			if err == nil {
@@ -716,7 +769,7 @@ func (s *lsOverseasSymbolStore) loadDisk(natcode string, exgubun string) ([]lsOv
 		return nil, time.Time{}, false
 	}
 	var payload lsOverseasSymbolCacheFile
-	if err := json.Unmarshal(raw, &payload); err != nil {
+	if err := json.Unmarshal(raw, &payload); err != nil || payload.Source != lsOverseasCacheSource {
 		return nil, time.Time{}, false
 	}
 	fetchedAt := info.ModTime()
@@ -731,7 +784,7 @@ func (s *lsOverseasSymbolStore) storeDisk(natcode string, exgubun string, items 
 		return err
 	}
 	payload := lsOverseasSymbolCacheFile{
-		Source:    "ls-g3190",
+		Source:    lsOverseasCacheSource,
 		Natcode:   natcode,
 		Exgubun:   exgubun,
 		FetchedAt: fetchedAt.Format(time.RFC3339),
@@ -801,6 +854,28 @@ func lsOverseasExchangeGroup(exchange string) string {
 		return "1"
 	default:
 		return "0"
+	}
+}
+
+// lsOverseasRowGroup is the LS group of a row: its confirmed venue, else the
+// transport group of its exchcd (a venue-less group 81 row is still group 1).
+func lsOverseasRowGroup(row lsOverseasSymbol) string {
+	if row.Exchange != "" {
+		return lsOverseasExchangeGroup(row.Exchange)
+	}
+	return lsOverseasExchangeGroup(row.ExchCD)
+}
+
+// LS uses one transport group for NYSE and AMEX. A named venue is
+// narrower; raw LS group aliases (1 and 81) still select both venues.
+func lsOverseasSearchVenue(exchange string) string {
+	switch strings.ToLower(strings.TrimSpace(exchange)) {
+	case "nyse", "nys":
+		return "NYS"
+	case "amex", "ams":
+		return "AMS"
+	default:
+		return ""
 	}
 }
 
@@ -907,6 +982,14 @@ func enrichLSOverseasSymbol(row lsOverseasSymbol) lsOverseasSymbol {
 		if rowExchange != "" && assist.Exchange != rowExchange {
 			continue
 		}
+		if rowExchange == "" {
+			// Only a verified assist venue in the row's own LS group completes it.
+			if group := lsOverseasExchangeGroup(row.ExchCD); group == "0" || lsOverseasExchangeGroup(assist.Exchange) != group {
+				continue
+			}
+			row.Exchange = assist.Exchange
+			rowExchange = assist.Exchange
+		}
 		if row.KoreanName == "" {
 			row.KoreanName = assist.KoreanName
 		}
@@ -953,9 +1036,9 @@ func lsOverseasExchangeFromCodes(exchcd string, rawExchange string, exchangeName
 	switch strings.TrimSpace(exchcd) {
 	case "82":
 		return "NAS"
-	case "81":
-		return "NYS"
 	default:
+		// 81 is one LS group for NYSE and AMEX: without a venue name it stays
+		// unconfirmed ("") and only a named venue is ever reported.
 		return "" // unknown exchange: not guessed
 	}
 }
@@ -1158,8 +1241,11 @@ func (s *symbolStore) load() ([]Symbol, error) {
 
 	if statErr != nil {
 		// Fallback minimal seed list — UI is usable even before collection runs.
-		if currentLen > 0 {
+		if !s.fetchedAt.IsZero() {
 			s.listState = "stale"
+			return s.cache, nil
+		}
+		if s.listState == "seed" {
 			return s.cache, nil
 		}
 		seed := []Symbol{

@@ -1106,12 +1106,9 @@ pub fn close(e: &MarketCalendarEntry) -> Result<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    pub(crate) fn fixture() -> (std::path::PathBuf, Value) {
-        let root = std::env::temp_dir().join(format!(
-            "p8-w1-official-{}-{}",
-            std::process::id(),
-            Utc::now().timestamp_nanos_opt().unwrap()
-        ));
+    pub(crate) fn fixture() -> (crate::test_temp::TestTempDir, Value) {
+        let test_temp = crate::test_temp::TestTempDir::new("p8-w1-official");
+        let root = test_temp.path().to_path_buf();
         let package = calendar_contract::contract_dir().join("fixtures/official-calendar");
         let p: Value =
             serde_json::from_slice(&std::fs::read(package.join("parity.json")).unwrap()).unwrap();
@@ -1128,7 +1125,7 @@ mod tests {
             )
             .unwrap();
         }
-        (root, p)
+        (test_temp, p)
     }
     #[test]
     fn official_calendar_c1_parity() {
@@ -1136,7 +1133,8 @@ mod tests {
             plain("<b>&copy;&NotEqualTilde;&#x80;&#1;</b><unfinished"),
             "©≂̸€ <unfinished"
         );
-        let (root, p) = super::tests::fixture();
+        let (test_temp, p) = super::tests::fixture();
+        let root = test_temp.path().to_path_buf();
         let c = OfficialCalendar::load(&root).unwrap();
         assert_eq!(
             digest(&p["canonical_sample"]["value"]),
@@ -1167,7 +1165,6 @@ mod tests {
         )
         .unwrap();
         assert!(OfficialCalendar::load(&root).is_err());
-        std::fs::remove_dir_all(root).unwrap();
     }
 }
 

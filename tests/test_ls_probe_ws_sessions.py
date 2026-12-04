@@ -21,7 +21,6 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 PROBE = "ls-socket-probe"
-INVESTOR = "ls-investor-trkey-verify"
 SECRET = b"fixture-authentication-material-only"
 TOKEN = "fixture-ws-token-only"
 
@@ -45,7 +44,6 @@ def peer(tmp_path):
                 self.full = False
                 self.lose_reserve_reply = False
                 self.reserve_persistence_failed = False
-                self.reset_after_ack = False
 
             @property
             def occupied(self):
@@ -77,7 +75,7 @@ def peer(tmp_path):
                 assert hmac.compare_digest(self.headers["X-LS-Signature"], expected)
                 q = json.loads(raw)
                 caller = q["caller"]
-                assert caller in (PROBE, INVESTOR)
+                assert caller == PROBE
                 slot = q.get("slot")
                 key = caller, slot
                 if self.path == "/v2/ws-token":
@@ -158,11 +156,6 @@ def peer(tmp_path):
                         if message["header"]["tr_type"] == "3":
                             ack = json.dumps({"header": {"tr_cd": message["body"]["tr_cd"], "rsp_cd": "00000"}}).encode()
                             self.wfile.write(bytes([0x81, len(ack)]) + ack)
-                            if state.reset_after_ack:
-                                self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-                                # Abort the TCP connection before HTTP-server teardown can send FIN.
-                                os.close(self.connection.detach())
-                                return
                 finally:
                     closed.set()
 
@@ -186,8 +179,7 @@ def peer(tmp_path):
 @contextmanager
 def tool(peer, caller, *args, prelude=None, **env):
     script = str(ROOT / "scripts" / (caller + ".py"))
-    default_args = ["1"] if caller == PROBE else ["--minutes", "0", "--key", "UBT:U301"]
-    cmd = [sys.executable, script, *(args or default_args)]
+    cmd = [sys.executable, script, *(args or ["1"])]
     if prelude:
         cmd[1:1] = ["-c", prelude]
     with subprocess.Popen(cmd, env={**peer.env, **env}, text=True,
@@ -206,9 +198,8 @@ def finish(proc, *, ok=True):
     return stderr
 
 
-@pytest.mark.parametrize("caller", [PROBE, INVESTOR])
-def test_tool_uses_reserved_socket_and_returns_after_close(peer, caller):
-    with tool(peer, caller) as proc:
+def test_tool_uses_reserved_socket_and_returns_after_close(peer):
+    with tool(peer, PROBE) as proc:
         finish(proc)
     assert [event for event, _ in peer.events if event != "release"] == [
         "status", "start", "reserve", "ws-token", "connect", "close",
@@ -222,10 +213,9 @@ def test_tool_uses_reserved_socket_and_returns_after_close(peer, caller):
     assert peer.occupied == 0
 
 
-@pytest.mark.parametrize("caller", [PROBE, INVESTOR])
-def test_capacity_refusal_fails_without_retry_or_dial(peer, caller):
+def test_capacity_refusal_fails_without_retry_or_dial(peer):
     peer.full = True
-    with tool(peer, caller) as proc:
+    with tool(peer, PROBE) as proc:
         stderr = finish(proc, ok=False)
     assert "ws_session_capacity_unavailable" in stderr
     assert "occupied/limit=3/3" in stderr
@@ -282,16 +272,6 @@ def test_reserve_persistence_error_with_snapshot_is_fenced_without_dial(peer):
     assert [event for event, _ in peer.events] == ["status", "start", "reserve", "release"]
     reserve, release = [q for _, q in peer.events[-2:]]
     assert release == {**reserve, "action": "release", "close_completed": True}
-    assert peer.occupied == 0
-
-
-def test_tcp_reset_preserves_original_read_error_and_returns_slot(peer):
-    peer.reset_after_ack = True
-    with tool(peer, INVESTOR, "--minutes", "1", "--no-control", "--key", "UBT:U301") as proc:
-        stderr = finish(proc, ok=False)
-    assert "ConnectionResetError" in stderr
-    assert [event for event, _ in peer.events] == ["status", "start", "reserve", "ws-token", "connect", "release"]
-    assert peer.events[-1][1]["close_completed"] is True
     assert peer.occupied == 0
 
 

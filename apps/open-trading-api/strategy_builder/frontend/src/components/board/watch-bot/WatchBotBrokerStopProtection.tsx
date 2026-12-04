@@ -10,6 +10,14 @@ export interface BrokerStopView {
 }
 
 const REASON_TEXT: Record<string, string> = {
+  awaiting_exit_settlement: "매도 체결·취소 확인 중",
+  remaining_quantity_unverified: "남은 보유 수량을 확인하지 못했습니다",
+  reattach_waiting_for_session: "주문 가능한 세션을 기다리고 있습니다",
+  reattach_session_unavailable: "주문 세션 종료로 재부착하지 못했습니다",
+  reattach_deferred: "재부착이 보류되었습니다",
+  reattach_rejected: "증권사가 재부착 주문을 거절했습니다",
+  reattach_failed: "보호 주문을 재부착하지 못했습니다",
+  reattach_unconfirmed: "재부착 주문의 접수 여부를 확인 중입니다",
   broker_rejected: "증권사가 주문을 거절했습니다",
   cancel_quantity_unverified: "취소 수량을 확인하지 못했습니다",
   order_input_expired: "주문 입력 유효 시간이 지났습니다",
@@ -41,6 +49,19 @@ export function brokerStopProtectionView(
   }
   if (state.phase === "Active") {
     return { kind: "protected", label: "보호 중", detail: `${quantityText(state.stop.ordered)} · ${prices}` };
+  }
+  const reason = state.reason;
+  const protectionText = state.protection_text?.trim();
+  if (reason && (protectionText || reason === "remaining_quantity_unverified" || reason === "awaiting_exit_settlement" || reason.startsWith("reattach_"))) {
+    const protection = protectionText || (state.phase === "Gap" && (
+      reason === "reattach_rejected" || reason === "reattach_failed" || reason === "reattach_session_unavailable"
+    ) ? "감시형 손절 유지" : "보호 없음 · 확인 대기");
+    return {
+      kind: "gap",
+      label: "손절 미부착",
+      detail: `${reasonText(reason)} · ${protection} · ${prices}`,
+      diagnostic: reason,
+    };
   }
   if (ownershipMismatch) {
     return { kind: "gap", label: "보호 공백 · 소유 불일치", detail: `${quantityText(confirmed)} · 자동 복원 보류` };

@@ -80,13 +80,8 @@ async fn split_p3k4_execute_all_series_zero_store_parity_and_recovery() {
     let now = "2026-10-03T00:00:00Z"
         .parse::<chrono::DateTime<chrono::Utc>>()
         .unwrap();
-    let root = std::env::temp_dir().join(format!(
-        "split-p3k4-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let test_temp = crate::test_temp::TestTempDir::new("split-p3k4");
+    let root = test_temp.path().to_path_buf();
     let path = root.join("candle-store/krx/D/005930.csv");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(
@@ -329,6 +324,109 @@ async fn split_p3k4_execute_all_series_zero_store_parity_and_recovery() {
     );
     assert_eq!(calls.lock().unwrap().len(), count);
     println!("SPLIT-P3K4 base/aux/benchmark store IO=0; same-bars signal parity <=1e-6; request window, failure/recovery, shortage and convergence cap verified");
+    server.abort();
+}
+
+fn aux_1y_request(target: &str) -> ExecuteRequest {
+    serde_json::from_value(json!({
+        "stocks":["005930"], "market_session":"J", "signal_timeframe":"1d",
+        "builder_state":{"algorithm":{"graph":{
+            "entryTrigger":"bar_close", "nodes":[
+                {"id":"trigger","kind":"trigger","data":{"trigger":"bar_close"}},
+                {"id":"buy","kind":"action","data":{"action":"buy"}},
+                {"id":"aux","kind":"indicator","data":{"indicator_id":"sma","params":{"period":2},"series_target":target,"series_timeframe":"1y"}}
+            ], "edges":[{"source":"trigger","target":"buy"}]
+        }}}
+    })).unwrap()
+}
+
+/// Daily-only synthetic provider; records every (symbol, period) it is asked for.
+async fn periods_server(
+    calls: Arc<Mutex<Vec<(String, String)>>>,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let bars = include_str!("../tests/fixtures/split-p3b/store-daily.csv");
+    let rows: Vec<Vec<f64>> = bars
+        .lines()
+        .map(|l| l.split(',').map(|v| v.parse().unwrap()).collect())
+        .collect();
+    let rows = Arc::new(rows);
+    let app = axum::Router::new().route("/internal/candle-ingestion/history-cache/:symbol", axum::routing::get(
+        move |Path(symbol): Path<String>, axum::extract::Query(q): axum::extract::Query<HashMap<String,String>>| {
+            let rows = rows.clone(); let calls = calls.clone();
+            async move {
+                calls.lock().unwrap().push((symbol, q["period"].clone()));
+                let from = NaiveDate::parse_from_str(&q["from"], "%Y%m%d").unwrap();
+                let to = NaiveDate::parse_from_str(&q["to"], "%Y%m%d").unwrap();
+                let out: Vec<_> = rows.iter().filter_map(|v| {
+                    let d = chrono::DateTime::from_timestamp(v[0] as i64, 0).unwrap().date_naive();
+                    if d < from || d > to { return None; }
+                    Some(json!({"stck_bsop_date":d.format("%Y%m%d").to_string(),
+                        "stck_oprc":v[1],"stck_hgpr":v[2],"stck_lwpr":v[3],"stck_clpr":v[4],"acml_vol":v[5],
+                        "bstp_nmix_oprc":v[1],"bstp_nmix_hgpr":v[2],"bstp_nmix_lwpr":v[3],"bstp_nmix_prpr":v[4]}))
+                }).collect();
+                (axum::http::StatusCode::OK, Json(json!({"rt_cd":"0","output2":out})))
+            }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    (url, tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); }))
+}
+
+/// SW-P25 F3: auxiliary series on a yearly timeframe (U35) through the preview, with the
+/// calendar file missing and then corrupt. Calendar state must neither block the
+/// preview nor add log lines; the provider is asked for the yearly period only.
+#[tokio::test]
+async fn sw_p25_f3_yearly_aux_series_and_calendar_errors_keep_preview_logs_exact() {
+    let _guard = history_cache::lock_owner_tests();
+    let now = "2026-10-03T00:00:00Z".parse::<chrono::DateTime<chrono::Utc>>().unwrap();
+    let root = std::env::temp_dir().join(format!(
+        "sw-p25-f3-{}",
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    std::fs::create_dir_all(root.join("shared/market-calendar")).unwrap();
+    std::fs::create_dir_all(root.join("shared/catalog/kr")).unwrap();
+    std::fs::write(
+        root.join("shared/catalog/kr/symbols.json"),
+        r#"[{"code":"005930","name":"005930","market":"KOSPI"}]"#,
+    )
+    .unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let (url, server) = periods_server(calls.clone()).await;
+    let state = Arc::new(series_fetch::tests::n7f_test_state(&root, &url));
+    let ledger = root.join("shared/market-calendar/market-ledger.json");
+    let messages = |r: &Value| -> Vec<String> {
+        r["logs"].as_array().unwrap().iter().map(|l| l["message"].as_str().unwrap().to_string()).collect()
+    };
+    let mut baseline: Option<Vec<String>> = None;
+    for (label, content) in [("missing", None), ("corrupt", Some("{not json")), ("empty", Some(""))] {
+        match content {
+            Some(text) => std::fs::write(&ledger, text).unwrap(),
+            None => {}
+        }
+        let before = calls.lock().unwrap().len();
+        let r = preview_without_store(state.clone(), aux_1y_request("kospi200"), now).await;
+        assert_eq!(r["results"][0]["action"], "BUY", "{label}: {r}");
+        assert_eq!(r["warnings"], json!([]), "{label}: {r}");
+        let lines = messages(&r);
+        assert_eq!(lines.len(), 4, "{label}: {r}");
+        assert!(lines.iter().all(|m| !m.contains("달력")), "{label}: {r}");
+        assert!(r["logs"].as_array().unwrap().iter().all(|l| l["type"] == "info"), "{label}");
+        // Timestamps are wall-clock; compare the message sequence only.
+        match &baseline {
+            Some(first) => assert_eq!(&lines, first, "{label}: log set must not change"),
+            None => baseline = Some(lines),
+        }
+        let new_calls = calls.lock().unwrap()[before..].to_vec();
+        assert!(
+            new_calls.iter().any(|(symbol, period)| symbol == "2001" && period == "Y"),
+            "{label}: yearly aux must read period=Y: {new_calls:?}"
+        );
+        assert!(
+            new_calls.iter().all(|(symbol, period)| matches!((symbol.as_str(), period.as_str()), ("2001", "Y") | ("005930", "D"))),
+            "{label}: {new_calls:?}"
+        );
+        std::fs::remove_dir_all(root.join("history-cache")).ok();
+    }
     server.abort();
     std::fs::remove_dir_all(root).unwrap();
 }

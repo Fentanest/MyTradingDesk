@@ -93,7 +93,7 @@ func f4OverseasCase(t *testing.T, balance bool, cont, key, mode string) {
 		return c.JSON(result)
 	})
 	start := time.Now()
-	resp, err := app.Test(httptest.NewRequest("GET", "/f4-overseas?ORD_STRT_DT=20261020", nil), 15000)
+	resp, err := app.Test(httptest.NewRequest("GET", "/f4-overseas?ORD_STRT_DT=20261020&OVRS_EXCG_CD=NASD", nil), 15000)
 	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatal(err)

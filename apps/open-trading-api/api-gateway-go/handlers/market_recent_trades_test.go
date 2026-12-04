@@ -2,7 +2,9 @@ package handlers
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,7 +23,8 @@ import (
 type recentFake struct {
 	mu     sync.Mutex
 	wires  []map[string]any // 조정기로 간 요청 전체(request_id 제외)
-	http5x bool             // 조정기가 HTTP 503 으로 답한다
+	status int
+	code   string
 	bodies []map[string]any
 	keys   []string
 	pages  []map[string]any // 응답 payload, 호출 순서대로
@@ -62,8 +65,9 @@ func recentFakeAppWithClock(t *testing.T, f *recentFake, calendar LiveCalendarRe
 		f.bodies = append(f.bodies, req.Body[req.TR+"InBlock"])
 		f.keys = append(f.keys, req.ContinuationKey)
 		f.mu.Unlock()
-		if f.http5x {
-			w.WriteHeader(503)
+		if f.status != 0 {
+			w.WriteHeader(f.status)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": f.code})
 			return
 		}
 		if i >= len(f.pages) {
@@ -353,14 +357,38 @@ func TestRecentTradesWireCarriesSinglePhysicalAttemptContract(t *testing.T) {
 }
 
 // 조정기가 HTTP 5xx 로 답해도 클라이언트가 같은 조회를 다시 보내지 않는다(실패는 실패 그대로).
-func TestRecentTradesCoordinator5xxIsNotResent(t *testing.T) {
-	f := &recentFake{http5x: true}
-	app := recentFakeApp(t, f)
-	if status, _ := recentGet(t, app, "code=010950&market=kr&venue=krx"); status != 502 {
-		t.Fatalf("status=%d", status)
-	}
-	if len(f.wires) != 1 {
-		t.Fatalf("coordinator 5xx was resent: %d requests", len(f.wires))
+func TestRecentTradesCoordinatorFailureIsNotResent(t *testing.T) {
+	for status, code := range map[int]string{
+		503: "service_unavailable", 504: "upstream_timeout", 422: "validation_error",
+	} {
+		t.Run(code, func(t *testing.T) {
+			f := &recentFake{status: status, code: code}
+			app := recentFakeApp(t, f)
+			logFile, err := os.CreateTemp(t.TempDir(), "gateway-log-*")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer logFile.Close()
+			original := log.Writer()
+			log.SetOutput(logFile)
+			defer log.SetOutput(original)
+			response, err := app.Test(httptest.NewRequest(http.MethodGet, "/recent-trades?code=010950&market=kr&venue=krx", nil), 10000)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			if err != nil || response.StatusCode != http.StatusBadGateway || !strings.Contains(string(body), "조회 실패") {
+				t.Fatalf("response=%d %s read error=%v", response.StatusCode, body, err)
+			}
+			logs, err := os.ReadFile(logFile.Name())
+			if err != nil || !strings.Contains(string(logs), fmt.Sprintf("status=%d code=%s", status, code)) {
+				t.Fatalf("status/code missing from gateway reason: %s (read error=%v)", logs, err)
+			}
+			if len(f.wires) != 1 || f.wires[0]["max_physical_attempts"] != json.Number("1") {
+				t.Fatalf("expected a single coordinator call with max_physical_attempts=1, got %v", f.wires)
+			}
+		})
 	}
 }
 

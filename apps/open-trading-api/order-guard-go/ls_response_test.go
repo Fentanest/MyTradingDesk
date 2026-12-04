@@ -12,6 +12,34 @@ import (
 	"testing"
 )
 
+func TestLSOrderTimeoutAndUnverifiedStockResponseCodes(t *testing.T) {
+	raw, err := os.ReadFile("../contracts/order-response-contract.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contract, err := ParseResponseContract(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const path, tr = "/stock/order", "CSPAT00701"
+	t.Run("HTTP-408", func(t *testing.T) {
+		input := contract.Adapt("ls", path, tr, http.StatusRequestTimeout, []byte("{}"), true)
+		got := DecideOrderResponse(input)
+		if input.Failure || input.RejectionConfirmed || got.Outcome != ResponseUnknown || got.Reason != "response_timeout_unproven" {
+			t.Fatalf("timeout classified as a confirmed failure: input=%+v decision=%+v", input, got)
+		}
+	})
+	for _, code := range []string{"00131", "00132"} {
+		t.Run(code, func(t *testing.T) {
+			body := fmt.Appendf(nil, `{"rsp_cd":%q,"CSPAT00701OutBlock2":{"OrdNo":17}}`, code)
+			got := DecideOrderResponse(contract.Adapt("ls", path, tr, http.StatusOK, body, true))
+			if got.Outcome != ResponseUnknown || got.Reason != "response_contradiction" || got.OrderID != "" || got.ReceivedOrderID != "17" {
+				t.Fatalf("unverified stock result or reconciliation identifier changed: %+v", got)
+			}
+		})
+	}
+}
+
 func TestLSConfirmedRejectionAndUnknownEvidenceSurviveRestart(t *testing.T) {
 	for _, tc := range []struct {
 		name, raw string

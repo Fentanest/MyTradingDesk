@@ -23,7 +23,11 @@ type u9Stub struct {
 func (s *u9Stub) install(t *testing.T) {
 	resetDailyU9Store()
 	original := dailyU9Fetch
-	t.Cleanup(func() { dailyU9Fetch = original; resetDailyU9Store() })
+	t.Cleanup(func() {
+		u9WaitForWorkers(t)
+		dailyU9Fetch = original
+		resetDailyU9Store()
+	})
 	dailyU9Fetch = func(ctx context.Context, d *Deps, code, date string, asof time.Time) (chartCacheResponse, string) {
 		s.mu.Lock()
 		s.calls = append(s.calls, code+":"+date)
@@ -65,6 +69,27 @@ func u9Backdate(d time.Duration) {
 	dailyU9Store.Unlock()
 }
 
+func u9WaitForWorkers(t *testing.T) {
+	t.Helper()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	timeout := time.NewTimer(2 * time.Second)
+	defer timeout.Stop()
+	for {
+		dailyU9Store.Lock()
+		running := len(dailyU9Store.running)
+		dailyU9Store.Unlock()
+		if running == 0 {
+			return
+		}
+		select {
+		case <-ticker.C:
+		case <-timeout.C:
+			t.Fatalf("finished worker still registered: %d running", running)
+		}
+	}
+}
+
 // A cold lookup is slower than the daily response's wait. The append must still
 // happen: per date, newest first, finished dates kept, later requests query only
 // dates that are still missing.
@@ -77,7 +102,7 @@ func TestDailyU9AppendCompletesAcrossRequestsPerDate(t *testing.T) {
 	if rows[2].DailyDisplay.AfterClose == nil || rows[0].DailyDisplay.AfterClose != nil || rows[0].DailyDisplay.Reason != "미확보(불러오는 중)" {
 		t.Fatalf("newest-first / pending state wrong: %+v %+v", rows[2].DailyDisplay, rows[0].DailyDisplay)
 	}
-	time.Sleep(1500 * time.Millisecond)
+	u9WaitForWorkers(t)
 	rows = u9Rows("20261001", "20261002", "20261005")
 	applyDailyU9(u9At(d, u9Now), "005930", rows)
 	for _, r := range rows {
@@ -102,10 +127,15 @@ func TestDailyU9LooksUpOnlyVisibleDates(t *testing.T) {
 		day = day.AddDate(0, 0, 1)
 	}
 	rows := u9Rows(dates...)
+	budget := dailyU9PerDateBudget
+	t.Cleanup(func() {
+		u9WaitForWorkers(t)
+		dailyU9PerDateBudget = budget
+	})
 	dailyU9PerDateBudget = time.Minute
 	applyDailyU9Range(u9At(d, day.AddDate(0, 0, 5)), "005930", rows, dates[len(dates)-5]) // only the last 5 dates are visible
 	applyDailyU9(u9At(d, day.AddDate(0, 0, 5)), "000660", u9Rows(dates...))               // default: newest dailyU9VisibleBars
-	time.Sleep(500 * time.Millisecond)
+	u9WaitForWorkers(t)
 	if rows[0].DailyDisplay != nil || rows[len(rows)-6].DailyDisplay != nil || rows[len(rows)-1].DailyDisplay == nil {
 		t.Fatal("dates outside the visible range were handled")
 	}
@@ -115,7 +145,7 @@ func TestDailyU9LooksUpOnlyVisibleDates(t *testing.T) {
 		n[c[:6]]++
 	}
 	stub.mu.Unlock()
-	if n["005930"] != 5 || n["000660"] > dailyU9VisibleBars {
+	if n["005930"] != 5 || n["000660"] != dailyU9VisibleBars {
 		t.Fatalf("looked up more than the visible dates: %v", n)
 	}
 }
@@ -156,11 +186,7 @@ func TestDailyU9ReacquiresAfterExpiryFailureAndNewDate(t *testing.T) {
 	if rows[0].DailyDisplay.AfterClose == nil || stub.count() != 7 {
 		t.Fatalf("new date not acquired: %+v calls=%d", rows[0].DailyDisplay, stub.count())
 	}
-	dailyU9Store.Lock()
-	defer dailyU9Store.Unlock()
-	if len(dailyU9Store.running) != 0 {
-		t.Fatalf("finished worker still registered: %v", dailyU9Store.running)
-	}
+	u9WaitForWorkers(t)
 }
 
 // G4: acquisition for a date ends, with the core call cancelled, when nothing asks
@@ -169,7 +195,11 @@ func TestDailyU9AcquisitionStopsWhenNoLongerRequested(t *testing.T) {
 	cancelled := make(chan struct{})
 	resetDailyU9Store()
 	original, lease := dailyU9Fetch, dailyU9Lease
-	t.Cleanup(func() { dailyU9Fetch, dailyU9Lease = original, lease; resetDailyU9Store() })
+	t.Cleanup(func() {
+		u9WaitForWorkers(t)
+		dailyU9Fetch, dailyU9Lease = original, lease
+		resetDailyU9Store()
+	})
 	dailyU9Lease = 1500 * time.Millisecond
 	started := make(chan struct{}, 1)
 	dailyU9Fetch = func(ctx context.Context, d *Deps, code, date string, asof time.Time) (chartCacheResponse, string) {
@@ -186,7 +216,7 @@ func TestDailyU9AcquisitionStopsWhenNoLongerRequested(t *testing.T) {
 	case <-time.After(6 * time.Second):
 		t.Fatal("in-flight core call was not cancelled after the request lapsed")
 	}
-	time.Sleep(300 * time.Millisecond)
+	u9WaitForWorkers(t)
 	dailyU9Store.Lock()
 	defer dailyU9Store.Unlock()
 	if len(dailyU9Store.entries) != 0 || len(dailyU9Store.running) != 0 {
@@ -199,7 +229,11 @@ func TestDailyU9ConcurrentSymbolsAreCapped(t *testing.T) {
 	var active, peak atomic.Int32
 	resetDailyU9Store()
 	original := dailyU9Fetch
-	t.Cleanup(func() { dailyU9Fetch = original; resetDailyU9Store() })
+	t.Cleanup(func() {
+		u9WaitForWorkers(t)
+		dailyU9Fetch = original
+		resetDailyU9Store()
+	})
 	dailyU9Fetch = func(ctx context.Context, d *Deps, code, date string, asof time.Time) (chartCacheResponse, string) {
 		n := active.Add(1)
 		for {
@@ -223,7 +257,7 @@ func TestDailyU9ConcurrentSymbolsAreCapped(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
-	time.Sleep(2 * time.Second)
+	u9WaitForWorkers(t)
 	if peak.Load() > dailyU9MaxWorkers || peak.Load() == 0 {
 		t.Fatalf("peak concurrent acquisitions=%d, cap=%d", peak.Load(), dailyU9MaxWorkers)
 	}
@@ -268,8 +302,8 @@ func TestDailyU9FinishedValueSurvivesUntilNextPoll(t *testing.T) {
 	if rows[0].DailyDisplay.Reason != "미확보(불러오는 중)" {
 		t.Fatalf("first response should be pending: %+v", rows[0].DailyDisplay)
 	}
-	time.Sleep(1500 * time.Millisecond) // acquisition finishes
-	u9Backdate(60 * time.Second)        // next poll is 60s after the first response
+	u9WaitForWorkers(t)
+	u9Backdate(60 * time.Second) // next poll is 60s after the first response
 	rows = u9Rows("20261006")
 	applyDailyU9(u9At(d, now.Add(time.Minute)), "005930", rows)
 	if rows[0].DailyDisplay.AfterClose == nil || stub.count() != 1 {
@@ -284,7 +318,11 @@ func TestDailyU9VerifiedNoTradeWindowIsNotUnavailableAndIsReused(t *testing.T) {
 	var calls atomic.Int32
 	resetDailyU9Store()
 	original := dailyU9Fetch
-	t.Cleanup(func() { dailyU9Fetch = original; resetDailyU9Store() })
+	t.Cleanup(func() {
+		u9WaitForWorkers(t)
+		dailyU9Fetch = original
+		resetDailyU9Store()
+	})
 	dailyU9Fetch = func(ctx context.Context, d *Deps, code, date string, asof time.Time) (chartCacheResponse, string) {
 		calls.Add(1)
 		return chartCacheResponse{Health: "no_trade", Verified: true, Reason: "window_no_trade", AsOf: asof.UTC().Format(time.RFC3339), Bars: []chartCacheBar{}}, ""
@@ -353,7 +391,11 @@ func TestDailyU9UnverifiedPastDateIsNotKeptAsFinished(t *testing.T) {
 	var mu sync.Mutex
 	resetDailyU9Store()
 	original := dailyU9Fetch
-	t.Cleanup(func() { dailyU9Fetch = original; resetDailyU9Store() })
+	t.Cleanup(func() {
+		u9WaitForWorkers(t)
+		dailyU9Fetch = original
+		resetDailyU9Store()
+	})
 	dailyU9Fetch = func(ctx context.Context, d *Deps, code, date string, asof time.Time) (chartCacheResponse, string) {
 		mu.Lock()
 		calls[date]++
@@ -370,8 +412,8 @@ func TestDailyU9UnverifiedPastDateIsNotKeptAsFinished(t *testing.T) {
 		if got := rows[1].DailyDisplay; !strings.HasPrefix(got.Reason, "미확보(") || got.AfterClose != nil || got.RegularClose != nil {
 			t.Fatalf("poll %d: unverified date shown as finished: %+v", poll, rows[1].DailyDisplay)
 		}
-		time.Sleep(200 * time.Millisecond) // a re-wanted date is acquired by the worker
-		dailyU9Store.Lock()                // the next poll is 60s later
+		u9WaitForWorkers(t) // finish acquiring any re-requested date
+		dailyU9Store.Lock() // the next poll is 60s later
 		for k, e := range dailyU9Store.entries {
 			e.stored = e.stored.Add(-time.Minute)
 			if !e.deliveredAt.IsZero() {
@@ -385,6 +427,38 @@ func TestDailyU9UnverifiedPastDateIsNotKeptAsFinished(t *testing.T) {
 	defer mu.Unlock()
 	if calls["20261001"] != 1 || calls["20261002"] != 2 {
 		t.Fatalf("calls per date over polls at 0..3 min = %v, want verified 1 and unverified 2 (again only after 3 min)", calls)
+	}
+}
+
+func TestDailyU9IncompleteWindowIsUnavailableAndExpiresBeforeFinalTTL(t *testing.T) {
+	day := time.Date(2026, 10, 2, 0, 0, 0, 0, kstZone)
+	asof := day.Add(20*time.Hour + 30*time.Minute)
+	bar := p3cBar(day.Add(18*time.Hour).Unix(), 10, "Closed")
+	bar.Candle.High, bar.Candle.Low, bar.Candle.Close = 72000, 68000, 71500
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		json.NewEncoder(w).Encode(chartCacheResponse{
+			Key: chartCacheKey{"kr", "J", "005930", "30m", false, "J"}, Source: "KIS",
+			AsOf: asof.UTC().Format(time.RFC3339), Health: "unverified", Reason: "window_rows_incomplete",
+			Bars: []chartCacheBar{bar},
+		})
+	}))
+	defer server.Close()
+	r, fail := fetchDailyU9Window(context.Background(), &Deps{RustEngine: server.URL}, "005930", "20261002", asof)
+	if fail != "" || len(r.Bars) != 1 || r.Bars[0].Candle.Close != bar.Candle.Close {
+		t.Fatalf("incomplete response was rejected or lost its bar: %+v failure=%q", r, fail)
+	}
+	got := dailyU9FromMinutes(u9Rows("20261002")[0], r, "")
+	if got.AfterHigh != nil || got.AfterLow != nil || got.AfterClose != nil || got.AfterObs != nil ||
+		!strings.HasPrefix(got.Reason, "미확보(") || !strings.Contains(got.Reason, "window_rows_incomplete") {
+		t.Fatalf("incomplete response promoted to a finished price or lost its reason: %+v", got)
+	}
+	e := dailyU9Entry{r: r, asof: asof, stored: time.Now()}
+	if !dailyU9EntryFresh(e, asof) {
+		t.Fatal("incomplete response should be briefly reusable")
+	}
+	e.stored = e.stored.Add(-dailyU9UndeliveredTTL)
+	if dailyU9EntryFresh(e, asof) {
+		t.Fatal("incomplete response remained fresh after the unverified TTL")
 	}
 }
 

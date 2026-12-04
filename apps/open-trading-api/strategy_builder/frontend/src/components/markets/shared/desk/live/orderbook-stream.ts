@@ -1,3 +1,4 @@
+import { parseUsSessionCode } from "@/components/markets/shared/us-session";
 import { orderbookClock, orderbookScope } from "./orderbook-evidence";
 import { realtimeOrderbookStreamUrl, type SessionQuoteMarket, type AuctionIndication, type RealtimeStreamStates } from "@/lib/api/market";
 import { buildLsLadder, bookObservationLabel } from "./orderbook";
@@ -20,6 +21,23 @@ type BookFrame = RealtimeStreamStates & {
   recv_ts?: number;
 };
 
+const KR_BOOK_AXES = { J: "krx", NX: "nxt", UN: "unified" } as const;
+
+export function resolveDeskOrderbookStreamSession(
+  market: "kr" | "us",
+  session: string,
+  usAuthority: DeskLiveContext["usAuthority"],
+) {
+  if (market === "kr") {
+    return session === "J" || session === "NX" || session === "UN" ? session : null;
+  }
+  if (usAuthority?.state !== "open") return null;
+  const active = usAuthority.active_session;
+  const canonical = parseUsSessionCode(active ?? "");
+  if (!canonical || canonical === "closed" || canonical !== active) return null;
+  return session === "" || parseUsSessionCode(session) === canonical ? canonical : null;
+}
+
 // 국장·미장은 동일한 버스/SSE/사다리/정리 경로를 사용한다.
 export function createDeskOrderbookStream(market: "kr" | "us", normalizeCode: (code: string) => string) {
   return function openOrderbookStream(
@@ -36,6 +54,14 @@ export function createDeskOrderbookStream(market: "kr" | "us", normalizeCode: (c
     onState?: (state: DeskRealtimeState) => void,
     onSnapshot?: (book: DeskLiveBookFrame) => void,
   ): () => void {
+    const session = market === "kr"
+      ? resolveDeskOrderbookStreamSession(market, ctx.session, undefined)
+      : parseUsSessionCode(ctx.session ?? "");
+    if (!session || session === "closed") return () => {};
+    if (market === "us" && ctx.usAuthority &&
+        resolveDeskOrderbookStreamSession(market, session, ctx.usAuthority) === null) return () => {};
+
+    const axis = market === "kr" ? KR_BOOK_AXES[session as SessionQuoteMarket] : session;
     const code = normalizeCode(ctx.code);
     if (!code) {
       onDown("선택 종목이 없어 호가 스트림을 열지 않습니다");
@@ -43,15 +69,13 @@ export function createDeskOrderbookStream(market: "kr" | "us", normalizeCode: (c
     }
     // 체결강도는 호가 프레임에 실리지 않는다 — 같은 연결의 tick 이벤트에서 받아
     // 다음 호가 프레임에 얹는다(REST 폴백에는 아예 없는 값이다).
-    const auction = market === "kr" ? createAuctionReceiver(code, ctx.session, (row) => onAuction?.(row)) : null;
+    const auction = market === "kr" ? createAuctionReceiver(code, session, (row) => onAuction?.(row)) : null;
     auction?.reset();
     let strength: number | null = null;
     const buffer = createFlushBuffer<DeskLiveBookFrame>((batch) => {
       const latest = batch[batch.length - 1];
       if (latest) onBook(latest, strength, latest.quotedLabel ?? "호가 시각 없음");
     });
-    const axis = market === "kr" ? ({ J: "krx", NX: "nxt", UN: "unified" } as const)[ctx.session as SessionQuoteMarket]
-      : ctx.session === "pre" ? "premarket" : ctx.session;
     const stateOf = (raw: RealtimeStreamStates) => {
       const state = streamStates(raw, code)[code];
       if (state) onState?.(state);
@@ -62,7 +86,7 @@ export function createDeskOrderbookStream(market: "kr" | "us", normalizeCode: (c
       const { asks, bids } = buildLsLadder(raw);
       if (asks.length === 0 && bids.length === 0) return null;
       return {
-        code, scopeKey: orderbookScope(market, ctx.session, code),
+        code, scopeKey: orderbookScope(market, session, code),
         clockKey: orderbookClock(raw, market), asks, bids,
         quotedLabel: bookObservationLabel(raw),
         totalAsk: raw.total_ask_volume ?? 0, totalBid: raw.total_bid_volume ?? 0,
@@ -75,8 +99,8 @@ export function createDeskOrderbookStream(market: "kr" | "us", normalizeCode: (c
       try { stateOf(JSON.parse(data)); } catch { /* malformed frame */ }
     };
     const close = openDeskSse(
-      realtimeOrderbookStreamUrl([code], market === "kr" ? ctx.session as SessionQuoteMarket : "us",
-        market === "us" ? ctx.session : undefined, ctx.deskDemand),
+      realtimeOrderbookStreamUrl([code], market === "kr" ? session as SessionQuoteMarket : "us",
+        market === "us" ? axis : undefined, ctx.deskDemand),
       {
       events: {
         hb: () => onAlive?.(),

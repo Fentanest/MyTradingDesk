@@ -72,7 +72,8 @@ mod tests {
     use crate::wts_calendar::types::CalendarState;
     #[test]
     fn frozen_history_without_official_generation() {
-        let root = std::env::temp_dir().join(format!("calimp-f1-frozen-{}", std::process::id()));
+        let test_temp = crate::test_temp::TestTempDir::new("calimp-f1-frozen");
+        let root = test_temp.path().to_path_buf();
         fs::create_dir_all(root.join("shared")).unwrap();
         let history = load(&Contract::load().unwrap()).unwrap();
         let doc = super::super::Document {
@@ -116,6 +117,5 @@ mod tests {
         doc.entries[0].entry.proof.proof_id = "tampered".into();
         fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
         assert!(super::super::load(root.to_str().unwrap()).is_err());
-        fs::remove_dir_all(root).unwrap();
     }
 }

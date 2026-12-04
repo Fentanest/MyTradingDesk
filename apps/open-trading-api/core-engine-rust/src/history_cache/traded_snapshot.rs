@@ -194,14 +194,8 @@ mod tests {
     use super::*;
     #[test]
     fn preopen_snapshot_excludes_zero_rows_and_never_changes_saved_data() {
-        let root = std::env::temp_dir().join(format!(
-            "traded-snapshot-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let test_temp = crate::test_temp::TestTempDir::new("traded-snapshot");
+        let root = test_temp.path().to_path_buf();
         for market in ["kr", "us"] {
             let key = Key {
                 market: market.into(),
@@ -268,7 +262,6 @@ mod tests {
                 modified
             );
         }
-        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn internal_signature_is_required_and_bound_to_the_snapshot() {

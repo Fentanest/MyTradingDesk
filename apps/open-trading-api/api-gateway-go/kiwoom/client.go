@@ -21,21 +21,16 @@ import (
 	"time"
 
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/internal/brokerauth"
 )
-
-type cachedToken struct {
-	Token     string
-	ExpiresAt time.Time
-}
 
 type Client struct {
 	// N18 final gate is owned here; admission time is never reused after auth/rate waits.
 	OrderGuard *orderguard.Gate
 	cfg        *config.Config
 	http       *http.Client
-	mu         sync.Mutex
 	tokenMu    sync.Mutex // Serialize cache miss → issue → publish; issuing again revokes the old token.
-	cache      map[string]cachedToken
+	cache      brokerauth.TokenCache
 	observerMu sync.RWMutex
 	observer   func(logicalCredential, operationClass, resultClass string)
 	accountMu  sync.Mutex // Serialize the notice-68 account group, including retries/pages.
@@ -44,10 +39,13 @@ type Client struct {
 	groupNext  map[string]time.Time
 }
 
+var tokenExpiryZone = time.FixedZone("KST", 9*3600)
+
 type tokenResponse struct {
 	Token       string `json:"token"`
 	AccessToken string `json:"access_token"`
 	ExpiresIn   int    `json:"expires_in"`
+	ExpiresDate string `json:"expires_dt"`
 	ReturnCode  *int   `json:"return_code"`
 }
 
@@ -60,10 +58,14 @@ type Continuation struct {
 }
 
 func NewClient(cfg *config.Config) *Client {
+	return NewClientWithTokenCache(cfg, "")
+}
+
+func NewClientWithTokenCache(cfg *config.Config, cacheDir string) *Client {
 	return &Client{
 		OrderGuard: orderguard.NewGate(),
 		cfg:        cfg, http: &http.Client{Timeout: 20 * time.Second},
-		cache: make(map[string]cachedToken), groupNext: make(map[string]time.Time),
+		cache: brokerauth.NewTokenCache(cacheDir, "kiwoom-prod.json"), groupNext: make(map[string]time.Time),
 	}
 }
 
@@ -108,10 +110,12 @@ func (c *Client) Reconnect(ctx context.Context, profile string) error {
 	if p == "" {
 		return fmt.Errorf("kiwoom profile %q is disabled; only prod is accepted", profile)
 	}
-	c.mu.Lock()
-	delete(c.cache, p)
-	c.mu.Unlock()
-	_, err := c.token(ctx, p)
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+	if err := c.cache.Reset(); err != nil {
+		return err
+	}
+	_, err := c.tokenLocked(ctx, p)
 	return err
 }
 
@@ -126,16 +130,16 @@ func (c *Client) token(ctx context.Context, profile string) (string, error) {
 
 	c.tokenMu.Lock()
 	defer c.tokenMu.Unlock()
-	c.mu.Lock()
-	if token, ok := c.cache[profile]; ok && time.Now().Add(5*time.Minute).Before(token.ExpiresAt) {
-		c.mu.Unlock()
-		return token.Token, nil
-	}
-	c.mu.Unlock()
+	return c.tokenLocked(ctx, profile)
+}
 
+func (c *Client) tokenLocked(ctx context.Context, profile string) (string, error) {
 	appKey, appSecret, err := c.cfg.KiwoomCredsFor(profile)
 	if err != nil {
 		return "", err
+	}
+	if token, err := c.cache.Load(appKey, appSecret); token != "" || err != nil {
+		return token, err
 	}
 	baseURL := strings.TrimRight(c.cfg.KiwoomBaseURLFor(profile), "/")
 	body, _ := json.Marshal(map[string]string{
@@ -156,7 +160,7 @@ func (c *Client) token(ctx context.Context, profile string) (string, error) {
 		}
 		c.observeCredential(profile, "token", "transport_failure")
 		if attempt == 1 || ctx.Err() != nil {
-			return "", err
+			return "", brokerauth.NewTransportError("kiwoom token request", err)
 		}
 		// No business request has been sent. Recover one transient token
 		// transport failure under tokenMu, shared by both markets, without
@@ -177,7 +181,7 @@ func (c *Client) token(ctx context.Context, profile string) (string, error) {
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		c.observeCredential(profile, "token", "http_failure")
-		return "", fmt.Errorf("kiwoom token request failed: status=%d body=%s", resp.StatusCode, strings.TrimSpace(string(payload)))
+		return "", brokerauth.NewHTTPError("kiwoom token request failed", resp.StatusCode, payload)
 	}
 	var parsed tokenResponse
 	if err := json.Unmarshal(payload, &parsed); err != nil {
@@ -204,13 +208,20 @@ func (c *Client) token(ctx context.Context, profile string) (string, error) {
 	if expiresIn <= 0 {
 		expiresIn = 24 * 60 * 60
 	}
-	c.mu.Lock()
-	c.cache[profile] = cachedToken{
-		Token:     tokenValue,
-		ExpiresAt: time.Now().Add(time.Duration(expiresIn) * time.Second),
+	now := time.Now()
+	expiresAt := now.Add(time.Duration(expiresIn) * time.Second)
+	if parsed.ExpiresDate != "" {
+		// au10001 returns an absolute broker-local timestamp.
+		expiresAt, err = time.ParseInLocation("20060102150405", parsed.ExpiresDate, tokenExpiryZone)
+		if err != nil || !now.Before(expiresAt) {
+			c.observeCredential(profile, "token", "schema_failure")
+			return "", fmt.Errorf("kiwoom token response has an invalid expires_dt")
+		}
 	}
-	c.mu.Unlock()
 	c.observeCredential(profile, "token", "success")
+	if err := c.cache.Store(appKey, appSecret, tokenValue, expiresAt); err != nil {
+		return "", err
+	}
 	return tokenValue, nil
 }
 
@@ -248,7 +259,6 @@ func (c *Client) Call(
 		if kiwoomTokenInvalid(parsed) && !tokenRetried {
 			// 캐시 토큰이 키움 측에서 이미 만료됐을 수 있어 딱 한 번 재발급한다.
 			tokenRetried = true
-			c.invalidateToken(profile)
 			continue
 		}
 		if code := kiwoomRateCode(parsed); code != 0 {
@@ -299,7 +309,6 @@ func (c *Client) CallWithContinuation(
 		}
 		if kiwoomTokenInvalid(parsed) && !tokenRetried {
 			tokenRetried = true
-			c.invalidateToken(profile)
 			continue
 		}
 		if code := kiwoomRateCode(parsed); code != 0 {
@@ -313,21 +322,24 @@ func (c *Client) CallWithContinuation(
 	return payload, parsed, continuation, err
 }
 
-func (c *Client) invalidateToken(profile string) {
-	c.mu.Lock()
-	delete(c.cache, profile)
-	c.mu.Unlock()
+func (c *Client) invalidateTokenIf(profile, token string) error {
+	if normalizeProfile(profile) != "prod" {
+		return nil
+	}
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+	return c.cache.InvalidateIf(token)
 }
 
 // A confirmed order rejection is terminal. Refresh prepares the next request,
 // and its failure is surfaced without replacing the broker's known rejection.
 func (c *Client) refreshAfterOrderRejection(ctx context.Context, profile string, rejection error) error {
-	c.invalidateToken(profile)
 	if _, err := c.token(ctx, profile); err != nil {
 		return fmt.Errorf("%w (토큰 갱신 실패 · 연결 설정을 확인해 주세요)", rejection)
 	}
 	return rejection
 }
+
 func kiwoomTokenInvalid(parsed map[string]any) bool {
 	if parsed == nil {
 		return false
@@ -549,11 +561,17 @@ func (c *Client) callOnce(
 			parsed["_order_session"] = timing
 			parsed["_order_response"] = decision.PublicProjection()
 		}
-		return payload, parsed, continuation, decision.Err("kiwoom")
+		rejection := decision.Err("kiwoom")
+		if decision.Outcome == orderguard.ResponseRejected && decision.Category == "token_invalid" {
+			if err := c.invalidateTokenIf(profile, tokenValue); err != nil {
+				return payload, parsed, continuation, errors.Join(rejection, err)
+			}
+		}
+		return payload, parsed, continuation, rejection
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		c.observeCredential(profile, "business", "http_failure")
-		return payload, nil, continuation, fmt.Errorf("kiwoom request failed: status=%d body=%s", resp.StatusCode, strings.TrimSpace(string(payload)))
+		return payload, nil, continuation, brokerauth.NewHTTPError("kiwoom request failed", resp.StatusCode, payload)
 	}
 	var parsed map[string]any
 	if err := json.Unmarshal(payload, &parsed); err != nil {
@@ -568,7 +586,13 @@ func (c *Client) callOnce(
 	if returnCode != 0 {
 		outcome = "rejected"
 		c.observeCredential(profile, "business", "broker_failure")
-		return payload, parsed, continuation, fmt.Errorf("kiwoom api error: return_code=%d %v", returnCode, parsed["return_msg"])
+		rejection := fmt.Errorf("kiwoom api error: return_code=%d", returnCode)
+		if returnCode == 8005 {
+			if err := c.invalidateTokenIf(profile, tokenValue); err != nil {
+				return payload, nil, continuation, errors.Join(rejection, err)
+			}
+		}
+		return payload, parsed, continuation, rejection
 	}
 	if continuation.More && continuation.NextKey == "" {
 		c.observeCredential(profile, "business", "schema_failure")
@@ -589,7 +613,7 @@ func parseKiwoomReturnCode(parsed map[string]any) (int, error) {
 	raw = strings.TrimSuffix(raw, ".0")
 	code, err := strconv.Atoi(raw)
 	if err != nil {
-		return 0, fmt.Errorf("kiwoom response schema: invalid return_code %q", raw)
+		return 0, fmt.Errorf("kiwoom response schema: invalid return_code")
 	}
 	return code, nil
 }

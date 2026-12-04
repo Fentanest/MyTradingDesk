@@ -894,8 +894,8 @@ mod tests {
 
     #[test]
     fn p2b_live_adapter_keeps_confirmed_and_unknown_mapping() {
-        let root =
-            std::env::temp_dir().join(format!("p2b-session-evaluation-{}", std::process::id()));
+        let test_temp = crate::test_temp::TestTempDir::new("p2b-session-evaluation");
+        let root = test_temp.path().to_path_buf();
         fs::create_dir_all(root.join("shared")).unwrap();
         fs::copy(
             crate::calendar_contract::contract_dir().join("fixtures/wts-calendar/parity.json"),
@@ -926,7 +926,6 @@ mod tests {
             };
             assert_eq!(actual, expected, "{code}");
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     fn contracts() -> SessionContracts {

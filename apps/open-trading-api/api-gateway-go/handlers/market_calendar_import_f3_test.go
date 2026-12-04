@@ -49,6 +49,11 @@ func mcalF3Bundle(t *testing.T, root string, rows []mcalRow, checked, received t
 	if err != nil {
 		t.Fatal(err)
 	}
+	mcalF3BundleRaw(t, root, raw, checked, received)
+}
+
+func mcalF3BundleRaw(t *testing.T, root string, raw []byte, checked, received time.Time) {
+	t.Helper()
 	scopes := []mcalScope{}
 	for _, venue := range []string{"krx", "nxt", "nyse", "nasdaq"} {
 		scopes = append(scopes, validScope(venue, 2026, checked.Format(time.RFC3339)))

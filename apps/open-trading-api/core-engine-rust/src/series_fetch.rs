@@ -530,7 +530,7 @@ mod n14_e_batch_tests {
                     ]
                 }]}))
         });
-        let (state,_,server,root)=state_for(app).await;
+        let (state, _, server, _test_temp) = state_for(app).await;
         let now = chrono::DateTime::parse_from_rfc3339("2026-09-18T20:00:00Z")
             .unwrap()
             .with_timezone(&chrono::Utc);
@@ -587,7 +587,6 @@ mod n14_e_batch_tests {
         assert_eq!(received.iter().map(|c|(c.close,c.volume)).collect::<Vec<_>>(),vec![(10.0,1.0),(20.0,0.0),(30.0,2.0)]);
         assert_eq!(*crate::indicators::sma(&received.iter().map(|c|c.close).collect::<Vec<_>>(),2).last().unwrap(),25.0);
         server.abort();let _=server.await;
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -655,14 +654,10 @@ mod n14_e_batch_tests {
         EngineState,
         Arc<AtomicUsize>,
         tokio::task::JoinHandle<()>,
-        std::path::PathBuf,
+        crate::test_temp::TestTempDir,
     ) {
-        let root = std::env::temp_dir().join(format!(
-            "n14-e-batch-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
+        let test_temp = crate::test_temp::TestTempDir::new("n14-e-batch");
+        let root = test_temp.path().to_path_buf();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let task = tokio::spawn(async move {
@@ -673,7 +668,7 @@ mod n14_e_batch_tests {
             super::tests::n7f_test_state(&root, &url),
             requests,
             task,
-            root,
+            test_temp,
         )
     }
 
@@ -695,7 +690,7 @@ mod n14_e_batch_tests {
                     status
                 }
             });
-            let (state, _, server, root) = state_for(app).await;
+            let (state, _, server, _test_temp) = state_for(app).await;
             let result = fetch_feed_minute_candles_batch_with_policy(
                 &state,
                 &["005930".into()],
@@ -712,7 +707,6 @@ mod n14_e_batch_tests {
                 .contains(&status.to_string()));
             assert_eq!(seen.load(Ordering::SeqCst), 1);
             server.abort();
-            let _ = std::fs::remove_dir_all(root);
         }
     }
 
@@ -765,7 +759,7 @@ mod n14_e_batch_tests {
                 axum::http::StatusCode::OK
             }
         });
-        let (state, _, server, root) = state_for(app).await;
+        let (state, _, server, _test_temp) = state_for(app).await;
         let codes = vec!["005930".into(), "000660".into()];
         // The first chunk's arrival advances time by exactly its 10 ms deadline
         // while the handler still holds the answer. A second chunk sent anyway
@@ -791,7 +785,6 @@ mod n14_e_batch_tests {
             "remaining chunk must be cancelled"
         );
         server.abort();
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]
@@ -805,7 +798,7 @@ mod n14_e_batch_tests {
                 chunks,
             )))
         });
-        let (state, _, server, root) = state_for(app).await;
+        let (state, _, server, _test_temp) = state_for(app).await;
         let result = fetch_feed_minute_candles_batch_with_policy(
             &state,
             &["005930".into()],
@@ -819,7 +812,6 @@ mod n14_e_batch_tests {
             "batch_response_bytes_exceeded"
         );
         server.abort();
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test(start_paused = true)]
@@ -835,7 +827,7 @@ mod n14_e_batch_tests {
             let code = input["codes"][0].as_str().unwrap();
             axum::Json(serde_json::json!({"schema_version":1,"capability_revision":"test","venue":input["venue"],"market_session":input["market_session"],"trading_date":input["trading_date"],"as_of":input["as_of"],"results":[{"code":code,"status":"ok","bars":[{"ts":1,"o":1.0,"h":1.0,"l":1.0,"c":1.0,"v":1.0}],"newest_ts":1}]}))
         }});
-        let (state, _, server, root) = state_for(app).await;
+        let (state, _, server, _test_temp) = state_for(app).await;
         let codes = (0..40).map(|index| format!("C{index}")).collect::<Vec<_>>();
         // Every arrival advances 50 ms: each chunk ends well inside its 500 ms
         // deadline while the 1500 ms cycle budget runs out at the 30th chunk.
@@ -859,7 +851,6 @@ mod n14_e_batch_tests {
             "cycle deadline must cancel an unstarted chunk"
         );
         server.abort();
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]
@@ -875,7 +866,7 @@ mod n14_e_batch_tests {
                 {"code":"B","status":"redis_error","bars":[]}
             ]}))
         }});
-        let (state, _, server, root) = state_for(app).await;
+        let (state, _, server, _test_temp) = state_for(app).await;
         let result = fetch_feed_minute_candles_batch_with_policy(
             &state,
             &["A".into(), "B".into()],
@@ -907,7 +898,6 @@ mod n14_e_batch_tests {
         );
         assert_eq!(seen.load(Ordering::SeqCst), 1);
         server.abort();
-        let _ = std::fs::remove_dir_all(root);
     }
 }
 

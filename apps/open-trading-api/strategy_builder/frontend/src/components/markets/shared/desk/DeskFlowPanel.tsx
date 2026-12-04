@@ -26,7 +26,7 @@ import { deskDirClass } from "./DeskPanels";
 import { DeskResizable } from "./DeskResizable";
 import { DeskSeriesChart } from "./DeskSeriesChart";
 import { ChartTooltip, useChartTooltip } from "./useChartTooltip";
-import { DESK_SLOT_PENDING, DeskEmptyCard, deskUserReason, type DeskSlotStatus } from "./DeskEmptyState";
+import { DESK_SLOT_PENDING, DeskEmptyCard, DeskEmptyNote, deskUserReason, type DeskSlotStatus } from "./DeskEmptyState";
 
 /**
  * 섹션 하나가 비었을 때의 상태. 도메인 자체는 라이브(live)인데 그 섹션만
@@ -44,7 +44,7 @@ export function DeskFlowPanel({
 }: {
   /**
    * **Partial** 이다 — 수급은 섹션별로 소스가 갈리고(일별 이력 / 회원사 /
-   * 0433 / 0442 / 0403 / t1602), 응답에 없는 섹션은 목업으로 메우지 않고
+   * 0433 / 0442 / 0403), 응답에 없는 섹션은 목업으로 메우지 않고
    * 그 자리에 사유를 남긴다.
    */
   data: Partial<DeskFlow>;
@@ -109,6 +109,16 @@ export function DeskFlowPanel({
   /** 일별 순매수 시계열이 실제로 있는가 — ①과 ⑥이 이 판정을 공유한다. */
   const hasSeries = columns.length > 0 && rows.length > 0;
   const gap = missingSection(status);
+  const marketInvestorHasData = !!(data.marketInvestorToday?.rows.length || data.marketInvestorIntradaySeries);
+  const marketInvestorReason = data.marketInvestorUnavailableReason;
+  let marketInvestorStatus: DeskSlotStatus | undefined;
+  if (marketInvestorReason === "시장 미확인") {
+    marketInvestorStatus = { phase: "unsupported", reason: marketInvestorReason };
+  } else if (marketInvestorReason) {
+    marketInvestorStatus = { phase: "failed", reason: "잠시 후 다시 시도해 주세요." };
+  } else if (data.marketInvestorSeriesEmpty && !marketInvestorHasData) {
+    marketInvestorStatus = { phase: "empty" };
+  }
   const unit = data.unit ?? "―";
 
   // ── 좌/우 이중 y축 ────────────────────────────────────────────────────
@@ -431,21 +441,19 @@ export function DeskFlowPanel({
         </div>
       )}
 
-      {data.marketInvestorUnavailableReason && <DeskEmptyCard title="오늘 시장 전체 투자자별 누적" subject="시장 투자자" status={/조회 실패/.test(data.marketInvestorUnavailableReason) ? { phase: "failed", reason: "잠시 후 다시 시도해 주세요." } : { phase: "unsupported", reason: deskUserReason(data.marketInvestorUnavailableReason) ?? "제공되지 않는 자료입니다." }} rows={3}  />}
+      {marketInvestorStatus && (
+        <DeskEmptyCard
+          title="오늘 시장 전체 투자자별 누적" subject="시장 투자자" status={marketInvestorStatus}
+          badge={marketInvestorStatus.phase === "empty" ? "자료 없음" : undefined} rows={3}
+        />
+      )}
       {presentation.id === "kr" && code && session && <DeskInvestorRest code={code} session={session} theme={theme} active={status.phase !== "idle"} />}
 
       {/* ③-2 오늘 시장 전체 투자자별 누적 — 종목 단위 장중 세부 기관 분류는
           거래소가 발표하지 않으므로(위 차트가 외국인/기관계뿐인 이유),
-          기관별 세분화는 시장 전체 축으로 보여준다. 시간대별 곡선(LS t1602)
-          + 같은 응답의 summary 스냅샷 바 — 곡선은 "언제부터 쌓였나", 바는 "지금
-          얼마"를 답한다. 어느 한쪽만 살아 있어도 카드는 뜬다. */}
-      {!data.marketInvestorUnavailableReason && ((data.marketInvestorToday && data.marketInvestorToday.rows.length > 0) ||
-        data.marketInvestorIntradaySeries) && (
+          기관별 세분화는 한투 0403 시장 전체 축의 시간대별 곡선과 현재 누적으로 보여준다. */}
+      {!marketInvestorStatus && marketInvestorHasData && (
         <div className="ds-card ds-stack">
-          {/* 헤더는 t1602 summary 스냅샷 바의 note/asOf다. 곡선(t1602 + LS 실시간)은
-              소스·세션·시장 축이 달라 note 를 따로 붙인다 — 둘을 ?? 로 합치면
-              바 note 가 있을 때 곡선 note 가 통째로 사라져 "왜 이 소스인지"가
-              화면에서 없어진다(CLAUDE.md 규칙 11). */}
           <div className="ds-row" style={{ flexWrap: "wrap" }}>
             <span className="ds-prose-title">오늘 시장 전체 투자자별 누적</span>
             {data.marketInvestorToday && (
@@ -461,9 +469,10 @@ export function DeskFlowPanel({
             )}
           </div>
 
-          {/* 곡선 전용 note/asOf — 곡선이 아직 1점 이하라 그려지지 않는 상태에서도
-              사유(예: "60초 폴링(NBT 실시간 대기)")는 남는다. 문구 원본은
-              live/kr.ts investorSeriesNote 이며 실제 프레임 수신 여부를 반영한다. */}
+          {data.marketInvestorSeriesEmpty && (
+            <DeskEmptyNote subject="시장 투자자 시간대별" status={{ phase: "empty" }} align="left" />
+          )}
+          {/* 곡선의 시각과 안내는 누적 스냅샷의 시각과 별도로 표시한다. */}
           {data.marketInvestorIntradaySeries && (
             <div className="ds-row" style={{ flexWrap: "wrap" }}>
               {data.marketInvestorIntradaySeries.note && (

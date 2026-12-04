@@ -65,18 +65,92 @@ fn valid_hash(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Session {
     code: String,
     start: String,
     end: String,
     tz: String,
 }
+
+fn session_objects<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<Session>, D::Error> {
+    use serde::de::Error;
+    Vec::<Box<RawValue>>::deserialize(deserializer)?
+        .into_iter()
+        .map(|raw| {
+            // Serde's struct deserializer also accepts positional arrays.
+            if !raw.get().starts_with('{') {
+                return Err(D::Error::custom("mcal expected session object"));
+            }
+            serde_json::from_str(raw.get()).map_err(D::Error::custom)
+        })
+        .collect()
+}
+
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Row {
     date: String,
     venue: String,
     status: String,
+    #[serde(deserialize_with = "session_objects")]
     sessions: Vec<Session>,
+    #[serde(rename = "special")]
+    _special: Option<String>,
+    #[serde(rename = "reason")]
+    _reason: Option<String>,
+    #[serde(rename = "sources")]
+    _sources: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "notes")]
+    _notes: Option<serde::de::IgnoredAny>,
+}
+impl Row {
+    fn parse(raw: &str) -> Result<Self> {
+        if !raw.starts_with('{') {
+            bail!("mcal expected row object")
+        }
+        match serde_json::from_str(raw) {
+            Ok(row) => Ok(row),
+            Err(err) => {
+                // Keep the damaged row's coordinate and raw proof so only that day fails.
+                let fields: Value = serde_json::from_str(raw)?;
+                let (Some(date), Some(venue)) =
+                    (coordinate(&fields, "date"), coordinate(&fields, "venue"))
+                else {
+                    return Err(err.into());
+                };
+                Ok(Self {
+                    date: date.into(),
+                    venue: venue.into(),
+                    status: "unknown".into(),
+                    sessions: Vec::new(),
+                    _special: None,
+                    _reason: None,
+                    _sources: None,
+                    _notes: None,
+                })
+            }
+        }
+    }
+}
+
+// Coordinate recovery is only used to quarantine rows that failed strict decoding.
+fn coordinate<'a>(fields: &'a Value, name: &str) -> Option<&'a str> {
+    let fields = fields.as_object()?;
+    let value = match fields.get(name) {
+        Some(value) => value,
+        None => {
+            let mut aliases = fields.iter().filter(|(k, _)| k.eq_ignore_ascii_case(name));
+            let (_, value) = aliases.next()?;
+            if aliases.next().is_some() {
+                return None;
+            }
+            value
+        }
+    };
+    value.as_str().filter(|value| !value.is_empty())
 }
 struct Bundle {
     manifest: Value,
@@ -127,7 +201,7 @@ impl Reader {
                 bail!("mcal file hash")
             }
             for raw_row in serde_json::from_slice::<Vec<Box<RawValue>>>(&raw)? {
-                let row: Row = serde_json::from_str(raw_row.get())?;
+                let row = Row::parse(raw_row.get())?;
                 rows.insert(
                     (row.venue.clone(), row.date.clone()),
                     (
@@ -424,6 +498,7 @@ fn verify(
         }
         refs.push(format!("mcal:calendar-{year}.json#{venue}/{}", e.date));
         hashes.push(sha.clone());
+        let mut regular = None;
         if r.status == "closed" && r.sessions.is_empty() {
             status = "closed"
         } else if r.status == "open" && e.market == "kr" {
@@ -437,15 +512,31 @@ fn verify(
             } else {
                 "special_open"
             };
-        } else if r.status == "open" && e.market == "us" && r.sessions.len() == 1 {
-            let s = &r.sessions[0];
-            if s.code != "regular"
-                || s.tz != "America/New_York"
+        } else if r.status == "open" && e.market == "us" {
+            // Overnight stays in the hashed source row, outside WTS order windows.
+            let mut session = None;
+            for s in &r.sessions {
+                if s.code == "overnight" {
+                    let start = calendar_contract::clock_seconds(&s.start)?;
+                    let end = calendar_contract::clock_seconds(&s.end)?;
+                    if start == end || start == 86400 || s.tz != "America/New_York" {
+                        bail!("mcal US overnight session")
+                    }
+                    continue;
+                }
+                if s.code != "regular" || session.is_some() {
+                    bail!("mcal US session")
+                }
+                session = Some(s);
+            }
+            let s = session.context("mcal US session")?;
+            if s.tz != "America/New_York"
                 || calendar_contract::clock_seconds(&s.start)?
                     >= calendar_contract::clock_seconds(&s.end)?
             {
                 bail!("mcal US session")
             }
+            regular = Some((s.start.as_str(), s.end.as_str()));
             status = "open";
             if s.start != "09:30:00" || s.end != "16:00:00" {
                 status = "early_close";
@@ -462,10 +553,7 @@ fn verify(
             bail!("mcal unknown")
         }
         if e.market == "us" {
-            let next = (
-                r.status.clone(),
-                r.sessions.first().map(|s| (s.start.clone(), s.end.clone())),
-            );
+            let next = (r.status.as_str(), regular);
             if view.as_ref().is_some_and(|old| old != &next) {
                 bail!("mcal US mismatch")
             };
@@ -520,6 +608,273 @@ fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const US_OVERNIGHT: &str =
+        include_str!("../../../contracts/fixtures/market-calendar-import/us-overnight-2026.json");
+
+    fn us_overnight_archive(raw: &str, now: DateTime<Utc>) -> crate::test_temp::TestTempDir {
+        let temp = crate::test_temp::TestTempDir::new("wts-us-overnight");
+        let shared = temp.path().join("shared");
+        let archive = shared.join("market-calendar-import");
+        let published = now.to_rfc3339();
+        let file_hash = hash(raw.as_bytes());
+        let generation = "test-us-overnight";
+        let scopes: Vec<_> = ["nyse", "nasdaq"]
+            .into_iter()
+            .map(|venue| {
+                serde_json::json!({
+                    "venue": venue, "year": 2026, "included": true, "validity": "valid",
+                    "last_checked_at": published,
+                })
+            })
+            .collect();
+        let manifest = serde_json::to_vec(&serde_json::json!({
+            "schema_version": 1, "generation_id": generation, "scopes": scopes,
+            "files": [{"year": 2026, "path": "calendar-2026.json", "sha256": file_hash}],
+        }))
+        .unwrap();
+        let manifest_hash = hash(&manifest);
+        let bundle = archive.join("bundles").join(&manifest_hash);
+        fs::create_dir_all(&bundle).unwrap();
+        fs::write(bundle.join("manifest.json"), &manifest).unwrap();
+        fs::write(bundle.join("calendar-2026.json"), raw).unwrap();
+        fs::write(
+            bundle.join("received.json"),
+            serde_json::json!({
+                "generation_id": generation, "manifest_sha256": manifest_hash, "received_at": published,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let clock = serde_json::json!({"validity": "valid", "last_valid_checked_at": published});
+        fs::write(
+            archive.join("freshness.json"),
+            serde_json::json!({"scopes": {"nyse/2026": clock, "nasdaq/2026": clock}}).to_string(),
+        )
+        .unwrap();
+
+        let mut doc: Document = serde_json::from_str(include_str!(
+            "../../../contracts/fixtures/market-calendar-import/shared/wts-calendar.json"
+        ))
+        .unwrap();
+        let template = doc
+            .entries
+            .iter()
+            .find(|d| d.entry.market == "us")
+            .unwrap()
+            .entry
+            .clone();
+        let raw_rows: Vec<Box<RawValue>> = serde_json::from_str(raw).unwrap();
+        let source_hashes: BTreeMap<_, _> = raw_rows
+            .iter()
+            .map(|raw_row| {
+                let row: Value = serde_json::from_str(raw_row.get()).unwrap();
+                (
+                    (
+                        coordinate(&row, "venue").unwrap().to_owned(),
+                        coordinate(&row, "date").unwrap().to_owned(),
+                    ),
+                    hash(raw_row.get().as_bytes()),
+                )
+            })
+            .collect();
+        doc.generated_at = published.clone();
+        doc.entries = ["20261204", "20261207", "20261224", "20261225"]
+            .into_iter()
+            .map(|date| {
+                let mut entry = template.clone();
+                entry.date = date.into();
+                let proof = &mut entry.proof;
+                proof.import = Some(Evidence {
+                    generation_id: generation.into(),
+                    manifest_sha256: manifest_hash.clone(),
+                    file_sha256: file_hash.clone(),
+                    converter_version: "mcal-convert-v1".into(),
+                    received_at: published.clone(),
+                    ..Evidence::default()
+                });
+                proof.source_refs = ["nyse", "nasdaq"]
+                    .map(|venue| format!("mcal:calendar-2026.json#{venue}/{date}"))
+                    .to_vec();
+                proof.source_row_hashes = ["nyse", "nasdaq"]
+                    .map(|venue| source_hashes[&(venue.into(), date.into())].clone())
+                    .to_vec();
+                proof.proof_id.clear();
+                proof.proof_id = hash(&serde_json::to_vec(proof).unwrap());
+                let status = match date {
+                    "20261224" => {
+                        let mut boundary = BoundaryOverrides {
+                            timezone: "America/New_York".into(),
+                            windows: vec![
+                                window("premarket", "04:00:00", "09:30:00"),
+                                window("regular", "09:30:00", "13:00:00"),
+                                window("after", "13:00:00", "17:00:00"),
+                            ],
+                            candle_slot_contract_sha256: doc.contract_sha256.clone(),
+                            boundary_proof_id: String::new(),
+                            suppressed_windows: Vec::new(),
+                        };
+                        let sources = proof
+                            .source_refs
+                            .iter()
+                            .cloned()
+                            .zip(proof.source_row_hashes.iter().cloned())
+                            .collect::<Vec<_>>();
+                        boundary.boundary_proof_id = calendar_contract::boundary_proof_id(
+                            &entry.market,
+                            &entry.venue,
+                            date,
+                            &boundary,
+                            &sources,
+                        );
+                        entry.boundary_overrides = Some(boundary);
+                        "early_close"
+                    }
+                    "20261225" => {
+                        entry.state = CalendarState::ConfirmedClosed;
+                        "closed"
+                    }
+                    _ => "open",
+                };
+                Day {
+                    status: status.into(),
+                    entry,
+                }
+            })
+            .collect();
+        fs::write(
+            shared.join("wts-calendar.json"),
+            serde_json::to_vec(&doc).unwrap(),
+        )
+        .unwrap();
+        temp
+    }
+
+    #[test]
+    fn us_overnight_replay_rejects_only_the_damaged_date() {
+        #[derive(Deserialize)]
+        struct Mutation {
+            name: String,
+            original: String,
+            replacement: String,
+        }
+        let mutations: Vec<Mutation> = serde_json::from_str(include_str!(
+            "../../../contracts/fixtures/market-calendar-import/us-overnight-mutations.json"
+        ))
+        .unwrap();
+        let now = at("2026-12-04T09:01:00Z").unwrap();
+        if let Some(path) = std::env::var_os("CALIMP_R3_YEAR_FILE") {
+            let full_year = fs::read_to_string(path).unwrap();
+            assert_us_overnight_dates(
+                &full_year,
+                now,
+                CalendarState::ConfirmedOpen,
+                "normal full year",
+            );
+        }
+        assert_us_overnight_dates(US_OVERNIGHT, now, CalendarState::ConfirmedOpen, "normal");
+        for mutation in mutations {
+            let damaged = US_OVERNIGHT.replacen(&mutation.original, &mutation.replacement, 1);
+            assert_ne!(damaged, US_OVERNIGHT, "{}", mutation.name);
+            assert_us_overnight_dates(&damaged, now, CalendarState::Unverified, &mutation.name);
+        }
+        let mut mismatched: Value = serde_json::from_str(US_OVERNIGHT).unwrap();
+        let nasdaq = mismatched
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["venue"] == "nasdaq" && row["date"] == "20261207")
+            .unwrap();
+        nasdaq["sessions"][0]["end"] = Value::String("13:00:00".into());
+        assert_us_overnight_dates(
+            &mismatched.to_string(),
+            now,
+            CalendarState::Unverified,
+            "regular mismatch",
+        );
+    }
+
+    fn assert_us_overnight_dates(
+        raw: &str,
+        now: DateTime<Utc>,
+        target: CalendarState,
+        label: &str,
+    ) {
+        let temp = us_overnight_archive(raw, now);
+        let snapshot = super::super::load_at(temp.path().to_str().unwrap(), now).unwrap();
+        assert!(
+            ordinary(&snapshot.entry("us", "regular", "20261204").unwrap()),
+            "{label}"
+        );
+        let entry = snapshot.entry("us", "regular", "20261207").unwrap();
+        assert_eq!(entry.state, target, "{label}");
+        assert_eq!(
+            ordinary(&entry),
+            target == CalendarState::ConfirmedOpen,
+            "{label}"
+        );
+        let early = snapshot.entry("us", "regular", "20261224").unwrap();
+        assert_eq!(early.state, CalendarState::ConfirmedOpen, "{label}");
+        assert_eq!(
+            early.boundary_overrides.unwrap().windows,
+            [
+                window("premarket", "04:00:00", "09:30:00"),
+                window("regular", "09:30:00", "13:00:00"),
+                window("after", "13:00:00", "17:00:00"),
+            ],
+            "{label}",
+        );
+        assert_eq!(
+            snapshot.entry("us", "regular", "20261225").unwrap().state,
+            CalendarState::ConfirmedClosed,
+            "{label}",
+        );
+    }
+
+    #[test]
+    fn us_overnight_replay_preserves_kis_order_windows() {
+        use crate::order_execution_window::resolve;
+
+        let temp = us_overnight_archive(US_OVERNIGHT, Utc::now());
+        let root = temp.path().to_str().unwrap();
+        let snapshot = super::super::load(root).unwrap();
+        let body = serde_json::json!({"OVRS_EXCG_CD": "NASD"});
+        for (date, midnight) in [
+            ("20261204", "2026-12-04T00:00:00-05:00"),
+            ("20261207", "2026-12-07T00:00:00-05:00"),
+        ] {
+            assert!(ordinary(&snapshot.entry("us", "regular", date).unwrap()));
+            let midnight = at(midnight).unwrap();
+            let local = |minute| midnight + Duration::minutes(minute);
+            for (minute, start, end) in [
+                (-210, -240, 240),
+                (120, -240, 240),
+                (237, -240, 240),
+                (240, 240, 570),
+                (570, 570, 960),
+                (960, 960, 1200),
+            ] {
+                for (daytime, route, tr) in [
+                    (false, "/uapi/overseas-stock/v1/trading/order", "TTTT1002U"),
+                    (
+                        true,
+                        "/uapi/overseas-stock/v1/trading/daytime-order",
+                        "TTTS6036U",
+                    ),
+                ] {
+                    let actual = resolve(root, route, tr, &body, local(minute));
+                    if daytime == (start < 0) {
+                        let window = actual.unwrap().unwrap();
+                        assert_eq!(window.start_utc, local(start).timestamp());
+                        assert_eq!(window.end_utc, local(end).timestamp());
+                    } else {
+                        assert!(actual.is_err(), "{date} {route} {minute}: {actual:?}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn scope_year_accepts_number_and_rejects_string() {
         let mut bundle = Bundle {
@@ -769,7 +1124,8 @@ mod tests {
 
     #[test]
     fn import_replay_slots_isolation_and_clock_expiry() {
-        let root = std::env::temp_dir().join(format!("calimp-p2-rust-{}", std::process::id()));
+        let test_temp = crate::test_temp::TestTempDir::new("calimp-p2-rust");
+        let root = test_temp.path().to_path_buf();
         copy_tree(
             &calendar_contract::contract_dir().join("fixtures/market-calendar-import"),
             &root,
@@ -893,6 +1249,5 @@ mod tests {
         doc.entries.clear();
         fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
         assert!(super::super::load_at(root.to_str().unwrap(), now).is_err());
-        fs::remove_dir_all(root).unwrap();
     }
 }
