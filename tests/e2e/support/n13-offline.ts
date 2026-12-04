@@ -129,10 +129,26 @@ const deniedReadOwners: Array<[RegExp, string]> = [
   [/^\/api\/trading-agents\/reports\/lookup(\/|$)/, "desk analysis report read"],
 ];
 
+const chartCacheViewResponseFields = new Map([
+  ["/api/markets/chart-cache/views/attach", "attached"],
+  ["/api/markets/chart-cache/views/renew", "renewed"],
+  ["/api/markets/chart-cache/views/detach", "detached"],
+]);
+
 function fixtureFor(method: string, url: URL) {
   const pathname = url.pathname.replace(/^\/(trading|backtest|watch-live)(?=\/api\/)/, "");
   if (method !== "GET") return { kind: "mutation" as const, pathname };
   if (pathname === "/api/auth/status") return { kind: "fixture" as const, response: json({ authenticated: false, mode: "prod", mode_display: "실전투자", can_switch_mode: false, cooldown_remaining: 0 }) };
+  if (pathname === "/api/settings/chart-cache") {
+    return { kind: "fixture" as const, response: json({
+      release_policy: "close_only",
+      idle_ttl_sec: null,
+      disconnect_reclaim_sec: 180,
+      heartbeat_interval_sec: 30,
+      status: null,
+      status_unavailable: false,
+    }) };
+  }
   if (pathname === "/api/strategies") return { kind: "fixture" as const, response: json({ strategies: [] }) };
   if (pathname === "/api/files/templates") return { kind: "fixture" as const, response: json({ success: true, data: [], templates: [], total: 0 }) };
   if (pathname === "/api/symbols/overseas/search" || (pathname === "/api/symbols/search" && url.searchParams.get("market") === "us")) return { kind: "fixture" as const, response: json({ items: [
@@ -203,6 +219,22 @@ export const test = base.extend<{ n13Network: NetworkCounters }>({
         return route.fulfill(typeof body.request_id === "string" && body.request_id.length > 0
           ? json({ state: "cancelled", gate_closed: true, core_ack: true })
           : json({ error: "request_id_required" }, 400));
+      }
+      const chartCacheViewResponseField = chartCacheViewResponseFields.get(pathname);
+      if (request.method() === "POST" && chartCacheViewResponseField) {
+        counters.fixtureRequests += 1;
+        let body: { view_id?: unknown; generation?: unknown; keys?: unknown } | null;
+        try {
+          body = request.postDataJSON();
+        } catch {
+          return route.fulfill(json({ error: "invalid_chart_cache_view" }, 400));
+        }
+        const valid = typeof body?.view_id === "string" && body.view_id.length > 0
+          && typeof body.generation === "number" && Number.isInteger(body.generation) && body.generation > 0
+          && (chartCacheViewResponseField !== "attached" || Array.isArray(body.keys));
+        return route.fulfill(valid
+          ? json({ [chartCacheViewResponseField]: true, ...(chartCacheViewResponseField === "renewed" ? { expired: false } : {}) })
+          : json({ error: "invalid_chart_cache_view" }, 400));
       }
       if (pathname === "/api/workspace/backtester/stocks" && request.method() === "GET") {
         counters.fixtureRequests += 1;

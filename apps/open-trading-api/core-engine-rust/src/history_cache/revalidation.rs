@@ -4,7 +4,7 @@ use serde::Serialize;
 
 pub(crate) const CONTRACT: &str = "uc4_periodic_check_v1";
 /// 꼬리 한 번의 페이지 상한(= 코어 UC 예산 burst). 넘으면 미연결로 남는다.
-pub(crate) const TAIL_MAX_PAGES: u32 = 4;
+pub(crate) const TAIL_MAX_PAGES: u32 = 1;
 
 // Shared exact comparison for stored KIS/LS anchors. A tail's tolerant
 // difference counts below describe observations only and cannot admit storage.
@@ -133,7 +133,7 @@ fn differs(a: &OverseasCandle, b: &OverseasCandle) -> Vec<&'static str> {
 
 /// 직전 API 관측과 꼬리를 판정·병합한다(순수). `tail` 은 `since = boundary_of(prior)`
 /// 로 받은 결과다.
-pub(crate) fn splice(prior: &OverseasChartFetch, tail: OverseasChartFetch) -> Tail {
+fn splice(prior: &OverseasChartFetch, tail: OverseasChartFetch, minutes: u32) -> Tail {
     let Some(before) = boundary_of(prior) else {
         return Tail::NotApplied(Check::not_applied(
             "error",
@@ -185,16 +185,17 @@ pub(crate) fn splice(prior: &OverseasChartFetch, tail: OverseasChartFetch) -> Ta
     } else {
         tail_min.unwrap_or(before)
     };
+    let bar_end = |ts: i64| ts.saturating_add(i64::from(minutes) * 60);
     let prior_in: std::collections::BTreeMap<i64, &OverseasCandle> = prior
         .candles
         .iter()
-        .filter(|c| c.ts >= from && c.ts < before)
+        .filter(|c| c.ts >= from && bar_end(c.ts) <= before)
         .map(|c| (c.ts, c))
         .collect();
     let tail_in: std::collections::BTreeMap<i64, &OverseasCandle> = tail
         .candles
         .iter()
-        .filter(|c| c.ts >= from && c.ts < before)
+        .filter(|c| c.ts >= from && bar_end(c.ts) <= before)
         .map(|c| (c.ts, c))
         .collect();
     let mut counts = Counts::default();
@@ -221,7 +222,10 @@ pub(crate) fn splice(prior: &OverseasChartFetch, tail: OverseasChartFetch) -> Ta
     let newly = tail
         .candles
         .iter()
-        .filter(|c| c.ts >= before && c.ts < after)
+        .filter(|c| {
+            let end = bar_end(c.ts);
+            before < end && end <= after
+        })
         .count();
     let pages = tail.pages;
     let fetch = if full_listing {
@@ -275,55 +279,16 @@ pub(crate) fn splice(prior: &OverseasChartFetch, tail: OverseasChartFetch) -> Ta
 
 
 
-// Disposable observations share the history owner's coordinate lock. A
-// bounded in-memory prior is never serialized or returned as official bars.
-struct Prior {
-    from: chrono::NaiveDate,
-    to: chrono::NaiveDate,
-    fetch: OverseasChartFetch,
-    stored: std::time::Instant,
-}
-static PRIORS: std::sync::LazyLock<std::sync::Mutex<std::collections::BTreeMap<String, Prior>>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
-
+// Only verified disk evidence authorizes a tail. That same prior remains
+// available after a process restart, without a separate in-memory authority.
 pub(super) async fn acquire<P: super::provider::Provider>(
-    root: &str, request: &super::Request, provider: &mut P, calls: &mut usize,
+    request: &super::Request,
+    provider: &mut P,
+    calls: &mut usize,
     periodic: bool,
+    tail: Option<(Box<OverseasChartFetch>, [super::Candle; super::PLANNING_ANCHORS])>,
 ) -> Result<(super::provider::Batch, Option<Check>), super::provider::Failure> {
-    let id = format!("{root}:{}", request.key.file_id().expect("validated history key"));
-    let prior = if periodic && request.key.timeframe == "1m" {
-        let mut priors = PRIORS.lock().unwrap_or_else(|e| e.into_inner());
-        priors.retain(|_, p| p.stored.elapsed() < std::time::Duration::from_secs(15 * 60));
-        priors.get(&id).filter(|p| p.from == request.from && p.to == request.to)
-            .map(|p| p.fetch.clone())
-    } else { None };
-    let (batch, check) = if let Some(prior) = prior.filter(|p| boundary_of(p).is_some()) {
-        let tail = Box::pin(provider.fetch_tail(request, calls, boundary_of(&prior).unwrap())).await;
-        let mut received = super::provider::Batch::default();
-        let outcome = match tail {
-            Ok(mut batch) => {
-                let observation = batch.observation.take();
-                received = batch;
-                if let Some(failure) = received.failure.as_ref() {
-                    Tail::NotApplied(Check::not_applied("error", failure.reason, Some(&prior), *calls as u32))
-                } else { match observation {
-                Some(tail) => splice(&prior, tail),
-                None => Tail::NotApplied(Check::not_applied("error", "tail_fetch_failed", Some(&prior), *calls as u32)),
-                }}
-            },
-            Err(failure) => {
-                let check = Check::not_applied("error", failure.reason, Some(&prior), *calls as u32);
-                received.pending_before = Some(request.to);
-                received.failure = Some(failure);
-                Tail::NotApplied(check)
-            },
-        };
-        let (fetch, check) = match outcome {
-            Tail::Connected { fetch, check } => (*fetch, check),
-            Tail::NotApplied(check) => (prior, check),
-        };
-        (super::provider::Batch { observation: Some(fetch), ..received }, Some(check))
-    } else {
+    let Some((prior, anchors)) = tail else {
         let batch = Box::pin(provider.fetch(request, calls)).await?;
         let check = periodic.then(|| Check::full_recompletion(
             false,
@@ -331,25 +296,49 @@ pub(super) async fn acquire<P: super::provider::Provider>(
             batch.observation.as_ref().and_then(boundary_of),
             *calls as u32,
         ));
-        (batch, check)
+        return Ok((batch, check));
     };
-    if batch.failure.is_none() && batch.pending_before.is_none() && check.as_ref().is_none_or(|c| matches!(c.state, "applied" | "full_recompletion")) {
-        if let Some(fetch) = &batch.observation {
-            if fetch.parse_errors == 0 && fetch.first_page_requested_at.is_some()
-                && fetch.candles.len() <= super::MAX_BARS * 30
-            {
-                let mut priors = PRIORS.lock().unwrap_or_else(|e| e.into_inner());
-                if priors.len() >= super::MAX_FILES && !priors.contains_key(&id) {
-                    if let Some(oldest) = priors.iter().min_by_key(|(_, p)| p.stored).map(|(k, _)| k.clone()) {
-                        priors.remove(&oldest);
-                    }
-                }
-                priors.insert(id, Prior { from: request.from, to: request.to,
-                    fetch: fetch.clone(), stored: std::time::Instant::now() });
-            }
+
+    let minutes = crate::candle_time::minute_ncnt(&request.key.timeframe)
+        .ok_or_else(super::provider::Failure::invalid)?;
+    let mut batch = match Box::pin(provider.fetch_tail(request, calls, anchors[1].ts)).await {
+        Ok(batch) => batch,
+        Err(failure) => super::provider::Batch { failure: Some(failure), ..Default::default() },
+    };
+    let observed = batch.observation.take();
+    let outcome = if let Some(failure) = &batch.failure {
+        Tail::NotApplied(Check::not_applied("error", failure.reason, Some(&prior), *calls as u32))
+    } else if batch.damaged_rows {
+        Tail::NotApplied(Check::not_applied("error", "tail_parse_failed", Some(&prior), *calls as u32))
+    } else if let Some(observed) = observed {
+        if batch.rights_changed || anchors.iter().any(|old| {
+            batch.bars.get(&old.ts).is_some_and(|new| !same_anchor(old, new))
+        }) {
+            Tail::NotApplied(Check::not_applied("prefix_not_connected", "tail_overlap_changed", Some(&prior), *calls as u32))
+        } else if batch.pending_before.is_some() || anchors.iter().any(|old| {
+            !batch.bars.contains_key(&old.ts) || !batch.row_received.contains_key(&old.ts)
+        }) {
+            Tail::NotApplied(Check::not_applied("prefix_not_connected", "tail_overlap_unverified", Some(&prior), *calls as u32))
+        } else {
+            splice(&prior, observed, minutes)
         }
-    }
-    Ok((batch, check))
+    } else {
+        Tail::NotApplied(Check::not_applied("error", "tail_fetch_failed", Some(&prior), *calls as u32))
+    };
+    let check = match outcome {
+        Tail::Connected { fetch, check } => {
+            batch.observation = Some(*fetch);
+            check
+        }
+        Tail::NotApplied(check) => {
+            // Keep actual received rows for partial display, with the older
+            // authority explicitly retained and no new completion evidence.
+            batch.pending_before.get_or_insert(request.to);
+            batch.observation = Some(*prior);
+            check
+        }
+    };
+    Ok((batch, Some(check)))
 }
 
 #[cfg(test)]
@@ -430,7 +419,7 @@ mod tests {
         let mut rows: Vec<_> = (7..14).filter(|m| *m != 9).map(|m| bar(B0 + m * 60, 100.0 + m as f64)).collect();
         rows[1].close = 999.0;
         let Tail::Connected { fetch, check } =
-            splice(&p, tail(B0 + 13 * 60 + 5, rows, true))
+            splice(&p, tail(B0 + 13 * 60 + 5, rows, true), 1)
         else {
             panic!("connected");
         };
@@ -456,10 +445,40 @@ mod tests {
     }
 
     #[test]
+    fn s1_hour_enters_authority_at_period_end() {
+        let hour = B0 - 30 * 60; // 09:00 ET
+        let previous = bar(hour - 3600, 100.);
+        let prior = tail(B0, vec![previous.clone(), bar(hour, 101.)], true);
+        let at_0945 = tail(hour + 45 * 60, vec![previous.clone(), bar(hour, 102.)], true);
+        let Tail::Connected { fetch, check } = splice(&prior, at_0945, 60) else {
+            panic!("09:45 tail did not connect");
+        };
+        assert_eq!(check.corrected, Counts { matched: 1, ..Default::default() });
+        assert_eq!(check.newly_authoritative_rows, 0);
+        assert_eq!(fetch.candles.last().unwrap().close, 102.);
+
+        let close = hour + 3600;
+        let at_1000 = tail(close, vec![previous.clone(), bar(hour, 103.), bar(close, 104.)], true);
+        let Tail::Connected { fetch, check } = splice(&fetch, at_1000, 60) else {
+            panic!("10:00 tail did not connect");
+        };
+        assert_eq!(check.corrected, Counts { matched: 1, ..Default::default() });
+        assert_eq!(check.newly_authoritative_rows, 1);
+        assert_eq!(check.api_authority_before, Some(close));
+
+        let next = tail(close + 60, vec![previous, bar(hour, 105.), bar(close, 106.)], true);
+        let Tail::Connected { check, .. } = splice(&fetch, next, 60) else {
+            panic!("10:01 tail did not connect");
+        };
+        assert_eq!(check.corrected, Counts { matched: 1, price_mismatch: 1, ..Default::default() });
+        assert_eq!(check.newly_authoritative_rows, 0);
+    }
+
+    #[test]
     fn uc4_unchanged_tail_advances_boundary_without_findings() {
         let p = prior();
         let rows: Vec<_> = (8..12).map(|m| bar(B0 + m * 60, 100.0 + m as f64)).collect();
-        let Tail::Connected { check, fetch } = splice(&p, tail(B0 + 12 * 60 + 1, rows, true)) else {
+        let Tail::Connected { check, fetch } = splice(&p, tail(B0 + 12 * 60 + 1, rows, true), 1) else {
             panic!("connected");
         };
         assert_eq!(check.reason, "unchanged");
@@ -474,7 +493,7 @@ mod tests {
         // One page whose earliest start (minute 11) is after the prior
         // boundary (minute 10) and the provider still had more pages.
         let rows: Vec<_> = (11..14).map(|m| bar(B0 + m * 60, 1.0)).collect();
-        let Tail::NotApplied(check) = splice(&p, tail(B0 + 14 * 60, rows, false)) else {
+        let Tail::NotApplied(check) = splice(&p, tail(B0 + 14 * 60, rows, false), 1) else {
             panic!("not connected");
         };
         assert_eq!(check.state, "prefix_not_connected");
@@ -493,7 +512,7 @@ mod tests {
                 .map(|m| bar(B0 + m * 60, 100.0 + m as f64)).collect(), true);
             t.parse_errors = 1; // The missing minute 8 row failed to parse.
             t.end_signal = end_signal;
-            let Tail::NotApplied(check) = splice(&p, t) else { panic!("malformed tail applied"); };
+            let Tail::NotApplied(check) = splice(&p, t, 1) else { panic!("malformed tail applied"); };
             assert_eq!(check.state, "error");
             assert_eq!(check.reason, "tail_parse_failed");
             assert_eq!(check.api_authority_before, boundary_of(&p));
@@ -509,7 +528,7 @@ mod tests {
         let mut t = tail(B0 + 12 * 60, (0..12).map(|m| bar(B0 + m * 60, 100.0 + m as f64)).collect(), false);
         t.truncated = false;
         t.end_signal = Some(EndSignal::TrContN);
-        let Tail::Connected { fetch, check, .. } = splice(&p, t) else {
+        let Tail::Connected { fetch, check, .. } = splice(&p, t, 1) else {
             panic!("connected");
         };
         assert_eq!(check.corrected.matched, 10);
@@ -520,7 +539,7 @@ mod tests {
     #[test]
     fn uc4_older_tail_never_moves_the_boundary_back() {
         let p = prior();
-        let Tail::NotApplied(check) = splice(&p, tail(B0 + 60, vec![bar(B0, 1.0)], true)) else {
+        let Tail::NotApplied(check) = splice(&p, tail(B0 + 60, vec![bar(B0, 1.0)], true), 1) else {
             panic!("rejected");
         };
         assert_eq!(check.reason, "tail_older_than_prior");
@@ -532,7 +551,7 @@ mod tests {
         let mut rows: Vec<_> = (9..12).map(|m| bar(B0 + m * 60, 100.0 + m as f64)).collect();
         rows[0].volume = 77.0;
         let t = tail(B0 + 12 * 60, rows, true);
-        let Tail::Connected { check, .. } = splice(&p, t) else {
+        let Tail::Connected { check, .. } = splice(&p, t, 1) else {
             panic!();
         };
         assert_eq!(check.corrected.price_mismatch, 1);

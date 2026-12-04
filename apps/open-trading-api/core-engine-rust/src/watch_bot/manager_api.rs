@@ -11,6 +11,29 @@ use crate::state::EngineState;
 use super::api::{normalize_execution_profile, normalize_execution_provider};
 use super::*;
 
+// Serialize refresh with the task's final release, including panic/cancellation
+// after the loop has removed its handle. Job IDs are only workspace-unique.
+static CACHE_PROTECTION_RUNS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<tokio::task::Id>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn cache_protection_id(job_id: &str, task_id: tokio::task::Id) -> String {
+    format!("{}:{task_id}", crate::calendar_contract::hash(job_id.as_bytes()))
+}
+
+struct JobCacheProtection {
+    root: String,
+    owner: String,
+    task_id: tokio::task::Id,
+}
+
+impl Drop for JobCacheProtection {
+    fn drop(&mut self) {
+        let mut runs = CACHE_PROTECTION_RUNS.lock().unwrap_or_else(|e| e.into_inner());
+        runs.remove(&self.task_id);
+        super::history::release_job_protection(&self.root, &self.owner);
+    }
+}
+
 fn screenshot_reference_allowed(reference: &str) -> bool {
     let lower = reference.to_ascii_lowercase();
     if lower.starts_with("https://") || lower.starts_with("http://") {
@@ -1049,6 +1072,7 @@ impl WatchBotManager {
         let task_key = runtime_key(user_id, mode, workspace_kind, job_id);
         if let Some(handle) = self.tasks.lock().await.remove(&task_key) {
             handle.abort();
+            // Joining cancellation also releases this task's cache owner.
             let _ = handle.await;
         }
         self.event_senders.lock().await.remove(&task_key);
@@ -1189,6 +1213,7 @@ impl WatchBotManager {
         let stop_intent_result = save_emergency_stop_intent(data_root, &task_key);
         if let Some(handle) = self.tasks.lock().await.remove(&task_key) {
             handle.abort();
+            // Release follows the task lifetime even if the durable stop fails.
             let _ = handle.await;
         }
         self.event_senders.lock().await.remove(&task_key);
@@ -1429,7 +1454,16 @@ impl WatchBotManager {
         crate::live_orders::require_workspace(workspace_kind)?;
         let key = runtime_key(user_id, mode, workspace_kind, job_id);
         let mut tasks = self.tasks.lock().await;
-        if tasks.contains_key(&key) {
+        let Some(job) = self.get_job(user_id, mode, workspace_kind, job_id).await
+            .filter(|job| job.config.enabled) else { return Ok(()) };
+        let stocks = super::ownership::effective_stocks_with_protected(&job);
+        let config = WatchBotJobConfig { stocks, ..job.config };
+        let protected = super::history::job_protection_keys(&state, &config);
+        if let Some(handle) = tasks.get(&key).filter(|handle| !handle.is_finished()) {
+            let runs = CACHE_PROTECTION_RUNS.lock().unwrap_or_else(|e| e.into_inner());
+            if runs.contains(&handle.id()) {
+                super::history::sync_job_protection(&state.data_root, &cache_protection_id(job_id, handle.id()), &protected);
+            }
             return Ok(());
         }
         let manager = self.clone();
@@ -1437,12 +1471,21 @@ impl WatchBotManager {
         let mode = normalize_mode_str(mode);
         let workspace_kind = normalize_workspace_kind(workspace_kind);
         let job_id = job_id.to_string();
+        let root = state.data_root.clone();
+        let (owner_tx, owner_rx) = tokio::sync::oneshot::channel::<JobCacheProtection>();
         let handle = tokio::spawn(async move {
+            // The channel retains the drop guard even if cancelled before poll.
+            let Ok(_cache_owner) = owner_rx.await else { return };
             manager
                 .run_job_loop(state, user_id, mode, workspace_kind, job_id)
                 .await;
         });
+        let task_id = handle.id();
+        let protection = JobCacheProtection { root, owner: cache_protection_id(&config.id, task_id), task_id };
+        CACHE_PROTECTION_RUNS.lock().unwrap_or_else(|e| e.into_inner()).insert(task_id);
+        super::history::sync_job_protection(&protection.root, &protection.owner, &protected);
         tasks.insert(key, handle);
+        let _ = owner_tx.send(protection);
         Ok(())
     }
 }
@@ -1501,6 +1544,95 @@ mod runtime_safety_tests {
         job.config.enabled = true;
         job.runtime.status = "running".to_string();
         job
+    }
+
+    #[tokio::test]
+    async fn wb_base_job_owns_its_period_and_repair_cache_until_task_exit() {
+        use serde_json::json;
+
+        let test_temp = isolated_path("wb-base-chart-protection");
+        let root = test_temp.path().join("data");
+        let data = root.to_str().unwrap();
+        let state = Arc::new(EngineState {
+            data_root: data.into(),
+            gateway_internal_url: "http://127.0.0.1:0".into(),
+            ..Default::default()
+        });
+        let catalog = crate::us_master::catalog_path(data);
+        std::fs::create_dir_all(catalog.parent().unwrap()).unwrap();
+        std::fs::write(catalog, json!({
+            "synced_at":"2026-01-15T14:45:00Z", "sources":[],
+            "counts":{"total":1,"eligible":1,"excluded":0,"by_exchange":{},"by_security_type":{},"by_exclude_reason":{},"eligible_by_exchcd":{}},
+            "symbols":[{"symbol":"AAPL","raw_symbol":"AAPL","exchange":"NAS","exchange_id":"22",
+                "exchange_name":"NASDAQ","name_ko":"fixture","name_en":"fixture","security_type":"2",
+                "currency":"USD","industry_code":"","tick_size_type":"","classification":"",
+                "exchcd":"82","eligible":true}]
+        }).to_string()).unwrap();
+        let manager = &state.watch_bot;
+        let (user, mode, kind, job_id) = ("fixture", "dry_run", WATCH_BOT_WORKSPACE_KIND_DRY_RUN, "cache-job");
+        let key = workspace_key(user, mode, kind);
+        let task_key = runtime_key(user, mode, kind, job_id);
+        let mut workspace = empty_workspace(user, mode, kind);
+        let mut job = enabled_job(job_id);
+        job.config.dry_run = true;
+        job.config.market_session = Some("regular".into());
+        job.config.signal_timeframe = "5m".into();
+        job.config.stocks = serde_json::from_value(json!([{"code":"AAPL","exchange":"NAS"}])).unwrap();
+        job.config.builder_state = Some(json!({"algorithm":{"graph":{
+            "entryTrigger":"bar_close", "nodes":[
+                {"id":"trigger","kind":"trigger","data":{"trigger":"bar_close"}},
+                {"id":"buy","kind":"action","data":{"action":"buy"}},
+                {"id":"beta","kind":"indicator","data":{"indicator_id":"beta","benchmark_target":"spx",
+                    "series_timeframe":"1d","params":{"period":2}}}
+            ], "edges":[{"source":"trigger","target":"buy"}]
+        }}}));
+        let protected = super::super::history::job_protection_keys(&state, &job.config);
+        assert!(protected.iter().any(|key| key.symbol == "SPI@SPX" && key.timeframe == "D"));
+        let history = root.join("history-cache");
+        std::fs::create_dir_all(&history).unwrap();
+        let paths = ["5m", "1m"].map(|timeframe| {
+            let key = super::super::history::coordinate(data, "AAPL", "self", timeframe, "regular").unwrap();
+            assert!(protected.contains(&key));
+            let id = crate::calendar_contract::hash(&serde_json::to_vec(&key).unwrap());
+            history.join(format!("{id}.json"))
+        });
+        workspace.jobs.push(job);
+        manager.inner.lock().await.workspaces.insert(key.clone(), workspace);
+        let limit = 4 * 1024 * 1024 * 1024_u64;
+        let seed = || for path in &paths {
+            std::fs::File::create(path).unwrap().set_len(limit / 2 + 1).unwrap();
+        };
+        let check_protected = || {
+            let status = crate::history_cache::history_cache_status(data);
+            assert_eq!((status.limit_bytes, status.protected_bytes), (limit, limit + 2));
+            assert!(status.protected_overflow && paths.iter().all(|path| path.is_file()));
+        };
+        let check_released = || {
+            let status = crate::history_cache::history_cache_status(data);
+            assert_eq!(status.protected_bytes, 0);
+            assert!(!status.budget_overflow);
+            assert_eq!(paths.iter().filter(|path| path.is_file()).count(), 1);
+        };
+
+        seed();
+        manager.spawn_job_loop(state.clone(), user, mode, kind, job_id).await.unwrap();
+        check_protected();
+        manager.stop_job_task_first(data, user, mode, kind, job_id).await.unwrap();
+        check_released();
+
+        seed();
+        manager.inner.lock().await.workspaces.get_mut(&key).unwrap().jobs[0].config.enabled = true;
+        manager.spawn_job_loop(state.clone(), user, mode, kind, job_id).await.unwrap();
+        check_protected();
+        manager.inner.lock().await.workspaces.get_mut(&key).unwrap().jobs[0].config.enabled = false;
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while manager.tasks.lock().await.contains_key(&task_key)
+                || crate::history_cache::history_cache_status(data).protected_bytes > 0
+            {
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        check_released();
     }
 
     #[tokio::test]

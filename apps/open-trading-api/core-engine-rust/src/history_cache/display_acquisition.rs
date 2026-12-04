@@ -1,4 +1,4 @@
-//! Same owned read future across two HTTP calls: Rust retains Saved, effective
+//! Same owned read future across successive HTTP pages: Rust retains Saved, effective
 //! query, cursor/boundary and finalization locals. No provider worker runs idle.
 use super::*;
 use std::{future::Future, pin::Pin, sync::{Mutex, atomic::{AtomicUsize, Ordering}}};
@@ -9,11 +9,14 @@ use tokio::sync::{oneshot, watch, Notify};
 pub(crate) struct Input {
     pub request_generation: u64,
     pub continuation: Option<String>,
+    #[serde(default)]
+    pub logical_consumer_id: Option<String>,
     // GW registers this server-owned control before calling core; it is never
     // the first browser consumer's control. Shared KIS sends use this entry.
     pub acquisition_control: control::Control,
 }
 const MAX_ACQUISITIONS: usize = 8;
+const PAGE_IDLE: std::time::Duration = std::time::Duration::from_secs(20);
 const PAGE_BYTES: usize = 2 * 1024 * 1024;
 const PAGE_ROWS: usize = 500; // LS non-compressed qrycnt; also above KIS page size.
 // At most 128 * 500 source rows, one bounded raw page/boundary, snapshots and
@@ -21,8 +24,7 @@ const PAGE_ROWS: usize = 500; // LS non-compressed qrycnt; also above KIS page s
 const MAX_SOURCE_ROWS: usize = provider::MAX_CALLS * PAGE_ROWS;
 struct Gate {
     root: String,
-    request: Request,
-    first: Mutex<Option<oneshot::Sender<provider::Batch>>>,
+    checkpoint: Mutex<Option<oneshot::Sender<provider::Batch>>>,
     resume: Notify,
     calls: AtomicUsize,
 }
@@ -38,38 +40,74 @@ pub(super) fn check_page(bytes: usize, rows: usize, calls: usize) -> std::result
     if bytes > PAGE_BYTES || rows > PAGE_ROWS { return Err(capacity()); }
     Ok(())
 }
-pub(super) async fn checkpoint(batch: &provider::Batch, calls: usize) -> std::result::Result<(), provider::Failure> {
+pub(super) async fn checkpoint(
+    request: &Request, batch: &provider::Batch, page: Option<&provider::Batch>, calls: usize,
+) -> std::result::Result<(), provider::Failure> {
     let Ok(gate) = PAGE.try_with(Clone::clone) else { return Ok(()); };
     gate.calls.store(calls, Ordering::SeqCst);
+    let lease = ownership::LEASE.with(Clone::clone);
+    let _processing = lease.timing.enter(ownership::Phase::Processing);
     if batch.bars.len() + batch.absences.len() > MAX_SOURCE_ROWS
         || batch.observation.as_ref().is_some_and(|o| o.candles.len() > MAX_SOURCE_ROWS) {
         return Err(capacity());
     }
-    if calls > 0 {
-        if !batch.bars.is_empty() {
-            persist_partial(&gate.root, &gate.request, batch).map_err(|error| {
-                tracing::warn!(%error, "partial history save failed");
+    if let Some(page) = page {
+        persist_partial(&gate.root, request, page).map_err(|error| {
+            tracing::warn!(%error, "partial history save failed");
+            provider::Failure::query()
+        })?;
+    }
+    if (1..provider::MAX_CALLS).contains(&calls) {
+        let checkpoint = gate.checkpoint.lock().unwrap().take();
+        if let Some(checkpoint) = checkpoint {
+            let failure = |error: anyhow::Error| {
+                tracing::warn!(%error, "history checkpoint owner or storage unavailable");
                 provider::Failure::query()
-            })?;
-        }
-        let first = gate.first.lock().unwrap().take();
-        if let Some(first) = first {
-            let _ = first.send(batch.clone());
-            gate.resume.notified().await;
+            };
+            let version = ownership::storage_version(&gate.root, &request.key).map_err(failure)?;
+            let publication = batch.clone();
+            {
+                let _idle = lease.timing.enter(ownership::Phase::Idle);
+                lease.release();
+                let _ = checkpoint.send(publication);
+                gate.resume.notified().await;
+            }
+            lease.acquire(control::deadline()).await.map_err(failure)?;
+            lease.validate_resume(&gate.root, request, batch, page.is_some(), version).map_err(failure)?;
         }
     }
     Ok(())
 }
 // The provider future already owns this coordinate's existing owner permit.
-pub(super) fn persist_partial(root: &str, request: &Request, batch: &provider::Batch) -> Result<()> {
-    persist_received(root, request, batch, Some(request.to)).map(|_| ())
+pub(super) fn persist_partial(root: &str, request: &Request, page: &provider::Batch) -> Result<()> {
+    if page.bars.is_empty() {
+        return Ok(());
+    }
+    if request.key.timeframe != "1m" && !planning::uses_direct_v2(&request.key) {
+        return persist_received(root, request, page, Some(request.to)).map(|_| ());
+    }
+    let mut page = page.clone();
+    ownership::protect_interleaved(&mut page);
+    page.pending_before = Some(request.to);
+    provider::normalize(root, request, &mut page)?;
+    if !page.bars.is_empty() {
+        write_minute_received(root, request, &page, None)?;
+    }
+    Ok(())
 }
 pub(super) fn persist_received(root: &str, request: &Request, batch: &provider::Batch, pending: Option<NaiveDate>) -> Result<Vec<Candle>> {
-    let mut normalized = batch.clone();
+    let mut normalized = batch.pending_write();
+    ownership::protect_interleaved(&mut normalized);
     normalized.pending_before = pending;
     provider::normalize(root, request, &mut normalized)?;
     let dir = Path::new(root).join("history-cache");
     let path = dir.join(format!("{}.json", request.key.file_id()?));
+    if request.key.timeframe == "1m" || planning::uses_direct_v2(&request.key) {
+        let coverage = segments::Coverage { from: request.from, to: request.to, as_of: request.as_of,
+            complete: pending.is_none() && normalized.failure.is_none() };
+        write_minute_received(root, request, &normalized, Some(coverage))?;
+        return Ok(load_request(&path, request)?.map_or_else(Vec::new, |saved| saved.bars));
+    }
     let previous = load_request(&path, request)?;
     let first_supplied_ts = previous.as_ref().and_then(|s| s.first_supplied_ts);
     let mut received_at = previous.as_ref().map(|s| s.received_at.clone()).unwrap_or_default();
@@ -78,12 +116,6 @@ pub(super) fn persist_received(root: &str, request: &Request, batch: &provider::
     bars.extend(normalized.bars.iter().map(|(ts,c)|(*ts,*c)));
     let first_supplied_ts = first_supplied_ts.into_iter().chain(bars.keys().next().copied()).min();
     let mut bars = bars.into_values().collect::<Vec<_>>();
-    if request.key.timeframe=="1m" {
-        let coverage=segments::Coverage{from:request.from,to:request.to,as_of:request.as_of,
-            complete:pending.is_none() && normalized.failure.is_none()};
-        segments::write_received(root,request,&normalized,Some(coverage))?;
-        return Ok(bars);
-    }
     if bars.len() > MAX_BARS { bars.drain(..bars.len() - MAX_BARS); }
     if !bars.is_empty() {
         for ts in normalized.bars.keys() { received_at.remove(ts); }
@@ -110,62 +142,83 @@ pub(super) async fn json(response: reqwest::Response) -> std::result::Result<ser
     serde_json::from_str(&text).map_err(|_| provider::Failure::invalid())
 }
 type Work = Pin<Box<dyn Future<Output = Result<Response>> + Send>>;
-struct Consumer { control: control::Control, generation: u64, token: String, timer: Option<tokio::task::AbortHandle> }
+struct Consumer {
+    control: control::Control,
+    offered_server: control::Control,
+    generation: u64,
+    token: String,
+    input: Option<String>,
+    target: u8,
+    timer: Option<tokio::task::AbortHandle>,
+}
 impl Drop for Consumer {
     fn drop(&mut self) { if let Some(timer) = &self.timer { timer.abort(); } }
 }
+#[derive(Clone)]
+struct PageWire {
+    control: control::Control,
+    end: tokio::time::Instant,
+}
 struct Run {
     work: Option<Work>,
-    first: Option<oneshot::Receiver<provider::Batch>>,
-    responses: Vec<Response>,
+    response: Option<Response>,
+    revision: u8,
+    before: Option<i64>,
+    server: PageWire,
     consumers: BTreeMap<(String, String), Consumer>,
     running: bool,
+}
+impl Run {
+    fn finished(&self) -> bool {
+        self.response.as_ref().is_some_and(|r| r.chart_acquisition.as_ref().is_none_or(|e| e.state != "partial"))
+    }
 }
 struct Acquisition {
     id: String,
     binding: String,
     request: Request,
     root: String,
-    server: control::Control,
-    end: tokio::time::Instant,
+    paged: bool,
     stop: watch::Sender<bool>,
     changed: watch::Sender<u64>,
     gate: Arc<Gate>,
+    timing: Arc<ownership::Timing>,
     run: tokio::sync::Mutex<Run>,
 }
-static ADMISSION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(super) static ADMISSION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static ACQUISITIONS: LazyLock<Mutex<Vec<Arc<Acquisition>>>> = LazyLock::new(|| Mutex::new(vec![]));
-fn consumer_key(c: &control::Control) -> (String, String) { (c.owner_id.clone(), c.request_id.clone()) }
+fn wire_key(c: &control::Control) -> (&str, &str) { (&c.owner_id, &c.request_id) }
 fn opaque() -> String {
     use std::io::Read;
     let mut bytes = [0u8; 32];
     std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).expect("OS randomness");
     hex::encode(bytes)
 }
-fn binding(root: &str, gateway: &str, r: &Request, desk: &Option<crate::ls_overseas_chart::DeskHistoryRequest>) -> Result<String> {
+fn binding(root: &str, gateway: &str, r: &Request, desk: &Option<crate::ls_overseas_chart::DeskHistoryRequest>, paged: bool) -> Result<String> {
     // Request identity and the original boundary survive calendar updates.
     Ok(crate::calendar_contract::hash(&serde_json::to_vec(&(root, gateway, &r.key, r.from, r.to,
-        r.min_bars, r.as_of.timestamp().div_euclid(60), desk))?))
+        r.min_bars, r.as_of.timestamp().div_euclid(60), paged.then_some(r.as_of), desk))?))
 }
 impl Acquisition {
-    fn envelope(&self, response: &mut Response, consumer: &Consumer, revision: usize) {
-        let mut envelope = response.chart_acquisition.clone().unwrap_or(crate::chart_observation::ChartAcquisition {
-            contract: "minute_first_page_v1", state: "finished", acquisition_id: self.id.clone(), revision: revision as u8,
-            continuation: None, api_authority_before: response.desk_chart_response.as_ref().and_then(|v| v["chart_observation"]["api_authority_before"].as_i64())
-                .unwrap_or(self.request.as_of.timestamp().div_euclid(60) * 60),
-            request_generation: consumer.generation, deadline_ms: self.server.deadline_ms,
+    fn envelope(&self, response: &mut Response, run: &Run, consumer: &Consumer) {
+        let envelope = response.chart_acquisition.get_or_insert_with(|| crate::chart_observation::ChartAcquisition {
+            contract: "minute_first_page_v1", state: "finished", acquisition_id: self.id.clone(), revision: 0,
+            continuation: None, api_authority_before: 0, request_generation: 0, deadline_ms: 0,
             provider_calls_total: response.provider_calls, display_rows: vec![], complete: false, pagination_complete: false,
         });
+        envelope.revision = run.revision;
+        envelope.api_authority_before = run.before.expect("boundary set before publication");
+        envelope.deadline_ms = run.server.control.deadline_ms;
         envelope.request_generation = consumer.generation;
         envelope.continuation = (envelope.state == "partial").then(|| consumer.token.clone());
-        response.chart_acquisition = Some(envelope);
     }
     fn partial(&self, mut batch: provider::Batch) -> Result<Response> {
         let mut response = Response::new(&self.request);
         response.provider_calls = self.gate.calls.load(Ordering::SeqCst);
         let before = batch.observation.as_ref().and_then(revalidation::boundary_of)
             .unwrap_or(self.request.as_of.timestamp().div_euclid(60) * 60);
-        if !batch.bars.is_empty() {
+        let direct_v2 = planning::uses_direct_v2(&self.request.key);
+        if !direct_v2 && !batch.bars.is_empty() {
             let mut base = self.request.clone(); base.key.timeframe = "1m".into();
             provider::normalize(&self.root, &base, &mut batch)?;
         }
@@ -176,7 +229,11 @@ impl Acquisition {
                 .map(|c| observed_bar_received(&self.request, c, official.row_received.get(&c.ts).copied()))
                 .collect::<Result<_>>()?;
         }
-        let rows = if self.request.key.timeframe == "1m" {
+        let rows = if self.request.key.all_sessions() || direct_v2 {
+            batch.bars.into_values().filter(|c| valid_bar(c)
+                && provider::in_minute_window(&self.request, c.ts)
+                && bar_timing(&self.request.key, c.ts).is_ok_and(|(_, end)| end <= before)).collect()
+        } else if self.request.key.timeframe == "1m" {
             batch.bars.into_values().filter(|c| valid_bar(c) && c.ts < before
                 && (self.request.key.market != "us" || {
                     let session = crate::us_session::at(c.ts);
@@ -187,71 +244,87 @@ impl Acquisition {
         response.chart_acquisition = Some(crate::chart_observation::ChartAcquisition {
             contract: "minute_first_page_v1", state: "partial", acquisition_id: self.id.clone(), revision: 1,
             continuation: None, api_authority_before: before, request_generation: 0,
-            deadline_ms: self.server.deadline_ms, provider_calls_total: response.provider_calls,
+            deadline_ms: 0, provider_calls_total: response.provider_calls,
             display_rows: rows, complete: false, pagination_complete: false,
         });
         Ok(response)
     }
-    async fn drive(self: Arc<Self>) {
-        let (mut work, first) = {
-            let mut run = self.run.lock().await;
-            (run.work.take().expect("single driver"), run.first.take())
-        };
+    async fn drive(self: Arc<Self>, server: PageWire, checkpoint: Option<oneshot::Receiver<provider::Batch>>) {
+        let mut work = self.run.lock().await.work.take().expect("single driver");
         let mut stop = self.stop.subscribe();
         let result = {
             let step = async {
-                if let Some(mut first) = first {
+                if let Some(mut checkpoint) = checkpoint {
                     tokio::select! { biased;
                         result = &mut work => result.map(|r| (r, false)),
-                        batch = &mut first => self.partial(batch.context("display checkpoint lost")?).map(|r| (r, true)),
+                        batch = &mut checkpoint => self.partial(batch.context("display checkpoint lost")?).map(|r| (r, true)),
                     }
                 } else { (&mut work).await.map(|r| (r, false)) }
             };
+            let step = ownership::DISPLAY_TIMING.scope(self.timing.clone(), step);
+            let step = control::CURRENT.scope(server.control.clone(), control::PAGE_END.scope(server.end, step));
             let stopped = *stop.borrow();
             if stopped { Err(anyhow::anyhow!("minute cancelled")) } else { tokio::select! { biased;
                 _ = stop.changed() => Err(anyhow::anyhow!("minute cancelled")),
-                _ = tokio::time::sleep_until(self.end) => Err(anyhow::anyhow!("minute expired")),
+                _ = tokio::time::sleep_until(server.end) => Err(anyhow::anyhow!("minute expired")),
                 result = step => result,
             }}
         };
         let mut run = self.run.lock().await;
-        match result {
-            Ok((r, true)) => { run.work = Some(work); run.responses.push(r); }
+        let mut response = match result {
+            Ok((r, true)) => { run.work = Some(work); r }
             other => {
+                let owner_wait = self.timing.phase() == ownership::Phase::OwnerWait;
                 drop(work); // release owner/send permits before notification/ACK
-                let mut r = other.map(|(r, _)| r).unwrap_or_else(|_| Response::new(&self.request).fail(Health::QueryFailed, "display_acquisition_stopped"));
+                let mut r = other.map(|(r, _)| r).unwrap_or_else(|error| {
+                    let (health, reason) = match error.to_string().as_str() {
+                        ownership::WAIT_EXPIRED => (Health::QueryFailed, ownership::WAIT_EXPIRED),
+                        ownership::STORAGE_CHANGED => (Health::Unverified, ownership::STORAGE_CHANGED),
+                        "minute expired" if owner_wait => (Health::QueryFailed, ownership::WAIT_EXPIRED),
+                        _ => (Health::QueryFailed, "display_acquisition_stopped"),
+                    };
+                    self.timing.log(&self.request, self.gate.calls.load(Ordering::SeqCst), false);
+                    Response::new(&self.request).fail(health, reason)
+                });
                 r.provider_calls = r.provider_calls.max(self.gate.calls.load(Ordering::SeqCst));
                 if !r.verified {
-                    let mut bars = run.responses.iter().flat_map(|r| &r.bars)
+                    let prior = run.response.take();
+                    let mut bars = prior.iter().flat_map(|r| &r.bars)
                         .map(|b| (b.candle.ts, b.clone())).collect::<BTreeMap<_, _>>();
-                    {
-                        let path = Path::new(&self.root).join("history-cache")
-                            .join(format!("{}.json", self.request.key.file_id().expect("validated key")));
-                        match load_request(&path, &self.request) {
-                            Ok(Some(saved)) => for c in saved.bars {
-                                if provider::bar_date(&self.request.key, c.ts).is_ok_and(|d|
-                                    (self.request.from..=self.request.to).contains(&d)) {
-                                    if let Ok(bar) = observed_bar_received(&self.request, c, saved.received_at.get(&c.ts).copied()) {
-                                        bars.insert(c.ts, bar);
-                                    }
+                    let path = Path::new(&self.root).join("history-cache")
+                        .join(format!("{}.json", self.request.key.file_id().expect("validated key")));
+                    match load_request(&path, &self.request) {
+                        Ok(Some(saved)) => for c in saved.bars {
+                            if provider::in_minute_window(&self.request, c.ts) {
+                                if let Ok(bar) = observed_bar_received(&self.request, c, saved.received_at.get(&c.ts).copied()) {
+                                    bars.insert(c.ts, bar);
                                 }
-                            },
-                            Err(error) => tracing::warn!(%error, "partial history reload failed"),
-                            _ => (),
-                        }
+                            }
+                        },
+                        Err(error) => tracing::warn!(%error, "partial history reload failed"),
+                        _ => (),
                     }
                     bars.extend(r.bars.into_iter().map(|b| (b.candle.ts, b)));
                     r.bars = bars.into_values().collect();
-                    let mut e = run.responses.first().and_then(|r| r.chart_acquisition.clone())
+                    let mut e = prior.and_then(|r| r.chart_acquisition)
                         .unwrap_or_else(|| self.partial(provider::Batch::default()).expect("empty partial").chart_acquisition.unwrap());
-                    e.state = if tokio::time::Instant::now() >= self.end { "expired" } else { "failed" };
-                    e.revision = (run.responses.len() + 1) as u8;
+                    e.state = if tokio::time::Instant::now() >= server.end { "expired" } else { "failed" };
                     e.provider_calls_total = r.provider_calls;
                     r.chart_acquisition = Some(e);
                 }
-                run.responses.push(r);
+                r
             }
+        };
+        let before = *run.before.get_or_insert_with(|| {
+            response.chart_acquisition.as_ref().map(|e| e.api_authority_before)
+                .or_else(|| response.desk_chart_response.as_ref()?.get("chart_observation")?.get("api_authority_before")?.as_i64())
+                .unwrap_or(self.request.as_of.timestamp().div_euclid(60) * 60)
+        });
+        if let Some(e) = response.chart_acquisition.as_mut() {
+            e.api_authority_before = before;
         }
+        run.revision += 1;
+        run.response = Some(response);
         run.running = false;
         self.changed.send_modify(|v| *v += 1);
     }
@@ -260,10 +333,35 @@ impl Acquisition {
         let mut changed = self.changed.subscribe();
         loop {
             let mut run = self.run.lock().await;
-            if !run.running { run.work.take(); run.first.take(); break; }
-            drop(run); let _ = changed.changed().await;
+            if !run.running {
+                if run.work.take().is_some() {
+                    self.timing.log(&self.request, self.gate.calls.load(Ordering::SeqCst), false);
+                }
+                self.gate.checkpoint.lock().unwrap().take();
+                control::finish(&run.server.control);
+                for consumer in run.consumers.values() { control::finish(&consumer.control); }
+                run.consumers.clear();
+                break;
+            }
+            drop(run);
+            let _ = changed.changed().await;
         }
-        control::finish(&self.server);
+        ACQUISITIONS.lock().unwrap().retain(|a| a.id != self.id);
+    }
+
+    fn expire(a: &Arc<Self>, server: PageWire) {
+        // A paged acquisition may wait for a new wire beyond the last wire's
+        // deadline. Only a valid advance replaces this bounded idle lifetime.
+        let end = if a.paged { server.end + PAGE_IDLE } else { server.end };
+        let weak = Arc::downgrade(a);
+        tokio::spawn(async move {
+            tokio::time::sleep_until(end).await;
+            let _admission = ADMISSION.lock().await;
+            if let Some(a) = weak.upgrade() {
+                let current = a.run.lock().await.server.control == server.control;
+                if current { a.close().await; }
+            }
+        });
     }
 }
 
@@ -272,18 +370,18 @@ async fn detach_inner(c: &control::Control, from_timer: bool) -> Result<bool> {
     let entries = ACQUISITIONS.lock().unwrap().clone();
     for a in entries {
         let mut run = a.run.lock().await;
-        if consumer_key(c) == consumer_key(&a.server) {
-            anyhow::ensure!(a.server == *c, "server control mismatch");
+        if wire_key(c) == wire_key(&run.server.control) {
+            anyhow::ensure!(run.server.control == *c, "server control mismatch");
             a.stop.send_replace(true);
-            for consumer in run.consumers.values() { control::finish(&consumer.control); }
-            run.consumers.clear(); drop(run);
+            drop(run);
             a.close().await;
-            ACQUISITIONS.lock().unwrap().retain(|e| e.id != a.id);
             return Ok(true);
         }
-        if let Some(consumer) = run.consumers.get(&consumer_key(c)) {
-            anyhow::ensure!(consumer.control == *c, "minute control mismatch");
-            let mut removed = run.consumers.remove(&consumer_key(c)).unwrap();
+        let key = run.consumers.iter().find(|(_, consumer)| wire_key(c) == wire_key(&consumer.control))
+            .map(|(key, _)| key.clone());
+        if let Some(key) = key {
+            anyhow::ensure!(run.consumers[&key].control == *c, "minute control mismatch");
+            let mut removed = run.consumers.remove(&key).unwrap();
             if from_timer { removed.timer.take(); }
             drop(removed);
             let last = run.consumers.is_empty();
@@ -291,7 +389,7 @@ async fn detach_inner(c: &control::Control, from_timer: bool) -> Result<bool> {
             drop(run);
             control::finish(c);
             a.changed.send_modify(|v| *v += 1);
-            if last { a.close().await; ACQUISITIONS.lock().unwrap().retain(|e| e.id != a.id); }
+            if last { a.close().await; }
             return Ok(true);
         }
     }
@@ -315,105 +413,144 @@ async fn execute(state: Arc<crate::state::EngineState>, r: Request, input: contr
     let admission = ADMISSION.lock().await;
     let option = input.display_acquisition.as_ref().context("missing acquisition")?;
     let consumer = input.control.as_ref().context("missing consumer control")?;
+    let wire = &option.acquisition_control;
+    let paged = option.logical_consumer_id.is_some();
+    let logical = option.logical_consumer_id.as_deref().unwrap_or(&consumer.request_id);
+    let key = (consumer.owner_id.clone(), logical.to_owned());
+    anyhow::ensure!(!logical.is_empty() && logical.len() <= 64, "invalid logical consumer");
     anyhow::ensure!(r.key.timeframe.ends_with('m') && !r.key.index(), "display requires stock minute");
-    anyhow::ensure!(consumer_key(consumer) != consumer_key(&option.acquisition_control), "server control must be independent");
-    anyhow::ensure!(consumer.deadline_ms > Utc::now().timestamp_millis()
-        && option.acquisition_control.deadline_ms > Utc::now().timestamp_millis(), "acquisition expired");
-    control::validate(consumer)?;
-    control::validate(&option.acquisition_control)?;
-    let binding = binding(&state.data_root, &state.gateway_internal_url, &r, &input.desk)?;
-    let entries = ACQUISITIONS.lock().unwrap().clone();
-    let mut found = None;
-    for a in entries {
-        if option.continuation.is_some() {
-            let run = a.run.lock().await;
-            if run.consumers.get(&consumer_key(consumer)).is_some_and(|c| Some(&c.token) == option.continuation.as_ref()) {
-                anyhow::ensure!(a.binding == binding && a.server == option.acquisition_control, "continuation scope mismatch");
-                found = Some(a.clone()); break;
-            }
-        } else if a.binding == binding && a.end > tokio::time::Instant::now() && !*a.stop.borrow() {
-            anyhow::ensure!(a.server == option.acquisition_control, "shared acquisition control mismatch");
-            found = Some(a); break;
-        }
+    anyhow::ensure!(wire_key(consumer) != wire_key(wire), "server control must be independent");
+    if !paged {
+        anyhow::ensure!(consumer.deadline_ms > Utc::now().timestamp_millis()
+            && wire.deadline_ms > Utc::now().timestamp_millis(), "acquisition expired");
     }
-    if option.continuation.is_some() && found.is_none() { bail!("acquisition unavailable"); }
-    let a = if let Some(a) = found { a } else {
-        let (tx, rx) = oneshot::channel();
-        let gate = Arc::new(Gate { root: state.data_root.clone(), request: r.clone(), first: Mutex::new(Some(tx)), resume: Notify::new(), calls: AtomicUsize::new(0) });
+    control::validate(consumer)?;
+    control::validate(wire)?;
+    let binding = binding(&state.data_root, &state.gateway_internal_url, &r, &input.desk, paged)?;
+    let entries = ACQUISITIONS.lock().unwrap().clone();
+    let found = entries.iter().find(|a| a.binding == binding && a.paged == paged && !*a.stop.borrow()).cloned();
+    let created = found.is_none();
+    let a = if let Some(a) = found {
+        a
+    } else {
+        anyhow::ensure!(option.continuation.is_none(), "acquisition unavailable");
+        anyhow::ensure!(entries.len() < MAX_ACQUISITIONS, "display acquisition capacity");
+        let gate = Arc::new(Gate { root: state.data_root.clone(), checkpoint: Mutex::new(None), resume: Notify::new(), calls: AtomicUsize::new(0) });
         let (stop, _) = watch::channel(false); let (changed, _) = watch::channel(0);
-        let server = option.acquisition_control.clone();
-        anyhow::ensure!(server.deadline_ms <= consumer.deadline_ms, "acquisition may not extend original deadline");
-        let end = control::deadline_for(&server);
         let owned_state = state.clone(); let request = r.clone(); let desk = input.desk.clone(); let page = gate.clone();
         #[cfg(test)]
         let fixture_client = provider::coordinator();
-        let work: Work = Box::pin(control::controlled(server.clone(), PAGE.scope(page, async move {
-            let mut response = fetch_chart(&owned_state, &request, false).await?;
+        let work: Work = Box::pin(PAGE.scope(page, async move {
+            let intent = desk.as_ref().and_then(|d| d.validation.as_deref());
+            let validation = matches!(intent, Some("periodic" | "reconnect" | "session_transition"));
+            let mut response = crate::us_chart_lane::VALIDATION.scope(validation,
+                fetch_chart(&owned_state, &request, intent == Some("periodic"))).await?;
             if let (Some(desk), Some(observation)) = (desk, response.observation.take()) {
                 response.desk_chart_response = Some(crate::ls_overseas_chart::render_history_observation(&owned_state,
                     &request, desk, observation, response.observation_check.take()).await);
             }
             Ok(response)
-        })));
+        }));
         #[cfg(test)]
         let work: Work = if let Some(client) = fixture_client { Box::pin(provider::TEST_COORDINATOR.scope(client, work)) } else { work };
-        let a = Arc::new(Acquisition { id: opaque(), binding, request: r, root: state.data_root.clone(), server, end,
-            gate, stop, changed, run: tokio::sync::Mutex::new(Run { work: Some(work), first: Some(rx),
-                responses: vec![], consumers: BTreeMap::new(), running: false }) });
-        { let mut entries = ACQUISITIONS.lock().unwrap();
-            // Reservation precedes all provider work. No active state eviction.
-            anyhow::ensure!(entries.len() < MAX_ACQUISITIONS, "display acquisition capacity");
-            anyhow::ensure!(!entries.iter().any(|e| e.binding == a.binding), "concurrent start; reuse acquisition");
-            entries.push(a.clone());
-        }
-        let expiry = Arc::downgrade(&a);
-        let expiry_end = a.end;
-        tokio::spawn(async move {
-            tokio::time::sleep_until(expiry_end).await;
-            if let Some(expiry) = expiry.upgrade() {
-                expiry.close().await;
-                ACQUISITIONS.lock().unwrap().retain(|e| e.id != expiry.id);
-            }
-        });
-        a
+        Arc::new(Acquisition { id: opaque(), binding, request: r, root: state.data_root.clone(), paged,
+            gate, stop, changed, timing: Arc::default(), run: tokio::sync::Mutex::new(Run { work: Some(work), response: None,
+                revision: 0, before: None, server: PageWire { control: wire.clone(), end: control::deadline_for(wire) },
+                consumers: BTreeMap::new(), running: false }) })
     };
-    drop(admission);
-    anyhow::ensure!(a.end > tokio::time::Instant::now(), "acquisition expired");
-    anyhow::ensure!(!*a.stop.borrow(), "acquisition cancelled");
     let mut run = a.run.lock().await;
     anyhow::ensure!(!*a.stop.borrow(), "acquisition cancelled");
-    if let Some(c) = run.consumers.get(&consumer_key(consumer)) {
-        anyhow::ensure!(c.control == *consumer && c.generation == option.request_generation, "consumer mismatch");
+    let prior = run.consumers.get(&key);
+    let joining = paged && !created && prior.is_none();
+    let (target, replace) = if let Some(c) = prior {
+        anyhow::ensure!(c.generation == option.request_generation, "consumer generation mismatch");
+        if !paged {
+            anyhow::ensure!(c.control == *consumer && option.continuation.as_ref().is_none_or(|t| t == &c.token), "consumer mismatch");
+            (if option.continuation.is_some() { 2 } else { 1 }, false)
+        } else if c.input == option.continuation {
+            anyhow::ensure!(c.control == *consumer && c.offered_server == *wire, "page replay control mismatch");
+            (c.target, false)
+        } else {
+            anyhow::ensure!(option.continuation.as_ref() == Some(&c.token) && c.target <= run.revision
+                && wire_key(&c.control) != wire_key(consumer), "invalid next page");
+            (c.target + 1, true)
+        }
     } else {
         anyhow::ensure!(option.continuation.is_none(), "consumer detached");
         anyhow::ensure!(run.consumers.len() < 1024, "display consumer capacity");
-        control::register(consumer, false)?;
-        let c = consumer.clone();
-        let timer = tokio::spawn(async move { tokio::time::sleep_until(control::deadline_for(&c)).await; let _ = detach_inner(&c, true).await; });
-        run.consumers.insert(consumer_key(consumer), Consumer { control: consumer.clone(),
-            generation: option.request_generation, token: opaque(), timer: Some(timer.abort_handle()) });
+        (if joining { (run.revision + u8::from(run.running)).max(1) } else { 1 }, true)
+    };
+    if paged {
+        let current = target == run.revision && !run.running;
+        let next = target == run.revision + 1 && !run.finished();
+        anyhow::ensure!(current || next, "invalid page revision");
     }
-    let target = if option.continuation.is_some() { 2 } else { 1 };
+    let advance = paged && run.revision > 0 && target == run.revision + 1 && !run.running;
+    if advance {
+        anyhow::ensure!(tokio::time::Instant::now() < run.server.end + PAGE_IDLE, "idle acquisition exhausted");
+    }
+    if created || advance {
+        anyhow::ensure!(wire.deadline_ms <= consumer.deadline_ms
+            && (created || wire_key(&run.server.control) != wire_key(wire)), "invalid page control");
+    } else {
+        if !joining && (!paged || replace) {
+            anyhow::ensure!(run.server.control == *wire, "shared page control mismatch");
+        }
+        let cached = paged && target == run.revision && !run.running;
+        let end = if cached { run.server.end + PAGE_IDLE } else { run.server.end };
+        anyhow::ensure!(end > tokio::time::Instant::now(), if paged { "page lifetime elapsed" } else { "acquisition expired" });
+    }
+    if replace { control::register(consumer, false)?; }
+    if created || advance {
+        if let Err(error) = control::register(wire, false) {
+            if replace { control::finish(consumer); }
+            return Err(error);
+        }
+        if advance { control::finish(&run.server.control); }
+        run.server = PageWire { control: wire.clone(), end: control::deadline_for(wire) };
+        Acquisition::expire(&a, run.server.clone());
+    }
+    if replace {
+        let timer = (!paged).then(|| {
+            let c = consumer.clone();
+            tokio::spawn(async move { tokio::time::sleep_until(control::deadline_for(&c)).await; let _ = detach_inner(&c, true).await; }).abort_handle()
+        });
+        if let Some(old) = run.consumers.insert(key.clone(), Consumer { control: consumer.clone(), offered_server: wire.clone(), generation: option.request_generation,
+            token: opaque(), input: option.continuation.clone(), target, timer }) {
+            control::finish(&old.control);
+        }
+    }
+    if created { ACQUISITIONS.lock().unwrap().push(a.clone()); }
+    if run.revision < target && !run.running && !run.finished() {
+        let checkpoint = (paged || target == 1).then(|| {
+            let (tx, rx) = oneshot::channel();
+            *a.gate.checkpoint.lock().unwrap() = Some(tx);
+            rx
+        });
+        run.running = true;
+        if target > 1 { a.gate.resume.notify_one(); }
+        tokio::spawn(a.clone().drive(run.server.clone(), checkpoint));
+    }
+    let active_wire = run.server.control.clone();
+    drop(admission);
+    let end = control::deadline_for(consumer);
     loop {
-        anyhow::ensure!(a.end > tokio::time::Instant::now(), "acquisition expired");
-        anyhow::ensure!(!*a.stop.borrow() && run.consumers.contains_key(&consumer_key(consumer)), "consumer detached");
-        let finished = run.responses.last().is_some_and(|r| r.chart_acquisition.as_ref().is_none_or(|e| e.state != "partial"));
-        if run.responses.len() >= target || finished {
-            let revision = if finished { run.responses.len() } else { target };
-            let mut response = run.responses[revision - 1].clone();
-            a.envelope(&mut response, &run.consumers[&consumer_key(consumer)], revision);
+        anyhow::ensure!(!*a.stop.borrow(), "acquisition cancelled");
+        let registered = run.consumers.get(&key).filter(|c| c.control == *consumer).context("consumer detached")?;
+        anyhow::ensure!(!paged || (run.server.control == active_wire && run.revision <= target), "past page");
+        if run.revision >= target || run.finished() {
+            let mut response = run.response.clone().context("page result missing")?;
+            a.envelope(&mut response, &run, registered);
             return Ok(response);
         }
         let mut changed = a.changed.subscribe();
-        if !run.running {
-            run.running = true;
-            if target == 2 { a.gate.resume.notify_one(); }
-            tokio::spawn(a.clone().drive());
-        }
         drop(run);
         tokio::select! {
             _ = changed.changed() => (),
-            _ = tokio::time::sleep_until(control::deadline_for(consumer)) => { detach(consumer).await?; bail!("acquisition expired"); }
+            _ = tokio::time::sleep_until(end), if consumer.deadline_ms < active_wire.deadline_ms => {
+                if !paged { detach(consumer).await?; }
+                bail!("acquisition expired");
+            }
         }
         run = a.run.lock().await;
     }
@@ -425,9 +562,21 @@ pub(super) fn received_after_expiry(root: &str, request: &Request) -> Result<Res
     let path = Path::new(root).join("history-cache").join(format!("{}.json", request.key.file_id()?));
     if let Some(saved) = load_request(&path, request)? {
         response.bars = saved.bars.into_iter().filter(|c|
-            c.ts <= request.as_of.timestamp() && provider::bar_date(&request.key, c.ts).is_ok_and(|d| (request.from..=request.to).contains(&d)))
+            c.ts <= request.as_of.timestamp() && provider::in_minute_window(request, c.ts))
             .map(|c| observed_bar_received(request, c, saved.received_at.get(&c.ts).copied()))
             .collect::<Result<_>>()?;
     }
     Ok(response)
 }
+
+#[cfg(test)]
+#[path = "tests/page_delta.rs"]
+mod page_delta;
+
+#[cfg(test)]
+#[path = "tests/page_control.rs"]
+mod page_control;
+
+#[cfg(test)]
+#[path = "tests/owner_join.rs"]
+mod owner_join;

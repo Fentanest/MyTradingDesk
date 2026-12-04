@@ -305,7 +305,7 @@ func renderMinuteSeries(view minuteSeriesProjection, fields fiber.Map, input min
 		}
 	}
 	status := chartSeriesHTTPStatus(input.Failure, input.Chart.EmptyKind, len(view.Rows))
-	if view.Failed && len(view.Rows) == 0 {
+	if view.Failed && len(view.Rows) == 0 && !isClientCancelFailure(input.Failure) {
 		status = fiber.StatusBadGateway
 	}
 	return payload, status

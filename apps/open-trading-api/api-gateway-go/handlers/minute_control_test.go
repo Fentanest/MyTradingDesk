@@ -4,14 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/gofiber/fiber/v2"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/gofiber/fiber/v2"
 )
 
 func TestMinuteControlServerLimitOwnerAndCancelRace(t *testing.T) {
@@ -146,6 +148,213 @@ func TestMinuteAuthenticatedHTTPWireAndConfirmedAck(t *testing.T) {
 	}
 }
 
+func TestMinuteCancelHTTPStatus(t *testing.T) {
+	routes := []struct{ name, path, market, axis, period string }{
+		{"kr", "/api/markets/realtime/minute-candles/005930?", "kr", "UN", "1m"},
+		{"kr-today", "/api/markets/realtime/minute-candles/005930?window=today&market=J&period=3m&", "kr", "J", "3m"},
+		{"us-desk", "/api/markets/overseas/candles/AAPL?exchange=NAS&period=5m&view=desk_all_sessions_v1&session=all&", "us", "NAS", "5m"},
+	}
+	for _, route := range routes {
+		for _, outcome := range []string{"cancel", "core-500", "query-failed"} {
+			t.Run(route.name+"/"+outcome, func(t *testing.T) {
+				app, sessions, now := webSessionFixture(t)
+				*now = time.Now().UTC()
+				cookie := webLogin(t, app, "")
+				q := minuteInput{RequestID: minuteID()}
+				entered, release := make(chan struct{}, 1), make(chan struct{})
+				core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/api/history-cache/cancel" {
+						fmt.Fprint(w, `{"cancelled":true}`)
+						return
+					}
+					var in chartSeriesRequest
+					if r.URL.Path != "/api/history-cache" || json.NewDecoder(r.Body).Decode(&in) != nil ||
+						in.Control == nil || in.Key.Market != route.market || in.Key.Axis != route.axis || in.Key.Timeframe != route.period {
+						t.Error("unexpected Core history request")
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					entered <- struct{}{}
+					switch outcome {
+					case "cancel":
+						select {
+						case <-r.Context().Done():
+						case <-release:
+						}
+					case "core-500":
+						w.WriteHeader(http.StatusInternalServerError)
+					case "query-failed":
+						json.NewEncoder(w).Encode(chartCacheResponse{
+							Key: in.Key, AsOf: in.AsOf, Source: chartSeriesPolicies[in.Key.Market].provider,
+							Bars: []chartCacheBar{}, Health: "query_failed", Reason: "provider_query_failed",
+						})
+					}
+				}))
+				defer core.Close()
+				defer close(release)
+				d := &Deps{WebSessions: sessions, RustEngine: core.URL}
+				RegisterMarketRedis(app.Group("/api/markets/realtime"), d)
+				RegisterOverseasChart(app.Group("/api/markets/overseas"), d)
+				req := webRequest("GET", route.path+"request_id="+q.RequestID, "", cookie)
+				if outcome != "cancel" {
+					resp := webDo(t, app, req, http.StatusBadGateway)
+					select {
+					case <-entered:
+					default:
+						t.Fatal("query did not reach Core")
+					}
+					if outcome == "query-failed" {
+						var body struct {
+							Details struct {
+								ProviderErrorClass string `json:"provider_error_class"`
+							} `json:"details"`
+						}
+						if json.NewDecoder(resp.Body).Decode(&body) != nil || body.Details.ProviderErrorClass != "query_failed" {
+							t.Fatal("response lost Core's query_failed classification")
+						}
+					}
+					return
+				}
+				type result struct {
+					resp *http.Response
+					err  error
+				}
+				done := make(chan result, 1)
+				go func() {
+					resp, err := app.Test(req, -1)
+					done <- result{resp, err}
+				}()
+				select {
+				case <-entered:
+				case <-time.After(5 * time.Second):
+					t.Fatal("query did not reach Core before cancel")
+				}
+				raw, _ := json.Marshal(q)
+				webDo(t, app, webRequest("POST", "/api/markets/realtime/minute-candles/cancel", string(raw), cookie), 200)
+				select {
+				case out := <-done:
+					if out.err != nil {
+						t.Fatal(out.err)
+					}
+					defer out.resp.Body.Close()
+					if out.resp.StatusCode != 499 {
+						t.Fatalf("cancelled GET status=%d want=499", out.resp.StatusCode)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("cancelled GET did not return")
+				}
+			})
+		}
+	}
+}
+
+func TestMinuteSharedCancelAndDeadlineHTTPStatus(t *testing.T) {
+	previousTTL := chartMinuteCacheTTL
+	chartMinuteCacheTTL = 20 * time.Second
+	defer func() { chartMinuteCacheTTL = previousTTL }()
+
+	for _, scenario := range []string{"cancel", "deadline"} {
+		t.Run(scenario, func(t *testing.T) {
+			app, sessions, now := webSessionFixture(t)
+			*now = time.Now().UTC()
+			if scenario == "deadline" {
+				// Use the real server timer and shorten its remaining time with
+				// the fixture clock. The wire still has the production limit.
+				*now = now.Add(-minuteLimit + 3*time.Second)
+			}
+			cookie := webLogin(t, app, "")
+			entered := make(chan chartSeriesRequest, 1)
+			release := make(chan struct{})
+			var reads atomic.Int32
+			var releaseOnce sync.Once
+			unblock := func() { releaseOnce.Do(func() { close(release) }) }
+			core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/history-cache/cancel" {
+					fmt.Fprint(w, `{"cancelled":true}`)
+					return
+				}
+				var in chartSeriesRequest
+				if r.URL.Path != "/api/history-cache" || json.NewDecoder(r.Body).Decode(&in) != nil || in.Control == nil {
+					t.Error("unexpected Core chart request")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if reads.Add(1) == 1 {
+					entered <- in
+				}
+				select {
+				case <-r.Context().Done():
+				case <-release:
+					json.NewEncoder(w).Encode(chartCacheResponse{
+						Key: in.Key, AsOf: in.AsOf, Source: "KIS", Health: "healthy", Verified: true, Bars: []chartCacheBar{},
+					})
+				}
+			}))
+			defer core.Close()
+			defer unblock()
+			d := p3cPinnedDeps(core.URL)
+			d.WebSessions = sessions
+			RegisterMarketRedis(app.Group("/api/markets/realtime"), d)
+			const path = "/api/markets/realtime/minute-candles/"
+			type result struct {
+				status int
+				err    error
+			}
+			get := func(id string) <-chan result {
+				done := make(chan result, 1)
+				go func() {
+					resp, err := app.Test(webRequest("GET", path+"005930?request_id="+id, "", cookie), -1)
+					if err != nil {
+						done <- result{err: err}
+						return
+					}
+					resp.Body.Close()
+					done <- result{status: resp.StatusCode}
+				}()
+				return done
+			}
+			wantStatus := func(done <-chan result, want int) {
+				t.Helper()
+				select {
+				case got := <-done:
+					if got.err != nil || got.status != want {
+						t.Errorf("GET status=%d want=%d err=%v", got.status, want, got.err)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("GET did not finish")
+				}
+			}
+
+			idA, idB := minuteID(), minuteID()
+			first := get(idA)
+			var in chartSeriesRequest
+			select {
+			case in = <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("GET did not reach Core")
+			}
+			second := get(idB)
+			n7WaitUsers(t, chartSeriesCacheKey(d, in, mustChartAsOf(in.AsOf)), 2)
+			if in.Control.RequestID == idA || in.Control.RequestID == idB {
+				t.Fatal("Core did not receive an independent shared producer wire")
+			}
+			if scenario == "cancel" {
+				raw, _ := json.Marshal(minuteInput{RequestID: idA})
+				webDo(t, app, webRequest("POST", path+"cancel", string(raw), cookie), 200)
+				wantStatus(first, httpStatusClientClosedRequest)
+				unblock()
+				wantStatus(second, http.StatusOK)
+			} else {
+				wantStatus(first, http.StatusBadGateway)
+				wantStatus(second, http.StatusBadGateway)
+			}
+			if got := reads.Load(); got != 1 {
+				t.Errorf("Core reads=%d want=1", got)
+			}
+		})
+	}
+}
+
 // The two mock physical pages mirror W1's LS/KIS split. Core owns the
 // idempotent revision snapshot; this test exercises the real authenticated GW
 // ingress, response decoder, consumer detach and internal KIS send barrier.
@@ -160,13 +369,15 @@ func TestMinuteFirstPageSharedLifetimeAndReplay(t *testing.T) {
 			*now = time.Now().UTC()
 			cookie := webLogin(t, app, "")
 			var mu sync.Mutex
-			var server minuteWire
+			var server, consumer minuteWire
 			var originalAsOf string
-			calls, reads, detached := 0, 0, 0
+			calls, reads := 0, 0
+			var cancelled []minuteWire
 			finished := false
-			var finishOnce sync.Once
+			var releaseOnce sync.Once
 			cleaned := make(chan struct{})
-			entered, release := make(chan struct{}, 2), make(chan struct{})
+			entered, release := make(chan struct{}, 1), make(chan struct{})
+			releasePage := func() { releaseOnce.Do(func() { close(release) }) }
 			barrier := fiber.New()
 			barrier.Get("/send", func(c *fiber.Ctx) error {
 				e, err := internalMinute(c)
@@ -193,11 +404,18 @@ func TestMinuteFirstPageSharedLifetimeAndReplay(t *testing.T) {
 			}
 			core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/history-cache/cancel" {
+					var wire minuteWire
+					if json.NewDecoder(r.Body).Decode(&wire) != nil {
+						t.Error("missing cancel wire")
+						w.WriteHeader(400)
+						return
+					}
 					mu.Lock()
-					detached++
+					cancelled = append(cancelled, wire)
+					producer := wire == server
 					mu.Unlock()
-					if lastCancel {
-						close(release)
+					if lastCancel && producer {
+						releasePage()
 						<-cleaned
 					}
 					fmt.Fprint(w, `{"cancelled":true}`)
@@ -211,19 +429,25 @@ func TestMinuteFirstPageSharedLifetimeAndReplay(t *testing.T) {
 				}
 				mu.Lock()
 				reads++
+				consumer = *in.Control
 				if calls == 0 {
 					server, originalAsOf, calls = in.DisplayAcquisition.AcquisitionControl, in.AsOf, 1
 				}
-				if server != in.DisplayAcquisition.AcquisitionControl || server == *in.Control || in.AsOf != originalAsOf {
+				if in.DisplayAcquisition.Continuation != "" {
+					server = in.DisplayAcquisition.AcquisitionControl
+				}
+				activeServer := server
+				if activeServer != in.DisplayAcquisition.AcquisitionControl || activeServer == *in.Control || in.AsOf != originalAsOf {
 					t.Error("owner or original clock changed")
 				}
 				mu.Unlock()
-				checkBarrier(server, 200)
+				checkBarrier(activeServer, 200)
 				if in.DisplayAcquisition.Continuation != "" {
 					entered <- struct{}{}
 					<-release
 					mu.Lock()
-					finishOnce.Do(func() { calls++; finished = true })
+					calls++
+					finished = true
 					if lastCancel {
 						close(cleaned)
 					}
@@ -233,7 +457,7 @@ func TestMinuteFirstPageSharedLifetimeAndReplay(t *testing.T) {
 				done, total := finished, calls
 				mu.Unlock()
 				token := strings.Repeat(in.Control.RequestID[:1], 64)
-				a := &chartAcquisition{Contract: "minute_first_page_v1", State: "partial", ID: "shared", Revision: 1, Continuation: &token, Authority: time.Now().Unix() / 60 * 60, Generation: in.DisplayAcquisition.RequestGeneration, Deadline: server.Deadline, Calls: total, Rows: json.RawMessage(fmt.Sprintf(`[{"ts":%d,"open":100,"high":100,"low":100,"close":100,"volume":1}]`, time.Now().Unix()/60*60-60))}
+				a := &chartAcquisition{Contract: "minute_first_page_v1", State: "partial", ID: "shared", Revision: 1, Continuation: &token, Authority: time.Now().Unix() / 60 * 60, Generation: in.DisplayAcquisition.RequestGeneration, Deadline: activeServer.Deadline, Calls: total, Rows: json.RawMessage(fmt.Sprintf(`[{"ts":%d,"open":100,"high":100,"low":100,"close":100,"volume":1}]`, time.Now().Unix()/60*60-60))}
 				out := chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: chartSeriesPolicies[market].provider, Bars: []chartCacheBar{}, Health: "unverified", Acquisition: a, ProviderCalls: total}
 				if done {
 					a.State, a.Revision, a.Continuation = "finished", 2, nil
@@ -245,6 +469,7 @@ func TestMinuteFirstPageSharedLifetimeAndReplay(t *testing.T) {
 				json.NewEncoder(w).Encode(out)
 			}))
 			defer core.Close()
+			defer releasePage()
 			cacheCount := func() int {
 				chartMinuteCache.Lock()
 				defer chartMinuteCache.Unlock()
@@ -260,13 +485,13 @@ func TestMinuteFirstPageSharedLifetimeAndReplay(t *testing.T) {
 			RegisterMarketRedis(app.Group("/api/markets/realtime"), d)
 			RegisterOverseasChart(app.Group("/api/markets/overseas"), d)
 			defer func() {
-				minuteAcquisitions.Lock()
-				for _, a := range minuteAcquisitions.entries {
-					if a.original.Key.Market == market {
-						a.server.cancel()
+				minuteRegistry.Lock()
+				for _, a := range minuteRegistry.acquisitions {
+					if strings.HasPrefix(a.binding, "|"+core.URL+"|") {
+						a.expire()
 					}
 				}
-				minuteAcquisitions.Unlock()
+				minuteRegistry.Unlock()
 			}()
 			q := minuteInput{RequestID: minuteID()}
 			base := "/api/markets/realtime/minute-candles/005930"
@@ -306,23 +531,13 @@ func TestMinuteFirstPageSharedLifetimeAndReplay(t *testing.T) {
 				t.Fatal("partial promoted or failed")
 			}
 			token := a["continuation"].(string)
+			mu.Lock()
+			firstWire := consumer
+			mu.Unlock()
 			cached := cacheCount()
 			if cached != 0 {
 				t.Fatal("partial cached")
 			}
-			// An attached, idle partial control cannot renew its original deadline.
-			clock := *now
-			mu.Lock()
-			beforeDeadline := reads
-			mu.Unlock()
-			*now = now.Add(21 * time.Second)
-			read(path(q, token), 410)
-			mu.Lock()
-			if reads != beforeDeadline {
-				t.Error("expired partial dispatched")
-			}
-			mu.Unlock()
-			*now = clock
 			if lastCancel {
 				result := make(chan map[string]any, 1)
 				go func() { result <- read(path(q, token), 410) }()
@@ -330,14 +545,29 @@ func TestMinuteFirstPageSharedLifetimeAndReplay(t *testing.T) {
 				raw, _ := json.Marshal(q)
 				res := webDo(t, app, webRequest("POST", "/api/markets/realtime/minute-candles/cancel", string(raw), cookie), 200)
 				res.Body.Close()
+				mu.Lock()
+				got := append([]minuteWire(nil), cancelled...)
+				activeConsumer, activeServer := consumer, server
+				mu.Unlock()
+				if len(got) != 2 || got[0] != activeConsumer || got[1] != activeServer || activeConsumer == firstWire {
+					t.Fatalf("current page cancel ACKs: got %v, want consumer %v and producer %v", got, activeConsumer, activeServer)
+				}
 				select {
 				case <-cleaned:
 				default:
 					t.Fatal("ACK before future/permit cleanup")
 				}
 				<-result
-				checkBarrier(server, 410)
+				checkBarrier(activeConsumer, 410)
+				checkBarrier(activeServer, 410)
 				read(path(q, token), 410)
+				read(path(q, ""), 410)
+				mu.Lock()
+				actualReads := reads
+				mu.Unlock()
+				if actualReads != 2 {
+					t.Fatalf("cancelled request replay reached Core: %d reads", actualReads)
+				}
 				return
 			}
 			// B attaches after the first HTTP has returned, with its own generation/token.
@@ -350,6 +580,10 @@ func TestMinuteFirstPageSharedLifetimeAndReplay(t *testing.T) {
 			}
 			params.Set("request_generation", "7")
 			read(path(q, strings.Repeat("z", 64)), 400)
+			read(path(q, token)+"&owner_id=forged", 400)
+			params.Set("request_generation", "9")
+			read(path(q, token), 400)
+			params.Set("request_generation", "7")
 			oldLimit := params.Get("limit")
 			params.Set("limit", "99")
 			read(path(q, token), 400)
@@ -362,27 +596,24 @@ func TestMinuteFirstPageSharedLifetimeAndReplay(t *testing.T) {
 			res.Body.Close()
 			read(path(q, token), 410)
 			checkBarrier(server, 200)
+			mu.Lock()
+			if reads != 2 || len(cancelled) != 1 || cancelled[0] != firstWire {
+				t.Errorf("A cancel or replay affected B: reads=%d, cancelled=%v", reads, cancelled)
+			}
+			mu.Unlock()
 			params.Set("request_generation", "8")
 			continuation := path(b, second["continuation"].(string))
-			results := make(chan map[string]any, 2)
-			for i := 0; i < 2; i++ {
-				go func() { results <- read(continuation, 200) }()
+			releasePage()
+			body := read(continuation, 200)
+			if body["chart_acquisition"].(map[string]any)["state"] != "finished" {
+				t.Fatal("continue failed")
 			}
-			<-entered
-			<-entered
-			close(release)
-			for i := 0; i < 2; i++ {
-				body := <-results
-				if body["chart_acquisition"].(map[string]any)["state"] != "finished" {
-					t.Fatal("continue failed")
-				}
-			}
-			read(continuation, 200)
+			read(continuation, 410)
 			mu.Lock()
-			total, cancels := calls, detached
+			total, actualReads := calls, reads
 			mu.Unlock()
-			if total != 2 || cancels != 1 {
-				t.Fatal("duplicate send or detach missing", total, cancels)
+			if total != 2 || actualReads != 3 {
+				t.Fatal("finished replay sent to Core", total, actualReads)
 			}
 			cached = cacheCount()
 			if cached != 1 {
@@ -409,6 +640,244 @@ func TestMinuteFirstPageSharedLifetimeAndReplay(t *testing.T) {
 			}
 			mu.Unlock()
 		})
+	}
+}
+
+func TestMinuteAcquisitionRenewsPageWiresAndPreservesOriginal(t *testing.T) {
+	app, sessions, now := webSessionFixture(t)
+	*now = time.Now().UTC()
+	cookie := webLogin(t, app, "")
+	firstStart := *now
+	authority := firstStart.Unix() / 60 * 60
+
+	barrier := fiber.New()
+	barrier.Get("/send", func(c *fiber.Ctx) error {
+		e, err := internalMinute(c)
+		if err != nil || e == nil {
+			return c.SendStatus(410)
+		}
+		return c.SendStatus(204)
+	})
+	checkWire := func(w minuteWire, status int) {
+		t.Helper()
+		q := url.Values{"request_id": {w.RequestID}, "owner_id": {w.OwnerID}, "started_at_ms": {fmt.Sprint(w.Started)}, "deadline_ms": {fmt.Sprint(w.Deadline)}}
+		webDo(t, barrier, httptest.NewRequest("GET", "/send?"+q.Encode(), nil), status).Body.Close()
+	}
+
+	var original, previous chartSeriesRequest
+	reads := 0
+	ids := map[string]bool{}
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in chartSeriesRequest
+		if json.NewDecoder(r.Body).Decode(&in) != nil || in.Control == nil || in.DisplayAcquisition == nil {
+			t.Error("missing page controls")
+			w.WriteHeader(400)
+			return
+		}
+		o := in.DisplayAcquisition
+		reads++
+		wireStart := firstStart.Add(time.Duration(reads-1) * 21 * time.Second).UnixMilli()
+		for _, wire := range []minuteWire{*in.Control, o.AcquisitionControl} {
+			if wire.Started != wireStart || wire.Deadline-wire.Started != 20_000 || ids[wire.RequestID] || wire.RequestID == "public-request" {
+				t.Errorf("page %d has an invalid or reused wire: %+v", reads, wire)
+			}
+			ids[wire.RequestID] = true
+			checkWire(wire, 204)
+		}
+		if reads == 1 {
+			original = in
+		} else {
+			checkWire(*previous.Control, 410)
+			checkWire(previous.DisplayAcquisition.AcquisitionControl, 410)
+			if in.Key != original.Key || in.From != original.From || in.To != original.To || in.AsOf != original.AsOf ||
+				in.MinBars != original.MinBars || in.Control.OwnerID != original.Control.OwnerID ||
+				o.LogicalConsumerID != original.DisplayAcquisition.LogicalConsumerID ||
+				o.Continuation != fmt.Sprintf("%064x", reads-1) {
+				t.Error("continuation changed the original request or logical consumer")
+			}
+		}
+		previous = in
+		if o.LogicalConsumerID == "" || o.LogicalConsumerID == "browser-id" || o.RequestGeneration != 7 {
+			t.Error("missing server logical identity or original generation")
+		}
+		token := fmt.Sprintf("%064x", reads)
+		a := &chartAcquisition{Contract: "minute_first_page_v1", State: "partial", ID: "fixture", Revision: reads, Continuation: &token,
+			Authority: authority, Generation: 7, Deadline: o.AcquisitionControl.Deadline, Calls: reads}
+		json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Health: "unverified",
+			Bars: []chartCacheBar{}, ProviderCalls: reads, Acquisition: a})
+	}))
+	defer core.Close()
+	defer func() {
+		minuteRegistry.Lock()
+		for _, a := range minuteRegistry.acquisitions {
+			if strings.HasPrefix(a.binding, "|"+core.URL+"|") {
+				a.expire()
+			}
+		}
+		minuteRegistry.Unlock()
+	}()
+	d := &Deps{WebSessions: sessions, RustEngine: core.URL}
+	app.Get("/minutes", controlledMinute(d, func(c *fiber.Ctx) error {
+		ctx := minuteContext(c)
+		// Every browser round trip would otherwise rebuild a newer range and as_of.
+		planned := firstStart.AddDate(0, 0, int(now.Sub(firstStart)/(21*time.Second)))
+		key := chartCacheKey{Market: "kr", Axis: "J", Symbol: "005930", Timeframe: "1m"}
+		in := planChartRequest(ctx, key, planned.AddDate(0, 0, -2), planned, planned)
+		serveChartSeriesCached(ctx, d, in, planned)
+		return nil
+	}))
+	base := "/minutes?period=1m&request_id=public-request&request_generation=7&acquisition=first_page_v1&logical_consumer_id=browser-id"
+	path := base
+	for page := 1; page <= 8; page++ {
+		prevPath := path
+		res := webDo(t, app, webRequest("GET", path, "", cookie), 200)
+		var body struct {
+			Acquisition chartAcquisition `json:"chart_acquisition"`
+		}
+		err := json.NewDecoder(res.Body).Decode(&body)
+		res.Body.Close()
+		a := body.Acquisition
+		if err != nil || a.Revision != page || a.Authority != authority || a.Continuation == nil || a.Deadline != now.UnixMilli()+20_000 {
+			t.Fatalf("page %d lost its envelope: %+v (decode error %v)", page, a, err)
+		}
+		path = base + "&continuation=" + *a.Continuation
+		if page > 1 {
+			webDo(t, app, webRequest("GET", prevPath, "", cookie), 410).Body.Close()
+		}
+		if page > 2 {
+			older := base + "&continuation=" + fmt.Sprintf("%064x", page-2)
+			webDo(t, app, webRequest("GET", older, "", cookie), 400).Body.Close()
+		}
+		if page < 8 {
+			*now = now.Add(21 * time.Second)
+			webDo(t, app, webRequest("GET", prevPath, "", cookie), 410).Body.Close()
+		}
+	}
+	*now = now.Add(40 * time.Second)
+	webDo(t, app, webRequest("GET", path, "", cookie), 410).Body.Close()
+	checkWire(*previous.Control, 410)
+	checkWire(previous.DisplayAcquisition.AcquisitionControl, 410)
+	if reads != 8 || len(ids) != 16 {
+		t.Fatalf("got %d Core requests and %d wire IDs", reads, len(ids))
+	}
+}
+
+func TestMinuteAcquisitionDuplicatePageAndProducerOverlap(t *testing.T) {
+	now := time.Now().UTC()
+	clock := now
+	s := &WebSessions{now: func() time.Time { return clock }}
+	session := &WebSession{minuteOwner: minuteID()}
+	var reads atomic.Int32
+	entered := make(chan chartSeriesRequest, 8)
+	advance := make(chan struct{}, 2)
+	releaseB := make(chan struct{}, 1)
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in chartSeriesRequest
+		if json.NewDecoder(r.Body).Decode(&in) != nil || in.Control == nil || in.DisplayAcquisition == nil {
+			t.Error("missing page request")
+			w.WriteHeader(400)
+			return
+		}
+		reads.Add(1)
+		entered <- in
+		o := in.DisplayAcquisition
+		gate := advance
+		if o.RequestGeneration == 8 {
+			gate = releaseB
+		}
+		select {
+		case <-gate:
+		case <-r.Context().Done():
+			return
+		}
+		revision := 1
+		if o.Continuation != "" {
+			revision = 2
+		}
+		token := fmt.Sprintf("%064x", int(o.RequestGeneration)*10+revision)
+		a := &chartAcquisition{Contract: "minute_first_page_v1", State: "partial", ID: "fixture", Revision: revision,
+			Authority: now.Unix() / 60 * 60, Continuation: &token, Generation: o.RequestGeneration, Deadline: o.AcquisitionControl.Deadline,
+			Calls: revision, Rows: json.RawMessage(`[{"close":101}]`)}
+		json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Health: "unverified",
+			Bars: []chartCacheBar{}, ProviderCalls: revision, Acquisition: a})
+	}))
+	defer core.Close()
+	defer func() {
+		minuteRegistry.Lock()
+		for _, a := range minuteRegistry.acquisitions {
+			if strings.HasPrefix(a.binding, "|"+core.URL+"|") {
+				a.expire()
+			}
+		}
+		minuteRegistry.Unlock()
+	}()
+	d := &Deps{RustEngine: core.URL}
+	key := chartCacheKey{Market: "kr", Axis: "J", Symbol: "005930", Timeframe: "1m"}
+	admit := func(id string, generation uint64, token string, want int) *minuteAcquisitionRequest {
+		t.Helper()
+		o := &minuteAcquisitionRequest{scope: "/minutes?period=1m", RequestGeneration: generation, Continuation: token}
+		_, status, err := acquisitionMinute(s, session, minuteInput{RequestID: id}, o)
+		if (err != nil) != (want != 0) || status != want {
+			t.Fatalf("admission for %s: status=%d, error=%v, want %d", id, status, err, want)
+		}
+		return o
+	}
+	read := func(o *minuteAcquisitionRequest) <-chan chartCacheResponse {
+		result := make(chan chartCacheResponse, 1)
+		go func() {
+			in := planChartRequest(o.page.ctx, key, now, now, now)
+			out, _ := serveMinuteAcquisition(o.page.ctx, d, in, now, o)
+			result <- out
+		}()
+		return result
+	}
+	verify := func(result <-chan chartCacheResponse, generation uint64, revision int, deadline int64) *chartAcquisition {
+		t.Helper()
+		out := <-result
+		a := out.Acquisition
+		if a == nil || a.Generation != generation || a.Revision != revision || a.Deadline != deadline || a.Continuation == nil ||
+			*a.Continuation != fmt.Sprintf("%064x", int(generation)*10+revision) || string(a.Rows) != `[{"close":101}]` {
+			t.Fatalf("consumer %d page %d: status %d, envelope %+v", generation, revision, out.HTTPStatus, a)
+		}
+		return a
+	}
+	aID, bID := minuteID(), minuteID()
+	first := read(admit(aID, 7, "", 0))
+	firstDTO := <-entered
+	firstDuplicate := read(admit(aID, 7, "", 0))
+	advance <- struct{}{}
+	oldWire := firstDTO.DisplayAcquisition.AcquisitionControl
+	token := *verify(first, 7, 1, oldWire.Deadline).Continuation
+	verify(firstDuplicate, 7, 1, oldWire.Deadline)
+	admit(aID, 7, "", 410)
+
+	b := read(admit(bID, 8, "", 0))
+	if dto := <-entered; dto.DisplayAcquisition.AcquisitionControl != oldWire {
+		t.Fatal("B did not use the previous page producer")
+	}
+	minuteRegistry.Lock()
+	oldServer := minuteRegistry.entries[minuteKey(oldWire)]
+	minuteRegistry.Unlock()
+	clock = clock.Add(time.Second)
+	second := read(admit(aID, 7, token, 0))
+	newWire := (<-entered).DisplayAcquisition.AcquisitionControl
+	secondDuplicate := read(admit(aID, 7, token, 0))
+	if oldServer == nil || oldServer.ctx.Err() != nil || oldWire.Deadline >= newWire.Deadline || oldWire.RequestID == newWire.RequestID {
+		t.Fatal("advancing A closed B's previous page or reused its producer")
+	}
+	advance <- struct{}{}
+	page := verify(second, 7, 2, newWire.Deadline)
+	page.Rows[0] = 'X'
+	*page.Continuation = "modified copy"
+	verify(secondDuplicate, 7, 2, newWire.Deadline)
+	admit(aID, 7, token, 410)
+	if reads.Load() != 3 || oldServer.ctx.Err() != nil {
+		t.Fatalf("duplicate reached Core or interfered with B: %d reads", reads.Load())
+	}
+	releaseB <- struct{}{}
+	verify(b, 8, 1, oldWire.Deadline)
+	if oldServer.ctx.Err() == nil {
+		t.Fatal("previous page producer retained after its last read")
 	}
 }
 

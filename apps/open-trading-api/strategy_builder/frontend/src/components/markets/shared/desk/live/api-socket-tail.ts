@@ -13,7 +13,7 @@ export function socketTail(chart: OverseasDeskChart, symbol: string, timeframe: 
       !Number.isFinite(sample.price) || sample.price <= 0 ||
       chart.authority.state !== "open" || sample.priceBasis !== "raw") return null;
 
-  const native = minutes === 120 || minutes === 240;
+  const native = minutes > 1;
   const span = minutes * 60;
   let bucket: number;
   let generation: number;
@@ -29,7 +29,7 @@ export function socketTail(chart: OverseasDeskChart, symbol: string, timeframe: 
     generation = observation.request_generation;
   } else {
     const observation = chart.apiObservation;
-    if (!observation || 60 % minutes !== 0 || ts < observation.api_authority_before) return null;
+    if (!observation || ts < observation.api_authority_before) return null;
     bucket = Math.floor(ts / span) * span;
     generation = observation.request_generation;
   }
@@ -39,13 +39,9 @@ export function socketTail(chart: OverseasDeskChart, symbol: string, timeframe: 
   // generation discards held values, including frames buffered before repair.
   const socketHeld = held?.origin === "socket_partial" && held.socketGeneration === generation ? held : null;
   if (socketHeld && socketHeld.time > bucket) return null;
-  const previous = socketHeld?.time === bucket ? socketHeld : null;
+  const seed = socketHeld?.time === bucket ? socketHeld : null;
   const fingerprint = `${ts}:${sample.price}:${sample.tradeVolume ?? 0}:${sample.accVolume ?? ""}`;
-  if (previous?.socketLastEvent === fingerprint || (previous?.socketLastTradeTs != null && ts < previous.socketLastTradeTs)) return null;
-  // An N bar may contain API minutes before the authority boundary. Its
-  // official base excludes later receipt minutes (toDeskCandles). A 1m bar
-  // has no earlier minute in its bucket and remains socket-only.
-  const seed = previous ?? (!native && minutes > 1 && base?.time === bucket ? base : null);
+  if (seed?.socketLastEvent === fingerprint || (seed?.socketLastTradeTs != null && ts < seed.socketLastTradeTs)) return null;
   const volume = Math.max(0, sample.tradeVolume ?? 0);
   return {
     time: bucket, open: seed?.open ?? sample.price,

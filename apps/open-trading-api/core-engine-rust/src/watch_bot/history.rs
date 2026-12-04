@@ -109,6 +109,63 @@ pub(super) fn coordinate(
     })
 }
 
+pub(super) fn job_protection_keys(state: &EngineState, config: &WatchBotJobConfig) -> Vec<Key> {
+    let Some(session) = config.market_session.as_deref() else { return vec![] };
+    let base = normalize_signal_timeframe(&config.signal_timeframe);
+    let mut refs = vec![model::RuntimeSeriesRef::new("self", &base)];
+    let benchmarks = match super::resolve_job_runtime(state, config) {
+        Ok(super::ResolvedJobRuntime::Graph(plan)) => {
+            refs.extend(model::collect_indicator_series_refs(&plan, &base));
+            model::collect_runtime_benchmark_requests(&plan, &base)
+        }
+        Ok(super::ResolvedJobRuntime::Legacy { .. }) => vec![],
+        Err(error) => {
+            tracing::warn!(job_id = %config.id, %error, "chart cache job strategy coordinates unavailable");
+            vec![]
+        }
+    };
+    if refs.iter().any(|r| r.target == "self" && minute_ncnt(&r.timeframe).is_some()) {
+        // The repair reader still consumes its own 1m selected-session key.
+        refs.push(model::RuntimeSeriesRef::new("self", "1m"));
+    }
+    let mut keys = Vec::new();
+    let mut add = |symbol: &str, target: &str, timeframe: &str| {
+        match coordinate(&state.data_root, symbol, target, timeframe, session) {
+            Ok(key) if !keys.contains(&key) => keys.push(key),
+            Ok(_) => {}
+            Err(error) => tracing::warn!(job_id = %config.id, %symbol, %target, %timeframe, %error,
+                "chart cache job coordinate unavailable"),
+        }
+    };
+    for stock in &config.stocks {
+        for r in &refs {
+            add(&stock.code, &r.target, &r.timeframe);
+        }
+        if !benchmarks.is_empty() {
+            match series::benchmark_market_for_symbol(&state.data_root, &stock.code) {
+                Ok(market) => for request in &benchmarks {
+                    if let Ok(target) = model::resolve_runtime_benchmark_target(&request.requested_target, market) {
+                        add(&stock.code, &target, &request.timeframe);
+                    }
+                },
+                Err(error) => tracing::warn!(job_id = %config.id, symbol = %stock.code, %error,
+                    "chart cache job benchmark coordinate unavailable"),
+            }
+        }
+    }
+    keys
+}
+
+pub(super) fn sync_job_protection(data_root: &str, job_id: &str, keys: &[Key]) {
+    if let Err(error) = crate::history_cache::set_job_owner(data_root, &format!("job:{job_id}"), keys) {
+        tracing::warn!(%job_id, %error, "chart cache job protection update failed");
+    }
+}
+
+pub(super) fn release_job_protection(data_root: &str, job_id: &str) {
+    sync_job_protection(data_root, job_id, &[]);
+}
+
 /// Project replay copies onto the same non-calendar end times as history bars.
 /// Stored labels and OHLCV remain intact; final period values never appear early.
 pub(crate) fn preview_visibility(
@@ -918,26 +975,23 @@ pub(crate) fn observed_history_rows(
 
 pub(super) fn merge_observed_minutes(
     store: Vec<Candle>, clocks: &mut RowClocks, minutes: &[Candle], timeframe: &str,
-    feed: &series::CheckedCandleBatchSeries,
-) -> Vec<Candle> {
+    feed: &series::CheckedCandleBatchSeries, session: &str, now: i64,
+) -> Result<Vec<Candle>, String> {
+    let session = crate::candle_expectations::MarketSession::parse(session).map_err(|err| err.to_string())?;
     let feed_clocks: RowClocks = feed.writer_receipts.iter().filter_map(|row| {
         let observed = chrono::DateTime::parse_from_rfc3339(row.observed_at.as_deref()?).ok()?;
         Some((row.ts, observed.timestamp_millis()))
     }).collect();
     let interval = minute_ncnt(timeframe).expect("minute feed uses a minute timeframe");
-    let mut buckets = std::collections::BTreeMap::<i64, Option<i64>>::new();
-    for bar in minutes {
-        let ts = crate::candle_time::minute_bucket_start(bar.ts, interval);
-        let observed = feed_clocks.get(&bar.ts).copied();
-        buckets.entry(ts).and_modify(|at| {
-            *at = at.zip(observed).map(|(a, b)| a.max(b));
-        }).or_insert(observed);
-    }
-    for (ts, at) in buckets {
+    Ok(crate::merge_store_and_live_minute(store, minutes, interval, session, now, |ts, rows| {
         clocks.remove(&ts);
-        if let Some(at) = at { clocks.insert(ts, at); }
-    }
-    crate::merge_store_and_live_minute(store, minutes, timeframe)
+        let at = rows.iter().try_fold(i64::MIN, |latest, bar| {
+            feed_clocks.get(&bar.ts).map(|at| latest.max(*at))
+        });
+        if let Some(at) = at {
+            clocks.insert(ts, at);
+        }
+    }))
 }
 
 fn primary_condition(node: &model::RuntimeGraphNode, timeframe: &str) -> bool {
@@ -1072,7 +1126,8 @@ pub(crate) async fn context(
                 &series_ref.timeframe,
                 now.timestamp(),
             )?;
-            candles = merge_observed_minutes(candles, &mut clocks, &checked, &series_ref.timeframe, &feed);
+            candles = merge_observed_minutes(candles, &mut clocks, &checked,
+                &series_ref.timeframe, &feed, session, now.timestamp())?;
             if !forming {
                 candles = series::retain_settled_auxiliary_minutes(
                     candles,
@@ -1137,3 +1192,75 @@ pub(crate) async fn context(
 #[cfg(test)]
 #[path = "history_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod wb_base_tests {
+    use super::*;
+
+    #[test]
+    fn wb_base_preserves_closed_native_values_and_receipts() {
+        let instant = |s: &str| s.parse::<chrono::DateTime<chrono::Utc>>().unwrap();
+        let closed_ts = instant("2026-01-15T13:00:00Z").timestamp(); // 08:00 EST
+        let forming_ts = closed_ts + 120 * 60;
+        let stored_at = instant("2026-01-15T15:00:01Z").timestamp_millis();
+        let feed_at = instant("2026-01-15T15:01:01Z");
+        let closed = Candle::new(closed_ts, 147., 154., 145., 150., 500.);
+        let minutes = vec![
+            Candle::new(closed_ts + 60 * 60, 149., 150., 148., 149., 10.),
+            Candle::new(forming_ts, 148., 150., 147., 149., 10.),
+            Candle::new(forming_ts + 60, 149., 152., 148., 151., 12.),
+        ];
+        let feed = series::CheckedCandleBatchSeries {
+            bars: minutes.clone(),
+            source: None,
+            session: Some("regular".into()),
+            capture_coverage: None,
+            finality: None,
+            observed_at: None,
+            newest_ts: None,
+            writer_failure_windows: vec![],
+            writer_receipts: minutes.iter().map(|bar| series::WriterReceiptBarState {
+                ts: bar.ts,
+                owner_id: None,
+                flush_seq: None,
+                origin: None,
+                sink: crate::n16_writer_receipt_adapter::EvidenceSink {
+                    provider: "fixture".into(),
+                    market: "us".into(),
+                    listing_exchange: "NAS".into(),
+                    symbol: "AAPL".into(),
+                    feed_axis: "regular".into(),
+                    tr: String::new(),
+                    channel: "trade".into(),
+                },
+                state: None,
+                source: None,
+                session: Some("regular".into()),
+                capture_coverage: None,
+                finality: None,
+                observed_at: Some(feed_at.to_rfc3339()),
+                collection_generation: None,
+            }).collect(),
+        };
+        let mut clocks = [(closed_ts, stored_at)].into();
+        let first = merge_observed_minutes(vec![closed], &mut clocks, &minutes, "120m",
+            &feed, "regular", feed_at.timestamp()).unwrap();
+        assert_eq!(first, vec![closed, Candle::new(forming_ts, 148., 152., 147., 151., 22.)]);
+        assert_eq!(clocks, [(closed_ts, stored_at), (forming_ts, feed_at.timestamp_millis())].into());
+
+        let next_close = forming_ts + 120 * 60;
+        let confirmed = Candle::new(forming_ts, 150., 155., 145., 153., 900.);
+        let confirmed_at = (next_close + 1) * 1000;
+        let mut clocks = [(closed_ts, stored_at), (forming_ts, confirmed_at)].into();
+        let settled = merge_observed_minutes(vec![closed, confirmed], &mut clocks, &minutes,
+            "120m", &feed, "regular", next_close + 1).unwrap();
+        assert_eq!(settled, vec![closed, confirmed]);
+        assert_eq!(clocks, [(closed_ts, stored_at), (forming_ts, confirmed_at)].into());
+
+        let mut clocks = [(closed_ts, stored_at)].into();
+        let pending = merge_observed_minutes(vec![closed], &mut clocks, &minutes, "120m",
+            &feed, "regular", next_close).unwrap();
+        assert_eq!(pending, vec![closed]);
+        assert_eq!(clocks, [(closed_ts, stored_at)].into());
+    }
+}

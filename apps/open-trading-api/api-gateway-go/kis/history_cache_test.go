@@ -1,10 +1,11 @@
 package kis
 
 import (
-	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
-	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
 	"testing"
 	"time"
+
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
+	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
 )
 
 func TestHistoryCacheKeepsProdReservedShareAndReadOnlyTuples(t *testing.T) {
@@ -27,18 +28,28 @@ func TestHistoryCacheKeepsProdReservedShareAndReadOnlyTuples(t *testing.T) {
 	}
 }
 
-func TestHistoryIndexFiveMinuteAdmissionKeepsExactTuple(t *testing.T) {
-	q := map[string]string{"FID_COND_MRKT_DIV_CODE": "U", "FID_INPUT_HOUR_1": "300", "FID_ETC_CLS_CODE": "1", "FID_PW_DATA_INCU_YN": "Y"}
-	if !historyCollectionPeriod("FHKUP03500200", q) {
-		t.Fatal("native 5m index must use the existing collection budget")
+func TestHistoryIndexMinuteAdmissionKeepsExactTuple(t *testing.T) {
+	q := map[string]string{"FID_COND_MRKT_DIV_CODE": "U", "FID_ETC_CLS_CODE": "1", "FID_PW_DATA_INCU_YN": "Y"}
+	for _, seconds := range []string{"60", "300", "600", "3600"} {
+		q["FID_INPUT_HOUR_1"] = seconds
+		if !historyCollectionPeriod("FHKUP03500200", q) {
+			t.Errorf("confirmed interval %s did not enter the collection budget", seconds)
+		}
 	}
-	q["FID_INPUT_HOUR_1"] = "301"
-	if historyCollectionPeriod("FHKUP03500200", q) {
-		t.Fatal("arbitrary intervals must remain blocked")
+	for _, seconds := range []string{"180", "301", "900", "1800", "7200", "14400"} {
+		q["FID_INPUT_HOUR_1"] = seconds
+		if historyCollectionPeriod("FHKUP03500200", q) {
+			t.Errorf("unconfirmed interval %s entered the collection budget", seconds)
+		}
 	}
 	q["FID_INPUT_HOUR_1"] = "300"
 	q["FID_ETC_CLS_CODE"] = "0"
 	if historyCollectionPeriod("FHKUP03500200", q) {
 		t.Fatal("after-hours tuple must remain blocked")
+	}
+	q["FID_ETC_CLS_CODE"] = "1"
+	q["FID_PW_DATA_INCU_YN"] = "N"
+	if historyCollectionPeriod("FHKUP03500200", q) {
+		t.Fatal("prior-data flag N must remain blocked")
 	}
 }

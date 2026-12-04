@@ -21,6 +21,13 @@ const historyPageDeadlineHeader = "X-MTD-History-Page-Deadline-Ms"
 
 var historyPageExpired = errors.New("history_page_expired")
 
+var historyIndexMinuteIntervals = map[string]string{
+	"1m":  "60",
+	"5m":  "300",
+	"10m": "600",
+	"60m": "3600",
+}
+
 // Core consumes the code, not the display message rewritten by the public
 // error middleware. Keep the exact page binding even when no broker send ran.
 func historyPageExpiry(c *fiber.Ctx, deadline string) error {
@@ -67,13 +74,15 @@ func privateHistoryCacheKIS(d *Deps) fiber.Handler {
 		from, to, at, adjusted := c.Query("from"), c.Query("to"), c.Query("time", "235959"), c.Query("adjusted")
 		// KIS official inquire_index_price: 0001 KOSPI, 1001 KOSDAQ, 2001 KOSPI200.
 		index := symbol == "0001" || symbol == "1001" || symbol == "2001"
-		// UI-059: the index workbench needs native 5m rows; 102 source 1m
-		// rows cannot cover a full session. Other consumers retain their source.
-		nativeIndexMinutes := index && period == "5m"
-		minute := period == "1m" || nativeIndexMinutes
+		indexMinuteInterval := ""
+		if index {
+			indexMinuteInterval = historyIndexMinuteIntervals[period]
+		}
+		minute := period == "1m" || indexMinuteInterval != ""
 		if (!index && !domesticShortCode.MatchString(symbol)) || (axis != "J" && axis != "NX" && axis != "UN") ||
 			(index && axis != "J") || !validYYYYMMDD(from) || !validYYYYMMDD(to) || from > to ||
-			(adjusted != "true" && adjusted != "false") || (!index && period == "1m" && adjusted != "false") || (!nativeIndexMinutes && period != "1m" && period != "D" && period != "W" && period != "M" && period != "Y") {
+			(adjusted != "true" && adjusted != "false") || (!index && period == "1m" && adjusted != "false") ||
+			(!minute && period != "D" && period != "W" && period != "M" && period != "Y") {
 			return errJSON(c, fiber.StatusBadRequest, "invalid history-cache coordinate")
 		}
 		start, _ := time.Parse("20060102", from)
@@ -98,10 +107,7 @@ func privateHistoryCacheKIS(d *Deps) fiber.Handler {
 			if minute {
 				path, tr = historyIndexMinutePath, "FHKUP03500200"
 				q = map[string]string{"FID_COND_MRKT_DIV_CODE": "U", "FID_INPUT_ISCD": symbol,
-					"FID_INPUT_HOUR_1": "60", "FID_ETC_CLS_CODE": "1", "FID_PW_DATA_INCU_YN": "Y"}
-				if nativeIndexMinutes {
-					q["FID_INPUT_HOUR_1"] = "300"
-				}
+					"FID_INPUT_HOUR_1": indexMinuteInterval, "FID_ETC_CLS_CODE": "1", "FID_PW_DATA_INCU_YN": "Y"}
 			}
 		} else if period == "1m" {
 			path, tr = domesticMinuteChartPath, domesticMinuteChartTR

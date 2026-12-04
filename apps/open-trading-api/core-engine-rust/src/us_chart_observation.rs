@@ -1,6 +1,6 @@
 //! UC-2 API observations, never completeness evidence or a persistence source.
-//! The API owns closed minutes before the FIRST request-minute; later minutes
-//! belong exclusively to the socket. No browser-local calendar participates.
+//! API observations stop at the first request's ET bucket. Direct N-minute
+//! socket ownership starts after both that bucket and every received API row.
 use crate::{
     ls_overseas_chart::{expected_minute_bucket, next_et_minute_bucket},
     ls_rest::OverseasChartFetch,
@@ -36,11 +36,22 @@ pub(crate) struct Completion {
     pub verified_no_trade_count: u64,
 }
 pub(crate) fn completion(
-    _symbol: &str,
+    symbol: &str,
     w: &DeskSessionWindow,
     f: &OverseasChartFetch,
 ) -> Completion {
-    let boundary = f.first_page_requested_at.unwrap_or(0).div_euclid(60) * 60;
+    completion_for_period(symbol, 1, w, f)
+}
+
+pub(crate) fn completion_for_period(
+    _symbol: &str,
+    minutes: u32,
+    w: &DeskSessionWindow,
+    f: &OverseasChartFetch,
+) -> Completion {
+    let boundary = f
+        .first_page_requested_at
+        .map_or(0, |t| expected_minute_bucket(t, minutes));
     let end = w.end_ts.min(boundary).max(w.session_start_ts);
     let rows: Vec<_> = f
         .candles
@@ -48,7 +59,11 @@ pub(crate) fn completion(
         .filter(|r| r.ts >= w.session_start_ts && r.ts < end)
         .collect();
     let reached_start = f.candles.iter().map(|r| r.ts).min();
-    let reached_end = f.candles.iter().map(|r| r.ts + 60).max();
+    let reached_end = f
+        .candles
+        .iter()
+        .map(|r| next_et_minute_bucket(r.ts, minutes))
+        .max();
     let start_date = chrono::DateTime::from_timestamp(w.session_start_ts, 0)
         .map(|t| {
             t.with_timezone(&chrono_tz::America::New_York)
@@ -94,15 +109,25 @@ pub(crate) fn completion(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn minute_metadata(
     symbol: &str,
     windows: &[DeskSessionWindow],
     f: &OverseasChartFetch,
 ) -> serde_json::Value {
+    minute_metadata_for_period(symbol, 1, windows, f)
+}
+
+pub(crate) fn minute_metadata_for_period(
+    symbol: &str,
+    minutes: u32,
+    windows: &[DeskSessionWindow],
+    f: &OverseasChartFetch,
+) -> serde_json::Value {
     serde_json::json!({"ticker_identity":crate::us_ticker_identity::annotation(symbol),"contract":"uc2_api_observation_v1", "request_generation": f.request_generation,
-        "api_authority_before": f.first_page_requested_at.map(|t| t.div_euclid(60)*60),
+        "api_authority_before": f.first_page_requested_at.map(|t| expected_minute_bucket(t, minutes)),
         "provider_as_of":null,"provider_as_of_reason":"provider_asof_unknown", "completed_at":f.completed_at,
-        "sessions":windows.iter().map(|w| completion(symbol,w,f)).collect::<Vec<_>>()})
+        "sessions":windows.iter().map(|w| completion_for_period(symbol, minutes, w, f)).collect::<Vec<_>>()})
 }
 
 /// A provider-native bucket has no intrabar as-of. The socket can own only
@@ -111,7 +136,7 @@ pub(crate) fn native_bucket_metadata(
     minutes: u32,
     f: &OverseasChartFetch,
 ) -> Option<serde_json::Value> {
-    if !matches!(minutes, 120 | 240) || f.parse_errors > 0 || f.request_generation == 0 {
+    if minutes <= 1 || f.parse_errors > 0 || f.request_generation == 0 {
         return None;
     }
     let in_progress_bucket_start = expected_minute_bucket(f.first_page_requested_at?, minutes);
@@ -209,9 +234,45 @@ mod tests {
     }
 
     #[test]
+    fn direct_minute_metadata_uses_the_requested_et_period() {
+        let (mut window, mut fetch) = fixture();
+        let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().timestamp();
+        window.trading_date = "2026-11-12".into();
+        window.session = "regular".into();
+        window.session_start_ts = at("2026-11-12T14:30:00Z");
+        window.end_ts = at("2026-11-12T21:00:00Z");
+        fetch.candles[0].ts = at("2026-11-12T15:00:00Z");
+        fetch.requested_start_date = "20261112".into();
+        fetch.first_page_requested_at = Some(at("2026-11-12T16:17:05Z"));
+        fetch.completed_at = Some(at("2026-11-12T16:17:15Z"));
+        let windows = std::slice::from_ref(&window);
+        for (minutes, boundary, reached_end, socket_from) in [
+            (5, "16:15:00", "15:05:00", "16:20:00"),
+            (60, "16:00:00", "16:00:00", "17:00:00"),
+        ] {
+            let on_day = |time| at(&format!("2026-11-12T{time}Z"));
+            let api = minute_metadata_for_period("AAPL", minutes, windows, &fetch);
+            assert_eq!(api["api_authority_before"], on_day(boundary));
+            assert_eq!(api["sessions"][0]["api_authority_before"], on_day(boundary));
+            assert_eq!(api["sessions"][0]["reached_end"], on_day(reached_end));
+            assert_eq!(api["sessions"][0]["complete"], true);
+
+            let native = native_bucket_metadata(minutes, &fetch).unwrap();
+            assert_eq!(native["in_progress_bucket_start"], on_day(boundary));
+            assert_eq!(native["socket_authority_from"], on_day(socket_from));
+
+            let damaged = OverseasChartFetch { parse_errors: 2, ..fetch.clone() };
+            let api = minute_metadata_for_period("AAPL", minutes, windows, &damaged);
+            assert_eq!(api["sessions"][0]["complete"], false);
+            assert_eq!(api["sessions"][0]["reason"], "parsing_failed");
+            assert!(native_bucket_metadata(minutes, &damaged).is_none());
+        }
+    }
+
+    #[test]
     fn native_bucket_metadata_requires_valid_acquisition() {
         let (_, fetch) = fixture();
-        for minutes in [1, 5, 60] {
+        for minutes in [0, 1] {
             assert!(native_bucket_metadata(minutes, &fetch).is_none());
         }
         for invalid in [

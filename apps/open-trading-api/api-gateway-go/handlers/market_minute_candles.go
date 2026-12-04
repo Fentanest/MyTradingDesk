@@ -4,6 +4,7 @@ package handlers
 import (
 	"context"
 	"log"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -137,18 +138,9 @@ func fetchStoreMinuteCandles(d *Deps, code, venue, period string, limit int, fro
 	return fetchStoreMinuteCandlesContext(context.Background(), d, code, venue, period, limit, from, to)
 }
 func fetchStoreMinuteCandlesContext(ctx context.Context, d *Deps, code, venue, period string, limit int, from, to string) ([]minuteOutCandle, string, engineSeriesFacts) {
-	sourcePeriod := period
-	switch period {
-	case "1m", "3m", "5m", "15m", "30m", "60m":
-	default:
-		sourcePeriod = "1m"
-	}
 	now := lastKnownNow(d)
-	r, err := fetchChartCacheContext(ctx, d, code, venue, sourcePeriod, from, to, false, now)
+	r, err := fetchChartCacheContext(ctx, d, code, venue, period, from, to, false, now)
 	out := chartCacheMinutes(r)
-	if sourcePeriod != period {
-		out = aggregateMinuteOutBars(out, parsePeriodMinutes(period))
-	}
 
 	if limit > 0 && len(out) > limit {
 		out = out[len(out)-limit:]
@@ -156,7 +148,7 @@ func fetchStoreMinuteCandlesContext(ctx context.Context, d *Deps, code, venue, p
 	facts := chartCacheFacts(r)
 	// Provider input only. Both markets project through minuteDisplayArrays in
 	// the shared UI; official rows, storage and cache health stay untouched.
-	if err == "" && r.Verified && sourcePeriod == period && len(r.MinuteDisplay) > 0 && string(r.MinuteDisplay) != "null" {
+	if err == "" && r.Verified && len(r.MinuteDisplay) > 0 && string(r.MinuteDisplay) != "null" {
 		facts.MinuteDisplay = r.MinuteDisplay
 		facts.TodayContext = chartSourceTodayContext(d, r, now, err)
 	}
@@ -174,29 +166,25 @@ func fetchStoreMinuteCandlesContext(ctx context.Context, d *Deps, code, venue, p
 // 유일한 정보라서(조기폐장은 시각만 보고 모른다) 저장돼 있고, 읽는 쪽은 한 줄로
 // 규칙 12("다른 세션 봉이 섞이면 안 된다")를 강제할 수 있다.
 //
-// 라벨이 없는 봉(`s == ""`)은 **버린다**. 세션 라벨을 싣기 전에 적재된 봉이라
-// 어느 세션인지 알 수 없고, 모르는 것을 요청 세션인 척 섞느니 비는 게 맞다.
-// 몇 개를 버렸는지 돌려줘서 호출부가 "왜 비었는지"를 사용자에게 그대로 옮긴다.
+// 명시 세션에서는 라벨이 없는 봉을 제외한다. 시간순에서는 주간거래 라벨과
+// ET 주간거래 창을 제외해 라벨 도입 전에 받은 봉에도 같은 경계를 적용한다.
 func filterFeedBarsBySession(bars []marketdata.MinuteBar, session string) (kept []marketdata.MinuteBar, unlabeled int) {
-	if session == "" {
-		return bars, 0
-	}
 	kept = make([]marketdata.MinuteBar, 0, len(bars))
 	for _, b := range bars {
-		if b.Session == "" {
+		if session == "" {
+			if b.Session != string(ussession.Daytime) && !isUSDaytimeMinute(time.Unix(b.Ts, 0)) {
+				kept = append(kept, b)
+			}
+		} else if b.Session == "" {
 			unlabeled++
-			continue
-		}
-		if b.Session == session {
+		} else if b.Session == session {
 			kept = append(kept, b)
 		}
 	}
 	return kept, unlabeled
 }
 
-// aggregateFeedBars: 피드 1분봉을 요청 주기로 집계(ts는 진짜 UTC epoch — N*60 경계로 floor).
-// 2026-07-30 정규화 이전 주석은 "KST 분-UTC epoch"였다. 경계 floor 자체는
-// 오프셋과 무관하게 동작하므로 로직 변경은 없다.
+// Keep the live overlay on the same ET grid as the native LS history.
 func aggregateFeedBars(bars []marketdata.MinuteBar, periodMin int) []minuteOutCandle {
 	base := make([]minuteOutCandle, 0, len(bars))
 	for _, b := range bars {
@@ -206,11 +194,14 @@ func aggregateFeedBars(bars []marketdata.MinuteBar, periodMin int) []minuteOutCa
 			OwnerID: b.OwnerID, FlushSeq: b.FlushSeq, Origin: b.Origin,
 		})
 	}
-	return aggregateMinuteOutBars(base, periodMin)
+	return aggregateMinuteOutBarsInZone(base, periodMin, ussession.Location())
 }
 
-// aggregateMinuteOutBars: 로컬 CSV와 피드가 같은 OHLCV 집계기를 쓰게 한다.
 func aggregateMinuteOutBars(bars []minuteOutCandle, periodMin int) []minuteOutCandle {
+	return aggregateMinuteOutBarsInZone(bars, periodMin, time.UTC)
+}
+
+func aggregateMinuteOutBarsInZone(bars []minuteOutCandle, periodMin int, zone *time.Location) []minuteOutCandle {
 	if periodMin <= 1 {
 		return bars
 	}
@@ -219,6 +210,11 @@ func aggregateMinuteOutBars(bars []minuteOutCandle, periodMin int) []minuteOutCa
 	order := make([]int64, 0, len(bars))
 	for _, b := range bars {
 		bk := b.Ts - (b.Ts % step)
+		if zone != time.UTC {
+			local := time.Unix(b.Ts, 0).In(zone)
+			minute := local.Hour()*60 + local.Minute()
+			bk = b.Ts - int64(minute%periodMin*60+local.Second())
+		}
 		if cur, ok := byBucket[bk]; ok {
 			if b.H > cur.H {
 				cur.H = b.H
@@ -382,16 +378,15 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 		return errJSON(c, fiber.StatusBadRequest, "미국 주식 분봉 조회 날짜를 확인해 주세요. 예: 2026-10-25")
 	}
 
-	// 세션 미지정이면 전 세션을 그대로 준다(종전 동작과 같은 관용).
+	// 세션 미지정과 all은 주간거래를 제외한 시간순 요청이다.
 	session := ""
 	if code, ok := ussession.Parse(c.Query("session", "")); ok && code != ussession.Closed {
 		session = string(code)
 	}
 
-	store1m, storeNote, storeAvailable := readUSCacheMinuteCandlesContext(
-		minuteContext(c), d, symbol, c.Query("exchange"), session, from, to, c.Query("days"), lastKnownNow(d),
+	storeBars, storeNote, storeAvailable := readUSCacheMinuteCandlesContext(
+		minuteContext(c), d, symbol, c.Query("exchange"), periodTok, session, from, to, c.Query("days"), lastKnownNow(d),
 	)
-	storeBars := aggregateMinuteOutBars(store1m, periodMin)
 
 	feedBars := []minuteOutCandle{}
 	feedNote := ""
@@ -409,6 +404,12 @@ func usMinuteCandles(d *Deps, c *fiber.Ctx) error {
 		kept, dropped := filterFeedBarsBySession(bars[symbol], session)
 		unlabeled = dropped
 		feedBars = aggregateFeedBars(kept, periodMin)
+		if session == "" {
+			feedBars = slices.DeleteFunc(feedBars, func(bar minuteOutCandle) bool {
+				at := time.Unix(bar.Ts, 0)
+				return isUSDaytimeMinute(at) || isUSDaytimeMinute(at.Add(time.Duration(periodMin)*time.Minute-time.Second))
+			})
+		}
 		feedServed = true
 		if len(feedBars) == 0 {
 			switch {

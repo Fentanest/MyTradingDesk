@@ -135,6 +135,9 @@ func fetchChartCacheUncached(ctx context.Context, d *Deps, code, venue, period, 
 		if time.Since(started) >= time.Second {
 			log.Printf("chart timing symbol=%s axis=%s period=%s as_of=%s total_ms=%d core_ms=%d provider_calls=%d health=%s", code, chartAxis(venue), period, now.UTC().Format(time.RFC3339Nano), time.Since(started).Milliseconds(), coreElapsed.Milliseconds(), out.ProviderCalls, out.Health)
 		}
+		if isClientCancelFailure(failure) {
+			return
+		}
 		if failure != "" {
 			log.Printf("chart lookup failed symbol=%s axis=%s period=%s reason=%q", code, chartAxis(venue), period, failure)
 			failure = "조회 실패"

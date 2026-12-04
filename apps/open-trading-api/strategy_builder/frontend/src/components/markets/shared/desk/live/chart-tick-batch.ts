@@ -28,12 +28,12 @@ function foldTick(frames: DeskLiveQuoteFrame[], timeframe: string, requestGenera
   };
 }
 
-/** D, 1m and native ET socket tails need each trade's timestamp and identity. */
+/** Direct minute and daily socket tails need each trade's timestamp and identity. */
 export function chartTicksForBatch(
   frames: DeskLiveQuoteFrame[], timeframe: string, requestGeneration: string | null,
   individualTrades: boolean,
 ): DeskLiveTick[] {
-  if (individualTrades && (timeframe === "1m" || timeframe === "120m" || timeframe === "240m" || timeframe === "D")) {
+  if (individualTrades && (timeframe === "D" || /^\d+m$/.test(timeframe))) {
     return frames.flatMap(frame => {
       const tick = foldTick([frame], timeframe, requestGeneration);
       return tick ? [tick] : [];

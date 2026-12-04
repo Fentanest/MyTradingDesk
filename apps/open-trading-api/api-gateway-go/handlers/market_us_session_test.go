@@ -56,7 +56,7 @@ func TestOverseasTrendSessionCoversKoreanMondayDaytime(t *testing.T) {
 	}
 }
 
-func TestP3K2USMinuteCacheKeepsSessionAndAbsoluteTimeWithoutStore(t *testing.T) {
+func TestUSMinuteCacheKeepsSessionAndAbsoluteTimeWithoutStore(t *testing.T) {
 	var storeCalls, calls atomic.Int32
 	ts := atET(2026, 8, 7, 9, 30).Unix()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -74,13 +74,13 @@ func TestP3K2USMinuteCacheKeepsSessionAndAbsoluteTimeWithoutStore(t *testing.T) 
 			t.Error(err)
 			return
 		}
-		if input.Key != (chartCacheKey{"us", "AMS", "AAPL", "1m", false, "regular"}) {
+		if input.Key != (chartCacheKey{"us", "AMS", "AAPL", "3m", false, "regular"}) {
 			t.Errorf("key=%+v", input.Key)
 		}
-		bars := []any{}
-		for i := 0; i < 3; i++ {
-			bars = append(bars, map[string]any{"candle": map[string]any{"ts": ts + int64(i*60), "open": 10 + i, "high": 11 + i, "low": 9 + i, "close": 10.5 + float64(i), "volume": 20 + i*10}, "state": "Closed"})
-		}
+		bars := []any{map[string]any{
+			"candle": map[string]any{"ts": ts, "open": 10, "high": 13, "low": 9, "close": 12.5, "volume": 90},
+			"state":  "Closed",
+		}}
 		json.NewEncoder(w).Encode(map[string]any{"key": input.Key, "source": "LS", "as_of": input.AsOf, "verified": true, "health": "healthy", "bars": bars})
 	}))
 	defer server.Close()

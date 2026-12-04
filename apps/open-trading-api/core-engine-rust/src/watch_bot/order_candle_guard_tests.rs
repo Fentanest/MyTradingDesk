@@ -201,6 +201,55 @@ fn missing_damaged_and_auxiliary_stale_inputs_cannot_be_authorized_by_a_current_
 }
 
 #[tokio::test]
+async fn wb_base_either_minute_source_failure_blocks_buys_and_sells() {
+    let test_temp = root();
+    let data = test_temp.path().to_str().unwrap();
+    let at = instant("2026-11-12T15:05:30Z"); // 10:05 EST
+    let state = EngineState { data_root: data.into(), ..Default::default() };
+    let scope = super::super::cycle::ObservationScope {
+        data_root: data, user_id: "fixture", mode: "prod",
+        workspace_kind: WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER, job_id: "wb-base",
+    };
+    let coord = crate::series_fetch::minute_coordinate("AAPL", "us-nasdaq", "regular").unwrap();
+    let missing = state.watch_bot.minute_readiness(&state, &scope, &coord, None,
+        super::super::history::MinuteEvaluation {
+            at, deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+            wake_on_repair: false,
+        }).await;
+    assert_eq!(missing.as_ref().unwrap_err(), "continuity_candle_batch_unavailable");
+
+    let attempted = [AtomicUsize::new(0), AtomicUsize::new(0)];
+    for (timeframe, recent) in [("5m", "2026-11-12T15:00:00Z"), ("120m", "2026-11-12T13:00:00Z")] {
+        let mut healthy = Inputs::primary(timeframe, &[bar(recent)], Ok(()));
+        healthy.check(data, "AAPL", "regular", at).unwrap();
+        let repaired = Some(super::super::history::MinuteReadiness { no_trade: None });
+        healthy.set_minute_readiness(repaired);
+        healthy.check(data, "AAPL", "regular", at).unwrap();
+        let mut stale = Inputs::primary(timeframe, &[bar("2026-11-11T13:00:00Z")], Ok(()));
+        stale.set_minute_readiness(repaired);
+
+        super::super::history::TEST_CANDLE_NOW.scope(at, async {
+            // The same held-position safety path receives the actual gap error.
+            let unavailable = protection_inputs(&state, "AAPL", timeframe, "regular", None,
+                missing.clone()).await;
+            for (input, reason) in [
+                (&unavailable, "continuity_candle_batch_unavailable"),
+                (&stale, "필요한 최근 완성봉"),
+            ] {
+                for (side, count) in ["BUY", "SELL"].into_iter().zip(&attempted) {
+                    let refusal = send(data, "AAPL", "regular", input, async {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        Ok(side)
+                    }).await.unwrap_err();
+                    assert!(refusal.contains(reason), "{timeframe}/{side}: {refusal}");
+                }
+            }
+            assert!(attempted.iter().all(|calls| calls.load(Ordering::SeqCst) == 0));
+        }).await;
+    }
+}
+
+#[tokio::test]
 async fn stale_candles_preserve_stop_approval_and_create_no_intent_in_actual_evaluation() {
     for case in [StopEvaluation::Stale, StopEvaluation::Accepted] {
         run_stop_evaluation_fixture(case).await;

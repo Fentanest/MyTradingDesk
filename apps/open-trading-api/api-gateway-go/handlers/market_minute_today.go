@@ -768,6 +768,8 @@ func marketTodayMinuteCandles(d *Deps, c *fiber.Ctx, session string) error {
 	}
 	if fetchError == "" && r.BackfillBars != nil {
 		c.Status(fiber.StatusAccepted)
+	} else if len(r.Bars) == 0 && isClientCancelFailure(fetchError) {
+		c.Status(httpStatusClientClosedRequest)
 	} else if fetchError != "" || r.Health == "query_failed" {
 		c.Status(fiber.StatusBadGateway)
 	}

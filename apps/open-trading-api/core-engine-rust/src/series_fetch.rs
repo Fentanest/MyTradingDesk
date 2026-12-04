@@ -1151,26 +1151,39 @@ async fn fetch_feed_minute_batch(
 }
 
 
-/// Merge persistent-store minute bars (history) with the feed's realtime 1m bars
-/// (today), aggregating the live 1m up to `signal_timeframe` first, so an intraday
-/// eval/preview sees a fully current series without per-symbol KIS chart calls.
+/// Adopt the live bucket and its receipt evidence together. A received closed
+/// bar owns its label. US higher periods only use the feed while forming.
 pub(crate) fn merge_store_and_live_minute(
     store: Vec<candle::Candle>,
     feed_1m: &[candle::Candle],
-    signal_timeframe: &str,
+    interval: u32,
+    session: crate::candle_expectations::MarketSession,
+    now: i64,
+    mut adopted: impl FnMut(i64, &[candle::Candle]),
 ) -> Vec<candle::Candle> {
     if feed_1m.is_empty() {
         return store;
     }
-    let ncnt = crate::candle_time::minute_ncnt(signal_timeframe).unwrap_or(1);
-    let live = crate::candle_time::aggregate_minute_bars(feed_1m, ncnt);
-    let mut map: std::collections::BTreeMap<i64, candle::Candle> =
-        std::collections::BTreeMap::new();
-    for c in store {
-        map.insert(c.ts, c);
-    }
-    for c in live {
-        map.insert(c.ts, c); // live (today) overrides/extends the stored history
+    let bucket_start = |bar: &candle::Candle| session.minute_bucket_start(bar.ts, interval);
+    let mut map = store.into_iter().map(|bar| (bar.ts, bar)).collect::<std::collections::BTreeMap<_, _>>();
+    for rows in feed_1m.chunk_by(|a, b| bucket_start(a) == bucket_start(b)) {
+        let ts = bucket_start(&rows[0]);
+        let end = session.minute_bucket_end(ts, interval);
+        if ts > now || (end <= now && (session.uses_native_higher_minutes(interval) || map.contains_key(&ts))) {
+            continue;
+        }
+        let bar = if interval == 1 {
+            rows[0]
+        } else {
+            // The session grid already selected the bucket. Give the shared
+            // OHLCV fold one label while keeping the original receipt labels.
+            let aligned = rows.iter().map(|bar| candle::Candle { ts, ..*bar }).collect::<Vec<_>>();
+            let mut bar = crate::candle_time::aggregate_minute_bars(&aligned, interval)[0];
+            bar.ts = ts;
+            bar
+        };
+        map.insert(ts, bar);
+        adopted(ts, rows);
     }
     map.into_values().collect()
 }

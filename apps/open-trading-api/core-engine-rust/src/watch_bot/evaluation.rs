@@ -1497,7 +1497,7 @@ impl WatchBotManager {
                     }
                     drop(_history_stage);
                     let _forming_stage = enter(Stage::FormingCandles);
-                    // Merge the independently validated realtime minute leg over broker history.
+                    // Adopt realtime minute buckets with their own receipt evidence.
                     let raw_feed_1m = if intraday_signal || has_session_boundary_entrypoint {
                         match feed_batch
                             .get(&stock_code)
@@ -1556,7 +1556,8 @@ impl WatchBotManager {
                     if let Some(Ok(feed)) = feed_batch.get(&stock_code).filter(|_| !feed_1m.is_empty()) {
                         candles = super::history::merge_observed_minutes(
                             candles, &mut clocks, &feed_1m, &updated.config.signal_timeframe, feed,
-                        );
+                            candle_session, candle_now.timestamp(),
+                        )?;
                         if candle_source_error.is_none() {
                             if let Err(error) =
                                 state.candles.put(&candle_cache_key, candles.clone())

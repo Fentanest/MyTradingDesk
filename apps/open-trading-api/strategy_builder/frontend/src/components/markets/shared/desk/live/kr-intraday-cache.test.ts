@@ -1,9 +1,44 @@
 import "@/test-support/network-isolation";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { unavailablePersistenceCoverage } from "@/lib/api/n7s9-lrh";
 import { krDeskLiveAdapter } from "./kr";
+import { DeskMinuteSource } from "./minute-source";
 import { todayPlot } from "./today-intraday";
 import { intradayVolumeBarWidth } from "../DeskFeaturePanels";
+
+test("shared KR 1m source projects the same 3m rows as Core", async (t) => {
+  const minuteSource = new DeskMinuteSource("kr");
+  const ctx = { code: "005930", session: "J", timeframe: "1m", minuteSource } as const;
+  t.after(minuteSource.activate(ctx));
+  const start = Date.parse("2026-10-02T00:00:00Z") / 1000;
+  // Keep these received rows and expected buckets in sync with Core tests/planning.rs.
+  const candles = [
+    { ts: start, o: 80, h: 150, l: 50, c: 75, v: 0 },
+    { ts: start + 120, o: 100, h: 106, l: 98, c: 104, v: 7 },
+    { ts: start + 180, o: 104, h: 110, l: 103, c: 109, v: 5 },
+    { ts: start + 240, o: 109, h: 113, l: 101, c: 107, v: 3 },
+    { ts: start + 360, o: 107, h: 120, l: 90, c: 108, v: 0 },
+  ];
+  minuteSource.offer(ctx, { market: "kr", value: {
+    source: "history-cache:KIS", venue: "krx", period: "1m", error: "", candles,
+    aftermarket_support: null, persistenceCoverage: unavailablePersistenceCoverage("fixture"),
+    minute_display: { api_authority_before: start + 600, sessions: [], minutes: [] },
+    today_context: {
+      trading_date: "2026-10-02", as_of: "2026-10-02T00:10:00Z",
+      window: { start_ts: start, end_ts: start + 23400 },
+      execution_windows: [{ venue: "krx", window_ref: "regular", start_ts: start, end_ts: start + 22800, emission: "Continuous" }],
+      window_status: "available", coverage_status: "partial",
+    },
+  } });
+  const { overlay } = await krDeskLiveAdapter.fetchIntraday!(ctx);
+  assert.deepEqual(overlay.intraday?.points?.map(({ ts, plotTs, open, high, low, value, volume }) =>
+    [ts, plotTs, open, high, low, value, volume]), [
+    [start, start, 100, 106, 98, 104, 7],
+    [start + 180, start + 180, 104, 113, 101, 107, 8],
+    [start + 360, start + 360, 108, 108, 108, 108, 0],
+  ]);
+});
 
 // Astra P3C-R2: use the actual adapter and the line/volume consumers.
 test("cache gap stays disconnected with finite volume width and server time bounds", async (t) => {

@@ -29,6 +29,7 @@ import { ApiError } from "@/lib/api/client";
 import { issueOperatorChallenge } from "@/lib/api/system-status";
 import { assertWebSessionGeneration, webSessionGeneration } from "@/lib/api/web-session";
 import { publishPricingRevision } from "@/components/portfolio/pricing-revision-sync";
+import { ChartCacheSettingsPanel } from "./ChartCacheSettingsPanel";
 import { stableAccountLabels } from "@/components/portfolio/native-display";
 import { ChevronDown } from "@/generated/frontend-shared/ui/icons";
 import { useViewportMode } from "@/hooks/useViewportMode";
@@ -369,6 +370,7 @@ export function PricingSettingsPanel() {
           {pricingWarningTexts(settings && accountConfirmed ? settings.warnings : []).map((warning) => <p key={warning} role="alert" className="ds-negative">{warning}</p>)}
         </section>
 
+        <ChartCacheSettingsPanel />
         {viewportMode === "mobile" ? (
           <section className="ds-card" style={{ marginTop: 14, padding: "4px 12px" }} data-testid="pricing-mobile-cards">
             {rows.map((row) => {

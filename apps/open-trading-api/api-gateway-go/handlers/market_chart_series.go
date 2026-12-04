@@ -92,12 +92,19 @@ func chartSeriesReusable(entry chartMinuteCacheEntry, now time.Time) bool {
 	return true
 }
 
-func serveChartSeriesCached(ctx context.Context, d *Deps, in chartSeriesRequest, now time.Time) (chartCacheResponse, string) {
-	if ctx.Err() != nil {
-		return chartCacheResponse{}, "조회 취소"
+func chartContextFailure(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "시세 조회 기한 만료"
 	}
+	return "조회 취소"
+}
+
+func serveChartSeriesCached(ctx context.Context, d *Deps, in chartSeriesRequest, now time.Time) (chartCacheResponse, string) {
 	if option, ok := ctx.Value(minuteAcquisitionContextKey{}).(*minuteAcquisitionRequest); ok && d != nil {
 		return serveMinuteAcquisition(ctx, d, in, now, option)
+	}
+	if err := ctx.Err(); err != nil {
+		return chartCacheResponse{}, chartContextFailure(err)
 	}
 	if d == nil || !strings.HasSuffix(in.Key.Timeframe, "m") || chartMinuteCacheTTL <= 0 {
 		return serveChartSeries(ctx, d, in, now)
@@ -121,7 +128,7 @@ func serveChartSeriesCached(ctx context.Context, d *Deps, in chartSeriesRequest,
 			select {
 			case <-done:
 			case <-ctx.Done():
-				return chartCacheResponse{}, "조회 취소"
+				return chartCacheResponse{}, chartContextFailure(ctx.Err())
 			}
 			chartMinuteCache.Lock()
 			continue
@@ -151,10 +158,10 @@ func serveChartSeriesCached(ctx context.Context, d *Deps, in chartSeriesRequest,
 		defer waiter.leave()
 		select {
 		case <-ctx.Done():
-			return chartCacheResponse{}, "조회 취소"
+			return chartCacheResponse{}, chartContextFailure(ctx.Err())
 		case <-flight.done:
-			if ctx.Err() != nil {
-				return chartCacheResponse{}, "조회 취소"
+			if err := ctx.Err(); err != nil {
+				return chartCacheResponse{}, chartContextFailure(err)
 			}
 			return copyChartResult(flight.out), flight.failure
 		}
@@ -215,8 +222,8 @@ func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now t
 	req.Header.Set("Content-Type", "application/json")
 	body, status, err := readChartResponse(req, chartCoreTimeout)
 	if err != nil {
-		if errors.Is(ctx.Err(), context.Canceled) && errors.Is(err, context.Canceled) && (status == 0 || status == http.StatusOK) {
-			return out, "조회 취소"
+		if end := ctx.Err(); end != nil && errors.Is(err, end) && (status == 0 || status == http.StatusOK) {
+			return out, chartContextFailure(end)
 		}
 		return out, "시세 조회 실패"
 	}
@@ -233,9 +240,13 @@ func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now t
 	}
 	if in.DisplayAcquisition != nil && !(out.Acquisition == nil && !out.Verified && out.Reason == "history_consumer_expired") {
 		a := out.Acquisition
+		maxRevision := 2
+		if in.DisplayAcquisition.LogicalConsumerID != "" {
+			maxRevision = 128 // Core's shared provider call budget for paged acquisitions.
+		}
 		if a == nil || a.Contract != "minute_first_page_v1" || !oneOf(a.State, "partial", "finished", "failed", "expired") ||
 			a.Generation != in.DisplayAcquisition.RequestGeneration || a.Deadline != in.DisplayAcquisition.AcquisitionControl.Deadline ||
-			a.Revision < 1 || a.Revision > 2 || a.ID == "" || a.Calls != out.ProviderCalls ||
+			a.Revision < 1 || a.Revision > maxRevision || a.ID == "" || a.Calls != out.ProviderCalls ||
 			(a.State == "partial" && (a.Continuation == nil || out.Verified ||
 				a.Complete || a.PaginationComplete || (len(out.MinuteDisplay) > 0 && string(out.MinuteDisplay) != "null"))) {
 			return chartCacheResponse{}, "시세 응답 확인 실패"
@@ -342,7 +353,16 @@ func chartObservedDate(now time.Time, zone *time.Location, openingMinute int, re
 	return day
 }
 
+const httpStatusClientClosedRequest = 499
+
+func isClientCancelFailure(failure string) bool {
+	return failure == "조회 취소"
+}
+
 func chartSeriesHTTPStatus(failure, emptyKind string, count int) int {
+	if count == 0 && isClientCancelFailure(failure) {
+		return httpStatusClientClosedRequest
+	}
 	if count == 0 && (failure != "" || emptyKind == "query_failed") {
 		return fiber.StatusBadGateway
 	}

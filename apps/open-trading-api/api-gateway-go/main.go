@@ -144,6 +144,7 @@ func main() {
 	})
 
 	api := app.Group("/api")
+	handlers.RegisterChartCache(api, deps)
 	handlers.RegisterMarketCalendarQuery(api, deps)
 	// No-token reads: the page/public projections (public-performance, snapshots,
 	// overview, performance), the Toss web status GET, pricing settings, the

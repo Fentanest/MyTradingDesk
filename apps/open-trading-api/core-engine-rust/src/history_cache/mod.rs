@@ -5,7 +5,10 @@ mod index_year;
 pub(crate) use index_year::visible_at as index_year_visible_at;
 mod provider;
 mod segments;
-pub(crate) use segments::{Pin as HistoryCachePin,pin as pin_history_coordinate,set_owner as set_history_owner,status as history_cache_status};
+mod planning;
+#[cfg(test)]
+pub(crate) use segments::set_job_owner as set_history_owner;
+pub(crate) use segments::{set_job_owner, status as history_cache_status};
 pub(crate) mod after_window;
 mod window_observation;
 pub(crate) mod revalidation;
@@ -95,7 +98,8 @@ impl Key {
                 | "W"
                 | "M"
                 | "Y"
-        ) || (self.all_sessions() && self.timeframe.strip_suffix('m')
+        ) || ((self.all_sessions() || (self.market == "us" && !self.index() && self.session == "daytime"))
+            && self.timeframe.strip_suffix('m')
             .and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| (1..=240).contains(&n)))) {
             bail!("unsupported timeframe");
         }
@@ -357,6 +361,22 @@ pub(crate) async fn fetch_period_observation(
         || request.key.timeframe.ends_with('m') || request.from > request.to
         || max_pages == 0 || max_pages as usize > provider::MAX_CALLS
     { bail!("invalid period observation"); }
+    fetch_provider_observation(state, request, max_pages as usize, budget).await
+}
+
+pub(crate) async fn fetch_daytime_observation(
+    state: &crate::state::EngineState, request: &Request, budget: std::time::Duration,
+) -> Result<crate::ls_rest::OverseasChartFetch> {
+    request.validate()?;
+    anyhow::ensure!(request.key.market == "us" && !request.key.index()
+        && request.key.timeframe.ends_with('m') && request.key.session == "daytime",
+        "invalid daytime observation");
+    fetch_provider_observation(state, request, provider::MAX_CALLS, budget).await
+}
+
+async fn fetch_provider_observation(
+    state: &crate::state::EngineState, request: &Request, max_pages: usize, budget: std::time::Duration,
+) -> Result<crate::ls_rest::OverseasChartFetch> {
     let deadline = control::deadline().map_or(tokio::time::Instant::now() + budget,
         |end| end.min(tokio::time::Instant::now() + budget));
     let owner = ownership::owner(&state.data_root, &request.key)?;
@@ -366,7 +386,7 @@ pub(crate) async fn fetch_period_observation(
         coordinator: provider::coordinator().or_else(|| state.ls_auth.as_ref().and_then(|ls| ls.history_coordinator())),
         deadline: Some(deadline),
     };
-    let batch = provider.ls(request, &mut 0, None, max_pages as usize).await
+    let batch = provider.ls(request, &mut 0, None, max_pages).await
         .map_err(|e| anyhow::anyhow!(e.reason))?;
     let mut observation = batch.observation.ok_or_else(|| anyhow::anyhow!(
         batch.failure.as_ref().map_or("provider observation missing", |f| f.reason)))?;
@@ -601,11 +621,52 @@ impl Response {
         self.verified = false;
         self
     }
+
+    fn note_latest_received(&mut self, batch: &provider::Batch) {
+        // Use the receipt of the adopted row. Only a provider without any
+        // per-row evidence can use the batch's first-page receipt.
+        if let Some(last) = self.bars.last().filter(|bar| bar.provider_received) {
+            let ts = last.candle.ts;
+            let at = batch.row_received.get(&ts).copied()
+                .or(if batch.row_received.is_empty() { batch.received_at } else { None });
+            self.latest_received = at.map(|at| LatestReceived { ts, at });
+        }
+    }
+
+    fn finish_health(
+        &mut self,
+        min_bars: usize,
+        pending_before: Option<NaiveDate>,
+        failure: Option<&provider::Failure>,
+    ) {
+        self.last_required_closed_ts = self.bars.iter().rev()
+            .find(|bar| bar.state == PeriodState::Closed).map(|bar| bar.candle.ts);
+        let closed_count = self.bars.iter().filter(|bar| bar.state == PeriodState::Closed).count();
+        let (health, reason) = if let Some(failure) = failure {
+            (failure.health, Some(failure.reason))
+        } else if pending_before.is_some() {
+            (Health::Unverified, Some("history_backfill_in_progress"))
+        } else if closed_count < min_bars {
+            (Health::Gap, Some("insufficient_closed_history"))
+        } else {
+            (Health::Healthy, None)
+        };
+        self.health = health;
+        self.reason = reason.map(str::to_owned);
+        self.verified = pending_before.is_none() && failure.is_none();
+        self.block_new_buy = health != Health::Healthy;
+        self.block_additional_entry = self.block_new_buy;
+    }
 }
 pub(crate) fn bar_timing(key: &Key, ts: i64) -> Result<(i64, i64)> {
     let (start, settlement_at) = if key.timeframe.ends_with('m') {
         let minutes = crate::candle_time::minute_ncnt(&key.timeframe).context("minute interval")?;
-        (ts, ts + i64::from(minutes) * 60)
+        let end = if key.all_sessions() {
+            crate::ls_overseas_chart::chronological_minute_end(ts, minutes)
+        } else {
+            ts + i64::from(minutes) * 60
+        };
+        (ts, end)
     } else {
         let date = provider::bar_date(key, ts)?;
         let (start, end) = crate::candle_expectations::Timeframe::parse(&key.timeframe)?.bounds(date)?;
@@ -669,6 +730,24 @@ fn planning_prefix_needed<'a>(bars: impl Iterator<Item=&'a Candle>, key:&Key,fro
 }
 type CacheLoadReport = (Option<Saved>, Vec<(NaiveDate, NaiveDate)>);
 
+fn merge_saved(mut saved: Saved, legacy: Option<Saved>) -> Saved {
+    if let Some(old) = legacy {
+        let mut clocks = old.received_at;
+        for row in &saved.bars {
+            clocks.remove(&row.ts);
+        }
+        clocks.append(&mut saved.received_at);
+        saved.received_at = clocks;
+        let mut bars: BTreeMap<_, _> = old.bars.into_iter().map(|c| (c.ts, c)).collect();
+        bars.extend(saved.bars.into_iter().map(|c| (c.ts, c)));
+        saved.bars = bars.into_values().collect();
+        saved.first_supplied_ts = saved.first_supplied_ts.into_iter().chain(old.first_supplied_ts).min();
+        saved.covered_from = saved.covered_from.into_iter().chain(old.covered_from).min();
+        saved.krx_finality_version = saved.krx_finality_version.max(old.krx_finality_version);
+    }
+    saved
+}
+
 fn load_limited_report(path: &Path,key:&Key,limit:Option<usize>)->Result<CacheLoadReport> {
  load_report(path,key,limit,None,false,false)
 }
@@ -679,10 +758,16 @@ fn load_window_edges(path:&Path,key:&Key,day:NaiveDate)->Result<Option<Saved>> {
  load_report(path,key,None,Some((day,day)),true,false).map(|(saved,_)|saved)
 }
 fn load_report(path:&Path,key:&Key,limit:Option<usize>,range:Option<(NaiveDate,NaiveDate)>,edges:bool,planning:bool)->Result<CacheLoadReport> {
+ if planning::uses_direct_v2(key) {
+  let root=path.parent().and_then(Path::parent).context("invalid history cache path")?;
+  return load_v2_report(&root.to_string_lossy(),key,limit,range);
+ }
  let mut legacy=load_legacy(path,key)?;
- if key.timeframe!="1m" {return Ok((legacy,vec![]))}
+ let period=matches!(key.timeframe.as_str(), "D" | "W" | "M" | "Y");
+ if key.timeframe!="1m" && !period {return Ok((legacy,vec![]))}
+ let selection=range.map(|window|segments::period_window(key,window)).transpose()?;
  let root=path.parent().and_then(Path::parent).context("invalid history cache path")?;
- if let (Some(saved),Some((from,to)))=(legacy.as_mut(),range.filter(|_|!edges && !planning)) {
+ if let (Some(saved),Some((from,to)))=(legacy.as_mut(),selection.filter(|_|!edges && !planning)) {
   saved.bars.retain(|c|provider::bar_date(key,c.ts).is_ok_and(|d|(from..=to).contains(&d)));
  }
  let native=match (limit,range) {
@@ -692,20 +777,12 @@ fn load_report(path:&Path,key:&Key,limit:Option<usize>,range:Option<(NaiveDate,N
   _=>segments::load_native(&root.to_string_lossy(),key,true)?,
  };
  let (mut saved,missing)=if let Some(native)=native {
-  let mut saved=native.saved;
-  if let Some(old)=legacy {
-   let mut clocks = old.received_at;
-   for row in &saved.bars { clocks.remove(&row.ts); }
-   clocks.extend(std::mem::take(&mut saved.received_at));
-   saved.received_at = clocks;
-   let mut bars=old.bars.into_iter().map(|c|(c.ts,c)).collect::<BTreeMap<_,_>>();
-   bars.extend(saved.bars.into_iter().map(|c|(c.ts,c)));saved.bars=bars.into_values().collect();
-   saved.first_supplied_ts=saved.first_supplied_ts.into_iter().chain(old.first_supplied_ts).min();
-  }
-  (Some(saved),native.missing)
+  (Some(merge_saved(native.saved,legacy)),native.missing)
  } else {(legacy,vec![])};
- if let (Some(saved),Some((from,to)))=(saved.as_mut(),range.filter(|_|planning)) {
-  let count=planning_prefix_needed(saved.bars.iter(),key,from,to);
+ if let (Some(saved),Some((from,to)),Some((eff_from,eff_to)))=(saved.as_mut(),range,selection.filter(|_|planning)) {
+  // Rows labelled after the requested end are in the cache window but cannot
+  // serve as overlap anchors for the provider query.
+  let count=planning_prefix_needed(saved.bars.iter(),key,eff_from,to);
   let mut bars=std::mem::take(&mut saved.bars).into_iter().map(|c|(c.ts,c)).collect::<BTreeMap<_,_>>();
   if count>0 {
    for (bar, receipt) in segments::load_before(&root.to_string_lossy(),key,from,count)? {
@@ -714,10 +791,17 @@ fn load_report(path:&Path,key:&Key,limit:Option<usize>,range:Option<(NaiveDate,N
     bars.insert(bar.ts, bar);
    }
   }
-  let prefix=bars.values().rev().filter(|c|provider::bar_date(key,c.ts).is_ok_and(|d|d<from)).take(count).map(|c|c.ts).collect::<Vec<_>>();
-  saved.bars=bars.into_values().filter(|c|provider::bar_date(key,c.ts).is_ok_and(|d|(from..=to).contains(&d))||prefix.contains(&c.ts)).collect();
+  let prefix=bars.values().rev().filter(|c|provider::bar_date(key,c.ts).is_ok_and(|d|d<eff_from)).take(count).map(|c|c.ts).collect::<Vec<_>>();
+  saved.bars=bars.into_values().filter(|c|provider::bar_date(key,c.ts).is_ok_and(|d|(eff_from..=eff_to).contains(&d))||prefix.contains(&c.ts)).collect();
  }
  Ok((saved,missing))
+}
+
+fn load_v2_report(root: &str, key: &Key, limit: Option<usize>, range: Option<(NaiveDate, NaiveDate)>)
+    -> Result<CacheLoadReport>
+{
+    Ok(segments::load_v2(root, key, limit, range)?
+        .map_or_else(|| (None, vec![]), |snapshot| (Some(snapshot.saved), snapshot.missing)))
 }
 
 fn load_legacy(path: &Path, key: &Key) -> Result<Option<Saved>> {
@@ -768,9 +852,16 @@ fn save_observed(dir:&Path,path:&Path,saved:&Saved,observed:Option<std::time::Sy
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
         .map(|e| (e.metadata().and_then(|m| m.modified()).ok(), e.path()))
         .collect::<Vec<_>>();
-    files.sort();
-    while files.len() >= MAX_FILES && !path.exists() {
-        std::fs::remove_file(files.remove(0).1)?;
+    if files.len() >= MAX_FILES && !path.exists() {
+        let root = dir.parent().and_then(Path::to_str).context("invalid history cache root")?;
+        let protected = segments::protected(root, Utc::now());
+        let excess = files.len() + 1 - MAX_FILES;
+        files.sort();
+        for (_, old) in files.into_iter().filter(|(_, old)| {
+            !old.file_stem().and_then(|stem| stem.to_str()).is_some_and(|id| protected.contains(id))
+        }).take(excess) {
+            std::fs::remove_file(old)?;
+        }
     }
     let raw = serde_json::to_vec(saved)?;
     if raw.len() as u64 > MAX_BYTES {
@@ -810,19 +901,19 @@ async fn read_with_intent<P: provider::Provider>(
     root: &str, request: &Request, p: &mut P, watch_bot: bool, periodic: bool,
 ) -> Result<Response> {
     request.validate()?;
-    let started = std::time::Instant::now();
-    let owner = ownership::owner(root, &request.key)?;
-    let _owner = if let Some(deadline) = p.deadline() {
-        tokio::time::timeout_at(deadline, owner.lock())
-            .await
-            .map_err(|_| anyhow::anyhow!("history_cycle_budget_exhausted"))?
-    } else {
-        owner.lock().await
-    };
-    let owner_wait = started.elapsed();
-    let mut timed = ownership::TimedProvider::new(p);
-    let mut result = ownership::CACHE_ROOT.scope((root.to_owned(), request.key.clone()),
-        Box::pin(read_owned(root, request, &mut timed, watch_bot, periodic))).await;
+    let timing = ownership::DISPLAY_TIMING.try_with(Clone::clone).unwrap_or_default();
+    let lease = Arc::new(ownership::Lease::new(ownership::owner(root, &request.key)?, timing.clone()));
+    if let Err(error) = lease.acquire(p.deadline()).await {
+        if display_acquisition::active() { return Err(error); }
+        bail!("history_cycle_budget_exhausted");
+    }
+    // The pin survives checkpoints; the owner permit only spans active pages.
+    let _pin = segments::pin(root, &request.key)?;
+    let mut timed = ownership::TimedProvider::new(p, &timing);
+    let mut result = ownership::LEASE.scope(lease.clone(), ownership::CACHE_ROOT.scope(
+        (root.to_owned(), request.key.clone()),
+        Box::pin(read_owned(root, request, &mut timed, watch_bot, periodic)),
+    )).await;
     if let Ok(response) = result.as_mut() {
         if response.bars.iter().any(|b| b.provider_received) {
             match ownership::next_observation_revision(root) {
@@ -835,41 +926,73 @@ async fn read_with_intent<P: provider::Provider>(
             }
         }
     }
-    drop(_owner);
-    let total = started.elapsed();
-    if total >= std::time::Duration::from_secs(1) {
-    tracing::info!(symbol = %request.key.symbol, axis = %request.key.axis,
-        timeframe = %request.key.timeframe, as_of = %request.as_of,
-        owner_wait_ms = owner_wait.as_millis() as u64,
-        provider_ms = timed.elapsed.as_millis() as u64,
-        processing_ms = total.saturating_sub(owner_wait + timed.elapsed).as_millis() as u64,
-        total_ms = total.as_millis() as u64,
-        provider_calls = result.as_ref().map_or(0, |r| r.provider_calls),
-        ok = result.is_ok(), "history_cache request timing");
-    }
+    lease.release();
+    timing.log(request, result.as_ref().map_or(0, |r| r.provider_calls), result.is_ok());
     result
 }
 
 async fn read_owned<P: provider::Provider>(
     root: &str, request: &Request, p: &mut P, watch_bot: bool, periodic: bool,
 ) -> Result<Response> {
-    // U35 is consumption only: never load/save a synthetic Y snapshot.
     if request.key.all_sessions() {
         let mut response = Response::new(request);
+        // The existing multi-page display protocol keeps its own acquisition
+        // intent and lifecycle. C1 applies to the common desk history read.
+        let planned = !watch_bot && !display_acquisition::active();
+        let tail = if planned {
+            match planning::desk_minute(root, request, periodic || crate::us_chart_lane::validation())? {
+                planning::DeskMinutePlan::Reuse(snapshot) => {
+                    response.bars = snapshot.saved.bars.into_iter()
+                        .map(|c| observed_bar_received(request, c, snapshot.saved.received_at.get(&c.ts).copied()))
+                        .collect::<Result<_>>()?;
+                    response.cache_observed_at = snapshot.observed_at;
+                    response.observation = snapshot.observation;
+                    response.health = Health::Healthy;
+                    response.verified = true;
+                    return Ok(response);
+                }
+                planning::DeskMinutePlan::Tail(prior, anchors) => Some((prior, anchors)),
+                planning::DeskMinutePlan::Fetch => None,
+            }
+        } else {
+            None
+        };
         let mut calls = 0;
-        let (batch, check) = match Box::pin(revalidation::acquire(root, request, p, &mut calls, periodic)).await {
+        let acquired = Box::pin(revalidation::acquire(request, p, &mut calls, periodic, tail)).await;
+        ownership::check_publication(false)?;
+        response.provider_calls = calls;
+        let (batch, check) = match acquired {
             Ok(value) => value,
             Err(e) => return Ok(response.fail(e.health, e.reason)),
         };
-        response.provider_calls = calls;
         let bars = display_acquisition::persist_received(root, request, &batch, batch.pending_before)?;
         let path = Path::new(root).join("history-cache").join(format!("{}.json", request.key.file_id()?));
         let clocks = load_request(&path, request)?.map(|saved| saved.received_at).unwrap_or_default();
-        response.bars = bars.into_iter().filter(|c|
-            provider::bar_date(&request.key, c.ts).is_ok_and(|d| (request.from..=request.to).contains(&d)))
-            .map(|c| observed_bar_received(request, c, clocks.get(&c.ts).copied())).collect::<Result<_>>()?;
-        response.observation = batch.observation;
+        response.bars = bars.into_iter().filter(|c| provider::in_minute_window(request, c.ts))
+            .map(|c| {
+                let clock = clocks.get(&c.ts);
+                let mut bar = observed_bar_received(request, c, clock.copied())?;
+                bar.provider_received = watch_bot && batch.bars.get(&c.ts) == Some(&c)
+                    && batch.row_received.get(&c.ts) == clock;
+                Ok(bar)
+            }).collect::<Result<_>>()?;
+        if watch_bot {
+            if response.bars.len() > MAX_BARS {
+                response.bars.drain(..response.bars.len() - MAX_BARS);
+            }
+            response.note_latest_received(&batch);
+            response.finish_health(request.min_bars, batch.pending_before, batch.failure.as_ref());
+        }
+        response.observation = batch.observation.map(|mut observation| {
+            let minutes = crate::candle_time::minute_ncnt(&request.key.timeframe)
+                .expect("validated US minute interval");
+            observation.candles.retain(|c| crate::ls_overseas_chart::is_us_chronological_minute_bar(c.ts, minutes));
+            observation
+        });
         response.observation_check = check;
+        if watch_bot {
+            return Ok(response);
+        }
         return Ok(if let Some(failure) = batch.failure {
             response.fail(failure.health, failure.reason)
         } else if batch.pending_before.is_some() {
@@ -881,12 +1004,30 @@ async fn read_owned<P: provider::Provider>(
         });
     }
 
+    // U35 is consumption only: never load/save a synthetic Y snapshot.
     if request.key.consumed_index_year() {
         return index_year::read(request, p).await;
     }
     let mut response = Response::new(request);
+    let daily = request.key.timeframe == "D";
+    if daily && !watch_bot && !periodic {
+        if let Some(snapshot) = planning::daily_window(root, request)? {
+            response.cache_observed_at = snapshot.observed_at;
+            for candle in snapshot.saved.bars {
+                let receipt = snapshot.saved.received_at.get(&candle.ts).copied();
+                response.bars.push(observed_bar_received(request, candle, receipt)?);
+                response.continuity.push(Continuity { ts: candle.ts, state: Health::Healthy });
+            }
+            if request.key.index() {
+                response.display_bars = response.bars.clone();
+            }
+            response.finish_health(request.min_bars, None, None);
+            return Ok(response);
+        }
+    }
     let dir = Path::new(root).join("history-cache");
     let path = dir.join(format!("{}.json", request.key.file_id()?));
+    let direct_v2 = planning::uses_direct_v2(&request.key);
     let storage_limit=(watch_bot && request.key.timeframe.ends_with('m')).then_some(MAX_BARS);
     // Read I/O is never evidence that received prices are corrupt. In
     // particular a failed LRU update must not invalidate either store.
@@ -959,6 +1100,7 @@ async fn read_owned<P: provider::Provider>(
     } else {
         fetch.await
     };
+    ownership::check_publication(false)?;
     let mut batch = match fetched {
         Ok(b) => b,
         Err(e) => provider::Batch { failure: Some(e), pending_before: Some(query.to), ..Default::default() },
@@ -986,8 +1128,13 @@ async fn read_owned<P: provider::Provider>(
             .any(|old| batch.bars.get(&old.ts).is_some_and(|new| old != new));
         let absent = anchors.iter().any(|old| !batch.bars.contains_key(&old.ts));
         if mismatch || batch.rights_changed {
+            ownership::check_publication(true)?;
             response.display_bars.clear();
-            discard(&path)?;
+            if direct_v2 {
+                segments::discard_v2(root, &request.key)?;
+            } else {
+                discard(&path)?;
+            }
             response.discarded = true;
             saved = None;
             // LIVE5-R1/W9: a wider KR stock/index D query read a complete fresh
@@ -997,10 +1144,11 @@ async fn read_owned<P: provider::Provider>(
             let kr_daily = request.key.market == "kr" && request.key.timeframe == "D";
             if !(kr_daily && query.from <= request.from && query.to >= request.to
                 && batch.pending_before.is_none()) {
-                let mut fresh = match p.fetch(request, &mut calls).await {
+                let mut fresh = match provider::DEFER_PAGE_WRITES.scope((), p.fetch(request, &mut calls)).await {
                     Ok(b) => b,
                     Err(e) => provider::Batch { failure: Some(e), pending_before: Some(request.to), ..Default::default() },
                 };
+                ownership::check_publication(false)?;
                 // Receipt evidence follows the adopted value at the pre-normalize source
                 // level before normalize() aggregates both bars and receipt times together.
                 let mut times = received_source_times;
@@ -1041,6 +1189,18 @@ async fn read_owned<P: provider::Provider>(
     // A successful historical-only continuation cannot renew the saved tail.
     let latest_observed=batch.bars.last_key_value().filter(|(ts,_)|previous_latest.is_none_or(|old|**ts>=old))
         .map(|_|batch.received_at.map(std::time::SystemTime::from).unwrap_or_else(std::time::SystemTime::now));
+    let period = matches!(request.key.timeframe.as_str(), "D" | "W" | "M" | "Y");
+    let period_observed = batch.bars.last_key_value()
+        .and_then(|(ts, _)| batch.row_received.get(ts).copied().or(batch.received_at));
+    let mut native_write = if request.key.timeframe == "1m" || period || direct_v2 {
+        let mut write = batch.pending_write();
+        if batch.pending_page.is_some() {
+            provider::normalize(root, &query, &mut write)?;
+        }
+        Some(write)
+    } else {
+        None
+    };
     // Revalidate the newest two bars first; use the remaining SAME page budget
     // to resume older whole days. No saved bar bypasses overlap validation.
     // With no saved anchors the first query already covers the full request.
@@ -1056,23 +1216,38 @@ async fn read_owned<P: provider::Provider>(
             let mut older = request.clone();
             older.from = from;
             older.to = before;
-            let mut backfill = match p.fetch(&older, &mut calls).await {
+            let mut backfill = match provider::DEFER_PAGE_WRITES.scope((), p.fetch(&older, &mut calls)).await {
                 Ok(b) => b,
                 Err(e) => provider::Batch { failure: Some(e), pending_before: Some(before), ..Default::default() },
             };
+            ownership::check_publication(false)?;
             if provider::normalize(root, &older, &mut backfill).is_err() {
                 return Ok(response.fail(Health::Unverified, "provider_response_invalid"));
             }
             if backfill.rights_changed {
-                discard(&path)?;
+                ownership::check_publication(true)?;
+                if direct_v2 {
+                    segments::discard_v2(root, &request.key)?;
+                } else {
+                    discard(&path)?;
+                }
                 response.discarded = true;
                 saved = None;
+                if native_write.is_some() {
+                    // The earlier checkpoints were removed with the invalidated snapshot.
+                    native_write = Some(batch.clone());
+                }
                 backfill.failure = Some(provider::Failure { health: Health::Unverified, reason: "backfill_rights_changed" });
             }
             for (ts, bar) in backfill.bars {
                 if let std::collections::btree_map::Entry::Vacant(row) = batch.bars.entry(ts) {
                     row.insert(bar);
-                    if let Some(at) = backfill.row_received.get(&ts) { batch.row_received.insert(ts, *at); }
+                    let at = backfill.row_received.get(&ts).copied();
+                    if let Some(at) = at { batch.row_received.insert(ts, at); }
+                    if let Some(write) = &mut native_write {
+                        write.bars.insert(ts, bar);
+                        if let Some(at) = at { write.row_received.insert(ts, at); }
+                    }
                 }
             }
             batch.absences.extend(backfill.absences);
@@ -1112,19 +1287,7 @@ async fn read_owned<P: provider::Provider>(
             response.continuity.push(Continuity { ts: c.ts, state: Health::Healthy });
         }
     }
-    // The newest returned bar's confirmation time is the receipt time of the response
-    // page that carried ITS adopted value. A provider without per-row evidence (KIS:
-    // newest-first walk, batch time = first page) states the batch time; a bar without
-    // any evidence states nothing — no end-of-walk time is made up.
-    if let Some(last) = response.bars.last() {
-        if last.provider_received {
-            let at = batch.row_received.get(&last.candle.ts).copied()
-                .or(if batch.row_received.is_empty() { batch.received_at } else { None });
-            if let Some(at) = at {
-                response.latest_received = Some(LatestReceived { ts: last.candle.ts, at });
-            }
-        }
-    }
+    response.note_latest_received(&batch);
     if watch_bot && request.key.timeframe.ends_with('m') && response.bars.len() > MAX_BARS {
         response.bars.drain(..response.bars.len() - MAX_BARS);
     }
@@ -1135,39 +1298,26 @@ async fn read_owned<P: provider::Provider>(
         } else {
             pending_before
         };
-    response.last_required_closed_ts = response.bars.iter().rev()
-        .find(|b| b.state == PeriodState::Closed).map(|b| b.candle.ts);
-    response.health = Health::Healthy;
-    let closed_count = response.bars.iter().filter(|b| b.state == PeriodState::Closed).count();
-    if closed_count < request.min_bars {
-        response.health = Health::Gap;
-        response.reason = Some("insufficient_closed_history".into());
-    }
-    if pending_before.is_some() {
-        response.health = Health::Unverified;
-        response.reason = Some("history_backfill_in_progress".into());
-    }
-    if let Some(failure) = &batch.failure {
-        response.health = failure.health;
-        response.reason = Some(failure.reason.into());
-    }
-    response.verified = pending_before.is_none() && batch.failure.is_none();
+    response.finish_health(request.min_bars, pending_before, batch.failure.as_ref());
     if !watch_bot && response.verified {
         response.minute_display = batch.minute_display.take();
     }
     if request.key.index() {
         response.display_bars = response.bars.clone();
     }
-    response.block_new_buy = response.health != Health::Healthy;
-    response.block_additional_entry = response.block_new_buy;
-    if request.key.timeframe=="1m" && (batch.failure.is_none() || !batch.bars.is_empty()) {
-        let mut received=batch.clone();
+    if let Some(mut received) = native_write.filter(|_| batch.failure.is_none() || !batch.bars.is_empty()) {
+        received.pending_before = batch.pending_before;
+        received.failure = batch.failure.clone();
+        ownership::protect_interleaved(&mut received);
         // Only the original primary confirmation may renew the latest clock.
-        received.received_at=latest_observed.map(DateTime::<Utc>::from);
-        let coverage_from = if minute_overlap.is_some() { request.from } else { query.from };
+        received.received_at = if period { period_observed } else { latest_observed.map(|at| {
+            received.bars.last_key_value().and_then(|(ts, _)| received.row_received.get(ts).copied())
+                .unwrap_or_else(|| DateTime::<Utc>::from(at))
+        }) };
+        let coverage_from = if minute_overlap.is_some() || (daily && response.discarded) { request.from } else { query.from };
         let coverage=segments::Coverage{from:coverage_from,to:query.to,as_of:request.as_of,
             complete:batch.pending_before.is_none() && batch.failure.is_none()};
-        segments::write_received(root,request,&received,Some(coverage))?;
+        write_minute_received(root, request, &received, Some(coverage))?;
         return Ok(response);
     }
     let mut bars = merged.into_values().collect::<Vec<_>>();
@@ -1194,6 +1344,14 @@ async fn read_owned<P: provider::Provider>(
     Ok(response)
 }
 
+fn write_minute_received(root: &str, request: &Request, batch: &provider::Batch, coverage: Option<segments::Coverage>) -> Result<()> {
+    if planning::uses_direct_v2(&request.key) {
+        segments::write_received_v2(root, request, batch, coverage)
+    } else {
+        segments::write_received(root, request, batch, coverage)
+    }
+}
+
 // HTTP-only retained mode is authenticated before any filesystem read. Normal
 // internal callers retain the original api() signature and provider semantics.
 pub async fn api_with_retained(
@@ -1215,8 +1373,8 @@ pub async fn api(
         return Err((StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"authenticated HTTP mode required"}))));
     }
     let mut request=input.request();
-    if request.key.all_sessions() != input.desk.is_some() {
-        return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"desk request required for all sessions"}))));
+    if input.desk.is_some() && !request.key.all_sessions() {
+        return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"desk request requires all sessions"}))));
     }
     if let Some(desk) = input.desk.as_ref() {
         crate::ls_overseas_chart::prepare_history_request(&state, &mut request, desk).map_err(|_| (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"invalid desk range"}))))?;
@@ -1257,4 +1415,271 @@ pub async fn api(
             Json(serde_json::json!({"error":"history_cache_unavailable","message":"과거 시세를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요."})),
         )
     })
+}
+
+#[cfg(test)]
+mod m1a_tests {
+    use super::*;
+    use axum::{routing::post, Router};
+    use serde_json::{json, Value};
+    use std::sync::Mutex;
+
+    pub(super) struct Root(std::path::PathBuf);
+
+    impl Root {
+        pub(super) fn new() -> Self {
+            Self(std::env::temp_dir().join(format!("w5-m1a-{}", window_observation::nonce().unwrap())))
+        }
+
+        pub(super) fn path(&self) -> &str {
+            self.0.to_str().unwrap()
+        }
+    }
+
+    impl Drop for Root {
+        fn drop(&mut self) {
+            if self.0.exists() { std::fs::remove_dir_all(&self.0).unwrap(); }
+        }
+    }
+
+    pub(super) fn request(minutes: u32, symbol: &str, as_of: DateTime<Utc>) -> Request {
+        let day = "2026-10-02".parse().unwrap();
+        Request {
+            key: Key { market: "us".into(), axis: "NAS".into(), symbol: symbol.into(),
+                timeframe: format!("{minutes}m"), adjusted: false, session: "all".into() },
+            from: day, to: day, as_of, min_bars: 1,
+        }
+    }
+
+    pub(super) async fn mock() -> (String, Arc<Mutex<Vec<(u64, String)>>>, tokio::task::JoinHandle<()>) {
+        let calls = Arc::new(Mutex::new(Vec::<(u64, String)>::new()));
+        let seen = calls.clone();
+        let app = Router::new().route("/v2/execute", post(move |Json(body): Json<Value>| {
+            let block = &body["body"]["g3203InBlock"];
+            let n = block["ncnt"].as_u64().unwrap();
+            let cursor = block["cts_time"].as_str().unwrap();
+            let mut seen = seen.lock().unwrap();
+            let prior_calls = seen.len();
+            let tail = seen.iter().any(|(minutes, _)| *minutes == n);
+            seen.push((n, cursor.into()));
+            let symbol = block["symbol"].as_str().unwrap();
+            let (rows, more, close): (&[&str], bool, u32) = match (symbol, n, cursor.is_empty(), tail) {
+                ("V2INTERLEAVED", 5, true, false) => (&["094000"], true, 101),
+                ("V2INTERLEAVED", 5, true, true) if prior_calls == 1 => (&["094000"], false, 102),
+                ("V2INTERLEAVED", 5, false, true) => (&["094000", "093500"], false, 101),
+                ("V2REPLACE", 5, true, false) => (&["094500"], false, 104),
+                ("V2REPLACE", 5, true, true) => (&["094500", "095000"], false, 104),
+                (_, 5, _, false) => (&["093500", "094000"], false, 103),
+                (_, 5, _, true) => (&["093500", "094000", "094500"], true, 103),
+                (_, 60, _, false) => (&["090000", "100000"], false, 103),
+                (_, 60, _, true) => (&["090000", "100000", "110000"], true, 103),
+                (_, 240, true, _) => (&["000000", "080000", "120000", "200000"], true, 103),
+                (_, 240, false, _) => (&["080000"], false, 103),
+                (_, 90, true, _) => (&["043000", "090000", "210000"], true, 103),
+                (_, 90, false, _) => (&["090000"], false, 103),
+                _ => panic!("unexpected g3203 ncnt {n}"),
+            };
+            async move {
+                Json(json!({
+                    "status":200, "attempts":1, "result":"success", "outcome_unknown":false, "error":null,
+                    "headers":{"tr_cont":if more {"Y"} else {"N"}, "tr_cont_key":"next"},
+                    "payload":{"rsp_cd":"00000","g3203OutBlock":{"cts_date":"20261002","cts_time":"080000"},
+                        "g3203OutBlock1":rows.iter().enumerate().map(|(i, time)| json!({
+                            "date":"20261002", "loctime":time, "open":100, "high":105,
+                            "low":98, "close":close, "exevol":if n >= 90 {10} else {10+i}
+                        })).collect::<Vec<_>>()
+                    }
+                }))
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, calls, server)
+    }
+
+    pub(super) fn utc(clock: &str) -> i64 {
+        format!("2026-10-02T{clock}Z").parse::<DateTime<Utc>>().unwrap().timestamp()
+    }
+
+    pub(super) fn starts(response: &Response) -> Vec<i64> {
+        response.bars.iter().map(|b| b.candle.ts).collect()
+    }
+
+    #[tokio::test]
+    async fn direct_native_minutes_write_only_v2_and_reuse_zero_or_one_physical_page() {
+        let root = Root::new();
+        let (url, calls, server) = mock().await;
+        let mut broker = provider::BrokerProvider {
+            http: provider::PAGE_HTTP.clone(), gateway: url.clone(),
+            coordinator: Some(crate::ls_coordinator::Client::test_fixture(url)), deadline: None,
+        };
+        let one_minute = request(1, "NATIVE", Utc::now());
+        let older = Candle::new(utc("08:00:00"), 1., 1., 1., 1., 0.);
+        let page = provider::Batch { bars: [(older.ts, older)].into(), ..Default::default() };
+        segments::write_received(root.path(), &one_minute, &page, None).unwrap();
+        let cache = root.0.join("history-cache");
+        let v1 = cache.join("segments-v1").join(one_minute.key.file_id().unwrap());
+        let old_v1: Vec<_> = std::fs::read_dir(&v1).unwrap().map(|entry| {
+            let p = entry.unwrap().path();
+            let bytes = std::fs::read(&p).unwrap();
+            (p, bytes)
+        }).collect();
+
+        for (minutes, first, second, added) in [
+            (5, "13:30:00", "13:35:00", "13:40:00"),
+            (60, "12:00:00", "13:00:00", "14:00:00"),
+        ] {
+            let mut r = request(minutes, "NATIVE", Utc::now());
+            let legacy = cache.join(format!("{}.json", r.key.file_id().unwrap()));
+            let old = Saved { key: r.key.clone(), bars: vec![older], pending_before: None,
+                covered_from: None, first_supplied_ts: Some(older.ts), krx_finality_version: 0,
+                received_at: BTreeMap::new() };
+            save(&cache, &legacy, &old).unwrap();
+            let legacy_bytes = std::fs::read(&legacy).unwrap();
+            let legacy_clock = std::fs::metadata(&legacy).unwrap().modified().unwrap();
+
+            r.as_of = Utc::now();
+            let cold = read(root.path(), &r, &mut broker).await.unwrap();
+            assert!(cold.verified);
+            assert_eq!(cold.provider_calls, 1);
+            assert_eq!(starts(&cold), [utc(first), utc(second)]);
+            assert_eq!(cold.bars[1].candle, Candle::new(utc(second), 100., 105., 98., 103., 11.));
+            let id = r.key.file_id().unwrap();
+            assert!(cache.join("segments-v2").join(&id).join("index.json").is_file());
+            assert!(!cache.join("segments-v1").join(&id).exists());
+            let persisted = load_request(&legacy, &r).unwrap().unwrap();
+            assert_eq!(persisted.first_supplied_ts, Some(utc(first)));
+            assert_eq!(persisted.bars, cold.bars.iter().map(|b| b.candle).collect::<Vec<_>>());
+
+            let warm = read(root.path(), &r, &mut broker).await.unwrap();
+            assert_eq!(warm.provider_calls, 0);
+            assert_eq!(starts(&warm), starts(&cold));
+            r.as_of += chrono::Duration::minutes(1);
+            let tail = read(root.path(), &r, &mut broker).await.unwrap();
+            assert_eq!(tail.provider_calls, 1);
+            let check = tail.observation_check.as_ref().unwrap();
+            assert_eq!((check.state, check.pages, check.corrected.matched), ("applied", 1, 2));
+            assert_eq!(starts(&tail), [utc(first), utc(second), utc(added)]);
+            assert_eq!(std::fs::read(&legacy).unwrap(), legacy_bytes);
+            assert_eq!(std::fs::metadata(&legacy).unwrap().modified().unwrap(), legacy_clock);
+        }
+        assert_eq!(*calls.lock().unwrap(), [(5, String::new()), (5, String::new()), (60, String::new()), (60, String::new())]);
+        for (path, bytes) in old_v1 { assert_eq!(std::fs::read(path).unwrap(), bytes); }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn chronological_intervals_filter_official_partial_display_and_observation() {
+        let root = Root::new();
+        let (url, calls, server) = mock().await;
+        let client = crate::ls_coordinator::Client::test_fixture(url.clone());
+        let state = Arc::new(crate::state::EngineState {
+            data_root: root.path().into(), gateway_internal_url: url,
+            ..Default::default()
+        });
+        let as_of = "2026-10-05T19:00:00Z".parse().unwrap();
+        let desk = crate::ls_overseas_chart::DeskHistoryRequest {
+            days: Some(1), to: Some("20261002".into()), limit: 100,
+            include_today: true, validation: None,
+        };
+
+        for (minutes, expected) in [
+            (240, vec![utc("08:00:00"), utc("12:00:00"), utc("20:00:00")]),
+            (90, vec![utc("11:30:00")]),
+        ] {
+            let r = request(minutes, "BOUNDARY", as_of);
+            let now = Utc::now().timestamp_millis();
+            let control = |kind| control::Control {
+                request_id: format!("m1a-{minutes}-{kind}"), owner_id: "m1a-boundary".into(),
+                started_at_ms: now, deadline_ms: now + 20_000,
+            };
+            let consumer = control("consumer");
+            let mut input: control::HttpRequest = serde_json::from_value(json!({
+                "key":r.key, "from":r.from, "to":r.to, "as_of":r.as_of, "min_bars":1,
+                "control":consumer, "desk":desk,
+                "display_acquisition":{"request_generation":42,"acquisition_control":control("server")}
+            })).unwrap();
+            let Json(partial) = provider::TEST_COORDINATOR.scope(
+                client.clone(), Box::pin(api(State(state.clone()), Json(input.clone()))),
+            ).await.unwrap();
+            let acquisition = partial.chart_acquisition.as_ref().unwrap();
+            assert_eq!((acquisition.state, partial.provider_calls), ("partial", 1));
+            assert_eq!(starts(&partial), expected);
+            assert_eq!(acquisition.display_rows.iter().map(|c| c.ts).collect::<Vec<_>>(), expected);
+            input.display_acquisition.as_mut().unwrap().continuation = acquisition.continuation.clone();
+            let Json(final_response) = provider::TEST_COORDINATOR.scope(
+                client.clone(), Box::pin(api(State(state.clone()), Json(input))),
+            ).await.unwrap();
+            assert!(final_response.verified);
+            assert_eq!((final_response.provider_calls, starts(&final_response)), (2, expected.clone()));
+            let observation = segments::load_v2(root.path(), &r.key, None, Some((r.from, r.to)))
+                .unwrap().unwrap().observation.unwrap();
+            assert_eq!(observation.parse_errors, 0);
+            assert_eq!(observation.candles.iter().map(|c| c.ts).collect::<Vec<_>>(), expected);
+            let display = final_response.desk_chart_response.unwrap();
+            for rows in [&display["candles"], &display["desk_chart"]["rows"]] {
+                assert_eq!(rows.as_array().unwrap().iter().map(|row| row["ts"].as_i64().unwrap())
+                    .collect::<Vec<_>>(), expected);
+            }
+            control::cancel(Json(consumer)).await.unwrap();
+        }
+        assert_eq!(calls.lock().unwrap().iter().filter(|(_, cursor)| cursor == "080000").count(), 2);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn m1a2_v2_overlap_replacement_preserves_v1_and_legacy() {
+        let root = Root::new();
+        let (url, calls, server) = mock().await;
+        let mut p = provider::BrokerProvider { http: provider::PAGE_HTTP.clone(), gateway: url.clone(),
+            coordinator: Some(crate::ls_coordinator::Client::test_fixture(url)), deadline: None };
+        let mut r = request(5, "V2REPLACE", "2026-10-02T20:00:00Z".parse().unwrap());
+        r.key.session = "regular".into();
+        let old: Vec<_> = ["13:30:00", "13:35:00", "13:40:00"].into_iter()
+            .map(|clock| Candle::new(utc(clock), 80., 82., 79., 81., 10.)).collect();
+        let batch = provider::Batch { bars: old.iter().map(|c| (c.ts, *c)).collect(), ..Default::default() };
+        segments::write_received_v2(root.path(), &r, &batch, None).unwrap();
+        let cache = root.0.join("history-cache");
+        let id = r.key.file_id().unwrap();
+        let native = cache.join("segments-v2").join(&id);
+        let v1 = cache.join("segments-v1").join(&id);
+        std::fs::create_dir_all(&v1).unwrap();
+        let old_native_files: Vec<_> = std::fs::read_dir(&native).unwrap().map(|entry| {
+            let path = entry.unwrap().path();
+            let copy = v1.join(path.file_name().unwrap());
+            let bytes = std::fs::read(path).unwrap();
+            std::fs::write(&copy, &bytes).unwrap();
+            (copy, bytes)
+        }).collect();
+        let legacy = cache.join(format!("{id}.json"));
+        save(&cache, &legacy, &Saved { key: r.key.clone(), bars: old, pending_before: None,
+            covered_from: None, first_supplied_ts: None, krx_finality_version: 0,
+            received_at: BTreeMap::new() }).unwrap();
+        let legacy_bytes = std::fs::read(&legacy).unwrap();
+        let legacy_mtime = std::fs::metadata(&legacy).unwrap().modified().unwrap();
+
+        let response = read(root.path(), &r, &mut p).await.unwrap();
+        assert!(response.verified && response.discarded);
+        assert_eq!(response.provider_calls, 2);
+        let fresh = [Candle::new(utc("13:40:00"), 100., 105., 98., 104., 10.),
+            Candle::new(utc("13:45:00"), 100., 105., 98., 104., 11.)];
+        assert_eq!(response.bars.iter().map(|b| b.candle).collect::<Vec<_>>(), fresh);
+        let saved = segments::load_v2(root.path(), &r.key, None, None).unwrap().unwrap().saved;
+        assert_eq!(saved.bars, fresh);
+        assert_eq!(saved.first_supplied_ts, Some(fresh[0].ts));
+        assert_eq!(*calls.lock().unwrap(), [(5, String::new()), (5, String::new())]);
+
+        segments::discard_v2(root.path(), &r.key).unwrap();
+        let mut expected_bytes = legacy_bytes.len() as u64;
+        assert_eq!(std::fs::read(&legacy).unwrap(), legacy_bytes);
+        assert_eq!(std::fs::metadata(&legacy).unwrap().modified().unwrap(), legacy_mtime);
+        for (path, bytes) in old_native_files {
+            assert_eq!(std::fs::read(path).unwrap(), bytes);
+            expected_bytes += bytes.len() as u64;
+        }
+        assert!(!native.exists());
+        assert_eq!(segments::status(root.path()).used_bytes, expected_bytes);
+        server.abort();
+    }
 }

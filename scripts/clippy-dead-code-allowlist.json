@@ -75,34 +75,10 @@
     },
     {
       "file": "src/history_cache/mod.rs",
-      "symbol": "Pin as HistoryCachePin, pin as pin_history_coordinate, set_owner as set_history_owner, status as history_cache_status",
-      "code": "unused_imports",
-      "owner": "neon/watchbot-stale-b-20261129",
-      "purpose": "W8-b 에서 배선·대체 예정, 추적표 N36. 후속 API 근거 .team/briefs/RV-WTS-CHART-BUDGET-STORAGE-sonnet.md:20.",
-      "release_condition": "W8-b 워치봇 소비자 배선 또는 대체 후 이 항목을 지운다."
-    },
-    {
-      "file": "src/history_cache/mod.rs",
       "symbol": "venue",
       "code": "dead_code",
       "owner": "총괄",
       "purpose": "판정 대기 — 총괄. Key::venue의 제품 호출 제거 시점을 확인하지 못했다.",
-      "release_condition": "총괄이 소비자 또는 대체 경로를 판정하고 이 진단이 사라지면 항목을 지운다."
-    },
-    {
-      "file": "src/history_cache/segments.rs",
-      "symbol": "observed_at, coverage, observation",
-      "code": "dead_code",
-      "owner": "총괄",
-      "purpose": "판정 대기 — 총괄. 분할 저장 Snapshot의 세 관측·증명 필드가 삭제 대상인지 확인한다.",
-      "release_condition": "총괄이 소비자 또는 대체 경로를 판정하고 이 진단이 사라지면 항목을 지운다."
-    },
-    {
-      "file": "src/history_cache/segments.rs",
-      "symbol": "set_owner",
-      "code": "dead_code",
-      "owner": "총괄",
-      "purpose": "판정 대기 — 총괄. 차트 예산 워치봇 후속 진입점. RV-WTS-CHART-BUDGET-STORAGE-sonnet.md:20.",
       "release_condition": "총괄이 소비자 또는 대체 경로를 판정하고 이 진단이 사라지면 항목을 지운다."
     },
     {

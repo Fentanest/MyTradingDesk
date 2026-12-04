@@ -362,7 +362,8 @@ pub(super) async fn protection_inputs(
                     timeframe,
                     at.timestamp(),
                 )?;
-                candles = super::history::merge_observed_minutes(candles, &mut clocks, &minutes, timeframe, feed);
+                candles = super::history::merge_observed_minutes(candles, &mut clocks, &minutes,
+                    timeframe, feed, session, at.timestamp())?;
             }
         }
         Ok::<_, String>((candles, clocks))
@@ -421,3 +422,51 @@ pub(super) use tests::{run_stop_evaluation_fixture, StopEvaluation};
 #[cfg(test)]
 #[path = "order_candle_guard_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod wb_base_tests {
+    use super::*;
+
+    #[test]
+    fn wb_base_est_native_slots_authorize_only_the_right_closed_label() {
+        let root = std::env::temp_dir().join(format!("wb-base-est-{}", std::process::id()));
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 1, 15).unwrap();
+        crate::wts_calendar::write_fixture(&root, vec![
+            crate::candle_expectations::tests::ordinary("us", "regular", date),
+        ]);
+        let data = root.to_str().unwrap();
+        let engine = crate::history_cache::expectation_engine(data).unwrap();
+        let time = |hour| crate::us_session::local_naive_to_epoch(date.and_hms_opt(hour, 0, 0).unwrap());
+        for (timeframe, minutes, session, hours) in [
+            ("120m", 120, "regular", &[8, 10, 12, 14][..]),
+            ("240m", 240, "premarket", &[4, 8][..]),
+            ("240m", 240, "regular", &[8, 12][..]),
+            ("240m", 240, "after", &[16][..]),
+        ] {
+            let SlotOutcome::Available { slots, .. } = engine.expected_slots(session, date, timeframe).unwrap() else {
+                panic!("missing {session} slots");
+            };
+            let expected = hours.iter().map(|&hour| {
+                let start = time(hour);
+                assert_eq!(crate::ls_overseas_chart::expected_minute_bucket(start, minutes), start);
+                let end = time(hour + minutes / 60);
+                assert_eq!(crate::ls_overseas_chart::next_et_minute_bucket(start, minutes), end);
+                (start, end)
+            }).collect::<Vec<_>>();
+            assert_eq!(slots.iter().map(|s| (s.ts, s.ts_end)).collect::<Vec<_>>(), expected);
+            assert!(slots.iter().all(|s| s.ts >= time(4) && s.ts_end <= time(20)));
+            let (ts, end) = *expected.last().unwrap();
+            let direct = Candle::new(ts, 150., 151., 149., 150., 500.);
+            let at = DateTime::from_timestamp(end, 0).unwrap();
+            // An index target resolves its US coordinate without a stock catalog.
+            let input = |row| {
+                let mut inputs = Inputs::default();
+                inputs.add_series("spx", timeframe, &[row], RowClocks::new());
+                inputs
+            };
+            input(direct).check(data, "AAPL", session, at).unwrap();
+            assert!(input(Candle { ts: ts - 3600, ..direct }).check(data, "AAPL", session, at).is_err());
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

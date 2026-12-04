@@ -61,6 +61,36 @@ pub(super) struct Snapshot {
     pub observation: Option<crate::ls_rest::OverseasChartFetch>,
     pub missing: Vec<(NaiveDate, NaiveDate)>,
 }
+impl Snapshot {
+    pub(super) fn desk_minute_evidence(
+        &self,
+        request: &Request,
+    ) -> Option<(&crate::ls_rest::OverseasChartFetch, i64)> {
+        let observation = self.observation.as_ref()?;
+        let before = revalidation::boundary_of(observation)?;
+        let source_start = request.from.pred_opt()?.format("%Y%m%d").to_string();
+        if !self.missing.is_empty()
+            || self.saved.pending_before.is_some()
+            || observation.tr != "g3203"
+            || observation.requested_start_date != source_start
+            || observation.parse_errors != 0
+            || observation.truncated
+            || observation.completed_at.is_none_or(|at| at < before)
+            || !(observation.reached_floor || observation.end_signal.is_some())
+            || self.saved.bars.is_empty()
+            || self.saved.bars.len() != observation.candles.len()
+            || self.saved.bars.iter().zip(&observation.candles).any(|(row, wire)| {
+                !self.saved.received_at.contains_key(&row.ts)
+                    || !revalidation::same_anchor(row, &Candle::new(
+                        wire.ts, wire.open, wire.high, wire.low, wire.close, wire.volume,
+                    ))
+            })
+        {
+            return None;
+        }
+        Some((observation, before))
+    }
+}
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct CacheIssue {
     pub path: String,
@@ -128,10 +158,18 @@ pub(crate) struct Status {
     pub budget_overflow: bool,
     pub issues: Vec<CacheIssue>,
 }
+pub(crate) const VIEW_LEASE_SECS: i64 = 180;
+
+struct View {
+    generation: u64,
+    ids: BTreeSet<String>,
+    expires_at: DateTime<Utc>,
+}
 #[derive(Default)]
 struct Pins {
     active: BTreeMap<(String, String), usize>,
-    owners: BTreeMap<(String, String), BTreeSet<String>>,
+    views: BTreeMap<(String, String), View>,
+    job_owners: BTreeMap<(String, String), BTreeSet<String>>,
 }
 static PINS: LazyLock<std::sync::Mutex<Pins>> =
     LazyLock::new(|| std::sync::Mutex::new(Pins::default()));
@@ -155,47 +193,62 @@ impl Drop for Pin {
         }
     }
 }
-// N-minute views and jobs pin the native coordinate, not seven duplicate files.
-pub(crate) fn native_key(key: &Key) -> Key {
-    let mut key = key.clone();
-    if key.timeframe.ends_with('m') {
-        key.timeframe = "1m".into();
+fn protect_key(key: &Key) -> Key {
+    Key {
+        timeframe: planning::resolve_source_spec(key).protect_key_timeframe.into(),
+        ..key.clone()
     }
-    key
 }
+// The old reader still consumes an existing legacy KR rollup during Stage A.
+// Do not reserve an absent rollup or a consumption-only yearly index.
+fn protection_ids(root: &str, keys: &[Key]) -> Result<BTreeSet<String>> {
+    let mut ids = BTreeSet::new();
+    for key in keys {
+        let source = protect_key(key);
+        ids.insert(source.file_id()?);
+        if key.market == "kr" && source != *key {
+            let id = key.file_id()?;
+            if Path::new(root).join("history-cache").join(format!("{id}.json")).try_exists()? {
+                ids.insert(id);
+            }
+        }
+    }
+    Ok(ids)
+}
+
 pub(crate) fn pin(root: &str, key: &Key) -> Result<Pin> {
     let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
-    let ids = BTreeSet::from([key.file_id()?, native_key(key).file_id()?])
+    let ids = protection_ids(root, std::slice::from_ref(key))?
         .into_iter()
         .collect::<Vec<_>>();
+    Ok(pin_ids(root, ids))
+}
+
+// Callers hold STORE before registering the active pin.
+fn pin_ids(root: &str, ids: Vec<String>) -> Pin {
     let mut pins = PINS.lock().unwrap_or_else(|e| e.into_inner());
     for id in &ids {
         *pins.active.entry((root.into(), id.clone())).or_default() += 1;
     }
-    Ok(Pin {
+    Pin {
         root: root.into(),
         ids,
-    })
+    }
 }
-// Owner lifetime belongs to the mounted view/job. Callers replace its exact
-// coordinates and release it on detach/stop; a watchlist is never an owner.
-pub(crate) fn set_owner(root: &str, owner: &str, keys: &[Key]) -> Result<()> {
+// The job's caller releases this owner when the job stops.
+pub(crate) fn set_job_owner(root: &str, owner: &str, keys: &[Key]) -> Result<()> {
     anyhow::ensure!(
         !owner.is_empty() && owner.len() <= 128,
         "invalid cache pin owner"
     );
     let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
-    let mut ids = BTreeSet::new();
-    for key in keys {
-        ids.insert(key.file_id()?);
-        ids.insert(native_key(key).file_id()?);
-    }
+    let ids = protection_ids(root, keys)?;
     let mut p = PINS.lock().unwrap_or_else(|e| e.into_inner());
     let id = (root.into(), owner.into());
     if ids.is_empty() {
-        p.owners.remove(&id);
+        p.job_owners.remove(&id);
     } else {
-        p.owners.insert(id, ids);
+        p.job_owners.insert(id, ids);
     }
     drop(p);
     // Registration also observes pre-existing files after a process restart;
@@ -203,12 +256,163 @@ pub(crate) fn set_owner(root: &str, owner: &str, keys: &[Key]) -> Result<()> {
     make_room(root, 0, MAX_DISK_BYTES)?;
     Ok(())
 }
-fn protected(root: &str, id: &str) -> bool {
-    let p = PINS.lock().unwrap_or_else(|e| e.into_inner());
-    p.active.contains_key(&(root.into(), id.into()))
-        || p.owners
-            .iter()
-            .any(|((r, _), ids)| r == root && ids.contains(id))
+fn prune_expired_views_locked(pins: &mut Pins, root: &str, now: DateTime<Utc>) {
+    pins.views.retain(|(r, _), view| Path::new(r) != Path::new(root) || view.expires_at > now);
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("invalid history cache view owner, prefix, or coordinates")]
+pub(super) struct InvalidView;
+
+fn validate_view_owner(owner: &str) -> Result<()> {
+    anyhow::ensure!(owner.starts_with("view:") && (6..=128).contains(&owner.len()), InvalidView);
+    Ok(())
+}
+
+#[derive(Serialize)]
+pub(super) struct Attached {
+    attached: bool,
+    stale: bool,
+    generation: u64,
+    expires_at_ms: Option<i64>,
+    protected_ids: BTreeSet<String>,
+    status: Status,
+}
+
+pub(super) fn attach_view_owner(root: &str, owner: &str, generation: u64, keys: &[Key]) -> Result<Attached> {
+    attach_view_owner_at(root, owner, generation, keys, Utc::now())
+}
+
+fn attach_view_owner_at(
+    root: &str, owner: &str, generation: u64, keys: &[Key], now: DateTime<Utc>,
+) -> Result<Attached> {
+    validate_view_owner(owner)?;
+    anyhow::ensure!(keys.len() <= 8 && keys.iter().all(|key| key.validate().is_ok()), InvalidView);
+    let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    let id = (root.into(), owner.into());
+    let mut pins = PINS.lock().unwrap_or_else(|e| e.into_inner());
+    prune_expired_views_locked(&mut pins, root, now);
+    if let Some(view) = pins.views.get(&id).filter(|view| view.generation > generation) {
+        return Ok(Attached {
+            attached: false,
+            stale: true,
+            generation: view.generation,
+            expires_at_ms: Some(view.expires_at.timestamp_millis()),
+            protected_ids: view.ids.clone(),
+            status: status(root),
+        });
+    }
+    drop(pins);
+    let ids = protection_ids(root, keys)?;
+    let mut pins = PINS.lock().unwrap_or_else(|e| e.into_inner());
+    let expires_at = now + chrono::TimeDelta::seconds(VIEW_LEASE_SECS);
+    let attached = !ids.is_empty();
+    let (expires_at_ms, changed) = if attached {
+        let expires_at = pins.views.get(&id).filter(|view| view.generation == generation)
+            .map_or(expires_at, |view| view.expires_at.max(expires_at));
+        pins.views.insert(id, View { generation, ids: ids.clone(), expires_at });
+        (Some(expires_at.timestamp_millis()), true)
+    } else {
+        (None, pins.views.remove(&id).is_some())
+    };
+    drop(pins);
+    Ok(Attached {
+        attached,
+        stale: false,
+        generation,
+        expires_at_ms,
+        protected_ids: ids,
+        status: if changed { make_room_at(root, 0, MAX_DISK_BYTES, now)? } else { status(root) },
+    })
+}
+
+#[derive(Serialize)]
+pub(super) struct Renewed {
+    renewed: bool,
+    expired: bool,
+    stale: bool,
+    expires_at_ms: Option<i64>,
+}
+
+pub(super) fn renew_view_owner(root: &str, owner: &str, generation: u64) -> Result<Renewed> {
+    renew_view_owner_at(root, owner, generation, Utc::now())
+}
+
+fn renew_view_owner_at(root: &str, owner: &str, generation: u64, now: DateTime<Utc>) -> Result<Renewed> {
+    validate_view_owner(owner)?;
+    let mut pins = PINS.lock().unwrap_or_else(|e| e.into_inner());
+    prune_expired_views_locked(&mut pins, root, now);
+    let view = pins.views.get_mut(&(root.into(), owner.into()));
+    let expired = view.is_none();
+    let mut result = Renewed { renewed: false, expired, stale: false, expires_at_ms: None };
+    if let Some(view) = view {
+        result.renewed = generation == view.generation;
+        result.stale = generation < view.generation;
+        if result.renewed {
+            view.expires_at = view.expires_at.max(now + chrono::TimeDelta::seconds(VIEW_LEASE_SECS));
+            result.expires_at_ms = Some(view.expires_at.timestamp_millis());
+        }
+    }
+    Ok(result)
+}
+
+#[derive(Serialize)]
+pub(super) struct Detached {
+    detached: bool,
+    status: Status,
+}
+
+pub(super) fn detach_view_owner(root: &str, owner: &str, generation: u64) -> Result<Detached> {
+    detach_view_owner_at(root, owner, generation, Utc::now())
+}
+
+fn detach_view_owner_at(root: &str, owner: &str, generation: u64, now: DateTime<Utc>) -> Result<Detached> {
+    validate_view_owner(owner)?;
+    detach_views_at(root, now, |name, view| name == owner && generation >= view.generation)
+}
+
+pub(super) fn detach_view_prefix(root: &str, prefix: &str) -> Result<Detached> {
+    detach_view_prefix_at(root, prefix, Utc::now())
+}
+
+fn detach_view_prefix_at(root: &str, prefix: &str, now: DateTime<Utc>) -> Result<Detached> {
+    anyhow::ensure!(prefix.len() < 128 && prefix.strip_prefix("view:")
+        .and_then(|rest| rest.strip_suffix(':'))
+        .is_some_and(|session| !session.is_empty() && !session.contains(':')), InvalidView);
+    detach_views_at(root, now, |name, _| name.starts_with(prefix))
+}
+
+fn detach_views_at(
+    root: &str, now: DateTime<Utc>, matches: impl Fn(&str, &View) -> bool,
+) -> Result<Detached> {
+    let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut pins = PINS.lock().unwrap_or_else(|e| e.into_inner());
+    prune_expired_views_locked(&mut pins, root, now);
+    let before = pins.views.len();
+    pins.views.retain(|(r, owner), view| r != root || !matches(owner, view));
+    let detached = pins.views.len() != before;
+    drop(pins);
+    let status = if detached { make_room_at(root, 0, MAX_DISK_BYTES, now)? } else { status(root) };
+    Ok(Detached { detached, status })
+}
+
+pub(super) fn protected(root: &str, now: DateTime<Utc>) -> BTreeSet<String> {
+    let mut pins = PINS.lock().unwrap_or_else(|e| e.into_inner());
+    prune_expired_views_locked(&mut pins, root, now);
+    let root = Path::new(root);
+    let mut ids = BTreeSet::new();
+    ids.extend(pins.active.keys().filter(|(r, _)| Path::new(r) == root).map(|(_, id)| id.clone()));
+    for ((r, _), view) in &pins.views {
+        if Path::new(r) == root {
+            ids.extend(view.ids.iter().cloned());
+        }
+    }
+    for ((r, _), job) in &pins.job_owners {
+        if Path::new(r) == root {
+            ids.extend(job.iter().cloned());
+        }
+    }
+    ids
 }
 pub(crate) fn status(root: &str) -> Status {
     STATUS
@@ -223,6 +427,9 @@ pub(crate) fn status(root: &str) -> Status {
 }
 fn base(root: &str) -> PathBuf {
     Path::new(root).join("history-cache/segments-v1")
+}
+fn base_v2(root: &str) -> PathBuf {
+    Path::new(root).join("history-cache/segments-v2")
 }
 fn directory(root: &str, key: &Key) -> Result<PathBuf> {
     Ok(base(root).join(key.file_id()?))
@@ -472,24 +679,37 @@ fn load_locked_limit(
     touch: bool,
     limit: Option<usize>,
 ) -> Result<Option<Snapshot>> {
-    load_selected(root, key, touch, limit, None, false)
+    load_selected(root, key, directory(root, key)?, touch, limit, None, false)
 }
+pub(super) fn period_window(
+    key: &Key,
+    (from, to): (NaiveDate, NaiveDate),
+) -> Result<(NaiveDate, NaiveDate)> {
+    if matches!(key.timeframe.as_str(), "W" | "M" | "Y") {
+        let tf = crate::candle_expectations::Timeframe::parse(&key.timeframe)?;
+        Ok((tf.bounds(from)?.0, tf.bounds(to)?.1))
+    } else {
+        Ok((from, to))
+    }
+}
+
 fn load_selected(
     root: &str,
     key: &Key,
+    dir: PathBuf,
     touch: bool,
     limit: Option<usize>,
     range: Option<(NaiveDate, NaiveDate)>,
     edges: bool,
 ) -> Result<Option<Snapshot>> {
-    let dir = directory(root, key)?;
     let read = recoverable_index(root, &dir, key)?;
     let Some(mut index) = read else {
         return Ok(None);
     };
     // A window coverage consumer may need the nearest stored dates on either
     // side as boundary witnesses. It never needs the whole coordinate.
-    let range = range.map(|(from, to)| {
+    let selection = range.map(|window| period_window(key, window)).transpose()?;
+    let selection = selection.map(|(from, to)| {
         if !edges {
             return (from, to);
         }
@@ -518,7 +738,7 @@ fn load_selected(
         .iter()
         .filter_map(|(bucket, part)| {
             let (first, last) = bucket_span(key, bucket).expect("index buckets validated");
-            range
+            selection
                 .is_none_or(|(from, to)| first <= to && last >= from)
                 .then_some((bucket, part))
         })
@@ -547,7 +767,7 @@ fn load_selected(
                     &e,
                 );
                 let (from, to) = bucket_span(key, bucket)?;
-                missing.push(range.map_or((from, to), |(lo, hi)| (from.max(lo), to.min(hi))));
+                missing.push(selection.map_or((from, to), |(lo, hi)| (from.max(lo), to.min(hi))));
                 continue;
             }
             Err(e) => {
@@ -562,7 +782,7 @@ fn load_selected(
             wire.extend(obs.candles.into_iter().map(|c| (c.ts, c)));
         }
     }
-    if let Some((from, to)) = range {
+    if let Some((from, to)) = selection {
         bars.retain(|_, c| provider::bar_date(key, c.ts).is_ok_and(|d| (from..=to).contains(&d)));
         wire.retain(|ts, _| bars.contains_key(ts));
     }
@@ -604,7 +824,7 @@ fn load_selected(
         coverage: subtract_missing(index.coverage, &missing)
             .into_iter()
             .filter_map(|mut c| {
-                if let Some((from, to)) = range {
+                if let Some((from, to)) = if edges { selection } else { range } {
                     c.from = c.from.max(from);
                     c.to = c.to.min(to);
                 }
@@ -635,7 +855,7 @@ fn load_window_locked(
     touch: bool,
 ) -> Result<Option<Snapshot>> {
     anyhow::ensure!(from <= to, "invalid cache read range");
-    load_selected(root, key, touch, None, Some((from, to)), false)
+    load_selected(root, key, directory(root, key)?, touch, None, Some((from, to)), false)
 }
 pub(super) fn load_window(
     root: &str,
@@ -656,7 +876,20 @@ pub(super) fn load_window_edges(
 ) -> Result<Option<Snapshot>> {
     anyhow::ensure!(from <= to, "invalid cache read range");
     let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
-    load_selected(root, key, true, None, Some((from, to)), true)
+    load_selected(root, key, directory(root, key)?, true, None, Some((from, to)), true)
+}
+
+// DirectNativeV1 selection is physically isolated from v1 and legacy JSON.
+#[allow(dead_code)] // M1 connects the direct-source reader.
+pub(super) fn load_v2(
+    root: &str,
+    key: &Key,
+    limit: Option<usize>,
+    range: Option<(NaiveDate, NaiveDate)>,
+) -> Result<Option<Snapshot>> {
+    anyhow::ensure!(range.is_none_or(|(from, to)| from <= to), "invalid cache read range");
+    let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    load_selected(root, key, base_v2(root).join(key.file_id()?), true, limit, range, false)
 }
 
 // Query planning needs actual preceding values, not the lifetime minimum in
@@ -667,6 +900,7 @@ pub(super) fn load_before(
     from: NaiveDate,
     count: usize,
 ) -> Result<Vec<(Candle, Option<DateTime<Utc>>)>> {
+    let (from, _) = period_window(key, (from, from))?;
     let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = directory(root, key)?;
     let Some(index) = recoverable_index(root, &dir, key)? else {
@@ -717,7 +951,12 @@ struct Candidate {
     quarantined: bool,
     reclaimable: bool,
 }
+#[cfg(test)]
 fn scan(root: &str) -> Result<Vec<Candidate>> {
+    scan_protected(root, &protected(root, Utc::now()))
+}
+
+fn scan_protected(root: &str, protected: &BTreeSet<String>) -> Result<Vec<Candidate>> {
     let mut entries = Vec::<Candidate>::new();
     let legacy = Path::new(root).join("history-cache");
     if legacy.exists() {
@@ -732,7 +971,7 @@ fn scan(root: &str) -> Result<Vec<Candidate>> {
                     paths: vec![path],
                     used: m.modified().unwrap_or(SystemTime::UNIX_EPOCH),
                     bytes: m.len(),
-                    pinned: protected(root, &id),
+                    pinned: protected.contains(&id),
                     quarantined: false,
                     reclaimable: true,
                 };
@@ -752,8 +991,11 @@ fn scan(root: &str) -> Result<Vec<Candidate>> {
             }
         }
     }
-    if base(root).exists() {
-        for e in std::fs::read_dir(base(root))? {
+    for base in [base(root), base_v2(root)] {
+        if !base.try_exists()? {
+            continue;
+        }
+        for e in std::fs::read_dir(base)? {
             let e = e?;
             if !e.file_type()?.is_dir() {
                 continue;
@@ -812,7 +1054,7 @@ fn scan(root: &str) -> Result<Vec<Candidate>> {
                 paths: vec![path],
                 used: used_at,
                 bytes,
-                pinned: protected(root, &id),
+                pinned: protected.contains(&id),
                 quarantined,
                 reclaimable,
             });
@@ -822,21 +1064,18 @@ fn scan(root: &str) -> Result<Vec<Candidate>> {
 }
 
 fn make_room(root: &str, incoming: u64, limit: u64) -> Result<Status> {
-    let mut candidates = scan(root)?;
+    make_room_at(root, incoming, limit, Utc::now())
+}
+
+fn make_room_at(root: &str, incoming: u64, limit: u64, now: DateTime<Utc>) -> Result<Status> {
+    let mut candidates = scan_protected(root, &protected(root, now))?;
     candidates.sort_by_key(|c| (!c.quarantined, c.used));
     let mut used = candidates.iter().map(|c| c.bytes).sum::<u64>();
-    let protected_bytes = candidates
+    let fixed_bytes = candidates
         .iter()
-        .filter(|c| c.pinned)
+        .filter(|c| c.pinned || !c.reclaimable)
         .map(|c| c.bytes)
-        .sum::<u64>();
-    let unreclaimable_bytes = candidates
-        .iter()
-        .filter(|c| !c.pinned && !c.reclaimable)
-        .map(|c| c.bytes)
-        .sum::<u64>();
-    let fixed_bytes = protected_bytes
-        .saturating_add(unreclaimable_bytes)
+        .sum::<u64>()
         .saturating_add(incoming);
     for c in candidates.iter_mut().filter(|c| !c.pinned && c.reclaimable) {
         if used.saturating_add(incoming) <= limit {
@@ -865,19 +1104,20 @@ fn make_room(root: &str, incoming: u64, limit: u64) -> Result<Status> {
             }
         }
     }
-    let quarantined_bytes = candidates
-        .iter()
-        .filter(|c| c.quarantined)
-        .map(|c| c.bytes)
-        .sum();
+    Ok(publish_budget_status(root, &candidates, incoming, limit))
+}
+
+fn publish_budget_status(root: &str, candidates: &[Candidate], incoming: u64, limit: u64) -> Status {
+    let used_bytes = candidates.iter().map(|c| c.bytes).sum::<u64>().saturating_add(incoming);
+    let protected_bytes = candidates.iter().filter(|c| c.pinned).map(|c| c.bytes).sum::<u64>();
     let status = Status {
-        used_bytes: used.saturating_add(incoming),
+        used_bytes,
         limit_bytes: limit,
         protected_bytes,
         protected_overflow: protected_bytes.saturating_add(incoming) > limit,
-        quarantined_bytes,
-        unreclaimable_bytes,
-        budget_overflow: used.saturating_add(incoming) > limit,
+        quarantined_bytes: candidates.iter().filter(|c| c.quarantined).map(|c| c.bytes).sum(),
+        unreclaimable_bytes: candidates.iter().filter(|c| !c.pinned && !c.reclaimable).map(|c| c.bytes).sum(),
+        budget_overflow: used_bytes > limit,
         issues: status(root).issues,
     };
     if status.budget_overflow {
@@ -885,8 +1125,8 @@ fn make_room(root: &str, incoming: u64, limit: u64) -> Result<Status> {
             used_bytes = status.used_bytes,
             limit_bytes = limit,
             protected_bytes,
-            quarantined_bytes,
-            unreclaimable_bytes,
+            quarantined_bytes = status.quarantined_bytes,
+            unreclaimable_bytes = status.unreclaimable_bytes,
             "history cache pinned or quarantined coordinates exceed disk budget; retained"
         );
     }
@@ -894,7 +1134,7 @@ fn make_room(root: &str, incoming: u64, limit: u64) -> Result<Status> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(root.into(), status.clone());
-    Ok(status)
+    status
 }
 // Only actually received rows enter the new format. Saved/merged legacy rows
 // must never be passed as a newly received batch or migrated implicitly.
@@ -920,6 +1160,34 @@ fn write_with_limit(
     let _pin = pin(root, &r.key)?;
     let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = directory(root, &r.key)?;
+    write_locked(root, r, batch, coverage, limit, dir, true)
+}
+
+#[allow(dead_code)] // M1 activates the first DirectNativeV1 TR write.
+pub(super) fn write_received_v2(
+    root: &str,
+    r: &Request,
+    batch: &provider::Batch,
+    coverage: Option<Coverage>,
+) -> Result<()> {
+    anyhow::ensure!(r.key.timeframe.ends_with('m')
+        && crate::candle_time::minute_ncnt(&r.key.timeframe).is_some(), "native minute source required");
+    let id = r.key.file_id()?;
+    let dir = base_v2(root).join(&id);
+    let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    let _pin = pin_ids(root, vec![id]);
+    write_locked(root, r, batch, coverage, MAX_DISK_BYTES, dir, false)
+}
+
+fn write_locked(
+    root: &str,
+    r: &Request,
+    batch: &provider::Batch,
+    coverage: Option<Coverage>,
+    limit: u64,
+    dir: PathBuf,
+    inherit_legacy: bool,
+) -> Result<()> {
     let mut index = recoverable_index(root, &dir, &r.key)?.unwrap_or(Index {
         format: FORMAT,
         key: r.key.clone(),
@@ -935,7 +1203,7 @@ fn write_with_limit(
         krx_finality_version: 0,
         header: None,
     });
-    if index.latest_ts.is_none() {
+    if inherit_legacy && index.latest_ts.is_none() {
         let legacy_path = Path::new(root)
             .join("history-cache")
             .join(format!("{}.json", r.key.file_id()?));
@@ -944,16 +1212,31 @@ fn write_with_limit(
             index.first_supplied_ts = legacy
                 .first_supplied_ts
                 .or_else(|| legacy.bars.first().map(|c| c.ts));
-            index.observed_at = std::fs::metadata(&legacy_path)
-                .and_then(|m| m.modified())
-                .ok()
-                .map(DateTime::<Utc>::from);
+            index.covered_from = index.covered_from.into_iter().chain(legacy.covered_from).min();
+            index.krx_finality_version = index.krx_finality_version.max(legacy.krx_finality_version);
+            if r.key.timeframe == "1m" {
+                index.observed_at = std::fs::metadata(&legacy_path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .map(DateTime::<Utc>::from);
+            }
         }
     }
+    if finality::applies(&r.key) {
+        index.krx_finality_version = index.krx_finality_version.max(2);
+    }
     let received_latest = batch.bars.last_key_value().map(|(ts, _)| *ts);
-    if received_latest.is_some_and(|ts| index.latest_ts.is_none_or(|old| ts >= old)) {
+    let received_head = received_latest.filter(|ts| index.latest_ts.is_none_or(|old| *ts >= old));
+    if received_head.is_some() {
         index.observed_at = batch.received_at.or(index.observed_at);
-        if let Some(obs) = &batch.observation {
+    }
+    if let Some(obs) = &batch.observation {
+        // The final page can finish the current head's acquisition metadata.
+        // An older acquisition cannot replace another producer's newer head.
+        let same_acquisition = index.header.as_ref().is_some_and(|saved| {
+            saved.request_generation == obs.request_generation
+        });
+        if received_head.is_some() || same_acquisition {
             let mut h = obs.clone();
             h.candles.clear();
             index.header = Some(h);
@@ -968,16 +1251,6 @@ fn write_with_limit(
     index.observation_id = Some(window_observation::nonce()?);
     index.pending_before = batch.pending_before;
     index.last_used_at = Utc::now();
-    if let Some(mut coverage) = coverage {
-        coverage.complete &= batch.failure.is_none()
-            && batch.pending_before.is_none()
-            && batch
-                .observation
-                .as_ref()
-                .is_none_or(|o| o.parse_errors == 0);
-        index.coverage.push(coverage);
-        compact_coverage(&mut index.coverage);
-    }
     let mut grouped = BTreeMap::<String, Vec<Candle>>::new();
     for c in batch.bars.values() {
         anyhow::ensure!(valid_bar(c), "invalid received native row");
@@ -990,6 +1263,12 @@ fn write_with_limit(
                 Ok(part) => Some(part),
                 Err(e) if unavailable(&e) => {
                     issue(root, &dir.join(&info.file), "segment_replacement", &e);
+                    if r.key.all_sessions() {
+                        // A replacement page does not repair an older full
+                        // coverage claim for the lost bucket.
+                        let missing = bucket_span(&r.key, &bucket)?;
+                        index.coverage = subtract_missing(std::mem::take(&mut index.coverage), &[missing]);
+                    }
                     None
                 }
                 Err(e) => return Err(e),
@@ -1066,6 +1345,19 @@ fn write_with_limit(
         );
         pending.push((dir.join(file), raw));
     }
+    if let Some(mut coverage) = coverage {
+        coverage.complete &= batch.failure.is_none()
+            && batch.pending_before.is_none()
+            && (!r.key.all_sessions() || !batch.damaged_rows)
+            && batch
+                .observation
+                .as_ref()
+                .is_none_or(|o| o.parse_errors == 0);
+        if !r.key.timeframe.ends_with('m') && coverage.complete && coverage.from <= coverage.to {
+            index.covered_from = index.covered_from.into_iter().chain(Some(coverage.from)).min();
+        }
+        index.coverage.push(coverage);
+    }
     // The complete source window is retained. No 2048-row tail truncation.
     let count = index.parts.values().map(|p| p.rows).sum::<usize>();
     if count > SCREEN_ROWS {
@@ -1120,18 +1412,38 @@ pub(super) fn discard_locked(path: &Path) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
-    let dir = base(&root.to_string_lossy()).join(id);
-    if dir.exists() {
-        for file in std::fs::read_dir(&dir)? {
-            let file = file?;
-            anyhow::ensure!(
-                file.file_type()?.is_file(),
-                "unexpected cache segment directory"
-            );
-            std::fs::remove_file(file.path())?;
-        }
-        std::fs::remove_dir(dir)?;
+    discard_directory(&base(&root.to_string_lossy()).join(id))
+}
+
+pub(super) fn discard_v2(root: &str, key: &Key) -> Result<()> {
+    anyhow::ensure!(planning::uses_direct_v2(key), "direct v2 coordinate required");
+    let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    let base = base_v2(root);
+    if !base.try_exists()? { return Ok(()); }
+    anyhow::ensure!(base.symlink_metadata()?.is_dir(), "invalid v2 cache directory");
+    let dir = base.join(key.file_id()?);
+    discard_directory(&dir)?;
+    if let Some(status) = STATUS.lock().unwrap_or_else(|e| e.into_inner()).get_mut(root) {
+        status.issues.retain(|issue| !Path::new(&issue.path).starts_with(&dir));
     }
+    let candidates = scan_protected(root, &protected(root, Utc::now()))?;
+    publish_budget_status(root, &candidates, 0, MAX_DISK_BYTES);
+    Ok(())
+}
+
+fn discard_directory(dir: &Path) -> Result<()> {
+    let metadata = match dir.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    anyhow::ensure!(metadata.is_dir(), "invalid cache segment directory");
+    let files = std::fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
+    for file in &files {
+        anyhow::ensure!(file.file_type()?.is_file(), "unexpected cache segment directory entry");
+    }
+    for file in files { std::fs::remove_file(file.path())?; }
+    std::fs::remove_dir(dir)?;
     Ok(())
 }
 
@@ -1143,5 +1455,10 @@ mod tests;
 // this identity; every write_received commit does, including equal-valued rows.
 pub(super) fn observation_id(root: &str, key: &Key) -> Result<Option<String>> {
     let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
-    Ok(recoverable_index(root, &directory(root,key)?, key)?.and_then(|i|i.observation_id))
+    let dir = if planning::uses_direct_v2(key) {
+        base_v2(root).join(key.file_id()?)
+    } else {
+        directory(root, key)?
+    };
+    Ok(recoverable_index(root, &dir, key)?.and_then(|i| i.observation_id))
 }

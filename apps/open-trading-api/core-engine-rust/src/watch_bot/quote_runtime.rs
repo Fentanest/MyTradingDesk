@@ -724,8 +724,12 @@ pub(super) fn apply_quote_to_forming_bar(
 ) -> Result<(), String> {
     let calendar_family = crate::candle_time::minute_ncnt(timeframe).is_none();
     let tick_ts = if let Some(minutes) = crate::candle_time::minute_ncnt(timeframe) {
-        let width = i64::from(minutes) * 60;
-        tick.event_epoch.div_euclid(width) * width
+        if tick.timezone == "America/New_York" {
+            crate::ls_overseas_chart::expected_minute_bucket(tick.event_epoch, minutes)
+        } else {
+            let width = i64::from(minutes) * 60;
+            tick.event_epoch.div_euclid(width) * width
+        }
     } else {
         if !matches!(tick.timezone.as_str(), "Asia/Seoul" | "America/New_York") {
             return Err("시세 사건 시간대 오류".to_string());
@@ -1132,6 +1136,27 @@ mod tests {
             candles[0].ts,
             tick.received_at_millis.div_euclid(1_000).div_euclid(60) * 60
         );
+    }
+
+    #[test]
+    fn wb_base_est_quote_updates_the_same_forming_bar_as_the_minute_feed() {
+        let at = |time: &str| chrono::DateTime::parse_from_rfc3339(time).unwrap().timestamp();
+        let event_epoch = at("2026-01-15T14:45:00Z");
+        let tick = QuoteTickEvent {
+            price: 151., open: 0., high: 0., low: 0.,
+            trade_volume: 2., accumulated_volume: 0.,
+            event_epoch, received_at_millis: (event_epoch + 1) * 1000,
+            local_date: "20260115".into(), timezone: "America/New_York".into(),
+        };
+        for (minutes, timeframe) in [(120, "120m"), (240, "240m")] {
+            let feed = [Candle::new(event_epoch - 60, 148., 150., 147., 149., 10.)];
+            let mut bars = crate::merge_store_and_live_minute(vec![], &feed, minutes,
+                crate::candle_expectations::MarketSession::Regular, event_epoch, |_, _| {});
+            assert_eq!(bars[0].ts, at("2026-01-15T13:00:00Z")); // 08:00 EST
+            apply_quote_to_forming_bar(&mut bars, timeframe, &tick).unwrap();
+            assert_eq!(bars, vec![Candle::new(at("2026-01-15T13:00:00Z"),
+                148., 151., 147., 151., 12.)]);
+        }
     }
 
     #[test]

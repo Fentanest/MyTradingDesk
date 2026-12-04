@@ -1,4 +1,5 @@
 use super::*;
+use axum::{extract::Query, routing::get};
 
 #[tokio::test]
 async fn kis_index_year_preserves_provider_volume_across_saved_overlap() {
@@ -163,45 +164,43 @@ async fn latest_received_time_is_the_carrying_page_not_the_end_of_the_walk_year(
     page_clock("Y").await;
 }
 
-/// Astra r6 B3: an explicit-range overseas index N-minute query aggregates 1m source rows
+fn kis_stock_minute(time: &str) -> serde_json::Value {
+    serde_json::json!({"stck_bsop_date":"20250303", "stck_cntg_hour":time,
+        "stck_oprc":100, "stck_hgpr":200, "stck_lwpr":100, "stck_prpr":200, "cntg_vol":1})
+}
+
+/// Astra r6 B3: a KR stock N-minute query aggregates KIS 1m source rows
 /// into N-minute buckets. A partial bucket whose first minute is absent (e.g. only 09:31 in
 /// the 09:30 3m bucket) must still carry the receipt time of its contributing source row.
 #[tokio::test]
 async fn three_minute_partial_bucket_keeps_contributing_row_receipt_time() {
-    use serde_json::{json, Value};
+    use serde_json::json;
     let root = FixtureRoot::new();
-    let app = axum::Router::new().route("/v2/execute", axum::routing::post(|Json(v): Json<Value>| async move {
-        assert_eq!(v["tr"], "t3518");
-        Json(json!({"status":200,"headers":{"tr_cont":"N"},"payload":{
-            "rsp_cd":"00000","t3518OutBlock":{"cts_date":""},
-            "t3518OutBlock1":[{"date":"20250303","time":"093100","open":1,"high":2,"low":1,"price":2,"volume":1}]},
-            "sent_at":"fixture","attempts":1,"result":"success","outcome_unknown":false,"error":null}))
+    let app = axum::Router::new().route("/internal/candle-ingestion/history-cache/005930", get(|Query(q): Query<BTreeMap<String, String>>| async move {
+        assert_eq!(q["period"], "1m");
+        assert!(matches!(q["time"].as_str(), "235959" | "093059"));
+        Json(json!({"rt_cd":"0", "output2":[kis_stock_minute("093100")]}))
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let mut p = provider::BrokerProvider {
         http: provider::PAGE_HTTP.clone(),
-        gateway: String::new(),
-        coordinator: Some(crate::ls_coordinator::Client::test_fixture(url)),
+        gateway: url,
+        coordinator: None,
         deadline: None,
     };
     let mut r = request("3m");
-    r.key.market = "us".into();
-    r.key.symbol = "NAS@IXIC".into();
-    r.key.axis = "NAS".into();
-    r.key.session = "regular".into();
-    r.key.adjusted = true;
     r.from = "2025-03-03".parse().unwrap();
     r.to = r.from;
     r.min_bars = 1;
     let start = Utc::now();
     let out = read(root.root(), &r, &mut p).await.unwrap();
     server.abort();
-    assert_eq!(out.provider_calls, 1);
+    assert_eq!(out.provider_calls, 2);
     assert_eq!(out.bars.len(), 1);
     let b = &out.bars[0];
-    assert_eq!(b.candle.ts, 1_741_012_200);
+    assert_eq!(b.candle.ts, 1_740_961_800); // 2025-03-03 09:30 KST
     assert_eq!(b.candle.close, 200.0);
     assert!(b.provider_received);
     let evidence = out.latest_received.expect("the only contributing row was actually received");
@@ -215,24 +214,26 @@ async fn three_minute_partial_bucket_keeps_contributing_row_receipt_time() {
 /// the newest bucket's confirmation time stays at page 1 (does not include page 2's wait).
 #[tokio::test]
 async fn three_minute_multi_page_receipt_follows_contributing_bucket_pages() {
-    use serde_json::{json, Value};
+    use serde_json::json;
     for (same_bucket, second_time) in [(true, "093300"), (false, "093100")] {
         let root = FixtureRoot::new();
         let second_start = Arc::new(std::sync::Mutex::new(None));
         let marker = second_start.clone();
-        let app = axum::Router::new().route("/v2/execute", axum::routing::post(move |Json(v): Json<Value>| {
+        let app = axum::Router::new().route("/internal/candle-ingestion/history-cache/005930", get(move |Query(q): Query<BTreeMap<String, String>>| {
             let second_start = second_start.clone();
             async move {
-                let first = v["body"]["t3518InBlock"]["cts_date"].as_str() == Some("");
-                let time = if first { "093400" } else { second_time };
-                if !first {
-                    *second_start.lock().unwrap() = Some(Utc::now());
-                    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-                }
-                Json(json!({"status":200,"headers":{"tr_cont":if first {"Y"} else {"N"},"tr_cont_key":"next"},"payload":{
-                    "rsp_cd":"00000","t3518OutBlock":{"cts_date":if first {"20250303"} else {""},"cts_time":if first {second_time} else {""}},
-                    "t3518OutBlock1":[{"date":"20250303","time":time,"open":1,"high":2,"low":1,"price":2,"volume":1}]},
-                    "sent_at":"fixture","attempts":1,"result":"success","outcome_unknown":false,"error":null}))
+                assert_eq!(q["period"], "1m");
+                let rows = match q["time"].as_str() {
+                    "235959" => vec![kis_stock_minute("093400")],
+                    "093359" => {
+                        *second_start.lock().unwrap() = Some(Utc::now());
+                        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                        vec![kis_stock_minute(second_time)]
+                    }
+                    "093259" | "093059" => vec![],
+                    at => panic!("unexpected KIS cursor {at}"),
+                };
+                Json(json!({"rt_cd":"0", "output2":rows}))
             }
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -240,24 +241,19 @@ async fn three_minute_multi_page_receipt_follows_contributing_bucket_pages() {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let mut p = provider::BrokerProvider {
             http: provider::PAGE_HTTP.clone(),
-            gateway: String::new(),
-            coordinator: Some(crate::ls_coordinator::Client::test_fixture(url)),
+            gateway: url,
+            coordinator: None,
             deadline: None,
         };
         let mut r = request("3m");
-        r.key.market = "us".into();
-        r.key.symbol = "NAS@IXIC".into();
-        r.key.axis = "NAS".into();
-        r.key.session = "regular".into();
-        r.key.adjusted = true;
         r.from = "2025-03-03".parse().unwrap();
         r.to = r.from;
         r.min_bars = 1;
         let out = read(root.root(), &r, &mut p).await.unwrap();
         server.abort();
-        assert_eq!(out.provider_calls, 2);
+        assert_eq!(out.provider_calls, 3);
         let newest = out.bars.last().expect("newest bucket");
-        assert_eq!(newest.candle.ts, 1_741_012_380); // 2025-03-03 09:33 ET
+        assert_eq!(newest.candle.ts, 1_740_961_980); // 2025-03-03 09:33 KST
         let receipt = out.latest_received.expect("newest 3m bucket has receipt evidence");
         assert_eq!(receipt.ts, newest.candle.ts);
         let boundary = marker.lock().unwrap().unwrap();
@@ -294,7 +290,7 @@ async fn observation_revision_owner_permit_and_restart_boundaries() {
 
     let ts_a = "2025-09-02T00:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp();
     let ts_b = "2025-09-03T00:00:00Z".parse::<DateTime<Utc>>().unwrap().timestamp();
-    let c_a = Candle::new(ts_a, 100.0, 100.0, 100.0, 100.0, 5.0);
+    let c_a = Candle::new(ts_a, 100.0, 110.0, 90.0, 100.0, 5.0);
     let c_b = Candle::new(ts_b, 105.0, 105.0, 105.0, 105.0, 5.0);
 
     // 1. Seed initial observation -> rev (1, 1).
@@ -470,14 +466,17 @@ async fn observation_revision_owner_permit_and_restart_boundaries() {
     let startup_error = ownership::reserve_observation_epoch(root.root()).unwrap_err();
     assert!(ownership::log_epoch_reservation_failure_once(root.root(), "startup", &startup_error));
     for _ in 0..2 {
+        // The partial rows kept natively by the earlier reads differ from this
+        // value, so the overlap mismatch costs one extra full refetch.
+        let full = Batch {
+            bars: [(ts_a, c_a), (ts_b, c_b)].into_iter().collect(),
+            row_received: [(ts_a, r.as_of), (ts_b, r.as_of)].into_iter().collect(),
+            ..Batch::default()
+        };
         let corrupt_out = read_with_intent(
             root.root(),
             &r,
-            &mut Fixture::new(vec![Ok(Batch {
-                bars: [(ts_a, c_a), (ts_b, c_b)].into_iter().collect(),
-                row_received: [(ts_a, r.as_of), (ts_b, r.as_of)].into_iter().collect(),
-                ..Batch::default()
-            })]),
+            &mut Fixture::new(vec![Ok(full.clone()), Ok(full)]),
             false,
             false,
         )
@@ -566,18 +565,13 @@ async fn boundary_duplicate_across_pages_keeps_first_page_receipt_time() {
 async fn mismatch_refetch_three_minute_preserves_pre_normalize_receipt_times() {
     let root = FixtureRoot::new();
     let mut r = request("3m");
-    r.key.market = "us".into();
-    r.key.symbol = "NAS@IXIC".into();
-    r.key.axis = "NAS".into();
-    r.key.session = "regular".into();
-    r.key.adjusted = true;
     r.from = "2025-03-03".parse().unwrap();
     r.to = r.from;
     r.min_bars = 1;
 
-    let ts_0930 = 1_741_012_200i64; // 2025-03-03 09:30 ET
-    let ts_0931 = ts_0930 + 60;     // 2025-03-03 09:31 ET
-    let ts_0932 = ts_0930 + 120;    // 2025-03-03 09:32 ET
+    let ts_0930 = 1_740_961_800i64; // 2025-03-03 09:30 KST
+    let ts_0931 = ts_0930 + 60;
+    let ts_0932 = ts_0930 + 120;
     let t0: DateTime<Utc> = "2026-09-03T15:00:00Z".parse().unwrap();
     let t1: DateTime<Utc> = "2026-09-04T01:00:00Z".parse().unwrap();
     let t2: DateTime<Utc> = "2026-09-04T01:00:05Z".parse().unwrap();

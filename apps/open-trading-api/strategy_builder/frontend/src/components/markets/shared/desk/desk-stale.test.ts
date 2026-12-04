@@ -1150,6 +1150,7 @@ async function confirmedMutation(operation: "submit" | "modify", send: (request:
 }
 
 test("W#35 신규·정정은 미전송 세션 거절만 잠금 없이 처리한다", async (t) => {
+  t.after(() => endWebSession("logout"));
   const abortMessage = "세션이 종료되어 요청을 보내지 않았습니다";
   let response = deferred();
   const fetchPaths: string[] = [];
@@ -1192,7 +1193,6 @@ test("W#35 신규·정정은 미전송 세션 거절만 잠금 없이 처리한�
       assert.equal(readOrderResultLock(refused.key), 0);
     } finally {
       clearOrderResultLock(refused.key, readOrderResultLock(refused.key));
-      await checkWebSession();
     }
   }
 });
