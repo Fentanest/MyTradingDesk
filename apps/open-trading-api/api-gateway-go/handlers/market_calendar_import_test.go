@@ -6,8 +6,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
+
+	orderguard "github.com/fentanest/mytradingdesk/order-guard-go"
 )
 
 func mcalTestRow(venue, date, status string, sessions ...mcalSession) mcalRow {
@@ -187,6 +191,61 @@ func TestMcalConvertUSMergeRules(t *testing.T) {
 	if o := mcalTestConvert(t, b, f)[[3]string{"us", "regular", "20261201"}]; o.Row.Entry.State != calendarUnverified {
 		t.Fatalf("other held used: %+v", o)
 	}
+}
+
+func TestMcalConvertUSOvernight(t *testing.T) {
+	// Exact NYSE and Nasdaq rows archived from the 2026-12-04 public bundle.
+	raw, err := os.ReadFile(filepath.Join(slotContractDir(), "fixtures/market-calendar-import/us-overnight-2026.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := mcalParseRows(raw, "calendar-2026.json", calendarHash(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := "2026-12-30T00:00:00Z"
+	convert := func() mcalReplay {
+		b, f := mcalTestBundle(2026, rows, validScope("nyse", 2026, checked), validScope("nasdaq", 2026, checked))
+		out := mcalTestConvert(t, b, f)
+		return mcalReplay{published: out, current: out, clocks: f}
+	}
+	replay := convert()
+	out := replay.published
+	for _, date := range []string{"20261204", "20261207"} {
+		key := [3]string{"us", "regular", date}
+		row := out[key].Row
+		if row.Status != "open" || row.Entry.State != calendarConfirmedOpen || row.Entry.BoundaryOverrides != nil {
+			t.Fatalf("%s did not use the ordinary windows: %+v", date, out[key])
+		}
+	}
+	key := [3]string{"us", "regular", "20261207"}
+	entry := mcalReplayRow(out[key].Row, replay).Entry
+	authority := &OrderAuthority{Calendar: wtsCalendarSnapshot{key: entry}}
+	regular := mcalPastAt("2026-12-07T09:30:00-05:00")
+	if _, err := authority.executionWindow("ls", "us", "", "00", orderguard.New, regular); err != nil {
+		t.Fatalf("LS regular window unavailable: %v", err)
+	}
+	for _, at := range []string{"2026-12-06T22:00:00-05:00", "2026-12-07T02:00:00-05:00"} {
+		if _, err := authority.executionWindow("ls", "us", "", "00", orderguard.New, mcalPastAt(at)); err == nil {
+			t.Fatalf("LS overnight window admitted at %s", at)
+		}
+	}
+	for _, r := range rows {
+		if r.Date != key[2] || r.Venue != "nasdaq" {
+			continue
+		}
+		proof := out[key].Row.Entry.Proof
+		if len(proof.SourceRefs) != 2 || len(proof.SourceRowHashes) != 2 ||
+			proof.SourceRefs[1] != "mcal:calendar-2026.json#nasdaq/20261207" || proof.SourceRowHashes[1] != r.hash {
+			t.Fatalf("raw Nasdaq row missing from proof: %+v", proof)
+		}
+		r.Sessions[0].End = "13:00:00"
+		if mismatch := convert().published[key]; mismatch.Row.Entry.State != calendarUnverified || mismatch.Reason != "us_venue_mismatch" {
+			t.Fatalf("regular close mismatch admitted: %+v", mismatch)
+		}
+		return
+	}
+	t.Fatal("missing Nasdaq overnight fixture row")
 }
 
 func TestMcalShadowCompareKinds(t *testing.T) {

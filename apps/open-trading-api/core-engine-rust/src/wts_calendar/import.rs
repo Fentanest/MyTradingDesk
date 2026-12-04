@@ -424,6 +424,7 @@ fn verify(
         }
         refs.push(format!("mcal:calendar-{year}.json#{venue}/{}", e.date));
         hashes.push(sha.clone());
+        let mut regular = None;
         if r.status == "closed" && r.sessions.is_empty() {
             status = "closed"
         } else if r.status == "open" && e.market == "kr" {
@@ -437,15 +438,19 @@ fn verify(
             } else {
                 "special_open"
             };
-        } else if r.status == "open" && e.market == "us" && r.sessions.len() == 1 {
-            let s = &r.sessions[0];
+        } else if r.status == "open" && e.market == "us" {
+            // Overnight stays in the hashed source row, outside WTS order windows.
+            let mut sessions = r.sessions.iter().filter(|s| s.code != "overnight");
+            let s = sessions.next().context("mcal US session")?;
             if s.code != "regular"
+                || sessions.next().is_some()
                 || s.tz != "America/New_York"
                 || calendar_contract::clock_seconds(&s.start)?
                     >= calendar_contract::clock_seconds(&s.end)?
             {
                 bail!("mcal US session")
             }
+            regular = Some((s.start.as_str(), s.end.as_str()));
             status = "open";
             if s.start != "09:30:00" || s.end != "16:00:00" {
                 status = "early_close";
@@ -462,10 +467,7 @@ fn verify(
             bail!("mcal unknown")
         }
         if e.market == "us" {
-            let next = (
-                r.status.clone(),
-                r.sessions.first().map(|s| (s.start.clone(), s.end.clone())),
-            );
+            let next = (r.status.as_str(), regular);
             if view.as_ref().is_some_and(|old| old != &next) {
                 bail!("mcal US mismatch")
             };
@@ -520,6 +522,75 @@ fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn us_overnight_replay_keeps_ordinary_windows_and_rejects_regular_mismatch() {
+        let root = calendar_contract::contract_dir().join("fixtures/market-calendar-import");
+        let root_str = root.to_str().unwrap();
+        let doc: Document =
+            serde_json::from_slice(&fs::read(root.join("shared/wts-calendar.json")).unwrap())
+                .unwrap();
+        let template = doc
+            .entries
+            .into_iter()
+            .find(|d| d.entry.market == "us" && d.entry.date == "20261005")
+            .unwrap();
+        let mut reader = Reader::default();
+        let key = template
+            .entry
+            .proof
+            .import
+            .as_ref()
+            .unwrap()
+            .manifest_sha256
+            .clone();
+        let mut bundle = reader.bundle(root_str, &key).unwrap();
+        let file = fs::read(root.join("us-overnight-2026.json")).unwrap();
+        let file_hash = hash(&file);
+        for raw in serde_json::from_slice::<Vec<Box<RawValue>>>(&file).unwrap() {
+            let row: Row = serde_json::from_str(raw.get()).unwrap();
+            bundle.rows.insert(
+                (row.venue.clone(), row.date.clone()),
+                (row, hash(raw.get().as_bytes()), file_hash.clone()),
+            );
+        }
+        let contract = Contract::load().unwrap();
+        let now = at(&doc.generated_at).unwrap();
+        for (date, mismatch) in [("20261204", false), ("20261207", false), ("20261207", true)] {
+            let mut day = Day {
+                status: template.status.clone(),
+                entry: template.entry.clone(),
+            };
+            day.entry.date = date.into();
+            let proof = &mut day.entry.proof;
+            proof.import.as_mut().unwrap().file_sha256 = file_hash.clone();
+            proof.source_refs.clear();
+            proof.source_row_hashes.clear();
+            for venue in ["nyse", "nasdaq"] {
+                let (row, row_hash, _) = bundle.rows.get_mut(&(venue.into(), date.into())).unwrap();
+                if mismatch && venue == "nasdaq" {
+                    row.sessions[0].end = "13:00:00".into();
+                }
+                proof
+                    .source_refs
+                    .push(format!("mcal:calendar-2026.json#{venue}/{date}"));
+                proof.source_row_hashes.push(row_hash.clone());
+            }
+            proof.proof_id.clear();
+            proof.proof_id = hash(&serde_json::to_vec(proof).unwrap());
+            reader.bundles.insert(key.clone(), Some(bundle));
+            reader.replay(root_str, &contract, &mut day, &doc.generated_at, now);
+            bundle = reader.bundles.remove(&key).unwrap().unwrap();
+            if mismatch {
+                assert_eq!(day.status, "unknown");
+                assert_eq!(day.entry.state, CalendarState::Unverified);
+            } else {
+                assert_eq!(day.status, "open", "{date}");
+                assert!(ordinary(&day.entry), "{date}: {:?}", day.entry);
+            }
+        }
+    }
+
     #[test]
     fn scope_year_accepts_number_and_rejects_string() {
         let mut bundle = Bundle {

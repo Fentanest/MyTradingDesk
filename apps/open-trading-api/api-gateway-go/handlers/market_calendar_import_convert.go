@@ -306,10 +306,22 @@ func mcalUSRow(r mcalRow) (mcalUSView, bool) {
 	case "closed":
 		return v, len(r.Sessions) == 0
 	case "open":
-		if len(r.Sessions) != 1 || r.Sessions[0].Code != "regular" || r.Sessions[0].TZ != "America/New_York" {
+		var regular *mcalSession
+		for i := range r.Sessions {
+			s := &r.Sessions[i]
+			// Overnight stays in the hashed source row, outside WTS order windows.
+			if s.Code == "overnight" {
+				continue
+			}
+			if s.Code != "regular" || regular != nil {
+				return v, false
+			}
+			regular = s
+		}
+		if regular == nil || regular.TZ != "America/New_York" {
 			return v, false
 		}
-		v.start, v.end = r.Sessions[0].Start, r.Sessions[0].End
+		v.start, v.end = regular.Start, regular.End
 		start, e1 := boundaryClock(v.start)
 		end, e2 := boundaryClock(v.end)
 		return v, e1 == nil && e2 == nil && start < end
@@ -317,8 +329,9 @@ func mcalUSRow(r mcalRow) (mcalUSView, bool) {
 	return v, false
 }
 
-// 미장(계획 §3·§7 결정 2): 두 거래소 모두 사용 가능하면 일치할 때만, 한쪽이 미공표
-// held 이면 발행된 쪽을 사용(사용 거래소 기록), 불일치·그 밖의 held/stale/누락은 미확인.
+// 미장(계획 §3·§7 결정 2): 두 거래소의 휴장 여부와 정규장 시각이 일치할 때만 확정.
+// 한쪽이 미공표 held 이면 발행된 쪽을 사용(사용 거래소 기록).
+// 불일치·그 밖의 held/stale/누락은 미확인.
 func mcalConvertUS(index map[[2]string]mcalRow, scope map[string]mcalVenueYear, date string) (mcalOut, []mcalRow) {
 	o := mcalOut{}
 	venues := []string{}

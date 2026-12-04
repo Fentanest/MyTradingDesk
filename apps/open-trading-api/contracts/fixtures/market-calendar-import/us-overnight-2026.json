@@ -1,0 +1,150 @@
+[
+  {
+    "date": "20261204",
+    "venue": "nasdaq",
+    "status": "open",
+    "sessions": [
+      {
+        "code": "regular",
+        "start": "09:30:00",
+        "end": "16:00:00",
+        "tz": "America/New_York"
+      }
+    ],
+    "special": null,
+    "sources": [
+      {
+        "id": "nasdaq-holiday-schedule.ed.97f1de513f0fc950adb9e56aa29231e7cd189effa938a1192607696cd4b57ed0",
+        "url": "https://www.nasdaq.com/market-activity/stock-market-holiday-schedule",
+        "quote": "The Nasdaq Stock Market 9:30 am – 4:00 pm (ET)"
+      }
+    ],
+    "reason": null,
+    "notes": []
+  },
+  {
+    "date": "20261204",
+    "venue": "nyse",
+    "status": "open",
+    "sessions": [
+      {
+        "code": "regular",
+        "start": "09:30:00",
+        "end": "16:00:00",
+        "tz": "America/New_York"
+      }
+    ],
+    "special": null,
+    "sources": [
+      {
+        "id": "nyse-hours-calendars.ed.a1e4f3251863bcf53f871d35107a3ae22ace8711f2cede0e34dba2e8396054b0",
+        "url": "https://www.nyse.com/trade/hours-calendars",
+        "quote": "Core Trading Session: 9:30 a.m. to 4:00 p.m. ET"
+      }
+    ],
+    "reason": null,
+    "notes": []
+  },
+  {
+    "date": "20261207",
+    "venue": "nasdaq",
+    "status": "open",
+    "sessions": [
+      {
+        "code": "regular",
+        "start": "09:30:00",
+        "end": "16:00:00",
+        "tz": "America/New_York"
+      },
+      {
+        "code": "overnight",
+        "start": "21:00:00",
+        "end": "03:55:00",
+        "tz": "America/New_York"
+      }
+    ],
+    "special": null,
+    "sources": [
+      {
+        "id": "nasdaq-holiday-schedule.ed.97f1de513f0fc950adb9e56aa29231e7cd189effa938a1192607696cd4b57ed0",
+        "url": "https://www.nasdaq.com/market-activity/stock-market-holiday-schedule",
+        "quote": "The Nasdaq Stock Market 9:30 am – 4:00 pm (ET)"
+      },
+      {
+        "id": "nasdaq-notice-eta2026-72",
+        "url": "https://www.nasdaqtrader.com/TraderNews.aspx?id=ETA2026-72",
+        "quote": "Beginning on December 6th, The Nasdaq Stock Market will offer new trading hours from 9 p.m. ET to 3:55 a.m. ET*."
+      },
+      {
+        "id": "nasdaq-notice-eta2026-72",
+        "url": "https://www.nasdaqtrader.com/TraderNews.aspx?id=ETA2026-72",
+        "quote": "December 6, 2026 launch"
+      },
+      {
+        "id": "nasdaq-notice-eta2026-72",
+        "url": "https://www.nasdaqtrader.com/TraderNews.aspx?id=ETA2026-72",
+        "quote": "3:55 a.m. ET - Trading ends and all open orders are cancelled"
+      },
+      {
+        "id": "nasdaq-notice-eta2026-72",
+        "url": "https://www.nasdaqtrader.com/TraderNews.aspx?id=ETA2026-72",
+        "quote": "* This time may be subject to revision. Any change will be communicated in a future Equity Trader Alert."
+      },
+      {
+        "id": "attachment.f9487cdcf567065b28801bdbab921a8a4ca64395dd2e4bf48e7e0706b66889d2",
+        "url": "https://www.nasdaq.com/products/north-american-markets/market-structure-policy/24-hour-trading-hub",
+        "quote": "On December 6, 2026, the Nasdaq Stock Market will introduce new trading hours from 9:00 pm-4:00 am ET. With the current extended trading hours that run from 4:00 am-9:30 am and 4:00 pm-8:00 pm ET, these hours will collectively constitute the Global Trading Session. Together with the US Trading Session 9:30am-4:00pm, and marked by the Opening and Closing Crosses, this will allow for continuous trading 23 hours a day, 5 days a week."
+      },
+      {
+        "id": "attachment.f9487cdcf567065b28801bdbab921a8a4ca64395dd2e4bf48e7e0706b66889d2",
+        "url": "https://www.nasdaq.com/products/north-american-markets/market-structure-policy/24-hour-trading-hub",
+        "quote": "Subject to SEC approval, Nasdaq will introduce a new trading session on the Nasdaq Stock Market from 9 p.m. to 4:00 a.m. ET."
+      },
+      {
+        "id": "attachment.f9487cdcf567065b28801bdbab921a8a4ca64395dd2e4bf48e7e0706b66889d2",
+        "url": "https://www.nasdaq.com/products/north-american-markets/market-structure-policy/24-hour-trading-hub",
+        "quote": "The industry’s transition to a 23-hour trading day is currently expected to occur on Sunday, December 6, 2026, pending SIP readiness as well as any applicable SEC rule changes."
+      },
+      {
+        "id": "attachment.d50e81bdcf63023dc0dd8c26bc52c16dbf566fcbe15fb2a223fb660c17f18c35",
+        "url": "https://www.nasdaq.com/docs/nasdaq-global-trading-hours-faqs",
+        "quote": "Subject to SEC approval, Nasdaq will introduce a new trading session on the Nasdaq Stock Market from 9 p.m. to 3:55 a.m. ET."
+      },
+      {
+        "id": "attachment.d50e81bdcf63023dc0dd8c26bc52c16dbf566fcbe15fb2a223fb660c17f18c35",
+        "url": "https://www.nasdaq.com/docs/nasdaq-global-trading-hours-faqs",
+        "quote": "The industry’s transition to a 23-hour trading day is currently expected to occur on Sunday, December 6, 2026, pending SIP\nreadiness as well as any applicable SEC rule changes."
+      }
+    ],
+    "reason": null,
+    "notes": [
+      "야간 종료 시각은 변경될 수 있으며 후속 공지로 안내됨",
+      "Nasdaq 야간 거래 공지의 전제 조건 · Subject to SEC approval, Nasdaq will introduce a new trading session on the Nasdaq Stock Market from 9 p.m. to 3:55 a.m. ET.",
+      "Nasdaq 야간 거래 공지의 전제 조건 · The industry’s transition to a 23-hour trading day is currently expected to occur on Sunday, December 6, 2026, pending SIP\nreadiness as well as any applicable SEC rule changes.",
+      "Nasdaq 거래시간 허브와 공식 야간 세션 종료 시각이 다름 · Subject to SEC approval, Nasdaq will introduce a new trading session on the Nasdaq Stock Market from 9 p.m. to 4:00 a.m. ET."
+    ]
+  },
+  {
+    "date": "20261207",
+    "venue": "nyse",
+    "status": "open",
+    "sessions": [
+      {
+        "code": "regular",
+        "start": "09:30:00",
+        "end": "16:00:00",
+        "tz": "America/New_York"
+      }
+    ],
+    "special": null,
+    "sources": [
+      {
+        "id": "nyse-hours-calendars.ed.a1e4f3251863bcf53f871d35107a3ae22ace8711f2cede0e34dba2e8396054b0",
+        "url": "https://www.nyse.com/trade/hours-calendars",
+        "quote": "Core Trading Session: 9:30 a.m. to 4:00 p.m. ET"
+      }
+    ],
+    "reason": null,
+    "notes": []
+  }
+]
