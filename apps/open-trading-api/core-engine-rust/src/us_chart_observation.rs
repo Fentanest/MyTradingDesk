@@ -360,4 +360,38 @@ mod tests {
             serde_json::json!([])
         );
     }
+
+    // Fixed wire snapshot: the US completion uses the shared window fields
+    // flattened, then its own evidence. Rename/reorder/null drift must fail.
+    #[test]
+    fn completion_wire_is_byte_identical() {
+        let completion = Completion {
+            window: crate::chart_observation::ObservationWindow {
+                session: "regular".into(),
+                trading_date: "2026-11-12".into(),
+                window_start: 100,
+                window_end: 200,
+                first_trade_ts: Some(120),
+                api_authority_before: 120,
+                complete: true,
+                pagination_complete: true,
+                session_start_reached: true,
+                supply_policy_clear: true,
+                parsing_ok: true,
+            },
+            reached_start: Some(100),
+            reached_end: Some(200),
+            reason: "api_observed".into(),
+            request_generation: 7,
+            provider_as_of: None,
+            provider_as_of_reason: "provider_asof_unknown".into(),
+            completed_at: Some(190),
+            observed_one_minute_count: 1,
+            verified_no_trade_count: 0,
+        };
+        assert_eq!(
+            serde_json::to_string(&completion).unwrap(),
+            r#"{"session":"regular","trading_date":"2026-11-12","window_start":100,"window_end":200,"first_trade_ts":120,"api_authority_before":120,"complete":true,"pagination_complete":true,"session_start_reached":true,"supply_policy_clear":true,"parsing_ok":true,"reached_start":100,"reached_end":200,"reason":"api_observed","request_generation":7,"provider_as_of":null,"provider_as_of_reason":"provider_asof_unknown","completed_at":190,"observed_one_minute_count":1,"verified_no_trade_count":0}"#
+        );
+    }
 }
