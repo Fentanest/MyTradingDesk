@@ -284,8 +284,11 @@ func (s *Shard) journalConnectFailed(ctx context.Context, start time.Time, err e
 	event := s.journalEvent("connect_failed")
 	event.Intentional = ctx.Err() != nil
 	event.ErrorClass = generationEndReason(ctx, err)
-	if errors.Is(err, errLSInvalidToken) {
+	switch {
+	case errors.Is(err, errLSInvalidToken):
 		event.ErrorClass = "ls_token_rejected"
+	case errors.Is(err, errKISApproval):
+		event.ErrorClass = "kis_approval_failed"
 	}
 	event.Error = socketJournalError(err, event.ErrorClass)
 	at := time.Now()
@@ -371,7 +374,10 @@ func (c *socketJournalConnection) disconnected(at time.Time, err error, register
 	if errors.As(err, &closeErr) {
 		event.CloseCode = &closeErr.Code
 		if closeErr.Text != "" {
-			event.CloseText = "broker close reason withheld"
+			event.CloseText = classifyHandshakeReject([]byte(closeErr.Text))
+			if event.CloseText == "unknown" {
+				event.CloseText = "broker close reason withheld"
+			}
 		}
 	}
 	if errors.Is(err, errLSInvalidToken) {
@@ -458,9 +464,15 @@ func socketJournalRefusalReason(code, text string) string {
 func socketJournalError(err error, class string) string {
 	var closeErr *websocket.CloseError
 	var reject *handshakeRejectError
+	var approval *kisApprovalHTTPError
 	switch {
 	case err == nil:
 		return ""
+	case errors.As(err, &reject) && reject.reason != "unknown":
+		// A classified rejection can wrap an incomplete HTTP response or EOF.
+		return "websocket handshake rejected: " + reject.reason
+	case errors.As(err, &approval):
+		return approval.Error()
 	case errors.As(err, &closeErr):
 		return "websocket close " + strconv.Itoa(closeErr.Code)
 	case errors.Is(err, errLSInvalidToken):
@@ -473,7 +485,7 @@ func socketJournalError(err error, class string) string {
 		return "broken pipe"
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		return "websocket stream ended"
-	case errors.As(err, &reject):
+	case reject != nil:
 		return "websocket handshake rejected: " + reject.reason
 	case errors.Is(err, websocket.ErrBadHandshake):
 		return "websocket handshake failed"

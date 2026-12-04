@@ -257,6 +257,14 @@ func newKISApprovals(baseURL string) *kisApprovals {
 
 var errKISApproval = errors.New("kis approval unavailable")
 
+type kisApprovalHTTPError struct{ statusCode int }
+
+func (e *kisApprovalHTTPError) Error() string {
+	return fmt.Sprintf("%s: http %d", errKISApproval, e.statusCode)
+}
+
+func (e *kisApprovalHTTPError) Unwrap() error { return errKISApproval }
+
 // get returns a cached approval_key or issues a new one. Errors never carry
 // the response body or credentials.
 func (a *kisApprovals) get(ctx context.Context, key kisKey) (string, error) {
@@ -279,7 +287,7 @@ func (a *kisApprovals) get(ctx context.Context, key kisKey) (string, error) {
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("%w: http %d", errKISApproval, resp.StatusCode)
+		return "", &kisApprovalHTTPError{statusCode: resp.StatusCode}
 	}
 	var out struct {
 		ApprovalKey string `json:"approval_key"`

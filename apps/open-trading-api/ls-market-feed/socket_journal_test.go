@@ -70,7 +70,7 @@ func TestSocketJournalDisconnect(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	closeBody := websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "broker close "+private)
+	closeBody := websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "ALREADY IN USE "+private)
 	if err := peer.WriteControl(websocket.CloseMessage, closeBody, time.Now().Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestSocketJournalDisconnect(t *testing.T) {
 	}
 	got := events["disconnect"]
 	if got.socketJournalDisconnect == nil || got.CloseCode == nil || *got.CloseCode != websocket.ClosePolicyViolation ||
-		!strings.HasPrefix(got.CloseText, "broker close") || got.Provider != "kis" || got.KeyID != "kis:0" ||
+		got.CloseText != "session_in_use" || got.Provider != "kis" || got.KeyID != "kis:0" ||
 		got.Intentional || got.ErrorClass != "read_error" || got.SocketGeneration == nil || *got.SocketGeneration != 1 ||
 		got.Registered != 0 || got.Probe.PingsSent < 1 || got.Probe.PongRepliesMatched < 1 || got.Probe.LastPongReceivedAt == nil ||
 		got.LastReadUnixMS == nil || got.KISPongUnixMS == nil || got.ReadGapMaxUS <= 0 ||
@@ -358,4 +358,152 @@ func TestSocketJournalLSReleaseAckDoesNotCountAsSubscription(t *testing.T) {
 		return
 	}
 	t.Fatal("missing disconnect")
+}
+
+func TestSocketJournalHandshakeRejectBeforeEOF(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, writer, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("hijack fixture connection: %v", err)
+			return
+		}
+		defer conn.Close()
+		// The server closes before the terminating blank line.
+		_, _ = writer.WriteString("HTTP/1.1 403 FULL\r\nX-Reason: FULL\r\n")
+		if err := writer.Flush(); err != nil {
+			t.Errorf("write partial header: %v", err)
+		}
+	}))
+	defer server.Close()
+	journal, stop := startSocketDiagnosticTest(t)
+	shard := NewShard(1, Config{WSURL: "ws" + strings.TrimPrefix(server.URL, "http")}, "", nil, nil, nil, false)
+	shard.socketJournal = journal
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	err := shard.serve(ctx)
+	var reject *handshakeRejectError
+	if !errors.As(err, &reject) || reject.reason != "full" {
+		t.Fatalf("expected classified rejection, got %v", err)
+	}
+	got := readSocketDiagnosticTest(t, journal, stop, "connect_failed")
+	if got.Error != "websocket handshake rejected: full" {
+		t.Errorf("connect_failed.error = %q, want handshake rejection full", got.Error)
+	}
+}
+
+func TestSocketJournalCloseDiagnostic(t *testing.T) {
+	for _, tc := range []struct{ name, reason, want string }{
+		{"session_conflict", "ALREADY IN USE", "session_in_use"},
+		{"capacity", "MAX SUBSCRIBE OVER", "subscribe_limit"},
+		{"unrecognized", "unrecognized detail", "broker close reason withheld"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const private = "fixtureCloseIdentifier"
+			journal, stop := startSocketDiagnosticTest(t)
+			bus, _ := observationTestBus(t, newObservationStore())
+			shard := NewShard(1, Config{}, "", nil, bus, nil, false)
+			shard.socketJournal = journal
+			client, peer := observationPair(t)
+			served := make(chan error, 1)
+			go func() { served <- shard.serveConn(context.Background(), client) }()
+			payload := websocket.FormatCloseMessage(websocket.ClosePolicyViolation, tc.reason+" "+private)
+			if err := peer.WriteControl(websocket.CloseMessage, payload, time.Now().Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-served:
+				var closeErr *websocket.CloseError
+				if !errors.As(err, &closeErr) {
+					t.Fatal("expected peer close")
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("socket did not close")
+			}
+			got := readSocketDiagnosticTest(t, journal, stop, "disconnect", private)
+			if got.CloseCode == nil || *got.CloseCode != websocket.ClosePolicyViolation || got.CloseText != tc.want {
+				t.Errorf("close code/reason = %v / %q, want 1008 / %q", got.CloseCode, got.CloseText, tc.want)
+			}
+		})
+	}
+}
+
+func TestSocketJournalKISApprovalHTTPStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		want   string
+	}{
+		{"unauthorized", http.StatusUnauthorized, "kis approval unavailable: http 401"},
+		{"throttled", http.StatusTooManyRequests, "kis approval unavailable: http 429"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const app, secret, bodyKey = "fixtureApp", "fixtureSecret", "fixtureBodyKey"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/oauth2/Approval" || r.Method != http.MethodPost {
+					t.Errorf("unexpected approval request: %s %s", r.Method, r.URL.Path)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(`{"approval_key":"` + bodyKey + `","detail":"fixtureBodyDetail"}`))
+			}))
+			defer server.Close()
+			journal, stop := startSocketDiagnosticTest(t)
+			key := kisKey{ID: kisOrderKeyID, App: app, Sec: secret}
+			shard := NewKISShard(3, Config{}, key, newKISApprovals(server.URL), nil, nil, nil, nil)
+			shard.socketJournal = journal
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if err := shard.serveKIS(ctx); !errors.Is(err, errKISApproval) {
+				t.Fatal("expected KIS approval error")
+			}
+			got := readSocketDiagnosticTest(t, journal, stop, "connect_failed", app, secret, bodyKey, "fixtureBodyDetail")
+			if got.ErrorClass != "kis_approval_failed" || got.Error != tc.want {
+				t.Errorf("KIS approval class/error = %q / %q, want kis_approval_failed / %q", got.ErrorClass, got.Error, tc.want)
+			}
+		})
+	}
+}
+
+func startSocketDiagnosticTest(t *testing.T) (*socketJournal, context.CancelFunc) {
+	t.Helper()
+	ctx, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	cfg := Config{SocketJournalDir: t.TempDir(), SocketJournalDays: 60, SocketJournalMaxBytes: 1 << 20}
+	return startSocketJournal(ctx, cfg, "fixture", time.Now()), stop
+}
+
+func readSocketDiagnosticTest(t *testing.T, journal *socketJournal, stop context.CancelFunc, kind string, private ...string) socketJournalEvent {
+	t.Helper()
+	stopSocketJournalTest(t, journal, stop)
+	paths, err := filepath.Glob(filepath.Join(journal.dir, "socket-events-*.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got socketJournalEvent
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, value := range private {
+			if bytes.Contains(raw, []byte(value)) {
+				t.Error("credential or broker body in socket journal")
+			}
+		}
+		for _, line := range bytes.Split(bytes.TrimSuffix(raw, []byte("\n")), []byte("\n")) {
+			event := socketJournalEvent{socketJournalDisconnect: new(socketJournalDisconnect), socketJournalRegistration: new(socketJournalRegistration)}
+			if err := json.Unmarshal(line, &event); err != nil {
+				t.Fatal(err)
+			}
+			if event.Event == kind {
+				if got.Event != "" {
+					t.Fatalf("duplicate %s", kind)
+				}
+				got = event
+			}
+		}
+	}
+	if got.Event == "" {
+		t.Fatalf("missing %s", kind)
+	}
+	return got
 }
