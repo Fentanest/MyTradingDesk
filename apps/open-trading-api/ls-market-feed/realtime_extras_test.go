@@ -100,7 +100,7 @@ func TestKISSidecarSurvivesLSJIFFrameAndLegacyRows(t *testing.T) {
 	}
 	// NXT-only VI on 005930, then a KRX release of 005930: the NXT row stays.
 	for _, frame := range []string{"0|H0NXVIC0|001|" + today + "^005930^fixture^1^Y^000000^170500^1^1^1^1^1^1^1^N",
-		"0|H0STVIC0|001|" + today + "^005930^fixture^1^N^090800^000000^1^1^1^1^1^1^1^N"} {
+		"0|H0STVIC0|001|" + today + "^005930^fixture^1^N^090800^090600^1^1^1^1^1^1^1^N"} {
 		frames, _, err := kis.decodeKIS([]byte(frame))
 		if err != nil || len(frames) != 1 {
 			t.Fatalf("decode: %v", err)

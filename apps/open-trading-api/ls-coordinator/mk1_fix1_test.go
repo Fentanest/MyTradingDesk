@@ -182,7 +182,7 @@ func TestMK1Fix1OAuthFailureClassification(t *testing.T) {
 			if scenario == "ready" {
 				e.coordinator.healthy.Store(false)
 			}
-			_, err := e.tokenLease(context.Background(), e.appKey, e.appSecret, "ls:prod", false)
+			_, err := e.tokenLease(context.Background(), e.appKey, e.appSecret, "ls:prod", false, false)
 			if err == nil {
 				t.Fatal("expected OAuth failure")
 			}
@@ -220,7 +220,7 @@ func TestMK1Fix1CompletedTransientProbeKeepsPriorQuarantine(t *testing.T) {
 	if !e.pool.beginProbe(id) {
 		t.Fatal("probe not admitted")
 	}
-	if _, err := e.tokenLease(context.Background(), e.appKey, e.appSecret, "ls:prod", true); err == nil || errors.Is(err, errCredentialUnavailable) {
+	if _, err := e.tokenLease(context.Background(), e.appKey, e.appSecret, "ls:prod", true, false); err == nil || errors.Is(err, errCredentialUnavailable) {
 		t.Fatalf("probe grade=%v", err)
 	}
 	e.pool.mu.Lock()
@@ -232,7 +232,7 @@ func TestMK1Fix1CompletedTransientProbeKeepsPriorQuarantine(t *testing.T) {
 	if !e.pool.beginProbe(id) {
 		t.Fatal("completed probe left in-flight ownership")
 	}
-	if _, err := e.tokenLease(context.Background(), e.appKey, e.appSecret, "ls:prod", true); err != nil || !e.pool.healthy(id) {
+	if _, err := e.tokenLease(context.Background(), e.appKey, e.appSecret, "ls:prod", true, false); err != nil || !e.pool.healthy(id) {
 		t.Fatalf("successful probe did not recover: %v", err)
 	}
 }

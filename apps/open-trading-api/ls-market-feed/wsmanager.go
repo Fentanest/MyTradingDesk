@@ -53,6 +53,8 @@ func generationEndReason(ctx context.Context, err error) string {
 		return "write_error"
 	case errors.As(err, &authority):
 		return "authority_error"
+	case errors.Is(err, errKISVIRecoveryRequired):
+		return "kis_vi_recovery_required"
 	case errors.As(err, &probe):
 		return probe.reason
 	case errors.As(err, &network) && network.Timeout():

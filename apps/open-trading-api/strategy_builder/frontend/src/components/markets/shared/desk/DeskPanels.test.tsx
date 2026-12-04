@@ -14,7 +14,7 @@ const { type: Sidebar } = DeskWatchlistSidebar as MemoExoticComponent<(props: Si
 test("desk search shows unconfirmed and partial results while preserving the complete empty message", async (t) => {
   const warning = "거래소 미확인 1건 — 티커로 검색하면 거래소를 확인합니다";
   const net = { symbol: "NET", name: "클라우드플레어", exchange: "" };
-  let response: { items: typeof net[]; partial: boolean; warning?: string } = {
+  let response: { items: typeof net[]; partial: boolean; warning?: string; stale?: boolean; master_fetched_at?: string } = {
     items: [net], partial: true, warning,
   };
   const requests: [string | null, string | null][] = [];
@@ -104,6 +104,14 @@ test("desk search shows unconfirmed and partial results while preserving the com
   const complete = render();
   assert.match(complete, empty);
   assert.doesNotMatch(complete, /미확인|일부 결과만 표시/);
+  props.items = [{ code: "005930", name: "삼성전자", exchange: "kospi", price: null, rate: null }];
+  props.filter = "일치하지 않는 이름";
+  response = { items: [], partial: false, stale: true, master_fetched_at: "2026-10-20T15:02:00Z" };
+  await search();
+  const staleEmpty = render();
+  assert.match(staleEmpty, /이전 목록 · 기준 2026-10-21 00:02/);
+  assert.match(staleEmpty, empty);
+
   props.filter = "";
   assert.doesNotMatch(render(), empty);
   await search();

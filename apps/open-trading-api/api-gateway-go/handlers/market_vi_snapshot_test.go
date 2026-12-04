@@ -37,7 +37,7 @@ type n58VIFixture struct {
 	sends []string
 }
 
-func newN58VIFixture(t *testing.T, reply func(http.ResponseWriter, *http.Request), verifier func(*viSnapshotVerifier)) *n58VIFixture {
+func newN58VIFixture(t *testing.T, reply func(http.ResponseWriter, *http.Request), verifier func(*VISnapshotVerifier)) *n58VIFixture {
 	t.Helper()
 	redisURL := os.Getenv("REDIS_TEST_URL")
 	if redisURL == "" {
@@ -89,14 +89,15 @@ func newN58VIFixture(t *testing.T, reply func(http.ResponseWriter, *http.Request
 	kisClient := kis.NewClient(auth.NewManager(&config.Config{
 		MyApp: "vi-prod-fixture", MySec: "fixture", ProdUrl: server.URL,
 	}))
-	d := &Deps{MarketData: bus, KIS: kisClient}
+	d := &Deps{MarketData: bus, KIS: kisClient, VISnapshots: NewVISnapshotVerifier()}
 	if verifier != nil {
-		d.viSnapshots = &viSnapshotVerifier{}
-		verifier(d.viSnapshots)
+		verifier(d.VISnapshots)
 	}
 	f.app.Get("/vi", marketRedisVI(d))
 	copied := *d
 	f.app.Get("/vi-copied", marketRedisVI(&copied))
+	nilVerifierDeps := &Deps{MarketData: bus, KIS: kisClient}
+	f.app.Get("/vi-nil", marketRedisVI(nilVerifierDeps))
 	return f
 }
 
@@ -106,13 +107,27 @@ func (f *n58VIFixture) status(t *testing.T, generation, revision uint64, incarna
 	if confirmed {
 		state = "confirmed"
 	}
-	c := marketdata.EntryConfirmation{State: state, Measured: confirmed, RegistrationRevision: revision}
+	now := time.Now()
+	socket := &marketdata.EntrySocket{Generation: generation, BusinessDate: marketdata.TodayKST(now),
+		Connected: true, LastReceivedAt: now.UnixMilli()}
+	c := marketdata.EntryConfirmation{State: state, Measured: confirmed, RegistrationRevision: revision, Socket: socket}
+	krx := marketdata.EntryConfirmation{State: "unconfirmed", RegistrationRevision: revision, Socket: socket}
+	if confirmed {
+		c.LastConfirmedAt = now.UnixMilli()
+		krx.Reason = marketdata.KRXVIWaitingForSnapshot
+		krx.RegistrationAckAt = now.UnixMilli()
+	}
 	safety := marketdata.EntrySafety{Provider: "kis", Connected: true, SocketGeneration: generation,
-		BusinessDate: marketdata.TodayKST(time.Now()), ObservedAt: time.Now().UnixMilli(),
+		BusinessDate: socket.BusinessDate, ObservedAt: now.UnixMilli(), LastReceivedAt: now.UnixMilli(),
 		VI: map[string]marketdata.EntryConfirmation{
-			"krx": c, "nxt:" + n58Code: c, "unified:" + n58Code: c,
+			"krx": krx, "nxt:" + n58Code: c, "unified:" + n58Code: c,
 		},
 	}
+	f.writeStatus(t, safety, incarnation)
+}
+
+func (f *n58VIFixture) writeStatus(t *testing.T, safety marketdata.EntrySafety, incarnation string) {
+	t.Helper()
 	raw, err := json.Marshal(safety)
 	if err != nil {
 		t.Fatal(err)
@@ -195,10 +210,7 @@ func TestN58VIAxesCacheAndReregister(t *testing.T) {
 		t.Run(tc.axis+"/"+tc.venues, func(t *testing.T) {
 			f := newN58VIFixture(t, nil, nil)
 			path := "/vi?axis=" + tc.axis + "&venues=" + tc.venues + "&codes=" + n58Code
-			key := tc.axis
-			if tc.axis != "krx" {
-				key += ":" + n58Code
-			}
+			key := tc.axis + ":" + n58Code
 			var want []string
 			for _, state := range []struct {
 				generation, revision uint64
@@ -255,7 +267,7 @@ func TestN58VIActiveAndNewerWSWinsOnlyForMatchingSymbolAndVenue(t *testing.T) {
 func TestN58VIActiveResultExpires(t *testing.T) {
 	f := newN58VIFixture(t, func(w http.ResponseWriter, _ *http.Request) {
 		io.WriteString(w, `{"rt_cd":"0","output":{"vi_cls_code":"Y"}}`)
-	}, func(v *viSnapshotVerifier) { v.activeTTL = 20 * time.Millisecond })
+	}, func(v *VISnapshotVerifier) { v.activeTTL = 20 * time.Millisecond })
 	f.status(t, 1, 1, "feed-a", true)
 	path := "/vi?axis=unified&venues=krx&codes=" + n58Code
 	for range 2 {
@@ -309,14 +321,11 @@ func TestN58VIBudgetCooldownAcrossKeys(t *testing.T) {
 				case "timeout":
 					<-r.Context().Done()
 				}
-			}, func(v *viSnapshotVerifier) { v.timeout = 200 * time.Millisecond })
+			}, func(v *VISnapshotVerifier) { v.timeout = 200 * time.Millisecond })
 			f.status(t, 1, 1, "feed-a", true)
 			for _, axis := range []string{"krx", "krx", "nxt", "unified"} {
 				out := f.read(t, "/vi?axis="+axis+"&codes="+n58Code, "watch-bot")
-				key := axis
-				if axis != "krx" {
-					key += ":" + n58Code
-				}
+				key := axis + ":" + n58Code
 				if conf := out.Safety.VI[key]; conf.State != "unconfirmed" || conf.Reason != viSnapshotBudget {
 					t.Fatalf("budget must fail closed: %+v", conf)
 				}
@@ -377,4 +386,200 @@ func TestN58DepsCopySharesVISnapshotVerifier(t *testing.T) {
 		}
 	}
 	f.sent(t, []string{"NX:005930"})
+}
+
+func TestN58NilVerifierFailsClosedWithoutKISCall(t *testing.T) {
+	f := newN58VIFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("KIS REST should not be called when VISnapshots verifier is nil")
+		io.WriteString(w, `{"rt_cd":"0","output":{"vi_cls_code":"N"}}`)
+	}, nil)
+	f.status(t, 1, 1, "feed-a", true)
+	for _, tc := range []struct {
+		query, key string
+	}{
+		{"axis=krx&codes=" + n58Code, "krx:" + n58Code},
+		{"axis=nxt&codes=" + n58Code, "nxt:" + n58Code},
+		{"axis=unified&venues=krx,nxt&codes=" + n58Code, "unified:" + n58Code},
+	} {
+		for range 2 {
+			out := f.read(t, "/vi-nil?"+tc.query, "watch-bot")
+			conf := out.Safety.VI[tc.key]
+			if conf.State != "unconfirmed" || conf.Reason != viSnapshotUnverified {
+				t.Fatalf("%s: expected fail-closed unverified, got %+v", tc.query, conf)
+			}
+		}
+	}
+	f.sent(t, nil)
+}
+
+func TestIssue85QuietKRXRecoveryUsesCandidateSnapshotOnEveryRegistration(t *testing.T) {
+	const activeCode, unknownCode = "000660", "035420"
+	f := newN58VIFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("FID_INPUT_ISCD") {
+		case n58Code:
+			io.WriteString(w, `{"rt_cd":"0","output":{"vi_cls_code":"N"}}`)
+		case activeCode:
+			io.WriteString(w, `{"rt_cd":"0","output":{"vi_cls_code":"Y"}}`)
+		case unknownCode:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}, nil)
+	var want []string
+	for i, scope := range []string{"feed-a", "feed-a", "feed-b"} {
+		revision := uint64(i + 1)
+		f.status(t, revision, revision, scope, false)
+		if out := f.read(t, "/vi?axis=krx&codes="+n58Code, "watch-bot"); out.Safety.VI["krx:"+n58Code].State != "unconfirmed" {
+			t.Fatalf("unacknowledged registration allowed a candidate: %+v", out)
+		}
+		f.sent(t, want)
+		f.status(t, revision, revision, scope, true)
+		// An unscoped reply never carries candidate confirmation.
+		unscoped := f.read(t, "/vi", "watch-bot")
+		if unscoped.Safety.VI["krx"].State != "unconfirmed" || unscoped.Safety.VI["krx:"+n58Code].State != "" {
+			t.Fatalf("ACK alone allowed a candidate: %+v", unscoped)
+		}
+		f.sent(t, want)
+
+		out := f.read(t, "/vi?axis=krx&codes="+n58Code+","+activeCode+","+unknownCode, "watch-bot")
+		c := out.Safety.VI["krx:"+n58Code]
+		if c.State != "confirmed" || !c.Measured || c.RegistrationRevision != revision ||
+			c.LastConfirmedAt < out.Safety.VI["krx"].RegistrationAckAt ||
+			out.Safety.VI["krx"].State != "unconfirmed" {
+			t.Fatalf("quiet registration did not verify only the inactive candidate: %+v", out)
+		}
+		if out.Safety.VI["krx:"+activeCode].Reason != viSnapshotActive ||
+			out.Safety.VI["krx:"+unknownCode].Reason != viSnapshotUnverified ||
+			len(out.Active) != 1 || out.Active[0].Code != activeCode {
+			t.Fatalf("active or failed snapshot escaped the KRX gate: %+v", out)
+		}
+		want = append(want, "J:"+n58Code, "J:"+activeCode, "J:"+unknownCode)
+		f.sent(t, want)
+	}
+}
+
+func TestIssue85KRXSnapshotCannotCrossRegistrationChange(t *testing.T) {
+	started := make(chan struct{}, 1)
+	reply := make(chan struct{})
+	f := newN58VIFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		select {
+		case <-reply:
+			io.WriteString(w, `{"rt_cd":"0","output":{"vi_cls_code":"N"}}`)
+		case <-r.Context().Done():
+		}
+	}, nil)
+	f.status(t, 1, 1, "feed-a", true)
+	type response struct {
+		out n58VIResponse
+		err error
+	}
+	done := make(chan response, 1)
+	go func() {
+		out, err := f.get("/vi?axis=krx&codes="+n58Code, "watch-bot")
+		done <- response{out, err}
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		close(reply)
+		t.Fatal("fixture did not receive KRX snapshot")
+	}
+	f.status(t, 2, 2, "feed-a", true)
+	close(reply)
+	result := <-done
+	if result.err != nil || result.out.Safety.VI["krx:"+n58Code].State != "unconfirmed" {
+		t.Fatalf("retired snapshot confirmed new registration: %+v", result)
+	}
+	out := f.read(t, "/vi?axis=krx&codes="+n58Code, "watch-bot")
+	if c := out.Safety.VI["krx:"+n58Code]; c.State != "confirmed" || c.RegistrationRevision != 2 {
+		t.Fatalf("fresh snapshot did not verify current registration: %+v", out)
+	}
+	f.sent(t, []string{"J:" + n58Code, "J:" + n58Code})
+}
+
+func TestIssue85KRXSnapshotResolvesOnlyEarlierCandidateActivation(t *testing.T) {
+	f := newN58VIFixture(t, nil, nil)
+	f.status(t, 1, 1, "feed-a", true)
+	ctx := context.Background()
+	now := time.Now().In(kstZone)
+	date := marketdata.TodayKST(now)
+	path := "/vi?axis=krx&codes=" + n58Code
+	writeActivation := func(code string, receipt time.Time) {
+		t.Helper()
+		row := fmt.Sprintf(`{"source":"kis","business_date":%q,"shcode":%q,"axis":"krx","active":"true","vi_time":%q,"recv_ts":%q}`,
+			date, code, receipt.Format("150405"), fmt.Sprint(receipt.UnixMilli()))
+		if err := f.rdb.HSet(ctx, "md:vi:active", code, row).Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Use a trading clock safely before the ACK, including at the start of a calendar day.
+	old := now.Add(-2 * time.Second)
+	if marketdata.TodayKST(old) != date {
+		t.Skip("same-date activation needs at least two seconds after midnight")
+	}
+	writeActivation(n58Code, old)
+	writeActivation("000660", old)
+	out := f.read(t, path, "watch-bot")
+	if len(out.Active) != 1 || out.Active[0].Code != "000660" || out.Safety.VI["krx:"+n58Code].State != "confirmed" ||
+		!f.rdb.HExists(ctx, "md:vi:active", n58Code).Val() {
+		t.Fatalf("REST verification must be candidate scoped and preserve Redis evidence: %+v", out)
+	}
+	writeActivation(n58Code, time.Now().In(kstZone))
+	out = f.read(t, path, "watch-bot")
+	if c := out.Safety.VI["krx:"+n58Code]; len(out.Active) != 2 || c.State != "unconfirmed" || c.Reason != viSnapshotActive {
+		t.Fatalf("active event on the current registration must block despite cached REST N: %+v", out)
+	}
+	f.status(t, 2, 2, "feed-a", false)
+	out = f.read(t, path, "watch-bot")
+	if c := out.Safety.VI["krx:"+n58Code]; len(out.Active) != 2 || c.State != "unconfirmed" {
+		t.Fatalf("retiring damaged registration must preserve the active row and discard cached N: %+v", out)
+	}
+	f.sent(t, []string{"J:" + n58Code})
+}
+
+func TestIssue85NXTUsesItsOwnLiveSocketAndCache(t *testing.T) {
+	f := newN58VIFixture(t, nil, nil)
+	now := time.Now()
+	date := marketdata.TodayKST(now)
+	nxtKey := "nxt:" + n58Code
+	nxtSocket := marketdata.EntrySocket{Generation: 5, BusinessDate: date, Connected: true, LastReceivedAt: now.UnixMilli()}
+	krxSocket := marketdata.EntrySocket{Generation: 6, BusinessDate: date}
+	krx := marketdata.EntryConfirmation{State: "unconfirmed", Reason: "socket_disconnected", Socket: &krxSocket}
+	nxt := marketdata.EntryConfirmation{State: "confirmed", Measured: true, RegistrationRevision: 11,
+		LastConfirmedAt: now.UnixMilli(), Socket: &nxtSocket}
+	safety := marketdata.EntrySafety{Provider: "kis", BusinessDate: date, SocketGeneration: 6,
+		ObservedAt: now.UnixMilli(), VI: map[string]marketdata.EntryConfirmation{"krx": krx, nxtKey: nxt}}
+	path := "/vi?axis=nxt&codes=" + n58Code
+	f.writeStatus(t, safety, "feed-a")
+	if out := f.read(t, path, "watch-bot"); out.Safety.VI[nxtKey].State != "confirmed" {
+		t.Fatalf("independent NXT verification blocked: %+v", out)
+	}
+
+	krxSocket.Generation = 7
+	krxSocket.Connected = true
+	krxSocket.LastReceivedAt = time.Now().UnixMilli()
+	krx.RegistrationAckAt = krxSocket.LastReceivedAt
+	krx.RegistrationRevision = 12
+	krx.Reason = marketdata.KRXVIWaitingForSnapshot
+	safety.SocketGeneration = 7
+	safety.Connected = true
+	safety.LastReceivedAt = krxSocket.LastReceivedAt
+	safety.ObservedAt = krxSocket.LastReceivedAt
+	safety.VI["krx"] = krx
+	f.writeStatus(t, safety, "feed-a")
+	krxOut := f.read(t, "/vi?axis=krx&codes="+n58Code, "watch-bot")
+	if krxOut.Safety.VI["krx:"+n58Code].State != "confirmed" {
+		t.Fatalf("fresh KRX verification failed: %+v", krxOut)
+	}
+	if out := f.read(t, path, "watch-bot"); out.Safety.VI[nxtKey].State != "confirmed" {
+		t.Fatalf("new KRX generation evicted an independent NXT confirmation: %+v", out)
+	}
+
+	nxtSocket.LastReceivedAt = now.Add(-91 * time.Second).UnixMilli()
+	f.writeStatus(t, safety, "feed-a")
+	out := f.read(t, path, "watch-bot")
+	if c := out.Safety.VI[nxtKey]; c.State != "unconfirmed" || c.Reason != viSnapshotUnverified {
+		t.Fatalf("NXT used another socket's freshness: %+v", out)
+	}
+	f.sent(t, []string{"NX:" + n58Code, "J:" + n58Code})
 }

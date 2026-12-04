@@ -29,7 +29,6 @@
  */
 
 import { useEffect, useState } from "react";
-import { formatKstTimestamp } from "../../../lib/markets/shared/desk-format";
 import { useLiveBoard, type LiveBoardState } from "@/lib/boards/live-boards";
 import {
   getDomesticTrendWatchlist,
@@ -38,6 +37,7 @@ import {
   syncOverseasTrendWatchlist,
 } from "@/lib/api/trend-recorder";
 import { searchDeskSymbols } from "@/lib/api/desk-symbols";
+import { searchResultNotice } from "@/lib/api/search-results";
 import { getRealtimeKeys } from "@/lib/api/realtime-keys";
 import { ApiError } from "@/lib/api/client";
 import {
@@ -160,17 +160,7 @@ export function watchlistSectorText(raw: string | null | undefined): string | nu
   return sector;
 }
 
-/** 요청이 끝난 부분 결과와 이전 목록의 실제 기준시각을 표시한다. */
-export function overseasSearchNotice(result: { partial?: boolean; stale?: boolean; warning?: string; master_fetched_at?: string } | null): string | null {
-  if (!result) return null;
-  const asOf = result.master_fetched_at && Number.isFinite(Date.parse(result.master_fetched_at))
-    ? formatKstTimestamp(result.master_fetched_at, { date: true }).replace(/ KST$/, "") : null;
-  return [
-    result.partial ? "일부 결과만 표시" : null,
-    result.stale ? `이전 목록${asOf ? ` · 기준 ${asOf}` : ""}` : null,
-    !result.partial && result.warning ? "조회 실패 · 일부 결과만 표시" : null,
-  ].filter(Boolean).join(" · ") || null;
-}
+export const overseasSearchNotice = searchResultNotice;
 
 export function domesticRow(entry: WatchlistEntrySeed): WatchRow {
   return {
