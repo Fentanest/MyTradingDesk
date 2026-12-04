@@ -222,9 +222,11 @@ func ProjectMarketSession(reader LiveCalendarReader, market string, now time.Tim
 					scopeKnown = true
 				}
 			} else {
+				regularEnded := false
 				for _, window := range e.BoundaryOverrides.Windows {
 					start, _ := boundaryClock(window.Start)
 					end, _ := boundaryClock(window.End)
+					regularEnded = regularEnded || (window.WindowCode == "regular" && seconds >= end)
 					if axis == "nxt" && window.WindowCode == "pre" || market == "us" && window.WindowCode == "premarket" {
 						boundary = start
 						scopeKnown = true
@@ -241,6 +243,11 @@ func ProjectMarketSession(reader LiveCalendarReader, market string, now time.Tim
 				}
 				if market == "us" && (e.Source == "wts:official-calendar" || mcalAdmitted(e)) && v.Phase == "closed" {
 					code := string(ussession.At(now).Code)
+					// After the explicit regular close, an ended window cannot establish
+					// whether the rest of the standard regular interval traded.
+					if code == "regular" && regularEnded {
+						code = "after"
+					}
 					if code == "daytime" {
 						code = "daytime_current"
 						if seconds >= 20*3600 {
