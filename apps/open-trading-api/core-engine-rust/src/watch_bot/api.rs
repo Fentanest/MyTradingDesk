@@ -1069,6 +1069,7 @@ pub(super) fn build_upserted_job(
     let vi_guard = &mut existing.config.vi_guard;
     if let Some(value) = block_buy_on_vi {
         vi_guard.block_buy_on_vi = value;
+        vi_guard.vi_block_migrated_from_market_halt = false;
     } else if let Some(value) = block_buy_on_market_halt {
         vi_guard.block_buy_on_vi = value;
         vi_guard.vi_block_migrated_from_market_halt |= value;
@@ -1261,9 +1262,11 @@ mod vi_option_tests {
             ("New", None, None, false, false),
             ("Legacy opted in", None, Some(true), true, true),
             ("Renamed", None, None, true, true),
-            ("Opted out", Some(false), Some(true), false, true),
-            ("Opted in", Some(true), Some(false), true, true),
-            ("Legacy opted out", None, Some(false), false, true),
+            ("Opted out", Some(false), Some(true), false, false),
+            ("Opted in", Some(true), Some(false), true, false),
+            ("Legacy again", None, Some(true), true, true),
+            ("Direct save", Some(true), None, true, false),
+            ("Legacy opted out", None, Some(false), false, false),
         ] {
             let job = build_upserted_job(existing, request(name, setting, legacy), now);
             assert_eq!(job.config.name, name);

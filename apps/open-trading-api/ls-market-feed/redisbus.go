@@ -960,7 +960,7 @@ if not knownTime(incomingTime) or (not activates and (not knownTime(origin) or o
 end
 local latest, valid = readRow(KEYS[2], ARGV[2])
 if not valid or (latest and (latest.source ~= 'kis' or latest.business_date ~= date)) then
-  return redis.error_reply('invalid stored KIS VI event')
+  return redis.error_reply('invalid stored KIS VI event ' .. ARGV[2])
 end
 if latest and knownTime(latest.vi_time) then
   if incomingTime < latest.vi_time or
@@ -978,13 +978,13 @@ local function canChange(active)
   return incomingTime > active.vi_time and (activates or origin >= active.vi_time)
 end
 local active, activeValid = readRow(KEYS[1], ARGV[1])
-if not activeValid then return redis.error_reply('invalid stored KIS VI activation') end
+if not activeValid then return redis.error_reply('invalid stored KIS VI activation ' .. ARGV[1]) end
 if not canChange(active) then return 0 end
 
 local legacyField, exchange = ARGV[12], ARGV[13]
 if legacyField ~= '' then
   local legacy, legacyValid = readRow(KEYS[1], legacyField)
-  if not legacyValid then return redis.error_reply('invalid stored unified VI activation') end
+  if not legacyValid then return redis.error_reply('invalid stored unified VI activation ' .. legacyField) end
   if legacy and legacy.source == 'kis' and legacy.business_date == date and legacy.kis_exch_cls_code == exchange then
     if not canChange(legacy) then return 0 end
     redis.call('HDEL', KEYS[1], legacyField)
