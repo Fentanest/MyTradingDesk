@@ -2455,6 +2455,43 @@ mod tests {
         assert!(api["config"].get("block_buy_on_market_halt").is_none());
     }
 
+    #[test]
+    fn migrated_job_edit_saves_against_checkpoint_without_migration_marker() {
+        for migrated in [false, true] {
+            let test_temp = isolated_path("migration-marker-delta");
+            let root = test_temp.path().join("data");
+            let mut before = empty_workspace("operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
+            before.jobs.push(serde_json::from_value(serde_json::json!({
+                "config": {"id": "j", "name": "j", "strategy_name": "fixture",
+                    "block_buy_on_market_halt": true},
+            })).unwrap());
+            save_workspace_file(root.to_str().unwrap(), &before).unwrap();
+            let path = workspace_file_path(
+                root.to_str().unwrap(), "operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN,
+            );
+            // Rewrite as the previous version saved it: legacy key only.
+            let mut raw: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            for key in ["vi_block_migrated_from_market_halt", "block_buy_on_vi"] {
+                raw["jobs"][0]["config"].as_object_mut().unwrap().remove(key);
+            }
+            std::fs::write(&path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
+            let before: WatchBotWorkspaceFile = serde_json::from_value(raw).unwrap();
+            assert!(before.jobs[0].config.vi_guard.vi_block_migrated_from_market_halt);
+
+            let mut after = before.clone();
+            after.job_revision_clock += 1;
+            // The user saves again with the new key; marker true = unchanged edit.
+            after.jobs[0].config.vi_guard.vi_block_migrated_from_market_halt = migrated;
+            save_workspace_delta(root.to_str().unwrap(), &before, &mut after)
+                .unwrap_or_else(|error| panic!("migrated={migrated}: {error}"));
+            let saved = load_workspace_value(&path).unwrap();
+            assert_eq!(saved["jobs"][0]["config"]["block_buy_on_market_halt"], true);
+            let reloaded: WatchBotWorkspaceFile = serde_json::from_value(saved).unwrap();
+            assert!(reloaded.jobs[0].config.vi_guard.block_buy_on_vi);
+            assert_eq!(reloaded.jobs[0].config.vi_guard.vi_block_migrated_from_market_halt, migrated);
+        }
+    }
+
     fn isolated_path(label: &str) -> crate::test_temp::TestTempDir {
         crate::test_temp::TestTempDir::new(&format!("mytradingdesk-{label}"))
     }

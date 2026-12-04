@@ -285,7 +285,8 @@ impl Default for WatchBotWorkspaceSettings {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct WatchBotViGuard {
     pub block_buy_on_vi: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    // Always serialized: a key that appears or disappears becomes a delta
+    // Remove, which fails against checkpoints written before the key existed.
     pub vi_block_migrated_from_market_halt: bool,
 }
 
@@ -295,8 +296,7 @@ impl<'de> Deserialize<'de> for WatchBotViGuard {
         struct Saved {
             block_buy_on_vi: Option<bool>,
             block_buy_on_market_halt: Option<bool>,
-            #[serde(default)]
-            vi_block_migrated_from_market_halt: bool,
+            vi_block_migrated_from_market_halt: Option<bool>,
         }
 
         let saved = Saved::deserialize(deserializer)?;
@@ -304,7 +304,11 @@ impl<'de> Deserialize<'de> for WatchBotViGuard {
             && saved.block_buy_on_market_halt == Some(true);
         Ok(Self {
             block_buy_on_vi: saved.block_buy_on_vi.unwrap_or(migrated),
-            vi_block_migrated_from_market_halt: saved.vi_block_migrated_from_market_halt || migrated,
+            // An explicit saved marker wins: the delta log records only changed
+            // keys, so a checkpoint may hold the legacy key plus marker=false.
+            vi_block_migrated_from_market_halt: saved
+                .vi_block_migrated_from_market_halt
+                .unwrap_or(migrated),
         })
     }
 }
@@ -2160,7 +2164,7 @@ mod tests {
             let saved = serde_json::to_value(job).unwrap();
             assert_eq!(saved["config"]["block_buy_on_vi"], enabled);
             assert!(saved["config"].get("block_buy_on_market_halt").is_none());
-            assert_eq!(saved["config"].get("vi_block_migrated_from_market_halt"), migrated.then(|| json!(true)).as_ref());
+            assert_eq!(saved["config"]["vi_block_migrated_from_market_halt"], migrated);
             let reloaded: WatchBotPersistedJob = serde_json::from_value(saved).unwrap();
             assert_eq!(reloaded.config.vi_guard.vi_block_migrated_from_market_halt, migrated);
         }
