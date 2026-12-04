@@ -292,31 +292,31 @@ func TestMcalHistoricalProjection(t *testing.T) {
 			t.Setenv("CANDLE_SLOT_CONTRACT_DIR", dir)
 		}
 		reader := NewWTSCalendar(root)
-		for _, tc := range []struct{ instant, state, phase string }{
-			{"2011-01-03T10:00:00-05:00", "KnownOpen", "regular"},
-			{"2026-11-25T10:00:00-05:00", "KnownOpen", "regular"},
-			{"2026-11-25T03:00:00-05:00", "Unknown", "unknown"},
-			{"2026-11-25T07:00:00-05:00", "Unknown", "unknown"},
-			{"2026-11-25T17:00:00-05:00", "Unknown", "unknown"},
-			{"2026-11-27T10:00:00-05:00", "KnownOpen", "regular"},
-			{"2026-11-27T15:00:00-05:00", "KnownOpen", "after"},
-		} {
-			instant, err := time.Parse(time.RFC3339, tc.instant)
+		raw, err := os.ReadFile(filepath.Join(contractDir, "fixtures/market-calendar/session-gap-test.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cases []struct{ Instant, State, Phase string }
+		if err := json.Unmarshal(raw, &cases); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range cases {
+			instant, err := time.Parse(time.RFC3339, tc.Instant)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.state == "KnownOpen" {
+			if tc.State == "KnownOpen" {
 				e, err := reader.MarketLiveEntry("us", "regular", instant.Format("20060102"))
 				if err != nil || e.State != calendarConfirmedOpen {
-					t.Fatalf("%s: %s %v", tc.instant, e.State, err)
+					t.Fatalf("%s: %s %v", tc.Instant, e.State, err)
 				}
 			}
 			venue := ProjectMarketSession(reader, "us", instant).Venues["regular"]
-			if venue.State != tc.state || venue.Phase != tc.phase {
-				t.Fatalf("%s: %+v", tc.instant, venue)
+			if venue.State != tc.State || venue.Phase != tc.Phase {
+				t.Fatalf("%s: %+v", tc.Instant, venue)
 			}
 		}
-		t.Logf("7 US phase checks passed with contracts from %s", slotContractDir())
+		t.Logf("%d US phase checks passed with contracts from %s", len(cases), slotContractDir())
 	})
 	t.Logf("%d historical projection cases passed", len(fixture.Cases))
 
