@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 )
 
@@ -80,5 +82,127 @@ func TestN58VIEventsTrackLiveFramesAcrossReconnect(t *testing.T) {
 	active, events, err := bus.ActiveVIsWithEvents(ctx, fields)
 	if err != nil || len(active) != 3 || events[fields[2]] != releasedAt.UnixMilli() || events[fields[3]] >= ackAt.UnixMilli() {
 		t.Fatalf("release and per-exchange timestamps: active=%v events=%v err=%v", active, events, err)
+	}
+}
+
+func TestIssue85KRXVIFailClosedAndRecoversOnFreshSocket(t *testing.T) {
+	ctx := context.Background()
+	rdb := testRedis(t)
+	const date, code = "20261204", "005930"
+	const activation = "0|H0STVIC0|001|" + date + "^" + code + "^fixture^1^Y^000000^090019^1^100^90^10^95^5^1^N"
+	const release = "0|H0STVIC0|001|" + date + "^" + code + "^fixture^1^N^090219^090019^1^100^90^10^95^5^1^N"
+
+	for _, tc := range []struct{ name, damaged string }{
+		{"missing_stock_code_15_fields", strings.Replace(activation, "^"+code+"^", "^^", 1)},
+		{"truncated_record", "0|H0STVIC0|001|" + date + "^" + code},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(func() { rdb.Del(ctx, viActiveKey, "md:vi:raw", marketdata.VIEventKey(date)) })
+			s := kisTestShard(nil, false)
+			s.bus = &RedisBus{rdb: rdb}
+			s.kis.entry = newKISEntryState(nil)
+			s.domesticSession = func() SessionState {
+				return SessionState{CalendarState: "KnownOpen", IsTradingDay: true, MarketTradingDate: date}
+			}
+			feed := &Feed{}
+			shards := []*Shard{s}
+			feed.shards.Store(&shards)
+			status := func() marketdata.EntrySafety {
+				return marketdata.ParseEntrySafety(map[string]string{"entry_safety": feed.entrySafetyStatus(time.Now())})
+			}
+			waitFor := func(reason string) marketdata.EntrySafety {
+				t.Helper()
+				for until := time.Now().Add(testWaitLimit(t)); time.Now().Before(until); time.Sleep(time.Millisecond) {
+					if got := status(); got.VI["krx"].Reason == reason {
+						return got
+					}
+				}
+				t.Fatalf("waiting for %s: %+v", reason, status())
+				return marketdata.EntrySafety{}
+			}
+			connect := func() (*websocket.Conn, <-chan error) {
+				t.Helper()
+				client, peer := observationPair(t)
+				done := make(chan error, 1)
+				go func() {
+					defer close(done)
+					done <- s.serveConn(ctx, client)
+				}()
+				t.Cleanup(func() {
+					_ = peer.Close()
+					select {
+					case <-done:
+					case <-time.After(testWaitLimit(t)):
+						t.Error("local KIS connection did not stop")
+					}
+				})
+				if err := peer.SetReadDeadline(time.Now().Add(testWaitLimit(t))); err != nil {
+					t.Fatal(err)
+				}
+				var request struct {
+					Body struct {
+						Input map[string]string
+					}
+				}
+				if err := peer.ReadJSON(&request); err != nil {
+					t.Fatal(err)
+				}
+				if got := request.Body.Input; got["tr_id"] != kisVITR || got["tr_key"] != date {
+					t.Fatalf("expected current-date VI registration, got %v", got)
+				}
+				return peer, done
+			}
+			send := func(peer *websocket.Conn, raw string) {
+				t.Helper()
+				if err := peer.WriteMessage(websocket.TextMessage, []byte(raw)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ack := func(peer *websocket.Conn, key string) {
+				t.Helper()
+				send(peer, `{"header":{"tr_id":"H0STVIC0","tr_key":"`+key+`"},"body":{"rt_cd":"0","msg_cd":"OPSP0000","msg1":"SUBSCRIBE SUCCESS"}}`)
+			}
+
+			peer, done := connect()
+			ack(peer, date)
+			before := waitFor("registration_ack_on_live_socket")
+			send(peer, activation)
+			send(peer, tc.damaged)
+			select {
+			case err := <-done:
+				if !errors.Is(err, errKISVIRecoveryRequired) {
+					t.Fatalf("damaged frame did not request recovery: %v", err)
+				}
+			case <-time.After(testWaitLimit(t)):
+				t.Fatal("damaged frame did not retire the socket")
+			}
+			if got := status(); got.VI["krx"].State != "unconfirmed" || got.Connected {
+				t.Fatalf("damaged socket kept confirmation: %+v", got)
+			}
+			if got := rdb.HLen(ctx, viActiveKey).Val(); got != 1 || !rdb.HExists(ctx, viActiveKey, code).Val() {
+				t.Fatalf("damaged frame changed active VI rows: count=%d", got)
+			}
+
+			next, _ := connect()
+			ack(next, "20261203")
+			send(next, activation)
+			for until := time.Now().Add(testWaitLimit(t)); s.vicks.Load() != 2 && time.Now().Before(until); {
+				time.Sleep(time.Millisecond)
+			}
+			if got := status(); s.vicks.Load() != 2 || got.VI["krx"].State != "unconfirmed" || got.SocketGeneration <= before.SocketGeneration {
+				t.Fatalf("normal VI plus wrong-date ACK must leave the new socket unconfirmed: %+v", got)
+			}
+			ack(next, date)
+			pending := waitFor(waitingForKRXVIRecoveryFrame).VI["krx"]
+			if pending.State != "unconfirmed" || pending.RegistrationRevision == before.VI["krx"].RegistrationRevision {
+				t.Fatalf("recovery ACK must await the event on a new registration: %+v", pending)
+			}
+			send(next, release)
+			after := waitFor("vi_recovery_frame_on_live_socket").VI["krx"]
+			if after.State != "confirmed" || !after.Measured || after.RegistrationRevision != pending.RegistrationRevision ||
+				rdb.HExists(ctx, viActiveKey, code).Val() {
+				t.Fatalf("recovery failed to confirm after persisting VI release: %+v", after)
+			}
+		})
 	}
 }

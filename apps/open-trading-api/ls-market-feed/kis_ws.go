@@ -460,15 +460,19 @@ func (s *Shard) receiveKIS(ctx context.Context, conn *websocket.Conn, generation
 		frames, pong, err := s.decodeKIS(raw)
 		if err != nil {
 			s.kis.parseErrs++
+			var recoveryErr error
 			parts := strings.SplitN(string(raw), "|", 3)
 			if len(parts) >= 2 && (parts[0] == "0" || parts[0] == "1") {
-				s.invalidateKISVI(parts[1], "", "damaged_vi_frame")
+				recoveryErr = s.invalidateKISVI(parts[1], "", "damaged_vi_frame")
 			}
 			if s.bus != nil && s.bus.observations != nil {
 				s.bus.observations.MarkShardDiscard(s.id, generation, now, "kis_decode_failed")
 			}
 			s.warnOnce("kis-parse", "kis shard %d (%s): dropping undecodable frame: %v", s.id, s.keyID, err)
 			reads.handled(readAt)
+			if recoveryErr != nil {
+				return recoveryErr
+			}
 			continue
 		}
 		if pong {

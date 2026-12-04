@@ -17,9 +17,11 @@ package main
 // Confirmation (decision 8): a measured VI axis is confirmed by its registration
 // ACK on the live socket; a market-operation axis by an MKO frame on the live
 // socket. A disconnect, reconnect or new business date clears both immediately.
+// After KRX VI damage, recovery also needs a valid VI event committed to Redis.
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -41,6 +43,9 @@ var kisSafetyAxes = []kisSafetyAxis{
 
 const kisVITR = "H0STVIC0"
 const kisMarketTR = "H0STMKO0"
+const waitingForKRXVIRecoveryFrame = "waiting_for_vi_recovery_frame"
+
+var errKISVIRecoveryRequired = errors.New("KRX VI recovery requires fresh registration")
 
 var kisSafetyMarkets = []string{"kospi", "kosdaq"}
 
@@ -78,6 +83,7 @@ type kisEntryState struct {
 	pending       map[Sub][]uint64 // SUBSCRIBE replies in send order
 	mu            sync.Mutex
 	date          string
+	krxVIDamaged  bool // retained across socket generations for this business date
 	candidates    map[string][]string
 	vi            map[string]marketdata.EntryConfirmation // axis
 	markets       map[string]marketdata.EntryConfirmation // axis:market
@@ -150,6 +156,7 @@ func (s *Shard) resetKISEntry(date string) {
 	// latched halts. Only a known new business date retires those snapshots.
 	if date != "" && date != e.date {
 		e.snapshots = map[string]map[string]string{}
+		e.krxVIDamaged = false
 		e.date = date
 	}
 	e.resetConfirmationLocked(date)
@@ -232,23 +239,30 @@ func (s *Shard) retireKISSafetyRegistration(sub Sub) {
 	}
 }
 
-func (s *Shard) invalidateKISVI(tr, code, reason string) {
+func (s *Shard) invalidateKISVI(tr, code, reason string) error {
 	axis, vi, ok := kisSafetyTR(tr)
 	if !ok || !vi || s.kis == nil || s.kis.entry == nil {
-		return
+		return nil
 	}
 	e := s.kis.entry
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.invalidateVILocked(axis, code, reason)
+	return e.invalidateVILocked(axis, code, reason)
 }
 
-func (e *kisEntryState) invalidateVILocked(axis, code, reason string) {
+func (e *kisEntryState) invalidateVILocked(axis, code, reason string) error {
 	for key, c := range e.vi {
 		if key == axis || (code == "" && strings.HasPrefix(key, axis+":")) || key == axis+":"+code {
 			e.vi[key] = marketdata.EntryConfirmation{State: "unconfirmed", Reason: reason, RegistrationRevision: c.RegistrationRevision}
 		}
 	}
+	if axis == "krx" {
+		// An unidentified event may have changed another stock's VI. A later
+		// event on this socket cannot fill that gap. Let Run re-register.
+		e.krxVIDamaged = true
+		return errKISVIRecoveryRequired
+	}
+	return nil
 }
 
 func (s *Shard) kisSafetySubscriptions() []Sub {
@@ -398,7 +412,11 @@ func (s *Shard) handleKISEntryACK(tr, key, rsp string, now time.Time) {
 		}
 		confirmation := unconfirmed("registration_refused:" + rsp)
 		if rsp == registerOK {
-			confirmation = confirmedAt(now, "registration_ack_on_live_socket")
+			if e.krxVIDamaged {
+				confirmation = unconfirmed(waitingForKRXVIRecoveryFrame)
+			} else {
+				confirmation = confirmedAt(now, "registration_ack_on_live_socket")
+			}
 		}
 		confirmation.RegistrationRevision = revision
 		e.vi[axis] = confirmation
@@ -427,7 +445,7 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 	code := strings.TrimSpace(toStr(body["MKSC_SHRN_ISCD"]))
 	if !validKRCode(code) {
 		if isVI {
-			e.invalidateVILocked(axis, "", "damaged_vi_frame")
+			return e.invalidateVILocked(axis, "", "damaged_vi_frame")
 		}
 		return nil
 	}
@@ -451,8 +469,7 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 		released := cls == "N" && validKISHour(cancel) && cancel != "000000"
 		if (!active && !released) || (axis == "unified" && toStr(body["EXCH_CLS_CODE"]) != "1" && toStr(body["EXCH_CLS_CODE"]) != "2") {
 			// Unknown meaning: VI absence on this axis is no longer a fact.
-			e.invalidateVILocked(axis, code, "vi_interpretation_unconfirmed")
-			return nil
+			return e.invalidateVILocked(axis, code, "vi_interpretation_unconfirmed")
 		}
 		// Keep legacy VI meanings: vi_gubun is 0/1/2/3 and vi_kind a label.
 		// The KIS VI_KIND_CODE legend is absent; leave those fields unknown
@@ -468,6 +485,13 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 		err := s.bus.PublishVI(ctx, snap, body)
 		if err == nil {
 			s.vicks.Add(1)
+			if axis == "krx" && c.Reason == waitingForKRXVIRecoveryFrame && c.RegistrationRevision != 0 &&
+				eventTime != "000000" && validKISHour(eventTime) {
+				confirmation := confirmedAt(now, "vi_recovery_frame_on_live_socket")
+				confirmation.RegistrationRevision = c.RegistrationRevision
+				e.vi[axis] = confirmation
+				e.krxVIDamaged = false
+			}
 		}
 		return err
 	}
@@ -656,7 +680,7 @@ func decodeKISEntryData(tr, countText, payload string) ([]kisFrame, error) {
 				return nil, fmt.Errorf("%s: invalid TRHT_YN in record %d", tr, i+1)
 			}
 		} else if !validKRCode(toStr(body["MKSC_SHRN_ISCD"])) {
-			return nil, fmt.Errorf("%s: safety record without a stock code (%d fields)", tr, len(values))
+			return nil, fmt.Errorf("%s: safety record with a missing or invalid stock code (%d fields)", tr, len(values))
 		}
 		out = append(out, kisFrame{trCd: tr, header: map[string]any{"tr_cd": tr}, body: body})
 	}
