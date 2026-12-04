@@ -300,6 +300,14 @@ impl<'de> Deserialize<'de> for WatchBotViGuard {
         }
 
         let saved = Saved::deserialize(deserializer)?;
+        // Saved files always carry both keys with the same value, so a
+        // difference is an edit by a rolled-back previous version, which only
+        // writes the legacy key: follow it and tell the user via the marker.
+        if let (Some(new), Some(legacy)) = (saved.block_buy_on_vi, saved.block_buy_on_market_halt) {
+            if new != legacy {
+                return Ok(Self { block_buy_on_vi: legacy, vi_block_migrated_from_market_halt: true });
+            }
+        }
         let migrated = saved.block_buy_on_vi.is_none()
             && saved.block_buy_on_market_halt == Some(true);
         Ok(Self {
@@ -2154,8 +2162,10 @@ mod tests {
             (json!({}), false, false),
             (json!({"block_buy_on_market_halt":false}), false, false),
             (json!({"block_buy_on_market_halt":true}), true, true),
-            (json!({"block_buy_on_vi":false,"block_buy_on_market_halt":true}), false, false),
-            (json!({"block_buy_on_vi":true,"block_buy_on_market_halt":false}), true, false),
+            // Saved keys differ: a rolled-back previous version edited the legacy key.
+            (json!({"block_buy_on_vi":false,"block_buy_on_market_halt":true}), true, true),
+            (json!({"block_buy_on_vi":true,"block_buy_on_market_halt":false}), false, true),
+            (json!({"block_buy_on_vi":true,"block_buy_on_market_halt":true}), true, false),
         ] {
             let mut input = json!({"id":"legacy","name":"Legacy","strategy_name":"fixture"});
             input.as_object_mut().unwrap().extend(options.as_object().unwrap().clone());

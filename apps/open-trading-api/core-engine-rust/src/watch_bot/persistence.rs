@@ -2492,6 +2492,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn previous_version_edit_during_rollback_is_followed_when_new_version_returns() {
+        // (saved by this version, legacy key after previous-version edit)
+        for (saved_on, edited_to) in [(true, true), (false, true), (true, false)] {
+            let mut workspace = empty_workspace("operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
+            workspace.jobs.push(serde_json::from_value(serde_json::json!({
+                "config": {"id": "j", "name": "j", "strategy_name": "fixture",
+                    "block_buy_on_vi": saved_on},
+            })).unwrap());
+            let mut raw = workspace_persistence_value(&workspace).unwrap();
+            // The previous version's incremental save sets only its own key.
+            raw["jobs"][0]["config"]["block_buy_on_market_halt"] = Value::Bool(edited_to);
+            let reloaded: WatchBotWorkspaceFile = serde_json::from_value(raw).unwrap();
+            let guard = &reloaded.jobs[0].config.vi_guard;
+            assert_eq!(guard.block_buy_on_vi, edited_to, "{saved_on}->{edited_to}");
+            assert_eq!(guard.vi_block_migrated_from_market_halt, saved_on != edited_to);
+        }
+    }
+
     fn isolated_path(label: &str) -> crate::test_temp::TestTempDir {
         crate::test_temp::TestTempDir::new(&format!("mytradingdesk-{label}"))
     }
