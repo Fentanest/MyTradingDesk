@@ -233,7 +233,7 @@ export const test = base.extend<{ n13Network: NetworkCounters }>({
           && typeof body.generation === "number" && Number.isInteger(body.generation) && body.generation > 0
           && (chartCacheViewResponseField !== "attached" || Array.isArray(body.keys));
         return route.fulfill(valid
-          ? json({ [chartCacheViewResponseField]: true })
+          ? json({ [chartCacheViewResponseField]: true, ...(chartCacheViewResponseField === "renewed" ? { expired: false } : {}) })
           : json({ error: "invalid_chart_cache_view" }, 400));
       }
       if (pathname === "/api/workspace/backtester/stocks" && request.method() === "GET") {

@@ -459,12 +459,10 @@ func pruneMinuteRegistry(now int64) {
 		}
 	}
 	for k, e := range minuteRegistry.entries {
-		if e.wire.Deadline <= now {
-			e.cancel()
-			// Ordinary request IDs remain reserved for one more server limit.
-			if e.wire.Deadline+minuteLimit.Milliseconds() <= now {
-				delete(minuteRegistry.entries, k)
-			}
+		// The context owns expiry. Cancelling here could replace DeadlineExceeded
+		// with Canceled before its timer runs. Keep IDs reserved one more limit.
+		if e.wire.Deadline+minuteLimit.Milliseconds() <= now {
+			delete(minuteRegistry.entries, k)
 		}
 	}
 }

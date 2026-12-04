@@ -248,6 +248,113 @@ func TestMinuteCancelHTTPStatus(t *testing.T) {
 	}
 }
 
+func TestMinuteSharedCancelAndDeadlineHTTPStatus(t *testing.T) {
+	previousTTL := chartMinuteCacheTTL
+	chartMinuteCacheTTL = 20 * time.Second
+	defer func() { chartMinuteCacheTTL = previousTTL }()
+
+	for _, scenario := range []string{"cancel", "deadline"} {
+		t.Run(scenario, func(t *testing.T) {
+			app, sessions, now := webSessionFixture(t)
+			*now = time.Now().UTC()
+			if scenario == "deadline" {
+				// Use the real server timer and shorten its remaining time with
+				// the fixture clock. The wire still has the production limit.
+				*now = now.Add(-minuteLimit + 3*time.Second)
+			}
+			cookie := webLogin(t, app, "")
+			entered := make(chan chartSeriesRequest, 1)
+			release := make(chan struct{})
+			var reads atomic.Int32
+			var releaseOnce sync.Once
+			unblock := func() { releaseOnce.Do(func() { close(release) }) }
+			core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/history-cache/cancel" {
+					fmt.Fprint(w, `{"cancelled":true}`)
+					return
+				}
+				var in chartSeriesRequest
+				if r.URL.Path != "/api/history-cache" || json.NewDecoder(r.Body).Decode(&in) != nil || in.Control == nil {
+					t.Error("unexpected Core chart request")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if reads.Add(1) == 1 {
+					entered <- in
+				}
+				select {
+				case <-r.Context().Done():
+				case <-release:
+					json.NewEncoder(w).Encode(chartCacheResponse{
+						Key: in.Key, AsOf: in.AsOf, Source: "KIS", Health: "healthy", Verified: true, Bars: []chartCacheBar{},
+					})
+				}
+			}))
+			defer core.Close()
+			defer unblock()
+			d := p3cPinnedDeps(core.URL)
+			d.WebSessions = sessions
+			RegisterMarketRedis(app.Group("/api/markets/realtime"), d)
+			const path = "/api/markets/realtime/minute-candles/"
+			type result struct {
+				status int
+				err    error
+			}
+			get := func(id string) <-chan result {
+				done := make(chan result, 1)
+				go func() {
+					resp, err := app.Test(webRequest("GET", path+"005930?request_id="+id, "", cookie), -1)
+					if err != nil {
+						done <- result{err: err}
+						return
+					}
+					resp.Body.Close()
+					done <- result{status: resp.StatusCode}
+				}()
+				return done
+			}
+			wantStatus := func(done <-chan result, want int) {
+				t.Helper()
+				select {
+				case got := <-done:
+					if got.err != nil || got.status != want {
+						t.Errorf("GET status=%d want=%d err=%v", got.status, want, got.err)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("GET did not finish")
+				}
+			}
+
+			idA, idB := minuteID(), minuteID()
+			first := get(idA)
+			var in chartSeriesRequest
+			select {
+			case in = <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("GET did not reach Core")
+			}
+			second := get(idB)
+			n7WaitUsers(t, chartSeriesCacheKey(d, in, mustChartAsOf(in.AsOf)), 2)
+			if in.Control.RequestID == idA || in.Control.RequestID == idB {
+				t.Fatal("Core did not receive an independent shared producer wire")
+			}
+			if scenario == "cancel" {
+				raw, _ := json.Marshal(minuteInput{RequestID: idA})
+				webDo(t, app, webRequest("POST", path+"cancel", string(raw), cookie), 200)
+				wantStatus(first, httpStatusClientClosedRequest)
+				unblock()
+				wantStatus(second, http.StatusOK)
+			} else {
+				wantStatus(first, http.StatusBadGateway)
+				wantStatus(second, http.StatusBadGateway)
+			}
+			if got := reads.Load(); got != 1 {
+				t.Errorf("Core reads=%d want=1", got)
+			}
+		})
+	}
+}
+
 // The two mock physical pages mirror W1's LS/KIS split. Core owns the
 // idempotent revision snapshot; this test exercises the real authenticated GW
 // ingress, response decoder, consumer detach and internal KIS send barrier.

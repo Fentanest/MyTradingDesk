@@ -92,12 +92,19 @@ func chartSeriesReusable(entry chartMinuteCacheEntry, now time.Time) bool {
 	return true
 }
 
+func chartContextFailure(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "시세 조회 기한 만료"
+	}
+	return "조회 취소"
+}
+
 func serveChartSeriesCached(ctx context.Context, d *Deps, in chartSeriesRequest, now time.Time) (chartCacheResponse, string) {
 	if option, ok := ctx.Value(minuteAcquisitionContextKey{}).(*minuteAcquisitionRequest); ok && d != nil {
 		return serveMinuteAcquisition(ctx, d, in, now, option)
 	}
-	if ctx.Err() != nil {
-		return chartCacheResponse{}, "조회 취소"
+	if err := ctx.Err(); err != nil {
+		return chartCacheResponse{}, chartContextFailure(err)
 	}
 	if d == nil || !strings.HasSuffix(in.Key.Timeframe, "m") || chartMinuteCacheTTL <= 0 {
 		return serveChartSeries(ctx, d, in, now)
@@ -121,7 +128,7 @@ func serveChartSeriesCached(ctx context.Context, d *Deps, in chartSeriesRequest,
 			select {
 			case <-done:
 			case <-ctx.Done():
-				return chartCacheResponse{}, "조회 취소"
+				return chartCacheResponse{}, chartContextFailure(ctx.Err())
 			}
 			chartMinuteCache.Lock()
 			continue
@@ -151,10 +158,10 @@ func serveChartSeriesCached(ctx context.Context, d *Deps, in chartSeriesRequest,
 		defer waiter.leave()
 		select {
 		case <-ctx.Done():
-			return chartCacheResponse{}, "조회 취소"
+			return chartCacheResponse{}, chartContextFailure(ctx.Err())
 		case <-flight.done:
-			if ctx.Err() != nil {
-				return chartCacheResponse{}, "조회 취소"
+			if err := ctx.Err(); err != nil {
+				return chartCacheResponse{}, chartContextFailure(err)
 			}
 			return copyChartResult(flight.out), flight.failure
 		}
@@ -215,8 +222,8 @@ func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now t
 	req.Header.Set("Content-Type", "application/json")
 	body, status, err := readChartResponse(req, chartCoreTimeout)
 	if err != nil {
-		if errors.Is(ctx.Err(), context.Canceled) && errors.Is(err, context.Canceled) && (status == 0 || status == http.StatusOK) {
-			return out, "조회 취소"
+		if end := ctx.Err(); end != nil && errors.Is(err, end) && (status == 0 || status == http.StatusOK) {
+			return out, chartContextFailure(end)
 		}
 		return out, "시세 조회 실패"
 	}
