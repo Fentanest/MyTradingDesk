@@ -446,6 +446,30 @@ fn n15_b1_shared_wire_and_conflicting_holiday_evidence() {
 }
 
 #[test]
+fn published_us_session_gap_uses_only_confirmed_windows() {
+    let Ok(root) = std::env::var("L7_D_WTS_EXPORT") else {
+        return;
+    };
+    let raw = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../contracts/fixtures/market-calendar/session-gap-test.json"
+    ));
+    let cases: Vec<serde_json::Value> = serde_json::from_str(raw).unwrap();
+    for case in &cases {
+        let instant = case["instant"].as_str().unwrap();
+        let phase = case["phase"].as_str().unwrap();
+        let (state, session) = match phase {
+            "unknown" | "closed" => (phase, None),
+            session => ("open", Some(session)),
+        };
+        let answer = evaluate(&root, "NAS", epoch(instant), || {});
+        assert_eq!(answer.state, state, "{instant}: {answer:?}");
+        assert_eq!(answer.active_session.as_deref(), session, "{instant}");
+    }
+    println!("{} Rust session phase checks passed", cases.len());
+}
+
+#[test]
 fn p2b_gateway_early_close_does_not_restore_other_sessions() {
     let t = Temp::new();
     fs::copy(

@@ -235,11 +235,16 @@ fn evaluate(root: &str, exchange: &str, at: i64, after_decision: impl FnOnce()) 
         let active = applied
             .iter()
             .find(|w| w.start <= instant.timestamp() && at < w.end);
-        if active.is_none()
-            && live_snapshot::unverified_us_session(&entry, crate::us_session::at(at).code)
-        {
-            answer.reason = "boundary_history_unverified".into();
-            return Ok(());
+        if active.is_none() {
+            let mut code = crate::us_session::at(at).code;
+            // An ended regular window leaves after-session authority to its own evidence.
+            if code == "regular" && applied.iter().any(|w| w.code == "regular" && w.end <= at) {
+                code = "after";
+            }
+            if live_snapshot::unverified_us_session(&entry, code) {
+                answer.reason = "boundary_history_unverified".into();
+                return Ok(());
+            }
         }
         answer.state = if entry.state.is_open() && active.is_some() {
             "open"

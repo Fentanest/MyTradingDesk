@@ -211,3 +211,190 @@ func TestMcalProducerReceiveSchedule(t *testing.T) {
 		}
 	}
 }
+
+func TestMcalHistoricalProjection(t *testing.T) {
+	t.Run("normal", func(t *testing.T) {
+		testMcalHistoricalProjection(t, false)
+	})
+	t.Run("notes_null", func(t *testing.T) {
+		testMcalHistoricalProjection(t, true)
+	})
+}
+
+func testMcalHistoricalProjection(t *testing.T, notesNull bool) {
+	t.Helper()
+	contractDir, err := filepath.Abs(slotContractDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(contractDir, "fixtures/market-calendar/projection-history-test.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Now   time.Time
+		Files map[string]string
+		Cases []struct {
+			Market, Venue, Date, State string
+			Windows                    []boundaryWindow
+			SourceGrades               map[string]string `json:"source_grades"`
+			RegularBreak               string            `json:"regular_break"`
+		}
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if path := os.Getenv("L7_D_WTS_EXPORT"); path != "" {
+		root = path
+		if notesNull {
+			root = filepath.Join(path, "notes-null")
+		}
+	}
+	contracts := t.TempDir()
+	for _, name := range []string{"candle-slot-contract.json", "domestic-session-contract.json", "us-session-contract.json", "calendar-projection-contract.json"} {
+		if err := os.Symlink(filepath.Join(contractDir, name), filepath.Join(contracts, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("CANDLE_SLOT_CONTRACT_DIR", contracts)
+	s := NewWTSCalendar(root)
+	if _, err := s.MarketLiveEntry("kr", "krx", "19851226"); err == nil {
+		t.Fatal("missing calendar acquired authority")
+	}
+	var manifest mcalManifest
+	if err := json.Unmarshal([]byte(fixture.Files["manifest.json"]), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{}
+	for name, file := range fixture.Files {
+		files[name] = []byte(file)
+	}
+	if notesNull {
+		const name = "calendar-1985.json"
+		original := []byte(`"date":"19851226","notes":["historical_library_seed","regular_break=12:00:00/13:30:00"]`)
+		if bytes.Count(files[name], original) != 1 {
+			t.Fatal("expected one 19851226 notes field")
+		}
+		oldHash := calendarHash(files[name])
+		files[name] = bytes.Replace(files[name], original, []byte(`"date":"19851226","notes":null`), 1)
+		files["manifest.json"] = bytes.Replace(files["manifest.json"], []byte(oldHash), []byte(calendarHash(files[name])), 1)
+	}
+	pointer := mcalPointer{ManifestSHA256: calendarHash(files["manifest.json"]), GenerationID: manifest.GenerationID, ReceivedAt: fixture.Now.Format(time.RFC3339)}
+	importDir := filepath.Join(root, "shared/market-calendar-import")
+	if err := newMcalImporter(importDir).storeBundle(pointer, files); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeCalendarAtomic(filepath.Join(importDir, "freshness.json"), mcalAdvanceFreshness(mcalFreshness{}, manifest, true, fixture.Now)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.publish(fixture.Now); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range fixture.Cases {
+		e, err := s.MarketLiveEntry(tc.Market, tc.Venue, tc.Date)
+		if notesNull && tc.Date == "19851226" {
+			reader, snapshotErr := s.sessionSnapshot()
+			if snapshotErr != nil {
+				t.Fatal(snapshotErr)
+			}
+			got, exists := reader.(wtsCalendarSnapshot)[[3]string{"kr", "krx", tc.Date}]
+			if !exists || got.State != calendarUnverified || mcalAdmitted(got) || err == nil {
+				t.Fatalf("%s: expected quarantined row, got state %s, admitted %t (%v)", tc.Date, got.State, mcalAdmitted(got), err)
+			}
+			continue
+		}
+		if tc.State == calendarUnverified {
+			if err == nil && e.State != calendarUnverified {
+				t.Fatalf("%s: unverified row acquired authority: %+v", tc.Date, e)
+			}
+			continue
+		}
+		if err != nil || e.State != tc.State || !mcalAdmitted(e) {
+			t.Fatalf("%s: %+v %v", tc.Date, e, err)
+		}
+		var ws []boundaryWindow
+		if e.BoundaryOverrides != nil {
+			ws = e.BoundaryOverrides.Windows
+		}
+		if !sameWindows(ws, tc.Windows) || !oe(e.Proof.Import.SourceGrades, tc.SourceGrades) || e.Proof.Import.RegularBreak != tc.RegularBreak {
+			t.Fatalf("%s: windows=%+v proof=%+v", tc.Date, ws, e.Proof.Import)
+		}
+	}
+	t.Logf("%d historical projection cases passed", len(fixture.Cases))
+	if notesNull {
+		return
+	}
+	t.Run("US_session_phases", func(t *testing.T) {
+		if dir := os.Getenv("L7_D_WTS_FEED_CONTRACT_DIR"); dir != "" {
+			t.Setenv("CANDLE_SLOT_CONTRACT_DIR", dir)
+		}
+		reader := NewWTSCalendar(root)
+		raw, err := os.ReadFile(filepath.Join(contractDir, "fixtures/market-calendar/session-gap-test.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cases []struct{ Instant, State, Phase string }
+		if err := json.Unmarshal(raw, &cases); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range cases {
+			instant, err := time.Parse(time.RFC3339, tc.Instant)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.State == "KnownOpen" {
+				e, err := reader.MarketLiveEntry("us", "regular", instant.Format("20060102"))
+				if err != nil || e.State != calendarConfirmedOpen {
+					t.Fatalf("%s: %s %v", tc.Instant, e.State, err)
+				}
+			}
+			venue := ProjectMarketSession(reader, "us", instant).Venues["regular"]
+			if venue.State != tc.State || venue.Phase != tc.Phase {
+				t.Fatalf("%s: %+v", tc.Instant, venue)
+			}
+		}
+		t.Logf("%d US phase checks passed with contracts from %s", len(cases), slotContractDir())
+	})
+
+	// Publish the same source with an installed archive. Frozen coordinates keep
+	// their original proofs, while out-of-archive historical coordinates replay.
+	path := filepath.Join(contracts, wtsFrozenFile)
+	if err := os.Symlink(filepath.Join(contractDir, wtsFrozenFile), path); err != nil {
+		t.Fatal(err)
+	}
+	installed := NewWTSCalendar(t.TempDir())
+	if err := os.MkdirAll(filepath.Join(installed.root, "shared"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(importDir, filepath.Join(installed.root, "shared/market-calendar-import")); err != nil {
+		t.Fatal(err)
+	}
+	if err := installed.publish(fixture.Now); err != nil {
+		t.Fatal(err)
+	}
+	historical, err := installed.MarketLiveEntry("kr", "krx", "19851226")
+	if err != nil || !mcalAdmitted(historical) {
+		t.Fatalf("historical replay with archive: %v", err)
+	}
+	c, err := loadSlotContract()
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive, _, err := loadWTSFrozen(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := [3]string{"kr", "krx", "20251224"}
+	want, ok := wtsFrozenRows(archive)[key]
+	frozen, err := installed.MarketLiveEntry(key[0], key[1], key[2])
+	if err != nil || !ok || !oe(frozen, want.Entry) {
+		t.Fatalf("frozen coordinate overwritten: %+v %v", frozen, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := installed.publish(fixture.Now); err == nil {
+		t.Fatal("missing previously pinned archive permitted publication")
+	}
+}

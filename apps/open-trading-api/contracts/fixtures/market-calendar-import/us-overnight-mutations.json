@@ -1,5 +1,35 @@
 [
   {
+    "name": "notes_null",
+    "field": "notes",
+    "value": "null"
+  },
+  {
+    "name": "notes_nonarray",
+    "field": "notes",
+    "value": "\"not an array\""
+  },
+  {
+    "name": "notes_nonstring_element",
+    "field": "notes",
+    "value": "[\"valid note\",null]"
+  },
+  {
+    "name": "notes_omitted",
+    "field": "notes",
+    "confirmed": true
+  },
+  {
+    "name": "sources_null",
+    "field": "sources",
+    "value": "null"
+  },
+  {
+    "name": "sources_omitted",
+    "field": "sources",
+    "confirmed": true
+  },
+  {
     "name": "missing_end",
     "original": "\"end\": \"03:55:00\",",
     "replacement": ""
@@ -13,6 +43,21 @@
     "name": "invalid_start",
     "original": "\"start\": \"21:00:00\",",
     "replacement": "\"start\": \"25:00:00\","
+  },
+  {
+    "name": "empty_overnight",
+    "original": "\"end\": \"03:55:00\",",
+    "replacement": "\"end\": \"21:00:00\","
+  },
+  {
+    "name": "midnight_end_marker_as_start",
+    "original": "\"start\": \"21:00:00\",",
+    "replacement": "\"start\": \"24:00:00\","
+  },
+  {
+    "name": "duplicate_regular_with_empty_start",
+    "original": "\"date\": \"20261207\",\n    \"venue\": \"nasdaq\",\n    \"status\": \"open\",\n    \"sessions\": [",
+    "replacement": "\"date\": \"20261207\",\n    \"venue\": \"nasdaq\",\n    \"status\": \"open\",\n    \"sessions\": [\n      {\"code\": \"regular\", \"start\": \"\", \"end\": \"16:00:00\", \"tz\": \"America/New_York\"},"
   },
   {
     "name": "invalid_zone",

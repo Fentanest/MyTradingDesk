@@ -39,7 +39,7 @@ ENV TZ=Asia/Seoul
 WORKDIR /app
 
 COPY --from=builder /usr/src/app/target/release/core-engine-rust .
-COPY contracts/candle-slot-contract.json contracts/domestic-session-contract.json contracts/us-session-contract.json /app/contracts/
+COPY contracts/candle-slot-contract.json contracts/domestic-session-contract.json contracts/us-session-contract.json contracts/calendar-projection-contract.json /app/contracts/
 COPY contracts/kis-us-reservation-contract.json /app/contracts/
 COPY contracts/temporary-order-policy.json /app/contracts/temporary-order-policy.json
 COPY contracts/wts-calendar-history-frozen-20261019.json /app/contracts/

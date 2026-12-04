@@ -10,11 +10,13 @@ import (
 )
 
 type mcalEvidence struct {
-	GenerationID     string `json:"generation_id"`
-	ManifestSHA256   string `json:"manifest_sha256"`
-	FileSHA256       string `json:"file_sha256"`
-	ConverterVersion string `json:"converter_version"`
-	ReceivedAt       string `json:"received_at"`
+	GenerationID     string            `json:"generation_id"`
+	ManifestSHA256   string            `json:"manifest_sha256"`
+	FileSHA256       string            `json:"file_sha256"`
+	ConverterVersion string            `json:"converter_version"`
+	ReceivedAt       string            `json:"received_at"`
+	SourceGrades     map[string]string `json:"source_grades,omitempty"`
+	RegularBreak     string            `json:"regular_break,omitempty"`
 	admitted         bool
 	checkedAt        string
 }
@@ -112,6 +114,7 @@ func mcalLoadReplay(root string, c slotContract, p *mcalEvidence, published, now
 		}
 		b.Years[f.Year] = rows
 	}
+	mcalTrack(files, filepath.Join(slotContractDir(), "calendar-projection-contract.json"))
 	declaration, err := loadMcalDeclaration(c)
 	if err != nil {
 		return result, err

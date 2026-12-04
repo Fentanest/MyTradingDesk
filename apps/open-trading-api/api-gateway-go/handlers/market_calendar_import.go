@@ -36,6 +36,7 @@ type mcalManifest struct {
 	Scopes []mcalScope `json:"scopes"`
 }
 type mcalScope struct {
+	Basis              string  `json:"basis,omitempty"`
 	Venue              string  `json:"venue"`
 	Year               int     `json:"year"`
 	Included           bool    `json:"included"`
@@ -62,6 +63,7 @@ type mcalRow struct {
 	Venue    string        `json:"venue"`
 	Status   string        `json:"status"`
 	Sessions []mcalSession `json:"sessions"`
+	Notes    []string      `json:"notes,omitempty"`
 	Special  *string       `json:"special"`
 	Reason   *string       `json:"reason"`
 	hash     string        // 원본 행 바이트의 sha256
@@ -376,6 +378,21 @@ func mcalDecodeRow(raw []byte, row *mcalRow) error {
 	for _, session := range sessions {
 		if _, err := mcalObject(session, []string{"code", "start", "end", "tz"}, nil); err != nil {
 			return err
+		}
+	}
+	if sources := fields["sources"]; sources != nil && sources[0] != '[' {
+		return fmt.Errorf("mcal sources must be an array")
+	}
+	if rawNotes := fields["notes"]; rawNotes != nil {
+		var notes []*string
+		if err := json.Unmarshal(rawNotes, &notes); err != nil {
+			return err
+		}
+		if notes == nil {
+			return fmt.Errorf("mcal notes must be an array")
+		}
+		if slices.Contains(notes, nil) {
+			return fmt.Errorf("mcal note must be a string")
 		}
 	}
 	return json.Unmarshal(raw, row)

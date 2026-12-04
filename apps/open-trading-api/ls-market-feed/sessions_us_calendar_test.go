@@ -206,6 +206,39 @@ func TestMcalP3ProducerFeed(t *testing.T) {
 	t.Logf("P3 feed generation=%s", pointer.GenerationID)
 }
 
+// Exercise the feed label path with the same published calendar as the gateway.
+func TestMcalUSSessionGapFeed(t *testing.T) {
+	root := os.Getenv("L7_D_WTS_EXPORT")
+	if root == "" {
+		t.Skip("requires the gateway historical projection export")
+	}
+	if dir := os.Getenv("L7_D_WTS_FEED_CONTRACT_DIR"); dir != "" {
+		t.Setenv("CANDLE_SLOT_CONTRACT_DIR", dir)
+	}
+	raw, err := os.ReadFile("../contracts/fixtures/market-calendar/session-gap-test.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct{ Instant, Phase string }
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	original := usCalendar
+	t.Cleanup(func() { usCalendar = original })
+	usCalendar = handlers.NewWTSCalendar(root)
+	for _, tc := range cases {
+		at, err := time.Parse(time.RFC3339, tc.Instant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, ok := usSessionFromLocal(at.Format("20060102"), at.Format("150405"))
+		if !ok || got.Code != tc.Phase {
+			t.Fatalf("%s: got %+v, want %s", tc.Instant, got, tc.Phase)
+		}
+	}
+	t.Logf("%d feed phase checks passed", len(cases))
+}
+
 // F2 consumes the producer's retained proof through the same Go reader as gateway.
 func TestCalendarPastRetainedImport(t *testing.T) {
 	root := os.Getenv("CALIMP_F2_EXPORT")

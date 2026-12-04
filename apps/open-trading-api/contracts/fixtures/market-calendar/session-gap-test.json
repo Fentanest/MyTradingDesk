@@ -1,0 +1,19 @@
+[
+  {"instant": "2011-01-03T10:00:00-05:00", "state": "KnownOpen", "phase": "regular"},
+  {"instant": "2011-01-03T15:59:59-05:00", "state": "KnownOpen", "phase": "regular"},
+  {"instant": "2011-01-03T16:00:00-05:00", "state": "KnownOpen", "phase": "after"},
+  {"instant": "2012-10-29T15:00:00-04:00", "state": "KnownClosed", "phase": "closed"},
+  {"instant": "2026-11-25T03:00:00-05:00", "state": "Unknown", "phase": "unknown"},
+  {"instant": "2026-11-25T07:00:00-05:00", "state": "Unknown", "phase": "unknown"},
+  {"instant": "2026-11-25T10:00:00-05:00", "state": "KnownOpen", "phase": "regular"},
+  {"instant": "2026-11-25T13:59:59-05:00", "state": "KnownOpen", "phase": "regular"},
+  {"instant": "2026-11-25T14:00:00-05:00", "state": "Unknown", "phase": "unknown"},
+  {"instant": "2026-11-25T15:00:00-05:00", "state": "Unknown", "phase": "unknown"},
+  {"instant": "2026-11-25T15:59:59-05:00", "state": "Unknown", "phase": "unknown"},
+  {"instant": "2026-11-25T16:00:00-05:00", "state": "Unknown", "phase": "unknown"},
+  {"instant": "2026-11-25T17:00:00-05:00", "state": "Unknown", "phase": "unknown"},
+  {"instant": "2026-11-27T12:59:59-05:00", "state": "KnownOpen", "phase": "regular"},
+  {"instant": "2026-11-27T13:00:00-05:00", "state": "KnownOpen", "phase": "after"},
+  {"instant": "2026-11-27T15:00:00-05:00", "state": "KnownOpen", "phase": "after"},
+  {"instant": "2026-11-27T17:00:00-05:00", "state": "KnownOpen", "phase": "closed"}
+]

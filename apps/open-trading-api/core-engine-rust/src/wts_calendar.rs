@@ -310,7 +310,9 @@ fn load_at(root: &str, now: chrono::DateTime<chrono::Utc>) -> Result<Arc<LiveSna
             || doc.entries.iter().any(|r| {
                 !import::tagged(&r.entry)
                     && crate::wts_official_native::tagged(&r.entry)
-                    && !(frozen.is_some() && r.entry.date.as_str() <= "20251231")
+                    && frozen
+                        .as_ref()
+                        .is_none_or(|history| !matches!(history.validate(r), Ok(true)))
             }))
     {
         bail!("official generation required");
@@ -335,12 +337,21 @@ fn load_at(root: &str, now: chrono::DateTime<chrono::Utc>) -> Result<Arc<LiveSna
             .insert(history.path.clone(), Some(history.state.clone()));
     }
     for mut row in doc.entries {
-        let frozen_row = frozen.is_some() && row.entry.date.as_str() <= "20251231";
+        let frozen_row = match &frozen {
+            Some(history) => history.validate(&row)?,
+            None => false,
+        };
         if frozen_row {
-            frozen.as_ref().unwrap().validate(&row)?;
             if let Some(p) = row.entry.proof.official.as_mut() {
                 p.verified = true;
             }
+        }
+        if !frozen_row
+            && frozen.is_some()
+            && row.entry.date.as_str() <= "20251231"
+            && !import::tagged(&row.entry)
+        {
+            bail!("wts_frozen_row_missing");
         }
         if import::tagged(&row.entry) {
             if !matches!(
