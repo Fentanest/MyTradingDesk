@@ -278,15 +278,32 @@ func TestMcalUSMalformedOvernightQuarantinesOneDate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ name, old, new string }{
-		{"missing_end", `"end": "03:55:00",`, ""},
-		{"invalid_end_type", `"end": "03:55:00",`, `"end": 355,`},
-		{"invalid_start", `"start": "21:00:00",`, `"start": "25:00:00",`},
-		{"invalid_zone", "\"end\": \"03:55:00\",\n        \"tz\": \"America/New_York\"", "\"end\": \"03:55:00\",\n        \"tz\": \"UTC\""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			damaged := bytes.Replace(raw, []byte(tc.old), []byte(tc.new), 1)
-			if bytes.Equal(raw, damaged) {
+	fixture, err := os.ReadFile(filepath.Join(slotContractDir(), "fixtures/market-calendar-import/us-overnight-mutations.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type mutation struct {
+		Name, Original, Replacement string
+	}
+	mutations := []mutation{{Name: "normal"}}
+	var damagedCases []mutation
+	if err := json.Unmarshal(fixture, &damagedCases); err != nil {
+		t.Fatal(err)
+	}
+	mutations = append(mutations, damagedCases...)
+	for _, tc := range mutations {
+		t.Run(tc.Name, func(t *testing.T) {
+			damaged := raw
+			if tc.Original != "" {
+				damaged = bytes.Replace(raw, []byte(tc.Original), []byte(tc.Replacement), 1)
+			} else if path := os.Getenv("CALIMP_R3_YEAR_FILE"); path != "" {
+				fullYear, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				damaged = fullYear
+			}
+			if tc.Original != "" && bytes.Equal(raw, damaged) {
 				t.Fatal("fixture mutation did not apply")
 			}
 			now := mcalPastAt("2026-12-04T09:01:00Z")
@@ -308,11 +325,27 @@ func TestMcalUSMalformedOvernightQuarantinesOneDate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for date, want := range map[string]string{"20261204": calendarConfirmedOpen, "20261207": calendarUnverified} {
+			target := calendarConfirmedOpen
+			if tc.Original != "" {
+				target = calendarUnverified
+			}
+			wantStates := map[string]string{
+				"20261204": calendarConfirmedOpen, "20261207": target,
+				"20261224": calendarConfirmedOpen, "20261225": calendarConfirmedClosed,
+			}
+			for date, want := range wantStates {
 				out := replay.published[[3]string{"us", "regular", date}]
 				entry := mcalReplayRow(out.Row, replay).Entry
-				if entry.State != want || mcalAdmitted(entry) != (want == calendarConfirmedOpen) {
+				if entry.State != want || mcalAdmitted(entry) != (want != calendarUnverified) {
 					t.Fatalf("%s got %+v (%s), want %s", date, entry, out.Reason, want)
+				}
+				if date == "20261224" {
+					windows := []boundaryWindow{
+						{"premarket", "04:00:00", "09:30:00"}, {"regular", "09:30:00", "13:00:00"}, {"after", "13:00:00", "17:00:00"},
+					}
+					if out.Row.Status != "early_close" || entry.BoundaryOverrides == nil || !sameWindows(entry.BoundaryOverrides.Windows, windows) {
+						t.Fatalf("%s did not retain the early-close windows: %+v", date, out)
+					}
 				}
 			}
 		})

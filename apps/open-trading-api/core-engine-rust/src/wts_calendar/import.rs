@@ -65,43 +65,92 @@ fn valid_hash(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Session {
     code: String,
     start: String,
     end: String,
     tz: String,
 }
+
+fn session_objects<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<Session>, D::Error> {
+    use serde::de::Error;
+    Vec::<Box<RawValue>>::deserialize(deserializer)?
+        .into_iter()
+        .map(|raw| {
+            // Serde's struct deserializer also accepts positional arrays.
+            if !raw.get().starts_with('{') {
+                return Err(D::Error::custom("mcal expected session object"));
+            }
+            serde_json::from_str(raw.get()).map_err(D::Error::custom)
+        })
+        .collect()
+}
+
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Row {
     date: String,
     venue: String,
     status: String,
+    #[serde(deserialize_with = "session_objects")]
     sessions: Vec<Session>,
+    #[serde(rename = "special")]
+    _special: Option<String>,
+    #[serde(rename = "reason")]
+    _reason: Option<String>,
+    #[serde(rename = "sources")]
+    _sources: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "notes")]
+    _notes: Option<serde::de::IgnoredAny>,
 }
 impl Row {
     fn parse(raw: &str) -> Result<Self> {
+        if !raw.starts_with('{') {
+            bail!("mcal expected row object")
+        }
         match serde_json::from_str(raw) {
             Ok(row) => Ok(row),
             Err(err) => {
                 // Keep the damaged row's coordinate and raw proof so only that day fails.
-                #[derive(Deserialize)]
-                struct Coordinate {
-                    date: String,
-                    venue: String,
-                }
-                let key: Coordinate = serde_json::from_str(raw)?;
-                if key.date.is_empty() || key.venue.is_empty() {
+                let fields: Value = serde_json::from_str(raw)?;
+                let (Some(date), Some(venue)) =
+                    (coordinate(&fields, "date"), coordinate(&fields, "venue"))
+                else {
                     return Err(err.into());
-                }
+                };
                 Ok(Self {
-                    date: key.date,
-                    venue: key.venue,
+                    date: date.into(),
+                    venue: venue.into(),
                     status: "unknown".into(),
                     sessions: Vec::new(),
+                    _special: None,
+                    _reason: None,
+                    _sources: None,
+                    _notes: None,
                 })
             }
         }
     }
+}
+
+// Coordinate recovery is only used to quarantine rows that failed strict decoding.
+fn coordinate<'a>(fields: &'a Value, name: &str) -> Option<&'a str> {
+    let fields = fields.as_object()?;
+    let value = match fields.get(name) {
+        Some(value) => value,
+        None => {
+            let mut aliases = fields.iter().filter(|(k, _)| k.eq_ignore_ascii_case(name));
+            let (_, value) = aliases.next()?;
+            if aliases.next().is_some() {
+                return None;
+            }
+            value
+        }
+    };
+    value.as_str().filter(|value| !value.is_empty())
 }
 struct Bundle {
     manifest: Value,
@@ -622,15 +671,15 @@ mod tests {
                 let row: Value = serde_json::from_str(raw_row.get()).unwrap();
                 (
                     (
-                        text(&row, "venue").to_owned(),
-                        text(&row, "date").to_owned(),
+                        coordinate(&row, "venue").unwrap().to_owned(),
+                        coordinate(&row, "date").unwrap().to_owned(),
                     ),
                     hash(raw_row.get().as_bytes()),
                 )
             })
             .collect();
         doc.generated_at = published.clone();
-        doc.entries = ["20261204", "20261207"]
+        doc.entries = ["20261204", "20261207", "20261224", "20261225"]
             .into_iter()
             .map(|date| {
                 let mut entry = template.clone();
@@ -652,8 +701,43 @@ mod tests {
                     .to_vec();
                 proof.proof_id.clear();
                 proof.proof_id = hash(&serde_json::to_vec(proof).unwrap());
+                let status = match date {
+                    "20261224" => {
+                        let mut boundary = BoundaryOverrides {
+                            timezone: "America/New_York".into(),
+                            windows: vec![
+                                window("premarket", "04:00:00", "09:30:00"),
+                                window("regular", "09:30:00", "13:00:00"),
+                                window("after", "13:00:00", "17:00:00"),
+                            ],
+                            candle_slot_contract_sha256: doc.contract_sha256.clone(),
+                            boundary_proof_id: String::new(),
+                            suppressed_windows: Vec::new(),
+                        };
+                        let sources = proof
+                            .source_refs
+                            .iter()
+                            .cloned()
+                            .zip(proof.source_row_hashes.iter().cloned())
+                            .collect::<Vec<_>>();
+                        boundary.boundary_proof_id = calendar_contract::boundary_proof_id(
+                            &entry.market,
+                            &entry.venue,
+                            date,
+                            &boundary,
+                            &sources,
+                        );
+                        entry.boundary_overrides = Some(boundary);
+                        "early_close"
+                    }
+                    "20261225" => {
+                        entry.state = CalendarState::ConfirmedClosed;
+                        "closed"
+                    }
+                    _ => "open",
+                };
                 Day {
-                    status: "open".into(),
+                    status: status.into(),
                     entry,
                 }
             })
@@ -668,19 +752,31 @@ mod tests {
 
     #[test]
     fn us_overnight_replay_rejects_only_the_damaged_date() {
+        #[derive(Deserialize)]
+        struct Mutation {
+            name: String,
+            original: String,
+            replacement: String,
+        }
+        let mutations: Vec<Mutation> = serde_json::from_str(include_str!(
+            "../../../contracts/fixtures/market-calendar-import/us-overnight-mutations.json"
+        ))
+        .unwrap();
         let now = at("2026-12-04T09:01:00Z").unwrap();
-        for (old, new) in [
-            (r#""end": "03:55:00","#, ""),
-            (r#""end": "03:55:00","#, r#""end": 355,"#),
-            (r#""start": "21:00:00","#, r#""start": "25:00:00","#),
-            (
-                "\"end\": \"03:55:00\",\n        \"tz\": \"America/New_York\"",
-                "\"end\": \"03:55:00\",\n        \"tz\": \"UTC\"",
-            ),
-        ] {
-            let damaged = US_OVERNIGHT.replacen(old, new, 1);
-            assert_ne!(damaged, US_OVERNIGHT);
-            assert_us_overnight_rejection(&damaged, now);
+        if let Some(path) = std::env::var_os("CALIMP_R3_YEAR_FILE") {
+            let full_year = fs::read_to_string(path).unwrap();
+            assert_us_overnight_dates(
+                &full_year,
+                now,
+                CalendarState::ConfirmedOpen,
+                "normal full year",
+            );
+        }
+        assert_us_overnight_dates(US_OVERNIGHT, now, CalendarState::ConfirmedOpen, "normal");
+        for mutation in mutations {
+            let damaged = US_OVERNIGHT.replacen(&mutation.original, &mutation.replacement, 1);
+            assert_ne!(damaged, US_OVERNIGHT, "{}", mutation.name);
+            assert_us_overnight_dates(&damaged, now, CalendarState::Unverified, &mutation.name);
         }
         let mut mismatched: Value = serde_json::from_str(US_OVERNIGHT).unwrap();
         let nasdaq = mismatched
@@ -690,18 +786,48 @@ mod tests {
             .find(|row| row["venue"] == "nasdaq" && row["date"] == "20261207")
             .unwrap();
         nasdaq["sessions"][0]["end"] = Value::String("13:00:00".into());
-        assert_us_overnight_rejection(&mismatched.to_string(), now);
+        assert_us_overnight_dates(
+            &mismatched.to_string(),
+            now,
+            CalendarState::Unverified,
+            "regular mismatch",
+        );
     }
 
-    fn assert_us_overnight_rejection(raw: &str, now: DateTime<Utc>) {
+    fn assert_us_overnight_dates(
+        raw: &str,
+        now: DateTime<Utc>,
+        target: CalendarState,
+        label: &str,
+    ) {
         let temp = us_overnight_archive(raw, now);
         let snapshot = super::super::load_at(temp.path().to_str().unwrap(), now).unwrap();
-        assert!(ordinary(
-            &snapshot.entry("us", "regular", "20261204").unwrap()
-        ));
+        assert!(
+            ordinary(&snapshot.entry("us", "regular", "20261204").unwrap()),
+            "{label}"
+        );
+        let entry = snapshot.entry("us", "regular", "20261207").unwrap();
+        assert_eq!(entry.state, target, "{label}");
         assert_eq!(
-            snapshot.entry("us", "regular", "20261207").unwrap().state,
-            CalendarState::Unverified
+            ordinary(&entry),
+            target == CalendarState::ConfirmedOpen,
+            "{label}"
+        );
+        let early = snapshot.entry("us", "regular", "20261224").unwrap();
+        assert_eq!(early.state, CalendarState::ConfirmedOpen, "{label}");
+        assert_eq!(
+            early.boundary_overrides.unwrap().windows,
+            [
+                window("premarket", "04:00:00", "09:30:00"),
+                window("regular", "09:30:00", "13:00:00"),
+                window("after", "13:00:00", "17:00:00"),
+            ],
+            "{label}",
+        );
+        assert_eq!(
+            snapshot.entry("us", "regular", "20261225").unwrap().state,
+            CalendarState::ConfirmedClosed,
+            "{label}",
         );
     }
 
