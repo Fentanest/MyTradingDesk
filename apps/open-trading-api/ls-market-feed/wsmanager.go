@@ -165,6 +165,7 @@ type Shard struct {
 	tokenRejected bool
 	symbolsMu     sync.RWMutex
 	symbols       []Symbol
+	journalMarket atomic.Value          // string, refreshed with the symbol set
 	planned       []plannedRegistration // nil for the symbol-based registration path
 	plannedKeys   map[Sub]Symbol
 	plannedCodes  map[Sub]Symbol
@@ -344,6 +345,7 @@ func NewShard(id int, cfg Config, token string, symbols []Symbol, bus *RedisBus,
 		system:       system,
 		registerWake: make(chan struct{}, 1),
 	}
+	shard.journalMarket.Store(symbolSetMarket(symbols))
 	if system {
 		shard.notice = newNoticeSession(providerLS)
 	}
@@ -535,6 +537,9 @@ func (s *Shard) RemoveSymbols(symbols []Symbol) int {
 		kept = append(kept, symbol)
 	}
 	s.symbols = kept
+	if removed > 0 {
+		s.journalMarket.Store(symbolSetMarket(kept))
+	}
 	s.symbolsMu.Unlock()
 	for _, symbol := range symbols {
 		s.quotes.setLive(symbolIdentityKey(symbol), false)
@@ -708,6 +713,9 @@ func (s *Shard) AddSymbols(symbols []Symbol) int {
 		s.marketByCode[symbol.Shcode] = symbol.Market
 		added++
 	}
+	if added > 0 {
+		s.journalMarket.Store(symbolSetMarket(s.symbols))
+	}
 	s.symbolsMu.Unlock()
 	if added > 0 {
 		s.wakeRegistrations()
@@ -722,8 +730,12 @@ func (s *Shard) marketForCode(code string) string {
 }
 
 func (s *Shard) statusMarket() string {
+	return symbolSetMarket(s.symbolSnapshot())
+}
+
+func symbolSetMarket(symbols []Symbol) string {
 	domestic, overseas := false, false
-	for _, symbol := range s.symbolSnapshot() {
+	for _, symbol := range symbols {
 		if isOverseasSymbol(symbol) {
 			overseas = true
 		} else {
@@ -1062,7 +1074,7 @@ func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn, dialStarted
 			s.indexObservations.EndGeneration(s.id, generation, "authority_error", time.Now())
 		}
 		if journal != nil {
-			journal.disconnected(s, time.Now(), err, 0, subscriptionProbeWire{}, ctx.Err() != nil, "authority_error")
+			journal.disconnected(time.Now(), err, 0, subscriptionProbeWire{}, ctx.Err() != nil, "authority_error")
 		}
 		return fmt.Errorf("writer authority generation: %w", err)
 	}
@@ -1103,7 +1115,7 @@ func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn, dialStarted
 			s.connectedFor = time.Since(connectedAt)
 			closedAt = s.noticeNow()
 			if journal != nil {
-				journalAt, journalRegistered = closedAt, s.subscribed.Load()
+				journalAt, journalRegistered = closedAt, journal.registered.Load()
 				journalIntentional = ctx.Err() != nil
 				journalClass = generationEndReason(ctx, err)
 				if probe != nil {
@@ -1216,7 +1228,7 @@ func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn, dialStarted
 	}()
 	if journal != nil {
 		defer func() {
-			journal.disconnected(s, journalAt, receiveErr, journalRegistered, journalProbe, journalIntentional, journalClass)
+			journal.disconnected(journalAt, receiveErr, journalRegistered, journalProbe, journalIntentional, journalClass)
 		}()
 	}
 	for {
@@ -1282,13 +1294,13 @@ func (s *Shard) registerWithAuthority(ctx context.Context, conn *websocket.Conn,
 				if registerErr != nil {
 					failed = 1
 				}
-				journal.registration(s, sent, total, failed, false)
+				journal.registration(sent, total, failed, false)
 			}
 		}()
 	}
 	reportComplete := func() {
 		if reportPending && len(sent) == total {
-			journal.registration(s, sent, total, 0, true)
+			journal.registration(sent, total, 0, true)
 			reportPending = false
 		}
 	}
@@ -1541,11 +1553,9 @@ func (s *Shard) readLS(ctx context.Context, conn *websocket.Conn, generation uin
 		tr := toStr(msg.Header["tr_cd"])
 		if reads.journal != nil {
 			reads.journal.read(readAt, socketJournalTR(tr))
-			if rsp := strings.TrimSpace(toStr(msg.Header["rsp_cd"])); len(msg.Body) == 0 && rsp != "" && rsp != registerOK {
-				trType := toStr(msg.Header["tr_type"])
-				if trType != "2" && trType != "4" {
-					reads.journal.refused.Add(1)
-				}
+			if rsp := toStr(msg.Header["rsp_cd"]); len(msg.Body) == 0 && strings.TrimSpace(rsp) != "" {
+				trType := strings.TrimSpace(toStr(msg.Header["tr_type"]))
+				reads.journal.registrationResponse(rsp == registerOK, trType == "2" || trType == "4")
 			}
 		}
 		if err := s.handleFrame(ctx, generation, writers, tr, msg.Header, msg.Body, now); err != nil {

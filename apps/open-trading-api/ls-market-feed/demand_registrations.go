@@ -425,6 +425,7 @@ func (s *Shard) setPlannedRegistrations(plan sessionPlan) (added, removed int) {
 	}
 	removed = len(previous)
 	s.planned, s.symbols = plan.Rows, plan.Symbols
+	s.journalMarket.Store(symbolSetMarket(plan.Symbols))
 	s.plannedKeys = make(map[Sub]Symbol, len(plan.Rows))
 	s.plannedCodes = make(map[Sub]Symbol, len(plan.Rows))
 	for _, reg := range plan.Rows {

@@ -100,17 +100,20 @@ func (s *Shard) dialWSWithCloseProof(ctx context.Context) (*websocket.Conn, *han
 	if body == "" {
 		return nil, capture, err
 	}
+	reason := classifyHandshakeReject(raw)
 	return nil, capture, &handshakeRejectError{
-		cause: err,
-		text:  fmt.Sprintf("%s [handshake_reject=%s body=%q]", s.safeNoticeResponse(err.Error()), classifyHandshakeReject(raw), body),
+		cause:  err,
+		reason: reason,
+		text:   fmt.Sprintf("%s [handshake_reject=%s body=%q]", s.safeNoticeResponse(err.Error()), reason, body),
 	}
 }
 
 // handshakeRejectError prints a masked message (the library echoes server bytes
 // in its own text) while errors.Is/As still reach the original cause.
 type handshakeRejectError struct {
-	cause error
-	text  string
+	cause  error
+	reason string
+	text   string
 }
 
 func (e *handshakeRejectError) Error() string { return e.text }

@@ -76,7 +76,6 @@ type socketJournalRegistration struct {
 type socketJournal struct {
 	dir       string
 	bootID    string
-	htsID     string
 	days      int
 	maxBytes  int64
 	queue     chan socketJournalEvent
@@ -95,7 +94,7 @@ type socketJournalHealth struct {
 
 func startSocketJournal(ctx context.Context, cfg Config, bootID string, startedAt time.Time) *socketJournal {
 	j := &socketJournal{
-		dir: cfg.SocketJournalDir, bootID: bootID, htsID: cfg.KISHTSID, days: cfg.SocketJournalDays, maxBytes: cfg.SocketJournalMaxBytes,
+		dir: cfg.SocketJournalDir, bootID: bootID, days: cfg.SocketJournalDays, maxBytes: cfg.SocketJournalMaxBytes,
 		queue: make(chan socketJournalEvent, 256), done: make(chan struct{}),
 	}
 	j.emit(startedAt, socketJournalEvent{Event: "process_start", Revision: buildRevision})
@@ -271,7 +270,11 @@ func (s *Shard) journalEvent(kind string) socketJournalEvent {
 			keyID = provider + ":" + strconv.Itoa(n)
 		}
 	}
-	return socketJournalEvent{Event: kind, ShardID: &s.id, Provider: provider, Market: s.statusMarket(), KeyID: keyID}
+	market, _ := s.journalMarket.Load().(string)
+	if market == "" {
+		market = "kr"
+	}
+	return socketJournalEvent{Event: kind, ShardID: &s.id, Provider: provider, Market: market, KeyID: keyID}
 }
 
 func (s *Shard) journalConnectFailed(ctx context.Context, start time.Time, err error) {
@@ -284,7 +287,7 @@ func (s *Shard) journalConnectFailed(ctx context.Context, start time.Time, err e
 	if errors.Is(err, errLSInvalidToken) {
 		event.ErrorClass = "ls_token_rejected"
 	}
-	event.Error = s.journalText(err.Error(), "")
+	event.Error = socketJournalError(err, event.ErrorClass)
 	at := time.Now()
 	ms := at.Sub(start).Milliseconds()
 	event.ConnectMS = &ms
@@ -303,7 +306,10 @@ type socketJournalConnection struct {
 	handleMax   time.Duration
 	handleMaxAt time.Time
 	handleMaxTR string
-	refused     atomic.Int64
+	// Read responses belong to this connection even if its writer exits late.
+	registered   atomic.Int64
+	acknowledged atomic.Int64
+	refused      atomic.Int64
 }
 
 func (s *Shard) journalConnected(generation uint64, connectedAt, dialAt time.Time) *socketJournalConnection {
@@ -350,7 +356,7 @@ func socketJournalUnixMS(at time.Time) *int64 {
 	return &ms
 }
 
-func (c *socketJournalConnection) disconnected(s *Shard, at time.Time, err error, registered int64, probe subscriptionProbeWire, intentional bool, class string) {
+func (c *socketJournalConnection) disconnected(at time.Time, err error, registered int64, probe subscriptionProbeWire, intentional bool, class string) {
 	event := c.base
 	event.Event = "disconnect"
 	event.Intentional, event.ErrorClass = intentional, class
@@ -360,13 +366,13 @@ func (c *socketJournalConnection) disconnected(s *Shard, at time.Time, err error
 		FrameHandleMaxUS: c.handleMax.Microseconds(), FrameHandleMaxAt: socketJournalUnixMS(c.handleMaxAt),
 		FrameHandleMaxTR: c.handleMaxTR, Probe: probe, KISPongUnixMS: socketJournalUnixMS(c.kisPingPong),
 	}
-	if err != nil {
-		event.Error = s.journalText(err.Error(), "")
-	}
+	event.Error = socketJournalError(err, class)
 	var closeErr *websocket.CloseError
 	if errors.As(err, &closeErr) {
 		event.CloseCode = &closeErr.Code
-		event.CloseText = s.journalText(closeErr.Text, "")
+		if closeErr.Text != "" {
+			event.CloseText = "broker close reason withheld"
+		}
 	}
 	if errors.Is(err, errLSInvalidToken) {
 		event.ErrorClass = "ls_token_rejected"
@@ -378,7 +384,7 @@ func (c *socketJournalConnection) disconnected(s *Shard, at time.Time, err error
 	c.journal.emit(at, event)
 }
 
-func (c *socketJournalConnection) registration(s *Shard, sent map[Sub]struct{}, total, failed int, complete bool) {
+func (c *socketJournalConnection) registration(sent map[Sub]struct{}, total, failed int, complete bool) {
 	counts := make(map[string]int)
 	for sub := range sent {
 		counts[sub.TrCd]++
@@ -387,37 +393,91 @@ func (c *socketJournalConnection) registration(s *Shard, sent map[Sub]struct{}, 
 	event.Event = "registration_summary"
 	event.socketJournalRegistration = &socketJournalRegistration{
 		Complete: complete, Sent: len(sent), Total: total, SentByTR: counts,
-		Acknowledged: s.subscribed.Load(), Failed: failed, Refused: c.refused.Load(),
+		Acknowledged: c.acknowledged.Load(), Failed: failed, Refused: c.refused.Load(),
 	}
 	c.journal.emit(time.Now(), event)
 }
 
-func (c *socketJournalConnection) refusal(s *Shard, at time.Time, trID, msgCD, msg1, trKey string) {
+// A registration ACK confirms an addition. A successful release ACK confirms
+// a removal. LS release sends and both providers' legacy counters are separate.
+func (c *socketJournalConnection) registrationResponse(ok, release bool) {
+	switch {
+	case ok && release:
+		c.registered.Add(-1)
+	case ok:
+		c.acknowledged.Add(1)
+		c.registered.Add(1)
+	case !release:
+		c.refused.Add(1)
+	}
+}
+
+func (c *socketJournalConnection) refusal(at time.Time, trID, msgCD, msg1 string) {
 	event := c.base
 	event.Event = "registration_refused"
 	event.TRID = socketJournalTR(trID)
-	if !kisNoticeTRs[trID] {
-		trKey = ""
-	}
-	event.MsgCD = s.journalText(msgCD, trKey)
-	event.Msg1 = s.journalText(msg1, trKey)
-	c.refused.Add(1)
+	event.MsgCD = socketJournalKISCode(msgCD)
+	event.Msg1 = socketJournalRefusalReason(event.MsgCD, msg1)
+	c.registrationResponse(false, false)
 	c.journal.emit(at, event)
 }
 
-func (s *Shard) journalText(text, responseHTSID string) string {
-	// Never clip a possibly partial secret before masking it.
-	if len(text) > 4096 {
-		return "[response exceeded journal text limit]"
+// Only the structured KIS response code and fixed diagnostics are durable.
+// Broker-authored text may contain account identifiers unknown to this session.
+func socketJournalKISCode(code string) string {
+	digits, found := strings.CutPrefix(code, "OPSP")
+	if !found || len(digits) != 4 {
+		return ""
 	}
-	values := []string{s.token, s.socketJournal.htsID, responseHTSID}
-	if s.kis != nil {
-		values = append(values, s.kis.approval, s.kis.htsID, s.kis.key.App, s.kis.key.Sec)
-	}
-	for _, value := range values {
-		if value != "" {
-			text = strings.ReplaceAll(text, value, "[redacted]")
+	for _, digit := range digits {
+		if digit < '0' || digit > '9' {
+			return ""
 		}
 	}
-	return s.safeNoticeResponse(text)
+	return code
+}
+
+func socketJournalRefusalReason(code, text string) string {
+	if len(text) > 4096 {
+		text = ""
+	}
+	switch classifyHandshakeReject([]byte(code + " " + text)) {
+	case "session_in_use":
+		return "ALREADY IN USE"
+	case "subscribe_limit":
+		return "MAX SUBSCRIBE OVER (provider capacity)"
+	case "full":
+		return "FULL"
+	}
+	if strings.Contains(strings.ToUpper(text), "APPROVAL") {
+		return "approval rejected"
+	}
+	return "registration refused"
+}
+
+func socketJournalError(err error, class string) string {
+	var closeErr *websocket.CloseError
+	var reject *handshakeRejectError
+	switch {
+	case err == nil:
+		return ""
+	case errors.As(err, &closeErr):
+		return "websocket close " + strconv.Itoa(closeErr.Code)
+	case errors.Is(err, errLSInvalidToken):
+		return "LS websocket token rejected (IGW00121)"
+	case errors.Is(err, syscall.ECONNRESET):
+		return "connection reset by peer"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "connection refused"
+	case errors.Is(err, syscall.EPIPE):
+		return "broken pipe"
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "websocket stream ended"
+	case errors.As(err, &reject):
+		return "websocket handshake rejected: " + reject.reason
+	case errors.Is(err, websocket.ErrBadHandshake):
+		return "websocket handshake failed"
+	default:
+		return class
+	}
 }

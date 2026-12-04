@@ -467,17 +467,17 @@ func (s *Shard) readKIS(ctx context.Context, conn *websocket.Conn, generation ui
 		}
 		lastRead = now
 		s.kis.lastReceivedAt.Store(now.UnixMilli())
-		frames, pong, err := s.decodeKIS(raw)
+		decoded, err := s.decodeKISMessage(raw)
 		if reads.journal != nil {
-			tr := ""
-			switch {
-			case pong:
-				tr = "PINGPONG"
+			tr := socketJournalTR(decoded.tr)
+			if decoded.pong {
+				tr = decoded.tr
 				reads.journal.kisPingPong = readAt
-			case len(frames) > 0:
-				tr = socketJournalTR(frames[0].trCd)
 			}
 			reads.journal.read(readAt, tr)
+			if decoded.released {
+				reads.journal.registrationResponse(true, true)
+			}
 		}
 		if err != nil {
 			s.kis.parseErrs++
@@ -496,7 +496,7 @@ func (s *Shard) readKIS(ctx context.Context, conn *websocket.Conn, generation ui
 			}
 			continue
 		}
-		if pong {
+		if decoded.pong {
 			if err := s.replyKISPing(conn, raw); err != nil {
 				reads.recordFrameHandling()
 				return err
@@ -504,9 +504,13 @@ func (s *Shard) readKIS(ctx context.Context, conn *websocket.Conn, generation ui
 			reads.handled(readAt)
 			continue
 		}
-		for _, frame := range frames {
-			if reads.journal != nil && frame.refused {
-				reads.journal.refusal(s, readAt, frame.trCd, frame.msgCD, toStr(frame.header["rsp_msg"]), toStr(frame.header["tr_key"]))
+		for _, frame := range decoded.frames {
+			if reads.journal != nil {
+				if frame.refused {
+					reads.journal.refusal(readAt, frame.trCd, frame.msgCD, toStr(frame.header["rsp_msg"]))
+				} else if len(frame.body) == 0 && toStr(frame.header["rsp_cd"]) == registerOK {
+					reads.journal.registrationResponse(true, false)
+				}
 			}
 			if err := s.handleFrame(ctx, generation, writers, frame.trCd, frame.header, frame.body, now); err != nil {
 				reads.recordFrameHandling()
@@ -527,38 +531,50 @@ func (s *Shard) replyKISPing(conn *websocket.Conn, raw []byte) error {
 	return s.writeText(conn, raw)
 }
 
-// decodeKIS turns one KIS message into LS-shaped frames. Data frames are
-// "flag|tr_id|count|f^f^…"; everything else is JSON (ACK or PINGPONG).
+type kisDecodedMessage struct {
+	tr       string
+	frames   []kisFrame
+	pong     bool
+	released bool
+}
+
 func (s *Shard) decodeKIS(raw []byte) ([]kisFrame, bool, error) {
+	message, err := s.decodeKISMessage(raw)
+	return message.frames, message.pong, err
+}
+
+// decodeKISMessage turns one KIS message into LS-shaped frames. Data frames are
+// "flag|tr_id|count|f^f^…"; everything else is JSON (ACK or PINGPONG).
+func (s *Shard) decodeKISMessage(raw []byte) (kisDecodedMessage, error) {
 	text := string(raw)
 	if text == "" {
-		return nil, false, errors.New("empty message")
+		return kisDecodedMessage{}, errors.New("empty message")
 	}
 	if text[0] == '0' || text[0] == '1' {
 		parts := strings.SplitN(text, "|", 4)
 		if len(parts) != 4 {
-			return nil, false, errors.New("data frame without four parts")
+			return kisDecodedMessage{}, errors.New("data frame without four parts")
 		}
 		if parts[0] == "1" {
 			if !kisNoticeTRs[parts[1]] {
-				return nil, false, fmt.Errorf("encrypted market-data frame for %s", parts[1])
+				return kisDecodedMessage{}, fmt.Errorf("encrypted market-data frame for %s", parts[1])
 			}
 			material, ok := s.kis.ciphers[parts[1]]
 			if !ok {
-				return nil, false, fmt.Errorf("missing cipher material for %s", parts[1])
+				return kisDecodedMessage{}, fmt.Errorf("missing cipher material for %s", parts[1])
 			}
 			plain, err := decryptKISNotice(material, parts[3])
 			if err != nil {
-				return nil, false, fmt.Errorf("notice decrypt for %s: %w", parts[1], err)
+				return kisDecodedMessage{}, fmt.Errorf("notice decrypt for %s: %w", parts[1], err)
 			}
 			parts[3] = plain
 		}
 		if kisNoticeTRs[parts[1]] {
 			frames, err := decodeKISNotice(parts[1], parts[2], parts[3])
-			return frames, false, err
+			return kisDecodedMessage{tr: parts[1], frames: frames}, err
 		}
 		frames, err := s.decodeKISData(parts[1], parts[2], parts[3])
-		return frames, false, err
+		return kisDecodedMessage{tr: parts[1], frames: frames}, err
 	}
 	var msg struct {
 		Header map[string]any `json:"header"`
@@ -567,14 +583,14 @@ func (s *Shard) decodeKIS(raw []byte) ([]kisFrame, bool, error) {
 	dec := json.NewDecoder(strings.NewReader(text))
 	dec.UseNumber()
 	if err := dec.Decode(&msg); err != nil {
-		return nil, false, fmt.Errorf("system message: %w", err)
+		return kisDecodedMessage{}, fmt.Errorf("system message: %w", err)
 	}
 	trID := strings.TrimSpace(toStr(msg.Header["tr_id"]))
 	if trID == "PINGPONG" {
-		return nil, true, nil
+		return kisDecodedMessage{tr: trID, pong: true}, nil
 	}
 	if !isKISTR(trID) {
-		return nil, false, nil
+		return kisDecodedMessage{}, nil
 	}
 	trKey := strings.TrimSpace(toStr(msg.Header["tr_key"]))
 	rtCd := strings.TrimSpace(toStr(msg.Body["rt_cd"]))
@@ -583,7 +599,7 @@ func (s *Shard) decodeKIS(raw []byte) ([]kisFrame, bool, error) {
 	if rtCd == "0" && strings.HasPrefix(strings.ToUpper(msg1), "UNSUB") {
 		// Reply to a desk orderbook release (official client: msg1 "UNSUBSCRIBE ...").
 		s.subscribed.Add(-1)
-		return nil, false, nil
+		return kisDecodedMessage{tr: trID, released: true}, nil
 	}
 	rsp := msgCd
 	if rtCd == "0" && (trID != kisVITR || msgCd == "OPSP0000") {
@@ -613,9 +629,10 @@ func (s *Shard) decodeKIS(raw []byte) ([]kisFrame, bool, error) {
 			rsp = "cipher_missing"
 		}
 	}
-	return []kisFrame{{trCd: trID, refused: rtCd != "0", msgCD: msgCd, header: map[string]any{
+	frame := kisFrame{trCd: trID, refused: rtCd != "0", msgCD: msgCd, header: map[string]any{
 		"tr_cd": trID, "tr_key": trKey, "rsp_cd": rsp, "rsp_msg": msg1,
-	}}}, false, nil
+	}}
+	return kisDecodedMessage{tr: trID, frames: []kisFrame{frame}}, nil
 }
 
 // KIS uses the literal 32-byte key and 16-byte IV returned by the notice

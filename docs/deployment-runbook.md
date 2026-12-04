@@ -225,6 +225,9 @@ NXT 달력은 외부 달력 가져오기로 `shared/wts-calendar.json`에 발행
 `ls-market-feed` 이미지는 `USER 65532:65532` 로 돈다(이전 운영본은 root). 전환 배포 전에 아래를 모두 준비한다. 하나라도 빠지면 피드가 기동 실패하거나 LS 연결 0 으로 남는다.
 - `install -d -o 65532 -g 65532` 로 `data/ls-feed-authority`(0700)·`data/shared/writer-authority`(0755)·`data/shared/index-observations`(0700) 생성, `data/shared/last-known-quotes` 는 `chown -R 65532:65532`.
 - 소켓 사건은 `data/shared/index-observations/socket-journal/socket-events-YYYYMMDD.jsonl`에 KST 날짜별로 남습니다. 피드 환경의 `LS_FEED_SOCKET_JOURNAL_DIR`, `LS_FEED_SOCKET_JOURNAL_DAYS`(기본 60일), `LS_FEED_SOCKET_JOURNAL_MAX_BYTES`(기본 67108864)를 조정할 수 있습니다. 한도 초과 시 오래된 날짜 파일부터 삭제합니다. `/health`의 `socket_journal`에서 경로, 마지막 오류와 이번 프로세스의 누락·기록 건수를 확인합니다. `registration_summary`는 쓰기 완료 시점의 전송 건수와 그때까지 도착한 응답을 담습니다. 후행 KIS 거절은 `registration_refused`에 개별 기록합니다.
+  - `registration_summary.acknowledged_at_summary`는 해당 세대에서 요약 시점까지 수신한 성공 구독 ACK의 누계입니다. `disconnect.registered`는 끊김을 처음 관측한 시점의 구독 성공 ACK 수에서 해제 성공 ACK 수를 뺀 값입니다. LS 해제 전송이나 응답이 없는 해제는 이 값에 반영되지 않습니다. 중복·미수신·키 없는 ACK가 있을 수 있으므로 종목별 등록 상태는 이 값으로 확정하지 않습니다.
+  - `close_code`와 KIS WebSocket의 `OPSP` 응답 코드를 보존합니다. `close_text`는 브로커가 종료 문구를 보냈는지를 표시하고, `error`와 거절 `msg1`은 정해진 진단 문구로 기록합니다.
+  - `process_start`는 Redis URL과 writer authority 초기화가 끝난 뒤 기록됩니다. `read_gap_max_us`는 연속한 성공 읽기 기준이며, 마지막 수신 뒤 단절까지의 무수신 시간은 `at_unix_ms`와 `last_read_unix_ms`의 차이로 확인합니다.
 - 새 피드 이미지로 `docker compose run --rm --no-deps ls-market-feed authority-init` 1회(일반 기동은 authority 가 없으면 fail-closed).
 - coordinator 키 `data/secrets/ls-coordinator/ls-coordinator-market-feed.key` 를 피드가 읽게 **그룹만** 65532 로(`1000:65532 0640`). 증상: 피드 health `last_error_class=configuration`, `connected_shards=0`. 값은 출력하지 않는다.
 - core 는 기동 복구에 약 3분 반이 걸린다(9/23 배포 실측). 예전 healthcheck 유예(`start_period` 10초)에서는 unhealthy 로 판정돼 의존 서비스가 `created` 로 남았다 — 그때는 core readiness 200 을 확인한 뒤 정본 배포를 다시 실행해 나머지를 올린다(설정이 같은 core 는 재생성되지 않는다).

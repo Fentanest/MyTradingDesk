@@ -58,11 +58,13 @@ func TestSocketJournalDisconnect(t *testing.T) {
 		return len(generations) == 1 && generations[0].PongRepliesMatched > 0
 	})
 
-	private := strings.Join([]string{cfg.KISHTSID, shard.kis.approval, shard.token}, " ")
+	const returnedNoticeKey = "fixtureOtherHTS"
+	private := strings.Join([]string{cfg.KISHTSID, shard.kis.approval, shard.token, returnedNoticeKey}, " ")
 	for _, frame := range []string{
 		`{"header":{"tr_id":"H0STCNT0","tr_key":"005930"},"body":{"rt_cd":"0","msg_cd":"OPSP0000"}}`,
-		`{"header":{"tr_id":"H0STCNT0","tr_key":"005930"},"body":{"rt_cd":"1","msg_cd":"OPSP0008","msg1":"MAX SUBSCRIBE OVER ` + private + `"}}`,
+		`{"header":{"tr_id":"H0STCNI0","tr_key":"` + returnedNoticeKey + `"},"body":{"rt_cd":"1","msg_cd":"OPSP0008","msg1":"MAX SUBSCRIBE OVER ` + private + `"}}`,
 		`{"header":{"tr_id":"PINGPONG"}}`,
+		`{"header":{"tr_id":"H0UNASP0","tr_key":"005930"},"body":{"rt_cd":"0","msg_cd":"OPSP0003","msg1":"UNSUBSCRIBE SUCCESS"}}`,
 	} {
 		if err := peer.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
 			t.Fatal(err)
@@ -96,7 +98,7 @@ func TestSocketJournalDisconnect(t *testing.T) {
 		}
 		for _, secret := range strings.Fields(private) {
 			if bytes.Contains(raw, []byte(secret)) {
-				t.Fatal("credential in socket journal")
+				t.Error("credential in socket journal")
 			}
 		}
 		for _, line := range bytes.Split(bytes.TrimSuffix(raw, []byte("\n")), []byte("\n")) {
@@ -117,12 +119,15 @@ func TestSocketJournalDisconnect(t *testing.T) {
 	if got.socketJournalDisconnect == nil || got.CloseCode == nil || *got.CloseCode != websocket.ClosePolicyViolation ||
 		!strings.HasPrefix(got.CloseText, "broker close") || got.Provider != "kis" || got.KeyID != "kis:0" ||
 		got.Intentional || got.ErrorClass != "read_error" || got.SocketGeneration == nil || *got.SocketGeneration != 1 ||
-		got.Registered != 1 || got.Probe.PingsSent < 1 || got.Probe.PongRepliesMatched < 1 || got.Probe.LastPongReceivedAt == nil ||
-		got.LastReadUnixMS == nil || got.KISPongUnixMS == nil || got.LastReadTR != "PINGPONG" || got.ReadGapMaxUS <= 0 ||
+		got.Registered != 0 || got.Probe.PingsSent < 1 || got.Probe.PongRepliesMatched < 1 || got.Probe.LastPongReceivedAt == nil ||
+		got.LastReadUnixMS == nil || got.KISPongUnixMS == nil || got.ReadGapMaxUS <= 0 ||
 		got.FrameHandleMaxUS <= 0 || got.FrameHandleMaxAt == nil || got.FrameHandleMaxTR == "" {
 		t.Fatalf("bad disconnect: %+v / %+v", got, got.socketJournalDisconnect)
 	}
-	if refusal := events["registration_refused"]; refusal.TRID != kisKRXTradeTR || refusal.MsgCD != "OPSP0008" ||
+	if got.LastReadTR != kisDomesticQuoteTR || shard.subscribed.Load() != 0 {
+		t.Errorf("KIS unsubscribe: last TR=%q, legacy subscribed=%d", got.LastReadTR, shard.subscribed.Load())
+	}
+	if refusal := events["registration_refused"]; refusal.TRID != "H0STCNI0" || refusal.MsgCD != "OPSP0008" ||
 		!strings.HasPrefix(refusal.Msg1, "MAX SUBSCRIBE OVER ") {
 		t.Fatalf("bad refusal: %+v", refusal)
 	}
@@ -228,4 +233,129 @@ func TestSocketJournalPrunesOldestKSTFiles(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(j.dir, "socket-events-20261205.jsonl")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expired file survived: %v", err)
 	}
+}
+
+func TestSocketJournalProducerIgnoresSymbolLock(t *testing.T) {
+	shard := NewShard(1, Config{}, "", nil, nil, nil, false)
+	shard.setPlannedRegistrations(sessionPlan{Symbols: []Symbol{usSymbol("NAS", "AAPL")}})
+	shard.AddSymbols([]Symbol{{Market: "kospi", Shcode: "005930"}})
+	j := &socketJournal{queue: make(chan socketJournalEvent, 3)}
+	shard.socketJournal = j
+	shard.symbolsMu.Lock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		now := time.Now()
+		shard.journalConnectFailed(context.Background(), now, errLSInvalidToken)
+		shard.journalConnected(1, now, now)
+		j.emit(now, shard.journalEvent("reconnect_scheduled"))
+	}()
+	select {
+	case <-done:
+		shard.symbolsMu.Unlock()
+	case <-time.After(250 * time.Millisecond):
+		shard.symbolsMu.Unlock()
+		<-done
+		t.Fatal("socket event producer waited on symbolsMu")
+	}
+	for _, want := range []string{"connect_failed", "connect_ok", "reconnect_scheduled"} {
+		event := <-j.queue
+		if event.Event != want || event.Market != "mixed" {
+			t.Errorf("event=%q market=%q, want %q mixed", event.Event, event.Market, want)
+		}
+	}
+	shard.RemoveSymbols([]Symbol{{Market: "kospi", Shcode: "005930"}})
+	if got := shard.journalEvent("connect_ok").Market; got != "us" {
+		t.Errorf("market after removing domestic demand = %q", got)
+	}
+}
+
+func TestSocketJournalRegistrationSummaryStaysWithGeneration(t *testing.T) {
+	bus, _ := observationTestBus(t, newObservationStore())
+	shard := NewKISShard(3, Config{}, kisKey{ID: kisOrderKeyID}, nil, nil, nil, bus, nil)
+	shard.setPlannedRegistrations(sessionPlan{Rows: []plannedRegistration{{
+		Sub: Sub{kisKRXTradeTR, "005930"}, Symbol: Symbol{Market: "kospi", Shcode: "005930"},
+	}}})
+	j := &socketJournal{queue: make(chan socketJournalEvent, 8)}
+	shard.socketJournal = j
+	writerBlocked, resume := make(chan struct{}), make(chan struct{})
+	var unblock sync.Once
+	release := func() { unblock.Do(func() { close(resume) }) }
+	t.Cleanup(release)
+	shard.afterRegistrationWrite = func(Sub) {
+		close(writerBlocked)
+		<-resume
+	}
+	client, peer := observationPair(t)
+	served := make(chan error, 1)
+	go func() { served <- shard.serveConn(context.Background(), client) }()
+	select {
+	case <-writerBlocked:
+	case <-time.After(3 * time.Second):
+		t.Fatal("registration writer did not reach barrier")
+	}
+	if err := peer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-served:
+	case <-time.After(3 * time.Second):
+		t.Fatal("socket close waited for the registration writer")
+	}
+	// This shard-wide value now belongs to the next connection.
+	shard.subscribed.Store(1)
+	release()
+	for _, want := range []string{"connect_ok", "disconnect", "registration_summary"} {
+		select {
+		case event := <-j.queue:
+			if event.Event != want || event.SocketGeneration == nil || *event.SocketGeneration != 1 {
+				t.Fatalf("expected %s in generation 1, got %+v", want, event)
+			}
+			if want == "disconnect" && event.Registered != 0 {
+				t.Errorf("disconnect registered=%d without an ACK", event.Registered)
+			}
+			if want == "registration_summary" && event.Acknowledged != 0 {
+				t.Errorf("summary acknowledged=%d from a later generation", event.Acknowledged)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("missing %s", want)
+		}
+	}
+}
+
+func TestSocketJournalLSReleaseAckDoesNotCountAsSubscription(t *testing.T) {
+	bus, _ := observationTestBus(t, newObservationStore())
+	shard := NewShard(1, Config{}, "", nil, bus, nil, false)
+	j := &socketJournal{queue: make(chan socketJournalEvent, 8)}
+	shard.socketJournal = j
+	client, peer := observationPair(t)
+	served := make(chan error, 1)
+	go func() { served <- shard.serveConn(context.Background(), client) }()
+	for _, msg := range []string{
+		`{"header":{"tr_cd":"H1_","tr_type":"3","rsp_cd":"00000"}}`,
+		`{"header":{"tr_cd":"H1_","tr_type":"4","rsp_cd":"00000"}}`,
+	} {
+		if err := peer.WriteMessage(websocket.TextMessage, []byte(msg)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := peer.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-served:
+	case <-time.After(3 * time.Second):
+		t.Fatal("socket did not close")
+	}
+	for len(j.queue) > 0 {
+		event := <-j.queue
+		if event.Event != "disconnect" {
+			continue
+		}
+		if event.Registered != 0 || shard.subscribed.Load() != 2 {
+			t.Errorf("subscribe then release ACK: journal=%d legacy=%d, want 0 and 2", event.Registered, shard.subscribed.Load())
+		}
+		return
+	}
+	t.Fatal("missing disconnect")
 }
