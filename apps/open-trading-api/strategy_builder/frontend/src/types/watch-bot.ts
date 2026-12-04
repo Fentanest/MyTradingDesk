@@ -110,7 +110,8 @@ export interface WatchBotOrderAttempt {
 }
 
 export interface WatchBotJobConfig {
-  block_buy_on_market_halt?: boolean;
+  block_buy_on_vi?: boolean;
+  vi_block_migrated_from_market_halt?: boolean;
   id: string;
   name: string;
   strategy_id: string;
@@ -770,7 +771,7 @@ export interface UpdateWatchBotWorkspaceSettingsRequest {
 }
 
 export interface UpsertWatchBotJobRequest {
-  block_buy_on_market_halt?: boolean;
+  block_buy_on_vi?: boolean;
   id?: string;
   name: string;
   strategy_id: string;

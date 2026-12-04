@@ -987,15 +987,19 @@ export function WatchBotJobForm({
           {market === "kr" ? (
             <div>
               <Check
-                label="VI·서킷·사이드카 때 매수 막기"
-                checked={form.blockBuyOnMarketHalt}
-                onChange={form.setBlockBuyOnMarketHalt}
+                label="VI 때 매수 막기"
+                checked={form.blockBuyOnVi}
+                onChange={form.setBlockBuyOnVi}
               />
               <p className="ds-caption">
-                실전에서 매수 후보의 상장시장 장 운영 또는 종목 VI가 발동 중이거나
-                확인되지 않으면 신규 매수를 막습니다. 매도에는 이 옵션을 적용하지
-                않으며, 매수·매도 모두 봉 신선도를 별도로 검사합니다.
+                실전에서 매수 후보 종목의 VI가 발동 중이거나 확인되지 않으면 신규 매수를 막습니다.
+                시장 전체 서킷브레이커·사이드카로 매수를 막는 기능은 제공하지 않습니다(증권사가 현재 상태를 조회할 공식 경로를 주지 않음).
               </p>
+              {form.viBlockMigratedFromMarketHalt ? (
+                <p className="ds-caption">
+                  기존 ‘VI·서킷·사이드카 때 매수 막기’ 설정이 ‘VI 때 매수 막기’로 옮겨졌습니다.
+                </p>
+              ) : null}
             </div>
           ) : null}
           {market === "mixed" ? (

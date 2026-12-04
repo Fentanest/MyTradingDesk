@@ -579,6 +579,13 @@ fn workspace_persistence_value(workspace: &WatchBotWorkspaceFile) -> serde_json:
     // present in an older checkpoint.
     let mut value = serde_json::to_value(workspace)?;
     for job in value["jobs"].as_array_mut().into_iter().flatten() {
+        // Rollback compatibility only: the previous core reads this key, so a
+        // rollback keeps the user's VI protection on. API responses and new
+        // requests use `block_buy_on_vi` only. Remove this mirror in a separate
+        // release after the previous version leaves the rollback set.
+        if let Some(on) = job["config"]["block_buy_on_vi"].as_bool() {
+            job["config"]["block_buy_on_market_halt"] = Value::Bool(on);
+        }
         for row in job["stocks"].as_array_mut().into_iter().flatten() {
             omit_protection_text(row);
         }
@@ -2431,6 +2438,132 @@ mod tests {
         }
     }
 
+    #[test]
+    fn persisted_jobs_mirror_vi_option_to_previous_key_for_rollback() {
+        let mut workspace = empty_workspace("operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
+        for (id, on) in [("on", true), ("off", false)] {
+            workspace.jobs.push(serde_json::from_value(serde_json::json!({
+                "config": {"id": id, "name": id, "strategy_name": "fixture", "block_buy_on_vi": on},
+            })).unwrap());
+        }
+        let saved = workspace_persistence_value(&workspace).unwrap();
+        // The previous core reads `block_buy_on_market_halt` (default false).
+        assert_eq!(saved["jobs"][0]["config"]["block_buy_on_market_halt"], true);
+        assert_eq!(saved["jobs"][1]["config"]["block_buy_on_market_halt"], false);
+        // API responses keep the new key only.
+        let api = serde_json::to_value(&workspace.jobs[0]).unwrap();
+        assert!(api["config"].get("block_buy_on_market_halt").is_none());
+    }
+
+    #[test]
+    fn migrated_job_edit_saves_against_checkpoint_without_migration_marker() {
+        for migrated in [false, true] {
+            let test_temp = isolated_path("migration-marker-delta");
+            let root = test_temp.path().join("data");
+            let mut before = empty_workspace("operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
+            before.jobs.push(serde_json::from_value(serde_json::json!({
+                "config": {"id": "j", "name": "j", "strategy_name": "fixture",
+                    "block_buy_on_market_halt": true},
+            })).unwrap());
+            save_workspace_file(root.to_str().unwrap(), &before).unwrap();
+            let path = workspace_file_path(
+                root.to_str().unwrap(), "operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN,
+            );
+            // Rewrite as the previous version saved it: legacy key only.
+            let mut raw: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            for key in ["vi_block_migrated_from_market_halt", "block_buy_on_vi"] {
+                raw["jobs"][0]["config"].as_object_mut().unwrap().remove(key);
+            }
+            std::fs::write(&path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
+            let before: WatchBotWorkspaceFile = serde_json::from_value(raw).unwrap();
+            assert!(before.jobs[0].config.vi_guard.vi_block_migrated_from_market_halt);
+
+            let mut after = before.clone();
+            after.job_revision_clock += 1;
+            // The user saves again with the new key; marker true = unchanged edit.
+            after.jobs[0].config.vi_guard.vi_block_migrated_from_market_halt = migrated;
+            save_workspace_delta(root.to_str().unwrap(), &before, &mut after)
+                .unwrap_or_else(|error| panic!("migrated={migrated}: {error}"));
+            let saved = load_workspace_value(&path).unwrap();
+            assert_eq!(saved["jobs"][0]["config"]["block_buy_on_market_halt"], true);
+            let reloaded: WatchBotWorkspaceFile = serde_json::from_value(saved).unwrap();
+            assert!(reloaded.jobs[0].config.vi_guard.block_buy_on_vi);
+            assert_eq!(reloaded.jobs[0].config.vi_guard.vi_block_migrated_from_market_halt, migrated);
+        }
+    }
+
+    #[test]
+    fn previous_version_edit_during_rollback_is_followed_when_new_version_returns() {
+        // (saved by this version, legacy key after previous-version edit)
+        for (saved_on, edited_to) in [(true, true), (false, true), (true, false)] {
+            let mut workspace = empty_workspace("operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
+            workspace.jobs.push(serde_json::from_value(serde_json::json!({
+                "config": {"id": "j", "name": "j", "strategy_name": "fixture",
+                    "block_buy_on_vi": saved_on},
+            })).unwrap());
+            let mut raw = workspace_persistence_value(&workspace).unwrap();
+            // The previous version's incremental save sets only its own key.
+            raw["jobs"][0]["config"]["block_buy_on_market_halt"] = Value::Bool(edited_to);
+            let reloaded: WatchBotWorkspaceFile = serde_json::from_value(raw).unwrap();
+            let guard = &reloaded.jobs[0].config.vi_guard;
+            assert_eq!(guard.block_buy_on_vi, edited_to, "{saved_on}->{edited_to}");
+            // This version always saves marker=false and a saved marker wins
+            // (so a later save re-reads equal); the notice is not raised here.
+            assert!(!guard.vi_block_migrated_from_market_halt);
+        }
+    }
+
+    #[test]
+    fn save_after_reading_rolled_back_edit_rereads_same_value() {
+        // (stale new key, legacy key edited by the previous version, saved marker,
+        //  edit: 0 rename, 1 option off, 2 option on, 3 marker true state)
+        for (stale, legacy, marker, edit) in [
+            (false, true, false, 0), (true, false, false, 1), (false, true, false, 2),
+            (false, true, true, 0), (true, false, true, 3), (false, true, false, 1),
+        ] {
+            let test_temp = isolated_path("rollback-edit-save");
+            let root = test_temp.path().join("data");
+            let mut first = empty_workspace("operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN);
+            first.jobs.push(serde_json::from_value(serde_json::json!({
+                "config": {"id": "j", "name": "j", "strategy_name": "fixture",
+                    "block_buy_on_vi": stale, "vi_block_migrated_from_market_halt": marker},
+            })).unwrap());
+            save_workspace_file(root.to_str().unwrap(), &first).unwrap();
+            let path = workspace_file_path(
+                root.to_str().unwrap(), "operator", "prod", WATCH_BOT_WORKSPACE_KIND_DRY_RUN,
+            );
+            let mut raw: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            raw["jobs"][0]["config"]["block_buy_on_market_halt"] = Value::Bool(legacy);
+            std::fs::write(&path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
+
+            let before: WatchBotWorkspaceFile = serde_json::from_value(raw).unwrap();
+            assert_eq!(before.jobs[0].config.vi_guard.block_buy_on_vi, legacy);
+            let mut after = before.clone();
+            after.job_revision_clock += 1;
+            let guard = &mut after.jobs[0].config.vi_guard;
+            match edit {
+                0 => after.jobs[0].config.name = "renamed".into(),
+                1 | 2 => {
+                    guard.block_buy_on_vi = edit == 2;
+                    guard.vi_block_migrated_from_market_halt = false;
+                }
+                _ => after.jobs[0].config.name = "marker-true".into(),
+            }
+            save_workspace_delta(root.to_str().unwrap(), &before, &mut after)
+                .unwrap_or_else(|error| panic!("{stale}/{legacy}/{marker}/{edit}: {error}"));
+            let reread: WatchBotWorkspaceFile =
+                serde_json::from_value(load_workspace_value(&path).unwrap()).unwrap();
+            assert_eq!(
+                workspace_persistence_value(&reread).unwrap(),
+                workspace_persistence_value(&after).unwrap(),
+                "{stale}/{legacy}/{marker}/{edit}"
+            );
+            if edit == 0 || edit == 3 {
+                assert_eq!(reread.jobs[0].config.vi_guard.block_buy_on_vi, legacy);
+            }
+        }
+    }
+
     fn isolated_path(label: &str) -> crate::test_temp::TestTempDir {
         crate::test_temp::TestTempDir::new(&format!("mytradingdesk-{label}"))
     }
@@ -3310,10 +3443,10 @@ mod tests {
                 written += path.metadata().unwrap().len();
                 assert_eq!(
                     load_workspace_value(&path).unwrap(),
-                    serde_json::to_value(&workspace).unwrap()
+                    workspace_persistence_value(&workspace).unwrap()
                 );
             } else {
-                let value = serde_json::to_value(&workspace).unwrap();
+                let value = workspace_persistence_value(&workspace).unwrap();
                 let delta = workspace_delta_dir(&path)
                     .join(format!("{}.json", workspace_value_hash(&value).unwrap()));
                 let file = File::options().write(true).open(delta).unwrap();
@@ -3330,7 +3463,7 @@ mod tests {
         );
         assert_eq!(
             load_workspace_value(&path).unwrap(),
-            serde_json::to_value(&workspace).unwrap()
+            workspace_persistence_value(&workspace).unwrap()
         );
         println!("P1 six hours: cycles=2160 base={} peak_delta_bytes={peak_bytes} peak_files={peak_files} total_written={written}", path.metadata().unwrap().len());
     }
@@ -3374,7 +3507,7 @@ mod tests {
             .unwrap();
         let full_readback = load_workspace_value(&path).unwrap();
         let full_elapsed = full_started.elapsed();
-        assert_eq!(full_readback, serde_json::to_value(&full_after).unwrap());
+        assert_eq!(full_readback, workspace_persistence_value(&full_after).unwrap());
 
         let incremental_before = full_after.clone();
         let mut incremental_after = incremental_before.clone();
@@ -3392,7 +3525,7 @@ mod tests {
         let incremental_elapsed = incremental_started.elapsed();
         assert_eq!(
             load_workspace_value(&path).unwrap(),
-            serde_json::to_value(&incremental_after).unwrap()
+            workspace_persistence_value(&incremental_after).unwrap()
         );
         println!(
             "W-R04-b single_save chain=360 full_replay_us={} byte_chain_us={}",

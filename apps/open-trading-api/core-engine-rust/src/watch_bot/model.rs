@@ -282,6 +282,52 @@ impl Default for WatchBotWorkspaceSettings {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct WatchBotViGuard {
+    pub block_buy_on_vi: bool,
+    // Always serialized: a key that appears or disappears becomes a delta
+    // Remove, which fails against checkpoints written before the key existed.
+    pub vi_block_migrated_from_market_halt: bool,
+}
+
+impl<'de> Deserialize<'de> for WatchBotViGuard {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Saved {
+            block_buy_on_vi: Option<bool>,
+            block_buy_on_market_halt: Option<bool>,
+            vi_block_migrated_from_market_halt: Option<bool>,
+        }
+
+        let saved = Saved::deserialize(deserializer)?;
+        // Saved files always carry both keys with the same value, so a
+        // difference is an edit by a rolled-back previous version, which only
+        // writes the legacy key: follow it and tell the user via the marker.
+        if let (Some(new), Some(legacy)) = (saved.block_buy_on_vi, saved.block_buy_on_market_halt) {
+            if new != legacy {
+                // Keep a saved marker: the delta log writes only changed keys, so
+                // a later save leaves the stale new key and must re-read equal.
+                return Ok(Self {
+                    block_buy_on_vi: legacy,
+                    vi_block_migrated_from_market_halt: saved
+                        .vi_block_migrated_from_market_halt
+                        .unwrap_or(true),
+                });
+            }
+        }
+        let migrated = saved.block_buy_on_vi.is_none()
+            && saved.block_buy_on_market_halt == Some(true);
+        Ok(Self {
+            block_buy_on_vi: saved.block_buy_on_vi.unwrap_or(migrated),
+            // An explicit saved marker wins: the delta log records only changed
+            // keys, so a checkpoint may hold the legacy key plus marker=false.
+            vi_block_migrated_from_market_halt: saved
+                .vi_block_migrated_from_market_halt
+                .unwrap_or(migrated),
+        })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WatchBotJobConfig {
     pub id: String,
@@ -368,9 +414,9 @@ pub struct WatchBotJobConfig {
     /// and no live-order effect until a funded account verifies it. KIS only for now.
     #[serde(default)]
     pub use_broker_stop: bool,
-    /// VI·서킷·사이드카 발동 또는 미확인 시 신규 매수 차단 여부. 기본 false(꺼짐).
-    #[serde(default)]
-    pub block_buy_on_market_halt: bool,
+    /// 신규 실전 매수의 후보 종목 VI 관문. 기본 false(꺼짐).
+    #[serde(flatten)]
+    pub vi_guard: WatchBotViGuard,
     /// L4 — rebalance cadence (`weekly`/`monthly`/`quarterly`). When set, *new
     /// entries* are only allowed on the first cycle of each period (exits/risk run
     /// every cycle), so a value/quant portfolio rebalances on schedule instead of
@@ -1601,6 +1647,8 @@ pub struct UpsertWatchBotJobRequest {
     #[serde(default)]
     pub use_broker_stop: bool,
     #[serde(default)]
+    pub block_buy_on_vi: Option<bool>,
+    #[serde(default, skip_serializing)]
     pub block_buy_on_market_halt: Option<bool>,
     /// L4 — rebalance cadence (`weekly`/`monthly`/`quarterly`). When set, *new
     /// entries* are only allowed on the first cycle of each period (exits/risk run
@@ -2116,12 +2164,26 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn legacy_persisted_job_defaults_market_halt_option_to_off() {
-        let job: WatchBotPersistedJob = serde_json::from_value(json!({
-            "config": {"id": "legacy", "name": "Legacy", "strategy_name": "fixture"},
-        }))
-        .unwrap();
-
-        assert!(!job.config.block_buy_on_market_halt);
+    fn persisted_vi_option_migrates_legacy_key_and_round_trips_canonical_fields() {
+        for (options, enabled, migrated) in [
+            (json!({}), false, false),
+            (json!({"block_buy_on_market_halt":false}), false, false),
+            (json!({"block_buy_on_market_halt":true}), true, true),
+            // Saved keys differ: a rolled-back previous version edited the legacy key.
+            (json!({"block_buy_on_vi":false,"block_buy_on_market_halt":true}), true, true),
+            (json!({"block_buy_on_vi":true,"block_buy_on_market_halt":false}), false, true),
+            (json!({"block_buy_on_vi":true,"block_buy_on_market_halt":true}), true, false),
+        ] {
+            let mut input = json!({"id":"legacy","name":"Legacy","strategy_name":"fixture"});
+            input.as_object_mut().unwrap().extend(options.as_object().unwrap().clone());
+            let job: WatchBotPersistedJob = serde_json::from_value(json!({"config":input})).unwrap();
+            assert_eq!(job.config.vi_guard.block_buy_on_vi, enabled);
+            let saved = serde_json::to_value(job).unwrap();
+            assert_eq!(saved["config"]["block_buy_on_vi"], enabled);
+            assert!(saved["config"].get("block_buy_on_market_halt").is_none());
+            assert_eq!(saved["config"]["vi_block_migrated_from_market_halt"], migrated);
+            let reloaded: WatchBotPersistedJob = serde_json::from_value(saved).unwrap();
+            assert_eq!(reloaded.config.vi_guard.vi_block_migrated_from_market_halt, migrated);
+        }
     }
 }

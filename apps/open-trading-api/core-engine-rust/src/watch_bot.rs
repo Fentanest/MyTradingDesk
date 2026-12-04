@@ -102,7 +102,7 @@ use self::gateway::{
 };
 use self::gateway_types::{
     GatewayActiveVIResponse, GatewayBalanceSummary, GatewayBalanceSummaryResponse,
-    GatewayBatchPrice, GatewayHolding, GatewayHoldingsResponse, GatewayMarketStatusResponse,
+    GatewayBatchPrice, GatewayHolding, GatewayHoldingsResponse,
     GatewayOrderHistoryOrder, GatewayOrderHistoryResponse, GatewayOrderbook,
     GatewayOrderbooksResponse, GatewayPendingOrder, GatewayPendingResponse,
     GatewayRealtimeStatusResponse, LsFeedPricesResponse,

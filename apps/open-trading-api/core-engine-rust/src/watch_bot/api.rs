@@ -921,6 +921,7 @@ pub(super) fn build_upserted_job(
         protective_stop_price,
         protective_take_profit_price,
         use_broker_stop,
+        block_buy_on_vi,
         block_buy_on_market_halt,
         rebalance_cadence,
         order_price_type,
@@ -981,7 +982,7 @@ pub(super) fn build_upserted_job(
             protective_stop_price: None,
             protective_take_profit_price: None,
             use_broker_stop: false,
-            block_buy_on_market_halt: false,
+            vi_guard: super::model::WatchBotViGuard::default(),
             rebalance_cadence: None,
             order_price_type: None,
             limit_slippage_cap_pct: None,
@@ -1065,8 +1066,13 @@ pub(super) fn build_upserted_job(
         protective_take_profit_price.filter(|v| v.is_finite() && *v > 0.0);
     existing.config.use_broker_stop = use_broker_stop;
     // An old client omitting the option must preserve the saved choice.
-    if let Some(value) = block_buy_on_market_halt {
-        existing.config.block_buy_on_market_halt = value;
+    let vi_guard = &mut existing.config.vi_guard;
+    if let Some(value) = block_buy_on_vi {
+        vi_guard.block_buy_on_vi = value;
+        vi_guard.vi_block_migrated_from_market_halt = false;
+    } else if let Some(value) = block_buy_on_market_halt {
+        vi_guard.block_buy_on_vi = value;
+        vi_guard.vi_block_migrated_from_market_halt |= value;
     }
     existing.config.rebalance_cadence = match rebalance_cadence.as_deref().map(str::trim) {
         Some("weekly") => Some("weekly".to_string()),
@@ -1227,39 +1233,48 @@ mod swp4f1_tests {
 }
 
 #[cfg(test)]
-mod market_halt_option_tests {
+mod vi_option_tests {
     use serde_json::json;
 
     use super::super::{workspace::workspace_key, WatchBotManager};
     use super::*;
 
     #[tokio::test]
-    async fn upsert_preserves_omitted_market_halt_option_and_applies_explicit_values() {
+    async fn upsert_preserves_omitted_vi_option_and_applies_explicit_values() {
         let now = "2026-12-01T00:00:00Z";
-        let request = |name, setting| {
+        let request = |name, setting, legacy| {
             let mut body = json!({
                 "id": "test", "name": name, "strategy_name": "fixture", "enabled": true,
                 "market_session": "NX", "stocks": [{"code": "005930", "exchange": "kospi"}],
             });
             if let Some(setting) = setting {
-                body["block_buy_on_market_halt"] = json!(setting);
+                body["block_buy_on_vi"] = json!(setting);
+            }
+            if let Some(legacy) = legacy {
+                body["block_buy_on_market_halt"] = json!(legacy);
             }
             serde_json::from_value(body).unwrap()
         };
         let manager = WatchBotManager::default();
         let key = workspace_key("fixture", "prod", "live-order");
         let mut existing = None;
-        for (name, setting, expected) in [
-            ("New", None, false),
-            ("Opted in", Some(true), true),
-            ("Renamed", None, true),
-            ("Opted out", Some(false), false),
+        for (name, setting, legacy, expected, migrated) in [
+            ("New", None, None, false, false),
+            ("Legacy opted in", None, Some(true), true, true),
+            ("Renamed", None, None, true, true),
+            ("Opted out", Some(false), Some(true), false, false),
+            ("Opted in", Some(true), Some(false), true, false),
+            ("Legacy again", None, Some(true), true, true),
+            ("Direct save", Some(true), None, true, false),
+            ("Legacy opted out", None, Some(false), false, false),
         ] {
-            let job = build_upserted_job(existing, request(name, setting), now);
+            let job = build_upserted_job(existing, request(name, setting, legacy), now);
             assert_eq!(job.config.name, name);
-            assert_eq!(job.config.block_buy_on_market_halt, expected, "{name}");
+            assert_eq!(job.config.vi_guard.block_buy_on_vi, expected, "{name}");
             let saved = serde_json::to_value(&job).unwrap();
-            assert_eq!(saved["config"]["block_buy_on_market_halt"], expected);
+            assert_eq!(saved["config"]["block_buy_on_vi"], expected);
+            assert!(saved["config"].get("block_buy_on_market_halt").is_none());
+            assert_eq!(saved["config"]["vi_block_migrated_from_market_halt"].as_bool().unwrap_or(false), migrated);
             let reloaded: WatchBotPersistedJob = serde_json::from_value(saved).unwrap();
             manager.inner.lock().await.workspaces.insert(
                 key.clone(),

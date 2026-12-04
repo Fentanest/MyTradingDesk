@@ -301,6 +301,8 @@ func (d *Deps) verifyInitialVI(ctx context.Context, status map[string]string, sa
 	results := make(map[viSnapshotTarget]viSnapshotCheck)
 	var fields []string
 	for _, target := range targets {
+		// Even a REST N must not turn a damaged active row into absence.
+		fields = append(fields, target.eventField())
 		key, ready := initialVIKey(status, safety, target)
 		if !ready {
 			continue
@@ -311,9 +313,6 @@ func (d *Deps) verifyInitialVI(ctx context.Context, status map[string]string, sa
 		}
 		result := d.VISnapshots.verify(ctx, d.KIS, key, safety.ObservedAt)
 		results[target] = viSnapshotCheck{key, result}
-		if result.state == "Y" && target.axis != "krx" {
-			fields = append(fields, target.eventField())
-		}
 	}
 	return results, fields
 }

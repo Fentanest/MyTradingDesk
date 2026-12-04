@@ -264,3 +264,64 @@ func TestIssue85KRXVIFailClosedAcrossReconnectAndShardReplacement(t *testing.T) 
 		})
 	}
 }
+
+func TestIssue84VITemporalStorage(t *testing.T) {
+	for _, tr := range []string{"H0STVIC0", "H0NXVIC0", "H0UNVIC0"} {
+		t.Run(tr, func(t *testing.T) {
+			ctx := context.Background()
+			rdb := testRedis(t)
+			const date, code = "20261204", "005930"
+			key := marketdata.VIEventKey(date)
+			t.Cleanup(func() { rdb.Del(ctx, key, viActiveKey, "md:vi:raw") })
+			axis, _, _ := kisSafetyTR(tr)
+			field := axisField(axis, code)
+			if axis == "unified" {
+				field += ":1"
+			}
+			makeShard := func() *Shard {
+				s := kisTestShard(nil, false)
+				s.bus = &RedisBus{rdb: rdb}
+				s.kis.entry = newKISEntryState(nil)
+				s.resetKISEntry(date)
+				return s
+			}
+			a, b := makeShard(), makeShard()
+			deliver := func(s *Shard, flag, start, end string) error {
+				frame := []string{date, code, "fixture", "1", flag, end, start, "1", "100", "90", "10", "95", "5", "1"}
+				if axis == "unified" {
+					frame = append(frame, "1")
+				}
+				frame = append(frame, "N")
+				frames, _, err := s.decodeKIS([]byte("0|" + tr + "|1|" + strings.Join(frame, "^")))
+				if err != nil || len(frames) != 1 {
+					t.Fatalf("decode: %v %v", frames, err)
+				}
+				return s.handleKISEntryFrame(ctx, tr, frames[0].body, time.Now())
+			}
+			for _, event := range [][3]string{
+				{"Y", "090001", "000000"}, {"N", "090001", "090020"}, {"Y", "090030", "000000"},
+			} {
+				if err := deliver(a, event[0], event[1], event[2]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := rdb.HGet(ctx, viActiveKey, field).Val()
+			if err := deliver(b, "N", "090001", "090020"); err != nil {
+				t.Fatal(err)
+			}
+			if got := rdb.HGet(ctx, viActiveKey, field).Val(); want == "" || got != want {
+				t.Errorf("delayed release erased the newer activation: %q", got)
+			}
+			if err := deliver(a, "N", "090030", "090040"); err != nil || rdb.HExists(ctx, viActiveKey, field).Val() {
+				t.Errorf("matching current release: %v", err)
+			}
+			bad := fmt.Sprintf(`{"source":"kis","axis":%q,"shcode":"005930","business_date":20261204,"vi_time":"090050","active":"true"}`, axis)
+			if err := rdb.HSet(ctx, viActiveKey, field, bad).Err(); err != nil {
+				t.Fatal(err)
+			}
+			if err := deliver(b, "N", "090050", "090100"); err == nil || rdb.HGet(ctx, viActiveKey, field).Val() != bad {
+				t.Errorf("corrupt stored activation should fail closed and retain original bytes: %v", err)
+			}
+		})
+	}
+}

@@ -583,3 +583,28 @@ func TestIssue85NXTUsesItsOwnLiveSocketAndCache(t *testing.T) {
 	}
 	f.sent(t, []string{"NX:" + n58Code, "J:" + n58Code})
 }
+
+func TestIssue84MalformedCandidateVIIsNotAnInactiveSnapshot(t *testing.T) {
+	f := newN58VIFixture(t, nil, nil)
+	f.status(t, 1, 1, "feed-a", true)
+	ctx := context.Background()
+	date := marketdata.TodayKST(time.Now())
+	bad := fmt.Sprintf(`{"source":"kis","axis":"krx","active":"true","shcode":"005930","business_date":%s}`, date)
+	if err := f.rdb.HSet(ctx, "md:vi:active", n58Code, bad).Err(); err != nil {
+		t.Fatal(err)
+	}
+	healthy := f.read(t, "/vi?axis=krx&codes=000660", "watch-bot")
+	if healthy.Safety.VI["krx:000660"].State != "confirmed" {
+		t.Fatalf("corruption affected another candidate: %+v", healthy)
+	}
+	req := httptest.NewRequest("GET", "/vi?axis=krx&codes="+n58Code, nil)
+	req.Header.Set("X-MTD-Internal-Caller", "watch-bot")
+	res, err := f.app.Test(req, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusBadGateway || f.rdb.HGet(ctx, "md:vi:active", n58Code).Val() != bad {
+		t.Fatalf("stored VI corruption became an inactive response: HTTP %d", res.StatusCode)
+	}
+}
