@@ -200,15 +200,7 @@ export function watchBotMessage(message?: string | null): string {
   return koreanOnlyText(replaced) ?? WATCH_BOT_MESSAGE_OMITTED;
 }
 
-export function watchBotSearchNotice(result: { partial?: boolean; stale?: boolean; warning?: string | null; master_fetched_at?: string | null }): string | null {
-  const asOf = result.master_fetched_at && Number.isFinite(Date.parse(result.master_fetched_at))
-    ? formatKstTimestamp(result.master_fetched_at, { date: true }).replace(/ KST$/, "") : null;
-  return [
-    result.partial ? "일부 결과만 표시" : null,
-    result.stale ? `이전 목록${asOf ? ` · 기준 ${asOf}` : ""}` : null,
-    !result.partial && result.warning ? "조회 실패 · 일부 결과만 표시" : null,
-  ].filter(Boolean).join(" · ") || null;
-}
+export { searchResultNotice as watchBotSearchNotice } from "@/lib/api/search-results";
 
 export function watchBotFormMessage(message: string): string {
   return message.replace(/\bmarket_session\b/g, "거래 시간")
