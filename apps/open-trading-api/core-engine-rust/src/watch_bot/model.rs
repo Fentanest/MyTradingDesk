@@ -305,7 +305,14 @@ impl<'de> Deserialize<'de> for WatchBotViGuard {
         // writes the legacy key: follow it and tell the user via the marker.
         if let (Some(new), Some(legacy)) = (saved.block_buy_on_vi, saved.block_buy_on_market_halt) {
             if new != legacy {
-                return Ok(Self { block_buy_on_vi: legacy, vi_block_migrated_from_market_halt: true });
+                // Keep a saved marker: the delta log writes only changed keys, so
+                // a later save leaves the stale new key and must re-read equal.
+                return Ok(Self {
+                    block_buy_on_vi: legacy,
+                    vi_block_migrated_from_market_halt: saved
+                        .vi_block_migrated_from_market_halt
+                        .unwrap_or(true),
+                });
             }
         }
         let migrated = saved.block_buy_on_vi.is_none()
