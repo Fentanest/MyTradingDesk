@@ -289,6 +289,8 @@ pub(super) struct GatewayOrderbook {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(super) struct GatewayEntryConfirmation {
     #[serde(default)]
+    socket: Option<GatewayEntrySocket>,
+    #[serde(default)]
     pub(super) registration_ack_at: i64,
     #[serde(default)]
     pub(super) registration_revision: u64,
@@ -305,7 +307,27 @@ pub(super) struct GatewayEntryConfirmation {
     pub(super) reason: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct GatewayEntrySocket {
+    generation: u64,
+    business_date: String,
+    connected: bool,
+    last_received_at: i64,
+}
+
+fn entry_timestamp_fresh(ts: i64, now_ms: i64, limit: i64) -> bool {
+    ts > 0 && ts <= now_ms && now_ms - ts <= limit
+}
+
 impl GatewayEntryConfirmation {
+    pub(super) fn shares_live_socket(&self, other: &Self, today: &str, now_ms: i64) -> bool {
+        matches!((&self.socket, &other.socket), (Some(left), Some(right))
+            if left.generation > 0 && left.generation == right.generation
+                && [left, right].into_iter().all(|socket|
+                    socket.connected && socket.business_date == today
+                        && entry_timestamp_fresh(socket.last_received_at, now_ms, 90_000)))
+    }
+
     pub(super) fn krx_vi_registration_at(&self, observed_at: i64) -> bool {
         self.state == "unconfirmed"
             && self.reason == "waiting_for_vi_snapshot"
@@ -325,16 +347,20 @@ impl GatewayEntryConfirmation {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(super) struct GatewayEntrySafety {
     #[serde(default)]
+    #[cfg(test)]
     pub(super) socket_generation: u64,
     #[serde(default)]
     pub(super) provider: String,
     #[serde(default)]
+    #[cfg(test)]
     pub(super) connected: bool,
     #[serde(default)]
     pub(super) observed_at: i64,
     #[serde(default)]
+    #[cfg(test)]
     pub(super) last_received_at: i64,
     #[serde(default)]
+    #[cfg(test)]
     pub(super) business_date: String,
     #[serde(default)]
     pub(super) vi: std::collections::HashMap<String, GatewayEntryConfirmation>,
@@ -343,13 +369,16 @@ pub(super) struct GatewayEntrySafety {
 }
 
 impl GatewayEntrySafety {
+    pub(super) fn is_fresh(&self, now_ms: i64) -> bool {
+        self.provider == "kis" && entry_timestamp_fresh(self.observed_at, now_ms, 20_000)
+    }
+
+    #[cfg(test)]
     pub(super) fn is_current(&self, today: &str, now_ms: i64) -> bool {
-        let fresh = |ts: i64, limit| ts > 0 && ts <= now_ms && now_ms - ts <= limit;
-        self.provider == "kis"
+        self.is_fresh(now_ms)
             && self.connected
             && self.socket_generation > 0
-            && fresh(self.observed_at, 20_000)
-            && fresh(self.last_received_at, 90_000)
+            && entry_timestamp_fresh(self.last_received_at, now_ms, 90_000)
             && self.business_date == today
     }
 }

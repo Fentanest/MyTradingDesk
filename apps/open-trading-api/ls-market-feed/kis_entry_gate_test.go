@@ -624,3 +624,44 @@ func TestKISKRXMarketOperationB37(t *testing.T) {
 		t.Errorf("KRX MKO B37 = %#v, want %#v", got, want)
 	}
 }
+
+func TestIssue85UnrelatedDisconnectedSocketDoesNotMaskNXT(t *testing.T) {
+	older, _ := p3jShard(t)
+	newer, _ := p3jShard(t)
+	now := time.Now()
+	older.beginKISSafetyGeneration(5)
+	newer.beginKISSafetyGeneration(6)
+	older.connected.Store(true)
+	older.kis.lastReceivedAt.Store(now.UnixMilli())
+	sub := Sub{"H0NXVIC0", "005930"}
+	older.prepareKISSafetyRegistration(sub)
+	older.handleKISEntryACK(sub.TrCd, sub.TrKey, registerOK, now)
+	body := map[string]any{"MKSC_SHRN_ISCD": "005930", "MKOP_CLS_CODE": "112", "TRHT_YN": "N"}
+	if err := older.handleKISEntryFrame(context.Background(), "H0NXMKO0", body, now); err != nil {
+		t.Fatal(err)
+	}
+
+	f := &Feed{}
+	status := func() marketdata.EntrySafety {
+		return marketdata.ParseEntrySafety(map[string]string{"entry_safety": f.entrySafetyStatus(now)})
+	}
+	for _, shards := range [][]*Shard{{older, newer}, {newer, older}} {
+		f.shards.Store(&shards)
+		got := status()
+		if got.SocketGeneration != 6 || got.Connected || got.VI["krx"].Socket.Connected {
+			t.Fatalf("disconnected KRX authority should stay disconnected: %+v", got)
+		}
+		for _, signal := range []marketdata.EntryConfirmation{got.VI["nxt:005930"], got.Markets["nxt:kospi"]} {
+			if signal.State != "confirmed" || !signal.Socket.Current(older.kisBusinessDate(), now) || signal.Socket.Generation != 5 {
+				t.Fatalf("another socket masked or supplied the NXT evidence: %+v", signal)
+			}
+		}
+	}
+	older.connected.Store(false)
+	got := status()
+	for _, signal := range []marketdata.EntryConfirmation{got.VI["nxt:005930"], got.Markets["nxt:kospi"]} {
+		if signal.State == "confirmed" || signal.Socket.Current(older.kisBusinessDate(), now) {
+			t.Fatalf("disconnected NXT owner still supplied current evidence: %+v", signal)
+		}
+	}
+}

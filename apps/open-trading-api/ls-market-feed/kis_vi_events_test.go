@@ -99,6 +99,10 @@ func TestIssue85KRXVIFailClosedAcrossReconnectAndShardReplacement(t *testing.T) 
 	for _, tc := range []struct{ name, damaged string }{
 		{"missing_stock_code_15_fields", strings.Replace(activation, "^"+code+"^", "^^", 1)},
 		{"truncated_record", "0|H0STVIC0|001|" + date + "^" + code},
+		{"invalid_release_origin", strings.Replace(release, "^090219^090019^", "^110200^106099^", 1)},
+		{"invalid_release_clock", strings.Replace(release, "^090219^090019^", "^110299^090019^", 1)},
+		{"release_before_origin", strings.Replace(release, "^090219^090019^", "^110200^110300^", 1)},
+		{"invalid_activation_clock", strings.Replace(activation, "^090019^", "^240000^", 1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Cleanup(func() { rdb.Del(ctx, viActiveKey, "md:vi:raw", marketdata.VIEventKey(date)) })
@@ -175,6 +179,15 @@ func TestIssue85KRXVIFailClosedAcrossReconnectAndShardReplacement(t *testing.T) 
 			ack(peer, date)
 			before := waitFor(marketdata.KRXVIWaitingForSnapshot)
 			send(peer, activation)
+			for until := time.Now().Add(testWaitLimit(t)); s.vicks.Load() == 0 && time.Now().Before(until); {
+				time.Sleep(time.Millisecond)
+			}
+			transitionKey := marketdata.VIEventKey(date)
+			transitionField := marketdata.VIEventField("krx", code, "")
+			beforeTransition, err := rdb.HGet(ctx, transitionKey, transitionField).Result()
+			if err != nil || s.vicks.Load() != 1 {
+				t.Fatalf("initial activation was not stored: %v", err)
+			}
 			send(peer, tc.damaged)
 			select {
 			case err := <-done:
@@ -191,11 +204,10 @@ func TestIssue85KRXVIFailClosedAcrossReconnectAndShardReplacement(t *testing.T) 
 				t.Fatalf("damaged frame changed active VI rows: count=%d", got)
 			}
 
-			transitionKey := marketdata.VIEventKey(date)
-			transitionField := marketdata.VIEventField("krx", code, "")
-			beforeTransition, err := rdb.HGet(ctx, transitionKey, transitionField).Result()
-			if err != nil {
-				t.Fatal(err)
+			afterDamage, err := rdb.HGet(ctx, transitionKey, transitionField).Result()
+			if err != nil || afterDamage != beforeTransition || s.vicks.Load() != 1 {
+				t.Fatalf("damaged frame changed the latest transition: before=%s after=%s count=%d err=%v",
+					beforeTransition, afterDamage, s.vicks.Load(), err)
 			}
 			for range 2 {
 				next, nextDone := connect()

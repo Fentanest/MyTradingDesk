@@ -943,10 +943,14 @@ return 1
 var updateKRXVIScript = redis.NewScript(`
 local function knownTime(value)
   return type(value) == 'string' and string.match(value, '^%d%d%d%d%d%d$') and value ~= '000000'
+    and string.sub(value, 1, 2) <= '23' and string.sub(value, 3, 4) <= '59' and string.sub(value, 5, 6) <= '59'
 end
 
 local incomingTime = ARGV[4]
 local activates = ARGV[5] == 'true'
+if not knownTime(incomingTime) or (not activates and (not knownTime(ARGV[6]) or ARGV[6] > incomingTime)) then
+  return redis.error_reply('invalid KRX VI event times')
+end
 local latest = redis.call('HGET', KEYS[2], ARGV[2])
 if latest then
   local ok, previous = pcall(cjson.decode, latest)
@@ -969,8 +973,7 @@ if active then
     if not knownTime(previous.vi_time) then
       if not activates then return 0 end
     elseif incomingTime <= previous.vi_time or
-        (not activates and (not knownTime(ARGV[6]) or
-          ARGV[6] < previous.vi_time or ARGV[6] > incomingTime)) then
+        (not activates and ARGV[6] < previous.vi_time) then
       return 0
     end
   elseif type(previous.business_date) == 'string' and previous.business_date > ARGV[3] then

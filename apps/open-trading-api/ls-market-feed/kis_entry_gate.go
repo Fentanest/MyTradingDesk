@@ -307,8 +307,8 @@ func (f *Feed) refreshKISEntryDate() {
 	}
 }
 
-// entrySafetyStatus binds KRX VI, its socket generation, date and liveness
-// to one session. Other safety signals can merge across sessions of that date.
+// entrySafetyStatus keeps each signal's evidence and liveness on its source
+// socket. The top-level fields still describe the fixed KRX registration.
 func (f *Feed) entrySafetyStatus(now time.Time) string {
 	out := marketdata.EntrySafety{Provider: providerKIS, ObservedAt: now.UnixMilli()}
 	resetSignals := func() {
@@ -322,20 +322,6 @@ func (f *Feed) entrySafetyStatus(now time.Time) string {
 		}
 	}
 	resetSignals()
-	merge := func(dst map[string]marketdata.EntryConfirmation, key string, c marketdata.EntryConfirmation, connected bool) {
-		if !connected {
-			c = unconfirmed("socket_disconnected")
-		}
-		cur := dst[key]
-		switch {
-		case cur.State == "":
-			dst[key] = c
-		case c.State == "confirmed" && (cur.State != "confirmed" || c.LastConfirmedAt > cur.LastConfirmedAt):
-			dst[key] = c
-		case cur.State != "confirmed" && cur.Reason == "kis_session_unavailable":
-			dst[key] = c
-		}
-	}
 	for _, s := range f.getShards() {
 		if !s.isKIS() || s.kis.entry == nil {
 			continue
@@ -350,25 +336,41 @@ func (f *Feed) entrySafetyStatus(now time.Time) string {
 		if newDate {
 			resetSignals()
 		}
-		connected := s.connected.Load()
+		socket := &marketdata.EntrySocket{Generation: e.generation, BusinessDate: e.date, Connected: s.connected.Load()}
+		if socket.Connected {
+			socket.LastReceivedAt = s.kis.lastReceivedAt.Load()
+		}
+		signal := func(c marketdata.EntryConfirmation) marketdata.EntryConfirmation {
+			if !socket.Connected {
+				c = unconfirmed("socket_disconnected")
+			}
+			c.Socket = socket
+			return c
+		}
 		if newDate || e.generation > out.SocketGeneration {
 			out.BusinessDate = e.date
-			out.SocketGeneration = e.generation
-			out.Connected = connected
-			out.LastReceivedAt = 0
-			out.VI["krx"] = unconfirmed("socket_disconnected")
-			if connected {
-				out.LastReceivedAt = s.kis.lastReceivedAt.Load()
-				out.VI["krx"] = e.vi["krx"]
-			}
+			out.SocketGeneration = socket.Generation
+			out.Connected = socket.Connected
+			out.LastReceivedAt = socket.LastReceivedAt
+			out.VI["krx"] = signal(e.vi["krx"])
 		}
-		for axis, c := range e.vi {
-			if axis != "krx" {
-				merge(out.VI, axis, c, connected)
+		for key, c := range e.vi {
+			// A dynamic VI key exists only on sessions carrying that
+			// registration. A newer owner invalidates an old owner's ACK.
+			if key != "krx" && (out.VI[key].Socket == nil || socket.Generation > out.VI[key].Socket.Generation) {
+				out.VI[key] = signal(c)
 			}
 		}
 		for key, c := range e.markets {
-			merge(out.Markets, key, c, connected)
+			// Fixed MKO subscriptions can be replicated. Prefer a confirmed
+			// live source, then the newest generation within that tier.
+			current := out.Markets[key]
+			currentLive := current.State == "confirmed" && current.Socket.Current(e.date, now)
+			incomingLive := c.State == "confirmed" && socket.Current(e.date, now)
+			if current.Socket == nil || (incomingLive && !currentLive) ||
+				(incomingLive == currentLive && socket.Generation > current.Socket.Generation) {
+				out.Markets[key] = signal(c)
+			}
 		}
 		e.mu.Unlock()
 	}
@@ -467,23 +469,23 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 		}
 		// VI_CLS_CODE has no legend in the VI sheets. Y/N follows the KRX MKO
 		// sheet G32 and the 2026-10-14 KRX frames (Y/000000 activation, N/hhmmss
-		// release); a release needs its cancellation time.
-		cls, cancel := toStr(body["VI_CLS_CODE"]), toStr(body["VI_CNCL_HOUR"])
+		// release). Both event clocks must be valid before a release can
+		// change active membership or become a transition in Redis.
+		cls := toStr(body["VI_CLS_CODE"])
+		trigger, cancel := toStr(body["CNTG_VI_HOUR"]), toStr(body["VI_CNCL_HOUR"])
+		validTrigger := validKISVIHour(trigger)
 		active := cls == "Y" && (cancel == "" || cancel == "000000")
-		released := cls == "N" && validKISHour(cancel) && cancel != "000000"
-		if (!active && !released) || (axis == "unified" && toStr(body["EXCH_CLS_CODE"]) != "1" && toStr(body["EXCH_CLS_CODE"]) != "2") {
+		released := cls == "N" && validTrigger && validKISVIHour(cancel) && trigger <= cancel
+		if !validTrigger || (!active && !released) || (axis == "unified" && toStr(body["EXCH_CLS_CODE"]) != "1" && toStr(body["EXCH_CLS_CODE"]) != "2") {
 			// Unknown meaning: VI absence on this axis is no longer a fact.
 			return e.invalidateVILocked(axis, code, "vi_interpretation_unconfirmed")
 		}
 		// Keep legacy VI meanings: vi_gubun is 0/1/2/3 and vi_kind a label.
 		// The KIS VI_KIND_CODE legend is absent; leave those fields unknown
 		// for activation instead of pretending KIS codes are LS codes.
-		gubun, eventTime := "", toStr(body["CNTG_VI_HOUR"])
+		gubun, eventTime := "", trigger
 		if released {
 			gubun, eventTime = "0", cancel
-		}
-		if axis == "krx" && (eventTime == "000000" || !validKISHour(eventTime)) {
-			return e.invalidateVILocked(axis, code, "vi_interpretation_unconfirmed")
 		}
 		snap := map[string]string{"shcode": code, "market": s.marketForCode(code), "source": providerKIS, "axis": axis, "feed_mode": axis, "kind": "vi",
 			"business_date": e.date, "active": strconv.FormatBool(active), "vi_gubun": gubun, "vi_kind": "", "vi_time": eventTime,
@@ -609,7 +611,9 @@ func kisPreOpenOrOpenMarketCode(code string) bool {
 	return false
 }
 
-func validKISHour(v string) bool { _, err := time.Parse("150405", v); return err == nil }
+func validKISHour(v string) bool   { _, err := time.Parse("150405", v); return err == nil }
+func validKISVIHour(v string) bool { return len(v) == 6 && v != "000000" && validKISHour(v) }
+
 func validKRCode(v string) bool {
 	if len(v) != 6 {
 		return false

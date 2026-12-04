@@ -89,39 +89,42 @@ func watchBotVITargets(c *fiber.Ctx) []viSnapshotTarget {
 	return targets
 }
 
-type viSnapshotScope struct {
-	generation  uint64
+type viSnapshotEpoch struct {
 	incarnation string
 	date        string
 }
 
 type viSnapshotKey struct {
-	scope    viSnapshotScope
-	revision uint64
-	ackAt    int64
-	target   viSnapshotTarget
+	epoch      viSnapshotEpoch
+	generation uint64
+	revision   uint64
+	ackAt      int64
+	target     viSnapshotTarget
 }
 
 func initialVIKey(status map[string]string, safety marketdata.EntrySafety, target viSnapshotTarget) (viSnapshotKey, bool) {
 	conf := safety.VI[target.confirmationKey()]
-	key := viSnapshotKey{
-		scope:    viSnapshotScope{safety.SocketGeneration, status["bus_contract_v2_incarnation"], safety.BusinessDate},
-		revision: conf.RegistrationRevision,
-		target:   target,
+	now := time.Now()
+	today := marketdata.TodayKST(now)
+	incarnation := status["bus_contract_v2_incarnation"]
+	if safety.Provider != "kis" || incarnation == "" || conf.RegistrationRevision == 0 ||
+		!conf.Socket.Current(today, now) || safety.ObservedAt <= 0 || safety.ObservedAt > now.UnixMilli() ||
+		now.UnixMilli()-safety.ObservedAt > (20*time.Second).Milliseconds() {
+		return viSnapshotKey{}, false
 	}
-	ready := safety.Connected && safety.Provider == "kis" && safety.SocketGeneration > 0 && conf.RegistrationRevision > 0
+	key := viSnapshotKey{
+		epoch:      viSnapshotEpoch{incarnation, today},
+		generation: conf.Socket.Generation,
+		revision:   conf.RegistrationRevision,
+		target:     target,
+	}
 	if target.axis == "krx" {
 		key.ackAt = conf.RegistrationAckAt
-		now := time.Now()
-		fresh := func(at int64, limit time.Duration) bool {
-			return at > 0 && at <= now.UnixMilli() && now.UnixMilli()-at <= limit.Milliseconds()
-		}
-		return key, ready && key.scope.incarnation != "" && safety.BusinessDate == marketdata.TodayKST(now) &&
-			fresh(safety.ObservedAt, 20*time.Second) && fresh(safety.LastReceivedAt, 90*time.Second) &&
-			conf.State == "unconfirmed" && conf.Reason == marketdata.KRXVIWaitingForSnapshot &&
-			conf.RegistrationAckAt > 0 && conf.RegistrationAckAt <= safety.ObservedAt
+		return key, conf.State == "unconfirmed" && conf.Reason == marketdata.KRXVIWaitingForSnapshot &&
+			key.ackAt > 0 && key.ackAt <= safety.ObservedAt
 	}
-	return key, ready && conf.State == "confirmed" && conf.Measured
+	return key, conf.State == "confirmed" && conf.Measured &&
+		conf.LastConfirmedAt > 0 && conf.LastConfirmedAt <= safety.ObservedAt
 }
 
 type viSnapshotResult struct {
@@ -136,6 +139,11 @@ type viSnapshotCheck struct {
 	result viSnapshotResult
 }
 
+type viSnapshotCacheEntry struct {
+	viSnapshotCheck
+	observedAt int64
+}
+
 type viSnapshotFlight struct {
 	done   chan struct{}
 	result viSnapshotResult
@@ -144,10 +152,10 @@ type viSnapshotFlight struct {
 type VISnapshotVerifier struct {
 	init sync.Once
 	mu   sync.Mutex
-	// Only the latest feed generation and one revision per target are cached.
-	scope       viSnapshotScope
+	// Each target retains one socket/revision within the current feed epoch.
+	epoch       viSnapshotEpoch
 	observedAt  int64
-	cache       map[viSnapshotTarget]viSnapshotCheck
+	cache       map[viSnapshotTarget]viSnapshotCacheEntry
 	flights     map[viSnapshotKey]*viSnapshotFlight
 	callSlot    chan struct{}
 	budgetUntil time.Time
@@ -162,7 +170,7 @@ func NewVISnapshotVerifier() *VISnapshotVerifier {
 
 func (v *VISnapshotVerifier) verify(ctx context.Context, client *kis.Client, key viSnapshotKey, observedAt int64) viSnapshotResult {
 	v.init.Do(func() {
-		v.cache = make(map[viSnapshotTarget]viSnapshotCheck)
+		v.cache = make(map[viSnapshotTarget]viSnapshotCacheEntry)
 		v.flights = make(map[viSnapshotKey]*viSnapshotFlight)
 		v.callSlot = make(chan struct{}, 1)
 		if v.timeout == 0 {
@@ -177,16 +185,26 @@ func (v *VISnapshotVerifier) verify(ctx context.Context, client *kis.Client, key
 	})
 
 	v.mu.Lock()
-	if key.scope != v.scope {
+	if key.epoch != v.epoch {
 		if observedAt < v.observedAt {
 			v.mu.Unlock()
 			return viSnapshotResult{reason: viSnapshotUnverified}
 		}
-		v.scope = key.scope
+		v.epoch = key.epoch
 		clear(v.cache)
 	}
 	v.observedAt = max(v.observedAt, observedAt)
-	if cached, ok := v.cache[key.target]; ok && cached.key == key &&
+	cached := v.cache[key.target]
+	if cached.observedAt > observedAt {
+		v.mu.Unlock()
+		return viSnapshotResult{reason: viSnapshotUnverified}
+	}
+	if cached.key != key {
+		cached = viSnapshotCacheEntry{viSnapshotCheck: viSnapshotCheck{key: key}}
+	}
+	cached.observedAt = observedAt
+	v.cache[key.target] = cached
+	if (cached.result.state != "" || cached.result.reason != "") &&
 		(cached.result.expires.IsZero() || time.Now().Before(cached.result.expires)) {
 		v.mu.Unlock()
 		return cached.result
@@ -213,8 +231,9 @@ func (v *VISnapshotVerifier) verify(ctx context.Context, client *kis.Client, key
 	result := v.check(callCtx, client, key)
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.scope == key.scope && v.cache[key.target].key.revision <= key.revision {
-		v.cache[key.target] = viSnapshotCheck{key: key, result: result}
+	if latest := v.cache[key.target]; latest.key == key {
+		latest.result = result
+		v.cache[key.target] = latest
 	}
 	flight.result = result
 	delete(v.flights, key)
@@ -233,7 +252,7 @@ func (v *VISnapshotVerifier) check(ctx context.Context, client *kis.Client, key 
 	// caller is queued; it must see the cooldown before starting another read.
 	v.mu.Lock()
 	budgetUntil := v.budgetUntil
-	current := v.scope == key.scope
+	current := v.cache[key.target].key == key
 	v.mu.Unlock()
 	if time.Now().Before(budgetUntil) {
 		return viSnapshotResult{reason: viSnapshotBudget, expires: budgetUntil}
@@ -309,6 +328,9 @@ func applyInitialVI(status map[string]string, safety *marketdata.EntrySafety, ta
 			continue
 		}
 		if !ready {
+			if _, exists := safety.VI[target.confirmationKey()]; exists {
+				blocked[target.confirmationKey()] = viSnapshotUnverified
+			}
 			continue
 		}
 		switch {
@@ -317,40 +339,50 @@ func applyInitialVI(status map[string]string, safety *marketdata.EntrySafety, ta
 		case check.result.reason != "":
 			blocked[target.confirmationKey()] = check.result.reason
 		case check.result.state == "Y" && events[target.eventField()] <= check.result.startedAt:
-			active = appendSnapshotVI(active, target, safety.BusinessDate)
+			active = appendSnapshotVI(active, target, key.epoch.date)
 		}
 	}
 	for key, reason := range blocked {
-		safety.VI[key] = marketdata.EntryConfirmation{State: "unconfirmed", Reason: reason, RegistrationRevision: safety.VI[key].RegistrationRevision}
+		previous := safety.VI[key]
+		safety.VI[key] = marketdata.EntryConfirmation{
+			State: "unconfirmed", Reason: reason, RegistrationRevision: previous.RegistrationRevision, Socket: previous.Socket,
+		}
 	}
 	return active
 }
 
 func applyKRXInitialVI(safety *marketdata.EntrySafety, target viSnapshotTarget, key viSnapshotKey, ready bool, check viSnapshotCheck, active []marketdata.VI) []marketdata.VI {
-	confirmation := marketdata.EntryConfirmation{State: "unconfirmed", Reason: viSnapshotUnverified, RegistrationRevision: key.revision}
+	confirmation := marketdata.EntryConfirmation{State: "unconfirmed", Reason: viSnapshotUnverified,
+		RegistrationRevision: key.revision, Socket: safety.VI["krx"].Socket}
 	if ready && key == check.key {
 		switch {
 		case check.result.reason != "":
 			confirmation.Reason = check.result.reason
 		case check.result.state == "Y":
 			confirmation.Reason = viSnapshotActive
-			active = appendSnapshotVI(active, target, safety.BusinessDate)
+			active = appendSnapshotVI(active, target, key.epoch.date)
 		case check.result.state == "N" && check.result.startedAt >= key.ackAt:
-			confirmation.State = "confirmed"
-			confirmation.Measured = true
-			confirmation.LastConfirmedAt = check.result.verifiedAt
-			confirmation.Reason = "vi_initial_snapshot_verified"
 			// A missed release can leave a pre-ACK activation behind. Scope the
 			// newer REST result to this candidate response. Live activations in
 			// the new registration and uncertain ordering still block.
 			active = slices.DeleteFunc(active, func(row marketdata.VI) bool {
-				if row.Code != target.code || row.Axis != "krx" || row.BusinessDate != key.scope.date ||
+				if row.Code != target.code || row.Axis != "krx" || row.BusinessDate != key.epoch.date ||
 					row.RecvTs <= 0 || row.RecvTs >= key.ackAt || row.Time == "000000" {
 					return false
 				}
 				eventAt, err := time.ParseInLocation("20060102150405", row.BusinessDate+row.Time, kstZone)
 				return err == nil && eventAt.UnixMilli() < key.ackAt
 			})
+			if slices.ContainsFunc(active, func(row marketdata.VI) bool {
+				return row.Active && row.Axis == "krx" && row.Code == target.code
+			}) {
+				confirmation.Reason = viSnapshotActive
+			} else {
+				confirmation.State = "confirmed"
+				confirmation.Measured = true
+				confirmation.LastConfirmedAt = check.result.verifiedAt
+				confirmation.Reason = "vi_initial_snapshot_verified"
+			}
 		}
 	}
 	if safety.VI != nil {

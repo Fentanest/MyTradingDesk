@@ -107,19 +107,27 @@ func (f *n58VIFixture) status(t *testing.T, generation, revision uint64, incarna
 	if confirmed {
 		state = "confirmed"
 	}
-	c := marketdata.EntryConfirmation{State: state, Measured: confirmed, RegistrationRevision: revision}
 	now := time.Now()
-	krx := marketdata.EntryConfirmation{State: "unconfirmed", RegistrationRevision: revision}
+	socket := &marketdata.EntrySocket{Generation: generation, BusinessDate: marketdata.TodayKST(now),
+		Connected: true, LastReceivedAt: now.UnixMilli()}
+	c := marketdata.EntryConfirmation{State: state, Measured: confirmed, RegistrationRevision: revision, Socket: socket}
+	krx := marketdata.EntryConfirmation{State: "unconfirmed", RegistrationRevision: revision, Socket: socket}
 	if confirmed {
+		c.LastConfirmedAt = now.UnixMilli()
 		krx.Reason = marketdata.KRXVIWaitingForSnapshot
 		krx.RegistrationAckAt = now.UnixMilli()
 	}
 	safety := marketdata.EntrySafety{Provider: "kis", Connected: true, SocketGeneration: generation,
-		BusinessDate: marketdata.TodayKST(now), ObservedAt: now.UnixMilli(), LastReceivedAt: now.UnixMilli(),
+		BusinessDate: socket.BusinessDate, ObservedAt: now.UnixMilli(), LastReceivedAt: now.UnixMilli(),
 		VI: map[string]marketdata.EntryConfirmation{
 			"krx": krx, "nxt:" + n58Code: c, "unified:" + n58Code: c,
 		},
 	}
+	f.writeStatus(t, safety, incarnation)
+}
+
+func (f *n58VIFixture) writeStatus(t *testing.T, safety marketdata.EntrySafety, incarnation string) {
+	t.Helper()
 	raw, err := json.Marshal(safety)
 	if err != nil {
 		t.Fatal(err)
@@ -518,8 +526,60 @@ func TestIssue85KRXSnapshotResolvesOnlyEarlierCandidateActivation(t *testing.T) 
 	}
 	writeActivation(n58Code, time.Now().In(kstZone))
 	out = f.read(t, path, "watch-bot")
-	if len(out.Active) != 2 {
-		t.Fatalf("active event on the current registration must survive cached REST N: %+v", out)
+	if c := out.Safety.VI["krx:"+n58Code]; len(out.Active) != 2 || c.State != "unconfirmed" || c.Reason != viSnapshotActive {
+		t.Fatalf("active event on the current registration must block despite cached REST N: %+v", out)
+	}
+	f.status(t, 2, 2, "feed-a", false)
+	out = f.read(t, path, "watch-bot")
+	if c := out.Safety.VI["krx:"+n58Code]; len(out.Active) != 2 || c.State != "unconfirmed" {
+		t.Fatalf("retiring damaged registration must preserve the active row and discard cached N: %+v", out)
 	}
 	f.sent(t, []string{"J:" + n58Code})
+}
+
+func TestIssue85NXTUsesItsOwnLiveSocketAndCache(t *testing.T) {
+	f := newN58VIFixture(t, nil, nil)
+	now := time.Now()
+	date := marketdata.TodayKST(now)
+	nxtKey := "nxt:" + n58Code
+	nxtSocket := marketdata.EntrySocket{Generation: 5, BusinessDate: date, Connected: true, LastReceivedAt: now.UnixMilli()}
+	krxSocket := marketdata.EntrySocket{Generation: 6, BusinessDate: date}
+	krx := marketdata.EntryConfirmation{State: "unconfirmed", Reason: "socket_disconnected", Socket: &krxSocket}
+	nxt := marketdata.EntryConfirmation{State: "confirmed", Measured: true, RegistrationRevision: 11,
+		LastConfirmedAt: now.UnixMilli(), Socket: &nxtSocket}
+	safety := marketdata.EntrySafety{Provider: "kis", BusinessDate: date, SocketGeneration: 6,
+		ObservedAt: now.UnixMilli(), VI: map[string]marketdata.EntryConfirmation{"krx": krx, nxtKey: nxt}}
+	path := "/vi?axis=nxt&codes=" + n58Code
+	f.writeStatus(t, safety, "feed-a")
+	if out := f.read(t, path, "watch-bot"); out.Safety.VI[nxtKey].State != "confirmed" {
+		t.Fatalf("independent NXT verification blocked: %+v", out)
+	}
+
+	krxSocket.Generation = 7
+	krxSocket.Connected = true
+	krxSocket.LastReceivedAt = time.Now().UnixMilli()
+	krx.RegistrationAckAt = krxSocket.LastReceivedAt
+	krx.RegistrationRevision = 12
+	krx.Reason = marketdata.KRXVIWaitingForSnapshot
+	safety.SocketGeneration = 7
+	safety.Connected = true
+	safety.LastReceivedAt = krxSocket.LastReceivedAt
+	safety.ObservedAt = krxSocket.LastReceivedAt
+	safety.VI["krx"] = krx
+	f.writeStatus(t, safety, "feed-a")
+	krxOut := f.read(t, "/vi?axis=krx&codes="+n58Code, "watch-bot")
+	if krxOut.Safety.VI["krx:"+n58Code].State != "confirmed" {
+		t.Fatalf("fresh KRX verification failed: %+v", krxOut)
+	}
+	if out := f.read(t, path, "watch-bot"); out.Safety.VI[nxtKey].State != "confirmed" {
+		t.Fatalf("new KRX generation evicted an independent NXT confirmation: %+v", out)
+	}
+
+	nxtSocket.LastReceivedAt = now.Add(-91 * time.Second).UnixMilli()
+	f.writeStatus(t, safety, "feed-a")
+	out := f.read(t, path, "watch-bot")
+	if c := out.Safety.VI[nxtKey]; c.State != "unconfirmed" || c.Reason != viSnapshotUnverified {
+		t.Fatalf("NXT used another socket's freshness: %+v", out)
+	}
+	f.sent(t, []string{"NX:" + n58Code, "J:" + n58Code})
 }

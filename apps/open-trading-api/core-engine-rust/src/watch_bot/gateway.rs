@@ -43,15 +43,13 @@ impl GatewayEntryHaltSnapshot {
 
         let unavailable = || entry_halt_block_reason(false, true, false, false, false);
         let today = now.with_timezone(&chrono_tz::Asia::Seoul).format("%Y%m%d").to_string();
+        let now_ms = now.timestamp_millis();
         let feed = &self.feed.entry_safety;
         let vi = &self.vi.entry_safety;
         let market = &self.market.entry_safety;
         if !self.feed.configured
             || !matches!(listing, "kospi" | "kosdaq")
-            || ![feed, vi, market].into_iter().all(|safety| {
-                safety.socket_generation == feed.socket_generation
-                    && safety.is_current(&today, now.timestamp_millis())
-            })
+            || ![feed, vi, market].into_iter().all(|safety| safety.is_fresh(now_ms))
         {
             return unavailable();
         }
@@ -63,17 +61,19 @@ impl GatewayEntryHaltSnapshot {
         let vi_confirmed = if vi_axis == "krx" {
             matches!((feed.vi.get("krx"), vi.vi.get("krx"), vi.vi.get(&vi_key)),
                 (Some(feed_ack), Some(detail_ack), Some(candidate))
-                    if feed_ack.krx_vi_registration_at(feed.observed_at)
+                    if feed_ack.shares_live_socket(detail_ack, &today, now_ms)
+                        && detail_ack.shares_live_socket(candidate, &today, now_ms)
+                        && feed_ack.krx_vi_registration_at(feed.observed_at)
                         && detail_ack.krx_vi_registration_at(vi.observed_at)
                         && feed_ack.registration_revision == detail_ack.registration_revision
                         && feed_ack.registration_ack_at == detail_ack.registration_ack_at
                         && candidate.registration_revision == feed_ack.registration_revision
-                        && candidate.confirmed_at(now.timestamp_millis())
+                        && candidate.confirmed_at(now_ms)
                         && candidate.last_confirmed_at >= feed_ack.registration_ack_at)
         } else {
             matching_entry_confirmation(
-                feed.vi.get(&vi_key), feed.observed_at,
-                vi.vi.get(&vi_key), vi.observed_at, true,
+                feed.vi.get(&vi_key), vi.vi.get(&vi_key),
+                (feed.observed_at, vi.observed_at), (&today, now_ms), true,
             )
         };
         if !vi_confirmed {
@@ -85,8 +85,8 @@ impl GatewayEntryHaltSnapshot {
         for &venue in venues {
             let key = format!("{venue}:{listing}");
             if !matching_entry_confirmation(
-                feed.markets.get(&key), feed.observed_at,
-                market.markets.get(&key), market.observed_at, false,
+                feed.markets.get(&key), market.markets.get(&key),
+                (feed.observed_at, market.observed_at), (&today, now_ms), false,
             ) {
                 return unavailable();
             }
@@ -149,17 +149,19 @@ pub(super) fn entry_halt_route(config: &WatchBotJobConfig) -> Option<(&'static s
 
 fn matching_entry_confirmation(
     feed: Option<&GatewayEntryConfirmation>,
-    feed_observed_at: i64,
     detail: Option<&GatewayEntryConfirmation>,
-    detail_observed_at: i64,
+    observed: (i64, i64),
+    (today, now_ms): (&str, i64),
     dynamic: bool,
 ) -> bool {
     match (feed, detail) {
         (Some(feed), Some(detail)) => {
-            feed.confirmed_at(feed_observed_at)
-                && detail.confirmed_at(detail_observed_at)
+            feed.shares_live_socket(detail, today, now_ms)
+                && feed.confirmed_at(observed.0)
+                && detail.confirmed_at(observed.1)
                 && feed.registration_revision == detail.registration_revision
-                && (!dynamic || detail.registration_revision > 0)
+                && (!dynamic || (detail.registration_revision > 0
+                    && feed.last_confirmed_at == detail.last_confirmed_at))
         }
         _ => false,
     }
@@ -2046,12 +2048,15 @@ mod entry_halt_tests {
 
     fn wire() -> [Value; 3] {
         let stamp = at().timestamp_millis();
-        let signal = json!({"state":"confirmed", "measured":true, "last_confirmed_at":stamp});
+        let socket = json!({
+            "generation":3,"business_date":TODAY,"connected":true,"last_received_at":stamp
+        });
+        let signal = json!({"state":"confirmed","measured":true,"last_confirmed_at":stamp,"socket":socket});
         let mut dynamic = signal.clone();
         dynamic["registration_revision"] = json!(17);
         let krx_registration = json!({
             "state":"unconfirmed","reason":"waiting_for_vi_snapshot",
-            "registration_ack_at":stamp,"registration_revision":18
+            "registration_ack_at":stamp,"registration_revision":18,"socket":socket
         });
         let mut krx_candidate = signal.clone();
         krx_candidate["registration_revision"] = json!(18);
@@ -2190,13 +2195,13 @@ mod entry_halt_tests {
 
         for (index, pointer, value) in [
             (0, "/configured", json!(false)),
-            (1, "/entry_safety/connected", json!(false)),
+            (1, "/entry_safety/vi/unified:005930/socket/connected", json!(false)),
             (2, "/entry_safety/provider", json!("ls")),
-            (1, "/entry_safety/socket_generation", json!(4)),
-            (2, "/entry_safety/socket_generation", json!(0)),
+            (1, "/entry_safety/vi/unified:005930/socket/generation", json!(4)),
+            (2, "/entry_safety/markets/krx:kospi/socket/generation", json!(0)),
             (0, "/entry_safety/observed_at", json!(at().timestamp_millis() - 20_001)),
-            (1, "/entry_safety/last_received_at", json!(at().timestamp_millis() - 90_001)),
-            (2, "/entry_safety/business_date", json!("20261111")),
+            (1, "/entry_safety/vi/unified:005930/socket/last_received_at", json!(at().timestamp_millis() - 90_001)),
+            (2, "/entry_safety/markets/krx:kospi/socket/business_date", json!("20261111")),
             (1, "/entry_safety/vi/unified:005930/state", json!("unconfirmed")),
             (0, "/entry_safety/vi/unified:005930/measured", json!(false)),
             (1, "/entry_safety/vi", json!({})),
@@ -2250,6 +2255,34 @@ mod entry_halt_tests {
         let mut damaged = wire();
         damaged[0]["entry_safety"]["vi"]["krx"]["reason"] = json!("damaged_vi_frame");
         assert!(block(damaged, X).is_some(), "snapshot outlived socket damage");
+    }
+
+    #[test]
+    fn issue_85_unrelated_disconnected_krx_socket_does_not_mask_nxt() {
+        let nxt = config("NX", true, "", "");
+        let krx = config("J", true, "", "");
+        let block = |snapshot, config| parse(snapshot).unwrap().unwrap()
+            .buy_block_reason(config, X, "kospi", at());
+        let mut snapshot = wire();
+        for entry in &mut snapshot {
+            let safety = &mut entry["entry_safety"];
+            safety["connected"] = json!(false);
+            safety["socket_generation"] = json!(6);
+            safety["last_received_at"] = json!(0);
+            safety["vi"]["krx"]["socket"]["connected"] = json!(false);
+            safety["vi"]["krx"]["socket"]["generation"] = json!(6);
+            safety["vi"]["nxt:005930"]["socket"]["generation"] = json!(5);
+            safety["markets"]["nxt:kospi"]["socket"]["generation"] = json!(5);
+        }
+        assert_eq!(block(snapshot.clone(), &nxt), None);
+        assert!(block(snapshot.clone(), &krx).is_some());
+
+        let mut stale_market = snapshot.clone();
+        stale_market[2]["entry_safety"]["markets"]["nxt:kospi"]["socket"]["last_received_at"] =
+            json!(at().timestamp_millis() - 90_001);
+        assert!(block(stale_market, &nxt).is_some());
+        snapshot[1]["entry_safety"]["vi"]["nxt:005930"]["socket"]["connected"] = json!(false);
+        assert!(block(snapshot, &nxt).is_some());
     }
 
     #[test]
