@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -49,7 +50,10 @@ type Config struct {
 	// IndexObservationDir is the narrow feed-owned durable sidecar for IJ_
 	// measurement records. Its failure degrades only index observation; it must
 	// not stop the existing realtime, candle, or order paths.
-	IndexObservationDir string
+	IndexObservationDir   string
+	SocketJournalDir      string
+	SocketJournalDays     int
+	SocketJournalMaxBytes int64
 	// KIS realtime (F1 B, kis_ws.go). KISKeys holds secrets and is never logged.
 	KISRESTURL     string
 	KISWSURL       string
@@ -142,6 +146,9 @@ func LoadConfig() Config {
 		IndexObservationDir: env("LS_FEED_INDEX_OBSERVATION_DIR", "/app/data/shared/index-observations"),
 		FillBudgetMode:      strings.ToLower(strings.TrimSpace(env("FEED_FILL_BUDGET_MODE", "legacy"))),
 	}
+	cfg.SocketJournalDir = env("LS_FEED_SOCKET_JOURNAL_DIR", filepath.Join(cfg.IndexObservationDir, "socket-journal"))
+	cfg.SocketJournalDays = max(1, envInt("LS_FEED_SOCKET_JOURNAL_DAYS", 60))
+	cfg.SocketJournalMaxBytes = int64(max(1, envInt("LS_FEED_SOCKET_JOURNAL_MAX_BYTES", 64<<20)))
 	cfg.KISRESTURL, cfg.KISWSURL, cfg.KISKeys = kisConfigFromEnv()
 	cfg.KISHTSID = strings.TrimSpace(os.Getenv("KIS_HTS_ID"))
 	return cfg

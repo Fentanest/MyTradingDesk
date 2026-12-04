@@ -18,6 +18,8 @@ type socketReadFacts struct {
 	pendingControl time.Time
 	restore        func()
 	probe          *socketProbe
+	journal        *socketJournalConnection
+	handlingSince  time.Time
 }
 
 func (s *observationStore) MarkGenerationRead(shard int, generation uint64, at time.Time) {
@@ -54,6 +56,7 @@ func (s *Shard) trackSocketReads(conn *websocket.Conn, generation uint64, probes
 		if err := ping(data); err != nil {
 			return err
 		}
+		r.journal.read(at, "WS_PING")
 		onControl(at)
 		return nil
 	})
@@ -68,6 +71,7 @@ func (s *Shard) trackSocketReads(conn *websocket.Conn, generation uint64, probes
 		if r.probe != nil {
 			r.probe.pong(data, at)
 		}
+		r.journal.read(at, "WS_PONG")
 		onControl(at)
 		return nil
 	})
@@ -92,12 +96,23 @@ func (r *socketReadFacts) readMessage(conn *websocket.Conn) ([]byte, time.Time, 
 	if err == nil && r.probe != nil {
 		r.probe.noteRead()
 	}
+	if err == nil && r.journal != nil {
+		r.handlingSince = time.Now()
+	}
 	return raw, r.shard.noticeNow(), err
 }
 
 // Called after every decoded frame has completed Redis/roller hand-off. It
 // publishes the read instant, not the later handler-completion clock.
+// Also called on a fatal handler error, which must not advance the public watermark.
+func (r *socketReadFacts) recordFrameHandling() {
+	if r.journal != nil {
+		r.journal.handled(r.handlingSince, time.Now())
+	}
+}
+
 func (r *socketReadFacts) handled(at time.Time) {
+	r.recordFrameHandling()
 	if r.pendingControl.After(at) {
 		at = r.pendingControl
 	}

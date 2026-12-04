@@ -68,7 +68,8 @@ type Feed struct {
 	// rootCtx is the long-lived feed context (set in run). startShards parents new
 	// shard contexts to it, so the manual /reconnect handler must use it — never a
 	// request-scoped context, or the rebuilt shards would die with the request.
-	rootCtx context.Context
+	rootCtx       context.Context
+	socketJournal *socketJournal
 }
 
 func newFeed(cfg Config, bus *RedisBus, kst *time.Location) *Feed {
@@ -354,6 +355,10 @@ func lsKeyStatusesForMode(infos []WSKeyInfo, mode string) []feedKeyStatus {
 func (f *Feed) buildShards(ctx context.Context) ([]*Shard, map[string]time.Time, error) {
 	token, err := IssueToken(ctx)
 	if err != nil {
+		f.socketJournal.emit(time.Now(), socketJournalEvent{
+			Event: "connect_failed", Provider: providerLS, KeyID: "ls:0",
+			ErrorClass: coordinatorErrorClass(err), Intentional: ctx.Err() != nil,
+		})
 		return nil, nil, err
 	}
 	log.Printf("LS token issued (expires_in=%ds)", token.ExpiresIn)
@@ -420,6 +425,10 @@ func (f *Feed) buildShards(ctx context.Context) ([]*Shard, map[string]time.Time,
 		fmt.Sscanf(status.ID, "ls:%d", &index)
 		keyToken, err := IssueTokenForKey(ctx, index)
 		if err != nil {
+			f.socketJournal.emit(time.Now(), socketJournalEvent{
+				Event: "connect_failed", Provider: providerLS, KeyID: "ls:" + strconv.Itoa(index),
+				ErrorClass: coordinatorErrorClass(err), Intentional: ctx.Err() != nil,
+			})
 			status.Error = "token_unavailable"
 			log.Printf("LS subscription key %s token failed; its sessions stay closed: %v", status.ID, err)
 			continue
@@ -494,6 +503,7 @@ func (f *Feed) buildShards(ctx context.Context) ([]*Shard, map[string]time.Time,
 	storm := newReconnectStormDetector(shards)
 	handoffs := &registrationHandoffs{claims: map[string]registrationClaim{}, shards: shards}
 	for _, symbolShard := range shards {
+		symbolShard.socketJournal = f.socketJournal
 		symbolShard.reconnectStorm = storm
 		symbolShard.handoffs = handoffs
 	}
@@ -759,6 +769,7 @@ func (f *Feed) reconnectScheduler(ctx context.Context) {
 			return
 		case <-timer.C:
 		}
+		f.socketJournal.emit(time.Now(), socketJournalEvent{Event: "daily_reconnect", Intentional: true})
 		log.Printf("daily reconnect firing: re-issuing LS token + rebuilding shards")
 		if err := f.startShards(ctx); err != nil {
 			log.Printf("daily reconnect failed: %v", err)
@@ -833,6 +844,7 @@ func (f *Feed) healthPayloadForQuery(query url.Values) (map[string]any, bool) {
 	initState, lastErrClass, nextRetryAt, lastSuccessAt := f.currentInitState()
 	ready := initState == "streaming" && status == "ok" && authorityReady
 	payload := map[string]any{
+		"socket_journal":   f.socketJournal.health(),
 		"status":           status,
 		"ready":            ready,
 		"startup_state":    initState,
@@ -1018,6 +1030,19 @@ func main() {
 	if bus.observations != nil {
 		indexBootID = bus.observations.bootID
 	}
+	if indexBootID == "" {
+		indexBootID = newProcessBootID()
+	}
+	journalCtx, stopJournal := context.WithCancel(context.Background())
+	feed.socketJournal = startSocketJournal(journalCtx, cfg, indexBootID, processStartedAt)
+	defer func() {
+		feed.socketJournal.emit(time.Now(), socketJournalEvent{Event: "process_stop", Intentional: true})
+		stopJournal()
+		select {
+		case <-feed.socketJournal.done:
+		case <-time.After(time.Second):
+		}
+	}()
 	feed.indexObservations = newIndexObservationCollectorStartedAt(cfg.IndexObservationDir, time.Now, indexBootID, processStartedAt)
 	defer feed.indexObservations.close()
 

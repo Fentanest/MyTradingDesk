@@ -22,6 +22,7 @@ bash scripts/deploy-compose.sh --verify      # 이미지·실행 컨테이너 re
 `ls-market-feed`는 UID/GID 65532 로 실행됩니다. 일반 기동 전에 1회 아래를 모두 준비해야 합니다. 하나라도 빠지면 피드가 기동 실패하거나 연결이 0 으로 남습니다(증상: 피드 health 의 `last_error_class=configuration`, `connected_shards=0`).
 
 - `data/ls-feed-authority`(0700), `data/shared/writer-authority`(0755), `data/shared/index-observations`(0700)을 65532:65532 소유로 만들고 `data/shared/last-known-quotes`는 `chown -R 65532:65532`.
+- 피드는 기존 index-observations 볼륨 아래 `socket-journal/`을 0700으로 만들고 LS·KIS 소켓 사건을 KST 날짜별 JSONL로 보존합니다. 기본 한도는 오늘을 포함한 60일과 합계 64 MiB입니다.
 - 새 피드 이미지로 `docker compose run --rm --no-deps ls-market-feed authority-init`을 1회 실행(일반 기동은 authority 가 없으면 실패).
 - coordinator 키 `ls-coordinator-market-feed.key`는 **그룹만** 65532 로 바꾸고 모드 0640.
 

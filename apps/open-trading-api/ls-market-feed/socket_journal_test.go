@@ -1,0 +1,231 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+func TestSocketJournalDisconnect(t *testing.T) {
+	var anchor sync.Once
+	var clockStart time.Time
+	boundary := time.Now().Truncate(time.Minute).Add(time.Minute)
+	clock := func() time.Time {
+		anchor.Do(func() { clockStart = time.Now() })
+		return boundary.Add(-100 * time.Millisecond).Add(time.Since(clockStart))
+	}
+	store := newObservationStoreWithClock(clock)
+	bus, _ := observationTestBus(t, store)
+	cfg := Config{SocketJournalDir: filepath.Join(t.TempDir(), "socket-journal"),
+		SocketJournalDays: 60, SocketJournalMaxBytes: 1 << 20, KISHTSID: "fixtureHTS"}
+	shard := NewKISShard(3, cfg, kisKey{ID: kisOrderKeyID}, nil, nil, nil, bus, nil)
+	shard.kis.approval = "fixtureSocketCredential"
+	shard.token = "fixtureAccess"
+	shard.noticeClock = clock
+	shard.setPlannedRegistrations(sessionPlan{Rows: []plannedRegistration{{
+		Sub: Sub{kisKRXTradeTR, "005930"}, Symbol: Symbol{Market: "kospi", Shcode: "005930"},
+	}}})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	shard.socketJournal = startSocketJournal(ctx, cfg, store.bootID, time.Now())
+	client, peer := observationPair(t)
+	served := make(chan error, 1)
+	go func() { served <- shard.serveConn(context.Background(), client) }()
+	_ = peer.SetReadDeadline(time.Now().Add(testWaitLimit(t)))
+	if _, _, err := peer.ReadMessage(); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			if _, _, err := peer.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}()
+	waitProbe(t, func() bool {
+		generations := store.SubscriptionFacts().Generations
+		return len(generations) == 1 && generations[0].PongRepliesMatched > 0
+	})
+
+	private := strings.Join([]string{cfg.KISHTSID, shard.kis.approval, shard.token}, " ")
+	for _, frame := range []string{
+		`{"header":{"tr_id":"H0STCNT0","tr_key":"005930"},"body":{"rt_cd":"0","msg_cd":"OPSP0000"}}`,
+		`{"header":{"tr_id":"H0STCNT0","tr_key":"005930"},"body":{"rt_cd":"1","msg_cd":"OPSP0008","msg1":"MAX SUBSCRIBE OVER ` + private + `"}}`,
+		`{"header":{"tr_id":"PINGPONG"}}`,
+	} {
+		if err := peer.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	closeBody := websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "broker close "+private)
+	if err := peer.WriteControl(websocket.CloseMessage, closeBody, time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-served:
+		var closeErr *websocket.CloseError
+		if !errors.As(err, &closeErr) {
+			t.Fatal("expected peer close")
+		}
+	case <-time.After(testWaitLimit(t)):
+		t.Fatal("socket did not disconnect")
+	}
+	shard.socketJournal.emit(time.Now(), socketJournalEvent{Event: "process_stop", Intentional: true})
+	stopSocketJournalTest(t, shard.socketJournal, cancel)
+
+	paths, err := filepath.Glob(filepath.Join(cfg.SocketJournalDir, "socket-events-*.jsonl"))
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("no journal files: %v", err)
+	}
+	events := map[string]socketJournalEvent{}
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, secret := range strings.Fields(private) {
+			if bytes.Contains(raw, []byte(secret)) {
+				t.Fatal("credential in socket journal")
+			}
+		}
+		for _, line := range bytes.Split(bytes.TrimSuffix(raw, []byte("\n")), []byte("\n")) {
+			event := socketJournalEvent{socketJournalDisconnect: new(socketJournalDisconnect), socketJournalRegistration: new(socketJournalRegistration)}
+			if err := json.Unmarshal(line, &event); err != nil {
+				t.Fatal(err)
+			}
+			at, err := time.Parse(time.RFC3339Nano, event.AtKST)
+			if err != nil || at.UnixMilli() != event.AtUnixMS || at.Format("-07:00") != "+09:00" ||
+				filepath.Base(path) != "socket-events-"+at.Format("20060102")+".jsonl" ||
+				event.Schema != socketJournalSchema || event.ProcessBootID != store.bootID {
+				t.Fatalf("bad event envelope: %+v", event)
+			}
+			events[event.Event] = event
+		}
+	}
+	got := events["disconnect"]
+	if got.socketJournalDisconnect == nil || got.CloseCode == nil || *got.CloseCode != websocket.ClosePolicyViolation ||
+		!strings.HasPrefix(got.CloseText, "broker close") || got.Provider != "kis" || got.KeyID != "kis:0" ||
+		got.Intentional || got.ErrorClass != "read_error" || got.SocketGeneration == nil || *got.SocketGeneration != 1 ||
+		got.Registered != 1 || got.Probe.PingsSent < 1 || got.Probe.PongRepliesMatched < 1 || got.Probe.LastPongReceivedAt == nil ||
+		got.LastReadUnixMS == nil || got.KISPongUnixMS == nil || got.LastReadTR != "PINGPONG" || got.ReadGapMaxUS <= 0 ||
+		got.FrameHandleMaxUS <= 0 || got.FrameHandleMaxAt == nil || got.FrameHandleMaxTR == "" {
+		t.Fatalf("bad disconnect: %+v / %+v", got, got.socketJournalDisconnect)
+	}
+	if refusal := events["registration_refused"]; refusal.TRID != kisKRXTradeTR || refusal.MsgCD != "OPSP0008" ||
+		!strings.HasPrefix(refusal.Msg1, "MAX SUBSCRIBE OVER ") {
+		t.Fatalf("bad refusal: %+v", refusal)
+	}
+	if summary := events["registration_summary"].socketJournalRegistration; summary == nil || !summary.Complete ||
+		summary.Sent != 1 || summary.Total != 1 || summary.SentByTR[kisKRXTradeTR] != 1 {
+		t.Fatalf("bad registration summary: %+v", summary)
+	}
+	if events["process_start"].Revision != buildRevision || !events["process_stop"].Intentional ||
+		events["connect_ok"].ConnectMS == nil {
+		t.Fatal("missing process or connection events")
+	}
+}
+
+func stopSocketJournalTest(t *testing.T, j *socketJournal, cancel context.CancelFunc) {
+	t.Helper()
+	cancel()
+	select {
+	case <-j.done:
+	case <-time.After(testWaitLimit(t)):
+		t.Fatal("journal writer did not stop")
+	}
+}
+
+func TestSocketJournalFullQueue(t *testing.T) {
+	j := &socketJournal{queue: make(chan socketJournalEvent, 1)}
+	shard := &Shard{socketJournal: j}
+	shard.journalConnected(1, time.Now(), time.Now())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		shard.journalConnectFailed(context.Background(), time.Now(), errLSInvalidToken)
+	}()
+	select {
+	case <-done:
+	case <-time.After(testWaitLimit(t)):
+		t.Fatal("full queue blocked socket event producer")
+	}
+	if j.health().Dropped != 1 || len(j.queue) != 1 {
+		t.Fatal(j.health())
+	}
+}
+
+func TestSocketJournalWriteFailureDoesNotAffectReady(t *testing.T) {
+	blocked := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	j := startSocketJournal(ctx, Config{SocketJournalDir: filepath.Join(blocked, "journal"),
+		SocketJournalDays: 60, SocketJournalMaxBytes: 1 << 20}, "fixture", time.Now())
+	stopSocketJournalTest(t, j, cancel)
+	bus, _ := observationTestBus(t, nil)
+	f := newFeed(Config{}, bus, kstZone)
+	f.setInitState("streaming", nil)
+	f.socketJournal = j
+	shard := NewShard(0, Config{}, "fixture", nil, bus, nil, true)
+	shard.connected.Store(true)
+	shards := []*Shard{shard}
+	f.shards.Store(&shards)
+	response := httptest.NewRecorder()
+	f.readyHealthHandler(response, httptest.NewRequest(http.MethodGet, "/health/ready", nil))
+	var got struct {
+		Ready   bool                `json:"ready"`
+		Journal socketJournalHealth `json:"socket_journal"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != http.StatusOK || !got.Ready || got.Journal != (socketJournalHealth{
+		Dir: j.dir, LastError: "not_a_directory", Dropped: 1,
+	}) {
+		t.Fatalf("HTTP %d: %+v", response.Code, got)
+	}
+}
+
+func TestSocketJournalPrunesOldestKSTFiles(t *testing.T) {
+	now := time.Date(2026, 12, 5, 15, 1, 0, 0, time.UTC) // 12/06 in KST
+	j := &socketJournal{dir: t.TempDir(), days: 3, maxBytes: 8}
+	for _, name := range []string{"socket-events-20261203.jsonl", "socket-events-20261204.jsonl", "socket-events-20261205.jsonl",
+		"socket-events-20261206.jsonl", "socket-events-20261301.jsonl", "ticks-v1.jsonl"} {
+		if err := os.WriteFile(filepath.Join(j.dir, name), []byte("1234"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := j.prune(now, 0); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(j.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	if got, want := strings.Join(names, " "), "socket-events-20261205.jsonl socket-events-20261206.jsonl socket-events-20261301.jsonl ticks-v1.jsonl"; got != want {
+		t.Fatalf("retained %q; want %q", got, want)
+	}
+	if err := j.prune(now.AddDate(0, 0, 2), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(j.dir, "socket-events-20261205.jsonl")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expired file survived: %v", err)
+	}
+}

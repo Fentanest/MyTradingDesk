@@ -435,15 +435,21 @@ func (s *Shard) writeText(conn *websocket.Conn, raw []byte) error {
 
 // kisFrame is one decoded KIS message, already in LS header/body form.
 type kisFrame struct {
-	trCd   string
-	header map[string]any
-	body   map[string]any
+	refused bool
+	msgCD   string
+	trCd    string
+	header  map[string]any
+	body    map[string]any
 }
 
 // receiveKIS reads KIS messages and hands them to the shared frame handler.
 func (s *Shard) receiveKIS(ctx context.Context, conn *websocket.Conn, generation uint64, writers *writerGeneration, probes ...*socketProbe) error {
 	reads := s.trackSocketReads(conn, generation, probes...)
 	defer reads.restore()
+	return s.readKIS(ctx, conn, generation, writers, reads)
+}
+
+func (s *Shard) readKIS(ctx context.Context, conn *websocket.Conn, generation uint64, writers *writerGeneration, reads *socketReadFacts) error {
 	lastRead := time.Now()
 	for {
 		if ctx.Err() != nil {
@@ -454,10 +460,25 @@ func (s *Shard) receiveKIS(ctx context.Context, conn *websocket.Conn, generation
 			return err
 		}
 		now := time.Now()
-		s.observeReadGap(now.Sub(lastRead))
+		gap := now.Sub(lastRead)
+		s.observeReadGap(gap)
+		if reads.journal != nil {
+			reads.journal.readGapMax = max(reads.journal.readGapMax, gap)
+		}
 		lastRead = now
 		s.kis.lastReceivedAt.Store(now.UnixMilli())
 		frames, pong, err := s.decodeKIS(raw)
+		if reads.journal != nil {
+			tr := ""
+			switch {
+			case pong:
+				tr = "PINGPONG"
+				reads.journal.kisPingPong = readAt
+			case len(frames) > 0:
+				tr = socketJournalTR(frames[0].trCd)
+			}
+			reads.journal.read(readAt, tr)
+		}
 		if err != nil {
 			s.kis.parseErrs++
 			var recoveryErr error
@@ -477,13 +498,18 @@ func (s *Shard) receiveKIS(ctx context.Context, conn *websocket.Conn, generation
 		}
 		if pong {
 			if err := s.replyKISPing(conn, raw); err != nil {
+				reads.recordFrameHandling()
 				return err
 			}
 			reads.handled(readAt)
 			continue
 		}
 		for _, frame := range frames {
+			if reads.journal != nil && frame.refused {
+				reads.journal.refusal(s, readAt, frame.trCd, frame.msgCD, toStr(frame.header["rsp_msg"]), toStr(frame.header["tr_key"]))
+			}
 			if err := s.handleFrame(ctx, generation, writers, frame.trCd, frame.header, frame.body, now); err != nil {
+				reads.recordFrameHandling()
 				return err
 			}
 		}
@@ -587,7 +613,7 @@ func (s *Shard) decodeKIS(raw []byte) ([]kisFrame, bool, error) {
 			rsp = "cipher_missing"
 		}
 	}
-	return []kisFrame{{trCd: trID, header: map[string]any{
+	return []kisFrame{{trCd: trID, refused: rtCd != "0", msgCD: msgCd, header: map[string]any{
 		"tr_cd": trID, "tr_key": trKey, "rsp_cd": rsp, "rsp_msg": msg1,
 	}}}, false, nil
 }

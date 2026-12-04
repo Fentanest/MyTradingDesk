@@ -142,6 +142,7 @@ func (d *reconnectStormDetector) Observe(shard *Shard, at time.Time) int {
 // paced registration (≤200/5s per socket), and streams tick frames onto the bus.
 // It reconnects with backoff so a dropped socket only affects its own symbols.
 type Shard struct {
+	socketJournal *socketJournal
 	wsSessions    *socketSessions
 	wsSessionSlot string
 	id            int
@@ -870,6 +871,12 @@ func (s *Shard) Run(ctx context.Context) {
 		backoff = nextReconnectBackoff(backoff, s.connectedFor)
 		down := shardsDown.Add(1)
 		wait := reconnectWait(backoff, down)
+		if s.socketJournal != nil {
+			event := s.journalEvent("reconnect_scheduled")
+			ms := wait.Milliseconds()
+			event.DelayMS, event.WaitingShards = &ms, down
+			s.socketJournal.emit(time.Now(), event)
+		}
 		if err != nil {
 			log.Printf("shard %d socket error: %v; reconnecting in %.1fs (동시 대기 %d)",
 				s.id, err, wait.Seconds(), down)
@@ -911,8 +918,14 @@ func jitteredBackoff(backoff time.Duration) time.Duration {
 	return half + time.Duration(rand.Int63n(int64(backoff-half)+1))
 }
 
-func (s *Shard) serve(ctx context.Context) error {
+func (s *Shard) serve(ctx context.Context) (serveErr error) {
+	start := time.Now()
 	var conn *websocket.Conn
+	defer func() {
+		if conn == nil {
+			s.journalConnectFailed(ctx, start, serveErr)
+		}
+	}()
 	var transport *handshakeCapture
 	if s.wsSessions != nil {
 		slot := s.wsSessionSlot
@@ -959,11 +972,12 @@ func (s *Shard) serve(ctx context.Context) error {
 		s.tokenRejected = false
 	}
 	var err error
+	dialAt := time.Now()
 	conn, transport, err = s.dialWSWithCloseProof(ctx)
 	if err != nil {
 		return err
 	}
-	err = s.serveConn(ctx, conn)
+	err = s.serveConn(ctx, conn, dialAt)
 	if errors.Is(err, errLSInvalidToken) {
 		s.tokenRejected = true
 	}
@@ -972,7 +986,14 @@ func (s *Shard) serve(ctx context.Context) error {
 
 // serveKIS issues (or reuses) the key's approval_key, then serves the socket
 // exactly like an LS session.
-func (s *Shard) serveKIS(ctx context.Context) error {
+func (s *Shard) serveKIS(ctx context.Context) (serveErr error) {
+	start := time.Now()
+	var conn *websocket.Conn
+	defer func() {
+		if conn == nil {
+			s.journalConnectFailed(ctx, start, serveErr)
+		}
+	}()
 	approval, err := s.kis.approvals.get(ctx, s.kis.key)
 	if err != nil {
 		return fmt.Errorf("%s: %w", s.keyID, err)
@@ -986,16 +1007,17 @@ func (s *Shard) serveKIS(ctx context.Context) error {
 	s.kis.daytime = kisDaytimeFor(time.Now())
 	s.kis.dropConn = drop
 	s.kis.mu.Unlock()
-	conn, err := s.dialWS(connCtx)
+	dialAt := time.Now()
+	conn, err = s.dialWS(connCtx)
 	if err != nil {
 		return err
 	}
-	return s.serveConn(connCtx, conn)
+	return s.serveConn(connCtx, conn, dialAt)
 }
 
 // serveConn owns one connected socket: writer authority, observation
 // generation, the registration writer and the frame reader.
-func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn) (receiveErr error) {
+func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn, dialStarted ...time.Time) (receiveErr error) {
 	defer conn.Close()
 	connectedAt := time.Now()
 	s.subscribed.Store(0)
@@ -1020,6 +1042,11 @@ func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn) (receiveErr
 	} else if s.auction.enabled {
 		generation = s.auctionGeneration.Add(1)
 	}
+	dialAt := connectedAt
+	if len(dialStarted) > 0 {
+		dialAt = dialStarted[0]
+	}
+	journal := s.journalConnected(generation, connectedAt, dialAt)
 	if s.isKIS() && s.kis.entry != nil {
 		s.beginKISSafetyGeneration(kisSafetySocketGeneration.Add(1))
 	}
@@ -1033,6 +1060,9 @@ func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn) (receiveErr
 		}
 		if s.indexObservations != nil {
 			s.indexObservations.EndGeneration(s.id, generation, "authority_error", time.Now())
+		}
+		if journal != nil {
+			journal.disconnected(s, time.Now(), err, 0, subscriptionProbeWire{}, ctx.Err() != nil, "authority_error")
 		}
 		return fmt.Errorf("writer authority generation: %w", err)
 	}
@@ -1063,10 +1093,23 @@ func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn) (receiveErr
 	// (endAuctions, Redis I/O) so the futures breaker's 10 s window is never
 	// eaten by cleanup time (INTEG5-R1). Zero only if no branch set it.
 	var closedAt time.Time
+	var journalAt time.Time
+	var journalRegistered int64
+	var journalProbe subscriptionProbeWire
+	var journalIntentional bool
+	var journalClass string
 	markClosed := func(err error) {
 		if closedAt.IsZero() {
 			s.connectedFor = time.Since(connectedAt)
 			closedAt = s.noticeNow()
+			if journal != nil {
+				journalAt, journalRegistered = closedAt, s.subscribed.Load()
+				journalIntentional = ctx.Err() != nil
+				journalClass = generationEndReason(ctx, err)
+				if probe != nil {
+					journalProbe = probeWire(probe.stats)
+				}
+			}
 			cancelProbe()
 			// End receiver continuity at the observed close, before joining a
 			// writer or doing any deferred notice/auction Redis cleanup.
@@ -1156,16 +1199,26 @@ func (s *Shard) serveConn(ctx context.Context, conn *websocket.Conn) (receiveErr
 	writerDone := make(chan error, 1)
 	readerDone := make(chan error, 1)
 	go func(done chan<- error) {
-		done <- s.registerWithAuthority(regCtx, conn, generation, writers)
+		done <- s.registerWithAuthority(regCtx, conn, generation, writers, journal)
 		close(writerExited)
 	}(writerDone)
 	go func() {
+		reads := s.trackSocketReads(conn, generation, probe)
+		reads.journal = journal
+		var err error
 		if s.isKIS() {
-			readerDone <- s.receiveKIS(ctx, conn, generation, writers, probe)
-			return
+			err = s.readKIS(ctx, conn, generation, writers, reads)
+		} else {
+			err = s.readLS(ctx, conn, generation, writers, reads)
 		}
-		readerDone <- s.receiveWithAuthority(ctx, conn, generation, writers, probe)
+		reads.restore()
+		readerDone <- err
 	}()
+	if journal != nil {
+		defer func() {
+			journal.disconnected(s, journalAt, receiveErr, journalRegistered, journalProbe, journalIntentional, journalClass)
+		}()
+	}
 	for {
 		select {
 		case err := <-probeFailed:
@@ -1214,16 +1267,37 @@ func (s *Shard) joinAuctionWriter(closeConn func() error, writerDone <-chan erro
 }
 
 func (s *Shard) register(ctx context.Context, conn *websocket.Conn, generation uint64) error {
-	return s.registerWithAuthority(ctx, conn, generation, nil)
+	return s.registerWithAuthority(ctx, conn, generation, nil, nil)
 }
 
-func (s *Shard) registerWithAuthority(ctx context.Context, conn *websocket.Conn, generation uint64, writers *writerGeneration) error {
+func (s *Shard) registerWithAuthority(ctx context.Context, conn *websocket.Conn, generation uint64, writers *writerGeneration, journal *socketJournalConnection) (registerErr error) {
 	sent := map[Sub]struct{}{}
+	var reportPending bool
+	var total int
+	if journal != nil {
+		reportPending = true
+		defer func() {
+			if reportPending {
+				failed := 0
+				if registerErr != nil {
+					failed = 1
+				}
+				journal.registration(s, sent, total, failed, false)
+			}
+		}()
+	}
+	reportComplete := func() {
+		if reportPending && len(sent) == total {
+			journal.registration(s, sent, total, 0, true)
+			reportPending = false
+		}
+	}
 	for {
 		var auctionRetryWake time.Time
 		// Releases and additions must use the same snapshot. Demand may change
 		// while we write; its wake is consumed by the next complete diff.
 		desired := s.registrations()
+		total = len(desired)
 		if err := s.releaseRegistrationSet(ctx, conn, sent, writers, desired); err != nil {
 			return &registrationWriteError{Kind: "authority_unavailable", Stage: "websocket_write", Err: err}
 		}
@@ -1300,12 +1374,14 @@ func (s *Shard) registerWithAuthority(ctx context.Context, conn *websocket.Conn,
 				s.afterRegistrationWrite(sub) // test barrier between write and noticeSent
 			}
 			s.noticeSent(sub.TrCd, s.noticeNow())
+			reportComplete()
 			select {
 			case <-ctx.Done():
 				return nil
 			case <-time.After(s.regInterval):
 			}
 		}
+		reportComplete()
 		var retryWake <-chan time.Time
 		// F2-18 notice wake (rejection retry, account ACK deadline, diagnostics
 		// window) composed with the N13-R6 auction backoff wake.
@@ -1424,6 +1500,10 @@ func (s *Shard) receive(ctx context.Context, conn *websocket.Conn, generation ui
 func (s *Shard) receiveWithAuthority(ctx context.Context, conn *websocket.Conn, generation uint64, writers *writerGeneration, probes ...*socketProbe) error {
 	reads := s.trackSocketReads(conn, generation, probes...)
 	defer reads.restore()
+	return s.readLS(ctx, conn, generation, writers, reads)
+}
+
+func (s *Shard) readLS(ctx context.Context, conn *websocket.Conn, generation uint64, writers *writerGeneration, reads *socketReadFacts) error {
 	lastRead := time.Now()
 	for {
 		if ctx.Err() != nil {
@@ -1434,7 +1514,11 @@ func (s *Shard) receiveWithAuthority(ctx context.Context, conn *websocket.Conn, 
 			return err
 		}
 		now := time.Now()
-		s.observeReadGap(now.Sub(lastRead))
+		gap := now.Sub(lastRead)
+		s.observeReadGap(gap)
+		if reads.journal != nil {
+			reads.journal.readGapMax = max(reads.journal.readGapMax, gap)
+		}
 		lastRead = now
 		if s.noticeClock != nil {
 			now = s.noticeClock() // test clock: ACK/retry times share the writer's clock
@@ -1446,6 +1530,7 @@ func (s *Shard) receiveWithAuthority(ctx context.Context, conn *websocket.Conn, 
 			Body   map[string]any `json:"body"`
 		}
 		if dec.Decode(&msg) != nil {
+			reads.journal.read(readAt, "")
 			s.bookFrames.add("unknown", "unknown", "discard_malformed_json")
 			if s.bus != nil && s.bus.observations != nil {
 				s.bus.observations.MarkShardDiscard(s.id, generation, now, "malformed_json")
@@ -1453,7 +1538,18 @@ func (s *Shard) receiveWithAuthority(ctx context.Context, conn *websocket.Conn, 
 			reads.handled(readAt)
 			continue
 		}
-		if err := s.handleFrame(ctx, generation, writers, toStr(msg.Header["tr_cd"]), msg.Header, msg.Body, now); err != nil {
+		tr := toStr(msg.Header["tr_cd"])
+		if reads.journal != nil {
+			reads.journal.read(readAt, socketJournalTR(tr))
+			if rsp := strings.TrimSpace(toStr(msg.Header["rsp_cd"])); len(msg.Body) == 0 && rsp != "" && rsp != registerOK {
+				trType := toStr(msg.Header["tr_type"])
+				if trType != "2" && trType != "4" {
+					reads.journal.refused.Add(1)
+				}
+			}
+		}
+		if err := s.handleFrame(ctx, generation, writers, tr, msg.Header, msg.Body, now); err != nil {
+			reads.recordFrameHandling()
 			return err
 		}
 		reads.handled(readAt)

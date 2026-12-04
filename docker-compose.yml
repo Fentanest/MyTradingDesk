@@ -655,6 +655,7 @@ services:
       # N16-C1A: feed-owned IJ_ tick/gap measurement journal. This sidecar is
       # not a strategy/candle source and has no freshness threshold.
       LS_FEED_INDEX_OBSERVATION_DIR: /app/data/shared/index-observations
+      LS_FEED_SOCKET_JOURNAL_DIR: ${LS_FEED_SOCKET_JOURNAL_DIR:-/app/data/shared/index-observations/socket-journal}
       LS_FEED_AUTHORITY_DIR: /app/data/authority
       LS_FEED_AUTHORITY_UID: 65532
       LS_FEED_AUTHORITY_GID: 65532
