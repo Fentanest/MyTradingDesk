@@ -1,0 +1,82 @@
+[
+  {
+    "name": "missing_end",
+    "original": "\"end\": \"03:55:00\",",
+    "replacement": ""
+  },
+  {
+    "name": "invalid_end_type",
+    "original": "\"end\": \"03:55:00\",",
+    "replacement": "\"end\": 355,"
+  },
+  {
+    "name": "invalid_start",
+    "original": "\"start\": \"21:00:00\",",
+    "replacement": "\"start\": \"25:00:00\","
+  },
+  {
+    "name": "invalid_zone",
+    "original": "\"end\": \"03:55:00\",\n        \"tz\": \"America/New_York\"",
+    "replacement": "\"end\": \"03:55:00\",\n        \"tz\": \"UTC\""
+  },
+  {
+    "name": "case_end",
+    "original": "\"end\": \"03:55:00\",",
+    "replacement": "\"End\": \"03:55:00\","
+  },
+  {
+    "name": "case_start",
+    "original": "\"start\": \"21:00:00\",",
+    "replacement": "\"START\": \"21:00:00\","
+  },
+  {
+    "name": "case_tz",
+    "original": "\"end\": \"03:55:00\",\n        \"tz\": \"America/New_York\"",
+    "replacement": "\"end\": \"03:55:00\",\n        \"Tz\": \"America/New_York\""
+  },
+  {
+    "name": "case_date",
+    "original": "\"date\": \"20261207\",\n    \"venue\": \"nasdaq\",",
+    "replacement": "\"Date\": \"20261207\",\n    \"venue\": \"nasdaq\","
+  },
+  {
+    "name": "case_status",
+    "original": "\"date\": \"20261207\",\n    \"venue\": \"nasdaq\",\n    \"status\": \"open\",",
+    "replacement": "\"date\": \"20261207\",\n    \"venue\": \"nasdaq\",\n    \"Status\": \"open\","
+  },
+  {
+    "name": "unknown_row_key",
+    "original": "\"date\": \"20261207\",\n    \"venue\": \"nasdaq\",\n    \"status\": \"open\",",
+    "replacement": "\"date\": \"20261207\",\n    \"venue\": \"nasdaq\",\n    \"status\": \"open\",\n    \"extra\": true,"
+  },
+  {
+    "name": "unknown_session_key",
+    "original": "\"end\": \"03:55:00\",\n        \"tz\": \"America/New_York\"",
+    "replacement": "\"end\": \"03:55:00\",\n        \"tz\": \"America/New_York\",\n        \"extra\": true"
+  },
+  {
+    "name": "duplicate_session_key",
+    "original": "\"end\": \"03:55:00\",",
+    "replacement": "\"end\": \"03:55:00\",\n        \"end\": \"03:55:00\","
+  },
+  {
+    "name": "case_alias_alongside_exact",
+    "original": "\"end\": \"03:55:00\",",
+    "replacement": "\"end\": \"03:55:00\",\n        \"End\": \"03:55:00\","
+  },
+  {
+    "name": "duplicate_row_key",
+    "original": "\"date\": \"20261207\",\n    \"venue\": \"nasdaq\",\n    \"status\": \"open\",",
+    "replacement": "\"date\": \"20261207\",\n    \"venue\": \"nasdaq\",\n    \"status\": \"open\",\n    \"status\": \"open\","
+  },
+  {
+    "name": "duplicate_date",
+    "original": "\"date\": \"20261207\",\n    \"venue\": \"nasdaq\",",
+    "replacement": "\"date\": \"20261207\",\n    \"venue\": \"nasdaq\",\n    \"date\": \"20261207\","
+  },
+  {
+    "name": "positional_session",
+    "original": "{\n        \"code\": \"overnight\",\n        \"start\": \"21:00:00\",\n        \"end\": \"03:55:00\",\n        \"tz\": \"America/New_York\"\n      }",
+    "replacement": "[\"overnight\",\"21:00:00\",\"03:55:00\",\"America/New_York\"]"
+  }
+]

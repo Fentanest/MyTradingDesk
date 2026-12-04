@@ -123,6 +123,11 @@ func (h *observationRedisHook) ProcessHook(redis.ProcessHook) redis.ProcessHook 
 			return redis.Nil
 		case "evalsha", "eval":
 			args := append([]any(nil), cmd.Args()...)
+			if fmt.Sprint(args[3]) == viActiveKey {
+				// Ordering is exercised by the Redis-backed VI tests.
+				cmd.(*redis.Cmd).SetVal(int64(1))
+				return nil
+			}
 			if fmt.Sprint(args[3]) == marketStatusKey {
 				// Market-status merge script: the mock echoes the incoming row.
 				row := fmt.Sprint(args[5])

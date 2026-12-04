@@ -14,12 +14,13 @@ package main
 // #32 (6B-4) removes their date-key probes and keeps axis-wide VI unconfirmed.
 // MKO tr_key is a stock code on all three sheets (one representative per market).
 //
-// Confirmation (decision 8): a measured VI axis is confirmed by its registration
-// ACK on the live socket; a market-operation axis by an MKO frame on the live
-// socket. A disconnect, reconnect or new business date clears both immediately.
+// The KRX date-key ACK identifies the live subscription for candidate REST
+// verification. Dynamic VI uses its symbol ACK, and market operation needs a
+// frame on the live socket.
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -41,6 +42,8 @@ var kisSafetyAxes = []kisSafetyAxis{
 
 const kisVITR = "H0STVIC0"
 const kisMarketTR = "H0STMKO0"
+
+var errKISVIRecoveryRequired = errors.New("KRX VI recovery requires fresh registration")
 
 var kisSafetyMarkets = []string{"kospi", "kosdaq"}
 
@@ -232,23 +235,29 @@ func (s *Shard) retireKISSafetyRegistration(sub Sub) {
 	}
 }
 
-func (s *Shard) invalidateKISVI(tr, code, reason string) {
+func (s *Shard) invalidateKISVI(tr, code, reason string) error {
 	axis, vi, ok := kisSafetyTR(tr)
 	if !ok || !vi || s.kis == nil || s.kis.entry == nil {
-		return
+		return nil
 	}
 	e := s.kis.entry
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.invalidateVILocked(axis, code, reason)
+	return e.invalidateVILocked(axis, code, reason)
 }
 
-func (e *kisEntryState) invalidateVILocked(axis, code, reason string) {
+func (e *kisEntryState) invalidateVILocked(axis, code, reason string) error {
 	for key, c := range e.vi {
 		if key == axis || (code == "" && strings.HasPrefix(key, axis+":")) || key == axis+":"+code {
 			e.vi[key] = marketdata.EntryConfirmation{State: "unconfirmed", Reason: reason, RegistrationRevision: c.RegistrationRevision}
 		}
 	}
+	if axis == "krx" {
+		// An unidentified event may have changed another stock's VI. A later
+		// event on this socket cannot fill that gap. Let Run re-register.
+		return errKISVIRecoveryRequired
+	}
+	return nil
 }
 
 func (s *Shard) kisSafetySubscriptions() []Sub {
@@ -298,56 +307,70 @@ func (f *Feed) refreshKISEntryDate() {
 	}
 }
 
-// entrySafetyStatus merges every KIS session per axis: an axis is confirmed
-// when any connected session confirmed it. A disconnected session contributes
-// nothing but its reason, so a later session never overwrites a confirmation
-// with its own stale value or the other way round.
+// entrySafetyStatus keeps each signal's evidence and liveness on its source
+// socket. The top-level fields still describe the fixed KRX registration.
 func (f *Feed) entrySafetyStatus(now time.Time) string {
-	out := marketdata.EntrySafety{Provider: providerKIS, ObservedAt: now.UnixMilli(), VI: map[string]marketdata.EntryConfirmation{}, Markets: map[string]marketdata.EntryConfirmation{}}
-	for _, a := range kisSafetyAxes {
-		out.VI[a.axis] = unconfirmed("kis_session_unavailable")
-		for _, market := range kisSafetyMarkets {
-			out.Markets[a.axis+":"+market] = unconfirmed("kis_session_unavailable")
+	out := marketdata.EntrySafety{Provider: providerKIS, ObservedAt: now.UnixMilli()}
+	resetSignals := func() {
+		out.VI = map[string]marketdata.EntryConfirmation{}
+		out.Markets = map[string]marketdata.EntryConfirmation{}
+		for _, a := range kisSafetyAxes {
+			out.VI[a.axis] = unconfirmed("kis_session_unavailable")
+			for _, market := range kisSafetyMarkets {
+				out.Markets[a.axis+":"+market] = unconfirmed("kis_session_unavailable")
+			}
 		}
 	}
-	merge := func(dst map[string]marketdata.EntryConfirmation, key string, c marketdata.EntryConfirmation, connected bool) {
-		if !connected {
-			c = unconfirmed("socket_disconnected")
-		}
-		cur := dst[key]
-		switch {
-		case cur.State == "":
-			dst[key] = c
-		case c.State == "confirmed" && (cur.State != "confirmed" || c.LastConfirmedAt > cur.LastConfirmedAt):
-			dst[key] = c
-		case cur.State != "confirmed" && cur.Reason == "kis_session_unavailable":
-			dst[key] = c
-		}
-	}
+	resetSignals()
 	for _, s := range f.getShards() {
 		if !s.isKIS() || s.kis.entry == nil {
 			continue
 		}
-		connected := s.connected.Load()
 		e := s.kis.entry
 		e.mu.Lock()
-		out.Connected = out.Connected || connected
-		if e.generation > out.SocketGeneration {
-			out.SocketGeneration = e.generation
+		if e.date < out.BusinessDate {
+			e.mu.Unlock()
+			continue
 		}
-		if connected {
-			if at := s.kis.lastReceivedAt.Load(); at > out.LastReceivedAt {
-				out.LastReceivedAt = at
-			}
-			if e.date > out.BusinessDate {
-				out.BusinessDate = e.date
-			}
+		newDate := e.date > out.BusinessDate
+		if newDate {
+			resetSignals()
 		}
-		for axis, c := range e.vi {
-			merge(out.VI, axis, c, connected)
+		socket := &marketdata.EntrySocket{Generation: e.generation, BusinessDate: e.date, Connected: s.connected.Load()}
+		if socket.Connected {
+			socket.LastReceivedAt = s.kis.lastReceivedAt.Load()
+		}
+		signal := func(c marketdata.EntryConfirmation) marketdata.EntryConfirmation {
+			if !socket.Connected {
+				c = unconfirmed("socket_disconnected")
+			}
+			c.Socket = socket
+			return c
+		}
+		if newDate || e.generation > out.SocketGeneration {
+			out.BusinessDate = e.date
+			out.SocketGeneration = socket.Generation
+			out.Connected = socket.Connected
+			out.LastReceivedAt = socket.LastReceivedAt
+			out.VI["krx"] = signal(e.vi["krx"])
+		}
+		for key, c := range e.vi {
+			// A dynamic VI key exists only on sessions carrying that
+			// registration. A newer owner invalidates an old owner's ACK.
+			if key != "krx" && (out.VI[key].Socket == nil || socket.Generation > out.VI[key].Socket.Generation) {
+				out.VI[key] = signal(c)
+			}
 		}
 		for key, c := range e.markets {
-			merge(out.Markets, key, c, connected)
+			// Fixed MKO subscriptions can be replicated. Prefer a confirmed
+			// live source, then the newest generation within that tier.
+			current := out.Markets[key]
+			currentLive := current.State == "confirmed" && current.Socket.Current(e.date, now)
+			incomingLive := c.State == "confirmed" && socket.Current(e.date, now)
+			if current.Socket == nil || (incomingLive && !currentLive) ||
+				(incomingLive == currentLive && socket.Generation > current.Socket.Generation) {
+				out.Markets[key] = signal(c)
+			}
 		}
 		e.mu.Unlock()
 	}
@@ -356,7 +379,7 @@ func (f *Feed) entrySafetyStatus(now time.Time) string {
 }
 
 // handleKISEntryACK applies a reply to the current revision of its registration.
-// A VI ACK can confirm a date or symbol key. Market operation still needs a frame.
+// The date-key ACK allows the gateway to start KRX candidate verification.
 func (s *Shard) handleKISEntryACK(tr, key, rsp string, now time.Time) {
 	e := s.kis.entry
 	axis, vi, ok := kisSafetyTR(tr)
@@ -393,12 +416,13 @@ func (s *Shard) handleKISEntryACK(tr, key, rsp string, now time.Time) {
 			e.vi[axis+":"+key] = confirmation
 			return
 		}
-		if !kisMeasuredVIAxes[axis] || e.date == "" || key != e.date {
+		if !kisMeasuredVIAxes[axis] || key != e.date || key != s.kisBusinessDate() || revision == 0 {
 			return
 		}
 		confirmation := unconfirmed("registration_refused:" + rsp)
 		if rsp == registerOK {
-			confirmation = confirmedAt(now, "registration_ack_on_live_socket")
+			confirmation = unconfirmed(marketdata.KRXVIWaitingForSnapshot)
+			confirmation.RegistrationAckAt = now.UnixMilli()
 		}
 		confirmation.RegistrationRevision = revision
 		e.vi[axis] = confirmation
@@ -427,7 +451,7 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 	code := strings.TrimSpace(toStr(body["MKSC_SHRN_ISCD"]))
 	if !validKRCode(code) {
 		if isVI {
-			e.invalidateVILocked(axis, "", "damaged_vi_frame")
+			return e.invalidateVILocked(axis, "", "damaged_vi_frame")
 		}
 		return nil
 	}
@@ -445,19 +469,21 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 		}
 		// VI_CLS_CODE has no legend in the VI sheets. Y/N follows the KRX MKO
 		// sheet G32 and the 2026-10-14 KRX frames (Y/000000 activation, N/hhmmss
-		// release); a release needs its cancellation time.
-		cls, cancel := toStr(body["VI_CLS_CODE"]), toStr(body["VI_CNCL_HOUR"])
+		// release). Both event clocks must be valid before a release can
+		// change active membership or become a transition in Redis.
+		cls := toStr(body["VI_CLS_CODE"])
+		trigger, cancel := toStr(body["CNTG_VI_HOUR"]), toStr(body["VI_CNCL_HOUR"])
+		validTrigger := validKISVIHour(trigger)
 		active := cls == "Y" && (cancel == "" || cancel == "000000")
-		released := cls == "N" && validKISHour(cancel) && cancel != "000000"
-		if (!active && !released) || (axis == "unified" && toStr(body["EXCH_CLS_CODE"]) != "1" && toStr(body["EXCH_CLS_CODE"]) != "2") {
+		released := cls == "N" && validTrigger && validKISVIHour(cancel) && trigger <= cancel
+		if !validTrigger || (!active && !released) || (axis == "unified" && toStr(body["EXCH_CLS_CODE"]) != "1" && toStr(body["EXCH_CLS_CODE"]) != "2") {
 			// Unknown meaning: VI absence on this axis is no longer a fact.
-			e.invalidateVILocked(axis, code, "vi_interpretation_unconfirmed")
-			return nil
+			return e.invalidateVILocked(axis, code, "vi_interpretation_unconfirmed")
 		}
 		// Keep legacy VI meanings: vi_gubun is 0/1/2/3 and vi_kind a label.
 		// The KIS VI_KIND_CODE legend is absent; leave those fields unknown
 		// for activation instead of pretending KIS codes are LS codes.
-		gubun, eventTime := "", toStr(body["CNTG_VI_HOUR"])
+		gubun, eventTime := "", trigger
 		if released {
 			gubun, eventTime = "0", cancel
 		}
@@ -465,8 +491,8 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 			"business_date": e.date, "active": strconv.FormatBool(active), "vi_gubun": gubun, "vi_kind": "", "vi_time": eventTime,
 			"kis_vi_cls_code": cls, "kis_vi_kind_code": toStr(body["VI_KIND_CODE"]), "kis_exch_cls_code": toStr(body["EXCH_CLS_CODE"]),
 			"trg_price": toStr(body["VI_PRC"]), "static_ref": toStr(body["VI_STND_PRC"]), "dynamic_ref": toStr(body["VI_DMC_STND_PRC"]), "recv_ts": strconv.FormatInt(now.UnixMilli(), 10)}
-		err := s.bus.PublishVI(ctx, snap, body)
-		if err == nil {
+		accepted, err := s.bus.PublishVI(ctx, snap, body)
+		if accepted {
 			s.vicks.Add(1)
 		}
 		return err
@@ -585,7 +611,9 @@ func kisPreOpenOrOpenMarketCode(code string) bool {
 	return false
 }
 
-func validKISHour(v string) bool { _, err := time.Parse("150405", v); return err == nil }
+func validKISHour(v string) bool   { _, err := time.Parse("150405", v); return err == nil }
+func validKISVIHour(v string) bool { return len(v) == 6 && v != "000000" && validKISHour(v) }
+
 func validKRCode(v string) bool {
 	if len(v) != 6 {
 		return false
@@ -656,7 +684,7 @@ func decodeKISEntryData(tr, countText, payload string) ([]kisFrame, error) {
 				return nil, fmt.Errorf("%s: invalid TRHT_YN in record %d", tr, i+1)
 			}
 		} else if !validKRCode(toStr(body["MKSC_SHRN_ISCD"])) {
-			return nil, fmt.Errorf("%s: safety record without a stock code (%d fields)", tr, len(values))
+			return nil, fmt.Errorf("%s: safety record with a missing or invalid stock code (%d fields)", tr, len(values))
 		}
 		out = append(out, kisFrame{trCd: tr, header: map[string]any{"tr_cd": tr}, body: body})
 	}

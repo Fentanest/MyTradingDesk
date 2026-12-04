@@ -379,10 +379,38 @@ func envDefault(key, fallback string) string {
 	return fallback
 }
 
+// executeInvalid marks a request that violates the execute contract.
+type executeInvalid struct{ error }
+
+func (e executeInvalid) Unwrap() error { return e.error }
+
+// executeUnavailable marks a readiness, credential issuance, or durability failure.
+type executeUnavailable struct{ error }
+
+func (e executeUnavailable) Unwrap() error { return e.error }
+
 func (e *Egress) Ready() error {
 	if err := e.coordinator.Ready(); err != nil {
 		return err
 	}
+	return e.dependenciesReady()
+}
+
+func (e *Egress) admissionReady() error {
+	if err := e.coordinator.admissionReady(); err != nil {
+		return err
+	}
+	return e.dependenciesReady()
+}
+
+func (e *Egress) executeReady(order bool) error {
+	if order {
+		return e.Ready()
+	}
+	return e.admissionReady()
+}
+
+func (e *Egress) dependenciesReady() error {
 	if err := e.orderJournal.Ready(); err != nil {
 		return err
 	}
@@ -795,14 +823,14 @@ func (e *Egress) token(ctx context.Context, profile string) (string, error) {
 	if profile != "prod" {
 		return "", errors.New("LS coordinator supports only the configured prod profile")
 	}
-	e.recoverCredentials(ctx, "oauth2-token", "execution")
+	e.recoverCredentials(ctx, false)
 	return e.tokenFor(ctx, profile, e.appKey, e.appSecret, "ls:prod")
 }
 
 // REST and WS share this exact key identity and generation. Only an OAuth
 // credential rejection quarantines the key before waking singleflight waiters.
 func (e *Egress) tokenFor(ctx context.Context, cacheID, appKey, appSecret, logical string) (string, error) {
-	entry, err := e.tokenLease(ctx, appKey, appSecret, logical, false)
+	entry, err := e.tokenLease(ctx, appKey, appSecret, logical, false, false)
 	return entry.value, err
 }
 
@@ -821,7 +849,7 @@ func lsDailyTokenExpiry(now time.Time) (time.Time, error) {
 	return cutoff, nil
 }
 
-func (e *Egress) tokenLease(ctx context.Context, appKey, appSecret, logical string, probe bool) (tokenEntry, error) {
+func (e *Egress) tokenLease(ctx context.Context, appKey, appSecret, logical string, probe, waitForLedger bool) (tokenEntry, error) {
 	id := keyFingerprint(appKey)
 	credential, ok := e.pool.credential(id)
 	if !ok {
@@ -861,7 +889,7 @@ func (e *Egress) tokenLease(ctx context.Context, appKey, appSecret, logical stri
 		pending := make(chan struct{})
 		e.tokenPending[id] = pending
 		e.mu.Unlock()
-		value, expires, err := e.issueToken(ctx, id, appKey, appSecret, logical)
+		value, expires, err := e.issueToken(ctx, id, appKey, appSecret, logical, waitForLedger)
 		e.mu.Lock()
 		entry := tokenEntry{value: value, expires: expires, keyID: id, generation: cached.generation + 1}
 		if err == nil {
@@ -900,9 +928,9 @@ func (e *Egress) invalidateGeneration(rejected tokenEntry) bool {
 	}
 	return false
 }
-func (e *Egress) recoverCredentials(ctx context.Context, tr, lane string) {
+func (e *Egress) recoverCredentials(ctx context.Context, waitForLedger bool) {
 	if k := e.pool.key; k != nil && e.pool.beginProbe(k.ID) {
-		_, _ = e.tokenLease(ctx, k.App, k.Sec, "ls:prod", true)
+		_, _ = e.tokenLease(ctx, k.App, k.Sec, "ls:prod", true, waitForLedger)
 	}
 }
 func (e *Egress) checkCredentialBoundary(permit Permit, entry tokenEntry, request *http.Request) error {
@@ -916,8 +944,12 @@ func (e *Egress) checkCredentialBoundary(permit Permit, entry tokenEntry, reques
 	return e.coordinator.BeginSend(permit, entry.keyID, deadline)
 }
 
-func (e *Egress) issueToken(ctx context.Context, profile, appKey, appSecret, logical string) (string, time.Time, error) {
-	if err := e.Ready(); err != nil {
+func (e *Egress) issueToken(ctx context.Context, profile, appKey, appSecret, logical string, waitForLedger bool) (string, time.Time, error) {
+	ready := e.Ready
+	if waitForLedger {
+		ready = e.admissionReady
+	}
+	if err := ready(); err != nil {
 		return "", time.Time{}, err
 	}
 	permit, err := e.coordinator.Acquire(ctx, AcquireRequest{Caller: "ls-coordinator-egress", TR: "oauth2-token", Lane: "execution/account-critical", WorkUnit: "oauth:" + profile, targetKey: keyFingerprint(appKey), hold: true})
@@ -1009,16 +1041,16 @@ func (e *Egress) Execute(ctx context.Context, req ExecuteRequest) (ExecuteRespon
 	}
 	contract, ok := e.contracts[req.TR]
 	if !ok {
-		return ExecuteResponse{}, fmt.Errorf("LS TR %s has no transport allowlist entry", req.TR)
+		return ExecuteResponse{}, executeInvalid{fmt.Errorf("LS TR %s has no transport allowlist entry", req.TR)}
 	}
 	if err := validateExecuteRequest(req, contract); err != nil {
-		return ExecuteResponse{}, err
+		return ExecuteResponse{}, executeInvalid{err}
 	}
-	if err := e.Ready(); err != nil {
+	if err := e.executeReady(contract.Order); err != nil {
 		if errors.Is(err, errCredentialUnavailable) {
 			return e.credentialUnavailable(req, 0), nil
 		}
-		return ExecuteResponse{}, err
+		return ExecuteResponse{}, executeUnavailable{err}
 	}
 	fingerprintBody, _ := json.Marshal(req)
 	fingerprint := sha256.Sum256(fingerprintBody)
@@ -1028,7 +1060,7 @@ func (e *Egress) Execute(ctx context.Context, req ExecuteRequest) (ExecuteRespon
 		if prior, exists := e.completed[key]; exists {
 			e.mu.Unlock()
 			if prior.fingerprintKnown && prior.fingerprint != fingerprint {
-				return ExecuteResponse{}, errors.New("request_id was reused with a different LS payload")
+				return ExecuteResponse{}, executeInvalid{errors.New("request_id was reused with a different LS payload")}
 			}
 			return prior.response, nil
 		}
@@ -1074,7 +1106,18 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 	if err := e.n18Gate(req, contract); err != nil {
 		return ExecuteResponse{}, err
 	}
-	e.recoverCredentials(ctx, req.TR, req.Lane)
+	e.recoverCredentials(ctx, !contract.Order)
+	if err := ctx.Err(); err != nil {
+		return ExecuteResponse{}, err
+	}
+	// A recovery probe may have waited while the scheduler or ledger failed.
+	// Recheck readiness before interpreting the still-quarantined key.
+	if err := e.executeReady(contract.Order); err != nil {
+		if errors.Is(err, errCredentialUnavailable) {
+			return e.credentialUnavailable(req, 0), nil
+		}
+		return ExecuteResponse{}, executeUnavailable{err}
+	}
 	maxAttempts := 3
 	if contract.Order {
 		maxAttempts = 1
@@ -1089,25 +1132,26 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 			return e.credentialUnavailable(req, attempt-1), nil
 		}
 		if err != nil {
-			return ExecuteResponse{}, err
+			return ExecuteResponse{}, executeUnavailable{err}
 		}
-		defer e.coordinator.Release(permit)
+		release := sync.OnceFunc(func() { e.coordinator.Release(permit) })
+		defer release()
 		credential, ok := e.pool.credential(permit.KeyID)
 		if !ok {
-			return ExecuteResponse{}, errors.New("unknown permit credential")
+			return ExecuteResponse{}, executeUnavailable{errors.New("unknown permit credential")}
 		}
 		logical := "ls:key:" + credential.ID
 		if credential.Prod {
 			logical = "ls:prod"
 		}
-		entry, tokenErr := e.tokenLease(ctx, credential.App, credential.Sec, logical, false)
+		entry, tokenErr := e.tokenLease(ctx, credential.App, credential.Sec, logical, false, !contract.Order)
 		if tokenErr != nil {
-			e.coordinator.Release(permit)
+			release()
 			if ctx.Err() != nil {
 				return ExecuteResponse{}, ctx.Err()
 			}
 			if !errors.Is(tokenErr, errCredentialUnavailable) {
-				return ExecuteResponse{}, tokenErr
+				return ExecuteResponse{}, executeUnavailable{tokenErr}
 			}
 			if e.pool.allUnavailable(req.TR, req.Lane) {
 				return e.credentialUnavailable(req, attempt-1), nil
@@ -1117,12 +1161,12 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 		}
 		token := entry.value
 		if !sameExecutionWindow(req.ExecutionWindow, permit.ExecutionWindow) {
-			return ExecuteResponse{}, errors.New("coordinator permit lost execution_window")
+			return ExecuteResponse{}, executeUnavailable{errors.New("coordinator permit lost execution_window")}
 		}
 
 		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, e.baseURL+contract.Path, bytes.NewReader(req.Body))
 		if err != nil {
-			return ExecuteResponse{}, err
+			return ExecuteResponse{}, executeUnavailable{err}
 		}
 		httpReq.Header.Set("Content-Type", "application/json; charset=utf-8")
 		httpReq.Header.Set("authorization", "Bearer "+token)
@@ -1137,7 +1181,7 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 		sentAt := e.nowUTC()
 		if contract.Order {
 			if err := e.orderJournal.appendStarted(req, fingerprint); err != nil {
-				return ExecuteResponse{}, fmt.Errorf("persist order dedupe before send: %w", err)
+				return ExecuteResponse{}, executeUnavailable{fmt.Errorf("persist order dedupe before send: %w", err)}
 			}
 		}
 		if err := e.coordinator.AppendTransportEvent(permit, "send_started", sentAt, req.RequestID, req.Caller); err != nil {
@@ -1159,7 +1203,7 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 				}
 				return out, nil
 			}
-			return ExecuteResponse{}, err
+			return ExecuteResponse{}, executeUnavailable{err}
 		}
 
 		if contract.Order && (httpReq.URL.RequestURI() != contract.Path || httpReq.Header.Get("tr_cd") != req.TR) {
@@ -1181,14 +1225,14 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 		}
 		if err := e.checkCredentialBoundary(permit, entry, httpReq); err != nil {
 			if errors.Is(err, errCredentialUnavailable) {
-				e.coordinator.Release(permit)
+				release()
 				if !contract.Order && !e.pool.allUnavailable(req.TR, req.Lane) {
 					attempt-- // quarantine raced token preparation; no physical send consumed
 					continue
 				}
 				return e.credentialUnavailable(req, attempt-1), nil
 			}
-			return ExecuteResponse{}, err
+			return ExecuteResponse{}, executeUnavailable{err}
 		}
 
 		if err := e.n18Gate(req, contract); err != nil {
@@ -1350,9 +1394,9 @@ func (e *Egress) executeOwned(ctx context.Context, req ExecuteRequest, contract 
 			return out, nil
 		}
 		if !contract.Order && transportLedgerErr != nil {
-			return out, transportLedgerErr
+			return out, executeUnavailable{transportLedgerErr}
 		}
-		e.coordinator.Release(permit)
+		release()
 		if credentialFailure && attempt < maxAttempts && !out.AllEligibleUnavailable {
 			continue
 		}

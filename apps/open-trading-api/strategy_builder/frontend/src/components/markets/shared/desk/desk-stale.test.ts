@@ -14,6 +14,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { domesticWatchlistRevision, normalizeTrendEntries } from "@/lib/api/trend-recorder";
 import { ApiError } from "@/lib/api/client";
+import { SessionAuthorityLifetime, receiveDisplaySessionAuthority, sessionAuthorityRefreshDue, type SessionAuthority } from "@/lib/api/session-authority";
+import { deskOrderEventPrice } from "./live/order-event-price";
 import { executeOrder, modifyOrder } from "@/lib/api/orders";
 import { checkWebSession, endWebSession } from "@/lib/api/web-session";
 import { normalizeDomesticOrderCode, normalizeDomesticStockCode, normalizeDomesticStockCodeWithPrefix } from "@/lib/domestic-stock-code";
@@ -39,7 +41,7 @@ function deferred() {
 }
 function runtime() {
   const slots: Value[] = [];
-  const effects = new Map<number, { fn: () => Value; deps: Value[] }>();
+  const effects = new Map<number, { fn: () => Value; deps: Value[]; layout: boolean }>();
   const timers = new Map<number, () => void>();
   const timerDelays = new Map<number, number>();
   const events = new Map<string, Set<(event: Value) => void>>();
@@ -55,6 +57,10 @@ function runtime() {
       if (!Object.is(value, slots[i])) { slots[i] = value; dirty = true; }
     }];
   };
+  const scheduleEffect = (fn: () => Value, deps: Value[], layout: boolean) => {
+    const i = cursor++;
+    if (!slots[i] || !same(slots[i].deps, deps)) effects.set(i, { fn, deps, layout });
+  };
   const react = {
     useState: state,
     useReducer: (reducer: Value, initial: Value) => {
@@ -68,11 +74,8 @@ function runtime() {
       return slots[i].value;
     },
     useCallback: (fn: Value, deps: Value[]) => react.useMemo(() => fn, deps),
-    useEffect: (fn: Value, deps: Value[]) => {
-      const i = cursor++;
-      if (!slots[i] || !same(slots[i].deps, deps)) effects.set(i, { fn, deps });
-    },
-    useLayoutEffect: (fn: Value, deps: Value[]) => react.useEffect(fn, deps),
+    useEffect: (fn: Value, deps: Value[]) => scheduleEffect(fn, deps, false),
+    useLayoutEffect: (fn: Value, deps: Value[]) => scheduleEffect(fn, deps, true),
     useDeferredValue: (value: Value) => {
       const i = cursor++;
       if (!(i in slots) || !defer) slots[i] = value;
@@ -99,8 +102,9 @@ function runtime() {
     }
     throw new Error("render did not settle");
   };
-  const flush = () => {
-    const pending = [...effects]; effects.clear();
+  const flush = (layout?: boolean) => {
+    const pending = [...effects].filter(([, effect]) => layout === undefined || effect.layout === layout);
+    for (const [i] of pending) effects.delete(i);
     for (const [i] of pending) slots[i]?.cleanup?.();
     for (const [i, effect] of pending) slots[i] = { deps: effect.deps, cleanup: effect.fn() };
   };
@@ -274,8 +278,14 @@ test("7: US reference notes are scoped to exchange and execution account, includ
   assert.equal(h.r.render().state.usReference, null);
 });
 
-function liveHarness(market = "kr") {
+function liveHarness(market = "kr", fetchFeedStatus = () => { throw new Error("unexpected request"); }) {
   const r = runtime();
+  const { hook, ...fixture } = liveFixture(r, market, fetchFeedStatus);
+  r.mount(() => hook(fixture.props));
+  return { r, ...fixture };
+}
+
+function liveFixture(r: ReturnType<typeof runtime>, market: string, fetchFeedStatus: () => never) {
   const broker = { provider: "ls", profile: "prod", selectionRevision: 0, hydrated: true };
   const calls: Record<string, Value[]> = {};
   const adapter: Value = { market, rules: market === "kr" ? KR_RULES : US_RULES, intervals: {}, normalizeCode: (s: string) => s };
@@ -283,18 +293,66 @@ function liveHarness(market = "kr") {
     calls[name] = [];
     adapter[`fetch${name}`] = (ctx: Value) => { const response = deferred(); calls[name].push({ ctx, ...response }); return response.promise; };
   }
-  const props = { market, code: market === "kr" ? "005930" : "AAPL", session: market === "kr" ? "J" : "regular", timeframe: "D", enabled: true, tab: "chart", entryVisible: true, viewportMode: "desktop" };
+  const props = { market, code: market === "kr" ? "005930" : "AAPL", session: market === "kr" ? "J" : "regular", usAuthority: undefined as Value, timeframe: "D", enabled: true, tab: "chart", entryVisible: true, viewportMode: "desktop" };
   const streamHandlers: Value = {};
   const hook = load("live/useDeskLiveData.ts", r, {
     "@/hooks": { useAuth: () => ({ authenticated: true, mode: "prod", hts_id: "fixture" }), useExecutionBroker: () => broker },
     "./registry": { deskLiveAdapterFor: () => adapter },
     "./useQuoteOnlyStream": { quoteLookupErrorFor, useQuoteOnlyStream: (options: Value) => { Object.assign(streamHandlers, options); return { byCode: {}, lastFrameAt: 0, error: null, errorCodes: [] }; } },
     "./request-timeout": { DESK_HTTP_TIMEOUT_MS, US_CHART_HTTP_TIMEOUT_MS, deskDomainTimeoutMs, withDeskRequestTimeout: (signal: Value, read: Value) => read(signal) },
-    "@/lib/api/market": { MINUTE_CANDLES_DEEP_LIMIT: 20000, fetchRealtimeFeedStatus: () => { throw new Error("unexpected request"); } },
+    "@/lib/api/market": { MINUTE_CANDLES_DEEP_LIMIT: 20000, fetchRealtimeFeedStatus: fetchFeedStatus },
   }).useDeskLiveData;
-  r.mount(() => hook(props));
-  return { r, calls, props, broker, adapter, streamHandlers };
+  return { hook, calls, props, broker, adapter, streamHandlers };
 }
+test("W83: live hook closes inactive US streams and opens once per authority session", async () => {
+  const h = liveHarness("us");
+  const transitions: string[] = [];
+  h.adapter.openOrderbookStream = (ctx: Value) => {
+    transitions.push(`open:${ctx.session}:${ctx.usAuthority?.state}`);
+    return () => transitions.push(`close:${ctx.session}`);
+  };
+  const render = (session: string, state?: string) => {
+    h.props.session = session;
+    h.props.usAuthority = state ? { state, active_session: state === "open" ? session : null } : undefined;
+    h.r.render();
+    h.r.flush(true);
+    h.r.flush(false);
+  };
+  render("");
+  assert.deepEqual(transitions, []);
+  render("after", "open");
+  assert.deepEqual(transitions.splice(0), ["open:after:open"]);
+  render("after", "closed");
+  assert.deepEqual(transitions.splice(0), ["close:after"]);
+  render("regular", "open");
+  render("after", "open");
+  assert.deepEqual(transitions.splice(0), ["open:regular:open", "close:regular", "open:after:open"]);
+  render("after", "unknown");
+  assert.deepEqual(transitions, ["close:after"]);
+  assert.ok(h.calls.Orderbook.length > 0);
+});
+
+test("W83: an inactive US orderbook still reads REST and does not probe feed status", async () => {
+  for (const state of [undefined, "closed", "unknown", "unavailable"]) {
+    let probes = 0;
+    const h = liveHarness("us", () => { probes++; throw new Error("fixture disconnected"); });
+    h.props.session = "";
+    h.props.usAuthority = state ? { state, active_session: null } : undefined;
+    h.adapter.openOrderbookStream = () => () => {};
+    await h.r.settle();
+    for (const [id, timer] of [...h.r.timers]) {
+      if (h.r.timerDelays.get(id) === 12_000) timer();
+    }
+    const current = await h.r.settle();
+    assert.equal(probes, 0, state);
+    assert.equal(current.live.bookPipeNote, null);
+    assert.equal(current.live.bookPipeAlive, false);
+    assert.equal(current.live.bookFrameSeen, false);
+    assert.equal(current.status.orderbook.error, undefined);
+    assert.equal(h.calls.Orderbook.at(-1).ctx.session, "");
+  }
+});
+
 const bars = (close: number) => [{ time: 1, open: close, high: close, low: close, close, volume: 1 }];
 
 test("9: old candles and indicators disappear before period effects; late reply ignored, new period recovers", async () => {
@@ -365,9 +423,10 @@ function controllerHarness(market = "us", watchlist = [{ code: "AAPL", exchange:
     "./live/registry": { deskLiveAdapterFor: () => ({ rules: market === "kr" ? KR_RULES : US_RULES, intervals:{candles:US_CHART_CHECK_DEFAULT_MS} }) },
     "@/lib/api/session-authority": {
       SessionAuthorityLifetime: class {
-        reset() {} value() { return { state: "unavailable", reason: "fixture" }; }
+        current = { state: "unavailable", reason: "fixture" } as Value;
+        reset() {} value() { return this.current; }
         orderValue() { return { state: "unavailable", reason: "fixture" }; }
-        refresh(exchange: string) { const response = deferred(); requests.push({ exchange, ...response }); return response.promise; }
+        refresh(exchange: string) { const response = deferred(); requests.push({ exchange, ...response }); return response.promise.then(next => this.current = next); }
       }, sessionAuthorityRefreshDue: () => false,
     },
     "./live": { DESK_LIVE_DOMAIN_LABELS: {}, useDeskLiveData: () => data },
@@ -377,6 +436,106 @@ function controllerHarness(market = "us", watchlist = [{ code: "AAPL", exchange:
   const result = (exchange: string) => ({ state: "available", expiresMono: 999, authority: { exchange, state: "open", active_session: "regular", as_of: 1, authority_generation: exchange } });
   return { r, requests, result, data };
 }
+
+test("W83: controller consumers get the authoritative session on the first render", async () => {
+  const h = controllerHarness();
+  await h.r.settle();
+  assert.equal(h.r.render().session, "");
+  const regular = h.result("NAS");
+  h.requests.at(-1).resolve(regular);
+  // Resolve the authority request without running any controller effects.
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(h.r.render().session, "regular");
+  assert.equal(h.r.render().orderController.session, "regular");
+});
+
+test("W83 expiry: pending refresh retains only valid published authority", async (t) => {
+  const { cases } = JSON.parse(readFileSync("../../contracts/fixtures/session-authority-v1/wire.json", "utf8")) as {
+    cases: { id: string; response: SessionAuthority }[];
+  };
+  const regular = cases.find(({ id }) => id === "open")!.response;
+  const after = {
+    ...regular, active_session: "after", as_of: regular.as_of + 31, valid_until: regular.valid_until + 31,
+    authority_generation: "d".repeat(64),
+  };
+  const expired = { state: "unavailable", reason: "authority_expired_or_clock_anomaly" };
+  for (const [name, anomaly] of [["expiry", null], ["reversal", 28_000], ["non-finite clock", NaN]] as const) {
+    await t.test(name, async (t) => {
+      const r = runtime();
+      let mono = 0;
+      t.mock.method(performance, "now", () => mono);
+      const requests: ReturnType<typeof deferred>[] = [];
+      const transitions: string[] = [];
+      const live = liveFixture(r, "us", () => assert.fail("unexpected fixture feed probe"));
+      live.adapter.openOrderbookStream = ({ session }: { session: string }) => {
+        transitions.push(`open:${session}`);
+        return () => transitions.push(`close:${session}`);
+      };
+      const observed: { orderAuthority?: Parameters<typeof deskOrderEventPrice>[0]["orderAuthority"] } = {};
+      const hook = load("useDeskController.ts", r, {
+        "./live/registry": { deskLiveAdapterFor: () => live.adapter },
+        "./live": { DESK_LIVE_DOMAIN_LABELS: {}, useDeskLiveData: live.hook },
+        "./DeskTradePanel": { useDeskOrderController: (props: Value) => props },
+        "./live/order-event-price": { deskOrderEventPrice: (input: Parameters<typeof deskOrderEventPrice>[0]) => {
+          observed.orderAuthority = input.orderAuthority;
+          return deskOrderEventPrice(input);
+        } },
+        "@/lib/api/session-authority": {
+          receiveDisplaySessionAuthority,
+          sessionAuthorityRefreshDue,
+          SessionAuthorityLifetime: class extends SessionAuthorityLifetime {
+            constructor(...args: ConstructorParameters<typeof SessionAuthorityLifetime>) {
+              super(() => mono, () => regular.as_of * 1000 + mono, (exchange) => {
+                assert.equal(exchange, "NAS");
+                const response = deferred();
+                requests.push(response);
+                return response.promise;
+              }, args[3]);
+            }
+          },
+        },
+      }).useDeskController;
+      r.mount(() => hook("us")).setSelected("AAPL", "NAS");
+      await r.settle();
+      assert.equal(requests.length, 1);
+      const authorityTick = r.timers.get(1);
+      assert.ok(authorityTick);
+      requests[0].resolve(regular);
+      const initial = await r.settle();
+      assert.equal(initial.session, "regular");
+      assert.equal(initial.authorityResult.expiresMono, 30_000);
+      assert.equal(observed.orderAuthority?.state, "available");
+      assert.deepEqual(transitions, ["open:regular"]);
+
+      for (const time of [25_000, 29_000]) {
+        mono = time;
+        authorityTick();
+        assert.equal((await r.settle()).session, "regular");
+        assert.equal(observed.orderAuthority?.state, "available");
+        assert.equal(requests.length, 2);
+        assert.deepEqual(transitions, ["open:regular"]);
+      }
+      mono = anomaly ?? 31_000;
+      authorityTick();
+      const withdrawn = await r.settle();
+      assert.equal(withdrawn.session, "", `published authority at monotonic time ${mono}`);
+      assert.deepEqual(withdrawn.authorityResult, expired);
+      assert.deepEqual(observed.orderAuthority, expired);
+      assert.deepEqual(transitions, ["open:regular", "close:regular"]);
+
+      mono = 31_000;
+      authorityTick();
+      assert.equal((await r.settle()).session, "");
+      assert.deepEqual(transitions, ["open:regular", "close:regular"]);
+      assert.equal(requests.length, 2);
+      requests[1].resolve(after);
+      assert.equal((await r.settle()).session, "after");
+      assert.equal(observed.orderAuthority?.state, "available");
+      assert.deepEqual(transitions, ["open:regular", "close:regular", "open:after"]);
+    });
+  }
+});
 
 test("8: exchange transition immediately withdraws authority from consumers, discards old reply, accepts new exchange", async () => {
   const h = controllerHarness(); await h.r.settle();

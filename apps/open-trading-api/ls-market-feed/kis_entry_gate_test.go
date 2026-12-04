@@ -422,9 +422,8 @@ func TestP3JF1ConcurrentShardRepresentatives(t *testing.T) {
 }
 
 // AU-W-GATE (decision 8): VI axis = registration ACK on the live socket, market
-// operation axis = an MKO frame on the live socket, per axis and merged across
-// sessions. Counterexamples: before ACK, wrong-date ACK, refusal, before MKO,
-// disconnect, reconnect, one session of two, NXT-only VI, 통합 MKO without code.
+// operation axis = an MKO frame on the live socket. KRX VI ACK exposes only
+// registration evidence, bound to the same date, generation and session.
 func TestAUGateAxisConfirmationFollowsACKFrameAndSocket(t *testing.T) {
 	s, _ := p3jShard(t)
 	f := newFeed(Config{}, s.bus, kstZone)
@@ -455,19 +454,28 @@ func TestAUGateAxisConfirmationFollowsACKFrameAndSocket(t *testing.T) {
 	confirmed := func(c marketdata.EntryConfirmation) bool {
 		return c.State == "confirmed" && c.Measured && c.LastConfirmedAt > 0
 	}
+	s.beginKISSafetyGeneration(1)
 	s.connected.Store(true)
+	s.prepareKISSafetyRegistration(Sub{kisVITR, "20261005"})
 	if got := status(); confirmed(got.VI["krx"]) || confirmed(got.Markets["krx:kospi"]) {
 		t.Fatalf("confirmed before ACK/MKO: %+v", got)
 	}
 	ack(s, "H0STVIC0", "20261004", "0", "OPSP0000") // previous business date key
-	if confirmed(status().VI["krx"]) {
-		t.Fatal("ACK for another business date confirmed VI")
+	if status().VI["krx"].RegistrationAckAt != 0 {
+		t.Fatal("ACK for another business date opened KRX verification")
 	}
+	ack(s, "H0STVIC0", "20261005", "0", "")
+	if status().VI["krx"].RegistrationAckAt != 0 {
+		t.Fatal("reply without the KIS success code opened KRX verification")
+	}
+	s.prepareKISSafetyRegistration(Sub{kisVITR, "20261005"})
 	ack(s, "H0STVIC0", "20261005", "0", "OPSP0000")
 	ack(s, "H0STMKO0", "005930", "0", "OPSP0000")
 	got := status()
-	if !confirmed(got.VI["krx"]) || confirmed(got.VI["nxt"]) || confirmed(got.Markets["krx:kospi"]) {
-		t.Fatalf("VI ACK must confirm only its axis; MKO ACK confirms nothing: %+v", got)
+	if c := got.VI["krx"]; c.State != "unconfirmed" || c.Reason != marketdata.KRXVIWaitingForSnapshot ||
+		c.RegistrationAckAt != now.UnixMilli() || c.RegistrationRevision == 0 ||
+		confirmed(got.VI["nxt"]) || confirmed(got.Markets["krx:kospi"]) {
+		t.Fatalf("VI ACK must open candidate verification only; MKO ACK confirms nothing: %+v", got)
 	}
 	deliver(s, "0|H0STMKO0|001|005930^N^^112^^^^00^N^N^1")
 	if got = status(); !confirmed(got.Markets["krx:kospi"]) || confirmed(got.Markets["krx:kosdaq"]) || confirmed(got.Markets["nxt:kospi"]) {
@@ -509,10 +517,12 @@ func TestAUGateAxisConfirmationFollowsACKFrameAndSocket(t *testing.T) {
 			t.Errorf("통합 MKO %s confirmation = %+v, want unconfirmed", market, c)
 		}
 	}
+	s.prepareKISSafetyRegistration(Sub{kisVITR, "20261005"})
 	ack(s, "H0STVIC0", "20261005", "1", "OPSP0008")
 	if c := status().VI["krx"]; c.State != "unconfirmed" || c.Measured || c.Reason != "registration_refused:OPSP0008" {
 		t.Fatalf("refused registration: %+v", c)
 	}
+	s.prepareKISSafetyRegistration(Sub{kisVITR, "20261005"})
 	ack(s, "H0STVIC0", "20261005", "0", "OPSP0000")
 	// Disconnect: immediately unconfirmed, then a reconnect starts over.
 	s.connected.Store(false)
@@ -524,20 +534,34 @@ func TestAUGateAxisConfirmationFollowsACKFrameAndSocket(t *testing.T) {
 	if got = status(); confirmed(got.VI["krx"]) || confirmed(got.Markets["krx:kospi"]) {
 		t.Fatalf("reconnect before ACK/MKO kept confirmation: %+v", got)
 	}
-	// Two sessions: one confirmed, one not, in either order.
+	// Delayed prior-date traffic and ACK cannot be attached to today's socket.
 	other, _ := p3jShard(t)
+	other.domesticSession = func() SessionState {
+		return SessionState{CalendarState: "KnownOpen", IsTradingDay: true, MarketTradingDate: "20261004"}
+	}
+	other.resetKISEntry("20261004")
+	other.beginKISSafetyGeneration(3)
 	other.connected.Store(true)
-	ack(other, "H0STVIC0", "20261005", "0", "OPSP0000")
+	other.kis.lastReceivedAt.Store(now.UnixMilli())
+	other.prepareKISSafetyRegistration(Sub{kisVITR, "20261004"})
+	ack(other, kisVITR, "20261004", "0", "OPSP0000")
+	s.beginKISSafetyGeneration(2)
 	for _, order := range [][]*Shard{{s, other}, {other, s}} {
-		shards = order
-		f.shards.Store(&shards)
-		if !confirmed(status().VI["krx"]) {
-			t.Fatal("unconfirmed session overwrote another session's confirmation")
+		f.shards.Store(&order)
+		got := status()
+		if got.BusinessDate != "20261005" || got.SocketGeneration != 2 || got.LastReceivedAt != 0 ||
+			got.VI["krx"].RegistrationAckAt != 0 {
+			t.Fatalf("prior date supplied today's KRX registration or liveness: %+v", got)
 		}
 	}
-	other.connected.Store(false)
-	if confirmed(status().VI["krx"]) {
-		t.Fatal("disconnected session's confirmation survived")
+
+	// The newest same-day session is the KRX authority even when it has lost
+	// its subscription. Its pending confirmation cannot borrow the older ACK.
+	other.resetKISEntry("20261005")
+	s.prepareKISSafetyRegistration(Sub{kisVITR, "20261005"})
+	ack(s, kisVITR, "20261005", "0", "OPSP0000")
+	if got := status(); got.SocketGeneration != 3 || got.VI["krx"].RegistrationAckAt != 0 {
+		t.Fatalf("newest session borrowed an earlier same-day ACK: %+v", got)
 	}
 }
 
@@ -598,5 +622,46 @@ func TestKISKRXMarketOperationB37(t *testing.T) {
 	}
 	if got := frames[0].body; !reflect.DeepEqual(got, want) {
 		t.Errorf("KRX MKO B37 = %#v, want %#v", got, want)
+	}
+}
+
+func TestIssue85UnrelatedDisconnectedSocketDoesNotMaskNXT(t *testing.T) {
+	older, _ := p3jShard(t)
+	newer, _ := p3jShard(t)
+	now := time.Now()
+	older.beginKISSafetyGeneration(5)
+	newer.beginKISSafetyGeneration(6)
+	older.connected.Store(true)
+	older.kis.lastReceivedAt.Store(now.UnixMilli())
+	sub := Sub{"H0NXVIC0", "005930"}
+	older.prepareKISSafetyRegistration(sub)
+	older.handleKISEntryACK(sub.TrCd, sub.TrKey, registerOK, now)
+	body := map[string]any{"MKSC_SHRN_ISCD": "005930", "MKOP_CLS_CODE": "112", "TRHT_YN": "N"}
+	if err := older.handleKISEntryFrame(context.Background(), "H0NXMKO0", body, now); err != nil {
+		t.Fatal(err)
+	}
+
+	f := &Feed{}
+	status := func() marketdata.EntrySafety {
+		return marketdata.ParseEntrySafety(map[string]string{"entry_safety": f.entrySafetyStatus(now)})
+	}
+	for _, shards := range [][]*Shard{{older, newer}, {newer, older}} {
+		f.shards.Store(&shards)
+		got := status()
+		if got.SocketGeneration != 6 || got.Connected || got.VI["krx"].Socket.Connected {
+			t.Fatalf("disconnected KRX authority should stay disconnected: %+v", got)
+		}
+		for _, signal := range []marketdata.EntryConfirmation{got.VI["nxt:005930"], got.Markets["nxt:kospi"]} {
+			if signal.State != "confirmed" || !signal.Socket.Current(older.kisBusinessDate(), now) || signal.Socket.Generation != 5 {
+				t.Fatalf("another socket masked or supplied the NXT evidence: %+v", signal)
+			}
+		}
+	}
+	older.connected.Store(false)
+	got := status()
+	for _, signal := range []marketdata.EntryConfirmation{got.VI["nxt:005930"], got.Markets["nxt:kospi"]} {
+		if signal.State == "confirmed" || signal.Socket.Current(older.kisBusinessDate(), now) {
+			t.Fatalf("disconnected NXT owner still supplied current evidence: %+v", signal)
+		}
 	}
 }

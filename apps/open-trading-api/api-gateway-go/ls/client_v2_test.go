@@ -45,6 +45,55 @@ func TestOrderCoordinatorTransportLossIsNotRetried(t *testing.T) {
 	}
 }
 
+func TestExecuteV2HTTPAvailabilityRetryBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name, tr, code string
+		status, calls  int
+		recover        bool
+	}{
+		{"read recovers from 503", "t1102", "service_unavailable", 503, 3, true},
+		{"read recovers from 504", "t1102", "upstream_timeout", 504, 3, true},
+		{"read exhausts 503", "t1102", "service_unavailable", 503, 3, false},
+		{"read exhausts 504", "t1102", "upstream_timeout", 504, 3, false},
+		{"order fails on first 503", "CSPAT00601", "service_unavailable", 503, 1, false},
+		{"order fails on first 504", "CSPAT00601", "upstream_timeout", 504, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			client := v2TestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				call := calls.Add(1)
+				if tc.recover && int(call) == tc.calls {
+					var req executeV2Request
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+						t.Error(err)
+					}
+					_ = json.NewEncoder(w).Encode(executeV2Response{
+						RequestID: req.RequestID, TR: req.TR, Status: 200, Result: "success",
+					})
+					return
+				}
+				w.WriteHeader(tc.status)
+				_ = json.NewEncoder(w).Encode(map[string]string{"code": tc.code})
+			})
+			result, err := client.executeV2(context.Background(), "prod", tc.tr, laneForTR(tc.tr), "", "", map[string]any{}, 0)
+			if tc.recover {
+				if err != nil || result == nil || result.Result != "success" {
+					t.Fatalf("recovered response=%+v error=%v", result, err)
+				}
+			} else {
+				var statusErr interface{ StatusCode() int }
+				if result != nil || !errors.As(err, &statusErr) || statusErr.StatusCode() != tc.status ||
+					!strings.Contains(err.Error(), fmt.Sprintf("status=%d code=%s", tc.status, tc.code)) {
+					t.Fatalf("failure response=%+v error=%v", result, err)
+				}
+			}
+			if int(calls.Load()) != tc.calls {
+				t.Fatalf("coordinator calls=%d want=%d", calls.Load(), tc.calls)
+			}
+		})
+	}
+}
+
 func TestV2ResultAndContinuationAreDecoded(t *testing.T) {
 	client := v2TestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)

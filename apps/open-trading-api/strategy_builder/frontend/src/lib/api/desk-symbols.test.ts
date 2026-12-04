@@ -1,7 +1,7 @@
 import "@/test-support/network-isolation";
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { searchWithPartialRetry } from './search-results';
+import { searchResultNotice, searchWithPartialRetry } from './search-results';
 import { searchDeskSymbols, mergeSearchResults } from './desk-symbols';
 
 // One counterexample per adapter: nonempty partial followed by a failed refresh.
@@ -63,4 +63,20 @@ test('us search with only an unconfirmed-venue row is partial with a warning, no
     assert.equal(result.partial, true);
     assert.ok(result.warning && result.warning.includes('NET'));
   } finally { globalThis.fetch = original; }
+});
+
+test('us search preserves the GAP ticker and re-search guidance in the displayed warning', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    items: [{ symbol: 'GAP', name: 'Gap Inc.', exchange: '' }],
+  }));
+  const result = await searchDeskSymbols('us', 'GAP', 8);
+  const warning = '거래소 미확인 종목(GAP 1건) — 티커로 검색해 주세요';
+  assert.deepEqual(result.items, []);
+  assert.equal(result.partial, true);
+  assert.equal(result.warning, warning);
+  assert.equal(searchResultNotice({ partial: true, warning: 'ls overseas symbol master loading' }),
+    '일부 결과만 표시 · 종목 목록을 불러오는 중입니다');
+  assert.equal(searchResultNotice({ partial: true, warning: 'upstream timeout' }),
+    '조회 실패 · 일부 결과만 표시');
+  assert.equal(searchResultNotice(result), warning);
 });

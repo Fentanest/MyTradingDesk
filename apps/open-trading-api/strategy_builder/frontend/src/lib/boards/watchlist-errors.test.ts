@@ -46,7 +46,7 @@ test("watchlist display hides internal sector markers, exchange codes and Englis
   assert.equal(watchlistSectorText("빅테크"), "빅테크");
   assert.equal(exchangeDisplayName("NAS"), "나스닥");
   assert.equal(exchangeDisplayName("KOSDAQ"), "코스닥");
-  assert.equal(overseasSearchNotice({ partial: true, warning: "master load failed: timeout" }), "일부 결과만 표시");
+  assert.equal(overseasSearchNotice({ partial: true, warning: "master load failed: timeout" }), "조회 실패 · 일부 결과만 표시");
   assert.equal(overseasSearchNotice({ stale: true }), "이전 목록");
   assert.equal(overseasSearchNotice({ partial: true, stale: true, master_fetched_at: "2026-10-20T15:02:00Z" }), "일부 결과만 표시 · 이전 목록 · 기준 2026-10-21 00:02");
   assert.equal(overseasSearchNotice({ stale: true, master_fetched_at: "invalid" }), "이전 목록");
@@ -55,3 +55,24 @@ test("watchlist display hides internal sector markers, exchange codes and Englis
 });
 
 // The shared retry is covered with both market adapters in api/desk-symbols.test.ts.
+
+test("L124: watchlist and watch bot distinguish partial search causes and keep warnings", async () => {
+  const { overseasSearchNotice } = await import("../../app/markets/watchlist/watchlist-preview-model");
+  const { watchBotSearchNotice } = await import("../../components/board/watch-bot/workspace-display");
+  const master_fetched_at = "2026-10-20T15:02:00Z";
+  const warning = "거래소 미확인 1건 — 티커로 검색하면 거래소를 확인합니다";
+  const cases = [
+    [{ partial: true, stale: false, master_fetched_at }, "일부 결과만 표시 · 입력한 티커를 확인하지 못했습니다"],
+    [{ partial: true, stale: false }, "일부 결과만 표시 · 전체 종목 목록을 불러오지 못했습니다"],
+    [{ partial: true, stale: true, master_fetched_at }, "일부 결과만 표시 · 이전 목록 · 기준 2026-10-21 00:02"],
+    [{ partial: true, warning: "ls overseas symbol master loading" }, "일부 결과만 표시 · 종목 목록을 불러오는 중입니다"],
+    [{ partial: true, master_fetched_at, warning }, warning],
+    [{ partial: true, warning: "원천 종목 조회 서비스가 응답하지 않습니다" }, "원천 종목 조회 서비스가 응답하지 않습니다"],
+    [{ partial: false, stale: false }, null],
+  ] as const;
+
+  for (const [result, expected] of cases) {
+    assert.equal(overseasSearchNotice(result), expected);
+    assert.equal(watchBotSearchNotice(result), expected);
+  }
+});
