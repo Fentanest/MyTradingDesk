@@ -307,9 +307,10 @@ func TestMcalUSMalformedOvernightQuarantinesOneDate(t *testing.T) {
 		t.Fatal(err)
 	}
 	type mutation struct {
-		Name, Original, Replacement string
+		Name, Original, Replacement, Field, Value string
+		Confirmed                                 bool
 	}
-	mutations := []mutation{{Name: "normal"}}
+	mutations := []mutation{{Name: "normal", Confirmed: true}}
 	var damagedCases []mutation
 	if err := json.Unmarshal(fixture, &damagedCases); err != nil {
 		t.Fatal(err)
@@ -318,7 +319,9 @@ func TestMcalUSMalformedOvernightQuarantinesOneDate(t *testing.T) {
 	for _, tc := range mutations {
 		t.Run(tc.Name, func(t *testing.T) {
 			damaged := raw
-			if tc.Original != "" {
+			if tc.Field != "" {
+				damaged = mutateMcalUSField(t, raw, tc.Field, tc.Value)
+			} else if tc.Original != "" {
 				damaged = bytes.Replace(raw, []byte(tc.Original), []byte(tc.Replacement), 1)
 			} else if path := os.Getenv("CALIMP_R3_YEAR_FILE"); path != "" {
 				fullYear, err := os.ReadFile(path)
@@ -327,7 +330,7 @@ func TestMcalUSMalformedOvernightQuarantinesOneDate(t *testing.T) {
 				}
 				damaged = fullYear
 			}
-			if tc.Original != "" && bytes.Equal(raw, damaged) {
+			if (tc.Field != "" || tc.Original != "") && bytes.Equal(raw, damaged) {
 				t.Fatal("fixture mutation did not apply")
 			}
 			now := mcalPastAt("2026-12-04T09:01:00Z")
@@ -350,7 +353,7 @@ func TestMcalUSMalformedOvernightQuarantinesOneDate(t *testing.T) {
 				t.Fatal(err)
 			}
 			target := calendarConfirmedOpen
-			if tc.Original != "" {
+			if !tc.Confirmed {
 				target = calendarUnverified
 			}
 			wantStates := map[string]string{
@@ -374,6 +377,34 @@ func TestMcalUSMalformedOvernightQuarantinesOneDate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func mutateMcalUSField(t *testing.T, raw []byte, field, value string) []byte {
+	t.Helper()
+	var rows []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if string(row["venue"]) != `"nasdaq"` || string(row["date"]) != `"20261207"` {
+			continue
+		}
+		if _, ok := row[field]; !ok {
+			t.Fatalf("missing Nasdaq 20261207 field %s", field)
+		}
+		if value == "" {
+			delete(row, field)
+		} else {
+			row[field] = json.RawMessage(value)
+		}
+		updated, err := json.Marshal(rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return updated
+	}
+	t.Fatal("missing Nasdaq 20261207 in fixture")
+	return nil
 }
 
 func TestMcalShadowCompareKinds(t *testing.T) {

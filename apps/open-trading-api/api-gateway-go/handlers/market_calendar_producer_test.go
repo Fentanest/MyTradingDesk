@@ -213,6 +213,16 @@ func TestMcalProducerReceiveSchedule(t *testing.T) {
 }
 
 func TestMcalHistoricalProjection(t *testing.T) {
+	t.Run("normal", func(t *testing.T) {
+		testMcalHistoricalProjection(t, false)
+	})
+	t.Run("notes_null", func(t *testing.T) {
+		testMcalHistoricalProjection(t, true)
+	})
+}
+
+func testMcalHistoricalProjection(t *testing.T, notesNull bool) {
+	t.Helper()
 	contractDir, err := filepath.Abs(slotContractDir())
 	if err != nil {
 		t.Fatal(err)
@@ -237,6 +247,9 @@ func TestMcalHistoricalProjection(t *testing.T) {
 	root := t.TempDir()
 	if path := os.Getenv("L7_D_WTS_EXPORT"); path != "" {
 		root = path
+		if notesNull {
+			root = filepath.Join(path, "notes-null")
+		}
 	}
 	contracts := t.TempDir()
 	for _, name := range []string{"candle-slot-contract.json", "domestic-session-contract.json", "us-session-contract.json", "calendar-projection-contract.json"} {
@@ -257,6 +270,16 @@ func TestMcalHistoricalProjection(t *testing.T) {
 	for name, file := range fixture.Files {
 		files[name] = []byte(file)
 	}
+	if notesNull {
+		const name = "calendar-1985.json"
+		original := []byte(`"date":"19851226","notes":["historical_library_seed","regular_break=12:00:00/13:30:00"]`)
+		if bytes.Count(files[name], original) != 1 {
+			t.Fatal("expected one 19851226 notes field")
+		}
+		oldHash := calendarHash(files[name])
+		files[name] = bytes.Replace(files[name], original, []byte(`"date":"19851226","notes":null`), 1)
+		files["manifest.json"] = bytes.Replace(files["manifest.json"], []byte(oldHash), []byte(calendarHash(files[name])), 1)
+	}
 	pointer := mcalPointer{ManifestSHA256: calendarHash(files["manifest.json"]), GenerationID: manifest.GenerationID, ReceivedAt: fixture.Now.Format(time.RFC3339)}
 	importDir := filepath.Join(root, "shared/market-calendar-import")
 	if err := newMcalImporter(importDir).storeBundle(pointer, files); err != nil {
@@ -270,6 +293,17 @@ func TestMcalHistoricalProjection(t *testing.T) {
 	}
 	for _, tc := range fixture.Cases {
 		e, err := s.MarketLiveEntry(tc.Market, tc.Venue, tc.Date)
+		if notesNull && tc.Date == "19851226" {
+			reader, snapshotErr := s.sessionSnapshot()
+			if snapshotErr != nil {
+				t.Fatal(snapshotErr)
+			}
+			got, exists := reader.(wtsCalendarSnapshot)[[3]string{"kr", "krx", tc.Date}]
+			if !exists || got.State != calendarUnverified || mcalAdmitted(got) || err == nil {
+				t.Fatalf("%s: expected quarantined row, got state %s, admitted %t (%v)", tc.Date, got.State, mcalAdmitted(got), err)
+			}
+			continue
+		}
 		if tc.State == calendarUnverified {
 			if err == nil && e.State != calendarUnverified {
 				t.Fatalf("%s: unverified row acquired authority: %+v", tc.Date, e)
@@ -286,6 +320,10 @@ func TestMcalHistoricalProjection(t *testing.T) {
 		if !sameWindows(ws, tc.Windows) || !oe(e.Proof.Import.SourceGrades, tc.SourceGrades) || e.Proof.Import.RegularBreak != tc.RegularBreak {
 			t.Fatalf("%s: windows=%+v proof=%+v", tc.Date, ws, e.Proof.Import)
 		}
+	}
+	t.Logf("%d historical projection cases passed", len(fixture.Cases))
+	if notesNull {
+		return
 	}
 	t.Run("US_session_phases", func(t *testing.T) {
 		if dir := os.Getenv("L7_D_WTS_FEED_CONTRACT_DIR"); dir != "" {
@@ -318,7 +356,6 @@ func TestMcalHistoricalProjection(t *testing.T) {
 		}
 		t.Logf("%d US phase checks passed with contracts from %s", len(cases), slotContractDir())
 	})
-	t.Logf("%d historical projection cases passed", len(fixture.Cases))
 
 	// Publish the same source with an installed archive. Frozen coordinates keep
 	// their original proofs, while out-of-archive historical coordinates replay.

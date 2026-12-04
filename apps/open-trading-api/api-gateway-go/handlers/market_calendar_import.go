@@ -380,10 +380,16 @@ func mcalDecodeRow(raw []byte, row *mcalRow) error {
 			return err
 		}
 	}
+	if sources := fields["sources"]; sources != nil && sources[0] != '[' {
+		return fmt.Errorf("mcal sources must be an array")
+	}
 	if rawNotes := fields["notes"]; rawNotes != nil {
 		var notes []*string
 		if err := json.Unmarshal(rawNotes, &notes); err != nil {
 			return err
+		}
+		if notes == nil {
+			return fmt.Errorf("mcal notes must be an array")
 		}
 		if slices.Contains(notes, nil) {
 			return fmt.Errorf("mcal note must be a string")

@@ -1,5 +1,35 @@
 [
   {
+    "name": "notes_null",
+    "field": "notes",
+    "value": "null"
+  },
+  {
+    "name": "notes_nonarray",
+    "field": "notes",
+    "value": "\"not an array\""
+  },
+  {
+    "name": "notes_nonstring_element",
+    "field": "notes",
+    "value": "[\"valid note\",null]"
+  },
+  {
+    "name": "notes_omitted",
+    "field": "notes",
+    "confirmed": true
+  },
+  {
+    "name": "sources_null",
+    "field": "sources",
+    "value": "null"
+  },
+  {
+    "name": "sources_omitted",
+    "field": "sources",
+    "confirmed": true
+  },
+  {
     "name": "missing_end",
     "original": "\"end\": \"03:55:00\",",
     "replacement": ""

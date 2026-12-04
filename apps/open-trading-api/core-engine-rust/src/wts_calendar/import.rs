@@ -117,9 +117,10 @@ struct Row {
     _special: Option<String>,
     #[serde(rename = "reason")]
     _reason: Option<String>,
-    #[serde(rename = "sources")]
-    _sources: Option<serde::de::IgnoredAny>,
-    notes: Option<Vec<String>>,
+    #[serde(default, rename = "sources")]
+    _sources: Vec<serde::de::IgnoredAny>,
+    #[serde(default)]
+    notes: Vec<String>,
 }
 impl Row {
     fn parse(raw: &str) -> Result<Self> {
@@ -143,8 +144,8 @@ impl Row {
                     sessions: Vec::new(),
                     _special: None,
                     _reason: None,
-                    _sources: None,
-                    notes: None,
+                    _sources: Vec::new(),
+                    notes: Vec::new(),
                 })
             }
         }
@@ -555,7 +556,7 @@ fn verify(
         refs.push(format!("mcal:calendar-{year}.json#{venue}/{}", e.date));
         hashes.push(sha.clone());
         let mut regular = None;
-        let notes = r.notes.as_deref().unwrap_or_default();
+        let notes = &r.notes;
         if r.status == "closed" && r.sessions.is_empty() {
             if notes
                 .iter()
@@ -859,8 +860,14 @@ mod tests {
         #[derive(Deserialize)]
         struct Mutation {
             name: String,
+            #[serde(default)]
             original: String,
+            #[serde(default)]
             replacement: String,
+            field: Option<String>,
+            value: Option<String>,
+            #[serde(default)]
+            confirmed: bool,
         }
         let mutations: Vec<Mutation> = serde_json::from_str(include_str!(
             "../../../contracts/fixtures/market-calendar-import/us-overnight-mutations.json"
@@ -878,9 +885,29 @@ mod tests {
         }
         assert_us_overnight_dates(US_OVERNIGHT, now, CalendarState::ConfirmedOpen, "normal");
         for mutation in mutations {
-            let damaged = US_OVERNIGHT.replacen(&mutation.original, &mutation.replacement, 1);
-            assert_ne!(damaged, US_OVERNIGHT, "{}", mutation.name);
-            assert_us_overnight_dates(&damaged, now, CalendarState::Unverified, &mutation.name);
+            let modified = if let Some(field) = mutation.field {
+                let mut rows: Vec<Value> = serde_json::from_str(US_OVERNIGHT).unwrap();
+                let row = rows
+                    .iter_mut()
+                    .find(|row| row["venue"] == "nasdaq" && row["date"] == "20261207")
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap();
+                assert!(row.remove(&field).is_some(), "{field}");
+                if let Some(value) = mutation.value {
+                    row.insert(field, serde_json::from_str(&value).unwrap());
+                }
+                serde_json::to_string(&rows).unwrap()
+            } else {
+                US_OVERNIGHT.replacen(&mutation.original, &mutation.replacement, 1)
+            };
+            assert_ne!(modified, US_OVERNIGHT, "{}", mutation.name);
+            let target = if mutation.confirmed {
+                CalendarState::ConfirmedOpen
+            } else {
+                CalendarState::Unverified
+            };
+            assert_us_overnight_dates(&modified, now, target, &mutation.name);
         }
         let mut mismatched: Value = serde_json::from_str(US_OVERNIGHT).unwrap();
         let nasdaq = mismatched
@@ -1202,7 +1229,13 @@ mod tests {
             "../../../contracts/fixtures/market-calendar/projection-history-test.json"
         ))
         .unwrap();
-        let snapshot = super::super::load_at(&root, at(text(&fixture, "now")).unwrap()).unwrap();
+        assert_historical_projection(&root, &fixture, false);
+        let mutated = Path::new(&root).join("notes-null");
+        assert_historical_projection(mutated.to_str().unwrap(), &fixture, true);
+    }
+
+    fn assert_historical_projection(root: &str, fixture: &Value, notes_null: bool) {
+        let snapshot = super::super::load_at(root, at(text(fixture, "now")).unwrap()).unwrap();
         for case in fixture["cases"].as_array().unwrap() {
             let e = snapshot
                 .entry(
@@ -1211,11 +1244,12 @@ mod tests {
                     text(case, "date"),
                 )
                 .unwrap();
-            assert_eq!(
-                serde_json::to_value(e.state).unwrap(),
-                case["state"],
-                "{case}"
-            );
+            let expected = if notes_null && e.date == "19851226" {
+                "unverified"
+            } else {
+                text(case, "state")
+            };
+            assert_eq!(serde_json::to_value(e.state).unwrap(), expected, "{case}");
             if e.state == CalendarState::Unverified {
                 assert!(!e.proof.import.is_some_and(|p| p.admitted));
                 continue;
@@ -1243,8 +1277,8 @@ mod tests {
             assert_eq!(p.regular_break, text(case, "regular_break"));
         }
         println!(
-            "{} Go/Rust historical cases passed",
-            fixture["cases"].as_array().unwrap().len()
+            "{} Go/Rust historical cases passed (notes_null={notes_null})",
+            fixture["cases"].as_array().unwrap().len(),
         );
     }
 
