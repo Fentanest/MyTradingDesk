@@ -156,13 +156,16 @@ func (s *Shard) safeHandshakeBody(raw []byte) string {
 
 var handshakeTrailingToken = regexp.MustCompile(`[A-Za-z0-9_-]+$`)
 
+// A provider capacity reason is a whole token, including next to punctuation.
+var handshakeFullToken = regexp.MustCompile(`(^|[^\pL\pN_-])FULL($|[^\pL\pN_-])`)
+
 // classifyHandshakeReject labels the reason from the server's own words.
 func classifyHandshakeReject(raw []byte) string {
 	text := strings.ToUpper(string(raw))
 	switch {
 	case strings.Contains(text, "ALREADY IN USE") || strings.Contains(text, "OPSP8996"):
 		return "session_in_use"
-	case strings.Contains(text, "FULL"):
+	case handshakeFullToken.MatchString(text):
 		return "full"
 	case strings.Contains(text, "MAX SUBSCRIBE") || strings.Contains(text, "OPSP0008"):
 		return "subscribe_limit"

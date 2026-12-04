@@ -392,10 +392,16 @@ func TestSocketJournalHandshakeRejectBeforeEOF(t *testing.T) {
 }
 
 func TestSocketJournalCloseDiagnostic(t *testing.T) {
-	for _, tc := range []struct{ name, reason, want string }{
-		{"session_conflict", "ALREADY IN USE", "session_in_use"},
-		{"capacity", "MAX SUBSCRIBE OVER", "subscribe_limit"},
-		{"unrecognized", "unrecognized detail", "broker close reason withheld"},
+	for _, tc := range []struct {
+		name, reason, want string
+		code               int
+	}{
+		{"session_conflict", "ALREADY IN USE", "session_in_use", websocket.ClosePolicyViolation},
+		{"capacity", "MAX SUBSCRIBE OVER", "subscribe_limit", websocket.ClosePolicyViolation},
+		{"full", "[FULL]", "full", websocket.ClosePolicyViolation},
+		{"unrecognized", "unrecognized detail", "broker close reason withheld", websocket.ClosePolicyViolation},
+		{"graceful_shutdown", "server shutting down gracefully", "broker close reason withheld", websocket.CloseGoingAway},
+		{"full_inside_identifier", "unrecognized ref-FULL-key", "broker close reason withheld", websocket.ClosePolicyViolation},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const private = "fixtureCloseIdentifier"
@@ -406,7 +412,7 @@ func TestSocketJournalCloseDiagnostic(t *testing.T) {
 			client, peer := observationPair(t)
 			served := make(chan error, 1)
 			go func() { served <- shard.serveConn(context.Background(), client) }()
-			payload := websocket.FormatCloseMessage(websocket.ClosePolicyViolation, tc.reason+" "+private)
+			payload := websocket.FormatCloseMessage(tc.code, tc.reason+" "+private)
 			if err := peer.WriteControl(websocket.CloseMessage, payload, time.Now().Add(time.Second)); err != nil {
 				t.Fatal(err)
 			}
@@ -420,8 +426,11 @@ func TestSocketJournalCloseDiagnostic(t *testing.T) {
 				t.Fatal("socket did not close")
 			}
 			got := readSocketDiagnosticTest(t, journal, stop, "disconnect", private)
-			if got.CloseCode == nil || *got.CloseCode != websocket.ClosePolicyViolation || got.CloseText != tc.want {
-				t.Errorf("close code/reason = %v / %q, want 1008 / %q", got.CloseCode, got.CloseText, tc.want)
+			if got.CloseCode == nil || *got.CloseCode != tc.code {
+				t.Fatalf("missing close code %d", tc.code)
+			}
+			if got.CloseText != tc.want {
+				t.Errorf("close %d reason = %q, want %q", tc.code, got.CloseText, tc.want)
 			}
 		})
 	}
