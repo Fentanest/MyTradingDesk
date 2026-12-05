@@ -55,6 +55,7 @@ import { outsideNames } from "./outside-names";
 import type { DeskRealtimeState, DeskWatchlistInstrument } from "./live/types";
 import { ladderSpread } from "./live/orderbook";
 import { deskLiveAdapterFor } from "./live/registry";
+import { KrAuthoritySupplement, shouldQueryKrSupplement } from "./live/kr-authority-supplement";
 
 export function chooseDeskDisplayedQuote(...[live, item, market, axis, pollMs, chart, now]: Parameters<typeof chooseDisplayedQuote>) {
   if (!axis || market === "us") return chooseDisplayedQuote(live, item, market, axis, pollMs, chart, now);
@@ -247,6 +248,27 @@ export function useDeskController(
   const authority = authorityResult.state === "available"
     ? authorityResult.authority
     : undefined;
+  // r2: UN-only fallback display. When the integrated authority is unknown, the
+  // individually confirmed KRX/NXT verdicts may be shown beside "미확인". It is
+  // display text only and is disabled (zero requests) whenever UN is confirmed.
+  const krSupplementWanted = shouldQueryKrSupplement(market, authorityExchange, authority);
+  const [krSupplementText, setKrSupplementText] = useState<string | null>(null);
+  const [krSupplement] = useState(() => new KrAuthoritySupplement(setKrSupplementText));
+  useEffect(() => {
+    krSupplement.setEnabled(krSupplementWanted);
+    if (!krSupplementWanted) return;
+    krSupplement.tick();
+    const timer = window.setInterval(() => krSupplement.tick(), 1_000);
+    const onVisibility = () => {
+      if (document.visibilityState !== "hidden") krSupplement.tick();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      krSupplement.setEnabled(false);
+    };
+  }, [krSupplement, krSupplementWanted]);
   // US follows the server's active session. KR keeps the user-selected exchange
   // tab; the server authority only marks whether that selected axis is open.
   const liveSessionId = authority?.state === "open"
@@ -609,6 +631,7 @@ export function useDeskController(
     handleBrokerChange,
     authorityResult,
     authority,
+    krSupplementText,
     liveSessionId,
     activeSession,
     sessionSplitPending,

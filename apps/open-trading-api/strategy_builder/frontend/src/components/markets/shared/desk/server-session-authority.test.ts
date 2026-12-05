@@ -56,7 +56,10 @@ test("국장 장 상태 권위가 화면·주문 경로에서 브라우저 시�
   assert.ok(!/setInterval\(refresh,\s*30_000\)/.test(deskPage), "DeskPage must not keep the 30-second browser-clock refresh");
   assert.ok(deskPage.includes("describeServerMarketStatus(authority)"));
   assert.match(controller, /authorityExchange\(selected, selectedExchange, selectedSession\)/);
+  assert.match(controller, /shouldQueryKrSupplement\(market, authorityExchange, authority\)/);
   assert.ok(!controller.includes("wallAtEnd"));
   assert.ok(!controller.includes("Date.now() >= authority.as_of * 1000"));
   assert.ok(!/quoteFallbackWindowOpen\([^)]*Date\.now\(\)/.test(controller), "the desk display path must not read the browser clock for a KR session window");
+  assert.ok(deskPage.includes('data-testid="domestic-session-supplement"'));
+  assert.ok(deskPage.includes("krSupplementText"));
 });

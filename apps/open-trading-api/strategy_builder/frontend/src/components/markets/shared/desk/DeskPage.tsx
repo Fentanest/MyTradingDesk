@@ -173,6 +173,7 @@ export default function DeskPage({
     handleBrokerChange,
     authorityResult,
     authority,
+    krSupplementText,
     liveSessionId,
     activeSession,
     overlay,
@@ -432,6 +433,16 @@ export default function DeskPage({
               >
                 {domesticMarketStatus.label}
               </span>
+              {krSupplementText ? (
+                <span
+                  className="ds-badge ds-badge--muted"
+                  data-testid="domestic-session-supplement"
+                  style={{ flex: "none", whiteSpace: "nowrap" }}
+                  title="통합 권위 미확인 — 개별 거래소 서버 확인"
+                >
+                  {krSupplementText}
+                </span>
+              ) : null}
 
             </>
           ) : null}
