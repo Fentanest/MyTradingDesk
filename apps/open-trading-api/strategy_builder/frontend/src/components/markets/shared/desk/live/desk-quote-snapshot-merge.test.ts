@@ -239,6 +239,17 @@ test("observed_at과 durable_at은 가격 선후를 바꾸지 않고 출처 라�
   assert.match(quoteSourceLabel(newer, "kr") ?? "", /^마지막 체결 · 2026.*09.*18.* KST$/);
 });
 
+test("국장·미장 지난 세션 마지막 값은 같은 구성 요소에서 시장 형식 날짜·시각을 표기한다", () => {
+  const timed = Date.parse("2026-12-04T10:59:59Z");
+  const trade = snapshot({ source: "feed_snapshot", priceDate: "2026-12-04", quotedAt: timed });
+  assert.equal(quoteSourceLabel(trade, "kr"), "마지막 체결 · 2026. 12. 04. 19:59:59 KST");
+  assert.equal(quoteSourceLabel(trade, "us"), "마지막 체결 · 2026. 12. 04. 05:59:59 ET");
+  // 일봉 종가는 실제 체결 시각 증거가 없다 — 날짜만 말하고 시각을 지어내지 않는다.
+  const close = snapshot({ source: "daily_close", priceDate: "2026-12-04", quotedAt: null });
+  assert.equal(quoteSourceLabel(close, "kr"), "정규장 종가 · 2026-12-04");
+  assert.equal(quoteSourceLabel(close, "us"), "정규장 종가 · 2026-12-04");
+});
+
 test("US display uses the latest recorded session, keeps it through empty polls, and never turns a snapshot into an event", () => {
  const store = createQuoteOnlyStore();
  let key = "us:regular:closed:2026-11-11:AAPL,NEW";
@@ -286,7 +297,7 @@ test("KR last observation keeps its own change across midnight without becoming 
   assert.equal(prior.change, 4_300);
   assert.equal(prior.priceDate, "2026-09-18");
   assert.equal(prior.ts, 0);
-  assert.equal(deskOrderEventPrice({requiresSessionAuthority:false, orderAuthority:{state:"unavailable",reason:"fixture"},nowMono:0,session:"J",selectedQuote:prior,quoteStreamFresh:false}),null);
+  assert.equal(deskOrderEventPrice({market:"kr",requiresSessionAuthority:false, orderAuthority:{state:"unavailable",reason:"fixture"},nowMono:0,session:"J",selectedQuote:prior,quoteStreamFresh:false}),null);
   const store=createQuoteOnlyStore();
   store.reset("kr:J:open::005930");
   store.applySnapshots([prior],"J","open","kr:J:open::005930");

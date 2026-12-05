@@ -315,6 +315,12 @@ func lastKnownDailySource(d *Deps, market, axis, code, exchange string, now time
 	end := now.In(kstZone).Format("2006-01-02")
 	if market == "kr" {
 		cacheAxis = map[string]string{"krx": "J", "nxt": "NX", "unified": "UN"}[axis]
+		// Daily-close reads need the most recent confirmed daily row, not the
+		// live gate's current/upcoming session. After midnight, on weekends and
+		// on holidays that is the previous verified trading day.
+		if day, ok := lastConfirmedKRTradingDay(d, now); ok {
+			end = day
+		}
 	} else if market == "us" {
 		if _, known := ussession.Parse(axis); !known {
 			return "", "", "", false

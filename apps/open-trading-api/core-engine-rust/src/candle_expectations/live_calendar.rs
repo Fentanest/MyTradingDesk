@@ -37,11 +37,7 @@ fn map_live_entry(
     value: anyhow::Result<crate::wts_calendar::types::MarketCalendarEntry>,
 ) -> LiveCalendarProjection {
     let value = value.and_then(|entry| {
-        if crate::wts_official_native::tagged(&entry)
-            && entry.state.is_open()
-            && !crate::wts_official_native::ordinary(&entry)
-            && entry.boundary_overrides.is_none()
-        {
+        if crate::wts_official_native::open_schedule_unverified(&entry) {
             anyhow::bail!("official_schedule_unverified")
         };
         Ok(entry)

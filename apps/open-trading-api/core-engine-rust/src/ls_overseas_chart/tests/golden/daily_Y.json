@@ -1,0 +1,198 @@
+{
+  "bar_labeling": "bucket_last_trading_day",
+  "bar_labeling_note": "주/월/년봉 ts 는 그 버킷의 **마지막 거래일**(진행 중이면 그 시점까지의 마지막 거래일)이다. 구간 시작이 아니므로 한 주기 되돌리면 안 된다.",
+  "candles": [
+    {
+      "amount": 2002.0,
+      "close": 103.0,
+      "high": 104.0,
+      "local_date": "20231231",
+      "local_time": "",
+      "low": 100.0,
+      "open": 102.0,
+      "session": null,
+      "trading_date": "2023-12-31",
+      "ts": 1703980800,
+      "volume": 1002.0
+    },
+    {
+      "amount": 2001.0,
+      "close": 102.0,
+      "high": 103.0,
+      "local_date": "20241231",
+      "local_time": "",
+      "low": 99.0,
+      "open": 101.0,
+      "session": null,
+      "trading_date": "2024-12-31",
+      "ts": 1735603200,
+      "volume": 1001.0
+    },
+    {
+      "amount": 2000.0,
+      "close": 101.0,
+      "high": 102.0,
+      "local_date": "20251231",
+      "local_time": "",
+      "low": 98.0,
+      "open": 100.0,
+      "session": null,
+      "trading_date": "2025-12-31",
+      "ts": 1767139200,
+      "volume": 1000.0
+    }
+  ],
+  "count": 3,
+  "current_bar_capture_coverage": null,
+  "current_bar_finality": "",
+  "current_bar_source": "",
+  "current_bar_state": "missing_retryable",
+  "current_bar_ts": null,
+  "daytime_window_source": {
+    "basis": "contract_table_only",
+    "confirmed_by_ls_header": false,
+    "ls_s_time": "093000",
+    "note": "주간거래 봉은 ET 20:00(=LS s_time)부터다. KIS 주간거래(BAQ/BAY/BAA) 주문 접수는 KST 10:00(≈ET 21:00 EDT / 22:00 EST) 개시라 앞 한 시간은 조회만 되고 주문은 안 된다 — 그건 브로커 주문 창이지 시장 경계가 아니라서 세션 표에 넣지 않는다(실측 2026-08-06~07 AAPL: LS ET 20:03~03:21 / KIS BAQ ET 21:00~03:54).",
+    "start_local": "200000"
+  },
+  "empty_kind": null,
+  "empty_reason": null,
+  "error": null,
+  "exchange": "NAS",
+  "exchcd": "82",
+  "expected_bucket": "2026-12-01",
+  "expected_source_axis": "official_regular",
+  "gubun": "",
+  "include_today": false,
+  "intraday_evidence_result": {
+    "error": "range_not_supported",
+    "evidence": null
+  },
+  "keysymbol": "82GOLDEN",
+  "limit": 5000,
+  "limit_truncated": false,
+  "live_error": null,
+  "live_leg_outcome": "bars",
+  "live_leg_rows": 3,
+  "live_rows": 3,
+  "local_date_basis": "local",
+  "ls_pages": 1,
+  "market_close_local": "160000",
+  "market_hours_note": "장 운영(ET) 09:30~16:00",
+  "market_open_local": "093000",
+  "now_session": {
+    "code": "after",
+    "et_date": "2026-12-01",
+    "et_time": "17:00:00",
+    "label": "애프터마켓",
+    "open": true,
+    "trading_date": "2026-12-01"
+  },
+  "period": "Y",
+  "period_seed": {
+    "period": "Y",
+    "provider_finality": "unknown",
+    "reason": "provider_fixture_unavailable",
+    "schema_version": 1,
+    "source": null,
+    "state": "unsupported_period_seed"
+  },
+  "persistence_coverage": {
+    "coverage_complete": false,
+    "coverage_state": "unavailable",
+    "evaluated_range": null,
+    "excluded_live_rows": null,
+    "generation": {
+      "calendar": null,
+      "slot_contract": null,
+      "snapshot_id": null
+    },
+    "historical_rows": null,
+    "identity": {
+      "asset": "equity_us",
+      "market": "us",
+      "market_timezone": "America/New_York",
+      "symbol": "GOLDEN",
+      "timeframe": "Y",
+      "venue": "regular"
+    },
+    "missing_buckets": null,
+    "observed_at": "<normalized>",
+    "reason": "history_binding_unavailable",
+    "requested_range": {
+      "from_ts": null,
+      "to_ts": null
+    },
+    "rows_sha256": null,
+    "schema_version": 1,
+    "scope": "returned_confirmed_history",
+    "segments": [],
+    "source_mix": null,
+    "status": "unavailable",
+    "truncated": false
+  },
+  "provider_captured_at": null,
+  "provider_error_class": "",
+  "provider_error_message": "",
+  "provider_finality": "unknown",
+  "quote_seed_outcome": "not_applicable",
+  "retry_at": "2026-12-01T22:00:00+00:00",
+  "session": "all",
+  "session_counts": {
+    "after": 0,
+    "closed": 0,
+    "daytime": 0,
+    "premarket": 0,
+    "regular": 0
+  },
+  "session_exact": false,
+  "session_exact_basis": "grid_alignment(assumed_midnight_anchor)",
+  "session_note": "세션은 현지(ET) 시각 창으로만 자른다. LS 는 주간거래/프리/정규/애프터를 같은 채널·같은 exchcd(81/82)로 싣고 세션 필드를 주지 않으므로, 겹치는 구간의 거래소 귀속은 판정하지 않는다. 봉은 구간 시작 시각으로 라벨하고 그 시작 순간으로 세션을 판정한다(반열림 [시작,끝) 창). 주간거래 봉은 ET 20:00부터다(LS g3203 s_time=200000 이 확인해 준다) — KIS 주간거래 주문 접수는 KST 10:00(≈ET 21:00 EDT)부터라 앞 한 시간은 조회만 되고 주문은 안 된다.",
+  "session_unlabeled": 3,
+  "session_windows": [
+    {
+      "code": "daytime",
+      "end_min": 240,
+      "label": "주간거래",
+      "start_min": 0
+    },
+    {
+      "code": "premarket",
+      "end_min": 570,
+      "label": "프리마켓",
+      "start_min": 240
+    },
+    {
+      "code": "regular",
+      "end_min": 960,
+      "label": "정규장",
+      "start_min": 570
+    },
+    {
+      "code": "after",
+      "end_min": 1200,
+      "label": "애프터마켓",
+      "start_min": 960
+    },
+    {
+      "code": "daytime",
+      "end_min": 1440,
+      "label": "주간거래",
+      "start_min": 1200
+    }
+  ],
+  "skipped_reason": "",
+  "source": "ls_g3204",
+  "stale": false,
+  "state_as_of": "2026-12-01T22:00:00+00:00",
+  "store_coverage": null,
+  "store_rows": 0,
+  "symbol": "GOLDEN",
+  "timediff": "-14",
+  "timezone": "America/New_York",
+  "total_count": 3,
+  "tr": "g3204",
+  "trading_date": "2026-12-01",
+  "truncated": false,
+  "truncated_reason": ""
+}

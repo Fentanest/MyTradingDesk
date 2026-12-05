@@ -521,6 +521,10 @@ func (f *Feed) watchlistTicker(ctx context.Context) {
 	}
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
+	tick := t.C
+	if f.discoveryTicks != nil {
+		tick = f.discoveryTicks
+	}
 	var desk deskDemandCache
 	var in demandInputs
 	var nextRead time.Time
@@ -528,7 +532,7 @@ func (f *Feed) watchlistTicker(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case now := <-t.C:
+		case now := <-tick:
 			if !now.Before(nextRead) {
 				if f.cfg.AuctionIndication {
 					auction := loadAuctionDemand(filepath.Join(filepath.Dir(f.cfg.DeskDemandPath), "desk-auction-demand.json"), now)

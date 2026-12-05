@@ -260,7 +260,7 @@ pub(crate) struct HttpRequest {
     #[serde(default, deserialize_with = "some_control")]
     pub control: Option<Control>,
     #[serde(default)]
-    pub desk: Option<crate::ls_overseas_chart::DeskHistoryRequest>,
+    pub desk: Option<crate::ls_overseas_chart::desk::DeskHistoryRequest>,
     #[serde(default)]
     pub display_acquisition: Option<super::display_acquisition::Input>,
 }

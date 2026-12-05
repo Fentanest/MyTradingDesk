@@ -102,13 +102,23 @@ run_step "Track 6 env 계약" \
 run_step "Track 9 생성물 드리프트" \
   "${TEST_PYTHON}" "${ROOT}/scripts/check-generated-drift.py"
 
+# 시간대 행렬의 칸별 원출력을 남긴다. 운영 데이터·비밀값이 마운트되는 `data/` 와
+# 분리된 검사 전용 숨김 폴더다. `.gitignore` 대상이라 작업트리를 더럽히지 않고,
+# /tmp 와 달리 검사 뒤에도 남는다. 실행마다 하위 폴더를 나눠 이전 증거를 덮지 않는다.
+tz_matrix_evidence="${ROOT}/.validation-evidence/tz-matrix/$(date -u +%Y%m%dT%H%M%SZ)"
+mkdir -p "${tz_matrix_evidence}"
+echo
+echo "TZ 행렬 증거: ${tz_matrix_evidence}"
+
 if [[ "${validation_mode}" == "baseline" ]]; then
   # 검증 모드다 — 기본(진단) 판정은 균일 실패·flaky·미실행·0건에도 exit 0 이라
   # 그대로 쓰면 그 결과가 "모든 검증 통과" 로 확대된다. FAST 범위도 strict 로 본다.
   run_step "시간대 행렬 (FAST strict)" \
+    env TZ_MATRIX_EVIDENCE_DIR="${tz_matrix_evidence}" \
     bash "${ROOT}/scripts/tz-matrix-test.sh" --strict
 else
   run_step "시간대 행렬 (전체 strict; 컨테이너 Python 포함)" \
+    env TZ_MATRIX_EVIDENCE_DIR="${tz_matrix_evidence}" \
     bash "${ROOT}/scripts/tz-matrix-test.sh" all --strict
 fi
 

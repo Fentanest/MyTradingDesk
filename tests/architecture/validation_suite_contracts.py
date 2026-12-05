@@ -585,6 +585,27 @@ def test_tz_matrix_control_only_failure_is_unstable_not_pass(tmp_path: Path) -> 
     assert "계약 유지" not in result.stdout
 
 
+def test_tz_matrix_control_failure_excerpt_names_failing_test(tmp_path: Path) -> None:
+    # #90: 네 존은 통과, 대조군만 실패. 대조군 출력을 전혀 남기지 않아 어느 시험이
+    # 깨졌는지 알 수 없었다. 발췌의 `head -8` 밖으로 밀린 Go 실패 위치 줄도 남아야 한다.
+    body = (
+        'n=$(( $(cat "$COUNTER" 2>/dev/null || echo 0) + 1 )); echo $n > "$COUNTER"\n'
+        'if [ $n -le 4 ]; then printf -- "--- PASS: TestBudget (0.10s)\\n'
+        'ok  \\tgithub.com/x/feed\\t0.1s\\n"; exit 0; fi\n'
+        'printf -- "--- FAIL: TestControlOnly (0.30s)\\n"\n'
+        "for i in 1 2 3 4 5 6 7; do "
+        "printf -- '--- FAIL: TestFiller%s (0.30s)\\n' \"$i\"; done\n"
+        "printf '    feed_test.go:87: control replay mismatch\\nFAIL\\n'\n"
+        "exit 1\n"
+    )
+    result = _run_tz_matrix(tmp_path, "go", body, "feed", "--strict")
+    assert result.returncode == 1, result.stdout
+    assert "TestControlOnly" in result.stdout
+    assert "feed_test.go:87: control replay mismatch" in result.stdout
+    assert "대조군 TZ=UTC ❌ 실패 (exit 1)" in result.stdout
+    assert "계약 유지" not in result.stdout
+
+
 def test_tz_matrix_zero_tests_is_not_run_and_real_pass_is_pass(tmp_path: Path) -> None:
     zero = _run_tz_matrix(
         tmp_path / "zero", "go", 'printf "?   \\tgithub.com/x/feed\\t[no test files]\\n"\n',
@@ -626,6 +647,64 @@ def test_tz_matrix_go_package_with_only_skipped_tests_is_not_run(tmp_path: Path)
     )
     assert ran.returncode == 0, ran.stdout
     assert "계약 유지" in ran.stdout
+
+
+def test_tz_matrix_writes_each_cell_output_to_evidence_dir(tmp_path: Path) -> None:
+    # #92 요구 1: 실패한 칸의 전문이 로그에 없어 원인을 못 봤다. 호출자가 폴더를
+    # 지정하면 스위트×존(대조군 포함) 원출력을 칸별 파일로 남기고 그 경로를 알린다.
+    body = (
+        'printf -- "--- PASS: TestUnit (0.00s)\\n'
+        'ok  \\tgithub.com/x/feed\\t0.0${RANDOM}s\\n"\n'
+    )
+    evidence = tmp_path / "evidence"
+    result = _run_tz_matrix(
+        tmp_path, "go", body, "feed", "--strict",
+        extra_env={"TZ_MATRIX_EVIDENCE_DIR": os.fspath(evidence)},
+    )
+    assert result.returncode == 0, result.stdout
+    assert os.fspath(evidence) in result.stdout
+    assert sorted(path.name for path in evidence.iterdir()) == [
+        "feed-America_New_York.log",
+        "feed-Asia_Seoul.log",
+        "feed-Pacific_Kiritimati.log",
+        "feed-UTC-control.log",
+        "feed-UTC.log",
+    ]
+    for path in evidence.iterdir():
+        assert "--- PASS: TestUnit" in path.read_text(encoding="utf-8"), path
+
+    # 지정이 없으면 종전처럼 아무 파일도 남기지 않는다.
+    plain = _run_tz_matrix(tmp_path / "plain", "go", body, "feed", "--strict")
+    assert plain.returncode == 0, plain.stdout
+    assert "증거:" not in plain.stdout
+
+
+def test_tz_matrix_timeout_names_go_tests_in_zone_and_control_summary(
+    tmp_path: Path,
+) -> None:
+    # #92 요구 3: Go 시간 초과는 `--- FAIL` 없이 panic 과 `running tests:` 목록만
+    # 찍혀 실패 서명이 비고, 어느 시험이 걸렸는지 로그에서 알 수 없었다.
+    timeout_body = (
+        "printf 'panic: test timed out after 10m0s\\n\\trunning tests:\\n"
+        "\\t\\tTestHandlersSlow (9m58s)\\n\\t\\tTestHandlersSlow/sub (9m57s)\\n"
+        "\\ngoroutine 1 [running]:\\n'\n"
+        "exit 1\n"
+    )
+    zone = _run_tz_matrix(tmp_path / "zone", "go", timeout_body, "feed")
+    assert "⏱ 시간 초과 시험: TestHandlersSlow, TestHandlersSlow/sub" in zone.stdout
+
+    # 존은 통과하고 대조군만 시간 초과로 죽는 경우도 같은 이름 요약이 필요하다.
+    control_body = (
+        'n=$(( $(cat "$COUNTER" 2>/dev/null || echo 0) + 1 )); echo $n > "$COUNTER"\n'
+        'if [ $n -le 4 ]; then printf -- "--- PASS: TestUnit (0.10s)\\n'
+        'ok  \\tgithub.com/x/feed\\t0.1s\\n"; exit 0; fi\n'
+        "printf 'panic: test timed out after 10m0s\\n\\trunning tests:\\n"
+        "\\t\\tTestControlHang (9m59s)\\n'\n"
+        "exit 1\n"
+    )
+    control = _run_tz_matrix(tmp_path / "control", "go", control_body, "feed")
+    assert "대조군 TZ=UTC ❌ 실패 (exit 1)" in control.stdout
+    assert "⏱ 시간 초과 시험: TestControlHang" in control.stdout
 
 
 def _run_ruff_upi_checker(

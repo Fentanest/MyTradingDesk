@@ -36,7 +36,7 @@ import {
 } from "@/lib/overseas-stocks";
 import { formatKstYmd } from "@/lib/markets/shared/desk-format";
 import {
-  decodeSessionAuthority,
+  decodeEmbeddedSessionAuthority,
   type AuthorityExchange,
   type SessionAuthority,
 } from "./session-authority";
@@ -1104,7 +1104,7 @@ export function decodeDeskChart(
   ) {
     return { chart: null, reason: request ? "request_mismatch" : "desk_chart_invalid" };
   }
-  const authority = decodeSessionAuthority(v.authority, exchange);
+  const authority = decodeEmbeddedSessionAuthority(v.authority, exchange);
   const rawGenerations = v.generations;
   if (
     !authority ||

@@ -1,0 +1,27 @@
+{
+  "as_of": "2026-12-01T15:00:00Z",
+  "bars": [],
+  "block_additional_entry": true,
+  "block_new_buy": true,
+  "continuity": [],
+  "continuity_from": null,
+  "discarded": false,
+  "display_bars": [],
+  "health": "query_failed",
+  "key": {
+    "adjusted": true,
+    "axis": "J",
+    "market": "kr",
+    "session": "J",
+    "symbol": "005930",
+    "timeframe": "1m"
+  },
+  "last_required_closed_ts": null,
+  "minute_display": null,
+  "priority": "prod_collection_share",
+  "protection_requires_fresh_realtime_quote": true,
+  "provider_calls": 1,
+  "reason": "provider_query_failed",
+  "source": "KIS",
+  "verified": false
+}

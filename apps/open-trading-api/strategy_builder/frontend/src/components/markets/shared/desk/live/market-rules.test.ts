@@ -33,12 +33,17 @@ test("데스크 초기 세션과 권위 거래소 선택은 시장 규칙을 따
   assert.equal(US_RULES.initialSession("regular"), "");
   assert.equal(KR_RULES.authorityExchange("", null), null);
   assert.equal(KR_RULES.authorityExchange("005930", "NAS"), null);
+  assert.equal(KR_RULES.authorityExchange("", null, "J"), "KRX");
+  assert.equal(KR_RULES.authorityExchange("", null, "NX"), "NXT");
+  assert.equal(KR_RULES.authorityExchange("", null, "UN"), "UN");
+  assert.equal(KR_RULES.authorityExchange("005930", "NAS", "UN"), "UN");
+  assert.equal(KR_RULES.authorityExchange("", null, "bad"), null);
   assert.equal(US_RULES.authorityExchange("", null), "NAS");
   assert.equal(US_RULES.authorityExchange("", "NYS"), "NAS");
   assert.equal(US_RULES.authorityExchange("AAPL", "NAS"), "NAS");
   assert.equal(US_RULES.authorityExchange("IBM", "NYS"), "NYS");
   assert.equal(US_RULES.authorityExchange("AAPL", null), null);
-  assert.equal(KR_RULES.requiresSessionAuthority, false);
+  assert.equal(KR_RULES.requiresSessionAuthority, true);
   assert.equal(US_RULES.requiresSessionAuthority, true);
 });
 

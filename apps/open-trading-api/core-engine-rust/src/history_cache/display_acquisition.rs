@@ -194,7 +194,7 @@ fn opaque() -> String {
     std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).expect("OS randomness");
     hex::encode(bytes)
 }
-fn binding(root: &str, gateway: &str, r: &Request, desk: &Option<crate::ls_overseas_chart::DeskHistoryRequest>, paged: bool) -> Result<String> {
+fn binding(root: &str, gateway: &str, r: &Request, desk: &Option<crate::ls_overseas_chart::desk::DeskHistoryRequest>, paged: bool) -> Result<String> {
     // Request identity and the original boundary survive calendar updates.
     Ok(crate::calendar_contract::hash(&serde_json::to_vec(&(root, gateway, &r.key, r.from, r.to,
         r.min_bars, r.as_of.timestamp().div_euclid(60), paged.then_some(r.as_of), desk))?))
@@ -446,7 +446,7 @@ async fn execute(state: Arc<crate::state::EngineState>, r: Request, input: contr
             let mut response = crate::us_chart_lane::VALIDATION.scope(validation,
                 fetch_chart(&owned_state, &request, intent == Some("periodic"))).await?;
             if let (Some(desk), Some(observation)) = (desk, response.observation.take()) {
-                response.desk_chart_response = Some(crate::ls_overseas_chart::render_history_observation(&owned_state,
+                response.desk_chart_response = Some(crate::ls_overseas_chart::desk::render_history_observation(&owned_state,
                     &request, desk, observation, response.observation_check.take()).await);
             }
             Ok(response)

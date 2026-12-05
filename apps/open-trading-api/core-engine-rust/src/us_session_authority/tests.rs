@@ -2,6 +2,8 @@
 //! certify no live provider/calendar and cannot activate the desk controller.
 use super::*;
 use crate::calendar_contract::{boundary_proof_id, BoundaryOverrides, BoundaryWindow};
+use crate::wts_calendar::types::{CalendarState, MarketCalendarEntry};
+use chrono::NaiveDate;
 use std::{
     fs,
     path::PathBuf,
@@ -391,7 +393,13 @@ fn n15_b1_shared_wire_and_conflicting_holiday_evidence() {
         "../../../contracts/fixtures/session-authority-v1/wire.json"
     ))
     .unwrap();
-    let cases = fixture["cases"].as_array().unwrap();
+    let cases = fixture["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|case| case["response"]["market"] == "us")
+        .cloned()
+        .collect::<Vec<_>>();
     assert_eq!(cases.len(), 5);
     let t = Temp::new();
     let at = "2026-09-14T10:00:00-04:00";

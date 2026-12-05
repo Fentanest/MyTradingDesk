@@ -1,0 +1,60 @@
+{
+  "as_of": "2026-12-01T15:00:00Z",
+  "bars": [
+    {
+      "candle": {
+        "close": 100.0,
+        "high": 101.0,
+        "low": 99.0,
+        "open": 100.0,
+        "ts": 1700000000,
+        "volume": 10.0
+      },
+      "current_bar": false,
+      "provider_received": true,
+      "settlement_at": 1700000060,
+      "state": "Closed"
+    },
+    {
+      "candle": {
+        "close": 101.0,
+        "high": 102.0,
+        "low": 100.0,
+        "open": 101.0,
+        "ts": 1700000060,
+        "volume": 10.0
+      },
+      "current_bar": true,
+      "provider_received": true,
+      "settlement_at": 1700000120,
+      "state": "Closed"
+    }
+  ],
+  "block_additional_entry": false,
+  "block_new_buy": false,
+  "continuity": [],
+  "continuity_from": null,
+  "discarded": false,
+  "display_bars": [],
+  "health": "healthy",
+  "key": {
+    "adjusted": false,
+    "axis": "NAS",
+    "market": "us",
+    "session": "all",
+    "symbol": "AAPL",
+    "timeframe": "5m"
+  },
+  "last_required_closed_ts": null,
+  "latest_received": {
+    "at": "2026-12-01T15:00:00Z",
+    "ts": 1700000060
+  },
+  "minute_display": null,
+  "priority": "background-repair/backfill",
+  "protection_requires_fresh_realtime_quote": false,
+  "provider_calls": 1,
+  "reason": null,
+  "source": "LS",
+  "verified": true
+}
