@@ -146,6 +146,23 @@ export function quoteAxisContext(
   return marketRulesFor(market).quoteAxisContext(session, usAuthority);
 }
 
+/** Live data is authorized only by the server's open session for US. KR keeps
+ * its selected exchange axis (the branch has no server state to downgrade). */
+export function quoteStreamAxis(
+  market: MarketId,
+  currentContext: QuoteAxisContext,
+): DeskLiveAxis | null {
+  return market === "us" && currentContext.state !== "open" ? null : currentContext.axis;
+}
+
+/** A frame may enter the chart/tape only with the approved axis. */
+export function framesForApprovedAxis(
+  frames: readonly DeskLiveQuoteFrame[],
+  axis: DeskLiveAxis,
+): DeskLiveQuoteFrame[] {
+  return frames.filter(frame => frame.axis === axis);
+}
+
 function quoteSnapshot(frame: DeskLiveQuoteFrame): DeskLiveQuoteSnapshot {
   return {
     kind: "live_tick",
@@ -562,11 +579,14 @@ export function useQuoteOnlyStream({
     const streamCodes = codesKey.split(",");
     const primary =
       selectedCode && streamCodes.includes(selectedCode) ? selectedCode : streamCodes[0];
-    const axis = quoteContext.axis;
-    if (!axis) return;
-    const apiAxis: LastKnownPriceAxis = axis === "J" ? "krx"
-      : axis === "NX" ? "nxt"
-        : axis === "UN" ? "unified" : axis;
+    const bootstrapAxis = quoteContext.axis;
+    if (!bootstrapAxis) return;
+    // Live data is authorized only by the server's open session for US. KR has
+    // no server state on this branch, so its approved exchange axis is enough.
+    const liveAxis = quoteStreamAxis(market, currentContext);
+    const apiAxis: LastKnownPriceAxis = bootstrapAxis === "J" ? "krx"
+      : bootstrapAxis === "NX" ? "nxt"
+        : bootstrapAxis === "UN" ? "unified" : bootstrapAxis;
     const abort = new AbortController();
     const generation = ++scopeGen.current;
     const stopped = () => abort.signal.aborted || scopeGen.current !== generation;
@@ -601,54 +621,56 @@ export function useQuoteOnlyStream({
       }
     };
     void bootstrap();
-    const close = openStream(
-      { code: primary, session, timeframe, codes: streamCodes, deskDemand, signal: abort.signal },
-      (frames, syncedAt) => {
-        if (stopped()) return;
-        onRawFrames?.(market === "kr"
-          ? frames.filter(frame => frame.axis === currentContext.axis)
-          : frames, syncedAt);
-        const scoped = marketRulesFor(market).frameScope === "trading-date"
-          ? frames.filter((frame) => quoteContext.tradingDate != null && frame.tradingDate === quoteContext.tradingDate)
-          : frames;
-        const tapeFrames = quoteFramesForCurrentAxis(scoped, currentContext.axis);
-        const before = store.getSnapshot().byCode;
-        const accepted = store.apply(tapeFrames, currentContext.axis, market === "us" ? "open" : inferredAxisState, Date.now());
-        if (
-          marketRulesFor(market).reopenClosedAxisOnNewDay && inferredAxisState === "closed" &&
-          accepted.some((frame) => {
-            const prior = before[frame.code];
-            return prior?.source === "daily_close" && Boolean(frame.tradingDate) &&
-              Boolean(prior.priceDate) && (frame.tradingDate as string) > prior.priceDate;
-          })
-        ) {
-          // 새 거래일의 첫 실제 체결은 닫힌 전 거래일 종가를 이긴 뒤 열린 축으로 전환한다.
-          inferredAxisState = "open";
-        }
-        // 현재가 store는 역행 프레임을 거를 수 있지만 체결 테이프는 현재 축의
-        // 원문 체결을 수신 순서대로 모두 소비해야 한다(같은 초 복수 체결 포함).
-        if (tapeFrames.length > 0) onFrames?.(tapeFrames, syncedAt);
-      },
-      (error) => {
-        if (stopped()) return;
-        // 연결 끊김은 onDown(시세 상태)으로만 알린다. store.error 는 정식 조회 실패 전용이라
-        // 여기서 섞으면 재연결 백오프마다 조회 성공이 지우고 다음 끊김이 다시 세워 문구가 흔들린다.
-        onDown?.(error);
-        void bootstrap();
-      },
-      (frames) => {
-        if (stopped()) return;
-        store.applySnapshots(frames.filter(frame => frame.axis === axis).map(frame => ({
-          ...quoteSnapshot(frame), kind: "snapshot", ts: 0, source: "feed_snapshot",
-          staleReason: "last_known_snapshot",
-        })), axis, inferredAxisState, connectionKey, true);
-      },
-      (states) => { if (!stopped()) store.applyStates(states, connectionKey); },
-    );
+    let closeStream: (() => void) | null = null;
+    if (liveAxis) {
+      const approvedAxis = liveAxis;
+      closeStream = openStream(
+        { code: primary, session: approvedAxis, timeframe, codes: streamCodes, deskDemand, signal: abort.signal },
+        (frames, syncedAt) => {
+          if (stopped()) return;
+          onRawFrames?.(framesForApprovedAxis(frames, approvedAxis), syncedAt);
+          const scoped = marketRulesFor(market).frameScope === "trading-date"
+            ? frames.filter((frame) => quoteContext.tradingDate != null && frame.tradingDate === quoteContext.tradingDate)
+            : frames;
+          const tapeFrames = quoteFramesForCurrentAxis(scoped, approvedAxis);
+          const before = store.getSnapshot().byCode;
+          const accepted = store.apply(tapeFrames, approvedAxis, market === "us" ? "open" : inferredAxisState, Date.now());
+          if (
+            marketRulesFor(market).reopenClosedAxisOnNewDay && inferredAxisState === "closed" &&
+            accepted.some((frame) => {
+              const prior = before[frame.code];
+              return prior?.source === "daily_close" && Boolean(frame.tradingDate) &&
+                Boolean(prior.priceDate) && (frame.tradingDate as string) > prior.priceDate;
+            })
+          ) {
+            // 새 거래일의 첫 실제 체결은 닫힌 전 거래일 종가를 이긴 뒤 열린 축으로 전환한다.
+            inferredAxisState = "open";
+          }
+          // 현재가 store는 역행 프레임을 거를 수 있지만 체결 테이프는 현재 축의
+          // 원문 체결을 수신 순서대로 모두 소비해야 한다(같은 초 복수 체결 포함).
+          if (tapeFrames.length > 0) onFrames?.(tapeFrames, syncedAt);
+        },
+        (error) => {
+          if (stopped()) return;
+          // 연결 끊김은 onDown(시세 상태)으로만 알린다. store.error 는 정식 조회 실패 전용이라
+          // 여기서 섞으면 재연결 백오프마다 조회 성공이 지우고 다음 끊김이 다시 세워 문구가 흔들린다.
+          onDown?.(error);
+          void bootstrap();
+        },
+        (frames) => {
+          if (stopped()) return;
+          store.applySnapshots(framesForApprovedAxis(frames, approvedAxis).map(frame => ({
+            ...quoteSnapshot(frame), kind: "snapshot", ts: 0, source: "feed_snapshot",
+            staleReason: "last_known_snapshot",
+          })), approvedAxis, inferredAxisState, connectionKey, true);
+        },
+        (states) => { if (!stopped()) store.applyStates(states, connectionKey); },
+      );
+    }
     const refresh = window.setInterval(() => {
       const snapshot=store.getSnapshot();
-      const closed=quoteContext.state==="closed"||!quoteFallbackWindowOpen(axis,Date.now(),authorityRef.current)
-        ||market==="us"&&usSessionAt(new Date()).code!==axis
+      const closed=quoteContext.state==="closed"||!quoteFallbackWindowOpen(bootstrapAxis,Date.now(),authorityRef.current)
+        ||market==="us"&&usSessionAt(new Date()).code!==bootstrapAxis
         ||streamCodes.some(code=>snapshot.displayByCode?.[code]?.requestedAxisOpen===false);
       // main: 닫힌 축은 주기마다 다시 확인. 이 브랜치: 정식 조회 실패가 남은 종목이 있으면 다른 종목 체결이
       // 최신이어도 건너뛰지 않는다(quoteBootstrapDue — 실패가 없으면 기존 30초 규칙과 같다).
@@ -658,7 +680,7 @@ export function useQuoteOnlyStream({
       window.clearInterval(refresh);
       scopeGen.current += 1;
       abort.abort();
-      close();
+      closeStream?.();
     };
   }, [
     codesKey,
@@ -677,6 +699,7 @@ export function useQuoteOnlyStream({
     timeframe,
     pollIntervalMs,
     currentContext.axis,
+    currentContext.state,
     quoteContext.axis,
     quoteContext.state,
     quoteContext.tradingDate,

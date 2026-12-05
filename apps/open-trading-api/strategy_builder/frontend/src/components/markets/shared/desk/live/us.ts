@@ -473,10 +473,17 @@ async function fetchQuote(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   ctx.signal?.throwIfAborted();
   const symbols = Array.from(new Set([...entries.map(e => e.symbol), selected].filter(Boolean)));
   let authority = currentUsAuthority(ctx);
+  const liveAuthority = authority;
   let quotes: Record<string, OverseasQuote> = {};
   let quoteError: string | undefined;
   try {
-    if (symbols.length) quotes = await withDeskRequestTimeout(ctx.signal, signal => getOverseasRealtimePrices(symbols, { signal, throwOnError: true }));
+    // Live quote REST is authorized only by the server's open session. On a
+    // holiday or an unconfirmed authority, skip the request instead of sending
+    // market=us without a session (which the gateway rejects).
+    if (symbols.length && liveAuthority) {
+      quotes = await withDeskRequestTimeout(ctx.signal, signal =>
+        getOverseasRealtimePrices(symbols, { signal, throwOnError: true, session: liveAuthority.active_session ?? undefined }));
+    }
   } catch (error) {
     if (ctx.signal?.aborted || (error instanceof Error && error.name === "AbortError")) throw error;
     quoteError = errorMessage(error, "시세 조회 실패");
@@ -538,7 +545,9 @@ async function fetchHero(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
   if (!exchange) throw new Error("거래소 확인 필요");
   const [quotes, detail] = await withDeskRequestTimeout(ctx.signal, (signal) =>
     Promise.all([
-      getOverseasRealtimePrices([symbol], { signal }),
+      authority
+        ? getOverseasRealtimePrices([symbol], { signal, session: authority.active_session ?? undefined })
+        : Promise.resolve<Record<string, OverseasQuote>>({}),
       getOverseasQuoteDetail(symbol, exchange, { signal }).catch(() => null),
     ]),
   );
@@ -864,8 +873,10 @@ const fetchRelativeStrength: NonNullable<DeskLiveAdapter["fetchRelativeStrength"
 async function fetchOrderbook(ctx: DeskLiveContext): Promise<DeskDomainPatch> {
  const symbol=normalizeSymbol(ctx.code);
  return fetchLastDeskOrderbook({...ctx,code:symbol},"us",async()=>{
+  const authority=currentUsAuthority(ctx);
+  if (!authority) return;
   const exchange=await actualExchangeOf(symbol,ctx.exchange);
-  if (exchange) return withDeskRequestTimeout(ctx.signal,signal=>getOverseasOrderbookSnapshot(symbol,undefined,exchange,{signal}));
+  if (exchange) return withDeskRequestTimeout(ctx.signal,signal=>getOverseasOrderbookSnapshot(symbol,undefined,exchange,{signal,session:authority.active_session ?? undefined}));
  });
 }
 
@@ -1293,6 +1304,9 @@ export function toUsQuoteFrame(frame: LsTickFrame): DeskLiveQuoteFrame | null {
 
 const openUsQuoteStream = createDeskQuoteStream({
   ...usQuoteInput,
+  marketOf: () => "us",
+  sessionOf: ctx => ctx.session,
+  expectedAxisOf: ctx => US_RULES.expectedAxis(ctx.session),
 });
 
 

@@ -8,7 +8,9 @@ import { createTapeReducer } from "./stream";
 import {
   createQuoteOnlyStore,
   expectedQuoteAxis,
+  framesForApprovedAxis,
   quoteAxisContext,
+  quoteStreamAxis,
 } from "./useQuoteOnlyStream";
 
 const generation = "a".repeat(64);
@@ -69,6 +71,21 @@ test("국장·미장 세션 토큰을 프레임 자기서술 축으로 정규화
   assert.equal(expectedQuoteAxis("us", "pre"), "premarket");
   assert.equal(expectedQuoteAxis("us", "after"), "after");
   assert.equal(expectedQuoteAxis("us", "closed"), null);
+});
+
+test("미장 live 승인은 서버 권위 open만, 국장은 선택 축 그대로다", () => {
+  assert.equal(quoteStreamAxis("us", { axis: "premarket", state: "open", tradingDate: "2026-12-01" }), "premarket");
+  assert.equal(quoteStreamAxis("us", { axis: "regular", state: "closed", tradingDate: "2026-12-01" }), null);
+  assert.equal(quoteStreamAxis("us", { axis: null, state: null, tradingDate: null }), null);
+  assert.equal(quoteStreamAxis("kr", { axis: "UN", state: null, tradingDate: null }), "UN");
+  assert.deepEqual(
+    framesForApprovedAxis([
+      frame("AAPL", 1, "premarket"),
+      frame("AAPL", 2, "regular"),
+      frame("AAPL", 3, "unknown" as DeskLiveAxis),
+    ], "premarket").map((item) => item.price),
+    [1],
+  );
 });
 
 test("미장 서버 권위는 열린 축을 따르고 휴장에는 표시용 정규장 종가 축만 연다", () => {
