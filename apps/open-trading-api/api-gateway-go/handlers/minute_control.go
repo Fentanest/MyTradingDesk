@@ -662,13 +662,13 @@ func readMinuteAcquisition(ctx context.Context, d *Deps, in chartSeriesRequest, 
 		c.acquisition = a
 		a.consumers[c] = struct{}{}
 	}
-	if a == nil || a.closing || c.active != e {
-		minuteRegistry.Unlock()
-		return chartCacheResponse{HTTPStatus: 410}, "acquisition_expired"
-	}
 	if c.cancelled {
 		minuteRegistry.Unlock()
 		return chartCacheResponse{HTTPStatus: httpStatusClientClosedRequest}, "조회 취소"
+	}
+	if a == nil || a.closing || c.active != e {
+		minuteRegistry.Unlock()
+		return chartCacheResponse{HTTPStatus: 410}, "acquisition_expired"
 	}
 	if err := e.ctx.Err(); err != nil {
 		status, failure := minutePageEnded(err, c.cancelled, "acquisition_expired")

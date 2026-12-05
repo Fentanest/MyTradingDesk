@@ -366,103 +366,114 @@ func TestMinuteAcquisitionCancelAndDeadlineHTTPStatus(t *testing.T) {
 	chartMinuteCacheTTL = 20 * time.Second
 	defer func() { chartMinuteCacheTTL = previousTTL }()
 
-	for _, scenario := range []string{"cancel", "deadline"} {
-		t.Run(scenario, func(t *testing.T) {
-			app, sessions, now := webSessionFixture(t)
-			*now = time.Now().UTC()
-			if scenario == "deadline" {
-				// Keep the production 20 s wire but leave 3 s so the real timer fires.
-				*now = now.Add(-minuteLimit + 3*time.Second)
-			}
-			cookie := webLogin(t, app, "")
-			var logs bytes.Buffer
-			previous := log.Writer()
-			log.SetOutput(&logs)
-			defer log.SetOutput(previous)
+	for _, market := range []string{"kr", "us"} {
+		for _, scenario := range []string{"cancel", "deadline"} {
+			t.Run(market+"/"+scenario, func(t *testing.T) {
+				app, sessions, now := webSessionFixture(t)
+				*now = time.Now().UTC()
+				if scenario == "deadline" {
+					// Keep the production 20 s wire but leave 3 s so the real timer fires.
+					*now = now.Add(-minuteLimit + 3*time.Second)
+				}
+				cookie := webLogin(t, app, "")
+				var logs bytes.Buffer
+				previous := log.Writer()
+				log.SetOutput(&logs)
+				defer log.SetOutput(previous)
 
-			entered := make(chan chartSeriesRequest, 1)
-			release := make(chan struct{})
-			var releaseOnce sync.Once
-			unblock := func() { releaseOnce.Do(func() { close(release) }) }
-			core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/api/history-cache/cancel" {
-					fmt.Fprint(w, `{"cancelled":true}`)
-					return
-				}
-				var in chartSeriesRequest
-				if r.URL.Path != "/api/history-cache" || json.NewDecoder(r.Body).Decode(&in) != nil ||
-					in.Control == nil || in.DisplayAcquisition == nil || in.DisplayAcquisition.Continuation != "" {
-					t.Error("unexpected Core acquisition request")
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				entered <- in
-				select {
-				case <-r.Context().Done():
-				case <-release:
-				}
-			}))
-			defer core.Close()
-			defer unblock()
-			d := &Deps{WebSessions: sessions, RustEngine: core.URL}
-			RegisterMarketRedis(app.Group("/api/markets/realtime"), d)
-			defer func() {
-				minuteRegistry.Lock()
-				for _, a := range minuteRegistry.acquisitions {
-					if strings.HasPrefix(a.binding, "|"+core.URL+"|") {
-						a.expire()
+				entered := make(chan chartSeriesRequest, 1)
+				release := make(chan struct{})
+				var releaseOnce sync.Once
+				unblock := func() { releaseOnce.Do(func() { close(release) }) }
+				core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/api/history-cache/cancel" {
+						fmt.Fprint(w, `{"cancelled":true}`)
+						return
 					}
-				}
-				minuteRegistry.Unlock()
-			}()
+					var in chartSeriesRequest
+					if r.URL.Path != "/api/history-cache" || json.NewDecoder(r.Body).Decode(&in) != nil ||
+						in.Control == nil || in.DisplayAcquisition == nil || in.DisplayAcquisition.Continuation != "" ||
+						in.Key.Market != market {
+						t.Error("unexpected Core acquisition request")
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					entered <- in
+					select {
+					case <-r.Context().Done():
+					case <-release:
+					}
+				}))
+				defer core.Close()
+				defer unblock()
+				d := &Deps{WebSessions: sessions, RustEngine: core.URL}
+				RegisterMarketRedis(app.Group("/api/markets/realtime"), d)
+				RegisterOverseasChart(app.Group("/api/markets/overseas"), d)
+				defer func() {
+					minuteRegistry.Lock()
+					for _, a := range minuteRegistry.acquisitions {
+						if strings.HasPrefix(a.binding, "|"+core.URL+"|") {
+							a.expire()
+						}
+					}
+					minuteRegistry.Unlock()
+				}()
 
-			q := minuteInput{RequestID: minuteID()}
-			values := url.Values{"market": {"J"}, "period": {"1m"}, "acquisition": {"first_page_v1"},
-				"request_generation": {"7"}, "request_id": {q.RequestID}}
-			path := "/api/markets/realtime/minute-candles/005930?" + values.Encode()
-			type result struct {
-				status int
-				err    error
-			}
-			done := make(chan result, 1)
-			go func() {
-				resp, err := app.Test(webRequest("GET", path, "", cookie), -1)
-				if err != nil {
-					done <- result{err: err}
-					return
+				q := minuteInput{RequestID: minuteID()}
+				values := url.Values{"market": {"J"}, "period": {"1m"}, "acquisition": {"first_page_v1"},
+					"request_generation": {"7"}, "request_id": {q.RequestID}}
+				base := "/api/markets/realtime/minute-candles/005930?"
+				if market == "us" {
+					values = url.Values{"view": {"desk_all_sessions_v1"}, "session": {"all"}, "exchange": {"NAS"},
+						"period": {"1m"}, "limit": {"1680"}, "acquisition": {"first_page_v1"},
+						"request_generation": {"7"}, "request_id": {q.RequestID}}
+					base = "/api/markets/overseas/candles/AAPL?"
 				}
-				resp.Body.Close()
-				done <- result{status: resp.StatusCode}
-			}()
-			select {
-			case <-entered:
-			case <-time.After(5 * time.Second):
-				t.Fatal("GET did not reach Core")
-			}
-			want := httpStatusClientClosedRequest
-			if scenario == "cancel" {
-				raw, _ := json.Marshal(q)
-				webDo(t, app, webRequest("POST", "/api/markets/realtime/minute-candles/cancel", string(raw), cookie), 200).Body.Close()
-			} else {
-				want = http.StatusBadGateway
-			}
-			select {
-			case got := <-done:
-				if got.err != nil || got.status != want {
-					t.Fatalf("GET status=%d want=%d err=%v", got.status, want, got.err)
+				path := base + values.Encode()
+				type result struct {
+					status int
+					err    error
 				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("GET did not finish")
-			}
-			logged := logs.String()
-			if scenario == "cancel" {
-				if strings.Contains(logged, "chart lookup failed") || strings.Contains(logged, "chart read failure") {
-					t.Fatalf("client cancel logged as a failure: %s", logged)
+				done := make(chan result, 1)
+				go func() {
+					resp, err := app.Test(webRequest("GET", path, "", cookie), -1)
+					if err != nil {
+						done <- result{err: err}
+						return
+					}
+					resp.Body.Close()
+					done <- result{status: resp.StatusCode}
+				}()
+				select {
+				case <-entered:
+				case <-time.After(5 * time.Second):
+					t.Fatal("GET did not reach Core")
 				}
-			} else if !strings.Contains(logged, "chart lookup failed") || !strings.Contains(logged, "시세 조회 기한 만료") {
-				t.Fatalf("deadline failure not logged: %s", logged)
-			}
-		})
+				want := httpStatusClientClosedRequest
+				if scenario == "cancel" {
+					raw, _ := json.Marshal(q)
+					webDo(t, app, webRequest("POST", "/api/markets/realtime/minute-candles/cancel", string(raw), cookie), 200).Body.Close()
+				} else {
+					want = http.StatusBadGateway
+				}
+				select {
+				case got := <-done:
+					if got.err != nil || got.status != want {
+						t.Fatalf("GET status=%d want=%d err=%v", got.status, want, got.err)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("GET did not finish")
+				}
+				logged := logs.String()
+				if scenario == "cancel" {
+					if strings.Contains(logged, "chart lookup failed") || strings.Contains(logged, "chart read failure") {
+						t.Fatalf("client cancel logged as a failure: %s", logged)
+					}
+				} else if got := strings.Count(logged, "시세 조회 기한 만료"); !strings.Contains(logged, "chart lookup failed") || got != 1 {
+					t.Fatalf("deadline reason logged %d times (want 1): %s", got, logged)
+				}
+			})
+		}
 	}
 
 	t.Run("rejected", func(t *testing.T) {
