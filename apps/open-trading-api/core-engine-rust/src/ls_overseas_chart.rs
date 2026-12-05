@@ -505,7 +505,12 @@ async fn ls_overseas_candles_inner(
     let (ncnt, period) = normalize_period(q.period.as_deref());
     // 세션 토큰 해석은 계약본 판정기에 위임한다(데스크 탭 id `pre` 와 버스 코드
     // `premarket` 을 모두 받는다). 미상/`all` 은 None = 시간순 분봉.
-    let session_filter = us_session::parse_session_token(q.session.as_deref());
+    // K2-5: 분봉의 pre/regular/after 는 폐지된 「정규장만」 모드다. 장 구분 없는
+    // 시간순 한 줄로 정규화하고, 주간거래(daytime)만 자기 필터를 유지한다.
+    let session_filter = normalize_chart_session(
+        ncnt,
+        us_session::parse_session_token(q.session.as_deref()),
+    );
     let daytime_minutes = ncnt.is_some() && session_filter == Some(us_session::DAYTIME);
     // 기본 상한은 주기 계열마다 다르다(`default_limit`) — 일봉 계열에서 종전 3,000
     // 은 15년치를 적재해 놓고 12년만 내보내는 값이었다.

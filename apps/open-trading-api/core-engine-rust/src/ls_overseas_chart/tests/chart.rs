@@ -2425,6 +2425,90 @@ async fn legacy_minute_read_is_not_absorbed_by_a_route_result_cache() {
     reset_cache_for_test();
 }
 
+/// K2-5 ①: `session=regular` is the retired regular-only minute mode; the
+/// response is one chronological line with premarket and after rows.
+#[tokio::test]
+async fn regular_minute_session_token_becomes_one_chronological_line() {
+    let _serial = lock_chart_cache();
+    reset_cache_for_test();
+    let rows = || {
+        let date = k2_last_regular_date();
+        let previous = (chrono::NaiveDate::parse_from_str(&date, "%Y%m%d").unwrap()
+            - chrono::Duration::days(1))
+        .format("%Y%m%d")
+        .to_string();
+        vec![
+            json!({"date": date, "loctime": "080100", "open": 100, "high": 101, "low": 99, "close": 100, "exevol": 10}),
+            json!({"date": date, "loctime": "093100", "open": 101, "high": 102, "low": 100, "close": 101, "exevol": 11}),
+            json!({"date": date, "loctime": "180100", "open": 102, "high": 103, "low": 101, "close": 102, "exevol": 12}),
+            json!({"date": previous, "loctime": "210000", "open": 99, "high": 100, "low": 98, "close": 99, "exevol": 13}),
+        ]
+    };
+    let (url, server) = k2_g3203_server(rows).await;
+    let test_temp = crate::test_temp::TestTempDir::new("k2-5-regular-minute");
+    let state = k2_minute_route_state(test_temp.path(), &url);
+    let Json(body) = ls_overseas_candles(
+        State(state),
+        Path("REGMIN".into()),
+        Query(k2_minute_query(Some(&k2_last_regular_date()), Some("regular"))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(body["session"], "all");
+    let sessions: Vec<&str> = body["candles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["session"].as_str())
+        .collect();
+    assert_eq!(sessions, ["premarket", "regular", "after"], "{body}");
+    let times: Vec<&str> = body["candles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["local_time"].as_str())
+        .collect();
+    assert_eq!(times, ["080000", "093000", "180000"], "no rebucketing: {body}");
+    server.abort();
+    reset_cache_for_test();
+}
+
+/// K2-5 ②: `session=daytime` keeps its own row set. The regular row in the
+/// same provider page must be filtered out; deleting the filter breaks both
+/// this and the daytime chart.
+#[tokio::test]
+async fn daytime_minute_session_token_keeps_its_own_filter() {
+    let _serial = lock_chart_cache();
+    reset_cache_for_test();
+    let rows = || {
+        let (date, previous) = k2_daytime_dates();
+        vec![
+            json!({"date": date, "loctime": "093100", "open": 101, "high": 102, "low": 100, "close": 101, "exevol": 11}),
+            json!({"date": previous, "loctime": "210000", "open": 99, "high": 100, "low": 98, "close": 99, "exevol": 13}),
+        ]
+    };
+    let (url, server) = k2_g3203_server(rows).await;
+    let test_temp = crate::test_temp::TestTempDir::new("k2-5-daytime-minute");
+    let state = k2_minute_route_state(test_temp.path(), &url);
+    let Json(body) = ls_overseas_candles(
+        State(state),
+        Path("DAYMIN".into()),
+        Query(k2_minute_query(Some(&k2_daytime_dates().0), Some("daytime"))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(body["session"], "daytime");
+    let sessions: Vec<&str> = body["candles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["session"].as_str())
+        .collect();
+    assert_eq!(sessions, ["daytime"], "{body}");
+    server.abort();
+    reset_cache_for_test();
+}
+
 /// K2-4 ①: a whitespace-padded desk view is normalized to the desk path, not
 /// silently routed through the legacy chart branches.
 #[tokio::test]
