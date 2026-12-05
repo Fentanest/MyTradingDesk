@@ -99,7 +99,7 @@ import { deskEntryReady } from "./live/entry-load";
 import { DeskMobileShell } from "./mobile";
 import { useViewportMode } from "@/hooks/useViewportMode";
 import { aftermarketSupportMessage } from "@/lib/api/aftermarket-support";
-import { describeMarketStatus } from "@/lib/markets/domestic-market-time";
+import { describeServerMarketStatus } from "@/lib/markets/domestic-market-time";
 
 /**
  * 실제 보드의 패널 구성과 같은 탭.
@@ -253,14 +253,11 @@ export default function DeskPage({
    * 이번에 신설하지 않는다 — 스코프 밖.
    */
   const isKrDesk = P.id === "kr";
-  const [domesticMarketStatus, setDomesticMarketStatus] = useState<ReturnType<typeof describeMarketStatus> | null>(null);
-  useEffect(() => {
-    if (!isKrDesk) return;
-    const refresh = () => setDomesticMarketStatus(describeMarketStatus());
-    refresh();
-    const timer = window.setInterval(refresh, 30_000);
-    return () => window.clearInterval(timer);
-  }, [isKrDesk]);
+  /* 국장 배지는 서버 세션 권위가 정본이다. 브라우저 시계로 30초마다 장 구분을
+   * 다시 계산하지 않는다 — 공휴일·조기폐장에서 브라우저가 정규장이어도 서버가
+   * 휴장/미확인이라고 하면 그대로 표시한다. 권위가 일시 장애면 "미확인"으로
+   * 남기고 이미 받은 행/가격 표시 계약은 건드리지 않는다. */
+  const domesticMarketStatus = isKrDesk ? describeServerMarketStatus(authority) : null;
   const aftermarketNote = isKrDesk
     ? aftermarketSupportMessage(session, overlay.aftermarketSupport)
     : null;
@@ -431,14 +428,14 @@ export default function DeskPage({
                 className="ds-badge ds-badge--muted"
                 data-testid="domestic-session-label"
                 style={{ flex: "none", whiteSpace: "nowrap" }}
-                title={domesticMarketStatus.label}
+                title={domesticMarketStatus.hint}
               >
                 {domesticMarketStatus.label}
               </span>
 
             </>
           ) : null}
-          {aftermarketNote && domesticMarketStatus?.label !== "장 마감" ? (
+          {aftermarketNote && domesticMarketStatus?.state !== "closed" ? (
             <span
               className="ds-badge ds-badge--muted"
               data-testid="aftermarket-support-note"

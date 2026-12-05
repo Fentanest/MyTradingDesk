@@ -20,6 +20,7 @@ import {
   SessionAuthorityLifetime,
   receiveDisplaySessionAuthority,
   sessionAuthorityRefreshDue,
+  type ActiveSession,
   type AuthorityExchange,
   type AuthorityResult,
 } from "@/lib/api/session-authority";
@@ -46,7 +47,7 @@ import type {
 import { deskOrderEventPrice } from "./live/order-event-price";
 import { usCurrentQuoteAxis, usQuoteSampleCurrent } from "./live/us-watchlist";
 import { revalueDeskPortfolio } from "./live/account-live";
-import {quoteFallbackWindowOpen, quoteMatchesVenue} from "./live/quote-observation";
+import {quoteMatchesVenue} from "./live/quote-observation";
 import { chooseDisplayedQuote,polledQuoteObservation,chartQuoteObservation,displayedQuoteSourceLabel,quoteLabelWithLookupError,quoteLookupNotice } from "./live/quote-display-time";
 import { intradayQuoteBasis } from "./live/today-intraday";
 import { deskSummary } from "./desk-summary";
@@ -98,6 +99,18 @@ function asFullFinancials(
   return partial as DeskFinancials;
 }
 
+/** US authority vocabularies map to the shared desk tab ids. */
+function usAuthoritySessionId(value: ActiveSession | null | undefined): string | null {
+  return value === "daytime" || value === "premarket" || value === "regular" || value === "after"
+    ? usSessionDeskId(value)
+    : null;
+}
+
+/** KR desk tab ids are exchange axes; the selected tab owns one exchange. */
+function krAuthoritySessionId(exchange: AuthorityExchange | null): "J" | "NX" | "UN" | null {
+  return exchange === "KRX" ? "J" : exchange === "NXT" ? "NX" : exchange === "UN" ? "UN" : null;
+}
+
 export function useDeskController(
   market: MarketId,
   {
@@ -138,7 +151,7 @@ export function useDeskController(
   }, [feedEnabled]);
 
   const [authorityLifetime] = useState(() => new SessionAuthorityLifetime(undefined, undefined, undefined, receiveDisplaySessionAuthority));
-  const authorityExchange: AuthorityExchange | null = rules.authorityExchange(selected, selectedExchange);
+  const authorityExchange: AuthorityExchange | null = rules.authorityExchange(selected, selectedExchange, selectedSession);
   const [authoritySnapshot, setAuthoritySnapshot] = useState<{
     exchange: AuthorityExchange | null; result: AuthorityResult; orderResult: AuthorityResult;
   }>({ exchange: null, result: { state: "unavailable", reason: "not_requested" }, orderResult: { state: "unavailable", reason: "not_requested" } });
@@ -234,10 +247,14 @@ export function useDeskController(
   const authority = authorityResult.state === "available"
     ? authorityResult.authority
     : undefined;
-  const liveSessionId = authority?.state === "open" && authority.active_session
-    ? usSessionDeskId(authority.active_session)
+  // US follows the server's active session. KR keeps the user-selected exchange
+  // tab; the server authority only marks whether that selected axis is open.
+  const liveSessionId = authority?.state === "open"
+    ? market === "us"
+      ? usAuthoritySessionId(authority.active_session)
+      : krAuthoritySessionId(authorityExchange)
     : null;
-  const session = rules.requiresSessionAuthority ? liveSessionId ?? "" : selectedSession;
+  const session = market === "us" && rules.requiresSessionAuthority ? liveSessionId ?? "" : selectedSession;
 
   const prefillKey = `${market}:${selectedExchange ?? ""}:${selected}:${session}`;
   const [prefill, setPrefill] = useState<{ key: string; request: DeskPrefillRequest } | null>(null);
@@ -267,7 +284,7 @@ export function useDeskController(
     tab,
     entryVisible,
     minuteIntentAt: minuteIntent.current,
-    usAuthority: authority,
+    usAuthority: market === "us" ? authority : undefined,
   });
 
   const slot = useCallback(
@@ -293,7 +310,6 @@ export function useDeskController(
   const bookPipeAlive = live.bookPipeAlive;
   const polledWatchlist = overlay.watchlist;
   const displayAxis=rules.quoteAxisContext(session,authority).axis;
-  const displayWindow=quoteFallbackWindowOpen(displayAxis,Date.now());
   const displayQuotes=useMemo(()=>{
     const axis=rules.quoteAxisContext(session,authority).axis;
     return Object.fromEntries((polledWatchlist??[]).filter(item => !item.symbolUnconfirmed).map(item=>{
@@ -301,7 +317,7 @@ export function useDeskController(
       const chart=item.code===selected?chartQuoteObservation(overlay,timeframe,item.code,axis,base,presentation.id):null;
       return [item.code,chooseDeskDisplayedQuote(base,undefined,presentation.id,axis,adapter.intervals.candles??0,chart)];
     }));
-  },[polledWatchlist,live.byCode,live.displayByCode,overlay.candles,overlay.officialCandles,overlay.candleAuthority,overlay.candleAxis,timeframe,selected,rules,session,authority,presentation.id,adapter.intervals.candles,displayWindow]);
+  },[polledWatchlist,live.byCode,live.displayByCode,overlay.candles,overlay.officialCandles,overlay.candleAuthority,overlay.candleAxis,timeframe,selected,rules,session,authority,presentation.id,adapter.intervals.candles]);
   const listedSelectionUnconfirmed = polledWatchlist?.some(item => item.code === selected && item.symbolUnconfirmed);
   const closePending = live.pendingCloseCodes?.includes(selected);
   const selectedObservation = displayQuotes[selected] ?? live.displayByCode?.[selected] ?? live.selected;
@@ -380,7 +396,7 @@ export function useDeskController(
         selectedCode: selected,
         quotes: live.byCode,
         streamAlive: feedEnabled && quoteStreamFresh &&
-          (!rules.requiresSessionAuthority || authority?.state === "open"),
+          (market !== "us" || !rules.requiresSessionAuthority || authority?.state === "open"),
       }),
     [
       presentation.id,
@@ -443,17 +459,23 @@ export function useDeskController(
   // REST 부트스트랩은 표시만 한다. 주문·차트 입력은 종전 폴 값 또는 실제 SSE
   // 프레임(ts>0)만 받으며 공식 종가/복원 snapshot을 체결로 소비하지 않는다.
   // Keep the candidate's chart display input separate from strict order input.
-  const displayAuthorityCurrent = !rules.requiresSessionAuthority || Boolean(authority &&
-    Date.now() >= authority.as_of * 1000 && Date.now() < authority.valid_until * 1000);
+  // The confirmation lifetime is monotonic and server-measured; the browser
+  // wall clock cannot revive an expired confirmation for display or order.
+  const displayAuthorityCurrent = !rules.requiresSessionAuthority ||
+    (authorityResult.state === "available" && performance.now() < authorityResult.expiresMono);
   const currentStreamQuote = selectedQuote?.ts && quoteStreamFresh &&
-    (!rules.requiresSessionAuthority || usQuoteSampleCurrent(selectedQuote, session, authority));
-  const currentPollQuote = !rules.requiresSessionAuthority || Boolean(polledMatched?.quoteFrame &&
-    usCurrentQuoteAxis(polledMatched.quoteFrame, session, authority));
+    (!rules.requiresSessionAuthority || (market === "us"
+      ? usQuoteSampleCurrent(selectedQuote, session, authority)
+      : quoteMatchesVenue(displayAxis, selectedQuote)));
+  const currentPollQuote = !rules.requiresSessionAuthority || (market === "us"
+    ? Boolean(polledMatched?.quoteFrame && usCurrentQuoteAxis(polledMatched.quoteFrame, session, authority))
+    : Boolean(polledMatched));
   const symbolUnconfirmed = listedSelectionUnconfirmed || active?.symbolUnconfirmed === true;
   const displayEventPrice = symbolUnconfirmed || !displayAuthorityCurrent ? null : currentStreamQuote
     ? selectedQuote!.price
     : currentPollQuote && !polledMatched?.quoteDisplayOnly ? polledMatched?.price ?? null : null;
   const eventPrice = deskOrderEventPrice({
+    market,
     requiresSessionAuthority: rules.requiresSessionAuthority,
     orderAuthority: authoritySnapshot.exchange === authorityExchange ? authoritySnapshot.orderResult
       : { state: "unavailable", reason: "selected_exchange_changed" },
@@ -490,7 +512,11 @@ export function useDeskController(
     return { ...base, reason: notes.join(" · ") };
   }, [slot, closePending, quoteNotice, live.sparkNote]);
 
-  const usCurrent = !rules.requiresSessionAuthority || authority?.state === "open";
+  // Fresh live orderbook/tape gating stays US-only; KR keeps its existing
+  // received-row/partial-receipt behavior when authority is temporarily down.
+  const usCurrent = market === "us"
+    ? (!rules.requiresSessionAuthority || authority?.state === "open")
+    : true;
   const freshBook = usCurrent && bookStreamFresh ? live.book : null;
   const [bookEvidence, setBookEvidence] = useState<OrderbookEvidence | null>(null);
   const { asks: liveAsks, bids: liveBids, meta: liveBookMeta, evidence: nextBookEvidence } = mergeDeskOrderbook(live.book, overlay, {

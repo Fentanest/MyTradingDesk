@@ -924,7 +924,7 @@ export type DeskLiveAdapter = {
 
 export type DeskMarketRules = {
   initialSession: (defaultSession: DeskLiveSession) => DeskLiveSession;
-  authorityExchange: (selected: string, selectedExchange: AuthorityExchange | null) => AuthorityExchange | null;
+  authorityExchange: (selected: string, selectedExchange: AuthorityExchange | null, session?: DeskLiveSession) => AuthorityExchange | null;
   timeZone: "Asia/Seoul" | "America/New_York";
   expectedAxis: (session: DeskLiveSession) => DeskLiveAxis | null;
   quoteAxisContext: (session: DeskLiveSession, usAuthority?: Readonly<SessionAuthority>) => QuoteAxisContext;

@@ -2,6 +2,7 @@ import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import { parseUsSessionCode } from "@/components/markets/shared/us-session";
 import { formatRoundedKrwNumber } from "@/lib/markets/shared/desk-format";
 import type { SessionAuthority } from "@/lib/api/session-authority";
+import { isUsActiveSession } from "@/lib/api/session-authority";
 import type { MarketId } from "../types";
 import type {
   DeskLiveAxis,
@@ -60,7 +61,7 @@ function usQuoteAxisContext(
   if (usAuthority?.state === "closed") {
     return { axis: "regular", state: "closed", tradingDate: usAuthority.trading_date };
   }
-  if (usAuthority?.state === "open" && usAuthority.active_session) {
+  if (usAuthority?.state === "open" && isUsActiveSession(usAuthority.active_session)) {
     return { axis: usAuthority.active_session, state: "open", tradingDate: usAuthority.trading_date };
   }
   return { axis: null, state: null, tradingDate: null };
@@ -80,7 +81,10 @@ function usLastKnownAxis(quoteAxis: string): DeskLiveAxis | null {
 
 const sameSession = (session: DeskLiveSession) => session;
 const noInitialSession = () => "";
-const noAuthorityExchange = () => null;
+// The KR desk owns one server authority per selected tab: J→KRX, NX→NXT,
+// UN→UN. The exchange is a server session vocabulary, never a wall-clock guess.
+const krAuthorityExchange: DeskMarketRules["authorityExchange"] = (_selected, _selectedExchange, session) =>
+  session === "J" ? "KRX" : session === "NX" ? "NXT" : session === "UN" ? "UN" : null;
 // NAS transports the common calendar only before selection. A selected symbol
 // must keep its list exchange; an unknown exchange cannot use that fallback.
 const usAuthorityExchange: DeskMarketRules["authorityExchange"] = (selected, selectedExchange) =>
@@ -93,7 +97,7 @@ const usQty = (n: number) => n.toLocaleString("en-US");
 
 export const KR_RULES: DeskMarketRules = {
   initialSession: sameSession,
-  authorityExchange: noAuthorityExchange,
+  authorityExchange: krAuthorityExchange,
   timeZone: "Asia/Seoul",
   expectedAxis: krExpectedAxis,
   quoteAxisContext: krQuoteAxisContext,
@@ -106,7 +110,7 @@ export const KR_RULES: DeskMarketRules = {
   sessionDomains: ["quote", "hero", "orderbook", "intraday", "technical", "flow"],
   intradayTodayMode: true,
   tickGenerationSource: "none",
-  requiresSessionAuthority: false,
+  requiresSessionAuthority: true,
   fmt: { price: formatRoundedKrwNumber, qty: formatRoundedKrwNumber },
   lastKnownCodeAccepted: (code) => {
     const symbol = code.trim().toUpperCase();
