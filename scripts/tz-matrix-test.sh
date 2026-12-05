@@ -212,6 +212,14 @@ is_not_run() {
 	grep -qE "No module named (pytest|cargo)|command not found|errors during collection" <<<"$1"
 }
 
+# 실패 발췌 — 존·대조군 공통. Go 시험 실패 위치(`x_test.go:NN: …`)는 위 `head -8`
+# 에서 잘릴 수 있어 따로 남긴다. 대조군만 실패했을 때 어느 시험이 깨졌는지 로그에서
+# 사라지던 문제(#90)와 같은 이유다.
+print_failure_excerpt() {
+	echo "$1" | grep -E "^(---|\s+---) FAIL|^FAIL|^---- .* stdout ----|panicked at|^E   |assert" | head -8 | sed 's/^/        /'
+	echo "$1" | grep -E "_test\.go:[0-9]+:" | head -20 | sed 's/^/        /'
+}
+
 # 한 번 실행한 결과를 `skip` / `zero` / `<exit>:<서명>` 하나로 요약한다.
 classify_run() {
 	local out="$1" rc="$2"
@@ -304,7 +312,7 @@ for suite in "${SUITES[@]}"; do
 		*)
 			printf "   %-20s ❌ 실패 (exit %d)%s\n" "TZ=$tz" "$rc" "$skipped_note"
 			# 실패한 테스트 이름만 추려 보여준다 — 전문은 직접 돌려서 본다.
-			echo "$out" | grep -E "^(---|\s+---) FAIL|^FAIL|^---- .* stdout ----|panicked at|^E   |assert" | head -8 | sed 's/^/        /'
+			print_failure_excerpt "$out"
 			;;
 		esac
 	done
@@ -325,6 +333,22 @@ for suite in "${SUITES[@]}"; do
 	fi
 	nondeterministic=0
 	[ "$control_result" != "${zone_results[0]}" ] && nondeterministic=1
+
+	# 대조군 결과가 실패이거나 첫 존과 다르면 그 출력의 실패 발췌도 남긴다 — #90:
+	# 네 존 통과 뒤 대조군만 실패했을 때 「판정 불가」 만 남고 어느 시험이 깨졌는지
+	# 로그에서 알 수 없었다.
+	control_failed=0
+	case "$control_result" in
+	skip|zero|0:*) ;;
+	*) control_failed=1 ;;
+	esac
+	if [ $control_failed -eq 1 ]; then
+		printf "   대조군 TZ=%s ❌ 실패 (exit %d)\n" "$control_tz" "$control_rc"
+		print_failure_excerpt "$control_out"
+	elif [ "$control_result" != "${zone_results[0]}" ]; then
+		printf "   대조군 TZ=%s 🔄 첫 존과 결과가 다름\n" "$control_tz"
+		print_failure_excerpt "$control_out"
+	fi
 
 	# 실제로 돈 존끼리만 비교한다(미실행·0건은 비교 대상이 아니라 별도 미확인).
 	first=""; differs=0; ran=0; not_run=0; not_run_zones=""

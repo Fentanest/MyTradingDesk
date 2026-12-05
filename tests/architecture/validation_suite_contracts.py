@@ -585,6 +585,27 @@ def test_tz_matrix_control_only_failure_is_unstable_not_pass(tmp_path: Path) -> 
     assert "계약 유지" not in result.stdout
 
 
+def test_tz_matrix_control_failure_excerpt_names_failing_test(tmp_path: Path) -> None:
+    # #90: 네 존은 통과, 대조군만 실패. 대조군 출력을 전혀 남기지 않아 어느 시험이
+    # 깨졌는지 알 수 없었다. 발췌의 `head -8` 밖으로 밀린 Go 실패 위치 줄도 남아야 한다.
+    body = (
+        'n=$(( $(cat "$COUNTER" 2>/dev/null || echo 0) + 1 )); echo $n > "$COUNTER"\n'
+        'if [ $n -le 4 ]; then printf -- "--- PASS: TestBudget (0.10s)\\n'
+        'ok  \\tgithub.com/x/feed\\t0.1s\\n"; exit 0; fi\n'
+        'printf -- "--- FAIL: TestControlOnly (0.30s)\\n"\n'
+        "for i in 1 2 3 4 5 6 7; do "
+        "printf -- '--- FAIL: TestFiller%s (0.30s)\\n' \"$i\"; done\n"
+        "printf '    feed_test.go:87: control replay mismatch\\nFAIL\\n'\n"
+        "exit 1\n"
+    )
+    result = _run_tz_matrix(tmp_path, "go", body, "feed", "--strict")
+    assert result.returncode == 1, result.stdout
+    assert "TestControlOnly" in result.stdout
+    assert "feed_test.go:87: control replay mismatch" in result.stdout
+    assert "대조군 TZ=UTC ❌ 실패 (exit 1)" in result.stdout
+    assert "계약 유지" not in result.stdout
+
+
 def test_tz_matrix_zero_tests_is_not_run_and_real_pass_is_pass(tmp_path: Path) -> None:
     zero = _run_tz_matrix(
         tmp_path / "zero", "go", 'printf "?   \\tgithub.com/x/feed\\t[no test files]\\n"\n',
