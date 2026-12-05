@@ -74,6 +74,8 @@ func TestMcalPastMarketBoundary(t *testing.T) {
 func TestMcalPastProducerMissingAndRetention(t *testing.T) {
 	for _, omission := range []string{"file", "row"} {
 		t.Run(omission, func(t *testing.T) {
+			// The two omissions write only their own temporary roots.
+			t.Parallel()
 			now := mcalPastAt("2026-10-19T00:00:00Z")
 			root := t.TempDir()
 			if omission == "file" && os.Getenv("CALIMP_F2_EXPORT") != "" {
