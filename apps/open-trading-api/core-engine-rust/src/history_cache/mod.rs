@@ -902,21 +902,17 @@ async fn read_with_intent<P: provider::Provider>(
 ) -> Result<Response> {
     request.validate()?;
     let timing = ownership::DISPLAY_TIMING.try_with(Clone::clone).unwrap_or_default();
-    let queued_at = crate::us_minute::queued_at_or(request.as_of.timestamp());
     let lease = Arc::new(ownership::Lease::new(ownership::owner(root, &request.key)?, timing.clone()));
     if let Err(error) = lease.acquire(p.deadline()).await {
         if display_acquisition::active() { return Err(error); }
         bail!("history_cycle_budget_exhausted");
     }
-    // `queued_at` is the route-entry instant, before any slot/owner wait. A
-    // request that was already waiting when another read completed joins that
-    // result; one that arrived later keeps its own as_of freshness check.
     // The pin survives checkpoints; the owner permit only spans active pages.
     let _pin = segments::pin(root, &request.key)?;
     let mut timed = ownership::TimedProvider::new(p, &timing);
     let mut result = ownership::LEASE.scope(lease.clone(), ownership::CACHE_ROOT.scope(
         (root.to_owned(), request.key.clone()),
-        Box::pin(read_owned(root, request, &mut timed, watch_bot, periodic, queued_at)),
+        Box::pin(read_owned(root, request, &mut timed, watch_bot, periodic)),
     )).await;
     if let Ok(response) = result.as_mut() {
         if response.bars.iter().any(|b| b.provider_received) {
@@ -937,7 +933,6 @@ async fn read_with_intent<P: provider::Provider>(
 
 async fn read_owned<P: provider::Provider>(
     root: &str, request: &Request, p: &mut P, watch_bot: bool, periodic: bool,
-    queued_at: i64,
 ) -> Result<Response> {
     if request.key.all_sessions() {
         let mut response = Response::new(request);
@@ -949,7 +944,7 @@ async fn read_owned<P: provider::Provider>(
                 root,
                 request,
                 periodic || crate::us_chart_lane::validation(),
-                queued_at,
+                request.as_of.timestamp(),
             )? {
                 planning::DeskMinutePlan::Reuse(snapshot) => {
                     response.bars = snapshot.saved.bars.into_iter()

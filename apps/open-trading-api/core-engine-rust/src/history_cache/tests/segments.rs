@@ -1762,7 +1762,7 @@ async fn damaged_oldest_segment_fetches_only_tail_and_that_date() {
         source: source.clone(),
         requests: vec![],
     };
-    let response = super::super::read_owned(&root.0, &r, &mut p, false, false, r.as_of.timestamp())
+    let response = super::super::read_owned(&root.0, &r, &mut p, false, false)
         .await
         .unwrap();
     assert_eq!(p.requests, vec![(r.to, r.to), (r.from, r.from)]);
@@ -2473,7 +2473,7 @@ async fn r6_weekend_start_keeps_original_tail_day_and_provider_page_count() {
             coordinator: None,
             deadline: None,
         };
-        let response = super::super::read_owned(&root.0, &r, &mut broker, false, false, r.as_of.timestamp())
+        let response = super::super::read_owned(&root.0, &r, &mut broker, false, false)
             .await
             .unwrap();
         server.abort();

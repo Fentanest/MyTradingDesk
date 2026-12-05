@@ -421,10 +421,8 @@ pub(crate) async fn ls_overseas_candles(
         .is_some_and(|v| matches!(v, "reconnect" | "session_transition" | "periodic"));
     let periodic = query.validation.as_deref().map(str::trim) == Some("periodic");
     let identity = crate::us_ticker_identity::annotation(&symbol.0.trim().to_ascii_uppercase());
-    let queued_at = chrono::Utc::now().timestamp();
     let answer = crate::us_chart_lane::VALIDATION
-        .scope(validation, crate::us_minute::QUEUED_AT.scope(queued_at,
-            tokio::time::timeout(REQUEST_BUDGET, ls_overseas_candles_inner(state, symbol, query))))
+        .scope(validation, tokio::time::timeout(REQUEST_BUDGET, ls_overseas_candles_inner(state, symbol, query)))
         .await
         .unwrap_or_else(|_| Err((StatusCode::GATEWAY_TIMEOUT, Json(json!({
             "error": "LS chart request budget exceeded", "provider_error_class": "timeout"
