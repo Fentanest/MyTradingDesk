@@ -790,11 +790,7 @@ fn live_calendar_state(
             Ok(entry)
                 if entry.state.is_confirmed() || crate::wts_official_native::admitted(&entry) =>
             {
-                if crate::wts_official_native::tagged(&entry)
-                    && entry.state.is_open()
-                    && !crate::wts_official_native::ordinary(&entry)
-                    && entry.boundary_overrides.is_none()
-                {
+                if crate::wts_official_native::open_schedule_unverified(&entry) {
                     return SessionCalendarState::Unknown {
                         reason: "official_schedule_unverified".into(),
                     };

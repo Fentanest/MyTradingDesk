@@ -389,11 +389,25 @@ struct KrRule {
 struct KrLegacy {
     boundaries: BTreeMap<String, i64>,
     krx_phase: KrPhase,
+    desk_window: KrLegacyDeskWindow,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct KrLegacyDeskWindow {
+    code: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 struct KrProjections {
     venue_phase_windows: BTreeMap<String, Vec<KrPhase>>,
+    desk_windows: Vec<KrDeskWindow>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct KrDeskWindow {
+    code: String,
+    start_boundary: String,
+    end_boundary: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -419,6 +433,7 @@ fn load_kr_contract() -> Result<(KrContract, String)> {
         || contract.effective_selector.rules.len() != 1
         || !contract.projections.venue_phase_windows.contains_key("krx")
         || !contract.projections.venue_phase_windows.contains_key("nxt")
+        || contract.projections.desk_windows.is_empty()
     {
         bail!("domestic_session_contract_invalid");
     }
@@ -444,12 +459,15 @@ fn kr_legacy_boundary(contract: &KrContract, name: &str) -> Result<i64> {
         .with_context(|| format!("unknown_domestic_boundary:{name}"))
 }
 
-fn kr_phase_code(axis: &str, raw: &str) -> String {
+fn kr_phase_code(axis: &str, raw: &str) -> Result<String> {
     match (axis, raw) {
-        // NXT exposes three overlapping after-hours codes; the shared phase
-        // vocabulary collapses them to the gateway's `after`.
-        ("nxt", "after_execution" | "after_order_entry" | "closing_price") => "after".into(),
-        _ => raw.into(),
+        // Only the contract's executable override codes are projected. NXT
+        // after-hours exposes `after_execution`; order-entry-only or closing
+        // price codes are not evidence of continuous after-hours trading.
+        ("krx", "opening_auction" | "regular" | "closing_auction") => Ok(raw.into()),
+        ("nxt", "pre" | "main") => Ok(raw.into()),
+        ("nxt", "after_execution") => Ok("after".into()),
+        _ => bail!("unsupported_domestic_override_code"),
     }
 }
 
@@ -475,7 +493,7 @@ fn kr_axis_windows(
                 bail!("invalid_domestic_override_window");
             }
             windows.push(KrWindow {
-                code: kr_phase_code(axis, &window.window_code),
+                code: kr_phase_code(axis, &window.window_code)?,
                 start,
                 end,
             });
@@ -504,6 +522,34 @@ fn kr_axis_windows(
                 end: kr_boundary(contract, &declaration.end_boundary)?,
             });
         }
+    }
+    windows.sort_by_key(|w| w.start);
+    for pair in windows.windows(2) {
+        if pair[1].start < pair[0].end {
+            bail!("overlapping_domestic_windows");
+        }
+    }
+    Ok(windows)
+}
+
+/// Unified desk projection. The domestic contract owns the combined screen
+/// phases; an override day has no combined projection in the contract.
+fn kr_desk_windows(contract: &KrContract, date: NaiveDate) -> Result<Vec<KrWindow>> {
+    let trading_date = date.format("%Y-%m-%d").to_string();
+    let legacy = trading_date.as_str() < contract.effective_selector.rules[0].effective_from.as_str();
+    let legacy_code = &contract.effective_selector.legacy_overrides.desk_window.code;
+    let mut windows = Vec::new();
+    for window in &contract.projections.desk_windows {
+        let code = if legacy && window.code == "nxt_after" {
+            legacy_code.clone()
+        } else {
+            window.code.clone()
+        };
+        windows.push(KrWindow {
+            code,
+            start: kr_boundary(contract, &window.start_boundary)?,
+            end: kr_boundary(contract, &window.end_boundary)?,
+        });
     }
     windows.sort_by_key(|w| w.start);
     for pair in windows.windows(2) {
@@ -585,6 +631,9 @@ pub(crate) fn evaluate_kr(
             return Ok(());
         }
         for (axis, entry) in &entries {
+            if crate::wts_official_native::open_schedule_unverified(entry) {
+                bail!("official_schedule_unverified");
+            }
             if validate_live_entry(&snapshot.contract, entry).is_err() {
                 bail!("calendar_evidence_invalid");
             }
@@ -598,15 +647,34 @@ pub(crate) fn evaluate_kr(
                 bail!("boundary_history_unverified");
             }
         }
-        let open = entries
+        let open_count = entries
             .iter()
             .filter(|(_, entry)| entry.state.is_open())
-            .count()
-            > 0;
+            .count();
+        let all_open = open_count == entries.len();
         let any_projected = entries
             .iter()
             .any(|(_, entry)| !entry.state.is_confirmed());
-        let calendar_state = if open {
+        if exchange == "UN" {
+            // The contract has no combined projection for a mixed venue day or
+            // for a complete boundary replacement. Do not invent one.
+            if !all_open && open_count > 0 {
+                bail!("desk_projection_unverified");
+            }
+            if all_open
+                && entries
+                    .iter()
+                    .any(|(_, entry)| entry.boundary_overrides.is_some())
+            {
+                bail!("desk_projection_unverified");
+            }
+        }
+        let market_open = if exchange == "UN" {
+            all_open
+        } else {
+            open_count > 0
+        };
+        let calendar_state = if market_open {
             if any_projected {
                 CalendarState::RuleProjectedOpen
             } else {
@@ -623,11 +691,6 @@ pub(crate) fn evaluate_kr(
         let mut applied: Vec<KrWindow> = Vec::new();
         let mut per_axis: Vec<serde_json::Value> = Vec::new();
         for (axis, entry) in &entries {
-            let windows = if entry.state.is_open() {
-                kr_axis_windows(&contract, axis, entry, date)?
-            } else {
-                Vec::new()
-            };
             per_axis.push(json!([
                 axis,
                 entry.state,
@@ -637,7 +700,15 @@ pub(crate) fn evaluate_kr(
                 entry.boundary_overrides,
                 entry.holiday_observation
             ]));
-            applied.extend(windows);
+        }
+        if exchange == "UN" && all_open {
+            applied = kr_desk_windows(&contract, date)?;
+        } else {
+            for (axis, entry) in &entries {
+                if entry.state.is_open() {
+                    applied.extend(kr_axis_windows(&contract, axis, entry, date)?);
+                }
+            }
         }
         applied.sort_by_key(|w| (w.start, w.end));
         for window in &applied {
@@ -648,21 +719,18 @@ pub(crate) fn evaluate_kr(
                 }
             }
         }
-        // Unified authority prefers the KRX phase when both venues trade.
-        let mut active: Option<KrWindow> = None;
-        for (axis, entry) in &entries {
-            if !entry.state.is_open() || (*axis != "krx" && active.is_some()) {
-                continue;
-            }
-            let windows = kr_axis_windows(&contract, axis, entry, date)?;
-            if let Some(window) = windows
-                .into_iter()
-                .find(|w| midnight.timestamp() + w.start <= at && at < midnight.timestamp() + w.end)
-            {
-                active = Some(window);
-            }
-        }
-        answer.reason = if !open {
+        let active = applied
+            .iter()
+            .find(|window| {
+                let start = midnight.timestamp().saturating_add(window.start);
+                let end = midnight.timestamp().saturating_add(window.end);
+                start <= at
+                    && at < end
+                    && !(exchange == "UN"
+                        && matches!(window.code.as_str(), "closed_before" | "closed_after"))
+            })
+            .cloned();
+        answer.reason = if !market_open {
             "calendar_closed"
         } else if active.is_none() {
             "outside_session_window"
@@ -670,7 +738,7 @@ pub(crate) fn evaluate_kr(
             "active_session"
         }
         .into();
-        answer.state = if open && active.is_some() {
+        answer.state = if market_open && active.is_some() {
             "open"
         } else {
             "closed"
@@ -678,7 +746,7 @@ pub(crate) fn evaluate_kr(
         .into();
         if let Some(window) = active {
             answer.active_session = Some(window.code);
-            answer.session_start_ts = Some(midnight.timestamp() + window.start);
+            answer.session_start_ts = Some(midnight.timestamp().saturating_add(window.start));
         }
         answer.slot_generation = Some(contract_hash.clone());
         answer.calendar_generation = Some(
@@ -713,11 +781,13 @@ pub(crate) fn evaluate_kr(
         Ok(())
     })();
     if let Err(error) = result {
-        let unverified = error.to_string() == "boundary_history_unverified";
-        let reason = if unverified {
+        let message = error.to_string();
+        let unverified = message == "boundary_history_unverified";
+        let reason = match message.as_str() {
             "boundary_history_unverified"
-        } else {
-            "calendar_evidence_invalid"
+            | "official_schedule_unverified"
+            | "desk_projection_unverified" => message.as_str(),
+            _ => "calendar_evidence_invalid",
         };
         let deadline = answer.valid_until;
         // A boundary-history failure is still a calendar state we observed.

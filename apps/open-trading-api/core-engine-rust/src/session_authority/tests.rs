@@ -134,20 +134,35 @@ fn kr_boundaries_follow_the_domestic_contract_per_exchange() {
         let answer = temp.at("NXT", &kst(clock));
         assert_eq!(answer.active_session.as_deref(), want, "NXT {clock}");
     }
-    // Unified prefers the KRX phase whenever KRX trades.
+    // Unified uses the contract's desk_windows projection, not a KRX-priority union.
     for (clock, want) in [
-        ("08:00:00", Some("pre")),
-        ("08:30:00", Some("opening_auction")),
+        ("07:59:59", None),
+        ("08:00:00", Some("nxt_pre")),
+        ("08:30:00", Some("nxt_pre")),
+        ("08:49:59", Some("nxt_pre")),
         ("08:50:00", Some("opening_auction")),
-        ("09:00:29", Some("regular")),
-        ("15:20:00", Some("closing_auction")),
-        ("15:30:00", Some("after")),
-        ("15:40:00", Some("post_offhours_close")),
-        ("16:00:00", Some("krx_aftermarket")),
+        ("09:00:29", Some("krx_lead")),
+        ("09:00:30", Some("krx_nxt_regular")),
+        ("10:00:00", Some("krx_nxt_regular")),
+        ("15:20:00", Some("closing_restriction")),
+        ("15:30:00", Some("closing_price_after_order")),
+        ("15:39:59", Some("closing_price_after_order")),
+        ("15:40:00", Some("closing_price_after_execution")),
+        ("15:45:00", Some("closing_price_after_execution")),
+        ("16:00:00", Some("nxt_after")),
+        ("16:30:00", Some("nxt_after")),
+        ("19:59:59", Some("nxt_after")),
+        ("20:00:00", None),
     ] {
         let answer = temp.at("UN", &kst(clock));
         assert_eq!(answer.active_session.as_deref(), want, "UN {clock}");
     }
+    // The unified start timestamp is the desk window start (09:00:30 for KRX+NXT).
+    let unified_regular = temp.at("UN", &kst("10:00:00"));
+    assert_eq!(
+        unified_regular.session_start_ts,
+        Some(epoch(&kst("09:00:30")))
+    );
     // Boundary truncation: the next contract edge wins over the 30-second cap.
     let before_open = temp.at("NXT", &kst("07:59:59"));
     assert_eq!(before_open.valid_until, epoch(&kst("08:00:00")));
@@ -170,7 +185,9 @@ fn kr_effective_selector_switches_legacy_single_price_to_aftermarket() {
     let current = "2026-09-14";
     temp.publish(vec![
         kr_entry("krx", legacy, CalendarState::RuleProjectedOpen),
+        kr_entry("nxt", legacy, CalendarState::RuleProjectedOpen),
         kr_entry("krx", current, CalendarState::RuleProjectedOpen),
+        kr_entry("nxt", current, CalendarState::RuleProjectedOpen),
     ]);
     let legacy_after = temp.at("KRX", &format!("{legacy}T16:30:00+09:00"));
     assert_eq!(
@@ -194,6 +211,20 @@ fn kr_effective_selector_switches_legacy_single_price_to_aftermarket() {
         temp.at("KRX", &format!("{current}T10:00:00+09:00"))
             .authority_generation
     );
+    // The unified projection also follows the contract on legacy dates.
+    for (date, clock, want) in [
+        (legacy, "16:30:00", Some("nxt_after")),
+        (legacy, "18:30:00", Some("nxt_after")),
+        (current, "16:30:00", Some("nxt_after")),
+    ] {
+        assert_eq!(
+            temp.at("UN", &format!("{date}T{clock}+09:00"))
+                .active_session
+                .as_deref(),
+            want,
+            "UN {date} {clock}"
+        );
+    }
 }
 
 #[test]
@@ -272,7 +303,7 @@ fn kr_confirmed_ordinary_and_delayed_open_override() {
             ],
         ),
     ]);
-    let delayed = temp.at("UN", &format!("{date}T09:00:00+09:00"));
+    let delayed = temp.at("KRX", &format!("{date}T09:00:00+09:00"));
     assert_eq!(delayed.state, "closed");
     assert_eq!(delayed.reason, "outside_session_window");
     assert_eq!(delayed.active_session, None);
@@ -281,29 +312,133 @@ fn kr_confirmed_ordinary_and_delayed_open_override() {
         epoch(&format!("{date}T09:00:30+09:00"))
     );
     assert_eq!(
-        temp.at("UN", &format!("{date}T09:35:00+09:00"))
+        temp.at("KRX", &format!("{date}T09:35:00+09:00"))
             .active_session
             .as_deref(),
         Some("opening_auction")
     );
     assert_eq!(
-        temp.at("UN", &format!("{date}T10:00:20+09:00"))
+        temp.at("KRX", &format!("{date}T10:00:20+09:00"))
             .active_session
             .as_deref(),
         Some("regular")
     );
     assert_eq!(
-        temp.at("UN", &format!("{date}T15:25:00+09:00"))
+        temp.at("KRX", &format!("{date}T15:25:00+09:00"))
             .active_session
             .as_deref(),
         Some("closing_auction")
     );
     assert_eq!(
-        temp.at("UN", &format!("{date}T15:45:00+09:00"))
+        temp.at("KRX", &format!("{date}T15:45:00+09:00"))
+            .active_session,
+        None
+    );
+    assert_eq!(
+        temp.at("NXT", &format!("{date}T10:00:20+09:00"))
+            .active_session,
+        None
+    );
+    assert_eq!(
+        temp.at("NXT", &format!("{date}T15:45:00+09:00"))
             .active_session
             .as_deref(),
         Some("after")
     );
+    // The contract has no combined desk projection for override days.
+    for clock in ["09:00:00", "09:35:00", "10:00:20", "15:45:00"] {
+        let answer = temp.at("UN", &format!("{date}T{clock}+09:00"));
+        assert_eq!(answer.state, "unknown", "UN {clock}");
+        assert_eq!(answer.reason, "desk_projection_unverified", "UN {clock}");
+        assert_eq!(answer.active_session, None, "UN {clock}");
+    }
+}
+
+#[test]
+fn kr_override_codes_are_narrow() {
+    assert_eq!(kr_phase_code("nxt", "after_execution").unwrap(), "after");
+    assert_eq!(kr_phase_code("nxt", "main").unwrap(), "main");
+    assert_eq!(kr_phase_code("krx", "regular").unwrap(), "regular");
+    assert!(kr_phase_code("nxt", "after_order_entry").is_err());
+    assert!(kr_phase_code("nxt", "closing_price").is_err());
+    assert!(kr_phase_code("krx", "after_execution").is_err());
+}
+
+fn publish_official_rows(
+    root: &std::path::Path,
+    calendar: &crate::wts_official_native::OfficialCalendar,
+    rows: &[(&str, &str)],
+) {
+    let generation = calendar.doc["generation_sha256"].as_str().unwrap();
+    let published = calendar.doc["generated_at"].as_str().unwrap();
+    let parsed = DateTime::parse_from_rfc3339(published)
+        .unwrap()
+        .with_timezone(&Utc);
+    let dir = root.join("shared/wts-official/generations");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join(format!("{generation}.json")),
+        serde_json::to_vec(&calendar.doc).unwrap(),
+    )
+    .unwrap();
+    let mut entries = Vec::new();
+    for (venue, date) in rows {
+        let entry = calendar.wts_entry(venue, date, parsed).unwrap();
+        let status = if entry.state == CalendarState::Unverified {
+            "unknown"
+        } else if !entry.state.is_open() {
+            "closed"
+        } else if entry.boundary_overrides.is_some() {
+            "special_open"
+        } else {
+            "open"
+        };
+        entries.push(json!({"status": status, "entry": entry}));
+    }
+    let document = json!({
+        "schema_version": 2,
+        "official_generation": generation,
+        "contract_sha256": Contract::load().unwrap().sha256,
+        "generated_at": published,
+        "entries": entries
+    });
+    fs::write(
+        root.join("shared/wts-calendar.json"),
+        serde_json::to_vec(&document).unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn kr_official_unpublished_open_schedule_is_unknown() {
+    // Same official fixture the gateway order projection consumes.
+    let (temp, _) = crate::wts_official_native::tests::fixture();
+    let root = temp.path().to_path_buf();
+    let calendar = crate::wts_official_native::OfficialCalendar::load(&root).unwrap();
+    publish_official_rows(
+        &root,
+        &calendar,
+        &[
+            ("krx", "20261119"),
+            ("nxt", "20261119"),
+            ("krx", "20270104"),
+            ("nxt", "20270104"),
+        ],
+    );
+    for date in ["2026-11-19", "2027-01-04"] {
+        for exchange in ["KRX", "NXT", "UN"] {
+            let answer = evaluate_kr(
+                root.to_str().unwrap(),
+                exchange,
+                epoch(&format!("{date}T09:30:00+09:00")),
+                || {},
+            );
+            assert_eq!(answer.state, "unknown", "{date} {exchange}: {answer:?}");
+            assert_eq!(answer.reason, "official_schedule_unverified", "{date} {exchange}");
+            assert_eq!(answer.calendar_state, None, "{date} {exchange}");
+            assert_eq!(answer.active_session, None, "{date} {exchange}");
+        }
+    }
 }
 
 #[test]
@@ -364,7 +499,7 @@ fn kr_and_us_share_the_public_wire_fixture_shape() {
         .filter(|case| case["response"]["market"] == "kr")
         .count();
     assert_eq!(us, 5);
-    assert!(kr >= 5);
+    assert_eq!(kr, 8);
     let temp = Temp::new();
     for case in cases.iter().filter(|case| case["response"]["market"] == "kr") {
         let response = &case["response"];

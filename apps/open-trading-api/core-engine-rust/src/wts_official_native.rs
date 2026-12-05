@@ -915,6 +915,14 @@ pub fn tagged(e: &MarketCalendarEntry) -> bool {
         || e.proof.kind.starts_with("official_")
 }
 
+/// One calendar-admission rule shared by the session authority, session
+/// evaluation and live projection. An admitted official row that is open but
+/// whose published schedule is not the ordinary contract schedule (for example
+/// a CSAT late open whose clock is still unpublished) cannot claim normal hours.
+pub fn open_schedule_unverified(e: &MarketCalendarEntry) -> bool {
+    tagged(e) && e.state.is_open() && !ordinary(e) && e.boundary_overrides.is_none()
+}
+
 impl OfficialCalendar {
     pub fn integrity_hash(&self) -> String {
         digest(&self.local_failures)
@@ -1104,7 +1112,7 @@ pub fn close(e: &MarketCalendarEntry) -> Result<i64> {
         .context("official_schedule_unverified")
 }
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     pub(crate) fn fixture() -> (crate::test_temp::TestTempDir, Value) {
         let test_temp = crate::test_temp::TestTempDir::new("p8-w1-official");
