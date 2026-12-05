@@ -29,6 +29,18 @@ import (
 	"github.com/gofiber/fiber/v2"
 )
 
+// defaultOverseasRequestBudget 는 해외 잔고·주문 읽기 한 요청의 운영 상한이다.
+// Rust 호출자의 15s 안에서 응답 3s 를 남긴다. 시험은
+// Deps.OverseasRequestTimeout 으로 더 짧은 값을 주입한다.
+const defaultOverseasRequestBudget = 12 * time.Second
+
+func (d *Deps) overseasRequestBudget() time.Duration {
+	if d != nil && d.OverseasRequestTimeout > 0 {
+		return d.OverseasRequestTimeout
+	}
+	return defaultOverseasRequestBudget
+}
+
 type overseasSessionPolicy struct {
 	Enabled           bool   `json:"enabled"`
 	Verification      string `json:"verification"`
@@ -498,7 +510,7 @@ func overseasBalance(c *fiber.Ctx, d *Deps, provider, profile string) (fiber.Map
 		// **일자 축은 미국 동부(ET) 날짜다 — 실측 근거는 `kst.go::usTradeDate`.**
 		// 종전에는 한국 날짜를 보내, 한국시간 00:00~13:00 구간(미장 마감 직후 포함)에서
 		// 하루 앞선 장부일을 조회했다.
-		ctx, cancel := context.WithTimeout(c.UserContext(), 12*time.Second)
+		ctx, cancel := context.WithTimeout(c.UserContext(), d.overseasRequestBudget())
 		defer cancel()
 		body := map[string]any{"COSOQ00201InBlock1": map[string]any{"RecCnt": 1, "BaseDt": usTradeDate(), "CrcyCode": "ALL", "AstkBalTpCode": "00"}}
 		cursor := ""
@@ -700,7 +712,7 @@ func overseasOrders(c *fiber.Ctx, d *Deps, provider, profile string, pending boo
 	}
 	// Leave three seconds for the HTTP response within the Rust caller's 15s
 	// timeout. This budget covers every date, page, cooldown and client retry.
-	ctx, cancel := context.WithTimeout(c.UserContext(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(c.UserContext(), d.overseasRequestBudget())
 	defer cancel()
 	symbol := strings.ToUpper(strings.TrimSpace(c.Query("PDNO")))
 	mapped := make([]fiber.Map, 0)
