@@ -32,7 +32,7 @@ func marketRedisIndexStream(d *Deps) fiber.Handler {
 		if md == nil {
 			return redisUnavailable(c)
 		}
-		return serveSSE(c, func(ctx context.Context, s *sseStream) {
+		return d.serveSSE(c, func(ctx context.Context, s *sseStream) {
 			ticks, err := md.SubscribeKRIndices(ctx, upcodes)
 			if err != nil {
 				if ctx.Err() == nil {

@@ -478,7 +478,7 @@ func (source gatewayPortfolioSource) fetchLS(ctx context.Context) (portfoliomode
 // COSOQ00201 has header-only continuation. Keep both currency and holding
 // rows across pages; repeated currency summaries are validated by the cash reader.
 func (source gatewayPortfolioSource) lsPortfolioOverseasPages(ctx context.Context, requestDate string, onPage func()) (map[string]any, error) {
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, source.deps.overseasRequestBudget())
 	defer cancel()
 	body := map[string]any{"COSOQ00201InBlock1": map[string]any{
 		"RecCnt": 1, "BaseDt": requestDate, "CrcyCode": "ALL", "AstkBalTpCode": "00",

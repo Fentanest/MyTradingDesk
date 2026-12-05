@@ -32,6 +32,12 @@ func TestF4LSOverseasContinuation(t *testing.T) {
 
 func f4OverseasCase(t *testing.T, balance bool, cont, key, mode string) {
 	d, app, transport, _ := n6Harness(t)
+	// The deadline case injects a short request budget and keeps the
+	// upstream slower than it; the other cases keep the production budget.
+	const deadlineBudget, deadlineFixtureDelay = 300 * time.Millisecond, 600 * time.Millisecond
+	if mode == "deadline" {
+		d.OverseasRequestTimeout = deadlineBudget
+	}
 	var calls atomic.Int32
 	tr, rowsKey, outputKey := "COSAQ00102", "COSAQ00102OutBlock3", "output"
 	if balance {
@@ -66,7 +72,7 @@ func f4OverseasCase(t *testing.T, balance bool, cont, key, mode string) {
 			next, header = "page-2", "Y"
 		}
 		if mode == "deadline" {
-			time.Sleep(13 * time.Second)
+			time.Sleep(deadlineFixtureDelay)
 		}
 		raw := map[string]any{"rsp_cd": code, rowsKey: []any{map[string]any{"ShtnIsuNo": fmt.Sprintf("ROW%d", call), "OrdNo": call, "OrdQty": 1, "AstkBalQty": 1}}}
 		if balance {
@@ -78,7 +84,8 @@ func f4OverseasCase(t *testing.T, balance bool, cont, key, mode string) {
 		}
 		return raw, map[string]string{"tr_cont": header, "tr_cont_key": next}
 	}
-	// Exercise the production 12s request deadline, without a shorter caller timeout.
+	// Exercise the request deadline (production 12s, injected shorter here),
+	// without a shorter caller timeout.
 	app.Get("/f4-overseas", func(c *fiber.Ctx) error {
 		var result fiber.Map
 		var err error
@@ -100,10 +107,10 @@ func f4OverseasCase(t *testing.T, balance bool, cont, key, mode string) {
 	}
 	defer resp.Body.Close()
 	if mode == "deadline" {
-		if elapsed >= 13*time.Second {
-			t.Fatalf("12s budget was not enforced: %s", elapsed)
+		if elapsed >= deadlineFixtureDelay {
+			t.Fatalf("request budget was not enforced: %s", elapsed)
 		}
-		t.Logf("13s fixture cancelled after %s", elapsed)
+		t.Logf("%s fixture cancelled after %s", deadlineFixtureDelay, elapsed)
 	}
 	var result map[string]any
 	if err = json.NewDecoder(resp.Body).Decode(&result); err != nil {

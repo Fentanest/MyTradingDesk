@@ -60,7 +60,7 @@ func TestKRIndexStreamRedis(t *testing.T) {
 	open := func(t *testing.T, query string) *bufio.Reader {
 		t.Helper()
 		app, _, clock, cookie := webStreamFixture(t)
-		RegisterMarketRedis(app.Group("/api/markets/realtime"), &Deps{MarketData: md})
+		RegisterMarketRedis(app.Group("/api/markets/realtime"), &Deps{MarketData: md, SSEHeartbeat: 100 * time.Millisecond})
 		base := webStreamServer(t, app)
 		req, err := http.NewRequest(http.MethodGet, base+krIndexStreamPath+query, nil)
 		if err != nil {
@@ -88,15 +88,20 @@ func TestKRIndexStreamRedis(t *testing.T) {
 	readIndex := func(t *testing.T, reader *bufio.Reader) marketdata.KRIndexTick {
 		t.Helper()
 		const prefix = "event: index\ndata: "
-		frame := readWebSSEFrame(t, reader)
-		var tick marketdata.KRIndexTick
-		if !strings.HasPrefix(frame, prefix) {
-			t.Fatalf("expected index event, got %q", frame)
+		for {
+			frame := readWebSSEFrame(t, reader)
+			if strings.HasPrefix(frame, "event: hb\n") {
+				continue // the short test heartbeat is not an index payload
+			}
+			var tick marketdata.KRIndexTick
+			if !strings.HasPrefix(frame, prefix) {
+				t.Fatalf("expected index event, got %q", frame)
+			}
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(frame, prefix)), &tick); err != nil {
+				t.Fatal(err)
+			}
+			return tick
 		}
-		if err := json.Unmarshal([]byte(strings.TrimPrefix(frame, prefix)), &tick); err != nil {
-			t.Fatal(err)
-		}
-		return tick
 	}
 	t.Run("empty Redis sends heartbeat only", func(t *testing.T) {
 		if frame := readWebSSEFrame(t, open(t, "")); !strings.HasPrefix(frame, "event: hb\ndata: ") {
