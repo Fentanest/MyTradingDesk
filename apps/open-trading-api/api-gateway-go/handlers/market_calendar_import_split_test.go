@@ -1,10 +1,14 @@
 package handlers
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 )
@@ -75,6 +79,141 @@ func TestMcalConvertKRXSplitIsolatesOnlyBadDay(t *testing.T) {
 	}
 	if o := out[[3]string{"kr", "krx", "19860106"}]; o.Row.Entry.State != calendarConfirmedOpen {
 		t.Fatalf("same-file good day not published: %+v %s", o.Row, o.Reason)
+	}
+}
+
+// 재생·그림자 호출은 같은 격리 경고를 반복하지 않고 발행 경로만 남긴다.
+func TestMcalIsolationWarningOnlyOnPublish(t *testing.T) {
+	c, err := loadSlotContract()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := loadMcalDeclaration(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	rows := []mcalRow{
+		mcalTestRow("nxt", "20261102", "open", kst("main", "09:00:00", "12:00:00"), kst("main", "13:00:00", "15:20:00")),
+	}
+	b, f := mcalTestBundle(2026, rows, validScope("krx", 2026, "2026-12-30T00:00:00Z"), validScope("nxt", 2026, "2026-12-30T00:00:00Z"))
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	if _, err := mcalConvert(c, d, b, f, now); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), "isolated") {
+		t.Fatalf("replay emitted isolation warning: %q", buf.String())
+	}
+	buf.Reset()
+	if _, err := mcalConvertPublish(c, d, b, f, now); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "isolated 1 row(s) for nxt/2026") {
+		t.Fatalf("publish did not warn: %q", buf.String())
+	}
+}
+
+// 행 단위 격리는 변환 단계가 아니라 내부 계약 검증(`validateWTSDay`)에서만 걸리는
+// 행에서도 발행 전체를 멈추지 않아야 한다. NXT 같은 code 2창은 정규화는 통과하고
+// 계약의 중복 code 거절에서만 실패한다. 같은 날 KRX 와 다른 날짜는 정상 발행되고,
+// 원천 행이 있으므로 이전 확정으로 되살아나지 않아야 한다.
+func TestMcalPublishIsolatesValidationOnlyRow(t *testing.T) {
+	contractDir, err := filepath.Abs(slotContractDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	contracts := t.TempDir()
+	for _, name := range []string{"candle-slot-contract.json", "domestic-session-contract.json", "us-session-contract.json", "calendar-projection-contract.json"} {
+		if err := os.Symlink(filepath.Join(contractDir, name), filepath.Join(contracts, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("CANDLE_SLOT_CONTRACT_DIR", contracts)
+
+	root := t.TempDir()
+	s := NewWTSCalendar(root)
+	imp := newMcalImporter(filepath.Join(root, "shared/market-calendar-import"))
+	now := time.Date(2026, 12, 5, 6, 0, 0, 0, time.UTC)
+	checked := now.Add(-time.Hour)
+	publishBundle := func(gen string, rows map[int][]mcalRow, at time.Time) {
+		t.Helper()
+		files := map[string][]byte{}
+		manifest := map[string]any{"schema_version": 1, "generation_id": gen, "files": []any{}, "scopes": []any{}}
+		var filesMeta, scopes []any
+		for year, yearRows := range rows {
+			raw, err := json.Marshal(yearRows)
+			if err != nil {
+				t.Fatal(err)
+			}
+			name := fmt.Sprintf("calendar-%d.json", year)
+			files[name] = raw
+			filesMeta = append(filesMeta, map[string]any{"path": name, "year": year, "sha256": calendarHash(raw)})
+			for _, venue := range []string{"krx", "nxt"} {
+				scopes = append(scopes, validScope(venue, year, checked.UTC().Format(time.RFC3339Nano)))
+			}
+		}
+		manifest["files"], manifest["scopes"] = filesMeta, scopes
+		raw, err := json.Marshal(manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files["manifest.json"] = raw
+		var parsed mcalManifest
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			t.Fatal(err)
+		}
+		pointer := mcalPointer{ManifestSHA256: calendarHash(raw), GenerationID: gen, ReceivedAt: at.UTC().Format(time.RFC3339Nano)}
+		if err := imp.storeBundle(pointer, files); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeCalendarAtomic(filepath.Join(imp.dir, "freshness.json"), mcalAdvanceFreshness(mcalFreshness{}, parsed, true, at)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 이전 세대: NXT 단일 main 정상 확정.
+	publishBundle("mcal-isolation-old", map[int][]mcalRow{
+		2026: {
+			mcalTestRow("krx", "20261102", "open", kst("regular", "09:00:00", "15:30:00")),
+			mcalTestRow("nxt", "20261102", "open", kst("main", "09:00:30", "15:20:00")),
+		},
+	}, now)
+	if err := s.publish(now); err != nil {
+		t.Fatalf("old generation publish: %v", err)
+	}
+	if e, err := s.MarketLiveEntry("kr", "nxt", "20261102"); err != nil || e.State != calendarConfirmedOpen {
+		t.Fatalf("old confirmed row not published: %+v %v", e, err)
+	}
+
+	// 새 세대: 같은 날 NXT main 2창(정규화 통과·계약 검증 실패) + 같은 날 KRX +
+	// 다음 날 KRX 정상. 격리되지 않으면 publish 전체가 실패한다.
+	publishBundle("mcal-isolation-new", map[int][]mcalRow{
+		2026: {
+			mcalTestRow("nxt", "20261102", "open", kst("main", "09:00:00", "12:00:00"), kst("main", "13:00:00", "15:20:00")),
+			mcalTestRow("krx", "20261102", "open", kst("regular", "09:00:00", "15:30:00")),
+			mcalTestRow("krx", "20261103", "open", kst("regular", "09:00:00", "15:30:00")),
+		},
+	}, now.Add(time.Hour))
+	if err := s.publish(now.Add(time.Hour)); err != nil {
+		t.Fatalf("validation-only row stopped publication: %v", err)
+	}
+	reader, err := s.sessionSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	isolated, ok := reader.(wtsCalendarSnapshot)[[3]string{"kr", "nxt", "20261102"}]
+	if !ok || isolated.State != calendarUnverified || mcalAdmitted(isolated) || isolated.BoundaryOverrides != nil {
+		t.Fatalf("bad row not isolated: %+v", isolated)
+	}
+	for _, date := range []string{"20261102", "20261103"} {
+		if e, err := s.MarketLiveEntry("kr", "krx", date); err != nil || e.State != calendarConfirmedOpen || !mcalAdmitted(e) {
+			t.Fatalf("same bundle good day %s not published: %+v %v", date, e, err)
+		}
+	}
+	// 원천 행이 있으므로 이전 세대 확정이 되살아나면 안 된다.
+	if e, err := s.MarketLiveEntry("kr", "nxt", "20261102"); err == nil && e.State == calendarConfirmedOpen {
+		t.Fatalf("isolated row resurrected as confirmed: %+v", e)
 	}
 }
 

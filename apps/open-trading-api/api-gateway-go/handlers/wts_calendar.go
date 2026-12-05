@@ -512,7 +512,7 @@ func (s *WTSCalendar) publish(now time.Time) error {
 	if err != nil {
 		return err
 	}
-	out, err := mcalConvert(c, decl, b, mcalAdvanceFreshness(mcalFreshness{}, b.Manifest, true, now), now)
+	out, err := mcalConvertPublish(c, decl, b, mcalAdvanceFreshness(mcalFreshness{}, b.Manifest, true, now), now)
 	if err != nil {
 		return err
 	}

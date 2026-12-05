@@ -305,7 +305,16 @@ func mcalFinishIsolated(c slotContract, o mcalOut, market, venue, date string, b
 	return o, true, nil
 }
 
+// 재생·그림자 호출은 조용히, 발행 경로만 격리 경고를 남긴다.
 func mcalConvert(c slotContract, d mcalDeclaration, b mcalBundle, f mcalFreshness, now time.Time) (map[[3]string]mcalOut, error) {
+	return mcalConvertRows(c, d, b, f, now, false)
+}
+
+func mcalConvertPublish(c slotContract, d mcalDeclaration, b mcalBundle, f mcalFreshness, now time.Time) (map[[3]string]mcalOut, error) {
+	return mcalConvertRows(c, d, b, f, now, true)
+}
+
+func mcalConvertRows(c slotContract, d mcalDeclaration, b mcalBundle, f mcalFreshness, now time.Time, logIsolation bool) (map[[3]string]mcalOut, error) {
 	out := map[[3]string]mcalOut{}
 	type isolatedYear struct {
 		count int
@@ -340,7 +349,9 @@ func mcalConvert(c slotContract, d mcalDeclaration, b mcalBundle, f mcalFreshnes
 				}
 				converted, failed, err := mcalFinishIsolated(c, o, "kr", venue, date, b, rowsUsed)
 				if err != nil {
-					log.Printf("WTS calendar import dropped kr/%s/%s: %v", venue, date, err)
+					if logIsolation {
+						log.Printf("WTS calendar import dropped kr/%s/%s: %v", venue, date, err)
+					}
 					continue
 				}
 				if failed {
@@ -355,7 +366,9 @@ func mcalConvert(c slotContract, d mcalDeclaration, b mcalBundle, f mcalFreshnes
 			o, used := mcalConvertUS(d.Projection, index, scope, date)
 			converted, failed, err := mcalFinishIsolated(c, o, "us", "regular", date, b, used)
 			if err != nil {
-				log.Printf("WTS calendar import dropped us/regular/%s: %v", date, err)
+				if logIsolation {
+					log.Printf("WTS calendar import dropped us/regular/%s: %v", date, err)
+				}
 				continue
 			}
 			if failed {
@@ -368,14 +381,16 @@ func mcalConvert(c slotContract, d mcalDeclaration, b mcalBundle, f mcalFreshnes
 			out[[3]string{"us", "regular", date}] = converted
 		}
 	}
-	keys := make([]string, 0, len(isolated))
-	for key := range isolated {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		entry := isolated[key]
-		log.Printf("WTS calendar import isolated %d row(s) for %s (first: %s)", entry.count, key, entry.first)
+	if logIsolation {
+		keys := make([]string, 0, len(isolated))
+		for key := range isolated {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			entry := isolated[key]
+			log.Printf("WTS calendar import isolated %d row(s) for %s (first: %s)", entry.count, key, entry.first)
+		}
 	}
 	return out, nil
 }
