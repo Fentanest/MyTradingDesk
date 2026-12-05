@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,24 @@ import (
 )
 
 const krIndexStreamPath = "/api/markets/realtime/index-stream"
+
+// krIndexRedisDB 는 이 시험만 쓰는 데이터베이스다. gateway 스위트는
+// REDIS_TEST_URL 의 DB 15 를 패키지들이 동시에 공유한다 — marketdata 의
+// N14-E0 측정은 실행 내내 200개 캔들 키 + md:feed:status 를 들고 있고,
+// DB 14 는 opt-in N14-R13 gate 몫이다. 아래 "빈 DB" 전제는 실제로 비어 있는
+// DB 에서만 성립하므로 전제를 약화하지 않고 DB 를 분리한다.
+const krIndexRedisDB = 13
+
+// krIndexTestRedisURL 은 공유 시험 서버에서 이 시험 전용 DB 를 가리키는 URL 이다.
+func krIndexTestRedisURL(t *testing.T) string {
+	t.Helper()
+	parsed, err := url.Parse(f2RedisURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed.Path = "/" + strconv.Itoa(krIndexRedisDB)
+	return parsed.String()
+}
 
 func TestKRIndexStreamRequestValidation(t *testing.T) {
 	app := fiber.New()
@@ -40,8 +60,11 @@ func TestKRIndexStreamRequestValidation(t *testing.T) {
 }
 
 func TestKRIndexStreamRedis(t *testing.T) {
-	url := f2RedisURL(t)
+	url := krIndexTestRedisURL(t)
 	options := mustRedisOptions(t, url)
+	if options.DB != krIndexRedisDB {
+		t.Fatalf("KR index test must use its own database %d: got %d", krIndexRedisDB, options.DB)
+	}
 	if strings.HasSuffix(options.Addr, ":6416") {
 		t.Fatal("test requires a dynamically allocated Redis port")
 	}
