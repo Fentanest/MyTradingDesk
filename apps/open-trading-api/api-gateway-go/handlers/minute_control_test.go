@@ -336,7 +336,35 @@ func TestMinuteSharedCancelAndDeadlineHTTPStatus(t *testing.T) {
 				t.Fatal("GET did not reach Core")
 			}
 			second := get(idB)
-			n7WaitUsers(t, chartSeriesCacheKey(d, in, mustChartAsOf(in.AsOf)), 2)
+			key := chartSeriesCacheKey(d, in, mustChartAsOf(in.AsOf))
+			n7WaitUsers(t, key, 2)
+			chartMinuteCache.Lock()
+			f := chartMinuteCache.flights[key]
+			chartMinuteCache.Unlock()
+			if f == nil {
+				t.Fatal("shared flight missing")
+			}
+			// The flight owns the mock Core read and the asynchronous producer
+			// cancel confirmation. Wait for both before the server closes, so no
+			// goroutine survives into the next test's log capture.
+			defer func() {
+				unblock()
+				select {
+				case <-f.done:
+				case <-time.After(5 * time.Second):
+					t.Error("shared flight did not finish")
+				}
+				chartMinuteCache.Lock()
+				retiring := f.retiring
+				chartMinuteCache.Unlock()
+				if retiring {
+					select {
+					case <-f.stopped:
+					case <-time.After(5 * time.Second):
+						t.Error("shared flight stop confirmation did not finish")
+					}
+				}
+			}()
 			if in.Control.RequestID == idA || in.Control.RequestID == idB {
 				t.Fatal("Core did not receive an independent shared producer wire")
 			}
@@ -1657,14 +1685,27 @@ func TestMinuteCancelAfterPageWireDeadline(t *testing.T) {
 // the consumer wire has retired; the fresh confirmation lifetime must reach
 // Core instead of failing on the old deadline.
 func TestMinuteSharedCancelAfterWireDeadline(t *testing.T) {
+	previousTTL := chartMinuteCacheTTL
+	chartMinuteCacheTTL = 20 * time.Second
+	defer func() { chartMinuteCacheTTL = previousTTL }()
+
 	app, sessions, now := webSessionFixture(t)
 	*now = time.Now().UTC()
 	cookie := webLogin(t, app, "")
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
 	var once sync.Once
+	var mu sync.Mutex
+	var producer minuteWire
+	var cancelled []minuteWire
 	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/history-cache/cancel" {
+			var wire minuteWire
+			if json.NewDecoder(r.Body).Decode(&wire) == nil {
+				mu.Lock()
+				cancelled = append(cancelled, wire)
+				mu.Unlock()
+			}
 			fmt.Fprint(w, `{"cancelled":true}`)
 			return
 		}
@@ -1674,6 +1715,9 @@ func TestMinuteSharedCancelAfterWireDeadline(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		mu.Lock()
+		producer = *in.Control
+		mu.Unlock()
 		entered <- struct{}{}
 		select {
 		case <-r.Context().Done():
@@ -1707,6 +1751,13 @@ func TestMinuteSharedCancelAfterWireDeadline(t *testing.T) {
 		t.Fatal("GET did not reach Core")
 	}
 
+	mu.Lock()
+	producerWire := producer
+	mu.Unlock()
+	if producerWire.RequestID == "" || producerWire.RequestID == id {
+		t.Fatalf("Core did not receive an independent shared producer wire: %+v", producerWire)
+	}
+
 	minuteRegistry.Lock()
 	var entry *minuteEntry
 	for _, e := range minuteRegistry.entries {
@@ -1723,6 +1774,28 @@ func TestMinuteSharedCancelAfterWireDeadline(t *testing.T) {
 	if entry == nil {
 		t.Fatal("consumer wire missing")
 	}
+	entry.mu.Lock()
+	waiter := entry.chartWaiter
+	entry.mu.Unlock()
+	if waiter == nil || waiter.flight == nil {
+		t.Fatal("consumer did not join a shared flight")
+	}
+	flight := waiter.flight
+	// The flight runs the producer read and the producer cancel confirmation in
+	// the background. Both must end before the mock Core closes.
+	defer func() {
+		once.Do(func() { close(release) })
+		select {
+		case <-flight.done:
+		case <-time.After(5 * time.Second):
+			t.Error("shared flight did not finish")
+		}
+		select {
+		case <-flight.stopped:
+		case <-time.After(5 * time.Second):
+			t.Error("shared flight stop confirmation did not finish")
+		}
+	}()
 
 	raw, _ := json.Marshal(minuteInput{RequestID: id})
 	webDo(t, app, webRequest("POST", "/api/markets/realtime/minute-candles/cancel", string(raw), cookie), 200).Body.Close()
@@ -1733,5 +1806,18 @@ func TestMinuteSharedCancelAfterWireDeadline(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("cancelled GET did not finish")
+	}
+
+	mu.Lock()
+	confirmedCancels := append([]minuteWire(nil), cancelled...)
+	mu.Unlock()
+	confirmed := false
+	for _, wire := range confirmedCancels {
+		if wire == producerWire {
+			confirmed = true
+		}
+	}
+	if !confirmed {
+		t.Fatalf("shared producer wire was not confirmed: producer=%+v cancels=%+v", producerWire, confirmedCancels)
 	}
 }
