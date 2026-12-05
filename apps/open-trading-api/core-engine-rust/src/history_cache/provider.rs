@@ -888,7 +888,7 @@ impl BrokerProvider {
         let n = if tr == "g3203" {
             crate::candle_time::minute_ncnt(&r.key.timeframe).ok_or_else(Failure::invalid)?
         } else if minute { 1 } else { 0 };
-        let exchange = crate::ls_overseas_chart::normalize_exchcd(Some(&r.key.axis));
+        let exchange = crate::ls_overseas_chart::params::normalize_exchcd(Some(&r.key.axis));
         if !r.key.index() {
             batch.observation = Some(crate::ls_rest::OverseasChartFetch {
                 tr: tr.into(), request_generation: crate::us_chart_observation::next_generation(),

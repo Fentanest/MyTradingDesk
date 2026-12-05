@@ -135,7 +135,7 @@ async fn first_minute_exact_kis_ls_and_saved_same_execution() {
         if market=="kr" { assert_eq!(*seen.lock().unwrap(),[("20261002".into(),"235959".into()),("20261002".into(),"151859".into())]); }
         else {
             assert_eq!(*seen.lock().unwrap(),[("".into(),"".into()),("151900".into(),"exact-key".into())]);
-            let old_render=crate::ls_overseas_chart::render_history_observation(&state,&r,
+            let old_render=crate::ls_overseas_chart::desk::render_history_observation(&state,&r,
                 wire.desk.clone().unwrap(),old_observation.clone().unwrap(),old.observation_check.clone()).await;
             let new_render=a.desk_chart_response.as_ref().unwrap();
             assert_eq!(old_render["candles"],new_render["candles"]);

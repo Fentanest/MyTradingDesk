@@ -1377,7 +1377,7 @@ pub async fn api(
         return Err((StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"desk request requires all sessions"}))));
     }
     if let Some(desk) = input.desk.as_ref() {
-        crate::ls_overseas_chart::prepare_history_request(&state, &mut request, desk).map_err(|_| (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"invalid desk range"}))))?;
+        crate::ls_overseas_chart::desk::prepare_history_request(&state, &mut request, desk).map_err(|_| (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error":"invalid desk range"}))))?;
     }
     request.validate().map_err(|_| {
         (
@@ -1388,7 +1388,7 @@ pub async fn api(
     if input.display_acquisition.is_some() {
         let desk = input.desk.clone();
         let mut response = display_acquisition::api(state, request, input).await?;
-        if let Some(desk) = desk { crate::ls_overseas_chart::apply_desk_days(&mut response.0, &desk); }
+        if let Some(desk) = desk { crate::ls_overseas_chart::desk::apply_desk_days(&mut response.0, &desk); }
         return Ok(response);
     }
     let work = async {
@@ -1397,7 +1397,7 @@ pub async fn api(
         let validation = input.desk.as_ref().is_some_and(|d| matches!(d.validation.as_deref(), Some("periodic" | "reconnect" | "session_transition")));
         let mut response = crate::us_chart_lane::VALIDATION.scope(validation, Box::pin(fetch_chart(&state, &request, periodic))).await?;
         if let (Some(desk), Some(acquisition)) = (input.desk.clone(), response.observation.take()) {
-            response.desk_chart_response = Some(crate::ls_overseas_chart::render_history_observation(&state, &request, desk, acquisition, response.observation_check.take()).await);
+            response.desk_chart_response = Some(crate::ls_overseas_chart::desk::render_history_observation(&state, &request, desk, acquisition, response.observation_check.take()).await);
         }
         Ok(response)
     };
@@ -1407,7 +1407,7 @@ pub async fn api(
         other => other,
     };
     result.map(|mut response| {
-        if let Some(desk) = input.desk.as_ref() { crate::ls_overseas_chart::apply_desk_days(&mut response, desk); }
+        if let Some(desk) = input.desk.as_ref() { crate::ls_overseas_chart::desk::apply_desk_days(&mut response, desk); }
         Json(response)
     }).map_err(|_| {
         (
@@ -1579,7 +1579,7 @@ mod m1a_tests {
             ..Default::default()
         });
         let as_of = "2026-10-05T19:00:00Z".parse().unwrap();
-        let desk = crate::ls_overseas_chart::DeskHistoryRequest {
+        let desk = crate::ls_overseas_chart::desk::DeskHistoryRequest {
             days: Some(1), to: Some("20261002".into()), limit: 100,
             include_today: true, validation: None,
         };
