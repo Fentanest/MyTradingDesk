@@ -74,6 +74,10 @@ func TestSWP2F3AccountObservationTime(t *testing.T) {
 					TossProdAppKey: "fixture", TossProdSecretKey: "fixture", TossProdURL: server.URL}
 				manager := auth.NewManager(cfg)
 				d = &Deps{Auth: manager, KIS: kis.NewClient(manager), Kiwoom: kiwoom.NewClient(cfg), Toss: toss.NewClient(cfg)}
+				if provider == "kiwoom" {
+					// Same reads and timestamps; only notice-68 request spacing is shortened.
+					d.Kiwoom.SetAccountInterval(10 * time.Millisecond)
+				}
 			}
 			brokers := map[string]AccountBroker{"kis": kisBroker{}, "ls": lsBroker{}, "kiwoom": kiwoomBroker{}, "toss": tossBroker{}}
 			broker := brokers[provider]

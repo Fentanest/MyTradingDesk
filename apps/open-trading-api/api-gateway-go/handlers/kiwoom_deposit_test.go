@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/config"
@@ -84,7 +85,9 @@ func runKiwoomDepositCase(t *testing.T, endpoint string, tc kiwoomDepositCase) {
 		}
 	}))
 	defer upstream.Close()
-	d := &Deps{Kiwoom: kiwoom.NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: upstream.URL})}
+	client := kiwoom.NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: upstream.URL})
+	client.SetAccountInterval(10 * time.Millisecond) // same requests; only notice-68 spacing is shortened
+	d := &Deps{Kiwoom: client}
 	app := fiber.New()
 	app.Get("/", func(c *fiber.Ctx) error {
 		if endpoint == "balance" {
@@ -152,7 +155,9 @@ func runKiwoomHoldingsFailureCase(t *testing.T, endpoint string) {
 		}
 	}))
 	defer upstream.Close()
-	d := &Deps{Kiwoom: kiwoom.NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: upstream.URL})}
+	client := kiwoom.NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: upstream.URL})
+	client.SetAccountInterval(10 * time.Millisecond) // same requests; only notice-68 spacing is shortened
+	d := &Deps{Kiwoom: client}
 	app := fiber.New()
 	app.Get("/", func(c *fiber.Ctx) error {
 		if endpoint == "balance" {
