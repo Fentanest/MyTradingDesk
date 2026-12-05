@@ -102,6 +102,8 @@ mod us_master;
 // 미장 세션 시간표 정본(ET 기준) — 국장 전용 `session.rs` 와 분리된다.
 mod us_session;
 mod us_session_authority;
+// 미장 분봉 ET 격자·chronological 판정. 라우트 모듈 밖의 최하위 공용 시계.
+mod us_minute;
 mod wts_calendar;
 mod wts_official_native;
 // N15-R3-4 freezes the shared F contract before R3-1/2/3/5 wire its consumers.
