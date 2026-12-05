@@ -2536,3 +2536,135 @@ async fn padded_desk_view_takes_the_desk_path() {
         "padded desk view must use history_cache, not the legacy route: {body}"
     );
 }
+
+/// K2-4 B1: requests queued behind a tail join its result. One provider tail
+/// for the whole burst, and a new-minute request still rechecks below.
+#[tokio::test]
+async fn concurrent_legacy_minute_reads_share_one_tail() {
+    use axum::{routing::post, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let _serial = lock_chart_cache();
+    reset_cache_for_test();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let app = Router::new().route("/v2/execute", post(move || {
+        let seen = seen.clone();
+        async move {
+            seen.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            let date = k2_last_regular_date();
+            let rows = (0..4)
+                .map(|i| {
+                    json!({
+                        "date": date,
+                        "loctime": format!("{:02}{:02}00", 9, 28 + i),
+                        "open": 100 + i, "high": 102 + i, "low": 99,
+                        "close": 101 + i, "exevol": 10
+                    })
+                })
+                .collect::<Vec<_>>();
+            Json(json!({"status":200,"headers":{"tr_cont":"N"},"attempts":1,
+                "result":"success","outcome_unknown":false,
+                "payload":{"rsp_cd":"00000",
+                    "g3203OutBlock":{"s_time":"200000","e_time":"180000","timediff":"-14"},
+                    "g3203OutBlock1":rows}}))
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let test_temp = crate::test_temp::TestTempDir::new("k2-concurrent-minute");
+    let state = k2_minute_route_state(test_temp.path(), &url);
+    let date = k2_last_regular_date();
+    let query = || k2_minute_query(Some(&date), None);
+    let warm = ls_overseas_candles(State(state.clone()), Path("CONC".into()), Query(query())).await;
+    assert!(warm.is_ok(), "{warm:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "warmup fetches once");
+    // Cross the second so the burst cannot Reuse on as_of equality alone; the
+    // first request tails and the rest must join that tail.
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    let mut tasks = Vec::new();
+    for _ in 0..4 {
+        let state = state.clone();
+        let query = query();
+        tasks.push(tokio::spawn(async move {
+            ls_overseas_candles(State(state), Path("CONC".into()), Query(query))
+                .await
+                .is_ok()
+        }));
+    }
+    for task in tasks {
+        assert!(task.await.unwrap(), "every concurrent response succeeds");
+    }
+    let total = calls.load(Ordering::SeqCst);
+    assert_eq!(
+        total, 2,
+        "one tail must serve the whole same-minute burst (warmup + tail), got {total}"
+    );
+    server.abort();
+    reset_cache_for_test();
+}
+
+/// K2-4 B1: minute-boundary freshness is unchanged. The same as_of reuses;
+/// an as_of in the next minute rechecks the provider.
+#[tokio::test]
+async fn new_minute_as_of_rechecks_instead_of_reusing() {
+    let _serial = lock_chart_cache();
+    reset_cache_for_test();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = calls.clone();
+    let rows = move || {
+        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let date = k2_last_regular_date();
+        (0..4)
+            .map(|i| {
+                json!({"date": date, "loctime": format!("{:02}{:02}00", 9, 28 + i),
+                    "open": 100 + i, "high": 102 + i, "low": 99,
+                    "close": 101 + i, "exevol": 10})
+            })
+            .collect::<Vec<_>>()
+    };
+    let (url, server) = k2_g3203_server(rows).await;
+    let test_temp = crate::test_temp::TestTempDir::new("k2-minute-boundary");
+    let state = k2_minute_route_state(test_temp.path(), &url);
+    let date = chrono::NaiveDate::parse_from_str(&k2_last_regular_date(), "%Y%m%d").unwrap();
+    let key = crate::history_cache::Key {
+        market: "us".into(),
+        axis: "NAS".into(),
+        symbol: "BOUNDARY".into(),
+        timeframe: "1m".into(),
+        adjusted: false,
+        session: "all".into(),
+    };
+    let now = chrono::Utc::now();
+    let request = |as_of| crate::history_cache::Request {
+        key: key.clone(),
+        from: date,
+        to: date,
+        as_of,
+        min_bars: 1,
+    };
+    let first = crate::history_cache::fetch(&state, &request(now)).await.unwrap();
+    assert!(!first.bars.is_empty());
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let reused = crate::history_cache::fetch(&state, &request(now)).await.unwrap();
+    assert_eq!(reused.bars.len(), first.bars.len());
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "same as_of must reuse the stored minute"
+    );
+    let next_minute = crate::history_cache::fetch(
+        &state,
+        &request(now + chrono::Duration::seconds(60)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(next_minute.bars.len(), first.bars.len());
+    assert!(
+        calls.load(std::sync::atomic::Ordering::SeqCst) > 1,
+        "a new minute as_of must recheck the provider"
+    );
+    server.abort();
+    reset_cache_for_test();
+}

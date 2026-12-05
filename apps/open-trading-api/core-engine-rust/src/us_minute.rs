@@ -6,6 +6,18 @@
 use crate::us_session;
 use chrono::Timelike;
 
+tokio::task_local! {
+    /// Wall-clock instant when the HTTP request entered the chart route, before
+    /// any slot/owner wait. `None` outside the route (direct cache callers).
+    pub(crate) static QUEUED_AT: i64;
+}
+
+/// The instant used to decide whether a cache read was queued behind another
+/// read. Falls back to the request's own clock for direct callers.
+pub(crate) fn queued_at_or(fallback: i64) -> i64 {
+    QUEUED_AT.try_with(|value| *value).unwrap_or(fallback)
+}
+
 /// 현재 칸의 시작 시각. 공급자(g3203) 분봉은 **ET 현지 자정을 기준으로 한 N분 격자**로 온다
 /// (프런트 live/us.ts 도 120·240분을 ET 원문 격자로 받는다). epoch 기준으로 내림하면
 /// 1~60분(60의 약수)은 ET 오프셋이 정시 단위라 같지만, 120·240분은 겨울(EST)에 한 시간
