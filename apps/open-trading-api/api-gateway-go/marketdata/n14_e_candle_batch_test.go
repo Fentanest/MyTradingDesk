@@ -3,7 +3,6 @@ package marketdata
 import (
 	"context"
 	"fmt"
-	"os"
 	"testing"
 )
 
@@ -22,20 +21,18 @@ func TestN14EBoundedReaderReturnsOneTypedFailurePerRequestedCoordinateWhenUnavai
 
 // The real reader against a real Redis: the same symbol's J/NX/UN series sit in
 // three physical keys and each axis reads only its own. Requires the isolated
-// REDIS_TEST_URL (DB 15), like the E0 harness.
+// REDIS_TEST_URL, redirected to this package's own DB (DB 12), like the E0
+// harness.
 func TestN14EBoundedReaderReadsExactPhysicalKeyPerAxisFromRedis(t *testing.T) {
-	url := os.Getenv("REDIS_TEST_URL")
-	if url == "" {
-		t.Skip("REDIS_TEST_URL is required for the isolated Redis reader test")
-	}
+	url := IsolatedTestRedisURL(t)
 	client, err := New(url)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.Close()
 	ctx := context.Background()
-	if client.rdb.Options().DB != 15 {
-		t.Fatal("REDIS_TEST_URL must select the isolated DB 15")
+	if client.rdb.Options().DB != MarketdataTestRedisDB {
+		t.Fatalf("REDIS_TEST_URL must select the isolated DB %d; got %d", MarketdataTestRedisDB, client.rdb.Options().DB)
 	}
 	want := map[string]float64{"krx": 100, "nxt": 200, "unified": 300}
 	var keys []string

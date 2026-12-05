@@ -3,7 +3,6 @@ package marketdata
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"reflect"
 	"slices"
 	"testing"
@@ -220,15 +219,15 @@ func TestParseOrderbookValidatesAxesAndSource(t *testing.T) {
 }
 
 func TestOrderbookRedisReadersRejectStaleAxes(t *testing.T) {
-	url := os.Getenv("REDIS_TEST_URL")
-	if url == "" {
-		t.Skip("isolated REDIS_TEST_URL required")
-	}
+	url := IsolatedTestRedisURL(t)
 	client, err := New(url)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.Close()
+	if client.rdb.Options().DB != MarketdataTestRedisDB {
+		t.Fatalf("REDIS_TEST_URL must select the isolated DB %d; got %d", MarketdataTestRedisDB, client.rdb.Options().DB)
+	}
 
 	const code = "000660"
 	const key = "md:orderbook:000660"
