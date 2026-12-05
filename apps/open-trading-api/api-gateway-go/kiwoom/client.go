@@ -51,6 +51,16 @@ func (c *Client) SetAccountInterval(d time.Duration) {
 	c.rateMu.Unlock()
 }
 
+// accountInterval is the effective spacing between notice-68 account requests.
+func (c *Client) accountInterval() time.Duration {
+	c.rateMu.Lock()
+	defer c.rateMu.Unlock()
+	if c.accountIntervalOverride > 0 {
+		return c.accountIntervalOverride
+	}
+	return time.Second
+}
+
 var tokenExpiryZone = time.FixedZone("KST", 9*3600)
 
 type tokenResponse struct {
@@ -479,11 +489,8 @@ func (c *Client) callOnce(
 			return nil, nil, Continuation{}, err
 		}
 		defer func() {
+			interval := c.accountInterval()
 			c.rateMu.Lock()
-			interval := c.accountIntervalOverride
-			if interval <= 0 {
-				interval = time.Second
-			}
 			next := time.Now().Add(interval)
 			if next.After(c.groupNext["domestic-account"]) {
 				c.groupNext["domestic-account"] = next

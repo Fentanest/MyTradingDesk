@@ -197,6 +197,47 @@ func TestKiwoomReturnCodeIsMandatoryAndTyped(t *testing.T) {
 	}
 }
 
+// No SetAccountInterval: this pins the production one-request-per-second default.
+func TestKiwoomDefaultNotice68IntervalAndReset(t *testing.T) {
+	var mu sync.Mutex
+	arrivals := []time.Time{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth2/token" {
+			_, _ = w.Write([]byte(`{"token":"fixture","expires_in":3600,"return_code":0}`))
+			return
+		}
+		mu.Lock()
+		arrivals = append(arrivals, time.Now())
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"return_code":0}`))
+	}))
+	defer server.Close()
+	client := NewClient(&config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: server.URL})
+	for i := 0; i < 2; i++ {
+		if _, _, err := client.Call(fixtureOrderContext(), "prod", "/api/dostk/acnt", "kt00001", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mu.Lock()
+	got := append([]time.Time(nil), arrivals...)
+	mu.Unlock()
+	if len(got) != 2 {
+		t.Fatalf("domestic account requests=%d, want 2", len(got))
+	}
+	if gap := got[1].Sub(got[0]); gap < 950*time.Millisecond {
+		t.Fatalf("default notice-68 spacing=%s, want at least 950ms", gap)
+	}
+	// Zero and negative overrides must fall back to the same 1s default.
+	client.SetAccountInterval(0)
+	if applied := client.accountInterval(); applied != time.Second {
+		t.Fatalf("zero override interval=%s, want 1s default", applied)
+	}
+	client.SetAccountInterval(-time.Second)
+	if applied := client.accountInterval(); applied != time.Second {
+		t.Fatalf("negative override interval=%s, want 1s default", applied)
+	}
+}
+
 func TestDomesticAccountGroupOneRequestPerSecond(t *testing.T) {
 	var mu sync.Mutex
 	starts := []time.Time{}
