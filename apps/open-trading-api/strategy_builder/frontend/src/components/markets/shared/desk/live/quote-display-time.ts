@@ -36,11 +36,14 @@ export function polledQuoteObservation(item:DeskInstrument|undefined,market:Mark
 }
 export function chooseDisplayedQuote(live:DeskLiveQuoteSnapshot|null|undefined,item:DeskInstrument|undefined,market:MarketId,axis:DeskLiveAxis|null,pollMs:number,chart?:DeskLiveQuoteSnapshot|null,now=Date.now(),authority?:Readonly<SessionAuthority>|null):DeskLiveQuoteSnapshot|null {
  let chosen=live??null;
+ // Server fact first: US closed only when the authority says closed. KR has no
+ // state on this branch, so its existing "open" behaviour is preserved.
+ const state:"open"|"closed"=market==="us"&&authority?.state==="closed"?"closed":"open";
  for(const candidate of [polledQuoteObservation(item,market),chart]){
   if(!candidate)continue;
   if(!chosen){chosen=candidate;continue}
   const preferred=preferQuoteObservation(candidate,chosen,axis,pollMs,now,quoteFallbackAllowed(axis,live,now,authority));
-  if(preferred??quoteSnapshotAfter(candidate,chosen,'open'))chosen=candidate;
+  if(preferred??quoteSnapshotAfter(candidate,chosen,state))chosen=candidate;
  }
  if(chosen)chosen=withQuoteAxisProof(withQuoteReference(chosen,live),live);
  return chosen&&live?.requestedAxis===axis?{...chosen,requestedAxis:axis,requestedAxisOpen:live.requestedAxisOpen,requestedAxisDate:live.requestedAxisDate}:chosen;

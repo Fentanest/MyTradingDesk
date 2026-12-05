@@ -432,12 +432,20 @@ export type LsQuoteFrameOptions = {
 
 /** One subscription lifecycle; only wire identity/clock and request axis are market inputs. */
 export function createDeskQuoteStream(
-  config: LsQuoteFrameOptions & { marketOf?: (ctx: DeskLiveStreamContext) => SessionQuoteMarket | "us" },
+  config: LsQuoteFrameOptions & {
+    marketOf?: (ctx: DeskLiveStreamContext) => SessionQuoteMarket | "us";
+    /** Wire session token. KR has none; US sends the server-approved session. */
+    sessionOf?: (ctx: DeskLiveStreamContext) => string | undefined;
+    /** Frame self-description that must match; market rules supply the value. */
+    expectedAxisOf?: (ctx: DeskLiveStreamContext) => DeskLiveAxis | null;
+  },
 ): NonNullable<DeskLiveAdapter["openQuoteStream"]> {
   return (ctx, onFrames, onDown, onSnapshot, onStates) => openLsQuoteStream({
     ...config,
     codes: quoteStreamCodes(ctx, config.normalizeCode),
     market: config.marketOf?.(ctx),
+    session: config.sessionOf?.(ctx),
+    expectedAxis: config.expectedAxisOf?.(ctx) ?? null,
     demand: ctx.deskDemand,
     onSnapshot,
     onStates,
@@ -505,6 +513,9 @@ export function sameRealtimeState(a: DeskRealtimeState | undefined, b: DeskRealt
 export function openLsQuoteStream(opts: {
   codes: string[];
   market?: SessionQuoteMarket | "us";
+  /** Wire session token. KR has none; US sends the server-approved session. */
+  session?: string;
+  expectedAxis?: DeskLiveAxis | null;
   demand?: DeskStreamDemand;
   onFrames: (frames: DeskLiveQuoteFrame[], syncedAt: string) => void;
   onSnapshot?: (frames: DeskLiveQuoteFrame[]) => void;
@@ -530,8 +541,7 @@ export function openLsQuoteStream(opts: {
   const meta = (data: string) => {
     try { updateStates(JSON.parse(data)); } catch { /* malformed frame */ }
   };
-  const expectedAxis = opts.market === "J" || opts.market === "NX" || opts.market === "UN"
-    ? opts.market : null;
+  const expectedAxis = opts.expectedAxis ?? null;
   const tick = (data: string) => {
     try {
       const raw = JSON.parse(data) as LsTickFrame & RealtimeStreamStates;
@@ -555,7 +565,7 @@ export function openLsQuoteStream(opts: {
       buffer.push(frame);
     } catch { /* malformed frame */ }
   };
-  const close = openDeskSse(realtimeQuoteStreamUrl(opts.codes, opts.market, opts.demand), {
+  const close = openDeskSse(realtimeQuoteStreamUrl(opts.codes, opts.market, opts.demand, opts.session), {
     onOpen: () => { lastSeq = 0; },
     onMessage: tick,
     events: {

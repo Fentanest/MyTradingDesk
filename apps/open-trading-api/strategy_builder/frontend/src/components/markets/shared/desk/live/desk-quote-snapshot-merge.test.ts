@@ -290,6 +290,32 @@ test("closed US bootstrap retains feed_snapshot through the hook's actual normal
   assert.equal(store.getSnapshot().byCode.AAPL.changeRate, 1.11);
 });
 
+test("closed US bootstrap keeps daily_close when a later response carries a same-axis feed_snapshot", () => {
+  const store = createQuoteOnlyStore();
+  const key = "us:regular:closed:2026-12-04:AAPL";
+  store.reset(key);
+  const daily = raw({
+    market: "us", symbol: "AAPL", quote_axis: "regular", price: 200,
+    source: "daily_close", price_date: "2026-12-04", quoted_at: null, observed_at: null,
+    stale_reason: "official_daily_close", requested_axis: "regular",
+    requested_axis_open: false, requested_axis_date: "2026-12-04",
+  });
+  applyDisplayQuoteBootstrap(store, { source: "ls-last-known", market: "us", quote_axis: "regular", quotes: [daily] },
+    "us", { axis: "regular", state: "closed", tradingDate: "2026-12-04" }, key);
+  assert.equal(store.getSnapshot().byCode.AAPL.price, 200);
+
+  const later = raw({
+    market: "us", symbol: "AAPL", quote_axis: "regular", price: 205,
+    source: "feed_snapshot", price_date: "2026-12-04", quoted_at: "2026-12-04T21:00:00Z", observed_at: null,
+    stale_reason: "last_observation", requested_axis: "regular",
+    requested_axis_open: true, requested_axis_date: "2026-12-04",
+  });
+  applyDisplayQuoteBootstrap(store, { source: "ls-last-known", market: "us", quote_axis: "regular", quotes: [later] },
+    "us", { axis: "regular", state: "closed", tradingDate: "2026-12-04" }, key);
+  assert.equal(store.getSnapshot().byCode.AAPL.price, 200);
+  assert.equal(store.getSnapshot().byCode.AAPL.source, "daily_close");
+});
+
 test("KR last observation keeps its own change across midnight without becoming an order event", async () => {
   const { deskOrderEventPrice } = await import("./order-event-price");
   const prior = toLastKnownQuoteSnapshot(raw({ change: 4_300, change_pct: 6.44 }), "kr")!;
