@@ -1610,7 +1610,32 @@ async fn build_chart(
     budget: std::time::Duration,
     minute_input: Option<MinuteChartInput>,
 ) -> Result<ChartResult, String> {
-    let now = chrono::Utc::now().timestamp();
+    build_chart_at(
+        chrono::Utc::now().timestamp(),
+        state, ls, symbol, exchcd, period, ncnt, edate, days_arg, include_today, budget,
+        minute_input,
+    )
+    .await
+}
+
+/// Clock-injected form of [`build_chart`]. Callers that need a frozen wall
+/// clock (byte-fixed tests) pass it explicitly; production keeps using
+/// `Utc::now()` through [`build_chart`].
+#[allow(clippy::too_many_arguments)]
+async fn build_chart_at(
+    now: i64,
+    state: &Arc<EngineState>,
+    ls: Option<&crate::ls_rest::LsAuth>,
+    symbol: &str,
+    exchcd: &'static str,
+    period: &'static str,
+    ncnt: Option<u32>,
+    edate: &str,
+    days_arg: Option<u32>,
+    include_today: bool,
+    budget: std::time::Duration,
+    minute_input: Option<MinuteChartInput>,
+) -> Result<ChartResult, String> {
     let intraday = crate::intraday_adapter::begin_us(&state.data_root, edate, days_arg, ncnt, now);
     let mut result = match ncnt {
         Some(n) => {
@@ -2526,6 +2551,28 @@ fn render(
     stale: bool,
     error: Option<&str>,
 ) -> Value {
+    render_at(
+        chrono::Utc::now().timestamp(),
+        symbol, exchcd, period, ncnt, session_filter, limit, result, stale, error,
+    )
+}
+
+/// Clock-injected form of [`render`]. The wall clock only feeds the
+/// `suspect_kst_date` flag and `now_session`; both keep identical values when
+/// the caller passes the same instant.
+#[allow(clippy::too_many_arguments)]
+fn render_at(
+    now: i64,
+    symbol: &str,
+    exchcd: &str,
+    period: &str,
+    ncnt: Option<u32>,
+    session_filter: Option<&'static str>,
+    limit: usize,
+    result: &ChartResult,
+    stale: bool,
+    error: Option<&str>,
+) -> Value {
     let data = &result.fetch;
     let prov = &result.prov;
     // 세션별 개수는 **필터 전** 전체 기준으로 센다 — 프론트가 탭마다 재조회하지
@@ -2583,7 +2630,6 @@ fn render(
     // 현지 일자 기준 검증: 계산된 ts 가 미래로 크게 벗어나면 `date` 가 현지가 아니라
     // 한국 일자일 수 있다(문서에 명시가 없는 미검증 항목). 추측으로 보정하지 않고
     // **플래그만 세워** 프로브가 필요하다는 사실을 응답에 남긴다.
-    let now = chrono::Utc::now().timestamp();
     let suspect_kst_date = ncnt.is_some() && data.candles.iter().any(|c| c.ts > now + 3600);
     // 지금 이 순간의 미장 세션. 프론트가 "어느 탭이 라이브인지"를 다시 계산하지
     // 않게 서버가 같은 판정기로 실어 보낸다 — 세션 탭이 표시 전용으로 남지 않으려면
@@ -2837,7 +2883,24 @@ async fn with_desk_chart(
     stale: bool,
     prov: &Provenance,
 ) -> Value {
-    let as_of = chrono::Utc::now();
+    with_desk_chart_clocked(
+        chrono::Utc::now(),
+        body, state, symbol, request, stale, prov,
+    )
+    .await
+}
+
+/// Clock-injected form of [`with_desk_chart`]. `as_of` is the one instant used
+/// for the N15 receipt read and the desk projection.
+async fn with_desk_chart_clocked(
+    as_of: chrono::DateTime<chrono::Utc>,
+    body: Value,
+    state: &EngineState,
+    symbol: &str,
+    request: Option<&DeskChartRequest>,
+    stale: bool,
+    prov: &Provenance,
+) -> Value {
     let receipt = if !stale
         && request.is_some_and(|request| {
             DeskMinuteDispatch::for_period(&request.period) == DeskMinuteDispatch::Own
@@ -3746,6 +3809,7 @@ fn market_hours_note(market_open_local: &str, market_close_local: &str) -> Strin
 
 #[cfg(test)]
 mod tests {
+    mod golden;
     mod period_rootcause;
     #[test]
     fn desk_history_evening_bounds_use_trading_date() {
