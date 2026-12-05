@@ -407,7 +407,9 @@ function DeskWatchlistSidebarImpl({
             </span>
           </span>
           <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)", minHeight: "2.8em" }}>
-            {w.quoteLabel && !/^(일봉|정규장) 종가/.test(w.quoteLabel) ? w.quoteLabel : null}
+            {/* 지난 세션 마지막 값은 출처와 무관하게 표기한다 — 종가도 거래일을 함께
+                보여야 한다. 날짜·시각·시장 존 형식은 quoteSourceLabel 이 정한다. */}
+            {w.quoteLabel}
             <RealtimeStateBadges state={w.realtimeState} />
             {w.sparkLabel ? <span style={{display:"block"}}>{w.sparkLabel}</span> : null}
           </span>

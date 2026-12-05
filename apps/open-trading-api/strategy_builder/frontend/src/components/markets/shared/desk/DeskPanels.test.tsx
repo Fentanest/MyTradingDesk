@@ -116,3 +116,17 @@ test("desk search shows unconfirmed and partial results while preserving the com
   assert.doesNotMatch(render(), empty);
   await search();
 });
+
+test("관심 종목 줄은 지난 세션 종가에도 거래일을 표시한다", () => {
+  const us = renderToStaticMarkup(react.createElement(Sidebar, {
+    presentation: US_PRESENTATION, selected: "AAPL", onSelect() {},
+    items: [{ code: "AAPL", name: "Apple", exchange: "NAS", price: 345.87, rate: -0.28, quoteLabel: "정규장 종가 · 2026-12-04" }],
+  }));
+  // 미장 종가는 실제 체결 시각 증거가 없어 날짜만 표기한다 — 그래도 날짜는 빠지지 않는다.
+  assert.match(us, /정규장 종가 · 2026-12-04/);
+  const kr = renderToStaticMarkup(react.createElement(Sidebar, {
+    presentation: KR_PRESENTATION, selected: "005930", onSelect() {},
+    items: [{ code: "005930", name: "삼성전자", exchange: "kospi", price: 190900, rate: -5.02, quoteLabel: "마지막 체결 · 2026. 12. 04. 19:59:59 KST" }],
+  }));
+  assert.match(kr, /마지막 체결 · 2026\. 12\. 04\. 19:59:59 KST/);
+});
