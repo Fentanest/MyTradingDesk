@@ -84,6 +84,9 @@ type chartCacheResponse struct {
 	Verified     bool                   `json:"verified"`
 	Reason       string                 `json:"reason"`
 	Continuity   []chartCacheContinuity `json:"continuity"`
+	// failureLogged: the read layer already wrote this failure (serveChartSeries);
+	// chart entries log only the failures it could not classify by itself.
+	failureLogged bool
 }
 type chartCacheContinuity struct {
 	Ts    int64  `json:"ts"`
@@ -139,7 +142,9 @@ func fetchChartCacheUncached(ctx context.Context, d *Deps, code, venue, period, 
 			return
 		}
 		if failure != "" {
-			log.Printf("chart lookup failed symbol=%s axis=%s period=%s reason=%q", code, chartAxis(venue), period, failure)
+			if !out.failureLogged {
+				log.Printf("chart lookup failed symbol=%s axis=%s period=%s reason=%q", code, chartAxis(venue), period, failure)
+			}
 			failure = "조회 실패"
 		} else if note := chartCacheNote(out); note != "" {
 			log.Printf("chart lookup incomplete symbol=%s axis=%s period=%s reason=%q", code, chartAxis(venue), period, note)

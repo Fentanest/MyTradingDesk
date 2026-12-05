@@ -163,6 +163,9 @@ func TestPortfolioPageKiwoomResumesAfterRequestEnds(t *testing.T) {
 	const rowsKey = "acnt_evlt_remn_indv_tot"
 	for _, mode := range []string{"deadline", "canceled"} {
 		t.Run(mode, func(t *testing.T) {
+			// Each mode owns its server, client, coordinator, and data root;
+			// the shared job registry is keyed by the client pointer.
+			t.Parallel()
 			var mu sync.Mutex
 			var fetched []int
 			secondPage := make(chan struct{}, 1)

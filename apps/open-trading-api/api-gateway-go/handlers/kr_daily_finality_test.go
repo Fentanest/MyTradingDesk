@@ -13,6 +13,15 @@ import (
 )
 
 func TestClosedKRDailyFinalityRefreshOnceAndRetryWithoutLosingValue(t *testing.T) {
+	// This test opens the shared refresh itself, so the display reads must
+	// observe the flight outcome instead of racing its 50ms budget on a busy
+	// host. The product default and the pending result a slow refresh returns
+	// are unchanged; that design is asserted deterministically by
+	// TestClosedKRDailyFinalityReturnsPendingThenReportsDetachedOutcome.
+	restoreWait := dailyFinalityWait
+	dailyFinalityWait = 30 * time.Second
+	defer func() { dailyFinalityWait = restoreWait }()
+
 	boundary, _ := time.Parse(time.RFC3339, "2026-11-12T21:00:00Z")
 	ts := boundary.Add(-21 * time.Hour).Unix()
 	var calls atomic.Int64

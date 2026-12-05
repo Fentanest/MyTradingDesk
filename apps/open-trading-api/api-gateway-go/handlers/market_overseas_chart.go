@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/intraday"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -1206,6 +1207,12 @@ func serveDeskHistory(c *fiber.Ctx, d *Deps, symbol, exchange, period string) er
 	in.Desk = desk
 	out, failure := serveChartSeriesCached(minuteContext(c), d, in, now)
 	if failure != "" {
+		// The read layer already logged its own failure; a page that ended at its
+		// deadline before classification (the acquisition path) is recorded here,
+		// once, with the same symbol-level line as the KR chart entry.
+		if !isClientCancelFailure(failure) && !out.failureLogged {
+			log.Printf("chart lookup failed symbol=%s axis=%s period=%s reason=%q", symbol, exchange, period, failure)
+		}
 		return c.Status(chartSeriesHTTPStatus(failure, "query_failed", 0)).JSON(fiber.Map{"candles": []any{}, "error": failure, "empty_kind": "query_failed"})
 	}
 	// An interrupted response can carry real rows without a desk projection.

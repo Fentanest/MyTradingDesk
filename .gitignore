@@ -20,6 +20,9 @@ Desktop.ini
 .claude/
 .serena/
 
+# validate-all 등 검사 산출물(운영 data/ 와 분리). 생성물 스캔에서도 prune 한다.
+.validation-evidence/
+
 .pytest_cache/
 .tox/
 .nox/

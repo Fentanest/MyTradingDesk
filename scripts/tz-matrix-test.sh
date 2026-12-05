@@ -33,6 +33,10 @@
 #     scripts/tz-matrix-test.sh all          # rust/python 포함(느림)
 #     scripts/tz-matrix-test.sh all --strict # 미실행·균일 실패·flaky도 실패
 #
+# `TZ_MATRIX_EVIDENCE_DIR` 를 지정하면 각 칸(스위트×존, 대조군 포함)의 실행 출력 전문을
+# 그 폴더에 `<suite>-<zone>.log`(대조군은 `-control`)로 남긴다. 지정이 없으면 남기지 않는다.
+# 실패한 칸의 전문이 로그에서 사라지던 #92 를 위해 validate-all 이 이 폴더를 넘긴다.
+#
 # 기본 판정은 기존 계약대로 TZ별 차이만 nonzero다(진단용). `--strict`는 검증용으로,
 # 시간대 결함뿐 아니라 flaky·균일 실패·미실행·0건 실행도 검증 미완료로 보고 nonzero를
 # 반환한다. validate-all.sh 는 baseline·full 모두 `--strict` 로 부른다.
@@ -98,7 +102,11 @@ run_suite() {
 	# Go 는 `-v` 로 돌린다 — 기본 출력은 전부 t.Skip 인 패키지도 `ok` 한 줄이라
 	# (예: REDIS_TEST_URL 없이 Redis 시험만 있는 패키지) 실행 여부를 셀 수 없다.
 	feed)      (cd "$ROOT/apps/open-trading-api/ls-market-feed"  && GOCACHE="$TZ_MATRIX_GO_CACHE" go test -count=1 -v ./... ) ;;
-	gateway)   (cd "$ROOT/apps/open-trading-api/api-gateway-go"  && GOCACHE="$TZ_MATRIX_GO_CACHE" go test -count=1 -v ./... ) ;;
+	# handlers 실측(TZ=UTC·heavy-run·격리 Redis, 존 루프 전 프리롤 빌드 후): 워밍 375.15s,
+	# 수리 전 부하 측정 419.5s, #92 보고 350~440s. 10m=600s 는 워밍의 1.6배·부하
+	# 최대의 1.43배다. 콜드 cargo 빌드는 프리롤로 존 밖에 있으므로 이 한도는 시험
+	# 자체의 변동만 덮는다(숨기기용 증가 아님).
+	gateway)   (cd "$ROOT/apps/open-trading-api/api-gateway-go"  && GOCACHE="$TZ_MATRIX_GO_CACHE" go test -count=1 -timeout 10m -v ./... ) ;;
 	engine)    (cd "$ROOT/apps/open-trading-api/core-engine-rust" && cargo test --locked -j 4 -q -- --test-threads=4 ) ;;
 	# 국장 시계 계약만 의존 없이 고정한 것. 전체 pytest 스위트는 외부 의존이 무거워
 	# 이 환경에서 수집되지 않으므로(requests 등), 계약 자체를 unittest 로 분리했다.
@@ -232,6 +240,34 @@ classify_run() {
 	fi
 }
 
+# Go 가 패키지 시간 초과로 죽으면 `--- FAIL` 없이 panic 뒤에 `running tests:` 목록만
+# 찍는다. 그 출력은 실패 서명에 잡히지 않으므로 어느 시험이 한도를 다 썼는지 칸 요약에
+# 이름으로 남긴다(#92). 목록 다음의 스택 덤프로 번지지 않게 연속된 시험 줄만 읽는다.
+timeout_test_names() {
+	awk '
+	/^panic: test timed out after / { timedout = 1; next }
+	timedout && /^[[:space:]]*running tests:[[:space:]]*$/ { collecting = 1; next }
+	collecting {
+		if ($0 ~ /^[[:space:]]+[^[:space:]]+ \([^)]*\)[[:space:]]*$/) {
+			name = $0
+			sub(/^[[:space:]]+/, "", name)
+			sub(/ \([^)]*\)[[:space:]]*$/, "", name)
+			print name
+			next
+		}
+		collecting = 0
+	}
+	' <<<"$1"
+}
+
+# 시간 초과 시험 이름 한 줄(존·대조군 공통). 없으면 아무것도 찍지 않는다.
+print_timeout_tests() {
+	local names
+	names=$(timeout_test_names "$1" | awk 'NR > 1 { printf ", " } { printf "%s", $0 }')
+	[ -n "$names" ] && printf "        ⏱ 시간 초과 시험: %s\n" "$names"
+	return 0
+}
+
 FAST=(feed gateway context agents)
 SLOW=(engine context-full agents-full)
 
@@ -261,6 +297,15 @@ esac
 echo "타임존 계약 검사 — TZ 를 바꿔도 결과가 같아야 한다"
 echo "  대상: ${SUITES[*]}"
 echo "  존:   ${ZONES[*]}"
+# 호출자가 지정한 증거 폴더. 칸별 원출력은 여기에만 쌓고, 지정이 없으면 남기지 않는다.
+EVIDENCE_DIR="${TZ_MATRIX_EVIDENCE_DIR:-}"
+if [ -n "$EVIDENCE_DIR" ]; then
+	if ! mkdir -p "$EVIDENCE_DIR"; then
+		echo "증거 폴더를 만들 수 없다: $EVIDENCE_DIR" >&2
+		exit 2
+	fi
+	echo "  증거: $EVIDENCE_DIR"
+fi
 echo
 
 # **판정은 "실패했는가" 가 아니라 "존마다 다른가" 다.**
@@ -284,6 +329,26 @@ for suite in "${SUITES[@]}"; do
 	case "$suite" in
 	feed|gateway) [ $STRICT -ne 0 ] && [ -z "${REDIS_TEST_URL:-}" ] && no_redis=1 ;;
 	esac
+	# #92: handlers 의 TestIndexObservationV2RealRustCoreAndGatewayRelay 는 시험 안에서
+	# core-engine-rust 를 cargo build 한다. 새 워크트리의 첫 존(UTC)은 그 콜드 빌드
+	# 약 197s 까지 go test 시간에 넣어 기본 한도(600s)를 넘겼다. 시험 코드의 빌드는
+	# 단독 실행 보호를 위해 그대로 두고, 존 루프 전에 시험과 같은 target·같은 인자로
+	# 한 번만 빌드해 콜드 비용을 존 밖으로 뺀다. 빌드 실패는 통과로 읽지 않는다.
+	if [ "$suite" = gateway ] && [ $no_redis -eq 0 ]; then
+		core_dir="$ROOT/apps/open-trading-api/core-engine-rust"
+		if [ -f "$core_dir/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
+			core_target="${CARGO_TARGET_DIR:-target}"
+			case "$core_target" in
+			/*) ;;
+			*) core_target="$core_dir/$core_target" ;;
+			esac
+			if ! (cd "$core_dir" && cargo build --offline --locked -j 4 --target-dir "$core_target" --bin core-engine-rust); then
+				echo "   ⏭  미실행 — handlers 프리롤 core-engine-rust 빌드 실패" >&2
+				skip=1
+				continue
+			fi
+		fi
+	fi
 	zone_results=()
 	for tz in "${ZONES[@]}"; do
 		if [ $no_redis -eq 1 ]; then
@@ -294,6 +359,7 @@ for suite in "${SUITES[@]}"; do
 		# TZ 는 호스트 프로세스와 컨테이너 양쪽에 걸어야 한다(docker 스위트용).
 		out=$(TZ="$tz" TZ_MATRIX_ZONE="$tz" run_suite "$suite" 2>&1)
 		rc=$?
+		[ -n "$EVIDENCE_DIR" ] && printf '%s\n' "$out" > "$EVIDENCE_DIR/${suite}-${tz//\//_}.log"
 		result=$(classify_run "$out" "$rc")
 		zone_results+=("$result")
 		# Go 의 건너뛴 시험 수(-v 의 `--- SKIP`). 통과·실패 줄 옆에 그대로 보인다.
@@ -313,6 +379,7 @@ for suite in "${SUITES[@]}"; do
 			printf "   %-20s ❌ 실패 (exit %d)%s\n" "TZ=$tz" "$rc" "$skipped_note"
 			# 실패한 테스트 이름만 추려 보여준다 — 전문은 직접 돌려서 본다.
 			print_failure_excerpt "$out"
+			print_timeout_tests "$out"
 			;;
 		esac
 	done
@@ -329,6 +396,7 @@ for suite in "${SUITES[@]}"; do
 	else
 		control_out=$(TZ="$control_tz" TZ_MATRIX_ZONE="$control_tz" run_suite "$suite" 2>&1)
 		control_rc=$?
+		[ -n "$EVIDENCE_DIR" ] && printf '%s\n' "$control_out" > "$EVIDENCE_DIR/${suite}-${control_tz//\//_}-control.log"
 		control_result=$(classify_run "$control_out" "$control_rc")
 	fi
 	nondeterministic=0
@@ -345,9 +413,11 @@ for suite in "${SUITES[@]}"; do
 	if [ $control_failed -eq 1 ]; then
 		printf "   대조군 TZ=%s ❌ 실패 (exit %d)\n" "$control_tz" "$control_rc"
 		print_failure_excerpt "$control_out"
+		print_timeout_tests "$control_out"
 	elif [ "$control_result" != "${zone_results[0]}" ]; then
 		printf "   대조군 TZ=%s 🔄 첫 존과 결과가 다름\n" "$control_tz"
 		print_failure_excerpt "$control_out"
+		print_timeout_tests "$control_out"
 	fi
 
 	# 실제로 돈 존끼리만 비교한다(미실행·0건은 비교 대상이 아니라 별도 미확인).

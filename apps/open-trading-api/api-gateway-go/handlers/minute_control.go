@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -204,7 +205,7 @@ func controlledMinute(d *Deps, next fiber.Handler) fiber.Handler {
 			return err
 		}
 		if option != nil && option.result != nil {
-			return minuteAcquisitionResponse(c, *option.result)
+			return minuteAcquisitionResponse(c, *option.result, option.failure)
 		}
 		return nil
 	}
@@ -365,6 +366,7 @@ type minuteAcquisitionRequest struct {
 	page               *minuteEntry
 	flight             *minutePageFlight
 	result             *chartCacheResponse
+	failure            string
 }
 type chartAcquisition struct {
 	Contract           string          `json:"contract"`
@@ -592,7 +594,7 @@ func minuteAcquisitionQuery(c *fiber.Ctx) (*minuteAcquisitionRequest, error) {
 }
 
 func serveMinuteAcquisition(ctx context.Context, d *Deps, in chartSeriesRequest, now time.Time, o *minuteAcquisitionRequest) (out chartCacheResponse, failure string) {
-	defer func() { o.result = &out }()
+	defer func() { o.result, o.failure = &out, failure }()
 	e := o.page
 	flight := o.flight
 	flight.once.Do(func() {
@@ -615,8 +617,9 @@ func serveMinuteAcquisition(ctx context.Context, d *Deps, in chartSeriesRequest,
 func readMinuteAcquisition(ctx context.Context, d *Deps, in chartSeriesRequest, now time.Time, o *minuteAcquisitionRequest) (out chartCacheResponse, failure string) {
 	e := o.page
 	c := e.consumer
-	if ctx.Err() != nil {
-		return chartCacheResponse{HTTPStatus: 410}, "acquisition_expired"
+	if err := ctx.Err(); err != nil {
+		status, failure := minutePageEnded(err, minuteCancelled(c), "acquisition_expired")
+		return chartCacheResponse{HTTPStatus: status}, failure
 	}
 	key := chartSeriesCacheKey(d, in, now)
 	if o.Continuation == "" {
@@ -659,9 +662,18 @@ func readMinuteAcquisition(ctx context.Context, d *Deps, in chartSeriesRequest, 
 		c.acquisition = a
 		a.consumers[c] = struct{}{}
 	}
-	if a == nil || a.closing || c.cancelled || c.active != e || e.ctx.Err() != nil {
+	if c.cancelled {
+		minuteRegistry.Unlock()
+		return chartCacheResponse{HTTPStatus: httpStatusClientClosedRequest}, "조회 취소"
+	}
+	if a == nil || a.closing || c.active != e {
 		minuteRegistry.Unlock()
 		return chartCacheResponse{HTTPStatus: 410}, "acquisition_expired"
+	}
+	if err := e.ctx.Err(); err != nil {
+		status, failure := minutePageEnded(err, c.cancelled, "acquisition_expired")
+		minuteRegistry.Unlock()
+		return chartCacheResponse{HTTPStatus: status}, failure
 	}
 	if o.Continuation != "" {
 		if c.revision+1 < a.page {
@@ -683,7 +695,11 @@ func readMinuteAcquisition(ctx context.Context, d *Deps, in chartSeriesRequest, 
 		}
 		minuteRegistry.Unlock()
 	}()
-	if e.ctx.Err() != nil || server.ctx.Err() != nil {
+	if err := e.ctx.Err(); err != nil {
+		status, failure := minutePageEnded(err, minuteCancelled(c), "acquisition_expired")
+		return chartCacheResponse{HTTPStatus: status}, failure
+	}
+	if server.ctx.Err() != nil {
 		return chartCacheResponse{HTTPStatus: 410}, "acquisition_expired"
 	}
 	// Restore B0/range/as_of after a browser round trip, even across a minute.
@@ -698,9 +714,10 @@ func readMinuteAcquisition(ctx context.Context, d *Deps, in chartSeriesRequest, 
 	stop := context.AfterFunc(e.ctx, cancel)
 	defer stop()
 	out, failure = serveChartSeries(readCtx, d, in, mustChartAsOf(in.AsOf))
-	if e.ctx.Err() != nil {
+	if err := e.ctx.Err(); err != nil {
 		if len(out.Bars) == 0 {
-			return chartCacheResponse{HTTPStatus: 410}, "조회 시간이 지났습니다"
+			status, failure := minutePageEnded(err, minuteCancelled(c), "조회 시간이 지났습니다")
+			return chartCacheResponse{HTTPStatus: status}, failure
 		}
 		out.Verified, out.Health, out.Reason = false, "query_failed", "history_consumer_expired"
 		if out.Acquisition != nil {
@@ -716,9 +733,32 @@ func readMinuteAcquisition(ctx context.Context, d *Deps, in chartSeriesRequest, 
 }
 func mustChartAsOf(raw string) time.Time { at, _ := time.Parse(time.RFC3339, raw); return at }
 
-func minuteAcquisitionResponse(c *fiber.Ctx, out chartCacheResponse) error {
+// A page wire that ends before any row arrives reports why it ended: an explicit
+// client cancel is the general path's 499 and the server deadline is a failed
+// read (502), so a slow Core no longer looks like a cancelled tab. Producer
+// replacement and acquisition expiry keep their existing 410 contract.
+func minutePageEnded(err error, cancelled bool, expired string) (int, string) {
+	if !cancelled && !errors.Is(err, context.DeadlineExceeded) {
+		return fiber.StatusGone, expired
+	}
+	failure := chartContextFailure(err)
+	return chartSeriesHTTPStatus(failure, "", 0), failure
+}
+
+// The cancel POST clears the consumer under the registry lock, so an in-flight
+// page read must take the same lock instead of racing it.
+func minuteCancelled(c *minuteConsumer) bool {
+	minuteRegistry.Lock()
+	defer minuteRegistry.Unlock()
+	return c.cancelled
+}
+
+func minuteAcquisitionResponse(c *fiber.Ctx, out chartCacheResponse, failure string) error {
 	if out.HTTPStatus != 0 {
-		return errJSON(c, out.HTTPStatus, "acquisition_rejected")
+		if failure == "" {
+			failure = "acquisition_rejected"
+		}
+		return errJSON(c, out.HTTPStatus, failure)
 	}
 	if out.Acquisition == nil {
 		return nil
