@@ -102,10 +102,10 @@ run_step "Track 6 env 계약" \
 run_step "Track 9 생성물 드리프트" \
   "${TEST_PYTHON}" "${ROOT}/scripts/check-generated-drift.py"
 
-# 시간대 행렬의 칸별 원출력을 남긴다. `data/**` 는 이미 gitignore 대상이라 작업트리를
-# 더럽히지 않고, /tmp 와 달리 검사 뒤에도 남는다(제품 소스 스캔에서도 prune 된다).
-# 실행마다 하위 폴더를 나눠 이전 증거를 덮지 않는다.
-tz_matrix_evidence="${ROOT}/data/validation-evidence/tz-matrix/$(date -u +%Y%m%dT%H%M%SZ)"
+# 시간대 행렬의 칸별 원출력을 남긴다. 운영 데이터·비밀값이 마운트되는 `data/` 와
+# 분리된 검사 전용 숨김 폴더다. `.gitignore` 대상이라 작업트리를 더럽히지 않고,
+# /tmp 와 달리 검사 뒤에도 남는다. 실행마다 하위 폴더를 나눠 이전 증거를 덮지 않는다.
+tz_matrix_evidence="${ROOT}/.validation-evidence/tz-matrix/$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "${tz_matrix_evidence}"
 echo
 echo "TZ 행렬 증거: ${tz_matrix_evidence}"
