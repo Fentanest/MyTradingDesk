@@ -98,10 +98,11 @@ run_suite() {
 	# Go 는 `-v` 로 돌린다 — 기본 출력은 전부 t.Skip 인 패키지도 `ok` 한 줄이라
 	# (예: REDIS_TEST_URL 없이 Redis 시험만 있는 패키지) 실행 여부를 셀 수 없다.
 	feed)      (cd "$ROOT/apps/open-trading-api/ls-market-feed"  && GOCACHE="$TZ_MATRIX_GO_CACHE" go test -count=1 -v ./... ) ;;
-	# handlers 실측(TZ=UTC·heavy-run·격리 Redis): 워밍 375.15s, 새 워크트리 첫 실행은
-	# core-engine-rust cargo 빌드 약 197s가 더해져 약 572s. 기본 600s는 콜드+부하에서 실제로
-	# 걸렸으므로 12m(=720s, 워밍의 1.92배·콜드의 1.26배)로 명시한다.
-	gateway)   (cd "$ROOT/apps/open-trading-api/api-gateway-go"  && GOCACHE="$TZ_MATRIX_GO_CACHE" go test -count=1 -timeout 12m -v ./... ) ;;
+	# handlers 실측(TZ=UTC·heavy-run·격리 Redis, 존 루프 전 프리롤 빌드 후): 워밍 375.15s,
+	# 수리 전 부하 측정 419.5s, #92 보고 350~440s. 10m=600s 는 워밍의 1.6배·부하
+	# 최대의 1.43배다. 콜드 cargo 빌드는 프리롤로 존 밖에 있으므로 이 한도는 시험
+	# 자체의 변동만 덮는다(숨기기용 증가 아님).
+	gateway)   (cd "$ROOT/apps/open-trading-api/api-gateway-go"  && GOCACHE="$TZ_MATRIX_GO_CACHE" go test -count=1 -timeout 10m -v ./... ) ;;
 	engine)    (cd "$ROOT/apps/open-trading-api/core-engine-rust" && cargo test --locked -j 4 -q -- --test-threads=4 ) ;;
 	# 국장 시계 계약만 의존 없이 고정한 것. 전체 pytest 스위트는 외부 의존이 무거워
 	# 이 환경에서 수집되지 않으므로(requests 등), 계약 자체를 unittest 로 분리했다.
@@ -287,6 +288,26 @@ for suite in "${SUITES[@]}"; do
 	case "$suite" in
 	feed|gateway) [ $STRICT -ne 0 ] && [ -z "${REDIS_TEST_URL:-}" ] && no_redis=1 ;;
 	esac
+	# #92: handlers 의 TestIndexObservationV2RealRustCoreAndGatewayRelay 는 시험 안에서
+	# core-engine-rust 를 cargo build 한다. 새 워크트리의 첫 존(UTC)은 그 콜드 빌드
+	# 약 197s 까지 go test 시간에 넣어 기본 한도(600s)를 넘겼다. 시험 코드의 빌드는
+	# 단독 실행 보호를 위해 그대로 두고, 존 루프 전에 시험과 같은 target·같은 인자로
+	# 한 번만 빌드해 콜드 비용을 존 밖으로 뺀다. 빌드 실패는 통과로 읽지 않는다.
+	if [ "$suite" = gateway ] && [ $no_redis -eq 0 ]; then
+		core_dir="$ROOT/apps/open-trading-api/core-engine-rust"
+		if [ -f "$core_dir/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
+			core_target="${CARGO_TARGET_DIR:-target}"
+			case "$core_target" in
+			/*) ;;
+			*) core_target="$core_dir/$core_target" ;;
+			esac
+			if ! (cd "$core_dir" && cargo build --offline --locked -j 4 --target-dir "$core_target" --bin core-engine-rust); then
+				echo "   ⏭  미실행 — handlers 프리롤 core-engine-rust 빌드 실패" >&2
+				skip=1
+				continue
+			fi
+		fi
+	fi
 	zone_results=()
 	for tz in "${ZONES[@]}"; do
 		if [ $no_redis -eq 1 ]; then
