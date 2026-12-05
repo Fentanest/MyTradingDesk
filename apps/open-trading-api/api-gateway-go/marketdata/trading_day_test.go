@@ -15,7 +15,7 @@ func kstAt(y int, m time.Month, d, h, min int) time.Time {
 func TestFromTradingDayRejectsPreviousDaySnapshot(t *testing.T) {
 	// 8/3 15:30 에 찍힌 마지막 스냅샷을, 8/4 09:00 개장 시점에 읽는다.
 	q := Quote{Present: true, Date: "20260803", RecvTs: kstAt(2026, 8, 3, 15, 30).UnixMilli()}
-	if q.FromTradingDay(kstAt(2026, 8, 4, 9, 0)) {
+	if q.FromTradingDay(TradingDayModel{}, kstAt(2026, 8, 4, 9, 0)) {
 		t.Fatal("전일 스냅샷이 오늘 것으로 통과했다")
 	}
 }
@@ -25,7 +25,7 @@ func TestFromTradingDayRejectsPreviousDaySnapshot(t *testing.T) {
 // 폴백해 저녁 내내 분당 수십 콜이 나갔다.
 func TestFromTradingDayAcceptsSameDayAfterClose(t *testing.T) {
 	q := Quote{Present: true, Date: "20260804", RecvTs: kstAt(2026, 8, 4, 15, 30).UnixMilli()}
-	if !q.FromTradingDay(kstAt(2026, 8, 4, 22, 10)) {
+	if !q.FromTradingDay(TradingDayModel{}, kstAt(2026, 8, 4, 22, 10)) {
 		t.Fatal("당일 마감 후 스냅샷이 막혔다")
 	}
 }
@@ -33,10 +33,10 @@ func TestFromTradingDayAcceptsSameDayAfterClose(t *testing.T) {
 // 자정 경계: 같은 스냅샷이 00:00 을 넘기는 순간부터는 전일 것이 된다.
 func TestFromTradingDayFlipsAtKSTMidnight(t *testing.T) {
 	q := Quote{Present: true, Date: "20260804", RecvTs: kstAt(2026, 8, 4, 15, 30).UnixMilli()}
-	if !q.FromTradingDay(kstAt(2026, 8, 4, 23, 59)) {
+	if !q.FromTradingDay(TradingDayModel{}, kstAt(2026, 8, 4, 23, 59)) {
 		t.Fatal("23:59 에 막혔다")
 	}
-	if q.FromTradingDay(kstAt(2026, 8, 5, 0, 1)) {
+	if q.FromTradingDay(TradingDayModel{}, kstAt(2026, 8, 5, 0, 1)) {
 		t.Fatal("자정을 넘겼는데 통과했다")
 	}
 }
@@ -49,7 +49,7 @@ func TestFromTradingDayUsesKSTNotServerLocal(t *testing.T) {
 		t.Fatalf("TodayKST = %q, want 20260804", got)
 	}
 	q := Quote{Present: true, Date: "20260804"}
-	if !q.FromTradingDay(utcNow) {
+	if !q.FromTradingDay(TradingDayModel{}, utcNow) {
 		t.Fatal("KST 기준 오늘인데 막혔다")
 	}
 }
@@ -59,21 +59,21 @@ func TestFromTradingDayUsesKSTNotServerLocal(t *testing.T) {
 func TestFromTradingDayFallsBackToRecvTsWhenDateMissing(t *testing.T) {
 	now := kstAt(2026, 8, 4, 10, 0)
 	fresh := Quote{Present: true, RecvTs: now.Add(-30 * time.Minute).UnixMilli()}
-	if !fresh.FromTradingDay(now) {
+	if !fresh.FromTradingDay(TradingDayModel{}, now) {
 		t.Fatal("30분 전 스냅샷(구버전 피드)이 막혔다")
 	}
 	old := Quote{Present: true, RecvTs: now.Add(-20 * time.Hour).UnixMilli()}
-	if old.FromTradingDay(now) {
+	if old.FromTradingDay(TradingDayModel{}, now) {
 		t.Fatal("20시간 전 스냅샷이 통과했다")
 	}
 }
 
 func TestFromTradingDayRejectsAbsentSnapshot(t *testing.T) {
-	if (Quote{}).FromTradingDay(kstAt(2026, 8, 4, 10, 0)) {
+	if (Quote{}).FromTradingDay(TradingDayModel{}, kstAt(2026, 8, 4, 10, 0)) {
 		t.Fatal("빈 스냅샷이 통과했다")
 	}
 	// present 지만 date 도 recv_ts 도 없는 경우 — 판단 근거가 없으면 통과시키지 않는다.
-	if (Quote{Present: true}).FromTradingDay(kstAt(2026, 8, 4, 10, 0)) {
+	if (Quote{Present: true}).FromTradingDay(TradingDayModel{}, kstAt(2026, 8, 4, 10, 0)) {
 		t.Fatal("근거 없는 스냅샷이 통과했다")
 	}
 }
@@ -81,10 +81,10 @@ func TestFromTradingDayRejectsAbsentSnapshot(t *testing.T) {
 // 호가도 같은 규약이다(hotime 에 날짜가 없다).
 func TestOrderbookFromTradingDayMatchesQuoteContract(t *testing.T) {
 	now := kstAt(2026, 8, 4, 9, 0)
-	if (Orderbook{Present: true, Date: "20260803"}).FromTradingDay(now) {
+	if (Orderbook{Present: true, Date: "20260803"}).FromTradingDay(TradingDayModel{}, now) {
 		t.Fatal("전일 호가가 통과했다")
 	}
-	if !(Orderbook{Present: true, Date: "20260804"}).FromTradingDay(now) {
+	if !(Orderbook{Present: true, Date: "20260804"}).FromTradingDay(TradingDayModel{}, now) {
 		t.Fatal("당일 호가가 막혔다")
 	}
 }

@@ -66,6 +66,7 @@ func marketBatchPrices(d *Deps) fiber.Handler {
 			}
 			if quotes, err := route.quotes(c.Context(), d.MarketData); err == nil && route.servesTrades() {
 				now := lastKnownNow(d)
+				model := tradingDayModelFor(d, scope, now)
 				books := map[string]marketdata.Orderbook{}
 				if fetched, obErr := route.books(c.Context(), d.MarketData); obErr == nil {
 					books = fetched
@@ -76,7 +77,7 @@ func marketBatchPrices(d *Deps) fiber.Handler {
 					// max_age_ms는 watch-bot처럼 주문 판단에 쓰는 소비자가 요청하는 엄격한
 					// 수신 신선도다. 일반 UI 호출은 이를 생략해 저유동 종목까지 무조건
 					// stale 처리하지 않는다.
-					if !quote.Present || quote.Price <= 0 || !quote.FromTradingDay(now) ||
+					if !quote.Present || quote.Price <= 0 || !quote.FromTradingDay(model, now) ||
 						!batchQuoteFreshEnough(quote, now, maxQuoteAge) {
 						continue
 					}

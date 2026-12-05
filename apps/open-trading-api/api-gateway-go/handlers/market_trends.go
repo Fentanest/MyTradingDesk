@@ -687,6 +687,11 @@ func (r *MarketTrendRecorder) recordTrendBatch(recordedAt time.Time, userID, tra
 	// Coordinate-backed windows require separate cache entries. A legacy
 	// unified snapshot can still serve the recorder's existing display windows.
 	exactKey := cacheKey + "|" + venue
+	scope := "kr"
+	if quoteSession != nil {
+		scope = "us"
+	}
+	tradingDayModel := tradingDayModelFor(r.deps, scope, recordedAt)
 	batch, cached := batchCache[exactKey]
 	if !cached {
 		batch, cached = batchCache[cacheKey]
@@ -694,10 +699,6 @@ func (r *MarketTrendRecorder) recordTrendBatch(recordedAt time.Time, userID, tra
 	if !cached {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		scope := "kr"
-		if quoteSession != nil {
-			scope = "us"
-		}
 		route, err := realtimeRoute(ctx, r.deps, scope, venue, "", codes)
 		if err != nil {
 			for _, code := range codes {
@@ -739,7 +740,7 @@ func (r *MarketTrendRecorder) recordTrendBatch(recordedAt time.Time, userID, tra
 			skip(code, "bus_price_invalid")
 			continue
 		}
-		if !quote.FromTradingDay(recordedAt) {
+		if !quote.FromTradingDay(tradingDayModel, recordedAt) {
 			skip(code, "bus_quote_not_from_trading_day")
 			continue
 		}

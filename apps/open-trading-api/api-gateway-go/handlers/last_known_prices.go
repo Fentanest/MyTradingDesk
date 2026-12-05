@@ -315,6 +315,12 @@ func lastKnownDailySource(d *Deps, market, axis, code, exchange string, now time
 	end := now.In(kstZone).Format("2006-01-02")
 	if market == "kr" {
 		cacheAxis = map[string]string{"krx": "J", "nxt": "NX", "unified": "UN"}[axis]
+		// The daily-close read follows the same session trading day as the live
+		// snapshot gate: after midnight, on weekends and on holidays the latest
+		// verified KR trading day is still the previous session.
+		if model := krTradingDayModel(d, now); model.Current != "" {
+			end = model.Current
+		}
 	} else if market == "us" {
 		if _, known := ussession.Parse(axis); !known {
 			return "", "", "", false
@@ -661,7 +667,7 @@ func selectLastKnownBookFromRecord(d *Deps, market, axis, code string, live mark
 			out.ObservedAt, out.StaleReason = &observed, "last_observation"
 			now := lastKnownNow(d)
 			received := time.UnixMilli(view.RecvTs)
-			if view.FromTradingDay(now) && now.Sub(received) <= domesticFeedStatusFreshness && !received.After(now.Add(5*time.Second)) {
+			if view.FromTradingDay(tradingDayModelFor(d, market, now), now) && now.Sub(received) <= domesticFeedStatusFreshness && !received.After(now.Add(5*time.Second)) {
 				out.Kind, out.Source, out.StaleReason = "live_tick", "ls-redis", ""
 			}
 		}
@@ -847,7 +853,7 @@ func selectLastKnownPriceFromRecords(ctx context.Context, d *Deps, market, axis,
 	var liveValue *lastKnownPriceDTO
 	if liveAxisKnown && live.Code == code && live.Present && finiteQuoteNumber(live.Price) && live.Price > 0 && formatLastKnownDate(live.Date) != "" && lastKnownQuoteMatches(live, market, liveAxis) {
 		value := lastKnownLiveDTO(live, market, liveAxis)
-		if !live.FromTradingDay(now) || live.RecvTs <= 0 || now.Sub(time.UnixMilli(live.RecvTs)) > domesticFeedStatusFreshness || time.UnixMilli(live.RecvTs).After(now.Add(5*time.Second)) {
+		if !live.FromTradingDay(tradingDayModelFor(d, market, now), now) || live.RecvTs <= 0 || now.Sub(time.UnixMilli(live.RecvTs)) > domesticFeedStatusFreshness || time.UnixMilli(live.RecvTs).After(now.Add(5*time.Second)) {
 			value.Kind = "snapshot"
 			value.Source = "feed_snapshot"
 			value.StaleReason = "last_observation"

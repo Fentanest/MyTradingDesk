@@ -458,14 +458,15 @@ func marketRedisDataStream(d *Deps, orderbook bool) fiber.Handler {
 			}
 			readStates := func() {
 				now := lastKnownNow(d)
+				model := tradingDayModelFor(d, route.market, now)
 				for _, code := range codes {
 					if orderbook {
 						book := route.streamBook(initialBooks[code])
 						initialBooks[code] = book
-						states[code] = route.state(d, code, channel, book.Present, book.FromTradingDay(now), now)
+						states[code] = route.state(d, code, channel, book.Present, book.FromTradingDay(model, now), now)
 					} else {
 						quote := initialQuotes[code]
-						states[code] = route.state(d, code, channel, quote.Present, quote.FromTradingDay(now), now)
+						states[code] = route.state(d, code, channel, quote.Present, quote.FromTradingDay(model, now), now)
 					}
 				}
 			}
@@ -660,11 +661,12 @@ func marketRedisPrices(d *Deps) fiber.Handler {
 		// 내보내면 데스크가 어제 종가를 오늘 실시간으로 그린다. 종전 TTL(1h)에서
 		// 자연 만료로 없던 것과 같은 상태를 명시적으로 만든다.
 		now := lastKnownNow(d)
+		model := tradingDayModelFor(d, route.market, now)
 		out := make([]marketdata.Quote, 0, len(codes))
 		states := make(map[string]realtimeState, len(codes))
 		for _, code := range codes {
 			quote := quotes[code]
-			live := quote.FromTradingDay(now)
+			live := quote.FromTradingDay(model, now)
 			states[code] = route.state(d, code, "trade", quote.Present, live, now)
 			if !live {
 				quote = marketdata.Quote{Code: code}
@@ -712,11 +714,12 @@ func marketRedisOrderbook(d *Deps) fiber.Handler {
 			return marketLookupFailure(c, fiber.StatusBadGateway, "redis market-data error: "+err.Error())
 		}
 		now := lastKnownNow(d)
+		model := tradingDayModelFor(d, route.market, now)
 		out := make([]marketdata.Orderbook, 0, len(codes))
 		states := make(map[string]realtimeState, len(codes))
 		for _, code := range codes {
 			book := route.streamBook(books[code])
-			live := book.FromTradingDay(now)
+			live := book.FromTradingDay(model, now)
 			states[code] = route.state(d, code, "orderbook", book.Present, live, now)
 			if !live {
 				book = marketdata.Orderbook{Code: code}

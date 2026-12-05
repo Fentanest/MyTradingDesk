@@ -116,7 +116,8 @@ func marketQuotePriceLSFirst(d *Deps) fiber.Handler {
 		// 전일 스냅샷을 오늘 시세로 내보내지 않는다 — md:last TTL 이 26h 라
 		// 다음 거래일 개장 시점에 전일 값이 살아 있다(경계는 TTL 이 아니라
 		// payload date, ls-market-feed/redisbus.go snapshotKeyTTL 주석).
-		if !quote.Present || quote.Price <= 0 || !quote.FromTradingDay(lastKnownNow(d)) {
+		now := lastKnownNow(d)
+		if !quote.Present || quote.Price <= 0 || !quote.FromTradingDay(tradingDayModelFor(d, "kr", now), now) {
 			return marketDataUnavailable(c, lsPriceSeedTRID, code, "LS price snapshot is missing or stale")
 		}
 
@@ -310,7 +311,9 @@ func marketQuoteOrderbookLSFirst(d *Deps) fiber.Handler {
 			return marketDataUnavailable(c.Status(502), lsOrderbookSeedTRID, code, "LS orderbook snapshot is unavailable: "+err.Error())
 		}
 		book := books[code]
-		if !book.Present || !book.FromTradingDay(lastKnownNow(d)) {
+		now := lastKnownNow(d)
+		model := tradingDayModelFor(d, "kr", now)
+		if !book.Present || !book.FromTradingDay(model, now) {
 			return marketDataUnavailable(c, lsOrderbookSeedTRID, code, "LS orderbook snapshot is missing or stale")
 		}
 		// 요청 축 잔량이 실제로 있을 때만 LS 를 쓴다. 없으면 다른 축으로 채우지 않고
@@ -323,7 +326,7 @@ func marketQuoteOrderbookLSFirst(d *Deps) fiber.Handler {
 		currentPrice := 0
 		priceAxis := ""
 		if quotes, err := route.quotes(c.Context(), d.MarketData); err == nil {
-			if quote := quotes[code]; quote.Present && quote.Price > 0 && quote.FromTradingDay(lastKnownNow(d)) {
+			if quote := quotes[code]; quote.Present && quote.Price > 0 && quote.FromTradingDay(model, now) {
 				// 체결(US3/S3_/NS3)은 축 분해가 없다 — 버스 축과 요청 축이 같을 때만
 				// 현재가를 싣는다. 다르면 0으로 두고 `price_axis` 를 비워 프론트가
 				// "이 축 현재가 없음"으로 다루게 한다.
