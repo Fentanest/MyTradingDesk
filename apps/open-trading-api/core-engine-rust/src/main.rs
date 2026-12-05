@@ -90,6 +90,7 @@ mod persistence_coverage;
 mod provider_finality;
 mod series_fetch;
 mod session;
+mod session_authority;
 mod session_evaluation;
 mod state;
 #[cfg(test)]
@@ -233,6 +234,7 @@ async fn engine_main() -> i32 {
         .allow_headers(Any);
 
     let app = Router::new()
+        .merge(session_authority::routes(state.data_root.clone()))
         .merge(us_session_authority::routes(state.data_root.clone()))
         .route("/health/live", get(health_live))
         .route("/health/ready", get(health_ready))
