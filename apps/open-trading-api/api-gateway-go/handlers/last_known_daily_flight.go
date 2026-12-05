@@ -8,9 +8,14 @@ import (
 
 const (
 	dailyFinalityPending = "daily_finality_pending"
-	dailyFinalityWait    = 50 * time.Millisecond
 	dailyFinalityFailTTL = 20 * time.Second
 )
+
+// dailyFinalityWait bounds one display read's wait for the shared finality
+// refresh. The product value stays 50ms: a slower refresh is reported as
+// pending. A test that holds the refresh at a gate of its own may take control
+// of this budget, so its verdict comes from the gate rather than host speed.
+var dailyFinalityWait = 50 * time.Millisecond
 
 var dailyFinalitySlots = make(chan struct{}, 4)
 
