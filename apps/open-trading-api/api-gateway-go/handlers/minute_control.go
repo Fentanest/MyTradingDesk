@@ -272,7 +272,7 @@ func cancelMinute(d *Deps) fiber.Handler {
 		if a != nil {
 			err = a.confirmCancel(d, e)
 		} else {
-			ctx, done := context.WithDeadline(context.Background(), time.UnixMilli(e.wire.Deadline))
+			ctx, done := minuteConfirmContext()
 			defer done()
 			e.mu.Lock()
 			shared := e.chartWaiter
@@ -294,9 +294,16 @@ func cancelMinute(d *Deps) fiber.Handler {
 	}
 }
 
+// The cancelled request's wire deadline may already be over, so the confirmation
+// carries its own short lifetime. Reusing the old deadline would fail before the
+// confirmation request reaches Core.
+func minuteConfirmContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), minuteLimit)
+}
+
 func confirmMinuteCancel(d *Deps, wire minuteWire) error {
 	payload, _ := json.Marshal(wire)
-	ctx, done := context.WithDeadline(context.Background(), time.UnixMilli(wire.Deadline))
+	ctx, done := minuteConfirmContext()
 	defer done()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(d.RustEngine, "/")+"/api/history-cache/cancel", bytes.NewReader(payload))
 	if err != nil {

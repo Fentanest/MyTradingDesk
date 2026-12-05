@@ -1548,3 +1548,190 @@ func TestMinuteFirstPageStartsNewAcquisitionWhileClosing(t *testing.T) {
 		t.Fatalf("core reads=%d want 3", total)
 	}
 }
+
+// The idle cancel arrives after the page wire's 20 s deadline. The confirmation
+// must still reach Core on its own lifetime, release the retired acquisition, and
+// keep a real Core failure visible as a 503.
+func TestMinuteCancelAfterPageWireDeadline(t *testing.T) {
+	previousTTL := chartMinuteCacheTTL
+	chartMinuteCacheTTL = 20 * time.Second
+	defer func() { chartMinuteCacheTTL = previousTTL }()
+
+	for _, outcome := range []string{"confirmed", "core-failure"} {
+		t.Run(outcome, func(t *testing.T) {
+			app, sessions, now := webSessionFixture(t)
+			*now = time.Now().UTC()
+			cookie := webLogin(t, app, "")
+			var mu sync.Mutex
+			var cancelled []minuteWire
+			core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/history-cache/cancel" {
+					var wire minuteWire
+					if json.NewDecoder(r.Body).Decode(&wire) != nil || wire.RequestID == "" || wire.Deadline-wire.Started != 20000 {
+						t.Error("cancel did not carry the original wire")
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					mu.Lock()
+					cancelled = append(cancelled, wire)
+					mu.Unlock()
+					if outcome == "core-failure" {
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					fmt.Fprint(w, `{"cancelled":true}`)
+					return
+				}
+				var in chartSeriesRequest
+				if r.URL.Path != "/api/history-cache" || json.NewDecoder(r.Body).Decode(&in) != nil ||
+					in.Control == nil || in.DisplayAcquisition == nil {
+					t.Error("unexpected Core read")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				token := strings.Repeat(in.Control.RequestID[:1], 64)
+				a := &chartAcquisition{Contract: "minute_first_page_v1", State: "partial", ID: "retired", Revision: 1,
+					Continuation: &token, Deadline: in.DisplayAcquisition.AcquisitionControl.Deadline,
+					Generation: in.DisplayAcquisition.RequestGeneration, Calls: 1}
+				json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS",
+					Health: "unverified", Bars: []chartCacheBar{}, Acquisition: a, ProviderCalls: 1})
+			}))
+			defer core.Close()
+			defer expireAcquisitions(t, core.URL)
+			d := &Deps{WebSessions: sessions, RustEngine: core.URL}
+			RegisterMarketRedis(app.Group("/api/markets/realtime"), d)
+
+			id := minuteID()
+			values := url.Values{"market": {"J"}, "period": {"1m"}, "acquisition": {"first_page_v1"},
+				"request_generation": {"7"}, "request_id": {id}}
+			webDo(t, app, webRequest("GET", "/api/markets/realtime/minute-candles/005930?"+values.Encode(), "", cookie), 200).Body.Close()
+			a := minuteAcquisitionByCore(t, core.URL)
+			if a == nil {
+				t.Fatal("first page did not register an acquisition")
+			}
+
+			minuteRegistry.Lock()
+			var page *minuteEntry
+			for _, c := range minuteRegistry.consumers {
+				if c.acquisition == a {
+					page = c.active
+					break
+				}
+			}
+			if page != nil {
+				started := time.Now().Add(-21 * time.Second).UnixMilli()
+				page.wire.Started, page.wire.Deadline = started, started+minuteLimit.Milliseconds()
+			}
+			minuteRegistry.Unlock()
+			if page == nil {
+				t.Fatal("page wire missing")
+			}
+
+			raw, _ := json.Marshal(minuteInput{RequestID: id})
+			status := 200
+			if outcome == "core-failure" {
+				status = 503
+			}
+			webDo(t, app, webRequest("POST", "/api/markets/realtime/minute-candles/cancel", string(raw), cookie), status).Body.Close()
+
+			if outcome == "core-failure" {
+				if got := minuteAcquisitionByCore(t, core.URL); got != a {
+					t.Fatal("unconfirmed cancel dropped the acquisition")
+				}
+				return
+			}
+			if got := minuteAcquisitionByCore(t, core.URL); got != nil {
+				t.Fatal("retired last consumer's acquisition stayed registered")
+			}
+			mu.Lock()
+			count := len(cancelled)
+			mu.Unlock()
+			if count != 2 {
+				t.Fatalf("confirmed cancels=%d want 2 (consumer and producer)", count)
+			}
+		})
+	}
+}
+
+// The general path's last consumer also confirms through its shared flight after
+// the consumer wire has retired; the fresh confirmation lifetime must reach
+// Core instead of failing on the old deadline.
+func TestMinuteSharedCancelAfterWireDeadline(t *testing.T) {
+	app, sessions, now := webSessionFixture(t)
+	*now = time.Now().UTC()
+	cookie := webLogin(t, app, "")
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var once sync.Once
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/history-cache/cancel" {
+			fmt.Fprint(w, `{"cancelled":true}`)
+			return
+		}
+		var in chartSeriesRequest
+		if r.URL.Path != "/api/history-cache" || json.NewDecoder(r.Body).Decode(&in) != nil || in.Control == nil {
+			t.Error("unexpected Core read")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		entered <- struct{}{}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer core.Close()
+	defer once.Do(func() { close(release) })
+	d := p3cPinnedDeps(core.URL)
+	d.WebSessions = sessions
+	RegisterMarketRedis(app.Group("/api/markets/realtime"), d)
+
+	id := minuteID()
+	type result struct {
+		status int
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		resp, err := app.Test(webRequest("GET", "/api/markets/realtime/minute-candles/005930?request_id="+id, "", cookie), -1)
+		if err != nil {
+			done <- result{err: err}
+			return
+		}
+		resp.Body.Close()
+		done <- result{status: resp.StatusCode}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("GET did not reach Core")
+	}
+
+	minuteRegistry.Lock()
+	var entry *minuteEntry
+	for _, e := range minuteRegistry.entries {
+		if e.wire.RequestID == id {
+			entry = e
+			break
+		}
+	}
+	if entry != nil {
+		started := time.Now().Add(-21 * time.Second).UnixMilli()
+		entry.wire.Started, entry.wire.Deadline = started, started+minuteLimit.Milliseconds()
+	}
+	minuteRegistry.Unlock()
+	if entry == nil {
+		t.Fatal("consumer wire missing")
+	}
+
+	raw, _ := json.Marshal(minuteInput{RequestID: id})
+	webDo(t, app, webRequest("POST", "/api/markets/realtime/minute-candles/cancel", string(raw), cookie), 200).Body.Close()
+	select {
+	case got := <-done:
+		if got.err != nil || got.status != httpStatusClientClosedRequest {
+			t.Fatalf("cancelled GET status=%d err=%v want=%d", got.status, got.err, httpStatusClientClosedRequest)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelled GET did not finish")
+	}
+}
