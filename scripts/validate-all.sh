@@ -16,6 +16,25 @@
 # WTS startup 시험만 표준 라이브러리 전용이라 호스트 python3 로 돈다.
 set -euo pipefail
 
+# TZ 행렬 증거 폴더는 실행 시각(UTC, YYYYMMDDTHHMMSSZ) 이름으로 쌓인다. 시작할 때
+# 14일 지난 실행 폴더만 지운다. 위치·이름 패턴이 맞는 실제 폴더만 대상으로 하고,
+# 심볼릭 링크는 따라가지 않으며 그 밖 경로는 건드리지 않는다.
+prune_old_tz_evidence() {
+  local base="$1" entry name
+  [[ -d "${base}" && ! -L "${base}" ]] || return 0
+  while IFS= read -r entry; do
+    name="${entry##*/}"
+    [[ -d "${entry}" && ! -L "${entry}" ]] || continue
+    [[ "${name}" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || continue
+    rm -rf -- "${entry}"
+  done < <(find "${base}" -mindepth 1 -maxdepth 1 -type d -mtime +14 -print 2>/dev/null)
+}
+
+# 계약 시험이 함수만 source 해서 쓸 수 있게, 실행일 때만 본문을 계속한다.
+if [[ "${BASH_SOURCE[0]}" != "${0}" ]]; then
+  return 0
+fi
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEST_PYTHON="${MTD_TEST_PYTHON:-${ROOT}/scripts/container-python.sh}"
 BASELINE_MANIFEST="${ROOT}/scripts/validation-warning-baseline.json"
@@ -105,6 +124,7 @@ run_step "Track 9 생성물 드리프트" \
 # 시간대 행렬의 칸별 원출력을 남긴다. 운영 데이터·비밀값이 마운트되는 `data/` 와
 # 분리된 검사 전용 숨김 폴더다. `.gitignore` 대상이라 작업트리를 더럽히지 않고,
 # /tmp 와 달리 검사 뒤에도 남는다. 실행마다 하위 폴더를 나눠 이전 증거를 덮지 않는다.
+prune_old_tz_evidence "${ROOT}/.validation-evidence/tz-matrix"
 tz_matrix_evidence="${ROOT}/.validation-evidence/tz-matrix/$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "${tz_matrix_evidence}"
 echo
@@ -122,7 +142,10 @@ else
     bash "${ROOT}/scripts/tz-matrix-test.sh" all --strict
 fi
 
-shell_tests=("${ROOT}/scripts/tests/upstream-merge-scaffold.test.sh")
+shell_tests=(
+  "${ROOT}/scripts/tests/upstream-merge-scaffold.test.sh"
+  "${ROOT}/scripts/tests/validate-evidence-retention.test.sh"
+)
 for shell_test in "${shell_tests[@]}"; do
   run_step "shell test: ${shell_test##*/}" bash "${shell_test}"
 done

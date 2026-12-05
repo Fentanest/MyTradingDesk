@@ -37,6 +37,28 @@ type Client struct {
 	rateMu     sync.Mutex
 	globalNext time.Time
 	groupNext  map[string]time.Time
+	// accountIntervalOverride replaces the production notice-68 spacing of one
+	// request/second. Zero keeps the default; only tests set it.
+	accountIntervalOverride time.Duration
+}
+
+// SetAccountInterval overrides the notice-68 domestic-account request spacing.
+// Production keeps the default one-request-per-second cadence; tests may pass a
+// shorter positive value. A non-positive value restores the default.
+func (c *Client) SetAccountInterval(d time.Duration) {
+	c.rateMu.Lock()
+	c.accountIntervalOverride = d
+	c.rateMu.Unlock()
+}
+
+// accountInterval is the effective spacing between notice-68 account requests.
+func (c *Client) accountInterval() time.Duration {
+	c.rateMu.Lock()
+	defer c.rateMu.Unlock()
+	if c.accountIntervalOverride > 0 {
+		return c.accountIntervalOverride
+	}
+	return time.Second
 }
 
 var tokenExpiryZone = time.FixedZone("KST", 9*3600)
@@ -467,8 +489,9 @@ func (c *Client) callOnce(
 			return nil, nil, Continuation{}, err
 		}
 		defer func() {
+			interval := c.accountInterval()
 			c.rateMu.Lock()
-			next := time.Now().Add(time.Second)
+			next := time.Now().Add(interval)
 			if next.After(c.groupNext["domestic-account"]) {
 				c.groupNext["domestic-account"] = next
 			}

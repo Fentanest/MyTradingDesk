@@ -101,6 +101,7 @@ func TestKiwoomBalanceFailedWalkIsDroppedNotResumed(t *testing.T) {
 	client, fetched, mu, closeAll := pagedKiwoomServer(t, 3, func(int, int) string { return "100" },
 		func(page, walk int) bool { return page == 3 && walk == 1 })
 	defer closeAll()
+	client.SetAccountInterval(10 * time.Millisecond) // pages are unchanged; only notice-68 spacing is shortened
 	if raw, err := kiwoomDomesticPages(context.Background(), client, "prod", "kt00018", kiwoomBalanceBody, "acnt_evlt_remn_indv_tot"); err == nil || raw != nil {
 		t.Fatalf("failed walk must surface the failure with no partial: %v", err)
 	}
@@ -121,12 +122,14 @@ func TestKiwoomBalanceChangedTotalsRestartThenFail(t *testing.T) {
 		}
 		return "100"
 	}, nil)
+	client.SetAccountInterval(10 * time.Millisecond) // restart consistency is unchanged; only notice-68 spacing is shortened
 	raw, err := kiwoomDomesticPages(context.Background(), client, "prod", "kt00018", kiwoomBalanceBody, "acnt_evlt_remn_indv_tot")
 	closeAll()
 	if err != nil || raw["tot_evlt_amt"] != "100" || len(raw["acnt_evlt_remn_indv_tot"].([]any)) != 2 {
 		t.Fatalf("restart did not give a consistent result: %v %v", err, raw)
 	}
 	client, _, _, closeAll = pagedKiwoomServer(t, 2, func(page, walk int) string { return strconv.Itoa(100 + page*walk) }, nil)
+	client.SetAccountInterval(10 * time.Millisecond)
 	defer closeAll()
 	if raw, err := kiwoomDomesticPages(context.Background(), client, "prod", "kt00018", kiwoomBalanceBody, "acnt_evlt_remn_indv_tot"); err == nil || raw != nil {
 		t.Fatalf("permanently inconsistent walk was published: %v", err)
