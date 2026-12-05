@@ -1,7 +1,7 @@
 import "@/test-support/network-isolation";
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {quoteFallbackAllowed,preferQuoteObservation} from './quote-observation';
+import {quoteFallbackAllowed,quoteFallbackWindowOpen,preferQuoteObservation} from './quote-observation';
 import {chooseDisplayedQuote,displayedQuoteSourceLabel} from './quote-display-time';
 import type {SessionAuthority} from '@/lib/api/session-authority';
 import type {DeskLiveAxis,DeskLiveQuoteSnapshot} from './types';
@@ -11,6 +11,9 @@ function quote(axis:DeskLiveAxis,price:number,now:number,observed:number,request
 /** Only the fields the fallback rule reads; the desk passes the decoded authority. */
 function krAuthority(exchange:'KRX'|'NXT'|'UN',state:'open'|'closed',trading_date='2026-11-12'):Readonly<SessionAuthority>{
  return {market:'kr',exchange,state,trading_date} as unknown as SessionAuthority;
+}
+function usAuthority(active:'premarket'|'regular'|'after'|'daytime',state:'open'|'closed'='open',trading_date='2026-11-12'):Readonly<SessionAuthority>{
+ return {market:'us',exchange:'NAS',state,active_session:state==='open'?active:null,trading_date} as unknown as SessionAuthority;
 }
 test('KR fallback window is the server authority, not the browser clock',()=>{
  // The browser clock says KRX regular is open (09:01 KST).
@@ -42,11 +45,25 @@ test('KR fallback window is the server authority, not the browser clock',()=>{
 });
 test('US current-session proof and unknown proof are distinct for every requested session and source state',()=>{
  for(const active of ['premarket','regular','after','daytime',null] as const)for(const requested of ['premarket','regular','after','daytime'] as const)for(const stopped of [false,true]){
-  const now=Date.parse('2026-11-12T01:51:22Z');const own=quote(requested,248,now,now-(stopped?600000:57000),requested,active===requested);
-  assert.equal(quoteFallbackAllowed(requested,own,now),active===requested);
-  if(active){const native={...own,axis:active,price:250,source:'feed_snapshot',quotedAt:now-1000,cacheObservedAt:undefined};const result=preferQuoteObservation(native,own,requested,180000,now,quoteFallbackAllowed(requested,own,now));if(active!==requested)assert.equal(result,false)}
-  assert.equal(quoteFallbackAllowed(requested,{...own,requestedAxisOpen:undefined},now),false);
+  const now=Date.parse('2026-11-13T01:51:22Z');const own=quote(requested,248,now,now-(stopped?600000:57000),requested,active===requested);
+  const authority=active?usAuthority(active):undefined;
+  assert.equal(quoteFallbackAllowed(requested,own,now,authority),active===requested);
+  if(active){const native={...own,axis:active,price:250,source:'feed_snapshot',quotedAt:now-1000,cacheObservedAt:undefined};const result=preferQuoteObservation(native,own,requested,180000,now,quoteFallbackAllowed(requested,own,now,authority));if(active!==requested)assert.equal(result,false)}
+  assert.equal(quoteFallbackAllowed(requested,{...own,requestedAxisOpen:undefined},now,authority),false);
  }
+});
+test('US fallback window and proof date follow the server authority, not the browser clock',()=>{
+ const now=Date.parse('2026-11-13T01:51:22Z');
+ const open=usAuthority('premarket');
+ const proof=quote('premarket',248,now,now-1000,'premarket',true);
+ assert.equal(quoteFallbackWindowOpen('premarket',now,open),true);
+ assert.equal(quoteFallbackWindowOpen('regular',now,open),false);
+ assert.equal(quoteFallbackWindowOpen('regular',now,usAuthority('regular','closed')),false);
+ assert.equal(quoteFallbackWindowOpen('premarket',now),false);
+ for(const drift of [-6*3600_000,6*3600_000])assert.equal(quoteFallbackAllowed('premarket',proof,now+drift,open),true);
+ assert.equal(quoteFallbackAllowed('premarket',proof,now,usAuthority('premarket','closed')),false);
+ assert.equal(quoteFallbackAllowed('premarket',{...proof,requestedAxisDate:'2026-11-11'},now,open),false);
+ assert.equal(quoteFallbackAllowed('regular',{...proof,requestedAxis:'regular'},now,open),false);
 });
 test('the closed readout recovers its own event-owner record and never keeps an earlier integrated fallback',()=>{
  const now=Date.parse('2026-11-12T19:00:00+09:00');const ownAt=Date.parse('2026-11-12T15:30:00+09:00');

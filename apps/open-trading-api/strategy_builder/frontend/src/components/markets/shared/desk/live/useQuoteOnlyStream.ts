@@ -1,6 +1,5 @@
 "use client";
 
-import {usSessionAt} from "@/components/markets/shared/us-session";
 import {quoteMatchesVenue,preferQuoteObservation,quoteFallbackAllowed,quoteFallbackWindowOpen,withQuoteReference,withQuoteAxisProof} from "./quote-observation";
 
 /**
@@ -144,6 +143,16 @@ export function quoteAxisContext(
   usAuthority?: Readonly<SessionAuthority>,
 ): QuoteAxisContext {
   return marketRulesFor(market).quoteAxisContext(session, usAuthority);
+}
+
+/** Server fact first; the legacy hardcoded fallback stays only for KR (state null). */
+export function quoteBootstrapAxisState(context: QuoteAxisContext): QuoteAxisState {
+  return context.state ?? "open";
+}
+
+/** KR keeps its inferred close state; US only trusts the server authority. */
+export function quoteLiveAxisState(context: QuoteAxisContext, inferred: QuoteAxisState): QuoteAxisState {
+  return context.state ?? inferred;
 }
 
 /** Live data is authorized only by the server's open session for US. KR keeps
@@ -480,7 +489,7 @@ export function applyDisplayQuoteBootstrap(
   const axisState = quoteContext.state ?? (
     quotes.some((quote) => (quote.source === "daily_close" || quote.source === "daily_close_full")) ? "closed" : "open"
   );
-  store.applySnapshots(quotes, quoteContext.axis, "open", connectionKey);
+  store.applySnapshots(quotes, quoteContext.axis, quoteBootstrapAxisState(quoteContext), connectionKey);
   // 저장값(stored_only) 응답은 값만 복원한다. 정식 조회의 실패/회복 판정 근거가 아니다.
   if (response.stored_only) return axisState;
   // 성공·실패 모두 그 조회의 요청 대상 범위로만 판정한다. 표식이 없으면(직접 만든 응답)
@@ -634,7 +643,7 @@ export function useQuoteOnlyStream({
             : frames;
           const tapeFrames = quoteFramesForCurrentAxis(scoped, approvedAxis);
           const before = store.getSnapshot().byCode;
-          const accepted = store.apply(tapeFrames, approvedAxis, market === "us" ? "open" : inferredAxisState, Date.now());
+          const accepted = store.apply(tapeFrames, approvedAxis, quoteLiveAxisState(quoteContext, inferredAxisState), Date.now());
           if (
             marketRulesFor(market).reopenClosedAxisOnNewDay && inferredAxisState === "closed" &&
             accepted.some((frame) => {
@@ -670,7 +679,6 @@ export function useQuoteOnlyStream({
     const refresh = window.setInterval(() => {
       const snapshot=store.getSnapshot();
       const closed=quoteContext.state==="closed"||!quoteFallbackWindowOpen(bootstrapAxis,Date.now(),authorityRef.current)
-        ||market==="us"&&usSessionAt(new Date()).code!==bootstrapAxis
         ||streamCodes.some(code=>snapshot.displayByCode?.[code]?.requestedAxisOpen===false);
       // main: 닫힌 축은 주기마다 다시 확인. 이 브랜치: 정식 조회 실패가 남은 종목이 있으면 다른 종목 체결이
       // 최신이어도 건너뛰지 않는다(quoteBootstrapDue — 실패가 없으면 기존 30초 규칙과 같다).

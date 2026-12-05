@@ -3,13 +3,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { SessionAuthority } from "@/lib/api/session-authority";
-import type { DeskLiveAxis, DeskLiveQuoteFrame } from "./types";
+import type { DeskLiveAxis, DeskLiveQuoteFrame, DeskLiveQuoteSnapshot } from "./types";
 import { createTapeReducer } from "./stream";
+import { readFileSync } from "node:fs";
 import {
   createQuoteOnlyStore,
   expectedQuoteAxis,
   framesForApprovedAxis,
   quoteAxisContext,
+  quoteBootstrapAxisState,
+  quoteLiveAxisState,
   quoteStreamAxis,
 } from "./useQuoteOnlyStream";
 
@@ -71,6 +74,46 @@ test("국장·미장 세션 토큰을 프레임 자기서술 축으로 정규화
   assert.equal(expectedQuoteAxis("us", "pre"), "premarket");
   assert.equal(expectedQuoteAxis("us", "after"), "after");
   assert.equal(expectedQuoteAxis("us", "closed"), null);
+});
+
+test("상태 승인 helper는 국장 null을 기존 동작으로, 미장만 서버 권위로 둔다", () => {
+  assert.equal(quoteBootstrapAxisState({ axis: "UN", state: null, tradingDate: null }), "open");
+  assert.equal(quoteBootstrapAxisState({ axis: "regular", state: "closed", tradingDate: "2026-12-04" }), "closed");
+  assert.equal(quoteLiveAxisState({ axis: "UN", state: null, tradingDate: null }, "closed"), "closed");
+  assert.equal(quoteLiveAxisState({ axis: "regular", state: "closed", tradingDate: "2026-12-04" }, "open"), "closed");
+  assert.equal(quoteLiveAxisState({ axis: "premarket", state: "open", tradingDate: "2026-12-04" }, "closed"), "open");
+  const source = readFileSync(new URL("./useQuoteOnlyStream.ts", import.meta.url), "utf8");
+  assert.match(source, /quoteBootstrapAxisState\(quoteContext\)/);
+  assert.match(source, /quoteLiveAxisState\(quoteContext, inferredAxisState\)/);
+  assert.doesNotMatch(source, /market === "us" \? "open" : inferredAxisState/);
+});
+
+test("closed US live frame cannot displace daily_close; KR keeps its inferred state", () => {
+  const daily: DeskLiveQuoteSnapshot = {
+    kind: "snapshot", code: "AAPL", price: 200, change: null, changeRate: null,
+    open: null, high: null, low: null, volume: null, strength: null, tradeTime: "", ts: 0,
+    axis: "regular", tradingDate: "2026-12-04", source: "daily_close",
+    priceDate: "2026-12-04", quotedAt: null, observedAt: null, staleReason: "", durableAt: null,
+    requestedAxis: "regular", requestedAxisOpen: false, requestedAxisDate: "2026-12-04",
+  };
+  const us = createQuoteOnlyStore();
+  const usKey = "us:regular:closed:2026-12-04:AAPL";
+  us.reset(usKey);
+  us.applySnapshots([daily], "regular", "closed", usKey);
+  const usTick = frame("AAPL", 205, "regular", { tradingDate: "2026-12-04" });
+  assert.equal(us.apply([usTick], "regular", quoteLiveAxisState({ axis: "regular", state: "closed", tradingDate: "2026-12-04" }, "open"), 2).length, 0);
+  assert.equal(us.getSnapshot().byCode.AAPL.price, 200);
+
+  const kr = createQuoteOnlyStore();
+  const krKey = "kr:UN:open::005930";
+  kr.reset(krKey);
+  const krDaily: DeskLiveQuoteSnapshot = {
+    ...daily, code: "005930", axis: "UN", requestedAxis: "UN",
+  };
+  kr.applySnapshots([krDaily], "UN", "open", krKey);
+  const krTick = frame("005930", 71_000, "UN", { tradingDate: "2026-12-04" });
+  assert.equal(kr.apply([krTick], "UN", quoteLiveAxisState({ axis: "UN", state: null, tradingDate: null }, "open"), 2).length, 1);
+  assert.equal(kr.getSnapshot().byCode["005930"].price, 71_000);
 });
 
 test("미장 live 승인은 서버 권위 open만, 국장은 선택 축 그대로다", () => {
