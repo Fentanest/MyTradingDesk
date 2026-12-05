@@ -98,7 +98,10 @@ run_suite() {
 	# Go 는 `-v` 로 돌린다 — 기본 출력은 전부 t.Skip 인 패키지도 `ok` 한 줄이라
 	# (예: REDIS_TEST_URL 없이 Redis 시험만 있는 패키지) 실행 여부를 셀 수 없다.
 	feed)      (cd "$ROOT/apps/open-trading-api/ls-market-feed"  && GOCACHE="$TZ_MATRIX_GO_CACHE" go test -count=1 -v ./... ) ;;
-	gateway)   (cd "$ROOT/apps/open-trading-api/api-gateway-go"  && GOCACHE="$TZ_MATRIX_GO_CACHE" go test -count=1 -v ./... ) ;;
+	# handlers 실측(TZ=UTC·heavy-run·격리 Redis): 워밍 375.15s, 새 워크트리 첫 실행은
+	# core-engine-rust cargo 빌드 약 197s가 더해져 약 572s. 기본 600s는 콜드+부하에서 실제로
+	# 걸렸으므로 12m(=720s, 워밍의 1.92배·콜드의 1.26배)로 명시한다.
+	gateway)   (cd "$ROOT/apps/open-trading-api/api-gateway-go"  && GOCACHE="$TZ_MATRIX_GO_CACHE" go test -count=1 -timeout 12m -v ./... ) ;;
 	engine)    (cd "$ROOT/apps/open-trading-api/core-engine-rust" && cargo test --locked -j 4 -q -- --test-threads=4 ) ;;
 	# 국장 시계 계약만 의존 없이 고정한 것. 전체 pytest 스위트는 외부 의존이 무거워
 	# 이 환경에서 수집되지 않으므로(requests 등), 계약 자체를 unittest 로 분리했다.
