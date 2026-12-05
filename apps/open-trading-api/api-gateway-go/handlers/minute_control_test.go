@@ -1,9 +1,11 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -355,6 +357,153 @@ func TestMinuteSharedCancelAndDeadlineHTTPStatus(t *testing.T) {
 	}
 }
 
+// The acquisition first page is the screen minute tab's path. A fast tab switch
+// (cancel POST) and a Core that never answers within the page wire's 20 s limit
+// must not look alike: the general path's 499 and failed-read 502 apply, and the
+// existing 400/expired-body contracts stay.
+func TestMinuteAcquisitionCancelAndDeadlineHTTPStatus(t *testing.T) {
+	previousTTL := chartMinuteCacheTTL
+	chartMinuteCacheTTL = 20 * time.Second
+	defer func() { chartMinuteCacheTTL = previousTTL }()
+
+	for _, scenario := range []string{"cancel", "deadline"} {
+		t.Run(scenario, func(t *testing.T) {
+			app, sessions, now := webSessionFixture(t)
+			*now = time.Now().UTC()
+			if scenario == "deadline" {
+				// Keep the production 20 s wire but leave 3 s so the real timer fires.
+				*now = now.Add(-minuteLimit + 3*time.Second)
+			}
+			cookie := webLogin(t, app, "")
+			var logs bytes.Buffer
+			previous := log.Writer()
+			log.SetOutput(&logs)
+			defer log.SetOutput(previous)
+
+			entered := make(chan chartSeriesRequest, 1)
+			release := make(chan struct{})
+			var releaseOnce sync.Once
+			unblock := func() { releaseOnce.Do(func() { close(release) }) }
+			core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/history-cache/cancel" {
+					fmt.Fprint(w, `{"cancelled":true}`)
+					return
+				}
+				var in chartSeriesRequest
+				if r.URL.Path != "/api/history-cache" || json.NewDecoder(r.Body).Decode(&in) != nil ||
+					in.Control == nil || in.DisplayAcquisition == nil || in.DisplayAcquisition.Continuation != "" {
+					t.Error("unexpected Core acquisition request")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				entered <- in
+				select {
+				case <-r.Context().Done():
+				case <-release:
+				}
+			}))
+			defer core.Close()
+			defer unblock()
+			d := &Deps{WebSessions: sessions, RustEngine: core.URL}
+			RegisterMarketRedis(app.Group("/api/markets/realtime"), d)
+			defer func() {
+				minuteRegistry.Lock()
+				for _, a := range minuteRegistry.acquisitions {
+					if strings.HasPrefix(a.binding, "|"+core.URL+"|") {
+						a.expire()
+					}
+				}
+				minuteRegistry.Unlock()
+			}()
+
+			q := minuteInput{RequestID: minuteID()}
+			values := url.Values{"market": {"J"}, "period": {"1m"}, "acquisition": {"first_page_v1"},
+				"request_generation": {"7"}, "request_id": {q.RequestID}}
+			path := "/api/markets/realtime/minute-candles/005930?" + values.Encode()
+			type result struct {
+				status int
+				err    error
+			}
+			done := make(chan result, 1)
+			go func() {
+				resp, err := app.Test(webRequest("GET", path, "", cookie), -1)
+				if err != nil {
+					done <- result{err: err}
+					return
+				}
+				resp.Body.Close()
+				done <- result{status: resp.StatusCode}
+			}()
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("GET did not reach Core")
+			}
+			want := httpStatusClientClosedRequest
+			if scenario == "cancel" {
+				raw, _ := json.Marshal(q)
+				webDo(t, app, webRequest("POST", "/api/markets/realtime/minute-candles/cancel", string(raw), cookie), 200).Body.Close()
+			} else {
+				want = http.StatusBadGateway
+			}
+			select {
+			case got := <-done:
+				if got.err != nil || got.status != want {
+					t.Fatalf("GET status=%d want=%d err=%v", got.status, want, got.err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("GET did not finish")
+			}
+			logged := logs.String()
+			if scenario == "cancel" {
+				if strings.Contains(logged, "chart lookup failed") || strings.Contains(logged, "chart read failure") {
+					t.Fatalf("client cancel logged as a failure: %s", logged)
+				}
+			} else if !strings.Contains(logged, "chart lookup failed") || !strings.Contains(logged, "시세 조회 기한 만료") {
+				t.Fatalf("deadline failure not logged: %s", logged)
+			}
+		})
+	}
+
+	t.Run("rejected", func(t *testing.T) {
+		now := time.Now()
+		s := &WebSessions{now: func() time.Time { return now }}
+		session := &WebSession{}
+		q := minuteInput{RequestID: minuteID()}
+		o := &minuteAcquisitionRequest{scope: "/minutes?period=1m", RequestGeneration: 7}
+		page, status, err := acquisitionMinute(s, session, q, o)
+		if err != nil || status != 0 || page == nil {
+			t.Fatalf("first page admission failed: status=%d err=%v", status, err)
+		}
+		defer page.stop()
+		_, status, err = acquisitionMinute(s, session, q, &minuteAcquisitionRequest{scope: o.scope, RequestGeneration: 8})
+		if status != 400 || err == nil || err.Error() != "acquisition_rejected" {
+			t.Fatalf("generation mismatch: status=%d err=%v", status, err)
+		}
+	})
+
+	t.Run("expiredRows", func(t *testing.T) {
+		app := fiber.New()
+		app.Get("/", func(c *fiber.Ctx) error {
+			out := chartCacheResponse{Acquisition: &chartAcquisition{State: "expired"}, Bars: []chartCacheBar{p3cBar(60, 1, "Closed")}}
+			return minuteAcquisitionResponse(c, out, "acquisition_expired")
+		})
+		res, err := app.Test(httptest.NewRequest("GET", "/", nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body struct {
+			Candles     []minuteOutCandle `json:"candles"`
+			Acquisition chartAcquisition  `json:"chart_acquisition"`
+		}
+		err = json.NewDecoder(res.Body).Decode(&body)
+		res.Body.Close()
+		if err != nil || res.StatusCode != 410 || body.Acquisition.State != "expired" || len(body.Candles) != 1 {
+			t.Fatalf("expired rows contract changed: status=%d body=%+v err=%v", res.StatusCode, body, err)
+		}
+	})
+}
+
 // The two mock physical pages mirror W1's LS/KIS split. Core owns the
 // idempotent revision snapshot; this test exercises the real authenticated GW
 // ingress, response decoder, consumer detach and internal KIS send barrier.
@@ -540,7 +689,9 @@ func TestMinuteFirstPageSharedLifetimeAndReplay(t *testing.T) {
 			}
 			if lastCancel {
 				result := make(chan map[string]any, 1)
-				go func() { result <- read(path(q, token), 410) }()
+				// The in-flight continuation GET was reading when the tab cancelled:
+				// the general path's 499, not an acquisition expiry.
+				go func() { result <- read(path(q, token), httpStatusClientClosedRequest) }()
 				<-entered
 				raw, _ := json.Marshal(q)
 				res := webDo(t, app, webRequest("POST", "/api/markets/realtime/minute-candles/cancel", string(raw), cookie), 200)
