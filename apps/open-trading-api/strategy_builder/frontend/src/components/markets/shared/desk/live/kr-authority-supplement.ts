@@ -37,7 +37,11 @@ export function describeKrAuthoritySupplement(items: readonly KrSupplementItem[]
     if (!item || item.result.state !== "available") continue;
     const authority = item.result.authority;
     if (authority.state === "open") parts.push(describeServerMarketStatus(authority).label);
-    else if (authority.state === "closed") parts.push(`${exchange} 휴장`);
+    else if (authority.state === "closed") {
+      // A venue outside its trading window is "장 마감", not a calendar holiday.
+      const label = authority.reason === "calendar_closed" ? "휴장" : describeServerMarketStatus(authority).label;
+      parts.push(`${exchange} ${label}`);
+    }
   }
   return parts.length ? parts.join(" · ") : null;
 }

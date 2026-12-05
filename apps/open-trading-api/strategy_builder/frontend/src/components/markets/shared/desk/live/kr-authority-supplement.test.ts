@@ -89,6 +89,11 @@ test("only a confirmed venue is shown; unknown/unavailable individual verdicts a
   ]), null);
   const closed = available(authority("kr_closed", "KRX", 29_000));
   assert.equal(describeKrAuthoritySupplement([{ exchange: "KRX", result: closed }]), "KRX 휴장");
+  // A trading day outside the venue window is not a calendar holiday.
+  const outside = available(authority("kr_closed", "KRX", 29_000, { reason: "outside_session_window" }));
+  assert.equal(describeKrAuthoritySupplement([{ exchange: "KRX", result: outside }]), "KRX 장 마감");
+  const nxtOutside = available(authority("kr_closed", "NXT", 29_000, { reason: "outside_session_window" }));
+  assert.equal(describeKrAuthoritySupplement([{ exchange: "NXT", result: nxtOutside }]), "NXT 장 마감");
 });
 
 test("a confirmed UN makes zero individual requests", () => {
