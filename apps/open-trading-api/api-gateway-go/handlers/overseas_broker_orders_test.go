@@ -700,19 +700,22 @@ func TestOverseasOrdersEightDayBudget(t *testing.T) {
 
 func TestOverseasOrdersDeadlineStopsUpstream(t *testing.T) {
 	d, app, transport, _ := n6Harness(t)
+	// Inject a short request budget while the upstream stays slower than it.
+	const budget, fixtureDelay = 300 * time.Millisecond, 600 * time.Millisecond
+	d.OverseasRequestTimeout = budget
 	transport.reply = func(_ map[string]any) (map[string]any, map[string]string) {
-		time.Sleep(13 * time.Second)
+		time.Sleep(fixtureDelay)
 		return overseasDailyResponse("ls", []any{}), map[string]string{"tr_cont": "N"}
 	}
 	RegisterOverseasStockAccountGenerated(app.Group("/api/overseas-stock/account"), d)
 	start := time.Now()
 	status, body := overseasHistoryRequest(t, app, "ls", "ORD_STRT_DT=20261014&ORD_END_DT=20261021&OVRS_EXCG_CD=NASD")
 	elapsed := time.Since(start)
-	if status != 504 || elapsed >= 15*time.Second || transport.calls.Load() != 1 || body["output"] != nil ||
+	if status != 504 || elapsed >= fixtureDelay || transport.calls.Load() != 1 || body["output"] != nil ||
 		body["message"] != "주문 조회 시간 초과. 다시 조회해 주세요" {
 		t.Fatalf("deadline must cancel upstream without next date/retry: HTTP %d calls=%d elapsed=%s %v", status, transport.calls.Load(), elapsed, body)
 	}
-	t.Logf("slow upstream cancelled: calls=%d elapsed=%s caller_budget=15s", transport.calls.Load(), elapsed)
+	t.Logf("slow upstream cancelled: calls=%d elapsed=%s injected_budget=%s", transport.calls.Load(), elapsed, budget)
 }
 
 func TestOverseasOrdersLateResponseKeepsRequestScope(t *testing.T) {

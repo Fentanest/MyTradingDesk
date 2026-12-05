@@ -3,6 +3,7 @@ package handlers
 
 import (
 	"strings"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/koreainvestment/open-trading-api/api-gateway-go/auth"
@@ -77,6 +78,12 @@ type Deps struct {
 	// FillBus 가 nil 이면 MarketData 를 쓴다(테스트는 가짜를 넣는다).
 	FillStream *FillStreamControl
 	FillBus    FillBus
+	// OverseasRequestTimeout 은 해외 잔고·주문 읽기 한 요청의 상한이다.
+	// 0 이면 운영 기본값(12s). 시험만 더 짧은 값을 주입한다.
+	OverseasRequestTimeout time.Duration
+	// SSEHeartbeat 은 SSE 스트림 하트비트 주기의 시험 주입점이다.
+	// 0 이면 운영 기본값(sseHeartbeatInterval, 5s).
+	SSEHeartbeat time.Duration
 }
 
 // mode extracts the trading mode from query or defaults to production.

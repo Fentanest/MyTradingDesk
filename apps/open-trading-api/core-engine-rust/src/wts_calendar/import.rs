@@ -386,7 +386,10 @@ fn window(code: &str, start: &str, end: &str) -> BoundaryWindow {
         end: end.into(),
     }
 }
-fn normalized(row: &Row, projection: &ProjectionContract) -> Result<Vec<BoundaryWindow>> {
+fn normalized(
+    row: &Row,
+    projection: &ProjectionContract,
+) -> Result<(Vec<BoundaryWindow>, String)> {
     let mut windows = Vec::new();
     let closing = row
         .sessions
@@ -428,7 +431,51 @@ fn normalized(row: &Row, projection: &ProjectionContract) -> Result<Vec<Boundary
         }
         previous = end;
     }
-    Ok(windows)
+    // KRX 점심 휴장일은 같은 regular 코드의 창 2개로 온다. L7-D 와 같은 의미로
+    // 정규장 외곽 하나와 장중 휴장 구간으로 접는다. 원천 창 밖의 보정은 하지 않는다.
+    let mut regular_break = String::new();
+    if row.venue == "krx"
+        && windows
+            .iter()
+            .filter(|w| w.window_code == "regular")
+            .count()
+            > 1
+    {
+        // 새 세대 번들은 세션 배열만 쓴다. 메모와 2창이 함께 오면 그 날만 미확인.
+        if row
+            .notes
+            .iter()
+            .any(|note| note.starts_with(&projection.krx_regular_break_note_prefix))
+        {
+            bail!("mcal regular_break with split sessions")
+        }
+        let regular: Vec<BoundaryWindow> = windows
+            .iter()
+            .filter(|w| w.window_code == "regular")
+            .cloned()
+            .collect();
+        if regular.len() != 2 {
+            bail!("mcal split regular count")
+        }
+        let (first, second) = (&regular[0], &regular[1]);
+        if first.end >= second.start {
+            bail!("mcal split regular overlap")
+        }
+        windows.retain(|w| w.window_code != "regular");
+        windows.push(window("regular", &first.start, &second.end));
+        windows.sort_by(|a, b| a.start.cmp(&b.start));
+        let mut envelope_end = -1;
+        for w in &windows {
+            let start = calendar_contract::clock_seconds(&w.start)?;
+            let end = calendar_contract::clock_seconds(&w.end)?;
+            if start >= end || start < envelope_end {
+                bail!("mcal split regular envelope")
+            }
+            envelope_end = end;
+        }
+        regular_break = format!("{}/{}", first.end, second.start);
+    }
+    Ok((windows, regular_break))
 }
 fn required(venue: &str, date: &str) -> Result<Vec<BoundaryWindow>> {
     let contract: Value = serde_json::from_slice(&fs::read(
@@ -536,7 +583,7 @@ fn verify(
     let mut refs = Vec::new();
     let mut hashes = Vec::new();
     let mut grades = BTreeMap::new();
-    let mut regular_break = "";
+    let mut regular_break = String::new();
     let mut view = None;
     let mut windows = Vec::new();
     let mut status = "closed";
@@ -566,9 +613,13 @@ fn verify(
             }
             status = "closed"
         } else if r.status == "open" && e.market == "kr" {
-            windows = normalized(r, &b.projection)?;
+            let (normalized_windows, split_break) = normalized(r, &b.projection)?;
+            windows = normalized_windows;
             if windows.is_empty() {
                 bail!("mcal empty sessions")
+            }
+            if !split_break.is_empty() {
+                regular_break = split_break;
             }
             if venue == "krx" {
                 for value in notes.iter().filter_map(|note| {
@@ -586,7 +637,7 @@ fn verify(
                     {
                         bail!("invalid regular_break");
                     }
-                    regular_break = value;
+                    regular_break = value.to_string();
                 }
             }
             status = if regular_break.is_empty() && windows == required(venue, &e.date)? {
@@ -708,10 +759,47 @@ mod tests {
                 "sessions": [{"code": code, "start": "18:00:00", "end": "20:00:00", "tz": "Asia/Seoul"}],
             }))
             .unwrap();
-            assert!(normalized(&row, &projection).unwrap().is_empty(), "{venue}");
+            assert!(
+                normalized(&row, &projection).unwrap().0.is_empty(),
+                "{venue}"
+            );
             row.sessions[0].end = "18:00:00".into();
             assert!(normalized(&row, &projection).is_err(), "{venue}");
         }
+    }
+
+    #[test]
+    fn krx_split_regular_sessions_collapse_to_break() {
+        let projection = test_projection_contract();
+        let split = |sessions: serde_json::Value, notes: serde_json::Value| -> Row {
+            serde_json::from_value(serde_json::json!({
+                "date": "19860106", "venue": "krx", "status": "open",
+                "sessions": sessions, "notes": notes,
+            }))
+            .unwrap()
+        };
+        let two = serde_json::json!([
+            {"code":"regular","start":"10:00:00","end":"12:00:00","tz":"Asia/Seoul"},
+            {"code":"regular","start":"13:30:00","end":"15:30:00","tz":"Asia/Seoul"}
+        ]);
+        let (windows, regular_break) = normalized(&split(two.clone(), serde_json::json!([])), &projection).unwrap();
+        assert_eq!(regular_break, "12:00:00/13:30:00");
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].window_code, "regular");
+        assert_eq!(windows[0].start, "10:00:00");
+        assert_eq!(windows[0].end, "15:30:00");
+        // 세대 혼용: 메모와 2창이 함께 오면 그 날만 미확인.
+        assert!(normalized(
+            &split(two, serde_json::json!(["regular_break=12:00:00/13:30:00"])),
+            &projection
+        )
+        .is_err());
+        let three = serde_json::json!([
+            {"code":"regular","start":"10:00:00","end":"11:00:00","tz":"Asia/Seoul"},
+            {"code":"regular","start":"12:00:00","end":"13:00:00","tz":"Asia/Seoul"},
+            {"code":"regular","start":"14:00:00","end":"15:30:00","tz":"Asia/Seoul"}
+        ]);
+        assert!(normalized(&split(three, serde_json::json!([])), &projection).is_err());
     }
 
     const US_OVERNIGHT: &str =

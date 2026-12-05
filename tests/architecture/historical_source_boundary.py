@@ -380,6 +380,9 @@ PRUNED_DIRECTORY_NAMES = {
     ".next": "generated",
     ".pytest_cache": "generated",
     ".sol-logs": "generated",
+    # validate-all 이 남기는 칸별 검사 로그. 제품 소스가 아닌 생성물이며, 이 스캐너는
+    # 확장자를 가리지 않고 읽으므로 여기서 prune 하지 않으면 로그 문구를 오탐한다.
+    ".validation-evidence": "generated",
     ".venv-tests": "vendor",
     "__pycache__": "generated",
     "node_modules": "vendor",

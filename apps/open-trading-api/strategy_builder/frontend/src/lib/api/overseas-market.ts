@@ -460,7 +460,7 @@ export function normalizeLsOverseasQuote(
 
 export async function getOverseasRealtimePrices(
   symbols: string[],
-  options?: ApiRequestOptions & { throwOnError?: boolean },
+  options?: ApiRequestOptions & { throwOnError?: boolean; session?: string },
 ): Promise<Record<string, OverseasQuote>> {
   const codes = [
     ...new Set(symbols.map(normalizeOverseasSymbol).filter(Boolean)),
@@ -469,7 +469,7 @@ export async function getOverseasRealtimePrices(
     return {};
   }
   try {
-    const response = await getLsRealtimePrices(codes, undefined, options);
+    const response = await getLsRealtimePrices(codes, "us", options);
     return (response.quotes ?? []).reduce<Record<string, OverseasQuote>>(
       (accumulator, item) => {
         const quote = normalizeLsOverseasQuote(item);
@@ -2044,13 +2044,13 @@ export async function getOverseasOrderbookSnapshot(
   symbol: string,
   mode?: string,
   exchange = "NAS",
-  options?: ApiRequestOptions,
+  options?: ApiRequestOptions & { session?: string },
 ): Promise<OverseasOrderbookSnapshot | null> {
   void mode;
   void exchange;
   const normalizedSymbol = normalizeOverseasSymbol(symbol);
   try {
-    const response = await getLsRealtimeOrderbook([normalizedSymbol], undefined, options);
+    const response = await getLsRealtimeOrderbook([normalizedSymbol], "us", options);
     const snapshot = (response.orderbooks ?? []).find(
       (item) =>
         normalizeOverseasSymbol(item.stock_code ?? "") === normalizedSymbol,

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,24 @@ import (
 )
 
 const krIndexStreamPath = "/api/markets/realtime/index-stream"
+
+// krIndexRedisDB 는 이 시험만 쓰는 데이터베이스다. gateway 스위트는
+// REDIS_TEST_URL 의 DB 15 를 패키지들이 동시에 공유한다 — marketdata 의
+// N14-E0 측정은 실행 내내 200개 캔들 키 + md:feed:status 를 들고 있고,
+// DB 14 는 opt-in N14-R13 gate 몫이다. 아래 "빈 DB" 전제는 실제로 비어 있는
+// DB 에서만 성립하므로 전제를 약화하지 않고 DB 를 분리한다.
+const krIndexRedisDB = 13
+
+// krIndexTestRedisURL 은 공유 시험 서버에서 이 시험 전용 DB 를 가리키는 URL 이다.
+func krIndexTestRedisURL(t *testing.T) string {
+	t.Helper()
+	parsed, err := url.Parse(f2RedisURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed.Path = "/" + strconv.Itoa(krIndexRedisDB)
+	return parsed.String()
+}
 
 func TestKRIndexStreamRequestValidation(t *testing.T) {
 	app := fiber.New()
@@ -40,8 +60,11 @@ func TestKRIndexStreamRequestValidation(t *testing.T) {
 }
 
 func TestKRIndexStreamRedis(t *testing.T) {
-	url := f2RedisURL(t)
+	url := krIndexTestRedisURL(t)
 	options := mustRedisOptions(t, url)
+	if options.DB != krIndexRedisDB {
+		t.Fatalf("KR index test must use its own database %d: got %d", krIndexRedisDB, options.DB)
+	}
 	if strings.HasSuffix(options.Addr, ":6416") {
 		t.Fatal("test requires a dynamically allocated Redis port")
 	}
@@ -60,7 +83,7 @@ func TestKRIndexStreamRedis(t *testing.T) {
 	open := func(t *testing.T, query string) *bufio.Reader {
 		t.Helper()
 		app, _, clock, cookie := webStreamFixture(t)
-		RegisterMarketRedis(app.Group("/api/markets/realtime"), &Deps{MarketData: md})
+		RegisterMarketRedis(app.Group("/api/markets/realtime"), &Deps{MarketData: md, SSEHeartbeat: 100 * time.Millisecond})
 		base := webStreamServer(t, app)
 		req, err := http.NewRequest(http.MethodGet, base+krIndexStreamPath+query, nil)
 		if err != nil {
@@ -88,15 +111,20 @@ func TestKRIndexStreamRedis(t *testing.T) {
 	readIndex := func(t *testing.T, reader *bufio.Reader) marketdata.KRIndexTick {
 		t.Helper()
 		const prefix = "event: index\ndata: "
-		frame := readWebSSEFrame(t, reader)
-		var tick marketdata.KRIndexTick
-		if !strings.HasPrefix(frame, prefix) {
-			t.Fatalf("expected index event, got %q", frame)
+		for {
+			frame := readWebSSEFrame(t, reader)
+			if strings.HasPrefix(frame, "event: hb\n") {
+				continue // the short test heartbeat is not an index payload
+			}
+			var tick marketdata.KRIndexTick
+			if !strings.HasPrefix(frame, prefix) {
+				t.Fatalf("expected index event, got %q", frame)
+			}
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(frame, prefix)), &tick); err != nil {
+				t.Fatal(err)
+			}
+			return tick
 		}
-		if err := json.Unmarshal([]byte(strings.TrimPrefix(frame, prefix)), &tick); err != nil {
-			t.Fatal(err)
-		}
-		return tick
 	}
 	t.Run("empty Redis sends heartbeat only", func(t *testing.T) {
 		if frame := readWebSSEFrame(t, open(t, "")); !strings.HasPrefix(frame, "event: hb\ndata: ") {

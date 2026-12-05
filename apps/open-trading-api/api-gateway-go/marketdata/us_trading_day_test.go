@@ -16,6 +16,7 @@ func etAt(y int, m time.Month, d, h, min int) time.Time {
 	return time.Date(y, m, d, h, min, 0, 0, ussession.Location())
 }
 
+
 // 미장 스냅샷의 date 는 **ET 달력일**(LS GSC 의 ovsdate)이다. 이걸 KST 달력일과
 // 비교하면 하루 대부분 어긋나 미장 시세가 통째로 죽는다.
 func TestFromTradingDayUsesETForUSSnapshots(t *testing.T) {

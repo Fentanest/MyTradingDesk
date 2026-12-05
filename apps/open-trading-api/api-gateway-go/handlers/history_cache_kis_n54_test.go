@@ -114,7 +114,7 @@ func TestN54ServeChartSeriesCancelDoesNotLogQueryFailed(t *testing.T) {
 			if failure != tc.failure {
 				t.Errorf("got failure %q, want %q", failure, tc.failure)
 			}
-			for _, marker := range []string{"chart read failure", "empty_kind=query_failed"} {
+			for _, marker := range []string{"chart read failure", "symbol=000660", "empty_kind=query_failed"} {
 				if strings.Contains(logs.String(), marker) != (tc.status != 0) {
 					t.Errorf("unexpected presence of %q in log %q", marker, logs.String())
 				}

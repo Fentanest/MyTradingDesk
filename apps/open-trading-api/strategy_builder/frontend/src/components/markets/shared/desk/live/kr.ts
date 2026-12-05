@@ -1374,6 +1374,7 @@ export function toKrQuoteFrame(frame: LsTickFrame): DeskLiveQuoteFrame | null {
 const openKrQuoteStream = createDeskQuoteStream({
   ...krQuoteInput,
   marketOf: ctx => ctx.session as SessionQuoteMarket,
+  expectedAxisOf: ctx => KR_RULES.expectedAxis(ctx.session),
 });
 
 

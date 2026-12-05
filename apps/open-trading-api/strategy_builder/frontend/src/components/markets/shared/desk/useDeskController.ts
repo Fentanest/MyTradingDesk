@@ -57,13 +57,13 @@ import { ladderSpread } from "./live/orderbook";
 import { deskLiveAdapterFor } from "./live/registry";
 import { KrAuthoritySupplement, shouldQueryKrSupplement } from "./live/kr-authority-supplement";
 
-export function chooseDeskDisplayedQuote(...[live, item, market, axis, pollMs, chart, now]: Parameters<typeof chooseDisplayedQuote>) {
-  if (!axis || market === "us") return chooseDisplayedQuote(live, item, market, axis, pollMs, chart, now);
+export function chooseDeskDisplayedQuote(...[live, item, market, axis, pollMs, chart, now, authority]: Parameters<typeof chooseDisplayedQuote>) {
+  if (!axis || market === "us") return chooseDisplayedQuote(live, item, market, axis, pollMs, chart, now, authority);
   const polled = polledQuoteObservation(item, market);
   return chooseDisplayedQuote(
     live && quoteMatchesVenue(axis, live) ? live : null,
     polled && quoteMatchesVenue(axis, polled) ? item : undefined,
-    market, axis, pollMs, chart && quoteMatchesVenue(axis, chart) ? chart : null, now,
+    market, axis, pollMs, chart && quoteMatchesVenue(axis, chart) ? chart : null, now, authority,
   );
 }
 
@@ -306,7 +306,7 @@ export function useDeskController(
     tab,
     entryVisible,
     minuteIntentAt: minuteIntent.current,
-    usAuthority: market === "us" ? authority : undefined,
+    usAuthority: authority,
   });
 
   const slot = useCallback(
@@ -335,9 +335,9 @@ export function useDeskController(
   const displayQuotes=useMemo(()=>{
     const axis=rules.quoteAxisContext(session,authority).axis;
     return Object.fromEntries((polledWatchlist??[]).filter(item => !item.symbolUnconfirmed).map(item=>{
-      const base=chooseDeskDisplayedQuote(live.displayByCode?.[item.code]??live.byCode[item.code],item,presentation.id,axis,adapter.intervals.candles??0,live.byCode[item.code]);
+      const base=chooseDeskDisplayedQuote(live.displayByCode?.[item.code]??live.byCode[item.code],item,presentation.id,axis,adapter.intervals.candles??0,live.byCode[item.code],undefined,authority);
       const chart=item.code===selected?chartQuoteObservation(overlay,timeframe,item.code,axis,base,presentation.id):null;
-      return [item.code,chooseDeskDisplayedQuote(base,undefined,presentation.id,axis,adapter.intervals.candles??0,chart)];
+      return [item.code,chooseDeskDisplayedQuote(base,undefined,presentation.id,axis,adapter.intervals.candles??0,chart,undefined,authority)];
     }));
   },[polledWatchlist,live.byCode,live.displayByCode,overlay.candles,overlay.officialCandles,overlay.candleAuthority,overlay.candleAxis,timeframe,selected,rules,session,authority,presentation.id,adapter.intervals.candles]);
   const listedSelectionUnconfirmed = polledWatchlist?.some(item => item.code === selected && item.symbolUnconfirmed);

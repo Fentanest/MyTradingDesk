@@ -1,8 +1,9 @@
 package marketdata_test
 
 // N14-E0 is an offline, deterministic capacity harness. The pure case has no
-// Redis dependency; the transport case requires an explicitly isolated
-// REDIS_TEST_URL and exercises Fiber handler -> bounded Redis pipeline.
+// Redis dependency; the transport case requires the package's isolated
+// REDIS_TEST_URL database (DB 12, see IsolatedTestRedisURL) and exercises
+// Fiber handler -> bounded Redis pipeline.
 
 import (
 	"bytes"
@@ -10,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http/httptest"
 	"os"
 	"runtime"
@@ -35,27 +35,6 @@ const (
 	n14E0Iterations = 20
 	n14E0Universe   = 200
 )
-
-func n14E0IsolatedRedisURL(t *testing.T) string {
-	t.Helper()
-	redisURL := os.Getenv("REDIS_TEST_URL")
-	if redisURL == "" {
-		t.Skip("REDIS_TEST_URL is required for isolated E0 measurement")
-	}
-	options, err := redis.ParseURL(redisURL)
-	if err != nil {
-		t.Fatalf("REDIS_TEST_URL is invalid: %v", err)
-	}
-	host, _, err := net.SplitHostPort(options.Addr)
-	if err != nil {
-		t.Fatalf("REDIS_TEST_URL address is invalid: %v", err)
-	}
-	ip := net.ParseIP(host)
-	if options.DB != 15 || (host != "localhost" && (ip == nil || !ip.IsLoopback())) {
-		t.Skipf("isolated E0 requires REDIS_TEST_URL on loopback DB 15; got addr=%s db=%d", options.Addr, options.DB)
-	}
-	return redisURL
-}
 
 type n14E0Point struct {
 	Batch        int            `json:"batch"`
@@ -229,8 +208,11 @@ func TestN14E0PureTransformMeasure(t *testing.T) {
 }
 
 func TestN14E0TransportMeasure(t *testing.T) {
-	redisURL := n14E0IsolatedRedisURL(t)
+	redisURL := marketdata.IsolatedTestRedisURL(t)
 	options, _ := redis.ParseURL(redisURL)
+	if options.DB != marketdata.MarketdataTestRedisDB {
+		t.Fatalf("E0 measurement must use DB %d; got %d", marketdata.MarketdataTestRedisDB, options.DB)
+	}
 	rdb := redis.NewClient(options)
 	t.Cleanup(func() { _ = rdb.Close() })
 	ctx := context.Background()
@@ -399,8 +381,11 @@ func TestN14E0TransportMeasure(t *testing.T) {
 }
 
 func TestN14E0MaxCombinationMeasure(t *testing.T) {
-	redisURL := n14E0IsolatedRedisURL(t)
+	redisURL := marketdata.IsolatedTestRedisURL(t)
 	options, _ := redis.ParseURL(redisURL)
+	if options.DB != marketdata.MarketdataTestRedisDB {
+		t.Fatalf("E0 measurement must use DB %d; got %d", marketdata.MarketdataTestRedisDB, options.DB)
+	}
 	rdb := redis.NewClient(options)
 	t.Cleanup(func() { _ = rdb.Close() })
 	ctx := context.Background()

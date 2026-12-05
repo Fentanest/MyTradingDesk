@@ -12,6 +12,7 @@ package handlers
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -249,8 +250,77 @@ func mcalScopeState(b mcalBundle, f mcalFreshness, venue string, year int, date 
 	return state
 }
 
+// KRX 점심 휴장일은 생산자가 같은 regular 코드의 창 2개(휴장 전·후)로 낸다.
+// L7-D 표현과 같은 의미로 「정규장 외곽 + 장중 휴장 구간」으로 접는다. 원천에 있는
+// 창만 쓰고 그 밖의 병합·삭제·시각 보정은 하지 않는다.
+func mcalRegularWindows(windows []boundaryWindow) []boundaryWindow {
+	out := []boundaryWindow{}
+	for _, w := range windows {
+		if w.WindowCode == "regular" {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func mcalCollapseSplitRegular(windows []boundaryWindow) ([]boundaryWindow, string, error) {
+	regular := mcalRegularWindows(windows)
+	if len(regular) != 2 {
+		return nil, "", fmt.Errorf("regular_windows_%d", len(regular))
+	}
+	first, second := regular[0], regular[1]
+	if first.End >= second.Start {
+		return nil, "", fmt.Errorf("regular_windows_overlap")
+	}
+	collapsed := []boundaryWindow{}
+	for _, w := range windows {
+		if w.WindowCode != "regular" {
+			collapsed = append(collapsed, w)
+		}
+	}
+	collapsed = append(collapsed, boundaryWindow{"regular", first.Start, second.End})
+	sort.SliceStable(collapsed, func(i, j int) bool { return collapsed[i].Start < collapsed[j].Start })
+	previous := -1
+	for _, w := range collapsed {
+		start, e1 := boundaryClock(w.Start)
+		end, e2 := boundaryClock(w.End)
+		if e1 != nil || e2 != nil || start >= end || start < previous {
+			return nil, "", fmt.Errorf("regular_windows_envelope")
+		}
+		previous = end
+	}
+	return collapsed, first.End + "/" + second.Start, nil
+}
+
+// 행 하나의 변환·검증 실패는 그 (시장, 거래소, 날짜)만 미확인으로 격리한다.
+func mcalFinishIsolated(c slotContract, o mcalOut, market, venue, date string, b mcalBundle, rows []mcalRow) (mcalOut, bool, error) {
+	if err := mcalFinish(c, &o, market, venue, date, b, rows); err == nil {
+		return o, false, nil
+	} else {
+		o = mcalOut{Reason: "convert_error: " + err.Error()}
+	}
+	if err := mcalFinish(c, &o, market, venue, date, b, rows); err != nil {
+		return o, true, err
+	}
+	return o, true, nil
+}
+
+// 재생·그림자 호출은 조용히, 발행 경로만 격리 경고를 남긴다.
 func mcalConvert(c slotContract, d mcalDeclaration, b mcalBundle, f mcalFreshness, now time.Time) (map[[3]string]mcalOut, error) {
+	return mcalConvertRows(c, d, b, f, now, false)
+}
+
+func mcalConvertPublish(c slotContract, d mcalDeclaration, b mcalBundle, f mcalFreshness, now time.Time) (map[[3]string]mcalOut, error) {
+	return mcalConvertRows(c, d, b, f, now, true)
+}
+
+func mcalConvertRows(c slotContract, d mcalDeclaration, b mcalBundle, f mcalFreshness, now time.Time, logIsolation bool) (map[[3]string]mcalOut, error) {
 	out := map[[3]string]mcalOut{}
+	type isolatedYear struct {
+		count int
+		first string
+	}
+	isolated := map[string]*isolatedYear{}
 	for year, rows := range b.Years {
 		index := map[[2]string]mcalRow{}
 		for _, r := range rows {
@@ -277,16 +347,49 @@ func mcalConvert(c slotContract, d mcalDeclaration, b mcalBundle, f mcalFreshnes
 				if ok {
 					rowsUsed = append(rowsUsed, r)
 				}
-				if err := mcalFinish(c, &o, "kr", venue, date, b, rowsUsed); err != nil {
-					return nil, err
+				converted, failed, err := mcalFinishIsolated(c, o, "kr", venue, date, b, rowsUsed)
+				if err != nil {
+					if logIsolation {
+						log.Printf("WTS calendar import dropped kr/%s/%s: %v", venue, date, err)
+					}
+					continue
 				}
-				out[[3]string{"kr", venue, date}] = o
+				if failed {
+					key := venue + "/" + date[:4]
+					if isolated[key] == nil {
+						isolated[key] = &isolatedYear{first: converted.Reason}
+					}
+					isolated[key].count++
+				}
+				out[[3]string{"kr", venue, date}] = converted
 			}
 			o, used := mcalConvertUS(d.Projection, index, scope, date)
-			if err := mcalFinish(c, &o, "us", "regular", date, b, used); err != nil {
-				return nil, err
+			converted, failed, err := mcalFinishIsolated(c, o, "us", "regular", date, b, used)
+			if err != nil {
+				if logIsolation {
+					log.Printf("WTS calendar import dropped us/regular/%s: %v", date, err)
+				}
+				continue
 			}
-			out[[3]string{"us", "regular", date}] = o
+			if failed {
+				key := "regular/" + date[:4]
+				if isolated[key] == nil {
+					isolated[key] = &isolatedYear{first: converted.Reason}
+				}
+				isolated[key].count++
+			}
+			out[[3]string{"us", "regular", date}] = converted
+		}
+	}
+	if logIsolation {
+		keys := make([]string, 0, len(isolated))
+		for key := range isolated {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			entry := isolated[key]
+			log.Printf("WTS calendar import isolated %d row(s) for %s (first: %s)", entry.count, key, entry.first)
 		}
 	}
 	return out, nil
@@ -327,6 +430,22 @@ func mcalConvertKR(d mcalDeclaration, venue string, r mcalRow) mcalOut {
 			return o
 		}
 		if venue == "krx" {
+			// 새 세대 번들은 정규장 2창으로 점심 휴장을 표현한다. 메모와 2창이
+			// 동시에 오면 어느 쪽이 정본인지 알 수 없으므로 그 날만 미확인.
+			if mcalHasRegularBreak(r.Notes, d.Projection.BreakPrefix) {
+				if len(mcalRegularWindows(windows)) > 1 {
+					o.Reason = "regular_break_with_split_sessions"
+					return o
+				}
+			} else if len(mcalRegularWindows(windows)) > 1 {
+				collapsed, value, err := mcalCollapseSplitRegular(windows)
+				if err != nil {
+					o.Reason = "session_split_unusable: " + err.Error()
+					return o
+				}
+				windows, o.RegularBreak = collapsed, value
+			}
+			// 옛 세대 번들의 regular_break 메모(단일 정규장 창) 호환.
 			for _, note := range r.Notes {
 				value, ok := strings.CutPrefix(note, d.Projection.BreakPrefix)
 				if !ok {

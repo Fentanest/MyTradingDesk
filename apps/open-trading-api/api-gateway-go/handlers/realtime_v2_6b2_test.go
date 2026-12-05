@@ -381,7 +381,19 @@ func TestRT3GatewaySSETradeOrderAndOverflow(t *testing.T) {
 }
 
 func TestRT3GatewayRollbackMarker(t *testing.T) {
-	rdb, _, app := rt3Fixture(t)
+	rdb, d, app := rt3Fixture(t)
+	// The rollback closes the open stream on the next heartbeat; shorten the
+	// injected period (production stays 5s) and ignore hb frames while reading.
+	d.SSEHeartbeat = 100 * time.Millisecond
+	next := func(sse *rt3SSE) (string, map[string]any, error) {
+		for {
+			event, doc, err := sse.next()
+			if err == nil && event == "hb" {
+				continue
+			}
+			return event, doc, err
+		}
+	}
 	ctx := context.Background()
 	key, _ := rt3Coord("unified").LastKey()
 	topic, _ := rt3Coord("unified").TickChannel()
@@ -394,10 +406,10 @@ func TestRT3GatewayRollbackMarker(t *testing.T) {
 	}
 	base := rt3Server(t, app)
 	open := rt3Open(t, base+"/stream?codes=005930")
-	if event, _, _ := open.next(); event != "axis" {
+	if event, _, _ := next(open); event != "axis" {
 		t.Fatalf("stream preparation event %s", event)
 	}
-	if event, doc, _ := open.next(); event != "snapshot" || doc["quote"].(map[string]any)["price"] != 400.0 {
+	if event, doc, _ := next(open); event != "snapshot" || doc["quote"].(map[string]any)["price"] != 400.0 {
 		t.Fatalf("expected v2 before rollback: %s %v", event, doc)
 	}
 	// This is the old SetStatus surface: HSET advances the observation
@@ -411,14 +423,14 @@ func TestRT3GatewayRollbackMarker(t *testing.T) {
 	if p := rt3First(t, rt3Map(t, app, "/prices?codes=005930&market=NX"), "quotes")["present"]; p != false {
 		t.Fatalf("legacy bus served an explicit other axis: %v", p)
 	}
-	if event, doc, err := open.next(); doc != nil || err != nil {
+	if event, doc, err := next(open); doc != nil || err != nil {
 		t.Fatalf("open v2 stream did not close on heartbeat: %q %v %v", event, doc, err)
 	}
 	reconnected := rt3Open(t, base+"/stream?codes=005930")
-	if event, _, _ := reconnected.next(); event != "axis" {
+	if event, _, _ := next(reconnected); event != "axis" {
 		t.Fatalf("reconnect event %s", event)
 	}
-	if event, doc, _ := reconnected.next(); event != "snapshot" || doc["quote"].(map[string]any)["price"] != 300.0 {
+	if event, doc, _ := next(reconnected); event != "snapshot" || doc["quote"].(map[string]any)["price"] != 300.0 {
 		t.Fatalf("legacy snapshot after reconnect: %s %v", event, doc)
 	}
 	pipe = rdb.TxPipeline()
@@ -427,7 +439,7 @@ func TestRT3GatewayRollbackMarker(t *testing.T) {
 	if _, err := pipe.Exec(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if event, doc, err := reconnected.next(); err != nil || event != "" || doc["price"] != 301.0 {
+	if event, doc, err := next(reconnected); err != nil || event != "" || doc["price"] != 301.0 {
 		t.Fatalf("rollback SSE used retained channel: %s %v %v", event, doc, err)
 	}
 	if err := rdb.HSet(ctx, "md:feed:status", "observed_at_unix_ms", rt3Now.UnixMilli()).Err(); err != nil {

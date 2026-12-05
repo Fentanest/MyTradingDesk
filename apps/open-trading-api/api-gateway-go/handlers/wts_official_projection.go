@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -37,9 +38,66 @@ func wtsOfficialRow(c *officialCalendar, venue, date string, now time.Time) wtsD
 	}
 	return wtsDay{status, e}
 }
+
+// A published generation is immutable until its file is replaced. Replaying it
+// re-reads every reviewed raw source, re-runs the semantic parsers and rebuilds
+// every row, so the result is reused across readers instead of per call. A
+// cached result is returned only while every file the replay observed still has
+// the same identity; a new generation (or any changed raw input, contract or
+// fixture) falls through to a full replay. That keeps stale calendar data from
+// being served after an input changes.
+const officialReplayCacheLimit = 4
+
+var officialReplays = struct {
+	mu    sync.Mutex
+	keys  []string
+	items map[string]*officialCalendar
+}{items: map[string]*officialCalendar{}}
+
+func officialReplayKey(kind, root, dir, generation string) string {
+	return kind + "\x00" + root + "\x00" + dir + "\x00" + generation
+}
+
+func officialReplayCached(key string) *officialCalendar {
+	officialReplays.mu.Lock()
+	defer officialReplays.mu.Unlock()
+	c := officialReplays.items[key]
+	if c == nil {
+		return nil
+	}
+	for path, previous := range c.files {
+		current, err := os.Stat(path)
+		if previous == nil {
+			if !os.IsNotExist(err) {
+				return nil
+			}
+		} else if !sameWTSFile(previous, current) {
+			return nil
+		}
+	}
+	return c
+}
+
+func officialReplayStore(key string, c *officialCalendar) {
+	officialReplays.mu.Lock()
+	defer officialReplays.mu.Unlock()
+	if _, ok := officialReplays.items[key]; !ok {
+		officialReplays.keys = append(officialReplays.keys, key)
+	}
+	officialReplays.items[key] = c
+	for len(officialReplays.keys) > officialReplayCacheLimit {
+		delete(officialReplays.items, officialReplays.keys[0])
+		officialReplays.keys = officialReplays.keys[1:]
+	}
+}
+
 func wtsReadOfficialGeneration(root, h string) (*officialCalendar, error) {
 	if !validCalendarHash(h) {
 		return nil, fmt.Errorf("official generation hash")
+	}
+	key := officialReplayKey("generation", root, slotContractDir(), h)
+	if c := officialReplayCached(key); c != nil {
+		return c, nil
 	}
 	path := filepath.Join(root, "shared/wts-official/generations", h+".json")
 	before, err := os.Stat(path)
@@ -63,6 +121,7 @@ func wtsReadOfficialGeneration(root, h string) (*officialCalendar, error) {
 		return nil, fmt.Errorf("official generation changed")
 	}
 	c.files[path] = after
+	officialReplayStore(key, c)
 	return c, nil
 }
 func (s *WTSCalendar) applyOfficial(d *wtsCalendarDocument, now time.Time) error {

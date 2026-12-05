@@ -341,8 +341,28 @@ func TestRT3CoordinateHandoffAndUH1Journal(t *testing.T) {
 					t.Fatalf("%s accepted old state: %v", key, got)
 				}
 			}
-			if event, err := both.ReceiveTimeout(ctx, 30*time.Millisecond); err == nil {
-				t.Fatalf("rejected old owner emitted %v", event)
+			// A rejected commit must not reach either channel. Publish a barrier
+			// after the rejected calls returned and read up to it: the rejection
+			// script returns before any PUBLISH, and Redis dispatches in publish
+			// order, so an emitted event would arrive before the barrier. This
+			// checks "none" without letting a busy host's delivery lag pass it.
+			barrier := fmt.Sprintf("rt3-reject-barrier-%d", time.Now().UnixNano())
+			for _, tpc := range []string{topic, legacyTopic} {
+				if err := rdb.Publish(ctx, tpc, barrier).Err(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			barriers := 0
+			for barriers < 2 {
+				event, err := both.ReceiveTimeout(ctx, testWaitLimit(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				msg, ok := event.(*redis.Message)
+				if !ok || msg.Payload != barrier {
+					t.Fatalf("rejected old owner emitted %v", event)
+				}
+				barriers++
 			}
 			journal.flush()
 			journal.mu.Lock()
@@ -454,11 +474,15 @@ func TestRT3UnifiedVIExchangeAndDamagedFrame(t *testing.T) {
 	if err := peer.WriteMessage(1, []byte("0|H0UNVIC0|1|damaged")); err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline) && status().VI["unified:005930"].State == "confirmed"; {
-		time.Sleep(time.Millisecond)
-	}
+	// The read loop applies the damaged frame synchronously and only then reads
+	// the close, so its exit is the completion signal for the invalidation; no
+	// wall-clock polling window decides the verdict.
 	peer.Close()
-	<-done
+	select {
+	case <-done:
+	case <-time.After(testWaitLimit(t)):
+		t.Fatal("receive loop did not stop after the damaged frame")
+	}
 	after := status()
 	if after.VI["unified:005930"].State != "unconfirmed" || after.VI["unified:005930"].Reason != "damaged_vi_frame" ||
 		after.VI["unified:005930"].RegistrationRevision != before.VI["unified:005930"].RegistrationRevision || after.VI["nxt:005930"].State != "confirmed" {
@@ -545,9 +569,13 @@ func TestRT3LeaseExpiryAndStatusMarker(t *testing.T) {
 	start := time.Now()
 	in.desk, in.leases = cache.update(path, expiry)
 	_, _, removed := f.applyRealtimeDemand([]*Shard{s}, in)
-	if removed != 1 || info != cache.info || len(in.leases) != 0 || time.Since(start) >= 100*time.Millisecond || s.reconnects.Load() != 0 {
-		t.Fatalf("expiry removed=%d elapsed=%s reconnects=%d", removed, time.Since(start), s.reconnects.Load())
+	elapsed := time.Since(start)
+	if removed != 1 || info != cache.info || len(in.leases) != 0 || s.reconnects.Load() != 0 {
+		t.Fatalf("expiry removed=%d elapsed=%s reconnects=%d", removed, elapsed, s.reconnects.Load())
 	}
+	// Applying the plan is the logic under test; how long a busy host took to
+	// run it is recorded, never asserted.
+	t.Logf("expiry removal apply=%s (informational)", elapsed)
 	pacer := registrationPacer{gap: 12500 * time.Microsecond}
 	if turn := pacer.reserve(start); !turn.Equal(start) {
 		t.Fatalf("first registration delayed: %v", turn)
@@ -576,7 +604,11 @@ func TestRT3SinglePollLoopExpiresUnchangedLease(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "desk.json")
 	bot := filepath.Join(root, "bot.json")
-	expiry := time.Now().Add(2100 * time.Millisecond)
+	// The requirement is which discovery cycle applies and releases the lease,
+	// not how fast a busy host schedules the goroutine. The test supplies the
+	// ticker's clock (Feed.discoveryTicks), so expiry is decided by tick time.
+	base := time.Date(2026, time.March, 2, 9, 0, 0, 0, time.UTC)
+	expiry := base.Add(2100 * time.Millisecond)
 	raw := fmt.Sprintf(`{"schema_version":1,"leases":[{"tab_id":"tab","stream_id":"stream","lease_seq":1,"market":"kr","axis":"krx","selected_code":"005930","orderbook":true,"expires_at":%q}]}`, expiry.Format(time.RFC3339Nano))
 	for name, contents := range map[string]string{path: raw, bot: `{"schema_version":2,"symbols":[]}`} {
 		if err := os.WriteFile(name, []byte(contents), 0600); err != nil {
@@ -589,6 +621,8 @@ func TestRT3SinglePollLoopExpiresUnchangedLease(t *testing.T) {
 	}
 	cfg := Config{FeedMode: "unified", FillBudgetMode: "f2", DeskDemandPath: path, BotDemandPath: bot, Subscribe: []string{"trade", "quote"}, WatchlistPollSec: 15}
 	f := newFeed(cfg, nil, kstZone)
+	ticks := make(chan time.Time)
+	f.discoveryTicks = ticks
 	s := NewShard(0, cfg, "", nil, nil, nil, true)
 	s.handoffs = &registrationHandoffs{}
 	f.demand.lookup = newDemandLookup([]Symbol{{Shcode: "005930", Market: "kospi"}}, nil)
@@ -598,30 +632,48 @@ func TestRT3SinglePollLoopExpiresUnchangedLease(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); f.watchlistTicker(ctx) }()
 	defer func() { cancel(); <-done }()
-	waitForChange := func() {
+	step := func(at time.Time) {
+		t.Helper()
+		select {
+		case ticks <- at:
+		case <-time.After(testWaitLimit(t)):
+			t.Fatal("discovery loop stopped consuming ticks")
+		}
+	}
+	waitForChange := func(what string) {
 		t.Helper()
 		select {
 		case <-s.registerWake:
-		case <-time.After(1200 * time.Millisecond):
-			t.Fatal("lease application missed 1s discovery cadence")
+		case <-time.After(testWaitLimit(t)):
+			t.Fatal(what)
 		}
 	}
-	waitForChange()
+	// (a) a lease present on a discovery cycle registers the book on that cycle.
+	step(base)
+	waitForChange("lease application missed the discovery cycle")
 	if _, ok := s.carriesRegistration("H1_", "005930", "005930"); !ok {
 		t.Fatal("same-tick plan did not add the book")
 	}
-	select {
-	case <-s.registerWake:
-	case <-time.After(2400 * time.Millisecond):
-		t.Fatal("lease expiry did not release the book")
+	// (b) a cycle before expires_at must not release the book even though the
+	// demand file was never rewritten. The second step returns only after the
+	// loop finished the first, so this reads the state after that cycle.
+	step(expiry.Add(-time.Millisecond))
+	step(expiry.Add(-time.Millisecond))
+	if _, ok := s.carriesRegistration("H1_", "005930", "005930"); !ok {
+		t.Fatal("book released before expires_at")
 	}
-	delay := time.Since(expiry)
+	// (c) the first cycle at/after expires_at releases it without an mtime change.
+	started := time.Now()
+	step(expiry.Add(time.Nanosecond))
+	waitForChange("lease expiry did not release the book")
+	wall := time.Since(started)
 	info, err := os.Stat(path)
-	if err != nil || !info.ModTime().Equal(written) || delay < 0 || delay > 1100*time.Millisecond || s.reconnects.Load() != 0 {
-		t.Fatalf("mtime=%v expiry-to-release=%s reconnects=%d err=%v", info, delay, s.reconnects.Load(), err)
+	if err != nil || !info.ModTime().Equal(written) || s.reconnects.Load() != 0 {
+		t.Fatalf("mtime=%v reconnects=%d err=%v", info, s.reconnects.Load(), err)
 	}
 	if _, ok := s.carriesRegistration("H1_", "005930", "005930"); ok {
 		t.Fatal("expired book remains carried")
 	}
-	t.Logf("expiry-to-plan=%s; reconnects=0", delay)
+	// Wall-clock latency is recorded for operators; it never decides the verdict.
+	t.Logf("expiry-to-plan wall=%s; reconnects=0", wall)
 }

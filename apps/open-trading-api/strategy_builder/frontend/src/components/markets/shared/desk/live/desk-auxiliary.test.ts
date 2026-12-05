@@ -44,9 +44,13 @@ test("both adapters share batching and disposal, retain market request axes", t 
     closes.push(close);
     const source = sources.at(-1)!;
     const url = new URL(source.url, "http://fixture");
-    assert.equal(url.searchParams.get("market"), session === "NX" ? "NX" : null);
+    assert.equal(url.searchParams.get("market"), session === "NX" ? "NX" : "us");
+    assert.equal(url.searchParams.get("session"), session === "NX" ? null : "regular");
     assert.equal(url.searchParams.get("codes"), code);
-    const send = () => source.onmessage?.({data: JSON.stringify({code, price: 1, feed_mode: "nxt"})});
+    const tick = session === "NX"
+      ? { code, price: 1, feed_mode: "nxt" }
+      : { code, price: 1, session_code: "regular", date: "20261201", trade_time: "101000", tz: "America/New_York" };
+    const send = () => source.onmessage?.({data: JSON.stringify(tick)});
     send(); t.mock.timers.tick(200); assert.equal(batches.length, 1);
     send(); close(); send(); t.mock.timers.tick(200); assert.equal(batches.length, 1);
     assert.equal(source.readyState, 2);

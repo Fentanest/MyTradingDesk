@@ -100,3 +100,51 @@ func TestParseSnapshotReadsDate(t *testing.T) {
 		t.Fatalf("Orderbook.Date = %q", ob.Date)
 	}
 }
+
+// 국장도 미장과 같은 관문 규약이다: 지난 세션 값은 현재/다가오는 세션 거래일의
+// 실시간 관문을 지나지 못한다. 지난 값은 last_known 경로(last_observation)로만
+// 날짜와 함께 표시된다.
+func TestFromTradingDayKRRejectsPreviousSession(t *testing.T) {
+	kr := func(date, clock string) Quote {
+		return Quote{Present: true, TZ: krZoneName, Date: date, TradeTime: clock}
+	}
+	cases := []struct {
+		name   string
+		quote  Quote
+		now    time.Time
+		accept bool
+	}{
+		{"friday rejected on saturday", kr("20260807", "153000"), kstAt(2026, 8, 8, 12, 0), false},
+		{"monday rejected on holiday tuesday", kr("20260810", "153000"), kstAt(2026, 8, 11, 12, 0), false},
+		{"previous session rejected after midnight", kr("20260810", "195900"), kstAt(2026, 8, 11, 0, 5), false},
+		{"same trading day regular", kr("20260811", "090000"), kstAt(2026, 8, 11, 12, 0), true},
+		{"same trading day after the close", kr("20260811", "195900"), kstAt(2026, 8, 11, 20, 30), true},
+		{"nxt after rejected after midnight", kr("20260811", "195900"), kstAt(2026, 8, 12, 0, 5), false},
+		{"pre-boundary clock belongs to the previous session day", kr("20260812", "075900"), kstAt(2026, 8, 12, 7, 59), false},
+		{"first boundary opens the session day", kr("20260812", "090000"), kstAt(2026, 8, 12, 8, 0), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.quote.FromTradingDay(tc.now); got != tc.accept {
+				t.Fatalf("FromTradingDay = %v want %v", got, tc.accept)
+			}
+		})
+	}
+}
+
+// C1: a KR snapshot with a malformed clock must not drop to recv_ts freshness.
+// Otherwise a previous-day value with a fresh reception time would pass the live
+// gate for up to 12 hours. The legacy date-only rule applies instead.
+func TestFromTradingDayKRMalformedClockDoesNotUseRecvTs(t *testing.T) {
+	now := kstAt(2026, 8, 11, 0, 5)
+	for _, clock := range []string{"1959000", "19590000", "19:59:0x", "abc"} {
+		previous := Quote{Present: true, TZ: krZoneName, Date: "20260810", TradeTime: clock, RecvTs: now.Add(-6 * time.Hour).UnixMilli()}
+		if previous.FromTradingDay(now) {
+			t.Fatalf("malformed clock %q with fresh recv_ts passed the previous day", clock)
+		}
+	}
+	sameDay := Quote{Present: true, TZ: krZoneName, Date: "20260811", TradeTime: "1959000", RecvTs: now.Add(-6 * time.Hour).UnixMilli()}
+	if !sameDay.FromTradingDay(now) {
+		t.Fatal("same-day date-only legacy rule should still pass")
+	}
+}

@@ -151,9 +151,14 @@ func wtsOfficialBootstrap(root string) (officialObject, error) {
 	}
 	p := filepath.Join(root, "shared/wts-official/official-calendar.json")
 	if _, e := os.Stat(p); e == nil {
-		c, e := readOfficialCalendar(root, slotContractDir(), os.ReadFile)
-		if e != nil {
-			return nil, e
+		key := officialReplayKey("bootstrap", root, slotContractDir(), "")
+		c := officialReplayCached(key)
+		if c == nil {
+			c, e = readOfficialCalendar(root, slotContractDir(), os.ReadFile)
+			if e != nil {
+				return nil, e
+			}
+			officialReplayStore(key, c)
 		}
 		// A newly installed producer replays the same approved raw/catalog before
 		// issuing its own generation. Collection timestamps are not advanced.

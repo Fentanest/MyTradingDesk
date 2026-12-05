@@ -261,12 +261,19 @@ func TestSWP2F4LSOverseasTimeBudget(t *testing.T) {
 		<-release
 		return map[string]any{"rsp_cd": "00000", "COSOQ00201OutBlock4": []any{}}, "N", ""
 	})
+	// The production budget is 12s and the original window was 11~14s. The
+	// injected budget keeps the same ratio: 11/12 .. 14/12 of the budget.
+	const budget = 3 * time.Second
+	d.OverseasRequestTimeout = budget
+	if got := (&Deps{}).overseasRequestBudget(); got != 12*time.Second {
+		t.Fatalf("production overseas budget=%s, want 12s", got)
+	}
 	// Release before sweepLSDeps closes its test server, including on assertion failure.
 	defer close(release)
 	started := time.Now()
 	_, err := (gatewayPortfolioSource{deps: d}).lsPortfolioOverseasPages(context.Background(), "20261020", func() { t.Error("timed out response observed") })
 	elapsed := time.Since(started)
-	if err == nil || calls.Load() != 1 || elapsed < 11*time.Second || elapsed > 14*time.Second {
+	if err == nil || calls.Load() != 1 || elapsed < budget*11/12 || elapsed > budget*14/12 {
 		t.Fatalf("budget err=%v calls=%d elapsed=%s", err, calls.Load(), elapsed)
 	}
 }
