@@ -43,7 +43,8 @@ func authorityFixtures(t *testing.T, market string) []struct {
 			cases = append(cases, c)
 		}
 	}
-	if len(cases) != 5 {
+	want := map[string]int{"us": 5, "kr": 8}[market]
+	if len(cases) != want {
 		t.Fatal(market, len(cases))
 	}
 	return cases
@@ -134,6 +135,10 @@ func TestN15SessionAuthorityActualRoutePassFailureAndNoCache(t *testing.T) {
 	}
 	for i := 0; i < 2; i++ {
 		body := get("NAS", 200)
+		expected := string(raw[:len(raw)-1]) + `,"server_remaining_ms":29000}`
+		if string(body) != expected {
+			t.Fatalf("byte order changed:\n got=%s\nwant=%s", body, expected)
+		}
 		var got, want map[string]any
 		if json.Unmarshal(body, &got) != nil || json.Unmarshal(raw, &want) != nil {
 			t.Fatal(string(body))
@@ -276,7 +281,7 @@ func TestSessionAuthorityKrAndCompatRoutesShareCoreResult(t *testing.T) {
 		path   string
 		active string
 	}{
-		{"kr-new", "kr", krRaw, "/api/markets/session-authority?market=kr&exchange=UN", "regular"},
+		{"kr-new", "kr", krRaw, "/api/markets/session-authority?market=kr&exchange=UN", "krx_nxt_regular"},
 		{"us-new", "us", usRaw, "/api/markets/session-authority?market=us&exchange=NAS", "regular"},
 		{"us-compat", "us", usRaw, "/api/markets/overseas/session-authority?exchange=NAS", "regular"},
 	} {
@@ -360,38 +365,104 @@ func TestSessionAuthorityKrVocabularyMatchesOrderProjection(t *testing.T) {
 			VenuePhaseWindows map[string][]struct {
 				Phase string `json:"phase"`
 			} `json:"venue_phase_windows"`
+			DeskWindows []struct {
+				Code string `json:"code"`
+			} `json:"desk_windows"`
 		} `json:"projections"`
 		EffectiveSelector struct {
 			LegacyOverrides struct {
 				KrxPhase struct {
 					Phase string `json:"phase"`
 				} `json:"krx_phase"`
+				DeskWindow struct {
+					Code string `json:"code"`
+				} `json:"desk_window"`
 			} `json:"legacy_overrides"`
 		} `json:"effective_selector"`
 	}
 	if err = json.Unmarshal(raw, &contract); err != nil {
 		t.Fatal(err)
 	}
-	phases := []string{contract.EffectiveSelector.LegacyOverrides.KrxPhase.Phase}
 	for venue, windows := range contract.Projections.VenuePhaseWindows {
-		if venue != "krx" && venue != "nxt" {
+		exchange := map[string]string{"krx": "KRX", "nxt": "NXT"}[venue]
+		if exchange == "" {
 			t.Fatalf("unexpected venue %s", venue)
 		}
 		for _, window := range windows {
-			phases = append(phases, window.Phase)
+			if !sessionAuthorityActive("kr", exchange, window.Phase) {
+				t.Fatalf("authority vocabulary missing %s phase %q", exchange, window.Phase)
+			}
+			// NXT restricted order entry is an active session phase but explicitly
+			// not an executable venue; the order authority keeps that distinction.
+			if window.Phase == "restricted_order_entry" {
+				continue
+			}
+			if !venueOpen(SessionVenueProjection{State: "KnownOpen", Phase: window.Phase}) {
+				t.Fatalf("order authority cannot open contract phase %q", window.Phase)
+			}
 		}
 	}
-	for _, phase := range phases {
-		if !sessionAuthorityActive("kr", phase) {
-			t.Fatalf("authority vocabulary missing contract phase %q", phase)
-		}
-		// NXT restricted order entry is an active session phase but explicitly
-		// not an executable venue; the order authority keeps that distinction.
-		if phase == "restricted_order_entry" {
+	legacy := contract.EffectiveSelector.LegacyOverrides.KrxPhase.Phase
+	if !sessionAuthorityActive("kr", "KRX", legacy) {
+		t.Fatalf("authority vocabulary missing legacy phase %q", legacy)
+	}
+	for _, window := range contract.Projections.DeskWindows {
+		if window.Code == "closed_before" || window.Code == "closed_after" {
 			continue
 		}
-		if !venueOpen(SessionVenueProjection{State: "KnownOpen", Phase: phase}) {
-			t.Fatalf("order authority cannot open contract phase %q", phase)
+		if !sessionAuthorityActive("kr", "UN", window.Code) {
+			t.Fatalf("authority vocabulary missing UN desk code %q", window.Code)
+		}
+	}
+	if legacyDesk := contract.EffectiveSelector.LegacyOverrides.DeskWindow.Code; legacyDesk == "" {
+		t.Fatal("legacy desk window missing")
+	}
+	for _, wrong := range [][2]string{
+		{"KRX", "pre"},
+		{"KRX", "nxt_pre"},
+		{"NXT", "regular"},
+		{"NXT", "krx_aftermarket"},
+		{"UN", "main"},
+		{"UN", "krx_aftermarket"},
+	} {
+		if sessionAuthorityActive("kr", wrong[0], wrong[1]) {
+			t.Fatalf("%s must not accept %q", wrong[0], wrong[1])
+		}
+	}
+}
+
+type officialFixtureReader struct {
+	calendar *officialCalendar
+	now      time.Time
+}
+
+func (r officialFixtureReader) MarketLiveEntry(market, venue, date string) (marketCalendarLedgerEntry, error) {
+	return r.calendar.ledgerEntry(venue, date, r.now), nil
+}
+
+// Same official fixture and dates as the Rust authority test: an open official
+// row whose clock is unpublished must be unknown in both projections.
+func TestOfficialUnpublishedScheduleMatchesSessionAuthority(t *testing.T) {
+	root, _ := officialTestRoot(t)
+	calendar, err := readOfficialCalendar(root, slotContractDir(), os.ReadFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now, _ := time.Parse(time.RFC3339, "2026-10-18T00:00:00+00:00")
+	reader := officialFixtureReader{calendar: calendar, now: now}
+	kst := time.FixedZone("KST", 9*3600)
+	for _, day := range []time.Time{
+		time.Date(2026, 11, 19, 9, 30, 0, 0, kst),
+		time.Date(2027, 1, 4, 9, 30, 0, 0, kst),
+	} {
+		projection := ProjectMarketSession(reader, "kr", day)
+		for _, axis := range []string{"krx", "nxt"} {
+			if projection.Venues[axis].State != "Unknown" || projection.Venues[axis].Reason != "official_schedule_unverified" {
+				t.Fatalf("%s %s: %+v", day.Format("2006-01-02"), axis, projection.Venues[axis])
+			}
+		}
+		if projection.CalendarState != "Unknown" {
+			t.Fatalf("%s calendar=%s", day.Format("2006-01-02"), projection.CalendarState)
 		}
 	}
 }

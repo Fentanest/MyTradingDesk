@@ -77,17 +77,15 @@ func sessionAuthorityHandler(core string, client *http.Client, now func() time.T
 		if remaining <= 0 {
 			return unavailable("authority_expired_or_clock_anomaly")
 		}
-		var payload map[string]json.RawMessage
-		if json.Unmarshal(raw, &payload) != nil || payload == nil {
+		// Preserve the validated core bytes and append the bound lifetime at the
+		// end of the object, so no existing field or order changes.
+		trimmed := strings.TrimRight(string(raw), " \t\r\n")
+		if !strings.HasSuffix(trimmed, "}") {
 			return unavailable("authority_response_invalid")
 		}
-		payload["server_remaining_ms"] = json.RawMessage(strconv.FormatInt(remaining, 10))
-		body, err := json.Marshal(payload)
-		if err != nil {
-			return unavailable("authority_response_invalid")
-		}
+		body := trimmed[:len(trimmed)-1] + `,"server_remaining_ms":` + strconv.FormatInt(remaining, 10) + "}"
 		c.Set("Content-Type", "application/json")
-		return c.Send(body)
+		return c.Send([]byte(body))
 	}
 }
 
@@ -184,17 +182,31 @@ func validSessionAuthority(raw []byte, market, exchange string) (int64, int64, b
 	}
 	active, ok := text("active_session")
 	start, tok := integer("session_start_ts")
-	return at, until, ok && sessionAuthorityActive(market, active) && tok && start <= at && strings.HasSuffix(calendar, "_open")
+	return at, until, ok && sessionAuthorityActive(market, exchange, active) && tok && start <= at && strings.HasSuffix(calendar, "_open")
 }
 
-func sessionAuthorityActive(market, active string) bool {
+func sessionAuthorityActive(market, exchange, active string) bool {
 	switch market {
 	case "kr":
-		switch active {
-		case "opening_auction", "regular", "closing_auction",
-			"post_offhours_close", "post_offhours_single", "krx_aftermarket",
-			"pre", "main", "restricted_order_entry", "after":
-			return true
+		switch exchange {
+		case "KRX":
+			switch active {
+			case "opening_auction", "regular", "closing_auction",
+				"post_offhours_close", "post_offhours_single", "krx_aftermarket":
+				return true
+			}
+		case "NXT":
+			switch active {
+			case "pre", "main", "restricted_order_entry", "after":
+				return true
+			}
+		case "UN":
+			switch active {
+			case "nxt_pre", "opening_auction", "krx_lead", "krx_nxt_regular",
+				"closing_restriction", "closing_price_after_order",
+				"closing_price_after_execution", "nxt_after":
+				return true
+			}
 		}
 	case "us":
 		switch active {
