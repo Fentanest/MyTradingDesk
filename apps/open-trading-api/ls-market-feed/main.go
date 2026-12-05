@@ -65,6 +65,11 @@ type Feed struct {
 	overseasCount atomic.Int64
 	// F1 A0-min demand state (demand_feed.go).
 	demand demandState
+	// discoveryTicks, when set by a test, replaces the watchlist ticker's 1s
+	// channel so which cycle sees an expired lease is decided by the supplied
+	// tick times, not by how late a loaded host scheduled the goroutine. nil
+	// keeps the product's real ticker and cadence unchanged.
+	discoveryTicks <-chan time.Time
 	// rootCtx is the long-lived feed context (set in run). startShards parents new
 	// shard contexts to it, so the manual /reconnect handler must use it — never a
 	// request-scoped context, or the rebuilt shards would die with the request.
