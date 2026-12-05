@@ -9,14 +9,17 @@ fn golden_path(name: &str) -> std::path::PathBuf {
         .join(format!("{name}.json"))
 }
 
-/// Only fields that still read the live wall clock are normalized. Every other
-/// field, order and null stays byte-compared (`L7-K2-PLAN.md` §4-5-2).
+/// Only fields that still read the live wall clock are normalized, and only when
+/// they carry a value. A `null` stays `null` so null↔value changes are caught
+/// (`L7-K2-PLAN.md` §4-5-2).
 fn normalize(value: &mut Value) {
     match value {
         Value::Object(map) => {
             for (key, child) in map.iter_mut() {
                 match key.as_str() {
-                    "observed_at" | "evaluated_at" => *child = json!("<normalized>"),
+                    "observed_at" | "evaluated_at" if !child.is_null() => {
+                        *child = json!("<normalized>")
+                    }
                     _ => normalize(child),
                 }
             }
@@ -119,6 +122,12 @@ fn response_wire_is_byte_identical() {
     let mut stale = base("us", "AAPL", "1m");
     stale.cache_observed_at = Some("2026-12-01T14:00:00Z".parse().unwrap());
     check("response_stale", &stale);
+
+    // Empty: no rows and no verification, but a well-formed response.
+    let mut empty = Response::new(&request("us", "AAPL", "1m", "all"));
+    empty.health = Health::Unverified;
+    empty.provider_calls = 1;
+    check("response_empty", &empty);
 
     // Error response: no rows, no verification.
     let mut error = Response::new(&request("kr", "005930", "1m", "J"));

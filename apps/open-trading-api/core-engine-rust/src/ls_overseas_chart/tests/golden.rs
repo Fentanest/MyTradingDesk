@@ -17,14 +17,17 @@ fn golden_path(name: &str) -> std::path::PathBuf {
         .join(format!("{name}.json"))
 }
 
-/// Only fields that still read the live wall clock are normalized. Every other
-/// field, order and null stays byte-compared (`L7-K2-PLAN.md` §4-5-2).
+/// Only fields that still read the live wall clock are normalized, and only when
+/// they carry a value. A `null` stays `null` so null↔value changes are caught
+/// (`L7-K2-PLAN.md` §4-5-2).
 fn normalize(value: &mut Value) {
     match value {
         Value::Object(map) => {
             for (key, child) in map.iter_mut() {
                 match key.as_str() {
-                    "observed_at" | "evaluated_at" => *child = json!("<normalized>"),
+                    "observed_at" | "evaluated_at" if !child.is_null() => {
+                        *child = json!("<normalized>")
+                    }
                     _ => normalize(child),
                 }
             }
@@ -97,7 +100,12 @@ fn minute_fetch() -> OverseasChartFetch {
     }
 }
 
-fn minute_body(ncnt: u32, session_filter: Option<&'static str>) -> Value {
+fn minute_body_for(
+    symbol: &str,
+    fetch: OverseasChartFetch,
+    ncnt: u32,
+    session_filter: Option<&'static str>,
+) -> Value {
     let now = epoch(FIXED_NOW);
     let state = Arc::new(EngineState::default());
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -109,7 +117,7 @@ fn minute_body(ncnt: u32, session_filter: Option<&'static str>) -> Value {
             now,
             &state,
             None,
-            "GOLDEN",
+            symbol,
             "82",
             "1m",
             Some(ncnt),
@@ -117,12 +125,12 @@ fn minute_body(ncnt: u32, session_filter: Option<&'static str>) -> Value {
             None,
             true,
             std::time::Duration::from_secs(1),
-            Some(MinuteChartInput::Received(Box::new(minute_fetch()))),
+            Some(MinuteChartInput::Received(Box::new(fetch))),
         ))
         .unwrap();
     render_at(
         now,
-        "GOLDEN",
+        symbol,
         "82",
         "1m",
         Some(ncnt),
@@ -132,6 +140,10 @@ fn minute_body(ncnt: u32, session_filter: Option<&'static str>) -> Value {
         false,
         None,
     )
+}
+
+fn minute_body(ncnt: u32, session_filter: Option<&'static str>) -> Value {
+    minute_body_for("GOLDEN", minute_fetch(), ncnt, session_filter)
 }
 
 #[test]
@@ -154,6 +166,198 @@ fn daytime_minute_wire_is_byte_identical() {
         "minute_daytime",
         minute_body(1, Some(us_session::DAYTIME)),
     );
+}
+
+#[test]
+fn empty_minute_wire_is_byte_identical() {
+    // An empty response keeps `persistence_coverage.observed_at` as null; the
+    // normalizer must not turn that null into a sentinel.
+    let mut fetch = minute_fetch();
+    fetch.candles.clear();
+    let body = minute_body_for("GOLDEN", fetch, 1, None);
+    assert_eq!(body["count"], 0);
+    assert!(body["persistence_coverage"]["observed_at"].is_null());
+    check("minute_empty", body);
+}
+
+/// Index candles carry no session label and their daily `ts` is UTC midnight.
+fn index_daily_result(period: &'static str) -> ChartResult {
+    let dates: &[&str] = match period {
+        "D" => &["20261127", "20261126", "20261125"],
+        "W" => &["20261128", "20261121", "20261114"],
+        "M" => &["20261128", "20261031", "20260930"],
+        _ => &["20251231", "20241231", "20231231"],
+    };
+    let candles: Vec<OverseasCandle> = dates
+        .iter()
+        .enumerate()
+        .map(|(i, date)| {
+            let ts = chrono::NaiveDate::parse_from_str(date, "%Y%m%d")
+                .unwrap()
+                .and_hms_opt(0, 0, 0)
+                .unwrap()
+                .and_utc()
+                .timestamp();
+            let base = 2000.0 + i as f64;
+            OverseasCandle {
+                ts,
+                local_date: date.to_string(),
+                local_time: String::new(),
+                trading_date: format!("{}-{}-{}", &date[0..4], &date[4..6], &date[6..8]),
+                session: None,
+                open: base,
+                high: base + 5.0,
+                low: base - 5.0,
+                close: base + 2.0,
+                volume: 0.0,
+                amount: 0.0,
+            }
+        })
+        .collect();
+    let now = epoch(FIXED_DAILY_NOW);
+    let mut prov = Provenance {
+        source: "ls_t3518".into(),
+        include_today: false,
+        live_leg_rows: candles.len(),
+        live_leg_outcome: "bars".into(),
+        ..Default::default()
+    };
+    finalize_current_bar_authority(&mut prov, &candles, period, None, now);
+    ChartResult {
+        fetch: OverseasChartFetch {
+            tr: "t3518".into(),
+            gubun: period.into(),
+            candles,
+            market_open_local: "093000".into(),
+            market_close_local: "160000".into(),
+            timediff: "-14".into(),
+            pages: 1,
+            ..Default::default()
+        },
+        prov,
+    }
+}
+
+fn index_minute_result() -> ChartResult {
+    let now = epoch(FIXED_NOW);
+    let state = Arc::new(EngineState::default());
+    let fetch = OverseasChartFetch {
+        tr: "t3518".into(),
+        candles: vec![
+            candle("20261201", "093000", 2000.0, 2001.0, 0.0),
+            candle("20261201", "100000", 2001.0, 2002.0, 0.0),
+            candle("20261201", "110000", 2002.0, 2003.0, 0.0),
+            candle("20261201", "163000", 2003.0, 2004.0, 0.0),
+        ],
+        market_open_local: "093000".into(),
+        market_close_local: "160000".into(),
+        timediff: "-14".into(),
+        pages: 1,
+        ..Default::default()
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime
+        .block_on(build_chart_at(
+            now,
+            &state,
+            None,
+            "SPI@SPX",
+            "82",
+            "1m",
+            Some(5),
+            "20261201",
+            None,
+            true,
+            std::time::Duration::from_secs(1),
+            Some(MinuteChartInput::Received(Box::new(fetch))),
+        ))
+        .unwrap()
+}
+
+#[test]
+fn index_minute_and_daily_wire_is_byte_identical() {
+    let now = epoch(FIXED_NOW);
+    let minute = index_minute_result();
+    check(
+        "index_minute_5m",
+        render_at(now, "SPI@SPX", "82", "1m", Some(5), None, 5000, &minute, false, None),
+    );
+    let daily_now = epoch(FIXED_DAILY_NOW);
+    for period in ["D", "W", "M", "Y"] {
+        let result = index_daily_result(period);
+        check(
+            &format!("index_daily_{period}"),
+            render_at(daily_now, "SPI@SPX", "82", period, None, None, 5000, &result, false, None),
+        );
+    }
+}
+
+#[tokio::test]
+async fn desk_chart_projection_wire_is_byte_identical() {
+    let now = epoch(FIXED_NOW);
+    let test_temp = crate::test_temp::TestTempDir::new("l7-k2-golden-desk");
+    let state = Arc::new(EngineState {
+        data_root: test_temp.path().to_string_lossy().into(),
+        ..Default::default()
+    });
+    for (period, ncnt) in [("1m", 1u32), ("5m", 5)] {
+        let result = build_chart_at(
+            now,
+            &state,
+            None,
+            "GOLDEN",
+            "82",
+            "1m",
+            Some(ncnt),
+            "20261201",
+            Some(1),
+            true,
+            std::time::Duration::from_secs(1),
+            Some(MinuteChartInput::Received(Box::new(minute_fetch()))),
+        )
+        .await
+        .unwrap();
+        let body = render_at(
+            now, "GOLDEN", "82", "1m", Some(ncnt), None, 5000, &result, false, None,
+        );
+        let request = DeskChartRequest {
+            exchange: "NAS".into(),
+            period: period.into(),
+            days: Some(1),
+            to: Some("20261201".into()),
+            limit: 5000,
+            include_today: true,
+        };
+        let as_of = chrono::DateTime::<chrono::Utc>::from_timestamp(now, 0).unwrap();
+        let body = with_desk_chart_clocked(
+            as_of,
+            body,
+            &state,
+            "GOLDEN",
+            Some(&request),
+            false,
+            &result.prov,
+        )
+        .await;
+        for field in [
+            "rows",
+            "observed_rows",
+            "windows",
+            "range",
+            "confirmed_session_counts",
+            "unconfirmed_count",
+            "dispatch",
+        ] {
+            assert!(
+                body["desk_chart"].get(field).is_some(),
+                "{period}: desk_chart.{field} missing"
+            );
+        }
+        check(&format!("desk_{period}"), body);
+    }
 }
 
 /// g3204 rows for each period. Daily charts need a provider (the observation
