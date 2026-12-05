@@ -1,21 +1,31 @@
 import type {DeskLiveAxis,DeskLiveQuoteSnapshot} from './types';
 import {usSessionAt} from '@/components/markets/shared/us-session';
-import {describeMarketStatus,formatApiDate} from '@/lib/markets/domestic-market-time';
+import {formatApiDate} from '@/lib/markets/domestic-market-time';
+import {krDeskSessionForExchange, type SessionAuthority} from '@/lib/api/session-authority';
 import {DESK_HTTP_TIMEOUT_MS} from './request-timeout';
 
-/** Backend proof is bound to the requested axis; the existing KR header
- * classifier also vetoes a flag retained across a regular/after-hours boundary. */
-export function quoteFallbackWindowOpen(axis:DeskLiveAxis|null,now:number):boolean{
- if(axis==='J'||axis==='NX'||axis==='UN'){
-  const state=describeMarketStatus(new Date(now));
-  return axis==='J'?state.regularOpen:axis==='NX'?state.nxtOpen:state.regularOpen||state.nxtOpen;
- }
+/** The KR fallback window is the server's current session authority. A missing or
+ * expired authority closes it (미확인); the browser clock never reopens it. */
+function krAuthorityWindowOpen(axis:DeskLiveAxis, authority:Readonly<SessionAuthority>|null|undefined):boolean{
+ return authority?.state==='open'&&krDeskSessionForExchange(authority.exchange)===axis;
+}
+
+/** Backend proof is bound to the requested axis; the server authority also vetoes
+ * a flag retained across a regular/after-hours boundary. */
+export function quoteFallbackWindowOpen(axis:DeskLiveAxis|null,now:number,authority?:Readonly<SessionAuthority>|null):boolean{
+ if(axis==='J'||axis==='NX'||axis==='UN') return krAuthorityWindowOpen(axis,authority);
  return axis!=null;
 }
-export function quoteFallbackAllowed(axis:DeskLiveAxis|null,proof:Pick<DeskLiveQuoteSnapshot,'requestedAxis'|'requestedAxisOpen'|'requestedAxisDate'>|null|undefined,now:number):boolean{
+export function quoteFallbackAllowed(axis:DeskLiveAxis|null,proof:Pick<DeskLiveQuoteSnapshot,'requestedAxis'|'requestedAxisOpen'|'requestedAxisDate'>|null|undefined,now:number,authority?:Readonly<SessionAuthority>|null):boolean{
  if(!axis||proof?.requestedAxis!==axis||proof.requestedAxisOpen!==true)return false;
- const date=axis==='J'||axis==='NX'||axis==='UN'?formatApiDate(new Date(now)).replace(/^(\d{4})(\d{2})(\d{2})$/,'$1-$2-$3'):usSessionAt(new Date(now)).tradingDate;
- return proof.requestedAxisDate===date&&quoteFallbackWindowOpen(axis,now);
+ if(axis==='J'||axis==='NX'||axis==='UN'){
+  // The proof's date is a server fact; compare it with the server's current
+  // trading date, never with formatApiDate(new Date(now)).
+  const date=authority?.state==='open'?authority.trading_date:null;
+  return date!=null&&proof.requestedAxisDate===date&&quoteFallbackWindowOpen(axis,now,authority);
+ }
+ const date=usSessionAt(new Date(now)).tradingDate;
+ return proof.requestedAxisDate===date&&quoteFallbackWindowOpen(axis,now,authority);
 }
 
 /** Korean venue axes have independent trade and observation histories. */

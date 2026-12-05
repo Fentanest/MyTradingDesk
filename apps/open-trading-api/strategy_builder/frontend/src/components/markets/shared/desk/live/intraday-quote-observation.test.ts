@@ -47,7 +47,8 @@ test('the common source cadence boundary is inclusive and a 09:15 source that st
 
 test('integrated observations are excluded from the KRX display and event owner',t=>{
  t.mock.method(Date,'now',()=>now);
- const store=createQuoteOnlyStore(),key='kr:J:open:2026-11-12:000660';store.reset(key,60000);
+ const authority={market:'kr',exchange:'KRX',state:'open',trading_date:'2026-11-12'} as never;
+ const store=createQuoteOnlyStore(()=>authority),key='kr:J:open:2026-11-12:000660';store.reset(key,60000);
  const stale={...live(),axis:'J' as const,price:1271000,quotedAt:null,source:'minute_close',basisStart:Date.parse('2026-11-12T00:15:00Z'),basisEnd:Date.parse('2026-11-12T00:18:00Z')};
  store.applySnapshots([stale],'J','open',key);store.applySnapshots([live()],'J','open',key);
  assert.equal(store.getSnapshot().byCode['000660'].price,1271000);
@@ -57,7 +58,7 @@ test('integrated observations are excluded from the KRX display and event owner'
  assert.equal(store.getSnapshot().byCode['000660'].price,1271000);
  assert.equal(store.getSnapshot().displayByCode!['000660'].ts,0);
  const polled=chartQuoteObservation(chart('J'),'D','000660','J',live())!;
- const shown=chooseDisplayedQuote(store.getSnapshot().displayByCode!['000660'],undefined,'kr','J',60000,polled,now)!;
+ const shown=chooseDisplayedQuote(store.getSnapshot().displayByCode!['000660'],undefined,'kr','J',60000,polled,now,authority)!;
  assert.equal(shown.price,1284000);assert.equal(shown.ts,0);assert.equal(store.getSnapshot().byCode['000660'].price,1271000);
 });
 

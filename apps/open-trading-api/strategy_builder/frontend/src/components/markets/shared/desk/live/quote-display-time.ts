@@ -1,5 +1,6 @@
 import type {DeskInstrument,MarketId} from '../types';
 import type {DeskLiveAxis,DeskLiveQuoteSnapshot} from './types';
+import type {SessionAuthority} from '@/lib/api/session-authority';
 import {toKrQuoteFrame} from './kr';
 import {toUsQuoteFrame} from './us';
 import {QUOTE_LOOKUP_FAILED_STORED,quoteSourceLabel,quoteSnapshotAfter} from './useQuoteOnlyStream';
@@ -33,12 +34,12 @@ export function polledQuoteObservation(item:DeskInstrument|undefined,market:Mark
  const date=frame.tradingDate??String(item.quoteFrame.date??'').replace(/^(\d{4})(\d{2})(\d{2})$/,'$1-$2-$3');
  return {kind:'snapshot',code:item.code,price:item.price,change:Number.isFinite(item.quoteFrame.change)?frame.change:null,changeRate:Number.isFinite(item.quoteFrame.change_pct)?frame.changeRate:null,open:frame.open,high:frame.high,low:frame.low,volume:frame.accVolume,strength:frame.strength,tradeTime:frame.tradeTime,ts:0,axis:frame.axis,tradingDate:date,source:'polled_quote',priceDate:date,quotedAt:frame.tradeTs!=null?frame.tradeTs*1000:null,observedAt:null,staleReason:'',durableAt:null,previousClose:Number.isFinite(item.quoteFrame.change)&&Number.isFinite(item.quoteFrame.change_pct)&&item.price-frame.change>0?item.price-frame.change:null};
 }
-export function chooseDisplayedQuote(live:DeskLiveQuoteSnapshot|null|undefined,item:DeskInstrument|undefined,market:MarketId,axis:DeskLiveAxis|null,pollMs:number,chart?:DeskLiveQuoteSnapshot|null,now=Date.now()):DeskLiveQuoteSnapshot|null {
+export function chooseDisplayedQuote(live:DeskLiveQuoteSnapshot|null|undefined,item:DeskInstrument|undefined,market:MarketId,axis:DeskLiveAxis|null,pollMs:number,chart?:DeskLiveQuoteSnapshot|null,now=Date.now(),authority?:Readonly<SessionAuthority>|null):DeskLiveQuoteSnapshot|null {
  let chosen=live??null;
  for(const candidate of [polledQuoteObservation(item,market),chart]){
   if(!candidate)continue;
   if(!chosen){chosen=candidate;continue}
-  const preferred=preferQuoteObservation(candidate,chosen,axis,pollMs,now,quoteFallbackAllowed(axis,live,now));
+  const preferred=preferQuoteObservation(candidate,chosen,axis,pollMs,now,quoteFallbackAllowed(axis,live,now,authority));
   if(preferred??quoteSnapshotAfter(candidate,chosen,'open'))chosen=candidate;
  }
  if(chosen)chosen=withQuoteAxisProof(withQuoteReference(chosen,live),live);
