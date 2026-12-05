@@ -1,28 +1,118 @@
-/** N15 B1 consumes server identity and monotonic lifetime only.
- * Browser ET/calendar reconstruction and keeping a late response as current
- * were rejected. The desk controller is deliberately a later B integration.
+/** N15 B1 / L7-E2 consumes the server's session identity and its
+ * server-measured remaining lifetime. The browser wall clock never decides the
+ * market session or the confirmation lifetime: a raw 30-second response that
+ * arrives with one second left may only be trusted for that one second minus
+ * the whole monotonic request RTT (#61: clock skew is not a blocker).
+ *
  * Every accepted clock sample advances one high-water mark. Unchecked response
  * rereads or lowering that mark after a reversal would revive stale authority.
+ * Hash fields are compared for identity only — never ordered — because a new
+ * session may hash lexicographically below the previous one.
  */
 import { apiGet } from "./client";
-export type AuthorityExchange = "NAS" | "NYS" | "AMS";
+
+export type MarketCode = "kr" | "us";
+export type KrExchange = "KRX" | "NXT" | "UN";
+export type UsExchange = "NAS" | "NYS" | "AMS";
+export type AuthorityExchange = KrExchange | UsExchange;
+
+/** KR venue-phase vocabulary from contracts/domestic-session-contract.json. */
+export type KrActiveSession =
+  | "opening_auction"
+  | "regular"
+  | "closing_auction"
+  | "post_offhours_close"
+  | "post_offhours_single"
+  | "krx_aftermarket"
+  | "pre"
+  | "main"
+  | "restricted_order_entry"
+  | "after"
+  | "nxt_pre"
+  | "krx_lead"
+  | "krx_nxt_regular"
+  | "closing_restriction"
+  | "closing_price_after_order"
+  | "closing_price_after_execution"
+  | "nxt_after";
+export type UsActiveSession = "daytime" | "premarket" | "regular" | "after";
+export type ActiveSession = KrActiveSession | UsActiveSession;
+
+/** KR desk tab ids follow the selected exchange, not a clock. */
+export type KrDeskSession = "J" | "NX" | "UN";
+
 export type SessionAuthority = {
-  schema_version: 1; market: "us"; exchange: AuthorityExchange;
-  state: "open" | "closed" | "unknown" | "unavailable"; reason: string;
-  as_of: number; valid_until: number;
-  active_session: "daytime" | "premarket" | "regular" | "after" | null;
-  trading_date: string | null; session_start_ts: number | null;
+  schema_version: 1;
+  market: MarketCode;
+  exchange: AuthorityExchange;
+  state: "open" | "closed" | "unknown" | "unavailable";
+  reason: string;
+  as_of: number;
+  valid_until: number;
+  active_session: ActiveSession | null;
+  trading_date: string | null;
+  session_start_ts: number | null;
   calendar_state: "confirmed_open" | "confirmed_closed" | "rule_projected_open" | "rule_projected_closed" | "unverified" | null;
   basis: "confirmed" | "rule_projected" | "unverified" | null;
-  slot_generation: string | null; calendar_generation: string | null; authority_generation: string | null;
+  slot_generation: string | null;
+  calendar_generation: string | null;
+  authority_generation: string | null;
+  /** Gateway-clock remainder. Present (non-null) only on the authority route. */
+  server_remaining_ms?: number | null;
 };
-export function decodeSessionAuthority(value: unknown, exchange: AuthorityExchange): SessionAuthority | null {
+
+/** Decoded response from /api/markets/session-authority: lifetime is required. */
+export type ReceivedSessionAuthority = SessionAuthority & { server_remaining_ms: number };
+
+const ACTIVE_BY_EXCHANGE: Record<AuthorityExchange, ReadonlySet<string>> = {
+  KRX: new Set(["opening_auction", "regular", "closing_auction", "post_offhours_close", "post_offhours_single", "krx_aftermarket"]),
+  NXT: new Set(["pre", "main", "restricted_order_entry", "after"]),
+  UN: new Set(["nxt_pre", "opening_auction", "krx_lead", "krx_nxt_regular", "closing_restriction", "closing_price_after_order", "closing_price_after_execution", "nxt_after"]),
+  NAS: new Set(["daytime", "premarket", "regular", "after"]),
+  NYS: new Set(["daytime", "premarket", "regular", "after"]),
+  AMS: new Set(["daytime", "premarket", "regular", "after"]),
+};
+
+export function marketForExchange(exchange: AuthorityExchange): MarketCode {
+  return exchange === "KRX" || exchange === "NXT" || exchange === "UN" ? "kr" : "us";
+}
+
+export function isUsActiveSession(value: ActiveSession | null | undefined): value is UsActiveSession {
+  return value === "daytime" || value === "premarket" || value === "regular" || value === "after";
+}
+
+export function krDeskSessionForExchange(exchange: AuthorityExchange): KrDeskSession | null {
+  return exchange === "KRX" ? "J" : exchange === "NXT" ? "NX" : exchange === "UN" ? "UN" : null;
+}
+
+export type AuthorityExpectation = AuthorityExchange | { market: MarketCode; exchange: AuthorityExchange };
+
+function normalizeExpectation(expected: AuthorityExpectation): { market: MarketCode; exchange: AuthorityExchange } {
+  return typeof expected === "string"
+    ? { market: marketForExchange(expected), exchange: expected }
+    : expected;
+}
+
+/** Shared wire-shape rules with api-gateway-go `validSessionAuthority`. */
+function decodeAuthorityShape(
+  value: unknown,
+  expected: AuthorityExpectation,
+  requireRemaining: boolean,
+): SessionAuthority | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const v = value as Record<string, unknown>;
+  const { market, exchange } = normalizeExpectation(expected);
+  if (!(exchange in ACTIVE_BY_EXCHANGE)) return null;
   const integer = (x: unknown): x is number => typeof x === "number" && Number.isSafeInteger(x) && x >= 0;
   const hash = (x: unknown) => typeof x === "string" && /^[0-9a-f]{64}$/.test(x);
-  if (v.schema_version !== 1 || v.market !== "us" || v.exchange !== exchange || typeof v.reason !== "string" || !v.reason ||
+  if (v.schema_version !== 1 || v.market !== market || v.exchange !== exchange ||
+      typeof v.reason !== "string" || !v.reason ||
       !integer(v.as_of) || !integer(v.valid_until) || v.valid_until <= v.as_of || v.valid_until - v.as_of > 30) return null;
+  let remaining: number | null = null;
+  if (requireRemaining) {
+    if (!integer(v.server_remaining_ms)) return null;
+    remaining = v.server_remaining_ms;
+  }
   if (v.state === "unknown" || v.state === "unavailable") {
     if (["active_session", "trading_date", "session_start_ts", "calendar_generation", "authority_generation"].some(k => v[k] !== null)) return null;
     if (!(v.calendar_state === null && v.basis === null || v.state === "unknown" && v.calendar_state === "unverified" && v.basis === "unverified")) return null;
@@ -35,46 +125,74 @@ export function decodeSessionAuthority(value: unknown, exchange: AuthorityExchan
     const date = new Date(v.trading_date + "T00:00:00Z");
     if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== v.trading_date) return null;
     if (![v.slot_generation, v.calendar_generation, v.authority_generation].every(hash)) return null;
-    if (v.state === "closed") { if (v.active_session !== null || v.session_start_ts !== null) return null; }
-    else if (!["daytime", "premarket", "regular", "after"].includes(v.active_session as string) || !integer(v.session_start_ts) ||
+    if (v.state === "closed") {
+      if (v.active_session !== null || v.session_start_ts !== null) return null;
+    } else if (!ACTIVE_BY_EXCHANGE[exchange].has(v.active_session as string) || !integer(v.session_start_ts) ||
       v.session_start_ts > v.as_of || !(v.calendar_state as string).endsWith("_open")) return null;
   }
-  return { ...v } as SessionAuthority;
+  return { ...(v as unknown as SessionAuthority), server_remaining_ms: remaining };
 }
-export type AuthorityResult = { state: "available"; authority: Readonly<SessionAuthority>; expiresMono: number } | { state: "unavailable"; reason: string };
+
+/** Authority route decoder. `server_remaining_ms` is mandatory (integer >= 0). */
+export function decodeSessionAuthority(value: unknown, expected: AuthorityExpectation): ReceivedSessionAuthority | null {
+  return decodeAuthorityShape(value, expected, true) as ReceivedSessionAuthority | null;
+}
+
+/** The authority object embedded in a desk chart response carries no gateway
+ * lifetime. It is used for identity/session display only, never for a new
+ * confirmation lifetime, so it is decoded with the same shape but no remainder. */
+export function decodeEmbeddedSessionAuthority(value: unknown, expected: AuthorityExpectation): SessionAuthority | null {
+  return decodeAuthorityShape(value, expected, false);
+}
+
+export function fetchSessionAuthority(market: MarketCode, exchange: AuthorityExchange): Promise<unknown> {
+  return apiGet(`/api/markets/session-authority?market=${encodeURIComponent(market)}&exchange=${encodeURIComponent(exchange)}`);
+}
+
+export type AuthorityResult = { state: "available"; authority: Readonly<ReceivedSessionAuthority>; expiresMono: number } | { state: "unavailable"; reason: string };
+
 /** Refresh a live authority before expiry so session-sensitive chart timers
  * are not repeatedly unmounted by an avoidable 30-second authority gap. */
 export function sessionAuthorityRefreshDue(result: AuthorityResult, now: number, lastRefresh: number): boolean {
   if (!Number.isFinite(now) || !Number.isFinite(lastRefresh) || now - lastRefresh < 3_000) return false;
   return result.state === "unavailable" || result.expiresMono - now <= 5_000;
 }
-/** The whole request RTT is deducted; no wall-clock-derived session decisions. */
-export function receiveSessionAuthority(raw: unknown, exchange: AuthorityExchange, start: number, end: number, wallAtEnd: number): AuthorityResult {
-  const a = decodeSessionAuthority(raw, exchange);
-  if (!a) return { state: "unavailable", reason: "authority_response_invalid" };
-  if (![start, end, wallAtEnd].every(Number.isFinite) || start < 0 || end < start ||
-      wallAtEnd < a.as_of * 1000 || wallAtEnd >= a.valid_until * 1000) return { state: "unavailable", reason: "authority_clock_anomaly_or_expired" };
-  const remaining = Math.min((a.valid_until - a.as_of) * 1000 - (end - start), a.valid_until * 1000 - wallAtEnd);
-  if (remaining <= 0) return { state: "unavailable", reason: "authority_expired" };
-  return { state: "available", authority: Object.freeze(a), expiresMono: end + remaining };
-}
-/** Display context uses only the server lifetime minus the whole monotonic RTT.
- * Order/current-price consumers keep receiveSessionAuthority's wall-clock fence. */
-export function receiveDisplaySessionAuthority(raw: unknown, exchange: AuthorityExchange, start: number, end: number): AuthorityResult {
-  const a = decodeSessionAuthority(raw, exchange);
+
+/** Server lifetime minus the whole monotonic request RTT. Neither the browser
+ * wall clock nor the core's raw 30-second lifetime can reopen a stale answer. */
+export function receiveSessionAuthority(raw: unknown, expected: AuthorityExpectation, start: number, end: number): AuthorityResult {
+  const a = decodeSessionAuthority(raw, expected);
   if (!a) return { state: "unavailable", reason: "authority_response_invalid" };
   if (![start, end].every(Number.isFinite) || start < 0 || end < start) return { state: "unavailable", reason: "authority_clock_anomaly" };
-  const remaining = (a.valid_until - a.as_of) * 1000 - (end - start);
+  const serverLifetime = Math.min(a.server_remaining_ms, (a.valid_until - a.as_of) * 1000);
+  const remaining = serverLifetime - (end - start);
   if (remaining <= 0) return { state: "unavailable", reason: "authority_expired" };
   return { state: "available", authority: Object.freeze(a), expiresMono: end + remaining };
 }
+
+/** Compatibility name for the former display-only entry point. Display and
+ * order now share the identical server-lifetime rule. */
+export const receiveDisplaySessionAuthority = receiveSessionAuthority;
+
+/** A lifetime bound to one market. Several can coexist — the L7-E lookahead for
+ * a UN override day is to keep one per exchange (KRX/NXT/UN) and let the
+ * display adapter choose which server phases to show. */
+export function sessionAuthorityLifetimeFor(
+  market: MarketCode,
+  mono: () => number = () => performance.now(),
+): SessionAuthorityLifetime {
+  return new SessionAuthorityLifetime(mono, undefined, exchange => fetchSessionAuthority(market, exchange));
+}
+
 export class SessionAuthorityLifetime {
   private sequence = 0;
   private lastMono = 0;
   private current: AuthorityResult = { state: "unavailable", reason: "not_requested" };
   private orderCurrent: AuthorityResult = { state: "unavailable", reason: "not_requested" };
-  constructor(private readonly mono: () => number = () => performance.now(), private readonly wall: () => number = () => Date.now(),
-    private readonly request: (exchange: AuthorityExchange) => Promise<unknown> = exchange => apiGet(`/api/markets/overseas/session-authority?exchange=${encodeURIComponent(exchange)}`),
+  constructor(private readonly mono: () => number = () => performance.now(),
+    /** Kept for call-site compatibility; the wall clock no longer decides anything. */
+    _wall: () => number = () => Date.now(),
+    private readonly request: (exchange: AuthorityExchange) => Promise<unknown> = exchange => fetchSessionAuthority(marketForExchange(exchange), exchange),
     private readonly receive: typeof receiveSessionAuthority = receiveSessionAuthority) {}
   reset(): void { this.sequence++; this.current = this.orderCurrent = { state: "unavailable", reason: "reset" }; }
   private observeMono(now: number): boolean {
@@ -115,9 +233,9 @@ export class SessionAuthorityLifetime {
       if (sequence !== this.sequence) return { state: "unavailable", reason: "superseded_response" };
       const end = this.mono();
       if (this.observeMono(end)) {
-        const wallAtEnd = this.wall();
-        orderResult = receiveSessionAuthority(raw, exchange, start, end, wallAtEnd);
-        result = this.receive(raw, exchange, start, end, wallAtEnd);
+        const expected = { market: marketForExchange(exchange), exchange };
+        orderResult = receiveSessionAuthority(raw, expected, start, end);
+        result = this.receive(raw, expected, start, end);
       } else {
         result = orderResult = { state: "unavailable", reason: "authority_clock_anomaly" };
       }

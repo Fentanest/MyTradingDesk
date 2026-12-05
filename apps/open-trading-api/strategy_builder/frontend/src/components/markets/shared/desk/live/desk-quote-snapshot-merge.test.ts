@@ -286,7 +286,7 @@ test("KR last observation keeps its own change across midnight without becoming 
   assert.equal(prior.change, 4_300);
   assert.equal(prior.priceDate, "2026-09-18");
   assert.equal(prior.ts, 0);
-  assert.equal(deskOrderEventPrice({requiresSessionAuthority:false, orderAuthority:{state:"unavailable",reason:"fixture"},nowMono:0,session:"J",selectedQuote:prior,quoteStreamFresh:false}),null);
+  assert.equal(deskOrderEventPrice({market:"kr",requiresSessionAuthority:false, orderAuthority:{state:"unavailable",reason:"fixture"},nowMono:0,session:"J",selectedQuote:prior,quoteStreamFresh:false}),null);
   const store=createQuoteOnlyStore();
   store.reset("kr:J:open::005930");
   store.applySnapshots([prior],"J","open","kr:J:open::005930");

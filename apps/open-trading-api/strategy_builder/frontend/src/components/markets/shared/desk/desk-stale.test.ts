@@ -454,7 +454,7 @@ test("W83 expiry: pending refresh retains only valid published authority", async
   const { cases } = JSON.parse(readFileSync("../../contracts/fixtures/session-authority-v1/wire.json", "utf8")) as {
     cases: { id: string; response: SessionAuthority }[];
   };
-  const regular = cases.find(({ id }) => id === "open")!.response;
+  const regular = { ...cases.find(({ id }) => id === "open")!.response, server_remaining_ms: 30_000 };
   const after = {
     ...regular, active_session: "after", as_of: regular.as_of + 31, valid_until: regular.valid_until + 31,
     authority_generation: "d".repeat(64),

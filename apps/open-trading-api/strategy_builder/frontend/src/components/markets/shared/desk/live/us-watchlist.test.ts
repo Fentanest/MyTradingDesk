@@ -27,6 +27,7 @@ function authority(instant: string | number, active: NonNullable<SessionAuthorit
     slot_generation: "a".repeat(64),
     calendar_generation: "b".repeat(64),
     authority_generation: "c".repeat(64),
+    server_remaining_ms: 20_000,
   };
 }
 test("U7 actual list success with zero/partial quotes, stale/error/empty and selected metadata", async () => {
