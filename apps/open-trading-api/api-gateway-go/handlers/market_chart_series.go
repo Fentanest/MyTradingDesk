@@ -204,7 +204,7 @@ func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now t
 		// A display page that ends at its own deadline is recorded by the
 		// acquisition entry by symbol: this defer may see the same end as a
 		// canceled context, and logging both would duplicate the reason.
-		if in.DisplayAcquisition != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if in.DisplayAcquisition != nil && failure == chartContextFailure(context.DeadlineExceeded) {
 			return
 		}
 		kind := "uncontrolled"
@@ -214,7 +214,7 @@ func serveChartSeries(ctx context.Context, d *Deps, in chartSeriesRequest, now t
 				kind = "continuation"
 			}
 		}
-		log.Printf("chart read failure market=%s request=%s empty_kind=query_failed core_elapsed_ms=%d reason=%q failure=%q", in.Key.Market, kind, time.Since(started).Milliseconds(), out.Reason, failure)
+		log.Printf("chart read failure market=%s symbol=%s axis=%s period=%s request=%s empty_kind=query_failed core_elapsed_ms=%d reason=%q failure=%q", in.Key.Market, in.Key.Symbol, in.Key.Axis, in.Key.Timeframe, kind, time.Since(started).Milliseconds(), out.Reason, failure)
 		out.failureLogged = true
 	}()
 	policy, ok := chartSeriesPolicies[in.Key.Market]
