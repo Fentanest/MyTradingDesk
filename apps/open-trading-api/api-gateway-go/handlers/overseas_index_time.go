@@ -84,11 +84,25 @@ func marketOverseasOrderbookLS(d *Deps) fiber.Handler {
 		if d.MarketData == nil {
 			return errJSON(c, fiber.StatusServiceUnavailable, "LS market-data bus is unavailable")
 		}
-		quotes, quoteErr := d.MarketData.BatchLast(c.Context(), []string{symbol})
-		books, bookErr := d.MarketData.BatchOrderbook(c.Context(), []string{symbol})
+		session := strings.ToLower(strings.TrimSpace(c.Query("session")))
+		if session != "" && !validRealtimeUSSession(session) {
+			return errJSON(c, fiber.StatusBadRequest, "valid session query required")
+		}
+		// The legacy hero route is a thin wrapper over the same v2 coordinate
+		// router as the desk SSE. It keeps the no-session response shape for
+		// context-service, and never falls back to the listing-less legacy key.
+		route, routeErr := realtimeRoute(c.UserContext(), d, "us", "us", session, []string{symbol})
+		if routeErr != nil {
+			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
+				"status": "error", "source": "ls-gsc-gsh", "unavailable": true,
+				"message": "LS GSC/GSH snapshot is unavailable",
+			})
+		}
+		quotes, quoteErr := route.quotes(c.UserContext(), d.MarketData)
+		books, bookErr := route.books(c.UserContext(), d.MarketData)
 		quote := quotes[symbol]
 		book := books[symbol]
-		now := time.Now()
+		now := lastKnownNow(d)
 		if quoteErr != nil || bookErr != nil || !quote.FromTradingDay(now) || !book.FromTradingDay(now) {
 			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
 				"status": "error", "source": "ls-gsc-gsh", "unavailable": true,

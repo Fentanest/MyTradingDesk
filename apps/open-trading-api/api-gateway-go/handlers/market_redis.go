@@ -649,6 +649,9 @@ func marketRedisPrices(d *Deps) fiber.Handler {
 		if err != nil {
 			return marketLookupFailure(c, fiber.StatusBadGateway, "redis market-data error: "+err.Error())
 		}
+		if route.market == "us" && !validRealtimeUSSession(route.session) {
+			return errJSON(c, fiber.StatusBadRequest, "valid session query required")
+		}
 		quotes, err := route.quotes(c.Context(), d.MarketData)
 		if err != nil {
 			return marketLookupFailure(c, fiber.StatusBadGateway, "redis market-data error: "+err.Error())
@@ -703,6 +706,9 @@ func marketRedisOrderbook(d *Deps) fiber.Handler {
 		route, err := realtimeRequestRoute(c, d, codes)
 		if err != nil {
 			return marketLookupFailure(c, fiber.StatusBadGateway, "redis market-data error: "+err.Error())
+		}
+		if route.market == "us" && !validRealtimeUSSession(route.session) {
+			return errJSON(c, fiber.StatusBadRequest, "valid session query required")
 		}
 		if c.Query("tab_id") != "" && !internalRealtimeCaller(c, false) {
 			noteDeskOrderbookDemand(d, codes)
