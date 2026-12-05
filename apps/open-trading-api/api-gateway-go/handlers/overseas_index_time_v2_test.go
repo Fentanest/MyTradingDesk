@@ -86,4 +86,9 @@ func TestL7G2OverseasOrderbookLegacyCompatible(t *testing.T) {
 	if status, doc := l7g2Get(t, app, "/overseas/orderbook/TEST?session=pre"); status != 400 {
 		t.Fatalf("pre alias must be rejected, not normalized: status=%d doc=%v", status, doc)
 	}
+	// The route now accepts an optional session; it must actually filter the
+	// book, not merely validate the token. Only a regular row is seeded.
+	if status, doc := l7g2Get(t, app, "/overseas/orderbook/TEST?session=premarket"); status != 503 {
+		t.Fatalf("foreign session must not reuse the regular book: status=%d doc=%v", status, doc)
+	}
 }
