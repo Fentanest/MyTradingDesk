@@ -107,6 +107,23 @@ func TestLatestKROpenDayStopsAtUnknownInterveningDay(t *testing.T) {
 			}),
 			now: kstAt(2026, 8, 10, 0, 5), want: "2026-08-06", ok: true,
 		},
+		{
+			name: "unadmitted official closed is not a verified holiday",
+			days: func() wtsCalendarSnapshot {
+				days := krDayMap(map[string]string{
+					"20260807": calendarConfirmedOpen,
+					"20260808": calendarConfirmedClosed,
+					"20260810": calendarConfirmedOpen,
+				})
+				entry := days[[3]string{"kr", "krx", "20260809"}]
+				entry.State = calendarConfirmedClosed
+				entry.Source = "official:published_schedule"
+				entry.Proof.Official = &officialEvidence{verified: false, Entry: officialObject{}}
+				days[[3]string{"kr", "krx", "20260809"}] = entry
+				return days
+			}(),
+			now: kstAt(2026, 8, 10, 0, 5), want: "", ok: false,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -193,8 +210,14 @@ func TestTrendRecorderDoesNotWritePreviousPriceOnHoliday(t *testing.T) {
 // B2: the model is chosen by the snapshot's own zone, not the request's market
 // string. A market-less US quote must still use the ET session day.
 func TestMarketlessUSSnapshotUsesItsOwnZone(t *testing.T) {
-	friday := marketdata.Quote{Present: true, TZ: ussession.ZoneName, Date: "20260807", TradeTime: "195900"}
-	if friday.FromTradingDay(etAt(2026, 8, 8, 12, 0)) {
+	now := etAt(2026, 8, 8, 12, 0)
+	// A fresh recv_ts makes this a real discriminator: a wrong KR model would fall
+	// to the 12-hour recv_ts fallback and pass, while the US model rejects Friday.
+	friday := marketdata.Quote{
+		Present: true, TZ: ussession.ZoneName, Date: "20260807", TradeTime: "195900",
+		RecvTs: now.Add(-6 * time.Hour).UnixMilli(),
+	}
+	if friday.FromTradingDay(now) {
 		t.Fatal("market-less US friday snapshot passed on saturday")
 	}
 }

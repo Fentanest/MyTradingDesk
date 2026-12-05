@@ -132,3 +132,19 @@ func TestFromTradingDayKRRejectsPreviousSession(t *testing.T) {
 	}
 }
 
+// C1: a KR snapshot with a malformed clock must not drop to recv_ts freshness.
+// Otherwise a previous-day value with a fresh reception time would pass the live
+// gate for up to 12 hours. The legacy date-only rule applies instead.
+func TestFromTradingDayKRMalformedClockDoesNotUseRecvTs(t *testing.T) {
+	now := kstAt(2026, 8, 11, 0, 5)
+	for _, clock := range []string{"1959000", "19590000", "19:59:0x", "abc"} {
+		previous := Quote{Present: true, TZ: krZoneName, Date: "20260810", TradeTime: clock, RecvTs: now.Add(-6 * time.Hour).UnixMilli()}
+		if previous.FromTradingDay(now) {
+			t.Fatalf("malformed clock %q with fresh recv_ts passed the previous day", clock)
+		}
+	}
+	sameDay := Quote{Present: true, TZ: krZoneName, Date: "20260811", TradeTime: "1959000", RecvTs: now.Add(-6 * time.Hour).UnixMilli()}
+	if !sameDay.FromTradingDay(now) {
+		t.Fatal("same-day date-only legacy rule should still pass")
+	}
+}

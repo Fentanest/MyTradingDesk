@@ -137,6 +137,13 @@ func snapshotFromTradingDay(present bool, tz, date, localTime string, recvTs int
 			if day, ok := krSessionDateFromLocal(date, localTime); ok {
 				return day == TodayKST(now)
 			}
+			// A malformed clock must not fall through to recv_ts freshness: that
+			// would let a previous-day value pass as live for up to 12 hours.
+			// Keep the legacy KR date-only rule and fail closed otherwise.
+			if day, ok := krSessionDateFromLocal(date, ""); ok {
+				return day == TodayKST(now)
+			}
+			return false
 		}
 	case date != "":
 		// A payload without a zone predates the self-describing bus contract. Keep
