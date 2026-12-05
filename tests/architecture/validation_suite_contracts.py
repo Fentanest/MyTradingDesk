@@ -649,6 +649,64 @@ def test_tz_matrix_go_package_with_only_skipped_tests_is_not_run(tmp_path: Path)
     assert "계약 유지" in ran.stdout
 
 
+def test_tz_matrix_writes_each_cell_output_to_evidence_dir(tmp_path: Path) -> None:
+    # #92 요구 1: 실패한 칸의 전문이 로그에 없어 원인을 못 봤다. 호출자가 폴더를
+    # 지정하면 스위트×존(대조군 포함) 원출력을 칸별 파일로 남기고 그 경로를 알린다.
+    body = (
+        'printf -- "--- PASS: TestUnit (0.00s)\\n'
+        'ok  \\tgithub.com/x/feed\\t0.0${RANDOM}s\\n"\n'
+    )
+    evidence = tmp_path / "evidence"
+    result = _run_tz_matrix(
+        tmp_path, "go", body, "feed", "--strict",
+        extra_env={"TZ_MATRIX_EVIDENCE_DIR": os.fspath(evidence)},
+    )
+    assert result.returncode == 0, result.stdout
+    assert os.fspath(evidence) in result.stdout
+    assert sorted(path.name for path in evidence.iterdir()) == [
+        "feed-America_New_York.log",
+        "feed-Asia_Seoul.log",
+        "feed-Pacific_Kiritimati.log",
+        "feed-UTC-control.log",
+        "feed-UTC.log",
+    ]
+    for path in evidence.iterdir():
+        assert "--- PASS: TestUnit" in path.read_text(encoding="utf-8"), path
+
+    # 지정이 없으면 종전처럼 아무 파일도 남기지 않는다.
+    plain = _run_tz_matrix(tmp_path / "plain", "go", body, "feed", "--strict")
+    assert plain.returncode == 0, plain.stdout
+    assert "증거:" not in plain.stdout
+
+
+def test_tz_matrix_timeout_names_go_tests_in_zone_and_control_summary(
+    tmp_path: Path,
+) -> None:
+    # #92 요구 3: Go 시간 초과는 `--- FAIL` 없이 panic 과 `running tests:` 목록만
+    # 찍혀 실패 서명이 비고, 어느 시험이 걸렸는지 로그에서 알 수 없었다.
+    timeout_body = (
+        "printf 'panic: test timed out after 10m0s\\n\\trunning tests:\\n"
+        "\\t\\tTestHandlersSlow (9m58s)\\n\\t\\tTestHandlersSlow/sub (9m57s)\\n"
+        "\\ngoroutine 1 [running]:\\n'\n"
+        "exit 1\n"
+    )
+    zone = _run_tz_matrix(tmp_path / "zone", "go", timeout_body, "feed")
+    assert "⏱ 시간 초과 시험: TestHandlersSlow, TestHandlersSlow/sub" in zone.stdout
+
+    # 존은 통과하고 대조군만 시간 초과로 죽는 경우도 같은 이름 요약이 필요하다.
+    control_body = (
+        'n=$(( $(cat "$COUNTER" 2>/dev/null || echo 0) + 1 )); echo $n > "$COUNTER"\n'
+        'if [ $n -le 4 ]; then printf -- "--- PASS: TestUnit (0.10s)\\n'
+        'ok  \\tgithub.com/x/feed\\t0.1s\\n"; exit 0; fi\n'
+        "printf 'panic: test timed out after 10m0s\\n\\trunning tests:\\n"
+        "\\t\\tTestControlHang (9m59s)\\n'\n"
+        "exit 1\n"
+    )
+    control = _run_tz_matrix(tmp_path / "control", "go", control_body, "feed")
+    assert "대조군 TZ=UTC ❌ 실패 (exit 1)" in control.stdout
+    assert "⏱ 시간 초과 시험: TestControlHang" in control.stdout
+
+
 def _run_ruff_upi_checker(
     manifest_path: Path,
     diagnostics_path: Path,
