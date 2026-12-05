@@ -179,7 +179,7 @@ func main() {
 	// 미장(해외주식) 차트 — LS g3203/g3204를 코어엔진 경유로. 기존 KIS 해외 차트
 	// 라우트와 나란히 추가되는 경로다(프론트 전환은 다음 라운드).
 	handlers.RegisterOverseasChart(api.Group("/markets/overseas"), deps)
-	handlers.RegisterSessionAuthority(api.Group("/markets/overseas"), deps)
+	handlers.RegisterSessionAuthority(api.Group("/markets"), deps)
 	handlers.RegisterExecution(api.Group("/execution"), deps)
 	handlers.RegisterWorkspaceState(api.Group("/workspace"), deps)
 	handlers.RegisterTradingAgents(api.Group("/trading-agents"), deps)
