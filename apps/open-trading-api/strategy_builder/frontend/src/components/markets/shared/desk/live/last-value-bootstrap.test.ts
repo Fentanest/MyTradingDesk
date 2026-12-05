@@ -184,16 +184,17 @@ test('R6-1 repro 1: 45s trades + minute-bar observations in the controller order
  const {quoteLookupErrorFor}=await import('./useQuoteOnlyStream');
  const {chooseDisplayedQuote,chartQuoteObservation,quoteLookupNotice,displayedQuoteSourceLabel}=await import('./quote-display-time');
  const at=Date.parse('2026-11-12T01:05:00Z'),A='005930',key='kr:UN:open:2026-11-12:'+A,ctx={axis:'UN' as const,state:'open' as const,tradingDate:'2026-11-12'};
+ const authority={market:'kr',exchange:'UN',state:'open',trading_date:'2026-11-12'} as never;
  const rows=[{kind:'snapshot' as const,market:'kr' as const,symbol:A,quote_axis:'unified' as const,price:100,source:'feed_snapshot',price_date:'2026-11-12',quoted_at:new Date(at-60_000).toISOString(),observed_at:new Date(at-60_000).toISOString(),durable_at:new Date(at-60_000).toISOString(),stale_reason:'last_known_snapshot',requested_axis:'unified',requested_axis_open:true,requested_axis_date:'2026-11-12'}];
  const resp=(failed:boolean,extra:Record<string,unknown>={})=>({market:'kr' as const,source:'last-known',quote_axis:'unified' as const,quotes:rows,query_failed:failed,requested_codes:[A],...extra}) as never;
- const s=createQuoteOnlyStore();s.reset(key);
+ const s=createQuoteOnlyStore(()=>authority);s.reset(key);
  applyDisplayQuoteBootstrap(s,resp(false,{stored_only:true}),'kr',ctx,key);applyDisplayQuoteBootstrap(s,resp(true),'kr',ctx,key);
  const overlayAt=(barStartSec:number,observedMs:number,close:number)=>({candles:[{time:barStartSec,open:100,high:close,low:99,close,volume:7,marketSession:'UN'}],candleAxis:'UN',
   candleAuthority:{state:'forming',currentBarTs:barStartSec,expectedBucket:'',stateAsOf:new Date(observedMs).toISOString(),retryAt:'',source:'fixture',tradingDate:'2026-11-12',expectedSourceAxis:'UN',liveLegOutcome:'bars',liveLegRows:1,skippedReason:'',providerErrorClass:'',providerErrorMessage:'',finality:'forming'}});
  const shown=(overlay:unknown,now:number)=>{const snap=s.getSnapshot();
-  const base=chooseDisplayedQuote(snap.displayByCode?.[A]??snap.byCode[A],undefined,'kr','UN',60_000,snap.byCode[A],now);
+  const base=chooseDisplayedQuote(snap.displayByCode?.[A]??snap.byCode[A],undefined,'kr','UN',60_000,snap.byCode[A],now,authority);
   const chart=overlay?chartQuoteObservation(overlay as never,'1m',A,'UN',base,'kr'):null;
-  const q=chooseDisplayedQuote(base,undefined,'kr','UN',60_000,chart,now);
+  const q=chooseDisplayedQuote(base,undefined,'kr','UN',60_000,chart,now,authority);
   return {notice:quoteLookupNotice(quoteLookupErrorFor(snap,A),q),label:displayedQuoteSourceLabel(q,undefined,'kr','UN')};};
  const trail:{notice:string|null;label:string|null}[]=[];
  for(let i=1;i<=4;i++){

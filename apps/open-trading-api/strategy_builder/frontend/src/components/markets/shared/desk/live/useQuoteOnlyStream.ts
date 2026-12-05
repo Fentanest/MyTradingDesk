@@ -215,9 +215,9 @@ function requestedQuoteAfter(candidate: DeskLiveQuoteSnapshot, current: DeskLive
  if ((candidate.axis===axis)!==(current.axis===axis)) return candidate.axis===axis;
  return quoteSnapshotAfter(candidate,current,state);
 }
-function displayQuoteAfter(candidate:DeskLiveQuoteSnapshot,current:DeskLiveQuoteSnapshot,axis:DeskLiveAxis,state:QuoteAxisState,pollMs:number){
+function displayQuoteAfter(candidate:DeskLiveQuoteSnapshot,current:DeskLiveQuoteSnapshot,axis:DeskLiveAxis,state:QuoteAxisState,pollMs:number,authority?:Readonly<SessionAuthority>|null){
  const proof=candidate.requestedAxis===axis?candidate:current;
- return preferQuoteObservation(candidate,current,axis,pollMs,Date.now(),quoteFallbackAllowed(axis,proof,Date.now()))??quoteSnapshotAfter(candidate,current,state);
+ return preferQuoteObservation(candidate,current,axis,pollMs,Date.now(),quoteFallbackAllowed(axis,proof,Date.now(),authority))??quoteSnapshotAfter(candidate,current,state);
 }
 
 function sameQuoteObservation(current: DeskLiveQuoteSnapshot, candidate: DeskLiveQuoteSnapshot): boolean {
@@ -306,7 +306,7 @@ export function quoteBootstrapDue(snapshot: Pick<QuoteOnlySnapshot, "errorCodes"
   return Boolean(snapshot.pendingCloseCodes?.length) || snapshot.errorCodes.length > 0 || now - snapshot.lastFrameAt > 30_000;
 }
 
-export function createQuoteOnlyStore(): QuoteOnlyStore {
+export function createQuoteOnlyStore(authority:()=>Readonly<SessionAuthority>|null|undefined=()=>undefined): QuoteOnlyStore {
   const listeners = new Set<() => void>();
   let snapshot = EMPTY_QUOTE_ONLY_SNAPSHOT;
   let pollIntervalMs=0;
@@ -346,7 +346,7 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
         if (!quoteFrameMatchesCurrentAxis(frame, axis)) continue;
         const candidate = quoteSnapshot(frame);
         const displayed=display[frame.code];
-        if(!displayed||displayQuoteAfter(candidate,displayed,axis,axisState,pollIntervalMs)){
+        if(!displayed||displayQuoteAfter(candidate,displayed,axis,axisState,pollIntervalMs,authority())){
           display[frame.code]={...withQuoteAxisProof(withQuoteReference(candidate,displayed),displayed),kind:"snapshot",ts:0};displayChanged=true;
         }
         const current = latest[frame.code];
@@ -385,7 +385,7 @@ export function createQuoteOnlyStore(): QuoteOnlyStore {
           display[candidate.code]={...previousDisplay,requestedAxis:axis,requestedAxisOpen:candidate.requestedAxisOpen,requestedAxisDate:candidate.requestedAxisDate,requestedAxisStart:candidate.requestedAxisStart};displayChanged=true;
         }
         const displayed=display[candidate.code];
-        if(!displayed||displayQuoteAfter(candidate,displayed,axis,axisState,pollIntervalMs)){
+        if(!displayed||displayQuoteAfter(candidate,displayed,axis,axisState,pollIntervalMs,authority())){
           const next = withQuoteAxisProof(withQuoteReference(candidate, displayed), displayed);
           display[candidate.code] = { ...next, ...(displayed && sameQuoteObservation(displayed, candidate) ? quoteBasis(displayed) : {}), kind: "snapshot", ts: 0 };
           displayChanged = true;
@@ -537,7 +537,13 @@ export function useQuoteOnlyStream({
   const quoteContext = market === "us" && !currentContext.axis
     ? { ...currentContext, axis: "regular" as const } : currentContext;
   const connectionKey = `${market}:${quoteContext.axis ?? session}:${quoteContext.state ?? "bootstrap"}:${quoteContext.tradingDate ?? ""}:${codesKey}`;
-  const [store] = useState(createQuoteOnlyStore);
+  // The store is created once; the provider reads the latest server authority so
+  // the KR fallback window follows authority expiry without recreating the store.
+  const authorityRef = useRef<Readonly<SessionAuthority> | undefined>(usAuthority);
+  useLayoutEffect(() => {
+    authorityRef.current = usAuthority;
+  }, [usAuthority]);
+  const [store] = useState(() => createQuoteOnlyStore(() => authorityRef.current));
   const snapshot = useSyncExternalStore(
     store.subscribe,
     store.getSnapshot,
@@ -641,7 +647,7 @@ export function useQuoteOnlyStream({
     );
     const refresh = window.setInterval(() => {
       const snapshot=store.getSnapshot();
-      const closed=quoteContext.state==="closed"||!quoteFallbackWindowOpen(axis,Date.now())
+      const closed=quoteContext.state==="closed"||!quoteFallbackWindowOpen(axis,Date.now(),authorityRef.current)
         ||market==="us"&&usSessionAt(new Date()).code!==axis
         ||streamCodes.some(code=>snapshot.displayByCode?.[code]?.requestedAxisOpen===false);
       // main: 닫힌 축은 주기마다 다시 확인. 이 브랜치: 정식 조회 실패가 남은 종목이 있으면 다른 종목 체결이
