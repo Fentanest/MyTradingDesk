@@ -189,6 +189,13 @@ impl Failure {
             reason: "provider_response_invalid",
         }
     }
+    /// The source table has no row for this coordinate; never guess a lane.
+    pub(super) fn unsupported_source() -> Self {
+        Self {
+            health: Health::Unverified,
+            reason: "unsupported_source_coordinate",
+        }
+    }
     pub(super) fn query() -> Self {
         Self {
             health: Health::QueryFailed,
@@ -228,7 +235,15 @@ pub(super) struct BrokerProvider {
 }
 impl Provider for BrokerProvider {
     async fn fetch_tail(&mut self, r: &Request, calls: &mut usize, since: i64) -> std::result::Result<Batch, Failure> {
-        self.ls(r, calls, Some(since), super::revalidation::TAIL_MAX_PAGES as usize).await
+        // Tail reads are an LS capability. A KR key that somehow reaches this
+        // path must take the table's KIS lane, never an LS tail walk.
+        match super::planning::resolve_source_spec(&r.key).lane {
+            super::planning::SourceLane::Ls => {
+                self.ls(r, calls, Some(since), super::revalidation::TAIL_MAX_PAGES as usize).await
+            }
+            super::planning::SourceLane::Kis => self.kis(r, calls).await,
+            super::planning::SourceLane::Unsupported => Err(Failure::unsupported_source()),
+        }
     }
     fn deadline(&self) -> Option<tokio::time::Instant> {
         self.deadline
@@ -238,10 +253,10 @@ impl Provider for BrokerProvider {
         r: &Request,
         calls: &mut usize,
     ) -> std::result::Result<Batch, Failure> {
-        if r.key.market == "kr" {
-            self.kis(r, calls).await
-        } else {
-            self.ls(r, calls, None, MAX_CALLS).await
+        match super::planning::resolve_source_spec(&r.key).lane {
+            super::planning::SourceLane::Kis => self.kis(r, calls).await,
+            super::planning::SourceLane::Ls => self.ls(r, calls, None, MAX_CALLS).await,
+            super::planning::SourceLane::Unsupported => Err(Failure::unsupported_source()),
         }
     }
 }
@@ -557,24 +572,28 @@ impl BrokerProvider {
 
     pub(super) async fn repair_minutes(&self, request: &Request, from: i64, until: i64) -> std::result::Result<Batch, Failure> {
         let mut calls = 0;
-        let mut batch = if request.key.market == "kr" {
-            let local = |ts| DateTime::from_timestamp(ts, 0).map(|value| value.with_timezone(&chrono_tz::Asia::Seoul));
-            let (from, until) = (local(from).ok_or_else(Failure::invalid)?, local(until).ok_or_else(Failure::invalid)?);
-            if from.date_naive() != until.date_naive() { return Err(Failure::invalid()); }
-            let (rows, covered, damaged) = self.kis_window_received(request, from.date_naive(),
-                (&from.format("%H%M%S").to_string(), &until.format("%H%M%S").to_string()), &mut calls, true).await?;
-            if !covered || damaged != 0 { return Err(Failure { health: Health::Unverified, reason: "minute_repair_window_unverified" }); }
-            rows
-        } else {
-            let batch = self.ls_received(request, &mut calls, Some(from), MAX_CALLS, true).await?;
-            if let Some(failure) = batch.failure { return Err(failure); }
-            if batch.pending_before.is_some() || batch.damaged_rows
-                || batch.bars.first_key_value().is_none_or(|(ts, _)| *ts > from)
-                || batch.observation.as_ref().is_none_or(|obs| obs.truncated || obs.parse_errors != 0)
-            {
-                return Err(Failure { health: Health::Unverified, reason: "minute_repair_window_unverified" });
+        let mut batch = match super::planning::resolve_source_spec(&request.key).lane {
+            super::planning::SourceLane::Kis => {
+                let local = |ts| DateTime::from_timestamp(ts, 0).map(|value| value.with_timezone(&chrono_tz::Asia::Seoul));
+                let (from, until) = (local(from).ok_or_else(Failure::invalid)?, local(until).ok_or_else(Failure::invalid)?);
+                if from.date_naive() != until.date_naive() { return Err(Failure::invalid()); }
+                let (rows, covered, damaged) = self.kis_window_received(request, from.date_naive(),
+                    (&from.format("%H%M%S").to_string(), &until.format("%H%M%S").to_string()), &mut calls, true).await?;
+                if !covered || damaged != 0 { return Err(Failure { health: Health::Unverified, reason: "minute_repair_window_unverified" }); }
+                rows
             }
-            batch
+            super::planning::SourceLane::Ls => {
+                let batch = self.ls_received(request, &mut calls, Some(from), MAX_CALLS, true).await?;
+                if let Some(failure) = batch.failure { return Err(failure); }
+                if batch.pending_before.is_some() || batch.damaged_rows
+                    || batch.bars.first_key_value().is_none_or(|(ts, _)| *ts > from)
+                    || batch.observation.as_ref().is_none_or(|obs| obs.truncated || obs.parse_errors != 0)
+                {
+                    return Err(Failure { health: Health::Unverified, reason: "minute_repair_window_unverified" });
+                }
+                batch
+            }
+            super::planning::SourceLane::Unsupported => return Err(Failure::unsupported_source()),
         };
         batch.bars.retain(|ts, _| (from..until).contains(ts));
         batch.row_received.retain(|ts, _| batch.bars.contains_key(ts));
