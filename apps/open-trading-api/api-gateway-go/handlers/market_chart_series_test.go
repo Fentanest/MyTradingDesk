@@ -165,7 +165,7 @@ func TestMinuteAcquisitionResponseKeepsPartialAndFailedRows(t *testing.T) {
 			for i := 0; i < 5; i++ {
 				out.Bars = append(out.Bars, p3cBar(int64(60+i*60), float64(i+1), "Closed"))
 			}
-			return minuteAcquisitionResponse(c, out)
+			return minuteAcquisitionResponse(c, out, "")
 		})
 		res, err := app.Test(httptest.NewRequest("GET", "/", nil))
 		if err != nil {
