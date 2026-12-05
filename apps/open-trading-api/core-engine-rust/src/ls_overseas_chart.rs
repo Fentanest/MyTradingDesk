@@ -22,7 +22,7 @@
 //! `b.Ts - b.Ts%step` = epoch floor), KIS 차트. 프론트
 //! `desk/live/chart-bar.ts planLiveBar` 도 시작 라벨을 전제로 "진행 중인 봉"을 고른다.
 //!
-//! 그래서 [`relabel_minute_bars_to_interval_start`] 가 **한 곳에서** 규약을 맞춘다.
+//! 그래서 [`crate::ls_rest::relabel_minute_bars_to_interval_start`] 가 **한 곳에서** 규약을 맞춘다.
 //! 그 한 곳은 이제 **라우트가 아니라 페치 경계**다
 //! ([`crate::ls_rest::OverseasChartFetch::finish_minute`], `fetch_overseas_minute_chart`
 //! 안). 라우트에 두면 `fetch_overseas_minute_chart` 를 직접 부르는 다른 호출자
@@ -407,8 +407,6 @@ fn annotate_periodic_full(mut body: Value) -> Value {
     body["desk_chart"]["periodic_check"] = json!(check);
     body
 }
-
-
 
 
 /// GET /api/ls/overseas/candles/:symbol — LS 해외주식 차트(분/일주월년).
@@ -881,8 +879,7 @@ async fn ls_overseas_candles_inner(
 // The ET minute grid lives in `crate::us_minute` (lowest layer). These
 // re-exports keep every existing caller and test path unchanged.
 pub(crate) use crate::us_minute::{
-    chronological_minute_end, expected_minute_bucket, is_us_chronological_minute_bar,
-    next_et_minute_bucket,
+    expected_minute_bucket, is_us_chronological_minute_bar, next_et_minute_bucket,
 };
 
 /// 현재 봉 없음 진단 로그로 이미 남긴 상태 집합(주기·세션·기대 칸·마지막 봉·조회 결과). 종목이
@@ -1032,65 +1029,6 @@ pub(crate) fn reset_cache_for_test() {
 // --- 응답 조립 --------------------------------------------------------------
 
 
-/// LS 가 **끝 시각으로 라벨한** 분봉을 이 저장소 규약(구간 **시작** 라벨)으로 되돌린다.
-///
-/// # 왜 필요한가 (실측 2026-08-07 AAPL, exchcd=82)
-/// LS `g3203` 은 봉을 그 구간의 끝 시각으로 라벨한다. 거래량이 증명한다 —
-/// 정규장 개장 물량(1분봉 56,235주)이 `09:30` 이 아니라 `09:31` 봉에 있고, 종가
-/// 크로스(74,588주)가 `16:00` 봉에 있다. 즉 `09:31` 봉 = `[09:30, 09:31)` 이다.
-///
-/// 세션 창은 반열림 `[start, end)` ([`us_session`])이라 **시작 순간**을 넣어야
-/// 맞는다. 끝 라벨을 그대로 넣으면 경계마다 정확히 한 봉씩 밀려서
-/// 개장 물량이 프리마켓 마지막 봉으로, 종가 크로스가 애프터 첫 봉으로 간다.
-/// 봉 개수는 양쪽 다 같으므로(정규장 390봉) 카운트로는 드러나지 않는다.
-///
-/// # 왜 페치 경계에서 한 번만 부르는가
-/// [`crate::ls_rest::parse_g3203_candles`] 는 LS 원문을 **무보정으로** 옮기는
-/// 계층이다. 규약 변환을 파서에도 넣으면 두 번 밀리는(= `-2*ncnt분`) 사고가 열린다.
-/// 그래서 유일한 호출 지점은 [`crate::ls_rest::OverseasChartFetch::finish_minute`]
-/// (= `fetch_overseas_minute_chart` 안)이고, 이 함수는 그 한 곳에서만 불린다.
-///
-/// 종전에는 라우트 핸들러가 불렀다. 그 위치의 문제는 `fetch_overseas_minute_chart`
-/// 를 직접 부르는 **다른 호출자**(미장 캔들 스토어 라이터)가 원문 끝 라벨을 받는다는
-/// 것이다 — 그 값을 저장하면 화면과 한 주기 어긋난 시계열이 조용히 쌓인다.
-///
-/// 가드 둘: 아래 `ls_raw_g3203_labels_are_interval_end` 가 파서 쪽 이중 보정을 막고,
-/// `ls_rest` 의 `fetch_boundary_emits_interval_start_while_the_parser_stays_interval_end`
-/// 가 페치 경계에서 보정이 사라지는 것을 막는다.
-///
-/// # 국장은 손대지 않는다
-/// 국장 LS 분봉(`t8452`, `parse_ls_minute_candles`)의 라벨 규약은 **미검증**이다
-/// (스펙에 시작/끝 명시 없음, 공식 예시가 연속 구간이라 판별 불가, DB 적재분은
-/// 전부 KIS 출처라 대조 불가). 같은 벤더의 같은 계열 TR 이라 끝 라벨일 가능성이
-/// 높다는 것은 추측이므로, 프로브 1콜(`t8452` 005930 1분 — 연속매매 마지막 봉이
-/// `151900`이면 시작 라벨, `152000`이면 끝 라벨)로 확정하기 전에는 건드리지 않는다.
-pub(crate) fn relabel_minute_bars_to_interval_start(candles: &mut [OverseasCandle], ncnt: u32) {
-    if ncnt == 0 {
-        return;
-    }
-    let span = ncnt as i64 * 60;
-    for c in candles.iter_mut() {
-        // 일봉 계열(시각 없음)과 파싱 실패분은 손대지 않는다 — 라벨 규약이 다르다.
-        if c.ts <= 0 || c.local_time.is_empty() {
-            continue;
-        }
-        let start = c.ts - span;
-        // 문자열이 아니라 epoch 에서 되돌린다. 자정 넘김(00:00 → 전날 23:5x)과
-        // DST 갭(03:00 EDT 의 1분 전은 02:59 가 아니라 01:59 EST)을 문자열 뺄셈으로
-        // 하면 없는 벽시계를 만들어 낸다.
-        let (local_date, local_time) = us_session::local_yyyymmdd_hhmmss_from_epoch(start);
-        // 세션·거래일은 **시작 순간**으로 다시 판정한다. `from_local(원문)` 을 쓰면
-        // 시작이 전날로 넘어가는 봉(라벨 00:00 → 시작 23:59)을 표현할 수 없다.
-        let state = us_session::at(start);
-        c.ts = start;
-        c.local_date = local_date;
-        c.local_time = local_time;
-        c.trading_date = state.trading_date;
-        c.session = Some(state.code);
-    }
-}
-
-
 // N15-R3-1: the daily own-feed producer lives in crate::us_forming_bar.
 // This existing minute projection remains unchanged. N15-R3-2 attaches the
 // display-only D block via `with_session_forming` -> crate::us_forming_response.
@@ -1117,3 +1055,4 @@ mod tests;
 #[cfg(test)]
 #[path = "ls_overseas_chart/tests/label_boundary.rs"]
 mod label_boundary_tests;
+

@@ -1816,16 +1816,10 @@
             regular_daily_seed_path(root.to_str().unwrap()),
             root.join("wts/us_regular_daily_seeds.json")
         );
-        // Seed consumers must never invoke a candle repository API.
+        // Seed consumers must never invoke a candle repository API. `seed.rs` is
+        // seed-only, so scan the whole file instead of a function slice.
         let source = include_str!("../seed.rs");
-        let seed_helpers = source
-            .split("fn regular_daily_seed_path(")
-            .nth(1)
-            .unwrap()
-            .split("fn ")
-            .take(7)
-            .collect::<Vec<_>>()
-            .join("fn ");
+        let seed_helpers = source;
         for forbidden in [
             "us_candle_store::",
             "historical_reader::",

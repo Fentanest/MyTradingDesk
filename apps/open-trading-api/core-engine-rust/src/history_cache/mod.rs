@@ -662,7 +662,7 @@ pub(crate) fn bar_timing(key: &Key, ts: i64) -> Result<(i64, i64)> {
     let (start, settlement_at) = if key.timeframe.ends_with('m') {
         let minutes = crate::candle_time::minute_ncnt(&key.timeframe).context("minute interval")?;
         let end = if key.all_sessions() {
-            crate::ls_overseas_chart::chronological_minute_end(ts, minutes)
+            crate::us_minute::chronological_minute_end(ts, minutes)
         } else {
             ts + i64::from(minutes) * 60
         };
@@ -986,7 +986,7 @@ async fn read_owned<P: provider::Provider>(
         response.observation = batch.observation.map(|mut observation| {
             let minutes = crate::candle_time::minute_ncnt(&request.key.timeframe)
                 .expect("validated US minute interval");
-            observation.candles.retain(|c| crate::ls_overseas_chart::is_us_chronological_minute_bar(c.ts, minutes));
+            observation.candles.retain(|c| crate::us_minute::is_us_chronological_minute_bar(c.ts, minutes));
             observation
         });
         response.observation_check = check;

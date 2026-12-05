@@ -1,5 +1,5 @@
     use super::*;
-    use crate::ls_rest::parse_g3203_candles;
+    use crate::ls_rest::{parse_g3203_candles, relabel_minute_bars_to_interval_start};
 
     /// 2026-08-07 AAPL 1분봉(실측) — 경계 구간만. 원문 라벨은 **구간 끝**이다.
     const G3203_AAPL_20260807_1M: &str = r#"{"g3203OutBlock1": [

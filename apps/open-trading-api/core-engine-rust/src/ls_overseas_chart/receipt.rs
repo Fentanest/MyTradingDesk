@@ -16,6 +16,7 @@ pub(super) struct N15ReceiptAtom {
     pub(super) collection_generation: Option<String>,
 }
 
+/// Display observations only. This input never supplies canonical bars/candles.
 #[derive(Clone, Debug)]
 pub(super) struct N15ReceiptSnapshot {
     pub(super) stream_generation: String,

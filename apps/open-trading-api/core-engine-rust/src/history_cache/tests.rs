@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 mod daily_latency;
 mod golden;
+mod structure;
 mod kr_daily_finality;
 mod page_deadline;
 mod minute_resume;
