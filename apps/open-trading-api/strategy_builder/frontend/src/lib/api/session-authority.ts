@@ -154,7 +154,13 @@ export type AuthorityResult = { state: "available"; authority: Readonly<Received
 /** Refresh a live authority before expiry so session-sensitive chart timers
  * are not repeatedly unmounted by an avoidable 30-second authority gap. */
 export function sessionAuthorityRefreshDue(result: AuthorityResult, now: number, lastRefresh: number): boolean {
-  if (!Number.isFinite(now) || !Number.isFinite(lastRefresh) || now - lastRefresh < 3_000) return false;
+  if (!Number.isFinite(now) || !Number.isFinite(lastRefresh)) return false;
+  // A confirmation that reached its server lifetime end is an emergency: ask
+  // again on this tick regardless of the 3-second floor, so a boundary-cut
+  // answer does not leave a multi-second "미확인" gap. Failed/invalid responses
+  // still keep the normal retry floor below.
+  if (result.state === "unavailable" && result.reason === "authority_expired") return true;
+  if (now - lastRefresh < 3_000) return false;
   return result.state === "unavailable" || result.expiresMono - now <= 5_000;
 }
 
@@ -206,10 +212,10 @@ export class SessionAuthorityLifetime {
       this.current = this.orderCurrent = { state: "unavailable", reason: "authority_expired_or_clock_anomaly" };
     } else {
       if (this.current.state === "available" && now >= this.current.expiresMono) {
-        this.current = { state: "unavailable", reason: "authority_expired_or_clock_anomaly" };
+        this.current = { state: "unavailable", reason: "authority_expired" };
       }
       if (this.orderCurrent.state === "available" && now >= this.orderCurrent.expiresMono) {
-        this.orderCurrent = { state: "unavailable", reason: "authority_expired_or_clock_anomaly" };
+        this.orderCurrent = { state: "unavailable", reason: "authority_expired" };
       }
     }
     return Object.freeze({ ...this.current });

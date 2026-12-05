@@ -15,7 +15,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { domesticWatchlistRevision, normalizeTrendEntries } from "@/lib/api/trend-recorder";
 import { ApiError } from "@/lib/api/client";
 import { SessionAuthorityLifetime, receiveDisplaySessionAuthority, sessionAuthorityRefreshDue, type SessionAuthority } from "@/lib/api/session-authority";
-import { deskOrderEventPrice } from "./live/order-event-price";
+import { deskOrderEventPrice, sessionAuthorityGatesPrice } from "./live/order-event-price";
 import { executeOrder, modifyOrder } from "@/lib/api/orders";
 import { checkWebSession, endWebSession } from "@/lib/api/web-session";
 import { normalizeDomesticOrderCode, normalizeDomesticStockCode, normalizeDomesticStockCodeWithPrefix } from "@/lib/domestic-stock-code";
@@ -459,7 +459,7 @@ test("W83 expiry: pending refresh retains only valid published authority", async
     ...regular, active_session: "after", as_of: regular.as_of + 31, valid_until: regular.valid_until + 31,
     authority_generation: "d".repeat(64),
   };
-  const expired = { state: "unavailable", reason: "authority_expired_or_clock_anomaly" };
+  const expired = { state: "unavailable", reason: "authority_expired" };
   for (const [name, anomaly] of [["expiry", null], ["reversal", 28_000], ["non-finite clock", NaN]] as const) {
     await t.test(name, async (t) => {
       const r = runtime();
@@ -480,7 +480,7 @@ test("W83 expiry: pending refresh retains only valid published authority", async
         "./live/order-event-price": { deskOrderEventPrice: (input: Parameters<typeof deskOrderEventPrice>[0]) => {
           observed.orderAuthority = input.orderAuthority;
           return deskOrderEventPrice(input);
-        } },
+        }, sessionAuthorityGatesPrice },
         "@/lib/api/session-authority": {
           receiveDisplaySessionAuthority,
           sessionAuthorityRefreshDue,

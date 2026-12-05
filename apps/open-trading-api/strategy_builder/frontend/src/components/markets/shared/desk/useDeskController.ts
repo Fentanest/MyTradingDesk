@@ -44,7 +44,7 @@ import type {
   DeskTabId,
   MarketId,
 } from "./types";
-import { deskOrderEventPrice } from "./live/order-event-price";
+import { deskOrderEventPrice, sessionAuthorityGatesPrice } from "./live/order-event-price";
 import { usCurrentQuoteAxis, usQuoteSampleCurrent } from "./live/us-watchlist";
 import { revalueDeskPortfolio } from "./live/account-live";
 import {quoteMatchesVenue} from "./live/quote-observation";
@@ -213,9 +213,9 @@ export function useDeskController(
       if (inFlight) {
         // The lifetime reports "loading" during refresh, while consumers still
         // hold the previous publication. Check its own expiry and the clock fence.
-        const expired = { state: "unavailable", reason: "authority_expired_or_clock_anomaly" } as const;
+        const expired = { state: "unavailable", reason: "authority_expired" } as const;
         const clockAnomaly = !Number.isFinite(now) ||
-          (current.state === "unavailable" && current.reason === expired.reason);
+          (current.state === "unavailable" && current.reason === "authority_expired_or_clock_anomaly");
         const expire = (result: AuthorityResult) =>
           result.state === "available" && (clockAnomaly || now >= result.expiresMono) ? expired : result;
         setAuthoritySnapshot((snapshot) => {
@@ -481,17 +481,15 @@ export function useDeskController(
   // REST 부트스트랩은 표시만 한다. 주문·차트 입력은 종전 폴 값 또는 실제 SSE
   // 프레임(ts>0)만 받으며 공식 종가/복원 snapshot을 체결로 소비하지 않는다.
   // Keep the candidate's chart display input separate from strict order input.
-  // The confirmation lifetime is monotonic and server-measured; the browser
-  // wall clock cannot revive an expired confirmation for display or order.
-  const displayAuthorityCurrent = !rules.requiresSessionAuthority ||
+  // The confirmation lifetime gates US price only. KR price/display keeps its
+  // pre-E2 behavior; KR order permission stays with OrderAuthority/capability.
+  const priceAuthorityGate = sessionAuthorityGatesPrice(market, rules.requiresSessionAuthority);
+  const displayAuthorityCurrent = !priceAuthorityGate ||
     (authorityResult.state === "available" && performance.now() < authorityResult.expiresMono);
   const currentStreamQuote = selectedQuote?.ts && quoteStreamFresh &&
-    (!rules.requiresSessionAuthority || (market === "us"
-      ? usQuoteSampleCurrent(selectedQuote, session, authority)
-      : quoteMatchesVenue(displayAxis, selectedQuote)));
-  const currentPollQuote = !rules.requiresSessionAuthority || (market === "us"
-    ? Boolean(polledMatched?.quoteFrame && usCurrentQuoteAxis(polledMatched.quoteFrame, session, authority))
-    : Boolean(polledMatched));
+    (!priceAuthorityGate || usQuoteSampleCurrent(selectedQuote, session, authority));
+  const currentPollQuote = !priceAuthorityGate || Boolean(polledMatched?.quoteFrame &&
+    usCurrentQuoteAxis(polledMatched.quoteFrame, session, authority));
   const symbolUnconfirmed = listedSelectionUnconfirmed || active?.symbolUnconfirmed === true;
   const displayEventPrice = symbolUnconfirmed || !displayAuthorityCurrent ? null : currentStreamQuote
     ? selectedQuote!.price

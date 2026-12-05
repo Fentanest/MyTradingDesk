@@ -33,15 +33,15 @@ export type ServerMarketStatus = {
 };
 
 const KR_VENUE_STATUS: Record<string, { label: string; hint: string }> = {
-  opening_auction: { label: "시가 단일가", hint: "08:50~09:00 시가 단일가 구간입니다." },
+  opening_auction: { label: "시가 단일가", hint: "시가 단일가 구간입니다." },
   regular: { label: "KRX 정규장", hint: "KRX 정규장이 진행 중입니다." },
-  closing_auction: { label: "종가 단일가", hint: "15:20~15:30 종가 단일가 구간입니다." },
-  post_offhours_close: { label: "KRX 장후 시간외", hint: "15:40~16:00 종가매매 시간외 구간입니다." },
-  post_offhours_single: { label: "KRX 장후 단일가", hint: "16:00~18:00 장후 단일가 구간입니다." },
-  krx_aftermarket: { label: "KRX 장후 시간외", hint: "16:00~20:00 KRX 장후 시간외 구간입니다." },
-  pre: { label: "NXT 프리마켓", hint: "08:00~08:50 NXT 프리마켓 체결 시간입니다." },
-  main: { label: "NXT 메인마켓", hint: "09:00:30~15:20 NXT 메인마켓이 진행 중입니다." },
-  restricted_order_entry: { label: "NXT 접수 제한", hint: "NXT는 주문 접수만 가능한 구간입니다." },
+  closing_auction: { label: "종가 단일가", hint: "종가 단일가 구간입니다." },
+  post_offhours_close: { label: "KRX 종가매매", hint: "종가매매 시간외 구간입니다." },
+  post_offhours_single: { label: "KRX 장후 단일가", hint: "장후 단일가 구간입니다." },
+  krx_aftermarket: { label: "KRX 장후 시간외", hint: "KRX 장후 시간외 구간입니다." },
+  pre: { label: "NXT 프리마켓", hint: "NXT 프리마켓 체결 시간입니다." },
+  main: { label: "NXT 메인마켓", hint: "NXT 메인마켓이 진행 중입니다." },
+  restricted_order_entry: { label: "NXT 접수 제한", hint: "NXT 주문 접수 제한 구간입니다." },
   after: { label: "NXT 장후 시간외", hint: "NXT 장후 시간외 체결 구간입니다." },
 };
 

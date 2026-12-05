@@ -16,6 +16,7 @@ import {
   sessionAuthorityLifetimeFor,
   sessionAuthorityRefreshDue,
   type AuthorityExchange,
+  type AuthorityResult,
 } from "./session-authority";
 
 const fixtures = JSON.parse(readFileSync("../../contracts/fixtures/session-authority-v1/wire.json", "utf8")).cases as { id: string; response: Record<string, unknown> }[];
@@ -244,6 +245,41 @@ test("UC-4 authority refresh starts before expiry and keeps the 3-minute chart c
   assert.equal(sessionAuthorityRefreshDue(available, 25_000, 0), true);
   assert.equal(sessionAuthorityRefreshDue(available, 26_000, 24_000), false);
   assert.equal(sessionAuthorityRefreshDue({ state: "unavailable", reason: "expired" }, 31_000, 25_000), true);
+});
+
+test("expired authority bypasses the 3-second retry floor; failures keep it", () => {
+  assert.equal(sessionAuthorityRefreshDue({ state: "unavailable", reason: "authority_expired" }, 1_000, 900), true);
+  assert.equal(sessionAuthorityRefreshDue({ state: "unavailable", reason: "authority_request_failed" }, 1_000, 900), false);
+  assert.equal(sessionAuthorityRefreshDue({ state: "unavailable", reason: "authority_response_invalid" }, 1_000, 900), false);
+  assert.equal(sessionAuthorityRefreshDue({ state: "unavailable", reason: "authority_clock_anomaly" }, 1_000, 900), false);
+});
+
+test("a boundary-cut authority resumes within one RTT (plus one tick), not two seconds", () => {
+  const open = byId("open");
+  const before = receiveSessionAuthority(
+    { ...open, as_of: 0, valid_until: 1, session_start_ts: 0, server_remaining_ms: 1000 }, "NAS", 0, 0,
+  );
+  assert.equal(before.state, "available");
+  const afterRaw = { ...open, as_of: 31, valid_until: 61, session_start_ts: 31, server_remaining_ms: 30_000 };
+  const RTT = 80;
+  let published: AuthorityResult = before;
+  let lastRefresh = 0;
+  let gapStart: number | null = null;
+  let gap = 0;
+  for (let mono = 0; mono <= 4_000; mono += 1_000) {
+    if (published.state === "available" && mono >= published.expiresMono) {
+      published = { state: "unavailable", reason: "authority_expired" };
+    }
+    if (sessionAuthorityRefreshDue(published, mono, lastRefresh)) {
+      lastRefresh = mono;
+      gapStart ??= mono;
+      published = receiveSessionAuthority(afterRaw, "NAS", mono, mono + RTT);
+      assert.equal(published.state, "available");
+      gap = mono + RTT - gapStart;
+    }
+  }
+  // The pre-r3 logic waited 3 seconds after the boundary and left a ~2s hole.
+  assert.ok(gap <= RTT + 1_000, `gap=${gap}ms`);
 });
 
 test("browser Date.now skew of +/-6h and +/-24h never changes display or order (#61 4)", async () => {

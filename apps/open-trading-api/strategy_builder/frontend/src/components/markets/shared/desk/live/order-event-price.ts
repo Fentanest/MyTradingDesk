@@ -3,9 +3,21 @@ import type { DeskLiveQuoteSnapshot } from "./types";
 import type { LsTickFrame } from "./stream";
 import { usCurrentQuoteAxis, usQuoteSampleCurrent } from "./us-watchlist";
 
+/** Only the US price path is bound to the server session confirmation lifetime.
+ * KR order price/display never were before L7-E2 and must stay that way: the
+ * session authority is a badge/state input, not an order-price gate, and the
+ * final order decision stays with OrderAuthority/capability (and the server).
+ */
+export function sessionAuthorityGatesPrice(
+  market: "kr" | "us",
+  requiresSessionAuthority: boolean,
+): boolean {
+  return market === "us" && requiresSessionAuthority;
+}
+
 /** Order input only. Display snapshots and receive-time rejected authority never
- * become an order price, even if a later render's wall clock catches up. KR uses
- * the server confirmation lifetime but its venue-axis samples are validated by
+ * become a US order price, even if a later render's wall clock catches up. KR
+ * keeps its pre-E2 price behavior and its venue-axis samples are validated by
  * the desk's KR quote matcher, not the US ET-frame contract. */
 export function deskOrderEventPrice({
   market = "us", requiresSessionAuthority, orderAuthority, displayAuthority: authority, nowMono, session,
@@ -21,13 +33,14 @@ export function deskOrderEventPrice({
   quoteStreamFresh: boolean;
   polledQuote?: { price: number | null; quoteFrame?: LsTickFrame; quoteDisplayOnly?: boolean };
 }): number | null {
-  if (requiresSessionAuthority && (orderAuthority.state !== "available" ||
+  const authorityGate = sessionAuthorityGatesPrice(market, requiresSessionAuthority);
+  if (authorityGate && (orderAuthority.state !== "available" ||
       !Number.isFinite(nowMono) || nowMono >= orderAuthority.expiresMono)) return null;
   if (selectedQuote && selectedQuote.ts > 0 && quoteStreamFresh &&
-      (!requiresSessionAuthority || market !== "us" || usQuoteSampleCurrent(selectedQuote, session, authority))) {
+      (!authorityGate || usQuoteSampleCurrent(selectedQuote, session, authority))) {
     return selectedQuote.price;
   }
-  if (!requiresSessionAuthority || market !== "us" || polledQuote?.quoteFrame && usCurrentQuoteAxis(polledQuote.quoteFrame, session, authority)) {
+  if (!authorityGate || polledQuote?.quoteFrame && usCurrentQuoteAxis(polledQuote.quoteFrame, session, authority)) {
     return polledQuote?.quoteDisplayOnly ? null : polledQuote?.price ?? null;
   }
   return null;

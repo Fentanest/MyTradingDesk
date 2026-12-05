@@ -135,7 +135,7 @@ test("a refresh in flight keeps the previous confirmed text until it resolves", 
   assert.equal(h.supplement.tick(), null);
 });
 
-test("individual venue verdicts never authorize an order", () => {
+test("individual venue verdicts are display-only and never alter the order price path", () => {
   const unUnknown = authority("kr_unknown", "UN");
   const quote = {
     kind: "live_tick" as const, code: "005930", price: 129_000, change: 0, changeRate: 0,
@@ -143,12 +143,13 @@ test("individual venue verdicts never authorize an order", () => {
     source: "ls_sse", priceDate: "2026-09-14", quotedAt: 1_789_347_600_000, observedAt: null,
     staleReason: "", durableAt: null,
   };
+  // r3: the KR price path is deliberately independent of the session authority
+  // (so a temporary authority gap cannot block a sell). The supplement is even
+  // more strictly display-only: no supplement value reaches the price helper.
   assert.equal(deskOrderEventPrice({
     market: "kr", requiresSessionAuthority: true, displayAuthority: unUnknown, session: "UN",
-    orderAuthority: unavailable("venue_closed"), nowMono: 0, selectedQuote: quote, quoteStreamFresh: true,
-  }), null);
-  // Even when the supplement shows confirmed KRX/NXT, the order path receives
-  // no supplement value; only the real order authority can open a price.
+    orderAuthority: unavailable("authority_request_failed"), nowMono: 0, selectedQuote: quote, quoteStreamFresh: true,
+  }), 129_000);
   const supplement = readFileSync(new URL("./kr-authority-supplement.ts", import.meta.url), "utf8");
   assert.ok(!supplement.includes("deskOrderEventPrice"));
   assert.ok(!supplement.includes("orderAuthority"));

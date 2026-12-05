@@ -4,7 +4,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { receiveSessionAuthority, SessionAuthorityLifetime, type SessionAuthority } from "@/lib/api/session-authority";
 import type { DeskLiveQuoteSnapshot } from "./types";
-import { deskOrderEventPrice } from "./order-event-price";
+import { deskOrderEventPrice, sessionAuthorityGatesPrice } from "./order-event-price";
 
 const cases = JSON.parse(readFileSync("../../contracts/fixtures/session-authority-v1/wire.json", "utf8")).cases as { id: string; response: Record<string, unknown> }[];
 const byId = (id: string) => cases.find((c) => c.id === id)!.response;
@@ -18,7 +18,7 @@ const live: DeskLiveQuoteSnapshot = {
 const quote = { market: "us" as const, requiresSessionAuthority: true, displayAuthority: authority,
   session: "regular", selectedQuote: live, quoteStreamFresh: true };
 
-test("server remainder and monotonic send instant bound eventPrice without a wall clock", async () => {
+test("US server remainder and monotonic send instant bound eventPrice without a wall clock", async () => {
   let mono = 0;
   const raw = { ...byId("open"), server_remaining_ms: 1000 };
   const lifetime = new SessionAuthorityLifetime(() => mono, undefined, async () => raw);
@@ -29,7 +29,7 @@ test("server remainder and monotonic send instant bound eventPrice without a wal
   assert.equal(deskOrderEventPrice({ ...quote, orderAuthority: lifetime.orderValue(), nowMono: mono }), null);
 });
 
-test("normal receive permits a live eventPrice; monotonic reversal and TTL exhaustion keep the order fence", async () => {
+test("US normal receive permits a live eventPrice; monotonic reversal and TTL exhaustion keep the order fence", async () => {
   let mono = 100;
   const lifetime = new SessionAuthorityLifetime(() => mono, undefined, async () => authority);
   await lifetime.refresh("NAS");
@@ -55,19 +55,24 @@ test("display snapshot ts=0 never becomes eventPrice with accepted or rejected a
   }
 });
 
-test("KR state=open is not an order permission: an unavailable venue authority stays blocked", () => {
+test("KR price path is not gated by the session confirmation lifetime", () => {
   const kr = { ...byId("kr_un_regular"), server_remaining_ms: 29_000 } as unknown as SessionAuthority;
   const krQuote = {
     market: "kr" as const, requiresSessionAuthority: true, displayAuthority: kr, session: "UN",
     selectedQuote: { ...live, code: "005930", price: 129_000, axis: "UN" as const, tradingDate: "2026-09-14" },
     quoteStreamFresh: true,
   };
-  // The session authority says "open" (KRX 통합 정규장) but the reachable order
-  // authority (venueOpen=false, e.g. restricted_order_entry) is unavailable.
-  assert.equal(deskOrderEventPrice({ ...krQuote, orderAuthority: { state: "unavailable", reason: "venue_closed" }, nowMono: 100 }), null);
-  const venueOpen = receiveSessionAuthority(kr, "UN", 0, 0);
-  assert.equal(venueOpen.state, "available");
-  assert.equal(deskOrderEventPrice({ ...krQuote, orderAuthority: venueOpen, nowMono: 0 }), 129_000);
+  // The KR order price/display is pre-E2 behavior: a missing or expired session
+  // confirmation does not hide a fresh KR quote (so sell/cancel paths are not
+  // blocked). KR order permission is decided by OrderAuthority/capability.
+  assert.equal(sessionAuthorityGatesPrice("kr", true), false);
+  assert.equal(deskOrderEventPrice({ ...krQuote, orderAuthority: { state: "unavailable", reason: "authority_request_failed" }, nowMono: 100 }), 129_000);
+  const expired = receiveSessionAuthority({ ...kr, server_remaining_ms: 100 }, "UN", 0, 100);
+  assert.equal(expired.state, "unavailable");
+  assert.equal(deskOrderEventPrice({ ...krQuote, orderAuthority: expired, nowMono: 100 }), 129_000);
+  // US keeps the server-lifetime gate.
+  assert.equal(sessionAuthorityGatesPrice("us", true), true);
+  assert.equal(deskOrderEventPrice({ ...quote, orderAuthority: { state: "unavailable", reason: "authority_request_failed" }, nowMono: 0 }), null);
 });
 
 test("retained cross-session KR list values cannot supply order prices", () => {
