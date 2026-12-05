@@ -449,7 +449,14 @@ async fn ls_overseas_candles_inner(
     Path(symbol): Path<String>,
     Query(q): Query<OverseasChartQuery>,
 ) -> Result<Json<Value>, ChartError> {
-    if q.view.as_deref() == Some("desk_all_sessions_v1") {
+    // A whitespace-padded desk view is the same view. Normalizing here keeps the
+    // legacy path free of unreachable desk branches (K2-4).
+    let view = q
+        .view
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if view == Some("desk_all_sessions_v1") {
         let (native_minutes, period) = normalize_period(q.period.as_deref());
         if q.session.as_deref() != Some("all") || !period.ends_with('m') {
             return Err((StatusCode::BAD_REQUEST, Json(json!({"error":"invalid desk view"}))));
@@ -485,47 +492,17 @@ async fn ls_overseas_candles_inner(
             Json(json!({ "error": "symbol required (1~16자)" })),
         ));
     }
-    let desk_view = match q.view.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-        None => false,
-        Some("desk_all_sessions_v1") => true,
-        Some(_) => {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "unsupported chart view" })),
-            ))
-        }
-    };
+    // The only supported view returned above; anything else is not a legacy chart.
+    if view.is_some() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "unsupported chart view" })),
+        ));
+    }
     // 요청 정규화와 기존 프로브 기억만 사용한다.
     let (exchcd, mut exchange_basis) =
         resolve_exchcd(&state.data_root, q.exchange.as_deref(), &symbol);
     let (ncnt, period) = normalize_period(q.period.as_deref());
-    if desk_view && ncnt.is_none() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "desk_all_sessions_v1 is minute-only", "message": "전체 세션 차트는 분봉에서만 조회할 수 있습니다." })),
-        ));
-    }
-    let desk_exchange = q
-        .exchange
-        .as_deref()
-        .map(str::trim)
-        .map(str::to_ascii_uppercase);
-    if desk_view
-        && !desk_exchange
-            .as_deref()
-            .is_some_and(|value| matches!(value, "NAS" | "NYS" | "AMS"))
-    {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "desk chart requires actual NAS/NYS/AMS exchange", "message": "나스닥·뉴욕·아멕스 중 거래소를 선택해 주세요." })),
-        ));
-    }
-    if desk_view && q.session.as_deref().map(str::trim) != Some("all") {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "desk chart requires session=all", "message": "전체 세션을 선택해 차트를 다시 조회해 주세요." })),
-        ));
-    }
     // 세션 토큰 해석은 계약본 판정기에 위임한다(데스크 탭 id `pre` 와 버스 코드
     // `premarket` 을 모두 받는다). 미상/`all` 은 None = 시간순 분봉.
     let session_filter = us_session::parse_session_token(q.session.as_deref());
@@ -546,38 +523,20 @@ async fn ls_overseas_candles_inner(
 
     let include_today = parse_include_today(q.include_today.as_deref());
     let forming_request =
-        forming_route_request(&q, &symbol, exchcd, period, ncnt, desk_view, include_today);
+        forming_route_request(&q, &symbol, exchcd, period, ncnt, false, include_today);
     let base_include_today = include_today
         && !(forming_request.is_some()
             && matches!(
                 us_session::at(chrono::Utc::now().timestamp()).code,
                 us_session::DAYTIME | us_session::PREMARKET
             ));
-    let desk_request = desk_view.then(|| DeskChartRequest {
-        exchange: desk_exchange.expect("validated desk exchange"),
-        period: ncnt.map(|n| format!("{n}m")).unwrap_or_default(),
-        days: q
-            .days
-            .map(|days| normalize_minute_days(Some(days), ncnt.expect("minute desk view"))),
-        to: q
-            .to
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| value.len() == 8 && value.bytes().all(|byte| byte.is_ascii_digit()))
-            .map(str::to_string),
-        limit,
-        include_today,
-    });
     // `include_today` 도 캐시 키에 들어간다 — 안 넣으면 옵트아웃 요청이 오늘 봉이
     // 들어 있는 캐시를 그대로 받아 "확정만"이라는 계약이 거짓말이 된다.
     let today_token = if base_include_today { "t1" } else { "t0" };
     // 캐시 키는 **거래소 축의 함수**다. 반대 축 재조회(아래 4단계)가 자기 키에
     // 따로 캐시돼야 재조회가 TTL 안에서 한 번만 나간다(규칙 7: 계정 전역 1.1초 게이트).
     let key_for = |exchcd: &str| -> String {
-        let chart_namespace = desk_request
-            .as_ref()
-            .map(|request| format!("desk_all_sessions_v1:{}", request.exchange))
-            .unwrap_or_else(|| if daytime_minutes { "daytime" } else { "legacy" }.into());
+        let chart_namespace = if daytime_minutes { "daytime" } else { "legacy" };
         match ncnt {
             Some(n) => {
                 let days = normalize_minute_days(q.days, n);
@@ -612,12 +571,14 @@ async fn ls_overseas_candles_inner(
     // the UC budget; the official base keeps its cache (no extra g3204 walk).
     let bypass_cache = crate::us_chart_lane::validation() && !(periodic && ncnt.is_none());
 
-    // 1) 신선한 캐시. 주간 분봉은 자체 캐시를 사용하고 표시 필터와 limit은 나중에 적용한다.
+    // 1) 신선한 캐시 — 일봉 계열만. 레거시 분봉은 `history_cache` 의 세그먼트·
+    //    소유권 단일비행이 권위이므로 라우트 자체 결과 캐시를 두지 않는다(K2-4).
+    //    주간 분봉은 자체 캐시를 사용하고 표시 필터와 limit은 나중에 적용한다.
     //    스토어 읽기(디스크 파싱)도 이 캐시가 흡수한다.
-    if let Some(hit) = load_cache(&cache_key, false).filter(|_| !bypass_cache) {
-        return Ok(Json(with_exchange_basis(
-            with_session_forming(
-                with_desk_chart(
+    if ncnt.is_none() {
+        if let Some(hit) = load_cache(&cache_key, false).filter(|_| !bypass_cache) {
+            return Ok(Json(with_exchange_basis(
+                with_session_forming(
                     render(
                         &symbol,
                         exchcd,
@@ -630,29 +591,30 @@ async fn ls_overseas_candles_inner(
                         None,
                     ),
                     &state,
-                    &symbol,
-                    desk_request.as_ref(),
+                    forming_request.as_ref(),
                     false,
-                    &hit.prov,
                 )
                 .await,
-                &state,
-                forming_request.as_ref(),
-                false,
-            )
-            .await,
-            exchange_basis,
-        )));
+                exchange_basis,
+            )));
+        }
     }
 
-    // 2) **이 캐시 키의** 단일 비행. 잠금을 잡은 뒤 캐시를 다시 확인한다 — 앞선
-    //    요청이 채웠으면 끝. 다른 키는 여기서 기다리지 않는다([`FETCH_GATES`]).
-    let gate = fetch_gate(&cache_key);
-    let _flight = gate.lock().await;
-    if let Some(hit) = load_cache(&cache_key, false).filter(|_| !bypass_cache) {
-        return Ok(Json(with_exchange_basis(
-            with_session_forming(
-                with_desk_chart(
+    // 2) **이 캐시 키의** 단일 비행(일봉 전용). 레거시 분봉의 중복 제거는
+    //    `history_cache` 소유권·lease 가 맡는다([`FETCH_GATES`]).
+    let flight_gate = if ncnt.is_none() {
+        Some(fetch_gate(&cache_key))
+    } else {
+        None
+    };
+    let _flight = match &flight_gate {
+        Some(gate) => Some(gate.lock().await),
+        None => None,
+    };
+    if ncnt.is_none() {
+        if let Some(hit) = load_cache(&cache_key, false).filter(|_| !bypass_cache) {
+            return Ok(Json(with_exchange_basis(
+                with_session_forming(
                     render(
                         &symbol,
                         exchcd,
@@ -665,19 +627,13 @@ async fn ls_overseas_candles_inner(
                         None,
                     ),
                     &state,
-                    &symbol,
-                    desk_request.as_ref(),
+                    forming_request.as_ref(),
                     false,
-                    &hit.prov,
                 )
                 .await,
-                &state,
-                forming_request.as_ref(),
-                false,
-            )
-            .await,
-            exchange_basis,
-        )));
+                exchange_basis,
+            )));
+        }
     }
 
     // 2-b) 동시 비행 수 제한. 페이지 예산은 슬롯 확보 뒤 시작하지만,
@@ -710,14 +666,16 @@ async fn ls_overseas_candles_inner(
     match fetched {
         Ok(data) => {
             let mut data = Arc::new(data);
-            store_cache_at_epoch(
-                &symbol,
-                read_epoch,
-                &cache_key,
-                data.clone(),
-                ttl,
-                stale_ttl,
-            );
+            if ncnt.is_none() {
+                store_cache_at_epoch(
+                    &symbol,
+                    read_epoch,
+                    &cache_key,
+                    data.clone(),
+                    ttl,
+                    stale_ttl,
+                );
+            }
             let mut exchcd = exchcd;
             // 4) **반대 축 1회 재조회.** 축을 우리가 추측했고(요청도 매니페스트도
             //    답이 없었다) LS 가 "자료 없음"으로 답했을 때만 돈다. 이 조건이
@@ -727,7 +685,12 @@ async fn ls_overseas_candles_inner(
             if exchange_basis == exchange_basis::DEFAULT && is_genuine_empty(&data) {
                 let alt = other_exchcd(exchcd);
                 let alt_key = key_for(alt);
-                let alt_data = match load_cache(&alt_key, false) {
+                let cached_alt = if ncnt.is_none() {
+                    load_cache(&alt_key, false)
+                } else {
+                    None
+                };
+                let alt_data = match cached_alt {
                     Some(hit) => Some(hit),
                     None => build_chart(
                         &state,
@@ -745,14 +708,16 @@ async fn ls_overseas_candles_inner(
                     .await
                     .map(|d| {
                         let d = Arc::new(d);
-                        store_cache_at_epoch(
-                            &symbol,
-                            read_epoch,
-                            &alt_key,
-                            d.clone(),
-                            ttl,
-                            stale_ttl,
-                        );
+                        if ncnt.is_none() {
+                            store_cache_at_epoch(
+                                &symbol,
+                                read_epoch,
+                                &alt_key,
+                                d.clone(),
+                                ttl,
+                                stale_ttl,
+                            );
+                        }
                         d
                     })
                     .map_err(|reason| {
@@ -782,25 +747,17 @@ async fn ls_overseas_candles_inner(
             drop(slot);
             Ok(Json(with_exchange_basis(
                 with_session_forming(
-                    with_desk_chart(
-                        render(
-                            &symbol,
-                            exchcd,
-                            period,
-                            ncnt,
-                            session_filter,
-                            limit,
-                            &data,
-                            false,
-                            None,
-                        ),
-                        &state,
+                    render(
                         &symbol,
-                        desk_request.as_ref(),
+                        exchcd,
+                        period,
+                        ncnt,
+                        session_filter,
+                        limit,
+                        &data,
                         false,
-                        &data.prov,
-                    )
-                    .await,
+                        None,
+                    ),
                     &state,
                     forming_request.as_ref(),
                     false,
@@ -811,30 +768,28 @@ async fn ls_overseas_candles_inner(
         }
         Err(reason) => {
             drop(slot);
-            // stale 폴백 — 있으면 사유와 함께 내준다. 빈 배열로 위장하지 않는다.
-            if let Some(hit) = load_cache(&cache_key, true) {
+            // stale 폴백 — 일봉 계열만(레거시 분봉은 라우트 결과 캐시가 없다).
+            // 있으면 사유와 함께 내준다. 빈 배열로 위장하지 않는다.
+            let stale = if ncnt.is_none() {
+                load_cache(&cache_key, true)
+            } else {
+                None
+            };
+            if let Some(hit) = stale {
                 tracing::debug!("ls overseas chart {cache_key}: stale 응답({reason})");
                 return Ok(Json(with_exchange_basis(
                     with_session_forming(
-                        with_desk_chart(
-                            render(
-                                &symbol,
-                                exchcd,
-                                period,
-                                ncnt,
-                                session_filter,
-                                limit,
-                                &hit,
-                                true,
-                                Some(&reason),
-                            ),
-                            &state,
+                        render(
                             &symbol,
-                            desk_request.as_ref(),
+                            exchcd,
+                            period,
+                            ncnt,
+                            session_filter,
+                            limit,
+                            &hit,
                             true,
-                            &hit.prov,
-                        )
-                        .await,
+                            Some(&reason),
+                        ),
                         &state,
                         forming_request.as_ref(),
                         true,
