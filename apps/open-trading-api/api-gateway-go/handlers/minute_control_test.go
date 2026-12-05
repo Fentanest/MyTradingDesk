@@ -1250,22 +1250,31 @@ func minuteFixtureBars(asOf string) []chartCacheBar {
 	}
 }
 
-// A first-page request that arrives after its same-minute acquisition was
-// replaced by this session's newer request must not be reported as an
-// acquisition expiry: the late page request is the client's own cancel, on both
-// minute ingresses. The real deadline path (502) is untouched.
-func TestMinuteReplacedAcquisitionLatePageIsCancel(t *testing.T) {
+func waitForMinuteReuseWindow(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(90 * time.Second)
+	for {
+		if second := time.Now().UTC().Second(); second >= 18 && second <= 52 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("minute reuse window never opened")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// A new first-page consumer (new request_id) in the same minute must not inherit
+// a producer page wire that already ended: the wire ends after 20 s while the
+// acquisition stays resident until its idle limit (20 s more). KR and US share
+// the same acquisition path.
+func TestMinuteFirstPageStartsNewAcquisitionAfterWireDeadline(t *testing.T) {
 	waitForMinuteReuseWindow(t)
 	for _, market := range []string{"kr", "us"} {
 		t.Run(market, func(t *testing.T) {
 			app, sessions, now := webSessionFixture(t)
 			*now = time.Now().UTC().Add(-18 * time.Second)
 			cookie := webLogin(t, app, "")
-			var logs bytes.Buffer
-			previousLog := log.Writer()
-			log.SetOutput(&logs)
-			t.Cleanup(func() { log.SetOutput(previousLog) })
-
 			provider := "KIS"
 			base := "/api/markets/realtime/minute-candles/005930"
 			values := url.Values{"market": {"J"}, "period": {"1m"}}
@@ -1274,13 +1283,10 @@ func TestMinuteReplacedAcquisitionLatePageIsCancel(t *testing.T) {
 				base = "/api/markets/overseas/candles/AAPL"
 				values = url.Values{"view": {"desk_all_sessions_v1"}, "session": {"all"}, "exchange": {"NAS"}, "period": {"1m"}, "limit": {"1680"}}
 			}
+
 			var mu sync.Mutex
-			reads := 0
+			var servers, consumers []minuteWire
 			core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/api/history-cache/cancel" {
-					fmt.Fprint(w, `{"cancelled":true}`)
-					return
-				}
 				var in chartSeriesRequest
 				if json.NewDecoder(r.Body).Decode(&in) != nil || in.Control == nil || in.DisplayAcquisition == nil {
 					t.Error("missing first page controls")
@@ -1288,14 +1294,16 @@ func TestMinuteReplacedAcquisitionLatePageIsCancel(t *testing.T) {
 					return
 				}
 				mu.Lock()
-				reads++
+				consumers = append(consumers, *in.Control)
+				servers = append(servers, in.DisplayAcquisition.AcquisitionControl)
 				mu.Unlock()
-				token := strings.Repeat("c", 64)
+				token := strings.Repeat(in.Control.RequestID[:1], 64)
 				a := &chartAcquisition{Contract: "minute_first_page_v1", State: "partial", ID: "fixture", Revision: 1,
 					Continuation: &token, Authority: time.Now().Unix() / 60 * 60, Generation: in.DisplayAcquisition.RequestGeneration,
 					Deadline: in.DisplayAcquisition.AcquisitionControl.Deadline, Calls: 1}
-				json.NewEncoder(w).Encode(chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: provider, Health: "unverified",
-					ProviderCalls: 1, Bars: minuteFixtureBars(in.AsOf), Acquisition: a})
+				out := chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: provider, Health: "unverified", ProviderCalls: 1,
+					Bars: minuteFixtureBars(in.AsOf), Acquisition: a}
+				json.NewEncoder(w).Encode(out)
 			}))
 			defer core.Close()
 			defer expireAcquisitions(t, core.URL)
@@ -1323,165 +1331,68 @@ func TestMinuteReplacedAcquisitionLatePageIsCancel(t *testing.T) {
 				json.NewDecoder(res.Body).Decode(&body)
 				return body
 			}
+			threeBars := func(body map[string]any) {
+				t.Helper()
+				rows, ok := body["candles"].([]any)
+				if !ok || len(rows) != 3 {
+					t.Fatalf("first page candles=%v want 3", body["candles"])
+				}
+			}
 
-			oldID := minuteID()
-			first := read(oldID, "", 200)
-			oldToken := first["chart_acquisition"].(map[string]any)["continuation"].(string)
-			deadline := int64(first["chart_acquisition"].(map[string]any)["deadline_ms"].(float64))
+			firstID := minuteID()
+			first := read(firstID, "", 200)
+			threeBars(first)
+			acquired := first["chart_acquisition"].(map[string]any)
+			oldToken := acquired["continuation"].(string)
+			deadline := int64(acquired["deadline_ms"].(float64))
+			old := minuteAcquisitionByCore(t, core.URL)
+			if old == nil {
+				t.Fatal("first page did not register an acquisition")
+			}
+			// The real wire deadline must pass before the second request.
 			time.Sleep(time.Until(time.UnixMilli(deadline)) + 300*time.Millisecond)
 			*now = time.Now().UTC()
 
-			newID := minuteID()
-			read(newID, "", 200) // this session's newer request replaces the retired one
-			read(oldID, oldToken, httpStatusClientClosedRequest)
-			read(oldID, "", httpStatusClientClosedRequest)
-
-			raw, _ := json.Marshal(minuteInput{RequestID: newID})
-			webDo(t, app, webRequest("POST", "/api/markets/realtime/minute-candles/cancel", string(raw), cookie), 200).Body.Close()
-			if got := minuteAcquisitionByCore(t, core.URL); got != nil {
-				t.Fatal("cancel POST left the replacement acquisition registered")
+			// Same URL, same minute, new request id: the retired acquisition must
+			// not turn this into 410.
+			second := read(minuteID(), "", 200)
+			threeBars(second)
+			fresh := minuteAcquisitionByCore(t, core.URL)
+			if fresh == nil || fresh == old || fresh.binding != old.binding {
+				t.Fatalf("second request did not start a new acquisition: old=%p fresh=%p", old, fresh)
 			}
-
+			if old.server.ctx.Err() == nil {
+				t.Fatal("retired acquisition still owns its producer wire")
+			}
 			mu.Lock()
-			total := reads
-			mu.Unlock()
-			if total != 2 {
-				t.Fatalf("late page requests reached Core: %d reads", total)
+			if len(servers) != 2 || servers[0].RequestID == servers[1].RequestID {
+				t.Fatalf("second request reused the retired producer wire: %+v", servers)
 			}
-			logged := logs.String()
-			if strings.Contains(logged, "chart lookup failed") || strings.Contains(logged, "chart read failure") ||
-				strings.Contains(logged, "acquisition_expired") {
-				t.Fatalf("superseded page request logged as a failure: %s", logged)
+			mu.Unlock()
+
+			// Repeated first-page loads through the window edge all stay 200 and share
+			// the live acquisition.
+			for i := 0; i < 3; i++ {
+				threeBars(read(minuteID(), "", 200))
+				if got := minuteAcquisitionByCore(t, core.URL); got != fresh {
+					t.Fatalf("repeat %d registered another acquisition", i)
+				}
+			}
+			mu.Lock()
+			for i := 2; i < len(servers); i++ {
+				if servers[i] != servers[1] {
+					t.Errorf("repeat %d left the shared producer page", i)
+				}
+			}
+			reads := len(consumers)
+			mu.Unlock()
+
+			// The replaced acquisition's late continuation keeps the #29 contract.
+			read(firstID, oldToken, 410)
+			if reads != 5 {
+				t.Fatalf("retired continuation reached Core: %d reads", reads)
 			}
 		})
-	}
-}
-
-func waitForMinuteReuseWindow(t *testing.T) {
-	t.Helper()
-	deadline := time.Now().Add(90 * time.Second)
-	for {
-		if second := time.Now().UTC().Second(); second >= 18 && second <= 52 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("minute reuse window never opened")
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-}
-
-// A new first-page consumer (new request_id) in the same minute must not inherit
-// a producer page wire that already ended: the wire ends after 20 s while the
-// acquisition stays resident until its idle limit (20 s more).
-func TestMinuteFirstPageStartsNewAcquisitionAfterWireDeadline(t *testing.T) {
-	waitForMinuteReuseWindow(t)
-	app, sessions, now := webSessionFixture(t)
-	*now = time.Now().UTC().Add(-18 * time.Second)
-	cookie := webLogin(t, app, "")
-
-	var mu sync.Mutex
-	var servers, consumers []minuteWire
-	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var in chartSeriesRequest
-		if json.NewDecoder(r.Body).Decode(&in) != nil || in.Control == nil || in.DisplayAcquisition == nil {
-			t.Error("missing first page controls")
-			w.WriteHeader(400)
-			return
-		}
-		mu.Lock()
-		consumers = append(consumers, *in.Control)
-		servers = append(servers, in.DisplayAcquisition.AcquisitionControl)
-		mu.Unlock()
-		token := strings.Repeat(in.Control.RequestID[:1], 64)
-		a := &chartAcquisition{Contract: "minute_first_page_v1", State: "partial", ID: "fixture", Revision: 1,
-			Continuation: &token, Authority: time.Now().Unix() / 60 * 60, Generation: in.DisplayAcquisition.RequestGeneration,
-			Deadline: in.DisplayAcquisition.AcquisitionControl.Deadline, Calls: 1}
-		out := chartCacheResponse{Key: in.Key, AsOf: in.AsOf, Source: "KIS", Health: "unverified", ProviderCalls: 1,
-			Bars: minuteFixtureBars(in.AsOf), Acquisition: a}
-		json.NewEncoder(w).Encode(out)
-	}))
-	defer core.Close()
-	defer expireAcquisitions(t, core.URL)
-
-	d := &Deps{WebSessions: sessions, RustEngine: core.URL}
-	RegisterMarketRedis(app.Group("/api/markets/realtime"), d)
-	page := func(id, token string) string {
-		values := url.Values{"market": {"J"}, "period": {"1m"}, "acquisition": {"first_page_v1"},
-			"request_generation": {"7"}, "request_id": {id}}
-		if token != "" {
-			values.Set("continuation", token)
-		}
-		return "/api/markets/realtime/minute-candles/005930?" + values.Encode()
-	}
-	read := func(id, token string, want int) map[string]any {
-		t.Helper()
-		res := webDo(t, app, webRequest("GET", page(id, token), "", cookie), want)
-		var body map[string]any
-		json.NewDecoder(res.Body).Decode(&body)
-		return body
-	}
-	threeBars := func(body map[string]any) {
-		t.Helper()
-		rows, ok := body["candles"].([]any)
-		if !ok || len(rows) != 3 {
-			t.Fatalf("first page candles=%v want 3", body["candles"])
-		}
-	}
-
-	firstID := minuteID()
-	first := read(firstID, "", 200)
-	threeBars(first)
-	acquired := first["chart_acquisition"].(map[string]any)
-	oldToken := acquired["continuation"].(string)
-	deadline := int64(acquired["deadline_ms"].(float64))
-	old := minuteAcquisitionByCore(t, core.URL)
-	if old == nil {
-		t.Fatal("first page did not register an acquisition")
-	}
-	// The real wire deadline must pass before the second request.
-	time.Sleep(time.Until(time.UnixMilli(deadline)) + 300*time.Millisecond)
-	*now = time.Now().UTC()
-
-	// Same URL, same minute, new request id: the retired acquisition must not
-	// turn this into 410.
-	second := read(minuteID(), "", 200)
-	threeBars(second)
-	fresh := minuteAcquisitionByCore(t, core.URL)
-	if fresh == nil || fresh == old || fresh.binding != old.binding {
-		t.Fatalf("second request did not start a new acquisition: old=%p fresh=%p", old, fresh)
-	}
-	if old.server.ctx.Err() == nil {
-		t.Fatal("retired acquisition still owns its producer wire")
-	}
-	mu.Lock()
-	if len(servers) != 2 || servers[0].RequestID == servers[1].RequestID {
-		t.Fatalf("second request reused the retired producer wire: %+v", servers)
-	}
-	mu.Unlock()
-
-	// Repeated first-page loads through the window edge all stay 200 and share
-	// the live acquisition.
-	for i := 0; i < 3; i++ {
-		threeBars(read(minuteID(), "", 200))
-		if got := minuteAcquisitionByCore(t, core.URL); got != fresh {
-			t.Fatalf("repeat %d registered another acquisition", i)
-		}
-	}
-	mu.Lock()
-	for i := 2; i < len(servers); i++ {
-		if servers[i] != servers[1] {
-			t.Errorf("repeat %d left the shared producer page", i)
-		}
-	}
-	reads := len(consumers)
-	mu.Unlock()
-
-	// The replacement supersedes the old consumer: its late page request is a
-	// client cancel, not an acquisition expiry.
-	read(firstID, oldToken, 499)
-	if reads != 5 {
-		t.Fatalf("retired continuation reached Core: %d reads", reads)
 	}
 }
 

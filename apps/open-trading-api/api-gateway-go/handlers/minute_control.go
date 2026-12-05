@@ -390,7 +390,6 @@ type minuteConsumer struct {
 	token, pageToken string
 	revision         int
 	cancelled        bool
-	superseded       bool // A newer first-page request from this session replaced its acquisition.
 	active           *minuteEntry
 	acquisition      *minuteAcquisition
 }
@@ -510,16 +509,10 @@ func acquisitionMinute(s *WebSessions, session *WebSession, q minuteInput, o *mi
 			return nil, 400, fmt.Errorf("acquisition_rejected")
 		}
 		if c.cancelled || (c.acquisition == nil && o.Continuation != "") {
-			if c.superseded && !c.cancelled {
-				return nil, httpStatusClientClosedRequest, fmt.Errorf("조회 취소")
-			}
 			return nil, 410, fmt.Errorf("acquisition_expired")
 		}
 		if c.pageToken == o.Continuation {
 			if c.active.ctx.Err() != nil || c.active.pageFlight == nil {
-				if c.superseded && !c.cancelled {
-					return nil, httpStatusClientClosedRequest, fmt.Errorf("조회 취소")
-				}
 				return nil, 410, fmt.Errorf("acquisition_expired")
 			}
 			o.page, o.flight = c.active, c.active.pageFlight
@@ -628,7 +621,7 @@ func readMinuteAcquisition(ctx context.Context, d *Deps, in chartSeriesRequest, 
 	e := o.page
 	c := e.consumer
 	if err := ctx.Err(); err != nil {
-		status, failure := minutePageEnded(err, minuteClientEnded(c), "acquisition_expired")
+		status, failure := minutePageEnded(err, minuteCancelled(c), "acquisition_expired")
 		return chartCacheResponse{HTTPStatus: status}, failure
 	}
 	key := chartSeriesCacheKey(d, in, now)
@@ -652,14 +645,6 @@ func readMinuteAcquisition(ctx context.Context, d *Deps, in chartSeriesRequest, 
 		// through the retired acquisition. Start the same minute's sharing slot
 		// over instead of reporting the old acquisition's expiry.
 		if a != nil && (a.closing || a.server.ctx.Err() != nil) {
-			// The replacement is this session's newer request, so a late page
-			// request from the retired acquisition is a client cancel, not an
-			// acquisition expiry.
-			for other := range a.consumers {
-				if other.active != nil && other.active.wire.OwnerID == e.wire.OwnerID {
-					other.superseded = true
-				}
-			}
 			a.expire()
 			a = nil
 		}
@@ -688,7 +673,7 @@ func readMinuteAcquisition(ctx context.Context, d *Deps, in chartSeriesRequest, 
 		c.acquisition = a
 		a.consumers[c] = struct{}{}
 	}
-	if c.cancelled || c.superseded {
+	if c.cancelled {
 		minuteRegistry.Unlock()
 		return chartCacheResponse{HTTPStatus: httpStatusClientClosedRequest}, "조회 취소"
 	}
@@ -697,7 +682,7 @@ func readMinuteAcquisition(ctx context.Context, d *Deps, in chartSeriesRequest, 
 		return chartCacheResponse{HTTPStatus: 410}, "acquisition_expired"
 	}
 	if err := e.ctx.Err(); err != nil {
-		status, failure := minutePageEnded(err, c.cancelled || c.superseded, "acquisition_expired")
+		status, failure := minutePageEnded(err, c.cancelled, "acquisition_expired")
 		minuteRegistry.Unlock()
 		return chartCacheResponse{HTTPStatus: status}, failure
 	}
@@ -722,13 +707,10 @@ func readMinuteAcquisition(ctx context.Context, d *Deps, in chartSeriesRequest, 
 		minuteRegistry.Unlock()
 	}()
 	if err := e.ctx.Err(); err != nil {
-		status, failure := minutePageEnded(err, minuteClientEnded(c), "acquisition_expired")
+		status, failure := minutePageEnded(err, minuteCancelled(c), "acquisition_expired")
 		return chartCacheResponse{HTTPStatus: status}, failure
 	}
 	if server.ctx.Err() != nil {
-		if minuteClientEnded(c) {
-			return chartCacheResponse{HTTPStatus: httpStatusClientClosedRequest}, "조회 취소"
-		}
 		return chartCacheResponse{HTTPStatus: 410}, "acquisition_expired"
 	}
 	// Restore B0/range/as_of after a browser round trip, even across a minute.
@@ -745,7 +727,7 @@ func readMinuteAcquisition(ctx context.Context, d *Deps, in chartSeriesRequest, 
 	out, failure = serveChartSeries(readCtx, d, in, mustChartAsOf(in.AsOf))
 	if err := e.ctx.Err(); err != nil {
 		if len(out.Bars) == 0 {
-			status, failure := minutePageEnded(err, minuteClientEnded(c), "조회 시간이 지났습니다")
+			status, failure := minutePageEnded(err, minuteCancelled(c), "조회 시간이 지났습니다")
 			return chartCacheResponse{HTTPStatus: status}, failure
 		}
 		out.Verified, out.Health, out.Reason = false, "query_failed", "history_consumer_expired"
@@ -775,13 +757,11 @@ func minutePageEnded(err error, cancelled bool, expired string) (int, string) {
 }
 
 // The cancel POST clears the consumer under the registry lock, so an in-flight
-// page read must take the same lock instead of racing it. A consumer whose
-// acquisition was replaced by this session's newer first-page request is also
-// a client cancel, not an acquisition expiry.
-func minuteClientEnded(c *minuteConsumer) bool {
+// page read must take the same lock instead of racing it.
+func minuteCancelled(c *minuteConsumer) bool {
 	minuteRegistry.Lock()
 	defer minuteRegistry.Unlock()
-	return c.cancelled || c.superseded
+	return c.cancelled
 }
 
 func minuteAcquisitionResponse(c *fiber.Ctx, out chartCacheResponse, failure string) error {
