@@ -21,36 +21,37 @@ fn request() -> Request {
 
 #[test]
 fn source_spec_resolves_storage_and_protection_to_the_real_source() {
+    use SourceLane::*;
     use SourceProvider::*;
     let cases = [
-        ("kr", "005930", "1m", KisStock1m, "1m", false, false),
-        ("kr", "005930", "3m", KisStock1m, "1m", true, false),
-        ("kr", "005930", "5m", KisStock1m, "1m", true, false),
-        ("kr", "005930", "10m", KisStock1m, "1m", true, false),
-        ("kr", "005930", "240m", KisStock1m, "1m", true, false),
-        ("kr", "0001", "1m", KisIndexMinute, "1m", false, false),
-        ("kr", "0001", "5m", KisIndexMinute, "5m", false, false),
-        ("kr", "0001", "10m", KisIndexMinute, "10m", false, true),
-        ("kr", "0001", "60m", KisIndexMinute, "60m", false, true),
-        ("kr", "0001", "3m", KisIndexMinute, "1m", true, false),
-        ("kr", "0001", "15m", KisIndexMinute, "1m", true, false),
-        ("kr", "0001", "30m", KisIndexMinute, "1m", true, false),
-        ("kr", "0001", "120m", KisIndexMinute, "1m", true, false),
-        ("kr", "0001", "240m", KisIndexMinute, "1m", true, false),
-        ("us", "AAPL", "1m", LsOverseasMinute, "1m", false, false),
-        ("us", "AAPL", "5m", LsOverseasMinute, "5m", false, true),
-        ("us", "AAPL", "60m", LsOverseasMinute, "60m", false, true),
-        ("us", "SPI@SPX", "1m", LsOverseasIndex, "1m", false, false),
-        ("us", "SPI@SPX", "5m", LsOverseasIndex, "5m", false, true),
-        ("us", "SPI@SPX", "15m", LsOverseasIndex, "15m", false, true),
-        ("us", "SPI@SPX", "60m", LsOverseasIndex, "60m", false, true),
-        ("us", "SPI@SPX", "Y", LsOverseasIndex, "M", true, false),
-        ("kr", "005930", "D", OfficialPeriod, "D", false, false),
-        ("us", "AAPL", "W", OfficialPeriod, "W", false, false),
-        ("us", "SPI@SPX", "M", OfficialPeriod, "M", false, false),
-        ("kr", "0001", "Y", OfficialPeriod, "Y", false, false),
+        ("kr", "005930", "1m", KisStock1m, Kis, "1m", false, false),
+        ("kr", "005930", "3m", KisStock1m, Kis, "1m", true, false),
+        ("kr", "005930", "5m", KisStock1m, Kis, "1m", true, false),
+        ("kr", "005930", "10m", KisStock1m, Kis, "1m", true, false),
+        ("kr", "005930", "240m", KisStock1m, Kis, "1m", true, false),
+        ("kr", "0001", "1m", KisIndexMinute, Kis, "1m", false, false),
+        ("kr", "0001", "5m", KisIndexMinute, Kis, "5m", false, false),
+        ("kr", "0001", "10m", KisIndexMinute, Kis, "10m", false, true),
+        ("kr", "0001", "60m", KisIndexMinute, Kis, "60m", false, true),
+        ("kr", "0001", "3m", KisIndexMinute, Kis, "1m", true, false),
+        ("kr", "0001", "15m", KisIndexMinute, Kis, "1m", true, false),
+        ("kr", "0001", "30m", KisIndexMinute, Kis, "1m", true, false),
+        ("kr", "0001", "120m", KisIndexMinute, Kis, "1m", true, false),
+        ("kr", "0001", "240m", KisIndexMinute, Kis, "1m", true, false),
+        ("us", "AAPL", "1m", LsOverseasMinute, Ls, "1m", false, false),
+        ("us", "AAPL", "5m", LsOverseasMinute, Ls, "5m", false, true),
+        ("us", "AAPL", "60m", LsOverseasMinute, Ls, "60m", false, true),
+        ("us", "SPI@SPX", "1m", LsOverseasIndex, Ls, "1m", false, false),
+        ("us", "SPI@SPX", "5m", LsOverseasIndex, Ls, "5m", false, true),
+        ("us", "SPI@SPX", "15m", LsOverseasIndex, Ls, "15m", false, true),
+        ("us", "SPI@SPX", "60m", LsOverseasIndex, Ls, "60m", false, true),
+        ("us", "SPI@SPX", "Y", LsOverseasIndex, Ls, "M", true, false),
+        ("kr", "005930", "D", KisOfficialPeriod, Kis, "D", false, false),
+        ("us", "AAPL", "W", LsOfficialPeriod, Ls, "W", false, false),
+        ("us", "SPI@SPX", "M", LsOfficialPeriod, Ls, "M", false, false),
+        ("kr", "0001", "Y", KisOfficialPeriod, Kis, "Y", false, false),
     ];
-    for (market, symbol, timeframe, provider, source, assemble, direct_v2) in cases {
+    for (market, symbol, timeframe, provider, lane, source, assemble, direct_v2) in cases {
         let key = Key {
             market: market.into(),
             symbol: symbol.into(),
@@ -61,6 +62,7 @@ fn source_spec_resolves_storage_and_protection_to_the_real_source() {
             resolve_source_spec(&key),
             SourceSpec {
                 provider,
+                lane,
                 source_timeframe: source,
                 storage_key_timeframe: source,
                 protect_key_timeframe: source,
@@ -70,6 +72,104 @@ fn source_spec_resolves_storage_and_protection_to_the_real_source() {
         );
         assert_eq!(uses_direct_v2(&key), direct_v2, "{key:?}");
     }
+}
+
+#[tokio::test]
+async fn lane_dispatch_rejects_unlisted_and_keeps_kr_off_the_ls_tail() {
+    use axum::{routing::post, Router};
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+
+    let hits = Arc::new(Mutex::new(0usize));
+    let seen = hits.clone();
+    let app = Router::new().route(
+        "/v2/execute",
+        post(move || {
+            let seen = seen.clone();
+            async move {
+                *seen.lock().unwrap() += 1;
+                Json(json!({
+                    "status": 500,
+                    "headers": {},
+                    "attempts": 1,
+                    "result": "throttle",
+                    "outcome_unknown": false,
+                    "payload": {"rsp_cd": "IGW00201", "rsp_msg": "호출 거래건수를 초과하였습니다"}
+                }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut provider = BrokerProvider {
+        http: reqwest::Client::new(),
+        gateway: "http://127.0.0.1:1".into(),
+        coordinator: Some(crate::ls_coordinator::Client::test_fixture(url)),
+        deadline: None,
+    };
+
+    // A KR key is a KIS source even when it reaches the tail path: the LS lane
+    // must not be contacted.
+    let mut kr = request();
+    kr.key.market = "kr".into();
+    kr.key.axis = "J".into();
+    kr.key.symbol = "005930".into();
+    kr.key.timeframe = "1m".into();
+    kr.key.session = "J".into();
+    kr.key.adjusted = false;
+    let mut calls = 0;
+    let _ = provider.fetch_tail(&kr, &mut calls, 0).await;
+    assert_eq!(*hits.lock().unwrap(), 0, "KR key must never hit the LS tail lane");
+
+    // The same path for a US key still uses the LS lane.
+    let us = request();
+    let mut calls = 0;
+    let _ = provider.fetch_tail(&us, &mut calls, 0).await;
+    assert_eq!(*hits.lock().unwrap(), 1, "US key must use the LS tail lane");
+
+    // A coordinate with no table row is rejected before any lane call.
+    let mut unknown = request();
+    unknown.key.market = "jp".into();
+    unknown.key.symbol = "7203".into();
+    let mut calls = 0;
+    let rejected = match provider.fetch(&unknown, &mut calls).await {
+        Err(failure) => failure,
+        Ok(_) => panic!("unlisted source coordinate must be rejected"),
+    };
+    assert_eq!(rejected.reason, "unsupported_source_coordinate");
+    assert_eq!(*hits.lock().unwrap(), 1, "an unlisted key must not reach LS");
+    server.abort();
+}
+
+#[test]
+fn lane_separates_kis_and_ls_period_sources() {
+    use SourceLane::*;
+    let key = |market: &str, symbol: &str, timeframe: &str| Key {
+        market: market.into(),
+        symbol: symbol.into(),
+        timeframe: timeframe.into(),
+        ..request().key
+    };
+    // Domestic daily is the KIS lane; overseas daily is the LS lane.
+    assert_eq!(resolve_source_spec(&key("kr", "005930", "D")).lane, Kis);
+    assert_eq!(resolve_source_spec(&key("us", "AAPL", "D")).lane, Ls);
+    for timeframe in ["D", "W", "M", "Y"] {
+        assert_eq!(resolve_source_spec(&key("kr", "0001", timeframe)).lane, Kis);
+        assert_eq!(resolve_source_spec(&key("us", "SPI@SPX", timeframe)).lane, Ls);
+    }
+    // US stock minutes can never take the KIS lane.
+    for timeframe in ["1m", "3m", "5m", "10m", "15m", "30m", "60m", "120m", "240m"] {
+        let us = key("us", "AAPL", timeframe);
+        let spec = resolve_source_spec(&us);
+        assert_eq!(spec.lane, Ls, "{timeframe}");
+        assert_ne!(spec.provider, SourceProvider::KisStock1m, "{timeframe}");
+    }
+    // An unlisted market is rejected instead of defaulting to a lane.
+    let unknown_key = key("jp", "7203", "1m");
+    let unknown = resolve_source_spec(&unknown_key);
+    assert_eq!(unknown.lane, Unsupported);
+    assert_eq!(unknown.provider, SourceProvider::Unsupported);
 }
 
 struct Root(std::path::PathBuf);

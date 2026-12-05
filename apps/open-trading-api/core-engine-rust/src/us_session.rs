@@ -58,7 +58,7 @@
 //! `market_minute_candles.go` epoch floor, KIS 차트)이 이미 시작 라벨이고,
 //! 프론트 `desk/live/chart-bar.ts planLiveBar` 도 시작 라벨을 전제로 "진행 중인 봉"을
 //! 고른다. LS 해외 차트만 끝 라벨이면 같은 화면 안에서 x축 의미가 시장마다 갈린다.
-//! 변환 지점은 [`crate::ls_overseas_chart::relabel_minute_bars_to_interval_start`]
+//! 변환 지점은 [`crate::ls_rest::relabel_minute_bars_to_interval_start`]
 //! **한 곳**이다.
 
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, Weekday};

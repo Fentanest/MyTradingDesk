@@ -189,6 +189,13 @@ impl Failure {
             reason: "provider_response_invalid",
         }
     }
+    /// The source table has no row for this coordinate; never guess a lane.
+    pub(super) fn unsupported_source() -> Self {
+        Self {
+            health: Health::Unverified,
+            reason: "unsupported_source_coordinate",
+        }
+    }
     pub(super) fn query() -> Self {
         Self {
             health: Health::QueryFailed,
@@ -228,7 +235,15 @@ pub(super) struct BrokerProvider {
 }
 impl Provider for BrokerProvider {
     async fn fetch_tail(&mut self, r: &Request, calls: &mut usize, since: i64) -> std::result::Result<Batch, Failure> {
-        self.ls(r, calls, Some(since), super::revalidation::TAIL_MAX_PAGES as usize).await
+        // Tail reads are an LS capability. A KR key that somehow reaches this
+        // path must take the table's KIS lane, never an LS tail walk.
+        match super::planning::resolve_source_spec(&r.key).lane {
+            super::planning::SourceLane::Ls => {
+                self.ls(r, calls, Some(since), super::revalidation::TAIL_MAX_PAGES as usize).await
+            }
+            super::planning::SourceLane::Kis => self.kis(r, calls).await,
+            super::planning::SourceLane::Unsupported => Err(Failure::unsupported_source()),
+        }
     }
     fn deadline(&self) -> Option<tokio::time::Instant> {
         self.deadline
@@ -238,10 +253,10 @@ impl Provider for BrokerProvider {
         r: &Request,
         calls: &mut usize,
     ) -> std::result::Result<Batch, Failure> {
-        if r.key.market == "kr" {
-            self.kis(r, calls).await
-        } else {
-            self.ls(r, calls, None, MAX_CALLS).await
+        match super::planning::resolve_source_spec(&r.key).lane {
+            super::planning::SourceLane::Kis => self.kis(r, calls).await,
+            super::planning::SourceLane::Ls => self.ls(r, calls, None, MAX_CALLS).await,
+            super::planning::SourceLane::Unsupported => Err(Failure::unsupported_source()),
         }
     }
 }
@@ -557,24 +572,28 @@ impl BrokerProvider {
 
     pub(super) async fn repair_minutes(&self, request: &Request, from: i64, until: i64) -> std::result::Result<Batch, Failure> {
         let mut calls = 0;
-        let mut batch = if request.key.market == "kr" {
-            let local = |ts| DateTime::from_timestamp(ts, 0).map(|value| value.with_timezone(&chrono_tz::Asia::Seoul));
-            let (from, until) = (local(from).ok_or_else(Failure::invalid)?, local(until).ok_or_else(Failure::invalid)?);
-            if from.date_naive() != until.date_naive() { return Err(Failure::invalid()); }
-            let (rows, covered, damaged) = self.kis_window_received(request, from.date_naive(),
-                (&from.format("%H%M%S").to_string(), &until.format("%H%M%S").to_string()), &mut calls, true).await?;
-            if !covered || damaged != 0 { return Err(Failure { health: Health::Unverified, reason: "minute_repair_window_unverified" }); }
-            rows
-        } else {
-            let batch = self.ls_received(request, &mut calls, Some(from), MAX_CALLS, true).await?;
-            if let Some(failure) = batch.failure { return Err(failure); }
-            if batch.pending_before.is_some() || batch.damaged_rows
-                || batch.bars.first_key_value().is_none_or(|(ts, _)| *ts > from)
-                || batch.observation.as_ref().is_none_or(|obs| obs.truncated || obs.parse_errors != 0)
-            {
-                return Err(Failure { health: Health::Unverified, reason: "minute_repair_window_unverified" });
+        let mut batch = match super::planning::resolve_source_spec(&request.key).lane {
+            super::planning::SourceLane::Kis => {
+                let local = |ts| DateTime::from_timestamp(ts, 0).map(|value| value.with_timezone(&chrono_tz::Asia::Seoul));
+                let (from, until) = (local(from).ok_or_else(Failure::invalid)?, local(until).ok_or_else(Failure::invalid)?);
+                if from.date_naive() != until.date_naive() { return Err(Failure::invalid()); }
+                let (rows, covered, damaged) = self.kis_window_received(request, from.date_naive(),
+                    (&from.format("%H%M%S").to_string(), &until.format("%H%M%S").to_string()), &mut calls, true).await?;
+                if !covered || damaged != 0 { return Err(Failure { health: Health::Unverified, reason: "minute_repair_window_unverified" }); }
+                rows
             }
-            batch
+            super::planning::SourceLane::Ls => {
+                let batch = self.ls_received(request, &mut calls, Some(from), MAX_CALLS, true).await?;
+                if let Some(failure) = batch.failure { return Err(failure); }
+                if batch.pending_before.is_some() || batch.damaged_rows
+                    || batch.bars.first_key_value().is_none_or(|(ts, _)| *ts > from)
+                    || batch.observation.as_ref().is_none_or(|obs| obs.truncated || obs.parse_errors != 0)
+                {
+                    return Err(Failure { health: Health::Unverified, reason: "minute_repair_window_unverified" });
+                }
+                batch
+            }
+            super::planning::SourceLane::Unsupported => return Err(Failure::unsupported_source()),
         };
         batch.bars.retain(|ts, _| (from..until).contains(ts));
         batch.row_received.retain(|ts, _| batch.bars.contains_key(ts));
@@ -869,7 +888,7 @@ impl BrokerProvider {
         let n = if tr == "g3203" {
             crate::candle_time::minute_ncnt(&r.key.timeframe).ok_or_else(Failure::invalid)?
         } else if minute { 1 } else { 0 };
-        let exchange = crate::ls_overseas_chart::normalize_exchcd(Some(&r.key.axis));
+        let exchange = crate::ls_overseas_chart::params::normalize_exchcd(Some(&r.key.axis));
         if !r.key.index() {
             batch.observation = Some(crate::ls_rest::OverseasChartFetch {
                 tr: tr.into(), request_generation: crate::us_chart_observation::next_generation(),
@@ -1058,7 +1077,7 @@ impl BrokerProvider {
                 });
                 if parsed.len() != parsed_count { batch.damaged_rows = true; }
                 if minute {
-                    crate::ls_overseas_chart::relabel_minute_bars_to_interval_start(&mut parsed, n);
+                    crate::ls_rest::relabel_minute_bars_to_interval_start(&mut parsed, n);
                 }
                 // Cursor progress follows the source page, including rows
                 // outside the chronological session. Overlap still needs
@@ -1067,7 +1086,7 @@ impl BrokerProvider {
                 let parse_errors = rows.len().saturating_sub(parsed.len());
                 let empty_page = parsed.is_empty();
                 if r.key.all_sessions() {
-                    parsed.retain(|c| crate::ls_overseas_chart::is_us_chronological_minute_bar(c.ts, n));
+                    parsed.retain(|c| crate::us_minute::is_us_chronological_minute_bar(c.ts, n));
                 }
                 if let Some(observation) = batch.observation.as_mut() {
                     // Rechecked head rows validate saved anchors; their new values
@@ -1191,7 +1210,7 @@ pub(super) fn in_minute_window(r: &Request, ts: i64) -> bool {
     bar_date(&r.key, ts).is_ok_and(|d| (r.from..=r.to).contains(&d))
         && if r.key.all_sessions() {
             crate::candle_time::minute_ncnt(&r.key.timeframe)
-                .is_some_and(|n| crate::ls_overseas_chart::is_us_chronological_minute_bar(ts, n))
+                .is_some_and(|n| crate::us_minute::is_us_chronological_minute_bar(ts, n))
         } else {
             r.key.market != "us" || crate::us_session::at(ts).code == r.key.session
         }

@@ -7,12 +7,24 @@ pub(super) enum SourceProvider {
     KisIndexMinute,
     LsOverseasMinute,
     LsOverseasIndex,
-    OfficialPeriod,
+    KisOfficialPeriod,
+    LsOfficialPeriod,
+    Unsupported,
+}
+
+/// Which broker lane executes a source. This is the only market decision the
+/// provider reads; market strings stay in the table below.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SourceLane {
+    Kis,
+    Ls,
+    Unsupported,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct SourceSpec<'a> {
     pub provider: SourceProvider,
+    pub lane: SourceLane,
     pub source_timeframe: &'a str,
     pub storage_key_timeframe: &'a str,
     pub protect_key_timeframe: &'a str,
@@ -22,20 +34,27 @@ pub(super) struct SourceSpec<'a> {
 // The table describes the source contract. Callers opt into it as their
 // provider and storage paths are migrated.
 pub(super) fn resolve_source_spec(key: &Key) -> SourceSpec<'_> {
+    use SourceLane::{Kis, Ls};
     use SourceProvider::*;
     let requested = key.timeframe.as_str();
-    let (provider, source, assemble) = match (key.market.as_str(), key.index(), requested) {
-        (_, _, "D" | "W" | "M") => (OfficialPeriod, requested, false),
-        ("us", true, "Y") if key.consumed_index_year() => (LsOverseasIndex, "M", true),
-        (_, _, "Y") => (OfficialPeriod, requested, false),
-        ("kr", false, _) => (KisStock1m, "1m", requested != "1m"),
-        ("kr", true, "1m" | "5m" | "10m" | "60m") => (KisIndexMinute, requested, false),
-        ("kr", true, _) => (KisIndexMinute, "1m", true),
-        ("us", true, _) => (LsOverseasIndex, requested, false),
-        _ => (LsOverseasMinute, requested, false),
-    };
+    let (provider, lane, source, assemble) =
+        match (key.market.as_str(), key.index(), requested) {
+            ("kr", _, "D" | "W" | "M" | "Y") => (KisOfficialPeriod, Kis, requested, false),
+            ("us", true, "Y") if key.consumed_index_year() => (LsOverseasIndex, Ls, "M", true),
+            ("us", _, "D" | "W" | "M" | "Y") => (LsOfficialPeriod, Ls, requested, false),
+            ("kr", false, _) => (KisStock1m, Kis, "1m", requested != "1m"),
+            ("kr", true, "1m" | "5m" | "10m" | "60m") => {
+                (KisIndexMinute, Kis, requested, false)
+            }
+            ("kr", true, _) => (KisIndexMinute, Kis, "1m", true),
+            ("us", true, _) => (LsOverseasIndex, Ls, requested, false),
+            ("us", false, _) => (LsOverseasMinute, Ls, requested, false),
+            // Not in the table: never fall through to a provider lane.
+            _ => (SourceProvider::Unsupported, SourceLane::Unsupported, requested, false),
+        };
     SourceSpec {
         provider,
+        lane,
         source_timeframe: source,
         storage_key_timeframe: source,
         protect_key_timeframe: source,

@@ -412,7 +412,7 @@ pub fn build_catalog(
 
             let normalized = crate::us_ticker_identity::normalize_symbol(&record.raw_symbol);
             let exchcd =
-                crate::ls_overseas_chart::normalize_exchcd(Some(&record.exchange)).to_string();
+                crate::ls_overseas_chart::params::normalize_exchcd(Some(&record.exchange)).to_string();
 
             let exclude_reason = if normalized.is_none() {
                 Some("symbol_charset")

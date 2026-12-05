@@ -5,6 +5,8 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 mod daily_latency;
+mod golden;
+mod structure;
 mod kr_daily_finality;
 mod page_deadline;
 mod minute_resume;
@@ -876,7 +878,7 @@ async fn s1_common_http_all_sessions_without_desk_keeps_desk_validation() {
     assert!(!root.root.join("history-cache/segments-v2").exists());
 
     input.key.session = "regular".into();
-    input.desk = Some(crate::ls_overseas_chart::DeskHistoryRequest {
+    input.desk = Some(crate::ls_overseas_chart::desk::DeskHistoryRequest {
         days: Some(1), to: Some("20261002".into()), limit: 100, include_today: true, validation: None
     });
     let (code, Json(body)) = api(State(state.clone()), Json(input.clone())).await.unwrap_err();
