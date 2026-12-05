@@ -78,43 +78,16 @@ func TodayKST(now time.Time) string { return now.In(kstZone).Format("20060102") 
 // 종전 TTL(1h)보다 넉넉하되 하루를 넘지 않는 값.
 const snapshotMaxAge = 12 * time.Hour
 
-// TradingDayModel is the market adapter used by the shared session-trading-day
-// comparison. A market supplies only two facts:
-//
-//   - Zone names the local wall-clock zone the snapshot's date/time belong to.
-//   - Current is the market's current session trading day at the evaluation
-//     instant (YYYY-MM-DD). It is the market's authority, not a listener-side
-//     guess: the US adapter uses ussession, the KR adapter uses the WTS domestic
-//     calendar. An empty Current means "no evidence", and the caller must fall
-//     back to recv_ts freshness (fail-closed) instead of inventing a day.
-//   - FromLocal maps a snapshot's own local date/time to its session trading day.
-//
-// Both markets therefore run the same comparison; only the adapter inputs differ.
-type TradingDayModel struct {
-	Zone      string
-	Current   string
-	FromLocal func(date, localTime string) (string, bool)
-}
+// KR zone and first session boundary. The boundary is the domestic contract's
+// `nxt_pre_open` (08:00, seconds) — `kr_contract_boundary_test.go` pins it to the
+// contract file so this constant cannot drift silently.
+const (
+	krZoneName                 = "Asia/Seoul"
+	krFirstSessionBoundarySecs = 8 * 3600
+)
 
-// USSessionTradingDayModel is the built-in US adapter. It needs no external
-// evidence — the ET session timetable alone defines the trading day, including
-// the overnight daytime session that crosses ET midnight.
-func USSessionTradingDayModel(now time.Time) TradingDayModel {
-	return TradingDayModel{
-		Zone:    ussession.ZoneName,
-		Current: ussession.TradingDateAt(now),
-		FromLocal: func(date, localTime string) (string, bool) {
-			state, ok := ussession.FromLocal(date, localTime)
-			if !ok {
-				return "", false
-			}
-			return state.TradingDate, true
-		},
-	}
-}
-
-// FromTradingDay reports whether this snapshot belongs to the market's current
-// session trading day.
+// FromTradingDay reports whether this snapshot belongs to the market's **current
+// or upcoming** session trading day.
 //
 // md:last / md:orderbook 의 TTL 을 26h 로 늘린 뒤에는 TTL 이 더 이상 거래일 경계가
 // 아니다 — 다음 거래일 개장 시점에 전일 스냅샷이 그대로 살아 있다. 소비층이
@@ -123,43 +96,112 @@ func USSessionTradingDayModel(now time.Time) TradingDayModel {
 //
 //	TTL 은 보관 기간, 경계는 payload date + 게이트웨이 당일 필터.)
 //
-// The comparison is between **session trading days**, never between the raw
-// KST calendar date and an ET calendar date. A snapshot without its own local
-// zone/time has no trading-day evidence and keeps the legacy feed contract
-// (payload date vs KST today); otherwise recv_ts freshness decides.
-func (q Quote) FromTradingDay(model TradingDayModel, now time.Time) bool {
-	return SnapshotFromTradingDay(q.Present, model, q.TZ, q.Date, q.TradeTime, q.RecvTs, now)
+// The gate is the **live/current** one; a previous session's value must go through
+// the last-known path (kind=snapshot, stale_reason=last_observation), which keeps
+// its date and original session. Widening this gate would present an old value as
+// the current price.
+//
+// The market is chosen by the snapshot's own local zone, not by the request's
+// market string: US desks omit the market query on the SSE path.
+func (q Quote) FromTradingDay(now time.Time) bool {
+	return snapshotFromTradingDay(q.Present, q.TZ, q.Date, q.TradeTime, q.RecvTs, now)
 }
 
 // FromTradingDay 는 Quote 와 같은 규약이다(호가도 hotime 에 날짜가 없다).
-func (ob Orderbook) FromTradingDay(model TradingDayModel, now time.Time) bool {
-	return SnapshotFromTradingDay(ob.Present, model, ob.TZ, ob.Date, ob.Hotime, ob.RecvTs, now)
+func (ob Orderbook) FromTradingDay(now time.Time) bool {
+	return snapshotFromTradingDay(ob.Present, ob.TZ, ob.Date, ob.Hotime, ob.RecvTs, now)
 }
 
-// SnapshotFromTradingDay is the shared comparison. The market-specific adapter
-// chooses the trading days; this function only compares them and applies the
-// legacy/fallback rules.
-func SnapshotFromTradingDay(present bool, model TradingDayModel, tz, date, localTime string, recvTs int64, now time.Time) bool {
+func snapshotFromTradingDay(present bool, tz, date, localTime string, recvTs int64, now time.Time) bool {
 	if !present {
 		return false
 	}
 	localZone := strings.TrimSpace(tz)
-	// A payload without a zone predates the self-describing bus contract. Keep
-	// its old KST calendar-date rule so a feed rollback does not kill quotes.
-	if localZone == "" && date != "" {
+	switch {
+	case usTradingZone(localZone):
+		// 미장: date 는 ET 달력일(ovsdate), localTime 은 ET 시각(trdtm).
+		// 둘을 세션 모델에 넣어 **거래일**끼리 비교한다 — ET 월요일 23:50 체결과
+		// 화요일 01:30 조회는 같은 주간거래 세션이라 통과해야 하고, 금요일
+		// 종가 스냅샷은 토요일에 막혀야 한다.
+		if date != "" {
+			if state, ok := ussession.FromLocal(date, localTime); ok {
+				return state.TradingDate == ussession.TradingDateAt(now)
+			}
+		}
+		// 현지 시각이 없으면 판정 근거가 모자라다 → 아래 recv_ts 신선도로 폴백.
+	case strings.EqualFold(localZone, krZoneName):
+		// 국장: 세션 거래일은 그 체결의 KST 날짜다. 08:00 전 스냅샷은 직전 세션
+		// 거래일에 속하므로 오늘(또는 다음 세션) 거래일과 다르면 실시간 관문을
+		// 지나지 못한다 — 지난 값은 last_observation 경로로만 나간다.
+		if date != "" {
+			if day, ok := krSessionDateFromLocal(date, localTime); ok {
+				return day == TodayKST(now)
+			}
+		}
+	case date != "":
+		// A payload without a zone predates the self-describing bus contract. Keep
+		// its old KST calendar-date rule so a feed rollback does not kill quotes.
 		return date == TodayKST(now)
 	}
-	if model.Zone != "" && model.Current != "" && model.FromLocal != nil &&
-		date != "" && strings.EqualFold(localZone, model.Zone) {
-		if day, ok := model.FromLocal(date, localTime); ok {
-			return day == model.Current
-		}
-	}
-	// 판정 근거가 모자라면(현지 시각 없음·달력 미확인 등) recv_ts 신선도로 폴백.
+	// 판정 근거가 모자라면(현지 시각 없음 등) recv_ts 신선도로 폴백.
 	if recvTs <= 0 {
 		return false
 	}
 	return now.Sub(time.UnixMilli(recvTs)) < snapshotMaxAge
+}
+
+// usTradingZone: 이 스냅샷이 미장 현지 벽시계로 찍혔는가.
+func usTradingZone(tz string) bool {
+	return strings.EqualFold(strings.TrimSpace(tz), ussession.ZoneName)
+}
+
+// krSessionDateFromLocal maps a KR snapshot's local wall clock to its session
+// trading day (YYYYMMDD). All KR venues run inside one KST date; only a clock
+// before the contract's first session boundary (08:00) belongs to the previous
+// session day. A missing clock keeps the payload date (the old date-only bus).
+func krSessionDateFromLocal(date, localTime string) (string, bool) {
+	raw := strings.ReplaceAll(strings.ReplaceAll(strings.TrimSpace(date), "-", ""), "/", "")
+	if len(raw) != 8 {
+		return "", false
+	}
+	day, err := time.ParseInLocation("20060102", raw, kstZone)
+	if err != nil {
+		return "", false
+	}
+	if strings.TrimSpace(localTime) == "" {
+		return raw, true
+	}
+	hour, minute, second, ok := parseFeedClock(localTime)
+	if !ok {
+		return "", false
+	}
+	if hour*3600+minute*60+second < krFirstSessionBoundarySecs {
+		day = day.AddDate(0, 0, -1)
+	}
+	return day.Format("20060102"), true
+}
+
+// parseFeedClock accepts HHMMSS/HHMM with optional separators.
+func parseFeedClock(value string) (hour, minute, second int, ok bool) {
+	raw := strings.ReplaceAll(strings.ReplaceAll(strings.TrimSpace(value), ":", ""), " ", "")
+	if len(raw) == 4 {
+		raw += "00"
+	}
+	if len(raw) != 6 {
+		return 0, 0, 0, false
+	}
+	for _, r := range raw {
+		if r < '0' || r > '9' {
+			return 0, 0, 0, false
+		}
+	}
+	hour, _ = strconv.Atoi(raw[0:2])
+	minute, _ = strconv.Atoi(raw[2:4])
+	second, _ = strconv.Atoi(raw[4:6])
+	if hour > 23 || minute > 59 || second > 59 {
+		return 0, 0, 0, false
+	}
+	return hour, minute, second, true
 }
 
 func atof(s string) float64 {

@@ -153,9 +153,8 @@ func feedStatusCanSeedDaily(status map[string]string, venue string, now time.Tim
 
 func validDomesticDailySnapshot(quote marketdata.Quote, venue, tradingDate string, now time.Time) bool {
 	wantDate := strings.ReplaceAll(strings.TrimSpace(tradingDate), "-", "")
-	model := marketdata.TradingDayModel{Zone: krTradingZone, Current: krISODay(wantDate), FromLocal: krTradingDayFromLocal}
 	if len(wantDate) != 8 || quote.Date != wantDate || quote.TZ != krTradingZone ||
-		strings.TrimSpace(quote.FeedMode) != venue || !quote.FromTradingDay(model, now) {
+		strings.TrimSpace(quote.FeedMode) != venue || !quote.FromTradingDay(now) {
 		return false
 	}
 	age := now.Sub(time.UnixMilli(quote.RecvTs))

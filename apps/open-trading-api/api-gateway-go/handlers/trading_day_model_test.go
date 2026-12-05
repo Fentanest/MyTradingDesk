@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"context"
+	"strconv"
 	"testing"
 	"time"
 
@@ -27,10 +29,10 @@ func etAt(y int, m time.Month, d, h, min int) time.Time {
 	return time.Date(y, m, d, h, min, 0, 0, ussession.Location())
 }
 
-// The KR trading day starts at the contract's first session boundary (08:00 KST),
-// not at midnight. Before it, on weekends, and on holidays the latest verified
-// open day stays in effect so the last session's value survives.
-func TestCurrentKRTradingDayUsesLatestVerifiedSession(t *testing.T) {
+// The daily-close reader needs the most recent confirmed daily row. Before the
+// 08:00 boundary, on weekends and on holidays that is the previous verified
+// open day — this is separate from the live snapshot gate.
+func TestConfirmedKRTradingDayForDailyClose(t *testing.T) {
 	days := krDayMap(map[string]string{
 		"20260803": calendarConfirmedOpen,   // Mon
 		"20260804": calendarConfirmedOpen,   // Tue
@@ -49,89 +51,150 @@ func TestCurrentKRTradingDayUsesLatestVerifiedSession(t *testing.T) {
 	}{
 		{"midnight before first boundary", kstAt(2026, 8, 4, 0, 5), "2026-08-03", true},
 		{"one minute before first boundary", kstAt(2026, 8, 4, 7, 59), "2026-08-03", true},
-		{"first boundary opens the new day", kstAt(2026, 8, 4, 8, 0), "2026-08-04", true},
+		{"first boundary uses today's daily row", kstAt(2026, 8, 4, 8, 0), "2026-08-04", true},
 		{"after the closing session", kstAt(2026, 8, 4, 20, 30), "2026-08-04", true},
-		{"saturday keeps friday", kstAt(2026, 8, 8, 12, 0), "2026-08-07", true},
-		{"monday before open keeps friday", kstAt(2026, 8, 10, 0, 5), "2026-08-07", true},
-		{"weekday holiday keeps previous open day", kstAt(2026, 8, 11, 12, 0), "2026-08-10", true},
+		{"saturday uses friday", kstAt(2026, 8, 8, 12, 0), "2026-08-07", true},
+		{"monday before open uses friday", kstAt(2026, 8, 10, 0, 5), "2026-08-07", true},
+		{"weekday holiday uses previous open day", kstAt(2026, 8, 11, 12, 0), "2026-08-10", true},
 		{"unknown date is not guessed", kstAt(2026, 8, 6, 12, 0), "", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok := currentKRTradingDay(days, tc.now)
+			got, ok := confirmedKRTradingDay(days, tc.now)
 			if got != tc.want || ok != tc.ok {
-				t.Fatalf("currentKRTradingDay(%s) = %q,%v want %q,%v", tc.now, got, ok, tc.want, tc.ok)
+				t.Fatalf("confirmedKRTradingDay(%s) = %q,%v want %q,%v", tc.now, got, ok, tc.want, tc.ok)
 			}
 		})
 	}
 }
 
-func TestKRSessionTradingDayRollsAtFirstBoundary(t *testing.T) {
-	if got, ok := krTradingDayFromLocal("20260804", "075900"); !ok || got != "2026-08-03" {
-		t.Fatalf("07:59 should belong to the previous session day: %q,%v", got, ok)
-	}
-	if got, ok := krTradingDayFromLocal("20260804", "080000"); !ok || got != "2026-08-04" {
-		t.Fatalf("08:00 should open the new session day: %q,%v", got, ok)
-	}
-	if got, ok := krTradingDayFromLocal("2026-08-04", "15:30:00"); !ok || got != "2026-08-04" {
-		t.Fatalf("regular close should stay on its own day: %q,%v", got, ok)
-	}
-}
-
-// The same comparison runs for both markets. The adapter only supplies the
-// trading days; the equality and fallback rules are shared.
-func TestSnapshotTradingDayComparisonIsMarketShared(t *testing.T) {
-	krDays := krDayMap(map[string]string{
-		"20260803": calendarConfirmedOpen,
-		"20260804": calendarConfirmedOpen,
-		"20260807": calendarConfirmedOpen,
-		"20260808": calendarConfirmedClosed,
-		"20260810": calendarConfirmedOpen,
-		"20260811": calendarConfirmedClosed,
-	})
-	krModel := func(now time.Time) marketdata.TradingDayModel {
-		day, _ := currentKRTradingDay(krDays, now)
-		return marketdata.TradingDayModel{Zone: krTradingZone, Current: day, FromLocal: krTradingDayFromLocal}
-	}
-	krSnapshot := func(date, clock string) marketdata.Quote {
-		return marketdata.Quote{Present: true, TZ: krTradingZone, Date: date, TradeTime: clock}
-	}
+// B4: walking backwards must stop at the first missing/unverified day instead of
+// treating it as a holiday and falling through to an older close.
+func TestLatestKROpenDayStopsAtUnknownInterveningDay(t *testing.T) {
 	cases := []struct {
-		name   string
-		model  marketdata.TradingDayModel
-		quote  marketdata.Quote
-		now    time.Time
-		accept bool
+		name string
+		days wtsCalendarSnapshot
+		now  time.Time
+		want string
+		ok   bool
 	}{
-		// KR: midnight/weekend/holiday keep the latest verified session value.
-		{"kr previous session survives midnight", krModel(kstAt(2026, 8, 4, 0, 5)), krSnapshot("20260803", "153000"), kstAt(2026, 8, 4, 0, 5), true},
-		{"kr previous session is dropped at 08:00", krModel(kstAt(2026, 8, 4, 8, 0)), krSnapshot("20260803", "153000"), kstAt(2026, 8, 4, 8, 0), false},
-		{"kr friday survives saturday", krModel(kstAt(2026, 8, 8, 12, 0)), krSnapshot("20260807", "153000"), kstAt(2026, 8, 8, 12, 0), true},
-		{"kr thursday is not saturday's value", krModel(kstAt(2026, 8, 8, 12, 0)), krSnapshot("20260806", "153000"), kstAt(2026, 8, 8, 12, 0), false},
-		{"kr holiday keeps monday", krModel(kstAt(2026, 8, 11, 12, 0)), krSnapshot("20260810", "153000"), kstAt(2026, 8, 11, 12, 0), true},
-		{"kr nxt after stays overnight", krModel(kstAt(2026, 8, 5, 7, 59)), krSnapshot("20260804", "195900"), kstAt(2026, 8, 5, 7, 59), true},
-		{"kr nxt after is dropped at 08:00", krModel(kstAt(2026, 8, 5, 8, 0)), krSnapshot("20260804", "195900"), kstAt(2026, 8, 5, 8, 0), false},
-		// US: one overnight daytime trading day survives ET midnight; Friday is
-		// still rejected on Saturday.
-		{"us daytime crosses ET midnight", marketdata.USSessionTradingDayModel(etAt(2026, 8, 11, 1, 30)), marketdata.Quote{Present: true, TZ: ussession.ZoneName, Date: "20260810", TradeTime: "235000"}, etAt(2026, 8, 11, 1, 30), true},
-		{"us friday is rejected on saturday", marketdata.USSessionTradingDayModel(etAt(2026, 8, 8, 12, 0)), marketdata.Quote{Present: true, TZ: ussession.ZoneName, Date: "20260807", TradeTime: "155900"}, etAt(2026, 8, 8, 12, 0), false},
+		{
+			name: "monday unverified stops before friday",
+			days: krDayMap(map[string]string{
+				"20260807": calendarConfirmedOpen,
+				"20260810": calendarUnverified,
+				"20260811": calendarConfirmedClosed,
+			}),
+			now: kstAt(2026, 8, 11, 0, 5), want: "", ok: false,
+		},
+		{
+			name: "sunday missing stops the walk",
+			days: krDayMap(map[string]string{
+				"20260807": calendarConfirmedOpen,
+				"20260808": calendarConfirmedClosed,
+				"20260810": calendarConfirmedOpen,
+			}),
+			now: kstAt(2026, 8, 10, 0, 5), want: "", ok: false,
+		},
+		{
+			name: "verified closed weekend reaches thursday",
+			days: krDayMap(map[string]string{
+				"20260806": calendarConfirmedOpen,
+				"20260807": calendarConfirmedClosed,
+				"20260808": calendarConfirmedClosed,
+				"20260809": calendarConfirmedClosed,
+				"20260810": calendarConfirmedOpen,
+			}),
+			now: kstAt(2026, 8, 10, 0, 5), want: "2026-08-06", ok: true,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := tc.quote.FromTradingDay(tc.model, tc.now); got != tc.accept {
-				t.Fatalf("FromTradingDay = %v want %v", got, tc.accept)
+			got, ok := confirmedKRTradingDay(tc.days, tc.now)
+			if got != tc.want || ok != tc.ok {
+				t.Fatalf("confirmedKRTradingDay = %q,%v want %q,%v", got, ok, tc.want, tc.ok)
 			}
 		})
 	}
 }
 
-func TestKRCalendarRuleOpenNeedsAdmission(t *testing.T) {
-	entry := marketCalendarLedgerEntry{State: calendarRuleOpen, Basis: "rule_projected"}
-	if krCalendarDayOpen(entry) {
-		t.Fatal("unadmitted rule-projected open must not count as a verified trading day")
+// B3: a daily seed must first be the current live session's snapshot, then match
+// the engine facts' trading date. A previous-day snapshot after midnight must not
+// seed the new day's bar.
+func TestDomesticDailySeedRequiresCurrentSessionSnapshot(t *testing.T) {
+	now := kstAt(2026, 8, 11, 0, 5)
+	status := map[string]string{
+		"feed_mode": "nxt", "startup_state": "streaming", "shards": "1",
+		"connected_shards": "1", "subscribed": "1",
+		"observed_at_unix_ms": strconv.FormatInt(now.UnixMilli(), 10),
 	}
-	entry.Proof.Official = &officialEvidence{verified: true, Entry: officialObject{"proof": map[string]any{"last_verified_at": time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano)}}}
-	if !krCalendarDayOpen(entry) {
-		t.Fatal("admitted rule-projected open should count")
+	previousDay := marketdata.Quote{
+		Present: true, FeedMode: "nxt", Date: "20260810", TradeTime: "195900", TZ: "Asia/Seoul",
+		RecvTs: now.Add(-time.Hour).UnixMilli(), Open: 70000, High: 72000, Low: 69000, Price: 71000, AccVolume: 100,
+	}
+	previousFacts := engineSeriesFacts{
+		CurrentBarState: "missing_retryable", TradingDate: "2026-08-10",
+		ExpectedSourceAxis: "N", LiveLegOutcome: "no_row",
+	}
+	if _, _, _, ok := seedDomesticDailyFromSnapshot(nil, previousDay, status, "nxt", "D", 10, previousFacts, now); ok {
+		t.Fatal("previous-day snapshot seeded the new day's daily bar")
+	}
+	sameDay := previousDay
+	sameDay.Date, sameDay.RecvTs = "20260811", now.Add(-time.Minute).UnixMilli()
+	sameDayFacts := previousFacts
+	sameDayFacts.TradingDate = "2026-08-11"
+	if _, _, _, ok := seedDomesticDailyFromSnapshot(nil, sameDay, status, "nxt", "D", 10, sameDayFacts, now); !ok {
+		t.Fatal("current-day snapshot should still seed")
+	}
+}
+
+// B1: the rejected previous session value is still shown through the last-known
+// path with its own date and last_observation marker.
+func TestPreviousSessionValueIsLastObservation(t *testing.T) {
+	now := kstAt(2026, 8, 8, 12, 0) // Saturday
+	live := marketdata.Quote{
+		Code: "005930", Market: "kospi", FeedMode: "krx", Present: true, Price: 70000,
+		Date: "20260807", TradeTime: "153000", TZ: "Asia/Seoul",
+		RecvTs: kstAt(2026, 8, 7, 15, 30).UnixMilli(),
+	}
+	d := &Deps{LastKnownQuotes: n14BWriteRecords(t)}
+	got := selectLastKnownPrice(context.Background(), d, "kr", "krx", "005930", live, now)
+	if got.Kind != "snapshot" || got.StaleReason != "last_observation" || got.Price == nil || *got.Price != 70000 ||
+		got.PriceDate != "2026-08-07" || !got.DisplayOnly || got.QuoteAxis != "krx" {
+		t.Fatalf("previous session must remain as a dated last observation: %+v", got)
+	}
+}
+
+// B1: the trend recorder must not write a previous price into a holiday's series
+// file. The live gate rejects it before appendSeriesPoint.
+func TestTrendRecorderDoesNotWritePreviousPriceOnHoliday(t *testing.T) {
+	at := kstAt(2026, 8, 11, 10, 0) // Tue holiday
+	previous := marketdata.Quote{
+		Present: true, TZ: "Asia/Seoul", Date: "20260810", TradeTime: "153000",
+		Price: 70000, RecvTs: kstAt(2026, 8, 10, 15, 30).UnixMilli(),
+	}
+	r := &MarketTrendRecorder{root: t.TempDir(), config: map[string]marketTrendWatchlistConfig{}, cache: map[string]marketTrendSeriesFile{}}
+	batchCache := map[string]trendBatchResult{
+		"domestic|005930": {quotes: map[string]marketdata.Quote{"005930": previous}},
+	}
+	entries := map[string]trendSeriesEntry{"005930": {symbol: "A005930"}}
+	if err := r.recordTrendBatch(at, "u", "prod", "domestic", "regular", "domestic|005930",
+		[]string{"005930"}, entries, []trendRecordTarget{{session: "regular", date: "2026-08-11"}}, "", nil, batchCache); err != nil {
+		t.Fatal(err)
+	}
+	if reason := r.trendSkipReason(trendSkipKey("u", "prod", "domestic", "regular", "A005930")); reason != "bus_quote_not_from_trading_day" {
+		t.Fatalf("skip reason = %q", reason)
+	}
+	if _, ok := r.loadSeriesFile("u", "prod", "domestic", "regular", "", "A005930", "2026-08-11"); ok {
+		t.Fatal("holiday series file was written with a previous-day price")
+	}
+}
+
+// B2: the model is chosen by the snapshot's own zone, not the request's market
+// string. A market-less US quote must still use the ET session day.
+func TestMarketlessUSSnapshotUsesItsOwnZone(t *testing.T) {
+	friday := marketdata.Quote{Present: true, TZ: ussession.ZoneName, Date: "20260807", TradeTime: "195900"}
+	if friday.FromTradingDay(etAt(2026, 8, 8, 12, 0)) {
+		t.Fatal("market-less US friday snapshot passed on saturday")
 	}
 }

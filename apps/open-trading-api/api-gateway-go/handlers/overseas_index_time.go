@@ -13,8 +13,6 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
-
-	"github.com/koreainvestment/open-trading-api/api-gateway-go/marketdata"
 )
 
 const (
@@ -91,8 +89,7 @@ func marketOverseasOrderbookLS(d *Deps) fiber.Handler {
 		quote := quotes[symbol]
 		book := books[symbol]
 		now := time.Now()
-		model := marketdata.USSessionTradingDayModel(now)
-		if quoteErr != nil || bookErr != nil || !quote.FromTradingDay(model, now) || !book.FromTradingDay(model, now) {
+		if quoteErr != nil || bookErr != nil || !quote.FromTradingDay(now) || !book.FromTradingDay(now) {
 			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
 				"status": "error", "source": "ls-gsc-gsh", "unavailable": true,
 				"message": "same-trading-day LS GSC/GSH snapshot is unavailable",

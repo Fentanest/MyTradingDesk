@@ -691,7 +691,6 @@ func (r *MarketTrendRecorder) recordTrendBatch(recordedAt time.Time, userID, tra
 	if quoteSession != nil {
 		scope = "us"
 	}
-	tradingDayModel := tradingDayModelFor(r.deps, scope, recordedAt)
 	batch, cached := batchCache[exactKey]
 	if !cached {
 		batch, cached = batchCache[cacheKey]
@@ -740,7 +739,7 @@ func (r *MarketTrendRecorder) recordTrendBatch(recordedAt time.Time, userID, tra
 			skip(code, "bus_price_invalid")
 			continue
 		}
-		if !quote.FromTradingDay(tradingDayModel, recordedAt) {
+		if !quote.FromTradingDay(recordedAt) {
 			skip(code, "bus_quote_not_from_trading_day")
 			continue
 		}
