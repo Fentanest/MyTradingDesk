@@ -134,7 +134,9 @@ func TestSWP2KiwoomPagesFailureRetryAndNXT(t *testing.T) {
 			}))
 			defer upstream.Close()
 			cfg := &config.Config{KiwoomProdApp: "fixture", KiwoomProdSec: "fixture", KiwoomProdURL: upstream.URL, KiwoomProdAccount: "fixture"}
-			d := &Deps{Auth: auth.NewManager(cfg), Kiwoom: kiwoom.NewClient(cfg), DataRoot: t.TempDir()}
+			client := kiwoom.NewClient(cfg)
+			client.SetAccountInterval(10 * time.Millisecond) // same calls; only notice-68 spacing is shortened
+			d := &Deps{Auth: auth.NewManager(cfg), Kiwoom: client, DataRoot: t.TempDir()}
 			app := fiber.New()
 			app.Get("/", func(c *fiber.Ctx) error {
 				if kind == "pending" {

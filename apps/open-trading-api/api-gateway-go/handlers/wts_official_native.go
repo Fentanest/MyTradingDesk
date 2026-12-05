@@ -34,9 +34,17 @@ func oh(v any) string           { return calendarHash(oj(v)) }
 func oc(v any) officialObject   { var m officialObject; _ = json.Unmarshal(oj(v), &m); return m }
 func oe(a, b any) bool          { return bytes.Equal(oj(a), oj(b)) }
 func om(s, p string) [][]string { return regexp.MustCompile(p).FindAllStringSubmatch(s, -1) }
+
+// Package-level constants: the public path strips the same markup/entities on
+// every replay, and compiling per call is pure overhead.
+var (
+	officialHTMLTag = regexp.MustCompile(`<[^>]*>`)
+	officialHTMLRef = regexp.MustCompile(`&(#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[^\t\n\f <&#;]{1,32};?)`)
+)
+
 func plainOfficial(s string) string {
-	stripped := regexp.MustCompile(`<[^>]*>`).ReplaceAllString(s, " ")
-	decoded := regexp.MustCompile(`&(#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[^\t\n\f <&#;]{1,32};?)`).ReplaceAllStringFunc(stripped, func(ref string) string {
+	stripped := officialHTMLTag.ReplaceAllString(s, " ")
+	decoded := officialHTMLRef.ReplaceAllStringFunc(stripped, func(ref string) string {
 		if strings.HasPrefix(ref, "&#") {
 			number := strings.TrimSuffix(ref[2:], ";")
 			base := 10

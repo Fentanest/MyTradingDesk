@@ -262,8 +262,11 @@ func (s *sseStream) Ping() bool {
 // a Flush fails on client disconnect), the `: connected` preamble, and the
 // heartbeat ticker. run owns the subscription(s) and the select loop, emitting
 // frames via s.Emit / s.Ping.
-func serveSSE(c *fiber.Ctx, run func(ctx context.Context, s *sseStream)) error {
-	return serveSSEWithHeartbeat(c, sseHeartbeatInterval, run)
+//
+// 주기는 Deps.SSEHeartbeat 이며 0 이면 운영 기본값(sseHeartbeatInterval)이다.
+// 운영 경로는 주입값을 두지 않으므로 종전과 같은 5s 다.
+func (d *Deps) serveSSE(c *fiber.Ctx, run func(ctx context.Context, s *sseStream)) error {
+	return serveSSEWithHeartbeat(c, d.SSEHeartbeat, run)
 }
 
 // serveSSEWithHeartbeat 는 serveSSE 와 같되 하트비트 주기를 호출자가 정한다.
@@ -388,7 +391,7 @@ func marketRedisDataStream(d *Deps, orderbook bool) fiber.Handler {
 		continuity := c.Query("continuity") == "1"
 		internal := internalRealtimeCaller(c, continuity)
 		lease := deskStreamLease(c, route, orderbook, internal)
-		return serveSSE(c, func(ctx context.Context, s *sseStream) {
+		return d.serveSSE(c, func(ctx context.Context, s *sseStream) {
 			var quotes <-chan marketdata.Quote
 			var subscribeErr error
 			if route.servesTrades() {
@@ -649,6 +652,9 @@ func marketRedisPrices(d *Deps) fiber.Handler {
 		if err != nil {
 			return marketLookupFailure(c, fiber.StatusBadGateway, "redis market-data error: "+err.Error())
 		}
+		if route.market == "us" && !validRealtimeUSSession(route.session) {
+			return errJSON(c, fiber.StatusBadRequest, "valid session query required")
+		}
 		quotes, err := route.quotes(c.Context(), d.MarketData)
 		if err != nil {
 			return marketLookupFailure(c, fiber.StatusBadGateway, "redis market-data error: "+err.Error())
@@ -703,6 +709,9 @@ func marketRedisOrderbook(d *Deps) fiber.Handler {
 		route, err := realtimeRequestRoute(c, d, codes)
 		if err != nil {
 			return marketLookupFailure(c, fiber.StatusBadGateway, "redis market-data error: "+err.Error())
+		}
+		if route.market == "us" && !validRealtimeUSSession(route.session) {
+			return errJSON(c, fiber.StatusBadRequest, "valid session query required")
 		}
 		if c.Query("tab_id") != "" && !internalRealtimeCaller(c, false) {
 			noteDeskOrderbookDemand(d, codes)

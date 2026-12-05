@@ -166,6 +166,7 @@ test("RT3 quote SSE delivers same-ms trades once in seq order, with separate sna
       const q = new URL(source.url).searchParams;
       assert.deepEqual([q.get("market"), q.get("tab_id"), q.get("selected_code"), q.get("sidebar_codes")],
         [session, "synthetic-trade", "005930", "000660"]);
+      assert.equal(q.get("session"), null);
       source.emit("axis", { states: { "005930": state } });
       source.emit("subscription", { states: { "005930": state } });
       assert.deepEqual(store.getSnapshot().states?.["005930"], state);

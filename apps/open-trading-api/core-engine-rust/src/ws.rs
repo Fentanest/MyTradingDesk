@@ -833,30 +833,6 @@ async fn run_hub_session(
 fn to_browser_frame(text: &str, active_subscriptions: &HashSet<SubscriptionKey>) -> Value {
     match kis_ws::decode(text) {
         Ok(frame) => match frame.kind.clone() {
-            kis_ws::FrameKind::Trade => {
-                let tr_key = resolve_browser_tr_key(&frame, text, active_subscriptions);
-                let tr_id = frame.tr_id.clone();
-                let data = frame.trade;
-                json!({
-                    "type": "trade",
-                    "tr_id": tr_id,
-                    "tr_key": tr_key,
-                    "data": data,
-                })
-            }
-            kis_ws::FrameKind::Asking => {
-                let tr_key = resolve_browser_tr_key(&frame, text, active_subscriptions);
-                let tr_id = frame.tr_id.clone();
-                let data = frame.asking;
-                json!({
-                    "type": "orderbook",
-                    "tr_id": tr_id,
-                    "tr_key": tr_key,
-                    "stock_code": tr_key,
-                    "timestamp": crate::util::now_kst_naive().format("%Y-%m-%d %H:%M:%S").to_string(),
-                    "data": data,
-                })
-            }
             kis_ws::FrameKind::System => json!({
                 "type": "system",
                 "tr_id": system_frame_tr_id(text).unwrap_or_default(),
@@ -1056,16 +1032,6 @@ fn resolve_browser_tr_key(
     active_subscriptions: &HashSet<SubscriptionKey>,
 ) -> String {
     match frame.kind {
-        kis_ws::FrameKind::Trade => frame
-            .trade
-            .as_ref()
-            .map(|trade| trade.code.clone())
-            .unwrap_or_else(|| infer_subscription_key(active_subscriptions, &frame.tr_id)),
-        kis_ws::FrameKind::Asking => frame
-            .asking
-            .as_ref()
-            .map(|asking| asking.stock_code.clone())
-            .unwrap_or_else(|| infer_subscription_key(active_subscriptions, &frame.tr_id)),
         kis_ws::FrameKind::Notice => {
             let subscribed_key = infer_subscription_key(active_subscriptions, &frame.tr_id);
             if subscribed_key.is_empty() {
@@ -1209,33 +1175,6 @@ mod tests {
     type Aes256CbcEnc = cbc::Encryptor<Aes256>;
 
     #[test]
-    fn browser_frame_maps_trade_tick() {
-        let body = "005930^093015^70000^0^150^0.21^0^0^0^0^0^0^100";
-        let raw = format!("0|H0STCNT0|001|{body}");
-        let subscriptions = HashSet::new();
-        let frame = to_browser_frame(&raw, &subscriptions);
-
-        assert_eq!(frame["type"], "trade");
-        assert_eq!(frame["tr_id"], "H0STCNT0");
-        assert_eq!(frame["tr_key"], "005930");
-        assert_eq!(frame["data"]["code"], "005930");
-    }
-
-    #[test]
-    fn browser_frame_n18_a1f_preserves_optional_market_metadata() {
-        let mut fields = vec!["0"; 47];
-        fields[0] = "005930";
-        fields[1] = "160001";
-        fields[2] = "70000";
-        fields[46] = "3";
-        let raw = format!("0|H0STCNT0|1|{}", fields.join("^"));
-        let frame = to_browser_frame(&raw, &HashSet::new());
-
-        assert_eq!(frame["data"]["market_class_code"], "3");
-        assert_eq!(frame["data"]["market_phase"], "after");
-    }
-
-    #[test]
     fn browser_frame_preserves_unknown_payloads() {
         let subscriptions = HashSet::new();
         let frame = to_browser_frame("unexpected payload", &subscriptions);
@@ -1243,20 +1182,6 @@ mod tests {
         assert_eq!(frame["type"], "raw");
         assert_eq!(frame["tr_id"], "");
         assert_eq!(frame["tr_key"], "");
-    }
-
-    #[test]
-    fn browser_frame_maps_asking_book() {
-        let body = "005930^093015^0^70100^70200^70300^70400^70500^70600^70700^70800^70900^71000^70000^69900^69800^69700^69600^69500^69400^69300^69200^69100^100^90^80^70^60^50^40^30^20^10^110^120^130^140^150^160^170^180^190^200^550^650^0^0^70500^300^0^0^0^1000";
-        let raw = format!("0|H0STASP0|001|{body}");
-        let subscriptions = HashSet::new();
-        let frame = to_browser_frame(&raw, &subscriptions);
-
-        assert_eq!(frame["type"], "orderbook");
-        assert_eq!(frame["tr_id"], "H0STASP0");
-        assert_eq!(frame["tr_key"], "005930");
-        assert_eq!(frame["data"]["stock_code"], "005930");
-        assert_eq!(frame["data"]["ask_prices"][0], 70100.0);
     }
 
     #[test]

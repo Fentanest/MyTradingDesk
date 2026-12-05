@@ -26,6 +26,18 @@ func TestRealtimeCoordinateKeysSeparatePhysicalAxes(t *testing.T) {
 	}
 }
 
+// L7-G2-1 absorbs the missing v2 US golden cases. The Redis key bytes must
+// stay identical: the US feed axis is the listing, never the selected session.
+func TestL7G2USCoordinateKeyGolden(t *testing.T) {
+	c := RealtimeCoordinate{Market: "us", ListingExchange: "us-nasdaq", Symbol: "AAPL", FeedAxis: "us-nasdaq"}
+	if got, err := c.LastKey(); err != nil || got != "md:last:us:us-nasdaq:AAPL:us-nasdaq" {
+		t.Fatalf("last key: %q %v", got, err)
+	}
+	if got, err := c.OrderbookKey(); err != nil || got != "md:orderbook:us:us-nasdaq:AAPL:us-nasdaq" {
+		t.Fatalf("orderbook key: %q %v", got, err)
+	}
+}
+
 func TestRealtimeCoordinateIncompleteOrWrongAxisDoesNotBecomeDefault(t *testing.T) {
 	for _, c := range []RealtimeCoordinate{
 		{Market: "kr", ListingExchange: "kospi", Symbol: "000660"},

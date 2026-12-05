@@ -10,22 +10,23 @@ function krAuthorityWindowOpen(axis:DeskLiveAxis, authority:Readonly<SessionAuth
  return authority?.state==='open'&&krDeskSessionForExchange(authority.exchange)===axis;
 }
 
+function usAuthorityWindowOpen(axis:DeskLiveAxis, authority:Readonly<SessionAuthority>|null|undefined):boolean{
+ return authority?.state==='open'&&authority.active_session===axis;
+}
+
 /** Backend proof is bound to the requested axis; the server authority also vetoes
  * a flag retained across a regular/after-hours boundary. */
 export function quoteFallbackWindowOpen(axis:DeskLiveAxis|null,now:number,authority?:Readonly<SessionAuthority>|null):boolean{
  if(axis==='J'||axis==='NX'||axis==='UN') return krAuthorityWindowOpen(axis,authority);
+ if(axis==='daytime'||axis==='premarket'||axis==='regular'||axis==='after') return usAuthorityWindowOpen(axis,authority);
  return axis!=null;
 }
 export function quoteFallbackAllowed(axis:DeskLiveAxis|null,proof:Pick<DeskLiveQuoteSnapshot,'requestedAxis'|'requestedAxisOpen'|'requestedAxisDate'>|null|undefined,now:number,authority?:Readonly<SessionAuthority>|null):boolean{
  if(!axis||proof?.requestedAxis!==axis||proof.requestedAxisOpen!==true)return false;
- if(axis==='J'||axis==='NX'||axis==='UN'){
-  // The proof's date is a server fact; compare it with the server's current
-  // trading date, never with formatApiDate(new Date(now)).
-  const date=authority?.state==='open'?authority.trading_date:null;
-  return date!=null&&proof.requestedAxisDate===date&&quoteFallbackWindowOpen(axis,now,authority);
- }
- const date=usSessionAt(new Date(now)).tradingDate;
- return proof.requestedAxisDate===date&&quoteFallbackWindowOpen(axis,now,authority);
+ // The proof's date is a server fact; compare it with the server's current
+ // trading date, never with the browser clock.
+ const date=authority?.state==='open'?authority.trading_date:null;
+ return date!=null&&proof.requestedAxisDate===date&&quoteFallbackWindowOpen(axis,now,authority);
 }
 
 /** Korean venue axes have independent trade and observation histories. */

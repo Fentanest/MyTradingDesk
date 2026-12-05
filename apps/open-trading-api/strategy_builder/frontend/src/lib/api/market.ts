@@ -710,22 +710,34 @@ export async function getLastKnownPrices(
   }
 }
 
+type LsRealtimeRequestOptions = ApiRequestOptions & { session?: string };
+
+/** `session` is a query parameter, not a transport option. */
+function withoutRealtimeSession(options?: LsRealtimeRequestOptions): ApiRequestOptions | undefined {
+  if (!options) return undefined;
+  const { session: _session, ...rest } = options;
+  return rest;
+}
+
 /**
- * LS 버스 현재가 스냅샷. `market` 을 넘기면 게이트웨이가 **버스가 그 축을 실제로
- * 싣고 있을 때만** 값을 준다(아니면 present:false + bus_venue 사유). 체결 계열은
- * 축 분해가 없어 통합값을 J 라벨로 되돌려주는 사고가 나기 쉬우므로 항상 넘길 것.
+ * LS 버스 현재가 스냅샷. 국장은 `market=J|NX|UN`(거래소 축), 미장은
+ * `market=us&session=<active_session>`을 넘긴다. `market` 을 넘기면 게이트웨이가
+ * **버스가 그 축을 실제로 싣고 있을 때만** 값을 준다(아니면 present:false +
+ * bus_venue 사유). 체결 계열은 축 분해가 없어 통합값을 J 라벨로 되돌려주는
+ * 사고가 나기 쉬우므로 항상 넘길 것.
  */
 export async function getLsRealtimePrices(
   stockCodes: string[],
-  market?: SessionQuoteMarket,
-  options?: ApiRequestOptions,
+  market?: SessionQuoteMarket | "us",
+  options?: LsRealtimeRequestOptions,
 ): Promise<LsRealtimePricesResponse> {
   const params = new URLSearchParams();
   params.set("codes", stockCodes.join(","));
   if (market) params.set("market", market);
+  if (market === "us" && options?.session) params.set("session", options.session);
   return apiGet<LsRealtimePricesResponse>(
     `/api/markets/realtime/prices?${params.toString()}`,
-    options,
+    withoutRealtimeSession(options),
   );
 }
 
@@ -771,15 +783,16 @@ export interface LsRealtimeOrderbookResponse {
  */
 export async function getLsRealtimeOrderbook(
   stockCodes: string[],
-  market?: SessionQuoteMarket,
-  options?: ApiRequestOptions,
+  market?: SessionQuoteMarket | "us",
+  options?: LsRealtimeRequestOptions,
 ): Promise<LsRealtimeOrderbookResponse> {
   const params = new URLSearchParams();
   params.set("codes", stockCodes.join(","));
   if (market) params.set("market", market);
+  if (market === "us" && options?.session) params.set("session", options.session);
   return apiGet<LsRealtimeOrderbookResponse>(
     `/api/markets/realtime/orderbook?${params.toString()}`,
-    options,
+    withoutRealtimeSession(options),
   );
 }
 
