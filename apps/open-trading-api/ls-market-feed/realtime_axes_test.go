@@ -576,7 +576,11 @@ func TestRT3SinglePollLoopExpiresUnchangedLease(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "desk.json")
 	bot := filepath.Join(root, "bot.json")
-	expiry := time.Now().Add(2100 * time.Millisecond)
+	// The requirement is which discovery cycle applies and releases the lease,
+	// not how fast a busy host schedules the goroutine. The test supplies the
+	// ticker's clock (Feed.discoveryTicks), so expiry is decided by tick time.
+	base := time.Date(2026, time.March, 2, 9, 0, 0, 0, time.UTC)
+	expiry := base.Add(2100 * time.Millisecond)
 	raw := fmt.Sprintf(`{"schema_version":1,"leases":[{"tab_id":"tab","stream_id":"stream","lease_seq":1,"market":"kr","axis":"krx","selected_code":"005930","orderbook":true,"expires_at":%q}]}`, expiry.Format(time.RFC3339Nano))
 	for name, contents := range map[string]string{path: raw, bot: `{"schema_version":2,"symbols":[]}`} {
 		if err := os.WriteFile(name, []byte(contents), 0600); err != nil {
@@ -589,6 +593,8 @@ func TestRT3SinglePollLoopExpiresUnchangedLease(t *testing.T) {
 	}
 	cfg := Config{FeedMode: "unified", FillBudgetMode: "f2", DeskDemandPath: path, BotDemandPath: bot, Subscribe: []string{"trade", "quote"}, WatchlistPollSec: 15}
 	f := newFeed(cfg, nil, kstZone)
+	ticks := make(chan time.Time)
+	f.discoveryTicks = ticks
 	s := NewShard(0, cfg, "", nil, nil, nil, true)
 	s.handoffs = &registrationHandoffs{}
 	f.demand.lookup = newDemandLookup([]Symbol{{Shcode: "005930", Market: "kospi"}}, nil)
@@ -598,30 +604,48 @@ func TestRT3SinglePollLoopExpiresUnchangedLease(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); f.watchlistTicker(ctx) }()
 	defer func() { cancel(); <-done }()
-	waitForChange := func() {
+	step := func(at time.Time) {
+		t.Helper()
+		select {
+		case ticks <- at:
+		case <-time.After(testWaitLimit(t)):
+			t.Fatal("discovery loop stopped consuming ticks")
+		}
+	}
+	waitForChange := func(what string) {
 		t.Helper()
 		select {
 		case <-s.registerWake:
-		case <-time.After(1200 * time.Millisecond):
-			t.Fatal("lease application missed 1s discovery cadence")
+		case <-time.After(testWaitLimit(t)):
+			t.Fatal(what)
 		}
 	}
-	waitForChange()
+	// (a) a lease present on a discovery cycle registers the book on that cycle.
+	step(base)
+	waitForChange("lease application missed the discovery cycle")
 	if _, ok := s.carriesRegistration("H1_", "005930", "005930"); !ok {
 		t.Fatal("same-tick plan did not add the book")
 	}
-	select {
-	case <-s.registerWake:
-	case <-time.After(2400 * time.Millisecond):
-		t.Fatal("lease expiry did not release the book")
+	// (b) a cycle before expires_at must not release the book even though the
+	// demand file was never rewritten. The second step returns only after the
+	// loop finished the first, so this reads the state after that cycle.
+	step(expiry.Add(-time.Millisecond))
+	step(expiry.Add(-time.Millisecond))
+	if _, ok := s.carriesRegistration("H1_", "005930", "005930"); !ok {
+		t.Fatal("book released before expires_at")
 	}
-	delay := time.Since(expiry)
+	// (c) the first cycle at/after expires_at releases it without an mtime change.
+	started := time.Now()
+	step(expiry.Add(time.Nanosecond))
+	waitForChange("lease expiry did not release the book")
+	wall := time.Since(started)
 	info, err := os.Stat(path)
-	if err != nil || !info.ModTime().Equal(written) || delay < 0 || delay > 1100*time.Millisecond || s.reconnects.Load() != 0 {
-		t.Fatalf("mtime=%v expiry-to-release=%s reconnects=%d err=%v", info, delay, s.reconnects.Load(), err)
+	if err != nil || !info.ModTime().Equal(written) || s.reconnects.Load() != 0 {
+		t.Fatalf("mtime=%v reconnects=%d err=%v", info, s.reconnects.Load(), err)
 	}
 	if _, ok := s.carriesRegistration("H1_", "005930", "005930"); ok {
 		t.Fatal("expired book remains carried")
 	}
-	t.Logf("expiry-to-plan=%s; reconnects=0", delay)
+	// Wall-clock latency is recorded for operators; it never decides the verdict.
+	t.Logf("expiry-to-plan wall=%s; reconnects=0", wall)
 }
