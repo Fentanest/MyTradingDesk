@@ -34,6 +34,19 @@ pub(crate) fn active() -> bool { PAGE.try_with(|_| ()).is_ok() }
 pub(super) fn capacity() -> provider::Failure {
     provider::Failure { health: Health::QueryFailed, reason: "display_acquisition_capacity" }
 }
+// Tests share the process-global ACQUISITIONS pool (MAX_ACQUISITIONS = 8). Two
+// slots stay outside this test budget: one for the mod.rs test that cannot take
+// the permit and one spare, so the product cap never changes.
+#[cfg(test)]
+static TEST_SLOTS: tokio::sync::Semaphore =
+    tokio::sync::Semaphore::const_new(MAX_ACQUISITIONS - 2);
+#[cfg(test)]
+pub(super) async fn acquire_test_slots(n: u32) -> tokio::sync::SemaphorePermit<'static> {
+    TEST_SLOTS
+        .acquire_many(n)
+        .await
+        .expect("test slot semaphore is never closed")
+}
 pub(super) fn check_page(bytes: usize, rows: usize, calls: usize) -> std::result::Result<(), provider::Failure> {
     if !active() { return Ok(()); }
     PAGE.with(|g| g.calls.store(calls, Ordering::SeqCst));

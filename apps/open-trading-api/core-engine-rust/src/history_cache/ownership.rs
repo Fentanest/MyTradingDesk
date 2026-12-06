@@ -364,6 +364,7 @@ mod tests {
 
     #[tokio::test]
     async fn m1a2_v2_continuation_preserves_a_newer_write() {
+        let _slots = super::super::display_acquisition::acquire_test_slots(1).await;
         let root = Root::new();
         let (url, calls, server) = mock().await;
         let client = crate::ls_coordinator::Client::test_fixture(url.clone());

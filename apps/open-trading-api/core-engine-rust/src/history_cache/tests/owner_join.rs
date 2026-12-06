@@ -92,6 +92,7 @@ fn acquisition(id: &str) -> Arc<Acquisition> {
 
 #[tokio::test]
 async fn idle_releases_owner_and_a_later_consumer_keeps_its_newest_receipt() {
+    let _slots = acquire_test_slots(1).await;
     let root = Scratch::new();
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
@@ -187,6 +188,7 @@ async fn idle_releases_owner_and_a_later_consumer_keeps_its_newest_receipt() {
 
 #[tokio::test]
 async fn reacquire_uses_the_remaining_page_time_and_returns_the_checkpoint() {
+    let _slots = acquire_test_slots(1).await;
     let root = Scratch::new();
     let (url, server) = serve(Router::new().route(
         "/v2/execute",
@@ -219,6 +221,7 @@ async fn reacquire_uses_the_remaining_page_time_and_returns_the_checkpoint() {
 
 #[tokio::test]
 async fn late_join_keeps_one_producer_and_another_range_gets_its_own_read() {
+    let _slots = acquire_test_slots(2).await;
     let root = Scratch::new();
     let count = Arc::new(AtomicUsize::new(0));
     let seen = count.clone();
@@ -290,6 +293,7 @@ async fn late_join_keeps_one_producer_and_another_range_gets_its_own_read() {
 
 #[tokio::test]
 async fn eight_real_pages_finish_after_the_first_wire_deadline() {
+    let _slots = acquire_test_slots(1).await;
     let root = Scratch::new();
     let scopes = Arc::new(Mutex::new(Vec::new()));
     let seen = scopes.clone();

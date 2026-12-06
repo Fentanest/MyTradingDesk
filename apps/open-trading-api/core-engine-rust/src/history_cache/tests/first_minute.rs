@@ -1,4 +1,5 @@
 use super::*;
+use super::super::display_acquisition::acquire_test_slots;
 use axum::{extract::Query, routing::{get, post}, Router};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Mutex};
@@ -90,6 +91,7 @@ async fn mock() -> (String, Arc<Mutex<Vec<(String, String)>>>, Arc<AtomicUsize>,
 }
 #[tokio::test]
 async fn first_minute_exact_kis_ls_and_saved_same_execution() {
+    let _slots = acquire_test_slots(1).await;
     let root = FixtureRoot::new();
     let (base, seen, _, _, mock) = mock().await;
     let state = Arc::new(crate::state::EngineState {data_root:root.root().into(),gateway_internal_url:base.clone(),..Default::default()});
@@ -178,6 +180,7 @@ async fn first_minute_exact_kis_ls_and_saved_same_execution() {
 }
 #[tokio::test]
 async fn first_minute_shared_cancel_expiry_and_capacity() {
+    let _slots = acquire_test_slots(1).await;
     let root=FixtureRoot::new();let (base,seen,mode,sent,mock)=mock().await;
     let state=Arc::new(crate::state::EngineState {data_root:root.root().into(),gateway_internal_url:base,..Default::default()});
     let mut r=request("1m");r.from=r.to;r.min_bars=1;
@@ -274,6 +277,7 @@ fn first_minute_floor_keeps_real_rows_and_indicator_eligibility() {
 
 #[tokio::test]
 async fn degate_partial_five_rows_survive_followup_failure() {
+    let _slots = acquire_test_slots(1).await;
     let root = FixtureRoot::new();
     let app = Router::new().route("/internal/candle-ingestion/history-cache/:symbol", get(
         |Query(q): Query<HashMap<String, String>>| async move {

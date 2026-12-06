@@ -113,6 +113,7 @@ fn stock(symbol: &str) -> Request {
 
 #[tokio::test]
 async fn next_wire_advances_four_pages_with_fixed_scope_and_replay() {
+    let _slots = acquire_test_slots(1).await;
     verify_four_pages(stock("000660")).await;
     verify_four_pages(request("us", "NAS", "AAPL", "all")).await;
 }
@@ -199,6 +200,7 @@ async fn verify_four_pages(r: Request) {
 
 #[tokio::test]
 async fn last_active_wire_ack_stops_the_page_and_rejects_replay() {
+    let _slots = acquire_test_slots(1).await;
     let root = Scratch::new();
     let (state, sends, signal, server) = fixture(&root, None, true).await;
     let r = stock("005930");
@@ -230,6 +232,7 @@ async fn last_active_wire_ack_stops_the_page_and_rejects_replay() {
 
 #[tokio::test]
 async fn repeated_advances_share_the_provider_call_cap() {
+    let _slots = acquire_test_slots(1).await;
     let root = Scratch::new();
     let (state, sends, _, server) = fixture(&root, None, false).await;
     let r = stock("035420");
