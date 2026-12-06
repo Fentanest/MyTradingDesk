@@ -597,6 +597,11 @@ async fn missing_or_unconfirmed_evidence_and_explicit_validation_always_call_sou
             original.observation = None;
         } else if case == "parse_errors" {
             original.observation.as_mut().unwrap().parse_errors = 1;
+        } else if case == "coverage_clock" {
+            // Completion happened at the first request's instant. The later
+            // request (+1s) arrived after it, so it must recheck the source.
+            original.observation.as_mut().unwrap().completed_at =
+                Some(r.as_of.timestamp());
         }
         seed(&root, &r, &original, case != "incomplete");
         if case == "corrupt" {

@@ -493,6 +493,28 @@ pub(super) fn forming_route_request(
     })
 }
 
+/// K2-5: a minute chart's `pre`/`regular`/`after` token is the retired
+/// 「정규장만」 mode. The chart shows one chronological line, so the route
+/// normalizes those tokens to `None` (response `session` becomes `"all"`).
+/// `daytime` keeps its own filter and daily periods keep their current bytes.
+pub(super) fn normalize_chart_session(
+    ncnt: Option<u32>,
+    token: Option<&'static str>,
+) -> Option<&'static str> {
+    match token {
+        Some(code)
+            if ncnt.is_some()
+                && matches!(
+                    code,
+                    us_session::PREMARKET | us_session::REGULAR | us_session::AFTER
+                ) =>
+        {
+            None
+        }
+        _ => token,
+    }
+}
+
 /// `include_today` 파싱 — 이 경로는 **기본 true**(위 필드 주석의 근거).
 pub(super) fn parse_include_today(raw: Option<&str>) -> bool {
     !matches!(

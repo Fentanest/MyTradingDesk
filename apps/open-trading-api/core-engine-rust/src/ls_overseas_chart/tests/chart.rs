@@ -2281,3 +2281,488 @@
         let body = render("AAPL", "82", "D", None, None, 20_000, &bare, false, None);
         assert_eq!(body["store_coverage"], Value::Null);
     }
+
+// --- K2-4 / K2-5 route behaviour -------------------------------------------
+
+fn k2_minute_route_state(root: &std::path::Path, url: &str) -> Arc<EngineState> {
+    Arc::new(EngineState {
+        candles: crate::candle::CandleStore::new(),
+        fundamentals: crate::fundamentals::FundamentalsStore::new(),
+        http: reqwest::Client::new(),
+        auth: None,
+        ls_auth: Some(crate::ls_rest::LsAuth::test_fixture_at(url)),
+        data_root: root.to_string_lossy().into(),
+        gateway_internal_url: "http://127.0.0.1:1".into(),
+        context_service_url: "http://127.0.0.1:1".into(),
+        realtime_hub: crate::ws::RealtimeHub::new(),
+        watch_bot: crate::watch_bot::WatchBotManager::default(),
+    })
+}
+
+fn k2_minute_query(to: Option<&str>, session: Option<&str>) -> OverseasChartQuery {
+    let mut query = forming_query("1m", None, None);
+    query.days = Some(1);
+    query.to = to.map(str::to_string);
+    query.include_today = Some("true".into());
+    query.session = session.map(str::to_string);
+    query
+}
+
+fn k2_et_days_back(days: i64) -> chrono::NaiveDate {
+    let ts = chrono::Utc::now().timestamp() - days * 86_400;
+    us_session::local_naive_from_epoch(ts).date()
+}
+
+/// Most recent date whose 10:00 ET minute is a regular session (weekend-safe).
+fn k2_last_regular_date() -> String {
+    for back in 1..=14 {
+        let date = k2_et_days_back(back).format("%Y%m%d").to_string();
+        let ts = us_session::local_yyyymmdd_hhmmss_to_epoch(&date, "100000");
+        let state = us_session::at(ts);
+        if state.code == us_session::REGULAR {
+            return state.trading_date.replace('-', "");
+        }
+    }
+    panic!("no recent regular session");
+}
+
+/// A (trading date, its previous calendar date) pair with an open 21:00 daytime.
+fn k2_daytime_dates() -> (String, String) {
+    for back in 1..=14 {
+        let trading = k2_et_days_back(back);
+        let previous = trading - chrono::Duration::days(1);
+        let ts = us_session::local_yyyymmdd_hhmmss_to_epoch(
+            &previous.format("%Y%m%d").to_string(),
+            "210000",
+        );
+        let state = us_session::at(ts);
+        if state.code == us_session::DAYTIME
+            && state.trading_date.replace('-', "") == trading.format("%Y%m%d").to_string()
+        {
+            return (
+                trading.format("%Y%m%d").to_string(),
+                previous.format("%Y%m%d").to_string(),
+            );
+        }
+    }
+    panic!("no recent daytime session");
+}
+
+fn k2_g3203_server(
+    rows: impl Fn() -> Vec<Value> + Send + Sync + Clone + 'static,
+) -> impl std::future::Future<Output = (String, tokio::task::JoinHandle<()>)> {
+    use axum::{routing::post, Router};
+    async move {
+        let app = Router::new().route(
+            "/v2/execute",
+            post(move || {
+                let rows = rows.clone();
+                async move {
+                    Json(json!({
+                        "status": 200,
+                        "headers": {"tr_cont": "N"},
+                        "attempts": 1,
+                        "result": "success",
+                        "outcome_unknown": false,
+                        "payload": {
+                            "rsp_cd": "00000",
+                            "g3203OutBlock": {"s_time": "200000", "e_time": "180000", "timediff": "-14"},
+                            "g3203OutBlock1": rows()
+                        }
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, server)
+    }
+}
+
+/// K2-4: the legacy minute route no longer keeps its own result cache, so a
+/// later identical read reaches the provider again (history_cache decides reuse).
+#[tokio::test]
+async fn legacy_minute_read_is_not_absorbed_by_a_route_result_cache() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let _serial = lock_chart_cache();
+    reset_cache_for_test();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let rows = move || {
+        seen.fetch_add(1, Ordering::SeqCst);
+        let date = k2_last_regular_date();
+        vec![json!({"date": date, "loctime": "093100", "open": 100, "high": 101,
+            "low": 99, "close": 100, "exevol": 10})]
+    };
+    let (url, server) = k2_g3203_server(rows).await;
+    let test_temp = crate::test_temp::TestTempDir::new("k2-4-legacy-minute");
+    let state = k2_minute_route_state(test_temp.path(), &url);
+    let first = ls_overseas_candles(
+        State(state.clone()),
+        Path("CACHEMIN".into()),
+        Query(k2_minute_query(Some(&k2_last_regular_date()), None)),
+    )
+    .await;
+    assert!(first.is_ok(), "{first:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "first read uses the provider");
+    // The old 45s route cache would absorb this second read; the removed cache
+    // must let history_cache decide (and a later as_of cannot Reuse segments).
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    let second = ls_overseas_candles(
+        State(state),
+        Path("CACHEMIN".into()),
+        Query(k2_minute_query(Some(&k2_last_regular_date()), None)),
+    )
+    .await;
+    assert!(second.is_ok(), "{second:?}");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "a second legacy minute read must not be served from a route result cache"
+    );
+    server.abort();
+    reset_cache_for_test();
+}
+
+/// K2-5 ①: `session=regular` is the retired regular-only minute mode; the
+/// response is one chronological line with premarket and after rows.
+#[tokio::test]
+async fn regular_minute_session_token_becomes_one_chronological_line() {
+    let _serial = lock_chart_cache();
+    reset_cache_for_test();
+    let rows = || {
+        let date = k2_last_regular_date();
+        let previous = (chrono::NaiveDate::parse_from_str(&date, "%Y%m%d").unwrap()
+            - chrono::Duration::days(1))
+        .format("%Y%m%d")
+        .to_string();
+        vec![
+            json!({"date": date, "loctime": "080100", "open": 100, "high": 101, "low": 99, "close": 100, "exevol": 10}),
+            json!({"date": date, "loctime": "093100", "open": 101, "high": 102, "low": 100, "close": 101, "exevol": 11}),
+            json!({"date": date, "loctime": "180100", "open": 102, "high": 103, "low": 101, "close": 102, "exevol": 12}),
+            json!({"date": previous, "loctime": "210000", "open": 99, "high": 100, "low": 98, "close": 99, "exevol": 13}),
+        ]
+    };
+    let (url, server) = k2_g3203_server(rows).await;
+    let test_temp = crate::test_temp::TestTempDir::new("k2-5-regular-minute");
+    let state = k2_minute_route_state(test_temp.path(), &url);
+    let Json(body) = ls_overseas_candles(
+        State(state),
+        Path("REGMIN".into()),
+        Query(k2_minute_query(Some(&k2_last_regular_date()), Some("regular"))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(body["session"], "all");
+    let sessions: Vec<&str> = body["candles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["session"].as_str())
+        .collect();
+    assert_eq!(sessions, ["premarket", "regular", "after"], "{body}");
+    let times: Vec<&str> = body["candles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["local_time"].as_str())
+        .collect();
+    assert_eq!(times, ["080000", "093000", "180000"], "no rebucketing: {body}");
+    server.abort();
+    reset_cache_for_test();
+}
+
+/// K2-5 ②: `session=daytime` keeps its own row set. The regular row in the
+/// same provider page must be filtered out; deleting the filter breaks both
+/// this and the daytime chart.
+#[tokio::test]
+async fn daytime_minute_session_token_keeps_its_own_filter() {
+    let _serial = lock_chart_cache();
+    reset_cache_for_test();
+    let rows = || {
+        let (date, previous) = k2_daytime_dates();
+        vec![
+            json!({"date": date, "loctime": "093100", "open": 101, "high": 102, "low": 100, "close": 101, "exevol": 11}),
+            json!({"date": previous, "loctime": "210000", "open": 99, "high": 100, "low": 98, "close": 99, "exevol": 13}),
+        ]
+    };
+    let (url, server) = k2_g3203_server(rows).await;
+    let test_temp = crate::test_temp::TestTempDir::new("k2-5-daytime-minute");
+    let state = k2_minute_route_state(test_temp.path(), &url);
+    let Json(body) = ls_overseas_candles(
+        State(state),
+        Path("DAYMIN".into()),
+        Query(k2_minute_query(Some(&k2_daytime_dates().0), Some("daytime"))),
+    )
+    .await
+    .unwrap();
+    assert_eq!(body["session"], "daytime");
+    let sessions: Vec<&str> = body["candles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["session"].as_str())
+        .collect();
+    assert_eq!(sessions, ["daytime"], "{body}");
+    server.abort();
+    reset_cache_for_test();
+}
+
+/// K2-4 ①: a whitespace-padded desk view is normalized to the desk path, not
+/// silently routed through the legacy chart branches.
+#[tokio::test]
+async fn padded_desk_view_takes_the_desk_path() {
+    let test_temp = crate::test_temp::TestTempDir::new("k2-4-padded-desk");
+    let state = Arc::new(EngineState {
+        data_root: test_temp.path().to_string_lossy().into(),
+        ..Default::default()
+    });
+    let mut query = forming_query("1m", None, Some("NAS"));
+    query.view = Some("  desk_all_sessions_v1  ".into());
+    query.session = Some("all".into());
+    query.days = Some(1);
+    query.include_today = Some("true".into());
+    let Json(body) = ls_overseas_candles(
+        State(state),
+        Path("PADDESK".into()),
+        Query(query),
+    )
+    .await
+    .expect("desk path returns the history_cache fallback body, not a legacy error");
+    assert_eq!(body["empty_kind"], "query_failed");
+    assert!(
+        body.get("exchange_source").is_none(),
+        "padded desk view must use history_cache, not the legacy route: {body}"
+    );
+}
+
+/// Keep a burst away from a wall-clock minute edge: start just after :00 when
+/// the current minute is nearly over, so warmup and burst share one boundary.
+async fn wait_past_minute_end() {
+    let second = chrono::Utc::now().timestamp().rem_euclid(60);
+    if second >= 55 {
+        tokio::time::sleep(std::time::Duration::from_secs((60 - second + 1) as u64)).await;
+    }
+}
+
+/// K2-4 B1: requests queued behind a tail join its result. One provider tail
+/// for the whole burst, and a new-minute request still rechecks below.
+#[tokio::test]
+async fn concurrent_legacy_minute_reads_share_one_tail() {
+    use axum::{routing::post, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let _serial = lock_chart_cache();
+    reset_cache_for_test();
+    wait_past_minute_end().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let app = Router::new().route("/v2/execute", post(move || {
+        let seen = seen.clone();
+        async move {
+            seen.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            let date = k2_last_regular_date();
+            let rows = (0..4)
+                .map(|i| {
+                    json!({
+                        "date": date,
+                        "loctime": format!("{:02}{:02}00", 9, 28 + i),
+                        "open": 100 + i, "high": 102 + i, "low": 99,
+                        "close": 101 + i, "exevol": 10
+                    })
+                })
+                .collect::<Vec<_>>();
+            Json(json!({"status":200,"headers":{"tr_cont":"N"},"attempts":1,
+                "result":"success","outcome_unknown":false,
+                "payload":{"rsp_cd":"00000",
+                    "g3203OutBlock":{"s_time":"200000","e_time":"180000","timediff":"-14"},
+                    "g3203OutBlock1":rows}}))
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let test_temp = crate::test_temp::TestTempDir::new("k2-concurrent-minute");
+    let state = k2_minute_route_state(test_temp.path(), &url);
+    let date = k2_last_regular_date();
+    let query = || k2_minute_query(Some(&date), None);
+    let warm = ls_overseas_candles(State(state.clone()), Path("CONC".into()), Query(query())).await;
+    assert!(warm.is_ok(), "{warm:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "warmup fetches once");
+    // Cross the second so the burst cannot Reuse on as_of equality alone; the
+    // first request tails and the rest must join that tail.
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    let mut tasks = Vec::new();
+    for _ in 0..4 {
+        let state = state.clone();
+        let query = query();
+        tasks.push(tokio::spawn(async move {
+            ls_overseas_candles(State(state), Path("CONC".into()), Query(query))
+                .await
+                .is_ok()
+        }));
+    }
+    for task in tasks {
+        assert!(task.await.unwrap(), "every concurrent response succeeds");
+    }
+    let total = calls.load(Ordering::SeqCst);
+    assert_eq!(
+        total, 2,
+        "one tail must serve the whole same-minute burst (warmup + tail), got {total}"
+    );
+    server.abort();
+    reset_cache_for_test();
+}
+
+/// K2-4 B1: minute-boundary freshness is unchanged. The same as_of reuses;
+/// an as_of in the next minute rechecks the provider.
+#[tokio::test]
+async fn new_minute_as_of_rechecks_instead_of_reusing() {
+    let _serial = lock_chart_cache();
+    reset_cache_for_test();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = calls.clone();
+    let rows = move || {
+        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let date = k2_last_regular_date();
+        (0..4)
+            .map(|i| {
+                json!({"date": date, "loctime": format!("{:02}{:02}00", 9, 28 + i),
+                    "open": 100 + i, "high": 102 + i, "low": 99,
+                    "close": 101 + i, "exevol": 10})
+            })
+            .collect::<Vec<_>>()
+    };
+    let (url, server) = k2_g3203_server(rows).await;
+    let test_temp = crate::test_temp::TestTempDir::new("k2-minute-boundary");
+    let state = k2_minute_route_state(test_temp.path(), &url);
+    let date = chrono::NaiveDate::parse_from_str(&k2_last_regular_date(), "%Y%m%d").unwrap();
+    let key = crate::history_cache::Key {
+        market: "us".into(),
+        axis: "NAS".into(),
+        symbol: "BOUNDARY".into(),
+        timeframe: "1m".into(),
+        adjusted: false,
+        session: "all".into(),
+    };
+    let now = chrono::Utc::now();
+    let request = |as_of| crate::history_cache::Request {
+        key: key.clone(),
+        from: date,
+        to: date,
+        as_of,
+        min_bars: 1,
+    };
+    let first = crate::history_cache::fetch(&state, &request(now)).await.unwrap();
+    assert!(!first.bars.is_empty());
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let reused = crate::history_cache::fetch(&state, &request(now)).await.unwrap();
+    assert_eq!(reused.bars.len(), first.bars.len());
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "same as_of must reuse the stored minute"
+    );
+    let next_minute = crate::history_cache::fetch(
+        &state,
+        &request(now + chrono::Duration::seconds(60)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(next_minute.bars.len(), first.bars.len());
+    assert!(
+        calls.load(std::sync::atomic::Ordering::SeqCst) > 1,
+        "a new minute as_of must recheck the provider"
+    );
+    server.abort();
+    reset_cache_for_test();
+}
+
+/// K2-4 B1-r4: the request clock is captured before the slot wait. A request
+/// queued on the slots reuses a snapshot that completed while it waited; the
+/// same request with a slot-time `Utc::now()` would refetch instead.
+#[tokio::test]
+async fn queued_slot_request_keeps_its_entry_clock() {
+    use axum::{routing::post, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let _serial = lock_chart_cache();
+    reset_cache_for_test();
+    wait_past_minute_end().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let app = Router::new().route("/v2/execute", post(move || {
+        let seen = seen.clone();
+        async move {
+            seen.fetch_add(1, Ordering::SeqCst);
+            let date = k2_last_regular_date();
+            let rows = (0..4)
+                .map(|i| {
+                    json!({
+                        "date": date,
+                        "loctime": format!("{:02}{:02}00", 9, 28 + i),
+                        "open": 100 + i, "high": 102 + i, "low": 99,
+                        "close": 101 + i, "exevol": 10
+                    })
+                })
+                .collect::<Vec<_>>();
+            Json(json!({"status":200,"headers":{"tr_cont":"N"},"attempts":1,
+                "result":"success","outcome_unknown":false,
+                "payload":{"rsp_cd":"00000",
+                    "g3203OutBlock":{"s_time":"200000","e_time":"180000","timediff":"-14"},
+                    "g3203OutBlock1":rows}}))
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let test_temp = crate::test_temp::TestTempDir::new("k2-slot-queue-minute");
+    let state = k2_minute_route_state(test_temp.path(), &url);
+    let date = k2_last_regular_date();
+    let query = || k2_minute_query(Some(&date), None);
+
+    // Hold both slots so the route request queues after capturing its clock.
+    let p1 = FETCH_SLOTS.acquire().await.unwrap();
+    let p2 = FETCH_SLOTS.acquire().await.unwrap();
+    let route_state = state.clone();
+    let route_query = query();
+    let queued = tokio::spawn(async move {
+        ls_overseas_candles(State(route_state), Path("SLOTQ".into()), Query(route_query))
+            .await
+            .is_ok()
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+    // Seed the same coordinate while the route request waits on the slot. Its
+    // completion is after the route entry clock but well before the slot handoff.
+    let plan = minute_range_plan(&date, 1, true, chrono::Utc::now().timestamp()).unwrap();
+    let seed = crate::history_cache::Request {
+        key: crate::history_cache::Key {
+            market: "us".into(),
+            axis: "NAS".into(),
+            symbol: "SLOTQ".into(),
+            timeframe: "1m".into(),
+            adjusted: false,
+            session: "all".into(),
+        },
+        from: plan.from,
+        to: plan.to,
+        as_of: chrono::Utc::now(),
+        min_bars: 1,
+    };
+    crate::history_cache::fetch(&state, &seed).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "seed fetch uses the provider");
+    // Hand the slot over more than a second later. A slot-time clock would now
+    // be later than the seed completion and force another provider call.
+    tokio::time::sleep(std::time::Duration::from_millis(1300)).await;
+    drop(p1);
+    drop(p2);
+    assert!(queued.await.unwrap(), "queued route response succeeds");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "the request clock must be captured before the slot wait"
+    );
+    server.abort();
+    reset_cache_for_test();
+}

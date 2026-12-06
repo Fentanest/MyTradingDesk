@@ -940,7 +940,12 @@ async fn read_owned<P: provider::Provider>(
         // intent and lifecycle. C1 applies to the common desk history read.
         let planned = !watch_bot && !display_acquisition::active();
         let tail = if planned {
-            match planning::desk_minute(root, request, periodic || crate::us_chart_lane::validation())? {
+            match planning::desk_minute(
+                root,
+                request,
+                periodic || crate::us_chart_lane::validation(),
+                request.as_of.timestamp(),
+            )? {
                 planning::DeskMinutePlan::Reuse(snapshot) => {
                     response.bars = snapshot.saved.bars.into_iter()
                         .map(|c| observed_bar_received(request, c, snapshot.saved.received_at.get(&c.ts).copied()))

@@ -127,6 +127,7 @@ pub(super) fn desk_minute(
     root: &str,
     request: &Request,
     revalidate: bool,
+    queued_at: i64,
 ) -> Result<DeskMinutePlan> {
     use DeskMinutePlan::*;
     let range = Some((request.from, request.to));
@@ -146,10 +147,19 @@ pub(super) fn desk_minute(
         return Ok(Fetch);
     };
     let boundary = request.as_of.timestamp().div_euclid(60) * 60;
+    // The observation completed after this request arrived, so the request was
+    // queued somewhere upstream (route slot or owner) and may join it. A request
+    // that arrived after completion still rechecks its own as_of.
+    let queued_behind = observation
+        .completed_at
+        .is_some_and(|completed| completed >= queued_at);
     if !revalidate
         && before == boundary
         && snapshot.coverage.iter().any(|c| {
-            c.complete && c.from <= request.from && c.to >= request.to && c.as_of >= request.as_of
+            c.complete
+                && c.from <= request.from
+                && c.to >= request.to
+                && (queued_behind || c.as_of >= request.as_of)
         })
     {
         return Ok(Reuse(Box::new(snapshot)));

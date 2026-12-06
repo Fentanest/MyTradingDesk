@@ -169,6 +169,39 @@ fn daytime_minute_wire_is_byte_identical() {
 }
 
 #[test]
+fn normalized_regular_minute_wire_is_byte_identical() {
+    // K2-5: the route retires the regular/pre/after minute mode. Daytime and
+    // daily tokens keep their current filter.
+    assert_eq!(
+        normalize_chart_session(Some(1), Some(us_session::REGULAR)),
+        None
+    );
+    assert_eq!(
+        normalize_chart_session(Some(1), Some(us_session::PREMARKET)),
+        None
+    );
+    assert_eq!(
+        normalize_chart_session(Some(1), Some(us_session::AFTER)),
+        None
+    );
+    assert_eq!(
+        normalize_chart_session(Some(1), Some(us_session::DAYTIME)),
+        Some(us_session::DAYTIME)
+    );
+    assert_eq!(
+        normalize_chart_session(None, Some(us_session::REGULAR)),
+        Some(us_session::REGULAR)
+    );
+    check(
+        "minute_1m_regular_normalized",
+        minute_body(
+            1,
+            normalize_chart_session(Some(1), Some(us_session::REGULAR)),
+        ),
+    );
+}
+
+#[test]
 fn empty_minute_wire_is_byte_identical() {
     // An empty response keeps `persistence_coverage.observed_at` as null; the
     // normalizer must not turn that null into a sentinel.
