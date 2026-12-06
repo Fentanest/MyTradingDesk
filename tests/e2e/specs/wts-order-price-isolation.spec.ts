@@ -21,12 +21,19 @@ type Fixture = {
 
 async function fixture(page: Page): Promise<Fixture> {
   const f: Fixture = { buyable: [], sends: [] };
+  // ExecutionBrokerContext 기본값(kis)과 fixture 응답의 broker 를 맞춘다.
+  await page.addInitScript(() => {
+    localStorage.setItem("execution-broker-provider", "ls");
+    localStorage.setItem("execution-account-profile", "prod");
+  });
   await page.routeWebSocket("**/*", socket => socket.close());
   await page.route("**/api/**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     const path = url.pathname;
+    const broker = request.headers()["x-execution-broker"] ?? "ls";
     if (path.includes("/buyable/")) f.buyable.push(request.url());
+    if (path.includes("/buyable/")) return route.fulfill(json({ status: "success", data: { amount: 10_000_000, quantity: 8 } }));
     if (path.endsWith("/execute") || path.includes("/overseas-stock/order/")) {
       f.sends.push(request.postData() ? JSON.parse(request.postData()!) : {});
       return route.fulfill(json({ status: "success", success: true, dry_run: true, data: { order_id: "mock-order" }, message: "mock-only", logs: [] }));
@@ -71,7 +78,7 @@ async function fixture(page: Page): Promise<Fixture> {
     if (path.endsWith("/account/info")) return route.fulfill(json({ status: "success", data: { account_no: "1234567801", product_code: "01" } }));
     if (path.endsWith("/pending") || path.endsWith("/history")) return route.fulfill(json({ status: "success", data: { orders: [], total_count: 0 } }));
     if (path.endsWith("/capability")) return route.fulfill(json({
-      supported_order_types: ["limit", "market"], broker: "ls", profile: "prod", stock_code: url.searchParams.get("stock_code") ?? "",
+      supported_order_types: ["limit", "market"], broker, profile: "prod", stock_code: url.searchParams.get("stock_code") ?? "",
       action: url.searchParams.get("action") ?? "BUY", routing_mode: "sor_supported", allowed_venues: ["KRX", "NXT"], venue_order_types: {},
       broker_capabilities: { routing_mode: "sor_supported", requires_account_auth: false, overseas_reference: false },
       default_venue: "KRX", nxt_membership: "Listed", market_trading_date: "20261204", confirmation_scope_id: "kr:scope-a",
@@ -80,7 +87,7 @@ async function fixture(page: Page): Promise<Fixture> {
     if (path.endsWith("/preview")) {
       const body = request.postDataJSON();
       return route.fulfill(json({
-        capability: { supported_order_types: ["limit", "market"], broker: "ls", profile: "prod", stock_code: body.stock_code, action: body.action,
+        capability: { supported_order_types: ["limit", "market"], broker, profile: "prod", stock_code: body.stock_code, action: body.action,
           routing_mode: "sor_supported", allowed_venues: ["KRX", "NXT"], default_venue: "KRX", nxt_membership: "Listed",
           broker_capabilities: { routing_mode: "sor_supported", requires_account_auth: false, overseas_reference: false },
           market_trading_date: "20261204", confirmation_scope_id: "kr:scope-a", calendar_state: "KnownOpen", basis: "rule_projected", capability_revision: "ls:1" },
@@ -107,7 +114,7 @@ async function openDesk(page: Page) {
   await expect(page.locator('button[data-desk-symbol="009150"]')).toBeVisible();
 }
 
-test("종목 전환 첫 프레임부터 이전 종목 가격으로 매수 가능을 조회하지 않는다", async ({ page, isMobile }) => {
+test("종목 전환 첫 프레임부터 이전 종목 가격으로 매수 가능을 조회하지 않는다", async ({ page, isMobile }, info) => {
   test.skip(isMobile, "국장 데스크 데스크톱 주문 입력 흐름");
   const f = await fixture(page);
   try {
@@ -121,13 +128,14 @@ test("종목 전환 첫 프레임부터 이전 종목 가격으로 매수 가능
     await expect(page.locator('[data-desk-selected-code="009150"]')).toBeVisible();
     // 009150 은 시세 미수신 → 빈칸. 이전 종목 가격이 입력칸·조회로 넘어가면 안 된다.
     await expect(priceInput(page)).toHaveValue("");
+    await page.screenshot({ path: info.outputPath("01-symbol-switch-empty.png") });
     await page.waitForTimeout(600);
     await expect(priceInput(page)).toHaveValue("");
     expect(f.buyable.filter((url) => url.includes("/buyable/009150")), "009150 + 이전 가격(1190000) 조회 0건").toEqual([]);
   } finally { zeroSends(f); }
 });
 
-test("세션 전환(통합→정규장)에서 수동 입력·프리필 가격이 남지 않는다", async ({ page, isMobile }) => {
+test("세션 전환(통합→정규장)에서 수동 입력·프리필 가격이 남지 않는다", async ({ page, isMobile }, info) => {
   test.skip(isMobile, "국장 데스크 데스크톱 주문 입력 흐름");
   const f = await fixture(page);
   try {
@@ -136,11 +144,14 @@ test("세션 전환(통합→정규장)에서 수동 입력·프리필 가격이
     // 사용자가 가격을 직접 고친 상태를 재현한다.
     await priceInput(page).fill("1180000");
     await expect(priceInput(page)).toHaveValue("1,180,000");
+    // 수동 입력 가격이 실제 buyable 조회에 쓰였음을 먼저 확인한다(전환 뒤 단언이 공허하지 않게).
+    await expect.poll(() => f.buyable.some((url) => url.includes("/buyable/000660") && url.includes("price=1180000"))).toBe(true);
 
     f.buyable.length = 0;
     await page.getByRole("button", { name: "정규장", exact: true }).click();
     // 새 세션(정규장)은 시세 미수신 → 이전 세션 가격이 남으면 안 된다.
     await expect(priceInput(page)).toHaveValue("");
+    await page.screenshot({ path: info.outputPath("02-session-switch-empty.png") });
     await page.waitForTimeout(600);
     await expect(priceInput(page)).toHaveValue("");
     expect(f.buyable, "가격이 없으면 매수 가능 조회를 보내지 않는다").toEqual([]);

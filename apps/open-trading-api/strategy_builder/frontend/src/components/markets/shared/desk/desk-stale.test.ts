@@ -259,6 +259,57 @@ test("6: deferred price/account changes remove old max/ratio/validation until th
   current.applyRatio(1); assert.equal(h.r.render().state.quantity, "2");
 });
 
+test("L43: 종목·세션 전환 첫 프레임은 이전 가격을 입력칸·매수 가능 조회에 쓰지 않는다", async () => {
+  const h = await readyOrder();
+  const settleCapability = async () => {
+    h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1)));
+    return h.r.settle();
+  };
+  // 000660 · 통합(UN) · 1,190,000 실측가 상태로 만든다.
+  h.props.code = "000660"; h.props.lastPrice = 1_190_000;
+  await h.r.settle();
+  let current = await settleCapability();
+  assert.equal(current.state.price, "1190000");
+  assert.ok(h.calls.buyable.some(call => call.args[0] === "000660" && call.args[1] === 1190000));
+
+  // (a) 009150 은 시세 미수신 — 전환 첫 렌더 프레임부터 빈칸이어야 한다.
+  h.props.code = "009150"; h.props.lastPrice = null;
+  const firstFrame = h.r.render();
+  assert.equal(firstFrame.state.price, "");
+  h.r.flush();
+  assert.deepEqual(
+    h.calls.buyable.filter(call => call.args[0] === "009150" && call.args[1] === 1190000),
+    [],
+    "전환 첫 프레임에 이전 종목 가격으로 매수 가능을 조회하지 않는다",
+  );
+  current = await settleCapability();
+  assert.equal(current.state.price, "");
+  assert.equal(h.calls.buyable.filter(call => call.args[0] === "009150").length, 0, "시세 미수신 종목은 가격이 없어 조회하지 않는다");
+
+  // (b) 000660 통합(UN)에서 수동 입력한 가격은 정규장(J) 전환에 남지 않는다.
+  h.props.code = "000660"; h.props.session = "UN"; h.props.lastPrice = 1_190_000;
+  await h.r.settle();
+  current = await settleCapability();
+  assert.equal(current.state.price, "1190000");
+  h.r.render().setPrice("1180000");
+  current = await h.r.settle();
+  assert.equal(current.state.price, "1180000");
+  assert.ok(h.calls.buyable.some(call => call.args[0] === "000660" && call.args[1] === 1180000), "수동 입력 가격으로 조회한 사실을 먼저 확인");
+  const marked = h.calls.buyable.length;
+  h.props.session = "J"; h.props.lastPrice = null;
+  const firstSessionFrame = h.r.render();
+  assert.equal(firstSessionFrame.state.price, "");
+  h.r.flush();
+  assert.deepEqual(
+    h.calls.buyable.slice(marked).filter(call => call.args[1] === 1180000),
+    [],
+    "세션 전환 첫 프레임에 이전 세션 가격으로 매수 가능을 조회하지 않는다",
+  );
+  current = await settleCapability();
+  assert.equal(current.state.price, "");
+  assert.equal(h.calls.buyable.slice(marked).filter(call => call.args[0] === "000660").length, 0);
+});
+
 test("7: US reference notes are scoped to exchange and execution account, including late replies", async () => {
   const h = await readyOrder("us");
   h.calls.reference.at(-1).resolve({ info: {}, message: "OLD NOTE" });
