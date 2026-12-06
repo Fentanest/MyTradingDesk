@@ -449,6 +449,10 @@ async fn ls_overseas_candles_inner(
     Path(symbol): Path<String>,
     Query(q): Query<OverseasChartQuery>,
 ) -> Result<Json<Value>, ChartError> {
+    // One request clock for the whole legacy chart read. It must be captured
+    // before FETCH_SLOTS: a request queued on the slot still keeps its arrival
+    // instant, so a result that completed while it waited is joinable.
+    let request_now = chrono::Utc::now().timestamp();
     // A whitespace-padded desk view is the same view. Normalizing here keeps the
     // legacy path free of unreachable desk branches (K2-4).
     let view = q
@@ -524,7 +528,7 @@ async fn ls_overseas_candles_inner(
             .map(str::trim)
             .filter(|s| s.len() == 8 && s.bytes().all(|b| b.is_ascii_digit()))
             .map(str::to_string)
-            .unwrap_or_else(|| us_session::trading_date_yyyymmdd(chrono::Utc::now().timestamp()));
+            .unwrap_or_else(|| us_session::trading_date_yyyymmdd(request_now));
 
     let include_today = parse_include_today(q.include_today.as_deref());
     let forming_request =
@@ -532,7 +536,7 @@ async fn ls_overseas_candles_inner(
     let base_include_today = include_today
         && !(forming_request.is_some()
             && matches!(
-                us_session::at(chrono::Utc::now().timestamp()).code,
+                us_session::at(request_now).code,
                 us_session::DAYTIME | us_session::PREMARKET
             ));
     // `include_today` 도 캐시 키에 들어간다 — 안 넣으면 옵트아웃 요청이 오늘 봉이
@@ -653,7 +657,8 @@ async fn ls_overseas_candles_inner(
     let read_epoch = symbol_cache_epoch(&symbol);
 
     // 3) 스토어(과거) + LS(오늘) 조립. 스토어가 비면 종전 경로 그대로다.
-    let fetched = build_chart(
+    let fetched = build_chart_at(
+        request_now,
         &state,
         state.ls_auth.as_ref(),
         &symbol,
@@ -697,7 +702,8 @@ async fn ls_overseas_candles_inner(
                 };
                 let alt_data = match cached_alt {
                     Some(hit) => Some(hit),
-                    None => build_chart(
+                    None => build_chart_at(
+                        request_now,
                         &state,
                         state.ls_auth.as_ref(),
                         &symbol,

@@ -2537,6 +2537,15 @@ async fn padded_desk_view_takes_the_desk_path() {
     );
 }
 
+/// Keep a burst away from a wall-clock minute edge: start just after :00 when
+/// the current minute is nearly over, so warmup and burst share one boundary.
+async fn wait_past_minute_end() {
+    let second = chrono::Utc::now().timestamp().rem_euclid(60);
+    if second >= 55 {
+        tokio::time::sleep(std::time::Duration::from_secs((60 - second + 1) as u64)).await;
+    }
+}
+
 /// K2-4 B1: requests queued behind a tail join its result. One provider tail
 /// for the whole burst, and a new-minute request still rechecks below.
 #[tokio::test]
@@ -2545,6 +2554,7 @@ async fn concurrent_legacy_minute_reads_share_one_tail() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let _serial = lock_chart_cache();
     reset_cache_for_test();
+    wait_past_minute_end().await;
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
     let app = Router::new().route("/v2/execute", post(move || {
@@ -2664,6 +2674,94 @@ async fn new_minute_as_of_rechecks_instead_of_reusing() {
     assert!(
         calls.load(std::sync::atomic::Ordering::SeqCst) > 1,
         "a new minute as_of must recheck the provider"
+    );
+    server.abort();
+    reset_cache_for_test();
+}
+
+/// K2-4 B1-r4: the request clock is captured before the slot wait. A request
+/// queued on the slots reuses a snapshot that completed while it waited; the
+/// same request with a slot-time `Utc::now()` would refetch instead.
+#[tokio::test]
+async fn queued_slot_request_keeps_its_entry_clock() {
+    use axum::{routing::post, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let _serial = lock_chart_cache();
+    reset_cache_for_test();
+    wait_past_minute_end().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let app = Router::new().route("/v2/execute", post(move || {
+        let seen = seen.clone();
+        async move {
+            seen.fetch_add(1, Ordering::SeqCst);
+            let date = k2_last_regular_date();
+            let rows = (0..4)
+                .map(|i| {
+                    json!({
+                        "date": date,
+                        "loctime": format!("{:02}{:02}00", 9, 28 + i),
+                        "open": 100 + i, "high": 102 + i, "low": 99,
+                        "close": 101 + i, "exevol": 10
+                    })
+                })
+                .collect::<Vec<_>>();
+            Json(json!({"status":200,"headers":{"tr_cont":"N"},"attempts":1,
+                "result":"success","outcome_unknown":false,
+                "payload":{"rsp_cd":"00000",
+                    "g3203OutBlock":{"s_time":"200000","e_time":"180000","timediff":"-14"},
+                    "g3203OutBlock1":rows}}))
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let test_temp = crate::test_temp::TestTempDir::new("k2-slot-queue-minute");
+    let state = k2_minute_route_state(test_temp.path(), &url);
+    let date = k2_last_regular_date();
+    let query = || k2_minute_query(Some(&date), None);
+
+    // Hold both slots so the route request queues after capturing its clock.
+    let p1 = FETCH_SLOTS.acquire().await.unwrap();
+    let p2 = FETCH_SLOTS.acquire().await.unwrap();
+    let route_state = state.clone();
+    let route_query = query();
+    let queued = tokio::spawn(async move {
+        ls_overseas_candles(State(route_state), Path("SLOTQ".into()), Query(route_query))
+            .await
+            .is_ok()
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+    // Seed the same coordinate while the route request waits on the slot. Its
+    // completion is after the route entry clock but well before the slot handoff.
+    let plan = minute_range_plan(&date, 1, true, chrono::Utc::now().timestamp()).unwrap();
+    let seed = crate::history_cache::Request {
+        key: crate::history_cache::Key {
+            market: "us".into(),
+            axis: "NAS".into(),
+            symbol: "SLOTQ".into(),
+            timeframe: "1m".into(),
+            adjusted: false,
+            session: "all".into(),
+        },
+        from: plan.from,
+        to: plan.to,
+        as_of: chrono::Utc::now(),
+        min_bars: 1,
+    };
+    crate::history_cache::fetch(&state, &seed).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "seed fetch uses the provider");
+    // Hand the slot over more than a second later. A slot-time clock would now
+    // be later than the seed completion and force another provider call.
+    tokio::time::sleep(std::time::Duration::from_millis(1300)).await;
+    drop(p1);
+    drop(p2);
+    assert!(queued.await.unwrap(), "queued route response succeeds");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "the request clock must be captured before the slot wait"
     );
     server.abort();
     reset_cache_for_test();
