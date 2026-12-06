@@ -272,7 +272,7 @@ func cancelMinute(d *Deps) fiber.Handler {
 		if a != nil {
 			err = a.confirmCancel(d, e)
 		} else {
-			ctx, done := context.WithDeadline(context.Background(), time.UnixMilli(e.wire.Deadline))
+			ctx, done := minuteConfirmContext()
 			defer done()
 			e.mu.Lock()
 			shared := e.chartWaiter
@@ -294,9 +294,16 @@ func cancelMinute(d *Deps) fiber.Handler {
 	}
 }
 
+// The cancelled request's wire deadline may already be over, so the confirmation
+// carries its own short lifetime. Reusing the old deadline would fail before the
+// confirmation request reaches Core.
+func minuteConfirmContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), minuteLimit)
+}
+
 func confirmMinuteCancel(d *Deps, wire minuteWire) error {
 	payload, _ := json.Marshal(wire)
-	ctx, done := context.WithDeadline(context.Background(), time.UnixMilli(wire.Deadline))
+	ctx, done := minuteConfirmContext()
 	defer done()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(d.RustEngine, "/")+"/api/history-cache/cancel", bytes.NewReader(payload))
 	if err != nil {
@@ -557,7 +564,10 @@ func (a *minuteAcquisition) expire() {
 		c.active.cancel()
 		c.acquisition = nil
 	}
-	delete(minuteRegistry.acquisitions, a.binding)
+	// A replacement acquisition may already own this binding.
+	if minuteRegistry.acquisitions[a.binding] == a {
+		delete(minuteRegistry.acquisitions, a.binding)
+	}
 }
 
 func minuteAcquisitionQuery(c *fiber.Ctx) (*minuteAcquisitionRequest, error) {
@@ -637,6 +647,14 @@ func readMinuteAcquisition(ctx context.Context, d *Deps, in chartSeriesRequest, 
 	if a == nil && o.Continuation == "" && !c.cancelled && e.ctx.Err() == nil {
 		binding := d.DataRoot + "|" + key
 		a = minuteRegistry.acquisitions[binding]
+		// A first-page consumer that arrives after the producer page wire ended
+		// (or while the last consumer's cancel is being confirmed) cannot read
+		// through the retired acquisition. Start the same minute's sharing slot
+		// over instead of reporting the old acquisition's expiry.
+		if a != nil && (a.closing || a.server.ctx.Err() != nil) {
+			a.expire()
+			a = nil
+		}
 		if a == nil {
 			if len(minuteRegistry.acquisitions) >= 8 {
 				minuteRegistry.Unlock()

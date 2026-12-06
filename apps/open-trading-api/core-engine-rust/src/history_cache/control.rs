@@ -23,15 +23,19 @@ struct Entry {
 static REQUESTS: LazyLock<Mutex<BTreeMap<(String, String), Entry>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 pub(super) fn validate(c: &Control) -> Result<()> {
+    validate_wire(c, false)
+}
+// An elapsed wire keeps the identity and 20 s lifetime checks; only "already
+// over" is allowed, because its cancel still has to be confirmed.
+fn validate_wire(c: &Control, elapsed: bool) -> Result<()> {
     let now = Utc::now().timestamp_millis();
     if c.owner_id.is_empty()
         || c.request_id.is_empty()
         || c.owner_id.len() > 64
         || c.request_id.len() > 64
-        || c.deadline_ms <= now
         || c.deadline_ms.checked_sub(c.started_at_ms) != Some(20_000)
         || c.started_at_ms > now
-        || c.deadline_ms - now > 20_000
+        || (!elapsed && (c.deadline_ms <= now || c.deadline_ms - now > 20_000))
     {
         bail!("invalid minute lifetime")
     }
@@ -111,6 +115,41 @@ pub(super) async fn controlled(
 pub(crate) async fn cancel(Json(c): Json<Control>) -> Result<Json<serde_json::Value>, StatusCode> {
     let admission = super::display_acquisition::ADMISSION.lock().await;
     if super::display_acquisition::detach(&c).await.map_err(|_| StatusCode::BAD_REQUEST)? {
+        return Ok(Json(serde_json::json!({"cancelled":true})));
+    }
+    if c.deadline_ms <= Utc::now().timestamp_millis() {
+        // The wire's own work has already reached its deadline. Confirm the stop
+        // without opening a gate for it; a never-registered wire stays unknown.
+        drop(admission);
+        validate_wire(&c, true).map_err(|_| StatusCode::BAD_REQUEST)?;
+        let entry = REQUESTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(c.owner_id.clone(), c.request_id.clone()))
+            .map(|e| (e.wire == c, e.active, e.done.clone()));
+        let Some((same, active, done)) = entry else {
+            return Ok(Json(serde_json::json!({"cancelled":true})));
+        };
+        if !same {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        if !active {
+            return Ok(Json(serde_json::json!({"cancelled":true})));
+        }
+        // Register the notification before checking active, avoiding a lost completion wakeup.
+        let notified = done.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let still_active = REQUESTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(c.owner_id.clone(), c.request_id.clone()))
+            .is_some_and(|e| e.active);
+        if still_active {
+            tokio::time::timeout(std::time::Duration::from_secs(5), notified)
+                .await
+                .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?;
+        }
         return Ok(Json(serde_json::json!({"cancelled":true})));
     }
     let (_, done, active) = register(&c, true).map_err(|_| StatusCode::BAD_REQUEST)?;
@@ -239,5 +278,79 @@ impl HttpRequest {
             as_of: self.as_of,
             min_bars: self.min_bars,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wire(id: &str, started: i64) -> Control {
+        Control { request_id: id.into(), owner_id: format!("cancel-{id}"), started_at_ms: started, deadline_ms: started + 20_000 }
+    }
+
+    fn insert(c: &Control, active: bool) {
+        let (stop, _) = watch::channel(false);
+        REQUESTS.lock().unwrap().insert(
+            (c.owner_id.clone(), c.request_id.clone()),
+            Entry { wire: c.clone(), stop, active, done: Arc::new(Notify::new()) },
+        );
+    }
+
+    fn remove(c: &Control) {
+        REQUESTS.lock().unwrap().remove(&(c.owner_id.clone(), c.request_id.clone()));
+    }
+
+    #[tokio::test]
+    async fn elapsed_cancel_confirms_without_registering_unknown_or_finished_wires() {
+        let now = Utc::now().timestamp_millis();
+        let unknown = wire("unknown", now - 40_000);
+        assert!(cancel(Json(unknown.clone())).await.is_ok());
+        assert!(!REQUESTS.lock().unwrap().contains_key(&(unknown.owner_id.clone(), unknown.request_id.clone())),
+            "an elapsed cancel registered a new wire");
+
+        let finished = wire("finished", now - 40_000);
+        insert(&finished, false);
+        assert!(cancel(Json(finished.clone())).await.is_ok());
+        remove(&finished);
+    }
+
+    #[tokio::test]
+    async fn elapsed_cancel_waits_for_active_work_then_confirms() {
+        let now = Utc::now().timestamp_millis();
+        let c = wire("active", now - 40_000);
+        insert(&c, true);
+        let key = (c.owner_id.clone(), c.request_id.clone());
+        let finishing = c.clone();
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            finish(&finishing);
+        });
+        assert!(cancel(Json(c)).await.is_ok());
+        assert_eq!(REQUESTS.lock().unwrap().get(&key).map(|e| e.active), Some(false),
+            "cancel confirmed before the active work finished");
+        release.await.unwrap();
+        REQUESTS.lock().unwrap().remove(&key);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn elapsed_cancel_does_not_wait_forever() {
+        let now = Utc::now().timestamp_millis();
+        let c = wire("stuck", now - 40_000);
+        insert(&c, true);
+        assert_eq!(cancel(Json(c.clone())).await.unwrap_err(), StatusCode::GATEWAY_TIMEOUT);
+        remove(&c);
+    }
+
+    #[tokio::test]
+    async fn elapsed_cancel_keeps_wire_validation() {
+        let now = Utc::now().timestamp_millis();
+        let mut shape = wire("shape", now - 40_000);
+        shape.deadline_ms += 1;
+        assert_eq!(cancel(Json(shape)).await.unwrap_err(), StatusCode::BAD_REQUEST);
+
+        let mut empty = wire("", now - 40_000);
+        empty.request_id.clear();
+        assert_eq!(cancel(Json(empty)).await.unwrap_err(), StatusCode::BAD_REQUEST);
     }
 }
