@@ -1,4 +1,5 @@
 import { apiGet } from "@/lib/api/client";
+import { normalizeDomesticStockCode } from "@/lib/domestic-stock-code";
 import type { TapeRow } from "./stream";
 import type { DeskLiveContext } from "./types";
 
@@ -45,6 +46,8 @@ export function tapeSeedNote(result: RecentTradesResult): TapeNote | null {
 type Wire = {
   status: string;
   reason?: string;
+  /** 응답이 밝힌 종목코드(구형 응답은 생략). */
+  code?: string;
   trades: { time: string; price: number; qty: number; trading_date?: string }[];
 };
 
@@ -91,6 +94,14 @@ export async function fetchDeskRecentTrades(
   const params = new URLSearchParams({ code, market, [market === "kr" ? "venue" : "session"]: axis });
   if (exchange) params.set("exchange", exchange);
   const wire = await apiGet<Wire>(`/api/markets/realtime/recent-trades?${params}`, { signal: ctx.signal });
+  // 응답이 요청과 다른 종목을 밝히면 그 체결을 이 종목의 목록으로 쓰지 않는다(필드 생략은 허용).
+  const wireCode = typeof wire.code === "string" ? wire.code.trim() : "";
+  if (wireCode !== "") {
+    const mismatch = market === "kr"
+      ? normalizeDomesticStockCode(wireCode) !== normalizeDomesticStockCode(code)
+      : wireCode.toUpperCase() !== code.trim().toUpperCase();
+    if (mismatch) throw new Error("체결 응답 종목 불일치");
+  }
   if (wire.status === "unsupported") return { status: "unsupported", rows: [] };
   if (!["ok", "empty", "incomplete"].includes(wire.status) || !Array.isArray(wire.trades)) throw new Error("체결 응답 형식 오류");
   if (wire.status === "empty") return { status: "empty", rows: [] };

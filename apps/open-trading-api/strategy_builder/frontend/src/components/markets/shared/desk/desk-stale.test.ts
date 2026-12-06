@@ -267,8 +267,13 @@ test("7: US reference notes are scoped to exchange and execution account, includ
   h.props.exchange = "NYS";
   assert.equal(h.r.render().state.usReference, null);
   await h.r.settle();
+  // 거래소가 주문 대상 문맥에 들어가 capability 를 새로 확인한다.
+  h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1)));
+  await h.r.settle();
   const oldInfo = h.calls.reference.at(-1), oldCalendar = h.calls.calendar.at(-1);
   h.props.exchange = "AMS"; await h.r.settle();
+  h.calls.capability.at(-1).resolve(h.capability(h.calls.capability.at(-1)));
+  await h.r.settle();
   oldInfo.resolve({ info: {}, message: "LATE OLD NOTE" }); oldCalendar.resolve({ supported: false });
   await h.r.settle(); assert.equal(h.r.render().state.usReference, null);
   h.calls.reference.at(-1).resolve({ info: {}, message: "NEW NOTE" });
@@ -1062,10 +1067,13 @@ test("F4 N1: account/symbol lock survives switching; explicit successful read on
     assert.match(h.r.render().submitDisabledReason, /결과 미확정/);
     h.props.code = "000660";
     assert.doesNotMatch(h.r.render().submitDisabledReason ?? "", /결과 미확정/);
+    // 전환 효과가 끝난 뒤 정정을 호출한다(전환 첫 프레임은 빈 상태다).
+    await h.r.settle();
     // An order row for the locked symbol must stay locked even from another symbol.
     await h.r.render().modify({ orderNo: "fixture", code: "005930" }, 1, 100);
     assert.match(h.r.render().state.error, /결과 미확정/);
     h.props.code = "005930";
+    await h.r.settle();
     assert.match(h.r.render().submitDisabledReason, /결과 미확정/);
     h.broker.profile = "paper";
     assert.doesNotMatch(h.r.render().submitDisabledReason ?? "", /결과 미확정/);

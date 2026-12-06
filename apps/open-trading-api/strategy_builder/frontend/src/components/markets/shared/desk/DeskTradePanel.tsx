@@ -84,6 +84,8 @@ type Confirmation = { title: string; name: string; code: string; side: Side; qua
 type Buyable = { amount: number | null; quantity: number | null; estimated?: boolean; staleReason?: string };
 
 type OrderState = {
+  /** 시장·종목·거래소·세션의 완전한 문맥. 이 값이 다르면 저장 상태는 다른 주문 대상의 것이다. */
+  instrumentKey: string;
   orderCapabilityKey?: string;
   orderCapability: OrderCapability | null;
   panelVenue: { fingerprint: string; venue: string | null; reason?: string } | null;
@@ -129,6 +131,7 @@ type OrderState = {
 };
 
 const INITIAL_STATE: OrderState = {
+  instrumentKey: "",
   orderCapability: null, panelVenue: null, venueManual: false, venueInvalid: false, confirmation: null, skipConfirmation: false,
   side: "BUY",
   priceType: "limit",
@@ -155,22 +158,51 @@ const INITIAL_STATE: OrderState = {
 
 type OrderAction =
   | { type: "patch"; patch: Partial<OrderState> }
-  | { type: "instrument"; price: string };
+  | { type: "instrument"; instrumentKey: string };
+
+/** 시장·정규화 종목코드·거래소·세션을 모두 포함한다. 세션만 바뀌어도 다른 주문 대상이다. */
+export function orderInstrumentKey(market: MarketId, code: string, exchange: string | undefined, session: string): string {
+  return JSON.stringify([market, code, exchange ?? "", session]);
+}
+
+/**
+ * 종목·거래소·세션 전환 시 주문 입력 상태를 새 대상의 빈 상태로 만든다.
+ * `price` 는 절대 이전 대상에서 복사하지 않는다 — 이전 종목·세션 가격으로
+ * 매수 가능 조회·미리보기·확인·제출이 나가면 안 된다. 사용자 환경 설정만 유지한다.
+ */
+export function resetOrderStateForInstrument(prev: OrderState, instrumentKey: string): OrderState {
+  return {
+    ...INITIAL_STATE,
+    instrumentKey,
+    dryRun: prev.dryRun,
+    confirmLive: prev.confirmLive,
+    lsVenue: prev.lsVenue,
+    venueManual: prev.venueManual,
+    venueInvalid: prev.venueInvalid,
+    clockMs: prev.clockMs,
+  };
+}
 
 function reducer(state: OrderState, action: OrderAction): OrderState {
   if (action.type === "instrument") {
-    return {
-      ...INITIAL_STATE,
-      dryRun: state.dryRun,
-      confirmLive: state.confirmLive,
-      lsVenue: state.lsVenue,
-      venueManual: state.venueManual,
-      venueInvalid: state.venueInvalid,
-      clockMs: state.clockMs,
-      price: action.price,
-    };
+    return resetOrderStateForInstrument(state, action.instrumentKey);
   }
   return { ...state, ...action.patch };
+}
+
+/**
+ * 렌더 동기 게이트 — 저장 상태가 현재 주문 대상의 것이 아니면 effect 정리를
+ * 기다리지 않고 이번 렌더부터 새 대상의 빈 상태를 쓴다. capability도 같은
+ * 방식으로 현재 키가 아니면 렌더에서 제외한다.
+ */
+export function scopedOrderState(storedState: OrderState, instrumentKey: string, orderCapabilityKey: string): OrderState {
+  const scoped = storedState.instrumentKey === instrumentKey
+    ? storedState
+    : resetOrderStateForInstrument(storedState, instrumentKey);
+  return {
+    ...scoped,
+    orderCapability: scoped.orderCapabilityKey === orderCapabilityKey ? scoped.orderCapability : null,
+  };
 }
 
 // 주문 결과·조치 안내는 조회 오류 문구로 치환하지 않는다.
@@ -384,10 +416,17 @@ export function useDeskOrderController({
   onCheckOrders?: () => Promise<DeskOrderCheckResult>;
 }): DeskOrderController {
   const code = market === "kr" ? normalizeDomesticStockCode(selectedCode) : selectedCode;
+  const instrumentKey = orderInstrumentKey(market, code, exchange, session);
   const { authenticated, mode } = useAuth();
   const liveOrders = useLiveOrders();
   const { provider, profile, providerLabel, setProvider, hydrated, selectionRevision } = useExecutionBroker();
-  const [storedState, dispatch] = useReducer(reducer, INITIAL_STATE);
+  const [storedState, dispatch] = useReducer(reducer, { ...INITIAL_STATE, instrumentKey });
+  // 렌더 동기 게이트: 전환 프레임에서도 이전 대상의 입력 상태가 화면·조회·제출로
+  // 새어 나가지 않는다. effect 정리가 끝나기 전 첫 렌더부터 빈 상태를 쓴다.
+  const instrumentCurrent = storedState.instrumentKey === instrumentKey;
+  const scopedState = instrumentCurrent
+    ? storedState
+    : resetOrderStateForInstrument(storedState, instrumentKey);
   const lockKey = orderResultLockKey(provider, profile, market, code);
   const lockVersion = useSyncExternalStore(subscribeOrderResultLock, () => readOrderResultLock(lockKey), () => 0);
   const checkInFlight = useRef(false);
@@ -397,16 +436,12 @@ export function useDeskOrderController({
   currentLockKey.current = lockKey;
   useEffect(() => { setUnlockCheck(null); }, [lockKey]);
   const executionKey = JSON.stringify([provider, profile, selectionRevision, hydrated, authenticated, mode]);
-  const orderCapabilityKey = JSON.stringify([executionKey, market, code, storedState.side, enabled]);
+  const orderCapabilityKey = JSON.stringify([executionKey, market, code, scopedState.side, enabled]);
   const latestCapabilityKey = useRef(orderCapabilityKey);
   latestCapabilityKey.current = orderCapabilityKey;
   // 렌더부터 제외한다. effect의 정리/재조회가 실행되기 전에도 이전 정책을
   // 검증·거래소 버튼·preview 입력으로 사용할 수 없다.
-  const state = {
-    ...storedState,
-    orderCapability: storedState.orderCapabilityKey === orderCapabilityKey
-      ? storedState.orderCapability : null,
-  };
+  const state = scopedOrderState(storedState, instrumentKey, orderCapabilityKey);
   const brokerCapabilities = state.orderCapability?.broker === provider && state.orderCapability?.profile === profile
     ? state.orderCapability.broker_capabilities : undefined;
   const confirmationRef = useRef<((accepted: boolean) => void) | null>(null);
@@ -439,7 +474,7 @@ export function useDeskOrderController({
     void refresh();
     const timer = window.setInterval(() => void refresh(), 5_000);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [code, enabled, hydrated, market, requestOptions, state.side, provider, profile, orderCapabilityKey]);
+  }, [code, enabled, hydrated, instrumentKey, market, requestOptions, state.side, provider, profile, orderCapabilityKey]);
   const confirmOrder = useCallback((accepted: boolean) => {
     confirmationRef.current?.(accepted); confirmationRef.current = null;
     dispatch({ type: "patch", patch: { confirmation: null } });
@@ -450,24 +485,26 @@ export function useDeskOrderController({
   const priceEditedRef = useRef(false);
 
   useEffect(() => {
-    const key = `${market}:${code}`;
-    if (instrumentRef.current === key) return;
-    instrumentRef.current = key;
+    if (instrumentRef.current === instrumentKey) return;
+    instrumentRef.current = instrumentKey;
+    confirmationRef.current?.(false);
+    confirmationRef.current = null;
     prefillRef.current = null;
     priceEditedRef.current = false;
-    dispatch({ type: "instrument", price: initialPrice(market, lastPrice) });
-  }, [code, lastPrice, market]);
+    dispatch({ type: "instrument", instrumentKey });
+  }, [instrumentKey]);
 
   // 종목 선택 직후에는 목록만 먼저 도착하고 가격 프레임은 뒤늦게 올 수 있다.
-  // 사용자가 아직 값을 넣지 않은 경우에만 첫 실측가를 시드한다.
+  // 사용자가 아직 값을 넣지 않은 경우에만 첫 실측가를 시드한다. 전환 프레임에서는
+  // 이전 대상의 lastPrice 로 시드하지 않도록 기다린다.
   useEffect(() => {
-    if (priceEditedRef.current || state.submitting || state.confirmation || !(lastPrice && lastPrice > 0)) return;
+    if (!instrumentCurrent || priceEditedRef.current || state.submitting || state.confirmation || !(lastPrice && lastPrice > 0)) return;
     if (state.price === initialPrice(market, lastPrice)) return;
     dispatch({ type: "patch", patch: { price: initialPrice(market, lastPrice) } });
-  }, [lastPrice, market, state.price, state.submitting, state.confirmation]);
+  }, [instrumentCurrent, lastPrice, market, state.price, state.submitting, state.confirmation]);
 
   useEffect(() => {
-    if (symbolUnconfirmed || !prefilledPrice || !(prefilledPrice.price > 0) || prefillRef.current === prefilledPrice) {
+    if (!instrumentCurrent || symbolUnconfirmed || !prefilledPrice || !(prefilledPrice.price > 0) || prefillRef.current === prefilledPrice) {
       return;
     }
     prefillRef.current = prefilledPrice;
@@ -476,7 +513,7 @@ export function useDeskOrderController({
       type: "patch",
       patch: { priceType: "limit", price: initialPrice(market, prefilledPrice.price), orderInputTouched: true },
     });
-  }, [market, prefilledPrice, symbolUnconfirmed]);
+  }, [instrumentCurrent, market, prefilledPrice, symbolUnconfirmed]);
 
   useEffect(() => {
     if (market !== "us" || !enabled) return;
@@ -622,7 +659,7 @@ export function useDeskOrderController({
     executionKey, market, code, exchange, session, capabilitySession, state.side,
     state.priceType, state.lsVenue, account?.accountNo, account?.productCode,
   ]);
-  const buyableEligible = brokerReady && state.side === "BUY" && !!code &&
+  const buyableEligible = instrumentCurrent && brokerReady && state.side === "BUY" && !!code &&
     (market !== "us" || !!normalizeOverseasExchangeCode(exchange)) &&
     ((market === "kr" && state.priceType === "market") || buyablePrice > 0);
   const buyableCurrent = buyableEligible && state.buyableKey === buyableKey;
@@ -713,11 +750,11 @@ export function useDeskOrderController({
   latestRatioContext.current = ratioContext;
   const applyRatio = useCallback(
     (ratio: number) => {
-      if (latestRatioContext.current !== ratioContext || maxQuantity <= 0) return;
+      if (!instrumentCurrent || latestRatioContext.current !== ratioContext || maxQuantity <= 0) return;
       const next = ratio >= 1 ? maxQuantity : Math.max(1, Math.floor(maxQuantity * ratio));
       dispatch({ type: "patch", patch: { quantity: String(next), orderInputTouched: true } });
     },
-    [maxQuantity, ratioContext],
+    [instrumentCurrent, maxQuantity, ratioContext],
   );
 
   useEffect(() => {
@@ -837,6 +874,7 @@ export function useDeskOrderController({
   const symbolUnconfirmedRef = useRef(symbolUnconfirmed);
   symbolUnconfirmedRef.current = symbolUnconfirmed;
   const validate = useCallback((): string | null => {
+    if (!instrumentCurrent) return "종목 정보를 확인하는 중입니다";
     if (symbolUnconfirmedRef.current) return WATCHLIST_SYMBOL_UNCONFIRMED;
     if (market === "kr" && !code) return "종목코드를 확인해 주세요";
     if (!state.dryRun && !liveOrders.enabled) return liveOrders.message;
@@ -865,7 +903,7 @@ export function useDeskOrderController({
       return "실전 주문 동의 또는 주문 점검을 선택해 주세요";
     }
     return null;
-  }, [code, symbolUnconfirmed, liveOrders.enabled, liveOrders.message, lockKey, orderTypeInvalid, venueTypeInvalid, hydrated, market, brokerCapabilities, venue, state.orderCapability, state.venueInvalid, disabledReason, effectivePrice, lastPrice, maxQuantity, sellQuantityKnown, mode, quantity, currentBuyable, state.confirmLive, state.dryRun, state.priceType, state.side]);
+  }, [code, instrumentCurrent, symbolUnconfirmed, liveOrders.enabled, liveOrders.message, lockKey, orderTypeInvalid, venueTypeInvalid, hydrated, market, brokerCapabilities, venue, state.orderCapability, state.venueInvalid, disabledReason, effectivePrice, lastPrice, maxQuantity, sellQuantityKnown, mode, quantity, currentBuyable, state.confirmLive, state.dryRun, state.priceType, state.side]);
   const submitDisabledReason = validate();
 
   const refreshAfterMutation = useCallback(async () => {
@@ -1213,15 +1251,17 @@ export function useDeskOrderController({
         ? "주문 정보 입력 필요"
         : state.panelVenue?.fingerprint === fingerprint ? state.panelVenue.venue || (state.panelVenue.reason ? orderUserReason(state.panelVenue.reason, true) : "거래소 확인 실패") : "서버 확인 중"
       : venue || (state.orderCapability?.routing_mode === "account_level" ? "계좌 최선집행 설정" : "선택 필요"),
-    setSide: (side) => dispatch({ type: "patch", patch: { side } }),
-    retryReference: () => dispatch({ type: "patch", patch: { referenceRetry: state.referenceRetry + 1 } }),
-    retryBuyable: () => dispatch({ type: "patch", patch: { buyableRetry: state.buyableRetry + 1 } }),
-    setPriceType: (priceType) => dispatch({ type: "patch", patch: { priceType } }),
+    setSide: (side) => { if (instrumentCurrent) dispatch({ type: "patch", patch: { side } }); },
+    retryReference: () => { if (instrumentCurrent) dispatch({ type: "patch", patch: { referenceRetry: state.referenceRetry + 1 } }); },
+    retryBuyable: () => { if (instrumentCurrent) dispatch({ type: "patch", patch: { buyableRetry: state.buyableRetry + 1 } }); },
+    setPriceType: (priceType) => { if (instrumentCurrent) dispatch({ type: "patch", patch: { priceType } }); },
     setQuantity: (value) => {
+      if (!instrumentCurrent) return;
       const quantity = normalizeOrderInput(value, false);
       if (quantity !== null) dispatch({ type: "patch", patch: { quantity, quantityTouched: true, orderInputTouched: true } });
     },
     setPrice: (value) => {
+      if (!instrumentCurrent) return;
       const price = normalizeOrderInput(value, market === "us");
       if (price === null) return;
       priceEditedRef.current = true;

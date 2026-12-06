@@ -71,7 +71,7 @@ function controller(market: "kr" | "us" = "kr"): DeskOrderController {
     maxQuantity: 2000, quantityPending: false, accountPending: false, effectivePrice: 1461000, estimatedAmount: 1461000000,
     keyboardShortcutsEnabled: true, transmissionVenue: "SOR",
     state: {
-      orderCapability: null, panelVenue: null, venueManual: false, venueInvalid: false,
+      instrumentKey: "", orderCapability: null, panelVenue: null, venueManual: false, venueInvalid: false,
       confirmation: null, skipConfirmation: false, side: "BUY", priceType: "limit",
       quantity: "1000", price: "1461000", dryRun: false, confirmLive: false, lsVenue: "",
       submitting: false, actionBusy: null, message: null, error: null, buyable: null,

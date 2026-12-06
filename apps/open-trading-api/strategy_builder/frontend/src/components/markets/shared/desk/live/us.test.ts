@@ -101,7 +101,8 @@ const AAPL_DAILY_BARS: RawBar[] = [
 function chartPayload(bars: RawBar[], extra: Record<string, unknown> = {}) {
   return {
     source: "ls-overseas-chart",
-    symbol: "TEST",
+    // 구형 게이트웨이처럼 종목 필드를 생략한다. 응답 종목 불일치 거부는
+    // price-isolation 시험이 명시적인 symbol 로 따로 검증한다.
     exchange: "NAS",
     exchcd: "82",
     period: "3m",

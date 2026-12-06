@@ -8,7 +8,7 @@ import { ApiError, apiGet, buildApiUrl, type ApiRequestOptions } from "./client"
 import { decodeTodayMinute, type TodayMinuteResponse } from "./today-minute";
 import { decodeAftermarketSupport, type AftermarketSupport } from "./aftermarket-support";
 import { decodePersistenceCoverage, type PersistenceCoverage } from "./n7s9-lrh";
-import { krAnswerIdentity, krInDateSpan } from "@/components/markets/shared/desk/live/kr-daily-display";
+import { krAnswerIdentity, krGatewayStockCode, krInDateSpan } from "@/components/markets/shared/desk/live/kr-daily-display";
 export async function getTodayMinuteCandles(stockCode: string, market: "J" | "NX" | "UN", options?: ApiRequestOptions): Promise<TodayMinuteResponse> {
   const query = new URLSearchParams({market, period: "3m", window: "today"});
   return decodeTodayMinute(await apiGetIntraday<unknown>(`/api/markets/realtime/minute-candles/${stockCode}?${query}`, options), stockCode, market);
@@ -1011,6 +1011,8 @@ export interface MinuteCandlesResponse extends SeriesEmptyFacts {
   today_context?: TodayDisplayContext;
   chart_acquisition?: import("./chart-observation").MinuteAcquisition;
   minute_display?: import("./chart-observation").ProviderMinuteDisplayInput;
+  /** 응답이 밝힌 종목코드(구형 응답은 생략). */
+  stock_code?: string;
   source: string;
   venue: string;
   period: string;
@@ -1045,6 +1047,11 @@ export async function getMinuteCandles(
   const url=`/api/markets/realtime/minute-candles/${stockCode}?${params.toString()}`;
   const read=(target:string,requestOptions:ApiRequestOptions|undefined)=>apiGetIntraday<Wire>(target,requestOptions);
   const response=await readMinuteHistory(url,options,startedAt,read,acquisition);
+  // 분봉 응답이 다른 종목을 밝히면 이 차트에 쓰지 않는다(종목 필드 생략은 허용).
+  if (typeof response.stock_code === "string" && response.stock_code.trim() !== ""
+    && krGatewayStockCode(response.stock_code) !== krGatewayStockCode(stockCode)) {
+    throw new Error("분봉 응답 확인 실패");
+  }
   return {
     ...response,
     aftermarket_support: decodeAftermarketSupport(response.aftermarket_support),

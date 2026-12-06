@@ -1623,6 +1623,12 @@ async function fetchOverseasLsChart(args: {
   const response = periodSeconds > 0 && args.view
     ? await readMinuteHistory(url, options, args.startedAt, read, args.acquisition)
     : await read(url, options);
+  // 응답이 요청과 다른 종목을 밝히면 다른 종목의 봉을 이 차트에 쓰지 않는다.
+  // 종목 필드가 생략된 구형 응답은 이 판정 대상이 아니다(허용).
+  const responseSymbol = response?.symbol;
+  if (typeof responseSymbol === "string" && responseSymbol.trim() !== "" && normalizeOverseasSymbol(responseSymbol) !== symbol) {
+    throw new Error("해외 차트 응답 종목 불일치");
+  }
   // 봉 라벨 규약은 **서버가 선언한 값**으로만 정한다. 여기서 "LS 는 끝 라벨이니
   // 한 주기 빼자"고 다시 계산하면, 이미 코어엔진이 되돌려 놓은 값을 한 번 더 빼서
   // 전 분봉이 한 주기 앞으로 밀린다(개장 물량이 프리마켓 탭으로, 애프터 첫 봉이

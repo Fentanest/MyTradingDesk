@@ -6,7 +6,7 @@ import type { DeskCandle } from "@/components/markets/shared/desk/types";
 import { normalizeChartCandles, projectChartView, projectChartSeries } from "@/components/markets/shared/desk/live/chart-projection";
 import { planChartRequest } from "@/components/markets/shared/desk/live/chart-request";
 import { toDeskCandles } from "@/components/markets/shared/desk/live/us";
-import { KR_MARKET_VENUE, krAnswerIdentity, krInDateSpan, krResponseBoot, nextKrDisplaySeq } from "@/components/markets/shared/desk/live/kr-daily-display";
+import { KR_MARKET_VENUE, krAnswerIdentity, krGatewayStockCode, krInDateSpan, krResponseBoot, nextKrDisplaySeq } from "@/components/markets/shared/desk/live/kr-daily-display";
 import { krNoteAfterOrigin } from "@/components/markets/shared/desk/live/kr-after-protocol";
 
 export function deskHistoryRange(before: number, timeframe: string, market: "kr" | "us", tradingDate?: string) {
@@ -53,6 +53,11 @@ export async function getDeskHistorySeries(args: DeskHistoryRequest, options?: A
   const response = await apiGet<DailyLiveCandlesResponse | MinuteCandlesResponse>(
     `/api/markets/realtime/${minute ? "minute" : "daily"}-candles/${encodeURIComponent(args.code)}?${params}`, options);
   if (response.empty_kind === "history_backfill") throw new Error("과거 봉 채우는 중 — 다시 조회해 주세요");
+  // 분봉 응답이 다른 종목을 밝히면 이 페이지의 행을 쓰지 않는다(종목 필드 생략은 허용).
+  if (minute && typeof response.stock_code === "string" && response.stock_code.trim() !== ""
+    && krGatewayStockCode(response.stock_code) !== krGatewayStockCode(args.code)) {
+    throw new Error("과거 시세 조회 실패");
+  }
   const input = minute && "minute_display" in response ? response.minute_display : undefined;
   const expected = KR_MARKET_VENUE[args.session];
   if (response.venue !== expected) throw new Error("과거 시세 조회 실패");
