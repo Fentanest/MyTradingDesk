@@ -86,7 +86,7 @@ func marketIndexTimeprice(d *Deps) fiber.Handler {
 			result["chart_freshness"] = "unavailable"
 			result["chart_stale_reason"] = calendarErr.Error()
 		} else {
-			cache, cacheErr := fetchIndexChartCache(d, params["FID_INPUT_ISCD"], strconv.Itoa(ncnt)+"m", boundary.Date, boundary.Date, now)
+			cache, cacheErr := fetchIndexChartCache(c.UserContext(), d, params["FID_INPUT_ISCD"], strconv.Itoa(ncnt)+"m", boundary.Date, boundary.Date, now)
 			result["chart_cache_health"] = cache.Health
 			result["chart_cache_verified"] = cache.Verified
 			result["chart_cache_reason"] = cache.Reason

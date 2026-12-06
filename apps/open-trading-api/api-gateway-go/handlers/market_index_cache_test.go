@@ -1,7 +1,9 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -47,7 +49,7 @@ func TestSWP14IndexDisplayDecoderValidatesIdentitySourceRangeAndOHLCV(t *testing
 				_ = json.NewEncoder(w).Encode(out)
 			}))
 			defer server.Close()
-			out, note := fetchIndexChartCache(&Deps{RustEngine: server.URL}, "0001", "5m", "20261020", "20261020", now)
+			out, note := fetchIndexChartCache(context.Background(), &Deps{RustEngine: server.URL}, "0001", "5m", "20261020", "20261020", now)
 			if defect == "none" {
 				if note != "" || len(out.DisplayBars) != 1 || out.Verified || len(out.Bars) != 0 {
 					t.Fatalf("display-only contract lost: %+v %s", out, note)
@@ -90,7 +92,7 @@ func TestLive3IndexPeriodRangeUsesCoreBuckets(t *testing.T) {
 			}))
 			defer server.Close()
 			d := &Deps{RustEngine: server.URL}
-			got, failure := fetchIndexChartCache(d, "NAS@IXIC", tc.period, tc.from, tc.to, now)
+			got, failure := fetchIndexChartCache(context.Background(), d, "NAS@IXIC", tc.period, tc.from, tc.to, now)
 			if failure != "" || len(got.Bars) != 1 || len(got.DisplayBars) != 1 {
 				t.Fatalf("period rejected: %s %+v", failure, got)
 			}
@@ -102,11 +104,61 @@ func TestLive3IndexPeriodRangeUsesCoreBuckets(t *testing.T) {
 				t.Fatal(err)
 			}
 			bar.Candle.Ts = adjacent.Unix()
-			if _, failure := fetchIndexChartCache(d, "NAS@IXIC", tc.period, tc.from, tc.to, now); failure == "" {
+			if _, failure := fetchIndexChartCache(context.Background(), d, "NAS@IXIC", tc.period, tc.from, tc.to, now); failure == "" {
 				t.Fatal("adjacent period admitted")
 			}
 			if rows := indexCacheCandlesToKISOutput2([]chartCacheBar{bar}, tc.period, tc.from, tc.to); len(rows) != 0 {
 				t.Fatal("domestic index converter admitted adjacent period")
+			}
+		})
+	}
+}
+
+// The caller's lifetime must reach the shared core history read, including the
+// coordinate-owner wait. A blocked core request is canceled by the gateway
+// client, not left to its own 30s transport timeout.
+func TestFetchIndexChartCachePropagatesCallerCancellation(t *testing.T) {
+	now := time.Date(2026, 10, 20, 23, 0, 0, 0, kstZone)
+	for _, code := range []string{"0001", "NAS@IXIC"} {
+		t.Run(code, func(t *testing.T) {
+			seen := make(chan struct{})
+			coreCanceled := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// The real Axum route extracts its JSON body before it waits on
+				// the coordinate owner, so consume the body before blocking.
+				_, _ = io.ReadAll(r.Body)
+				close(seen)
+				select {
+				case <-r.Context().Done():
+					close(coreCanceled)
+				case <-time.After(10 * time.Second):
+				}
+			}))
+			defer server.Close()
+			ctx, cancel := context.WithCancel(context.Background())
+			result := make(chan string, 1)
+			go func() {
+				_, note := fetchIndexChartCache(ctx, &Deps{RustEngine: server.URL}, code, "D", "20261020", "20261020", now)
+				result <- note
+			}()
+			select {
+			case <-seen:
+			case <-time.After(2 * time.Second):
+				t.Fatal("index cache request never reached the core")
+			}
+			cancel()
+			select {
+			case note := <-result:
+				if note == "" {
+					t.Fatal("canceled index cache request reported success")
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("caller cancellation did not interrupt the 30s index cache request")
+			}
+			select {
+			case <-coreCanceled:
+			case <-time.After(2 * time.Second):
+				t.Fatal("core history-cache request context stayed open after the gateway canceled")
 			}
 		})
 	}
