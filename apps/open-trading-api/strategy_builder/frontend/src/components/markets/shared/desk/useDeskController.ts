@@ -48,7 +48,7 @@ import { deskOrderEventPrice, sessionAuthorityGatesPrice } from "./live/order-ev
 import { usCurrentQuoteAxis, usQuoteSampleCurrent } from "./live/us-watchlist";
 import { revalueDeskPortfolio } from "./live/account-live";
 import {quoteMatchesVenue} from "./live/quote-observation";
-import { chooseDisplayedQuote,polledQuoteObservation,chartQuoteObservation,displayedQuoteSourceLabel,quoteLabelWithLookupError,quoteLookupNotice } from "./live/quote-display-time";
+import { chooseDisplayedQuote,polledQuoteObservation,chartQuoteObservation,displayedQuoteSourceLabel,formatSecondaryQuoteLabel,quoteLabelWithLookupError,quoteLookupNotice } from "./live/quote-display-time";
 import { intradayQuoteBasis } from "./live/today-intraday";
 import { deskSummary } from "./desk-summary";
 import { outsideNames } from "./outside-names";
@@ -384,6 +384,9 @@ export function useDeskController(
         : undefined;
       return {
         ...item, sparkLabel: basisLabel, quoteLabel: displayedQuoteSourceLabel(quote, item, presentation.id, rules.quoteAxisContext(session, authority).axis) ?? undefined,
+        // 보조 관측(애프터 마지막 값)은 시장 분기 없이 공용 포맷터가 만든다.
+        // 관측이 없거나 낡으면 포맷터가 `-` 로 끝나는 문구를 돌려준다.
+        secondaryQuoteLabel: formatSecondaryQuoteLabel(quote?.secondaryObservation, presentation.id, presentation.price) ?? undefined,
         ...(quote ? { price: quote.price, rate: quote.changeRate } : {}),
         ...(spark ? { spark } : {}),
       };

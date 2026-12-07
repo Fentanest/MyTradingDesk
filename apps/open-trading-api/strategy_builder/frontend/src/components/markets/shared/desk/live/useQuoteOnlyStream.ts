@@ -1,6 +1,6 @@
 "use client";
 
-import {quoteMatchesVenue,preferQuoteObservation,quoteFallbackAllowed,quoteFallbackWindowOpen,withQuoteReference,withQuoteAxisProof} from "./quote-observation";
+import {quoteMatchesVenue,preferQuoteObservation,quoteFallbackAllowed,quoteFallbackWindowOpen,mergeSecondaryObservation,withQuoteReference,withQuoteAxisProof} from "./quote-observation";
 
 /**
  * 데스크·포트폴리오 공용 quote-only 스트림 store/hook.
@@ -416,20 +416,33 @@ export function createQuoteOnlyStore(authority:()=>Readonly<SessionAuthority>|nu
           display[candidate.code] = { ...next, ...(displayed && sameQuoteObservation(displayed, candidate) ? quoteBasis(displayed) : {}), kind: "snapshot", ts: 0 };
           displayChanged = true;
         }
+        // 같은 종가를 유지하는 동안 보조 관측 줄이 사라지거나 되살아나지 않게
+        // 병합한다. 관측이 실제로 바뀐 경우에만 표시 상태를 다시 발행한다.
+        const kept=display[candidate.code];
+        const secondary=mergeSecondaryObservation(referenceDisplay,candidate);
+        if(kept.secondaryObservation!==secondary){
+          display[candidate.code]={...kept,secondaryObservation:secondary};
+          displayChanged = true;
+        }
         if (displayOnly) continue;
         const current = latest[candidate.code];
         const mergedBasis = current && sameQuoteObservation(current, candidate) ? withUpdatedQuoteBasis(current, candidate) : undefined;
         if (current && !requestedQuoteAfter(candidate, current, axis, axisState)) {
-          if (mergedBasis && mergedBasis !== current) {
-            latest[candidate.code] = mergedBasis;
+          const next = mergedBasis && mergedBasis !== current ? mergedBasis : current;
+          const nextSecondary = mergeSecondaryObservation(current, candidate);
+          if (next !== current || nextSecondary !== current.secondaryObservation) {
+            latest[candidate.code] = nextSecondary === next.secondaryObservation ? next : { ...next, secondaryObservation: nextSecondary };
             accepted += 1;
           }
           continue;
         }
-        latest[candidate.code] = mergedBasis ? { ...candidate, ...quoteBasis(mergedBasis) }
+        const nextQuote = mergedBasis ? { ...candidate, ...quoteBasis(mergedBasis) }
           : current && current.axis === candidate.axis && current.priceDate === candidate.priceDate && current.price === candidate.price
           ? { ...candidate, changeRate: candidate.changeRate ?? current.changeRate, change: candidate.change ?? current.change }
           : candidate;
+        const nextSecondary = mergeSecondaryObservation(current, candidate);
+        latest[candidate.code] = nextSecondary === nextQuote.secondaryObservation ? nextQuote
+          : { ...nextQuote, secondaryObservation: nextSecondary };
         accepted += 1;
       }
       if (accepted > 0 || displayChanged) {

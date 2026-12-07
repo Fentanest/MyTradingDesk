@@ -130,3 +130,25 @@ test("관심 종목 줄은 지난 세션 종가에도 거래일을 표시한다"
   }));
   assert.match(kr, /마지막 체결 · 2026\. 12\. 04\. 19:59:59 KST/);
 });
+
+test("관심 종목 줄은 공용 보조 관측을 종가 옆에 덧붙이고, 값이 없으면 - 로 끝난다", () => {
+  const us = renderToStaticMarkup(react.createElement(Sidebar, {
+    presentation: US_PRESENTATION, selected: "AAPL", onSelect() {},
+    items: [
+      { code: "AAPL", name: "Apple", exchange: "NAS", price: 345.87, rate: -0.28,
+        quoteLabel: "정규장 종가 · 2026-12-04", secondaryQuoteLabel: "애프터 마지막 243.12 · 12-04 19:59:58 ET" },
+      { code: "NVDA", name: "NVIDIA", exchange: "NAS", price: 182.4, rate: 1.1,
+        quoteLabel: "정규장 종가 · 2026-12-04", secondaryQuoteLabel: "애프터 마지막 · -" },
+    ],
+  }));
+  assert.match(us, /정규장 종가 · 2026-12-04<span data-desk-secondary-quote="true"> \/ 애프터 마지막 243.12 · 12-04 19:59:58 ET<\/span>/);
+  assert.match(us, /정규장 종가 · 2026-12-04<span data-desk-secondary-quote="true"> \/ 애프터 마지막 · -<\/span>/);
+  // 국장은 입력이 없으므로 기존 줄 그대로다(보조 줄 미생성).
+  const kr = renderToStaticMarkup(react.createElement(Sidebar, {
+    presentation: KR_PRESENTATION, selected: "005930", onSelect() {},
+    items: [{ code: "005930", name: "삼성전자", exchange: "kospi", price: 190900, rate: -5.02,
+      quoteLabel: "마지막 체결 · 2026. 12. 04. 19:59:59 KST" }],
+  }));
+  assert.doesNotMatch(kr, /data-desk-secondary-quote/);
+  assert.match(kr, /마지막 체결 · 2026\. 12\. 04\. 19:59:59 KST/);
+});

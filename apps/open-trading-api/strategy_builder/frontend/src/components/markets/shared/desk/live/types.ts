@@ -475,6 +475,16 @@ export type DeskTickSource = {
 /* ── 고빈도 스냅샷 ─────────────────────────────────────────────────────── */
 
 /** 스트림이 채우는 종목별 시세 — 상단바 가격·사이드바 행이 읽는다. */
+export type DeskSecondaryQuoteObservation = {
+  /** 정식 세션 코드(현재는 `after`). 표시 전용. */
+  session: DeskLiveAxis;
+  price: number | null;
+  priceDate: string;
+  quotedAt: number | null;
+  source?: string;
+  status: "observed" | "absent" | "stale";
+};
+
 export type DeskLiveQuoteSnapshot = {
   referenceTradingDate?: string;
   previousCloseDate?: string;
@@ -515,6 +525,8 @@ export type DeskLiveQuoteSnapshot = {
   observedAt: number | null;
   staleReason: string;
   durableAt: number | null;
+  /** 표시 전용 보조 관측(미장 정규장 종가 옆 애프터마켓 마지막 값). */
+  secondaryObservation?: DeskSecondaryQuoteObservation;
 };
 
 /** 스트림이 채우는 호가 — REST와 브라우저 수신 시각으로만 최신 값을 고른다. */

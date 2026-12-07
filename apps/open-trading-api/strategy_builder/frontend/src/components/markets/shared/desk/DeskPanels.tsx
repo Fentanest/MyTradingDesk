@@ -410,6 +410,9 @@ function DeskWatchlistSidebarImpl({
             {/* 지난 세션 마지막 값은 출처와 무관하게 표기한다 — 종가도 거래일을 함께
                 보여야 한다. 날짜·시각·시장 존 형식은 quoteSourceLabel 이 정한다. */}
             {w.quoteLabel}
+            {w.secondaryQuoteLabel ? (
+              <span data-desk-secondary-quote>{" / "}{w.secondaryQuoteLabel}</span>
+            ) : null}
             <RealtimeStateBadges state={w.realtimeState} />
             {w.sparkLabel ? <span style={{display:"block"}}>{w.sparkLabel}</span> : null}
           </span>
