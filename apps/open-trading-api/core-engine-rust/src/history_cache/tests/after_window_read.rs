@@ -242,6 +242,51 @@ async fn window_successful_walk_without_rows_is_no_trade_not_unprovided() {
     server.abort();
 }
 
+// WTS #104: before the window opens (08:30~15:29 KST) no trade can exist in it
+// yet, so the core answers "no trade so far" and does NOT call the provider. The
+// window itself (>= 15:30 KST) keeps R3-G4E: an unproven empty answer stays
+// "not provided" (the provider is still walked).
+#[tokio::test]
+async fn pre_window_open_is_no_trade_so_far_without_a_provider_call() {
+    let root = FixtureRoot::new();
+    let day = NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
+    let at = |hms: &str| chrono_tz::Asia::Seoul
+        .from_local_datetime(&day.and_time(chrono::NaiveTime::parse_from_str(hms, "%H%M%S").unwrap()))
+        .single().unwrap().with_timezone(&chrono::Utc);
+    let window = || {
+        let mut key = request("30m").key;
+        key.adjusted = false;
+        after_window::WindowInput { key, from: day, to: day, as_of: at("083000"), min_bars: 1,
+            window_start: "153000".into(), window_end: "200000".into() }
+    };
+    // A successful provider answer with no rows: only the unstarted window may skip it.
+    let (base, calls, server) = fixed_gateway(json!([])).await;
+    let provider = provider(&base);
+    for hms in ["083000", "084500", "085959", "090500", "152959"] {
+        let mut input = window();
+        input.as_of = at(hms);
+        let out = after_window::read(root.root(), &input, &provider).await.unwrap();
+        assert_eq!((out.health, out.verified, out.reason.as_deref()), (Health::NoTrade, false, Some("window_no_trade_so_far")), "{hms}");
+        assert_eq!(out.provider_calls, 0, "provider walked before the window opened at {hms}");
+        assert!(out.window_observation.is_none(), "{hms}");
+        assert!(out.bars.is_empty(), "{hms}");
+        assert_eq!(out.source, "KIS", "{hms}");
+        assert_eq!(out.key.symbol, input.key.symbol, "{hms}");
+        assert_eq!(out.as_of, input.as_of, "{hms}");
+    }
+    assert_eq!(*calls.lock().unwrap(), 0, "no provider call may leave the core before the window");
+    // From the window start on, an empty provider answer is still NOT "no trade".
+    for hms in ["153000", "160500", "203000"] {
+        let mut input = window();
+        input.as_of = at(hms);
+        let out = after_window::read(root.root(), &input, &provider).await.unwrap();
+        assert!(out.provider_calls > 0, "provider not walked inside the window at {hms}");
+        assert_eq!((out.health, out.verified), (Health::ProviderNotProvided, false), "{hms}");
+        assert_eq!(out.reason.as_deref(), Some("window_rows_not_provided"), "{hms}");
+    }
+    server.abort();
+}
+
 // An in-window row whose prices cannot be read is a failure of that window: it is
 // not verified (and not "no trade"), the reason is in the response, and the rows
 // that were read are still returned, not thrown away.

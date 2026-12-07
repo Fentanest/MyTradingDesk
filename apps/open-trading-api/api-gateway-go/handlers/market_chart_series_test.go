@@ -192,6 +192,102 @@ func TestMinuteAcquisitionResponseKeepsPartialAndFailedRows(t *testing.T) {
 	}
 }
 
+// pinChartSeriesClock replays fixed receipt times so minute-boundary tests need
+// no sleep. Every stubbed call after the last entry repeats the final value.
+func pinChartSeriesClock(t *testing.T, times ...time.Time) {
+	t.Helper()
+	original := chartSeriesNow
+	call := 0
+	chartSeriesNow = func() time.Time {
+		at := times[len(times)-1]
+		if call < len(times) {
+			at = times[call]
+		}
+		call++
+		return at
+	}
+	t.Cleanup(func() { chartSeriesNow = original })
+}
+
+// A request that starts just before a minute boundary and receives its core
+// response after it must accept the newly closed/forming bar. The future-bar
+// checks are relative to receipt time, not the request's start time.
+func TestChartSeriesMinuteBoundaryUsesReceiptTime(t *testing.T) {
+	scenarios := []struct {
+		market, axis, session, symbol string
+		closed, next, future          time.Time
+	}{
+		{"kr", "NX", "NX", "005930",
+			time.Date(2026, 12, 7, 9, 0, 0, 0, kstZone),
+			time.Date(2026, 12, 7, 9, 3, 0, 0, kstZone),
+			time.Date(2026, 12, 7, 9, 6, 0, 0, kstZone)},
+		{"us", "AMS", "all", "AAPL",
+			time.Date(2026, 11, 4, 15, 0, 0, 0, time.UTC),
+			time.Date(2026, 11, 4, 15, 3, 0, 0, time.UTC),
+			time.Date(2026, 11, 4, 15, 6, 0, 0, time.UTC)},
+	}
+	for _, sc := range scenarios {
+		t.Run(sc.market, func(t *testing.T) {
+			// Request starts at 09:02:54 (KST) / 15:02:54 (UTC); the core response
+			// is handled 11.5s later, 5.5s past the 3-minute bar boundary.
+			start, receipt := sc.closed.Add(2*time.Minute+54*time.Second), sc.closed.Add(3*time.Minute+5*time.Second+500*time.Millisecond)
+			day := time.Date(sc.closed.Year(), sc.closed.Month(), sc.closed.Day(), 0, 0, 0, 0, time.UTC)
+			key := chartCacheKey{Market: sc.market, Axis: sc.axis, Symbol: sc.symbol, Timeframe: "3m", Session: sc.session}
+			quotedNext := sc.next.Add(time.Second).Format(time.RFC3339Nano)
+			quotedFuture := sc.next.Add(6 * time.Second).Format(time.RFC3339Nano)
+			mkBar := func(ts time.Time, state string, settlement time.Time, quoted *string) chartCacheBar {
+				bar := p3cBar(ts.Unix(), 1, state)
+				bar.Settlement = settlement.Unix()
+				bar.QuotedAt = quoted
+				return bar
+			}
+			closedBar := mkBar(sc.closed, "Closed", sc.next, nil)
+			// A 3m bar opens at 09:03:00, so quoting at 09:03:01 is valid and is
+			// only rejected when verification wrongly uses the request start time.
+			formingBar := mkBar(sc.next, "Forming", sc.future, &quotedNext)
+			futureBar := mkBar(sc.future, "Forming", sc.future, nil)
+			settlementFutureBar := mkBar(sc.closed, "Closed", sc.future, nil)
+			futureQuoteBar := mkBar(sc.next, "Forming", sc.future, &quotedFuture)
+			cases := []struct {
+				name string
+				bars []chartCacheBar
+				want string
+			}{
+				{"crossing_allowed", []chartCacheBar{closedBar, formingBar}, ""},
+				{"future_bar_rejected", []chartCacheBar{closedBar, futureBar}, "봉 확인 실패"},
+				{"future_settlement_rejected", []chartCacheBar{settlementFutureBar}, "봉 확인 실패"},
+				{"future_quote_rejected", []chartCacheBar{futureQuoteBar}, "체결 시각 확인 실패"},
+			}
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					bars := tc.bars
+					core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						var in chartSeriesRequest
+						if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+							t.Errorf("decode request: %v", err)
+							return
+						}
+						json.NewEncoder(w).Encode(chartCacheResponse{
+							Key: in.Key, AsOf: in.AsOf, Source: chartSeriesPolicies[sc.market].provider,
+							Health: "healthy", Bars: bars,
+						})
+					}))
+					defer core.Close()
+					pinChartSeriesClock(t, start, receipt)
+					want := planChartRequest(context.Background(), key, day, day, start)
+					out, failure := serveChartSeries(context.Background(), &Deps{RustEngine: core.URL}, want, start)
+					if failure != tc.want {
+						t.Fatalf("failure = %q, want %q", failure, tc.want)
+					}
+					if tc.want == "" && !reflect.DeepEqual(out.Bars, bars) {
+						t.Fatalf("bars changed: %+v", out.Bars)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestChartObservedDateUsesActualRowsThenLocalOpening(t *testing.T) {
 	ny, err := time.LoadLocation("America/New_York")
 	if err != nil {

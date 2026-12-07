@@ -117,6 +117,17 @@ type ReadError struct{ err error }
 func (e *ReadError) Error() string { return e.err.Error() }
 func (e *ReadError) Unwrap() error { return e.err }
 
+// StatusError marks a non-2xx HTTP response. The broker's rt_cd/msg_cd are
+// retained only for safe classification; Error() keeps the established compact
+// text so existing callers and response messages do not change.
+type StatusError struct {
+	StatusCode int
+	RTCD       string
+	MsgCD      string
+}
+
+func (e *StatusError) Error() string { return fmt.Sprintf("kis status %d", e.StatusCode) }
+
 func (c *Client) CallWithHeaders(
 	ctx context.Context,
 	user, mode, method, path, trID string,
@@ -452,7 +463,11 @@ func (c *Client) callWithHeadersLimitHook(ctx context.Context, user, mode, metho
 		}
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return respBody, responseHeaders, fmt.Errorf("kis status %d", resp.StatusCode)
+			return respBody, responseHeaders, &StatusError{
+				StatusCode: resp.StatusCode,
+				RTCD:       rtCD,
+				MsgCD:      strings.TrimSpace(extractMsgCD(respBody)),
+			}
 		}
 		if providerErr != nil {
 			return respBody, responseHeaders, providerErr
