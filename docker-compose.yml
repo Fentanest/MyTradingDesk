@@ -379,7 +379,7 @@ services:
       # GATEWAY_UNUSED_TR_ROUTES defaults to register. Set observe only with
       # deployment approval; journal: /app/data/retired-routes/observations.jsonl.
       # N14-R1b read-only request-shape diagnosis; opt-in for the next trading day.
-      FEED_AUCTION_INDICATION: ${FEED_AUCTION_INDICATION:-off}
+      FEED_AUCTION_INDICATION: ${FEED_AUCTION_INDICATION:-on}
       MARKET_CANDLE_CAPTURE_ENABLED: ${MARKET_CANDLE_CAPTURE_ENABLED:-false}
       MARKET_CANDLE_CAPTURE_DIR: /app/data/diagnostics/candle-request-capture
       # N14-B: reader-only narrow durable quote mount.
@@ -629,7 +629,7 @@ services:
       KIS_HTS_ID: ${KIS_HTS_ID:-}
       # F2 전환 ① legacy(기본): LS 2·한투 총 40·양보 유지. ④ f2: LS 3·한투 #1 종목 38·양보 해제.
       FEED_FILL_BUDGET_MODE: ${FEED_FILL_BUDGET_MODE:-legacy}
-      FEED_AUCTION_INDICATION: ${FEED_AUCTION_INDICATION:-off}
+      FEED_AUCTION_INDICATION: ${FEED_AUCTION_INDICATION:-on}
       LS_FEED_MARKETS: ${LS_FEED_MARKETS:-kospi,kosdaq}
       # trade·quote 만. LS VI·장운영(JIF)·투자자(BMT/UBT/NBT)는 등록하지 않는다(U20·U21):
       # md:vi·md:market-status 는 한투 H0STVIC0·H0STMKO0 만 기록한다. "vi" 를 적어도 무시된다.

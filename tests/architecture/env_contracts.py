@@ -63,7 +63,7 @@ def test_undocumented_f2_operator_values_fail_without_disclosing_value(
 @pytest.mark.parametrize("value", ["off", "on"])
 def test_n13_auction_operator_switch(verifier, value: str):
     documents = documents_with_f2_values(verifier, "socket", "legacy")
-    assert documents[verifier.ROOT_EXAMPLE][1]["FEED_AUCTION_INDICATION"] == "off"
+    assert documents[verifier.ROOT_EXAMPLE][1]["FEED_AUCTION_INDICATION"] == "on"
     documents[verifier.ROOT_ENV][1]["FEED_AUCTION_INDICATION"] = value
     verifier.verify_inventories(documents)
 

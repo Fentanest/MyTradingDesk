@@ -115,6 +115,13 @@ func envBool(key string, def bool) bool {
 	}
 }
 
+// auctionIndicationEnabled keeps the default on (unset/empty/whitespace), an
+// explicit case-insensitive "on" on, and every other value fail-closed off.
+func auctionIndicationEnabled(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	return raw == "" || strings.EqualFold(raw, "on")
+}
+
 // LoadConfig reads the configuration from the environment.
 func LoadConfig() Config {
 	cfg := Config{
@@ -127,7 +134,7 @@ func LoadConfig() Config {
 		BotDemandPath:         env("LS_FEED_BOT_DEMAND_PATH", defaultBotDemandPath),
 		AssignmentPath:        env("LS_FEED_ASSIGNMENT_PATH", defaultAssignmentPath),
 		DeskDemandPath:        defaultDeskDemandPath,
-		AuctionIndication:     strings.EqualFold(strings.TrimSpace(env("FEED_AUCTION_INDICATION", "off")), "on"),
+		AuctionIndication:     auctionIndicationEnabled(env("FEED_AUCTION_INDICATION", "")),
 		OverseasUniverse:      strings.ToLower(strings.TrimSpace(env("LS_FEED_OVERSEAS_UNIVERSE", "manifest"))),
 		DataRoot:              env("LS_FEED_DATA_ROOT", "/app/data/shared/catalog/us"),
 		OverseasSecurityTypes: csvUpper(env("LS_FEED_OVERSEAS_SECURITY_TYPES", "2,3")),

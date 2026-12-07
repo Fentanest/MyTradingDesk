@@ -18,7 +18,8 @@ import (
 const auctionCapability = "auction_indication_v1"
 
 func auctionEnabled() bool {
-	return strings.EqualFold(strings.TrimSpace(os.Getenv("FEED_AUCTION_INDICATION")), "on")
+	raw := strings.TrimSpace(os.Getenv("FEED_AUCTION_INDICATION"))
+	return raw == "" || strings.EqualFold(raw, "on")
 }
 func auctionCapabilities() []string {
 	if auctionEnabled() {

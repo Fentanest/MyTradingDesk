@@ -35,12 +35,21 @@ func TestN13U10OfficialSubscriptionKeysAndDefaultOff(t *testing.T) {
 }
 
 func TestN13U10SwitchDefaultAndExplicitModes(t *testing.T) {
-	for _, value := range []string{"", "off", "on"} {
-		t.Run(value, func(t *testing.T) {
-			t.Setenv("FEED_AUCTION_INDICATION", value)
+	tests := []struct {
+		value        string
+		want, budget int
+	}{
+		{"", 1, 190},        // unset defaults on
+		{"on", 1, 190},      // explicit on
+		{"off", 0, 195},     // explicit kill-switch
+		{"invalid", 0, 195}, // unknown values fail closed
+	}
+	for _, tc := range tests {
+		t.Run(tc.value, func(t *testing.T) {
+			t.Setenv("FEED_AUCTION_INDICATION", tc.value)
 			cfg := LoadConfig()
-			if cfg.AuctionIndication != (value == "on") {
-				t.Fatal("switch contract", value)
+			if cfg.AuctionIndication != (tc.want == 1) {
+				t.Fatal("switch contract", tc.value)
 			}
 			shard := NewShard(0, cfg, "", []Symbol{{Shcode: "005930", Market: "kospi"}}, nil, nil, true)
 			shard.setAuctionDemand(map[string]time.Time{"kr:005930|krx": time.Now().Add(time.Minute)})
@@ -50,14 +59,10 @@ func TestN13U10SwitchDefaultAndExplicitModes(t *testing.T) {
 					count++
 				}
 			}
-			want, budget := 0, 195
-			if value == "on" {
-				want, budget = 1, 190
+			if count != tc.want || shard.subscriptionBudget() != tc.budget {
+				t.Fatal(tc.value, count, shard.subscriptionBudget())
 			}
-			if count != want || shard.subscriptionBudget() != budget {
-				t.Fatal(value, count, shard.subscriptionBudget())
-			}
-			if budget+lsDeskOrderbookSlots+count > lsSessionSubscriptionCap {
+			if tc.budget+lsDeskOrderbookSlots+count > lsSessionSubscriptionCap {
 				t.Fatal("capacity exceeded")
 			}
 		})
