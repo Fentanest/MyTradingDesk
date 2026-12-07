@@ -685,7 +685,7 @@ func (s *Shard) releaseRegistrationSet(ctx context.Context, conn *websocket.Conn
 		if s.handoffs != nil {
 			s.handoffs.release(s, sub)
 		}
-		if auctionIndicationTRs[sub.TrCd] || kisAuctionRelease {
+		if auctionIndicationTRs[sub.TrCd] {
 			select {
 			case <-ctx.Done():
 				return nil
@@ -1774,11 +1774,6 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 		return nil
 	}
 	if writerTR(trCd) && code != "" {
-		if s.isKIS() {
-			// Expected-execution fields share this quote registration; the
-			// auction lifecycle publishes them under their own keys.
-			s.handleKISAuctionFrame(ctx, generation, trCd, header, body, now)
-		}
 		trade := tradeTRs[trCd]
 		axis := registrationAxis(trCd, frameMarket)
 		mode := axis
@@ -1855,6 +1850,13 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 		} else {
 			observe()
 			publishErr = s.bus.PublishOrderbook(ctx, snap)
+		}
+		if s.isKIS() && !trade {
+			// Publish expected execution only after the writer/release check, so
+			// a late frame for a released registration cannot revive its auction.
+			// Called independently of publishErr (OS-1: auction never blocks or
+			// is blocked by the orderbook write).
+			s.handleKISAuctionFrame(ctx, generation, trCd, header, body, now)
 		}
 		if publishErr != nil {
 			s.publishErrs.Add(1)

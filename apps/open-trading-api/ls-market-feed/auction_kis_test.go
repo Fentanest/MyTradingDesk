@@ -238,6 +238,31 @@ func TestKISAuctionDispatchesThroughHandleFrame(t *testing.T) {
 	}
 }
 
+// A late frame for a released registration is dropped by the writer-authority
+// release check before the orderbook publish; it must not revive the auction.
+func TestKISAuctionReleasedFrameDoesNotRevive(t *testing.T) {
+	s, store := auctionKISShard(t)
+	symbol := Symbol{Shcode: "005930", Market: "kospi"}
+	s.setPlannedRegistrations(sessionPlan{Symbols: []Symbol{symbol}, Rows: []plannedRegistration{
+		{Sub: Sub{kisKRXQuoteTR, "005930"}, Symbol: symbol},
+	}})
+	s.bus = &RedisBus{authority: &WriterAuthority{}}
+	s.handoffs = &registrationHandoffs{claims: map[string]registrationClaim{}}
+	writers := &writerGeneration{receipts: map[Sub]WriterReceipt{}, active: map[string]bool{}}
+	now := auctionInstant("08:50:00")
+	frame := decodeKISAuctionFrame(t, s, kisKRXQuoteTR, kisKRXQuoteColumns, kisAuctionValues("B", "72400", "1500", ""))
+	if err := s.handleFrame(context.Background(), 1, writers, frame.trCd, frame.header, frame.body, now); err != nil {
+		t.Fatalf("released frame must be dropped, not fail the socket: %v", err)
+	}
+	if s.releasedFrames.Load() != 1 {
+		t.Fatalf("releasedFrames=%d", s.releasedFrames.Load())
+	}
+	if len(s.auction.active) != 0 || store.starts != 0 || len(store.writes) != 0 || len(store.retires) != 0 {
+		t.Fatalf("released frame revived auction: active=%d starts=%d writes=%d retires=%d",
+			len(s.auction.active), store.starts, len(store.writes), len(store.retires))
+	}
+}
+
 // Unsubscribing a KIS quote registration and ending the connection both remove
 // the activation through the shared retire path.
 func TestKISAuctionReleaseAndConnectionEnd(t *testing.T) {
