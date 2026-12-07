@@ -86,7 +86,19 @@ type kisEntryState struct {
 	vi            map[string]marketdata.EntryConfirmation // axis
 	markets       map[string]marketdata.EntryConfirmation // axis:market
 	snapshots     map[string]map[string]string            // axis:market
+	// A VI record we cannot route to a symbol fails its axis closed. The same
+	// socket then re-registers that axis' VI subscriptions (UNSUB then SUB) so a
+	// fresh registration ACK can confirm the axis again without waiting for the
+	// daily reconnect. Records that arrive while cooling down join one round.
+	reRegisterAxes     map[string]bool
+	lastReRegister     map[string]time.Time
+	reRegisterCooldown time.Duration
 }
+
+// kisVIReRegisterCooldown bounds same-socket VI recovery to one round per axis
+// per cooldown, so a burst of unidentified records cannot flood the socket with
+// UNSUB/SUB pairs.
+const kisVIReRegisterCooldown = 2 * time.Second
 
 // FetchUniverse already reads the KIS catalog written by the core collector
 // (P3-e). Reuse it: no second downloader or independent master parser. That
@@ -119,7 +131,8 @@ func newKISEntryState(candidates map[string][]string) *kisEntryState {
 		owned[market] = append([]string(nil), codes...)
 	}
 	return &kisEntryState{candidates: owned, registrations: map[Sub]uint64{}, pending: map[Sub][]uint64{}, vi: map[string]marketdata.EntryConfirmation{},
-		markets: map[string]marketdata.EntryConfirmation{}, snapshots: map[string]map[string]string{}}
+		markets: map[string]marketdata.EntryConfirmation{}, snapshots: map[string]map[string]string{},
+		reRegisterAxes: map[string]bool{}, lastReRegister: map[string]time.Time{}, reRegisterCooldown: kisVIReRegisterCooldown}
 }
 
 func unconfirmed(reason string) marketdata.EntryConfirmation {
@@ -192,11 +205,52 @@ func (s *Shard) beginKISSafetyGeneration(generation uint64) {
 	e.generation = generation
 	e.registrations = map[Sub]uint64{}
 	e.pending = map[Sub][]uint64{}
+	e.reRegisterAxes = map[string]bool{}
+	e.lastReRegister = map[string]time.Time{}
 	for key := range e.vi {
 		if strings.Contains(key, ":") {
 			delete(e.vi, key)
 		}
 	}
+}
+
+// takeKISVIReRegisterAxes returns the axes whose same-socket VI re-registration
+// is due and, when some axis is still cooling down, how long until the earliest
+// one becomes due. Due axes leave the queue; cooling axes stay queued so a burst
+// of unidentified records still results in one UNSUB/SUB round per cooldown.
+func (s *Shard) takeKISVIReRegisterAxes(now time.Time) (due []string, nextWait time.Duration, waiting bool) {
+	e := s.kis.entry
+	if e == nil {
+		return nil, 0, false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.reRegisterAxes) == 0 {
+		return nil, 0, false
+	}
+	cooldown := e.reRegisterCooldown
+	if cooldown <= 0 {
+		cooldown = kisVIReRegisterCooldown
+	}
+	axes := make([]string, 0, len(e.reRegisterAxes))
+	for axis := range e.reRegisterAxes {
+		axes = append(axes, axis)
+	}
+	sort.Strings(axes)
+	for _, axis := range axes {
+		if last, ok := e.lastReRegister[axis]; ok {
+			if remaining := cooldown - now.Sub(last); remaining > 0 {
+				if !waiting || remaining < nextWait {
+					nextWait, waiting = remaining, true
+				}
+				continue
+			}
+		}
+		delete(e.reRegisterAxes, axis)
+		e.lastReRegister[axis] = now
+		due = append(due, axis)
+	}
+	return due, nextWait, waiting
 }
 
 func (s *Shard) prepareKISSafetyRegistration(sub Sub) {
@@ -469,7 +523,18 @@ func (s *Shard) handleKISEntryFrame(ctx context.Context, tr string, body map[str
 					}
 				}
 			}
+			// Retire the in-flight axis registrations so a late ACK for them
+			// cannot restore the axis. Keep e.pending: the late reply consumes
+			// its FIFO slot and is dropped as a revision mismatch.
+			for sub := range e.registrations {
+				subAxis, subVI, ok := kisSafetyTR(sub.TrCd)
+				if ok && subVI && subAxis == axis {
+					delete(e.registrations, sub)
+				}
+			}
+			e.reRegisterAxes[axis] = true
 			e.mu.Unlock()
+			s.wakeRegistrations()
 			return nil
 		}
 		code = normalized

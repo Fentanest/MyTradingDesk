@@ -774,8 +774,11 @@ func TestIssue105KISVIUnidentifiedRecordsFailClosedPerAxis(t *testing.T) {
 		t.Fatalf("active VI rows = %d, want 3", got)
 	}
 	// The following normal 035420 frame must not clear the unidentified reason.
-	if got := status().VI["krx"]; got.State != "unconfirmed" || got.Reason != "unidentified_vi_record" || got.RegistrationAckAt != 0 {
-		t.Fatalf("krx VI = %+v, want unconfirmed/unidentified_vi_record without an ACK", got)
+	// Same-socket re-registration may already have moved the axis to
+	// waiting_for_registration_ack; either way it stays fail-closed until a new ACK.
+	if got := status().VI["krx"]; got.State != "unconfirmed" || got.RegistrationAckAt != 0 ||
+		(got.Reason != "unidentified_vi_record" && got.Reason != "waiting_for_registration_ack") {
+		t.Fatalf("krx VI = %+v, want unconfirmed without an ACK", got)
 	}
 	if got := status().VI["nxt:005930"]; got.State != "confirmed" || got.Reason == "unidentified_vi_record" {
 		t.Fatalf("krx failure leaked into nxt:005930: %+v", got)
@@ -794,4 +797,339 @@ func TestIssue105KISVIUnidentifiedRecordsFailClosedPerAxis(t *testing.T) {
 	sendKISVI(t, peer, "0|H0UNVIC0|001|"+record("", "090950", true))
 	waitReason("unified:005930", "unidentified_vi_record")
 	alive("unified unidentified record")
+}
+
+// readKISRegistration reads one registration request a local KIS peer received.
+func readKISRegistration(t *testing.T, peer *websocket.Conn) (tr, key, trType string) {
+	t.Helper()
+	if err := peer.SetReadDeadline(time.Now().Add(testWaitLimit(t))); err != nil {
+		t.Fatal(err)
+	}
+	var message struct {
+		Header map[string]string `json:"header"`
+		Body   struct {
+			Input map[string]string `json:"input"`
+		} `json:"body"`
+	}
+	if err := peer.ReadJSON(&message); err != nil {
+		t.Fatal(err)
+	}
+	return message.Body.Input["tr_id"], message.Body.Input["tr_key"], message.Header["tr_type"]
+}
+
+// ackKISRegistration answers a local registration like the KIS gateway does.
+func ackKISRegistration(t *testing.T, peer *websocket.Conn, tr, key, rt, msgCD string) {
+	t.Helper()
+	sendKISVI(t, peer, `{"header":{"tr_id":"`+tr+`","tr_key":"`+key+`"},"body":{"rt_cd":"`+rt+`","msg_cd":"`+msgCD+`","msg1":"SUBSCRIBE"}}`)
+}
+
+// TestIssue105KISSameSocketVIFailClosedAndRecover covers the 2026-12-07 follow-up:
+// an unidentified VI record must fail only its axis closed, keep the socket, and
+// re-register that axis' VI on the same socket so a fresh ACK restores watching.
+func TestIssue105KISSameSocketVIFailClosedAndRecover(t *testing.T) {
+	ctx := context.Background()
+	rdb := testRedis(t)
+	const date = "20261207"
+	key := marketdata.VIEventKey(date)
+	t.Cleanup(func() { rdb.Del(ctx, viActiveKey, key, "md:vi:raw") })
+
+	s := kisTestShard(nil, false)
+	s.bus = &RedisBus{rdb: rdb}
+	s.kis.entry = newKISEntryState(nil)
+	s.kis.entry.reRegisterCooldown = 20 * time.Millisecond
+	s.domesticSession = func() SessionState {
+		return SessionState{CalendarState: "KnownOpen", IsTradingDay: true, MarketTradingDate: date}
+	}
+	s.regInterval = 500 * time.Millisecond
+	s.resetKISEntry(date)
+
+	feed := &Feed{}
+	shards := []*Shard{s}
+	feed.shards.Store(&shards)
+	status := func() marketdata.EntrySafety {
+		return marketdata.ParseEntrySafety(map[string]string{"entry_safety": feed.entrySafetyStatus(time.Now())})
+	}
+	krx := func() marketdata.EntryConfirmation { return status().VI["krx"] }
+	waitKRX := func(reason string) marketdata.EntryConfirmation {
+		t.Helper()
+		for until := time.Now().Add(testWaitLimit(t)); time.Now().Before(until); time.Sleep(time.Millisecond) {
+			if c := krx(); c.Reason == reason {
+				return c
+			}
+		}
+		t.Fatalf("krx VI did not reach %q: %+v", reason, krx())
+		return marketdata.EntryConfirmation{}
+	}
+	client, peer := observationPair(t)
+	done := make(chan error, 1)
+	go func() { defer close(done); done <- s.serveConn(ctx, client) }()
+	t.Cleanup(func() {
+		_ = peer.Close()
+		select {
+		case <-done:
+		case <-time.After(testWaitLimit(t)):
+			t.Error("local KIS connection did not stop")
+		}
+	})
+
+	for range len(s.registrations()) {
+		tr, k, _ := readKISRegistration(t, peer)
+		if tr == kisVITR {
+			ackKISRegistration(t, peer, tr, k, "0", "OPSP0000")
+		}
+	}
+	rev1 := waitKRX(marketdata.KRXVIWaitingForSnapshot).RegistrationRevision
+	gen1 := status().SocketGeneration
+	record := func(code string) string {
+		return "0|H0STVIC0|001|" + strings.Join([]string{date, code, "fixture", "4", "Y", "000000", "090001", "1",
+			"0", "0", "0.00", "0", "0.00", "1", "N"}, "^")
+	}
+
+	// The unidentified record fails KRX closed at once and re-registers on the
+	// same socket: UNSUB first, then a new SUB with a fresh revision.
+	sendKISVI(t, peer, record(""))
+	if tr, k, trType := readKISRegistration(t, peer); tr != kisVITR || k != date || trType != "2" {
+		t.Fatalf("expected KRX VI UNSUB, got tr=%s key=%s type=%s", tr, k, trType)
+	}
+	// The real KIS UNSUBSCRIBE reply (msg_cd OPSP0003) must be routed as a
+	// release: it neither consumes the pending revision nor changes VI state.
+	sendKISVI(t, peer, `{"header":{"tr_id":"`+kisVITR+`","tr_key":"`+date+`"},"body":{"rt_cd":"0","msg_cd":"OPSP0003","msg1":"UNSUBSCRIBE SUCCESS"}}`)
+	if c := krx(); c.State != "unconfirmed" || c.Reason != kisVIUnidentifiedReason || c.RegistrationAckAt != 0 || c.RegistrationRevision != rev1 {
+		t.Fatalf("krx VI across the UNSUB gap = %+v", c)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("unidentified record retired the socket: %v", err)
+	default:
+	}
+	if tr, k, trType := readKISRegistration(t, peer); tr != kisVITR || k != date || trType != "1" {
+		t.Fatalf("expected KRX VI SUB, got tr=%s key=%s type=%s", tr, k, trType)
+	}
+	if c := krx(); c.State != "unconfirmed" || c.Reason != "waiting_for_registration_ack" || c.RegistrationAckAt != 0 || c.RegistrationRevision <= rev1 {
+		t.Fatalf("krx VI after re-registration SUB = %+v", c)
+	}
+	s.kis.entry.mu.Lock()
+	pending := len(s.kis.entry.pending[Sub{kisVITR, date}])
+	s.kis.entry.mu.Unlock()
+	if pending != 1 {
+		t.Fatalf("UNSUB reply polluted the pending queue: %d entries, want only the new revision", pending)
+	}
+
+	// The new ACK restores candidate verification on the same socket.
+	ackKISRegistration(t, peer, kisVITR, date, "0", "OPSP0000")
+	recovered := waitKRX(marketdata.KRXVIWaitingForSnapshot)
+	if recovered.RegistrationRevision <= rev1 || recovered.RegistrationAckAt == 0 || status().SocketGeneration != gen1 {
+		t.Fatalf("same-socket re-registration ACK = %+v gen=%d want >%d same gen %d", recovered, status().SocketGeneration, rev1, gen1)
+	}
+
+	// A refused re-registration keeps the axis fail-closed with the broker code.
+	sendKISVI(t, peer, record(""))
+	if tr, _, trType := readKISRegistration(t, peer); tr != kisVITR || trType != "2" {
+		t.Fatalf("expected second KRX VI UNSUB, got %s/%s", tr, trType)
+	}
+	if tr, _, trType := readKISRegistration(t, peer); tr != kisVITR || trType != "1" {
+		t.Fatalf("expected second KRX VI SUB, got %s/%s", tr, trType)
+	}
+	ackKISRegistration(t, peer, kisVITR, date, "1", "OPSP0008")
+	refused := waitKRX("registration_refused:OPSP0008")
+	if refused.State != "unconfirmed" || refused.Measured {
+		t.Fatalf("refused re-registration did not stay fail-closed: %+v", refused)
+	}
+}
+
+// TestIssue105KISLateRegistrationACKCannotRecover covers the race where a second
+// unidentified record lands after the re-registration SUB but before its ACK.
+// The old ACK must not restore the axis; only the next round's ACK may.
+func TestIssue105KISLateRegistrationACKCannotRecover(t *testing.T) {
+	ctx := context.Background()
+	rdb := testRedis(t)
+	const date = "20261207"
+	key := marketdata.VIEventKey(date)
+	t.Cleanup(func() { rdb.Del(ctx, viActiveKey, key, "md:vi:raw") })
+
+	s := kisTestShard(nil, false)
+	s.bus = &RedisBus{rdb: rdb}
+	s.kis.entry = newKISEntryState(nil)
+	s.kis.entry.reRegisterCooldown = 500 * time.Millisecond
+	s.domesticSession = func() SessionState {
+		return SessionState{CalendarState: "KnownOpen", IsTradingDay: true, MarketTradingDate: date}
+	}
+	s.regInterval = 25 * time.Millisecond
+	s.resetKISEntry(date)
+
+	feed := &Feed{}
+	shards := []*Shard{s}
+	feed.shards.Store(&shards)
+	krx := func() marketdata.EntryConfirmation {
+		return marketdata.ParseEntrySafety(map[string]string{"entry_safety": feed.entrySafetyStatus(time.Now())}).VI["krx"]
+	}
+	waitKRX := func(reason string) marketdata.EntryConfirmation {
+		t.Helper()
+		for until := time.Now().Add(testWaitLimit(t)); time.Now().Before(until); time.Sleep(time.Millisecond) {
+			if c := krx(); c.Reason == reason {
+				return c
+			}
+		}
+		t.Fatalf("krx VI did not reach %q: %+v", reason, krx())
+		return marketdata.EntryConfirmation{}
+	}
+
+	client, peer := observationPair(t)
+	done := make(chan error, 1)
+	go func() { defer close(done); done <- s.serveConn(ctx, client) }()
+	t.Cleanup(func() {
+		_ = peer.Close()
+		select {
+		case <-done:
+		case <-time.After(testWaitLimit(t)):
+			t.Error("local KIS connection did not stop")
+		}
+	})
+	for range len(s.registrations()) {
+		tr, k, _ := readKISRegistration(t, peer)
+		if tr == kisVITR {
+			ackKISRegistration(t, peer, tr, k, "0", "OPSP0000")
+		}
+	}
+	rev1 := waitKRX(marketdata.KRXVIWaitingForSnapshot).RegistrationRevision
+	record := func(code string) string {
+		return "0|H0STVIC0|001|" + strings.Join([]string{date, code, "fixture", "4", "Y", "000000", "090001", "1",
+			"0", "0", "0.00", "0", "0.00", "1", "N"}, "^")
+	}
+
+	// First re-registration reaches the wire but its ACK is held back.
+	sendKISVI(t, peer, record(""))
+	if tr, _, trType := readKISRegistration(t, peer); tr != kisVITR || trType != "2" {
+		t.Fatalf("expected first KRX VI UNSUB, got %s/%s", tr, trType)
+	}
+	if tr, _, trType := readKISRegistration(t, peer); tr != kisVITR || trType != "1" {
+		t.Fatalf("expected first KRX VI SUB, got %s/%s", tr, trType)
+	}
+
+	// A second unidentified record arrives before that ACK. The late ACK for the
+	// first re-registration must be dropped as a revision mismatch. Send the ACK
+	// first and only then a normal record, so the reader has processed the ACK
+	// before the LastReceivedAt sync becomes observable (FIFO on one socket).
+	sendKISVI(t, peer, record(""))
+	ackKISRegistration(t, peer, kisVITR, date, "0", "OPSP0000")
+	sendKISVI(t, peer, record("000660"))
+	for until := time.Now().Add(testWaitLimit(t)); time.Now().Before(until); time.Sleep(time.Millisecond) {
+		if krx().LastReceivedAt > 0 {
+			break
+		}
+	}
+	if krx().LastReceivedAt == 0 {
+		t.Fatalf("normal record never synced the reader after the late ACK: %+v", krx())
+	}
+	if c := krx(); c.State != "unconfirmed" || c.Reason != kisVIUnidentifiedReason || c.RegistrationAckAt != 0 {
+		t.Fatalf("late ACK restored the axis: %+v", c)
+	}
+
+	// After the cooldown the same socket re-registers again; only that ACK recovers.
+	if tr, _, trType := readKISRegistration(t, peer); tr != kisVITR || trType != "2" {
+		t.Fatalf("expected second KRX VI UNSUB, got %s/%s", tr, trType)
+	}
+	if tr, _, trType := readKISRegistration(t, peer); tr != kisVITR || trType != "1" {
+		t.Fatalf("expected second KRX VI SUB, got %s/%s", tr, trType)
+	}
+	ackKISRegistration(t, peer, kisVITR, date, "0", "OPSP0000")
+	recovered := waitKRX(marketdata.KRXVIWaitingForSnapshot)
+	if recovered.RegistrationRevision <= rev1 || recovered.RegistrationAckAt == 0 {
+		t.Fatalf("second re-registration ACK = %+v want revision >%d", recovered, rev1)
+	}
+}
+
+// TestIssue105KISNXTVIReRegisterKeepsOtherAxesIsolated covers dynamic symbol VI:
+// a blank NXT record fails only nxt:<code> closed, re-registers H0NXVIC0 on the
+// same socket, and recovers nxt:<code> with a newer revision while KRX and
+// unified keep their own state.
+func TestIssue105KISNXTVIReRegisterKeepsOtherAxesIsolated(t *testing.T) {
+	ctx := context.Background()
+	rdb := testRedis(t)
+	const date, code = "20261207", "005930"
+	key := marketdata.VIEventKey(date)
+	t.Cleanup(func() { rdb.Del(ctx, viActiveKey, key, "md:vi:raw") })
+
+	s := kisTestShard(nil, false)
+	s.bus = &RedisBus{rdb: rdb}
+	s.kis.entry = newKISEntryState(nil)
+	s.domesticSession = func() SessionState {
+		return SessionState{CalendarState: "KnownOpen", IsTradingDay: true, MarketTradingDate: date}
+	}
+	s.regInterval = 500 * time.Millisecond
+	s.resetKISEntry(date)
+	symbol := Symbol{Shcode: code, Market: "kospi"}
+	s.setPlannedRegistrations(sessionPlan{
+		Symbols: []Symbol{symbol},
+		Rows: []plannedRegistration{
+			{Sub: Sub{"H0NXVIC0", code}, Symbol: symbol},
+			{Sub: Sub{"H0UNVIC0", code}, Symbol: symbol},
+		},
+	})
+
+	feed := &Feed{}
+	shards := []*Shard{s}
+	feed.shards.Store(&shards)
+	status := func() marketdata.EntrySafety {
+		return marketdata.ParseEntrySafety(map[string]string{"entry_safety": feed.entrySafetyStatus(time.Now())})
+	}
+	waitField := func(field, reason string) marketdata.EntryConfirmation {
+		t.Helper()
+		for until := time.Now().Add(testWaitLimit(t)); time.Now().Before(until); time.Sleep(time.Millisecond) {
+			if c := status().VI[field]; c.Reason == reason {
+				return c
+			}
+		}
+		t.Fatalf("%s did not reach %q: %+v", field, reason, status().VI[field])
+		return marketdata.EntryConfirmation{}
+	}
+	client, peer := observationPair(t)
+	done := make(chan error, 1)
+	go func() { defer close(done); done <- s.serveConn(ctx, client) }()
+	t.Cleanup(func() {
+		_ = peer.Close()
+		select {
+		case <-done:
+		case <-time.After(testWaitLimit(t)):
+			t.Error("local KIS connection did not stop")
+		}
+	})
+	for range len(s.registrations()) {
+		tr, k, _ := readKISRegistration(t, peer)
+		ackKISRegistration(t, peer, tr, k, "0", "OPSP0000")
+	}
+	revKRX := waitField("krx", marketdata.KRXVIWaitingForSnapshot)
+	revNXT := waitField("nxt:"+code, "registration_ack_on_live_socket")
+	revUnified := waitField("unified:"+code, "registration_ack_on_live_socket")
+	gen := status().SocketGeneration
+
+	record := func(code string) string {
+		return strings.Join([]string{date, code, "fixture", "4", "Y", "000000", "090001", "1",
+			"0", "0", "0.00", "0", "0.00", "1", "N"}, "^")
+	}
+	sendKISVI(t, peer, "0|H0NXVIC0|001|"+record(""))
+	if tr, k, trType := readKISRegistration(t, peer); tr != "H0NXVIC0" || k != code || trType != "2" {
+		t.Fatalf("expected NXT VI UNSUB, got tr=%s key=%s type=%s", tr, k, trType)
+	}
+	if c := status().VI["nxt:"+code]; c.State != "unconfirmed" || c.Reason != kisVIUnidentifiedReason || c.RegistrationAckAt != 0 || c.RegistrationRevision != revNXT.RegistrationRevision {
+		t.Fatalf("nxt:%s across the UNSUB gap = %+v", code, c)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("NXT unidentified record retired the socket: %v", err)
+	default:
+	}
+	if tr, k, trType := readKISRegistration(t, peer); tr != "H0NXVIC0" || k != code || trType != "1" {
+		t.Fatalf("expected NXT VI SUB, got tr=%s key=%s type=%s", tr, k, trType)
+	}
+	ackKISRegistration(t, peer, "H0NXVIC0", code, "0", "OPSP0000")
+	recovered := waitField("nxt:"+code, "registration_ack_on_live_socket")
+	if recovered.State != "confirmed" || recovered.RegistrationRevision <= revNXT.RegistrationRevision || recovered.LastConfirmedAt == 0 {
+		t.Fatalf("nxt:%s re-registration = %+v want revision >%d", code, recovered, revNXT.RegistrationRevision)
+	}
+	if got := status(); got.SocketGeneration != gen || got.VI["krx"].Reason != revKRX.Reason ||
+		got.VI["krx"].RegistrationRevision != revKRX.RegistrationRevision ||
+		got.VI["unified:"+code].State != "confirmed" || got.VI["unified:"+code].RegistrationRevision != revUnified.RegistrationRevision {
+		t.Fatalf("NXT re-registration leaked across axes: %+v", got.VI)
+	}
 }

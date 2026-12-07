@@ -693,6 +693,54 @@ func (s *Shard) releaseRegistrationSet(ctx context.Context, conn *websocket.Conn
 	return nil
 }
 
+// reRegisterKISVI releases and re-subscribes the VI registrations of axes whose
+// last VI record could not be routed. It keeps the same socket: the writer sends
+// UNSUB and the add loop sends SUB again, so prepareKISSafetyRegistration issues
+// a fresh registration revision and ACK. e.vi stays unconfirmed across the gap.
+func (s *Shard) reRegisterKISVI(ctx context.Context, conn *websocket.Conn, sent map[Sub]struct{}) (time.Duration, bool, error) {
+	if !s.isKIS() || s.kis.entry == nil {
+		return 0, false, nil
+	}
+	due, nextWait, waiting := s.takeKISVIReRegisterAxes(time.Now())
+	for _, axis := range due {
+		var subs []Sub
+		for sub := range sent {
+			subAxis, isVI, ok := kisSafetyTR(sub.TrCd)
+			if ok && isVI && subAxis == axis {
+				subs = append(subs, sub)
+			}
+		}
+		sort.Slice(subs, func(i, j int) bool {
+			if subs[i].TrCd != subs[j].TrCd {
+				return subs[i].TrCd < subs[j].TrCd
+			}
+			return subs[i].TrKey < subs[j].TrKey
+		})
+		for _, sub := range subs {
+			if err := s.waitRegistrationTurn(ctx); err != nil {
+				return 0, false, nil
+			}
+			raw, _ := json.Marshal(s.kisMessage(sub, "2"))
+			if err := s.writeText(conn, raw); err != nil {
+				return 0, false, err
+			}
+			e := s.kis.entry
+			e.mu.Lock()
+			// The add loop re-registers this sub and issues the new revision.
+			// Keep the VI state (unconfirmed) so the UNSUB/SUB gap stays closed.
+			delete(e.registrations, sub)
+			e.mu.Unlock()
+			delete(sent, sub)
+			select {
+			case <-ctx.Done():
+				return 0, false, nil
+			case <-time.After(s.regInterval):
+			}
+		}
+	}
+	return nextWait, waiting, nil
+}
+
 func (s *Shard) AddSymbols(symbols []Symbol) int {
 	if s == nil || len(symbols) == 0 {
 		return 0
@@ -1316,6 +1364,10 @@ func (s *Shard) registerWithAuthority(ctx context.Context, conn *websocket.Conn,
 		if s.afterRegistrationRelease != nil {
 			s.afterRegistrationRelease()
 		}
+		viRetryWait, viRetryWaiting, err := s.reRegisterKISVI(ctx, conn, sent)
+		if err != nil {
+			return &registrationWriteError{Kind: "authority_unavailable", Stage: "websocket_write", Err: err}
+		}
 		s.sweepNoticeDeadlines(ctx, s.noticeNow())
 		// LS account ACKs carry tr_cd null, so account registrations are
 		// serialized: one outstanding at a time, attributed by noticeAccountACK.
@@ -1403,6 +1455,9 @@ func (s *Shard) registerWithAuthority(ctx context.Context, conn *websocket.Conn,
 			if !retryPending || auctionWait < wait {
 				wait, retryPending = auctionWait, true
 			}
+		}
+		if viRetryWaiting && (!retryPending || viRetryWait < wait) {
+			wait, retryPending = viRetryWait, true
 		}
 		if retryPending {
 			retryWake = time.After(wait)
