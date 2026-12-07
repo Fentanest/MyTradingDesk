@@ -247,10 +247,11 @@ func marketAuctionIndication(d *Deps) fiber.Handler {
 		if requested := strings.TrimSpace(c.Query("market")); requested != "" {
 			venue = venueForMarket(requested)
 		}
+		now := lastKnownNow(d)
 		if auctionEnabled() {
-			noteDeskAuctionDemand(d, codes, venue, time.Now())
+			noteDeskAuctionDemand(d, codes, venue, now)
 		}
-		return c.JSON(fiber.Map{"schema_version": 1, "capabilities": auctionCapabilities(), "items": readAuctions(c.Context(), d, codes, venue, time.Now())})
+		return c.JSON(fiber.Map{"schema_version": 1, "capabilities": auctionCapabilities(), "items": readAuctions(c.Context(), d, codes, venue, now)})
 	}
 }
 

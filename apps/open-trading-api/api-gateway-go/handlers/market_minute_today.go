@@ -758,12 +758,19 @@ func marketTodayMinuteCandles(d *Deps, c *fiber.Ctx, session string) error {
 		return errJSON(c, 400, "today requires a valid KR short code")
 	}
 	now := lastKnownNow(d)
-	windows, status := cacheTodayWindows(d, session, now)
 	date := now.In(kstZone).Format("20060102")
 	r, fetchError := fetchChartCacheContext(minuteContext(c), d, code, venueForMarket(session), "3m", date, date, false, now)
+	// A split acquisition can finish after KST midnight; its continuation restores
+	// the original request's as_of. Today's date/window labels must follow the
+	// response's own as_of, not the review-time wall clock.
+	displayNow := now
+	if parsed, err := time.Parse(time.RFC3339Nano, r.AsOf); err == nil && !parsed.IsZero() {
+		displayNow = parsed
+	}
+	windows, status := cacheTodayWindows(d, session, displayNow)
 	payload := chartCachePayload(r, fetchError, venueForMarket(session), "3m", chartCacheMinutes(r))
-	payload["trading_date"] = now.In(kstZone).Format("2006-01-02")
-	for key, value := range cacheTodayDisplayWindows(windows, status, now, r, fetchError) {
+	payload["trading_date"] = displayNow.In(kstZone).Format("2006-01-02")
+	for key, value := range cacheTodayDisplayWindows(windows, status, displayNow, r, fetchError) {
 		payload[key] = value
 	}
 	if fetchError == "" && r.BackfillBars != nil {
