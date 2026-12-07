@@ -142,6 +142,8 @@ function decodeAuthorityShape(
   const rawNext = v.next_authority;
   if (rawNext !== undefined && rawNext !== null) {
     if (!allowNext) return null;
+    // A handoff is meaningful only on a decided parent section.
+    if (v.state !== "open" && v.state !== "closed") return null;
     const next = decodeAuthorityShape(rawNext, expected, false, false);
     if (!next) return null;
     if (next.state !== "open" && next.state !== "closed") return null;
@@ -211,8 +213,8 @@ export function sessionAuthorityRefreshDue(result: AuthorityResult, now: number,
  * stays fail-closed at `expiresMono` until a fresh server response arrives. */
 export function advanceDisplayAuthority(result: AuthorityResult, now: number, clockAnomaly: boolean): AuthorityResult {
   if (result.state !== "available") return result;
-  if (clockAnomaly) return { state: "unavailable", reason: "authority_expired" };
-  if (!Number.isFinite(now) || now < result.expiresMono) return result;
+  if (clockAnomaly || !Number.isFinite(now)) return { state: "unavailable", reason: "authority_expired" };
+  if (now < result.expiresMono) return result;
   // RTT-wide gap after the boundary: the server may still be just before the
   // boundary, so keep the old display (no premature switch, no "미확인" blink).
   if (result.handoff && now < result.handoff.startsMono) return result;

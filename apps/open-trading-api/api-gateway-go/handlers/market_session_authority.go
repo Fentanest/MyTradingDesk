@@ -119,6 +119,11 @@ func validSessionAuthorityWithHandoff(v map[string]json.RawMessage, market, exch
 	if !present || string(raw) == "null" {
 		return at, until, true
 	}
+	// A display handoff is meaningful only on a decided parent section.
+	var parentState string
+	if json.Unmarshal(v["state"], &parentState) != nil || (parentState != "open" && parentState != "closed") {
+		return 0, 0, false
+	}
 	var next map[string]json.RawMessage
 	if json.Unmarshal(raw, &next) != nil || next == nil {
 		return 0, 0, false

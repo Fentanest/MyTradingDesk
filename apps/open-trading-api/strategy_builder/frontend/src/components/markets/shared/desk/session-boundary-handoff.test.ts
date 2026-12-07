@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
+  advanceDisplayAuthority,
   decodeSessionAuthority,
   receiveSessionAuthority,
   SessionAuthorityLifetime,
@@ -60,6 +61,14 @@ test("decoder accepts only a one-level handoff at the cut boundary inside the ho
   for (const [name, bad] of rejects) {
     assert.equal(decodeSessionAuthority({ ...parent, next_authority: bad }, "NAS"), null, name);
   }
+  // A handoff is meaningless on an undecided parent and must be rejected.
+  const unknownParent = {
+    ...open, as_of: AS_OF, valid_until: BOUNDARY, state: "unknown",
+    reason: "calendar_unverified", active_session: null, trading_date: null,
+    session_start_ts: null, calendar_state: null, basis: null, slot_generation: null,
+    calendar_generation: null, authority_generation: null, next_authority: next,
+  };
+  assert.equal(decodeSessionAuthority(unknownParent, "NAS"), null, "parent-unknown");
 });
 
 test("boundary timeline keeps display seamless while orders stay fail-closed", async () => {
@@ -145,6 +154,8 @@ test("receive attaches a conservative handoff and freezes the next section", () 
   assert.equal(handoff.authority.server_remaining_ms, 0);
   assert.ok(Object.isFrozen(handoff));
   assert.ok(Object.isFrozen(handoff.authority));
+  // Direct calls with a non-finite clock fail closed without the lifetime path.
+  assert.deepEqual(advanceDisplayAuthority(received, NaN, false), { state: "unavailable", reason: "authority_expired" });
   // A handoff whose next lifetime is shorter than the crossed RTT outline is
   // not attached; the response is still valid on its own terms.
   const near = { ...parent, valid_until: AS_OF + 29, server_remaining_ms: 29_000 };

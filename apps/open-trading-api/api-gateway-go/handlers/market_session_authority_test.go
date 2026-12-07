@@ -272,6 +272,42 @@ func TestN15SessionAuthorityNextAuthorityHandoff(t *testing.T) {
 			}
 		})
 	}
+
+	// A well-formed handoff on an unknown/unavailable parent is rejected: only
+	// a decided (open|closed) parent section may hand off.
+	var unknownParent map[string]any
+	for _, c := range authorityFixtures(t, "us") {
+		if c.ID == "unknown" {
+			unknownParent = c.Response
+		}
+	}
+	if unknownParent == nil {
+		t.Fatal("missing unknown fixture")
+	}
+	parentUnknown := map[string]any{}
+	for k, x := range unknownParent {
+		parentUnknown[k] = x
+	}
+	parentUnknown["valid_until"] = asOf + 10
+	parentUnknown["next_authority"] = next
+	rawUnknown, _ := json.Marshal(parentUnknown)
+	if _, _, ok := validSessionAuthority(rawUnknown, "us", "NAS"); ok {
+		t.Fatalf("handoff on unknown parent accepted: %s", rawUnknown)
+	}
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(rawUnknown)
+	}))
+	defer core.Close()
+	app := fiber.New()
+	registerSessionAuthority(app.Group("/api/markets"), core.URL, core.Client(), func() time.Time { return time.Unix(asOf, 0) })
+	r, err := app.Test(httptest.NewRequest("GET", "/api/markets/session-authority?market=us&exchange=NAS", nil), testWaitLimitMS(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Body.Close()
+	if r.StatusCode != 503 {
+		t.Fatalf("unknown-parent handoff status=%d", r.StatusCode)
+	}
 }
 
 func TestSessionAuthorityServerRemainingIsBoundedByGatewayClock(t *testing.T) {
