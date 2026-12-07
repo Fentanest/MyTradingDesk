@@ -102,6 +102,50 @@ func TestN13U10NoFrameEndUnknownAndOverride(t *testing.T) {
 		t.Fatal("known override outside window", out)
 	}
 }
+
+// NXT/unified non-auction inputs must never expose a value. The decision uses
+// the provider frame (HOUR_CLS_CODE) and the session windows, never the venue name.
+func TestAuctionNXTAndUnifiedNonAuctionClearValues(t *testing.T) {
+	nxtWindows := map[string][]AuctionWindow{
+		"krx":     {{"opening_auction", auctionTestTime("08:30:00"), auctionTestTime("09:00:00")}},
+		"unified": {{"opening_auction", auctionTestTime("08:30:00"), auctionTestTime("09:00:00")}},
+		"nxt":     {},
+	}
+	// NXT pre-market with an empty call-auction window list.
+	snap, session, now := auctionGatewayFixture()
+	snap.Fields["venue"] = "nxt"
+	session["auction_windows"] = nxtWindows
+	if out := resolveAuction("005930", "nxt", true, snap, session, now); out.State != "ended" || out.Reason == nil ||
+		*out.Reason != "outside_auction" || out.ExpectedPrice != nil || out.ExpectedVolume != nil || out.Phase != nil {
+		t.Fatalf("nxt no-window leaked a value: %+v", out)
+	}
+	// NXT with no activation at all is invalidated, not a value.
+	snap, session, now = auctionGatewayFixture()
+	snap.Active = ""
+	snap.Fields["venue"] = "nxt"
+	session["auction_windows"] = nxtWindows
+	if out := resolveAuction("005930", "nxt", true, snap, session, now); out.State != "invalidated" || out.Reason == nil ||
+		*out.Reason != "no_activation" || out.ExpectedPrice != nil || out.ExpectedVolume != nil {
+		t.Fatalf("nxt inactive leaked a value: %+v", out)
+	}
+	// Unified frame whose own HOUR_CLS_CODE says "no expected execution".
+	snap, session, now = auctionGatewayFixture()
+	snap.Fields["venue"] = "unified"
+	snap.Fields["hour_cls_code"] = "0"
+	if out := resolveAuction("005930", "unified", true, snap, session, now); out.State != "ended" || out.Reason == nil ||
+		*out.Reason != "outside_auction" || out.ExpectedPrice != nil || out.ExpectedVolume != nil {
+		t.Fatalf("unified regular leaked a value: %+v", out)
+	}
+	// Unified on the common path: a valid opening-auction frame is available.
+	snap, session, now = auctionGatewayFixture()
+	snap.Fields["venue"] = "unified"
+	snap.Fields["hour_cls_code"] = "B"
+	if out := resolveAuction("005930", "unified", true, snap, session, now); out.State != "available" ||
+		out.ExpectedPrice == nil || *out.ExpectedPrice != "72400" {
+		t.Fatalf("unified available=%+v", out)
+	}
+}
+
 func TestN13U10PollOffCapabilityAndNoDemand(t *testing.T) {
 	t.Setenv("FEED_AUCTION_INDICATION", "")
 	if auctionEnabled() || len(auctionCapabilities()) != 0 {
@@ -141,8 +185,17 @@ func TestN13U10PollOffCapabilityAndNoDemand(t *testing.T) {
 		t.Fatal("capability")
 	}
 	snap, session, now := auctionGatewayFixture()
-	if out := resolveAuction("005930", "nxt", true, snap, session, now); *out.Reason != "unverified_key_format" {
-		t.Fatal(out)
+	// NXT uses the same resolveAuction path as KRX/unified now. With no NXT
+	// call-auction window the shared precedence must not surface a value.
+	snap.Fields["venue"] = "nxt"
+	session["auction_windows"] = map[string][]AuctionWindow{
+		"krx":     {{"opening_auction", auctionTestTime("08:30:00"), auctionTestTime("09:00:00")}},
+		"unified": {{"opening_auction", auctionTestTime("08:30:00"), auctionTestTime("09:00:00")}},
+		"nxt":     {},
+	}
+	nxtOut := resolveAuction("005930", "nxt", true, snap, session, now)
+	if nxtOut.Reason == nil || *nxtOut.Reason != "outside_auction" || nxtOut.State != "ended" || nxtOut.ExpectedPrice != nil || nxtOut.ExpectedVolume != nil {
+		t.Fatalf("nxt must go through the common path without a value: %+v", nxtOut)
 	}
 }
 func TestN13U10PollDemandRefreshAndSelectedAxis(t *testing.T) {

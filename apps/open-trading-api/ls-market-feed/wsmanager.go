@@ -669,8 +669,11 @@ func (s *Shard) releaseRegistrationSet(ctx context.Context, conn *websocket.Conn
 		if s.isKIS() {
 			s.retireKISSafetyRegistration(sub)
 		}
+		kisAuctionRelease := s.auction.enabled && isKISDomesticQuoteTR(sub.TrCd)
 		if auctionIndicationTRs[sub.TrCd] {
 			s.retireAuction(ctx, sub, "demand_released")
+		} else if kisAuctionRelease {
+			s.retireAuction(ctx, sub, "unsubscribed")
 		}
 		if s.bus != nil && s.bus.observations != nil {
 			s.bus.observations.EndSubscription(s.id, 0, sub, time.Now())
@@ -1902,6 +1905,13 @@ func (s *Shard) handleFrame(ctx context.Context, generation uint64, writers *wri
 		} else {
 			observe()
 			publishErr = s.bus.PublishOrderbook(ctx, snap)
+		}
+		if s.isKIS() && !trade {
+			// Publish expected execution only after the writer/release check, so
+			// a late frame for a released registration cannot revive its auction.
+			// Called independently of publishErr (OS-1: auction never blocks or
+			// is blocked by the orderbook write).
+			s.handleKISAuctionFrame(ctx, generation, trCd, header, body, now)
 		}
 		if publishErr != nil {
 			s.publishErrs.Add(1)

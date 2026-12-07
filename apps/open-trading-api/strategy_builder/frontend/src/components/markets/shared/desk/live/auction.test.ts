@@ -15,7 +15,18 @@ test("U10 opening and closing copy uses only server phase; zero volume is valid"
   assert.equal(auctionPresentation(sample({ phase: "closing_auction" }), "005930", "J").auctionNote, "종가 단일가 접수 중");
   assert.equal(auctionPresentation(sample({ phase: null }), "005930", "J").auctionNote, null);
   assert.equal(auctionPresentation(sample(), "005930", "UN").expectedPrice, null);
-  assert.equal(auctionPresentation(sample({ venue: "nxt" }), "005930", "NX").auctionNote, null);
+  // Common path: the client no longer special-cases NXT; the server decides.
+  assert.deepEqual(auctionPresentation(sample({ venue: "nxt" }), "005930", "NX"), { expectedPrice: 72400, expectedVolume: 0, auctionNote: "시가 단일가 접수 중" });
+});
+test("U10 NXT pre and unified non-auction never display an expected execution", () => {
+  for (const { market, venue } of [{ market: "NX", venue: "nxt" as const }, { market: "UN", venue: "unified" as const }]) {
+    for (const state of ["invalidated", "ended"] as const) {
+      const out = auctionPresentation(sample({ venue, state }), "005930", market);
+      assert.equal(out.expectedPrice, null, `${venue}/${state} price`);
+      assert.equal(out.expectedVolume, null, `${venue}/${state} volume`);
+      assert.equal(out.auctionNote, null, `${venue}/${state} note`);
+    }
+  }
 });
 test("U10 every nonavailable state clears displayed values (em dash input)", () => {
   for (const state of ["pending", "unavailable", "unconfirmed", "stale", "ended", "invalidated"] as const) {
