@@ -297,7 +297,8 @@ func pad2(n int) string {
 // ET 20:30 에 다음 날로 넘어간다(seqid=71). 두 축을 한 표에 섞으면 "세션은
 // 열렸지만 주문은 못 받는" 구간을 표현할 수 없다.
 //
-// 표의 정본은 contracts/us-session-contract.json 의 `broker_order_windows` 이고,
+// 표의 정본은 contracts/us-broker-order-window-contract.json 의
+// `broker_order_windows` 이고,
 // 미등록 브로커는 fail-closed(open=false) 다.
 
 // OrderDateRolloverMode 는 원장 주문일자(ord_dt) 롤오버 규칙이다.

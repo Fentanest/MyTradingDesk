@@ -319,7 +319,7 @@
     "authority": {
       "active_session": "regular",
       "as_of": 1796137200,
-      "authority_generation": "9ab87bd8761b16d7d92c8777611d455317e6bebfe6973da7bdbb16bf8b085d25",
+      "authority_generation": "28fa75a7443928bd880531bc981b3c463f38ef9c8a104e5b0681539c483f7f2f",
       "basis": null,
       "calendar_generation": null,
       "calendar_state": null,
@@ -328,7 +328,7 @@
       "reason": "active_session",
       "schema_version": 1,
       "session_start_ts": 1796135400,
-      "slot_generation": "d997fbcecca046fa950eddfe6f176b090a3ecc95f4fbe0a439a79661dd238e09",
+      "slot_generation": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c",
       "state": "open",
       "trading_date": "2026-12-01",
       "valid_until": 1796137230
@@ -345,7 +345,7 @@
       "calendar": "",
       "evidence": null,
       "policy": null,
-      "slot": "d997fbcecca046fa950eddfe6f176b090a3ecc95f4fbe0a439a79661dd238e09",
+      "slot": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c",
       "source": null
     },
     "observed_rows": [
@@ -657,7 +657,7 @@
         "end_ts": 1796135400,
         "session": "premarket",
         "session_start_ts": 1796115600,
-        "slot_generation": "d997fbcecca046fa950eddfe6f176b090a3ecc95f4fbe0a439a79661dd238e09",
+        "slot_generation": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c",
         "trading_date": "2026-12-01"
       },
       {
@@ -665,7 +665,7 @@
         "end_ts": 1796158800,
         "session": "regular",
         "session_start_ts": 1796135400,
-        "slot_generation": "d997fbcecca046fa950eddfe6f176b090a3ecc95f4fbe0a439a79661dd238e09",
+        "slot_generation": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c",
         "trading_date": "2026-12-01"
       },
       {
@@ -673,7 +673,7 @@
         "end_ts": 1796173200,
         "session": "after",
         "session_start_ts": 1796158800,
-        "slot_generation": "d997fbcecca046fa950eddfe6f176b090a3ecc95f4fbe0a439a79661dd238e09",
+        "slot_generation": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c",
         "trading_date": "2026-12-01"
       }
     ]

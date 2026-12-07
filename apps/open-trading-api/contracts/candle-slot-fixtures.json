@@ -2,7 +2,7 @@
   "version": 1,
   "owner": "N2 section 11",
   "baseline_head": "f87e673703dc7f5ef5a69697e4dcc95e35c64092",
-  "candle_slot_contract_sha256": "d997fbcecca046fa950eddfe6f176b090a3ecc95f4fbe0a439a79661dd238e09",
+  "candle_slot_contract_sha256": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c",
   "status": "implemented_read_only_expectation_contract",
   "probes": [
     {

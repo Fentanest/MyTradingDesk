@@ -235,6 +235,12 @@ fn resolve_inner(
                 if window.start_utc < broker_start {
                     window.start_utc = broker_start;
                 }
+                // 클리핑 후 빈 창(특별일 daytime_previous=[20:00,20:20) 등)은 버린다 —
+                // Go order_execution_window.go 와 같은 규약. 이 후보 때문에 다른
+                // 정상 창(정규장 등)까지 invalid window 로 실패하면 안 된다.
+                if window.start_utc >= window.end_utc {
+                    return Ok(());
+                }
             }
             anyhow::ensure!(
                 window.start_utc > 0 && window.end_utc > window.start_utc,
@@ -503,6 +509,74 @@ mod tests {
         let after = serde_json::json!({"OVRS_EXCG_CD":"NASD","session":"after"});
         let w = for_gateway(root, "us", "kiwoom", &after, at("2026-10-05T19:59:59-04:00")).unwrap();
         assert_eq!(w.end_utc, at("2026-10-05T20:00:00-04:00").timestamp());
+    }
+
+    /// 특별일 daytime_previous=[20:00,20:20) 는 키움 클리핑 후 빈 창이다.
+    /// 그 후보 때문에 정상 정규장 요청까지 "invalid window" 로 죽으면 안 된다.
+    #[test]
+    fn gateway_us_kiwoom_clipped_empty_window_does_not_poison_regular() {
+        use crate::calendar_contract::{boundary_proof_id, BoundaryOverrides};
+        let test_temp = crate::test_temp::TestTempDir::new("wts-us-kiwoom-empty");
+        let root = test_temp.path().to_path_buf();
+        std::fs::create_dir_all(root.join("shared")).unwrap();
+        let raw = std::fs::read(
+            crate::calendar_contract::contract_dir()
+                .join("fixtures/wts-calendar/parity.json"),
+        )
+        .unwrap();
+        let mut doc: Value = serde_json::from_slice(&raw).unwrap();
+        let entries = doc["entries"].as_array_mut().unwrap();
+        let target = entries
+            .iter()
+            .position(|row| row["entry"]["market"] == "us" && row["entry"]["date"] == "20261006")
+            .expect("20261006 US entry");
+        let mut special = entries
+            .iter()
+            .find(|row| row["entry"]["market"] == "us" && row["entry"]["date"] == "20261127")
+            .expect("override fixture entry")
+            .clone();
+        special["entry"]["date"] = serde_json::json!("20261006");
+        let sources: Vec<(String, String)> = {
+            let proof = &special["entry"]["proof"];
+            proof["source_refs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(proof["source_row_hashes"].as_array().unwrap())
+                .map(|(r, h)| (r.as_str().unwrap().to_string(), h.as_str().unwrap().to_string()))
+                .collect()
+        };
+        let mut overrides: BoundaryOverrides = serde_json::from_value(serde_json::json!({
+            "timezone": "America/New_York",
+            "windows": [
+                {"window_code": "regular", "start": "09:30:00", "end": "16:00:00"},
+                {"window_code": "daytime_previous", "start": "20:00:00", "end": "20:20:00"}
+            ],
+            "candle_slot_contract_sha256": crate::calendar_contract::Contract::load().unwrap().sha256,
+            "boundary_proof_id": "0".repeat(64)
+        }))
+        .unwrap();
+        overrides.boundary_proof_id =
+            boundary_proof_id("us", "regular", "20261006", &overrides, &sources);
+        special["entry"]["boundary_overrides"] = serde_json::to_value(&overrides).unwrap();
+        entries[target] = special;
+        std::fs::write(
+            root.join("shared/wts-calendar.json"),
+            serde_json::to_vec(&doc).unwrap(),
+        )
+        .unwrap();
+        let root = root.to_str().unwrap();
+        let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+        let daytime = serde_json::json!({"OVRS_EXCG_CD":"NASD","session":"daytime"});
+        assert!(
+            for_gateway(root, "us", "kiwoom", &daytime, at("2026-10-05T20:15:00-04:00")).is_err(),
+            "clipped empty daytime window must be rejected"
+        );
+        let regular = serde_json::json!({"OVRS_EXCG_CD":"NASD"});
+        let w = for_gateway(root, "us", "kiwoom", &regular, at("2026-10-06T10:00:00-04:00"))
+            .expect("regular must survive the empty daytime candidate");
+        assert_eq!(w.start_utc, at("2026-10-06T09:30:00-04:00").timestamp());
+        assert_eq!(w.end_utc, at("2026-10-06T16:00:00-04:00").timestamp());
     }
 }
 

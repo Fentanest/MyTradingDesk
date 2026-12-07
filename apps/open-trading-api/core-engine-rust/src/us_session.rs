@@ -509,7 +509,7 @@ pub fn shift_yyyymmdd(date: &str, days: i64) -> String {
 // 2026-12-07 시행 미국주식 23시간 30분 거래에서도 ET 20:00~20:30 정산 공백이
 // 있고(공지 seqid=70), 원장 `ord_dt`/`bus_dt` 는 ET 20:30 에 다음 날로 넘어간다
 // (seqid=71). 표의 정본은 계약본 `broker_order_windows` 이며, 미등록 브로커는
-// fail-closed 다.
+// fail-closed 다. 정본 파일은 us-broker-order-window-contract.json 이다.
 // ---------------------------------------------------------------------------
 
 /// 원장 주문일자(ord_dt) 롤오버 규칙.
@@ -796,6 +796,10 @@ mod tests {
         env!("CARGO_MANIFEST_DIR"),
         "/../contracts/us-session-contract.json"
     );
+    const BROKER_CONTRACT_PATH: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../contracts/us-broker-order-window-contract.json"
+    );
 
     #[derive(Deserialize)]
     struct ContractWindow {
@@ -820,6 +824,13 @@ mod tests {
         timezone: String,
         windows: Vec<ContractWindow>,
         cases: Vec<ContractCase>,
+    }
+
+    #[derive(Deserialize)]
+    struct BrokerContract {
+        version: i32,
+        timezone: String,
+        extends: String,
         broker_order_windows: std::collections::BTreeMap<String, ContractBrokerPolicy>,
         broker_order_cases: Vec<ContractBrokerCase>,
     }
@@ -860,6 +871,15 @@ mod tests {
             panic!("계약본을 읽지 못했다({CONTRACT_PATH}): {e} — 구현이 조용히 갈라진다")
         });
         serde_json::from_str(&raw).expect("계약본 JSON 파싱 실패")
+    }
+
+    fn load_broker_contract() -> BrokerContract {
+        let raw = std::fs::read_to_string(BROKER_CONTRACT_PATH).unwrap_or_else(|e| {
+            panic!(
+                "브로커 주문창 계약본을 읽지 못했다({BROKER_CONTRACT_PATH}): {e} — 구현이 조용히 갈라진다"
+            )
+        });
+        serde_json::from_str(&raw).expect("브로커 주문창 계약본 JSON 파싱 실패")
     }
 
     /// 시간표가 계약본과 같은가. 상수 하나만 옮겨도 여기서 잡힌다.
@@ -930,7 +950,10 @@ mod tests {
     /// 브로커 주문창 표가 계약본과 **전 필드** 1:1 인가.
     #[test]
     fn broker_order_windows_match_the_shared_contract() {
-        let c = load_contract();
+        let c = load_broker_contract();
+        assert_eq!(c.version, 1);
+        assert_eq!(c.timezone, ZONE_NAME);
+        assert_eq!(c.extends, "us-session-contract.json");
         assert_eq!(BROKER_ORDER_WINDOWS.len(), c.broker_order_windows.len());
         for (provider, want) in &c.broker_order_windows {
             let got = broker_order_policy(provider)
@@ -961,7 +984,7 @@ mod tests {
     /// 계약본의 브로커 주문 경계 케이스를 고정 시각으로 전수 검증한다.
     #[test]
     fn broker_order_cases_match_the_shared_contract() {
-        let c = load_contract();
+        let c = load_broker_contract();
         assert!(!c.broker_order_cases.is_empty());
         for case in c.broker_order_cases {
             let dt = chrono::DateTime::parse_from_rfc3339(&case.instant)

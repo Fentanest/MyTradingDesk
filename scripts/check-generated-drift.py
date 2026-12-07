@@ -52,6 +52,7 @@ EXPECTED_GENERATED_PATHS = (
     "apps/open-trading-api/ls-market-feed/generated/domestic-session-contract.json",
     "apps/open-trading-api/strategy_builder/frontend/src/generated/domestic-session-contract.json",
     "apps/open-trading-api/strategy_builder/frontend/src/generated/kis-us-reservation-contract.json",
+    "apps/open-trading-api/strategy_builder/frontend/src/generated/us-broker-order-window-contract.json",
     "apps/open-trading-api/contracts/generated/intraday-evidence-policy-v1.json",
     "apps/open-trading-api/core-engine-rust/src/generated_intraday_bundle.rs",
     "apps/open-trading-api/api-gateway-go/intraday/generated_bundle.go",
@@ -322,14 +323,23 @@ def validate_contracts() -> None:
             require_string(case.get(key), f"us.cases[{index}].{key}")
         require_boolean(case.get("open"), f"us.cases[{index}].open")
 
-    # 브로커 주문창은 시장 세션과 **다른 축**이다. windows/evaluation_sessions/cases
-    # 는 시장 사실이고, 여기는 브로커 접수 창·원장 주문일자 롤오버다.
+    # 브로커 주문창은 시장 세션과 **다른 축**이라 별도 형제 계약 파일이 정본이다.
+    # (kis-us-reservation-contract.json 과 같은 패턴.)
+    broker = load_contract("us-broker-order-window-contract.json")
+    require_integer(broker.get("version"), "broker.version")
+    require(broker["version"] == 1, "broker.version: 1이어야 합니다")
+    require_string(broker.get("timezone"), "broker.timezone")
+    require(broker["timezone"] == "America/New_York", "broker.timezone: America/New_York")
+    require(
+        broker.get("extends") == "us-session-contract.json",
+        "broker.extends: us-session-contract.json",
+    )
     broker_windows = require_object(
-        us.get("broker_order_windows"), "us.broker_order_windows"
+        broker.get("broker_order_windows"), "broker.broker_order_windows"
     )
     require(
         set(broker_windows) == {"kiwoom", "kis", "toss", "ls"},
-        "us.broker_order_windows: kiwoom/kis/toss/ls 네 브로커여야 합니다",
+        "broker.broker_order_windows: kiwoom/kis/toss/ls 네 브로커여야 합니다",
     )
     policy_keys = {
         "source",
@@ -352,7 +362,7 @@ def validate_contracts() -> None:
         "after_end_kst_min",
     )
     for provider, value in broker_windows.items():
-        where = f"us.broker_order_windows.{provider}"
+        where = f"broker.broker_order_windows.{provider}"
         policy = require_object(value, where)
         require(set(policy) == policy_keys, f"{where}: 필드 집합이 계약과 다릅니다")
         require_string(policy.get("source"), f"{where}.source")
@@ -394,9 +404,9 @@ def validate_contracts() -> None:
                 f"{where}.order_date_rollover.rollover_et_min: et_date 면 null",
             )
     for index, value in enumerate(
-        require_list(us.get("broker_order_cases"), "us.broker_order_cases")
+        require_list(broker.get("broker_order_cases"), "broker.broker_order_cases")
     ):
-        where = f"us.broker_order_cases[{index}]"
+        where = f"broker.broker_order_cases[{index}]"
         case = require_object(value, where)
         for key in ("why", "provider", "instant", "phase", "order_date"):
             require_string(case.get(key), f"{where}.{key}")
@@ -497,6 +507,7 @@ def collect_actual_outputs() -> set[str]:
         OPEN_API_ROOT / "ls-market-feed/generated/domestic-session-contract.json",
         OPEN_API_ROOT / "strategy_builder/frontend/src/generated/domestic-session-contract.json",
         OPEN_API_ROOT / "strategy_builder/frontend/src/generated/kis-us-reservation-contract.json",
+        OPEN_API_ROOT / "strategy_builder/frontend/src/generated/us-broker-order-window-contract.json",
         OPEN_API_ROOT / "tr_registry.json",
         OPEN_API_ROOT / "api-gateway-go/handlers/generated_kis_us_order_tr.json",
         OPEN_API_ROOT / "core-engine-rust/src/generated_kis_us_order_tr.json",

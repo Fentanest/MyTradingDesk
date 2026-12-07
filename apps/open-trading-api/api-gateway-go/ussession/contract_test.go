@@ -12,6 +12,10 @@ import (
 // 읽으므로, 한쪽 시간표만 바뀌면 반대쪽 테스트가 깨진다 — 그게 이 파일의 목적이다.
 const contractRelPath = "../../contracts/us-session-contract.json"
 
+// 브로커 주문창은 시장 세션과 다른 축이라 별도 형제 계약 파일이 정본이다.
+// (계약 파일 패턴은 kis-us-reservation-contract.json 과 같다.)
+const brokerContractRelPath = "../../contracts/us-broker-order-window-contract.json"
+
 type contractWindow struct {
 	Code     string `json:"code"`
 	Label    string `json:"label"`
@@ -33,7 +37,12 @@ type contractFile struct {
 	Timezone string           `json:"timezone"`
 	Windows  []contractWindow `json:"windows"`
 	Cases    []contractCase   `json:"cases"`
+}
 
+type brokerContractFile struct {
+	Version            int                          `json:"version"`
+	Timezone           string                       `json:"timezone"`
+	Extends            string                       `json:"extends"`
 	BrokerOrderWindows map[string]BrokerOrderPolicy `json:"broker_order_windows"`
 	BrokerOrderCases   []contractBrokerCase         `json:"broker_order_cases"`
 }
@@ -60,6 +69,22 @@ func loadContract(t *testing.T) contractFile {
 	}
 	if len(f.Windows) == 0 || len(f.Cases) == 0 {
 		t.Fatal("계약본이 비어 있다")
+	}
+	return f
+}
+
+func loadBrokerContract(t *testing.T) brokerContractFile {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Clean(brokerContractRelPath))
+	if err != nil {
+		t.Fatalf("브로커 주문창 계약본을 읽지 못했다(%s): %v", brokerContractRelPath, err)
+	}
+	var f brokerContractFile
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatalf("브로커 주문창 계약본 JSON 파싱 실패: %v", err)
+	}
+	if len(f.BrokerOrderWindows) == 0 || len(f.BrokerOrderCases) == 0 {
+		t.Fatal("브로커 주문창 계약본이 비어 있다")
 	}
 	return f
 }
@@ -210,7 +235,10 @@ func equalIntPtr(a, b *int) bool {
 // 브로커 주문창 표가 계약본과 **전 필드** 1:1 인가. 시장 세션(windows/cases)과
 // 별도 축이므로, 계약본을 고치고 한 구현만 남겨 두면 여기서 잡힌다.
 func TestBrokerOrderWindowsMatchContract(t *testing.T) {
-	f := loadContract(t)
+	f := loadBrokerContract(t)
+	if f.Version != 1 || f.Timezone != ZoneName || f.Extends != "us-session-contract.json" {
+		t.Fatalf("브로커 계약 헤더 = v%d %q extends %q", f.Version, f.Timezone, f.Extends)
+	}
 	if len(f.BrokerOrderWindows) != 4 {
 		t.Fatalf("계약본 broker_order_windows = %d개, want 4", len(f.BrokerOrderWindows))
 	}
@@ -244,7 +272,7 @@ func TestBrokerOrderWindowsMatchContract(t *testing.T) {
 
 // 계약본의 브로커 주문 경계 케이스를 **고정 시각 주입**으로 전수 검증한다.
 func TestBrokerOrderCases(t *testing.T) {
-	f := loadContract(t)
+	f := loadBrokerContract(t)
 	if len(f.BrokerOrderCases) == 0 {
 		t.Fatal("계약본 broker_order_cases 가 비어 있다")
 	}

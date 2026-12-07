@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "contract_sha256": "d997fbcecca046fa950eddfe6f176b090a3ecc95f4fbe0a439a79661dd238e09",
+  "contract_sha256": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c",
   "generated_at": "2026-10-13T02:33:00Z",
   "entries": [
     {
@@ -13,7 +13,7 @@
         "state": "confirmed_open",
         "source": "wts:official-calendar+kis:CTCA0903R/opnd_yn",
         "proof": {
-          "proof_id": "2d4491709dd6fff0337143ad29551acaa45120f9a22559b97a5c67d22a97ae4c",
+          "proof_id": "cd557183f1e72384bae209004d15401d0872a666266da3c4d5ecee71079053ea",
           "kind": "wts-kis-ordinary-v1",
           "provider_record_refs": [],
           "raw_response_refs": [],
@@ -24,7 +24,7 @@
             "wts:official-and-provider-inputs"
           ],
           "source_row_hashes": [
-            "2d4491709dd6fff0337143ad29551acaa45120f9a22559b97a5c67d22a97ae4c"
+            "cd557183f1e72384bae209004d15401d0872a666266da3c4d5ecee71079053ea"
           ]
         }
       }
@@ -39,7 +39,7 @@
         "state": "confirmed_open",
         "source": "wts:official-calendar+kis:CTCA0903R/opnd_yn",
         "proof": {
-          "proof_id": "518075cf126535e8217f022867485d6ea71d79c4c7658deca34761c6aaab9c9d",
+          "proof_id": "97e7fd8ca7a29c43e77e16ce20da8c0178b8f1cc2ee1f331f63c75d52af8d661",
           "kind": "wts-kis-ordinary-v1",
           "provider_record_refs": [],
           "raw_response_refs": [],
@@ -50,7 +50,7 @@
             "wts:official-and-provider-inputs"
           ],
           "source_row_hashes": [
-            "518075cf126535e8217f022867485d6ea71d79c4c7658deca34761c6aaab9c9d"
+            "97e7fd8ca7a29c43e77e16ce20da8c0178b8f1cc2ee1f331f63c75d52af8d661"
           ]
         }
       }
@@ -65,7 +65,7 @@
         "state": "confirmed_open",
         "source": "wts:official-calendar+kis:CTCA0903R/opnd_yn",
         "proof": {
-          "proof_id": "e16a159cc3af1f6e4d58969d02e42382a055268c96381025e7d245aa93dd0ade",
+          "proof_id": "7075a4bdad72cf4b54d1454a8dd31e078c4a8520760db60ef67aa665fb5dbf6a",
           "kind": "wts-kis-ordinary-v1",
           "provider_record_refs": [],
           "raw_response_refs": [],
@@ -76,7 +76,7 @@
             "wts:official-and-provider-inputs"
           ],
           "source_row_hashes": [
-            "e16a159cc3af1f6e4d58969d02e42382a055268c96381025e7d245aa93dd0ade"
+            "7075a4bdad72cf4b54d1454a8dd31e078c4a8520760db60ef67aa665fb5dbf6a"
           ]
         }
       }
@@ -91,7 +91,7 @@
         "state": "confirmed_open",
         "source": "wts:official-calendar+kis:CTCA0903R/opnd_yn",
         "proof": {
-          "proof_id": "48779011c3014595217f43ed97103dc40648ef7ba0b60b59a735d2042c1a7daf",
+          "proof_id": "873a894167df3579f1fbf96443862db56c069cb486dcca70466092c2198d9f70",
           "kind": "wts-kis-ordinary-v1",
           "provider_record_refs": [],
           "raw_response_refs": [],
@@ -102,7 +102,7 @@
             "wts:official-and-provider-inputs"
           ],
           "source_row_hashes": [
-            "48779011c3014595217f43ed97103dc40648ef7ba0b60b59a735d2042c1a7daf"
+            "873a894167df3579f1fbf96443862db56c069cb486dcca70466092c2198d9f70"
           ]
         }
       }

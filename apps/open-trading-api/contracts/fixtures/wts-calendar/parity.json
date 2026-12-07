@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "contract_sha256": "d997fbcecca046fa950eddfe6f176b090a3ecc95f4fbe0a439a79661dd238e09",
+  "contract_sha256": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c",
   "generated_at": "2026-10-04T00:00:00Z",
   "entries": [
     {
@@ -46,8 +46,8 @@
               "end": "15:30:00"
             }
           ],
-          "candle_slot_contract_sha256": "d997fbcecca046fa950eddfe6f176b090a3ecc95f4fbe0a439a79661dd238e09",
-          "boundary_proof_id": "5910531b071c97b3c8a1f129131b947024a219b6a64ff3a6a8fa8db5580a7f21"
+          "candle_slot_contract_sha256": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c",
+          "boundary_proof_id": "eda9c050fd02f31da1687aa9d7e0f055c8317e803e91cf9cea3bb9ff67742974"
         }
       }
     },
@@ -89,8 +89,8 @@
               "end": "20:00:00"
             }
           ],
-          "candle_slot_contract_sha256": "d997fbcecca046fa950eddfe6f176b090a3ecc95f4fbe0a439a79661dd238e09",
-          "boundary_proof_id": "5844aa3da2b993e92faaa530e8e94ba7b12f8167e8a3dc9cd7ce08948558326e"
+          "candle_slot_contract_sha256": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c",
+          "boundary_proof_id": "52895b39b1a77f0889ee92c9368b47b5803d46f55d2dc6d5fb941dc3857d552c"
         }
       }
     },
@@ -527,8 +527,8 @@
               "end": "17:00:00"
             }
           ],
-          "candle_slot_contract_sha256": "d997fbcecca046fa950eddfe6f176b090a3ecc95f4fbe0a439a79661dd238e09",
-          "boundary_proof_id": "e2a0c2e886c109c214de6fb582e2ecf33a23e2047220090d756df5cc24d972ef"
+          "candle_slot_contract_sha256": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c",
+          "boundary_proof_id": "469e599d4859d743965196d3176636b79390df34e81f40ab9dad39a5445b97df"
         }
       }
     },
@@ -627,8 +627,8 @@
               "end": "17:00:00"
             }
           ],
-          "candle_slot_contract_sha256": "d997fbcecca046fa950eddfe6f176b090a3ecc95f4fbe0a439a79661dd238e09",
-          "boundary_proof_id": "2182c53c5c83b8b00e4409d49efab492b4dabed54d90e4fcf100be1d15453dc7"
+          "candle_slot_contract_sha256": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c",
+          "boundary_proof_id": "cd833a599b0fe5368dfdfda36e45ea3aadb565798c2288efe7dcab86b97d6f30"
         }
       }
     },
@@ -727,8 +727,8 @@
               "end": "17:00:00"
             }
           ],
-          "candle_slot_contract_sha256": "d997fbcecca046fa950eddfe6f176b090a3ecc95f4fbe0a439a79661dd238e09",
-          "boundary_proof_id": "a04afa4ec7c91955b258072303eceb2e882328f5446f128e294f1bc7eba113d8"
+          "candle_slot_contract_sha256": "64d3e1f27a4754bc3b5a0b3ec217e65a5364b4b10b7f794ebfcf1e17b9a5847c",
+          "boundary_proof_id": "5b95680419a72b610963bb80c8c59597cfbe7086b59474c5b8df5fc22d035c35"
         }
       }
     }

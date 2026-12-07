@@ -1,5 +1,5 @@
 import reservationContract from "../../../generated/kis-us-reservation-contract.json";
-import usSessionContract from "../../../generated/intraday-evidence/us-session-contract.json";
+import brokerOrderWindowContract from "../../../generated/us-broker-order-window-contract.json";
 
 /**
  * 미장(미국 주식) 세션 판정 — **프론트 단일 진실원**.
@@ -118,7 +118,7 @@ export type UsBrokerOrderPolicy = {
 export const US_BROKER_ORDER_WINDOWS: Readonly<
   Record<string, UsBrokerOrderPolicy>
 > = (
-  usSessionContract as unknown as {
+  brokerOrderWindowContract as unknown as {
     broker_order_windows: Record<string, UsBrokerOrderPolicy>;
   }
 ).broker_order_windows;

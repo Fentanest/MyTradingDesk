@@ -82,6 +82,12 @@ type Contract = {
   timezone: string;
   windows: ContractWindow[];
   cases: ContractCase[];
+};
+
+type BrokerContract = {
+  version: number;
+  timezone: string;
+  extends: string;
   broker_order_windows: Record<string, ContractBrokerPolicy>;
   broker_order_cases: ContractBrokerCase[];
 };
@@ -106,6 +112,13 @@ function locateContract() {
 }
 
 const contract = JSON.parse(locateContract().raw) as Contract;
+const brokerContractPath = join(
+  dirname(locateContract().path),
+  "us-broker-order-window-contract.json",
+);
+const brokerContract = JSON.parse(
+  readFileSync(brokerContractPath, "utf8"),
+) as BrokerContract;
 
 test("시간표가 계약본과 같다", () => {
   assert.equal(contract.timezone, "America/New_York");
@@ -346,15 +359,26 @@ test("KIS US reservation canonical policy is copied unchanged into isolated fron
 /* ── 브로커 주문창 (시장 세션과 다른 축) ─────────────────────────────── */
 
 test("브로커 주문창 표가 계약본과 전 필드 1:1 이다", () => {
-  assert.deepEqual(US_BROKER_ORDER_WINDOWS, contract.broker_order_windows);
+  assert.equal(brokerContract.version, 1);
+  assert.equal(brokerContract.timezone, "America/New_York");
+  assert.equal(brokerContract.extends, "us-session-contract.json");
+  assert.deepEqual(US_BROKER_ORDER_WINDOWS, brokerContract.broker_order_windows);
   assert.equal(Object.keys(US_BROKER_ORDER_WINDOWS).length, 4);
   assert.equal(usBrokerOrderPolicy("kiwoom")?.daytime_start_et_min, 1230);
   assert.equal(usBrokerOrderPolicy("unknown"), null);
 });
 
+test("브로커 주문창 생성 미러는 정본과 바이트 동일하다", () => {
+  const generated = new URL(
+    "../../../../generated/us-broker-order-window-contract.json",
+    import.meta.url,
+  );
+  assert.deepEqual(readFileSync(generated), readFileSync(brokerContractPath));
+});
+
 test("계약본의 브로커 주문 경계 케이스가 고정 시각 주입으로 맞는다", () => {
-  assert.ok(contract.broker_order_cases.length > 0);
-  for (const tc of contract.broker_order_cases) {
+  assert.ok(brokerContract.broker_order_cases.length > 0);
+  for (const tc of brokerContract.broker_order_cases) {
     const instant = new Date(tc.instant);
     assert.ok(!Number.isNaN(instant.getTime()), `instant 파싱 실패: ${tc.instant}`);
     const got = usBrokerOrderWindowAt(tc.provider, instant);

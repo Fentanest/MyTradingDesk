@@ -13,7 +13,7 @@
     },
     "us": {
       "file": "us-session-contract.json",
-      "sha256": "636835491aedd3b3cf7926215004757c5be1cce47070c37c92c84b4adbc25a8b"
+      "sha256": "04e22f0fe0eb4cbcc2242fed8d16b5facafe5f872d5c7c35f44b21d4473d4ddc"
     }
   },
   "candle_slot_windows": {

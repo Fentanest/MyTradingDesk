@@ -5,7 +5,7 @@ use anyhow::{bail, Result};
 use serde::Deserialize;
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
-pub(super) const SHA256: &str = "c12b27a856177053af07cedd8d76ac6330a9eb2be574a6b3c0212defb427a41b";
+pub(super) const SHA256: &str = "1114e5a1e590fc97493699e1fa995c6dbf44b44d6da4e520678fbe4bc16f3419";
 const FILE: &str = "wts-calendar-history-frozen-20261019.json";
 
 #[derive(Deserialize)]
