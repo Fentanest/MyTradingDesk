@@ -300,21 +300,10 @@ impl<'de> Deserialize<'de> for WatchBotViGuard {
         }
 
         let saved = Saved::deserialize(deserializer)?;
-        // Saved files always carry both keys with the same value, so a
-        // difference is an edit by a rolled-back previous version, which only
-        // writes the legacy key: follow it and tell the user via the marker.
-        if let (Some(new), Some(legacy)) = (saved.block_buy_on_vi, saved.block_buy_on_market_halt) {
-            if new != legacy {
-                // Keep a saved marker: the delta log writes only changed keys, so
-                // a later save leaves the stale new key and must re-read equal.
-                return Ok(Self {
-                    block_buy_on_vi: legacy,
-                    vi_block_migrated_from_market_halt: saved
-                        .vi_block_migrated_from_market_halt
-                        .unwrap_or(true),
-                });
-            }
-        }
+        // The canonical key always wins. Checkpoints written by the rollback
+        // release carry both keys, and a delta save may update only the
+        // canonical key, leaving a stale legacy value behind; following the
+        // legacy key here would undo that save on re-read.
         let migrated = saved.block_buy_on_vi.is_none()
             && saved.block_buy_on_market_halt == Some(true);
         Ok(Self {
@@ -2169,9 +2158,10 @@ mod tests {
             (json!({}), false, false),
             (json!({"block_buy_on_market_halt":false}), false, false),
             (json!({"block_buy_on_market_halt":true}), true, true),
-            // Saved keys differ: a rolled-back previous version edited the legacy key.
-            (json!({"block_buy_on_vi":false,"block_buy_on_market_halt":true}), true, true),
-            (json!({"block_buy_on_vi":true,"block_buy_on_market_halt":false}), false, true),
+            // Both keys present: the canonical key wins and the legacy key is
+            // ignored, so a stale legacy value cannot undo a canonical save.
+            (json!({"block_buy_on_vi":false,"block_buy_on_market_halt":true}), false, false),
+            (json!({"block_buy_on_vi":true,"block_buy_on_market_halt":false}), true, false),
             (json!({"block_buy_on_vi":true,"block_buy_on_market_halt":true}), true, false),
         ] {
             let mut input = json!({"id":"legacy","name":"Legacy","strategy_name":"fixture"});
