@@ -37,7 +37,7 @@ COPY contracts/temporary-order-policy.json /app/contracts/temporary-order-policy
 COPY contracts/order-response-contract.json /app/contracts/order-response-contract.json
 COPY contracts/cost-pricing-defaults.json /app/contracts/cost-pricing-defaults.json
 COPY contracts/kr-etf-tax-type-codes.json /app/contracts/kr-etf-tax-type-codes.json
-COPY contracts/candle-slot-contract.json contracts/domestic-session-contract.json contracts/us-session-contract.json contracts/calendar-projection-contract.json /app/contracts/
+COPY contracts/candle-slot-contract.json contracts/domestic-session-contract.json contracts/us-session-contract.json contracts/us-broker-order-window-contract.json contracts/calendar-projection-contract.json /app/contracts/
 COPY contracts/wts-calendar-history-frozen-20261019.json /app/contracts/
 COPY contracts/candle-slot-fixtures.json /app/contracts/
 COPY contracts/official-calendar-v1.schema.json /app/contracts/

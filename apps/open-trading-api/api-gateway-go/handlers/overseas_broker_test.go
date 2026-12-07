@@ -156,8 +156,11 @@ func TestOverseasSessionPolicyMatrix(t *testing.T) {
 	if policy := overseasPolicy("kiwoom", "daytime"); !policy.Enabled || policy.Verification != "verified" {
 		t.Fatalf("Kiwoom daytime must be officially verified: %+v", policy)
 	}
-	if policy := overseasPolicy("kiwoom", "pre"); !policy.Enabled || policy.Verification != "unverified" || policy.SuggestedProvider != "kis" {
-		t.Fatalf("Kiwoom premarket must be pass-through/unverified with KIS suggestion: %+v", policy)
+	if policy := overseasPolicy("kiwoom", "pre"); !policy.Enabled || policy.Verification != "verified" {
+		t.Fatalf("Kiwoom premarket must be verified by seqid=70 (23.5h): %+v", policy)
+	}
+	if policy := overseasPolicy("kiwoom", "after"); !policy.Enabled || policy.Verification != "verified" {
+		t.Fatalf("Kiwoom after-hours must be verified by seqid=70 (23.5h): %+v", policy)
 	}
 	if policy := overseasPolicy("toss", "after"); !policy.Enabled || policy.Verification != "unverified" {
 		t.Fatalf("Toss after-hours must be pass-through/unverified: %+v", policy)

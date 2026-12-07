@@ -13,6 +13,19 @@ pub(crate) fn resolve(
     body: &Value,
     now: DateTime<Utc>,
 ) -> Result<Option<ExecutionWindow>> {
+    resolve_for_provider(root, path, tr, body, now, "kis")
+}
+
+/// KIS wire 경로 기본은 `"kis"` 다. 게이트웨이는 실제 브로커 주문창을 적용하기
+/// 위해 provider 를 넘긴다.
+fn resolve_for_provider(
+    root: &str,
+    path: &str,
+    tr: &str,
+    body: &Value,
+    now: DateTime<Utc>,
+    provider: &str,
+) -> Result<Option<ExecutionWindow>> {
     let (_, op) = guard::classify(path, tr, body)?;
     match guard::window_requirement(path, tr, body)? {
         guard::WindowRequirement::Cancel | guard::WindowRequirement::Undefined(_) => {
@@ -27,7 +40,7 @@ pub(crate) fn resolve(
             .map(Some)
             .map_err(|_| guard::session_denial(false));
     }
-    resolve_inner(root, path, body, op, now)
+    resolve_inner(root, path, body, op, now, provider)
         .map(Some)
         .map_err(|_| guard::session_denial(false))
 }
@@ -109,6 +122,7 @@ fn resolve_inner(
     body: &Value,
     op: Operation,
     now: DateTime<Utc>,
+    provider: &str,
 ) -> Result<ExecutionWindow> {
     anyhow::ensure!(
         op != Operation::Reserve,
@@ -121,6 +135,11 @@ fn resolve_inner(
             Some("NASD" | "NYSE" | "AMEX" | "NAS" | "NYS" | "AMS")
         );
     anyhow::ensure!(domestic || us, "unverified product session");
+    // 미등록 브로커는 fail-closed — 후보 창을 만들지 않는다.
+    anyhow::ensure!(
+        domestic || crate::us_session::broker_order_policy(provider).is_some(),
+        "unknown broker order policy"
+    );
     let market = if domestic { "kr" } else { "us" };
     let zone = if domestic {
         chrono_tz::Asia::Seoul
@@ -199,11 +218,30 @@ fn resolve_inner(
                     .context("ambiguous clock")?
                     .timestamp())
             };
-            let window = ExecutionWindow {
+            let mut window = ExecutionWindow {
                 start_utc: epoch(start_day, start)?,
                 end_utc: epoch(end_day, end)?,
                 ..Default::default()
             };
+            // 브로커 주간거래 시작(키움 20:30 ET 등)으로 후보 창을 클리핑한다.
+            if !domestic && code.starts_with("daytime") {
+                let policy = crate::us_session::broker_order_policy(provider)
+                    .context("unknown broker order policy")?;
+                if !policy.daytime_enabled {
+                    return Ok(());
+                }
+                let broker_start = crate::us_session::broker_daytime_start_utc(provider, date)
+                    .context("broker daytime start")?;
+                if window.start_utc < broker_start {
+                    window.start_utc = broker_start;
+                }
+                // 클리핑 후 빈 창(특별일 daytime_previous=[20:00,20:20) 등)은 버린다 —
+                // Go order_execution_window.go 와 같은 규약. 이 후보 때문에 다른
+                // 정상 창(정규장 등)까지 invalid window 로 실패하면 안 된다.
+                if window.start_utc >= window.end_utc {
+                    return Ok(());
+                }
+            }
             anyhow::ensure!(
                 window.start_utc > 0 && window.end_utc > window.start_utc,
                 "invalid window"
@@ -437,6 +475,109 @@ mod tests {
         )
         .is_err());
     }
+
+    /// 게이트웨이는 물리 전송 전에 브로커 주문창으로 한 번 더 막는다. 키움은
+    /// ET 20:00~20:30 정산 공백에 창이 비어야 하고, 20:30 부터 열려야 한다.
+    #[test]
+    fn gateway_us_kiwoom_daytime_gap_is_rejected_before_send() {
+        let test_temp = crate::test_temp::TestTempDir::new("wts-us-kiwoom-gap");
+        let root = test_temp.path().to_path_buf();
+        std::fs::create_dir_all(root.join("shared")).unwrap();
+        std::fs::write(
+            root.join("shared/wts-calendar.json"),
+            include_bytes!("../../contracts/fixtures/wts-calendar/parity.json"),
+        )
+        .unwrap();
+        let root = root.to_str().unwrap();
+        let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+        let daytime = serde_json::json!({"OVRS_EXCG_CD":"NASD","session":"daytime"});
+        // 2026-10-05 20:15 EDT (거래일 2026-10-06)
+        assert!(for_gateway(root, "us", "kiwoom", &daytime, at("2026-10-05T20:15:00-04:00")).is_err());
+        // 20:30 개시
+        let w = for_gateway(root, "us", "kiwoom", &daytime, at("2026-10-05T20:30:00-04:00")).unwrap();
+        assert_eq!(w.start_utc, at("2026-10-05T20:30:00-04:00").timestamp());
+        // 자정 너머 같은 거래일 창
+        let w = for_gateway(root, "us", "kiwoom", &daytime, at("2026-10-06T00:30:00-04:00")).unwrap();
+        assert_eq!(w.end_utc, at("2026-10-06T04:00:00-04:00").timestamp());
+        // LS 주간거래 미지원
+        assert!(for_gateway(root, "us", "ls", &daytime, at("2026-10-05T20:30:00-04:00")).is_err());
+        // KIS EDT 는 KST 10:00(=21:00 ET) 전까지 미접수
+        assert!(for_gateway(root, "us", "kis", &daytime, at("2026-10-05T20:30:00-04:00")).is_err());
+        let w = for_gateway(root, "us", "kis", &daytime, at("2026-10-05T21:00:00-04:00")).unwrap();
+        assert_eq!(w.start_utc, at("2026-10-05T21:00:00-04:00").timestamp());
+        // 애프터 1초 전은 키움도 일반 주문 경로로 허용된다.
+        let after = serde_json::json!({"OVRS_EXCG_CD":"NASD","session":"after"});
+        let w = for_gateway(root, "us", "kiwoom", &after, at("2026-10-05T19:59:59-04:00")).unwrap();
+        assert_eq!(w.end_utc, at("2026-10-05T20:00:00-04:00").timestamp());
+    }
+
+    /// 특별일 daytime_previous=[20:00,20:20) 는 키움 클리핑 후 빈 창이다.
+    /// 그 후보 때문에 정상 정규장 요청까지 "invalid window" 로 죽으면 안 된다.
+    #[test]
+    fn gateway_us_kiwoom_clipped_empty_window_does_not_poison_regular() {
+        use crate::calendar_contract::{boundary_proof_id, BoundaryOverrides};
+        let test_temp = crate::test_temp::TestTempDir::new("wts-us-kiwoom-empty");
+        let root = test_temp.path().to_path_buf();
+        std::fs::create_dir_all(root.join("shared")).unwrap();
+        let raw = std::fs::read(
+            crate::calendar_contract::contract_dir()
+                .join("fixtures/wts-calendar/parity.json"),
+        )
+        .unwrap();
+        let mut doc: Value = serde_json::from_slice(&raw).unwrap();
+        let entries = doc["entries"].as_array_mut().unwrap();
+        let target = entries
+            .iter()
+            .position(|row| row["entry"]["market"] == "us" && row["entry"]["date"] == "20261006")
+            .expect("20261006 US entry");
+        let mut special = entries
+            .iter()
+            .find(|row| row["entry"]["market"] == "us" && row["entry"]["date"] == "20261127")
+            .expect("override fixture entry")
+            .clone();
+        special["entry"]["date"] = serde_json::json!("20261006");
+        let sources: Vec<(String, String)> = {
+            let proof = &special["entry"]["proof"];
+            proof["source_refs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(proof["source_row_hashes"].as_array().unwrap())
+                .map(|(r, h)| (r.as_str().unwrap().to_string(), h.as_str().unwrap().to_string()))
+                .collect()
+        };
+        let mut overrides: BoundaryOverrides = serde_json::from_value(serde_json::json!({
+            "timezone": "America/New_York",
+            "windows": [
+                {"window_code": "regular", "start": "09:30:00", "end": "16:00:00"},
+                {"window_code": "daytime_previous", "start": "20:00:00", "end": "20:20:00"}
+            ],
+            "candle_slot_contract_sha256": crate::calendar_contract::Contract::load().unwrap().sha256,
+            "boundary_proof_id": "0".repeat(64)
+        }))
+        .unwrap();
+        overrides.boundary_proof_id =
+            boundary_proof_id("us", "regular", "20261006", &overrides, &sources);
+        special["entry"]["boundary_overrides"] = serde_json::to_value(&overrides).unwrap();
+        entries[target] = special;
+        std::fs::write(
+            root.join("shared/wts-calendar.json"),
+            serde_json::to_vec(&doc).unwrap(),
+        )
+        .unwrap();
+        let root = root.to_str().unwrap();
+        let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+        let daytime = serde_json::json!({"OVRS_EXCG_CD":"NASD","session":"daytime"});
+        assert!(
+            for_gateway(root, "us", "kiwoom", &daytime, at("2026-10-05T20:15:00-04:00")).is_err(),
+            "clipped empty daytime window must be rejected"
+        );
+        let regular = serde_json::json!({"OVRS_EXCG_CD":"NASD"});
+        let w = for_gateway(root, "us", "kiwoom", &regular, at("2026-10-06T10:00:00-04:00"))
+            .expect("regular must survive the empty daytime candidate");
+        assert_eq!(w.start_utc, at("2026-10-06T09:30:00-04:00").timestamp());
+        assert_eq!(w.end_utc, at("2026-10-06T16:00:00-04:00").timestamp());
+    }
 }
 
 /// Admission cap before gateway/venue waits. The gateway independently narrows
@@ -491,7 +632,11 @@ pub(crate) fn for_gateway(
         }
         _ => return Err(guard::invalid()),
     };
-    resolve(root, path, tr, &body, now)?.context("stock session window missing")
+    // US 주문창은 실제 브로커 정책(키움 20:30 시작 등)으로 판정한다. 국내는
+    // KIS 전표 경로 그대로다(브로커별 거래소/전표 코드는 Go 가 다시 좁힌다).
+    let wire_provider = if market == "us" { provider } else { "kis" };
+    resolve_for_provider(root, path, tr, &body, now, wire_provider)
+        ?.context("stock session window missing")
 }
 
 /// Same existing shared key as fill/N18, with a distinct purpose domain.

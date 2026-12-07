@@ -301,6 +301,7 @@ function usRouteAt(
   clockMs: number,
   reference: OrderState["usReference"],
   referenceRequired: boolean,
+  provider: string,
 ): { route: OrderRoute | null; label: string } {
   if (clockMs <= 0) return { route: null, label: "미장 주문 세션 판정 중" };
   const now = new Date(clockMs);
@@ -315,7 +316,7 @@ function usRouteAt(
   if (reference?.holiday) {
     return { route: null, label: "미국 시장 휴장" };
   }
-  const capabilities = describeUsOrderCapabilities(now, "prod");
+  const capabilities = describeUsOrderCapabilities(now, "prod", provider);
   if (capabilities.daytime) {
     if (reference?.daytimeSupported === false) {
       return { route: null, label: "이 종목은 한국투자증권 주간거래 미지원" };
@@ -796,6 +797,7 @@ export function useDeskOrderController({
     state.clockMs,
     currentReference,
     !!brokerCapabilities?.overseas_reference,
+    provider,
   );
   const currentCapability =
     state.usCapability?.key === capabilityKey ? state.usCapability : null;
@@ -824,6 +826,8 @@ export function useDeskOrderController({
               ? "선택한 증권사는 예약 주문을 지원하지 않습니다"
             : market === "us" && sessionPolicy && !sessionPolicy.enabled
               ? "현재 세션 주문 불가"
+            : market === "us" && state.orderCapability?.block_reason === "broker_order_window_closed"
+              ? "브로커 주문 접수 시간이 아닙니다"
       : !brokerReady
         ? brokerCapabilities?.requires_account_auth
           ? "한국투자증권 인증 후 주문할 수 있습니다"

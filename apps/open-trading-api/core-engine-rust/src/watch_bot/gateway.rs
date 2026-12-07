@@ -520,6 +520,16 @@ fn overseas_session_now(require_open: bool) -> Result<&'static str, String> {
     overseas_session_at(Utc::now(), require_open)
 }
 
+/// 시장 세션과 별개로 브로커 주문창을 확인한다. 키움은 ET 20:00~20:30 정산
+/// 공백에 주문을 접수하지 않는다(공지 seqid=70). 미등록 브로커는 fail-closed.
+fn overseas_broker_window_gate(provider: &str, at: DateTime<Utc>) -> Result<(), String> {
+    if crate::us_session::broker_order_window_at(provider, at.timestamp()).open {
+        Ok(())
+    } else {
+        Err("브로커 주문 접수 시간이 아닙니다".into())
+    }
+}
+
 fn overseas_session_at(at: DateTime<Utc>, require_open: bool) -> Result<&'static str, String> {
     let session = crate::us_session::at(at.timestamp());
     if require_open && !session.open {
@@ -976,7 +986,12 @@ pub(super) async fn submit_gateway_overseas_order(
 ) -> Result<Value, String> {
     crate::live_orders::require()?;
     let _metrics_stage = super::cycle_metrics::enter(super::cycle_metrics::Stage::OrderTransport);
-    let session = overseas_session_at(super::order_candle_guard::now(), true)
+    let now = super::order_candle_guard::now();
+    let session = overseas_session_at(now, true)
+        .map_err(|reason| admission_rejected("order_session_ended", &reason))?;
+    // 시장 세션과 별개로 브로커 주문창을 한 번 더 확인한다. 키움은 ET
+    // 20:00~20:30 정산 공백에 주문을 접수하지 않는다(공지 seqid=70).
+    overseas_broker_window_gate(execution_provider, now)
         .map_err(|reason| admission_rejected("order_session_ended", &reason))?;
     let exchange = overseas_order_exchange(stock)
         .map_err(|reason| admission_rejected("order_input_unavailable", &reason))?;
@@ -3442,4 +3457,15 @@ mod kis_stop_wire_tests {
         server.abort();
     }
 
+    #[test]
+    fn overseas_broker_window_gate_blocks_kiwoom_settlement_gap() {
+        let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+        assert!(super::overseas_broker_window_gate("kiwoom", at("2026-12-07T20:15:00-05:00")).is_err());
+        assert!(super::overseas_broker_window_gate("kiwoom", at("2026-12-07T20:00:00-05:00")).is_err());
+        assert!(super::overseas_broker_window_gate("kiwoom", at("2026-12-07T20:29:59-05:00")).is_err());
+        assert!(super::overseas_broker_window_gate("kiwoom", at("2026-12-07T20:30:00-05:00")).is_ok());
+        assert!(super::overseas_broker_window_gate("kiwoom", at("2026-12-07T19:59:59-05:00")).is_ok());
+        // 미등록 브로커는 fail-closed.
+        assert!(super::overseas_broker_window_gate("unknown", at("2026-12-07T21:00:00-05:00")).is_err());
+    }
 }

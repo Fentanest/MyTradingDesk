@@ -18,15 +18,22 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  US_BROKER_ORDER_WINDOWS,
   US_SESSION_WINDOWS,
   parseUsSessionCode,
+  usBrokerOrderDateAt,
+  usBrokerOrderPolicy,
+  usBrokerOrderWindowAt,
   usOrderWindowAt,
   usSessionAt,
   usSessionDeskId,
   usSessionFromLocal,
   type UsSessionCode,
 } from "../us-session";
-import { describeUsSession } from "../overseas-market-utils";
+import {
+  describeUsOrderCapabilities,
+  describeUsSession,
+} from "../overseas-market-utils";
 
 type ContractWindow = {
   code: UsSessionCode;
@@ -44,11 +51,45 @@ type ContractCase = {
   open: boolean;
 };
 
+type ContractBrokerPolicy = {
+  source: string;
+  daytime_enabled: boolean;
+  daytime_start_et_min: number | null;
+  daytime_start_kst_min: number | null;
+  daytime_end_et_min: number | null;
+  premarket_enabled: boolean;
+  regular_enabled: boolean;
+  after_enabled: boolean;
+  after_end_et_min: number | null;
+  after_end_kst_min: number | null;
+  order_date_rollover: {
+    mode: "et_minute" | "et_date";
+    rollover_et_min: number | null;
+  };
+};
+
+type ContractBrokerCase = {
+  why: string;
+  provider: string;
+  instant: string;
+  open: boolean;
+  phase: UsSessionCode;
+  order_date: string;
+};
+
 type Contract = {
   version: number;
   timezone: string;
   windows: ContractWindow[];
   cases: ContractCase[];
+};
+
+type BrokerContract = {
+  version: number;
+  timezone: string;
+  extends: string;
+  broker_order_windows: Record<string, ContractBrokerPolicy>;
+  broker_order_cases: ContractBrokerCase[];
 };
 
 // `apps/open-trading-api/contracts/...` 를 위로 올라가며 찾는다. 상대 경로 깊이를
@@ -71,6 +112,13 @@ function locateContract() {
 }
 
 const contract = JSON.parse(locateContract().raw) as Contract;
+const brokerContractPath = join(
+  dirname(locateContract().path),
+  "us-broker-order-window-contract.json",
+);
+const brokerContract = JSON.parse(
+  readFileSync(brokerContractPath, "utf8"),
+) as BrokerContract;
 
 test("시간표가 계약본과 같다", () => {
   assert.equal(contract.timezone, "America/New_York");
@@ -306,4 +354,97 @@ test("KIS US reservation canonical policy is copied unchanged into isolated fron
   for (const row of cases) {
     assert.equal(usOrderWindowAt(new Date(row.at)).reservation,row.reservation,row.name);
   }
+});
+
+/* ── 브로커 주문창 (시장 세션과 다른 축) ─────────────────────────────── */
+
+test("브로커 주문창 표가 계약본과 전 필드 1:1 이다", () => {
+  assert.equal(brokerContract.version, 1);
+  assert.equal(brokerContract.timezone, "America/New_York");
+  assert.equal(brokerContract.extends, "us-session-contract.json");
+  assert.deepEqual(US_BROKER_ORDER_WINDOWS, brokerContract.broker_order_windows);
+  assert.equal(Object.keys(US_BROKER_ORDER_WINDOWS).length, 4);
+  assert.equal(usBrokerOrderPolicy("kiwoom")?.daytime_start_et_min, 1230);
+  assert.equal(usBrokerOrderPolicy("unknown"), null);
+});
+
+test("브로커 주문창 생성 미러는 정본과 바이트 동일하다", () => {
+  const generated = new URL(
+    "../../../../generated/us-broker-order-window-contract.json",
+    import.meta.url,
+  );
+  assert.deepEqual(readFileSync(generated), readFileSync(brokerContractPath));
+});
+
+test("계약본의 브로커 주문 경계 케이스가 고정 시각 주입으로 맞는다", () => {
+  assert.ok(brokerContract.broker_order_cases.length > 0);
+  for (const tc of brokerContract.broker_order_cases) {
+    const instant = new Date(tc.instant);
+    assert.ok(!Number.isNaN(instant.getTime()), `instant 파싱 실패: ${tc.instant}`);
+    const got = usBrokerOrderWindowAt(tc.provider, instant);
+    assert.equal(got.open, tc.open, `open: ${tc.why}`);
+    assert.equal(got.phase, tc.phase, `phase: ${tc.why}`);
+    assert.equal(got.orderDate, tc.order_date, `order_date: ${tc.why}`);
+    assert.equal(
+      usBrokerOrderDateAt(tc.provider, instant),
+      tc.order_date,
+      `usBrokerOrderDateAt: ${tc.why}`,
+    );
+  }
+});
+
+test("키움 주문창은 EST/EDT 모두 ET 20:00~20:30 공백을 차단한다", () => {
+  const rows: Array<{
+    at: string;
+    daytime: boolean;
+    general: boolean;
+    orderDate: string;
+  }> = [
+    // EST 2026-12-07 (정산 공백은 KST 10:00~10:30)
+    { at: "2026-12-07T19:59:59-05:00", daytime: false, general: true, orderDate: "2026-12-07" },
+    { at: "2026-12-07T20:00:00-05:00", daytime: false, general: false, orderDate: "2026-12-07" },
+    { at: "2026-12-07T20:29:59-05:00", daytime: false, general: false, orderDate: "2026-12-07" },
+    { at: "2026-12-07T20:30:00-05:00", daytime: true, general: false, orderDate: "2026-12-08" },
+    { at: "2026-12-08T00:01:00-05:00", daytime: true, general: false, orderDate: "2026-12-08" },
+    // EDT 2026-08-06 (정산 공백은 KST 09:00~09:30)
+    { at: "2026-08-06T19:59:59-04:00", daytime: false, general: true, orderDate: "2026-08-06" },
+    { at: "2026-08-06T20:00:00-04:00", daytime: false, general: false, orderDate: "2026-08-06" },
+    { at: "2026-08-06T20:29:59-04:00", daytime: false, general: false, orderDate: "2026-08-06" },
+    { at: "2026-08-06T20:30:00-04:00", daytime: true, general: false, orderDate: "2026-08-07" },
+    { at: "2026-08-07T00:01:00-04:00", daytime: true, general: false, orderDate: "2026-08-07" },
+  ];
+  for (const row of rows) {
+    const at = new Date(row.at);
+    const window = usOrderWindowAt(at, "kiwoom");
+    assert.equal(window.daytime, row.daytime, `${row.at} daytime`);
+    assert.equal(window.general, row.general, `${row.at} general`);
+    assert.equal(usBrokerOrderDateAt("kiwoom", at), row.orderDate, `${row.at} orderDate`);
+
+    const capabilities = describeUsOrderCapabilities(at, "prod", "kiwoom");
+    assert.equal(capabilities.daytime, row.daytime, `${row.at} capability daytime`);
+    assert.equal(capabilities.general, row.general, `${row.at} capability general`);
+    if (usSessionAt(at).code === "daytime" && !row.daytime) {
+      assert.equal(
+        capabilities.note,
+        "키움 미국주식 정산·전환 구간(20:00~20:30 ET)에는 주문을 접수할 수 없습니다.",
+        `${row.at} note`,
+      );
+      const description = describeUsSession(at, "kiwoom");
+      assert.equal(description.tradable, false, `${row.at} tradable`);
+      assert.match(description.description, /20:00~20:30 ET/);
+    }
+  }
+  // 기본 인자는 KIS 로 100% 하위 호환이다.
+  const at = new Date("2026-12-07T20:00:00-05:00");
+  assert.deepEqual(usOrderWindowAt(at), usOrderWindowAt(at, "kis"));
+});
+
+test("KIS 주문창은 EDT 에서 KST 10:00(=21:00 ET) 전까지 열리지 않는다", () => {
+  const before = usOrderWindowAt(new Date("2026-08-06T20:30:00-04:00"), "kis");
+  assert.equal(before.daytime, false);
+  const open = usOrderWindowAt(new Date("2026-08-06T21:00:00-04:00"), "kis");
+  assert.equal(open.daytime, true);
+  // EST 에서는 KST 10:00 == ET 20:00 이라 곧바로 열린다.
+  const est = usOrderWindowAt(new Date("2026-12-07T20:00:00-05:00"), "kis");
+  assert.equal(est.daytime, true);
 });

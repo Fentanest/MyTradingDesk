@@ -88,10 +88,10 @@ func overseasPolicy(provider, session string) overseasSessionPolicy {
 	session = normalizeOverseasSession(session)
 	switch provider {
 	case "kiwoom":
-		if session == "daytime" || session == "regular" {
-			return overseasSessionPolicy{Enabled: true, Verification: "verified", Note: "키움 공식 공지가 미국주식 주간거래·정규거래와 모의투자를 명시합니다. 주문 API에는 세션 선택 필드가 없어 접수 시각 기준 서버 라우팅입니다."}
+		if session == "daytime" {
+			return overseasSessionPolicy{Enabled: true, Verification: "verified", Note: "키움 공지 seqid=70(2026-12-07 시행)이 미국주식 23시간 30분 거래를 공식화했습니다. 주간거래는 20:30~04:00 ET이며, ET 20:00~20:30는 정산 공백으로 주문을 접수하지 않습니다. 주문 API에는 세션 선택 필드가 없어 접수 시각 기준 서버 라우팅입니다."}
 		}
-		return overseasSessionPolicy{Enabled: true, Verification: "unverified", Note: "키움 미국주식 주문 API에 프리·애프터 세션 선택 필드가 없고 공식 지원 범위가 문서화되지 않았습니다. 현재 시각 그대로 패스스루하며 접수 여부는 브로커 응답이 결정합니다.", SuggestedProvider: "kis"}
+		return overseasSessionPolicy{Enabled: true, Verification: "verified", Note: "키움 공지 seqid=70(2026-12-07 시행)이 프리·정규·애프터를 포함한 미국주식 23시간 30분 거래를 공식화했습니다(프리 04:00~09:30, 정규 09:30~16:00, 애프터 16:00~20:00 ET). ET 20:00~20:30는 정산 공백으로 주문을 접수하지 않으며, 주문 API에는 세션 선택 필드가 없어 접수 시각 기준 서버 라우팅입니다."}
 	case "ls":
 		if session == "daytime" {
 			return overseasSessionPolicy{Enabled: false, Verification: "blocked", Note: "LS증권은 미국 주간거래 주문을 지원하지 않습니다.", SuggestedProvider: "kis"}
