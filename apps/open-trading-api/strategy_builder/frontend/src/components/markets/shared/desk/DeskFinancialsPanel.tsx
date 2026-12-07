@@ -19,6 +19,7 @@ import { categoricalColor, type ThemeName } from "@/generated/frontend-shared/de
 import type { DeskFinancialPeriod, DeskFinancials, DeskRatioPeriodicity, DeskStatementKind } from "./types";
 import { DeskSeriesChart } from "./DeskSeriesChart";
 import { DeskResizable } from "./DeskResizable";
+import { DeskFinancialSourceBadges } from "./DeskFinancialSourceBadges";
 import { deskDirClass } from "./DeskPanels";
 
 const STATEMENT_KINDS: DeskStatementKind[] = [
@@ -78,6 +79,7 @@ export function DeskFinancialsPanel({
       <div className="ds-card ds-stack">
         <div className="ds-row" style={{ flexWrap: "wrap" }}>
           <span className="ds-prose-title">재무제표</span>
+          <DeskFinancialSourceBadges badges={period.sourceBadges} />
           <div className="ds-topbar-spacer" />
           <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>
             단위 {data.unitLabel}

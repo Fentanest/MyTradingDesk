@@ -403,6 +403,8 @@ export type DeskStockInfo = {
     href?: string;
     hrefIsHub?: boolean;
   }[];
+  /** 요약 재무에 실제 사용한 연간 그룹의 출처 배지(예: 비공식 출처·정정 공시). */
+  financialSourceBadges?: string[];
 };
 
 export type DeskFlowRow = {
@@ -589,6 +591,8 @@ export type DeskNewsItem = {
 export type DeskFinancialSeries = {
   years: string[];
   series: { label: string; values: (number | null)[]; unit: string; failedPeriods?: string[] }[];
+  /** 이 시계열(연간)을 만든 그룹의 출처 배지. */
+  sourceBadges?: string[];
 };
 
 /**
@@ -658,7 +662,7 @@ export type DeskFinancials = {
    */
   byPeriod: Record<
     DeskFinancialPeriod,
-    { statements: Record<DeskStatementKind, DeskStatementTable> }
+    { statements: Record<DeskStatementKind, DeskStatementTable>; sourceBadges?: string[] }
   >;
   fiveYear: DeskFinancialSeries;
 };

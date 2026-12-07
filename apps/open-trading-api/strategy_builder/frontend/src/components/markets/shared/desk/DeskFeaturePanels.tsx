@@ -35,6 +35,7 @@ import type {
 } from "./types";
 import { COMMUNITY_SOURCE_ORDER, deskCommunityHay, sortCommunitySources } from "./community-order";
 import { deskDirClass } from "./DeskPanels";
+import { DeskFinancialSourceBadges } from "./DeskFinancialSourceBadges";
 import { DeskResizable } from "./DeskResizable";
 import { DeskOrderNumberInput } from "./DeskOrderNumberInput";
 import {
@@ -810,10 +811,17 @@ function DeskInfoSectionEmpty({ subject, status, rows = 4, onRetry }: {
 }
 
 /** 카드 머리 — 제목 + 부제. 표 골격(헤더)은 빈 상태에서도 남긴다(P2). */
-function DeskInfoCardHead({ title, caption }: { title: string; caption?: ReactNode }) {
+function DeskInfoCardHead({ title, caption, badges }: { title: string; caption?: ReactNode; badges?: ReactNode }) {
   return (
     <div className="ds-card-head" style={{ padding: "var(--ds-space-xs) var(--ds-space-md)", flexWrap: "wrap" }}>
-      <span className="ds-data-lg" style={{ fontWeight: 600 }}>{title}</span>
+      {badges != null ? (
+        <div className="ds-row" style={{ flexWrap: "wrap", gap: 6 }}>
+          <span className="ds-data-lg" style={{ fontWeight: 600 }}>{title}</span>
+          {badges}
+        </div>
+      ) : (
+        <span className="ds-data-lg" style={{ fontWeight: 600 }}>{title}</span>
+      )}
       {caption != null && (
         <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>{caption}</span>
       )}
@@ -912,6 +920,10 @@ export function DeskStockInfoPanel({
     !ownFin && financials?.years.length
       ? `${financials.years[financials.years.length - 1]} 기준 · 전년 대비`
       : undefined;
+  // 재무 요약 배지: 5개년 재무가 먼저 도착해 derivedFin 을 그리는 동안에도 같은
+  // 캐시의 배지를 쓰고, stockInfo 가 도착해 ownFin 으로 바뀌어도 같은 배지가
+  // 유지된다(문구 깜빡임 방지).
+  const finSourceBadges = ownFin ? data?.financialSourceBadges : financials?.sourceBadges;
 
   // 목표가/괴리 열은 리포트가 실제로 실을 때만 만든다. 전부 빈 열은 "소스가
   // 없다"는 사실을 감추기만 한다(종전 뉴스표의 상방/중립/주의 열이 그랬다).
@@ -1115,7 +1127,11 @@ export function DeskStockInfoPanel({
       {/* ④ 재무 요약(표) · 최근 5개년 재무(막대) — 같은 재무 응답의 두 얼굴 */}
       <div className="ds-grid-2" style={{ alignItems: "start" }}>
         <div className="ds-card ds-card--flush">
-          <DeskInfoCardHead title="재무 요약" caption={finCaption} />
+          <DeskInfoCardHead
+            title="재무 요약"
+            caption={finCaption}
+            badges={finSourceBadges?.length ? <DeskFinancialSourceBadges badges={finSourceBadges} /> : undefined}
+          />
           {data?.financialRatioBasis && <div className="ds-ob-note" data-disclosure-ratio-basis>{data.financialRatioBasis}</div>}
           {/* 표 헤더는 남기고 행만 비운다(P2) */}
           <div className="ds-table-scroll">
@@ -1145,6 +1161,7 @@ export function DeskStockInfoPanel({
         <div className="ds-card ds-stack">
           <div className="ds-row" style={{ flexWrap: "wrap" }}>
             <span className="ds-data-lg" style={{ fontWeight: 600 }}>최근 5개년 재무</span>
+            <DeskFinancialSourceBadges badges={financials?.sourceBadges} />
             <span className="ds-data-sm" style={{ color: "var(--ds-ink-muted)" }}>
               {financials?.series[0]?.unit ?? "―"}
             </span>
