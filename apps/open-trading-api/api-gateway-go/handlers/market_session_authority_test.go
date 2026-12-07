@@ -213,6 +213,103 @@ func TestN15SessionAuthorityTransitClockAndFailure(t *testing.T) {
 	}
 }
 
+func TestN15SessionAuthorityNextAuthorityHandoff(t *testing.T) {
+	response := authorityFixtures(t, "us")[0].Response
+	clone := func() map[string]any {
+		v := map[string]any{}
+		for k, x := range response {
+			v[k] = x
+		}
+		return v
+	}
+	asOf := int64(response["as_of"].(float64))
+	next := clone()
+	next["as_of"] = asOf + 10
+	next["valid_until"] = asOf + 30
+	next["session_start_ts"] = asOf + 10
+	next["active_session"] = "premarket"
+	withNext := func(n map[string]any) []byte {
+		v := clone()
+		v["valid_until"] = asOf + 10
+		v["next_authority"] = n
+		raw, _ := json.Marshal(v)
+		return raw
+	}
+	raw := withNext(next)
+	if at, until, ok := validSessionAuthority(raw, "us", "NAS"); !ok || at != asOf || until != asOf+10 {
+		t.Fatalf("valid handoff rejected: %s", raw)
+	}
+	for name, mutate := range map[string]func(map[string]any){
+		"as-of-not-boundary": func(n map[string]any) { n["as_of"] = asOf + 11 },
+		"beyond-horizon":     func(n map[string]any) { n["valid_until"] = asOf + 31 },
+		"next-unknown":       func(n map[string]any) { n["state"] = "unknown" },
+		"nested-handoff":     func(n map[string]any) { n["next_authority"] = clone() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := map[string]any{}
+			for k, x := range next {
+				n[k] = x
+			}
+			mutate(n)
+			invalid := withNext(n)
+			if _, _, ok := validSessionAuthority(invalid, "us", "NAS"); ok {
+				t.Fatalf("invalid handoff accepted: %s", invalid)
+			}
+			core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write(invalid)
+			}))
+			defer core.Close()
+			now := time.Unix(asOf, 0)
+			app := fiber.New()
+			registerSessionAuthority(app.Group("/api/markets"), core.URL, core.Client(), func() time.Time { return now })
+			r, err := app.Test(httptest.NewRequest("GET", "/api/markets/session-authority?market=us&exchange=NAS", nil), testWaitLimitMS(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Body.Close()
+			if r.StatusCode != 503 {
+				t.Fatalf("status=%d", r.StatusCode)
+			}
+		})
+	}
+
+	// A well-formed handoff on an unknown/unavailable parent is rejected: only
+	// a decided (open|closed) parent section may hand off.
+	var unknownParent map[string]any
+	for _, c := range authorityFixtures(t, "us") {
+		if c.ID == "unknown" {
+			unknownParent = c.Response
+		}
+	}
+	if unknownParent == nil {
+		t.Fatal("missing unknown fixture")
+	}
+	parentUnknown := map[string]any{}
+	for k, x := range unknownParent {
+		parentUnknown[k] = x
+	}
+	parentUnknown["valid_until"] = asOf + 10
+	parentUnknown["next_authority"] = next
+	rawUnknown, _ := json.Marshal(parentUnknown)
+	if _, _, ok := validSessionAuthority(rawUnknown, "us", "NAS"); ok {
+		t.Fatalf("handoff on unknown parent accepted: %s", rawUnknown)
+	}
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(rawUnknown)
+	}))
+	defer core.Close()
+	app := fiber.New()
+	registerSessionAuthority(app.Group("/api/markets"), core.URL, core.Client(), func() time.Time { return time.Unix(asOf, 0) })
+	r, err := app.Test(httptest.NewRequest("GET", "/api/markets/session-authority?market=us&exchange=NAS", nil), testWaitLimitMS(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Body.Close()
+	if r.StatusCode != 503 {
+		t.Fatalf("unknown-parent handoff status=%d", r.StatusCode)
+	}
+}
+
 func TestSessionAuthorityServerRemainingIsBoundedByGatewayClock(t *testing.T) {
 	response := authorityFixtures(t, "us")[0].Response
 	raw, _ := json.Marshal(response)

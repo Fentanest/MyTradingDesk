@@ -59,6 +59,9 @@ export type SessionAuthority = {
   authority_generation: string | null;
   /** Gateway-clock remainder. Present (non-null) only on the authority route. */
   server_remaining_ms?: number | null;
+  /** Display handoff for the boundary that cut `valid_until`. Never an order
+   * lifetime: the client stays fail-closed until a fresh server response. */
+  next_authority?: SessionAuthority;
 };
 
 /** Decoded response from /api/markets/session-authority: lifetime is required. */
@@ -98,6 +101,7 @@ function decodeAuthorityShape(
   value: unknown,
   expected: AuthorityExpectation,
   requireRemaining: boolean,
+  allowNext = true,
 ): SessionAuthority | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const v = value as Record<string, unknown>;
@@ -130,7 +134,27 @@ function decodeAuthorityShape(
     } else if (!ACTIVE_BY_EXCHANGE[exchange].has(v.active_session as string) || !integer(v.session_start_ts) ||
       v.session_start_ts > v.as_of || !(v.calendar_state as string).endsWith("_open")) return null;
   }
-  return { ...(v as unknown as SessionAuthority), server_remaining_ms: remaining };
+  const decoded = { ...(v as unknown as SessionAuthority), server_remaining_ms: remaining };
+  // A display handoff is allowed only one level deep and only for the same
+  // market/exchange, an open|closed next section, exactly at the cut boundary,
+  // and inside the same 30-second trust horizon. Any violation rejects the whole
+  // response (fail-closed).
+  const rawNext = v.next_authority;
+  if (rawNext !== undefined && rawNext !== null) {
+    if (!allowNext) return null;
+    // A handoff is meaningful only on a decided parent section.
+    if (v.state !== "open" && v.state !== "closed") return null;
+    const next = decodeAuthorityShape(rawNext, expected, false, false);
+    if (!next) return null;
+    if (next.state !== "open" && next.state !== "closed") return null;
+    if (next.as_of !== v.valid_until) return null;
+    if (next.valid_until <= next.as_of) return null;
+    if (next.valid_until > (v.as_of as number) + 30) return null;
+    decoded.next_authority = Object.freeze(next);
+  } else {
+    delete decoded.next_authority;
+  }
+  return decoded;
 }
 
 /** Authority route decoder. `server_remaining_ms` is mandatory (integer >= 0). */
@@ -149,12 +173,33 @@ export function fetchSessionAuthority(market: MarketCode, exchange: AuthorityExc
   return apiGet(`/api/markets/session-authority?market=${encodeURIComponent(market)}&exchange=${encodeURIComponent(exchange)}`);
 }
 
-export type AuthorityResult = { state: "available"; authority: Readonly<ReceivedSessionAuthority>; expiresMono: number } | { state: "unavailable"; reason: string };
+export type AuthorityHandoff = {
+  readonly authority: Readonly<ReceivedSessionAuthority>;
+  /** 서버가 경계에 도달했음이 단조 시계로 보장되는 시각 (`end + serverLifetime`). */
+  readonly startsMono: number;
+  /** 보수적 만료 시각 (`expiresMono + (next.valid_until - next.as_of) * 1000`). */
+  readonly expiresMono: number;
+};
+
+export type AuthorityResult =
+  | { state: "available"; authority: Readonly<ReceivedSessionAuthority>; expiresMono: number;
+      handoff?: Readonly<AuthorityHandoff>; fromHandoff?: true }
+  | { state: "unavailable"; reason: string };
 
 /** Refresh a live authority before expiry so session-sensitive chart timers
  * are not repeatedly unmounted by an avoidable 30-second authority gap. */
-export function sessionAuthorityRefreshDue(result: AuthorityResult, now: number, lastRefresh: number): boolean {
+export function sessionAuthorityRefreshDue(result: AuthorityResult, now: number, lastRefresh: number, orderResult?: AuthorityResult): boolean {
   if (!Number.isFinite(now) || !Number.isFinite(lastRefresh)) return false;
+  // A promoted display handoff can only exist after the boundary passed on the
+  // monotonic clock. With the order authority already expired, ask now instead
+  // of waiting for the 3-second floor: the next response confirms the new
+  // session and order authority together.
+  if (result.state === "available" && result.fromHandoff &&
+      orderResult?.state === "unavailable" && orderResult.reason === "authority_expired") return true;
+  // A verified next section within five seconds of its start is not worth a
+  // duplicate request that could land mid-boundary; ask right after the start.
+  if (result.state === "available" && result.handoff &&
+      now < result.handoff.startsMono && result.handoff.startsMono - now <= 5_000) return false;
   // A confirmation that reached its server lifetime end is an emergency: ask
   // again on this tick regardless of the 3-second floor, so a boundary-cut
   // answer does not leave a multi-second "미확인" gap. Failed/invalid responses
@@ -162,6 +207,22 @@ export function sessionAuthorityRefreshDue(result: AuthorityResult, now: number,
   if (result.state === "unavailable" && result.reason === "authority_expired") return true;
   if (now - lastRefresh < 3_000) return false;
   return result.state === "unavailable" || result.expiresMono - now <= 5_000;
+}
+
+/** Display-only advancement. `orderValue` must never call this: order authority
+ * stays fail-closed at `expiresMono` until a fresh server response arrives. */
+export function advanceDisplayAuthority(result: AuthorityResult, now: number, clockAnomaly: boolean): AuthorityResult {
+  if (result.state !== "available") return result;
+  if (clockAnomaly || !Number.isFinite(now)) return { state: "unavailable", reason: "authority_expired" };
+  if (now < result.expiresMono) return result;
+  // RTT-wide gap after the boundary: the server may still be just before the
+  // boundary, so keep the old display (no premature switch, no "미확인" blink).
+  if (result.handoff && now < result.handoff.startsMono) return result;
+  if (result.handoff && now < result.handoff.expiresMono) {
+    return { state: "available", authority: result.handoff.authority,
+      expiresMono: result.handoff.expiresMono, fromHandoff: true };
+  }
+  return { state: "unavailable", reason: "authority_expired" };
 }
 
 /** Server lifetime minus the whole monotonic request RTT. Neither the browser
@@ -173,7 +234,23 @@ export function receiveSessionAuthority(raw: unknown, expected: AuthorityExpecta
   const serverLifetime = Math.min(a.server_remaining_ms, (a.valid_until - a.as_of) * 1000);
   const remaining = serverLifetime - (end - start);
   if (remaining <= 0) return { state: "unavailable", reason: "authority_expired" };
-  return { state: "available", authority: Object.freeze(a), expiresMono: end + remaining };
+  const expiresMono = end + remaining;
+  const result: AuthorityResult = { state: "available", authority: Object.freeze(a), expiresMono };
+  const next = a.next_authority;
+  if (next) {
+    // The server is at the boundary no later than `end + serverLifetime`; the
+    // RTT is subtracted conservatively from the next section's own lifetime.
+    const startsMono = end + serverLifetime;
+    const nextExpiresMono = expiresMono + (next.valid_until - next.as_of) * 1000;
+    if (nextExpiresMono > startsMono) {
+      result.handoff = Object.freeze({
+        authority: Object.freeze({ ...next, server_remaining_ms: 0 }) as Readonly<ReceivedSessionAuthority>,
+        startsMono,
+        expiresMono: nextExpiresMono,
+      });
+    }
+  }
+  return result;
 }
 
 /** Compatibility name for the former display-only entry point. Display and
@@ -211,9 +288,10 @@ export class SessionAuthorityLifetime {
     if (!this.observeMono(now)) {
       this.current = this.orderCurrent = { state: "unavailable", reason: "authority_expired_or_clock_anomaly" };
     } else {
-      if (this.current.state === "available" && now >= this.current.expiresMono) {
-        this.current = { state: "unavailable", reason: "authority_expired" };
-      }
+      // Display may cross a verified boundary with the server's pre-issued
+      // next_authority. Order authority never does: it stays unavailable at
+      // `expiresMono` until a fresh response arrives.
+      this.current = advanceDisplayAuthority(this.current, now, false);
       if (this.orderCurrent.state === "available" && now >= this.orderCurrent.expiresMono) {
         this.orderCurrent = { state: "unavailable", reason: "authority_expired" };
       }

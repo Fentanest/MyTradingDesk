@@ -18,6 +18,7 @@ import type { ViewportMode } from "@/hooks/useViewportMode";
 import { usSessionDeskId } from "@/components/markets/shared/us-session";
 import {
   SessionAuthorityLifetime,
+  advanceDisplayAuthority,
   receiveDisplaySessionAuthority,
   sessionAuthorityRefreshDue,
   type ActiveSession,
@@ -81,6 +82,17 @@ function toSlotStatus(s: DeskLiveDomainStatus | undefined): DeskSlotStatus {
   return s.error.includes(MISSING_DOMAIN_MARK)
     ? { phase: "unsupported", reason: s.error }
     : { phase: "failed", reason: s.error };
+}
+
+/** Compatibility guard: some test doubles replace this module without the new
+ * helper. They only feed results without a handoff, where the pre-handoff
+ * expiry rule is identical, so the fallback never hides a handoff in product
+ * code. */
+function advanceDisplay(result: AuthorityResult, now: number, clockAnomaly: boolean): AuthorityResult {
+  if (typeof advanceDisplayAuthority === "function") return advanceDisplayAuthority(result, now, clockAnomaly);
+  return result.state === "available" && (clockAnomaly || now >= result.expiresMono)
+    ? { state: "unavailable", reason: "authority_expired" }
+    : result;
 }
 
 function asFullFinancials(
@@ -194,7 +206,9 @@ export function useDeskController(
         if (prev.state === "available" && next.state === "available") {
           return prev.expiresMono === next.expiresMono &&
             prev.authority.authority_generation === next.authority.authority_generation &&
-            prev.authority.as_of === next.authority.as_of
+            prev.authority.as_of === next.authority.as_of &&
+            prev.authority.active_session === next.authority.active_session &&
+            prev.fromHandoff === next.fromHandoff
             ? snapshot
             : replacement;
         }
@@ -231,7 +245,7 @@ export function useDeskController(
           result.state === "available" && (clockAnomaly || now >= result.expiresMono) ? expired : result;
         setAuthoritySnapshot((snapshot) => {
           if (snapshot.exchange !== authorityExchange) return snapshot;
-          const result = expire(snapshot.result);
+          const result = advanceDisplay(snapshot.result, now, clockAnomaly);
           const orderResult = expire(snapshot.orderResult);
           return result === snapshot.result && orderResult === snapshot.orderResult
             ? snapshot
@@ -239,8 +253,9 @@ export function useDeskController(
         });
         return;
       }
-      publish(current, authorityLifetime.orderValue());
-      if (sessionAuthorityRefreshDue(current, now, lastRefresh)) void refresh();
+      const orderCurrent = authorityLifetime.orderValue();
+      publish(current, orderCurrent);
+      if (sessionAuthorityRefreshDue(current, now, lastRefresh, orderCurrent)) void refresh();
     };
     void refresh();
     const timer = window.setInterval(tick, 1_000);

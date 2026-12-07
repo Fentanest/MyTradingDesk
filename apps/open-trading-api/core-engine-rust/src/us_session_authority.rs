@@ -112,6 +112,9 @@ pub(crate) fn desk_context(
     let contract = Contract::load()?;
     let snapshot = live_snapshot::load(root).ok();
     let mut authority = evaluate(root, exchange, at, || {});
+    // The chart-embedded authority is identity/display only and never a
+    // confirmation lifetime: no display handoff belongs in this payload.
+    authority.next_authority = None;
     let mut requested = trading_dates.to_vec();
     if requested.is_empty() {
         use chrono::Timelike;

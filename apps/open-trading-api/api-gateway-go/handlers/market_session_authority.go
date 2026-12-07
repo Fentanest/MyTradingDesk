@@ -104,6 +104,47 @@ func validSessionAuthority(raw []byte, market, exchange string) (int64, int64, b
 	if json.Unmarshal(raw, &v) != nil || v == nil {
 		return 0, 0, false
 	}
+	return validSessionAuthorityWithHandoff(v, market, exchange)
+}
+
+// validSessionAuthorityWithHandoff validates the display handoff (`next_authority`)
+// one level deep. Orders never consume it; any malformed handoff fails the whole
+// response closed, and `unknown`/`unavailable` next sections are never attached.
+func validSessionAuthorityWithHandoff(v map[string]json.RawMessage, market, exchange string) (int64, int64, bool) {
+	at, until, ok := validateSessionAuthorityObject(v, market, exchange)
+	if !ok {
+		return 0, 0, false
+	}
+	raw, present := v["next_authority"]
+	if !present || string(raw) == "null" {
+		return at, until, true
+	}
+	// A display handoff is meaningful only on a decided parent section.
+	var parentState string
+	if json.Unmarshal(v["state"], &parentState) != nil || (parentState != "open" && parentState != "closed") {
+		return 0, 0, false
+	}
+	var next map[string]json.RawMessage
+	if json.Unmarshal(raw, &next) != nil || next == nil {
+		return 0, 0, false
+	}
+	if _, nested := next["next_authority"]; nested {
+		return 0, 0, false
+	}
+	nextAt, nextUntil, ok := validateSessionAuthorityObject(next, market, exchange)
+	if !ok || nextAt != until || nextUntil <= nextAt || nextUntil > at+30 {
+		return 0, 0, false
+	}
+	var state string
+	if json.Unmarshal(next["state"], &state) != nil || (state != "open" && state != "closed") {
+		return 0, 0, false
+	}
+	return at, until, true
+}
+
+// validateSessionAuthorityObject applies the shared wire rules to one object,
+// including `unknown`/`unavailable` nulling rules and hashes.
+func validateSessionAuthorityObject(v map[string]json.RawMessage, market, exchange string) (int64, int64, bool) {
 	text := func(k string) (string, bool) {
 		var s string
 		r, ok := v[k]
