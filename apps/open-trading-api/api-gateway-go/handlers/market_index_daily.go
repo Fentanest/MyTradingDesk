@@ -52,7 +52,7 @@ func marketIndexDailyChart(d *Deps) fiber.Handler {
 		to := params["FID_INPUT_DATE_2"]
 		// Calendar freshness is diagnostic; the requested provider range is intact.
 		boundary, _ := latestConfirmedKRXTradingDay(c.UserContext(), d, time.Now())
-		cached, note := fetchIndexChartCache(d, code, period, from, to, time.Now())
+		cached, note := fetchIndexChartCache(c.UserContext(), d, code, period, from, to, time.Now())
 		if note != "" {
 			return indexCacheUnavailable(c, note, &boundary, nil, nil)
 		}

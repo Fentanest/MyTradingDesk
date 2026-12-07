@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -97,12 +98,12 @@ func TestIssue85KRXVIFailClosedAcrossReconnectAndShardReplacement(t *testing.T) 
 	const nxtActivation = "0|H0NXVIC0|001|" + date + "^000660^fixture^1^Y^000000^090025^1^100^90^10^95^5^1^N"
 
 	for _, tc := range []struct{ name, damaged string }{
-		{"missing_stock_code_15_fields", strings.Replace(activation, "^"+code+"^", "^^", 1)},
 		{"truncated_record", "0|H0STVIC0|001|" + date + "^" + code},
 		{"invalid_release_origin", strings.Replace(release, "^090219^090019^", "^110200^106099^", 1)},
 		{"invalid_release_clock", strings.Replace(release, "^090219^090019^", "^110299^090019^", 1)},
 		{"release_before_origin", strings.Replace(release, "^090219^090019^", "^110200^110300^", 1)},
 		{"invalid_activation_clock", strings.Replace(activation, "^090019^", "^240000^", 1)},
+		{"invalid_vi_cls_code", strings.Replace(activation, "^1^Y^000000^", "^1^X^000000^", 1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Cleanup(func() { rdb.Del(ctx, viActiveKey, "md:vi:raw", marketdata.VIEventKey(date)) })
@@ -324,4 +325,473 @@ func TestIssue84VITemporalStorage(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 2026-10-14 KRX H0STVIC0 releases measured live. All ten carry
+// CNTG_VI_HOUR=000000 and put the release clock in VI_CNCL_HOUR.
+var issue86MeasuredKRXVIReleases = []string{
+	"0|H0STVIC0|001|20261014^278650^HLB바이오스텝^4^N^090800^000000^1^0^0^0.00^0^0.00^1^N",
+	"0|H0STVIC0|001|20261014^253160^PLUS 200선물인버스2X^1^N^090813^000000^2^0^0^0.00^0^0.00^1^Y",
+	"0|H0STVIC0|001|20261014^109860^동일금속^4^N^090814^000000^2^0^0^0.00^0^0.00^1^N",
+	"0|H0STVIC0|001|20261014^391710^코닉오토메이션^4^N^090900^000000^2^0^0^0.00^0^0.00^3^N",
+	"0|H0STVIC0|001|20261014^226330^신테카바이오^4^N^090900^000000^2^0^0^0.00^0^0.00^3^N",
+	"0|H0STVIC0|001|20261014^236810^엔비티^4^N^090903^000000^2^0^0^0.00^0^0.00^2^N",
+	"0|H0STVIC0|001|20261014^250930^예선테크^4^N^090915^000000^1^0^0^0.00^0^0.00^2^N",
+	"0|H0STVIC0|001|20261014^179900^유티아이^4^N^090925^000000^1^0^0^0.00^0^0.00^1^N",
+	"0|H0STVIC0|001|20261014^011080^형지I&C^4^N^090935^000000^2^0^0^0.00^0^0.00^4^N",
+	"0|H0STVIC0|001|20261014^004410^서울식품^1^N^090948^000000^2^0^0^0.00^0^0.00^1^N",
+}
+
+// kisVIStream opens one local KIS socket and reads its first VI registration
+// request so the caller can acknowledge it.
+func kisVIStream(t *testing.T, ctx context.Context, s *Shard, date string) (*websocket.Conn, <-chan error) {
+	t.Helper()
+	client, peer := observationPair(t)
+	done := make(chan error, 1)
+	go func() {
+		defer close(done)
+		done <- s.serveConn(ctx, client)
+	}()
+	t.Cleanup(func() {
+		_ = peer.Close()
+		select {
+		case <-done:
+		case <-time.After(testWaitLimit(t)):
+			t.Error("local KIS connection did not stop")
+		}
+	})
+	if err := peer.SetReadDeadline(time.Now().Add(testWaitLimit(t))); err != nil {
+		t.Fatal(err)
+	}
+	var request struct {
+		Body struct {
+			Input map[string]string
+		}
+	}
+	if err := peer.ReadJSON(&request); err != nil {
+		t.Fatal(err)
+	}
+	if got := request.Body.Input; got["tr_id"] != kisVITR || got["tr_key"] != date {
+		t.Fatalf("expected current-date VI registration, got %v", got)
+	}
+	return peer, done
+}
+
+func sendKISVI(t *testing.T, peer *websocket.Conn, raw string) {
+	t.Helper()
+	if err := peer.WriteMessage(websocket.TextMessage, []byte(raw)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func ackKISVI(t *testing.T, peer *websocket.Conn, key string) {
+	t.Helper()
+	sendKISVI(t, peer, `{"header":{"tr_id":"H0STVIC0","tr_key":"`+key+`"},"body":{"rt_cd":"0","msg_cd":"OPSP0000","msg1":"SUBSCRIBE SUCCESS"}}`)
+}
+
+// waitKISVIAccepted fails as soon as the socket retires instead of waiting for
+// the accepted-record count.
+func waitKISVIAccepted(t *testing.T, s *Shard, done <-chan error, want int64) {
+	t.Helper()
+	deadline := time.Now().Add(testWaitLimit(t))
+	for s.vicks.Load() < want {
+		select {
+		case err := <-done:
+			t.Fatalf("socket retired after %d accepted VI records: %v", s.vicks.Load(), err)
+		case <-time.After(time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("accepted VI records = %d, want %d", s.vicks.Load(), want)
+		}
+	}
+}
+
+// TestIssue86MeasuredVIReleasesKeepTheSocket covers the 2026-10-14 and
+// 2026-12-07 measured releases, which all send CNTG_VI_HOUR=000000. Treating
+// that as a damaged clock cut the KRX socket on every release.
+func TestIssue86MeasuredVIReleasesKeepTheSocket(t *testing.T) {
+	ctx := context.Background()
+	rdb := testRedis(t)
+	const date = "20261014"
+	key := marketdata.VIEventKey(date)
+	t.Cleanup(func() { rdb.Del(ctx, viActiveKey, key, "md:vi:raw") })
+
+	s := kisTestShard(nil, false)
+	s.bus = &RedisBus{rdb: rdb}
+	s.kis.entry = newKISEntryState(nil)
+	s.domesticSession = func() SessionState {
+		return SessionState{CalendarState: "KnownOpen", IsTradingDay: true, MarketTradingDate: date}
+	}
+	peer, done := kisVIStream(t, ctx, s, date)
+	ackKISVI(t, peer, date)
+	activation := func(code, trigger string) string {
+		return "0|H0STVIC0|001|" + strings.Join([]string{date, code, "fixture", "4", "Y", "000000", trigger, "1", "0", "0", "0.00", "0", "0.00", "1", "N"}, "^")
+	}
+	for i, raw := range issue86MeasuredKRXVIReleases {
+		fields := strings.Split(strings.SplitN(raw, "|", 4)[3], "^")
+		code, cancel := fields[1], fields[5]
+		sendKISVI(t, peer, activation(code, "090001"))
+		sendKISVI(t, peer, raw)
+		waitKISVIAccepted(t, s, done, int64(2*(i+1)))
+		if rdb.HExists(ctx, viActiveKey, code).Val() {
+			t.Fatalf("%s: release kept the active VI row", code)
+		}
+		var event map[string]string
+		if err := json.Unmarshal([]byte(rdb.HGet(ctx, key, marketdata.VIEventField("krx", code, "")).Val()), &event); err != nil {
+			t.Fatalf("%s: release event: %v", code, err)
+		}
+		if event["active"] != "false" || event["vi_time"] != cancel {
+			t.Fatalf("%s: release event = %v, want active=false at %s", code, event, cancel)
+		}
+	}
+
+	// 2026-12-07 09:09:06 activation and 09:11:06 release of 004690.
+	const issueDate = "20261207"
+	t.Cleanup(func() { rdb.Del(ctx, viActiveKey, marketdata.VIEventKey(issueDate)) })
+	rdb.Del(ctx, viActiveKey, marketdata.VIEventKey(issueDate), "md:vi:raw")
+	issue := kisTestShard(nil, false)
+	issue.bus = &RedisBus{rdb: rdb}
+	issue.kis.entry = newKISEntryState(nil)
+	issue.domesticSession = func() SessionState {
+		return SessionState{CalendarState: "KnownOpen", IsTradingDay: true, MarketTradingDate: issueDate}
+	}
+	issue.resetKISEntry(issueDate)
+	for _, raw := range []string{
+		"0|H0STVIC0|001|20261207^004690^삼천리^1^Y^000000^090906^2^130000^0^0.00^138400^-6.07^1^N",
+		"0|H0STVIC0|001|20261207^004690^삼천리^1^N^091106^000000^2^130000^0^0.00^138400^-6.07^1^N",
+	} {
+		frames, _, err := issue.decodeKIS([]byte(raw))
+		if err != nil || len(frames) != 1 {
+			t.Fatalf("measured 004690 frame decode: %v %v", frames, err)
+		}
+		if err := issue.handleKISEntryFrame(ctx, frames[0].trCd, frames[0].body, time.Now()); err != nil {
+			t.Fatalf("measured 004690 frame retired the socket: %v", err)
+		}
+	}
+	if rdb.HExists(ctx, viActiveKey, "004690").Val() {
+		t.Fatal("measured 004690 release kept the active VI row")
+	}
+	var event map[string]string
+	if err := json.Unmarshal([]byte(rdb.HGet(ctx, marketdata.VIEventKey(issueDate), marketdata.VIEventField("krx", "004690", "")).Val()), &event); err != nil {
+		t.Fatal(err)
+	}
+	if event["active"] != "false" || event["vi_time"] != "091106" {
+		t.Fatalf("measured 004690 release event = %v", event)
+	}
+
+	// 2026-12-07 09:43:57 measured SKC (011790) release from the 6567fd4a
+	// production log: CNTG_VI_HOUR=000000 with the release clock in
+	// VI_CNCL_HOUR. It must stay an accepted release, not a damaged frame.
+	const skcRelease = "0|H0STVIC0|001|20261207^011790^SKC^1^N^094357^000000^2^0^0^0.00^0^0.00^1^N"
+	for _, raw := range []string{
+		"0|H0STVIC0|001|20261207^011790^SKC^1^Y^000000^094300^2^0^0^0.00^0^0.00^1^N",
+		skcRelease,
+	} {
+		frames, _, err := issue.decodeKIS([]byte(raw))
+		if err != nil || len(frames) != 1 {
+			t.Fatalf("measured 011790 frame decode: %v %v", frames, err)
+		}
+		if err := issue.handleKISEntryFrame(ctx, frames[0].trCd, frames[0].body, time.Now()); err != nil {
+			t.Fatalf("measured 011790 frame retired the socket: %v", err)
+		}
+	}
+	if rdb.HExists(ctx, viActiveKey, "011790").Val() {
+		t.Fatal("measured 011790 release kept the active VI row")
+	}
+	var skcEvent map[string]string
+	if err := json.Unmarshal([]byte(rdb.HGet(ctx, marketdata.VIEventKey(issueDate), marketdata.VIEventField("krx", "011790", "")).Val()), &skcEvent); err != nil {
+		t.Fatal(err)
+	}
+	if skcEvent["active"] != "false" || skcEvent["vi_time"] != "094357" {
+		t.Fatalf("measured 011790 release event = %v", skcEvent)
+	}
+}
+
+// TestIssue86KISVIReleaseOrderingAcrossAxes keeps the #85 temporal protection
+// for origin-less releases: a past or equal-time release must not erase a
+// newer activation on any axis.
+func TestIssue86KISVIReleaseOrderingAcrossAxes(t *testing.T) {
+	ctx := context.Background()
+	rdb := testRedis(t)
+	const date = "20261204"
+	key := marketdata.VIEventKey(date)
+	t.Cleanup(func() { rdb.Del(ctx, viActiveKey, key, "md:vi:raw") })
+
+	for _, tc := range []struct{ tr, axis, exchange string }{
+		{"H0STVIC0", "krx", ""},
+		{"H0NXVIC0", "nxt", ""},
+		{"H0UNVIC0", "unified", "1"},
+	} {
+		t.Run(tc.axis, func(t *testing.T) {
+			s := kisTestShard(nil, false)
+			s.bus = &RedisBus{rdb: rdb}
+			s.kis.entry = newKISEntryState(nil)
+			s.resetKISEntry(date)
+			deliver := func(cls, trigger, cancel string) error {
+				values := []string{date, "005930", "fixture", "1", cls, cancel, trigger, "1", "100", "90", "10", "95", "5", "1"}
+				if tc.exchange != "" {
+					values = append(values, tc.exchange)
+				}
+				values = append(values, "N")
+				frames, _, err := s.decodeKIS([]byte("0|" + tc.tr + "|1|" + strings.Join(values, "^")))
+				if err != nil || len(frames) != 1 {
+					t.Fatalf("decode: %v %v", frames, err)
+				}
+				return s.handleKISEntryFrame(ctx, tc.tr, frames[0].body, time.Now())
+			}
+			field := axisField(tc.axis, "005930")
+			if tc.exchange != "" {
+				field += ":" + tc.exchange
+			}
+			if err := deliver("Y", "090030", "000000"); err != nil {
+				t.Fatal(err)
+			}
+			activation := rdb.HGet(ctx, viActiveKey, field).Val()
+			if activation == "" {
+				t.Fatal("activation row missing")
+			}
+			for _, cancel := range []string{"090020", "090030"} {
+				if err := deliver("N", "000000", cancel); err != nil {
+					t.Fatalf("release %s: %v", cancel, err)
+				}
+				if got := rdb.HGet(ctx, viActiveKey, field).Val(); got != activation {
+					t.Fatalf("release %s changed the newer activation: %q", cancel, got)
+				}
+			}
+			if err := deliver("N", "000000", "090040"); err != nil {
+				t.Fatal(err)
+			}
+			if rdb.HExists(ctx, viActiveKey, field).Val() {
+				t.Fatal("later release kept the active VI row")
+			}
+			var event map[string]string
+			if err := json.Unmarshal([]byte(rdb.HGet(ctx, key, marketdata.VIEventField(tc.axis, "005930", tc.exchange)).Val()), &event); err != nil {
+				t.Fatal(err)
+			}
+			if event["active"] != "false" || event["vi_time"] != "090040" {
+				t.Fatalf("release event = %v", event)
+			}
+			// A release with a filled origin that is damaged, or that follows
+			// the release clock, must still fail closed in Redis.
+			for _, origin := range []string{"106099", "090100"} {
+				_, err := (&RedisBus{rdb: rdb}).PublishVI(ctx, map[string]string{"axis": tc.axis, "shcode": "000660", "business_date": date,
+					"active": "false", "vi_time": "090040", "recv_ts": "0", "kis_exch_cls_code": tc.exchange}, map[string]any{"CNTG_VI_HOUR": origin})
+				if err == nil {
+					t.Fatalf("release with origin %s did not fail closed", origin)
+				}
+			}
+		})
+	}
+}
+
+// TestIssue105ETNSevenDigitVIRoutesToCatalogCode covers the measured 7-digit ETN
+// VI records (measured 2026-12-07: Q520099 and Q530083). KIS prefixes ETNs with
+// Q; the catalog, desk and REST cache all use the six digits, so a VI event for
+// an ETN must route to that code on every axis instead of being discarded.
+func TestIssue105ETNSevenDigitVIRoutesToCatalogCode(t *testing.T) {
+	ctx := context.Background()
+	rdb := testRedis(t)
+	const date = "20261207"
+	key := marketdata.VIEventKey(date)
+	t.Cleanup(func() { rdb.Del(ctx, viActiveKey, key, "md:vi:raw") })
+
+	s := kisTestShard(nil, false)
+	s.bus = &RedisBus{rdb: rdb}
+	s.kis.entry = newKISEntryState(nil)
+	s.domesticSession = func() SessionState {
+		return SessionState{CalendarState: "KnownOpen", IsTradingDay: true, MarketTradingDate: date}
+	}
+	peer, done := kisVIStream(t, ctx, s, date)
+	ackKISVI(t, peer, date)
+	record := func(code, cls, cancel, trigger, exchange string) string {
+		values := []string{date, code, "fixture", "4", cls, cancel, trigger, "1", "0", "0", "0.00", "0", "0.00", "1"}
+		if exchange != "" {
+			values = append(values, exchange)
+		}
+		return strings.Join(append(values, "N"), "^")
+	}
+	// The measured 2026-12-07 09:44:59 H0STVIC0 frame, verbatim but with its
+	// activation/release clocks. ETP_YN=Y marks the ETN.
+	measured := func(cls, cancel, trigger string) string {
+		return strings.Join([]string{date, "Q520099", "미래에셋 인버스 2X 반도체 ETN", "1", cls, cancel, trigger,
+			"1", "0", "0", "0.00", "0", "0.00", "1", "Y"}, "^")
+	}
+	field := func(axis, code, exchange string) string {
+		if exchange != "" {
+			return axis + ":" + code + ":" + exchange
+		}
+		return axisField(axis, code)
+	}
+	eventActive := func(axis, code, exchange string) string {
+		var event map[string]string
+		if err := json.Unmarshal([]byte(rdb.HGet(ctx, key, marketdata.VIEventField(axis, code, exchange)).Val()), &event); err != nil {
+			t.Fatalf("%s:%s event: %v", axis, code, err)
+		}
+		return event["active"]
+	}
+
+	// Activation: the measured ETN on KRX plus Q530083 on NXT and unified.
+	sendKISVI(t, peer, "0|H0STVIC0|001|"+measured("Y", "000000", "094459"))
+	sendKISVI(t, peer, "0|H0NXVIC0|001|"+record("Q530083", "Y", "000000", "090001", ""))
+	sendKISVI(t, peer, "0|H0UNVIC0|001|"+record("Q530083", "Y", "000000", "090002", "1"))
+	waitKISVIAccepted(t, s, done, 3)
+	for _, tc := range []struct{ axis, code, exchange string }{
+		{"krx", "520099", ""}, {"nxt", "530083", ""}, {"unified", "530083", "1"},
+	} {
+		if !rdb.HExists(ctx, viActiveKey, field(tc.axis, tc.code, tc.exchange)).Val() {
+			t.Fatalf("%s active VI %s missing", tc.axis, tc.code)
+		}
+		if got := eventActive(tc.axis, tc.code, tc.exchange); got != "true" {
+			t.Fatalf("%s event active = %q, want true", tc.axis, got)
+		}
+	}
+	// A routed ETN must not trip the unidentified-axis fail-closed.
+	s.kis.entry.mu.Lock()
+	for k, c := range s.kis.entry.vi {
+		if c.Reason == "unidentified_vi_record" {
+			s.kis.entry.mu.Unlock()
+			t.Fatalf("routed ETN VI failed axis %q closed: %+v", k, c)
+		}
+	}
+	s.kis.entry.mu.Unlock()
+
+	// Release (CNTG_VI_HOUR=000000) clears the active rows on every axis and
+	// must not retire the socket.
+	sendKISVI(t, peer, "0|H0STVIC0|001|"+measured("N", "094500", "000000"))
+	sendKISVI(t, peer, "0|H0NXVIC0|001|"+record("Q530083", "N", "090003", "000000", ""))
+	sendKISVI(t, peer, "0|H0UNVIC0|001|"+record("Q530083", "N", "090004", "000000", "1"))
+	waitKISVIAccepted(t, s, done, 6)
+	for _, tc := range []struct{ axis, code, exchange string }{
+		{"krx", "520099", ""}, {"nxt", "530083", ""}, {"unified", "530083", "1"},
+	} {
+		if rdb.HExists(ctx, viActiveKey, field(tc.axis, tc.code, tc.exchange)).Val() {
+			t.Fatalf("%s release kept active VI %s", tc.axis, tc.code)
+		}
+		if got := eventActive(tc.axis, tc.code, tc.exchange); got != "false" {
+			t.Fatalf("%s release event active = %q, want false", tc.axis, got)
+		}
+	}
+
+	// Lowercase q normalizes too; a non-numeric suffix and a foreign prefix do
+	// not route (they fail the KRX axis closed instead).
+	sendKISVI(t, peer, "0|H0STVIC0|001|"+record("q500067", "Y", "000000", "091000", ""))
+	waitKISVIAccepted(t, s, done, 7)
+	if !rdb.HExists(ctx, viActiveKey, "500067").Val() {
+		t.Fatal("lowercase ETN q500067 did not route to 500067")
+	}
+	sendKISVI(t, peer, "0|H0STVIC0|001|"+record("Q53008A", "Y", "000000", "091100", ""))
+	sendKISVI(t, peer, "0|H0STVIC0|001|"+record("A530083", "Y", "000000", "091101", ""))
+	// A following normal record proves the earlier frames were all processed.
+	sendKISVI(t, peer, "0|H0STVIC0|001|"+record("005930", "Y", "000000", "091102", ""))
+	waitKISVIAccepted(t, s, done, 8)
+	if rdb.HExists(ctx, viActiveKey, "Q53008A").Val() || rdb.HExists(ctx, viActiveKey, "A530083").Val() {
+		t.Fatal("unidentified ETN-shaped records routed")
+	}
+	s.kis.entry.mu.Lock()
+	reason := s.kis.entry.vi["krx"].Reason
+	s.kis.entry.mu.Unlock()
+	if reason != "unidentified_vi_record" {
+		t.Fatalf("non-numeric/foreign prefix did not fail KRX closed: %q", reason)
+	}
+}
+
+// TestIssue105KISVIUnidentifiedRecordsFailClosedPerAxis covers 15/16-field VI
+// records whose MKSC_SHRN_ISCD cannot be identified (empty, Q with a non-digit,
+// or a foreign 7-digit prefix). The frame is intact, so the socket stays up and
+// only that axis fails closed: the gateway must not reuse a prior REST "no VI".
+func TestIssue105KISVIUnidentifiedRecordsFailClosedPerAxis(t *testing.T) {
+	ctx := context.Background()
+	rdb := testRedis(t)
+	const date = "20261207"
+	key := marketdata.VIEventKey(date)
+	t.Cleanup(func() { rdb.Del(ctx, viActiveKey, key, "md:vi:raw") })
+
+	s := kisTestShard(nil, false)
+	s.bus = &RedisBus{rdb: rdb}
+	s.kis.entry = newKISEntryState(nil)
+	s.domesticSession = func() SessionState {
+		return SessionState{CalendarState: "KnownOpen", IsTradingDay: true, MarketTradingDate: date}
+	}
+	feed := &Feed{}
+	shards := []*Shard{s}
+	feed.shards.Store(&shards)
+	status := func() marketdata.EntrySafety {
+		return marketdata.ParseEntrySafety(map[string]string{"entry_safety": feed.entrySafetyStatus(time.Now())})
+	}
+	waitReason := func(field, reason string) {
+		t.Helper()
+		for until := time.Now().Add(testWaitLimit(t)); time.Now().Before(until); time.Sleep(time.Millisecond) {
+			if status().VI[field].Reason == reason {
+				return
+			}
+		}
+		t.Fatalf("%s reason did not become %q: %+v", field, reason, status().VI[field])
+	}
+	peer, done := kisVIStream(t, ctx, s, date)
+	ackKISVI(t, peer, date)
+	alive := func(when string) {
+		t.Helper()
+		select {
+		case err := <-done:
+			t.Fatalf("%s retired the socket: %v", when, err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	// Register the other axes' symbol VI so isolation is observable.
+	for _, sub := range []Sub{{"H0NXVIC0", "005930"}, {"H0UNVIC0", "005930"}} {
+		s.prepareKISSafetyRegistration(sub)
+		s.handleKISEntryACK(sub.TrCd, sub.TrKey, registerOK, time.Now())
+	}
+	record := func(code, trigger string, unified bool) string {
+		values := []string{date, code, "fixture", "4", "Y", "000000", trigger, "1", "0", "0", "0.00", "0", "0.00", "1"}
+		if unified {
+			values = append(values, "1")
+		}
+		return strings.Join(append(values, "N"), "^")
+	}
+
+	sendKISVI(t, peer, "0|H0STVIC0|001|"+record("005930", "090001", false))
+	waitKISVIAccepted(t, s, done, 1)
+	before := rdb.HGet(ctx, viActiveKey, "005930").Val()
+	if before == "" {
+		t.Fatal("existing activation row missing")
+	}
+
+	// KRX blank code and Q53008A: the same batch's normal 000660 and the later
+	// 035420 must still be processed; the existing 005930 row must not change.
+	sendKISVI(t, peer, "0|H0STVIC0|002|"+record("", "090500", false)+"^"+record("000660", "090500", false))
+	sendKISVI(t, peer, "0|H0STVIC0|001|"+record("Q53008A", "090600", false))
+	sendKISVI(t, peer, "0|H0STVIC0|001|"+record("035420", "090800", false))
+	waitKISVIAccepted(t, s, done, 3)
+
+	if got := rdb.HGet(ctx, viActiveKey, "005930").Val(); got != before {
+		t.Fatalf("unidentified records changed the existing active VI: %q", got)
+	}
+	if !rdb.HExists(ctx, viActiveKey, "000660").Val() || !rdb.HExists(ctx, viActiveKey, "035420").Val() {
+		t.Fatal("normal record beside an unidentified one was not processed")
+	}
+	if got := rdb.HLen(ctx, viActiveKey).Val(); got != 3 {
+		t.Fatalf("active VI rows = %d, want 3", got)
+	}
+	// The following normal 035420 frame must not clear the unidentified reason.
+	if got := status().VI["krx"]; got.State != "unconfirmed" || got.Reason != "unidentified_vi_record" || got.RegistrationAckAt != 0 {
+		t.Fatalf("krx VI = %+v, want unconfirmed/unidentified_vi_record without an ACK", got)
+	}
+	if got := status().VI["nxt:005930"]; got.State != "confirmed" || got.Reason == "unidentified_vi_record" {
+		t.Fatalf("krx failure leaked into nxt:005930: %+v", got)
+	}
+	alive("KRX unidentified record")
+
+	// NXT blank code fails only the NXT axis; KRX and unified stay as they were.
+	sendKISVI(t, peer, "0|H0NXVIC0|001|"+record("", "090900", false))
+	waitReason("nxt:005930", "unidentified_vi_record")
+	if got := status().VI["unified:005930"]; got.State != "confirmed" {
+		t.Fatalf("nxt failure leaked into unified:005930: %+v", got)
+	}
+	alive("NXT unidentified record")
+
+	// Unified blank code fails only the unified axis; NXT stays as it was.
+	sendKISVI(t, peer, "0|H0UNVIC0|001|"+record("", "090950", true))
+	waitReason("unified:005930", "unidentified_vi_record")
+	alive("unified unidentified record")
 }
