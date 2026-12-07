@@ -170,13 +170,13 @@ impl Drop for EnvGuard {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn consecutive_two_no_trade_minutes_advance_without_rest_and_block_on_gaps_or_skewed_snapshots(
 ) {
     live_minute_scenario(None).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn twelve_failure_paths_block_then_recover_on_real_evidence() {
     use FailurePath::*;
     for fault in [
@@ -195,6 +195,118 @@ async fn twelve_failure_paths_block_then_recover_on_real_evidence() {
     ] {
         live_minute_scenario(Some(fault)).await;
     }
+}
+
+/// WTS #109: with the clock paused, only an explicit virtual advance may pass
+/// the product's real 3 s deadline. The fixture announces the status request
+/// and then holds the answer, so the wall clock cannot end the wait and the
+/// `Err("continuity_status_deadline")` below proves the deadline is still the
+/// exact contract `minute_readiness` hands to `feed_continuity`.
+#[tokio::test(start_paused = true)]
+async fn readiness_status_deadline_still_expires_exactly_at_the_product_deadline() {
+    use crate::candle_expectations::tests::ordinary;
+
+    let _consent = tests::MockLiveConsent::enable();
+    let _account = EnvGuard::set("KIWOOM_PROD_ACCOUNT", "10000000");
+    let _batch = EnvGuard::set(
+        "MARKET_CANDLE_BATCH_POLICY_JSON",
+        r#"{"revision":"fixture","max_codes":10,"max_bars":30,"max_body_bytes":4096,"max_response_bytes":65536,"timeout_ms":1000,"concurrency":1}"#,
+    );
+    let start = instant("2026-11-12T00:00:00Z");
+    let test_temp = crate::test_temp::TestTempDir::new("wts109-deadline");
+    let root = test_temp.path().to_path_buf();
+    crate::wts_calendar::write_fixture(&root, vec![ordinary("kr", "krx", start.date_naive())]);
+    let seen = Arc::new(AtomicUsize::new(0));
+    let app = Router::new().fallback({
+        let seen = seen.clone();
+        move |request: axum::extract::Request| {
+            let seen = seen.clone();
+            async move {
+                let response = match request.uri().path() {
+                    "/api/markets/realtime/status" => {
+                        // The real clock must not end this wait; only the paused
+                        // virtual clock may expire the product deadline.
+                        seen.fetch_add(1, Ordering::SeqCst);
+                        std::future::pending::<()>().await;
+                        unreachable!()
+                    }
+                    "/api/markets/realtime/candles/batch" => {
+                        assert_eq!(request.method(), Method::POST);
+                        let raw =
+                            axum::body::to_bytes(request.into_body(), 65536).await.unwrap();
+                        let frame: Value = serde_json::from_slice(&raw).unwrap();
+                        json!({"schema_version":1,"capability_revision":"fixture","venue":frame["venue"],
+                            "market_session":frame["market_session"],"as_of":frame["as_of"],
+                            "trading_date":frame["trading_date"],
+                            "results":[{"code":"005930","status":"empty","bars":[]}]})
+                    }
+                    _ => json!({}),
+                };
+                (StatusCode::OK, Json(response))
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let root_text = root.to_str().unwrap();
+    let state = Arc::new(crate::series_fetch::tests::n7f_test_state(&root, &base));
+    let scope = cycle::ObservationScope {
+        data_root: root_text,
+        user_id: "fixture",
+        mode: "prod",
+        workspace_kind: WATCH_BOT_WORKSPACE_KIND_LIVE_ORDER,
+        job_id: "coverage",
+    };
+    let at = start + chrono::Duration::seconds(1);
+    let listing = [("005930".into(), "kospi")].into();
+    let codes = vec!["005930".into()];
+    let feed = drive_while_paused(crate::series_fetch::fetch_scoped_feed_minute_batch(
+        &state, &codes, "J", at, &listing,
+    ))
+    .await;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    let coord = coordinate();
+    let readiness = state.watch_bot.minute_readiness(
+        &state,
+        &scope,
+        &coord,
+        feed.get("005930"),
+        history::MinuteEvaluation {
+            at,
+            deadline,
+            wake_on_repair: false,
+        },
+    );
+    tokio::pin!(readiness);
+    let watchdog = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut advanced = false;
+    let result = loop {
+        tokio::select! {
+            biased;
+            result = &mut readiness => break result,
+            _ = tokio::task::yield_now() => {
+                assert!(
+                    std::time::Instant::now() < watchdog,
+                    "readiness never consumed the held status response"
+                );
+                if !advanced && seen.load(Ordering::SeqCst) > 0 {
+                    advanced = true;
+                    tokio::time::advance(
+                        std::time::Duration::from_secs(3) + std::time::Duration::from_millis(1),
+                    )
+                    .await;
+                }
+            }
+        }
+    };
+    assert!(advanced, "fixture never received the status request");
+    assert_eq!(
+        result.err(),
+        Some("continuity_status_deadline".to_string()),
+        "the product deadline must still expire on virtual time alone"
+    );
+    server.abort();
 }
 
 async fn evaluate_wakeup(
@@ -243,6 +355,33 @@ async fn evaluate_wakeup(
         .iter()
         .any(|record| record.dedupe_key == event.dedupe_key && record.status == "processed"));
     saved
+}
+
+/// Drives a future on the paused current-thread clock (WTS #109).
+///
+/// With `start_paused = true`, an idle park while loopback I/O is in flight
+/// auto-advances virtual time to the next pending timer, so the product's real
+/// 3 s / 1 s deadlines could expire although the fixture answers immediately.
+/// Keeping the future runnable through `yield_now` means the scheduler only
+/// parks with a zero timeout: loopback I/O keeps progressing but virtual time
+/// never moves. The std-clock bound is a hang watchdog only; no assertion
+/// depends on it.
+async fn drive_while_paused<F: std::future::Future>(future: F) -> F::Output {
+    tokio::pin!(future);
+    let watchdog = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        tokio::select! {
+            biased;
+            result = &mut future => return result,
+            _ = tokio::task::yield_now() => {
+                std::thread::yield_now();
+                assert!(
+                    std::time::Instant::now() < watchdog,
+                    "real-time watchdog expired while driving paused loopback I/O"
+                );
+            }
+        }
+    }
 }
 
 async fn live_minute_scenario(fault: Option<FailurePath>) {
@@ -419,34 +558,34 @@ async fn live_minute_scenario(fault: Option<FailurePath>) {
         as_of: start,
         min_bars: 1,
     };
-    let warmed = crate::history_cache::fetch_for_watch_bot(&state, &warm, None)
+    let warmed = drive_while_paused(crate::history_cache::fetch_for_watch_bot(&state, &warm, None))
         .await
         .unwrap();
     assert!(warmed.verified && warmed.bars.iter().any(|row| row.candle.ts == prior));
     let listing = [("005930".into(), "kospi")].into();
     let codes = vec!["005930".into()];
     let at = start + chrono::Duration::seconds(1);
-    let feed =
-        crate::series_fetch::fetch_scoped_feed_minute_batch(&state, &codes, "J", at, &listing)
-            .await;
-    history::TEST_CANDLE_NOW
-        .scope(
-            at,
-            state.watch_bot.minute_readiness(
-                &state,
-                &scope,
-                &coordinate(),
-                feed.get("005930"),
-                history::MinuteEvaluation {
-                    at,
-                    deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(3),
-                    wake_on_repair: true,
-                },
-            ),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let feed = drive_while_paused(crate::series_fetch::fetch_scoped_feed_minute_batch(
+        &state, &codes, "J", at, &listing,
+    ))
+    .await;
+    drive_while_paused(history::TEST_CANDLE_NOW.scope(
+        at,
+        state.watch_bot.minute_readiness(
+            &state,
+            &scope,
+            &coordinate(),
+            feed.get("005930"),
+            history::MinuteEvaluation {
+                at,
+                deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(3),
+                wake_on_repair: true,
+            },
+        ),
+    ))
+    .await
+    .unwrap()
+    .unwrap();
     let initial_wakeup = repair_wakeups.try_recv().unwrap();
     assert_eq!(initial_wakeup.source, event_runtime::REPAIR_WAKEUP);
     assert_eq!(initial_wakeup.event_at, start.to_rfc3339());
@@ -465,7 +604,7 @@ async fn live_minute_scenario(fault: Option<FailurePath>) {
                 at,
             )
             .unwrap();
-            let saved = evaluate_wakeup(&state, &scope, wakeup, at).await;
+            let saved = drive_while_paused(evaluate_wakeup(&state, &scope, wakeup, at)).await;
             let row = &saved.jobs[0].stocks[0];
             assert_eq!(
                 orders.load(Ordering::SeqCst),
@@ -503,7 +642,7 @@ async fn live_minute_scenario(fault: Option<FailurePath>) {
                     repaired.event_at,
                     (at - chrono::Duration::seconds(1)).to_rfc3339()
                 );
-                evaluate_wakeup(&state, &scope, repaired, at).await;
+                drive_while_paused(evaluate_wakeup(&state, &scope, repaired, at)).await;
                 assert_eq!(
                     orders.load(Ordering::SeqCst),
                     0,
@@ -529,9 +668,14 @@ async fn live_minute_scenario(fault: Option<FailurePath>) {
         now.store(at.timestamp(), Ordering::SeqCst);
         if minute == 2 {
             boundary_pending.store(true, Ordering::SeqCst);
-            history::TEST_CANDLE_NOW.scope(at, state.watch_bot.evaluate_job_once(
-                state.clone(), scope.user_id, scope.mode, kind, scope.job_id,
-            )).await.unwrap();
+            drive_while_paused(history::TEST_CANDLE_NOW.scope(
+                at,
+                state.watch_bot.evaluate_job_once(
+                    state.clone(), scope.user_id, scope.mode, kind, scope.job_id,
+                ),
+            ))
+            .await
+            .unwrap();
             let saved = state.watch_bot.workspace_snapshot(scope.user_id, scope.mode, kind).await;
             let row = &saved.jobs[0].stocks[0];
             assert_eq!(row.last_signal_action.as_deref(), Some("HOLD"));
@@ -550,21 +694,20 @@ async fn live_minute_scenario(fault: Option<FailurePath>) {
             now.store(published_at.timestamp(), Ordering::SeqCst);
             let wakeup = event_runtime::continuity_wakeup(event_runtime::MINUTE_WAKEUP, "kr", "J",
                 "005930", at.timestamp() - 1, published_at).unwrap();
-            evaluate_wakeup(&state, &scope, wakeup, published_at).await;
+            drive_while_paused(evaluate_wakeup(&state, &scope, wakeup, published_at)).await;
         } else {
-            history::TEST_CANDLE_NOW
-                .scope(
-                    at,
-                    state.watch_bot.evaluate_job_once(
-                        state.clone(),
-                        scope.user_id,
-                        scope.mode,
-                        kind,
-                        scope.job_id,
-                    ),
-                )
-                .await
-                .unwrap();
+            drive_while_paused(history::TEST_CANDLE_NOW.scope(
+                at,
+                state.watch_bot.evaluate_job_once(
+                    state.clone(),
+                    scope.user_id,
+                    scope.mode,
+                    kind,
+                    scope.job_id,
+                ),
+            ))
+            .await
+            .unwrap();
         }
         let saved = state
             .watch_bot
@@ -597,19 +740,18 @@ async fn live_minute_scenario(fault: Option<FailurePath>) {
     skew.store(true, Ordering::SeqCst);
     let at = start + chrono::Duration::seconds(181);
     now.store(at.timestamp(), Ordering::SeqCst);
-    history::TEST_CANDLE_NOW
-        .scope(
-            at,
-            state.watch_bot.evaluate_job_once(
-                state.clone(),
-                scope.user_id,
-                scope.mode,
-                kind,
-                scope.job_id,
-            ),
-        )
-        .await
-        .unwrap();
+    drive_while_paused(history::TEST_CANDLE_NOW.scope(
+        at,
+        state.watch_bot.evaluate_job_once(
+            state.clone(),
+            scope.user_id,
+            scope.mode,
+            kind,
+            scope.job_id,
+        ),
+    ))
+    .await
+    .unwrap();
     assert_eq!(
         orders.load(Ordering::SeqCst),
         2,
@@ -624,7 +766,7 @@ async fn live_minute_scenario(fault: Option<FailurePath>) {
         at,
     )
     .unwrap();
-    evaluate_wakeup(&state, &scope, late, at).await;
+    drive_while_paused(evaluate_wakeup(&state, &scope, late, at)).await;
     assert_eq!(
         orders.load(Ordering::SeqCst),
         2,
