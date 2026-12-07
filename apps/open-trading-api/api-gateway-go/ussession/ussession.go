@@ -390,7 +390,7 @@ var BrokerOrderWindows = map[string]BrokerOrderPolicy{
 		OrderDateRollover:  BrokerOrderRollover{Mode: OrderDateRolloverETDate},
 	},
 	"ls": {
-		Source:             "ls COSAT00301 official spec (daytime unsupported)",
+		Source:             "ls overseas stock order official spec (daytime unsupported)",
 		DaytimeEnabled:     false,
 		DaytimeStartETMin:  nil,
 		DaytimeStartKSTMin: nil,
