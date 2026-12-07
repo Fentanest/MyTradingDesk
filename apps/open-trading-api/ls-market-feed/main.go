@@ -43,7 +43,10 @@ type Feed struct {
 	// kisApprovals caches one approval_key per KIS key across reconnects (F1 B).
 	kisApprovals      *kisApprovals
 	kisOrderKeyWanted atomic.Bool
-	mu                sync.Mutex
+	// kisNXT is the verified NXT representative store shared by every KIS shard
+	// across rebuilds, so a reconnect keeps the same-day representative and budget.
+	kisNXT *kisNXTRepresentatives
+	mu     sync.Mutex
 	// rebuildMu is the single owner of token issuance + shard replacement. Daily,
 	// watchlist and operator reconnects may race, but two builds must never mint
 	// tokens or replace/cancel shard generations concurrently.
@@ -79,6 +82,7 @@ type Feed struct {
 
 func newFeed(cfg Config, bus *RedisBus, kst *time.Location) *Feed {
 	f := &Feed{cfg: cfg, bus: bus, kst: kst, wsSessions: newSocketSessions()}
+	f.kisNXT = newKISNXTRepresentatives(cfg.GatewayInternalURL)
 	bus.configureDefaultRealtimeCoordinate(cfg.FeedMode)
 	f.label.Store("장마감")
 	f.session.Store(SessionState{CalendarState: "Unknown", KrxPhase: KrxClosed, NxtPhase: NxtClosed, Label: "세션 확인 불가"})
@@ -449,6 +453,13 @@ func (f *Feed) buildShards(ctx context.Context) ([]*Shard, map[string]time.Time,
 	// of this physical session order; LS carries overflow and US symbols.
 	kisKeys := map[string]kisKey{}
 	kisCandidates := kisMarketCandidates(symbols)
+	// The representative store lives on the Feed, not the shard generation, so a
+	// rebuild/reconnect keeps the verified NXT codes and the same-day lookup budget.
+	kisNXT := f.kisNXT
+	if kisNXT == nil {
+		kisNXT = newKISNXTRepresentatives(f.cfg.GatewayInternalURL)
+		f.kisNXT = kisNXT
+	}
 	orderKeyWanted := f.cfg.FillBudgetMode != "f2" && LoadKISOrderKeyWanted(f.cfg.BotDemandPath)
 	f.kisOrderKeyWanted.Store(orderKeyWanted)
 	for _, key := range f.cfg.KISKeys {
@@ -494,6 +505,7 @@ func (f *Feed) buildShards(ctx context.Context) ([]*Shard, map[string]time.Time,
 				worker.marketByCode[symbol.Shcode] = symbol.Market
 			}
 			worker.kis.entry = newKISEntryState(kisCandidates)
+			worker.kis.entry.nxt = kisNXT
 		} else {
 			worker = NewShard(id, f.cfg, tokens[session.Spec.Key], nil, f.bus, f.sessionLabel, false)
 			worker.keyID = session.Spec.Key
@@ -826,6 +838,7 @@ func (f *Feed) run(parent context.Context) error {
 	}
 	go f.watchlistTicker(ctx)
 	go f.reconnectScheduler(ctx)
+	go f.runKISNXTRepresentatives(ctx)
 	<-ctx.Done()
 	return nil
 }

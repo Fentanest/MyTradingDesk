@@ -922,6 +922,23 @@ export interface LsMarketStatus {
 export interface LsMarketStatusResponse {
   source: string;
   markets: LsMarketStatus[];
+  /** 피드 관문 상태. 축·시장별 장운영 확인 여부 — 미확인이면 「재기동 직후 미확인」이다. */
+  entry_safety?: {
+    provider?: string;
+    connected?: boolean;
+    business_date?: string;
+    markets?: Record<
+      string,
+      {
+        state?: string;
+        measured?: boolean;
+        reason?: string;
+        last_received_at?: number;
+        last_confirmed_at?: number;
+      }
+    >;
+  };
+  entry_safety_query_failed?: boolean;
 }
 
 export async function getLsMarketStatus(): Promise<LsMarketStatusResponse> {

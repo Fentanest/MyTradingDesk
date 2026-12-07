@@ -5,6 +5,7 @@ import {
   getLsMarketStatus,
   getLsRealtimeVI,
   type LsMarketStatus,
+  type LsMarketStatusResponse,
   type LsRealtimeVI,
   type LsRealtimeVIResponse,
 } from "@/lib/api/market";
@@ -71,6 +72,168 @@ async function loadActiveMarketStatusAlerts(): Promise<LsMarketStatus[]> {
   return (res.markets ?? []).filter(
     (m) => m.sidecar === "on" || m.circuit === "on",
   );
+}
+
+/** 장운영 스냅샷 — 첫 응답 전(loaded=false)과 조회 실패를 구분한다. */
+export type MarketStatusSnapshot = {
+  loaded: boolean;
+  alerts: LsMarketStatus[];
+  entrySafety?: LsMarketStatusResponse["entry_safety"];
+  queryFailed: boolean;
+};
+
+// 모든 세션 판정의 합집합. sameMarketStatus가 비교하는 고정 좌표이기도 하다.
+const MARKET_STATUS_COORDINATES = ["krx:kospi", "krx:kosdaq", "nxt:kospi", "nxt:kosdaq"] as const;
+
+const NO_MARKET_STATUS_SNAPSHOT: MarketStatusSnapshot = {
+  loaded: false,
+  alerts: [],
+  entrySafety: undefined,
+  queryFailed: false,
+};
+
+// 선택 세션의 실제 확인 대상 좌표. 통합(unified:*)은 KIS 10필드 명세에 종목코드가
+// 없어 개별 상장시장 확인이 불가능하므로, UN은 실제 두 거래소(krx·nxt)로 판정한다.
+export function marketStatusCoordinates(session: string | null | undefined): string[] {
+  switch (session) {
+    case "J":
+      return ["krx:kospi", "krx:kosdaq"];
+    case "NX":
+      return ["nxt:kospi", "nxt:kosdaq"];
+    default:
+      return [...MARKET_STATUS_COORDINATES];
+  }
+}
+
+function activeAlertsOf(res: LsMarketStatusResponse): LsMarketStatus[] {
+  return (res.markets ?? [])
+    .filter((m) => m.sidecar === "on" || m.circuit === "on")
+    // HGetAll map order varies between polls; sort so the chip list (and
+    // sameMarketStatus) is stable for the same set of alerts.
+    .sort((a, b) => {
+      const market = a.market.localeCompare(b.market);
+      return market !== 0 ? market : (a.axis ?? "").localeCompare(b.axis ?? "");
+    });
+}
+
+/** 폴 응답 두 개가 화면에 같은 의미인지 비교한다(경보 칩 + 확인 좌표 + 실패). */
+export function sameMarketStatus(a: MarketStatusSnapshot, b: MarketStatusSnapshot): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a.loaded !== b.loaded || a.queryFailed !== b.queryFailed) {
+    return false;
+  }
+  if (a.alerts.length !== b.alerts.length) {
+    return false;
+  }
+  for (let i = 0; i < a.alerts.length; i += 1) {
+    const x = a.alerts[i];
+    const y = b.alerts[i];
+    if (x.market !== y.market || x.axis !== y.axis || x.circuit !== y.circuit || x.sidecar !== y.sidecar) {
+      return false;
+    }
+  }
+  for (const coordinate of MARKET_STATUS_COORDINATES) {
+    const x = a.entrySafety?.markets?.[coordinate];
+    const y = b.entrySafety?.markets?.[coordinate];
+    if ((x?.state ?? "") !== (y?.state ?? "")) {
+      return false;
+    }
+    if ((x?.measured === true) !== (y?.measured === true)) {
+      return false;
+    }
+    if ((x?.reason ?? "") !== (y?.reason ?? "")) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** 폴 응답을 스냅샷으로 접는다. 의미가 같으면 이전 참조를 그대로 돌려준다. */
+export function reduceMarketStatusSnapshot(
+  prev: MarketStatusSnapshot,
+  res: LsMarketStatusResponse,
+): MarketStatusSnapshot {
+  const next: MarketStatusSnapshot = {
+    loaded: true,
+    alerts: activeAlertsOf(res),
+    entrySafety: res.entry_safety,
+    queryFailed: res.entry_safety_query_failed === true,
+  };
+  return sameMarketStatus(prev, next) ? prev : next;
+}
+
+/**
+ * 실제 관측이 없을 때만 true. 관측(state=confirmed·measured=true)이 오면 즉시 false.
+ *  · 첫 응답 전(loaded=false)은 초기 마운트 깜빡임을 막기 위해 false.
+ *  · 휴장·달력 미확정(모든 대상 좌표 reason=business_date_unconfirmed)은 false.
+ *  · 그 밖에 조회 실패 또는 대상 좌표 하나라도 미확인이면 true.
+ */
+export function marketStatusUnverifiedFor(
+  status: MarketStatusSnapshot,
+  session: string | null | undefined,
+): boolean {
+  if (!status.loaded) {
+    return false;
+  }
+  const coordinates = marketStatusCoordinates(session);
+  const markets = status.entrySafety?.markets ?? {};
+  if (status.queryFailed) {
+    return true;
+  }
+  if (coordinates.every((key) => markets[key]?.reason === "business_date_unconfirmed")) {
+    return false;
+  }
+  return !coordinates.every((key) => markets[key]?.state === "confirmed" && markets[key]?.measured === true);
+}
+
+/** 폴 한 번을 적용한다. res=null(일시 실패)이면 직전 상태를 그대로 유지한다. */
+export function applyMarketStatusPoll(
+  prev: MarketStatusSnapshot,
+  res: LsMarketStatusResponse | null,
+): MarketStatusSnapshot {
+  return res === null ? prev : reduceMarketStatusSnapshot(prev, res);
+}
+
+/**
+ * 장운영정보를 폴링한다. 배경 갱신이 의미상 같으면 이전 참조를 유지해 10초마다
+ * 불필요한 재렌더·깜빡임을 막고, 일시적 네트워크 실패는 직전 상태를 덮지 않는다.
+ */
+export function useMarketStatus(pollMs = 10_000, enabled = true): MarketStatusSnapshot {
+  const [value, setValue] = useState<MarketStatusSnapshot>(NO_MARKET_STATUS_SNAPSHOT);
+
+  useEffect(() => {
+    if (!enabled) {
+      return;
+    }
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const tick = async () => {
+      let next: LsMarketStatusResponse | null = null;
+      try {
+        next = await getLsMarketStatus();
+      } catch {
+        // 일시적 폴 실패: null로 두어 loaded·직전 확인 상태를 유지한다(초기화 금지).
+      }
+      if (cancelled) {
+        return;
+      }
+      setValue((prev) => applyMarketStatusPoll(prev, next));
+      timer = setTimeout(tick, pollMs);
+    };
+
+    void tick();
+    return () => {
+      cancelled = true;
+      if (timer) {
+        clearTimeout(timer);
+      }
+    };
+  }, [pollMs, enabled]);
+
+  return value;
 }
 
 export type ActiveVIs = {

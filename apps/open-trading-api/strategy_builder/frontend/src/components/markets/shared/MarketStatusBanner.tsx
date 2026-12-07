@@ -1,6 +1,9 @@
 "use client";
 
-import { useMarketStatusAlerts } from "@/components/markets/shared/useMarketRealtimeAlerts";
+import {
+  marketStatusUnverifiedFor,
+  useMarketStatus,
+} from "@/components/markets/shared/useMarketRealtimeAlerts";
 import type { LsMarketStatus } from "@/lib/api/market";
 
 const MARKET_LABEL: Record<string, string> = {
@@ -16,19 +19,25 @@ function marketLabel(market: string): string {
 // MarketStatusBanner surfaces market-wide 사이드카(sidecar)/서킷브레이커(circuit
 // breaker) events (md:market-status, KIS H0STMKO0), next to the top-right gear. It is self-quiet:
 // when no market control is active it renders nothing, so it never clutters the bar.
+// 재기동 직후처럼 장운영 프레임을 아직 못 받은 사실은 별도 중립 칩으로 표시한다.
 export function MarketStatusBanner({
   alerts: alertsProp,
+  unverified: unverifiedProp,
 }: {
   /**
    * 이미 폴해 둔 경보 목록. 데스크처럼 상위 페이지가 폴 훅을 직접 소유한 경우
    * (규칙 7 — 같은 엔드포인트를 배너가 또 폴하지 않게) 여기로 내려주면 내부
-   * 폴이 꺼진다. 무인자 사용처(Navigation)는 종전대로 내부 10초 폴로 동작한다.
+   * 폴이 꺼진다. 무인자 사용처는 종전대로 내부 10초 폴로 동작한다.
    */
   alerts?: LsMarketStatus[];
-} = {}) {
-  const polledAlerts = useMarketStatusAlerts(undefined, alertsProp === undefined);
-  const alerts = alertsProp ?? polledAlerts;
-  if (alerts.length === 0) {
+  /** 재기동 직후 미확인 표기. 미전달 시 내부 폴 결과로 판정한다. */
+  unverified?: boolean;
+}) {
+  const internal = useMarketStatus(undefined, alertsProp === undefined);
+  const alerts = alertsProp ?? internal.alerts;
+  const unverified =
+    unverifiedProp ?? (alertsProp === undefined ? marketStatusUnverifiedFor(internal, null) : false);
+  if (alerts.length === 0 && !unverified) {
     return null;
   }
 
@@ -52,7 +61,7 @@ export function MarketStatusBanner({
       });
     }
   }
-  if (chips.length === 0) {
+  if (chips.length === 0 && !unverified) {
     return null;
   }
 
@@ -62,6 +71,15 @@ export function MarketStatusBanner({
       aria-label="시장 운영 경보"
       className="flex flex-wrap items-center gap-1.5"
     >
+      {unverified ? (
+        <span
+          data-testid="market-status-unverified"
+          title="장운영(서킷브레이커·사이드카) 수신 기록 기준 · 재기동 직후 미확인"
+          className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-slate-300 bg-slate-50 px-2.5 py-1 text-[11px] font-bold text-slate-600"
+        >
+          재기동 직후 미확인
+        </span>
+      ) : null}
       {chips.map((chip) => (
         <span
           key={chip.key}
