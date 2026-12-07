@@ -151,6 +151,11 @@ export function useDeskController(
     window.setTimeout(() => setFeedEnabled(true), 0);
   }, [feedEnabled]);
 
+  // 미장 안내 배지(블루오션 시세 미제공 구간)가 읽는 데스크 시계. **새 타이머를
+  // 만들지 않고** 아래 세션 권위 1초 tick 을 그대로 쓴다. 국장 데스크는 이
+  // 시계를 쓰지 않으므로 갱신하지 않는다(불필요한 1초 리렌더 금지).
+  // 초기값은 0 — 서버 렌더와 클라이언트 첫 렌더가 같은 HTML 이 되게 한다.
+  const [clockMs, setClockMs] = useState(0);
   const [authorityLifetime] = useState(() => new SessionAuthorityLifetime(undefined, undefined, undefined, receiveDisplaySessionAuthority));
   const authorityExchange: AuthorityExchange | null = rules.authorityExchange(selected, selectedExchange, selectedSession);
   const [authoritySnapshot, setAuthoritySnapshot] = useState<{
@@ -208,6 +213,12 @@ export function useDeskController(
       }
     };
     const tick = () => {
+      // 미장 안내 판정은 분 단위([20:30, 21:00) ET)다. 초(秒)까지 갱신하면
+      // DeskPage 전체가 매초 리렌더되므로, 분이 바뀔 때만 상태를 올린다.
+      if (market === "us") {
+        const minuteMs = Math.floor(Date.now() / 60_000) * 60_000;
+        setClockMs((prev) => (prev === minuteMs ? prev : minuteMs));
+      }
       const now = performance.now();
       const current = authorityLifetime.value();
       if (inFlight) {
@@ -243,7 +254,7 @@ export function useDeskController(
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [rules, authorityExchange, authorityLifetime]);
+  }, [rules, market, authorityExchange, authorityLifetime]);
 
   const authority = authorityResult.state === "available"
     ? authorityResult.authority
@@ -631,6 +642,7 @@ export function useDeskController(
     authority,
     krSupplementText,
     liveSessionId,
+    clockMs,
     activeSession,
     sessionSplitPending,
     overlay,
